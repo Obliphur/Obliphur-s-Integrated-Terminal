@@ -258,9 +258,85 @@ _HOUR_LOG_HTML = r"""<!DOCTYPE html>
     .list-card { padding: 8px; border-radius: 12px; }
   }
 """ + SERENE_CSS + r"""
-html[data-theme-name^="serene"] .row.is-now { background:var(--wash); box-shadow:inset 3px 0 var(--accent); border-color:transparent; }
-html[data-theme-name^="serene"] .row-label { font-weight:600; }
-html[data-theme-name^="serene"] .row.is-auto:not(.is-now) .row-label { color:var(--text-dim); }
+/* ── P2 · 私人手账风格：极细纵向时间轴 + 当前时段柔底 + 自动/手动权重分层 ── */
+html[data-theme-name^="serene"] .list-card {
+  position: relative;
+  padding: var(--sp-4) var(--sp-5);
+  gap: 2px;
+  border-radius: var(--r-md);
+}
+html[data-theme-name^="serene"] .row {
+  position: relative;
+  border-radius: var(--r-sm);
+  padding: 6px var(--sp-3) 6px 26px;
+  border-color: transparent;
+}
+html[data-theme-name^="serene"] .row::before {
+  content: "";
+  position: absolute;
+  left: 9px;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--hairline);
+}
+html[data-theme-name^="serene"] .row:first-child::before { top: 50%; }
+html[data-theme-name^="serene"] .row:last-child::before { bottom: 50%; }
+html[data-theme-name^="serene"] .row::after {
+  content: "";
+  position: absolute;
+  left: 6px;
+  top: 50%;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  transform: translateY(-50%);
+  background: var(--bg-card);
+  border: 1.5px solid color-mix(in srgb, var(--accent) 48%, var(--border));
+  transition: transform var(--dur-fast) var(--ease-calm), background var(--dur-fast) var(--ease-calm);
+}
+html[data-theme-name^="serene"] .row.is-now {
+  background: var(--wash);
+  box-shadow: inset 3px 0 var(--accent);
+  border-color: transparent;
+  padding: var(--sp-2) var(--sp-3) var(--sp-2) 26px;
+}
+html[data-theme-name^="serene"] .row.is-now::after {
+  background: var(--accent);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+html[data-theme-name^="serene"] .row.is-auto:not(.is-now) {
+  background: transparent;
+  opacity: .74;
+}
+html[data-theme-name^="serene"] .row.is-auto:not(.is-now)::after {
+  width: 5px;
+  height: 5px;
+  left: 7px;
+  border-color: var(--border);
+  background: var(--bg);
+}
+html[data-theme-name^="serene"] .row.is-auto:not(.is-now) .row-label {
+  color: var(--text-dim);
+  font-weight: 450;
+}
+html[data-theme-name^="serene"] .row-label {
+  font-weight: 600;
+  width: 136px;
+  font-variant-numeric: tabular-nums;
+}
+html[data-theme-name^="serene"] .cell-input {
+  border-radius: var(--r-sm);
+  border-color: var(--hairline);
+}
+html[data-theme-name^="serene"] .auto-span {
+  border-radius: var(--r-pill);
+  border-color: var(--hairline);
+}
+html[data-theme-name^="serene"] .hdr-title { display: inline-flex; align-items: center; gap: 8px; }
+html[data-theme-name^="serene"] #btnSettings { display: inline-flex; align-items: center; gap: 6px; border-radius: var(--r-sm); }
+html[data-theme-name^="serene"] .err-banner { border-radius: var(--r-sm); }
 </style>
 </head>
 <body>
@@ -361,11 +437,21 @@ async function postAction(payload) {
   }
 }
 
+const LOG_ICO = '<svg class="oit-ico" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4H18Q20 4 20 6V19Q20 21 18 21H6Q4 21 4 19V6Q4 4 6 4 M8 2V6 M16 2V6 M8 11H16 M8 15H13"/></svg>';
+const SET_ICO = '<svg class="oit-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7H6 M10 7H21 M3 17H14 M18 17H21 M10 7A2 2 0 1 1 6 7A2 2 0 1 1 10 7 M18 17A2 2 0 1 1 14 17A2 2 0 1 1 18 17"/></svg>';
 function render(s) {
   if (!s) return;
   applyColors(s.colors);
-  $('title').textContent = s.title || '📝 整点记录';
-  $('btnSettings').textContent = s.settings_label || '⚙ 设置';
+  const serene = (s.colors?.name || '').startsWith('serene');
+  const rawTitle = s.title || '整点记录';
+  const rawSet = s.settings_label || '设置';
+  if (serene) {
+    $('title').innerHTML = LOG_ICO + '<span>' + rawTitle.replace(/^[^\u4e00-\u9fa5A-Za-z0-9]+/, '').trim() + '</span>';
+    $('btnSettings').innerHTML = SET_ICO + '<span>' + rawSet.replace(/^[^\u4e00-\u9fa5A-Za-z0-9]+/, '').trim() + '</span>';
+  } else {
+    $('title').textContent = rawTitle;
+    $('btnSettings').textContent = rawSet;
+  }
   const st = $('stateText');
   st.textContent = s.state_text || '';
   st.style.color = s.enabled ? 'var(--success)' : 'var(--text-dim)';

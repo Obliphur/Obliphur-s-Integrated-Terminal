@@ -15,8 +15,31 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Shapes
+import androidx.compose.material3.Typography
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.graphics.lerp
+
+/** 静谧全局四级圆角（6 / 10 / 16 / 24dp）。 */
+internal object OitRadii {
+    val xs = 6.dp
+    val sm = 10.dp
+    val md = 16.dp
+    val lg = 24.dp
+}
+
+/** 静谧全局 4dp 基准间距。 */
+internal object OitSpacing {
+    val xxs = 4.dp
+    val xs = 8.dp
+    val sm = 12.dp
+    val md = 16.dp
+    val lg = 20.dp
+    val xl = 24.dp
+    val xxl = 32.dp
+}
 
 /** 一整套颜色 (同桌面版 config.THEMES). 程序各处只从这里取色. */
 data class OitColors(
@@ -26,6 +49,42 @@ data class OitColors(
     val onAccent: Color, val chartOther: Color, val chartEmpty: Color, val chartFuture: Color,
     val focusStudy: Color, val focusBreak: Color, val chart: List<Color>,
 )
+
+/** 是否处于静谧系列主题（都市之意等特殊主题保持原风格）。 */
+internal val OitColors.isSerene: Boolean
+    get() = this === THEMES["serene"] || this === THEMES["serene_dark"]
+
+internal fun OitColors.wash(alpha: Float = 0.09f): Color = lerp(card, accent, alpha)
+internal fun OitColors.hairline(): Color = if (isSerene) lerp(card, border, 0.72f) else border
+internal fun OitColors.edge(): Color = if (isSerene) lerp(border, accent, 0.22f) else border
+internal val OitColors.gold: Color
+    get() = if (dark) Color(0xFFCFAD7C) else Color(0xFFAC8958)
+
+/** 计时界面状态环境色（低饱和度，仅用于静谧主题的隐约渐变与呼吸点）。 */
+internal fun OitColors.ambientColor(phase: String): Color {
+    if (!isSerene) return accent
+    return when (phase) {
+        "study" -> if (dark) Color(0xFF8AA8D6) else Color(0xFF5D7EB0)       // 雾蓝
+        "break" -> if (dark) Color(0xFF8EC2A6) else Color(0xFF5B8C72)       // 鼠尾草绿
+        "free" -> if (dark) Color(0xFFB5A4D8) else Color(0xFF7D6CA3)        // 淡紫
+        "idle", "wait" -> if (dark) Color(0xFF909AA8) else Color(0xFF8D98A6) // 银灰
+        "warn" -> if (dark) Color(0xFFD9B06E) else Color(0xFFB88437)        // 琥珀
+        "over", "timeout" -> if (dark) Color(0xFFD68890) else Color(0xFF9A444C) // 暗红
+        else -> accent
+    }
+}
+
+/** 沟通人设极轻微的印象色（仅用于头像外环、名称与局部装饰）。 */
+internal fun OitColors.personaColor(who: String): Color {
+    if (!isSerene) return accent
+    val key = who.lowercase()
+    return when {
+        "charlotte" in key || "夏洛特" in who -> if (dark) Color(0xFF97B3DC) else Color(0xFF6B8BB8)
+        "claudia" in key || "克劳迪娅" in who -> gold
+        "gemina" in key || "吉米娜" in who || "哈基米" in who -> if (dark) Color(0xFFB4A0D6) else Color(0xFF8A76AE)
+        else -> edge()
+    }
+}
 
 /** 学科色仅用于静谧主题的章节、题签和评估图。 */
 internal fun OitColors.subjectColor(id: String): Color {
@@ -103,10 +162,18 @@ fun OitTheme(theme: String, fontScale: Float, content: @Composable () -> Unit) {
         // 都市之意: 字体下载好之后整个界面换成像素字体 (没下载好之前用系统字体)
         val pixel = if (theme == "urban_will") PixelFont.family.value else null
         val shapes = if (theme == "serene" || theme == "serene_dark") Shapes(
-            extraSmall = RoundedCornerShape(6.dp), small = RoundedCornerShape(10.dp),
-            medium = RoundedCornerShape(16.dp), large = RoundedCornerShape(24.dp),
+            extraSmall = RoundedCornerShape(OitRadii.xs), small = RoundedCornerShape(OitRadii.sm),
+            medium = RoundedCornerShape(OitRadii.md), large = RoundedCornerShape(OitRadii.lg),
         ) else Shapes()
-        MaterialTheme(colorScheme = scheme, shapes = shapes) {
+        val typography = if (theme == "serene" || theme == "serene_dark") Typography(
+            headlineSmall = TextStyle(fontSize = 22.sp, lineHeight = 30.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp),
+            titleMedium = TextStyle(fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.1.sp),
+            bodyMedium = TextStyle(fontSize = 14.5.sp, lineHeight = 22.sp, fontWeight = FontWeight.Normal),
+            bodySmall = TextStyle(fontSize = 12.5.sp, lineHeight = 18.sp, fontWeight = FontWeight.Normal),
+            labelMedium = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium),
+            displayMedium = TextStyle(fontSize = 48.sp, lineHeight = 56.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum", letterSpacing = (-1).sp),
+        ) else MaterialTheme.typography
+        MaterialTheme(colorScheme = scheme, shapes = shapes, typography = typography) {
             if (pixel != null) ProvideTextStyle(TextStyle(fontFamily = pixel), content) else content()
         }
     }

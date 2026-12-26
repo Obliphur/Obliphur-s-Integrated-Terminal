@@ -470,12 +470,28 @@ fun CommScreen(go: (String) -> Unit) {
                     val m = msgs[msgs.lastIndex - index]
                     val me = m.role == "me"
                     val prev = msgs.getOrNull(msgs.lastIndex - index - 1)
+                    val curDate = m.at.take(10).takeIf { it.length == 10 && it[4] == '-' } ?: ""
+                    val prevDate = prev?.at?.take(10)?.takeIf { it.length == 10 && it[4] == '-' } ?: ""
                     val followup = prev != null && prev.role == m.role && m.at.isNotBlank() &&
                         prev.at.take(16) == m.at.take(16) && m.bubbleTime()?.let { now ->
                             prev.bubbleTime()?.withSecond(0)?.withNano(0) == now.withSecond(0).withNano(0)
                         } == true
-                    Bubble(m, m.at, m.ts, m.shown, if (me) mine else theirs, if (me) myInitial else theirInitial,
-                        if (!me && voiceEnabled) playMessage else null, followup)
+                    val personaRing = if (!me && o.isSerene) o.personaColor(comm.personaName()) else null
+                    Column(Modifier.fillMaxWidth()) {
+                        if (o.isSerene && curDate.isNotEmpty() && curDate != prevDate) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Box(Modifier.weight(1f).height(1.dp).background(o.hairline()))
+                                Text(curDate, color = o.dim, fontSize = 11.5.sp, style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"))
+                                Box(Modifier.weight(1f).height(1.dp).background(o.hairline()))
+                            }
+                        }
+                        Bubble(m, m.at, m.ts, m.shown, if (me) mine else theirs, if (me) myInitial else theirInitial,
+                            if (!me && voiceEnabled) playMessage else null, followup, personaRing)
+                    }
                 }
             }
             if (unread.isNotEmpty()) AccentButton("↓ ${unread.size}条新消息",
@@ -983,33 +999,42 @@ private fun JointTimeDialog(terms: List<String>, onCancel: () -> Unit, onOk: (ja
 }
 
 @Composable
-private fun Bubble(m: ChatMsg, at: String, ts: Long, shown: Long, avatar: AvatarImage?, initial: String, play: ((ChatMsg) -> Unit)?, followup: Boolean) {
+private fun Bubble(m: ChatMsg, at: String, ts: Long, shown: Long, avatar: AvatarImage?, initial: String, play: ((ChatMsg) -> Unit)?, followup: Boolean, ringColor: Color? = null) {
     val o = LocalOit.current
     val mine = m.role == "me"
     val when_ = remember(at, ts, shown, mine) {
         m.bubbleTime()?.let { "%02d:%02d".format(it.hour, it.minute) } ?: ""
     }
+    val bubbleShape = if (o.isSerene) {
+        if (mine) RoundedCornerShape(
+            topStart = OitRadii.md, topEnd = OitRadii.xs,
+            bottomEnd = if (followup) OitRadii.xs else OitRadii.md, bottomStart = OitRadii.md,
+        ) else RoundedCornerShape(
+            topStart = OitRadii.xs, topEnd = OitRadii.md,
+            bottomEnd = OitRadii.md, bottomStart = if (followup) OitRadii.xs else OitRadii.md,
+        )
+    } else RoundedCornerShape(12.dp)
     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
         verticalAlignment = Alignment.Top) {
-        if (avatar != null && !mine) if (followup) Box(Modifier.width(34.dp)) else Avatar(avatar, false, initial, 34)
+        if (avatar != null && !mine) if (followup) Box(Modifier.width(34.dp)) else Avatar(avatar, false, initial, 34, ringColor)
         Column(Modifier.widthIn(max = 280.dp).padding(horizontal = 6.dp), horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
             Column(
                 modifier = Modifier
-                    .background(if (mine) o.accent else o.card, RoundedCornerShape(12.dp))
-                    .then(if (mine) Modifier else Modifier.border(1.dp, o.border, RoundedCornerShape(12.dp)))) {
+                    .background(if (mine) o.accent else o.card, bubbleShape)
+                    .then(if (mine) Modifier else Modifier.border(1.dp, o.hairline(), bubbleShape))) {
                 SelectionContainer {
                     VisualReply(m.text, enabled = !mine) {
-                        Text(it, color = if (mine) o.onAccent else o.text, fontSize = 15.sp,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+                        Text(it, color = if (mine) o.onAccent else o.text, fontSize = 15.sp, lineHeight = 23.sp,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp))
                     }
                 }
                 if (play != null) Text("▶", color = o.dim, fontSize = 14.sp,
                     modifier = Modifier.align(Alignment.Start)
                         .clickable(onClickLabel = tr("播放语音"), role = androidx.compose.ui.semantics.Role.Button) {
                             play(m)
-                        }.padding(start = 4.dp, end = 6.dp, bottom = 2.dp))
+                        }.padding(start = 6.dp, end = 6.dp, bottom = 3.dp))
             }
-            if (!followup) Text(when_, color = o.dim, fontSize = 11.sp)
+            if (!followup) Text(when_, color = o.dim, fontSize = 11.sp, style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"))
         }
         if (avatar != null && mine) if (followup) Box(Modifier.width(34.dp)) else Avatar(avatar, true, initial, 34)
     }
@@ -1059,11 +1084,13 @@ private fun rememberAvatar(comm: Comm, who: String, version: Int, revision: Int 
 
 /** 头像: 选过图片就显示图片 (聊天里是方形), 否则是名字的第一个字. 点对方的头像可以看完整的大图. */
 @Composable
-private fun Avatar(avatar: AvatarImage, mine: Boolean, fallback: String, size: Int) {
+private fun Avatar(avatar: AvatarImage, mine: Boolean, fallback: String, size: Int, ringColor: Color? = null) {
     val o = LocalOit.current
     val comm = OitApp.instance.core.comm
     val image = avatar.image
     var full by remember(avatar.source) { mutableStateOf(false) }
+    val shape = RoundedCornerShape(if (o.isSerene) OitRadii.sm else 0.dp)
+    val rim = ringColor ?: o.hairline()
     if (full && image != null) {
         val fullImage = asyncImage(avatar) {
             val file = comm.avatarFullPath("ai")
@@ -1081,10 +1108,10 @@ private fun Avatar(avatar: AvatarImage, mine: Boolean, fallback: String, size: I
     if (image != null) {
         val click = if (mine) Modifier else Modifier.clickable { full = true }
         androidx.compose.foundation.Image(image, null,
-            Modifier.size(size.dp).border(1.dp, o.border).then(click))
+            Modifier.size(size.dp).clip(shape).border(if (ringColor != null) 2.dp else 1.dp, rim, shape).then(click))
         return
     }
-    Box(Modifier.size(size.dp).background(if (mine) o.accent else o.card).border(1.dp, o.border),
+    Box(Modifier.size(size.dp).background(if (mine) o.accent else o.card, shape).border(if (ringColor != null) 2.dp else 1.dp, rim, shape),
         contentAlignment = Alignment.Center) {
         Text(fallback, color = if (mine) o.onAccent else o.text, fontWeight = FontWeight.Bold, fontSize = 14.sp)
     }

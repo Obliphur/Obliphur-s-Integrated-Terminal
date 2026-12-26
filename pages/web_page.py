@@ -468,10 +468,21 @@ input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 3px color-m
 .month-grid>div.today:not(:empty){background:var(--accent-fill);border-color:var(--accent-fill);color:var(--on-accent-fill);font-weight:650;box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 28%,transparent)}
 .month-grid>span{padding:8px 6px;font-size:12.5px;font-weight:600;letter-spacing:.03em;color:var(--text-dim)}
 ''' + SERENE_CSS + r'''
-html[data-theme-name^="serene"] .net-panel progress { height:6px; }
+html[data-theme-name^="serene"] .app { padding:var(--sp-6) clamp(20px,3vw,32px) var(--sp-5); }
+html[data-theme-name^="serene"] .col, html[data-theme-name^="serene"] .row, html[data-theme-name^="serene"] .grid { gap:var(--sp-3); }
+html[data-theme-name^="serene"] .card { padding:var(--sp-4) var(--sp-5); margin:var(--sp-1) 0; }
+html[data-theme-name^="serene"] .card .card { padding:var(--sp-3) var(--sp-4); }
+html[data-theme-name^="serene"] .sep { background:var(--hairline); margin:var(--sp-3) 0; }
+html[data-theme-name^="serene"] .check { border-radius:var(--r-sm); border-color:var(--hairline); background:var(--bg-card); padding:6px var(--sp-3); }
+html[data-theme-name^="serene"] .check.on { background:var(--wash-strong); border-color:var(--edge); color:var(--accent); font-weight:600; }
+html[data-theme-name^="serene"] .pbar { height:6px; border-radius:var(--r-pill); }
+html[data-theme-name^="serene"] .pbar-fill { border-radius:var(--r-pill); }
+html[data-theme-name^="serene"] .rows { box-shadow:none; }
+html[data-theme-name^="serene"] .trow { border-bottom-color:var(--hairline); padding:var(--sp-3) var(--sp-4); }
+html[data-theme-name^="serene"] .net-panel progress { height:6px; border-radius:var(--r-pill); }
 html[data-theme-name^="serene"] .net-clock { letter-spacing:-.025em; font-weight:600; }
 html[data-theme-name^="serene"] .st-shell .card { box-shadow:none; }
-html[data-theme-name^="serene"] .st-line:focus-within { background:var(--wash); }
+html[data-theme-name^="serene"] .st-line:focus-within { background:var(--wash-soft); }
 html[data-theme-name^="serene"] .today { font-variant-numeric:tabular-nums; }
 </style></head><body><div class="app"><div id="body" class="body"></div></div><script>
 const TOKEN=__TOKEN__;const $=id=>document.getElementById(id);const SVG_NS='http://www.w3.org/2000/svg';
@@ -516,6 +527,7 @@ function render(s){
   const start=performance.now();
   colors(s.colors);
   document.documentElement.dataset.themeName=s.theme || "";
+  document.documentElement.dataset.theme=s.colors?.dark ? 'dark' : 'light';
   document.documentElement.dataset.pixel=s.pixel?'1':'0';
   if(s.font_size)document.body.style.fontSize=s.font_size+'px';
   if(s.model.view==='calendar')renderMonth(s.model);else renderView(s.model);
@@ -611,6 +623,21 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .bottom-actions{margin-left:auto;display:flex;align-items:flex-end;gap:6px;flex-direction:column;flex-shrink:0}
 .block{color:var(--dim);font-size:12px;white-space:pre-wrap;text-align:right;max-width:340px}
 .start{background:var(--start);color:var(--start-text);font-size:15px;font-weight:700;padding:9px 24px;border:0;border-radius:6px;white-space:nowrap}
+/* ── P6 · 合约词条板独立风格：源版精密仪器感 / 都市意志像素档案离散帧 ── */
+.tile[aria-disabled="true"] .tile-in{
+  background-image:repeating-linear-gradient(-45deg,transparent,transparent 5px,color-mix(in srgb,var(--danger) 18%,transparent) 5px,color-mix(in srgb,var(--danger) 18%,transparent) 9px);
+}
+.tile.is-picked{filter:drop-shadow(0 0 0 var(--tile-on-rim))}
+.tile:focus-visible{outline:2px solid var(--line);outline-offset:2px}
+html:not([data-pixel="1"]) .board{border-radius:10px}
+html:not([data-pixel="1"]) .level{font-variant-numeric:tabular-nums;letter-spacing:.02em}
+html[data-pixel="1"] :is(.tag,.rules,.live,.board,.board-fold-btn,.combo,.selected,.selected-row,.bottom,.start,button){
+  border-radius:0!important;box-shadow:none!important;transition:none!important;
+}
+html[data-pixel="1"] .tile{transition:none!important}
+html[data-pixel="1"] .tile:hover{filter:none;background:var(--line)}
+html[data-pixel="1"] .live{border-width:2px;border-left-width:6px}
+html[data-pixel="1"] .combo{border-width:2px}
 .start:hover:not(:disabled){background:var(--start-hover)}
 .start.off{background:var(--start-off);color:var(--start-off-text);cursor:default}
 .last{color:var(--dim);font-size:12px;padding:0 4px;flex-shrink:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

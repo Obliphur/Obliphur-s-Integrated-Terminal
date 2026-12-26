@@ -41,11 +41,14 @@ import com.obliphur.oit.core.tr
 @Composable
 fun OitCard(modifier: Modifier = Modifier, border: Color? = null, bg: Color? = null, content: @Composable ColumnScope.() -> Unit) {
     val o = LocalOit.current
+    val radius = if (o.isSerene) OitRadii.md else 10.dp
+    val stroke = border ?: o.hairline()
+    val padV = if (o.isSerene) OitSpacing.md else 14.dp
     Column(
         modifier.fillMaxWidth()
-            .background(bg ?: o.card, RoundedCornerShape(10.dp))
-            .border(1.dp, border ?: o.border, RoundedCornerShape(10.dp))
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .background(bg ?: o.card, RoundedCornerShape(radius))
+            .border(1.dp, stroke, RoundedCornerShape(radius))
+            .padding(horizontal = OitSpacing.md, vertical = padV),
         content = content,
     )
 }
@@ -105,8 +108,9 @@ fun PrescriptMark(modifier: Modifier = Modifier) {
 @Composable
 fun AccentButton(text: String, enabled: Boolean = true, modifier: Modifier = Modifier, mark: Boolean = false, onClick: () -> Unit) {
     val o = LocalOit.current
+    val radius = if (o.isSerene) OitRadii.sm else 8.dp
     val button: @Composable (Modifier) -> Unit = { m ->
-        Button(onClick, enabled = enabled, modifier = m, shape = RoundedCornerShape(8.dp),
+        Button(onClick, enabled = enabled, modifier = m, shape = RoundedCornerShape(radius),
             colors = ButtonDefaults.buttonColors(containerColor = o.accent, contentColor = o.onAccent)) { Text(text) }
     }
     if (!mark) button(modifier)
@@ -116,16 +120,18 @@ fun AccentButton(text: String, enabled: Boolean = true, modifier: Modifier = Mod
 @Composable
 fun DangerButton(text: String, enabled: Boolean = true, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val o = LocalOit.current
-    Button(onClick, enabled = enabled, modifier = modifier, shape = RoundedCornerShape(8.dp),
+    val radius = if (o.isSerene) OitRadii.sm else 8.dp
+    Button(onClick, enabled = enabled, modifier = modifier, shape = RoundedCornerShape(radius),
         colors = ButtonDefaults.buttonColors(containerColor = o.danger, contentColor = o.onAccent)) { Text(text) }
 }
 
 @Composable
 fun PlainButton(text: String, enabled: Boolean = true, modifier: Modifier = Modifier, mark: Boolean = false, onClick: () -> Unit) {
     val o = LocalOit.current
+    val radius = if (o.isSerene) OitRadii.sm else 8.dp
     val button: @Composable (Modifier) -> Unit = { m ->
-        OutlinedButton(onClick, enabled = enabled, modifier = m, shape = RoundedCornerShape(8.dp),
-            border = BorderStroke(1.dp, o.border)) { Text(text, color = if (enabled) o.text else o.dim) }
+        OutlinedButton(onClick, enabled = enabled, modifier = m, shape = RoundedCornerShape(radius),
+            border = BorderStroke(1.dp, o.edge())) { Text(text, color = if (enabled) o.text else o.dim) }
     }
     if (!mark) button(modifier)
     else Box(modifier, contentAlignment = Alignment.Center) { button(Modifier); PrescriptMark(Modifier.align(Alignment.CenterStart).offset(x = (-2).dp)) }
@@ -136,15 +142,19 @@ fun PlainButton(text: String, enabled: Boolean = true, modifier: Modifier = Modi
 @Composable
 fun Segmented(options: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit) {
     val o = LocalOit.current
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    val radius = if (o.isSerene) OitRadii.xs else 6.dp
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(if (o.isSerene) OitSpacing.xs else 6.dp), verticalArrangement = Arrangement.spacedBy(if (o.isSerene) OitSpacing.xs else 6.dp)) {
         for ((value, label) in options) {
             val on = value == selected
-            Text(label, color = if (on) o.onAccent else o.text, fontSize = 13.sp, textAlign = TextAlign.Center,
+            val bg = if (on) (if (o.isSerene) o.wash(0.14f) else o.accent) else (if (o.isSerene) o.card else o.bg)
+            val fg = if (on) (if (o.isSerene) o.accent else o.onAccent) else o.text
+            val rim = if (on) (if (o.isSerene) o.edge() else o.accent) else o.hairline()
+            Text(label, color = fg, fontSize = 13.sp, fontWeight = if (on && o.isSerene) FontWeight.SemiBold else FontWeight.Normal, textAlign = TextAlign.Center,
                 modifier = Modifier
-                    .background(if (on) o.accent else o.bg, RoundedCornerShape(6.dp))
-                    .border(1.dp, if (on) o.accent else o.border, RoundedCornerShape(6.dp))
+                    .background(bg, RoundedCornerShape(radius))
+                    .border(1.dp, rim, RoundedCornerShape(radius))
                     .clickable { onSelect(value) }
-                    .padding(horizontal = 12.dp, vertical = 7.dp))
+                    .padding(horizontal = OitSpacing.sm, vertical = OitSpacing.xs))
         }
     }
 }
@@ -155,17 +165,28 @@ fun Confirm(title: String, text: String, danger: Boolean = false, onDismiss: () 
     val o = LocalOit.current
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
+        shape = RoundedCornerShape(if (o.isSerene) OitRadii.md else 28.dp),
+        title = { Text(title, fontWeight = FontWeight.SemiBold) },
         text = { Text(text) },
         confirmButton = {
-            TextButton({ onDismiss(); onOk() }) { Text(tr("确定"), color = if (danger) o.danger else o.accent) }
+            if (o.isSerene) {
+                if (danger) DangerButton(tr("确定")) { onDismiss(); onOk() }
+                else AccentButton(tr("确定")) { onDismiss(); onOk() }
+            } else {
+                TextButton({ onDismiss(); onOk() }) { Text(tr("确定"), color = if (danger) o.danger else o.accent) }
+            }
         },
         dismissButton = { TextButton(onDismiss) { Text(tr("取消"), color = o.dim) } },
-        containerColor = o.bg,
+        containerColor = if (o.isSerene) o.card else o.bg,
     )
 }
 
 @Composable
-fun PageColumn(content: @Composable ColumnScope.() -> Unit) =
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
+fun PageColumn(content: @Composable ColumnScope.() -> Unit) {
+    val o = LocalOit.current
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = OitSpacing.md, vertical = OitSpacing.sm),
+        verticalArrangement = Arrangement.spacedBy(if (o.isSerene) OitSpacing.sm else 10.dp),
+        content = content,
+    )
+}

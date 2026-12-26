@@ -148,21 +148,24 @@ fun SidebarNavList(
                     }
 
                 if (isDivider) {
+                    val sereneDiv = cp == null && o.isSerene
                     Box(
                         dragMod
                             .fillMaxWidth()
-                            .height(28.dp)
+                            .height(if (sereneDiv) 20.dp else 28.dp)
                             .background(sideBg)
                             .then(if (isDragging) Modifier.border(1.dp, indicatorColor) else Modifier),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp)
-                                .height(2.dp)
-                                .background(dividerColor),
-                        )
+                        if (!sereneDiv) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp)
+                                    .height(2.dp)
+                                    .background(dividerColor),
+                            )
+                        }
                     }
                 } else {
                     val label = pageMap[key] ?: continue
@@ -173,25 +176,35 @@ fun SidebarNavList(
                     val baseFg = if (cp != null) cp.sideText else o.text
                     val normalFg = if (dimmed) lerp(sideBg, baseFg, 0.45f) else baseFg
                     val textColor = if (on) (cp?.startText ?: o.accent) else normalFg
-                    val path = if (cp == null && (o == THEMES["serene"] || o == THEMES["serene_dark"])) navPaths[key] else null
+                    val path = if (cp == null && o.isSerene) navPaths[key] else null
                     val itemBg = when {
                         cp != null && on -> cp.sideOn
-                        path != null && on -> lerp(sideBg, o.accent, .12f)
+                        path != null && on -> o.wash(0.11f)
                         else -> sideBg
                     }
+                    val itemShape = androidx.compose.foundation.shape.RoundedCornerShape(OitRadii.sm)
 
                     // 指令标记: 持有合约 / 统计任务时, 在对应入口上盖一朵几乎看不见的花
                     Box(
                         dragMod
                             .fillMaxWidth()
-                            .background(itemBg)
+                            .then(if (path != null) Modifier.padding(horizontal = 8.dp, vertical = 2.dp) else Modifier)
+                            .background(itemBg, if (path != null) itemShape else androidx.compose.ui.graphics.RectangleShape)
                             .then(if (isDragging) Modifier.border(1.dp, indicatorColor) else Modifier)
                             .clickable(enabled = dragKey == null) { onSelect(key) },
                         contentAlignment = Alignment.CenterStart,
                     ) {
+                        if (path != null && on) {
+                            Box(
+                                Modifier
+                                    .padding(start = 2.dp)
+                                    .size(width = 3.dp, height = 18.dp)
+                                    .background(o.accent, androidx.compose.foundation.shape.RoundedCornerShape(999.dp))
+                            )
+                        }
                         if (path != null) {
                             val icon = remember(path) { PathParser().parsePathString(path).toPath() }
-                            Canvas(Modifier.padding(start = 22.dp).size(20.dp)) {
+                            Canvas(Modifier.padding(start = 16.dp).size(19.dp)) {
                                 scale(size.width / 24f, pivot = Offset.Zero) {
                                     drawPath(icon, textColor, style = Stroke(1.75f, cap = StrokeCap.Round, join = StrokeJoin.Round))
                                 }
@@ -200,11 +213,11 @@ fun SidebarNavList(
                         Text(
                             navLabel(key, tr(label)).let { if (path == null) it else it.substringAfter("  ").trim() },
                             color = textColor,
-                            fontSize = 16.sp,
-                            fontWeight = if (on) FontWeight.Bold else FontWeight.Normal,
+                            fontSize = if (path != null) 15.sp else 16.sp,
+                            fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = if (path == null) 24.dp else 56.dp, end = 24.dp, top = 14.dp, bottom = 14.dp),
+                                .padding(start = if (path == null) 24.dp else 46.dp, end = 20.dp, top = if (path != null) 12.dp else 14.dp, bottom = if (path != null) 12.dp else 14.dp),
                         )
                         if ((key == "contract" && prescriptMark("contract")) || (key == "stats" && prescriptMark("stats"))) {
                             PrescriptMark(Modifier.align(Alignment.CenterEnd).padding(end = 24.dp))
@@ -239,10 +252,14 @@ private val navPaths = mapOf(
     "timer" to "M9 2H15 M12 2V5 M19 6L17.5 7.5 M20 13A8 8 0 1 1 4 13A8 8 0 1 1 20 13 M12 13L15 10",
     "net" to "M2 9Q12 0 22 9 M5 12Q12 5.5 19 12 M8 15Q12 11 16 15 M12 18V19",
     "log" to "M6 4H18Q20 4 20 6V19Q20 21 18 21H6Q4 21 4 19V6Q4 4 6 4 M8 2V6 M16 2V6 M8 11H16 M8 15H13",
+    "cal" to "M4 6H20Q21 6 21 7V19Q21 20 20 20H4Q3 20 3 19V7Q3 6 4 6 M8 3V7 M16 3V7 M3 10H21 M8 14H8.01 M12 14H12.01 M16 14H16.01",
     "stats" to "M4 3V20H21 M9 16V11 M14 16V5 M19 16V8",
     "course" to "M12 6Q7 3 2 5V19Q7 17 12 20Q17 17 22 19V5Q17 3 12 6V20",
     "comm" to "M7 18L3 21V7Q3 4 6 4H18Q21 4 21 7V15Q21 18 18 18H7 M8 9H16 M8 13H13",
     "settings" to "M3 7H6 M10 7H21 M3 17H14 M18 17H21 M10 7A2 2 0 1 1 6 7A2 2 0 1 1 10 7 M18 17A2 2 0 1 1 14 17A2 2 0 1 1 18 17",
     "contract" to "M5 3H15L19 7V21H5Z M14 3V8H19 M9 14L11 16L15 12",
     "prescript" to "M6 3H19V17Q19 21 15 21H6Q3 21 3 17H14Q14 21 16 21 M6 17V3 M10 8H15 M10 12H14",
+    "ach" to "M8 4H16V9A4 4 0 0 1 8 9Z M8 6H5A2 2 0 0 0 7 10 M16 6H19A2 2 0 0 1 17 10 M12 13V17 M8 20H16 M9.5 17H14.5",
+    "reset" to "M3 12A9 9 0 1 0 6 5.3L3 8 M3 3V8H8",
+    "room" to "M4 10.5L12 4L20 10.5V19A1 1 0 0 1 19 20H5A1 1 0 0 1 4 19Z M9.5 20V14H14.5V20",
 )

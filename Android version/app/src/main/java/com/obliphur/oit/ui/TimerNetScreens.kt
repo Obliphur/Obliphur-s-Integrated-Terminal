@@ -203,28 +203,54 @@ fun TimerScreen() {
     // 外出按钮上的名字: 封闭式管理 = 上学, 工作 = 工作, 自由学习 = 外出
     val outingKind = (outing ?: away)?.mode?.ifEmpty { null } ?: core.behavior.mode()
     val outingName = when (outingKind) { "closed" -> "上学"; "work" -> "工作"; else -> "外出" }
+    val phase = when {
+        outing != null || away != null -> "free"
+        t.focusPaused -> "idle"
+        t.state == TState.RUNNING -> "study"
+        t.state == TState.ON_BREAK -> "break"
+        else -> "idle"
+    }
+    val ambient = o.ambientColor(phase)
     val (status, color) = when {
-        outing != null -> tr("外出中 🚪") to o.warn
-        t.focusPaused -> tr("已暂停专注") to o.dim
-        t.state == TState.RUNNING -> tr("专注中…") to o.accent
-        t.state == TState.ON_BREAK -> tr("休息中 ☕") to o.warn
-        else -> tr("准备就绪") to o.dim
+        outing != null -> tr("外出中 🚪") to if (o.isSerene) ambient else o.warn
+        t.focusPaused -> tr("已暂停专注") to if (o.isSerene) ambient else o.dim
+        t.state == TState.RUNNING -> tr("专注中…") to if (o.isSerene) ambient else o.accent
+        t.state == TState.ON_BREAK -> tr("休息中 ☕") to if (o.isSerene) ambient else o.warn
+        else -> tr("准备就绪") to if (o.isSerene) ambient else o.dim
     }
     val peers = peerLines()
     val hasOfflinePeer = outing == null && away == null &&
         OitApp.instance.sync?.deviceStates()?.any { !it.online } == true
 
+    val cardShape = RoundedCornerShape(if (o.isSerene) OitRadii.lg else 18.dp)
+    val cardBorder = if (o.isSerene) {
+        androidx.compose.ui.graphics.lerp(o.hairline(), ambient, 0.22f)
+    } else if (t.state == TState.RUNNING && !t.focusPaused && outing == null) {
+        o.accent.copy(alpha = 0.35f)
+    } else {
+        o.border
+    }
+
     Column(
-        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 18.dp),
+        Modifier
+            .fillMaxWidth()
+            .then(
+                if (o.isSerene) Modifier.background(
+                    androidx.compose.ui.graphics.Brush.radialGradient(
+                        colors = listOf(ambient.copy(alpha = 0.11f), androidx.compose.ui.graphics.Color.Transparent),
+                    )
+                ) else Modifier
+            )
+            .padding(horizontal = 20.dp, vertical = 18.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         // 主焦点计时卡片: 状态徽章 + 大号时间 + 精简次要统计行
         Box(
             Modifier
                 .fillMaxWidth()
-                .background(o.card, RoundedCornerShape(18.dp))
-                .border(1.dp, if (t.state == TState.RUNNING && !t.focusPaused && outing == null) o.accent.copy(alpha = 0.35f) else o.border, RoundedCornerShape(18.dp))
-                .padding(horizontal = 22.dp, vertical = 28.dp),
+                .background(o.card, cardShape)
+                .border(1.dp, cardBorder, cardShape)
+                .padding(horizontal = if (o.isSerene) 24.dp else 22.dp, vertical = if (o.isSerene) 36.dp else 28.dp),
         ) {
             Column(
                 Modifier.fillMaxWidth(),

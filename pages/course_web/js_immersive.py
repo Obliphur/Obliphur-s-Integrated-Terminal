@@ -733,7 +733,7 @@ function renderImmersiveOverlay() {
     bodyHtml = '<div class="immersive-stack">' +
       (isCheck && !active ? '' : '<div class="card im-question" style="flex-shrink:0;max-height:42vh;overflow-y:auto">' +
         '<div class="card-hdr">' +
-          '<div class="card-title">' + esc(m.title) + exMeta + ' ' + typeBadge + (apBadge ? ' ' + apBadge : '') + '</div>' +
+          '<div class="card-title">' + (ex && ex.number != null ? '<span class="im-q-num">Q' + esc(String(ex.number)) + '</span>' : '') + esc(m.title) + exMeta + ' ' + typeBadge + (apBadge ? ' ' + apBadge : '') + '</div>' +
           '<div class="row">' +
             (ex && ex.solution ? '<details class="lit-details" style="margin:0"><summary>参考解析</summary><div style="margin-top:6px;line-height:1.7">' + renderSimpleMd(ex.solution) + '</div></details>' : '') +
             (ex && !ex.disputed && !m.detached ? '<button class="btn btn-err" id="btnImDispute">标记异议</button>' : '') +
@@ -769,9 +769,12 @@ function renderImmersiveOverlay() {
           curL.items.map((it, i) => '<div style="font-size:12.5px;line-height:1.55;padding:3px 0;border-top:' + (i ? '1px solid var(--border)' : 'none') + '">' + renderSimpleMd(it.summary || it.title || '') + '</div>').join('') +
         '</div>'
       : '';
+    const doneLs = allLs.filter(x => x.status === 'done').length;
+    const progPct = allLs.length ? Math.round(doneLs / allLs.length * 100) : 0;
     bodyHtml = '<div class="immersive-split">' +
       '<div class="card" style="overflow-y:auto">' +
-        '<div class="card-hdr"><div class="card-title" style="font-size:0.95rem">本章连续课表（' + allLs.filter(x => x.status === 'done').length + '/' + allLs.length + '）</div></div>' +
+        '<div class="card-hdr"><div class="card-title" style="font-size:0.95rem">本章连续课表（' + doneLs + '/' + allLs.length + '）</div></div>' +
+        '<div class="lesson-rail-prog" aria-hidden="true"><i style="width:' + progPct + '%"></i></div>' +
         railHtml +
         '<div style="border-top:1px solid var(--border);padding-top:8px">' +
           '<div class="row" style="gap:6px;margin-bottom:4px">' +
@@ -833,7 +836,12 @@ function renderImmersiveOverlay() {
     }
     const options = root.querySelector('#imOptions');
     const exerciseKey = ex?.id || ex?.stem;
-    if (ex?.stem && root._previousExercise !== exerciseKey) options.open = false;
+    const changedExercise = ex?.stem && root._previousExercise !== exerciseKey;
+    if (changedExercise) {
+      options.open = false;
+      const qCard = root.querySelector('.im-question');
+      if (qCard) qCard.classList.add('is-entering');
+    }
     root._previousExercise = exerciseKey;
     if (m.trainingDecision?.stop) options.open = true;
     const badge = root.querySelector('.im-mode-badge');

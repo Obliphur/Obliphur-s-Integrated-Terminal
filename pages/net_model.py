@@ -63,6 +63,11 @@ def net_snapshot(app, mode):
         "mode": mode, "enabled": enabled, "clock": clock, "sub": sub,
         "status": f"{status}  ·  {tr(app.settings.display_value('NET_MODE', config.NET_MODE))}",
         "used": float(n.quota_used), "total": max(1.0, n.today_total),
+        "used_text": fmt_hm(n.quota_used),
+        "left_text": fmt_hm(max(0.0, n.remaining)),
+        "debt_text": fmt_hm(n.debt_all) if n.debt_all > 0 else "0m",
+        "quick_text": fmt_hm(n.quick_left),
+        "cool_left": max(0.0, float(n.pending["at"] - time.time())) if mode == "pending" else 0.0,
         "quota": tr("已用 {used} / {total}　·　快速访问 {quick}").format(
             used=fmt_hm(n.quota_used), total=fmt_hm(n.today_total),
             quick=fmt_hm(n.quick_left)),
@@ -174,19 +179,60 @@ CSS = r"""
 .net-actions{max-width:720px;margin:0 auto}
 .net-actions button{padding:8px 16px;border-radius:9px}
 .net-panel [hidden],.net-actions button[hidden],.net-actions[hidden],.net-form[hidden]{display:none}
+.net-stats,.net-cool{display:none}
+html[data-theme-name^="serene"] .net-head{border-bottom-color:var(--hairline)}
+html[data-theme-name^="serene"] .net-head h1{display:inline-flex;align-items:center;gap:10px;font-weight:650;letter-spacing:.02em}
+html[data-theme-name^="serene"] .net-head button{border-radius:var(--r-pill);border-color:var(--hairline)}
+html[data-theme-name^="serene"] .net-panel{border-radius:var(--r-lg);border-color:var(--hairline);padding:var(--sp-8) var(--sp-8) var(--sp-6)}
+html[data-theme-name^="serene"] .net-clock{
+  font-family:"Inter","Microsoft YaHei UI","Segoe UI",system-ui,sans-serif;
+  font-size:clamp(40px,6.8vw,60px);font-weight:560;letter-spacing:-.03em;
+  color:var(--text-strong);font-variant-numeric:tabular-nums;margin:var(--sp-4) 0 var(--sp-1);
+}
+html[data-theme-name^="serene"] .net-status{border-color:var(--hairline);border-radius:var(--r-pill);gap:8px;padding:5px var(--sp-3)}
+html[data-theme-name^="serene"] .net-status[data-mode=offline]{color:var(--text-dim)}
+html[data-theme-name^="serene"] .net-status[data-mode=online]{color:var(--success);border-color:color-mix(in srgb,var(--success) 32%,var(--hairline));background:color-mix(in srgb,var(--success) 8%,var(--bg-card))}
+html[data-theme-name^="serene"] .net-status[data-mode=pending]{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 32%,var(--hairline));background:color-mix(in srgb,var(--warn) 8%,var(--bg-card))}
+html[data-theme-name^="serene"] .net-panel progress{height:6px;margin:var(--sp-5) 0 var(--sp-4);background:color-mix(in srgb,var(--border) 62%,var(--bg))}
+html[data-theme-name^="serene"] .net-panel progress::-webkit-progress-value{background:var(--accent);transition:width 360ms var(--ease-calm)}
+html[data-theme-name^="serene"] .net-quota{display:none}
+html[data-theme-name^="serene"] .net-stats{
+  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--sp-3);
+  margin-top:var(--sp-4);padding-top:var(--sp-4);border-top:1px solid var(--hairline);
+}
+html[data-theme-name^="serene"] .net-stat{display:flex;flex-direction:column;gap:2px}
+html[data-theme-name^="serene"] .net-stat span{font-size:var(--fs-meta);color:var(--text-dim)}
+html[data-theme-name^="serene"] .net-stat strong{font-size:1.1rem;font-weight:620;font-variant-numeric:tabular-nums;color:var(--text-strong)}
+html[data-theme-name^="serene"] .net-stat.is-debt strong{color:var(--warn)}
+html[data-theme-name^="serene"] .net-cool:not([hidden]){
+  display:block;width:100%;height:4px;margin:var(--sp-4) 0 var(--sp-2);
+  border-radius:var(--r-pill);background:color-mix(in srgb,var(--warn) 18%,var(--bg));overflow:hidden;
+}
+html[data-theme-name^="serene"] .net-cool i{
+  display:block;height:100%;border-radius:var(--r-pill);background:var(--warn);
+  transition:width 950ms linear;
+}
+html[data-theme-name^="serene"] .net-form{border-radius:var(--r-md);border-color:var(--hairline);padding:var(--sp-5) var(--sp-6)}
+html[data-theme-name^="serene"] .net-debt:not(:empty){border-radius:var(--r-sm);border-color:color-mix(in srgb,var(--warn) 26%,var(--hairline))}
+html[data-theme-name^="serene"] .net-actions button{border-radius:var(--r-sm)}
 """
 
 JS = r"""
 const root=$('body');
 let ui=root.netUI;
+const NET_ICO={
+  online:'<svg class="oit-ico" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 9Q12 0 22 9 M5 12Q12 5.5 19 12 M8 15Q12 11 16 15 M12 18V19"/></svg>',
+  offline:'<svg class="oit-ico" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 9Q6.5 4.8 11.2 4.5 M16.6 5.4Q19.5 6.8 22 9 M5 12Q7.5 9.8 10.4 9.1 M15.3 9.7Q17.3 10.5 19 12 M8.5 15Q12 12 15.5 15 M12 18V19 M4 4L20 20"/></svg>',
+  pending:'<svg class="oit-ico" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20A8 8 0 1 1 12 4A8 8 0 0 1 12 20 M12 7.5V12L15 14"/></svg>',
+};
 if(!ui){
-  ui=root.netUI={};
+  ui=root.netUI={coolMax:0};
   const add=(parent,tag,cls='',text='')=>{
     const el=document.createElement(tag);
     el.className=cls; el.textContent=text; parent.append(el); return el;
   };
   const head=add(root,'header','net-head');
-  add(head,'h1','',m.title);
+  ui.title=add(head,'h1','',m.title);
   const button=(parent,cls,id)=>{
     const b=add(parent,'button',cls,m[id]);
     b.onclick=()=>action(id); return b;
@@ -194,8 +240,17 @@ if(!ui){
   button(head,'','files');
   const panel=add(root,'section','net-panel');
   for(const key of ['status','clock','sub']) ui[key]=add(panel,'div','net-'+key);
+  ui.cool=add(panel,'div','net-cool'); ui.coolFill=add(ui.cool,'i');
   ui.bar=add(panel,'progress'); ui.bar.setAttribute('aria-label','今日已用');
-  ui.quota=add(panel,'div','net-quota'); ui.debt=add(panel,'div','net-debt');
+  ui.quota=add(panel,'div','net-quota');
+  ui.stats=add(panel,'div','net-stats');
+  ui.statUsed=add(add(ui.stats,'div','net-stat'), 'span', '', '已用');
+  ui.valUsed=add(ui.statUsed.parentElement, 'strong');
+  ui.statLeft=add(add(ui.stats,'div','net-stat'), 'span', '', '剩余');
+  ui.valLeft=add(ui.statLeft.parentElement, 'strong');
+  ui.statDebt=add(add(ui.stats,'div','net-stat is-debt'), 'span', '', '欠额');
+  ui.valDebt=add(ui.statDebt.parentElement, 'strong');
+  ui.debt=add(panel,'div','net-debt');
   ui.form=add(root,'section','net-form');
   for(const [key,label] of [['minutes','分钟'],['reason','理由']]){
     const row=add(ui.form,'label','',label);
@@ -217,16 +272,30 @@ if(!ui){
   ui.ctrl=button(ui.controls,'accent','ctrl');
   ui.upgrade=button(ui.controls,'danger','upgrade');
 }
+const serene=(document.documentElement.dataset.themeName||'').startsWith('serene');
+if(serene){
+  const cleanTitle=(m.title||'').replace(/^[^\u4e00-\u9fa5A-Za-z0-9]+/,'').trim();
+  const ico=NET_ICO[m.mode]||NET_ICO.offline;
+  if(ui.title.dataset.ico!==m.mode){ui.title.innerHTML=ico+'<span>'+cleanTitle+'</span>';ui.title.dataset.ico=m.mode;}
+}else if(ui.title.textContent!==m.title){ui.title.textContent=m.title;delete ui.title.dataset.ico;}
 for(const key of ['status','clock','sub','quota','debt','ctrl','upgrade','quick']){
   if(ui[key].textContent!==m[key]) ui[key].textContent=m[key];
 }
 ui.status.dataset.mode=m.mode;
 ui.bar.max=m.total;ui.bar.value=m.used;
+if(m.mode==='pending'){
+  if(m.cool_left>ui.coolMax)ui.coolMax=m.cool_left;
+  const pct=ui.coolMax>0?Math.max(0,Math.min(100,m.cool_left/ui.coolMax*100)):0;
+  ui.cool.hidden=false;ui.coolFill.style.width=pct.toFixed(1)+'%';
+}else{ui.cool.hidden=true;ui.coolMax=0;}
+ui.valUsed.textContent=m.used_text||'';
+ui.valLeft.textContent=m.left_text||'';
+ui.valDebt.textContent=m.debt_text||'0m';
 ui.form.hidden=m.mode!=='offline' || !Object.values(m.enabled).some(Boolean);
 ui.controls.hidden=m.mode==='offline';
 ui.ctrl.onclick=()=>action(m.mode==='pending'?'cancel':'end');
 ui.upgrade.hidden=!m.can_upgrade;
-ui.bar.hidden=ui.quota.hidden=m.mode!=='offline';
+ui.bar.hidden=ui.quota.hidden=ui.stats.hidden=m.mode!=='offline';
 ui.debt.hidden=!m.debt;
 for(const id of ['request','quick','loan']) ui[id].hidden=ui[id].disabled=!m.enabled[id];
 for(const key of ['minutes','reason']){

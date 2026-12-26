@@ -989,6 +989,107 @@ html[data-theme-name^="serene"] .nav-item.active { background:var(--wash); box-s
   html[data-theme-name^="serene"] .rpt-metric-card { border-top:2px solid color-mix(in srgb,var(--subject) 55%,var(--border)); }
   html[data-theme-name^="serene"] .rpt-leg-solid { background:var(--subject); }
   html[data-theme-name^="serene"] .rpt-radar-svg polygon:nth-of-type(odd):not([stroke-dasharray]) { fill:color-mix(in srgb,var(--subject) 2%,transparent); }
+
+  /* ── P3 · 数字教材质感（树状目录 / 纤细进度条 / 引用定义色条 / 纸面题卡 / 悬浮输入栏 / 切题淡入） ── */
+  .lesson-rail-prog { display:none; }
+  html[data-theme-name^="serene"] .lesson-rail-prog {
+    display:block; width:100%; height:4px; border-radius:var(--r-pill);
+    background:color-mix(in srgb, var(--border) 62%, transparent); overflow:hidden; margin:4px 0 12px;
+  }
+  html[data-theme-name^="serene"] .lesson-rail-prog i {
+    display:block; height:100%; border-radius:var(--r-pill); background:var(--subject);
+    transition:width 320ms var(--ease-calm);
+  }
+  html[data-theme-name^="serene"] .lesson-rail {
+    position:relative; padding-left:16px; gap:4px;
+  }
+  html[data-theme-name^="serene"] .lesson-rail::before {
+    content:""; position:absolute; left:5px; top:10px; bottom:10px; width:1px; background:var(--hairline);
+  }
+  html[data-theme-name^="serene"] .lesson-rail-item {
+    position:relative; border-radius:var(--r-sm); border-color:transparent; background:transparent;
+    transition:background var(--dur-fast) var(--ease-calm), color var(--dur-fast) var(--ease-calm);
+  }
+  html[data-theme-name^="serene"] .lesson-rail-item::before {
+    content:""; position:absolute; left:-11px; top:50%; width:10px; height:1px; background:var(--hairline);
+  }
+  html[data-theme-name^="serene"] .lesson-rail-item::after {
+    content:""; position:absolute; left:-14px; top:50%; width:5px; height:5px; border-radius:50%;
+    transform:translateY(-50%); background:var(--bg-card); border:1.5px solid var(--border);
+  }
+  html[data-theme-name^="serene"] .lesson-rail-item.done::after {
+    background:var(--subject); border-color:var(--subject); opacity:.65;
+  }
+  html[data-theme-name^="serene"] .lesson-rail-item.current::after {
+    background:var(--subject); border-color:var(--subject);
+    box-shadow:0 0 0 3px color-mix(in srgb, var(--subject) 18%, transparent);
+  }
+  html[data-theme-name^="serene"] :is(blockquote, .studio-quote, .lesson-note-box) {
+    border:0; border-inline-start:3px solid var(--subject); border-radius:0 var(--r-sm) var(--r-sm) 0;
+    background:color-mix(in srgb, var(--subject) 5%, var(--bg-card)); padding:10px 14px;
+  }
+  html[data-theme-name^="serene"] :is(.exchange-reply, .im-stem) p { margin:0.65em 0; }
+  html[data-theme-name^="serene"] :is(.progress-track, .gk-progress, .course-progress) {
+    height:5px; border-radius:var(--r-pill); overflow:hidden;
+  }
+  html[data-theme-name^="serene"] :is(.progress-fill, .gk-progress-fill) {
+    border-radius:var(--r-pill); background:var(--subject);
+  }
+  html[data-theme-name^="serene"] .im-question {
+    background:var(--paper); border-radius:var(--r-md); border:1px solid var(--hairline);
+    border-top:2px solid var(--subject); box-shadow:var(--lift);
+  }
+  html[data-theme-name^="serene"] .im-q-num {
+    display:inline-flex; align-items:center; justify-content:center;
+    font-variant-numeric:tabular-nums; font-size:0.78rem; font-weight:650; letter-spacing:.04em;
+    color:var(--subject); background:color-mix(in srgb, var(--subject) 11%, var(--bg-card));
+    padding:2px 8px; border-radius:var(--r-xs); margin-right:6px;
+  }
+  html[data-theme-name^="serene"] .im-messages {
+    background:var(--bg); padding:16px clamp(12px, 2vw, 24px);
+  }
+  html[data-theme-name^="serene"] .im-bubble.user {
+    border-radius:var(--r-md) var(--r-xs) var(--r-md) var(--r-md);
+  }
+  html[data-theme-name^="serene"] .im-bubble.ai {
+    border-radius:var(--r-xs) var(--r-md) var(--r-md) var(--r-md);
+    border-color:var(--hairline); background:var(--bg-card); box-shadow:none;
+  }
+  html[data-theme-name^="serene"] .im-bubble.ai.im-review {
+    border-inline-start:3px solid var(--subject);
+    border-radius:0 var(--r-md) var(--r-md) 0;
+  }
+  html[data-theme-name^="serene"] .badge-pass {
+    background:color-mix(in srgb, var(--ok, #35735f) 11%, var(--bg-card));
+    color:var(--ok, #35735f); border:1px solid color-mix(in srgb, var(--ok, #35735f) 28%, transparent);
+    border-radius:var(--r-xs);
+  }
+  html[data-theme-name^="serene"] .im-input-bar {
+    margin:8px clamp(10px, 2vw, 20px) 12px;
+    padding:10px 12px;
+    background:var(--bg-card);
+    border:1px solid var(--edge);
+    border-radius:var(--r-md);
+    box-shadow:var(--lift-float);
+  }
+  html[data-theme-name^="serene"] .immersive-header {
+    border-bottom-color:var(--hairline); background:var(--bg-card);
+  }
+  html[data-theme-name^="serene"] :is(.btn, .select, .input, .textarea, .gk-mod-card, .lesson-item) {
+    border-radius:var(--r-sm);
+  }
+  html[data-theme-name^="serene"] :is(.badge, .nav-code, .im-mode-badge) {
+    border-radius:var(--r-xs);
+  }
+  html[data-theme-name^="serene"] .card { border-radius:var(--r-md); }
+  html[data-theme-name^="serene"] .nav-item { border-radius:var(--r-sm); }
+  @keyframes oitQuestionIn {
+    from { opacity:.0; transform:translateY(4px); }
+    to { opacity:1; transform:translateY(0); }
+  }
+  html[data-theme-name^="serene"] .im-question.is-entering {
+    animation:oitQuestionIn 190ms var(--ease-calm);
+  }
 </style>
 </head>
 """

@@ -195,12 +195,25 @@ class StatsModel:
                                   "label": f"{hrs:.1f}h" if hrs > 0 else ""})
         selected_day = self.cal_day if self.cal_day.startswith(prefix) else (today if prefix == today[:7] else "")
         day_detail = self._cal_day_hours(selected_day, now) if selected_day else None
+        # GitHub 风格长期学习热力图（近 16 周 / 112 天，黑雾期间隐藏真实分布）
+        heatmap = []
+        end_day = now.date()
+        start_day = end_day - timedelta(days=111)
+        if self._seed is None:
+            study_all = getattr(self.dm, "study_data", {}) or {}
+            cur = start_day
+            while cur <= end_day:
+                ds = cur.strftime("%Y-%m-%d")
+                hrs = round(float(study_all.get(ds, 0.0)), 1)
+                heatmap.append({"date": ds, "hours": hrs})
+                cur += timedelta(days=1)
         return {
             "cal": {
                 "title": title, "total": total, "days": list(_CAL_DAYS),
                 "cells": cells, "today": today, "selected": selected_day,
                 "kind": self.cal_kind, "kinds": dict(_CAL_KINDS),
                 "previous": self.cal_offset < 0, "detail": day_detail,
+                "heatmap": heatmap,
             }
         }
 
@@ -523,6 +536,56 @@ CSS = r"""
 .st-ach-card{border:1px solid var(--border);border-radius:10px;padding:12px 14px;background:var(--bg)}
 .st-ach-card.is-done{border-color:color-mix(in srgb,var(--accent) 45%,var(--border));background:color-mix(in srgb,var(--accent) 8%,var(--bg-card))}
 .st-ach-card small{display:block;color:var(--text-dim);margin-top:4px;font-size:12px}
+.st-trend,.st-heatmap-wrap{display:none}
+/* ── P2 · 静谧日历去表格化 + GitHub 热力图 + 趋势折线图 ── */
+html[data-theme-name^="serene"] .st-view h2{font-weight:650;letter-spacing:.02em}
+html[data-theme-name^="serene"] .st-head,html[data-theme-name^="serene"] .st-panel-head{border-bottom-color:var(--hairline)}
+html[data-theme-name^="serene"] .st-choices{border-color:var(--hairline);border-radius:var(--r-sm);background:var(--bg)}
+html[data-theme-name^="serene"] .st-choices button{border-radius:var(--r-xs)}
+html[data-theme-name^="serene"] .st-choices button[aria-pressed=true]{background:var(--wash-strong);border-color:var(--edge);color:var(--accent)}
+html[data-theme-name^="serene"] .st-panel{border-radius:var(--r-md);border-color:var(--hairline);box-shadow:var(--lift)}
+html[data-theme-name^="serene"] .st-record,html[data-theme-name^="serene"] .st-ach-card,html[data-theme-name^="serene"] .st-cal-stat{border-radius:var(--r-sm);border-color:var(--hairline)}
+html[data-theme-name^="serene"] .st-dialog{border-radius:var(--r-md);box-shadow:var(--lift-float)}
+html[data-theme-name^="serene"] .st-dialog::backdrop{backdrop-filter:blur(6px)}
+html[data-theme-name^="serene"] .st-item{border-radius:var(--r-xs)}
+html[data-theme-name^="serene"] .st-tip{border-radius:var(--r-xs);box-shadow:var(--lift-float)}
+html[data-theme-name^="serene"] .st-cal-grid{gap:var(--sp-1)}
+html[data-theme-name^="serene"] .st-cal-cell{
+  border:0;border-radius:var(--r-sm);background:transparent;align-items:center;justify-content:center;
+  gap:4px;min-height:54px;font-variant-numeric:tabular-nums;position:relative;
+  transition:background var(--dur-fast) var(--ease-calm),color var(--dur-fast) var(--ease-calm);
+}
+html[data-theme-name^="serene"] .st-cal-cell:hover:not(:disabled){background:var(--wash-soft)}
+html[data-theme-name^="serene"] .st-cal-cell.is-today:not(.is-sel){
+  background:transparent;box-shadow:inset 0 0 0 1.5px var(--accent);color:var(--accent);font-weight:650;
+}
+html[data-theme-name^="serene"] .st-cal-cell.is-sel{
+  background:var(--accent);color:var(--on-accent-fill,#fff);outline:none;font-weight:650;
+}
+html[data-theme-name^="serene"] .st-cal-cell.is-sel small{color:var(--on-accent-fill,#fff);opacity:.86}
+html[data-theme-name^="serene"] .st-cal-bar{display:block;width:18px;height:3px;border-radius:var(--r-pill);background:color-mix(in srgb,var(--accent) calc(22% + var(--lvl,0) * 78%),transparent)}
+html[data-theme-name^="serene"] .st-cal-cell.is-sel .st-cal-bar{background:rgba(255,255,255,.72)}
+html[data-theme-name^="serene"] .st-cal-cell small{display:none}
+html[data-theme-name^="serene"] .st-cal-detail{border-top-color:var(--hairline)}
+html[data-theme-name^="serene"] .st-cal-stat{background:var(--bg-card)}
+html[data-theme-name^="serene"] .st-heatmap-wrap{
+  display:block;margin-top:var(--sp-5);padding-top:var(--sp-4);border-top:1px solid var(--hairline);
+}
+html[data-theme-name^="serene"] .st-heatmap-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:var(--sp-2);font-size:var(--fs-meta);color:var(--text-dim)}
+html[data-theme-name^="serene"] .st-heatmap{
+  display:grid;grid-auto-flow:column;grid-template-rows:repeat(7,11px);gap:3px;overflow-x:auto;padding-bottom:2px;
+}
+html[data-theme-name^="serene"] .st-hm-cell{width:11px;height:11px;border-radius:3px;background:color-mix(in srgb,var(--border) 55%,transparent);transition:transform var(--dur-fast) var(--ease-calm)}
+html[data-theme-name^="serene"] .st-hm-cell[data-lv="1"]{background:color-mix(in srgb,var(--accent) 26%,var(--bg-card))}
+html[data-theme-name^="serene"] .st-hm-cell[data-lv="2"]{background:color-mix(in srgb,var(--accent) 48%,var(--bg-card))}
+html[data-theme-name^="serene"] .st-hm-cell[data-lv="3"]{background:color-mix(in srgb,var(--accent) 72%,var(--bg-card))}
+html[data-theme-name^="serene"] .st-hm-cell[data-lv="4"]{background:var(--accent)}
+html[data-theme-name^="serene"] .st-hm-cell:hover{transform:scale(1.25)}
+html[data-theme-name^="serene"] .st-trend{display:block;width:100%;height:auto;max-height:132px;margin-top:var(--sp-4);padding-top:var(--sp-3);border-top:1px solid var(--hairline)}
+html[data-theme-name^="serene"] .st-ach-card{border-radius:var(--r-md);border-color:var(--hairline);background:var(--bg-card);transition:transform var(--dur-fast) var(--ease-calm),box-shadow var(--dur-fast) var(--ease-calm)}
+html[data-theme-name^="serene"] .st-ach-card.is-done{border-color:color-mix(in srgb,var(--gold) 44%,var(--hairline));border-left:3px solid var(--gold);background:color-mix(in srgb,var(--gold) 6%,var(--bg-card))}
+html[data-theme-name^="serene"] .st-ach-card:hover{transform:translateY(-1px);box-shadow:var(--lift)}
+html[data-theme-name^="serene"] .st-panel-head strong{display:inline-flex;align-items:center;gap:8px}
 @media(max-width:640px){.st-pie{grid-template-columns:1fr}.st-pie svg{max-width:300px}.st-legend{max-height:none}.st-sub{margin-left:0}.st-cal-detail{grid-template-columns:repeat(2,minmax(0,1fr))}}
 """
 
@@ -720,9 +783,38 @@ function focusChart(){
     el(totals,'b','','专注 '+day.study).style.color=m.study;
     el(totals,'div','','休息 '+day.rest).style.color=m.rest;
   }
+  if(document.documentElement.dataset.themeName?.startsWith('serene') && m.days.length>=2){
+    const ordered=[...m.days].reverse();
+    const secs=ordered.map(d=>d.hours.reduce((a,b)=>a+(b[0]||0),0));
+    const maxS=Math.max(3600,...secs);
+    const W=640,H=110,px=24,py=16,iw=W-px*2,ih=H-py*2-10;
+    const pts=secs.map((v,i)=>[px+(i/(secs.length-1))*iw, py+(1-v/maxS)*ih]);
+    const NS='http://www.w3.org/2000/svg';
+    const sv=(p,t,a)=>{const n=document.createElementNS(NS,t);for(const [k,v] of Object.entries(a))n.setAttribute(k,v);p.appendChild(n);return n};
+    const chart=sv(panel,'svg',{class:'st-trend',viewBox:`0 0 ${W} ${H}`,'aria-label':'近七日专注趋势'});
+    const defs=sv(chart,'defs',{});
+    const grad=sv(defs,'linearGradient',{id:'stTrendGrad',x1:'0',y1:'0',x2:'0',y2:'1'});
+    sv(grad,'stop',{offset:'0%','stop-color':m.study,'stop-opacity':'.20'});
+    sv(grad,'stop',{offset:'100%','stop-color':m.study,'stop-opacity':'0'});
+    for(const lv of [0,0.5,1]){
+      const y=(py+lv*ih).toFixed(1);
+      sv(chart,'line',{x1:px,y1:y,x2:W-px,y2:y,stroke:'var(--hairline)','stroke-width':'1'});
+    }
+    const lineD='M '+pts.map(p=>p[0].toFixed(1)+' '+p[1].toFixed(1)).join(' L ');
+    const areaD=lineD+` L ${pts[pts.length-1][0].toFixed(1)} ${(py+ih).toFixed(1)} L ${pts[0][0].toFixed(1)} ${(py+ih).toFixed(1)} Z`;
+    sv(chart,'path',{d:areaD,fill:'url(#stTrendGrad)'});
+    sv(chart,'path',{d:lineD,fill:'none',stroke:m.study,'stroke-width':'1.8','stroke-linejoin':'round','stroke-linecap':'round'});
+    pts.forEach(([x,y],i)=>{
+      const dotNode=sv(chart,'circle',{cx:x.toFixed(1),cy:y.toFixed(1),r:'3.5',fill:m.study,stroke:'var(--bg-card)','stroke-width':'1.5'});
+      hover(dotNode,`${ordered[i].day} · 专注 ${ordered[i].study}`);
+      const lbl=sv(chart,'text',{x:x.toFixed(1),y:H-4,'text-anchor':'middle',fill:'var(--text-dim)','font-size':'10.5'});
+      lbl.textContent=ordered[i].day.replace(/^今天.*$/,'今');
+    });
+  }
 }
 if(m.page==='overview'&&m.cal){
   const cal=m.cal;
+  const serene=document.documentElement.dataset.themeName?.startsWith('serene');
   const line=el(panel,'div','st-line st-panel-head');
   el(line,'strong','',cal.title);
   const navGrp=el(line,'div','st-choices');
@@ -734,6 +826,7 @@ if(m.page==='overview'&&m.cal){
   for(const [k,lbl] of Object.entries(cal.kinds)){
     const kb=el(kGrp,'button','',lbl);kb.setAttribute('aria-pressed',String(cal.kind===k));kb.onclick=()=>action('cal_kind','invoke',k);
   }
+  const maxHrs=Math.max(1,...cal.cells.map(c=>c.hours||0));
   const grid=el(panel,'div','st-cal-grid');
   for(const d of cal.days)el(grid,'div','st-cal-hdr',d);
   for(const c of cal.cells){
@@ -741,6 +834,11 @@ if(m.page==='overview'&&m.cal){
     cell.disabled=!c.day;
     if(c.day){
       el(cell,'span','',String(c.day));
+      if(c.hours>0){
+        const bar=el(cell,'i','st-cal-bar');
+        bar.style.setProperty('--lvl',(c.hours/maxHrs).toFixed(2));
+        if(serene)hover(cell,`${c.date} · ${c.label}`);
+      }
       if(c.label)el(cell,'small','',c.label);
       cell.onclick=()=>action('cal_day','invoke',c.date);
     }
@@ -751,9 +849,27 @@ if(m.page==='overview'&&m.cal){
       const box=el(det,'div','st-cal-stat');el(box,'span','',d.date.slice(5)+' · '+lbl);el(box,'strong','',val.toFixed(1)+' h');
     }
   }
+  if(serene && Array.isArray(cal.heatmap) && cal.heatmap.length){
+    const wrap=el(panel,'div','st-heatmap-wrap');
+    const hh=el(wrap,'div','st-heatmap-head');
+    el(hh,'span','','近 16 周学习节奏');
+    const totalH=cal.heatmap.reduce((a,b)=>a+(b.hours||0),0);
+    el(hh,'span','',`累计 ${totalH.toFixed(1)} h`);
+    const hm=el(wrap,'div','st-heatmap');
+    const maxHm=Math.max(2,...cal.heatmap.map(x=>x.hours||0));
+    for(const it of cal.heatmap){
+      const cell=el(hm,'i','st-hm-cell');
+      const r=it.hours/maxHm;
+      cell.dataset.lv=it.hours<=0?'0':r<.25?'1':r<.55?'2':r<.8?'3':'4';
+      hover(cell,`${it.date} · ${it.hours.toFixed(1)} h`);
+    }
+  }
 }else if(m.page==='ach'&&m.ach){
   const line=el(panel,'div','st-line st-panel-head');
-  el(line,'strong','','🏆 成就');
+  const achTitle=el(line,'strong','','');
+  if(document.documentElement.dataset.themeName?.startsWith('serene')){
+    achTitle.innerHTML='<svg class="oit-ico" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="var(--gold)" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 4H16V9A4 4 0 0 1 8 9Z M8 6H5A2 2 0 0 0 7 10 M16 6H19A2 2 0 0 1 17 10 M12 13V17 M8 20H16 M9.5 17H14.5"/></svg><span>成就</span>';
+  }else achTitle.textContent='🏆 成就';
   el(line,'span','st-dim',m.ach.count+' / '+m.ach.total);
   const grid=el(panel,'div','st-ach-grid');
   for(const it of m.ach.items){

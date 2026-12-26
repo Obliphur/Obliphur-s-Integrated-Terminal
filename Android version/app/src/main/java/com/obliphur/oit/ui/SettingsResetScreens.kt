@@ -131,10 +131,10 @@ private fun SettingSearch(theme: String, setup: Boolean, select: (SettingHit?) -
         query,
         { select(null); query = it },
         singleLine = true,
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(if (o.isSerene) OitRadii.lg else 12.dp),
         colors = OutlinedTextFieldDefaults.colors(
             focusedBorderColor = o.accent,
-            unfocusedBorderColor = o.border,
+            unfocusedBorderColor = o.hairline(),
             focusedContainerColor = o.card,
             unfocusedContainerColor = o.card,
             cursorColor = o.accent,
@@ -159,8 +159,8 @@ private fun SettingSearch(theme: String, setup: Boolean, select: (SettingHit?) -
         Column(
             Modifier
                 .fillMaxWidth()
-                .background(o.card, RoundedCornerShape(12.dp))
-                .border(1.dp, o.border, RoundedCornerShape(12.dp))
+                .background(o.card, RoundedCornerShape(if (o.isSerene) OitRadii.md else 12.dp))
+                .border(1.dp, o.edge(), RoundedCornerShape(if (o.isSerene) OitRadii.md else 12.dp))
                 .heightIn(max = 240.dp)
                 .verticalScroll(rememberScrollState()),
         ) {
@@ -189,8 +189,8 @@ private fun SettingsTabStrip(options: List<Pair<String, String>>, selected: Stri
         Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
-            .background(o.card, RoundedCornerShape(12.dp))
-            .border(1.dp, o.border, RoundedCornerShape(12.dp))
+            .background(o.card, RoundedCornerShape(if (o.isSerene) OitRadii.sm else 12.dp))
+            .border(1.dp, o.hairline(), RoundedCornerShape(if (o.isSerene) OitRadii.sm else 12.dp))
             .padding(4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -199,12 +199,12 @@ private fun SettingsTabStrip(options: List<Pair<String, String>>, selected: Stri
             val on = value == selected
             Text(
                 label,
-                color = if (on) o.onAccent else o.dim,
+                color = if (on) (if (o.isSerene) o.accent else o.onAccent) else o.dim,
                 fontSize = 13.sp,
                 fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
                 maxLines = 1,
                 modifier = Modifier
-                    .background(if (on) o.accent else androidx.compose.ui.graphics.Color.Transparent, RoundedCornerShape(8.dp))
+                    .background(if (on) (if (o.isSerene) o.wash(0.14f) else o.accent) else androidx.compose.ui.graphics.Color.Transparent, RoundedCornerShape(if (o.isSerene) OitRadii.xs else 8.dp))
                     .clickable { onSelect(value) }
                     .padding(horizontal = 14.dp, vertical = 8.dp),
             )
@@ -224,9 +224,9 @@ private fun SettingsCard(
     Column(
         modifier
             .fillMaxWidth()
-            .background(bg ?: o.card, RoundedCornerShape(14.dp))
-            .border(1.dp, border ?: o.border, RoundedCornerShape(14.dp))
-            .padding(horizontal = 18.dp, vertical = 16.dp),
+            .background(bg ?: o.card, RoundedCornerShape(if (o.isSerene) OitRadii.md else 14.dp))
+            .border(1.dp, border ?: o.hairline(), RoundedCornerShape(if (o.isSerene) OitRadii.md else 14.dp))
+            .padding(horizontal = if (o.isSerene) 16.dp else 18.dp, vertical = if (o.isSerene) 16.dp else 16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
         content = content,
     )
@@ -235,6 +235,7 @@ private fun SettingsCard(
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun Target(active: Boolean, content: @Composable () -> Unit) {
+    val o = LocalOit.current
     val requester = remember { BringIntoViewRequester() }
     var highlight by remember(active) { mutableStateOf(active) }
     if (active) LaunchedEffect(requester) {
@@ -245,7 +246,10 @@ private fun Target(active: Boolean, content: @Composable () -> Unit) {
     }
     val modifier = Modifier.fillMaxWidth().bringIntoViewRequester(requester)
     Column(
-        if (highlight) modifier.border(2.dp, LocalOit.current.accent, RoundedCornerShape(14.dp)) else modifier,
+        if (highlight) {
+            if (o.isSerene) modifier.background(o.wash(0.11f), RoundedCornerShape(OitRadii.md))
+            else modifier.border(2.dp, o.accent, RoundedCornerShape(14.dp))
+        } else modifier,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) { content() }
 }

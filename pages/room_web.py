@@ -765,9 +765,75 @@ html[data-theme-name^="serene"] .scene-mark {
 @media(max-width:800px),(max-height:540px) {
   html[data-theme-name^="serene"] .scene-mark { display:none; }
 }
-html[data-theme-name^="serene"] .hs-actor { filter:drop-shadow(0 2px 3px var(--depth)); }
-html[data-theme-name^="serene"] .hs:hover { outline:2px solid var(--gold); outline-offset:2px; }
-html[data-theme-name^="serene"] .room-title { color:var(--accent); }
+html[data-theme-name^="serene"] .hs-actor {
+  filter: drop-shadow(0 3px 6px rgba(0, 0, 0, .38));
+  padding: 0 3px;
+  border-radius: var(--r-xs);
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+html[data-theme-name^="serene"] .hs {
+  border-radius: var(--r-xs);
+  transition: background var(--dur-fast) var(--ease-calm), box-shadow var(--dur-fast) var(--ease-calm), opacity var(--dur-fast) var(--ease-calm);
+  opacity: .84;
+}
+html[data-theme-name^="serene"] .hs:hover {
+  opacity: 1;
+  outline: none;
+  background: color-mix(in srgb, var(--gold) 18%, transparent);
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--gold) 68%, transparent);
+}
+html[data-theme-name^="serene"] .map-box {
+  background-image:
+    radial-gradient(ellipse at 78% 0%, var(--sky), var(--floor) 85%),
+    linear-gradient(rgba(255,255,255,.025) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255,255,255,.025) 1px, transparent 1px);
+  background-size: 100% 100%, 24px 24px, 24px 24px;
+  transition: border-color 480ms var(--ease-calm), background 480ms var(--ease-calm);
+}
+html[data-theme-name^="serene"] .wardrobe-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 168px), 1fr));
+  gap: var(--sp-3);
+}
+html[data-theme-name^="serene"] .wardrobe-grid .btn {
+  display: flex; flex-direction: column; align-items: stretch; gap: var(--sp-2);
+  min-height: 112px; padding: var(--sp-2); border-radius: var(--r-md);
+  border-color: var(--hairline); background: var(--bg-card); overflow-wrap: anywhere;
+  transition: transform var(--dur-fast) var(--ease-calm), border-color var(--dur-fast) var(--ease-calm), box-shadow var(--dur-fast) var(--ease-calm);
+}
+html[data-theme-name^="serene"] .wardrobe-grid .btn:hover {
+  border-color: var(--edge); box-shadow: var(--lift); transform: translateY(-1px);
+}
+html[data-theme-name^="serene"] .wardrobe-grid .btn.btn-accent {
+  border-color: var(--accent); background: var(--wash-soft); color: var(--text-strong);
+  box-shadow: inset 0 2px 0 var(--accent);
+}
+html[data-theme-name^="serene"] .wardrobe-grid .btn.is-gift {
+  border-left: 3px solid var(--gold);
+  background: color-mix(in srgb, var(--gold) 6%, var(--bg-card));
+}
+.wardrobe-preview { display: none; }
+html[data-theme-name^="serene"] .wardrobe-preview {
+  display: flex; align-items: center; justify-content: center;
+  height: 54px; border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--border) 34%, var(--bg));
+  color: var(--text-dim);
+}
+html[data-theme-name^="serene"] .wardrobe-grid .btn.is-gift .wardrobe-preview {
+  background: color-mix(in srgb, var(--gold) 12%, var(--bg));
+  color: var(--gold);
+}
+html[data-theme-name^="serene"] .wardrobe-meta {
+  font-size: 12.5px; line-height: 1.45; text-align: left; padding: 0 var(--sp-1) var(--sp-1);
+}
+html[data-theme-name^="serene"] :is(.card-box, .sel-summary, .toast) {
+  border-radius: var(--r-sm); border-color: var(--hairline);
+}
+html[data-theme-name^="serene"] .part-tag {
+  border-radius: var(--r-xs);
+}
+html[data-theme-name^="serene"] .room-title { color: var(--accent); display: inline-flex; align-items: center; gap: 8px; }
+html[data-theme-name^="serene"] .log-title { display: inline-flex; align-items: center; gap: 6px; }
 </style>
 </head>
 <body>
@@ -1002,7 +1068,12 @@ function applyState(st) {
   applyTheme(st.colors);
   if (relight) updateRoomLight();
 
-  document.getElementById("roomTitle").textContent = "🏠 " + st.room.name;
+  const isSereneRoom = (st.colors?.name || "").startsWith("serene");
+  const roomIco = (d, s = 17) => `<svg class="oit-ico" viewBox="0 0 24 24" width="${s}" height="${s}" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
+  const rTitle = document.getElementById("roomTitle");
+  if (isSereneRoom) rTitle.innerHTML = roomIco("M4 10.5L12 4L20 10.5V19A1 1 0 0 1 19 20H5A1 1 0 0 1 4 19Z M9.5 20V14H14.5V20", 17) + "<span></span>";
+  if (isSereneRoom) rTitle.lastChild.textContent = st.room.name;
+  else rTitle.textContent = "🏠 " + st.room.name;
   const themeEl = document.getElementById("roomTheme");
   themeEl.textContent = "[" + st.room.theme + (st.lock_tag || "") + "]";
   themeEl.hidden = !st.room.locked_inside && !st.lock_tag;
@@ -1043,7 +1114,10 @@ function applyState(st) {
   renderHands(st.hands, st.pending_actions);
   if (typeof syncSnapshotUI === "function") syncSnapshotUI();
   renderLogs(st.room.id, st.logs);
-  document.querySelector(".log-title").textContent = st.log_title || "📜 日志（即时）";
+  const logTitleEl = document.querySelector(".log-title");
+  const rawLogTitle = st.log_title || "日志（即时）";
+  if (isSereneRoom) logTitleEl.innerHTML = roomIco("M6 4H18Q20 4 20 6V19Q20 21 18 21H6Q4 21 4 19V6Q4 4 6 4 M8 2V6 M16 2V6 M8 11H16 M8 15H13", 14) + "<span>" + rawLogTitle.replace(/^[^\u4e00-\u9fa5A-Za-z0-9]+/, "").trim() + "</span>";
+  else logTitleEl.textContent = rawLogTitle;
 
   document.getElementById("busyLbl").textContent = st.busy_text || "";
   const clearLogs = document.getElementById("btnClearLogs");
@@ -1658,11 +1732,20 @@ function openWardrobeModal() {
     for (const item of byId.values()) {
       const isWorn = worn.some(current => current.id === item.id);
       const button = document.createElement("button");
-      button.className = "btn" + (isWorn ? " btn-accent" : "");
+      const isGift = /礼物|包裹|礼盒|纸箱|袋/.test(item.name || "");
+      button.className = "btn" + (isWorn ? " btn-accent" : "") + (isGift ? " is-gift" : "");
       button.style.cssText = "width:100%;text-align:left;white-space:normal;";
       const itemState = isWorn ? "worn" : item.state;
       const stateLabel = itemState === "dropped" ? " · 掉落" : itemState === "carried" ? " · 随身" : "";
-      button.textContent = `${isWorn ? "✓ " : ""}${item.name} [${item.coverage === "C" ? (labels.c || "遮盖性 C") : (labels.n || "非遮盖性 N")}]${isWorn ? " · " + (labels.worn || "当前穿着") : stateLabel}`;
+      const preview = document.createElement("div");
+      preview.className = "wardrobe-preview";
+      preview.innerHTML = isGift
+        ? '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9H20V13H4Z M5.5 13V20H18.5V13 M12 9V20 M12 9C10 9 7.5 8 7.5 6C7.5 4.4 9.6 4.4 12 9 M12 9C14 9 16.5 8 16.5 6C16.5 4.4 14.4 4.4 12 9"/></svg>'
+        : '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 6A2 2 0 1 1 14 4 M12 6L4 12.5V14.5H20V12.5Z"/></svg>';
+      const meta = document.createElement("div");
+      meta.className = "wardrobe-meta";
+      meta.textContent = `${isWorn ? "✓ " : ""}${item.name} [${item.coverage === "C" ? (labels.c || "遮盖性 C") : (labels.n || "非遮盖性 N")}]${isWorn ? " · " + (labels.worn || "当前穿着") : stateLabel}`;
+      button.append(preview, meta);
       button.addEventListener("click", async () => {
         const action = itemState === "worn" ? "remove" : itemState === "dropped" ? "pickup" : "wear";
         const result = await doAction({ type: "clothing_action", target_id: actorId, item_id: item.id, action });

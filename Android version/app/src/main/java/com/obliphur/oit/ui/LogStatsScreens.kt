@@ -389,16 +389,48 @@ private fun CalendarContent() {
                             val h = data[k] ?: 0.0
                             val sel = k == selectedKey
                             val future = d.isAfter(today)
-                            val tint = o.accent.copy(alpha = (h / (if (kind == "study") 8.0 else 24.0)).coerceIn(0.0, 1.0).toFloat() * 0.55f)
-                            Column(Modifier.fillMaxSize().background(o.card, RoundedCornerShape(6.dp))
-                                .background(tint, RoundedCornerShape(6.dp))
-                                .border(if (sel) 2.dp else 1.dp, if (sel || d == today) o.accent else o.border, RoundedCornerShape(6.dp))
-                                .clickable(enabled = !future) { selectedKey = k }
-                                .padding(4.dp)) {
-                                Text("${d.dayOfMonth}", fontSize = 12.sp, color = if (sel) o.accent else o.dim,
-                                    fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal)
-                                if (h > 0) Text(f1(h), fontSize = 13.sp, fontWeight = FontWeight.Bold, color = o.text,
-                                    modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+                            val intensity = (h / (if (kind == "study") 8.0 else 24.0)).coerceIn(0.0, 1.0).toFloat()
+                            if (o.isSerene) {
+                                val cellShape = RoundedCornerShape(OitRadii.sm)
+                                val cellBg = if (sel) o.accent else Color.Transparent
+                                val dayInk = if (sel) o.onAccent else if (d == today) o.accent else if (future) o.dim.copy(alpha = 0.48f) else o.text
+                                val rim = if (!sel && d == today) o.accent else Color.Transparent
+                                Column(
+                                    Modifier.fillMaxSize()
+                                        .background(cellBg, cellShape)
+                                        .border(if (!sel && d == today) 1.5.dp else 0.dp, rim, cellShape)
+                                        .clickable(enabled = !future) { selectedKey = k }
+                                        .padding(4.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center,
+                                ) {
+                                    Text("${d.dayOfMonth}", fontSize = 13.sp, color = dayInk,
+                                        style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"),
+                                        fontWeight = if (sel || d == today) FontWeight.SemiBold else FontWeight.Normal)
+                                    if (h > 0) {
+                                        Box(
+                                            Modifier.padding(top = 4.dp)
+                                                .size(width = 16.dp, height = 3.dp)
+                                                .background(
+                                                    if (sel) o.onAccent.copy(alpha = 0.78f)
+                                                    else o.accent.copy(alpha = 0.25f + intensity * 0.75f),
+                                                    RoundedCornerShape(999.dp),
+                                                )
+                                        )
+                                    }
+                                }
+                            } else {
+                                val tint = o.accent.copy(alpha = intensity * 0.55f)
+                                Column(Modifier.fillMaxSize().background(o.card, RoundedCornerShape(6.dp))
+                                    .background(tint, RoundedCornerShape(6.dp))
+                                    .border(if (sel) 2.dp else 1.dp, if (sel || d == today) o.accent else o.border, RoundedCornerShape(6.dp))
+                                    .clickable(enabled = !future) { selectedKey = k }
+                                    .padding(4.dp)) {
+                                    Text("${d.dayOfMonth}", fontSize = 12.sp, color = if (sel) o.accent else o.dim,
+                                        fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal)
+                                    if (h > 0) Text(f1(h), fontSize = 13.sp, fontWeight = FontWeight.Bold, color = o.text,
+                                        modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+                                }
                             }
                         }
                     }

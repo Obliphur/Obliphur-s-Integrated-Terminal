@@ -536,6 +536,23 @@ CSS = r"""
 .st-hits button:hover,.st-hits button:focus-visible{background:color-mix(in srgb,var(--accent) 12%,var(--bg));color:var(--accent);outline:0}
 .st-hits .st-line{padding:10px 12px;color:var(--text-dim);justify-content:center}
 .st-hit{outline:2px solid var(--accent);outline-offset:-2px;border-radius:8px;background:color-mix(in srgb,var(--accent) 7%,transparent)}
+html[data-theme-name^="serene"] .st-main{display:flex;flex-direction:column}
+html[data-theme-name^="serene"] .st-main .card{border-radius:var(--r-md);border-color:var(--hairline);box-shadow:var(--lift);padding:var(--sp-1) var(--sp-5)}
+html[data-theme-name^="serene"] .st-main .card.is-danger-zone{order:9;border-color:color-mix(in srgb,var(--danger) 28%,var(--hairline))}
+html[data-theme-name^="serene"] .st-line+.st-line{border-top-color:var(--hairline)}
+html[data-theme-name^="serene"] .st-editor input:not([type=checkbox]),
+html[data-theme-name^="serene"] .st-editor select,
+html[data-theme-name^="serene"] .st-actions button,
+html[data-theme-name^="serene"] .st-foot button{min-height:36px;border-radius:var(--r-sm)}
+html[data-theme-name^="serene"] .st-tabs{border-right-color:var(--hairline)}
+html[data-theme-name^="serene"] .st-tabs button{border-radius:var(--r-sm)}
+html[data-theme-name^="serene"] .st-tabs button.accent{background:var(--wash-strong);border-color:transparent;box-shadow:inset 3px 0 var(--accent)}
+html[data-theme-name^="serene"] .st-hit{outline:none;background:var(--wash);box-shadow:inset 3px 0 var(--accent);border-radius:var(--r-sm)}
+html[data-theme-name^="serene"] .st-search input{border-radius:var(--r-pill);border-color:var(--hairline)}
+html[data-theme-name^="serene"] .st-hits:not(:empty){border-radius:var(--r-md);box-shadow:var(--lift-float);border-color:var(--edge)}
+html[data-theme-name^="serene"] .st-foot{border-top-color:var(--hairline)}
+.st-theme-prev{display:inline-flex;align-items:center;gap:6px;padding:4px 8px;border-radius:8px;border:1px solid var(--border);flex:none}
+.st-theme-prev i{display:inline-block;width:12px;height:12px;border-radius:3px;border:1px solid rgba(128,128,128,.25)}
 /* 双栏工作区（对齐课程页 .workspace-shell）：左固定分类导航 + 右内容滚动区 */
 .st-shell{flex:1;min-height:0;display:grid;grid-template-columns:clamp(10.5em,18vw,13em) minmax(0,1fr);grid-template-rows:minmax(0,1fr);gap:clamp(12px,2vw,24px);align-items:stretch}
 .st-tabs{display:flex;flex-direction:column;gap:3px;min-width:0;min-height:0;overflow-y:auto;overflow-x:hidden;padding:2px 12px 6px 0;border-right:1px solid var(--border);scrollbar-gutter:stable}
@@ -776,6 +793,7 @@ function card(c){
   if(old?.contains(document.activeElement)&&document.activeElement.matches('input:not([type=checkbox]),textarea,select'))return;
   const box=document.createElement('section');box.className='card';box.sig=sig;
   renderCard(box,c);
+  if(box.querySelector('.st-actions button.danger') && !box.querySelector('input,select,textarea'))box.classList.add('is-danger-zone');
   if(old)old.replaceWith(box);else main.append(box);
 }
 function fields(group,rows){
@@ -835,6 +853,34 @@ if(m.fields.length){
   };
   state.filter();
   foot.lastChild.disabled=!m.pending;
+}
+// 主题页为全局与单页主题下拉框补充实时色板缩略预览。
+if(tab==='theme'){
+  const SWATCH={
+    serene:['#F6F7F9','#FFFFFF','#526DA5','#252B36'],
+    serene_dark:['#171A20','#20242C','#91ACE3','#E5E9F0'],
+    classic:['#ffffff','#f8f9fa','#2563eb','#1e293b'],
+    claude:['#faf9f5','#faf9f5','#c96442','#141413'],
+    claude_dark:['#262624','#30302e','#d97757','#f5f4ee'],
+    urban_will:['#000000','#061113','#a5f3ff','#e8f7f6'],
+    ops:['#1f2023','#2c2d31','#c8202f','#f2f2f2'],
+    urban:['#000000','#061113','#a5f3ff','#e8f7f6'],
+  };
+  for(const sel of main.querySelectorAll('select[data-key]')){
+    if(!/THEME/i.test(sel.dataset.key))continue;
+    let prev=sel.parentElement.querySelector('.st-theme-prev');
+    const paint=()=>{
+      const pal=SWATCH[sel.value];
+      if(!pal){prev?.remove();prev=null;return}
+      if(!prev){prev=document.createElement('span');prev.className='st-theme-prev';sel.parentElement.prepend(prev)}
+      prev.style.background=pal[0];
+      prev.replaceChildren();
+      for(const col of pal.slice(1)){const sw=document.createElement('i');sw.style.background=col;prev.append(sw)}
+      prev.title='主题预览：'+sel.value;
+    };
+    sel.addEventListener('change',paint);
+    paint();
+  }
 }
 // 页脚决定滚动区的实际高度，在它就位后恢复位置，避免页尾向上跳。
 if(changed){

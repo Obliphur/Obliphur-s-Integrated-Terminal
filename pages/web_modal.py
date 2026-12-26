@@ -15,6 +15,17 @@ from typing import Any, Callable
 
 import config
 from pages.webview2_host import LocalWebServer
+from themes.serene_web import CSS as SERENE_CSS
+
+
+def theme_root_attrs() -> str:
+    """为独立弹窗 HTML 根节点生成主题与像素字体属性。"""
+    import html
+    name = html.escape(str(config.page_theme_name(None) or config.THEME or ""), quote=True)
+    info = config.page_theme_colors(None)
+    dark = "dark" if info["dark"] else "light"
+    pixel = "1" if info["pixel"] else "0"
+    return f'data-theme="{dark}" data-theme-name="{name}" data-pixel="{pixel}"'
 
 
 def theme_css_vars() -> str:
@@ -176,7 +187,7 @@ def open_custom_window(
 
 
 _FORM_HTML = r"""<!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" __ATTRS__>
 <head>
 <meta charset="utf-8" />
 <title>OIT</title>
@@ -184,7 +195,7 @@ _FORM_HTML = r"""<!doctype html>
   :root { __VARS__ }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body { height: 100%; background: var(--bg); color: var(--text);
-    font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif; font-size: 13.5px; }
+    font-family: "Inter", "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif; font-size: 13.5px; }
   body { display: flex; flex-direction: column; padding: 18px 20px; gap: 12px; }
   .head { font-size: 16px; font-weight: 700; }
   .msg { font-size: 13px; color: var(--dim); line-height: 1.5; white-space: pre-wrap; }
@@ -207,6 +218,14 @@ _FORM_HTML = r"""<!doctype html>
   }
   button.primary { background: var(--accent-fill); border-color: var(--accent-fill); color: var(--on-accent); font-weight: 600; }
   button.danger { background: var(--danger); border-color: var(--danger); color: #fff; font-weight: 600; }
+""" + SERENE_CSS + r"""
+  html[data-theme-name^="serene"] { --bg-card: var(--card); --text-dim: var(--dim); --text-strong: var(--text); }
+  html[data-theme-name^="serene"] body { padding: var(--sp-5) var(--sp-6); gap: var(--sp-4); }
+  html[data-theme-name^="serene"] .head { font-size: 17px; padding-bottom: var(--sp-3); border-bottom: 1px solid var(--hairline); }
+  html[data-theme-name^="serene"] .fields { gap: var(--sp-3); }
+  html[data-theme-name^="serene"] .field { gap: var(--sp-1); }
+  html[data-theme-name^="serene"] .actions { gap: var(--sp-2); padding-top: var(--sp-3); border-top-color: var(--hairline); }
+  html[data-theme-name^="serene"] button { padding: var(--sp-2) var(--sp-4); min-height: 36px; border-color: var(--edge); }
 </style>
 </head>
 <body>
@@ -338,7 +357,11 @@ def run_form_modal(
     result: dict[str, Any] = {"values": None}
 
     def _html(tok: str) -> str:
-        return _FORM_HTML.replace("__VARS__", theme_css_vars()).replace("__TOKEN__", json.dumps(tok))
+        return (
+            _FORM_HTML.replace("__ATTRS__", theme_root_attrs())
+            .replace("__VARS__", theme_css_vars())
+            .replace("__TOKEN__", json.dumps(tok))
+        )
 
     def _state() -> dict[str, Any]:
         buttons = []
@@ -397,7 +420,7 @@ def prompt_text_async(title: str, message: str, on_done: Callable[[str], None], 
 
 
 _IMAGE_HTML = r"""<!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" __ATTRS__>
 <head>
 <meta charset="utf-8" />
 <title>图片预览</title>
@@ -407,6 +430,8 @@ _IMAGE_HTML = r"""<!doctype html>
     display: flex; align-items: center; justify-content: center; overflow: hidden; }
   img { max-width: 96vw; max-height: 94vh; object-fit: contain; border-radius: 10px;
     box-shadow: 0 12px 32px rgba(0,0,0,.28); }
+""" + SERENE_CSS + r"""
+  html[data-theme-name^="serene"] img { border-radius: var(--r-md); box-shadow: var(--lift-float); }
 </style>
 </head>
 <body>
@@ -431,7 +456,7 @@ def show_image_modal(image_path: str, title: str = "图片预览"):
 
     return open_custom_window(
         title=title,
-        html_provider=lambda tok: _IMAGE_HTML.replace("__VARS__", theme_css_vars()).replace(
+        html_provider=lambda tok: _IMAGE_HTML.replace("__ATTRS__", theme_root_attrs()).replace("__VARS__", theme_css_vars()).replace(
             "__TOKEN_RAW__", urllib.parse.quote(tok)
         ),
         get_state=lambda: {"path": p},

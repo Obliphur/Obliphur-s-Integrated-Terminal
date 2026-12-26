@@ -713,10 +713,42 @@ fun Root(act: MainActivity, pageRequest: MutableStateFlow<String?>) {
             var sidebarDragging by remember { mutableStateOf(false) }
             ModalNavigationDrawer(drawerState = drawer, gesturesEnabled = !sidebarDragging && !immersive, drawerContent = {
                 ModalDrawerSheet(drawerContainerColor = sideBg) {
-                    Text("OIT", fontWeight = FontWeight.Bold, fontSize = 20.sp, color = cp?.text ?: o.text,
-                        modifier = Modifier.padding(20.dp))
-                    HorizontalDivider(color = cp?.line ?: o.border)
-                    Spacer(Modifier.height(8.dp))
+                    if (cp == null && o.isSerene) {
+                        androidx.compose.foundation.layout.Row(
+                            Modifier.padding(horizontal = 20.dp, vertical = 18.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            androidx.compose.foundation.Canvas(Modifier.size(24.dp)) {
+                                val sw = size.width * 0.068f
+                                drawRoundRect(
+                                    color = o.accent.copy(alpha = 0.42f),
+                                    topLeft = androidx.compose.ui.geometry.Offset(size.width * 0.1f, size.height * 0.1f),
+                                    size = androidx.compose.ui.geometry.Size(size.width * 0.8f, size.height * 0.8f),
+                                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.width * 0.25f),
+                                    style = androidx.compose.ui.graphics.drawscope.Stroke(sw),
+                                )
+                                drawCircle(
+                                    color = o.accent,
+                                    radius = size.width * 0.21f,
+                                    style = androidx.compose.ui.graphics.drawscope.Stroke(sw * 1.1f),
+                                )
+                            }
+                            Text(
+                                "OIT",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 18.sp,
+                                letterSpacing = 4.sp,
+                                color = o.strong,
+                                modifier = Modifier.padding(start = 10.dp),
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                    } else {
+                        Text("OIT", fontWeight = FontWeight.Bold, fontSize = 20.sp, color = cp?.text ?: o.text,
+                            modifier = Modifier.padding(20.dp))
+                        HorizontalDivider(color = cp?.line ?: o.border)
+                        Spacer(Modifier.height(8.dp))
+                    }
                     SidebarNavList(
                         pages = pages,
                         order = sidebarOrder,

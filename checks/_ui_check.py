@@ -60,4 +60,16 @@ config.PAGE_THEME_TIMER = "serene_dark"
 assert config.web_theme_payload("timer")["dark"]
 assert not config.web_theme_payload("net")["dark"]
 config.PAGE_THEME_TIMER = ""
+
+# 静谧公共规范必须严格限定在 serene 作用域下，不污染都市之意等老主题。
+from themes import serene_web
+for tok in ("--r-xs: 6px", "--r-sm: 10px", "--r-md: 16px", "--r-lg: 24px", "--focus-ring", "--lift-float", "scrollbar-color", "prefers-reduced-motion"):
+    assert tok in serene_web.CSS, f"missing serene token: {tok}"
+for line in serene_web.CSS.splitlines():
+    s = line.strip()
+    if "border-radius" in s and not s.startswith((".oit-skel",)):
+        assert any(k in s for k in ("var(--r-", "var(--focus-ring")) or s.startswith("border-radius: var(--r-"), s
+for icon_key in ("timer", "net", "net_off", "log", "calendar", "stats", "course", "comm", "settings", "contract", "prescript", "room"):
+    assert icon_key in serene_web.SVG_ICONS and "<svg" in serene_web.svg_icon(icon_key), icon_key
+assert "urban_will" not in serene_web.CSS
 print("contract page UI check OK")

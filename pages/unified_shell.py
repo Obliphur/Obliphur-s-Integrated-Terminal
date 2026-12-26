@@ -19,6 +19,7 @@ from typing import Any, Callable
 from pages.webview2_host import LocalWebServer
 
 from themes import THEMES
+from themes.serene_web import CSS as SERENE_CSS, SVG_ICONS
 
 _SHELL_HTML = r"""<!doctype html>
 <html lang="zh-CN">
@@ -118,13 +119,18 @@ _SHELL_HTML = r"""<!doctype html>
     border-right: 1px solid var(--border);
     display: flex; flex-direction: column;
     padding: 16px 12px 14px; gap: 4px;
-    overflow-y: auto; user-select: none;
+    overflow-y: auto; overflow-x: hidden; user-select: none;
+    transition: width 200ms cubic-bezier(.22, .61, .36, 1),
+                flex-basis 200ms cubic-bezier(.22, .61, .36, 1),
+                padding 200ms cubic-bezier(.22, .61, .36, 1);
   }
   .brand {
-    display: flex; flex-direction: column; gap: 3px;
+    display: flex; align-items: center; gap: 10px;
     padding: 4px 10px 14px; margin-bottom: 6px;
     border-bottom: 1px solid var(--border);
   }
+  .brand-emblem { display: none; width: 22px; height: 22px; flex: none; color: var(--accent); }
+  .brand-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
   .brand-mark {
     font-size: 15px; font-weight: 800; letter-spacing: 0.14em;
     color: var(--accent-fill); line-height: 1.2;
@@ -242,25 +248,74 @@ _SHELL_HTML = r"""<!doctype html>
     padding: 10px 28px; border-radius: 10px; font: inherit; font-size: 14.5px; font-weight: 700;
     cursor: pointer;
   }
+""" + SERENE_CSS + r"""
   html[data-theme-name^="serene"] {
     --bg-sub:var(--bg); --accent-fill:var(--accent); --brand-sub:var(--text-dim);
     --border-strong:var(--text-dim); --nav-active-fg:var(--accent);
     --bg-hover:color-mix(in srgb,var(--accent) 6%,var(--bg-card));
-    --bg-active:color-mix(in srgb,var(--accent) 12%,var(--bg-card));
+    --bg-active:color-mix(in srgb,var(--accent) 11%,var(--bg-card));
   }
-  html[data-theme-name^="serene"] .nav-btn { display:flex; align-items:center; gap:10px; border-radius:10px; }
+  html[data-theme-name^="serene"] .nav-btn { display:flex; align-items:center; gap:10px; border-radius:var(--r-sm); padding: 9px 12px 9px 14px; }
   html[data-theme-name^="serene"] .nav-btn.active { border-color:transparent; }
+  html[data-theme-name^="serene"] .nav-btn::before { left: 2px; width: 3px; border-radius: var(--r-pill); }
+  html[data-theme-name^="serene"] .nav-btn.active::before { height: 18px; }
+  html[data-theme-name^="serene"] .sidebar { border-right-color: var(--hairline); padding: var(--sp-4) var(--sp-3); }
+  html[data-theme-name^="serene"] .brand { border-bottom-color: transparent; padding: var(--sp-1) var(--sp-2) var(--sp-3); margin-bottom: var(--sp-1); }
+  html[data-theme-name^="serene"] .brand-emblem { display: block; }
+  html[data-theme-name^="serene"] .brand-mark { color: var(--text-strong); letter-spacing: .24em; font-weight: 700; font-size: 14px; }
+  html[data-theme-name^="serene"] .divider { background: transparent; height: 0; margin: var(--sp-3) 0; }
+  html[data-theme-name^="serene"] .app-shell[data-nav="rail"] .sidebar { width: 60px; flex-basis: 60px; padding: var(--sp-3) 6px; }
+  html[data-theme-name^="serene"] .app-shell[data-nav="rail"] .nav-btn { padding: 10px 0; }
+  html[data-theme-name^="serene"] .app-shell[data-nav="rail"] .nav-btn::before { left: 0; }
   .nav-btn svg { width:18px; height:18px; flex:none; fill:none; stroke:currentColor; stroke-width:1.75; stroke-linejoin:round; stroke-linecap:round; }
-  html[data-theme-name^="serene"] .brand-mark { color:var(--accent); letter-spacing:.2em; }
-  html[data-theme-name^="serene"] .modal-backdrop { backdrop-filter:blur(4px); }
+  html[data-theme-name^="serene"] .modal-backdrop { backdrop-filter:blur(6px); background: color-mix(in srgb, var(--text-strong) 26%, transparent); }
+  html[data-theme-name^="serene"] .modal-backdrop.open .modal-box { animation: oitModalIn var(--dur-mid) var(--ease-calm); }
+  @keyframes oitModalIn { from { opacity: 0; transform: translateY(8px) scale(.985); } to { opacity: 1; transform: translateY(0) scale(1); } }
+  @keyframes oitToastIn { from { opacity: 0; transform: translateX(12px); } to { opacity: 1; transform: translateX(0); } }
+  @keyframes oitToastBar { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+  html[data-theme-name^="serene"] .toast-card {
+    position: relative; overflow: hidden; padding: var(--sp-3) var(--sp-4) calc(var(--sp-3) + 2px);
+    border-radius: var(--r-sm); border-color: var(--hairline);
+    animation: oitToastIn var(--dur-mid) var(--ease-calm);
+  }
+  .toast-bar { display: none; }
+  html[data-theme-name^="serene"] .toast-bar {
+    display: block; position: absolute; left: 0; right: 0; bottom: 0; height: 2px;
+    background: var(--accent); opacity: .55; transform-origin: left center;
+    animation: oitToastBar var(--toast-ms, 4200ms) linear forwards;
+  }
+  html[data-theme-name^="serene"] .toast-card.success .toast-bar { background: #2e8b57; }
+  html[data-theme-name^="serene"] .toast-card.warn .toast-bar { background: #d97706; }
+  html[data-theme-name^="serene"] .toast-card.error .toast-bar { background: #dc2626; }
+  html[data-theme-name^="serene"] .toast-card:hover .toast-bar { animation-play-state: paused; }
+  html[data-theme-name^="serene"] :is(#navMode, #navRestore, .modal-input, .modal-btn, .sleep-wake) { border-radius:var(--r-sm); }
+  html[data-theme-name^="serene"] #navMode { border-color: var(--hairline); background: var(--bg); font-size: 12.5px; color: var(--text-dim); padding: 6px var(--sp-2); }
+  html[data-theme-name^="serene"] #navRestore { border-color: var(--hairline); box-shadow: var(--lift); padding: 10px 6px; border-left: 0; border-radius: 0 var(--r-sm) var(--r-sm) 0; }
+  html[data-theme-name^="serene"] .modal-box { padding: var(--sp-5) var(--sp-6); gap: var(--sp-4); border-radius: var(--r-md); }
+  html[data-theme-name^="serene"] .modal-title { padding-bottom: var(--sp-3); border-bottom: 1px solid var(--hairline); font-size: 16.5px; }
+  html[data-theme-name^="serene"] .modal-body { line-height: 1.65; color: var(--text); }
+  html[data-theme-name^="serene"] .modal-actions { padding-top: var(--sp-3); border-top: 1px solid var(--hairline); gap: var(--sp-2); }
+  html[data-theme-name^="serene"] .modal-btn { min-height: 36px; padding: var(--sp-2) var(--sp-4); border-color: var(--edge); background: var(--bg-card); }
+  html[data-theme-name^="serene"] .modal-btn:hover { background: var(--wash-soft); }
+  html[data-theme-name^="serene"] .modal-btn.primary:hover { filter: brightness(1.06); background: var(--accent-fill); }
+  html[data-theme-name^="serene"] .modal-btn.danger:hover { filter: brightness(1.06); background: #dc2626; }
+  html[data-theme-name^="serene"] .empty-state { color: var(--text-dim); }
+  .empty-art { display: none; }
+  html[data-theme-name^="serene"] .empty-art { display: block; width: 52px; height: 52px; color: color-mix(in srgb, var(--accent) 44%, var(--text-dim)); opacity: .78; }
 </style>
 </head>
 <body>
 <div class="app-shell">
   <aside class="sidebar">
     <div class="brand">
-      <span class="brand-mark">OIT</span>
-
+      <svg class="brand-emblem" viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="2.5" y="2.5" width="19" height="19" rx="6" fill="none" stroke="currentColor" stroke-width="1.6" opacity=".42"/>
+        <circle cx="12" cy="12" r="5" fill="none" stroke="currentColor" stroke-width="1.75"/>
+        <path d="M12 4.5V6.5 M12 17.5V19.5 M4.5 12H6.5 M17.5 12H19.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" opacity=".68"/>
+      </svg>
+      <div class="brand-text">
+        <span class="brand-mark">OIT</span>
+      </div>
     </div>
     <select id="navMode" aria-label="本页侧边栏" title="本页侧边栏">
       <option value="auto">自动</option><option value="wide">展开</option>
@@ -268,9 +323,16 @@ _SHELL_HTML = r"""<!doctype html>
     </select>
     <div id="navList"></div>
   </aside>
-  <button id="navRestore" title="展开侧边栏" aria-label="展开侧边栏">›</button>
+  <button id="navRestore" title="展开侧边栏" aria-label="展开侧边栏"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6L15 12L9 18"/></svg></button>
   <main class="stage" id="stage">
-    <div class="empty-state" id="emptyState">正在加载页面…</div>
+    <div class="empty-state" id="emptyState">
+      <svg class="empty-art" viewBox="0 0 56 56" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="8" y="10" width="40" height="36" rx="8" opacity=".45"/>
+        <path d="M16 20H40 M16 28H32 M16 36H26" opacity=".65"/>
+        <circle cx="40" cy="36" r="5" opacity=".8"/>
+      </svg>
+      <span id="emptyText">正在加载页面…</span>
+    </div>
   </main>
 </div>
 <div id="toastStack" class="toast-stack"></div>
@@ -304,17 +366,7 @@ async function apiPost(payload) {
   return await res.json();
 }
 
-const navPaths = {
-  timer: 'M9 2H15 M12 2V5 M19 6L17.5 7.5 M20 13A8 8 0 1 1 4 13A8 8 0 1 1 20 13 M12 13L15 10',
-  net: 'M2 9Q12 0 22 9 M5 12Q12 5.5 19 12 M8 15Q12 11 16 15 M12 18V19',
-  log: 'M6 4H18Q20 4 20 6V19Q20 21 18 21H6Q4 21 4 19V6Q4 4 6 4 M8 2V6 M16 2V6 M8 11H16 M8 15H13',
-  stats: 'M4 3V20H21 M9 16V11 M14 16V5 M19 16V8',
-  course: 'M12 6Q7 3 2 5V19Q7 17 12 20Q17 17 22 19V5Q17 3 12 6V20',
-  comm: 'M7 18L3 21V7Q3 4 6 4H18Q21 4 21 7V15Q21 18 18 18H7 M8 9H16 M8 13H13',
-  settings: 'M3 7H6 M10 7H21 M3 17H14 M18 17H21 M10 7A2 2 0 1 1 6 7A2 2 0 1 1 10 7 M18 17A2 2 0 1 1 14 17A2 2 0 1 1 18 17',
-  contract: 'M5 3H15L19 7V21H5Z M14 3V8H19 M9 14L11 16L15 12',
-  prescript: 'M6 3H19V17Q19 21 15 21H6Q3 21 3 17H14Q14 21 16 21 M6 17V3 M10 8H15 M10 12H14',
-};
+const navPaths = __SVG_ICONS__;
 function applyTheme(t) {
   if (!t) return;
   const root = document.documentElement;
@@ -335,15 +387,22 @@ function renderToasts(list) {
     seenToasts.add(t.id);
     const el = document.createElement('div');
     el.className = 'toast-card ' + (t.kind || 'info');
-    el.textContent = t.text || '';
+    const ms = Math.max(1200, Number(t.timeout || 4200));
+    el.style.setProperty('--toast-ms', ms + 'ms');
+    const txt = document.createElement('div');
+    txt.textContent = t.text || '';
+    const bar = document.createElement('div');
+    bar.className = 'toast-bar';
+    el.append(txt, bar);
+    let timer = null;
     const drop = () => {
+      if (timer) { clearTimeout(timer); timer = null; }
       el.remove();
       apiPost({ type: 'toast_dismiss', id: t.id }).catch(() => {});
     };
     el.onclick = drop;
     stack.appendChild(el);
-    const ms = Math.max(1200, Number(t.timeout || 4200));
-    setTimeout(drop, ms);
+    timer = setTimeout(drop, ms);
   }
 }
 
@@ -499,7 +558,8 @@ function showFrame(key) {
   }
   if (!p || !p.url) {
     empty.style.display = 'flex';
-    empty.textContent = p ? (p.label + '（未挂载 URL）') : '暂无可用页面';
+    const et = document.getElementById('emptyText');
+    if (et) et.textContent = p ? (p.label + '（未挂载 URL）') : '暂无可用页面';
     return;
   }
   empty.style.display = 'none';
@@ -595,7 +655,11 @@ class UnifiedWebShellServer:
         self._modal_events: dict[int, tuple[threading.Event, dict[str, Any]]] = {}
         self._modal_callbacks: dict[int, dict[str, Callable[[], Any] | None]] = {}
         self._server = LocalWebServer(
-            html_provider=lambda tok: _SHELL_HTML.replace("__TOKEN__", json.dumps(tok)).replace("__TOKEN_RAW__", urllib.parse.quote(tok)),
+            html_provider=lambda tok: (
+                _SHELL_HTML.replace("__TOKEN__", json.dumps(tok))
+                .replace("__TOKEN_RAW__", urllib.parse.quote(tok))
+                .replace("__SVG_ICONS__", json.dumps(SVG_ICONS, ensure_ascii=False))
+            ),
             get_state=self.get_state,
             handle_action=self.handle_action,
             thread_name="oit-unified-shell",

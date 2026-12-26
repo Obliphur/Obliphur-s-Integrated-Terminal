@@ -201,11 +201,29 @@ class TimerPage(WebHostBase):
         is_running = app.state == config.RUNNING
         is_break = app.state == config.ON_BREAK
         is_ready_break = app.state == config.READY_BREAK
+        is_paused = is_running and getattr(app, "_pause_mono", None) is not None
         is_idle = outing is None and not is_running and not is_break and not is_ready_break
         break_locked = bool(app._break_locked()) if is_break else False
+        status_txt = str(app.lbl_status.cget("text") or "")
+        peers_warn = peers_fg == COLORS.get("warn")
+        if "超时" in status_txt or "超额" in status_txt or dot_color == COLORS.get("danger"):
+            phase = "over"
+        elif peers_warn or "警告" in status_txt or dot_color == COLORS.get("warn") and not is_break:
+            phase = "warn"
+        elif outing is not None:
+            phase = "free"
+        elif is_break or is_ready_break:
+            phase = "break"
+        elif is_paused:
+            phase = "idle"
+        elif is_running:
+            phase = "study"
+        else:
+            phase = "idle"
         return {
             "colors": config.web_theme_payload("timer"),
             "title": tr("⏱  Focus Timer"),
+            "phase": phase,
             "dot_color": dot_color,
             "status": str(app.lbl_status.cget("text") or ""),
             "time_text": str(app.lbl_time.cget("text") or "0.00 min"),
@@ -533,11 +551,69 @@ _TIMER_HTML = r"""<!DOCTYPE html>
     .flavor { padding-top: 4px; font-size: 11.5px; }
   }
 """ + SERENE_CSS + r"""
-html[data-theme-name^="serene"] .stage { background: radial-gradient(ellipse at 50% 43%,color-mix(in srgb,var(--ambient,var(--accent)) 10%,transparent),transparent 70%); }
-html[data-theme-name^="serene"] .card { border-radius:24px; border-color:var(--edge); }
-html[data-theme-name^="serene"] .big-time { letter-spacing:-.025em; line-height:1.22; }
-html[data-theme-name^="serene"] .status-dot { box-shadow:0 0 0 4px color-mix(in srgb,var(--ambient,var(--accent)) 13%,transparent); }
-html[data-theme-name^="serene"] .flavor { letter-spacing:.05em; }
+/* ── P2 · 计时界面 6 档低饱和状态环境色（雾蓝/鼠尾草绿/淡紫/银灰/琥珀/暗红） ── */
+html[data-theme-name="serene"] { --amb-study:#5d7eb0; --amb-break:#5b8c72; --amb-free:#7d6ca3; --amb-idle:#8d98a6; --amb-warn:#b88437; --amb-over:#9a444c; }
+html[data-theme-name="serene_dark"] { --amb-study:#8aa8d6; --amb-break:#8ec2a6; --amb-free:#b5a4d8; --amb-idle:#909aa8; --amb-warn:#d9b06e; --amb-over:#d68890; }
+html[data-theme-name^="serene"] { --ambient: var(--amb-idle); }
+html[data-theme-name^="serene"][data-phase="study"] { --ambient: var(--amb-study); }
+html[data-theme-name^="serene"][data-phase="break"] { --ambient: var(--amb-break); }
+html[data-theme-name^="serene"][data-phase="free"] { --ambient: var(--amb-free); }
+html[data-theme-name^="serene"][data-phase="idle"] { --ambient: var(--amb-idle); }
+html[data-theme-name^="serene"][data-phase="warn"] { --ambient: var(--amb-warn); }
+html[data-theme-name^="serene"][data-phase="over"] { --ambient: var(--amb-over); }
+html[data-theme-name^="serene"] .stage {
+  background: radial-gradient(ellipse 68% 58% at 50% 42%, color-mix(in srgb, var(--ambient) 11%, transparent), transparent 72%);
+  transition: background 480ms var(--ease-calm);
+}
+html[data-theme-name^="serene"] .card {
+  border-radius: var(--r-lg);
+  border-color: color-mix(in srgb, var(--ambient) 16%, var(--hairline));
+  padding: clamp(32px, 5.5vh, 48px) clamp(28px, 4.5vw, 48px) clamp(24px, 4vh, 36px);
+  gap: var(--sp-3);
+}
+html[data-theme-name^="serene"] .big-time {
+  font-size: clamp(48px, 8.2vw, 72px);
+  font-weight: 560;
+  letter-spacing: -.03em;
+  line-height: 1.12;
+  color: var(--text-strong);
+  font-variant-numeric: tabular-nums;
+}
+html[data-theme-name^="serene"] .status-row {
+  cursor: pointer;
+  user-select: none;
+  border-color: var(--hairline);
+  background: color-mix(in srgb, var(--ambient) 8%, var(--bg-card));
+  color: var(--text);
+  padding: 5px var(--sp-3);
+  border-radius: var(--r-pill);
+  transition: background var(--dur-mid) var(--ease-calm), border-color var(--dur-mid) var(--ease-calm);
+}
+html[data-theme-name^="serene"] .status-dot {
+  background: var(--ambient) !important;
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--ambient) 15%, transparent);
+}
+@keyframes oitBreath {
+  0%, 100% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--ambient) 14%, transparent); opacity: .88; }
+  50% { box-shadow: 0 0 0 8px color-mix(in srgb, var(--ambient) 6%, transparent); opacity: 1; }
+}
+html[data-theme-name^="serene"]:not([data-breath="off"]) .status-dot {
+  animation: oitBreath 3.4s ease-in-out infinite;
+}
+html[data-theme-name^="serene"] .meta-stack { border-top-color: var(--hairline); padding-top: var(--sp-4); margin-top: var(--sp-3); }
+html[data-theme-name^="serene"] .today-text {
+  background: var(--wash-soft); border-color: var(--hairline); color: var(--text);
+  font-variant-numeric: tabular-nums; letter-spacing: .01em; padding: var(--sp-1) var(--sp-3);
+}
+html[data-theme-name^="serene"] .peers-text { border-radius: var(--r-sm); border-color: var(--hairline); font-variant-numeric: tabular-nums; }
+html[data-theme-name^="serene"] .btn { border-radius: var(--r-sm); border-color: var(--hairline); }
+html[data-theme-name^="serene"] .btn-accent {
+  background: var(--accent-fill); border-color: var(--accent-fill);
+  padding: 11px 28px; box-shadow: 0 6px 18px -8px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+html[data-theme-name^="serene"] .btn-subtle { color: var(--text-dim); opacity: .82; }
+html[data-theme-name^="serene"] .flavor { letter-spacing: .06em; padding: var(--sp-4) 0 var(--sp-1); line-height: 1.75; }
+html[data-theme-name^="serene"] .web-toast { border-radius: var(--r-sm); box-shadow: var(--lift-float); }
 </style>
 </head>
 <body>
@@ -618,11 +694,33 @@ function applyColors(c) {
   document.documentElement.setAttribute('data-pixel', c.pixel ? '1' : '0');
 }
 
+const TIMER_ICO = '<svg class="oit-ico" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="margin-right:8px"><path d="M9 2H15 M12 2V5 M19 6L17.5 7.5 M20 13A8 8 0 1 1 4 13A8 8 0 1 1 20 13 M12 13L15 10"/></svg>';
+try {
+  if (localStorage.getItem('oitBreathOff') === '1') document.documentElement.dataset.breath = 'off';
+} catch (_) {}
+const statusRowEl = document.querySelector('.status-row');
+if (statusRowEl) {
+  statusRowEl.title = '点击切换状态呼吸效果';
+  statusRowEl.onclick = () => {
+    const off = document.documentElement.dataset.breath === 'off';
+    if (off) delete document.documentElement.dataset.breath;
+    else document.documentElement.dataset.breath = 'off';
+    try { localStorage.setItem('oitBreathOff', off ? '0' : '1'); } catch (_) {}
+  };
+}
+
 function render(s) {
   if (!s) return;
   applyColors(s.colors);
-  $('title').textContent = s.title || '';
-  document.documentElement.style.setProperty('--ambient',s.dot_color || 'var(--accent)');
+  const serene = (s.colors?.name || '').startsWith('serene');
+  const titleText = s.title || '';
+  if (serene) {
+    $('title').innerHTML = TIMER_ICO + titleText.replace(/^[^\u4e00-\u9fa5A-Za-z0-9]+/, '').trim();
+  } else {
+    $('title').textContent = titleText;
+  }
+  document.documentElement.dataset.phase = s.phase || 'idle';
+  if (!serene) document.documentElement.style.setProperty('--ambient', s.dot_color || 'var(--accent)');
   $('dot').style.background = s.dot_color || 'var(--text-dim)';
   $('status').textContent = s.status || '';
   $('timeText').textContent = s.time_text || '';

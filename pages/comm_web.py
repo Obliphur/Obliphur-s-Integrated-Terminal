@@ -601,13 +601,96 @@ _COMM_HTML = r"""<!DOCTYPE html>
     color: var(--text);
   }
 """ + SERENE_CSS + r"""
-html[data-theme-name^="serene"] .msg-row:not(.mine) .bubble { border-radius:6px 16px 16px 16px; border-color:var(--border); }
-html[data-theme-name^="serene"] .msg-row.mine .bubble { border-radius:16px 6px 16px 16px; }
-html[data-theme-name^="serene"] .msg-row.followup:not(.mine) .bubble { border-bottom-left-radius:6px; }
-html[data-theme-name^="serene"] .msg-row.mine.followup .bubble { border-bottom-right-radius:6px; }
-html[data-theme-name^="serene"] .avatar { box-shadow:0 0 0 2px var(--bg-card),0 0 0 3px var(--edge); }
-html[data-theme-name^="serene"] .avatar:not(.mine) { box-shadow:0 0 0 2px var(--bg-card),0 0 0 3px var(--persona-ring,var(--edge)); }
-html[data-theme-name^="serene"] .bubble { line-height:1.72; }
+/* ── P4 · 沟通界面精修（弱化边框 / 成组圆角 / 整体输入容器 / 三点输入 / 日期分隔 / 人设印象色） ── */
+html[data-theme-name^="serene"] {
+  --persona-ring: var(--edge);
+  --persona-tint: var(--accent);
+}
+html[data-theme-name^="serene"] .hdr-title { display:inline-flex; align-items:center; gap:8px; }
+html[data-theme-name^="serene"] .hdr-title::after {
+  content:""; width:6px; height:6px; border-radius:50%; background:var(--persona-tint); opacity:.82;
+}
+html[data-theme-name^="serene"] .msg-row { gap:var(--sp-3); }
+html[data-theme-name^="serene"] .msg-row.followup { margin-top:-8px; }
+html[data-theme-name^="serene"] .msg-row:not(.mine) .bubble {
+  border-radius:var(--r-xs) var(--r-md) var(--r-md) var(--r-md);
+  border-color:var(--hairline);
+  box-shadow:0 1px 2px var(--depth);
+}
+html[data-theme-name^="serene"] .msg-row.mine .bubble {
+  border-radius:var(--r-md) var(--r-xs) var(--r-md) var(--r-md);
+}
+html[data-theme-name^="serene"] .msg-row.followup:not(.mine) .bubble {
+  border-top-left-radius:var(--r-xs);
+  border-bottom-left-radius:var(--r-xs);
+}
+html[data-theme-name^="serene"] .msg-row.mine.followup .bubble {
+  border-top-right-radius:var(--r-xs);
+  border-bottom-right-radius:var(--r-xs);
+}
+html[data-theme-name^="serene"] .bubble {
+  line-height:1.72; padding:10px 14px;
+  transition:box-shadow var(--dur-fast) var(--ease-calm), border-color var(--dur-fast) var(--ease-calm);
+}
+html[data-theme-name^="serene"] .bubble-img { border-radius:var(--r-xs); }
+html[data-theme-name^="serene"] .avatar {
+  border-radius:var(--r-sm); border:0;
+  box-shadow:0 0 0 2px var(--bg-card), 0 0 0 3.5px var(--edge);
+}
+html[data-theme-name^="serene"] .avatar:not(.mine) {
+  box-shadow:0 0 0 2px var(--persona-inner, var(--bg-card)), 0 0 0 3.5px var(--persona-ring);
+}
+html[data-theme-name^="serene"] .msg-time {
+  font-variant-numeric:tabular-nums; margin-top:4px; padding:0 2px; font-size:11px;
+}
+html[data-theme-name^="serene"] .date-sep {
+  display:flex; align-items:center; gap:var(--sp-3);
+  margin:var(--sp-2) 0; color:var(--text-dim); font-size:11.5px;
+  font-variant-numeric:tabular-nums; letter-spacing:.03em;
+}
+html[data-theme-name^="serene"] .date-sep::before,
+html[data-theme-name^="serene"] .date-sep::after {
+  content:""; flex:1; height:1px; background:var(--hairline);
+}
+.date-sep { display:none; }
+html[data-theme-name^="serene"] .composer-box {
+  border-radius:var(--r-md); border-color:var(--hairline);
+  background:var(--bg-card); box-shadow:var(--lift); padding:var(--sp-2) var(--sp-3);
+}
+html[data-theme-name^="serene"] .composer-box:focus-within {
+  border-color:color-mix(in srgb, var(--accent) 62%, var(--border));
+  box-shadow:var(--focus-ring), var(--lift);
+}
+html[data-theme-name^="serene"] .tools-bar { border-bottom-color:var(--hairline); gap:2px; }
+html[data-theme-name^="serene"] .btn-tool { display:inline-flex; align-items:center; gap:5px; border-radius:var(--r-xs); }
+html[data-theme-name^="serene"] .invite-chip,
+html[data-theme-name^="serene"] .pending-thumb-wrap,
+html[data-theme-name^="serene"] .toast { border-radius:var(--r-sm); }
+html[data-theme-name^="serene"] .pending-thumb { width:56px; height:56px; max-width:56px; max-height:56px; border-radius:var(--r-xs); }
+html[data-theme-name^="serene"] #btnSend { border-radius:var(--r-sm); }
+html[data-theme-name^="serene"] .lightbox img { border-radius:var(--r-md); }
+html[data-theme-name^="serene"] .lightbox nav { border-radius:var(--r-pill); }
+html[data-theme-name^="serene"] .select,
+html[data-theme-name^="serene"] .btn { border-radius:var(--r-sm); border-color:var(--hairline); }
+html[data-theme-name^="serene"] .tool-popover { border-radius:var(--r-md); box-shadow:var(--lift-float); border-color:var(--edge); }
+html[data-theme-name^="serene"] .entry { border-radius:var(--r-xs); }
+@keyframes oitTypingDot {
+  0%, 80%, 100% { opacity:.28; transform:translateY(0); }
+  40% { opacity:.95; transform:translateY(-3px); }
+}
+.typing-row { display:none; }
+html[data-theme-name^="serene"] .typing-row.show {
+  display:flex; align-items:center; gap:5px; align-self:flex-start;
+  margin-left:46px; padding:10px 14px;
+  border-radius:var(--r-xs) var(--r-md) var(--r-md) var(--r-md);
+  background:var(--bg-card); border:1px solid var(--hairline);
+}
+html[data-theme-name^="serene"] .typing-row i {
+  width:6px; height:6px; border-radius:50%; background:var(--persona-tint, var(--text-dim));
+  animation:oitTypingDot 1.2s ease-in-out infinite;
+}
+html[data-theme-name^="serene"] .typing-row i:nth-child(2) { animation-delay:.16s; }
+html[data-theme-name^="serene"] .typing-row i:nth-child(3) { animation-delay:.32s; }
 </style>
 </head>
 <body>
@@ -966,12 +1049,31 @@ function renderMessages(st) {
     }
     return row;
   }
+  function dateOf(m) {
+    const raw = String((m && (m.date || m.minute || m.at)) || "");
+    const hit = raw.match(/^\d{4}-\d{2}-\d{2}/);
+    return hit ? hit[0] : "";
+  }
+  function appendRow(parent, m, i) {
+    const prev = msgs[i - 1];
+    const dCur = dateOf(m);
+    const dPrev = prev ? dateOf(prev) : "";
+    if (dCur && dCur !== dPrev) {
+      const sep = document.createElement("div");
+      sep.className = "date-sep";
+      sep.textContent = dCur;
+      parent.appendChild(sep);
+    }
+    parent.appendChild(messageRow(m, i));
+  }
   if (isAppend) {
     const frag = document.createDocumentFragment();
     for (let i = renderedIds.length; i < msgs.length; i++) {
-      frag.appendChild(messageRow(msgs[i], i));
+      appendRow(frag, msgs[i], i);
     }
-    wrap.appendChild(frag);
+    const typingEl = wrap.querySelector(".typing-row");
+    if (typingEl) wrap.insertBefore(frag, typingEl);
+    else wrap.appendChild(frag);
     renderedIds = ids;
     lastMsgKey = sig;
     if (atBottom) wrap.scrollTop = wrap.scrollHeight;
@@ -996,7 +1098,12 @@ function renderMessages(st) {
     wrap.appendChild(moreBtn);
   }
   const frag = document.createDocumentFragment();
-  msgs.forEach((m, i) => frag.appendChild(messageRow(m, i)));
+  msgs.forEach((m, i) => appendRow(frag, m, i));
+  const typingEl = document.createElement("div");
+  typingEl.className = "typing-row";
+  typingEl.setAttribute("aria-label", "正在输入");
+  typingEl.innerHTML = "<i></i><i></i><i></i>";
+  frag.appendChild(typingEl);
   wrap.appendChild(frag);
 
   lastPersonaKey = pKey;
@@ -1017,16 +1124,29 @@ function applyState(st) {
   STATE = st;
   applyTheme(st.colors);
 
-  document.getElementById("hdrTitle").textContent = st.labels.title;
+  const isSerene = (st.colors?.name || "").startsWith("serene");
+  const icoSvg = (d, s = 15) => `<svg class="oit-ico" viewBox="0 0 24 24" width="${s}" height="${s}" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
+  const hdrTitleEl = document.getElementById("hdrTitle");
+  const cleanHdr = (st.labels.title || "沟通").replace(/^[^\u4e00-\u9fa5A-Za-z0-9]+/, "").trim();
+  if (isSerene) hdrTitleEl.innerHTML = icoSvg("M7 18L3 21V7Q3 4 6 4H18Q21 4 21 7V15Q21 18 18 18H7 M8 9H16 M8 13H13", 17) + "<span>" + cleanHdr + "</span>";
+  else hdrTitleEl.textContent = st.labels.title;
   document.getElementById("btnClear").textContent = st.labels.clear + "会话";
   document.getElementById("btnSend").textContent = st.labels.send;
   document.getElementById("readingLockTitle").textContent = st.labels.reading_lock;
   document.getElementById("btnEndReading").textContent = st.labels.end_reading;
 
   syncSelect(document.getElementById("cfgSelect"), st.cfg_options, st.cfg_current);
-  const ring = {charlotte:'#88a4ce', claudia:'var(--gold)', gemina:'#a08cc2'};
-  const persona = String(st.who_current || '').toLowerCase();
-  document.documentElement.style.setProperty('--persona-ring',Object.hasOwn(ring,persona) ? ring[persona] : 'var(--edge)');
+  const personaStyle = {
+    charlotte: { ring: "#7b9ac9", inner: "#eef2f7", tint: "#7b9ac9" },
+    claudia: { ring: "var(--gold)", inner: "#f8f4ec", tint: "var(--gold)" },
+    gemina: { ring: "#9f8cc4", inner: "#ebf6f7", tint: "#7eb6bf" },
+  };
+  const persona = String(st.who_current || "").toLowerCase();
+  const hitP = Object.hasOwn(personaStyle, persona) ? personaStyle[persona] : null;
+  const rs = document.documentElement.style;
+  rs.setProperty("--persona-ring", hitP ? hitP.ring : "var(--edge)");
+  rs.setProperty("--persona-inner", hitP ? (document.documentElement.dataset.theme === "dark" ? "var(--bg-card)" : hitP.inner) : "var(--bg-card)");
+  rs.setProperty("--persona-tint", hitP ? hitP.tint : "var(--accent)");
   syncSelect(document.getElementById("whoSelect"), st.who_options, st.who_current);
 
   const otherRow = document.getElementById("otherRow");
@@ -1049,9 +1169,38 @@ function applyState(st) {
   const statusLine = document.getElementById("statusLine");
   statusLine.textContent = st.status_text || "";
   statusLine.className = "status-line" + (st.status_danger ? " danger" : "");
+  const typingNode = chatWrap.querySelector(".typing-row");
+  if (typingNode) {
+    const busyTyping = !st.status_danger && /思考|输入|回复中|生成中|正在/.test(st.status_text || "");
+    typingNode.classList.toggle("show", !!st.busy || busyTyping);
+  }
 
+  if (isSerene) {
+    const setTool = (id, path, label) => {
+      const b = document.getElementById(id);
+      if (b && b.dataset.icoSet !== "1") {
+        b.innerHTML = icoSvg(path, 14) + "<span>" + label + "</span>";
+        b.dataset.icoSet = "1";
+      }
+    };
+    setTool("btnRoom", "M4 10.5L12 4L20 10.5V19A1 1 0 0 1 19 20H5A1 1 0 0 1 4 19Z M9.5 20V14H14.5V20", "小屋");
+    setTool("btnJoint", "M8.5 11A3 3 0 1 1 8.5 5A3 3 0 0 1 8.5 11 M16 11.5A2.5 2.5 0 1 1 16 6.5A2.5 2.5 0 0 1 16 11.5 M3 19C3 15.8 5.4 13.8 8.5 13.8C11.6 13.8 14 15.8 14 19 M14.2 14.5C16.8 14.2 20 15.6 20 19", "联合行动");
+    setTool("btnAttach", "M12 5V19 M5 12H19", "附件");
+    setTool("btnMore", "M5 12H5.01 M12 12H12.01 M19 12H19.01", "更多");
+  }
   const mute = document.getElementById("btnMute");
-  mute.textContent = st.muted ? "🔕" : "🔔";
+  const muteState = st.muted ? "off" : "on";
+  if (isSerene) {
+    if (mute.dataset.icoMute !== muteState) {
+      mute.innerHTML = icoSvg(st.muted
+        ? "M9.5 4.6A6 6 0 0 1 18 10V14.5 M6 10V15L4 17H16.5 M10 20A2 2 0 0 0 14 20 M3 3L21 21"
+        : "M6 10A6 6 0 0 1 18 10V15L20 17H4L6 15Z M10 20A2 2 0 0 0 14 20", 15);
+      mute.dataset.icoMute = muteState;
+    }
+  } else {
+    delete mute.dataset.icoMute;
+    mute.textContent = st.muted ? "🔕" : "🔔";
+  }
   mute.title = st.muted ? "恢复主动通知" : "静音主动通知";
   mute.setAttribute("aria-label", mute.title);
   document.getElementById("btnAlarm").textContent = st.co_alarm_active ? "⏰ 共时闹钟（已开）" : "⏲ 共时闹钟";

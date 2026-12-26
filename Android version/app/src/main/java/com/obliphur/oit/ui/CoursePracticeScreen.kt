@@ -111,8 +111,26 @@ internal fun CourseReading(text: String, size: Int = 16) {
 internal fun CourseQuestionCard(stem: String, label: String, questionImageRefs: JSONArray? = null, courseId: String = "") {
     val o = LocalOit.current
     val ink = o.subjectColor(courseId)
-    OitCard(border = lerp(o.border, ink, .35f)) {
-        Text(label, color = ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+    val paperBg = if (o.isSerene) lerp(o.card, o.bg, if (o.dark) 0.14f else 0.28f) else o.card
+    val rim = if (o.isSerene) lerp(o.hairline(), ink, 0.28f) else lerp(o.border, ink, .35f)
+    OitCard(border = rim, bg = paperBg) {
+        if (o.isSerene) {
+            val head = label.substringBefore("·").trim()
+            val tail = label.substringAfter("·", "").trim()
+            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                androidx.compose.material3.Surface(
+                    shape = RoundedCornerShape(OitRadii.xs),
+                    color = lerp(o.card, ink, 0.12f),
+                ) {
+                    Text(head, Modifier.padding(horizontal = 8.dp, vertical = 2.dp), color = ink,
+                        fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                }
+                if (tail.isNotEmpty()) Text(tail, color = o.dim, fontSize = 12.5.sp)
+            }
+            Spacer(Modifier.height(8.dp))
+        } else {
+            Text(label, color = ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        }
         Column(Modifier.widthIn(max = 680.dp).fillMaxWidth().align(androidx.compose.ui.Alignment.CenterHorizontally)) {
             QuestionImageStrip(questionImageRefs)
             SelectionContainer { CourseReading(stem, 18) }
