@@ -1303,10 +1303,13 @@ def _run_main_checks():
                 "renderImmersiveOverlay", "_prettyTex",
                 "function esc(", "askTeacherWithContext", "renderSimpleMd",
                 "PC_PIANO_MAP", "pausedWorkspace", "oep_generate_exercise",
-                "renderOverviewView", "renderExternalView", "export_course_archive",
+                "renderOverviewView", "btnTeacherAddImg", "teacherScrollBottomBtn",
+                'data-tab="staged"', "export_course_archive",
                 "btnEngGoHandin", "展开作答与批改详情", "fallback_reason",
             ):
                 assert marker in _COURSE_HTML, f"缺少前端功能标记: {marker}"
+            for removed in ("navViewOverview", "navViewStaged", "navViewExternal", "navViewTeacher", "renderExternalView"):
+                assert removed not in _COURSE_HTML, f"已删除入口仍残留: {removed}"
 
             # OEP 原生模块、课程注册表与统一 AI 配置 / 上下文检查
             from course import CourseAIStore, CourseDescriptor, CourseRegistry, GaokaoPhysicsStore, OEPMathStore

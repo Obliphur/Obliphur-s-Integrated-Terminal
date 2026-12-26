@@ -127,7 +127,7 @@ COURSE_HEAD_CSS = r"""<!DOCTYPE html>
     background: var(--bg-badge); color: var(--text-dim); border: 1px solid var(--border);
   }
   .content-col {
-    min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 10px;
+    position: relative; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 10px;
   }
   .topbar {
     display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
@@ -304,6 +304,65 @@ COURSE_HEAD_CSS = r"""<!DOCTYPE html>
     white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; user-select: text;
   }
   .exchange-meta { font-size: 11.5px; color: var(--text-dim); margin-bottom: 4px; display: flex; gap: 8px; }
+  .exchange-user-imgs { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+  .exchange-user-imgs img {
+    height: 76px; width: auto; max-width: 140px; object-fit: cover; border-radius: 6px;
+    border: 1px solid var(--border); background: #fff; cursor: zoom-in; transition: transform .14s ease;
+  }
+  .exchange-user-imgs img:hover { transform: scale(1.03); }
+  .teacher-composer {
+    margin-top: 8px; display: flex; flex-direction: column; gap: 8px;
+    padding: 10px; border: 1px solid var(--border); border-radius: 0.65rem;
+    background: var(--bg-sub); transition: border-color .15s ease, background .15s ease;
+  }
+  .teacher-composer.is-dragover {
+    border: 1.5px dashed var(--btn-primary-bg); background: var(--bg-hover);
+  }
+  .teacher-img-strip { display: flex; flex-wrap: wrap; gap: 8px; }
+  .teacher-img-chip {
+    position: relative; width: 60px; height: 60px; border-radius: 8px;
+    overflow: visible; border: 1px solid var(--border); background: #fff;
+  }
+  .teacher-img-chip img {
+    width: 100%; height: 100%; object-fit: cover; border-radius: 7px; cursor: zoom-in; display: block;
+  }
+  .teacher-img-del {
+    position: absolute; top: -6px; right: -6px; width: 18px; height: 18px;
+    border-radius: 50%; border: 1px solid var(--border); background: var(--bg-card);
+    color: var(--text); font-size: 11px; line-height: 1; cursor: pointer;
+    display: flex; align-items: center; justify-content: center; padding: 0;
+    box-shadow: 0 2px 6px rgba(0,0,0,0.12);
+  }
+  .teacher-img-del:hover { background: var(--err-bg); color: var(--err); border-color: var(--err-border); }
+  .teacher-scroll-fab {
+    position: absolute; right: 22px; bottom: 18px; z-index: 30;
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 7px 14px; border-radius: 999px;
+    background: color-mix(in srgb, var(--bg-card) 92%, var(--btn-primary-bg) 8%);
+    border: 1px solid var(--border-strong);
+    color: var(--text-strong); font-family: inherit; font-size: 12.5px; font-weight: 600;
+    cursor: pointer; backdrop-filter: blur(10px);
+    box-shadow: 0 6px 18px rgba(24, 42, 34, 0.14);
+    opacity: 0; transform: translateY(10px) scale(0.95); pointer-events: none;
+    transition: opacity .18s ease, transform .18s ease, border-color .15s ease, box-shadow .15s ease;
+  }
+  .teacher-scroll-fab.is-visible {
+    opacity: 1; transform: translateY(0) scale(1); pointer-events: auto;
+  }
+  .teacher-scroll-fab:hover {
+    transform: translateY(-2px) scale(1.01);
+    border-color: var(--btn-primary-bg);
+    box-shadow: 0 8px 22px rgba(24, 42, 34, 0.2);
+  }
+  .teacher-scroll-fab.has-unread {
+    border-color: var(--btn-primary-bg);
+    color: var(--btn-primary-bg);
+  }
+  .teacher-scroll-dot {
+    width: 7px; height: 7px; border-radius: 50%; background: var(--btn-primary-bg);
+    display: none; flex-shrink: 0;
+  }
+  .teacher-scroll-fab.has-unread .teacher-scroll-dot { display: inline-block; }
   .err-banner {
     color: var(--err); background: var(--err-bg); border: 1px solid var(--err-border);
     border-radius: 0.45rem; padding: 0.65rem 0.85rem; font-size: 13px;

@@ -565,14 +565,10 @@ function renderTopMidi() {
   const activeDesc = catalog.find(x => x.id === ac);
   if ($('headerCourseLabel')) {
     const viewLabels = {
-      overview: '跨学科学习总览',
       report: '学习报告',
-      external: '外部题目问答',
-      teacher: '主教师',
       style: '教师风格',
       models: '模型配置',
       modules: '课程管理',
-      staged: '暂存题目',
     };
     $('headerCourseLabel').textContent = currentView === 'course'
       ? (activeDesc ? activeDesc.name : '长期课程')
@@ -590,11 +586,13 @@ function renderTopMidi() {
   if (stage0TrialCourse && ['today', 'outline'].includes(currentTab)) currentTab = 'stage0';
   if (isGaokaoCourse) {
     const validGkTabs = ac === 'chinese'
-      ? ['today', 'classical', 'practice', 'teacher', 'outline', 'archive']
-      : ['today', 'practice', 'teacher', 'outline', 'archive'];
+      ? ['today', 'classical', 'practice', 'teacher', 'outline', 'archive', 'staged']
+      : ['today', 'practice', 'teacher', 'outline', 'archive', 'staged'];
     if (!validGkTabs.includes(currentTab)) currentTab = 'today';
   } else {
-    if (currentTab === 'practice' || currentTab === 'classical') currentTab = stage0TrialCourse ? 'stage0' : 'today';
+    if (currentTab === 'practice' || currentTab === 'classical' || currentTab === 'staged') {
+      currentTab = stage0TrialCourse ? 'stage0' : 'today';
+    }
   }
   if ($('stageBadge')) $('stageBadge').hidden = currentView !== 'course';
   if ($('navTabs')) {
@@ -604,7 +602,8 @@ function renderTopMidi() {
       if (isGaokaoCourse) {
         b.hidden = (tabId === 'stage0') || (tabId === 'classical' && ac !== 'chinese');
       } else {
-        b.hidden = (tabId === 'practice' || tabId === 'classical') || (stage0TrialCourse && ['today', 'outline'].includes(tabId));
+        b.hidden = (tabId === 'practice' || tabId === 'classical' || tabId === 'staged')
+          || (stage0TrialCourse && ['today', 'outline'].includes(tabId));
       }
       b.classList.toggle('active', tabId === currentTab);
     });
@@ -744,14 +743,14 @@ function renderMain() {
 }
 
 function _renderMainBody(area) {
-  if (currentView === 'overview') { renderOverviewView(area); return; }
+  if (typeof _syncTeacherScrollFab === 'function' && !(currentView === 'course' && currentTab === 'teacher')) {
+    _syncTeacherScrollFab(false);
+  }
   if (currentView === 'report') { renderReportView(area); return; }
-  if (currentView === 'external') { renderExternalView(area); return; }
-  if (currentView === 'teacher') { renderTeacherView(area, null); return; }
   if (currentView === 'style') { renderStyleView(area); return; }
   if (currentView === 'models') { renderModelsView(area); return; }
   if (currentView === 'modules') { renderModulesView(area); return; }
-  if (currentView === 'staged') { renderStagedQuestions(area); return; }
+  if (currentView !== 'course') currentView = 'course';
   if (workspace) {
     if (workspace.mode === 'theory') renderTheoryWorkspace(area);
     else if (workspace.mode === 'literature') renderLitWorkspace(area);
@@ -768,6 +767,7 @@ function _renderMainBody(area) {
   const appEl = document.querySelector('.app');
   if (appEl && appEl.inert) appEl.inert = false;
   if (currentTab === 'teacher') { renderTeacherView(area, ac); return; }
+  if (currentTab === 'staged') { renderStagedQuestions(area, ac); return; }
   if (ac === 'oep') { renderScienceModuleView(area, ac); _bindBasicModeToggles(area); return; }
   if (ac === 'physics') { renderPhysicsModuleView(area); _bindBasicModeToggles(area); return; }
   if (ac === 'chinese') { renderChineseModuleView(area); _bindBasicModeToggles(area); return; }

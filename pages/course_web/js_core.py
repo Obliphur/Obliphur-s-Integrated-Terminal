@@ -5,7 +5,7 @@ JS_CORE = r"""<script>
 const TOKEN = __TOKEN__;
 let state = null;
 let currentTab = 'today';
-let currentView = 'course'; // 'course' | 'overview' | 'report' | 'staged' | 'external' | 'teacher' | 'style' | 'models' | 'modules'
+let currentView = 'course'; // 'course' | 'report' | 'style' | 'models' | 'modules'
 let reportState = {
   tab: 'overview', // 'overview' | 'profile' | 'commentary' | 'history'
   courseId: 'all',
@@ -46,9 +46,9 @@ let modelErr = '';
 let styleMsg = '';
 let teacherSearchQuery = '';
 let teacherSearchHits = null;
-let activeExtProblem = null;
-let extBusy = false;
-let extErr = '';
+let teacherPendingImages = []; // [{ref, thumbUrl, origUrl, dataUrl, name}]
+let teacherUploading = false;
+let teacherScrollUnread = false;
 let oepStatusMsg = '';
 const teacherJobCallbacks = new Map();
 let outlineStage = null;

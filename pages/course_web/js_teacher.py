@@ -10,6 +10,111 @@ function _courseLabelById(cid) {
 }
 
 let _lastTeacherCourse = '';
+let _teacherScrollBound = false;
+
+function _teacherScrollContainer() {
+  const main = $('mainArea');
+  if (!main) return null;
+  if (main.scrollHeight > main.clientHeight + 8) return main;
+  const p = main.parentElement;
+  if (p && p.scrollHeight > p.clientHeight + 8) return p;
+  return main;
+}
+
+function _teacherDistFromBottom() {
+  const sc = _teacherScrollContainer();
+  if (!sc) return 0;
+  return Math.max(0, sc.scrollHeight - sc.clientHeight - sc.scrollTop);
+}
+
+function _ensureTeacherScrollFab() {
+  let btn = document.getElementById('teacherScrollBottomBtn');
+  if (btn) return btn;
+  const host = document.querySelector('.content-col');
+  if (!host) return null;
+  btn = document.createElement('button');
+  btn.id = 'teacherScrollBottomBtn';
+  btn.type = 'button';
+  btn.className = 'teacher-scroll-fab';
+  btn.setAttribute('aria-label', '快速回到底部');
+  btn.innerHTML =
+    '<span class="teacher-scroll-dot"></span>' +
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>' +
+    '</svg>' +
+    '<span id="teacherScrollBottomLabel">回到底部</span>';
+  btn.onclick = () => {
+    const sc = _teacherScrollContainer();
+    if (sc) sc.scrollTo({ top: sc.scrollHeight, behavior: 'smooth' });
+    teacherScrollUnread = false;
+    _syncTeacherScrollFab(true);
+  };
+  host.appendChild(btn);
+  if (!_teacherScrollBound) {
+    _teacherScrollBound = true;
+    const onScroll = () => _syncTeacherScrollFab(currentView === 'course' && currentTab === 'teacher');
+    const main = $('mainArea');
+    if (main) {
+      main.addEventListener('scroll', onScroll, { passive: true });
+      if (main.parentElement) main.parentElement.addEventListener('scroll', onScroll, { passive: true });
+    }
+    window.addEventListener('resize', onScroll, { passive: true });
+  }
+  return btn;
+}
+
+function _syncTeacherScrollFab(active) {
+  const btn = active ? _ensureTeacherScrollFab() : document.getElementById('teacherScrollBottomBtn');
+  if (!btn) return;
+  if (!active) {
+    teacherScrollUnread = false;
+    btn.classList.remove('is-visible', 'has-unread');
+    return;
+  }
+  const dist = _teacherDistFromBottom();
+  if (dist <= 120) {
+    teacherScrollUnread = false;
+    btn.classList.remove('is-visible', 'has-unread');
+  } else {
+    btn.classList.add('is-visible');
+    btn.classList.toggle('has-unread', !!teacherScrollUnread);
+    const lbl = document.getElementById('teacherScrollBottomLabel');
+    if (lbl) lbl.textContent = teacherScrollUnread ? '有新回复 · 回到底部' : '回到底部';
+  }
+}
+
+function _scrollTeacherToBottom(force) {
+  const sc = _teacherScrollContainer();
+  if (!sc) return;
+  if (force || _teacherDistFromBottom() <= 160) {
+    requestAnimationFrame(() => sc.scrollTo({ top: sc.scrollHeight, behavior: 'smooth' }));
+    teacherScrollUnread = false;
+  } else {
+    teacherScrollUnread = true;
+  }
+  _syncTeacherScrollFab(true);
+}
+
+function _teacherExchangeImgsHtml(ex) {
+  const refs = Array.isArray(ex && ex.image_refs) ? ex.image_refs : [];
+  const items = [];
+  refs.forEach((ref, idx) => {
+    const sha = String((ref && (ref.sha256 || ref.id)) || (typeof ref === 'string' ? ref : '')).trim();
+    const rawThumb = (ref && typeof ref === 'object' && (ref.thumb_url || ref.orig_url))
+      || (sha ? ('/api/course_media/' + sha + '?variant=thumb') : '');
+    const rawOrig = (ref && typeof ref === 'object' && (ref.orig_url || ref.thumb_url))
+      || (sha ? ('/api/course_media/' + sha + '?variant=orig') : rawThumb);
+    if (!rawThumb) return;
+    const src = typeof _mediaUrlWithToken === 'function' ? _mediaUrlWithToken(rawThumb) : rawThumb;
+    const zoom = typeof _mediaUrlWithToken === 'function' ? _mediaUrlWithToken(rawOrig) : rawOrig;
+    items.push('<img src="' + esc(src) + '" data-ac-zoom="' + esc(zoom) + '" alt="附件 ' + (idx + 1) + '" />');
+  });
+  if (!items.length && ex && ex.image) {
+    items.push('<img src="' + esc(ex.image) + '" data-ac-zoom="' + esc(ex.image) + '" alt="附件" />');
+  }
+  return items.length ? ('<div class="exchange-user-imgs">' + items.join('') + '</div>') : '';
+}
+
 function renderTeacherView(area, scopedCourse) {
   const ctx = (state && state.ai_context) || {};
   const activeCourse = scopedCourse || (state && state.active_course) || 'music';
@@ -19,6 +124,8 @@ function renderTeacherView(area, scopedCourse) {
   if (_lastTeacherCourse && _lastTeacherCourse !== activeCourse) {
     teacherSearchHits = null;
     teacherSearchQuery = '';
+    teacherPendingImages = [];
+    teacherScrollUnread = false;
   }
   _lastTeacherCourse = activeCourse;
   const allEx = ctx.exchanges || [];
@@ -28,7 +135,7 @@ function renderTeacherView(area, scopedCourse) {
   let html = '';
   html += '<div class="gk-ctrl-bar">' +
     '<div class="gk-ctrl-group">' +
-      '<strong style="font-size:15px;color:var(--text-strong)">主教师 · ' + esc(_courseLabelById(activeCourse)) + '</strong>' +
+      '<strong style="font-size:15px;color:var(--text-strong)">教师对话 · ' + esc(_courseLabelById(activeCourse)) + '</strong>' +
       '<span class="pill pill-accent">上下文 ' + (ctx.usage_pct || 0) + '%</span>' +
     '</div>' +
     '<div class="gk-ctrl-group">' +
@@ -97,7 +204,7 @@ function renderTeacherView(area, scopedCourse) {
     displayList.forEach(ex => {
       html += '<div>' +
         '<div class="exchange-meta"><strong>你</strong><span>' + esc(_courseLabelById(ex.course)) + '</span><span>' + esc(ex.created_at || '') + '</span></div>' +
-        '<div class="exchange-prompt">' + esc(ex.prompt || '') + '</div>' +
+        '<div class="exchange-prompt">' + esc(ex.prompt || '') + _teacherExchangeImgsHtml(ex) + '</div>' +
         '<div class="exchange-meta" style="margin-top:6px"><strong>主教师</strong><span>' + esc(ex.model || '') + '</span>' +
         '<div class="spacer"></div>' +
         '<button class="btn btn-sm btn-ghost" data-save-ex-mem="' + ex.id + '">+ 存为记忆</button></div>' +
@@ -106,14 +213,28 @@ function renderTeacherView(area, scopedCourse) {
     });
     html += '</div>';
   }
-  html += '<div style="margin-top:8px;display:flex;flex-direction:column;gap:8px">' +
-    '<textarea class="textarea" id="teacherPromptInput" rows="3" placeholder="输入问题、思路或卡点…"></textarea>' +
-    '<div class="row" style="justify-content:flex-end">' +
-      '<button class="btn btn-primary" id="btnSendTeacher" ' + (teacherBusy ? 'disabled' : '') + '>' +
+  const pendingThumbs = teacherPendingImages.map((img, idx) =>
+    '<div class="teacher-img-chip">' +
+      '<img src="' + esc(img.thumbUrl || img.dataUrl) + '" data-ac-zoom="' + esc(img.origUrl || img.dataUrl) + '" alt="待发送图片 ' + (idx + 1) + '" />' +
+      '<button type="button" class="teacher-img-del" data-teacher-del-img="' + idx + '" title="移除图片">×</button>' +
+    '</div>'
+  ).join('');
+  html += '<div class="teacher-composer" id="teacherComposerBox">' +
+    (pendingThumbs ? '<div class="teacher-img-strip">' + pendingThumbs + '</div>' : '') +
+    '<textarea class="textarea" id="teacherPromptInput" rows="3" placeholder="输入问题、思路，或粘贴/拖拽/上传外部题目图片…（Ctrl+Enter 发送）"></textarea>' +
+    '<div class="row" style="gap:8px;flex-wrap:wrap">' +
+      '<input type="file" id="teacherImgInput" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp" multiple hidden />' +
+      '<button type="button" class="btn btn-sm" id="btnTeacherAddImg"' + (teacherUploading || teacherBusy || teacherPendingImages.length >= 6 ? ' disabled' : '') + '>' +
+        (teacherUploading ? '上传中…' : ('上传图片' + (teacherPendingImages.length ? (' (' + teacherPendingImages.length + '/6)') : ''))) +
+      '</button>' +
+      (teacherPendingImages.length ? '<button type="button" class="btn btn-sm btn-ghost" id="btnTeacherClearImg">清空图片</button>' : '') +
+      '<div class="spacer"></div>' +
+      '<button class="btn btn-primary" id="btnSendTeacher" ' + ((teacherBusy || teacherUploading) ? 'disabled' : '') + '>' +
       (teacherBusy ? '思考中…' : '发送提问') + '</button>' +
     '</div></div></div>';
 
   area.innerHTML = html;
+  _syncTeacherScrollFab(true);
   area.querySelectorAll('.exchange-box .exchange-reply').forEach((node,i) => {
     OitVisual.message(node, displayList[i].reply || '', (parent,text) =>
       parent.insertAdjacentHTML('beforeend', renderSimpleMd(text)));
@@ -234,9 +355,95 @@ function renderTeacherView(area, scopedCourse) {
       if (r && r.ok) { teacherStatus = '已提炼并存入 Trigger 档案。'; await fetchState(); }
     };
   });
+  const addTeacherFiles = async (fileList) => {
+    const files = Array.from(fileList || []).filter(f => f && String(f.type || '').startsWith('image/'));
+    if (!files.length) return;
+    const remain = 6 - teacherPendingImages.length;
+    if (remain <= 0) { teacherError = '单次提问最多附带 6 张图片。'; renderMain(); return; }
+    teacherError = '';
+    teacherUploading = true;
+    const savedText = ($('teacherPromptInput') && $('teacherPromptInput').value) || '';
+    renderMain();
+    if ($('teacherPromptInput') && savedText) $('teacherPromptInput').value = savedText;
+    try {
+      for (const f of files.slice(0, remain)) {
+        const up = await _uploadMediaFile(f);
+        teacherPendingImages.push(up);
+      }
+      if (files.length > remain) teacherError = '最多附带 6 张图片，已保留前 6 张。';
+    } catch (err) {
+      teacherError = (err && err.message) || '图片上传失败';
+    } finally {
+      teacherUploading = false;
+      const curText = ($('teacherPromptInput') && $('teacherPromptInput').value) || savedText;
+      renderMain();
+      if ($('teacherPromptInput') && curText) $('teacherPromptInput').value = curText;
+    }
+  };
+  if ($('btnTeacherAddImg') && $('teacherImgInput')) {
+    $('btnTeacherAddImg').onclick = () => $('teacherImgInput').click();
+    $('teacherImgInput').onchange = () => {
+      const files = $('teacherImgInput').files;
+      $('teacherImgInput').value = '';
+      addTeacherFiles(files);
+    };
+  }
+  if ($('btnTeacherClearImg')) {
+    $('btnTeacherClearImg').onclick = () => {
+      teacherPendingImages = [];
+      const curText = ($('teacherPromptInput') && $('teacherPromptInput').value) || '';
+      renderMain();
+      if ($('teacherPromptInput') && curText) $('teacherPromptInput').value = curText;
+    };
+  }
+  area.querySelectorAll('[data-teacher-del-img]').forEach(btn => {
+    btn.onclick = () => {
+      const idx = Number(btn.getAttribute('data-teacher-del-img'));
+      if (!isNaN(idx)) teacherPendingImages.splice(idx, 1);
+      const curText = ($('teacherPromptInput') && $('teacherPromptInput').value) || '';
+      renderMain();
+      if ($('teacherPromptInput') && curText) $('teacherPromptInput').value = curText;
+    };
+  });
+  const composerBox = $('teacherComposerBox');
+  if (composerBox) {
+    composerBox.ondragover = (e) => { e.preventDefault(); composerBox.classList.add('is-dragover'); };
+    composerBox.ondragleave = () => composerBox.classList.remove('is-dragover');
+    composerBox.ondrop = (e) => {
+      e.preventDefault();
+      composerBox.classList.remove('is-dragover');
+      if (e.dataTransfer && e.dataTransfer.files) addTeacherFiles(e.dataTransfer.files);
+    };
+  }
+  const promptEl = $('teacherPromptInput');
+  if (promptEl) {
+    promptEl.onpaste = (e) => {
+      const items = (e.clipboardData && e.clipboardData.items) || [];
+      const imgs = [];
+      for (const it of items) {
+        if (it.kind === 'file' && String(it.type || '').startsWith('image/')) {
+          const f = it.getAsFile();
+          if (f) imgs.push(f);
+        }
+      }
+      if (imgs.length) { e.preventDefault(); addTeacherFiles(imgs); }
+    };
+    promptEl.onkeydown = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && $('btnSendTeacher') && !$('btnSendTeacher').disabled) {
+        e.preventDefault();
+        $('btnSendTeacher').click();
+      }
+    };
+  }
+
   $('btnSendTeacher').onclick = async () => {
     const prompt = ($('teacherPromptInput').value || '').trim();
-    if (!prompt || teacherBusy) return;
+    if ((!prompt && !teacherPendingImages.length) || teacherBusy || teacherUploading) return;
+    const wasNearBottom = _teacherDistFromBottom() <= 160;
+    const sentImgs = teacherPendingImages.slice();
+    const sendRefs = sentImgs.map(x => x.ref).filter(Boolean);
+    const sendFallbackUrls = sentImgs.filter(x => !x.ref && x.dataUrl).map(x => x.dataUrl);
+    teacherPendingImages = [];
     teacherBusy = true; teacherError = ''; teacherStatus = '';
     const attached = teacherAttachedContext;
     const attachedExId = teacherAttachedExerciseId;
@@ -257,9 +464,12 @@ function renderTeacherView(area, scopedCourse) {
       unit: attachedModId,
       exercise_id: attachedExId,
       question_image_refs: attachedQRefs,
+      image_refs: sendRefs,
+      image: sendFallbackUrls,
     });
     if (!r || !r.ok) {
       teacherBusy = false;
+      teacherPendingImages = sentImgs;
       teacherAttachedContext = attached;
       teacherAttachedExerciseId = attachedExId;
       teacherAttachedModuleId = attachedModId;
@@ -276,6 +486,9 @@ function renderTeacherView(area, scopedCourse) {
       teacherBusy = false;
       if (res && res.status === 'error') teacherError = res.error || '模型调用失败';
       await fetchState();
+      if (currentView === 'course' && currentTab === 'teacher') {
+        _scrollTeacherToBottom(wasNearBottom);
+      }
     };
     teacherJobCallbacks.set(jid, finish);
     // 兜底轮询，防止 SSE 漏收

@@ -1,7 +1,16 @@
 package com.obliphur.oit.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -85,7 +94,7 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
     val store = remember(core.dir) { CourseProgressStore(core.dir) }
     val courses = remember { CourseCatalog.courses() }
     var activeCourseId by remember { mutableStateOf(store.activeCourse()) }
-    var section by rememberSaveable { mutableStateOf("overview") }
+    var section by rememberSaveable { mutableStateOf("today") }
     var refresh by remember { mutableIntStateOf(0) }
     var status by remember { mutableStateOf("") }
     var statusIsError by remember { mutableStateOf(false) }
@@ -127,7 +136,7 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
         if (activeTrack == "study") topics.map { it.id }.toSet() else store.unlockedUnits(course.id, activeTrack)
     }
     var practiceMode by rememberSaveable(course.id, activeTrack, activeTopicId) { mutableStateOf("") }
-    val needsHistory = selectedTopic != null || section in listOf("teacher", "external", "archive", "classical")
+    val needsHistory = selectedTopic != null || section in listOf("teacher", "archive", "classical")
     val turns = remember(course.id, refresh, needsHistory) { if (needsHistory) store.turns(course.id) else emptyList() }
     val assessments = remember(course.id, refresh) { store.assessments(course.id) }
     val allSessions = remember(course.id, refresh) { store.sessions(course.id) }
@@ -141,7 +150,7 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
     val passed = assessments.filter { it.optString("track") == activeTrack && it.optString("grade") in listOf("pass", "excellent") }
         .map { it.optString("unit") }.toSet()
     val studied = allSessions.filter { it.optString("track") == activeTrack }.map { it.optString("unit") }.toSet() + passed
-    val workspace = section in listOf("overview", "report", "modules", "style", "models")
+    val workspace = section in listOf("report", "modules", "style", "models")
     var resumeLesson by rememberSaveable { mutableStateOf("") }
     var resumedPractice by remember { mutableStateOf<CoursePractice?>(null) }
     var activeReportLaunch by remember { mutableStateOf<ReportLaunchConfig?>(null) }
@@ -251,8 +260,8 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
         }
     }
     LaunchedEffect(resumedPractice) { if (resumedPractice != null) scroll.scrollTo(0) }
-    BackHandler(selectedTopic != null || section != "overview") {
-        navigate(if (selectedTopic != null) section else "overview")
+    BackHandler(selectedTopic != null || section != "today") {
+        navigate(if (selectedTopic != null) section else "today")
     }
     LaunchedEffect(section, course.id, activeTrack, activeTopicId, practiceMode) { scroll.scrollTo(0) }
     // 切换章节后 practiceMode 会重置，定向检验仍以明确的启动配置为准。
@@ -291,12 +300,41 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
         return
     }
 
+    val showScrollBottom by remember(section, selectedTopic, workspace, scroll) {
+        derivedStateOf {
+            !workspace && (section == "teacher" || selectedTopic != null) && (scroll.maxValue - scroll.value > 220)
+        }
+    }
     CourseWorkspace(scroll, section, course, enabled,
         if (workspace) today else course.shortLabel + if (course.tracks.isEmpty()) "" else " · Stage $stage",
-        ::navigate, ::openCourse) {
-        if (selectedTopic == null && section in listOf("overview", "today", "outline")) {
+        ::navigate, ::openCourse, overlay = {
+            AnimatedVisibility(
+                visible = showScrollBottom,
+                enter = fadeIn() + slideInVertically { it / 2 },
+                exit = fadeOut() + slideOutVertically { it / 2 },
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 18.dp, bottom = 18.dp),
+            ) {
+                Surface(
+                    onClick = { scope.launch { scroll.animateScrollTo(scroll.maxValue) } },
+                    shape = RoundedCornerShape(999.dp),
+                    color = palette.card.copy(alpha = 0.96f),
+                    shadowElevation = 6.dp,
+                    border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.35f)),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text("↓", color = palette.accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        Text("回到底部", color = palette.strong, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }) {
+        if (selectedTopic == null && section in listOf("today", "outline")) {
             val pending = remember(enabled, section, course.id, refresh) {
-                (if (section == "overview") enabled else listOf(course)).mapNotNull { item ->
+                listOf(course).mapNotNull { item ->
                     if (CourseCatalog.stage0TrialOnly && item.id in setOf("music", "literature", "english")) return@mapNotNull null
                     store.resume(item.id)?.takeIf { it.kind != "check" }?.let { item to it }
                 }.sortedByDescending { it.second.ts }
@@ -309,7 +347,6 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
         }
         if (workspace) {
             when (section) {
-                "overview" -> CourseOverview(enabled, store, today, refresh, ::openCourse)
                 "report" -> CourseReportScreen(store, enabled, refresh, { refresh++ }, ::launchTraining)
                 "style", "models" -> key(section == "style") { TeacherSettings(store, section == "style") }
                 else -> {
@@ -384,8 +421,8 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
             return@CourseWorkspace
         }
 
-        if (selectedTopic != null || section == "teacher" || section == "external") {
-            val unit = selectedTopic?.id ?: section
+        if (selectedTopic != null || section == "teacher") {
+            val unit = selectedTopic?.id ?: "teacher"
             drafts.SaveableStateProvider("${course.id}:$activeTrack:$unit") {
                 val locked = selectedTopic != null && unit !in unlocked
                 if (selectedTopic != null) PlainButton(tr("← 返回课程")) { navigate(section) }
@@ -943,7 +980,7 @@ private fun CourseArchive(course: CourseDefinition, sessions: List<JSONObject>, 
         val titles = remember(course.id) { CourseCatalog.curriculum(course.id)?.topics?.associate { it.id to it.title }.orEmpty() }
         turns.asReversed().take(turnLimit).forEach { row ->
             val unit = row.optString("unit")
-            LessonTurn(row, titles[unit] ?: tr(if (unit == "external") "外部题目" else "教师对话"))
+            LessonTurn(row, titles[unit] ?: tr("教师对话"))
         }
         if (turnLimit < turns.size) PlainButton(tr("加载更多")) { turnLimit += 10 }
         if (turns.isEmpty()) Dim(tr("暂无课堂记录"))
@@ -1173,6 +1210,7 @@ private fun LessonTurn(row: JSONObject, title: String) {
         SelectionContainer {
             Column {
                 Text(row.optString("input"), color = palette.dim, modifier = Modifier.padding(vertical = 8.dp))
+                QuestionImageStrip(row.optJSONArray("user_image_refs"))
                 QuestionImageStrip(row.optJSONArray("question_image_refs"))
                 VisualReply(row.questionText(row.optString("reply"))) {
                     Text(it, color = palette.text, fontSize = 15.sp, lineHeight = 23.sp)
@@ -1207,7 +1245,8 @@ private fun Classroom(
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var expanded by rememberSaveable { mutableStateOf(false) }
-    val title = tr(if (unit == "external") "外部题目" else "教师对话")
+    val attachments = remember(course.id, track, unit) { mutableStateListOf<AnswerImage>() }
+    val title = tr("教师对话")
     val label = trackLabel(course.id, track)
     var note by rememberSaveable(course.id, track, unit) { mutableStateOf("") }
     val targets = remember(course.id, unit) { if (track == "study" && topic != null) CourseTargets(course.id, unit) else null }
@@ -1221,7 +1260,9 @@ private fun Classroom(
     val nextLesson = if (gaokaoTrack != null && activeIdx >= 0 && activeIdx + 1 < gaokaoTrack.lessons.size) gaokaoTrack.lessons[activeIdx + 1] else null
 
     fun request(action: String, text: String, lessonOverride: GaokaoLesson? = null) {
-        if (busy || text.isBlank()) return
+        val attached = if (action in listOf("ask", "grade")) attachments.toList() else emptyList()
+        val effText = text.ifBlank { if (attached.isNotEmpty()) "请看我附上的图片。" else "" }
+        if (busy || effText.isBlank()) return
         val curLesson = lessonOverride ?: activeLesson
         val curIdx = if (gaokaoTrack != null && curLesson != null) gaokaoTrack.lessons.indexOfFirst { it.id == curLesson.id } else -1
         val curPrev = if (gaokaoTrack != null && curIdx > 0) gaokaoTrack.lessons[curIdx - 1] else null
@@ -1312,18 +1353,19 @@ private fun Classroom(
                             "grade" -> appendLine("根据下列题目批改本次作答，指出得分点、错误原因和订正建议。\n$exercise")
                             "explain" -> appendLine("结合具体例子讲解本节重点，最后留一个思考问题。")
                             "lesson_start" -> appendLine("按连续微课规范正式开讲本节并抛出 1-2 道当堂微检验。")
-                            else -> if (unit == "external") appendLine("分析用户提供的题目，解释思路和易错点。")
+                            else -> Unit
                         }
                     }.trim()
                     val useStaticSys = Ai.cachePlan(profile).staticSystem
                     val system = if (useStaticSys || dynamicCtx.isEmpty()) staticSystem else "$staticSystem\n$dynamicCtx"
-                    val baseUser = if (prompt.isEmpty()) text else "$text\n【本次出题提示词】$prompt"
+                    val baseUser = if (prompt.isEmpty()) effText else "$effText\n【本次出题提示词】$prompt"
                     val finalUser = if (useStaticSys && dynamicCtx.isNotEmpty()) "$baseUser\n\n$dynamicCtx" else baseUser
                     val context = if (action == "ask") history.takeLast(5).flatMap {
                         listOf("user" to it.optString("input"), "assistant" to it.questionText(it.optString("reply")))
                     } else emptyList()
                     val qBytes = if (action in listOf("grade", "ask")) loadQuestionImageBytes(exerciseImageRefs, compressed = (action == "ask")) else emptyList()
-                    val rawReply = withAnswerImages(qBytes) {
+                    val userBytes = attached.map { it.bytes }
+                    val rawReply = withAnswerImages(qBytes + userBytes) {
                         Ai.chatMessages(profile.copy(taskEffort = "high"), system, context + ("user" to finalUser),
                             maxTokens = 3000, temperature = if (action == "generate") 0.75 else 0.2,
                             cache = action in listOf("ask", "lesson_start", "grade")).trim()
@@ -1404,11 +1446,21 @@ private fun Classroom(
                             store.saveGaokaoLessonNote(course.id, topic.id, curLesson.id, parsed.note, curLesson.note)
                         }
                     }
-                    store.addTurn(course.id, track, unit, action, text, displayReply, prompt, questionImageRefs = generatedRefs)
+                    val userImgRefs = if (attached.isNotEmpty()) {
+                        val savedRefs = persistAnswerImages(CourseMediaStore(OitApp.instance.core.dir), attached)
+                        if (savedRefs.isNotEmpty()) org.json.JSONArray().apply { savedRefs.forEach { put(it) } } else null
+                    } else null
+                    store.addTurn(
+                        course.id, track, unit, action, effText, displayReply, prompt,
+                        questionImageRefs = generatedRefs, userImageRefs = userImgRefs,
+                    )
                 }
                 if (saved) {
                     if (action == "generate") note = ""
-                    if (action == "ask" || action == "grade") input = ""
+                    if (action == "ask" || action == "grade") {
+                        input = ""
+                        attachments.clear()
+                    }
                     refresh()
                 } else error = tr("学习记录保存失败")
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -1531,11 +1583,12 @@ private fun Classroom(
             Heading(tr("当前题目"))
             Dim(exercise)
         }
+        AnswerImages(attachments, busy, { busy = it }, { error = it })
         OutlinedTextField(input, { input = it.take(4000) }, Modifier.fillMaxWidth(), enabled = !busy,
-            label = { Text(if (unit == "external") tr("题目或追问") else tr("问题或作答")) }, minLines = 3, maxLines = 9)
+            label = { Text(tr("问题、作答或外部题目")) }, minLines = 3, maxLines = 9)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            AccentButton(tr(if (busy) "正在发送" else "提问"), !busy && input.isNotBlank()) { request("ask", input.trim()) }
-            if (exercise != null) PlainButton(tr("提交批改"), !busy && input.isNotBlank()) { request("grade", input.trim()) }
+            AccentButton(tr(if (busy) "正在发送" else "提问"), !busy && (input.isNotBlank() || attachments.isNotEmpty())) { request("ask", input.trim()) }
+            if (exercise != null) PlainButton(tr("提交批改"), !busy && (input.isNotBlank() || attachments.isNotEmpty())) { request("grade", input.trim()) }
         }
         if (topic != null) PlainButton(tr("发送到沟通"), !busy && input.isNotBlank()) {
             val text = input.trim()

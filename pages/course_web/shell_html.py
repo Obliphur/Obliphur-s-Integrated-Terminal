@@ -20,11 +20,7 @@ COURSE_BODY_HTML = r"""<body>
     <nav class="sidebar" aria-label="课程与工具导航">
       <h2>学习与配置</h2>
       <div class="tool-nav">
-        <button class="nav-item" data-view="overview" id="navViewOverview"><span class="nav-code">ALL</span>学习总览</button>
         <button class="nav-item" data-view="report" id="navViewReport"><span class="nav-code">RPT</span>学习报告</button>
-        <button class="nav-item" data-view="staged" id="navViewStaged"><span class="nav-code">STG</span>暂存题目</button>
-        <button class="nav-item" data-view="external" id="navViewExternal"><span class="nav-code">Q&A</span>外部题目</button>
-        <button class="nav-item" data-view="teacher" id="navViewTeacher"><span class="nav-code">AI</span>主教师</button>
         <button class="nav-item" data-view="style" id="navViewStyle"><span class="nav-code">STY</span>教师风格</button>
         <button class="nav-item" data-view="models" id="navViewModels"><span class="nav-code">MDL</span>模型配置</button>
         <button class="nav-item" data-view="modules" id="navViewModules"><span class="nav-code">EXT</span>课程管理</button>
@@ -46,10 +42,10 @@ COURSE_BODY_HTML = r"""<body>
             <button class="tab active" data-tab="today">今日</button>
             <button class="tab" data-tab="stage0">Stage 0 试学</button>
             <button class="tab" data-tab="classical" hidden>文言文精读</button>
-            <button class="tab" data-tab="practice" hidden>专项练题</button>
             <button class="tab" data-tab="teacher">教师对话</button>
             <button class="tab" data-tab="outline">大纲</button>
             <button class="tab" data-tab="archive">档案</button>
+            <button class="tab" data-tab="staged" hidden>暂存题目</button>
           </div>
         </div>
         <div class="midi-bar" id="midiBar">

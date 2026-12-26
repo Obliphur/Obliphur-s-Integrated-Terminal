@@ -57,14 +57,16 @@ private fun SideItem(code: String, title: String, selected: Boolean, click: () -
 @Composable
 internal fun CourseWorkspace(scroll: ScrollState, section: String, course: CourseDefinition,
                              enabled: List<CourseDefinition>, badge: String, navigate: (String) -> Unit,
-                             open: (String) -> Unit, content: @Composable ColumnScope.() -> Unit) {
+                             open: (String) -> Unit,
+                             overlay: @Composable BoxScope.() -> Unit = {},
+                             content: @Composable ColumnScope.() -> Unit) {
     val o = LocalOit.current
     var expanded by rememberSaveable { mutableStateOf(false) }
     val links = listOf(
-        Triple("overview", "ALL", tr("学习总览")), Triple("report", "RPT", tr("学习报告")),
-        Triple("external", "Q&A", tr("外部题目")),
-        Triple("teacher", "AI", tr("主教师")), Triple("style", "STY", tr("教师风格")),
-        Triple("models", "MDL", tr("模型配置")), Triple("modules", "EXT", tr("课程管理")))
+        Triple("report", "RPT", tr("学习报告")),
+        Triple("style", "STY", tr("教师风格")),
+        Triple("models", "MDL", tr("模型配置")),
+        Triple("modules", "EXT", tr("课程管理")))
     val page = links.firstOrNull { it.first == section }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 700.dp
@@ -98,8 +100,11 @@ internal fun CourseWorkspace(scroll: ScrollState, section: String, course: Cours
                             color = o.text, fontWeight = FontWeight.Bold, fontSize = 17.sp)
                     }
                     HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = o.border)
-                    Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
+                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                        Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
+                        overlay()
+                    }
                 }
             }
         }

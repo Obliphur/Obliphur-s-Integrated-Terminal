@@ -975,7 +975,6 @@ function _renderGaokaoTodayHtml(opts) {
     '<div class="gk-hero-actions">' +
       (askTeacherId ? '<button class="btn" id="' + esc(askTeacherId) + '">问教师</button>' : '') +
       '<button class="btn" type="button" data-gk-tab="outline">切换章节</button>' +
-      '<button class="btn btn-primary" id="' + esc(enterPracticeId) + '">进入沉浸刷题</button>' +
     '</div>' +
   '</div>';
 
@@ -1010,7 +1009,7 @@ function _renderGaokaoTodayHtml(opts) {
     '</div>' +
     '<div class="card gk-action-card">' +
       '<div class="card-hdr">' +
-        '<div class="card-title">专项练题</div>' +
+        '<div class="card-title">沉浸刷题</div>' +
         '<span class="pill">本模块作答 ' + (stats.module_correct || 0) + '/' + (stats.module_attempts || 0) + '</span>' +
       '</div>' +
       '<div class="dim">' + esc(practiceDesc || '按当前难度与创新度自适应出题，支持过程评估与阅卷解析。') + '</div>' +
@@ -1019,7 +1018,8 @@ function _renderGaokaoTodayHtml(opts) {
         (tgt.on ? '<span class="pill pill-accent">基础模式</span>' : '') +
       '</div>' +
       '<div class="gk-card-foot">' +
-        '<button type="button" class="btn btn-primary" data-gk-tab="practice">进入专项练题</button>' +
+        '<button type="button" class="btn btn-primary" id="' + esc(enterPracticeId) + '">进入沉浸刷题</button>' +
+        targetGuideButton +
         (extraPracticeBtn || '') +
       '</div>' +
     '</div>' +
@@ -1172,12 +1172,10 @@ function renderScienceModuleView(area, subjectKey) {
         (ex
           ? renderQuestionMediaHtml(ex) + '<div class="exchange-prompt"><strong>当前待练题目</strong>\n' + renderSimpleMd(ex.stem || '') + '</div>' +
             '<div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap">' +
-              '<button type="button" class="btn btn-primary" id="btnEnterPracticeQuick">在沉浸工作台继续作答</button>' +
               '<button type="button" class="btn" data-gk-tab="archive">查看错题档案</button>' +
             '</div>'
           : '<div class="gk-empty">当前还没有进行中的题目。调整上方难度与提示词后，点击「进入沉浸刷题」自动出题开练；也可以先去章节大纲继续微课学习。</div>' +
             '<div class="row" style="gap:8px;margin-top:8px;justify-content:center;flex-wrap:wrap">' +
-              '<button type="button" class="btn btn-primary" id="btnEnterPracticeQuick">进入沉浸刷题并出题</button>' +
               '<button type="button" class="btn" data-gk-tab="outline">前往章节大纲</button>' +
             '</div>') +
       '</div>';
@@ -1205,7 +1203,6 @@ function renderScienceModuleView(area, subjectKey) {
     };
   });
   if ($('btnEnterPractice')) $('btnEnterPractice').onclick = () => openImmersivePractice(subjectKey, sel, curMod, true);
-  if ($('btnEnterPracticeQuick')) $('btnEnterPracticeQuick').onclick = () => openImmersivePractice(subjectKey, sel, curMod, true);
   if (tab === 'outline') {
     _bindGaokaoCourseTrack(area, subjectKey, sub, curMod, {
       genBtnId: 'btnOepGenIdxAI',
@@ -1218,32 +1215,33 @@ const STAGED_SUBJECTS = {
   oep: '高考数学', physics: '高考物理', chinese: '高考语文',
   chemistry: '高考化学', biology: '高考生物', gaokao_english: '高考英语',
 };
-async function renderStagedQuestions(area) {
-  const subjects = Object.keys(STAGED_SUBJECTS);
-  area.innerHTML = '<div class="card"><div class="card-hdr"><div class="card-title">暂存题目</div></div><div class="dim">正在读取各学科暂存题目…</div></div>';
-  const results = await Promise.all(subjects.map(async subject => {
-    const result = await postAction({ type: 'practice_list_staged', subject });
-    return [subject, (result && result.staged_questions) || []];
-  }));
-  if (currentView !== 'staged') return;
-  const grouped = new Map(results);
-  const total = results.reduce((n, [, rows]) => n + rows.length, 0);
-  area.innerHTML = '<div class="card"><div class="card-hdr"><div class="card-title">暂存题目（' + total + '）</div></div>' +
-    subjects.map(subject => {
-      const rows = grouped.get(subject) || [];
-      return '<details class="lit-details" open style="margin-top:10px"><summary><strong>' + esc(STAGED_SUBJECTS[subject]) + '（' + rows.length + '）</strong></summary>' +
-        (rows.length ? rows.map((ex, idx) => '<div class="card" style="margin-top:8px"><div class="row"><span class="pill">' + esc(ex.module_id || '') + '</span><span class="dim">难度 ' + Number(ex.difficulty || 0) + '</span><div class="spacer"></div><button class="btn btn-primary" data-unstage-subject="' + subject + '" data-unstage="' + idx + '">取消暂存并加入题目池</button></div>' + renderQuestionMediaHtml(ex) + '<div style="margin-top:8px;line-height:1.7">' + renderSimpleMd(ex.stem || '') + '</div></div>').join('') : '<div class="dim" style="margin:8px 0">目前没有暂存题目。</div>') + '</details>';
-    }).join('') + '</div>';
+async function renderStagedQuestions(area, subjectKey) {
+  const subject = subjectKey || (state && state.active_course) || '';
+  const label = STAGED_SUBJECTS[subject] || subject;
+  area.innerHTML = '<div class="card"><div class="card-hdr"><div class="card-title">' + esc(label) + ' · 暂存题目</div></div><div class="dim">正在读取本学科暂存题目…</div></div>';
+  const result = await postAction({ type: 'practice_list_staged', subject });
+  if (currentView !== 'course' || currentTab !== 'staged' || (state && state.active_course) !== subject) return;
+  const rows = (result && result.staged_questions) || [];
+  area.innerHTML = '<div class="card"><div class="card-hdr"><div class="card-title">' + esc(label) + ' · 暂存题目（' + rows.length + '）</div></div>' +
+    (rows.length
+      ? rows.map((ex, idx) =>
+          '<div class="card" style="margin-top:8px"><div class="row"><span class="pill">' + esc(ex.module_id || '') + '</span>' +
+          '<span class="dim">难度 ' + Number(ex.difficulty || 0) + '</span><div class="spacer"></div>' +
+          '<button class="btn btn-primary" data-unstage="' + idx + '">取消暂存并加入题目池</button></div>' +
+          renderQuestionMediaHtml(ex) +
+          '<div style="margin-top:8px;line-height:1.7">' + renderSimpleMd(ex.stem || '') + '</div></div>'
+        ).join('')
+      : '<div class="gk-empty">本学科目前没有暂存题目。</div>') +
+    '</div>';
   area.querySelectorAll('[data-ac-zoom]').forEach(img => {
     img.addEventListener('click', () => _openQuickZoom(img.getAttribute('data-ac-zoom')));
   });
   area.querySelectorAll('[data-unstage]').forEach(btn => btn.onclick = async () => {
-    const subject = btn.getAttribute('data-unstage-subject');
-    const ex = (grouped.get(subject) || [])[Number(btn.getAttribute('data-unstage'))];
+    const ex = rows[Number(btn.getAttribute('data-unstage'))];
     if (!ex) return;
     btn.disabled = true;
-    const result = await postAction({ type: 'practice_restore_staged', subject, module_id: ex.module_id, exercise_id: ex.id });
-    if (result && result.ok) renderStagedQuestions(area);
+    const res = await postAction({ type: 'practice_restore_staged', subject, module_id: ex.module_id, exercise_id: ex.id });
+    if (res && res.ok) renderStagedQuestions(area, subject);
     else btn.disabled = false;
   });
 }

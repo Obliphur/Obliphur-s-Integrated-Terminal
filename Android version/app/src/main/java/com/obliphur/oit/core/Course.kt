@@ -727,6 +727,7 @@ class CourseProgressStore(private val dataDir: File) {
         reply: String,
         questionPrompt: String = "",
         questionImageRefs: JSONArray? = null,
+        userImageRefs: JSONArray? = null,
     ): Boolean {
         if (reply.isBlank()) return false
         val file = lessonFile(id)
@@ -737,6 +738,9 @@ class CourseProgressStore(private val dataDir: File) {
             .put("input", input).put("reply", reply).put("date", LocalDate.now().toString())
         if (questionImageRefs != null && questionImageRefs.length() > 0) {
             row.put("question_image_refs", questionImageRefs)
+        }
+        if (userImageRefs != null && userImageRefs.length() > 0) {
+            row.put("user_image_refs", userImageRefs)
         }
         rows.put(row)
         while (rows.length() > 120) rows.remove(0)
