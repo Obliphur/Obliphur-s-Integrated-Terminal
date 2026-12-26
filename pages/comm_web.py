@@ -234,6 +234,8 @@ class CommWebServer:
                 pass
 
 
+from themes.serene_web import CSS as SERENE_CSS
+
 _COMM_HTML = r"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -598,6 +600,14 @@ _COMM_HTML = r"""<!DOCTYPE html>
     border-color: var(--danger);
     color: var(--text);
   }
+""" + SERENE_CSS + r"""
+html[data-theme-name^="serene"] .msg-row:not(.mine) .bubble { border-radius:6px 16px 16px 16px; border-color:var(--border); }
+html[data-theme-name^="serene"] .msg-row.mine .bubble { border-radius:16px 6px 16px 16px; }
+html[data-theme-name^="serene"] .msg-row.followup:not(.mine) .bubble { border-bottom-left-radius:6px; }
+html[data-theme-name^="serene"] .msg-row.mine.followup .bubble { border-bottom-right-radius:6px; }
+html[data-theme-name^="serene"] .avatar { box-shadow:0 0 0 2px var(--bg-card),0 0 0 3px var(--edge); }
+html[data-theme-name^="serene"] .avatar:not(.mine) { box-shadow:0 0 0 2px var(--bg-card),0 0 0 3px var(--persona-ring,var(--edge)); }
+html[data-theme-name^="serene"] .bubble { line-height:1.72; }
 </style>
 </head>
 <body>
@@ -801,6 +811,7 @@ function applyTheme(c) {
   if (c.accent_fill) s.setProperty("--accent-fill", c.accent_fill);
   if (c.on_accent_fill) s.setProperty("--on-accent-fill", c.on_accent_fill);
   if (c.danger) s.setProperty("--danger", c.danger);
+  document.documentElement.dataset.themeName = c.name || "";
   document.documentElement.dataset.pixel = c.pixel ? "1" : "0";
 }
 
@@ -1013,6 +1024,9 @@ function applyState(st) {
   document.getElementById("btnEndReading").textContent = st.labels.end_reading;
 
   syncSelect(document.getElementById("cfgSelect"), st.cfg_options, st.cfg_current);
+  const ring = {charlotte:'#88a4ce', claudia:'var(--gold)', gemina:'#a08cc2'};
+  const persona = String(st.who_current || '').toLowerCase();
+  document.documentElement.style.setProperty('--persona-ring',Object.hasOwn(ring,persona) ? ring[persona] : 'var(--edge)');
   syncSelect(document.getElementById("whoSelect"), st.who_options, st.who_current);
 
   const otherRow = document.getElementById("otherRow");

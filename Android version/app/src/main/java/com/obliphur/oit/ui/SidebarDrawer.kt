@@ -1,5 +1,13 @@
 package com.obliphur.oit.ui
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -165,7 +173,12 @@ fun SidebarNavList(
                     val baseFg = if (cp != null) cp.sideText else o.text
                     val normalFg = if (dimmed) lerp(sideBg, baseFg, 0.45f) else baseFg
                     val textColor = if (on) (cp?.startText ?: o.accent) else normalFg
-                    val itemBg = if (cp != null && on) cp.sideOn else sideBg
+                    val path = if (cp == null && (o == THEMES["serene"] || o == THEMES["serene_dark"])) navPaths[key] else null
+                    val itemBg = when {
+                        cp != null && on -> cp.sideOn
+                        path != null && on -> lerp(sideBg, o.accent, .12f)
+                        else -> sideBg
+                    }
 
                     // 指令标记: 持有合约 / 统计任务时, 在对应入口上盖一朵几乎看不见的花
                     Box(
@@ -176,14 +189,22 @@ fun SidebarNavList(
                             .clickable(enabled = dragKey == null) { onSelect(key) },
                         contentAlignment = Alignment.CenterStart,
                     ) {
+                        if (path != null) {
+                            val icon = remember(path) { PathParser().parsePathString(path).toPath() }
+                            Canvas(Modifier.padding(start = 22.dp).size(20.dp)) {
+                                scale(size.width / 24f, pivot = Offset.Zero) {
+                                    drawPath(icon, textColor, style = Stroke(1.75f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                                }
+                            }
+                        }
                         Text(
-                            navLabel(key, tr(label)),
+                            navLabel(key, tr(label)).let { if (path == null) it else it.substringAfter("  ").trim() },
                             color = textColor,
                             fontSize = 16.sp,
                             fontWeight = if (on) FontWeight.Bold else FontWeight.Normal,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 24.dp, vertical = 14.dp),
+                                .padding(start = if (path == null) 24.dp else 56.dp, end = 24.dp, top = 14.dp, bottom = 14.dp),
                         )
                         if ((key == "contract" && prescriptMark("contract")) || (key == "stats" && prescriptMark("stats"))) {
                             PrescriptMark(Modifier.align(Alignment.CenterEnd).padding(end = 24.dp))
@@ -212,3 +233,16 @@ fun SidebarNavList(
         }
     }
 }
+
+// 与桌面侧栏共用 24 × 24 视口。
+private val navPaths = mapOf(
+    "timer" to "M9 2H15 M12 2V5 M19 6L17.5 7.5 M20 13A8 8 0 1 1 4 13A8 8 0 1 1 20 13 M12 13L15 10",
+    "net" to "M2 9Q12 0 22 9 M5 12Q12 5.5 19 12 M8 15Q12 11 16 15 M12 18V19",
+    "log" to "M6 4H18Q20 4 20 6V19Q20 21 18 21H6Q4 21 4 19V6Q4 4 6 4 M8 2V6 M16 2V6 M8 11H16 M8 15H13",
+    "stats" to "M4 3V20H21 M9 16V11 M14 16V5 M19 16V8",
+    "course" to "M12 6Q7 3 2 5V19Q7 17 12 20Q17 17 22 19V5Q17 3 12 6V20",
+    "comm" to "M7 18L3 21V7Q3 4 6 4H18Q21 4 21 7V15Q21 18 18 18H7 M8 9H16 M8 13H13",
+    "settings" to "M3 7H6 M10 7H21 M3 17H14 M18 17H21 M10 7A2 2 0 1 1 6 7A2 2 0 1 1 10 7 M18 17A2 2 0 1 1 14 17A2 2 0 1 1 18 17",
+    "contract" to "M5 3H15L19 7V21H5Z M14 3V8H19 M9 14L11 16L15 12",
+    "prescript" to "M6 3H19V17Q19 21 15 21H6Q3 21 3 17H14Q14 21 16 21 M6 17V3 M10 8H15 M10 12H14",
+)

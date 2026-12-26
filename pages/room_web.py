@@ -232,6 +232,8 @@ class RoomWebServer:
                 pass
 
 
+from themes.serene_web import CSS as SERENE_CSS
+
 _ROOM_HTML = r"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -721,6 +723,16 @@ _ROOM_HTML = r"""<!DOCTYPE html>
   }
   .toast.warn { border-color: var(--warn); color: var(--text); }
   @keyframes fadeIn { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: translateY(0); } }
+""" + SERENE_CSS + r"""
+html[data-theme-name^="serene"] .wardrobe-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr)); gap:10px; }
+html[data-theme-name^="serene"] .wardrobe-grid .btn { min-height:60px; padding:12px; overflow-wrap:anywhere; }
+html:not([data-theme-name^="serene"]) .wardrobe-grid { display:flex; flex-direction:column; gap:6px; }
+html[data-theme-name^="serene"] .map-box .hs-fac { color:#a7c3f4; }
+html[data-theme-name^="serene"] .map-box .hs-door { color:#e0c493; }
+html[data-theme-name^="serene"] .map-box { background:radial-gradient(ellipse at 50% 10%,#25324a,#161c28 85%); border-radius:16px; box-shadow:inset 0 0 36px var(--depth); }
+html[data-theme-name^="serene"] .hs-actor { filter:drop-shadow(0 2px 3px var(--depth)); }
+html[data-theme-name^="serene"] .hs:hover { outline:2px solid var(--gold); outline-offset:2px; }
+html[data-theme-name^="serene"] .room-title { color:var(--accent); }
 </style>
 </head>
 <body>
@@ -904,6 +916,7 @@ function applyTheme(colors) {
   if (colors.accent_hover) r.setProperty("--accent-hover", colors.accent_hover);
   if (colors.accent_fill) r.setProperty("--accent-fill", colors.accent_fill);
   if (colors.on_accent_fill) r.setProperty("--on-accent-fill", colors.on_accent_fill);
+  document.documentElement.dataset.themeName = colors.name || "";
   document.documentElement.dataset.pixel = colors.pixel ? "1" : "0";
 }
 
@@ -1651,7 +1664,7 @@ function openWardrobeModal() {
     order.textContent = labels.order || "按顺序点击衣物；先点击的穿在里面。";
     body.appendChild(order);
     itemBox = document.createElement("div");
-    itemBox.style.cssText = "display:flex;flex-direction:column;gap:6px;";
+    itemBox.className = "wardrobe-grid";
     body.appendChild(itemBox);
     visibleBox = document.createElement("div");
     visibleBox.className = "dim-tip";

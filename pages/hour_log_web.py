@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """📝 整点记录本地 WebView2 前端（与沟通页同款纯本地单页风格，支持离线运行）。"""
 
+from themes.serene_web import CSS as SERENE_CSS
+
 _HOUR_LOG_HTML = r"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -255,6 +257,10 @@ _HOUR_LOG_HTML = r"""<!DOCTYPE html>
     .row-label { width: 112px; font-size: 12.5px; }
     .list-card { padding: 8px; border-radius: 12px; }
   }
+""" + SERENE_CSS + r"""
+html[data-theme-name^="serene"] .row.is-now { background:var(--wash); box-shadow:inset 3px 0 var(--accent); border-color:transparent; }
+html[data-theme-name^="serene"] .row-label { font-weight:600; }
+html[data-theme-name^="serene"] .row.is-auto:not(.is-now) .row-label { color:var(--text-dim); }
 </style>
 </head>
 <body>
@@ -325,6 +331,7 @@ function applyColors(c) {
   r.setProperty('--accent', c.accent);
   r.setProperty('--accent-hover', c.accent_hover || c.accent);
   r.setProperty('--success', c.success || '#2e6b43');
+  document.documentElement.dataset.themeName = c.name || "";
   document.documentElement.setAttribute('data-theme', (typeof c.dark === 'boolean' ? c.dark : isDarkHex(c.bg)) ? 'dark' : 'light');
   document.documentElement.setAttribute('data-pixel', c.pixel ? '1' : '0');
 }

@@ -214,7 +214,7 @@ OUTING_MAX_HOURS = 24 * 7
 
 
 APP_NAME = "Obliphur's Integrated Terminal"
-APP_VERSION = "1.0.1224"                  # 和 GitHub 上发布的版本号比较 (见 updater.py)
+APP_VERSION = "1.0.1225"                  # 和 GitHub 上发布的版本号比较 (见 updater.py)
 COURSE_STAGE0_TRIAL_ONLY = True            # 三科素养课程试用期仅开放 Stage 0；结束试用时改为 False
 AI_VOICE_GAP = 1.0                       # 两条语音之间的默认间隔（秒）
 COMM_SPLIT_INTERVAL_SECONDS = 5          # 分条续发固定等待时间（秒）
@@ -595,7 +595,7 @@ DEFAULT_SETTINGS = {
     "FLOATING_TIMER_AUTOSTART": FLOATING_TIMER_AUTOSTART,
     "UPDATE_AUTO": UPDATE_AUTO,
     "CLI_SUBSCRIPTION_ENABLED": CLI_SUBSCRIPTION_ENABLED,
-    "THEME": "classic",
+    "THEME": "serene",
     "CONTRACT_THEME": "ops",
     "PAGE_THEME_TIMER": "",
     "PAGE_THEME_NET": "",
@@ -650,7 +650,7 @@ from themes import THEMES
 
 
 THEME_NAMES = tuple(THEMES)
-DEFAULT_THEME = "classic"
+DEFAULT_THEME = "serene"
 THEME = DEFAULT_THEME
 THEME_DATA = {}                   # 当前主题的完整数据 (含 focus_halo 等主题专属配置)
 THEME_DARK = False

@@ -357,7 +357,7 @@ class StatsModel:
                            "ink": COLORS["text_dim" if color == COLORS["chart_empty"] else "on_accent"],
                            "label": (f"{ratio:.0%}" if pct else value) if ratio >= .06 else ""})
         return {"heading": f"{label} · {prefix}", "month": self.month, "mode": self.mode[self.page],
-                "total": f"合计 {fmt_hm(total)} · {len(items)} 项", "slices": slices, "empty": COLORS["chart_empty"]}
+                "duration": fmt_hm(total), "total": f"合计 {fmt_hm(total)} · {len(items)} 项", "slices": slices, "empty": COLORS["chart_empty"]}
 
     def _stop_focus(self):
         for timer in (self._focus_poll, self._tick):
@@ -644,6 +644,7 @@ function pie(){
     parent.appendChild(node);
     return node;
   }
+  const ring=document.documentElement.dataset.themeName?.startsWith('serene');
   const chart=svg(body,'svg',{viewBox:'0 0 340 340'});
   const legend=el(body,'div','st-legend');
   const point=(angle,r)=>[170+r*Math.sin(angle),170-r*Math.cos(angle)];
@@ -666,7 +667,7 @@ function pie(){
       const d=`M170,170 L${point(start,165)} A165,165 0 ${item.ratio>.5?1:0} 1 ${point(end,165)} Z`;
       shape=svg(chart,'path',{d,fill:item.color,stroke:'var(--bg-card)','stroke-width':2});
     }
-    if(item.label)labels.push([...point((start+end)/2,item.ratio>=1?0:102),item.label,item.ink]);
+    if(item.label)labels.push([...point((start+end)/2,ring?126:item.ratio>=1?0:102),item.label,item.ink]);
     start=end;
     const row=el(legend,'div','st-item');
     dot(row,item.color);
@@ -675,6 +676,12 @@ function pie(){
     const text=item.name+'    '+item.value+(item.tip?'\n'+item.tip:'');
     hover(shape,text);
     if(item.tip){row.tabIndex=0;key(row,'other');hover(row,text)}
+  }
+  if(ring){
+    svg(chart,'circle',{cx:170,cy:170,r:88,fill:'var(--bg-card)'});
+    label(170,147,'合计','var(--text-dim)');
+    const duration=svg(chart,'text',{x:170,y:184,fill:'var(--text)','text-anchor':'middle','font-size':Math.min(22,145/m.duration.length)});
+    duration.textContent=m.duration;
   }
   for(const args of labels)label(...args);
 }

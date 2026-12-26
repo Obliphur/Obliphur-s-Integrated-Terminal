@@ -18,6 +18,8 @@ from typing import Any, Callable
 
 from pages.webview2_host import LocalWebServer
 
+from themes import THEMES
+
 _SHELL_HTML = r"""<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -240,6 +242,17 @@ _SHELL_HTML = r"""<!doctype html>
     padding: 10px 28px; border-radius: 10px; font: inherit; font-size: 14.5px; font-weight: 700;
     cursor: pointer;
   }
+  html[data-theme-name^="serene"] {
+    --bg-sub:var(--bg); --accent-fill:var(--accent); --brand-sub:var(--text-dim);
+    --border-strong:var(--text-dim); --nav-active-fg:var(--accent);
+    --bg-hover:color-mix(in srgb,var(--accent) 6%,var(--bg-card));
+    --bg-active:color-mix(in srgb,var(--accent) 12%,var(--bg-card));
+  }
+  html[data-theme-name^="serene"] .nav-btn { display:flex; align-items:center; gap:10px; border-radius:10px; }
+  html[data-theme-name^="serene"] .nav-btn.active { border-color:transparent; }
+  .nav-btn svg { width:18px; height:18px; flex:none; fill:none; stroke:currentColor; stroke-width:1.75; stroke-linejoin:round; stroke-linecap:round; }
+  html[data-theme-name^="serene"] .brand-mark { color:var(--accent); letter-spacing:.2em; }
+  html[data-theme-name^="serene"] .modal-backdrop { backdrop-filter:blur(4px); }
 </style>
 </head>
 <body>
@@ -291,8 +304,25 @@ async function apiPost(payload) {
   return await res.json();
 }
 
+const navPaths = {
+  timer: 'M9 2H15 M12 2V5 M19 6L17.5 7.5 M20 13A8 8 0 1 1 4 13A8 8 0 1 1 20 13 M12 13L15 10',
+  net: 'M2 9Q12 0 22 9 M5 12Q12 5.5 19 12 M8 15Q12 11 16 15 M12 18V19',
+  log: 'M6 4H18Q20 4 20 6V19Q20 21 18 21H6Q4 21 4 19V6Q4 4 6 4 M8 2V6 M16 2V6 M8 11H16 M8 15H13',
+  stats: 'M4 3V20H21 M9 16V11 M14 16V5 M19 16V8',
+  course: 'M12 6Q7 3 2 5V19Q7 17 12 20Q17 17 22 19V5Q17 3 12 6V20',
+  comm: 'M7 18L3 21V7Q3 4 6 4H18Q21 4 21 7V15Q21 18 18 18H7 M8 9H16 M8 13H13',
+  settings: 'M3 7H6 M10 7H21 M3 17H14 M18 17H21 M10 7A2 2 0 1 1 6 7A2 2 0 1 1 10 7 M18 17A2 2 0 1 1 14 17A2 2 0 1 1 18 17',
+  contract: 'M5 3H15L19 7V21H5Z M14 3V8H19 M9 14L11 16L15 12',
+  prescript: 'M6 3H19V17Q19 21 15 21H6Q3 21 3 17H14Q14 21 16 21 M6 17V3 M10 8H15 M10 12H14',
+};
 function applyTheme(t) {
   if (!t) return;
+  const root = document.documentElement;
+  for (const key of ['bg','bg_card','accent','text','text_dim','text_strong','border','on_accent']) {
+    const prop = '--' + key.replaceAll('_','-');
+    if (t.colors) root.style.setProperty(prop,t.colors[key]);
+    else root.style.removeProperty(prop);
+  }
   document.documentElement.setAttribute('data-theme', t.dark ? 'dark' : 'light');
   document.documentElement.setAttribute('data-theme-name', t.name || '');
   document.documentElement.setAttribute('data-pixel', t.pixel ? '1' : '0');
@@ -445,6 +475,16 @@ function renderNav() {
     btn.setAttribute('aria-label', btn.title);
     const shortLabel = {timer:'计时',net:'联网',log:'记录',stats:'统计',contract:'合约',course:'课程',settings:'设置',comm:'沟通'};
     btn.textContent = shell.dataset.nav === 'rail' ? (shortLabel[key] || btn.title.slice(0, 2)) : btn.title;
+    if (state.theme?.colors && navPaths[key]) {
+      const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
+      svg.setAttribute('viewBox','0 0 24 24');
+      svg.setAttribute('aria-hidden','true');
+      const path = document.createElementNS(svg.namespaceURI,'path');
+      path.setAttribute('d',navPaths[key]);
+      svg.appendChild(path);
+      if (shell.dataset.nav === 'rail') btn.textContent = '';
+      btn.prepend(svg);
+    }
     btn.onclick = () => selectPage(p.key);
     box.appendChild(btn);
   });
@@ -564,6 +604,8 @@ class UnifiedWebShellServer:
     def set_theme(self, *, dark: bool = False, name: str = "", pixel: bool = False):
         with self._lock:
             self._theme = {"dark": bool(dark), "name": str(name or ""), "pixel": bool(pixel)}
+            if name in ("serene", "serene_dark"):
+                self._theme["colors"] = THEMES[name]["colors"]
         self.notify()
 
     def set_current(self, key: str, *, fullscreen: bool = False):

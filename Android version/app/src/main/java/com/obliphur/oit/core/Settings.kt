@@ -40,6 +40,14 @@ data class Spec(
 )
 
 object Schema {
+    val themeChoices = listOf(
+        "serene" to "静谧 (浅色)", "serene_dark" to "静谧 (深色)",
+        "classic" to "经典 (蓝白)", "claude" to "Claude (浅色)",
+        "claude_dark" to "Claude (深色)", "urban_will" to "都市之意",
+    )
+    private val pageThemeChoices = listOf("" to "跟随全局主题") + themeChoices
+    val themeNames = themeChoices.map { it.first }.toSet()
+
     private fun num(
         key: String, label: String, unit: String, scale: Double, lo: Double, hi: Double,
         integer: Boolean, def: Double, page: String, group: String? = null, short: String? = null,
@@ -63,41 +71,30 @@ object Schema {
         Spec("FONT_SCALE", "界面字号", Kind.CHOICE, false, "basic", "0.9",
             choices = listOf("0.9" to "偏小 (90%)", "1.0" to "标准 (100%)", "1.15" to "偏大 (115%)",
                 "1.3" to "很大 (130%)", "1.5" to "极大 (150%)")),
-        Spec("THEME", "全局默认主题", Kind.CHOICE, false, "theme", "classic",
-            choices = listOf("classic" to "经典 (蓝白)", "claude" to "Claude (浅色)",
-                "claude_dark" to "Claude (深色)", "urban_will" to "都市之意")),
+        Spec("THEME", "全局默认主题", Kind.CHOICE, false, "theme", "serene",
+            choices = themeChoices),
         Spec("CONTRACT_THEME", "合约页主题", Kind.CHOICE, false, "theme", "ops",
             choices = listOf("ops" to "起源", "urban" to "都市之意", "ui" to "跟随界面主题")),
         Spec("PAGE_THEME_TIMER", "计时器 主题", Kind.CHOICE, false, "theme", "",
-            choices = listOf("" to "跟随全局主题", "classic" to "经典 (蓝白)", "claude" to "Claude (浅色)",
-                "claude_dark" to "Claude (深色)", "urban_will" to "都市之意")),
+            choices = pageThemeChoices),
         Spec("PAGE_THEME_NET", "联网 主题", Kind.CHOICE, false, "theme", "",
-            choices = listOf("" to "跟随全局主题", "classic" to "经典 (蓝白)", "claude" to "Claude (浅色)",
-                "claude_dark" to "Claude (深色)", "urban_will" to "都市之意")),
+            choices = pageThemeChoices),
         Spec("PAGE_THEME_LOG", "整点记录 主题", Kind.CHOICE, false, "theme", "",
-            choices = listOf("" to "跟随全局主题", "classic" to "经典 (蓝白)", "claude" to "Claude (浅色)",
-                "claude_dark" to "Claude (深色)", "urban_will" to "都市之意")),
+            choices = pageThemeChoices),
         Spec("PAGE_THEME_CAL", "日历 主题", Kind.CHOICE, false, "theme", "",
-            choices = listOf("" to "跟随全局主题", "classic" to "经典 (蓝白)", "claude" to "Claude (浅色)",
-                "claude_dark" to "Claude (深色)", "urban_will" to "都市之意")),
+            choices = pageThemeChoices),
         Spec("PAGE_THEME_STATS", "统计 主题", Kind.CHOICE, false, "theme", "",
-            choices = listOf("" to "跟随全局主题", "classic" to "经典 (蓝白)", "claude" to "Claude (浅色)",
-                "claude_dark" to "Claude (深色)", "urban_will" to "都市之意")),
+            choices = pageThemeChoices),
         Spec("PAGE_THEME_COURSE", "课程 主题", Kind.CHOICE, false, "theme", "",
-            choices = listOf("" to "跟随全局主题", "classic" to "经典 (蓝白)", "claude" to "Claude (浅色)",
-                "claude_dark" to "Claude (深色)", "urban_will" to "都市之意")),
+            choices = pageThemeChoices),
         Spec("PAGE_THEME_SETTINGS", "设置 / 成就 主题", Kind.CHOICE, false, "theme", "",
-            choices = listOf("" to "跟随全局主题", "classic" to "经典 (蓝白)", "claude" to "Claude (浅色)",
-                "claude_dark" to "Claude (深色)", "urban_will" to "都市之意")),
+            choices = pageThemeChoices),
         Spec("PAGE_THEME_COMM", "沟通 主题", Kind.CHOICE, false, "theme", "",
-            choices = listOf("" to "跟随全局主题", "classic" to "经典 (蓝白)", "claude" to "Claude (浅色)",
-                "claude_dark" to "Claude (深色)", "urban_will" to "都市之意")),
+            choices = pageThemeChoices),
         Spec("PAGE_THEME_RESET", "重置 主题", Kind.CHOICE, false, "theme", "",
-            choices = listOf("" to "跟随全局主题", "classic" to "经典 (蓝白)", "claude" to "Claude (浅色)",
-                "claude_dark" to "Claude (深色)", "urban_will" to "都市之意")),
+            choices = pageThemeChoices),
         Spec("PAGE_THEME_PRESCRIPT", "指令 主题", Kind.CHOICE, false, "theme", "",
-            choices = listOf("" to "跟随全局主题", "classic" to "经典 (蓝白)", "claude" to "Claude (浅色)",
-                "claude_dark" to "Claude (深色)", "urban_will" to "都市之意")),
+            choices = pageThemeChoices),
         Spec("UPDATE_CHECK", "打开时检查更新", Kind.CHOICE, false, "basic", "1", choices = ONOFF),
         Spec("UPDATE_AUTO", "自动更新", Kind.CHOICE, false, "basic", "1", choices = ONOFF),
         // ---- 计时器 ----
@@ -282,7 +279,7 @@ class Settings(
 
     /** 返回指定页面的生效主题名；空值或未知值退回全局 THEME。 */
     fun pageTheme(page: String): String {
-        val base = str("THEME").let { if (it in setOf("classic", "claude", "claude_dark", "urban_will")) it else "classic" }
+        val base = str("THEME").let { if (it in Schema.themeNames) it else "serene" }
         val key = when (page) {
             "timer" -> "PAGE_THEME_TIMER"
             "net" -> "PAGE_THEME_NET"
@@ -297,7 +294,7 @@ class Settings(
             else -> return base
         }
         val v = str(key)
-        return if (v in setOf("classic", "claude", "claude_dark", "urban_will")) v else base
+        return if (v in Schema.themeNames) v else base
     }
 
     fun dailyQuota(day: java.time.LocalDate): Double = num("DAILY_LIMIT") * quotaMultiplier(day)

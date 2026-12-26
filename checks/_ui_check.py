@@ -49,4 +49,15 @@ state["why"] = "休息中"
 s = model.web_model()
 assert s["active"] is True and s["button"] == "■  提前结束"
 
+# 全局主题与页面覆盖互不干扰，深浅切换不丢失原生控件色值。
+assert config.DEFAULT_THEME == "serene"
+for name in ("serene_dark", "classic", "serene"):
+    config.apply_theme(name)
+    payload = config.web_theme_payload("timer")
+    assert payload["name"] == name and payload["dark"] == (name == "serene_dark")
+    assert config.THEMES["classic"]["ttk"].keys() <= config.TTK_COLORS.keys()
+config.PAGE_THEME_TIMER = "serene_dark"
+assert config.web_theme_payload("timer")["dark"]
+assert not config.web_theme_payload("net")["dark"]
+config.PAGE_THEME_TIMER = ""
 print("contract page UI check OK")

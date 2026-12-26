@@ -402,6 +402,25 @@ function applyTheme(t) {
   root.dataset.theme = isDark ? 'dark' : 'light';
   root.dataset.themeName = themeName;
   root.dataset.pixel = (t.pixel || isUrban) ? '1' : '0';
+  function finishSerene() {
+    if (!themeName.startsWith('serene')) return;
+    const wash = 'var(--wash)';
+    const vars = {
+      'bg-sub': t.bg, 'bg-hover': wash, 'bg-prompt': wash, 'bg-reply': t.bg_card,
+      'bg-badge': wash, 'bg-pill': wash, 'bg-pill-accent': wash,
+      'border': t.border, 'border-strong': 'var(--edge)',
+      'btn-bg': t.bg_card, 'btn-fg': t.accent, 'btn-border': 'var(--edge)',
+      'btn-primary-bg': t.accent, 'btn-primary-fg': t.on_accent_fill,
+      'btn-primary-border': t.accent, 'btn-primary-hover': t.accent_hover,
+      'header-bg': t.bg_card, 'header-fg': t.text_strong, 'header-divider': t.border,
+      'header-btn-bg': t.bg, 'header-btn-hover': wash, 'header-btn-border': t.border,
+      'nav-active-fg': t.accent, 'nav-code-fg': t.text_dim, 'pill-fg': t.text,
+      'pill-border': t.border, 'math-fg': t.text_strong, 'math-bg': wash,
+      'node-idle': t.text_dim, 'node-done-bg': t.success,
+      'node-done-fg': isDark ? t.bg : t.bg_card,
+    };
+    for (const [key,value] of Object.entries(vars)) root.style.setProperty('--'+key,value);
+  }
   if (!isDark) {
     // 浅色模式保留暖纸深森绿基调，并温和同步主背景/卡片/边框变量
     root.style.setProperty('--bg', t.bg || '#f5f4ed');
@@ -451,6 +470,7 @@ function applyTheme(t) {
     root.style.setProperty('--node-idle', '#94a398');
     root.style.setProperty('--node-done-bg', '#2e7d4b');
     root.style.setProperty('--node-done-fg', '#fffdf3');
+    finishSerene();
     return;
   }
   // 深色模式（含「都市之意」全黑无缝主题）：确保卡片、按钮、对话气泡、公式与边框全部具备清晰对比度
@@ -517,6 +537,7 @@ function applyTheme(t) {
   root.style.setProperty('--node-idle', dimCol);
   root.style.setProperty('--node-done-bg', okCol);
   root.style.setProperty('--node-done-fg', '#061412');
+  finishSerene();
 }
 
 function renderSidebarNav() {

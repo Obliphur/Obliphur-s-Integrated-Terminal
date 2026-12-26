@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """长期课程前端样式与头部定义。"""
 
+from themes.serene_web import CSS as SERENE_CSS
+
 COURSE_HEAD_CSS = r"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -926,6 +928,13 @@ COURSE_HEAD_CSS = r"""<!DOCTYPE html>
     .card { padding: 1rem; }
     .midi-bar .select { max-width: 12rem; }
   }
+""" + SERENE_CSS + r"""
+html[data-theme-name^="serene"] :is(.exchange-prompt,.exchange-reply,.im-bubble) { line-height:1.8; }
+html[data-theme-name^="serene"] .exchange-reply { max-width:46em; border-color:transparent; }
+html[data-theme-name^="serene"] .exchange-prompt { border:0; border-inline-start:3px solid var(--accent); }
+html[data-theme-name^="serene"] .im-bubble.ai { max-width:min(100%,46em); box-shadow:var(--lift); }
+html[data-theme-name^="serene"] .im-bubble img { max-width:100%; height:auto; }
+html[data-theme-name^="serene"] .nav-item.active { background:var(--wash); box-shadow:inset 3px 0 var(--accent); }
 </style>
 </head>
 """

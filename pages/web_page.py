@@ -234,6 +234,8 @@ class WebSidebar:
         self._destroyed = True
 
 
+from themes.serene_web import CSS as SERENE_CSS
+
 _SIDEBAR_HTML = r'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
 @font-face{font-family:"OITUnifont";src:url("/fonts/unifont.ttf?token=__TOKEN_RAW__") format("truetype");font-display:swap}
 :root{--side-bg:#f8f9fa;--side-text:#1e293b;--side-dim:#64748b;--side-active-bg:#2563eb;--side-active-fg:#ffffff;--side-hover:#e2e8f0;--side-divider:#64748b;--side-accent:#2563eb;--nav-size:13px}
@@ -465,6 +467,12 @@ input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 3px color-m
 .month-grid>div:not(:empty):hover{border-color:color-mix(in srgb,var(--accent) 45%,var(--border))}
 .month-grid>div.today:not(:empty){background:var(--accent-fill);border-color:var(--accent-fill);color:var(--on-accent-fill);font-weight:650;box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 28%,transparent)}
 .month-grid>span{padding:8px 6px;font-size:12.5px;font-weight:600;letter-spacing:.03em;color:var(--text-dim)}
+''' + SERENE_CSS + r'''
+html[data-theme-name^="serene"] .net-panel progress { height:6px; }
+html[data-theme-name^="serene"] .net-clock { letter-spacing:-.025em; font-weight:600; }
+html[data-theme-name^="serene"] .st-shell .card { box-shadow:none; }
+html[data-theme-name^="serene"] .st-line:focus-within { background:var(--wash); }
+html[data-theme-name^="serene"] .today { font-variant-numeric:tabular-nums; }
 </style></head><body><div class="app"><div id="body" class="body"></div></div><script>
 const TOKEN=__TOKEN__;const $=id=>document.getElementById(id);const SVG_NS='http://www.w3.org/2000/svg';
 function colors(c){if(!c)return;for(const [k,v] of Object.entries(c)){if(v)document.documentElement.style.setProperty('--'+k.replaceAll('_','-'),v)}}
@@ -507,6 +515,7 @@ function render(s){
   if(!s?.model||s.revision<=lastRevision)return;
   const start=performance.now();
   colors(s.colors);
+  document.documentElement.dataset.themeName=s.theme || "";
   document.documentElement.dataset.pixel=s.pixel?'1':'0';
   if(s.font_size)document.body.style.fontSize=s.font_size+'px';
   if(s.model.view==='calendar')renderMonth(s.model);else renderView(s.model);

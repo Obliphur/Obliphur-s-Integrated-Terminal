@@ -273,6 +273,8 @@ class TimerPage(WebHostBase):
         return {"ok": True}
 
 
+from themes.serene_web import CSS as SERENE_CSS
+
 _TIMER_HTML = r"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -530,6 +532,12 @@ _TIMER_HTML = r"""<!DOCTYPE html>
     .meta-stack { margin-top: 4px; padding-top: 10px; }
     .flavor { padding-top: 4px; font-size: 11.5px; }
   }
+""" + SERENE_CSS + r"""
+html[data-theme-name^="serene"] .stage { background: radial-gradient(ellipse at 50% 43%,color-mix(in srgb,var(--ambient,var(--accent)) 10%,transparent),transparent 70%); }
+html[data-theme-name^="serene"] .card { border-radius:24px; border-color:var(--edge); }
+html[data-theme-name^="serene"] .big-time { letter-spacing:-.025em; line-height:1.22; }
+html[data-theme-name^="serene"] .status-dot { box-shadow:0 0 0 4px color-mix(in srgb,var(--ambient,var(--accent)) 13%,transparent); }
+html[data-theme-name^="serene"] .flavor { letter-spacing:.05em; }
 </style>
 </head>
 <body>
@@ -605,6 +613,7 @@ function applyColors(c) {
   r.setProperty('--warn', c.warn || '#9a6b1d');
   r.setProperty('--danger', c.danger || '#a63a2a');
   r.setProperty('--success', c.success || '#2e6b43');
+  document.documentElement.dataset.themeName = c.name || "";
   document.documentElement.setAttribute('data-theme', (typeof c.dark === 'boolean' ? c.dark : isDarkHex(c.bg)) ? 'dark' : 'light');
   document.documentElement.setAttribute('data-pixel', c.pixel ? '1' : '0');
 }
@@ -613,6 +622,7 @@ function render(s) {
   if (!s) return;
   applyColors(s.colors);
   $('title').textContent = s.title || '';
+  document.documentElement.style.setProperty('--ambient',s.dot_color || 'var(--accent)');
   $('dot').style.background = s.dot_color || 'var(--text-dim)';
   $('status').textContent = s.status || '';
   $('timeText').textContent = s.time_text || '';

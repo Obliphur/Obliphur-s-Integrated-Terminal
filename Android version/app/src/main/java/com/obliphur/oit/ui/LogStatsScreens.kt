@@ -733,26 +733,33 @@ private fun PieBlock(data: Map<String, Double>, pct: Boolean, blankName: String?
     val slices = main.map { (k, v) -> Triple(k, v, if (k == blankName) o.chartEmpty else o.chart[ci++]) }.toMutableList()
     if (other.isNotEmpty()) slices.add(Triple(otherName, other.sumOf { it.second }, o.chartOther))
     var tip by remember { mutableStateOf(false) }
-    Canvas(Modifier.fillMaxWidth().aspectRatio(1.6f).pointerInput(slices) {
-        detectTapGestures { p ->
-            val c = Offset(size.width / 2f, size.height / 2f)
-            val ang = (Math.toDegrees(atan2((p.y - c.y).toDouble(), (p.x - c.x).toDouble())) + 450) % 360
-            var acc = 0.0
-            for (s in slices) {
-                val sweep = s.second / total * 360
-                if (ang < acc + sweep) { if (s.first == otherName) tip = true; break }
-                acc += sweep
+    val ring = o == THEMES["serene"] || o == THEMES["serene_dark"]
+    Box(contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxWidth().aspectRatio(1.6f).pointerInput(slices, ring) {
+            detectTapGestures { p ->
+                val c = Offset(size.width / 2f, size.height / 2f)
+                val radius = minOf(size.width, size.height) * .46f
+                if (ring && (p - c).getDistance() !in radius * .53f..radius) return@detectTapGestures
+                val ang = (Math.toDegrees(atan2((p.y - c.y).toDouble(), (p.x - c.x).toDouble())) + 450) % 360
+                var acc = 0.0
+                for (s in slices) {
+                    val sweep = s.second / total * 360
+                    if (ang < acc + sweep) { if (s.first == otherName) tip = true; break }
+                    acc += sweep
+                }
             }
+        }) {
+            val d = minOf(size.width, size.height) * 0.92f
+            val tl = Offset((size.width - d) / 2, (size.height - d) / 2)
+            var start = -90f
+            for ((_, v, color) in slices) {
+                val sweep = (v / total * 360).toFloat()
+                drawArc(color, start, sweep, true, tl, Size(d, d))
+                start += sweep
+            }
+            if (ring) drawCircle(o.card, radius = d * .265f)
         }
-    }) {
-        val d = minOf(size.width, size.height) * 0.92f
-        val tl = Offset((size.width - d) / 2, (size.height - d) / 2)
-        var start = -90f
-        for ((_, v, color) in slices) {
-            val sweep = (v / total * 360).toFloat()
-            drawArc(color, start, sweep, true, tl, Size(d, d))
-            start += sweep
-        }
+        if (ring) Text(fmtHm(total), color = o.strong, fontSize = 14.sp)
     }
     for ((k, v, color) in slices) {
         Row(verticalAlignment = Alignment.CenterVertically,

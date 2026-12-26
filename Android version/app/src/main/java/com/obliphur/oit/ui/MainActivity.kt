@@ -117,7 +117,7 @@ class MainActivity : ComponentActivity() {
     /** 正在等系统的权限窗口 (同时弹两个系统窗口在部分手机上会卡住界面). */
     private var asking = false
     /** 这次打开界面时用的主题. */
-    var uiTheme = "classic"
+    var uiTheme = "serene"
         private set
 
     /** 重启界面 (改了主题之后). */

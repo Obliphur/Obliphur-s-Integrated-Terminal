@@ -14,6 +14,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Shapes
 
 /** 一整套颜色 (同桌面版 config.THEMES). 程序各处只从这里取色. */
 data class OitColors(
@@ -27,6 +30,16 @@ data class OitColors(
 private fun c(hex: String) = Color(android.graphics.Color.parseColor(hex))
 
 val THEMES = mapOf(
+    "serene" to OitColors(false,
+        c("#F6F7F9"), c("#FFFFFF"), c("#526DA5"), c("#252B36"), c("#626D80"), c("#192231"),
+        c("#35735F"), c("#946217"), c("#E4E8EF"), c("#B9404B"), c("#FCECEF"),
+        c("#FFFFFF"), c("#94A1B5"), c("#E4E8EF"), c("#EDF0F5"), c("#526DA5"), c("#45846D"),
+        listOf("#526DA5", "#45846D", "#AC8958", "#BB5964", "#8871AF", "#388392", "#AF638B", "#738742", "#BD7146").map(::c)),
+    "serene_dark" to OitColors(true,
+        c("#171A20"), c("#20242C"), c("#91ACE3"), c("#E5E9F0"), c("#9BA6B8"), c("#F6F8FC"),
+        c("#82CAB1"), c("#E0B572"), c("#303743"), c("#FF929C"), c("#412931"),
+        c("#151D2E"), c("#67748B"), c("#303743"), c("#252B35"), c("#91ACE3"), c("#82CAB1"),
+        listOf("#91ACE3", "#82CAB1", "#CFAD7C", "#EF8C9B", "#B39CDF", "#70BFCB", "#D897C1", "#B2C986", "#E6A172").map(::c)),
     "classic" to OitColors(false,
         c("#ffffff"), c("#f8f9fa"), c("#2563eb"), c("#1e293b"), c("#64748b"), c("#0f172a"),
         c("#16a34a"), c("#d97706"), c("#e2e8f0"), c("#dc2626"), c("#fef2f2"),
@@ -52,13 +65,13 @@ val THEMES = mapOf(
         listOf("#a5f3ff", "#7ee0b8", "#e7c082", "#ff7a8c", "#8fa8ff", "#63d4d4", "#d39cff", "#b7e36b", "#ffa45c").map(::c)),
 )
 
-val LocalOit = staticCompositionLocalOf { THEMES["classic"]!! }
+val LocalOit = staticCompositionLocalOf { THEMES["serene"]!! }
 /** 重画信号 (每秒 + 状态每次变化): 读 `LocalTick.current.value` 的界面才跟着刷新, 根界面只传不读. */
 val LocalTick = compositionLocalOf<State<Long>> { mutableStateOf(0L) }
 
 @Composable
 fun OitTheme(theme: String, fontScale: Float, content: @Composable () -> Unit) {
-    val o = THEMES[theme] ?: THEMES["classic"]!!
+    val o = THEMES[theme] ?: THEMES["serene"]!!
     val scheme = if (o.dark) darkColorScheme(
         primary = o.accent, onPrimary = o.onAccent, background = o.bg, onBackground = o.text,
         surface = o.bg, onSurface = o.text, surfaceVariant = o.card, onSurfaceVariant = o.dim,
@@ -74,7 +87,11 @@ fun OitTheme(theme: String, fontScale: Float, content: @Composable () -> Unit) {
     CompositionLocalProvider(LocalOit provides o, LocalDensity provides Density(d.density, d.fontScale * fontScale)) {
         // 都市之意: 字体下载好之后整个界面换成像素字体 (没下载好之前用系统字体)
         val pixel = if (theme == "urban_will") PixelFont.family.value else null
-        MaterialTheme(colorScheme = scheme) {
+        val shapes = if (theme == "serene" || theme == "serene_dark") Shapes(
+            extraSmall = RoundedCornerShape(6.dp), small = RoundedCornerShape(10.dp),
+            medium = RoundedCornerShape(16.dp), large = RoundedCornerShape(24.dp),
+        ) else Shapes()
+        MaterialTheme(colorScheme = scheme, shapes = shapes) {
             if (pixel != null) ProvideTextStyle(TextStyle(fontFamily = pixel), content) else content()
         }
     }
