@@ -2903,7 +2903,7 @@ class RoomPage(tk.Frame):
                 for m in missed
             )
             note = (note + "\n" if note else "") + f"【你当时没答上的呼唤】\n{lines}\n（现在可以补上。）"
-        aware = self.store.awareness_brief(actor_id)
+        aware = self.store.awareness_brief(actor_id, include_rules=False, include_recent=False)
         system, msgs = build_actor_turn_prompt(
             psys, self.store, room, actor_id, names.get(actor_id, actor_id),
             names, visible, trigger_reason=trigger_reason,

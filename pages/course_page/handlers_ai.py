@@ -280,6 +280,8 @@ class _AIHandlersMixin:
                         prompt=effective_prompt,
                         unit=unit,
                         unit_info=unit_info,
+                        turn_guide=str(body.get("turn_guide") or "").strip(),
+                        unit_info_once=bool(body.get("unit_info_once", False)),
                         learner_summary=learner_summary,
                         request_id=req_id,
                         image_data=resolved_images,

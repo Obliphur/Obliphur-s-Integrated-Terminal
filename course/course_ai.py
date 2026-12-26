@@ -822,7 +822,13 @@ def verify_and_correct_exercise(
     if len(candidates) > 1 and candidates[1] not in plan:
         plan.append(candidates[1])
 
+    prev_prof = None
+    prev_non_retryable = False
     for prof in plan:
+        if prev_prof is prof and prev_non_retryable:
+            break
+        prev_prof = prof
+        prev_non_retryable = False
         attempts += 1
         last_model = str(prof.get("model") or prof.get("label") or "")
         q_urls, q_metas = load_question_images(
@@ -864,10 +870,12 @@ def verify_and_correct_exercise(
                 except Exception as exc2:
                     last_err_kind = "call_error"
                     last_err_msg = str(exc2).strip()[:200]
+                    prev_non_retryable = bool(re.search(r"HTTP\s*(?:400|401|403|404|422)|服务商返回\s*(?:400|401|403|404|422)|API Key|配置不完整", last_err_msg, re.I))
                     continue
             else:
                 last_err_kind = "call_error"
                 last_err_msg = str(exc).strip()[:200]
+                prev_non_retryable = bool(re.search(r"HTTP\s*(?:400|401|403|404|422)|服务商返回\s*(?:400|401|403|404|422)|API Key|配置不完整", last_err_msg, re.I))
                 continue
         if not isinstance(checked, dict) or not isinstance(checked.get("valid"), bool):
             last_err_kind = "invalid_json"
@@ -1988,6 +1996,8 @@ class CourseAIStore:
         prompt: str,
         unit: str = "",
         unit_info: str = "",
+        turn_guide: str = "",
+        unit_info_once: bool = False,
         learner_summary: str = "",
         request_id: str = "",
         image_data: str | list[str] = "",
@@ -2009,10 +2019,27 @@ class CourseAIStore:
             raise RuntimeError("尚未配置主教师模型，请先在左侧「模型配置」中添加配置。")
 
         pending_note_ids = [n["id"] for n in self.get_teacher_notes(course, pending_only=True)[-4:]]
+        effective_unit_info = str(unit_info or "").strip()
+        persist_unit_prefix = ""
+        if unit_info_once and effective_unit_info:
+            marker_key = effective_unit_info[:80]
+            with self._lock:
+                recent_ex = [
+                    ex for ex in (self._state.get("context", {}).get("exchanges") or [])
+                    if str(ex.get("course") or "") == str(course or "")
+                ][-8:]
+            already_in_hist = any(
+                str(ex.get("unit") or "") == str(unit or "")
+                and marker_key in str(ex.get("prompt") or "")
+                for ex in recent_ex
+            )
+            if not already_in_hist:
+                persist_unit_prefix = f"【本单元参考资料】\n{effective_unit_info}\n\n"
+            effective_unit_info = ""
         static_sys, dyn_ctx, history_msgs = self._split_teacher_context(
             course=course,
             course_label=course_label,
-            unit_info=unit_info,
+            unit_info=effective_unit_info,
             learner_summary=learner_summary,
             media_store=media_store,
         )
@@ -2026,7 +2053,11 @@ class CourseAIStore:
             and all(isinstance(m, dict) and str(m.get("role") or "") == "question" for m in image_metas)
         )
         sent_with_imgs = False
-        text_fallback_prompt = q or "请看我附上的作答/草稿图片并点评。"
+        guide_text = str(turn_guide or "").strip()
+        sent_q = f"{persist_unit_prefix}{q}" if persist_unit_prefix else q
+        if guide_text:
+            sent_q = f"{sent_q}\n\n{guide_text}" if sent_q else guide_text
+        text_fallback_prompt = sent_q or "请看我附上的作答/草稿图片并点评。"
         if only_question_imgs and prof.get("supports_vision") is False:
             user_content: Any = f"{text_fallback_prompt}\n[注：本题附有配图，但当前主教师模型不支持查看图片]"
         elif img:
@@ -2046,7 +2077,7 @@ class CourseAIStore:
                 else:
                     raise
         else:
-            user_content = q
+            user_content = sent_q
         history_msgs.append({"role": "user", "content": user_content})
         from visual_widgets import GUIDE
         import ai_assist as _ai_assist
@@ -2057,7 +2088,9 @@ class CourseAIStore:
                 ctx_block = "【本轮动态教学上下文（仅供内部参考）】\n" + dyn_ctx
                 last_c = history_msgs[-1]["content"]
                 if isinstance(last_c, list):
-                    history_msgs[-1]["content"] = list(last_c) + [{"type": "text", "text": "\n\n" + ctx_block}]
+                    t_proto = str(prof.get("protocol") or "openai").lower()
+                    part_blk = {"text": "\n\n" + ctx_block} if t_proto == "gemini" else {"type": "text", "text": "\n\n" + ctx_block}
+                    history_msgs[-1]["content"] = list(last_c) + [part_blk]
                 else:
                     history_msgs[-1]["content"] = f"{last_c}\n\n{ctx_block}"
         else:
@@ -2181,7 +2214,7 @@ class CourseAIStore:
                 "request_id": req_id,
                 "course": course,
                 "unit": str(unit or ""),
-                "prompt": q or "[附作答图片]",
+                "prompt": (f"{persist_unit_prefix}{q}" if persist_unit_prefix else q) or "[附作答图片]",
                 "reply": reply,
                 "model": str(prof.get("model") or ""),
                 "created_at": _now_iso(),

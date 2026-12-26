@@ -1211,7 +1211,7 @@ private fun Classroom(
                     val context = if (action == "ask") history.takeLast(5).flatMap {
                         listOf("user" to it.optString("input"), "assistant" to it.questionText(it.optString("reply")))
                     } else emptyList()
-                    val qBytes = if (action in listOf("grade", "ask")) loadQuestionImageBytes(exerciseImageRefs) else emptyList()
+                    val qBytes = if (action in listOf("grade", "ask")) loadQuestionImageBytes(exerciseImageRefs, compressed = (action == "ask")) else emptyList()
                     val rawReply = withAnswerImages(qBytes) {
                         Ai.chatMessages(profile.copy(taskEffort = "high"), system, context + ("user" to finalUser),
                             maxTokens = 3000, temperature = if (action == "generate") 0.75 else 0.2,

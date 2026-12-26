@@ -116,7 +116,7 @@ internal fun resolveImageGenProfile(store: CourseProgressStore): com.obliphur.oi
     return runCatching { config.profile(id) }.getOrNull()
 }
 
-internal fun loadQuestionImageBytes(refs: JSONArray?): List<ByteArray> {
+internal fun loadQuestionImageBytes(refs: JSONArray?, compressed: Boolean = false): List<ByteArray> {
     if (refs == null || refs.length() == 0) return emptyList()
     val mediaStore = CourseMediaStore(OitApp.instance.core.dir)
     return buildList {
@@ -124,9 +124,13 @@ internal fun loadQuestionImageBytes(refs: JSONArray?): List<ByteArray> {
             val obj = refs.optJSONObject(i) ?: continue
             val sha = obj.optString("sha256").ifBlank { obj.optString("id") }.trim().lowercase()
             if (sha.isEmpty()) continue
-            val bytes = mediaStore.readBytes(sha, kind = "orig")
-            if (bytes != null && bytes.isNotEmpty() && bytes.size <= 4 * 1024 * 1024) {
-                add(bytes)
+            val raw = mediaStore.readBytes(sha, kind = "orig")
+            if (raw != null && raw.isNotEmpty() && raw.size <= 4 * 1024 * 1024) {
+                val out = if (compressed) {
+                    runCatching { com.obliphur.oit.ai.compressJpeg(raw, maxEdge = 1280, quality = 72) }
+                        .getOrNull()?.takeIf { it.isNotEmpty() && it.size < raw.size } ?: raw
+                } else raw
+                add(out)
             }
         }
     }
@@ -980,7 +984,7 @@ internal fun CoursePracticeScreen(
                 if (!practice.formal) PlainButton(tr("提示"), !busy) {
                     val images = attachments.map { it.bytes }
                     runTask {
-                        val qBytes = loadQuestionImageBytes(row.optJSONArray("question_image_refs"))
+                        val qBytes = loadQuestionImageBytes(row.optJSONArray("question_image_refs"), compressed = true)
                         val hintSys = if (qBytes.isNotEmpty()) {
                             "针对题目给一条简短提示，不给最终答案。所附最前面的图片是题目配图（题干的一部分）。"
                         } else {

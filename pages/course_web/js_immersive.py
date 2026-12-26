@@ -291,6 +291,7 @@ function _sendImmersiveMessage(promptText, imageData) {
   renderImmersiveOverlay();
 
   let ctxPrefix = '';
+  let turnGuide = '';
   let pendingRefKey = null;
   const jobKind = immersiveMode.kind;
   const jobSubject = immersiveMode.subject;
@@ -305,15 +306,15 @@ function _sendImmersiveMessage(promptText, imageData) {
     const refKey = (curEx && curEx.id) ? ('id:' + curEx.id) : ('stem:' + stemText);
     const needFullCtx = !!(stemText && immersiveMode.sentRefKey !== refKey);
     const studentText = q || '请查看我附上的手写草稿/作答图片并点评。';
-    const guide =
-      '\n\n（若学生给出了最终答案或完整推导，请直接明确判断对错、点评过程并指出卡点；若学生只是求助或卡住，请先给轻提示，不要直接剧透最终答案。' +
+    turnGuide =
+      '（若学生给出了最终答案或完整推导，请直接明确判断对错、点评过程并指出卡点；若学生只是求助或卡住，请先给轻提示，不要直接剧透最终答案。' +
       '当且仅当你确认学生已经真正做对/掌握本题、可以进入下一题时，请在回复最末尾单独加上标记 [NEXT_READY]。）';
     if (needFullCtx) {
       pendingRefKey = refKey;
       ctxPrefix = '【当前题目】\n' + stemText +
-        '\n\n【学生提问/作答】\n' + studentText + guide;
+        '\n\n【学生提问/作答】\n' + studentText;
     } else {
-      ctxPrefix = studentText + guide;
+      ctxPrefix = studentText;
     }
   } else if (jobKind === 'lesson') {
     const lsn = immersiveMode.lesson || {};
@@ -325,8 +326,8 @@ function _sendImmersiveMessage(promptText, imageData) {
     const lessonKey = 'lesson:' + jobModuleId + ':' + jobLessonId;
     const needLessonCtx = (immersiveMode.sentRefKey !== lessonKey);
     const studentText = q || '请查看我附上的图片或草稿。';
-    const lessonGuide =
-      '\n\n（【连续微课授课规范】请保持 5–8 分钟轻快节奏，不要一次倾倒过长教科书：\n' +
+    turnGuide =
+      '（【连续微课授课规范】请保持 5–8 分钟轻快节奏，不要一次倾倒过长教科书：\n' +
       '1. 若为开讲：先用 1–2 句自然衔接上一节，再分段讲透本节核心概念/模型/必背条目与易错边界（数学/化学公式请用标准 LaTeX），最后立刻给出 1–2 道极轻量的当堂微检验（概念辨析、一步关键推导或口头复述），等待学生作答；\n' +
       '2. 若学生在回答微检验或追问：明确判断对错并纠正卡点；\n' +
       '3. 当且仅当你确认学生已真正掌握本节微检验、可以通关进入下一节时：在回复末尾附上 2–4 条精炼板书结论，包裹在 [LESSON_NOTE]...[/LESSON_NOTE] 中，并在最末尾单独输出标记 [LESSON_PASS]。）';
@@ -342,9 +343,9 @@ function _sendImmersiveMessage(promptText, imageData) {
         (lsn.pitfall ? ('易错边界：' + lsn.pitfall + '\n') : '') +
         (prevL ? ('上一节衔接：第' + prevL.index + '节《' + prevL.title + '》' + (prevL.note ? ('，板书要点：' + prevL.note) : '') + '\n') : '本节为本章第 1 节。\n') +
         '本章课表：\n' + outlineStr +
-        '\n\n【学生发言】\n' + studentText + lessonGuide;
+        '\n\n【学生发言】\n' + studentText;
     } else {
-      ctxPrefix = studentText + lessonGuide;
+      ctxPrefix = studentText;
     }
   } else {
     const teachKey = (immersiveMode.title || '') + '\n' + (immersiveMode.refText || '');
@@ -384,6 +385,7 @@ function _sendImmersiveMessage(promptText, imageData) {
     course: jobSubject,
     unit: jobModuleId,
     prompt: ctxPrefix,
+    turn_guide: turnGuide,
     image: sendImages,
     image_refs: sendImageRefs,
     question_image_refs: qImageRefs,

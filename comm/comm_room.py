@@ -3285,7 +3285,8 @@ class RoomStore(PackageMixin):
             return f"{base}·{mood.get('label') or '不快'}" if base else str(mood.get("label") or "不快")
         return base
 
-    def awareness_brief(self, actor_id: str, limit: int = 4) -> str:
+    def awareness_brief(self, actor_id: str, limit: int = 4, *,
+                        include_rules: bool = True, include_recent: bool = True) -> str:
         """给模型的听觉与空间说明：谁在你这间房、门通向哪里、隔壁是谁、各音量意味着什么。"""
         rid = self.occupants.get(actor_id)
         if not rid or rid not in self.rooms:
@@ -3354,13 +3355,16 @@ class RoomStore(PackageMixin):
             *route_lines,
             f"- 同房间的人：{'、'.join(here[:limit]) or '只有你自己'}",
             "- 隔壁房间：" + ("\n  ".join(nb_lines) if nb_lines else "没有相邻的房间"),
-            "- 音量的含义：正常音量(normal)=同房间的人都听得清；若你正在敲门或对着某扇门说话，该门内的人也能听见；"
-            "若隔壁有人专门在偷听你这扇门也能听见（若门从里侧反锁，对方听到的门内内容会被随机屏蔽 60% 字符）。"
-            "轻语(whisper)=只有与你同一位置的人才听得见；"
-            "大声呼喊(shout)=隔壁房间也能听见，但会吵到正在看书 / 弹琴 / 休息的人。"
-            "偷听必须明确选择偷听哪一扇相连的门，其他门的声音听不到。",
         ]
-        if recent:
+        if include_rules:
+            lines.append(
+                "- 音量的含义：正常音量(normal)=同房间的人都听得清；若你正在敲门或对着某扇门说话，该门内的人也能听见；"
+                "若隔壁有人专门在偷听你这扇门也能听见（若门从里侧反锁，对方听到的门内内容会被随机屏蔽 60% 字符）。"
+                "轻语(whisper)=只有与你同一位置的人才听得见；"
+                "大声呼喊(shout)=隔壁房间也能听见，但会吵到正在看书 / 弹琴 / 休息的人。"
+                "偷听必须明确选择偷听哪一扇相连的门，其他门的声音听不到。"
+            )
+        if include_recent and recent:
             lines.append("- 最近的发言（含音量）：\n  " + "\n  ".join(recent[-4:]))
         return "\n".join(lines)
 
