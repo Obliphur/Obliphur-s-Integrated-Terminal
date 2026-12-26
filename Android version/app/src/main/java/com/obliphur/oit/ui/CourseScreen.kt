@@ -9,6 +9,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.foundation.horizontalScroll
@@ -84,7 +85,7 @@ import java.time.LocalDate
 import java.util.UUID
 
 @Composable
-fun CourseScreen(scroll: androidx.compose.foundation.ScrollState, go: (String) -> Unit) {
+fun CourseScreen(scroll: androidx.compose.foundation.ScrollState, onPractice: (Boolean) -> Unit = {}, go: (String) -> Unit) {
     CourseTheme { CourseContent(scroll, go) }
 }
 
@@ -274,7 +275,10 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
         }
         val practice = resumedPractice ?: fallbackPractice
         Column(Modifier.fillMaxWidth().verticalScroll(scroll)) {
-            CourseHeader(course.shortLabel + " · " + practice.unit)
+            DisposableEffect(Unit) {
+                onPractice(true)
+                onDispose { onPractice(false) }
+            }
             CoursePracticeScreen(
                 practice = practice,
                 store = store,

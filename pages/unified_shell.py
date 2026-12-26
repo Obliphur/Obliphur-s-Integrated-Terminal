@@ -218,7 +218,15 @@ _SHELL_HTML = r"""<!doctype html>
   }
   .modal-btn.primary { background: var(--accent-fill); border-color: var(--accent-fill); color: var(--on-accent); font-weight: 600; }
   .modal-btn.danger { background: #dc2626; border-color: #dc2626; color: #fff; font-weight: 600; }
-  .app-shell.fullscreen .sidebar { display: none; }
+  .app-shell[data-nav="hide"] .sidebar { display:none }
+  #navMode, #navRestore { background:var(--bg-card); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:6px; cursor:pointer }
+  #navMode { width:100%; margin-bottom:8px }
+  #navRestore { display:none; position:absolute; left:0; top:48%; z-index:5 }
+  .app-shell[data-nav="hide"]:not(.immersed) #navRestore { display:block }
+  .app-shell[data-nav="rail"] .sidebar { width:56px; flex-basis:56px; padding:10px 5px }
+  .app-shell[data-nav="rail"] .brand { display:none }
+  .app-shell[data-nav="rail"] .nav-btn { padding:11px 0; text-align:center; justify-content:center }
+  .app-shell[data-nav="rail"] #navMode { padding:6px 0; font-size:12px }
   .sleep-cover {
     position: fixed; inset: 0; z-index: 95; display: none;
     flex-direction: column; align-items: center; justify-content: center; gap: 18px;
@@ -239,10 +247,14 @@ _SHELL_HTML = r"""<!doctype html>
   <aside class="sidebar">
     <div class="brand">
       <span class="brand-mark">OIT</span>
-      <span class="brand-sub">Native Shell</span>
     </div>
+    <select id="navMode" aria-label="本页侧边栏" title="本页侧边栏">
+      <option value="auto">自动</option><option value="wide">展开</option>
+      <option value="rail">紧凑</option><option value="hide">隐藏</option>
+    </select>
     <div id="navList"></div>
   </aside>
+  <button id="navRestore" title="展开侧边栏" aria-label="展开侧边栏">›</button>
   <main class="stage" id="stage">
     <div class="empty-state" id="emptyState">正在加载页面…</div>
   </main>
@@ -379,7 +391,38 @@ function renderModal(modal) {
   wrap.classList.add('open');
 }
 
+const shell = document.querySelector('.app-shell');
+const navMode = document.getElementById('navMode');
+let courseImmersed = false;
+function setNavMode(mode) {
+  const key = state.current;
+  if (!key) return;
+  (state.nav_modes ||= {})[key] = mode;
+  renderNav();
+  apiPost({type:'nav_mode', key, mode});
+}
+navMode.onchange = () => setNavMode(navMode.value);
+document.getElementById('navRestore').onclick = () => setNavMode(innerWidth < 950 ? 'rail' : 'wide');
+window.addEventListener('message', e => {
+  const frame = mountedFrames.get('course');
+  if (!frame || e.source !== frame.contentWindow || e.origin !== new URL(frame.src).origin) return;
+  if (e.data?.type === 'course_focus') {
+    courseImmersed = !!e.data.active;
+    renderNav();
+  } else if (e.data?.type === 'course_nav' && state.current === 'course') {
+    setNavMode(shell.dataset.nav === 'hide' ? (innerWidth < 950 ? 'rail' : 'wide') : 'hide');
+  }
+});
+window.addEventListener('resize', () => { if (state.current) renderNav(); });
 function renderNav() {
+  const key = state.current;
+  const immersed = key === 'course' && courseImmersed;
+  shell.classList.toggle('immersed', immersed || key === 'prescript');
+  navMode.value = state.nav_modes?.[key] || 'auto';
+  const auto = state.fullscreen || innerWidth < 650 ? 'hide' :
+    innerWidth < 950 || ['stats','comm'].includes(key) ? 'rail' : 'wide';
+  shell.dataset.nav = immersed || key === 'prescript' ? 'hide' :
+    (navMode.value && navMode.value !== 'auto' ? navMode.value : auto);
   const box = document.getElementById('navList');
   box.innerHTML = '';
   const byKey = new Map((state.pages || []).map(p => [p.key, p]));
@@ -397,7 +440,10 @@ function renderNav() {
     const btn = document.createElement('button');
     const dimmed = divIdx >= 0 && idx > divIdx;
     btn.className = 'nav-btn' + (dimmed ? ' dimmed' : '') + (state.current === p.key ? ' active' : '');
-    btn.textContent = p.label || p.key;
+    btn.title = p.label || p.key;
+    btn.setAttribute('aria-label', btn.title);
+    const shortLabel = {timer:'计时',net:'联网',log:'记录',stats:'统计',contract:'合约',course:'课程',settings:'设置',comm:'沟通'};
+    btn.textContent = shell.dataset.nav === 'rail' ? (shortLabel[key] || btn.title.slice(0, 2)) : btn.title;
     btn.onclick = () => selectPage(p.key);
     box.appendChild(btn);
   });
@@ -466,7 +512,6 @@ async function fetchState() {
   if (j && j.ok && j.state) {
     state = j.state;
     applyTheme(state.theme);
-    document.querySelector('.app-shell').classList.toggle('fullscreen', !!state.fullscreen);
     renderNav();
     renderToasts(state.toasts);
     renderModal(state.modal);
@@ -487,7 +532,8 @@ fetchState();
 class UnifiedWebShellServer:
     """统一 SPA 外壳的本地 HTTP + SSE 服务（零 Tkinter 依赖）。"""
 
-    def __init__(self, *, order: list[str] | None = None, on_select_page=None, on_reorder=None, on_sleep_wake=None):
+    def __init__(self, *, order: list[str] | None = None, on_select_page=None, on_reorder=None, on_sleep_wake=None,
+                 nav_modes=None, on_nav_mode=None):
         self._lock = threading.RLock()
         self._pages: dict[str, dict[str, Any]] = {}
         self._url_providers: dict[str, Callable[[], str]] = {}
@@ -497,6 +543,8 @@ class UnifiedWebShellServer:
         self._sleep: dict[str, Any] = {"visible": False, "info": "", "icon": "", "button": "起床"}
         self._on_select_page = on_select_page
         self._on_reorder = on_reorder
+        self._nav_modes = dict(nav_modes) if isinstance(nav_modes, dict) else {}
+        self._on_nav_mode = on_nav_mode
         self._on_sleep_wake = on_sleep_wake
         self._theme: dict[str, Any] = {"dark": False, "name": "", "pixel": False}
         self._toasts: list[dict[str, Any]] = []
@@ -693,16 +741,26 @@ class UnifiedWebShellServer:
             modal = dict(self._modals[0]) if self._modals else None
             theme = dict(self._theme)
             fullscreen = self._fullscreen
+            nav_modes = dict(self._nav_modes)
             sleep = dict(self._sleep)
         if cur:
             url = self._resolve_url(cur)
             for p in pages:
                 if p["key"] == cur:
                     p["url"] = url
-        return {"pages": pages, "current": cur, "order": order, "toasts": toasts, "modal": modal, "theme": theme, "fullscreen": fullscreen, "sleep": sleep}
+        return {"nav_modes": nav_modes, "pages": pages, "current": cur, "order": order, "toasts": toasts, "modal": modal, "theme": theme, "fullscreen": fullscreen, "sleep": sleep}
 
     def handle_action(self, body: dict[str, Any]) -> dict[str, Any]:
         atype = str((body or {}).get("type") or "")
+        if atype == "nav_mode":
+            key, mode = str(body.get("key")), str(body.get("mode"))
+            with self._lock:
+                if key not in self._pages or mode not in ("auto", "wide", "rail", "hide"):
+                    return {"ok": False}
+                self._nav_modes[key] = mode
+            if self._on_nav_mode:
+                self._on_nav_mode(key, mode)
+            return {"ok": True}
         if atype == "sleep_wake":
             if callable(self._on_sleep_wake):
                 self._on_sleep_wake()

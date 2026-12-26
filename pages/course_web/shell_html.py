@@ -18,15 +18,17 @@ COURSE_BODY_HTML = r"""<body>
 
   <div class="workspace-shell">
     <nav class="sidebar" aria-label="课程与工具导航">
-      <h2>学习与配置</h2>
-      <div class="tool-nav">
-        <button class="nav-item" data-view="report" id="navViewReport"><span class="nav-code">RPT</span>学习报告</button>
-        <button class="nav-item" data-view="style" id="navViewStyle"><span class="nav-code">STY</span>教师风格</button>
-        <button class="nav-item" data-view="models" id="navViewModels"><span class="nav-code">MDL</span>模型配置</button>
-        <button class="nav-item" data-view="modules" id="navViewModules"><span class="nav-code">EXT</span>课程管理</button>
-      </div>
       <h2>课程目录</h2>
       <div id="courseNavList" aria-label="课程目录"></div>
+      <div class="tool-nav">
+        <button class="nav-item" data-view="report" id="navViewReport">学习报告</button>
+        <details id="courseSettings">
+          <summary class="nav-item">课程设置</summary>
+          <button class="nav-item" data-view="style" id="navViewStyle">教师风格</button>
+          <button class="nav-item" data-view="models" id="navViewModels">模型配置</button>
+          <button class="nav-item" data-view="modules" id="navViewModules">课程管理</button>
+        </details>
+      </div>
     </nav>
 
     <div class="content-col">

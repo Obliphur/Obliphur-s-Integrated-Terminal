@@ -24,9 +24,10 @@ def net_snapshot(app, mode):
     enabled = _enabled(n) if mode == "offline" else {}
     sub = ""
     if mode == "offline":
-        status = clock = tr("离线")
+        status = tr("离线")
+        clock = tr("剩余 {t}", t=fmt_hm(n.remaining))
         if not enabled["request"]:
-            sub = tr("今天的额度已用完.")
+            sub = tr("今日额度已用完，明日恢复。")
     elif mode == "pending":
         p = n.pending
         status = tr("冷静期中 —— 仍可取消")
@@ -58,12 +59,13 @@ def net_snapshot(app, mode):
     if n.gift_all > 0:
         bits.append(tr("今天合约奖励的联网额度 {t}", t=fmt_hm(n.gift_all)))
     return {
+        "can_upgrade": mode == "pending" and not n.pending.get("quick"),
         "mode": mode, "enabled": enabled, "clock": clock, "sub": sub,
         "status": f"{status}  ·  {tr(app.settings.display_value('NET_MODE', config.NET_MODE))}",
         "used": float(n.quota_used), "total": max(1.0, n.today_total),
-        "quota": tr("今日已用: {used} / {total}     今日剩余: {left}     可快速访问: {quick}").format(
+        "quota": tr("已用 {used} / {total}　·　快速访问 {quick}").format(
             used=fmt_hm(n.quota_used), total=fmt_hm(n.today_total),
-            left=fmt_hm(n.remaining), quick=fmt_hm(n.quick_left)),
+            quick=fmt_hm(n.quick_left)),
         "debt": "\n".join(bits),
         "ctrl": tr("✕  取消申请") if mode == "pending" else tr("■  结束本次会话"),
         "upgrade": tr("⚡  改为快速访问(×{a:g})", a=config.QUICK_MULTIPLIER),
@@ -171,7 +173,7 @@ CSS = r"""
 .net-form .net-actions{margin-top:18px;padding-top:16px;border-top:1px solid color-mix(in srgb,var(--border) 75%,transparent)}
 .net-actions{max-width:720px;margin:0 auto}
 .net-actions button{padding:8px 16px;border-radius:9px}
-.net-actions[hidden],.net-form[hidden]{display:none}
+.net-panel [hidden],.net-actions button[hidden],.net-actions[hidden],.net-form[hidden]{display:none}
 """
 
 JS = r"""
@@ -208,7 +210,7 @@ if(!ui){
   }
   const buttons=add(ui.form,'div','net-actions');
   for(const id of ['request','quick','loan']){
-    const b=ui[id]=button(buttons,id==='request'?'accent':'danger',id);
+    const b=ui[id]=button(buttons,id==='request'?'accent':id==='loan'?'danger':'',id);
     b.onclick=()=>action(id,'invoke',{minutes:ui.minutes.value,reason:ui.reason.value});
   }
   ui.controls=add(root,'div','net-actions');
@@ -220,10 +222,13 @@ for(const key of ['status','clock','sub','quota','debt','ctrl','upgrade','quick'
 }
 ui.status.dataset.mode=m.mode;
 ui.bar.max=m.total;ui.bar.value=m.used;
-ui.form.hidden=m.mode!=='offline';ui.controls.hidden=m.mode==='offline';
+ui.form.hidden=m.mode!=='offline' || !Object.values(m.enabled).some(Boolean);
+ui.controls.hidden=m.mode==='offline';
 ui.ctrl.onclick=()=>action(m.mode==='pending'?'cancel':'end');
-ui.upgrade.hidden=m.mode!=='pending';
-for(const id of ['request','quick','loan']) ui[id].disabled=!m.enabled[id];
+ui.upgrade.hidden=!m.can_upgrade;
+ui.bar.hidden=ui.quota.hidden=m.mode!=='offline';
+ui.debt.hidden=!m.debt;
+for(const id of ['request','quick','loan']) ui[id].hidden=ui[id].disabled=!m.enabled[id];
 for(const key of ['minutes','reason']){
   const input=ui[key];
   if(document.activeElement!==input && input.pending===undefined && input.value!==m[key]) input.value=m[key];
