@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "lists": {
+    "white_domains": ["school.edu.cn"],
+    "black_domains": ["bilibili.com", "weibo.com"],
+    "white_apps": [],
+    "black_apps": []
+  },
+  "cases": [
+    {"name": "loopback_ipv4", "host": "127.0.0.1", "online": false, "mode": "whitelist", "allow": true, "reason": "local"},
+    {"name": "loopback_name", "host": "localhost", "online": false, "mode": "blacklist", "allow": true, "reason": "local"},
+    {"name": "online_allows_blacklisted", "host": "www.bilibili.com", "online": true, "mode": "blacklist", "allow": true, "reason": "online"},
+    {"name": "online_allows_non_whitelisted", "host": "example.org", "online": true, "mode": "whitelist", "allow": true, "reason": "online"},
+    {"name": "whitelist_exact_match", "host": "school.edu.cn", "online": false, "mode": "whitelist", "allow": true, "reason": "whitelist-domain"},
+    {"name": "whitelist_subdomain_match", "host": "WWW.SCHOOL.EDU.CN.", "online": false, "mode": "whitelist", "allow": true, "reason": "whitelist-domain"},
+    {"name": "whitelist_blocks_other", "host": "zhihu.com", "online": false, "mode": "whitelist", "allow": false, "reason": "offline"},
+    {"name": "blacklist_subdomain_blocks", "host": "www.bilibili.com", "online": false, "mode": "blacklist", "allow": false, "reason": "blacklist-domain"},
+    {"name": "blacklist_no_suffix_false_positive", "host": "notbilibili.com", "online": false, "mode": "blacklist", "allow": true, "reason": "default-allow"},
+    {"name": "blacklist_allows_normal", "host": "www.school.edu.cn", "online": false, "mode": "blacklist", "allow": true, "reason": "default-allow"}
+  ]
+}
