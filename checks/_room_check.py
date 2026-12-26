@@ -2245,6 +2245,10 @@ def main():
         assert "openFreshRedrawModal" in _ROOM_HTML
         assert 'typeof b.onClick === "function" ? b.onClick : closeModal' in _ROOM_HTML
         assert pov.get("wall_order") and any("衣柜" in w and "书桌" in w for w in pov["wall_order"]), pov
+        # room_preview 不得再调用 tempstore.mkdtemp()（Python 3.13 Windows 0o700 ACL 会阻断降权 Edge）
+        import inspect
+        from pages import room_preview as _rp
+        assert "tempstore.mkdtemp(" not in inspect.getsource(_rp.capture_room_preview)
 
         # 前端关键结构断言
         assert 'id="btnPortraitToggle"' in _ROOM_HTML and 'id="portraitResizer"' in _ROOM_HTML

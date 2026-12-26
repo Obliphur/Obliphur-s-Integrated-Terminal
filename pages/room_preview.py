@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import subprocess
+import uuid
 
 import config
 import tempstore
@@ -195,7 +196,12 @@ def capture_room_preview(
     browser = find_headless_browser()
     if not browser or not isinstance(room, dict) or not room.get("layout"):
         return None
-    tmpdir = _long_path(os.path.abspath(tempstore.mkdtemp("misc", prefix="room_preview_")))
+    # 不用 tempfile.mkdtemp()：Python 3.13 在 Windows 上对 0o700 创建仅管理员可读写 ACL，
+    # 而 OIT 以管理员运行、Edge 无头模式会降权为普通用户，导致 "We couldn't create the data directory"。
+    # 改用 os.makedirs 继承 Temp\OIT\misc 的正常 ACL，并在 finally 中清理。
+    base_dir = _long_path(os.path.abspath(tempstore.path("misc")))
+    tmpdir = os.path.join(base_dir, f"room_preview_{uuid.uuid4().hex[:12]}")
+    os.makedirs(tmpdir, exist_ok=True)
     try:
         html_path = os.path.join(tmpdir, "preview.html")
         png_path = os.path.join(tmpdir, "preview.png")
