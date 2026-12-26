@@ -544,6 +544,7 @@ fun AiSettingsDialog(onDismiss: () -> Unit) {
                 }
                 var usageOpen by remember { mutableStateOf(false) }
                 var usageCategory by remember { mutableStateOf("all") }
+                var usageWindow by remember { mutableStateOf("7d") }
                 var usageVersion by remember { mutableStateOf(0) }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton({ usageOpen = true; usageVersion++ }) { Text(tr("用量日志")) }
@@ -559,14 +560,19 @@ fun AiSettingsDialog(onDismiss: () -> Unit) {
                     }
                 }
                 if (usageOpen) {
-                    val log = remember(usageCategory, usageVersion) {
-                        com.obliphur.oit.ai.RequestPolicy.usageReport(7, category = usageCategory)
+                    val log = remember(usageCategory, usageWindow, usageVersion) {
+                        when (usageWindow) {
+                            "cycle" -> com.obliphur.oit.ai.RequestPolicy.usageReport(category = usageCategory, cycle = true)
+                            "30d" -> com.obliphur.oit.ai.RequestPolicy.usageReport(30, category = usageCategory)
+                            else -> com.obliphur.oit.ai.RequestPolicy.usageReport(7, category = usageCategory)
+                        }
                     }
                     AlertDialog(onDismissRequest = { usageOpen = false }, title = { Text(tr("AI 用量日志")) },
                         text = {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Segmented(listOf("all" to "总", "comm" to "沟通", "course" to "课程"), usageCategory) { usageCategory = it }
-                                Text(log, modifier = Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()))
+                                Segmented(listOf("7d" to "近7天", "30d" to "近30天", "cycle" to "当前周期"), usageWindow) { usageWindow = it }
+                                Text(log, modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()))
                             }
                         },
                         dismissButton = {

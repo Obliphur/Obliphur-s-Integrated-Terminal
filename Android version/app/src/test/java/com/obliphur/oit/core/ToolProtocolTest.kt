@@ -20,8 +20,40 @@ class ToolProtocolTest {
             RequestPolicy.recordUsage("课程", "test", "gemini", "high", "成功", 1L, usage, 0, file = file)
             val report = RequestPolicy.usageReport(days = 0, file = file)
             assertTrue(report, report.contains("输出 2000（推理 1800 / 90.0%）"))
+            assertTrue(report, report.contains("不等同于官方 Plus 剩余额度"))
         } finally {
             file.delete()
+            java.io.File(file.parentFile, "ai_usage_settings.json").delete()
+        }
+    }
+
+    @Test fun usageReportTracksEfficiencyAndCycleWarnings() {
+        val dir = java.nio.file.Files.createTempDirectory("oit-usage-v3").toFile()
+        val file = java.io.File(dir, "ai_usage.jsonl")
+        try {
+            RequestPolicy.saveUsageSettings(JSONObject().put("cycle_mode", "days").put("cycle_days", 7)
+                .put("daily_token_budget", 1000L).put("large_context_threshold", 600L), file = file)
+            val u1 = JSONObject().put("input_tokens", 700).put("output_tokens", 100)
+                .put("input_tokens_details", JSONObject().put("cached_tokens", 350))
+            RequestPolicy.recordUsage("课程", "gpt-5", "cli", "high", "成功", 500L, u1, 0,
+                isCourse = true, contextReason = "reused", file = file)
+            val u2 = JSONObject().put("prompt_tokens", 300).put("completion_tokens", 50)
+            RequestPolicy.recordUsage("记忆整理", "gpt-5", "openai", "low", "失败", 200L, u2, 0,
+                contextReason = "system_changed", file = file)
+            val today = java.time.LocalDate.now().toString()
+            file.appendText(JSONObject().put("usage_version", 3).put("event_type", "question_done").put("day", today).put("qid_hash", "abc").toString() + "\n")
+            file.appendText(JSONObject().put("usage_version", 3).put("event_type", "question_done").put("day", today).put("qid_hash", "abc").toString() + "\n")
+            file.appendText(JSONObject().put("usage_version", 3).put("event_type", "study_time").put("day", today).put("seconds", 1800).toString() + "\n")
+            val report = RequestPolicy.usageReport(cycle = true, file = file)
+            assertTrue(report, report.contains("单道题平均消耗：800.0 tokens/题"))
+            assertTrue(report, report.contains("有效学习小时消耗：1600.0 tokens/小时"))
+            assertTrue(report, report.contains("重试与失败消耗：350 tokens"))
+            assertTrue(report, report.contains("后台任务消耗：350 tokens"))
+            assertTrue(report, report.contains("会话复用 1"))
+            assertTrue(report, report.contains("已达软预算 1000"))
+            assertTrue(report, report.contains("检测到 1 次大上下文请求"))
+        } finally {
+            dir.deleteRecursively()
         }
     }
 

@@ -691,6 +691,98 @@ def make_chat_fn(profile: dict[str, Any]):
     return None
 
 
+_AUTO_REVIEW_RE = re.compile(
+    r"\[\[\s*AUTO_REVIEW\s*[:：]\s*(.+?)\s*\]\]",
+    re.IGNORECASE | re.DOTALL,
+)
+_AUTO_REVIEW_GUIDE = (
+    "\n\n【内部自适应评阅标记（系统展示前自动剥离，勿在正文提及）】"
+    "在回复最末尾另起一行附加："
+    "`[[AUTO_REVIEW: confidence=high|medium|low; need_second=true|false; reason=简短原因]]`。"
+    "当答案明确且推理把握高时填 confidence=high; need_second=false；"
+    "当存在手写辨认歧义、多步复杂推导、边界条件存疑或你对判分没有十足把握时，填 confidence=low 或 need_second=true。"
+)
+_IMG_UNCERTAIN_RE = re.compile(r"看不清|模糊|辨认|字迹|潦草|可能写的是|难以辨认|疑似|反光|过暗|遮挡|不确定你写")
+_COMPLEX_PROMPT_RE = re.compile(r"证明|求证|分类讨论|恒成立|存在性|压轴|综合|导数|解析几何|电磁感应|动量守恒|受力分析|数列递推|立体几何")
+_TEXT_UNCERTAIN_RE = re.compile(r"不太确定|存疑|待核|可能漏|也许有误|请核对|有歧义|难以判断")
+_PASS_HINT_RE = re.compile(r"回答正确|完全正确|解答正确|正确通过|本题通过|思路正确|作答正确|做对了|没问题|\[NEXT_READY\]", re.I)
+_FAIL_HINT_RE = re.compile(r"有误|错误|未通过|不正确|不对|漏掉|遗漏|少考虑|计算出错|符号错|答错了|需修改|还需要改|未完成")
+
+
+def _parse_and_strip_auto_review(text: str) -> tuple[str, dict[str, Any]]:
+    raw = str(text or "")
+    meta: dict[str, Any] = {"confidence": "", "need_second": False, "reason": ""}
+    m = None
+    for m in _AUTO_REVIEW_RE.finditer(raw):
+        pass
+    if m:
+        body = m.group(1)
+        cm = re.search(r"confidence\s*=\s*(high|medium|low)", body, re.I)
+        if cm:
+            meta["confidence"] = cm.group(1).lower()
+        nm = re.search(r"need_second\s*=\s*(true|false|1|0|yes|no)", body, re.I)
+        if nm:
+            meta["need_second"] = nm.group(1).lower() in ("true", "1", "yes")
+        rm = re.search(r"reason\s*=\s*([^;；\n]+)", body, re.I)
+        if rm:
+            meta["reason"] = rm.group(1).strip()[:80]
+    cleaned = _AUTO_REVIEW_RE.sub("", raw).strip()
+    return cleaned, meta
+
+
+def _needs_auto_second_review(
+    prompt: str,
+    primary_text: str,
+    meta: dict[str, Any],
+    *,
+    has_student_images: bool = False,
+) -> tuple[bool, str]:
+    if meta.get("need_second"):
+        return True, str(meta.get("reason") or "模型自评需复核")
+    conf = str(meta.get("confidence") or "").lower()
+    if conf == "low":
+        return True, str(meta.get("reason") or "低置信度判分")
+    if has_student_images and _IMG_UNCERTAIN_RE.search(primary_text):
+        return True, "手写识别存在歧义"
+    if _TEXT_UNCERTAIN_RE.search(primary_text):
+        return True, "初审结论存在不确定性"
+    p_txt = str(prompt or "")
+    is_complex = len(p_txt) >= 260 or bool(_COMPLEX_PROMPT_RE.search(p_txt))
+    if conf == "medium" and (has_student_images or is_complex):
+        return True, "中等置信度且含图片或复杂推导"
+    if is_complex and has_student_images:
+        return True, "含作答图片的复杂推导题"
+    return False, ""
+
+
+def _infer_review_verdict(text: str) -> str:
+    s = str(text or "")
+    if re.search(r"\[NEXT_READY\]\s*$", s, re.I):
+        return "pass"
+    tail = s[-280:] if len(s) > 280 else s
+    has_pass = bool(_PASS_HINT_RE.search(tail))
+    has_fail = bool(_FAIL_HINT_RE.search(tail))
+    if has_pass and not has_fail:
+        return "pass"
+    if has_fail and not has_pass:
+        return "fail"
+    if has_pass and has_fail:
+        return "mixed"
+    return "unknown"
+
+
+def _auto_reviews_conflict(primary_text: str, aux_text: str, aux_meta: dict[str, Any]) -> tuple[bool, str]:
+    if aux_meta.get("need_second") or str(aux_meta.get("confidence") or "").lower() == "low":
+        return True, "辅助评阅提示低置信度或建议复核"
+    v1 = _infer_review_verdict(primary_text)
+    v2 = _infer_review_verdict(aux_text)
+    if v1 in ("pass", "fail") and v2 in ("pass", "fail") and v1 != v2:
+        return True, f"评阅结论冲突（{v1} vs {v2}）"
+    if (v1 == "pass" and v2 == "mixed") or (v1 == "mixed" and v2 == "pass"):
+        return True, "通过判断存在保留意见"
+    return False, ""
+
+
 def _default_ai_state() -> dict[str, Any]:
     return {
         "version": 1,
@@ -722,6 +814,7 @@ def _default_ai_state() -> dict[str, Any]:
             "exchanges": [],
         },
         "external_problems": [],
+        "cli_sessions": {},
     }
 
 
@@ -777,6 +870,7 @@ def verify_and_correct_exercise(
         out["verified"] = False
         out["verification"] = {
             "status": "failed_unverified",
+            "image_seen": False,
             "attempts": 0,
             "latency_ms": 0,
             "model": "",
@@ -837,7 +931,14 @@ def verify_and_correct_exercise(
             protocol=str(prof.get("protocol") or "openai"),
             model=str(prof.get("model") or ""),
         )
+        has_q_media = bool(q_urls or exercise.get("question_image_refs") or exercise.get("question_images"))
         can_send_imgs = bool(q_urls) and check_vision_profile(prof)[0]
+        if has_q_media and not can_send_imgs:
+            last_err_kind = "vision_unavailable"
+            last_err_msg = "配图题检验模型无法读取或不支持题目图片，无法完成内容核验"
+            prev_non_retryable = True
+            continue
+        saw_images = can_send_imgs
         sys_txt = base_system + (
             "所附「题目图」是题干的一部分，请一并核对其图示信息、条件与文字题干、答案、解析是否一致。"
             if can_send_imgs
@@ -854,7 +955,12 @@ def verify_and_correct_exercise(
                     max_images=max(6, len(q_urls)),
                 )
             except Exception:
+                saw_images = False
                 can_send_imgs = False
+                if has_q_media:
+                    last_err_kind = "vision_unavailable"
+                    last_err_msg = "配图题图片构造失败，检验模型未看到题目图片"
+                    continue
                 user_content = user
                 sys_txt = base_system
         else:
@@ -864,6 +970,12 @@ def verify_and_correct_exercise(
             checked = extract_json_object(raw)
         except Exception as exc:
             if can_send_imgs and _is_vision_error(exc):
+                saw_images = False
+                if has_q_media:
+                    last_err_kind = "vision_unavailable"
+                    last_err_msg = "检验模型拒绝图片输入，配图题无法完成视觉核验"
+                    prev_non_retryable = True
+                    continue
                 try:
                     raw = call_model_text(prof, base_system, [{"role": "user", "content": user}], json_output=True)
                     checked = extract_json_object(raw)
@@ -889,13 +1001,16 @@ def verify_and_correct_exercise(
             last_err_msg = "检验模型未返回完整解析"
             continue
         if not answer and checked["valid"]:
-            answer = payload["answer"]
+            last_err_kind = "invalid_json"
+            last_err_msg = "检验模型未返回独立答案"
+            continue
         if not checked["valid"] and not (answer and solution):
             out["verified"] = False
             out["verified_by"] = "verifier"
             out["verification_valid"] = False
             out["verification"] = {
                 "status": "rejected",
+                "image_seen": bool(saw_images),
                 "attempts": attempts,
                 "latency_ms": int((time.monotonic() - t0) * 1000),
                 "model": last_model,
@@ -904,6 +1019,10 @@ def verify_and_correct_exercise(
                 "diff_fields": [],
             }
             return out
+        if has_q_media and not saw_images:
+            last_err_kind = "vision_unavailable"
+            last_err_msg = "配图题检验模型未看到题目图片，无法标为已验证"
+            continue
         diffs: list[str] = []
         if stem and stem != payload["stem"]:
             out["stem"] = stem
@@ -923,6 +1042,7 @@ def verify_and_correct_exercise(
             out["verified"] = True
         out["verification"] = {
             "status": status,
+            "image_seen": bool(saw_images),
             "attempts": attempts,
             "latency_ms": int((time.monotonic() - t0) * 1000),
             "model": last_model,
@@ -935,6 +1055,7 @@ def verify_and_correct_exercise(
     out["verified"] = False
     out["verification"] = {
         "status": "failed_unverified",
+        "image_seen": False,
         "attempts": attempts,
         "latency_ms": int((time.monotonic() - t0) * 1000),
         "model": last_model,
@@ -1121,6 +1242,13 @@ class CourseAIStore:
                     "created_at": str(p.get("created_at") or _now_iso()),
                 })
         st["external_problems"] = ext_list[:60]
+        raw_cli_sessions = raw.get("cli_sessions")
+        if isinstance(raw_cli_sessions, dict):
+            st["cli_sessions"] = {
+                str(k)[:120]: dict(v)
+                for k, v in list(raw_cli_sessions.items())[-40:]
+                if isinstance(v, dict) and str(v.get("id") or "").strip()
+            }
         return st
 
     def _ext_img_dir(self) -> str:
@@ -2011,7 +2139,8 @@ class CourseAIStore:
         image_metas: list[dict[str, Any]] | None = None,
         image_refs: list[dict[str, Any] | str] | None = None,
         practice_axes=None,
-        review_count: int = 1,
+        review_count: int | str = 1,
+        review_mode: str = "manual",
         fallback_profile: dict[str, Any] | None = None,
         media_store: Any = None,
     ) -> dict[str, Any]:
@@ -2119,11 +2248,41 @@ class CourseAIStore:
         else:
             full_system = (f"{static_sys}\n\n{dyn_ctx}" if dyn_ctx else static_sys) + "\n" + GUIDE
 
-        def _invoke_teacher(msgs: list[dict[str, Any]]) -> str:
+        eff_mode = str(review_mode or "manual").strip().lower()
+        if isinstance(review_count, str) and review_count.strip().lower() == "auto":
+            eff_mode = "auto"
+        if eff_mode not in ("auto", "manual"):
+            eff_mode = "manual"
+        try:
+            n_reviews = 1 if eff_mode == "auto" else max(1, min(5, int(review_count or 1)))
+        except (TypeError, ValueError):
+            n_reviews = 1
+
+        has_student_imgs = bool(img and not only_question_imgs)
+        cli_session_key = ""
+        cli_session_store: dict[str, Any] | None = None
+        if n_reviews == 1 and eff_mode == "manual" and _ai_assist.is_cli_profile(prof) and use_static_system:
+            with self._lock:
+                slot_now = self._course_ctx(course)
+                cur_through = int(slot_now.get("summary_through_id") or 0)
+                cli_session_store = self._state.setdefault("cli_sessions", {})
+            cfg_tag = str(prof.get("config_id") or prof.get("provider") or "cli")[:32]
+            cli_session_key = f"course:{course}:{cfg_tag}:t{cur_through}"
+
+        def _invoke_teacher(
+            msgs: list[dict[str, Any]],
+            *,
+            allow_session: bool = False,
+            extra_system: str = "",
+        ) -> str:
             local_msgs = list(msgs)
             local_prof = copy.deepcopy(prof)
+            if allow_session and cli_session_store is not None and cli_session_key:
+                local_prof["_session_store"] = cli_session_store
+                local_prof["_session_key"] = cli_session_key
+            sys_to_send = (full_system + extra_system) if extra_system else full_system
             try:
-                return call_model_text(local_prof, full_system, local_msgs, cache=True)
+                return call_model_text(local_prof, sys_to_send, local_msgs, cache=True)
             except Exception as exc:
                 # 纯文字追问也可能携带历史图片。只允许降级历史图和题图，保留学生本轮作答。
                 has_history_images = any(isinstance(m.get("content"), list) for m in msgs[:-1])
@@ -2142,20 +2301,98 @@ class CourseAIStore:
                             if current:
                                 text += "\n[注：本题附有配图，但当前主教师模型不支持查看图片]"
                             local_msgs[i] = dict(message, content=text)
-                        return call_model_text(local_prof, full_system, local_msgs, cache=True)
+                        local_prof["_is_retry"] = True
+                        return call_model_text(local_prof, sys_to_send, local_msgs, cache=True)
                 raise
 
-        try:
-            n_reviews = max(1, min(5, int(review_count or 1)))
-        except (TypeError, ValueError):
-            n_reviews = 1
+        def _synthesize_reviews(primary_txt: str, aux_list: list[tuple[int, str]], failed_c: int, total_c: int) -> str:
+            sections = [
+                f"【主教师独立初审】\n{primary_txt}" if primary_txt else "【主教师独立初审】\n（本轮未返回有效结果）"
+            ]
+            for aux_no, (_idx, aux_text) in enumerate(aux_list, start=1):
+                sections.append(f"【辅助评阅 #{aux_no}】\n{aux_text}")
+            if primary_txt:
+                synth_intro = (
+                    f"【多路批改汇总任务】\n以上是你（主教师）与 {len(aux_list)} 位拥有相同教学记忆的辅助评阅员对同一份作答各自独立完成的批改结果：\n\n"
+                )
+            else:
+                synth_intro = (
+                    f"【多路批改汇总任务】\n以上是 {len(aux_list)} 位拥有相同教学记忆的辅助评阅员对同一份作答各自独立完成的批改结果"
+                    f"（主教师独立初审未返回有效结果）：\n\n"
+                )
+            synth_note = (
+                synth_intro
+                + "\n\n".join(sections)
+                + "\n\n请对照原题、学生作答与图片，逐项核验上述意见：重点排查是否有漏看条件、误读手写、计算/符号/端点偏差或结论分歧。"
+                "对有争议的步骤独立复核后，以你作为上课教师的口吻直接汇总回复学生（明确给出通过/未通过判断、完整逐问解析，并简要说明核验后的关键纠偏或易错边界；"
+                "不要在正文提及「子代理」「辅助评阅员」等内部流程词。若确认学生已经真正掌握本题、可以进入下一题，请在回复最末尾另起一行单列 [NEXT_READY]）。"
+            )
+            synth_msgs = list(history_msgs[:-1])
+            base_user = history_msgs[-1]["content"]
+            if isinstance(base_user, list):
+                synth_msgs.append({
+                    "role": "user",
+                    "content": list(base_user) + [{"type": "text", "text": "\n\n" + synth_note}],
+                })
+            else:
+                synth_msgs.append({
+                    "role": "user",
+                    "content": f"{base_user}\n\n{synth_note}",
+                })
+            try:
+                out_txt = _invoke_teacher(synth_msgs, allow_session=False)
+            except Exception as exc:
+                reason = str(exc).strip()[:160] or type(exc).__name__
+                out_txt = (
+                    f"（注：多路汇总复核暂未完成：{reason}。以下为已返回的独立批改意见，未经主教师汇总复核。）\n\n"
+                    + "\n\n".join(sections)
+                )
+            if failed_c and primary_txt:
+                out_txt = (
+                    f"（注：本轮 {total_c} 路批改中 {failed_c} 路未返回有效结果。）\n\n{out_txt}"
+                )
+            return out_txt
 
-        if n_reviews <= 1:
-            raw_reply = _invoke_teacher(history_msgs)
+        review_meta: dict[str, Any] = {
+            "mode": eff_mode,
+            "requested": "auto" if eff_mode == "auto" else n_reviews,
+            "calls": 1,
+            "escalated": False,
+            "arbitrated": False,
+            "reason": "单路直评",
+        }
+        if eff_mode == "auto":
+            first_raw = _invoke_teacher(history_msgs, allow_session=False, extra_system=_AUTO_REVIEW_GUIDE)
+            primary_clean, meta1 = _parse_and_strip_auto_review(first_raw)
+            escalate, esc_reason = _needs_auto_second_review(
+                q, primary_clean, meta1, has_student_images=has_student_imgs
+            )
+            if not escalate:
+                raw_reply = primary_clean
+                review_meta.update(calls=1, escalated=False, arbitrated=False, reason=meta1.get("reason") or "单路高置信完成")
+            else:
+                review_meta["escalated"] = True
+                try:
+                    second_raw = _invoke_teacher(history_msgs, allow_session=False, extra_system=_AUTO_REVIEW_GUIDE)
+                    aux_clean, meta2 = _parse_and_strip_auto_review(second_raw)
+                except Exception:
+                    raw_reply = primary_clean
+                    review_meta.update(calls=2, arbitrated=False, reason=f"{esc_reason}（辅助评阅失败，沿用初审）")
+                else:
+                    conflict, conf_reason = _auto_reviews_conflict(primary_clean, aux_clean, meta2)
+                    if not conflict:
+                        raw_reply = primary_clean
+                        review_meta.update(calls=2, arbitrated=False, reason=f"{esc_reason}，双路结论一致")
+                    else:
+                        arb_raw = _synthesize_reviews(primary_clean, [(1, aux_clean)], 0, 2)
+                        raw_reply, _ = _parse_and_strip_auto_review(arb_raw)
+                        review_meta.update(calls=3, arbitrated=True, reason=f"{esc_reason}；{conf_reason}，已启动仲裁")
+        elif n_reviews <= 1:
+            raw_reply = _invoke_teacher(history_msgs, allow_session=True)
         else:
             def _run_one(_idx: int) -> tuple[str | None, str]:
                 try:
-                    return _invoke_teacher(history_msgs), ""
+                    return _invoke_teacher(history_msgs, allow_session=False), ""
                 except Exception as exc:
                     return None, str(exc)
 
@@ -2169,6 +2406,7 @@ class CourseAIStore:
             primary = next((text for idx, text in ok_items if idx == 0), "")
             aux_items = [(idx, text) for idx, text in ok_items if idx != 0]
             if len(ok_items) == 1:
+                review_meta.update(calls=n_reviews, escalated=True, arbitrated=False, reason=f"仅成功 1/{n_reviews} 路")
                 if primary:
                     raw_reply = primary
                     if failed_cnt:
@@ -2182,52 +2420,10 @@ class CourseAIStore:
                         f"以下为辅助评阅意见，未经主教师复核汇总。）\n\n{ok_items[0][1]}"
                     )
             else:
-                sections = [
-                    f"【主教师独立初审】\n{primary}" if primary else "【主教师独立初审】\n（本轮未返回有效结果）"
-                ]
-                for aux_no, (_idx, aux_text) in enumerate(aux_items, start=1):
-                    sections.append(f"【辅助评阅 #{aux_no}】\n{aux_text}")
-                if primary:
-                    synth_intro = (
-                        f"【多路批改汇总任务】\n以上是你（主教师）与 {len(aux_items)} 位拥有相同教学记忆的辅助评阅员对同一份作答各自独立完成的批改结果：\n\n"
-                    )
-                else:
-                    synth_intro = (
-                        f"【多路批改汇总任务】\n以上是 {len(aux_items)} 位拥有相同教学记忆的辅助评阅员对同一份作答各自独立完成的批改结果"
-                        f"（主教师独立初审未返回有效结果）：\n\n"
-                    )
-                synth_note = (
-                    synth_intro
-                    + "\n\n".join(sections)
-                    + "\n\n请对照原题、学生作答与图片，逐项核验上述意见：重点排查是否有漏看条件、误读手写、计算/符号/端点偏差或结论分歧。"
-                    "对有争议的步骤独立复核后，以你作为上课教师的口吻直接汇总回复学生（明确给出通过/未通过判断、完整逐问解析，并简要说明核验后的关键纠偏或易错边界；"
-                    "不要在正文提及「子代理」「辅助评阅员」等内部流程词。若确认学生已经真正掌握本题、可以进入下一题，请在回复最末尾另起一行单列 [NEXT_READY]）。"
-                )
-                synth_msgs = list(history_msgs[:-1])
-                base_user = history_msgs[-1]["content"]
-                if isinstance(base_user, list):
-                    synth_msgs.append({
-                        "role": "user",
-                        "content": list(base_user) + [{"type": "text", "text": "\n\n" + synth_note}],
-                    })
-                else:
-                    synth_msgs.append({
-                        "role": "user",
-                        "content": f"{base_user}\n\n{synth_note}",
-                    })
-                try:
-                    raw_reply = _invoke_teacher(synth_msgs)
-                except Exception as exc:
-                    reason = str(exc).strip()[:160] or type(exc).__name__
-                    raw_reply = (
-                        f"（注：多路汇总复核暂未完成：{reason}。以下为已返回的独立批改意见，未经主教师汇总复核。）\n\n"
-                        + "\n\n".join(sections)
-                    )
-                if failed_cnt and primary:
-                    raw_reply = (
-                        f"（注：本轮 {n_reviews} 路批改中 {failed_cnt} 路未返回有效结果。）\n\n{raw_reply}"
-                    )
+                raw_reply = _synthesize_reviews(primary, aux_items, failed_cnt, n_reviews)
+                review_meta.update(calls=n_reviews + 1, escalated=True, arbitrated=True, reason=f"手动 {n_reviews} 路并汇总")
         reply, extracted_notes = self._extract_shared_notes(raw_reply)
+        reply, _ = _parse_and_strip_auto_review(reply)
         if not reply:
             reply = "（本轮未返回可展示的正文，请重试。）"
         for tid, note in extracted_notes:
@@ -2266,7 +2462,7 @@ class CourseAIStore:
         ):
             self._schedule_bg_compress(course=course, fallback_profile=fallback_profile)
 
-        return {"exchange": entry, "context": snap}
+        return {"exchange": entry, "context": snap, "review_meta": review_meta}
 
     def record_exchange(
         self,
@@ -2382,12 +2578,18 @@ class CourseAIStore:
                 slot["summary"] = new_summary
                 slot["summary_through_id"] = new_through
                 slot["summary_updated_at"] = _now_iso()
+                cli_s = self._state.get("cli_sessions")
+                if isinstance(cli_s, dict):
+                    prefix = f"course:{_normalize_course_id(course)}:"
+                    for sk in [k for k in cli_s if k.startswith(prefix)]:
+                        cli_s.pop(sk, None)
             else:
                 if int(ctx.get("summary_through_id") or 0) >= new_through:
                     return {"compressed": False, "context": self.context_snapshot(course=course)}
                 ctx["summary"] = new_summary
                 ctx["summary_through_id"] = new_through
                 ctx["summary_updated_at"] = _now_iso()
+                self._state["cli_sessions"] = {}
             self._save()
         return {"compressed": True, "context": self.context_snapshot(course=course)}
 

@@ -379,7 +379,8 @@ function _sendImmersiveMessage(promptText, imageData) {
     ? immersiveMode.currentExercise
     : null;
   const qImageRefs = (curExForQImg && Array.isArray(curExForQImg.question_image_refs)) ? curExForQImg.question_image_refs : [];
-  const reviewCount = jobKind === 'practice' ? Math.max(1, Math.min(5, Math.round(Number(session.reviewCount || 1) || 1))) : 1;
+  const reviewMode = jobKind === 'practice' ? ((session.reviewMode === 'manual') ? 'manual' : 'auto') : 'manual';
+  const reviewCount = (jobKind === 'practice' && reviewMode === 'manual') ? Math.max(1, Math.min(5, Math.round(Number(session.reviewCount || 1) || 1))) : 1;
   postAction({
     type: 'ai_teacher_ask', practice_axes: practiceAxes,
     course: jobSubject,
@@ -390,6 +391,7 @@ function _sendImmersiveMessage(promptText, imageData) {
     image_refs: sendImageRefs,
     question_image_refs: qImageRefs,
     practice_mode: jobKind === 'practice',
+    review_mode: reviewMode,
     review_count: reviewCount,
     lesson_mode: jobKind === 'lesson',
     lesson_id: jobLessonId,
@@ -437,8 +439,9 @@ function _sendImmersiveMessage(promptText, imageData) {
           .replace(/\[LESSON_NOTE\][\s\S]*?\[\/LESSON_NOTE\]/gi, '')
           .replace(/\[LESSON_PASS\]/gi, '')
           .replace(/\[NEXT_READY\]/gi, '')
+          .replace(/\[\[\s*AUTO_REVIEW\s*[:：][\s\S]*?\]\]/gi, '')
           .trim();
-        immersiveMode.messages.push({ role: 'ai', text: reply });
+        immersiveMode.messages.push({ role: 'ai', text: reply, reviewMeta: (res && res.review_meta) || null });
         if (jobKind === 'lesson' && res) {
           if (res.lesson_note) {
             immersiveMode.noteDraft = res.lesson_note;
@@ -627,15 +630,21 @@ function renderImmersiveOverlay() {
           '" ' + (isCheck ? 'maxlength="8000" aria-label="答案与思路"' : '') + ' style="flex:1;margin:0;min-height:48px;max-height:55vh;resize:vertical;overflow-y:auto' + (curInputH ? (';height:' + curInputH + 'px') : '') + '"></textarea>' +
         '<div style="display:flex;flex-direction:column;gap:4px;align-items:stretch">' +
           '<button class="btn btn-primary" type="button" id="btnImSend" ' + (locked || m.busy || (m.genBusy && !(m.currentExercise && m.currentExercise.stem)) ? 'disabled' : '') + '>' +
-            (isCheck ? '提交作答' : (isPractice ? (Math.max(1, Math.min(5, Math.round(Number(m.reviewCount || 1) || 1))) > 1 ? ('发送（' + Math.max(1, Math.min(5, Math.round(Number(m.reviewCount || 1) || 1))) + ' 次）') : '发送') : '发送')) +
+            (isCheck ? '提交作答' : (isPractice ? ((m.reviewMode === 'manual' && Math.max(1, Math.min(5, Math.round(Number(m.reviewCount || 1) || 1))) > 1) ? ('发送（' + Math.max(1, Math.min(5, Math.round(Number(m.reviewCount || 1) || 1))) + ' 次）') : '发送') : '发送')) +
           '</button>' +
           '<div class="row" style="gap:4px;flex-wrap:wrap;justify-content:flex-end">' +
             '<input type="file" id="imImgFile" multiple accept="image/*,.heic,.heif,.bmp,.tif,.tiff" style="display:none" />' +
             '<button class="btn" type="button" id="btnImPickImg" title="上传手写草稿/题目截图" style="padding:2px 7px;font-size:11.5px">贴图</button>' +
             '<button class="btn" type="button" id="btnImCamera" title="选择摄像头并拍照" style="padding:2px 7px;font-size:11.5px">拍照</button>' +
             (isPractice
-              ? '<label style="display:inline-flex;align-items:center;gap:3px;font-size:11px;color:var(--text-dim);white-space:nowrap" title="设为 1 由主教师直接批改；大于 1 则并行安排 N-1 位同记忆评阅员共同批改，最后由主教师汇总回复">' +
-                  '批改次数<input class="input" id="imReviewCount" type="number" min="1" max="5" value="' + Math.max(1, Math.min(5, Math.round(Number(m.reviewCount || 1) || 1))) + '" style="width:42px;padding:1px 4px;font-size:11.5px;text-align:center" />' +
+              ? '<label style="display:inline-flex;align-items:center;gap:3px;font-size:11px;color:var(--text-dim);white-space:nowrap" title="自动模式：普通明确题单路批改，手写歧义或复杂推导追加独立复核，结论冲突再启动仲裁；手动模式可指定 1–5 路并汇总">' +
+                  '批改<select class="input" id="imReviewMode" style="width:52px;padding:1px 3px;font-size:11px">' +
+                    '<option value="auto"' + (m.reviewMode === 'manual' ? '' : ' selected') + '>自动</option>' +
+                    '<option value="manual"' + (m.reviewMode === 'manual' ? ' selected' : '') + '>手动</option>' +
+                  '</select>' +
+                '</label>' +
+                '<label id="imReviewCountWrap" style="display:' + (m.reviewMode === 'manual' ? 'inline-flex' : 'none') + ';align-items:center;gap:3px;font-size:11px;color:var(--text-dim);white-space:nowrap" title="手动模式下并行安排 N 位同记忆评阅员共同批改，最后由主教师汇总回复">' +
+                  '<input class="input" id="imReviewCount" type="number" min="1" max="5" value="' + Math.max(1, Math.min(5, Math.round(Number(m.reviewCount || 1) || 1))) + '" style="width:42px;padding:1px 4px;font-size:11.5px;text-align:center" />次' +
                 '</label>'
               : '') +
             '<label style="display:inline-flex;align-items:center;gap:3px;font-size:11px;color:var(--text-dim);cursor:pointer;white-space:nowrap" title="勾选后按 Enter 换行，Ctrl+Enter 发送">' +
@@ -676,13 +685,21 @@ function renderImmersiveOverlay() {
         : '<button class="btn btn-ok" id="btnImLessonToPractice">本章学完 → 去刷题巩固</button>');
   }
 
-  const msgHtml = (m.messages || []).map(msg =>
-    '<div class="im-bubble ' + (msg.role === 'user' ? 'user' : 'ai') + '">' +
-    (msg.images || (msg.image ? [msg.image] : _imExtractImageRefs(msg).map(_imRefToUrl).filter(Boolean))).map(src =>
-      '<img src="' + esc(src) + '" style="max-width:100%;max-height:180px;border-radius:6px;margin:0 4px 6px 0" />').join('') +
-    renderSimpleMd(msg.text) +
-    '</div>'
-  ).join('') + (m.busy ? ('<div class="im-bubble ai">' + ((isPractice && Math.max(1, Math.min(5, Math.round(Number(m.reviewCount || 1) || 1))) > 1) ? ('主教师正在进行 ' + Math.max(1, Math.min(5, Math.round(Number(m.reviewCount || 1) || 1))) + ' 路独立批改并汇总…') : '主教师正在思考…') + '</div>') : '');
+  const msgHtml = (m.messages || []).map(msg => {
+    const rm = msg.role !== 'user' && msg.reviewMeta && typeof msg.reviewMeta === 'object' ? msg.reviewMeta : null;
+    const rmLabel = rm
+      ? (rm.arbitrated ? ('已仲裁 · ' + (rm.calls || 3) + '次') : (rm.escalated ? ('双路一致 · ' + (rm.calls || 2) + '次') : (rm.mode === 'auto' ? '自适应单路' : '')))
+      : '';
+    const rmBadge = rmLabel
+      ? ('<div style="margin-top:6px;font-size:11px;color:var(--text-dim)" title="' + esc(rm.reason || '') + '">[' + esc(rmLabel) + ']</div>')
+      : '';
+    return '<div class="im-bubble ' + (msg.role === 'user' ? 'user' : 'ai') + '">' +
+      (msg.images || (msg.image ? [msg.image] : _imExtractImageRefs(msg).map(_imRefToUrl).filter(Boolean))).map(src =>
+        '<img src="' + esc(src) + '" style="max-width:100%;max-height:180px;border-radius:6px;margin:0 4px 6px 0" />').join('') +
+      renderSimpleMd(msg.text) +
+      rmBadge +
+      '</div>';
+  }).join('') + (m.busy ? ('<div class="im-bubble ai">' + ((isPractice && m.reviewMode !== 'manual') ? '主教师正在自适应批改…' : ((isPractice && Math.max(1, Math.min(5, Math.round(Number(m.reviewCount || 1) || 1))) > 1) ? ('主教师正在进行 ' + Math.max(1, Math.min(5, Math.round(Number(m.reviewCount || 1) || 1))) + ' 路独立批改并汇总…') : '主教师正在思考…')) + '</div>') : '');
 
   let bodyHtml = '';
   if (isPractice || isCheck) {
@@ -972,18 +989,29 @@ function renderImmersiveOverlay() {
     }
   };
   window.addEventListener('keydown', _imGlobalKeyFn);
+  const revModeSel = document.getElementById('imReviewMode');
+  const revCntWrap = document.getElementById('imReviewCountWrap');
   const revCntInp = document.getElementById('imReviewCount');
-  if (revCntInp) {
-    const syncReviewCount = (normalize) => {
-      const raw = Number(revCntInp.value);
-      const v = Math.max(1, Math.min(5, Math.round(Number.isFinite(raw) && raw > 0 ? raw : 1)));
-      m.reviewCount = v;
-      if (normalize) revCntInp.value = String(v);
-      const sb = document.getElementById('btnImSend');
-      if (sb && isPractice && !isCheck) sb.textContent = v > 1 ? ('发送（' + v + ' 次）') : '发送';
+  const syncReviewUi = (normalize) => {
+    const mode = (revModeSel && revModeSel.value === 'manual') ? 'manual' : (m.reviewMode === 'manual' ? 'manual' : 'auto');
+    if (revModeSel) m.reviewMode = mode;
+    if (revCntWrap) revCntWrap.style.display = mode === 'manual' ? 'inline-flex' : 'none';
+    const raw = revCntInp ? Number(revCntInp.value) : Number(m.reviewCount || 1);
+    const v = Math.max(1, Math.min(5, Math.round(Number.isFinite(raw) && raw > 0 ? raw : 1)));
+    m.reviewCount = v;
+    if (normalize && revCntInp) revCntInp.value = String(v);
+    const sb = document.getElementById('btnImSend');
+    if (sb && isPractice && !isCheck) sb.textContent = (mode === 'manual' && v > 1) ? ('发送（' + v + ' 次）') : '发送';
+  };
+  if (revModeSel) {
+    revModeSel.onchange = () => {
+      m.reviewMode = revModeSel.value === 'manual' ? 'manual' : 'auto';
+      syncReviewUi(true);
     };
-    revCntInp.oninput = () => syncReviewCount(false);
-    revCntInp.onchange = () => syncReviewCount(true);
+  }
+  if (revCntInp) {
+    revCntInp.oninput = () => syncReviewUi(false);
+    revCntInp.onchange = () => syncReviewUi(true);
   }
   const sendNow = () => {
     if (locked || m.busy || m.advancing) return;

@@ -104,6 +104,8 @@ def record(profile, started, actual, limit, images, outcome, reasoning=None, usa
             reasoning_tokens=reasoning if isinstance(reasoning, int) else None,
             images=img_cnt,
             is_course=bool(profile.get("_course")),
+            context_reason=str(profile.get("_context_reason") or ""),
+            is_retry=bool(profile.get("_is_retry") or str(outcome or "").startswith("降级")),
         )
     except Exception:
         pass

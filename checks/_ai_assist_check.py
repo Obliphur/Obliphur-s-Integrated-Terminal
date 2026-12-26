@@ -101,4 +101,104 @@ with tempfile.TemporaryDirectory() as td:
             assert all(isinstance(m["content"], str) for m in after)
             assert "追问" in after[-1]["content"]
 
+    # Stage 1: Codex 无回答 JSONL 禁止原样透传；多条事件去重并只取末态终态答复；resume 保留 thread_id 与 context_reason
+    with patch.object(ai_cli, "command_path", return_value="mock"), \
+            patch.object(ai_cli, "_label", return_value="Codex"), \
+            patch.object(ai_cli, "capabilities", return_value={}), \
+            patch.object(ai_cli, "_run_cli") as run, patch.object(usage_log, "record_entry") as log:
+        empty_jsonl = '{"type":"thread.started","thread_id":"th_1"}\n{"type":"turn.completed","usage":{"input_tokens":50,"output_tokens":0}}'
+        run.return_value = subprocess.CompletedProcess([], 0, empty_jsonl)
+        try:
+            ai_cli.chat_messages({"model": "gpt-5"}, "sys", [{"role": "user", "content": "hi"}])
+        except ai_assist.AIError as exc:
+            assert exc.kind == "format"
+        else:
+            raise AssertionError("Codex 无回答时不应把原始 JSONL 当成答复返回")
+        assert log.call_count == 1 and log.call_args.kwargs["outcome"] == "失败"
+        assert log.call_args.kwargs["context_reason"] == "stateless"
+        assert usage_log.parse_usage(log.call_args.kwargs["usage"])["input_tokens"] == 50
+
+        multi_jsonl = "\n".join([
+            '{"type":"thread.started","thread_id":"th_9"}',
+            '{"type":"item.started","item":{"id":"m1","type":"agent_message","text":"草稿"}}',
+            '{"type":"item.completed","item":{"id":"m1","type":"agent_message","text":"中间说明"}}',
+            '{"type":"item.updated","item":{"id":"m2","type":"agent_message","text":"半成品"}}',
+            '{"type":"item.completed","item":{"id":"m2","type":"agent_message","text":"最终答案"}}',
+            '{"type":"turn.completed","usage":{"input_tokens":90,"cached_input_tokens":40,"output_tokens":15}}',
+        ])
+        sstore = {}
+        run.return_value = subprocess.CompletedProcess([], 0, multi_jsonl)
+        log.reset_mock()
+        r1 = ai_cli.chat_messages({"model": "gpt-5"}, "sys", [{"role": "user", "content": "q1"}],
+                                  session_store=sstore, session_key="k1")
+        assert r1 == "最终答案", r1
+        assert sstore["k1"]["id"] == "th_9" and sstore["k1"]["model"] == "gpt-5"
+        assert log.call_args.kwargs["context_reason"] == "new_session"
+
+        resume_jsonl = '{"type":"item.completed","item":{"id":"m3","type":"agent_message","text":"续接成功"}}\n{"type":"turn.completed","usage":{"input_tokens":40,"cached_input_tokens":30,"output_tokens":10}}'
+        run.return_value = subprocess.CompletedProcess([], 0, resume_jsonl)
+        log.reset_mock()
+        r2 = ai_cli.chat_messages({"model": "gpt-5"}, "sys", [{"role": "user", "content": "q2"}],
+                                  session_store=sstore, session_key="k1")
+        assert r2 == "续接成功" and sstore["k1"]["id"] == "th_9"
+        assert log.call_args.kwargs["context_reason"] == "reused"
+
+        log.reset_mock()
+        ai_cli.chat_messages({"model": "gpt-5-mini"}, "sys", [{"role": "user", "content": "q3"}],
+                             session_store=sstore, session_key="k1")
+        assert log.call_args.kwargs["context_reason"] == "model_changed"
+
+        sstore["k1"] = {"id": "th_9", "model": "gpt-5", "sig": "old"}
+        log.reset_mock()
+        ai_cli.chat_messages({"model": "gpt-5"}, "sys-changed", [{"role": "user", "content": "q4"}],
+                             session_store=sstore, session_key="k1")
+        assert log.call_args.kwargs["context_reason"] == "system_changed"
+
+    # Stage 2: 用量日志 v3 效率/损耗/趋势/周期与预警指标
+    lp3 = os.path.join(td, "v3_usage.jsonl")
+    usage_log.save_settings({"cycle_mode": "days", "cycle_days": 7, "daily_token_budget": 1000, "large_context_threshold": 600}, path=lp3)
+    assert usage_log.record_entry(
+        task="课程", model="gpt-5", protocol="cli", effort="high", outcome="成功", elapsed_ms=900,
+        usage={"input_tokens": 700, "input_tokens_details": {"cached_tokens": 350}, "output_tokens": 100},
+        is_course=True, context_reason="reused", path=lp3,
+    )
+    assert usage_log.record_entry(
+        task="记忆整理", model="gpt-5", protocol="openai", effort="low", outcome="失败", elapsed_ms=200,
+        usage={"prompt_tokens": 300, "completion_tokens": 50}, context_reason="system_changed", path=lp3,
+    )
+    assert usage_log.record_question_done(course="oep", question_id="q-101", path=lp3)
+    assert usage_log.record_question_done(course="oep", question_id="q-101", path=lp3)  # 同题去重
+    assert usage_log.record_study_seconds(1800, course="oep", path=lp3)
+    s3 = usage_log.summary(days=7, cycle=True, path=lp3)
+    assert s3["questions_done"] == 1 and s3["avg_tokens_per_question"] == 800.0, s3
+    assert s3["study_hours"] == 0.5 and s3["avg_tokens_per_study_hour"] == 1600.0, s3
+    assert s3["background"]["calls"] == 1 and s3["retry_failed"]["calls"] == 1, s3
+    assert s3["context_reasons"]["reused"] == 1 and s3["context_reasons"]["system_changed"] == 1, s3
+    assert len(s3["warnings"]) == 2 and len(s3["large_context_calls"]) == 1, s3["warnings"]
+    rep3 = usage_log.format_report(cycle=True, path=lp3)
+    assert "不等同于官方 Plus 剩余额度" in rep3 and "单道题平均消耗" in rep3 and "有效学习小时消耗" in rep3, rep3
+    assert "会话复用 1" in rep3 and "后台任务消耗" in rep3 and "重试与失败消耗" in rep3, rep3
+
+    # Stage 3: 自适应多路批改（1路高置信 / 2路一致 / 3路冲突仲裁）
+    with patch.object(teacher, "resolve_role_profile", return_value={"protocol": "openai", "model": "gpt-5"}):
+        with patch.object(course_ai, "call_model_text", return_value="回答正确！\n[[AUTO_REVIEW: confidence=high; need_second=false; reason=明确]]") as c1:
+            r_auto1 = teacher.ask_teacher(course="math", course_label="数学", prompt="1+1=?", review_mode="auto")
+            assert c1.call_count == 1 and r_auto1["review_meta"]["calls"] == 1
+            assert not r_auto1["review_meta"]["escalated"] and "AUTO_REVIEW" not in r_auto1["exchange"]["reply"]
+        with patch.object(course_ai, "call_model_text", side_effect=[
+            "解题正确，但字迹有点模糊。\n[NEXT_READY]\n[[AUTO_REVIEW: confidence=medium; need_second=true; reason=手写歧义]]",
+            "核对正确，步骤完整。\n[NEXT_READY]\n[[AUTO_REVIEW: confidence=high; need_second=false; reason=一致]]",
+        ]) as c2:
+            r_auto2 = teacher.ask_teacher(course="math", course_label="数学", prompt="求解过程见图", image_data="data:image/png;base64," + "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", review_mode="auto")
+            assert c2.call_count == 2 and r_auto2["review_meta"]["calls"] == 2
+            assert r_auto2["review_meta"]["escalated"] and not r_auto2["review_meta"]["arbitrated"]
+        with patch.object(course_ai, "call_model_text", side_effect=[
+            "回答正确。\n[NEXT_READY]\n[[AUTO_REVIEW: confidence=low; need_second=true; reason=存疑]]",
+            "第二步符号错误，未通过。\n[[AUTO_REVIEW: confidence=high; need_second=false; reason=发现错误]]",
+            "经过独立复核，第二步符号有误，请修正。",
+        ]) as c3:
+            r_auto3 = teacher.ask_teacher(course="math", course_label="数学", prompt="证明恒成立", review_mode="auto")
+            assert c3.call_count == 3 and r_auto3["review_meta"]["calls"] == 3
+            assert r_auto3["review_meta"]["arbitrated"] and "符号有误" in r_auto3["exchange"]["reply"]
+
 print("ai_assist check OK")

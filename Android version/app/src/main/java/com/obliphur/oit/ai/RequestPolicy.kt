@@ -91,6 +91,81 @@ internal object RequestPolicy {
     private val coursePrefixes = listOf("课程", "刷题", "素养", "Stage 0", "文言", "学习工坊", "英语", "文学", "题库", "阅卷", "微课", "出题", "批改")
     private val commExact = setOf("日常沟通", "后台沟通", "情景小屋", "长期记忆", "记忆整理", "后台分析", "图片识别", "联网搜索", "音乐复盘")
     private val commKeywords = listOf("沟通", "小屋", "记忆", "分析", "识别", "搜索", "关系", "人设", "共读", "服装")
+    private val bgExact = setOf("摘要", "长期记忆", "记忆整理", "后台沟通", "后台分析", "音乐复盘", "过程评估", "压缩", "记忆压缩", "学习报告评语")
+    private val bgPrefixes = listOf("后台", "自动", "压缩", "记忆压缩")
+    private const val PLUS_NOTE = "注：Token 统计仅作额度消耗参考，不等同于官方 Plus 剩余额度。"
+
+    private fun settingsFile(logFile: File? = usageFile()): File? =
+        logFile?.parentFile?.let { File(it, "ai_usage_settings.json") }
+
+    internal fun loadUsageSettings(file: File? = usageFile()): JSONObject {
+        val sf = settingsFile(file)
+        val raw = if (sf != null && sf.isFile) runCatching { JSONObject(sf.readText(Charsets.UTF_8)) }.getOrNull() else null
+        val mode = raw?.optString("cycle_mode", "days")?.takeIf { it == "days" || it == "monthly" } ?: "days"
+        return JSONObject()
+            .put("cycle_mode", mode)
+            .put("cycle_days", (raw?.optInt("cycle_days", 7) ?: 7).coerceIn(1, 90))
+            .put("reset_day", (raw?.optInt("reset_day", 1) ?: 1).coerceIn(1, 28))
+            .put("reset_hour", (raw?.optInt("reset_hour", 0) ?: 0).coerceIn(0, 23))
+            .put("daily_token_budget", (raw?.optLong("daily_token_budget", 0L) ?: 0L).coerceIn(0L, 500_000_000L))
+            .put("large_context_threshold", (raw?.optLong("large_context_threshold", 50_000L) ?: 50_000L).coerceIn(0L, 5_000_000L))
+    }
+
+    internal fun saveUsageSettings(updates: JSONObject, file: File? = usageFile()): JSONObject {
+        val cur = loadUsageSettings(file)
+        updates.keys().forEach { k -> cur.put(k, updates.get(k)) }
+        val mode = cur.optString("cycle_mode", "days").takeIf { it == "days" || it == "monthly" } ?: "days"
+        val clean = JSONObject()
+            .put("cycle_mode", mode)
+            .put("cycle_days", cur.optInt("cycle_days", 7).coerceIn(1, 90))
+            .put("reset_day", cur.optInt("reset_day", 1).coerceIn(1, 28))
+            .put("reset_hour", cur.optInt("reset_hour", 0).coerceIn(0, 23))
+            .put("daily_token_budget", cur.optLong("daily_token_budget", 0L).coerceIn(0L, 500_000_000L))
+            .put("large_context_threshold", cur.optLong("large_context_threshold", 50_000L).coerceIn(0L, 5_000_000L))
+        val sf = settingsFile(file)
+        if (sf != null) runCatching {
+            synchronized(usageLock) {
+                sf.parentFile?.mkdirs()
+                val tmp = File(sf.parentFile, sf.name + ".tmp")
+                tmp.writeText(clean.toString(2), Charsets.UTF_8)
+                if (!tmp.renameTo(sf)) {
+                    sf.writeText(clean.toString(2), Charsets.UTF_8)
+                    tmp.delete()
+                }
+            }
+        }
+        return clean
+    }
+
+    private fun currentCycleStart(cfg: JSONObject, now: LocalDateTime = LocalDateTime.now()): LocalDateTime {
+        val hour = cfg.optInt("reset_hour", 0).coerceIn(0, 23)
+        return if (cfg.optString("cycle_mode") == "monthly") {
+            val day = cfg.optInt("reset_day", 1).coerceIn(1, 28)
+            var anchor = now.withDayOfMonth(day).withHour(hour).withMinute(0).withSecond(0).withNano(0)
+            if (now.isBefore(anchor)) {
+                val prev = now.minusMonths(1)
+                anchor = prev.withDayOfMonth(minOf(day, prev.toLocalDate().lengthOfMonth()))
+                    .withHour(hour).withMinute(0).withSecond(0).withNano(0)
+            }
+            anchor
+        } else {
+            val cycleDays = cfg.optInt("cycle_days", 7).coerceIn(1, 90)
+            var anchor = now.withHour(hour).withMinute(0).withSecond(0).withNano(0)
+            if (now.isBefore(anchor)) anchor = anchor.minusDays(1)
+            anchor.minusDays((cycleDays - 1).toLong())
+        }
+    }
+
+    private fun isBgTask(task: String): Boolean {
+        val t = task.trim()
+        return t in bgExact || bgPrefixes.any { t.startsWith(it) }
+    }
+
+    private fun isRetryOrFail(r: JSONObject): Boolean {
+        val out = r.optString("outcome")
+        if (r.optBoolean("is_retry") || out.startsWith("降级")) return true
+        return out.isNotEmpty() && out != "成功"
+    }
 
     private fun categoryOf(task: String, isCourse: Boolean = false): String {
         val t = task.trim()
@@ -109,6 +184,9 @@ internal object RequestPolicy {
         usage: JSONObject?,
         images: Int,
         isCourse: Boolean = false,
+        contextReason: String = "",
+        isBg: Boolean? = null,
+        isRetry: Boolean? = null,
         file: File? = usageFile(),
     ) {
         if (file == null) return
@@ -121,17 +199,26 @@ internal object RequestPolicy {
             .put("category", categoryOf(cleanTask, isCourse))
             .put("task", cleanTask)
             .put("model", model.substringBefore('?').ifEmpty { "默认" }.take(80))
-            .put("usage_version", 2)
+            .put("usage_version", 3)
+            .put("event_type", "call")
             .put("protocol", protocol.take(20))
             .put("effort", effort.ifEmpty { "默认" }.take(24))
             .put("images", images.coerceAtLeast(0))
             .put("elapsed_ms", elapsedMs.coerceAtLeast(0L))
             .put("outcome", outcome.take(60))
+            .put("is_bg", isBg ?: isBgTask(cleanTask))
+            .put("is_retry", isRetry ?: outcome.startsWith("降级"))
             .put("input_tokens", u[0])
             .put("cached_tokens", u[1])
             .put("cache_write_tokens", u[2])
             .put("output_tokens", u[3])
             .put("reasoning_tokens", u[4])
+        if (contextReason.isNotEmpty()) row.put("context_reason", contextReason.take(40))
+        appendUsageRow(row, file)
+    }
+
+    private fun appendUsageRow(row: JSONObject, file: File?) {
+        if (file == null) return
         runCatching {
             synchronized(usageLock) {
                 file.parentFile?.mkdirs()
@@ -156,27 +243,59 @@ internal object RequestPolicy {
     private fun pct(num: Long, den: Long): String =
         if (den > 0L) String.format(Locale.US, "%.1f%%", num * 100.0 / den) else "0.0%"
 
-    internal fun usageReport(days: Int = 7, recentLimit: Int = 40, category: String = "all", file: File? = usageFile()): String {
+    internal fun usageReport(
+        days: Int = 7,
+        recentLimit: Int = 40,
+        category: String = "all",
+        cycle: Boolean = false,
+        file: File? = usageFile(),
+    ): String {
         val catFilter = if (category in listOf("all", "comm", "course")) category else "all"
         val catLabel = when (catFilter) { "comm" -> "沟通"; "course" -> "课程"; else -> "总" }
         val pathText = file?.absolutePath ?: "未初始化"
+        val cfg = loadUsageSettings(file)
+        val sinceDt = if (cycle) currentCycleStart(cfg) else null
+        val windowLabel = if (sinceDt != null) {
+            "当前重置周期（自 ${sinceDt.format(DateTimeFormatter.ofPattern("MM-dd HH:mm"))} 起）"
+        } else if (days > 0) "近 $days 天" else "全部记录"
         if (file == null || !file.isFile) {
-            return "视图：$catLabel  |  日志文件：$pathText\n暂无用量记录。"
+            return "视图：$catLabel  |  范围：$windowLabel  |  日志文件：$pathText\n$PLUS_NOTE\n暂无用量记录。"
         }
-        val cutoff = if (days > 0) LocalDate.now().minusDays((days - 1).toLong()).toString() else ""
+        val cutoff = if (sinceDt == null && days > 0) LocalDate.now().minusDays((days - 1).toLong()).toString() else ""
         val today = LocalDate.now().toString()
-        val allRows = ArrayList<JSONObject>()
+        val allCalls = ArrayList<JSONObject>()
+        val qSeen = HashSet<String>()
+        var qCount = 0
+        var studySec = 0L
         synchronized(usageLock) {
             runCatching {
                 file.forEachLine(Charsets.UTF_8) { line ->
                     val trimmed = line.trim()
                     if (trimmed.isEmpty()) return@forEachLine
                     val obj = runCatching { JSONObject(trimmed) }.getOrNull() ?: return@forEachLine
-                    if (cutoff.isNotEmpty() && obj.optString("day") < cutoff) return@forEachLine
-                    if (!obj.has("usage_version") && obj.optString("protocol") == "gemini") {
-                        obj.put("output_tokens", obj.optLong("output_tokens") + obj.optLong("reasoning_tokens"))
+                    val inWindow = if (sinceDt != null) {
+                        val tsRaw = obj.optString("ts").take(19)
+                        val dt = if (tsRaw.isNotEmpty()) runCatching { LocalDateTime.parse(tsRaw) }.getOrNull() else null
+                        if (dt != null) !dt.isBefore(sinceDt) else obj.optString("day") >= sinceDt.toLocalDate().toString()
+                    } else {
+                        cutoff.isEmpty() || obj.optString("day") >= cutoff
                     }
-                    allRows.add(obj)
+                    if (!inWindow) return@forEachLine
+                    when (obj.optString("event_type", "call")) {
+                        "question_done" -> {
+                            val qh = obj.optString("qid_hash")
+                            if (qh.isNotEmpty()) {
+                                if (qSeen.add("${obj.optString("day")}:$qh")) qCount++
+                            } else qCount++
+                        }
+                        "study_time" -> studySec += obj.optLong("seconds").coerceAtLeast(0L)
+                        else -> {
+                            if (!obj.has("usage_version") && obj.optString("protocol") == "gemini") {
+                                obj.put("output_tokens", obj.optLong("output_tokens") + obj.optLong("reasoning_tokens"))
+                            }
+                            allCalls.add(obj)
+                        }
+                    }
                 }
             }
         }
@@ -192,11 +311,12 @@ internal object RequestPolicy {
                 output += r.optLong("output_tokens")
                 reasoning += r.optLong("reasoning_tokens")
             }
+            fun totalTok() = input + output
             fun line() = "调用 $calls（成功 $ok）  输入 $input（缓存命中 $cached / ${pct(cached, input)}，写缓存 $cacheWrite）  输出 $output（推理 $reasoning / ${pct(reasoning, output)}）"
         }
         val byCat = mapOf("comm" to Bucket(), "course" to Bucket(), "other" to Bucket())
         val rows = ArrayList<JSONObject>()
-        for (r in allRows) {
+        for (r in allCalls) {
             val savedCat = r.optString("category")
             val rc = if (savedCat in listOf("comm", "course", "other")) savedCat else categoryOf(r.optString("task"))
             byCat.getValue(rc).add(r)
@@ -204,20 +324,75 @@ internal object RequestPolicy {
         }
         val total = Bucket()
         val todayB = Bucket()
+        val retryFail = Bucket()
+        val bgB = Bucket()
         val byTask = LinkedHashMap<String, Bucket>()
         val byModel = LinkedHashMap<String, Bucket>()
+        val byDay = java.util.TreeMap<String, Bucket>()
+        val reasonMap = LinkedHashMap<String, Int>()
+        val largeThr = cfg.optLong("large_context_threshold", 50_000L)
+        var largeCount = 0
+        var maxLargeIn = 0L
         for (r in rows) {
             total.add(r)
-            if (r.optString("day") == today) todayB.add(r)
+            val dk = r.optString("day")
+            if (dk == today) todayB.add(r)
+            if (isRetryOrFail(r)) retryFail.add(r)
+            val isBg = if (r.has("is_bg")) r.optBoolean("is_bg") else isBgTask(r.optString("task"))
+            if (isBg) bgB.add(r)
             byTask.getOrPut(r.optString("task", "模型调用")) { Bucket() }.add(r)
             byModel.getOrPut(r.optString("model", "默认")) { Bucket() }.add(r)
+            if (dk.isNotEmpty()) byDay.getOrPut(dk) { Bucket() }.add(r)
+            val cr = r.optString("context_reason")
+            if (cr.isNotEmpty()) reasonMap[cr] = (reasonMap[cr] ?: 0) + 1
+            val inp = r.optLong("input_tokens")
+            if (largeThr > 0L && inp >= largeThr) {
+                largeCount++
+                if (inp > maxLargeIn) maxLargeIn = inp
+            }
         }
         val sb = StringBuilder()
-        sb.appendLine("视图：$catLabel  |  日志文件：$pathText")
+        sb.appendLine("视图：$catLabel  |  范围：$windowLabel  |  日志文件：$pathText")
+        sb.appendLine(PLUS_NOTE)
+        val dailyBudget = cfg.optLong("daily_token_budget", 0L)
+        if (dailyBudget > 0L && todayB.totalTok() >= dailyBudget) {
+            sb.appendLine("[预警] 今日消耗 ${todayB.totalTok()} tokens，已达软预算 $dailyBudget。")
+        }
+        if (largeCount > 0) {
+            sb.appendLine("[预警] 检测到 $largeCount 次大上下文请求（单次阈值 $largeThr，最高 $maxLargeIn 输入 tokens）。")
+        }
         sb.appendLine("今日汇总：${todayB.line()}")
-        sb.appendLine("近 $days 天：${total.line()}")
+        sb.appendLine("$windowLabel：${total.line()}")
+        sb.appendLine("\n【效率与损耗指标】")
+        val courseTok = byCat.getValue("course").totalTok()
+        if (qCount > 0) {
+            sb.appendLine("  单道题平均消耗：${String.format(Locale.US, "%.1f", courseTok.toDouble() / qCount)} tokens/题（样本 $qCount 题）")
+        } else {
+            sb.appendLine("  单道题平均消耗：暂无完成题目样本")
+        }
+        if (studySec > 0L) {
+            val hrs = studySec / 3600.0
+            sb.appendLine("  有效学习小时消耗：${String.format(Locale.US, "%.1f", courseTok / hrs)} tokens/小时（样本 ${String.format(Locale.US, "%.2f", hrs)} 小时）")
+        } else {
+            sb.appendLine("  有效学习小时消耗：暂无有效学习时长样本")
+        }
+        sb.appendLine("  重试与失败消耗：${retryFail.totalTok()} tokens（占总 ${pct(retryFail.totalTok(), total.totalTok())}）| ${retryFail.calls} 次（占调用 ${pct(retryFail.calls.toLong(), total.calls.toLong())}）")
+        sb.appendLine("  后台任务消耗：${bgB.totalTok()} tokens（占总 ${pct(bgB.totalTok(), total.totalTok())}）| ${bgB.calls} 次（占调用 ${pct(bgB.calls.toLong(), total.calls.toLong())}）")
+        val trend = byDay.entries.filter { it.value.input > 0L }.map { (d, b) ->
+            d to (b.cached * 100.0 / b.input)
+        }
+        if (trend.isNotEmpty()) {
+            val s = trend.takeLast(7).joinToString("  ") { (d, rate) -> "${d.drop(5)}:${String.format(Locale.US, "%.1f%%", rate)}" }
+            val delta = if (trend.size >= 2) String.format(Locale.US, "（首末变化 %+.1fpp）", trend.last().second - trend.first().second) else ""
+            sb.appendLine("  缓存命中率趋势：$s$delta")
+        }
+        if (reasonMap.isNotEmpty()) {
+            val labels = mapOf("reused" to "会话复用", "new_session" to "新建会话", "model_changed" to "切换模型",
+                "system_changed" to "系统提示变更", "resume_failed" to "续接失败重建", "stateless" to "无状态调用")
+            sb.appendLine("  上下文重建/复用诊断：" + reasonMap.entries.sortedByDescending { it.value }.joinToString(" | ") { "${labels[it.key] ?: it.key} ${it.value}" })
+        }
         if (catFilter == "all") {
-            sb.appendLine("\n【三大类汇总（近 $days 天）】")
+            sb.appendLine("\n【三大类汇总（$windowLabel）】")
             for ((k, title) in listOf("comm" to "沟通", "course" to "课程", "other" to "其他")) {
                 val b = byCat.getValue(k)
                 if (b.calls > 0 || k != "other") {

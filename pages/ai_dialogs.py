@@ -421,11 +421,12 @@ def open_model_settings(parent, cfg: "ai_assist.AIConfig") -> bool:
 
     def show_usage_log():
         from ai_assist import usage_log
-        ud = Modal(dlg, tr("AI 用量日志"), width=820, height=560)
-        view_state = {"cat": "all"}
+        ud = Modal(dlg, tr("AI 用量日志"), width=860, height=580)
+        view_state = {"cat": "all", "window": "7d"}
         tabs = tk.Frame(ud.body, bg=COLORS["bg"])
         tabs.pack(fill="x", pady=(0, 8))
         tab_btns = {}
+        win_btns = {}
 
         text_frame = tk.Frame(ud.body, bg=COLORS["bg"])
         text_frame.pack(fill="both", expand=True)
@@ -440,21 +441,87 @@ def open_model_settings(parent, cfg: "ai_assist.AIConfig") -> bool:
 
         def reload_text():
             cat = view_state["cat"]
+            win = view_state["window"]
             for key, btn in tab_btns.items():
                 btn.config(style="Accent.TButton" if key == cat else "TButton")
+            for key, btn in win_btns.items():
+                btn.config(style="Accent.TButton" if key == win else "TButton")
             box.config(state="normal")
             box.delete("1.0", "end")
-            box.insert("1.0", usage_log.format_report(days=7, category=cat))
+            if win == "cycle":
+                box.insert("1.0", usage_log.format_report(category=cat, cycle=True))
+            elif win == "30d":
+                box.insert("1.0", usage_log.format_report(days=30, category=cat))
+            else:
+                box.insert("1.0", usage_log.format_report(days=7, category=cat))
             box.config(state="disabled")
 
         def switch_cat(cat):
             view_state["cat"] = cat
             reload_text()
 
+        def switch_win(win):
+            view_state["window"] = win
+            reload_text()
+
         for key, label in (("all", "总"), ("comm", "沟通"), ("course", "课程")):
             btn = ttk.Button(tabs, text=tr(label), width=8, command=lambda k=key: switch_cat(k))
             btn.pack(side="left", padx=(0, 6))
             tab_btns[key] = btn
+
+        tk.Frame(tabs, bg=COLORS["border"], width=1).pack(side="left", fill="y", padx=8)
+        for key, label in (("7d", "近 7 天"), ("30d", "近 30 天"), ("cycle", "当前周期")):
+            btn = ttk.Button(tabs, text=tr(label), width=9, command=lambda k=key: switch_win(k))
+            btn.pack(side="left", padx=(0, 6))
+            win_btns[key] = btn
+
+        def edit_cycle_settings():
+            cur = usage_log.load_settings()
+            sd = Modal(ud, tr("用量周期与预警设置"), width=420, height=340)
+            mode_var = tk.StringVar(value=cur["cycle_mode"])
+            mode_labels = {"days": "按天数滚动", "monthly": "按月重置日"}
+            mode_cb = ttk.Combobox(sd.body, state="readonly", values=list(mode_labels.values()))
+            mode_cb.current(0 if mode_var.get() == "days" else 1)
+            _label(sd.body, tr("重置周期模式")).pack(fill="x", pady=(0, 2))
+            mode_cb.pack(fill="x", pady=(0, 8))
+
+            days_var = tk.StringVar(value=str(cur["cycle_days"]))
+            rday_var = tk.StringVar(value=str(cur["reset_day"]))
+            rhour_var = tk.StringVar(value=str(cur["reset_hour"]))
+            budget_var = tk.StringVar(value=str(cur["daily_token_budget"]))
+            large_var = tk.StringVar(value=str(cur["large_context_threshold"]))
+
+            for lbl_txt, var in (
+                ("周期天数（1-90）", days_var),
+                ("每月重置日（1-28）", rday_var),
+                ("重置小时（0-23）", rhour_var),
+                ("每日软预算 tokens（0 关闭）", budget_var),
+                ("大上下文预警阈值 tokens（0 关闭）", large_var),
+            ):
+                row_f = tk.Frame(sd.body, bg=COLORS["bg"])
+                row_f.pack(fill="x", pady=3)
+                _label(row_f, tr(lbl_txt)).pack(side="left")
+                ttk.Entry(row_f, textvariable=var, width=12).pack(side="right")
+
+            def save_cycle():
+                try:
+                    usage_log.save_settings({
+                        "cycle_mode": "days" if mode_cb.current() == 0 else "monthly",
+                        "cycle_days": int(days_var.get().strip() or 7),
+                        "reset_day": int(rday_var.get().strip() or 1),
+                        "reset_hour": int(rhour_var.get().strip() or 0),
+                        "daily_token_budget": int(budget_var.get().strip() or 0),
+                        "large_context_threshold": int(large_var.get().strip() or 0),
+                    })
+                except ValueError:
+                    toast.warn(tr("请输入整数数值。"))
+                    return
+                sd.finish(True)
+                reload_text()
+
+            ttk.Button(sd.buttons, text=tr("保存"), style="Accent.TButton", command=save_cycle).pack(side="right")
+            ttk.Button(sd.buttons, text=tr("取消"), command=sd.cancel).pack(side="right", padx=(0, 8))
+            sd.wait()
 
         def open_dir():
             import os
@@ -470,6 +537,7 @@ def open_model_settings(parent, cfg: "ai_assist.AIConfig") -> bool:
             reload_text()
 
         ttk.Button(ud.buttons, text=tr("刷新"), command=reload_text).pack(side="left")
+        ttk.Button(ud.buttons, text=tr("周期与预警"), command=edit_cycle_settings).pack(side="left", padx=(6, 0))
         ttk.Button(ud.buttons, text=tr("打开目录"), command=open_dir).pack(side="left", padx=(6, 0))
         ttk.Button(ud.buttons, text=tr("清空"), command=clear_log).pack(side="left", padx=(6, 0))
         ttk.Button(ud.buttons, text=tr("关闭"), command=ud.cancel).pack(side="right")

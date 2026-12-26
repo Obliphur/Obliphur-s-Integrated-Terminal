@@ -193,9 +193,51 @@ def main() -> None:
                 media_store=media,
             )
         assert v_res["verified"] is True
+        assert v_res["verification"]["image_seen"] is True
         assert isinstance(verifier_seen["content"], list)
         assert any(b.get("type") == "image_url" for b in verifier_seen["content"])
         assert "题目图" in verifier_seen["sys"]
+
+        # 6b. P0: 配图题在检验模型无法看到图片时，绝不能标记为 verified
+        with patch("course.course_ai.call_model_text", side_effect=_mock_verify) as m_blind:
+            v_blind = verify_and_correct_exercise(
+                {"protocol": "openai", "base_url": "https://api.example.com/v1", "model": "gpt-4o", "api_key": "sk-test-123456", "supports_vision": False},
+                ex,
+                subject="oep",
+                media_store=media,
+            )
+            assert v_blind["verified"] is False
+            assert v_blind["verification"]["status"] == "failed_unverified"
+            assert v_blind["verification"]["image_seen"] is False
+            assert v_blind["verification"]["error_kind"] == "vision_unavailable"
+            assert m_blind.call_count == 0
+
+        # 6c. P0: 检验模型调用时拒绝图片输入，配图题降级纯文本不得放行
+        with patch("course.course_ai.call_model_text", side_effect=RuntimeError("HTTP 400: model does not support image_url")) as m_rej:
+            v_rej = verify_and_correct_exercise(
+                {"protocol": "openai", "base_url": "https://api.example.com/v1", "model": "gpt-4o", "api_key": "sk-test-123456"},
+                ex,
+                subject="oep",
+                media_store=media,
+            )
+            assert v_rej["verified"] is False
+            assert v_rej["verification"]["error_kind"] == "vision_unavailable"
+            assert m_rej.call_count == 1
+
+        # 6d. P1: 检验模型未返回独立答案时，禁止沿用原答案并通过验证
+        def _mock_no_answer(prof, sys_p, msgs, **kw):
+            return json.dumps({"valid": True, "stem": ex["stem"], "answer": "", "solution": "仅写了分析过程。"}, ensure_ascii=False)
+
+        with patch("course.course_ai.call_model_text", side_effect=_mock_no_answer):
+            v_no_ans = verify_and_correct_exercise(
+                {"protocol": "openai", "base_url": "https://api.example.com/v1", "model": "gpt-4o", "api_key": "sk-test-123456"},
+                ex,
+                subject="oep",
+                media_store=media,
+            )
+            assert v_no_ans["verified"] is False
+            assert v_no_ans["verification"]["status"] == "failed_unverified"
+            assert v_no_ans["verification"]["error_kind"] == "invalid_json"
 
         # 7. ask_teacher 必须把题目配图发给授课教师
         teacher_seen = {}

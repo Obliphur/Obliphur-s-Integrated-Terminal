@@ -531,6 +531,11 @@ class _GaokaoHandlersMixin:
             ex_id = str(ex.get("id") or "").strip()
             if not ex_id:
                 return
+            try:
+                from ai_assist import usage_log
+                usage_log.record_question_done(course=course_id, task="题目提交", question_id=ex_id)
+            except Exception:
+                pass
 
             comp = store.get_competency_state()
             fws = comp.get("frameworks") if isinstance(comp.get("frameworks"), dict) else {}

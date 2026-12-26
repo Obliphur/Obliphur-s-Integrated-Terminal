@@ -437,6 +437,100 @@ _BAD_STDOUT_RE = re.compile(
     re.I,
 )
 
+_CODEX_NON_FINAL_EVENTS = frozenset({"item.started", "item.updated", "item.delta"})
+
+
+def _extract_item_text(item: dict) -> str:
+    """从 Codex 消息 item 提取纯文本内容（兼容字符串与分块列表）。"""
+    raw_text = item.get("text")
+    if isinstance(raw_text, str) and raw_text.strip():
+        return raw_text.strip()
+    content = item.get("content")
+    if isinstance(content, str) and content.strip():
+        return content.strip()
+    if isinstance(content, list):
+        parts = []
+        for blk in content:
+            if isinstance(blk, str) and blk.strip():
+                parts.append(blk.strip())
+            elif isinstance(blk, dict):
+                t = blk.get("text") or blk.get("output_text")
+                if isinstance(t, str) and t.strip():
+                    parts.append(t.strip())
+        return "\n".join(parts).strip()
+    return ""
+
+
+def _parse_codex_events(raw: str) -> tuple[bool, list[str], str, dict, str]:
+    """解析 Codex --json JSONL 事件流。
+
+    返回 (saw_event, final_texts, thread_id, turn_usage, error_msg)。
+    - 忽略 item.started/item.updated/item.delta 等中间状态事件；
+    - 同一 item.id 仅保留最终内容；多条独立 agent_message 仅取最后一条终态答复，避免重复或混入过程消息；
+    - 无论是否产出答复，均完整汇总 turn.completed 中的 token usage。
+    """
+    saw_event = False
+    thread_id = ""
+    turn_usage: dict = {}
+    error_msg = ""
+    messages: list[tuple[str, str]] = []
+    idx_by_id: dict[str, int] = {}
+
+    for line in (raw or "").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            event = json.loads(line)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(event, dict):
+            continue
+        saw_event = True
+        ev_type = str(event.get("type") or "").strip().lower()
+        thread_id = thread_id or str(event.get("thread_id") or event.get("threadId") or "")
+        if ev_type == "turn.completed" and isinstance(event.get("usage"), dict):
+            for field in ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens"):
+                value = event["usage"].get(field)
+                if type(value) is int and value >= 0:
+                    turn_usage[field] = turn_usage.get(field, 0) + value
+            continue
+        if ev_type in ("error", "turn.failed"):
+            err_obj = event.get("error")
+            if isinstance(err_obj, dict):
+                error_msg = str(err_obj.get("message") or err_obj.get("error") or err_obj)[:300]
+            elif err_obj:
+                error_msg = str(err_obj)[:300]
+            elif event.get("message"):
+                error_msg = str(event.get("message"))[:300]
+            continue
+        if ev_type in _CODEX_NON_FINAL_EVENTS or ev_type.endswith((".delta", ".started", ".updated")):
+            continue
+        if ev_type and ev_type != "item.completed":
+            continue
+        item = event.get("item") if isinstance(event.get("item"), dict) else {}
+        if item.get("type") not in ("agent_message", "message"):
+            continue
+        role = str(item.get("role") or "").strip().lower()
+        if role and role != "assistant":
+            continue
+        text = _extract_item_text(item)
+        if not text:
+            continue
+        item_id = str(item.get("id") or "").strip()
+        if item_id and item_id in idx_by_id:
+            messages[idx_by_id[item_id]] = (item_id, text)
+        else:
+            if item_id:
+                idx_by_id[item_id] = len(messages)
+            messages.append((item_id, text))
+
+    if turn_usage:
+        turn_usage["input_tokens_details"] = {"cached_tokens": turn_usage.pop("cached_input_tokens", 0)}
+        turn_usage["output_tokens_details"] = {"reasoning_tokens": turn_usage.pop("reasoning_output_tokens", 0)}
+    final_texts = [messages[-1][1]] if messages else []
+    return saw_event, final_texts, thread_id, turn_usage, error_msg
+
 
 def _error(profile: dict, text: str) -> AIError:
     msg = (text or "").strip().replace("\x00", "")
@@ -461,12 +555,29 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
         raise AIError("config", f"没有找到{_label(profile)}，请先安装并登录.")
     if not messages:
         raise AIError("format", "没有要发送的消息")
-    store = session_store if isinstance(session_store, dict) else {}
+    has_store = isinstance(session_store, dict)
+    store = session_store if has_store else {}
     key = str(session_key or profile.get("config_id") or "default")
     model_name = str(profile.get("model") or "").strip()
     sig = hashlib.sha256(f"{model_name}\n{system or ''}".encode("utf-8")).hexdigest()[:16]
     state = store.get(key) if isinstance(store.get(key), dict) else {}
-    sid = str(state.get("id") or "") if state.get("sig") == sig else ""
+    prev_sid = str(state.get("id") or "")
+    prev_model = str(state.get("model") or "").strip()
+    if not has_store:
+        sid = ""
+        context_reason = "stateless"
+    elif not prev_sid:
+        sid = ""
+        context_reason = "new_session"
+    elif prev_model and prev_model != model_name:
+        sid = ""
+        context_reason = "model_changed"
+    elif state.get("sig") != sig:
+        sid = ""
+        context_reason = "system_changed"
+    else:
+        sid = prev_sid
+        context_reason = "reused"
     # 首次建立会话时用 OIT 的干净历史重建；之后历史留在 Claude Code 会话里。
     is_antigravity = (_label(profile) == "Antigravity")
     is_codex = _is_codex(profile)
@@ -567,7 +678,7 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
             shutil.rmtree(cli_cwd, ignore_errors=True)
     cli_logged = [False]
 
-    def _log_cli(outcome: str, usage=None):
+    def _log_cli(outcome: str, usage=None, reason_override: str = ""):
         if cli_logged[0]:
             return
         cli_logged[0] = True
@@ -580,12 +691,15 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
                 elapsed_ms=int((time.monotonic() - started) * 1000),
                 usage=usage if isinstance(usage, dict) else None,
                 images=len(image_paths), is_course=bool(profile.get("_course")),
+                context_reason=reason_override or context_reason,
+                is_retry=bool(profile.get("_is_retry")),
             )
         except Exception:
             pass
 
     if proc.returncode:
-        _log_cli("失败")
+        fail_reason = "resume_failed" if sid else context_reason
+        _log_cli("失败", reason_override=fail_reason)
         # CLI 失败后丢弃会话 id；下一轮由 OIT 回退或新建会话。
         store.pop(key, None)
         raise _error(profile, proc.stderr or proc.stdout)
@@ -595,33 +709,23 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
         data = json.loads(raw)
     except (TypeError, ValueError):
         if is_codex:
-            texts, thread_id = [], ""
-            turn_usage = {}
-            for line in raw.splitlines():
-                try:
-                    event = json.loads(line)
-                except (TypeError, ValueError):
-                    continue
-                if not isinstance(event, dict):
-                    continue
-                if event.get("type") == "turn.completed" and isinstance(event.get("usage"), dict):
-                    for field in ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens"):
-                        value = event["usage"].get(field)
-                        if type(value) is int and value >= 0:
-                            turn_usage[field] = turn_usage.get(field, 0) + value
-                thread_id = thread_id or str(event.get("thread_id") or event.get("threadId") or "")
-                item = event.get("item") if isinstance(event.get("item"), dict) else {}
-                if item.get("type") in ("agent_message", "message"):
-                    text = item.get("text") or item.get("content") or ""
-                    if text:
-                        texts.append(str(text))
-            if turn_usage:
-                turn_usage["input_tokens_details"] = {"cached_tokens": turn_usage.pop("cached_input_tokens", 0)}
-                turn_usage["output_tokens_details"] = {"reasoning_tokens": turn_usage.pop("reasoning_output_tokens", 0)}
-            if texts:
-                _log_cli(cli_outcome, turn_usage)
-                store[key] = {"id": thread_id, "sig": sig, "updated": int(time.time())}
-                return "\n".join(texts).strip()
+            saw_event, texts, thread_id, turn_usage, err_msg = _parse_codex_events(raw)
+            if saw_event:
+                from .request_policy import measure
+                if turn_usage:
+                    measure(profile, turn_usage)
+                if texts:
+                    _log_cli(cli_outcome, turn_usage or None)
+                    new_tid = thread_id or sid
+                    if has_store and new_tid:
+                        store[key] = {"id": new_tid, "sig": sig, "model": model_name, "updated": int(time.time())}
+                    return texts[-1]
+                _log_cli("失败", turn_usage or None, reason_override=("resume_failed" if sid else context_reason))
+                if sid:
+                    store.pop(key, None)
+                if err_msg:
+                    raise AIError("network", f"{_label(profile)} 调用失败: {err_msg}")
+                raise AIError("format", f"{_label(profile)} 没有返回内容.")
         else:
             for line in reversed(raw.splitlines()):
                 line = line.strip()
@@ -655,6 +759,6 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
     _log_cli(cli_outcome, data.get("usage"))
     new_id = str(data.get("session_id") or data.get("sessionId") or data.get("conversation_id")
                  or data.get("thread_id") or data.get("threadId") or sid or "")
-    if new_id:
-        store[key] = {"id": new_id, "sig": sig, "updated": int(time.time())}
+    if has_store and new_id:
+        store[key] = {"id": new_id, "sig": sig, "model": model_name, "updated": int(time.time())}
     return result

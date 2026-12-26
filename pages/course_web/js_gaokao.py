@@ -213,7 +213,8 @@ function _acVerificationBadgeHtml(ex) {
     return '<span class="pill ac-badge-err" title="' + esc(v.error || v.summary || '核验已驳回') + '">核验驳回' + (v.error ? ' · ' + esc(String(v.error).slice(0, 28)) : '') + '</span>';
   }
   if (st === 'failed_unverified') {
-    return '<span class="pill ac-badge-warn" title="' + esc(v.error || v.summary || '核验失败，未完成校验') + '">核验未完成</span>';
+    const label = String(v.error_kind || '') === 'vision_unavailable' ? '核验未完成 · 未见配图' : '核验未完成';
+    return '<span class="pill ac-badge-warn" title="' + esc(v.error_message || v.error || v.summary || '核验失败，未完成校验') + '">' + label + '</span>';
   }
   if (st === 'error' || st === 'failed' || v.ok === false) {
     return '<span class="pill ac-badge-err" title="' + esc(v.error || v.summary || '核验未通过') + '">未通过核验' + (v.error ? ' · ' + esc(String(v.error).slice(0, 28)) : '') + '</span>';

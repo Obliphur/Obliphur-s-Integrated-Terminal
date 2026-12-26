@@ -267,10 +267,17 @@ class _AIHandlersMixin:
 
             learner_summary = self._build_learner_summary(course)
 
-            try:
-                review_count = max(1, min(5, int(body.get("review_count") or 1)))
-            except (TypeError, ValueError):
+            raw_review_mode = str(body.get("review_mode") or "").strip().lower()
+            raw_review_count = body.get("review_count")
+            if raw_review_mode == "auto" or (isinstance(raw_review_count, str) and raw_review_count.strip().lower() == "auto"):
+                review_mode = "auto"
                 review_count = 1
+            else:
+                review_mode = "manual"
+                try:
+                    review_count = max(1, min(5, int(raw_review_count or 1)))
+                except (TypeError, ValueError):
+                    review_count = 1
 
             def _run_teacher():
                 try:
@@ -288,6 +295,7 @@ class _AIHandlersMixin:
                         image_metas=all_metas or None,
                         practice_axes=body.get("practice_axes") if body.get("practice_mode") else None,
                         review_count=review_count,
+                        review_mode=review_mode,
                         fallback_profile=fallback,
                         media_store=getattr(self, "attempt_media", None),
                     )
@@ -330,6 +338,11 @@ class _AIHandlersMixin:
                                 )
                     if teacher_confirmed:
                         self.store.save_resume(course, {'ts': time.time_ns() // 1_000_000}, clear_id=exercise_id)
+                        try:
+                            from ai_assist import usage_log
+                            usage_log.record_question_done(course=course, task="刷题完成", question_id=exercise_id)
+                        except Exception:
+                            pass
                     lesson_passed = False
                     lesson_note = ""
                     next_lesson = None
