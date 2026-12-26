@@ -137,10 +137,21 @@ def pick_directory(*, title: str = "", initialdir: str = "", parent=None) -> str
         return ""
     init = os.path.normpath(initialdir) if initialdir and os.path.isdir(initialdir) else ""
     init_buf = ctypes.create_unicode_buffer(init) if init else None
+    u32 = ctypes.WinDLL("user32")
+    u32.SendMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+    u32.SendMessageW.restype = ctypes.c_ssize_t
+    sh32 = ctypes.WinDLL("shell32")
+    sh32.SHBrowseForFolderW.argtypes = (ctypes.POINTER(_BROWSEINFOW),)
+    sh32.SHBrowseForFolderW.restype = ctypes.c_void_p
+    sh32.SHGetPathFromIDListW.argtypes = (ctypes.c_void_p, wintypes.LPWSTR)
+    sh32.SHGetPathFromIDListW.restype = wintypes.BOOL
+    ole32 = ctypes.WinDLL("ole32")
+    ole32.CoTaskMemFree.argtypes = (ctypes.c_void_p,)
+    ole32.CoTaskMemFree.restype = None
 
     def _callback(hwnd, msg, _lparam, _data):
         if msg == _BFFM_INITIALIZED and init_buf is not None:
-            ctypes.windll.user32.SendMessageW(hwnd, _BFFM_SETSELECTIONW, 1, ctypes.addressof(init_buf))
+            u32.SendMessageW(hwnd, _BFFM_SETSELECTIONW, 1, ctypes.addressof(init_buf))
         return 0
 
     cb = _BFFCALLBACK(_callback)
@@ -152,15 +163,15 @@ def pick_directory(*, title: str = "", initialdir: str = "", parent=None) -> str
     bi.ulFlags = _BIF_RETURNONLYFSDIRS | _BIF_NEWDIALOGSTYLE
     bi.lpfn = cb
 
-    pidl = ctypes.windll.shell32.SHBrowseForFolderW(ctypes.byref(bi))
+    pidl = sh32.SHBrowseForFolderW(ctypes.byref(bi))
     if not pidl:
         return ""
     try:
         out = ctypes.create_unicode_buffer(32768)
-        ok = ctypes.windll.shell32.SHGetPathFromIDListW(pidl, out)
+        ok = sh32.SHGetPathFromIDListW(pidl, out)
         return str(Path(out.value)) if ok and out.value else ""
     finally:
-        ctypes.windll.ole32.CoTaskMemFree(pidl)
+        ole32.CoTaskMemFree(pidl)
 
 
 def _msg_box(text: str, title: str, flags: int, parent=None) -> int:

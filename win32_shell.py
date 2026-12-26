@@ -70,6 +70,78 @@ if IS_WINDOWS:
     _SM_CXSCREEN = 0
     _SM_CYSCREEN = 1
 
+    # 独立 WinDLL 实例 + 完整 64 位 argtypes/restype，避免默认 c_int 截断指针与句柄导致 AV
+    _u32 = ctypes.WinDLL("user32", use_last_error=True)
+    _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _g32 = ctypes.WinDLL("gdi32", use_last_error=True)
+    _o32 = ctypes.WinDLL("ole32", use_last_error=True)
+
+    _k32.GetModuleHandleW.argtypes = (wintypes.LPCWSTR,)
+    _k32.GetModuleHandleW.restype = wintypes.HMODULE
+    _k32.GetCurrentThreadId.argtypes = ()
+    _k32.GetCurrentThreadId.restype = wintypes.DWORD
+
+    _g32.CreateSolidBrush.argtypes = (wintypes.COLORREF,)
+    _g32.CreateSolidBrush.restype = wintypes.HBRUSH
+    _g32.DeleteObject.argtypes = (wintypes.HGDIOBJ,)
+    _g32.DeleteObject.restype = wintypes.BOOL
+
+    _o32.CoInitializeEx.argtypes = (ctypes.c_void_p, wintypes.DWORD)
+    _o32.CoInitializeEx.restype = ctypes.c_long
+
+    _u32.GetSystemMetrics.argtypes = (ctypes.c_int,)
+    _u32.GetSystemMetrics.restype = ctypes.c_int
+    _u32.GetWindowRect.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.RECT))
+    _u32.GetWindowRect.restype = wintypes.BOOL
+    _u32.GetClientRect.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.RECT))
+    _u32.GetClientRect.restype = wintypes.BOOL
+    _u32.IsIconic.argtypes = (wintypes.HWND,)
+    _u32.IsIconic.restype = wintypes.BOOL
+    _u32.IsZoomed.argtypes = (wintypes.HWND,)
+    _u32.IsZoomed.restype = wintypes.BOOL
+    _u32.SetWindowTextW.argtypes = (wintypes.HWND, wintypes.LPCWSTR)
+    _u32.SetWindowTextW.restype = wintypes.BOOL
+    _u32.LoadCursorW.argtypes = (wintypes.HINSTANCE, ctypes.c_void_p)
+    _u32.LoadCursorW.restype = wintypes.HANDLE
+    _u32.LoadImageW.argtypes = (wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT, ctypes.c_int, ctypes.c_int, wintypes.UINT)
+    _u32.LoadImageW.restype = wintypes.HANDLE
+    _u32.SendMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+    _u32.SendMessageW.restype = ctypes.c_ssize_t
+    _u32.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+    _u32.PostMessageW.restype = wintypes.BOOL
+    _u32.SetWindowPos.argtypes = (wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT)
+    _u32.SetWindowPos.restype = wintypes.BOOL
+    _u32.GetWindowLongW.argtypes = (wintypes.HWND, ctypes.c_int)
+    _u32.GetWindowLongW.restype = ctypes.c_long
+    _u32.SetWindowLongW.argtypes = (wintypes.HWND, ctypes.c_int, ctypes.c_long)
+    _u32.SetWindowLongW.restype = ctypes.c_long
+    _u32.SetLayeredWindowAttributes.argtypes = (wintypes.HWND, wintypes.COLORREF, wintypes.BYTE, wintypes.DWORD)
+    _u32.SetLayeredWindowAttributes.restype = wintypes.BOOL
+    _u32.SetForegroundWindow.argtypes = (wintypes.HWND,)
+    _u32.SetForegroundWindow.restype = wintypes.BOOL
+    _u32.SetFocus.argtypes = (wintypes.HWND,)
+    _u32.SetFocus.restype = wintypes.HWND
+    _u32.ShowWindow.argtypes = (wintypes.HWND, ctypes.c_int)
+    _u32.ShowWindow.restype = wintypes.BOOL
+    _u32.UpdateWindow.argtypes = (wintypes.HWND,)
+    _u32.UpdateWindow.restype = wintypes.BOOL
+    _u32.SetTimer.argtypes = (wintypes.HWND, ctypes.c_size_t, wintypes.UINT, ctypes.c_void_p)
+    _u32.SetTimer.restype = ctypes.c_size_t
+    _u32.KillTimer.argtypes = (wintypes.HWND, ctypes.c_size_t)
+    _u32.KillTimer.restype = wintypes.BOOL
+    _u32.DestroyWindow.argtypes = (wintypes.HWND,)
+    _u32.DestroyWindow.restype = wintypes.BOOL
+    _u32.PostQuitMessage.argtypes = (ctypes.c_int,)
+    _u32.PostQuitMessage.restype = None
+    _u32.DefWindowProcW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+    _u32.DefWindowProcW.restype = ctypes.c_ssize_t
+    _u32.GetMessageW.argtypes = (ctypes.c_void_p, wintypes.HWND, wintypes.UINT, wintypes.UINT)
+    _u32.GetMessageW.restype = ctypes.c_int
+    _u32.TranslateMessage.argtypes = (ctypes.c_void_p,)
+    _u32.TranslateMessage.restype = wintypes.BOOL
+    _u32.DispatchMessageW.argtypes = (ctypes.c_void_p,)
+    _u32.DispatchMessageW.restype = ctypes.c_ssize_t
+
     class _MINMAXINFO(ctypes.Structure):
         _fields_ = [
             ("ptReserved", wintypes.POINT),
@@ -182,12 +254,13 @@ class Win32WebViewWindow:
         self._wv_ptr = 0
         self._com_refs: list = []
         self._cb_queue: queue.Queue[Callable[[], None]] = queue.Queue()
-        self._timers: dict[int, Callable[[], None]] = {}
+        self._timers: dict[int, tuple[int, Callable[[], None]]] = {}
         self._next_timer_id = 100
         self._protocols: dict[str, Callable[[], None]] = {}
         self._min_size: tuple[int, int] | None = None
         self._icon_path = ""
         self._wndproc_ref = None
+        self._bg_brush = 0
         self._class_name = f"OITWin32Shell_{id(self)}"
         self._thread_id = 0
         self._resize_cb: Callable[[int, int], None] | None = None
@@ -203,18 +276,18 @@ class Win32WebViewWindow:
 
     def winfo_screenwidth(self) -> int:
         if IS_WINDOWS:
-            return int(ctypes.windll.user32.GetSystemMetrics(_SM_CXSCREEN) or 1920)
+            return int(_u32.GetSystemMetrics(_SM_CXSCREEN) or 1920)
         return 1920
 
     def winfo_screenheight(self) -> int:
         if IS_WINDOWS:
-            return int(ctypes.windll.user32.GetSystemMetrics(_SM_CYSCREEN) or 1080)
+            return int(_u32.GetSystemMetrics(_SM_CYSCREEN) or 1080)
         return 1080
 
     def _window_rect(self) -> tuple[int, int, int, int]:
         if IS_WINDOWS and self.hwnd:
             rc = wintypes.RECT()
-            if ctypes.windll.user32.GetWindowRect(self.hwnd, ctypes.byref(rc)):
+            if _u32.GetWindowRect(self.hwnd, ctypes.byref(rc)):
                 return int(rc.left), int(rc.top), int(rc.right - rc.left), int(rc.bottom - rc.top)
         return int(self.x or 0), int(self.y or 0), int(self.width), int(self.height)
 
@@ -240,26 +313,26 @@ class Win32WebViewWindow:
         if self._withdrawn:
             return "withdrawn"
         if IS_WINDOWS and self.hwnd:
-            if ctypes.windll.user32.IsIconic(self.hwnd):
+            if _u32.IsIconic(self.hwnd):
                 return "iconic"
-            if ctypes.windll.user32.IsZoomed(self.hwnd):
+            if _u32.IsZoomed(self.hwnd):
                 return "zoomed"
         return "normal"
 
     def title_set(self, text: str):
         self.title = str(text or "OIT")
         if IS_WINDOWS and self.hwnd:
-            ctypes.windll.user32.SetWindowTextW(self.hwnd, self.title)
+            _u32.SetWindowTextW(self.hwnd, self.title)
 
     def set_icon(self, ico_path: str):
         self._icon_path = str(ico_path or "")
         if IS_WINDOWS and self.hwnd and self._icon_path and os.path.isfile(self._icon_path):
-            hicon = ctypes.windll.user32.LoadImageW(
+            hicon = _u32.LoadImageW(
                 None, self._icon_path, _IMAGE_ICON, 0, 0, _LR_LOADFROMFILE | _LR_DEFAULTSIZE
             )
             if hicon:
-                ctypes.windll.user32.SendMessageW(self.hwnd, _WM_SETICON, 0, hicon)
-                ctypes.windll.user32.SendMessageW(self.hwnd, _WM_SETICON, 1, hicon)
+                _u32.SendMessageW(self.hwnd, _WM_SETICON, 0, int(hicon))
+                _u32.SendMessageW(self.hwnd, _WM_SETICON, 1, int(hicon))
 
     def apply_titlebar_theme(self):
         if not (IS_WINDOWS and self.hwnd and not self._frameless):
@@ -277,7 +350,7 @@ class Win32WebViewWindow:
         self._topmost = bool(on)
         if IS_WINDOWS and self.hwnd:
             flags = _SWP_NOMOVE | _SWP_NOSIZE | (_SWP_NOACTIVATE if self._no_activate else 0)
-            ctypes.windll.user32.SetWindowPos(
+            _u32.SetWindowPos(
                 self.hwnd, _HWND_TOPMOST if self._topmost else _HWND_NOTOPMOST, 0, 0, 0, 0, flags
             )
 
@@ -285,11 +358,10 @@ class Win32WebViewWindow:
         a = max(0.05, min(1.0, float(alpha)))
         self._alpha = a
         if IS_WINDOWS and self.hwnd:
-            u32 = ctypes.windll.user32
-            ex = u32.GetWindowLongW(self.hwnd, _GWL_EXSTYLE)
+            ex = _u32.GetWindowLongW(self.hwnd, _GWL_EXSTYLE)
             if not (ex & _WS_EX_LAYERED):
-                u32.SetWindowLongW(self.hwnd, _GWL_EXSTYLE, ex | _WS_EX_LAYERED)
-            u32.SetLayeredWindowAttributes(self.hwnd, 0, int(round(a * 255)), _LWA_ALPHA)
+                _u32.SetWindowLongW(self.hwnd, _GWL_EXSTYLE, ex | _WS_EX_LAYERED)
+            _u32.SetLayeredWindowAttributes(self.hwnd, 0, int(round(a * 255)), _LWA_ALPHA)
 
     def attributes(self, name: str, value=None):
         if name == "-topmost":
@@ -307,14 +379,14 @@ class Win32WebViewWindow:
     def lift(self):
         if IS_WINDOWS and self.hwnd:
             flags = _SWP_NOMOVE | _SWP_NOSIZE | (_SWP_NOACTIVATE if self._no_activate else 0)
-            ctypes.windll.user32.SetWindowPos(
+            _u32.SetWindowPos(
                 self.hwnd, _HWND_TOPMOST if self._topmost else _HWND_TOP, 0, 0, 0, 0, flags
             )
 
     def focus_force(self):
         if IS_WINDOWS and self.hwnd:
-            ctypes.windll.user32.SetForegroundWindow(self.hwnd)
-            ctypes.windll.user32.SetFocus(self.hwnd)
+            _u32.SetForegroundWindow(self.hwnd)
+            _u32.SetFocus(self.hwnd)
 
     def move_to(self, x: int, y: int, width: int | None = None, height: int | None = None):
         self.x, self.y = int(x), int(y)
@@ -326,7 +398,7 @@ class Win32WebViewWindow:
             flags = _SWP_NOZORDER | (_SWP_NOACTIVATE if self._no_activate else 0)
             if width is None or height is None:
                 flags |= _SWP_NOSIZE
-            ctypes.windll.user32.SetWindowPos(
+            _u32.SetWindowPos(
                 self.hwnd, None, self.x, self.y, self.width, self.height, flags
             )
 
@@ -345,7 +417,7 @@ class Win32WebViewWindow:
             self.move_to(x, y, w, h)
         elif IS_WINDOWS and self.hwnd:
             flags = _SWP_NOMOVE | _SWP_NOZORDER | (_SWP_NOACTIVATE if self._no_activate else 0)
-            ctypes.windll.user32.SetWindowPos(self.hwnd, None, 0, 0, w, h, flags)
+            _u32.SetWindowPos(self.hwnd, None, 0, 0, w, h, flags)
         return None
 
     wm_geometry = geometry
@@ -353,22 +425,22 @@ class Win32WebViewWindow:
     def withdraw(self):
         self._withdrawn = True
         if IS_WINDOWS and self.hwnd:
-            ctypes.windll.user32.ShowWindow(self.hwnd, _SW_HIDE)
+            _u32.ShowWindow(self.hwnd, _SW_HIDE)
 
     def deiconify(self):
         self._withdrawn = False
         if IS_WINDOWS and self.hwnd:
             cmd = _SW_SHOWNOACTIVATE if self._no_activate else _SW_SHOW
-            ctypes.windll.user32.ShowWindow(self.hwnd, cmd)
+            _u32.ShowWindow(self.hwnd, cmd)
 
     def iconify(self):
         if IS_WINDOWS and self.hwnd:
-            ctypes.windll.user32.ShowWindow(self.hwnd, _SW_MINIMIZE)
+            _u32.ShowWindow(self.hwnd, _SW_MINIMIZE)
 
     def restore(self):
         self._withdrawn = False
         if IS_WINDOWS and self.hwnd:
-            ctypes.windll.user32.ShowWindow(self.hwnd, _SW_RESTORE)
+            _u32.ShowWindow(self.hwnd, _SW_RESTORE)
 
     def protocol(self, name: str, fn: Callable[[], None]):
         if callable(fn):
@@ -380,9 +452,11 @@ class Win32WebViewWindow:
             return 0
         tid = self._next_timer_id
         self._next_timer_id += 1
-        self._timers[tid] = (lambda f=fn, a=args: f(*a)) if args else fn
+        delay = max(1, int(delay_ms))
+        wrapped = (lambda f=fn, a=args: f(*a)) if args else fn
+        self._timers[tid] = (delay, wrapped)
         if IS_WINDOWS and self.hwnd:
-            ctypes.windll.user32.SetTimer(self.hwnd, tid, max(1, int(delay_ms)), None)
+            _u32.SetTimer(self.hwnd, tid, delay, None)
         return tid
 
     def after_idle(self, fn: Callable, *args) -> int:
@@ -400,17 +474,19 @@ class Win32WebViewWindow:
         tid = int(timer_id)
         self._timers.pop(tid, None)
         if IS_WINDOWS and self.hwnd:
-            ctypes.windll.user32.KillTimer(self.hwnd, tid)
+            _u32.KillTimer(self.hwnd, tid)
 
     def _fire_timer(self, tid: int):
         if IS_WINDOWS and self.hwnd:
-            ctypes.windll.user32.KillTimer(self.hwnd, tid)
-        fn = self._timers.pop(tid, None)
+            _u32.KillTimer(self.hwnd, tid)
+        entry = self._timers.pop(tid, None)
+        fn = entry[1] if entry else None
         if callable(fn):
             try:
                 fn()
             except Exception:
-                pass
+                import traceback
+                traceback.print_exc(file=sys.stderr)
 
     def post_callback(self, fn: Callable[[], None]):
         """线程安全地投递回调到窗口所属 Win32 线程（WM_APP+1 立即唤醒）。"""
@@ -418,7 +494,7 @@ class Win32WebViewWindow:
             return
         self._cb_queue.put(fn)
         if self.hwnd:
-            ctypes.windll.user32.PostMessageW(self.hwnd, _WM_APP_CALLBACK, 0, 0)
+            _u32.PostMessageW(self.hwnd, _WM_APP_CALLBACK, 0, 0)
 
     def navigate(self, url: str):
         """导航到指定 URL（未就绪时自动缓存，就绪后立即加载）。"""
@@ -442,7 +518,7 @@ class Win32WebViewWindow:
             return
         from pages.webview2_host import _vcall
         rect = wintypes.RECT()
-        if ctypes.windll.user32.GetClientRect(self.hwnd, ctypes.byref(rect)):
+        if _u32.GetClientRect(self.hwnd, ctypes.byref(rect)):
             _vcall(self._ctrl_ptr, 6, ctypes.c_long, wintypes.RECT)(self._ctrl_ptr, rect)
 
     def _notify_moved(self):
@@ -537,7 +613,7 @@ class Win32WebViewWindow:
             default_floating_webview_profile_dir() if self._use_system_proxy else default_webview_profile_dir()
         )
         os.makedirs(user_dir, exist_ok=True)
-        ctypes.windll.ole32.CoInitializeEx(None, _COINIT_APARTMENTTHREADED)
+        _o32.CoInitializeEx(None, _COINIT_APARTMENTTHREADED)
         dll = ctypes.WinDLL(dll_path)
 
         def _make_handler(cb):
@@ -552,7 +628,8 @@ class Win32WebViewWindow:
                 try:
                     cb(int(hr), int(obj_ptr or 0))
                 except Exception:
-                    pass
+                    import traceback
+                    traceback.print_exc(file=sys.stderr)
                 return 0
             vt = _HandlerVTable(_QI_TYPE(qi), _ADDREF_TYPE(addref), _RELEASE_TYPE(release), _INVOKE_TYPE(invoke))
             co = _HandlerObj(ctypes.pointer(vt))
@@ -561,7 +638,10 @@ class Win32WebViewWindow:
 
         def _on_ctrl(hr: int, ctrl_ptr: int):
             if hr < 0 or not ctrl_ptr or self._closed:
+                if hr < 0:
+                    print(f"[WebView2] CreateController callback failed: 0x{hr & 0xFFFFFFFF:08X}", file=sys.stderr)
                 return
+            _vcall(ctrl_ptr, 1, ctypes.c_ulong)(ctrl_ptr)  # AddRef
             self._ctrl_ptr = ctrl_ptr
             wv_ptr = ctypes.c_void_p()
             _vcall(ctrl_ptr, 25, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))(ctrl_ptr, ctypes.byref(wv_ptr))
@@ -578,46 +658,69 @@ class Win32WebViewWindow:
             if callable(self._on_ready):
                 self._on_ready(self)
 
-        def _on_env(hr: int, env_ptr: int):
-            if hr < 0 or not env_ptr or self._closed:
-                return
-            self._env_ptr = env_ptr
-            ctrl_handler = _make_handler(_on_ctrl)
-            _vcall(env_ptr, 3, ctypes.c_long, wintypes.HWND, ctypes.c_void_p)(env_ptr, self.hwnd, ctrl_handler)
+        env_state = {"released": False}
 
-        env_handler = _make_handler(_on_env)
-        with _ENV_ARG_LOCK:
-            has_prev = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS" in os.environ
-            prev_extra = os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")
-            tokens = [t for t in (prev_extra or "").split() if t != "--no-proxy-server"]
-            if not self._use_system_proxy:
-                tokens.append("--no-proxy-server")
-            if "--disable-gpu-compositing" not in tokens:
-                tokens.append("--disable-gpu-compositing")
-            os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = " ".join(tokens)
+        def _restore_env_once(has_prev, prev_extra):
+            if env_state["released"]:
+                return
+            env_state["released"] = True
             try:
-                if hasattr(dll, "CreateWebViewEnvironmentWithOptionsInternal"):
-                    create_env = dll.CreateWebViewEnvironmentWithOptionsInternal
-                    create_env.argtypes = (
-                        wintypes.BOOL,
-                        ctypes.c_int,
-                        wintypes.LPCWSTR,
-                        ctypes.c_void_p,
-                        ctypes.c_void_p,
-                    )
-                    create_env.restype = ctypes.c_long
-                    hr = create_env(True, 0, user_dir, None, env_handler)
-                else:
-                    create_env = dll.CreateCoreWebView2EnvironmentWithOptions
-                    create_env.argtypes = (wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.c_void_p, ctypes.c_void_p)
-                    create_env.restype = ctypes.c_long
-                    hr = create_env(None, user_dir, None, env_handler)
-            finally:
                 if has_prev:
                     os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = prev_extra or ""
                 else:
                     os.environ.pop("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", None)
+            finally:
+                try:
+                    _ENV_ARG_LOCK.release()
+                except RuntimeError:
+                    pass
+
+        _ENV_ARG_LOCK.acquire()
+        has_prev = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS" in os.environ
+        prev_extra = os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")
+        tokens = [t for t in (prev_extra or "").split() if t != "--no-proxy-server"]
+        if not self._use_system_proxy:
+            tokens.append("--no-proxy-server")
+        if "--disable-gpu-compositing" not in tokens:
+            tokens.append("--disable-gpu-compositing")
+        os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = " ".join(tokens)
+
+        def _on_env(hr: int, env_ptr: int):
+            _restore_env_once(has_prev, prev_extra)
+            if hr < 0 or not env_ptr or self._closed:
+                if hr < 0:
+                    print(f"[WebView2] CreateEnv callback failed: 0x{hr & 0xFFFFFFFF:08X}", file=sys.stderr)
+                return
+            _vcall(env_ptr, 1, ctypes.c_ulong)(env_ptr)  # AddRef
+            self._env_ptr = env_ptr
+            ctrl_handler = _make_handler(_on_ctrl)
+            hr2 = _vcall(env_ptr, 3, ctypes.c_long, wintypes.HWND, ctypes.c_void_p)(env_ptr, self.hwnd, ctrl_handler)
+            if hr2 < 0:
+                print(f"[WebView2] CreateController call failed: 0x{hr2 & 0xFFFFFFFF:08X}", file=sys.stderr)
+
+        env_handler = _make_handler(_on_env)
+        try:
+            if hasattr(dll, "CreateWebViewEnvironmentWithOptionsInternal"):
+                create_env = dll.CreateWebViewEnvironmentWithOptionsInternal
+                create_env.argtypes = (
+                    wintypes.BOOL,
+                    ctypes.c_int,
+                    wintypes.LPCWSTR,
+                    ctypes.c_void_p,
+                    ctypes.c_void_p,
+                )
+                create_env.restype = ctypes.c_long
+                hr = create_env(True, 0, user_dir, None, env_handler)
+            else:
+                create_env = dll.CreateCoreWebView2EnvironmentWithOptions
+                create_env.argtypes = (wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.c_void_p, ctypes.c_void_p)
+                create_env.restype = ctypes.c_long
+                hr = create_env(None, user_dir, None, env_handler)
+        except Exception:
+            _restore_env_once(has_prev, prev_extra)
+            raise
         if hr < 0:
+            _restore_env_once(has_prev, prev_extra)
             raise RuntimeError(f"WebView2 环境创建失败: 0x{hr & 0xFFFFFFFF:08X}")
 
     def close(self):
@@ -629,7 +732,7 @@ class Win32WebViewWindow:
         if IS_WINDOWS and self.hwnd:
             for tid in list(self._timers.keys()):
                 try:
-                    ctypes.windll.user32.KillTimer(self.hwnd, tid)
+                    _u32.KillTimer(self.hwnd, tid)
                 except Exception:
                     pass
         self._timers.clear()
@@ -655,7 +758,7 @@ class Win32WebViewWindow:
         if not IS_WINDOWS:
             self.close()
             return
-        cur_tid = ctypes.windll.kernel32.GetCurrentThreadId()
+        cur_tid = _k32.GetCurrentThreadId()
         hwnd = self.hwnd
         if hwnd and self._thread_id and cur_tid != self._thread_id:
             self.post_callback(self.destroy)
@@ -663,19 +766,26 @@ class Win32WebViewWindow:
         self.close()
         if hwnd:
             self.hwnd = 0
-            ctypes.windll.user32.DestroyWindow(hwnd)
+            _u32.DestroyWindow(hwnd)
+        if self._bg_brush:
+            _g32.DeleteObject(self._bg_brush)
+            self._bg_brush = 0
 
     def run(self):
         """创建原生 Win32 窗口并进入阻塞消息循环（零 Tkinter）。"""
         if not IS_WINDOWS:
             raise RuntimeError("Win32WebViewWindow 仅支持 Windows 平台")
-        u32 = ctypes.windll.user32
-        k32 = ctypes.windll.kernel32
-        self._thread_id = k32.GetCurrentThreadId()
-        u32.DefWindowProcW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
-        u32.DefWindowProcW.restype = ctypes.c_ssize_t
+        self._thread_id = _k32.GetCurrentThreadId()
+        _u32.RegisterClassExW.argtypes = (ctypes.POINTER(_WNDCLASSEXW),)
+        _u32.RegisterClassExW.restype = wintypes.ATOM
+        _u32.CreateWindowExW.argtypes = (
+            wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, ctypes.c_void_p,
+        )
+        _u32.CreateWindowExW.restype = wintypes.HWND
 
-        hinst = k32.GetModuleHandleW(None)
+        hinst = _k32.GetModuleHandleW(None)
 
         def _wndproc(hwnd, msg, wp, lp):
             if msg == _WM_SIZE:
@@ -706,13 +816,24 @@ class Win32WebViewWindow:
                     handler()
                     return 0
                 self.close()
-                u32.DestroyWindow(hwnd)
+                _u32.DestroyWindow(hwnd)
                 return 0
             if msg == _WM_DESTROY:
                 self.close()
-                u32.PostQuitMessage(0)
+                _u32.PostQuitMessage(0)
                 return 0
-            return u32.DefWindowProcW(hwnd, msg, wp, lp)
+            return _u32.DefWindowProcW(hwnd, msg, wp, lp)
+
+        bg_hex = self._bg_hex
+        if not _parse_hex_rgb(bg_hex):
+            try:
+                import config
+                bg_hex = config.COLORS.get("bg", "#12161f")
+            except Exception:
+                bg_hex = "#12161f"
+        rgb = _parse_hex_rgb(bg_hex) or (18, 22, 31)
+        colorref = rgb[0] | (rgb[1] << 8) | (rgb[2] << 16)
+        self._bg_brush = _g32.CreateSolidBrush(colorref)
 
         self._wndproc_ref = _WNDPROC(_wndproc)
         wc = _WNDCLASSEXW()
@@ -720,10 +841,14 @@ class Win32WebViewWindow:
         wc.style = _CS_HREDRAW | _CS_VREDRAW
         wc.lpfnWndProc = self._wndproc_ref
         wc.hInstance = hinst
-        wc.hCursor = u32.LoadCursorW(None, _IDC_ARROW)
-        wc.hbrBackground = _COLOR_WINDOW + 1
+        wc.hCursor = _u32.LoadCursorW(None, ctypes.c_void_p(_IDC_ARROW))
+        wc.hbrBackground = self._bg_brush or (_COLOR_WINDOW + 1)
         wc.lpszClassName = self._class_name
-        u32.RegisterClassExW(ctypes.byref(wc))
+        atom = _u32.RegisterClassExW(ctypes.byref(wc))
+        if not atom:
+            err = ctypes.get_last_error()
+            if err != 1410:  # ERROR_CLASS_ALREADY_EXISTS
+                raise RuntimeError(f"RegisterClassExW 失败 (err={err})")
 
         if self._frameless:
             style = _WS_POPUP | _WS_VISIBLE
@@ -743,7 +868,7 @@ class Win32WebViewWindow:
 
         wx = _CW_USEDEFAULT if self.x is None else self.x
         wy = _CW_USEDEFAULT if self.y is None else self.y
-        self.hwnd = u32.CreateWindowExW(
+        self.hwnd = _u32.CreateWindowExW(
             ex_style,
             self._class_name,
             self.title,
@@ -758,30 +883,29 @@ class Win32WebViewWindow:
             None,
         )
         if not self.hwnd:
-            raise RuntimeError("CreateWindowExW 创建原生窗口失败")
+            raise RuntimeError(f"CreateWindowExW 创建原生窗口失败 (err={ctypes.get_last_error()})")
 
         if self._alpha is not None:
             self.set_alpha(self._alpha)
         if self._icon_path:
             self.set_icon(self._icon_path)
         self.apply_titlebar_theme()
-        # 挂起窗口启动时已有 pending 定时器则立即激活
-        for tid in list(self._timers.keys()):
-            u32.SetTimer(self.hwnd, tid, 50, None)
+        for tid, (delay, _fn) in list(self._timers.items()):
+            _u32.SetTimer(self.hwnd, tid, max(1, int(delay)), None)
 
         if self._withdrawn:
-            u32.ShowWindow(self.hwnd, _SW_HIDE)
+            _u32.ShowWindow(self.hwnd, _SW_HIDE)
         elif self._maximized:
-            u32.ShowWindow(self.hwnd, _SW_SHOWMAXIMIZED)
+            _u32.ShowWindow(self.hwnd, _SW_SHOWMAXIMIZED)
         else:
-            u32.ShowWindow(self.hwnd, _SW_SHOWNOACTIVATE if self._no_activate else _SW_SHOW)
-        u32.UpdateWindow(self.hwnd)
+            _u32.ShowWindow(self.hwnd, _SW_SHOWNOACTIVATE if self._no_activate else _SW_SHOW)
+        _u32.UpdateWindow(self.hwnd)
         self._init_webview2()
 
         msg = _MSG()
-        while u32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-            u32.TranslateMessage(ctypes.byref(msg))
-            u32.DispatchMessageW(ctypes.byref(msg))
+        while _u32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            _u32.TranslateMessage(ctypes.byref(msg))
+            _u32.DispatchMessageW(ctypes.byref(msg))
 
 
 if __name__ == "__main__":
