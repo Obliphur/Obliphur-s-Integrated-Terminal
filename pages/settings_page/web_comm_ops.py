@@ -126,6 +126,7 @@ class CommWebOps:
         self.owner._ref_draft = {
             "path": path,
             "tag": choices[0] if choices else BG_TAG,
+            "outfit_preset": "",
             "note": "",
         }
         self.owner.refresh()
@@ -138,7 +139,12 @@ class CommWebOps:
         if not tag:
             toast.warn(tr("请填写人设名或选择「背景」。"))
             return
-        entry = self.comm.snapshot_refs.add_image(draft["path"], tag, str(draft.get("note") or "").strip())
+        entry = self.comm.snapshot_refs.add_image(
+            draft["path"],
+            tag,
+            str(draft.get("note") or "").strip(),
+            outfit_preset=str(draft.get("outfit_preset") or "").strip(),
+        )
         if not entry:
             toast.warn(tr("只支持 PNG / JPG / WEBP / GIF 图片。"))
             return
@@ -147,6 +153,59 @@ class CommWebOps:
 
     def _comm_cancel_snapshot_ref(self):
         self.owner._ref_draft = None
+
+    def _comm_view_snapshot_ref(self, ref_id: str):
+        if self.comm is None or not hasattr(self.comm, "snapshot_refs"):
+            return
+        path = self.comm.snapshot_refs.ref_path(ref_id)
+        if path:
+            from .. import web_modal
+            web_modal.show_image_modal(path, title=tr("参考图预览"))
+
+    def _room_avatar_dest(self, actor_key: str) -> str:
+        if self.comm is None:
+            return ""
+        av_dir = os.path.join(self.comm.dir, "avatars")
+        if actor_key == "__user__":
+            return os.path.join(av_dir, "room_user.png")
+        return os.path.join(av_dir, self.comm._avatar_name("ai", actor_key))
+
+    def _room_avatar_path(self, actor_key: str) -> str:
+        p = self._room_avatar_dest(actor_key)
+        return p if (p and os.path.isfile(p)) else ""
+
+    def _comm_pick_room_avatar(self, actor_key: str):
+        from ..avatar_dialog import pick_avatar
+        dest = self._room_avatar_dest(actor_key)
+        if not dest:
+            return
+        if pick_avatar(self._top(), dest):
+            self.comm.avatars_changed()
+            if hasattr(self.comm, "_room_map_changed"):
+                try:
+                    self.comm._room_map_changed(self.comm.room_store.map_description())
+                except Exception:
+                    pass
+            self.owner.refresh()
+
+    def _comm_remove_room_avatar(self, actor_key: str):
+        dest = self._room_avatar_dest(actor_key)
+        if not dest:
+            return
+        for f in (dest, dest[:-4] + ".full.png", dest + ".34.png", dest + ".40.png"):
+            try:
+                if os.path.isfile(f):
+                    os.remove(f)
+            except OSError:
+                pass
+        self.comm.avatars_changed()
+        self.owner.refresh()
+
+    def _view_room_avatar(self, actor_key: str):
+        p = self._room_avatar_path(actor_key)
+        if p:
+            from .. import web_modal
+            web_modal.show_image_modal(p, title=tr("小屋小头像预览"))
 
     def _view_avatar(self, who: str):
         from .. import web_modal

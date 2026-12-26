@@ -31,7 +31,7 @@ class _Page(CommWebOps):
         if owner._tab == "models":
             self._models()
         elif owner._tab == "comm":
-            if request is None or request in ("persona", "primary_persona", "show_avatar") or request.startswith(("persona.", "partner.")) or ".avatar." in request:
+            if request is None or request in ("persona", "primary_persona", "show_avatar", "room_show_pin_avatar", "room_show_portrait") or request.startswith(("persona.", "partner.", "room_avatar.")) or ".avatar." in request:
                 self._personas()
             self._preferences()
             self._room()
@@ -226,6 +226,22 @@ class _Page(CommWebOps):
         self._section("情景房间")
         self._toggle("room_npc_chat", "允许角色自动行动 / 对话", c.cfg.get("room_npc_chat", False))
         self._toggle("room_auto_enter", "默认页面为小屋", c.cfg.get("room_auto_enter", True))
+        self._toggle("room_show_pin_avatar", "小屋显示小头像", c.cfg.get("room_show_pin_avatar", True))
+        self._toggle("room_show_portrait", "小屋左侧显示立绘", c.cfg.get("room_show_portrait", False))
+
+        # 小屋小头像（与沟通页头像共用 avatars/ 目录，独立可预览/更换/移除）
+        from comm.comm_persona import room_personas, persona_title
+        personas = room_personas(c.personas)
+        self._section(f"小屋小头像（{len(personas) + 1}）")
+        self.cards[-1]["collapsible"] = True
+        av_targets = [("__user__", "我")] + [(p, persona_title(p)) for p in personas]
+        for aid, alabel in av_targets:
+            has_av = bool(self._room_avatar_path(aid))
+            self._button(f"room_avatar.pick:{aid}", f"{alabel} · 选择小头像", partial(self._comm_pick_room_avatar, aid))
+            self._button(f"room_avatar.view:{aid}", f"{alabel} · 预览", partial(self._view_room_avatar, aid),
+                         disabled=not has_av)
+            self._button(f"room_avatar.remove:{aid}", f"{alabel} · 移除", partial(self._comm_remove_room_avatar, aid),
+                         disabled=not has_av)
 
         # 低频行为参数默认折叠，搜索仍可自动展开定位。
         self._section("高级参数")
@@ -243,14 +259,17 @@ class _Page(CommWebOps):
         draft = getattr(self.owner, "_ref_draft", None)
         self._section(f"参考图库（{len(items)}）")
         self.cards[-1]["collapsible"] = True
+        from comm.comm_snapshot import BG_TAG, REF_PRESET_CHOICES
+        preset_labels = dict(REF_PRESET_CHOICES)
         if draft:
-            from comm.comm_persona import room_personas, persona_title
-            from comm.comm_snapshot import BG_TAG
             self.cards[-1]["open"] = True
-            choices = [(t, t) for t in ([BG_TAG] + [persona_title(p) for p in room_personas(c.personas)])]
+            choices = [(t, t) for t in ([BG_TAG] + [persona_title(p) for p in personas])]
             self._label("待添加图片", os.path.basename(str(draft.get("path") or "")))
             self._row("select", "refs.draft.tag", "标注对象", str(draft.get("tag") or BG_TAG),
                       lambda v: draft.__setitem__("tag", v), options=choices)
+            if str(draft.get("tag") or "") != BG_TAG:
+                self._row("select", "refs.draft.preset", "服装套装 / 用途", str(draft.get("outfit_preset") or ""),
+                          lambda v: draft.__setitem__("outfit_preset", v), options=list(REF_PRESET_CHOICES))
             self._row("text", "refs.draft.note", "备注（可选）", str(draft.get("note") or ""),
                       lambda v: draft.__setitem__("note", v.strip()))
             self._button("refs.draft.save", "确定添加", self._comm_save_snapshot_ref)
@@ -261,10 +280,16 @@ class _Page(CommWebOps):
             self._label("尚未添加参考图")
         for item in items:
             rid = item["id"]
-            label = f"[{item['tag']}] {item['file']}"
+            is_bg = item.get("tag") == BG_TAG
+            plbl = "" if is_bg else preset_labels.get(item.get("outfit_preset") or "", "通用人设参考")
+            label = f"[{item['tag']}]" + (f" · {plbl}" if plbl else "") + f" · {item['file']}"
             if item.get("note"):
                 label += f" · {item['note']}"
-            self._button(f"refs.remove:{rid}", f"移除 · {label}", partial(refs.remove, rid))
+            self._button(f"refs.view:{rid}", f"预览 · {label}", partial(self._comm_view_snapshot_ref, rid))
+            if not is_bg:
+                self._row("select", f"refs.preset:{rid}", f"套装 · [{item['tag']}]", str(item.get("outfit_preset") or ""),
+                          lambda v, r=rid: refs.update_ref(r, outfit_preset=v), options=list(REF_PRESET_CHOICES))
+            self._button(f"refs.remove:{rid}", f"移除 · {item['file']}", partial(refs.remove, rid))
 
     def _avatars(self):
         c = self.comm

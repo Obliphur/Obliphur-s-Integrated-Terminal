@@ -53,13 +53,22 @@ def infer_preview_light(ambience: str, default: str = "day") -> str:
     return default
 
 
-def build_preview_html(room: dict, colors: dict | None = None, light: str = "") -> str:
-    """生成零外链、零 SSE 的双视图静态 HTML（左：等距剖面，右：平面蓝图，全部设施常显标签）。"""
+def build_preview_html(room: dict, colors: dict | None = None, light: str = "", *,
+                       view: str = "both", lamp_mode: str = "",
+                       occupants: list[dict] | None = None,
+                       highlight_token: str = "") -> str:
+    """生成零外链、零 SSE 的房间静态 HTML（支持双视图验收或含人物位置的等距单视图供生图/偏移校准）。"""
     theme = dict(colors or config.web_theme_payload("room"))
     amb = str(room.get("ambience") or "")
     resolved_light = light if light in ("dawn", "day", "dusk", "night") else infer_preview_light(amb)
+    resolved_lamp = str(lamp_mode or room.get("lamp_mode") or "off").strip().lower()
+    if resolved_lamp not in ("off", "lamp", "ceiling"):
+        resolved_lamp = "off"
     state = {
         "colors": theme,
+        "lamp_mode": resolved_lamp,
+        "show_pin_avatar": False,
+        "highlight_token": str(highlight_token or ""),
         "room": {
             "id": str(room.get("id") or "preview"),
             "name": str(room.get("name") or "未命名房间"),
@@ -73,7 +82,7 @@ def build_preview_html(room: dict, colors: dict | None = None, light: str = "") 
         "desk_items": list(room.get("desk_items") or []),
         "cabinet": room.get("cabinet") or {"enabled": False, "layers": {"top": [], "middle": [], "bottom": []}},
         "dropped_clothing": [],
-        "occupants": [],
+        "occupants": list(occupants or []),
     }
     css_vars = "; ".join([
         f"--bg: {theme.get('bg') or '#f4f6fa'}",
@@ -89,6 +98,19 @@ def build_preview_html(room: dict, colors: dict | None = None, light: str = "") 
     safe_light = json.dumps(resolved_light)
     room_name = str(room.get("name") or "未命名房间").replace("&", "&amp;").replace("<", "&lt;")
     room_theme = str(room.get("theme") or "").replace("&", "&amp;").replace("<", "&lt;")
+    single_iso = (view == "iso")
+    grid_css = "grid-template-columns: 1fr;" if single_iso else "grid-template-columns: 1.18fr 1fr;"
+    grid_html = (
+        '<div class="scene-stage is-preview" id="pvIso"></div>'
+        if single_iso else
+        '<div class="scene-stage is-preview" id="pvIso"></div>\n    <div class="scene-stage is-preview" id="pvPlan"></div>'
+    )
+    render_js = (
+        'window.RoomScene.render(document.getElementById("pvIso"), ST, { mode: "iso", light: LIGHT });'
+        if single_iso else
+        'window.RoomScene.render(document.getElementById("pvIso"), ST, { mode: "iso", light: LIGHT });\nwindow.RoomScene.render(document.getElementById("pvPlan"), ST, { mode: "plan", light: LIGHT });'
+    )
+    subtitle = "等距剖面（含当前位置与照明状态）" if single_iso else "左：等距剖面 / 右：平面蓝图（用于 AI 验收）"
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -115,7 +137,7 @@ html, body {{
 .pv-meta {{ font-size: 12px; color: var(--text-dim); }}
 .pv-grid {{
   flex: 1; min-height: 0;
-  display: grid; grid-template-columns: 1.18fr 1fr; gap: 14px;
+  display: grid; {grid_css} gap: 14px;
 }}
 .scene-stage {{ width: 100%; height: 100%; }}
 {SCENE_CSS}
@@ -125,11 +147,10 @@ html, body {{
 <div class="pv-wrap">
   <div class="pv-hdr">
     <div class="pv-title">{room_name}</div>
-    <div class="pv-meta">{room_theme} · 左：等距剖面 / 右：平面蓝图（用于 AI 验收）</div>
+    <div class="pv-meta">{room_theme} · {subtitle}</div>
   </div>
   <div class="pv-grid">
-    <div class="scene-stage is-preview" id="pvIso"></div>
-    <div class="scene-stage is-preview" id="pvPlan"></div>
+    {grid_html}
   </div>
 </div>
 <script>{SCENE_JS}</script>
@@ -137,8 +158,7 @@ html, body {{
 document.documentElement.dataset.themeName = {safe_theme_name};
 const ST = {safe_state};
 const LIGHT = {safe_light};
-window.RoomScene.render(document.getElementById("pvIso"), ST, {{ mode: "iso", light: LIGHT }});
-window.RoomScene.render(document.getElementById("pvPlan"), ST, {{ mode: "plan", light: LIGHT }});
+{render_js}
 </script>
 </body>
 </html>
@@ -150,8 +170,13 @@ def capture_room_preview(
     colors: dict | None = None,
     light: str = "",
     timeout: float = 18.0,
+    *,
+    view: str = "both",
+    lamp_mode: str = "",
+    occupants: list[dict] | None = None,
+    highlight_token: str = "",
 ) -> bytes | None:
-    """用无头 Edge/Chrome 渲染双视图并返回 PNG 字节；无浏览器或失败时返回 None，不留临时文件。"""
+    """用无头 Edge/Chrome 渲染双视图或含人物等距单视图并返回 PNG 字节；无浏览器或失败时返回 None。"""
     browser = find_headless_browser()
     if not browser or not isinstance(room, dict) or not room.get("layout"):
         return None
@@ -161,8 +186,12 @@ def capture_room_preview(
         png_path = os.path.join(tmpdir, "preview.png")
         prof_dir = os.path.join(tmpdir, "prof")
         with open(html_path, "w", encoding="utf-8") as f:
-            f.write(build_preview_html(room, colors=colors, light=light))
+            f.write(build_preview_html(
+                room, colors=colors, light=light, view=view,
+                lamp_mode=lamp_mode, occupants=occupants, highlight_token=highlight_token,
+            ))
         target_url = "file:///" + html_path.replace("\\", "/")
+        win_size = "--window-size=900,660" if view == "iso" else "--window-size=1280,620"
         cmd = [
             browser,
             "--headless=new",
@@ -171,7 +200,7 @@ def capture_room_preview(
             "--no-sandbox",
             "--disable-background-networking",
             f"--user-data-dir={prof_dir}",
-            "--window-size=1280,620",
+            win_size,
             "--virtual-time-budget=900",
             f"--screenshot={png_path}",
             target_url,

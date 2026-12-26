@@ -388,6 +388,95 @@ def formal_preset(owner_id: str) -> dict | None:
     }
 
 
+OUTFIT_PRESET_LABELS = {
+    "": "通用人设参考",
+    "preset_default": "常服三视图",
+    "preset_fantasy": "印象装三视图",
+    "preset_formal": "礼服三视图",
+    "portrait_day": "白天常规立绘",
+}
+
+_BASE_UNDERWEAR_TERMS = ("underwear", "内衣", "内裤", "胸罩", "文胸", "乳罩", "胸衣", "bra", "brassiere", "panties")
+
+
+def _is_base_underwear(item_id: str, name: str = "") -> bool:
+    text = f"{item_id} {name}".casefold()
+    return any(term in text for term in _BASE_UNDERWEAR_TERMS)
+
+
+def match_outfit_preset(actor_id: str, outfit: dict) -> dict | None:
+    """按完整度与重合比例统一匹配角色当前穿着最接近的预设套装（常服 / 印象装 / 礼服）。
+
+    规则：
+    - 忽略通用基础内衣（bra / underwear），避免跨套装误计重合；
+    - 精确匹配（零缺件、零多件、零修饰）排在最前；
+    - 若增减了单品或添加了修饰词，按「已穿着比例（coverage）→ 精准度（precision）→ 重合件数 → 较少修饰词」选出主体套装。
+    """
+    owner = str(actor_id or "")
+    candidates: list[tuple[str, str, dict]] = list(_PRESET_OUTFITS.get(owner, []))
+    if owner in _FORMAL_OUTFITS and owner in _FORMAL_PRESET_NAMES:
+        candidates.append(("preset_formal", _FORMAL_PRESET_NAMES[owner], _FORMAL_OUTFITS[owner]))
+    if not candidates or not isinstance(outfit, dict):
+        return None
+
+    catalog = {it["id"]: it for it in default_items(owner)}
+    catalog.update({it["id"]: it for it in formal_items(owner)})
+
+    worn_all: dict[str, dict] = {}
+    for layers in outfit.values():
+        if not isinstance(layers, list):
+            continue
+        for it in layers:
+            if isinstance(it, dict) and it.get("id"):
+                worn_all[str(it["id"])] = it
+    worn_outer = {iid for iid, it in worn_all.items() if not _is_base_underwear(iid, str(it.get("name") or ""))}
+    if not worn_outer:
+        worn_outer = set(worn_all)
+
+    best = None
+    best_rank = None
+    for pid, pname, layout in candidates:
+        req_all = {iid for ids in layout.values() for iid in ids}
+        req_outer = {iid for iid in req_all if not _is_base_underwear(iid, str((catalog.get(iid) or {}).get("name") or ""))}
+        if not req_outer:
+            req_outer = req_all
+        if not req_outer:
+            continue
+        overlap_ids = worn_outer & req_outer
+        overlap = len(overlap_ids)
+        if overlap == 0:
+            continue
+        coverage = overlap / len(req_outer)
+        precision = (overlap / len(worn_outer)) if worn_outer else 0.0
+        missing_ids = sorted(req_outer - worn_outer)
+        extra_ids = sorted(worn_outer - req_outer)
+        modified_names = [
+            str(worn_all[iid].get("name") or iid)
+            for iid in sorted(overlap_ids)
+            if worn_all[iid].get("modifiers")
+        ]
+        exact = (not missing_ids) and (not extra_ids) and (not modified_names)
+        score = round(coverage * 0.72 + precision * 0.28, 4)
+        rank = (1 if exact else 0, round(coverage, 4), round(precision, 4), overlap, -len(modified_names))
+        if best_rank is None or rank > best_rank:
+            best_rank = rank
+            best = {
+                "preset_id": pid,
+                "preset_name": pname,
+                "preset_label": OUTFIT_PRESET_LABELS.get(pid, pid),
+                "exact": exact,
+                "coverage": round(coverage, 4),
+                "precision": round(precision, 4),
+                "score": score,
+                "overlap": overlap,
+                "total": len(req_outer),
+                "missing": [str((catalog.get(i) or {}).get("name") or i) for i in missing_ids],
+                "extra": [str((worn_all.get(i) or {}).get("name") or i) for i in extra_ids],
+                "modified": modified_names,
+            }
+    return best
+
+
 def is_wearing_impression_outfit(actor_id: str, outfit: dict) -> bool:
     """判断角色当前是否完整穿着自己的印象装。"""
     layout = _FANTASY_OUTFITS.get(str(actor_id or ""))

@@ -20,10 +20,16 @@ class RoomWebServer:
         get_state: Callable[[], dict],
         handle_action: Callable[[dict], dict],
         snapshot_dir: str = "",
+        visual_dir: str = "",
+        avatar_dir: str = "",
+        ref_dir: str = "",
     ):
         self._get_state = get_state
         self._handle_action = handle_action
         self._snapshot_dir = snapshot_dir
+        self._visual_dir = visual_dir
+        self._avatar_dir = avatar_dir
+        self._ref_dir = ref_dir
         self.token = secrets.token_urlsafe(16)
         self._server: http.server.ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
@@ -117,10 +123,12 @@ class RoomWebServer:
                 if path == "/api/events":
                     self._handle_sse()
                     return
-                if path.startswith("/api/snapshot/") and srv_ref._snapshot_dir:
+                def _serve_local_image(base_dir: str, rel_name: str, cache: str = "no-store") -> bool:
                     import os as _os
-                    fname = _os.path.basename(urllib.parse.unquote(path[len("/api/snapshot/"):]))
-                    fpath = _os.path.join(srv_ref._snapshot_dir, fname) if fname else ""
+                    if not base_dir:
+                        return False
+                    fname = _os.path.basename(urllib.parse.unquote(rel_name))
+                    fpath = _os.path.join(base_dir, fname) if fname else ""
                     if fpath and _os.path.isfile(fpath):
                         try:
                             with open(fpath, "rb") as _f:
@@ -128,11 +136,36 @@ class RoomWebServer:
                             ext = _os.path.splitext(fname)[1].lower()
                             ctype = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
                                      ".webp": "image/webp", ".gif": "image/gif"}.get(ext, "application/octet-stream")
-                            self._send_bytes(200, raw, ctype)
-                            return
+                            self._send_bytes(200, raw, ctype, cache=cache)
+                            return True
                         except OSError:
                             pass
+                    return False
+
+                if path.startswith("/api/snapshot/") and srv_ref._snapshot_dir:
+                    if _serve_local_image(srv_ref._snapshot_dir, path[len("/api/snapshot/"):]):
+                        return
                     self._send_json(404, {"ok": False, "error": "snapshot_not_found"})
+                    return
+                if path.startswith("/api/visual/scene/") and srv_ref._visual_dir:
+                    if _serve_local_image(os.path.join(srv_ref._visual_dir, "scenes"), path[len("/api/visual/scene/"):]):
+                        return
+                    self._send_json(404, {"ok": False, "error": "visual_not_found"})
+                    return
+                if path.startswith("/api/visual/standee/") and srv_ref._visual_dir:
+                    if _serve_local_image(os.path.join(srv_ref._visual_dir, "standees"), path[len("/api/visual/standee/"):]):
+                        return
+                    self._send_json(404, {"ok": False, "error": "visual_not_found"})
+                    return
+                if path.startswith("/api/avatar/") and srv_ref._avatar_dir:
+                    if _serve_local_image(srv_ref._avatar_dir, path[len("/api/avatar/"):]):
+                        return
+                    self._send_json(404, {"ok": False, "error": "avatar_not_found"})
+                    return
+                if path.startswith("/api/ref/") and srv_ref._ref_dir:
+                    if _serve_local_image(srv_ref._ref_dir, path[len("/api/ref/"):]):
+                        return
+                    self._send_json(404, {"ok": False, "error": "ref_not_found"})
                     return
                 self._send_json(404, {"ok": False, "error": "not_found"})
 
@@ -282,9 +315,85 @@ _ROOM_HTML = r"""<!DOCTYPE html>
     user-select: none;
     -webkit-font-smoothing: antialiased;
   }
+  .app-shell {
+    display: flex; flex-direction: row;
+    width: 100%; height: 100%;
+    overflow: hidden;
+    --portrait-w: 260px;
+  }
+  .portrait-pane {
+    position: relative;
+    width: var(--portrait-w);
+    min-width: 180px;
+    max-width: min(680px, 46vw);
+    height: 100%;
+    flex-shrink: 0;
+    display: flex; flex-direction: column;
+    background: var(--bg-card);
+    border-right: 1px solid color-mix(in srgb, var(--text) 12%, var(--border));
+    overflow: hidden;
+  }
+  .portrait-pane[hidden] { display: none !important; }
+  .portrait-hdr {
+    display: flex; align-items: center; gap: 4px;
+    padding: 6px 8px;
+    border-bottom: 1px solid color-mix(in srgb, var(--text) 10%, var(--border));
+    flex-shrink: 0;
+  }
+  .portrait-title {
+    font-size: 12px; font-weight: 700; color: var(--text);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    flex: 1; min-width: 0;
+  }
+  .portrait-btn {
+    appearance: none; border: 1px solid color-mix(in srgb, var(--text) 14%, var(--border));
+    background: var(--bg); color: var(--text);
+    border-radius: 6px; padding: 3px 6px;
+    font-size: 11px; line-height: 1.2; cursor: pointer; font-family: inherit;
+    flex-shrink: 0;
+  }
+  .portrait-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+  .portrait-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .portrait-body {
+    position: relative; flex: 1; min-height: 0;
+    display: flex; align-items: center; justify-content: center;
+    background: color-mix(in srgb, var(--text) 4%, var(--bg));
+    overflow: hidden;
+  }
+  .portrait-img {
+    width: 100%; height: 100%;
+    object-fit: cover; object-position: center top;
+    display: block; cursor: zoom-in;
+  }
+  .portrait-img[hidden], .portrait-empty[hidden], .portrait-caption[hidden] {
+    display: none !important;
+  }
+  .portrait-empty {
+    padding: 16px; text-align: center;
+    display: flex; flex-direction: column; align-items: center; gap: 10px;
+    color: var(--text-dim); font-size: 12px;
+  }
+  .portrait-caption {
+    flex-shrink: 0;
+    background: var(--bg-card);
+    border-top: 1px solid color-mix(in srgb, var(--text) 10%, var(--border));
+    padding: 6px 9px;
+    font-size: 11px; color: var(--text-dim); line-height: 1.38;
+  }
+  .portrait-resizer {
+    position: absolute; top: 0; right: -3px; width: 7px; height: 100%;
+    cursor: ew-resize; z-index: 20;
+    background: transparent;
+    transition: background .14s;
+  }
+  .portrait-resizer:hover, .portrait-resizer.dragging {
+    background: color-mix(in srgb, var(--accent) 42%, transparent);
+  }
+  body.is-resizing-portrait { cursor: ew-resize !important; user-select: none !important; }
+  body.is-resizing-portrait .portrait-img { pointer-events: none; }
   .app {
     display: flex; flex-direction: column;
-    width: 100%; height: 100%;
+    flex: 1; min-width: 0; height: 100%;
     padding: 8px 12px 10px;
     gap: 8px;
   }
@@ -348,13 +457,16 @@ _ROOM_HTML = r"""<!DOCTYPE html>
   .select:hover { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
   .select:focus { border-color: var(--accent); }
 
-  /* 主体双栏：显式锁定底部在场栏为 auto 行高，让小屋空间最大化 */
+  /* 主体双栏：显式锁定底部在场栏为 auto 行高，打开左侧立绘时适当收窄右侧日志栏 */
   .main {
     display: grid;
-    grid-template-columns: minmax(0, 1.38fr) minmax(320px, 0.92fr);
+    grid-template-columns: minmax(0, 1.38fr) minmax(300px, 0.88fr);
     grid-template-rows: minmax(0, 1fr) auto;
     gap: 10px;
     flex: 1; min-height: 0;
+  }
+  .app-shell.has-portrait .main {
+    grid-template-columns: minmax(0, 1.50fr) minmax(256px, 0.72fr);
   }
   .panel {
     background: var(--bg-card);
@@ -596,21 +708,26 @@ _ROOM_HTML = r"""<!DOCTYPE html>
     box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 16%, transparent);
   }
   .vol-bar {
-    display: flex; align-items: center; gap: 10px; font-size: 12px;
+    display: flex; align-items: center; gap: 8px; row-gap: 4px; flex-wrap: wrap; font-size: 12px;
     color: var(--text-dim);
     padding-bottom: 5px;
+    min-width: 0;
     border-bottom: 1px solid color-mix(in srgb, var(--text) 8%, var(--border));
   }
   .vol-bar label {
-    display: inline-flex; align-items: center; gap: 4px; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 4px; cursor: pointer; white-space: nowrap;
     transition: color .12s;
   }
   .vol-bar label:has(input:checked:not(:disabled)) { color: var(--text); }
   .vol-bar label:has(input:disabled) { opacity: 0.52; cursor: not-allowed; }
   .vol-hint {
     color: var(--text-dim); opacity: 0.72; font-size: 11.5px;
-    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0;
     text-align: right;
+  }
+  .app-shell.has-portrait .vol-hint {
+    flex: 1 1 100%;
+    text-align: left;
   }
 
   .inp-row { display: flex; gap: 10px; align-items: flex-end; }
@@ -888,6 +1005,25 @@ html[data-theme-name^="serene"] .log-title { display: inline-flex; align-items: 
 <link rel="stylesheet" href="/assets/room_scene.css?token=__TOKEN_RAW__" />
 </head>
 <body>
+<div class="app-shell" id="appShell">
+<aside class="portrait-pane" id="portraitPane" hidden>
+  <div class="portrait-hdr">
+    <div class="portrait-title" id="portraitTitle">第一人称场景</div>
+    <button class="portrait-btn" id="btnPortraitRefresh" type="button" title="按当前房间状态刷新生成第一人称场景">↻</button>
+    <button class="portrait-btn" id="btnPortraitFresh" type="button" title="忽略同位置历史图，全新重绘">重绘</button>
+    <button class="portrait-btn" id="btnPortraitZoom" type="button" title="查看大图">⤢</button>
+    <button class="portrait-btn" id="btnPortraitClose" type="button" title="收起立绘并恢复导航栏">×</button>
+  </div>
+  <div class="portrait-body">
+    <img class="portrait-img" id="portraitImg" alt="第一人称场景立绘" hidden />
+    <div class="portrait-empty" id="portraitEmpty">
+      <div>还没有生成当前场景立绘</div>
+      <button class="btn btn-accent" id="btnPortraitGenNow" type="button">生成当前场景</button>
+    </div>
+  </div>
+  <div class="portrait-caption" id="portraitCaption" hidden></div>
+  <div class="portrait-resizer" id="portraitResizer" title="拖动调整立绘宽度"></div>
+</aside>
 <div class="app">
   <div class="hdr">
     <div class="hdr-left">
@@ -896,6 +1032,7 @@ html[data-theme-name^="serene"] .log-title { display: inline-flex; align-items: 
       <div class="room-theme" id="roomTheme" hidden></div>
     </div>
     <div class="hdr-right">
+      <button class="btn" id="btnPortraitToggle" type="button" title="收起左侧导航栏并显示第一人称立绘">显示立绘</button>
       <div class="hdr-menu-wrap">
         <button class="btn" id="btnRoomManage" type="button">房间管理 ▾</button>
         <div class="hdr-popover" id="roomManageMenu">
@@ -923,14 +1060,14 @@ html[data-theme-name^="serene"] .log-title { display: inline-flex; align-items: 
       <div class="scene-stage" id="sceneStage"></div>
       <div class="hover-tip" id="hoverTip">悬停查看家具与人物；点击家具互动或移动，点击人物交流或换装。</div>
       <div class="snap-panel" id="snapPanel">
-        <span style="color:var(--accent);font-weight:600;">记录设置</span>
+        <span style="color:var(--accent);font-weight:600;">生成场景</span>
         <label>画幅
           <select id="snapAspect">
-            <option value="16:9">16:9</option>
-            <option value="4:3">4:3</option>
-            <option value="1:1">1:1</option>
-            <option value="3:4">3:4</option>
             <option value="9:16">9:16</option>
+            <option value="3:4">3:4</option>
+            <option value="1:1">1:1</option>
+            <option value="4:3">4:3</option>
+            <option value="16:9">16:9</option>
           </select>
         </label>
         <label>分辨率
@@ -939,8 +1076,11 @@ html[data-theme-name^="serene"] .log-title { display: inline-flex; align-items: 
             <option value="2K">2K</option>
           </select>
         </label>
-        <input id="snapNote" type="text" placeholder="可选构图补充…" style="flex:1;min-width:110px;" />
-        <button class="btn btn-accent" id="btnSnapShoot" type="button">拍下此刻</button>
+        <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;color:var(--text-dim);">
+          <input id="snapIgnoreHist" type="checkbox" /> 忽略历史图
+        </label>
+        <input id="snapNote" type="text" placeholder="可选补充细节（留空 OIT 会自动补全）…" style="flex:1;min-width:130px;" />
+        <button class="btn btn-accent" id="btnSnapShoot" type="button">立即生成</button>
         <button class="btn" id="btnSnapCancel" type="button">取消</button>
       </div>
     </div>
@@ -948,7 +1088,8 @@ html[data-theme-name^="serene"] .log-title { display: inline-flex; align-items: 
     <div class="occ-bar room-occupants">
       <span>当前在场</span>
       <div id="occChips" style="display:flex;gap:6px;flex-wrap:wrap;flex:1;"></div>
-      <button class="btn" id="btnSnapshot" type="button" title="按当前目光与小屋状态生成第一人称记录图片">记录</button>
+      <button class="btn" id="btnGenStandee" type="button" title="为指定角色生成当前状态的场景立牌并自动校准偏移">生成立牌</button>
+      <button class="btn" id="btnSnapshot" type="button" title="按当前房间状态与第一人称视角生成场景立绘（留空细节由 OIT 自动补全）">生成场景</button>
     </div>
 
     <div class="panel">
@@ -986,6 +1127,7 @@ html[data-theme-name^="serene"] .log-title { display: inline-flex; align-items: 
       </div>
     </div>
   </div>
+</div>
 </div>
 
 <div class="menu" id="ctxMenu"></div>
@@ -1173,6 +1315,7 @@ function applyState(st) {
     }
   }
   renderOccupants(st.occupants);
+  renderPortraitPane(st.portrait, st.snapshot);
   renderHands(st.hands, st.pending_actions);
   if (typeof syncSnapshotUI === "function") syncSnapshotUI();
   renderLogs(st.room.id, st.logs);
@@ -1196,16 +1339,106 @@ function applyState(st) {
   updateVolumeAvailability();
 }
 
+let lastPortraitUrl = "";
+function applyPortraitWidth(px) {
+  const maxW = Math.min(680, Math.round(window.innerWidth * 0.46));
+  const clamped = Math.max(180, Math.min(maxW, Math.round(Number(px) || 260)));
+  const shell = document.getElementById("appShell");
+  if (shell) shell.style.setProperty("--portrait-w", clamped + "px");
+  return clamped;
+}
+function renderPortraitPane(info, snap) {
+  const shell = document.getElementById("appShell");
+  const pane = document.getElementById("portraitPane");
+  const toggleBtn = document.getElementById("btnPortraitToggle");
+  if (!shell || !pane) return;
+  const vis = !!(info && info.visible);
+  shell.classList.toggle("has-portrait", vis);
+  pane.hidden = !vis;
+  if (toggleBtn) {
+    toggleBtn.textContent = vis ? "隐藏立绘" : "显示立绘";
+    toggleBtn.classList.toggle("btn-accent", vis);
+  }
+  if (!vis) return;
+  let storedW = 0;
+  try { storedW = Number(localStorage.getItem("oitRoomPortraitW") || 0); } catch (e) {}
+  if (!document.body.classList.contains("is-resizing-portrait")) {
+    applyPortraitWidth(storedW >= 180 ? storedW : ((info && info.width) || 260));
+  }
+  const img = document.getElementById("portraitImg");
+  const empty = document.getElementById("portraitEmpty");
+  const cap = document.getElementById("portraitCaption");
+  const title = document.getElementById("portraitTitle");
+  const refBtn = document.getElementById("btnPortraitRefresh");
+  const freshBtn = document.getElementById("btnPortraitFresh");
+  const zoomBtn = document.getElementById("btnPortraitZoom");
+  const busy = !!(snap && snap.busy);
+  if (refBtn) { refBtn.disabled = busy; refBtn.textContent = busy ? "…" : "↻"; }
+  if (freshBtn) freshBtn.disabled = busy;
+  if (title) {
+    const lk = (info && info.light_key) || "";
+    const tag = lk === "night_lamp" ? " · 台灯" : (lk === "night_ceiling" ? " · 大灯" : (lk === "night_off" ? " · 关灯" : ""));
+    title.textContent = "第一人称场景" + tag;
+  }
+  const file = (info && info.file) || "";
+  const pkind = (info && info.path_kind) || "";
+  const url = (file && pkind)
+    ? apiUrl((pkind === "ref" ? "/api/ref/" : "/api/visual/scene/") + encodeURIComponent(file))
+    : "";
+  lastPortraitUrl = url;
+  if (url) {
+    if (img.dataset.srcUrl !== url) { img.dataset.srcUrl = url; img.src = url; }
+    img.hidden = false;
+    if (empty) empty.hidden = true;
+    if (cap) {
+      const prefix = info.source === "fallback" ? "默认兜底 · " : (info.has_history ? "同位置可复用 · " : "");
+      cap.textContent = prefix + (info.label || "");
+      cap.hidden = false;
+    }
+    if (zoomBtn) zoomBtn.disabled = false;
+  } else {
+    img.hidden = true;
+    if (empty) empty.hidden = false;
+    if (cap) cap.hidden = true;
+    if (zoomBtn) zoomBtn.disabled = true;
+  }
+}
+
+function openLampMenu(ev) {
+  const light = currentRoomLight();
+  const cur = (STATE && STATE.lamp_mode) || "off";
+  const dayNote = light !== "night" ? "（仅夜晚生效，当前自动关灯）" : "";
+  const row = (mode, label) => ({
+    label: (cur === mode ? "● " : "○ ") + label + (mode !== "off" && light !== "night" ? " · 夜晚预设" : ""),
+    onClick: () => doAction({ type: "set_lamp_mode", mode }),
+  });
+  openMenu(ev.clientX, ev.clientY, [
+    { label: "照明模式" + dayNote, disabled: true },
+    row("off", "关灯"),
+    row("lamp", "开台灯（局部暖光）"),
+    row("ceiling", "开大灯（全屋柔和照明）"),
+  ]);
+}
+
 function renderScene(st) {
   currentHotspots = (st && st.hotspots) || [];
   const stage = document.getElementById("sceneStage");
   if (!stage || !window.RoomScene) return;
-  window.RoomScene.render(stage, st, {
+  const enriched = Object.assign({}, st, {
+    lamp_mode: st.lamp_mode || "off",
+    show_pin_avatar: st.show_pin_avatar !== false,
+    occupants: (st.occupants || []).map(o => Object.assign({}, o, {
+      avatar_url: o.avatar_file ? apiUrl("/api/avatar/" + encodeURIComponent(o.avatar_file)) : "",
+      standee_url: o.standee_file ? apiUrl("/api/visual/standee/" + encodeURIComponent(o.standee_file)) : "",
+    })),
+  });
+  window.RoomScene.render(stage, enriched, {
     mode: viewMode,
     light: currentRoomLight(),
     onHover: (txt) => {
       document.getElementById("hoverTip").textContent = txt || DEFAULT_HOVER;
     },
+    onClickLamp: (ev) => openLampMenu(ev),
     onClickFacility: (hs, ev) => handleFacilityClick(hs, ev),
     onClickActor: (actor) => {
       if (actor.is_me || actor.id === "user") openSelfClothingModal();
@@ -3114,15 +3347,20 @@ document.getElementById("btnViewMode").addEventListener("click", () => {
 document.getElementById("btnRenovate").addEventListener("click", openRenovateModal);
 document.getElementById("btnCreate").addEventListener("click", openCreateRoomModal);
 
-/* 左下角拍照记录设置面板：展开供调整画幅/分辨率，拍完自动收起，选项持久化保留 */
+/* 左下角生成场景设置面板 + 立牌弹窗 + 左侧立绘栏拖动缩放 */
 let snapPanelOpen = false;
 function syncSnapshotUI() {
   const snap = (STATE && STATE.snapshot) || {};
   const btn = document.getElementById("btnSnapshot");
+  const stdBtn = document.getElementById("btnGenStandee");
   const shoot = document.getElementById("btnSnapShoot");
   if (btn) {
     btn.disabled = !!snap.busy;
-    btn.textContent = snap.busy ? "显影中…" : "记录";
+    btn.textContent = snap.busy ? "生成中…" : "生成场景";
+  }
+  if (stdBtn) {
+    stdBtn.disabled = !!snap.standee_busy;
+    stdBtn.textContent = snap.standee_busy ? "立牌中…" : "生成立牌";
   }
   if (shoot) shoot.disabled = !!snap.busy;
   if (!snapPanelOpen) {
@@ -3143,10 +3381,117 @@ function setSnapPanel(open) {
     if (sSel && STATE.snapshot.image_size) sSel.value = STATE.snapshot.image_size;
   }
 }
+function openPortraitZoom() {
+  if (!lastPortraitUrl) return;
+  openModal("第一人称场景立绘", (body) => {
+    const im = document.createElement("img");
+    im.src = lastPortraitUrl;
+    im.style.cssText = "max-width:100%;max-height:74vh;display:block;margin:0 auto;border-radius:8px;";
+    body.appendChild(im);
+  }, [{ label: "关闭" }]);
+}
+function openGenerateStandeeModal() {
+  const occs = (STATE && STATE.occupants) || [];
+  const targets = occs.filter(o => !o.is_me).length ? occs.filter(o => !o.is_me) : occs;
+  if (!targets.length) {
+    showToast("当前房间没有可生成立牌的角色", true);
+    return;
+  }
+  let selEl = null, noteEl = null, igEl = null;
+  openModal("生成角色场景立牌", (body) => {
+    const tip = document.createElement("div");
+    tip.className = "dim-tip";
+    tip.style.marginBottom = "8px";
+    tip.textContent = "将使用与「生成场景」完全相同的房间截图、人物动作、自动活动与可见衣物数据，并调用默认 AI 自动校准偏移量。";
+    body.appendChild(tip);
+
+    const row = document.createElement("div");
+    row.style.cssText = "display:flex;align-items:center;gap:8px;margin-bottom:8px;";
+    const lbl = document.createElement("span"); lbl.textContent = "目标对象：";
+    selEl = document.createElement("select"); selEl.className = "select"; selEl.style.flex = "1";
+    for (const o of targets) {
+      const opt = document.createElement("option");
+      opt.value = o.id;
+      opt.textContent = `${o.name}（${o.position || "房间中央"}${o.activity ? " · " + o.activity : ""}）`;
+      selEl.appendChild(opt);
+    }
+    row.append(lbl, selEl);
+    body.appendChild(row);
+
+    noteEl = document.createElement("input");
+    noteEl.type = "text"; noteEl.className = "entry"; noteEl.style.minHeight = "34px";
+    noteEl.placeholder = "可选补充姿态细节（留空 OIT 会按位置自动推断角度）…";
+    body.appendChild(noteEl);
+
+    const igRow = document.createElement("label");
+    igRow.style.cssText = "display:inline-flex;align-items:center;gap:6px;margin-top:8px;font-size:12px;color:var(--text-dim);";
+    igEl = document.createElement("input"); igEl.type = "checkbox";
+    igRow.append(igEl, document.createTextNode("忽略灯效历史立牌，全新绘制"));
+    body.appendChild(igRow);
+  }, [
+    { label: "取消" },
+    { label: "生成立牌", accent: true, onClick: async () => {
+      if (!selEl || !selEl.value) return;
+      await doAction({
+        type: "generate_standee",
+        target_id: selEl.value,
+        extra_note: noteEl ? noteEl.value.trim() : "",
+        ignore_history: !!(igEl && igEl.checked),
+      });
+    }},
+  ]);
+}
 document.getElementById("btnSnapshot").addEventListener("click", () => {
   if (STATE && STATE.snapshot && STATE.snapshot.busy) return;
   setSnapPanel(!snapPanelOpen);
 });
+document.getElementById("btnGenStandee").addEventListener("click", () => {
+  if (STATE && STATE.snapshot && STATE.snapshot.standee_busy) return;
+  openGenerateStandeeModal();
+});
+document.getElementById("btnPortraitToggle").addEventListener("click", () => doAction({ type: "toggle_portrait" }));
+document.getElementById("btnPortraitClose").addEventListener("click", () => doAction({ type: "toggle_portrait", visible: false }));
+document.getElementById("btnPortraitZoom").addEventListener("click", openPortraitZoom);
+document.getElementById("portraitImg").addEventListener("click", openPortraitZoom);
+document.getElementById("btnPortraitRefresh").addEventListener("click", () => {
+  if (STATE && STATE.snapshot && STATE.snapshot.busy) return;
+  doAction({ type: "take_snapshot", aspect_ratio: "9:16", ignore_history: false });
+});
+document.getElementById("btnPortraitFresh").addEventListener("click", () => {
+  if (STATE && STATE.snapshot && STATE.snapshot.busy) return;
+  doAction({ type: "take_snapshot", aspect_ratio: "9:16", ignore_history: true });
+});
+document.getElementById("btnPortraitGenNow").addEventListener("click", () => {
+  if (STATE && STATE.snapshot && STATE.snapshot.busy) return;
+  doAction({ type: "take_snapshot", aspect_ratio: "9:16", ignore_history: false });
+});
+(function initPortraitResizer() {
+  const handle = document.getElementById("portraitResizer");
+  if (!handle) return;
+  let dragging = false;
+  let lastW = 260;
+  handle.addEventListener("pointerdown", (ev) => {
+    dragging = true;
+    handle.classList.add("dragging");
+    document.body.classList.add("is-resizing-portrait");
+    try { handle.setPointerCapture(ev.pointerId); } catch (e) {}
+    ev.preventDefault();
+  });
+  handle.addEventListener("pointermove", (ev) => {
+    if (!dragging) return;
+    lastW = applyPortraitWidth(ev.clientX);
+    try { localStorage.setItem("oitRoomPortraitW", String(lastW)); } catch (e) {}
+  });
+  const endDrag = () => {
+    if (!dragging) return;
+    dragging = false;
+    handle.classList.remove("dragging");
+    document.body.classList.remove("is-resizing-portrait");
+    doAction({ type: "save_portrait_width", width: lastW });
+  };
+  handle.addEventListener("pointerup", endDrag);
+  handle.addEventListener("pointercancel", endDrag);
+})();
 document.getElementById("btnSnapCancel").addEventListener("click", () => setSnapPanel(false));
 document.getElementById("snapAspect").addEventListener("change", () => {
   doAction({
@@ -3166,10 +3511,13 @@ document.getElementById("btnSnapShoot").addEventListener("click", async () => {
   const aspect_ratio = document.getElementById("snapAspect").value;
   const image_size = document.getElementById("snapSize").value;
   const noteEl = document.getElementById("snapNote");
+  const igEl = document.getElementById("snapIgnoreHist");
   const extra_note = (noteEl.value || "").trim();
+  const ignore_history = !!(igEl && igEl.checked);
   setSnapPanel(false);
   noteEl.value = "";
-  await doAction({ type: "take_snapshot", aspect_ratio, image_size, extra_note });
+  if (igEl) igEl.checked = false;
+  await doAction({ type: "take_snapshot", aspect_ratio, image_size, extra_note, ignore_history });
 });
 document.getElementById("leftHand").addEventListener("click", () => {
   if (STATE && STATE.hands && ["holding", "held"].includes(STATE.hands.left.state)) {

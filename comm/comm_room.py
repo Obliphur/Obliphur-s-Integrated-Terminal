@@ -1034,6 +1034,9 @@ def normalize_room(raw: dict) -> dict:
     }
     resolved_layout = normalize_layout(raw.get("layout"), temp_for_layout)
 
+    raw_lamp = str(raw.get("lamp_mode") or "off").strip().lower()
+    lamp_mode = raw_lamp if raw_lamp in ("off", "lamp", "ceiling") else "off"
+
     return {
         "id": rid,
         "name": name,
@@ -1048,6 +1051,7 @@ def normalize_room(raw: dict) -> dict:
         "locked_inside": bool(raw.get("locked_inside", False)),
         "locked_by": str(raw.get("locked_by") or "").strip(),
         "locked_reason": str(raw.get("locked_reason") or "").strip(),
+        "lamp_mode": lamp_mode,
         "doors": _normalize_doors(raw.get("doors")),
         "ascii_map": clean_lines,
         "facilities": normalized_facilities,
@@ -3305,6 +3309,7 @@ class RoomStore(PackageMixin):
             "locked_inside": old.get("locked_inside", False),
             "locked_by": old.get("locked_by", ""),
             "locked_reason": old.get("locked_reason", ""),
+            "lamp_mode": old.get("lamp_mode", "off"),
             "wardrobe": new_wardrobe,
             "cabinet": copy.deepcopy(old.get("cabinet")) if old.get("cabinet") else data.get("cabinet"),
             "desk_items": copy.deepcopy(old.get("desk_items")) if old.get("desk_items") else data.get("desk_items"),
@@ -3423,6 +3428,18 @@ class RoomStore(PackageMixin):
             door["reason"] = str(reason or "") if locked else ""
             door["locked_from"] = room_id if locked else ""
             self._sync_lock_summary(room)
+
+    def set_lamp_mode(self, room_id: str, mode: str) -> str:
+        """设置房间夜晚照明模式：off（关灯）/ lamp（台灯）/ ceiling（大灯）。"""
+        room = self.rooms.get(room_id)
+        if not room:
+            return ""
+        clean = str(mode or "").strip().lower()
+        if clean not in ("off", "lamp", "ceiling"):
+            clean = "off"
+        room["lamp_mode"] = clean
+        self.save()
+        return clean
 
     def set_room_lock(self, room_id: str, actor_id: str, locked: bool, actor_name: str = "",
                       reason: str = "manual", door_to: str = "") -> str:

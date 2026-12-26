@@ -133,6 +133,15 @@ html[data-theme-name="serene_dark"] .scene-stage {
 .rs-actor:hover {
   filter: drop-shadow(0 0 7px color-mix(in srgb, var(--accent) 58%, transparent));
 }
+.rs-standee-acrylic {
+  filter: drop-shadow(0 0 1.2px #ffffff) drop-shadow(0 0 1.2px #ffffff) drop-shadow(0 2px 4px rgba(0,0,0,0.28));
+}
+.rs-standee-img {
+  filter: drop-shadow(0 2px 4px rgba(0,0,0,0.22));
+}
+.rs-lamp-hit:hover {
+  filter: brightness(1.12);
+}
 .rs-dropped {
   cursor: pointer;
   transition: transform 150ms ease, filter 150ms ease;
@@ -321,6 +330,11 @@ SCENE_JS = r"""
       night: dark ? "rgba(146,178,236,0.13)" : "rgba(162,188,232,0.22)",
     };
 
+    const rawLamp = String((state && state.lamp_mode) || "off").toLowerCase();
+    const lampMode = (light === "night" && (rawLamp === "lamp" || rawLamp === "ceiling")) ? rawLamp : "off";
+    const isLampOn = light === "night" && lampMode === "lamp";
+    const isCeilingOn = light === "night" && lampMode === "ceiling";
+
     return {
       dark, theme, bg, card, accent, text, textDim, border,
       gold: dark ? "#d1af7a" : "#ab8753",
@@ -358,7 +372,9 @@ SCENE_JS = r"""
       sky: skyMap[light] || skyMap.day,
       beam: beamMap[light] || beamMap.day,
       tone,
-      isLightNight: light === "night" || light === "dusk",
+      lampMode,
+      isLightNight: isLampOn,
+      isCeilingOn,
       actorPalette: dark ? ACTOR_PALETTE_DARK : ACTOR_PALETTE_LIGHT,
     };
   }
@@ -424,8 +440,14 @@ SCENE_JS = r"""
     el("stop", { offset: "100%", "stop-color": "rgba(255,255,255,0)" }, beamGrad);
 
     const lampGrad = el("radialGradient", { id: idPrefix + "-lamp", cx: "50%", cy: "50%", r: "50%" }, defs);
-    el("stop", { offset: "0%", "stop-color": pal.dark ? "rgba(255,204,126,0.52)" : "rgba(255,214,132,0.34)" }, lampGrad);
+    el("stop", { offset: "0%", "stop-color": pal.dark ? "rgba(255,204,126,0.68)" : "rgba(255,214,126,0.52)" }, lampGrad);
+    el("stop", { offset: "52%", "stop-color": pal.dark ? "rgba(255,190,104,0.24)" : "rgba(255,204,116,0.20)" }, lampGrad);
     el("stop", { offset: "100%", "stop-color": "rgba(255,204,126,0)" }, lampGrad);
+
+    const ceilGrad = el("radialGradient", { id: idPrefix + "-ceiling", cx: "50%", cy: "38%", r: "65%" }, defs);
+    el("stop", { offset: "0%", "stop-color": "rgba(255,248,230,0.34)" }, ceilGrad);
+    el("stop", { offset: "65%", "stop-color": "rgba(255,244,218,0.12)" }, ceilGrad);
+    el("stop", { offset: "100%", "stop-color": "rgba(255,244,218,0)" }, ceilGrad);
   }
 
   function drawIsoFloorDetails(parent, pal, state) {
@@ -927,16 +949,19 @@ SCENE_JS = r"""
         points: pts([iso(b.cx - 0.045, b.cy - 0.025, 42), iso(b.cx + 0.035, b.cy - 0.025, 42), iso(b.cx + 0.035, b.cy + 0.032, 42), iso(b.cx - 0.045, b.cy + 0.032, 42)]),
         fill: "#f7f3ea", stroke: pal.strokeSoft, "stroke-width": 0.7,
       }, g);
-      // 小台灯
+      // 小台灯（夜晚点击可切换 关灯 / 台灯 / 大灯）
       const lp = iso(b.x0 + 0.048, b.y0 + 0.036, 42);
+      const lampG = el("g", { class: "rs-lamp-hit", style: "cursor:pointer" }, g);
       if (pal.isLightNight) {
-        el("ellipse", { cx: lp[0] + 6, cy: lp[1] + 6, rx: 38, ry: 22, fill: `url(#${idPrefix}-lamp)`, class: "rs-lamp-glow" }, g);
+        el("ellipse", { cx: lp[0] + 6, cy: lp[1] + 6, rx: 64, ry: 38, fill: `url(#${idPrefix}-lamp)`, class: "rs-lamp-glow", style: "pointer-events:none" }, lampG);
       }
-      el("line", { x1: lp[0], y1: lp[1], x2: lp[0], y2: lp[1] - 18, stroke: pal.gold, "stroke-width": 2.2, "stroke-linecap": "round" }, g);
+      el("line", { x1: lp[0], y1: lp[1], x2: lp[0], y2: lp[1] - 18, stroke: pal.gold, "stroke-width": 2.2, "stroke-linecap": "round" }, lampG);
       el("polygon", {
         points: pts([[lp[0] - 8, lp[1] - 18], [lp[0] + 8, lp[1] - 18], [lp[0] + 5, lp[1] - 28], [lp[0] - 5, lp[1] - 28]]),
-        fill: pal.isLightNight ? "#f9d68e" : pal.whiteTop, stroke: pal.stroke, "stroke-width": 0.8,
-      }, g);
+        fill: pal.isLightNight ? "#ffd98c" : pal.whiteTop, stroke: pal.isLightNight ? pal.gold : pal.stroke, "stroke-width": pal.isLightNight ? 1.2 : 0.8,
+      }, lampG);
+      el("circle", { cx: lp[0], cy: lp[1] - 16, r: 16, fill: "transparent" }, lampG);
+      lampG.dataset.rsLamp = "1";
       // 书桌有未收起的纸条/来信时，浮出信封角标！
       const deskItems = (state && Array.isArray(state.desk_items)) ? state.desk_items : [];
       if (deskItems.length > 0) {
@@ -1242,7 +1267,13 @@ SCENE_JS = r"""
           }
         } else if (it.kind === "desk") {
           el("rect", { x: cx - 18, y: cy - 10, width: 32, height: 22, rx: 2, fill: "#faf5ea", stroke: pal.strokeSoft, "stroke-width": 0.7 }, g);
-          el("circle", { cx: px + 14, cy: py + 14, r: 5.5, fill: pal.isLightNight ? "#f9d68e" : pal.whiteTop, stroke: pal.gold, "stroke-width": 1.1 }, g);
+          const pLamp = el("g", { class: "rs-lamp-hit", style: "cursor:pointer" }, g);
+          pLamp.dataset.rsLamp = "1";
+          if (pal.isLightNight) {
+            el("circle", { cx: px + 14, cy: py + 14, r: 24, fill: `url(#${idPrefix}-lamp)`, class: "rs-lamp-glow", style: "pointer-events:none" }, pLamp);
+          }
+          el("circle", { cx: px + 14, cy: py + 14, r: 5.5, fill: pal.isLightNight ? "#ffd98c" : pal.whiteTop, stroke: pal.gold, "stroke-width": 1.1 }, pLamp);
+          el("circle", { cx: px + 14, cy: py + 14, r: 12, fill: "transparent" }, pLamp);
           if (deskItems.length > 0) {
             el("rect", { x: px + pw - 20, y: py + 8, width: 14, height: 10, rx: 1.5, fill: "#faf3e3", stroke: pal.gold, "stroke-width": 1.1 }, g);
           }
@@ -1443,11 +1474,20 @@ SCENE_JS = r"""
 
     const actorLayer = el("g", { class: "rs-actors" }, svg);
     const labelLayer = el("g", { class: "rs-actor-labels", style: "pointer-events:none" }, svg);
+    const defsNode = svg.querySelector("defs") || el("defs", {}, svg);
+    const showPinAvatar = state.show_pin_avatar !== false;
     const obstacles = occs.map(a => {
       const p = actorScreen.get(a.id) || [400, 300];
-      return [p[0] - 14, p[1] - 42, p[0] + 14, p[1] + 6];
+      const off = (a.standee_url && a.standee_offset) ? a.standee_offset : null;
+      const sc = off ? Math.max(0.65, Math.min(1.45, Number(off.scale || 1))) : 1;
+      const h = a.standee_url ? 88 * sc : 42;
+      return [p[0] - 18, p[1] - h, p[0] + 18, p[1] + 6];
     });
-    const sorted = occs.slice().sort((a, b) => (actorScreen.get(a.id)[1] - actorScreen.get(b.id)[1]));
+    const sorted = occs.slice().sort((a, b) => {
+      const za = (actorScreen.get(a.id)[1]) + (a.standee_offset ? Number(a.standee_offset.z_bias || 0) * 28 : 0);
+      const zb = (actorScreen.get(b.id)[1]) + (b.standee_offset ? Number(b.standee_offset.z_bias || 0) * 28 : 0);
+      return za - zb;
+    });
     for (const a of sorted) {
       const sp = actorScreen.get(a.id) || [400, 300];
       const col = actorColor(a, pal);
@@ -1456,29 +1496,74 @@ SCENE_JS = r"""
         "data-actor-id": a.id,
         style: `transform: translate(${sp[0].toFixed(1)}px, ${sp[1].toFixed(1)}px)`,
       }, actorLayer);
-      el("ellipse", { cx: 0, cy: 3, rx: 13.5, ry: 6, fill: pal.shadow }, ag);
+      el("ellipse", { cx: 0, cy: 3, rx: a.standee_url ? 20 : 13.5, ry: a.standee_url ? 8 : 6, fill: pal.shadow }, ag);
       if (a.bound) {
         el("ellipse", { cx: 0, cy: 2, rx: 17, ry: 8, fill: "none", stroke: pal.danger, "stroke-width": 1.6, "stroke-dasharray": "4 2" }, ag);
       }
       if (a.is_me) {
         el("ellipse", { cx: 0, cy: 2, rx: 16.5, ry: 7.8, fill: "none", stroke: pal.accent, "stroke-width": 1.4, opacity: 0.78 }, ag);
       }
-      el("path", {
-        d: "M -8.5 1 C -8.5 -14 -4.5 -21 0 -21 C 4.5 -21 8.5 -14 8.5 1 Z",
-        fill: col, stroke: pal.dark ? "rgba(18,22,30,0.88)" : "rgba(255,255,255,0.94)", "stroke-width": 1.5,
-      }, ag);
-      el("circle", {
-        cx: 0, cy: -28.5, r: 10,
-        fill: pal.dark ? "#1f2633" : "#ffffff",
-        stroke: col, "stroke-width": 2.3,
-      }, ag);
-      const ini = el("text", {
-        x: 0, y: -24.8, "text-anchor": "middle", "font-size": 10, "font-weight": 700, fill: col,
-      }, ag);
-      ini.textContent = a.is_me ? "我" : String(a.name || "?").slice(0, 1);
 
-      if (a.activity) {
-        el("circle", { cx: 8.5, cy: -37, r: 3.4, fill: pal.gold, stroke: pal.card, "stroke-width": 1.2 }, ag);
+      let labelTopOffset = -58;
+      if (a.standee_url && mode !== "plan") {
+        // 优先渲染带 AI 自动校准偏移量的角色场景立牌
+        const off = a.standee_offset || {};
+        const ox = Number(off.offset_x || 0);
+        const oy = Number(off.offset_y || 0);
+        const sc = Math.max(0.65, Math.min(1.45, Number(off.scale || 1)));
+        const flip = !!off.flip_x;
+        const sh = 96 * sc;
+        const sw = 76 * sc;
+        labelTopOffset = Math.min(-58, oy - sh - 18);
+        const imgG = el("g", {
+          transform: `translate(${ox.toFixed(1)}, ${oy.toFixed(1)})` + (flip ? " scale(-1,1)" : ""),
+        }, ag);
+        el("image", {
+          href: a.standee_url,
+          x: (-sw * 0.5).toFixed(1),
+          y: (-sh + 6).toFixed(1),
+          width: sw.toFixed(1),
+          height: sh.toFixed(1),
+          preserveAspectRatio: "xMidYMax meet",
+          class: a.standee_cutout === false ? "rs-standee-acrylic" : "rs-standee-img",
+        }, imgG);
+        if (a.activity) {
+          el("circle", { cx: sw * 0.34, cy: oy - sh + 14, r: 3.8, fill: pal.gold, stroke: pal.card, "stroke-width": 1.2 }, ag);
+        }
+      } else if (showPinAvatar && a.avatar_url) {
+        // 回退到圆形 Q 版小头像立牌
+        const clipId = `rs-av-${hashStr(a.id + "|" + mode)}-${Math.round(Math.random() * 99999)}`;
+        const cp = el("clipPath", { id: clipId }, defsNode);
+        el("circle", { cx: 0, cy: -28.5, r: 16.5 }, cp);
+        el("path", { d: "M -6 1 L 0 -12 L 6 1 Z", fill: col, stroke: pal.card, "stroke-width": 1.1 }, ag);
+        el("circle", { cx: 0, cy: -28.5, r: 18, fill: pal.card, stroke: col, "stroke-width": 2.3 }, ag);
+        el("image", {
+          href: a.avatar_url,
+          x: -16.5, y: -45, width: 33, height: 33,
+          preserveAspectRatio: "xMidYMid slice",
+          "clip-path": `url(#${clipId})`,
+        }, ag);
+        labelTopOffset = -64;
+        if (a.activity) {
+          el("circle", { cx: 13.5, cy: -41, r: 3.8, fill: pal.gold, stroke: pal.card, "stroke-width": 1.2 }, ag);
+        }
+      } else {
+        el("path", {
+          d: "M -8.5 1 C -8.5 -14 -4.5 -21 0 -21 C 4.5 -21 8.5 -14 8.5 1 Z",
+          fill: col, stroke: pal.dark ? "rgba(18,22,30,0.88)" : "rgba(255,255,255,0.94)", "stroke-width": 1.5,
+        }, ag);
+        el("circle", {
+          cx: 0, cy: -28.5, r: 10,
+          fill: pal.dark ? "#1f2633" : "#ffffff",
+          stroke: col, "stroke-width": 2.3,
+        }, ag);
+        const ini = el("text", {
+          x: 0, y: -24.8, "text-anchor": "middle", "font-size": 10, "font-weight": 700, fill: col,
+        }, ag);
+        ini.textContent = a.is_me ? "我" : String(a.name || "?").slice(0, 1);
+        if (a.activity) {
+          el("circle", { cx: 8.5, cy: -37, r: 3.4, fill: pal.gold, stroke: pal.card, "stroke-width": 1.2 }, ag);
+        }
       }
 
       // 姓名签统一绘制在顶层，并避开所有棋子本体与其他标签
@@ -1487,11 +1572,11 @@ SCENE_JS = r"""
       const th = 16;
       const cands = [
         [0, 10],
-        [0, -58],
-        [tw * 0.5 + 16, -24],
-        [-(tw * 0.5 + 16), -24],
+        [0, labelTopOffset],
+        [tw * 0.5 + 18, -24],
+        [-(tw * 0.5 + 18), -24],
         [0, 28],
-        [0, -76],
+        [0, labelTopOffset - 18],
       ];
       let chosen = cands[0];
       for (const [cxOff, cyOff] of cands) {
@@ -1549,8 +1634,19 @@ SCENE_JS = r"""
     });
     g.addEventListener("click", (ev) => {
       ev.stopPropagation();
+      if (ev.target && ev.target.closest && ev.target.closest("[data-rs-lamp='1']")) {
+        callbacks.onClickLamp && callbacks.onClickLamp(ev);
+        return;
+      }
       callbacks.onClickFacility && callbacks.onClickFacility(hs, ev);
     });
+    const lampNode = g.querySelector("[data-rs-lamp='1']");
+    if (lampNode) {
+      lampNode.addEventListener("mouseenter", (ev) => {
+        ev.stopPropagation();
+        callbacks.onHover && callbacks.onHover("台灯 — 点击切换夜晚照明（关灯 / 台灯 / 大灯）");
+      });
+    }
     g.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter" || ev.key === " ") {
         ev.preventDefault();
@@ -1591,7 +1687,30 @@ SCENE_JS = r"""
     for (const it of floorFurn) {
       const g = el("g", { class: "rs-item", tabindex: "0", "data-token": it.token }, furnLayer);
       drawFurnitureIso(g, it, pal, state, idPrefix);
+      if (state.highlight_token && (it.token === state.highlight_token || it.label === state.highlight_token)) {
+        const b = boundsOf(it);
+        el("polygon", {
+          points: pts([iso(b.x0 - 0.02, b.y0 - 0.02, 2), iso(b.x1 + 0.02, b.y0 - 0.02, 2), iso(b.x1 + 0.02, b.y1 + 0.02, 2), iso(b.x0 - 0.02, b.y1 + 0.02, 2)]),
+          fill: "rgba(255,96,96,0.16)", stroke: "#e5484d", "stroke-width": 2.4, "stroke-dasharray": "6 3",
+        }, g);
+      }
       bindItemEvents(g, it, state, callbacks);
+    }
+
+    // 夜晚模式环境照明叠加：大灯柔和暖白光 / 全暗夜色微暗 / 台灯周围暗角对比
+    const shadeLayer = el("g", { class: "rs-lighting-wash", style: "pointer-events:none" }, svg);
+    if (pal.isCeilingOn) {
+      el("ellipse", { cx: ISO.ox, cy: ISO.oy + ISO.hh - 30, rx: 320, ry: 215, fill: `url(#${idPrefix}-ceiling)` }, shadeLayer);
+    } else if (light === "night" && pal.lampMode === "off") {
+      el("polygon", {
+        points: pts([iso(0, 0, 0), iso(1, 0, 0), iso(1, 1, 0), iso(0, 1, 0)]),
+        fill: "rgba(12,18,36,0.22)",
+      }, shadeLayer);
+    } else if (light === "night" && pal.lampMode === "lamp") {
+      el("polygon", {
+        points: pts([iso(0, 0, 0), iso(1, 0, 0), iso(1, 1, 0), iso(0, 1, 0)]),
+        fill: "rgba(12,16,32,0.14)",
+      }, shadeLayer);
     }
 
     drawOverlayActorsAndDrops(svg, state, pal, "iso", callbacks);
@@ -1608,6 +1727,7 @@ SCENE_JS = r"""
         onClickFacility: opts.onClickFacility,
         onClickActor: opts.onClickActor,
         onClickDropped: opts.onClickDropped,
+        onClickLamp: opts.onClickLamp,
         onHover: (txt) => {
           const pill = container.querySelector(".rs-hover-pill");
           if (pill) {
@@ -1623,7 +1743,8 @@ SCENE_JS = r"""
       };
 
       const sig = JSON.stringify([
-        mode, light, state.colors, state.room.id, state.room.locked_inside,
+        mode, light, state.lamp_mode || "off", state.show_pin_avatar !== false, state.highlight_token || "",
+        state.colors, state.room.id, state.room.locked_inside,
         state.layout, state.occupants, state.doors,
         (state.desk_items || []).length,
         state.cabinet && state.cabinet.layers ? [
@@ -1656,7 +1777,10 @@ SCENE_JS = r"""
       }
 
       if (chip) {
-        chip.lastChild.textContent = `${mode === "plan" ? "平面蓝图" : "等距剖面"} · ${LIGHT_NAMES[light] || "白昼"}`;
+        const lm = (light === "night" && state.lamp_mode === "lamp") ? " · 台灯"
+          : ((light === "night" && state.lamp_mode === "ceiling") ? " · 大灯"
+            : (light === "night" ? " · 关灯" : ""));
+        chip.lastChild.textContent = `${mode === "plan" ? "平面蓝图" : "等距剖面"} · ${LIGHT_NAMES[light] || "白昼"}${lm}`;
       }
 
       const prevActors = new Map();

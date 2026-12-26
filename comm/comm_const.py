@@ -135,6 +135,9 @@ DEFAULTS = {"persona": "", "show_avatar": True, "coread_link": {}, "coread_offer
             "room_react_to_move": False,                    # 角色是否因用户 / 角色移动改变注意力
             "room_awareness": True,                         # 旧配置兼容：房间状态说明始终开启
             "room_auto_enter": True,                        # 从沟通入口默认进入小屋
+            "room_show_pin_avatar": True,                   # 小屋内显示人物小头像
+            "room_show_portrait": False,                    # 小屋左侧显示第一人称立绘（自动收起主导航栏）
+            "room_portrait_width": 260,                     # 小屋左侧立绘栏宽度（像素，可拖动右边界调整）
             "answer_images": True,                          # 学科子代理回答是否生成可滑动长图
             "snapshot_aspect": "16:9",                      # 小屋记录默认画幅比例
             "snapshot_size": "1K",                          # 小屋记录默认分辨率档位

@@ -257,6 +257,7 @@ class WindowMixin(SidebarMixin):
             on_music=lambda: self._ensure_page("comm")._review_performance(),
             on_coread=lambda: self._ensure_page("comm")._reading(),
             on_joint=self._joint_pick_start,
+            on_set_sidebar_visible=self._set_sidebar_visible,
         ))
         self.pages.add_factory("net", lambda: WebPageAdapter(
             self.root, lambda p: net_model.NetModel(p, self), tr("联网申请"),

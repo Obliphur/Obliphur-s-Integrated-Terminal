@@ -2091,6 +2091,116 @@ def main():
         )
         assert "跳过" in nv_note, nv_note
 
+    # 15. 立绘/立牌/灯光/服装套装对应度与参考图库新功能
+    with tempfile.TemporaryDirectory() as vtmp:
+        from comm.comm_visuals import (
+            RoomVisualStore, _decode_png_rgba, _encode_png_rgba, effective_lamp_mode,
+            parse_standee_offset, pose_bucket, remove_standee_background,
+            resolve_light_key, sibling_light_key,
+        )
+        from comm.comm_wardrobe import match_outfit_preset, preset_outfits, formal_preset, default_items, formal_items
+        from comm.comm_snapshot import SnapshotRefStore, build_snapshot_prompt, build_standee_prompt
+        from pages.room_scene import SCENE_JS
+        from pages.room_web import _ROOM_HTML
+        import numpy as np
+
+        # 灯光档位：白天/黄昏强制关灯，仅夜晚区分 off/lamp/ceiling
+        assert effective_lamp_mode("day", "lamp") == "off"
+        assert effective_lamp_mode("dusk", "lamp") == "off"
+        assert effective_lamp_mode("night", "lamp") == "lamp"
+        assert effective_lamp_mode("night", "ceiling") == "ceiling"
+        assert resolve_light_key("dusk", "lamp") == "dusk"
+        assert resolve_light_key("night", "lamp") == "night_lamp"
+        assert sibling_light_key("night_lamp") == "night_ceiling"
+        assert sibling_light_key("night_ceiling") == "night_lamp"
+        assert "isLightNight: isLampOn" in SCENE_JS and 'light === "night" || light === "dusk"' not in SCENE_JS
+
+        # 统一服装套装对应度：精确匹配、缺件/多件/修饰词按覆盖率选主体套装
+        c_presets = {p["id"]: p["outfit"] for p in preset_outfits("Claudia.txt")}
+        c_formal = formal_preset("Claudia.txt")["outfit"]
+        m_exact = match_outfit_preset("Claudia.txt", c_presets["preset_default"])
+        assert m_exact and m_exact["preset_id"] == "preset_default" and m_exact["exact"] is True
+        m_formal = match_outfit_preset("Claudia.txt", c_formal)
+        assert m_formal and m_formal["preset_id"] == "preset_formal" and m_formal["exact"] is True
+
+        # 少一件 + 多一件常服配饰 + 添加修饰词：主体仍为礼服（覆盖率最高）
+        partial = json.loads(json.dumps(c_formal))
+        partial["external"] = []
+        partial["body"][0]["modifiers"] = ["微皱"]
+        m_part = match_outfit_preset("Claudia.txt", partial)
+        assert m_part and m_part["preset_id"] == "preset_formal" and m_part["exact"] is False
+        assert m_part["coverage"] > 0.8 and m_part["missing"], m_part
+
+        # 参考图库：按 matched preset_id 命中对应三视图，不混入 portrait_day
+        rstore = SnapshotRefStore(vtmp)
+        arr = np.full((64, 64, 4), 255, dtype=np.uint8)
+        arr[16:48, 22:42] = [220, 120, 80, 255]  # 人物剪影
+        arr[26:38, 28:36] = [255, 255, 255, 255]  # 内部白衬衫（抠图应保留不透明！）
+        sample_png = _encode_png_rgba(arr)
+        p_def = os.path.join(vtmp, "c_def.png")
+        p_frm = os.path.join(vtmp, "c_frm.png")
+        p_day = os.path.join(vtmp, "c_day.png")
+        for path in (p_def, p_frm, p_day):
+            with open(path, "wb") as f:
+                f.write(sample_png)
+        e_def = rstore.add_image(p_def, "Claudia", "常服", outfit_preset="preset_default")
+        e_frm = rstore.add_image(p_frm, "Claudia", "礼服", outfit_preset="preset_formal")
+        e_day = rstore.add_image(p_day, "Claudia", "白天立绘", outfit_preset="portrait_day")
+        assert e_def and e_frm and e_day
+        assert rstore.portrait_fallback_file("Claudia")["file"] == e_day["file"]
+        picked = rstore.match_references(["Claudia"], persona_presets={"Claudia": m_formal})
+        assert len(picked) == 1 and "礼服" in picked[0][1], picked
+        assert rstore.update_ref(e_def["id"], outfit_preset="preset_fantasy") is True
+
+        # numpy 边缘泛洪抠图：外围白底变透明，内部白衬衫保持不透明
+        cut, ok_cut = remove_standee_background(sample_png)
+        assert ok_cut is True
+        dec = _decode_png_rgba(cut)
+        assert dec is not None and int(dec[0, 0, 3]) == 0
+        # 紧裁后的中心仍是白色衬衫区域，应为不透明
+        ch, cw, _ = dec.shape
+        assert int(dec[ch // 2, cw // 2, 3]) == 255
+
+        # AI 偏移量解析与边界钳制
+        off = parse_standee_offset('{"offset_x": 999, "offset_y": -14, "scale": 1.15, "z_bias": 0.4, "flip_x": true, "reason": "贴合座面"}')
+        assert off["offset_x"] == 90.0 and off["offset_y"] == -14.0 and off["scale"] == 1.15 and off["flip_x"] is True
+        assert parse_standee_offset("无效文本")["scale"] == 1.0
+
+        # 房间灯光持久化、位置历史复用与提示词完整度
+        vs = RoomVisualStore(vtmp)
+        s_lamp = vs.save_scene("my_home", "椅子", "night_lamp", sample_png, "image/png", caption="台灯视角")
+        deriv, dmode = vs.find_scene_for_derivation("my_home", "椅子", "night_ceiling")
+        assert deriv and deriv["id"] == s_lamp["id"] and dmode == "light_sibling"
+        hist, hmode = vs.find_scene_for_derivation("my_home", "椅子", "day")
+        assert hist and hist["id"] == s_lamp["id"] and hmode == "position_history"
+
+        vroom = RoomStore(os.path.join(vtmp, "vroom"))
+        vroom.sync_personas([("Claudia.txt", "Claudia")])
+        vroom.enter_room("Claudia.txt", "my_home", "Claudia", force=True)
+        assert vroom.set_lamp_mode("my_home", "lamp") == "lamp"
+        assert RoomStore(os.path.join(vtmp, "vroom")).rooms["my_home"]["lamp_mode"] == "lamp"
+        vroom.activities["Claudia.txt"] = {"label": "翻阅乐谱", "until": int(_time.time() * 1000) + 12 * 60_000, "room_id": "my_home"}
+        vroom.rooms["my_home"]["desk_items"] = [{"id": "d1", "title": "旧信封", "kind": "letter"}]
+        snap_p, inv, _cap = build_snapshot_prompt(
+            vroom, {"user": "你", "Claudia.txt": "Claudia"},
+            light_phase="night", lamp_mode="lamp", has_room_screenshot=True, history_mode="position_history",
+            aspect_ratio="9:16",
+        )
+        assert "Claudia" in inv and "翻阅乐谱" in snap_p and "旧信封" in snap_p
+        assert "DESK LAMP" in snap_p.upper() or "desk lamp" in snap_p
+        assert "relative_to_viewer" in snap_p and "isometric room screenshot" in snap_p
+        std_p, std_meta = build_standee_prompt(
+            vroom, {"user": "你", "Claudia.txt": "Claudia"}, "Claudia.txt",
+            light_phase="night", lamp_mode="lamp", has_room_screenshot=True,
+        )
+        assert "SOLID FLAT WHITE" in std_p and std_meta["target_name"] == "Claudia"
+
+        # 前端关键结构断言
+        assert 'id="btnPortraitToggle"' in _ROOM_HTML and 'id="portraitResizer"' in _ROOM_HTML
+        assert 'id="btnGenStandee"' in _ROOM_HTML and "生成场景" in _ROOM_HTML
+        assert "onClickLamp" in _ROOM_HTML and "onClickLamp" in SCENE_JS
+        assert pose_bucket("椅子", "看书") == "reading"
+
     print("room check OK")
 
 
