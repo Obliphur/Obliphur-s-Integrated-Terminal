@@ -263,10 +263,14 @@ def compute_viewer_pov(room: dict, user_pos: str, occupants: list[dict] | None =
     rx, ry = (-fy, fx)
 
     if ukind == "chair" or "椅" in user_pos:
-        eye_level = "SEATED EYE LEVEL (~1.12m high, close to the desk surface — NOT standing and NOT elevated!)"
+        eye_level = "SEATED EYE LEVEL (~1.12m high, right AT the single study desk — NOT standing and NOT across the room!)"
         foreground = (
-            "The desk surface fills the bottom foreground directly in front of the viewer's chest/hands "
-            "(open notebook, desk lamp, small desk items). STRICTLY DO NOT show the chair the viewer is sitting on from afar or from the side!"
+            "THERE IS ONLY ONE desk and ONLY ONE chair in the entire room! "
+            "The viewer is sitting IN that single chair pressed right up against that single desk. "
+            "The desk surface fills the bottom foreground edge directly under the viewer's hands (open notebook, pen, desk lamp, desk items), "
+            "and the FAR edge of THIS EXACT desk touches the north wall DIRECTLY UNDER the window — "
+            "ZERO empty floor, ZERO rug, and ZERO gap between the desk and the wall/window! "
+            "STRICTLY FORBIDDEN: drawing a second desk, drawing a second chair, drawing the viewer's own chair, or showing a rug in front of the window!"
         )
     elif ukind == "piano" or "琴" in user_pos:
         eye_level = "SEATED EYE LEVEL (~1.10m high, right over the piano keyboard)"

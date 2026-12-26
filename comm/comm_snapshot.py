@@ -505,7 +505,7 @@ def build_snapshot_prompt(store, names: dict[str, str], *, gaze_action: dict | N
     pov = ctx["pov"]
     lines = [
         "CRITICAL — THIS IS A STRICT FIRST-PERSON POV SHOT SEEN DIRECTLY THROUGH THE VIEWER'S OWN EYES!",
-        "DO NOT place the camera in a corner of the room! DO NOT draw an overview or third-person establishing shot! DO NOT show the whole room at once!",
+        "DO NOT place the camera in a corner of the room! DO NOT draw an overview or third-person establishing shot! DO NOT duplicate any furniture (each listed piece exists EXACTLY ONCE in the room)!",
         f"CAMERA ANCHOR & FACING: {pov['facing_label']}.",
         f"CAMERA HEIGHT: {pov['eye_level']}.",
         f"FOREGROUND RULE: {pov['foreground']}",

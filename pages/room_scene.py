@@ -1336,32 +1336,34 @@ SCENE_JS = r"""
   /* ── 角色锚点计算、防重叠与牵手柔弧 ── */
   function actorAnchorNorm(posName, layoutItems) {
     const pos = String(posName || "").trim();
-    if (!pos || pos === "房间中央") return { x: 0.48, y: 0.56 };
+    if (!pos || pos === "房间中央") return { x: 0.48, y: 0.56, z: 4 };
     if (pos === "门边" || pos === "门") {
       const door = layoutItems.find(it => it.kind === "door");
       if (door) {
-        if (door.wall === "west") return { x: 0.14, y: door.y };
-        if (door.wall === "east") return { x: 0.86, y: door.y };
-        if (door.wall === "north") return { x: door.x, y: 0.16 };
-        return { x: door.x, y: 0.86 };
+        if (door.wall === "west") return { x: 0.14, y: door.y, z: 4 };
+        if (door.wall === "east") return { x: 0.86, y: door.y, z: 4 };
+        if (door.wall === "north") return { x: door.x, y: 0.16, z: 4 };
+        return { x: door.x, y: 0.86, z: 4 };
       }
-      return { x: 0.14, y: 0.80 };
+      return { x: 0.14, y: 0.80, z: 4 };
     }
     const hit = layoutItems.find(it => it.label === pos || it.token === `[${pos}]` || (pos && it.label && pos.includes(it.label)));
-    if (!hit) return { x: 0.48, y: 0.56 };
-    if (hit.wall === "north") return { x: hit.x, y: Math.min(0.84, hit.y + hit.h * 0.5 + 0.09) };
-    if (hit.wall === "south") return { x: hit.x, y: Math.max(0.16, hit.y - hit.h * 0.5 - 0.09) };
-    if (hit.wall === "west") return { x: Math.min(0.84, hit.x + hit.w * 0.5 + 0.09), y: hit.y };
-    if (hit.wall === "east") return { x: Math.max(0.16, hit.x - hit.w * 0.5 - 0.09), y: hit.y };
-    if (hit.kind === "bed") return { x: Math.max(0.18, hit.x - hit.w * 0.5 - 0.08), y: Math.min(0.76, hit.y + 0.06) };
-    if (hit.kind === "desk") return { x: Math.max(0.18, hit.x - hit.w * 0.36), y: Math.min(0.84, hit.y + hit.h * 0.5 + 0.09) };
+    if (!hit) return { x: 0.48, y: 0.56, z: 4 };
+    // 可坐 / 可躺家具优先落到座面或床面上（避免被 hit.wall 逻辑踢到地板外侧！）
+    if (hit.kind === "chair") return { x: hit.x, y: hit.y, z: 22 };
+    if (hit.kind === "bed") return { x: hit.x, y: hit.y + 0.03, z: 30 };
+    if (hit.kind === "sofa") return { x: hit.x, y: hit.y, z: 20 };
+    if (hit.wall === "north") return { x: hit.x, y: Math.min(0.84, hit.y + hit.h * 0.5 + 0.09), z: 4 };
+    if (hit.wall === "south") return { x: hit.x, y: Math.max(0.16, hit.y - hit.h * 0.5 - 0.09), z: 4 };
+    if (hit.wall === "west") return { x: Math.min(0.84, hit.x + hit.w * 0.5 + 0.09), y: hit.y, z: 4 };
+    if (hit.wall === "east") return { x: Math.max(0.16, hit.x - hit.w * 0.5 - 0.09), y: hit.y, z: 4 };
+    if (hit.kind === "desk") return { x: Math.max(0.18, hit.x - hit.w * 0.36), y: Math.min(0.84, hit.y + hit.h * 0.5 + 0.09), z: 4 };
     if (hit.kind === "piano") {
-      if (normRot(hit) === 90) return { x: Math.min(0.84, hit.x + hit.w * 0.5 + 0.08), y: hit.y };
-      return { x: hit.x, y: Math.min(0.91, hit.y + hit.h * 0.5 + 0.06) };
+      if (normRot(hit) === 90) return { x: Math.min(0.84, hit.x + hit.w * 0.5 + 0.08), y: hit.y, z: 4 };
+      return { x: hit.x, y: Math.min(0.91, hit.y + hit.h * 0.5 + 0.06), z: 4 };
     }
-    if (hit.kind === "bookshelf" && normRot(hit) === 90) return { x: Math.min(0.84, hit.x + hit.w * 0.5 + 0.08), y: hit.y };
-    if (hit.kind === "chair") return { x: Math.min(0.86, hit.x + 0.02), y: Math.min(0.86, hit.y + hit.h * 0.5 + 0.07) };
-    return { x: hit.x, y: Math.min(0.86, hit.y + hit.h * 0.5 + 0.06) };
+    if (hit.kind === "bookshelf" && normRot(hit) === 90) return { x: Math.min(0.84, hit.x + hit.w * 0.5 + 0.08), y: hit.y, z: 4 };
+    return { x: hit.x, y: Math.min(0.86, hit.y + hit.h * 0.5 + 0.06), z: 4 };
   }
 
   function textPixelWidth(str, fontSize) {
@@ -1393,6 +1395,7 @@ SCENE_JS = r"""
           out.set(obj, {
             x: Math.max(0.10, Math.min(0.90, grp.base.x + Math.cos(ang) * rad)),
             y: Math.max(0.12, Math.min(0.90, grp.base.y + Math.sin(ang) * rad)),
+            z: grp.base.z || 4,
           });
         }
       });
@@ -1430,8 +1433,8 @@ SCENE_JS = r"""
     const actorNormMap = resolvePositions(occs, layoutItems, a => a.position || "房间中央");
     const actorScreen = new Map();
     for (const a of occs) {
-      const n = actorNormMap.get(a) || { x: 0.48, y: 0.56 };
-      const pt = proj(n.x, n.y, 4);
+      const n = actorNormMap.get(a) || { x: 0.48, y: 0.56, z: 4 };
+      const pt = proj(n.x, n.y, n.z || 4);
       actorScreen.set(a.id, [pt[0], pt[1]]);
     }
     const ids = occs.map(a => a.id);

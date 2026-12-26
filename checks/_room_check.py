@@ -2249,6 +2249,11 @@ def main():
         import inspect
         from pages import room_preview as _rp
         assert "tempstore.mkdtemp(" not in inspect.getsource(_rp.capture_room_preview)
+        # 角色落在椅子/床/沙发上时直接坐/躺在座面或床面上（不再被 hit.wall 踢到地板外）
+        assert 'if (hit.kind === "chair") return { x: hit.x, y: hit.y, z: 22 };' in SCENE_JS
+        assert 'if (hit.kind === "bed") return { x: hit.x, y: hit.y + 0.03, z: 30 };' in SCENE_JS
+        assert 'ONLY ONE desk and ONLY ONE chair' in pov["foreground"], pov
+        assert 'DO NOT duplicate any furniture' in snap_p
 
         # 前端关键结构断言
         assert 'id="btnPortraitToggle"' in _ROOM_HTML and 'id="portraitResizer"' in _ROOM_HTML
