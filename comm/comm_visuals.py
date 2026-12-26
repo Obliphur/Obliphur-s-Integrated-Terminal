@@ -262,42 +262,58 @@ def compute_viewer_pov(room: dict, user_pos: str, occupants: list[dict] | None =
     # 右手法则（平面 +x 右, +y 下）：right = (-fy, fx)
     rx, ry = (-fy, fx)
 
-    if ukind == "chair" or "椅" in user_pos:
-        eye_level = "SEATED EYE LEVEL (~1.12m high, right AT the single study desk — NOT standing and NOT across the room!)"
+    # 判定镜位景别：坐在书桌椅子 / 弹钢琴 / 站在窗前 / 面向书架衣柜等属于「近距特写」——
+    # 绝不能在提示词里塞入全屋远处的钢琴/床/门，否则生图模型会为了塞进所有家具而被迫拉远并多画一张假书桌！
+    is_close_desk = (ukind == "chair" or "椅" in user_pos) and any(it.get("kind") == "desk" for it in items)
+    is_close_up = is_close_desk or ukind in ("piano", "window", "bookshelf", "wardrobe", "cabinet", "desk")
+    view_mode = "close" if is_close_up else "wide"
+
+    if is_close_desk:
+        eye_level = "TIGHT SEATED CLOSE-UP (~0.6m from the wall behind the desk, eye level ~1.12m)"
         foreground = (
-            "THERE IS ONLY ONE desk and ONLY ONE chair in the entire room! "
-            "The viewer is sitting IN that single chair pressed right up against that single desk. "
-            "The desk surface fills the bottom foreground edge directly under the viewer's hands (open notebook, pen, desk lamp, desk items), "
-            "and the FAR edge of THIS EXACT desk touches the north wall DIRECTLY UNDER the window — "
-            "ZERO empty floor, ZERO rug, and ZERO gap between the desk and the wall/window! "
-            "STRICTLY FORBIDDEN: drawing a second desk, drawing a second chair, drawing the viewer's own chair, or showing a rug in front of the window!"
+            "CLOSE-UP FRAMING: The LOWER 38% of the image is the wooden tabletop surface of the desk directly beneath the viewer's hands "
+            "(open notebook, pen, desk lamp on the left corner, desk items). "
+            "The FAR edge of this tabletop DIRECTLY meets the pale wall directly beneath the window — the UPPER 62% of the image is that window "
+            "and the wall right beside it! "
+            "Only the very nearest side edge of immediate left/right neighbors may peek in at the far frame borders."
         )
+    elif ukind == "chair" or "椅" in user_pos:
+        eye_level = "SEATED EYE LEVEL (~1.12m high)"
+        foreground = "Seated close-up perspective facing straight ahead from the chair."
     elif ukind == "piano" or "琴" in user_pos:
-        eye_level = "SEATED EYE LEVEL (~1.10m high, right over the piano keyboard)"
-        foreground = "The black-and-white piano keys fill the bottom foreground close beneath the camera, sheet music stand directly ahead."
+        eye_level = "TIGHT SEATED CLOSE-UP (~0.4m from the piano keys, ~1.10m high)"
+        foreground = "The black-and-white piano keyboard fills the lower foreground close beneath the camera, sheet music stand directly ahead."
     elif ukind == "bed" or "床" in user_pos:
-        eye_level = "LOW BED EYE LEVEL (~0.80m high)"
-        foreground = "The blanket/bedsheet edge sits softly at the bottom edge of the frame; DO NOT show the full bed from across the room."
+        eye_level = "LOW BED EYE LEVEL (~0.80m high, wide inward room view)"
+        foreground = "The blanket/bedsheet edge sits softly at the bottom edge of the frame; looking across the room from the bed."
     elif ukind == "sofa" or "沙发" in user_pos:
-        eye_level = "LOW SEATED SOFA EYE LEVEL (~1.05m high)"
+        eye_level = "LOW SEATED SOFA EYE LEVEL (~1.05m high, inward room view)"
         foreground = "Only the sofa cushion edge or armrests may graze the bottom edge of the frame."
     else:
         eye_level = "STANDING EYE LEVEL (~1.62m high)"
-        foreground = "Natural close-up first-person field of view from right where the viewer stands (60–75° human lens, NOT wide-angle corner CCTV)."
+        foreground = "Natural first-person field of view from right where the viewer stands (60° human lens)."
 
     front, left, right, behind = [], [], [], []
+    # 近距景别只保留真正能入镜的紧邻物体（防止粉色大象效应引发模型拉远造假家具）
     for it in items:
         if not isinstance(it, dict):
             continue
         lbl = _label_of(it)
         if not lbl or lbl == user_pos or it.get("kind") == "wall":
             continue
+        if is_close_desk and it.get("kind") == "desk":
+            # 唯一书桌已经在 foreground 描述过了，不要再重复写进 front！
+            continue
         ix, iy = _center_of(it)
         dx, dy = ix - ux, iy - uy
         fwd = dx * fx + dy * fy
         lat = dx * rx + dy * ry
+        dist = math.hypot(dx, dy)
+        if is_close_up and dist > 0.34 and it.get("kind") not in ("window",):
+            continue
         if fwd < -0.10:
-            behind.append(lbl)
+            if not is_close_up:
+                behind.append(lbl)
         elif abs(lat) <= max(0.14, abs(fwd) * 0.60) and fwd > -0.02:
             front.append(lbl)
         elif lat < -0.08:
@@ -327,35 +343,36 @@ def compute_viewer_pov(room: dict, user_pos: str, occupants: list[dict] | None =
         else:
             right.append(tag)
 
-    # 逐墙有序家具清单（直接依据 layout 坐标排序，帮助生图模型严格还原相邻顺序与贴墙关系）
-    wall_groups: dict[str, list[tuple[float, str]]] = {"north": [], "south": [], "west": [], "east": [], "floor": []}
-    for it in items:
-        if not isinstance(it, dict) or it.get("kind") == "wall":
-            continue
-        lbl = _label_of(it)
-        if not lbl:
-            continue
-        ix, iy = _center_of(it)
-        wl = str(it.get("wall") or "").strip().lower()
-        if wl in ("north", "south"):
-            wall_groups[wl].append((ix, lbl))
-        elif wl in ("west", "east"):
-            wall_groups[wl].append((iy, lbl))
-        else:
-            wall_groups["floor"].append((ix + iy, lbl))
-
+    # 逐墙有序家具清单：仅在宽景视角下输出全屋逐墙清单
     wall_order = []
-    for key, title in (
-        ("north", "North wall (left→right)"),
-        ("west", "West wall (back→front)"),
-        ("east", "East wall (back→front)"),
-        ("south", "South wall (left→right)"),
-    ):
-        entries = sorted(wall_groups[key], key=lambda t: t[0])
-        if entries:
-            wall_order.append(f"{title}: " + " → ".join(lbl for _, lbl in entries))
-    if wall_groups["floor"]:
-        wall_order.append("Interior floor items: " + "、".join(lbl for _, lbl in sorted(wall_groups["floor"])))
+    if not is_close_up:
+        wall_groups: dict[str, list[tuple[float, str]]] = {"north": [], "south": [], "west": [], "east": [], "floor": []}
+        for it in items:
+            if not isinstance(it, dict) or it.get("kind") == "wall":
+                continue
+            lbl = _label_of(it)
+            if not lbl:
+                continue
+            ix, iy = _center_of(it)
+            wl = str(it.get("wall") or "").strip().lower()
+            if wl in ("north", "south"):
+                wall_groups[wl].append((ix, lbl))
+            elif wl in ("west", "east"):
+                wall_groups[wl].append((iy, lbl))
+            else:
+                wall_groups["floor"].append((ix + iy, lbl))
+
+        for key, title in (
+            ("north", "North wall (left→right)"),
+            ("west", "West wall (back→front)"),
+            ("east", "East wall (back→front)"),
+            ("south", "South wall (left→right)"),
+        ):
+            entries = sorted(wall_groups[key], key=lambda t: t[0])
+            if entries:
+                wall_order.append(f"{title}: " + " → ".join(lbl for _, lbl in entries))
+        if wall_groups["floor"]:
+            wall_order.append("Interior floor items: " + "、".join(lbl for _, lbl in sorted(wall_groups["floor"])))
 
     return {
         "facing_label": target_hint,
@@ -366,6 +383,7 @@ def compute_viewer_pov(room: dict, user_pos: str, occupants: list[dict] | None =
         "right": right,
         "behind": behind,
         "wall_order": wall_order,
+        "view_mode": view_mode,
     }
 
 

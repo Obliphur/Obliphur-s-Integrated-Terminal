@@ -503,33 +503,50 @@ def build_snapshot_prompt(store, names: dict[str, str], *, gaze_action: dict | N
     lock_note = "Door is LOCKED from inside." if room.get("locked_inside") else "Door is unlocked."
 
     pov = ctx["pov"]
+    is_close = pov.get("view_mode") == "close"
+    ambience_text = str(room.get("ambience") or "").strip()
+    if ambience_text and ctx["light_phase"] == "night":
+        if any(k in ambience_text for k in ("阳光", "日光", "晨光", "艳阳", "午后")):
+            ambience_text = ""
+    if ambience_text and is_close:
+        if any(k in ambience_text for k in ("家具沿墙", "房间中央宽敞", "中央宽敞", "宽敞舒适")):
+            ambience_text = ""
+    gaze_desc = ctx["gaze_desc"]
+    if is_close and gaze_desc.startswith("Looking naturally across the room"):
+        gaze_desc = f"Looking straight ahead at close range from 「{ctx['user_pos']}」 (tight close-up)"
     lines = [
-        "CRITICAL — THIS IS A STRICT FIRST-PERSON POV SHOT SEEN DIRECTLY THROUGH THE VIEWER'S OWN EYES!",
-        "DO NOT place the camera in a corner of the room! DO NOT draw an overview or third-person establishing shot! DO NOT duplicate any furniture (each listed piece exists EXACTLY ONCE in the room)!",
+        "CRITICAL — THIS IS A STRICT FIRST-PERSON POV PHOTOGRAPH SEEN DIRECTLY THROUGH THE VIEWER'S OWN EYES!",
         f"CAMERA ANCHOR & FACING: {pov['facing_label']}.",
-        f"CAMERA HEIGHT: {pov['eye_level']}.",
+        f"CAMERA HEIGHT & FRAMING: {pov['eye_level']}.",
         f"FOREGROUND RULE: {pov['foreground']}",
-        "EGOCENTRIC FIRST-PERSON VIEW COMPASS (follow LEFT/RIGHT/FRONT/BEHIND EXACTLY — never mirror or swap!):",
-        f"- DIRECTLY IN FRONT (center of frame): {'、'.join(pov['front']) or 'wall / open space'}",
-        f"- TO THE VIEWER'S LEFT (left edge / partially visible): {'、'.join(pov['left']) or 'none close'}",
-        f"- TO THE VIEWER'S RIGHT (right edge / partially visible): {'、'.join(pov['right']) or 'none close'}",
-        f"- BEHIND THE VIEWER (STRICTLY OUT OF FRAME — DO NOT RENDER!): {'、'.join(pov['behind']) or 'none'}",
-        "Vertical tall sidebar framing: keep the main visual focus cleanly centered inside the middle 65% width so narrow vertical display crops gracefully."
-        if aspect_ratio in ("9:16", "3:4") else "",
-        "",
-        "ADDITIONAL CAMERA & CONSISTENCY RULES:",
-        "- Strictly first-person POV. NEVER show the viewer's face, head, or full body.",
-        "- If the viewer's hands are holding someone or resting on the desk/piano, show only the viewer's hand/forearm naturally at the bottom foreground edge.",
-        "- Depict ONLY the visible outer clothing listed below; do not invent or expose hidden/underneath garments.",
-        "- Strictly preserve each character's face, hair, eye color, and ears EXACTLY from their matched outfit turnaround reference (casual/formal outfits have strictly normal human ears — NO cat ears/dragon horns unless wearing their impression outfit!).",
+        "VISIBLE ITEMS INSIDE THIS CAMERA CROP (ONLY draw these — crop tightly, do NOT pull back to show the rest of the room!):",
+        f"- DIRECTLY AHEAD (center wall): {'、'.join(pov['front']) or 'wall'}",
+        f"- LEFT FRAME EDGE (only edge/corner visible): {'、'.join(pov['left']) or 'plain wall'}",
+        f"- RIGHT FRAME EDGE (only edge/corner visible): {'、'.join(pov['right']) or 'plain wall'}",
     ]
+    if not is_close and pov.get("behind"):
+        lines.append(f"- BEHIND THE VIEWER (out of frame): {'、'.join(pov['behind'])}")
+    if aspect_ratio in ("9:16", "3:4"):
+        lines.append("Vertical tall framing: keep the main visual focus cleanly centered inside the middle 70% width.")
+    lines.extend([
+        "",
+        "STRICT CONSISTENCY RULES:",
+        "- Strictly first-person POV. NEVER show the viewer's face, head, or full body.",
+        "- If the viewer's hands rest on the desk/piano, show only the hands/forearms at the bottom foreground edge.",
+        "- Each piece of furniture in the room exists EXACTLY ONCE.",
+        "- Depict ONLY the visible outer clothing listed below; preserve character faces/hair/eyes/ears strictly from matched reference sheets.",
+    ])
     if has_room_screenshot:
-        lines.append(
-            "- STRICTLY FOLLOW THE ATTACHED ROOM LAYOUT DIAGRAM (Image 1) FOR EVERY SINGLE PIECE OF FURNITURE'S EXACT WALL, ADJACENCY, AND LEFT-TO-RIGHT ORDER! "
-            "Do NOT swap, invent, drop, mirror, or push furniture away from its wall! "
-            "(For example, if the desk sits flush against the wall directly underneath the window in the diagram, there MUST be ZERO gap and ZERO rug between the desk and the wall/window!) "
-            "Use the attached diagram as the EXACT floor-plan blueprint, while placing the camera INSIDE the room at the viewer's exact eye level above (NOT from the diagram's elevated corner angle!)."
-        )
+        if is_close:
+            lines.append(
+                "- Use the attached room layout diagram ONLY for materials, colors, window style, lamp style, and the immediate left/right adjacent items right next to the viewer! "
+                "DO NOT zoom out to fit the whole diagram into the image!"
+            )
+        else:
+            lines.append(
+                "- STRICTLY FOLLOW the attached room layout diagram (left: 3D isometric; right: 2D floor plan) for EVERY visible piece of furniture's wall, adjacency, and left-to-right order! "
+                "Place the camera inside the room at the viewer's exact eye level above (NOT the elevated isometric corner angle!)."
+            )
     if pov.get("wall_order"):
         lines.append("EXACT WALL-BY-WALL FURNITURE ORDER FROM THE ROOM LAYOUT DIAGRAM:")
         for wline in pov["wall_order"]:
@@ -543,9 +560,12 @@ def build_snapshot_prompt(store, names: dict[str, str], *, gaze_action: dict | N
         "",
         f"CURRENT TIME: {ctx['now_str']} ({LIGHT_PHASE_LABELS.get(ctx['light_phase'], '白昼')} / 照明：{LAMP_LABELS.get(ctx['lamp_mode'], '关灯')})",
         f"LIGHTING: {_lighting_prompt_block(ctx['light_phase'], ctx['lamp_mode'])}",
-        f"ROOM: {room.get('name', ctx['rid'])} [{room.get('theme', '')}] — {room.get('ambience', '')} ({lock_note})",
-        f"FACILITIES: {ctx['fac_text']}",
+        f"ROOM: {room.get('name', ctx['rid'])} [{room.get('theme', '')}]"
+        + (f" — {ambience_text}" if ambience_text else "")
+        + f" ({lock_note})",
     ])
+    if not is_close:
+        lines.append(f"FACILITIES: {ctx['fac_text']}")
     if ctx["desk_text"]:
         lines.append(f"ITEMS ON DESK: {ctx['desk_text']}")
     if ctx["dropped_text"]:
@@ -564,12 +584,14 @@ def build_snapshot_prompt(store, names: dict[str, str], *, gaze_action: dict | N
         + (f"; VIEWER VISIBLE CLOTHING (for foreground sleeves/cuffs/hands only): {user_outfit_vis}" if user_outfit_vis else "")
         + (f"; {'; '.join(user_extra)}" if user_extra else "")
     )
-    lines.append(f"CAMERA GAZE / FOCUS: {ctx['gaze_desc']}")
+    lines.append(f"CAMERA GAZE / FOCUS: {gaze_desc}")
     if extra_note:
         lines.append(f"USER EXTRA NOTE: {extra_note}")
     if ctx["char_lines"]:
         lines.append("CHARACTERS PRESENT IN ROOM (match exact pose, angle, activity, and outfit):")
         lines.extend(ctx["char_lines"])
+    elif is_close:
+        lines.append("NO OTHER CHARACTERS PRESENT: compose a serene, lived-in tight close-up first-person view directly from the viewer's seat/spot (NO wide room view, NO second desk!).")
     else:
         lines.append("NO OTHER CHARACTERS PRESENT: compose a serene, lived-in first-person view of the empty room from the viewer's position.")
     if ctx["recent_lines"]:

@@ -1125,11 +1125,12 @@ class RoomPage(WebHostBase):
                 # 3) 按服装对应度选出的角色三视图 + 背景参考图
                 refs.extend(base_refs)
 
-                if hasattr(self.comm, "_log"):
-                    self.comm._log(
+                if hasattr(self.comm, "log"):
+                    self.comm.log(
                         f"SNAPSHOT start model={profile.get('model')} refs={len(refs)} "
                         f"shot={shot_src or 'none'} shot_bytes={len(shot) if shot else 0} "
-                        f"light={light_key} hist={hist_mode or 'none'} aspect={aspect} size={size}"
+                        f"light={light_key} hist={hist_mode or 'none'} aspect={aspect} size={size} "
+                        f"extra_len={len(extra_note)} prompt_len={len(prompt)}"
                     )
                 raw, mime = ai_assist.generate_image(
                     profile, prompt, reference_images=refs,
@@ -1146,12 +1147,12 @@ class RoomPage(WebHostBase):
                     fname = saved.get("file") or ""
                 else:
                     fname = save_room_snapshot(self.data_dir, raw, mime)
-                if hasattr(self.comm, "_log"):
-                    self.comm._log(f"SNAPSHOT ok {time.time() - t0:.1f}s bytes={len(raw)} file={fname}")
+                if hasattr(self.comm, "log"):
+                    self.comm.log(f"SNAPSHOT ok {time.time() - t0:.1f}s bytes={len(raw)} file={fname}")
             except Exception as exc:
                 err_msg = str(exc)
-                if hasattr(self.comm, "_log"):
-                    self.comm._log(f"SNAPSHOT err {time.time() - t0:.1f}s: {err_msg}")
+                if hasattr(self.comm, "log"):
+                    self.comm.log(f"SNAPSHOT err {time.time() - t0:.1f}s: {err_msg}")
                 def _on_err():
                     self._snapshot_busy = False
                     self.store.append_log(rid, "sys", "系统", ["user"], "sys",
@@ -1284,10 +1285,12 @@ class RoomPage(WebHostBase):
                         cut_bytes, final_mime, offset=offset, cutout=did_cutout,
                         layout_sig=layout_sig,
                     )
-                if hasattr(self.comm, "_log"):
-                    self.comm._log(f"STANDEE ok {tname} {time.time() - t0:.1f}s cutout={did_cutout} offset={offset}")
+                if hasattr(self.comm, "log"):
+                    self.comm.log(f"STANDEE ok {tname} {time.time() - t0:.1f}s cutout={did_cutout} offset={offset} extra_len={len(extra_note)} prompt_len={len(prompt)}")
             except Exception as exc:
                 err_msg = str(exc)
+                if hasattr(self.comm, "log"):
+                    self.comm.log(f"STANDEE err {tname} {time.time() - t0:.1f}s: {err_msg}")
                 def _on_err():
                     self._standee_busy = False
                     self.store.append_log(rid, "sys", "系统", ["user"], "sys",

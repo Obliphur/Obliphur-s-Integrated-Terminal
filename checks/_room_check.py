@@ -2235,16 +2235,34 @@ def main():
         assert "WHITE" in u_std_p and "PLASTIC" in u_std_p.upper() and "#707880" in u_std_p
         assert "VISIBLE CLOTHING ONLY:" in u_std_p and bool(u_std_meta["outfit_vis"]) and u_std_meta.get("is_user_mannequin") is True
         assert "VIEWER VISIBLE CLOTHING" in snap_p
-        # 第一人称视角罗盘：坐在椅子上面朝书桌和窗户，门在身后不可见
+        # 第一人称视角罗盘：坐在椅子上是近距特写（不再塞入远端家具/全屋 wall_order，避免生图模型拉远多画一张假书桌）
         from comm.comm_visuals import compute_viewer_pov
         pov = compute_viewer_pov(vroom.rooms["my_home"], "椅子")
-        assert "书桌" in pov["front"] and "窗户" in pov["front"], pov
-        assert "SEATED" in pov["eye_level"] and "门" in pov["behind"], pov
-        assert "DO NOT place the camera in a corner" in snap_p and "EGOCENTRIC FIRST-PERSON VIEW COMPASS" in snap_p
-        assert "EXACT WALL-BY-WALL FURNITURE ORDER" in snap_p and "ZERO gap" in snap_p
+        assert pov.get("view_mode") == "close", pov
+        assert "窗户" in pov["front"] and "书桌" not in pov["front"], pov
+        assert "CLOSE-UP" in pov["eye_level"] and "LOWER 38%" in pov["foreground"], pov
+        assert not pov.get("wall_order") and not pov.get("behind"), pov
+        vroom.positions["user"] = "椅子"
+        snap_p_chair, _, _ = build_snapshot_prompt(
+            vroom, {"user": "你", "Claudia.txt": "Claudia"},
+            light_phase="night", lamp_mode="lamp", has_room_screenshot=True, aspect_ratio="9:16",
+        )
+        assert "DO NOT zoom out" in snap_p_chair and "across the room" not in snap_p_chair and "view of the empty room" not in snap_p_chair, snap_p_chair
+        assert "阳光" not in snap_p_chair and "wall_order" not in snap_p_chair
+        # 宽景视角（如坐在床上）保留完整逐墙有序清单与蓝图约束
+        vroom.positions["user"] = "床"
+        pov_wide = compute_viewer_pov(vroom.rooms["my_home"], "床")
+        assert pov_wide.get("view_mode") == "wide" and pov_wide.get("wall_order") and any("衣柜" in w and "书桌" in w for w in pov_wide["wall_order"]), pov_wide
+        snap_p_wide, _, _ = build_snapshot_prompt(
+            vroom, {"user": "你", "Claudia.txt": "Claudia"},
+            light_phase="night", lamp_mode="off", has_room_screenshot=True, aspect_ratio="9:16",
+        )
+        assert "STRICTLY FOLLOW" in snap_p_wide and "EXACT WALL-BY-WALL FURNITURE ORDER" in snap_p_wide
+        assert "阳光" not in snap_p_wide
+        vroom.positions["user"] = "椅子"
         assert "openFreshRedrawModal" in _ROOM_HTML
         assert 'typeof b.onClick === "function" ? b.onClick : closeModal' in _ROOM_HTML
-        assert pov.get("wall_order") and any("衣柜" in w and "书桌" in w for w in pov["wall_order"]), pov
+        assert _ROOM_HTML.count("async function captureRoomDiagramPng(") == 1
         # room_preview 不得再调用 tempstore.mkdtemp()（Python 3.13 Windows 0o700 ACL 会阻断降权 Edge）
         import inspect
         from pages import room_preview as _rp
@@ -2252,8 +2270,11 @@ def main():
         # 角色落在椅子/床/沙发上时直接坐/躺在座面或床面上（不再被 hit.wall 踢到地板外）
         assert 'if (hit.kind === "chair") return { x: hit.x, y: hit.y, z: 22 };' in SCENE_JS
         assert 'if (hit.kind === "bed") return { x: hit.x, y: hit.y + 0.03, z: 30 };' in SCENE_JS
-        assert 'ONLY ONE desk and ONLY ONE chair' in pov["foreground"], pov
-        assert 'DO NOT duplicate any furniture' in snap_p
+        # 日志方法必须为 self.comm.log（而非不存在的 _log）
+        assert "self.comm._log(" not in inspect.getsource(RoomPage._start_room_snapshot)
+        assert "self.comm.log(" in inspect.getsource(RoomPage._start_room_snapshot)
+        assert "self.comm._log(" not in inspect.getsource(RoomPage._start_generate_standee)
+        assert "self.comm.log(" in inspect.getsource(RoomPage._start_generate_standee)
         # 生成场景成功后不再写入日志列表
         assert '"snapshot", caption' not in inspect.getsource(RoomPage._start_room_snapshot)
         # 忽略历史图时必须跳过全部历史参考（含 light_sibling）

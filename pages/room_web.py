@@ -3471,67 +3471,6 @@ function promptModal(title, labelText, initial, onOk) {
     { label: "确定", accent: true, onClick: async () => { const v = inp ? inp.value.trim() : ""; closeModal(); if (v && typeof onOk === "function") await onOk(v); } },
   ]);
 }
-async function captureRoomDiagramPng() {
-  try {
-    if (!STATE || !window.RoomScene) return "";
-    const cleanState = Object.assign({}, STATE, {
-      lamp_mode: STATE.lamp_mode || "off",
-      show_pin_avatar: false,
-      occupants: (STATE.occupants || []).map(o => Object.assign({}, o, {
-        avatar_file: "", avatar_url: "", standee_file: "", standee_url: "",
-      })),
-    });
-    const light = currentRoomLight();
-    const renderSvgToImg = (mode) => new Promise((resolve) => {
-      const box = document.createElement("div");
-      box.className = "scene-stage is-preview";
-      box.style.cssText = "position:fixed;left:-9999px;top:0;width:640px;height:480px;visibility:hidden;pointer-events:none;";
-      document.body.appendChild(box);
-      try {
-        window.RoomScene.render(box, cleanState, { mode, light });
-        const svg = box.querySelector("svg.scene-svg");
-        if (!svg) { box.remove(); resolve(null); return; }
-        const clone = svg.cloneNode(true);
-        clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
-        clone.setAttribute("width", "640");
-        clone.setAttribute("height", "480");
-        const stEl = document.createElementNS("http://www.w3.org/2000/svg", "style");
-        stEl.textContent = '.rs-item-label{opacity:1!important}text{font-family:"Microsoft YaHei UI","Segoe UI",sans-serif}';
-        clone.insertBefore(stEl, clone.firstChild);
-        const xml = new XMLSerializer().serializeToString(clone);
-        const img = new Image();
-        const url = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(xml);
-        img.onload = () => { box.remove(); resolve(img); };
-        img.onerror = () => { box.remove(); resolve(null); };
-        img.src = url;
-      } catch (e) {
-        box.remove();
-        resolve(null);
-      }
-    });
-    const [isoImg, planImg] = await Promise.all([renderSvgToImg("iso"), renderSvgToImg("plan")]);
-    if (!isoImg && !planImg) return "";
-    const cw = 1280, ch = 540;
-    const cv = document.createElement("canvas");
-    cv.width = cw; cv.height = ch;
-    const ctx = cv.getContext("2d");
-    const bg = (STATE.colors && STATE.colors.bg) || "#f4f6fa";
-    const card = (STATE.colors && STATE.colors.bg_card) || "#ffffff";
-    const fg = (STATE.colors && STATE.colors.text) || "#1f2733";
-    const border = (STATE.colors && STATE.colors.border) || "#d5dce6";
-    ctx.fillStyle = bg; ctx.fillRect(0, 0, cw, ch);
-    ctx.fillStyle = card; ctx.strokeStyle = border; ctx.lineWidth = 2;
-    ctx.fillRect(14, 42, 616, 484); ctx.strokeRect(14, 42, 616, 484);
-    ctx.fillRect(650, 42, 616, 484); ctx.strokeRect(650, 42, 616, 484);
-    ctx.fillStyle = fg; ctx.font = 'bold 17px "Microsoft YaHei UI","Segoe UI",sans-serif';
-    ctx.fillText(`房间布局蓝图：${STATE.room.name}（左：等距剖面 3D 视角 / 右：平面俯视坐标与墙面顺序）`, 18, 27);
-    if (isoImg) ctx.drawImage(isoImg, 18, 46, 608, 476);
-    if (planImg) ctx.drawImage(planImg, 654, 46, 608, 476);
-    return cv.toDataURL("image/png");
-  } catch (e) {
-    return "";
-  }
-}
 
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeRoomMenus(); });
 document.getElementById("btnBack").addEventListener("click", () => doAction({ type: "back" }));
@@ -3663,8 +3602,9 @@ document.getElementById("btnPortraitZoom").addEventListener("click", openPortrai
 document.getElementById("portraitImg").addEventListener("click", openPortraitZoom);
 document.getElementById("btnPortraitRefresh").addEventListener("click", async () => {
   if (STATE && STATE.snapshot && STATE.snapshot.busy) return;
+  const aspect_ratio = (STATE && STATE.snapshot && STATE.snapshot.aspect_ratio) || "9:16";
   const room_layout_png = await captureRoomDiagramPng();
-  doAction({ type: "take_snapshot", aspect_ratio: "9:16", ignore_history: false, room_layout_png });
+  doAction({ type: "take_snapshot", aspect_ratio, ignore_history: false, room_layout_png });
 });
 function openFreshRedrawModal() {
   let noteEl = null, aspectEl = null;
@@ -3718,8 +3658,9 @@ document.getElementById("btnPortraitFresh").addEventListener("click", () => {
 });
 document.getElementById("btnPortraitGenNow").addEventListener("click", async () => {
   if (STATE && STATE.snapshot && STATE.snapshot.busy) return;
+  const aspect_ratio = (STATE && STATE.snapshot && STATE.snapshot.aspect_ratio) || "9:16";
   const room_layout_png = await captureRoomDiagramPng();
-  doAction({ type: "take_snapshot", aspect_ratio: "9:16", ignore_history: false, room_layout_png });
+  doAction({ type: "take_snapshot", aspect_ratio, ignore_history: false, room_layout_png });
 });
 (function initPortraitResizer() {
   const handle = document.getElementById("portraitResizer");
