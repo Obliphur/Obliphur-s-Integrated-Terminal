@@ -430,42 +430,48 @@ VALID_WALLS = ("", "north", "south", "east", "west")
 VALID_FLOOR_TONES = ("wood", "stone", "linen", "slate")
 
 _CURATED_LAYOUT_ITEMS: dict[str, list[dict]] = {
+    # 卧室标准动线：北墙左→右＝衣柜 / 窗+书桌(椅面向北) / 矮斗柜(上挂布告板) / 大床(床头贴北墙)
+    # 西墙后→前＝书架(背贴西墙) / 立式钢琴(背贴西墙, 琴键朝室内) / 入口房门
+    # 中央与东前侧留出完整宽敞的活动地毯区，绝无家具悬空或堵门
     "my_home": [
-        {"token": "[窗户]", "kind": "window", "x": 0.50, "y": 0.00, "w": 0.30, "h": 0.06, "wall": "north"},
-        {"token": "[衣柜]", "kind": "wardrobe", "x": 0.18, "y": 0.10, "w": 0.20, "h": 0.14, "wall": "north"},
-        {"token": "[书架]", "kind": "bookshelf", "x": 0.82, "y": 0.09, "w": 0.20, "h": 0.12, "wall": "north"},
-        {"token": "[储物柜]", "kind": "cabinet", "x": 0.09, "y": 0.31, "w": 0.14, "h": 0.18, "wall": "west"},
-        {"token": "[布告板]", "kind": "board", "x": 0.02, "y": 0.52, "w": 0.04, "h": 0.16, "wall": "west"},
-        {"token": "[墙边]", "kind": "wall", "x": 0.10, "y": 0.65, "w": 0.10, "h": 0.10, "wall": "west"},
-        {"token": "[门]", "kind": "door", "x": 0.00, "y": 0.82, "w": 0.06, "h": 0.18, "wall": "west"},
-        {"token": "[书桌]", "kind": "desk", "x": 0.50, "y": 0.21, "w": 0.26, "h": 0.13, "wall": ""},
-        {"token": "[椅子]", "kind": "chair", "x": 0.50, "y": 0.37, "w": 0.11, "h": 0.10, "wall": ""},
-        {"token": "[床]", "kind": "bed", "x": 0.80, "y": 0.45, "w": 0.25, "h": 0.33, "wall": ""},
-        {"token": "[钢琴]", "kind": "piano", "x": 0.38, "y": 0.78, "w": 0.24, "h": 0.14, "wall": ""},
+        {"token": "[窗户]", "kind": "window", "x": 0.405, "y": 0.00, "w": 0.27, "h": 0.06, "rot": 0, "wall": "north"},
+        {"token": "[衣柜]", "kind": "wardrobe", "x": 0.135, "y": 0.065, "w": 0.21, "h": 0.11, "rot": 0, "wall": "north"},
+        {"token": "[书桌]", "kind": "desk", "x": 0.405, "y": 0.08, "w": 0.26, "h": 0.12, "rot": 0, "wall": "north"},
+        {"token": "[椅子]", "kind": "chair", "x": 0.405, "y": 0.205, "w": 0.095, "h": 0.09, "rot": 180, "wall": ""},
+        {"token": "[布告板]", "kind": "board", "x": 0.615, "y": 0.00, "w": 0.12, "h": 0.04, "rot": 0, "wall": "north"},
+        {"token": "[储物柜]", "kind": "cabinet", "x": 0.615, "y": 0.065, "w": 0.12, "h": 0.11, "rot": 0, "wall": "north"},
+        {"token": "[床]", "kind": "bed", "x": 0.84, "y": 0.205, "w": 0.26, "h": 0.37, "rot": 0, "wall": "north"},
+        {"token": "[书架]", "kind": "bookshelf", "x": 0.06, "y": 0.285, "w": 0.10, "h": 0.21, "rot": 90, "wall": "west"},
+        {"token": "[钢琴]", "kind": "piano", "x": 0.065, "y": 0.555, "w": 0.11, "h": 0.24, "rot": 90, "wall": "west"},
+        {"token": "[墙边]", "kind": "wall", "x": 0.055, "y": 0.725, "w": 0.07, "h": 0.08, "rot": 90, "wall": "west"},
+        {"token": "[门]", "kind": "door", "x": 0.00, "y": 0.855, "w": 0.06, "h": 0.16, "rot": 90, "wall": "west"},
     ],
+    # 人设专属居室：与我的房间一致的真实建筑分区，茶几置于中央地毯区（不放布告板）
     "persona_home": [
-        {"token": "[窗台]", "kind": "window", "x": 0.50, "y": 0.00, "w": 0.28, "h": 0.06, "wall": "north"},
-        {"token": "[衣柜]", "kind": "wardrobe", "x": 0.18, "y": 0.10, "w": 0.20, "h": 0.14, "wall": "north"},
-        {"token": "[书架]", "kind": "bookshelf", "x": 0.82, "y": 0.09, "w": 0.20, "h": 0.12, "wall": "north"},
-        {"token": "[储物柜]", "kind": "cabinet", "x": 0.09, "y": 0.31, "w": 0.14, "h": 0.18, "wall": "west"},
-        {"token": "[墙边]", "kind": "wall", "x": 0.09, "y": 0.56, "w": 0.10, "h": 0.12, "wall": "west"},
-        {"token": "[门]", "kind": "door", "x": 0.00, "y": 0.82, "w": 0.06, "h": 0.18, "wall": "west"},
-        {"token": "[书桌]", "kind": "desk", "x": 0.50, "y": 0.21, "w": 0.25, "h": 0.13, "wall": ""},
-        {"token": "[椅子]", "kind": "chair", "x": 0.50, "y": 0.37, "w": 0.11, "h": 0.10, "wall": ""},
-        {"token": "[茶几]", "kind": "table", "x": 0.31, "y": 0.51, "w": 0.16, "h": 0.12, "wall": ""},
-        {"token": "[床]", "kind": "bed", "x": 0.79, "y": 0.47, "w": 0.26, "h": 0.32, "wall": ""},
-        {"token": "[钢琴]", "kind": "piano", "x": 0.40, "y": 0.78, "w": 0.24, "h": 0.14, "wall": ""},
+        {"token": "[窗台]", "kind": "window", "x": 0.405, "y": 0.00, "w": 0.27, "h": 0.06, "rot": 0, "wall": "north"},
+        {"token": "[衣柜]", "kind": "wardrobe", "x": 0.135, "y": 0.065, "w": 0.21, "h": 0.11, "rot": 0, "wall": "north"},
+        {"token": "[书桌]", "kind": "desk", "x": 0.405, "y": 0.08, "w": 0.26, "h": 0.12, "rot": 0, "wall": "north"},
+        {"token": "[椅子]", "kind": "chair", "x": 0.405, "y": 0.205, "w": 0.095, "h": 0.09, "rot": 180, "wall": ""},
+        {"token": "[储物柜]", "kind": "cabinet", "x": 0.615, "y": 0.065, "w": 0.12, "h": 0.11, "rot": 0, "wall": "north"},
+        {"token": "[床]", "kind": "bed", "x": 0.84, "y": 0.205, "w": 0.26, "h": 0.37, "rot": 0, "wall": "north"},
+        {"token": "[书架]", "kind": "bookshelf", "x": 0.06, "y": 0.285, "w": 0.10, "h": 0.21, "rot": 90, "wall": "west"},
+        {"token": "[钢琴]", "kind": "piano", "x": 0.065, "y": 0.555, "w": 0.11, "h": 0.24, "rot": 90, "wall": "west"},
+        {"token": "[墙边]", "kind": "wall", "x": 0.055, "y": 0.725, "w": 0.07, "h": 0.08, "rot": 90, "wall": "west"},
+        {"token": "[门]", "kind": "door", "x": 0.00, "y": 0.855, "w": 0.06, "h": 0.16, "rot": 90, "wall": "west"},
+        {"token": "[茶几]", "kind": "table", "x": 0.50, "y": 0.61, "w": 0.18, "h": 0.13, "rot": 0, "wall": ""},
     ],
+    # 公共客厅标准动线：宽落地窗占据北墙主采光面，右侧紧贴工作台书桌+面向书桌的椅子；
+    # 西墙依次排布共读书柜、立式钢琴(背贴西墙, 上方挂布告板)、入口房门；长沙发背靠落地窗面朝中央会客地毯
     "lounge": [
-        {"token": "[落地窗]", "kind": "window", "x": 0.46, "y": 0.00, "w": 0.46, "h": 0.06, "wall": "north"},
-        {"token": "[共读书柜]", "kind": "bookshelf", "x": 0.84, "y": 0.10, "w": 0.22, "h": 0.13, "wall": "north"},
-        {"token": "[布告板]", "kind": "board", "x": 0.02, "y": 0.32, "w": 0.04, "h": 0.18, "wall": "west"},
-        {"token": "[墙边]", "kind": "wall", "x": 0.09, "y": 0.56, "w": 0.10, "h": 0.12, "wall": "west"},
-        {"token": "[门]", "kind": "door", "x": 0.00, "y": 0.82, "w": 0.06, "h": 0.18, "wall": "west"},
-        {"token": "[长沙发]", "kind": "sofa", "x": 0.46, "y": 0.34, "w": 0.32, "h": 0.16, "wall": ""},
-        {"token": "[椅子]", "kind": "chair", "x": 0.24, "y": 0.47, "w": 0.12, "h": 0.11, "wall": ""},
-        {"token": "[书桌]", "kind": "desk", "x": 0.79, "y": 0.51, "w": 0.24, "h": 0.14, "wall": ""},
-        {"token": "[钢琴]", "kind": "piano", "x": 0.46, "y": 0.76, "w": 0.26, "h": 0.15, "wall": ""},
+        {"token": "[落地窗]", "kind": "window", "x": 0.42, "y": 0.00, "w": 0.48, "h": 0.06, "rot": 0, "wall": "north"},
+        {"token": "[书桌]", "kind": "desk", "x": 0.835, "y": 0.085, "w": 0.25, "h": 0.13, "rot": 0, "wall": "north"},
+        {"token": "[椅子]", "kind": "chair", "x": 0.835, "y": 0.22, "w": 0.095, "h": 0.095, "rot": 180, "wall": ""},
+        {"token": "[共读书柜]", "kind": "bookshelf", "x": 0.06, "y": 0.225, "w": 0.105, "h": 0.24, "rot": 90, "wall": "west"},
+        {"token": "[布告板]", "kind": "board", "x": 0.00, "y": 0.525, "w": 0.04, "h": 0.18, "rot": 90, "wall": "west"},
+        {"token": "[钢琴]", "kind": "piano", "x": 0.065, "y": 0.525, "w": 0.11, "h": 0.25, "rot": 90, "wall": "west"},
+        {"token": "[墙边]", "kind": "wall", "x": 0.055, "y": 0.72, "w": 0.07, "h": 0.08, "rot": 90, "wall": "west"},
+        {"token": "[门]", "kind": "door", "x": 0.00, "y": 0.855, "w": 0.06, "h": 0.16, "rot": 90, "wall": "west"},
+        {"token": "[长沙发]", "kind": "sofa", "x": 0.46, "y": 0.295, "w": 0.34, "h": 0.15, "rot": 0, "wall": ""},
     ],
 }
 
@@ -630,7 +636,7 @@ def derive_room_layout(room: dict) -> dict:
                 "y": round(float(tpl["y"]), 3),
                 "w": round(float(tpl["w"]), 3),
                 "h": round(float(tpl["h"]), 3),
-                "rot": 0,
+                "rot": int(tpl.get("rot") or 0),
                 "wall": str(tpl.get("wall") or ""),
                 "desc": str(fac.get("desc") or ""),
             })
@@ -4581,8 +4587,8 @@ def build_room_review_prompt(theme: str, desc: str, room: dict, *, is_renovate: 
         "}\n"
         "审查标准：\n"
         "1. 家具是否重叠、穿模、挤出边界、挡住门或挡住窗。\n"
-        "2. 门、窗与贴墙高家具（衣柜/书架/储物柜/布告板）优先贴 north(y=0) 或 west(x=0) 立墙，避免放在前沿 south/east 遮挡视线或漂浮。\n"
-        "3. 空间走道与中央区域是否通畅舒展，椅子/茶几等配套是否就近合理。\n"
+        "2. 像真实住人的房间：床头必须贴墙、钢琴/书架/衣柜/储物柜背面必须贴墙（北墙 rot=0 朝南 +y，西墙 rot=90 朝东 +x），书桌优先靠窗贴墙配椅子（rot=180 朝北），门前留足开门走道，中央活动区宽敞通透，绝不能把钢琴或床孤零零横插在房间正中间。\n"
+        "3. 空间走道与中央区域是否通畅舒展，矮柜/椅子/茶几等配套是否就近合理。\n"
         "4. 用户点名要求的位置、角落与设施是否落实，floor_tone 与房间氛围是否协调。\n"
         "5. 若 ok=true 且没有明显瑕疵（score>=8），可省略 layout；若 ok=false，必须给出修正后的完整 layout，且 token 须保留当前 facilities 中全部已有设施。"
     )

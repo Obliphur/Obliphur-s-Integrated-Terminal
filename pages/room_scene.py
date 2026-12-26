@@ -108,6 +108,13 @@ html[data-theme-name="serene_dark"] .scene-stage {
   stroke: var(--accent) !important;
   stroke-width: 1.8 !important;
 }
+.rs-item:hover .rs-wall-zone,
+.rs-item.is-hovered .rs-wall-zone,
+.scene-stage.is-preview .rs-wall-zone {
+  opacity: 0.16 !important;
+  stroke: var(--accent) !important;
+  stroke-dasharray: 4 3;
+}
 .rs-item-label {
   opacity: 0;
   pointer-events: none;
@@ -421,7 +428,7 @@ SCENE_JS = r"""
     el("stop", { offset: "100%", "stop-color": "rgba(255,204,126,0)" }, lampGrad);
   }
 
-  function drawIsoFloorDetails(parent, pal) {
+  function drawIsoFloorDetails(parent, pal, state) {
     // 地板质感线条
     if (pal.tone === "wood") {
       const n = 10;
@@ -454,18 +461,23 @@ SCENE_JS = r"""
       }
     }
 
-    // 中央编织地毯（温和低对比，让家具之间形成呼吸感）
+    // 中央编织地毯：严格铺在中央活动区，避免压在家具脚下显得杂乱
+    const style = (state && state.layout && state.layout.style) || "room";
+    const rx0 = style === "lounge" ? 0.24 : 0.23;
+    const ry0 = style === "lounge" ? 0.45 : 0.39;
+    const rx1 = style === "lounge" ? 0.72 : 0.67;
+    const ry1 = style === "lounge" ? 0.81 : 0.77;
     el("polygon", {
-      points: pts([iso(0.28, 0.36, 0.5), iso(0.66, 0.36, 0.5), iso(0.66, 0.72, 0.5), iso(0.28, 0.72, 0.5)]),
-      fill: pal.rugFill, stroke: pal.rugBorder, "stroke-width": 1.2, opacity: 0.9,
+      points: pts([iso(rx0, ry0, 0.5), iso(rx1, ry0, 0.5), iso(rx1, ry1, 0.5), iso(rx0, ry1, 0.5)]),
+      fill: pal.rugFill, stroke: pal.rugBorder, "stroke-width": 1.15, opacity: 0.92,
     }, parent);
     el("polygon", {
-      points: pts([iso(0.31, 0.39, 0.6), iso(0.63, 0.39, 0.6), iso(0.63, 0.69, 0.6), iso(0.31, 0.69, 0.6)]),
-      fill: "none", stroke: pal.rugBorder, "stroke-width": 0.9, "stroke-dasharray": "4 3", opacity: 0.55,
+      points: pts([iso(rx0 + 0.03, ry0 + 0.03, 0.6), iso(rx1 - 0.03, ry0 + 0.03, 0.6), iso(rx1 - 0.03, ry1 - 0.03, 0.6), iso(rx0 + 0.03, ry1 - 0.03, 0.6)]),
+      fill: "none", stroke: pal.rugBorder, "stroke-width": 0.85, "stroke-dasharray": "4 3", opacity: 0.52,
     }, parent);
   }
 
-  function drawIsoShell(svg, pal) {
+  function drawIsoShell(svg, pal, state) {
     const g = el("g", { class: "rs-shell" }, svg);
     // 接地悬影
     el("polygon", {
@@ -493,7 +505,7 @@ SCENE_JS = r"""
       points: pts([iso(0, 0, 0), iso(1, 0, 0), iso(1, 1, 0), iso(0, 1, 0)]),
       fill: pal.floorBase, stroke: pal.stroke, "stroke-width": 1,
     }, g);
-    drawIsoFloorDetails(g, pal);
+    drawIsoFloorDetails(g, pal, state);
 
     const H = ISO.wallH;
     const t = 0.036; // 归一化墙厚
@@ -781,76 +793,123 @@ SCENE_JS = r"""
     appendHoverLabel(g, lp[0], lp[1] - 4, it.label + (ds.locked ? " · 反锁" : ""), pal);
   }
 
+  function normRot(it) {
+    const r = ((Number(it.rot || 0) % 360) + 360) % 360;
+    if (r >= 45 && r < 135) return 90;
+    if (r >= 135 && r < 225) return 180;
+    if (r >= 225 && r < 315) return 270;
+    return it.wall === "west" ? 90 : 0;
+  }
+
   function drawFurnitureIso(g, it, pal, state, idPrefix) {
     const b = boundsOf(it);
     const kind = it.kind || "custom";
+    const rot = normRot(it);
     const wood = { top: pal.woodTop, left: pal.woodLeft, right: pal.woodRight };
     const woodD = { top: pal.woodDarkTop, left: pal.woodDarkLeft, right: pal.woodDarkRight };
     const white = { top: pal.whiteTop, left: pal.whiteLeft, right: pal.whiteRight };
     let labelPt = iso(b.cx, b.cy, 62);
 
     if (kind === "wardrobe") {
-      drawIsoFloorShadow(g, b.x0, b.y0, b.x1, b.y1, 0.018, pal);
-      drawIsoBox(g, b.x0, b.y0, b.x1, b.y1, 0, 98, wood, pal, { outline: true });
-      // 顶冠檐
-      drawIsoBox(g, b.x0 - 0.01, b.y0 - 0.008, b.x1 + 0.01, b.y1 + 0.01, 96, 103, woodD, pal, { sw: 0.8 });
-      // 双开柜门中缝与拉手
-      const xm = (b.x0 + b.x1) * 0.5;
-      const t = iso(xm, b.y1, 92), bt = iso(xm, b.y1, 6);
-      el("line", { x1: t[0], y1: t[1], x2: bt[0], y2: bt[1], stroke: pal.woodDarkRight, "stroke-width": 1.4 }, g);
-      const h1 = iso(xm - 0.018, b.y1 + 0.005, 50), h2 = iso(xm + 0.018, b.y1 + 0.005, 50);
-      el("line", { x1: h1[0], y1: h1[1] - 4, x2: h1[0], y2: h1[1] + 5, stroke: pal.gold, "stroke-width": 2.2, "stroke-linecap": "round" }, g);
-      el("line", { x1: h2[0], y1: h2[1] - 4, x2: h2[0], y2: h2[1] + 5, stroke: pal.gold, "stroke-width": 2.2, "stroke-linecap": "round" }, g);
+      drawIsoFloorShadow(g, b.x0, b.y0, b.x1, b.y1, 0.015, pal);
+      drawIsoBox(g, b.x0, b.y0, b.x1, b.y1, 0, 96, wood, pal, { outline: true });
+      drawIsoBox(g, b.x0 - 0.008, b.y0 - 0.006, b.x1 + 0.008, b.y1 + 0.008, 94, 101, woodD, pal, { sw: 0.8 });
+      if (rot === 90) {
+        const ym = (b.y0 + b.y1) * 0.5;
+        const t = iso(b.x1, ym, 90), bt = iso(b.x1, ym, 6);
+        el("line", { x1: t[0], y1: t[1], x2: bt[0], y2: bt[1], stroke: pal.woodDarkRight, "stroke-width": 1.3 }, g);
+        const h1 = iso(b.x1 + 0.004, ym - 0.018, 48), h2 = iso(b.x1 + 0.004, ym + 0.018, 48);
+        el("line", { x1: h1[0], y1: h1[1] - 4, x2: h1[0], y2: h1[1] + 5, stroke: pal.gold, "stroke-width": 2.2, "stroke-linecap": "round" }, g);
+        el("line", { x1: h2[0], y1: h2[1] - 4, x2: h2[0], y2: h2[1] + 5, stroke: pal.gold, "stroke-width": 2.2, "stroke-linecap": "round" }, g);
+      } else {
+        const xm = (b.x0 + b.x1) * 0.5;
+        const t = iso(xm, b.y1, 90), bt = iso(xm, b.y1, 6);
+        el("line", { x1: t[0], y1: t[1], x2: bt[0], y2: bt[1], stroke: pal.woodDarkRight, "stroke-width": 1.3 }, g);
+        const h1 = iso(xm - 0.018, b.y1 + 0.004, 48), h2 = iso(xm + 0.018, b.y1 + 0.004, 48);
+        el("line", { x1: h1[0], y1: h1[1] - 4, x2: h1[0], y2: h1[1] + 5, stroke: pal.gold, "stroke-width": 2.2, "stroke-linecap": "round" }, g);
+        el("line", { x1: h2[0], y1: h2[1] - 4, x2: h2[0], y2: h2[1] + 5, stroke: pal.gold, "stroke-width": 2.2, "stroke-linecap": "round" }, g);
+      }
       labelPt = iso(b.cx, b.cy, 108);
     } else if (kind === "cabinet") {
-      drawIsoFloorShadow(g, b.x0, b.y0, b.x1, b.y1, 0.016, pal);
-      drawIsoBox(g, b.x0, b.y0, b.x1, b.y1, 0, 70, wood, pal, { outline: true });
-      drawIsoBox(g, b.x0 - 0.008, b.y0 - 0.008, b.x1 + 0.008, b.y1 + 0.008, 69, 74, woodD, pal, { sw: 0.8 });
+      // 精致三层矮斗柜（与书桌/床协调，不再笨重如保险柜）
+      const cabH = 48;
+      drawIsoFloorShadow(g, b.x0, b.y0, b.x1, b.y1, 0.014, pal);
+      drawIsoBox(g, b.x0, b.y0, b.x1, b.y1, 0, cabH, wood, pal, { outline: true });
+      drawIsoBox(g, b.x0 - 0.006, b.y0 - 0.006, b.x1 + 0.006, b.y1 + 0.006, cabH - 1, cabH + 4, woodD, pal, { sw: 0.75 });
       const layers = (state && state.cabinet && state.cabinet.layers) || {};
       const keys = ["bottom", "middle", "top"];
       for (let i = 0; i < 3; i++) {
-        const z = 22 + i * 21;
-        const a = iso(b.x1 + 0.002, b.y0 + 0.014, z);
-        const c = iso(b.x1 + 0.002, b.y1 - 0.014, z);
-        el("line", { x1: a[0], y1: a[1], x2: c[0], y2: c[1], stroke: pal.woodDarkRight, "stroke-width": 1.1 }, g);
-        const handle = iso(b.x1 + 0.004, b.cy, z - 10);
-        el("circle", { cx: handle[0], cy: handle[1], r: 2.2, fill: pal.gold }, g);
-        // 有存储物时亮起柔和微点
-        if (Array.isArray(layers[keys[i]]) && layers[keys[i]].length > 0) {
-          const pip = iso(b.x1 + 0.005, b.y1 - 0.025, z - 10);
-          el("circle", { cx: pip[0], cy: pip[1], r: 2.7, fill: pal.accent }, g);
+        const z = 16 + i * 14;
+        if (rot === 90) {
+          const a = iso(b.x1 + 0.002, b.y0 + 0.012, z), c = iso(b.x1 + 0.002, b.y1 - 0.012, z);
+          el("line", { x1: a[0], y1: a[1], x2: c[0], y2: c[1], stroke: pal.woodDarkRight, "stroke-width": 1.0 }, g);
+          const handle = iso(b.x1 + 0.004, b.cy, z - 6);
+          el("circle", { cx: handle[0], cy: handle[1], r: 2.0, fill: pal.gold }, g);
+          if (Array.isArray(layers[keys[i]]) && layers[keys[i]].length > 0) {
+            const pip = iso(b.x1 + 0.005, b.y1 - 0.022, z - 6);
+            el("circle", { cx: pip[0], cy: pip[1], r: 2.4, fill: pal.accent }, g);
+          }
+        } else {
+          const a = iso(b.x0 + 0.012, b.y1 + 0.002, z), c = iso(b.x1 - 0.012, b.y1 + 0.002, z);
+          el("line", { x1: a[0], y1: a[1], x2: c[0], y2: c[1], stroke: pal.woodDarkRight, "stroke-width": 1.0 }, g);
+          const handle = iso(b.cx, b.y1 + 0.004, z - 6);
+          el("circle", { cx: handle[0], cy: handle[1], r: 2.0, fill: pal.gold }, g);
+          if (Array.isArray(layers[keys[i]]) && layers[keys[i]].length > 0) {
+            const pip = iso(b.x1 - 0.022, b.y1 + 0.005, z - 6);
+            el("circle", { cx: pip[0], cy: pip[1], r: 2.4, fill: pal.accent }, g);
+          }
         }
       }
-      labelPt = iso(b.cx, b.cy, 80);
+      labelPt = iso(b.cx, b.cy, cabH + 10);
     } else if (kind === "bookshelf") {
-      drawIsoFloorShadow(g, b.x0, b.y0, b.x1, b.y1, 0.016, pal);
-      drawIsoBox(g, b.x0, b.y0, b.x1, b.y1, 0, 96, woodD, pal, { outline: true });
-      // 朝向室内 (y = b.y1) 的书格凹面与书脊
-      el("polygon", {
-        points: pts([iso(b.x0 + 0.014, b.y1 + 0.002, 8), iso(b.x1 - 0.014, b.y1 + 0.002, 8), iso(b.x1 - 0.014, b.y1 + 0.002, 88), iso(b.x0 + 0.014, b.y1 + 0.002, 88)]),
-        fill: pal.dark ? "#1b2029" : "#4a3c32",
-      }, g);
+      drawIsoFloorShadow(g, b.x0, b.y0, b.x1, b.y1, 0.015, pal);
+      drawIsoBox(g, b.x0, b.y0, b.x1, b.y1, 0, 94, woodD, pal, { outline: true });
       const bookColors = pal.dark
         ? ["#7a8eb5", "#9c7ca8", "#b38e6d", "#6e9990", "#8e7b70", "#a6757f"]
         : ["#647aa6", "#9f7ea8", "#c29268", "#6d9d92", "#b36b6b", "#8a9a6d"];
-      for (let s = 0; s < 3; s++) {
-        const z = 12 + s * 26;
-        // 隔板
-        const sa = iso(b.x0 + 0.012, b.y1 + 0.004, z), sb = iso(b.x1 - 0.012, b.y1 + 0.004, z);
-        el("line", { x1: sa[0], y1: sa[1], x2: sb[0], y2: sb[1], stroke: pal.woodTop, "stroke-width": 2.4 }, g);
-        // 错落书脊
-        let bx = b.x0 + 0.018;
-        let idx = s * 5;
-        while (bx + 0.022 < b.x1 - 0.014) {
-          const bw = 0.016 + ((idx * 7) % 3) * 0.005;
-          const bh = 15 + ((idx * 11) % 4) * 2;
-          el("polygon", {
-            points: pts([iso(bx, b.y1 + 0.005, z + 1), iso(bx + bw, b.y1 + 0.005, z + 1), iso(bx + bw, b.y1 + 0.005, z + bh), iso(bx, b.y1 + 0.005, z + bh)]),
-            fill: bookColors[idx % bookColors.length],
-            stroke: "rgba(0,0,0,0.18)", "stroke-width": 0.45,
-          }, g);
-          bx += bw + 0.004;
-          idx++;
+      if (rot === 90) {
+        // 靠西墙：开口朝东 (+x)，书脊面向房间中央
+        el("polygon", {
+          points: pts([iso(b.x1 + 0.002, b.y0 + 0.014, 8), iso(b.x1 + 0.002, b.y1 - 0.014, 8), iso(b.x1 + 0.002, b.y1 - 0.014, 86), iso(b.x1 + 0.002, b.y0 + 0.014, 86)]),
+          fill: pal.dark ? "#1b2029" : "#4a3c32",
+        }, g);
+        for (let s = 0; s < 3; s++) {
+          const z = 12 + s * 25;
+          const sa = iso(b.x1 + 0.004, b.y0 + 0.012, z), sb = iso(b.x1 + 0.004, b.y1 - 0.012, z);
+          el("line", { x1: sa[0], y1: sa[1], x2: sb[0], y2: sb[1], stroke: pal.woodTop, "stroke-width": 2.3 }, g);
+          let by = b.y0 + 0.018, idx = s * 5 + 2;
+          while (by + 0.022 < b.y1 - 0.014) {
+            const bw = 0.015 + ((idx * 7) % 3) * 0.005;
+            const bh = 15 + ((idx * 11) % 4) * 2;
+            el("polygon", {
+              points: pts([iso(b.x1 + 0.005, by, z + 1), iso(b.x1 + 0.005, by + bw, z + 1), iso(b.x1 + 0.005, by + bw, z + bh), iso(b.x1 + 0.005, by, z + bh)]),
+              fill: bookColors[idx % bookColors.length], stroke: "rgba(0,0,0,0.18)", "stroke-width": 0.45,
+            }, g);
+            by += bw + 0.004;
+            idx++;
+          }
+        }
+      } else {
+        // 靠北墙：开口朝南 (+y)
+        el("polygon", {
+          points: pts([iso(b.x0 + 0.014, b.y1 + 0.002, 8), iso(b.x1 - 0.014, b.y1 + 0.002, 8), iso(b.x1 - 0.014, b.y1 + 0.002, 86), iso(b.x0 + 0.014, b.y1 + 0.002, 86)]),
+          fill: pal.dark ? "#1b2029" : "#4a3c32",
+        }, g);
+        for (let s = 0; s < 3; s++) {
+          const z = 12 + s * 25;
+          const sa = iso(b.x0 + 0.012, b.y1 + 0.004, z), sb = iso(b.x1 - 0.012, b.y1 + 0.004, z);
+          el("line", { x1: sa[0], y1: sa[1], x2: sb[0], y2: sb[1], stroke: pal.woodTop, "stroke-width": 2.3 }, g);
+          let bx = b.x0 + 0.018, idx = s * 5;
+          while (bx + 0.022 < b.x1 - 0.014) {
+            const bw = 0.016 + ((idx * 7) % 3) * 0.005;
+            const bh = 15 + ((idx * 11) % 4) * 2;
+            el("polygon", {
+              points: pts([iso(bx, b.y1 + 0.005, z + 1), iso(bx + bw, b.y1 + 0.005, z + 1), iso(bx + bw, b.y1 + 0.005, z + bh), iso(bx, b.y1 + 0.005, z + bh)]),
+              fill: bookColors[idx % bookColors.length], stroke: "rgba(0,0,0,0.18)", "stroke-width": 0.45,
+            }, g);
+            bx += bw + 0.004;
+            idx++;
+          }
         }
       }
       labelPt = iso(b.cx, b.cy, 102);
@@ -918,13 +977,20 @@ SCENE_JS = r"""
       drawIsoBox(g, b.x0 + 0.044, b.y0 + 0.052, b.x0 + 0.095, b.y0 + 0.085, 20, 33, white, pal, { sw: 0.65 });
       labelPt = iso(b.cx, b.cy, 50);
     } else if (kind === "chair") {
-      drawIsoFloorShadow(g, b.x0, b.y0, b.x1, b.y1, 0.012, pal);
+      drawIsoFloorShadow(g, b.x0, b.y0, b.x1, b.y1, 0.011, pal);
       const leg = [[b.x0 + 0.012, b.y0 + 0.012], [b.x1 - 0.012, b.y0 + 0.012], [b.x0 + 0.012, b.y1 - 0.012], [b.x1 - 0.012, b.y1 - 0.012]];
       for (const [lx, ly] of leg) {
         drawIsoBox(g, lx - 0.008, ly - 0.008, lx + 0.008, ly + 0.008, 0, 19, woodD, pal, { sw: 0.55 });
       }
       drawIsoBox(g, b.x0, b.y0, b.x1, b.y1, 18, 22, wood, pal, { outline: true });
-      drawIsoBox(g, b.x0, b.y0, b.x1, b.y0 + 0.018, 22, 42, wood, pal, { sw: 0.7 });
+      if (rot === 180) {
+        // 面向北墙书桌：靠背在南侧 (y = b.y1)
+        drawIsoBox(g, b.x0, b.y1 - 0.016, b.x1, b.y1, 22, 41, wood, pal, { sw: 0.7 });
+      } else if (rot === 90) {
+        drawIsoBox(g, b.x0, b.y0, b.x0 + 0.016, b.y1, 22, 41, wood, pal, { sw: 0.7 });
+      } else {
+        drawIsoBox(g, b.x0, b.y0, b.x1, b.y0 + 0.016, 22, 41, wood, pal, { sw: 0.7 });
+      }
       labelPt = iso(b.cx, b.cy, 48);
     } else if (kind === "table") {
       drawIsoFloorShadow(g, b.x0, b.y0, b.x1, b.y1, 0.014, pal);
@@ -939,66 +1005,84 @@ SCENE_JS = r"""
       el("circle", { cx: tp[0] + 10, cy: tp[1] + 2, r: 2.3, fill: pal.gold, stroke: pal.stroke, "stroke-width": 0.5 }, g);
       labelPt = iso(b.cx, b.cy, 38);
     } else if (kind === "piano") {
-      drawIsoFloorShadow(g, b.x0, b.y0, b.x1, b.y1, 0.018, pal);
+      drawIsoFloorShadow(g, b.x0, b.y0, b.x1, b.y1, 0.016, pal);
       const pno = { top: pal.pianoTop, left: pal.pianoLeft, right: pal.pianoRight };
-      // 琴体
-      drawIsoBox(g, b.x0, b.y0, b.x1, b.y0 + 0.078, 0, 66, pno, pal, { outline: true });
-      // 键盘台向前突出
-      drawIsoBox(g, b.x0 + 0.005, b.y0 + 0.068, b.x1 - 0.005, b.y1, 24, 34, pno, pal, { sw: 0.85 });
-      // 黑白琴键条
-      el("polygon", {
-        points: pts([iso(b.x0 + 0.015, b.y0 + 0.080, 35), iso(b.x1 - 0.015, b.y0 + 0.080, 35), iso(b.x1 - 0.015, b.y1 - 0.010, 35), iso(b.x0 + 0.015, b.y1 - 0.010, 35)]),
-        fill: "#f5f4ef", stroke: pal.stroke, "stroke-width": 0.55,
-      }, g);
-      const nKeys = 8;
-      for (let k = 1; k < nKeys; k++) {
-        if (k === 3 || k === 7) continue;
-        const kx = b.x0 + 0.015 + ((b.x1 - b.x0 - 0.03) * k) / nKeys;
-        const p1 = iso(kx, b.y0 + 0.081, 35.6), p2 = iso(kx, b.y0 + 0.112, 35.6);
-        el("line", { x1: p1[0], y1: p1[1], x2: p2[0], y2: p2[1], stroke: "#1f2430", "stroke-width": 2.4 }, g);
+      if (rot === 90) {
+        // 琴背严丝合缝贴西墙，琴键朝东 (+x) 面向房间中央！
+        const splitX = b.x0 + Math.min(0.068, (b.x1 - b.x0) * 0.60);
+        drawIsoBox(g, b.x0, b.y0, splitX, b.y1, 0, 64, pno, pal, { outline: true });
+        drawIsoBox(g, splitX - 0.008, b.y0 + 0.005, b.x1, b.y1 - 0.005, 24, 33, pno, pal, { sw: 0.85 });
+        el("polygon", {
+          points: pts([iso(splitX + 0.002, b.y0 + 0.014, 34), iso(b.x1 - 0.008, b.y0 + 0.014, 34), iso(b.x1 - 0.008, b.y1 - 0.014, 34), iso(splitX + 0.002, b.y1 - 0.014, 34)]),
+          fill: "#f5f4ef", stroke: pal.stroke, "stroke-width": 0.55,
+        }, g);
+        const nKeys = 9;
+        for (let k = 1; k < nKeys; k++) {
+          if (k === 3 || k === 7) continue;
+          const ky = b.y0 + 0.014 + ((b.y1 - b.y0 - 0.028) * k) / nKeys;
+          const p1 = iso(splitX + 0.003, ky, 34.6), p2 = iso(splitX + 0.028, ky, 34.6);
+          el("line", { x1: p1[0], y1: p1[1], x2: p2[0], y2: p2[1], stroke: "#1f2430", "stroke-width": 2.3 }, g);
+        }
+        // 乐谱页朝室内
+        el("polygon", {
+          points: pts([iso(splitX + 0.005, b.cy - 0.04, 44), iso(splitX + 0.005, b.cy + 0.04, 44), iso(splitX - 0.003, b.cy + 0.04, 60), iso(splitX - 0.003, b.cy - 0.04, 60)]),
+          fill: "#fbf7ec", stroke: pal.strokeSoft, "stroke-width": 0.65,
+        }, g);
+      } else {
+        drawIsoBox(g, b.x0, b.y0, b.x1, b.y0 + 0.072, 0, 64, pno, pal, { outline: true });
+        drawIsoBox(g, b.x0 + 0.005, b.y0 + 0.062, b.x1 - 0.005, b.y1, 24, 33, pno, pal, { sw: 0.85 });
+        el("polygon", {
+          points: pts([iso(b.x0 + 0.015, b.y0 + 0.074, 34), iso(b.x1 - 0.015, b.y0 + 0.074, 34), iso(b.x1 - 0.015, b.y1 - 0.010, 34), iso(b.x0 + 0.015, b.y1 - 0.010, 34)]),
+          fill: "#f5f4ef", stroke: pal.stroke, "stroke-width": 0.55,
+        }, g);
+        const nKeys = 8;
+        for (let k = 1; k < nKeys; k++) {
+          if (k === 3 || k === 7) continue;
+          const kx = b.x0 + 0.015 + ((b.x1 - b.x0 - 0.03) * k) / nKeys;
+          const p1 = iso(kx, b.y0 + 0.075, 34.6), p2 = iso(kx, b.y0 + 0.104, 34.6);
+          el("line", { x1: p1[0], y1: p1[1], x2: p2[0], y2: p2[1], stroke: "#1f2430", "stroke-width": 2.3 }, g);
+        }
+        el("polygon", {
+          points: pts([iso(b.cx - 0.04, b.y0 + 0.075, 44), iso(b.cx + 0.04, b.y0 + 0.075, 44), iso(b.cx + 0.04, b.y0 + 0.065, 60), iso(b.cx - 0.04, b.y0 + 0.065, 60)]),
+          fill: "#fbf7ec", stroke: pal.strokeSoft, "stroke-width": 0.65,
+        }, g);
       }
-      // 乐谱页
-      el("polygon", {
-        points: pts([iso(b.cx - 0.04, b.y0 + 0.082, 46), iso(b.cx + 0.04, b.y0 + 0.082, 46), iso(b.cx + 0.04, b.y0 + 0.072, 62), iso(b.cx - 0.04, b.y0 + 0.072, 62)]),
-        fill: "#fbf7ec", stroke: pal.strokeSoft, "stroke-width": 0.65,
-      }, g);
-      labelPt = iso(b.cx, b.cy, 74);
+      labelPt = iso(b.cx, b.cy, 72);
     } else if (kind === "board") {
       if (it.wall === "west") {
         const y0 = Math.max(0.10, b.y0), y1 = Math.min(0.88, b.y1);
         el("polygon", {
-          points: pts([iso(0.008, y0, 44), iso(0.008, y1, 44), iso(0.008, y1, 96), iso(0.008, y0, 96)]),
-          fill: pal.dark ? "#544638" : "#c7aa82", stroke: pal.woodDarkTop, "stroke-width": 2.6, class: "rs-outline",
+          points: pts([iso(0.008, y0, 78), iso(0.008, y1, 78), iso(0.008, y1, 120), iso(0.008, y0, 120)]),
+          fill: pal.dark ? "#544638" : "#c7aa82", stroke: pal.woodDarkTop, "stroke-width": 2.4, class: "rs-outline",
         }, g);
-        const notes = [[y0 + 0.025, 68, "#faf2dc"], [y0 + 0.075, 58, "#e6eef8"], [y0 + 0.055, 76, "#f7e3d4"]];
+        const notes = [[y0 + 0.025, 92, "#faf2dc"], [y0 + 0.078, 86, "#e6eef8"], [y0 + 0.056, 102, "#f7e3d4"]];
         for (const [ny, nz, nc] of notes) {
           if (ny + 0.032 < y1) {
             el("polygon", {
-              points: pts([iso(0.012, ny, nz), iso(0.012, ny + 0.032, nz), iso(0.012, ny + 0.032, nz + 14), iso(0.012, ny, nz + 14)]),
+              points: pts([iso(0.012, ny, nz), iso(0.012, ny + 0.032, nz), iso(0.012, ny + 0.032, nz + 12), iso(0.012, ny, nz + 12)]),
               fill: nc,
             }, g);
           }
         }
-        labelPt = iso(0.02, b.cy, 102);
+        labelPt = iso(0.02, b.cy, 126);
       } else {
-        const x0 = Math.max(0.10, b.x0), x1 = Math.min(0.88, b.x1);
+        const x0 = Math.max(0.08, b.x0), x1 = Math.min(0.92, b.x1);
         el("polygon", {
-          points: pts([iso(x0, 0.008, 44), iso(x1, 0.008, 44), iso(x1, 0.008, 96), iso(x0, 0.008, 96)]),
-          fill: pal.dark ? "#544638" : "#c7aa82", stroke: pal.woodDarkTop, "stroke-width": 2.6, class: "rs-outline",
+          points: pts([iso(x0, 0.008, 66), iso(x1, 0.008, 66), iso(x1, 0.008, 108), iso(x0, 0.008, 108)]),
+          fill: pal.dark ? "#544638" : "#c7aa82", stroke: pal.woodDarkTop, "stroke-width": 2.4, class: "rs-outline",
         }, g);
-        labelPt = iso(b.cx, 0.02, 102);
+        const n1 = x0 + (x1 - x0) * 0.16, n2 = x0 + (x1 - x0) * 0.54;
+        el("polygon", { points: pts([iso(n1, 0.012, 78), iso(n1 + 0.03, 0.012, 78), iso(n1 + 0.03, 0.012, 92), iso(n1, 0.012, 92)]), fill: "#faf2dc" }, g);
+        el("polygon", { points: pts([iso(n2, 0.012, 86), iso(n2 + 0.028, 0.012, 86), iso(n2 + 0.028, 0.012, 100), iso(n2, 0.012, 100)]), fill: "#e6eef8" }, g);
+        labelPt = iso(b.cx, 0.02, 114);
       }
     } else if (kind === "wall") {
-      // 柔和靠墙区域指示带，提示可点击靠墙互动
+      // 极度克制的隐形可点击墙边热区（平时融入房间不打扰，悬停/验收时轻描提示）
       el("polygon", {
         points: pts([iso(b.x0, b.y0, 0.8), iso(b.x1, b.y0, 0.8), iso(b.x1, b.y1, 0.8), iso(b.x0, b.y1, 0.8)]),
-        fill: pal.accent, opacity: 0.14, stroke: pal.accent, "stroke-width": 1.1, "stroke-dasharray": "4 3", class: "rs-outline",
+        fill: pal.accent, opacity: 0.001, stroke: "transparent", "stroke-width": 1.2, class: "rs-outline rs-wall-zone",
       }, g);
-      if (it.wall === "west") {
-        const w1 = iso(0.012, b.y0, 34), w2 = iso(0.012, b.y1, 34);
-        el("line", { x1: w1[0], y1: w1[1], x2: w2[0], y2: w2[1], stroke: pal.accent, "stroke-width": 2.2, opacity: 0.45 }, g);
-      }
-      labelPt = iso(b.cx, b.cy, 38);
+      labelPt = iso(b.cx, b.cy, 28);
     } else {
       // 通用精致底座（兼容 AI 新建的望远镜/花架/工作台等任意设施）
       drawIsoFloorShadow(g, b.x0, b.y0, b.x1, b.y1, 0.012, pal);
@@ -1044,11 +1128,16 @@ SCENE_JS = r"""
       const gy = PLAN.y + (PLAN.h * i) / 6;
       el("line", { x1: PLAN.x, y1: gy, x2: PLAN.x + PLAN.w, y2: gy, stroke: pal.floorLine, "stroke-width": 1 }, shell);
     }
-    // 中心地毯
+    // 中心地毯（对齐等距屋的中央活动区）
+    const pStyle = (state && state.layout && state.layout.style) || "room";
+    const prx0 = pStyle === "lounge" ? 0.24 : 0.23;
+    const pry0 = pStyle === "lounge" ? 0.45 : 0.39;
+    const prx1 = pStyle === "lounge" ? 0.72 : 0.67;
+    const pry1 = pStyle === "lounge" ? 0.81 : 0.77;
     el("rect", {
-      x: PLAN.x + PLAN.w * 0.28, y: PLAN.y + PLAN.h * 0.36,
-      width: PLAN.w * 0.38, height: PLAN.h * 0.36, rx: 4,
-      fill: pal.rugFill, stroke: pal.rugBorder, "stroke-width": 1.2, "stroke-dasharray": "5 4",
+      x: PLAN.x + PLAN.w * prx0, y: PLAN.y + PLAN.h * pry0,
+      width: PLAN.w * (prx1 - prx0), height: PLAN.h * (pry1 - pry0), rx: 4,
+      fill: pal.rugFill, stroke: pal.rugBorder, "stroke-width": 1.1, "stroke-dasharray": "5 4",
     }, shell);
 
     const ds = doorStateSummary(state);
@@ -1114,15 +1203,17 @@ SCENE_JS = r"""
         };
         const isWallZone = it.kind === "wall";
         const isThinBoard = it.kind === "board" && (it.wall === "west" || it.wall === "east");
+        const isNorthBoard = it.kind === "board" && it.wall === "north";
+        const rot = normRot(it);
         el("rect", {
-          x: px, y: py, width: pw, height: ph, rx: it.kind === "table" ? 10 : 5,
-          fill: isWallZone ? "rgba(120,150,210,0.12)" : (fillMap[it.kind] || pal.woodTop),
-          stroke: isWallZone ? pal.accent : pal.stroke,
-          "stroke-width": 1.3,
-          "stroke-dasharray": isWallZone ? "4 3" : null,
+          x: px, y: isNorthBoard ? PLAN.y - 6 : py, width: pw, height: isNorthBoard ? 10 : ph, rx: it.kind === "table" ? 10 : 5,
+          fill: isWallZone ? "rgba(120,150,210,0.06)" : (fillMap[it.kind] || pal.woodTop),
+          stroke: isWallZone ? "rgba(120,150,210,0.38)" : pal.stroke,
+          "stroke-width": 1.2,
+          "stroke-dasharray": isWallZone ? "3 3" : null,
           class: "rs-outline",
         }, g);
-        // 建筑平面细节纹理
+        // 建筑平面细节纹理（同步支持 rot=90/180 朝向）
         if (it.kind === "bed") {
           el("rect", { x: px + 6, y: py + 6, width: pw - 12, height: Math.min(28, ph * 0.24), rx: 3, fill: pal.whiteTop, stroke: pal.strokeSoft, "stroke-width": 0.9 }, g);
           el("rect", { x: px + 10, y: py + 10, width: (pw - 26) * 0.5, height: 18, rx: 3, fill: "#ffffff", opacity: 0.72 }, g);
@@ -1138,9 +1229,16 @@ SCENE_JS = r"""
           el("circle", { cx: cx + 5, cy: py + ph - 9, r: 2.2, fill: pal.gold }, g);
         } else if (it.kind === "bookshelf") {
           const bcols = ["#7a8eb5", "#9f7ea8", "#c29268", "#6d9d92", "#b36b6b", "#8a9a6d"];
-          const nBooks = Math.max(4, Math.floor((pw - 14) / 14));
-          for (let bi = 0; bi < nBooks; bi++) {
-            el("rect", { x: px + 8 + bi * 13, y: py + 7, width: 9, height: ph - 14, rx: 1.5, fill: bcols[bi % bcols.length], opacity: 0.86 }, g);
+          if (rot === 90) {
+            const nBooks = Math.max(4, Math.floor((ph - 14) / 13));
+            for (let bi = 0; bi < nBooks; bi++) {
+              el("rect", { x: px + 7, y: py + 8 + bi * 12, width: pw - 14, height: 8.5, rx: 1.5, fill: bcols[bi % bcols.length], opacity: 0.86 }, g);
+            }
+          } else {
+            const nBooks = Math.max(4, Math.floor((pw - 14) / 14));
+            for (let bi = 0; bi < nBooks; bi++) {
+              el("rect", { x: px + 8 + bi * 13, y: py + 7, width: 9, height: ph - 14, rx: 1.5, fill: bcols[bi % bcols.length], opacity: 0.86 }, g);
+            }
           }
         } else if (it.kind === "desk") {
           el("rect", { x: cx - 18, y: cy - 10, width: 32, height: 22, rx: 2, fill: "#faf5ea", stroke: pal.strokeSoft, "stroke-width": 0.7 }, g);
@@ -1149,33 +1247,48 @@ SCENE_JS = r"""
             el("rect", { x: px + pw - 20, y: py + 8, width: 14, height: 10, rx: 1.5, fill: "#faf3e3", stroke: pal.gold, "stroke-width": 1.1 }, g);
           }
         } else if (it.kind === "piano") {
-          el("rect", { x: px + 8, y: py + ph - 14, width: pw - 16, height: 9, rx: 1.5, fill: "#f5f4ef" }, g);
-          for (let k = 1; k < 8; k++) {
-            if (k === 3 || k === 7) continue;
-            const kx = px + 8 + ((pw - 16) * k) / 8;
-            el("line", { x1: kx, y1: py + ph - 14, x2: kx, y2: py + ph - 8, stroke: "#1f2430", "stroke-width": 2.4 }, g);
+          if (rot === 90) {
+            el("rect", { x: px + pw - 14, y: py + 8, width: 9, height: ph - 16, rx: 1.5, fill: "#f5f4ef" }, g);
+            for (let k = 1; k < 8; k++) {
+              if (k === 3 || k === 7) continue;
+              const ky = py + 8 + ((ph - 16) * k) / 8;
+              el("line", { x1: px + pw - 14, y1: ky, x2: px + pw - 8, y2: ky, stroke: "#1f2430", "stroke-width": 2.3 }, g);
+            }
+          } else {
+            el("rect", { x: px + 8, y: py + ph - 14, width: pw - 16, height: 9, rx: 1.5, fill: "#f5f4ef" }, g);
+            for (let k = 1; k < 8; k++) {
+              if (k === 3 || k === 7) continue;
+              const kx = px + 8 + ((pw - 16) * k) / 8;
+              el("line", { x1: kx, y1: py + ph - 14, x2: kx, y2: py + ph - 8, stroke: "#1f2430", "stroke-width": 2.3 }, g);
+            }
           }
         } else if (it.kind === "cabinet") {
-          el("line", { x1: px + 6, y1: py + ph * 0.33, x2: px + pw - 6, y2: py + ph * 0.33, stroke: pal.woodDarkRight, "stroke-width": 0.9 }, g);
-          el("line", { x1: px + 6, y1: py + ph * 0.66, x2: px + pw - 6, y2: py + ph * 0.66, stroke: pal.woodDarkRight, "stroke-width": 0.9 }, g);
+          el("line", { x1: px + 6, y1: py + ph * 0.5, x2: px + pw - 6, y2: py + ph * 0.5, stroke: pal.woodDarkRight, "stroke-width": 0.9 }, g);
           ["top", "middle", "bottom"].forEach((k, idx) => {
             if (Array.isArray(cabLayers[k]) && cabLayers[k].length > 0) {
-              el("circle", { cx: px + pw - 10, cy: py + 12 + idx * (ph * 0.32), r: 3.4, fill: pal.accent }, g);
+              el("circle", { cx: px + pw - 9, cy: py + 10 + idx * (ph * 0.3), r: 3.1, fill: pal.accent }, g);
             }
           });
+        } else if (it.kind === "chair") {
+          if (rot === 180) {
+            el("line", { x1: px + 5, y1: py + ph - 4, x2: px + pw - 5, y2: py + ph - 4, stroke: pal.woodDarkRight, "stroke-width": 2.2 }, g);
+          } else {
+            el("line", { x1: px + 5, y1: py + 4, x2: px + pw - 5, y2: py + 4, stroke: pal.woodDarkRight, "stroke-width": 2.2 }, g);
+          }
         } else if (it.kind === "table") {
           el("circle", { cx: cx - 6, cy: cy, r: 5.5, fill: pal.whiteTop, stroke: pal.strokeSoft, "stroke-width": 0.8 }, g);
           el("circle", { cx: cx + 9, cy: cy + 3, r: 2.8, fill: pal.gold }, g);
         }
 
-        if (isThinBoard) {
-          // 竖挂布告板不在窄框里挤爆文字，改用悬停标签
-          appendHoverLabel(g, px + pw + 26, cy + 12, it.label, pal);
+        if (isThinBoard || isNorthBoard) {
+          appendHoverLabel(g, isNorthBoard ? cx : px + pw + 26, isNorthBoard ? PLAN.y - 10 : cy + 12, it.label, pal);
         } else {
-          const ly = (it.kind === "desk" || it.kind === "piano" || it.kind === "bookshelf") ? py + ph + 13 : cy + 4;
+          const ly = it.kind === "desk"
+            ? py + 15
+            : ((it.kind === "piano" || it.kind === "bookshelf") ? py + ph + 13 : cy + 4);
           const lbl = el("text", {
             x: cx, y: Math.min(PLAN.y + PLAN.h - 4, ly), "text-anchor": "middle", "font-size": 10.5, "font-weight": 600,
-            fill: it.kind === "wall" ? pal.accent : pal.text,
+            fill: it.kind === "wall" ? pal.textDim : pal.text,
             style: "pointer-events:none",
           }, g);
           lbl.textContent = it.label;
@@ -1209,9 +1322,13 @@ SCENE_JS = r"""
     if (hit.wall === "south") return { x: hit.x, y: Math.max(0.16, hit.y - hit.h * 0.5 - 0.09) };
     if (hit.wall === "west") return { x: Math.min(0.84, hit.x + hit.w * 0.5 + 0.09), y: hit.y };
     if (hit.wall === "east") return { x: Math.max(0.16, hit.x - hit.w * 0.5 - 0.09), y: hit.y };
-    if (hit.kind === "bed") return { x: Math.max(0.18, hit.x - hit.w * 0.5 - 0.08), y: hit.y };
-    if (hit.kind === "desk") return { x: Math.max(0.18, hit.x - hit.w * 0.42), y: Math.min(0.84, hit.y + hit.h * 0.5 + 0.08) };
-    if (hit.kind === "piano") return { x: hit.x, y: Math.min(0.91, hit.y + hit.h * 0.5 + 0.06) };
+    if (hit.kind === "bed") return { x: Math.max(0.18, hit.x - hit.w * 0.5 - 0.08), y: Math.min(0.76, hit.y + 0.06) };
+    if (hit.kind === "desk") return { x: Math.max(0.18, hit.x - hit.w * 0.36), y: Math.min(0.84, hit.y + hit.h * 0.5 + 0.09) };
+    if (hit.kind === "piano") {
+      if (normRot(hit) === 90) return { x: Math.min(0.84, hit.x + hit.w * 0.5 + 0.08), y: hit.y };
+      return { x: hit.x, y: Math.min(0.91, hit.y + hit.h * 0.5 + 0.06) };
+    }
+    if (hit.kind === "bookshelf" && normRot(hit) === 90) return { x: Math.min(0.84, hit.x + hit.w * 0.5 + 0.08), y: hit.y };
     if (hit.kind === "chair") return { x: Math.min(0.86, hit.x + 0.02), y: Math.min(0.86, hit.y + hit.h * 0.5 + 0.07) };
     return { x: hit.x, y: Math.min(0.86, hit.y + hit.h * 0.5 + 0.06) };
   }
@@ -1444,7 +1561,7 @@ SCENE_JS = r"""
 
   function drawIsoScene(svg, state, pal, light, callbacks, idPrefix) {
     svg.setAttribute("viewBox", "68 12 684 516");
-    drawIsoShell(svg, pal);
+    drawIsoShell(svg, pal, state);
     const beamLayer = el("g", { class: "rs-beams", style: "pointer-events:none" }, svg);
     const items = (state.layout && Array.isArray(state.layout.items)) ? state.layout.items : [];
 
