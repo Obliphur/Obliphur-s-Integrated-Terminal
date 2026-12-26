@@ -903,6 +903,14 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .start:hover:not(:disabled){background:var(--start-hover)}
 .start.off{background:var(--start-off);color:var(--start-off-text);cursor:default}
 .last{color:var(--dim);font-size:12px;padding:0 4px;flex-shrink:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rules-details{margin-left:auto;background:var(--rules);border:1px solid var(--rules-rim);border-radius:6px;padding:4px 10px;font-size:11.5px;color:var(--dim);max-width:44%}
+.rules-details>summary{cursor:pointer;color:var(--danger);font-weight:700;list-style:none}
+.rules-details>summary::-webkit-details-marker{display:none}
+.rules-details[open]>summary{margin-bottom:4px}
+.board-fold>summary{cursor:pointer;color:var(--dim);font-size:12px;padding:6px 10px;background:var(--bar);border-radius:6px;margin-bottom:6px;user-select:none}
+html[data-contract-state="invite"] .board-wrap .board{opacity:.55;pointer-events:none}
+html[data-contract-state="active"] .board-fold:not([open]) .board{display:none}
+html[data-contract-state="done"] .last{padding:8px 12px;border-radius:6px;background:var(--bar);color:var(--text);font-size:13px;white-space:pre-wrap}
 .hidden{display:none!important}
 html[data-pixel="1"] .tile-mark,html[data-pixel="1"] .tile-name,html[data-pixel="1"] .band-title,html[data-pixel="1"] .band-sub{font-size:14px}
 html[data-pixel="1"] .tile{width:108px;height:94px}
@@ -928,7 +936,7 @@ html[data-pixel="1"] .combo-name{font-size:16px}
     <div class="title" id="title"></div>
     <div class="brand" id="brand"></div>
     <div class="head-state" id="state"></div>
-    <div class="rules"><span class="rule-title">合约期间</span><br><span id="rules"></span></div>
+    <details class="rules-details"><summary>规则</summary><span id="rules"></span></details>
   </div>
   <div class="line"></div>
   <div id="live" class="live hidden">
@@ -939,17 +947,20 @@ html[data-pixel="1"] .combo-name{font-size:16px}
     <div id="recRow" class="live-sub hidden" style="display:flex;align-items:center;gap:10px;color:var(--danger);font-weight:700"><span id="recText"></span><button id="stopRec" class="hidden" style="margin-left:auto"></button></div>
   </div>
   <div class="board-wrap">
-    <div class="board">
-      <div class="band">
-        <div class="band-titles">
-          <div id="bandTitle" class="band-title">CONTRACT LIST</div>
-          <div id="bandSub" class="band-sub">可选词条</div>
+    <details id="boardFold" class="board-fold" open>
+      <summary id="boardFoldLabel">词条板</summary>
+      <div class="board">
+        <div class="band">
+          <div class="band-titles">
+            <div id="bandTitle" class="band-title">CONTRACT LIST</div>
+            <div id="bandSub" class="band-sub">可选词条</div>
+          </div>
+          <div class="nav"><button id="prev">◀</button><span id="page"></span><button id="next">▶</button></div>
         </div>
-        <div class="nav"><button id="prev">◀</button><span id="page"></span><button id="next">▶</button></div>
+        <div id="tiles" class="tiles"></div>
+        <div id="combos" class="combo-grid hidden"></div>
       </div>
-      <div id="tiles" class="tiles"></div>
-      <div id="combos" class="combo-grid hidden"></div>
-    </div>
+    </details>
     <div id="selected" class="selected"></div>
   </div>
   <div id="last" class="last"></div>
@@ -978,7 +989,18 @@ async function act(type,extra={}){
 }
 function render(s){
   if(!s)return;
+  const wasActive=curActive;
   curActive=!!s.active;
+  const inv=!!s.invite&&!s.active;
+  const cState=s.active?'active':(inv?'invite':(s.last?'done':'idle'));
+  document.documentElement.dataset.contractState=cState;
+  const fold=$('boardFold');
+  if(fold){
+    if(s.active&&!wasActive)fold.open=false;
+    else if(!s.active&&wasActive)fold.open=true;
+    const fl=$('boardFoldLabel');
+    if(fl)fl.textContent=s.active?'查看词条板（进行中只读）':(inv?'联合邀请词条（不可修改）':'词条板');
+  }
   css(s.colors);
   document.documentElement.dataset.pixel=s.pixel?'1':'0';
   $('tag').textContent=s.tag||'';
@@ -1009,7 +1031,6 @@ function render(s){
   $('info').textContent=s.info||'';
   $('block').textContent=s.block||'';
   $('last').textContent=s.last||'';
-  const inv=!!s.invite&&!s.active;
   $('invBox').classList.toggle('hidden',!inv);
   $('invBox').style.display=inv?'flex':'none';
   $('accept').textContent=s.accept_label||'接受';

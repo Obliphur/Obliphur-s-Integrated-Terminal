@@ -84,8 +84,6 @@ class SettingsModel(SettingsPage):
         if self.username_get and self.username_set:
             cards.append(dict(title='用户名', rows=[dict(kind='text', label='用户名', id='username',
                                                        value=str(self.username_get() or ''))]))
-        if self.ach_store is not None:
-            cards.append(dict(title='成就', rows=[button('achievements', f'已达成 {len(self.ach_store.unlocked)} · 查看成就')]))
         u = self.updater
         if u is not None:
             status = {'checking': '正在检查…', 'latest': '已是最新版本', 'available': f'发现新版本 {u.latest_text}',
@@ -97,6 +95,8 @@ class SettingsModel(SettingsPage):
                 rows.append(button('install', '立即更新'))
             rows += [button('relay', '发给其他设备'), button('releases', '发布页')]
             cards.append(dict(title=f'当前版本 {config.APP_VERSION}', rows=rows))
+        if getattr(self, 'on_open_reset', None):
+            cards.append(dict(title='数据重置', rows=[dict(id='open_reset', label='重置并清除数据…', kind='button', danger=True)]))
         return cards
 
     def _field_options(self, key):
@@ -144,8 +144,8 @@ class SettingsModel(SettingsPage):
             yield 'basic', 'end_setup', '结束配置期', ''
         if self.username_get and self.username_set:
             yield 'basic', 'username', '用户名', ''
-        if self.ach_store is not None:
-            yield 'basic', 'achievements', '成就', ''
+        if getattr(self, 'on_open_reset', None):
+            yield 'basic', 'open_reset', '重置并清除数据', '重置 清空 删除数据'
         if self.sync is not None:
             yield 'basic', 'sync.address', '设备同步', '绑定 设备地址'
         if self.updater is not None:
@@ -158,11 +158,13 @@ class SettingsModel(SettingsPage):
             yield 'models', 'models.api', '新增/修改 AI 配置', 'API'
             for role, title in _MODELS:
                 yield 'models', 'models.' + role, title, ''
-            for key, label in [('persona', '当前人设'), ('primary_persona', '主人设与伴侣设定'),
+            for key, label in [('persona', '人设管理'), ('primary_persona', '主人设与伴侣设定'),
                                ('user_profile', '身份背景'), ('answer_images', '解答图片'),
                                ('pro_lang', '主动谈话语言'), ('sched_follow', '日程跟随'),
-                               ('room_npc_chat', '情景房间 · 角色对话'), ('show_avatar', '显示头像')]:
-                yield 'comm', key, label, ''
+                               ('room_npc_chat', '情景房间 · 角色对话'),
+                               ('room_npc_interval', '触发间隔'), ('room_npc_prob', '每次触发概率'),
+                               ('room_npc_idle_min', '注意力半衰期'), ('show_avatar', '显示头像')]:
+                yield 'comm', key, label, '高级参数' if key.startswith('room_npc_') and key != 'room_npc_chat' else ''
             yield 'extra', 'voice.settings', 'AI 语音配置', ''
         yield 'basic', 'external.choose', '外部软件安装位置', ''
         yield 'record', 'camera.pick', '选择摄像头', '录像 目光'
@@ -283,7 +285,8 @@ class SettingsModel(SettingsPage):
                 import updater
                 webbrowser.open(updater.RELEASES_PAGE)
                 return True
-            callbacks = dict(achievements=self.open_achievements, check=self.on_update_check,
+            callbacks = dict(achievements=self.open_achievements, open_reset=getattr(self, 'on_open_reset', None),
+                             check=self.on_update_check,
                              relay=self.on_update_relay, end_setup=self._end_setup if self.sm.in_setup() else None,
                              install=self.on_update_install if self.updater and self.updater.state=='available' else None)
             if key in callbacks and callbacks[key]:
@@ -323,6 +326,11 @@ CSS = r"""
 /* 卡片与表单行 */
 .st-main .card{padding:4px 1.25em;margin:0 0 14px;border-radius:12px;line-height:1.5;background:var(--bg-card);border:1px solid var(--border)}
 .st-main .card:last-child{margin-bottom:0}
+.st-details>summary{padding:12px 0;font-size:.98em;font-weight:650;color:var(--text-dim);cursor:pointer;list-style:none;display:flex;align-items:center;justify-content:space-between}
+.st-details>summary::-webkit-details-marker{display:none}
+.st-details>summary::after{content:"展开";font-size:.82em;font-weight:500;color:var(--text-dim)}
+.st-details[open]>summary{color:var(--text);border-bottom:1px solid color-mix(in srgb,var(--border) 75%,transparent);margin-bottom:2px}
+.st-details[open]>summary::after{content:"收起"}
 .card>strong{display:block;padding:13px 0 6px;font-size:1.03em;font-weight:700;letter-spacing:-.01em;color:var(--text)}
 .st-line,.st-info,.st-name,.st-editor,.st-actions,.st-pending,.st-foot{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .st-line{padding:12px 0;column-gap:1.25em;justify-content:space-between}
@@ -401,6 +409,8 @@ function btn(p,title,fn,cls=''){
 function locate(key){
   const target=[...main.querySelectorAll('[data-key]')].find(el=>el.dataset.key===key);
   if(!target)return;
+  const det=target.closest('details');
+  if(det)det.open=true;
   const row=target.closest('.st-line')||target;
   main.querySelector('.st-hit')?.classList.remove('st-hit');
   row.classList.add('st-hit');
@@ -500,15 +510,21 @@ function renderEditor(row,r,field){
 }
 // 连续操作共用一排，跟随前面的状态或标题，遇到下一项就另起一排。
 function renderCard(box,c){
+  let host=box;
+  if(c.collapsible){
+    const det=add(box,'details','st-details');
+    add(det,'summary','',c.title||'更多选项');
+    host=det;
+  }
   let row=null,actions=null;
-  if(c.title&&!(c.rows.length===1&&c.rows[0].label===c.title)){
-    if(c.rows[0]?.kind==='button')row=add(box,'div','st-line');
-    add(row||box,'strong','',c.title);
+  if(!c.collapsible&&c.title&&!(c.rows.length===1&&c.rows[0].label===c.title)){
+    if(c.rows[0]?.kind==='button')row=add(host,'div','st-line');
+    add(row||host,'strong','',c.title);
   }
   for(const r of c.rows){
     if(r.kind!=='button'){
       actions=null;
-      row=add(box,'div','st-line');
+      row=add(host,'div','st-line');
       if(r.kind==='label'){
         if(r.id)row.dataset.key=r.id;
         const info=add(row,'div','st-info',r.label||'');
@@ -519,8 +535,8 @@ function renderCard(box,c){
       }
       continue;
     }
-    if(!actions)actions=add(row||add(box,'div','st-line'),'div','st-actions');
-    const b=btn(actions,r.label,()=>action(r.id,'card',''));b.disabled=!!r.disabled;b.dataset.key=r.id;
+    if(!actions)actions=add(row||add(host,'div','st-line'),'div','st-actions');
+    const b=btn(actions,r.label,()=>action(r.id,'card',''),r.danger?'danger':'');b.disabled=!!r.disabled;b.dataset.key=r.id;
     if(r.value)add(actions,'small','',r.value);
   }
 }

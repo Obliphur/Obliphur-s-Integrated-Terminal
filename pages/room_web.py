@@ -418,6 +418,17 @@ _ROOM_HTML = r"""<!DOCTYPE html>
   }
   .log-title { font-size: 14px; font-weight: 700; letter-spacing: 0.2px; }
   .busy-lbl { font-size: 12px; color: var(--accent); }
+  .hdr-menu-wrap { position: relative; display: inline-flex; align-items: center; }
+  .hdr-popover {
+    position: absolute; right: 0; top: calc(100% + 6px); z-index: 45;
+    min-width: 144px; padding: 5px; border-radius: 10px;
+    background: var(--bg-card); border: 1px solid var(--border);
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.28);
+    display: none; flex-direction: column; gap: 3px;
+  }
+  .hdr-popover.open { display: flex; }
+  .hdr-popover .btn { width: 100%; text-align: left; justify-content: flex-start; border-color: transparent; background: transparent; }
+  .hdr-popover .btn:hover:not(:disabled) { border-color: var(--accent); background: rgba(255,255,255,0.06); }
   #btnClearLogs {
     padding: 4px 8px; border-color: transparent; background: transparent;
     color: var(--text-dim);
@@ -725,8 +736,13 @@ _ROOM_HTML = r"""<!DOCTYPE html>
     </div>
     <div class="hdr-right">
       <select class="select" id="roomSelect"></select>
-      <button class="btn" id="btnRenovate">🛠 装修</button>
-      <button class="btn" id="btnCreate">＋ 协商建房</button>
+      <div class="hdr-menu-wrap">
+        <button class="btn" id="btnRoomManage" type="button">房间管理 ▾</button>
+        <div class="hdr-popover" id="roomManageMenu">
+          <button class="btn" id="btnRenovate" type="button">🛠 装修</button>
+          <button class="btn" id="btnCreate" type="button">＋ 协商建房</button>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -769,7 +785,12 @@ _ROOM_HTML = r"""<!DOCTYPE html>
         <div class="log-title">📜 日志（即时）</div>
         <div style="display:flex;align-items:center;gap:8px;">
           <div class="busy-lbl" id="busyLbl"></div>
-          <button class="btn" id="btnClearLogs" type="button" title="清空记录">🗑</button>
+          <div class="hdr-menu-wrap">
+            <button class="btn" id="btnLogMore" type="button" title="更多操作">⋯</button>
+            <div class="hdr-popover" id="logMoreMenu">
+              <button class="btn" id="btnClearLogs" type="button" title="清空记录">🗑 清空记录</button>
+            </div>
+          </div>
         </div>
       </div>
       <div class="log-box" id="logBox"></div>
@@ -2775,7 +2796,27 @@ function openCreateRoomModal() {
   ]);
 }
 
-/* 顶栏与基础控件事件 */
+/* 顶栏与基础控件事件（管理菜单 / 日志更多菜单收起） */
+function closeRoomMenus() {
+  for (const [bId, mId] of [["btnRoomManage", "roomManageMenu"], ["btnLogMore", "logMoreMenu"]]) {
+    const m = document.getElementById(mId);
+    if (m) m.classList.remove("open");
+  }
+}
+for (const [bId, mId] of [["btnRoomManage", "roomManageMenu"], ["btnLogMore", "logMoreMenu"]]) {
+  const b = document.getElementById(bId), m = document.getElementById(mId);
+  if (b && m) {
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const willOpen = !m.classList.contains("open");
+      closeRoomMenus();
+      if (willOpen) m.classList.add("open");
+    });
+    m.addEventListener("click", (e) => { if (e.target && e.target.closest("button")) closeRoomMenus(); });
+  }
+}
+document.addEventListener("click", closeRoomMenus);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeRoomMenus(); });
 document.getElementById("btnBack").addEventListener("click", () => doAction({ type: "back" }));
 document.getElementById("roomSelect").addEventListener("change", (e) => {
   doAction({ type: "switch_room", room_id: e.target.value });

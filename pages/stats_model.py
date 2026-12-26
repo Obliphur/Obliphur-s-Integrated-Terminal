@@ -1,5 +1,6 @@
 """统计页的网页模型。只借用宿主的定时器，不创建或读取 Tk 控件。"""
 
+import calendar as _cal
 import random
 from datetime import datetime, timedelta
 
@@ -8,14 +9,17 @@ from config import COLORS, fmt_hm
 from data_manager import month_prefixes
 from data_manager.data_focus import compute_focus_days
 from i18n import tr
+from .calendar_page import DAYS as _CAL_DAYS, FOG_MAX as _FOG_MAX, FOG_MIN as _FOG_MIN, KIND_TEXT as _CAL_KINDS, MONTHS_ZH as _MONTHS_ZH, TOTAL_TEXT as _CAL_TOTALS, CalendarPage
 from .contract_page import marks, term_line, term_short
 from .stats_page import (JOURNAL_FLAG, JOURNAL_TEXT, OTHER_BELOW, PALETTE, StatsPage,
                          _focus_worker, _level_text, journal_wait)
 from .ui_perf import measure
 
 
-_TABS = (("journal", "📖  日志"), ("log", "📝  整点记录"), ("net", "🌐  联网理由"),
-         ("focus", "⏱  专注计时"), ("window", "🪟  窗口"), ("contracts", "⚔  合约"))
+_TABS = (("overview", "📅  概览"), ("time", "⏱  时间"), ("records", "📝  记录"),
+         ("contracts", "⚔  合约"), ("ach", "🏆  成就"))
+_TIME_MODES = (("focus", "专注计时"), ("window", "窗口"))
+_REC_MODES = (("journal", "日志"), ("log", "整点记录"), ("net", "联网理由"))
 
 
 def _terms(rows, combos):
@@ -58,7 +62,14 @@ class StatsModel:
         self.journal_get = lambda: self.dm.daily_flag(JOURNAL_FLAG)
         self.journal_set = lambda now: self.dm.set_daily_flag(JOURNAL_FLAG, now.strftime("%Y-%m-%dT%H:%M:%S"))
         self.journal_synced = None
-        self.page = "log"
+        self.cal_live = lambda: None
+        self.ach_store = None
+        self.page = "overview"
+        self.time_mode = "focus"
+        self.rec_mode = "log"
+        self.cal_kind = "study"
+        self.cal_offset = 0
+        self.cal_day = ""
         self.mode = {"log": "pct", "net": "pct", "window": "pct"}
         self.month = "this"
         self.device = "all"
@@ -74,7 +85,8 @@ class StatsModel:
     def show(self):
         # 重进时不能因上次停留在日志而消耗阅读机会。
         self._hidden = self._journal_open = False
-        self.page = "log"
+        self.page = "overview"
+        self.cal_offset = 0
         self.refresh()
 
     def hide(self):
@@ -89,12 +101,105 @@ class StatsModel:
         return self._model
 
     def _tabs(self):
-        return {key: tr(label) for key, label in _TABS if key != "log" or self.dm.hour_enabled}
+        return {key: tr(label) for key, label in _TABS if key != "ach" or self.ach_store is not None}
+
+    def _rec_modes(self):
+        return {k: tr(v) for k, v in _REC_MODES if k != "log" or self.dm.hour_enabled}
+
+    def _time_modes(self):
+        return {k: tr(v) for k, v in _TIME_MODES}
+
+    def _active_subpage(self):
+        if self.page == "time":
+            return self.time_mode
+        if self.page == "records":
+            return self.rec_mode if self.rec_mode in self._rec_modes() else "net"
+        return self.page
 
     def _devices(self):
         devices = {"all": "全部设备"}
         devices.update((k, "本机" if k == "self" else n) for k, n in self.dm.window_devices())
         return devices if len(devices) > 2 else {}
+
+    def _cal_kind_hours(self, kind, prefix, now):
+        live = self.cal_live()
+        if kind == "sleep":
+            return self.dm.month_sleep(prefix, live, now)
+        if kind == "break":
+            return self.dm.month_break(prefix, live, now)
+        return self.dm.month_idle(prefix, live, now)
+
+    def _cal_day_hours(self, date_str, now):
+        if self._seed is not None:
+            return None
+        prefix = date_str[:7]
+        study_fn = getattr(self.dm, "month_study", None)
+        study_m = study_fn(prefix) if callable(study_fn) else {k: v for k, v in self.dm.study_data.items() if k.startswith(prefix)}
+        return {
+            "date": date_str,
+            "study": round(float(study_m.get(date_str, 0.0)), 1),
+            "break": round(float(self._cal_kind_hours("break", prefix, now).get(date_str, 0.0)), 1),
+            "idle": round(float(self._cal_kind_hours("idle", prefix, now).get(date_str, 0.0)), 1),
+            "sleep": round(float(self._cal_kind_hours("sleep", prefix, now).get(date_str, 0.0)), 1),
+        }
+
+    def _overview(self):
+        now = datetime.now()
+        y, mo = now.year, now.month
+        if self.cal_offset < 0:
+            y, mo = (y - 1, 12) if mo == 1 else (y, mo - 1)
+        prefix = f"{y}-{mo:02d}"
+        today = now.strftime("%Y-%m-%d")
+        title = tr("{year} 年 {month}").format(year=y, month=_MONTHS_ZH[mo - 1])
+        if self._seed is not None:
+            rnd = random.Random(f"{self._seed}/{prefix}")
+            month_data = {f"{prefix}-{d:02d}": round(rnd.uniform(_FOG_MIN, _FOG_MAX), 1)
+                          for d in range(1, 32) if f"{prefix}-{d:02d}" <= today}
+            title, total = "???", tr("合计: ???")
+        elif self.cal_kind != "study":
+            month_data = self._cal_kind_hours(self.cal_kind, prefix, now)
+            total = tr(_CAL_TOTALS[self.cal_kind]).format(h=sum(month_data.values()))
+        else:
+            study_fn = getattr(self.dm, "month_study", None)
+            month_data = study_fn(prefix) if callable(study_fn) else {k: v for k, v in self.dm.study_data.items() if k.startswith(prefix)}
+            total = tr("合计: {h:.1f} h").format(h=sum(month_data.values()))
+        cells = []
+        for week in _cal.monthcalendar(y, mo):
+            for day in week:
+                if not day:
+                    cells.append({"day": 0, "date": "", "hours": 0.0, "label": ""})
+                else:
+                    ds = f"{prefix}-{day:02d}"
+                    hrs = float(month_data.get(ds, 0.0))
+                    cells.append({"day": day, "date": ds, "hours": round(hrs, 1),
+                                  "label": f"{hrs:.1f}h" if hrs > 0 else ""})
+        selected_day = self.cal_day if self.cal_day.startswith(prefix) else (today if prefix == today[:7] else "")
+        day_detail = self._cal_day_hours(selected_day, now) if selected_day else None
+        return {
+            "cal": {
+                "title": title, "total": total, "days": list(_CAL_DAYS),
+                "cells": cells, "today": today, "selected": selected_day,
+                "kind": self.cal_kind, "kinds": dict(_CAL_KINDS),
+                "previous": self.cal_offset < 0, "detail": day_detail,
+            }
+        }
+
+    def _achievements(self):
+        from .achievements_page import ACHIEVEMENTS, ach_name, ach_text
+        items = []
+        for aid, _, _, hidden, note in ACHIEVEMENTS:
+            got = self.ach_store.at(aid)
+            name = tr("???") if (hidden and not got) else ach_name(aid)
+            desc = ach_text(aid) if got else ""
+            if got and note:
+                desc = f"{desc} · {note}".strip(" ·")
+            items.append({
+                "name": name,
+                "desc": desc,
+                "date": got.strftime("%Y-%m-%d") if got else "",
+                "done": bool(got),
+            })
+        return {"ach": {"count": len(self.ach_store.unlocked), "total": len(ACHIEVEMENTS), "items": items}}
 
     def web_action(self, body):
         if self._hidden or not isinstance(body, dict) or body.get("type", "invoke") != "invoke":
@@ -102,17 +207,38 @@ class StatsModel:
         key, value = body.get("id"), body.get("value")
         if not isinstance(value, str):
             return False
-        if key == "page" and value in self._tabs():
-            if value == "contracts":
-                self.contract_mode = "done"
+        if key == "page":
+            if value in ("focus", "window"):
+                self.page, self.time_mode = "time", value
+            elif value in ("journal", "log", "net"):
+                self.page = "records"
+                self.rec_mode = value if value in self._rec_modes() else "net"
+            elif value in self._tabs():
+                if value == "contracts":
+                    self.contract_mode = "done"
+                if value != "records" or self.rec_mode != "journal":
+                    self._journal_open = False
+                self.page = value
+            else:
+                return False
+        elif key == "time_mode" and self.page == "time" and value in self._time_modes():
+            self.time_mode = value
+        elif key == "rec_mode" and self.page == "records" and value in self._rec_modes():
             if value != "journal":
                 self._journal_open = False
-            self.page = value
-        elif key == "month" and self.page in self.mode and value in ("this", "last"):
+            self.rec_mode = value
+        elif key == "cal_kind" and self.page == "overview" and value in _CAL_KINDS:
+            self.cal_kind = value
+        elif key == "cal_offset" and self.page == "overview" and value in ("prev", "next"):
+            self.cal_offset = -1 if value == "prev" else 0
+            self.cal_day = ""
+        elif key == "cal_day" and self.page == "overview" and len(value) == 10:
+            self.cal_day = value
+        elif key == "month" and self._active_subpage() in self.mode and value in ("this", "last"):
             self.month = value
-        elif key == "mode" and self.page in self.mode and value in ("pct", "total"):
-            self.mode[self.page] = value
-        elif key == "device" and self.page == "window" and value in self._devices():
+        elif key == "mode" and self._active_subpage() in self.mode and value in ("pct", "total"):
+            self.mode[self._active_subpage()] = value
+        elif key == "device" and self._active_subpage() == "window" and value in self._devices():
             self.device = value
         elif key == "contract_mode" and self.page == "contracts" and value in ("done", "violations"):
             self.contract_mode = value
@@ -126,13 +252,35 @@ class StatsModel:
             return
         tabs = self._tabs()
         if self.page not in tabs:
-            self.page = "net"
+            self.page = "overview"
         self._seed = self.fog()
-        if self.page != "focus":
+        sub = self._active_subpage()
+        if sub != "focus":
             self._stop_focus()
-        model = {"view": "stats", "title": tr("📊  统计"), "page": self.page, "tabs": tabs}
-        if self.page == "journal":
-            model.update(self._journal())
+        model = {"view": "stats", "title": tr("📊  统计"), "page": self.page, "subpage": sub, "tabs": tabs}
+        if self.page == "overview":
+            model.update(self._overview())
+        elif self.page == "ach" and self.ach_store is not None:
+            model.update(self._achievements())
+        elif self.page == "time":
+            model["time_modes"] = self._time_modes()
+            model["time_mode"] = sub
+            if sub == "focus":
+                self._load_focus()
+                model.update(self._focus_chart())
+            else:
+                devices = self._devices()
+                if self.device not in devices:
+                    self.device = "all"
+                model.update(devices=devices, device=self.device)
+                model.update(self._pie_for("window"))
+        elif self.page == "records":
+            model["rec_modes"] = self._rec_modes()
+            model["rec_mode"] = sub
+            if sub == "journal":
+                model.update(self._journal())
+            else:
+                model.update(self._pie_for(sub))
         elif self.page == "contracts":
             model["contract_mode"] = self.contract_mode
             if self.contract_mode == "violations":
@@ -143,17 +291,15 @@ class StatsModel:
                     {"level": _level_text(a, b), "joint": tr("🤝 {who}", who=who) if who else "",
                      "terms": _terms(terms, combos)}
                     for (a, b), terms, combos, who in self._contract_rows_data()]
-        elif self.page == "focus":
-            self._load_focus()
-            model.update(self._focus_chart())
-        else:
-            if self.page == "window":
-                devices = self._devices()
-                if self.device not in devices:
-                    self.device = "all"
-                model.update(devices=devices, device=self.device)
-            model.update(self._pie())
         self._model = model
+
+    def _pie_for(self, target_page):
+        saved = self.page
+        self.page = target_page
+        try:
+            return self._pie()
+        finally:
+            self.page = saved
 
     def _journal(self):
         if self._seed is not None:
@@ -342,7 +488,23 @@ CSS = r"""
  white-space:pre-wrap;max-width:min(460px,94vw);max-height:96vh;overflow:hidden;line-height:1.45;border-radius:8px;padding:8px 12px;box-shadow:0 6px 18px rgba(0,0,0,.18)}
 .st-legend::-webkit-scrollbar,.st-days::-webkit-scrollbar{width:6px;height:6px}
 .st-legend::-webkit-scrollbar-thumb,.st-days::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--border) 85%,var(--text-dim));border-radius:999px}
-@media(max-width:640px){.st-pie{grid-template-columns:1fr}.st-pie svg{max-width:300px}.st-legend{max-height:none}.st-sub{margin-left:0}}
+.st-cal-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px;margin-top:10px}
+.st-cal-hdr{text-align:center;font-size:12px;color:var(--text-dim);padding:4px 0}
+.st-cal-cell{min-height:58px;border:1px solid var(--border);border-radius:9px;background:var(--bg);color:var(--text);display:flex;flex-direction:column;align-items:flex-start;justify-content:space-between;padding:6px 8px;font-size:12.5px;text-align:left}
+.st-cal-cell:hover:not(:disabled){border-color:var(--accent)}
+.st-cal-cell.is-empty{background:transparent;border-color:transparent;pointer-events:none}
+.st-cal-cell.is-today{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,var(--bg-card))}
+.st-cal-cell.is-sel{outline:2px solid var(--accent);outline-offset:-1px}
+.st-cal-cell small{color:var(--accent);font-weight:600;font-size:11.5px}
+.st-cal-detail{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:12px;padding-top:12px;border-top:1px solid var(--border)}
+.st-cal-stat{background:var(--bg);border:1px solid var(--border);border-radius:9px;padding:8px 10px}
+.st-cal-stat span{display:block;font-size:12px;color:var(--text-dim)}
+.st-cal-stat strong{font-size:16px}
+.st-ach-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px;margin-top:10px}
+.st-ach-card{border:1px solid var(--border);border-radius:10px;padding:12px 14px;background:var(--bg)}
+.st-ach-card.is-done{border-color:color-mix(in srgb,var(--accent) 45%,var(--border));background:color-mix(in srgb,var(--accent) 8%,var(--bg-card))}
+.st-ach-card small{display:block;color:var(--text-dim);margin-top:4px;font-size:12px}
+@media(max-width:640px){.st-pie{grid-template-columns:1fr}.st-pie svg{max-width:300px}.st-legend{max-height:none}.st-sub{margin-left:0}.st-cal-detail{grid-template-columns:repeat(2,minmax(0,1fr))}}
 """
 
 
@@ -398,6 +560,8 @@ el(head,'h2','',m.title);
 if(m.month)choices(head,'month',{last:'上月',this:'本月'});
 const nav=el(view,'div','st-line st-nav');
 choices(nav,'page',m.tabs);
+if(m.time_modes)choices(nav,'time_mode',m.time_modes,true);
+if(m.rec_modes)choices(nav,'rec_mode',m.rec_modes,true);
 if(m.mode)choices(nav,'mode',{pct:'占比',total:'总时间'},true);
 if(m.contract_mode)choices(nav,'contract_mode',{done:'通过记录',violations:'违规记录'},true);
 if(m.devices && Object.keys(m.devices).length)choices(el(view,'div','st-line'),'device',m.devices);
@@ -514,8 +678,48 @@ function focusChart(){
     el(totals,'div','','休息 '+day.rest).style.color=m.rest;
   }
 }
-if(m.page==='journal'){
-  el(panel,'h3','',m.tabs.journal);
+if(m.page==='overview'&&m.cal){
+  const cal=m.cal;
+  const line=el(panel,'div','st-line st-panel-head');
+  el(line,'strong','',cal.title);
+  const navGrp=el(line,'div','st-choices');
+  const prev=el(navGrp,'button','','上月');prev.disabled=cal.previous;prev.onclick=()=>action('cal_offset','invoke','prev');
+  const next=el(navGrp,'button','','本月');next.disabled=!cal.previous;next.onclick=()=>action('cal_offset','invoke','next');
+  el(line,'span','st-dim',cal.total);
+  const kindRow=el(panel,'div','st-line');
+  const kGrp=el(kindRow,'div','st-choices');
+  for(const [k,lbl] of Object.entries(cal.kinds)){
+    const kb=el(kGrp,'button','',lbl);kb.setAttribute('aria-pressed',String(cal.kind===k));kb.onclick=()=>action('cal_kind','invoke',k);
+  }
+  const grid=el(panel,'div','st-cal-grid');
+  for(const d of cal.days)el(grid,'div','st-cal-hdr',d);
+  for(const c of cal.cells){
+    const cell=el(grid,'button','st-cal-cell'+(c.day?'':' is-empty')+(c.date===cal.today?' is-today':'')+(c.date===cal.selected?' is-sel':''));
+    cell.disabled=!c.day;
+    if(c.day){
+      el(cell,'span','',String(c.day));
+      if(c.label)el(cell,'small','',c.label);
+      cell.onclick=()=>action('cal_day','invoke',c.date);
+    }
+  }
+  if(cal.detail){
+    const d=cal.detail, det=el(panel,'div','st-cal-detail');
+    for(const [lbl,val] of [['专注',d.study],['休息',d.break],['空闲',d.idle],['睡眠',d.sleep]]){
+      const box=el(det,'div','st-cal-stat');el(box,'span','',d.date.slice(5)+' · '+lbl);el(box,'strong','',val.toFixed(1)+' h');
+    }
+  }
+}else if(m.page==='ach'&&m.ach){
+  const line=el(panel,'div','st-line st-panel-head');
+  el(line,'strong','','🏆 成就');
+  el(line,'span','st-dim',m.ach.count+' / '+m.ach.total);
+  const grid=el(panel,'div','st-ach-grid');
+  for(const it of m.ach.items){
+    const card=el(grid,'div','st-ach-card'+(it.done?' is-done':''));
+    el(card,'strong','',it.name);
+    if(it.desc)el(card,'small','',it.desc);
+  }
+}else if(m.subpage==='journal'){
+  el(panel,'h3','',m.rec_modes?.journal||'日志');
   el(panel,'div','st-article',m.text);
   if(m.note)el(panel,'div','st-dim',m.note);
   if(m.logs)entries(m.logs,'还没有日志.');
@@ -534,9 +738,9 @@ if(m.page==='journal'){
       b.onclick=()=>details(rec);
     });
   }
-}else if(m.page==='focus')focusChart();
+}else if(m.subpage==='focus')focusChart();
 else pie();
-const section=m.page+':'+(m.contract_mode||'');
+const section=m.page+':'+(m.subpage||'')+':'+(m.contract_mode||'');
 const same=old?.section===section;
 view.section=section;
 root.replaceChildren(view);

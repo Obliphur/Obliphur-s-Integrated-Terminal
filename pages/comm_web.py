@@ -330,6 +330,43 @@ _COMM_HTML = r"""<!DOCTYPE html>
     border-color: color-mix(in srgb, var(--border) 75%, transparent);
     background: color-mix(in srgb, var(--text) 8%, transparent);
   }
+  .btn-tool {
+    padding: 5px 10px; height: 30px; border-radius: 8px;
+    display: inline-flex; align-items: center; gap: 5px;
+    font-size: 12.5px; color: var(--text-dim);
+    border-color: transparent; background: transparent;
+  }
+  .btn-tool:hover:not(:disabled), .btn-tool.open {
+    color: var(--text);
+    border-color: color-mix(in srgb, var(--border) 80%, transparent);
+    background: color-mix(in srgb, var(--text) 7%, transparent);
+  }
+  .tool-menu-wrap { position: relative; display: inline-flex; align-items: center; }
+  .tool-popover {
+    position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 40;
+    min-width: 152px; padding: 5px; border-radius: 10px;
+    background: var(--bg-card); border: 1px solid var(--border);
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.2);
+    display: none; flex-direction: column; gap: 2px;
+  }
+  .tool-popover.open { display: flex; }
+  .tool-popover .btn-icon {
+    width: 100%; justify-content: flex-start; gap: 8px;
+    padding: 6px 10px; height: auto; font-size: 12.5px; color: var(--text);
+    text-align: left;
+  }
+  .ctx-status-row {
+    display: none; flex-wrap: wrap; gap: 6px; padding: 0 2px 6px;
+  }
+  .ctx-status-row.has-items { display: flex; }
+  .ctx-pill {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 3px 10px; border-radius: 999px; font-size: 12px;
+    background: color-mix(in srgb, var(--accent) 12%, var(--bg-card));
+    border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--border));
+    color: var(--text); cursor: pointer; font-family: inherit;
+  }
+  .ctx-pill:hover { border-color: var(--accent); }
 
   /* 状态小行 */
   .sub-meta {
@@ -592,21 +629,32 @@ _COMM_HTML = r"""<!DOCTYPE html>
 
   <div class="composer">
     <div class="status-line" id="statusLine"></div>
+    <div class="ctx-status-row" id="ctxStatusRow"></div>
     <div class="composer-box">
       <div class="tools-bar" id="toolsBar">
-        <button class="btn btn-icon" id="btnHelp" title="帮助">❓</button>
-        <button class="btn btn-icon" id="btnRoom" title="小屋">🏠</button>
-        <button class="btn btn-icon" id="btnMute" title="主动发起开关">🔔</button>
-        <button class="btn btn-icon" id="btnJoint" title="联合行动">🤝</button>
-        <button class="btn btn-icon" id="btnAlarm" title="共时闹钟">⏲</button>
-        <button class="btn btn-icon" id="btnShift" title="起点平移">🕰</button>
-        <button class="btn btn-icon" id="btnShare" title="分享数据">🙈</button>
-        <button class="btn btn-icon" id="btnOcr" title="独立识字">🖼</button>
-        <button class="btn btn-icon" id="btnImage" title="发送图片">📎</button>
-        <button class="btn btn-icon" id="btnCamera" title="拍照">📷</button>
-        <button class="btn btn-icon" id="btnReview" title="乐曲分析">🎼</button>
-        <button class="btn btn-icon" id="btnCoread" title="阅读 / 共读">📚</button>
-        <button class="btn btn-icon" id="btnConsent" title="同意声明" style="display:none;">🛡</button>
+        <button class="btn btn-tool" id="btnRoom" title="小屋">🏠 小屋</button>
+        <button class="btn btn-tool" id="btnJoint" title="联合行动">🤝 联合行动</button>
+        <div class="tool-menu-wrap">
+          <button class="btn btn-tool" id="btnAttach" type="button" title="附件">＋ 附件</button>
+          <div class="tool-popover" id="attachMenu">
+            <button class="btn btn-icon" id="btnImage" title="发送图片">📎 发送图片</button>
+            <button class="btn btn-icon" id="btnCamera" title="拍照">📷 拍照</button>
+            <button class="btn btn-icon" id="btnOcr" title="独立识字">🖼 独立识字</button>
+            <button class="btn btn-icon" id="btnReview" title="乐曲分析">🎼 乐曲分析</button>
+            <button class="btn btn-icon" id="btnCoread" title="阅读 / 共读">📚 阅读 / 共读</button>
+          </div>
+        </div>
+        <div class="tool-menu-wrap">
+          <button class="btn btn-tool" id="btnMore" type="button" title="更多">⋯ 更多</button>
+          <div class="tool-popover" id="moreMenu">
+            <button class="btn btn-icon" id="btnAlarm" title="共时闹钟">⏲ 共时闹钟</button>
+            <button class="btn btn-icon" id="btnShift" title="起点平移">🕰 起点平移</button>
+            <button class="btn btn-icon" id="btnShare" title="分享数据">🙈 分享数据</button>
+            <button class="btn btn-icon" id="btnHelp" title="帮助">❓ 帮助</button>
+            <button class="btn btn-icon" id="btnConsent" title="同意声明" style="display:none;">🛡 同意声明</button>
+          </div>
+        </div>
+        <button class="btn btn-tool" id="btnMute" title="主动发起开关">🔔 通知</button>
         <div id="invitesWrap" style="display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px;"></div>
       </div>
 
@@ -988,11 +1036,35 @@ function applyState(st) {
   statusLine.textContent = st.status_text || "";
   statusLine.className = "status-line" + (st.status_danger ? " danger" : "");
 
-  document.getElementById("btnMute").textContent = st.muted ? "🔕" : "🔔";
-  document.getElementById("btnAlarm").textContent = st.co_alarm_active ? "⏰" : "⏲";
-  document.getElementById("btnShare").textContent = st.share_state === "on" ? "👀" : (st.share_state === "asking" ? "⏳" : "🙈");
-  document.getElementById("btnShift").textContent = st.shift_asking ? "⏳" : "🕰";
+  document.getElementById("btnMute").textContent = st.muted ? "🔕 静音" : "🔔 通知";
+  document.getElementById("btnAlarm").textContent = st.co_alarm_active ? "⏰ 共时闹钟（已开）" : "⏲ 共时闹钟";
+  document.getElementById("btnShare").textContent = st.share_state === "on" ? "👀 分享数据（进行中）" : (st.share_state === "asking" ? "⏳ 分享数据（等待确认）" : "🙈 分享数据");
+  document.getElementById("btnShift").textContent = st.shift_asking ? "⏳ 起点平移（等待确认）" : "🕰 起点平移";
   document.getElementById("btnConsent").style.display = st.show_consent_btn ? "" : "none";
+
+  // 情境化状态条：仅在共时闹钟、起点平移或数据共享激活时显示
+  const ctxRow = document.getElementById("ctxStatusRow");
+  if (ctxRow) {
+    const items = [];
+    if (st.co_alarm_active) items.push({ text: "⏰ 共时闹钟已设置", type: "co_alarm" });
+    if (st.shift_asking) items.push({ text: "⏳ 起点平移等待确认", type: "shift" });
+    if (st.share_state === "on") items.push({ text: "👀 数据共享中", type: "toggle_share" });
+    else if (st.share_state === "asking") items.push({ text: "⏳ 数据共享等待确认", type: "toggle_share" });
+    const sig = JSON.stringify(items);
+    if (ctxRow.dataset.sig !== sig) {
+      ctxRow.dataset.sig = sig;
+      ctxRow.innerHTML = "";
+      for (const it of items) {
+        const pill = document.createElement("button");
+        pill.type = "button";
+        pill.className = "ctx-pill";
+        pill.textContent = it.text;
+        pill.addEventListener("click", () => doAction({ type: it.type }));
+        ctxRow.appendChild(pill);
+      }
+      ctxRow.classList.toggle("has-items", items.length > 0);
+    }
+  }
 
   // 邀请条
   const invWrap = document.getElementById("invitesWrap");
@@ -1110,7 +1182,30 @@ function applyState(st) {
   syncVoiceButtons();
 }
 
-/* 顶部与工具栏按钮绑定 */
+/* 顶部与工具栏按钮绑定（附件 / 更多折叠菜单） */
+function closeToolMenus() {
+  for (const [btnId, menuId] of [["btnAttach", "attachMenu"], ["btnMore", "moreMenu"]]) {
+    const b = document.getElementById(btnId), m = document.getElementById(menuId);
+    if (b) b.classList.remove("open");
+    if (m) m.classList.remove("open");
+  }
+}
+for (const [btnId, menuId] of [["btnAttach", "attachMenu"], ["btnMore", "moreMenu"]]) {
+  const b = document.getElementById(btnId), m = document.getElementById(menuId);
+  if (b && m) {
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const willOpen = !m.classList.contains("open");
+      closeToolMenus();
+      if (willOpen) { b.classList.add("open"); m.classList.add("open"); }
+    });
+    m.addEventListener("click", (e) => {
+      if (e.target && e.target.closest("button")) closeToolMenus();
+    });
+  }
+}
+document.addEventListener("click", closeToolMenus);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeToolMenus(); });
 document.getElementById("cfgSelect").addEventListener("change", (e) => doAction({ type: "pick_config", id: e.target.value }));
 document.getElementById("whoSelect").addEventListener("change", (e) => {
   doAction({ type: "pick_who", name: e.target.value });

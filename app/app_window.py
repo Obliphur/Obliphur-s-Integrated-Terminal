@@ -383,13 +383,11 @@ class WindowMixin(SidebarMixin):
             "timer": tr("⏱  计时器"),
             "net": tr("🌐  联网"),
             "log": tr("📝  整点记录"),
-            "cal": tr("📅  日历"),
             "stats": tr("📊  统计"),
             "contract": tr("⚔  合约"),
             "course": tr("🎓  课程"),
             "settings": tr("⚙  设置"),
             "comm": tr("💬  沟通"),
-            "reset": tr("🔄  重置")
         })
         self.web_sidebar = WebSidebar(
             self.sidebar, self.nav_labels,
@@ -446,6 +444,8 @@ class WindowMixin(SidebarMixin):
                 page.journal_synced = lambda: self.sync.sync_now() if self.sync.peers() else None
                 page.contract_log = lambda: self.contract.history
                 page.violation_log = lambda: self.dm.recent_violations()
+                page.cal_live = self._calendar_live
+                page.ach_store = self.ach
                 return page
             return WebPageAdapter(self.content, build, tr("📊  统计"),
                                   model=lambda p: build(p, stats_model.StatsModel), renderer=stats_model,
@@ -504,6 +504,7 @@ class WindowMixin(SidebarMixin):
                 on_open_floating_picker=lambda: getattr(self, "floating_tools", None) and self.floating_tools.open_picker(),
                 on_open_floating_tool=lambda tid: getattr(self, "floating_tools", None) and self.floating_tools.open_tool(tid),
                 on_calibrate_floating_size=lambda cb=None: getattr(self, "floating_tools", None) and self.floating_tools.open_size_calibrator(cb),
+                on_open_reset=lambda: self.show_page("reset"),
             )
         self.pages.add_factory("settings", lambda: WebPageAdapter(
             self.content, build_settings, tr("⚙  设置"),
@@ -808,8 +809,11 @@ class WindowMixin(SidebarMixin):
             self.prescripts.page_changed()
         except Exception:
             pass
-        # 成就页是从设置里打开的, 情景房间是从沟通里打开的, 侧边栏保持高亮父级入口
-        look = "settings" if key == "ach" else ("comm" if key == "room" else key)
+        # 成就/重置是从设置打开的, 日历已并入统计, 情景房间是从沟通打开的, 侧边栏保持高亮父级入口
+        look = ("settings" if key in ("ach", "reset")
+                else "stats" if key == "cal"
+                else "comm" if key == "room"
+                else key)
         for k, b in self.nav_btns.items():
             if k == look:
                 cfg(b,

@@ -7,7 +7,7 @@ from i18n import tr
 from .app_base import _blend
 
 DIVIDER = "__divider__"
-DEFAULT_ORDER = ["prescript", "timer", "net", "log", "cal", "stats", "contract", "course", "settings", DIVIDER, "comm", "reset"]
+DEFAULT_ORDER = ["prescript", "timer", "net", "log", "stats", "contract", "course", "settings", DIVIDER, "comm"]
 
 
 def normalize_order(value, keys=DEFAULT_ORDER):
