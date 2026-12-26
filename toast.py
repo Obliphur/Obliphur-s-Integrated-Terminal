@@ -16,7 +16,17 @@ _RUNTIME = {
     "notices": [],
     "recording": None,
     "fog": None,          # () -> bool: 黑雾中. 黑雾时普通提示 (info/success/warn) 一律显示为 [???] (违规记录用 error, 不遮)
+    "web_toast": None,    # 零 Tk 宿主下的 toast 回调 (text, kind, timeout)
+    "web_ask": None,      # 零 Tk 宿主下的确认框回调 (message, title, ok_text, cancel_text, danger) -> bool
+    "web_notice": None,   # 零 Tk 宿主下的提醒窗回调
 }
+
+
+def set_web_sink(*, toast_fn=None, ask_fn=None, notice_fn=None):
+    """注册零 Tkinter 宿主（如 Win32WebViewWindow / UnifiedWebShell）的消息与弹窗接收器。"""
+    _RUNTIME["web_toast"] = toast_fn
+    _RUNTIME["web_ask"] = ask_fn
+    _RUNTIME["web_notice"] = notice_fn
 
 FOG_TEXT = "[???]"
 MAX_QUEUE = 8
@@ -243,6 +253,12 @@ def toast(text, kind: str = "info", timeout=None, clear: bool = False):
     _record(text, kind)
     if kind != "error" and not clear and _fogged():      # 黑雾: 遮住除违规记录 (error) 和词条提示外的所有提示
         text = FOG_TEXT
+    if _RUNTIME["web_toast"] is not None:
+        try:
+            _RUNTIME["web_toast"](text, kind, timeout)
+            return None
+        except Exception:
+            pass
     # 对当前可见与排队消息按 (kind, text) 去重，避免短时间刷屏堆叠
     if any(getattr(t, "_alive", False) and getattr(t, "_kind", None) == kind and getattr(t, "_text", None) == text
            for t in _RUNTIME["toasts"]):
@@ -358,8 +374,16 @@ def ask(message, title: str = None, ok_text: str = None,
     root = _root()
     title = title or tr("提示")
     _record(f"[ask] {title}: {message}", "ask")
+    if _RUNTIME["web_ask"] is not None:
+        try:
+            return bool(_RUNTIME["web_ask"](message, title, ok_text, cancel_text, danger))
+        except Exception:
+            return False
     if root is None:
         return False
+    if not hasattr(root, "tk"):
+        import win32_dialogs
+        return win32_dialogs.msg_confirm(message, title=title, danger=danger, parent=root)
     dlg = None
     try:
         if not root.winfo_exists():
@@ -502,7 +526,16 @@ def notice(title: str, message: str, buttons=None, options=None, on_options=None
     """弹出一个只能手动关闭的提醒窗, 返回窗口对象 (没有主窗口时返回 None). hint: 正文下面半透明的一行小字."""
     root = _root()
     _record(f"[notice] {title}: {message}" + (f"\n{hint}" if hint else ""), "notice")
+    if _RUNTIME["web_notice"] is not None:
+        try:
+            return _RUNTIME["web_notice"](title, message, buttons, options, on_options, hint)
+        except Exception:
+            return None
     if root is None:
+        return None
+    if not hasattr(root, "tk"):
+        import win32_dialogs
+        win32_dialogs.msg_info(f"{message}" + (f"\n{hint}" if hint else ""), title=title, parent=root)
         return None
     try:
         if not root.winfo_exists():

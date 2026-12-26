@@ -29,14 +29,31 @@ if IS_WINDOWS:
     _CS_VREDRAW = 0x0001
     _IDC_ARROW = 32512
     _COLOR_WINDOW = 5
+    _SW_HIDE = 0
     _SW_SHOW = 5
-
     _WM_DESTROY = 0x0002
     _WM_SIZE = 0x0005
     _WM_MOVE = 0x0003
     _WM_CLOSE = 0x0010
+    _WM_GETMINMAXINFO = 0x0024
+    _WM_SETICON = 0x0080
     _WM_TIMER = 0x0113
     _WM_APP_CALLBACK = 0x8001  # WM_APP + 1: 后台线程唤醒主线程执行回调
+    _IMAGE_ICON = 1
+    _LR_LOADFROMFILE = 0x0010
+    _LR_DEFAULTSIZE = 0x0040
+    _SWP_NOMOVE = 0x0002
+    _SWP_NOZORDER = 0x0004
+    _SWP_NOSIZE = 0x0001
+
+    class _MINMAXINFO(ctypes.Structure):
+        _fields_ = [
+            ("ptReserved", wintypes.POINT),
+            ("ptMaxSize", wintypes.POINT),
+            ("ptMaxPosition", wintypes.POINT),
+            ("ptMinTrackSize", wintypes.POINT),
+            ("ptMaxTrackSize", wintypes.POINT),
+        ]
 
     _WNDPROC = ctypes.WINFUNCTYPE(
         ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM
@@ -102,19 +119,87 @@ class Win32WebViewWindow:
         self._cb_queue: queue.Queue[Callable[[], None]] = queue.Queue()
         self._timers: dict[int, Callable[[], None]] = {}
         self._next_timer_id = 100
+        self._protocols: dict[str, Callable[[], None]] = {}
+        self._min_size: tuple[int, int] | None = None
+        self._icon_path = ""
         self._wndproc_ref = None
         self._class_name = f"OITWin32Shell_{id(self)}"
 
-    def after(self, delay_ms: int, fn: Callable[[], None]) -> int:
-        """原生 Win32 一次性定时器（直接替代 Tk root.after，零 Tk 依赖）。"""
+    def winfo_exists(self) -> bool:
+        return not self._closed
+
+    def winfo_id(self) -> int:
+        return int(self.hwnd or 0)
+
+    def winfo_toplevel(self):
+        return self
+
+    def title_set(self, text: str):
+        self.title = str(text or "OIT")
+        if IS_WINDOWS and self.hwnd:
+            ctypes.windll.user32.SetWindowTextW(self.hwnd, self.title)
+
+    def set_icon(self, ico_path: str):
+        self._icon_path = str(ico_path or "")
+        if IS_WINDOWS and self.hwnd and self._icon_path:
+            hicon = ctypes.windll.user32.LoadImageW(
+                None, self._icon_path, _IMAGE_ICON, 0, 0, _LR_LOADFROMFILE | _LR_DEFAULTSIZE
+            )
+            if hicon:
+                ctypes.windll.user32.SendMessageW(self.hwnd, _WM_SETICON, 0, hicon)
+                ctypes.windll.user32.SendMessageW(self.hwnd, _WM_SETICON, 1, hicon)
+
+    def minsize(self, width: int, height: int):
+        self._min_size = (max(0, int(width)), max(0, int(height)))
+
+    def geometry(self, spec: str = None):
+        """设置窗口大小/位置（支持 'WxH' 或 'WxH+X+Y'）。"""
+        if not spec:
+            return f"{self.width}x{self.height}"
+        import re
+        m = re.fullmatch(r"(\d+)x(\d+)(?:([+-]\d+)([+-]\d+))?", str(spec).strip())
+        if not m:
+            return None
+        w, h = int(m.group(1)), int(m.group(2))
+        self.width, self.height = w, h
+        if IS_WINDOWS and self.hwnd:
+            if m.group(3) is not None and m.group(4) is not None:
+                x, y = int(m.group(3)), int(m.group(4))
+                ctypes.windll.user32.SetWindowPos(self.hwnd, None, x, y, w, h, _SWP_NOZORDER)
+            else:
+                ctypes.windll.user32.SetWindowPos(self.hwnd, None, 0, 0, w, h, _SWP_NOMOVE | _SWP_NOZORDER)
+        return None
+
+    def withdraw(self):
+        if IS_WINDOWS and self.hwnd:
+            ctypes.windll.user32.ShowWindow(self.hwnd, _SW_HIDE)
+
+    def deiconify(self):
+        if IS_WINDOWS and self.hwnd:
+            ctypes.windll.user32.ShowWindow(self.hwnd, _SW_SHOW)
+
+    def protocol(self, name: str, fn: Callable[[], None]):
+        if callable(fn):
+            self._protocols[str(name)] = fn
+
+    def after(self, delay_ms: int, fn: Callable, *args) -> int:
+        """原生 Win32 一次性定时器（兼容 Tk after(ms, fn, *args) 签名，零 Tk 依赖）。"""
         if self._closed or not callable(fn):
             return 0
         tid = self._next_timer_id
         self._next_timer_id += 1
-        self._timers[tid] = fn
+        self._timers[tid] = (lambda f=fn, a=args: f(*a)) if args else fn
         if IS_WINDOWS and self.hwnd:
             ctypes.windll.user32.SetTimer(self.hwnd, tid, max(1, int(delay_ms)), None)
         return tid
+
+    def after_idle(self, fn: Callable, *args) -> int:
+        """在当前消息队列空闲时立即执行回调（通过 WM_APP+1 唤醒，零轮询）。"""
+        if self._closed or not callable(fn):
+            return 0
+        wrapped = (lambda f=fn, a=args: f(*a)) if args else fn
+        self.post_callback(wrapped)
+        return 0
 
     def after_cancel(self, timer_id: int | None):
         """取消通过 after() 注册的 Win32 定时器。"""
@@ -281,6 +366,14 @@ class Win32WebViewWindow:
             except Exception:
                 pass
 
+    def destroy(self):
+        """供 WM_DELETE_WINDOW 拦截器在保存完成后正式销毁原生窗口。"""
+        self.close()
+        if IS_WINDOWS and self.hwnd:
+            hwnd = self.hwnd
+            self.hwnd = 0
+            ctypes.windll.user32.DestroyWindow(hwnd)
+
     def run(self):
         """创建原生 Win32 窗口并进入阻塞消息循环（零 Tkinter）。"""
         if not IS_WINDOWS:
@@ -305,7 +398,16 @@ class Win32WebViewWindow:
             if msg == _WM_TIMER:
                 self._fire_timer(int(wp))
                 return 0
+            if msg == _WM_GETMINMAXINFO and self._min_size:
+                info = ctypes.cast(lp, ctypes.POINTER(_MINMAXINFO)).contents
+                info.ptMinTrackSize.x = self._min_size[0]
+                info.ptMinTrackSize.y = self._min_size[1]
+                return 0
             if msg == _WM_CLOSE:
+                handler = self._protocols.get("WM_DELETE_WINDOW")
+                if handler is not None:
+                    handler()
+                    return 0
                 self.close()
                 u32.DestroyWindow(hwnd)
                 return 0
@@ -342,6 +444,8 @@ class Win32WebViewWindow:
         if not self.hwnd:
             raise RuntimeError("CreateWindowExW 创建原生窗口失败")
 
+        if self._icon_path:
+            self.set_icon(self._icon_path)
         u32.ShowWindow(self.hwnd, _SW_SHOW)
         u32.UpdateWindow(self.hwnd)
         self._init_webview2()

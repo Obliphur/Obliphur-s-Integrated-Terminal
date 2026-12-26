@@ -161,3 +161,32 @@ def pick_directory(*, title: str = "", initialdir: str = "", parent=None) -> str
         return str(Path(out.value)) if ok and out.value else ""
     finally:
         ctypes.windll.ole32.CoTaskMemFree(pidl)
+
+
+def _msg_box(text: str, title: str, flags: int, parent=None) -> int:
+    if not IS_WINDOWS:
+        return 0
+    return int(ctypes.windll.user32.MessageBoxW(_hwnd(parent), str(text), str(title or "OIT"), int(flags)))
+
+
+def msg_info(text: str, title: str = "OIT", parent=None):
+    """原生 Win32 信息提示框（零 Tkinter）。"""
+    _msg_box(text, title, 0x00000040, parent)  # MB_OK | MB_ICONINFORMATION
+
+
+def msg_warn(text: str, title: str = "OIT", parent=None):
+    """原生 Win32 警告提示框（零 Tkinter）。"""
+    _msg_box(text, title, 0x00000030, parent)  # MB_OK | MB_ICONWARNING
+
+
+def msg_error(text: str, title: str = "OIT", parent=None):
+    """原生 Win32 错误提示框（零 Tkinter）。"""
+    _msg_box(text, title, 0x00000010, parent)  # MB_OK | MB_ICONERROR
+
+
+def msg_confirm(text: str, title: str = "OIT", *, danger: bool = False, parent=None) -> bool:
+    """原生 Win32 是/否确认框（零 Tkinter）。危险操作默认选中「否」。"""
+    flags = 0x00000004 | (0x00000030 if danger else 0x00000020)  # MB_YESNO | ICON
+    if danger:
+        flags |= 0x00000100  # MB_DEFBUTTON2
+    return _msg_box(text, title, flags, parent) == 6  # IDYES

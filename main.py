@@ -5,7 +5,6 @@ import os
 import sys
 import threading
 import time
-import tkinter as tk
 import traceback
 
 from config import is_admin, elevate, relaunch
@@ -89,12 +88,12 @@ def main():
     import updater
     if not instance.acquire(enforce=not updater.is_dev_checkout()):
         try:      # 不要悄悄退出 (看起来像"打不开"): 说明是因为已经有一个 OIT 在运行 (可能是开发版本 / 另一份安装)
-            from tkinter import messagebox
-            r = tk.Tk()
-            r.withdraw()
-            messagebox.showinfo("OIT", "已经有一个 OIT 在运行 (可能是在后台 / 另一份安装 / 开发版本), 这一个不再打开.\n"
-                                       "An OIT is already running (maybe in the background, another install, or a dev checkout); this one will not start.", parent=r)
-            r.destroy()
+            import win32_dialogs
+            win32_dialogs.msg_info(
+                "已经有一个 OIT 在运行 (可能是在后台 / 另一份安装 / 开发版本), 这一个不再打开.\n"
+                "An OIT is already running (maybe in the background, another install, or a dev checkout); this one will not start.",
+                title="OIT",
+            )
         except Exception:
             pass
         sys.exit(0)
@@ -146,17 +145,15 @@ def main():
             except Exception as e:
                 print(f"srcguard: {type(e).__name__}: {e}", file=sys.stderr)
     if who is not None:
-        from tkinter import messagebox
-        r = tk.Tk()
-        r.withdraw()
-        messagebox.showwarning("OIT", continuity.message(who), parent=r)
-        r.destroy()
+        import win32_dialogs
+        win32_dialogs.msg_warn(continuity.message(who), title="OIT")
     if sys.platform == "win32":
         try:      # 任务栏上单独成组, 用 OIT 自己的图标 (不然和别的 Python 程序混在一起, 显示 Python 的图标)
             import ctypes
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Obliphur.OIT")
         except Exception:
             pass
+    import tkinter as tk
     root = tk.Tk()
     _prev_tk_err = root.report_callback_exception
 
