@@ -20,7 +20,7 @@ from .comm_visuals import (
     pose_bucket,
     room_layout_digest,
 )
-from .comm_wardrobe import OUTFIT_PRESET_LABELS, match_outfit_preset, visible_outfit_text
+from .comm_wardrobe import default_items, default_outfit, OUTFIT_PRESET_LABELS, match_outfit_preset, visible_outfit_text
 
 ASPECT_RATIOS = ("16:9", "4:3", "1:1", "3:4", "9:16")
 IMAGE_SIZES = ("1K", "2K")
@@ -318,24 +318,23 @@ def _lighting_prompt_block(light_phase: str, lamp_mode: str) -> str:
     )
 
 
-def _viewer_foreground_clothing(outfit_vis: str) -> str:
-    """第一人称视角前景仅保留可能入镜的上衣袖口/手腕配饰，剔除下装/鞋子/包袋/道具以免生图模型把它们堆在书桌上。"""
-    s = str(outfit_vis or "").strip()
-    if not s:
-        return ""
-    keep: list[str] = []
-    for part in s.replace("；", ";").split(";"):
-        p = part.strip()
-        if not p:
-            continue
-        if p.startswith(("身体：", "身体:", "手臂：", "手臂:")):
-            keep.append(p)
-    return "；".join(keep)
+def snapshot_formats(profile, size, selected):
+    """按实际请求尺寸合并画幅，保留接口使用的参数值。"""
+    from math import gcd
+    choices = {}
+    value = "9:16"
+    for ratio in reversed(ASPECT_RATIOS):
+        w, h = ai_assist.image_dimensions(profile or {}, ratio, size) if profile else map(int, ratio.split(":"))
+        divisor = gcd(w, h)
+        option = choices.setdefault((w, h), {"value": ratio, "label": f"{w//divisor}:{h//divisor}"})
+        if ratio == selected:
+            value = option["value"]
+    return list(choices.values()), value
 
 
 def build_snapshot_plan(store, names, *, gaze_action=None, extra_note="", light_phase="",
                         lamp_mode="", schedule_map=None, aspect_ratio="9:16", image_size="1K",
-                        profile=None, room=None):
+                        profile=None, room=None, view_mode="auto"):
     """在界面线程一次性冻结镜头、可见物、角色和缓存条件。后台不再读取房间。"""
     room = store.current_room() if room is None else room
     rid = room["id"]
@@ -344,6 +343,10 @@ def build_snapshot_plan(store, names, *, gaze_action=None, extra_note="", light_
     lamp = effective_lamp_mode(phase, lamp_mode or room.get("lamp_mode") or "off")
     actors = [{"id": aid, "position": store.position_of(aid)}
               for aid in store.occupants_in(rid) if aid != "user"]
+    for actor in actors:
+        aid = actor["id"]
+        actor["activity"] = store.activity_label(aid, schedule_kind=(schedule_map or {}).get(aid, ""))
+        actor["lying"] = any(word in actor["activity"] for word in ("睡眠", "睡觉", "小憩", "躺"))
     if gaze_action is None:
         gaze_action = next((a for a in store.pending_of("user")
                             if a.get("hand") == "gaze" or a.get("part") in ("目光注视", "gaze")), {})
@@ -353,7 +356,18 @@ def build_snapshot_plan(store, names, *, gaze_action=None, extra_note="", light_
     ratio = aspect_ratio if aspect_ratio in ASPECT_RATIOS else "9:16"
     w, h = ai_assist.image_dimensions(profile, ratio, image_size) if profile else map(int, ratio.split(":"))
     drops = store.dropped_clothes_at(rid) if hasattr(store, "dropped_clothes_at") else []
-    view = compute_viewer_pov(room, pos, actors, gaze, f"{w}:{h}", drops)
+    if hasattr(store, "outfit_of"):
+        outfit = store.outfit_of("user")
+    else:
+        # 无衣柜的离线空房间示例使用默认常服。
+        outfit = default_outfit("user", {it["id"]: it for it in default_items("user")})
+    hands = {side: store.hand_state("user", side) if hasattr(store, "hand_state") else "free"
+             for side in ("left", "right")}
+    for action in store.pending_of("user"):
+        if action.get("hand") in hands:
+            hands[action["hand"]] = "reaching"
+    view = compute_viewer_pov(room, pos, actors, gaze, f"{w}:{h}", drops,
+                              viewer={"outfit": outfit, "hands": hands}, view_mode=view_mode)
     lines = [
         "Render one realistic first-person photograph through a fixed rectilinear camera.",
         f"CAMERA LOCK: {view['camera']}. Origin NW, X east, Y south. {view['eye_level']}.",
@@ -384,28 +398,33 @@ def build_snapshot_plan(store, names, *, gaze_action=None, extra_note="", light_
         if preset:
             presets[name] = preset
         clothes = store.visible_outfit(aid)
-        activity = store.activity_label(aid, schedule_kind=(schedule_map or {}).get(aid, ""))
+        activity = a["activity"]
         start, end = view["actor_spans"][aid]
         # 活动可能含其他人物和地点，只从中提取镜头内的动作。
         action = next((word for word in ("翻阅乐谱", "看书", "阅读", "演奏", "弹琴", "小憩", "睡觉",
                                          "躺", "写字", "微笑", "专注") if word in activity), "")
         pose = pose_bucket(a["position"], activity)
+        if view["actor_kinds"][aid] == "standing":
+            pose = "standing"
+        elif "床" in a["position"]:
+            pose = "lying on bed" if a["lying"] else "sitting on bed"
         states[aid] = {"pos": a["position"], "outfit": outfit_digest(clothes)}
         focus = " (gaze target)" if aid == gaze else ""
         lines.append(f"{name}{focus}: relative_to_viewer={direction}, x={start:.0%}..{end:.0%}, pose={pose} {action}, visible clothing={clothes}. "
                      "Keep original crop even if reference shows full body.")
     if not involved:
         lines.append("No other people visible.")
-    # 空闲时不提示双手或服装，避免模型为展示衣袖而低头。
-    if any(a.get("hand") in ("left", "right") and a.get("target_id") in states
-           for a in store.pending_of("user")):
-        sleeves = _viewer_foreground_clothing(store.visible_outfit("user"))
-        states["user"]["outfit"] = outfit_digest(sleeves)
-        lines.append(f"Only if already in frame: foreground sleeves {sleeves}. Keep eye direction fixed.")
+    if view["viewer_parts"]:
+        body_text = "\n".join(view["viewer_parts"])
+        states["user"]["outfit"] = outfit_digest(body_text)
+        lines.extend(["VISIBLE FIRST-PERSON BODY (belongs to the camera wearer, never a separate person). "
+                      "Match only these cropped parts, realistic anatomy, continuous limbs, exact worn fabrics. "
+                      "Keep the viewer's head and face outside the frame. Never tilt to show clothing.",
+                      body_text])
     else:
         lines.append("Do not show the observer or their limbs.")
     # 光照另由 light_key 区分；不把时间戳、画外人物或历史日志纳入签名。
-    key = [room_layout_digest(room), ratio, w, h, image_size, gaze, states, lines]
+    key = [room_layout_digest(room), w, h, image_size, gaze, states, lines]
     digest = hashlib.sha256(json.dumps(key, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:24]
     illumination = {"dawn": "soft gold-blue dawn", "day": "bright diffuse daylight",
                     "dusk": "warm sunset glow"}.get(phase)
@@ -419,7 +438,8 @@ def build_snapshot_plan(store, names, *, gaze_action=None, extra_note="", light_
     caption = (f"目光聚焦：{names.get(gaze, gaze)}" if gaze in states else
                f"场景 · {room.get('name', rid)}（{pos}）")
     return {"prompt": "\n".join(lines), "names": involved, "presets": presets,
-            "caption": caption, "states": states, "signature": "pov3-" + digest}
+            "perspective": view["perspective"], "phase": phase, "lamp": lamp,
+            "caption": caption, "states": states, "signature": "pov5-" + digest}
 
 
 def build_snapshot_prompt(store, names, *, has_room_screenshot=False, history_mode="", **options):
@@ -438,8 +458,9 @@ def build_standee_prompt(store, names: dict[str, str], target_actor_id: str, *,
     aid = str(target_actor_id or "")
     target_name = names.get(aid, aid)
     pos = store.position_of(aid)
-    rel = next(iter(compute_relative_directions(room, store.position_of("user"),
-                                               [{"id": aid, "position": pos}])), {})
+    occupants = [{"id": actor, "position": store.position_of(actor)} for actor in store.occupants_in(room["id"])]
+    rel = next((row for row in compute_relative_directions(room, store.position_of("user"), occupants)
+                if row["id"] == aid), {})
     phase = light_phase or infer_room_light(room.get("ambience") or "")
     ctx = {"light_phase": phase, "now_str": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
            "lamp_mode": effective_lamp_mode(phase, lamp_mode or room.get("lamp_mode") or "off")}

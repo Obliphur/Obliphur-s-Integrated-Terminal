@@ -16,6 +16,7 @@ import zlib
 from collections import deque
 
 import ai_assist
+from .room_perspective import Camera, HALF_FOV, ROOM_M as _ROOM_M, build_parts, visible_columns, bed_direction
 
 LAMP_MODES = ("off", "lamp", "ceiling")
 LAMP_LABELS = {
@@ -153,7 +154,6 @@ def room_layout_digest(room: dict) -> str:
 
 
 # 房间平面使用归一化坐标，高度用米。简化包围盒与等距图共用占地范围。
-_ROOM_M = 5.2
 _HEIGHTS = {"wardrobe": 2.1, "bookshelf": 1.85, "cabinet": .82, "piano": 1.25,
             "desk": .76, "table": .48, "chair": .88, "bed": .55, "sofa": .86,
             "door": 2.15, "window": 2.12, "board": 1.72}
@@ -198,10 +198,58 @@ def _standing_point(items, x, y):
     return x, y
 
 
+def _location(items, label):
+    hit = next((it for it in items if _label(it) == label), None)
+    if not hit and label in ("门边", "门", "门口"):
+        return next((it for it in items if it.get("kind") == "door"), None)
+    return hit
+
+
+def actor_positions(room, positions):
+    """地图、立牌与镜头共用落点。优先保留观察者的位置，同点角色按固定顺序分开。"""
+    items = _items(room)
+    placed = {}
+    for aid in sorted(positions, key=lambda key: (key != "user", key)):
+        label = positions[aid]
+        x, y, kind = _item_anchor(room, label)
+        def clear(a, b):
+            return all(math.hypot(a-u, b-v) >= .078 for u, v, _ in placed.values())
+        if not clear(x, y):
+            seat = _location(items, label) or {}
+            if kind in ("bed", "sofa"):
+                l, r, t, b = _bounds(seat)
+                horizontal = (bed_direction(seat)[1] != 0 if kind == "bed" else r-l >= b-t)
+                candidates = [(x+d, y) if horizontal else (x, y+d) for d in (.08, -.08, .16, -.16)]
+                spot = next(((a, c) for a, c in candidates
+                             if l+.018 <= a <= r-.018 and t+.018 <= c <= b-.018 and clear(a, c)), None)
+            else:
+                spot = None
+            if spot is None:
+                # 从前方向两侧搜索，避开墙体、家具和已分配的人物。
+                for radius in (.16, .24, .32, .48):
+                    for step in (0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6):
+                        angle = step*math.pi/6
+                        a, c = _standing_point(items, x+radius*math.sin(angle), y-radius*math.cos(angle))
+                        if clear(a, c):
+                            spot = a, c
+                            break
+                    if spot:
+                        break
+                kind = "standing"
+            x, y = spot or (x, y)
+        placed[aid] = (x, y, kind)
+    return placed
+
+
+def map_anchor(point):
+    x, y, kind = point
+    return {"x": x, "y": y, "z": {"chair": 22, "bed": 30, "sofa": 20}.get(kind, 4)}
+
+
 def _item_anchor(room: dict, label: str) -> tuple[float, float, str]:
     """座位保留座面中心，其他交互点在家具外侧。"""
     items = _items(room)
-    hit = next((it for it in items if _label(it) == label), None)
+    hit = _location(items, label)
     if not hit:
         return (*_standing_point(items, .5, .56), "center")
     x, y = float(hit["x"]), float(hit["y"])
@@ -225,48 +273,6 @@ def _item_anchor(room: dict, label: str) -> tuple[float, float, str]:
     return (*_standing_point(items, x, y), kind)
 
 
-def _visible_boxes(boxes, eye, forward, pitch, slope):
-    """逐列求视线与包围盒的交段，再以垂直角区间遮挡远处物体。"""
-    ux, uy, height = eye
-    fx, fy = forward
-    seen = {}
-    slopes = [math.tan(math.radians(-32 - pitch + (i+.5)/2)) * _ROOM_M for i in range(128)]
-    for column in range(81):
-        lateral = (column / 40 - 1) * slope
-        dx, dy = fx - lateral * fy, fy + lateral * fx
-        dx = dx or 1e-12
-        dy = dy or 1e-12
-        spans = []
-        for key, (l, r, t, b), bottom, top in boxes:
-            x0, x1 = (l-ux)/dx, (r-ux)/dx
-            y0, y1 = (t-uy)/dy, (b-uy)/dy
-            near = max(.08/_ROOM_M, min(x0, x1), min(y0, y1))
-            far = min(max(x0, x1), max(y0, y1))
-            if near > far:
-                continue
-            low = math.degrees(math.atan2(bottom-height, (near if bottom < height else far)*_ROOM_M))
-            high = math.degrees(math.atan2(top-height, (far if top < height else near)*_ROOM_M))
-            lo, hi = max(-32-pitch, low), min(32-pitch, high)
-            if hi > lo:
-                spans.append((near, far, bottom-height, top-height, lo, hi, key))
-        # 桌面横跨多个深度，不能用桌子最近的边缘挡住其上方的物件。
-        depths = [float("inf")] * 128
-        keys = [None] * 128
-        for near, far, bottom, top, lo, hi, key in spans:
-            start = max(0, int((lo+pitch+32)*2))
-            end = min(128, math.ceil((hi+pitch+32)*2))
-            for row in range(start, end):
-                dz = slopes[row] or 1e-12
-                enter, leave = (bottom/dz, top/dz) if dz > 0 else (top/dz, bottom/dz)
-                hit = max(near, enter)
-                if hit <= min(far, leave) and hit < depths[row]:
-                    depths[row], keys[row] = hit, key
-        for key in set(keys):
-            if key is not None:
-                seen.setdefault(key, []).append(column)
-    return seen
-
-
 def _facing_from_rot(rot: int) -> tuple[float, float]:
     """rot=0 朝南(+y), 90 朝西(-x), 180 朝北(-y), 270 朝东(+x)。"""
     r = int(rot or 0) % 360
@@ -280,31 +286,60 @@ def _facing_from_rot(rot: int) -> tuple[float, float]:
 
 
 def compute_viewer_pov(room: dict, user_pos: str, occupants: list[dict] | None = None,
-                       gaze_target_id: str = "", aspect_ratio: str = "", dropped=()) -> dict:
+                       gaze_target_id: str = "", aspect_ratio: str = "", dropped=(), *, viewer=None, view_mode="auto") -> dict:
     """仅输出当前镜头可见的部分。画外目标不参与默认镜头的选择。"""
     items = _items(room)
-    anchor = next((it for it in items if _label(it) == user_pos), {})
+    anchor = _location(items, user_pos) or {}
     ux, uy, kind = _item_anchor(room, user_pos)
-    height = {"chair": 1.15, "piano": 1.15, "bed": .95, "sofa": 1.05}.get(kind, 1.60)
-    actors = {o["id"]: _item_anchor(room, o.get("position") or "房间中央")
-              for o in occupants or () if o.get("id") and o["id"] != "user"}
+    height = {"chair": 1.15, "piano": 1.15, "bed": 1.17, "sofa": 1.05}.get(kind, 1.60)
+    # 床头与简模使用同一个局部轴。默认从枕头看向床尾，坐姿保留朝室内的镜位。
+    reclining = kind == "bed" and view_mode != "sit"
+    if reclining:
+        bx, by = bed_direction(anchor)
+        l, r, t, b = _bounds(anchor)
+        length = abs(bx)*(r-l) + abs(by)*(b-t)
+        ux, uy = (l+r)/2 - bx*.34*length, (t+b)/2 - by*.34*length
+        height = .97
+    positions = {o["id"]: o.get("position") or "房间中央" for o in occupants or () if o.get("id")}
+    positions["user"] = user_pos
+    actors = actor_positions(room, positions)
+    actors.pop("user")
+    actor_seats = {}
+    for o in occupants or ():
+        aid = o.get("id")
+        if aid not in actors:
+            continue
+        x, y, k = actors[aid]
+        seat = _location(items, positions[aid]) or {}
+        if k == "standing":
+            seat = {}
+        elif k == "bed" and o.get("lying"):
+            ax, ay, _ = _item_anchor(room, positions[aid])
+            seat = dict(seat, x=seat["x"]+x-ax, y=seat["y"]+y-ay)
+        actor_seats["a"+aid] = (seat, bool(o.get("lying")))
     target = actors.get(gaze_target_id)
     desk = None
+    choices = []
     fx, fy = 0., -1.
     pitch = 6.
     close = False
     aim = "fixed forward view"
-    if target:
-        tx, ty, tk = target
-        dist = math.hypot(tx-ux, ty-uy)
-        if dist > .001:
-            fx, fy = (tx-ux)/dist, (ty-uy)/dist
-            z = {"chair": 1.15, "piano": 1.15, "bed": .95, "sofa": 1.05}.get(tk, 1.55)
-            pitch = max(-48., min(48., math.degrees(math.atan2(height-z, max(.35, dist*_ROOM_M)))))
-        aim = "fixed gaze at the specified bearing"
+    if reclining:
+        fx, fy = bx, by
+        pitch = 16.
+        aim = "reclining on the pillow, looking along the mattress toward the foot of the bed"
     elif kind == "chair":
         fx, fy = _facing_from_rot(anchor.get("rot", 0))
-        choices = []
+    elif kind in ("bed", "sofa", "door", "wall"):
+        d = math.hypot(.5-ux, .52-uy)
+        if d > .001:
+            fx, fy = (.5-ux)/d, (.52-uy)/d
+        aim = "inward view"
+    elif anchor:
+        d = math.hypot(anchor["x"]-ux, anchor["y"]-uy)
+        if d > .001:
+            fx, fy = (anchor["x"]-ux)/d, (anchor["y"]-uy)/d
+    if kind == "chair":
         for it in items:
             if it.get("kind") not in ("desk", "table"):
                 continue
@@ -316,27 +351,36 @@ def compute_viewer_pov(room: dict, user_pos: str, occupants: list[dict] | None =
             d, desk = min(choices, key=lambda pair: pair[0])
             fx, fy = (desk["x"]-ux)/d, (desk["y"]-uy)/d
             pitch, close = 21., True
-    elif kind in ("bed", "sofa", "door", "wall"):
-        d = math.hypot(.5-ux, .52-uy)
-        if d > .001:
-            fx, fy = (.5-ux)/d, (.52-uy)/d
-        aim = "inward view"
-    elif anchor:
-        d = math.hypot(anchor["x"]-ux, anchor["y"]-uy)
-        if d > .001:
-            fx, fy = (anchor["x"]-ux)/d, (anchor["y"]-uy)/d
+    elif anchor and kind not in ("bed", "sofa", "door", "wall"):
         pitch = {"desk": 30., "piano": 25., "window": 0., "table": 30.}.get(kind, 6.)
         close = True
         if kind in ("desk", "table"):
             desk = anchor
 
+    # 头部转动不带动身体和家具旋转。
+    body_axis = (fx, fy)
+    if target:
+        desk, close = None, False
+        tx, ty, tk = target
+        dist = math.hypot(tx-ux, ty-uy)
+        if dist > .001:
+            fx, fy = (tx-ux)/dist, (ty-uy)/dist
+            z = {"chair": 1.15, "piano": 1.15, "bed": 1.17, "sofa": 1.05}.get(tk, 1.55)
+            if tk == "bed":
+                z = .73 if actor_seats["a"+gaze_target_id][1] else 1.17
+            pitch = max(-48., min(48., math.degrees(math.atan2(height-z, max(.35, dist*_ROOM_M)))))
+        aim = "fixed gaze at the specified bearing"
+    elif view_mode == "down":
+        pitch = 36. if reclining else 68.
+        aim = "explicit downward glance from the same eye point"
+
     w, h = map(float, (aspect_ratio or "1:1").split(":"))
-    slope = math.tan(math.radians(32)) * w/h
+    slope = math.tan(math.radians(HALF_FOV)) * w/h
     fov = math.degrees(2*math.atan(slope))
     boxes = []
     for i, it in enumerate(items):
         k = it.get("kind")
-        if k == "wall" or (it is anchor and kind in ("bed", "sofa", "chair", "door")):
+        if k == "wall" or (it is anchor and kind in ("sofa", "chair", "door")):
             continue
         bottom = {"window": .18 if "落地" in _label(it) else .78, "board": 1.15}.get(k, 0.)
         boxes.append((f"i{i}", _bounds(it), bottom, _HEIGHTS.get(k, 1.)))
@@ -346,10 +390,6 @@ def compute_viewer_pov(room: dict, user_pos: str, occupants: list[dict] | None =
             boxes.append((f"book{i}", (x-.045, x+.035, y-.025, y+.032), .765, .79))
             boxes.append((f"lamp{i}", (l+.032, l+.064, t+.02, t+.052), .765, 1.28))
     for aid, (x, y, k) in actors.items():
-        if math.hypot(x-ux, y-uy) < .02:
-            if aid != gaze_target_id:
-                continue
-            x, y = ux + fx*.12, uy + fy*.12
         top = {"bed": 1.1, "chair": 1.3, "sofa": 1.2, "piano": 1.3}.get(k, 1.72)
         boxes.append(("a"+aid, (x-.04,x+.04,y-.04,y+.04), .45, top))
     for i, obj in enumerate(dropped):
@@ -358,7 +398,16 @@ def compute_viewer_pov(room: dict, user_pos: str, occupants: list[dict] | None =
             continue
         x, y, _ = _item_anchor(room, pos)
         boxes.append((f"d{i}", (x-.03,x+.03,y-.03,y+.03), 0., .09))
-    seen = _visible_boxes(boxes, (ux, uy, height), (fx, fy), pitch, slope)
+    camera = Camera((ux, uy, height), (fx, fy), pitch, w/h)
+    parts = build_parts(boxes, items, room.get("layout") or {}, bool(room.get("desk_items")), actor_seats)
+    labels = {}
+    if viewer is not None:
+        from .room_body import viewer_parts
+        body, labels = viewer_parts(camera, body_axis, kind, reclining, dict(viewer, at_desk=bool(choices)))
+        parts += body
+    seen = visible_columns(camera, parts)
+    visible_parts = tuple(part for part in parts if part.key == "shell" or part.key in seen)
+
     def side(cols):
         mid = (cols[0]+cols[-1])/2
         return "left" if mid < 24 else "right" if mid > 56 else "center"
@@ -398,20 +447,27 @@ def compute_viewer_pov(room: dict, user_pos: str, occupants: list[dict] | None =
         projected.append((cols[0]+cols[-1], dx*fx+dy*fy, desc))
 
     dirs = {aid: side(seen["a"+aid]) if "a"+aid in seen else "out of frame" for aid in actors}
-    foreground = "Keep the natural crop. Do not invent a foreground body, hands or props."
+    foreground = "Keep the natural crop and existing occlusion."
+    if kind == "bed" and any(it is anchor and f"i{i}" in seen for i,it in enumerate(items)):
+        foreground = ("The same bed supporting the viewer continues into the bottom foreground. "
+                      "Keep the near bedding and blanket visible, never replace them with floor or add another bed.")
     if desk and any(it is desk and f"i{i}" in seen for i,it in enumerate(items)):
         foreground = f"One 「{_label(desk)}」 in the lower foreground; keep its visible edges fixed."
     return {
         "camera": (f"eye XY=({ux:.3f},{uy:.3f}), forward=({fx:.3f},{fy:.3f}), "
                    f"pitch down={pitch:.1f}°, horizontal FOV={fov:.1f}°, vertical FOV=64°, near=0.08m"),
+        "perspective": (camera, visible_parts),
+        "viewer_parts": [f"{label} (x={seen[key][0]/80:.0%}..{seen[key][1]/80:.0%})"
+                         for key, label in labels.items() if key in seen],
+        "reclining": reclining,
         "eye": (ux, uy, height), "forward": (fx, fy), "pitch": pitch,
-        "actor_dirs": dirs, "desk_visible": desk_visible,
+        "actor_dirs": dirs, "actor_kinds": {aid: point[2] for aid, point in actors.items()}, "desk_visible": desk_visible,
         "actor_spans": {aid: (cols[0]/80, cols[-1]/80) for aid in actors
                         if (cols := seen.get("a"+aid))},
         "drops": [d for i,d in enumerate(dropped) if f"d{i}" in seen],
         "projection": [desc for _,_,desc in sorted(projected)],
         "facing_label": aim, "foreground": foreground,
-        "eye_level": ("SEATED" if kind in ("chair", "bed", "sofa", "piano") else "STANDING")
+        "eye_level": ("RECLINING" if reclining else "SEATED" if kind in ("chair", "bed", "sofa", "piano") else "STANDING")
                      + (" CLOSE-UP" if close else "") + f" at {height:.2f}m",
         "front": groups["center"], "left": groups["left"], "right": groups["right"],
         "view_mode": "close" if close else "wide",
@@ -420,6 +476,8 @@ def compute_viewer_pov(room: dict, user_pos: str, occupants: list[dict] | None =
 
 def _facing_angle_hint(target_pos: str, target_kind: str, dx: float, dy: float) -> str:
     """根据家具类型与相对方向给出适合生图模型的朝向/角度建议。"""
+    if target_kind == "standing":
+        return "standing beside the furniture in a natural three-quarter view"
     if target_kind == "chair" or "椅" in target_pos:
         return "sitting naturally on the chair, three-quarter 45-degree rear/side view turned slightly toward the desk/room"
     if target_kind == "piano" or "琴" in target_pos:
@@ -442,7 +500,10 @@ def _facing_angle_hint(target_pos: str, target_kind: str, dx: float, dy: float) 
 
 def compute_relative_directions(room: dict, user_pos: str, occupants: list[dict]) -> list[dict]:
     """根据房间 layout 坐标计算各角色相对用户的方向、距离与推荐角度。"""
-    up = _item_anchor(room, user_pos) or (0.5, 0.56, "center")
+    positions = {o["id"]: o.get("position") or "房间中央" for o in occupants or () if o.get("id")}
+    positions["user"] = user_pos
+    points = actor_positions(room, positions)
+    up = points["user"]
     ux, uy, _uk = up
     out: list[dict] = []
     for occ in occupants or ():
@@ -450,7 +511,7 @@ def compute_relative_directions(room: dict, user_pos: str, occupants: list[dict]
         if not aid or aid == "user":
             continue
         pos = str(occ.get("position") or "房间中央")
-        ap = _item_anchor(room, pos) or (0.5, 0.56, "center")
+        ap = points[aid]
         ax, ay, kind = ap
         dx, dy = ax - ux, ay - uy
         dist_m = round(max(0.4, math.hypot(dx, dy) * 5.2), 1)
@@ -669,9 +730,9 @@ DEFAULT_STANDEE_OFFSET = {
 }
 
 
-def build_offset_prompt(room: dict, actor_name: str, position: str, activity: str, angle_hint: str) -> str:
+def build_offset_prompt(room: dict, actor_name: str, position: str, activity: str, angle_hint: str, *, anchor=None) -> str:
     """让默认聊天/视觉 AI 根据房间截图 + 立牌图输出合理 SVG 偏移参数 JSON。"""
-    anchor = _item_anchor(room, position) or (0.5, 0.56, "center")
+    anchor = anchor or _item_anchor(room, position)
     kind = anchor[2]
     return (
         "你将看到两张图片：\n"

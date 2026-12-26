@@ -1074,12 +1074,13 @@ html[data-theme-name^="serene"] .log-title { display: inline-flex; align-items: 
       <div class="snap-panel" id="snapPanel">
         <span style="color:var(--accent);font-weight:600;">生成场景</span>
         <label>画幅
-          <select id="snapAspect">
-            <option value="9:16">9:16</option>
-            <option value="3:4">3:4</option>
-            <option value="1:1">1:1</option>
-            <option value="4:3">4:3</option>
-            <option value="16:9">16:9</option>
+          <select id="snapAspect"></select>
+        </label>
+        <label>视角
+          <select id="snapView">
+            <option value="auto">自然</option>
+            <option value="sit">坐姿</option>
+            <option value="down">低头</option>
           </select>
         </label>
         <label>分辨率
@@ -1101,6 +1102,7 @@ html[data-theme-name^="serene"] .log-title { display: inline-flex; align-items: 
       <span>当前在场</span>
       <div id="occChips" style="display:flex;gap:6px;flex-wrap:wrap;flex:1;"></div>
       <button class="btn" id="btnGenStandee" type="button" title="为指定角色生成当前状态的场景立牌并自动校准偏移">生成立牌</button>
+      <button class="btn" id="btnSnapshotResult" type="button" hidden>查看上次生成</button>
       <button class="btn" id="btnSnapshot" type="button" title="按当前房间状态与第一人称视角生成场景立绘（留空细节由 OIT 自动补全）">生成场景</button>
     </div>
 
@@ -3491,7 +3493,21 @@ document.getElementById("btnCreate").addEventListener("click", openCreateRoomMod
 
 /* 左下角生成场景设置面板 + 立牌弹窗 + 左侧立绘栏拖动缩放 */
 let snapPanelOpen = false;
+function fillSnapshotFormats(select, size, value) {
+  const options = STATE.snapshot.formats[size];
+  select.replaceChildren();
+  for (const option of options) {
+    const el = document.createElement("option");
+    el.value = option.value;
+    el.textContent = option.label;
+    el.selected = option.value === value;
+    select.appendChild(el);
+  }
+}
 function syncSnapshotUI() {
+  const result = STATE.snapshot.result;
+  const portrait = STATE.portrait || {};
+  document.getElementById("btnSnapshotResult").hidden = !result || (portrait.visible && portrait.file === result.file);
   const snap = (STATE && STATE.snapshot) || {};
   const btn = document.getElementById("btnSnapshot");
   const stdBtn = document.getElementById("btnGenStandee");
@@ -3508,7 +3524,7 @@ function syncSnapshotUI() {
   if (!snapPanelOpen) {
     const aSel = document.getElementById("snapAspect");
     const sSel = document.getElementById("snapSize");
-    if (aSel && snap.aspect_ratio) aSel.value = snap.aspect_ratio;
+    if (aSel && snap.aspect_ratio) fillSnapshotFormats(aSel, snap.image_size, snap.aspect_ratio);
     if (sSel && snap.image_size) sSel.value = snap.image_size;
   }
 }
@@ -3519,15 +3535,27 @@ function setSnapPanel(open) {
   if (snapPanelOpen && STATE && STATE.snapshot) {
     const aSel = document.getElementById("snapAspect");
     const sSel = document.getElementById("snapSize");
-    if (aSel && STATE.snapshot.aspect_ratio) aSel.value = STATE.snapshot.aspect_ratio;
+    const vSel = document.getElementById("snapView");
+    vSel.options[0].textContent = STATE.snapshot.at_bed ? "躺姿" : "自然";
+    vSel.options[1].hidden = !STATE.snapshot.at_bed;
+    vSel.options[1].disabled = !STATE.snapshot.at_bed;
+    vSel.value = STATE.snapshot.view_mode || "auto";
+    fillSnapshotFormats(aSel, STATE.snapshot.image_size, STATE.snapshot.aspect_ratio);
     if (sSel && STATE.snapshot.image_size) sSel.value = STATE.snapshot.image_size;
   }
 }
 function openPortraitZoom() {
-  if (!lastPortraitUrl) return;
+  showSnapshotImage(lastPortraitUrl);
+}
+document.getElementById("btnSnapshotResult").addEventListener("click", () => {
+  const result = STATE.snapshot.result;
+  if (result) showSnapshotImage(apiUrl(result.path + encodeURIComponent(result.file)));
+});
+function showSnapshotImage(url) {
+  if (!url) return;
   openModal("第一人称场景立绘", (body) => {
     const im = document.createElement("img");
-    im.src = lastPortraitUrl;
+    im.src = url;
     im.style.cssText = "max-width:100%;max-height:74vh;display:block;margin:0 auto;border-radius:8px;";
     body.appendChild(im);
   }, [{ label: "关闭", onClick: closeModal }]);
@@ -3623,12 +3651,7 @@ function openFreshRedrawModal() {
     row.style.cssText = "display:flex;align-items:center;gap:8px;margin-bottom:8px;";
     const lbl = document.createElement("span"); lbl.textContent = "画幅比例：";
     aspectEl = document.createElement("select"); aspectEl.className = "select";
-    for (const r of ["9:16", "3:4", "1:1", "4:3", "16:9"]) {
-      const opt = document.createElement("option");
-      opt.value = r; opt.textContent = r;
-      if (r === curAspect) opt.selected = true;
-      aspectEl.appendChild(opt);
-    }
+    fillSnapshotFormats(aspectEl, STATE.snapshot.image_size, curAspect);
     row.append(lbl, aspectEl);
     body.appendChild(row);
 
@@ -3692,19 +3715,9 @@ document.getElementById("btnPortraitGenNow").addEventListener("click", async () 
   handle.addEventListener("pointercancel", endDrag);
 })();
 document.getElementById("btnSnapCancel").addEventListener("click", () => setSnapPanel(false));
-document.getElementById("snapAspect").addEventListener("change", () => {
-  doAction({
-    type: "save_snapshot_opts",
-    aspect_ratio: document.getElementById("snapAspect").value,
-    image_size: document.getElementById("snapSize").value,
-  });
-});
-document.getElementById("snapSize").addEventListener("change", () => {
-  doAction({
-    type: "save_snapshot_opts",
-    aspect_ratio: document.getElementById("snapAspect").value,
-    image_size: document.getElementById("snapSize").value,
-  });
+document.getElementById("snapSize").addEventListener("change", (event) => {
+  const select = document.getElementById("snapAspect");
+  fillSnapshotFormats(select, event.target.value, select.value);
 });
 document.getElementById("btnSnapShoot").addEventListener("click", async () => {
   const aspect_ratio = document.getElementById("snapAspect").value;
@@ -3716,7 +3729,7 @@ document.getElementById("btnSnapShoot").addEventListener("click", async () => {
   setSnapPanel(false);
   noteEl.value = "";
   if (igEl) igEl.checked = false;
-  await doAction({ type: "take_snapshot", aspect_ratio, image_size, extra_note, ignore_history });
+  await doAction({ type: "take_snapshot", view_mode: document.getElementById("snapView").value, aspect_ratio, image_size, extra_note, ignore_history });
 });
 document.getElementById("leftHand").addEventListener("click", () => {
   if (STATE && STATE.hands && ["holding", "held"].includes(STATE.hands.left.state)) {

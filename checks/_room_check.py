@@ -2322,6 +2322,32 @@ def main():
         assert "遮挡窗" not in str(occluded["projection"]) and occluded["actor_dirs"]["a"] == "out of frame"
         gpt = {"protocol":"openai", "model":"gpt-image-1"}
         generic = {"protocol":"openai", "model":"other"}
+        # 镜头与地图共用门边别名、旋转家具和多人站位。
+        from comm.comm_visuals import actor_positions, map_anchor
+        from comm.comm_snapshot import snapshot_formats
+        trial = {"layout": {"items": [
+            {"label": "门", "kind": "door", "x": 0., "y": .8, "w": .06, "h": .16, "wall": "west"},
+            {"label": "书桌", "kind": "desk", "x": .8, "y": .5, "w": .2, "h": .1, "rot": 180},
+        ]}}
+        door = compute_viewer_pov(trial, "门边")
+        assert door["camera"] == compute_viewer_pov(trial, "门")["camera"]
+        assert door["eye"] != compute_viewer_pov(trial, "房间中央")["eye"]
+        desk_point = actor_positions(trial, {"user": "书桌"})["user"]
+        assert desk_point[1] < .45 and compute_viewer_pov(trial, "书桌")["eye"][:2] == desk_point[:2]
+        same = {"b": "房间中央", "user": "房间中央", "a": "房间中央"}
+        points = actor_positions(trial, same)
+        assert points == actor_positions(trial, dict(reversed(list(same.items()))))
+        assert len({pt[:2] for pt in points.values()}) == 3
+        assert map_anchor(points["a"])["y"] < points["user"][1]
+        shared = compute_viewer_pov(trial, "房间中央", [{"id": aid, "position": pos} for aid, pos in same.items()])
+        assert shared["actor_dirs"]["a"] == "center"
+        assert shared["actor_dirs"]["b"] != "out of frame"
+        for ratio, alias in (("9:16", "3:4"), ("16:9", "4:3")):
+            assert plan(profile=gpt, aspect_ratio=ratio)["signature"] == plan(profile=gpt, aspect_ratio=alias)["signature"]
+            assert plan(profile=generic, aspect_ratio=ratio)["signature"] != plan(profile=generic, aspect_ratio=alias)["signature"]
+        formats, selected = snapshot_formats(gpt, "2K", "3:4")
+        assert [f["label"] for f in formats] == ["2:3", "1:1", "3:2"] and selected == "9:16"
+        assert len(snapshot_formats({"protocol": "gemini"}, "1K", "3:4")[0]) == 5
         assert image_reference_capable(gpt) and not image_reference_capable(generic)
         assert image_reference_capable(dict(generic, base_url="https://example.invalid/v1/images/edits"))
         assert image_dimensions(gpt, "9:16", "1K") == (1024, 1536)
@@ -2367,11 +2393,69 @@ def main():
             assert RoomPage._start_room_snapshot(scene_page)["ok"]
             vroom.positions["user"] = "床"
             thread.call_args.kwargs["target"]()
-            assert generate.call_args.kwargs["reference_images"] == []
+            attached = generate.call_args.kwargs["reference_images"]
+            assert len(attached) == 1 and "PRIMARY" in attached[0][1]
+            assert "Image 1" in generate.call_args.args[1]
+            assert _decode_png_rgba(attached[0][0]).shape == (864, 576, 4)
             assert "Claudia" not in generate.call_args.args[1] and "床" not in generate.call_args.args[1]
-            assert vs.scenes[-1]["position"] == "椅子" and vs.scenes[-1]["layout_sig"].startswith("pov3-")
+            assert vs.scenes[-1]["position"] == "椅子" and vs.scenes[-1]["layout_sig"].startswith("pov5-")
             assert set(vs.scenes[-1]["actor_states"]) == {"user"}
+            with room_patch("pages.room_page.toast.success"):
+                scene_page._call_on_ui.call_args.args[0]()
+            assert scene_page._snapshot_result == {"file": vs.scenes[-1]["file"], "path": "/api/visual/scene/"}
+            assert not scene_page._snapshot_busy
             vroom.positions["user"] = "椅子"
+        # 同视角重绘保持几何；画外移动不影响参考图，灯光、转头、站坐及画幅应有区别。
+        from comm.room_perspective import render_perspective
+        def guide_for(pos, other="床", gaze="", ratio="9:16", phase="day", lamp="off", lying=False):
+            pov = compute_viewer_pov(vroom.rooms["my_home"], pos,
+                                     [{"id":"actor", "position":other, "lying":lying}], gaze, ratio)
+            return render_perspective(pov["perspective"], phase, lamp)
+        chair = guide_for("椅子")
+        assert chair == guide_for("椅子", "钢琴")
+        assert _decode_png_rgba(chair).shape == (864, 486, 4)
+        standing = guide_for("书桌")
+        assert chair != standing and standing != guide_for("书桌", phase="night")
+        assert guide_for("书桌", phase="night", lamp="lamp") != guide_for("书桌", phase="night")
+        assert guide_for("椅子", gaze="actor") != guide_for("椅子", gaze="actor", lying=True)
+        wide = _decode_png_rgba(guide_for("床", "钢琴", ratio="16:9"))
+        assert wide.shape == (486, 864, 4) and wide[:,:,0].max() > wide[:,:,0].min()
+        # 无附件能力 / 简模失败时不引用不存在的图片，且原有纯文字路径仍可用。
+        for model in (generic, gpt):
+            scene_page._snapshot_busy = False
+            scene_page.comm.ai.task_profile.return_value = model
+            with room_patch("pages.room_page.threading.Thread") as thread, room_patch.object(
+                    room_ai, "generate_image", return_value=(sample_png, "image/png")) as generate, room_patch(
+                    "comm.room_perspective.render_perspective", side_effect=ValueError("模拟简模失败")) as render:
+                assert RoomPage._start_room_snapshot(scene_page, ignore_history=True)["ok"]
+                thread.call_args.kwargs["target"]()
+                assert render.called == (model == gpt)
+                assert generate.call_args.kwargs["reference_images"] == []
+                assert "Image 1" not in generate.call_args.args[1]
+        # 床不能随观察者所在家具一起剔除。携带身体简模时仍须有足够床面入镜。
+        from comm.room_perspective import _raster
+        from comm.comm_wardrobe import default_items, default_outfit
+        worn = default_outfit("user", {it["id"]: it for it in default_items("user")})
+        for wall, axis in (("north",(0,1)), ("south",(0,-1)), ("west",(1,0)), ("east",(-1,0))):
+            bed = {"kind":"bed", "label":"床", "x":.5, "y":.5, "wall":wall,
+                   "w":.37 if axis[0] else .26, "h":.26 if axis[0] else .37}
+            for ratio in ("9:16", "16:9"):
+                pov = compute_viewer_pov({"layout":{"items":[bed]}}, "床", aspect_ratio=ratio,
+                                         viewer={"outfit":worn, "hands":{}})
+                assert pov["forward"] == axis and pov["reclining"] and "床" in pov["front"]
+                cam, parts = pov["perspective"]
+                assert sum((u-.5)*a for u,a in zip(cam.eye,axis)) < -.1
+                pixels = _raster(cam, parts, 96, round(96/cam.aspect))
+                assert sum(c >= 0 and parts[c//6].key == "i0" for c in pixels) > len(pixels)*.05
+        with room_patch.dict(vroom.positions, {"user":"床"}), room_patch.object(vroom, "outfit_of", return_value=worn):
+            lying = plan()
+            assert "RECLINING" in lying["prompt"] and "near bedding" in lying["prompt"]
+            assert "left hand" in lying["prompt"] and "trouser leg" in lying["prompt"]
+            assert len({lying["signature"], plan(view_mode="sit")["signature"], plan(view_mode="down")["signature"]}) == 3
+            vroom.positions["user"] = "椅子"
+            chair = plan()["prompt"]
+            assert "forearm sleeve" in chair and "trouser leg" not in chair
+        assert 'id="snapView"' in _ROOM_HTML
         assert "openFreshRedrawModal" in _ROOM_HTML
         assert 'typeof b.onClick === "function" ? b.onClick : closeModal' in _ROOM_HTML
         assert _ROOM_HTML.count("async function captureRoomDiagramPng(") == 1
@@ -2406,6 +2490,9 @@ def main():
         # 前端关键结构断言
         assert 'id="btnPortraitToggle"' in _ROOM_HTML and 'id="portraitResizer"' in _ROOM_HTML
         assert 'id="btnGenStandee"' in _ROOM_HTML and "生成场景" in _ROOM_HTML
+        assert "save_snapshot_opts" not in _ROOM_HTML and "fillSnapshotFormats" in _ROOM_HTML
+        assert 'id="btnSnapshotResult"' in _ROOM_HTML and "showSnapshotImage" in _ROOM_HTML
+        assert "a.anchor ||" in SCENE_JS
         assert "onClickLamp" in _ROOM_HTML and "onClickLamp" in SCENE_JS
         assert pose_bucket("椅子", "看书") == "reading"
 
