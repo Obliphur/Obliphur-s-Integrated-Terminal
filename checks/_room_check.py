@@ -2256,6 +2256,9 @@ def main():
         assert 'DO NOT duplicate any furniture' in snap_p
         # 生成场景成功后不再写入日志列表
         assert '"snapshot", caption' not in inspect.getsource(RoomPage._start_room_snapshot)
+        # 忽略历史图时必须跳过全部历史参考（含 light_sibling）
+        assert 'mode == "light_sibling" or not ignore_history' not in inspect.getsource(RoomPage._start_room_snapshot)
+        assert 'if vstore and not ignore_history:' in inspect.getsource(RoomPage._start_room_snapshot)
 
         # 前端关键结构断言
         assert 'id="btnPortraitToggle"' in _ROOM_HTML and 'id="portraitResizer"' in _ROOM_HTML

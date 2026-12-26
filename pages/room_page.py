@@ -1049,11 +1049,11 @@ class RoomPage(WebHostBase):
             if m:
                 persona_presets[cname] = m
 
-        # 查找 sibling 灯效底图 或 同位置历史场景图（仅限同一装修布局）
+        # 查找 sibling 灯效底图 或 同位置历史场景图（仅限同一装修布局；勾选「忽略历史图」或全新重绘时全部跳过）
         hist_entry, hist_mode = (None, "")
-        if vstore:
+        if vstore and not ignore_history:
             cand, mode = vstore.find_scene_for_derivation(rid, user_pos, light_key, layout_sig=layout_sig)
-            if cand and (mode == "light_sibling" or not ignore_history):
+            if cand:
                 hist_entry, hist_mode = cand, mode
 
         prompt, involved, caption = build_snapshot_prompt(
