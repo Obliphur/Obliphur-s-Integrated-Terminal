@@ -93,10 +93,12 @@ _MODEL_HTML = r"""<!doctype html>
     <div>
       <label class="lbl">型号</label>
       <div class="row">
-        <input id="f_model" list="modelList" type="text" />
+        <input id="f_model" list="modelList" type="text" style="flex:1" />
         <datalist id="modelList"></datalist>
-        <button id="fetchBtn">获取模型列表</button>
+        <button id="fetchBtn" type="button" style="white-space:nowrap">获取模型列表</button>
       </div>
+      <div id="fetchStatus" class="note" style="margin-top:4px;display:none"></div>
+      <select id="f_model_pick" style="margin-top:6px;display:none"></select>
     </div>
     <div class="grid2">
       <div><label class="lbl">推理强度</label><select id="f_effort"></select></div>
@@ -122,7 +124,7 @@ _MODEL_HTML = r"""<!doctype html>
   </div>
 <script>
 const TOKEN = __TOKEN__;
-let curCid = '', loadedOnce = false;
+let curCid = '', loadedOnce = false, fetchPoll = null;
 async function post(body) {
   const r = await fetch('/api/action?token=' + encodeURIComponent(TOKEN), {
     method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
@@ -178,7 +180,42 @@ function render(s, forceForm) {
     document.getElementById('f_key').value = p.api_key || '';
   }
   const dl = document.getElementById('modelList'); dl.replaceChildren();
-  (s.models || []).forEach(m => { const o = document.createElement('option'); o.value = m; dl.appendChild(o); });
+  const picker = document.getElementById('f_model_pick');
+  const ms = s.models || [];
+  ms.forEach(m => { const o = document.createElement('option'); o.value = m; dl.appendChild(o); });
+  if (ms.length > 0) {
+    const curModel = document.getElementById('f_model').value;
+    picker.replaceChildren();
+    const ph = document.createElement('option');
+    ph.value = ''; ph.textContent = `选择已获取的模型（共 ${ms.length} 个）…`;
+    picker.appendChild(ph);
+    ms.forEach(m => {
+      const o = document.createElement('option');
+      o.value = m; o.textContent = m;
+      if (m === curModel) o.selected = true;
+      picker.appendChild(o);
+    });
+    picker.style.display = 'block';
+  } else {
+    picker.style.display = 'none';
+  }
+  const fBtn = document.getElementById('fetchBtn');
+  const fSt = document.getElementById('fetchStatus');
+  fBtn.disabled = !!s.fetching;
+  fBtn.textContent = s.fetching ? '获取中…' : '获取模型列表';
+  if (s.fetch_msg) {
+    fSt.textContent = s.fetch_msg;
+    fSt.style.color = s.fetch_err ? 'var(--danger)' : (s.fetching ? 'var(--dim)' : 'var(--accent)');
+    fSt.style.display = 'block';
+  } else {
+    fSt.style.display = 'none';
+  }
+  if (s.fetching && !fetchPoll) {
+    fetchPoll = setInterval(() => fetchState(false), 300);
+  } else if (!s.fetching && fetchPoll) {
+    clearInterval(fetchPoll);
+    fetchPoll = null;
+  }
   document.getElementById('f_url').disabled = !s.url_editable;
   document.getElementById('f_family').disabled = !s.is_custom;
   document.getElementById('f_protocol').disabled = !s.is_custom;
@@ -202,7 +239,17 @@ document.getElementById('f_family').onchange = async () => {
 };
 document.getElementById('addBtn').onclick = async () => { await post({ type: 'add', form: formVals() }); fetchState(true); };
 document.getElementById('delBtn').onclick = async () => { await post({ type: 'remove' }); fetchState(true); };
-document.getElementById('fetchBtn').onclick = async () => { await post({ type: 'fetch', form: formVals() }); fetchState(false); };
+document.getElementById('f_model_pick').onchange = (e) => {
+  if (e.target.value) document.getElementById('f_model').value = e.target.value;
+};
+document.getElementById('fetchBtn').onclick = async () => {
+  const fBtn = document.getElementById('fetchBtn');
+  const fSt = document.getElementById('fetchStatus');
+  fBtn.disabled = true; fBtn.textContent = '获取中…';
+  fSt.textContent = '正在获取模型列表…'; fSt.style.color = 'var(--dim)'; fSt.style.display = 'block';
+  await post({ type: 'fetch', form: formVals() });
+  await fetchState(false);
+};
 document.getElementById('helpBtn').onclick = () => post({ type: 'help' });
 document.getElementById('usageBtn').onclick = () => post({ type: 'usage' });
 document.getElementById('diagBtn').onclick = () => post({ type: 'diag' });
@@ -363,7 +410,11 @@ def open_model_settings(_parent, cfg: "ai_assist.AIConfig") -> bool:
     preset_keys = [k for k in ai_assist.PROVIDER_ORDER if cli_enabled or k not in ai_assist.CLI_PROVIDERS]
     ids0 = [c["id"] for c in cfg.configs()]
     cur_cid = cfg.config_for("") if cfg.config_for("") in ids0 else (ids0[0] if ids0 else "")
-    st = {"cid": cur_cid, "saved": False, "models": [], "last_name": cfg.config_name(cur_cid) if cur_cid else ""}
+    st = {
+        "cid": cur_cid, "saved": False, "models": [],
+        "fetching": False, "fetch_msg": "", "fetch_err": False,
+        "last_name": cfg.config_name(cur_cid) if cur_cid else "",
+    }
 
     def _store(form: dict):
         cid = st["cid"]
@@ -418,6 +469,9 @@ def open_model_settings(_parent, cfg: "ai_assist.AIConfig") -> bool:
             "efforts": list(_LEVELS.items()),
             "qualities": list(_QUALITIES.items()),
             "models": models,
+            "fetching": bool(st["fetching"]),
+            "fetch_msg": str(st["fetch_msg"] or ""),
+            "fetch_err": bool(st["fetch_err"]),
             "is_cli": is_cli,
             "is_custom": is_custom,
             "url_editable": is_custom,
@@ -432,6 +486,8 @@ def open_model_settings(_parent, cfg: "ai_assist.AIConfig") -> bool:
             _store(form)
             st["cid"] = str(body.get("cid") or st["cid"])
             st["models"] = []
+            st["fetch_msg"] = ""
+            st["fetch_err"] = False
             return {"ok": True}
         if t == "preset":
             preset = str(form.get("preset") or "custom")
@@ -444,6 +500,8 @@ def open_model_settings(_parent, cfg: "ai_assist.AIConfig") -> bool:
                 image_quality=dp.get("image_quality", "auto"),
             )
             st["models"] = []
+            st["fetch_msg"] = ""
+            st["fetch_err"] = False
             return {"ok": True}
         if t == "family":
             fam = str(form.get("family") or "other")
@@ -458,6 +516,8 @@ def open_model_settings(_parent, cfg: "ai_assist.AIConfig") -> bool:
             else:
                 st["cid"] = cid
                 st["models"] = []
+                st["fetch_msg"] = ""
+                st["fetch_err"] = False
             return {"ok": True}
         if t == "remove":
             if not cfg.remove_config(st["cid"]):
@@ -466,20 +526,32 @@ def open_model_settings(_parent, cfg: "ai_assist.AIConfig") -> bool:
                 ids = [c["id"] for c in cfg.configs()]
                 st["cid"] = ids[0] if ids else ""
                 st["models"] = []
+                st["fetch_msg"] = ""
+                st["fetch_err"] = False
             return {"ok": True}
         if t == "fetch":
+            if st["fetching"]:
+                return {"ok": True}
             _store(form)
             prof = dict(cfg.profile(st["cid"]))
+            st["fetching"] = True
+            st["fetch_err"] = False
+            st["fetch_msg"] = tr("正在获取模型列表…")
 
             def _work():
                 try:
                     ms = ai_assist.list_models(prof)
                     st["models"] = list(ms or [])
-                    toast.success(tr("取到 {n} 个模型。").format(n=len(st["models"])))
+                    st["fetch_err"] = False
+                    st["fetch_msg"] = tr("已获取 {n} 个模型，可从下方下拉框直接选择。").format(n=len(st["models"]))
                 except ai_assist.AIError as e:
-                    toast.warn(tr(e.message))
+                    st["fetch_err"] = True
+                    st["fetch_msg"] = tr(e.message)
                 except Exception as e:
-                    toast.warn(type(e).__name__)
+                    st["fetch_err"] = True
+                    st["fetch_msg"] = tr("获取失败：{err}").format(err=f"{type(e).__name__}: {e}")
+                finally:
+                    st["fetching"] = False
                 if callable(ctrl.get("notify")):
                     ctrl["notify"]()
 
@@ -528,7 +600,7 @@ def open_model_settings(_parent, cfg: "ai_assist.AIConfig") -> bool:
         get_state=_state,
         handle_action=_action,
         width=640,
-        height=690,
+        height=750,
         block=True,
         thread_name="oit-model-cfg-dlg",
     )
@@ -551,8 +623,8 @@ def open_task_model_settings(_parent, cfg: "ai_assist.AIConfig", role: str, titl
             "options": [(o["id"], o["name"]) for o in options],
         }],
         ok_text=tr("保存"),
-        width=430,
-        height=230,
+        width=440,
+        height=310,
     )
     if not vals:
         return

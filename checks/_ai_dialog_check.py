@@ -23,6 +23,7 @@ def fake_open(title, html_provider, get_state, handle_action, **_kw):
     captured["html"] = html_provider("tok")
     captured["state"] = get_state()
     if title == "AI 模型设置":
+        captured["model_html"] = captured["html"]
         ctrl = {"close": lambda: None, "notify": lambda: None}
         handle_action({"type": "usage"}, ctrl)
         handle_action({"type": "cancel"}, ctrl)
@@ -38,7 +39,38 @@ def fake_open(title, html_provider, get_state, handle_action, **_kw):
 with patch.object(web_modal, "open_custom_window", side_effect=fake_open):
     ai_dialogs.open_model_settings(None, cfg)
 assert "Base URL" in captured["html"] or True
+assert "f_model_pick" in captured["model_html"] and "fetchStatus" in captured["model_html"]
 assert "usage_course" in captured and "视图：课程" in captured["usage_course"]
+
+# 验证任务模型选择窗高度充足，不会压扁下拉框，并验证获取模型列表状态回传
+task_kw = {}
+def fake_form(**kw):
+    task_kw.update(kw)
+    return None
+with patch.object(web_modal, "run_form_modal", side_effect=fake_form):
+    ai_dialogs.open_task_model_settings(None, cfg, "image", "生图模型（小屋记录）")
+assert int(task_kw.get("height") or 0) >= 300, task_kw
+
+import time as _t
+fetch_state_fn = {}
+def fake_fetch_open(title, html_provider, get_state, handle_action, **_kw):
+    if title == "AI 模型设置":
+        captured["model_html"] = captured["html"]
+        ctrl = {"close": lambda: None, "notify": lambda: None}
+        with patch.object(ai_assist, "list_models", return_value=["gpt-image-2.6-flare"]):
+            handle_action({"type": "fetch", "form": {"name": "自定义", "preset": "custom", "base_url": "https://example.com/v1", "family": "other", "protocol": "openai", "model": "", "api_key": "k"}}, ctrl)
+            for _ in range(40):
+                st = get_state()
+                if not st["fetching"]:
+                    break
+                _t.sleep(0.02)
+            fetch_state_fn["state"] = get_state()
+        handle_action({"type": "cancel"}, ctrl)
+    return {"closed": True, "close": lambda: None, "notify": lambda: None}
+with patch.object(web_modal, "open_custom_window", side_effect=fake_fetch_open):
+    ai_dialogs.open_model_settings(None, cfg)
+assert fetch_state_fn["state"]["models"] == ["gpt-image-2.6-flare"]
+assert "1 个模型" in fetch_state_fn["state"]["fetch_msg"] and not fetch_state_fn["state"]["fetch_err"]
 
 # CLI 配置增删与防删空检查
 orig_cli_flag = getattr(config, "CLI_SUBSCRIPTION_ENABLED", 0)

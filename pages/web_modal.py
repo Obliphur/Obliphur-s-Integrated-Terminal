@@ -197,21 +197,26 @@ _FORM_HTML = r"""<!doctype html>
   html, body { height: 100%; background: var(--bg); color: var(--text);
     font-family: "Inter", "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif; font-size: 13.5px; }
   body { display: flex; flex-direction: column; padding: 18px 20px; gap: 12px; }
-  .head { font-size: 16px; font-weight: 700; }
-  .msg { font-size: 13px; color: var(--dim); line-height: 1.5; white-space: pre-wrap; }
-  .fields { display: flex; flex-direction: column; gap: 10px; overflow-y: auto; flex: 1 1 auto; padding-right: 4px; }
-  .field { display: flex; flex-direction: column; gap: 4px; }
+  .head { font-size: 16px; font-weight: 700; flex-shrink: 0; }
+  .msg { font-size: 13px; color: var(--dim); line-height: 1.5; white-space: pre-wrap; flex-shrink: 0; }
+  .fields { display: flex; flex-direction: column; gap: 10px; overflow-y: auto; flex: 1 1 auto; min-height: 44px; padding-right: 4px; }
+  .field { display: flex; flex-direction: column; gap: 4px; flex-shrink: 0; }
   .field label { font-size: 12.5px; color: var(--dim); font-weight: 600; }
   .field input[type=text], .field input[type=password], .field input[type=number],
   .field select, .field textarea {
     width: 100%; border: 1px solid var(--border); background: var(--card); color: var(--text);
     border-radius: 8px; padding: 7px 10px; font: inherit; font-size: 13px; outline: none;
+    flex-shrink: 0;
+  }
+  .field input[type=text], .field input[type=password], .field input[type=number], .field select {
+    min-height: 36px;
   }
   .field textarea { min-height: 76px; resize: vertical; }
   .field input:focus, .field select:focus, .field textarea:focus { border-color: var(--accent); }
-  .check { display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px; }
-  .err { color: var(--danger); font-size: 12.5px; min-height: 16px; }
-  .actions { display: flex; justify-content: flex-end; gap: 8px; padding-top: 6px; border-top: 1px solid var(--border); }
+  .check { display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px; flex-shrink: 0; }
+  .err { color: var(--danger); font-size: 12.5px; min-height: 16px; flex-shrink: 0; }
+  .err:empty { display: none; }
+  .actions { display: flex; justify-content: flex-end; gap: 8px; padding-top: 6px; border-top: 1px solid var(--border); flex-shrink: 0; }
   button {
     border: 1px solid var(--border); background: var(--card); color: var(--text);
     border-radius: 8px; padding: 7px 16px; font: inherit; font-size: 13px; cursor: pointer;
@@ -413,7 +418,7 @@ def prompt_text_async(title: str, message: str, on_done: Callable[[str], None], 
         fields=[{"key": "text", "label": "", "type": "text", "value": "", "maxlength": limit}],
         validate=lambda v: "" if str(v.get("text") or "").strip() else "请输入内容",
         width=420,
-        height=230,
+        height=280,
         block=False,
         on_done=lambda v: on_done(str((v or {}).get("text") or "").strip()[:limit] if v else ""),
     )
