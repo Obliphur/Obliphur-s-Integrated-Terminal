@@ -70,7 +70,13 @@ def fake_fetch_open(title, html_provider, get_state, handle_action, **_kw):
 with patch.object(web_modal, "open_custom_window", side_effect=fake_fetch_open):
     ai_dialogs.open_model_settings(None, cfg)
 assert fetch_state_fn["state"]["models"] == ["gpt-image-2.6-flare"]
+assert fetch_state_fn["state"]["fetched_models"] == ["gpt-image-2.6-flare"]
 assert "1 个模型" in fetch_state_fn["state"]["fetch_msg"] and not fetch_state_fn["state"]["fetch_err"]
+
+# 验证 MODEL_CACHE 按 API Key 摘要隔离（同一中转站不同令牌不串号）
+from ai_assist.ai_http import _model_cache_key
+assert _model_cache_key({"provider": "custom", "base_url": "https://x.test", "api_key": "k1"}) != \
+       _model_cache_key({"provider": "custom", "base_url": "https://x.test", "api_key": "k2"})
 
 # CLI 配置增删与防删空检查
 orig_cli_flag = getattr(config, "CLI_SUBSCRIPTION_ENABLED", 0)

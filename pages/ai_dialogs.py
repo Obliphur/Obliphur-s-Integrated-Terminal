@@ -181,15 +181,18 @@ function render(s, forceForm) {
   }
   const dl = document.getElementById('modelList'); dl.replaceChildren();
   const picker = document.getElementById('f_model_pick');
-  const ms = s.models || [];
-  ms.forEach(m => { const o = document.createElement('option'); o.value = m; dl.appendChild(o); });
-  if (ms.length > 0) {
+  const allMs = s.models || [];
+  const fetchedMs = s.fetched_models || [];
+  allMs.forEach(m => { const o = document.createElement('option'); o.value = m; dl.appendChild(o); });
+  // 当已从服务商实时取到列表时，下拉框只展示令牌真正可用的模型，避免混入失效的旧型号
+  const pickList = fetchedMs.length > 0 ? fetchedMs : allMs;
+  if (pickList.length > 0 && (fetchedMs.length > 0 || !document.getElementById('f_model').value)) {
     const curModel = document.getElementById('f_model').value;
     picker.replaceChildren();
     const ph = document.createElement('option');
-    ph.value = ''; ph.textContent = `选择已获取的模型（共 ${ms.length} 个）…`;
+    ph.value = ''; ph.textContent = fetchedMs.length > 0 ? `从可用列表中选择（共 ${fetchedMs.length} 个）…` : `选择预设模型（共 ${pickList.length} 个）…`;
     picker.appendChild(ph);
-    ms.forEach(m => {
+    pickList.forEach(m => {
       const o = document.createElement('option');
       o.value = m; o.textContent = m;
       if (m === curModel) o.selected = true;
@@ -469,6 +472,7 @@ def open_model_settings(_parent, cfg: "ai_assist.AIConfig") -> bool:
             "efforts": list(_LEVELS.items()),
             "qualities": list(_QUALITIES.items()),
             "models": models,
+            "fetched_models": list(st["models"]),
             "fetching": bool(st["fetching"]),
             "fetch_msg": str(st["fetch_msg"] or ""),
             "fetch_err": bool(st["fetch_err"]),
@@ -542,8 +546,15 @@ def open_model_settings(_parent, cfg: "ai_assist.AIConfig") -> bool:
                 try:
                     ms = ai_assist.list_models(prof)
                     st["models"] = list(ms or [])
-                    st["fetch_err"] = False
-                    st["fetch_msg"] = tr("已获取 {n} 个模型，可从下方下拉框直接选择。").format(n=len(st["models"]))
+                    cur_m = str(prof.get("model") or "").strip()
+                    if cur_m and st["models"] and cur_m not in st["models"]:
+                        st["fetch_err"] = True
+                        st["fetch_msg"] = tr(
+                            "已获取 {n} 个可用模型；当前填写的「{cur}」不在此令牌列表中，请从下方下拉框切换。"
+                        ).format(n=len(st["models"]), cur=cur_m)
+                    else:
+                        st["fetch_err"] = False
+                        st["fetch_msg"] = tr("已获取 {n} 个模型，可从下方下拉框直接选择。").format(n=len(st["models"]))
                 except ai_assist.AIError as e:
                     st["fetch_err"] = True
                     st["fetch_msg"] = tr(e.message)

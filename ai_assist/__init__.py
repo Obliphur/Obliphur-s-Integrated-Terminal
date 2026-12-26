@@ -697,7 +697,7 @@ def _selftest():
         list_models({"base_url": base2, "protocol": "anthropic", "api_key": "k9", "provider": "custom"})
         assert seen[-1][0] == "/v1/models" and seen[-1][1]["x-api-key"] == "k9" and seen[-1][1]["anthropic-version"] == ANTHROPIC_VERSION
         gem = {"base_url": base2, "protocol": "gemini", "api_key": "k9", "provider": "custom"}
-        assert models_for({"provider": "custom", "base_url": base2, "model": "mine"}) == ["mine", "m-a", "m-b"]
+        assert models_for({"provider": "custom", "base_url": base2, "api_key": "k9", "model": "mine"}) == ["mine", "m-a", "m-b"]
         assert list_models(gem) == ["gemini-3.5-flash"], "只留能 generateContent 的"
         assert seen[-1][0] == "/v1beta/models" and seen[-1][1]["x-goog-api-key"] == "k9"
         assert models_for({"provider": "deepseek", "base_url": "https://api.deepseek.com", "model": "deepseek-chat"})[0] == "deepseek-chat"

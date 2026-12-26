@@ -165,6 +165,21 @@ const LIGHT = {safe_light};
 """
 
 
+def _long_path(path: str) -> str:
+    """将 Windows 8.3 短路径（如 DEFAUL~1）还原为完整长路径，避免 Edge 拒绝写入 user-data-dir。"""
+    if not path or os.name != "nt":
+        return path
+    try:
+        import ctypes
+        buf = ctypes.create_unicode_buffer(max(1024, len(path) * 2))
+        n = ctypes.windll.kernel32.GetLongPathNameW(path, buf, len(buf))
+        if 0 < n < len(buf):
+            return buf.value
+    except Exception:
+        pass
+    return path
+
+
 def capture_room_preview(
     room: dict,
     colors: dict | None = None,
@@ -180,11 +195,12 @@ def capture_room_preview(
     browser = find_headless_browser()
     if not browser or not isinstance(room, dict) or not room.get("layout"):
         return None
-    tmpdir = tempstore.mkdtemp("misc", prefix="room_preview_")
+    tmpdir = _long_path(os.path.abspath(tempstore.mkdtemp("misc", prefix="room_preview_")))
     try:
         html_path = os.path.join(tmpdir, "preview.html")
         png_path = os.path.join(tmpdir, "preview.png")
         prof_dir = os.path.join(tmpdir, "prof")
+        os.makedirs(prof_dir, exist_ok=True)
         with open(html_path, "w", encoding="utf-8") as f:
             f.write(build_preview_html(
                 room, colors=colors, light=light, view=view,
@@ -198,6 +214,11 @@ def capture_room_preview(
             "--disable-gpu",
             "--hide-scrollbars",
             "--no-sandbox",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-crash-reporter",
+            "--disable-extensions",
+            "--disable-sync",
             "--disable-background-networking",
             f"--user-data-dir={prof_dir}",
             win_size,

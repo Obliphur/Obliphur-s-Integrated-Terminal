@@ -1392,6 +1392,16 @@ def models_url(profile: dict) -> str:
     return _openai_root(profile) + "/models"
 
 
+def _model_cache_key(profile: dict) -> tuple:
+    """按 (服务商, Base URL, API Key 摘要) 隔离模型列表缓存，避免同一中转站不同令牌串号。"""
+    import hashlib
+    prov = profile.get("provider") or ""
+    base = (profile.get("base_url") or "").strip().rstrip("/")
+    key = (profile.get("api_key") or "").strip()
+    kh = hashlib.sha256(key.encode("utf-8")).hexdigest()[:12] if key else ""
+    return (prov, base, kh)
+
+
 def list_models(profile: dict, timeout: float = 20.0, opener=None) -> list:
     """向服务商取可用的模型 id (GET /models, 各协议都有；CLI 走本地 CLI 模型列表). 失败抛 AIError. 取到的记进 MODEL_CACHE."""
     if str(profile.get("kind") or "") == "cli" or str(profile.get("protocol") or "") == "cli":
@@ -1440,7 +1450,7 @@ def list_models(profile: dict, timeout: float = 20.0, opener=None) -> list:
     if not ids:
         raise AIError("format", "服务商没有给出模型列表")
     with _STATE_LOCK:
-        MODEL_CACHE[(profile.get("provider") or "", profile["base_url"].strip())] = ids
+        MODEL_CACHE[_model_cache_key(profile)] = ids
     return ids
 
 
@@ -1461,7 +1471,7 @@ def models_for(profile: dict) -> list:
         return ids
     preset = PROVIDERS.get(prov, {}).get("models") or PROVIDERS.get(family_of(profile), {}).get("models") or []
     with _STATE_LOCK:
-        cached = MODEL_CACHE.get((prov, (profile.get("base_url") or "").strip()))
+        cached = MODEL_CACHE.get(_model_cache_key(profile))
     ids = list(cached or preset or [])
     cur = (profile.get("model") or "").strip()
     if cur and cur not in ids:
