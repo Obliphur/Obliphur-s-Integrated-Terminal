@@ -169,9 +169,13 @@ class SyncService(
         const val UNBIND_FREE = false           // 解除绑定需等待冷静期 120 小时
         /** 解除绑定后还没送到的清空请求, 每隔这么久 (毫秒) 再送一次. */
         const val EVICT_RETRY_MS = 30_000L
-        /** 设备离线时请它重新启动 OIT, 连不上就每隔这么久再试一次; 本机因为这个重启过之后这么久之内不再理会重启请求. 同 devsync.RESTART_RETRY / RESTART_GAP_MS. */
+        /** 设备离线时请它重新启动 OIT, 连不上就每隔这么久再试一次; 本机连续被动重启时按阶梯退避, 避免 15 分钟节拍无限重启. 同 devsync. */
         const val RESTART_RETRY_MS = 30_000L
         const val RESTART_GAP_MS = 10 * 60_000L
+        val RESTART_GAP_STEPS_MS = longArrayOf(RESTART_GAP_MS, 30 * 60_000L, 60 * 60_000L, 120 * 60_000L)
+        const val RESTART_STREAK_RESET_MS = 30 * 60_000L
+        const val RESTART_HEALTHY_RESET_MS = 10 * 60_000L
+        val CMEDIA_BACKOFF_STEPS_MS = longArrayOf(60_000L, 180_000L, 600_000L, 900_000L)
         /** 本机刚打开这么久之内 / 刚和发请求的设备同步成功过这么久之内, 不理重启请求 (本机明明在线). 同 devsync.FRESH_MS / HEALTHY_MS (那边没有重名, 这里 FRESH_MS 已被占用). */
         const val RESTART_FRESH_MS = 90_000L
         const val RESTART_HEALTHY_MS = 30_000L
@@ -311,6 +315,7 @@ class SyncService(
     /** 对端相对本机的时钟偏移（peer_ts - local_now_ms，限 TS_SKEW_MS），仅驻留内存。 */
     private val clockOffsets = HashMap<String, Double>()
     private val courseMediaSending = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val courseMediaBackoff = java.util.concurrent.ConcurrentHashMap<String, Pair<Int, Long>>()
     private val courseMediaSem = java.util.concurrent.Semaphore(2)
     /** 每台设备离线的时间段 {id: [[开始毫秒, 结束毫秒 (-1 = 还在离线)], …]}, 只在内存里 (MECHANICS 8.4). */
     private val offline = HashMap<String, MutableList<LongArray>>()
@@ -1352,7 +1357,30 @@ class SyncService(
         http(p.getString("addr"), p.getInt("port"), "POST", "/oit/v1/restart", env, timeoutMs).first
     } catch (e: Exception) { 0 }
 
+    private fun restartCooldownMs(streak: Int): Long =
+        if (streak <= 0) RESTART_GAP_MS
+        else RESTART_GAP_STEPS_MS[(streak - 1).coerceAtMost(RESTART_GAP_STEPS_MS.lastIndex)]
+
+    internal fun restartStreak(): Int = lock.withLock { state.optInt("restart_streak", 0) }
+    internal fun setRestartAtForTest(atMs: Long) = lock.withLock { state.put("restart_at", atMs) }
+
+    /** 同步成功时: 若距上次被动重启已过稳定窗口，清零连续重启退避计数。 */
+    internal fun noteRestartRecovered(now: Long): Boolean = lock.withLock {
+        val streak = state.optInt("restart_streak", 0)
+        val lastAt = state.optLong("restart_at", 0L)
+        if (streak <= 0 || (lastAt > 0L && now - lastAt < RESTART_HEALTHY_RESET_MS)) return@withLock false
+        state.put("restart_streak", 0)
+        true
+    }
+
+    /** 子端平时不主动向母端同步; 发 restart 前先主动尝试同步一次，避免本机入站被系统拦截时误杀在线母端。 */
+    internal var trySyncBeforeRestart: (String, JSONObject) -> Boolean = { peerId, p ->
+        if (p.optString("mother") == myId || p.optBoolean("init")) false
+        else runCatching { trySync(peerId, init = false, quiet = true) != false }.getOrDefault(false)
+    }
+
     /** 每秒: 绑定的设备离线了 (15.3 的判定; 关机 / 断网 / 版本较低 / 对方明确不接受的不算), 马上向它发"重新启动 OIT"的请求;
+     *  子端在发请求前会先尝试主动同步一次 (防止本机入站被挡导致的单向假离线误杀母端);
      *  连不上 (0) 就每 RESTART_RETRY_MS 再试, 有回应 (不管是什么) 就不再发, 直到它回来后再次离线.
      *  hold: 本机正在外出 (外出期间的设备不算离线). 刚打开 OIT 时还没同步过的设备要等一轮同步再说. */
     fun checkRestart(hold: Boolean) {
@@ -1370,6 +1398,9 @@ class SyncService(
             t[0] = now
             pool.execute {
                 if (!local.restartEnabled()) return@execute
+                if (trySyncBeforeRestart(d.id, p)) {
+                    return@execute
+                }
                 val st = restartTo(p, 4000)
                 if (st != 0) {
                     t[1] = 1L
@@ -1388,10 +1419,18 @@ class SyncService(
         if (!body.optBoolean("restart")) return 400 to JSONObject().put("error", "bad-request")
         if (!local.restartEnabled()) return 200 to JSONObject().put("ignored", "disabled")
         val now = System.currentTimeMillis()
-        if (now - lock.withLock { state.optLong("restart_at") } < RESTART_GAP_MS) return 200 to JSONObject().put("ignored", "recent")
+        val (lastAt, prevStreak) = lock.withLock {
+            state.optLong("restart_at") to state.optInt("restart_streak", 0)
+        }
+        val gap = restartCooldownMs(prevStreak)
+        if (lastAt > 0L && now - lastAt < gap) return 200 to JSONObject().put("ignored", "recent")
         if (now - startedMs < restartFreshMs) return 200 to JSONObject().put("ignored", "fresh")
         if (p.optString("last_err").isEmpty() && now - p.optLong("last_ok") < restartHealthyMs) return 200 to JSONObject().put("ignored", "healthy")
-        lock.withLock { state.put("restart_at", now) }
+        val streak = if (lastAt > 0L && now - lastAt >= maxOf(gap * 2L, RESTART_STREAK_RESET_MS)) 0 else prevStreak
+        lock.withLock {
+            state.put("restart_at", now)
+            state.put("restart_streak", streak + 1)
+        }
         save()
         try {
             runner.call { local.restartRequested(from, p.optString("name").ifEmpty { "?" }) }
@@ -1660,13 +1699,14 @@ class SyncService(
         }.apply { isDaemon = true; name = "oit-voice-sync" }.start()
     }
 
-    /** 复用加密文件通道异步推送课程媒体（并发上限 2），支持待推队列与按清单补推缩略图。 */
+    /** 复用加密文件通道异步推送课程媒体（并发上限 2），支持待推队列与按清单补推缩略图（失败阶梯退避）。 */
     private fun pushCourseMediaTasks(
         peerId: String,
         rawTasks: List<Pair<String, String>>,
         ackPending: Boolean,
     ): Int {
         val hex64 = Regex("^[0-9a-f]{64}$")
+        val nowMs = System.currentTimeMillis()
         val queued = mutableListOf<Pair<String, String>>()
         val seen = linkedSetOf<Pair<String, String>>()
         for ((shaRaw, kindRaw) in rawTasks) {
@@ -1674,6 +1714,10 @@ class SyncService(
             val kind = if (kindRaw.trim().lowercase() == "thumb") "thumb" else "orig"
             if (!hex64.matches(sha) || !seen.add(sha to kind)) continue
             val txKey = "$peerId:$sha:$kind"
+            if (!ackPending) {
+                val rec = courseMediaBackoff[txKey]
+                if (rec != null && nowMs < rec.second) continue
+            }
             if (!courseMediaSending.add(txKey)) continue
             queued.add(sha to kind)
         }
@@ -1701,8 +1745,15 @@ class SyncService(
                                 java.io.ByteArrayInputStream(bytes)
                             }
                         }.getOrNull()
-                        if (ackPending && res == "sent") {
-                            runCatching { local.courseMediaAckPendingPush(sha, kind) }
+                        if (res == "sent" || res == "already") {
+                            courseMediaBackoff.remove(txKey)
+                            if (ackPending && res == "sent") {
+                                runCatching { local.courseMediaAckPendingPush(sha, kind) }
+                            }
+                        } else {
+                            val fails = (courseMediaBackoff[txKey]?.first ?: 0) + 1
+                            val waitMs = CMEDIA_BACKOFF_STEPS_MS[(fails - 1).coerceAtMost(CMEDIA_BACKOFF_STEPS_MS.lastIndex)]
+                            courseMediaBackoff[txKey] = fails to (System.currentTimeMillis() + waitMs)
                         }
                     } finally {
                         courseMediaSem.release()
@@ -1941,9 +1992,10 @@ class SyncService(
             runner.call { merge(remoteSnap, init) }
             sendVoices(peerId, remoteSnap)
             sendCourseMedia(peerId, remoteSnap)
+            val nowMs = System.currentTimeMillis()
             lock.withLock {
                 state.getJSONObject("peers").optJSONObject(peerId)?.let { q ->
-                    q.put("last_ok", System.currentTimeMillis()).put("last_err", "")
+                    q.put("last_ok", nowMs).put("last_err", "")
                     q.remove("refused_since"); q.remove("refused_last")
                     if (init) q.put("init", false)
                     body.optJSONObject("snap")?.optJSONObject("device")?.optString("name")?.takeIf { it.isNotEmpty() }
@@ -1953,6 +2005,7 @@ class SyncService(
                         ?.let { q.put("version", it) }
                 }
             }
+            noteRestartRecovered(nowMs)
             save()
             true
         } catch (e: Exception) {
@@ -1993,11 +2046,13 @@ class SyncService(
         } catch (e: Exception) {
             return 503 to JSONObject().put("error", e.message)
         }
+        val nowMs = System.currentTimeMillis()
         lock.withLock {
-            state.getJSONObject("peers").optJSONObject(from)?.put("last_ok", System.currentTimeMillis())?.put("last_err", "")
+            state.getJSONObject("peers").optJSONObject(from)?.put("last_ok", nowMs)?.put("last_err", "")
                 ?.also { q -> q.remove("refused_since"); q.remove("refused_last") }
                 ?.let { q -> snap.optJSONObject("device")?.optString("version")?.takeIf { it.isNotEmpty() }?.let { q.put("version", it) } }
         }
+        if (noteRestartRecovered(nowMs)) save()
         sendVoices(from, snap)
         sendCourseMedia(from, snap)
         return 200 to SyncCrypto.seal(k, myId, JSONObject().put("snap", mine))

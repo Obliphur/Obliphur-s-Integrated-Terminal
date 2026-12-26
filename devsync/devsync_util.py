@@ -54,6 +54,10 @@ RESTART_RETRY = 30                    # 秒: 设备离线时请它重新启动 O
 RESTART_FRESH_MS = 90_000             # 本机刚打开这么久之内不理重启请求 (对方看到的离线是打开之前的事)
 RESTART_HEALTHY_MS = 30_000           # 刚和发请求的设备同步成功过 (任何一个方向) 这么久之内不理重启请求: 本机明明在线
 RESTART_GAP_MS = 10 * 60_000          # 本机因为别的设备的请求重启过之后, 这么久之内不再理会重启请求 (免得两台设备互相拉着重启)
+RESTART_GAP_STEPS_MS = (RESTART_GAP_MS, 30 * 60_000, 60 * 60_000, 120 * 60_000)  # 连续被重启时指数退避上限 2 小时
+RESTART_STREAK_RESET_MS = 30 * 60_000 # 距上次被动重启超过这么久 (或当前冷却的 2 倍) 则清零退避计数
+RESTART_HEALTHY_RESET_MS = 10 * 60_000  # 被动重启满这么久后正常同步成功, 视为已恢复稳定并清零退避计数
+CMEDIA_BACKOFF_STEPS_S = (60, 180, 600, 900)  # 课程缩略图自动补推失败后的退避秒数
 EVICT_RETRY = 30                        # 秒: 解除绑定后还没送到的清空请求, 每隔这么久再送一次
 WIPES_KEEP = 50                         # 记住最近这么多个处理过的清空请求
 OFFLINE_FWD_MS = OFFLINE_MS + (SYNC_EVERY + 5) * 1000
@@ -380,6 +384,10 @@ __all__ = [
     "RESTART_FRESH_MS",
     "RESTART_HEALTHY_MS",
     "RESTART_GAP_MS",
+    "RESTART_GAP_STEPS_MS",
+    "RESTART_STREAK_RESET_MS",
+    "RESTART_HEALTHY_RESET_MS",
+    "CMEDIA_BACKOFF_STEPS_S",
     "EVICT_RETRY",
     "WIPES_KEEP",
     "OFFLINE_FWD_MS",

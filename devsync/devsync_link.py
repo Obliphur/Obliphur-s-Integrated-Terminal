@@ -25,8 +25,38 @@ from devsync.devsync_util import *
 
 
 class LinkMixin:
+    @staticmethod
+    def _restart_cooldown_ms(streak: int) -> int:
+        """按连续被动重启次数返回冷却毫秒数；旧状态无 streak 时按 RESTART_GAP_MS 处理。"""
+        if streak <= 0:
+            return RESTART_GAP_MS
+        idx = min(int(streak) - 1, len(RESTART_GAP_STEPS_MS) - 1)
+        return RESTART_GAP_STEPS_MS[idx]
+
+    def _note_restart_recovered(self, now: int) -> bool:
+        """同步成功时: 若距上次被动重启已过稳定窗口，则清零连续重启退避计数。"""
+        with self.lock:
+            streak = int(self.state.get("restart_streak") or 0)
+            last_at = int(self.state.get("restart_at") or 0)
+            if streak <= 0 or (last_at > 0 and now - last_at < RESTART_HEALTHY_RESET_MS):
+                return False
+            self.state["restart_streak"] = 0
+            return True
+
+    def _try_sync_before_restart(self, pid: str, p: dict) -> bool:
+        """子端平时不主动向母端同步; 发 restart 前先主动尝试同步一次，避免单向断流误杀在线母端。
+        返回 True 表示同步已成功或正在进行/暂不该发 restart。"""
+        if p.get("mother") == self.my_id or p.get("init"):
+            return False
+        try:
+            res = self._sync_with(pid, quiet=True)
+        except Exception:       # noqa: BLE001
+            return False
+        return res is not False
+
     def check_restart(self, hold: bool = False):
         """每秒: 绑定的设备离线了 (15.3 的判定; 关机 / 断网 / 版本较低 / 对方明确不接受的不算), 马上向它发"重新启动 OIT"的请求;
+        子端在发请求前会先尝试主动同步一次 (防止本机入站被挡导致的单向假离线误杀母端);
         连不上 (0) 就每 RESTART_RETRY 秒再试, 有回应 (不管是什么) 就不再发, 直到它回来后再次离线.
         hold: 本机正在外出 (外出期间的设备不算离线). 本机自己的原因 (在别的虚拟桌面 / Adapter 断网) 连不上不是对方的问题, 不发.
         刚打开 OIT 时还没同步过的设备要等一轮同步再说 (免得把其实在线的设备重启了)."""
@@ -59,6 +89,8 @@ class LinkMixin:
             def go(pid=pid, p=p, t=t):
                 if not _call(self.local, "restart_enabled", True):
                     return
+                if self._try_sync_before_restart(pid, p):
+                    return
                 st = self._send_restart_to(p, 4.0)
                 if st:
                     t["done"] = True
@@ -67,7 +99,7 @@ class LinkMixin:
 
 
     def _on_restart(self, env: dict):
-        """别的设备发现本机离线了, 请本机重新启动 OIT. 本机在别的虚拟桌面 (away) 时不理; 刚因为这个重启过的也不理."""
+        """别的设备发现本机离线了, 请本机重新启动 OIT. 本机在别的虚拟桌面 (away) 时不理; 连续被重启时指数退避."""
         sender = str(env.get("from") or "")
         p = self.peers().get(sender)
         if not p:
@@ -83,14 +115,20 @@ class LinkMixin:
         if _call(self, "away", False):
             return 503, {"error": "away"}
         now = _now_ms()
-        if now - int(self.state.get("restart_at") or 0) < RESTART_GAP_MS:
+        last_at = int(self.state.get("restart_at") or 0)
+        streak = int(self.state.get("restart_streak") or 0)
+        gap = self._restart_cooldown_ms(streak)
+        if last_at > 0 and now - last_at < gap:
             return 200, {"ignored": "recent"}
         if now - self._started_ms < RESTART_FRESH_MS:
             return 200, {"ignored": "fresh"}         # 本机刚打开: 对方看到的"离线"是打开之前的事
         if not p.get("last_err") and now - int(p.get("last_ok") or 0) < RESTART_HEALTHY_MS:
             return 200, {"ignored": "healthy"}       # 刚和它同步成功过 (它发来的同步也算): 本机不是离线的
+        if last_at > 0 and now - last_at >= max(gap * 2, RESTART_STREAK_RESET_MS):
+            streak = 0
         with self.lock:
             self.state["restart_at"] = now
+            self.state["restart_streak"] = streak + 1
         self._save()
         try:
             self.runner.call(lambda: self.local.restart_requested(sender, str(p.get("name") or "?")))

@@ -293,6 +293,23 @@ class SyncTest {
             assertEquals(200, sb.restartTo(pa, 4000)); assertEquals(sb.myId to "B", la.restarted)
             la.restarted = null
             assertEquals(200, sb.restartTo(pa, 4000)); assertNull(la.restarted)
+            // 连续被动重启阶梯退避 (10m -> 30m -> 60m -> 120m)，稳定同步后清零
+            assertEquals(1, sa.restartStreak())
+            sa.setRestartAtForTest(System.currentTimeMillis() - SyncService.RESTART_GAP_MS - 1000L)
+            assertEquals(200, sb.restartTo(pa, 4000)); assertEquals(sb.myId to "B", la.restarted)
+            la.restarted = null
+            assertEquals(2, sa.restartStreak())
+            sa.setRestartAtForTest(System.currentTimeMillis() - 15 * 60_000L)
+            assertEquals(200, sb.restartTo(pa, 4000)); assertNull("15 分钟周期不应穿透 30 分钟退避", la.restarted)
+            sa.setRestartAtForTest(System.currentTimeMillis() - 31 * 60_000L)
+            assertEquals(200, sb.restartTo(pa, 4000)); assertEquals(sb.myId to "B", la.restarted)
+            la.restarted = null
+            assertEquals(3, sa.restartStreak())
+            assertFalse(sa.noteRestartRecovered(System.currentTimeMillis()))
+            sa.setRestartAtForTest(System.currentTimeMillis() - SyncService.RESTART_HEALTHY_RESET_MS - 1000L)
+            assertTrue(sa.noteRestartRecovered(System.currentTimeMillis()))
+            assertEquals(0, sa.restartStreak())
+            sa.setRestartAtForTest(0L)
             assertEquals(403, sb.restartTo(JSONObject(pa.toString()).put("key", "11".repeat(32)), 4000)); assertNull(la.restarted)
             // 安装包直接发给 B, B 核对 SHA-256 后交给本机安装; 平台不对的不要
             val pkg = Files.createTempFile("oit", ".bin").toFile()

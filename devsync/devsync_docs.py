@@ -261,10 +261,11 @@ class DocSyncMixin:
                 self._send_course_media(peer_id, snap=rem_snap)
             except Exception:
                 pass
+            now_ms = _now_ms()
             with self.lock:
                 q = self.state["peers"].get(peer_id)
                 if q:
-                    q["last_ok"], q["last_err"] = _now_ms(), ""
+                    q["last_ok"], q["last_err"] = now_ms, ""
                     q.pop("refused_since", None)
                     q.pop("refused_last", None)
                     if init:
@@ -274,6 +275,7 @@ class DocSyncMixin:
                         q["name"] = str(dev["name"])
                     if dev.get("version"):
                         q["version"] = str(dev["version"])
+            self._note_restart_recovered(now_ms)
             self._save()
             return True
         except Exception as e:      # noqa: BLE001 —— 记下来显示
@@ -319,14 +321,17 @@ class DocSyncMixin:
             mine = self.runner.call(_apply_and_snap)
         except Exception as e:      # noqa: BLE001
             return 503, {"error": str(e)}
+        now_ms = _now_ms()
         with self.lock:
             q = self.state["peers"].get(str(env.get("from")))
             if q:
-                q["last_ok"], q["last_err"] = _now_ms(), ""
+                q["last_ok"], q["last_err"] = now_ms, ""
                 q.pop("refused_since", None)
                 q.pop("refused_last", None)
                 if (snap.get("device") or {}).get("version"):
                     q["version"] = str(snap["device"]["version"])
+        if self._note_restart_recovered(now_ms):
+            self._save()
         from_id = str(env.get("from"))
         try:
             self._send_voices(from_id, snap)

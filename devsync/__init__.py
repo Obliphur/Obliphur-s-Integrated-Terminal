@@ -137,6 +137,7 @@ class SyncService(DiscoverMixin, PairMixin, WipeMixin, LinkMixin, DocSyncMixin, 
         self._voice_receiving = set()
         self._course_media_sending = set()
         self._course_media_receiving = set()
+        self._course_media_backoff = {}
         self._course_media_sem = threading.Semaphore(2)
         self._photo_sessions = {}  # (peer_id, session_id) -> {"cancelled": bool}
         # 本机算作离线吗 (电脑: 用户切到了 OIT 不在的虚拟桌面, MECHANICS 15.7): 这时不同步, 也不接受同步
@@ -845,8 +846,32 @@ def _selftest():
         assert send_restart_to(sb.my_id, pa) == 200 and la.restarted == (sb.my_id, sb.state["device"]["name"]), la.restarted
         la.restarted = None
         assert send_restart_to(sb.my_id, pa) == 200 and la.restarted is None, "刚重启过: 不再理会"
+        # 连续被重启时指数退避 (10m -> 30m -> 60m -> 120m)，稳定同步后清零
+        assert sa.state.get("restart_streak") == 1
+        sa.state["restart_at"] = _now_ms() - RESTART_GAP_MS - 1000
+        assert send_restart_to(sb.my_id, pa) == 200 and la.restarted == (sb.my_id, sb.state["device"]["name"])
+        la.restarted = None
+        assert sa.state.get("restart_streak") == 2
+        sa.state["restart_at"] = _now_ms() - 15 * 60_000
+        assert send_restart_to(sb.my_id, pa) == 200 and la.restarted is None, "第 2 次后冷却拉长到 30 分钟，15 分钟周期不应穿透"
+        sa.state["restart_at"] = _now_ms() - 31 * 60_000
+        assert send_restart_to(sb.my_id, pa) == 200 and la.restarted == (sb.my_id, sb.state["device"]["name"])
+        la.restarted = None
+        assert sa.state.get("restart_streak") == 3
+        assert not sa._note_restart_recovered(_now_ms()), "刚重启完同步不立即清零退避计数"
+        sa.state["restart_at"] = _now_ms() - RESTART_HEALTHY_RESET_MS - 1000
+        assert sa._note_restart_recovered(_now_ms()) and sa.state.get("restart_streak") == 0, "稳定运行后清零"
+        sa.state["restart_at"] = 0
         assert send_restart_to(sb.my_id, dict(pa, key="11" * 32)) == 403 and la.restarted is None
-        # 发出请求: 离线马上发, 连不上每 RESTART_RETRY 秒再试, 有回应就不再发, 回来之后再离线再发; 外出 / 刚打开还没同步过的不发
+        # pythonw 无控制台时 sys.stderr 为 None，course_media 安全日志不应抛 AttributeError
+        from devsync.devsync_transfer import _safe_stderr
+        prev_stderr = sys.stderr
+        try:
+            sys.stderr = None
+            _safe_stderr("probe\n")
+        finally:
+            sys.stderr = prev_stderr
+        # 发出请求: 子端先主动同步探活成功则不发 restart；确实连不上才按 RESTART_RETRY 重发
         sent = []
         real_send = globals()["send_restart_to"]
         res = [0]
@@ -865,6 +890,12 @@ def _selftest():
             restart_states = sb.device_states()
             restart_peer = next(d for d in restart_states if d["id"] == sa.my_id)
             sb.device_states = lambda: restart_states
+            # 先验证: 子端先主动尝试同步成功时不发 restart
+            sb._try_sync_before_restart = lambda pid, p: True
+            sb.check_restart()
+            settle()
+            assert sent == [], "主动同步探活成功时不该重启母端"
+            sb._try_sync_before_restart = lambda pid, p: False
             sb.check_restart(hold=True)
             settle()
             assert sent == [], "外出期间的设备不算离线"
@@ -905,6 +936,7 @@ def _selftest():
             sb.check_restart()
         finally:
             sb.__dict__.pop("device_states", None)
+            sb.__dict__.pop("_try_sync_before_restart", None)
             globals()["send_restart_to"] = real_send
             sb.state["peers"][sa.my_id]["last_ok"] = _now_ms()
         sb._restart_try = {}

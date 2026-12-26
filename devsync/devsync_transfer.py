@@ -27,6 +27,17 @@ from devsync.devsync_crypto import (
 from devsync.devsync_util import *
 
 
+def _safe_stderr(msg: str):
+    """pythonw 无控制台时 sys.stderr 为 None，安全写入以免二次抛 AttributeError 刷爆 crash.log。"""
+    err = getattr(sys, "stderr", None)
+    if err is None:
+        return
+    try:
+        err.write(msg)
+    except Exception:
+        pass
+
+
 class TransferMixin:
     def _voice_inventory(self):
         return {key: {"audio": os.path.isfile(path), "played": os.path.isfile(path + ".played")}
@@ -208,20 +219,38 @@ class TransferMixin:
         if sem is None:
             sem = threading.Semaphore(2)
             self._course_media_sem = sem
+        auto_push = want is None
+        now_mono = time.monotonic()
         with self.lock:
             busy = self.__dict__.setdefault("_course_media_sending", set())
+            backoff = self.__dict__.setdefault("_course_media_backoff", {})
             queued = []
             for sha, kind in tasks:
                 key = (peer_id, sha, kind)
                 if key in busy:
                     continue
+                if auto_push:
+                    rec = backoff.get(key)
+                    if rec and now_mono < rec[1]:
+                        continue
                 busy.add(key)
                 queued.append((sha, kind))
         if not queued:
             return 0
 
+        def _mark_backoff(key, ok: bool):
+            with self.lock:
+                bo = self.__dict__.setdefault("_course_media_backoff", {})
+                if ok:
+                    bo.pop(key, None)
+                    return
+                fails = int((bo.get(key) or (0, 0.0))[0]) + 1
+                wait = CMEDIA_BACKOFF_STEPS_S[min(fails - 1, len(CMEDIA_BACKOFF_STEPS_S) - 1)]
+                bo[key] = (fails, time.monotonic() + wait)
+
         def _push_one(sha: str, kind: str):
             folder = None
+            key = (peer_id, sha, kind)
             try:
                 if self.dead or peer_id not in self.peers():
                     return
@@ -240,21 +269,25 @@ class TransferMixin:
                         tmp_path,
                         course_media={"sha256": sha, "kind": kind, "mime": mime or ""},
                     )
-                    if res not in ("sent", "already"):
+                    if res in ("sent", "already"):
+                        _mark_backoff(key, True)
+                    else:
+                        _mark_backoff(key, False)
                         with self.lock:
                             self._course_media_tx_fail = int(getattr(self, "_course_media_tx_fail", 0)) + 1
-                        sys.stderr.write(f"[devsync] course_media push {sha[:12]}:{kind} -> {res}\n")
+                        _safe_stderr(f"[devsync] course_media push {sha[:12]}:{kind} -> {res}\n")
                 finally:
                     sem.release()
             except Exception as exc:
+                _mark_backoff(key, False)
                 with self.lock:
                     self._course_media_tx_fail = int(getattr(self, "_course_media_tx_fail", 0)) + 1
-                sys.stderr.write(f"[devsync] course_media push {sha[:12]}:{kind} failed: {exc}\n")
+                _safe_stderr(f"[devsync] course_media push {sha[:12]}:{kind} failed: {exc}\n")
             finally:
                 if folder:
                     shutil.rmtree(folder, ignore_errors=True)
                 with self.lock:
-                    busy.discard((peer_id, sha, kind))
+                    busy.discard(key)
 
         for sha, kind in queued:
             threading.Thread(
@@ -321,7 +354,7 @@ class TransferMixin:
             except Exception as exc:
                 with self.lock:
                     self._course_media_rx_fail = int(getattr(self, "_course_media_rx_fail", 0)) + 1
-                sys.stderr.write(f"[devsync] course_media recv {sha[:12]}:{kind} failed: {exc}\n")
+                _safe_stderr(f"[devsync] course_media recv {sha[:12]}:{kind} failed: {exc}\n")
             finally:
                 if folder:
                     shutil.rmtree(folder, ignore_errors=True)
