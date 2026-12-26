@@ -117,11 +117,7 @@ _SHELL_HTML = r"""<!doctype html>
     display: flex; flex-direction: column;
     padding: 16px 12px 14px; gap: 4px;
     overflow-y: auto; user-select: none;
-    scrollbar-width: thin;
-    scrollbar-color: var(--border) transparent;
   }
-  .sidebar::-webkit-scrollbar { width: 6px; }
-  .sidebar::-webkit-scrollbar-thumb { background: var(--border); border-radius: 999px; }
   .brand {
     display: flex; flex-direction: column; gap: 3px;
     padding: 4px 10px 14px; margin-bottom: 6px;

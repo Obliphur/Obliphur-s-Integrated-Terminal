@@ -243,19 +243,6 @@ _HOUR_LOG_HTML = r"""<!DOCTYPE html>
     color: var(--text);
     opacity: 0.85;
   }
-  .list-card::-webkit-scrollbar { width: 8px; }
-  .list-card::-webkit-scrollbar-track { background: transparent; }
-  .list-card::-webkit-scrollbar-thumb {
-    background: var(--line-soft);
-    border-radius: 999px;
-    border: 2px solid transparent;
-    background-clip: content-box;
-  }
-  .list-card::-webkit-scrollbar-thumb:hover {
-    background: var(--accent-line);
-    border: 2px solid transparent;
-    background-clip: content-box;
-  }
   @media (max-width: 640px) {
     .app { padding: 14px 14px 12px; gap: 10px; }
     .row { gap: 8px; padding: 4px 6px; }

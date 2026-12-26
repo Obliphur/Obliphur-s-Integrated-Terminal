@@ -596,11 +596,6 @@ _COMM_HTML = r"""<!DOCTYPE html>
     border-color: var(--danger);
     color: var(--text);
   }
-
-  ::-webkit-scrollbar { width: 7px; height: 7px; }
-  ::-webkit-scrollbar-track { background: transparent; }
-  ::-webkit-scrollbar-thumb { background: rgba(139,151,173,0.28); border-radius: 4px; }
-  ::-webkit-scrollbar-thumb:hover { background: rgba(139,151,173,0.48); }
 </style>
 </head>
 <body>

@@ -240,8 +240,6 @@ _SIDEBAR_HTML = r'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8
 *{box-sizing:border-box}
 html,body{margin:0;width:100%;height:100%;overflow-x:hidden;overflow-y:auto;background:var(--side-bg);color:var(--side-text);font:var(--nav-size) "Microsoft YaHei UI","Segoe UI",system-ui,sans-serif;user-select:none}
 html[data-pixel="1"],html[data-pixel="1"] body,html[data-pixel="1"] button{font-family:"OITUnifont","Unifont",monospace!important;-webkit-font-smoothing:none;font-smooth:never}
-body::-webkit-scrollbar{width:5px}
-body::-webkit-scrollbar-thumb{background:var(--side-hover);border-radius:3px}
 body.is-dragging,body.is-dragging *{cursor:move !important}
 .nav{position:relative;min-height:100%;padding:14px 0 10px 0;display:flex;flex-direction:column;gap:2px}
 .item{width:100%;border:0;border-radius:0;background:transparent;color:var(--side-text);padding:11px 14px;text-align:left;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:inherit;line-height:1.25;transition:background-color .1s ease,color .1s ease;touch-action:none}
@@ -467,10 +465,6 @@ input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 3px color-m
 .month-grid>div:not(:empty):hover{border-color:color-mix(in srgb,var(--accent) 45%,var(--border))}
 .month-grid>div.today:not(:empty){background:var(--accent-fill);border-color:var(--accent-fill);color:var(--on-accent-fill);font-weight:650;box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 28%,transparent)}
 .month-grid>span{padding:8px 6px;font-size:12.5px;font-weight:600;letter-spacing:.03em;color:var(--text-dim)}
-.body::-webkit-scrollbar{width:8px;height:8px}
-.body::-webkit-scrollbar-track{background:transparent}
-.body::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--border) 85%,var(--text-dim));border-radius:999px;border:2px solid transparent;background-clip:content-box}
-.body::-webkit-scrollbar-thumb:hover{background:var(--text-dim);background-clip:content-box}
 </style></head><body><div class="app"><div id="body" class="body"></div></div><script>
 const TOKEN=__TOKEN__;const $=id=>document.getElementById(id);const SVG_NS='http://www.w3.org/2000/svg';
 function colors(c){if(!c)return;for(const [k,v] of Object.entries(c)){if(v)document.documentElement.style.setProperty('--'+k.replaceAll('_','-'),v)}}

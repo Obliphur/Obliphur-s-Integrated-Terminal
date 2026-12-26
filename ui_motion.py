@@ -45,9 +45,37 @@ def fade_in(window, target=1.0):
     frame()
 
 
+def _theme_chrome() -> str:
+    """注入跟随当前主题变化的滚动条、color-scheme 与原生表单强调色。"""
+    c = getattr(config, "COLORS", {}) or {}
+    dark = bool(getattr(config, "THEME_DARK", False))
+    dim = str(c.get("text_dim") or ("#8ba1a0" if dark else "#64748b"))
+    accent = str(c.get("accent") or ("#68b684" if dark else "#365344"))
+    scheme = "dark" if dark else "light"
+    return (
+        '<style id="oit-theme-chrome">'
+        f':root{{color-scheme:{scheme};--oit-sb-base:{dim};--oit-sb-accent:{accent};}}'
+        'input[type="checkbox"],input[type="radio"],input[type="range"]{'
+        'accent-color:var(--accent,var(--oit-sb-accent));}'
+        '*::-webkit-scrollbar{width:7px;height:7px;}'
+        '*::-webkit-scrollbar-track{background:transparent;}'
+        '*::-webkit-scrollbar-corner{background:transparent;}'
+        '*::-webkit-scrollbar-button{display:none;width:0;height:0;}'
+        '*::-webkit-scrollbar-thumb{'
+        'background:color-mix(in srgb,var(--text-dim,var(--dim,var(--oit-sb-base))) 42%,transparent);'
+        'border-radius:999px;border:1.5px solid transparent;background-clip:content-box;}'
+        '*::-webkit-scrollbar-thumb:hover{'
+        'background:color-mix(in srgb,var(--accent,var(--oit-sb-accent)) 62%,var(--text-dim,var(--dim,var(--oit-sb-base))));'
+        'background-clip:content-box;}'
+        '*::-webkit-scrollbar-thumb:active{'
+        'background:var(--accent,var(--oit-sb-accent));background-clip:content-box;}'
+        '</style>'
+    )
+
+
 def web_motion(html):
-    return html.replace("</head>", _MOTION.replace("__REDUCED__", "true" if config.REDUCE_MOTION else "false")
-                        + "</head>", 1)
+    head_inject = _theme_chrome() + _MOTION.replace("__REDUCED__", "true" if config.REDUCE_MOTION else "false")
+    return html.replace("</head>", head_inject + "</head>", 1)
 
 
 _MOTION = r"""

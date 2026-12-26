@@ -21,16 +21,22 @@ def theme_css_vars() -> str:
     """按当前 `config.COLORS` 生成统一 CSS 变量块。"""
     c = config.COLORS
     dark = "true" if config.THEME_DARK else "false"
+    bg = str(c.get("bg", "#f5f4ed"))
+    card = str(c.get("bg_card", "#fffef9"))
+    border = str(c.get("border", "#d8ded0"))
+    if border.lower() in (bg.lower(), card.lower()):
+        border = str(c.get("focus") or ("#2a3535" if config.THEME_DARK else "#cbd5e1"))
+    on_accent = str(c.get("on_accent_fill") or c.get("on_accent") or "#fffdf3")
     return (
-        f"--bg:{c.get('bg', '#f5f4ed')};"
-        f"--card:{c.get('bg_card', '#fffef9')};"
-        f"--sub:{c.get('bg_sub', c.get('bg_card', '#f7f7f1'))};"
+        f"--bg:{bg};"
+        f"--card:{card};"
+        f"--sub:{c.get('bg_sub', card)};"
         f"--text:{c.get('text', '#1f302b')};"
         f"--dim:{c.get('text_dim', '#526459')};"
-        f"--border:{c.get('border', '#d8ded0')};"
+        f"--border:{border};"
         f"--accent:{c.get('accent', '#365344')};"
         f"--accent-fill:{c.get('accent_fill', c.get('accent', '#243d33'))};"
-        f"--on-accent:{c.get('on_accent', '#fffdf3')};"
+        f"--on-accent:{on_accent};"
         f"--danger:{c.get('danger', '#dc2626')};"
         f"--warn:{c.get('warn', '#d97706')};"
         f"--success:{c.get('success', '#2e8b57')};"

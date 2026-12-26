@@ -230,7 +230,7 @@ CSS = r'''
 .ps-view .ps-exit{position:absolute;left:4px;top:2px;color:#2a3535;padding:2px 8px}
 .ps-view .ps-exit:hover{color:var(--text-dim)}
 .ps-view .ps-editor{position:absolute;inset:11% 15%;display:flex;flex-direction:column;gap:8px;align-items:end}
-.ps-view textarea{flex:1;min-height:0;width:100%;font:inherit;background:#050505;color:#fff;border:1px solid #2a3535;outline:none;resize:none;padding:10px 12px;caret-color:var(--accent);scrollbar-color:#2a3535 #050505}
+.ps-view textarea{flex:1;min-height:0;width:100%;font:inherit;background:#050505;color:#fff;border:1px solid #2a3535;outline:none;resize:none;padding:10px 12px;caret-color:var(--accent)}
 .ps-view textarea::selection{background:#2c6670}
 '''
 

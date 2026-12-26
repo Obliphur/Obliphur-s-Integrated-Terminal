@@ -718,12 +718,6 @@ _ROOM_HTML = r"""<!DOCTYPE html>
   }
   .toast.warn { border-color: var(--warn); color: var(--text); }
   @keyframes fadeIn { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: translateY(0); } }
-
-  /* 滚动条 */
-  ::-webkit-scrollbar { width: 7px; height: 7px; }
-  ::-webkit-scrollbar-track { background: transparent; }
-  ::-webkit-scrollbar-thumb { background: rgba(139,151,173,0.28); border-radius: 4px; }
-  ::-webkit-scrollbar-thumb:hover { background: rgba(139,151,173,0.48); }
 </style>
 </head>
 <body>

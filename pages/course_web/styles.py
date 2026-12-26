@@ -899,7 +899,7 @@ COURSE_HEAD_CSS = r"""<!DOCTYPE html>
       width: calc(100% - 1.5rem); gap: .65rem; margin-top: .5rem; padding-bottom: .5rem; }
     .sidebar { border: 0; padding: 0; overflow: visible; }
     .sidebar h2, .nav-code { display: none; }
-    .tool-nav, #courseNavList { display: flex; overflow-x: auto; scrollbar-width: thin; }
+    .tool-nav, #courseNavList { display: flex; overflow-x: auto; }
     .sidebar .nav-item { width: auto; padding: .45rem .65rem; white-space: nowrap; flex-shrink: 0; }
     .grid-2, .rec-grid { grid-template-columns: minmax(0, 1fr); }
     .immersive-split { grid-template-columns: 1fr; overflow-y: auto; }

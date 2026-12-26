@@ -115,6 +115,7 @@ def _ver_key(name: str) -> tuple[int, ...]:
 
 _CACHED_DLL_PATH: str | None = None
 _DLL_SEARCHED = False
+_DLL_LOCK = threading.Lock()
 # 保持 COM 回调对象生命周期与进程一致，防止 WebView2 异步关闭后调用 Release() 踩空
 _GLOBAL_COM_REFS: list = []
 # 进程内按 user_data_dir 复用的 WebView2 Environment，避免多页面反复冷启动多个浏览器进程
@@ -176,7 +177,16 @@ def find_webview2_dll() -> str | None:
         return None
     if _DLL_SEARCHED:
         return _CACHED_DLL_PATH
-    _DLL_SEARCHED = True
+    with _DLL_LOCK:
+        if _DLL_SEARCHED:
+            return _CACHED_DLL_PATH
+        result = _scan_webview2_dll()
+        _CACHED_DLL_PATH = result
+        _DLL_SEARCHED = True
+        return result
+
+
+def _scan_webview2_dll() -> str | None:
 
     arch = _arch_folder()
     roots: list[str] = []
@@ -230,8 +240,8 @@ def find_webview2_dll() -> str | None:
 
     if found:
         found.sort(key=lambda item: item[0], reverse=True)
-        _CACHED_DLL_PATH = found[0][1]
-    return _CACHED_DLL_PATH
+        return found[0][1]
+    return None
 
 
 def is_webview2_available() -> bool:

@@ -541,9 +541,6 @@ CSS = r"""
 .st-tabs button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .st-content{min-width:0;min-height:0;display:flex;flex-direction:column}
 .st-main{overflow-y:auto;min-height:0;flex:1;scrollbar-gutter:stable;padding:2px 6px 6px 0}
-.st-main::-webkit-scrollbar,.st-tabs::-webkit-scrollbar,.st-hits::-webkit-scrollbar{width:7px;height:7px}
-.st-main::-webkit-scrollbar-thumb,.st-tabs::-webkit-scrollbar-thumb,.st-hits::-webkit-scrollbar-thumb{background:var(--border);border-radius:999px}
-.st-main::-webkit-scrollbar-track,.st-tabs::-webkit-scrollbar-track{background:transparent}
 /* 卡片与表单行 */
 .st-main .card{padding:4px 1.25em;margin:0 0 14px;border-radius:12px;line-height:1.5;background:var(--bg-card);border:1px solid var(--border)}
 .st-main .card:last-child{margin-bottom:0}
@@ -599,7 +596,7 @@ CSS = r"""
 @container (max-width:50em){
   .st-search{width:100%;margin-bottom:10px}
   .st-shell{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);gap:10px}
-  .st-tabs{flex-direction:row;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;padding:0 0 8px;border-right:0;border-bottom:1px solid var(--border);scrollbar-gutter:auto;scrollbar-width:thin;gap:6px}
+  .st-tabs{flex-direction:row;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;padding:0 0 8px;border-right:0;border-bottom:1px solid var(--border);scrollbar-gutter:auto;gap:6px}
   .st-tabs button{width:auto;padding:6px 12px}
   .st-main{padding-right:4px}
 }

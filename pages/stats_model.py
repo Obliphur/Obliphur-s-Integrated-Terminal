@@ -506,8 +506,6 @@ CSS = r"""
 .st-hour:hover .st-bar{outline:1.5px solid var(--accent);outline-offset:1px}
 .st-tip{position:fixed;z-index:10;pointer-events:none;background:var(--text);color:var(--bg);font-size:13px;
  white-space:pre-wrap;max-width:min(460px,94vw);max-height:96vh;overflow:hidden;line-height:1.45;border-radius:8px;padding:8px 12px;box-shadow:0 6px 18px rgba(0,0,0,.18)}
-.st-legend::-webkit-scrollbar,.st-days::-webkit-scrollbar{width:6px;height:6px}
-.st-legend::-webkit-scrollbar-thumb,.st-days::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--border) 85%,var(--text-dim));border-radius:999px}
 .st-cal-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px;margin-top:10px}
 .st-cal-hdr{text-align:center;font-size:12px;color:var(--text-dim);padding:4px 0}
 .st-cal-cell{min-height:58px;border:1px solid var(--border);border-radius:9px;background:var(--bg);color:var(--text);display:flex;flex-direction:column;align-items:flex-start;justify-content:space-between;padding:6px 8px;font-size:12.5px;text-align:left}
