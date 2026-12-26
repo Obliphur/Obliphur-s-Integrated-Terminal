@@ -90,7 +90,7 @@ def viewer_parts(camera, axis, kind, reclining, viewer):
             limb(side+"Leg", side+" trouser leg: "+pants, _tone(pants,0x464958),
                  [(sign*x,d,z,r,h) for x,d,z,r,h in leg])
             if seated and not reclining:
-                limb(side+"Leg", side+" leg: "+pants, _tone(pants,0x464958),
+                limb(side+"Shin", side+" lower leg: "+pants, _tone(pants,0x464958),
                      [(sign*.12,.415,hip+.04,.068,.066),(sign*.12,.385,.115,.053,.055)])
             if shoes:
                 limb(side+"Foot", side+" foot: "+shoes, _tone(shoes,0x533B34),

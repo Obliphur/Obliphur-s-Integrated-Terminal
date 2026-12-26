@@ -2436,6 +2436,27 @@ def main():
         from comm.room_perspective import _raster
         from comm.comm_wardrobe import default_items, default_outfit
         worn = default_outfit("user", {it["id"]: it for it in default_items("user")})
+        # 公共客厅长沙发：参考图中同时保留穿着、坐垫与室内远景，横竖画幅都要检测实际像素。
+        lounge = vroom.rooms["lounge"]
+        sofa_idx = next(i for i,it in enumerate(lounge["layout"]["items"]) if it["kind"] == "sofa")
+        for ratio in ("9:16", "2:3", "1:1", "16:9"):
+            for mode in ("auto", "down"):
+                seated = compute_viewer_pov(lounge, "长沙发", aspect_ratio=ratio,
+                                            viewer={"outfit": worn, "hands": {}}, view_mode=mode)
+                cam, parts = seated["perspective"]
+                pixels = _raster(cam, parts, 144, round(144/cam.aspect))
+                keys = [parts[n//6].key for n in pixels if n >= 0]
+                assert keys.count(f"i{sofa_idx}") > len(pixels)*.01
+                assert sum(k.startswith("self/") for k in keys) > len(pixels)*.08
+                assert "sofa cushion" in seated["foreground"] and "trouser leg" in str(seated["viewer_parts"])
+                if mode == "auto":
+                    assert keys.count("shell") > len(pixels)*.25
+        for rot, axis in ((0, (0,1)), (90, (-1,0)), (180, (0,-1)), (270, (1,0))):
+            seat = {"kind":"chair", "label":"椅子", "x":.5, "y":.5, "w":.095, "h":.095, "rot":rot}
+            seated = compute_viewer_pov({"layout":{"items":[seat]}}, "椅子", aspect_ratio="9:16",
+                                        viewer={"outfit":worn, "hands":{}})
+            assert seated["forward"] == axis and "chair seat" in seated["foreground"]
+            assert "trouser leg" in str(seated["viewer_parts"])
         for wall, axis in (("north",(0,1)), ("south",(0,-1)), ("west",(1,0)), ("east",(-1,0))):
             bed = {"kind":"bed", "label":"床", "x":.5, "y":.5, "wall":wall,
                    "w":.37 if axis[0] else .26, "h":.26 if axis[0] else .37}

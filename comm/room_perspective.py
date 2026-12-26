@@ -18,6 +18,7 @@ class Camera:
     forward: tuple
     pitch: float
     aspect: float
+    half_fov: float = HALF_FOV
 
 
 @dataclass(frozen=True)
@@ -51,7 +52,7 @@ def _raster(camera, parts, width, height):
     fx, fy = camera.forward
     pitch = math.radians(camera.pitch)
     c, s = math.cos(pitch), math.sin(pitch)
-    focal = height/(2*math.tan(math.radians(HALF_FOV)))
+    focal = height/(2*math.tan(math.radians(camera.half_fov)))
     depth = [0.] * (width*height)
     pixels = [-1] * (width*height)
     for index, part in enumerate(parts):
@@ -169,8 +170,8 @@ def _rotation(item):
         item.get("wall"), int(item.get("rot") or 0) % 360)
 
 
-def bed_direction(item):
-    """由床头墙面或自由摆放的旋转角得到床尾方向。"""
+def furniture_direction(item):
+    """由靠墙方向或旋转角得到家具正面方向（床对应床尾）。"""
     rot = _rotation(item)
     return {0: (0, 1), 90: (-1, 0), 180: (0, -1), 270: (1, 0)}.get(rot, (0, 1))
 

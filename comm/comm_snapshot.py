@@ -418,7 +418,7 @@ def build_snapshot_plan(store, names, *, gaze_action=None, extra_note="", light_
         body_text = "\n".join(view["viewer_parts"])
         states["user"]["outfit"] = outfit_digest(body_text)
         lines.extend(["VISIBLE FIRST-PERSON BODY (belongs to the camera wearer, never a separate person). "
-                      "Match only these cropped parts, realistic anatomy, continuous limbs, exact worn fabrics. "
+                      "Retain the listed body parts in the foreground at their projected crop, with continuous limbs and exact worn fabrics. "
                       "Keep the viewer's head and face outside the frame. Never tilt to show clothing.",
                       body_text])
     else:
