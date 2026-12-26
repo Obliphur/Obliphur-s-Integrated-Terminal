@@ -1904,9 +1904,9 @@ async function captureRoomDiagramPng() {
         resolve(null);
       }
     });
-    const [isoImg, planImg] = await Promise.all([renderSvgToImg("iso"), renderSvgToImg("plan")]);
-    if (!isoImg && !planImg) return "";
-    const cw = 1280, ch = 540;
+    const isoImg = await renderSvgToImg("iso");
+    if (!isoImg) return "";
+    const cw = 960, ch = 720;
     const cv = document.createElement("canvas");
     cv.width = cw; cv.height = ch;
     const ctx = cv.getContext("2d");
@@ -1916,12 +1916,10 @@ async function captureRoomDiagramPng() {
     const border = (STATE.colors && STATE.colors.border) || "#d5dce6";
     ctx.fillStyle = bg; ctx.fillRect(0, 0, cw, ch);
     ctx.fillStyle = card; ctx.strokeStyle = border; ctx.lineWidth = 2;
-    ctx.fillRect(14, 42, 616, 484); ctx.strokeRect(14, 42, 616, 484);
-    ctx.fillRect(650, 42, 616, 484); ctx.strokeRect(650, 42, 616, 484);
+    ctx.fillRect(14, 42, cw - 28, ch - 56); ctx.strokeRect(14, 42, cw - 28, ch - 56);
     ctx.fillStyle = fg; ctx.font = 'bold 17px "Microsoft YaHei UI","Segoe UI",sans-serif';
-    ctx.fillText(`房间布局蓝图：${STATE.room.name}（左：等距剖面 3D 视角 / 右：平面俯视坐标与墙面顺序）`, 18, 27);
-    if (isoImg) ctx.drawImage(isoImg, 18, 46, 608, 476);
-    if (planImg) ctx.drawImage(planImg, 654, 46, 608, 476);
+    ctx.fillText(`房间等距剖面图：${STATE.room.name}`, 18, 27);
+    ctx.drawImage(isoImg, 20, 48, cw - 40, ch - 68);
     return cv.toDataURL("image/png");
   } catch (e) {
     return "";

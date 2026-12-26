@@ -485,6 +485,21 @@ def _gather_room_context(store, names: dict[str, str], *, gaze_action: dict | No
     }
 
 
+def _viewer_foreground_clothing(outfit_vis: str) -> str:
+    """第一人称视角前景仅保留可能入镜的上衣袖口/手腕配饰，剔除下装/鞋子/包袋/道具以免生图模型把它们堆在书桌上。"""
+    s = str(outfit_vis or "").strip()
+    if not s:
+        return ""
+    keep: list[str] = []
+    for part in s.replace("；", ";").split(";"):
+        p = part.strip()
+        if not p:
+            continue
+        if p.startswith(("身体：", "身体:", "手臂：", "手臂:")):
+            keep.append(p)
+    return "；".join(keep)
+
+
 def build_snapshot_prompt(store, names: dict[str, str], *, gaze_action: dict | None = None,
                           extra_note: str = "", light_phase: str = "", lamp_mode: str = "",
                           schedule_map: dict[str, str] | None = None,
@@ -539,12 +554,13 @@ def build_snapshot_prompt(store, names: dict[str, str], *, gaze_action: dict | N
     if has_room_screenshot:
         if is_close:
             lines.append(
-                "- Use the attached room layout diagram ONLY for materials, colors, window style, lamp style, and the immediate left/right adjacent items right next to the viewer! "
-                "DO NOT zoom out to fit the whole diagram into the image!"
+                "- Carefully follow the attached 3D isometric cutaway ONLY for exact furniture/window height proportions (specifically how low the window sill sits right above the desk!), "
+                "desk lamp style & left-corner placement, wood/wall materials, colors, and the immediate left/right adjacent edges right next to the viewer! "
+                "DO NOT zoom out to fit the whole cutaway into the image!"
             )
         else:
             lines.append(
-                "- STRICTLY FOLLOW the attached room layout diagram (left: 3D isometric; right: 2D floor plan) for EVERY visible piece of furniture's wall, adjacency, and left-to-right order! "
+                "- STRICTLY FOLLOW the attached 3D isometric cutaway for EVERY visible piece of furniture's wall, height proportion, adjacency, and left-to-right order! "
                 "Place the camera inside the room at the viewer's exact eye level above (NOT the elevated isometric corner angle!)."
             )
     if pov.get("wall_order"):
@@ -568,6 +584,8 @@ def build_snapshot_prompt(store, names: dict[str, str], *, gaze_action: dict | N
         lines.append(f"FACILITIES: {ctx['fac_text']}")
     if ctx["desk_text"]:
         lines.append(f"ITEMS ON DESK: {ctx['desk_text']}")
+    elif is_close:
+        lines.append("ITEMS ON DESK: none — keep the tabletop clean and bare except for the small desk lamp on the far left corner (do NOT invent pen cups, wooden boxes, extra books, bags, or clutter).")
     if ctx["dropped_text"]:
         lines.append(f"CLOTHING DROPPED IN ROOM: {ctx['dropped_text']}")
 
@@ -578,10 +596,10 @@ def build_snapshot_prompt(store, names: dict[str, str], *, gaze_action: dict | N
         user_extra.append(f"speaking toward the door to {ctx['user_speak']}")
     if ctx["user_pending"]:
         user_extra.append("pending: " + "; ".join(f"{a.get('hand')}:{a.get('part')}->{a.get('target_name') or a.get('text')}" for a in ctx["user_pending"][:3]))
-    user_outfit_vis = store.visible_outfit("user") if hasattr(store, "visible_outfit") else ""
+    user_outfit_vis = _viewer_foreground_clothing(store.visible_outfit("user") if hasattr(store, "visible_outfit") else "")
     lines.append(
         f"VIEWER POSITION: 「{ctx['user_pos']}」; VIEWER HANDS: {ctx['user_hands']}"
-        + (f"; VIEWER VISIBLE CLOTHING (for foreground sleeves/cuffs/hands only): {user_outfit_vis}" if user_outfit_vis else "")
+        + (f"; VIEWER FOREGROUND SLEEVES/WRIST ONLY (do NOT place bags/props/items on desk): {user_outfit_vis}" if user_outfit_vis else "")
         + (f"; {'; '.join(user_extra)}" if user_extra else "")
     )
     lines.append(f"CAMERA GAZE / FOCUS: {gaze_desc}")

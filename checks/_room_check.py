@@ -2221,7 +2221,7 @@ def main():
         )
         assert "Claudia" in inv and "翻阅乐谱" in snap_p and "旧信封" in snap_p
         assert "DESK LAMP" in snap_p.upper() or "desk lamp" in snap_p
-        assert "relative_to_viewer" in snap_p and "ROOM LAYOUT DIAGRAM" in snap_p
+        assert "relative_to_viewer" in snap_p and "3D isometric cutaway" in snap_p
         std_p, std_meta = build_standee_prompt(
             vroom, {"user": "你", "Claudia.txt": "Claudia"}, "Claudia.txt",
             light_phase="night", lamp_mode="lamp", has_room_screenshot=True,
@@ -2234,13 +2234,13 @@ def main():
         )
         assert "WHITE" in u_std_p and "PLASTIC" in u_std_p.upper() and "#707880" in u_std_p
         assert "VISIBLE CLOTHING ONLY:" in u_std_p and bool(u_std_meta["outfit_vis"]) and u_std_meta.get("is_user_mannequin") is True
-        assert "VIEWER VISIBLE CLOTHING" in snap_p
+        assert "VIEWER FOREGROUND SLEEVES/WRIST ONLY" in snap_p and "帆布单肩包" not in snap_p and "活页琴谱夹" not in snap_p
         # 第一人称视角罗盘：坐在椅子上是近距特写（不再塞入远端家具/全屋 wall_order，避免生图模型拉远多画一张假书桌）
         from comm.comm_visuals import compute_viewer_pov
         pov = compute_viewer_pov(vroom.rooms["my_home"], "椅子")
         assert pov.get("view_mode") == "close", pov
         assert "窗户" in pov["front"] and "书桌" not in pov["front"], pov
-        assert "CLOSE-UP" in pov["eye_level"] and "LOWER 38%" in pov["foreground"], pov
+        assert "CLOSE-UP" in pov["eye_level"] and "LOWER 32%" in pov["foreground"] and "DIRECTLY FLUSH" in pov["foreground"], pov
         assert not pov.get("wall_order") and not pov.get("behind"), pov
         vroom.positions["user"] = "椅子"
         snap_p_chair, _, _ = build_snapshot_prompt(
@@ -2263,10 +2263,12 @@ def main():
         assert "openFreshRedrawModal" in _ROOM_HTML
         assert 'typeof b.onClick === "function" ? b.onClick : closeModal' in _ROOM_HTML
         assert _ROOM_HTML.count("async function captureRoomDiagramPng(") == 1
+        assert 'renderSvgToImg("plan")' not in _ROOM_HTML
         # room_preview 不得再调用 tempstore.mkdtemp()（Python 3.13 Windows 0o700 ACL 会阻断降权 Edge）
         import inspect
         from pages import room_preview as _rp
         assert "tempstore.mkdtemp(" not in inspect.getsource(_rp.capture_room_preview)
+        assert 'view="iso"' in inspect.getsource(RoomPage._start_room_snapshot)
         # 角色落在椅子/床/沙发上时直接坐/躺在座面或床面上（不再被 hit.wall 踢到地板外）
         assert 'if (hit.kind === "chair") return { x: hit.x, y: hit.y, z: 22 };' in SCENE_JS
         assert 'if (hit.kind === "bed") return { x: hit.x, y: hit.y + 0.03, z: 30 };' in SCENE_JS

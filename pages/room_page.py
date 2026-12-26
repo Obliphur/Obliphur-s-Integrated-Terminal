@@ -1091,20 +1091,20 @@ class RoomPage(WebHostBase):
             t0 = time.time()
             try:
                 refs = []
-                # 1) 优先使用前端 WebView2 瞬时导出的双视图（左 3D 等距 + 右 2D 平面蓝图），零 Edge 子进程、100% 必传！
+                # 1) 优先使用前端 WebView2 瞬时导出的单张高分 3D 等距剖面图（零 Edge 子进程、100% 必传且完整保留窗高/家具比例）
                 shot = provided_shot
                 shot_src = "canvas" if shot else ""
                 if not shot:
                     shot = capture_room_preview(
                         room, colors=colors, light=light_phase,
-                        view="both", lamp_mode=lamp_mode, occupants=preview_occs,
+                        view="iso", lamp_mode=lamp_mode, occupants=preview_occs,
                         timeout=30.0,
                     )
                     if shot:
                         shot_src = "edge"
                 if shot:
                     lamp_note = " — DESK LAMP ON (warm localized amber light source at desk)" if lamp_mode == "lamp" else ""
-                    refs.append((shot, f"Strict ROOM LAYOUT BLUEPRINT (left: 3D isometric cutaway; right: 2D top-down floor plan showing exact wall order, furniture adjacency, and viewer position — NOT the camera angle!){lamp_note}"))
+                    refs.append((shot, f"Strict 3D ISOMETRIC ROOM CUTAWAY (follow exact furniture heights, window sill height directly flush with the desktop, desk-to-window width ratio, desk lamp position/style, materials, and left-to-right adjacency — NOT the elevated corner camera angle!){lamp_note}"))
                 else:
                     def _warn_no_shot():
                         toast.warn(tr("房间布局截图未生成，已改用纯文字布局"))
