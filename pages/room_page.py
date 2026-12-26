@@ -320,19 +320,21 @@ class RoomPage(WebHostBase):
         self.store.name_map = names
 
         sched = self._schedule_status_map()
-        from comm.comm_visuals import infer_room_light, resolve_light_key, pose_bucket, outfit_digest
+        from comm.comm_visuals import infer_room_light, resolve_light_key, pose_bucket, outfit_digest, room_layout_digest
         from comm.comm_wardrobe import match_outfit_preset
         light_phase = infer_room_light(room.get("ambience") or "")
         lamp_mode = str(room.get("lamp_mode") or "off").strip().lower()
         if lamp_mode not in ("off", "lamp", "ceiling"):
             lamp_mode = "off"
         light_key = resolve_light_key(light_phase, lamp_mode)
+        layout_sig = room_layout_digest(room)
         vstore = getattr(self.comm, "visual_store", None) if self.comm else None
         show_pin_avatar = bool(self.comm.cfg.get("room_show_pin_avatar", True)) if self.comm else True
         show_portrait = bool(self.comm.cfg.get("room_show_portrait", False)) if self.comm else False
         portrait_width = max(180, min(680, int((self.comm.cfg.get("room_portrait_width") if self.comm else 260) or 260)))
 
         occ_list = []
+        actor_states_map = {}
         for aid in occ_ids:
             name = names.get(aid, aid)
             is_me = (aid == "user")
@@ -354,9 +356,8 @@ class RoomPage(WebHostBase):
             av_file = self._avatar_filename_for(aid, name)
             pk = pose_bucket(pos_tag, act_tag)
             ok = outfit_digest(vis_outfit)
-            matched_std = vstore.match_standee(rid, aid, pk, ok, light_key) if (vstore and not is_me) else None
-            if vstore and is_me:
-                matched_std = vstore.match_standee(rid, aid, pk, ok, light_key)
+            actor_states_map[aid] = {"pos": pos_tag or "房间中央", "outfit": ok}
+            matched_std = vstore.match_standee(rid, aid, pk, ok, light_key, layout_sig=layout_sig) if vstore else None
             preset_match = match_outfit_preset(aid, self.store.outfit_of(aid)) if not is_me else None
             occ_list.append({
                 "id": aid,
@@ -444,7 +445,7 @@ class RoomPage(WebHostBase):
         snap_aspect = str((self.comm.cfg.get("snapshot_aspect") if self.comm else None) or "9:16")
         snap_size = str((self.comm.cfg.get("snapshot_size") if self.comm else None) or "1K")
 
-        # 左侧立绘展示状态：优先本房间用户当前位置的生成场景图 → 房间最新场景 → 参考图库里的「白天常规立绘」兜底
+        # 左侧立绘展示状态：仅在时间/灯光、未重新装修、人员集合、全员位置与服装一致时复用；否则保持空白
         user_pos = self.store.position_of("user")
         portrait_info = {
             "visible": show_portrait,
@@ -452,31 +453,20 @@ class RoomPage(WebHostBase):
             "source": "empty",
             "path_kind": "",
             "file": "",
-            "label": "暂无场景立绘",
+            "label": "",
             "light_key": light_key,
             "has_history": False,
         }
         if vstore:
-            hit_scene = vstore.latest_scene(rid, user_pos, light_key) or vstore.latest_scene(rid, "", light_key)
-            if vstore.latest_scene(rid, user_pos, ""):
+            if vstore.latest_scene(rid, user_pos, "", layout_sig=layout_sig):
                 portrait_info["has_history"] = True
+            hit_scene = vstore.match_scene(rid, light_key, layout_sig, actor_states_map)
             if hit_scene:
                 portrait_info.update({
                     "source": "scene",
                     "path_kind": "scene",
                     "file": hit_scene.get("file") or "",
                     "label": hit_scene.get("caption") or f"{room['name']} · {hit_scene.get('position') or user_pos}",
-                })
-        if portrait_info["source"] == "empty" and self.comm and hasattr(self.comm, "snapshot_refs"):
-            other_ids = [a for a in occ_ids if a != "user"]
-            pick_name = names.get(other_ids[0], "") if other_ids else persona_title(self.comm.persona_name())
-            fb = self.comm.snapshot_refs.portrait_fallback_file(pick_name)
-            if fb:
-                portrait_info.update({
-                    "source": "fallback",
-                    "path_kind": "ref",
-                    "file": fb.get("file") or "",
-                    "label": f"{pick_name} · 默认常规立绘（点击刷新生成当前第一人称场景）",
                 })
 
         return {
@@ -1011,7 +1001,7 @@ class RoomPage(WebHostBase):
     def _start_room_snapshot(self, aspect_ratio: str = "", image_size: str = "", extra_note: str = "",
                              ignore_history: bool = False) -> dict:
         from comm.comm_snapshot import ASPECT_RATIOS, IMAGE_SIZES, build_snapshot_prompt, save_room_snapshot
-        from comm.comm_visuals import infer_room_light, resolve_light_key, effective_lamp_mode
+        from comm.comm_visuals import infer_room_light, resolve_light_key, effective_lamp_mode, outfit_digest, room_layout_digest
         from comm.comm_wardrobe import match_outfit_preset
         if self._snapshot_busy:
             return {"ok": False, "toast": tr("正在生成场景图片，请稍候…"), "warn": True, "state": self._build_web_state()}
@@ -1031,6 +1021,14 @@ class RoomPage(WebHostBase):
         light_phase = infer_room_light(room.get("ambience") or "")
         lamp_mode = effective_lamp_mode(light_phase, room.get("lamp_mode") or "off")
         light_key = resolve_light_key(light_phase, lamp_mode)
+        layout_sig = room_layout_digest(room)
+        actor_states_map = {
+            aid: {
+                "pos": self.store.position_of(aid) or "房间中央",
+                "outfit": outfit_digest(self.store.visible_outfit(aid)),
+            }
+            for aid in occ_ids
+        }
         vstore = getattr(self.comm, "visual_store", None)
         colors = config.web_theme_payload("room")
 
@@ -1051,10 +1049,10 @@ class RoomPage(WebHostBase):
             if m:
                 persona_presets[cname] = m
 
-        # 查找 sibling 灯效底图 或 同位置历史场景图
+        # 查找 sibling 灯效底图 或 同位置历史场景图（仅限同一装修布局）
         hist_entry, hist_mode = (None, "")
         if vstore:
-            cand, mode = vstore.find_scene_for_derivation(rid, user_pos, light_key)
+            cand, mode = vstore.find_scene_for_derivation(rid, user_pos, light_key, layout_sig=layout_sig)
             if cand and (mode == "light_sibling" or not ignore_history):
                 hist_entry, hist_mode = cand, mode
 
@@ -1113,6 +1111,7 @@ class RoomPage(WebHostBase):
                     vstore.save_scene(
                         rid, user_pos, light_key, raw, mime,
                         caption=caption, actor_ids=list(occ_ids),
+                        layout_sig=layout_sig, actor_states=actor_states_map,
                     )
                 if hasattr(self.comm, "_log"):
                     self.comm._log(f"SNAPSHOT ok {time.time() - t0:.1f}s bytes={len(raw)} file={fname}")
@@ -1150,7 +1149,7 @@ class RoomPage(WebHostBase):
         from comm.comm_visuals import (
             DEFAULT_STANDEE_OFFSET, build_offset_prompt, effective_lamp_mode,
             infer_room_light, outfit_digest, parse_standee_offset, pose_bucket,
-            remove_standee_background, resolve_light_key,
+            remove_standee_background, resolve_light_key, room_layout_digest,
         )
         if self._standee_busy:
             return {"ok": False, "toast": tr("正在生成立牌，请稍候…"), "warn": True, "state": self._build_web_state()}
@@ -1168,6 +1167,7 @@ class RoomPage(WebHostBase):
         light_phase = infer_room_light(room.get("ambience") or "")
         lamp_mode = effective_lamp_mode(light_phase, room.get("lamp_mode") or "off")
         light_key = resolve_light_key(light_phase, lamp_mode)
+        layout_sig = room_layout_digest(room)
         vstore = getattr(self.comm, "visual_store", None)
         colors = config.web_theme_payload("room")
 
@@ -1178,7 +1178,7 @@ class RoomPage(WebHostBase):
 
         sib_std, sib_mode = (None, "")
         if vstore and not ignore_history:
-            sib_std, sib_mode = vstore.find_standee_for_derivation(rid, target_id, pk, ok, light_key)
+            sib_std, sib_mode = vstore.find_standee_for_derivation(rid, target_id, pk, ok, light_key, layout_sig=layout_sig)
 
         prompt, meta = build_standee_prompt(
             self.store, names, target_id, extra_note=extra_note,
@@ -1252,6 +1252,7 @@ class RoomPage(WebHostBase):
                     vstore.save_standee(
                         rid, target_id, target_pos, pk, ok, light_key,
                         cut_bytes, final_mime, offset=offset, cutout=did_cutout,
+                        layout_sig=layout_sig,
                     )
                 if hasattr(self.comm, "_log"):
                     self.comm._log(f"STANDEE ok {tname} {time.time() - t0:.1f}s cutout={did_cutout} offset={offset}")

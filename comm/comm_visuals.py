@@ -122,6 +122,35 @@ def outfit_digest(visible_outfit_text: str) -> str:
     return hashlib.sha1(str(visible_outfit_text or "").encode("utf-8")).hexdigest()[:10]
 
 
+def room_layout_digest(room: dict) -> str:
+    """对房间布局（风格、地板色调、所有家具坐标/旋转/墙面）生成稳定指纹，装修后即失效旧缓存。"""
+    layout = (room or {}).get("layout") if isinstance(room, dict) else None
+    if not isinstance(layout, dict):
+        return ""
+    items = []
+    for it in layout.get("items") or []:
+        if not isinstance(it, dict):
+            continue
+        items.append({
+            "t": str(it.get("token") or ""),
+            "k": str(it.get("kind") or ""),
+            "x": round(float(it.get("x") or 0.0), 3),
+            "y": round(float(it.get("y") or 0.0), 3),
+            "w": round(float(it.get("w") or 0.0), 3),
+            "h": round(float(it.get("h") or 0.0), 3),
+            "r": int(it.get("rot") or 0) % 360,
+            "wl": str(it.get("wall") or ""),
+        })
+    items.sort(key=lambda d: (d["t"], d["k"], d["x"], d["y"]))
+    payload = {
+        "style": str(layout.get("style") or "room"),
+        "tone": str(layout.get("floor_tone") or "wood"),
+        "items": items,
+    }
+    raw = json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    return hashlib.sha1(raw).hexdigest()[:12]
+
+
 def _item_anchor(room: dict, label: str) -> tuple[float, float, str] | None:
     """在 layout.items 中定位某位置标签对应的归一化坐标 (x, y, kind)。"""
     target = str(label or "").strip()
@@ -527,15 +556,26 @@ class RoomVisualStore:
         return path if os.path.isfile(path) else ""
 
     def save_scene(self, room_id: str, position: str, light_key: str, raw: bytes, mime: str = "",
-                   *, caption: str = "", outfit_key: str = "", actor_ids: list[str] | None = None) -> dict:
+                   *, caption: str = "", outfit_key: str = "", actor_ids: list[str] | None = None,
+                   layout_sig: str = "", actor_states: dict[str, dict] | None = None) -> dict:
         fname = self._save_image(self.scenes_dir, "scene", raw, mime)
+        clean_states = {}
+        if isinstance(actor_states, dict):
+            for aid, info in actor_states.items():
+                if isinstance(info, dict):
+                    clean_states[str(aid)] = {
+                        "pos": str(info.get("pos") or "房间中央"),
+                        "outfit": str(info.get("outfit") or ""),
+                    }
         entry = {
             "id": uuid.uuid4().hex[:12],
             "room_id": str(room_id or ""),
             "position": str(position or "房间中央"),
             "light_key": str(light_key or "day"),
+            "layout_sig": str(layout_sig or ""),
+            "actor_states": clean_states,
             "outfit_key": str(outfit_key or ""),
-            "actors": list(actor_ids or []),
+            "actors": sorted(clean_states.keys()) if clean_states else list(actor_ids or []),
             "caption": str(caption or "")[:120],
             "file": fname,
             "ts": int(time.time() * 1000),
@@ -544,14 +584,47 @@ class RoomVisualStore:
         self.save()
         return entry
 
-    def latest_scene(self, room_id: str, position: str = "", light_key: str = "") -> dict | None:
-        """优先精确匹配 (房间, 位置, 光影)，其次 (房间, 位置)，再其次房间最新一张。"""
+    def match_scene(self, room_id: str, light_key: str, layout_sig: str,
+                    actor_states: dict[str, dict]) -> dict | None:
+        """严格/大致相同才复用场景图：同房间 + 同光影与灯光模式 + 未重新装修 + 人员集合一致 + 全员位置与服装一致。"""
+        rid = str(room_id or "")
+        lk = str(light_key or "")
+        lsig = str(layout_sig or "")
+        cur_keys = set((actor_states or {}).keys())
+        for row in reversed(self.scenes):
+            if row.get("room_id") != rid:
+                continue
+            if row.get("light_key") != lk:
+                continue
+            if row.get("layout_sig") != lsig:
+                continue
+            saved_states = row.get("actor_states")
+            if not isinstance(saved_states, dict) or set(saved_states.keys()) != cur_keys:
+                continue
+            all_same = True
+            for aid in cur_keys:
+                sc = actor_states[aid]
+                sr = saved_states[aid]
+                if (str(sr.get("pos") or "房间中央") != str(sc.get("pos") or "房间中央")
+                        or str(sr.get("outfit") or "") != str(sc.get("outfit") or "")):
+                    all_same = False
+                    break
+            if all_same:
+                return dict(row)
+        return None
+
+    def latest_scene(self, room_id: str, position: str = "", light_key: str = "",
+                     layout_sig: str = "") -> dict | None:
+        """按 (房间, 未重新装修签名, 位置, 光影) 查找参考图；用于生成时的构图派生参考。"""
         rid = str(room_id or "")
         pos = str(position or "")
         lk = str(light_key or "")
+        lsig = str(layout_sig or "")
         best = None
         for row in reversed(self.scenes):
             if row.get("room_id") != rid:
+                continue
+            if lsig and row.get("layout_sig") != lsig:
                 continue
             if pos and row.get("position") == pos and lk and row.get("light_key") == lk:
                 return dict(row)
@@ -561,28 +634,29 @@ class RoomVisualStore:
             return dict(best)
         if not pos:
             for row in reversed(self.scenes):
+                if row.get("room_id") != rid and (not lsig or row.get("layout_sig") == lsig):
+                    continue
                 if row.get("room_id") == rid and (not lk or row.get("light_key") == lk):
-                    return dict(row)
-            for row in reversed(self.scenes):
-                if row.get("room_id") == rid:
                     return dict(row)
         return None
 
-    def find_scene_for_derivation(self, room_id: str, position: str, light_key: str) -> tuple[dict | None, str]:
-        """寻找用于图生图派生的底图：先找 sibling 灯效 (lamp<->ceiling)，再找同位置上次场景。"""
+    def find_scene_for_derivation(self, room_id: str, position: str, light_key: str,
+                                  *, layout_sig: str = "") -> tuple[dict | None, str]:
+        """寻找用于图生图派生的底图：仅在同一装修布局下，先找 sibling 灯效 (lamp<->ceiling)，再找同位置上次场景。"""
         sib = sibling_light_key(light_key)
         if sib:
-            hit = self.latest_scene(room_id, position, sib)
+            hit = self.latest_scene(room_id, position, sib, layout_sig=layout_sig)
             if hit and hit.get("light_key") == sib:
                 return hit, "light_sibling"
-        prev = self.latest_scene(room_id, position, "")
+        prev = self.latest_scene(room_id, position, "", layout_sig=layout_sig)
         if prev:
             return prev, "position_history"
         return None, ""
 
     def save_standee(self, room_id: str, actor_id: str, position: str, pose_key: str,
                      outfit_key: str, light_key: str, raw: bytes, mime: str = "",
-                     *, offset: dict | None = None, cutout: bool = False) -> dict:
+                     *, offset: dict | None = None, cutout: bool = False,
+                     layout_sig: str = "") -> dict:
         fname = self._save_image(self.standees_dir, "std", raw, mime)
         off = dict(DEFAULT_STANDEE_OFFSET)
         if isinstance(offset, dict):
@@ -595,6 +669,7 @@ class RoomVisualStore:
             "pose_key": str(pose_key or "standing"),
             "outfit_key": str(outfit_key or ""),
             "light_key": str(light_key or "day"),
+            "layout_sig": str(layout_sig or ""),
             "cutout": bool(cutout),
             "offset": off,
             "file": fname,
@@ -605,43 +680,31 @@ class RoomVisualStore:
         return entry
 
     def match_standee(self, room_id: str, actor_id: str, pose_key: str,
-                      outfit_key: str = "", light_key: str = "") -> dict | None:
-        """按严格度匹配可复用立牌：同房间+角色+姿态+衣物+光影 → 同姿态+衣物 → 同姿态 → 同角色最新。"""
+                      outfit_key: str = "", light_key: str = "",
+                      layout_sig: str = "") -> dict | None:
+        """仅在条件完全一致（同房间 + 未重新装修 + 同角色 + 同姿态 + 同服装 + 同光影与灯光模式）时复用立牌。"""
         rid = str(room_id or "")
         aid = str(actor_id or "")
         pk = str(pose_key or "standing")
         ok = str(outfit_key or "")
         lk = str(light_key or "")
-        tiers = [None, None, None, None]
+        lsig = str(layout_sig or "")
         for row in reversed(self.standees):
-            if row.get("actor_id") != aid:
-                continue
-            same_room = row.get("room_id") == rid
-            same_pose = row.get("pose_key") == pk
-            same_outfit = bool(ok) and row.get("outfit_key") == ok
-            same_light = bool(lk) and row.get("light_key") == lk
-            if same_room and same_pose and same_outfit and same_light:
+            if (row.get("room_id") == rid and row.get("actor_id") == aid
+                    and row.get("pose_key") == pk and row.get("outfit_key") == ok
+                    and row.get("light_key") == lk and row.get("layout_sig") == lsig):
                 return dict(row)
-            if tiers[0] is None and same_room and same_pose and same_outfit:
-                tiers[0] = row
-            if tiers[1] is None and same_room and same_pose and same_light:
-                tiers[1] = row
-            if tiers[2] is None and same_room and same_pose:
-                tiers[2] = row
-            if tiers[3] is None and same_pose and same_outfit:
-                tiers[3] = row
-        for hit in tiers:
-            if hit is not None:
-                return dict(hit)
         return None
 
     def find_standee_for_derivation(self, room_id: str, actor_id: str, pose_key: str,
-                                    outfit_key: str, light_key: str) -> tuple[dict | None, str]:
+                                    outfit_key: str, light_key: str,
+                                    *, layout_sig: str = "") -> tuple[dict | None, str]:
         sib = sibling_light_key(light_key)
         if sib:
             for row in reversed(self.standees):
                 if (row.get("room_id") == room_id and row.get("actor_id") == actor_id
                         and row.get("pose_key") == pose_key and row.get("light_key") == sib
+                        and row.get("layout_sig") == layout_sig
                         and (not outfit_key or row.get("outfit_key") == outfit_key)):
                     return dict(row), "light_sibling"
         return None, ""

@@ -2166,17 +2166,50 @@ def main():
         assert off["offset_x"] == 90.0 and off["offset_y"] == -14.0 and off["scale"] == 1.15 and off["flip_x"] is True
         assert parse_standee_offset("无效文本")["scale"] == 1.0
 
-        # 房间灯光持久化、位置历史复用与提示词完整度
+        # 房间灯光持久化、严格/大致相同场景复用、装修失效与提示词完整度
+        from comm.comm_visuals import room_layout_digest
         vs = RoomVisualStore(vtmp)
-        s_lamp = vs.save_scene("my_home", "椅子", "night_lamp", sample_png, "image/png", caption="台灯视角")
-        deriv, dmode = vs.find_scene_for_derivation("my_home", "椅子", "night_ceiling")
-        assert deriv and deriv["id"] == s_lamp["id"] and dmode == "light_sibling"
-        hist, hmode = vs.find_scene_for_derivation("my_home", "椅子", "day")
-        assert hist and hist["id"] == s_lamp["id"] and hmode == "position_history"
-
         vroom = RoomStore(os.path.join(vtmp, "vroom"))
         vroom.sync_personas([("Claudia.txt", "Claudia")])
         vroom.enter_room("Claudia.txt", "my_home", "Claudia", force=True)
+        lsig = room_layout_digest(vroom.rooms["my_home"])
+        states_a = {
+            "user": {"pos": "椅子", "outfit": "u1"},
+            "Claudia.txt": {"pos": "书架", "outfit": "c1"},
+        }
+        s_lamp = vs.save_scene(
+            "my_home", "椅子", "night_lamp", sample_png, "image/png",
+            caption="台灯视角", layout_sig=lsig, actor_states=states_a,
+        )
+        # 完全一致 -> 命中复用
+        assert vs.match_scene("my_home", "night_lamp", lsig, states_a)["id"] == s_lamp["id"]
+        # 灯光模式不同 -> 不复用
+        assert vs.match_scene("my_home", "night_ceiling", lsig, states_a) is None
+        # 时间段不同 -> 不复用
+        assert vs.match_scene("my_home", "day", lsig, states_a) is None
+        # 多了或少了人 -> 不复用
+        assert vs.match_scene("my_home", "night_lamp", lsig, {"user": states_a["user"]}) is None
+        # 有人换了位置 -> 不复用
+        states_moved = {"user": states_a["user"], "Claudia.txt": {"pos": "钢琴", "outfit": "c1"}}
+        assert vs.match_scene("my_home", "night_lamp", lsig, states_moved) is None
+        # 有人换了服装 -> 不复用
+        states_dress = {"user": states_a["user"], "Claudia.txt": {"pos": "书架", "outfit": "c2"}}
+        assert vs.match_scene("my_home", "night_lamp", lsig, states_dress) is None
+        # 房间重新装修（layout_sig 变更）-> 不复用
+        assert vs.match_scene("my_home", "night_lamp", "different_sig", states_a) is None
+
+        deriv, dmode = vs.find_scene_for_derivation("my_home", "椅子", "night_ceiling", layout_sig=lsig)
+        assert deriv and deriv["id"] == s_lamp["id"] and dmode == "light_sibling"
+        hist, hmode = vs.find_scene_for_derivation("my_home", "椅子", "day", layout_sig=lsig)
+        assert hist and hist["id"] == s_lamp["id"] and hmode == "position_history"
+        assert vs.find_scene_for_derivation("my_home", "椅子", "day", layout_sig="other")[0] is None
+
+        # 立牌同样受 layout_sig + 光影 + 服装约束
+        vs.save_standee("my_home", "Claudia.txt", "书架", "standing", "c1", "night_lamp", sample_png, "image/png", layout_sig=lsig)
+        assert vs.match_standee("my_home", "Claudia.txt", "standing", "c1", "night_lamp", layout_sig=lsig) is not None
+        assert vs.match_standee("my_home", "Claudia.txt", "standing", "c1", "night_ceiling", layout_sig=lsig) is None
+        assert vs.match_standee("my_home", "Claudia.txt", "standing", "c1", "night_lamp", layout_sig="other") is None
+
         assert vroom.set_lamp_mode("my_home", "lamp") == "lamp"
         assert RoomStore(os.path.join(vtmp, "vroom")).rooms["my_home"]["lamp_mode"] == "lamp"
         vroom.activities["Claudia.txt"] = {"label": "翻阅乐谱", "until": int(_time.time() * 1000) + 12 * 60_000, "room_id": "my_home"}

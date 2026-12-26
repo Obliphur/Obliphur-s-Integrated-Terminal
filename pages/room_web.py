@@ -316,24 +316,28 @@ _ROOM_HTML = r"""<!DOCTYPE html>
     -webkit-font-smoothing: antialiased;
   }
   .app-shell {
-    display: flex; flex-direction: row;
+    display: flex; flex-direction: column;
     width: 100%; height: 100%;
     overflow: hidden;
-    --portrait-w: 260px;
   }
   .portrait-pane {
     position: relative;
-    width: var(--portrait-w);
+    grid-column: 1; grid-row: 1 / span 2;
     min-width: 180px;
     max-width: min(680px, 46vw);
-    height: 100%;
-    flex-shrink: 0;
+    min-height: 0;
     display: flex; flex-direction: column;
     background: var(--bg-card);
-    border-right: 1px solid color-mix(in srgb, var(--text) 12%, var(--border));
-    overflow: hidden;
+    border: 1px solid color-mix(in srgb, var(--text) 12%, var(--border));
+    border-radius: 12px;
+    overflow: visible;
   }
   .portrait-pane[hidden] { display: none !important; }
+  .portrait-inner {
+    display: flex; flex-direction: column;
+    width: 100%; height: 100%; min-height: 0;
+    border-radius: 12px; overflow: hidden;
+  }
   .portrait-hdr {
     display: flex; align-items: center; gap: 4px;
     padding: 6px 8px;
@@ -381,8 +385,8 @@ _ROOM_HTML = r"""<!DOCTYPE html>
     font-size: 11px; color: var(--text-dim); line-height: 1.38;
   }
   .portrait-resizer {
-    position: absolute; top: 0; right: -3px; width: 7px; height: 100%;
-    cursor: ew-resize; z-index: 20;
+    position: absolute; top: 8px; bottom: 8px; right: -8px; width: 7px;
+    cursor: ew-resize; z-index: 20; border-radius: 4px;
     background: transparent;
     transition: background .14s;
   }
@@ -457,8 +461,9 @@ _ROOM_HTML = r"""<!DOCTYPE html>
   .select:hover { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
   .select:focus { border-color: var(--accent); }
 
-  /* 主体双栏：显式锁定底部在场栏为 auto 行高，打开左侧立绘时适当收窄右侧日志栏 */
+  /* 主体栏：未开立绘时为双栏；开启立绘后立绘放在左侧列，顶底与中间/右侧卡片严格对齐 */
   .main {
+    --portrait-w: 260px;
     display: grid;
     grid-template-columns: minmax(0, 1.38fr) minmax(300px, 0.88fr);
     grid-template-rows: minmax(0, 1fr) auto;
@@ -466,7 +471,15 @@ _ROOM_HTML = r"""<!DOCTYPE html>
     flex: 1; min-height: 0;
   }
   .app-shell.has-portrait .main {
-    grid-template-columns: minmax(0, 1.50fr) minmax(256px, 0.72fr);
+    grid-template-columns: var(--portrait-w) minmax(0, 1.50fr) minmax(256px, 0.72fr);
+  }
+  .app-shell.has-portrait .room-panel { grid-column: 2; grid-row: 1; }
+  .app-shell.has-portrait .room-occupants { grid-column: 2; grid-row: 2; }
+  .app-shell.has-portrait .room-occupants + .panel { grid-column: 3; grid-row: 1 / span 2; }
+  .main > .room-panel {
+    grid-column: 1; grid-row: 1;
+    padding: 8px 10px;
+    gap: 6px;
   }
   .panel {
     background: var(--bg-card);
@@ -476,10 +489,6 @@ _ROOM_HTML = r"""<!DOCTYPE html>
     min-height: 0; overflow: hidden;
     padding: 10px 12px;
     gap: 8px;
-  }
-  .main > .panel:first-child {
-    padding: 8px 10px;
-    gap: 6px;
   }
 
   /* 左侧空间画布 */
@@ -990,7 +999,7 @@ html[data-theme-name^="serene"] .log-title { display: inline-flex; align-items: 
     flex-direction: column !important;
     gap: 10px;
   }
-  .main > .panel:first-child { flex: 1.05; min-height: 290px; }
+  .main > .room-panel { flex: 1.05; min-height: 290px; }
   .room-occupants { flex: none; }
   .room-occupants + .panel { flex: 1; min-height: 230px; }
 }
@@ -1006,24 +1015,6 @@ html[data-theme-name^="serene"] .log-title { display: inline-flex; align-items: 
 </head>
 <body>
 <div class="app-shell" id="appShell">
-<aside class="portrait-pane" id="portraitPane" hidden>
-  <div class="portrait-hdr">
-    <div class="portrait-title" id="portraitTitle">第一人称场景</div>
-    <button class="portrait-btn" id="btnPortraitRefresh" type="button" title="按当前房间状态刷新生成第一人称场景">↻</button>
-    <button class="portrait-btn" id="btnPortraitFresh" type="button" title="忽略同位置历史图，全新重绘">重绘</button>
-    <button class="portrait-btn" id="btnPortraitZoom" type="button" title="查看大图">⤢</button>
-    <button class="portrait-btn" id="btnPortraitClose" type="button" title="收起立绘并恢复导航栏">×</button>
-  </div>
-  <div class="portrait-body">
-    <img class="portrait-img" id="portraitImg" alt="第一人称场景立绘" hidden />
-    <div class="portrait-empty" id="portraitEmpty">
-      <div>还没有生成当前场景立绘</div>
-      <button class="btn btn-accent" id="btnPortraitGenNow" type="button">生成当前场景</button>
-    </div>
-  </div>
-  <div class="portrait-caption" id="portraitCaption" hidden></div>
-  <div class="portrait-resizer" id="portraitResizer" title="拖动调整立绘宽度"></div>
-</aside>
 <div class="app">
   <div class="hdr">
     <div class="hdr-left">
@@ -1045,8 +1036,28 @@ html[data-theme-name^="serene"] .log-title { display: inline-flex; align-items: 
     </div>
   </div>
 
-  <div class="main">
-    <div class="panel">
+  <div class="main" id="roomMain">
+    <aside class="portrait-pane" id="portraitPane" hidden>
+      <div class="portrait-inner">
+        <div class="portrait-hdr">
+          <div class="portrait-title" id="portraitTitle">第一人称场景</div>
+          <button class="portrait-btn" id="btnPortraitRefresh" type="button" title="按当前房间状态刷新生成第一人称场景">↻</button>
+          <button class="portrait-btn" id="btnPortraitFresh" type="button" title="忽略同位置历史图，全新重绘">重绘</button>
+          <button class="portrait-btn" id="btnPortraitZoom" type="button" title="查看大图">⤢</button>
+          <button class="portrait-btn" id="btnPortraitClose" type="button" title="收起立绘并恢复导航栏">×</button>
+        </div>
+        <div class="portrait-body">
+          <img class="portrait-img" id="portraitImg" alt="第一人称场景立绘" hidden />
+          <div class="portrait-empty" id="portraitEmpty">
+            <div style="color:var(--text-dim);">当前状态暂无已生成场景</div>
+            <button class="btn btn-accent" id="btnPortraitGenNow" type="button">生成当前场景</button>
+          </div>
+        </div>
+        <div class="portrait-caption" id="portraitCaption" hidden></div>
+      </div>
+      <div class="portrait-resizer" id="portraitResizer" title="拖动调整立绘宽度"></div>
+    </aside>
+    <div class="panel room-panel">
       <div class="scene-heading">
         <svg class="scene-mark" id="sceneMark" aria-hidden="true" viewBox="0 0 58 34">
           <circle class="sun" cx="29" cy="10" r="5" fill="var(--gold)"/>
@@ -1343,8 +1354,8 @@ let lastPortraitUrl = "";
 function applyPortraitWidth(px) {
   const maxW = Math.min(680, Math.round(window.innerWidth * 0.46));
   const clamped = Math.max(180, Math.min(maxW, Math.round(Number(px) || 260)));
-  const shell = document.getElementById("appShell");
-  if (shell) shell.style.setProperty("--portrait-w", clamped + "px");
+  const main = document.getElementById("roomMain");
+  if (main) main.style.setProperty("--portrait-w", clamped + "px");
   return clamped;
 }
 function renderPortraitPane(info, snap) {
@@ -3479,7 +3490,9 @@ document.getElementById("btnPortraitGenNow").addEventListener("click", () => {
   });
   handle.addEventListener("pointermove", (ev) => {
     if (!dragging) return;
-    lastW = applyPortraitWidth(ev.clientX);
+    const main = document.getElementById("roomMain");
+    const left = main ? main.getBoundingClientRect().left : 0;
+    lastW = applyPortraitWidth(ev.clientX - left);
     try { localStorage.setItem("oitRoomPortraitW", String(lastW)); } catch (e) {}
   });
   const endDrag = () => {
