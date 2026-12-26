@@ -108,6 +108,12 @@ class RoomWebServer:
                         pass
                     self._send_json(404, {"ok": False, "error": "font_not_found"})
                     return
+                if path == "/assets/room_scene.css":
+                    self._send_bytes(200, SCENE_CSS.encode("utf-8"), "text/css; charset=utf-8", cache="no-store")
+                    return
+                if path == "/assets/room_scene.js":
+                    self._send_bytes(200, SCENE_JS.encode("utf-8"), "application/javascript; charset=utf-8", cache="no-store")
+                    return
                 if path == "/api/events":
                     self._handle_sse()
                     return
@@ -233,6 +239,7 @@ class RoomWebServer:
 
 
 from themes.serene_web import CSS as SERENE_CSS
+from .room_scene import SCENE_CSS, SCENE_JS
 
 _ROOM_HTML = r"""<!DOCTYPE html>
 <html lang="zh-CN">
@@ -361,29 +368,7 @@ _ROOM_HTML = r"""<!DOCTYPE html>
     font-size: 12.5px; color: var(--text-dim); line-height: 1.5;
     padding: 0 2px;
   }
-  .map-box {
-    flex: 1; min-height: 0;
-    background: var(--map-bg);
-    color: var(--map-fg);
-    border: 1px solid var(--map-border);
-    border-radius: 10px;
-    padding: 14px 16px;
-    overflow: auto;
-    font-family: "NSimSun", "SimSun", "Consolas", monospace;
-    font-size: 14.5px;
-    line-height: 1.42;
-    white-space: pre;
-  }
-  .hs {
-    cursor: pointer; border-radius: 3px;
-    transition: background .1s;
-  }
-  .hs:hover { background: color-mix(in srgb, var(--accent) 22%, transparent); text-decoration: underline; }
-  .hs-fac { color: var(--accent); }
-  .hs-pos { color: var(--pos); }
-  .hs-door { color: var(--door); }
-  .hs-actor { color: #c4a7e7; }
-  .hs-actor-me { color: var(--me); }
+  /* 左侧空间画布占主要呼吸面积，窄窗自动上下排版 */
   .hover-tip {
     font-size: 12px; color: var(--text-dim); min-height: 18px;
     padding: 0 2px;
@@ -454,21 +439,96 @@ _ROOM_HTML = r"""<!DOCTYPE html>
     line-height: 1.62;
     font-size: 13.5px;
   }
-  .log-sys { color: var(--text-dim); margin: 4px 0; font-size: 12.5px; }
-  .log-private { color: var(--text-dim); font-style: italic; margin: 4px 0; font-size: 12.5px; }
-  .log-msg { margin: 8px 0 12px; }
-  .log-who-me { color: var(--accent); font-weight: 700; margin-bottom: 2px; }
-  .log-who-npc { color: var(--npc); font-weight: 700; margin-bottom: 2px; }
-  .log-act { color: var(--warn); padding-left: 10px; font-size: 12.5px; line-height: 1.5; }
-  .log-speech { color: var(--text); padding-left: 10px; white-space: pre-wrap; word-break: break-word; }
-  .log-snap {
-    margin: 8px 0; padding: 9px 11px;
-    border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
-    border-radius: 10px;
-    background: color-mix(in srgb, var(--text) 3%, transparent);
+  /* 地图占位样式已迁至 room_scene.css */
+  .log-msg {
+    margin: 10px 0 14px;
+    padding: 2px 0 2px 12px;
+    border-left: 2px solid color-mix(in srgb, var(--npc) 38%, var(--border));
   }
-  .log-snap-cap { font-size: 12px; color: var(--accent); margin-bottom: 6px; }
-  .log-snap-img { max-width: 100%; max-height: 360px; border-radius: 7px; display: block; cursor: pointer; }
+  .log-msg.is-me {
+    border-left-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  }
+  .log-who-row {
+    display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+    margin-bottom: 4px;
+  }
+  .log-who-me { color: var(--accent); font-weight: 650; font-size: 13px; letter-spacing: 0.01em; }
+  .log-who-npc { color: var(--npc); font-weight: 650; font-size: 13px; letter-spacing: 0.01em; }
+  .log-room-tag {
+    display: inline-flex; align-items: center;
+    padding: 1px 6px; border-radius: 999px;
+    font-size: 11px; color: var(--text-dim);
+    background: color-mix(in srgb, var(--text) 6%, transparent);
+    border: 1px solid color-mix(in srgb, var(--text) 8%, transparent);
+    white-space: nowrap;
+  }
+  .log-meta-tag {
+    display: inline-flex; align-items: center;
+    padding: 1px 6px; border-radius: 999px;
+    font-size: 11px; color: var(--text-dim);
+    background: color-mix(in srgb, var(--warn) 10%, transparent);
+  }
+  .log-meta-tag.muffled {
+    color: var(--danger);
+    background: color-mix(in srgb, var(--danger) 10%, transparent);
+  }
+  .log-act {
+    display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap;
+    margin: 3px 0; padding: 2px 8px;
+    border-left: 2px solid color-mix(in srgb, var(--warn) 45%, transparent);
+    border-radius: 0 5px 5px 0;
+    background: color-mix(in srgb, var(--text) 2.5%, transparent);
+    color: var(--text-dim); font-size: 12px; line-height: 1.5; font-style: italic;
+  }
+  .log-act-badge {
+    font-style: normal; font-size: 11px; font-weight: 600;
+    color: color-mix(in srgb, var(--warn) 86%, var(--text));
+    white-space: nowrap;
+  }
+  .log-speech {
+    color: var(--text); margin-top: 3px;
+    font-size: 13.5px; line-height: 1.72;
+    white-space: pre-wrap; word-break: break-word;
+  }
+  .log-speech.is-whisper {
+    color: color-mix(in srgb, var(--text) 80%, var(--text-dim));
+    font-style: italic;
+  }
+  .log-speech.is-shout {
+    font-weight: 600;
+    letter-spacing: 0.015em;
+  }
+  .log-muffled-blk {
+    display: inline-block;
+    min-width: 0.9em;
+    color: transparent;
+    background: color-mix(in srgb, var(--text-dim) 28%, transparent);
+    border-radius: 3px;
+    margin: 0 1px;
+    vertical-align: -0.1em;
+    height: 1em;
+    line-height: 1em;
+    user-select: none;
+  }
+  .log-snap {
+    margin: 12px 0; padding: 10px 10px 12px;
+    border: 1px solid color-mix(in srgb, var(--text) 10%, var(--border));
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--bg-card) 92%, var(--bg));
+    box-shadow: 0 6px 18px -10px rgba(0,0,0,0.28);
+  }
+  .log-snap-cap { font-size: 12px; color: var(--text-dim); margin-bottom: 8px; display: flex; align-items: center; gap: 6px; }
+  .log-snap-img { max-width: 100%; max-height: 360px; border-radius: 8px; display: block; cursor: pointer; }
+  .log-sys {
+    color: var(--text-dim); margin: 8px 0; font-size: 12px;
+    display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+    padding: 2px 4px; opacity: 0.88;
+  }
+  .log-private {
+    color: var(--text-dim); font-style: italic; margin: 6px 0; font-size: 12px;
+    padding: 3px 10px;
+    border-left: 2px dotted color-mix(in srgb, var(--text-dim) 45%, transparent);
+  }
   .snap-panel {
     display: none; align-items: center; gap: 8px; flex-wrap: wrap;
     padding: 9px 12px; border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--border));
@@ -564,15 +624,17 @@ _ROOM_HTML = r"""<!DOCTYPE html>
   /* 悬浮菜单与多级子菜单 */
   .menu {
     position: fixed; z-index: 900; min-width: 196px; max-width: 290px;
-    background: var(--bg-card); border: 1px solid var(--border);
-    border-radius: 8px; padding: 4px;
-    box-shadow: 0 10px 28px rgba(0,0,0,0.45);
+    background: color-mix(in srgb, var(--bg-card) 94%, transparent);
+    backdrop-filter: blur(12px);
+    border: 1px solid color-mix(in srgb, var(--text) 12%, var(--border));
+    border-radius: 12px; padding: 5px;
+    box-shadow: 0 16px 36px -10px rgba(0,0,0,0.38), 0 2px 8px rgba(0,0,0,0.12);
     display: none;
   }
-  .menu.open { display: block; }
+  .menu.open { display: block; animation: fadeIn .12s ease-out; }
   .menu-item {
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
-    padding: 7px 10px; border-radius: 5px; font-size: 12.5px; cursor: pointer;
+    padding: 7px 11px; border-radius: 7px; font-size: 12.5px; cursor: pointer;
     color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   .menu-item-label { overflow: hidden; text-overflow: ellipsis; }
@@ -581,31 +643,42 @@ _ROOM_HTML = r"""<!DOCTYPE html>
   .menu-item:hover .menu-item-arrow, .menu-item.active .menu-item-arrow { color: var(--accent); }
   .menu-sep { height: 1px; background: var(--border); margin: 4px 6px; }
 
-  /* 弹窗 */
+  /* 弹窗（工作室浮层质感） */
   .modal-mask {
     position: fixed; inset: 0; z-index: 1000;
-    background: rgba(0,0,0,0.55);
+    background: rgba(10,14,22,0.46);
+    backdrop-filter: blur(5px);
     display: none; align-items: center; justify-content: center;
     padding: 18px;
   }
   .modal-mask.open { display: flex; }
   .modal {
-    width: 540px; max-width: 100%; max-height: 88vh;
-    background: var(--bg); border: 1px solid var(--border);
-    border-radius: 12px; box-shadow: 0 18px 46px rgba(0,0,0,0.55);
+    width: 560px; max-width: 100%; max-height: 88vh;
+    background: var(--bg-card); border: 1px solid color-mix(in srgb, var(--text) 12%, var(--border));
+    border-radius: 16px;
+    box-shadow: 0 24px 60px -18px rgba(0,0,0,0.48), 0 4px 16px rgba(0,0,0,0.16);
     display: flex; flex-direction: column; overflow: hidden;
+    animation: modalPop .16s cubic-bezier(.22,.61,.36,1);
+  }
+  @keyframes modalPop {
+    from { opacity: 0; transform: translateY(6px) scale(0.985); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
   }
   .modal-hdr {
     display: flex; align-items: center; justify-content: space-between;
-    padding: 12px 16px; border-bottom: 1px solid var(--border);
-    font-size: 14.5px; font-weight: 700;
+    padding: 14px 18px;
+    border-bottom: 1px solid color-mix(in srgb, var(--text) 9%, var(--border));
+    font-size: 14.5px; font-weight: 650; letter-spacing: 0.015em;
   }
   .modal-body {
-    padding: 14px 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px;
+    padding: 16px 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 11px;
+    background: color-mix(in srgb, var(--bg) 52%, var(--bg-card));
   }
   .modal-ftr {
-    padding: 10px 16px; border-top: 1px solid var(--border);
+    padding: 12px 18px;
+    border-top: 1px solid color-mix(in srgb, var(--text) 9%, var(--border));
     display: flex; justify-content: flex-end; gap: 8px;
+    background: var(--bg-card);
   }
   /* 纸条与来信专用质感卡片（书桌留物 & 储物柜阅读） */
   .paper-card {
@@ -727,25 +800,6 @@ _ROOM_HTML = r"""<!DOCTYPE html>
 html[data-theme-name^="serene"] .wardrobe-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr)); gap:10px; }
 html[data-theme-name^="serene"] .wardrobe-grid .btn { min-height:60px; padding:12px; overflow-wrap:anywhere; }
 html:not([data-theme-name^="serene"]) .wardrobe-grid { display:flex; flex-direction:column; gap:6px; }
-html[data-theme-name^="serene"] .map-box .hs-fac { color:#a7c3f4; }
-html[data-theme-name^="serene"] .map-box .hs-door { color:#e0c493; }
-html[data-theme-name^="serene"] .map-box {
-  --sky:#25324a; --floor:#161c28; --horizon:#839fcb;
-  background:radial-gradient(ellipse at 78% 0%,var(--sky),var(--floor) 85%);
-  border-radius:16px; box-shadow:inset 0 0 36px var(--depth);
-  border-color:color-mix(in srgb,var(--sky),var(--horizon) 22%);
-}
-html[data-theme-name^="serene"] .map-box[data-light="dawn"] {
-  --sky:#453744; --floor:#1d2333; --horizon:#dfb69e;
-}
-html[data-theme-name^="serene"] .map-box[data-light="day"] {
-  --sky:#253f54; --floor:#162433; --horizon:#94d3e5;
-}
-html[data-theme-name^="serene"] .map-box[data-light="dusk"] {
-  --sky:#483344; --floor:#201e30; --horizon:#eda773;
-}
-html[data-theme-name^="serene"] .map-box .hs-pos { color:var(--horizon); }
-html[data-theme-name^="serene"] .map-box .hs-actor:not(.hs-actor-me) { color:#d6bcf5; }
 html[data-theme-name^="serene"] .ambience {
   padding-inline:2px;
   line-height:1.65; max-height:5em; overflow:auto; flex-shrink:0;
@@ -764,31 +818,6 @@ html[data-theme-name^="serene"] .scene-mark {
 .scene-mark[data-light="dusk"] .sun { transform:translate(12px,7px); }
 @media(max-width:800px),(max-height:540px) {
   html[data-theme-name^="serene"] .scene-mark { display:none; }
-}
-html[data-theme-name^="serene"] .hs-actor {
-  filter: drop-shadow(0 3px 6px rgba(0, 0, 0, .38));
-  padding: 0 3px;
-  border-radius: var(--r-xs);
-  background: color-mix(in srgb, currentColor 12%, transparent);
-}
-html[data-theme-name^="serene"] .hs {
-  border-radius: var(--r-xs);
-  transition: background var(--dur-fast) var(--ease-calm), box-shadow var(--dur-fast) var(--ease-calm), opacity var(--dur-fast) var(--ease-calm);
-  opacity: .84;
-}
-html[data-theme-name^="serene"] .hs:hover {
-  opacity: 1;
-  outline: none;
-  background: color-mix(in srgb, var(--gold) 18%, transparent);
-  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--gold) 68%, transparent);
-}
-html[data-theme-name^="serene"] .map-box {
-  background-image:
-    radial-gradient(ellipse at 78% 0%, var(--sky), var(--floor) 85%),
-    linear-gradient(rgba(255,255,255,.025) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(255,255,255,.025) 1px, transparent 1px);
-  background-size: 100% 100%, 24px 24px, 24px 24px;
-  transition: border-color 480ms var(--ease-calm), background 480ms var(--ease-calm);
 }
 html[data-theme-name^="serene"] .wardrobe-grid {
   display: grid;
@@ -834,14 +863,32 @@ html[data-theme-name^="serene"] .part-tag {
 }
 html[data-theme-name^="serene"] .room-title { color: var(--accent); display: inline-flex; align-items: center; gap: 8px; }
 html[data-theme-name^="serene"] .log-title { display: inline-flex; align-items: center; gap: 6px; }
+@media (max-width: 900px) {
+  .main {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 10px;
+  }
+  .main > .panel:first-child { flex: 1.05; min-height: 290px; }
+  .room-occupants { flex: none; }
+  .room-occupants + .panel { flex: 1; min-height: 230px; }
+}
+.chip-name { font-weight: 600; color: var(--text); }
+.chip.me .chip-name { color: var(--accent); }
+.chip-meta {
+  font-size: 11px; color: var(--text-dim);
+  padding-left: 5px;
+  border-left: 1px solid color-mix(in srgb, var(--text) 14%, var(--border));
+}
 </style>
+<link rel="stylesheet" href="/assets/room_scene.css?token=__TOKEN_RAW__" />
 </head>
 <body>
 <div class="app">
   <div class="hdr">
     <div class="hdr-left">
       <button class="btn" id="btnBack">← 返回沟通</button>
-      <div class="room-title" id="roomTitle">🏠 加载中…</div>
+      <div class="room-title" id="roomTitle">加载中…</div>
       <div class="room-theme" id="roomTheme" hidden></div>
     </div>
     <div class="hdr-right">
@@ -849,7 +896,8 @@ html[data-theme-name^="serene"] .log-title { display: inline-flex; align-items: 
         <button class="btn" id="btnRoomManage" type="button">房间管理 ▾</button>
         <div class="hdr-popover" id="roomManageMenu">
           <select class="select" id="roomSelect" aria-label="切换房间"></select>
-          <button class="btn" id="btnRenovate" type="button">🛠 装修</button>
+          <button class="btn" id="btnViewMode" type="button">视角：等距剖面</button>
+          <button class="btn" id="btnRenovate" type="button">装修房间</button>
           <button class="btn" id="btnCreate" type="button">＋ 协商建房</button>
         </div>
       </div>
@@ -868,10 +916,10 @@ html[data-theme-name^="serene"] .log-title { display: inline-flex; align-items: 
         </svg>
         <div class="ambience" id="ambience"></div>
       </div>
-      <div class="map-box" id="mapBox"></div>
-      <div class="hover-tip" id="hoverTip">点击地图中的 [设施] 打开对应功能；点击地图下方的人物进行互动或整理衣物。</div>
+      <div class="scene-stage" id="sceneStage"></div>
+      <div class="hover-tip" id="hoverTip">悬停查看家具与人物；点击家具互动或移动，点击人物交流或换装。</div>
       <div class="snap-panel" id="snapPanel">
-        <span style="color:var(--accent);font-weight:600;">📷 记录设置</span>
+        <span style="color:var(--accent);font-weight:600;">记录设置</span>
         <label>画幅
           <select id="snapAspect">
             <option value="16:9">16:9</option>
@@ -894,20 +942,20 @@ html[data-theme-name^="serene"] .log-title { display: inline-flex; align-items: 
     </div>
 
     <div class="occ-bar room-occupants">
-      <span>当前在场：</span>
+      <span>当前在场</span>
       <div id="occChips" style="display:flex;gap:6px;flex-wrap:wrap;flex:1;"></div>
-      <button class="btn" id="btnSnapshot" type="button" title="按当前目光与小屋状态生成第一人称记录图片">📷 记录</button>
+      <button class="btn" id="btnSnapshot" type="button" title="按当前目光与小屋状态生成第一人称记录图片">记录</button>
     </div>
 
     <div class="panel">
       <div class="log-head">
-        <div class="log-title">📜 日志（即时）</div>
+        <div class="log-title">记录</div>
         <div style="display:flex;align-items:center;gap:8px;">
           <div class="busy-lbl" id="busyLbl"></div>
           <div class="hdr-menu-wrap">
             <button class="btn" id="btnLogMore" type="button" title="更多操作">⋯</button>
             <div class="hdr-popover" id="logMoreMenu">
-              <button class="btn" id="btnClearLogs" type="button" title="清空记录">🗑 清空记录</button>
+              <button class="btn" id="btnClearLogs" type="button" title="清空记录">清空记录</button>
             </div>
           </div>
         </div>
@@ -949,9 +997,18 @@ html[data-theme-name^="serene"] .log-title { display: inline-flex; align-items: 
 </div>
 <div class="toast-wrap" id="toastWrap"></div>
 
+<script src="/assets/room_scene.js?token=__TOKEN_RAW__"></script>
 <script>
 const TOKEN = __TOKEN__;
-const DEFAULT_HOVER = "点击地图中的 [设施] 打开对应功能；点击地图下方的人物进行互动或整理衣物。";
+const DEFAULT_HOVER = "悬停查看家具与人物；点击家具互动或移动，点击人物交流或换装。";
+let viewMode = (function () {
+  try { return localStorage.getItem("oitRoomViewMode") === "plan" ? "plan" : "iso"; }
+  catch (e) { return "iso"; }
+})();
+function syncViewModeBtn() {
+  const b = document.getElementById("btnViewMode");
+  if (b) b.textContent = viewMode === "plan" ? "视角：平面蓝图" : "视角：等距剖面";
+}
 
 let STATE = null;
 let lastMapSig = "";
@@ -1042,16 +1099,20 @@ function roomLight(ambience, hour) {
 }
 
 let lightTimer;
+function currentRoomLight() {
+  if (!STATE?.room) return "day";
+  return roomLight(STATE.room.ambience || "", new Date().getHours());
+}
 function updateRoomLight() {
   clearTimeout(lightTimer);
-  if (!STATE?.room || document.hidden || !STATE.colors?.name?.startsWith("serene")) return;
+  if (!STATE?.room || document.hidden) return;
   const now = new Date();
-  const box = document.getElementById("mapBox");
-  const light = roomLight(STATE.room.ambience || "", now.getHours());
-  if (box.dataset.light !== light) {
-    box.dataset.light = light;
-    document.getElementById("sceneMark").dataset.light = light;
-  }
+  const light = currentRoomLight();
+  const stage = document.getElementById("sceneStage");
+  if (stage && stage.dataset.light !== light) stage.dataset.light = light;
+  const mark = document.getElementById("sceneMark");
+  if (mark && mark.dataset.light !== light) mark.dataset.light = light;
+  if (stage && window.RoomScene) renderScene(STATE);
   const next = new Date(now);
   next.setHours(now.getHours() + 1, 0, 0, 0);
   lightTimer = setTimeout(updateRoomLight, next - now);
@@ -1068,17 +1129,15 @@ function applyState(st) {
   applyTheme(st.colors);
   if (relight) updateRoomLight();
 
-  const isSereneRoom = (st.colors?.name || "").startsWith("serene");
   const roomIco = (d, s = 17) => `<svg class="oit-ico" viewBox="0 0 24 24" width="${s}" height="${s}" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
   const rTitle = document.getElementById("roomTitle");
-  if (isSereneRoom) rTitle.innerHTML = roomIco("M4 10.5L12 4L20 10.5V19A1 1 0 0 1 19 20H5A1 1 0 0 1 4 19Z M9.5 20V14H14.5V20", 17) + "<span></span>";
-  if (isSereneRoom) rTitle.lastChild.textContent = st.room.name;
-  else rTitle.textContent = "🏠 " + st.room.name;
+  rTitle.innerHTML = roomIco("M4 10.5L12 4L20 10.5V19A1 1 0 0 1 19 20H5A1 1 0 0 1 4 19Z M9.5 20V14H14.5V20", 17) + "<span></span>";
+  rTitle.lastChild.textContent = st.room.name;
   const themeEl = document.getElementById("roomTheme");
   themeEl.textContent = "[" + st.room.theme + (st.lock_tag || "") + "]";
   themeEl.hidden = !st.room.locked_inside && !st.lock_tag;
   themeEl.className = "room-theme" + (st.room.locked_inside ? " locked" : "");
-  document.getElementById("ambience").textContent = st.room.ambience || "安静的文字空间。";
+  document.getElementById("ambience").textContent = st.room.ambience || "安静的室内空间。";
 
 
   // 房间下拉：只列当前房间与有门相连的房间（只有互相连接的房间能走过去）
@@ -1099,15 +1158,14 @@ function applyState(st) {
   sel.value = st.room.id;
   sel.hidden = doorRooms.length < 2;
 
-  renderMap(st.map_text, st.hotspots);
+  syncViewModeBtn();
+  renderScene(st);
   if (changed) {
     sceneFade?.cancel();
-    const box = document.getElementById("mapBox");
-    box.scrollTop = box.scrollLeft = 0;
+    const box = document.getElementById("sceneStage");
     document.getElementById("ambience").scrollTop = 0;
-    if (st.colors?.name?.startsWith("serene") && !document.hidden &&
-        document.documentElement.hasAttribute("data-oit-motion")) {
-      sceneFade = box.animate([{opacity:.68}, {opacity:1}], {duration:180, easing:"ease-out"});
+    if (box && !document.hidden && document.documentElement.hasAttribute("data-oit-motion")) {
+      sceneFade = box.animate([{opacity:.65}, {opacity:1}], {duration:200, easing:"ease-out"});
     }
   }
   renderOccupants(st.occupants);
@@ -1115,9 +1173,10 @@ function applyState(st) {
   if (typeof syncSnapshotUI === "function") syncSnapshotUI();
   renderLogs(st.room.id, st.logs);
   const logTitleEl = document.querySelector(".log-title");
-  const rawLogTitle = st.log_title || "日志（即时）";
-  if (isSereneRoom) logTitleEl.innerHTML = roomIco("M6 4H18Q20 4 20 6V19Q20 21 18 21H6Q4 21 4 19V6Q4 4 6 4 M8 2V6 M16 2V6 M8 11H16 M8 15H13", 14) + "<span>" + rawLogTitle.replace(/^[^\u4e00-\u9fa5A-Za-z0-9]+/, "").trim() + "</span>";
-  else logTitleEl.textContent = rawLogTitle;
+  const rawLogTitle = st.log_title || "记录";
+  const cleanLogTitle = rawLogTitle.replace(/^[^\u4e00-\u9fa5A-Za-z0-9]+/, "").trim() || "记录";
+  logTitleEl.innerHTML = roomIco("M6 4H18Q20 4 20 6V19Q20 21 18 21H6Q4 21 4 19V6Q4 4 6 4 M8 2V6 M16 2V6 M8 11H16 M8 15H13", 14) + "<span></span>";
+  logTitleEl.lastChild.textContent = cleanLogTitle;
 
   document.getElementById("busyLbl").textContent = st.busy_text || "";
   const clearLogs = document.getElementById("btnClearLogs");
@@ -1133,49 +1192,31 @@ function applyState(st) {
   updateVolumeAvailability();
 }
 
-function renderMap(text, hotspots) {
-  const sig = text + "\n@@" + JSON.stringify(hotspots);
-  if (sig === lastMapSig) return;
-  lastMapSig = sig;
-  currentHotspots = hotspots || [];
-
-  const byLine = new Map();
-  currentHotspots.forEach((hs, idx) => {
-    const ln = hs.line;
-    if (!byLine.has(ln)) byLine.set(ln, []);
-    byLine.get(ln).push({ hs, idx });
+function renderScene(st) {
+  currentHotspots = (st && st.hotspots) || [];
+  const stage = document.getElementById("sceneStage");
+  if (!stage || !window.RoomScene) return;
+  window.RoomScene.render(stage, st, {
+    mode: viewMode,
+    light: currentRoomLight(),
+    onHover: (txt) => {
+      document.getElementById("hoverTip").textContent = txt || DEFAULT_HOVER;
+    },
+    onClickFacility: (hs, ev) => handleFacilityClick(hs, ev),
+    onClickActor: (actor) => {
+      if (actor.is_me || actor.id === "user") openSelfClothingModal();
+      else openActorModal(actor.id, actor.name);
+    },
+    onClickDropped: (item, ev) => {
+      const pos = item.position || "房间中央";
+      openMenu(ev.clientX, ev.clientY, [
+        { label: `拾起「${item.name || item.id}」`, onClick: async () => {
+          await doAction({ type: "move_position", label: pos });
+          await doAction({ type: "clothing_action", action: "pickup", item_id: item.id, target_id: "user" });
+        }},
+      ]);
+    },
   });
-
-  const lines = (text || "").split("\n");
-  const frag = document.createDocumentFragment();
-  for (let i = 0; i < lines.length; i++) {
-    const lineNo = i + 1;
-    const lineStr = lines[i];
-    const items = (byLine.get(lineNo) || []).sort((a, b) => a.hs.col_start - b.hs.col_start);
-    let cursor = 0;
-    for (const { hs, idx } of items) {
-      if (hs.col_start > cursor) {
-        frag.appendChild(document.createTextNode(lineStr.slice(cursor, hs.col_start)));
-      }
-      const sp = document.createElement("span");
-      let cls = "hs ";
-      if (hs.action === "door") cls += "hs-door";
-      else if (hs.action === "position") cls += "hs-pos";
-      else cls += "hs-fac";
-      sp.className = cls;
-      sp.dataset.hsIdx = String(idx);
-      sp.textContent = lineStr.slice(hs.col_start, hs.col_end);
-      frag.appendChild(sp);
-      cursor = hs.col_end;
-    }
-    if (cursor < lineStr.length) {
-      frag.appendChild(document.createTextNode(lineStr.slice(cursor)));
-    }
-    if (i < lines.length - 1) frag.appendChild(document.createTextNode("\n"));
-  }
-  const box = document.getElementById("mapBox");
-  box.innerHTML = "";
-  box.appendChild(frag);
 }
 
 function renderOccupants(occupants) {
@@ -1187,7 +1228,17 @@ function renderOccupants(occupants) {
   for (const occ of occupants) {
     const el = document.createElement("div");
     el.className = "chip " + (occ.is_me ? "me" : "npc");
-    el.textContent = occ.chip_text;
+    const nm = document.createElement("span");
+    nm.className = "chip-name";
+    nm.textContent = occ.is_me ? `${occ.name} · 我` : occ.name;
+    el.appendChild(nm);
+    const extras = [occ.position && occ.position !== "房间中央" ? occ.position : "", occ.activity || ""].filter(Boolean);
+    if (extras.length) {
+      const meta = document.createElement("span");
+      meta.className = "chip-meta";
+      meta.textContent = extras.join(" · ");
+      el.appendChild(meta);
+    }
     if (occ.visible_outfit) el.title = "可见穿着：" + occ.visible_outfit;
     if (occ.is_me) el.addEventListener("click", openSelfClothingModal);
     else el.addEventListener("click", () => openActorModal(occ.id, occ.name));
@@ -1249,6 +1300,27 @@ function renderHands(hands, pending) {
   });
 }
 
+function appendRichSpeech(container, text) {
+  const raw = String(text || "");
+  if (!raw.includes("□")) {
+    container.textContent = raw;
+    return;
+  }
+  const parts = raw.split(/(□+)/);
+  for (const part of parts) {
+    if (!part) continue;
+    if (part[0] === "□") {
+      const blk = document.createElement("span");
+      blk.className = "log-muffled-blk";
+      blk.textContent = part;
+      blk.title = "门已反锁，声音模糊";
+      container.appendChild(blk);
+    } else {
+      container.appendChild(document.createTextNode(part));
+    }
+  }
+}
+
 function buildLogNode(e) {
   const kind = e.kind;
   if (kind === "snapshot") {
@@ -1256,7 +1328,7 @@ function buildLogNode(e) {
     d.className = "log-snap";
     const cap = document.createElement("div");
     cap.className = "log-snap-cap";
-    cap.textContent = "📷 " + (e.text || "第一人称记录");
+    cap.textContent = e.text || "第一人称记录";
     d.appendChild(cap);
     if (e.image) {
       const img = document.createElement("img");
@@ -1271,49 +1343,85 @@ function buildLogNode(e) {
   if (kind === "sys" || kind === "move") {
     const d = document.createElement("div");
     d.className = "log-sys";
-    d.textContent = "* " + (e.room_name ? `【${e.room_name}】 ` : "") + e.text;
+    if (e.room_name && (!STATE?.room?.name || e.room_name !== STATE.room.name)) {
+      const rt = document.createElement("span");
+      rt.className = "log-room-tag";
+      rt.textContent = e.room_name;
+      d.appendChild(rt);
+    }
+    const tx = document.createElement("span");
+    tx.textContent = e.text;
+    d.appendChild(tx);
     return d;
   }
   if (kind === "private_hint") {
     const d = document.createElement("div");
     d.className = "log-private";
-    d.textContent = "… " + (e.room_name ? `【${e.room_name}】 ` : "") + e.text;
+    d.textContent = (e.room_name && (!STATE?.room?.name || e.room_name !== STATE.room.name) ? `${e.room_name} · ` : "") + e.text;
     return d;
   }
   const wrap = document.createElement("div");
-  wrap.className = "log-msg";
+  wrap.className = "log-msg" + (e.sender === "user" ? " is-me" : "");
   const hdr = document.createElement("div");
-  hdr.className = e.sender === "user" ? "log-who-me" : "log-who-npc";
-  let volTag = "";
-  if (e.volume === "whisper") volTag = `（在「${e.pos || "原处"}」轻语）`;
-  else if (e.volume === "shout") volTag = "（大声呼喊）";
-  const lockSuffix = e.muffled_by_lock ? "·门已反锁" : "";
-  const fromTag = e.from_room
-    ? (e.from_door_outside
-        ? `[门外「${e.from_room}」对着门传来] `
-        : (e.heard_at_door
-            ? `[偷听「${e.from_room}」门内传来${lockSuffix}] `
-            : `[从「${e.from_room}」隔墙传来${lockSuffix}] `))
-    : "";
-  hdr.textContent = (e.room_name ? `【${e.room_name}】 ` : "") + fromTag + `${e.sender_name}${volTag}：`;
+  hdr.className = "log-who-row";
+  if (e.room_name && (!STATE?.room?.name || e.room_name !== STATE.room.name)) {
+    const rt = document.createElement("span");
+    rt.className = "log-room-tag";
+    rt.textContent = e.room_name;
+    hdr.appendChild(rt);
+  }
+  const who = document.createElement("span");
+  who.className = e.sender === "user" ? "log-who-me" : "log-who-npc";
+  who.textContent = e.sender_name;
+  hdr.appendChild(who);
+
+  const lockSuffix = e.muffled_by_lock ? " · 门已反锁" : "";
+  if (e.from_room) {
+    const ft = document.createElement("span");
+    ft.className = "log-meta-tag" + (e.muffled_by_lock ? " muffled" : "");
+    ft.textContent = e.from_door_outside
+      ? `门外「${e.from_room}」对着门`
+      : (e.heard_at_door
+          ? `偷听「${e.from_room}」门内${lockSuffix}`
+          : `隔墙「${e.from_room}」${lockSuffix}`);
+    hdr.appendChild(ft);
+  }
+  if (e.volume === "whisper") {
+    const vt = document.createElement("span");
+    vt.className = "log-meta-tag";
+    vt.textContent = `轻语 · ${e.pos || "原处"}`;
+    hdr.appendChild(vt);
+  } else if (e.volume === "shout") {
+    const vt = document.createElement("span");
+    vt.className = "log-meta-tag";
+    vt.textContent = "大声呼喊";
+    hdr.appendChild(vt);
+  }
   wrap.appendChild(hdr);
+
   const acts = e.actions || [];
   acts.forEach((a, idx) => {
     const act = document.createElement("div");
     act.className = "log-act";
     const h = channelLabel(a.hand);
-    const sec = a.secret ? "·隐秘" : "";
+    const sec = a.secret ? " · 隐秘" : "";
+    const badge = document.createElement("span");
+    badge.className = "log-act-badge";
+    badge.textContent = `${h}${sec} → ${a.target_name} · ${a.part}`;
+    act.appendChild(badge);
     const next = acts[idx + 1];
     const showText = !next || (next.text || "") !== (a.text || "");
-    act.textContent = showText && a.text
-      ? `[${h}${sec}→${a.target_name}·${a.part}] ${a.text}`
-      : `[${h}${sec}→${a.target_name}·${a.part}]`;
+    if (showText && a.text) {
+      const tx = document.createElement("span");
+      tx.textContent = a.text;
+      act.appendChild(tx);
+    }
     wrap.appendChild(act);
   });
   if (e.text) {
     const sp = document.createElement("div");
-    sp.className = "log-speech";
-    sp.textContent = e.text;
+    sp.className = "log-speech" + (e.volume === "whisper" ? " is-whisper" : (e.volume === "shout" ? " is-shout" : ""));
+    appendRichSpeech(sp, e.text);
     wrap.appendChild(sp);
   }
   return wrap;
@@ -1350,7 +1458,7 @@ function renderLogs(roomId, entries) {
   if (!list.length) {
     const empty = document.createElement("div");
     empty.className = "log-sys";
-    empty.textContent = "* 你环顾四周，房间里安静而温暖。点击左侧地图上的设施或人物开始互动吧。";
+    empty.textContent = "你环顾四周，房间里安静而温暖。点击左侧场景中的家具或人物即可开始互动。";
     box.appendChild(empty);
   } else {
     const frag = document.createDocumentFragment();
@@ -2136,24 +2244,8 @@ function openSelfClothingModal() {
   }, [{ label: "关闭", onClick: closeModal }]);
 }
 
-/* 地图热点交互（事件委托） */
-const mapBox = document.getElementById("mapBox");
-mapBox.addEventListener("mouseover", (e) => {
-  const sp = e.target.closest(".hs");
-  if (!sp) return;
-  const hs = currentHotspots[Number(sp.dataset.hsIdx)];
-  if (hs) document.getElementById("hoverTip").textContent = `[${hs.label}] — ${hs.desc}`;
-});
-mapBox.addEventListener("mouseout", (e) => {
-  if (e.target.closest(".hs")) {
-    document.getElementById("hoverTip").textContent = DEFAULT_HOVER;
-  }
-});
-mapBox.addEventListener("click", (e) => {
-  const sp = e.target.closest(".hs");
-  if (!sp) return;
-  e.stopPropagation();
-  const hs = currentHotspots[Number(sp.dataset.hsIdx)];
+/* 空间场景热点交互（供 RoomScene 回调复用既有菜单与弹窗） */
+function handleFacilityClick(hs, e) {
   if (!hs) return;
   if (hs.kind === "actor") {
     if (hs.id === "user") {
@@ -2163,6 +2255,9 @@ mapBox.addEventListener("click", (e) => {
     openActorModal(hs.id, hs.label);
     return;
   }
+  const cx = (e && typeof e.clientX === "number") ? e.clientX : window.innerWidth * 0.4;
+  const cy = (e && typeof e.clientY === "number") ? e.clientY : window.innerHeight * 0.4;
+  e = { clientX: cx, clientY: cy };
   const act = hs.action || "custom";
   const myOcc = STATE && STATE.occupants ? STATE.occupants.find(o => o.is_me) : null;
   const moveOpt = {
@@ -2306,7 +2401,7 @@ mapBox.addEventListener("click", (e) => {
       { label: `✋ 与「${hs.label}」互动…`, onClick: () => openFacilityModal(hs) },
     ]);
   }
-});
+}
 
 /* 部位互动弹窗 */
 async function openActorModal(actorId, actorName) {
@@ -2910,7 +3005,7 @@ function openRenovateModal() {
   let txt = null;
   openModal("装修当前房间", (body) => {
     const tip = document.createElement("div"); tip.className = "dim-tip";
-    tip.textContent = "AI 会参考旧地图与世界房间连接，按你的要求修改地形或接入设施。";
+    tip.textContent = "AI 会参考当前房间布局与连接关系，按你的要求重新布置家具或接入新设施。";
     body.appendChild(tip);
     const lab = document.createElement("div"); lab.className = "field-label"; lab.textContent = "装修要求：";
     txt = document.createElement("textarea"); txt.className = "textarea";
@@ -2933,10 +3028,10 @@ function openCreateRoomModal() {
     return;
   }
   let inpTheme = null, txtDesc = null, chkPub = null;
-  openModal("协商新建字符画房间", (body) => {
+  openModal("协商新建房间", (body) => {
     const tip = document.createElement("div");
     tip.className = "dim-tip";
-    tip.textContent = "输入你想和 AI 协商的主题与场景细节，AI 会为你生成一张可点击的字符画地图。";
+    tip.textContent = "输入你想和 AI 协商的主题与场景细节，AI 会为你布置一间可交互的空间房间。";
     body.appendChild(tip);
 
     const l1 = document.createElement("div");
@@ -2963,7 +3058,7 @@ function openCreateRoomModal() {
   }, [
     { label: "取消", onClick: closeModal },
     {
-      label: "由 AI 生成字符画地图", accent: true,
+      label: "由 AI 生成房间", accent: true,
       onClick: async () => {
         const theme = inpTheme.value.trim();
         if (!theme) { showToast("请先输入房间主题", true); return; }
@@ -3006,6 +3101,12 @@ document.getElementById("roomSelect").addEventListener("change", (e) => {
   closeRoomMenus();
   doAction({ type: "switch_room", room_id: e.target.value });
 });
+document.getElementById("btnViewMode").addEventListener("click", () => {
+  viewMode = viewMode === "plan" ? "iso" : "plan";
+  try { localStorage.setItem("oitRoomViewMode", viewMode); } catch (e) {}
+  syncViewModeBtn();
+  if (STATE) renderScene(STATE);
+});
 document.getElementById("btnRenovate").addEventListener("click", openRenovateModal);
 document.getElementById("btnCreate").addEventListener("click", openCreateRoomModal);
 
@@ -3017,7 +3118,7 @@ function syncSnapshotUI() {
   const shoot = document.getElementById("btnSnapShoot");
   if (btn) {
     btn.disabled = !!snap.busy;
-    btn.textContent = snap.busy ? "📷 显影中…" : "📷 记录";
+    btn.textContent = snap.busy ? "显影中…" : "记录";
   }
   if (shoot) shoot.disabled = !!snap.busy;
   if (!snapPanelOpen) {

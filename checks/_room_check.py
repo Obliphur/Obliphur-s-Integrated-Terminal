@@ -1908,6 +1908,97 @@ def main():
                 gpage._queued_actor_ids.clear()
                 gpage._actor_reply_queue.clear()
 
+        # 13. 空间布局契约、派生回退、AI layout 校验与纯矢量场景路由
+        with tempfile.TemporaryDirectory() as sp_dir:
+            from comm.comm_room import derive_room_layout, normalize_layout
+            sp_store = RoomStore(sp_dir)
+            sp_store.sync_personas([("Gemina.txt", "Gemina")])
+            for check_rid in ("my_home", "lounge", persona_room_id("Gemina.txt")):
+                rm = sp_store.rooms[check_rid]
+                lay = rm.get("layout")
+                assert isinstance(lay, dict) and lay.get("version") == 1 and lay.get("items"), f"{check_rid} 缺少 layout"
+                toks = {f["token"] for f in rm["facilities"]}
+                lay_toks = {it["token"] for it in lay["items"]}
+                assert toks <= lay_toks, f"{check_rid} 布局漏掉设施: {toks - lay_toks}"
+                for it in lay["items"]:
+                    assert 0.0 <= it["x"] <= 1.0 and 0.0 <= it["y"] <= 1.0, f"坐标越界: {it}"
+                    assert 0.04 <= it["w"] <= 0.55 and 0.04 <= it["h"] <= 0.48, f"尺寸越界: {it}"
+
+            # 自定义 AI 房间：无 layout 自动派生；非法 layout 回退；合法 layout 透传
+            gen_plain = parse_generated_room(
+                '{"name":"星象台","ascii_map":["┌───[天窗]───┐","│ [望远镜] [书桌] │","└────[门]────┘"]}',
+                "天文",
+            )
+            assert gen_plain and gen_plain.get("layout_supplied") is False
+            assert len(gen_plain["layout"]["items"]) >= 4
+
+            gen_bad = parse_generated_room(
+                '{"name":"乱码房","ascii_map":["┌──[书桌]──┐","└──[门]──┘"],"layout":{"items":[{"token":"[不存在]","x":99,"y":-5}]}}',
+                "测试",
+            )
+            assert gen_bad and gen_bad["layout"]["items"]
+            assert all(0.0 <= it["x"] <= 1.0 and 0.0 <= it["y"] <= 1.0 for it in gen_bad["layout"]["items"])
+
+            gen_good = parse_generated_room(
+                json.dumps({
+                    "name": "琴房",
+                    "ascii_map": ["┌──[窗户]──┐", "│ [钢琴] [椅子] │", "└──[门]──┘"],
+                    "layout": {
+                        "floor_tone": "slate",
+                        "items": [
+                            {"token": "[窗户]", "kind": "window", "x": 0.5, "y": 0.0, "w": 0.3, "h": 0.06, "wall": "north"},
+                            {"token": "[钢琴]", "kind": "piano", "x": 0.68, "y": 0.42, "w": 0.24, "h": 0.14, "wall": ""},
+                            {"token": "[椅子]", "kind": "chair", "x": 0.68, "y": 0.62, "w": 0.11, "h": 0.10, "wall": ""},
+                            {"token": "[门]", "kind": "door", "x": 0.0, "y": 0.80, "w": 0.06, "h": 0.18, "wall": "west"},
+                        ],
+                    },
+                }, ensure_ascii=False),
+                "音乐",
+            )
+            assert gen_good and gen_good.get("layout_supplied") is True
+            assert gen_good["layout"]["floor_tone"] == "slate"
+            piano_it = next(it for it in gen_good["layout"]["items"] if it["token"] == "[钢琴]")
+            assert piano_it["kind"] == "piano" and abs(piano_it["x"] - 0.68) < 0.05
+
+            # renovate_room 未提供 layout 时按新 ascii_map 重算，不残留旧坐标
+            added = sp_store.add_room(gen_good, creator_id="user", is_public=True)
+            sp_store.cabinet_add_item(added["id"], "top", title="乐谱", content="保留") if added["cabinet"]["enabled"] else None
+            renov = sp_store.renovate_room(added["id"], {
+                "name": "琴房新",
+                "ascii_map": ["┌──────────┐", "│ [钢琴]     │", "│     [书架] │", "└───[门]───┘"],
+                "layout_supplied": False,
+            })
+            assert any(it["token"] == "[书架]" for it in renov["layout"]["items"])
+            new_piano = next(it for it in renov["layout"]["items"] if it["token"] == "[钢琴]")
+            assert new_piano["x"] < 0.45, f"未提供 layout 装修时应按新地图重算位置，实际: {new_piano}"
+
+            # 静态前端契约 + RoomWebServer 资源路由鉴权与离线无外链
+            import pages.room_scene as rs_mod
+            import pages.room_web as rw_mod
+            import urllib.error as _urle
+            import urllib.parse as _urlp2
+            import urllib.request as _urlr2
+            js_no_ns = rs_mod.SCENE_JS.replace("http://www.w3.org/2000/svg", "")
+            assert "http://" not in js_no_ns and "https://" not in js_no_ns
+            assert "http://" not in rs_mod.SCENE_CSS and "https://" not in rs_mod.SCENE_CSS
+            assert "sceneStage" in rw_mod._ROOM_HTML and "btnViewMode" in rw_mod._ROOM_HTML
+            assert 'id="mapBox"' not in rw_mod._ROOM_HTML and "查看字符拓扑" not in rw_mod._ROOM_HTML
+            _rsrv = rw_mod.RoomWebServer(lambda: {"ok": True, "room": {}}, lambda _b: {"ok": True})
+            try:
+                _rurl = _rsrv.start()
+                _rbase = _rurl.split("/?", 1)[0]
+                for apath, ctype in (("/assets/room_scene.css", "text/css"), ("/assets/room_scene.js", "application/javascript")):
+                    with _urlr2.urlopen(f"{_rbase}{apath}?token={_urlp2.quote(_rsrv.token)}", timeout=10) as resp:
+                        assert resp.status == 200 and ctype in (resp.headers.get("Content-Type") or "")
+                        assert len(resp.read()) > 500
+                    try:
+                        _urlr2.urlopen(f"{_rbase}{apath}", timeout=5)
+                        assert False, f"{apath} 缺少 token 时应返回 403"
+                    except _urle.HTTPError as he:
+                        assert he.code == 403
+            finally:
+                _rsrv.stop()
+
     print("room check OK")
 
 

@@ -422,6 +422,411 @@ BUILTIN_ROOMS = {
 
 _TOKEN_RE = re.compile(r"\[[^\[\]\n]{1,20}\]")
 
+VALID_FURNITURE_KINDS = (
+    "piano", "bookshelf", "wardrobe", "cabinet", "desk", "bed",
+    "sofa", "chair", "table", "board", "window", "door", "wall", "custom",
+)
+VALID_WALLS = ("", "north", "south", "east", "west")
+VALID_FLOOR_TONES = ("wood", "stone", "linen", "slate")
+
+_CURATED_LAYOUT_ITEMS: dict[str, list[dict]] = {
+    "my_home": [
+        {"token": "[窗户]", "kind": "window", "x": 0.50, "y": 0.00, "w": 0.30, "h": 0.06, "wall": "north"},
+        {"token": "[衣柜]", "kind": "wardrobe", "x": 0.18, "y": 0.10, "w": 0.20, "h": 0.14, "wall": "north"},
+        {"token": "[书架]", "kind": "bookshelf", "x": 0.82, "y": 0.09, "w": 0.20, "h": 0.12, "wall": "north"},
+        {"token": "[储物柜]", "kind": "cabinet", "x": 0.09, "y": 0.31, "w": 0.14, "h": 0.18, "wall": "west"},
+        {"token": "[布告板]", "kind": "board", "x": 0.02, "y": 0.52, "w": 0.04, "h": 0.16, "wall": "west"},
+        {"token": "[墙边]", "kind": "wall", "x": 0.10, "y": 0.65, "w": 0.10, "h": 0.10, "wall": "west"},
+        {"token": "[门]", "kind": "door", "x": 0.00, "y": 0.82, "w": 0.06, "h": 0.18, "wall": "west"},
+        {"token": "[书桌]", "kind": "desk", "x": 0.50, "y": 0.21, "w": 0.26, "h": 0.13, "wall": ""},
+        {"token": "[椅子]", "kind": "chair", "x": 0.50, "y": 0.37, "w": 0.11, "h": 0.10, "wall": ""},
+        {"token": "[床]", "kind": "bed", "x": 0.80, "y": 0.45, "w": 0.25, "h": 0.33, "wall": ""},
+        {"token": "[钢琴]", "kind": "piano", "x": 0.38, "y": 0.78, "w": 0.24, "h": 0.14, "wall": ""},
+    ],
+    "persona_home": [
+        {"token": "[窗台]", "kind": "window", "x": 0.50, "y": 0.00, "w": 0.28, "h": 0.06, "wall": "north"},
+        {"token": "[衣柜]", "kind": "wardrobe", "x": 0.18, "y": 0.10, "w": 0.20, "h": 0.14, "wall": "north"},
+        {"token": "[书架]", "kind": "bookshelf", "x": 0.82, "y": 0.09, "w": 0.20, "h": 0.12, "wall": "north"},
+        {"token": "[储物柜]", "kind": "cabinet", "x": 0.09, "y": 0.31, "w": 0.14, "h": 0.18, "wall": "west"},
+        {"token": "[墙边]", "kind": "wall", "x": 0.09, "y": 0.56, "w": 0.10, "h": 0.12, "wall": "west"},
+        {"token": "[门]", "kind": "door", "x": 0.00, "y": 0.82, "w": 0.06, "h": 0.18, "wall": "west"},
+        {"token": "[书桌]", "kind": "desk", "x": 0.50, "y": 0.21, "w": 0.25, "h": 0.13, "wall": ""},
+        {"token": "[椅子]", "kind": "chair", "x": 0.50, "y": 0.37, "w": 0.11, "h": 0.10, "wall": ""},
+        {"token": "[茶几]", "kind": "table", "x": 0.31, "y": 0.51, "w": 0.16, "h": 0.12, "wall": ""},
+        {"token": "[床]", "kind": "bed", "x": 0.79, "y": 0.47, "w": 0.26, "h": 0.32, "wall": ""},
+        {"token": "[钢琴]", "kind": "piano", "x": 0.40, "y": 0.78, "w": 0.24, "h": 0.14, "wall": ""},
+    ],
+    "lounge": [
+        {"token": "[落地窗]", "kind": "window", "x": 0.46, "y": 0.00, "w": 0.46, "h": 0.06, "wall": "north"},
+        {"token": "[共读书柜]", "kind": "bookshelf", "x": 0.84, "y": 0.10, "w": 0.22, "h": 0.13, "wall": "north"},
+        {"token": "[布告板]", "kind": "board", "x": 0.02, "y": 0.32, "w": 0.04, "h": 0.18, "wall": "west"},
+        {"token": "[墙边]", "kind": "wall", "x": 0.09, "y": 0.56, "w": 0.10, "h": 0.12, "wall": "west"},
+        {"token": "[门]", "kind": "door", "x": 0.00, "y": 0.82, "w": 0.06, "h": 0.18, "wall": "west"},
+        {"token": "[长沙发]", "kind": "sofa", "x": 0.46, "y": 0.34, "w": 0.32, "h": 0.16, "wall": ""},
+        {"token": "[椅子]", "kind": "chair", "x": 0.24, "y": 0.47, "w": 0.12, "h": 0.11, "wall": ""},
+        {"token": "[书桌]", "kind": "desk", "x": 0.79, "y": 0.51, "w": 0.24, "h": 0.14, "wall": ""},
+        {"token": "[钢琴]", "kind": "piano", "x": 0.46, "y": 0.76, "w": 0.26, "h": 0.15, "wall": ""},
+    ],
+}
+
+_DEFAULT_KIND_SIZES: dict[str, tuple[float, float]] = {
+    "piano": (0.24, 0.14),
+    "bookshelf": (0.20, 0.12),
+    "wardrobe": (0.20, 0.14),
+    "cabinet": (0.16, 0.16),
+    "desk": (0.24, 0.13),
+    "bed": (0.26, 0.32),
+    "sofa": (0.30, 0.15),
+    "chair": (0.11, 0.10),
+    "table": (0.16, 0.12),
+    "board": (0.16, 0.05),
+    "window": (0.26, 0.06),
+    "door": (0.18, 0.06),
+    "wall": (0.10, 0.10),
+    "custom": (0.15, 0.12),
+}
+
+
+def infer_furniture_kind(token: str = "", label: str = "", action: str = "") -> str:
+    """根据设施标识、名称或动作类型映射 SVG 家具组件种类。"""
+    text = f"{token} {label}".lower()
+    act = str(action or "").strip().lower()
+    if act == "wardrobe" or any(k in text for k in ("衣柜", "衣橱", "wardrobe", "closet")):
+        return "wardrobe"
+    if act == "cabinet" or any(k in text for k in ("储物柜", "收纳柜", "星图柜", "展示柜", "药柜", "柜子", "cabinet", "storage")):
+        return "cabinet"
+    if act == "piano" or act == "music" or any(k in text for k in ("钢琴", "琴", "乐器", "留声机", "piano")):
+        return "piano"
+    if act == "bookshelf" or act == "coread" or any(k in text for k in ("书架", "书柜", "藏书", "bookshelf", "book")):
+        return "bookshelf"
+    if act == "desk" or act in ("timer", "joint") or any(k in text for k in ("书桌", "写字台", "工作台", "desk")):
+        return "desk"
+    if act == "board" or act == "contract" or any(k in text for k in ("布告", "黑板", "白板", "合约", "board")):
+        return "board"
+    if act == "door" or any(k in text for k in ("门", "出口", "走廊", "door")):
+        return "door"
+    if any(k in text for k in ("落地窗", "窗台", "窗户", "窗", "window")):
+        return "window"
+    if any(k in text for k in ("沙发", "长椅", "sofa", "couch")):
+        return "sofa"
+    if any(k in text for k in ("床", "铺位", "bed")):
+        return "bed"
+    if any(k in text for k in ("椅", "凳", "chair", "stool")):
+        return "chair"
+    if any(k in text for k in ("茶几", "矮几", "圆桌", "餐桌", "桌", "table")):
+        return "table"
+    if any(k in text for k in ("墙", "wall")):
+        return "wall"
+    return "custom"
+
+
+def _clamp(val: float, lo: float, hi: float) -> float:
+    return max(lo, min(hi, float(val)))
+
+
+def _layout_item_id(token: str) -> str:
+    clean = re.sub(r"[^0-9A-Za-z_\u4e00-\u9fff]+", "_", str(token or "").strip("[] ")).strip("_")
+    return f"fac_{clean or 'item'}"
+
+
+def _relax_floor_items(items: list[dict], iterations: int = 14):
+    """对非贴墙家具执行轻量排斥松弛，避免旧房间或 AI 建房出现家具重叠。"""
+    floor = [it for it in items if it.get("wall") not in ("north", "south", "east", "west") or it.get("kind") not in ("window", "door", "board", "wall")]
+    # 仅移动非窗/非门/非墙挂物件，保留四面墙上的建筑开口不动
+    movable = [it for it in floor if it.get("kind") not in ("window", "door", "board")]
+    if len(movable) < 2:
+        return
+    pad = 0.03
+    for _ in range(iterations):
+        moved = False
+        for i in range(len(movable)):
+            a = movable[i]
+            for j in range(i + 1, len(movable)):
+                b = movable[j]
+                if a.get("kind") == "wall" and b.get("kind") == "wall":
+                    continue
+                dx = a["x"] - b["x"]
+                dy = a["y"] - b["y"]
+                need_x = (a["w"] + b["w"]) * 0.5 + pad
+                need_y = (a["h"] + b["h"]) * 0.5 + pad
+                ov_x = need_x - abs(dx)
+                ov_y = need_y - abs(dy)
+                if ov_x <= 0 or ov_y <= 0:
+                    continue
+                moved = True
+                if ov_x < ov_y:
+                    sgn = 1.0 if dx >= 0 else -1.0
+                    shift = ov_x * 0.5
+                    if a.get("wall") not in ("west", "east"):
+                        a["x"] += sgn * shift
+                    if b.get("wall") not in ("west", "east"):
+                        b["x"] -= sgn * shift
+                else:
+                    sgn = 1.0 if dy >= 0 else -1.0
+                    shift = ov_y * 0.5
+                    if a.get("wall") not in ("north", "south"):
+                        a["y"] += sgn * shift
+                    if b.get("wall") not in ("north", "south"):
+                        b["y"] -= sgn * shift
+        for it in movable:
+            if it.get("wall") == "north":
+                it["x"] = _clamp(it["x"], 0.14, 0.88)
+                it["y"] = _clamp(it["y"], 0.08, 0.16)
+            elif it.get("wall") == "west":
+                it["x"] = _clamp(it["x"], 0.07, 0.15)
+                it["y"] = _clamp(it["y"], 0.16, 0.82)
+            elif it.get("wall") == "east":
+                it["x"] = _clamp(it["x"], 0.85, 0.93)
+                it["y"] = _clamp(it["y"], 0.16, 0.82)
+            elif it.get("wall") == "south":
+                it["x"] = _clamp(it["x"], 0.14, 0.88)
+                it["y"] = _clamp(it["y"], 0.82, 0.92)
+            else:
+                hw = max(0.06, it["w"] * 0.5)
+                hh = max(0.05, it["h"] * 0.5)
+                it["x"] = _clamp(it["x"], 0.14 + hw * 0.4, 0.88 - hw * 0.4)
+                it["y"] = _clamp(it["y"], 0.16 + hh * 0.4, 0.86 - hh * 0.4)
+        if not moved:
+            break
+
+
+def derive_room_layout(room: dict) -> dict:
+    """从 ascii_map 与 facilities 自动派生平台无关的归一化 2D layout。"""
+    lines = list(room.get("ascii_map") or [])
+    if not lines:
+        lines = ["┌──────────────────────────┐", "│                          │", "└───────────[门]───────────┘"]
+    lines = align_room_map(lines)
+    total_w = max(1, max(display_width(ln) for ln in lines))
+    row_max = max(1, len(lines) - 1)
+    fac_list = [f for f in (room.get("facilities") or []) if isinstance(f, dict) and f.get("token")]
+    fac_by_tok = {f["token"]: f for f in fac_list}
+
+    rid = str(room.get("id") or "")
+    is_curated_key = ""
+    if not room.get("renovated"):
+        if rid == "my_home":
+            is_curated_key = "my_home"
+        elif rid == "lounge":
+            is_curated_key = "lounge"
+        elif room.get("builtin") and rid.startswith("home_"):
+            is_curated_key = "persona_home"
+
+    items: list[dict] = []
+    placed_tokens: set[str] = set()
+    if is_curated_key:
+        for tpl in _CURATED_LAYOUT_ITEMS[is_curated_key]:
+            tok = tpl["token"]
+            if tok not in fac_by_tok:
+                continue
+            fac = fac_by_tok[tok]
+            kind = tpl.get("kind") or infer_furniture_kind(tok, fac.get("label", ""), fac.get("action", ""))
+            items.append({
+                "id": _layout_item_id(tok),
+                "token": tok,
+                "label": str(fac.get("label") or tok.strip("[]")),
+                "kind": kind,
+                "action": str(fac.get("action") or "custom"),
+                "x": round(float(tpl["x"]), 3),
+                "y": round(float(tpl["y"]), 3),
+                "w": round(float(tpl["w"]), 3),
+                "h": round(float(tpl["h"]), 3),
+                "rot": 0,
+                "wall": str(tpl.get("wall") or ""),
+                "desc": str(fac.get("desc") or ""),
+            })
+            placed_tokens.add(tok)
+
+    # 扫描字符画中所有未放入模板的设施节点，按显示列宽归一化坐标映射
+    for r_idx, line in enumerate(lines):
+        for m in _TOKEN_RE.finditer(line):
+            tok = m.group(0)
+            if tok in placed_tokens or tok not in fac_by_tok:
+                continue
+            fac = fac_by_tok[tok]
+            label = str(fac.get("label") or tok.strip("[]"))
+            action = str(fac.get("action") or "custom")
+            kind = infer_furniture_kind(tok, label, action)
+            dw_start = display_width(line[:m.start()])
+            dw_len = max(2, display_width(m.group(0)))
+            cx = _clamp((dw_start + dw_len * 0.5) / total_w, 0.08, 0.92)
+            cy = _clamp(r_idx / row_max, 0.0, 1.0)
+            w, h = _DEFAULT_KIND_SIZES.get(kind, (0.15, 0.12))
+            wall = ""
+            if r_idx == 0:
+                wall = "north"
+                cy = 0.0 if kind in ("window", "door", "board") else 0.10
+            elif r_idx == len(lines) - 1:
+                wall = "south"
+                cy = 1.0 if kind in ("window", "door") else 0.88
+            elif cx < 0.24 and kind in ("wardrobe", "cabinet", "bookshelf", "board", "door", "window", "wall"):
+                wall = "west"
+                cx = 0.0 if kind in ("window", "door") else (0.02 if kind == "board" else 0.10)
+            elif cx > 0.76 and kind in ("wardrobe", "cabinet", "bookshelf", "board", "door", "window", "wall"):
+                wall = "east"
+                cx = 1.0 if kind in ("window", "door") else (0.98 if kind == "board" else 0.90)
+            if wall in ("west", "east") and w > h and kind not in ("custom",):
+                w, h = h, w
+            items.append({
+                "id": _layout_item_id(tok),
+                "token": tok,
+                "label": label,
+                "kind": kind,
+                "action": action,
+                "x": round(cx, 3),
+                "y": round(cy, 3),
+                "w": round(w, 3),
+                "h": round(h, 3),
+                "rot": 0,
+                "wall": wall,
+                "desc": str(fac.get("desc") or ""),
+            })
+            placed_tokens.add(tok)
+
+    # 兜底：存在 facilities 但未出现在 ascii_map 的设施均匀排在室内偏下安全带
+    missing = [f for f in fac_list if f["token"] not in placed_tokens]
+    for idx, fac in enumerate(missing):
+        tok = fac["token"]
+        label = str(fac.get("label") or tok.strip("[]"))
+        action = str(fac.get("action") or "custom")
+        kind = infer_furniture_kind(tok, label, action)
+        w, h = _DEFAULT_KIND_SIZES.get(kind, (0.15, 0.12))
+        wall = "south" if kind == "door" else ("north" if kind == "window" else "")
+        cx = 0.50 if wall else round(0.24 + ((idx % 4) * 0.18), 3)
+        cy = 1.00 if wall == "south" else (0.00 if wall == "north" else round(0.62 + ((idx // 4) * 0.16), 3))
+        items.append({
+            "id": _layout_item_id(tok),
+            "token": tok,
+            "label": label,
+            "kind": kind,
+            "action": action,
+            "x": _clamp(cx, 0.08, 0.92),
+            "y": _clamp(cy, 0.0, 1.0),
+            "w": round(w, 3),
+            "h": round(h, 3),
+            "rot": 0,
+            "wall": wall,
+            "desc": str(fac.get("desc") or ""),
+        })
+
+    if not is_curated_key or len(items) > len(_CURATED_LAYOUT_ITEMS.get(is_curated_key, ())):
+        _relax_floor_items(items)
+        for it in items:
+            it["x"] = round(float(it["x"]), 3)
+            it["y"] = round(float(it["y"]), 3)
+
+    floor_tone = "wood"
+    theme_blob = f"{room.get('name') or ''} {room.get('theme') or ''} {room.get('ambience') or ''}"
+    if any(k in theme_blob for k in ("天文", "星", "石", "古籍", "阁楼", "地下", "观星")):
+        floor_tone = "slate"
+    elif any(k in theme_blob for k in ("花园", "庭院", "露台", "走廊", "石砖", "玻璃")):
+        floor_tone = "stone"
+    elif any(k in theme_blob for k in ("咖啡", "画室", "日系", "榻榻米", "和室", "茶")):
+        floor_tone = "linen"
+    style = "lounge" if rid == "lounge" else ("study" if ("书" in theme_blob or rid == "my_home") else "room")
+    return {
+        "version": 1,
+        "ratio": 1.32,
+        "style": style,
+        "floor_tone": floor_tone,
+        "items": items,
+    }
+
+
+def normalize_layout(raw_layout, room: dict) -> dict:
+    """校验并补全平台无关 2D layout；缺失或全部非法时回退自动派生。"""
+    derived = derive_room_layout(room)
+    if not isinstance(raw_layout, dict) or not isinstance(raw_layout.get("items"), list):
+        return derived
+    fac_by_tok = {f["token"]: f for f in (room.get("facilities") or []) if isinstance(f, dict) and f.get("token")}
+    fac_by_lbl = {f.get("label"): f for f in (room.get("facilities") or []) if isinstance(f, dict) and f.get("label")}
+    derived_by_tok = {it["token"]: it for it in derived["items"]}
+
+    def _safe_float(val, default):
+        try:
+            f = float(val)
+        except (TypeError, ValueError):
+            return default
+        if f != f or f in (float("inf"), float("-inf")):
+            return default
+        return f
+
+    clean_items: list[dict] = []
+    seen_tokens: set[str] = set()
+    for row in raw_layout["items"][:40]:
+        if not isinstance(row, dict):
+            continue
+        tok = str(row.get("token") or "").strip()
+        lbl = str(row.get("label") or "").strip()
+        if tok and not tok.startswith("["):
+            tok = f"[{tok}]"
+        fac = fac_by_tok.get(tok) or fac_by_lbl.get(lbl)
+        if not fac:
+            continue
+        tok = fac["token"]
+        if tok in seen_tokens:
+            continue
+        fallback = derived_by_tok.get(tok) or {}
+        action = str(fac.get("action") or "custom")
+        kind = str(row.get("kind") or "").strip().lower()
+        if kind not in VALID_FURNITURE_KINDS:
+            kind = infer_furniture_kind(tok, fac.get("label", ""), action)
+        wall = str(row.get("wall") or "").strip().lower()
+        if wall not in VALID_WALLS:
+            wall = str(fallback.get("wall") or "")
+        dw, dh = _DEFAULT_KIND_SIZES.get(kind, (0.15, 0.12))
+        w = _clamp(_safe_float(row.get("w"), fallback.get("w", dw)), 0.04, 0.55)
+        h = _clamp(_safe_float(row.get("h"), fallback.get("h", dh)), 0.04, 0.48)
+        x = _clamp(_safe_float(row.get("x"), fallback.get("x", 0.5)), 0.0, 1.0)
+        y = _clamp(_safe_float(row.get("y"), fallback.get("y", 0.5)), 0.0, 1.0)
+        if wall == "north" and kind in ("window", "door", "board"):
+            y = 0.0
+        elif wall == "south" and kind in ("window", "door", "board"):
+            y = 1.0
+        elif wall == "west" and kind in ("window", "door", "board"):
+            x = 0.0
+        elif wall == "east" and kind in ("window", "door", "board"):
+            x = 1.0
+        rot = int(_safe_float(row.get("rot"), 0)) % 360
+        clean_items.append({
+            "id": str(row.get("id") or _layout_item_id(tok))[:48],
+            "token": tok,
+            "label": str(fac.get("label") or tok.strip("[]")),
+            "kind": kind,
+            "action": action,
+            "x": round(x, 3),
+            "y": round(y, 3),
+            "w": round(w, 3),
+            "h": round(h, 3),
+            "rot": rot,
+            "wall": wall,
+            "desc": str(fac.get("desc") or ""),
+        })
+        seen_tokens.add(tok)
+
+    if not clean_items:
+        return derived
+    # 若有设施未被 AI 的 layout 覆盖，自动补齐
+    for tok, item in derived_by_tok.items():
+        if tok not in seen_tokens:
+            clean_items.append(copy.deepcopy(item))
+            seen_tokens.add(tok)
+    _relax_floor_items(clean_items)
+    for it in clean_items:
+        it["x"] = round(float(it["x"]), 3)
+        it["y"] = round(float(it["y"]), 3)
+    floor_tone = str(raw_layout.get("floor_tone") or derived["floor_tone"]).strip().lower()
+    if floor_tone not in VALID_FLOOR_TONES:
+        floor_tone = derived["floor_tone"]
+    ratio = round(_clamp(_safe_float(raw_layout.get("ratio"), derived["ratio"]), 0.9, 1.8), 2)
+    style = str(raw_layout.get("style") or derived["style"]).strip()[:24] or derived["style"]
+    return {
+        "version": 1,
+        "ratio": ratio,
+        "style": style,
+        "floor_tone": floor_tone,
+        "items": clean_items,
+    }
+
 
 def _infer_action(label: str) -> str:
     low = str(label or "").lower()
@@ -610,6 +1015,19 @@ def normalize_room(raw: dict) -> dict:
     raw_desk_items = raw.get("desk_items") if isinstance(raw.get("desk_items"), list) else []
     desk_items = [x for x in (_clean_stored_item(r) for r in raw_desk_items[:MAX_DESK_ITEMS]) if x]
 
+    normalized_facilities = list(fac_by_token.values())
+    temp_for_layout = {
+        "id": rid,
+        "name": name,
+        "theme": theme,
+        "ambience": ambience,
+        "builtin": bool(raw.get("builtin", False)),
+        "renovated": bool(raw.get("renovated", False)),
+        "ascii_map": clean_lines,
+        "facilities": normalized_facilities,
+    }
+    resolved_layout = normalize_layout(raw.get("layout"), temp_for_layout)
+
     return {
         "id": rid,
         "name": name,
@@ -626,7 +1044,8 @@ def normalize_room(raw: dict) -> dict:
         "locked_reason": str(raw.get("locked_reason") or "").strip(),
         "doors": _normalize_doors(raw.get("doors")),
         "ascii_map": clean_lines,
-        "facilities": list(fac_by_token.values()),
+        "facilities": normalized_facilities,
+        "layout": resolved_layout,
         "wardrobe": {"enabled": has_wardrobe, "items": inventory, "outfits": outfits},
         "cabinet": {"enabled": has_cabinet, "layers": cab_layers},
         "desk_items": desk_items,
@@ -2867,6 +3286,8 @@ class RoomStore(PackageMixin):
         else:
             new_wardrobe = old_wardrobe
         data = dict(raw or {})
+        if not data.get("layout_supplied"):
+            data.pop("layout", None)
         data.update({
             "id": room_id,
             "builtin": old.get("builtin", False),
@@ -4105,6 +4526,7 @@ def build_map_generation_prompt(theme: str, desc: str, old_map: str = "", topolo
         '  "ambience": "一句话氛围描写(不超过60字)",\n'
         '  "ascii_map": ["第一行", "第二行", ...],\n'
         '  "facilities": [{"token": "[设施名]", "label": "设施名", "action": "piano|bookshelf|desk|board|door|position|timer|contract|music|coread|joint|custom", "desc": "简短说明"}],\n'
+        '  "layout": {"floor_tone": "wood|stone|linen|slate", "items": [{"token": "[设施名]", "kind": "piano|bookshelf|wardrobe|cabinet|desk|bed|sofa|chair|table|board|window|door|wall|custom", "x": 0.5, "y": 0.5, "w": 0.2, "h": 0.12, "wall": "north|south|east|west|"}]},\n'
         '  "wardrobe": {"enabled": true, "items": [{"id": "stable_id", "name": "衣物名称", "part": "head|face|body|arms|hands|lower_body|feet|external", "coverage": "C|N", "pair": "可选成套衣物 id"}]},\n'
         '  "map_note": "用自然语言说明本地图中各个空间、门和相邻房间的连接关系"\n'
         "}\n"
@@ -4114,7 +4536,8 @@ def build_map_generation_prompt(theme: str, desc: str, old_map: str = "", topolo
         "3. 地图底部必须包含 [门]（action 为 door），方便玩家进出房间。\n"
         "4. action 映射：钢琴/乐器用 piano，书架用 bookshelf，书桌用 desk，布告板用 board，门用 door；计时/合约/音乐/共读/联合行动分别用 timer/contract/music/coread/joint；椅子/墙边/沙发/窗台等位置用 position，其他用 custom。\n"
         "5. 如果提供了旧地图，必须在其基础上修改而不是忽略；保留合理的既有空间与设施，并落实用户的新要求。装修时必须明确识别地图左上、右上、左下、右下四个角落，并将用户要求的设施放到对应角落，而不是只按文字顺序摆放。\n"
-        "6. 旧房间原有衣柜时必须保留 [衣柜] 热点与原库存；仅当用户明确要求装修衣柜 / 增删衣物时才修改 wardrobe.items，否则完整照抄库存。新房间默认不带衣柜，除非用户明确要求。C 为遮盖性，N 为非遮盖性；没有标注时按 N 处理，内衣使用 C。成套衣物用相同 pair 关联不同 part，穿脱任一项时整组同步；长裤、长裙类衣物额外增加一个 part=feet、coverage=C 的脚部覆盖项，并与下半身衣物使用相同 pair。"
+        "6. 旧房间原有衣柜时必须保留 [衣柜] 热点与原库存；仅当用户明确要求装修衣柜 / 增删衣物时才修改 wardrobe.items，否则完整照抄库存。新房间默认不带衣柜，除非用户明确要求。C 为遮盖性，N 为非遮盖性；没有标注时按 N 处理，内衣使用 C。成套衣物用相同 pair 关联不同 part，穿脱任一项时整组同步；长裤、长裙类衣物额外增加一个 part=feet、coverage=C 的脚部覆盖项，并与下半身衣物使用相同 pair。\n"
+        "7. layout 字段用于 2.5D 空间场景渲染（坐标 x,y 归一化在 0~1，(0,0) 为北西内角；窗和门优先贴 north(y=0) 或 west(x=0) 立墙以获得最佳视角，避免家具重叠），token 须与 facilities 完全一致。"
     )
     user_msg = f"主题：{theme.strip()}\n场景设定与细节：{desc.strip() or '按主题自由发挥，富有复古文字游戏质感。'}"
     if old_map:
@@ -4134,8 +4557,10 @@ def parse_generated_room(reply_text: str, fallback_theme: str = "自定义场景
     obj.setdefault("theme", fallback_theme)
     obj["id"] = room_id or f"custom_{uuid.uuid4().hex[:8]}"
     wardrobe_supplied = isinstance(obj.get("wardrobe"), dict)
+    layout_supplied = isinstance(obj.get("layout"), dict) and isinstance(obj["layout"].get("items"), list) and bool(obj["layout"]["items"])
     room = normalize_room(obj)
     room["wardrobe_supplied"] = wardrobe_supplied
+    room["layout_supplied"] = layout_supplied
     return room
 
 

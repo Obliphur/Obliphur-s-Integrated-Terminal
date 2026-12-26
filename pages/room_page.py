@@ -28,6 +28,7 @@ from comm.comm_room import (
     build_map_generation_prompt,
     parse_actor_reply,
     parse_generated_room,
+    normalize_layout,
     part_allowed,
     position_interactions_for,
     render_room_map,
@@ -273,12 +274,28 @@ class RoomPage(WebHostBase):
             is_me = (aid == "user")
             pos_tag = self.store.position_of(aid)
             act_tag = "" if is_me else self.store.activity_label(aid, schedule_kind=sched.get(aid, ""))
+            hand_links = []
+            is_bound = False
+            for side in ("left", "right"):
+                hst = self.store.hand_state(aid, side)
+                if hst == "bound":
+                    is_bound = True
+                if hst in ("holding", "held"):
+                    tgt = self.store.holding_of(aid, side)
+                    if tgt:
+                        hand_links.append({"side": side, "target_id": tgt, "state": hst})
             extras = [x for x in (pos_tag, act_tag, self._hands_tag(aid)) if x and x != "房间中央"]
             suffix = f" ({' · '.join(extras)})" if extras else ""
             occ_list.append({
                 "id": aid,
                 "name": name,
                 "is_me": is_me,
+                "position": pos_tag or "房间中央",
+                "activity": act_tag or "",
+                "hand_links": hand_links,
+                "bound": is_bound,
+                "listening_door": self.store.listening_door_of(aid) or "",
+                "speaking_door": self.store.speaking_door_of(aid) or "",
                 "hands": self.store.hands_brief(aid),
                 "visible_outfit": self.store.visible_outfit(aid),
                 "chip_text": f"@{name}" + (" [我]" if is_me else "") + suffix,
@@ -423,6 +440,7 @@ class RoomPage(WebHostBase):
             "rooms_overview": rooms_overview,
             "personas": personas_ui,
             "map_text": map_text,
+            "layout": normalize_layout(room.get("layout"), room),
             "hotspots": hotspots,
             "dropped_clothing": self.store.dropped_clothes_at(rid),
             "occupants": occ_list,
