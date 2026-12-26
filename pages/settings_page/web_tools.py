@@ -4,7 +4,6 @@ import hashlib
 import threading
 import webbrowser
 from functools import partial
-from tkinter import TclError
 
 import ai_voice
 import config
@@ -18,31 +17,7 @@ from comm import comm_semantic
 from course import english_tts_models
 from i18n import tr
 from ..voice_dialogs import open_voice_settings
-from .settings_external import ExternalSettingsMixin
-from .settings_extra import ExtraSettingsMixin
-from .settings_record import RecordSettingsMixin, _fmt_size
-
-
-class _Commands(ExternalSettingsMixin, ExtraSettingsMixin, RecordSettingsMixin):
-    """复用原安装流程及文件对话框。父窗口仍为模型，刷新由 handle 统一通知。"""
-
-    def __init__(self, page):
-        self.page = page
-
-    def __str__(self):
-        return str(self.page)
-
-    def __getattr__(self, name):
-        return getattr(self.page, name)
-
-    def _refresh_external_card(self):
-        pass
-
-    def _refresh_extra_page(self):
-        pass
-
-    def refresh_records(self):
-        pass
+from .web_tools_ops import ToolCommands as _Commands, fmt_size as _fmt_size
 
 
 class _Panel:
@@ -385,7 +360,7 @@ def _check_camera(page):
             consent, devices = '', []
         try:
             page.after(0, finish, consent, devices)
-        except (TclError, RuntimeError):  # 已退出
+        except Exception:  # 已退出
             pass
 
     threading.Thread(target=run, daemon=True).start()

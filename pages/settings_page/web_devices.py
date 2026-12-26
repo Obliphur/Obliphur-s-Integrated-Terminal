@@ -7,13 +7,12 @@ import re
 import threading
 from datetime import datetime
 from functools import partial
-import tkinter as tk
-from tkinter import filedialog
 
 import alarm
 import config
 import devsync
 import toast
+import win32_dialogs
 from i18n import tr
 from ..sync_panel import sync_error_text, sync_state_text
 
@@ -164,8 +163,8 @@ class _Page:
             a.set(tone=value)
 
     def _pick_file(self):
-        path = filedialog.askopenfilename(
-            title=tr('选择铃声'), parent=self.owner.winfo_toplevel(),
+        path = win32_dialogs.open_file(
+            title=tr('选择铃声'), parent=self.owner,
             filetypes=[(tr('音频文件'), '*.wav *.mp3 *.m4a *.aac *.wma'), (tr('所有文件'), '*.*')])
         if path:
             self.owner.alarm.set(custom=path, tone='custom')
@@ -277,7 +276,7 @@ class _Page:
                 msg = tr('连接失败: {e}', e=sync_error_text(exc))
                 try:
                     p.after(0, toast.warn, msg)
-                except (tk.TclError, RuntimeError):
+                except Exception:
                     pass
 
         threading.Thread(target=go, daemon=True).start()

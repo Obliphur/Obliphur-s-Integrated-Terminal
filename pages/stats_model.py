@@ -124,25 +124,43 @@ class StatsModel:
         return devices if len(devices) > 2 else {}
 
     def _cal_kind_hours(self, kind, prefix, now):
-        live = self.cal_live()
-        if kind == "sleep":
-            return self.dm.month_sleep(prefix, live, now)
-        if kind == "break":
-            return self.dm.month_break(prefix, live, now)
-        return self.dm.month_idle(prefix, live, now)
+        year, month = int(prefix[:4]), int(prefix[5:7])
+        floor = self.dm._focus_floor(now)
+        days = [datetime(year, month, day) for day in range(1, _cal.monthrange(year, month)[1] + 1)]
+        days = [day for day in days if floor <= day <= now]
+        if not days:
+            return {}
+        live = self.cal_live() if prefix == now.strftime("%Y-%m") else None
+        data = self.dm.days_kinds(days, live, now)
+        return {day.strftime("%Y-%m-%d"): values[kind] / 3600.0 for day, values in data.items()}
 
     def _cal_day_hours(self, date_str, now):
-        if self._seed is not None:
+        if self._seed is not None or not date_str:
             return None
         prefix = date_str[:7]
         study_fn = getattr(self.dm, "month_study", None)
         study_m = study_fn(prefix) if callable(study_fn) else {k: v for k, v in self.dm.study_data.items() if k.startswith(prefix)}
+        try:
+            day = datetime.strptime(date_str, "%Y-%m-%d")
+        except ValueError:
+            return None
+        floor = self.dm._focus_floor(now)
+        if floor <= day <= now:
+            live = self.cal_live() if prefix == now.strftime("%Y-%m") else None
+            values = self.dm.day_kinds(day, live, now)
+            return {
+                "date": date_str,
+                "study": round(float(values.get("study", 0.0)) / 3600.0, 1),
+                "break": round(float(values.get("break", 0.0)) / 3600.0, 1),
+                "idle": round(float(values.get("idle", 0.0)) / 3600.0, 1),
+                "sleep": round(float(values.get("sleep", 0.0)) / 3600.0, 1),
+            }
         return {
             "date": date_str,
             "study": round(float(study_m.get(date_str, 0.0)), 1),
-            "break": round(float(self._cal_kind_hours("break", prefix, now).get(date_str, 0.0)), 1),
-            "idle": round(float(self._cal_kind_hours("idle", prefix, now).get(date_str, 0.0)), 1),
-            "sleep": round(float(self._cal_kind_hours("sleep", prefix, now).get(date_str, 0.0)), 1),
+            "break": 0.0,
+            "idle": 0.0,
+            "sleep": 0.0,
         }
 
     def _overview(self):
