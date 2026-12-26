@@ -509,11 +509,13 @@ class GaokaoChineseStore(GaokaoSingleSubjectStore):
         if need_eval:
             try:
                 sys_p = (
-                    "你是新高考语文阅卷与过程评估教师。请结合参考答案与学生作答，先在第一行给出结论（PASS 或 NEEDS_WORK），"
-                    "再点评文本依据抓准度、概念界定与表述精准度（200字以内），指出空泛套话。"
+                    "你是新高考语文阅卷与过程评估教师。请结合参考答案与学生作答，"
+                    "点评文本依据抓准度、概念界定与表述精准度（200字以内），指出空泛套话。"
                 )
                 if comp_prompt:
                     sys_p += comp_prompt
+                else:
+                    sys_p += "请先在第一行给出结论（PASS 或 NEEDS_WORK），再写点评。"
                 usr_p = f"题干：{question_text(ex)}\n参考答案：{exp_clean}\n学生答案：{ans_clean}\n作答思路：{process[:2000]}"
                 raw_fb = self._call_evaluator_with_question_images(
                     practice_profile(evaluator_profile, question=ex),

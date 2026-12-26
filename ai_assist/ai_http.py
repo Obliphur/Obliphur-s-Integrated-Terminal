@@ -43,6 +43,7 @@ _DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedire
 
 _STATE_LOCK = threading.Lock()
 STREAM_REJECT = set()          # (服务商, API 地址): 不支持流式响应时退回完整 JSON
+STREAM_OPTS_REJECT = set()     # (服务商, API 地址): 不支持 stream_options.include_usage 时跳过
 MAX_TOKENS_REJECT = set()      # (服务商, API 地址): 不接受自动提升后的 max_tokens 时退回调用方原值
 
 
@@ -295,7 +296,7 @@ def _base_body(profile: dict, system: str, messages: list, max_tokens: int, temp
         sys_field, msgs = system, list(messages)
         if cache:
             mark = {"type": "ephemeral"}
-            sys_field = [{"type": "text", "text": system, "cache_control": mark}]
+            sys_field = [{"type": "text", "text": system, "cache_control": mark}] if system else system
             if len(msgs) >= 2:
                 # 多轮对话优先将断点放在倒数第二条（稳定历史结尾），避免动态尾块白付写费且避免多图页码块超 4 断点上限
                 idx = -2
@@ -308,10 +309,13 @@ def _base_body(profile: dict, system: str, messages: list, max_tokens: int, temp
                 if isinstance(content, list):
                     copied = [dict(part) if isinstance(part, dict) else part for part in content]
                     if copied and isinstance(copied[-1], dict):
-                        copied[-1] = dict(copied[-1], cache_control=mark)
+                        last_part = copied[-1]
+                        if last_part.get("type") != "text" or last_part.get("text"):
+                            copied[-1] = dict(last_part, cache_control=mark)
                     content = copied
                 else:
-                    content = [{"type": "text", "text": str(content), "cache_control": mark}]
+                    s_val = str(content)
+                    content = [{"type": "text", "text": s_val, "cache_control": mark}] if s_val else content
                 msgs[idx] = {"role": msgs[idx]["role"], "content": content}
         body = {"model": profile["model"], "max_tokens": max_tokens, "system": sys_field, "messages": msgs}
         if think_on:                                        # 开思考 (OIT 的规则判断需要时才开, comm.think_reason)
@@ -623,6 +627,11 @@ def _send_stream(profile: dict, body: dict, timeout: float, opener, on_delta, ur
         url = target + ("&" if "?" in target else "?") + "alt=sse"
     else:
         request_body["stream"] = True
+        ep_key = policy.scope(profile, endpoint(profile))
+        with _STATE_LOCK:
+            use_stream_opts = ep_key not in STREAM_OPTS_REJECT
+        if use_stream_opts:
+            request_body["stream_options"] = {"include_usage": True}
     key = (profile.get("api_key") or "").strip()
     headers = {"Content-Type": "application/json", "User-Agent": "OIT/1.0", "Accept": "text/event-stream"}
     if protocol == "anthropic":
@@ -733,7 +742,12 @@ def _send_stream(profile: dict, body: dict, timeout: float, opener, on_delta, ur
                     finish = choice.get("finish_reason") or finish
                 if not complete and not finish:
                     raise AIError("network", "流式响应中断，回复尚未完成")
-                _check_finish_reason("openai", finish)
+                try:
+                    _check_finish_reason("openai", finish)
+                except AIError as fin_err:
+                    if isinstance(usage, dict):
+                        fin_err.usage = usage
+                    raise
                 if reasoning_content:
                     message["reasoning_content"] = reasoning_content
                 message["tool_calls"] = [{k: v for k, v in item.items() if not k.startswith("_")} for _, item in sorted(tools.items())]
@@ -810,7 +824,12 @@ def _send_stream(profile: dict, body: dict, timeout: float, opener, on_delta, ur
                 anth_event()
                 if not complete and not stop_reason:
                     raise AIError("network", "流式响应中断，回复尚未完成")
-                _check_finish_reason("anthropic", stop_reason)
+                try:
+                    _check_finish_reason("anthropic", stop_reason)
+                except AIError as fin_err:
+                    if isinstance(usage, dict):
+                        fin_err.usage = usage
+                    raise
                 content = []
                 for _, source in sorted(blocks.items()):
                     block = {k: v for k, v in source.items() if k not in ("_raw", "_sent")}
@@ -879,9 +898,27 @@ def _send_stream(profile: dict, body: dict, timeout: float, opener, on_delta, ur
             if any(not c.get("finishReason") for c in data["candidates"]):
                 raise AIError("network", "流式响应中断，回复尚未完成")
             for c in data["candidates"]:
-                _check_finish_reason("gemini", c.get("finishReason"))
+                try:
+                    _check_finish_reason("gemini", c.get("finishReason"))
+                except AIError as fin_err:
+                    if isinstance(usage, dict):
+                        fin_err.usage = usage
+                    raise
             return data
     except urllib.error.HTTPError as e:
+        if protocol == "openai" and "stream_options" in request_body and e.code in (400, 422):
+            raw_err = b""
+            try:
+                raw_err = e.read(4000) if getattr(e, "fp", None) is not None else b""
+            except Exception:
+                pass
+            detail = _error_text(raw_err)
+            if re.search(r"stream_options|include_usage", detail, re.I):
+                with _STATE_LOCK:
+                    STREAM_OPTS_REJECT.add(policy.scope(profile, endpoint(profile)))
+                stripped = dict(body)
+                return _send_stream(profile, stripped, timeout, opener, on_delta, url=url)
+            raise AIError("http", f"服务商返回 {e.code}:{redact(detail, key)}")
         _http_error(e, key)
     except (urllib.error.URLError, OSError, TimeoutError) as e:
         raise AIError("network", redact(f"连接失败:{getattr(e, 'reason', e)}", key))
@@ -952,11 +989,16 @@ def _web_chat(profile: dict, system: str, messages: list, timeout: float, opener
                         source_urls.add(str(result.get("url") or ""))
 
     if mode == "responses":
-        body = {"model": profile["model"], "instructions": system, "max_output_tokens": max_tokens,
+        req_max = effective_max_tokens(profile, max_tokens, thinking)
+        body = {"model": profile["model"], "instructions": system, "max_output_tokens": req_max,
                 "input": [{"role": m["role"], "content": m["content"]} for m in messages],
                 "tools": [{"type": "web_search"}]}
         if thinking and is_openai_reasoning(profile):
-            body["reasoning"] = {"effort": apply_effort(profile, {})["reasoning_effort"]}
+            eff = apply_effort(profile, {}).get("reasoning_effort")
+            if eff:
+                body["reasoning"] = {"effort": eff}
+        if cache and family_of(profile) == "chatgpt":
+            body["prompt_cache_key"] = cache_key(system, profile.get("model"))
         if source_urls is not None:
             body["include"] = ["web_search_call.action.sources"]
         data = policy.dispatch(profile, body, lambda b: _send(profile, b, timeout, opener, url=responses_url(profile)))
@@ -1056,6 +1098,17 @@ def generate_image(profile: dict, prompt: str, *, reference_images: list[tuple[b
             gen_cfg["imageConfig"] = img_cfg
         body = {"contents": [{"role": "user", "parts": parts}], "generationConfig": gen_cfg}
         data = _send(profile, body, timeout, opener, url=url, max_bytes=20_000_000)
+        try:
+            from . import usage_log
+            usage_log.record_entry(
+                task="生图", model=str(profile.get("model") or "gemini-image"),
+                protocol="gemini", effort="默认", outcome="成功", elapsed_ms=0,
+                usage=data.get("usageMetadata") if isinstance(data, dict) else None,
+                images=len(reference_images or ()),
+                is_course=bool(profile.get("_course")),
+            )
+        except Exception:
+            pass
         for cand in (data.get("candidates") or []):
             content = cand.get("content") or {}
             for part in (content.get("parts") or []):
@@ -1187,6 +1240,17 @@ def generate_image(profile: dict, prompt: str, *, reference_images: list[tuple[b
         data = _send(profile, body, timeout, opener, url=url, max_bytes=20_000_000)
 
     items = data.get("data") or []
+    try:
+        from . import usage_log
+        usage_log.record_entry(
+            task="生图", model=model_name,
+            protocol=str(profile.get("protocol") or "openai"), effort="默认", outcome="成功", elapsed_ms=0,
+            usage=data.get("usage") if isinstance(data, dict) else None,
+            images=len(reference_images or ()),
+            is_course=bool(profile.get("_course")),
+        )
+    except Exception:
+        pass
     if items and isinstance(items[0], dict):
         if items[0].get("b64_json"):
             raw = base64.b64decode(items[0]["b64_json"])
@@ -1255,7 +1319,7 @@ def image_content(profile: dict, data: bytes, mime: str, text: str) -> list:
     mode = quality(profile)
     force_high = bool(profile.get("_course") or profile.get("_force_high_detail"))
     if force_high and mode == "economy" and not profile.get("_allow_economy_image"):
-        mode = "original"
+        mode = "standard"
     before = policy.dimensions(data)
     if mode != "original":
         data = shrink_image(data, {"economy": 1536, "standard": 2560, "high": 4096}.get(mode, 2560))

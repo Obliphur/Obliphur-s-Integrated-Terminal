@@ -58,6 +58,18 @@ def parse_usage(usage: dict | None) -> dict[str, int]:
             "output_tokens": _num(usage.get("candidatesTokenCount")),
             "reasoning_tokens": _num(usage.get("thoughtsTokenCount")),
         }
+    # OpenAI Responses API usage（含 input_tokens_details，区别于 Anthropic）
+    if "input_tokens" in usage and isinstance(usage.get("input_tokens_details"), dict):
+        in_det = usage.get("input_tokens_details") or {}
+        out_det = usage.get("output_tokens_details")
+        reasoning = _num(out_det.get("reasoning_tokens") if isinstance(out_det, dict) else 0)
+        return {
+            "input_tokens": _num(usage.get("input_tokens")),
+            "cached_tokens": _num(in_det.get("cached_tokens")),
+            "cache_write_tokens": 0,
+            "output_tokens": _num(usage.get("output_tokens")),
+            "reasoning_tokens": reasoning,
+        }
     # Anthropic usage（input_tokens 不含 cache_read/cache_creation，此处合并为总输入口径）
     if "input_tokens" in usage:
         read = _num(usage.get("cache_read_input_tokens"))

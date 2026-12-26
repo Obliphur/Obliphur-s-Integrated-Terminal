@@ -48,8 +48,10 @@ def practice_profile(profile, difficulty=None, novelty=None, *, question=None, e
 def quality(profile):
     value = profile.get("image_quality", "auto")
     if profile.get("_force_high_detail") or profile.get("_has_images"):
-        if value == "auto" or (value == "economy" and not profile.get("_allow_economy_image")):
+        if value == "auto":
             return "original"
+        if value == "economy" and not profile.get("_allow_economy_image"):
+            return "standard"
     return ("original" if profile.get("_course") else "standard") if value == "auto" else value
 
 

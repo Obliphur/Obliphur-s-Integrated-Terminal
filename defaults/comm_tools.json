@@ -36,10 +36,6 @@
           "type": "string",
           "maxLength": 80
         },
-        "answer": {
-          "type": "string",
-          "maxLength": 8000
-        },
         "styled_answer": {
           "type": "string",
           "maxLength": 8000
@@ -303,14 +299,6 @@
         },
         "share_data": {
           "type": "boolean"
-        },
-        "scenario_action": {
-          "type": "string",
-          "enum": [
-            "request",
-            "end"
-          ],
-          "description": "已废弃兼容字段，严禁填写；动作须转情景小屋调 oit_room_action。"
         },
         "answer": {
           "type": "string",

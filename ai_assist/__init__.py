@@ -239,6 +239,7 @@ def parse_suggestions(raw: str, mode: str, known_domains=(), known_apps=()) -> d
 def suggest(profile: dict, mode: str, context_text: str, known_domains, known_apps,
             goal: str = "", opener=None) -> dict:
     """一次完整的建议请求(阻塞;界面应放在线程里调用)."""
+    profile = _ai_http.policy.task(profile, "规则建议", "default")
     raw = chat(profile, system_prompt(mode), build_user_message(context_text, goal),
                opener=opener)
     return parse_suggestions(raw, mode, known_domains, known_apps)

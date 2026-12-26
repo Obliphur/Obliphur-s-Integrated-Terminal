@@ -322,7 +322,7 @@ class FlowMixin:
         if not self._dream_due():
             return False
         today = self.now().date().isoformat()
-        from comm.comm_memory import DREAM_PROMPT
+        from comm.comm_memory import DREAM_PROMPT, ROOM_MAP_MARKER
         recent = [m for m in self.messages if m.get("role") in ("me", "ai") and not m.get("hold") and "pending_reply" not in m][-60:]
         denied = comm_book.blocked(self.cfg)
         recent = [m for m in recent if m.get('uid') not in denied]
@@ -335,7 +335,11 @@ class FlowMixin:
             lines.append(f"[{when} uid={m.get('uid', '')}] {who}: {clip_message(str(m.get('text') or ''), 800)}")
         persona = clip_message(native_persona_text(read_persona(self.personas, self.persona_name())), 6000)
         auto = str(self.cfg.get("mem_auto") or "").strip() or "(空)"
-        live = str(self.cfg.get("mem_live") or "").strip() or "(空)"
+        live_lines = [
+            ln for ln in str(self.cfg.get("mem_live") or "").splitlines()
+            if ln.strip() and not ln.strip().startswith(ROOM_MAP_MARKER)
+        ]
+        live = "\n".join(live_lines).strip() or "(空)"
         daily_hint = self._dream_daily_context(today)
         body = (
             f"当前时间: {stamp(self.now())}\n\n"
@@ -795,8 +799,22 @@ class FlowMixin:
                     content = str(message.get("text") or "").strip()
                     if content:
                         context.append(f"{role}: {content[:2000]}")
-                mental_task = "最近15条聊天消息:\n" + "\n\n".join(context) + \
-                    "\n\n当前待回复的用户原话:\n" + mental_text[:8000]
+                tail_header = "\n\n当前待回复的用户原话:\n"
+                cur_text = mental_text[:7200]
+                prefix_header = "最近15条聊天消息:\n"
+                room_left = max(0, 8000 - len(prefix_header) - len(tail_header) - len(cur_text))
+                picked = []
+                used = 0
+                for item in reversed(context):
+                    extra_len = len(item) + (2 if picked else 0)
+                    if used + extra_len > room_left:
+                        if not picked and room_left > 20:
+                            picked.append(item[-room_left:])
+                        break
+                    picked.append(item)
+                    used += extra_len
+                picked.reverse()
+                mental_task = prefix_header + "\n\n".join(picked) + tail_header + cur_text
 
         why = self.think_reason(kind)
         think_kw = {"think": True} if why else {}           # 只在开的时候带这个参数 (别的 chat_fn 不用认识它)

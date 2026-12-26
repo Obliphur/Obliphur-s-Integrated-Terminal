@@ -627,9 +627,11 @@ class InteractionMixin:
                 + tr("冷却中的条件仍须报告正数原始增量；特殊空闲内加值首次超过90立即爆发，已超过90时再次满足任一增长条件也可爆发。"))
         valence_note = ""
         if e_rules:
-            valence_note = interaction_prompt(interaction_norm(self.cfg.get("interaction")), 0, False, e_rules, burst_rules,
-                                              any(candidate[3] for candidate in self._interaction_candidates)).split("\n", 1)[1]
-            valence_note += "在oit_reply.valence数组填写index、condition和shift；shift为-40至40的有符号整数。冷却中的条件仍报告其原始变化，不得改名规避冷却。"
+            sleep_hint = (
+                tr("Claudia睡眠期间，效价正向变化结算倍率为0.5、负向变化为0.2；仍只报告未经倍率调整的原始整数变化。")
+                if any(candidate[3] for candidate in self._interaction_candidates) else ""
+            )
+            valence_note = sleep_hint + "在oit_reply.valence数组填写index、condition和shift；shift为-40至40的有符号整数。冷却中的条件仍报告其原始变化，不得改名规避冷却。"
         return (tension_note + valence_note + "本轮仍按给定生效状态回复，增量从下次请求生效。待判断消息：" + json.dumps(items, ensure_ascii=False))
 
     def _interaction_judged(self, reply):

@@ -74,7 +74,7 @@ def recent(clear=False):
         return "\n".join(_records) or "暂无请求"
 
 
-def record(profile, started, actual, limit, images, outcome, reasoning=None, usage=None):
+def record(profile, started, actual, limit, images, outcome, reasoning=None, usage=None, write_log=True):
     name = profile.get("_task") or ("课程" if profile.get("_course") else "模型调用")
     model = str(profile.get("model") or "默认").split("?")[0][:80]
     desired = effort(profile) or "自动"
@@ -84,6 +84,8 @@ def record(profile, started, actual, limit, images, outcome, reasoning=None, usa
             f"{images}  {elapsed:.2f}s  {outcome}")
     with _lock:
         _records.appendleft(line)
+    if not write_log:
+        return
     try:
         from . import usage_log
         img_cnt = 0
@@ -224,7 +226,10 @@ def dispatch(profile, body, send):
                           and _fields.search(msg) and _reject.search(msg)
                           and not re.search("quota|balance|billing|credit|rate limit|余额|额度|context length", msg, re.I))
             if not compatible or level == "default" or strict or actual == "默认":
-                record(profile, started, actual, limit, images, "严格视觉模式拒绝降级" if strict_vision and compatible else ("严格模式拒绝降级" if strict and compatible else "失败"))
+                err_usage = getattr(exc, "usage", None)
+                record(profile, started, actual, limit, images,
+                       "严格视觉模式拒绝降级" if strict_vision and compatible else ("严格模式拒绝降级" if strict and compatible else "失败"),
+                       usage=err_usage if isinstance(err_usage, dict) else None)
                 raise
             level = "high" if level in ("max", "xhigh") else "default"
             candidate = lower(profile, body, level)

@@ -6537,8 +6537,21 @@ class Comm(
         val rules = readPersonaRules(personaName())
         val history = messages.filter { it.role in listOf("me", "ai") && !it.hold && it.pendingReply == null }.takeLast(80)
             .map { JSONObject().put("at", it.at).put("role", it.role).put("text", it.text.take(350)) }
-        val task = JSONObject().put("now", now().toString()).put("persona_rules", RelationshipMemory.rules(rules))
-            .put("memory", JSONArray(listOf(memAuto, memLive))).put("history", JSONArray(history)).toString()
+        val selectedRules = RelationshipMemory.rules(rules).take(4200)
+        val memArr = JSONArray(listOf(memAuto, memLive))
+        val histArr = JSONArray()
+        val baseLen = selectedRules.length + memArr.toString().length + 256
+        val kept = ArrayList<JSONObject>()
+        var usedLen = baseLen
+        for (item in history.asReversed()) {
+            val s = item.toString()
+            if (usedLen + s.length + 2 > 46000) break
+            kept.add(item)
+            usedLen += s.length + 2
+        }
+        for (item in kept.asReversed()) histArr.put(item)
+        val task = JSONObject().put("now", now().toString()).put("persona_rules", selectedRules)
+            .put("memory", memArr).put("history", histArr).toString()
         busy = true
         busySince = nowMs()
         changed()
@@ -8418,7 +8431,14 @@ class Comm(
                 "oit_music_catalog" -> runCatching {
                     val all = musicLibrary.catalog(personaName(), related(), interactionPrepare().valence)
                     val catalog = org.json.JSONArray()
-                    for (i in 0 until minOf(80, all.length())) catalog.put(all.getJSONObject(i))
+                    for (i in 0 until minOf(80, all.length())) {
+                        val item = all.getJSONObject(i)
+                        val slim = JSONObject()
+                        for (k in listOf("id", "title", "title_zh", "composer", "tags", "kind", "format")) {
+                            if (item.has(k)) slim.put(k, item.get(k))
+                        }
+                        catalog.put(slim)
+                    }
                     musicIds = (0 until catalog.length()).map { catalog.getJSONObject(it).getString("id") }.toSet()
                     result = JSONObject().put("ok", true).put("data", catalog).put("note", "乐谱是本机文件；用户上传曲目不会随聊天记录同步。选择不等于已播放。")
                 }.onFailure { log("TOOL music catalog FAIL ${it.javaClass.simpleName}") }
@@ -8793,11 +8813,33 @@ class Comm(
                         try {
                             val key = "mental_health:${personaTitle(personaName())}:$pid"
                             val history = synchronized(this) { subagentSessions[key].orEmpty().toList() }
-                            val context = msgSnap.takeLast(15).mapNotNull { message ->
+                            val firstPendingTs = msgSnap.takeLastWhile { it.role != "ai" }
+                                .filter { it.role == "me" }
+                                .minOfOrNull { it.ts }
+                            val histItems = msgSnap.filter {
+                                it.role in listOf("me", "ai") && !it.hold && it.pendingReply == null &&
+                                    (firstPendingTs == null || it.ts < firstPendingTs)
+                            }.takeLast(15).mapNotNull { message ->
                                 val content = message.text.trim()
                                 if (content.isEmpty()) null else (if (message.role == "me") "用户" else "对方") + ": " + content.take(2000)
-                            }.joinToString("\n\n")
-                            val task = "最近15条聊天消息:\n$context\n\n当前待回复的用户原话:\n" + mentalText.take(8000)
+                            }
+                            val prefixHdr = "最近15条聊天消息:\n"
+                            val tailHdr = "\n\n当前待回复的用户原话:\n"
+                            val curTxt = mentalText.take(7200)
+                            val roomLeft = (8000 - prefixHdr.length - tailHdr.length - curTxt.length).coerceAtLeast(0)
+                            val picked = ArrayList<String>()
+                            var usedChars = 0
+                            for (item in histItems.asReversed()) {
+                                val extra = item.length + if (picked.isNotEmpty()) 2 else 0
+                                if (usedChars + extra > roomLeft) {
+                                    if (picked.isEmpty() && roomLeft > 20) picked.add(item.takeLast(roomLeft))
+                                    break
+                                }
+                                picked.add(item)
+                                usedChars += extra
+                            }
+                            val context = picked.asReversed().joinToString("\n\n")
+                            val task = prefixHdr + context + tailHdr + curTxt
                             val analysis = Ai.subagent(profile, "mental_health", task, history,
                                 maxTokens = 700, temperature = 0.1, timeoutMs = 180_000)
                             synchronized(this) {

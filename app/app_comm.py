@@ -23,11 +23,20 @@ class CommMixin:
         target = str(profile.get("target_device") or "")
         if not target:
             raise ai_assist.AIError("config", "没有选择设备代理目标.")
-        allowed = {"timeout", "max_tokens", "temperature", "cache", "think", "web", "tools"}
+        allowed = {"timeout", "max_tokens", "temperature", "cache", "think", "web", "tools",
+                   "room_action", "reading_tools", "answer_image", "tool_allowlist"}
+        safe_kwargs = {}
+        for k, v in kwargs.items():
+            if k not in allowed:
+                continue
+            if k == "tool_allowlist" and isinstance(v, (list, tuple, set)):
+                safe_kwargs[k] = [str(x) for x in v if isinstance(x, str)]
+            elif isinstance(v, (str, int, float, bool)):
+                safe_kwargs[k] = v
         body = {"system": str(system or ""), "messages": messages,
                 "task_effort": profile.get("_task_effort", ""),
                 "session_key": str(profile.get("_session_key") or profile.get("config_id") or "default"),
-                "kwargs": {k: v for k, v in kwargs.items() if k in allowed and isinstance(v, (str, int, float, bool))}}
+                "kwargs": safe_kwargs}
         try:
             result = self.sync.request_ai(target, body, read_timeout=max(60.0, float(kwargs.get("timeout") or 240.0) + 30.0))
         except Exception as exc:  # noqa: BLE001
@@ -64,12 +73,19 @@ class CommMixin:
         profile = self.sync_runner.call(prepare, timeout=8.0)
         if body.get("task_effort") in ("low", "medium", "high"):
             profile = dict(profile, _task="设备代理", _task_effort=body["task_effort"])
+        extra_opts = {}
+        for k in ("room_action", "reading_tools", "answer_image"):
+            if k in kwargs:
+                extra_opts[k] = bool(kwargs[k])
+        if isinstance(kwargs.get("tool_allowlist"), (list, tuple)):
+            extra_opts["tool_allowlist"] = [str(x) for x in kwargs["tool_allowlist"] if isinstance(x, str)]
         reply = ai_assist.chat_messages(profile, system, messages,
                                          timeout=float(kwargs.get("timeout") or 240.0),
                                          max_tokens=int(kwargs.get("max_tokens") or 4096),
                                          temperature=float(kwargs.get("temperature") or 0.2),
                                          cache=bool(kwargs.get("cache")), think=bool(kwargs.get("think")),
-                                         web=bool(kwargs.get("web")), tools=bool(kwargs.get("tools")))
+                                         web=bool(kwargs.get("web")), tools=bool(kwargs.get("tools")),
+                                         **extra_opts)
         self.sync_runner.call(self.comm.save_chat, timeout=8.0)
         return {"reply": reply}
     def _ensure_coread_bridge(self, service):

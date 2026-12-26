@@ -71,12 +71,16 @@ MENTAL_WORDS = (
 )
 
 
+_THINK_FP_RE = re.compile(r"可爱|爱好|爱吃|爱喝|爱看|爱听|爱玩|滚烫|滚动|滚轮|回滚|没关系|没啥关系|没什么关系|数据结构|数据库|数据类型|数据集")
+_MENTAL_FP_RE = re.compile(r"心情(?:不错|很好|挺好|真好|开心|愉悦|舒畅|美滋滋)|情绪(?:到位|饱满|价值)|(?:阅读|读后|观后|听歌|学习)感受")
+
+
 def think_text_reason(text: str) -> str:
     """用户这次说的话要不要让模型先思考: 返回原因 ("" = 不用). 关键词 THINK_WORDS (不分大小写) / 具体的时刻 / 英文为主 (要指出不自然、错误的地方) / 很长."""
     t = str(text or "").strip()
     if not t:
         return ""
-    low = t.lower()
+    low = _THINK_FP_RE.sub("", t.lower())
     for w in THINK_WORDS:
         if w in low:
             return f"关键词 {w}"
@@ -111,7 +115,7 @@ def think_effort_level(reason: str) -> str:
 
 def mental_text_reason(text: str) -> str:
     """判断用户发言是否需要先交给心理子代理；只返回命中的词，不做风险结论。"""
-    low = str(text or "").strip().lower()
+    low = _MENTAL_FP_RE.sub("", str(text or "").strip().lower())
     if not low:
         return ""
     return next((word for word in MENTAL_WORDS if word.lower() in low), "")

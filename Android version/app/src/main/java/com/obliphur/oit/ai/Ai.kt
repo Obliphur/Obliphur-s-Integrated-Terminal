@@ -258,6 +258,7 @@ object Ai {
 
     /** 不支持 SSE 的自定义接口回退到完整响应后不再试流式。 */
     val STREAM_REJECT: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    val STREAM_OPTS_REJECT: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     /** 不接受自动提升后的 max_tokens 时退回调用方原值。 */
     val MAX_TOKENS_REJECT: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
@@ -345,7 +346,7 @@ object Ai {
     }
     /** 这个线程里的下一次请求, 最后一条用户消息带上这张图片 (请求线程开头设置, 用完清掉; chatFn 的签名不变). */
     val imageLocal = ThreadLocal<ImagePart?>()
-    private val preparedImageCache = ThreadLocal<MutableMap<String, ImagePart>?>()
+    internal val preparedImageCache = ThreadLocal<MutableMap<String, ImagePart>?>()
     const val OCR_MAX_BYTES = 4_500_000                 // 图片文件最大多大 (Anthropic 接口按 base64 ≤ 5 MB 兜底至 3.6 MiB)
     const val OCR_TOKENS = 4096
     const val OCR_USER = "请提取这张图片上的文字."
@@ -461,21 +462,23 @@ object Ai {
         val arr = JSONArray()
         if (p.protocol == "anthropic") {
             val body = JSONObject().put("model", p.model).put("max_tokens", maxTokens)
-            if (cache) body.put("system", JSONArray().put(JSONObject().put("type", "text").put("text", system)
+            if (cache && system.isNotEmpty()) body.put("system", JSONArray().put(JSONObject().put("type", "text").put("text", system)
                 .put("cache_control", JSONObject().put("type", "ephemeral"))))
             else body.put("system", system)
+            val markIdx = if (messages.size >= 2) messages.size - 2 else if (messages.size == 1) 0 else -1
             for ((i, m) in messages.withIndex()) {
                 val (role, content) = m
                 val img = imageLocal.get()
                 if (img != null && i == messages.size - 1 && role == "user") {
                     val blocks = imageContent(p, img, content)
-                    if (cache && blocks.length() > 0) {
-                        val lastIdx = blocks.length() - 1
-                        val lastObj = blocks.optJSONObject(lastIdx)
-                        if (lastObj != null) lastObj.put("cache_control", JSONObject().put("type", "ephemeral"))
+                    if (cache && i == markIdx && blocks.length() > 0) {
+                        val lastObj = blocks.optJSONObject(blocks.length() - 1)
+                        if (lastObj != null && (lastObj.optString("type") != "text" || lastObj.optString("text").isNotEmpty())) {
+                            lastObj.put("cache_control", JSONObject().put("type", "ephemeral"))
+                        }
                     }
                     arr.put(JSONObject().put("role", role).put("content", blocks))
-                } else if (cache && ((messages.size >= 2 && i == messages.size - 2) || (messages.size == 1 && i == 0)))
+                } else if (cache && i == markIdx && content.isNotEmpty())
                     arr.put(JSONObject().put("role", role).put("content", JSONArray().put(JSONObject().put("type", "text").put("text", content)
                         .put("cache_control", JSONObject().put("type", "ephemeral")))))
                 else arr.put(JSONObject().put("role", role).put("content", content))
@@ -753,6 +756,10 @@ object Ai {
             }
             else -> {
                 requestBody.put("stream", true)
+                val epKey = RequestPolicy.scope(p, endpoint(p))
+                if (epKey !in STREAM_OPTS_REJECT) {
+                    requestBody.put("stream_options", JSONObject().put("include_usage", true))
+                }
             }
         }
         val conn = URL(target).openConnection() as HttpURLConnection
@@ -795,6 +802,11 @@ object Ai {
                 val text = source?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
                 if (code in 300..399) throw AiError("http", "服务商要求跳转到别的地址($code),为保护 API Key 已拒绝.请检查 Base URL 是否填对.")
                 if (code == 401 || code == 403) throw AiError("auth", "API Key 无效或没有权限:" + redact(errorText(text), key))
+                if (p.protocol == "openai" && requestBody.has("stream_options") && (code == 400 || code == 422)
+                    && Regex("stream_options|include_usage", RegexOption.IGNORE_CASE).containsMatchIn(text)) {
+                    STREAM_OPTS_REJECT.add(RequestPolicy.scope(p, endpoint(p)))
+                    return sendStream(p, body, timeoutMs, onDelta, url)
+                }
                 throw AiError("http", "服务商返回 $code:" + redact(errorText(text), key))
             }
             val contentType = conn.contentType?.substringBefore(';')?.trim()?.lowercase().orEmpty()

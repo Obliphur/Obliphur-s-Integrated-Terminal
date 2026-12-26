@@ -4259,8 +4259,8 @@ def build_actor_turn_prompt(persona_sys: str, store: RoomStore, room: dict, acto
         f"当前房间：{room['name']}(id={room['id']}，主题：{room['theme']}，门锁：{'已从内部反锁' if room.get('locked_inside') else '未反锁'})\n"
         f"氛围：{room.get('ambience', '')}\n"
         f"本房间在场成员与位置：{occ_desc}\n"
-        f"当前在场成员穿着中的衣物及 id（可用于调整衣物状态）：{worn_desc}\n"
-        f"你的身份：{actor_name}(id={actor_id})\n"
+        + (f"当前在场成员穿着中的衣物及 id（可用于调整衣物状态）：{worn_desc}\n" if need_wardrobe_detail else "")
+        + f"你的身份：{actor_name}(id={actor_id})\n"
         f"所有在场成员（包括你与用户）的双手状态（同一房间内公开可见）：{hand_desc}\n"
         f"房间字符画地图：\n{map_text}\n\n"
         f"{wardrobe_desc}\n"

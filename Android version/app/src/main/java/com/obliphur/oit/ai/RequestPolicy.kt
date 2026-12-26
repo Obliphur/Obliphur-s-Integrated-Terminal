@@ -50,6 +50,17 @@ internal object RequestPolicy {
                 usage.optLong("thoughtsTokenCount").coerceAtLeast(0L),
             )
         }
+        if (usage.has("input_tokens") && usage.optJSONObject("input_tokens_details") != null) {
+            val cached = usage.optJSONObject("input_tokens_details")?.optLong("cached_tokens")?.coerceAtLeast(0L) ?: 0L
+            val reasoning = usage.optJSONObject("output_tokens_details")?.optLong("reasoning_tokens")?.coerceAtLeast(0L) ?: 0L
+            return longArrayOf(
+                usage.optLong("input_tokens").coerceAtLeast(0L),
+                cached,
+                0L,
+                usage.optLong("output_tokens").coerceAtLeast(0L),
+                reasoning,
+            )
+        }
         if (usage.has("input_tokens")) {
             val read = usage.optLong("cache_read_input_tokens").coerceAtLeast(0L)
             val write = usage.optLong("cache_creation_input_tokens").coerceAtLeast(0L)
@@ -75,7 +86,7 @@ internal object RequestPolicy {
         )
     }
 
-    private val courseExact = setOf("课程", "课程教学", "摘要", "学习工坊", "素养框架", "学习报告", "英语素养")
+    private val courseExact = setOf("课程", "课程教学", "摘要", "学习工坊", "素养框架", "学习报告", "学习报告评语", "英语素养")
     private val coursePrefixes = listOf("课程", "刷题", "素养", "Stage 0", "文言", "学习工坊", "英语", "文学", "题库", "阅卷", "微课", "出题", "批改")
     private val commExact = setOf("日常沟通", "后台沟通", "情景小屋", "长期记忆", "记忆整理", "后台分析", "图片识别", "联网搜索", "音乐复盘")
     private val commKeywords = listOf("沟通", "小屋", "记忆", "分析", "识别", "搜索", "关系", "人设", "共读", "服装")

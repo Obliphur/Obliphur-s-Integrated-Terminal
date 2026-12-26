@@ -542,12 +542,12 @@ def call_model_text(profile: dict[str, Any], system: str, messages: list[dict[st
     headers = _request_headers(proto, api_key)
     from ai_assist.request_policy import dispatch, budget
     from ai_assist.ai_common import AIError
-    limit = budget(profile, 4096)
+    limit = budget(profile, req_tokens)
 
     def request(url, payload):
         def send(body):
             try:
-                return _http_json(url, headers=headers, payload=body, timeout=240)
+                return _http_json(url, headers=headers, payload=body, timeout=req_timeout)
             except RuntimeError as exc:
                 raise AIError("http", str(exc).replace("模型服务返回 HTTP ", "服务商返回 ")) from exc
         try:
@@ -560,14 +560,16 @@ def call_model_text(profile: dict[str, Any], system: str, messages: list[dict[st
             {"role": "assistant" if m.get("role") == "assistant" else "user", "content": _content_for_protocol(m.get("content"), "anthropic")}
             for m in messages
         ]
+        sys_field: Any = [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}] if (cache and system) else system
         payload: dict[str, Any] = {
             "model": model_name,
-            "max_tokens": 4096 if json_output else 2048,
-            "system": system,
+            "max_tokens": limit,
+            "system": sys_field,
             "messages": anth_msgs,
         }
         from ai_assist.ai_config import think_on_field
-        payload.update(max_tokens=limit, thinking=think_on_field(profile))
+        if profile.get("effort") != "default":
+            payload["thinking"] = think_on_field(profile)
         apply_effort(profile, payload)
         if profile.get("_temperature_override") is not None and "thinking" not in payload:
             payload["temperature"] = float(profile["_temperature_override"])
@@ -1926,6 +1928,7 @@ class CourseAIStore:
                 note = _format_image_refs_note(refs)
                 prompt_txt = f"{prompt_txt}\n{note}".strip() if prompt_txt else note
                 if i_ex in backfill_indices:
+                    proto = str((teacher_profile or {}).get("protocol") or "openai").lower()
                     blocks: list[dict[str, Any]] = []
                     for ref in refs[:4]:
                         sha = str(ref.get("sha256") or ref.get("hash") or "").strip() if isinstance(ref, dict) else str(ref or "").strip()
@@ -1935,14 +1938,20 @@ class CourseAIStore:
                             img_bytes, img_mime = _read_history_image_bytes(media_store, sha)
                             if img_bytes:
                                 b64 = base64.b64encode(img_bytes).decode("ascii")
-                                blocks.append({
-                                    "type": "image_url",
-                                    "image_url": {"url": f"data:{img_mime or 'image/jpeg'};base64,{b64}"},
-                                })
+                                mime_str = img_mime or "image/jpeg"
+                                if proto == "anthropic":
+                                    blocks.append({"type": "image", "source": {"type": "base64", "media_type": mime_str, "data": b64}})
+                                elif proto == "gemini":
+                                    blocks.append({"inlineData": {"mimeType": mime_str, "data": b64}})
+                                else:
+                                    blocks.append({
+                                        "type": "image_url",
+                                        "image_url": {"url": f"data:{mime_str};base64,{b64}", "detail": "low"},
+                                    })
                         except Exception:
                             continue
                     if blocks:
-                        blocks.append({"type": "text", "text": prompt_txt})
+                        blocks.append({"text": prompt_txt} if proto == "gemini" else {"type": "text", "text": prompt_txt})
                         messages.append({"role": "user", "content": blocks})
                         messages.append({"role": "assistant", "content": str(ex.get("reply") or "")})
                         continue

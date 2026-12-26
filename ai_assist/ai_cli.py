@@ -545,8 +545,8 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
                 record(profile, started, "未发出", "CLI", f"{len(image_paths)}图", "严格模式拒绝降级")
                 raise AIError("config", "当前 CLI 不支持指定推理强度。")
             proc = _run_cli(args, **run_kwargs)
-            record(profile, started, actual, "CLI", f"{len(image_paths)}图",
-                   "失败" if proc.returncode else "成功" if actual != "默认" or effort(profile) == "default" else "降级至默认")
+            cli_outcome = "失败" if proc.returncode else "成功" if actual != "默认" or effort(profile) == "default" else "降级至默认"
+            record(profile, started, actual, "CLI", f"{len(image_paths)}图", cli_outcome, write_log=False)
         except FileNotFoundError:
             raise AIError("config", f"没有找到{_label(profile)}，请先安装并登录.")
         except subprocess.TimeoutExpired:
@@ -561,6 +561,14 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
         if cli_cwd:
             shutil.rmtree(cli_cwd, ignore_errors=True)
     if proc.returncode:
+        from . import usage_log
+        usage_log.record_entry(
+            task=profile.get("_task") or ("课程" if profile.get("_course") else "模型调用"),
+            model=str(profile.get("model") or "cli").split("?")[0][:80],
+            protocol="cli", effort=str(actual), outcome="失败",
+            elapsed_ms=int((time.monotonic() - started) * 1000),
+            usage=None, images=len(image_paths), is_course=bool(profile.get("_course")),
+        )
         # CLI 失败后丢弃会话 id；下一轮由 OIT 回退或新建会话。
         store.pop(key, None)
         raise _error(profile, proc.stderr or proc.stdout)
@@ -605,7 +613,16 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
     if data.get("is_error") or data.get("error") or str(data.get("status") or "").upper() not in ("", "SUCCESS"):
         raise _error(profile, str(data.get("error") or data.get("result") or data.get("response") or ""))
     from .request_policy import measure
+    from . import usage_log
     measure(profile, data.get("usage"))
+    usage_log.record_entry(
+        task=profile.get("_task") or ("课程" if profile.get("_course") else "模型调用"),
+        model=str(profile.get("model") or "cli").split("?")[0][:80],
+        protocol="cli", effort=str(actual), outcome=cli_outcome,
+        elapsed_ms=int((time.monotonic() - started) * 1000),
+        usage=data.get("usage") if isinstance(data.get("usage"), dict) else None,
+        images=len(image_paths), is_course=bool(profile.get("_course")),
+    )
     result = str(data.get("result") or data.get("response") or data.get("text")
                  or data.get("message") or data.get("content") or "").strip()
     if not result:

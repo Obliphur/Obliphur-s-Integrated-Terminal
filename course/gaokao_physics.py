@@ -675,11 +675,12 @@ class GaokaoPhysicsStore(GaokaoSingleSubjectStore):
         if (process.strip() or not is_ok or ex.get("question_type") == "open_ended" or comp_prompt) and evaluator_profile:
             try:
                 sys_p = (
-                    "你是高考物理过程评估教师。请先在第一行给出结论（PASS 或 NEEDS_WORK，数值/单位等价表达亦判 PASS），"
-                    "再结合学生解题过程，简明点评模型识别、受力/能量/动量规律选择、临界条件与易错点（200字以内）。"
+                    "你是高考物理过程评估教师。请结合学生解题过程，简明点评模型识别、受力/能量/动量规律选择、临界条件与易错点（200字以内）。"
                 )
                 if comp_prompt:
                     sys_p += comp_prompt
+                else:
+                    sys_p += "请先在第一行给出结论（PASS 或 NEEDS_WORK，数值/单位等价表达亦判 PASS），再写点评。"
                 usr_p = f"题干：{question_text(ex)}\n标准答案：{ex['expected_answer']}\n学生答案：{ans_clean}\n学生过程：{process[:2000]}"
                 raw_fb = self._call_evaluator_with_question_images(
                     practice_profile(evaluator_profile, question=ex),

@@ -377,10 +377,23 @@ class ToolsMixin:
         if not pending or not self.answer_images_on():
             return
         epoch = int(pending.get("epoch") or 0)
-        original = str(pending.get("answer") or "")[:8000]
-        styled = str(pending.get("styled_answer") or message.get("text") or "")[:8000]
-        if not original or not styled:
+        original_raw = str(pending.get("answer") or "")
+        styled_raw = str(pending.get("styled_answer") or message.get("text") or "")
+        if not original_raw or not styled_raw:
             return
+        # ai_subagent.MAX_TEXT = 8000，保留头部模板与风格化版本，避免尾部被静默切丢
+        prompt_head = (
+            "请根据下面的原始学科解答和聊天 AI 已经写好的用户可见版本，生成一份最终的解答图片排版稿。"
+            "保留原始解答中可核验的关键逻辑、步骤与结论；以聊天 AI 的语言风格为准。"
+            "使用 Markdown 标题、列表和 LaTeX 公式，内容完整但紧凑；不要输出解释、代码围栏或隐藏思维过程。\n\n"
+            "原始学科解答:\n"
+        )
+        mid_sep = "\n\n聊天 AI 风格化版本:\n"
+        max_payload = max(400, 8000 - len(prompt_head) - len(mid_sep))
+        styled = styled_raw[:max_payload // 2]
+        original = original_raw[:max_payload - len(styled)]
+        if len(styled_raw) > len(styled) and len(original_raw) < max_payload - len(styled):
+            styled = styled_raw[:max_payload - len(original)]
         message["_img_wait_until"] = self._ms() + 90000
         msg_uid = message["uid"]
         session = pending.get("session") or self.persona_name()

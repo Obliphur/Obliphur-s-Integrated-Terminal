@@ -487,8 +487,6 @@ object LearningReport {
             .put("focus_question", focusQuestion)
             .put("teacher_style", teacherStyle)
             .put("stats", statsToJson(stats))
-            .put("cited_evidence_ids", citedIds)
-            .put("framework_version", fwVersions)
 
         val system = """
             你是耐心严谨的学习教练。请依据给定统计数据输出中文学习报告点评，仅返回一个 JSON 对象：
