@@ -142,7 +142,32 @@ _HOUR_LOG_HTML = r"""<!DOCTYPE html>
     background: var(--accent-soft);
   }
   .row.is-muted {
-    opacity: 0.72;
+    opacity: 0.68;
+  }
+  .row.is-auto {
+    background: var(--surface-soft);
+    border-color: transparent;
+    padding: 6px 10px;
+  }
+  .row.is-auto .row-label {
+    color: var(--text-dim);
+    font-weight: 500;
+  }
+  .auto-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    color: var(--text-dim);
+    font-weight: 500;
+  }
+  .auto-span {
+    font-size: 11.5px;
+    padding: 1px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--line-soft);
+    color: var(--text-dim);
+    opacity: 0.85;
   }
   .row.is-muted:hover,
   .row.is-muted:focus-within {
@@ -351,16 +376,24 @@ function render(s) {
   const activeEl = document.activeElement;
   const activeKey = (activeEl && activeEl.dataset && activeEl.dataset.cellKey) ? activeEl.dataset.cellKey : '';
   const list = $('listCard');
+  const rows = s.rows || [];
+  const nextKeys = new Set(rows.map(r => (r.merged ? 'm:' : 's:') + String(r.h) + ':' + (r.span || 1)));
+  list.querySelectorAll('.row').forEach(r => {
+    if (!nextKeys.has(r.dataset.key)) r.remove();
+  });
   const existing = new Map();
-  list.querySelectorAll('.row').forEach(r => existing.set(r.dataset.row, r));
+  list.querySelectorAll('.row').forEach(r => existing.set(r.dataset.key, r));
+  let prevEl = null;
 
-  (s.rows || []).forEach(rowData => {
+  rows.forEach(rowData => {
     const h = String(rowData.h);
-    let rowEl = existing.get(h);
+    const key = (rowData.merged ? 'm:' : 's:') + h + ':' + (rowData.span || 1);
+    let rowEl = existing.get(key);
     if (!rowEl) {
       rowEl = document.createElement('div');
       rowEl.className = 'row';
       rowEl.dataset.row = h;
+      rowEl.dataset.key = key;
       const lbl = document.createElement('div');
       lbl.className = 'row-label';
       const cells = document.createElement('div');
@@ -369,14 +402,41 @@ function render(s) {
       rowEl.appendChild(cells);
       list.appendChild(rowEl);
     }
+    rowEl.dataset.hours = (rowData.hours || [rowData.h]).join(',');
+    if (prevEl) {
+      if (prevEl.nextSibling !== rowEl) list.insertBefore(rowEl, prevEl.nextSibling);
+    } else if (list.firstChild !== rowEl) {
+      list.insertBefore(rowEl, list.firstChild);
+    }
+    prevEl = rowEl;
+
     const lbl = rowEl.firstChild;
     lbl.textContent = rowData.label || '';
     lbl.className = 'row-label' + (rowData.label_tone ? ' ' + rowData.label_tone : '');
     const isNow = rowData.label_tone === 'accent';
+    const isAuto = !!rowData.merged || !!rowData.auto_single;
     rowEl.classList.toggle('is-now', isNow);
+    rowEl.classList.toggle('is-auto', isAuto && !isNow);
     rowEl.classList.toggle('is-muted', !isNow && rowData.label_tone !== 'active');
 
     const cellsEl = rowEl.lastChild;
+    if (isAuto && !isNow) {
+      cellsEl.replaceChildren();
+      const pill = document.createElement('div');
+      pill.className = 'auto-pill';
+      const txt = document.createElement('span');
+      txt.textContent = rowData.auto_text || '';
+      pill.appendChild(txt);
+      if (rowData.merged && rowData.span >= 2) {
+        const spanEl = document.createElement('span');
+        spanEl.className = 'auto-span';
+        spanEl.textContent = rowData.span + ' 小时';
+        pill.appendChild(spanEl);
+      }
+      cellsEl.appendChild(pill);
+      return;
+    }
+    if (cellsEl.querySelector('.auto-pill')) cellsEl.replaceChildren();
     const cells = rowData.cells || [];
     while (cellsEl.children.length > cells.length) {
       cellsEl.removeChild(cellsEl.lastChild);
@@ -430,7 +490,8 @@ function render(s) {
 
   if (typeof s.scroll_seq === 'number' && s.scroll_seq !== pendingScrollSeq) {
     pendingScrollSeq = s.scroll_seq;
-    const targetRow = list.querySelector(`.row[data-row="${s.scroll_row}"]`);
+    const sr = String(s.scroll_row);
+    const targetRow = [...list.querySelectorAll('.row')].find(r => (r.dataset.hours || r.dataset.row).split(',').includes(sr));
     if (targetRow) {
       targetRow.scrollIntoView({block: 'center', behavior: 'auto'});
     }

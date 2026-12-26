@@ -10,6 +10,7 @@ import android.provider.Settings as SysSettings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -19,6 +20,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
@@ -132,18 +135,74 @@ fun AlarmSettings() {
 
     OitCard {
         Text(tr("⏰  闹钟"), fontWeight = FontWeight.Bold, color = o.text)
-        AlarmSwitch(tr("开启 (每天重复)"), a.on) { a.set(on = it) }
-        Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(tr("时间"), color = o.text, modifier = Modifier.weight(1f))
-            PlainButton(a.time) {
-                val (h, m) = a.hm()
-                TimePickerDialog(ctx, { _, hh, mm -> a.set(time = "%d:%02d".format(hh, mm)) }, h, m, true).show()
+        val me = comm.device()
+        val coActive = comm.coAlarmPid().isNotEmpty() && (me.isEmpty() || me in comm.coAlarmDevs())
+        val mode = when {
+            coActive -> "co"
+            a.on -> "fixed"
+            else -> "off"
+        }
+        val personas = remember(comm.version) {
+            comm.listPersonas().map { com.obliphur.oit.core.Comm.pidOf(it) to comm.personaTitle(it) }
+        }
+        fun leaveCo() {
+            if (comm.coAlarmPid().isNotEmpty() && me in comm.coAlarmDevs()) {
+                val rest = comm.coAlarmDevs().filter { it != me }
+                if (rest.isNotEmpty()) comm.setCoAlarmDevs(rest) else comm.setCoAlarm("")
             }
         }
-        if (coFn != null) Dim(tr("共时闹钟已开启: 本机按「{name}」的起床时间响铃 (在 沟通 → ⏰ 里设置), 上面的开关和时间现在不生效; 铃声和音量照这里的设置.",
-            "name" to comm.coAlarmName()), size = 13, color = o.accent, modifier = Modifier.padding(top = 4.dp))
+        Column(Modifier.padding(top = 6.dp)) {
+            Segmented(
+                listOf("off" to tr("关闭"), "fixed" to tr("固定时间"), "co" to tr("共时闹钟")),
+                mode,
+            ) { next ->
+                when (next) {
+                    "off" -> { a.set(on = false); leaveCo() }
+                    "fixed" -> { a.set(on = true); leaveCo() }
+                    "co" -> {
+                        a.set(on = false)
+                        val pid = comm.coAlarmPid().ifEmpty { personas.firstOrNull()?.first.orEmpty() }
+                        if (pid.isEmpty()) core.toast(tr("还没有可选的人设"), "warn")
+                        else {
+                            val devs = comm.coAlarmDevs().toMutableList()
+                            if (me.isNotEmpty() && me !in devs) devs.add(me)
+                            comm.setCoAlarm(pid, devs)
+                        }
+                    }
+                }
+            }
+        }
+        if (mode == "fixed") {
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(tr("时间"), color = o.text, modifier = Modifier.weight(1f))
+                PlainButton(a.time) {
+                    val (h, m) = a.hm()
+                    TimePickerDialog(ctx, { _, hh, mm -> a.set(time = "%d:%02d".format(hh, mm)) }, h, m, true).show()
+                }
+            }
+        } else if (mode == "co") {
+            var pOpen by remember { mutableStateOf(false) }
+            val curName = personas.firstOrNull { it.first == comm.coAlarmPid() }?.second ?: comm.coAlarmName().ifEmpty { tr("选择人设") }
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(tr("跟随人设"), color = o.text, modifier = Modifier.weight(1f))
+                Box {
+                    TextButton({ pOpen = true }) { Text("▾  $curName", color = o.text) }
+                    DropdownMenu(pOpen, { pOpen = false }) {
+                        for ((pid, label) in personas) DropdownMenuItem(
+                            text = { Text(label, color = if (pid == comm.coAlarmPid()) o.accent else o.text) },
+                            onClick = {
+                                pOpen = false
+                                val devs = comm.coAlarmDevs().toMutableList()
+                                if (me.isNotEmpty() && me !in devs) devs.add(me)
+                                comm.setCoAlarm(pid, devs)
+                            },
+                        )
+                    }
+                }
+            }
+        }
         val status = a.statusText(now, coFn, comm.coAlarmName())
-        Dim(status.ifEmpty { tr("这个对象的日程里没有起床时间, 共时闹钟不会响.") }, size = 13, modifier = Modifier.padding(top = 4.dp))
+        Dim(status.ifEmpty { tr("当前人设的日程里没有起床时间") }, size = 13, modifier = Modifier.padding(top = 6.dp))
         if (Build.VERSION.SDK_INT >= 31 && !ctx.getSystemService(android.app.AlarmManager::class.java).canScheduleExactAlarms()) {
             Dim(tr("未允许精确闹钟: 熄屏后可能不能准点响铃."), size = 13, color = o.warn, modifier = Modifier.padding(top = 4.dp))
             PlainButton(tr("允许精确闹钟")) {

@@ -42,29 +42,48 @@ class _Page:
     def _button(self, key, label, action, disabled=False):
         self._row(label, '', 'button', key, action, disabled=disabled)
 
+    def _alarm_mode(self):
+        p = self.owner
+        a = p.alarm
+        comm = getattr(p, 'comm', None)
+        if comm is not None and comm.co_alarm_pid() and comm.device() in comm.co_alarm_devs():
+            return 'co'
+        return 'fixed' if a.cfg['on'] else 'off'
+
     def _alarm(self):
         p = self.owner
         a, r = p.alarm, p.ringer
         cfg = a.cfg
+        comm = getattr(p, 'comm', None)
+        mode = self._alarm_mode()
         self._section('⏰  闹钟')
-        self._row('开启 (每天重复)', '1' if cfg['on'] else '0', 'toggle', 'alarm.on',
-                  lambda v: a.set(on=v == '1'))
-        self._row('时间 (HH:MM)', alarm.fmt_hm(*a.hm()), 'text', 'alarm.time', self._time)
+        mode_opts = [['off', tr('关闭')], ['fixed', tr('固定时间')]]
+        if comm is not None:
+            mode_opts.append(['co', tr('共时闹钟')])
+        self._row('闹钟模式', mode, 'select', 'alarm.mode', self._set_mode, options=mode_opts)
         now = datetime.now()
-        co = p._co_alarm_fn()
-        if co is not None:
-            self._row('共时闹钟', tr('本机按「{name}」的起床时间响铃 (在 沟通 → ⏰ 里设置), 上面的开关和时间现在不生效; 铃声和音量照这里的设置.',
-                                  name=p.comm.co_alarm_name()))
-            at = co(now)
-            status = tr('这个对象的日程里没有起床时间, 共时闹钟不会响.')
-        else:
+        at = None
+        if mode == 'fixed':
+            self._row('时间 (HH:MM)', alarm.fmt_hm(*a.hm()), 'text', 'alarm.time', self._time)
             at = a.next_ring(now)
             status = tr('闹钟已关闭')
+        elif mode == 'co' and comm is not None:
+            from comm import comm_persona
+            personas = [
+                [comm_persona.pid_of(name), comm_persona.persona_title(name)]
+                for name in comm_persona.list_personas(comm.personas)
+            ]
+            cur_pid = comm.co_alarm_pid()
+            if personas:
+                self._row('跟随人设', cur_pid, 'select', 'alarm.co_persona', self._set_co_persona, options=personas)
+            co = p._co_alarm_fn()
+            at = co(now) if co is not None else None
+            status = tr('当前人设的日程里没有起床时间')
+        else:
+            status = tr('已关闭')
         if at is not None:
-            status = tr('下一次: {day} {t}', day=alarm.day_word(at, now), t=f'{at:%H:%M}')
-        self._row('状态', status)
-
-        self._section('🔔  铃声')
+            status = tr('{day} {t}', day=alarm.day_word(at, now), t=f'{at:%H:%M}')
+        self._row('下一次响铃', status)
         self._row('铃声', cfg['tone'], 'select', 'alarm.tone', self._tone,
                   options=[[key, tr(label)] for key, label in alarm.TONES])
         if cfg['tone'] == 'custom':
@@ -74,9 +93,55 @@ class _Page:
             self._button('alarm.stop', '■ 停止', r.stop)
         else:
             self._button('alarm.preview', '▶ 试听', self._preview, disabled=r is None)
-        self._row('铃声会循环播放, 直到你在弹窗里关掉 (最多 5 分钟). 睡眠中也会响.')
-        self._section('🔊  音量')
         self._row('音量 (%)', str(cfg['volume']), 'text', 'alarm.volume', self._volume)
+
+    def _set_mode(self, mode):
+        p = self.owner
+        a = p.alarm
+        comm = getattr(p, 'comm', None)
+        me = comm.device() if comm is not None else ''
+        if mode == 'off':
+            a.set(on=False)
+            if comm is not None and comm.co_alarm_pid() and me in comm.co_alarm_devs():
+                rest = [d for d in comm.co_alarm_devs() if d != me]
+                if rest:
+                    comm.set_co_alarm_devs(rest)
+                else:
+                    comm.set_co_alarm('')
+        elif mode == 'fixed':
+            a.set(on=True)
+            if comm is not None and comm.co_alarm_pid() and me in comm.co_alarm_devs():
+                rest = [d for d in comm.co_alarm_devs() if d != me]
+                if rest:
+                    comm.set_co_alarm_devs(rest)
+                else:
+                    comm.set_co_alarm('')
+        elif mode == 'co' and comm is not None:
+            from comm import comm_persona
+            a.set(on=False)
+            pid = comm.co_alarm_pid()
+            if not pid:
+                names = comm_persona.list_personas(comm.personas)
+                pid = comm_persona.pid_of(names[0]) if names else ''
+            if not pid:
+                toast.warn(tr('还没有可选的人设'))
+                return False
+            devs = list(comm.co_alarm_devs())
+            if me and me not in devs:
+                devs.append(me)
+            comm.set_co_alarm(pid, devs)
+        else:
+            return False
+
+    def _set_co_persona(self, pid):
+        comm = getattr(self.owner, 'comm', None)
+        if comm is None or not pid:
+            return False
+        me = comm.device()
+        devs = list(comm.co_alarm_devs())
+        if me and me not in devs:
+            devs.append(me)
+        comm.set_co_alarm(pid, devs)
 
     def _time(self, value):
         hm = alarm.parse_hm(value)
@@ -115,60 +180,74 @@ class _Page:
     def _sync(self):
         p = self.owner
         s = p.sync
-        self._section('🔗  设备同步')
-        self._row('本机', tr('{name} · 端口 {port}', name=s.my_name, port=s.port or '-'))
-        if not _proxy():
-            self._row('两端都使用 Proxy 断网方式时才能同步.')
-        fw = getattr(s, 'firewall', None) or {}
-        if fw.get('blockers'):
-            self._row('Windows 防火墙里有阻止 Python 入站连接的规则, 其他设备连不进本机', ', '.join(fw['blockers'][:4]))
-        elif fw.get('error'):
-            self._row('没能在 Windows 防火墙里放行同步端口', fw['error'][:120])
-        self._button('sync.discover', '🔍 寻找设备', partial(_discover, s))
-        self._row('设备地址', getattr(p, '_sync_address', ''), 'text', 'sync.address', self._address)
-        self._button('sync.connect', '按地址连接', self._connect)
-
         peers = s.peers()
         outgoing = (s.outgoing or {}).copy()
         busy = outgoing.get('state') in ('connecting', 'waiting')
-        # 按设备显示操作，不用列表下标；发现线程更新地址后旧按钮自动失效。
-        for pid, d in s.found.copy().items():
-            if not pid or pid in peers or pid == s.my_id or pid != d.get('id'):
-                continue
-            addr, port = d['addr'], d['port']
-            if not _endpoint(addr, port):
-                continue
-            key = _token(pid, addr, port, d['name'])
-            info = f'{addr}:{port}'
-            if d.get('net_mode') not in ('proxy', 'proxy_all'):
-                info += '  · ' + tr('不是 Proxy 模式')
-            self._row(f"{d['name']} ({d['platform']})", info)
-            self._button('sync.local.' + key, '绑定 · 本机为母端', partial(self._pair, pid, d, True), busy)
-            self._button('sync.remote.' + key, '绑定 · 对方为母端', partial(self._pair, pid, d, False), busy)
-        text = _pair_status(outgoing)
-        if text:
-            self._row('绑定状态', text)
-        if busy:
-            self._button('sync.cancel', '取消', s.cancel_pairing)
+        adding = not peers or busy or bool(getattr(p, '_sync_adding', False))
+        managing = bool(getattr(p, '_sync_managing', False))
+        fw = getattr(s, 'firewall', None) or {}
+        has_err = any(bool(peer.get('last_err')) for peer in peers.values())
 
-        self._row('已绑定的设备', str(len(peers)))
-        status = {st['id']: st for st in s.peer_status()}
-        now = datetime.now().timestamp() * 1000
-        for pid, peer in peers.items():
-            role = '母端' if peer.get('mother') == pid else ('本机是母端' if peer.get('mother') == s.my_id else '')
-            at = s.unbind_at(pid)
-            if at:
-                when = tr('将在 {t} 解除绑定', t=datetime.fromtimestamp(at / 1000).strftime('%m-%d %H:%M'))
-            else:
-                when = sync_state_text(peer.get('last_err'), peer.get('last_ok') or 0)
-            st = status.get(pid, {})
-            live = ''
-            if now - float(st.get('ts', 0)) < 60_000:
-                live = {'running': tr('专注中…'), 'break': tr('休息中 ☕')}.get(st.get('timer'), '')
-            self._row(f"{peer['name']} ({peer['platform']})", '  ·  '.join(filter(None, (role, when, live))))
-            key = _token(pid, peer.get('paired_at'), at)
-            self._button('sync.unpair.' + key, '取消解除绑定' if at else '解除绑定', partial(self._unpair, pid, peer, at))
-        self._button('sync.now', '立即同步', s.sync_now, disabled=not peers)
+        self._section('🔗  设备同步')
+        if not _proxy():
+            self._row('两端都使用 Proxy 断网方式时才能同步.')
+        if fw.get('blockers'):
+            self._row('防火墙阻止 Python 入站连接', ', '.join(fw['blockers'][:4]))
+        elif fw.get('error'):
+            self._row('防火墙放行失败', fw['error'][:120])
+
+        if peers:
+            status = {st['id']: st for st in s.peer_status()}
+            now = datetime.now().timestamp() * 1000
+            for pid, peer in peers.items():
+                role = '母端' if peer.get('mother') == pid else ('本机是母端' if peer.get('mother') == s.my_id else '')
+                at = s.unbind_at(pid)
+                if at:
+                    when = tr('将在 {t} 解除绑定', t=datetime.fromtimestamp(at / 1000).strftime('%m-%d %H:%M'))
+                else:
+                    when = sync_state_text(peer.get('last_err'), peer.get('last_ok') or 0)
+                st = status.get(pid, {})
+                live = ''
+                if now - float(st.get('ts', 0)) < 60_000:
+                    live = {'running': tr('专注中'), 'break': tr('休息中')}.get(st.get('timer'), '')
+                self._row(f"{peer['name']}", '  ·  '.join(filter(None, (role, when, live))))
+                if managing:
+                    key = _token(pid, peer.get('paired_at'), at)
+                    self._button('sync.unpair.' + key, '取消解除绑定' if at else '解除绑定', partial(self._unpair, pid, peer, at))
+            if has_err or managing:
+                self._button('sync.now', '立即同步', s.sync_now)
+            self._button('sync.toggle_add', '收起添加' if adding else '添加设备', self._toggle_add)
+            self._button('sync.toggle_manage', '完成管理' if managing else '管理', self._toggle_manage)
+
+        if adding:
+            self._row('本机', tr('{name} · 端口 {port}', name=s.my_name, port=s.port or '-'))
+            self._button('sync.discover', '寻找设备', partial(_discover, s))
+            self._row('设备地址', getattr(p, '_sync_address', ''), 'text', 'sync.address', self._address)
+            self._button('sync.connect', '手动连接', self._connect)
+            for pid, d in s.found.copy().items():
+                if not pid or pid in peers or pid == s.my_id or pid != d.get('id'):
+                    continue
+                addr, port = d['addr'], d['port']
+                if not _endpoint(addr, port):
+                    continue
+                key = _token(pid, addr, port, d['name'])
+                info = f'{addr}:{port}'
+                if d.get('net_mode') not in ('proxy', 'proxy_all'):
+                    info += '  · ' + tr('不是 Proxy 模式')
+                self._row(f"{d['name']} ({d['platform']})", info)
+                self._button('sync.local.' + key, '绑定 · 本机为母端', partial(self._pair, pid, d, True), busy)
+                self._button('sync.remote.' + key, '绑定 · 对方为母端', partial(self._pair, pid, d, False), busy)
+            text = _pair_status(outgoing)
+            if text:
+                self._row('绑定状态', text)
+            if busy:
+                self._button('sync.cancel', '取消', s.cancel_pairing)
+
+    def _toggle_add(self):
+        self.owner._sync_adding = not bool(getattr(self.owner, '_sync_adding', False))
+
+    def _toggle_manage(self):
+        self.owner._sync_managing = not bool(getattr(self.owner, '_sync_managing', False))
 
     def _address(self, value):
         value = value.strip()

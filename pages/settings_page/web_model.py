@@ -151,8 +151,9 @@ class SettingsModel(SettingsPage):
         if self.updater is not None:
             yield 'basic', 'check', '检查更新', '版本'
         if self.alarm is not None:
-            for key, label in [('on', '开启闹钟'), ('time', '闹钟时间'), ('tone', '铃声'), ('volume', '音量')]:
-                yield 'alarm', 'alarm.' + key, label, ''
+            for key, label in [('mode', '闹钟模式'), ('time', '闹钟时间'), ('co_persona', '共时闹钟人设'),
+                               ('tone', '铃声'), ('volume', '音量')]:
+                yield 'alarm', 'alarm.' + key, label, '共时闹钟 闹钟'
         if self.comm is not None:
             from .web_comm import _MODELS
             yield 'models', 'models.api', '新增/修改 AI 配置', 'API'
@@ -166,15 +167,16 @@ class SettingsModel(SettingsPage):
                                ('room_npc_idle_min', '注意力半衰期'), ('show_avatar', '显示头像')]:
                 yield 'comm', key, label, '高级参数' if key.startswith('room_npc_') and key != 'room_npc_chat' else ''
             yield 'extra', 'voice.settings', 'AI 语音配置', ''
-        yield 'basic', 'external.choose', '外部软件安装位置', ''
-        yield 'record', 'camera.pick', '选择摄像头', '录像 目光'
+        yield 'extra', 'external.choose', '外部软件安装位置', '公共安装目录 组件管理'
+        yield 'record', 'camera.pick', '选择摄像头', '录像 目光 刻痕 设备'
         yield 'floating', 'floating.hotkey', '悬浮工具箱快捷键', '热键 网页工具 小工具 计时器'
         yield 'floating', 'floating.size', '悬浮窗默认大小', ''
-        yield 'floating', 'floating.timer', '悬浮计时器', '计时器 自启动 正计时 倒计时'
-        for key, label in [('lasso.open', 'Process Lasso'), ('java.install', 'Android 构建 Java'),
-                           ('obsidian.choose', 'Obsidian'), ('semantic.folder', '本地语义检索'),
-                           ('eng_tts.engine', '英语语音'), ('music.all', '音乐工具')]:
-            yield 'extra', key, label, 'Edge Kokoro Piper 朗读' if key == 'eng_tts.engine' else ''
+        yield 'floating', 'floating.timer.autostart', '自动启动悬浮计时器', '计时器 自启动 正计时 倒计时'
+        for key, label in [('comp.lasso', 'Process Lasso'), ('comp.java', 'Android 构建 Java'),
+                           ('comp.cli', '订阅 CLI'), ('comp.obsidian', 'Obsidian'),
+                           ('comp.semantic', '本地语义检索'), ('comp.eng_tts', '英语语音'),
+                           ('comp.music', '音乐工具')]:
+            yield 'extra', key, label, '组件管理 Edge Kokoro Piper 朗读' if key == 'comp.eng_tts' else '组件管理'
 
     def web_model(self):
         cards = self._basic() if self._tab == 'basic' else []
@@ -513,6 +515,7 @@ function renderCard(box,c){
   let host=box;
   if(c.collapsible){
     const det=add(box,'details','st-details');
+    if(c.open)det.open=true;
     add(det,'summary','',c.title||'更多选项');
     host=det;
   }

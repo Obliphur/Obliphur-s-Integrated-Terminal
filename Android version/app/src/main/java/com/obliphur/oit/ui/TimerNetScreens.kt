@@ -374,41 +374,41 @@ fun TimerScreen() {
             }
         }
 
-        // 主操作区: 开始/结束专注占视觉主角, 暂停/休息规整排列在其下方
+        // 根据当前状态动态呈现可用操作，保持计时器页安静留白。
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            val busy = outing != null || away != null
+            val outingBtnText = when (outingName) {
+                "上学" -> if (busy) tr("🚪  结束上学") else tr("🚪  上学")
+                "工作" -> if (busy) tr("🚪  结束工作") else tr("🚪  工作")
+                else -> if (busy) tr("🚪  结束外出") else tr("🚪  外出")
+            }
             if (outing != null) {
-                PrimaryHeroButton(tr("🚪  外出中"), enabled = false, modifier = Modifier.fillMaxWidth()) {}
-                SecondaryHeroButton(tr("☕  开始休息"), enabled = false, modifier = Modifier.fillMaxWidth()) {}
+                PrimaryHeroButton(outingBtnText, modifier = Modifier.fillMaxWidth()) { askEnd = true }
             } else {
                 val locked = t.breakLocked
                 when (t.state) {
                     TState.RUNNING -> {
-                        PrimaryHeroButton(tr("■  结束专注"), modifier = Modifier.fillMaxWidth()) { t.onAction() }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            SecondaryHeroButton(
-                                tr(if (t.focusPaused) "▶  继续专注" else "⏸  暂停专注"),
-                                modifier = Modifier.weight(1f),
-                            ) { t.toggleFocusPause() }
-                            SecondaryHeroButton(
-                                tr("☕  开始休息"),
-                                enabled = false,
-                                modifier = Modifier.weight(1f),
-                                mark = prescriptMark("break"),
-                            ) {}
-                        }
+                        PrimaryHeroButton(
+                            tr(if (t.focusPaused) "▶  继续专注" else "⏸  暂停专注"),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { t.toggleFocusPause() }
+                        SecondaryHeroButton(
+                            tr("■  结束专注"),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { t.onAction() }
                     }
                     TState.ON_BREAK -> {
-                        PrimaryHeroButton(
-                            tr("▶  开始专注"),
-                            enabled = !locked,
-                            modifier = Modifier.fillMaxWidth(),
-                            mark = prescriptMark("focus"),
-                        ) { t.onAction() }
-                        SecondaryHeroButton(
-                            tr("⏸  暂停休息"),
-                            enabled = !locked,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { t.onBreakButton() }
+                        if (!locked) {
+                            PrimaryHeroButton(
+                                tr("■  结束休息"),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { t.onBreakButton() }
+                            SecondaryHeroButton(
+                                tr("▶  开始专注"),
+                                modifier = Modifier.fillMaxWidth(),
+                                mark = prescriptMark("focus"),
+                            ) { t.onAction() }
+                        }
                     }
                     TState.IDLE -> {
                         PrimaryHeroButton(
@@ -416,40 +416,31 @@ fun TimerScreen() {
                             modifier = Modifier.fillMaxWidth(),
                             mark = prescriptMark("focus"),
                         ) { t.onAction() }
-                        SecondaryHeroButton(
-                            tr("☕  开始休息"),
-                            enabled = t.breakCarry > 0,
-                            modifier = Modifier.fillMaxWidth(),
-                            mark = prescriptMark("break"),
-                        ) { t.onBreakButton() }
+                        if (t.breakCarry > 0) {
+                            SecondaryHeroButton(
+                                tr("☕  开始休息"),
+                                modifier = Modifier.fillMaxWidth(),
+                                mark = prescriptMark("break"),
+                            ) { t.onBreakButton() }
+                        }
+                        if (!core.contract.active || busy) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                if (!core.contract.active) SubtleActionButton(
+                                    tr("😴  睡眠"),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    t.startSleep().let { err -> if (err.isNotEmpty()) core.toast(err, "warn") }
+                                }
+                                SubtleActionButton(
+                                    outingBtnText,
+                                    modifier = Modifier.weight(1f),
+                                ) { if (busy) askEnd = true else askOuting = true }
+                            }
+                        }
                     }
                 }
             }
         }
-
-        // 次要生活动作: 轻量等宽对齐, 不抢主操作视线
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            // 睡眠 (MECHANICS 23): 盖住整个界面, 只剩一个"起床"; 只有空闲 (不在专注 / 休息 / 合约 / 外出) 时能按
-            if (outing == null) SubtleActionButton(
-                tr("😴  睡眠"),
-                enabled = t.state == TState.IDLE && !core.contract.active,
-                modifier = Modifier.weight(1f),
-            ) {
-                t.startSleep().let { err -> if (err.isNotEmpty()) core.toast(err, "warn") }
-            }
-            // 外出 (MECHANICS 21): 三种行为模式都有; 外出中变成"结束…"
-            val busy = outing != null || away != null
-            SubtleActionButton(
-                when (outingName) {
-                    "上学" -> if (busy) tr("🚪  结束上学") else tr("🚪  上学")
-                    "工作" -> if (busy) tr("🚪  结束工作") else tr("🚪  工作")
-                    else -> if (busy) tr("🚪  结束外出") else tr("🚪  外出")
-                },
-                modifier = Modifier.weight(1f),
-            ) { if (busy) askEnd = true else askOuting = true }
-        }
-
-        Flavor(tr("在第二段区间内 学的时间越长得到的休息时间越长.请尽量长时间地专注."), Modifier.padding(top = 12.dp))
     }
     if (askOuting) {
         AlertDialog(

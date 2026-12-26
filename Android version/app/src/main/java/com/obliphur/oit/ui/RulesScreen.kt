@@ -256,6 +256,8 @@ fun SyncCard() {
     var addr by rememberSaveable { mutableStateOf("") }
     var askMother by remember { mutableStateOf<com.obliphur.oit.sync.Found?>(null) }
     var askUnpair by remember { mutableStateOf<String?>(null) }
+    var adding by rememberSaveable { mutableStateOf(false) }
+    var managing by rememberSaveable { mutableStateOf(false) }
     val proxyOn = core.netMode() == "proxy"
     var ip by remember { mutableStateOf("") }
     val lifecycle = LocalLifecycleOwner.current
@@ -269,89 +271,105 @@ fun SyncCard() {
     }
     Heading(tr("🔗  设备同步"))
     OitCard {
-        Dim(tr("本机: {name} · 端口 {port}", "name" to s.myName, "port" to s.port) + if (ip.isNotEmpty()) "  $ip" else "", size = 13)
+        val peers = s.peers()
+        val busyPair = s.outgoing?.state in setOf("connecting", "waiting")
+        val showAdd = peers.isEmpty() || busyPair || adding
+        val hasErr = peers.values.any { it.optString("last_err").isNotEmpty() }
         if (!proxyOn) Dim(tr("两端都使用 Proxy 断网方式时才能同步."), size = 13, color = o.warn)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
-            PlainButton(tr("🔍 寻找设备")) {
-                core.toast(tr("正在寻找同一局域网里的 OIT…"))
-                scope.launch(Dispatchers.IO) { runCatching { s.discover() } }
-            }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(addr, { addr = it }, singleLine = true, modifier = Modifier.weight(1f),
-                placeholder = { Text("192.168.1.5:17930", color = o.dim) })
-            TextButton({
-                val host = addr.substringBefore(':').trim()
-                val port = addr.substringAfter(':', "17930").trim().toIntOrNull() ?: 17930
-                if (host.isNotEmpty()) scope.launch(Dispatchers.IO) {
-                    try {
-                        val d = s.hello(host, port)
-                        s.noteFound(d, host)
-                    } catch (e: Exception) {
-                        withContext(Dispatchers.Main) { core.toast(tr("连接失败: {e}", "e" to syncErrorText(e.message ?: e.toString())), "warn") }
+
+        if (peers.isNotEmpty()) {
+            val now = System.currentTimeMillis()
+            val live = s.peerStatus().associate { it.first to it.third }
+            for ((pid, p) in peers) {
+                val role = when (p.optString("mother")) {
+                    pid -> tr("母端")
+                    s.myId -> tr("本机是母端")
+                    else -> ""
+                }
+                val err = p.optString("last_err")
+                val okAt = p.optLong("last_ok")
+                val whenText = syncStateText(err, okAt)
+                val st = live[pid]?.takeIf { now - it.optLong("ts") < 60_000 }
+                val busy = when (st?.optString("timer")) { "running" -> tr("专注中"); "break" -> tr("休息中"); else -> "" }
+                val unbindAt = s.unbindAt(pid)
+                val planText = unbindAt?.let {
+                    tr("将在 {t} 解除绑定", "t" to java.time.LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(it),
+                        java.time.ZoneId.systemDefault()).format(com.obliphur.oit.core.Fmt.MDHM))
+                } ?: ""
+                Column(Modifier.padding(vertical = 4.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(p.optString("name"), color = o.text, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                        Dim(listOf(role, whenText, busy).filter { it.isNotEmpty() }.joinToString(" · "), size = 12,
+                            color = if (err.isNotEmpty()) o.warn else o.dim)
+                    }
+                    if (planText.isNotEmpty()) Dim(planText, size = 12, color = o.warn)
+                    if (managing) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
+                            if (unbindAt != null) PlainButton(tr("✕  取消解除绑定")) {
+                                s.cancelUnbind(pid)
+                                OitApp.instance.core.toast(tr("已取消解除绑定."))
+                            }
+                            else PlainButton(tr("解除绑定")) { askUnpair = pid }
+                        }
                     }
                 }
-            }) { Text(tr("按地址连接"), color = o.accent) }
-        }
-        val peers = s.peers()
-        for (f in s.found.values.filter { it.id !in peers }.sortedBy { it.name }) {
-            Column(Modifier.padding(vertical = 4.dp)) {
-                Text("${f.name} (${f.platform})  ${f.addr}:${f.port}", color = o.text, fontSize = 14.sp)
-                if (f.netMode != "proxy") Dim(tr("不是 Proxy 模式"), size = 12, color = o.warn)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AccentButton(tr("绑定 · 本机为母端"), enabled = proxyOn) { s.startPairing(f.addr, f.port, true) }
-                    PlainButton(tr("绑定 · 对方为母端"), enabled = proxyOn) { askMother = f }
-                }
+            }
+            if (managing) UninstallGuardRow()
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
+                PlainButton(if (showAdd) tr("收起添加") else tr("添加设备")) { adding = !adding }
+                PlainButton(if (managing) tr("完成管理") else tr("管理")) { managing = !managing }
+                if (hasErr || managing) PlainButton(tr("立即同步")) { s.syncNow() }
             }
         }
-        s.outgoing?.let { og ->
-            val text = when (og.state) {
-                "connecting" -> tr("正在连接…")
-                "waiting" -> tr("配对码 {code} · 请在 {name} 上确认", "code" to og.code, "name" to og.name)
-                "accepted" -> tr("已绑定 {name}.", "name" to og.name)
-                "rejected" -> tr("对方拒绝了绑定.")
-                "timeout" -> tr("对方没有在 2 分钟内确认.")
-                "cancelled" -> tr("已取消.")
-                else -> tr("绑定失败: {e}", "e" to syncErrorText(og.error))
+
+        if (showAdd) {
+            if (peers.isNotEmpty()) androidx.compose.material3.HorizontalDivider(color = o.border.copy(alpha = 0.55f), modifier = Modifier.padding(vertical = 8.dp))
+            Dim(tr("本机: {name} · 端口 {port}", "name" to s.myName, "port" to s.port) + if (ip.isNotEmpty()) "  $ip" else "", size = 13)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
+                PlainButton(tr("寻找设备")) {
+                    core.toast(tr("正在寻找同一局域网里的 OIT…"))
+                    scope.launch(Dispatchers.IO) { runCatching { s.discover() } }
+                }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(text, color = o.accent, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                if (og.state == "connecting" || og.state == "waiting") TextButton({ s.cancelPairing() }) { Text(tr("取消"), color = o.dim) }
-            }
-        }
-        Text(tr("已绑定的设备"), color = o.text, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.padding(top = 10.dp))
-        if (peers.isEmpty()) Dim(tr("没有"))
-        if (peers.isNotEmpty()) UninstallGuardRow()
-        val now = System.currentTimeMillis()
-        val live = s.peerStatus().associate { it.first to it.third }
-        for ((pid, p) in peers) {
-            val role = when (p.optString("mother")) {
-                pid -> tr("母端")
-                s.myId -> tr("本机是母端")
-                else -> ""
-            }
-            val err = p.optString("last_err")
-            val okAt = p.optLong("last_ok")
-            val whenText = syncStateText(err, okAt)
-            val st = live[pid]?.takeIf { now - it.optLong("ts") < 60_000 }
-            val busy = when (st?.optString("timer")) { "running" -> tr("专注中…"); "break" -> tr("休息中 ☕"); else -> "" }
-            // 解除绑定 (MECHANICS 15.1): UNBIND_FREE 时立即解除 (本机数据不动); 否则冷静期 120 小时, 期间可以取消
-            val unbindAt = s.unbindAt(pid)
-            val planText = unbindAt?.let {
-                tr("将在 {t} 解除绑定", "t" to java.time.LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(it),
-                    java.time.ZoneId.systemDefault()).format(com.obliphur.oit.core.Fmt.MDHM))
-            } ?: ""
-            Column(Modifier.padding(vertical = 4.dp)) {
-                Text("${p.optString("name")} (${p.optString("platform")})", color = o.text)
-                Dim(listOf(role, whenText, busy, planText).filter { it.isNotEmpty() }.joinToString("  ·  "), size = 12,
-                    color = if (err.isNotEmpty()) o.warn else o.dim)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PlainButton(tr("立即同步")) { s.syncNow() }
-                    if (unbindAt != null) PlainButton(tr("✕  取消解除绑定")) {
-                        s.cancelUnbind(pid)
-                        OitApp.instance.core.toast(tr("已取消解除绑定."))
+                OutlinedTextField(addr, { addr = it }, singleLine = true, modifier = Modifier.weight(1f),
+                    placeholder = { Text("192.168.1.5:17930", color = o.dim) })
+                TextButton({
+                    val host = addr.substringBefore(':').trim()
+                    val port = addr.substringAfter(':', "17930").trim().toIntOrNull() ?: 17930
+                    if (host.isNotEmpty()) scope.launch(Dispatchers.IO) {
+                        try {
+                            val d = s.hello(host, port)
+                            s.noteFound(d, host)
+                        } catch (e: Exception) {
+                            withContext(Dispatchers.Main) { core.toast(tr("连接失败: {e}", "e" to syncErrorText(e.message ?: e.toString())), "warn") }
+                        }
                     }
-                    else PlainButton(tr("解除绑定")) { askUnpair = pid }
+                }) { Text(tr("手动连接"), color = o.accent) }
+            }
+            for (f in s.found.values.filter { it.id !in peers }.sortedBy { it.name }) {
+                Column(Modifier.padding(vertical = 4.dp)) {
+                    Text("${f.name} (${f.platform})  ${f.addr}:${f.port}", color = o.text, fontSize = 14.sp)
+                    if (f.netMode != "proxy") Dim(tr("不是 Proxy 模式"), size = 12, color = o.warn)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AccentButton(tr("绑定 · 本机为母端"), enabled = proxyOn) { s.startPairing(f.addr, f.port, true) }
+                        PlainButton(tr("绑定 · 对方为母端"), enabled = proxyOn) { askMother = f }
+                    }
+                }
+            }
+            s.outgoing?.let { og ->
+                val text = when (og.state) {
+                    "connecting" -> tr("正在连接…")
+                    "waiting" -> tr("配对码 {code} · 请在 {name} 上确认", "code" to og.code, "name" to og.name)
+                    "accepted" -> tr("已绑定 {name}.", "name" to og.name)
+                    "rejected" -> tr("对方拒绝了绑定.")
+                    "timeout" -> tr("对方没有在 2 分钟内确认.")
+                    "cancelled" -> tr("已取消.")
+                    else -> tr("绑定失败: {e}", "e" to syncErrorText(og.error))
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(text, color = o.accent, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    if (og.state == "connecting" || og.state == "waiting") TextButton({ s.cancelPairing() }) { Text(tr("取消"), color = o.dim) }
                 }
             }
         }

@@ -304,6 +304,12 @@ class TimerPage(tk.Frame):
         app = self.app
         dot_color = app.dot_canvas.item_prop(app.dot_id, "fill", COLORS["text_dim"])
         peers_fg = str(app.lbl_peers.cget("fg") or COLORS["text_dim"])
+        outing = app.behavior.active()
+        is_running = app.state == config.RUNNING
+        is_break = app.state == config.ON_BREAK
+        is_ready_break = app.state == config.READY_BREAK
+        is_idle = outing is None and not is_running and not is_break and not is_ready_break
+        break_locked = bool(app._break_locked()) if is_break else False
         return {
             "colors": config.web_theme_payload("timer"),
             "title": tr("⏱  Focus Timer"),
@@ -319,18 +325,37 @@ class TimerPage(tk.Frame):
                 "text": str(app.lbl_bonus.cget("text") or ""),
             },
             "buttons": {
-                "action": {"text": str(app.btn_action.cget("text") or ""), "disabled": app.btn_action.disabled},
-                "break": {"text": str(app.btn_break.cget("text") or ""), "disabled": app.btn_break.disabled},
-                "pause": {"text": str(app.btn_pause.cget("text") or ""), "disabled": app.btn_pause.disabled},
-                "sleep": {"text": str(app.btn_sleep.cget("text") or ""), "disabled": app.btn_sleep.disabled},
+                "action": {
+                    "text": str(app.btn_action.cget("text") or ""),
+                    "disabled": app.btn_action.disabled,
+                    "visible": outing is None and (is_running or is_ready_break or is_idle or (is_break and not break_locked)),
+                },
+                "break": {
+                    "text": tr("■  结束休息") if is_break else str(app.btn_break.cget("text") or ""),
+                    "disabled": app.btn_break.disabled,
+                    "visible": outing is None and ((is_break and not break_locked) or (is_idle and app.break_carry > 0)),
+                },
+                "pause": {
+                    "text": str(app.btn_pause.cget("text") or ""),
+                    "disabled": app.btn_pause.disabled,
+                    "visible": outing is None and is_running,
+                },
+                "sleep": {
+                    "text": str(app.btn_sleep.cget("text") or ""),
+                    "disabled": app.btn_sleep.disabled,
+                    "visible": is_idle and not app.contract.active,
+                },
                 "prestart": {
                     "text": str(app.btn_prestart.cget("text") or ""),
                     "disabled": app.btn_prestart.disabled,
-                    "visible": app.btn_prestart.winfo_ismapped(),
+                    "visible": app.btn_prestart.winfo_ismapped() and is_running,
                 },
-                "outing": {"text": str(app.btn_outing.cget("text") or ""), "disabled": app.btn_outing.disabled},
+                "outing": {
+                    "text": str(app.btn_outing.cget("text") or ""),
+                    "disabled": app.btn_outing.disabled,
+                    "visible": outing is not None or is_idle,
+                },
             },
-            "flavor": tr("在第二段区间内 学的时间越长得到的休息时间越长.请尽量长时间地专注."),
         }
 
     def _handle_web_action(self, body: dict) -> dict:
@@ -645,7 +670,6 @@ _TIMER_HTML = r"""<!DOCTYPE html>
     </div>
   </div>
 
-  <div id="flavor" class="flavor"></div>
   <div id="webToast" class="web-toast"></div>
 </div>
 <script>
@@ -721,7 +745,6 @@ function render(s) {
   setBtn('btnSleep', b.sleep);
   setBtn('btnPrestart', b.prestart);
   setBtn('btnOuting', b.outing);
-  $('flavor').textContent = s.flavor || '';
 }
 
 async function fetchState() {

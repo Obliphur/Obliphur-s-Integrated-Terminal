@@ -38,6 +38,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -107,6 +108,32 @@ private fun fogNoise(words: List<IntArray>, at: java.time.LocalDateTime): String
     return FOG_ZH_VERBS.at(v) + FOG_ZH_QUANTS.at(q) + FOG_ZH_NOUNS.at(n)
 }
 
+private data class RawHour(
+    val h: Int,
+    val start: LocalDateTime,
+    val end: LocalDateTime,
+    val ds: String,
+    val split: Boolean,
+    val cells: List<Triple<LocalDateTime, LocalDateTime, String>>,
+    val hidden: List<Boolean>,
+    val editable: List<Boolean>,
+    val locked: Boolean,
+    val isNow: Boolean,
+    val isWait: Boolean,
+    val shown: List<String>,
+    val sealed: List<Boolean>,
+    val autoMerge: Boolean,
+    val autoText: String,
+)
+
+private sealed class DisplayHour {
+    abstract val hours: IntRange
+    data class MergedAuto(override val hours: IntRange, val label: String, val text: String, val count: Int) : DisplayHour()
+    data class Single(val raw: RawHour) : DisplayHour() {
+        override val hours: IntRange get() = raw.h..raw.h
+    }
+}
+
 @Composable
 fun HourLogScreen(go: (String) -> Unit) {
     LocalTick.current.value
@@ -117,11 +144,69 @@ fun HourLogScreen(go: (String) -> Unit) {
     val day0 = LocalDate.parse(dm.todayDate).atStartOfDay()
     val now = LocalDateTime.now()
     val awaiting = dm.awaitingSlot()
+    val fog = core.contract.fog()
+    val fogWords = if (fog) core.contract.fogWords() else emptyList()
+    val rawRows = (0 until 24).map { h ->
+        val start = day0.plusHours((h - 1).toLong())
+        val end = start.plusHours(1)
+        val ds = start.toLocalDate().key()
+        val isWait = awaiting != null && !awaiting.isBefore(start) && awaiting.isBefore(end)
+        val isNow = enabled && !start.isAfter(now) && now.isBefore(end)
+        val split = core.contract.fineHour(start) || (fog && core.contract.has("fine") &&
+            !(!start.isAfter(now) && now.isBefore(end)) && !isWait)
+        val cells = if (split) listOf(
+            Triple(start, start.plusMinutes(30), dm.halfText(ds, start.hour, 0)),
+            Triple(start.plusMinutes(30), end, dm.halfText(ds, start.hour, 1)))
+        else listOf(Triple(start, end, dm.hourText(ds, start.hour)))
+        val hidden = cells.map { (a, b, t) ->
+            val wait = awaiting != null && !awaiting.isBefore(a) && awaiting.isBefore(b)
+            fog && !(!now.isBefore(a) && now.isBefore(b)) && !wait &&
+                !core.contract.restCell(a, b, t, dm.autoValue, dm::autoTextForKey)
+        }
+        val fixedAuto = cells.map { (_, _, t) -> dm.isFixedAuto(t, "$ds/${start.hour}") }
+        val editable = cells.mapIndexed { i, (a, b, t) ->
+            !hidden[i] && enabled && !b.isAfter(now) && !fixedAuto[i] &&
+                !core.contract.hourLocked(a, b, t, now, dm.fillSeconds.toLong(), dm.autoValue, dm::autoTextForKey)
+        }
+        val locked = cells.indices.any { i ->
+            val (a, b, t) = cells[i]
+            !hidden[i] && enabled && (!editable[i] && !b.isAfter(now) || fixedAuto[i] ||
+                core.contract.hourLocked(a, b, t, now, dm.fillSeconds.toLong(), dm.autoValue, dm::autoTextForKey))
+        }
+        val shown = cells.mapIndexed { i, (a, _, t) -> if (hidden[i]) fogNoise(fogWords, a) else t }
+        val sealed = cells.map { (a, b, _) -> core.contract.hourSealed(a, b, now) }
+        val autoMerge = !split && hidden.none { it } && !isNow && !isWait && fixedAuto[0] && cells[0].third.isNotEmpty()
+        RawHour(h, start, end, ds, split, cells, hidden, editable, locked, isNow, isWait, shown, sealed,
+            autoMerge, if (autoMerge) cells[0].third else "")
+    }
+    // 仅在展示层合并连续相同的固定自动记录，底层仍按小时保存。
+    val displayRows = buildList {
+        var i = 0
+        while (i < rawRows.size) {
+            val cur = rawRows[i]
+            if (cur.autoMerge) {
+                var j = i + 1
+                while (j < rawRows.size && rawRows[j].autoMerge && rawRows[j].autoText == cur.autoText) j++
+                val span = j - i
+                if (span >= 2) {
+                    val startLbl = if (cur.h == 0) tr("昨日 23:00") else "%02d:00".format(cur.start.hour)
+                    val endHour = rawRows[j - 1].end.hour
+                    val endLbl = if (endHour == 0) "24:00" else "%02d:00".format(endHour)
+                    add(DisplayHour.MergedAuto(cur.h until (cur.h + span), "$startLbl – $endLbl", cur.autoText, span))
+                    i = j
+                    continue
+                }
+            }
+            add(DisplayHour.Single(cur))
+            i++
+        }
+    }
     val list = rememberLazyListState()
-    LaunchedEffect(dm.todayDate, awaiting) {
+    LaunchedEffect(dm.todayDate, awaiting, displayRows.size) {
         val target = awaiting ?: now.withMinute(0).withSecond(0).withNano(0)
         val row = ((java.time.Duration.between(day0, target).toHours()) + 1).toInt().coerceIn(0, 23)
-        list.scrollToItem(maxOf(0, row - 2))
+        val idx = displayRows.indexOfFirst { row in it.hours }.coerceAtLeast(0)
+        list.scrollToItem(maxOf(0, idx - 2))
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -133,55 +218,54 @@ fun HourLogScreen(go: (String) -> Unit) {
             PlainButton(tr("⚙ 设置")) { go("settings:log") }
         }
         LazyColumn(state = list, modifier = Modifier.fillMaxSize().padding(top = 8.dp)) {
-            items(24) { h ->
-                // 每一行左边写这一小时的起点; 第 0 行是昨天 23:00 ~ 24:00
-                val start = day0.plusHours((h - 1).toLong())
-                val end = start.plusHours(1)
-                val ds = start.toLocalDate().key()
-                val isWait = awaiting != null && !awaiting.isBefore(start) && awaiting.isBefore(end)
-                val isNow = enabled && !start.isAfter(now) && now.isBefore(end)
-                // 合约 (MECHANICS 18.4): 细化规范的小时分成两个半小时各填一格;
-                // 记录封锁: 已经填写了的格子 (手动 / 自动) 不能再改, 提交前先确认
-                // 黑雾 (18.3): 除了"现在"的格子和待填写的格子, 时间写 ???, 内容是随机字符, 不能改
-                val fog = core.contract.fog()
-                val fogWords = if (fog) core.contract.fogWords() else emptyList()
-                // 细化规范 + 黑雾: 盖住的行也都分成两格 (只是显示)
-                val split = core.contract.fineHour(start) || (fog && core.contract.has("fine") &&
-                    !(!start.isAfter(now) && now.isBefore(end)) && !isWait)
-                val cells = if (split) listOf(
-                    Triple(start, start.plusMinutes(30), dm.halfText(ds, start.hour, 0)),
-                    Triple(start.plusMinutes(30), end, dm.halfText(ds, start.hour, 1)))
-                    else listOf(Triple(start, end, dm.hourText(ds, start.hour)))
-                val hidden = cells.map { (a, b, t) ->
-                    val wait = awaiting != null && !awaiting.isBefore(a) && awaiting.isBefore(b)
-                    // 休息中没填写的格子也露出来, 自己填写之后才盖住 (18.4)
-                    fog && !(!now.isBefore(a) && now.isBefore(b)) && !wait &&
-                        !core.contract.restCell(a, b, t, dm.autoValue, dm::autoTextForKey)
-                }
-                // 睡眠 / 上学 / 工作 / 外出 / 休息 的自动内容不能改 (只有 Distracted 自动填的格子可以改)
-                val fixedAuto = cells.map { (_, _, t) -> dm.isFixedAuto(t, "$ds/${start.hour}") }
-                val editable = cells.mapIndexed { i, (a, b, t) ->
-                    !hidden[i] && enabled && !b.isAfter(now) && !fixedAuto[i] &&
-                        !core.contract.hourLocked(a, b, t, now, dm.fillSeconds.toLong(), dm.autoValue,
-                            dm::autoTextForKey)
-                }
-                // 🔒: 结束了还不能改的; 记录封锁另外封锁的还没结束的格子也标上
-                val locked = cells.indices.any { i -> val (a, b, t) = cells[i]
-                    !hidden[i] && enabled && (!editable[i] && !b.isAfter(now) || fixedAuto[i] ||
-                        core.contract.hourLocked(a, b, t, now, dm.fillSeconds.toLong(), dm.autoValue, dm::autoTextForKey)) }
-                val shown = cells.mapIndexed { i, (a, _, t) -> if (hidden[i]) fogNoise(fogWords, a) else t }
-                val sealed = cells.map { (a, b, _) -> core.contract.hourSealed(a, b, now) }
-                HourRow(if (hidden.all { it }) "???" else "%02d:00".format(start.hour) + when {   // 左边写这一小时的起点
-                    isNow -> tr("   ◂ 现在")
-                    isWait -> tr("   ◂ 待填写")
-                    locked -> com.obliphur.oit.core.I18n.ic("   🔒")
-                    else -> ""
-                }, shown, editable, isWait || isNow, sealed) { i, text ->
-                    if (text != cells[i].third) {
-                        if (split) dm.setHalfText(ds, start.hour, i, text) else dm.setHourText(ds, start.hour, text)
-                        if (isWait) Notifier.cancelHour(OitApp.instance)
-                        if (text.isNotBlank() && cells[i].third.isBlank()) core.sealExtra()   // 记录封锁: 另外封锁两个格子
-                        core.changed()
+            items(displayRows.size) { idx ->
+                when (val entry = displayRows[idx]) {
+                    is DisplayHour.MergedAuto -> {
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 3.dp)
+                                .background(o.card.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                .alpha(0.76f),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(entry.label, color = o.dim, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                            Text(entry.text, color = o.dim, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Text(tr(" · {n} 小时", "n" to entry.count), color = o.dim, fontSize = 12.sp)
+                        }
+                    }
+                    is DisplayHour.Single -> {
+                        val r = entry.raw
+                        if (r.autoMerge) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(vertical = 3.dp)
+                                    .background(o.card.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                                    .alpha(0.76f),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(if (r.h == 0) tr("昨日 23:00") else "%02d:00".format(r.start.hour),
+                                    color = o.dim, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                                Text(r.autoText, color = o.dim, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            }
+                        } else {
+                            HourRow(
+                                if (r.hidden.all { it }) "???" else (if (r.h == 0) tr("昨日 23:00") else "%02d:00".format(r.start.hour)) + when {
+                                    r.isNow -> tr("   ◂ 现在")
+                                    r.isWait -> tr("   ◂ 待填写")
+                                    r.locked -> com.obliphur.oit.core.I18n.ic("   🔒")
+                                    else -> ""
+                                },
+                                r.shown, r.editable, r.isWait || r.isNow, r.sealed,
+                                muted = !r.isNow && !r.isWait && r.locked,
+                            ) { i, text ->
+                                if (text != r.cells[i].third) {
+                                    if (r.split) dm.setHalfText(r.ds, r.start.hour, i, text) else dm.setHourText(r.ds, r.start.hour, text)
+                                    if (r.isWait) Notifier.cancelHour(OitApp.instance)
+                                    if (text.isNotBlank() && r.cells[i].third.isBlank()) core.sealExtra()
+                                    core.changed()
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -193,11 +277,16 @@ fun HourLogScreen(go: (String) -> Unit) {
  *  sealed: 记录封锁的格子 —— 只有按完成 (Enter) 并确认后才保存, 离开输入框时不保存 (写了的留着). */
 @Composable
 private fun HourRow(label: String, stored: List<String>, editable: List<Boolean>, highlight: Boolean,
-                    sealed: List<Boolean> = stored.map { false }, commit: (Int, String) -> Unit) {
+                    sealed: List<Boolean> = stored.map { false }, muted: Boolean = false, commit: (Int, String) -> Unit) {
     val o = LocalOit.current
     val focus = LocalFocusManager.current
     var ask by remember { mutableStateOf<Pair<Int, String>?>(null) }
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 3.dp),
+    val rowMod = Modifier.fillMaxWidth().padding(vertical = 3.dp)
+        .then(if (highlight) Modifier.background(o.accent.copy(alpha = 0.08f), RoundedCornerShape(10.dp))
+            .border(1.dp, o.accent.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 8.dp, vertical = 4.dp) else Modifier)
+        .then(if (muted) Modifier.alpha(0.75f) else Modifier)
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = rowMod,
         horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(label, color = if (highlight) o.accent else if (editable.any { it }) o.text else o.dim,
             fontSize = 14.sp, modifier = Modifier.width(if (stored.size > 1) 92.dp else 118.dp))

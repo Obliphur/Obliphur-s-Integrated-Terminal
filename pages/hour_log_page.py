@@ -219,7 +219,7 @@ class HourLogPage(tk.Frame):
         except Exception:
             seed = None
         pending = []
-        rows_out = []
+        raw_rows = []
         for h in range(24):
             start = self._slot_start(h)
             end = start + timedelta(hours=1)
@@ -236,12 +236,15 @@ class HourLogPage(tk.Frame):
                 raw_cells = [(0, start, end, self._get(h))]
             locked = False
             shown = False
+            all_fixed = not split
+            auto_text = ""
             cells_out = []
             for i, a, b, text in raw_cells:
                 wait = awaiting is not None and a <= awaiting < b
                 hidden = seed is not None and not (a <= now < b or wait or self.rest(a, b, text))
                 shown = shown or not hidden
                 if hidden:
+                    all_fixed = False
                     cells_out.append({
                         "i": i,
                         "text": fog_noise(seed, a),
@@ -258,8 +261,13 @@ class HourLogPage(tk.Frame):
                     pending.append((h, i, draft))
                 done = b <= now
                 lock = self.locked(a, b, text, now)
-                lock = lock or self.dm.is_fixed_auto(text, f"{start.strftime('%Y-%m-%d')}/{start.hour}")
+                fixed = self.dm.is_fixed_auto(text, f"{start.strftime('%Y-%m-%d')}/{start.hour}")
+                lock = lock or fixed
                 locked = locked or lock
+                if not (fixed and text and draft is None and not wait and not (enabled and start <= now < end)):
+                    all_fixed = False
+                else:
+                    auto_text = text
                 cells_out.append({
                     "i": i,
                     "text": shown_text,
@@ -282,7 +290,53 @@ class HourLogPage(tk.Frame):
             elif locked:
                 label += "   🔒"
             tone = "accent" if (is_wait or is_now) else ("active" if (enabled and ended and not locked) else "")
-            rows_out.append({"h": h, "label": label, "label_tone": tone, "cells": cells_out})
+            raw_rows.append({
+                "h": h, "start": start, "end": end,
+                "label": label, "label_tone": tone, "cells": cells_out,
+                "auto_merge": bool(all_fixed and auto_text and (seed is None or shown)),
+                "auto_text": auto_text,
+            })
+
+        # 仅在展示层合并连续相同的固定自动记录（睡眠/上学/工作/外出/休息），底层仍按小时存储。
+        rows_out = []
+        idx = 0
+        while idx < len(raw_rows):
+            cur = raw_rows[idx]
+            if cur["auto_merge"]:
+                end_idx = idx + 1
+                while (end_idx < len(raw_rows)
+                       and raw_rows[end_idx]["auto_merge"]
+                       and raw_rows[end_idx]["auto_text"] == cur["auto_text"]):
+                    end_idx += 1
+                span = end_idx - idx
+                s_h = cur["start"]
+                e_h = raw_rows[end_idx - 1]["end"]
+                start_lbl = tr("昨日 23:00") if cur["h"] == 0 else f"{s_h.hour:02d}:00"
+                end_lbl = f"{e_h.hour:02d}:00" if e_h.hour != 0 else "24:00"
+                if span >= 2:
+                    rows_out.append({
+                        "h": cur["h"],
+                        "hours": [r["h"] for r in raw_rows[idx:end_idx]],
+                        "merged": True,
+                        "label": f"{start_lbl} – {end_lbl}",
+                        "label_tone": "auto",
+                        "auto_text": cur["auto_text"],
+                        "span": span,
+                        "cells": [],
+                    })
+                    idx = end_idx
+                    continue
+            rows_out.append({
+                "h": cur["h"],
+                "hours": [cur["h"]],
+                "merged": False,
+                "auto_single": cur["auto_merge"],
+                "auto_text": cur["auto_text"],
+                "label": cur["label"],
+                "label_tone": "auto" if cur["auto_merge"] else cur["label_tone"],
+                "cells": cur["cells"],
+            })
+            idx += 1
 
         for h, i, draft in pending:
             self.after_idle(self._commit_text, h, i, draft, False)

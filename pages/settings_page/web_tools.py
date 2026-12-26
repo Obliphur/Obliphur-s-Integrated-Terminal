@@ -52,12 +52,22 @@ class _Panel:
         self.cards = []
         self.actions = {}
 
-    def card(self, title):
+    def card(self, title, collapsible=False, open=False):
         self.rows = []
-        self.cards.append({'title': tr(title), 'rows': self.rows})
+        item = {'title': tr(title), 'rows': self.rows}
+        if collapsible:
+            item['collapsible'] = True
+            if open:
+                item['open'] = True
+        self.cards.append(item)
 
-    def label(self, text):
-        self.rows.append({'kind': 'label', 'label': text})
+    def label(self, text, value='', key=''):
+        row = {'kind': 'label', 'label': text}
+        if value:
+            row['value'] = value
+        if key:
+            row['id'] = key
+        self.rows.append(row)
 
     def button(self, key, label, fn, disabled=False):
         self.rows.append({'kind': 'button', 'id': key, 'label': label, 'disabled': bool(disabled)})
@@ -122,29 +132,110 @@ def _voice(page, panel):
     panel.field('voice.gap', '播放间隔（秒）', 'text', data['gap'], gap)
 
 
-def _external(cmd, panel):
+def _comp_statuses(cmd):
+    """汇总 7 个外部组件的状态，用于统一的组件管理表。"""
+    u = cmd.external
+    cli_st = cmd.cli_manager.status()
+    cli_done = sum(1 for info in cli_st.values() if info['installed'])
+    cli_busy = any(info['state'] == 'installing' for info in cli_st.values())
+    cli_text = '已就绪' if cli_st and cli_done == len(cli_st) else ('安装中…' if cli_busy else (f'{cli_done}/{len(cli_st)} 已安装' if cli_done else '未安装'))
+
+    sem_st = cmd.semantic_mgr.status()
+    sem_models = sem_st['models'].values()
+    sem_busy = any(info['state'] == 'installing' for info in sem_models)
+    sem_done = sum(1 for info in sem_models if info['installed'])
+    sem_text = '已就绪' if sem_st['runtime_ok'] and sem_models and sem_done == len(sem_models) else ('安装中…' if sem_busy else ('部分安装' if sem_done else '未安装'))
+
+    tts_st = cmd.eng_tts_mgr.status()
+    tts_models = tts_st['models'].values()
+    tts_busy = any(info['state'] == 'installing' for info in tts_models)
+    tts_repair = any(info['files_present'] and not info['runtime_ok'] for info in tts_models)
+    tts_ok = tts_st['edge_ok'] or any(info['installed'] for info in tts_models)
+    tts_text = '安装中…' if tts_busy else ('缺少依赖' if tts_repair else ('已就绪' if tts_ok else '未安装'))
+
+    mus_st = cmd.music.status()
+    mus_done = sum(1 for info in mus_st.values() if info['ready'])
+    mus_text = '安装中…' if cmd.music.busy else ('已就绪' if mus_st and mus_done == len(mus_st) else ('缺少组件' if mus_done else '未安装'))
+
+    lasso_text = {
+        'downloading': f'安装中 {u.progress}%',
+        'verifying': '校验中…',
+        'configuring': '配置中…',
+        'installing': '安装中…',
+        'error': '失败',
+    }.get(u.state, '已就绪' if u.installed else '未安装')
+
+    java_text = ('安装中…' if u.java_state in ('downloading', 'verifying', 'installing')
+                 else ('失败' if u.java_state == 'error' else ('已就绪' if u.java_installed else '未安装')))
+    obs_text = '已就绪' if u.obsidian_dir else '未配置'
+
+    return [
+        ('lasso', 'Process Lasso', lasso_text, '管理' if u.installed else '安装'),
+        ('java', 'Android 构建 Java', java_text, '管理' if u.java_installed else '安装'),
+        ('cli', '订阅 CLI', cli_text, '管理'),
+        ('obsidian', 'Obsidian', obs_text, '管理' if u.obsidian_dir else '配置'),
+        ('semantic', '本地语义检索', sem_text, '管理'),
+        ('eng_tts', '英语语音', tts_text, '管理'),
+        ('music', '音乐工具', mus_text, '管理' if mus_done == len(mus_st) else '安装'),
+    ]
+
+
+def _components(cmd, panel):
+    page = cmd.page
+    opened = str(getattr(page, '_open_comp', '') or '')
+
+    def toggle_comp(key):
+        page._open_comp = '' if getattr(page, '_open_comp', '') == key else key
+
+    panel.card('组件管理')
+    for key, name, state, btn_label in _comp_statuses(cmd):
+        panel.label(name, state, key='comp.' + key)
+        panel.button('comp.open.' + key, '收起' if opened == key else btn_label, partial(toggle_comp, key))
+    root = cmd.external.root
+    panel.label('公共安装目录', root or '未设置', key='external.choose')
+    panel.button('external.choose', '更改目录…', cmd._choose_external_root, cmd.external.location_busy)
+
+    if opened == 'lasso':
+        _lasso_detail(cmd, panel)
+    elif opened == 'java':
+        _java_detail(cmd, panel)
+    elif opened == 'cli':
+        _cli_detail(cmd, panel)
+    elif opened == 'obsidian':
+        _obsidian_detail(cmd, panel)
+    elif opened == 'semantic':
+        _semantic(cmd, panel)
+    elif opened == 'eng_tts':
+        _english_tts(cmd, panel)
+    elif opened == 'music':
+        _music(cmd, panel)
+
+
+def _lasso_detail(cmd, panel):
     u = cmd.external
     busy, installed = u.location_busy, u.installed
-    panel.card('Process Lasso')
-    panel.label('在部署本地模型时，建议使用该软件。')
+    panel.card('Process Lasso · 详情')
     state = {
         'downloading': f'正在下载 Process Lasso… {u.progress}%',
         'verifying': '正在校验 Bitsum 数字签名…',
         'configuring': '正在配置模型保护规则…',
         'installing': '正在安装 Process Lasso…',
-        'ready': '已部署；Python / PyTorch 与 OIT 已排除抑制和内存整理.',
+        'ready': '已部署；Python / PyTorch 与 OIT 已排除抑制和内存整理。',
         'error': '部署失败',
-    }.get(u.state, '已安装，点击重新部署可恢复模型保护规则.' if installed else '尚未安装 Process Lasso')
+    }.get(u.state, '已安装，点击重新部署可恢复模型保护规则。' if installed else '尚未安装 Process Lasso。')
     panel.label(state)
     if u.state == 'error':
         panel.error_details('lasso', u.error)
     if installed:
-        panel.label('安装位置: ' + u.installed_dir)
+        panel.label('安装位置', u.installed_dir)
     panel.button('lasso.deploy', '重新部署并配置' if installed else '下载、安装并配置', cmd._deploy_external, busy)
     panel.button('lasso.open', '打开 Process Lasso', cmd._open_external, busy or not installed)
 
-    panel.card('Android 构建 Java')
-    ready = u.java_installed
+
+def _java_detail(cmd, panel):
+    u = cmd.external
+    busy, ready = u.location_busy, u.java_installed
+    panel.card('Android 构建 Java · 详情')
     if u.java_state in ('downloading', 'verifying', 'installing'):
         panel.label(f'正在安装 Java… {u.java_progress}%')
     elif u.java_state == 'error':
@@ -154,24 +245,27 @@ def _external(cmd, panel):
         panel.label('Java 17 已就绪' if ready else 'Java 17 未安装')
     panel.button('java.install', '安装 Microsoft JDK 17', cmd._install_java, busy or ready)
 
-    panel.card('订阅 CLI')
-    panel.label('Antigravity CLI 是命令行工具，与普通的 Antigravity 桌面客户端不是同一个东西。')
+
+def _cli_detail(cmd, panel):
+    panel.card('订阅 CLI · 详情')
     for key, info in cmd.cli_manager.status().items():
         name = external_software.CLI_INSTALLERS[key][0]
         status = '已安装' if info['installed'] else {
             'installing': '安装中…', 'manual': '已打开官方下载页面', 'error': '安装失败',
         }.get(info['state'], '未安装')
-        panel.label(f'{name}: {status}')
+        panel.label(name, status)
         if info['state'] == 'error' and not info['installed']:
             panel.error_details('cli.' + key, info['error'])
         panel.button('cli.install.' + key, '安装 ' + name, partial(cmd._install_cli, key),
                      info['installed'] or info['state'] == 'installing')
-    panel.label('安装后请在终端完成对应客户端的登录.')
 
-    panel.card('Obsidian')
+
+def _obsidian_detail(cmd, panel):
+    u = cmd.external
+    panel.card('Obsidian · 详情')
     directory = u.obsidian_dir
-    panel.label('Obsidian 安装目录: ' + directory if directory else '未识别到 Obsidian，请选择安装目录。')
-    panel.button('obsidian.choose', '选择 Obsidian 安装目录…', cmd._choose_obsidian_dir)
+    panel.label('安装目录', directory or '未识别到 Obsidian')
+    panel.button('obsidian.choose', '选择目录…', cmd._choose_obsidian_dir)
     panel.button('obsidian.download', '下载 Obsidian', partial(webbrowser.open, 'https://obsidian.md/download'))
     panel.button('obsidian.open', '打开 Obsidian', cmd._open_obsidian)
 
@@ -310,46 +404,80 @@ def _camera(page, panel):
         if status in ('instant', 'staged'):
             toast.info(tr(msg))
 
-    panel.card('📷  摄像头权限')
-    busy = page._cam_state == 'checking'
-    n = len(page._cam_devices)
-    if busy:
-        panel.label('检查中…')
-    elif page._cam_state == 'deny':
-        panel.label(tr('✗ Windows 不允许桌面应用使用摄像头'))
-    else:
-        panel.label(tr(f'✓ 可以使用 · 摄像头 {n} 个' if n else '✗ 没有找到摄像头'))
-    panel.button('camera.settings', '打开系统设置', partial(page._open_uri, 'ms-settings:privacy-webcam'))
-    panel.button('camera.check', '重新检查', partial(_check_camera, page), busy)
-    panel.card('📷  选择摄像头')
+    panel.card('设备')
     choices, missing, phones = page._build_cam_choices()
     current = str(page.sm.value('REC_CAMERA') or '')
     panel.field('camera.pick', '摄像头', 'select', current, choose, choices)
-    panel.label(f'本机 {n} 个摄像头 · 在线手机 {len(phones)} 台' + (' · 当前选择不可用' if missing else ''))
-    panel.button('camera.refresh', '刷新', partial(_check_camera, page), busy)
+    busy = page._cam_state == 'checking'
+    n = len(page._cam_devices)
+    if busy:
+        status = '正在检查摄像头…'
+    elif page._cam_state == 'deny':
+        status = tr('Windows 不允许桌面应用使用摄像头')
+    else:
+        status = tr(f'可用 · 本机 {n} 个 · 在线手机 {len(phones)} 台' if n else f'未检测到本机摄像头 · 在线手机 {len(phones)} 台')
+    if missing:
+        status += ' · 当前选择不可用'
+    panel.label('权限与状态', status)
+    panel.button('camera.check', '重新检查', partial(_check_camera, page), busy)
+    panel.button('camera.settings', '系统权限', partial(page._open_uri, 'ms-settings:privacy-webcam'))
 
 
-def _records(page, panel, kind, title):
-    panel.card(title)
-    files = recorder.list_merged(page.data_dir, kind) if page.data_dir else []
-    panel.label(f"{len(files)} 个 · {_fmt_size(sum(f['size'] for f in files))}")
-    panel.button('record.folder.' + kind, '打开文件夹', partial(page._open_folder, kind), not page.data_dir)
-    panel.label('录像超过 3 天会自动清除.')
-    if page.recording(kind):
-        panel.label('● 录制中, 结束后合并并同步.')
-    elif not files:
-        panel.label('还没有录像.')
+def _records_archive(page, panel):
+    panel.card('录像档案')
+    kind_filter = str(getattr(page, '_rec_filter', 'all') or 'all')
+    date_filter = str(getattr(page, '_rec_date', '') or '')
+
+    def set_filter(v):
+        page._rec_filter = v
+
+    def set_date(v):
+        page._rec_date = v
+
+    raw = []
+    if page.data_dir:
+        for kind in ('camera', 'screen'):
+            for item in recorder.list_merged(page.data_dir, kind):
+                raw.append((kind, item))
+    raw.sort(key=lambda pair: pair[1]['start'].timestamp() if pair[1]['start'] else 0, reverse=True)
+    dates = sorted({item['start'].strftime('%Y-%m-%d') for _, item in raw if item['start']}, reverse=True)
+    if date_filter and date_filter not in dates:
+        date_filter = ''
+
+    panel.field('record.filter', '类型', 'select', kind_filter, set_filter,
+                [['all', '全部'], ['camera', '目光（摄像头）'], ['screen', '刻痕（屏幕）']])
+    if dates:
+        panel.field('record.date', '日期', 'select', date_filter, set_date,
+                    [['', '全部日期']] + [[d, d] for d in dates])
+
+    rec_now = [name for kind, name in (('camera', '目光'), ('screen', '刻痕')) if page.recording(kind)]
+    if rec_now:
+        panel.label('● 正在录制：' + '、'.join(rec_now))
+
+    filtered = [
+        (kind, item) for kind, item in raw
+        if (kind_filter == 'all' or kind == kind_filter)
+        and (not date_filter or (item['start'] and item['start'].strftime('%Y-%m-%d') == date_filter))
+    ]
+    panel.label(f'{len(filtered)} 个 · {_fmt_size(sum(item["size"] for _, item in filtered))}')
+    if kind_filter in ('all', 'camera'):
+        panel.button('record.folder.camera', '目光目录', partial(page._open_folder, 'camera'), not page.data_dir)
+    if kind_filter in ('all', 'screen'):
+        panel.button('record.folder.screen', '刻痕目录', partial(page._open_folder, 'screen'), not page.data_dir)
+    if not filtered:
+        panel.label('还没有录像。')
+        return
     cmd = _Commands(page)
-    for item in files[:60]:
-        # 文件增删会使列表下标错位。用稳定标识匹配新快照，绝不接收网页路径。
+    for kind, item in filtered[:60]:
         path = item['path']
         token = hashlib.sha256(str(path).encode('utf-8', 'surrogatepass')).hexdigest()
         when = item['start'].strftime('%Y-%m-%d %H:%M:%S') if item['start'] else item['name']
-        panel.label(f"{when}   {_fmt_size(item['size'])}")
+        kind_lab = '目光' if kind == 'camera' else '刻痕'
+        panel.label(f'{when} · {kind_lab}', _fmt_size(item['size']))
         panel.button(f'record.play.{kind}.{token}', '播放', partial(page._play_record, path))
         panel.button(f'record.delete.{kind}.{token}', '删除', partial(cmd._delete_record, path, kind))
-    if len(files) > 60:
-        panel.label(f'还有 {len(files) - 60} 个, 在文件夹里查看.')
+    if len(filtered) > 60:
+        panel.label(f'还有 {len(filtered) - 60} 个，请在文件夹里查看。')
 
 
 def _floating(page, panel):
@@ -366,70 +494,50 @@ def _floating(page, panel):
             page.on_changed(status, 'FLOATING_HOTKEY')
         toast.success(f'悬浮窗面板快捷键已保存：{norm}')
 
-    def toggle_timer_autostart():
-        cur = bool(int(page.sm.value('FLOATING_TIMER_AUTOSTART') or 0))
-        page.sm.stage('FLOATING_TIMER_AUTOSTART', 0 if cur else 1)
+    def set_timer_autostart(value):
+        page.sm.stage('FLOATING_TIMER_AUTOSTART', 1 if value == '1' else 0)
         if callable(page.on_changed):
             page.on_changed('instant', 'FLOATING_TIMER_AUTOSTART')
-        page.refresh()
 
     hk = str(page.sm.value('FLOATING_HOTKEY') or config.FLOATING_HOTKEY)
     width = int(page.sm.value('FLOATING_WIDTH') or config.FLOATING_WIDTH)
     height = int(page.sm.value('FLOATING_HEIGHT') or config.FLOATING_HEIGHT)
     autostart = bool(int(page.sm.value('FLOATING_TIMER_AUTOSTART') or 0))
-    panel.card('悬浮工具箱快捷键')
-    panel.field('floating.hotkey', '当前快捷键', 'text', hk, save)
-    panel.button('floating.open', '打开悬浮工具箱', page._open_floating_picker_btn,
+    panel.card('悬浮工具箱')
+    panel.field('floating.hotkey', '工具箱快捷键', 'text', hk, save)
+    panel.button('floating.open', '打开', page._open_floating_picker_btn,
                  not callable(page.on_open_floating_picker))
-    panel.label('支持组合键如 Ctrl+X+C、Alt+Space、Ctrl+Shift+P，至少包含一个修饰键(Ctrl/Alt/Shift/Win)和一个主键。')
-    panel.card('悬浮窗默认大小')
-    panel.label(f'当前默认大小: {width} × {height} px')
-    panel.button('floating.size', '调整默认大小',
+    panel.label('默认窗口大小', f'{width} × {height} px')
+    panel.button('floating.size', '调整',
                  lambda: page.on_calibrate_floating_size(lambda _w, _h: page.refresh()),
                  not callable(page.on_calibrate_floating_size))
-    panel.label('拖动示例窗口边缘调好尺寸后关闭窗口，即自动保存为所有网页悬浮窗的默认大小。')
-    panel.card('悬浮计时器')
-    panel.label(f"打开 OIT 时自动启动计时器: {'已开启' if autostart else '已关闭'}")
+    panel.field('floating.timer.autostart', '自动启动悬浮计时器', 'toggle', int(autostart), set_timer_autostart)
     panel.button('floating.timer.open', '打开计时器', page._open_floating_timer_btn,
                  not (callable(getattr(page, 'on_open_floating_tool', None)) or callable(page.on_open_floating_picker)))
-    panel.button('floating.timer.autostart', '关闭自启动' if autostart else '开启自启动', toggle_timer_autostart)
-    panel.button('floating.timer.sound', '前往设置倒计时音效', lambda: page.show_tab('sound'))
-    panel.card('已内置悬浮工具')
-    for tool in floating_tools.FLOATING_TOOLS:
-        suffix = '内置小工具' if getattr(tool, 'kind', 'web') == 'builtin' or not tool.url else tool.url
-        panel.label(f'• {tool.name}  ({suffix})')
+    panel.label('倒计时音效')
+    panel.button('floating.timer.sound', '设置', lambda: page.show_tab('sound'))
 
 
 def _panel(page):
     panel = _Panel()
-    if page._tab in ('basic', 'extra'):
+    if page._tab == 'extra':
         directory = page.data_dir or config.app_data_dir()
         if not hasattr(page, 'external'):
             page.external = external_software.manager(directory)
         cmd = _Commands(page)
-        if page._tab == 'basic':
-            panel.card('外部软件')
-            root = page.external.root
-            panel.label('外部软件安装位置: ' + root if root else '尚未选择外部软件安装位置')
-            panel.button('external.choose', '选择外部软件安装位置…', cmd._choose_external_root, page.external.location_busy)
-        else:
-            if not hasattr(page, 'music_library'):
-                page.cli_manager = external_software.cli_manager()
-                page.semantic_mgr = comm_semantic.model_manager(directory)
-                page.music = music_tools.manager(directory, page.external)
-                page.music_library = music_library.manager(directory)
-            if not hasattr(page, 'eng_tts_mgr'):
-                page.eng_tts_mgr = english_tts_models.model_manager(directory)
-            if page.comm is not None:
-                _voice(page, panel)
-            _external(cmd, panel)
-            _semantic(cmd, panel)
-            _english_tts(cmd, panel)
-            _music(cmd, panel)
+        if not hasattr(page, 'music_library'):
+            page.cli_manager = external_software.cli_manager()
+            page.semantic_mgr = comm_semantic.model_manager(directory)
+            page.music = music_tools.manager(directory, page.external)
+            page.music_library = music_library.manager(directory)
+        if not hasattr(page, 'eng_tts_mgr'):
+            page.eng_tts_mgr = english_tts_models.model_manager(directory)
+        if page.comm is not None:
+            _voice(page, panel)
+        _components(cmd, panel)
     elif page._tab == 'record':
         _camera(page, panel)
-        _records(page, panel, 'camera', '📷  摄像头 (目光)')
-        _records(page, panel, 'screen', '🖥  屏幕 (刻痕)')
+        _records_archive(page, panel)
     elif page._tab == 'floating':
         _floating(page, panel)
     return panel
