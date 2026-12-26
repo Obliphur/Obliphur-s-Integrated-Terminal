@@ -16,7 +16,7 @@ import zlib
 from collections import deque
 
 import ai_assist
-from .room_perspective import Camera, HALF_FOV, ROOM_M as _ROOM_M, build_parts, visible_columns, bed_direction
+from .room_perspective import Camera, HALF_FOV, ROOM_M as _ROOM_M, build_parts, visible_columns, furniture_direction
 
 LAMP_MODES = ("off", "lamp", "ceiling")
 LAMP_LABELS = {
@@ -218,7 +218,7 @@ def actor_positions(room, positions):
             seat = _location(items, label) or {}
             if kind in ("bed", "sofa"):
                 l, r, t, b = _bounds(seat)
-                horizontal = (bed_direction(seat)[1] != 0 if kind == "bed" else r-l >= b-t)
+                horizontal = (furniture_direction(seat)[1] != 0 if kind == "bed" else r-l >= b-t)
                 candidates = [(x+d, y) if horizontal else (x, y+d) for d in (.08, -.08, .16, -.16)]
                 spot = next(((a, c) for a, c in candidates
                              if l+.018 <= a <= r-.018 and t+.018 <= c <= b-.018 and clear(a, c)), None)
@@ -295,7 +295,7 @@ def compute_viewer_pov(room: dict, user_pos: str, occupants: list[dict] | None =
     # 床头与简模使用同一个局部轴。默认从枕头看向床尾，坐姿保留朝室内的镜位。
     reclining = kind == "bed" and view_mode != "sit"
     if reclining:
-        bx, by = bed_direction(anchor)
+        bx, by = furniture_direction(anchor)
         l, r, t, b = _bounds(anchor)
         length = abs(bx)*(r-l) + abs(by)*(b-t)
         ux, uy = (l+r)/2 - bx*.34*length, (t+b)/2 - by*.34*length
@@ -329,8 +329,11 @@ def compute_viewer_pov(room: dict, user_pos: str, occupants: list[dict] | None =
         pitch = 16.
         aim = "reclining on the pillow, looking along the mattress toward the foot of the bed"
     elif kind == "chair":
-        fx, fy = _facing_from_rot(anchor.get("rot", 0))
-    elif kind in ("bed", "sofa", "door", "wall"):
+        fx, fy = furniture_direction(anchor)
+    elif kind == "sofa":
+        fx, fy = furniture_direction(anchor)
+        aim = "seated facing out from the sofa backrest"
+    elif kind in ("bed", "door", "wall"):
         d = math.hypot(.5-ux, .52-uy)
         if d > .001:
             fx, fy = (.5-ux)/d, (.52-uy)/d
@@ -374,13 +377,19 @@ def compute_viewer_pov(room: dict, user_pos: str, occupants: list[dict] | None =
         pitch = 36. if reclining else 68.
         aim = "explicit downward glance from the same eye point"
 
+    # 坐姿同时保留室内远景与膝上近景。桌前优先保留工作面，注视或低头时服从主动镜头。
+    half_fov = HALF_FOV
+    if not target and not reclining and view_mode != "down" and not desk and kind in ("sofa", "chair", "bed"):
+        half_fov = 44
+        pitch = {"sofa": 32., "chair": 38., "bed": 29.}[kind]
+
     w, h = map(float, (aspect_ratio or "1:1").split(":"))
-    slope = math.tan(math.radians(HALF_FOV)) * w/h
+    slope = math.tan(math.radians(half_fov)) * w/h
     fov = math.degrees(2*math.atan(slope))
     boxes = []
     for i, it in enumerate(items):
         k = it.get("kind")
-        if k == "wall" or (it is anchor and kind in ("sofa", "chair", "door")):
+        if k == "wall" or (it is anchor and kind == "door"):
             continue
         bottom = {"window": .18 if "落地" in _label(it) else .78, "board": 1.15}.get(k, 0.)
         boxes.append((f"i{i}", _bounds(it), bottom, _HEIGHTS.get(k, 1.)))
@@ -398,7 +407,7 @@ def compute_viewer_pov(room: dict, user_pos: str, occupants: list[dict] | None =
             continue
         x, y, _ = _item_anchor(room, pos)
         boxes.append((f"d{i}", (x-.03,x+.03,y-.03,y+.03), 0., .09))
-    camera = Camera((ux, uy, height), (fx, fy), pitch, w/h)
+    camera = Camera((ux, uy, height), (fx, fy), pitch, w/h, half_fov)
     parts = build_parts(boxes, items, room.get("layout") or {}, bool(room.get("desk_items")), actor_seats)
     labels = {}
     if viewer is not None:
@@ -415,11 +424,19 @@ def compute_viewer_pov(room: dict, user_pos: str, occupants: list[dict] | None =
     groups = {"left": [], "center": [], "right": []}
     projected = []
     desk_visible = False
+    support = ""
     for i, it in enumerate(items):
         cols = seen.get(f"i{i}")
         if not cols:
             continue
         label, k = _label(it), it.get("kind")
+        if it is anchor and kind in ("sofa", "chair"):
+            # 座面在眼下，中心点没有水平角度，不能当成前方另一件家具。
+            seat = "sofa cushion" if kind == "sofa" else "chair seat"
+            support = (f"Keep the visible {seat} of 「{label}」 directly beneath the viewer "
+                       f"in the lower foreground (x={cols[0]/80:.0%}..{cols[-1]/80:.0%}). "
+                       "Do not replace this seat with floor or draw another seat across the room.")
+            continue
         if it is not desk:
             groups[side(cols)].append(label)
         l, r, t, b = _bounds(it)
@@ -455,7 +472,7 @@ def compute_viewer_pov(room: dict, user_pos: str, occupants: list[dict] | None =
         foreground = f"One 「{_label(desk)}」 in the lower foreground; keep its visible edges fixed."
     return {
         "camera": (f"eye XY=({ux:.3f},{uy:.3f}), forward=({fx:.3f},{fy:.3f}), "
-                   f"pitch down={pitch:.1f}°, horizontal FOV={fov:.1f}°, vertical FOV=64°, near=0.08m"),
+                   f"pitch down={pitch:.1f}°, horizontal FOV={fov:.1f}°, vertical FOV={2*half_fov}°, near=0.08m"),
         "perspective": (camera, visible_parts),
         "viewer_parts": [f"{label} (x={seen[key][0]/80:.0%}..{seen[key][1]/80:.0%})"
                          for key, label in labels.items() if key in seen],
@@ -466,7 +483,7 @@ def compute_viewer_pov(room: dict, user_pos: str, occupants: list[dict] | None =
                         if (cols := seen.get("a"+aid))},
         "drops": [d for i,d in enumerate(dropped) if f"d{i}" in seen],
         "projection": [desc for _,_,desc in sorted(projected)],
-        "facing_label": aim, "foreground": foreground,
+        "facing_label": aim, "foreground": (foreground + " " + support).strip(),
         "eye_level": ("RECLINING" if reclining else "SEATED" if kind in ("chair", "bed", "sofa", "piano") else "STANDING")
                      + (" CLOSE-UP" if close else "") + f" at {height:.2f}m",
         "front": groups["center"], "left": groups["left"], "right": groups["right"],
