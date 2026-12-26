@@ -22,7 +22,7 @@ class SidebarOrderTest {
         assertTrue(partial.indexOf("timer") < partial.indexOf(SidebarOrder.DIVIDER))
         assertTrue(partial.indexOf("comm") < partial.indexOf(SidebarOrder.DIVIDER))
         assertTrue(partial.indexOf("settings") < partial.indexOf(SidebarOrder.DIVIDER))
-        assertTrue(partial.indexOf("reset") < partial.indexOf(SidebarOrder.DIVIDER))
+        assertTrue(partial.indexOf("stats") < partial.indexOf(SidebarOrder.DIVIDER))
         assertEquals(SidebarOrder.DEFAULT_ORDER.toSet(), partial.toSet())
     }
 
@@ -33,7 +33,7 @@ class SidebarOrderTest {
         assertFalse(SidebarOrder.isDimmed(order, "settings"))
         assertFalse(SidebarOrder.isDimmed(order, SidebarOrder.DIVIDER))
         assertTrue(SidebarOrder.isDimmed(order, "comm"))
-        assertTrue(SidebarOrder.isDimmed(order, "reset"))
+        assertFalse(SidebarOrder.isDimmed(order, "stats"))
     }
 
     @Test

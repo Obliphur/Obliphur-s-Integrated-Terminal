@@ -158,7 +158,9 @@ fun SidebarNavList(
                     }
                 } else {
                     val label = pageMap[key] ?: continue
-                    val on = key == currentPage || (key == "settings" && currentPage == "ach")
+                    val on = key == currentPage ||
+                        (key == "settings" && (currentPage == "ach" || currentPage == "reset")) ||
+                        (key == "stats" && currentPage == "cal")
                     val dimmed = SidebarOrder.isDimmed(order, key)
                     val baseFg = if (cp != null) cp.sideText else o.text
                     val normalFg = if (dimmed) lerp(sideBg, baseFg, 0.45f) else baseFg

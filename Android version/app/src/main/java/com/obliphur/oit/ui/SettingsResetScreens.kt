@@ -49,6 +49,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -98,14 +99,15 @@ private fun settingIndex(theme: String, setup: Boolean, sync: Boolean) = buildLi
     add(SettingHit("timer", "focus.check", FOCUS_TITLE, "专注提醒 确认窗 超时 FOCUS_CHECK_EVERY FOCUS_CHECK_GRACE"))
     if (setup) add(SettingHit("basic", "setup", "结束配置期"))
     if (sync) add(SettingHit("basic", "sync", "设备同步", "绑定 设备地址"))
-    add(SettingHit("basic", "achievement", "成就"))
+    add(SettingHit("basic", "reset", "重置并清除数据", "重置 清空 卸载 RESET"))
     add(SettingHit("basic", "update", "更新", "版本"))
     add(SettingHit("basic", "basic", "后台运行", "权限 电池优化 自启动"))
     add(SettingHit("net", "net", "VPN", "权限"))
     if (Build.VERSION.SDK_INT >= 31) add(SettingHit("log", "log", "准点提醒", "精确闹钟 整点提醒"))
     add(SettingHit("window", "window", "使用情况访问权限"))
     add(SettingHit("record", "record", "录像文件", "录屏 摄像头"))
-    add(SettingHit("comm", "comm", "人设", "伴侣"))
+    add(SettingHit("comm", "comm", "人设管理", "人设 伴侣 头像 我的身份背景"))
+    add(SettingHit("comm", "comm_adv", "高级参数", "解答图片 主动发起 主动谈话语言 日程跟随 情景房间"))
     add(SettingHit("alarm", "alarm", "闹钟", "铃声 音量 时间"))
     add(SettingHit("extra", "voice", "AI 语音"))
     add(SettingHit("extra", "music", "音乐引擎"))
@@ -273,19 +275,54 @@ fun SettingsScreen(tab: String, setTab: (String) -> Unit, act: MainActivity) {
         } + ("models" to tr("模型"))), tab) { destination = null; setTab(it) }
 
         if (tab == "models") {
-            Target(target == "api") { SettingsCard {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(tr("新增/修改 AI 配置"), fontWeight = FontWeight.Bold, color = o.text, modifier = Modifier.weight(1f))
-                    PlainButton(tr("设置")) { aiSettings = true }
-                }
-            } }
             var modelRevision by remember { mutableIntStateOf(0) }
             val comm = core.comm
             val modelCfg = remember(modelRevision, comm.aiRevision) { comm.aiConfig() }
             if (aiSettings) AiSettingsDialog { aiSettings = false; comm.bumpAiRevision(); modelRevision++ }
-            for ((role, title) in listOf("main" to "聊天模型（主模型）", "ocr" to "识字模型",
-                    "review" to "评判模型", "memory" to "记忆整理模型")) {
-                Target(target == role) { ModelAssignmentRow(role, title, modelCfg, modelRevision, comm.aiRevision) { comm.bumpAiRevision(); modelRevision++ } }
+            val allRoles = listOf(
+                "main" to "主模型",
+                "ocr" to "识字",
+                "review" to "评判",
+                "memory" to "记忆整理",
+            )
+            val secondaryRoles = allRoles.drop(1)
+            val overridden = secondaryRoles.filter { modelCfg.taskAssign[it.first].orEmpty().isNotEmpty() }
+            val following = secondaryRoles.filter { modelCfg.taskAssign[it.first].orEmpty().isEmpty() }
+            var showMoreModels by rememberSaveable { mutableStateOf(false) }
+            LaunchedEffect(target) {
+                if (target != null && following.any { it.first == target }) showMoreModels = true
+            }
+            SettingsCard {
+                Target(target == "api") {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 8.dp)) {
+                        Text(tr("AI 模型配置"), fontWeight = FontWeight.Bold, color = o.text, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                        PlainButton(tr("管理配置")) { aiSettings = true }
+                    }
+                }
+                val visibleRoles = listOf(allRoles.first()) + overridden + if (showMoreModels) following else emptyList()
+                visibleRoles.forEachIndexed { idx, (role, title) ->
+                    if (idx > 0) HorizontalDivider(color = o.border.copy(alpha = 0.55f), thickness = 1.dp, modifier = Modifier.padding(vertical = 8.dp))
+                    Target(target == role) {
+                        ModelAssignmentItem(role, title, modelCfg, modelRevision, comm.aiRevision) {
+                            comm.bumpAiRevision(); modelRevision++
+                        }
+                    }
+                }
+                if (following.isNotEmpty()) {
+                    HorizontalDivider(color = o.border.copy(alpha = 0.55f), thickness = 1.dp, modifier = Modifier.padding(top = 8.dp))
+                    Row(
+                        Modifier.fillMaxWidth().clickable { showMoreModels = !showMoreModels }.padding(top = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            if (showMoreModels) tr("▾ 收起更多模型（{n}）", "n" to following.size)
+                            else tr("▸ 更多模型（{n}）", "n" to following.size),
+                            color = o.accent,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
             }
             return@Column
         }
@@ -304,17 +341,6 @@ fun SettingsScreen(tab: String, setTab: (String) -> Unit, act: MainActivity) {
                     core.endSetupPeriod()
                 }
             } }
-            // 成就 (MECHANICS 17): 单独一页, 从这里打开
-            Target(target == "achievement") {
-            SettingsCard(Modifier.clickable { OitApp.instance.navRequests.tryEmit("ach") }) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(tr("🏆  成就"), fontWeight = FontWeight.Bold, color = o.text, modifier = Modifier.weight(1f))
-                    Text(tr("已达成 {n}", "n" to core.ach.unlocked.size), color = o.accent, fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp, modifier = Modifier.padding(end = 10.dp))
-                    PlainButton(tr("打开")) { OitApp.instance.navRequests.tryEmit("ach") }
-                }
-            }
-            }
             if (OitApp.instance.sync != null) Target(target == "sync") { SyncCard() }
         }
 
@@ -331,7 +357,7 @@ fun SettingsScreen(tab: String, setTab: (String) -> Unit, act: MainActivity) {
             Target(target == spec.key) { OptionRow(spec, edits) }
         }
         PageExtras(tab, act, target)
-        if (tab == "comm") Target(target == "comm") { CommSettings() }
+        if (tab == "comm") CommSettings(target)
         if (tab == "extra") ExtraSettings(target)
         if (tab == "alarm") Target(target == "alarm") { AlarmSettings() }
         if (nums.isNotEmpty()) {
@@ -389,43 +415,51 @@ fun SettingsScreen(tab: String, setTab: (String) -> Unit, act: MainActivity) {
             }
         }
         // 作者的话: 设置冷静期的理念 (MECHANICS 1.1)
-        if (tab == "basic") Flavor(tr("在设计预期上 只要不是有绝对的正当理由 应该很少有改变能坚持过48h的等待期.\n这是一个理智与本能的抗争的常见结果.\n这个软件的一个理念就是放大理智优势,保留本能空间.") +
-            "\n\n" + tr("'放松'方向的改变会被限制,是在希望未来的某一刻,理智只需要占据短暂的上风,就能阻止这个进程.\n为什么'收紧'也需要限制?作者希望用户不要竭泽而渔.你可能想到多的一个小时学习时间有多有价值 但是可能想不到少的一个小时休息时间会对心理健康有多大的压力.所以请在这一段时间好好考虑少的时间/禁用某些关键网站会对你的生活有什么影响.") +
-            "\n\n" + tr("如果你很有动力,试试合约!"),
-            Modifier.padding(top = 12.dp))
+        if (tab == "basic") {
+            Flavor(tr("在设计预期上 只要不是有绝对的正当理由 应该很少有改变能坚持过48h的等待期.\n这是一个理智与本能的抗争的常见结果.\n这个软件的一个理念就是放大理智优势,保留本能空间.") +
+                "\n\n" + tr("'放松'方向的改变会被限制,是在希望未来的某一刻,理智只需要占据短暂的上风,就能阻止这个进程.\n为什么'收紧'也需要限制?作者希望用户不要竭泽而渔.你可能想到多的一个小时学习时间有多有价值 但是可能想不到少的一个小时休息时间会对心理健康有多大的压力.所以请在这一段时间好好考虑少的时间/禁用某些关键网站会对你的生活有什么影响.") +
+                "\n\n" + tr("如果你很有动力,试试合约!"),
+                Modifier.padding(top = 12.dp))
+            Target(target == "reset") {
+                SettingsCard(border = o.danger.copy(alpha = 0.55f), bg = o.dangerBg) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(tr("重置并清除数据"), fontWeight = FontWeight.Bold, color = o.danger, modifier = Modifier.weight(1f))
+                        DangerButton(tr("打开")) { OitApp.instance.navRequests.tryEmit("reset") }
+                    }
+                }
+            }
+        }
     }
 }
 
 @Composable
-private fun ModelAssignmentRow(role: String, title: String, cfg: com.obliphur.oit.ai.AiConfig, revision: Int, aiRev: Int, changed: () -> Unit) {
+private fun ModelAssignmentItem(role: String, title: String, cfg: com.obliphur.oit.ai.AiConfig, revision: Int, aiRev: Int, changed: () -> Unit) {
     val o = LocalOit.current
     val ids = if (role == "main") cfg.order else listOf("") + cfg.order
     var selected by remember(revision, aiRev, role) { mutableStateOf(if (role == "main") cfg.provider else cfg.taskAssign[role].orEmpty()) }
     var open by remember { mutableStateOf(false) }
-    val label = if (selected.isEmpty()) tr("跟随聊天模型") else
+    val label = if (selected.isEmpty()) tr("跟随主模型") else
         "${cfg.configName(selected)} · ${cfg.profile(selected).model.ifEmpty { "—" }}"
-    SettingsCard {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(tr(title), fontWeight = FontWeight.Bold, color = o.text)
-                Text(label, color = o.dim, fontSize = 13.sp)
-            }
-            androidx.compose.foundation.layout.Box {
-                PlainButton(tr("选择")) { open = true }
-                DropdownMenu(open, { open = false }) {
-                    for (id in ids) {
-                        val name = if (id.isEmpty()) tr("跟随聊天模型") else cfg.configName(id)
-                        DropdownMenuItem(text = { Text(name, color = o.text) }, onClick = {
-                            selected = id
-                            if (role == "main") {
-                                if (cfg.setActive(id)) cfg.assign.clear()
-                            } else cfg.assignTask(role, id)
-                            cfg.save()
-                            open = false
-                            changed()
-                            OitApp.instance.core.changed()
-                        })
-                    }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(tr(title), fontWeight = FontWeight.SemiBold, color = o.text, fontSize = 14.sp)
+            Text(label, color = if (selected.isEmpty()) o.dim else o.accent, fontSize = 12.sp)
+        }
+        androidx.compose.foundation.layout.Box {
+            PlainButton(tr("修改")) { open = true }
+            DropdownMenu(open, { open = false }) {
+                for (id in ids) {
+                    val name = if (id.isEmpty()) tr("跟随主模型") else cfg.configName(id)
+                    DropdownMenuItem(text = { Text(name, color = o.text) }, onClick = {
+                        selected = id
+                        if (role == "main") {
+                            if (cfg.setActive(id)) cfg.assign.clear()
+                        } else cfg.assignTask(role, id)
+                        cfg.save()
+                        open = false
+                        changed()
+                        OitApp.instance.core.changed()
+                    })
                 }
             }
         }
@@ -877,7 +911,7 @@ private fun RecordingsCard(act: MainActivity) {
 // ════════════════ Reset 页 (MECHANICS 9) ════════════════
 
 @Composable
-fun ResetScreen() {
+fun ResetScreen(onBack: (() -> Unit)? = null) {
     val dataVersion by OitApp.instance.version.collectAsState()
     val o = LocalOit.current
     val ctx = LocalContext.current
@@ -889,6 +923,7 @@ fun ResetScreen() {
         Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 22.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
+        if (onBack != null) PlainButton(tr("← 返回设置"), onClick = onBack)
         // 单焦危险操作卡: 警示 + 确认输入 + 主重置按钮集中在一处
         Column(
             Modifier

@@ -25,6 +25,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.layout.SubcomposeLayout
@@ -289,6 +290,8 @@ fun ContractScreen() {
     var ask by rememberSaveable { mutableStateOf("") }        // start / prestart / end / close:词条
     var preDelay by rememberSaveable { mutableStateOf(0) }    // 睡眠提醒: 至少会延迟多少分钟
     var page by rememberSaveable { mutableStateOf(0) }
+    var showRules by rememberSaveable { mutableStateOf(false) }
+    var showBoard by rememberSaveable(active) { mutableStateOf(!active) }
     val sel = if (active) c.terms else c.draft
     val rand = c.rand
     // 完成合约时按哪个主题结算: 进行中的合约按开始时记下的, 没开始时按现在选的 (设置里的"跟随界面主题"没有主题)
@@ -298,6 +301,7 @@ fun ContractScreen() {
     val minW = BOARD_BAND + (BOARD_TILE + BOARD_GAP) * pageCols + BOARD_GAP + 32.dp
     FitToScreen(minW) { Column(Modifier.fillMaxWidth().background(p.bg).padding(horizontal = 16.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        val n = if (active) c.violationLimit else Contract.lifeOf(c.draft)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(tr(p.tagName), color = p.tagText, fontSize = 12.sp, fontWeight = FontWeight.Bold,
                 modifier = Modifier.background(p.tag).padding(horizontal = 8.dp, vertical = 2.dp))
@@ -307,20 +311,45 @@ fun ContractScreen() {
                 modifier = Modifier.padding(end = 12.dp))
             else if (invite != null) Text(tr("🤝  联合行动邀请"), color = p.danger, fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(end = 12.dp))
-            // 右上角: 合约期间的特别规则 (两栏)
-            val n = if (active) c.violationLimit else Contract.lifeOf(c.draft)
-            Row(Modifier.background(p.rules).border(1.dp, p.rulesRim).padding(horizontal = 8.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(tr("合约期间"), color = p.danger, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                Text(listOf(tr("· 目标生命值 {n}: 违反一次 -1, 归零即失败", "n" to n), tr("· 空闲 / 设备离线共 15 分钟: 失败"),
-                    tr("· 整点记录超时未填写: 违反 1 次")).joinToString("\n"), color = p.dim, fontSize = 10.sp, lineHeight = 13.sp)
-                Text(listOfNotNull(tr("· \"我累了\"不可用"),
-                    if (active && c.live.optString("joint").isNotEmpty()) null else tr("· 暂停休息: 合约前积攒的时间不打折"),      // 联合行动: 合约前积攒的休息时间收起来了, 不提它
-                    tr("· 合约中得到的休息时间结束后作废 (奖励照常)")).joinToString("\n"),
-                    color = p.dim, fontSize = 10.sp, lineHeight = 13.sp)
-            }
+            else if (c.last != null) Text(tr("上次结算"), color = p.level, fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(end = 12.dp))
+            // 默认折叠特别规则，按需展开。
+            Text(
+                tr(if (showRules) "规则 ▴" else "规则 ▾"),
+                color = p.danger,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .background(p.rules, RoundedCornerShape(4.dp))
+                    .border(1.dp, p.rulesRim, RoundedCornerShape(4.dp))
+                    .clickable { showRules = !showRules }
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            )
+        }
+        if (showRules) Row(
+            Modifier.fillMaxWidth().background(p.rules).border(1.dp, p.rulesRim).padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(tr("合约期间"), color = p.danger, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            Text(listOf(tr("· 目标生命值 {n}: 违反一次 -1, 归零即失败", "n" to n), tr("· 空闲 / 设备离线共 15 分钟: 失败"),
+                tr("· 整点记录超时未填写: 违反 1 次")).joinToString("\n"), color = p.dim, fontSize = 11.sp, lineHeight = 14.sp,
+                modifier = Modifier.weight(1f))
+            Text(listOfNotNull(tr("· \"我累了\"不可用"),
+                if (active && c.live.optString("joint").isNotEmpty()) null else tr("· 暂停休息: 合约前积攒的时间不打折"),
+                tr("· 合约中得到的休息时间结束后作废 (奖励照常)")).joinToString("\n"),
+                color = p.dim, fontSize = 11.sp, lineHeight = 14.sp, modifier = Modifier.weight(1f))
         }
         Box(Modifier.fillMaxWidth().height(2.dp).background(p.line))
+
+        if (!active && invite == null) c.last?.let { last ->
+            val a = parseIso(last.optString("start"))
+            val b = parseIso(last.optString("end"))
+            var text = tr("上次结算：{r} · 危机等级 {lv} · {when}", "r" to tr(contractResult(last.optString("result"))),
+                "lv" to last.optInt("level"), "when" to if (a != null && b != null) "${a.format(Fmt.MDHM)} — ${b.format(Fmt.HM)}" else "")
+            if (last.optInt("reward") > 0) text += "   ·   " + tr("休息 +{n} 分钟", "n" to Math.round(last.optInt("reward") / 60.0))
+            Text(text, color = p.text, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.fillMaxWidth().background(p.live).border(1.dp, p.liveRim).padding(horizontal = 12.dp, vertical = 8.dp))
+        }
 
         if (active) Column(Modifier.fillMaxWidth().background(p.live).border(2.dp, p.liveRim).padding(12.dp)) {
             val end = c.endAt ?: now
@@ -345,7 +374,31 @@ fun ContractScreen() {
         // 词条板: 左边一条写着等级, 右边六边形的格子; 最后一页是词条组合的效果
         val comboPage = page == Contract.COMBO_PAGE
         val comboMarks = comboMarksOf(c, if (active) c.mine else sel, p)
-        BoxWithConstraints(Modifier.fillMaxWidth().background(p.board)) {
+        if (active || invite != null) {
+            Row(
+                Modifier.fillMaxWidth().background(p.board)
+                    .clickable(enabled = active) { showBoard = !showBoard }
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val liftCount = if (active) c.terms.count { c.canLift(it) } else 0
+                val extra = buildList {
+                    if (rand.isNotEmpty()) add(tr("未知变量 {n}", "n" to rand.size))
+                    if (liftCount > 0) add(tr("禁止联网 {n}", "n" to liftCount))
+                }.joinToString(" · ")
+                Text(
+                    if (active) {
+                        val base = if (showBoard) tr("▾ 收起词条板") else tr("▸ 展开词条板")
+                        if (extra.isNotEmpty()) "$base · $extra" else base
+                    } else tr("词条已锁定 · 点击格子可查看说明"),
+                    color = if (active) p.dim else p.warn,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+        if (showBoard || !active) {
+        BoxWithConstraints(Modifier.fillMaxWidth().background(p.board).then(if (invite != null) Modifier.alpha(0.72f) else Modifier)) {
             val bandW = BOARD_BAND
             val gap = BOARD_GAP
             val n = pageCols
@@ -457,6 +510,7 @@ fun ContractScreen() {
             Text("▶", color = if (page < last) p.text else p.startOff, fontSize = 20.sp, fontWeight = FontWeight.Bold,
                 modifier = Modifier.clickable(enabled = page < last) { page++ }.padding(horizontal = 14.dp, vertical = 2.dp))
         }
+        }
 
         // 已选中的词条: 黑底, 两栏. (等级, 文字, 是否失效, 未知变量选中的词条 / "", 现在的词条); 合约中最后是未知变量选中的 (黄色, 点按关闭)
         data class SelRow(val lv: Int, val text: String, val void: Boolean, val rand: String = "", val id: String = "")
@@ -510,15 +564,6 @@ fun ContractScreen() {
                     }
                 }
             }
-        }
-
-        if (!active) c.last?.let { last ->
-            val a = parseIso(last.optString("start"))
-            val b = parseIso(last.optString("end"))
-            var text = tr("上次合约: {r} · 危机等级 {lv} · {when}", "r" to tr(contractResult(last.optString("result"))),
-                "lv" to last.optInt("level"), "when" to if (a != null && b != null) "${a.format(Fmt.MDHM)} — ${b.format(Fmt.HM)}" else "")
-            if (last.optInt("reward") > 0) text += "   ·   " + tr("休息 +{n} 分钟", "n" to Math.round(last.optInt("reward") / 60.0))
-            Text(text, color = p.dim, fontSize = 12.sp)
         }
 
         // 录像状态 (目光 / 刻痕): 各设备在录哪一路也同步显示 (MECHANICS 18.8)

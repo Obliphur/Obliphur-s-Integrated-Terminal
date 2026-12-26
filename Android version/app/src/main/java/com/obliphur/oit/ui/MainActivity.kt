@@ -560,8 +560,8 @@ class MainActivity : ComponentActivity() {
 
 val PAGES = listOf(
     "timer" to "⏱  计时器", "net" to "🌐  联网", "log" to "📝  整点记录",
-    "cal" to "📅  日历", "stats" to "📊  统计", "course" to "🎓  课程", "contract" to "⚔  合约", "settings" to "⚙  设置",
-    "comm" to "💬  沟通", "reset" to "🔄  重置",
+    "stats" to "📊  统计", "course" to "🎓  课程", "contract" to "⚔  合约", "settings" to "⚙  设置",
+    "comm" to "💬  沟通",
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -582,6 +582,7 @@ fun Root(act: MainActivity, pageRequest: MutableStateFlow<String?>) {
     val pages = if (theme == "urban_will") listOf("prescript" to "📜  指令") + PAGES else PAGES
     var prescriptBack by rememberSaveable { mutableStateOf("timer") }
     var settingsTab by rememberSaveable { mutableStateOf("basic") }
+    var statsTab by rememberSaveable { mutableStateOf("overview") }
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val snack = remember { SnackbarHostState() }
@@ -611,7 +612,10 @@ fun Root(act: MainActivity, pageRequest: MutableStateFlow<String?>) {
         if (parts[0] == "prescript" && page != "prescript") prescriptBack = page
         if (core.jointPick && parts[0] != "contract") core.jointPickCancel()          // 联合行动选词条时去了别的页面: 取消
         page = parts[0]
-        if (parts.size > 1) settingsTab = parts[1]
+        if (parts.size > 1) {
+            if (parts[0] == "settings") settingsTab = parts[1]
+            else if (parts[0] == "stats") statsTab = parts[1]
+        }
     }
     LaunchedEffect(req) { req?.let { go(it); pageRequest.value = null } }
     // 都市之意的像素字体: 全局主题、任意单页主题或合约页主题选了都市之意都要这个字体
@@ -732,7 +736,15 @@ fun Root(act: MainActivity, pageRequest: MutableStateFlow<String?>) {
                     containerColor = cp?.bg ?: chromeO.bg,
                     topBar = {
                         TopAppBar(
-                            title = { Text(if (page == "ach") tr("🏆  成就") else navLabel(page, tr(pages.firstOrNull { it.first == page }?.second ?: page))) },
+                            title = {
+                                val barTitle = when (page) {
+                                    "ach" -> tr("🏆  成就")
+                                    "cal" -> tr("📅  日历")
+                                    "reset" -> tr("🔄  重置")
+                                    else -> navLabel(page, tr(pages.firstOrNull { it.first == page }?.second ?: page))
+                                }
+                                Text(barTitle)
+                            },
                             navigationIcon = {
                                 TextButton({ scope.launch { drawer.open() } }) { Text(I18n.ic("☰"), fontSize = 22.sp, color = cp?.text ?: chromeO.text) }
                             },
@@ -800,8 +812,11 @@ fun Root(act: MainActivity, pageRequest: MutableStateFlow<String?>) {
                                 "net" -> NetScreen()
                                 "comm" -> CommScreen { go(it) }
                                 "log" -> HourLogScreen { go(it) }
-                                "cal" -> CalendarScreen()
-                                "stats" -> StatsScreen()
+                                "cal" -> {
+                                    androidx.activity.compose.BackHandler { go("stats:overview") }
+                                    CalendarScreen()
+                                }
+                                "stats" -> StatsScreen(statsTab) { statsTab = it }
                                 "course" -> CourseScreen(scroll) { go(it) }
                                 "contract" -> {
                                     // 合约页主题是都市之意: 合约页换成像素字体 (没下载好之前用系统字体)
@@ -811,11 +826,14 @@ fun Root(act: MainActivity, pageRequest: MutableStateFlow<String?>) {
                                     else ContractScreen()
                                 }
                                 "ach" -> {
-                                    androidx.activity.compose.BackHandler { go("settings:basic") }
-                                    AchievementScreen { go("settings:basic") }
+                                    androidx.activity.compose.BackHandler { go("stats:ach") }
+                                    AchievementScreen { go("stats:ach") }
                                 }
                                 "settings" -> SettingsScreen(settingsTab, { settingsTab = it }, act)
-                                "reset" -> ResetScreen()
+                                "reset" -> {
+                                    androidx.activity.compose.BackHandler { go("settings:basic") }
+                                    ResetScreen { go("settings:basic") }
+                                }
                             }
                         }
                         if (shareAi && shareUi.third == "ai") ShareAiScreen(shareUi.second)       // 看 AI 的数据: 盖在原页面上
@@ -839,7 +857,7 @@ fun Root(act: MainActivity, pageRequest: MutableStateFlow<String?>) {
             // 换走了都市之意主题: 指令页不存在了
             if (page == "prescript" && theme != "urban_will") LaunchedEffect(Unit) { page = "timer" }
             // 达成成就的提示浮在界面上, 手动关闭才消失 (MECHANICS 17)
-            AchievementPopups { go("ach") }
+            AchievementPopups { go("stats:ach") }
             // 黑雾开始时正看着设置 / 成就: 离开
             if (page in setOf("settings", "ach") && core.contract.fog()) LaunchedEffect(Unit) { page = "timer" }
             if (needName) NameDialog { core.setUsername(it); needName = false }

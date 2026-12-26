@@ -24,6 +24,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -228,6 +229,13 @@ private fun HourRow(label: String, stored: List<String>, editable: List<Boolean>
 
 @Composable
 fun CalendarScreen() {
+    PageColumn {
+        CalendarContent()
+    }
+}
+
+@Composable
+private fun CalendarContent() {
     LocalTick.current.value
     val dataVersion by OitApp.instance.version.collectAsState()
     val o = LocalOit.current
@@ -235,6 +243,7 @@ fun CalendarScreen() {
     var last by rememberSaveable { mutableStateOf(false) }
     var kind by rememberSaveable { mutableStateOf("study") }     // 切换: 格子里写哪一种时间 (专注 / 休息 / 空闲 / 睡眠, MECHANICS 8.2)
     val today = LocalDate.now()
+    var selectedKey by rememberSaveable { mutableStateOf(today.key()) }
     val ym = YearMonth.from(today).let { if (last) it.minusMonths(1) else it }
     val prefix = "%d-%02d".format(ym.year, ym.monthValue)
     // 合约的黑雾 (MECHANICS 18.3): 随机的学习时长, 月份和合计写成 ???
@@ -254,7 +263,7 @@ fun CalendarScreen() {
                 .associate { d -> d.key() to (core.dm.dayKinds(d, if (d == today) live else null, now)[kind] ?: 0.0) / 3600.0 }
         } else core.dm.monthStudy(prefix)
     }
-    PageColumn {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(if (fog) "???" else prefix, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = o.text,
                 modifier = Modifier.weight(1f))
@@ -280,16 +289,51 @@ fun CalendarScreen() {
                     Box(Modifier.weight(1f).aspectRatio(0.8f)) {
                         if (idx in 0 until ym.lengthOfMonth()) {
                             val d = first.plusDays(idx.toLong())
-                            val h = data[d.key()] ?: 0.0
+                            val k = d.key()
+                            val h = data[k] ?: 0.0
+                            val sel = k == selectedKey
+                            val future = d.isAfter(today)
                             val tint = o.accent.copy(alpha = (h / (if (kind == "study") 8.0 else 24.0)).coerceIn(0.0, 1.0).toFloat() * 0.55f)
                             Column(Modifier.fillMaxSize().background(o.card, RoundedCornerShape(6.dp))
                                 .background(tint, RoundedCornerShape(6.dp))
-                                .border(1.dp, if (d == today) o.accent else o.border, RoundedCornerShape(6.dp))
+                                .border(if (sel) 2.dp else 1.dp, if (sel || d == today) o.accent else o.border, RoundedCornerShape(6.dp))
+                                .clickable(enabled = !future) { selectedKey = k }
                                 .padding(4.dp)) {
-                                Text("${d.dayOfMonth}", fontSize = 12.sp, color = o.dim)
+                                Text("${d.dayOfMonth}", fontSize = 12.sp, color = if (sel) o.accent else o.dim,
+                                    fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal)
                                 if (h > 0) Text(f1(h), fontSize = 13.sp, fontWeight = FontWeight.Bold, color = o.text,
                                     modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
                             }
+                        }
+                    }
+                }
+            }
+        }
+        val selDay = runCatching { LocalDate.parse(selectedKey) }.getOrNull()?.takeIf { !it.isAfter(today) } ?: today
+        val detail = remember(selDay, dataVersion, fog, minute) {
+            if (fog) null
+            else if (!selDay.isBefore(today.minusDays(6))) {
+                val now = LocalDateTime.now()
+                val live = if (selDay == today) core.timer.calendarLive() else null
+                core.dm.dayKinds(selDay, live, now)
+            } else {
+                mapOf("study" to (core.dm.monthStudy("%d-%02d".format(selDay.year, selDay.monthValue))[selDay.key()] ?: 0.0) * 3600.0)
+            }
+        }
+        OitCard {
+            Text(if (fog) "???" else selDay.key(), color = o.accent, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            if (fog) {
+                Text("???", color = o.text, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
+            } else if (detail != null) {
+                Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val items = if (detail.size > 1) listOf(
+                        "study" to tr("专注"), "break" to tr("休息"),
+                        "idle" to tr("空闲"), "sleep" to tr("睡眠"),
+                    ) else listOf("study" to tr("专注"))
+                    for ((k, lab) in items) {
+                        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(lab, color = o.dim, fontSize = 11.sp)
+                            Text("${f1((detail[k] ?: 0.0) / 3600.0)} h", color = o.text, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                         }
                     }
                 }
@@ -438,7 +482,7 @@ private fun JournalBlock() {
 }
 
 @Composable
-fun StatsScreen() {
+fun StatsScreen(initialTab: String = "overview", onTabChange: ((String) -> Unit)? = null) {
     LocalTick.current.value
     val dataVersion by OitApp.instance.version.collectAsState()
     val o = LocalOit.current
@@ -447,41 +491,85 @@ fun StatsScreen() {
     // 离开统计页: 日志要重新判断 2 小时
     androidx.compose.runtime.DisposableEffect(Unit) { onDispose { core.journalOpen = false } }
     val logOn = core.dm.hourEnabled
-    var page by rememberSaveable { mutableStateOf(if (logOn) "log" else "net") }
-    if (!logOn && page == "log") page = "net"
+    val normalizedTab = when (initialTab) {
+        "overview", "cal" -> "overview"
+        "time", "focus", "window" -> "time"
+        "records", "journal", "log", "net" -> "records"
+        "contracts" -> "contracts"
+        "ach" -> "ach"
+        else -> "overview"
+    }
+    var group by rememberSaveable { mutableStateOf(normalizedTab) }
+    LaunchedEffect(normalizedTab) { group = normalizedTab }
+    var timeSub by rememberSaveable { mutableStateOf(if (initialTab == "window") "window" else "focus") }
+    var recordSub by rememberSaveable {
+        mutableStateOf(
+            when (initialTab) {
+                "log" -> if (logOn) "log" else "net"
+                "net" -> "net"
+                else -> "journal"
+            }
+        )
+    }
+    if (!logOn && recordSub == "log") recordSub = "net"
     var last by rememberSaveable { mutableStateOf(false) }
     var cmode by rememberSaveable { mutableStateOf("done") }      // 合约页: 通过记录 / 违规记录
     var device by rememberSaveable { mutableStateOf("all") }      // 应用页看哪台设备
     val modes = remember { mutableStateOf(mapOf<String, String>()) }
-    val pct = (modes.value[page] ?: "pct") == "pct"
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        val tabs = buildList {
-            add("journal" to tr("📖  日志"))           // 日志放在所有功能的最左边
-            if (logOn) add("log" to tr("📝  整点记录"))
-            add("net" to tr("🌐  联网理由"))
-            add("focus" to tr("⏱  专注计时"))
-            add("window" to tr("📱  应用"))
-            add("contracts" to tr("⚔  合约"))
+        val tabs = listOf(
+            "overview" to tr("概览"),
+            "time" to tr("时间"),
+            "records" to tr("记录"),
+            "contracts" to tr("合约"),
+            "ach" to tr("成就"),
+        )
+        Segmented(tabs, group) {
+            group = it
+            onTabChange?.invoke(it)
+            if (it == "contracts") cmode = "done"
+            if (it != "records" || recordSub != "journal") core.journalOpen = false
         }
-        Segmented(tabs, page) {
-            page = it
-            if (it == "contracts") cmode = "done"      // 每次打开合约页都从"通过记录"开始
-            if (it != "journal") core.journalOpen = false     // 离开日志: 再回来要重新判断 2 小时
+        when (group) {
+            "overview" -> {
+                CalendarContent()
+                return@Column
+            }
+            "ach" -> {
+                AchievementList()
+                return@Column
+            }
+            "contracts" -> {
+                Segmented(listOf("done" to tr("通过记录"), "violations" to tr("违规记录")), cmode) { cmode = it }
+                if (cmode == "violations") ViolationRecords() else ContractRecords()
+                return@Column
+            }
+            "time" -> {
+                Segmented(listOf("focus" to tr("专注计时"), "window" to tr("应用")), timeSub) { timeSub = it }
+                if (timeSub == "focus") {
+                    FocusBars()
+                    return@Column
+                }
+            }
+            "records" -> {
+                val rTabs = buildList {
+                    add("journal" to tr("日志"))
+                    if (logOn) add("log" to tr("整点记录"))
+                    add("net" to tr("联网理由"))
+                }
+                Segmented(rTabs, recordSub) {
+                    recordSub = it
+                    if (it != "journal") core.journalOpen = false
+                }
+                if (recordSub == "journal") {
+                    JournalBlock()
+                    return@Column
+                }
+            }
         }
-        if (page == "journal") {
-            JournalBlock()
-            return@Column
-        }
-        if (page == "focus") {
-            FocusBars()
-            return@Column
-        }
-        if (page == "contracts") {
-            Segmented(listOf("done" to tr("通过记录"), "violations" to tr("违规记录")), cmode) { cmode = it }
-            if (cmode == "violations") ViolationRecords() else ContractRecords()
-            return@Column
-        }
+        val page = if (group == "time") "window" else recordSub
+        val pct = (modes.value[page] ?: "pct") == "pct"
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Segmented(listOf("this" to tr("本月"), "last" to tr("上月")), if (last) "last" else "this") { last = it == "last" }
             Segmented(listOf("pct" to tr("占比"), "time" to tr("总时间")), if (pct) "pct" else "time") {

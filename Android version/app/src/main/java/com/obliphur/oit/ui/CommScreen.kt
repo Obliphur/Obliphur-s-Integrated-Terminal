@@ -38,6 +38,9 @@ import androidx.compose.material3.IconButton
 import com.obliphur.oit.core.Cfg
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
@@ -205,8 +208,11 @@ fun CommScreen(go: (String) -> Unit) {
     var scenarioInv by remember { mutableStateOf(comm.scenarioInvite()) }
     var loveInv by remember { mutableStateOf(comm.loveInvite()) }                  // 对方告白了: 等用户点 接受 / 拒绝
     var coreadInv by remember { mutableStateOf(comm.coreadInvite()) }
+    var coAlarmOn by remember { mutableStateOf(comm.coAlarmPid().isNotEmpty() && comm.coAlarmPid() == comm.pid) }
     var hasConsentRules by remember { mutableStateOf(comm.burstConsentRulesFor().isNotEmpty()) }
     var consentDlg by remember { mutableStateOf(false) }
+    var attachMenu by remember { mutableStateOf(false) }
+    var moreMenu by remember { mutableStateOf(false) }
     var ocrBusy by remember { mutableStateOf(false) }                          // 识别字体进行中
     val owner = comm.pid to comm.persona
     var pendingImage by remember(owner) { mutableStateOf<ByteArray?>(null) }
@@ -336,6 +342,7 @@ fun CommScreen(go: (String) -> Unit) {
                 comm.scenarioAsking().let { if (it != scenarioAsk) scenarioAsk = it }
                 comm.scenarioInvite().let { if (it != scenarioInv) scenarioInv = it }
                 comm.loveInvite().let { if (it != loveInv) loveInv = it }
+                (comm.coAlarmPid().isNotEmpty() && comm.coAlarmPid() == comm.pid).let { if (it != coAlarmOn) coAlarmOn = it }
                 comm.burstConsentRulesFor().isNotEmpty().let { if (it != hasConsentRules) hasConsentRules = it }
             }
             kotlinx.coroutines.delay(250)
@@ -481,52 +488,129 @@ fun CommScreen(go: (String) -> Unit) {
         if (comm.pcHandoverPending()) Text(tr("正在转交电脑回复…"), color = o.dim, fontSize = 12.sp,
             modifier = Modifier.padding(top = 4.dp))
         val tight = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-            // ❓ 帮助 (最左边): 解释每个按钮的作用
-            TextButton({ help = true }, contentPadding = tight) { Text("❓", fontSize = 18.sp) }
-            TextButton({ readingChoice = true }, contentPadding = tight) { Text("📚", fontSize = 18.sp) }
-            if (hasConsentRules) {
-                TextButton({ consentDlg = true }, contentPadding = tight) { Text("🛡", fontSize = 18.sp) }
-            }
-            // 当前聊天模式：开启情景模拟采用申请制，双方均可随时结束。
+        // 工具栏收拢为 5 个高频入口；低频项归入「附件」与「更多」。
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
             TextButton({
                 if (scenarioOn) comm.setScenario(false)
                 else if (scenarioAsk) comm.scenarioCancel()
                 else comm.toggleRequestDraft("scenario")
                 scenarioOn = comm.scenarioOn(); scenarioAsk = comm.scenarioAsking()
             }, contentPadding = tight) {
-                Text(if (scenarioOn) "🎭" else if (scenarioAsk) "⏳" else "📱", fontSize = 18.sp)
+                Text(if (scenarioOn) tr("🎭 情景中") else if (scenarioAsk) tr("⏳ 取消申请") else tr("📱 情景"),
+                    color = if (scenarioOn || scenarioAsk) o.accent else o.text, fontSize = 13.sp)
             }
-            // 🔔 可以主动发起 / 🔕 禁止这个人主动发起 (主动发消息和追问都不发)
+            TextButton({ core.jointPickStart() }, contentPadding = tight) {
+                Text(tr("🤝 联合"), color = o.text, fontSize = 13.sp)
+            }
+            Box {
+                TextButton({ attachMenu = true }, contentPadding = tight) {
+                    Text(if (ocrBusy) tr("＋ 处理中…") else tr("＋ 附件"), color = o.text, fontSize = 13.sp)
+                }
+                DropdownMenu(attachMenu, { attachMenu = false }) {
+                    DropdownMenuItem(text = { Text(tr("📎 发送图片"), color = o.text) }, onClick = {
+                        attachMenu = false
+                        if (!ocrBusy && !preparing) { pickerOwner = owner; pickChatImage.launch("image/*") }
+                    })
+                    DropdownMenuItem(text = { Text(tr("📷 拍照"), color = o.text) }, onClick = {
+                        attachMenu = false
+                        if (!preparing) openCamera()
+                    })
+                    DropdownMenuItem(text = { Text(if (ocrBusy) tr("🖼 识字中…") else tr("🖼 独立识字"), color = o.text) }, onClick = {
+                        attachMenu = false
+                        if (!ocrBusy) pickOcr.launch("image/*")
+                    })
+                    DropdownMenuItem(text = { Text(tr("🎼 乐谱文件"), color = o.text) }, onClick = {
+                        attachMenu = false
+                        pickScore.launch(arrayOf("*/*"))
+                    })
+                    DropdownMenuItem(text = { Text(tr("🎹 乐曲分析"), color = o.text) }, onClick = {
+                        attachMenu = false
+                        musicReview = true
+                    })
+                    DropdownMenuItem(text = { Text(tr("📚 阅读 / 共读"), color = o.text) }, onClick = {
+                        attachMenu = false
+                        readingChoice = true
+                    })
+                }
+            }
+            Box {
+                TextButton({ moreMenu = true }, contentPadding = tight) {
+                    Text(tr("⋯ 更多"), color = o.text, fontSize = 13.sp)
+                }
+                DropdownMenu(moreMenu, { moreMenu = false }) {
+                    DropdownMenuItem(text = { Text(if (coAlarmOn) tr("⏰ 共时闹钟（开）") else tr("⏲ 共时闹钟"), color = if (coAlarmOn) o.accent else o.text) }, onClick = {
+                        moreMenu = false
+                        coAlarm = true
+                    })
+                    DropdownMenuItem(text = { Text(if (shiftAsk) tr("⏳ 取消起点平移申请") else tr("🕰 起点平移"), color = if (shiftAsk) o.accent else o.text) }, onClick = {
+                        moreMenu = false
+                        if (shiftAsk) { comm.shiftCancel(); shiftAsk = comm.shiftAsking() }
+                        else if (comm.pid.isEmpty()) core.toast(tr("先选一个聊天对象."), "warn")
+                        else if (comm.shiftStart() == null) core.toast(tr("这个人设没有日程文件, 不能平移起点"), "warn")
+                        else if (comm.shiftRange() == null) core.toast(tr("起点平移模板格式错误"), "warn")
+                        else shiftDlg = true
+                    })
+                    DropdownMenuItem(text = { Text(if (shareOn) tr("👀 停止分享数据") else if (shareAsk) tr("⏳ 取消分享申请") else tr("🙈 分享数据"), color = if (shareOn || shareAsk) o.accent else o.text) }, onClick = {
+                        moreMenu = false
+                        val why = if (shareOn || shareAsk) comm.shareEnable(false) else comm.toggleRequestDraft("share")
+                        if (why.isNotEmpty()) core.toast(tr(why), "warn")
+                        shareOn = comm.shareOn(); shareAsk = comm.shareAsking()
+                    })
+                    if (hasConsentRules) {
+                        DropdownMenuItem(text = { Text(tr("🛡 同意声明"), color = o.text) }, onClick = {
+                            moreMenu = false
+                            consentDlg = true
+                        })
+                    }
+                    DropdownMenuItem(text = { Text(tr("❓ 帮助"), color = o.text) }, onClick = {
+                        moreMenu = false
+                        help = true
+                    })
+                }
+            }
             TextButton({ comm.setMuted(!comm.isMuted()) }, contentPadding = tight) {
-                Text(if (comm.isMuted()) "🔕" else "🔔", fontSize = 18.sp)
+                Text(if (comm.isMuted()) "🔕" else "🔔", fontSize = 17.sp)
             }
-            // 🤝 联合行动: 界面移到合约页选词条, 回来输入开始时间
-            TextButton({ core.jointPickStart() }, contentPadding = tight) { Text("🤝", fontSize = 18.sp) }
-            // 🖼 独立识字; 📎 将图片作为聊天消息发送
-            TextButton({ if (!ocrBusy) pickOcr.launch("image/*") }, contentPadding = tight) { Text(if (ocrBusy) "…" else "🖼", fontSize = 18.sp) }
-            TextButton({ if (!ocrBusy && !preparing) { pickerOwner = owner; pickChatImage.launch("image/*") } }, contentPadding = tight) { Text("📎", fontSize = 18.sp) }
-            TextButton({ if (!preparing) openCamera() }, contentPadding = tight) { Text("📷", fontSize = 18.sp) }
-            TextButton({ pickScore.launch(arrayOf("*/*")) }, contentPadding = tight) { Text("🎼", fontSize = 18.sp) }
-            TextButton({ musicReview = true }, contentPadding = tight) { Text("🎹", fontSize = 18.sp) }
-            // ⏰ 共时闹钟: 闹钟的时间跟随这个对象的实际起床时间, 手动选响铃的设备; ⏰ = 现在这个对象是共时闹钟 / ⏲ 不是
-            TextButton({ coAlarm = true }, contentPadding = tight) {
-                Text(if (comm.coAlarmPid().isNotEmpty() && comm.coAlarmPid() == comm.pid) "⏰" else "⏲", fontSize = 18.sp)
+        }
+        // 仅在存在进行中状态时显示情境化状态条。
+        if (coAlarmOn || shiftAsk || shareOn || shareAsk) Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (coAlarmOn) {
+                Text(
+                    tr("⏰ 共时闹钟"),
+                    color = o.accent, fontSize = 11.sp, fontWeight = FontWeight.Medium,
+                    modifier = Modifier.background(o.card, RoundedCornerShape(12.dp))
+                        .border(1.dp, o.accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                        .clickable { coAlarm = true }
+                        .padding(horizontal = 10.dp, vertical = 3.dp),
+                )
             }
-            // 🕰 起点平移：范围由人设模板声明，明天起生效；⏳ = 等对方回复。
-            TextButton({
-                if (shiftAsk) { comm.shiftCancel(); shiftAsk = comm.shiftAsking() }
-                else if (comm.pid.isEmpty()) core.toast(tr("先选一个聊天对象."), "warn")
-                else if (comm.shiftStart() == null) core.toast(tr("这个人设没有日程文件, 不能平移起点"), "warn")
-                else if (comm.shiftRange() == null) core.toast(tr("起点平移模板格式错误"), "warn")
-                else shiftDlg = true
-            }, contentPadding = tight) { Text(if (shiftAsk) "⏳" else "🕰", fontSize = 18.sp) }
-            // share data: 打开后离开沟通页, 在别的页面里对方能看到那一页上你们的数据, 页面下方有聊天悬浮窗; 回到沟通自动关闭
-            TextButton({
-                val why = if (shareOn || shareAsk) comm.shareEnable(false) else comm.toggleRequestDraft("share")
-                if (why.isNotEmpty()) core.toast(tr(why), "warn")
-                shareOn = comm.shareOn(); shareAsk = comm.shareAsking()
-            }, contentPadding = tight) { Text(if (shareOn) "👀" else if (shareAsk) "⏳" else "🙈", fontSize = 18.sp) }          // 👀 share data 开着 / ⏳ 等对方同意 / 🙈 关着
+            if (shiftAsk) {
+                Text(
+                    tr("⏳ 起点平移待回复 · 取消"),
+                    color = o.accent, fontSize = 11.sp, fontWeight = FontWeight.Medium,
+                    modifier = Modifier.background(o.card, RoundedCornerShape(12.dp))
+                        .border(1.dp, o.accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                        .clickable { comm.shiftCancel(); shiftAsk = comm.shiftAsking() }
+                        .padding(horizontal = 10.dp, vertical = 3.dp),
+                )
+            }
+            if (shareOn || shareAsk) {
+                Text(
+                    if (shareOn) tr("👀 共享数据中 · 停止") else tr("⏳ 共享数据待回复 · 取消"),
+                    color = o.accent, fontSize = 11.sp, fontWeight = FontWeight.Medium,
+                    modifier = Modifier.background(o.card, RoundedCornerShape(12.dp))
+                        .border(1.dp, o.accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                        .clickable {
+                            comm.shareEnable(false).let { if (it.isNotEmpty()) core.toast(tr(it), "warn") }
+                            shareOn = comm.shareOn(); shareAsk = comm.shareAsking()
+                        }
+                        .padding(horizontal = 10.dp, vertical = 3.dp),
+                )
+            }
         }
         if (shareInv) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.padding(start = 8.dp)) {
@@ -789,15 +873,15 @@ private fun HelpDialog(onDismiss: () -> Unit) {
         Triple("❓", tr("帮助"), tr("打开这个说明.")),
         Triple("↔", tr("反话标记"), tr("你或角色可在一条消息正文开头或结尾加独立的 irony，系统会隐藏标记，正文不按字面理解而由语境判断实际含义；含义不一定与字面相反，也不限于表示同意。它不会撤回或修改任何同意声明。")),
         Triple("📚", tr("阅读"), tr("选择「自己阅读」可独自打开书库；选择「发起 coread」会作为附件加入待发送内容，随下一条消息发送，待对方明确同意后才打开共读室。共读期间请在阅读网页聊天，结束后恢复沟通。手机需连接 Windows 的阅读服务。")),
-        Triple("🛡", tr("同意声明"), tr("当且仅当当前人设有同意声明时在工具栏显示。勾选表示你希望对方依据人设实施对应内容，而不只是允许；未勾选项目不会使用。你可以随时逐项撤回。")),
+        Triple("🛡", tr("同意声明"), tr("位于「⋯ 更多」，仅在当前人设有同意声明时显示。勾选表示你希望对方依据人设实施对应内容，而不只是允许；未勾选项目不会使用。你可以随时逐项撤回。")),
         Triple("💬", tr("说教"), tr("你可以请求对方针对现实中想改变的状态、行为、习惯或语言进行说教，分条分析问题与解决方案。")),
-        Triple("📱 / 🎭", tr("聊天模式"), tr("输入框上方的 📱 / 🎭 按钮用于情景模拟。开启情景模拟采用申请制（📱 会把申请作为附件随下一条消息发出，或点「接受」同意对方申请），开启后显示 🎭，双方均可随时结束。模式按聊天对象保存。")),
-        Triple("👀 / 🙈", tr("分享数据"), tr("🙈 会把请求作为附件加入待发送内容，随下一条消息询问对方；同意后才打开. 👀 表示已打开，去别的页面时对方会收到那一页上你们的数据；回到沟通自动关闭. 对方也可以发邀请，点「接受」才会打开.")),
+        Triple("📱 / 🎭", tr("聊天模式"), tr("工具栏的「情景」按钮用于情景模拟。开启情景模拟采用申请制（把申请作为附件随下一条消息发出，或点「接受」同意对方申请），开启后显示「情景中」，双方均可随时结束。模式按聊天对象保存。")),
+        Triple("👀 / 🙈", tr("分享数据"), tr("位于「⋯ 更多」。把请求作为附件加入待发送内容，同意后才打开；开启后在状态栏显示并可随时停止，去别的页面时对方会收到那一页上你们的数据，回到沟通自动关闭。")),
         Triple("🔔 / 🔕", tr("主动发起"), tr("🔔 = 允许这个对象主动找你, 🔕 = 禁止.")),
-        Triple("⏰ / ⏲", tr("共时闹钟"), tr("⏰ = 闹钟跟随这个对象的起床时间; 响铃的设备手动选, 一次只能有一个对象.")),
-        Triple("🕰", tr("起点平移"), tr("请求对方平移日程起点, 允许范围由人设模板决定, 同意后明天起生效.")),
-        Triple("🖼", tr("识别字体"), tr("选一张图片, 把上面的文字读出来放进聊天框. OCR 不发送图片; 也可以用 📎 把图片发给聊天 AI.")),
-        Triple("📷", tr("拍照"), tr("打开手机系统相机拍照，预览后点发送作为图片消息发出.")),
+        Triple("⏰ / ⏲", tr("共时闹钟"), tr("位于「⋯ 更多」。闹钟跟随这个对象的起床时间，响铃的设备手动选，一次只能有一个对象；开启后会在状态栏提示。")),
+        Triple("🕰", tr("起点平移"), tr("位于「⋯ 更多」。请求对方平移日程起点，允许范围由人设模板决定，同意后明天起生效。")),
+        Triple("🖼", tr("识别字体"), tr("位于「＋ 附件」。选一张图片把文字读出放进聊天框；也可选择「发送图片」把图片发给聊天 AI。")),
+        Triple("📷", tr("拍照"), tr("位于「＋ 附件」。打开系统相机拍照，预览后发送。")),
         Triple("🧾", tr("解答图片"), tr("开启设置中的解答图片模式后, 数学、物理、化学子代理的解答会由聊天 AI 风格化, 再生成一张可滑动长图.")),
         Triple("🤝", tr("联合行动"), tr("邀请对方一起做一次合约: 在合约页选词条, 输入开始时间; 对方回 [Yes] 就按约开始. 有日程的人设会按自己的日程接续和结转剩余休息。")),
     )
@@ -1002,7 +1086,7 @@ private fun Avatar(avatar: AvatarImage, mine: Boolean, fallback: String, size: I
 // ════════════════ 设置 → 沟通: API, 人设, 默认发送的信息, 头像 (即时保存, 没有等待期) ════════════════
 
 @Composable
-fun CommSettings() {
+fun CommSettings(target: String? = null) {
     LocalTick.current.value
     val o = LocalOit.current
     val ctx = LocalContext.current
@@ -1014,6 +1098,8 @@ fun CommSettings() {
     var avatarWho by remember { mutableStateOf("me") }
     var avatarRevision by remember { mutableIntStateOf(0) }
     var cropUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    var showAdvanced by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(target) { if (target == "comm_adv") showAdvanced = true }
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> if (uri != null) cropUri = uri }
 
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -1031,18 +1117,20 @@ fun CommSettings() {
         }
     }
 
-    OitCard {
+    // 统一收拢：当前选中人设的档案、关系设定与对方头像。
+    OitCard(border = if (target == "comm") o.accent else null) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(tr("🎭  人设"), fontWeight = FontWeight.Bold, color = o.text, modifier = Modifier.weight(1f))
+            Text(tr("🎭  人设管理"), fontWeight = FontWeight.Bold, color = o.text, modifier = Modifier.weight(1f))
             PlainButton(tr("写法")) { readme = true }
             Box(Modifier.size(6.dp))
             PlainButton(tr("导入")) { pick.launch(arrayOf("*/*")) }
         }
         val names = comm.personaLabels()
+        val selected = comm.personaName()
         if (names.isNotEmpty()) Box(Modifier.padding(top = 8.dp)) {
-            Segmented(names, comm.personaName()) { comm.set(persona = it) }
+            Segmented(names, selected) { comm.set(persona = it) }
         }
-        val recModel = when (comm.personaTitle(comm.personaName()).trim().lowercase()) {
+        val recModel = when (comm.personaTitle(selected).trim().lowercase()) {
             "claudia" -> tr("推荐使用Claude")
             "gemina" -> tr("推荐使用Gemini")
             "charlotte" -> tr("推荐使用ChatGPT")
@@ -1051,34 +1139,33 @@ fun CommSettings() {
         if (recModel.isNotEmpty()) {
             Text(recModel, color = o.accent, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
         }
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            val selected = comm.personaName()
-            if (selected.isNotEmpty()) PlainButton(tr("打开人设简介")) { personaProfile = comm.readPersonaProfile(selected) }
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (selected.isNotEmpty()) PlainButton(tr("人设简介")) { personaProfile = comm.readPersonaProfile(selected) }
+            val pProf = if (selected.isNotEmpty()) comm.readPartnerProfile(selected) else ""
+            if (pProf.isNotEmpty()) PlainButton(tr("伴侣档案")) { personaProfile = pProf }
             PlainButton(tr("创建人设")) { author = true }
         }
-        if (comm.claudiaDiffers()) Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {   // 选着 Claudia 而内容和默认人设不一样
+        if (comm.claudiaDiffers()) Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(tr("Claudia 的内容和默认人设不一样"), color = o.dim, fontSize = 12.sp, modifier = Modifier.weight(1f))
             PlainButton(tr("还原")) { comm.restoreClaudia(); core.toast(tr("已还原默认人设")) }
         }
-    }
 
-    OitCard {
-        Text(tr("💞  主人设与伴侣设定"), fontWeight = FontWeight.Bold, color = o.text)
-        val candidates = comm.personaLabels().filter { !comm.personaTitle(it.first).trim().equals("assistant", true) }
+        HorizontalDivider(color = o.border.copy(alpha = 0.6f), modifier = Modifier.padding(vertical = 8.dp))
+        val candidates = names.filter { !comm.personaTitle(it.first).trim().equals("assistant", true) }
         val primary = comm.primaryPersona()
         var primaryOpen by remember { mutableStateOf(false) }
         val primaryLabel = candidates.firstOrNull { it.first == primary }?.second ?: tr("无（纯友谊）")
-        Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(tr("主人设"), color = o.text, modifier = Modifier.weight(1f))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(tr("主人设"), color = o.text, fontSize = 14.sp, modifier = Modifier.weight(1f))
             Box {
                 TextButton({ primaryOpen = true }) { Text("▾  $primaryLabel", color = o.text) }
-                androidx.compose.material3.DropdownMenu(primaryOpen, { primaryOpen = false }) {
-                    androidx.compose.material3.DropdownMenuItem(
+                DropdownMenu(primaryOpen, { primaryOpen = false }) {
+                    DropdownMenuItem(
                         text = { Text(tr("无（纯友谊）"), color = if (primary.isEmpty()) o.accent else o.text) },
                         onClick = { primaryOpen = false; comm.setPrimaryPersona("") }
                     )
                     for ((fname, lab) in candidates) {
-                        androidx.compose.material3.DropdownMenuItem(
+                        DropdownMenuItem(
                             text = { Text(lab, color = if (fname == primary) o.accent else o.text) },
                             onClick = { primaryOpen = false; comm.setPrimaryPersona(fname) }
                         )
@@ -1097,30 +1184,22 @@ fun CommSettings() {
             "occasional" to tr("偶尔提及"),
             "natural" to tr("自然分享")
         )
-        val nonPrimary = candidates.filter { it.first != primary }
-        for ((fname, lab) in nonPrimary) {
-            val cfg = comm.partnerConfig(fname)
-            var modeOpen by remember(fname) { mutableStateOf(false) }
-            var freqOpen by remember(fname) { mutableStateOf(false) }
+        val isAssistant = comm.personaTitle(selected).trim().equals("assistant", true)
+        if (selected.isNotEmpty() && !isAssistant && selected != primary) {
+            val cfg = comm.partnerConfig(selected)
+            var modeOpen by remember(selected) { mutableStateOf(false) }
+            var freqOpen by remember(selected) { mutableStateOf(false) }
             val modeLabel = modeChoices.firstOrNull { it.first == cfg.mode }?.second ?: tr("未设定（默认）")
             val freqLabel = freqChoices.firstOrNull { it.first == cfg.freq }?.second ?: tr("偶尔提及")
-            val pProf = comm.readPartnerProfile(fname)
-            Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(1.dp).background(o.border))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(lab, color = o.text, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                if (pProf.isNotEmpty()) {
-                    PlainButton(tr("伴侣档案")) { personaProfile = pProf }
-                }
-            }
-            Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(tr("伴侣状态"), color = o.dim, fontSize = 13.sp, modifier = Modifier.weight(1f))
                 Box {
                     TextButton({ modeOpen = true }) { Text("▾  $modeLabel", color = o.text) }
-                    androidx.compose.material3.DropdownMenu(modeOpen, { modeOpen = false }) {
+                    DropdownMenu(modeOpen, { modeOpen = false }) {
                         for ((mKey, mText) in modeChoices) {
-                            androidx.compose.material3.DropdownMenuItem(
+                            DropdownMenuItem(
                                 text = { Text(mText, color = if (mKey == cfg.mode) o.accent else o.text) },
-                                onClick = { modeOpen = false; comm.setPartnerConfig(fname, mode = mKey) }
+                                onClick = { modeOpen = false; comm.setPartnerConfig(selected, mode = mKey) }
                             )
                         }
                     }
@@ -1131,15 +1210,29 @@ fun CommSettings() {
                     Text(tr("伴侣话题频率"), color = o.dim, fontSize = 13.sp, modifier = Modifier.weight(1f))
                     Box {
                         TextButton({ freqOpen = true }) { Text("▾  $freqLabel", color = o.text) }
-                        androidx.compose.material3.DropdownMenu(freqOpen, { freqOpen = false }) {
+                        DropdownMenu(freqOpen, { freqOpen = false }) {
                             for ((fKey, fText) in freqChoices) {
-                                androidx.compose.material3.DropdownMenuItem(
+                                DropdownMenuItem(
                                     text = { Text(fText, color = if (fKey == cfg.freq) o.accent else o.text) },
-                                    onClick = { freqOpen = false; comm.setPartnerConfig(fname, freq = fKey) }
+                                    onClick = { freqOpen = false; comm.setPartnerConfig(selected, freq = fKey) }
                                 )
                             }
                         }
                     }
+                }
+            }
+        }
+        if (comm.showAvatar && selected.isNotEmpty()) {
+            HorizontalDivider(color = o.border.copy(alpha = 0.6f), modifier = Modifier.padding(vertical = 8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(tr("对方头像"), color = o.dim, fontSize = 13.sp, modifier = Modifier.width(72.dp))
+                val aiAvatar = rememberAvatar(comm, "ai", comm.version, avatarRevision)
+                Avatar(aiAvatar, false, "—", 40)
+                Box(Modifier.weight(1f))
+                PlainButton(tr("选择")) { avatarWho = "ai"; pickImage.launch("image/*") }
+                if (aiAvatar.source != null) {
+                    Box(Modifier.size(6.dp))
+                    PlainButton(tr("移除")) { comm.removeAvatar("ai"); avatarRevision++ }
                 }
             }
         }
@@ -1153,7 +1246,6 @@ fun CommSettings() {
 
     OitCard {
         Text(tr("🧑  我的身份背景"), fontWeight = FontWeight.Bold, color = o.text)
-        // 只在这段对话的第一轮发一次, 之后不再重复 (模型之后靠聊天记录)
         var profile by remember { mutableStateOf(comm.userProfile) }
         OutlinedTextField(profile, { profile = it.take(Comm.MAX_PROFILE); comm.set(userProfile = profile) },
             modifier = Modifier.fillMaxWidth().padding(top = 6.dp), minLines = 3, maxLines = 8)
@@ -1164,62 +1256,49 @@ fun CommSettings() {
             comm.setUserAdult(it)
             adult = comm.userAdult
         }
-    }
-
-    OitCard {
-        Text(tr("🧾  解答图片"), fontWeight = FontWeight.Bold, color = o.text)
-        SwitchRow(tr("使用解答图片模式"), comm.answerImages) { comm.set(answerImages = it) }
-    }
-
-    OitCard {
-        Text(tr("💬  主动发起"), fontWeight = FontWeight.Bold, color = o.text)
-        SwitchRow(tr("允许非正在聊天的人发起对话"), comm.bgPro) { comm.set(bgPro = it) }
-    }
-
-    OitCard {
-        Text(tr("🌐  主动谈话语言"), fontWeight = FontWeight.Bold, color = o.text)
-        Text(tr("对方主动发起谈话时使用的语言 (只管主动发起的那一句, 其他对话不限制)."), color = o.dim, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
-        var langOpen by remember { mutableStateOf(false) }
-        Box {
-            TextButton({ langOpen = true }) { Text("▾  " + comm.proLang.ifEmpty { tr("不指定") }, color = o.text) }
-            androidx.compose.material3.DropdownMenu(langOpen, { langOpen = false }) {
-                for (lang in listOf("") + Comm.PRO_LANGS) androidx.compose.material3.DropdownMenuItem(
-                    text = { Text(lang.ifEmpty { tr("不指定") }, color = if (lang == comm.proLang) o.accent else o.text) },
-                    onClick = { langOpen = false; comm.set(proLang = lang) })
+        SwitchRow(tr("显示头像"), comm.showAvatar) { comm.set(showAvatar = it) }
+        if (comm.showAvatar) Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(tr("我的头像"), color = o.dim, fontSize = 13.sp, modifier = Modifier.width(72.dp))
+            val meAvatar = rememberAvatar(comm, "me", comm.version, avatarRevision)
+            Avatar(meAvatar, true, "—", 40)
+            Box(Modifier.weight(1f))
+            PlainButton(tr("选择")) {
+                if (comm.personaName().isEmpty()) core.toast(tr("还没有选人设"), "warn")
+                else { avatarWho = "me"; pickImage.launch("image/*") }
+            }
+            if (meAvatar.source != null) {
+                Box(Modifier.size(6.dp))
+                PlainButton(tr("移除")) { comm.removeAvatar("me"); avatarRevision++ }
             }
         }
     }
 
-    OitCard {
-        Text(tr("📅  日程跟随"), fontWeight = FontWeight.Bold, color = o.text)
-        Text(tr("人设的日程状态改变时 (包括睡眠), 询问是否跟随; 合约期间自动关闭, 结束后再开启."), color = o.dim, fontSize = 12.sp,
-            modifier = Modifier.padding(top = 2.dp))
-        SwitchRow(tr("开启"), comm.schedFollow) { comm.set(schedFollow = it) }
-    }
-
-    OitCard {
-        Text(tr("🏠  情景房间"), fontWeight = FontWeight.Bold, color = o.text)
-        SwitchRow(tr("对移动作出反应"), comm.reactToMove) { comm.set(reactToMove = it) }
-    }
-
-    OitCard {
-        Text(tr("🖼  头像"), fontWeight = FontWeight.Bold, color = o.text)
-        SwitchRow(tr("显示头像"), comm.showAvatar) { comm.set(showAvatar = it) }
-        if (comm.showAvatar) for ((who, label) in listOf("me" to tr("我"), "ai" to tr("对方"))) {
-            Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(label, color = o.text, modifier = Modifier.width(48.dp))
-                val avatar = rememberAvatar(comm, who, comm.version, avatarRevision)
-                Avatar(avatar, who == "me", "—", 40)
-                Box(Modifier.weight(1f))
-                PlainButton(tr("选择")) {
-                    if (comm.personaName().isEmpty()) core.toast(tr("还没有选人设"), "warn")
-                    else { avatarWho = who; pickImage.launch("image/*") }
-                }
-                if (avatar.source != null) {
-                    Box(Modifier.size(6.dp))
-                    PlainButton(tr("移除")) { comm.removeAvatar(who); avatarRevision++ }
+    // 低频行为与模型选项默认折叠。
+    OitCard(border = if (target == "comm_adv") o.accent else null) {
+        Row(
+            Modifier.fillMaxWidth().clickable { showAdvanced = !showAdvanced },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(tr(if (showAdvanced) "▾  高级参数" else "▸  高级参数"), fontWeight = FontWeight.Bold, color = o.text, modifier = Modifier.weight(1f))
+        }
+        if (showAdvanced) {
+            HorizontalDivider(color = o.border.copy(alpha = 0.6f), modifier = Modifier.padding(vertical = 8.dp))
+            SwitchRow(tr("使用解答图片模式"), comm.answerImages) { comm.set(answerImages = it) }
+            SwitchRow(tr("允许非正在聊天的人发起对话"), comm.bgPro) { comm.set(bgPro = it) }
+            Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(tr("主动谈话语言"), color = o.text, modifier = Modifier.weight(1f))
+                var langOpen by remember { mutableStateOf(false) }
+                Box {
+                    TextButton({ langOpen = true }) { Text("▾  " + comm.proLang.ifEmpty { tr("不指定") }, color = o.text) }
+                    DropdownMenu(langOpen, { langOpen = false }) {
+                        for (lang in listOf("") + Comm.PRO_LANGS) DropdownMenuItem(
+                            text = { Text(lang.ifEmpty { tr("不指定") }, color = if (lang == comm.proLang) o.accent else o.text) },
+                            onClick = { langOpen = false; comm.set(proLang = lang) })
+                    }
                 }
             }
+            SwitchRow(tr("日程跟随"), comm.schedFollow) { comm.set(schedFollow = it) }
+            SwitchRow(tr("情景房间：对移动作出反应"), comm.reactToMove) { comm.set(reactToMove = it) }
         }
     }
     cropUri?.let { u ->

@@ -30,11 +30,19 @@ import com.obliphur.oit.core.tr
 /** 每个成就一张卡片. 没达成的只显示名字 (隐藏成就连名字也不显示), 不显示进度和条件. */
 @Composable
 fun AchievementScreen(onBack: () -> Unit) {
+    PageColumn {
+        PlainButton(tr("← 返回统计"), onClick = onBack)
+        AchievementList()
+    }
+}
+
+/** 成就列表内容（供统计页「成就」标签及独立成就路由复用）。 */
+@Composable
+fun AchievementList() {
     LocalTick.current.value
     val o = LocalOit.current
     val ach = OitApp.instance.core.ach
-    PageColumn {
-        PlainButton(tr("← 返回设置"), onClick = onBack)
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(tr("🏆  成就"), color = o.text, fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
             Text(tr("已达成 {n}", "n" to ach.unlocked.size), color = o.accent, fontWeight = FontWeight.Bold, fontSize = 14.sp)

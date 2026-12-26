@@ -11,8 +11,8 @@ import java.io.File
 object SidebarOrder {
     const val DIVIDER = "__divider__"
     val DEFAULT_ORDER = listOf(
-        "prescript", "timer", "net", "log", "cal", "stats", "course",
-        "contract", "settings", DIVIDER, "comm", "reset",
+        "prescript", "timer", "net", "log", "stats", "course",
+        "contract", "settings", DIVIDER, "comm",
     )
 
     fun normalize(value: List<String>?, keys: List<String> = DEFAULT_ORDER): List<String> {
