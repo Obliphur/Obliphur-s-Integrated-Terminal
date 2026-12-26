@@ -35,6 +35,14 @@ def _write_prefs(path, data):
 
 
 class SidebarMixin:
+    def _save_nav_mode(self, key, mode):
+        prefs = _read_prefs(self._sidebar_prefs)
+        modes = prefs.get("nav_modes")
+        modes = dict(modes) if isinstance(modes, dict) else {}
+        modes[key] = mode
+        prefs["nav_modes"] = modes
+        _write_prefs(self._sidebar_prefs, prefs)
+
     def _build_sidebar_order(self):
         self._sidebar_prefs = Path(self.dm.data_dir) / "ui_prefs.json"
         self._nav_prefs = self._sidebar_prefs

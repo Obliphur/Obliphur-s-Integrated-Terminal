@@ -32,7 +32,7 @@ from pages.course_page import CoursePage
 from pages.share_dock import AiDataView, ShareDock
 from pages.ui_perf import measure
 from pages.unified_shell import UnifiedWebShellServer
-from .app_sidebar import SidebarMixin
+from .app_sidebar import SidebarMixin, _read_prefs
 
 
 class _LazyPages(dict):
@@ -284,6 +284,8 @@ class WindowMixin(SidebarMixin):
             order=list(self.sidebar_order),
             on_select_page=lambda k: self.root.after(0, lambda key=k: self.show_page(key)),
             on_reorder=self.reorder_sidebar,
+            nav_modes=_read_prefs(self._sidebar_prefs).get("nav_modes"),
+            on_nav_mode=lambda k, m: self.root.after(0, lambda: self._save_nav_mode(k, m)),
             on_sleep_wake=lambda: self.root.after(0, self.wake),
         )
         for key, label in self.nav_labels.items():
