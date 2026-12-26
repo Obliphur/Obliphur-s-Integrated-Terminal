@@ -2227,12 +2227,14 @@ def main():
             light_phase="night", lamp_mode="lamp", has_room_screenshot=True,
         )
         assert "SOLID FLAT WHITE" in std_p and "REALISTIC HUMAN TEXTURE" in std_p and std_meta["target_name"] == "Claudia"
-        # 用户立牌为白色塑料小人（灰底防抠穿白身）
+        # 用户立牌为穿戴当前可见衣物的白色塑料小人（灰底防抠穿白身）
         u_std_p, u_std_meta = build_standee_prompt(
             vroom, {"user": "你", "Claudia.txt": "Claudia"}, "user",
             light_phase="night", lamp_mode="lamp", has_room_screenshot=True,
         )
-        assert "WHITE" in u_std_p and "PLASTIC" in u_std_p.upper() and "#707880" in u_std_p and u_std_meta.get("is_user_mannequin") is True
+        assert "WHITE" in u_std_p and "PLASTIC" in u_std_p.upper() and "#707880" in u_std_p
+        assert "VISIBLE CLOTHING ONLY:" in u_std_p and bool(u_std_meta["outfit_vis"]) and u_std_meta.get("is_user_mannequin") is True
+        assert "VIEWER VISIBLE CLOTHING" in snap_p
         # 第一人称视角罗盘：坐在椅子上面朝书桌和窗户，门在身后不可见
         from comm.comm_visuals import compute_viewer_pov
         pov = compute_viewer_pov(vroom.rooms["my_home"], "椅子")

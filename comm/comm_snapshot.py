@@ -549,8 +549,10 @@ def build_snapshot_prompt(store, names: dict[str, str], *, gaze_action: dict | N
         user_extra.append(f"speaking toward the door to {ctx['user_speak']}")
     if ctx["user_pending"]:
         user_extra.append("pending: " + "; ".join(f"{a.get('hand')}:{a.get('part')}->{a.get('target_name') or a.get('text')}" for a in ctx["user_pending"][:3]))
+    user_outfit_vis = store.visible_outfit("user") if hasattr(store, "visible_outfit") else ""
     lines.append(
         f"VIEWER POSITION: 「{ctx['user_pos']}」; VIEWER HANDS: {ctx['user_hands']}"
+        + (f"; VIEWER VISIBLE CLOTHING (for foreground sleeves/cuffs/hands only): {user_outfit_vis}" if user_outfit_vis else "")
         + (f"; {'; '.join(user_extra)}" if user_extra else "")
     )
     lines.append(f"CAMERA GAZE / FOCUS: {ctx['gaze_desc']}")
@@ -593,12 +595,15 @@ def build_standee_prompt(store, names: dict[str, str], target_actor_id: str, *,
 
     if aid == "user":
         lines = [
-            "Generate a single clean miniature WHITE MATTE PLASTIC FIGURE / MANNEQUIN standee sprite for an isometric 2.5D room diorama.",
+            "Generate a single clean miniature WHITE MATTE PLASTIC MANNEQUIN standee sprite wearing the viewer's CURRENT CLOTHING for an isometric 2.5D room diorama.",
             "STRICT MATERIAL & CUTOUT RULES:",
-            "- Render a minimalist smooth matte WHITE molded plastic human pawn / architectural scale-model figurine (blank sculpted head, NO facial features, NO hair detail, NO clothing colors or patterns — pure clean matte white plastic with soft realistic studio light/shadow so every limb and seated bend reads crisply).",
-            "- Place the figurine centered on a PURE SOLID UNIFORM MID-GRAY (#707880) flat background with generous empty margin around the entire silhouette. ZERO floor shadow, ZERO scenery, ZERO text, ZERO frame.",
+            "- The figure's head, neck, hands, and any exposed skin are a minimalist smooth matte WHITE molded plastic mannequin/pawn (blank sculpted head, NO facial features, NO hair detail — clean matte white plastic with soft studio shading).",
+            "- Dress this white plastic mannequin FAITHFULLY in the exact VISIBLE CLOTHING listed below (realistic fabric colors, textures, folds, sleeves, shoes, and bags/accessories — do NOT invent or expose hidden/underneath garments!).",
+            "- Place the dressed figurine centered on a PURE SOLID UNIFORM MID-GRAY (#707880) flat background with generous empty margin around the entire silhouette. ZERO floor shadow, ZERO scenery, ZERO text, ZERO frame.",
             "- Do NOT draw room furniture (no chair/bed/desk). Match the exact pose and viewing angle below.",
             f"- Pose & angle to match the isometric room: {angle_hint}.",
+            f"CURRENT TIME & LIGHTING: {ctx['now_str']} — {_lighting_prompt_block(ctx['light_phase'], ctx['lamp_mode'])}",
+            f"VISIBLE CLOTHING ONLY: {outfit_vis}",
         ]
         if extra_note:
             lines.append(f"EXTRA NOTE: {extra_note}")
@@ -609,7 +614,7 @@ def build_standee_prompt(store, names: dict[str, str], target_actor_id: str, *,
             "angle_hint": angle_hint,
             "light_phase": ctx["light_phase"],
             "lamp_mode": ctx["lamp_mode"],
-            "outfit_vis": "",
+            "outfit_vis": outfit_vis,
             "preset_map": {},
             "is_user_mannequin": True,
         }
