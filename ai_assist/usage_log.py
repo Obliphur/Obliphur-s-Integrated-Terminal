@@ -55,7 +55,7 @@ def parse_usage(usage: dict | None) -> dict[str, int]:
             "input_tokens": _num(usage.get("promptTokenCount")),
             "cached_tokens": _num(usage.get("cachedContentTokenCount")),
             "cache_write_tokens": 0,
-            "output_tokens": _num(usage.get("candidatesTokenCount")),
+            "output_tokens": _num(usage.get("candidatesTokenCount")) + _num(usage.get("thoughtsTokenCount")),
             "reasoning_tokens": _num(usage.get("thoughtsTokenCount")),
         }
     # OpenAI Responses API usage（含 input_tokens_details，区别于 Anthropic）
@@ -166,6 +166,7 @@ def record_entry(
         stats["reasoning_tokens"] = reasoning_tokens
     cat = category if category in ("comm", "course", "other") else category_of(task, is_course=is_course)
     row = {
+        "usage_version": 2,
         "ts": now.isoformat(timespec="seconds"),
         "day": now.strftime("%Y-%m-%d"),
         "category": cat,
@@ -215,6 +216,9 @@ def read_entries(days: int = 7, path: str | None = None) -> list[dict[str, Any]]
                         continue
                     if cutoff and str(row.get("day") or "") < cutoff:
                         continue
+                    # 旧版 Gemini 输出仅含正文，读取时统一口径，不改写原始日志。
+                    if "usage_version" not in row and row.get("protocol") == "gemini":
+                        row["output_tokens"] = _num(row.get("output_tokens")) + _num(row.get("reasoning_tokens"))
                     out.append(row)
     except OSError:
         return []

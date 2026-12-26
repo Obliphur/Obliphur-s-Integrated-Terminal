@@ -46,7 +46,8 @@ internal object RequestPolicy {
                 usage.optLong("promptTokenCount").coerceAtLeast(0L),
                 usage.optLong("cachedContentTokenCount").coerceAtLeast(0L),
                 0L,
-                usage.optLong("candidatesTokenCount").coerceAtLeast(0L),
+                usage.optLong("candidatesTokenCount").coerceAtLeast(0L) +
+                    usage.optLong("thoughtsTokenCount").coerceAtLeast(0L),
                 usage.optLong("thoughtsTokenCount").coerceAtLeast(0L),
             )
         }
@@ -120,6 +121,7 @@ internal object RequestPolicy {
             .put("category", categoryOf(cleanTask, isCourse))
             .put("task", cleanTask)
             .put("model", model.substringBefore('?').ifEmpty { "默认" }.take(80))
+            .put("usage_version", 2)
             .put("protocol", protocol.take(20))
             .put("effort", effort.ifEmpty { "默认" }.take(24))
             .put("images", images.coerceAtLeast(0))
@@ -171,6 +173,9 @@ internal object RequestPolicy {
                     if (trimmed.isEmpty()) return@forEachLine
                     val obj = runCatching { JSONObject(trimmed) }.getOrNull() ?: return@forEachLine
                     if (cutoff.isNotEmpty() && obj.optString("day") < cutoff) return@forEachLine
+                    if (!obj.has("usage_version") && obj.optString("protocol") == "gemini") {
+                        obj.put("output_tokens", obj.optLong("output_tokens") + obj.optLong("reasoning_tokens"))
+                    }
                     allRows.add(obj)
                 }
             }
