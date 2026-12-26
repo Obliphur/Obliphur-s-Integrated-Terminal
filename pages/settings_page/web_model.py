@@ -344,6 +344,7 @@ class SettingsModel:
             pending = f'待生效：{target} · {self.sm.apply_at_text(key)}'
         return dict(id=key, label=label, value=str(value), kind='select' if options and spec['kind']!='instant' else 'text',
                     options=[[v, lab] for v, (_, lab) in options.items()], unit=spec.get('unit',''),
+                    modified=self.sm.value(key) != config.DEFAULT_SETTINGS.get(key),
                     pending=pending, badge=self._badge(key)[0], sound=key in EVENTS,
                     group=spec.get('group') or ('numbers' if number else 'options'),
                     instant=spec['kind']=='choice' and spec['apply']==APPLY_INSTANT,
@@ -412,6 +413,9 @@ class SettingsModel:
         n = self.sm.staged_count()
         status = f'待生效修改 {n} 项 · 最近一项 {due//3600} 小时 {due%3600//60} 分后生效' if n else '当前没有待生效的修改'
         return dict(view='settings', tabs=SETTINGS_PAGES, tab=self._tab, cards=cards, search=list(self._search_items()),
+                    current={spec['key']: self.sm.display_value(spec['key'], self.sm.value(spec['key']))
+                             for page, _ in SETTINGS_PAGES for group in page_specs(page) for spec in group
+                             if spec['kind'] in ('choice', 'num') and spec['key'] not in EVENTS},
                     fields=[self._field(s) for s in choices + nums], status=status, pending=n)
 
     def _submit(self, data, specs):
@@ -540,6 +544,8 @@ CSS = r"""
 .st-tabs button.accent{background:color-mix(in srgb,var(--accent) 14%,var(--bg-card));color:var(--accent);border-color:color-mix(in srgb,var(--accent) 28%,var(--border));font-weight:650;filter:none}
 .st-tabs button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .st-content{min-width:0;min-height:0;display:flex;flex-direction:column}
+.st-main .st-filtered{display:none}
+.st-line.modified .st-name label::before{content:"● ";font-size:.75em;color:var(--accent)}
 .st-main{overflow-y:auto;min-height:0;flex:1;scrollbar-gutter:stable;padding:2px 6px 6px 0}
 /* 卡片与表单行 */
 .st-main .card{padding:4px 1.25em;margin:0 0 14px;border-radius:12px;line-height:1.5;background:var(--bg-card);border:1px solid var(--border)}
@@ -625,6 +631,7 @@ function btn(p,title,fn,cls=''){
   const b=add(p,'button',cls,title);b.type='button';b.onclick=fn;return b;
 }
 function locate(key){
+  if(state.onlyChanged){state.onlyChanged=false;state.filter?.()}
   const target=[...main.querySelectorAll('[data-key]')].find(el=>el.dataset.key===key);
   if(!target)return;
   const det=target.closest('details');
@@ -653,7 +660,8 @@ if(!root.settings){
     for(const [page,key,label,aliases] of state.items){
       const text=[names.get(page),label,key,aliases].join(' ').toLowerCase();
       if(!terms.every(t=>text.includes(t)))continue;
-      btn(hits,names.get(page)+'  ›  '+label,()=>{
+      const value=state.current?.[key];
+      btn(hits,names.get(page)+'  ›  '+label+(value?'　·　'+value:''),()=>{
         input.value='';hits.replaceChildren();
         if(page===state.tab)locate(key);
         else{state.jump={page,key};action(page,'tab')}
@@ -677,11 +685,11 @@ if(!root.settings){
   for(const [id,title] of m.tabs)btn(tabs,title,()=>{state.jump=null;action(id,'tab')}).dataset.tab=id;
 }
 const state=root.settings,{main,tabs,foot,drafts,positions}=state;
-state.items=m.search;
+state.items=m.search;state.current=m.current;
 const changed=state.tab!==m.tab;
 if(changed){
   if(state.tab)positions.set(state.tab,main.scrollTop);
-  state.tab=m.tab;
+  state.tab=m.tab;state.onlyChanged=false;state.filter=null;
   main.replaceChildren();foot.replaceChildren();
   for(const b of tabs.children){b.classList.toggle('accent',b.dataset.tab===m.tab);b.setAttribute('aria-pressed',String(b.dataset.tab===m.tab))}
 }
@@ -689,6 +697,7 @@ const tab=m.tab;
 const save=data=>action(tab,'save',data);
 function renderEditor(row,r,field){
   row.classList.add('st-'+r.kind);
+  row.classList.toggle('modified',!!r.modified || !!r.pending);
   if(r.sound)row.classList.add('st-sound');
   if(field&&r.group!=='options')row.classList.add('st-number');
   const name=add(row,'div','st-name');
@@ -801,13 +810,31 @@ while(main.children.length>index)main.lastChild.remove();
 if(m.fields.length){
   if(!foot.children.length){
     add(foot,'span');
+    state.filterButton=btn(foot,'只看已修改',()=>{state.onlyChanged=!state.onlyChanged;state.filter()});
     btn(foot,'保存本页修改',()=>{
       const data={};for(const r of m.fields)if(drafts.has(r.id))data[r.id]=drafts.get(r.id).value;
       save(data);
     },'accent');
     btn(foot,'取消全部待生效修改',()=>action('all','cancel'));
   }
-  foot.firstChild.textContent=m.status;foot.lastChild.disabled=!m.pending;
+  state.filter=()=>{
+    let count=0;
+    for(const box of main.children){
+      let visible=false;
+      for(const row of box.querySelectorAll('.st-line')){
+        const field=row.querySelector('.st-editor [data-key]');
+        const show=row.classList.contains('modified') || (field && drafts.has(field.dataset.key));
+        if(show){visible=true;count++}
+        row.classList.toggle('st-filtered',state.onlyChanged && !show);
+      }
+      box.classList.toggle('st-filtered',state.onlyChanged && !visible);
+    }
+    state.filterButton.textContent=state.onlyChanged?'显示全部':'只看已修改';
+    state.filterButton.setAttribute('aria-pressed',String(!!state.onlyChanged));
+    foot.firstChild.textContent=state.onlyChanged?'本页已修改 '+count+' 项':m.status;
+  };
+  state.filter();
+  foot.lastChild.disabled=!m.pending;
 }
 // 页脚决定滚动区的实际高度，在它就位后恢复位置，避免页尾向上跳。
 if(changed){

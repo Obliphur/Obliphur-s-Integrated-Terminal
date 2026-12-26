@@ -3,6 +3,7 @@ package com.obliphur.oit.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -274,6 +275,7 @@ private fun recStatus(c: Contract): String {
     return parts.joinToString("   ·   ")
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun ContractScreen() {
     LocalTick.current.value
@@ -285,6 +287,7 @@ fun ContractScreen() {
     val invite = if (active) null else core.jointInviteHint()
     val jointAccepted = !active && core.comm.jointState() == "yes"
     val now = LocalDateTime.now()
+    var previewId by rememberSaveable { mutableStateOf("") }
     var tapped by rememberSaveable { mutableStateOf("") }
     var tappedCombo by rememberSaveable { mutableStateOf("") }     // 组合页点过的组合: 效果写在词条板下面一行
     var ask by rememberSaveable { mutableStateOf("") }        // start / prestart / end / close:词条
@@ -447,7 +450,8 @@ fun ContractScreen() {
                                 val ban = active && c.canLift(t.id)     // 禁止联网中: 紫色, 点按解除网络禁令
                                 val on = t.id in sel
                                 val lost = active && !on && t.id in c.lost    // 违反到失效: "未选择"的样子
-                                val off = !on && !lost && (active || Contract.blockedBy(t.id, sel) != null)
+                                val conflict = !on && !active && invite == null && !jointAccepted && Contract.blockedBy(t.id, sel) != null
+                                val off = !on && !lost && (active || conflict)
                                 val fill = if (picked) p.tileRand else if (ban) p.tileBan else if (on) p.tileOn else if (off) p.tileOff else p.tile
                                 val fg = if (picked) p.tileRandText else if (ban) p.tileBanText else if (on) p.tileOnText else if (off) p.tileOffText else p.tileText
                                 // 凑齐了的组合: 用组合的颜色框住
@@ -455,26 +459,30 @@ fun ContractScreen() {
                                 val rim = if (picked) p.tileRand else cm ?: if (ban) p.tileBanRim else if (on) p.tileOnRim else if (off) p.tileOffRim else p.tileRim
                                 Box(Modifier.width(tileW).height(tileH).background(fill, HEX)
                                     .border(if (cm != null) 3.dp else 2.dp, rim, HEX)
-                                    .clickable {
+                                    .combinedClickable(
+                                        onLongClickLabel = tr("预览危机等级"),
+                                        onLongClick = { tapped = t.id; previewId = t.id },
+                                    ) {
+                                        previewId = ""
                                         tapped = t.id
-                                        if (invite != null) return@clickable          // 对方选的词条: 只能看说明, 不能改
-                                        if (jointAccepted) return@clickable          // 已接受的词条保持不变
+                                        if (conflict || invite != null) return@combinedClickable          // 对方选的词条: 只能看说明, 不能改
+                                        if (jointAccepted) return@combinedClickable          // 已接受的词条保持不变
                                         if (active) {
                                             if (picked) ask = "close:" + t.id
                                             else if (ban) ask = "lift:" + t.id
-                                            return@clickable
+                                            return@combinedClickable
                                         }
                                         val cur = c.draft.toMutableList()
                                         if (t.id in cur) cur.remove(t.id)
                                         else if (Contract.blockedBy(t.id, cur) == null) {
                                             // 目光 / 刻痕: 选上前先提示会录像 + 加密 (MECHANICS 18.8)
-                                            if (t.id == "gaze" || t.id == "scar") { ask = "pickwarn:" + t.id; return@clickable }
+                                            if (t.id == "gaze" || t.id == "scar") { ask = "pickwarn:" + t.id; return@combinedClickable }
                                             cur.add(t.id)
                                         }
                                         c.setDraft(cur)
                                         core.changed()
                                     }, contentAlignment = Alignment.Center) {
-                                    Text(marks(t.level) + "\n" + termShort(t.id), color = fg, fontSize = 10.sp, lineHeight = 12.sp,
+                                    Text((if (conflict) tr("冲突") else marks(t.level)) + "\n" + termShort(t.id), color = fg, fontSize = 10.sp, lineHeight = 12.sp,
                                         fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, maxLines = 3,
                                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                         modifier = Modifier.padding(horizontal = 10.dp))
@@ -498,6 +506,12 @@ fun ContractScreen() {
             } else if (tapped.isNotEmpty()) {
                 text = "${marks(Contract.BY_ID[tapped]!!.level)}  " + termLine(tapped)
                 val other = Contract.blockedBy(tapped, sel)
+                if (previewId == tapped && !active && invite == null && !jointAccepted && (tapped in sel || other == null)) {
+                    val candidate = if (tapped in sel) sel.filterNot { it == tapped } else sel + tapped
+                    val need = Contract.needsOf(tapped, sel)
+                    text = if (need != null) "需先选择${termName(need)}　$text"
+                        else "危机等级 ${Contract.levelOf(sel)} → ${Contract.levelOf(Contract.clean(candidate, prereq = true))}　$text"
+                }
                 if (other != null && tapped !in sel) text += "  " + tr("[与 {name} 冲突]", "name" to termName(other))
                 if (tapped in rand) text += "  " + tr("[未知变量选中 · 点击关闭, 算一次违反]")
                 else if (active && c.canLift(tapped)) text += "  " + tr("[禁止联网中 · 点击解除, 目标生命值 -{n}]", "n" to c.liftCost(tapped))

@@ -443,7 +443,8 @@ function renderNav() {
     btn.className = 'nav-btn' + (dimmed ? ' dimmed' : '') + (state.current === p.key ? ' active' : '');
     btn.title = p.label || p.key;
     btn.setAttribute('aria-label', btn.title);
-    btn.textContent = shell.dataset.nav === 'rail' ? btn.title.slice(0, 2) : btn.title;
+    const shortLabel = {timer:'计时',net:'联网',log:'记录',stats:'统计',contract:'合约',course:'课程',settings:'设置',comm:'沟通'};
+    btn.textContent = shell.dataset.nav === 'rail' ? (shortLabel[key] || btn.title.slice(0, 2)) : btn.title;
     btn.onclick = () => selectPage(p.key);
     box.appendChild(btn);
   });

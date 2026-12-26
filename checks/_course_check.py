@@ -1877,9 +1877,12 @@ console.log('JS_MATH_OK');
         practice_js += r"""
 const assert = require('node:assert/strict');
 const el = {};
+el.imOptions = {open:false};
+const focusEvents = [];
+const parent = { postMessage(message) { focusEvents.push(message); } };
 const window = {innerHeight: 900, addEventListener(){}, removeEventListener(){}};
 const document = {
-  getElementById: id => el[id] ??= {style:{}, value:'', querySelector:()=>null, querySelectorAll:()=>[], addEventListener(){}},
+  getElementById: id => el[id] ??= {style:{}, dataset:{}, value:'', querySelector:sel=>sel==='#imOptions'?el.imOptions:null, querySelectorAll:()=>[], addEventListener(){}},
   querySelector:()=>null,
   querySelectorAll:()=>[],
 };
@@ -2069,6 +2072,8 @@ async function run() {
     el.btnImDispute.disabled = false;
     await el.btnImDispute.onclick();
     assert.equal(el.immersiveOverlayRoot.innerHTML.includes('btnImNextQuestion'),queued);
+    assert(el.immersiveOverlayRoot.innerHTML.includes('id="imOptions"'));
+    assert(focusEvents.some(e => e.type === 'course_focus' && e.active));
     el.imChatInput.value = 'old';
     await (queued ? el.btnImNextQuestion : el.btnImNextAI).onclick();
     if (queued) assert.equal(change.next_id,'two');

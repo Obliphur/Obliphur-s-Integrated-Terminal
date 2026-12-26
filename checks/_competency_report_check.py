@@ -890,14 +890,17 @@ def test_nav_order_and_course_html_js_syntax():
     shell_path = os.path.join(ROOT, "pages", "course_web", "shell_html.py")
     with open(shell_path, "r", encoding="utf-8") as fh:
         shell_src = fh.read()
-    pos_overview = shell_src.find("navViewOverview")
-    pos_report = shell_src.find("navViewReport")
-    pos_staged = shell_src.find("navViewStaged")
-    assert pos_overview >= 0 and pos_report >= 0 and pos_staged >= 0, (pos_overview, pos_report, pos_staged)
-    assert pos_overview < pos_report < pos_staged, (pos_overview, pos_report, pos_staged)
+    directory = shell_src.index('id="courseNavList"')
+    report = shell_src.index('id="navViewReport"')
+    settings = shell_src.index('<details id="courseSettings">')
+    end = shell_src.index("</details>", settings)
+    assert directory < report < settings
+    for item in ("navViewStyle", "navViewModels", "navViewModules"):
+        assert settings < shell_src.index(item) < end
+    assert "navViewOverview" not in shell_src and "navViewStaged" not in shell_src
 
     html = build_course_html()
-    assert "RPT" in html and "学习报告" in html and "navViewReport" in html
+    assert "学习报告" in html and "课程设置" in html and "navViewReport" in html
 
     node_exe = shutil.which("node")
     if node_exe:

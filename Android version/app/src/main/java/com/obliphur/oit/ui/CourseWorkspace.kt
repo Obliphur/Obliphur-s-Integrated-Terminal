@@ -45,10 +45,10 @@ internal fun CourseTheme(content: @Composable () -> Unit) {
 @Composable
 private fun SideItem(code: String, title: String, selected: Boolean, click: () -> Unit) {
     val o = LocalOit.current
-    Row(Modifier.fillMaxWidth().background(if (selected) Color(0xffe3eadc) else Color.Transparent,
+    Row(Modifier.fillMaxWidth().background(if (selected) o.accent.copy(alpha = 0.14f) else Color.Transparent,
         RoundedCornerShape(6.dp)).clickable(onClick = click).padding(horizontal = 10.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Text(code, Modifier.widthIn(min = 40.dp), fontSize = 11.sp, color = o.dim, fontWeight = FontWeight.Bold)
+        if (code.isNotEmpty()) Text(code, Modifier.widthIn(min = 40.dp), fontSize = 11.sp, color = o.dim, fontWeight = FontWeight.Bold)
         Text(title, color = if (selected) o.strong else o.text, fontSize = 14.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
     }
@@ -63,24 +63,30 @@ internal fun CourseWorkspace(scroll: ScrollState, section: String, course: Cours
     val o = LocalOit.current
     var expanded by rememberSaveable { mutableStateOf(false) }
     val links = listOf(
-        Triple("report", "RPT", tr("学习报告")),
-        Triple("style", "STY", tr("教师风格")),
-        Triple("models", "MDL", tr("模型配置")),
-        Triple("modules", "EXT", tr("课程管理")))
+        "report" to tr("学习报告"),
+        "style" to tr("教师风格"),
+        "models" to tr("模型配置"),
+        "modules" to tr("课程管理"))
+    var settingsOpen by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(section) {
+        if (links.drop(1).any { it.first == section }) settingsOpen = true
+    }
     val page = links.firstOrNull { it.first == section }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 700.dp
         val sidebar: @Composable ColumnScope.() -> Unit = {
-            Dim(tr("学习与配置"), Modifier.padding(8.dp), size = 13)
-            links.forEach { (id, code, title) ->
-                SideItem(code, title, id == section) { expanded = false; navigate(id) }
-            }
             Dim(tr("课程目录"), Modifier.padding(8.dp), size = 13)
             enabled.forEach {
                 SideItem(it.shortLabel, it.name, page == null && it.id == course.id) {
                     expanded = false
                     open(it.id)
                 }
+            }
+            HorizontalDivider(Modifier.padding(vertical = 6.dp), color = o.border)
+            SideItem("", links.first().second, section == "report") { expanded = false; navigate("report") }
+            SideItem("", tr("课程设置") + (if (settingsOpen) " ▾" else " ▸"), false) { settingsOpen = !settingsOpen }
+            if (settingsOpen) links.drop(1).forEach { (id, title) ->
+                SideItem("", "　$title", id == section) { expanded = false; navigate(id) }
             }
         }
         Column(Modifier.fillMaxSize()) {
@@ -96,7 +102,7 @@ internal fun CourseWorkspace(scroll: ScrollState, section: String, course: Cours
                                 .padding(vertical = 9.dp, horizontal = 6.dp))
                             DropdownMenu(expanded, { expanded = false }, Modifier.width(232.dp), content = sidebar)
                         }
-                        Text(page?.third ?: course.name, Modifier.weight(1f).padding(start = 8.dp),
+                        Text(page?.second ?: course.name, Modifier.weight(1f).padding(start = 8.dp),
                             color = o.text, fontWeight = FontWeight.Bold, fontSize = 17.sp)
                     }
                     HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = o.border)

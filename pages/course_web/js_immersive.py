@@ -441,7 +441,7 @@ function _sendImmersiveMessage(promptText, imageData) {
           .replace(/\[NEXT_READY\]/gi, '')
           .replace(/\[\[\s*AUTO_REVIEW\s*[:：][\s\S]*?\]\]/gi, '')
           .trim();
-        immersiveMode.messages.push({ role: 'ai', text: reply, reviewMeta: (res && res.review_meta) || null });
+        immersiveMode.messages.push({ role: 'ai', text: reply, graded: jobKind === 'practice' && isConfirmed, reviewMeta: (res && res.review_meta) || null });
         if (jobKind === 'lesson' && res) {
           if (res.lesson_note) {
             immersiveMode.noteDraft = res.lesson_note;
@@ -482,7 +482,7 @@ function _sendImmersiveMessage(promptText, imageData) {
           } else {
             immersiveMode.messages.push({
               role: 'ai',
-              text: immersiveMode.detached ? '教师已确认本题完成。可返回本机练习。' : '教师已确认本题完成！可在右上角设置数量并点击「AI 生成题目」继续刷题。',
+              text: immersiveMode.detached ? '教师已确认本题完成。可返回本机练习。' : '教师已确认本题完成！可在练习设置中调整数量，再点击「AI 生成题目」继续刷题。',
             });
           }
         }
@@ -546,6 +546,12 @@ function renderImmersiveOverlay() {
   const locked = (isCheck && m.busy) || m.cameraBusy || m.imageReading;
   const ex = m.kind === 'practice' ? m.currentExercise : null;
   const isPractice = (m.kind === 'practice');
+  if (root.dataset.focus !== String(isPractice || isCheck)) {
+    root.dataset.focus = String(isPractice || isCheck);
+    parent.postMessage({type:'course_focus', active:isPractice || isCheck}, '*');
+  }
+  const expandedReplies = new Set(Array.from(root.querySelectorAll('[data-reply][open]'), el => el.dataset.reply));
+  const optionsOpen = root.querySelector('#imOptions')?.open;
   const isLesson = (m.kind === 'lesson');
   const sendOnCtrlEnter = !!m.ctrlEnterSend;
 
@@ -655,21 +661,21 @@ function renderImmersiveOverlay() {
       '</div>' +
     '</div>';
 
+  let generationOptions = '';
   let headerRight = isCheck ? checkHeader(m) : '';
   if (isPractice && !m.detached) {
     if (!Array.isArray(m.queue)) m.queue = [];
     const qCnt = m.queue.length;
     const batchVal = Number(m.batchCount || 1);
+    generationOptions = _basicModeCtrlHtml(m.subject, sub, m.moduleId) + promptField(m.moduleId) +
+      '<label>生成数量 <input class="input" id="imBatchCount" type="number" min="1" max="10" value="' + batchVal + '" style="width:54px" /></label>';
     headerRight =
-      _basicModeCtrlHtml(m.subject, sub, m.moduleId) + promptField(m.moduleId) +
       (isPendingPractice(m.currentExercise) && m.currentExercise.stem
         ? '<button class="btn" id="btnImSkipQuestion" ' + (m.busy || m.genBusy || m.advancing ? 'disabled' : '') + '>暂存并跳过</button>'
         : '') +
       (!isPendingPractice(m.currentExercise) && qCnt > 0
         ? '<button class="btn btn-ok" id="btnImNextQuestion">下一题</button>'
         : '') +
-      '<span style="font-size:12.5px">生成数量</span>' +
-      '<input class="input" id="imBatchCount" type="number" min="1" max="10" value="' + batchVal + '" style="width:54px" />' +
       '<button class="btn btn-primary" id="btnImNextAI" ' + (m.genBusy ? 'disabled' : '') + '>' +
         (m.genBusy ? ('生成中…') : ('AI 生成题目' + (qCnt ? '（待练 ' + qCnt + '）' : ''))) +
       '</button>';
@@ -685,7 +691,7 @@ function renderImmersiveOverlay() {
         : '<button class="btn btn-ok" id="btnImLessonToPractice">本章学完 → 去刷题巩固</button>');
   }
 
-  const msgHtml = (m.messages || []).map(msg => {
+  const msgHtml = (m.messages || []).map((msg, idx) => {
     const rm = msg.role !== 'user' && msg.reviewMeta && typeof msg.reviewMeta === 'object' ? msg.reviewMeta : null;
     const rmLabel = rm
       ? (rm.arbitrated ? ('已仲裁 · ' + (rm.calls || 3) + '次') : (rm.escalated ? ('双路一致 · ' + (rm.calls || 2) + '次') : (rm.mode === 'auto' ? '自适应单路' : '')))
@@ -693,11 +699,17 @@ function renderImmersiveOverlay() {
     const rmBadge = rmLabel
       ? ('<div style="margin-top:6px;font-size:11px;color:var(--text-dim)" title="' + esc(rm.reason || '') + '">[' + esc(rmLabel) + ']</div>')
       : '';
+    const content = renderSimpleMd(msg.text);
+    const fold = isPractice && msg.role === 'ai' && (rm || msg.graded) && String(msg.text || '').length > 120;
+    const feedback = fold
+      ? '<details class="im-feedback" data-reply="' + idx + '"' + (expandedReplies.has(String(idx)) ? ' open' : '') +
+        '><summary>批改详情</summary>' + content + rmBadge + '</details>'
+      : content + rmBadge;
     return '<div class="im-bubble ' + (msg.role === 'user' ? 'user' : 'ai') + '">' +
       (msg.images || (msg.image ? [msg.image] : _imExtractImageRefs(msg).map(_imRefToUrl).filter(Boolean))).map(src =>
         '<img src="' + esc(src) + '" style="max-width:100%;max-height:180px;border-radius:6px;margin:0 4px 6px 0" />').join('') +
-      renderSimpleMd(msg.text) +
-      rmBadge +
+      (fold ? '<div>' + esc(String(msg.text).trim().split(/\r?\n/)[0].slice(0, 100)) + '…</div>' : '') +
+      feedback +
       '</div>';
   }).join('') + (m.busy ? ('<div class="im-bubble ai">' + ((isPractice && m.reviewMode !== 'manual') ? '主教师正在自适应批改…' : ((isPractice && Math.max(1, Math.min(5, Math.round(Number(m.reviewCount || 1) || 1))) > 1) ? ('主教师正在进行 ' + Math.max(1, Math.min(5, Math.round(Number(m.reviewCount || 1) || 1))) + ' 路独立批改并汇总…') : '主教师正在思考…')) + '</div>') : '');
 
@@ -806,7 +818,33 @@ function renderImmersiveOverlay() {
       '<button class="btn" id="btnImExit">← 退出</button>' +
       '<strong style="font-size:15px">' + esc(m.title) + '</strong>' +
       '<div class="spacer"></div>' + headerRight +
-    '</div>' + unifiedBarHtml + hintConvertBanner + bodyHtml;
+    '</div>' + (isPractice ? '<details id="imOptions" class="im-options"' +
+      ((optionsOpen ?? !ex?.stem) ? ' open' : '') + '><summary>练习设置 · ' +
+      esc(({independent:'独立检验', practice:'辅助练习'})[m.trainingMode] || '智能混合') + '</summary>' +
+      unifiedBarHtml + '<div class="row" id="imOptionFields">' + generationOptions + '</div></details>' : unifiedBarHtml) +
+      hintConvertBanner + bodyHtml;
+
+  if (isPractice) {
+    const fields = root.querySelector('#imOptionFields');
+    for (const el of [root.querySelector('#imReviewMode')?.closest('label'), root.querySelector('#imReviewCountWrap')]) {
+      if (el) fields.append(el);
+    }
+    const options = root.querySelector('#imOptions');
+    const exerciseKey = ex?.id || ex?.stem;
+    if (ex?.stem && root._previousExercise !== exerciseKey) options.open = false;
+    root._previousExercise = exerciseKey;
+    if (m.trainingDecision?.stop) options.open = true;
+    const badge = root.querySelector('.im-mode-badge');
+    if (badge) options.querySelector('summary').append(' ', badge);
+    const next = root.querySelector('#btnImNextQuestion');
+    const generate = root.querySelector('#btnImNextAI');
+    const send = root.querySelector('#btnImSend');
+    const primary = next || (ex?.stem && isPendingPractice(ex) ? send : generate) || send;
+    for (const button of [next, generate, send]) {
+      if (button) button.classList.toggle('btn-primary', button === primary);
+    }
+    if (next) next.classList.remove('btn-ok');
+  }
 
   const box = document.getElementById('imMessagesBox');
   if (box && (!isCheck || active)) box.scrollTop = box.scrollHeight;
@@ -940,7 +978,7 @@ function renderImmersiveOverlay() {
     const saved = flushResume();
     immersiveMode = null;
     const ov = document.getElementById('immersiveOverlayRoot');
-    if (ov) ov.remove();
+    if (ov) { ov.remove(); parent.postMessage({type:'course_focus', active:false}, '*'); }
     if (isCheck) closeLessonCheck();
     saved.then(() => fetchState());
   };
@@ -1405,7 +1443,7 @@ function renderImmersiveOverlay() {
         const subj = m.subject, mid = m.moduleId, cm = m.curMod;
         immersiveMode = null;
         const ov = document.getElementById('immersiveOverlayRoot');
-        if (ov) ov.remove();
+        if (ov) { ov.remove(); parent.postMessage({type:'course_focus', active:false}, '*'); }
         openImmersivePractice(subj, mid, cm, true);
       };
     }

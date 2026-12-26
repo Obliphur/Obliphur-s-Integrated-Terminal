@@ -708,8 +708,10 @@ fun Root(act: MainActivity, pageRequest: MutableStateFlow<String?>) {
                 else -> base
             }.let { I18n.ic(it) }
             var sidebarOrder by remember(core.dir) { mutableStateOf(SidebarOrder.load(core.dir)) }
+            var practicing by remember { mutableStateOf(false) }
+            val immersive = page == "course" && practicing
             var sidebarDragging by remember { mutableStateOf(false) }
-            ModalNavigationDrawer(drawerState = drawer, gesturesEnabled = !sidebarDragging, drawerContent = {
+            ModalNavigationDrawer(drawerState = drawer, gesturesEnabled = !sidebarDragging && !immersive, drawerContent = {
                 ModalDrawerSheet(drawerContainerColor = sideBg) {
                     Text("OIT", fontWeight = FontWeight.Bold, fontSize = 20.sp, color = cp?.text ?: o.text,
                         modifier = Modifier.padding(20.dp))
@@ -735,7 +737,7 @@ fun Root(act: MainActivity, pageRequest: MutableStateFlow<String?>) {
                 Scaffold(
                     containerColor = cp?.bg ?: chromeO.bg,
                     topBar = {
-                        TopAppBar(
+                        if (!immersive) TopAppBar(
                             title = {
                                 val barTitle = when (page) {
                                     "ach" -> tr("🏆  成就")
@@ -817,7 +819,7 @@ fun Root(act: MainActivity, pageRequest: MutableStateFlow<String?>) {
                                     CalendarScreen()
                                 }
                                 "stats" -> StatsScreen(statsTab) { statsTab = it }
-                                "course" -> CourseScreen(scroll) { go(it) }
+                                "course" -> CourseScreen(scroll, onPractice = { practicing = it }) { go(it) }
                                 "contract" -> {
                                     // 合约页主题是都市之意: 合约页换成像素字体 (没下载好之前用系统字体)
                                     val px = if (core.settings.str("CONTRACT_THEME") == "urban") PixelFont.family.value else null

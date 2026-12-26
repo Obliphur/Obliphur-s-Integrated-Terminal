@@ -123,6 +123,11 @@ _HOUR_LOG_HTML = r"""<!DOCTYPE html>
     box-shadow: var(--shadow-card);
     scrollbar-gutter: stable;
   }
+  .row .summary { display:none; }
+  .row.compact .cells { display:none; }
+  .row.compact .summary { display:block; flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis;
+    white-space:nowrap; text-align:left; cursor:pointer; padding:5px 8px; color:var(--text);
+    border:none; background:transparent; font:inherit; }
   .row {
     display: flex; align-items: center; gap: 14px;
     padding: 5px 10px;
@@ -386,6 +391,14 @@ function render(s) {
       const cells = document.createElement('div');
       cells.className = 'cells';
       rowEl.appendChild(lbl);
+      const summary = document.createElement('button');
+      summary.className = 'summary';
+      summary.onclick = () => {
+        rowEl.classList.remove('compact');
+        rowEl.dataset.expanded = '1';
+        cells.querySelector('input:not(:disabled)')?.focus();
+      };
+      rowEl.appendChild(summary);
       rowEl.appendChild(cells);
       list.appendChild(rowEl);
     }
@@ -407,6 +420,14 @@ function render(s) {
     rowEl.classList.toggle('is-muted', !isNow && rowData.label_tone !== 'active');
 
     const cellsEl = rowEl.lastChild;
+    const items = rowData.cells || [];
+    const complete = !isNow && !isAuto && items.length && items.every(c => !c.wait && (c.text || '').trim());
+    if (rowEl.dataset.day !== s.date_text || !complete) delete rowEl.dataset.expanded;
+    rowEl.dataset.day = s.date_text;
+    const summary = rowEl.querySelector('.summary');
+    summary.textContent = complete ? items.map(c => c.text).join('  ·  ') : '';
+    summary.title = summary.textContent;
+    rowEl.classList.toggle('compact', !!complete && !rowEl.dataset.expanded && !rowEl.contains(activeEl));
     if (isAuto && !isNow) {
       cellsEl.replaceChildren();
       const pill = document.createElement('div');
@@ -485,6 +506,7 @@ function render(s) {
     if (s.focus_cell) {
       const targetInp = list.querySelector(`input[data-cell-key="${s.focus_cell}"]`);
       if (targetInp && !targetInp.disabled) {
+        targetInp.closest('.row').classList.remove('compact');
         setTimeout(() => targetInp.focus(), 30);
       }
     }

@@ -449,7 +449,7 @@ fun CommScreen(go: (String) -> Unit) {
                         onClick = { cfgOpen = false; comm.setConfig(c.id) })
                 }
             }
-            TextButton({ askClear = true }, enabled = comm.pid.isNotBlank()) { Text(tr("清空"), color = o.dim) }
+
         }
         // 对方现在在做什么 (按人设日程; 没有选人设时不显示): 小圆点的颜色跟着状态变
         if (otherStatus.isNotEmpty()) Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -469,8 +469,13 @@ fun CommScreen(go: (String) -> Unit) {
                 }) { index ->
                     val m = msgs[msgs.lastIndex - index]
                     val me = m.role == "me"
+                    val prev = msgs.getOrNull(msgs.lastIndex - index - 1)
+                    val followup = prev != null && prev.role == m.role && m.at.isNotBlank() &&
+                        prev.at.take(16) == m.at.take(16) && m.bubbleTime()?.let { now ->
+                            prev.bubbleTime()?.withSecond(0)?.withNano(0) == now.withSecond(0).withNano(0)
+                        } == true
                     Bubble(m, m.at, m.ts, m.shown, if (me) mine else theirs, if (me) myInitial else theirInitial,
-                        if (!me && voiceEnabled) playMessage else null)
+                        if (!me && voiceEnabled) playMessage else null, followup)
                 }
             }
             if (unread.isNotEmpty()) AccentButton("↓ ${unread.size}条新消息",
@@ -566,6 +571,8 @@ fun CommScreen(go: (String) -> Unit) {
                         moreMenu = false
                         help = true
                     })
+                    DropdownMenuItem(text = { Text(tr("清空会话"), color = o.danger) },
+                        enabled = comm.pid.isNotBlank(), onClick = { moreMenu = false; askClear = true })
                 }
             }
             TextButton({ comm.setMuted(!comm.isMuted()) }, contentPadding = tight) {
@@ -976,7 +983,7 @@ private fun JointTimeDialog(terms: List<String>, onCancel: () -> Unit, onOk: (ja
 }
 
 @Composable
-private fun Bubble(m: ChatMsg, at: String, ts: Long, shown: Long, avatar: AvatarImage?, initial: String, play: ((ChatMsg) -> Unit)?) {
+private fun Bubble(m: ChatMsg, at: String, ts: Long, shown: Long, avatar: AvatarImage?, initial: String, play: ((ChatMsg) -> Unit)?, followup: Boolean) {
     val o = LocalOit.current
     val mine = m.role == "me"
     val when_ = remember(at, ts, shown, mine) {
@@ -984,7 +991,7 @@ private fun Bubble(m: ChatMsg, at: String, ts: Long, shown: Long, avatar: Avatar
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
         verticalAlignment = Alignment.Top) {
-        if (avatar != null && !mine) Avatar(avatar, false, initial, 34)
+        if (avatar != null && !mine) if (followup) Box(Modifier.width(34.dp)) else Avatar(avatar, false, initial, 34)
         Column(Modifier.widthIn(max = 280.dp).padding(horizontal = 6.dp), horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
             Column(
                 modifier = Modifier
@@ -1002,9 +1009,9 @@ private fun Bubble(m: ChatMsg, at: String, ts: Long, shown: Long, avatar: Avatar
                             play(m)
                         }.padding(start = 4.dp, end = 6.dp, bottom = 2.dp))
             }
-            Text(when_, color = o.dim, fontSize = 11.sp)
+            if (!followup) Text(when_, color = o.dim, fontSize = 11.sp)
         }
-        if (avatar != null && mine) Avatar(avatar, true, initial, 34)
+        if (avatar != null && mine) if (followup) Box(Modifier.width(34.dp)) else Avatar(avatar, true, initial, 34)
     }
 }
 

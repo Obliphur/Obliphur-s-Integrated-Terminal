@@ -280,6 +280,7 @@ class CommPage(CommVoiceMixin, WebHostBase):
                 "role": m.get("role", "ai"),
                 "text": m.get("text", ""),
                 "time": when,
+                "minute": str(m.get("at") or "")[:16],
                 "img_url": img_url,
                 "voice_enabled": voice_enabled,
             })
