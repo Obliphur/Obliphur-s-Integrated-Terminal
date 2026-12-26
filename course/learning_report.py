@@ -597,6 +597,13 @@ def compute_overview_stats(
         "categories": len(top_causes),
     }
 
+    from .learning_analytics import build_analytics_summary
+    cur["analytics"] = build_analytics_summary(
+        cur.get("_filtered_evidence") or [],
+        sessions_map=sessions_map,
+        course_id=course_id,
+    )
+
     cur.pop("_meta_mix", None)
     cur.pop("_filtered_evidence", None)
     prev.pop("_meta_mix", None)

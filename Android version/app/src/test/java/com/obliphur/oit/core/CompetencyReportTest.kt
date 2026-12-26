@@ -829,4 +829,43 @@ class CompetencyReportTest {
         assertTrue("repeated_cause" in stagKinds && "low_pass_plateau" in stagKinds && "hint_dependency" in stagKinds)
         assertEquals("建模困难", ov.getJSONObject("error_cause_summary").getString("top_cause"))
     }
+
+    @Test
+    fun stage5LearningAnalyticsParity() {
+        val base = epochMs(2026, 12, 18, 9, 0)
+        val comp = CompetencyEvidence.ensureComp(JSONObject())
+        fun add(id: String, qid: String, aid: String, ctx: String, diff: Int, hint: Int, passed: Boolean, strat: String, day: String, ts: Long, ms: Long = 0L) {
+            val ev = makeEvidence(id = id, questionId = qid, chapterId = "M01", abilityId = aid, dimensionId = "d1",
+                passed = passed, hintCount = hint, contextTag = ctx, targetLevel = "III", submittedDay = day, submittedAt = ts)
+                .put("difficulty", diff).put("teaching_strategy", strat)
+            if (ms > 0L) ev.put("answer_ms", ms)
+            CompetencyEvidence.upsertEvidence(comp, ev)
+        }
+        add("e1", "q_dup", "ab_1", "c1", 50, 1, false, "counterexample_first", "2026-12-18", base, 60_000L)
+        add("e2", "q_dup", "ab_1", "c1", 50, 0, true, "counterexample_first", "2026-12-19", base + 86_400_000L, 40_000L)
+        add("e3", "q_dup", "ab_1", "c2", 50, 0, true, "counterexample_first", "2026-12-20", base + 172_800_000L, 30_000L)
+        add("e4", "q4", "ab_2", "c3", 60, 0, true, "counterexample_first", "2026-12-20", base + 180_000_000L, 50_000L)
+        add("e5", "q5", "ab_2", "c4", 60, 0, true, "counterexample_first", "2026-12-20", base + 181_000_000L, 50_000L)
+        for (i in 0 until 5) {
+            add("w$i", "wq$i", "ab_3", "wc$i", 60, if (i >= 2) 1 else 0, i < 2, "worked_example", "2026-12-20", base + 190_000_000L + i * 1000L)
+        }
+        val rows = comp.getJSONObject("evidence").let { obj -> obj.keys().asSequence().map { obj.getJSONObject(it) }.toList() }
+        val vel = LearningAnalytics.computeLearningVelocity(rows, "oep")
+        assertEquals(LearningAnalytics.VELOCITY_BENCHMARK_NOTE, vel.getString("benchmark_note"))
+        val strat = LearningAnalytics.computeStrategyEffectiveness(rows, "oep", 5)
+        assertEquals("counterexample_first", strat.getJSONObject("recommended").getString("strategy"))
+        assertEquals(40.0, strat.getJSONObject("recommended").getDouble("margin_pp"), 0.1)
+        val calib = LearningAnalytics.calibrateDifficulty(rows, "oep", 3)
+        assertEquals(1, calib.getInt("calibrated_count"))
+        val vp = LearningAnalytics.buildIsomorphicVariantPrompt(JSONObject().put("stem", "原题").put("difficulty", 60), "方法选择错误", 10)
+        assertTrue(vp.contains("建模困难") && vp.contains("目标难度：70"))
+        val pace = LearningAnalytics.analyzeExamPacing(listOf(
+            JSONObject().put("id", "p1").put("question_type", "choice").put("actual_sec", 240).put("passed", true),
+            JSONObject().put("id", "p2").put("question_type", "choice").put("actual_sec", 30).put("passed", false),
+        ), 4.0, "oep")
+        assertEquals(1, pace.getJSONArray("over_budget_items").length())
+        assertEquals(1, pace.getJSONArray("rushed_items").length())
+        assertEquals("counterexample_first", comp.getJSONObject("evidence").getJSONObject("e1").getString("teaching_strategy"))
+        assertEquals(60_000L, comp.getJSONObject("evidence").getJSONObject("e1").getLong("answer_ms"))
+    }
 }

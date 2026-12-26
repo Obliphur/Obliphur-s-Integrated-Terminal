@@ -387,6 +387,16 @@ def normalize_evidence(item: dict[str, Any]) -> dict[str, Any]:
     verdict = str(item.get("verdict") or "").strip().upper()
     if verdict in ("PASS", "NEEDS_WORK", "UNREADABLE", "CONFLICT", "QUESTION_INVALID"):
         out["verdict"] = verdict
+    if item.get("answer_ms") is not None:
+        try:
+            ans_ms = int(item.get("answer_ms") or 0)
+            if ans_ms > 0:
+                out["answer_ms"] = ans_ms
+        except (TypeError, ValueError):
+            pass
+    strat = str(item.get("teaching_strategy") or "").strip()[:48]
+    if strat:
+        out["teaching_strategy"] = strat
     return out
 
 

@@ -556,6 +556,7 @@ object LearningReport {
             .put("session_id", sessionId)
             .put("stagnation_alerts", stagAlerts)
             .put("error_cause_summary", causeSummary)
+            .put("analytics", LearningAnalytics.buildSummary(cur.validEvidence, courseId))
             .put("comparison", buildComparison(cur, prev, pStart, pEnd))
     }
 

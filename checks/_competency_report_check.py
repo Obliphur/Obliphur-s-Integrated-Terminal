@@ -1745,6 +1745,81 @@ def test_error_taxonomy_and_stagnation_detection() -> None:
     assert detect_learning_stagnation([]) == []
 
 
+def test_stage5_learning_analytics() -> None:
+    from course.learning_analytics import (
+        VELOCITY_BENCHMARK_NOTE,
+        analyze_exam_pacing,
+        build_isomorphic_variant_prompt,
+        calibrate_question_difficulty,
+        compute_learning_velocity,
+        compute_strategy_effectiveness,
+    )
+    from course.learning_report import compute_overview_stats
+
+    base_ms = 1765411200000
+    evs = [
+        # ab_1：第 1 次失败带提示(counterexample_first)，第 2 次无提示独立通过(掌握!)，第 3 次新情境独立通过(迁移成功)
+        {"id": "e1", "course_id": "oep", "question_id": "q_dup", "ability_id": "ab_1", "context_tag": "c1",
+         "difficulty": 50, "hint_count": 1, "effective_mode": "test", "passed": False, "answer_ms": 60000,
+         "teaching_strategy": "counterexample_first", "submitted_day": "2026-12-18", "submitted_at": base_ms},
+        {"id": "e2", "course_id": "oep", "question_id": "q_dup", "ability_id": "ab_1", "context_tag": "c1",
+         "difficulty": 50, "hint_count": 0, "effective_mode": "test", "passed": True, "answer_ms": 40000,
+         "teaching_strategy": "counterexample_first", "submitted_day": "2026-12-19", "submitted_at": base_ms + 86400000},
+        {"id": "e3", "course_id": "oep", "question_id": "q_dup", "ability_id": "ab_1", "context_tag": "c2",
+         "difficulty": 50, "hint_count": 0, "effective_mode": "test", "passed": True, "answer_ms": 30000,
+         "teaching_strategy": "counterexample_first", "submitted_day": "2026-12-20", "submitted_at": base_ms + 172800000},
+        # 补足 counterexample_first 到 5 条独立样本（4/5=80%）
+        {"id": "e4", "course_id": "oep", "question_id": "q4", "ability_id": "ab_2", "context_tag": "c3",
+         "difficulty": 60, "hint_count": 0, "effective_mode": "test", "passed": True, "answer_ms": 50000,
+         "teaching_strategy": "counterexample_first", "submitted_day": "2026-12-20", "submitted_at": base_ms + 180000000},
+        {"id": "e5", "course_id": "oep", "question_id": "q5", "ability_id": "ab_2", "context_tag": "c4",
+         "difficulty": 60, "hint_count": 0, "effective_mode": "test", "passed": True, "answer_ms": 50000,
+         "teaching_strategy": "counterexample_first", "submitted_day": "2026-12-20", "submitted_at": base_ms + 181000000},
+        # worked_example 5 条独立样本（2/5=40%）
+        *[
+            {"id": f"w{i}", "course_id": "oep", "question_id": f"wq{i}", "ability_id": "ab_3", "context_tag": f"wc{i}",
+             "difficulty": 60, "hint_count": 1 if i >= 2 else 0, "effective_mode": "test", "passed": i < 2,
+             "teaching_strategy": "worked_example", "submitted_day": "2026-12-20", "submitted_at": base_ms + 190000000 + i * 1000}
+            for i in range(5)
+        ],
+    ]
+    vel = compute_learning_velocity(evs, course_id="oep")
+    assert vel["benchmark_note"] == VELOCITY_BENCHMARK_NOTE
+    ab1 = next(x for x in vel["items"] if x["ability_id"] == "ab_1")
+    assert ab1["mastered"] and ab1["attempts_to_master"] == 2 and ab1["hints_to_master"] == 1
+    assert ab1["active_ms_to_master"] == 100000 and ab1["transfer_rate"] == 1.0
+
+    strat = compute_strategy_effectiveness(evs, course_id="oep", min_samples=5)
+    assert strat["recommended"]["strategy"] == "counterexample_first"
+    assert strat["recommended"]["actionable"] is True
+    assert strat["recommended"]["margin_pp"] == 40.0
+
+    calib = calibrate_question_difficulty(evs, course_id="oep", min_samples=3)
+    qdup = next(x for x in calib["items"] if x["question_id"] == "q_dup")
+    assert qdup["samples"] == 3 and qdup["status"] == "偏易", qdup
+
+    vp = build_isomorphic_variant_prompt({"stem": "已知函数 f(x)=...", "difficulty": 60, "question_type": "open_ended"}, target_cause="方法选择错误", difficulty_offset=10)
+    assert "建模困难" in vp and "目标难度：70" in vp
+
+    pace = analyze_exam_pacing([
+        {"id": "p1", "question_type": "choice", "actual_sec": 240, "passed": True},
+        {"id": "p2", "question_type": "choice", "actual_sec": 30, "passed": False},
+    ], total_minutes=4, subject="oep")
+    assert len(pace["over_budget_items"]) == 1 and len(pace["rushed_items"]) == 1
+
+    # compute_overview_stats 内联返回 analytics
+    ov = compute_overview_stats({"frameworks": {}, "evidence": {e["id"]: e for e in evs}, "sessions": {}}, course_id="oep", preset="7d", today="2026-12-20")
+    assert ov["analytics"]["strategy"]["recommended"]["strategy"] == "counterexample_first"
+    assert ov["analytics"]["velocity"]["abilities_mastered"] >= 2
+
+    # upsert_competency_evidence 保留 answer_ms 与 teaching_strategy
+    from course.competency_evidence import upsert_evidence
+    comp = {"frameworks": {}, "evidence": {}, "sessions": {}}
+    upsert_evidence(comp, evs[0])
+    saved = comp["evidence"]["e1"]
+    assert saved["answer_ms"] == 60000 and saved["teaching_strategy"] == "counterexample_first"
+
+
 def main() -> None:
     test_handler_evidence_retry_upsert()
     test_math_three_question_chain()
@@ -1762,6 +1837,7 @@ def main() -> None:
     test_session_binding_and_question_evidence_isolation()
     test_report_session_picker()
     test_error_taxonomy_and_stagnation_detection()
+    test_stage5_learning_analytics()
     print("_competency_report_check OK")
 
 

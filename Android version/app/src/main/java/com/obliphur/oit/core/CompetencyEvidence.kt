@@ -203,6 +203,12 @@ object CompetencyEvidence {
             .put("framework_version", item.optInt("framework_version", 0).coerceAtLeast(0))
             .put("target_level", targetLevel)
             .put("due_day", item.optString("due_day").trim())
+            .apply {
+                val ansMs = item.optLong("answer_ms", 0L)
+                if (ansMs > 0L) put("answer_ms", ansMs)
+                val strat = item.optString("teaching_strategy").trim().take(48)
+                if (strat.isNotEmpty()) put("teaching_strategy", strat)
+            }
         return out
     }
 
