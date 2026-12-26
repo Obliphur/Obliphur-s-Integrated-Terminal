@@ -179,7 +179,7 @@ class RoomWebServer:
                     return
                 try:
                     length = int(self.headers.get("Content-Length") or "0")
-                    if length < 0 or length > 2 * 1024 * 1024:
+                    if length < 0 or length > 6 * 1024 * 1024:
                         self._send_json(413, {"ok": False, "error": "payload_too_large"})
                         return
                     raw = self.rfile.read(length) if length else b"{}"
@@ -1341,9 +1341,13 @@ function applyState(st) {
   const clearLogs = document.getElementById("btnClearLogs");
   clearLogs.title = st.clear_logs_label || "清空记录";
   clearLogs.setAttribute("aria-label", clearLogs.title);
-  clearLogs.onclick = async () => {
-    if (!window.confirm(st.clear_logs_confirm || "清空所有小屋聊天记录？")) return;
-    await doAction({ type: "clear_room_logs" });
+  clearLogs.onclick = () => {
+    closeRoomMenus();
+    confirmModal(
+      st.clear_logs_label || "清空记录",
+      st.clear_logs_confirm || "清空所有小屋聊天记录？房间与当前状态会保留。",
+      () => doAction({ type: "clear_room_logs" }),
+    );
   };
   document.getElementById("volHint").textContent = st.vol_hint || "";
   const volRadios = document.querySelectorAll('input[name="vol"]');
@@ -1839,6 +1843,91 @@ document.getElementById("modalClose").addEventListener("click", closeModal);
 document.getElementById("modalMask").addEventListener("click", (e) => {
   if (e.target.id === "modalMask") closeModal();
 });
+function confirmModal(title, message, onConfirm) {
+  openModal(title, (body) => {
+    const p = document.createElement("div");
+    p.style.cssText = "font-size:13px;line-height:1.55;color:var(--text);padding:4px 0;";
+    p.textContent = message;
+    body.appendChild(p);
+  }, [
+    { label: "取消", onClick: closeModal },
+    { label: "确定", accent: true, onClick: async () => { closeModal(); if (typeof onConfirm === "function") await onConfirm(); } },
+  ]);
+}
+function promptModal(title, labelText, initial, onOk) {
+  let inp = null;
+  openModal(title, (body) => {
+    const l = document.createElement("div"); l.className = "field-label"; l.textContent = labelText;
+    inp = document.createElement("input"); inp.className = "input"; inp.value = initial || "";
+    body.append(l, inp);
+    setTimeout(() => inp.focus(), 30);
+  }, [
+    { label: "取消", onClick: closeModal },
+    { label: "确定", accent: true, onClick: async () => { const v = inp ? inp.value.trim() : ""; closeModal(); if (v && typeof onOk === "function") await onOk(v); } },
+  ]);
+}
+async function captureRoomDiagramPng() {
+  try {
+    if (!STATE || !window.RoomScene) return "";
+    const cleanState = Object.assign({}, STATE, {
+      lamp_mode: STATE.lamp_mode || "off",
+      show_pin_avatar: false,
+      occupants: (STATE.occupants || []).map(o => Object.assign({}, o, {
+        avatar_file: "", avatar_url: "", standee_file: "", standee_url: "",
+      })),
+    });
+    const light = currentRoomLight();
+    const renderSvgToImg = (mode) => new Promise((resolve) => {
+      const box = document.createElement("div");
+      box.className = "scene-stage is-preview";
+      box.style.cssText = "position:fixed;left:-9999px;top:0;width:640px;height:480px;visibility:hidden;pointer-events:none;";
+      document.body.appendChild(box);
+      try {
+        window.RoomScene.render(box, cleanState, { mode, light });
+        const svg = box.querySelector("svg.scene-svg");
+        if (!svg) { box.remove(); resolve(null); return; }
+        const clone = svg.cloneNode(true);
+        clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+        clone.setAttribute("width", "640");
+        clone.setAttribute("height", "480");
+        const stEl = document.createElementNS("http://www.w3.org/2000/svg", "style");
+        stEl.textContent = '.rs-item-label{opacity:1!important}text{font-family:"Microsoft YaHei UI","Segoe UI",sans-serif}';
+        clone.insertBefore(stEl, clone.firstChild);
+        const xml = new XMLSerializer().serializeToString(clone);
+        const img = new Image();
+        const url = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(xml);
+        img.onload = () => { box.remove(); resolve(img); };
+        img.onerror = () => { box.remove(); resolve(null); };
+        img.src = url;
+      } catch (e) {
+        box.remove();
+        resolve(null);
+      }
+    });
+    const [isoImg, planImg] = await Promise.all([renderSvgToImg("iso"), renderSvgToImg("plan")]);
+    if (!isoImg && !planImg) return "";
+    const cw = 1280, ch = 540;
+    const cv = document.createElement("canvas");
+    cv.width = cw; cv.height = ch;
+    const ctx = cv.getContext("2d");
+    const bg = (STATE.colors && STATE.colors.bg) || "#f4f6fa";
+    const card = (STATE.colors && STATE.colors.bg_card) || "#ffffff";
+    const fg = (STATE.colors && STATE.colors.text) || "#1f2733";
+    const border = (STATE.colors && STATE.colors.border) || "#d5dce6";
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, cw, ch);
+    ctx.fillStyle = card; ctx.strokeStyle = border; ctx.lineWidth = 2;
+    ctx.fillRect(14, 42, 616, 484); ctx.strokeRect(14, 42, 616, 484);
+    ctx.fillRect(650, 42, 616, 484); ctx.strokeRect(650, 42, 616, 484);
+    ctx.fillStyle = fg; ctx.font = 'bold 17px "Microsoft YaHei UI","Segoe UI",sans-serif';
+    ctx.fillText(`房间布局蓝图：${STATE.room.name}（左：等距剖面 3D 视角 / 右：平面俯视坐标与墙面顺序）`, 18, 27);
+    if (isoImg) ctx.drawImage(isoImg, 18, 46, 608, 476);
+    if (planImg) ctx.drawImage(planImg, 654, 46, 608, 476);
+    return cv.toDataURL("image/png");
+  } catch (e) {
+    return "";
+  }
+}
+
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     closeModal();
@@ -2235,9 +2324,19 @@ function openOutfitModal() {
       apply.title = usable ? "" : (labels.missing_outfit || "缺少组件，无法使用");
       apply.onclick = async () => { const r = await doAction({ type: "wardrobe_outfit_apply", actor_id: actorId, preset_id: preset.id }); if (r.ok) render(); };
       const rename = document.createElement("button"); rename.className = "btn"; rename.textContent = labels.rename_outfit || "重命名";
-      rename.onclick = async () => { const name = window.prompt(labels.outfit_name || "配装名称", preset.name); if (name) { const r = await doAction({ type: "wardrobe_outfit_rename", actor_id: actorId, preset_id: preset.id, name }); if (r && r.ok) render(); } };
+      rename.onclick = () => {
+        promptModal(labels.outfit_name || "配装名称", "输入新名称：", preset.name, async (name) => {
+          const r = await doAction({ type: "wardrobe_outfit_rename", actor_id: actorId, preset_id: preset.id, name });
+          if (r && r.ok) openOutfitModal();
+        });
+      };
       const del = document.createElement("button"); del.className = "btn"; del.textContent = labels.delete_outfit || "删除";
-      del.onclick = async () => { if (window.confirm("删除这套配装？")) { const r = await doAction({ type: "wardrobe_outfit_delete", actor_id: actorId, preset_id: preset.id }); if (r && r.ok) render(); } };
+      del.onclick = () => {
+        confirmModal("删除配装", `确定删除「${preset.name}」这套配装？`, async () => {
+          const r = await doAction({ type: "wardrobe_outfit_delete", actor_id: actorId, preset_id: preset.id });
+          if (r && r.ok) openOutfitModal();
+        });
+      };
       head.append(title, apply, rename, del); card.appendChild(head);
       const details = document.createElement("div"); details.className = "dim-tip"; details.style.display = "none";
       const rows = [];
@@ -3239,10 +3338,10 @@ function openKeysModal() {
       const del = document.createElement("button");
       del.className = "btn";
       del.textContent = "删除";
-      del.addEventListener("click", async () => {
-        if (!window.confirm(`确定删除「${r.name}」？里面的人会回到公共客厅。`)) return;
-        const res = await doAction({ type: "delete_room", room_id: r.id });
-        if (res.ok) closeModal();
+      del.addEventListener("click", () => {
+        confirmModal("删除房间", `确定删除「${r.name}」？里面的人会回到公共客厅。`, async () => {
+          await doAction({ type: "delete_room", room_id: r.id });
+        });
       });
       row.append(nameEl, del);
       body.appendChild(row);
@@ -3349,6 +3448,91 @@ for (const [bId, mId] of [["btnRoomManage", "roomManageMenu"], ["btnLogMore", "l
   }
 }
 document.addEventListener("click", closeRoomMenus);
+function confirmModal(title, message, onConfirm) {
+  openModal(title, (body) => {
+    const p = document.createElement("div");
+    p.style.cssText = "font-size:13px;line-height:1.55;color:var(--text);padding:4px 0;";
+    p.textContent = message;
+    body.appendChild(p);
+  }, [
+    { label: "取消", onClick: closeModal },
+    { label: "确定", accent: true, onClick: async () => { closeModal(); if (typeof onConfirm === "function") await onConfirm(); } },
+  ]);
+}
+function promptModal(title, labelText, initial, onOk) {
+  let inp = null;
+  openModal(title, (body) => {
+    const l = document.createElement("div"); l.className = "field-label"; l.textContent = labelText;
+    inp = document.createElement("input"); inp.className = "input"; inp.value = initial || "";
+    body.append(l, inp);
+    setTimeout(() => inp.focus(), 30);
+  }, [
+    { label: "取消", onClick: closeModal },
+    { label: "确定", accent: true, onClick: async () => { const v = inp ? inp.value.trim() : ""; closeModal(); if (v && typeof onOk === "function") await onOk(v); } },
+  ]);
+}
+async function captureRoomDiagramPng() {
+  try {
+    if (!STATE || !window.RoomScene) return "";
+    const cleanState = Object.assign({}, STATE, {
+      lamp_mode: STATE.lamp_mode || "off",
+      show_pin_avatar: false,
+      occupants: (STATE.occupants || []).map(o => Object.assign({}, o, {
+        avatar_file: "", avatar_url: "", standee_file: "", standee_url: "",
+      })),
+    });
+    const light = currentRoomLight();
+    const renderSvgToImg = (mode) => new Promise((resolve) => {
+      const box = document.createElement("div");
+      box.className = "scene-stage is-preview";
+      box.style.cssText = "position:fixed;left:-9999px;top:0;width:640px;height:480px;visibility:hidden;pointer-events:none;";
+      document.body.appendChild(box);
+      try {
+        window.RoomScene.render(box, cleanState, { mode, light });
+        const svg = box.querySelector("svg.scene-svg");
+        if (!svg) { box.remove(); resolve(null); return; }
+        const clone = svg.cloneNode(true);
+        clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+        clone.setAttribute("width", "640");
+        clone.setAttribute("height", "480");
+        const stEl = document.createElementNS("http://www.w3.org/2000/svg", "style");
+        stEl.textContent = '.rs-item-label{opacity:1!important}text{font-family:"Microsoft YaHei UI","Segoe UI",sans-serif}';
+        clone.insertBefore(stEl, clone.firstChild);
+        const xml = new XMLSerializer().serializeToString(clone);
+        const img = new Image();
+        const url = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(xml);
+        img.onload = () => { box.remove(); resolve(img); };
+        img.onerror = () => { box.remove(); resolve(null); };
+        img.src = url;
+      } catch (e) {
+        box.remove();
+        resolve(null);
+      }
+    });
+    const [isoImg, planImg] = await Promise.all([renderSvgToImg("iso"), renderSvgToImg("plan")]);
+    if (!isoImg && !planImg) return "";
+    const cw = 1280, ch = 540;
+    const cv = document.createElement("canvas");
+    cv.width = cw; cv.height = ch;
+    const ctx = cv.getContext("2d");
+    const bg = (STATE.colors && STATE.colors.bg) || "#f4f6fa";
+    const card = (STATE.colors && STATE.colors.bg_card) || "#ffffff";
+    const fg = (STATE.colors && STATE.colors.text) || "#1f2733";
+    const border = (STATE.colors && STATE.colors.border) || "#d5dce6";
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, cw, ch);
+    ctx.fillStyle = card; ctx.strokeStyle = border; ctx.lineWidth = 2;
+    ctx.fillRect(14, 42, 616, 484); ctx.strokeRect(14, 42, 616, 484);
+    ctx.fillRect(650, 42, 616, 484); ctx.strokeRect(650, 42, 616, 484);
+    ctx.fillStyle = fg; ctx.font = 'bold 17px "Microsoft YaHei UI","Segoe UI",sans-serif';
+    ctx.fillText(`房间布局蓝图：${STATE.room.name}（左：等距剖面 3D 视角 / 右：平面俯视坐标与墙面顺序）`, 18, 27);
+    if (isoImg) ctx.drawImage(isoImg, 18, 46, 608, 476);
+    if (planImg) ctx.drawImage(planImg, 654, 46, 608, 476);
+    return cv.toDataURL("image/png");
+  } catch (e) {
+    return "";
+  }
+}
+
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeRoomMenus(); });
 document.getElementById("btnBack").addEventListener("click", () => doAction({ type: "back" }));
 document.getElementById("roomSelect").addEventListener("click", e => e.stopPropagation());
@@ -3454,11 +3638,13 @@ function openGenerateStandeeModal() {
       const extra_note = noteEl ? noteEl.value.trim() : "";
       const ignore_history = !!(igEl && igEl.checked);
       closeModal();
+      const room_layout_png = await captureRoomDiagramPng();
       await doAction({
         type: "generate_standee",
         target_id,
         extra_note,
         ignore_history,
+        room_layout_png,
       });
     }},
   ]);
@@ -3475,9 +3661,10 @@ document.getElementById("btnPortraitToggle").addEventListener("click", () => doA
 document.getElementById("btnPortraitClose").addEventListener("click", () => doAction({ type: "toggle_portrait", visible: false }));
 document.getElementById("btnPortraitZoom").addEventListener("click", openPortraitZoom);
 document.getElementById("portraitImg").addEventListener("click", openPortraitZoom);
-document.getElementById("btnPortraitRefresh").addEventListener("click", () => {
+document.getElementById("btnPortraitRefresh").addEventListener("click", async () => {
   if (STATE && STATE.snapshot && STATE.snapshot.busy) return;
-  doAction({ type: "take_snapshot", aspect_ratio: "9:16", ignore_history: false });
+  const room_layout_png = await captureRoomDiagramPng();
+  doAction({ type: "take_snapshot", aspect_ratio: "9:16", ignore_history: false, room_layout_png });
 });
 function openFreshRedrawModal() {
   let noteEl = null, aspectEl = null;
@@ -3514,11 +3701,13 @@ function openFreshRedrawModal() {
       const aspect_ratio = aspectEl ? aspectEl.value : "9:16";
       const extra_note = noteEl ? noteEl.value.trim() : "";
       closeModal();
+      const room_layout_png = await captureRoomDiagramPng();
       await doAction({
         type: "take_snapshot",
         aspect_ratio,
         extra_note,
         ignore_history: true,
+        room_layout_png,
       });
     }},
   ]);
@@ -3527,9 +3716,10 @@ document.getElementById("btnPortraitFresh").addEventListener("click", () => {
   if (STATE && STATE.snapshot && STATE.snapshot.busy) return;
   openFreshRedrawModal();
 });
-document.getElementById("btnPortraitGenNow").addEventListener("click", () => {
+document.getElementById("btnPortraitGenNow").addEventListener("click", async () => {
   if (STATE && STATE.snapshot && STATE.snapshot.busy) return;
-  doAction({ type: "take_snapshot", aspect_ratio: "9:16", ignore_history: false });
+  const room_layout_png = await captureRoomDiagramPng();
+  doAction({ type: "take_snapshot", aspect_ratio: "9:16", ignore_history: false, room_layout_png });
 });
 (function initPortraitResizer() {
   const handle = document.getElementById("portraitResizer");
@@ -3585,7 +3775,8 @@ document.getElementById("btnSnapShoot").addEventListener("click", async () => {
   setSnapPanel(false);
   noteEl.value = "";
   if (igEl) igEl.checked = false;
-  await doAction({ type: "take_snapshot", aspect_ratio, image_size, extra_note, ignore_history });
+  const room_layout_png = await captureRoomDiagramPng();
+  await doAction({ type: "take_snapshot", aspect_ratio, image_size, extra_note, ignore_history, room_layout_png });
 });
 document.getElementById("leftHand").addEventListener("click", () => {
   if (STATE && STATE.hands && ["holding", "held"].includes(STATE.hands.left.state)) {

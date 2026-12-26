@@ -185,7 +185,7 @@ def capture_room_preview(
     room: dict,
     colors: dict | None = None,
     light: str = "",
-    timeout: float = 18.0,
+    timeout: float = 30.0,
     *,
     view: str = "both",
     lamp_mode: str = "",

@@ -2259,6 +2259,9 @@ def main():
         # 忽略历史图时必须跳过全部历史参考（含 light_sibling）
         assert 'mode == "light_sibling" or not ignore_history' not in inspect.getsource(RoomPage._start_room_snapshot)
         assert 'if vstore and not ignore_history:' in inspect.getsource(RoomPage._start_room_snapshot)
+        # 前端不再依赖 WebView2 会静默拦掉的 window.confirm / window.prompt，且瞬时导出双视图 PNG 直传生图模型
+        assert "window.confirm(" not in _ROOM_HTML and "window.prompt(" not in _ROOM_HTML
+        assert "captureRoomDiagramPng" in _ROOM_HTML and "room_layout_png" in _ROOM_HTML
 
         # 前端关键结构断言
         assert 'id="btnPortraitToggle"' in _ROOM_HTML and 'id="portraitResizer"' in _ROOM_HTML

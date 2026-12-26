@@ -986,20 +986,38 @@ class RoomPage(WebHostBase):
                 image_size=str(body.get("image_size") or ""),
                 extra_note=str(body.get("extra_note") or "").strip(),
                 ignore_history=bool(body.get("ignore_history", False)),
+                room_layout_png=str(body.get("room_layout_png") or ""),
             )
         if atype == "generate_standee":
             return self._start_generate_standee(
                 target_id=str(body.get("target_id") or "").strip(),
                 extra_note=str(body.get("extra_note") or "").strip(),
                 ignore_history=bool(body.get("ignore_history", False)),
+                room_layout_png=str(body.get("room_layout_png") or ""),
             )
         if atype == "cancel_queue":
             self._cancel_actor_queue()
             return {"ok": True, "state": self._build_web_state()}
         return {"ok": False, "error": f"unknown_action:{atype}"}
 
+    @staticmethod
+    def _decode_data_url_png(data_url: str) -> bytes | None:
+        import base64
+        s = str(data_url or "").strip()
+        if not s:
+            return None
+        if "," in s:
+            s = s.split(",", 1)[1]
+        try:
+            raw = base64.b64decode(s)
+        except Exception:
+            return None
+        if len(raw) < 2000 or raw[:8] != b"\x89PNG\r\n\x1a\n":
+            return None
+        return raw
+
     def _start_room_snapshot(self, aspect_ratio: str = "", image_size: str = "", extra_note: str = "",
-                             ignore_history: bool = False) -> dict:
+                             ignore_history: bool = False, room_layout_png: str = "") -> dict:
         from comm.comm_snapshot import ASPECT_RATIOS, IMAGE_SIZES, build_snapshot_prompt, save_room_snapshot
         from comm.comm_visuals import infer_room_light, resolve_light_key, effective_lamp_mode, outfit_digest, room_layout_digest
         from comm.comm_wardrobe import match_outfit_preset
@@ -1065,6 +1083,7 @@ class RoomPage(WebHostBase):
             self.comm.snapshot_refs.match_references(involved, persona_presets=persona_presets)
             if hasattr(self.comm, "snapshot_refs") else []
         )
+        provided_shot = self._decode_data_url_png(room_layout_png)
         self._snapshot_busy = True
         self._notify_room_action_change()
 
@@ -1072,14 +1091,24 @@ class RoomPage(WebHostBase):
             t0 = time.time()
             try:
                 refs = []
-                # 1) 房间含人物位置的等距截图（台灯模式下额外附带暖光标注）
-                shot = capture_room_preview(
-                    room, colors=colors, light=light_phase,
-                    view="iso", lamp_mode=lamp_mode, occupants=preview_occs,
-                )
+                # 1) 优先使用前端 WebView2 瞬时导出的双视图（左 3D 等距 + 右 2D 平面蓝图），零 Edge 子进程、100% 必传！
+                shot = provided_shot
+                shot_src = "canvas" if shot else ""
+                if not shot:
+                    shot = capture_room_preview(
+                        room, colors=colors, light=light_phase,
+                        view="both", lamp_mode=lamp_mode, occupants=preview_occs,
+                        timeout=30.0,
+                    )
+                    if shot:
+                        shot_src = "edge"
                 if shot:
                     lamp_note = " — DESK LAMP ON (warm localized amber light source at desk)" if lamp_mode == "lamp" else ""
-                    refs.append((shot, f"Floor-plan layout diagram ONLY (NOT the camera angle! Place camera inside at viewer's eyes!){lamp_note}"))
+                    refs.append((shot, f"Strict ROOM LAYOUT BLUEPRINT (left: 3D isometric cutaway; right: 2D top-down floor plan showing exact wall order, furniture adjacency, and viewer position — NOT the camera angle!){lamp_note}"))
+                else:
+                    def _warn_no_shot():
+                        toast.warn(tr("房间布局截图未生成，已改用纯文字布局"))
+                    self._call_on_ui(_warn_no_shot)
                 # 2) sibling 灯效图 或 同位置历史场景图
                 if hist_entry and vstore:
                     hpath = vstore.file_path("scene", hist_entry.get("file") or "")
@@ -1099,6 +1128,7 @@ class RoomPage(WebHostBase):
                 if hasattr(self.comm, "_log"):
                     self.comm._log(
                         f"SNAPSHOT start model={profile.get('model')} refs={len(refs)} "
+                        f"shot={shot_src or 'none'} shot_bytes={len(shot) if shot else 0} "
                         f"light={light_key} hist={hist_mode or 'none'} aspect={aspect} size={size}"
                     )
                 raw, mime = ai_assist.generate_image(
@@ -1141,7 +1171,8 @@ class RoomPage(WebHostBase):
         threading.Thread(target=_worker, daemon=True).start()
         return {"ok": True, "toast": tr("正在生成第一人称场景…"), "state": self._build_web_state()}
 
-    def _start_generate_standee(self, target_id: str, extra_note: str = "", ignore_history: bool = False) -> dict:
+    def _start_generate_standee(self, target_id: str, extra_note: str = "", ignore_history: bool = False,
+                                room_layout_png: str = "") -> dict:
         from comm.comm_snapshot import build_standee_prompt
         from comm.comm_visuals import (
             DEFAULT_STANDEE_OFFSET, build_offset_prompt, effective_lamp_mode,
@@ -1196,6 +1227,7 @@ class RoomPage(WebHostBase):
         if not offset_prof or not offset_prof.get("api_key"):
             offset_prof = self.comm.ai.task_profile("")
 
+        provided_shot = self._decode_data_url_png(room_layout_png)
         self._standee_busy = True
         self._notify_room_action_change()
 
@@ -1203,10 +1235,11 @@ class RoomPage(WebHostBase):
             t0 = time.time()
             try:
                 refs = []
-                shot = capture_room_preview(
+                shot = provided_shot or capture_room_preview(
                     room, colors=colors, light=light_phase,
                     view="iso", lamp_mode=lamp_mode, occupants=preview_occs,
                     highlight_token=target_pos,
+                    timeout=30.0,
                 )
                 if shot:
                     lamp_note = " — DESK LAMP ON" if lamp_mode == "lamp" else ""
