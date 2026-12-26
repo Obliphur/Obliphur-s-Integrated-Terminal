@@ -323,6 +323,36 @@ def compute_viewer_pov(room: dict, user_pos: str, occupants: list[dict] | None =
         else:
             right.append(tag)
 
+    # 逐墙有序家具清单（直接依据 layout 坐标排序，帮助生图模型严格还原相邻顺序与贴墙关系）
+    wall_groups: dict[str, list[tuple[float, str]]] = {"north": [], "south": [], "west": [], "east": [], "floor": []}
+    for it in items:
+        if not isinstance(it, dict) or it.get("kind") == "wall":
+            continue
+        lbl = _label_of(it)
+        if not lbl:
+            continue
+        ix, iy = _center_of(it)
+        wl = str(it.get("wall") or "").strip().lower()
+        if wl in ("north", "south"):
+            wall_groups[wl].append((ix, lbl))
+        elif wl in ("west", "east"):
+            wall_groups[wl].append((iy, lbl))
+        else:
+            wall_groups["floor"].append((ix + iy, lbl))
+
+    wall_order = []
+    for key, title in (
+        ("north", "North wall (left→right)"),
+        ("west", "West wall (back→front)"),
+        ("east", "East wall (back→front)"),
+        ("south", "South wall (left→right)"),
+    ):
+        entries = sorted(wall_groups[key], key=lambda t: t[0])
+        if entries:
+            wall_order.append(f"{title}: " + " → ".join(lbl for _, lbl in entries))
+    if wall_groups["floor"]:
+        wall_order.append("Interior floor items: " + "、".join(lbl for _, lbl in sorted(wall_groups["floor"])))
+
     return {
         "facing_label": target_hint,
         "eye_level": eye_level,
@@ -331,6 +361,7 @@ def compute_viewer_pov(room: dict, user_pos: str, occupants: list[dict] | None =
         "left": left,
         "right": right,
         "behind": behind,
+        "wall_order": wall_order,
     }
 
 

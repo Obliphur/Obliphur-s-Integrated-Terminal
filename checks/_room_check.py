@@ -2221,7 +2221,7 @@ def main():
         )
         assert "Claudia" in inv and "翻阅乐谱" in snap_p and "旧信封" in snap_p
         assert "DESK LAMP" in snap_p.upper() or "desk lamp" in snap_p
-        assert "relative_to_viewer" in snap_p and "isometric diagram" in snap_p
+        assert "relative_to_viewer" in snap_p and "ROOM LAYOUT DIAGRAM" in snap_p
         std_p, std_meta = build_standee_prompt(
             vroom, {"user": "你", "Claudia.txt": "Claudia"}, "Claudia.txt",
             light_phase="night", lamp_mode="lamp", has_room_screenshot=True,
@@ -2241,7 +2241,10 @@ def main():
         assert "书桌" in pov["front"] and "窗户" in pov["front"], pov
         assert "SEATED" in pov["eye_level"] and "门" in pov["behind"], pov
         assert "DO NOT place the camera in a corner" in snap_p and "EGOCENTRIC FIRST-PERSON VIEW COMPASS" in snap_p
+        assert "EXACT WALL-BY-WALL FURNITURE ORDER" in snap_p and "ZERO gap" in snap_p
         assert "openFreshRedrawModal" in _ROOM_HTML
+        assert 'typeof b.onClick === "function" ? b.onClick : closeModal' in _ROOM_HTML
+        assert pov.get("wall_order") and any("衣柜" in w and "书桌" in w for w in pov["wall_order"]), pov
 
         # 前端关键结构断言
         assert 'id="btnPortraitToggle"' in _ROOM_HTML and 'id="portraitResizer"' in _ROOM_HTML

@@ -1008,6 +1008,7 @@ html[data-theme-name^="serene"] .log-title { display: inline-flex; align-items: 
 .chip-meta {
   font-size: 11px; color: var(--text-dim);
   padding-left: 5px;
+  white-space: nowrap;
   border-left: 1px solid color-mix(in srgb, var(--text) 14%, var(--border));
 }
 </style>
@@ -1826,7 +1827,7 @@ function openModal(title, bodyBuilder, footerButtons) {
     btn.className = "btn" + (b.accent ? " btn-accent" : "");
     btn.textContent = b.label;
     if (b.disabled) btn.disabled = true;
-    btn.addEventListener("click", b.onClick);
+    btn.addEventListener("click", typeof b.onClick === "function" ? b.onClick : closeModal);
     ftr.appendChild(btn);
   }
   document.getElementById("modalMask").classList.add("open");
@@ -1837,6 +1838,12 @@ function closeModal() {
 document.getElementById("modalClose").addEventListener("click", closeModal);
 document.getElementById("modalMask").addEventListener("click", (e) => {
   if (e.target.id === "modalMask") closeModal();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    closeModal();
+    if (typeof setSnapPanel === "function" && snapPanelOpen) setSnapPanel(false);
+  }
 });
 
 function openCabinetModal(activeLayer = "top") {
@@ -3399,7 +3406,7 @@ function openPortraitZoom() {
     im.src = lastPortraitUrl;
     im.style.cssText = "max-width:100%;max-height:74vh;display:block;margin:0 auto;border-radius:8px;";
     body.appendChild(im);
-  }, [{ label: "关闭" }]);
+  }, [{ label: "关闭", onClick: closeModal }]);
 }
 function openGenerateStandeeModal() {
   const occs = (STATE && STATE.occupants) || [];
@@ -3440,14 +3447,18 @@ function openGenerateStandeeModal() {
     igRow.append(igEl, document.createTextNode("忽略灯效历史立牌，全新绘制"));
     body.appendChild(igRow);
   }, [
-    { label: "取消" },
+    { label: "取消", onClick: closeModal },
     { label: "生成立牌", accent: true, onClick: async () => {
       if (!selEl || !selEl.value) return;
+      const target_id = selEl.value;
+      const extra_note = noteEl ? noteEl.value.trim() : "";
+      const ignore_history = !!(igEl && igEl.checked);
+      closeModal();
       await doAction({
         type: "generate_standee",
-        target_id: selEl.value,
-        extra_note: noteEl ? noteEl.value.trim() : "",
-        ignore_history: !!(igEl && igEl.checked),
+        target_id,
+        extra_note,
+        ignore_history,
       });
     }},
   ]);
@@ -3497,13 +3508,16 @@ function openFreshRedrawModal() {
     noteEl.placeholder = "想补充什么细节？（例如：桌上摊着乐谱、窗外有点细雨、手边放一杯热茶…）";
     body.appendChild(noteEl);
   }, [
-    { label: "取消" },
+    { label: "取消", onClick: closeModal },
     { label: "开始重绘", accent: true, onClick: async () => {
       if (STATE && STATE.snapshot && STATE.snapshot.busy) return;
+      const aspect_ratio = aspectEl ? aspectEl.value : "9:16";
+      const extra_note = noteEl ? noteEl.value.trim() : "";
+      closeModal();
       await doAction({
         type: "take_snapshot",
-        aspect_ratio: aspectEl ? aspectEl.value : "9:16",
-        extra_note: noteEl ? noteEl.value.trim() : "",
+        aspect_ratio,
+        extra_note,
         ignore_history: true,
       });
     }},

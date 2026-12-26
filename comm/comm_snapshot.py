@@ -524,7 +524,16 @@ def build_snapshot_prompt(store, names: dict[str, str], *, gaze_action: dict | N
         "- Strictly preserve each character's face, hair, eye color, and ears EXACTLY from their matched outfit turnaround reference (casual/formal outfits have strictly normal human ears — NO cat ears/dragon horns unless wearing their impression outfit!).",
     ]
     if has_room_screenshot:
-        lines.append("- The attached isometric diagram is ONLY a floor-plan map showing where furniture and occupants sit. DO NOT copy its elevated corner camera angle — step INSIDE the room at the viewer's exact eye level above!")
+        lines.append(
+            "- STRICTLY FOLLOW THE ATTACHED ROOM LAYOUT DIAGRAM (Image 1) FOR EVERY SINGLE PIECE OF FURNITURE'S EXACT WALL, ADJACENCY, AND LEFT-TO-RIGHT ORDER! "
+            "Do NOT swap, invent, drop, mirror, or push furniture away from its wall! "
+            "(For example, if the desk sits flush against the wall directly underneath the window in the diagram, there MUST be ZERO gap and ZERO rug between the desk and the wall/window!) "
+            "Use the attached diagram as the EXACT floor-plan blueprint, while placing the camera INSIDE the room at the viewer's exact eye level above (NOT from the diagram's elevated corner angle!)."
+        )
+    if pov.get("wall_order"):
+        lines.append("EXACT WALL-BY-WALL FURNITURE ORDER FROM THE ROOM LAYOUT DIAGRAM:")
+        for wline in pov["wall_order"]:
+            lines.append(f"- {wline}")
     if history_mode == "light_sibling":
         lines.append("- A sibling-lighting render (lamp vs ceiling light) is attached: PRESERVE the exact camera angle, furniture placement, character pose, expression, and clothing — change ONLY the illumination, shadows, and lamp/ceiling light state.")
     elif history_mode == "position_history":

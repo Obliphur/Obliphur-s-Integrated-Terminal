@@ -100,23 +100,27 @@ def open_custom_window(
         if ctrl["closed"]:
             return
         ctrl["closed"] = True
-        srv = ctrl.get("server")
         win = ctrl.get("win")
-        if srv is not None:
-            try:
-                srv.stop()
-            except Exception:
-                pass
+        srv = ctrl.get("server")
+        # 先投递销毁窗口消息，避免在 HTTP 处理线程里同步调用 srv.shutdown() 阻塞/卡死关闭流程
         if win is not None:
             try:
                 win.destroy()
             except Exception:
                 pass
+        if srv is not None:
+            threading.Thread(target=lambda s=srv: _safe_stop_server(s), daemon=True).start()
         if callable(on_close):
             try:
                 on_close()
             except Exception:
                 pass
+
+    def _safe_stop_server(srv):
+        try:
+            srv.stop()
+        except Exception:
+            pass
 
     def _notify():
         srv = ctrl.get("server")
