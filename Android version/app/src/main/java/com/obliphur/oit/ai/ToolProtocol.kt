@@ -504,7 +504,8 @@ object ToolProtocol {
                 val blocks = target.optJSONArray("content")
                 if (blocks != null && blocks.length() > 0) {
                     val lastBlock = blocks.getJSONObject(blocks.length() - 1)
-                    if (lastBlock.optString("type") != "text" || lastBlock.optString("text").isNotEmpty()) {
+                    val bType = lastBlock.optString("type")
+                    if (bType !in listOf("thinking", "redacted_thinking") && (bType != "text" || lastBlock.optString("text").isNotEmpty())) {
                         lastBlock.put("cache_control", JSONObject().put("type", "ephemeral"))
                     }
                 }
@@ -613,13 +614,15 @@ object ToolProtocol {
         var history = messages
         val ep = RequestPolicy.scope(p, Ai.endpoint(p))
         var formatRetries = 0
+        var searchCount = 0
+        var limitNotified = false
         val accumulatedWarnings = ArrayList<String>()
         var disableThink = false
         var disableStream = false
         val prevPreparedCache = Ai.preparedImageCache.get()
         Ai.preparedImageCache.set(HashMap())
         try {
-        for (round in 0..(Ai.WEB_ROUNDS + 1)) {
+        for (round in 0..(Ai.WEB_ROUNDS + 2)) {
             var useCache = cache && ep !in Ai.CACHE_REJECT
             var useThink = think && !disableThink && maxTokens > Ai.THINK_BUDGET
             var useStream = onDelta != null && !disableStream && ep !in Ai.STREAM_REJECT
@@ -636,7 +639,7 @@ object ToolProtocol {
                         onDelta(text)
                     }
                 } else onDelta
-                val body = applyBody(Ai.buildBody(p, system, history, reqMaxTokens, temperature, useCache, false, useThink), p.protocol, history, web, roomAction = roomAction, readingTools = readingTools, answerImage = answerImage, profile = p)
+                val body = applyBody(Ai.buildBody(p, system, history, reqMaxTokens, temperature, useCache, false, useThink), p.protocol, history, web && searchCount < Ai.WEB_ROUNDS, roomAction = roomAction, readingTools = readingTools, answerImage = answerImage, profile = p)
                 try {
                     response = RequestPolicy.dispatch(p, body) { if (useStream) Ai.sendStream(p, it, timeoutMs, deltaHook!!) else Ai.send(p, it, timeoutMs) }
                     if (!useStream) Ai.checkResponseFinish(response, p.protocol)
@@ -729,16 +732,19 @@ object ToolProtocol {
                 }
                 return reply
             }
-            if (!web || round >= Ai.WEB_ROUNDS + formatRetries) {
-                if (web) {
+            if (!web) throw AiError("format", "当前不允许联网搜索")
+            if (searchCount >= Ai.WEB_ROUNDS) {
+                if (!limitNotified) {
+                    limitNotified = true
                     val limitMsg = JSONObject().put("ok", false).put("error", "本轮联网搜索次数已达上限，请直接基于已有信息调用 oit_reply 回复用户。")
                     history = history + ("assistant" to reply) + ("user" to limitMsg.toString())
                     disableThink = false
                     disableStream = false
                     continue
                 }
-                throw AiError("format", "当前不允许联网搜索")
+                throw AiError("format", "工具调用轮次超限")
             }
+            searchCount++
             val savedImage = Ai.imageLocal.get()
             Ai.imageLocal.set(null)
             val searchProfile = p.copy(task = "联网搜索", taskEffort = "default")

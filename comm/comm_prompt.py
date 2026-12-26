@@ -80,7 +80,7 @@ def think_text_reason(text: str) -> str:
     t = str(text or "").strip()
     if not t:
         return ""
-    low = _THINK_FP_RE.sub("", t.lower())
+    low = _THINK_FP_RE.sub(" ", t.lower())
     for w in THINK_WORDS:
         if w in low:
             return f"关键词 {w}"
@@ -115,7 +115,7 @@ def think_effort_level(reason: str) -> str:
 
 def mental_text_reason(text: str) -> str:
     """判断用户发言是否需要先交给心理子代理；只返回命中的词，不做风险结论。"""
-    low = _MENTAL_FP_RE.sub("", str(text or "").strip().lower())
+    low = _MENTAL_FP_RE.sub(" ", str(text or "").strip().lower())
     if not low:
         return ""
     return next((word for word in MENTAL_WORDS if word.lower() in low), "")

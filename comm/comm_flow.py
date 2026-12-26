@@ -777,21 +777,25 @@ class FlowMixin:
         mental_task = ""
         if kind in ("user", "retry"):
             pending_user = []
-            first_pending_ts = None
+            pending_uids = set()
+            pending_msgs = []
             for message in reversed(self.messages):
                 if message.get("role") == "ai":
                     break
                 if message.get("role") == "me" and int(message.get("ts") or 0) <= self._req_ts:
                     pending_user.append(str(message.get("text") or ""))
-                    ts_val = int(message.get("ts") or 0)
-                    first_pending_ts = ts_val if first_pending_ts is None else min(first_pending_ts, ts_val)
+                    pending_msgs.append(id(message))
+                    if message.get("uid"):
+                        pending_uids.add(message["uid"])
             mental_text = "\n\n".join(reversed(pending_user)).strip()
             mental_reason = mental_text_reason(mental_text)
             if mental_reason:
+                pending_obj_ids = set(pending_msgs)
                 hist_pool = [
                     m for m in self.messages
                     if m.get("role") in ("me", "ai") and not m.get("hold") and "pending_reply" not in m
-                    and (first_pending_ts is None or int(m.get("ts") or 0) < first_pending_ts)
+                    and id(m) not in pending_obj_ids
+                    and not (m.get("uid") and m["uid"] in pending_uids)
                 ][-15:]
                 context = []
                 for message in hist_pool:

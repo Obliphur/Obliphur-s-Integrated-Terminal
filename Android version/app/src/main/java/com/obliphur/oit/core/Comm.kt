@@ -8814,7 +8814,7 @@ class Comm(
                             val key = "mental_health:${personaTitle(personaName())}:$pid"
                             val history = synchronized(this) { subagentSessions[key].orEmpty().toList() }
                             val firstPendingTs = msgSnap.takeLastWhile { it.role != "ai" }
-                                .filter { it.role == "me" }
+                                .filter { it.role == "me" && !it.hold && it.pendingReply == null }
                                 .minOfOrNull { it.ts }
                             val histItems = msgSnap.filter {
                                 it.role in listOf("me", "ai") && !it.hold && it.pendingReply == null &&

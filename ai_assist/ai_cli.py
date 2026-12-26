@@ -560,15 +560,27 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
             shutil.rmtree(directory, ignore_errors=True)
         if cli_cwd:
             shutil.rmtree(cli_cwd, ignore_errors=True)
+    cli_logged = [False]
+
+    def _log_cli(outcome: str, usage=None):
+        if cli_logged[0]:
+            return
+        cli_logged[0] = True
+        try:
+            from . import usage_log
+            usage_log.record_entry(
+                task=profile.get("_task") or ("课程" if profile.get("_course") else "模型调用"),
+                model=str(profile.get("model") or "cli").split("?")[0][:80],
+                protocol="cli", effort=str(actual), outcome=outcome,
+                elapsed_ms=int((time.monotonic() - started) * 1000),
+                usage=usage if isinstance(usage, dict) else None,
+                images=len(image_paths), is_course=bool(profile.get("_course")),
+            )
+        except Exception:
+            pass
+
     if proc.returncode:
-        from . import usage_log
-        usage_log.record_entry(
-            task=profile.get("_task") or ("课程" if profile.get("_course") else "模型调用"),
-            model=str(profile.get("model") or "cli").split("?")[0][:80],
-            protocol="cli", effort=str(actual), outcome="失败",
-            elapsed_ms=int((time.monotonic() - started) * 1000),
-            usage=None, images=len(image_paths), is_course=bool(profile.get("_course")),
-        )
+        _log_cli("失败")
         # CLI 失败后丢弃会话 id；下一轮由 OIT 回退或新建会话。
         store.pop(key, None)
         raise _error(profile, proc.stderr or proc.stdout)
@@ -591,6 +603,7 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
                     if text:
                         texts.append(str(text))
             if texts:
+                _log_cli(cli_outcome)
                 store[key] = {"id": thread_id, "sig": sig, "updated": int(time.time())}
                 return "\n".join(texts).strip()
         else:
@@ -606,27 +619,24 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
                         continue
         if data is None and raw:
             if _BAD_STDOUT_RE.search(raw):
+                _log_cli("失败")
                 raise AIError("format", f"{_label(profile)} 返回了异常输出: {raw[:200]}")
+            _log_cli(cli_outcome)
             return raw
     if not isinstance(data, dict):
+        _log_cli("失败")
         raise AIError("format", f"{_label(profile)} 返回了无法识别的内容.")
     if data.get("is_error") or data.get("error") or str(data.get("status") or "").upper() not in ("", "SUCCESS"):
+        _log_cli("失败", data.get("usage"))
         raise _error(profile, str(data.get("error") or data.get("result") or data.get("response") or ""))
     from .request_policy import measure
-    from . import usage_log
     measure(profile, data.get("usage"))
-    usage_log.record_entry(
-        task=profile.get("_task") or ("课程" if profile.get("_course") else "模型调用"),
-        model=str(profile.get("model") or "cli").split("?")[0][:80],
-        protocol="cli", effort=str(actual), outcome=cli_outcome,
-        elapsed_ms=int((time.monotonic() - started) * 1000),
-        usage=data.get("usage") if isinstance(data.get("usage"), dict) else None,
-        images=len(image_paths), is_course=bool(profile.get("_course")),
-    )
     result = str(data.get("result") or data.get("response") or data.get("text")
                  or data.get("message") or data.get("content") or "").strip()
     if not result:
+        _log_cli("失败", data.get("usage"))
         raise AIError("format", f"{_label(profile)} 没有返回内容.")
+    _log_cli(cli_outcome, data.get("usage"))
     new_id = str(data.get("session_id") or data.get("sessionId") or data.get("conversation_id")
                  or data.get("thread_id") or data.get("threadId") or sid or "")
     if new_id:

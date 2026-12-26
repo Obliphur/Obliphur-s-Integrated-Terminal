@@ -310,7 +310,8 @@ def _base_body(profile: dict, system: str, messages: list, max_tokens: int, temp
                     copied = [dict(part) if isinstance(part, dict) else part for part in content]
                     if copied and isinstance(copied[-1], dict):
                         last_part = copied[-1]
-                        if last_part.get("type") != "text" or last_part.get("text"):
+                        part_type = last_part.get("type")
+                        if part_type not in ("thinking", "redacted_thinking") and (part_type != "text" or last_part.get("text")):
                             copied[-1] = dict(last_part, cache_control=mark)
                     content = copied
                 else:
@@ -1073,8 +1074,24 @@ def generate_image(profile: dict, prompt: str, *, reference_images: list[tuple[b
     if protocol in ("cli", "anthropic"):
         raise AIError("config", "当前「生图模型」未配置为生图模型（当前为 "
                                 f"{profile.get('model') or protocol}），请先在「设置 → 模型」或课程「模型配置」中选择 Gemini 图像模型或 gpt-image 模型")
+    started = time.monotonic()
+
+    def _record_img_usage(model_label: str, proto_label: str, outcome: str, usage=None):
+        try:
+            from . import usage_log
+            usage_log.record_entry(
+                task="生图", model=model_label,
+                protocol=proto_label, effort="默认", outcome=outcome,
+                elapsed_ms=int((time.monotonic() - started) * 1000),
+                usage=usage if isinstance(usage, dict) else None,
+                images=len(reference_images or ()),
+                is_course=bool(profile.get("_course")),
+            )
+        except Exception:
+            pass
 
     if protocol == "gemini":
+        gem_model = str(profile.get("model") or "gemini-image")
         url = endpoint(profile)
         parts: list[dict] = []
         for raw, label in (reference_images or ()):
@@ -1097,18 +1114,11 @@ def generate_image(profile: dict, prompt: str, *, reference_images: list[tuple[b
         if img_cfg:
             gen_cfg["imageConfig"] = img_cfg
         body = {"contents": [{"role": "user", "parts": parts}], "generationConfig": gen_cfg}
-        data = _send(profile, body, timeout, opener, url=url, max_bytes=20_000_000)
         try:
-            from . import usage_log
-            usage_log.record_entry(
-                task="生图", model=str(profile.get("model") or "gemini-image"),
-                protocol="gemini", effort="默认", outcome="成功", elapsed_ms=0,
-                usage=data.get("usageMetadata") if isinstance(data, dict) else None,
-                images=len(reference_images or ()),
-                is_course=bool(profile.get("_course")),
-            )
+            data = _send(profile, body, timeout, opener, url=url, max_bytes=20_000_000)
         except Exception:
-            pass
+            _record_img_usage(gem_model, "gemini", "失败")
+            raise
         for cand in (data.get("candidates") or []):
             content = cand.get("content") or {}
             for part in (content.get("parts") or []):
@@ -1116,7 +1126,9 @@ def generate_image(profile: dict, prompt: str, *, reference_images: list[tuple[b
                 if isinstance(inline, dict) and inline.get("data"):
                     raw = base64.b64decode(inline["data"])
                     mime = str(inline.get("mimeType") or inline.get("mime_type") or image_mime(raw) or "image/png")
+                    _record_img_usage(gem_model, "gemini", "成功", data.get("usageMetadata") if isinstance(data, dict) else None)
                     return raw, mime
+        _record_img_usage(gem_model, "gemini", "失败", data.get("usageMetadata") if isinstance(data, dict) else None)
         raise AIError("format", "模型未返回图像数据，请确认所选 Gemini 模型支持生图（如 gemini-2.5-flash-image）")
 
     # OpenAI 兼容 /v1/images/generations 与 gpt-image /v1/images/edits（支持多参考图）
@@ -1193,12 +1205,15 @@ def generate_image(profile: dict, prompt: str, *, reference_images: list[tuple[b
                 if not isinstance(data, dict):
                     raise AIError("format", "生图接口返回了无效的数据格式")
             except AIError:
+                _record_img_usage(model_name, str(profile.get("protocol") or "openai"), "失败")
                 raise
             except urllib.error.HTTPError as e:
+                _record_img_usage(model_name, str(profile.get("protocol") or "openai"), "失败")
                 raw_err = e.read(4000) if getattr(e, "fp", None) is not None else b""
                 detail = _error_text(raw_err)
                 raise AIError("http", f"生图请求失败 ({e.code}): {redact(detail, profile.get('api_key', ''))}")
             except Exception as e:
+                _record_img_usage(model_name, str(profile.get("protocol") or "openai"), "失败")
                 raise AIError("network", f"生图请求失败: {redact(str(e), profile.get('api_key', ''))}")
         else:
             if base.endswith("/images/generations"):
@@ -1214,7 +1229,11 @@ def generate_image(profile: dict, prompt: str, *, reference_images: list[tuple[b
                 "quality": quality,
                 "n": 1,
             }
-            data = _send(profile, body, timeout, opener, url=url, max_bytes=20_000_000)
+            try:
+                data = _send(profile, body, timeout, opener, url=url, max_bytes=20_000_000)
+            except Exception:
+                _record_img_usage(model_name, str(profile.get("protocol") or "openai"), "失败")
+                raise
     else:
         if base.endswith("/images/generations"):
             url = base
@@ -1237,29 +1256,31 @@ def generate_image(profile: dict, prompt: str, *, reference_images: list[tuple[b
             "n": 1,
             "response_format": "b64_json",
         }
-        data = _send(profile, body, timeout, opener, url=url, max_bytes=20_000_000)
+        try:
+            data = _send(profile, body, timeout, opener, url=url, max_bytes=20_000_000)
+        except Exception:
+            _record_img_usage(model_name, str(profile.get("protocol") or "openai"), "失败")
+            raise
 
     items = data.get("data") or []
-    try:
-        from . import usage_log
-        usage_log.record_entry(
-            task="生图", model=model_name,
-            protocol=str(profile.get("protocol") or "openai"), effort="默认", outcome="成功", elapsed_ms=0,
-            usage=data.get("usage") if isinstance(data, dict) else None,
-            images=len(reference_images or ()),
-            is_course=bool(profile.get("_course")),
-        )
-    except Exception:
-        pass
+    usage_obj = data.get("usage") if isinstance(data, dict) else None
+    proto_label = str(profile.get("protocol") or "openai")
     if items and isinstance(items[0], dict):
         if items[0].get("b64_json"):
             raw = base64.b64decode(items[0]["b64_json"])
+            _record_img_usage(model_name, proto_label, "成功", usage_obj)
             return raw, image_mime(raw) or "image/png"
         if items[0].get("url"):
             req = urllib.request.Request(items[0]["url"], method="GET")
-            with _open_url(req, timeout, opener) as resp:
-                raw = resp.read(20_000_000)
+            try:
+                with _open_url(req, timeout, opener) as resp:
+                    raw = resp.read(20_000_000)
+            except Exception:
+                _record_img_usage(model_name, proto_label, "失败", usage_obj)
+                raise
+            _record_img_usage(model_name, proto_label, "成功", usage_obj)
             return raw, image_mime(raw) or "image/png"
+    _record_img_usage(model_name, proto_label, "失败", usage_obj)
     raise AIError("format", "生图接口未返回图像数据")
 
 

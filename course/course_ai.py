@@ -826,7 +826,7 @@ def verify_and_correct_exercise(
     prev_non_retryable = False
     for prof in plan:
         if prev_prof is prof and prev_non_retryable:
-            break
+            continue
         prev_prof = prof
         prev_non_retryable = False
         attempts += 1
@@ -1870,6 +1870,7 @@ class CourseAIStore:
         learner_summary: str = "",
         media_store: Any = None,
         attach_recent_images: int = 1,
+        teacher_profile: dict[str, Any] | None = None,
     ) -> tuple[str, str, list[dict[str, Any]]]:
         course = _normalize_course_id(course)
         with self._lock:
@@ -1931,6 +1932,9 @@ class CourseAIStore:
             backfill_indices = set(with_img[-min(2, int(attach_recent_images)):])
         for i_ex, ex in enumerate(recent):
             prompt_txt = _strip_teacher_reference_sections(ex.get("prompt") or "")
+            unit_snap = str(ex.get("unit_info_snapshot") or "").strip()
+            if unit_snap:
+                prompt_txt = f"【本单元参考资料】\n{unit_snap}\n\n{prompt_txt}" if prompt_txt else f"【本单元参考资料】\n{unit_snap}"
             refs = ex.get("image_refs")
             if isinstance(refs, list) and refs:
                 note = _format_image_refs_note(refs)
@@ -1976,6 +1980,7 @@ class CourseAIStore:
         learner_summary: str = "",
         media_store: Any = None,
         attach_recent_images: int = 1,
+        teacher_profile: dict[str, Any] | None = None,
     ) -> tuple[str, list[dict[str, Any]]]:
         static_sys, dyn_ctx, messages = self._split_teacher_context(
             course=course,
@@ -1984,6 +1989,7 @@ class CourseAIStore:
             learner_summary=learner_summary,
             media_store=media_store,
             attach_recent_images=attach_recent_images,
+            teacher_profile=teacher_profile,
         )
         full_sys = f"{static_sys}\n\n{dyn_ctx}" if dyn_ctx else static_sys
         return full_sys, messages
@@ -2021,20 +2027,35 @@ class CourseAIStore:
         pending_note_ids = [n["id"] for n in self.get_teacher_notes(course, pending_only=True)[-4:]]
         effective_unit_info = str(unit_info or "").strip()
         persist_unit_prefix = ""
+        unit_info_snap = ""
+        unit_info_hash = ""
         if unit_info_once and effective_unit_info:
-            marker_key = effective_unit_info[:80]
+            import hashlib
+            info_hash = hashlib.sha256(effective_unit_info.encode("utf-8")).hexdigest()[:16]
             with self._lock:
+                slot = self._course_ctx(course)
+                through_id = int(slot.get("summary_through_id") or 0)
                 recent_ex = [
                     ex for ex in (self._state.get("context", {}).get("exchanges") or [])
-                    if str(ex.get("course") or "") == str(course or "")
-                ][-8:]
+                    if _normalize_course_id(str(ex.get("course") or "")) == course
+                    and int(ex.get("id") or 0) > through_id
+                    and ex.get("reply")
+                ][-RECENT_EXCHANGES:]
             already_in_hist = any(
                 str(ex.get("unit") or "") == str(unit or "")
-                and marker_key in str(ex.get("prompt") or "")
+                and (
+                    str(ex.get("unit_info_hash") or "") == info_hash
+                    or (
+                        not ex.get("unit_info_hash")
+                        and f"【本单元参考资料】\n{effective_unit_info}" in str(ex.get("prompt") or "")
+                    )
+                )
                 for ex in recent_ex
             )
             if not already_in_hist:
                 persist_unit_prefix = f"【本单元参考资料】\n{effective_unit_info}\n\n"
+                unit_info_snap = effective_unit_info
+                unit_info_hash = info_hash
             effective_unit_info = ""
         static_sys, dyn_ctx, history_msgs = self._split_teacher_context(
             course=course,
@@ -2042,6 +2063,7 @@ class CourseAIStore:
             unit_info=effective_unit_info,
             learner_summary=learner_summary,
             media_store=media_store,
+            teacher_profile=prof,
         )
         if practice_axes:
             from ai_assist.quality import practice_profile
@@ -2214,11 +2236,14 @@ class CourseAIStore:
                 "request_id": req_id,
                 "course": course,
                 "unit": str(unit or ""),
-                "prompt": (f"{persist_unit_prefix}{q}" if persist_unit_prefix else q) or "[附作答图片]",
+                "prompt": q or "[附作答图片]",
                 "reply": reply,
                 "model": str(prof.get("model") or ""),
                 "created_at": _now_iso(),
             }
+            if unit_info_snap:
+                entry["unit_info_snapshot"] = unit_info_snap
+                entry["unit_info_hash"] = unit_info_hash
             if image_refs:
                 entry["image_refs"] = list(image_refs)
             ctx["exchanges"].append(entry)

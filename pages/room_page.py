@@ -2877,25 +2877,26 @@ class RoomPage(tk.Frame):
             if (self.comm and hasattr(self.comm, "room_persona_context"))
             else ("", "")
         )
-        note = interaction_note or ""
+        trigger_note = ""
         if trigger_reason == "summon":
             who = names.get("user", "你")
             here = (self.store.rooms.get(self.store.current_room_id()) or {}).get("name", "")
-            note = (f"【有人在叫你】{who} 在「{here}」叫了你的名字，原话：「{heard}」。"
-                    f"你现在在「{room.get('name', '')}」。")
+            trigger_note = (f"【有人在叫你】{who} 在「{here}」叫了你的名字，原话：「{heard}」。"
+                            f"你现在在「{room.get('name', '')}」。")
         elif trigger_reason == "knock":
             here = heard or (self.store.rooms.get(self.store.current_room_id()) or {}).get("name", "")
-            note = f"【门外敲门】通往「{here}」的门外传来了敲门声。你现在在「{room.get('name', '')}」。"
+            trigger_note = f"【门外敲门】通往「{here}」的门外传来了敲门声。你现在在「{room.get('name', '')}」。"
         elif trigger_reason == "door_speech":
             who = names.get("user", "你")
             here = (self.store.rooms.get(self.store.current_room_id()) or {}).get("name", "")
-            note = (f"【门外隔门说话】{who} 正在通往「{here}」的门外对着房门说道：「{heard}」。"
-                    f"你现在在「{room.get('name', '')}」。")
+            trigger_note = (f"【门外隔门说话】{who} 正在通往「{here}」的门外对着房门说道：「{heard}」。"
+                            f"你现在在「{room.get('name', '')}」。")
         elif trigger_reason == "overhear":
             who = names.get("user", "你")
             here = (self.store.rooms.get(self.store.current_room_id()) or {}).get("name", "")
-            note = (f"【偷听门内】你正在「{room.get('name', '')}」偷听通往「{here}」的房门，"
-                    f"听见里面的 {who} 说道：「{heard}」。")
+            trigger_note = (f"【偷听门内】你正在「{room.get('name', '')}」偷听通往「{here}」的房门，"
+                            f"听见里面的 {who} 说道：「{heard}」。")
+        note = "\n".join(p for p in (interaction_note, trigger_note) if p)
         missed = self.store.take_heard(actor_id)
         if missed:
             lines = "\n".join(
