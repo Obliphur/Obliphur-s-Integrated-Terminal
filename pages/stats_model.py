@@ -9,10 +9,12 @@ from config import COLORS, fmt_hm
 from data_manager import month_prefixes
 from data_manager.data_focus import compute_focus_days
 from i18n import tr
-from .calendar_page import DAYS as _CAL_DAYS, FOG_MAX as _FOG_MAX, FOG_MIN as _FOG_MIN, KIND_TEXT as _CAL_KINDS, MONTHS_ZH as _MONTHS_ZH, TOTAL_TEXT as _CAL_TOTALS, CalendarPage
-from .contract_page import marks, term_line, term_short
-from .stats_page import (JOURNAL_FLAG, JOURNAL_TEXT, OTHER_BELOW, PALETTE, StatsPage,
-                         _focus_worker, _level_text, journal_wait)
+from .contract_logic import marks, term_line, term_short
+from .stats_logic import (DAYS as _CAL_DAYS, FOG_MAX as _FOG_MAX, FOG_MIN as _FOG_MIN,
+                          JOURNAL_FLAG, JOURNAL_TEXT, KIND_TEXT as _CAL_KINDS,
+                          MONTHS_ZH as _MONTHS_ZH, OTHER_BELOW, PALETTE,
+                          TOTAL_TEXT as _CAL_TOTALS, StatsLogicMixin,
+                          _focus_worker, _level_text, journal_wait)
 from .ui_perf import measure
 
 
@@ -43,11 +45,11 @@ def _terms(rows, combos):
 
 class StatsModel:
     # 仅复用不涉及控件的统计口径，原生页仍可独立回退。
-    _data = StatsPage._data
-    _color = StatsPage._color
-    _other_text = StatsPage._other_text
-    _contract_rows_data = StatsPage._contract_rows_data
-    _violation_rows_data = StatsPage._violation_rows_data
+    _data = StatsLogicMixin._data
+    _color = StatsLogicMixin._color
+    _other_text = StatsLogicMixin._other_text
+    _contract_rows_data = StatsLogicMixin._contract_rows_data
+    _violation_rows_data = StatsLogicMixin._violation_rows_data
 
     def __init__(self, master, data_manager, net_guard, focus_live=None):
         self.master = master
@@ -185,7 +187,7 @@ class StatsModel:
         }
 
     def _achievements(self):
-        from .achievements_page import ACHIEVEMENTS, ach_name, ach_text
+        from .stats_logic import ACHIEVEMENTS, ach_name, ach_text
         items = []
         for aid, _, _, hidden, note in ACHIEVEMENTS:
             got = self.ach_store.at(aid)
@@ -410,7 +412,7 @@ class StatsModel:
         now = datetime.now()
         fog = self._seed is not None
         days = []
-        minute = StatsPage._fmt_min
+        minute = StatsLogicMixin._fmt_min
         for i, (day, hours) in enumerate(self._focus_days):
             bars = []
             for h, (st, br) in enumerate(hours):
@@ -421,7 +423,7 @@ class StatsModel:
                 date = "???" if fog else day.strftime("%m-%d")
                 tip = f"{date}  {h:02d}:00–{(h + 1) % 24:02d}:00\n{body}"
                 bars.append([st, br, future, tip])
-            days.append({"day": StatsPage._day_label(day, i == 0, fog), "hours": bars,
+            days.append({"day": StatsLogicMixin._day_label(day, i == 0, fog), "hours": bars,
                          "study": fmt_hm(sum(s for s, _ in hours)), "rest": fmt_hm(sum(b for _, b in hours))})
         return {"days": days, "study": COLORS["focus_study"], "rest": COLORS["focus_break"],
                 "empty": COLORS["chart_empty"], "future": COLORS["chart_future"]}

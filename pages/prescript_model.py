@@ -10,20 +10,20 @@ from pathlib import Path
 import config
 from i18n import tr
 from prescript import IDLE_ENTRIES, pad_code, type_code
-from .prescript_page import IDLE_TEXT, SCRAMBLE_CHARS, PrescriptPage
+from .prescript_logic import IDLE_TEXT, SCRAMBLE_CHARS, PrescriptLogicMixin
 
 
 class PrescriptModel(tk.Frame):
     """空宿主仅用于 Tk 生命周期与定时器，不构建原生指令页。"""
 
     # 只复用不操作界面的规则和 MCI 音效逻辑，避免两种入口的回退音色、释放时机不同。
-    _body_text = staticmethod(PrescriptPage._body_text)
-    _fresh_grants = PrescriptPage._fresh_grants
-    _mci = PrescriptPage._mci
-    _open_sound = PrescriptPage._open_sound
-    _play_sound = PrescriptPage._play_sound
-    _close_sound = PrescriptPage._close_sound
-    _cancel = PrescriptPage._cancel
+    _body_text = staticmethod(PrescriptLogicMixin._body_text)
+    _fresh_grants = PrescriptLogicMixin._fresh_grants
+    _mci = PrescriptLogicMixin._mci
+    _open_sound = PrescriptLogicMixin._open_sound
+    _play_sound = PrescriptLogicMixin._play_sound
+    _close_sound = PrescriptLogicMixin._close_sound
+    _cancel = PrescriptLogicMixin._cancel
 
     def __init__(self, master, engine, on_exit=None):
         super().__init__(master, bg="#000000")

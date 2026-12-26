@@ -242,7 +242,7 @@ class PagesMixin:
         """合约页 (主题不是"跟随界面主题"时): 侧边栏换成合约页主题的颜色; 其他页照常."""
         if not hasattr(self, "sidebar"):
             return
-        from pages.contract_page import palette
+        from pages.contract_logic import palette
         P = palette()
         on = self.current_page == "contract" and P.get("side")
         side_bg = P["side"] if on else COLORS["bg_card"]

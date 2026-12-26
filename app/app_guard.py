@@ -303,7 +303,7 @@ class GuardMixin:
 
     def _contract_line(self, b: dict) -> str:
         """冲突对话框里一个合约的一行: 起止, 危机等级, 结果 / 进行中, 词条."""
-        from pages.contract_page import RESULTS, term_short
+        from pages.contract_logic import RESULTS, term_short
         a0, a1 = contract_mod._parse(b.get("start")), contract_mod._parse(b.get("end"))
         when = f"{a0:%m-%d %H:%M} — {a1:%H:%M}" if a0 and a1 else "?"
         if self.contract.fog():

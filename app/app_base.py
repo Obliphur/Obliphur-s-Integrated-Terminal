@@ -71,7 +71,7 @@ def _hours_text(h) -> str:
 
 
 def contract_page_results() -> dict:
-    from pages.contract_page import RESULTS
+    from pages.contract_logic import RESULTS
     return RESULTS
 
 

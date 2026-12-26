@@ -1,5 +1,5 @@
 """成就页：隐藏成就未解锁时不向网页发送名称或说明。"""
-from .achievements_page import ACHIEVEMENTS, ach_name, ach_text
+from .stats_logic import ACHIEVEMENTS, ach_name, ach_text
 
 
 class AchievementsModel:

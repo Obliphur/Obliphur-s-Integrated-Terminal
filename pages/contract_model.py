@@ -5,8 +5,8 @@ from datetime import datetime
 import contract as C
 from config import fmt_hm, fmt_ms
 from i18n import tr
-from .contract_page import (ContractPage, RESULTS, fmt_hms, marks, palette, term_desc,
-                            term_name, term_short, theme)
+from .contract_logic import (ContractLogicMixin, RESULTS, fmt_hms, marks, palette, term_desc,
+                             term_name, term_short, theme)
 
 
 _COLOR_KEYS = (
@@ -25,23 +25,23 @@ class ContractModel:
     """与原生合约页共用词条、组合和联合行动规则，按请求生成网页快照。"""
 
     # 这些方法只操作合约数据和回调，不依赖原生控件。
-    _split_pages = ContractPage._split_pages
-    _page_count = ContractPage._page_count
-    _on_combo_page = ContractPage._on_combo_page
-    _selected = ContractPage._selected
-    _rows = ContractPage._rows
-    _combos = ContractPage._combos
-    _bonus_theme = ContractPage._bonus_theme
-    _combo_desc = ContractPage._combo_desc
-    _combo_color = ContractPage._combo_color
-    _combo_marks = ContractPage._combo_marks
-    _rules_text = ContractPage._rules_text
-    _inv_on = ContractPage._inv_on
-    _terms_locked = ContractPage._terms_locked
-    _clear = ContractPage._clear
-    _start = ContractPage._start
-    _respond = ContractPage._respond
-    level = ContractPage.level
+    _split_pages = ContractLogicMixin._split_pages
+    _page_count = ContractLogicMixin._page_count
+    _on_combo_page = ContractLogicMixin._on_combo_page
+    _selected = ContractLogicMixin._selected
+    _rows = ContractLogicMixin._rows
+    _combos = ContractLogicMixin._combos
+    _bonus_theme = ContractLogicMixin._bonus_theme
+    _combo_desc = ContractLogicMixin._combo_desc
+    _combo_color = ContractLogicMixin._combo_color
+    _combo_marks = ContractLogicMixin._combo_marks
+    _rules_text = ContractLogicMixin._rules_text
+    _inv_on = ContractLogicMixin._inv_on
+    _terms_locked = ContractLogicMixin._terms_locked
+    _clear = ContractLogicMixin._clear
+    _start = ContractLogicMixin._start
+    _respond = ContractLogicMixin._respond
+    level = ContractLogicMixin.level
 
     def __init__(self, master, contract, on_start=None, on_abandon=None, net_used=None, on_change=None,
                  blocked=None, rec_text=None, on_stop_screen=None, on_close_rand=None, on_lift_ban=None,

@@ -11,7 +11,7 @@ from typing import Any, Callable
 import config
 from config import COLORS
 from i18n import tr
-from .contract_page import palette as contract_palette
+from .contract_logic import palette as contract_palette
 from .ui_perf import measure
 from .webview2_host import call_on_ui, LocalWebServer, WebView2Host, is_webview2_available
 
