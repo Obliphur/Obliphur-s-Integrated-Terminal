@@ -217,6 +217,9 @@ class TimerPage(WebHostBase):
                 "visible": bool(app.lbl_bonus.winfo_manager() == "place"),
                 "text": str(app.lbl_bonus.cget("text") or ""),
             },
+            "primary": ("btnOuting" if outing is not None else "btnBreak" if is_break
+                        else "btnPause" if is_running and getattr(app, "_pause_mono", None) is not None
+                        else "btnAction"),
             "buttons": {
                 "action": {
                     "text": str(app.btn_action.cget("text") or ""),
@@ -360,7 +363,7 @@ _TIMER_HTML = r"""<!DOCTYPE html>
   .stage {
     flex: 1; min-height: 0;
     display: flex; flex-direction: column;
-    align-items: center; justify-content: center;
+    align-items: center; justify-content: safe center; overflow-y:auto;
     gap: clamp(18px, 3vh, 26px);
     padding: 12px 0;
   }
@@ -436,6 +439,7 @@ _TIMER_HTML = r"""<!DOCTYPE html>
     border-color: color-mix(in srgb, var(--warn) 38%, transparent);
     background: color-mix(in srgb, var(--warn) 10%, transparent);
   }
+  .stage > * { flex-shrink:0; }
   .btn-area {
     width: min(100%, 540px);
     display: flex; flex-direction: column; align-items: center; gap: 12px;
@@ -443,6 +447,8 @@ _TIMER_HTML = r"""<!DOCTYPE html>
   .btn-row {
     display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 10px;
   }
+  #btnMore { padding:6px 14px; font-size:14px; }
+  #moreActions:not(.hidden) { display:flex; justify-content:center; flex-wrap:wrap; gap:8px; }
   .btn-row-secondary {
     gap: 8px;
   }
@@ -556,8 +562,11 @@ _TIMER_HTML = r"""<!DOCTYPE html>
         <button id="btnPause" class="btn"></button>
       </div>
       <div class="btn-row btn-row-secondary">
+        <button id="btnMore" class="btn btn-subtle" aria-controls="moreActions" aria-expanded="false">更多 ▾</button>
+        <div id="moreActions" class="hidden">
         <button id="btnSleep" class="btn btn-subtle"></button>
         <button id="btnPrestart" class="btn btn-subtle hidden"></button>
+        </div>
         <button id="btnOuting" class="btn btn-subtle"></button>
       </div>
     </div>
@@ -638,6 +647,27 @@ function render(s) {
   setBtn('btnSleep', b.sleep);
   setBtn('btnPrestart', b.prestart);
   setBtn('btnOuting', b.outing);
+  const primary = s.primary;
+  const more = $('btnMore'), actions = $('moreActions'), outing = $('btnOuting');
+  const target = primary === 'btnOuting' ? $('btnAction').parentElement : actions;
+  if (outing.parentElement !== target) target.append(outing);
+  outing.classList.toggle('btn-subtle', primary !== 'btnOuting');
+  for (const id of ['btnAction','btnPause','btnBreak','btnOuting']) {
+    $(id).classList.toggle('btn-accent', id === primary);
+    $(id).style.order = id === primary ? '-1' : '';
+  }
+  const available = !!actions.querySelector('button:not(.hidden)');
+  if (more.dataset.phase !== primary || !available) {
+    more.dataset.phase = primary;
+    toggleMore(false);
+  }
+  more.parentElement.classList.toggle('hidden', !available);
+}
+
+function toggleMore(open) {
+  $('moreActions').classList.toggle('hidden', !open);
+  $('btnMore').setAttribute('aria-expanded', String(open));
+  $('btnMore').textContent = open ? '收起 ▴' : '更多 ▾';
 }
 
 async function fetchState() {
@@ -678,6 +708,7 @@ async function sendAction(type) {
 
 $('btnAction').onclick = () => sendAction('action');
 $('btnBreak').onclick = () => sendAction('break');
+$('btnMore').onclick = () => toggleMore($('moreActions').classList.contains('hidden'));
 $('btnPause').onclick = () => sendAction('pause');
 $('btnSleep').onclick = () => sendAction('sleep');
 $('btnPrestart').onclick = () => sendAction('prestart');

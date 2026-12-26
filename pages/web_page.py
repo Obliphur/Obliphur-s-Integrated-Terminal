@@ -597,7 +597,7 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .bottom{background:var(--bar);display:flex;align-items:center;gap:16px;padding:10px 14px;border-radius:8px;flex-shrink:0}
 .level-box{display:flex;flex-direction:column;min-width:68px}
 .level-label{color:var(--dim);font-size:11.5px;white-space:nowrap}
-.level{font-size:24px;font-weight:700;line-height:1.15;font-variant-numeric:tabular-nums}
+.level{white-space:nowrap;font-size:24px;font-weight:700;line-height:1.15;font-variant-numeric:tabular-nums}
 .info{white-space:pre-wrap;color:var(--text);font-size:13px;line-height:1.45}
 .bottom-actions{margin-left:auto;display:flex;align-items:flex-end;gap:6px;flex-direction:column;flex-shrink:0}
 .block{color:var(--dim);font-size:12px;white-space:pre-wrap;text-align:right;max-width:340px}
@@ -749,6 +749,11 @@ function render(s){
   b.classList.toggle('off',!!s.button_disabled);
   b.disabled=!!s.button_disabled&&!s.active;
   const tg=$('tiles');
+  const focused=tg.contains(document.activeElement)?document.activeElement.dataset.term:null;
+  const resetPreview=()=>{
+    $('level').textContent=s.level||'0';
+    $('bandSub').textContent=s.combo_page?'词条组合':'可选词条';
+  };
   tg.replaceChildren();
   const tileW=s.pixel?'108px':'96px';
   tg.style.gridTemplateColumns='repeat('+(s.cols||1)+','+tileW+')';
@@ -760,20 +765,42 @@ function render(s){
     tb.style.setProperty('--t-rim',t.rim);
     tb.style.gridColumn=String(t.col+1);
     tb.style.gridRow=String(t.row+1);
-    tb.title=t.desc||'';
+    tb.dataset.term=t.id;
+    const hint=t.conflict || (t.requires?'需先选择'+t.requires:
+      t.preview==null?'':(t.picked?'移除':'选入')+'后危机等级 '+s.level+' → '+t.preview);
+    tb.title=t.conflict?t.desc:[hint,t.desc].filter(Boolean).join(' · ');
+    if(hint){
+      const preview=()=>{
+        $('bandSub').textContent=t.conflict||t.requires?hint:(t.picked?'移除预览':'选入预览');
+        $('level').textContent=t.preview==null || t.requires?s.level:s.level+' → '+t.preview;
+      };
+      tb.onmouseenter=preview;
+      tb.onfocus=()=>{if(tb.matches(':focus-visible') || t.conflict)preview()};
+      tb.onmouseleave=tb.onblur=resetPreview;
+      tb.onkeydown=e=>{if(e.key==='Escape')resetPreview()};
+      if(t.conflict)tb.setAttribute('aria-disabled','true');
+    }
     const inner=document.createElement('span');
     inner.className='tile-in';
     const mk=document.createElement('span');
     mk.className='tile-mark';
-    mk.textContent=t.mark||'';
+    mk.textContent=t.conflict?'冲突':(t.mark||'');
     const nm=document.createElement('span');
     nm.className='tile-name';
     nm.textContent=t.name||'';
     inner.append(mk,nm);
     tb.appendChild(inner);
-    tb.onclick=()=>act('tile',{id:t.id});
+    tb.onclick=()=>{
+      if(t.conflict){tb.onfocus();return}
+      resetPreview();
+      act('tile',{id:t.id});
+    };
     tg.appendChild(tb);
   });
+  for(const tile of tg.children){
+    if(tile.dataset.term===focused)tile.focus({preventScroll:true});
+    if(tile.matches(':hover') && !focused)tile.onmouseenter?.();
+  }
   const cb=$('combos');
   cb.replaceChildren();
   (s.combos||[]).forEach(c=>{

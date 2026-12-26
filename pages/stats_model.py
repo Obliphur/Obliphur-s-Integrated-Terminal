@@ -452,6 +452,7 @@ CSS = r"""
 .st-view h2,.st-view h3{margin:0;font-weight:750;letter-spacing:-.015em}
 .st-view h2{font-size:22px}
 .st-view h3{font-size:16.5px}
+.st-history{display:grid;gap:8px}
 .st-line,.st-choices,.st-key,.st-record{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .st-line{justify-content:space-between;margin-bottom:14px}
 .st-head{padding-bottom:14px;border-bottom:1px solid var(--border);margin-bottom:14px}
@@ -584,13 +585,30 @@ if(m.mode)choices(nav,'mode',{pct:'占比',total:'总时间'},true);
 if(m.contract_mode)choices(nav,'contract_mode',{done:'通过记录',violations:'违规记录'},true);
 if(m.devices && Object.keys(m.devices).length)choices(el(view,'div','st-line'),'device',m.devices);
 const panel=el(view,'section','st-panel');
+function recent(rows,draw,limit=5){
+  const sectionKey=[m.page,m.subpage,m.contract_mode].join('/');
+  view.expanded=old?.listKey===sectionKey && old.expanded;
+  view.listKey=sectionKey;
+  const host=el(panel,'div','st-history');
+  const toggle=rows.length>limit?el(panel,'button','st-history-more'):null;
+  function show(){
+    host.replaceChildren();
+    (view.expanded?rows:rows.slice(0,limit)).forEach((row,i)=>draw(host,row,i));
+    if(toggle){
+      toggle.textContent=view.expanded?'收起记录':'展开其余 '+(rows.length-limit)+' 条';
+      toggle.setAttribute('aria-expanded',String(!!view.expanded));
+    }
+  }
+  if(toggle)toggle.onclick=()=>{view.expanded=!view.expanded;show()};
+  show();
+}
 function entries(rows,empty){
   if(!rows.length)el(panel,'div','st-dim',empty);
-  for(const [at,text] of rows){
-    const entry=el(panel,'article','st-entry');
+  recent(rows,(host,[at,text])=>{
+    const entry=el(host,'article','st-entry');
     el(entry,'div',m.logs?'st-accent':'st-time',at);
     el(entry,'div','st-article',text);
-  }
+  });
 }
 function details(rec){
   const dialog=el(view,'dialog','st-dialog');
@@ -746,15 +764,15 @@ if(m.page==='overview'&&m.cal){
   if(m.violations)entries(m.violations,'还没有违规记录.');
   else {
     if(!m.contracts.length)el(panel,'div','st-dim','还没有顺利完成的合约.');
-    m.contracts.forEach((rec,i)=>{
-      const b=el(panel,'button','st-record');
+    recent(m.contracts,(host,rec,i)=>{
+      const b=el(host,'button','st-record');
       key(b,'record:'+i);
       el(b,'span','st-dim','等级');
       el(b,'strong','st-accent',rec.level);
       if(rec.joint)el(b,'span','st-accent',rec.joint);
       el(b,'span','st-dim','点击查看词条');
       b.onclick=()=>details(rec);
-    });
+    },3);
   }
 }else if(m.subpage==='focus')focusChart();
 else pie();

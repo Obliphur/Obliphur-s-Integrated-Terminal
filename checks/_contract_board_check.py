@@ -26,6 +26,9 @@ for i in range(len(model.pages)):
     a, b = model.pages[i]
     want = sum(1 for t in C.TERMS if a <= C.LAYOUT[t[0]][0] < b)
     assert len(st["tiles"]) == want, (i, len(st["tiles"]), want)
+    for tile in st["tiles"]:
+        assert tile["preview"] == C.level_of(C.clean_terms([tile["id"]], prereq=True))
+    assert not c.draft
     seen_tiles += len(st["tiles"])
 assert seen_tiles == len(C.TERMS), (seen_tiles, len(C.TERMS))
 assert model.pages[1] == (C.PAGE_SPLIT, C.PAGE_SPLIT + 10)
@@ -36,6 +39,20 @@ model._toggle("gaze")
 assert "gaze" in c.draft, c.draft
 model._toggle("move")
 assert "move" in c.draft, c.draft
+before = list(c.draft)
+for i in range(len(model.pages)):
+    model.page = i
+    for tile in model.web_model()["tiles"]:
+        tid = tile["id"]
+        if C.blocked_by(tid, before):
+            assert tile["conflict"] and tile["preview"] is None
+        else:
+            candidate = [t for t in before if t != tid] if tid in before else before + [tid]
+            assert tile["preview"] == C.level_of(C.clean_terms(candidate, prereq=True))
+assert before == c.draft
+model.locked_fn = lambda: True
+assert all(t["preview"] is None for t in model.web_model()["tiles"])
+model.locked_fn = lambda: False
 model._toggle("confine")
 assert "confine" in c.draft, c.draft
 model._toggle("move")

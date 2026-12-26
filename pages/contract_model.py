@@ -115,6 +115,7 @@ class ContractModel:
             return
         a, b = self.pages[self.page]
         p, c = self.P, self.c
+        editable = not c.active and not self._terms_locked()
         rand, lost, rims = c.rand, c.lost, self._combo_marks()
         for tid, _, lv, *_ in C.TERMS:
             col, row = C.LAYOUT[tid]
@@ -122,6 +123,7 @@ class ContractModel:
                 continue
             desc = term_desc(tid)
             style = "tile"
+            conflict = ""
             if tid in rand:
                 style = "tile_rand"
                 desc += "   " + tr("[未知变量选中 · 点击关闭, 算一次违反]")
@@ -135,11 +137,19 @@ class ContractModel:
                     style = "tile_off"
             elif other := C.blocked_by(tid, sel):
                 style = "tile_off"
-                desc += "   " + tr("[与 {name} 冲突]", name=term_name(other))
+                conflict = tr("与 {name} 冲突", name=term_name(other))
+                desc += "   [" + conflict + "]"
+            preview = None
+            if editable and not conflict:
+                candidate = [t for t in sel if t != tid] if tid in sel else [*sel, tid]
+                preview = C.level_of(C.clean_terms(candidate, prereq=True))
             state["cols"] = max(state["cols"], col - a + 1)
             state["rows"] = max(state["rows"], row + 1)
             state["tiles"].append({
                 "id": tid, "level": lv, "mark": marks(lv), "name": term_short(tid),
+                "requires": term_name(need) if editable and (need := C.needs_of(tid, sel)) else "",
+                "preview": preview, "conflict": conflict if editable else "",
+                "picked": tid in sel,
                 "desc": desc, "col": col - a, "row": row,
                 "fill": p[style], "fg": p[style + "_text"], "rim": rims.get(tid) or p[style + "_rim"],
             })

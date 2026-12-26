@@ -311,7 +311,10 @@ document.addEventListener('input', (e) => {
 });
 
 if ($('btnCourseExit')) $('btnCourseExit').onclick = async () => { await flushResume(); postAction({ type: 'course_exit_page' }); };
-if ($('btnCourseSidebar')) $('btnCourseSidebar').onclick = () => postAction({ type: 'course_toggle_sidebar' });
+if ($('btnCourseSidebar')) $('btnCourseSidebar').onclick = () => {
+  if (parent !== window) parent.postMessage({type:'course_nav'}, '*');
+  else postAction({ type:'course_toggle_sidebar' });
+};
 fetchState();
 connectSSE();
 </script>

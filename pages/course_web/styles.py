@@ -105,6 +105,10 @@ COURSE_HEAD_CSS = r"""<!DOCTYPE html>
     display: flex; flex-direction: column; gap: 2px;
   }
   .tool-nav, #courseNavList { display: grid; gap: 2px; }
+  .tool-nav { border-top:1px solid var(--border); margin-top:.6rem; padding-top:.4rem; }
+  #courseSettings summary::after { content:"▸"; margin-left:auto; }
+  #courseSettings[open] summary::after { content:"▾"; }
+  #courseSettings button { padding-left:1.5rem; }
   .sidebar h2 {
     margin: 1rem 0 0.45rem; font-size: 0.92rem; font-weight: 700;
     color: var(--text-dim); letter-spacing: 0.02em;
@@ -381,6 +385,10 @@ COURSE_HEAD_CSS = r"""<!DOCTYPE html>
     background: var(--bg); color: var(--text);
     display: flex; flex-direction: column;
   }
+  .im-options { flex:none; max-height:30vh; overflow:auto; border-bottom:1px solid var(--border); }
+  .im-options summary, .im-feedback summary { cursor:pointer; padding:.4rem .8rem; font-size:13px; }
+  .im-options .row { padding:.4rem .8rem; flex-wrap:wrap; }
+  .im-feedback { margin:.4rem 0; }
   .immersive-header {
     background: var(--header-bg); color: var(--header-fg);
     border-bottom: 1px solid var(--border);
@@ -900,6 +908,8 @@ COURSE_HEAD_CSS = r"""<!DOCTYPE html>
     .sidebar { border: 0; padding: 0; overflow: visible; }
     .sidebar h2, .nav-code { display: none; }
     .tool-nav, #courseNavList { display: flex; overflow-x: auto; }
+    #courseSettings[open], #courseSettings[open]::details-content { display:flex; align-items:center; }
+    .tool-nav { margin:0; padding:0; flex-shrink:0; max-height:28vh; overflow:auto; }
     .sidebar .nav-item { width: auto; padding: .45rem .65rem; white-space: nowrap; flex-shrink: 0; }
     .grid-2, .rec-grid { grid-template-columns: minmax(0, 1fr); }
     .immersive-split { grid-template-columns: 1fr; overflow-y: auto; }

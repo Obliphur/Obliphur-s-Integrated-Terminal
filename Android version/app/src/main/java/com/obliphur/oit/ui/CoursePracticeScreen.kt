@@ -904,8 +904,15 @@ internal fun CoursePracticeScreen(
             if (row.has("grade")) {
                 OitCard {
                     CourseResult(row.getString("grade"), row.getDouble("score"))
-                    Dim(row.optString("answer"))
-                    Text(row.getString("feedback"), color = o.text)
+                    val feedback = row.getString("feedback")
+                    var expanded by rememberSaveable(current.optString("id"), index, feedback) { mutableStateOf(false) }
+                    if (feedback.length <= 120 || expanded) {
+                        Text(feedback, color = o.text)
+                    } else {
+                        Text(feedback.trim().lineSequence().first().take(100) + "…", color = o.text)
+                    }
+                    if (expanded) Dim(row.optString("answer"))
+                    PlainButton(tr(if (expanded) "收起详情" else "批改详情")) { expanded = !expanded }
                     Dim(row.getJSONArray("gates").strings().joinToString(" · "), color = o.danger)
                 }
             }

@@ -426,6 +426,9 @@ _ROOM_HTML = r"""<!DOCTYPE html>
     box-shadow: 0 10px 26px rgba(0, 0, 0, 0.28);
     display: none; flex-direction: column; gap: 3px;
   }
+  #roomManageMenu { max-width:min(84vw,320px); }
+  #roomSelect { width:100%; min-width:0; }
+  #roomSelect[hidden] { display:none; }
   .hdr-popover.open { display: flex; }
   .hdr-popover .btn { width: 100%; text-align: left; justify-content: flex-start; border-color: transparent; background: transparent; }
   .hdr-popover .btn:hover:not(:disabled) { border-color: var(--accent); background: rgba(255,255,255,0.06); }
@@ -726,13 +729,13 @@ _ROOM_HTML = r"""<!DOCTYPE html>
     <div class="hdr-left">
       <button class="btn" id="btnBack">← 返回沟通</button>
       <div class="room-title" id="roomTitle">🏠 加载中…</div>
-      <div class="room-theme" id="roomTheme"></div>
+      <div class="room-theme" id="roomTheme" hidden></div>
     </div>
     <div class="hdr-right">
-      <select class="select" id="roomSelect"></select>
       <div class="hdr-menu-wrap">
         <button class="btn" id="btnRoomManage" type="button">房间管理 ▾</button>
         <div class="hdr-popover" id="roomManageMenu">
+          <select class="select" id="roomSelect" aria-label="切换房间"></select>
           <button class="btn" id="btnRenovate" type="button">🛠 装修</button>
           <button class="btn" id="btnCreate" type="button">＋ 协商建房</button>
         </div>
@@ -912,11 +915,13 @@ function applyState(st) {
   document.getElementById("roomTitle").textContent = "🏠 " + st.room.name;
   const themeEl = document.getElementById("roomTheme");
   themeEl.textContent = "[" + st.room.theme + (st.lock_tag || "") + "]";
+  themeEl.hidden = !st.room.locked_inside && !st.lock_tag;
   themeEl.className = "room-theme" + (st.room.locked_inside ? " locked" : "");
   document.getElementById("ambience").textContent = st.room.ambience || "安静的文字空间。";
 
 
   // 房间下拉：只列当前房间与有门相连的房间（只有互相连接的房间能走过去）
+  document.getElementById("roomTitle").title = themeEl.textContent;
   const sel = document.getElementById("roomSelect");
   const doorRooms = (st.rooms || []).filter(r => r.linked);
   const optsSig = doorRooms.map(r => r.id + "|" + r.label).join("\n");
@@ -931,6 +936,7 @@ function applyState(st) {
     }
   }
   sel.value = st.room.id;
+  sel.hidden = doorRooms.length < 2;
 
   renderMap(st.map_text, st.hotspots);
   renderOccupants(st.occupants);
@@ -2812,7 +2818,9 @@ for (const [bId, mId] of [["btnRoomManage", "roomManageMenu"], ["btnLogMore", "l
 document.addEventListener("click", closeRoomMenus);
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeRoomMenus(); });
 document.getElementById("btnBack").addEventListener("click", () => doAction({ type: "back" }));
+document.getElementById("roomSelect").addEventListener("click", e => e.stopPropagation());
 document.getElementById("roomSelect").addEventListener("change", (e) => {
+  closeRoomMenus();
   doAction({ type: "switch_room", room_id: e.target.value });
 });
 document.getElementById("btnRenovate").addEventListener("click", openRenovateModal);

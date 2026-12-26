@@ -166,7 +166,9 @@ private fun SettingSearch(theme: String, setup: Boolean, select: (SettingHit?) -
         ) {
             matches.forEachIndexed { idx, hit ->
                 Text(
-                    "${pages[hit.page]}  ›  ${hit.label}",
+                    "${pages[hit.page]}  ›  ${hit.label}" + (Schema.BY_KEY[hit.key]?.let {
+                        "　·　" + OitApp.instance.core.settings.display(it.key)
+                    } ?: ""),
                     color = o.text,
                     fontSize = 14.sp,
                     modifier = Modifier.fillMaxWidth().clickable {
@@ -261,6 +263,7 @@ fun SettingsScreen(tab: String, setTab: (String) -> Unit, act: MainActivity) {
     // 各页独立保留草稿；保存仍只清空当前页。
     val drafts = remember { Schema.PAGES.associate { it.first to mutableStateMapOf<String, String>() } }
     val edits = drafts[tab] ?: remember(tab) { mutableStateMapOf<String, String>() }
+    var onlyChanged by rememberSaveable(tab) { mutableStateOf(false) }
     var destination by remember { mutableStateOf<SettingHit?>(null) }
     val target = destination?.takeIf { it.page == tab }?.key
     var aiSettings by remember { mutableStateOf(false) }
@@ -268,7 +271,7 @@ fun SettingsScreen(tab: String, setTab: (String) -> Unit, act: MainActivity) {
         Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        SettingSearch(s.str("THEME"), s.inSetup()) { destination = it; if (it != null) setTab(it.page) }
+        SettingSearch(s.str("THEME"), s.inSetup()) { onlyChanged = false; destination = it; if (it != null) setTab(it.page) }
         SettingsTabStrip((Schema.PAGES.map { (k, label) ->
             val n = s.pending.keys.count { Schema.BY_KEY[it]!!.page == k }
             k to (tr(label) + if (n > 0) " ⏳$n" else "")
@@ -327,7 +330,15 @@ fun SettingsScreen(tab: String, setTab: (String) -> Unit, act: MainActivity) {
             return@Column
         }
 
-        if (tab == "basic") {
+        val (allOpts, allNums) = Schema.pageSpecs(tab, s.str("THEME"))
+        fun changed(spec: Spec) = s.raw(spec.key) != spec.default || spec.key in s.pending || spec.key in edits
+        val opts = allOpts.filter { !onlyChanged || changed(it) }
+        val nums = allNums.filter { !onlyChanged || changed(it) }
+        if (allOpts.isNotEmpty() || allNums.isNotEmpty()) {
+            PlainButton(if (onlyChanged) "显示全部" else "只看已修改") { onlyChanged = !onlyChanged }
+            if (onlyChanged && opts.isEmpty() && nums.isEmpty()) Dim("本页没有已修改项")
+        }
+        if (!onlyChanged && tab == "basic") {
             if (s.inSetup()) Target(target == "setup") { SettingsCard(border = o.accent) {
                 var ask by remember { mutableStateOf(false) }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -344,9 +355,8 @@ fun SettingsScreen(tab: String, setTab: (String) -> Unit, act: MainActivity) {
             if (OitApp.instance.sync != null) Target(target == "sync") { SyncCard() }
         }
 
-        val (opts, nums) = Schema.pageSpecs(tab, s.str("THEME"))
-        if (tab == "net") Target(target == "FILTER_MODE") { RulesCard() }
-        if (tab == "timer") Target(target == "focus.check") {
+        if (tab == "net" && (!onlyChanged || opts.any { it.key == "FILTER_MODE" })) Target(target == "FILTER_MODE") { RulesCard() }
+        if (!onlyChanged && tab == "timer") Target(target == "focus.check") {
             SettingsCard {
                 Text(FOCUS_TITLE, fontWeight = FontWeight.Bold, color = o.text)
                 Text("普通专注每 ${(Cfg.FOCUS_CHECK_EVERY / 60).toInt()} 分钟一次，合约专注每 40–60 分钟一次。" +
@@ -356,10 +366,10 @@ fun SettingsScreen(tab: String, setTab: (String) -> Unit, act: MainActivity) {
         for (spec in opts.filter { it.key != "FILTER_MODE" }) {
             Target(target == spec.key) { OptionRow(spec, edits) }
         }
-        PageExtras(tab, act, target)
-        if (tab == "comm") CommSettings(target)
-        if (tab == "extra") ExtraSettings(target)
-        if (tab == "alarm") Target(target == "alarm") { AlarmSettings() }
+        if (!onlyChanged) PageExtras(tab, act, target)
+        if (!onlyChanged && tab == "comm") CommSettings(target)
+        if (!onlyChanged && tab == "extra") ExtraSettings(target)
+        if (!onlyChanged && tab == "alarm") Target(target == "alarm") { AlarmSettings() }
         if (nums.isNotEmpty()) {
             val regularNums = nums.filter { it.group == null }
             if (regularNums.isNotEmpty()) {
@@ -415,7 +425,7 @@ fun SettingsScreen(tab: String, setTab: (String) -> Unit, act: MainActivity) {
             }
         }
         // 作者的话: 设置冷静期的理念 (MECHANICS 1.1)
-        if (tab == "basic") {
+        if (!onlyChanged && tab == "basic") {
             Flavor(tr("在设计预期上 只要不是有绝对的正当理由 应该很少有改变能坚持过48h的等待期.\n这是一个理智与本能的抗争的常见结果.\n这个软件的一个理念就是放大理智优势,保留本能空间.") +
                 "\n\n" + tr("'放松'方向的改变会被限制,是在希望未来的某一刻,理智只需要占据短暂的上风,就能阻止这个进程.\n为什么'收紧'也需要限制?作者希望用户不要竭泽而渔.你可能想到多的一个小时学习时间有多有价值 但是可能想不到少的一个小时休息时间会对心理健康有多大的压力.所以请在这一段时间好好考虑少的时间/禁用某些关键网站会对你的生活有什么影响.") +
                 "\n\n" + tr("如果你很有动力,试试合约!"),
@@ -660,7 +670,7 @@ private fun OptionRow(spec: Spec, edits: MutableMap<String, String>) {
     if (askRestart) Confirm(tr("界面主题"), tr("界面主题将在重启 OIT 后生效. 现在重启吗?"), false,
         { askRestart = false }) { (ctx as? MainActivity)?.restartUi() }
     SettingsCard {
-        Text(tr(spec.label), fontWeight = FontWeight.Bold, color = o.text)
+        Text((if (s.raw(spec.key) != spec.default) "● " else "") + tr(spec.label), fontWeight = FontWeight.Bold, color = o.text)
         WaitTag(spec.key)
         PendingLine(spec.key)
         when (spec.kind) {
@@ -755,7 +765,7 @@ private fun NumRow(spec: Spec, edits: MutableMap<String, String>, short: Boolean
     val shown = edits[spec.key] ?: s.uiNumber(spec.key, s.pending[spec.key]?.value)
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 2.dp)) {
-            Text(tr(if (short) spec.short!! else spec.label), color = o.text, fontSize = 14.sp,
+            Text((if (s.raw(spec.key) != spec.default) "● " else "") + tr(if (short) spec.short!! else spec.label), color = o.text, fontSize = 14.sp,
                 modifier = Modifier.width(if (short) 56.dp else 148.dp).padding(end = 8.dp))
             OutlinedTextField(shown, { edits[spec.key] = it }, singleLine = true,
                 shape = RoundedCornerShape(10.dp),

@@ -526,6 +526,7 @@ function renderSidebarNav() {
     const v = btn.getAttribute('data-view');
     const isAct = (currentView === v);
     btn.classList.toggle('active', isAct);
+    if (isAct && btn.closest('details')) btn.closest('details').open = true;
     if (isAct) btn.setAttribute('aria-current', 'page');
     else btn.removeAttribute('aria-current');
   });
@@ -763,7 +764,10 @@ function _renderMainBody(area) {
   const ac = state.active_course || 'music';
   if (immersiveMode) { renderImmersiveOverlay(); return; }
   const oldOv = document.getElementById('immersiveOverlayRoot');
-  if (oldOv) oldOv.remove();
+  if (oldOv) {
+    oldOv.remove();
+    parent.postMessage({type:'course_focus', active:false}, '*');
+  }
   const appEl = document.querySelector('.app');
   if (appEl && appEl.inert) appEl.inert = false;
   if (currentTab === 'teacher') { renderTeacherView(area, ac); return; }

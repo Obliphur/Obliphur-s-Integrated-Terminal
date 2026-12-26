@@ -235,7 +235,14 @@ fun HourLogScreen(go: (String) -> Unit) {
                     }
                     is DisplayHour.Single -> {
                         val r = entry.raw
-                        if (r.autoMerge) {
+                        var expanded by rememberSaveable(r.ds, r.h) { mutableStateOf(false) }
+                        val compact = !r.autoMerge && !r.isNow && !r.isWait && !expanded && r.shown.all { it.isNotBlank() }
+                        if (compact) {
+                            val time = if (r.hidden.all { it }) "???" else if (r.h == 0) tr("昨日 23:00") else "%02d:00".format(r.start.hour)
+                            Text(time + "    " + r.shown.joinToString(" · "), color = o.text,
+                                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                modifier = Modifier.fillMaxWidth().clickable { expanded = true }.padding(12.dp))
+                        } else if (r.autoMerge) {
                             Row(
                                 Modifier.fillMaxWidth().padding(vertical = 3.dp)
                                     .background(o.card.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
@@ -465,6 +472,13 @@ private fun fogContractRows(seed: Long): List<ContractRow> {
 
 /** 统计页: 最近 5 条顺利完成的合约 (等级, 点开看词条; 失效的变灰; 黑雾时是假数据). */
 @Composable
+private fun <T> RecentRows(rows: List<T>, limit: Int = 5, item: @Composable (T) -> Unit) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    for (row in if (expanded) rows else rows.take(limit)) item(row)
+    if (rows.size > limit) PlainButton(if (expanded) tr("收起记录") else "展开其余 ${rows.size - limit} 条") { expanded = !expanded }
+}
+
+@Composable
 private fun ContractRecords() {
     val o = LocalOit.current
     val core = OitApp.instance.core
@@ -484,7 +498,7 @@ private fun ContractRecords() {
     OitCard {
         Text(tr("⚔  合约记录"), fontWeight = FontWeight.Bold, color = o.text, fontSize = 16.sp)
         if (rows.isEmpty()) Dim(tr("还没有顺利完成的合约."), size = 13)
-        for (r in rows) {
+        RecentRows(rows, limit = 3) { r ->
             Row(Modifier.fillMaxWidth().clickable { open = r }.padding(vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Text(tr("等级"), color = o.dim, fontSize = 12.sp, modifier = Modifier.padding(end = 10.dp))
@@ -532,7 +546,7 @@ private fun ViolationRecords() {
     OitCard {
         Text(tr("⚠  违规记录"), fontWeight = FontWeight.Bold, color = o.text, fontSize = 16.sp)
         if (rows.isEmpty()) Dim(tr("还没有违规记录."), size = 13)
-        for ((at, text) in rows) {
+        RecentRows(rows) { (at, text) ->
             Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
                 Text(at, color = o.dim, fontSize = 11.sp)
                 Text(text, color = o.text, fontSize = 14.sp)
@@ -564,10 +578,10 @@ private fun JournalBlock() {
     Dim(tr("2 小时只能看一次."))
     val logs = core.prescript.logsNewest()
     if (logs.isEmpty()) Dim(tr("还没有日志."))
-    for ((day, text) in logs) OitCard {
+    RecentRows(logs.toList()) { (day, text) -> OitCard {
         Text(day, color = o.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
         Text(text, color = o.text, fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp))
-    }
+    } }
 }
 
 @Composable

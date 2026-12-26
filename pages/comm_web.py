@@ -425,6 +425,8 @@ _COMM_HTML = r"""<!DOCTYPE html>
     background: var(--accent-fill); color: var(--on-accent-fill);
     border-color: transparent;
   }
+  .msg-row.followup .avatar { visibility:hidden; }
+  .msg-row.followup .msg-time { display:none; }
   .avatar.clickable { cursor: pointer; }
   .avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
 
@@ -605,7 +607,6 @@ _COMM_HTML = r"""<!DOCTYPE html>
     <div class="hdr-right">
       <select class="select" id="cfgSelect" title="AI 模型配置"></select>
       <select class="select" id="whoSelect" title="聊天对象"></select>
-      <button class="btn" id="btnClear">清空</button>
     </div>
   </div>
 
@@ -646,6 +647,7 @@ _COMM_HTML = r"""<!DOCTYPE html>
             <button class="btn btn-icon" id="btnShift" title="起点平移">🕰 起点平移</button>
             <button class="btn btn-icon" id="btnShare" title="分享数据">🙈 分享数据</button>
             <button class="btn btn-icon" id="btnHelp" title="帮助">❓ 帮助</button>
+            <button class="btn btn-icon" id="btnClear" title="清空当前会话及记忆">清空会话</button>
             <button class="btn btn-icon" id="btnConsent" title="同意声明" style="display:none;">🛡 同意声明</button>
           </div>
         </div>
@@ -943,6 +945,9 @@ function renderMessages(st) {
     && !!wrap.querySelector(".load-more") === !!st.has_more && renderedIds.every((id, i) => ids[i] === id);
   function messageRow(m, i) {
     const row = buildMsgRow(m, st);
+    const prev = msgs[i - 1];
+    if (prev && prev.role === m.role && m.time && prev.time === m.time &&
+        m.minute && prev.minute === m.minute) row.classList.add("followup");
     if (previousTail >= 0 && i > previousTail && atBottom && !document.hidden &&
         document.documentElement.hasAttribute('data-oit-motion')) {
       row.animate([{opacity:.45,translate:'0 6px'},{opacity:1,translate:'0 0'}],
@@ -1002,7 +1007,7 @@ function applyState(st) {
   applyTheme(st.colors);
 
   document.getElementById("hdrTitle").textContent = st.labels.title;
-  document.getElementById("btnClear").textContent = st.labels.clear;
+  document.getElementById("btnClear").textContent = st.labels.clear + "会话";
   document.getElementById("btnSend").textContent = st.labels.send;
   document.getElementById("readingLockTitle").textContent = st.labels.reading_lock;
   document.getElementById("btnEndReading").textContent = st.labels.end_reading;
@@ -1031,7 +1036,10 @@ function applyState(st) {
   statusLine.textContent = st.status_text || "";
   statusLine.className = "status-line" + (st.status_danger ? " danger" : "");
 
-  document.getElementById("btnMute").textContent = st.muted ? "🔕 静音" : "🔔 通知";
+  const mute = document.getElementById("btnMute");
+  mute.textContent = st.muted ? "🔕" : "🔔";
+  mute.title = st.muted ? "恢复主动通知" : "静音主动通知";
+  mute.setAttribute("aria-label", mute.title);
   document.getElementById("btnAlarm").textContent = st.co_alarm_active ? "⏰ 共时闹钟（已开）" : "⏲ 共时闹钟";
   document.getElementById("btnShare").textContent = st.share_state === "on" ? "👀 分享数据（进行中）" : (st.share_state === "asking" ? "⏳ 分享数据（等待确认）" : "🙈 分享数据");
   document.getElementById("btnShift").textContent = st.shift_asking ? "⏳ 起点平移（等待确认）" : "🕰 起点平移";

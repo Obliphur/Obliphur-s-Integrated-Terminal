@@ -388,14 +388,13 @@ fun TimerScreen() {
                 val locked = t.breakLocked
                 when (t.state) {
                     TState.RUNNING -> {
-                        PrimaryHeroButton(
-                            tr(if (t.focusPaused) "▶  继续专注" else "⏸  暂停专注"),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { t.toggleFocusPause() }
-                        SecondaryHeroButton(
-                            tr("■  结束专注"),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { t.onAction() }
+                        if (t.focusPaused) {
+                            PrimaryHeroButton(tr("▶  继续专注"), modifier = Modifier.fillMaxWidth()) { t.toggleFocusPause() }
+                            SecondaryHeroButton(tr("■  结束专注"), modifier = Modifier.fillMaxWidth()) { t.onAction() }
+                        } else {
+                            PrimaryHeroButton(tr("■  结束专注"), modifier = Modifier.fillMaxWidth()) { t.onAction() }
+                            SecondaryHeroButton(tr("⏸  暂停专注"), modifier = Modifier.fillMaxWidth()) { t.toggleFocusPause() }
+                        }
                     }
                     TState.ON_BREAK -> {
                         if (!locked) {
@@ -424,7 +423,9 @@ fun TimerScreen() {
                             ) { t.onBreakButton() }
                         }
                         if (!core.contract.active || busy) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            var more by rememberSaveable { mutableStateOf(false) }
+                            if (!busy) SubtleActionButton(tr(if (more) "收起 ▴" else "更多 ▾")) { more = !more }
+                            if (more || busy) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 if (!core.contract.active) SubtleActionButton(
                                     tr("😴  睡眠"),
                                     modifier = Modifier.weight(1f),
@@ -561,36 +562,38 @@ fun NetScreen() {
                     }
                     else -> {
                         Text(
-                            tr("离线"),
+                            tr("剩余 {t}", "t" to fmtHm(n.remaining)),
                             color = o.strong,
                             fontSize = 40.sp,
                             fontWeight = FontWeight.Bold,
                         )
                         if (n.remaining < 60) {
                             Spacer(Modifier.height(4.dp))
-                            Dim(tr("今天的额度已用完."), size = 13, color = o.warn)
+                            Dim(tr("今日额度已用完，明日恢复。"), size = 13, color = o.warn)
                         }
                     }
                 }
-                val total = maxOf(1.0, n.todayTotal)
-                Spacer(Modifier.height(20.dp))
-                LinearProgressIndicator(
-                    progress = { (n.quotaUsed / total).toFloat().coerceIn(0f, 1f) },
-                    color = o.accent,
-                    trackColor = o.border.copy(alpha = 0.75f),
-                    strokeCap = StrokeCap.Round,
-                    modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(999.dp)),
-                )
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    tr("今日已用: {used} / {total}     今日剩余: {left}     可快速访问: {quick}",
-                        "used" to fmtHm(n.quotaUsed), "total" to fmtHm(n.todayTotal),
-                        "left" to fmtHm(n.remaining), "quick" to fmtHm(n.quickLeft)),
-                    color = o.accent,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 12.sp,
-                    lineHeight = 18.sp,
-                )
+                if (n.mode == "offline") {
+                    val total = maxOf(1.0, n.todayTotal)
+                    Spacer(Modifier.height(20.dp))
+                    LinearProgressIndicator(
+                        progress = { (n.quotaUsed / total).toFloat().coerceIn(0f, 1f) },
+                        color = o.accent,
+                        trackColor = o.border.copy(alpha = 0.75f),
+                        strokeCap = StrokeCap.Round,
+                        modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(999.dp)),
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        tr("已用 {used} / {total}　·　快速访问 {quick}",
+                            "used" to fmtHm(n.quotaUsed), "total" to fmtHm(n.todayTotal),
+                            "quick" to fmtHm(n.quickLeft)),
+                        color = o.accent,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
+                    )
+                }
                 val bits = mutableListOf<String>()
                 val mult = n.quotaMultiplier
                 if (kotlin.math.abs(mult - 1.0) > 1e-9) bits.add(tr("今天的联网倍率 ×{m}: 每日额度 {base} → 今天 {quota}",
@@ -612,7 +615,7 @@ fun NetScreen() {
         }
 
         when (n.mode) {
-            "offline" -> {
+            "offline" -> if (n.remaining >= 60 || n.quickLeft >= 60 || n.loanLeft >= 60) {
                 // 申请表单收拢为一张规整的输入卡片
                 Column(
                     Modifier
@@ -645,7 +648,7 @@ fun NetScreen() {
 
                 // 申请主按钮独占整行, 高危/快捷动作并排居次
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    PrimaryHeroButton(
+                    if (n.remaining >= 60) PrimaryHeroButton(
                         tr("📨  提交申请(需冷静期)"),
                         enabled = n.remaining >= 60,
                         modifier = Modifier.fillMaxWidth(),
@@ -653,14 +656,14 @@ fun NetScreen() {
                         if (core.netRequest(minutes, reason)) reason = ""
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        DangerButton(
+                        if (n.quickLeft >= 60) SecondaryHeroButton(
                             tr("⚡  快速访问(×{a})", "a" to numText(qm)),
                             enabled = n.quickLeft >= 60,
                             modifier = Modifier.weight(1f).height(44.dp),
                         ) {
                             if (core.netPrecheck(minutes, reason, loan = false) != null) ask = "quick"
                         }
-                        DangerButton(
+                        if (n.loanLeft >= 60) DangerButton(
                             tr("💳  紧急借贷"),
                             enabled = n.loanLeft >= 60,
                             modifier = Modifier.weight(1f).height(44.dp),
