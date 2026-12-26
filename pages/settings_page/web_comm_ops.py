@@ -120,46 +120,33 @@ class CommWebOps:
         )
         if not path:
             return
-        # 参考图标注弹窗留待阶段二整体迁入 WebView2 模态框。
-        import config
-        import tkinter as tk
-        from tkinter import ttk
         from comm.comm_persona import room_personas, persona_title
         from comm.comm_snapshot import BG_TAG
         choices = [BG_TAG] + [persona_title(p) for p in room_personas(self.comm.personas)]
-        parent = self._top()
-        dlg = tk.Toplevel(parent)
-        dlg.title(tr("标注参考图"))
-        dlg.configure(bg=config.COLORS["bg"])
-        dlg.resizable(False, False)
-        dlg.transient(parent)
-        dlg.grab_set()
-        tk.Label(dlg, text=tr("标注对象（人设名或背景）"), bg=config.COLORS["bg"], fg=config.COLORS["text"],
-                 font=config.font("body")).pack(anchor="w", padx=16, pady=(14, 4))
-        var_tag = tk.StringVar(value=choices[0] if choices else BG_TAG)
-        ttk.Combobox(dlg, textvariable=var_tag, values=choices, width=26).pack(fill="x", padx=16, pady=(0, 8))
-        tk.Label(dlg, text=tr("备注（可选）"), bg=config.COLORS["bg"], fg=config.COLORS["text"],
-                 font=config.font("body")).pack(anchor="w", padx=16, pady=(0, 4))
-        var_note = tk.StringVar()
-        ttk.Entry(dlg, textvariable=var_note, width=28).pack(fill="x", padx=16, pady=(0, 12))
-        btn_row = tk.Frame(dlg, bg=config.COLORS["bg"])
-        btn_row.pack(fill="x", padx=16, pady=(0, 14))
+        self.owner._ref_draft = {
+            "path": path,
+            "tag": choices[0] if choices else BG_TAG,
+            "note": "",
+        }
+        self.owner.refresh()
 
-        def _ok():
-            tag = var_tag.get().strip()
-            if not tag:
-                toast.warn(tr("请填写人设名或选择「背景」。"))
-                return
-            entry = self.comm.snapshot_refs.add_image(path, tag, var_note.get().strip())
-            if not entry:
-                toast.warn(tr("只支持 PNG / JPG / WEBP / GIF 图片。"))
-                return
-            dlg.destroy()
-            self.owner.refresh()
-            toast.ok(tr("已添加参考图：{tag}", tag=tag))
+    def _comm_save_snapshot_ref(self):
+        draft = getattr(self.owner, "_ref_draft", None)
+        if not draft or self.comm is None or not hasattr(self.comm, "snapshot_refs"):
+            return
+        tag = str(draft.get("tag") or "").strip()
+        if not tag:
+            toast.warn(tr("请填写人设名或选择「背景」。"))
+            return
+        entry = self.comm.snapshot_refs.add_image(draft["path"], tag, str(draft.get("note") or "").strip())
+        if not entry:
+            toast.warn(tr("只支持 PNG / JPG / WEBP / GIF 图片。"))
+            return
+        self.owner._ref_draft = None
+        toast.info(tr("已添加参考图：{tag}", tag=tag))
 
-        ttk.Button(btn_row, text=tr("取消"), command=dlg.destroy).pack(side="right", padx=(6, 0))
-        ttk.Button(btn_row, text=tr("确定"), style="Accent.TButton", command=_ok).pack(side="right")
+    def _comm_cancel_snapshot_ref(self):
+        self.owner._ref_draft = None
 
     def _view_avatar(self, who: str):
         from ..comm_page import CommPage

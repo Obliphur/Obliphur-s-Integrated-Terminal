@@ -164,6 +164,8 @@ _SHELL_HTML = r"""<!doctype html>
     border-color: var(--border); font-weight: 650;
   }
   .nav-btn.active::before { height: 16px; opacity: 1; }
+  .nav-btn.dimmed { opacity: 0.48; }
+  .nav-btn.dimmed:hover, .nav-btn.dimmed.active { opacity: 1; }
   .divider { height: 1px; background: var(--border); margin: 8px 10px; opacity: 0.85; }
   .stage { flex: 1 1 auto; position: relative; background: var(--bg); overflow: hidden; }
   .page-frame { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; display: none; background: var(--bg); }
@@ -173,6 +175,45 @@ _SHELL_HTML = r"""<!doctype html>
     align-items: center; justify-content: center; gap: 10px;
     color: var(--text-dim); font-size: 13.5px; letter-spacing: 0.02em;
   }
+  .toast-stack {
+    position: fixed; right: 18px; bottom: 18px; z-index: 60;
+    display: flex; flex-direction: column; gap: 8px;
+    max-width: min(360px, 84vw); pointer-events: none;
+  }
+  .toast-card {
+    pointer-events: auto; cursor: pointer;
+    background: var(--bg-card); color: var(--text);
+    border: 1px solid var(--border); border-left: 3px solid var(--accent);
+    border-radius: 10px; padding: 10px 14px; font-size: 13px; line-height: 1.45;
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.2);
+    white-space: pre-wrap; overflow-wrap: anywhere;
+  }
+  .toast-card.success { border-left-color: #2e8b57; }
+  .toast-card.warn { border-left-color: #d97706; }
+  .toast-card.error { border-left-color: #dc2626; }
+  .modal-backdrop {
+    position: fixed; inset: 0; z-index: 80; display: none;
+    align-items: center; justify-content: center;
+    background: rgba(0, 0, 0, 0.42); backdrop-filter: blur(2px);
+    padding: 18px;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal-box {
+    width: min(460px, 94vw); background: var(--bg-card); color: var(--text);
+    border: 1px solid var(--border); border-radius: 14px;
+    padding: 20px 22px; box-shadow: 0 18px 42px rgba(0, 0, 0, 0.32);
+    display: flex; flex-direction: column; gap: 12px;
+  }
+  .modal-title { font-size: 16px; font-weight: 700; }
+  .modal-body { font-size: 13.5px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .modal-hint { font-size: 12px; color: var(--text-dim); white-space: pre-wrap; }
+  .modal-actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+  .modal-btn {
+    border: 1px solid var(--border); background: var(--bg); color: var(--text);
+    padding: 7px 14px; border-radius: 8px; cursor: pointer; font: inherit; font-size: 13px;
+  }
+  .modal-btn.primary { background: var(--accent-fill); border-color: var(--accent-fill); color: var(--on-accent); font-weight: 600; }
+  .modal-btn.danger { background: #dc2626; border-color: #dc2626; color: #fff; font-weight: 600; }
 </style>
 </head>
 <body>
@@ -188,10 +229,20 @@ _SHELL_HTML = r"""<!doctype html>
     <div class="empty-state" id="emptyState">正在加载页面…</div>
   </main>
 </div>
+<div id="toastStack" class="toast-stack"></div>
+<div id="modalBackdrop" class="modal-backdrop">
+  <div class="modal-box" role="dialog" aria-modal="true">
+    <div id="modalTitle" class="modal-title"></div>
+    <div id="modalBody" class="modal-body"></div>
+    <div id="modalHint" class="modal-hint"></div>
+    <div id="modalActions" class="modal-actions"></div>
+  </div>
+</div>
 <script>
 const TOKEN = __TOKEN__;
-let state = { pages: [], current: '', order: [] };
+let state = { pages: [], current: '', order: [], toasts: [], modal: null, theme: {} };
 const mountedFrames = new Map();
+const seenToasts = new Set();
 
 async function apiPost(payload) {
   const res = await fetch('/api/action?token=' + encodeURIComponent(TOKEN), {
@@ -202,26 +253,80 @@ async function apiPost(payload) {
   return await res.json();
 }
 
+function applyTheme(t) {
+  if (!t) return;
+  document.documentElement.setAttribute('data-theme', t.dark ? 'dark' : 'light');
+  document.documentElement.setAttribute('data-theme-name', t.name || '');
+  document.documentElement.setAttribute('data-pixel', t.pixel ? '1' : '0');
+}
+
+function renderToasts(list) {
+  const stack = document.getElementById('toastStack');
+  for (const t of list || []) {
+    if (seenToasts.has(t.id)) continue;
+    seenToasts.add(t.id);
+    const el = document.createElement('div');
+    el.className = 'toast-card ' + (t.kind || 'info');
+    el.textContent = t.text || '';
+    const drop = () => {
+      el.remove();
+      apiPost({ type: 'toast_dismiss', id: t.id }).catch(() => {});
+    };
+    el.onclick = drop;
+    stack.appendChild(el);
+    const ms = Math.max(1200, Number(t.timeout || 4200));
+    setTimeout(drop, ms);
+  }
+}
+
+function renderModal(modal) {
+  const wrap = document.getElementById('modalBackdrop');
+  if (!modal) {
+    wrap.classList.remove('open');
+    return;
+  }
+  document.getElementById('modalTitle').textContent = modal.title || '提示';
+  document.getElementById('modalBody').textContent = modal.message || '';
+  const hint = document.getElementById('modalHint');
+  hint.textContent = modal.hint || '';
+  hint.style.display = modal.hint ? 'block' : 'none';
+  const actions = document.getElementById('modalActions');
+  actions.replaceChildren();
+  for (const btn of modal.buttons || []) {
+    const el = document.createElement('button');
+    el.className = 'modal-btn' + (btn.danger ? ' danger' : (btn.primary ? ' primary' : ''));
+    el.textContent = btn.label || '';
+    el.onclick = async () => {
+      await apiPost({ type: 'modal_reply', id: modal.id, action: btn.action });
+      fetchState();
+    };
+    actions.appendChild(el);
+  }
+  wrap.classList.add('open');
+}
+
 function renderNav() {
   const box = document.getElementById('navList');
   box.innerHTML = '';
   const byKey = new Map((state.pages || []).map(p => [p.key, p]));
   const order = (state.order && state.order.length) ? state.order : (state.pages || []).map(p => p.key);
-  for (const key of order) {
+  const divIdx = order.indexOf('__divider__');
+  order.forEach((key, idx) => {
     if (key === '__divider__') {
       const d = document.createElement('div');
       d.className = 'divider';
       box.appendChild(d);
-      continue;
+      return;
     }
     const p = byKey.get(key);
-    if (!p) continue;
+    if (!p) return;
     const btn = document.createElement('button');
-    btn.className = 'nav-btn' + (state.current === p.key ? ' active' : '');
+    const dimmed = divIdx >= 0 && idx > divIdx;
+    btn.className = 'nav-btn' + (dimmed ? ' dimmed' : '') + (state.current === p.key ? ' active' : '');
     btn.textContent = p.label || p.key;
     btn.onclick = () => selectPage(p.key);
     box.appendChild(btn);
-  }
+  });
 }
 
 function showFrame(key) {
@@ -267,7 +372,10 @@ async function fetchState() {
   const j = await res.json();
   if (j && j.ok && j.state) {
     state = j.state;
+    applyTheme(state.theme);
     renderNav();
+    renderToasts(state.toasts);
+    renderModal(state.modal);
     if (state.current) showFrame(state.current);
   }
 }
@@ -290,12 +398,101 @@ class UnifiedWebShellServer:
         self._url_providers: dict[str, Callable[[], str]] = {}
         self._order: list[str] = list(order or [])
         self._current: str = ""
+        self._theme: dict[str, Any] = {"dark": False, "name": "", "pixel": False}
+        self._toasts: list[dict[str, Any]] = []
+        self._next_id = 1
+        self._modals: list[dict[str, Any]] = []
+        self._modal_events: dict[int, tuple[threading.Event, dict[str, Any]]] = {}
+        self._modal_callbacks: dict[int, dict[str, Callable[[], Any] | None]] = {}
         self._server = LocalWebServer(
             html_provider=lambda tok: _SHELL_HTML.replace("__TOKEN__", json.dumps(tok)).replace("__TOKEN_RAW__", urllib.parse.quote(tok)),
             get_state=self.get_state,
             handle_action=self.handle_action,
             thread_name="oit-unified-shell",
         )
+
+    def set_theme(self, *, dark: bool = False, name: str = "", pixel: bool = False):
+        with self._lock:
+            self._theme = {"dark": bool(dark), "name": str(name or ""), "pixel": bool(pixel)}
+        self.notify()
+
+    def push_toast(self, text: str, kind: str = "info", timeout: int | None = None):
+        default_ms = {"warn": 6500, "error": 9000}.get(kind, 4200)
+        with self._lock:
+            if any(t["kind"] == kind and t["text"] == text for t in self._toasts):
+                return
+            tid = self._next_id
+            self._next_id += 1
+            self._toasts.append({
+                "id": tid,
+                "text": str(text),
+                "kind": str(kind or "info"),
+                "timeout": int(timeout if timeout is not None else default_ms),
+            })
+            if len(self._toasts) > 6:
+                del self._toasts[:-6]
+        self.notify()
+
+    def ask_modal(self, message: str, title: str = "提示", ok_text: str | None = None,
+                  cancel_text: str | None = None, danger: bool = False, timeout: float = 120.0) -> bool:
+        ev = threading.Event()
+        result: dict[str, Any] = {"action": "cancel"}
+        with self._lock:
+            mid = self._next_id
+            self._next_id += 1
+            self._modals.append({
+                "id": mid,
+                "title": str(title or "提示"),
+                "message": str(message or ""),
+                "hint": "",
+                "buttons": [
+                    {"label": str(cancel_text or "取消"), "action": "cancel", "primary": False, "danger": False},
+                    {"label": str(ok_text or "确定"), "action": "ok", "primary": not danger, "danger": bool(danger)},
+                ],
+            })
+            self._modal_events[mid] = (ev, result)
+        self.notify()
+        ev.wait(timeout=max(1.0, float(timeout)))
+        with self._lock:
+            self._modals = [m for m in self._modals if m["id"] != mid]
+            self._modal_events.pop(mid, None)
+        self.notify()
+        return result.get("action") == "ok"
+
+    def push_notice(self, title: str, message: str, buttons=None, _options=None, _on_options=None, hint=None):
+        btns = []
+        cbs: dict[str, Callable[[], Any] | None] = {}
+        for idx, spec in enumerate(buttons or [("确定", None, True)]):
+            label, cb = spec[0], spec[1]
+            primary = bool(spec[2]) if len(spec) > 2 else False
+            action = f"b{idx}"
+            btns.append({"label": str(label), "action": action, "primary": primary, "danger": False})
+            cbs[action] = cb
+        with self._lock:
+            mid = self._next_id
+            self._next_id += 1
+            self._modals.append({
+                "id": mid,
+                "title": str(title or "提示"),
+                "message": str(message or ""),
+                "hint": str(hint or ""),
+                "buttons": btns,
+            })
+            self._modal_callbacks[mid] = cbs
+        self.notify()
+        return mid
+
+    def attach_toast_sink(self):
+        import toast
+        toast.set_web_sink(
+            toast_fn=self.push_toast,
+            ask_fn=self.ask_modal,
+            notice_fn=self.push_notice,
+        )
+
+    def detach_toast_sink(self):
+        import toast
+        toast.set_web_sink()
 
     def register_page(
         self,
@@ -339,12 +536,15 @@ class UnifiedWebShellServer:
             cur = self._current
             pages = [dict(v) for v in self._pages.values()]
             order = list(self._order)
+            toasts = list(self._toasts)
+            modal = dict(self._modals[0]) if self._modals else None
+            theme = dict(self._theme)
         if cur:
             url = self._resolve_url(cur)
             for p in pages:
                 if p["key"] == cur:
                     p["url"] = url
-        return {"pages": pages, "current": cur, "order": order}
+        return {"pages": pages, "current": cur, "order": order, "toasts": toasts, "modal": modal, "theme": theme}
 
     def handle_action(self, body: dict[str, Any]) -> dict[str, Any]:
         atype = str((body or {}).get("type") or "")
@@ -356,12 +556,43 @@ class UnifiedWebShellServer:
                 self._current = key
             url = self._resolve_url(key)
             return {"ok": True, "current": key, "url": url}
+        if atype == "toast_dismiss":
+            tid = int(body.get("id") or 0)
+            with self._lock:
+                self._toasts = [t for t in self._toasts if t["id"] != tid]
+            return {"ok": True}
+        if atype == "modal_reply":
+            mid = int(body.get("id") or 0)
+            action = str(body.get("action") or "cancel")
+            cb = None
+            with self._lock:
+                ev_pair = self._modal_events.pop(mid, None)
+                cbs = self._modal_callbacks.pop(mid, None)
+                self._modals = [m for m in self._modals if m["id"] != mid]
+            if ev_pair is not None:
+                ev, result = ev_pair
+                result["action"] = action
+                ev.set()
+            elif cbs is not None:
+                cb = cbs.get(action)
+            if callable(cb):
+                cb()
+            self.notify()
+            return {"ok": True}
         return {"ok": False, "error": f"unknown action: {atype}"}
 
     def start(self) -> str:
         return self._server.start()
 
     def stop(self):
+        with self._lock:
+            for ev, result in self._modal_events.values():
+                result["action"] = "cancel"
+                ev.set()
+            self._modal_events.clear()
+            self._modal_callbacks.clear()
+            self._modals.clear()
+        self.detach_toast_sink()
         self._server.stop()
 
     def notify(self):

@@ -240,9 +240,23 @@ class _Page(CommWebOps):
         if refs is None:
             return
         items = refs.list_refs()
+        draft = getattr(self.owner, "_ref_draft", None)
         self._section(f"参考图库（{len(items)}）")
         self.cards[-1]["collapsible"] = True
-        self._button("refs.add", "＋ 添加参考图", self._comm_add_snapshot_ref)
+        if draft:
+            from comm.comm_persona import room_personas, persona_title
+            from comm.comm_snapshot import BG_TAG
+            self.cards[-1]["open"] = True
+            choices = [(t, t) for t in ([BG_TAG] + [persona_title(p) for p in room_personas(c.personas)])]
+            self._label("待添加图片", os.path.basename(str(draft.get("path") or "")))
+            self._row("select", "refs.draft.tag", "标注对象", str(draft.get("tag") or BG_TAG),
+                      lambda v: draft.__setitem__("tag", v), options=choices)
+            self._row("text", "refs.draft.note", "备注（可选）", str(draft.get("note") or ""),
+                      lambda v: draft.__setitem__("note", v.strip()))
+            self._button("refs.draft.save", "确定添加", self._comm_save_snapshot_ref)
+            self._button("refs.draft.cancel", "取消", self._comm_cancel_snapshot_ref)
+        else:
+            self._button("refs.add", "＋ 添加参考图", self._comm_add_snapshot_ref)
         if not items:
             self._label("尚未添加参考图")
         for item in items:
