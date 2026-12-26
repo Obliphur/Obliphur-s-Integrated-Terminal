@@ -21,6 +21,148 @@ object LearningReport {
     private fun parseDateOrNull(raw: String): LocalDate? =
         if (raw.isBlank()) null else runCatching { LocalDate.parse(raw.trim()) }.getOrNull()
 
+    private val errorCauseAliases: List<Pair<String, List<String>>> = listOf(
+        "知识缺失" to listOf("知识缺失", "不会", "没学过", "公式忘了", "定义不清"),
+        "概念误解" to listOf("概念误解", "概念理解错误", "概念混淆", "概念错误", "理解偏差"),
+        "条件遗漏" to listOf("条件遗漏", "漏看条件", "隐含条件", "定义域遗漏", "范围遗漏", "边界遗漏"),
+        "建模困难" to listOf("建模困难", "方法选择错误", "方法选错", "选错方法", "模型建立"),
+        "思路缺失" to listOf("思路缺失", "没思路", "不知从哪入手"),
+        "推理断裂" to listOf("推理断裂", "跳步", "逻辑断裂", "推导断层"),
+        "运算失误" to listOf("运算失误", "运算错误", "计算错误", "计算失误", "算错", "符号错误", "粗心计算"),
+        "表达不规范" to listOf("表达不规范", "书写不规范", "格式不规范", "过程不规范", "单位漏写"),
+        "知识迁移失败" to listOf("知识迁移失败", "迁移失败", "变形不会", "换情境不会"),
+        "时间压力失误" to listOf("时间压力导致失误", "时间压力失误", "时间不够", "超时仓促"),
+    )
+
+    private val errorCauseActions: Map<String, String> = mapOf(
+        "知识缺失" to "回补对应概念与核心定理，先做基础辨析再练应用。",
+        "概念误解" to "用正例与反例对照辨析概念边界，避免套用表面特征。",
+        "条件遗漏" to "审题先圈出限制条件、定义域与端点，做完逐条核对。",
+        "建模困难" to "练题型触发信号识别，动笔前先写出选定方法与前提。",
+        "思路缺失" to "拆解已知到未知的中间子目标，做同构脚手架练习。",
+        "推理断裂" to "要求写清每一步推导依据，补齐跳步处的等价变形。",
+        "运算失误" to "重点复核符号、移项与关键节点数值，养成代入检验习惯。",
+        "表达不规范" to "对照得分点模板修正格式、单位与结论收口。",
+        "知识迁移失败" to "先抽离原题结构，再做换条件/换情境的同构变式题。",
+        "时间压力失误" to "按题型分值做限时分段训练，先保稳得分再攻压轴。",
+        "待确认" to "补充过程截图或口述思路，定位首错步骤。",
+    )
+
+    fun normalizeErrorCause(raw: String): String {
+        val text = raw.trim()
+        if (text.isEmpty()) return "未标注错因"
+        if (text in errorCauseActions) return text
+        for ((canonical, keywords) in errorCauseAliases) {
+            if (keywords.any { it in text }) return canonical
+        }
+        return text
+    }
+
+    fun errorCauseAction(cause: String): String {
+        val norm = normalizeErrorCause(cause)
+        return errorCauseActions[norm] ?: "复盘首错步骤并完成 1 道同类纠偏练习。"
+    }
+
+    fun detectStagnation(validEv: List<JSONObject>): JSONArray {
+        val out = JSONArray()
+        if (validEv.isEmpty()) return out
+        val sorted = validEv.sortedWith(
+            compareBy<JSONObject>({ it.optLong("submitted_at", 0L) }, { it.optString("submitted_day") }, { it.optString("id") }),
+        )
+        val byScope = sorted.groupBy { it.optString("course_id").ifBlank { "unknown" } }
+        for ((scopeCid, rows) in byScope.toSortedMap()) {
+            val recentFails = rows.filter { !it.optBoolean("passed", false) }.takeLast(6)
+            val failFreq = linkedMapOf<String, Int>()
+            for (r in recentFails) {
+                val raw = r.optString("cause").trim()
+                if (raw.isEmpty()) continue
+                val nc = normalizeErrorCause(raw)
+                failFreq[nc] = (failFreq[nc] ?: 0) + 1
+            }
+            val topCause = failFreq.entries.sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key }).firstOrNull()
+            if (topCause != null && topCause.value >= 3) {
+                out.put(
+                    JSONObject()
+                        .put("kind", "repeated_cause")
+                        .put("severity", if (topCause.value >= 4) "high" else "medium")
+                        .put("course_id", scopeCid)
+                        .put("cause", topCause.key)
+                        .put("count", topCause.value)
+                        .put("summary", "${topCause.key}在近 ${recentFails.size} 次失误中重复 ${topCause.value} 次")
+                        .put("action", errorCauseAction(topCause.key)),
+                )
+            }
+            val indep = rows.filter { !isAssistedEvidence(it) }
+            if (indep.size >= 5) {
+                val tail = indep.takeLast(5)
+                val tailRate = tail.count { it.optBoolean("passed", false) }.toDouble() / tail.size
+                val prevChunk = if (indep.size >= 10) indep.subList(indep.size - 10, indep.size - 5) else emptyList()
+                val prevRate = if (prevChunk.isNotEmpty()) prevChunk.count { it.optBoolean("passed", false) }.toDouble() / prevChunk.size else null
+                if (tailRate <= 0.35 && (prevRate == null || tailRate <= prevRate + 0.01)) {
+                    out.put(
+                        JSONObject()
+                            .put("kind", "low_pass_plateau")
+                            .put("severity", if (tailRate <= 0.2) "high" else "medium")
+                            .put("course_id", scopeCid)
+                            .put("recent_pass_rate", round4(tailRate))
+                            .put("summary", "近 ${tail.size} 次独立检验通过率仅 ${(tailRate * 100).roundToLong()}%，出现停滞")
+                            .put("action", "暂停刷难题，退回前置关键点补底并改用直观例证重讲。"),
+                    )
+                }
+            }
+            val qMap = linkedMapOf<String, MutableList<JSONObject>>()
+            for (r in rows) {
+                val qid = r.optString("question_id").trim().ifEmpty { r.optString("id") }
+                qMap.getOrPut(qid) { mutableListOf() }.add(r)
+            }
+            val qOrder = qMap.values.map { qs ->
+                (qs.maxOfOrNull { it.optLong("submitted_at", 0L) } ?: 0L) to
+                    qs.any { it.optInt("hint_count", 0) > 0 || it.optBoolean("converted_to_practice", false) }
+            }.sortedBy { it.first }
+            if (qOrder.size >= 5) {
+                val tailH = qOrder.takeLast(5)
+                val hRate = tailH.count { it.second }.toDouble() / tailH.size
+                val prevH = if (qOrder.size >= 10) qOrder.subList(qOrder.size - 10, qOrder.size - 5) else emptyList()
+                val prevHRate = if (prevH.isNotEmpty()) prevH.count { it.second }.toDouble() / prevH.size else null
+                if (hRate >= 0.6 && (prevHRate == null || hRate >= prevHRate - 0.01)) {
+                    out.put(
+                        JSONObject()
+                            .put("kind", "hint_dependency")
+                            .put("severity", "medium")
+                            .put("course_id", scopeCid)
+                            .put("recent_hint_rate", round4(hRate))
+                            .put("summary", "近 ${tailH.size} 题提示/转辅助占比达 ${(hRate * 100).roundToLong()}%")
+                            .put("action", "先独立写出第一步切入点与思路草稿，再申请分步提示。"),
+                    )
+                }
+            }
+            val timed = rows.mapNotNull { r ->
+                val d = maxOf(r.optLong("answer_ms", 0L), r.optLong("elapsed_ms", 0L))
+                if (d > 0L) d to r.optBoolean("passed", false) else null
+            }
+            if (timed.size >= 6) {
+                val rec = timed.takeLast(3)
+                val base = timed.dropLast(3)
+                val avgRec = rec.map { it.first }.average()
+                val avgBase = base.map { it.first }.average()
+                val recPass = rec.count { it.second }.toDouble() / rec.size
+                if (avgBase > 0 && avgRec >= avgBase * 1.5 && recPass <= 0.5) {
+                    val ratio = round1(avgRec / avgBase)
+                    out.put(
+                        JSONObject()
+                            .put("kind", "duration_spike")
+                            .put("severity", "medium")
+                            .put("course_id", scopeCid)
+                            .put("ratio", ratio)
+                            .put("summary", "近 3 次耗时达基线 ${ratio} 倍且通过率偏低")
+                            .put("action", "拆短单步难度，检查是否卡在概念或运算瓶颈。"),
+                    )
+                }
+            }
+        }
+        return out
+    }
+
     private fun bucketFor(value: Int): String = when {
         value < 30 -> "0-29"
         value < 50 -> "30-49"
@@ -175,8 +317,9 @@ object LearningReport {
             novDist.put(nb, novDist.optInt(nb, 0) + 1)
 
             if (!passed) {
-                val c = ev.optString("cause").trim()
-                if (c.isNotEmpty()) causeCounts[c] = (causeCounts[c] ?: 0) + 1
+                val rawC = ev.optString("cause").trim()
+                val c = if (rawC.isNotEmpty()) normalizeErrorCause(rawC) else "未标注错因"
+                causeCounts[c] = (causeCounts[c] ?: 0) + 1
             }
             val cid = ev.optString("course_id").trim().ifEmpty { "unknown" }
             subjectCounts[cid] = (subjectCounts[cid] ?: 0) + 1
@@ -252,11 +395,16 @@ object LearningReport {
             )
         }
 
+        val totalFails = causeCounts.values.sum()
         val commonCauses = JSONArray()
         causeCounts.entries.sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
             .take(10)
             .forEach { (c, n) ->
-                commonCauses.put(JSONObject().put("cause", c).put("count", n))
+                val share = if (totalFails > 0) round1(n * 100.0 / totalFails) else 0.0
+                commonCauses.put(
+                    JSONObject().put("cause", c).put("count", n)
+                        .put("share_pct", share).put("action", errorCauseAction(c)),
+                )
             }
 
         val completed = byQuestion.size
@@ -382,12 +530,32 @@ object LearningReport {
             computeWindowStats(comp, courseId, pStart, pEnd, "", zoneId)
         }
 
+        val prevCauses = mutableMapOf<String, Int>()
+        for (i in 0 until prev.commonCauses.length()) {
+            val row = prev.commonCauses.optJSONObject(i) ?: continue
+            prevCauses[row.optString("cause")] = row.optInt("count", 0)
+        }
+        for (i in 0 until cur.commonCauses.length()) {
+            val row = cur.commonCauses.optJSONObject(i) ?: continue
+            val pc = prevCauses[row.optString("cause")] ?: 0
+            row.put("prev_count", pc).put("delta", row.optInt("count", 0) - pc)
+        }
+        val stagAlerts = detectStagnation(cur.validEvidence)
+        val topCauseObj = cur.commonCauses.optJSONObject(0)
+        val causeSummary = JSONObject()
+            .put("total_failures", (0 until cur.commonCauses.length()).sumOf { cur.commonCauses.optJSONObject(it)?.optInt("count", 0) ?: 0 })
+            .put("top_cause", topCauseObj?.optString("cause").orEmpty())
+            .put("top_action", topCauseObj?.optString("action").orEmpty())
+            .put("categories", cur.commonCauses.length())
+
         return statsToJson(cur)
             .put("course_id", courseId.ifBlank { "all" })
             .put("preset", period.getValue("preset"))
             .put("start_day", sDay)
             .put("end_day", eDay)
             .put("session_id", sessionId)
+            .put("stagnation_alerts", stagAlerts)
+            .put("error_cause_summary", causeSummary)
             .put("comparison", buildComparison(cur, prev, pStart, pEnd))
     }
 
@@ -607,6 +775,22 @@ object LearningReport {
             abs(sb.optDouble("avg_novelty") - sa.optDouble("avg_novelty")) >= 10.0
         val shifted = diffShift || novShift
 
+        val caMap = mutableMapOf<String, Int>()
+        val cbMap = mutableMapOf<String, Int>()
+        sa.optJSONArray("common_causes")?.let { arr ->
+            for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { caMap[it.optString("cause")] = it.optInt("count", 0) }
+        }
+        sb.optJSONArray("common_causes")?.let { arr ->
+            for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { cbMap[it.optString("cause")] = it.optInt("count", 0) }
+        }
+        val causesDelta = JSONObject()
+        for (k in (caMap.keys + cbMap.keys).sorted()) {
+            val d = (cbMap[k] ?: 0) - (caMap[k] ?: 0)
+            if (d != 0) causesDelta.put(k, d)
+        }
+        val stagDelta = (sb.optJSONArray("stagnation_alerts")?.length() ?: 0) -
+            (sa.optJSONArray("stagnation_alerts")?.length() ?: 0)
+
         return JSONObject()
             .put("report_a_id", reportA.optString("id"))
             .put("report_b_id", reportB.optString("id"))
@@ -615,6 +799,8 @@ object LearningReport {
             .put("hint_usage_delta_pp", rateDeltaPp("hint_usage_rate"))
             .put("completed_questions_delta", sb.optInt("completed_questions", 0) - sa.optInt("completed_questions", 0))
             .put("active_duration_delta_ms", sb.optLong("active_duration_ms", 0L) - sa.optLong("active_duration_ms", 0L))
+            .put("common_causes_delta", causesDelta)
+            .put("stagnation_count_delta", stagDelta)
             .put("composition_shifted", shifted)
             .put("neutral_notice", if (shifted) "两份报告的题目难度或新颖度构成存在明显差异，正确率变化仅供参考。" else "")
     }
@@ -935,6 +1121,25 @@ object LearningReport {
                 .thenBy { it.name },
         ).take(5)
 
+        val courseValidEv = mutableListOf<JSONObject>()
+        val cKeys = evMap.keys()
+        while (cKeys.hasNext()) {
+            val ev = evMap.optJSONObject(cKeys.next()) ?: continue
+            if (ev.optBoolean("voided", false) || ev.optString("course_id") != courseId) continue
+            if (asOfDay.isNotBlank()) {
+                val day = ev.optString("submitted_day").trim()
+                if (day.isNotEmpty() && day > asOfDay) continue
+            }
+            courseValidEv.add(ev)
+        }
+        val stagAlerts = detectStagnation(courseValidEv)
+        val failFreq = linkedMapOf<String, Int>()
+        courseValidEv.filter { !it.optBoolean("passed", false) && it.optString("cause").isNotBlank() }.forEach {
+            val nc = normalizeErrorCause(it.optString("cause"))
+            failFreq[nc] = (failFreq[nc] ?: 0) + 1
+        }
+        val topCause = failFreq.entries.sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key }).firstOrNull()
+
         return buildString {
             if (strongItems.isNotEmpty()) {
                 appendLine("已稳固优势能力（可适当提高迁移难度，不必重复铺垫基础）：${strongItems.take(4).joinToString("、")}")
@@ -942,6 +1147,16 @@ object LearningReport {
             if (sortedWeak.isNotEmpty()) {
                 appendLine("需重点关照的薄弱/待复验能力：")
                 sortedWeak.forEach { appendLine(it.line) }
+            }
+            if (stagAlerts.length() > 0) {
+                appendLine("停滞信号预警：")
+                for (i in 0 until minOf(2, stagAlerts.length())) {
+                    val al = stagAlerts.optJSONObject(i) ?: continue
+                    appendLine("- ${al.optString("summary")} → 建议：${al.optString("action")}")
+                }
+            }
+            if (topCause != null && topCause.value >= 2) {
+                appendLine("高频错因主攻：${topCause.key}（累计 ${topCause.value} 次）→ ${errorCauseAction(topCause.key)}")
             }
         }.trim()
     }

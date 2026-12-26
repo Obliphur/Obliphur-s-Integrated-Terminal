@@ -794,4 +794,39 @@ class CompetencyReportTest {
         assertTrue(guidance.contains("换元范围遗漏"))
         assertTrue(guidance.contains("本章节关联"))
     }
+
+    @Test
+    fun errorTaxonomyAndStagnationDetectionWork() {
+        assertEquals("概念误解", LearningReport.normalizeErrorCause("概念理解错误"))
+        assertEquals("建模困难", LearningReport.normalizeErrorCause("方法选择错误"))
+        assertEquals("运算失误", LearningReport.normalizeErrorCause("计算错误"))
+        assertEquals("知识迁移失败", LearningReport.normalizeErrorCause("知识迁移失败"))
+        assertEquals("时间压力失误", LearningReport.normalizeErrorCause("时间不够"))
+
+        val comp = CompetencyEvidence.ensureComp(JSONObject())
+        val causes = listOf("方法选择错误", "方法选错", "选错方法", "计算错误", "运算失误", "")
+        val base = epochMs(2026, 12, 20, 10, 0)
+        causes.forEachIndexed { idx, c ->
+            CompetencyEvidence.upsertEvidence(
+                comp,
+                makeEvidence(
+                    id = "st_ev_$idx", questionId = "st_q_$idx", chapterId = "M01",
+                    abilityId = "ab_test", dimensionId = "dim_test",
+                    passed = idx == 5, cause = c, hintCount = if (idx < 4) 1 else 0,
+                    contextTag = "ctx_st_$idx", targetLevel = "III",
+                    submittedDay = "2026-12-20", submittedAt = base + idx * 60_000L,
+                ),
+            )
+        }
+        val ov = LearningReport.computeOverview(comp, courseId = "oep", preset = "custom", startDay = "2026-12-20", endDay = "2026-12-20", zoneId = testZone)
+        val cc = ov.getJSONArray("common_causes")
+        assertEquals("建模困难", cc.getJSONObject(0).getString("cause"))
+        assertEquals(3, cc.getJSONObject(0).getInt("count"))
+        assertEquals(60.0, cc.getJSONObject(0).getDouble("share_pct"), 0.01)
+        assertTrue(cc.getJSONObject(0).getString("action").isNotEmpty())
+        val stagKinds = (0 until ov.getJSONArray("stagnation_alerts").length())
+            .map { ov.getJSONArray("stagnation_alerts").getJSONObject(it).getString("kind") }.toSet()
+        assertTrue("repeated_cause" in stagKinds && "low_pass_plateau" in stagKinds && "hint_dependency" in stagKinds)
+        assertEquals("建模困难", ov.getJSONObject("error_cause_summary").getString("top_cause"))
+    }
 }

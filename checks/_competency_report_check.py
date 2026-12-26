@@ -1687,6 +1687,64 @@ async function postAction(body) {
     assert proc.returncode == 0, proc.stderr
 
 
+def test_error_taxonomy_and_stagnation_detection() -> None:
+    from course.learning_report import (
+        compare_reports,
+        compute_overview_stats,
+        detect_learning_stagnation,
+        normalize_error_cause,
+    )
+    assert normalize_error_cause("概念理解错误") == "概念误解"
+    assert normalize_error_cause("方法选择错误") == "建模困难"
+    assert normalize_error_cause("计算错误") == "运算失误"
+    assert normalize_error_cause("知识迁移失败") == "知识迁移失败"
+    assert normalize_error_cause("时间不够") == "时间压力失误"
+
+    comp = {"frameworks": {}, "evidence": {}, "sessions": {}}
+    base_ms = 1765411200000
+    day = "2026-12-20"
+    # 6 次独立作答，前 5 次失败且 3 次为方法选择错误(建模困难) + 2 次计算错误(运算失误)，且提示依赖高
+    causes = ["方法选择错误", "方法选错", "选错方法", "计算错误", "运算失误", ""]
+    for i, c in enumerate(causes):
+        ev_id = f"st_ev_{i}"
+        comp["evidence"][ev_id] = {
+            "id": ev_id,
+            "course_id": "oep",
+            "chapter_id": "M01",
+            "question_id": f"st_q_{i}",
+            "ability_id": "ab_test",
+            "dimension_id": "dim_test",
+            "effective_mode": "test",
+            "hint_count": 1 if i < 4 else 0,
+            "passed": i == 5,
+            "cause": c,
+            "difficulty": 55,
+            "novelty": 40,
+            "submitted_day": day,
+            "submitted_at": base_ms + i * 60000,
+            "answer_ms": 100000 if i < 3 else 220000,
+        }
+    ov = compute_overview_stats(comp, course_id="oep", preset="today", today=day)
+    cc_map = {c["cause"]: c for c in ov["common_causes"]}
+    assert cc_map["建模困难"]["count"] == 3 and cc_map["建模困难"]["share_pct"] == 60.0
+    assert cc_map["建模困难"]["action"]
+    assert cc_map["运算失误"]["count"] == 2 and cc_map["运算失误"]["share_pct"] == 40.0
+    kinds = {a["kind"] for a in ov["stagnation_alerts"]}
+    assert "repeated_cause" in kinds and "low_pass_plateau" in kinds and "hint_dependency" in kinds, kinds
+    assert ov["error_cause_summary"]["top_cause"] == "建模困难"
+
+    cmp_res = compare_reports(
+        {"id": "a", "stats_snapshot": {"completed_questions": 3, "common_causes": [{"cause": "运算失误", "count": 4}], "stagnation_alerts": []}},
+        {"id": "b", "stats_snapshot": ov},
+    )
+    assert cmp_res["common_causes_delta"]["运算失误"] == -2
+    assert cmp_res["common_causes_delta"]["建模困难"] == 3
+    assert cmp_res["stagnation_count_delta"] == len(ov["stagnation_alerts"])
+
+    # 无数据时不误报
+    assert detect_learning_stagnation([]) == []
+
+
 def main() -> None:
     test_handler_evidence_retry_upsert()
     test_math_three_question_chain()
@@ -1703,6 +1761,7 @@ def main() -> None:
     test_builtin_formal_sessions_feed_competency_report()
     test_session_binding_and_question_evidence_isolation()
     test_report_session_picker()
+    test_error_taxonomy_and_stagnation_detection()
     print("_competency_report_check OK")
 
 

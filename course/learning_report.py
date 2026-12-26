@@ -102,6 +102,185 @@ def resolve_period(
     }
 
 
+_ERROR_CAUSE_ALIASES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("知识缺失", ("知识缺失", "不会", "没学过", "公式忘了", "定义不清")),
+    ("概念误解", ("概念误解", "概念理解错误", "概念混淆", "概念错误", "理解偏差")),
+    ("条件遗漏", ("条件遗漏", "漏看条件", "隐含条件", "定义域遗漏", "范围遗漏", "边界遗漏")),
+    ("建模困难", ("建模困难", "方法选择错误", "方法选错", "选错方法", "模型建立")),
+    ("思路缺失", ("思路缺失", "没思路", "不知从哪入手")),
+    ("推理断裂", ("推理断裂", "跳步", "逻辑断裂", "推导断层")),
+    ("运算失误", ("运算失误", "运算错误", "计算错误", "计算失误", "算错", "符号错误", "粗心计算")),
+    ("表达不规范", ("表达不规范", "书写不规范", "格式不规范", "过程不规范", "单位漏写")),
+    ("知识迁移失败", ("知识迁移失败", "迁移失败", "变形不会", "换情境不会")),
+    ("时间压力失误", ("时间压力导致失误", "时间压力失误", "时间不够", "超时仓促")),
+)
+
+ERROR_CAUSE_ACTIONS: dict[str, str] = {
+    "知识缺失": "回补对应概念与核心定理，先做基础辨析再练应用。",
+    "概念误解": "用正例与反例对照辨析概念边界，避免套用表面特征。",
+    "条件遗漏": "审题先圈出限制条件、定义域与端点，做完逐条核对。",
+    "建模困难": "练题型触发信号识别，动笔前先写出选定方法与前提。",
+    "思路缺失": "拆解已知到未知的中间子目标，做同构脚手架练习。",
+    "推理断裂": "要求写清每一步推导依据，补齐跳步处的等价变形。",
+    "运算失误": "重点复核符号、移项与关键节点数值，养成代入检验习惯。",
+    "表达不规范": "对照得分点模板修正格式、单位与结论收口。",
+    "知识迁移失败": "先抽离原题结构，再做换条件/换情境的同构变式题。",
+    "时间压力失误": "按题型分值做限时分段训练，先保稳得分再攻压轴。",
+    "待确认": "补充过程截图或口述思路，定位首错步骤。",
+}
+
+
+def normalize_error_cause(raw: Any) -> str:
+    """将自由文本错因归一化到标准分类；无法归类时保留原文以便人工追溯。"""
+    text = str(raw or "").strip()
+    if not text:
+        return "未标注错因"
+    if text in ERROR_CAUSE_ACTIONS:
+        return text
+    for canonical, keywords in _ERROR_CAUSE_ALIASES:
+        if any(k in text for k in keywords):
+            return canonical
+    return text
+
+
+def error_cause_action(cause: str) -> str:
+    """返回错因对应的可执行训练处方。"""
+    norm = normalize_error_cause(cause)
+    return ERROR_CAUSE_ACTIONS.get(norm, "复盘首错步骤并完成 1 道同类纠偏练习。")
+
+
+def detect_learning_stagnation(
+    ev_rows: list[dict[str, Any]],
+    *,
+    course_id: str = "all",
+    start_day: str = "",
+    end_day: str = "",
+    session_id: str = "",
+) -> list[dict[str, Any]]:
+    """纯本地跨学科学习停滞检测（0 模型调用，不涉及复习调度）。
+
+    规则：
+    - repeated_cause：近 6 条未通过记录中同一标准错因出现 ≥ 3 次；
+    - low_pass_plateau：近 ≥ 5 条独立作答通过率 ≤ 35%，且未高于上一批同规模作答；
+    - hint_dependency：近 ≥ 5 道题提示/转辅助占比 ≥ 60%，且未低于上一批；
+    - duration_spike：近 3 条有耗时记录的平均耗时 ≥ 此前基线均值 1.5 倍且近 3 条通过率 ≤ 50%。
+    """
+    cid = str(course_id or "all").strip()
+    rows = []
+    for ev in ev_rows:
+        if not isinstance(ev, dict) or bool(ev.get("voided")):
+            continue
+        if cid != "all" and str(ev.get("course_id") or "") != cid:
+            continue
+        if session_id:
+            if str(ev.get("session_id") or "") != session_id:
+                continue
+        elif start_day or end_day:
+            sday = str(ev.get("submitted_day") or local_day_from_ms(ev.get("submitted_at") or 0))
+            if (start_day and sday < start_day) or (end_day and sday > end_day):
+                continue
+        rows.append(ev)
+    if not rows:
+        return []
+    rows.sort(key=lambda r: (int(r.get("submitted_at") or 0), str(r.get("submitted_day") or ""), str(r.get("id") or "")))
+
+    alerts: list[dict[str, Any]] = []
+    by_scope: dict[str, list[dict[str, Any]]] = {}
+    for r in rows:
+        by_scope.setdefault(str(r.get("course_id") or "unknown"), []).append(r)
+
+    for scope_cid, s_rows in sorted(by_scope.items()):
+        # 1. 同错因高频重复
+        recent_fails = [r for r in s_rows if not bool(r.get("passed"))][-6:]
+        cause_counts: dict[str, int] = {}
+        for r in recent_fails:
+            raw_c = str(r.get("cause") or "").strip()
+            if not raw_c:
+                continue
+            nc = normalize_error_cause(raw_c)
+            cause_counts[nc] = cause_counts.get(nc, 0) + 1
+        for nc, cnt in sorted(cause_counts.items(), key=lambda kv: (-kv[1], kv[0])):
+            if cnt >= 3:
+                alerts.append({
+                    "kind": "repeated_cause",
+                    "severity": "high" if cnt >= 4 else "medium",
+                    "course_id": scope_cid,
+                    "cause": nc,
+                    "count": cnt,
+                    "summary": f"{nc}在近 {len(recent_fails)} 次失误中重复 {cnt} 次",
+                    "action": error_cause_action(nc),
+                })
+                break
+
+        # 2. 低通过率平台期
+        indep = [r for r in s_rows if _is_independent_ev(r)]
+        if len(indep) >= 5:
+            win = 5
+            tail = indep[-win:]
+            tail_rate = sum(1 for r in tail if bool(r.get("passed"))) / len(tail)
+            prev_chunk = indep[-2 * win:-win] if len(indep) >= 2 * win else []
+            prev_rate = (sum(1 for r in prev_chunk if bool(r.get("passed"))) / len(prev_chunk)) if prev_chunk else None
+            if tail_rate <= 0.35 and (prev_rate is None or tail_rate <= prev_rate + 0.01):
+                alerts.append({
+                    "kind": "low_pass_plateau",
+                    "severity": "high" if tail_rate <= 0.2 else "medium",
+                    "course_id": scope_cid,
+                    "recent_pass_rate": round(tail_rate, 4),
+                    "prev_pass_rate": round(prev_rate, 4) if prev_rate is not None else None,
+                    "summary": f"近 {len(tail)} 次独立检验通过率仅 {tail_rate * 100:.0f}%，出现停滞",
+                    "action": "暂停刷难题，退回前置关键点补底并改用直观例证重讲。",
+                })
+
+        # 3. 提示依赖停滞（按题聚合）
+        q_order: list[tuple[int, bool]] = []
+        q_map: dict[str, list[dict[str, Any]]] = {}
+        for r in s_rows:
+            qid = str(r.get("question_id") or r.get("id") or "")
+            q_map.setdefault(qid, []).append(r)
+        for q_rows in q_map.values():
+            ts_q = max(int(r.get("submitted_at") or 0) for r in q_rows)
+            used_hint = any(int(r.get("hint_count") or 0) > 0 or bool(r.get("converted_to_practice")) for r in q_rows)
+            q_order.append((ts_q, used_hint))
+        q_order.sort(key=lambda x: x[0])
+        if len(q_order) >= 5:
+            tail_h = q_order[-5:]
+            h_rate = sum(1 for _, h in tail_h if h) / len(tail_h)
+            prev_h = q_order[-10:-5] if len(q_order) >= 10 else []
+            prev_h_rate = (sum(1 for _, h in prev_h if h) / len(prev_h)) if prev_h else None
+            if h_rate >= 0.6 and (prev_h_rate is None or h_rate >= prev_h_rate - 0.01):
+                alerts.append({
+                    "kind": "hint_dependency",
+                    "severity": "medium",
+                    "course_id": scope_cid,
+                    "recent_hint_rate": round(h_rate, 4),
+                    "summary": f"近 {len(tail_h)} 题提示/转辅助占比达 {h_rate * 100:.0f}%",
+                    "action": "先独立写出第一步切入点与思路草稿，再申请分步提示。",
+                })
+
+        # 4. 耗时异常拉长
+        timed = []
+        for r in s_rows:
+            dur = int(r.get("answer_ms") or r.get("elapsed_ms") or 0)
+            if dur > 0:
+                timed.append((dur, bool(r.get("passed"))))
+        if len(timed) >= 6:
+            recent_t = timed[-3:]
+            base_t = timed[:-3]
+            avg_recent = sum(d for d, _ in recent_t) / len(recent_t)
+            avg_base = sum(d for d, _ in base_t) / len(base_t)
+            rec_pass = sum(1 for _, ok in recent_t if ok) / len(recent_t)
+            if avg_base > 0 and avg_recent >= avg_base * 1.5 and rec_pass <= 0.5:
+                alerts.append({
+                    "kind": "duration_spike",
+                    "severity": "medium",
+                    "course_id": scope_cid,
+                    "ratio": round(avg_recent / avg_base, 2),
+                    "summary": f"近 3 次耗时达基线 {avg_recent / avg_base:.2f} 倍且通过率偏低",
+                    "action": "拆短单步难度，检查是否卡在概念或运算瓶颈。",
+                })
+    return alerts
+
+
 def _bucket_0_100(val: int | float) -> str:
     v = max(0, min(100, int(val)))
     if v <= 20:
@@ -231,17 +410,34 @@ def _compute_window_stats(
     draft_upload_rate = round(len(draft_upload_qids) / completed_questions, 4) if completed_questions > 0 else None
     unreadable_rate = round(unreadable_count / max(1, completed_questions), 4) if completed_questions > 0 else None
 
+    total_fails = sum(1 for r in filtered if not bool(r.get("passed")))
     for r in filtered:
         if not bool(r.get("passed")):
-            cause = str(r.get("cause") or "").strip() or "未标注错因"
-            cm = causes_map.setdefault(cause, {"cause": cause, "count": 0, "question_ids": [], "evidence_ids": []})
+            raw_cause = str(r.get("cause") or "").strip()
+            cause = normalize_error_cause(raw_cause)
+            cm = causes_map.setdefault(
+                cause,
+                {
+                    "cause": cause,
+                    "count": 0,
+                    "share_pct": 0.0,
+                    "action": error_cause_action(cause),
+                    "question_ids": [],
+                    "evidence_ids": [],
+                    "raw_causes": [],
+                },
+            )
             cm["count"] += 1
+            if raw_cause and raw_cause != cause and raw_cause not in cm["raw_causes"]:
+                cm["raw_causes"].append(raw_cause)
             qid = str(r.get("question_id") or r.get("id") or "")
             if qid and qid not in cm["question_ids"]:
                 cm["question_ids"].append(qid)
             eid = str(r.get("id") or "")
             if eid and eid not in cm["evidence_ids"]:
                 cm["evidence_ids"].append(eid)
+    for cm in causes_map.values():
+        cm["share_pct"] = round(cm["count"] * 100.0 / total_fails, 1) if total_fails > 0 else 0.0
 
     # 活跃时长按本地午夜切分
     by_subject_duration: dict[str, int] = {}
@@ -379,6 +575,27 @@ def compute_overview_stats(
         if composition_shifted
         else ""
     )
+
+    prev_cause_counts = {c["cause"]: int(c.get("count") or 0) for c in prev.get("common_causes") or []}
+    for cm in cur.get("common_causes") or []:
+        pc = prev_cause_counts.get(cm["cause"], 0)
+        cm["prev_count"] = pc
+        cm["delta"] = int(cm.get("count") or 0) - pc
+
+    cur["stagnation_alerts"] = detect_learning_stagnation(
+        ev_rows,
+        course_id=course_id,
+        start_day="" if period["session_id"] else period["start_day"],
+        end_day="" if period["session_id"] else period["end_day"],
+        session_id=period["session_id"],
+    )
+    top_causes = cur.get("common_causes") or []
+    cur["error_cause_summary"] = {
+        "total_failures": sum(int(c.get("count") or 0) for c in top_causes),
+        "top_cause": top_causes[0]["cause"] if top_causes else "",
+        "top_action": top_causes[0]["action"] if top_causes else "",
+        "categories": len(top_causes),
+    }
 
     cur.pop("_meta_mix", None)
     cur.pop("_filtered_evidence", None)
@@ -669,6 +886,16 @@ def compare_reports(report_a: dict[str, Any], report_b: dict[str, Any]) -> dict[
     ca = report_a.get("teacher_commentary") if isinstance(report_a.get("teacher_commentary"), dict) else {}
     cb = report_b.get("teacher_commentary") if isinstance(report_b.get("teacher_commentary"), dict) else {}
 
+    ca_map = {str(c.get("cause") or ""): int(c.get("count") or 0) for c in (sa.get("common_causes") or []) if isinstance(c, dict)}
+    cb_map = {str(c.get("cause") or ""): int(c.get("count") or 0) for c in (sb.get("common_causes") or []) if isinstance(c, dict)}
+    causes_delta = {
+        k: cb_map.get(k, 0) - ca_map.get(k, 0)
+        for k in sorted(set(ca_map) | set(cb_map))
+        if cb_map.get(k, 0) - ca_map.get(k, 0) != 0
+    }
+    stag_a = len(sa.get("stagnation_alerts") or [])
+    stag_b = len(sb.get("stagnation_alerts") or [])
+
     return {
         "report_a_id": str(report_a.get("id") or ""),
         "report_b_id": str(report_b.get("id") or ""),
@@ -677,6 +904,8 @@ def compare_reports(report_a: dict[str, Any], report_b: dict[str, Any]) -> dict[
         "hint_usage_rate_pp": _pp_delta(sb.get("hint_usage_rate"), sa.get("hint_usage_rate")),
         "review_part_rate_pp": _pp_delta(sb.get("review_part_rate"), sa.get("review_part_rate")),
         "active_duration_delta_ms": int(sb.get("active_duration_ms") or 0) - int(sa.get("active_duration_ms") or 0),
+        "common_causes_delta": causes_delta,
+        "stagnation_count_delta": stag_b - stag_a,
         "stale_a": bool(report_a.get("stale_by_regrade")),
         "stale_b": bool(report_b.get("stale_by_regrade")),
         "commentary_a": str(ca.get("full_text") or ca.get("issues") or ""),
@@ -799,5 +1028,21 @@ def build_competency_teaching_guidance(
             if mistakes:
                 detail += f"；典型失误：{' / '.join(mistakes)}"
             lines.append(detail)
+
+    # 追加全局错因处方与学习停滞提醒（0 额外模型调用）
+    stag_alerts = detect_learning_stagnation(course_ev, course_id=cid, end_day=eff_today if as_of_day else "")
+    if stag_alerts:
+        lines.append("停滞信号预警：")
+        for al in stag_alerts[:2]:
+            lines.append(f"- {al['summary']} → 建议：{al['action']}")
+    fail_cause_freq: dict[str, int] = {}
+    for ev in course_ev:
+        if not bool(ev.get("passed")) and str(ev.get("cause") or "").strip():
+            nc = normalize_error_cause(ev.get("cause"))
+            fail_cause_freq[nc] = fail_cause_freq.get(nc, 0) + 1
+    if fail_cause_freq:
+        top_c, top_n = sorted(fail_cause_freq.items(), key=lambda kv: (-kv[1], kv[0]))[0]
+        if top_n >= 2:
+            lines.append(f"高频错因主攻：{top_c}（累计 {top_n} 次）→ {error_cause_action(top_c)}")
 
     return "\n".join(lines)
