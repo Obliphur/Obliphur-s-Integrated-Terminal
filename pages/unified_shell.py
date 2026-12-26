@@ -207,6 +207,14 @@ _SHELL_HTML = r"""<!doctype html>
   .modal-title { font-size: 16px; font-weight: 700; }
   .modal-body { font-size: 13.5px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
   .modal-hint { font-size: 12px; color: var(--text-dim); white-space: pre-wrap; }
+  .modal-options { display: flex; flex-direction: column; gap: 6px; padding-top: 2px; }
+  .modal-opt { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
+  .modal-input {
+    width: 100%; padding: 8px 10px; border-radius: 8px;
+    border: 1px solid var(--border); background: var(--bg); color: var(--text);
+    font: inherit; font-size: 13.5px; outline: none;
+  }
+  .modal-input:focus { border-color: var(--accent); }
   .modal-actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
   .modal-btn {
     border: 1px solid var(--border); background: var(--bg); color: var(--text);
@@ -214,6 +222,20 @@ _SHELL_HTML = r"""<!doctype html>
   }
   .modal-btn.primary { background: var(--accent-fill); border-color: var(--accent-fill); color: var(--on-accent); font-weight: 600; }
   .modal-btn.danger { background: #dc2626; border-color: #dc2626; color: #fff; font-weight: 600; }
+  .app-shell.fullscreen .sidebar { display: none; }
+  .sleep-cover {
+    position: fixed; inset: 0; z-index: 95; display: none;
+    flex-direction: column; align-items: center; justify-content: center; gap: 18px;
+    background: var(--bg); color: var(--text);
+  }
+  .sleep-cover.open { display: flex; }
+  .sleep-cover img { width: 128px; height: 128px; object-fit: contain; }
+  .sleep-info { font-size: 14px; color: var(--text-dim); }
+  .sleep-wake {
+    border: 0; background: var(--accent-fill); color: var(--on-accent);
+    padding: 10px 28px; border-radius: 10px; font: inherit; font-size: 14.5px; font-weight: 700;
+    cursor: pointer;
+  }
 </style>
 </head>
 <body>
@@ -235,8 +257,15 @@ _SHELL_HTML = r"""<!doctype html>
     <div id="modalTitle" class="modal-title"></div>
     <div id="modalBody" class="modal-body"></div>
     <div id="modalHint" class="modal-hint"></div>
+    <div id="modalOptions" class="modal-options"></div>
+    <input id="modalInput" class="modal-input" type="text" style="display:none" />
     <div id="modalActions" class="modal-actions"></div>
   </div>
+</div>
+<div id="sleepCover" class="sleep-cover">
+  <div id="sleepInfo" class="sleep-info"></div>
+  <img id="sleepIcon" style="display:none" alt="" />
+  <button id="sleepWakeBtn" class="sleep-wake">起床</button>
 </div>
 <script>
 const TOKEN = __TOKEN__;
@@ -279,29 +308,78 @@ function renderToasts(list) {
   }
 }
 
+let lastModalId = null;
+
 function renderModal(modal) {
   const wrap = document.getElementById('modalBackdrop');
   if (!modal) {
     wrap.classList.remove('open');
+    lastModalId = null;
     return;
   }
+  const isNew = lastModalId !== modal.id;
+  lastModalId = modal.id;
   document.getElementById('modalTitle').textContent = modal.title || '提示';
   document.getElementById('modalBody').textContent = modal.message || '';
   const hint = document.getElementById('modalHint');
   hint.textContent = modal.hint || '';
   hint.style.display = modal.hint ? 'block' : 'none';
+  const optBox = document.getElementById('modalOptions');
+  const inp = document.getElementById('modalInput');
+  if (isNew) {
+    optBox.replaceChildren();
+    for (const opt of modal.options || []) {
+      const lab = document.createElement('label');
+      lab.className = 'modal-opt';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.dataset.key = opt.key;
+      cb.checked = !!opt.checked;
+      const span = document.createElement('span');
+      span.textContent = opt.label || opt.key;
+      lab.append(cb, span);
+      optBox.appendChild(lab);
+    }
+    if (modal.input) {
+      inp.style.display = 'block';
+      inp.value = modal.input.value || '';
+      inp.maxLength = modal.input.limit || 64;
+      inp.placeholder = modal.input.placeholder || '';
+      setTimeout(() => inp.focus(), 20);
+    } else {
+      inp.style.display = 'none';
+      inp.value = '';
+    }
+  }
+  optBox.style.display = (modal.options && modal.options.length) ? 'flex' : 'none';
   const actions = document.getElementById('modalActions');
   actions.replaceChildren();
+  const collectPayload = () => {
+    const opts = {};
+    optBox.querySelectorAll('input[type="checkbox"]').forEach(cb => { opts[cb.dataset.key] = !!cb.checked; });
+    return { options: opts, value: inp.style.display !== 'none' ? inp.value : '' };
+  };
   for (const btn of modal.buttons || []) {
     const el = document.createElement('button');
     el.className = 'modal-btn' + (btn.danger ? ' danger' : (btn.primary ? ' primary' : ''));
     el.textContent = btn.label || '';
     el.onclick = async () => {
-      await apiPost({ type: 'modal_reply', id: modal.id, action: btn.action });
+      const extra = collectPayload();
+      await apiPost({ type: 'modal_reply', id: modal.id, action: btn.action, options: extra.options, value: extra.value });
       fetchState();
     };
     actions.appendChild(el);
   }
+  inp.onkeydown = async (ev) => {
+    if (ev.key === 'Enter' && modal.input) {
+      const extra = collectPayload();
+      await apiPost({ type: 'modal_reply', id: modal.id, action: 'ok', options: extra.options, value: extra.value });
+      fetchState();
+    } else if (ev.key === 'Escape' && modal.input) {
+      await apiPost({ type: 'modal_reply', id: modal.id, action: 'cancel' });
+      fetchState();
+    }
+  };
   wrap.classList.add('open');
 }
 
@@ -367,15 +445,36 @@ async function selectPage(key) {
   }
 }
 
+function renderSleep(sl) {
+  const wrap = document.getElementById('sleepCover');
+  if (!sl || !sl.visible) {
+    wrap.classList.remove('open');
+    return;
+  }
+  document.getElementById('sleepInfo').textContent = sl.info || '';
+  const icon = document.getElementById('sleepIcon');
+  if (sl.icon) {
+    icon.src = sl.icon;
+    icon.style.display = 'block';
+  } else {
+    icon.style.display = 'none';
+  }
+  document.getElementById('sleepWakeBtn').textContent = sl.button || '起床';
+  wrap.classList.add('open');
+}
+document.getElementById('sleepWakeBtn').onclick = () => apiPost({ type: 'sleep_wake' });
+
 async function fetchState() {
   const res = await fetch('/api/state?token=' + encodeURIComponent(TOKEN));
   const j = await res.json();
   if (j && j.ok && j.state) {
     state = j.state;
     applyTheme(state.theme);
+    document.querySelector('.app-shell').classList.toggle('fullscreen', !!state.fullscreen);
     renderNav();
     renderToasts(state.toasts);
     renderModal(state.modal);
+    renderSleep(state.sleep);
     if (state.current) showFrame(state.current);
   }
 }
@@ -392,12 +491,17 @@ fetchState();
 class UnifiedWebShellServer:
     """统一 SPA 外壳的本地 HTTP + SSE 服务（零 Tkinter 依赖）。"""
 
-    def __init__(self, *, order: list[str] | None = None):
+    def __init__(self, *, order: list[str] | None = None, on_select_page=None, on_reorder=None, on_sleep_wake=None):
         self._lock = threading.RLock()
         self._pages: dict[str, dict[str, Any]] = {}
         self._url_providers: dict[str, Callable[[], str]] = {}
         self._order: list[str] = list(order or [])
         self._current: str = ""
+        self._fullscreen: bool = False
+        self._sleep: dict[str, Any] = {"visible": False, "info": "", "icon": "", "button": "起床"}
+        self._on_select_page = on_select_page
+        self._on_reorder = on_reorder
+        self._on_sleep_wake = on_sleep_wake
         self._theme: dict[str, Any] = {"dark": False, "name": "", "pixel": False}
         self._toasts: list[dict[str, Any]] = []
         self._next_id = 1
@@ -414,6 +518,29 @@ class UnifiedWebShellServer:
     def set_theme(self, *, dark: bool = False, name: str = "", pixel: bool = False):
         with self._lock:
             self._theme = {"dark": bool(dark), "name": str(name or ""), "pixel": bool(pixel)}
+        self.notify()
+
+    def set_current(self, key: str, *, fullscreen: bool = False):
+        with self._lock:
+            if key in self._pages:
+                self._current = key
+            self._fullscreen = bool(fullscreen)
+        self.notify()
+
+    def set_label(self, key: str, label: str):
+        with self._lock:
+            if key in self._pages:
+                self._pages[key]["label"] = str(label)
+        self.notify()
+
+    def set_order(self, order: list[str]):
+        with self._lock:
+            self._order = list(order or [])
+        self.notify()
+
+    def set_sleep_cover(self, visible: bool, *, info: str = "", icon: str = "", button: str = "起床"):
+        with self._lock:
+            self._sleep = {"visible": bool(visible), "info": str(info or ""), "icon": str(icon or ""), "button": str(button or "起床")}
         self.notify()
 
     def push_toast(self, text: str, kind: str = "info", timeout: int | None = None):
@@ -459,7 +586,7 @@ class UnifiedWebShellServer:
         self.notify()
         return result.get("action") == "ok"
 
-    def push_notice(self, title: str, message: str, buttons=None, _options=None, _on_options=None, hint=None):
+    def push_notice(self, title: str, message: str, buttons=None, options=None, on_options=None, hint=None):
         btns = []
         cbs: dict[str, Callable[[], Any] | None] = {}
         for idx, spec in enumerate(buttons or [("确定", None, True)]):
@@ -468,6 +595,10 @@ class UnifiedWebShellServer:
             action = f"b{idx}"
             btns.append({"label": str(label), "action": action, "primary": primary, "danger": False})
             cbs[action] = cb
+        opt_items = [
+            {"key": str(k), "label": str(text), "checked": bool(default)}
+            for k, text, default in (options or [])
+        ]
         with self._lock:
             mid = self._next_id
             self._next_id += 1
@@ -476,9 +607,34 @@ class UnifiedWebShellServer:
                 "title": str(title or "提示"),
                 "message": str(message or ""),
                 "hint": str(hint or ""),
+                "options": opt_items,
                 "buttons": btns,
             })
-            self._modal_callbacks[mid] = cbs
+            self._modal_callbacks[mid] = {"cbs": cbs, "on_options": on_options}
+        self.notify()
+        return mid
+
+    def prompt_name_modal(self, title: str, message: str, on_done, limit: int = 24):
+        def _finish(action: str, value: str):
+            name = str(value or "").strip()[: max(1, int(limit or 24))] if action == "ok" else ""
+            if callable(on_done):
+                on_done(name)
+
+        with self._lock:
+            mid = self._next_id
+            self._next_id += 1
+            self._modals.append({
+                "id": mid,
+                "title": str(title or "输入"),
+                "message": str(message or ""),
+                "hint": "",
+                "input": {"value": "", "limit": int(limit or 24)},
+                "buttons": [
+                    {"label": "取消", "action": "cancel", "primary": False, "danger": False},
+                    {"label": "确定", "action": "ok", "primary": True, "danger": False},
+                ],
+            })
+            self._modal_callbacks[mid] = {"on_input": _finish}
         self.notify()
         return mid
 
@@ -488,6 +644,7 @@ class UnifiedWebShellServer:
             toast_fn=self.push_toast,
             ask_fn=self.ask_modal,
             notice_fn=self.push_notice,
+            prompt_fn=self.prompt_name_modal,
         )
 
     def detach_toast_sink(self):
@@ -539,21 +696,29 @@ class UnifiedWebShellServer:
             toasts = list(self._toasts)
             modal = dict(self._modals[0]) if self._modals else None
             theme = dict(self._theme)
+            fullscreen = self._fullscreen
+            sleep = dict(self._sleep)
         if cur:
             url = self._resolve_url(cur)
             for p in pages:
                 if p["key"] == cur:
                     p["url"] = url
-        return {"pages": pages, "current": cur, "order": order, "toasts": toasts, "modal": modal, "theme": theme}
+        return {"pages": pages, "current": cur, "order": order, "toasts": toasts, "modal": modal, "theme": theme, "fullscreen": fullscreen, "sleep": sleep}
 
     def handle_action(self, body: dict[str, Any]) -> dict[str, Any]:
         atype = str((body or {}).get("type") or "")
+        if atype == "sleep_wake":
+            if callable(self._on_sleep_wake):
+                self._on_sleep_wake()
+            return {"ok": True}
         if atype == "select_page":
             key = str(body.get("key") or "").strip()
             with self._lock:
                 if key not in self._pages:
                     return {"ok": False, "error": f"unknown page: {key}"}
                 self._current = key
+            if callable(self._on_select_page):
+                self._on_select_page(key)
             url = self._resolve_url(key)
             return {"ok": True, "current": key, "url": url}
         if atype == "toast_dismiss":
@@ -564,17 +729,30 @@ class UnifiedWebShellServer:
         if atype == "modal_reply":
             mid = int(body.get("id") or 0)
             action = str(body.get("action") or "cancel")
+            opts = body.get("options") if isinstance(body.get("options"), dict) else {}
+            val = str(body.get("value") or "")
             cb = None
+            on_opts = None
+            on_input = None
             with self._lock:
                 ev_pair = self._modal_events.pop(mid, None)
-                cbs = self._modal_callbacks.pop(mid, None)
+                meta = self._modal_callbacks.pop(mid, None)
                 self._modals = [m for m in self._modals if m["id"] != mid]
             if ev_pair is not None:
                 ev, result = ev_pair
                 result["action"] = action
                 ev.set()
-            elif cbs is not None:
-                cb = cbs.get(action)
+            elif isinstance(meta, dict):
+                if "on_input" in meta:
+                    on_input = meta.get("on_input")
+                else:
+                    cbs = meta.get("cbs") or {}
+                    cb = cbs.get(action)
+                    on_opts = meta.get("on_options") if action != "cancel" else None
+            if callable(on_opts) and opts:
+                on_opts({str(k): bool(v) for k, v in opts.items()})
+            if callable(on_input):
+                on_input(action, val)
             if callable(cb):
                 cb()
             self.notify()

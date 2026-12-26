@@ -6,9 +6,7 @@
 
 import os
 import threading
-import tkinter as tk
 from datetime import datetime
-from tkinter import ttk
 
 import config
 import prestart
@@ -91,12 +89,7 @@ class DailyMixin:
         if self.state != IDLE or self.contract.active or self.behavior.active() is not None:
             self.wake()
             return
-        cover = self._sleep_cover
-        try:
-            alive = cover is not None and cover.winfo_exists()
-        except tk.TclError:
-            alive = False
-        if not alive:
+        if not getattr(self, "_sleep_cover_on", False):
             self._show_sleep_cover()
 
     def _recover_sleep(self):
@@ -113,79 +106,42 @@ class DailyMixin:
         self._sync_timer_buttons()
 
     def _show_sleep_cover(self):
-        """盖住整个窗口 (侧边栏也盖住): 空白背景, 正中一个"起床". 程序照常运行, 只是用户碰不到别的功能."""
-        self._hide_sleep_cover()
-        # 隐藏内嵌 WebView2 宿主，避免原生子窗口浮在睡眠遮罩之上
-        for k in ("comm", "room", "timer", "log"):
-            created = self.pages.created(k) if hasattr(self.pages, "created") else k in self.pages
-            if created and hasattr(self.pages[k], "hide"):
-                try:
-                    self.pages[k].hide()
-                except Exception:
-                    pass
-        bg = COLORS["bg"]
-        cover = tk.Frame(self.root, bg=bg, takefocus=1)
-        cover.place(x=0, y=0, relwidth=1, relheight=1)
-        lbl_info = tk.Label(cover, text="", bg=bg, fg=COLORS["text_dim"], font=config.font("body"))
-        icon = self._sleep_icon() if getattr(config, "THEME", "") == "urban_will" else None
-        if icon is not None:
-            # 都市之意: 正中是指令页的那个图标, "醒来" 在它下面一点
-            self._sleep_img = icon
-            lbl_info.place(relx=0.5, rely=0.5, y=-(icon.height() // 2 + config.scaled(24)), anchor="s")
-            tk.Label(cover, image=icon, bg=bg, bd=0).place(relx=0.5, rely=0.5, anchor="center")
-            btn = ttk.Button(cover, text=tr("醒来"), style="Accent.TButton", command=self.wake)
-            btn.place(relx=0.5, rely=0.5, y=icon.height() // 2 + config.scaled(36), anchor="n")
-        else:
-            lbl_info.place(relx=0.5, rely=0.5, y=-config.scaled(42), anchor="s")
-            btn = ttk.Button(cover, text=tr("☀  起床"), style="Accent.TButton", command=self.wake)
-            btn.place(relx=0.5, rely=0.5, anchor="center")
-        cover.lift()
-        self._sleep_cover, self._sleep_btn, self._sleep_lbl = cover, btn, lbl_info
+        """通过统一外壳覆盖全屏睡眠遮罩（零 Tkinter）。"""
+        self._sleep_cover_on = True
+        self._sleep_cover = True
         self._update_sleep_cover()
-        try:
-            cover.focus_set()
-        except tk.TclError:
-            pass
-        if not getattr(self, "_sleep_focus_bound", False):
-            self._sleep_focus_bound = True
-            self.root.bind_all("<FocusIn>", self._sleep_focus_guard, add="+")
 
     def _update_sleep_cover(self):
         """每秒刷新睡眠遮罩上的入睡时刻与已睡时长。"""
         self._sleep_clock_job = None
-        cover = getattr(self, "_sleep_cover", None)
-        lbl = getattr(self, "_sleep_lbl", None)
         since = self.sleep_since
-        if cover is None or lbl is None or since is None:
+        if not getattr(self, "_sleep_cover_on", False) or since is None:
             return
+        secs = max(0, int((datetime.now() - since).total_seconds()))
+        h, rem = divmod(secs, 3600)
+        m, s = divmod(rem, 60)
+        info = tr("入睡时刻 {at}  ·  已睡 {dur}", at=f"{since:%H:%M}", dur=f"{h:02d}:{m:02d}:{s:02d}")
+        icon = self._sleep_icon() if getattr(config, "THEME", "") == "urban_will" else ""
+        btn = tr("醒来") if getattr(config, "THEME", "") == "urban_will" else tr("起床")
+        srv = getattr(self, "shell_server", None)
+        if srv is not None:
+            srv.set_sleep_cover(True, info=info, icon=icon, button=btn)
         try:
-            if not cover.winfo_exists() or not lbl.winfo_exists():
-                return
-            secs = max(0, int((datetime.now() - since).total_seconds()))
-            h, rem = divmod(secs, 3600)
-            m, s = divmod(rem, 60)
-            dur = f"{h:02d}:{m:02d}:{s:02d}"
-            lbl.config(text=tr("入睡时刻 {at}  ·  已睡 {dur}", at=f"{since:%H:%M}", dur=dur))
             self._sleep_clock_job = self.root.after(1000, self._update_sleep_cover)
-        except tk.TclError:
+        except Exception:
             pass
 
     @staticmethod
-    def _sleep_icon():
-        """指令页中间的那个图标 (都市之意主题的睡眠页也用它); 找不到返回 None."""
+    def _sleep_icon() -> str:
+        import base64
         path = config.asset_path("themes", "urban_will", "image", "Index.png")
         if not os.path.isfile(path):
-            return None
+            return ""
         try:
-            img = tk.PhotoImage(file=path)
-            target = config.scaled(128)
-            if img.width() > target:
-                img = img.subsample(max(1, round(img.width() / target)))
-            elif img.width() < target:
-                img = img.zoom(max(1, round(target / img.width())))
-            return img
-        except Exception:
-            return None
+            with open(path, "rb") as f:
+                return "data:image/png;base64," + base64.b64encode(f.read()).decode("ascii")
+        except OSError:
+            return ""
 
     def _hide_sleep_cover(self):
         job = getattr(self, "_sleep_clock_job", None)
@@ -193,23 +149,13 @@ class DailyMixin:
         if job is not None:
             try:
                 self.root.after_cancel(job)
-            except tk.TclError:
+            except Exception:
                 pass
-        self._sleep_lbl = None
-        cover = self._sleep_cover
+        self._sleep_cover_on = False
         self._sleep_cover = None
-        if cover is not None:
-            try:
-                cover.destroy()
-            except tk.TclError:
-                pass
-            cur = getattr(self, "current_page", "")
-            created = self.pages.created(cur) if hasattr(self.pages, "created") else cur in self.pages
-            if cur in ("comm", "room", "timer", "log") and created and hasattr(self.pages[cur], "show"):
-                try:
-                    self.pages[cur].show()
-                except Exception:
-                    pass
+        srv = getattr(self, "shell_server", None)
+        if srv is not None:
+            srv.set_sleep_cover(False)
 
     def _sleep_focus_guard(self, event):
         """睡眠中: 键盘焦点跑到被盖住的控件上时拉回遮罩本身，不锁定到起床按钮以防误触空格或回车。"""
@@ -448,10 +394,10 @@ class DailyMixin:
             toast.warn(tr("扫描程序失败: {e}", e=f"{type(err).__name__}: {err}"))
             return
         try:
-            apps = self.prestart_list.apply(apps)        # 套上之前的添加 / 删除; 清单空了也能开, 好用文件管理器再加
+            apps = self.prestart_list.apply(apps)
             self._prestart_win = PrestartDialog(self.root, apps, self._prestart_chosen,
                                                 limit=prestart.MAX_APPS, store=self.prestart_list)
-        except tk.TclError:
+        except Exception:
             pass
 
     def _prestart_chosen(self, items):

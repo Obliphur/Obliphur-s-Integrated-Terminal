@@ -12,7 +12,6 @@ from datetime import datetime
 import config
 import continuity
 import i18n
-import tkinter as tk
 import toast
 from config import IDLE, ON_BREAK, RUNNING
 from i18n import tr
@@ -265,17 +264,15 @@ class SyncMixin:
         self._update_restart = True         # 更新后马上重开: 不算"关闭程序", 共享的专注不结束
         try:
             self.root.withdraw()            # 旧窗口马上消失: 下面的收尾 (保存, 同步, 断网) 可能要几秒
-        except tk.TclError:
+        except Exception:
             pass
         try:
             self.on_close()
         finally:
-            # 收尾中途出错 (例如内存里的旧代码碰上刚覆盖的新文件) 时, 以前停在 root.destroy() 之前:
-            # 旧窗口一直开着, main.py 也等不到主循环结束, 不会重新打开程序
             try:
                 if self.root.winfo_exists():
                     self.root.destroy()
-            except tk.TclError:
+            except Exception:
                 pass
 
     def on_sync_changed(self):

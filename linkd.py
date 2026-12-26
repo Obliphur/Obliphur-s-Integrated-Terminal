@@ -50,7 +50,7 @@ def clear_hold_cache(dd=None):
         _HOLD_CACHE.pop(os.path.normcase(os.path.abspath(dd)), None)
 
 LINK_PORT = 17940
-APP_NAME = "Obliphur's Integrated Terminal"      # 同 config.APP_NAME (自检里核对), 这里不能 import config (它要 tkinter)
+APP_NAME = "Obliphur's Integrated Terminal"      # 同 config.APP_NAME (自检里核对), 独立进程不 import config
 PROBE_EVERY = 10              # 秒: 多久看一次绑定的设备的 OIT 还在不在
 FAIL_FOR = 35                 # 秒: 连续这么久没答才去问它的联动程序: 比"拒绝连接算离线"的 25 秒 (devsync.REFUSED_OFFLINE_MS) 长, 先让别的设备看到它离线 (记空闲 / 提示), 再去启动
 SELF_FAIL = FAIL_FOR          # 秒: 本机的 OIT 连续这么久不在才替它启动 (同上: 先让别的设备看到本机离线, 再启动)

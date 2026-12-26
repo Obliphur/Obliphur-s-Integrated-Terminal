@@ -11,8 +11,6 @@ import fnmatch
 from pathlib import Path
 import subprocess
 import threading
-import tkinter as tk
-from tkinter import ttk
 from unittest.mock import patch
 
 import config
@@ -201,46 +199,37 @@ with patch.object(E, "download_installer", fake_download), patch.object(E, "sign
     other._deploy(str(base / "missing-program"))
 assert other.state == "error" and not other.installed
 
-# 基本设置目录入口与额外功能部署入口可用；任务状态即时更新；切换语言后仍可使用。
-root = tk.Tk()
-root.geometry("700x650+5000+5000")
+# 基本设置目录入口与额外功能部署入口可用（零 Tkinter SettingsModel / web_model）。
 sm = SettingsManager(str(base / "settings.json"))
 comm = Comm(str(base / "comm-data"), str(base / "personas"))
-def label_texts(widget):
-    result = [str(widget.cget("text"))] if isinstance(widget, (tk.Label, ttk.Label)) else []
-    for child in widget.winfo_children():
-        result.extend(label_texts(child))
-    return result
-
+page = SettingsPage(None, sm, data_dir=str(base / "ui-data"), comm=comm)
 try:
     for lang in ("zh",):
         i18n.set_language(lang)
-        page = SettingsPage(root, sm, data_dir=str(base / "ui-data"), comm=comm)
-        page.pack(fill="both", expand=True)
-        root.update()
-        assert page.external_deploy.winfo_exists()
-        assert "Process Lasso" not in label_texts(page.areas["basic"])
+        page.show_tab("basic")
+        basic_cards = page.web_model()["cards"]
+        assert "Process Lasso" not in str(basic_cards)
         page.show_tab("extra")
-        root.update()
-        assert "Process Lasso" in label_texts(page.areas["extra"])
-        assert page.external_deploy.winfo_ismapped()
-        assert i18n.tr("在部署本地模型时，建议使用该软件。") in label_texts(page.areas["extra"])
-        assert i18n.tr("🔊  AI 语音") in label_texts(page.areas["extra"])
-        assert i18n.tr("🔊  AI 语音") not in label_texts(page.areas["comm"])
-        assert page.music_install.winfo_ismapped()
-        assert page.java_install.winfo_ismapped()
-        assert i18n.tr("Android 构建 Java") in label_texts(page.areas["extra"])
-        assert i18n.tr("音乐工具") in label_texts(page.areas["extra"])
-        assert not page.external_choose.instate(["disabled"])
+        extra_cards = page.web_model()["cards"]
+        extra_text = str(extra_cards)
+        assert "组件管理" in extra_text
+        assert "Process Lasso" in extra_text
+        assert "Android 构建 Java" in extra_text
+        assert "音乐工具" in extra_text
+        assert "英语语音" in extra_text
+        assert "AI 语音" in extra_text
+        page.show_tab("comm")
+        assert "AI 语音" not in str(page.web_model()["cards"])
+        page.show_tab("extra")
+        assert hasattr(page, "external")
+        page._open_comp = "lasso"
         page.external.state = "downloading"
-        page._refresh_external_card()
-        assert page.external_deploy.instate(["disabled"])
-        assert page.external_choose.instate(["disabled"])
+        page.refresh()
+        lasso_card = next(c for c in page.web_model()["cards"] if "Process Lasso" in c["title"])
+        deploy_row = next(r for r in lasso_card["rows"] if r.get("id") == "lasso.deploy")
+        assert deploy_row["disabled"] is True
         page.external.state = "idle"
-        page.destroy()
-        root.update()
 finally:
-    root.destroy()
     i18n.set_language("zh")
 
 assert "chuanapi" not in Path("pages/voice_dialogs.py").read_text(encoding="utf-8")

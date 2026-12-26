@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import json
-import tkinter as tk
 import urllib.parse
 from typing import Any, Callable
 
@@ -13,7 +12,7 @@ from config import COLORS
 from i18n import tr
 from .contract_logic import palette as contract_palette
 from .ui_perf import measure
-from .webview2_host import call_on_ui, LocalWebServer, WebView2Host, is_webview2_available
+from .webview2_host import LocalWebServer, WebHostBase, call_on_ui
 
 
 def _blend_hex(fg: str, bg: str, ratio: float = 0.45) -> str:
@@ -30,55 +29,28 @@ def _blend_hex(fg: str, bg: str, ratio: float = 0.45) -> str:
     return fg
 
 
-class WebPageAdapter(tk.Frame):
-    """原生工厂只用于回退。模型与网页渲染器成对注册，页面数据不依赖窗口布局。"""
+class WebPageAdapter(WebHostBase):
+    """纯网页页面适配器（零 Tkinter，供统一 WebView2 外壳直接挂载 URL）。"""
 
     def __init__(self, master, builder: Callable, title="", *, model=None, renderer=None, page_key: str = ""):
-        super().__init__(master, bg=COLORS["bg"])
+        super().__init__(master)
         object.__setattr__(self, "_web_adapter_ready", False)
         self._page_key = str(page_key or "")
-        self._destroyed = False
         self._visible = False
         self._title = title
-        self._use_webview = is_webview2_available()
         self._builder = builder
         self._renderer = renderer
-        self._native_host = None
         self._delegate = None
-        self._wv_show_job = None
         self._notify_job = None
-        self._wv_started = False
-        self._wv_host: WebView2Host | None = None
-        self._wv_loading: tk.Label | None = None
         self._web_server: LocalWebServer | None = None
         self._revision = 0
-        if self._use_webview:
-            self._delegate = (model or builder)(self)
-            if hasattr(self._delegate, "set_web_mode"):
-                self._delegate.set_web_mode(True)
-            if hasattr(self._delegate, "notify_changed"):
-                self._delegate.notify_changed = self.notify_changed
-        else:
-            self._build_native()
-        self.bind("<Destroy>", self._on_destroy, add="+")
-        if self._use_webview:
-            self._build_webview()
+        self._delegate = (model or builder)(self)
+        if hasattr(self._delegate, "set_web_mode"):
+            self._delegate.set_web_mode(True)
+        if hasattr(self._delegate, "notify_changed"):
+            self._delegate.notify_changed = self.notify_changed
+        self._build_webview()
         object.__setattr__(self, "_web_adapter_ready", True)
-
-    def _build_native(self):
-        previous = self._delegate
-        tab = getattr(previous, "_tab", None)
-        if previous is not None:
-            if hasattr(previous, "hide"):
-                previous.hide()
-            if isinstance(previous, tk.Widget):
-                previous.destroy()
-        self._native_host = tk.Frame(self, bg=COLORS["bg"])
-        self._native_host.pack(fill="both", expand=True)
-        self._delegate = self._builder(self._native_host)
-        self._delegate.pack(fill="both", expand=True)
-        if tab and hasattr(self._delegate, "show_tab"):
-            self._delegate.show_tab(tab)
 
     def __getattr__(self, name):
         delegate = self.__dict__.get("_delegate")
@@ -107,134 +79,23 @@ class WebPageAdapter(tk.Frame):
             handle_action=lambda body: self._call_on_ui(lambda: self._handle_action(body), on_late_done=self._notify),
             thread_name="oit-page-web",
         )
-        self._wv_host = WebView2Host(self, bg=COLORS["bg"], on_ready=self._on_webview_ready,
-                                     on_error=self._fallback_to_tk)
-        self._wv_host.pack(fill="both", expand=True)
-        self._wv_loading = tk.Label(self, text=tr("正在加载网页界面…"), bg=COLORS["bg"],
-                                    fg=COLORS["text_dim"], font=config.font("body"))
-        self._wv_loading.place(relx=0.5, rely=0.5, anchor="center")
-
-    def _start_webview_after_show(self):
-        self._wv_show_job = None
-        if self._destroyed or not self._visible or not self._use_webview:
-            return
-        if self._wv_host is None or self._web_server is None:
-            return
-        if not self._wv_started:
-            self._wv_started = True
-            self._web_server.start()
-            self._wv_host.lift()
-            self._wv_host.start(self._web_server.url)
-            if not self._use_webview or self._wv_host is None:
-                return
-        else:
-            self._wv_host.lift()
-            self._wv_host.sync_bounds()
-        self._wv_host.set_visible(True)
-        self.after(40, self._sync_webview_visible)
-        self._notify()
-
-    def _on_webview_ready(self):
-        if self._wv_loading is not None:
-            try:
-                self._wv_loading.place_forget()
-            except tk.TclError:
-                pass
-        if self._wv_host is not None:
-            self._wv_host.set_background_color(COLORS["bg"])
-            self._wv_host.set_visible(self._visible)
-            if self._visible:
-                self.after_idle(self._sync_webview_visible)
 
     def apply_theme(self):
-        """同步容器底色与 WebView2 默认背景色，减少切换主题时的闪烁。"""
-        if self._destroyed:
-            return
-        theme_info = config.page_theme_colors(getattr(self, "_page_key", None) or None)
-        bg = theme_info["colors"]["bg"]
-        fg_dim = theme_info["colors"]["text_dim"]
-        try:
-            self.configure(bg=bg)
-        except tk.TclError:
-            pass
-        if self._native_host is not None:
-            try:
-                self._native_host.configure(bg=bg)
-            except tk.TclError:
-                pass
-        if self._wv_loading is not None:
-            try:
-                self._wv_loading.configure(bg=bg, fg=fg_dim)
-            except tk.TclError:
-                pass
-        if self._wv_host is not None:
-            self._wv_host.set_background_color(bg)
         self._notify()
-
-    def _sync_webview_visible(self):
-        if self._destroyed or not self._use_webview or self._wv_host is None:
-            return
-        self._wv_host.sync_bounds()
-        self._wv_host.set_visible(self._visible)
-        if self._visible:
-            self._wv_host.notify_parent_moved()
-
-    def _fallback_to_tk(self, _reason=""):
-        if self._destroyed or not self._use_webview:
-            return
-        self._use_webview = False
-        if self._wv_host is not None:
-            try:
-                self._wv_host.close()
-                self._wv_host.destroy()
-            except Exception:
-                pass
-            self._wv_host = None
-        if self._wv_loading is not None:
-            try:
-                self._wv_loading.destroy()
-            except Exception:
-                pass
-            self._wv_loading = None
-        if self._web_server is not None:
-            self._web_server.stop()
-            self._web_server = None
-        self._build_native()
-        if self._visible:
-            self.show()
 
     def show(self):
         self._visible = True
         show = getattr(self._delegate, "show", None) or getattr(self._delegate, "refresh", None)
         if show:
             show()
-        if self._use_webview:
-            if self._wv_show_job:
-                try:
-                    self.after_cancel(self._wv_show_job)
-                except tk.TclError:
-                    pass
-            if self._wv_started and self._wv_host is not None:
-                self._wv_host.lift()
-                self._wv_host.sync_bounds()
-                self._wv_host.set_visible(True)
-                self._notify()
-            else:
-                self._wv_show_job = self.after_idle(self._start_webview_after_show)
-                self._notify()
+        if self._web_server is not None:
+            self._web_server.start()
+        self._notify()
 
     def hide(self):
         self._visible = False
         if hasattr(self._delegate, "hide"):
             self._delegate.hide()
-        if self._wv_show_job:
-            try:
-                self.after_cancel(self._wv_show_job)
-            except tk.TclError:
-                pass
-            self._wv_show_job = None
-        if self._wv_host is not None:
-            self._wv_host.set_visible(False)
 
     def refresh(self, *args, **kwargs):
         result = self._delegate.refresh(*args, **kwargs)
@@ -242,23 +103,21 @@ class WebPageAdapter(tk.Frame):
         return result
 
     def notify_changed(self):
-        """外部直接更新了 Tk 控件时，通知可见的网页重新取值。"""
-        if self._visible:
-            self._notify()
+        self._notify()
 
     def _notify(self):
-        if not self._visible or self._web_server is None or self._destroyed:
+        if self._web_server is None or self._destroyed:
             return
         if self._notify_job is not None:
             return
         try:
             self._notify_job = self.after(50, self._flush_notify)
-        except tk.TclError:
+        except Exception:
             self._notify_job = None
 
     def _flush_notify(self):
         self._notify_job = None
-        if self._visible and self._web_server is not None and not self._destroyed:
+        if self._web_server is not None and not self._destroyed:
             self._web_server.notify("update")
 
     def _call_on_ui(self, fn, on_late_done=None):
@@ -274,31 +133,34 @@ class WebPageAdapter(tk.Frame):
                     "font_size": max(12, round(15 * float(config.UI_SCALE or 1)))}
 
     def _handle_action(self, body):
-        if not isinstance(body, dict) or not self._visible or self._destroyed:
+        if not isinstance(body, dict) or self._destroyed:
             return {"ok": False, "error": "inactive"}
         accepted = self._delegate.web_action(body)
-        if self._destroyed or not self._visible:
+        if self._destroyed:
             return {"ok": bool(accepted)}
         return {"ok": bool(accepted), "state": self._build_state()}
 
-    def _on_destroy(self, event=None):
-        if event is not None and event.widget is not self:
+    def destroy(self):
+        if self._destroyed:
             return
         self._destroyed = True
-        for attr in ("_wv_show_job", "_notify_job"):
-            job = getattr(self, attr, None)
-            if job:
-                try:
-                    self.after_cancel(job)
-                except tk.TclError:
-                    pass
-        if self._wv_host is not None:
+        if self._notify_job:
             try:
-                self._wv_host.close()
+                self.after_cancel(self._notify_job)
+            except Exception:
+                pass
+            self._notify_job = None
+        if hasattr(self._delegate, "destroy"):
+            try:
+                self._delegate.destroy()
             except Exception:
                 pass
         if self._web_server is not None:
             self._web_server.stop()
+        super().destroy()
+
+    def _on_destroy(self, _event=None):
+        self.destroy()
 
 
 class ContractWebPageAdapter(WebPageAdapter):
@@ -311,19 +173,13 @@ class ContractWebPageAdapter(WebPageAdapter):
             handle_action=lambda body: self._call_on_ui(lambda: self._handle_action(body), on_late_done=self._notify),
             thread_name="oit-contract-web",
         )
-        self._wv_host = WebView2Host(self, bg=COLORS["bg"], on_ready=self._on_webview_ready,
-                                     on_error=self._fallback_to_tk)
-        self._wv_host.pack(fill="both", expand=True)
-        self._wv_loading = tk.Label(self, text=tr("正在加载合约界面…"), bg=COLORS["bg"],
-                                    fg=COLORS["text_dim"], font=config.contract_font("body"))
-        self._wv_loading.place(relx=0.5, rely=0.5, anchor="center")
 
     def _build_state(self):
         return self._delegate.web_model()
 
 
 class WebSidebar:
-    """左侧导航的 WebView2 版本，Tk 导航保留为无运行时降级。"""
+    """侧边栏导航状态模型（零 Tkinter，供统一外壳读取）。"""
 
     def __init__(self, master, labels: dict[str, str], order_get: Callable[[], list[str]],
                  current_get: Callable[[], str], on_select: Callable[[str], None],
@@ -338,47 +194,25 @@ class WebSidebar:
         self.on_reorder = on_reorder
         self._nav_revision = 0
         self._destroyed = False
-        self._visible = False
-        self._host = None
+        self._visible = True
         self._server = None
         self._nav_job = None
-        self._use_webview = is_webview2_available()
-        if self._use_webview:
-            self._server = LocalWebServer(
-                html_provider=lambda tok: _SIDEBAR_HTML.replace("__TOKEN__", json.dumps(tok)).replace("__TOKEN_RAW__", urllib.parse.quote(tok)),
-                get_state=lambda: self._call_on_ui(self._state),
-                handle_action=lambda body: self._call_on_ui(lambda: self._action(body)),
-                thread_name="oit-sidebar-web",
-            )
-            self._host = WebView2Host(master, bg=COLORS["bg_card"], on_ready=self._ready,
-                                      on_error=lambda _reason: self.fallback())
-            self._host.place(x=0, y=0, relwidth=1, relheight=1)
-
-    def _call_on_ui(self, fn):
-        return call_on_ui(self, self.master, fn)
+        self._use_webview = True
+        self._on_change: Callable[[], None] | None = None
 
     @property
     def enabled(self):
-        return self._use_webview
+        return True
 
     def start(self):
-        if not self.enabled or self._host is None or self._server is None:
-            return
-        self._server.start()
-        self._host.start(self._server.url)
-        self._host.set_visible(self._visible)
         self.notify()
 
     def show(self):
         self._visible = True
-        if self._host:
-            self._host.set_visible(True)
         self.notify()
 
     def hide(self):
         self._visible = False
-        if self._host:
-            self._host.set_visible(False)
 
     def set_windows(self, windows):
         self._windows = {str(window): (window, title) for window, title in windows}
@@ -390,146 +224,14 @@ class WebSidebar:
             self.notify()
 
     def notify(self):
-        if self._visible and self._server and not self._destroyed and self._nav_job is None:
-            self._nav_job = self.master.after_idle(self._flush_nav)
-
-    def _flush_nav(self):
-        self._nav_job = None
-        if self._visible and self._server and not self._destroyed:
-            self._server.notify("update")
-
-    def _state(self):
-        self._nav_revision += 1
-        current = self.current_get()
-        look = "settings" if current == "ach" else ("comm" if current == "room" else current)
-        P = contract_palette()
-        on_contract = current == "contract" and bool(P.get("side"))
-        if on_contract:
-            side_bg = P["side"]
-            text_fg = P["side_text"]
-            dim_fg = _blend_hex(text_fg, side_bg, 0.45)
-            active_bg = P["side_on"]
-            active_fg = P["side_on_text"]
-            hover_bg = P["side_hover"]
-            divider_bg = P["side_rim"]
-            accent_fg = P.get("line", COLORS["accent"])
-            is_pixel = config.CONTRACT_THEME == "urban"
-        else:
-            pinfo = config.page_theme_colors(current)
-            pc = pinfo["colors"]
-            side_bg = pc["bg_card"]
-            text_fg = pc["text"]
-            dim_fg = pc["text_dim"]
-            active_bg = pc["accent_fill"]
-            active_fg = pc["on_accent_fill"]
-            hover_bg = pc["border"]
-            divider_bg = pc["text_dim"]
-            accent_fg = pc["accent"]
-            is_pixel = bool(pinfo["pixel"])
-        nav_font = config.font("nav")
-        nav_size = max(13, round(int(nav_font[1]) * 1.35)) if isinstance(nav_font, (tuple, list)) and len(nav_font) > 1 else 15
-
-        order = []
-        divider_at = None
-        for x in self.order_get():
-            if x == "__divider__":
-                divider_at = len(order)
-            elif x in self.labels:
-                order.append(x)
-        if divider_at is None:
-            divider_at = len(order)
-
-        return {
-            "colors": {
-                "side_bg": side_bg,
-                "side_text": text_fg,
-                "side_dim": dim_fg,
-                "side_active_bg": active_bg,
-                "side_active_fg": active_fg,
-                "side_hover": hover_bg,
-                "side_divider": divider_bg,
-                "side_accent": accent_fg,
-            },
-            "font_size": nav_size,
-            "pixel": is_pixel,
-            "divider_at": divider_at,
-            "items": [{"key": k, "label": self.labels[k], "dim": i >= divider_at} for i, k in enumerate(order)],
-            "current": look,
-            "revision": self._nav_revision,
-            "windows": [(key, title) for key, (_, title) in self._windows.items()],
-        }
-
-    def _action(self, body):
-        body = body or {}
-        if body.get("type") in ("restore", "close"):
-            entry = self._windows.get(str(body.get("key")))
-            if not entry or not entry[0].winfo_exists():
-                return {"ok": False}
-            window = entry[0]
-            if body["type"] == "restore":
-                window.restore()
-            else:
-                window.cancel()
-            return {"ok": True, "state": self._state()}
-        if body.get("type") == "reorder":
-            key = str(body.get("key") or "")
-            raw_before = body.get("before")
-            before = str(raw_before) if raw_before else None
-            valid_key = key == "__divider__" or key in self.labels
-            valid_before = before is None or before == "__divider__" or before in self.labels
-            if not valid_key or not valid_before or before == key:
-                return {"ok": False, "error": "invalid_reorder"}
-            if callable(self.on_reorder):
-                self.on_reorder(key, before)
-            return {"ok": True, "state": self._state()}
-        key = str(body.get("key") or "")
-        if key not in self.labels:
-            return {"ok": False, "error": "unknown_page"}
-        self.on_select(key)
-        return {"ok": True, "state": self._state()}
-
-    def _ready(self):
-        if self._host:
-            self._host.set_background_color(COLORS["bg_card"])
-            self._host.set_visible(self._visible)
+        if callable(self._on_change) and not self._destroyed:
+            self._on_change()
 
     def apply_theme(self):
-        """同步侧边栏宿主背景色并通知前端刷新主题配色。"""
-        if self._destroyed:
-            return
-        if self._host is not None:
-            self._host.set_background_color(COLORS["bg_card"])
         self.notify()
-
-    def fallback(self):
-        self._use_webview = False
-        if self._host:
-            try:
-                self._host.close()
-                self._host.destroy()
-            except Exception:
-                pass
-            self._host = None
-        if self._server:
-            self._server.stop()
-            self._server = None
-        if not self._destroyed and self.on_fallback:
-            self.on_fallback()
 
     def destroy(self):
         self._destroyed = True
-        if self._nav_job:
-            try:
-                self.master.after_cancel(self._nav_job)
-            except tk.TclError:
-                pass
-        if self._host:
-            try:
-                self._host.close()
-            except Exception:
-                pass
-        if self._server:
-            self._server.stop()
 
 
 _SIDEBAR_HTML = r'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>

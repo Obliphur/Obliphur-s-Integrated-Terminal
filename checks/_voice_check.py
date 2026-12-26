@@ -4,8 +4,6 @@ import sys
 import json
 import threading
 import time
-import tkinter as tk
-from tkinter import ttk
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -18,7 +16,6 @@ import ai_voice_design
 import config
 from comm import Comm
 from pages import voice_dialogs
-from pages.widgets import Modal
 from pages.comm_page import CommPage
 from app.app_daily import DailyMixin
 
@@ -344,108 +341,55 @@ with patch("ai_voice._open_url", return_value=ApiFailure()):
     except ValueError as e:
         assert "2054" in str(e) and "voice id not exist" in str(e) and "secret-key" not in str(e)
 
-# 小屏大字号下配置字段仍可滚动到达；音色 ID 可被合成子页替换，Claudia 仍不能删除。
-root = tk.Tk()
-root.geometry("800x600+5000+5000")
-root.update()
-
-# 自动获取只采用当前配置的结果；切换后晚返回的旧列表不能污染新配置。
-from pages.model_fetch import auto_models
-fetch_dlg = tk.Toplevel(root)
-fetch_dlg.withdraw()
-fetch_state = {"sig": "old"}
-fetch_started, fetch_release = threading.Event(), threading.Event()
-applied = []
-statuses = []
-def fetch_snapshot():
-    return fetch_state["sig"], {"sig": fetch_state["sig"]}
-def fetch_models(p):
-    if p["sig"] == "bad":
-        raise OSError("failed")
-    if p["sig"] == "old":
-        fetch_started.set()
-        assert fetch_release.wait(5)
-    return [p["sig"]]
-schedule = auto_models(fetch_dlg, fetch_snapshot, fetch_models, applied.append, delay=1, status=statuses.append)
-def pump_until(fn):
-    end = time.monotonic() + 5
-    while not fn() and time.monotonic() < end:
-        root.update()
-        time.sleep(.01)
-    assert fn()
-schedule()
-pump_until(fetch_started.is_set)
-fetch_state["sig"] = "new"
-schedule()
-pump_until(lambda: applied == [["new"]])
-fetch_release.set()
-settle_at = time.monotonic() + .25
-pump_until(lambda: time.monotonic() >= settle_at)
-assert applied == [["new"]]
-fetch_state["sig"] = "old"
-schedule()
-pump_until(lambda: applied[-1] == ["old"])
-fetch_state["sig"] = "bad"
-schedule()
-pump_until(lambda: statuses[-1] == "failed")
-assert applied[-1] == ["old"]
-fetch_dlg.destroy()
+# 零 Tkinter 语音设置 / 音色合成 / 沟通页语音队列验证
 c = Comm(tempstore.mkdtemp("voice_comm"), tempstore.mkdtemp("voice_personas"))
 c.state_fn = lambda: "idle"
 c.voice.data["profiles"][0]["api_key"] = "test-model-key"
-orig_wait = Modal.wait
-def fake_wait(dlg):
-    dlg.update_idletasks()
-    def children(w):
-        for child in w.winfo_children():
-            yield child
-            yield from children(child)
-    all_ = list(children(dlg))
-    assert any(w.get() == config.AI_VOICE_CLAUDIA_ID for w in all_ if isinstance(w, ttk.Entry))
-    assert any(w.cget("text") == "音色合成" for w in all_ if isinstance(w, ttk.Button))
-    assert any(str(w.cget("text")) == "帮助" for w in all_ if isinstance(w, ttk.Button))
-    # 打开已配好的配置会自动取列表，当前型号保持不变。
-    model = next(w for w in all_ if isinstance(w, ttk.Combobox) and w.get() == ai_voice.MODELS[0])
-    pump_until(lambda: "speech-auto-test" in model.cget("values"))
-    assert model.get() == ai_voice.MODELS[0]
-    dlg.destroy()
-Modal.wait = fake_wait
+
+captured_voice = []
+def fake_voice_open(**kwargs):
+    captured_voice.append(kwargs)
+    return {"closed": True}
+
+config.UI_SCALE = 1.5
 try:
-    config.UI_SCALE = 1.5
+    with patch("pages.voice_dialogs.web_modal.open_custom_window", side_effect=fake_voice_open):
+        voice_dialogs.open_voice_settings(None, c)
+    win = captured_voice[-1]
+    st = win["get_state"]()
+    assert st["current"]["voice_id"] == config.AI_VOICE_CLAUDIA_ID
+    assert st["is_claudia"] is True
+    # 尝试删除 Claudia 默认配置应被阻止
+    win["handle_action"]({"type": "remove"}, {"close": lambda: None, "notify": lambda: None})
+    assert win["get_state"]()["current"]["voice_id"] == config.AI_VOICE_CLAUDIA_ID
+    # 触发获取模型列表并等待完成
     with patch("ai_voice.list_models", return_value=["speech-auto-test"]) as fetch_models_mock:
-        voice_dialogs.open_voice_settings(root, c)
-    assert fetch_models_mock.call_count == 1
+        win["handle_action"]({"type": "fetch_models", "form": st["current"]}, {"close": lambda: None, "notify": lambda: None})
+        wait_for(lambda: "speech-auto-test" in win["get_state"]()["models"])
+        assert fetch_models_mock.call_count == 1
+        assert win["get_state"]()["current"]["model"] == ai_voice.MODELS[0]
 finally:
-    Modal.wait = orig_wait
     config.UI_SCALE = 1.0
 
-# 合成子页可切换模式、异步显示实际 voice_id，并应用到父页。
+# 音色合成弹窗：生成后异步更新 voice_id，点击使用回调父页
 from pages.voice_design import open_voice_design
 used = []
-def design_wait(dlg):
-    def walk(w):
-        for child in w.winfo_children():
-            yield child
-            yield from walk(child)
-    widgets = list(walk(dlg))
-    radios = {w.cget("text"): w for w in widgets if isinstance(w, ttk.Radiobutton)}
-    radios["克隆模式"].invoke()
-    radios["提示词模式"].invoke()
-    next(w for w in widgets if isinstance(w, tk.Text)).insert("1.0", "clear voice")
-    buttons = {w.cget("text"): w for w in widgets if isinstance(w, ttk.Button)}
-    buttons["合成音色"].invoke()
-    pump_until(lambda: str(buttons["使用此音色"].cget("state")) == "normal")
-    assert any(w.get() == "created-voice" for w in widgets if isinstance(w, ttk.Entry))
-    buttons["使用此音色"].invoke()
-Modal.wait = design_wait
-try:
-    with patch("ai_voice_design.create", return_value=("created-voice", b"ID3preview")):
-        open_voice_design(root, custom, used.append)
-    assert used == ["created-voice"]
-finally:
-    Modal.wait = orig_wait
+with patch("pages.voice_design.web_modal.open_custom_window", side_effect=fake_voice_open), \
+        patch("ai_voice_design.create", return_value=("created-voice", b"ID3preview")):
+    open_voice_design(None, custom, used.append)
+    dwin = captured_voice[-1]
+    closed = []
+    dwin["handle_action"](
+        {"type": "generate", "mode": "prompt", "desc": "clear voice", "file_id": "", "req_id": "", "words": "hello"},
+        {"close": lambda: closed.append(True), "notify": lambda: None},
+    )
+    wait_for(lambda: dwin["get_state"]()["voice_id"] == "created-voice")
+    dwin["handle_action"]({"type": "use"}, {"close": lambda: closed.append(True), "notify": lambda: None})
+    assert used == ["created-voice"] and closed == [True]
+    if dwin.get("on_close"):
+        dwin["on_close"]()
 
-# 收到消息就生成，清空聊天也清理音频；语音按钮和未播队列能定位较早消息。
+# 收到消息就生成，清空聊天也清理音频；网页语音队列与播放门禁正常工作。
 c.voice.generate = generate
 c.voice.save(enabled=True, auto=True)
 hosts = DailyMixin._api_hosts(SimpleNamespace(comm=c))
@@ -458,18 +402,9 @@ c.ai_free_at = lambda now: None
 msg = c._mk("ai", "received")
 c.messages.append(msg)
 wait_for(lambda: os.path.isfile(c.voice.file(c.persona_name(), msg)))
-with patch("pages.comm_page.is_webview2_available", return_value=False):
-    page = CommPage(root, c)
-page.pack(fill="both", expand=True)
+page = CommPage(None, c)
 page.show()
 page._voice_scroll(msg)
-assert msg["id"] in page._rendered
-row = page._rows[page._rendered.index(msg["id"])]
-box = next(w for w in row.winfo_children() if isinstance(w, tk.Frame) and w.winfo_children())
-bubble = box.winfo_children()[0]
-button = next(w for w in bubble.winfo_children() if isinstance(w, tk.Button))
-assert button.cget("text") == "▶" and button.winfo_x() <= 3
-assert button.winfo_y() > bubble.winfo_children()[0].winfo_y()
 
 # 自动播放是按完整音频结束后计算间隔；手动点击取消排队，离开页面立即停止。
 voice_calls = []
@@ -512,7 +447,7 @@ assert c.voice.play_state == "idle"
 c.clear()
 assert not os.path.isdir(c.voice.folder(c.persona_name()))
 page.hide()
-root.destroy()
+page.destroy()
 c.flush()
 for item in (voice, other, reloaded, c.voice): item.close()
 print("Voice check OK")

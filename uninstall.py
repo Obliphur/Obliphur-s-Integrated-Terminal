@@ -508,250 +508,154 @@ def _load_ui_settings():
     config.UI_SCALE = config.detect_ui_scale() * scale
 
 
-class UninstallWindow:
+def _run_gui(paths: Paths):
+    """零 Tkinter 卸载界面（基于 Win32WebViewWindow + LocalWebServer）。"""
+    import json
+    from pages.webview2_host import LocalWebServer
+    from win32_shell import Win32WebViewWindow
 
-    def __init__(self, root, paths: Paths):
-        import tkinter as tk
-        from tkinter import ttk
-        self.tk, self.ttk = tk, ttk
-        self.root, self.paths = root, paths
-        self.C = config.COLORS
-        self.q = queue.Queue()
-        self.busy = False
-        self.done = False
-        self.state = None
+    has_marker = bool(registration.read_marker(paths.program_dir))
+    state = {
+        "prog": has_marker,
+        "has_marker": has_marker,
+        "status": tr("正在检测…"),
+        "confirm": "",
+        "busy": False,
+        "done": False,
+        "logs": [],
+        "word": CONFIRM_WORD,
+    }
+    lock = threading.Lock()
+    win_ref = {"win": None}
+    srv = None
 
-        root.title(tr("卸载 {app}", app=APP_NAME))
-        root.configure(bg=self.C["bg"])
-        w, h = config.scaled(640), config.scaled(720)
+    def _detect():
         try:
-            w = min(w, int(root.winfo_screenwidth() * 0.96))
-            h = min(h, int(root.winfo_screenheight() * 0.92) - 40)
-        except Exception:
-            pass
-        root.geometry(f"{w}x{h}")
-        root.minsize(config.scaled(560), config.scaled(560))
-        self._styles()
-
-        self.var_prog = tk.BooleanVar(value=bool(registration.read_marker(self.paths.program_dir)))     # setup.exe 装的: 默认连程序文件夹一起删
-        self.var_confirm = tk.StringVar()
-        self.var_confirm.trace_add("write", lambda *_: self._sync_button())
-        self._build()
-        root.protocol("WM_DELETE_WINDOW", self._on_close)
-        threading.Thread(target=self._inspect_worker, daemon=True).start()
-        self._poll()
-
-    # ---- 样式 ----
-    def _styles(self):
-        ttk, C, T = self.ttk, self.C, config.TTK_COLORS
-        s = ttk.Style(self.root)
-        s.theme_use("clam")
-        s.configure(".", background=T["frame"], foreground=T["fg"], fieldbackground=T["field"],
-                    bordercolor=T["border"], lightcolor=T["light"], darkcolor=T["dark"],
-                    troughcolor=T["trough"], selectbackground=T["select"],
-                    selectforeground=T["on_select"], font=config.font("body"))
-        s.configure("TCheckbutton", background=C["bg"], foreground=C["text"], font=config.font("body"))
-        s.map("TCheckbutton", background=[("active", C["bg"])],
-              foreground=[("disabled", C["text_dim"])])
-        s.configure("TEntry", fieldbackground=T["field"], foreground=T["fg"])
-        dg, on = C["danger"], C["on_accent"]
-        s.configure("Danger.TButton", background=dg, foreground=on, bordercolor=dg,
-                    lightcolor=dg, darkcolor=dg, font=config.font("body", bold=True),
-                    borderwidth=0, focusthickness=0, padding=(18, 9))
-        s.map("Danger.TButton",
-              background=[("disabled", C["danger_disabled"]), ("active", C["danger_hover"])],
-              foreground=[("disabled", on)],
-              bordercolor=[("disabled", C["danger_disabled"]), ("active", C["danger_hover"])],
-              lightcolor=[("disabled", C["danger_disabled"]), ("active", C["danger_hover"])],
-              darkcolor=[("disabled", C["danger_disabled"]), ("active", C["danger_hover"])])
-        ac = C["accent"]
-        s.configure("Accent.TButton", background=ac, foreground=on, bordercolor=ac,
-                    lightcolor=ac, darkcolor=ac, font=config.font("body", bold=True),
-                    borderwidth=0, focusthickness=0, padding=(18, 9))
-        s.map("Accent.TButton", background=[("active", C["accent_hover"])],
-              lightcolor=[("active", C["accent_hover"])], darkcolor=[("active", C["accent_hover"])])
-
-    # ---- 布局 ----
-    def _build(self):
-        tk, ttk, C = self.tk, self.ttk, self.C
-        bg = C["bg"]
-        pad = config.scaled(24)
-        wrap = config.scaled(570)
-
-        hdr = tk.Frame(self.root, bg=bg)
-        hdr.pack(fill="x", padx=pad, pady=(config.scaled(20), config.scaled(6)))
-        tk.Label(hdr, text=tr("🗑  卸载"), bg=bg, fg=C["text"],
-                 font=config.font("h1", bold=True)).pack(anchor="w")
-        tk.Label(hdr, text=tr("解除网络限制,并清除本程序在这台电脑上留下的东西."), bg=bg,
-                 fg=C["text_dim"], font=config.font("body"), wraplength=wrap,
-                 justify="left").pack(anchor="w", pady=(4, 0))
-
-        # 当前状态
-        card = tk.Frame(self.root, bg=C["bg_card"], highlightbackground=C["border"],
-                        highlightthickness=1)
-        card.pack(fill="x", padx=pad, pady=(config.scaled(10), config.scaled(10)))
-        tk.Label(card, text=tr("当前状态"), bg=C["bg_card"], fg=C["text"],
-                 font=config.font("body", bold=True)).pack(anchor="w", padx=14, pady=(10, 2))
-        self.lbl_state = tk.Label(card, text=tr("正在检测…"), bg=C["bg_card"], fg=C["text_dim"],
-                                  font=config.font("small"), justify="left", anchor="w",
-                                  wraplength=wrap)
-        self.lbl_state.pack(fill="x", padx=14, pady=(0, 10))
-
-        # 选项: 勾选框只放短标题, 说明另起一行 (ttk 勾选框不会自动换行)
-        opts = tk.Frame(self.root, bg=bg)
-        opts.pack(fill="x", padx=pad)
-        indent = (config.scaled(26), 0)
-
-        def option(text, var, detail, fg=None):
-            cb = ttk.Checkbutton(opts, text=text, variable=var, command=self._sync_button)
-            cb.pack(anchor="w", pady=(6, 0))
-            lbl = tk.Label(opts, text=detail, bg=bg, fg=fg or C["text_dim"],
-                           font=config.font("small"), justify="left", anchor="w",
-                           wraplength=wrap - indent[0])
-            lbl.pack(fill="x", padx=indent)
-            return cb, lbl
-
-        self.var_net = tk.BooleanVar(value=True)
-        cb, _ = option(tr("解除网络限制 (必做)"), self.var_net,
-                       tr("结束 OIT,还原系统代理,启用网卡."))
-        cb.state(["disabled"])
-        self.var_data = tk.BooleanVar(value=True)
-        cb, _ = option(tr("删除全部数据 (必做)"), self.var_data,
-                       tr("学习记录,整点记录,统计,名单,设置,AI 配置等.无法撤销."))
-        cb.state(["disabled"])
-        self.cb_prog, self.lbl_prog = option(tr("同时删除程序文件夹"), self.var_prog,
-                                             self.paths.program_dir)
-        if not looks_like_program_dir(self.paths.program_dir):
-            self.var_prog.set(False)
-            self.cb_prog.state(["disabled"])
-            self.lbl_prog.configure(text=tr("(这里看起来不是 OIT 的程序文件夹,不能删除)"))
-
-        # 确认
-        form = tk.Frame(self.root, bg=bg)
-        form.pack(fill="x", padx=pad, pady=(config.scaled(12), config.scaled(6)))
-        row = tk.Frame(form, bg=bg)
-        row.pack(anchor="w", pady=(0, 8))
-        tk.Label(row, text=tr("输入 {w} 以确认", w=CONFIRM_WORD), bg=bg, fg=C["text"],
-                 font=config.font("body")).pack(side="left", padx=(0, 8))
-        self.entry = ttk.Entry(row, textvariable=self.var_confirm, width=16)
-        self.entry.pack(side="left")
-        self.btn = ttk.Button(form, text=tr("🗑  卸载"), style="Danger.TButton", command=self._on_go)
-        self.btn.pack(anchor="w")
-        self.btn.state(["disabled"])
-
-        # 进度
-        self.txt = tk.Text(self.root, height=10, relief="flat", wrap="word",
-                           font=config.font("small", family=config.FONT_MONO),
-                           bg=config.TTK_COLORS["list_bg"], fg=config.TTK_COLORS["list_fg"],
-                           highlightthickness=1, highlightbackground=C["border"], bd=0,
-                           padx=10, pady=8)
-        self.txt.pack(fill="both", expand=True, padx=pad, pady=(config.scaled(8), pad))
-        self.txt.tag_configure("ok", foreground=C["success"])
-        self.txt.tag_configure("warn", foreground=C["danger"])
-        self.txt.tag_configure("info", foreground=C["text"])
-        self.txt.configure(state="disabled")
-
-    # ---- 检测 ----
-    def _inspect_worker(self):
-        try:
-            st = detect_state(self.paths)
+            st_obj = detect(paths)
+            lines = []
+            if st_obj.running:
+                lines.append(tr("OIT 正在运行，卸载时会先结束它。"))
+            if st_obj.has_net:
+                lines.append(tr("检测到网络限制，卸载时会恢复网络。"))
+            if st_obj.has_data:
+                lines.append(tr("检测到本机数据目录。"))
+            if not lines:
+                lines.append(tr("未检测到残留的运行进程或网络限制。"))
+            with lock:
+                state["status"] = " ".join(lines)
         except Exception as e:
-            st = {"error": str(e)}
-        self.q.put(("state", st))
+            with lock:
+                state["status"] = str(e)
+        if srv is not None:
+            srv.notify("update")
 
-    def _show_state(self, st):
-        self.state = st
-        if "error" in st:
-            self.lbl_state.configure(text=tr("检测失败: {e}", e=st["error"]))
-            return
-        lines = []
-        if st["procs"]:
-            names = ", ".join(f"{n} ({p})" for p, n in st["procs"])
-            lines.append(tr("• 正在运行的 OIT: {s}", s=names))
-        else:
-            lines.append(tr("• 正在运行的 OIT: 无"))
-        proxy = describe_proxy(st["proxy"])
-        if st["proxy_oit"]:
-            lines.append(tr("• 系统代理: {s} (指向 OIT)", s=proxy))
-        else:
-            lines.append(tr("• 系统代理: {s}", s=proxy))
-        if st["backup"]:
-            lines.append(tr("• 有 OIT 接管前的系统代理备份,卸载时按它还原"))
-        if st["adapters"]:
-            lines.append(tr("• 被禁用的物理网卡: {s}", s=", ".join(st["adapters"])))
-        else:
-            lines.append(tr("• 被禁用的物理网卡: 无"))
-        if st["data"]:
-            lines.append(tr("• 数据目录: {p} ({size})", p=self.paths.data_dir, size=fmt_size(st["data_size"])))
-        else:
-            lines.append(tr("• 数据目录: 不存在"))
-        if st["old"]:
-            lines.append(tr("• 还有旧版本留下的文件,删除数据时一并删除"))
-        self.lbl_state.configure(text="\n".join(lines), fg=self.C["text"])
-        if st["git"]:
-            self.lbl_prog.configure(
-                text=self.paths.program_dir + "\n" +
-                tr("⚠ 这是一个 git 仓库: 没有推送的提交和修改会一起丢失."),
-                fg=self.C["danger"])
+    html = r"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>OIT 卸载</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%;background:#f5f4ed;color:#1f302b;font-family:"Microsoft YaHei UI","Segoe UI",sans-serif;font-size:13.5px}
+  body{display:flex;flex-direction:column;padding:18px 20px;gap:10px}
+  .h1{font-size:18px;font-weight:700}
+  .card{background:#fffef9;border:1px solid #d8ded0;border-radius:10px;padding:12px}
+  label{display:flex;gap:8px;align-items:center;cursor:pointer}
+  input[type=text]{border:1px solid #d8ded0;background:#fffef9;border-radius:8px;padding:7px 10px;font:inherit;width:180px}
+  pre{flex:1;overflow:auto;background:#fffef9;border:1px solid #d8ded0;border-radius:8px;padding:10px;font-family:Consolas,monospace;font-size:12px;white-space:pre-wrap}
+  .foot{display:flex;justify-content:flex-end;gap:8px}
+  button{border:1px solid #d8ded0;background:#fffef9;border-radius:8px;padding:7px 16px;font:inherit;cursor:pointer}
+  button.danger{background:#dc2626;border-color:#dc2626;color:#fff;font-weight:600}
+  button.primary{background:#243d33;border-color:#243d33;color:#fffdf3;font-weight:600}
+  button:disabled{opacity:.45;cursor:not-allowed}
+</style></head><body>
+  <div class="h1">卸载 OIT</div>
+  <div class="card" id="status"></div>
+  <div class="card" style="display:flex;flex-direction:column;gap:6px">
+    <label><input type="checkbox" checked disabled /> 解除网络限制并恢复系统代理</label>
+    <label><input type="checkbox" checked disabled /> 清除本机数据目录</label>
+    <label><input id="progCb" type="checkbox" /> 删除程序文件夹</label>
+  </div>
+  <div style="display:flex;gap:8px;align-items:center">
+    <span id="confirmHint">输入确认词：</span>
+    <input id="confirmIn" type="text" />
+  </div>
+  <pre id="log"></pre>
+  <div class="foot"><button class="danger" id="goBtn" disabled>卸载</button></div>
+<script>
+const TOKEN=__TOKEN__;
+let word='';
+async function post(b){return (await fetch('/api/action?token='+encodeURIComponent(TOKEN),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)})).json();}
+function syncBtn(s){
+  const btn=document.getElementById('goBtn');
+  if(s.done){btn.textContent='关闭';btn.className='primary';btn.disabled=false;return;}
+  const v=document.getElementById('confirmIn').value.trim().toUpperCase();
+  btn.disabled=!!s.busy||v!==word;
+}
+function render(s){
+  word=String(s.word||'').toUpperCase();
+  document.getElementById('status').textContent=s.status||'';
+  document.getElementById('progCb').checked=!!s.prog;
+  document.getElementById('confirmHint').textContent='输入 '+s.word+' 以确认：';
+  const log=document.getElementById('log'); log.textContent=(s.logs||[]).join('\n'); log.scrollTop=log.scrollHeight;
+  syncBtn(s);
+}
+async function load(){const j=await (await fetch('/api/state?token='+encodeURIComponent(TOKEN))).json();if(j&&j.ok)render(j.state);}
+document.getElementById('progCb').onchange=(e)=>post({type:'prog',val:e.target.checked});
+document.getElementById('confirmIn').oninput=()=>load();
+document.getElementById('goBtn').onclick=async()=>{await post({type:'go',confirm:document.getElementById('confirmIn').value,prog:document.getElementById('progCb').checked});load();};
+load(); setInterval(load, 250);
+</script></body></html>"""
 
-    # ---- 执行 ----
-    def _sync_button(self):
-        if self.done:
-            return
-        ok = self.var_confirm.get().strip() == CONFIRM_WORD and not self.busy
-        self.btn.state(["!disabled" if ok else "disabled"])
+    def _state():
+        with lock:
+            return dict(state, logs=list(state["logs"]))
 
-    def _on_go(self):
-        if self.done:
-            self.root.destroy()
-            return
-        if self.busy or self.var_confirm.get().strip() != CONFIRM_WORD:
-            return
-        self.busy = True
-        self._sync_button()
-        self.entry.state(["disabled"])
-        prog = bool(self.var_prog.get())
+    def _action(body):
+        act = str(body.get("type") or "")
+        if act == "prog":
+            with lock:
+                state["prog"] = bool(body.get("val"))
+            return {"ok": True}
+        if act == "go":
+            with lock:
+                if state["done"]:
+                    if win_ref["win"] is not None:
+                        win_ref["win"].destroy()
+                    return {"ok": True}
+                if state["busy"]:
+                    return {"ok": True}
+                if str(body.get("confirm") or "").strip().upper() != CONFIRM_WORD.upper():
+                    return {"ok": True}
+                state["busy"] = True
+                prog = bool(body.get("prog"))
+            def log(text, _level="info"):
+                with lock:
+                    state["logs"].append(str(text))
+                if srv is not None:
+                    srv.notify("update")
+            def work():
+                try:
+                    run_uninstall(paths, prog, log)
+                except Exception as e:
+                    log(tr("出错了: {e}", e=e))
+                with lock:
+                    state["busy"] = False
+                    state["done"] = True
+                if srv is not None:
+                    srv.notify("update")
+            threading.Thread(target=work, daemon=True).start()
+            return {"ok": True}
+        return {"ok": False}
 
-        def log(text, level="info"):
-            self.q.put(("log", (text, level)))
-
-        def work():
-            try:
-                ok = run_uninstall(self.paths, prog, log)
-            except Exception as e:
-                log(tr("出错了: {e}", e=e), "warn")
-                ok = False
-            self.q.put(("done", ok))
-
-        threading.Thread(target=work, daemon=True).start()
-
-    def _append(self, text, level):
-        self.txt.configure(state="normal")
-        self.txt.insert("end", text + "\n", level)
-        self.txt.see("end")
-        self.txt.configure(state="disabled")
-
-    def _poll(self):
-        try:
-            while True:
-                kind, val = self.q.get_nowait()
-                if kind == "state":
-                    self._show_state(val)
-                elif kind == "log":
-                    self._append(*val)
-                elif kind == "done":
-                    self.busy = False
-                    self.done = True
-                    self.btn.configure(text=tr("关闭"), style="Accent.TButton")
-                    self.btn.state(["!disabled"])
-        except queue.Empty:
-            pass
-        self.root.after(80, self._poll)
-
-    def _on_close(self):
-        if self.busy:          # 进行到一半不要关: 网卡 / 代理可能停在中间状态
-            return
-        self.root.destroy()
+    srv = LocalWebServer(
+        html_provider=lambda tok: html.replace("__TOKEN__", json.dumps(tok)),
+        get_state=_state,
+        handle_action=_action,
+        thread_name="oit-uninstall-web",
+    )
+    url = srv.start()
+    win = Win32WebViewWindow(title=tr("卸载 {app}", app=APP_NAME), width=620, height=580, on_close=srv.stop)
+    win_ref["win"] = win
+    threading.Thread(target=_detect, daemon=True).start()
+    win.navigate(url)
+    win.run()
 
 
 def main():
@@ -761,13 +665,10 @@ def main():
     if sys.platform == "win32" and not config.is_admin():
         config.elevate()          # 启用网卡, 结束以管理员身份运行的 OIT 都需要管理员权限
         sys.exit(0)
-    import tkinter as tk
     securefile.configure(config.app_data_dir())      # 设置和绑定是加密的 (MECHANICS 9.4)
     _dpi_aware()
     _load_ui_settings()
-    root = tk.Tk()
-    UninstallWindow(root, Paths())
-    root.mainloop()
+    _run_gui(Paths())
 
 
 # ───────────────────────── 自检 ─────────────────────────

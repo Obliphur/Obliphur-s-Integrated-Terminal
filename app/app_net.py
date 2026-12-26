@@ -7,9 +7,7 @@
 import os
 import threading
 import time
-import tkinter as tk
 from datetime import datetime
-from tkinter import ttk
 
 import config
 import continuity
@@ -21,121 +19,12 @@ import toast
 from config import COLORS, ON_BREAK, fmt_hm
 from i18n import tr
 from pages.net_model import NetModel, net_mode, net_snapshot
-from pages.widgets import cfg, hide_pack, show_pack
+from .app_base import cfg, hide_pack, show_pack
 
 
 class NetMixin:
-    def _build_net_page(self, page):
-        bg, card = COLORS["bg"], COLORS["bg_card"]
-
-        hdr = tk.Frame(page, bg=bg)
-        hdr.pack(fill="x", padx=28, pady=(22, 8))
-        tk.Label(
-            hdr, text=tr("🌐  联网申请"), bg=bg, fg=COLORS["text"],
-            font=config.font("h1", bold=True)
-        ).pack(side="left", anchor="w")
-        # 文件通道 (MECHANICS 15.6): 把文件 / 图片发给绑定的设备
-        ttk.Button(hdr, text=tr("📁  文件通道"), command=self.file_channel.open).pack(side="right")
-
-        ttk.Separator(page, orient="horizontal", style="UI.TSeparator").pack(fill="x", padx=26)
-
-        card_fr = tk.Frame(
-            page, bg=card, highlightbackground=COLORS["border"],
-            highlightthickness=1, relief="solid", bd=0
-        )
-        card_fr.pack(padx=26, pady=20, fill="x")
-        inner = tk.Frame(card_fr, bg=card)
-        inner.pack(padx=22, pady=18, fill="both")
-
-        status_row = tk.Frame(inner, bg=card)
-        status_row.pack(anchor="w", pady=(0, 12))
-        self.net_dot_canvas = tk.Canvas(status_row, width=12, height=12, bg=card, highlightthickness=0)
-        self.net_dot_canvas.pack(side="left", padx=(0, 8))
-        self.net_dot_id = self.net_dot_canvas.create_oval(1, 1, 11, 11, fill=COLORS["text_dim"], outline="")
-        self.net_lbl_status = tk.Label(
-            status_row, text="Offline", bg=card, fg=COLORS["text_dim"],
-            font=config.font("body")
-        )
-        self.net_lbl_status.pack(side="left")
-
-        self.net_lbl_time = tk.Label(
-            inner, text="Offline", bg=card, fg=COLORS["text"],
-            font=config.font("big", bold=True), anchor="w"
-        )
-        self.net_lbl_time.pack(anchor="w", pady=(2, 6))
-
-        self.net_lbl_sub = tk.Label(
-            inner, text="", bg=card, fg=COLORS["text_dim"],
-            font=config.font("body"), anchor="w", justify="left"
-        )
-        self.net_lbl_sub.pack(anchor="w")
-
-        self.net_bar = ttk.Progressbar(
-            inner, maximum=float(self.settings.value("DAILY_LIMIT")), value=0,
-            style="Quota.Horizontal.TProgressbar"
-        )
-        self.net_bar.pack(fill="x", pady=(16, 6))
-        self.net_lbl_quota = tk.Label(
-            inner, text="", bg=card, fg=COLORS["accent"],
-            font=config.font("body", bold=True), anchor="w"
-        )
-        self.net_lbl_quota.pack(anchor="w")
-        self.net_lbl_debt = tk.Label(
-            inner, text="", bg=card, fg=COLORS["warn"],
-            font=config.font("small"), anchor="w", justify="left"
-        )
-        self.net_lbl_debt.pack(anchor="w")
-
-        area = tk.Frame(page, bg=bg)
-        area.pack(fill="x", padx=26, pady=(0, 22))
-
-        self.net_form = tk.Frame(area, bg=bg)
-        row1 = tk.Frame(self.net_form, bg=bg)
-        row1.pack(anchor="w", pady=(0, 8))
-        ttk.Label(row1, text=tr("分钟"), style="UI.TLabel", width=8).pack(side="left")
-        ttk.Spinbox(
-            row1, from_=1, to=24 * 60, width=6,
-            textvariable=self.var_min
-        ).pack(side="left")
-        row2 = tk.Frame(self.net_form, bg=bg)
-        row2.pack(anchor="w", pady=(0, 12))
-        ttk.Label(row2, text=tr("理由"), style="UI.TLabel", width=8).pack(side="left")
-        ttk.Entry(row2, textvariable=self.var_reason, width=30).pack(side="left")
-
-        btns = tk.Frame(self.net_form, bg=bg)
-        btns.pack(anchor="w")
-        self.btn_net_req = ttk.Button(
-            btns, text=tr("📨  提交申请(需冷静期)"), style="Accent.TButton",
-            command=self.on_net_request
-        )
-        self.btn_net_req.pack(side="left")
-        self.btn_net_quick = ttk.Button(
-            btns, text=tr("⚡  快速访问(×{a:g})").format(a=config.QUICK_MULTIPLIER),
-            style="Danger.TButton", command=self.on_net_quick
-        )
-        self.btn_net_quick.pack(side="left", padx=(8, 0))
-        self.btn_net_loan = ttk.Button(
-            btns, text=tr("💳  紧急借贷"), style="Danger.TButton",
-            command=self.on_net_loan
-        )
-        self.btn_net_loan.pack(side="left", padx=(8, 0))
-        self.net_form.pack_configure(anchor="w", fill="x")
-
-        self.net_ctrl = tk.Frame(area, bg=bg)
-        self.btn_net_ctrl = ttk.Button(
-            self.net_ctrl, text="", style="Accent.TButton",
-            command=self.on_net_ctrl
-        )
-        self.btn_net_ctrl.pack(side="left", ipadx=10)
-        self.btn_net_upgrade = ttk.Button(
-            self.net_ctrl, text=tr("⚡  改为快速访问(×{a:g})").format(a=config.QUICK_MULTIPLIER),
-            style="Danger.TButton",
-            command=self.on_net_upgrade
-        )
-
-        # WebView 启动后才失败时，窗口已经执行过首次刷新。
-        if self.pages.get("net") is not None:
-            self.refresh_net(force=True)
+    def _build_net_page(self, _page):
+        return None
 
     def on_net_request(self):
         ok, minutes, reason = self._read_net_form()
@@ -438,7 +327,7 @@ class NetMixin:
         if rules_win is not None:
             try:
                 rules_visible = rules_visible or bool(rules_win.winfo_exists() and rules_win.winfo_ismapped())
-            except tk.TclError:
+            except Exception:
                 pass
         if rules_visible and "rules" in self.pages:
             self.pages["rules"].refresh()

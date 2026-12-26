@@ -6,7 +6,6 @@ import os
 import random
 import sys
 import tempfile
-import tkinter as tk
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -39,99 +38,27 @@ from comm.comm_room import (
 from comm.comm_wardrobe import normalize_items, visible_items
 from comm.comm_clothing_design import design_relationship_clothing
 from pages.room_page import RoomPage
-from pages.webview2_host import WebView2Host
 from app.app_window import WindowMixin
 
 
 def check_room_navigation():
-    from contextlib import nullcontext
     from types import SimpleNamespace
-    import app.app_window as app_window
-
-    old_frozen = app_window.frozen
-    app_window.frozen = lambda _root: nullcontext()
-    try:
-        for current_page, in_room in (("timer", False), ("room", True)):
-            shown = []
-            app = SimpleNamespace(
-                current_page=current_page,
-                _comm_in_room=in_room,
-                root=None,
-                sync=SimpleNamespace(my_id="test"),
-                contract=SimpleNamespace(fog_switch=lambda *_args: None),
-                _show_page=shown.append,
-            )
-            WindowMixin.show_page(app, "comm")
-            assert shown == ["comm"], "沟通入口应尊重用户选择，不强制切入小屋"
-    finally:
-        app_window.frozen = old_frozen
-
-
-def check_webview_visibility():
-    import ctypes
-    import pages.webview2_host as webview2_host
-
-    if not webview2_host.IS_WINDOWS:
-        return
-
-    calls = []
-
-    def fake_vcall(_ptr, index, _restype, *_argtypes):
-        return lambda *args: calls.append((index, args)) or 0
-
-    user32 = SimpleNamespace(RedrawWindow=MagicMock())
-    with patch.object(ctypes, "windll", SimpleNamespace(user32=user32)):
-        host = SimpleNamespace(
-            _ready=True,
-            _ctrl_ptr=123,
-            _closed=False,
-            _host_hwnd=456,
-            _visible=False,
-            sync_bounds=MagicMock(),
-            notify_parent_moved=MagicMock(),
+    for current_page, in_room in (("timer", False), ("room", True)):
+        shown = []
+        app = SimpleNamespace(
+            current_page=current_page,
+            _comm_in_room=in_room,
+            root=None,
+            sync=SimpleNamespace(my_id="test"),
+            contract=SimpleNamespace(fog_switch=lambda *_args: None, fog=lambda: None),
+            _show_page=shown.append,
         )
-        with patch.object(webview2_host, "_vcall", side_effect=fake_vcall):
-            WebView2Host.set_visible(host, True)
-        assert [index for index, _args in calls] == [4], "显隐只能调用 WebView2 控制器接口"
-        host.sync_bounds.assert_called_once_with()
-        host.notify_parent_moved.assert_called_once_with()
-
-        calls.clear()
-
-        def get_client_rect(_hwnd, rect_ptr):
-            target = ctypes.cast(rect_ptr, ctypes.POINTER(webview2_host.wintypes.RECT)).contents
-            target.right = 640
-            target.bottom = 480
-            return 1
-
-        user32.GetClientRect = MagicMock(side_effect=get_client_rect)
-        bounds_host = SimpleNamespace(_ready=True, _ctrl_ptr=123, _closed=False, _host_hwnd=456)
-        with patch.object(webview2_host, "_vcall", side_effect=fake_vcall):
-            WebView2Host.sync_bounds(bounds_host)
-        assert [index for index, _args in calls] == [6], "边界更新只应设置一次 Bounds，不应强制同步重绘"
-        user32.RedrawWindow.assert_not_called()
-
-
-def check_webview_closed_callback():
-    import ctypes
-    import pages.webview2_host as webview2_host
-
-    if not webview2_host.IS_WINDOWS:
-        return
-
-    host = SimpleNamespace(_closed=True)
-    with patch.object(webview2_host, "_vcall") as vcall:
-        WebView2Host._on_ctrl_created(host, -1, 123)
-        vcall.assert_not_called()
-        WebView2Host._on_ctrl_created(host, 0, 123)
-        vcall.assert_called_once_with(123, 24, ctypes.c_long)
-        vcall.return_value.assert_called_once_with(123)
+        WindowMixin.show_page(app, "comm")
+        assert shown == ["comm"], "沟通入口应尊重用户选择，不强制切入小屋"
 
 
 def main():
     check_room_navigation()
-    check_webview_visibility()
-    check_webview_closed_callback()
     with tempfile.TemporaryDirectory() as tmp:
         # 1. 默认房间、分人设专属房间与默认出生点（不在我的房间）
         store = RoomStore(tmp)
@@ -1418,8 +1345,7 @@ def main():
         assert rel["ok"] and "松开" in "".join(rel["results"]), rel
         assert c.room_store.hand_state("user", "left") == "free"
 
-        root = tk.Tk()
-        root.withdraw()
+        root = None
         try:
             called = []
             page = RoomPage(
@@ -1427,30 +1353,20 @@ def main():
                 on_music=lambda: called.append("music"),
                 on_coread=lambda: called.append("coread"),
             )
-            page.pack(fill="both", expand=True)
-            root.update_idletasks()
             assert not hasattr(page, "btn_lock"), "反锁房门已移入 [门] 菜单，不应占顶栏按钮"
-            if page._use_webview:
-                from pages.room_web import _ROOM_HTML
-                assert 'name="vol" value="normal" checked disabled' in _ROOM_HTML
-                assert 'name="vol" value="whisper" disabled' in _ROOM_HTML
-                assert 'name="vol" value="shout" disabled' in _ROOM_HTML
-                assert "rad.disabled = !hasDraftSpeech;" in _ROOM_HTML, "网页音量选项应跟随发言内容启用"
-                assert 'document.getElementById("entry").addEventListener("input", updateVolumeAvailability);' in _ROOM_HTML
-                assert "text: actionTextFields.gaze.input.value.trim()" in _ROOM_HTML
-                assert "text: actionTextFields.left.input.value.trim()" in _ROOM_HTML
-                assert "text: actionTextFields.right.input.value.trim()" in _ROOM_HTML
-                assert "text: actionTextFields[side].input.value.trim()" in _ROOM_HTML
-                assert "openSelfClothingModal" in _ROOM_HTML
-                assert 'type: "wardrobe_modifier"' in _ROOM_HTML
-            else:
-                assert all(radio.instate(["disabled"]) for radio in page._volume_radios), "空白发言不能选音量"
-                page.entry.insert("1.0", "准备说一句话")
-                root.update()
-                assert all(radio.instate(["!disabled"]) for radio in page._volume_radios), "有发言内容时可选音量"
-                page.entry.delete("1.0", "end")
-                root.update()
-                assert all(radio.instate(["disabled"]) for radio in page._volume_radios), "清空发言后应禁用音量"
+            assert page._use_webview
+            from pages.room_web import _ROOM_HTML
+            assert 'name="vol" value="normal" checked disabled' in _ROOM_HTML
+            assert 'name="vol" value="whisper" disabled' in _ROOM_HTML
+            assert 'name="vol" value="shout" disabled' in _ROOM_HTML
+            assert "rad.disabled = !hasDraftSpeech;" in _ROOM_HTML, "网页音量选项应跟随发言内容启用"
+            assert 'document.getElementById("entry").addEventListener("input", updateVolumeAvailability);' in _ROOM_HTML
+            assert "text: actionTextFields.gaze.input.value.trim()" in _ROOM_HTML
+            assert "text: actionTextFields.left.input.value.trim()" in _ROOM_HTML
+            assert "text: actionTextFields.right.input.value.trim()" in _ROOM_HTML
+            assert "text: actionTextFields[side].input.value.trim()" in _ROOM_HTML
+            assert "openSelfClothingModal" in _ROOM_HTML
+            assert 'type: "wardrobe_modifier"' in _ROOM_HTML
             unchanged_volume = page._handle_web_action({
                 "type": "set_volume", "volume": "shout", "draft_text": "  "
             })
@@ -1517,19 +1433,8 @@ def main():
                 "item_id": "claudia_white_blouse", "operation": "clear", "hand": "right",
             })
 
-            if page._use_webview:
-                assert 'class="occ-bar room-occupants"' in _ROOM_HTML
-                assert "openSelfClothingModal" in _ROOM_HTML
-            else:
-                self_clicks = []
-                original_self_dialog = page._open_self_clothing_dialog
-                page._open_self_clothing_dialog = lambda: self_clicks.append(True)
-                self_chip = next(child for child in page.occ_chips.winfo_children()
-                                 if "[我]" in child.cget("text"))
-                self_chip.event_generate("<Button-1>")
-                root.update()
-                page._open_self_clothing_dialog = original_self_dialog
-                assert self_clicks == [True], "地图下方的人物列表应保留自己的衣物入口"
+            assert 'class="occ-bar room-occupants"' in _ROOM_HTML
+            assert "openSelfClothingModal" in _ROOM_HTML
 
             turn_ids = [aid for aid in page.store.occupants if aid != "user"][:2]
             test_turn_ids = []
@@ -1589,9 +1494,16 @@ def main():
             assert all("hands" in o for o in st_web["occupants"]), "网页状态里每个在场实体都要带双手状态"
             piano_hs = next(h for h in page._hotspots if h["action"] == "piano")
             book_hs = next(h for h in page._hotspots if h["action"] == "bookshelf")
-            page._on_hotspot_click(piano_hs)
-            page._on_hotspot_click(book_hs)
-            assert called == ["music", "coread"]
+            assert piano_hs and book_hs
+            assert page._handle_web_action({"type": "open_music"})["ok"]
+            deadline = _time.monotonic() + 1.0
+            while len(called) < 1 and _time.monotonic() < deadline:
+                _time.sleep(0.01)
+            assert page._handle_web_action({"type": "open_coread"})["ok"]
+            deadline = _time.monotonic() + 1.0
+            while len(called) < 2 and _time.monotonic() < deadline:
+                _time.sleep(0.01)
+            assert called == ["music", "coread"], called
 
             # 9. WebView2 本地服务状态接口与动作闭环验证（含 token 鉴权）
             if page._use_webview and page._web_server is not None:
@@ -1634,7 +1546,6 @@ def main():
                 for _ in range(100):
                     if not t.is_alive():
                         break
-                    root.update()
                     _time.sleep(0.02)
                 t.join(timeout=2)
                 assert "err" not in res_box, f"WebView2 服务请求失败: {res_box.get('err')}"
@@ -1645,7 +1556,7 @@ def main():
                 cleared = page._handle_web_action({"type": "clear_room_logs"})
                 assert cleared["ok"] and not page.store.logs and cleared["state"]["logs"] == []
         finally:
-            root.destroy()
+            page.destroy()
 
         # 10. normalize_room 不可被衣柜配装预设名覆盖，且已损坏的内置房间名在加载/同步时自愈
         import copy

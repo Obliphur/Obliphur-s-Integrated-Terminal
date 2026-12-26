@@ -65,6 +65,7 @@ class ContractModel:
         self.notify_changed = getattr(master, "notify_changed", None)
         self._visible = False
         self._joint_pick = False
+        self._cam_loading = False
         self._inv = {}
         self.P = palette()
         self.theme = theme()

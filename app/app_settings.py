@@ -11,7 +11,7 @@ import config
 import toast
 from config import RUNNING
 from i18n import tr
-from pages.widgets import cfg
+from .app_base import cfg
 
 
 class SettingsMixin:

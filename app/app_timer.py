@@ -7,7 +7,6 @@
 import os
 import sys
 import time
-import tkinter as tk
 from datetime import datetime, time as dt_time, timedelta
 
 import config
@@ -18,7 +17,7 @@ from config import (COLORS, IDLE, ON_BREAK, READY_BREAK, RUNNING,
                     compute_F, fmt_hm, fmt_ms,
                     load_json_file, save_json_file)
 from i18n import tr
-from pages.widgets import cfg
+from .app_base import cfg
 
 
 class TimerMixin:
@@ -1019,7 +1018,7 @@ class TimerMixin:
         if job is not None:
             try:
                 self.root.after_cancel(job)
-            except tk.TclError:
+            except Exception:
                 pass
             self.midnight_job = None
         now = datetime.now()

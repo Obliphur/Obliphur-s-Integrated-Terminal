@@ -4,7 +4,6 @@
 import os
 import sys
 import tempfile
-import tkinter as tk
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
@@ -744,9 +743,7 @@ def _run_main_checks():
                 self.messages.append({"role": "ai", "text": reply})
                 return ""
 
-        root = tk.Tk()
-        root.withdraw()
-        root.geometry("400x300+-32000+-32000")
+        root = None
         try:
             comm = _FakeComm()
             page = CoursePage(root, tmp, comm=comm)
@@ -1812,10 +1809,7 @@ def _run_main_checks():
             page.hide()
             page.destroy()
         finally:
-            try:
-                root.destroy()
-            except tk.TclError:
-                pass
+            pass
 
     # KaTeX / LaTeX 渲染回归检查（用 Node 执行前端 esc / _prettyTex / renderSimpleMd）
     import shutil
@@ -2577,8 +2571,7 @@ run().catch(e=>{console.error(e);process.exitCode=1});
     import json as _json_p
     assert "ensureStaticMeta" in _COURSE_HTML and "data-enable-course" in _COURSE_HTML
     with tempfile.TemporaryDirectory() as _pg_tmp:
-        _root_pg = tk.Tk()
-        _root_pg.withdraw()
+        _root_pg = None
         try:
             _pg = CoursePage(_root_pg, _pg_tmp)
             _full_sz = len(_json_p.dumps(_pg._build_web_state(), ensure_ascii=False))
@@ -2588,7 +2581,7 @@ run().catch(e=>{console.error(e);process.exitCode=1});
             assert _code_m == 200 and b"lit_meta" in _bytes_m
             assert "P03" in _pg._build_learner_summary("physics")
         finally:
-            _root_pg.destroy()
+            _pg.destroy()
 
     # 8) 连续微课流（6 科课表编译、必背 3-5 条打包同步、顺序续学/跳节/手动兜底、教师 [LESSON_PASS]+[LESSON_NOTE]、基础模式联动与跨端同步）
     from course.gaokao_rubric import parse_lesson_markers, pick_next_basic_item as _pick_basic
@@ -2773,8 +2766,7 @@ run().catch(e=>{console.error(e);process.exitCode=1});
     with tempfile.TemporaryDirectory() as _ui_tmp:
         _exited = []
         _toggled = []
-        _root_u = tk.Tk()
-        _root_u.withdraw()
+        _root_u = None
         try:
             _pgu = CoursePage(
                 _root_u, _ui_tmp,
@@ -2788,7 +2780,7 @@ run().catch(e=>{console.error(e);process.exitCode=1});
             assert "dark" in _st_theme and "name" in _st_theme and "seamless" in _st_theme
             _pgu.destroy()
         finally:
-            _root_u.destroy()
+            pass
     assert 'id="btnCourseExit"' in _COURSE_HTML and 'id="btnCourseSidebar"' in _COURSE_HTML
     from pages.course_web.styles import COURSE_HEAD_CSS as _CSS
     _css_body = _CSS.split(":root {", 1)[1].split("}", 1)[1] if ":root {" in _CSS else _CSS.split("}", 1)[1]  # 跳过 :root 默认浅色变量段

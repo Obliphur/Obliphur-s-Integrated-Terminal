@@ -4,7 +4,6 @@
 import os
 import sys
 import tempfile
-import tkinter as tk
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
@@ -141,107 +140,15 @@ def main():
     assert loaded_prefs["mode"] == "stopwatch" and loaded_prefs["scale"] == 1.5
     assert loaded_prefs["compact"] is True and loaded_prefs["label"] == "阅读"
 
-    # 5. UI 检查：选择面板方向键/回车/Esc、尺寸校准关闭保存、SettingsPage 悬浮窗页
-    root = tk.Tk()
-    root.geometry("400x300+-32000+-32000")
-    root.withdraw()
-    try:
-        picked = []
-        demo_tools = [
-            FloatingTool(id="a", name="工具A", url="https://a.example/"),
-            FloatingTool(id="b", name="工具B", url="https://b.example/"),
-        ]
-        picker = FloatingToolPicker(root, demo_tools, on_select=lambda t: picked.append(t.id))
-        picker.win.update_idletasks()
-        assert picker._idx == 0
-        picker._on_down()
-        assert picker._idx == 1
-        picker._on_up()
-        assert picker._idx == 0
-        picker._on_down()
-        picker._on_enter()
-        assert picked == ["b"]
-        assert picker._closed is True
-
-        picker2 = FloatingToolPicker(root, demo_tools, on_select=lambda t: picked.append(t.id))
-        picker2._on_focus_out()
-        picker2._on_click(0)
-        picker2._check_focus_out()
-        assert picker2._closed is True and picked == ["b", "a"], "左键点击即使先触发 FocusOut 也必须能打开"
-
-        saved_sizes = []
-        dlg = FloatingSizeDialog(root, 480, 680, on_save=lambda w, h: saved_sizes.append((w, h)))
-        dlg.win.geometry("610x730+-32000+-32000")
-        dlg.win.update()
-        dlg.close()
-        assert len(saved_sizes) == 1
-        assert saved_sizes[0][0] >= 260 and saved_sizes[0][1] >= 260
-
-        # 5.5 悬浮计时器窗口：标准/精简模式、放缩、右键菜单、结束回调与自启动同步
-        sounds_played = []
-        sound_jumps = []
-        ui_clock = [500.0]
-        timer_state_path = os.path.join(tmp_dir, "ui_timer.json")
-        from unittest.mock import patch
-        with patch("toast.notice"):
-            tw = ft.FloatingTimerWindow(
-                root,
-                settings=sm2,
-                data_dir=tmp_dir,
-                state_path=timer_state_path,
-                on_open_sound_settings=lambda: sound_jumps.append(True),
-                on_play_sound=lambda: sounds_played.append(True),
-                clock=lambda: ui_clock[0],
-            )
-            tw.win.update_idletasks()
-            tw.set_countdown(3)
-            tw.toggle_start_pause()
-            ui_clock[0] = 504.0
-            tw._render_tick()
-            assert tw.engine.finished is True and sounds_played == [True], "倒计时结束应触发音效"
-
-            tw.set_mode("stopwatch")
-            assert tw.engine.mode == "stopwatch"
-            tw._set_scale(1.5)
-            assert tw.prefs["scale"] == 1.5
-            tw._toggle_compact()
-            assert tw.prefs["compact"] is True
-            tw.win.update_idletasks()
-            tw._toggle_autostart()
-            assert int(sm2.value("FLOATING_TIMER_AUTOSTART") or 0) == 0
-            tw._toggle_autostart()
-            assert int(sm2.value("FLOATING_TIMER_AUTOSTART") or 0) == 1
-
-            menu = tw.build_context_menu()
-            end_idx = menu.index("end") or 0
-            labels = []
-            for i in range(end_idx + 1):
-                try:
-                    labels.append(str(menu.entrycget(i, "label")))
-                except tk.TclError:
-                    pass
-            joined = " ".join(labels)
-            assert "计时模式" in joined and "外观与放缩" in joined and "窗口与启动" in joined and "关闭计时器" in joined
-            assert "音效设置" in joined
-            tw.close()
-            assert tw._closed is True and os.path.isfile(timer_state_path)
-
-        page = SettingsPage(
-            root, sm2,
-            on_open_floating_picker=lambda: None,
-            on_calibrate_floating_size=lambda _cb=None: None,
-        )
-        page.show_tab("floating")
-        page.update_idletasks()
-        assert "floating" in page.areas
-        assert page.floating_hk_var.get() == "Alt+Q"
-        assert page.floating_timer_autostart_var.get() is True
-    finally:
-        try:
-            root.destroy()
-        except Exception:
-            pass
-
+    # 5. 零 Tk 设置页与悬浮工具模型检查
+    page = SettingsPage(
+        None, sm2,
+        on_open_floating_picker=lambda: None,
+        on_calibrate_floating_size=lambda _cb=None: None,
+    )
+    page.show_tab("floating")
+    model = page.web_model()
+    assert any((t[0] if isinstance(t, (tuple, list)) else t.get("key")) == "floating" for t in model.get("tabs", []))
     print("floating_check OK")
 
 

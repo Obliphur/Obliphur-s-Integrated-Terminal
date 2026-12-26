@@ -1,9 +1,7 @@
 
 
 import json
-import tkinter as tk
 import urllib.parse
-from tkinter import ttk
 from datetime import datetime, timedelta
 
 import config
@@ -11,8 +9,7 @@ import i18n
 from config import COLORS
 from i18n import tr
 from .hour_log_web import _HOUR_LOG_HTML
-from .webview2_host import call_on_ui, LocalWebServer, WebView2Host, is_webview2_available
-from .widgets import attach_smooth_scroll, cfg
+from .webview2_host import LocalWebServer, WebHostBase, call_on_ui
 
 
 # 黑雾 (MECHANICS 18.3) 时盖住的格子里的假内容: 动词 + 量词 + 名词 拼起来 (中文每个词两个字).
@@ -52,52 +49,32 @@ def fog_noise(words, at: datetime) -> str:
     return _ZH_VERBS[v % len(_ZH_VERBS)] + _ZH_QUANTS[q % len(_ZH_QUANTS)] + _ZH_NOUNS[n % len(_ZH_NOUNS)]
 
 
-class HourLogPage(tk.Frame):
+class HourLogPage(WebHostBase):
 
     def __init__(self, master, data_manager, on_text_changed=None, on_toggle=None,
                  on_open_settings=None, locked=None, split=None, fog=None, sealed=None, rest=None,
                  split_all=None, on_filled=None):
-        super().__init__(master, bg=COLORS["bg"])
+        super().__init__(master)
         self.dm = data_manager
-        # 合约 (MECHANICS 18.4): 记录封锁 —— 已经填写了的格子 (手动 / 自动) 不能再改 (开始, 结束, 内容, 现在)
         self.locked = locked or (lambda start, end, text, now: False)
-        # 细化规范: 这一小时分成两个半小时, 各填一格
         self.split = split or (lambda start: False)
-        # 黑雾: 返回这个合约的种子 (没有黑雾时 None). 除了"现在"的格子和待填写的格子, 其他格子的时间写 ???, 内容是随机字符
         self.fog = fog or (lambda: None)
-        self.rest = rest or (lambda a, b, text: False)   # 休息中没填写的格子: 黑雾不盖住, 自己填写之前一直能填 (18.4)
+        self.rest = rest or (lambda a, b, text: False)
         self.split_all = split_all or (lambda: False)
-        self.on_filled = on_filled or (lambda: None)  # 空着的格子填上了 (记录封锁另外封锁两个格子)
-        # 记录封锁: 这个格子填写后就不能再改 (开始, 结束). 这种格子只在按 Enter 并确认后才保存,
-        # 离开输入框时不保存, 写了的内容留着 (草稿), 等按 Enter
+        self.on_filled = on_filled or (lambda: None)
         self.sealed = sealed or (lambda start, end: False)
-        self._drafts = {}          # (行, 第几格) → 没保存的内容
+        self._drafts = {}
         self.on_text_changed = on_text_changed
         self.on_toggle = on_toggle
         self.on_open_settings = on_open_settings
         self.view_date = data_manager.today_date
         self.rows = {}
-        self.halves = {}           # 第 i 行的后半小时: (输入框, 内容)
-        self._split = {}           # 第 i 行此刻是不是分成了两格
-        self._destroyed = False
-        self._visible = False
-        self._use_webview = is_webview2_available()
-        self._tk_built = False
-        self._wv_host: WebView2Host | None = None
-        self._wv_loading: tk.Label | None = None
-        self._web_server: LocalWebServer | None = None
-        self._wv_show_job = None
+        self.halves = {}
+        self._split = {}
         self._scroll_seq = 0
         self._scroll_row = 0
         self._focus_cell = ""
-
-        self.bind("<Destroy>", self._on_page_destroy)
-        if self._use_webview:
-            self._build_webview()
-        else:
-            self._build()
-
-    # ---- WebView2 原生内嵌层 ----
+        self._build_webview()
 
     def _build_webview(self):
         self._web_server = LocalWebServer(
@@ -106,105 +83,21 @@ class HourLogPage(tk.Frame):
             handle_action=lambda body: self._call_on_ui(lambda: self._handle_web_action(body)),
             thread_name="oit-hourlog-web",
         )
-        self._wv_host = WebView2Host(
-            self,
-            bg=COLORS["bg"],
-            on_ready=self._on_webview_ready,
-            on_error=self._fallback_to_tk,
-        )
-        self._wv_host.pack(fill="both", expand=True)
-        self._wv_loading = tk.Label(
-            self,
-            text=tr("正在加载整点记录…"),
-            bg=COLORS["bg"],
-            fg=COLORS["text_dim"],
-            font=config.font("body"),
-        )
-        self._wv_loading.place(relx=0.5, rely=0.5, anchor="center")
 
-    def _start_webview_after_show(self):
-        self._wv_show_job = None
-        if self._destroyed or not self._visible or not self._use_webview:
-            return
-        if self._wv_host is None or self._web_server is None:
-            return
-        url = self._web_server.start()
-        self._wv_host.lift()
-        self._wv_host.start(url)
-        self._wv_host.set_visible(True)
-        self.after(120, self._sync_webview_visible)
-        self._web_server.notify("update")
-
-    def _on_webview_ready(self):
-        if self._wv_loading is not None:
-            try:
-                self._wv_loading.place_forget()
-            except tk.TclError:
-                pass
-        if self._wv_host is not None:
-            self._wv_host.set_visible(self._visible)
-            if self._visible:
-                self.after_idle(self._sync_webview_visible)
-                self.after(200, self._sync_webview_visible)
-
-    def _sync_webview_visible(self):
-        if self._destroyed or not self._use_webview or self._wv_host is None:
-            return
-        self._wv_host.sync_bounds()
-        self._wv_host.set_visible(self._visible)
-        if self._visible:
-            self._wv_host.notify_parent_moved()
-
-    def _fallback_to_tk(self, _reason: str = ""):
-        if self._destroyed or not self._use_webview:
-            return
-        self._use_webview = False
-        if self._wv_host is not None:
-            try:
-                self._wv_host.close()
-                self._wv_host.destroy()
-            except Exception:
-                pass
-            self._wv_host = None
-        if self._wv_loading is not None:
-            try:
-                self._wv_loading.destroy()
-            except Exception:
-                pass
-            self._wv_loading = None
-        if self._web_server is not None:
-            try:
-                self._web_server.stop()
-            except Exception:
-                pass
-            self._web_server = None
-        if not self._tk_built:
-            self._build()
-        self.refresh()
-
-    def _on_page_destroy(self, event=None):
-        if event is not None and event.widget is not self:
+    def destroy(self):
+        if self._destroyed:
             return
         self._destroyed = True
         self._visible = False
-        for attr in ("_wv_show_job",):
-            job = getattr(self, attr, None)
-            if job:
-                try:
-                    self.after_cancel(job)
-                except tk.TclError:
-                    pass
-                setattr(self, attr, None)
-        if self._wv_host is not None:
-            try:
-                self._wv_host.close()
-            except Exception:
-                pass
         if self._web_server is not None:
             try:
                 self._web_server.stop()
             except Exception:
                 pass
+        super().destroy()
+
+    def _on_page_destroy(self, _event=None):
+        self.destroy()
 
     def _call_on_ui(self, fn):
         return call_on_ui(self, self, fn, timeout=15.0)
@@ -354,6 +247,13 @@ class HourLogPage(tk.Frame):
             "focus_cell": self._focus_cell,
         }
 
+    def _cell(self, h: int, i: int):
+        s = self._slot_start(h)
+        if self._split.get(h):
+            a = s + timedelta(minutes=30 * i)
+            return a, a + timedelta(minutes=30)
+        return s, s + timedelta(hours=1)
+
     def _commit_text(self, h: int, i: int, raw_text: str, enter: bool = False):
         if h < 0 or h >= 24:
             return None
@@ -412,93 +312,9 @@ class HourLogPage(tk.Frame):
                 return {"ok": False, "error": str(e) or type(e).__name__}
         return {"ok": False, "error": f"unknown_action:{atype}"}
 
-    def _build(self):
-        self._tk_built = True
-        bg, card = COLORS["bg"], COLORS["bg_card"]
-
-        hdr = tk.Frame(self, bg=bg)
-        hdr.pack(fill="x", padx=28, pady=(18, 4))
-
-        left = tk.Frame(hdr, bg=bg)
-        left.pack(side="left", fill="x", expand=True, anchor="nw")
-        tk.Label(
-            left, text=tr("📝  整点记录"), bg=bg, fg=COLORS["text"],
-            font=config.font("h1", bold=True)
-        ).pack(anchor="w")
-
-        right = tk.Frame(hdr, bg=bg)
-        right.pack(side="right", anchor="ne", pady=(2, 0))
-        self.lbl_state = tk.Label(
-            right, text="", bg=bg, font=config.font("body", bold=True)
-        )
-        self.lbl_state.pack(side="right", padx=(8, 0))
-        self.btn_settings = ttk.Button(
-            right, text=tr("⚙  设置"), command=self._open_settings
-        )
-        self.btn_settings.pack(side="right")
-
-        self.lbl_date = tk.Label(
-            self, text="", bg=bg, fg=COLORS["accent"],
-            font=config.font("body", bold=True), anchor="w"
-        )
-        self.lbl_date.pack(fill="x", padx=28, pady=(8, 6))
-
-        body = tk.Frame(self, bg=bg, highlightbackground=COLORS["border"], highlightthickness=1)
-        body.pack(fill="both", expand=True, padx=26, pady=(0, 18))
-        self.canvas = tk.Canvas(body, bg=bg, highlightthickness=0, height=270, yscrollincrement=30)
-        sb = ttk.Scrollbar(body, orient="vertical")
-        self.canvas.configure(yscrollcommand=sb.set)
-        sb.pack(side="right", fill="y")
-        self.canvas.pack(side="left", fill="both", expand=True)
-        self.inner = tk.Frame(self.canvas, bg=bg)
-        self.win = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
-        self._scroller = attach_smooth_scroll(self.canvas, sb, self.inner, self.win)
-        self.inner.bind("<MouseWheel>", self._on_wheel, add="+")
-
-        # 第 i 行 = 以 i:00 结束的那一小时 (左边写起点); 最上面一行是昨天 23:00–24:00.
-        for h in range(24):
-            row = tk.Frame(self.inner, bg=bg)
-            row.pack(fill="x", padx=10, pady=2)
-            lbl = tk.Label(
-                row, text="", width=18, anchor="w", bg=bg, fg=COLORS["text_dim"],
-                font=config.font("body", bold=True)
-            )
-            lbl.pack(side="left")
-            var = tk.StringVar()
-            ent = tk.Entry(
-                row, textvariable=var, font=config.font("body"), relief="flat",
-                bg=card, fg=COLORS["text"], insertbackground=COLORS["text"],
-                disabledbackground=bg, disabledforeground=COLORS["text_dim"],
-                highlightthickness=1, highlightbackground=COLORS["border"],
-                highlightcolor=COLORS.get("input_focus", COLORS["accent"])
-            )
-            ent.pack(side="left", fill="x", expand=True, ipady=4)
-            ent.bind("<Return>", lambda e, h=h: self._on_return(h))
-            ent.bind("<KP_Enter>", lambda e, h=h: self._on_return(h))
-            ent.bind("<FocusOut>", lambda e, h=h: self._commit(h))
-            # 细化规范时的后半小时 (平时不显示)
-            var2 = tk.StringVar()
-            ent2 = tk.Entry(
-                row, textvariable=var2, font=config.font("body"), relief="flat",
-                bg=card, fg=COLORS["text"], insertbackground=COLORS["text"],
-                disabledbackground=bg, disabledforeground=COLORS["text_dim"],
-                highlightthickness=1, highlightbackground=COLORS["border"],
-                highlightcolor=COLORS.get("input_focus", COLORS["accent"])
-            )
-            ent2.bind("<Return>", lambda e, h=h: self._on_return(h, 1))
-            ent2.bind("<KP_Enter>", lambda e, h=h: self._on_return(h, 1))
-            ent2.bind("<FocusOut>", lambda e, h=h: self._commit(h, 1))
-            for w in (row, lbl, ent, ent2):
-                w.bind("<MouseWheel>", self._on_wheel, add="+")
-            self.rows[h] = (lbl, ent, var)
-            self.halves[h] = (ent2, var2)
-
     def _open_settings(self):
         if self.on_open_settings:
             self.on_open_settings()
-
-    def _on_wheel(self, e):
-        return self._scroller.on_wheel(e)
 
     def _slot_start(self, row: int) -> datetime:
         """第 row 行对应那一小时的开始时刻(数据按开始时刻存)."""
@@ -515,155 +331,12 @@ class HourLogPage(tk.Frame):
             return self.dm.get_half_text(s.strftime('%Y-%m-%d'), s.hour, half)
         return self.dm.get_hour_text(s.strftime('%Y-%m-%d'), s.hour)
 
-    def _scroll_to(self, row: int):
-        self.update_idletasks()
-        total = max(1, len(self.rows))
-        row = min(max(row, 0), total - 1)
-        self._scroller.moveto(max(0, row - 2) / float(total))
-
-    def _on_return(self, h: int, i: int = 0):
-        if self._commit(h, i, enter=True) is False:
-            return "break"                         # 没确认: 留在输入框里
-        self.canvas.focus_set()
-        return "break"
-
-    def _cell(self, h: int, i: int):
-        s = self._slot_start(h)
-        if self._split.get(h):
-            a = s + timedelta(minutes=30 * i)
-            return a, a + timedelta(minutes=30)
-        return s, s + timedelta(hours=1)
-
-    def _commit(self, h: int, i: int = 0, enter: bool = False):
-        ent, var = (self.rows[h][1], self.rows[h][2]) if i == 0 else self.halves[h]
-        if str(ent.cget("state")) == "disabled":
-            return None
-        text = var.get().strip()
-        split = self._split.get(h)
-        if text != self._get(h, i if split else None):
-            a, b = self._cell(h, i)
-            if text and self.sealed(a, b):
-                # 记录封锁 (MECHANICS 18.4): 填写后就不能再改 —— 只有按 Enter 并确认才保存
-                if not enter:
-                    self._drafts[(h, i)] = var.get()
-                    return None
-                import toast
-                if not toast.ask(tr("确认修改这个格子吗?") + "\n" + tr("记录封锁: 填写后就不能再修改了.") + "\n\n" + text,
-                                 title=tr("确认修改"), ok_text=tr("确认修改")):
-                    self._drafts[(h, i)] = var.get()
-                    return False
-            self._drafts.pop((h, i), None)
-            was = self._get(h, i if split else None)
-            s = self._slot_start(h)
-            if split:
-                self.dm.set_half_text(s.strftime('%Y-%m-%d'), s.hour, i, text)
-            else:
-                self.dm.set_hour_text(s.strftime('%Y-%m-%d'), s.hour, text)
-            if self.on_text_changed:
-                self.on_text_changed()
-            if text and not str(was or "").strip():
-                self.on_filled()
-            self.refresh()
-
-
     def refresh(self):
         if self._destroyed:
             return
-        if self._use_webview:
-            self.view_date = self.dm.today_date
-            if self._visible and self._web_server is not None:
-                self._web_server.notify("update")
-            return
-        if not self._tk_built:
-            return
-        now = datetime.now()
         self.view_date = self.dm.today_date
-        enabled = bool(self.dm.hour_enabled)
-
-        cfg(self.lbl_state,
-            text=tr("当前: {state}").format(state=tr("开启") if enabled else tr("关闭_状态")),
-            fg=COLORS["success"] if enabled else COLORS["text_dim"]
-        )
-        cfg(self.lbl_date,
-            text=tr("{date}(今天)").format(date=self.view_date)
-                 + ("" if enabled else tr("   ·  记录已关闭"))
-        )
-
-        awaiting = self.dm.awaiting_slot()
-        focused = self.focus_get()
-        try:
-            seed = self.fog()                   # 黑雾时是开始合约时抽好的假内容编号
-        except Exception:
-            seed = None
-        pending = []                                # 不再封锁 (合约结束了) 的格子里留着的草稿: 直接保存
-        for h, (lbl, ent, var) in self.rows.items():
-            start = self._slot_start(h)
-            end = start + timedelta(hours=1)
-            ent2, var2 = self.halves[h]
-            split = self.split(start)
-            if not split and seed is not None and self.split_all()                     and not (start <= now < end or (awaiting is not None and start <= awaiting < end)):
-                split = True                        # 细化规范 + 黑雾: 盖住的行也都分成两格 (只是显示)
-            if split != self._split.get(h):
-                self._split[h] = split
-                if split:
-                    ent2.pack(side="left", fill="x", expand=True, ipady=4, padx=(6, 0))
-                else:
-                    ent2.pack_forget()
-            if split:
-                mid = start + timedelta(minutes=30)
-                cells = [(ent, var, start, mid, self._get(h, 0)), (ent2, var2, mid, end, self._get(h, 1))]
-            else:
-                cells = [(ent, var, start, end, self._get(h))]
-            locked = False
-            shown = False                           # 黑雾时这一行有没有露出来的格子
-            for i, (e, v, a, b, text) in enumerate(cells):
-                wait = awaiting is not None and a <= awaiting < b
-                hidden = seed is not None and not (a <= now < b or wait or self.rest(a, b, text))   # 黑雾: 只露出"现在"、待填写的和休息中没填写的格子
-                shown = shown or not hidden
-                if hidden:
-                    noise = fog_noise(seed, a)
-                    if v.get() != noise:
-                        v.set(noise)
-                    cfg(e, state="disabled", highlightbackground=COLORS["border"])
-                    continue
-                draft = self._drafts.get((h, i))
-                if draft is not None and (text or not draft.strip()):
-                    self._drafts.pop((h, i), None)            # 已经有内容了 (例如同步来的) / 草稿清空了: 不再留草稿
-                    draft = None
-                shown_text = draft if draft is not None else text
-                if draft is not None and not self.sealed(a, b):
-                    pending.append((h, i))
-                if focused is not e and v.get() != shown_text:
-                    v.set(shown_text)
-                done = b <= now
-                lock = self.locked(a, b, text, now)     # 记录封锁另外封锁的格子: 还没结束的也锁着
-                lock = lock or self.dm.is_fixed_auto(text, f"{start.strftime('%Y-%m-%d')}/{start.hour}")   # 睡眠 / 上学 / 工作 / 外出 / 休息 的自动内容不能改
-                locked = locked or lock
-                cfg(e, state="normal" if (enabled and done and not lock) else "disabled")
-                cfg(e, highlightbackground=COLORS["accent"] if wait else COLORS["border"])
-            ended = end <= now or (split and start + timedelta(minutes=30) <= now)
-
-            is_wait = awaiting is not None and start <= awaiting < end
-            is_now = enabled and start <= now < end
-            if seed is None or shown:
-                label = tr("昨日 23:00") if h == 0 else f"{start.hour:02d}:00"   # 左边写这一小时的起点
-            else:
-                label = "???"
-            if seed is not None and not shown:
-                pass
-            elif is_now:
-                label += tr("   ◂ 现在")
-            elif is_wait:
-                label += tr("   ◂ 待填写")
-            elif locked:
-                label += "   🔒"
-            cfg(lbl,
-                text=label,
-                fg=COLORS["accent"] if (is_wait or is_now) else
-                   (COLORS["text"] if (enabled and ended and not locked) else COLORS["text_dim"])
-            )
-        for h, i in pending:
-            self.after_idle(self._commit, h, i)
+        if self._web_server is not None:
+            self._web_server.notify("update")
 
     def show(self):
         self._visible = True
@@ -671,34 +344,16 @@ class HourLogPage(tk.Frame):
         now = datetime.now().replace(minute=0, second=0, microsecond=0)
         self.view_date = self.dm.today_date
         row = min(max(self._row_of(aw if aw else now), 0), 23)
-        if self._use_webview:
-            self._scroll_seq += 1
-            self._scroll_row = row
-            if aw:
-                split = self.split(self._slot_start(row))
-                self._focus_cell = f"{row}:{1 if (split and aw.minute >= 30) else 0}"
-            else:
-                self._focus_cell = ""
-            if self._wv_show_job is not None:
-                try:
-                    self.after_cancel(self._wv_show_job)
-                except tk.TclError:
-                    pass
-            self._wv_show_job = self.after(60, self._start_webview_after_show)
-            self.refresh()
-            return
+        self._scroll_seq += 1
+        self._scroll_row = row
+        if aw:
+            split = self.split(self._slot_start(row))
+            self._focus_cell = f"{row}:{1 if (split and aw.minute >= 30) else 0}"
+        else:
+            self._focus_cell = ""
+        if self._web_server is not None:
+            self._web_server.start()
         self.refresh()
-        self._scroll_to(row)
-        if aw and row in self.rows:
-            (self.halves[row][0] if self._split.get(row) and aw.minute >= 30 else self.rows[row][1]).focus_set()
 
     def hide(self):
         self._visible = False
-        if self._wv_show_job is not None:
-            try:
-                self.after_cancel(self._wv_show_job)
-            except tk.TclError:
-                pass
-            self._wv_show_job = None
-        if self._wv_host is not None:
-            self._wv_host.set_visible(False)

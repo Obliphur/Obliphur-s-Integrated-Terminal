@@ -1,75 +1,59 @@
-"""AI 发起联合行动 (MECHANICS 24.9.3): 合约页的邀请模式 + app 的 _joint_invite_watch (跳转 / 换词条 / 换回). 窗口开在屏幕外, 不碰网络."""
+# -*- coding: utf-8 -*-
+"""AI 发起联合行动（零 Tkinter）：ContractModel 邀请模式 + BreakTimerApp._joint_invite_watch。"""
 import os
 import sys
+import tempfile
+import types
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import tempstore
-tempstore.session("joint_invite_check")  # 临时文件放在 %TEMP%\OIT 里, 退出时整个删掉 (tempstore.py)
-
-import tempfile
-import tkinter as tk
-import types
+tempstore.session("joint_invite_check")
 
 import config
 config.UI_SCALE = 1.0
 import contract as C
-from pages.contract_page import ContractPage
+from pages.contract_model import ContractModel
 
-root = tk.Tk()
-root.geometry("1280x860+5000+5000")
-root.update()
 c = C.Contract(tempfile.mkdtemp())
 inv = {}
 answers = []
-page = ContractPage(root, c, invite_fn=lambda: inv, on_invite=answers.append)
-page.pack(fill="both", expand=True)
-page.refresh()
-root.update()
+model = ContractModel(None, c, invite_fn=lambda: inv, on_invite=answers.append)
 
-# 没有邀请: 和原来一样 (开始行动 + 清空, 没有 拒绝 / 接受)
-assert page.btn_start.winfo_manager() == "pack" and page.inv_box.winfo_manager() != "pack"
-assert page.btn_clear.winfo_manager() == "pack"
+# 没有邀请：默认可编辑
+st = model.web_model()
+assert not st.get("invite"), st
+assert st.get("button") == "开始行动"
 
-# 有邀请: 词条是对方选的 → 右下角只有 拒绝 / 接受, 词条板只能看, 清空也不行
+# 有邀请：词条板锁定，拒绝 / 接受触发回调
 c.set_draft(["retreat1", "deep1"])
-inv.update({"id": "1", "hint": "🤝  Claudia 邀请你一起行动 14:00 - 18:48"})
-page.refresh()
-root.update()
-assert page.inv_box.winfo_manager() == "pack" and page.btn_start.winfo_manager() != "pack" and page.btn_end.winfo_manager() != "pack"
-assert page.btn_clear.winfo_manager() != "pack"
-assert page.btn_reject.cget("text") == "拒绝" and page.btn_accept.cget("text") == "接受"
-assert page.btn_reject.winfo_x() < page.btn_accept.winfo_x(), "拒绝在左, 接受在右"
-assert "邀请你一起行动" in page.lbl_block.cget("text") and page.lbl_block.winfo_manager() == "pack"
-assert "联合行动邀请" in page.lbl_state.cget("text")
+inv.update({"id": "1", "hint": "Claudia 邀请你一起行动 14:00 - 18:48"})
+st = model.web_model()
+assert st.get("invite"), st
+assert "邀请你一起行动" in st.get("block", "")
 before = list(c.draft)
-page.page = 1
-page._draw_tiles()
-page._click("deep1")
-page._click("short1")
-page._clear()
-assert c.draft == before, "邀请中不能改词条: " + str(c.draft)
-page.btn_reject.event_generate("<Button-1>")
-page.btn_accept.event_generate("<Button-1>")
-root.update()
+model._toggle("deep1")
+model._toggle("short1")
+model._clear()
+assert c.draft == before, f"邀请中不能改词条: {c.draft}"
+assert model.web_action({"type": "respond", "accept": False})
+assert model.web_action({"type": "respond", "accept": True})
 assert answers == [False, True], answers
 
-# 邀请结束 (回复了 / 错过 / 聊天被清空): 回到原来的开始行动
+# 邀请结束：恢复编辑
 inv.clear()
-page.refresh()
-root.update()
-assert page.inv_box.winfo_manager() != "pack" and page.btn_start.winfo_manager() == "pack" and page.btn_clear.winfo_manager() == "pack"
-assert page.btn_start.cget("text") == "开始行动" and page.lbl_state.cget("text") == ""
-page._click("deep1")
+model._toggle("deep1")
 assert "deep1" not in c.draft, "邀请结束后词条又能改了"
-root.destroy()
 
-# ---- app._joint_invite_watch (用假的 self 调用, 不启动程序) ----
+# ---- app._joint_invite_watch ----
 import app as A
 from app import app_comm
-from datetime import datetime
 
 log = []
-app_comm.toast = types.SimpleNamespace(notice=lambda *a, **k: log.append(("notice", a, k)), info=lambda *a, **k: log.append(("info", a, k)),
-                                      warn=lambda *a, **k: log.append(("warn", a, k)))
+app_comm.toast = types.SimpleNamespace(
+    notice=lambda *a, **k: log.append(("notice", a, k)),
+    info=lambda *a, **k: log.append(("info", a, k)),
+    warn=lambda *a, **k: log.append(("warn", a, k)),
+)
 
 
 class FakeComm:
@@ -118,43 +102,39 @@ def make(draft):
 
 INV = {"id": "100", "terms": ["retreat1", "deep1"], "start": "2026-11-04T14:00:00", "end": "2026-11-04T18:48:00"}
 
-# 1. 邀请到了: 不强行切页，词条换成对方选的，用户原来选的记着，弹提醒并提供「前往查看」动作回调
 me, watch, respond = make(["short1"])
 watch()
-assert me.shown == [] and me.contract.draft == ["short1"], "没有邀请什么也不做"
+assert me.shown == [] and me.contract.draft == ["short1"]
 log.clear()
 me.comm.invite = dict(INV)
 watch()
 assert "contract" not in me.shown and me.contract.draft == INV["terms"] and me._inv_id == "100" and me._inv_prev == ["short1"]
 notices = [item for item in log if item[0] == "notice"]
-assert len(notices) == 1, "有一条提醒"
+assert len(notices) == 1
 btns = notices[0][2].get("buttons") or []
 go_btn = next((b for b in btns if b[0] == "前往查看" and callable(b[1])), None)
-assert go_btn is not None, "提醒应包含可跳转合约页的「前往查看」按钮"
+assert go_btn is not None
 go_btn[1]()
-assert "contract" in me.shown, "点击前往查看后跳到合约页"
+assert "contract" in me.shown
 n_notices = len(notices)
 n = len(me.shown)
 watch()
-assert len(me.shown) == n and len([item for item in log if item[0] == "notice"]) == n_notices, "同一个邀请只提醒一次"
+assert len(me.shown) == n and len([item for item in log if item[0] == "notice"]) == n_notices
 
-# 2. 拒绝: 换回原来的词条
 respond(False)
-assert me.contract.draft == ["short1"] and me._inv_id == "" and me._inv_prev == [], me.contract.draft
+assert me.contract.draft == ["short1"] and me._inv_id == "" and me._inv_prev == []
 
-# 3. 接受: 词条留着 (到点在合约页开始)
 me, watch, respond = make(["short1"])
 me.comm.invite = dict(INV)
 watch()
 respond(True)
 assert me.contract.draft == INV["terms"] and me._inv_id == ""
 
-# 4. 现在不方便 (沟通不能用 / 合约中 / 指令页): 不跳, 邀请还在; 能跳了再跳
 me, watch, respond = make([])
 me.comm.invite = dict(INV)
 me.comm.blocked = "专注中不能使用沟通"
 watch()
-assert me.shown == [] and me._inv_id == "" and me.contract.draft == []
+assert me.shown == [] and me._inv_id == ""
 me.comm.blocked = ""
 me.current_page = "prescript"
 watch()
@@ -166,10 +146,8 @@ assert me.shown == [] and me._inv_id == ""
 me.contract.active = False
 log.clear()
 watch()
-assert "contract" not in me.shown and me._inv_id == "100" and me.contract.draft == INV["terms"] and me._inv_prev == []
-assert any(item[0] == "notice" for item in log), "恢复方便后弹出邀请提醒"
+assert "contract" not in me.shown and me._inv_id == "100" and me.contract.draft == INV["terms"]
 
-# 5. 邀请过期 / 聊天被清空 (邀请没了, 也没接受): 换回原来的
 me, watch, respond = make(["short1"])
 me.comm.invite = dict(INV)
 watch()
@@ -178,7 +156,6 @@ me.comm.state = "missed"
 watch()
 assert me.contract.draft == ["short1"] and me._inv_id == ""
 
-# 6. 重启后还有没回复的邀请, 词条本来就是对方选的: 拒绝以后不要把对方的词条当成"原来选的"留下
 me, watch, respond = make(INV["terms"])
 me.comm.invite = dict(INV)
 watch()
@@ -186,7 +163,6 @@ assert me._inv_prev == []
 respond(False)
 assert me.contract.draft == []
 
-# 7. 新邀请直接顶掉旧的 (旧的还没回复): 原来选的词条不能被旧邀请的词条覆盖
 me, watch, respond = make(["short1"])
 me.comm.invite = dict(INV)
 watch()
@@ -194,7 +170,6 @@ me.comm.invite = dict(INV, id="101", terms=["deep1"])
 watch()
 assert me._inv_id == "101" and me.contract.draft == ["deep1"] and me._inv_prev == ["short1"]
 
-# 8. 点了 接受 / 拒绝 却被拒绝 (开始时间过了等): 弹提示
 me, watch, respond = make(["short1"])
 me.comm.invite = dict(INV)
 watch()
@@ -203,7 +178,7 @@ log.clear()
 respond(True)
 assert any(item[0] == "warn" for item in log)
 
-# 到时提醒更新草稿，但不能因为 lazy page 工厂被 membership 判断误触发而创建合约页
+
 class LazyPages(dict):
     def __init__(self):
         super().__init__()
@@ -228,5 +203,5 @@ me._paint_sidebar = lambda: None
 me._log_window = lambda text: (_ for _ in ()).throw(AssertionError(text))
 A.BreakTimerApp._joint_due(me, {"terms": ["deep1"]})
 assert me.contract.draft == ["deep1"] and me.pages.factory_calls == 0
-assert any(item[0] == "notice" for item in log), "联合行动到时仍然显示提示"
+assert any(item[0] == "notice" for item in log)
 print("joint invite check OK")

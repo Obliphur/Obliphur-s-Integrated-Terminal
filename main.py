@@ -153,17 +153,10 @@ def main():
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Obliphur.OIT")
         except Exception:
             pass
-    import tkinter as tk
-    root = tk.Tk()
-    _prev_tk_err = root.report_callback_exception
-
-    def _tk_hook(exc_type, exc_value, exc_tb):
-        _write_crash("TK_CALLBACK", exc_type, exc_value, exc_tb)
-        _prev_tk_err(exc_type, exc_value, exc_tb)
-
-    root.report_callback_exception = _tk_hook
+    from win32_shell import Win32WebViewWindow
+    root = Win32WebViewWindow(title="OIT")
     app = BreakTimerApp(root)
-    root.mainloop()
+    root.run()
     if secure:
         continuity.end_session(config.app_data_dir())      # 正常退出: 删掉运行标记
     if getattr(app, "restart_requested", False):   # 重置 / 更新后: 以全新状态重新打开

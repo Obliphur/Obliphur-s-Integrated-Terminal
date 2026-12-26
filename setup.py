@@ -4,7 +4,7 @@ OIT 安装程序 (MECHANICS.md 16.4)
 release 里的 setup.exe 就是这个文件用 PyInstaller 打包出来的 (release.py 做, 程序文件打成 payload.zip 一起放进 exe).
 运行 setup.exe:
   1. 要管理员权限 (写 Program Files 和注册表; OIT 本身也要管理员);
-  2. 检查依赖: OIT 需要 Python 3.10+ (带 tkinter). 电脑上没有就从 python.org 下载官方安装包 (核对数字签名是 Python Software Foundation 才运行),
+  2. 检查依赖: OIT 需要 Python 3.10+. 电脑上没有就从 python.org 下载官方安装包 (核对数字签名是 Python Software Foundation 才运行),
      静默装一份 (所有用户, 不改 PATH, 不抢 .py 的关联); pywin32 和蓝牙 MIDI 支持用 pip 按需安装;
   3. 把程序文件复制到安装位置 (默认 C:\\Program Files\\OIT; 同一个位置再装一遍 = 升级, 数据不动) 并预编译;
   4. 注册成系统里的软件 (registration.py): 设置 → 应用 里有 OIT, 卸载按钮运行 uninstall.py; 可选桌面 / 开始菜单快捷方式;
@@ -56,7 +56,7 @@ LOG_FILE = os.path.join(tempstore.root(), "setup", "oit-setup.log")      # 日�
 # 不进安装包的东西 (和 updater.SKIP_DIRS 一致, 再加上只在开发时用的)
 SKIP_TOP = {"Android version", "personas", ".git", ".github", "__pycache__", ".vscode", ".idea", "_review", "build", "dist"}
 SKIP_FILES = {".gitignore", ".gitattributes", "setup.py", "make_icon.py", "closed_test.bat"}
-PYTHON_CHECK = ("import sys, tkinter, sqlite3, ssl, ctypes, winreg, json, socket, http.server; "
+PYTHON_CHECK = ("import sys, sqlite3, ssl, ctypes, winreg, json, socket, http.server; "
                 "print(sys.version_info[0], sys.version_info[1], sys.executable)")
 
 TEXT = {
@@ -71,19 +71,19 @@ TEXT = {
     "install": ("安装", "Install"),
     "close": ("关闭", "Close"),
     "cancel": ("取消", "Cancel"),
-    "intro": ("将安装 Obliphur's Integrated Terminal {v}.\n需要 Python {p}+ (带 tkinter); 电脑上没有的话会从 python.org 下载安装官方版本.",
-              "This installs Obliphur's Integrated Terminal {v}.\nIt needs Python {p}+ (with tkinter); if missing, the official build is downloaded from python.org."),
+    "intro": ("将安装 Obliphur's Integrated Terminal {v}.\n需要 Python {p}+ ; 电脑上没有的话会从 python.org 下载安装官方版本.",
+              "This installs Obliphur's Integrated Terminal {v}.\nIt needs Python {p}+; if missing, the official build is downloaded from python.org."),
     "running": ("OIT 正在运行. 关闭 OIT 会断开 / 恢复网络, 请先在 OIT 里退出 (升级可以用设置里的\"检查更新\"), 再运行安装程序.",
                 "OIT is running. Closing it toggles the network, so exit OIT first (to upgrade, use Check for updates in its settings), then run setup again."),
     "git": ("这个文件夹是 git 仓库 (开发版本), 不能装在这里.", "This folder is a git repository (a development checkout); cannot install here."),
     "step_check": ("检查 Python …", "Checking Python …"),
     "py_found": ("Python {v}: {p}", "Python {v}: {p}"),
-    "py_missing": ("没有找到 Python {p}+ (带 tkinter), 从 python.org 下载 {v} …", "Python {p}+ (with tkinter) not found; downloading {v} from python.org …"),
+    "py_missing": ("没有找到 Python {p}+ , 从 python.org 下载 {v} …", "Python {p}+ not found; downloading {v} from python.org …"),
     "py_download": ("下载 Python 安装包 {n}%", "Downloading the Python installer {n}%"),
     "py_sig": ("核对安装包的数字签名 …", "Verifying the installer's signature …"),
     "py_badsig": ("安装包的数字签名不是 Python Software Foundation, 已放弃.", "The installer is not signed by Python Software Foundation; aborted."),
     "py_install": ("安装 Python (几分钟) …", "Installing Python (a few minutes) …"),
-    "py_fail": ("没能安装 Python ({e}). 请手动安装 Python {p}+ (勾选 tcl/tk) 后再运行安装程序.", "Could not install Python ({e}). Install Python {p}+ (with tcl/tk) yourself and run setup again."),
+    "py_fail": ("没能安装 Python ({e}). 请手动安装 Python {p}+ 后再运行安装程序.", "Could not install Python ({e}). Install Python {p}+ yourself and run setup again."),
     "step_pip": ("安装可选依赖库 pywin32 …", "Installing optional library pywin32 …"),
     "step_bluetooth_midi": ("安装 Windows 蓝牙 MIDI 支持 …", "Installing Windows Bluetooth MIDI support …"),
     "bluetooth_midi_fail": ("蓝牙 MIDI 支持没装上 (普通 MIDI 输入仍可用).", "Bluetooth MIDI support was not installed; other MIDI inputs remain available."),
@@ -279,7 +279,7 @@ def dir_size_kb(path: str) -> int:
 # ---------- Python ----------
 
 def python_info(python: str, run=subprocess.run):
-    """能用就返回 (主版本, 次版本, 真实路径), 否则 None (版本太低 / 没有 tkinter / 是个 Microsoft Store 的空壳 ……)."""
+    """能用就返回 (主版本, 次版本, 真实路径), 否则 None (版本太低 / 是个 Microsoft Store 的空壳 ……)."""
     if not python or not os.path.isfile(python):
         return None
     try:
@@ -582,98 +582,165 @@ def run_silent(opts: dict) -> int:
 
 
 def run_gui(opts: dict):
-    import tkinter as tk
-    from tkinter import filedialog, ttk
+    """零 Tkinter 安装向导（基于 Win32WebViewWindow + LocalWebServer）。"""
+    import json
+    from pages.webview2_host import LocalWebServer
+    from win32_shell import Win32WebViewWindow
+    import win32_dialogs
+
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
     except Exception:
         pass
-    root = tk.Tk()
-    root.title(t("title"))
-    try:
-        root.iconbitmap(default=os.path.join(getattr(sys, "_MEIPASS", HERE), "oit.ico"))
-    except Exception:
-        pass
-    root.geometry("640x470")
-    root.resizable(False, False)
-    q = queue.Queue()
     try:
         version = payload_version(payload_path())
     except Exception:
         version = "?"
-    pad = {"padx": 16}
-    ttk.Label(root, text=t("intro", v=version, p="%d.%d" % MIN_PYTHON), justify="left", wraplength=600).pack(anchor="w", pady=(14, 8), **pad)
-    row = ttk.Frame(root)
-    row.pack(fill="x", pady=(0, 6), **pad)
-    ttk.Label(row, text=t("dir")).pack(side="left")
-    var_dir = tk.StringVar(value=opts["dir"] or DEFAULT_DIR)
-    ttk.Entry(row, textvariable=var_dir, width=52).pack(side="left", padx=8)
-    ttk.Button(row, text=t("browse"), command=lambda: var_dir.set(os.path.normpath(filedialog.askdirectory(initialdir=var_dir.get()) or var_dir.get()))).pack(side="left")
-    v_desktop, v_start = tk.BooleanVar(value=opts["desktop"]), tk.BooleanVar(value=opts["start"])
-    v_pip, v_bluetooth_midi, v_run = (
-        tk.BooleanVar(value=opts["pip"]), tk.BooleanVar(value=opts["bluetooth_midi"]), tk.BooleanVar(value=True)
+
+    state = {
+        "dir": opts.get("dir") or DEFAULT_DIR,
+        "desktop": bool(opts.get("desktop", True)),
+        "start": bool(opts.get("start", True)),
+        "pip": bool(opts.get("pip", True)),
+        "bluetooth_midi": bool(opts.get("bluetooth_midi", False)),
+        "run": True,
+        "busy": False,
+        "done": False,
+        "ok": None,
+        "logs": [],
+        "intro": t("intro", v=version, p="%d.%d" % MIN_PYTHON),
+    }
+    lock = threading.Lock()
+    html = r"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>OIT Setup</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%;background:#f5f4ed;color:#1f302b;font-family:"Microsoft YaHei UI","Segoe UI",sans-serif;font-size:13.5px}
+  body{display:flex;flex-direction:column;padding:18px 20px;gap:10px}
+  .intro{line-height:1.5;white-space:pre-wrap}
+  .row{display:flex;gap:8px;align-items:center}
+  input[type=text]{flex:1;border:1px solid #d8ded0;background:#fffef9;border-radius:8px;padding:7px 10px;font:inherit}
+  .opts{display:flex;flex-direction:column;gap:5px}
+  label{display:flex;gap:8px;align-items:center;cursor:pointer}
+  pre{flex:1;overflow:auto;background:#fffef9;border:1px solid #d8ded0;border-radius:8px;padding:10px;font-family:Consolas,monospace;font-size:12px;white-space:pre-wrap}
+  .foot{display:flex;justify-content:flex-end;gap:8px}
+  button{border:1px solid #d8ded0;background:#fffef9;color:#1f302b;border-radius:8px;padding:7px 16px;font:inherit;cursor:pointer}
+  button.primary{background:#243d33;border-color:#243d33;color:#fffdf3;font-weight:600}
+  button:disabled{opacity:.45;cursor:not-allowed}
+</style></head><body>
+  <div id="intro" class="intro"></div>
+  <div class="row"><input id="dir" type="text" /><button id="browseBtn">浏览…</button></div>
+  <div class="opts">
+    <label><input id="desktop" type="checkbox" /> 桌面快捷方式</label>
+    <label><input id="start" type="checkbox" /> 开始菜单快捷方式</label>
+    <label><input id="pip" type="checkbox" /> 安装可选依赖库 pywin32</label>
+    <label><input id="bt" type="checkbox" /> 安装蓝牙 MIDI 支持</label>
+    <label><input id="run" type="checkbox" /> 安装完成后打开 OIT</label>
+  </div>
+  <pre id="log"></pre>
+  <div class="foot"><button id="cancelBtn">取消</button><button class="primary" id="goBtn">安装</button></div>
+<script>
+const TOKEN=__TOKEN__;
+async function post(b){return (await fetch('/api/action?token='+encodeURIComponent(TOKEN),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)})).json();}
+function render(s){
+  document.getElementById('intro').textContent=s.intro||'';
+  const dir=document.getElementById('dir'); if(document.activeElement!==dir) dir.value=s.dir||'';
+  document.getElementById('desktop').checked=!!s.desktop;
+  document.getElementById('start').checked=!!s.start;
+  document.getElementById('pip').checked=!!s.pip;
+  document.getElementById('bt').checked=!!s.bluetooth_midi;
+  document.getElementById('run').checked=!!s.run;
+  const log=document.getElementById('log'); log.textContent=(s.logs||[]).join('\n'); log.scrollTop=log.scrollHeight;
+  const go=document.getElementById('goBtn');
+  go.disabled=!!s.busy;
+  go.textContent=s.done?'关闭':'安装';
+}
+async function load(){const j=await (await fetch('/api/state?token='+encodeURIComponent(TOKEN))).json();if(j&&j.ok)render(j.state);}
+document.getElementById('browseBtn').onclick=async()=>{await post({type:'browse',dir:document.getElementById('dir').value});load();};
+document.getElementById('cancelBtn').onclick=()=>post({type:'close'});
+document.getElementById('goBtn').onclick=async()=>{
+  await post({type:'go',dir:document.getElementById('dir').value,desktop:document.getElementById('desktop').checked,start:document.getElementById('start').checked,pip:document.getElementById('pip').checked,bluetooth_midi:document.getElementById('bt').checked,run:document.getElementById('run').checked});
+  load();
+};
+load(); setInterval(load, 250);
+</script></body></html>"""
+
+    win_ref = {"win": None}
+    srv = None
+
+    def _state():
+        with lock:
+            return dict(state, logs=list(state["logs"]))
+
+    def _action(body):
+        act = str(body.get("type") or "")
+        if act == "browse":
+            picked = win32_dialogs.pick_directory(title=t("dir"), initialdir=str(body.get("dir") or state["dir"]))
+            if picked:
+                with lock:
+                    state["dir"] = os.path.normpath(picked)
+            return {"ok": True}
+        if act == "close":
+            if win_ref["win"] is not None:
+                win_ref["win"].destroy()
+            return {"ok": True}
+        if act == "go":
+            with lock:
+                if state["done"]:
+                    if win_ref["win"] is not None:
+                        win_ref["win"].destroy()
+                    return {"ok": True}
+                if state["busy"]:
+                    return {"ok": True}
+                state.update(
+                    busy=True,
+                    dir=str(body.get("dir") or DEFAULT_DIR),
+                    desktop=bool(body.get("desktop")),
+                    start=bool(body.get("start")),
+                    pip=bool(body.get("pip")),
+                    bluetooth_midi=bool(body.get("bluetooth_midi")),
+                    run=bool(body.get("run")),
+                )
+                o = dict(opts, dir=state["dir"], desktop=state["desktop"], start=state["start"],
+                         pip=state["pip"], bluetooth_midi=state["bluetooth_midi"], run=state["run"])
+            last = {"n": -1}
+            def log(s):
+                with lock:
+                    state["logs"].append(str(s))
+                if srv is not None:
+                    srv.notify("update")
+            def progress(n):
+                if n // 10 != last["n"]:
+                    last["n"] = n // 10
+                    log(t("py_download", n=n))
+            def work():
+                ok = True
+                try:
+                    install(o, log, progress)
+                except Exception as e:
+                    ok = False
+                    log(t("failed", e=e))
+                with lock:
+                    state.update(busy=False, done=True, ok=ok)
+                if srv is not None:
+                    srv.notify("update")
+            threading.Thread(target=work, daemon=True).start()
+            return {"ok": True}
+        return {"ok": False}
+
+    srv = LocalWebServer(
+        html_provider=lambda tok: html.replace("__TOKEN__", json.dumps(tok)),
+        get_state=_state,
+        handle_action=_action,
+        thread_name="oit-setup-web",
     )
-    for text, var in ((t("desktop"), v_desktop), (t("start"), v_start), (t("pywin32"), v_pip),
-                      (t("bluetooth_midi"), v_bluetooth_midi), (t("run"), v_run)):
-        ttk.Checkbutton(root, text=text, variable=var).pack(anchor="w", **pad)
-    bar = ttk.Progressbar(root, mode="indeterminate", length=600)
-    bar.pack(pady=(10, 4), **pad)
-    txt = tk.Text(root, height=10, state="disabled", wrap="word", relief="flat", bg="#f4f4f4")
-    txt.pack(fill="both", expand=True, pady=(0, 6), **pad)
-    btns = ttk.Frame(root)
-    btns.pack(fill="x", pady=(0, 12), **pad)
-    go = ttk.Button(btns, text=t("install"))
-    go.pack(side="right")
-    ttk.Button(btns, text=t("cancel"), command=root.destroy).pack(side="right", padx=8)
-
-    def append(s):
-        txt.configure(state="normal")
-        txt.insert("end", s + "\n")
-        txt.see("end")
-        txt.configure(state="disabled")
-
-    def pump():
-        try:
-            while True:
-                kind, val = q.get_nowait()
-                if kind == "log":
-                    append(val)
-                elif kind == "done":
-                    bar.stop()
-                    bar.configure(mode="determinate", value=100 if val else 0)
-                    go.configure(text=t("close"), state="normal", command=root.destroy)
-        except queue.Empty:
-            pass
-        root.after(100, pump)
-
-    def start():
-        go.configure(state="disabled")
-        bar.start(12)
-        o = dict(opts, dir=var_dir.get(), desktop=v_desktop.get(), start=v_start.get(), pip=v_pip.get(),
-                 bluetooth_midi=v_bluetooth_midi.get(), run=v_run.get())
-        last = {"n": -1}
-
-        def log(s):
-            q.put(("log", s))
-
-        def progress(n):
-            if n // 10 != last["n"]:
-                last["n"] = n // 10
-                q.put(("log", t("py_download", n=n)))
-
-        def work():
-            ok = True
-            try:
-                install(o, log, progress)
-            except Exception as e:
-                ok = False
-                log(t("failed", e=e))
-            q.put(("done", ok))
-        threading.Thread(target=work, daemon=True).start()
-
-    go.configure(command=start)
-    pump()
-    root.mainloop()
+    url = srv.start()
+    win = Win32WebViewWindow(title=t("title"), width=640, height=500, resizable=False, on_close=srv.stop)
+    win_ref["win"] = win
+    ico = os.path.join(getattr(sys, "_MEIPASS", HERE), "oit.ico")
+    if os.path.isfile(ico):
+        win.set_icon(ico)
+    win.navigate(url)
+    win.run()
 
 
 def main(argv=None):

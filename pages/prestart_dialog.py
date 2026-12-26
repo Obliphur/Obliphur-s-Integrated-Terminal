@@ -1,196 +1,199 @@
-"""提前启动: 挑至多两个程序 (仅 PC, 见 MECHANICS 20).
+# -*- coding: utf-8 -*-
+"""提前启动选择弹窗（零 Tkinter，基于 pages.web_modal）。"""
 
-一个 Toplevel: 上面搜索框 + "打开文件管理器" (它只负责把程序加进清单), 中间是程序清单 ——
-点一行只是**选中 / 取消选中** (最多两个), 每行右边的 ✕ 把程序从清单里去掉;
-下面 "已选 n/2" 和 取消 / 确定. 点确定才开始 (app 那边启动它们).
-"""
+from __future__ import annotations
 
+import json
 import os
-import tkinter as tk
-from tkinter import ttk
+from typing import Callable
 
-import config
 import prestart
 import toast
-from config import COLORS
+import win32_dialogs
 from i18n import tr
-from .widgets import ScrollArea
+from . import web_modal
+
+_HTML = r"""<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>提前启动</title>
+<style>
+  :root { __VARS__ }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; background: var(--bg); color: var(--text);
+    font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif; font-size: 13.5px; }
+  body { display: flex; flex-direction: column; padding: 16px 18px; gap: 10px; }
+  .head { font-size: 16px; font-weight: 700; }
+  .toolbar { display: flex; gap: 8px; align-items: center; }
+  .toolbar input { flex: 1; border: 1px solid var(--border); background: var(--card); color: var(--text);
+    border-radius: 8px; padding: 7px 10px; font: inherit; font-size: 13px; outline: none; }
+  .list { flex: 1; overflow-y: auto; border: 1px solid var(--border); border-radius: 10px;
+    background: var(--card); padding: 6px; display: flex; flex-direction: column; gap: 4px; }
+  .row { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 8px;
+    border: 1px solid var(--border); cursor: pointer; user-select: none; }
+  .row.on { background: var(--accent-fill); border-color: var(--accent-fill); color: var(--on-accent); }
+  .row .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row .rm { border: 0; background: transparent; color: inherit; font-weight: 700; cursor: pointer;
+    padding: 2px 8px; border-radius: 6px; opacity: 0.72; }
+  .row .rm:hover { opacity: 1; background: rgba(220,38,38,.2); }
+  .empty { padding: 18px; color: var(--dim); text-align: center; }
+  .foot { display: flex; align-items: center; gap: 8px; }
+  .count { flex: 1; color: var(--dim); font-size: 12.5px; }
+  button.btn { border: 1px solid var(--border); background: var(--card); color: var(--text);
+    border-radius: 8px; padding: 7px 14px; font: inherit; font-size: 13px; cursor: pointer; }
+  button.primary { background: var(--accent-fill); border-color: var(--accent-fill); color: var(--on-accent); font-weight: 600; }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+</style>
+</head>
+<body>
+  <div class="head">提前启动</div>
+  <div class="toolbar">
+    <input id="q" type="text" placeholder="搜索程序名或 exe…" />
+    <button class="btn" id="browseBtn">选择程序…</button>
+  </div>
+  <div id="list" class="list"></div>
+  <div class="foot">
+    <span id="count" class="count"></span>
+    <button class="btn" id="cancelBtn">取消</button>
+    <button class="btn primary" id="okBtn" disabled>确定</button>
+  </div>
+<script>
+const TOKEN = __TOKEN__;
+let st = { shown: [], picked: [], limit: 2, query: '' };
+async function post(body) {
+  const r = await fetch('/api/action?token=' + encodeURIComponent(TOKEN), {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
+  });
+  return r.json();
+}
+function render(s) {
+  st = s;
+  const q = document.getElementById('q');
+  if (document.activeElement !== q && q.value !== (s.query || '')) q.value = s.query || '';
+  const list = document.getElementById('list');
+  list.replaceChildren();
+  if (!s.shown.length) {
+    const e = document.createElement('div');
+    e.className = 'empty'; e.textContent = '没有匹配的程序。';
+    list.appendChild(e);
+  } else {
+    for (const a of s.shown) {
+      const on = s.picked.includes(a.exe);
+      const row = document.createElement('div');
+      row.className = 'row' + (on ? ' on' : '');
+      row.onclick = async () => { await post({ type: 'toggle', exe: a.exe }); fetchState(); };
+      const sp = document.createElement('span');
+      sp.className = 'name';
+      sp.textContent = (on ? '✓ ' : '') + a.name + ' (' + a.exe + ')' + (a.running ? ' · 正在运行' : '');
+      const rm = document.createElement('button');
+      rm.className = 'rm'; rm.textContent = '✕';
+      rm.onclick = async (ev) => {
+        ev.stopPropagation();
+        await post({ type: 'remove', exe: a.exe, name: a.name });
+        fetchState();
+      };
+      row.append(sp, rm);
+      list.appendChild(row);
+    }
+  }
+  document.getElementById('count').textContent = '已选 ' + s.picked.length + '/' + s.limit;
+  document.getElementById('okBtn').disabled = !s.picked.length;
+}
+async function fetchState() {
+  const r = await fetch('/api/state?token=' + encodeURIComponent(TOKEN));
+  const j = await r.json();
+  if (j && j.ok) render(j.state);
+}
+document.getElementById('q').oninput = async (ev) => {
+  await post({ type: 'filter', query: ev.target.value });
+  fetchState();
+};
+document.getElementById('browseBtn').onclick = async () => { await post({ type: 'browse' }); fetchState(); };
+document.getElementById('cancelBtn').onclick = () => post({ type: 'cancel' });
+document.getElementById('okBtn').onclick = () => post({ type: 'ok' });
+fetchState();
+</script>
+</body>
+</html>
+"""
 
 
-class PrestartDialog(tk.Toplevel):
-    """程序清单: 最多选 limit 个. on_done(apps) 在点"确定"时调用."""
+class PrestartDialog:
+    """提前启动程序清单选择窗（零 Tk；保留 toggle / remove / add_item / close 方法）。"""
 
-    def __init__(self, master, apps, on_done=None, limit: int = 2, store=None):
-        super().__init__(master, bg=COLORS["bg"], highlightbackground=COLORS["accent"],
-                         highlightthickness=2)
-        self.title(tr("⏩  提前启动"))
-        self.resizable(False, True)
-        self.attributes("-topmost", True)
+    def __init__(self, master, apps, on_done: Callable | None = None, limit: int = 2, store=None, *, open_window: bool = True):
+        self.master = master
         self.apps = [dict(a) for a in (apps or [])]
         self.on_done = on_done
-        self.store = store               # prestart.ListStore: 添加 / 删除都存档, 下次打开还在
+        self.store = store
         self.limit = max(1, int(limit))
-        self.shown = []
-        self.picked = []                 # 选中的 exe (按选中的先后, 最多 limit 个)
-        self._build()
+        self.query = ""
+        self.shown: list[dict] = []
+        self.picked: list[str] = []
+        self._ctrl = None
+        self._closed = False
         self._filter("")
-        self.protocol("WM_DELETE_WINDOW", self.close)
-        self.bind("<Escape>", lambda e: self.close())
-        self.update_idletasks()
-        w, h = max(560, self.winfo_reqwidth()), self.winfo_reqheight()
-        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
-        self.geometry(f"{w}x{h}+{max(0, (sw - w) // 2)}+{max(0, (sh - h) // 3)}")
+        if open_window:
+            self._ctrl = web_modal.open_custom_window(
+                title=tr("提前启动"),
+                html_provider=lambda tok: _HTML.replace("__VARS__", web_modal.theme_css_vars()).replace("__TOKEN__", json.dumps(tok)),
+                get_state=self._state,
+                handle_action=self._action,
+                width=580,
+                height=480,
+                topmost=True,
+                on_close=self._mark_closed,
+                thread_name="oit-prestart-dlg",
+            )
 
-    def _build(self):
-        bg = COLORS["bg"]
-        card = COLORS["bg_card"]
-        body = tk.Frame(self, bg=bg)
-        body.pack(fill="both", expand=True, padx=20, pady=16)
+    def _mark_closed(self):
+        self._closed = True
 
-        tk.Label(body, text=tr("⏩  提前启动"), bg=bg, fg=COLORS["text"],
-                 font=config.font("h2", bold=True), anchor="w").pack(fill="x")
-        tk.Label(body, text=tr("挑至多 {n} 个程序: 点确定后有 3 分钟可以先操作, "
-                               "之后窗口藏起来、静音; 结束专注时再放出来.",
-                               n=self.limit),
-                 bg=bg, fg=COLORS["text_dim"], font=config.font("small"), anchor="w",
-                 justify="left", wraplength=config.scaled(560)).pack(fill="x", pady=(2, 2))
-        tk.Label(body, text=tr("休息中直接开始下一轮专注时, 上一段的提前启动会原样接着 "
-                               "(不再给 3 分钟); 这些程序只在专注期间无条件联网, "
-                               "休息 / 结束后照常按名单判定."),
-                 bg=bg, fg=COLORS["text_dim"], font=config.font("small"), anchor="w",
-                 justify="left", wraplength=config.scaled(560)).pack(fill="x", pady=(0, 10))
+    def winfo_exists(self) -> bool:
+        return not self._closed
 
-        row = tk.Frame(body, bg=bg)
-        row.pack(fill="x")
-        tk.Label(row, text=tr("搜索"), bg=bg, fg=COLORS["text_dim"],
-                 font=config.font("small")).pack(side="left")
-        self.var = tk.StringVar()
-        ent = ttk.Entry(row, textvariable=self.var, width=28)
-        ent.pack(side="left", padx=(6, 0), fill="x", expand=True)
-        self.var.trace_add("write", lambda *_: self._filter(self.var.get()))
-        # 清单里没有的程序: 打开文件管理器自己挑 (.exe / .lnk) —— 只负责加进清单
-        ttk.Button(row, text=tr("📂  打开文件管理器"),
-                   command=self._browse).pack(side="left", padx=(8, 0))
-
-        frame = tk.Frame(body, bg=card, highlightbackground=COLORS["border"], highlightthickness=1)
-        frame.pack(fill="both", expand=True, pady=(8, 8))
-        self.area = ScrollArea(frame, height=config.scaled(330), bg=card)
-        self.area.pack(fill="both", expand=True, padx=2, pady=2)
-        self.rows_host = self.area.inner
-
-        foot = tk.Frame(body, bg=bg)
-        foot.pack(fill="x")
-        self.lbl_count = tk.Label(foot, text="", bg=bg, fg=COLORS["text_dim"],
-                                  font=config.font("small"))
-        self.lbl_count.pack(side="left")
-        self.btn_ok = ttk.Button(foot, text=tr("确定"), style="Accent.TButton", command=self._ok)
-        self.btn_ok.pack(side="right")
-        ttk.Button(foot, text=tr("取消"), command=self.close).pack(side="right", padx=(0, 8))
-
-    # ---- 清单 / 选中 / 移除 ----
+    def lift(self):
+        win = (self._ctrl or {}).get("win")
+        if win is not None:
+            win.lift()
 
     def _filter(self, text: str):
-        text = str(text or "").strip().lower()
-        self.shown = [a for a in self.apps
-                      if not text or text in a["name"].lower() or text in str(a["exe"]).lower()]
-        self.picked = [e for e in self.picked if e in {a["exe"] for a in self.apps}]
-        self._render()
+        self.query = str(text or "")
+        q = self.query.strip().lower()
+        self.shown = [
+            a for a in self.apps
+            if not q or q in str(a.get("name") or "").lower() or q in str(a.get("exe") or "").lower()
+        ]
+        valid = {a["exe"] for a in self.apps}
+        self.picked = [e for e in self.picked if e in valid]
 
-    def _render(self):
-        """按当前清单重画每一行 (选中 / 未选中两种样子) —— 点一行只切换选中, 不启动."""
-        card, accent = COLORS["bg_card"], COLORS["accent"]
-        on_accent = COLORS["on_accent"]
-        for w in self.rows_host.winfo_children():
-            w.destroy()
-        if not self.shown:
-            tk.Label(self.rows_host, text=tr("没有匹配的程序."), bg=card, fg=COLORS["text_dim"],
-                     font=config.font("body"), anchor="w").pack(anchor="w", padx=10, pady=10)
-            self.area.bind_children()            # 整条栏都能滚 (不只是右边那一条滚动条)
-            self._update_foot()
-            return
-        for app in self.shown:
-            exe = app["exe"]
-            on = exe in self.picked
-            fg = on_accent if on else COLORS["text"]
-            row_bg = accent if on else card
-            row = tk.Frame(self.rows_host, bg=row_bg,
-                           highlightbackground=COLORS["border"], highlightthickness=1)
-            row.pack(fill="x", padx=4, pady=2)
-            text = ("✓  " if on else "     ") + app["name"] + f"  ({exe})"
-            if app.get("running"):
-                text += "  ·  " + tr("正在运行")
-            lbl = tk.Label(row, text=text, bg=row_bg, fg=fg, anchor="w",
-                           font=config.font("body"))
-            lbl.pack(side="left", fill="x", expand=True, padx=(8, 0), pady=6)
-            rm = tk.Button(row, text="✕", relief="flat", bd=0, padx=8, pady=2,
-                           bg=row_bg, fg=on_accent if on else COLORS["text_dim"],
-                           activebackground=COLORS["danger"] if on else COLORS["border"],
-                           activeforeground=on_accent if on else COLORS["text"],
-                           font=config.font("body", bold=True), cursor="hand2",
-                           command=lambda e=exe, n=app["name"]: self._confirm_remove(e, n))
-            rm.pack(side="right", padx=(4, 6))
-            for w in (row, lbl):
-                w.bind("<Button-1>", lambda e, x=exe: self.toggle(x))
-        self.area.bind_children()                # 整条栏都能滚 (不只是右边那一条滚动条)
-        self._update_foot()
-
-    def _update_foot(self):
-        n = len(self._selected())
-        self.lbl_count.config(text=tr("已选 {n}/{m}", n=n, m=self.limit))
-        self.btn_ok.config(state="normal" if n else "disabled")
-
-    def _selected(self) -> list:
+    def _selected(self) -> list[dict]:
         by = {a["exe"]: a for a in self.apps}
         return [by[e] for e in self.picked if e in by]
 
     def toggle(self, exe: str):
-        """点一行: 选中 / 取消选中. 已经选了两个时, 先放开最早选的那个."""
+        """选中 / 取消选中；超出上限时释放最早选中的项。"""
         if exe in self.picked:
             self.picked.remove(exe)
         else:
             self.picked.append(exe)
             if len(self.picked) > self.limit:
                 self.picked.pop(0)
-        self._render()
-
-    def _confirm_remove(self, exe: str, name: str):
-        """点击行尾 ✕ 删除程序前进行二次确认。"""
-        if not toast.ask(
-            tr("确定从提前启动清单中移除「{name}」吗？").format(name=name),
-            title=tr("移除程序"), ok_text=tr("移除"), danger=True
-        ):
-            return
-        self.remove(exe)
+        self._notify()
 
     def remove(self, exe: str):
-        """点行右边的 ✕: 把这个程序从清单里去掉了."""
+        """从清单中移除程序。"""
         self.apps = [a for a in self.apps if a["exe"] != exe]
         if self.store is not None:
             self.store.remove(exe)
         if exe in self.picked:
             self.picked.remove(exe)
-        self._filter(self.var.get())
-
-    # ---- 打开文件管理器自己挑程序 (只负责加进清单) ----
-
-    def _browse(self):
-        from tkinter import filedialog, messagebox
-        path = filedialog.askopenfilename(
-            parent=self, title=tr("打开文件管理器查找程序"),
-            filetypes=[(tr("程序"), "*.exe"), (tr("快捷方式"), "*.lnk"),
-                       (tr("所有文件"), "*.*")])
-        if not path:
-            return
-        item = prestart.program_from_path(path)
-        if item is None:
-            messagebox.showwarning(
-                tr("不是正常的程序"),
-                tr("这个文件不能提前启动: {p}", p=os.path.basename(path)), parent=self)
-            return
-        self.add_item(item)
+        self._filter(self.query)
+        self._notify()
 
     def add_item(self, item: dict):
-        """加进清单 (不自动选中); 已经在清单里就只把它选中."""
+        """添加新程序到清单；已在清单中则直接选中。"""
         exe = str(item.get("exe") or "")
         if not exe:
             return
@@ -201,20 +204,75 @@ class PrestartDialog(tk.Toplevel):
         self.apps.append(dict(item))
         if self.store is not None:
             self.store.add(item)
-        self.var.set("")                     # 清掉搜索, 保证新加的那条看得见
         self._filter("")
-        self.area.canvas.yview_moveto(1.0)
+        self._notify()
+
+    def _notify(self):
+        if self._ctrl and callable(self._ctrl.get("notify")):
+            self._ctrl["notify"]()
+
+    def _state(self) -> dict:
+        return {"shown": self.shown, "picked": list(self.picked), "limit": self.limit, "query": self.query}
+
+    def _browse(self):
+        path = win32_dialogs.open_file(
+            title=tr("选择程序"),
+            filetypes=[(tr("程序"), "*.exe"), (tr("快捷方式"), "*.lnk"), (tr("所有文件"), "*.*")],
+            parent=self.master,
+        )
+        if not path:
+            return
+        item = prestart.program_from_path(path)
+        if item is None:
+            win32_dialogs.msg_warn(
+                tr("这个文件不能提前启动: {p}", p=os.path.basename(path)),
+                title=tr("无法添加"),
+                parent=self.master,
+            )
+            return
+        self.add_item(item)
+
+    def _action(self, body: dict, ctrl: dict) -> dict:
+        t = str(body.get("type") or "")
+        if t == "filter":
+            self._filter(body.get("query") or "")
+            return {"ok": True}
+        if t == "toggle":
+            self.toggle(str(body.get("exe") or ""))
+            return {"ok": True}
+        if t == "remove":
+            exe = str(body.get("exe") or "")
+            name = str(body.get("name") or exe)
+            if toast.ask(tr("确定从提前启动清单中移除「{name}」吗？").format(name=name),
+                         title=tr("移除程序"), ok_text=tr("移除"), danger=True):
+                self.remove(exe)
+            return {"ok": True}
+        if t == "browse":
+            self._browse()
+            return {"ok": True}
+        if t == "ok":
+            sel = self._selected()
+            if sel:
+                self.close()
+                if callable(self.on_done):
+                    self.on_done(sel)
+            return {"ok": True}
+        if t == "cancel":
+            self.close()
+            return {"ok": True}
+        return {"ok": False}
 
     def _ok(self):
         sel = self._selected()
         if not sel:
             return
         self.close()
-        if self.on_done:
+        if callable(self.on_done):
             self.on_done(sel)
 
     def close(self):
-        try:
-            self.destroy()
-        except Exception:
-            pass
+        self._closed = True
+        if self._ctrl and callable(self._ctrl.get("close")):
+            self._ctrl["close"]()
+
+    destroy = close

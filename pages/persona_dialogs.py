@@ -1,305 +1,367 @@
 # -*- coding: utf-8 -*-
-"""设置 → 沟通里查看简介与创建人设的弹窗。"""
+"""人设简介查看与 AI 创建人设弹窗（零 Tkinter，基于 pages.web_modal）。"""
 
-import queue
+from __future__ import annotations
+
+import json
 import threading
-import tkinter as tk
-from tkinter import ttk
 
 import ai_assist
-import config
 from comm import comm_author
-from config import COLORS
 from i18n import tr
-from .widgets import Modal, ScrollArea, wrap_label
+from . import web_modal
+
+_PROFILE_HTML = r"""<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>人设简介</title>
+<style>
+  :root { __VARS__ }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; background: var(--bg); color: var(--text);
+    font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif; font-size: 13.5px; }
+  body { display: flex; flex-direction: column; padding: 18px 20px; gap: 12px; }
+  .txt { flex: 1; overflow-y: auto; background: var(--card); border: 1px solid var(--border);
+    border-radius: 10px; padding: 14px; line-height: 1.6; white-space: pre-wrap; }
+  .foot { display: flex; justify-content: flex-end; }
+  button { border: 1px solid var(--border); background: var(--accent-fill); color: var(--on-accent);
+    border-radius: 8px; padding: 7px 16px; font: inherit; font-weight: 600; cursor: pointer; }
+</style>
+</head>
+<body>
+  <div id="txt" class="txt"></div>
+  <div class="foot"><button id="closeBtn">关闭</button></div>
+<script>
+const TOKEN = __TOKEN__;
+fetch('/api/state?token=' + encodeURIComponent(TOKEN)).then(r => r.json()).then(j => {
+  if (j && j.ok) document.getElementById('txt').textContent = j.state.text || '';
+});
+document.getElementById('closeBtn').onclick = () => fetch('/api/action?token=' + encodeURIComponent(TOKEN), {
+  method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ type: 'close' })
+});
+</script>
+</body>
+</html>
+"""
 
 
-def _text(parent, height, value="", fill="x", expand=False):
-    row = tk.Frame(parent, bg=COLORS["bg"])
-    row.pack(fill=fill, expand=expand, pady=(2, 8))
-    box = tk.Text(row, height=height, width=1, wrap="word", font=config.font("body"),
-                  bg=COLORS["bg_card"], fg=COLORS["text"], insertbackground=COLORS["text"])
-    bar = ttk.Scrollbar(row, orient="vertical", command=box.yview)
-    box.configure(yscrollcommand=bar.set)
-    bar.pack(side="right", fill="y")
-    box.pack(side="left", fill="both", expand=True)
-    box.insert("1.0", value)
-    return box
-
-
-def open_profile(parent, text):
-    dlg = Modal(parent, tr("人设简介"), min(620, parent.winfo_screenwidth() - 40), 330)
-    box = _text(dlg.body, 1, text or tr("当前人设还没有简介。"), fill="both", expand=True)
-    box.configure(state="disabled")
-    ttk.Button(dlg.buttons, text=tr("关闭"), command=dlg.cancel).pack(side="right")
-
-
-def create_persona(parent, comm):
-    dlg = Modal(parent, tr("创建人设"), min(780, parent.winfo_screenwidth() - 40),
-                min(740, parent.winfo_screenheight() - 80))
-    area = ScrollArea(dlg.body)
-    area.pack(fill="both", expand=True)
-    body = area.inner
-    drafts = queue.Queue()
-    status = tk.Label(body, bg=COLORS["bg"], fg=COLORS["text"], justify="left", anchor="w",
-                      font=config.font("small"))
-    wrap_label(status)
-
-    def label(container, key):
-        tk.Label(container, text=tr(key), bg=COLORS["bg"], fg=COLORS["text"],
-                 font=config.font("body"), anchor="w").pack(fill="x")
-
-    tip = tk.Label(body, text=tr("提示：编写人设时可以引用外部网站进行参考（比如萌娘百科）。"),
-                   bg=COLORS["bg"], fg=COLORS["text_dim"], font=config.font("small"),
-                   justify="left", anchor="w")
-    wrap_label(tip)
-    tip.pack(fill="x", pady=(0, 8))
-
-    label(body, "人设名称")
-    name = ttk.Entry(body)
-    name.pack(fill="x", pady=(2, 8))
-
-    label(body, "生成详略")
-    mode_var = tk.StringVar(value="detailed")
-    mode_row = tk.Frame(body, bg=COLORS["bg"])
-    mode_row.pack(fill="x", pady=(2, 8))
-    rb_det = ttk.Radiobutton(mode_row, text=tr("详细（面面俱到）"), value="detailed", variable=mode_var)
-    rb_bri = ttk.Radiobutton(mode_row, text=tr("简略（基础人设 + 轻范例）"), value="brief", variable=mode_var)
-    rb_det.pack(side="left", padx=(0, 14))
-    rb_bri.pack(side="left")
-
-    label(body, "亲密动作最高开放程度（V+ / BURST / 确立关系后）")
-    intimacy_var = tk.IntVar(value=comm_author.intimacy_level_index(comm_author.DEFAULT_INTIMACY_LEVEL))
-    intimacy_card = tk.Frame(body, bg=COLORS["bg_card"], padx=10, pady=8)
-    intimacy_card.pack(fill="x", pady=(2, 8))
-
-    slider_row = tk.Frame(intimacy_card, bg=COLORS["bg_card"])
-    slider_row.pack(fill="x")
-    intimacy_title = tk.Label(slider_row, text="", bg=COLORS["bg_card"], fg=COLORS["accent"],
-                              font=config.font("body", bold=True), anchor="w")
-    intimacy_title.pack(side="left")
-
-    intimacy_desc = tk.Label(intimacy_card, text="", bg=COLORS["bg_card"], fg=COLORS["text"],
-                             font=config.font("small"), justify="left", anchor="w")
-    wrap_label(intimacy_desc)
-    intimacy_fit = tk.Label(intimacy_card, text="", bg=COLORS["bg_card"], fg=COLORS["text_dim"],
-                            font=config.font("small"), justify="left", anchor="w")
-    wrap_label(intimacy_fit)
-    intimacy_summary = tk.Label(intimacy_card, text=tr(comm_author.INTIMACY_MODEL_SUMMARY),
-                                bg=COLORS["bg_card"], fg=COLORS["text_dim"],
-                                font=config.font("small"), justify="left", anchor="w")
-    wrap_label(intimacy_summary)
-
-    consent_var = tk.BooleanVar(value=False)
-    consent_chk = ttk.Checkbutton(
-        intimacy_card, text=tr(comm_author.CONSENT_MODE_LABEL), variable=consent_var,
+def open_profile(_parent, text: str):
+    web_modal.open_custom_window(
+        title=tr("人设简介"),
+        html_provider=lambda tok: _PROFILE_HTML.replace("__VARS__", web_modal.theme_css_vars()).replace("__TOKEN__", json.dumps(tok)),
+        get_state=lambda: {"text": text or tr("当前人设还没有简介。")},
+        handle_action=lambda b, c: (c["close"](), {"ok": True})[1] if b.get("type") == "close" else {"ok": True},
+        width=600,
+        height=360,
+        block=False,
+        thread_name="oit-profile-dlg",
     )
-    consent_hint = tk.Label(
-        intimacy_card, text=tr(comm_author.CONSENT_MODE_HINT),
-        bg=COLORS["bg_card"], fg=COLORS["text_dim"],
-        font=config.font("small"), justify="left", anchor="w",
-    )
-    wrap_label(consent_hint)
 
-    def _current_intimacy():
-        idx = max(0, min(len(comm_author.INTIMACY_LEVELS) - 1, int(intimacy_var.get())))
-        return comm_author.INTIMACY_LEVELS[idx]
 
-    def _sync_intimacy(_val=None):
-        info = _current_intimacy()
-        intimacy_title.configure(text=tr(info.title))
-        intimacy_desc.configure(text=tr(info.description))
-        intimacy_fit.configure(text=tr(info.model_fit))
-        if info.level in comm_author.CONSENT_MODE_LEVELS:
-            consent_chk.configure(state="normal")
-        else:
-            consent_var.set(False)
-            consent_chk.configure(state="disabled")
+_CREATE_HTML = r"""<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>创建人设</title>
+<style>
+  :root { __VARS__ }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; background: var(--bg); color: var(--text);
+    font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif; font-size: 13.5px; }
+  body { display: flex; flex-direction: column; padding: 16px 18px; gap: 10px; }
+  .scroll { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding-right: 4px; }
+  label.lbl { font-size: 12.5px; color: var(--dim); font-weight: 600; display: block; margin-bottom: 3px; }
+  input[type=text], textarea {
+    width: 100%; border: 1px solid var(--border); background: var(--card); color: var(--text);
+    border-radius: 8px; padding: 7px 10px; font: inherit; outline: none;
+  }
+  textarea { min-height: 90px; resize: vertical; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 6px; }
+  .row { display: flex; gap: 14px; align-items: center; }
+  .tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+  .tab { padding: 5px 10px; border: 1px solid var(--border); background: var(--card); border-radius: 7px; cursor: pointer; font-size: 12.5px; }
+  .tab.active { background: var(--accent-fill); border-color: var(--accent-fill); color: var(--on-accent); font-weight: 600; }
+  .status { font-size: 12.5px; color: var(--dim); white-space: pre-wrap; min-height: 18px; }
+  .foot { display: flex; justify-content: flex-end; gap: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+  button { border: 1px solid var(--border); background: var(--card); color: var(--text);
+    border-radius: 8px; padding: 7px 14px; font: inherit; cursor: pointer; }
+  button.primary { background: var(--accent-fill); border-color: var(--accent-fill); color: var(--on-accent); font-weight: 600; }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+</style>
+</head>
+<body>
+  <div id="phase1" class="scroll">
+    <div><label class="lbl">人设名称</label><input id="name" type="text" /></div>
+    <div class="row">
+      <label><input type="radio" name="mode" value="detailed" checked /> 详细（面面俱到）</label>
+      <label><input type="radio" name="mode" value="brief" /> 简略（基础人设 + 轻范例）</label>
+    </div>
+    <div class="card">
+      <label class="lbl">亲密动作最高开放程度</label>
+      <div id="intTitle" style="font-weight:700;color:var(--accent)"></div>
+      <input id="intScale" type="range" min="0" max="0" step="1" value="0" />
+      <div id="intDesc" class="status"></div>
+      <div id="intFit" class="status"></div>
+      <label id="consentWrap" style="display:flex;gap:8px;align-items:center;margin-top:4px">
+        <input id="consent" type="checkbox" /> <span id="consentLbl"></span>
+      </label>
+    </div>
+    <div><label class="lbl">创作要求</label><textarea id="req"></textarea></div>
+    <div><label class="lbl">人设简介（可手写，留空由 AI 生成）</label><textarea id="manual" style="min-height:64px"></textarea></div>
+  </div>
+  <div id="phase2" class="scroll" style="display:none">
+    <div id="tabs" class="tabs"></div>
+    <textarea id="editor" style="flex:1;min-height:260px;font-family:Consolas,monospace;font-size:12.5px"></textarea>
+    <div class="row">
+      <textarea id="revIn" style="min-height:54px;flex:1" placeholder="输入修改意见，让 AI 调整…"></textarea>
+      <button id="revBtn">发送修改</button>
+    </div>
+  </div>
+  <div id="status" class="status"></div>
+  <div class="foot">
+    <button id="cancelBtn">取消</button>
+    <button class="primary" id="submitBtn">生成草稿</button>
+  </div>
+<script>
+const TOKEN = __TOKEN__;
+const FILE_KEYS = [
+  ['persona','主人设 (.txt)'], ['background','背景 (_background.txt)'],
+  ['example','范例 (_example.txt)'], ['templates','模板 (_templates.json)'],
+  ['profile','简介 (_profile.txt)'], ['wardrobe','衣柜 (_wardrobe.txt)'],
+];
+let st = null, curTab = 'persona', draft = {};
+async function post(body) {
+  const r = await fetch('/api/action?token=' + encodeURIComponent(TOKEN), {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
+  });
+  return r.json();
+}
+function syncIntimacy() {
+  if (!st || !st.levels) return;
+  const idx = Number(document.getElementById('intScale').value || 0);
+  const info = st.levels[idx] || st.levels[0];
+  document.getElementById('intTitle').textContent = info.title;
+  document.getElementById('intDesc').textContent = info.desc;
+  document.getElementById('intFit').textContent = info.fit;
+  const cb = document.getElementById('consent');
+  cb.disabled = !info.allow_consent;
+  if (!info.allow_consent) cb.checked = false;
+}
+function renderTabs() {
+  const box = document.getElementById('tabs'); box.replaceChildren();
+  FILE_KEYS.forEach(([k, label]) => {
+    const b = document.createElement('button');
+    b.className = 'tab' + (k === curTab ? ' active' : '');
+    b.textContent = label;
+    b.onclick = () => {
+      draft[curTab] = document.getElementById('editor').value;
+      curTab = k;
+      document.getElementById('editor').value = draft[k] || '';
+      renderTabs();
+    };
+    box.appendChild(b);
+  });
+}
+function render(s) {
+  st = s;
+  const sc = document.getElementById('intScale');
+  if (sc.max !== String((s.levels || []).length - 1)) {
+    sc.max = String(Math.max(0, (s.levels || []).length - 1));
+    sc.value = String(s.default_level_idx || 0);
+    document.getElementById('consentLbl').textContent = s.consent_label || '';
+  }
+  syncIntimacy();
+  document.getElementById('status').textContent = s.status || '';
+  const p2 = s.phase === 2;
+  document.getElementById('phase1').style.display = p2 ? 'none' : 'flex';
+  document.getElementById('phase2').style.display = p2 ? 'flex' : 'none';
+  if (p2 && s.draft && (!draft._ver || draft._ver !== s.draft_ver)) {
+    draft = { ...s.draft, _ver: s.draft_ver };
+    document.getElementById('editor').value = draft[curTab] || '';
+    renderTabs();
+  }
+  const sub = document.getElementById('submitBtn');
+  sub.textContent = p2 ? '确定保存' : '生成草稿';
+  sub.disabled = !!s.busy;
+  document.getElementById('revBtn').disabled = !!s.busy;
+}
+async function fetchState() {
+  const r = await fetch('/api/state?token=' + encodeURIComponent(TOKEN));
+  const j = await r.json();
+  if (j && j.ok) render(j.state);
+}
+document.getElementById('intScale').oninput = syncIntimacy;
+document.getElementById('cancelBtn').onclick = () => post({ type: 'cancel' });
+document.getElementById('revBtn').onclick = async () => {
+  draft[curTab] = document.getElementById('editor').value;
+  await post({ type: 'revise', draft, instruction: document.getElementById('revIn').value });
+  fetchState();
+};
+document.getElementById('submitBtn').onclick = async () => {
+  if (st && st.phase === 2) {
+    draft[curTab] = document.getElementById('editor').value;
+    await post({ type: 'save', draft });
+  } else {
+    const mode = document.querySelector('input[name="mode"]:checked').value;
+    await post({
+      type: 'generate',
+      name: document.getElementById('name').value,
+      mode,
+      level_idx: Number(document.getElementById('intScale').value || 0),
+      consent: document.getElementById('consent').checked,
+      req: document.getElementById('req').value,
+      manual: document.getElementById('manual').value,
+    });
+  }
+  fetchState();
+};
+fetchState();
+setInterval(fetchState, 600);
+</script>
+</body>
+</html>
+"""
 
-    intimacy_scale = tk.Scale(
-        intimacy_card, from_=0, to=len(comm_author.INTIMACY_LEVELS) - 1, resolution=1,
-        orient="horizontal", variable=intimacy_var, showvalue=False,
-        bg=COLORS["bg_card"], fg=COLORS["text"], troughcolor=COLORS["bg"],
-        highlightthickness=0, activebackground=COLORS["accent"], command=_sync_intimacy,
-    )
-    intimacy_scale.pack(fill="x", pady=(4, 2))
-    ticks = tk.Frame(intimacy_card, bg=COLORS["bg_card"])
-    ticks.pack(fill="x", pady=(0, 6))
-    for i, item in enumerate(comm_author.INTIMACY_LEVELS):
-        ticks.columnconfigure(i, weight=1)
-        anchor = "w" if i == 0 else ("e" if i == len(comm_author.INTIMACY_LEVELS) - 1 else "center")
-        tk.Label(ticks, text=str(item.level), bg=COLORS["bg_card"], fg=COLORS["text_dim"],
-                 font=config.font("small"), anchor=anchor).grid(row=0, column=i, sticky="ew")
-    intimacy_desc.pack(fill="x")
-    intimacy_fit.pack(fill="x", pady=(4, 0))
-    intimacy_summary.pack(fill="x", pady=(4, 0))
-    consent_chk.pack(anchor="w", pady=(8, 0))
-    consent_hint.pack(fill="x", pady=(2, 0))
-    _sync_intimacy()
 
-    label(body, "创作要求")
-    requirements = _text(body, 6)
-    label(body, "人设简介（可手写，留空由 AI 生成）")
-    manual = _text(body, 4)
-    status.pack(fill="x")
-    area.bind_children()
-    name.focus_set()
+def create_persona(_parent, comm):
+    levels = [
+        {
+            "level": item.level,
+            "title": tr(item.title),
+            "desc": tr(item.description),
+            "fit": tr(item.model_fit),
+            "allow_consent": item.level in comm_author.CONSENT_MODE_LEVELS,
+        }
+        for item in comm_author.INTIMACY_LEVELS
+    ]
+    st = {
+        "phase": 1, "busy": False, "status": "", "draft": None, "draft_ver": 0,
+        "saved": None, "title": "", "mode": "detailed", "level": comm_author.DEFAULT_INTIMACY_LEVEL,
+        "consent": False, "model": None,
+    }
+    lock = threading.Lock()
 
-    def value(box):
-        return box.get("1.0", "end-1c")
+    def _draft_dict(d) -> dict:
+        return {
+            "persona": d.persona, "background": d.background, "example": d.example,
+            "templates": d.templates, "profile": d.profile, "wardrobe": d.wardrobe,
+        }
 
-    def set_text(box, text):
-        box.delete("1.0", "end")
-        box.insert("1.0", text)
+    def _state() -> dict:
+        with lock:
+            return {
+                "phase": st["phase"], "busy": st["busy"], "status": st["status"],
+                "draft": st["draft"], "draft_ver": st["draft_ver"],
+                "levels": levels,
+                "default_level_idx": comm_author.intimacy_level_index(comm_author.DEFAULT_INTIMACY_LEVEL),
+                "consent_label": tr(comm_author.CONSENT_MODE_LABEL),
+            }
 
-    def generate():
-        title, request, profile = name.get().strip(), value(requirements).strip(), value(manual)
-        mode = mode_var.get()
-        intimacy_level = _current_intimacy().level
-        consent_mode = bool(consent_var.get()) and intimacy_level in comm_author.CONSENT_MODE_LEVELS
-        try:
-            comm_author.all_file_names(comm.personas, title)
-            if not request:
-                raise ValueError("请填写创作要求。")
-            model = comm.ai.profile()
-            ai_assist.check_profile(model)
-        except (OSError, ValueError, ai_assist.AIError) as exc:
-            status.configure(text=tr(str(exc)))
-            return
-        for widget in (name, rb_det, rb_bri, intimacy_scale, consent_chk, requirements, manual, submit):
-            widget.configure(state="disabled")
-        status.configure(text=tr("正在参考 Claudia 生成 5 份人设文件…"))
-
-        def work():
+    def _action(body: dict, ctrl: dict) -> dict:
+        t = str(body.get("type") or "")
+        if t == "cancel":
+            ctrl["close"]()
+            return {"ok": True}
+        if t == "generate":
+            title = str(body.get("name") or "").strip()
+            req = str(body.get("req") or "").strip()
+            manual = str(body.get("manual") or "")
+            mode = str(body.get("mode") or "detailed")
+            idx = max(0, min(len(comm_author.INTIMACY_LEVELS) - 1, int(body.get("level_idx") or 0)))
+            lvl = comm_author.INTIMACY_LEVELS[idx].level
+            consent = bool(body.get("consent")) and lvl in comm_author.CONSENT_MODE_LEVELS
             try:
-                drafts.put((comm_author.generate(
-                    model, title, request, profile, mode=mode, folder=comm.personas,
-                    intimacy_level=intimacy_level, consent_mode=consent_mode,
-                ), ""))
+                comm_author.all_file_names(comm.personas, title)
+                if not req:
+                    raise ValueError("请填写创作要求。")
+                model = comm.ai.profile()
+                ai_assist.check_profile(model)
             except (OSError, ValueError, ai_assist.AIError) as exc:
-                drafts.put((None, str(exc)))
+                with lock:
+                    st["status"] = tr(str(exc))
+                return {"ok": True}
+            with lock:
+                st.update(busy=True, status=tr("正在生成人设文件…"), title=title, mode=mode,
+                          level=lvl, consent=consent, model=model)
 
-        def poll():
-            try:
-                draft, error = drafts.get_nowait()
-            except queue.Empty:
-                dlg.after(100, poll)
-                return
-            if draft is None:
-                for widget in (name, rb_det, rb_bri, intimacy_scale, requirements, manual, submit):
-                    widget.configure(state="normal")
-                _sync_intimacy()
-                status.configure(text=tr(error))
-                return
-
-            # 切换到 5 文件可读可写编辑区 + 底部修改聊天框
-            area.pack_forget()
-            editor = tk.Frame(dlg.body, bg=COLORS["bg"])
-            editor.pack(fill="both", expand=True)
-
-            nb = ttk.Notebook(editor)
-            nb.pack(fill="both", expand=True, pady=(0, 8))
-            boxes = {}
-            tabs = (
-                ("persona", tr("主人设 (.txt)"), draft.persona),
-                ("background", tr("背景 (_background.txt)"), draft.background),
-                ("example", tr("范例 (_example.txt)"), draft.example),
-                ("templates", tr("模板 (_templates.json)"), draft.templates),
-                ("profile", tr("简介 (_profile.txt)"), draft.profile),
-                ("wardrobe", tr("衣柜 (_wardrobe.txt)"), draft.wardrobe),
-            )
-            for key, tab_title, init_val in tabs:
-                tab = tk.Frame(nb, bg=COLORS["bg"])
-                nb.add(tab, text=tab_title)
-                boxes[key] = _text(tab, 12, init_val, fill="both", expand=True)
-
-            rev_status = tk.Label(editor, text=tr("可直接编辑以上 5 个文件，或在下方输入意见让 AI 修改；满意后点击「确定」保存。"),
-                                  bg=COLORS["bg"], fg=COLORS["text_dim"], font=config.font("small"),
-                                  justify="left", anchor="w")
-            wrap_label(rev_status)
-            rev_status.pack(fill="x", pady=(0, 4))
-
-            chat_row = tk.Frame(editor, bg=COLORS["bg"])
-            chat_row.pack(fill="x")
-            chat_in = tk.Text(chat_row, height=3, width=1, wrap="word", font=config.font("body"),
-                              bg=COLORS["bg_card"], fg=COLORS["text"], insertbackground=COLORS["text"])
-            chat_in.pack(side="left", fill="x", expand=True, padx=(0, 8))
-            rev_q = queue.Queue()
-
-            def current_draft():
-                return comm_author.Draft(
-                    persona=value(boxes["persona"]),
-                    templates=value(boxes["templates"]),
-                    profile=value(boxes["profile"]),
-                    background=value(boxes["background"]),
-                    example=value(boxes["example"]),
-                    wardrobe=value(boxes["wardrobe"]),
-                )
-
-            def do_revise(_event=None):
-                instr = value(chat_in).strip()
-                if not instr:
-                    return "break"
-                cur = current_draft()
-                for w in (chat_in, btn_rev, submit, *boxes.values()):
-                    w.configure(state="disabled")
-                rev_status.configure(text=tr("正在按要求修改人设文件…"))
-
-                def rwork():
-                    try:
-                        updated = comm_author.revise(
-                            model, title, cur, instr, mode=mode, folder=comm.personas,
-                            intimacy_level=intimacy_level, consent_mode=consent_mode,
-                        )
-                        rev_q.put((updated, ""))
-                    except (OSError, ValueError, ai_assist.AIError) as exc:
-                        rev_q.put((None, str(exc)))
-
-                def rpoll():
-                    try:
-                        updated, rerr = rev_q.get_nowait()
-                    except queue.Empty:
-                        dlg.after(100, rpoll)
-                        return
-                    for w in (chat_in, btn_rev, submit, *boxes.values()):
-                        w.configure(state="normal")
-                    if updated is None:
-                        rev_status.configure(text=tr(rerr))
-                        return
-                    set_text(boxes["persona"], updated.persona)
-                    set_text(boxes["background"], updated.background)
-                    set_text(boxes["example"], updated.example)
-                    set_text(boxes["templates"], updated.templates)
-                    set_text(boxes["profile"], updated.profile)
-                    set_text(boxes["wardrobe"], updated.wardrobe)
-                    chat_in.delete("1.0", "end")
-                    rev_status.configure(text=tr("已按要求更新，可继续修改或点击「确定」保存到本地人设文件夹。"))
-
-                threading.Thread(target=rwork, daemon=True).start()
-                dlg.after(100, rpoll)
-                return "break"
-
-            btn_rev = ttk.Button(chat_row, text=tr("发送修改"), command=do_revise)
-            btn_rev.pack(side="right", anchor="s")
-            chat_in.bind("<Control-Return>", do_revise)
-
-            def save():
-                edited = current_draft()
+            def _work():
                 try:
-                    saved = comm_author.save(comm.personas, title, edited)
-                except OSError:
-                    rev_status.configure(text=tr("保存失败."))
-                except ValueError as exc:
-                    rev_status.configure(text=tr(str(exc)))
-                else:
-                    dlg.finish(saved)
+                    d = comm_author.generate(
+                        model, title, req, manual, mode=mode, folder=comm.personas,
+                        intimacy_level=lvl, consent_mode=consent,
+                    )
+                    with lock:
+                        st.update(busy=False, phase=2, draft=_draft_dict(d), draft_ver=st["draft_ver"] + 1,
+                                  status=tr("可直接编辑或输入意见让 AI 修改，满意后点击「确定保存」。"))
+                except (OSError, ValueError, ai_assist.AIError) as exc:
+                    with lock:
+                        st.update(busy=False, status=tr(str(exc)))
+                if callable(ctrl.get("notify")):
+                    ctrl["notify"]()
 
-            submit.configure(text=tr("确定"), state="normal", command=save)
+            threading.Thread(target=_work, daemon=True).start()
+            return {"ok": True}
+        if t == "revise":
+            raw = body.get("draft") if isinstance(body.get("draft"), dict) else {}
+            instr = str(body.get("instruction") or "").strip()
+            if not instr:
+                return {"ok": True}
+            cur_d = comm_author.Draft(
+                persona=str(raw.get("persona") or ""), templates=str(raw.get("templates") or ""),
+                profile=str(raw.get("profile") or ""), background=str(raw.get("background") or ""),
+                example=str(raw.get("example") or ""), wardrobe=str(raw.get("wardrobe") or ""),
+            )
+            with lock:
+                if st["busy"]:
+                    return {"ok": True}
+                st.update(busy=True, status=tr("正在按要求修改人设文件…"))
+                model, title, mode, lvl, consent = st["model"], st["title"], st["mode"], st["level"], st["consent"]
 
-        threading.Thread(target=work, daemon=True).start()
-        dlg.after(100, poll)
+            def _rwork():
+                try:
+                    upd = comm_author.revise(
+                        model, title, cur_d, instr, mode=mode, folder=comm.personas,
+                        intimacy_level=lvl, consent_mode=consent,
+                    )
+                    with lock:
+                        st.update(busy=False, draft=_draft_dict(upd), draft_ver=st["draft_ver"] + 1,
+                                  status=tr("已按要求更新，可继续修改或点击「确定保存」。"))
+                except (OSError, ValueError, ai_assist.AIError) as exc:
+                    with lock:
+                        st.update(busy=False, status=tr(str(exc)))
+                if callable(ctrl.get("notify")):
+                    ctrl["notify"]()
 
-    ttk.Button(dlg.buttons, text=tr("取消"), command=dlg.cancel).pack(side="right")
-    submit = ttk.Button(dlg.buttons, text=tr("生成草稿"), style="Accent.TButton", command=generate)
-    submit.pack(side="right", padx=8)
-    return dlg.wait()
+            threading.Thread(target=_rwork, daemon=True).start()
+            return {"ok": True}
+        if t == "save":
+            raw = body.get("draft") if isinstance(body.get("draft"), dict) else {}
+            cur_d = comm_author.Draft(
+                persona=str(raw.get("persona") or ""), templates=str(raw.get("templates") or ""),
+                profile=str(raw.get("profile") or ""), background=str(raw.get("background") or ""),
+                example=str(raw.get("example") or ""), wardrobe=str(raw.get("wardrobe") or ""),
+            )
+            try:
+                saved = comm_author.save(comm.personas, st["title"], cur_d)
+            except (OSError, ValueError) as exc:
+                with lock:
+                    st["status"] = tr(str(exc) or "保存失败。")
+                return {"ok": True}
+            with lock:
+                st["saved"] = saved
+            ctrl["close"]()
+            return {"ok": True}
+        return {"ok": False}
+
+    web_modal.open_custom_window(
+        title=tr("创建人设"),
+        html_provider=lambda tok: _CREATE_HTML.replace("__VARS__", web_modal.theme_css_vars()).replace("__TOKEN__", json.dumps(tok)),
+        get_state=_state,
+        handle_action=_action,
+        width=760,
+        height=680,
+        block=True,
+        thread_name="oit-persona-create",
+    )
+    return st["saved"]

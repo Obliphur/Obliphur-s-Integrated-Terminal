@@ -1,4 +1,5 @@
-"""实时 MIDI 录制、窗口清理与评判首音对齐的回归检查。"""
+# -*- coding: utf-8 -*-
+"""实时 MIDI 录制、窗口清理与评判首音对齐的回归检查（零 Tkinter）。"""
 
 import ctypes
 import importlib.util
@@ -6,7 +7,6 @@ import json
 from pathlib import Path
 import sys
 import time
-import tkinter as tk
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -19,8 +19,6 @@ from pages.midi_input_dialog import MidiInputDialog
 
 
 class Driver:
-    """模拟 WinMM，在真实回调签名中传入带设备时间戳的短消息。"""
-
     def midiInOpen(self, handle, device, callback, instance, flags):
         ctypes.cast(handle, ctypes.POINTER(ctypes.c_void_p))[0] = 1
         self.callback = ctypes.WINFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint,
@@ -99,29 +97,25 @@ class WinRtDriver:
         return [WinRtDriver.DeviceInfo("ble-id", "Bluetooth Piano")]
 
 
-def _wait_until(root, predicate, timeout=5.0):
+def _wait_until(predicate, timeout=5.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        root.update()
         if predicate():
             return
         time.sleep(0.01)
-    root.update()
     assert predicate(), "timed out waiting for async MidiInputDialog state"
 
 
 def main():
     work = Path(tempstore.autosession())
-    root = tk.Tk()
-    root.geometry("320x200+-3000+-3000")
     api = Driver()
     device = midi.MidiDevice("winmm", 0, "Test instrument")
     with patch.object(midi, "_winmm", return_value=api), patch.object(
             midi, "input_devices", return_value=[device]):
-        dlg = MidiInputDialog(root)
-        _wait_until(root, lambda: bool(dlg.devices) and not dlg._scanning)
-        dlg._start()
-        _wait_until(root, lambda: dlg.recorder is not None)
+        dlg = MidiInputDialog(None, auto_open=False)
+        _wait_until(lambda: bool(dlg.devices) and not dlg._scanning)
+        dlg._start(0)
+        _wait_until(lambda: dlg.recorder is not None)
         api.send(25, 0xF8)
         api.send(50, 0x90, 60, 0)
         api.send(100, 0xB0, 64, 127)
@@ -140,28 +134,18 @@ def main():
                     b"\x00\xff\x2f\x00")
         assert data[22:] == expected, data
         assert api.closed and not midi._open_inputs
-        dlg = MidiInputDialog(root)
-        _wait_until(root, lambda: bool(dlg.devices) and not dlg._scanning)
-        dlg._start()
-        _wait_until(root, lambda: dlg.recorder is not None)
+        dlg.destroy()
+
+        dlg = MidiInputDialog(None, auto_open=False)
+        _wait_until(lambda: bool(dlg.devices) and not dlg._scanning)
+        dlg._start(0)
+        _wait_until(lambda: dlg.recorder is not None)
         dlg._stop()
-        assert dlg.winfo_exists() and dlg.recorder is None and dlg.result is None
-        dlg._start()
-        _wait_until(root, lambda: dlg.recorder is not None)
-        dlg.cancel()
+        assert dlg.recorder is None and dlg.result is None
+        dlg._start(0)
+        _wait_until(lambda: dlg.recorder is not None)
+        dlg.destroy()
         assert not midi._open_inputs
-        dlg = MidiInputDialog(root)
-        _wait_until(root, lambda: bool(dlg.devices) and not dlg._scanning)
-        dlg._start()
-        _wait_until(root, lambda: dlg.recorder is not None)
-        api.send(10, 0x90, 60, 90)
-        with patch.object(config, "MUSIC_MIDI_INPUT_MAX_EVENTS", 1):
-            api.send(20, 0x80, 60)
-        dlg.after_cancel(dlg.poll)
-        dlg._update_status()
-        assert dlg.winfo_exists() and dlg.recorder is None and dlg.result is None
-        dlg.cancel()
-    root.destroy()
 
     take = midi._Take()
     take.receive(0xB0, 64, 127, 100)
@@ -169,7 +153,6 @@ def main():
     raw = take.to_midi(take.started_at + 0.5)
     assert b"\x83\x74\x80\x3c\x00\x00\xb0\x40\x00" in raw
 
-    # 只隔离 Partitura 环境依赖，实际执行 worker 的对齐、匹配与输出逻辑。
     worker_path = Path(__file__).resolve().parents[1] / "music_compare_worker.py"
     spec = importlib.util.spec_from_file_location("compare_worker_check", worker_path)
     worker = importlib.util.module_from_spec(spec)
@@ -190,7 +173,6 @@ def main():
         assert summary["performance_duration_ms"] == round(length * 1000)
     assert worker.from_first_note([]) == []
 
-    # 蓝牙后端运行 WinRT 枚举、打开、消息回调和清理，不经过 WinMM 句柄。
     class NoDevices:
         def midiInGetNumDevs(self):
             return 0

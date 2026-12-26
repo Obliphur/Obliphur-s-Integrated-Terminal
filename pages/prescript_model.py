@@ -3,7 +3,6 @@
 import base64
 import math
 import time
-import tkinter as tk
 from datetime import datetime
 from pathlib import Path
 
@@ -11,10 +10,11 @@ import config
 from i18n import tr
 from prescript import IDLE_ENTRIES, pad_code, type_code
 from .prescript_logic import IDLE_TEXT, SCRAMBLE_CHARS, PrescriptLogicMixin
+from .webview2_host import WebHostBase
 
 
-class PrescriptModel(tk.Frame):
-    """空宿主仅用于 Tk 生命周期与定时器，不构建原生指令页。"""
+class PrescriptModel(WebHostBase):
+    """指令页 Web 模型（零 Tkinter 宿主）。"""
 
     # 只复用不操作界面的规则和 MCI 音效逻辑，避免两种入口的回退音色、释放时机不同。
     _body_text = staticmethod(PrescriptLogicMixin._body_text)
@@ -26,7 +26,7 @@ class PrescriptModel(tk.Frame):
     _cancel = PrescriptLogicMixin._cancel
 
     def __init__(self, master, engine, on_exit=None):
-        super().__init__(master, bg="#000000")
+        super().__init__(master)
         self.engine = engine
         self.on_exit = on_exit
         self.notify_changed = None
@@ -49,7 +49,6 @@ class PrescriptModel(tk.Frame):
             self._image = "data:image/png;base64," + base64.b64encode(Path(path).read_bytes()).decode("ascii")
         except OSError:
             self._image = ""
-        self.bind("<Destroy>", self._on_destroy, add="+")
 
     def show(self):
         if self._active:
@@ -73,11 +72,14 @@ class PrescriptModel(tk.Frame):
         self._editor = None
         self._body_until = self._code_until = 0.0
 
-    def _on_destroy(self, event):
-        if event.widget is self:
-            self.hide()
-            self._cancel("_sound_job")
-            self._close_sound()
+    def destroy(self):
+        self.hide()
+        self._cancel("_sound_job")
+        self._close_sound()
+        super().destroy()
+
+    def _on_destroy(self, _event=None):
+        self.destroy()
 
     def _tick(self):
         self._tick_job = None

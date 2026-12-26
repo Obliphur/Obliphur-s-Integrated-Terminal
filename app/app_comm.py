@@ -138,43 +138,19 @@ class CommMixin:
             if state == "error":
                 raise RuntimeError(service.error or tr("共读服务启动失败，请查看 OIT 日志."))
             if state != "ready":
-                import tkinter as tk
-                from tkinter import ttk
-                from pages.widgets import Modal
-                from config import COLORS
-                dlg = Modal(self.root, tr("阅读"), width=config.scaled(460), height=config.scaled(190))
-                status = tk.Label(dlg.body, text=tr("准备 coread 服务…"), bg=COLORS["bg"],
-                                  fg=COLORS["text"], font=config.font("body"), wraplength=config.scaled(400))
-                status.pack(fill="both", expand=True)
-                ttk.Button(dlg.buttons, text=tr("取消"), command=dlg.cancel).pack(side="right")
-
-                poll_job = None
-
-                def poll():
-                    nonlocal poll_job
-                    poll_job = None
+                toast.info(service.progress or tr("准备 coread 服务…"))
+                service.start()
+                import time as _t
+                deadline = _t.monotonic() + 30.0
+                while _t.monotonic() < deadline:
                     state = service.refresh()
                     if state == "ready":
-                        dlg.finish(True)
-                    elif state in ("error", "stopped"):
-                        dlg.finish(False)
-                    else:
-                        status.configure(text=service.progress or tr("准备 coread 服务…"))
-                        poll_job = dlg.after(250, poll)
-
-                try:
-                    service.start()
-                    poll_job = dlg.after(0, poll)
-                    ready = dlg.wait()
-                finally:
-                    if poll_job is not None:
-                        self.root.after_cancel(poll_job)
-                    if dlg.winfo_exists():
-                        dlg.destroy()
-                if ready is None:
-                    return
-                if not ready:
-                    raise RuntimeError(service.error or tr("共读服务启动失败，请查看 OIT 日志."))
+                        break
+                    if state in ("error", "stopped"):
+                        raise RuntimeError(service.error or tr("共读服务启动失败，请查看 OIT 日志."))
+                    _t.sleep(0.25)
+                else:
+                    raise RuntimeError(tr("共读服务启动超时，请查看 OIT 日志."))
             open_page()
         except Exception as exc:
             self._log_window(f"ERROR    coread start {type(exc).__name__}: {exc}")

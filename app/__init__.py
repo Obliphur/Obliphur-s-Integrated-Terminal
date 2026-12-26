@@ -2,8 +2,6 @@ import os
 import time
 import atexit
 import threading
-import tkinter as tk
-from tkinter import font as tkfont, ttk
 
 import config
 import i18n
@@ -35,11 +33,8 @@ from i18n import tr
 from net_guard import NetGuard
 from data_manager import DataManager, USERNAME_MAX
 from settings_manager import SettingsManager
-from pages import (CalendarPage, HourLogPage, SettingsPage, RulesPage, StatsPage,
-                   ContractPage, AchievementsPage, AchievementPopups, PrescriptPage, CommPage)
+from pages import HourLogPage, CommPage
 from pages.file_channel import FileChannel, fmt_size
-from pages.widgets import (frozen, LoadingCover, FocusGlow, cfg, flavor,
-                           show_pack, hide_pack)
 from .app_comm import CommMixin
 from .app_sync import SyncMixin
 from .app_contract import ContractMixin
@@ -48,7 +43,7 @@ from .app_timer import TimerMixin
 from .app_break import BreakMixin
 from .app_daily import DailyMixin
 from .app_net import NetMixin
-from .app_achievements import AchievementsMixin
+from .app_achievements import AchievementsMixin, AchievementPopups
 from .app_prescript import PrescriptMixin
 from .app_update import UpdateMixin
 from .app_settings import SettingsMixin
@@ -62,11 +57,34 @@ from .app_base import (_blend, _enable_per_monitor_dpi, _hours_text, _play_audio
                       tired_text, URBAN_NOTICE_FLAG, URBAN_NOTICE_HINTS)
 
 
+class _Var:
+    """零 Tkinter 简易响应式变量（兼容 StringVar / BooleanVar 的 get / set / trace_add）。"""
+
+    def __init__(self, value=""):
+        self._val = value
+        self._traces = []
+
+    def get(self):
+        return self._val
+
+    def set(self, value):
+        self._val = value
+        for cb in list(self._traces):
+            try:
+                cb()
+            except Exception:
+                pass
+
+    def trace_add(self, _mode: str, cb):
+        if callable(cb):
+            self._traces.append(cb)
+
+
 class BreakTimerApp(CommMixin, SyncMixin, ContractMixin, ContractMediaMixin,
                     TimerMixin, BreakMixin, DailyMixin, NetMixin,
                     AchievementsMixin, PrescriptMixin, UpdateMixin, SettingsMixin,
                     WindowMixin, PagesMixin, GuardMixin, MiscMixin):
-    def __init__(self, root: tk.Tk):
+    def __init__(self, root):
         self.root = root
         self.shutting_down = False
         self._rebuilding = False
@@ -74,16 +92,13 @@ class BreakTimerApp(CommMixin, SyncMixin, ContractMixin, ContractMediaMixin,
         _enable_per_monitor_dpi()
         self.ui_scale = config.detect_ui_scale()
         config.UI_SCALE = self.ui_scale
-        if not (root.winfo_exists() and root.winfo_width() > 1):
-            pass
 
-        root.title(APP_NAME + closedtest.tag())
-        try:
-            root.iconbitmap(default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "oit.ico"))   # 图标 (make_icon.py)
-        except Exception:
-            pass
-        root.resizable(True, True)              # 可以最大化 / 拖边缘改大小 (最小尺寸见 _apply_geometry)
-        self.style = ttk.Style(root)
+        title = APP_NAME + closedtest.tag()
+        if hasattr(root, "title_set"):
+            root.title_set(title)
+        ico = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "oit.ico")
+        if hasattr(root, "set_icon"):
+            root.set_icon(ico)
 
 
         self.state = IDLE
@@ -202,7 +217,7 @@ class BreakTimerApp(CommMixin, SyncMixin, ContractMixin, ContractMediaMixin,
         self._setup_was_active = self.settings.in_setup()
         config.UI_SCALE = self.ui_scale * float(self.settings.value("FONT_SCALE") or 1.0)
         self._apply_theme()
-        self.focus_glow = FocusGlow(self.root)
+        self.focus_glow = None
         # 行为模式 / 外出 (MECHANICS 21): 不写 study_log / focus_log, 显示时叠加.
         # 要在 DataManager 里补记整点记录之前接上, 否则启动时会先用普通的自动记录内容补一遍.
         self.behavior = behavior.Behavior(config.app_data_dir())
@@ -339,27 +354,21 @@ class BreakTimerApp(CommMixin, SyncMixin, ContractMixin, ContractMediaMixin,
         self._net_view = None
         self._net_last = time.monotonic()
         self._apply_notice = None
-        self.var_min = tk.StringVar(value="15")
-        self.var_reason = tk.StringVar()
-        self.var_confirm = tk.StringVar()
-        self.var_loan = tk.BooleanVar(value=False)
+        self.var_min = _Var("15")
+        self.var_reason = _Var("")
+        self.var_confirm = _Var("")
+        self.var_loan = _Var(False)
 
         toast.bind_root(root)
-        toast.set_fog(self.contract.fog)         # 黑雾: 遮住除违规记录外的所有提示 (显示 [???], 18.3)
+        toast.set_fog(self.contract.fog)
         self.ach_popups = AchievementPopups(root, self.ach, on_open=self._open_achievements)
         self.ach_popups.hold = lambda: self.contract.fog()
-        # 先定好窗口大小和位置 (屏幕正中), 再在加载页后面一页一页地建界面
         self._apply_geometry(initial=True)
-        cover = LoadingCover(root, tr("正在加载…"), "", steps=self.LAYOUT_STEPS).show()
-        try:
-            self._build_layout(root, cover)
-            self.show_page("timer")
-            self.refresh_display()
-            self.update_log_badge()
-            self.update_settings_badge()
-        finally:
-            with frozen(root):
-                cover.close()
+        self._build_layout(root)
+        self.show_page("timer")
+        self.refresh_display()
+        self.update_log_badge()
+        self.update_settings_badge()
 
         self._start_midnight_timer()
         self._schedule_hourly()
@@ -404,14 +413,7 @@ class BreakTimerApp(CommMixin, SyncMixin, ContractMixin, ContractMediaMixin,
         if getattr(config, "UPDATE_CHECK", 1):
             self.root.after(3000, lambda: self.check_update(auto=True))
 
-        self.root.bind("<Map>", self._on_window_map, add="+")
-        self.root.bind("<Unmap>", self._on_window_unmap, add="+")
-        self.root.bind_all("<F11>", self._toggle_fullscreen, add="+")      # F11: 全屏 / 退出全屏
-        self.root.bind_all("<ButtonPress>", self._touch, add="+")
-        self.root.bind_all("<KeyPress>", self._touch, add="+")
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
-        # 关机 / 注销时 Windows 会先通知窗口; 程序因异常退出时 atexit 也会跑. 都先存下专注状态
-        self.root.protocol("WM_SAVE_YOURSELF", self._on_power_off)
         atexit.register(self._save_focus_now)
         self.var_confirm.trace_add("write", self._on_confirm_change)
         self._note_power_back()

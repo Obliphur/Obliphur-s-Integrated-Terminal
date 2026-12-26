@@ -8,9 +8,7 @@ import os
 import queue
 import threading
 import time
-import tkinter as tk
 import urllib.parse
-from tkinter import ttk
 
 import ai_assist
 import config
@@ -46,7 +44,7 @@ from course import (
 from course.gaokao_rubric import remember_exercise
 from i18n import tr
 from ..course_web import _COURSE_HTML
-from ..webview2_host import LocalWebServer, WebView2Host, is_webview2_available
+from ..webview2_host import LocalWebServer, WebHostBase
 from .handlers_ai import _AIHandlersMixin
 from .handlers_builtin import _BuiltinHandlersMixin
 from .handlers_gaokao import _GaokaoHandlersMixin
@@ -74,11 +72,11 @@ _AI_ROLE_LABELS = {
 _MAX_GEN_LOG_BYTES = 512 * 1024
 
 
-class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, _ReportHandlersMixin, tk.Frame):
-    """独立长期课程页面（内置三科 + 高考六科 + 统一主教师）。"""
+class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, _ReportHandlersMixin, WebHostBase):
+    """独立长期课程页面控制器（零 Tkinter，供统一 WebView2 外壳挂载）。"""
 
     def __init__(self, master, data_dir: str, comm=None, show_page=None, coread_getter=None, sync=None, on_exit=None, toggle_sidebar=None):
-        super().__init__(master, bg=COLORS["bg"])
+        super().__init__(master)
         self.data_dir = str(data_dir)
         self.comm = comm
         self.show_page = show_page
@@ -119,16 +117,10 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
         self._inspection_lock = threading.Lock()
         self._static_meta_bytes: bytes | None = None
 
-        self._destroyed = False
-        self._visible = False
-        self._use_webview = is_webview2_available()
-        self._tk_built = False
-        self._wv_host: WebView2Host | None = None
-        self._wv_loading: tk.Label | None = None
+        self._use_webview = True
         self._web_server: LocalWebServer | None = None
         self._ui_queue: queue.SimpleQueue = queue.SimpleQueue()
         self._ui_poll_job = None
-        self._wv_show_job = None
 
         self._midi_lock = threading.Lock()
         self._midi_gen = 0
@@ -148,11 +140,7 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
         self._eng_jobs_lock = threading.Lock()
         self._eng_jobs: dict[str, dict] = {}
 
-        self.bind("<Destroy>", self._destroy, add="+")
-        if self._use_webview:
-            self._build_webview()
-        else:
-            self._build_tk()
+        self._build_webview()
 
     # ---- 线程安全 UI 调度 ----
 
@@ -162,7 +150,7 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
         if self._ui_poll_job is not None:
             try:
                 self.after_cancel(self._ui_poll_job)
-            except tk.TclError:
+            except Exception:
                 pass
         self._ui_poll_job = self.after(30, self._drain_ui_queue)
 
@@ -394,108 +382,6 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
             extra_get=self._serve_extra_get,
         )
         self._schedule_ui_poll()
-        self._wv_host = WebView2Host(
-            self,
-            bg=COLORS["bg"],
-            on_ready=self._on_webview_ready,
-            on_error=self._fallback_to_tk,
-        )
-        self._wv_host.pack(fill="both", expand=True)
-        self._wv_loading = tk.Label(
-            self,
-            text=tr("正在加载长期课程…"),
-            bg=COLORS["bg"],
-            fg=COLORS["text_dim"],
-            font=config.font("body"),
-        )
-        self._wv_loading.place(relx=0.5, rely=0.5, anchor="center")
-
-    def _start_webview_after_show(self):
-        self._wv_show_job = None
-        if self._destroyed or not self._visible or not self._use_webview:
-            return
-        if self._wv_host is None or self._web_server is None:
-            return
-        url = self._web_server.start()
-        self._wv_host.lift()
-        self._wv_host.start(url)
-        self._wv_host.set_visible(True)
-        self.after(120, self._sync_webview_visible)
-        self._web_server.notify("update")
-
-    def _on_webview_ready(self):
-        if self._wv_loading is not None:
-            try:
-                self._wv_loading.place_forget()
-            except tk.TclError:
-                pass
-        if self._wv_host is not None:
-            self._wv_host.set_visible(self._visible)
-            if self._visible:
-                self.after_idle(self._sync_webview_visible)
-                self.after(200, self._sync_webview_visible)
-
-    def _sync_webview_visible(self):
-        if self._destroyed or not self._use_webview or self._wv_host is None:
-            return
-        self._wv_host.sync_bounds()
-        self._wv_host.set_visible(self._visible)
-        if self._visible:
-            self._wv_host.notify_parent_moved()
-
-    def _fallback_to_tk(self, _reason: str = ""):
-        if self._destroyed or not self._use_webview:
-            return
-        self._use_webview = False
-        if self._wv_host is not None:
-            try:
-                self._wv_host.close()
-                self._wv_host.destroy()
-            except Exception:
-                pass
-            self._wv_host = None
-        if self._wv_loading is not None:
-            try:
-                self._wv_loading.destroy()
-            except Exception:
-                pass
-            self._wv_loading = None
-        if self._web_server is not None:
-            try:
-                self._web_server.stop()
-            except Exception:
-                pass
-            self._web_server = None
-        if self._ui_poll_job is not None:
-            try:
-                self.after_cancel(self._ui_poll_job)
-            except Exception:
-                pass
-            self._ui_poll_job = None
-        if not self._tk_built:
-            self._build_tk()
-        if self._visible:
-            self.show()
-
-    def _build_tk(self):
-        if self._tk_built:
-            return
-        self._tk_built = True
-        wrap = tk.Frame(self, bg=COLORS["bg"])
-        wrap.pack(fill="both", expand=True, padx=24, pady=24)
-        tk.Label(
-            wrap, text=tr("🎓 长期课程 · 音乐素养 Stage 0"),
-            bg=COLORS["bg"], fg=COLORS["text"], font=config.font("h1", bold=True),
-        ).pack(anchor="w")
-        self._tk_status = tk.Label(
-            wrap, text=tr("当前环境未启用 WebView2，已切换为简版视图。"),
-            bg=COLORS["bg"], fg=COLORS["text_dim"], font=config.font("body"),
-        )
-        self._tk_status.pack(anchor="w", pady=(8, 12))
-        btn_row = tk.Frame(wrap, bg=COLORS["bg"])
-        btn_row.pack(anchor="w")
-        ttk.Button(btn_row, text=tr("← 返回"), command=self._exit_course_page).pack(side="left", padx=(0, 8))
-        ttk.Button(btn_row, text=tr("刷新课程状态"), command=self.refresh).pack(side="left")
 
     def _exit_course_page(self):
         if callable(self.on_exit):
@@ -610,7 +496,7 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
 
             def _open_bg():
                 self._open_midi(key, expected_gen=gen)
-                if not self._destroyed and self._visible and self._use_webview and self._web_server is not None:
+                if not self._destroyed and self._visible and self._web_server is not None:
                     try:
                         self._web_server.notify("update")
                     except Exception:
@@ -620,60 +506,36 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
         else:
             self._close_midi()
         self._sync_inspection_from_comm()
-        if self._use_webview:
-            if self._wv_show_job is not None:
-                try:
-                    self.after_cancel(self._wv_show_job)
-                except tk.TclError:
-                    pass
-            self._wv_show_job = self.after(16, self._start_webview_after_show)
-        else:
-            self.refresh()
+        if self._web_server is not None:
+            self._web_server.start()
+            self._web_server.notify("update")
 
     def hide(self):
         self._visible = False
         self._close_midi()
-        if self._wv_show_job is not None:
-            try:
-                self.after_cancel(self._wv_show_job)
-            except tk.TclError:
-                pass
-            self._wv_show_job = None
-        if self._use_webview and self._wv_host is not None:
-            self._wv_host.set_visible(False)
 
     def refresh(self):
         if self._destroyed:
             return
-        if self._use_webview and self._web_server is not None:
+        if self._web_server is not None:
             self._web_server.notify("update")
-        elif self._tk_built and hasattr(self, "_tk_status"):
-            snap = self.store.snapshot()
-            self._tk_status.config(
-                text=tr("今日已完成 {n} 次课，最近报告：{r}",
-                        n=len(snap.get("today_sessions") or []),
-                        r=(snap.get("latest_report") or {}).get("summary_text") or tr("无"))
-            )
+
+    def destroy(self):
+        self._destroy()
+        super().destroy()
 
     def _destroy(self, _event=None):
-        if _event is not None and _event.widget is not self:
-            return
         if self._destroyed:
             return
         self._destroyed = True
         self._visible = False
         self._close_midi()
-        for job in (self._ui_poll_job, self._wv_show_job, self._reply_poll_job):
+        for job in (self._ui_poll_job, self._reply_poll_job):
             if job is not None:
                 try:
                     self.after_cancel(job)
-                except tk.TclError:
+                except Exception:
                     pass
-        if self._wv_host is not None:
-            try:
-                self._wv_host.close()
-            except Exception:
-                pass
         if self._web_server is not None:
             try:
                 self._web_server.stop()

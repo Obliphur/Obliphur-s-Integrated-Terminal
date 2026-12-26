@@ -7,7 +7,6 @@ import ctypes
 import sys
 import threading
 import time
-import tkinter as tk
 from dataclasses import dataclass
 from typing import Callable
 from urllib.parse import urlsplit
@@ -240,7 +239,7 @@ class GlobalHotkeyWatcher:
     }
     _MOD_NOREPEAT = 0x4000
 
-    def __init__(self, root: tk.Misc, hotkey: str, on_trigger: Callable[[], None], poll_ms: int = 35):
+    def __init__(self, root, hotkey: str, on_trigger: Callable[[], None], poll_ms: int = 35):
         self._root = root
         self._on_trigger = on_trigger
         self._poll_s = max(0.015, float(poll_ms) / 1000.0)
@@ -366,14 +365,14 @@ class GlobalHotkeyWatcher:
                     if triggered:
                         try:
                             self._root.after(0, self._on_trigger)
-                        except tk.TclError:
+                        except Exception:
                             break
                 elif not paused and vks:
                     pressed = {vk for vk in vks if get_key(vk) & 0x8000}
                     if detector.update(pressed):
                         try:
                             self._root.after(0, self._on_trigger)
-                        except tk.TclError:
+                        except Exception:
                             break
                 time.sleep(self._poll_s)
         finally:
@@ -384,559 +383,207 @@ class GlobalHotkeyWatcher:
                     pass
 
 
-# ────────────────────────── Win32 窗口样式工具 ──────────────────────────
-
-def _top_hwnd(win: tk.Misc) -> int:
-    try:
-        hwnd = int(win.winfo_id())
-        if IS_WINDOWS and hwnd:
-            user32 = ctypes.windll.user32
-            root_hwnd = user32.GetAncestor(hwnd, 2)  # GA_ROOT = 2
-            if root_hwnd:
-                return int(root_hwnd)
-            parent = user32.GetParent(hwnd)
-            if parent:
-                return int(parent)
-        return hwnd
-    except Exception:
-        return 0
 
 
-def style_close_only_resizable(win: tk.Toplevel, allow_minimize: bool = False):
-    """保留标题栏、关闭按钮与边框拖拽调整大小，按需保留最小化按钮，去掉最大化按钮。"""
-    win.update_idletasks()
-    if not IS_WINDOWS:
-        return
-    try:
-        hwnd = _top_hwnd(win)
-        if not hwnd:
-            return
-        user32 = ctypes.windll.user32
-        GWL_STYLE = -16
-        WS_MAXIMIZEBOX = 0x00010000
-        WS_MINIMIZEBOX = 0x00020000
-        WS_THICKFRAME = 0x00040000
-        WS_SYSMENU = 0x00080000
-        WS_CAPTION = 0x00C00000
-        SWP_NOSIZE = 0x0001
-        SWP_NOMOVE = 0x0002
-        SWP_NOZORDER = 0x0004
-        SWP_NOACTIVATE = 0x0010
-        SWP_FRAMECHANGED = 0x0020
+_PICKER_HTML = r"""<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>悬浮工具箱</title>
+<style>
+  :root { __VARS__ }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; background: var(--card); color: var(--text);
+    font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif; font-size: 13px; }
+  body { display: flex; flex-direction: column; padding: 14px; gap: 8px; }
+  .head { font-size: 14px; font-weight: 700; display: flex; justify-content: space-between; align-items: center; }
+  .item { border: 1px solid var(--border); background: var(--bg); border-radius: 9px; padding: 10px 12px;
+    cursor: pointer; display: flex; flex-direction: column; gap: 3px; }
+  .item:hover { border-color: var(--accent); }
+  .row { display: flex; justify-content: space-between; align-items: center; font-weight: 600; }
+  .badge { font-size: 11px; color: var(--accent); border: 1px solid var(--border); border-radius: 99px; padding: 1px 7px; }
+  .desc { font-size: 12px; color: var(--dim); }
+  button.x { border: 0; background: transparent; color: var(--dim); cursor: pointer; font-size: 16px; }
+</style>
+</head>
+<body>
+  <div class="head"><span>悬浮工具箱</span><button class="x" id="xBtn">×</button></div>
+  <div id="list" style="display:flex;flex-direction:column;gap:8px"></div>
+<script>
+const TOKEN = __TOKEN__;
+async function post(b) {
+  await fetch('/api/action?token=' + encodeURIComponent(TOKEN), {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(b)
+  });
+}
+fetch('/api/state?token=' + encodeURIComponent(TOKEN)).then(r => r.json()).then(j => {
+  if (!j || !j.ok) return;
+  const list = document.getElementById('list');
+  for (const t of (j.state.tools || [])) {
+    const d = document.createElement('div'); d.className = 'item';
+    d.onclick = () => post({ type: 'pick', id: t.id });
+    d.innerHTML = `<div class="row"><span>${t.name}</span><span class="badge">${t.badge || ''}</span></div><div class="desc">${t.desc || ''}</div>`;
+    list.appendChild(d);
+  }
+});
+document.getElementById('xBtn').onclick = () => post({ type: 'close' });
+</script>
+</body>
+</html>
+"""
 
-        style = user32.GetWindowLongW(hwnd, GWL_STYLE)
-        keep_flags = WS_CAPTION | WS_SYSMENU | WS_THICKFRAME
-        strip_flags = WS_MAXIMIZEBOX
-        if allow_minimize:
-            keep_flags |= WS_MINIMIZEBOX
-        else:
-            strip_flags |= WS_MINIMIZEBOX
-        style = (style | keep_flags) & ~strip_flags
-        user32.SetWindowLongW(hwnd, GWL_STYLE, style)
-        user32.SetWindowPos(
-            hwnd, 0, 0, 0, 0, 0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-        )
-    except Exception:
-        pass
-
-
-def bring_to_front(win: tk.Toplevel, topmost: bool | None = None):
-    """温和将窗口提到前台并聚焦，不暴力附加前台线程队列或强改置顶状态。"""
-    try:
-        win.deiconify()
-        win.update_idletasks()
-        if topmost is not None:
-            win.attributes("-topmost", bool(topmost))
-        win.lift()
-    except tk.TclError:
-        return
-    if IS_WINDOWS:
-        try:
-            user32 = ctypes.windll.user32
-            hwnd = _top_hwnd(win)
-            if hwnd:
-                SW_RESTORE = 9
-                SW_SHOW = 5
-                user32.ShowWindow(hwnd, SW_RESTORE if user32.IsIconic(hwnd) else SW_SHOW)
-                user32.BringWindowToTop(hwnd)
-                user32.SetForegroundWindow(hwnd)
-        except Exception:
-            pass
-    try:
-        win.focus_set()
-    except tk.TclError:
-        pass
-
-
-def _clamp_size(width: int, height: int) -> tuple[int, int]:
-    w = max(WIDTH_MIN, min(WIDTH_MAX, int(width)))
-    h = max(HEIGHT_MIN, min(HEIGHT_MAX, int(height)))
-    return w, h
-
-
-def _active_monitor_work_area(win: tk.Misc, ref_widget: tk.Misc | None = None) -> tuple[int, int, int, int]:
-    """返回当前光标或参考窗口所在显示器的工作区 (left, top, right, bottom)；失败时回退主屏。"""
-    if IS_WINDOWS:
-        try:
-            from ctypes import wintypes
-
-            class _MONITORINFO(ctypes.Structure):
-                _fields_ = [
-                    ("cbSize", wintypes.DWORD),
-                    ("rcMonitor", wintypes.RECT),
-                    ("rcWork", wintypes.RECT),
-                    ("dwFlags", wintypes.DWORD),
-                ]
-
-            u32 = ctypes.windll.user32
-            get_cursor_pos = u32.GetCursorPos
-            get_cursor_pos.argtypes = (ctypes.POINTER(wintypes.POINT),)
-            get_cursor_pos.restype = wintypes.BOOL
-            monitor_from_point = u32.MonitorFromPoint
-            monitor_from_point.argtypes = (wintypes.POINT, wintypes.DWORD)
-            monitor_from_point.restype = wintypes.HMONITOR
-            get_monitor_info = u32.GetMonitorInfoW
-            get_monitor_info.argtypes = (wintypes.HMONITOR, ctypes.POINTER(_MONITORINFO))
-            get_monitor_info.restype = wintypes.BOOL
-
-            pt = wintypes.POINT()
-            use_point = bool(get_cursor_pos(ctypes.byref(pt)))
-            if not use_point and ref_widget is not None:
-                try:
-                    pt.x = int(ref_widget.winfo_rootx() + ref_widget.winfo_width() // 2)
-                    pt.y = int(ref_widget.winfo_rooty() + ref_widget.winfo_height() // 2)
-                    use_point = True
-                except Exception:
-                    pass
-            if use_point:
-                hmon = monitor_from_point(pt, 2)  # MONITOR_DEFAULTTONEAREST
-                if hmon:
-                    info = _MONITORINFO()
-                    info.cbSize = ctypes.sizeof(_MONITORINFO)
-                    if get_monitor_info(hmon, ctypes.byref(info)):
-                        rc = info.rcWork
-                        if rc.right > rc.left and rc.bottom > rc.top:
-                            return int(rc.left), int(rc.top), int(rc.right), int(rc.bottom)
-        except Exception:
-            pass
-    return 0, 0, win.winfo_screenwidth(), win.winfo_screenheight()
-
-
-def _center_geometry(win: tk.Misc, w: int, h: int, ref_widget: tk.Misc | None = None, y_ratio: float | None = None) -> str:
-    left, top, right, bottom = _active_monitor_work_area(win, ref_widget)
-    mw, mh = max(1, right - left), max(1, bottom - top)
-    x = left + max(0, (mw - w) // 2)
-    y = top + max(0, (mh - h) // 2) if y_ratio is None else top + max(0, int(mh * y_ratio))
-    if y + h > bottom:
-        y = max(top, bottom - h)
-    return f"{w}x{h}{x:+d}{y:+d}"
-
-
-# ────────────────────────── 选择面板 / 悬浮窗 / 尺寸校准 ──────────────────────────
 
 class FloatingToolPicker:
-    """全局快捷键呼出的悬浮工具选择面板：鼠标左键或方向键选择，左键 / Enter 打开。"""
-
-    def __init__(
-        self,
-        root: tk.Tk,
-        tools: list[FloatingTool],
-        on_select: Callable[[FloatingTool], None],
-        on_closed: Callable[[], None] | None = None,
-    ):
-        self._root = root
-        self._tools = list(tools)
-        self._on_select = on_select
-        self._on_closed = on_closed
-        self._idx = 0
+    def __init__(self, _root, tools: list[FloatingTool], on_select: Callable[[FloatingTool], None],
+                 on_closed: Callable[[], None] | None = None):
+        from pages import web_modal
         self._closed = False
-        self._activating = False
-        self._opened_at = time.monotonic()
-        self._focus_out_job = None
-        self._rows: list[tuple[tk.Frame, tk.Frame, tk.Label, tk.Label, tk.Label]] = []
+        self._on_closed = on_closed
+        self._tools = list(tools)
+        def _action(body: dict, _ctrl: dict):
+            t = str(body.get("type") or "")
+            if t == "pick":
+                tid = str(body.get("id") or "")
+                tool = next((x for x in self._tools if x.id == tid), None)
+                self.close()
+                if tool is not None:
+                    on_select(tool)
+            elif t == "close":
+                self.close()
+            return {"ok": True}
+        self._ctrl = web_modal.open_custom_window(
+            title=tr("悬浮工具箱"),
+            html_provider=lambda tok: _PICKER_HTML.replace("__VARS__", web_modal.theme_css_vars()).replace("__TOKEN__", __import__("json").dumps(tok)),
+            get_state=lambda: {"tools": [{"id": t.id, "name": t.name, "badge": t.badge, "desc": t.desc} for t in self._tools]},
+            handle_action=_action,
+            width=360,
+            height=max(200, 90 + len(self._tools) * 76),
+            topmost=True,
+            resizable=False,
+            on_close=self._finish_close,
+            thread_name="oit-floating-picker",
+        )
 
-        self.win = tk.Toplevel(root)
-        self.win.withdraw()
-        self.win.overrideredirect(True)
-        self.win.attributes("-topmost", True)
-        self.win.configure(bg=COLORS["border"])
+    def bring_to_front(self):
+        win = (self._ctrl or {}).get("win")
+        if win is not None:
+            win.deiconify()
+            win.lift()
 
-        panel = tk.Frame(self.win, bg=COLORS["bg_card"], padx=14, pady=12)
-        panel.pack(fill="both", expand=True, padx=1, pady=1)
-
-        hdr = tk.Frame(panel, bg=COLORS["bg_card"])
-        hdr.pack(fill="x", pady=(0, 8))
-        tk.Label(
-            hdr, text=tr("悬浮工具箱"), bg=COLORS["bg_card"], fg=COLORS["text"],
-            font=config.font("body", bold=True),
-        ).pack(side="left")
-        tk.Label(
-            hdr, text=tr("↑↓ 选择 · 左键 / Enter 打开 · Esc 关闭"),
-            bg=COLORS["bg_card"], fg=COLORS["text_dim"], font=config.font("small"),
-        ).pack(side="right")
-
-        list_box = tk.Frame(panel, bg=COLORS["bg_card"])
-        list_box.pack(fill="both", expand=True)
-
-        for idx, tool in enumerate(self._tools):
-            row = tk.Frame(list_box, bg=COLORS["bg"], padx=10, pady=8, cursor="hand2")
-            row.pack(fill="x", pady=3)
-            title_row = tk.Frame(row, bg=COLORS["bg"])
-            title_row.pack(fill="x")
-            lbl_name = tk.Label(
-                title_row, text=tr(tool.name), bg=COLORS["bg"], fg=COLORS["text"],
-                font=config.font("body", bold=True), anchor="w",
-            )
-            lbl_name.pack(side="left")
-            badge_text = tool.badge or ("小工具" if tool.kind == "builtin" else "网页")
-            lbl_badge = tk.Label(
-                title_row, text=tr(badge_text),
-                bg=COLORS["bg_card"], fg=COLORS["text_dim"],
-                font=config.font("small"), padx=6, pady=1,
-            )
-            lbl_badge.pack(side="right")
-            if tool.kind == "builtin" or not tool.url:
-                sub_text = tr(tool.desc) if tool.desc else tr("内置小工具")
-            elif tool.desc:
-                sub_text = f"{tr(tool.desc)}  ·  {tool.url}"
-            else:
-                sub_text = tool.url
-            lbl_sub = tk.Label(
-                row, text=sub_text,
-                bg=COLORS["bg"], fg=COLORS["text_dim"], font=config.font("small"), anchor="w",
-            )
-            lbl_sub.pack(fill="x", pady=(2, 0))
-            for w in (row, title_row, lbl_name, lbl_badge, lbl_sub):
-                w.bind("<Enter>", lambda _e, i=idx: self._select(i))
-                w.bind("<Button-1>", lambda _e, i=idx: self._on_click(i))
-            self._rows.append((row, title_row, lbl_name, lbl_badge, lbl_sub))
-
-        self._render_selection()
-
-        self.win.update_idletasks()
-        req_w = max(420, self.win.winfo_reqwidth())
-        req_h = max(120, self.win.winfo_reqheight())
-        self.win.geometry(_center_geometry(self.win, req_w, req_h, self._root, y_ratio=0.28))
-
-        self.win.bind("<Up>", self._on_up)
-        self.win.bind("<Down>", self._on_down)
-        self.win.bind("<Return>", self._on_enter)
-        self.win.bind("<KP_Enter>", self._on_enter)
-        self.win.bind("<Escape>", lambda _e: self.close())
-        self.win.bind("<FocusOut>", self._on_focus_out)
-        self.win.protocol("WM_DELETE_WINDOW", self.close)
-
-        bring_to_front(self.win)
-        try:
-            self.win.after(25, lambda: (not self._closed) and self.win.winfo_exists() and self.win.focus_force())
-        except tk.TclError:
-            pass
-
-    def _select(self, idx: int):
-        if not self._tools:
-            return
-        self._idx = idx % len(self._tools)
-        self._render_selection()
-
-    def _render_selection(self):
-        sel_bg = COLORS.get("accent_fill", COLORS["accent"])
-        sel_fg = COLORS.get("on_accent_fill", COLORS["on_accent"])
-        norm_bg = COLORS["bg"]
-        for i, (row, title_row, lbl_name, lbl_badge, lbl_sub) in enumerate(self._rows):
-            if i == self._idx:
-                row.configure(bg=sel_bg)
-                title_row.configure(bg=sel_bg)
-                lbl_name.configure(bg=sel_bg, fg=sel_fg)
-                lbl_badge.configure(bg=sel_bg, fg=sel_fg)
-                lbl_sub.configure(bg=sel_bg, fg=sel_fg)
-            else:
-                row.configure(bg=norm_bg)
-                title_row.configure(bg=norm_bg)
-                lbl_name.configure(bg=norm_bg, fg=COLORS["text"])
-                lbl_badge.configure(bg=COLORS["bg_card"], fg=COLORS["text_dim"])
-                lbl_sub.configure(bg=norm_bg, fg=COLORS["text_dim"])
-
-    def _on_up(self, _event=None):
-        if self._tools:
-            self._select(self._idx - 1)
-        return "break"
-
-    def _on_down(self, _event=None):
-        if self._tools:
-            self._select(self._idx + 1)
-        return "break"
-
-    def _on_enter(self, _event=None):
-        if self._tools:
-            self._activate(self._idx)
-        return "break"
-
-    def _on_click(self, idx: int):
-        self._activating = True
-        self._select(idx)
-        self._activate(idx)
-        return "break"
-
-    def _on_focus_out(self, _event=None):
-        if self._closed or self._activating:
-            return
-        # 刚打开 180ms 内可能因 Win32 焦点切换产生瞬态 FocusOut，忽略以免闪退
-        if time.monotonic() - self._opened_at < 0.18:
-            return
-        if self._focus_out_job is not None:
-            try:
-                self.win.after_cancel(self._focus_out_job)
-            except tk.TclError:
-                pass
-            self._focus_out_job = None
-        try:
-            self._focus_out_job = self.win.after(150, self._check_focus_out)
-        except tk.TclError:
-            pass
-
-    def _check_focus_out(self):
-        self._focus_out_job = None
-        if self._closed or self._activating:
-            return
-        try:
-            focused = self.win.focus_get()
-            if focused is not None and focused.winfo_toplevel() is self.win:
-                return
-            # 鼠标指针仍在面板内且左键按下时，等待 <Button-1> 激活完成，避免被失焦提前关闭
-            px, py = self.win.winfo_pointerxy()
-            wx, wy = self.win.winfo_rootx(), self.win.winfo_rooty()
-            ww, wh = self.win.winfo_width(), self.win.winfo_height()
-            if wx <= px <= wx + ww and wy <= py <= wy + wh:
-                if IS_WINDOWS and (ctypes.windll.user32.GetAsyncKeyState(0x01) & 0x8000):
-                    self._focus_out_job = self.win.after(80, self._check_focus_out)
-                    return
-        except tk.TclError:
-            pass
-        self.close()
-
-    def _activate(self, idx: int):
-        if self._closed or not (0 <= idx < len(self._tools)):
-            return
-        self._activating = True
-        tool = self._tools[idx]
-        self.close()
-        self._on_select(tool)
-
-    def close(self):
+    def _finish_close(self):
         if self._closed:
             return
         self._closed = True
-        if self._focus_out_job is not None:
-            try:
-                self.win.after_cancel(self._focus_out_job)
-            except tk.TclError:
-                pass
-            self._focus_out_job = None
-        try:
-            self.win.destroy()
-        except tk.TclError:
-            pass
         if callable(self._on_closed):
             self._on_closed()
 
+    def close(self):
+        if self._closed:
+            return
+        self._finish_close()
+        if self._ctrl and callable(self._ctrl.get("close")):
+            self._ctrl["close"]()
+
 
 class FloatingWebWindow:
-    """网页悬浮窗：支持置顶切换、最小化、Esc 关闭与外网右键菜单。"""
+    """独立外网悬浮网页窗（原生 Win32WebViewWindow + 系统代理隔离 profile）。"""
 
-    def __init__(
-        self,
-        root: tk.Tk,
-        tool: FloatingTool,
-        width: int,
-        height: int,
-        on_closed: Callable[[str], None] | None = None,
-    ):
-        from pages.webview2_host import WebView2Host, is_webview2_available
-
+    def __init__(self, _root, tool: FloatingTool, width: int, height: int,
+                 on_closed: Callable[[str], None] | None = None):
+        from win32_shell import Win32WebViewWindow
         self.tool = tool
         self._on_closed = on_closed
         self._closed = False
-        self._topmost = True
-        self._host: WebView2Host | None = None
+        self._win = None
+        w = max(WIDTH_MIN, min(WIDTH_MAX, int(width)))
+        h = max(HEIGHT_MIN, min(HEIGHT_MAX, int(height)))
 
-        w, h = _clamp_size(width, height)
-        self.win = tk.Toplevel(root)
-        self.win.title(tr(tool.name))
-        self.win.resizable(True, True)
-        self.win.minsize(WIDTH_MIN, HEIGHT_MIN)
-        self.win.configure(bg=COLORS["bg"])
-
-        self.win.geometry(_center_geometry(self.win, w, h, root))
-        style_close_only_resizable(self.win, allow_minimize=True)
-        self.win.attributes("-topmost", True)
-        self.win.protocol("WM_DELETE_WINDOW", self.close)
-        self.win.bind("<Escape>", lambda _e: self.close())
-
-        top_bar = tk.Frame(self.win, bg=COLORS["bg_card"])
-        top_bar.pack(side="top", fill="x")
-        self._pin_btn = tk.Label(
-            top_bar, text=tr("取消置顶"), bg=COLORS["bg_card"], fg=COLORS["text_dim"],
-            font=config.font("small"), cursor="hand2", padx=10, pady=4,
-        )
-        self._pin_btn.pack(side="right")
-        self._pin_btn.bind("<Button-1>", lambda _e: self.toggle_topmost())
-        self._pin_btn.bind("<Enter>", lambda _e: self._pin_btn.configure(bg=COLORS["border"], fg=COLORS["text"]))
-        self._pin_btn.bind("<Leave>", lambda _e: self._pin_btn.configure(bg=COLORS["bg_card"], fg=COLORS["text_dim"]))
-        tk.Frame(self.win, bg=COLORS["border"], height=1).pack(side="top", fill="x")
-
-        if is_webview2_available():
-            self._host = WebView2Host(
-                self.win,
-                bg=COLORS["bg"],
+        def _run():
+            win = Win32WebViewWindow(
+                title=tool.name,
+                width=w,
+                height=h,
+                topmost=True,
+                resizable=True,
                 use_system_proxy=True,
                 allow_context_menu=True,
-                on_error=self._on_web_error,
+                on_close=self._finish_close,
             )
-            self._host.pack(fill="both", expand=True)
-            self._host.set_visible(True)
-            self._host.start(tool.url)
-        else:
-            tk.Label(
-                self.win,
-                text=tr("未检测到 Microsoft Edge WebView2 Runtime，无法加载网页。"),
-                bg=COLORS["bg"], fg=COLORS["text_dim"], font=config.font("body"),
-                wraplength=max(200, w - 32), justify="center",
-            ).pack(expand=True, padx=16, pady=16)
+            self._win = win
+            win.navigate(tool.url)
+            win.run()
 
-        bring_to_front(self.win, topmost=self._topmost)
+        threading.Thread(target=_run, daemon=True, name=f"oit-float-{tool.id}").start()
 
-    def toggle_topmost(self):
-        if self._closed:
-            return
-        self._topmost = not self._topmost
-        try:
-            self.win.attributes("-topmost", self._topmost)
-            self._pin_btn.configure(text=tr("取消置顶") if self._topmost else tr("置顶"))
-        except tk.TclError:
-            pass
-
-    def _on_web_error(self, msg: str):
-        if self._closed:
-            return
-        try:
-            if self._host is not None:
-                self._host.pack_forget()
-            tk.Label(
-                self.win, text=msg, bg=COLORS["bg"], fg=COLORS["text_dim"],
-                font=config.font("body"), wraplength=320, justify="center",
-            ).pack(expand=True, padx=16, pady=16)
-        except tk.TclError:
-            pass
+    def apply_theme(self):
+        if self._win is not None:
+            self._win.apply_titlebar_theme()
 
     def bring_to_front(self):
-        if not self._closed:
-            bring_to_front(self.win, topmost=self._topmost)
+        if self._win is not None:
+            self._win.deiconify()
+            self._win.lift()
 
-    def close(self):
+    def _finish_close(self):
         if self._closed:
             return
         self._closed = True
-        if self._host is not None:
-            try:
-                self._host.close()
-            except Exception:
-                pass
-            self._host = None
-        try:
-            self.win.destroy()
-        except tk.TclError:
-            pass
         if callable(self._on_closed):
             self._on_closed(self.tool.id)
 
-
-class FloatingSizeDialog:
-    """通过打开窗口 -> 鼠标拖边缘调整 -> 关闭自动保存来修改悬浮窗默认尺寸。"""
-
-    def __init__(
-        self,
-        root: tk.Tk,
-        width: int,
-        height: int,
-        on_save: Callable[[int, int], None],
-        on_closed: Callable[[], None] | None = None,
-    ):
-        self._on_save = on_save
-        self._on_closed = on_closed
-        self._closed = False
-        w, h = _clamp_size(width, height)
-        self._cur_size = (w, h)
-
-        self.win = tk.Toplevel(root)
-        self.win.title(tr("调整悬浮窗默认大小"))
-        self.win.resizable(True, True)
-        self.win.minsize(WIDTH_MIN, HEIGHT_MIN)
-        self.win.configure(bg=COLORS["bg"])
-
-        self.win.geometry(_center_geometry(self.win, w, h, root))
-        style_close_only_resizable(self.win)
-        self.win.attributes("-topmost", True)
-        self.win.protocol("WM_DELETE_WINDOW", self.close)
-
-        box = tk.Frame(self.win, bg=COLORS["bg"])
-        box.pack(expand=True, padx=20, pady=20)
-        self._lbl_size = tk.Label(
-            box, text=f"{w} × {h} px", bg=COLORS["bg"], fg=COLORS["text"],
-            font=config.font("h1", bold=True),
-        )
-        self._lbl_size.pack(pady=(0, 8))
-        tk.Label(
-            box,
-            text=tr("拖动窗口边缘调整默认大小，关闭窗口后自动保存。"),
-            bg=COLORS["bg"], fg=COLORS["text_dim"], font=config.font("body"),
-            justify="center", wraplength=240,
-        ).pack()
-
-        self.win.bind("<Configure>", self._on_configure)
-        bring_to_front(self.win)
-
-    def _on_configure(self, event=None):
-        if self._closed or (event is not None and event.widget is not self.win):
-            return
-        try:
-            w = int(self.win.winfo_width())
-            h = int(self.win.winfo_height())
-            if w > 1 and h > 1:
-                self._cur_size = _clamp_size(w, h)
-                self._lbl_size.configure(text=f"{self._cur_size[0]} × {self._cur_size[1]} px")
-        except tk.TclError:
-            pass
-
     def close(self):
         if self._closed:
             return
-        self._closed = True
-        try:
-            w = int(self.win.winfo_width())
-            h = int(self.win.winfo_height())
-            if w > 1 and h > 1:
-                self._cur_size = _clamp_size(w, h)
-        except tk.TclError:
-            pass
-        final_w, final_h = self._cur_size
-        try:
-            self.win.destroy()
-        except tk.TclError:
-            pass
-        try:
-            self._on_save(final_w, final_h)
-        finally:
+        self._finish_close()
+        if self._win is not None:
+            self._win.destroy()
+
+
+class FloatingSizeDialog:
+    def __init__(self, _root, width: int, height: int, on_save: Callable[[int, int], None],
+                 on_closed: Callable[[], None] | None = None):
+        from pages import web_modal
+        self._closed = False
+        self._on_closed = on_closed
+        self._on_save = on_save
+        self._ctrl = None
+
+        def _done(vals: dict | None):
+            self._closed = True
+            if vals:
+                nw = max(WIDTH_MIN, min(WIDTH_MAX, int(vals.get("w") or width)))
+                nh = max(HEIGHT_MIN, min(HEIGHT_MAX, int(vals.get("h") or height)))
+                self._on_save(nw, nh)
             if callable(self._on_closed):
                 self._on_closed()
 
+        web_modal.run_form_modal(
+            title=tr("悬浮窗默认大小"),
+            fields=[
+                {"key": "w", "label": tr("默认宽度 ({a} ~ {b})", a=WIDTH_MIN, b=WIDTH_MAX), "type": "number", "value": int(width), "min": WIDTH_MIN, "max": WIDTH_MAX},
+                {"key": "h", "label": tr("默认高度 ({a} ~ {b})", a=HEIGHT_MIN, b=HEIGHT_MAX), "type": "number", "value": int(height), "min": HEIGHT_MIN, "max": HEIGHT_MAX},
+            ],
+            ok_text=tr("保存"),
+            width=360,
+            height=290,
+            topmost=True,
+            block=False,
+            on_done=_done,
+        )
+
+    def bring_to_front(self):
+        return None
+
+    def close(self):
+        self._closed = True
+
 
 class FloatingToolManager:
-    """统一管理全局快捷键、选择面板、已打开的内置小工具 / 网页悬浮窗以及默认尺寸校准窗口。"""
+    """统一管理全局快捷键、选择面板、已打开的内置小工具 / 网页悬浮窗以及默认尺寸设置。"""
 
     def __init__(
         self,
-        root: tk.Tk,
+        root,
         settings,
         tools: list[FloatingTool] | None = None,
         data_dir: Callable[[], str] | str | None = None,
@@ -960,7 +607,6 @@ class FloatingToolManager:
         self._watcher.start()
 
     def maybe_autostart_tools(self):
-        """按设置自动启动内置小工具（例如打开 OIT 时自启动计时器）。"""
         try:
             enabled = bool(int(self.settings.value("FLOATING_TIMER_AUTOSTART") or 0))
         except (TypeError, ValueError):
@@ -985,17 +631,14 @@ class FloatingToolManager:
 
     def open_picker(self):
         if self._picker is not None and not self._picker._closed:
-            bring_to_front(self._picker.win)
+            self._picker.bring_to_front()
             return
         self._picker = FloatingToolPicker(
             self.root,
             self.tools,
             on_select=lambda tool: self.open_tool(tool.id),
-            on_closed=self._on_picker_closed,
+            on_closed=lambda: setattr(self, "_picker", None),
         )
-
-    def _on_picker_closed(self):
-        self._picker = None
 
     def open_tool(self, tool_id: str):
         existing = self._windows.get(tool_id)
@@ -1029,7 +672,7 @@ class FloatingToolManager:
 
     def open_size_calibrator(self, on_saved: Callable[[int, int], None] | None = None):
         if self._size_dialog is not None and not self._size_dialog._closed:
-            bring_to_front(self._size_dialog.win)
+            self._size_dialog.bring_to_front()
             return
         w = int(self.settings.value("FLOATING_WIDTH") or config.FLOATING_WIDTH)
         h = int(self.settings.value("FLOATING_HEIGHT") or config.FLOATING_HEIGHT)

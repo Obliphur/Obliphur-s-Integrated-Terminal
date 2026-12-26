@@ -104,3 +104,40 @@ def _play_audio_file(path: str) -> bool:
             mci(f"close {alias}", buf, 255, 0)
     except Exception:
         return False
+
+
+def cfg(widget, **kw):
+    """兼容零 Tk 状态代理的最小配置函数（仅在值变化时写入）。"""
+    if widget is None:
+        return
+    setter = getattr(widget, "config", None) or getattr(widget, "configure", None)
+    if setter is None:
+        return
+    try:
+        diff = {k: v for k, v in kw.items() if widget.cget(k) != v}
+        if diff:
+            setter(**diff)
+    except Exception:
+        try:
+            setter(**kw)
+        except Exception:
+            pass
+
+
+def show_pack(widget, **kw):
+    if widget is None:
+        return
+    try:
+        widget.pack(**kw)
+    except Exception:
+        pass
+
+
+def hide_pack(widget):
+    if widget is None:
+        return
+    try:
+        widget.pack_forget()
+    except Exception:
+        pass
+

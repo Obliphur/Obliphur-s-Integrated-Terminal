@@ -149,5 +149,5 @@ class CommWebOps:
         self.owner._ref_draft = None
 
     def _view_avatar(self, who: str):
-        from ..comm_page import CommPage
-        CommPage._show_image(self.owner, self.comm.avatar_path(who))
+        from .. import web_modal
+        web_modal.show_image_modal(self.comm.avatar_path(who), title=tr("头像预览"))

@@ -2,7 +2,7 @@
 """原生 Windows Edge WebView2 嵌入宿主（纯标准库 ctypes，零外部依赖）。
 
 直接加载系统已安装的 Edge WebView2 Runtime（EmbeddedBrowserWebView.dll），
-将 ICoreWebView2Controller 同进程挂载到 Tkinter Frame 的原生 HWND 上，
+将 ICoreWebView2Controller 同进程挂载到原生 Win32 窗口 HWND 上，
 随主窗口自动移动、缩放、隐藏与销毁，不依赖完整 Edge 浏览器进程。
 """
 
@@ -18,7 +18,6 @@ import struct
 import sys
 import tempfile
 import threading
-import tkinter as tk
 import urllib.parse
 from typing import Callable
 
@@ -122,7 +121,7 @@ _GLOBAL_COM_REFS: list = []
 _SHARED_ENVS: dict[str, dict] = {}
 # 串行化不同代理模式的 WebView2 环境创建，消除 WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS 竞态
 _ENV_CREATE_INFLIGHT: dict | None = None
-_ENV_CREATE_QUEUE: list[tuple["WebView2Host", str, str]] = []
+_ENV_CREATE_QUEUE: list[tuple[object, str, str]] = []
 
 
 def _restore_env_args(inflight: dict | None):
@@ -240,522 +239,119 @@ def is_webview2_available() -> bool:
     return bool(find_webview2_dll())
 
 
-class WebView2Host(tk.Frame):
-    """直接嵌入在 Tkinter Frame 内的原生 WebView2 控件。"""
+class WebHostBase:
+    """零 Tkinter 页面控制器基类：托管 LocalWebServer 并代理生命周期/定时器到 Win32 宿主窗口。"""
 
-    def __init__(
-        self,
-        master,
-        user_data_dir: str = "",
-        bg: str = "#12161f",
-        on_ready: Callable[[], None] | None = None,
-        on_error: Callable[[str], None] | None = None,
-        enable_devtools: bool = False,
-        use_system_proxy: bool = False,
-        allow_context_menu: bool | None = None,
-    ):
-        super().__init__(master, bg=bg, highlightthickness=0, bd=0)
-        self._use_system_proxy = bool(use_system_proxy)
-        self._allow_context_menu = bool(use_system_proxy) if allow_context_menu is None else bool(allow_context_menu)
-        self._bg_color = bg
-        if user_data_dir:
-            self._user_data_dir = user_data_dir
-        elif self._use_system_proxy:
-            self._user_data_dir = default_floating_webview_profile_dir()
-        else:
-            self._user_data_dir = default_webview_profile_dir()
-        self._on_ready = on_ready
-        self._on_error = on_error
-        self._enable_devtools = enable_devtools
-
-        self._dll = None
-        self._env_ptr: int = 0
-        self._ctrl_ptr: int = 0
-        self._wv_ptr: int = 0
-        self._com_refs: list = []
-        self._host_hwnd: int = 0
-        self._started = False
-        self._ready = False
-        self._closed = False
+    def __init__(self, master=None):
+        self.master = master
+        self._destroyed = False
         self._visible = False
-        self._current_url: str = ""
-        self._pending_url: str = ""
-        self._pending_html: str = ""
-        self._top_bind_id: str | None = None
-        self._top_widget = None
-        self._event_q: queue.SimpleQueue = queue.SimpleQueue()
-        self._poll_job = None
-        self._bounds_job = None
-        self._move_job = None
+        self._use_webview = True
+        self._web_server = None
+        self._wv_host = None
 
-        self.bind("<Configure>", self._on_configure)
-        self.bind("<Destroy>", self._on_destroy)
+    def winfo_exists(self) -> bool:
+        return not self._destroyed
 
-    @property
-    def ready(self) -> bool:
-        return self._ready and not self._closed
+    def winfo_id(self) -> int:
+        fn = getattr(self.master, "winfo_id", None)
+        return int(fn()) if callable(fn) else 0
 
-    def start(self, url: str = "") -> bool:
-        """异步初始化 WebView2 并导航到目标 URL（幂等；已就绪且同 URL 时不重复重载）。"""
-        if url:
-            self._pending_url = url
-            self._pending_html = ""
-        if self._closed:
-            return False
-        if self._ready:
-            if url and url != self._current_url:
-                self.navigate(url)
-            return True
-        if self._started:
-            return True
+    def winfo_toplevel(self):
+        fn = getattr(self.master, "winfo_toplevel", None)
+        return fn() if callable(fn) else self.master
 
-        dll_path = find_webview2_dll()
-        if not dll_path:
-            self._notify_error("未检测到 Microsoft Edge WebView2 Runtime")
-            return False
+    def winfo_screenwidth(self) -> int:
+        fn = getattr(self.master, "winfo_screenwidth", None)
+        return int(fn()) if callable(fn) else 1920
 
-        self._started = True
-        try:
-            self._host_hwnd = self.winfo_id()
-            os.makedirs(self._user_data_dir, exist_ok=True)
-            ctypes.windll.ole32.CoInitializeEx(None, _COINIT_APARTMENTTHREADED)
-            self._bind_toplevel_move()
-            self._schedule_event_poll()
+    def winfo_screenheight(self) -> int:
+        fn = getattr(self.master, "winfo_screenheight", None)
+        return int(fn()) if callable(fn) else 1080
 
-            norm_dir = os.path.normcase(os.path.abspath(self._user_data_dir))
-            entry = _SHARED_ENVS.get(norm_dir)
-            if entry and entry.get("env"):
-                self._attach_to_env(entry["env"])
-                return True
-            if entry and entry.get("creating"):
-                entry["waiters"].append(self)
-                return True
+    def after(self, ms: int, fn, *args):
+        af = getattr(self.master, "after", None)
+        if callable(af) and not self._destroyed:
+            return af(ms, fn, *args)
+        if callable(fn) and not self._destroyed:
+            import threading
+            t = threading.Timer(max(0.001, ms / 1000.0), lambda: fn(*args))
+            t.daemon = True
+            t.start()
+            return t
+        return None
 
-            entry = {"env": 0, "creating": True, "waiters": [self]}
-            _SHARED_ENVS[norm_dir] = entry
+    def after_idle(self, fn, *args):
+        af = getattr(self.master, "after_idle", None)
+        if callable(af) and not self._destroyed:
+            return af(fn, *args)
+        return self.after(1, fn, *args)
 
-            if _ENV_CREATE_INFLIGHT is not None:
-                _ENV_CREATE_QUEUE.append((self, norm_dir, dll_path))
-                return True
-            return self._begin_env_create(norm_dir, dll_path)
-        except Exception as exc:
-            self._started = False
-            self._notify_error(f"WebView2 初始化异常: {exc}")
-            return False
-
-    def _begin_env_create(self, norm_dir: str, dll_path: str) -> bool:
-        """在串行槽位内配置浏览器启动参数并异步创建共享 WebView2 Environment。"""
-        global _ENV_CREATE_INFLIGHT
-        has_prev = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS" in os.environ
-        prev_extra = os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")
-        _ENV_CREATE_INFLIGHT = {
-            "norm_dir": norm_dir,
-            "has_prev": has_prev,
-            "prev_extra": prev_extra,
-        }
-        try:
-            # 绕过系统/断网代理访问 127.0.0.1（外网悬浮窗使用系统代理），并避免管理员提权进程下 GPU 合成黑屏
-            tokens = [t for t in (prev_extra or "").split() if t != "--no-proxy-server"]
-            if not self._use_system_proxy:
-                tokens.append("--no-proxy-server")
-            if "--disable-gpu-compositing" not in tokens:
-                tokens.append("--disable-gpu-compositing")
-            os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = " ".join(tokens)
-
-            self._dll = ctypes.WinDLL(dll_path)
-            create_env = self._dll.CreateWebViewEnvironmentWithOptionsInternal
-            create_env.argtypes = [
-                wintypes.BOOL,
-                ctypes.c_int,
-                wintypes.LPCWSTR,
-                ctypes.c_void_p,
-                ctypes.c_void_p,
-            ]
-            create_env.restype = ctypes.c_long
-
-            handler = self._make_com_handler(lambda hr, ptr, k=norm_dir: self._on_shared_env_created(k, hr, ptr))
-            hr = create_env(True, 0, self._user_data_dir, None, handler)
-        except Exception as exc:
-            entry = _SHARED_ENVS.pop(norm_dir, None)
-            _finish_env_create(norm_dir)
-            msg = f"WebView2 环境创建异常: {exc}"
-            waiters = list(entry["waiters"]) if entry else [self]
-            for w in waiters:
-                w._started = False
-                if not w._closed:
-                    w._event_q.put(("error", msg))
-            return False
-
-        if hr != 0:
-            entry = _SHARED_ENVS.pop(norm_dir, None)
-            _finish_env_create(norm_dir)
-            msg = f"WebView2 环境创建失败 (0x{hr & 0xFFFFFFFF:08X})"
-            waiters = list(entry["waiters"]) if entry else [self]
-            for w in waiters:
-                w._started = False
-                if not w._closed:
-                    w._event_q.put(("error", msg))
-            return False
-        return True
-
-    def _apply_controller_background(self):
-        """通过 ICoreWebView2Controller2 同步默认背景色，消除深色主题首帧白屏闪。"""
-        if not IS_WINDOWS or not self._ctrl_ptr or self._closed:
+    def after_cancel(self, job):
+        if job is None:
             return
-        hex_color = self._bg_color
-        if not _parse_hex_color(hex_color):
+        if hasattr(job, "cancel") and callable(job.cancel):
             try:
-                import config
-                hex_color = config.COLORS.get("bg", "#12161f")
-            except Exception:
-                hex_color = "#12161f"
-        rgb = _parse_hex_color(hex_color)
-        if rgb is None:
-            return
-        ctrl2_ptr = ctypes.c_void_p()
-        try:
-            hr = _vcall(
-                self._ctrl_ptr, 0, ctypes.c_long,
-                ctypes.POINTER(_GUID), ctypes.POINTER(ctypes.c_void_p),
-            )(self._ctrl_ptr, ctypes.byref(_IID_CONTROLLER2), ctypes.byref(ctrl2_ptr))
-            if hr == 0 and ctrl2_ptr.value:
-                c2 = int(ctrl2_ptr.value)
-                try:
-                    color = _COREWEBVIEW2_COLOR(255, rgb[0], rgb[1], rgb[2])
-                    _vcall(c2, 27, ctypes.c_long, _COREWEBVIEW2_COLOR)(c2, color)
-                finally:
-                    _com_release(c2)
-        except Exception:
-            pass
-
-    def set_background_color(self, hex_color: str | None = None):
-        """更新宿主 Frame 与 WebView2 控制器的默认背景色。"""
-        if not hex_color:
-            try:
-                import config
-                hex_color = config.COLORS.get("bg", self._bg_color)
-            except Exception:
-                hex_color = self._bg_color
-        if not hex_color:
-            return
-        self._bg_color = hex_color
-        try:
-            if not self._closed and self.winfo_exists():
-                self.configure(bg=hex_color)
-        except Exception:
-            pass
-        self._apply_controller_background()
-
-    def navigate(self, url: str):
-        self._pending_url = url
-        self._pending_html = ""
-        if self._ready and self._wv_ptr and not self._closed:
-            try:
-                self._current_url = url
-                _vcall(self._wv_ptr, 5, ctypes.c_long, wintypes.LPCWSTR)(self._wv_ptr, url)
-            except Exception:
-                pass
-
-    def navigate_html(self, html: str):
-        self._pending_html = html
-        self._pending_url = ""
-        if self._ready and self._wv_ptr and not self._closed:
-            try:
-                self._current_url = ""
-                _vcall(self._wv_ptr, 6, ctypes.c_long, wintypes.LPCWSTR)(self._wv_ptr, html)
-            except Exception:
-                pass
-
-    def set_visible(self, visible: bool):
-        self._visible = bool(visible)
-        if self._ready and self._ctrl_ptr and not self._closed:
-            try:
-                _vcall(self._ctrl_ptr, 4, ctypes.c_long, wintypes.BOOL)(
-                    self._ctrl_ptr, 1 if self._visible else 0
-                )
-                if self._visible:
-                    self.sync_bounds()
-                    self.notify_parent_moved()
-            except Exception:
-                pass
-
-    def sync_bounds(self):
-        """将 WebView2 边界精确贴合到当前 Frame 的物理客户区。"""
-        if not self._ready or not self._ctrl_ptr or self._closed or not self._host_hwnd:
-            return
-        try:
-            u32 = ctypes.windll.user32
-            rect = wintypes.RECT()
-            get_client_rect = u32.GetClientRect
-            get_client_rect.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.RECT))
-            get_client_rect.restype = wintypes.BOOL
-            if get_client_rect(self._host_hwnd, ctypes.byref(rect)):
-                _vcall(self._ctrl_ptr, 6, ctypes.c_long, wintypes.RECT)(self._ctrl_ptr, rect)
-        except Exception:
-            pass
-
-    def notify_parent_moved(self):
-        """通知 WebView2 父窗口已移动（保持下拉菜单与输入法候选框定位准确）。"""
-        if not self._ready or not self._ctrl_ptr or self._closed:
-            return
-        try:
-            _vcall(self._ctrl_ptr, 23, ctypes.c_long)(self._ctrl_ptr)
-        except Exception:
-            pass
-
-    def focus_webview(self):
-        if self._ready and self._ctrl_ptr and self._visible and not self._closed:
-            try:
-                # MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC = 0)
-                _vcall(self._ctrl_ptr, 12, ctypes.c_long, ctypes.c_int)(self._ctrl_ptr, 0)
-            except Exception:
-                pass
-
-    def close(self):
-        """关闭并释放 WebView2 控制器与 COM 资源。"""
-        if self._closed:
-            return
-        self._closed = True
-        self._ready = False
-        if self._poll_job:
-            try:
-                self.after_cancel(self._poll_job)
-            except tk.TclError:
-                pass
-            self._poll_job = None
-        for attr in ("_bounds_job", "_move_job"):
-            jid = getattr(self, attr, None)
-            if jid:
-                try:
-                    self.after_cancel(jid)
-                except tk.TclError:
-                    pass
-                setattr(self, attr, None)
-        self._unbind_toplevel_move()
-
-        ctrl = self._ctrl_ptr
-        wv = self._wv_ptr
-        env = self._env_ptr
-        self._ctrl_ptr = 0
-        self._wv_ptr = 0
-        self._env_ptr = 0
-
-        if ctrl:
-            try:
-                _vcall(ctrl, 24, ctypes.c_long)(ctrl)  # Close()
-            except Exception:
-                pass
-            _com_release(ctrl)
-        _com_release(wv)
-        _com_release(env)
-        refs = self._com_refs
-        self._com_refs = []
-        for ref in refs:
-            try:
-                _GLOBAL_COM_REFS.remove(ref)
-            except ValueError:
-                pass
-
-    # ══════════════ 内部回调与绑定 ══════════════
-
-    def _schedule_event_poll(self):
-        if self._closed:
-            return
-        while True:
-            try:
-                kind, payload = self._event_q.get_nowait()
-            except queue.Empty:
-                break
-            if kind == "ready":
-                self.sync_bounds()
-                self.set_visible(self._visible)
-                if callable(self._on_ready):
-                    try:
-                        self._on_ready()
-                    except Exception:
-                        pass
-            elif kind == "error":
-                self._notify_error(payload)
-        if not self._ready and not self._closed:
-            try:
-                self._poll_job = self.after(25, self._schedule_event_poll)
-            except tk.TclError:
-                self._poll_job = None
-        else:
-            self._poll_job = None
-
-    def _make_com_handler(self, callback: Callable[[int, int], None]):
-        def qi(this, _riid, ppv):
-            ppv[0] = this
-            return 0
-
-        def addref(_this):
-            return 1
-
-        def release(_this):
-            return 1
-
-        def invoke(_this, hr, obj_ptr):
-            try:
-                callback(int(hr), int(obj_ptr or 0))
-            except Exception:
-                pass
-            return 0
-
-        vt = _HandlerVTable(_QI_TYPE(qi), _ADDREF_TYPE(addref), _RELEASE_TYPE(release), _INVOKE_TYPE(invoke))
-        co = _HandlerObj(ctypes.pointer(vt))
-        self._com_refs.extend([vt, co])
-        _GLOBAL_COM_REFS.extend([vt, co])
-        return ctypes.byref(co)
-
-    def _on_shared_env_created(self, norm_dir: str, hr: int, env_ptr: int):
-        _finish_env_create(norm_dir)
-        entry = _SHARED_ENVS.get(norm_dir)
-        waiters = list(entry["waiters"]) if entry else [self]
-        if entry:
-            entry["creating"] = False
-            entry["waiters"] = []
-        if hr != 0 or not env_ptr:
-            _SHARED_ENVS.pop(norm_dir, None)
-            msg = f"WebView2 环境回调失败 (0x{hr & 0xFFFFFFFF:08X})"
-            for w in waiters:
-                if not w._closed:
-                    w._event_q.put(("error", msg))
-            return
-
-        # 共享缓存保留一份长期引用
-        _vcall(env_ptr, 1, ctypes.c_ulong)(env_ptr)  # AddRef
-        if entry is not None:
-            entry["env"] = env_ptr
-        for w in waiters:
-            if not w._closed:
-                w._attach_to_env(env_ptr)
-
-    def _attach_to_env(self, env_ptr: int):
-        if self._closed or not env_ptr:
-            return
-        _vcall(env_ptr, 1, ctypes.c_ulong)(env_ptr)  # AddRef for this host
-        self._env_ptr = env_ptr
-        try:
-            handler = self._make_com_handler(self._on_ctrl_created)
-            hr2 = _vcall(env_ptr, 3, ctypes.c_long, wintypes.HWND, ctypes.c_void_p)(env_ptr, self._host_hwnd, handler)
-            if hr2 != 0:
-                self._event_q.put(("error", f"WebView2 控制器创建失败 (0x{hr2 & 0xFFFFFFFF:08X})"))
-        except Exception as exc:
-            self._event_q.put(("error", f"WebView2 挂载宿主失败: {exc}"))
-
-    def _on_ctrl_created(self, hr: int, ctrl_ptr: int):
-        if hr != 0 or not ctrl_ptr:
-            if not self._closed:
-                self._event_q.put(("error", f"WebView2 控制器回调失败 (0x{hr & 0xFFFFFFFF:08X})"))
-            return
-        if self._closed:
-            try:
-                _vcall(ctrl_ptr, 24, ctypes.c_long)(ctrl_ptr)
+                job.cancel()
             except Exception:
                 pass
             return
-
-        _vcall(ctrl_ptr, 1, ctypes.c_ulong)(ctrl_ptr)  # AddRef
-        self._ctrl_ptr = ctrl_ptr
-        self._apply_controller_background()
-
-        wv_ptr = ctypes.c_void_p()
-        hr2 = _vcall(ctrl_ptr, 25, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))(ctrl_ptr, ctypes.byref(wv_ptr))
-        if hr2 != 0 or not wv_ptr.value:
-            self._event_q.put(("error", f"获取 ICoreWebView2 失败 (0x{hr2 & 0xFFFFFFFF:08X})"))
-            return
-        self._wv_ptr = int(wv_ptr.value)
-
-        # 配置 WebView2 Settings：按需开关默认右键菜单，隐藏状态栏保持原生应用观感
-        settings_ptr = ctypes.c_void_p()
-        try:
-            if _vcall(self._wv_ptr, 3, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))(
-                self._wv_ptr, ctypes.byref(settings_ptr)
-            ) == 0 and settings_ptr.value:
-                sp = int(settings_ptr.value)
-                _vcall(sp, 4, ctypes.c_long, wintypes.BOOL)(sp, 1)   # IsScriptEnabled
-                _vcall(sp, 6, ctypes.c_long, wintypes.BOOL)(sp, 1)   # IsWebMessageEnabled
-                _vcall(sp, 8, ctypes.c_long, wintypes.BOOL)(sp, 1)   # AreDefaultScriptDialogsEnabled
-                _vcall(sp, 10, ctypes.c_long, wintypes.BOOL)(sp, 0)  # IsStatusBarEnabled
-                _vcall(sp, 12, ctypes.c_long, wintypes.BOOL)(sp, 1 if self._enable_devtools else 0)
-                _vcall(sp, 14, ctypes.c_long, wintypes.BOOL)(sp, 1 if self._allow_context_menu else 0)  # AreDefaultContextMenusEnabled
-                _com_release(sp)
-        except Exception:
-            pass
-
-        self._ready = True
-        self.sync_bounds()
-        self.set_visible(self._visible)
-
-        if self._pending_url:
-            self.navigate(self._pending_url)
-        elif self._pending_html:
-            self.navigate_html(self._pending_html)
-
-        self._event_q.put(("ready", ""))
-
-    def _notify_error(self, msg: str):
-        if callable(self._on_error):
+        ac = getattr(self.master, "after_cancel", None)
+        if callable(ac):
             try:
-                self._on_error(msg)
+                ac(job)
             except Exception:
                 pass
 
-    def _bind_toplevel_move(self):
-        if self._top_bind_id is not None:
-            return
-        try:
-            top = self.winfo_toplevel()
-            self._top_widget = top
-            self._top_bind_id = top.bind("<Configure>", self._on_toplevel_configure, add="+")
-        except Exception:
-            self._top_bind_id = None
+    def get_web_url(self) -> str:
+        srv = getattr(self, "_web_server", None) or getattr(self, "_server", None)
+        if srv is not None:
+            return srv.start()
+        return ""
 
-    def _unbind_toplevel_move(self):
-        if self._top_bind_id and self._top_widget is not None:
+    def notify(self):
+        srv = getattr(self, "_web_server", None) or getattr(self, "_server", None)
+        if srv is not None and not self._destroyed:
+            srv.notify("update")
+
+    def apply_theme(self):
+        self.notify()
+
+    def pack(self, **_kw):
+        self._visible = True
+
+    def pack_forget(self):
+        self._visible = False
+
+    def place(self, **_kw):
+        self._visible = True
+
+    def place_forget(self):
+        self._visible = False
+
+    def lift(self):
+        return None
+
+    def bind(self, *_a, **_kw):
+        return ""
+
+    def configure(self, **_kw):
+        return None
+
+    config = configure
+
+    def winfo_manager(self) -> str:
+        return "pack" if self._visible else ""
+
+    def destroy(self):
+        self._destroyed = True
+        self._visible = False
+        srv = getattr(self, "_web_server", None)
+        if srv is not None:
             try:
-                self._top_widget.unbind("<Configure>", self._top_bind_id)
+                srv.stop()
             except Exception:
                 pass
-        self._top_bind_id = None
-        self._top_widget = None
-        self._bounds_job = None
-        self._move_job = None
-
-    def _on_configure(self, _event=None):
-        if not (self._ready and not self._closed):
-            return
-        if self._bounds_job is not None:
-            return
-        try:
-            self._bounds_job = self.after(16, self._flush_bounds)
-        except tk.TclError:
-            self.sync_bounds()
-
-    def _flush_bounds(self):
-        self._bounds_job = None
-        if self._ready and not self._closed:
-            self.sync_bounds()
-
-    def _on_toplevel_configure(self, _event=None):
-        if not (self._ready and self._visible and not self._closed):
-            return
-        if self._move_job is not None:
-            return
-        try:
-            self._move_job = self.after(32, self._flush_parent_moved)
-        except tk.TclError:
-            self.notify_parent_moved()
-
-    def _flush_parent_moved(self):
-        self._move_job = None
-        if self._ready and self._visible and not self._closed:
-            self.notify_parent_moved()
-
-    def _on_destroy(self, event=None):
-        if event is None or event.widget is self:
-            self.close()
 
 
 def call_on_ui(owner, widget, fn, timeout=5.0, on_late_done=None):
@@ -788,7 +384,7 @@ def call_on_ui(owner, widget, fn, timeout=5.0, on_late_done=None):
 
     try:
         widget.after(0, run)
-    except (tk.TclError, RuntimeError):
+    except Exception:
         return {"ok": False, "error": "closed"}
     try:
         return result.result(timeout=timeout)

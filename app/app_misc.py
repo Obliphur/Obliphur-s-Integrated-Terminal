@@ -6,8 +6,6 @@
 import threading
 import time
 
-import tkinter as tk
-from tkinter import ttk
 
 import config
 import continuity
@@ -18,7 +16,6 @@ import toast
 from config import APP_NAME, COLORS
 from data_manager import USERNAME_MAX
 from i18n import tr
-from pages.widgets import flavor
 
 
 class MiscMixin:
@@ -103,41 +100,8 @@ class MiscMixin:
                          tr("之后的修改都要等 48 小时."))
 
 
-    def _build_reset_page(self, page):
-        bg, card = COLORS["bg"], COLORS["bg_card"]
-        danger = COLORS["danger"]
-
-        hdr = tk.Frame(page, bg=bg)
-        hdr.pack(fill="x", padx=28, pady=(22, 8))
-        tk.Label(
-            hdr, text=tr("🔄  重置"), bg=bg, fg=COLORS["text"],
-            font=config.font("h1", bold=True)
-        ).pack(anchor="w")
-
-        ttk.Separator(page, orient="horizontal", style="UI.TSeparator").pack(fill="x", padx=26)
-
-        warn_fr = tk.Frame(page, bg=COLORS["danger_bg"], highlightbackground=danger, highlightthickness=1)
-        warn_fr.pack(padx=26, pady=(16, 10), fill="x")
-        tk.Label(
-            warn_fr, text=tr("⚠  警告:这会永久删除全部数据"),
-            bg=COLORS["danger_bg"], fg=danger, font=config.font("body", bold=True),
-            anchor="w"
-        ).pack(fill="x", padx=16, pady=10)
-
-        form = tk.Frame(page, bg=bg)
-        form.pack(fill="x", padx=26, pady=(0, 16))
-        row = tk.Frame(form, bg=bg)
-        row.pack(anchor="w", pady=(0, 6))
-        ttk.Label(row, text=tr("输入 RESET 以确认"), style="UI.TLabel").pack(side="left", padx=(0, 8))
-        ttk.Entry(row, textvariable=self.var_confirm, width=16).pack(side="left")
-        self.btn_reset = ttk.Button(
-            form, text=tr("🔄  重置并清除数据"),
-            style="Danger.TButton", command=self.on_reset
-        )
-        self.btn_reset.pack(anchor="w", ipadx=10)
-        self.btn_reset.state(["disabled"])
-
-        flavor(page, tr("就这样回到一切之初,修正错误的抉择."), bg=bg).pack(fill="x", padx=26, pady=(4, 16))
+    def _build_reset_page(self, _page):
+        return None
 
     def _check_offline_chime(self):
         """每 5 秒: 有绑定的设备刚离线时, 在焦点设备 (最后有人操作的那台) 上响一次提示音 (MECHANICS 15.2)."""

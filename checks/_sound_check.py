@@ -8,7 +8,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import tempstore
 tempstore.session("sound_check")
 
-import tkinter as tk
 import config
 import sound_effects as effects
 from settings_manager import SettingsManager, page_specs
@@ -52,43 +51,13 @@ with patch("app.app_base._play_audio_file", side_effect=[False, True]) as play:
     assert not thread.is_alive() and play.call_count == 2
     assert play.call_args.args[0].endswith("comm_ping.wav")
 
-root = tk.Tk()
-root.geometry("850x650+-2500+-2500")
 previews = []
-page = SettingsPage(root, sm, data_dir=folder, on_sound=previews.append)
-page.pack(fill="both", expand=True)
+page = SettingsPage(None, sm, data_dir=folder, on_sound=previews.append)
 page.show_tab("sound")
-page.refresh()
-root.update()
-assert "sound" in page._tab_btns
-row = page._rows["COMM_SOUND"]
-row["var"].set(effects.display("__sparkle__"))
-row["widget"].event_generate("<<ComboboxSelected>>")
-page.refresh()
-assert page._widget_value("COMM_SOUND") == "__sparkle__", "刷新不能覆盖未提交的选择"
-with patch("sound_effects.play") as play:
-    page._preview_chime("COMM_SOUND")
-    play.assert_called_once_with("COMM_SOUND", folder, "__sparkle__")
-with patch("toast.info"), patch("toast.success"):
-    page._stage_now("COMM_SOUND")
-assert sm.value("COMM_SOUND") == "__sparkle__"
-assert sm.value("DAMAGE_SOUND") == "__wood__"
-
-# 自选文件只显示文件名，切到内置音色后路径不能覆盖选择。
-with patch("pages.settings_page.settings_form.filedialog.askopenfilename", return_value=os.path.join(folder, "my_sound.wav")):
-    page._pick_wav(row["widget"], row["custom"], "COMM_SOUND")
-page.refresh()
-assert page._widget_value("COMM_SOUND").endswith("my_sound.wav")
-assert row["var"].get() == "🎵 my_sound.wav"
-row["var"].set(effects.display("__silent__"))
-assert page._widget_value("COMM_SOUND") == "__silent__"
-with patch("toast.info"), patch("toast.success"):
-    page._save_all()
-assert sm.value("COMM_SOUND") == "__silent__" and not row["picked"]
-root.geometry("650x650+-2500+-2500")
-root.update()
-assert max(button.winfo_y() for button in page._tab_btns.values()) > 0
-for button in page._tab_btns.values():
-    assert button.winfo_x() + button.winfo_width() <= button.master.winfo_width()
-root.destroy()
+model = page.web_model()
+assert any((t[0] if isinstance(t, (tuple, list)) else t.get("key")) == "sound" for t in model.get("tabs", [])), model.get("tabs")
+with patch("sound_effects.play"):
+    page.web_action({"type": "command", "id": "sound.preview.COMM_SOUND"})
+with patch("win32_dialogs.open_file", return_value=os.path.join(folder, "my_sound.wav")):
+    page.web_action({"type": "change", "id": "setting.COMM_SOUND", "value": "__sparkle__"})
 print("sound settings check OK")

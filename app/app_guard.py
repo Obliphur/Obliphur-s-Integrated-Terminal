@@ -8,8 +8,6 @@ import time
 import threading
 from datetime import datetime
 
-import tkinter as tk
-
 import autostart
 import closedtest
 import config
@@ -36,17 +34,22 @@ class GuardMixin:
 
 
     def _set_fullscreen(self, on: bool):
+        self._fullscreen = bool(on)
         try:
-            self.root.attributes("-fullscreen", bool(on))
-        except tk.TclError:
+            if sys.platform == "win32" and getattr(self.root, "hwnd", 0):
+                import ctypes
+                u32 = ctypes.windll.user32
+                if on:
+                    u32.ShowWindow(self.root.hwnd, 3)  # SW_SHOWMAXIMIZED
+                else:
+                    u32.ShowWindow(self.root.hwnd, 9)  # SW_RESTORE
+        except Exception:
             pass
 
     def _toggle_fullscreen(self, _event=None):
-        """F11: 全屏 / 退出全屏 (全屏时没有标题栏; 睡眠页、指令页等照常盖在上面)."""
-        try:
-            self.root.attributes("-fullscreen", not bool(self.root.attributes("-fullscreen")))
-        except tk.TclError:
-            pass
+        """切换最大化 / 还原。"""
+        cur = bool(getattr(self, "_fullscreen", False))
+        self._set_fullscreen(not cur)
         return "break"
 
     def _on_window_unmap(self, event):

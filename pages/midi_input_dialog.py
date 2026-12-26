@@ -1,250 +1,279 @@
-"""演奏评判用的 MIDI 设备选择和录制。"""
+# -*- coding: utf-8 -*-
+"""演奏评判用 MIDI 设备选择与录制弹窗（零 Tkinter，基于 pages.web_modal）。"""
 
-import queue
+from __future__ import annotations
+
+import json
 import threading
-import tkinter as tk
-from tkinter import ttk
 
-import config
-from i18n import tr
 import music_midi_input
-from pages.widgets import Modal, COLORS
+from i18n import tr
+from . import web_modal
+
+_HTML = r"""<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>录制 MIDI</title>
+<style>
+  :root { __VARS__ }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; background: var(--bg); color: var(--text);
+    font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif; font-size: 13.5px; }
+  body { display: flex; flex-direction: column; padding: 18px 20px; gap: 12px; }
+  .row { display: flex; gap: 8px; }
+  select { flex: 1; border: 1px solid var(--border); background: var(--card); color: var(--text);
+    border-radius: 8px; padding: 7px 10px; font: inherit; }
+  .status { flex: 1; color: var(--dim); font-size: 13px; white-space: pre-wrap; }
+  .foot { display: flex; justify-content: flex-end; gap: 8px; }
+  button { border: 1px solid var(--border); background: var(--card); color: var(--text);
+    border-radius: 8px; padding: 7px 14px; font: inherit; cursor: pointer; }
+  button.primary { background: var(--accent-fill); border-color: var(--accent-fill); color: var(--on-accent); font-weight: 600; }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+</style>
+</head>
+<body>
+  <div class="row">
+    <select id="dev"></select>
+    <button id="scanBtn">刷新设备</button>
+  </div>
+  <div id="status" class="status">正在扫描 MIDI 设备…</div>
+  <div class="foot">
+    <button id="cancelBtn">取消</button>
+    <button class="primary" id="recBtn">开始录制</button>
+  </div>
+<script>
+const TOKEN = __TOKEN__;
+let lastSig = '';
+async function post(body) {
+  const r = await fetch('/api/action?token=' + encodeURIComponent(TOKEN), {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
+  });
+  return r.json();
+}
+function render(s) {
+  const sel = document.getElementById('dev');
+  const sig = JSON.stringify(s.devices || []);
+  if (sig !== lastSig) {
+    lastSig = sig;
+    sel.replaceChildren();
+    (s.devices || []).forEach((label, i) => {
+      const o = document.createElement('option');
+      o.value = String(i); o.textContent = label;
+      sel.appendChild(o);
+    });
+  }
+  sel.disabled = s.busy || s.scanning || s.recording || !s.devices.length;
+  document.getElementById('scanBtn').disabled = s.busy || s.scanning || s.recording;
+  const rb = document.getElementById('recBtn');
+  rb.textContent = s.recording ? '停止录制' : '开始录制';
+  rb.disabled = s.busy || s.scanning || (!s.recording && !s.devices.length);
+  document.getElementById('status').textContent = s.status || '';
+}
+async function fetchState() {
+  const r = await fetch('/api/state?token=' + encodeURIComponent(TOKEN));
+  const j = await r.json();
+  if (j && j.ok) render(j.state);
+}
+document.getElementById('scanBtn').onclick = async () => { await post({ type: 'scan' }); fetchState(); };
+document.getElementById('recBtn').onclick = async () => {
+  await post({ type: 'toggle', index: Number(document.getElementById('dev').value || 0) });
+  fetchState();
+};
+document.getElementById('cancelBtn').onclick = () => post({ type: 'cancel' });
+fetchState();
+setInterval(fetchState, 150);
+</script>
+</body>
+</html>
+"""
 
 
-class MidiInputDialog(Modal):
-    def __init__(self, parent):
-        super().__init__(parent, tr("录制 MIDI"), width=config.scaled(420), height=config.scaled(225))
+class MidiInputDialog:
+    """MIDI 输入设备选择与录制控制器（零 Tkinter，后台异步扫描与打开）。"""
+
+    def __init__(self, _parent=None, *, auto_open: bool = True):
         self.recorder = None
-        self.poll = None
-        self.devices = []
+        self.devices: list = []
+        self.result = None
         self._closed = False
         self._busy = False
         self._scanning = False
         self._refresh_gen = 0
         self._open_gen = 0
-        self._ui_queue = queue.SimpleQueue()
-        self._ui_poll = None
-
-        row = ttk.Frame(self.body)
-        row.pack(fill="x", pady=(4, 12))
-        self.device = ttk.Combobox(row, state="readonly", exportselection=False)
-        self.device.pack(side="left", fill="x", expand=True)
-        self.scan = ttk.Button(row, text=tr("刷新设备"), command=self._refresh)
-        self.scan.pack(side="right", padx=(8, 0))
-        self.status = tk.Label(self.body, bg=COLORS["bg"], fg=COLORS["text"], anchor="w",
-                               font=config.font("body"), wraplength=config.scaled(360), justify="left")
-        self.status.pack(fill="x")
-
-        self.record = ttk.Button(self.buttons, text=tr("开始录制"), style="Accent.TButton", command=self._start)
-        self.record.pack(side="right")
-        ttk.Button(self.buttons, text=tr("取消"), command=self.cancel).pack(side="right", padx=(0, 8))
-        self.bind("<Destroy>", self._destroyed, add="+")
+        self._status = tr("正在扫描 MIDI 设备…")
+        self._lock = threading.Lock()
+        self._ctrl = None
         self._refresh()
+        if auto_open:
+            self._ctrl = web_modal.open_custom_window(
+                title=tr("录制 MIDI"),
+                html_provider=lambda tok: _HTML.replace("__VARS__", web_modal.theme_css_vars()).replace("__TOKEN__", json.dumps(tok)),
+                get_state=self._state,
+                handle_action=self._action,
+                width=430,
+                height=210,
+                resizable=False,
+                topmost=True,
+                on_close=self._cleanup,
+                thread_name="oit-midi-dlg",
+            )
 
-    def _safe_after(self, callback):
-        if self._closed:
-            return False
-        self._ui_queue.put(callback)
-        return True
+    def _device_labels(self) -> list[str]:
+        return [
+            f"{i + 1}. {tr('Windows MIDI: {name}').format(name=d.name)}"
+            if getattr(d, "backend", "") == "winrt" else f"{i + 1}. {d.name}"
+            for i, d in enumerate(self.devices)
+        ]
 
-    def _start_ui_poll(self):
-        if self._closed or self._ui_poll is not None:
-            return
-        try:
-            self._ui_poll = self.after(20, self._drain_ui)
-        except (tk.TclError, RuntimeError):
-            self._ui_poll = None
-
-    def _drain_ui(self):
-        self._ui_poll = None
-        if self._closed:
-            return
-        while True:
-            try:
-                callback = self._ui_queue.get_nowait()
-            except queue.Empty:
-                break
-            try:
-                callback()
-            except tk.TclError:
-                return
-        if not self._closed and (self._busy or self._scanning):
-            self._start_ui_poll()
-
-    def _alive(self):
-        if self._closed:
-            return False
-        try:
-            return bool(self.winfo_exists())
-        except tk.TclError:
-            return False
+    def _state(self) -> dict:
+        with self._lock:
+            rec = self.recorder
+            status = self._status
+            if rec is not None:
+                try:
+                    started, err = rec.status()
+                    if err:
+                        status = str(err)
+                    else:
+                        status = tr("正在录制 MIDI…") if started else tr("等待第一个音符…")
+                except Exception as exc:
+                    status = str(exc)
+            return {
+                "devices": self._device_labels(),
+                "busy": self._busy,
+                "scanning": self._scanning,
+                "recording": rec is not None,
+                "status": status,
+            }
 
     def _refresh(self):
-        if self._closed or self._busy or self.recorder is not None:
-            return
-        self._refresh_gen += 1
-        gen = self._refresh_gen
-        self._scanning = True
-        self.devices = []
-        self.device.set("")
-        self.device["values"] = []
-        self.device.config(state="disabled")
-        self.scan.config(state="disabled")
-        self.record.config(state="disabled")
-        self.status.config(text=tr("正在扫描 MIDI 设备…"))
-        self._start_ui_poll()
+        with self._lock:
+            if self._closed or self._busy or self.recorder is not None:
+                return
+            self._refresh_gen += 1
+            gen = self._refresh_gen
+            self._scanning = True
+            self.devices = []
+            self._status = tr("正在扫描 MIDI 设备…")
 
         def worker():
-            bt_status = ""
             try:
                 devices = music_midi_input.input_devices()
-                message = "" if devices else tr("未找到 MIDI 输入设备.")
-                bt_status = music_midi_input.BLUETOOTH_MIDI_STATUS
-            except (OSError, music_midi_input.MidiInputError) as error:
+                msg = "" if devices else tr("未找到 MIDI 输入设备。")
+                bt = music_midi_input.BLUETOOTH_MIDI_STATUS
+            except (OSError, music_midi_input.MidiInputError) as exc:
                 devices = []
-                message = tr("无法读取 MIDI 输入设备: {error}").format(error=error)
-                bt_status = music_midi_input.BLUETOOTH_MIDI_STATUS
-            self._safe_after(lambda: self._on_refresh_done(gen, devices, message, bt_status))
+                msg = tr("无法读取 MIDI 输入设备: {error}").format(error=exc)
+                bt = music_midi_input.BLUETOOTH_MIDI_STATUS
+            with self._lock:
+                if self._closed or gen != self._refresh_gen or self._busy or self.recorder is not None:
+                    return
+                self._scanning = False
+                self.devices = devices
+                self._status = msg or bt
 
         threading.Thread(target=worker, daemon=True, name="OIT-midi-scan").start()
 
-    def _on_refresh_done(self, gen, devices, message, bt_status):
-        if not self._alive() or gen != self._refresh_gen or self._busy or self.recorder is not None:
-            return
-        self._scanning = False
-        self.devices = devices
-        # 序号区分 Windows 返回同名的端口。
-        self.device["values"] = [
-            f"{i + 1}. {tr('Windows MIDI: {name}').format(name=device.name)}"
-            if device.backend == "winrt" else f"{i + 1}. {device.name}"
-            for i, device in enumerate(self.devices)
-        ]
-        self.scan.config(state="normal")
-        self.device.config(state="readonly")
-        if self.devices:
-            self.device.current(0)
-        else:
-            self.device.set("")
-        self.record.config(state="normal" if self.devices else "disabled")
-        self.status.config(text=message or bt_status)
-
-    def _start(self):
-        if self._closed or self._busy or self.recorder is not None:
-            return
-        index = self.device.current()
-        if index < 0 or index >= len(self.devices):
-            return
-        device = self.devices[index]
-        self._busy = True
-        self._open_gen += 1
-        gen = self._open_gen
-        self.scan.config(state="disabled")
-        self.device.config(state="disabled")
-        self.record.config(state="disabled")
-        self.status.config(text=tr("正在打开 MIDI 设备…"))
-        self._start_ui_poll()
+    def _start(self, index: int):
+        with self._lock:
+            if self._closed or self._busy or self.recorder is not None:
+                return
+            if index < 0 or index >= len(self.devices):
+                return
+            device = self.devices[index]
+            self._busy = True
+            self._open_gen += 1
+            gen = self._open_gen
+            self._status = tr("正在打开 MIDI 设备…")
 
         def worker():
-            recorder = None
-            error = None
+            rec = None
+            err = None
             try:
-                recorder = music_midi_input.MidiInput(device.device_id, backend=device.backend)
+                rec = music_midi_input.MidiInput(device.device_id, backend=device.backend)
             except (OSError, music_midi_input.MidiInputError) as exc:
-                error = exc
-
-            def apply():
-                if not self._alive() or gen != self._open_gen:
-                    if recorder is not None:
+                err = exc
+            with self._lock:
+                if self._closed or gen != self._open_gen:
+                    if rec is not None:
                         try:
-                            recorder.close()
+                            rec.close()
                         except Exception:
                             pass
                     return
-                self._on_open_done(recorder, error)
-
-            if not self._safe_after(apply) and recorder is not None:
-                try:
-                    recorder.close()
-                except Exception:
-                    pass
+                self._busy = False
+                if err is not None:
+                    self._status = str(err)
+                else:
+                    self.recorder = rec
+                    self._status = tr("等待第一个音符…")
 
         threading.Thread(target=worker, daemon=True, name="OIT-midi-open").start()
 
-    def _on_open_done(self, recorder, error):
-        self._busy = False
-        if error is not None:
-            self.scan.config(state="normal")
-            self.device.config(state="readonly")
-            self.record.config(state="normal" if self.devices else "disabled")
-            self.status.config(text=str(error))
-            return
-        self.recorder = recorder
-        self.record.config(state="normal", text=tr("停止录制"), command=self._stop)
-        self._update_status()
-
-    def _update_status(self):
-        self.poll = None
-        if self.recorder is None:
-            return
-        started, error = self.recorder.status()
-        if error:
-            self._stop()
-            return
-        self.status.config(text=tr("正在录制 MIDI…") if started else tr("等待第一个音符…"))
-        self.poll = self.after(100, self._update_status)
-
     def _stop(self):
-        if self.poll is not None:
-            self.after_cancel(self.poll)
-            self.poll = None
-        if self.recorder is None:
+        with self._lock:
+            rec = self.recorder
+        if rec is None:
             return
         try:
-            data = self.recorder.finish()
-        except music_midi_input.MidiInputError as error:
+            data = rec.finish()
+        except music_midi_input.MidiInputError as exc:
             self._close_recorder()
-            self.status.config(text=str(error))
-            self.scan.config(state="normal")
-            self.device.config(state="readonly")
-            self.record.config(text=tr("开始录制"), command=self._start)
-        else:
-            self.finish(data)
+            with self._lock:
+                self._status = str(exc)
+            return
+        self.result = data
+        self._close_recorder()
+        if self._ctrl and callable(self._ctrl.get("close")):
+            self._ctrl["close"]()
+
+    def _action(self, body: dict, ctrl: dict) -> dict:
+        t = str(body.get("type") or "")
+        if t == "scan":
+            self._refresh()
+            return {"ok": True}
+        if t == "toggle":
+            if self.recorder is not None:
+                self._stop()
+            else:
+                self._start(int(body.get("index") or 0))
+            return {"ok": True}
+        if t == "cancel":
+            self.result = None
+            ctrl["close"]()
+            return {"ok": True}
+        return {"ok": False}
 
     def _close_recorder(self):
-        if self.recorder is not None:
-            self.recorder.close()
+        with self._lock:
+            rec = self.recorder
             self.recorder = None
+        if rec is not None:
+            try:
+                rec.close()
+            except Exception:
+                pass
 
-    def _destroyed(self, event):
-        if event.widget is self:
+    def _cleanup(self):
+        with self._lock:
             self._closed = True
             self._refresh_gen += 1
             self._open_gen += 1
-            if self.poll is not None:
-                self.after_cancel(self.poll)
-                self.poll = None
-            if self._ui_poll is not None:
-                try:
-                    self.after_cancel(self._ui_poll)
-                except (tk.TclError, RuntimeError):
-                    pass
-                self._ui_poll = None
-            while True:
-                try:
-                    callback = self._ui_queue.get_nowait()
-                except queue.Empty:
-                    break
-                try:
-                    callback()
-                except Exception:
-                    pass
-            self._close_recorder()
+        self._close_recorder()
+
+    def wait(self):
+        done = (self._ctrl or {}).get("done")
+        if done is not None:
+            done.wait()
+        return self.result
+
+    def destroy(self):
+        self._cleanup()
+        if self._ctrl and callable(self._ctrl.get("close")):
+            self._ctrl["close"]()
 
 
-def record_midi(parent):
-    """关闭录制窗后把键盘与鼠标控制交还给评判窗。"""
-    try:
-        return MidiInputDialog(parent).wait()
-    finally:
-        if parent.winfo_exists():
-            parent.grab_set()
+def record_midi(parent=None):
+    """打开 MIDI 录制窗并等待结果返回。"""
+    return MidiInputDialog(parent).wait()

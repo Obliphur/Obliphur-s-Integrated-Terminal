@@ -6,8 +6,6 @@
 
 from datetime import datetime
 
-import tkinter as tk
-
 import achievements
 
 
@@ -48,6 +46,46 @@ class AchievementsMixin:
             if self.root.state() in ("iconic", "withdrawn"):
                 self.root.deiconify()
             self.root.lift()
-        except tk.TclError:
+        except Exception:
             pass
         self.show_page("ach")
+
+
+class AchievementPopups:
+    """新达成成就的零 Tkinter 提示管理器（路由至 toast.notice）。"""
+
+    def __init__(self, _root, store, on_open=None):
+        self.store = store
+        self.on_open = on_open
+        self.hold = lambda: False
+        self._shown: set[str] = set()
+
+    def sync(self):
+        if callable(self.hold) and self.hold():
+            return
+        import toast
+        from i18n import tr
+        pending = []
+        if hasattr(self.store, "pending_popups"):
+            try:
+                pending = list(self.store.pending_popups() or [])
+            except Exception:
+                pending = []
+        elif hasattr(self.store, "unseen"):
+            try:
+                pending = list(self.store.unseen() or [])
+            except Exception:
+                pending = []
+        for aid in pending:
+            key = str(aid)
+            if key in self._shown:
+                continue
+            self._shown.add(key)
+            meta = achievements.BY_ID.get(key) if hasattr(achievements, "BY_ID") else None
+            name = meta.name if meta and hasattr(meta, "name") else key
+            btns = [(tr("查看"), self.on_open, True), (tr("知道了"), None, False)] if callable(self.on_open) else [(tr("知道了"), None, True)]
+            toast.notice(tr("成就达成"), str(name), btns)
+
+    def close_all_windows(self):
+        return None
+

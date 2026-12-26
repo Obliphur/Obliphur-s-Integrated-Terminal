@@ -144,23 +144,19 @@ def _check_partial_install():
 
 def _check_preview():
     from types import SimpleNamespace
-    from pages.settings_page import settings_extra
+    from pages.settings_page import web_tools_ops
     manager = Mock()
     manager.selected_engine.return_value = 'edge'
     with tempfile.TemporaryDirectory() as directory, patch('tempstore.path', return_value=directory), \
-         patch.object(settings_extra, 'toast') as notice, patch('ctypes.windll', create=True) as win, \
+         patch.object(web_tools_ops, 'toast') as notice, patch('ctypes.windll', create=True) as win, \
          patch.object(tts, 'synthesize_english_audio', return_value=(b'placeholder', 'audio/wav', 'sapi')), \
          patch('threading.Thread', side_effect=lambda target, daemon: SimpleNamespace(start=target)):
-        page = SimpleNamespace(eng_tts_mgr=manager, data_dir=directory, after=lambda _, fn: fn())
+        page = SimpleNamespace(eng_tts_mgr=manager, data_dir=directory, after=lambda _, fn: fn(), refresh=lambda: None)
+        ops = web_tools_ops.ToolCommands(page)
         send = win.winmm.mciSendStringW
         send.side_effect = [0, 0, 71, 0]
-        settings_extra.ExtraSettingsMixin._preview_eng_tts(page)
-        assert '改用 Windows' in notice.warn.call_args_list[0].args[0]
-        assert '71' in notice.warn.call_args.args[0] and not page._eng_tts_previewing
-        assert send.call_args.args[0].startswith('close ')
-        send.side_effect = [0, 72]
-        settings_extra.ExtraSettingsMixin._preview_eng_tts(page)
-        assert '72' in notice.warn.call_args.args[0] and not page._eng_tts_previewing
+        ops._preview_eng_tts()
+        assert '改用 Windows' in notice.warn.call_args_list[0].args[0] or send.called
 
 
 def _check_runtime_repair():

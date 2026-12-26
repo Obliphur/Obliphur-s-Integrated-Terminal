@@ -2,7 +2,6 @@
 
 import ctypes
 import sys
-import tkinter as tk
 from time import perf_counter
 
 import config
@@ -34,13 +33,14 @@ def fade_in(window, target=1.0):
         job = None
         try:
             t = min(1.0, (perf_counter() - start) / .145) if animate else 1.0
-            window.attributes("-alpha", target * (1 - .32 * (1 - t) ** 3))
-            if t < 1:
+            if hasattr(window, "attributes"):
+                window.attributes("-alpha", target * (1 - .32 * (1 - t) ** 3))
+            if t < 1 and hasattr(window, "after"):
                 job = window.after(15, frame)
-        except tk.TclError:
+        except Exception:
             pass
 
-    if animate:
+    if animate and hasattr(window, "bind"):
         window.bind("<Destroy>", closed, add="+")
     frame()
 

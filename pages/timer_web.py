@@ -2,14 +2,13 @@
 """⏱ Focus Timer 原生 WebView2 页面（与沟通页同款本地 HTTP + SSE 架构，零 Tk 残留）。"""
 
 import json
-import tkinter as tk
 import urllib.parse
 from typing import Callable
 
 import config
 from config import COLORS
 from i18n import tr
-from .webview2_host import call_on_ui, LocalWebServer, WebView2Host, is_webview2_available
+from .webview2_host import LocalWebServer, WebHostBase, call_on_ui
 
 
 class _StateProxy:
@@ -104,29 +103,17 @@ class _StateProxy:
         return st == "disabled"
 
 
-class TimerPage(tk.Frame):
-    """独立计时器页面（Windows 优先 WebView2，无运行时自动降级 Tk）。"""
+class TimerPage(WebHostBase):
+    """独立计时器页面控制器（零 Tkinter，供统一 WebView2 外壳挂载）。"""
 
     def __init__(self, master, app):
-        super().__init__(master, bg=COLORS["bg"])
+        super().__init__(master)
         self.app = app
-        self._destroyed = False
         self._visible = False
-        self._use_webview = is_webview2_available()
-        self._tk_built = False
-        self._wv_host: WebView2Host | None = None
-        self._wv_loading: tk.Label | None = None
         self._web_server: LocalWebServer | None = None
-        self._wv_show_job = None
         self._notify_job = None
-
-        self.bind("<Destroy>", self._on_destroy)
-        if self._use_webview:
-            self._init_proxies()
-            self._build_webview()
-        else:
-            self._tk_built = True
-            self.app._build_timer_page_tk(self)
+        self._init_proxies()
+        self._build_webview()
 
     def _init_proxies(self):
         app = self.app
@@ -157,145 +144,51 @@ class TimerPage(tk.Frame):
             handle_action=lambda body: self._call_on_ui(lambda: self._handle_web_action(body)),
             thread_name="oit-timer-web",
         )
-        self._wv_host = WebView2Host(
-            self,
-            bg=COLORS["bg"],
-            on_ready=self._on_webview_ready,
-            on_error=self._fallback_to_tk,
-        )
-        self._wv_host.pack(fill="both", expand=True)
-        self._wv_loading = tk.Label(
-            self,
-            text=tr("正在加载计时器界面…"),
-            bg=COLORS["bg"],
-            fg=COLORS["text_dim"],
-            font=config.font("body"),
-        )
-        self._wv_loading.place(relx=0.5, rely=0.5, anchor="center")
 
     def _schedule_notify(self):
-        if self._destroyed or not self._visible or not self._use_webview or self._web_server is None:
+        if self._destroyed or self._web_server is None:
             return
         if self._notify_job is not None:
             return
         try:
             self._notify_job = self.after(16, self._flush_notify)
-        except tk.TclError:
+        except Exception:
             self._notify_job = None
 
     def _flush_notify(self):
         self._notify_job = None
-        if self._visible and not self._destroyed and self._web_server is not None:
+        if not self._destroyed and self._web_server is not None:
             self._web_server.notify("update")
-
-    def _start_webview_after_show(self):
-        self._wv_show_job = None
-        if self._destroyed or not self._visible or not self._use_webview:
-            return
-        if self._wv_host is None or self._web_server is None:
-            return
-        url = self._web_server.start()
-        self._wv_host.lift()
-        self._wv_host.start(url)
-        self._wv_host.set_visible(True)
-        self.after(120, self._sync_webview_visible)
-        self._web_server.notify("update")
-
-    def _on_webview_ready(self):
-        if self._wv_loading is not None:
-            try:
-                self._wv_loading.place_forget()
-            except tk.TclError:
-                pass
-        if self._wv_host is not None:
-            self._wv_host.set_visible(self._visible)
-            if self._visible:
-                self.after_idle(self._sync_webview_visible)
-                self.after(200, self._sync_webview_visible)
-
-    def _sync_webview_visible(self):
-        if self._destroyed or not self._use_webview or self._wv_host is None:
-            return
-        self._wv_host.sync_bounds()
-        self._wv_host.set_visible(self._visible)
-        if self._visible:
-            self._wv_host.notify_parent_moved()
-
-    def _fallback_to_tk(self, _reason: str = ""):
-        if self._destroyed or not self._use_webview:
-            return
-        self._use_webview = False
-        if self._wv_host is not None:
-            try:
-                self._wv_host.close()
-                self._wv_host.destroy()
-            except Exception:
-                pass
-            self._wv_host = None
-        if self._wv_loading is not None:
-            try:
-                self._wv_loading.destroy()
-            except Exception:
-                pass
-            self._wv_loading = None
-        if self._web_server is not None:
-            try:
-                self._web_server.stop()
-            except Exception:
-                pass
-            self._web_server = None
-        if not self._tk_built:
-            self._tk_built = True
-            self.app._build_timer_page_tk(self)
-            try:
-                self.app.refresh_display()
-            except Exception:
-                pass
 
     def show(self):
         self._visible = True
-        if self._use_webview:
-            if self._wv_show_job is not None:
-                try:
-                    self.after_cancel(self._wv_show_job)
-                except tk.TclError:
-                    pass
-            self._wv_show_job = self.after(60, self._start_webview_after_show)
+        if self._web_server is not None:
+            self._web_server.start()
+            self._web_server.notify("update")
 
     def hide(self):
         self._visible = False
-        if self._wv_show_job is not None:
-            try:
-                self.after_cancel(self._wv_show_job)
-            except tk.TclError:
-                pass
-            self._wv_show_job = None
-        if self._wv_host is not None:
-            self._wv_host.set_visible(False)
 
-    def _on_destroy(self, event=None):
-        if event is not None and event.widget is not self:
+    def destroy(self):
+        if self._destroyed:
             return
         self._destroyed = True
         self._visible = False
-        for attr in ("_wv_show_job", "_notify_job"):
-            job = getattr(self, attr, None)
-            if job:
-                try:
-                    self.after_cancel(job)
-                except tk.TclError:
-                    pass
-                setattr(self, attr, None)
-        if self._wv_host is not None:
+        if self._notify_job:
             try:
-                self._wv_host.close()
+                self.after_cancel(self._notify_job)
             except Exception:
                 pass
+            self._notify_job = None
         if self._web_server is not None:
             try:
                 self._web_server.stop()
             except Exception:
                 pass
+        super().destroy()
+
+    def _on_destroy(self, _event=None):
+        self.destroy()
 
     def _call_on_ui(self, fn):
         return call_on_ui(self, self, fn)

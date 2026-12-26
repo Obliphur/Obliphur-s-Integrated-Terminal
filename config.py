@@ -5,8 +5,6 @@ import os
 import re
 import math
 import threading
-import tkinter as tk
-from tkinter import messagebox
 from datetime import datetime, timedelta
 
 if sys.platform == "win32":
@@ -216,7 +214,7 @@ OUTING_MAX_HOURS = 24 * 7
 
 
 APP_NAME = "Obliphur's Integrated Terminal"
-APP_VERSION = "1.0.1219"                  # 和 GitHub 上发布的版本号比较 (见 updater.py)
+APP_VERSION = "1.0.1220"                  # 和 GitHub 上发布的版本号比较 (见 updater.py)
 COURSE_STAGE0_TRIAL_ONLY = True            # 三科素养课程试用期仅开放 Stage 0；结束试用时改为 False
 AI_VOICE_GAP = 1.0                       # 两条语音之间的默认间隔（秒）
 COMM_SPLIT_INTERVAL_SECONDS = 5          # 分条续发固定等待时间（秒）
@@ -766,7 +764,7 @@ def asset_path(*parts) -> str:
 
 
 def _register_private_font(path: str) -> bool:
-    """把字体文件只注册给本进程 (不改系统字体). Tk / GDI 之后就能按字体名使用."""
+    """把字体文件只注册给本进程 (不改系统字体). GDI / 界面之后就能按字体名使用."""
     if sys.platform != "win32" or not path or path in _FONTS_LOADED:
         return bool(path in _FONTS_LOADED)
     if not os.path.isfile(path):
@@ -809,8 +807,11 @@ def apply_titlebar(win) -> None:
     if sys.platform != "win32":
         return
     try:
-        import ctypes
-        hwnd = ctypes.windll.user32.GetParent(win.winfo_id())
+        raw = win if isinstance(win, int) else int(win.winfo_id())
+        if not raw:
+            return
+        u32 = ctypes.windll.user32
+        hwnd = u32.GetAncestor(raw, 2) or u32.GetParent(raw) or raw  # GA_ROOT = 2
         dark = ctypes.c_int(1 if THEME_DARK else 0)
         for attr in (20, 19):   # DWMWA_USE_IMMERSIVE_DARK_MODE (新 / 旧版本号)
             if ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(dark), ctypes.sizeof(dark)) == 0:
@@ -819,25 +820,9 @@ def apply_titlebar(win) -> None:
         pass
 
 
-def _on_first_map(event, win) -> None:
-    if event.widget is not win:
-        return
-    apply_titlebar(win)
-
-
 def install_titlebar_hook() -> None:
-    """所有弹窗 (tk.Toplevel) 一创建就按当前主题设置标题栏颜色, 不用每个弹窗各写一遍."""
-    if getattr(tk.Toplevel, "_oit_titlebar", False):
-        return
-    orig = tk.Toplevel.__init__
-
-    def init(self, *args, **kwargs):
-        orig(self, *args, **kwargs)
-        # 窗口显示出来之后才有标题栏的窗口句柄, 所以等第一次 <Map> 再设置
-        self.bind("<Map>", lambda e, w=self: _on_first_map(e, w), add="+")
-
-    tk.Toplevel.__init__ = init
-    tk.Toplevel._oit_titlebar = True
+    """兼容保留空函数：原生 Win32 窗口创建时直接调用 apply_titlebar(hwnd)。"""
+    return None
 
 
 def apply_theme(name: str = None) -> str:
@@ -935,16 +920,9 @@ def _topmost_win(title: str, message: str) -> bool:
 def show_topmost_info(title: str, message: str, parent=None):
     if sys.platform == "win32" and _topmost_win(title, message):
         return
-    if parent is None:
-        return
     try:
-        tmp = tk.Toplevel(parent)
-        tmp.attributes("-topmost", True)
-        tmp.geometry("1x1+-100+-100")
-        try:
-            messagebox.showinfo(title, message, parent=tmp)
-        finally:
-            tmp.destroy()
+        import win32_dialogs
+        win32_dialogs.msg_info(message, title=title, parent=parent)
     except Exception:
         pass
 

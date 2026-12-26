@@ -1,110 +1,161 @@
 # -*- coding: utf-8 -*-
-"""选头像: 资源管理器里选一张图 → 拖动 / 缩放, 方框里的就是头像 (逻辑在 avatar.py)."""
+"""选头像与方形裁剪弹窗（零 Tkinter，基于 win32_dialogs + pages.web_modal）。"""
 
+from __future__ import annotations
+
+import json
+import mimetypes
 import os
-import tkinter as tk
-from tkinter import filedialog, ttk
+import urllib.parse
 
 import avatar
-import config
-import tempstore
 import toast
-from config import COLORS
+import win32_dialogs
 from i18n import tr
-from .widgets import Modal
+from . import web_modal
 
 OUT_PX = 256
-ZOOM_MAX = 0.1          # 缩到最小时, 取景框边长是图片短边的 10%
+ZOOM_MAX = 0.1
+
+_HTML = r"""<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>截取头像</title>
+<style>
+  :root { __VARS__ }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; background: var(--bg); color: var(--text);
+    font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif; font-size: 13px; }
+  body { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 16px; }
+  canvas { border: 1px solid var(--border); border-radius: 10px; background: var(--card); cursor: grab; touch-action: none; }
+  canvas:active { cursor: grabbing; }
+  .ctrl { width: 380px; display: flex; align-items: center; gap: 10px; }
+  input[type=range] { flex: 1; }
+  .acts { width: 380px; display: flex; justify-content: flex-end; gap: 8px; }
+  button { border: 1px solid var(--border); background: var(--card); color: var(--text);
+    border-radius: 8px; padding: 7px 16px; font: inherit; cursor: pointer; }
+  button.primary { background: var(--accent-fill); border-color: var(--accent-fill); color: var(--on-accent); font-weight: 600; }
+</style>
+</head>
+<body>
+  <canvas id="cv" width="380" height="380"></canvas>
+  <div class="ctrl">
+    <span>缩放</span>
+    <input id="zoom" type="range" min="0" max="100" value="0" />
+  </div>
+  <div class="acts">
+    <button id="cancelBtn">取消</button>
+    <button class="primary" id="okBtn">确定</button>
+  </div>
+<script>
+const TOKEN = __TOKEN__;
+const S = 380;
+const ZOOM_MAX = 0.1;
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+const img = new Image();
+let cx = 0, cy = 0, z = 0, drag = null;
+
+function side() { return Math.min(img.naturalWidth || 1, img.naturalHeight || 1) * Math.pow(ZOOM_MAX, z); }
+function draw() {
+  if (!img.naturalWidth) return;
+  const s = side();
+  cx = Math.min(Math.max(cx, s / 2), img.naturalWidth - s / 2);
+  cy = Math.min(Math.max(cy, s / 2), img.naturalHeight - s / 2);
+  ctx.clearRect(0, 0, S, S);
+  ctx.drawImage(img, cx - s / 2, cy - s / 2, s, s, 0, 0, S, S);
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(1, 1, S - 2, S - 2);
+}
+img.onload = () => { cx = img.naturalWidth / 2; cy = img.naturalHeight / 2; draw(); };
+img.src = '/src?token=' + encodeURIComponent(TOKEN);
+
+cv.onpointerdown = (e) => { drag = [e.clientX, e.clientY]; cv.setPointerCapture(e.pointerId); };
+cv.onpointermove = (e) => {
+  if (!drag || !img.naturalWidth) return;
+  const k = side() / S;
+  cx -= (e.clientX - drag[0]) * k;
+  cy -= (e.clientY - drag[1]) * k;
+  drag = [e.clientX, e.clientY];
+  draw();
+};
+cv.onpointerup = () => { drag = null; };
+cv.onwheel = (e) => {
+  e.preventDefault();
+  z = Math.min(1, Math.max(0, z + (e.deltaY < 0 ? 0.05 : -0.05)));
+  document.getElementById('zoom').value = String(Math.round(z * 100));
+  draw();
+};
+document.getElementById('zoom').oninput = (e) => { z = Number(e.target.value) / 100; draw(); };
+document.getElementById('cancelBtn').onclick = () => post({ type: 'cancel' });
+document.getElementById('okBtn').onclick = () => post({ type: 'save', cx, cy, crop: side() });
+async function post(body) {
+  await fetch('/api/action?token=' + encodeURIComponent(TOKEN), {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
+  });
+}
+</script>
+</body>
+</html>
+"""
 
 
 def pick_avatar(parent, dest: str) -> bool:
-    """选图 + 截取正方形 PNG 存到 dest. 保存了返回 True."""
-    path = filedialog.askopenfilename(
-        parent=parent, title=tr("选择头像"),
-        filetypes=[(tr("图片"), "*.png *.jpg *.jpeg *.bmp *.gif *.tif *.tiff"), (tr("所有文件"), "*.*")])
+    """选图并截取正方形 PNG 存到 dest，保存成功返回 True。"""
+    path = win32_dialogs.open_file(
+        title=tr("选择头像"),
+        filetypes=[(tr("图片"), "*.png *.jpg *.jpeg *.bmp *.gif *.tif *.tiff"), (tr("所有文件"), "*.*")],
+        parent=parent,
+    )
     if not path:
         return False
     try:
         w, h = avatar.image_size(path)
     except OSError:
-        toast.warn(tr("打不开这张图片."))
+        toast.warn(tr("打不开这张图片。"))
         return False
+    ctype = mimetypes.guess_type(path)[0] or "image/png"
+    res = {"ok": False}
 
-    S = config.scaled(400)                  # 取景区的边长 (像素)
-    Q = S                                   # 最大视野可完整包含正方形原图
-    dlg = Modal(parent, tr("截取头像"), width=S + 50, height=S + config.scaled(150))
-    st = {"cx": w / 2, "cy": h / 2, "z": 0.0, "job": None, "photo": None, "drag": None, "ok": False}
-    base = float(min(w, h))
-    tmp = os.path.join(tempstore.path("misc"), f"avatar_{os.getpid()}.png")      # 临时文件放在 OIT 的临时文件夹里
+    def _extra(req_path: str):
+        if req_path.split("?", 1)[0] == "/src":
+            with open(path, "rb") as f:
+                return 200, f.read(), ctype
+        return None
 
-    def side() -> float:
-        return base * (ZOOM_MAX ** st["z"])
+    def _action(body: dict, ctrl: dict) -> dict:
+        t = str(body.get("type") or "")
+        if t == "cancel":
+            ctrl["close"]()
+            return {"ok": True}
+        if t == "save":
+            cx = float(body.get("cx") or (w / 2))
+            cy = float(body.get("cy") or (h / 2))
+            crop = max(16.0, float(body.get("crop") or min(w, h)))
+            try:
+                avatar.render(path, dest, cx, cy, crop, OUT_PX, circle=False)
+                avatar.render_full(path, avatar.full_path(dest), 4096)
+            except OSError:
+                toast.warn(tr("保存头像失败。"))
+                return {"ok": False}
+            res["ok"] = True
+            ctrl["close"]()
+            return {"ok": True}
+        return {"ok": False}
 
-    cv = tk.Canvas(dlg.body, width=S, height=S, bg=COLORS["bg_card"], highlightthickness=1,
-                   highlightbackground=COLORS["border"])
-    cv.pack()
-    img_id = cv.create_image(0, 0, anchor="nw")
-    cv.create_rectangle(S / 2 - Q / 2, S / 2 - Q / 2, S / 2 + Q / 2, S / 2 + Q / 2,
-                        outline="#ffffff", width=2)
-
-    def redraw():
-        st["job"] = None
-        s = side()
-        st["cx"] = min(max(st["cx"], s / 2), w - s / 2)
-        st["cy"] = min(max(st["cy"], s / 2), h - s / 2)
-        try:
-            avatar.render(path, tmp, st["cx"], st["cy"], s, S, circle=False)
-            st["photo"] = tk.PhotoImage(file=tmp)
-            cv.itemconfig(img_id, image=st["photo"])
-        except (OSError, tk.TclError):
-            pass
-
-    def later():
-        if st["job"] is None:
-            st["job"] = dlg.after(25, redraw)
-
-    def press(e):
-        st["drag"] = (e.x, e.y)
-
-    def move(e):
-        if st["drag"] is None:
-            return
-        dx, dy = e.x - st["drag"][0], e.y - st["drag"][1]
-        st["drag"] = (e.x, e.y)
-        k = side() / S
-        st["cx"] -= dx * k
-        st["cy"] -= dy * k
-        later()
-
-    def zoom_to(z):
-        st["z"] = min(1.0, max(0.0, float(z)))
-        var.set(st["z"] * 100)
-        later()
-
-    cv.bind("<ButtonPress-1>", press)
-    cv.bind("<B1-Motion>", move)
-    cv.bind("<MouseWheel>", lambda e: zoom_to(st["z"] + (0.05 if e.delta > 0 else -0.05)))
-    var = tk.DoubleVar(value=0)
-    ttk.Scale(dlg.body, from_=0, to=100, variable=var, orient="horizontal",
-              command=lambda v: (st.__setitem__("z", float(v) / 100), later())).pack(fill="x", pady=(10, 0))
-
-    def save():
-        crop = side() * Q / S                             # 方框对应的源图边长
-        try:
-            avatar.render(path, dest, st["cx"], st["cy"], crop, OUT_PX, circle=False)
-            avatar.render_full(path, avatar.full_path(dest), 4096)     # 点开时看的是整张原图 (不裁, 保持原分辨率)
-        except OSError:
-            toast.warn(tr("保存头像失败."))
-            return
-        st["ok"] = True
-        dlg.finish(True)
-
-    ttk.Button(dlg.buttons, text=tr("确定"), style="Accent.TButton", command=save).pack(side="right")
-    ttk.Button(dlg.buttons, text=tr("取消"), command=dlg.cancel).pack(side="right", padx=(0, 8))
-    redraw()
-    dlg.wait()
-    try:
-        os.remove(tmp)
-    except OSError:
-        pass
-    return st["ok"]
+    web_modal.open_custom_window(
+        title=tr("截取头像"),
+        html_provider=lambda tok: _HTML.replace("__VARS__", web_modal.theme_css_vars()).replace("__TOKEN__", json.dumps(tok)),
+        get_state=lambda: {"w": w, "h": h},
+        handle_action=_action,
+        extra_get=_extra,
+        width=440,
+        height=510,
+        resizable=False,
+        topmost=True,
+        block=True,
+        thread_name="oit-avatar-crop",
+    )
+    return bool(res["ok"])
