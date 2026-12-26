@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -984,7 +985,7 @@ private fun CourseArchive(course: CourseDefinition, sessions: List<JSONObject>, 
         val titles = remember(course.id) { CourseCatalog.curriculum(course.id)?.topics?.associate { it.id to it.title }.orEmpty() }
         turns.asReversed().take(turnLimit).forEach { row ->
             val unit = row.optString("unit")
-            LessonTurn(row, titles[unit] ?: tr("教师对话"))
+            LessonTurn(row, course.id, titles[unit] ?: tr("教师对话"))
         }
         if (turnLimit < turns.size) PlainButton(tr("加载更多")) { turnLimit += 10 }
         if (turns.isEmpty()) Dim(tr("暂无课堂记录"))
@@ -1207,17 +1208,17 @@ private fun TeacherSettings(store: CourseProgressStore, styleOnly: Boolean) {
 }
 
 @Composable
-private fun LessonTurn(row: JSONObject, title: String) {
+private fun LessonTurn(row: JSONObject, courseId: String, title: String) {
     val palette = LocalOit.current
     OitCard {
-        Dim(row.optString("date") + "  ·  " + title, size = 12, color = palette.accent)
+        Dim(row.optString("date") + "  ·  " + title, size = 13, color = palette.subjectColor(courseId))
         SelectionContainer {
             Column {
                 Text(row.optString("input"), color = palette.dim, modifier = Modifier.padding(vertical = 8.dp))
                 QuestionImageStrip(row.optJSONArray("user_image_refs"))
                 QuestionImageStrip(row.optJSONArray("question_image_refs"))
                 VisualReply(row.questionText(row.optString("reply"))) {
-                    Text(it, color = palette.text, fontSize = 15.sp, lineHeight = 23.sp)
+                    CourseReading(it)
                 }
             }
         }
@@ -1487,8 +1488,8 @@ private fun Classroom(
         OitCard {
             Heading(tr("本章连续微课（已完成 {done}/{total} 节）", "done" to gaokaoTrack.completed, "total" to gaokaoTrack.total))
             if (activeLesson != null) {
-                Dim(tr("当前课时：第 {idx} 节《{title}》", "idx" to activeLesson.index, "title" to activeLesson.title), color = palette.text)
-                if (activeLesson.goal.isNotBlank()) Dim(activeLesson.goal, Modifier.padding(top = 4.dp), size = 12)
+                Text(tr("当前课时：第 {idx} 节《{title}》", "idx" to activeLesson.index, "title" to activeLesson.title), color = palette.subjectColor(course.id), fontSize = 17.sp, fontWeight = FontWeight.SemiBold, lineHeight = 26.sp)
+                if (activeLesson.goal.isNotBlank()) Text(activeLesson.goal, Modifier.widthIn(max = 680.dp).padding(top = 6.dp), color = palette.dim, fontSize = 14.sp, lineHeight = 24.sp)
                 key(course.id, topic.id, activeLesson.id) {
                     var editing by remember { mutableStateOf(false) }
                     var draft by remember { mutableStateOf("") }
@@ -1579,13 +1580,13 @@ private fun Classroom(
     }
     if (history.size > 1) {
         PlainButton(tr(if (expanded) "收起对话" else "查看前文")) { expanded = !expanded }
-        if (expanded) history.dropLast(1).forEach { LessonTurn(it, title) }
+        if (expanded) history.dropLast(1).forEach { LessonTurn(it, course.id, title) }
     }
-    history.lastOrNull()?.let { LessonTurn(it, title) }
+    history.lastOrNull()?.let { LessonTurn(it, course.id, title) }
     OitCard {
         if (exercise != null && history.last().optString("action") != "generate") {
             Heading(tr("当前题目"))
-            Dim(exercise)
+            SelectionContainer { CourseReading(exercise, 17) }
         }
         AnswerImages(attachments, busy, { busy = it }, { error = it })
         OutlinedTextField(input, { input = it.take(4000) }, Modifier.fillMaxWidth(), enabled = !busy,

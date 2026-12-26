@@ -638,7 +638,7 @@ function renderQuestionMediaHtml(ex) {
   if (!ex || typeof ex !== 'object') return '';
   let out = '';
   if (ex.diagram_svg) {
-    out += '<div style="margin:6px 0;overflow-x:auto">' + ex.diagram_svg + '</div>';
+    out += '<div class="q-diagram" style="margin:6px 0;overflow-x:auto">' + ex.diagram_svg + '</div>';
   }
   const refs = Array.isArray(ex.question_image_refs) ? ex.question_image_refs : [];
   const fallbacks = Array.isArray(ex.question_images) ? ex.question_images : [];

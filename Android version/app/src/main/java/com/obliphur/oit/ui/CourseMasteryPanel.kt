@@ -541,7 +541,7 @@ internal fun MasteryPanel(
     val shown = active.optJSONArray("hints").takeIf { mode == "practice" }
     val count = shown?.length() ?: 0
     val badgeText = "收尾旧检验 · ${Check.modes[mode].orEmpty()}" + if (mode == "practice") " · L$count" else " · 无提示"
-    CourseQuestionCard(active.optString("stem"), lesson.title + " · " + badgeText)
+    CourseQuestionCard(active.optString("stem"), lesson.title + " · " + badgeText, courseId = course.id)
     OitCard {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Surface(

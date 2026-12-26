@@ -257,14 +257,18 @@ function _rptBuildOverviewHtml() {
 }
 
 function _rptBuildRadarSvg(dims, startDims, targetRank) {
-  const n = dims.length, size = 340, cx = 170, cy = 170, rMax = 112;
-  const pt = (i, val) => { const a = (-Math.PI / 2) + (2 * Math.PI * i / n), rr = (Math.max(0, Math.min(5, val)) / 5) * rMax; return [cx + Math.cos(a) * rr, cy + Math.sin(a) * rr]; };
+  const n = dims.length, size = 384, cx = 192, cy = 192, rMax = 120;
+  const pt = (i, val, limit = 5) => { const a = (-Math.PI / 2) + (2 * Math.PI * i / n), rr = (Math.max(0, Math.min(limit, val)) / 5) * rMax; return [cx + Math.cos(a) * rr, cy + Math.sin(a) * rr]; };
   let grid = '';
   for (let lv = 1; lv <= 5; lv++) grid += '<polygon points="' + dims.map((_, i) => pt(i, lv).map(v => v.toFixed(1)).join(',')).join(' ') + '" fill="none" stroke="var(--border)" stroke-width="1" />';
   const axes = dims.map((d, i) => {
-    const [ex, ey] = pt(i, 5), [lx, ly] = pt(i, 6.08), has = d.score !== null && d.score !== undefined;
+    const [ex, ey] = pt(i, 5), [lx, ly] = pt(i, 5.96, 6), has = d.score !== null && d.score !== undefined;
+    const title = (d.name || d.id || '') + (has ? '' : ' (缺测)');
+    const lines = title.match(/.{1,7}/gu) || [''];
+    const text = lines.map((line, j) => '<tspan x="' + lx.toFixed(1) + '" dy="' +
+      (j ? 14 : -7 * (lines.length - 1)) + '">' + esc(line) + '</tspan>').join('');
     return '<line x1="' + cx + '" y1="' + cy + '" x2="' + ex.toFixed(1) + '" y2="' + ey.toFixed(1) + '" stroke="var(--border)" stroke-width="1" />' +
-      '<text x="' + lx.toFixed(1) + '" y="' + ly.toFixed(1) + '" text-anchor="middle" dominant-baseline="middle" fill="' + (has ? 'var(--text)' : 'var(--text-dim)') + '" font-size="11.5" font-weight="' + (has ? '600' : '400') + '">' + esc((d.name || d.id || '') + (has ? '' : ' (待测)')) + '</text>';
+      '<text x="' + lx.toFixed(1) + '" y="' + ly.toFixed(1) + '" text-anchor="middle" dominant-baseline="middle" fill="' + (has ? 'var(--text)' : 'var(--text-dim)') + '" font-size="11.5" font-weight="' + (has ? '600' : '400') + '">' + text + '</text>';
   }).join('');
   // 按连续非空顶点分段绘制折线，绝不将待测(null)连接至原点 0
   const buildSegs = vals => {
@@ -274,6 +278,10 @@ function _rptBuildRadarSvg(dims, startDims, targetRank) {
       else if (cur.length) { segs.push(cur); cur = []; }
     }
     if (cur.length) segs.push(cur);
+    // 首尾也是相邻轴，缺测时仅合并连续的两端。
+    if (segs.length > 1 && vals[0] != null && vals[n - 1] != null) {
+      segs[0] = segs.pop().concat(segs[0]);
+    }
     if (vals.every(v => v !== null && v !== undefined) && segs.length === 1 && n >= 3) {
       return { d: 'M ' + segs[0].map(p => p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join(' L ') + ' Z', closed: true };
     }
@@ -290,9 +298,9 @@ function _rptBuildRadarSvg(dims, startDims, targetRank) {
     sVals.forEach((v, i) => { if (v !== null && v !== undefined) { const [x, y] = pt(i, v); baseLayer += '<circle cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) + '" r="3" fill="#829384" />'; } });
   }
   const endVals = dims.map(d => (d.score === undefined ? null : d.score)), ep = buildSegs(endVals);
-  let endLayer = ep.d ? '<path d="' + ep.d + '" fill="' + (ep.closed ? 'rgba(54,83,68,0.16)' : 'none') + '" stroke="var(--accent)" stroke-width="2.4" stroke-linejoin="round" />' : '';
-  endVals.forEach((v, i) => { if (v !== null && v !== undefined) { const [x, y] = pt(i, v); endLayer += '<circle cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) + '" r="4.2" fill="var(--accent)" stroke="var(--bg-card)" stroke-width="1.5" />'; } });
-  return '<svg class="rpt-radar-svg" viewBox="0 0 ' + size + ' ' + size + '" width="100%" style="max-width:360px">' + grid + axes + targetLayer + baseLayer + endLayer + '</svg>';
+  let endLayer = ep.d ? '<path d="' + ep.d + '" fill="' + (ep.closed ? 'color-mix(in srgb,var(--subject,var(--accent)) 16%,transparent)' : 'none') + '" stroke="var(--subject,var(--accent))" stroke-width="2.4" stroke-linejoin="round" />' : '';
+  endVals.forEach((v, i) => { if (v !== null && v !== undefined) { const [x, y] = pt(i, v); endLayer += '<circle cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) + '" r="4.2" fill="var(--subject,var(--accent))" stroke="var(--bg-card)" stroke-width="1.5" />'; } });
+  return '<svg class="rpt-radar-svg" viewBox="0 0 ' + size + ' ' + size + '" width="100%" style="max-width:420px">' + grid + axes + targetLayer + baseLayer + endLayer + '</svg>';
 }
 
 function _rptBuildProfileHtml() {
@@ -474,6 +482,7 @@ function _rptBuildOverlaysHtml() {
 }
 
 function _renderReportBody(area) {
+  area.dataset.subject = reportState.courseId || '';
   const content = reportState.tab === 'overview' ? _rptBuildOverviewHtml() : (reportState.tab === 'profile' ? _rptBuildProfileHtml() : (reportState.tab === 'commentary' ? _rptBuildCommentaryHtml() : _rptBuildHistoryHtml()));
   area.innerHTML = _rptBuildFilterBarHtml() + (reportState.error ? '<div class="err-banner">' + esc(reportState.error) + '</div>' : '') +
     (reportState.notice ? '<div class="rpt-notice-banner">' + esc(reportState.notice) + '</div>' : '') + content + _rptBuildOverlaysHtml();

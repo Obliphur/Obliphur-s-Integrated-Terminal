@@ -935,6 +935,60 @@ html[data-theme-name^="serene"] .exchange-prompt { border:0; border-inline-start
 html[data-theme-name^="serene"] .im-bubble.ai { max-width:min(100%,46em); box-shadow:var(--lift); }
 html[data-theme-name^="serene"] .im-bubble img { max-width:100%; height:auto; }
 html[data-theme-name^="serene"] .nav-item.active { background:var(--wash); box-shadow:inset 3px 0 var(--accent); }
+
+  /* 教材、题面与讲评共享阅读宽度。像素主题保留原有排版。 */
+  .lesson-heading { font-size:13.5px; }
+  .lesson-summary { margin-top:4px; color:var(--text-dim); font-size:12.5px; }
+  html[data-theme-name^="serene"] [data-subject] { --subject:var(--accent); }
+  html[data-theme-name^="serene"] [data-subject="oep"] { --subject:light-dark(#315d84,#99c7ef); }
+  html[data-theme-name^="serene"] [data-subject="physics"] { --subject:light-dark(#5057a0,#b5baff); }
+  html[data-theme-name^="serene"] [data-subject="chemistry"] { --subject:light-dark(#146d70,#7dd2cb); }
+  html[data-theme-name^="serene"] [data-subject="biology"] { --subject:light-dark(#386d4c,#91d4a7); }
+  html[data-theme-name^="serene"] :is([data-subject="chinese"],[data-subject="literature"]) { --subject:light-dark(#913f55,#f1a6ba); }
+  html[data-theme-name^="serene"] :is([data-subject="english"],[data-subject="gaokao_english"]) { --subject:light-dark(#895320,#efbf88); }
+  html[data-theme-name^="serene"] [data-subject="music"] { --subject:light-dark(#70538d,#d1afea); }
+  html[data-theme-name^="serene"] :is(.lesson-heading,.lesson-index-tag,.lesson-item.active .lesson-title-text,.im-question .card-title) {
+    color:var(--subject); font-weight:650; letter-spacing:.025em;
+  }
+  html[data-theme-name^="serene"] .lesson-item .lesson-summary { max-width:44em; }
+  html[data-theme-name^="serene"] .lesson-heading { font-size:1.08rem; line-height:1.55; }
+  html[data-theme-name^="serene"] .lesson-summary { font-size:.96rem; color:var(--text); margin:10px 0; line-height:1.85; }
+  html[data-theme-name^="serene"] :is(.lesson-item.active,.lesson-rail-item.current,.gk-mod-card.active) {
+    color:var(--subject); background:color-mix(in srgb,var(--subject) 9%,var(--bg-card));
+    border-color:color-mix(in srgb,var(--subject) 34%,var(--border)); box-shadow:inset 3px 0 var(--subject);
+  }
+  html[data-theme-name^="serene"] :is(.exchange-reply,.im-bubble.ai,.studio-quote,.im-stem,pre.report-pre) {
+    max-width:min(100%,44em); line-height:1.85; overflow-wrap:anywhere; text-wrap:pretty;
+  }
+  html[data-theme-name^="serene"] :is(.im-chat-col,.im-messages,.im-bubble,.im-question,.exchange-reply) { min-width:0; }
+  html[data-theme-name^="serene"] .im-question {
+    padding:clamp(14px,2vw,26px); border-top:3px solid var(--subject); scrollbar-gutter:stable;
+  }
+  html[data-theme-name^="serene"] .im-question > :is(.im-stem,.im-choices,.q-media-list,.q-diagram,.card-hdr) {
+    width:min(100%,46rem); margin-inline:auto; align-self:center;
+  }
+  html[data-theme-name^="serene"] .im-stem { font-size:1.075rem; }
+  html[data-theme-name^="serene"] .im-choices .dim {
+    padding:6px 10px; background:var(--bg); border-radius:6px; color:var(--text); font-size:1rem; line-height:1.7;
+  }
+  html[data-theme-name^="serene"] .im-choices strong:first-child { color:var(--subject); }
+  html[data-theme-name^="serene"] .q-media-list { justify-content:center; }
+  html[data-theme-name^="serene"] .q-media-list figcaption { text-align:center; line-height:1.55; }
+  html[data-theme-name^="serene"] .q-diagram svg { display:block; margin:auto; }
+  html[data-theme-name^="serene"] .math-block {
+    display:block; padding:12px 16px; margin:12px 0; border-radius:6px; line-height:1.55;
+    border-left-width:2px; white-space:nowrap; overflow-x:auto; box-sizing:border-box;
+  }
+  html[data-theme-name^="serene"] .im-bubble.ai.im-review {
+    border-inline-start:3px solid var(--subject); border-radius:6px 16px 16px 6px;
+    background:color-mix(in srgb,var(--subject) 5%,var(--bg-card)); box-shadow:none;
+  }
+  html[data-theme-name^="serene"] .im-feedback summary { padding:2px 0; color:var(--subject); font-weight:600; }
+  html[data-theme-name^="serene"] .im-feedback[open] summary { margin-bottom:10px; padding-bottom:8px; border-bottom:1px solid var(--border); }
+  html[data-theme-name^="serene"] .rpt-metric-val { font-variant-numeric:tabular-nums; font-weight:650; letter-spacing:-.02em; }
+  html[data-theme-name^="serene"] .rpt-metric-card { border-top:2px solid color-mix(in srgb,var(--subject) 55%,var(--border)); }
+  html[data-theme-name^="serene"] .rpt-leg-solid { background:var(--subject); }
+  html[data-theme-name^="serene"] .rpt-radar-svg polygon:nth-of-type(odd):not([stroke-dasharray]) { fill:color-mix(in srgb,var(--subject) 2%,transparent); }
 </style>
 </head>
 """

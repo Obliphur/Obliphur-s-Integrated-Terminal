@@ -700,12 +700,13 @@ function renderImmersiveOverlay() {
       ? ('<div style="margin-top:6px;font-size:11px;color:var(--text-dim)" title="' + esc(rm.reason || '') + '">[' + esc(rmLabel) + ']</div>')
       : '';
     const content = renderSimpleMd(msg.text);
-    const fold = isPractice && msg.role === 'ai' && (rm || msg.graded) && String(msg.text || '').length > 120;
+    const review = isPractice && msg.role === 'ai' && (rm || msg.graded);
+    const fold = review && String(msg.text || '').length > 120;
     const feedback = fold
       ? '<details class="im-feedback" data-reply="' + idx + '"' + (expandedReplies.has(String(idx)) ? ' open' : '') +
         '><summary>批改详情</summary>' + content + rmBadge + '</details>'
       : content + rmBadge;
-    return '<div class="im-bubble ' + (msg.role === 'user' ? 'user' : 'ai') + '">' +
+    return '<div class="im-bubble ' + (msg.role === 'user' ? 'user' : 'ai') + (review ? ' im-review' : '') + '">' +
       (msg.images || (msg.image ? [msg.image] : _imExtractImageRefs(msg).map(_imRefToUrl).filter(Boolean))).map(src =>
         '<img src="' + esc(src) + '" style="max-width:100%;max-height:180px;border-radius:6px;margin:0 4px 6px 0" />').join('') +
       (fold ? '<div>' + esc(String(msg.text).trim().split(/\r?\n/)[0].slice(0, 100)) + '…</div>' : '') +
@@ -725,12 +726,12 @@ function renderImmersiveOverlay() {
     const typeBadge = ex ? '<span class="badge">' + esc(typeLabels[ex.question_type] || typeLabels.open_ended) + '</span>' : '';
     const apBadge = isPractice && typeof _buildAssessmentPlanBadge === 'function' ? _buildAssessmentPlanBadge(m, ex) : '';
     const choiceOptions = ex && ex.question_type === 'choice' && Array.isArray(ex.options)
-      ? '<div style="margin-top:8px;display:grid;gap:5px">' + ex.options.map(option =>
+      ? '<div class="im-choices" style="margin-top:8px;display:grid;gap:5px">' + ex.options.map(option =>
           '<div class="dim"><strong>' + esc(option.label || '') + '.</strong> ' + renderSimpleMd(option.text || '') + '</div>'
         ).join('') + '</div>'
       : '';
     bodyHtml = '<div class="immersive-stack">' +
-      (isCheck && !active ? '' : '<div class="card" style="flex-shrink:0;max-height:42vh;overflow-y:auto">' +
+      (isCheck && !active ? '' : '<div class="card im-question" style="flex-shrink:0;max-height:42vh;overflow-y:auto">' +
         '<div class="card-hdr">' +
           '<div class="card-title">' + esc(m.title) + exMeta + ' ' + typeBadge + (apBadge ? ' ' + apBadge : '') + '</div>' +
           '<div class="row">' +
@@ -739,7 +740,7 @@ function renderImmersiveOverlay() {
           '</div>' +
         '</div>' +
         (ex && typeof renderQuestionMediaHtml === 'function' ? renderQuestionMediaHtml(ex) : (ex && ex.diagram_svg ? '<div style="margin:6px 0;overflow-x:auto">' + ex.diagram_svg + '</div>' : '')) +
-        promptBadge(ex) + '<div style="line-height:1.75;user-select:text">' + renderSimpleMd(active ? active.stem : (ex && ex.stem) || m.refText || '暂无题目，点击右上角生成。') + '</div>' + choiceOptions +
+        promptBadge(ex) + '<div class="im-stem" style="line-height:1.75;user-select:text">' + renderSimpleMd(active ? active.stem : (ex && ex.stem) || m.refText || '暂无题目，点击右上角生成。') + '</div>' + choiceOptions +
       '</div>') +
       (m.error ? '<div class="err-banner">' + esc(m.error) + '</div>' : '') +
       '<div class="im-chat-col" style="flex:1">' +
@@ -775,10 +776,10 @@ function renderImmersiveOverlay() {
         '<div style="border-top:1px solid var(--border);padding-top:8px">' +
           '<div class="row" style="gap:6px;margin-bottom:4px">' +
             '<span class="badge ' + (m.lessonPassed ? 'badge-pass' : '') + '">' + esc(_lessonKindLabel(curL.kind)) + '</span>' +
-            '<strong style="font-size:13.5px">' + esc(curL.title || '') + '</strong>' +
+            '<strong class="lesson-heading">' + esc(curL.title || '') + '</strong>' +
           '</div>' +
           (curL.goal ? '<div class="dim" style="font-size:12.5px"><strong>学习目标：</strong>' + esc(curL.goal) + '</div>' : '') +
-          (curL.summary && curL.kind !== 'memory' && curL.summary !== curL.title ? '<div class="dim" style="font-size:12.5px;margin-top:4px">' + renderSimpleMd(curL.summary) + '</div>' : '') +
+          (curL.summary && curL.kind !== 'memory' && curL.summary !== curL.title ? '<div class="lesson-summary">' + renderSimpleMd(curL.summary) + '</div>' : '') +
           (curL.pitfall ? '<div class="dim" style="font-size:12px;margin-top:4px;color:var(--err)"><strong>易错边界：</strong>' + renderSimpleMd(curL.pitfall) + '</div>' : '') +
           memBox +
         '</div>' +
@@ -811,6 +812,7 @@ function renderImmersiveOverlay() {
     '</div>';
   }
 
+  root.dataset.subject = m.currentExercise?.course_id || state?.active_course || '';
   const unifiedBarHtml = isPractice && typeof _buildUnifiedBarHtml === 'function' ? _buildUnifiedBarHtml(m) : '';
   const hintConvertBanner = isPractice && typeof _buildHintConvertBanner === 'function' ? _buildHintConvertBanner(m) : '';
   root.innerHTML =

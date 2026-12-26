@@ -27,6 +27,21 @@ data class OitColors(
     val focusStudy: Color, val focusBreak: Color, val chart: List<Color>,
 )
 
+/** 学科色仅用于静谧主题的章节、题签和评估图。 */
+internal fun OitColors.subjectColor(id: String): Color {
+    if (this !== THEMES["serene"] && this !== THEMES["serene_dark"]) return accent
+    return when (id) {
+        "oep" -> if (dark) Color(0xFF99C7EF) else Color(0xFF315D84)
+        "physics" -> if (dark) Color(0xFFB5BAFF) else Color(0xFF5057A0)
+        "chemistry" -> if (dark) Color(0xFF7DD2CB) else Color(0xFF146D70)
+        "biology" -> if (dark) Color(0xFF91D4A7) else Color(0xFF386D4C)
+        "chinese", "literature" -> if (dark) Color(0xFFF1A6BA) else Color(0xFF913F55)
+        "english", "gaokao_english" -> if (dark) Color(0xFFEFBF88) else Color(0xFF895320)
+        "music" -> if (dark) Color(0xFFD1AFEA) else Color(0xFF70538D)
+        else -> accent
+    }
+}
+
 private fun c(hex: String) = Color(android.graphics.Color.parseColor(hex))
 
 val THEMES = mapOf(

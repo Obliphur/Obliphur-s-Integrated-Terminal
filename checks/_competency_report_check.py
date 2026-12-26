@@ -1678,6 +1678,17 @@ async function postAction(body) {
 }
 (async () => {
   _rptRerender = () => {};
+  const radar = scores => _rptBuildRadarSvg(scores.map((score, id) =>
+    ({id, score, name:'复杂情境中的建模与迁移'})), [], 0);
+  const full = radar([5, 5, 5, 5]);
+  const axisY = Number(full.match(/<line [^>]*y2="([^"]+)"/)[1]);
+  const labelY = Number(full.match(/<text [^>]*y="([^"]+)"/)[1]);
+  if (!(labelY < axisY) || !full.includes(' Z"') || full.match(/<tspan /g).length < 8)
+    throw Error('雷达图满分外圈、标签分行或闭合区域异常');
+  const partial = radar([4, null, null, 3]);
+  if (!partial.includes('<path d="M ') || partial.includes(' Z"') || partial.match(/<circle /g).length !== 2)
+    throw Error('缺测时应保留首尾相邻轴的连线且不填充');
+  if (radar([null, null, null]).includes('<circle ')) throw Error('缺测不应绘成零分');
   await _rptLoadProfile();
   const picker = _rptBuildFilterBarHtml();
   if (!picker.includes('new_physics') || picker.includes('old_math')) throw Error(picker);

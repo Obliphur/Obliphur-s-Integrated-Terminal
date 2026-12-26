@@ -757,6 +757,7 @@ function goCourseTab(tabId) {
 function renderMain() {
   if (!state) return;
   const area = $('mainArea');
+  area.dataset.subject = currentView === 'course' ? state.active_course : '';
   const route = currentView === 'course' ? state.active_course + '/' + currentTab : currentView;
   if (area.dataset.route !== route) { scrollCourseToTop(); area.dataset.route = route; }
   _renderMainBody(area);

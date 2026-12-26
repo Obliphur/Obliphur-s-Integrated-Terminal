@@ -729,7 +729,42 @@ html[data-theme-name^="serene"] .wardrobe-grid .btn { min-height:60px; padding:1
 html:not([data-theme-name^="serene"]) .wardrobe-grid { display:flex; flex-direction:column; gap:6px; }
 html[data-theme-name^="serene"] .map-box .hs-fac { color:#a7c3f4; }
 html[data-theme-name^="serene"] .map-box .hs-door { color:#e0c493; }
-html[data-theme-name^="serene"] .map-box { background:radial-gradient(ellipse at 50% 10%,#25324a,#161c28 85%); border-radius:16px; box-shadow:inset 0 0 36px var(--depth); }
+html[data-theme-name^="serene"] .map-box {
+  --sky:#25324a; --floor:#161c28; --horizon:#839fcb;
+  background:radial-gradient(ellipse at 78% 0%,var(--sky),var(--floor) 85%);
+  border-radius:16px; box-shadow:inset 0 0 36px var(--depth);
+  border-color:color-mix(in srgb,var(--sky),var(--horizon) 22%);
+}
+html[data-theme-name^="serene"] .map-box[data-light="dawn"] {
+  --sky:#453744; --floor:#1d2333; --horizon:#dfb69e;
+}
+html[data-theme-name^="serene"] .map-box[data-light="day"] {
+  --sky:#253f54; --floor:#162433; --horizon:#94d3e5;
+}
+html[data-theme-name^="serene"] .map-box[data-light="dusk"] {
+  --sky:#483344; --floor:#201e30; --horizon:#eda773;
+}
+html[data-theme-name^="serene"] .map-box .hs-pos { color:var(--horizon); }
+html[data-theme-name^="serene"] .map-box .hs-actor:not(.hs-actor-me) { color:#d6bcf5; }
+html[data-theme-name^="serene"] .ambience {
+  padding-inline:2px;
+  line-height:1.65; max-height:5em; overflow:auto; flex-shrink:0;
+}
+.scene-mark { display:none; }
+html[data-theme-name^="serene"] .scene-heading {
+  display:flex; align-items:center; gap:12px; flex:none;
+}
+html[data-theme-name^="serene"] .scene-mark {
+  display:block; flex:none; width:58px; height:34px;
+  color:var(--accent); border-radius:10px; background:var(--wash);
+}
+.scene-mark .moon, .scene-mark[data-light="night"] .sun { display:none; }
+.scene-mark[data-light="night"] .moon { display:block; }
+.scene-mark[data-light="dawn"] .sun { transform:translate(-12px,7px); }
+.scene-mark[data-light="dusk"] .sun { transform:translate(12px,7px); }
+@media(max-width:800px),(max-height:540px) {
+  html[data-theme-name^="serene"] .scene-mark { display:none; }
+}
 html[data-theme-name^="serene"] .hs-actor { filter:drop-shadow(0 2px 3px var(--depth)); }
 html[data-theme-name^="serene"] .hs:hover { outline:2px solid var(--gold); outline-offset:2px; }
 html[data-theme-name^="serene"] .room-title { color:var(--accent); }
@@ -757,7 +792,16 @@ html[data-theme-name^="serene"] .room-title { color:var(--accent); }
 
   <div class="main">
     <div class="panel">
-      <div class="ambience" id="ambience"></div>
+      <div class="scene-heading">
+        <svg class="scene-mark" id="sceneMark" aria-hidden="true" viewBox="0 0 58 34">
+          <circle class="sun" cx="29" cy="10" r="5" fill="var(--gold)"/>
+          <path class="moon" fill="var(--gold)" d="M34 5a7 7 0 1 0 7 10A8 8 0 0 1 34 5M16 7l1 2 2 1-2 1-1 2-1-2-2-1 2-1Z"/>
+          <path fill="currentColor" opacity=".18" d="M0 23L12 16 23 22 36 14 58 26V34H0Z"/>
+          <path fill="currentColor" opacity=".38" d="M0 19L9 22 18 18 35 26 49 19 58 23V34H0Z"/>
+          <path fill="currentColor" opacity=".8" d="M0 27Q15 23 29 28T58 24V34H0Z"/>
+        </svg>
+        <div class="ambience" id="ambience"></div>
+      </div>
       <div class="map-box" id="mapBox"></div>
       <div class="hover-tip" id="hoverTip">点击地图中的 [设施] 打开对应功能；点击地图下方的人物进行互动或整理衣物。</div>
       <div class="snap-panel" id="snapPanel">
@@ -920,10 +964,43 @@ function applyTheme(colors) {
   document.documentElement.dataset.pixel = colors.pixel ? "1" : "0";
 }
 
+// 只改变地图衬色。明确写出的场景时间优先于本机时钟。
+function roomLight(ambience, hour) {
+  if (/夜色|深夜|夜幕|月光|夜空/.test(ambience)) return "night";
+  if (/黄昏|夕阳|落日|晚霞/.test(ambience)) return "dusk";
+  if (/清晨|晨光|黎明|朝霞/.test(ambience)) return "dawn";
+  if (/正午|午后|白昼|烈日/.test(ambience)) return "day";
+  if (hour < 5 || hour >= 20) return "night";
+  if (hour < 8) return "dawn";
+  return hour < 17 ? "day" : "dusk";
+}
+
+let lightTimer;
+function updateRoomLight() {
+  clearTimeout(lightTimer);
+  if (!STATE?.room || document.hidden || !STATE.colors?.name?.startsWith("serene")) return;
+  const now = new Date();
+  const box = document.getElementById("mapBox");
+  const light = roomLight(STATE.room.ambience || "", now.getHours());
+  if (box.dataset.light !== light) {
+    box.dataset.light = light;
+    document.getElementById("sceneMark").dataset.light = light;
+  }
+  const next = new Date(now);
+  next.setHours(now.getHours() + 1, 0, 0, 0);
+  lightTimer = setTimeout(updateRoomLight, next - now);
+}
+document.addEventListener("visibilitychange", updateRoomLight);
+
+let sceneFade;
 function applyState(st) {
   if (!st || !st.room) return;
+  const changed = STATE?.room && STATE.room.id !== st.room.id;
+  const relight = changed || STATE?.room?.ambience !== st.room.ambience ||
+    STATE?.colors?.name !== st.colors?.name || !STATE;
   STATE = st;
   applyTheme(st.colors);
+  if (relight) updateRoomLight();
 
   document.getElementById("roomTitle").textContent = "🏠 " + st.room.name;
   const themeEl = document.getElementById("roomTheme");
@@ -952,6 +1029,16 @@ function applyState(st) {
   sel.hidden = doorRooms.length < 2;
 
   renderMap(st.map_text, st.hotspots);
+  if (changed) {
+    sceneFade?.cancel();
+    const box = document.getElementById("mapBox");
+    box.scrollTop = box.scrollLeft = 0;
+    document.getElementById("ambience").scrollTop = 0;
+    if (st.colors?.name?.startsWith("serene") && !document.hidden &&
+        document.documentElement.hasAttribute("data-oit-motion")) {
+      sceneFade = box.animate([{opacity:.68}, {opacity:1}], {duration:180, easing:"ease-out"});
+    }
+  }
   renderOccupants(st.occupants);
   renderHands(st.hands, st.pending_actions);
   if (typeof syncSnapshotUI === "function") syncSnapshotUI();

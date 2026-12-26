@@ -2,6 +2,7 @@ package com.obliphur.oit.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -65,7 +66,7 @@ internal fun QuestionImageStrip(questionImageRefs: JSONArray?) {
                 Image(
                     bmp,
                     caption.ifBlank { "题目配图 ${idx + 1}" },
-                    Modifier.fillMaxWidth().heightIn(max = 260.dp).clip(RoundedCornerShape(8.dp)),
+                    Modifier.widthIn(max = 640.dp).fillMaxWidth().heightIn(max = 340.dp).clip(RoundedCornerShape(10.dp)),
                     contentScale = ContentScale.Fit,
                 )
                 if (caption.isNotBlank()) Dim(caption, color = o.dim, size = 12)
@@ -74,13 +75,48 @@ internal fun QuestionImageStrip(questionImageRefs: JSONArray?) {
     }
 }
 
+// 保留原始公式文本和复制能力，长行只在公式内部横向滚动。
+private val displayFormula = Regex("""(?s)\$\$.*?\$\$|\\\[.*?\\\]""")
+
 @Composable
-internal fun CourseQuestionCard(stem: String, label: String, questionImageRefs: JSONArray? = null) {
+internal fun CourseReading(text: String, size: Int = 16) {
     val o = LocalOit.current
-    OitCard(border = o.accent) {
-        Dim(label, color = o.accent)
-        QuestionImageStrip(questionImageRefs)
-        SelectionContainer { Text(stem, color = o.text, fontSize = 18.sp, lineHeight = 27.sp) }
+    val parts = remember(text) {
+        buildList<Pair<Boolean, String>> {
+            var start = 0
+            for (m in displayFormula.findAll(text)) {
+                if (m.range.first > start) add(false to text.substring(start, m.range.first))
+                add(true to m.value)
+                start = m.range.last + 1
+            }
+            if (start < text.length) add(false to text.substring(start))
+        }
+    }
+    Column(Modifier.widthIn(max = 680.dp)) {
+        for ((formula, body) in parts) {
+            if (formula) {
+                androidx.compose.material3.Surface(shape = RoundedCornerShape(8.dp),
+                    color = lerp(o.card, o.accent, .08f), modifier = Modifier.fillMaxWidth()) {
+                    Text(body, Modifier.horizontalScroll(rememberScrollState()).padding(12.dp),
+                        color = o.strong, fontSize = size.sp, lineHeight = (size + 9).sp, softWrap = false)
+                }
+            } else {
+                Text(body, color = o.text, fontSize = size.sp, lineHeight = (size * 1.75f).sp)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun CourseQuestionCard(stem: String, label: String, questionImageRefs: JSONArray? = null, courseId: String = "") {
+    val o = LocalOit.current
+    val ink = o.subjectColor(courseId)
+    OitCard(border = lerp(o.border, ink, .35f)) {
+        Text(label, color = ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        Column(Modifier.widthIn(max = 680.dp).fillMaxWidth().align(androidx.compose.ui.Alignment.CenterHorizontally)) {
+            QuestionImageStrip(questionImageRefs)
+            SelectionContainer { CourseReading(stem, 18) }
+        }
     }
 }
 
@@ -102,7 +138,7 @@ internal fun CourseResult(grade: String, score: Double) {
         Text("$score / 100", fontWeight = FontWeight.Bold, fontSize = 19.sp, color = o.text)
         Spacer(Modifier.width(10.dp))
         androidx.compose.material3.Surface(shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
-            color = if (grade == "fail") o.dangerBg else androidx.compose.ui.graphics.Color(0xffdcebdd)) {
+            color = if (grade == "fail") o.dangerBg else lerp(o.card, o.success, .10f)) {
             Text(label, Modifier.padding(horizontal = 10.dp, vertical = 3.dp), fontWeight = FontWeight.SemiBold,
                 fontSize = 13.sp, color = if (grade == "fail") o.danger else o.success)
         }
@@ -900,16 +936,17 @@ internal fun CoursePracticeScreen(
             val stem = row.questionText(row.getString("stem"))
             if (questions.length() > 1) CourseSteps(questions.length(), index)
             val position = if (current.has("number")) "第${current.optInt("number")}题" else "${index + 1} / ${questions.length()}"
-            CourseQuestionCard(stem, "$position   ·   " + tr(current.getString("difficulty")), row.optJSONArray("question_image_refs"))
+            CourseQuestionCard(stem, "$position   ·   " + tr(current.getString("difficulty")), row.optJSONArray("question_image_refs"), practice.course.id)
             if (row.has("grade")) {
-                OitCard {
+                val ink = o.subjectColor(practice.course.id)
+                OitCard(bg = lerp(o.card, ink, .05f), border = lerp(o.border, ink, .25f)) {
                     CourseResult(row.getString("grade"), row.getDouble("score"))
                     val feedback = row.getString("feedback")
                     var expanded by rememberSaveable(current.optString("id"), index, feedback) { mutableStateOf(false) }
                     if (feedback.length <= 120 || expanded) {
-                        Text(feedback, color = o.text)
+                        SelectionContainer { CourseReading(feedback) }
                     } else {
-                        Text(feedback.trim().lineSequence().first().take(100) + "…", color = o.text)
+                        Text(feedback.trim().lineSequence().first().take(100) + "…", color = o.text, lineHeight = 27.sp)
                     }
                     if (expanded) Dim(row.optString("answer"))
                     PlainButton(tr(if (expanded) "收起详情" else "批改详情")) { expanded = !expanded }

@@ -510,6 +510,7 @@ private fun MetricCard(
         Spacer(Modifier.height(4.dp))
         Text(
             text = value,
+            style = TextStyle(fontFeatureSettings = "tnum"),
             color = accent ?: o.text,
             fontSize = 19.sp,
             fontWeight = FontWeight.Bold,
@@ -878,12 +879,12 @@ private fun RadarChartCanvas(
         if (n < 3) return@Canvas
         val cx = size.width / 2f
         val cy = size.height / 2f
-        val radius = minOf(size.width, size.height) * 0.34f
+        val radius = minOf(size.width, size.height) * 0.31f
         val startAngle = -PI / 2.0
 
-        fun pointAt(axis: Int, value: Double): Offset {
+        fun pointAt(axis: Int, value: Double, limit: Double = 5.0): Offset {
             val angle = startAngle + 2.0 * PI * axis / n
-            val r = (value.coerceIn(0.0, 5.0) / 5.0).toFloat() * radius
+            val r = (value.coerceIn(0.0, limit) / 5.0).toFloat() * radius
             return Offset(cx + (cos(angle) * r).toFloat(), cy + (sin(angle) * r).toFloat())
         }
 
@@ -902,16 +903,19 @@ private fun RadarChartCanvas(
         for (i in 0 until n) {
             val outer = pointAt(i, 5.0)
             drawLine(gridColor, Offset(cx, cy), outer, strokeWidth = 1.5f)
-            val labelPos = pointAt(i, 6.0)
+            val labelPos = pointAt(i, 6.15, 6.15)
             val textResult = measurer.measure(
                 text = labels[i],
-                style = TextStyle(color = labelColor, fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                style = TextStyle(color = labelColor, fontSize = 12.sp, fontWeight = FontWeight.Medium,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center),
+                constraints = androidx.compose.ui.unit.Constraints(maxWidth = (size.width * .28f).toInt().coerceAtLeast(1)),
+                maxLines = 3, overflow = TextOverflow.Ellipsis,
             )
             drawText(
                 textLayoutResult = textResult,
                 topLeft = Offset(
-                    (labelPos.x - textResult.size.width / 2f).coerceIn(2f, size.width - textResult.size.width - 2f),
-                    (labelPos.y - textResult.size.height / 2f).coerceIn(2f, size.height - textResult.size.height - 2f),
+                    (labelPos.x - textResult.size.width / 2f).coerceIn(2f, (size.width - textResult.size.width - 2f).coerceAtLeast(2f)),
+                    (labelPos.y - textResult.size.height / 2f).coerceIn(2f, (size.height - textResult.size.height - 2f).coerceAtLeast(2f)),
                 ),
             )
         }
@@ -939,6 +943,16 @@ private fun RadarChartCanvas(
             }
         }
 
+        // 缺测维度保留断点，只有完整数据才填充轮廓。
+        if (endValues.size == n && endValues.all { it != null && it.isFinite() }) {
+            val area = Path()
+            endValues.forEachIndexed { index, value ->
+                val p = pointAt(index, requireNotNull(value))
+                if (index == 0) area.moveTo(p.x, p.y) else area.lineTo(p.x, p.y)
+            }
+            area.close()
+            drawPath(area, color = accentColor.copy(alpha = .16f))
+        }
         if (showTarget) drawSeries(targetValues, RadarTargetGold, 4f, dashed = true, dotRadius = 5f)
         if (showBaseline) drawSeries(startValues, RadarBaselineGrey, 4f, dashed = true, dotRadius = 5f)
         drawSeries(endValues, accentColor, 5f, dashed = false, dotRadius = 7f)
@@ -1281,13 +1295,13 @@ private fun ReportProfileTab(
                 targetValues = targetVals,
                 showBaseline = showBaseline,
                 showTarget = showTarget,
-                accentColor = o.accent,
+                accentColor = o.subjectColor(courseId),
                 labelColor = o.text,
                 gridColor = o.border,
-                modifier = Modifier.fillMaxWidth().aspectRatio(1.15f).padding(vertical = 6.dp),
+                modifier = Modifier.fillMaxWidth().aspectRatio(1.05f).padding(vertical = 6.dp),
             )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                LegendChip("期末估值", o.accent)
+                LegendChip("期末估值", o.subjectColor(courseId))
                 if (showBaseline) LegendChip("期初基准", RadarBaselineGrey)
                 if (showTarget) LegendChip("目标 ${romanLevel(CompetencyFramework.rankToLevel(targetLevelRank))}", RadarTargetGold)
             }

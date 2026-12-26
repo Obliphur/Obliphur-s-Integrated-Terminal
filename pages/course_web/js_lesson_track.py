@@ -231,7 +231,7 @@ function _renderGaokaoCourseTrackCard(subjectKey, obj, curMod, opts) {
             '<summary>要点与易错边界</summary>' +
             '<div class="gk-details-body">' +
               (ls.kind !== 'memory' && ls.summary && ls.summary !== ls.title
-                ? '<div class="dim">' + renderSimpleMd(ls.summary) + '</div>' : '') +
+                ? '<div class="dim lesson-summary">' + renderSimpleMd(ls.summary) + '</div>' : '') +
               (ls.pitfall
                 ? '<div class="dim" style="color:var(--err)">易错边界：' + renderSimpleMd(ls.pitfall) + '</div>' : '') +
             '</div>' +
