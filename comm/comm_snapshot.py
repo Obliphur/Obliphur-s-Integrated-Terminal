@@ -554,14 +554,12 @@ def build_snapshot_prompt(store, names: dict[str, str], *, gaze_action: dict | N
     if has_room_screenshot:
         if is_close:
             lines.append(
-                "- Carefully follow the attached 3D isometric cutaway ONLY for exact furniture/window height proportions (specifically how low the window sill sits right above the desk!), "
-                "desk lamp style & left-corner placement, wood/wall materials, colors, and the immediate left/right adjacent edges right next to the viewer! "
-                "DO NOT zoom out to fit the whole cutaway into the image!"
+                "- Match the attached 3D isometric cutaway and the room data below for exact furniture/wall/window heights, proportions, colors, materials, visible objects on surfaces, and immediate left/right neighbors. "
+                "Do NOT invent extra objects not shown in the cutaway or listed below, and do NOT zoom out beyond the viewer's natural close-up view."
             )
         else:
             lines.append(
-                "- STRICTLY FOLLOW the attached 3D isometric cutaway for EVERY visible piece of furniture's wall, height proportion, adjacency, and left-to-right order! "
-                "Place the camera inside the room at the viewer's exact eye level above (NOT the elevated isometric corner angle!)."
+                "- Follow the attached 3D isometric cutaway and the room data below for exact furniture placement, heights, proportions, colors, materials, and left-to-right order, viewed from the viewer's eye level above."
             )
     if pov.get("wall_order"):
         lines.append("EXACT WALL-BY-WALL FURNITURE ORDER FROM THE ROOM LAYOUT DIAGRAM:")
@@ -584,8 +582,6 @@ def build_snapshot_prompt(store, names: dict[str, str], *, gaze_action: dict | N
         lines.append(f"FACILITIES: {ctx['fac_text']}")
     if ctx["desk_text"]:
         lines.append(f"ITEMS ON DESK: {ctx['desk_text']}")
-    elif is_close:
-        lines.append("ITEMS ON DESK: none — keep the tabletop clean and bare except for the small desk lamp on the far left corner (do NOT invent pen cups, wooden boxes, extra books, bags, or clutter).")
     if ctx["dropped_text"]:
         lines.append(f"CLOTHING DROPPED IN ROOM: {ctx['dropped_text']}")
 
@@ -599,7 +595,7 @@ def build_snapshot_prompt(store, names: dict[str, str], *, gaze_action: dict | N
     user_outfit_vis = _viewer_foreground_clothing(store.visible_outfit("user") if hasattr(store, "visible_outfit") else "")
     lines.append(
         f"VIEWER POSITION: 「{ctx['user_pos']}」; VIEWER HANDS: {ctx['user_hands']}"
-        + (f"; VIEWER FOREGROUND SLEEVES/WRIST ONLY (do NOT place bags/props/items on desk): {user_outfit_vis}" if user_outfit_vis else "")
+        + (f"; VIEWER FOREGROUND SLEEVES/WRIST: {user_outfit_vis}" if user_outfit_vis else "")
         + (f"; {'; '.join(user_extra)}" if user_extra else "")
     )
     lines.append(f"CAMERA GAZE / FOCUS: {gaze_desc}")
@@ -609,7 +605,7 @@ def build_snapshot_prompt(store, names: dict[str, str], *, gaze_action: dict | N
         lines.append("CHARACTERS PRESENT IN ROOM (match exact pose, angle, activity, and outfit):")
         lines.extend(ctx["char_lines"])
     elif is_close:
-        lines.append("NO OTHER CHARACTERS PRESENT: compose a serene, lived-in tight close-up first-person view directly from the viewer's seat/spot (NO wide room view, NO second desk!).")
+        lines.append("NO OTHER CHARACTERS PRESENT: compose a quiet first-person close-up directly from the viewer's position.")
     else:
         lines.append("NO OTHER CHARACTERS PRESENT: compose a serene, lived-in first-person view of the empty room from the viewer's position.")
     if ctx["recent_lines"]:

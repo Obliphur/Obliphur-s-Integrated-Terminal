@@ -269,14 +269,10 @@ def compute_viewer_pov(room: dict, user_pos: str, occupants: list[dict] | None =
     view_mode = "close" if is_close_up else "wide"
 
     if is_close_desk:
-        eye_level = "TIGHT SEATED CLOSE-UP (~0.55m from the wall behind the desk, eye level ~1.12m)"
+        eye_level = "SEATED CLOSE-UP (~1.12m eye level, right at the desk)"
         foreground = (
-            "CLOSE-UP FRAMING & EXACT WINDOW HEIGHT (match the 3D isometric cutaway!): "
-            "The LOWER 32% of the image is the clean, uncluttered wooden tabletop surface of the desk directly beneath the viewer "
-            "(ONLY the small desk lamp on the far left corner — do NOT scatter extra pen cups, wooden boxes, stacked books, bags, or random clutter unless listed in ITEMS ON DESK!). "
-            "The FAR edge of the wooden tabletop sits DIRECTLY FLUSH against the bottom window sill (NO tall blank wall strip between the desktop and the window frame — just the thin sill trim, ~2–5cm!). "
-            "The UPPER 68% of the image is that wide, tall window starting immediately above desktop level and spanning roughly the width of the desk. "
-            "Only the narrow nearest side edges of immediate left/right neighbors may peek in at the outer frame borders."
+            "Close-up first-person view from the chair looking straight forward over the desk "
+            "and whatever sits on and behind it in the attached 3D cutaway."
         )
     elif ukind == "chair" or "椅" in user_pos:
         eye_level = "SEATED EYE LEVEL (~1.12m high)"

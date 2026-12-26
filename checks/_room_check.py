@@ -2234,20 +2234,21 @@ def main():
         )
         assert "WHITE" in u_std_p and "PLASTIC" in u_std_p.upper() and "#707880" in u_std_p
         assert "VISIBLE CLOTHING ONLY:" in u_std_p and bool(u_std_meta["outfit_vis"]) and u_std_meta.get("is_user_mannequin") is True
-        assert "VIEWER FOREGROUND SLEEVES/WRIST ONLY" in snap_p and "帆布单肩包" not in snap_p and "活页琴谱夹" not in snap_p
+        assert "VIEWER FOREGROUND SLEEVES/WRIST" in snap_p and "帆布单肩包" not in snap_p and "活页琴谱夹" not in snap_p
         # 第一人称视角罗盘：坐在椅子上是近距特写（不再塞入远端家具/全屋 wall_order，避免生图模型拉远多画一张假书桌）
         from comm.comm_visuals import compute_viewer_pov
         pov = compute_viewer_pov(vroom.rooms["my_home"], "椅子")
         assert pov.get("view_mode") == "close", pov
         assert "窗户" in pov["front"] and "书桌" not in pov["front"], pov
-        assert "CLOSE-UP" in pov["eye_level"] and "LOWER 32%" in pov["foreground"] and "DIRECTLY FLUSH" in pov["foreground"], pov
+        assert "CLOSE-UP" in pov["eye_level"] and "3D cutaway" in pov["foreground"], pov
         assert not pov.get("wall_order") and not pov.get("behind"), pov
         vroom.positions["user"] = "椅子"
         snap_p_chair, _, _ = build_snapshot_prompt(
             vroom, {"user": "你", "Claudia.txt": "Claudia"},
             light_phase="night", lamp_mode="lamp", has_room_screenshot=True, aspect_ratio="9:16",
         )
-        assert "DO NOT zoom out" in snap_p_chair and "across the room" not in snap_p_chair and "view of the empty room" not in snap_p_chair, snap_p_chair
+        assert "do NOT zoom out" in snap_p_chair and "across the room" not in snap_p_chair and "view of the empty room" not in snap_p_chair, snap_p_chair
+        assert "LOWER 32%" not in snap_p_chair and "pen cups" not in snap_p_chair
         assert "阳光" not in snap_p_chair and "wall_order" not in snap_p_chair
         # 宽景视角（如坐在床上）保留完整逐墙有序清单与蓝图约束
         vroom.positions["user"] = "床"
@@ -2257,7 +2258,7 @@ def main():
             vroom, {"user": "你", "Claudia.txt": "Claudia"},
             light_phase="night", lamp_mode="off", has_room_screenshot=True, aspect_ratio="9:16",
         )
-        assert "STRICTLY FOLLOW" in snap_p_wide and "EXACT WALL-BY-WALL FURNITURE ORDER" in snap_p_wide
+        assert "Follow the attached 3D isometric cutaway" in snap_p_wide and "EXACT WALL-BY-WALL FURNITURE ORDER" in snap_p_wide
         assert "阳光" not in snap_p_wide
         vroom.positions["user"] = "椅子"
         assert "openFreshRedrawModal" in _ROOM_HTML
