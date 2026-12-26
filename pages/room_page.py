@@ -109,6 +109,8 @@ class RoomPage(WebHostBase):
         self._room_log_generation = 0
         self._generating_map = False
         self._map_status_text: str = ""
+        self._snapshot_view = None
+        self._snapshot_result = None
         self._snapshot_busy = False
         self._standee_busy = False
         self._hotspots: list[dict] = []
@@ -328,7 +330,7 @@ class RoomPage(WebHostBase):
         self.store.name_map = names
 
         sched = self._schedule_status_map()
-        from comm.comm_visuals import infer_room_light, resolve_light_key, pose_bucket, outfit_digest, room_layout_digest
+        from comm.comm_visuals import actor_positions, map_anchor, infer_room_light, resolve_light_key, pose_bucket, outfit_digest, room_layout_digest
         from comm.comm_wardrobe import match_outfit_preset
         light_phase = infer_room_light(room.get("ambience") or "")
         lamp_mode = str(room.get("lamp_mode") or "off").strip().lower()
@@ -341,6 +343,7 @@ class RoomPage(WebHostBase):
         show_portrait = bool(self.comm.cfg.get("room_show_portrait", False)) if self.comm else False
         portrait_width = max(180, min(680, int((self.comm.cfg.get("room_portrait_width") if self.comm else 260) or 260)))
 
+        points = actor_positions(room, {aid: self.store.position_of(aid) for aid in occ_ids})
         occ_list = []
         for aid in occ_ids:
             name = names.get(aid, aid)
@@ -361,7 +364,7 @@ class RoomPage(WebHostBase):
             suffix = f" ({' · '.join(extras)})" if extras else ""
             vis_outfit = self.store.visible_outfit(aid)
             av_file = self._avatar_filename_for(aid, name)
-            pk = pose_bucket(pos_tag, act_tag)
+            pk = "standing" if points[aid][2] == "standing" else pose_bucket(pos_tag, act_tag)
             ok = outfit_digest(vis_outfit)
             matched_std = vstore.match_standee(rid, aid, pk, ok, light_key, layout_sig=layout_sig, position=pos_tag) if vstore else None
             preset_match = match_outfit_preset(aid, self.store.outfit_of(aid)) if not is_me else None
@@ -370,6 +373,7 @@ class RoomPage(WebHostBase):
                 "name": name,
                 "is_me": is_me,
                 "position": pos_tag or "房间中央",
+                "anchor": map_anchor(points[aid]),
                 "activity": act_tag or "",
                 "pose_key": pk,
                 "outfit_preset": (preset_match or {}).get("preset_name") or "",
@@ -451,8 +455,18 @@ class RoomPage(WebHostBase):
         snap_aspect = str((self.comm.cfg.get("snapshot_aspect") if self.comm else None) or "9:16")
         snap_size = str((self.comm.cfg.get("snapshot_size") if self.comm else None) or "1K")
 
+        from comm.comm_snapshot import IMAGE_SIZES, snapshot_formats
+        profile = self.comm.ai.task_profile("image") if self.comm else None
+        if snap_size not in IMAGE_SIZES:
+            snap_size = "1K"
+        formats = {size: snapshot_formats(profile, size, snap_aspect) for size in IMAGE_SIZES}
+        snap_aspect = formats[snap_size][1]
         # 左侧立绘与请求共用可见场景签名，画外人物移动不影响当前视角。
         user_pos = self.store.position_of("user")
+        view = getattr(self, "_snapshot_view", None)
+        if view and view[:2] != (rid, user_pos):
+            self._snapshot_view = view = None
+        mode = view[2] if view else "auto"
         portrait_info = {
             "visible": show_portrait,
             "width": portrait_width,
@@ -468,7 +482,7 @@ class RoomPage(WebHostBase):
             plan = build_snapshot_plan(self.store, names, room=room, schedule_map=sched,
                                        light_phase=light_phase, lamp_mode=lamp_mode,
                                        aspect_ratio=snap_aspect, image_size=snap_size,
-                                       profile=self.comm.ai.task_profile("image"))
+                                       profile=profile, view_mode=mode)
             sig = plan["signature"]
             portrait_info["has_history"] = bool(vstore.latest_scene(rid, user_pos, layout_sig=sig))
             hit_scene = vstore.match_scene(rid, light_key, sig, plan["states"])
@@ -482,9 +496,14 @@ class RoomPage(WebHostBase):
 
         return {
             "snapshot": {
+                "view_mode": mode,
+                "at_bed": any(it.get("kind") == "bed" and (it.get("label") or it.get("token","").strip("[]")) == user_pos
+                              for it in (room.get("layout") or {}).get("items", [])),
                 "diagram_key": self._diagram_key(room, layout_sig, light_key),
                 "busy": self._snapshot_busy,
                 "standee_busy": self._standee_busy,
+                "formats": {size: pair[0] for size, pair in formats.items()},
+                "result": self._snapshot_result,
                 "aspect_ratio": snap_aspect,
                 "image_size": snap_size,
             },
@@ -960,17 +979,6 @@ class RoomPage(WebHostBase):
                 return {"ok": False, "toast": tr("请先输入装修要求"), "warn": True}
             self._renovate_room_async(self.store.current_room_id(), desc)
             return {"ok": True, "state": self._build_web_state()}
-        if atype == "save_snapshot_opts":
-            from comm.comm_snapshot import ASPECT_RATIOS, IMAGE_SIZES
-            aspect = str(body.get("aspect_ratio") or "16:9")
-            size = str(body.get("image_size") or "1K")
-            if aspect not in ASPECT_RATIOS:
-                aspect = "16:9"
-            if size not in IMAGE_SIZES:
-                size = "1K"
-            if self.comm:
-                self.comm.set_cfg(snapshot_aspect=aspect, snapshot_size=size)
-            return {"ok": True, "state": self._build_web_state()}
         if atype == "set_lamp_mode":
             mode = str(body.get("mode") or "off").strip().lower()
             rid = self.store.current_room_id()
@@ -994,6 +1002,7 @@ class RoomPage(WebHostBase):
             return {"ok": True}
         if atype == "take_snapshot":
             return self._start_room_snapshot(
+                view_mode=body.get("view_mode"),
                 aspect_ratio=str(body.get("aspect_ratio") or ""),
                 image_size=str(body.get("image_size") or ""),
                 extra_note=str(body.get("extra_note") or "").strip(),
@@ -1029,7 +1038,7 @@ class RoomPage(WebHostBase):
         return raw
 
     def _start_room_snapshot(self, aspect_ratio: str = "", image_size: str = "", extra_note: str = "",
-                             ignore_history: bool = False) -> dict:
+                             ignore_history: bool = False, view_mode=None) -> dict:
         from comm.comm_snapshot import ASPECT_RATIOS, IMAGE_SIZES, build_snapshot_plan, save_room_snapshot
         from comm.comm_visuals import infer_room_light, resolve_light_key, effective_lamp_mode
         if self._snapshot_busy:
@@ -1045,13 +1054,19 @@ class RoomPage(WebHostBase):
         room = copy.deepcopy(self.store.current_room())
         rid = room["id"]
         user_pos = self.store.position_of("user")
+        previous = getattr(self, "_snapshot_view", None)
+        if view_mode is None and isinstance(previous, tuple) and previous[:2] == (rid, user_pos):
+            view_mode = previous[2]
+        if view_mode not in ("sit", "down"):
+            view_mode = "auto"
+        self._snapshot_view = (rid, user_pos, view_mode)
         light_phase = infer_room_light(room.get("ambience") or "")
         lamp_mode = effective_lamp_mode(light_phase, room.get("lamp_mode") or "off")
         light_key = resolve_light_key(light_phase, lamp_mode)
         plan = build_snapshot_plan(
             self.store, names, room=room, profile=profile, extra_note=extra_note,
             light_phase=light_phase, lamp_mode=lamp_mode, schedule_map=self._schedule_status_map(),
-            aspect_ratio=aspect, image_size=size,
+            aspect_ratio=aspect, image_size=size, view_mode=view_mode,
         )
         layout_sig, actor_states_map = plan["signature"], plan["states"]
         caption = plan["caption"]
@@ -1070,10 +1085,25 @@ class RoomPage(WebHostBase):
         def _worker():
             t0 = time.time()
             try:
-                # 仅发送同一镜头的历史图与入镜人物。全屋剖面图只用于立牌。
+                # 透视简模优先，随后才是材质与人物参考。全屋剖面图只用于立牌。
                 refs = []
                 prompt = plan["prompt"]
                 attached_history = ""
+                guide = None
+                if supports_refs:
+                    try:
+                        from comm.room_perspective import render_perspective
+                        guide = render_perspective(plan["perspective"], plan["phase"], plan["lamp"])
+                    except Exception as exc:
+                        if hasattr(self.comm, "log"):
+                            self.comm.log(f"SNAPSHOT perspective fallback: {exc}")
+                if guide:
+                    refs.append((guide, "PRIMARY first-person geometry. Preserve camera, crop, scale and overlaps."))
+                    prompt += ("\nImage 1 is the exact perspective guide. Keep its framing, wall openings, "
+                               "silhouettes and negative space fixed. Replace simple shapes with realistic "
+                               "materials and lighting. Do not copy block edges or diagram styling.")
+                    if plan["names"]:
+                        prompt += " Replace teal figures with the specified people at their existing scale."
                 if supports_refs and hist_entry:
                     path = vstore.file_path("scene", hist_entry.get("file") or "")
                     try:
@@ -1090,7 +1120,7 @@ class RoomPage(WebHostBase):
                         refs.append((raw, f"{identity}; identity only. Keep the specified crop."))
                 if hasattr(self.comm, "log"):
                     self.comm.log(
-                        f"SNAPSHOT start model={profile.get('model')} prepared={len(base_refs)+bool(hist_entry)} "
+                        f"SNAPSHOT start model={profile.get('model')} prepared={len(base_refs)+bool(hist_entry)+bool(guide)} guide={bool(guide)} "
                         f"refs={len(refs)} supported={supports_refs} view={layout_sig} "
                         f"light={light_key} hist={attached_history or 'none'} aspect={aspect} size={size} "
                         f"extra_len={len(extra_note)} prompt_len={len(prompt)}"
@@ -1127,6 +1157,7 @@ class RoomPage(WebHostBase):
 
             def _on_ok():
                 self._snapshot_busy = False
+                self._snapshot_result = {"file": fname, "path": "/api/visual/scene/" if vstore else "/api/snapshot/"}
                 toast.success(tr("场景已生成"))
                 self.refresh()
 
@@ -1139,7 +1170,7 @@ class RoomPage(WebHostBase):
                                 room_layout_png: str = "", diagram_key: str = "") -> dict:
         from comm.comm_snapshot import build_standee_prompt
         from comm.comm_visuals import (
-            DEFAULT_STANDEE_OFFSET, build_offset_prompt, effective_lamp_mode,
+            DEFAULT_STANDEE_OFFSET, actor_positions, map_anchor, build_offset_prompt, effective_lamp_mode,
             infer_room_light, outfit_digest, parse_standee_offset, pose_bucket,
             remove_standee_background, resolve_light_key, room_layout_digest,
         )
@@ -1165,7 +1196,8 @@ class RoomPage(WebHostBase):
 
         target_pos = self.store.position_of(target_id)
         target_act = "" if target_id == "user" else self.store.activity_label(target_id, schedule_kind=sched.get(target_id, ""))
-        pk = pose_bucket(target_pos, target_act)
+        points = actor_positions(room, {aid: self.store.position_of(aid) for aid in occ_ids})
+        pk = "standing" if points[target_id][2] == "standing" else pose_bucket(target_pos, target_act)
         ok = outfit_digest(self.store.visible_outfit(target_id))
 
         sib_std = None
@@ -1182,7 +1214,8 @@ class RoomPage(WebHostBase):
             if (target_id != "user" and hasattr(self.comm, "snapshot_refs")) else []
         )
         preview_occs = [
-            {"id": aid, "name": names.get(aid, aid), "is_me": aid == "user", "position": self.store.position_of(aid)}
+            {"id": aid, "name": names.get(aid, aid), "is_me": aid == "user", "position": self.store.position_of(aid),
+             "anchor": map_anchor(points[aid])}
             for aid in occ_ids
         ]
         # 优先使用配置了视觉能力的模型或默认主模型校准偏移量
@@ -1235,7 +1268,7 @@ class RoomPage(WebHostBase):
                 offset = dict(DEFAULT_STANDEE_OFFSET)
                 if offset_prof and shot and callable(getattr(self.comm, "chat_fn", None)):
                     try:
-                        off_prompt = build_offset_prompt(room, tname, target_pos, meta["activity"], meta["angle_hint"])
+                        off_prompt = build_offset_prompt(room, tname, target_pos, meta["activity"], meta["angle_hint"], anchor=points[target_id])
                         p1 = ai_assist.image_content(offset_prof, shot, "image/png", "")[:-1]
                         p2 = ai_assist.image_content(offset_prof, cut_bytes, final_mime, off_prompt)
                         reply = self.comm.chat_fn(

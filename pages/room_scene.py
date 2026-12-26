@@ -1430,10 +1430,10 @@ SCENE_JS = r"""
 
     // 角色屏幕位置 + 轻量 2D 排斥防叠
     const occs = Array.isArray(state.occupants) ? state.occupants : [];
-    const actorNormMap = resolvePositions(occs, layoutItems, a => a.position || "房间中央");
+    const actorNormMap = resolvePositions(occs.filter(a => !a.anchor), layoutItems, a => a.position || "房间中央");
     const actorScreen = new Map();
     for (const a of occs) {
-      const n = actorNormMap.get(a) || { x: 0.48, y: 0.56, z: 4 };
+      const n = a.anchor || actorNormMap.get(a) || { x: 0.48, y: 0.56, z: 4 };
       const pt = proj(n.x, n.y, n.z || 4);
       actorScreen.set(a.id, [pt[0], pt[1]]);
     }
