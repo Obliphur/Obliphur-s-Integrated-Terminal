@@ -2378,23 +2378,63 @@ def main():
         # 端到端验证场景工作线程：不截全屋图，旧版缓存和画外人物均不进入请求。
         from unittest.mock import Mock as RoomMock
         import ai_assist as room_ai
+        # 更换、移除小屋专用头像必须保留聊天头像及其原图。
+        from comm.comm_chat import ChatMixin
+        from pages.settings_page.web_comm_ops import CommWebOps
+        chat = ChatMixin()
+        chat.dir = vtmp
+        chat.persona_name = lambda: "Claudia.txt"
+        chat.avatars_changed = RoomMock()
+        ops = CommWebOps()
+        ops.comm, ops.owner = chat, RoomMock()
+        avatar_page = RoomMock(data_dir=vtmp, comm=chat)
+        actor = chat.persona_name()
+        original = chat.avatar_dest("ai")
+        full = original[:-4] + ".full.png"
+        custom = ops._room_avatar_dest(actor)
+        os.makedirs(os.path.dirname(original), exist_ok=True)
+        def avatar_file():
+            return RoomPage._avatar_filename_for(avatar_page, actor)
+        for path in (original, full):
+            with open(path, "wb") as out:
+                out.write(sample_png)
+        assert not ops._room_avatar_path(actor) and avatar_file() == os.path.basename(original)
+        with open(custom, "wb") as out:
+            out.write(sample_png)
+        assert avatar_file() == os.path.basename(custom)
+        rev = RoomPage._avatar_revision(avatar_page, avatar_file())
+        stamp = os.stat(custom).st_mtime_ns + 2_000_000_000
+        os.utime(custom, ns=(stamp, stamp))
+        assert rev and rev != RoomPage._avatar_revision(avatar_page, avatar_file())
+        ops._comm_remove_room_avatar(actor)
+        assert not os.path.exists(custom) and avatar_file() == os.path.basename(original)
+        for path in (original, full):
+            with open(path, "rb") as src:
+                assert src.read() == sample_png
+        from pages.room_page import _snapshot_quality_mode
+        assert _snapshot_quality_mode(gpt) and not _snapshot_quality_mode(generic)
+        assert _snapshot_quality_mode(dict(generic, base_url="https://example.org/v1/images/edits"))
+        assert not _snapshot_quality_mode({"protocol": "gemini"})
         scene_page = RoomMock()
         scene_page.store = vroom
         scene_page._snapshot_busy = False
         scene_page.comm.cfg = {"snapshot_aspect": "9:16"}
         scene_page.comm.ai.task_profile.return_value = gpt
         scene_page.comm.visual_store = vs
-        scene_page.comm.snapshot_refs.match_references.return_value = []
+        assert rstore.add_image(p_day, "背景", "浅木纹")
+        scene_page.comm.snapshot_refs = rstore
         scene_page._persona_names.return_value = {"Claudia.txt": "Claudia"}
         scene_page._schedule_status_map.return_value = {}
         scene_page._build_web_state.return_value = {}
         with room_patch("pages.room_page.threading.Thread") as thread, room_patch.object(
                 room_ai, "generate_image", return_value=(sample_png, "image/png")) as generate:
-            assert RoomPage._start_room_snapshot(scene_page)["ok"]
+            assert RoomPage._start_room_snapshot(scene_page, draft_id="draft-1")["ok"]
             vroom.positions["user"] = "床"
             thread.call_args.kwargs["target"]()
             attached = generate.call_args.kwargs["reference_images"]
-            assert len(attached) == 1 and "PRIMARY" in attached[0][1]
+            assert len(attached) == 2 and "PRIMARY" in attached[0][1]
+            assert attached[1][0] == sample_png and "浅木纹" in attached[1][1]
+            assert "never copy layout" in attached[1][1] and "identity only" not in attached[1][1]
             assert "Image 1" in generate.call_args.args[1]
             assert _decode_png_rgba(attached[0][0]).shape == (864, 576, 4)
             assert "Claudia" not in generate.call_args.args[1] and "床" not in generate.call_args.args[1]
@@ -2402,9 +2442,18 @@ def main():
             assert set(vs.scenes[-1]["actor_states"]) == {"user"}
             with room_patch("pages.room_page.toast.success"):
                 scene_page._call_on_ui.call_args.args[0]()
-            assert scene_page._snapshot_result == {"file": vs.scenes[-1]["file"], "path": "/api/visual/scene/"}
+            assert scene_page._snapshot_result == {"draft_id": "draft-1", "file": vs.scenes[-1]["file"], "path": "/api/visual/scene/"}
             assert not scene_page._snapshot_busy
             vroom.positions["user"] = "椅子"
+        # 提交成功但生成失败时，不得用失败请求的标识清除草稿。
+        with room_patch("pages.room_page.threading.Thread") as thread, room_patch.object(
+                room_ai, "generate_image", side_effect=RuntimeError("离线失败")), room_patch(
+                "comm.room_perspective.render_perspective", return_value=sample_png), room_patch(
+                "pages.room_page.toast.warn"):
+            assert RoomPage._start_room_snapshot(scene_page, draft_id="draft-2")["ok"]
+            thread.call_args.kwargs["target"]()
+            scene_page._call_on_ui.call_args.args[0]()
+            assert not scene_page._snapshot_busy and scene_page._snapshot_result["draft_id"] == "draft-1"
         # 同视角重绘保持几何；画外移动不影响参考图，灯光、转头、站坐及画幅应有区别。
         from comm.room_perspective import render_perspective
         def guide_for(pos, other="床", gaze="", ratio="9:16", phase="day", lamp="off", lying=False):
@@ -2430,7 +2479,9 @@ def main():
                 assert RoomPage._start_room_snapshot(scene_page, ignore_history=True)["ok"]
                 thread.call_args.kwargs["target"]()
                 assert render.called == (model == gpt)
-                assert generate.call_args.kwargs["reference_images"] == []
+                sent = generate.call_args.kwargs["reference_images"]
+                assert len(sent) == (1 if model == gpt else 0)
+                assert not sent or "浅木纹" in sent[0][1]
                 assert "Image 1" not in generate.call_args.args[1]
         # 床不能随观察者所在家具一起剔除。携带身体简模时仍须有足够床面入镜。
         from comm.room_perspective import _raster
@@ -2578,7 +2629,7 @@ def main():
         from pages import room_preview as _rp
         assert "tempstore.mkdtemp(" not in inspect.getsource(_rp.capture_room_preview)
         assert "capture_room_preview" not in inspect.getsource(RoomPage._start_room_snapshot)
-        assert "max_bg=0" in inspect.getsource(RoomPage._start_room_snapshot)
+        assert "max_bg=0" in inspect.getsource(RoomPage._start_generate_standee)
         assert _ROOM_HTML.count("await captureRoomDiagramPng()") == 1
         assert 'view="iso"' in inspect.getsource(RoomPage._start_generate_standee)
         # 角色落在椅子/床/沙发上时直接坐/躺在座面或床面上（不再被 hit.wall 踢到地板外）

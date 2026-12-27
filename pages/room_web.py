@@ -1088,7 +1088,7 @@ html[data-theme-name^="serene"] .log-title { display: inline-flex; align-items: 
             <option value="down">低头</option>
           </select>
         </label>
-        <label>分辨率
+        <label><span id="snapSizeLabel">分辨率</span>
           <select id="snapSize">
             <option value="1K">1K</option>
             <option value="2K">2K</option>
@@ -1446,7 +1446,7 @@ function renderScene(st) {
     lamp_mode: st.lamp_mode || "off",
     show_pin_avatar: st.show_pin_avatar !== false,
     occupants: (st.occupants || []).map(o => Object.assign({}, o, {
-      avatar_url: o.avatar_file ? apiUrl("/api/avatar/" + encodeURIComponent(o.avatar_file)) : "",
+      avatar_url: o.avatar_file ? apiUrl("/api/avatar/" + encodeURIComponent(o.avatar_file) + "?v=" + encodeURIComponent(o.avatar_revision || "")) : "",
       standee_url: o.standee_file ? apiUrl("/api/visual/standee/" + encodeURIComponent(o.standee_file)) : "",
     })),
   });
@@ -3493,6 +3493,46 @@ document.getElementById("btnCreate").addEventListener("click", openCreateRoomMod
 
 /* 左下角生成场景设置面板 + 立牌弹窗 + 左侧立绘栏拖动缩放 */
 let snapPanelOpen = false;
+// 草稿只留在当前页面内。普通生成和全新重绘互不覆盖。
+const snapshotDrafts = new Map();
+let draftRoom = null;
+function roomDraft(id) {
+  if (!snapshotDrafts.has(id)) snapshotDrafts.set(id, {note: "", ignore: false, fresh: ""});
+  return snapshotDrafts.get(id);
+}
+function syncSnapshotDraft(roomId, result) {
+  const note = document.getElementById("snapNote");
+  const ignore = document.getElementById("snapIgnoreHist");
+  if (draftRoom !== null) {
+    Object.assign(roomDraft(draftRoom), {note: note.value, ignore: ignore.checked});
+  }
+  draftRoom = roomId;
+  if (result && result.draft_id) {
+    for (const draft of snapshotDrafts.values()) {
+      if (draft.pending === result.draft_id) {
+        if (draft.note === draft.sent && draft.ignore === draft.sentIgnore) {
+          draft.note = "";
+          draft.ignore = false;
+        }
+        delete draft.pending;
+        delete draft.sent;
+      }
+      if (draft.freshId === result.draft_id) {
+        draft.fresh = "";
+        delete draft.freshId;
+      }
+    }
+  }
+  const current = roomDraft(roomId);
+  if (note.value !== current.note) note.value = current.note;
+  ignore.checked = current.ignore;
+}
+function syncSnapshotSize(quality) {
+  const size = document.getElementById("snapSize");
+  document.getElementById("snapSizeLabel").textContent = quality ? "画质" : "分辨率";
+  size.options[0].textContent = quality ? "标准" : "1K";
+  size.options[1].textContent = quality ? "高清" : "2K";
+}
 function fillSnapshotFormats(select, size, value) {
   const options = STATE.snapshot.formats[size];
   select.replaceChildren();
@@ -3506,6 +3546,8 @@ function fillSnapshotFormats(select, size, value) {
 }
 function syncSnapshotUI() {
   const result = STATE.snapshot.result;
+  syncSnapshotDraft(STATE.room.id, result);
+  syncSnapshotSize(STATE.snapshot.quality_mode);
   const portrait = STATE.portrait || {};
   document.getElementById("btnSnapshotResult").hidden = !result || (portrait.visible && portrait.file === result.file);
   const snap = (STATE && STATE.snapshot) || {};
@@ -3648,6 +3690,8 @@ document.getElementById("btnPortraitRefresh").addEventListener("click", async ()
   doAction({ type: "take_snapshot", aspect_ratio, ignore_history: false });
 });
 function openFreshRedrawModal() {
+  const roomId = STATE.room.id;
+  const draft = roomDraft(roomId);
   let noteEl = null, aspectEl = null;
   const curAspect = (STATE && STATE.snapshot && STATE.snapshot.aspect_ratio) || "9:16";
   openModal("全新重绘场景立绘", (body) => {
@@ -3668,6 +3712,7 @@ function openFreshRedrawModal() {
     noteEl = document.createElement("textarea");
     noteEl.className = "entry";
     noteEl.style.cssText = "width:100%;min-height:80px;resize:vertical;";
+    noteEl.value = draft.fresh;
     noteEl.placeholder = "想补充什么细节？（例如：桌上摊着乐谱、窗外有点细雨、手边放一杯热茶…）";
     body.appendChild(noteEl);
   }, [
@@ -3675,10 +3720,13 @@ function openFreshRedrawModal() {
     { label: "开始重绘", accent: true, onClick: async () => {
       if (STATE && STATE.snapshot && STATE.snapshot.busy) return;
       const aspect_ratio = aspectEl ? aspectEl.value : "9:16";
-      const extra_note = noteEl ? noteEl.value.trim() : "";
+      if (roomId !== STATE.room.id) return closeModal();
+      draft.fresh = noteEl.value;
+      draft.freshId = crypto.randomUUID();
+      const extra_note = draft.fresh.trim();
       closeModal();
       await doAction({
-        type: "take_snapshot",
+        type: "take_snapshot", draft_id: draft.freshId,
         aspect_ratio,
         extra_note,
         ignore_history: true,
@@ -3737,9 +3785,10 @@ document.getElementById("btnSnapShoot").addEventListener("click", async () => {
   const extra_note = (noteEl.value || "").trim();
   const ignore_history = !!(igEl && igEl.checked);
   setSnapPanel(false);
-  noteEl.value = "";
-  if (igEl) igEl.checked = false;
-  await doAction({ type: "take_snapshot", view_mode: (document.getElementById("snapPose").value || "auto") + ":" + document.getElementById("snapView").value, aspect_ratio, image_size, extra_note, ignore_history });
+  const draft = roomDraft(STATE.room.id);
+  const draft_id = crypto.randomUUID();
+  Object.assign(draft, {pending: draft_id, sent: noteEl.value, sentIgnore: ignore_history});
+  await doAction({ type: "take_snapshot", draft_id, view_mode: (document.getElementById("snapPose").value || "auto") + ":" + document.getElementById("snapView").value, aspect_ratio, image_size, extra_note, ignore_history });
 });
 document.getElementById("leftHand").addEventListener("click", () => {
   if (STATE && STATE.hands && ["holding", "held"].includes(STATE.hands.left.state)) {
