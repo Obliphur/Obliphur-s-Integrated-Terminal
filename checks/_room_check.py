@@ -2247,6 +2247,25 @@ def main():
         assert "CLOSE-UP" in pov["eye_level"] and "书桌" in pov["foreground"], pov
         assert not pov.get("wall_order") and not pov.get("behind"), pov
         vroom.positions["user"] = "椅子"
+        from comm.comm_visuals import StandeePoseMismatch, standee_pose_key, build_offset_prompt
+        seated_p, seated_meta = build_standee_prompt(vroom, {"user": "你"}, "user")
+        assert "MANDATORY SEATED POSE" in seated_p and "椅子" in seated_p
+        assert "standing calmly" not in seated_meta["activity"]
+        assert "MANDATORY SEATED POSE" in std_p
+        other_p, _ = build_standee_prompt(vroom, {}, "Claudia.txt")
+        assert "standing beside" in other_p and "MANDATORY SEATED" not in other_p
+        assert standee_pose_key("chair", "椅子", "") != pose_bucket("椅子", "")
+        assert standee_pose_key("standing", "椅子", "") == "standing"
+        assert "hip_x" in build_offset_prompt(vroom.current_room(), "你", "椅子", "", seated_meta["angle_hint"])
+        hip = parse_standee_offset('{"seated":true,"hip_x":0.25,"hip_y":0.6,"scale":0.75,"flip_x":true}', seated=True)
+        assert hip["offset_x"] == -13.5 and abs(hip["offset_y"] - 22.8) < .001
+        assert parse_standee_offset("", seated=True)["offset_y"] > 0
+        try:
+            parse_standee_offset('{"seated":false}', seated=True)
+        except StandeePoseMismatch:
+            pass
+        else:
+            raise AssertionError("站姿不能用于座面校准")
         snap_p_chair, _, _ = build_snapshot_prompt(
             vroom, {"user": "你", "Claudia.txt": "Claudia"},
             light_phase="night", lamp_mode="lamp", has_room_screenshot=True, aspect_ratio="9:16",

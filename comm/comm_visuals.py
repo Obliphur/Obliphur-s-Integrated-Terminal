@@ -615,7 +615,7 @@ def _facing_angle_hint(target_pos: str, target_kind: str, dx: float, dy: float) 
     return "natural standing posture facing slightly toward the center of the room"
 
 
-def compute_relative_directions(room: dict, user_pos: str, occupants: list[dict]) -> list[dict]:
+def compute_relative_directions(room: dict, user_pos: str, occupants: list[dict], *, include_user=False) -> list[dict]:
     """根据房间 layout 坐标计算各角色相对用户的方向、距离与推荐角度。"""
     positions = {o["id"]: o.get("position") or "房间中央" for o in occupants or () if o.get("id")}
     positions["user"] = user_pos
@@ -625,7 +625,7 @@ def compute_relative_directions(room: dict, user_pos: str, occupants: list[dict]
     out: list[dict] = []
     for occ in occupants or ():
         aid = str(occ.get("id") or "")
-        if not aid or aid == "user":
+        if not aid or (aid == "user" and not include_user):
             continue
         pos = str(occ.get("position") or "房间中央")
         ap = points[aid]
@@ -648,7 +648,7 @@ def compute_relative_directions(room: dict, user_pos: str, occupants: list[dict]
             "rel_dir": rel_dir,
             "dx": round(dx, 3),
             "dy": round(dy, 3),
-            "angle_hint": _facing_angle_hint(pos, kind, dx, dy),
+            "angle_hint": _facing_angle_hint(pos, kind, dx, dy) if aid != "user" or kind != "center" else "standing naturally in isometric three-quarter view",
         })
     return out
 
@@ -847,10 +847,26 @@ DEFAULT_STANDEE_OFFSET = {
 }
 
 
+def standee_pose_key(kind, position, activity):
+    """座面立牌单独换版，避免沿用旧站姿或跨灯光派生。"""
+    if kind == "standing":
+        return "standing"
+    pose = pose_bucket(position, activity)
+    return f"seat2:{kind}:{pose}" if kind in ("chair", "sofa") else pose
+
+
 def build_offset_prompt(room: dict, actor_name: str, position: str, activity: str, angle_hint: str, *, anchor=None) -> str:
     """让默认聊天/视觉 AI 根据房间截图 + 立牌图输出合理 SVG 偏移参数 JSON。"""
     anchor = anchor or _item_anchor(room, position)
     kind = anchor[2]
+    if kind in ("chair", "sofa"):
+        return (
+            f"图一是等距房间，{actor_name} 在「{position}」座面中心。图二是独立人物。目标姿态：{angle_hint}。"
+            "先独立检查图二，只有髋膝弯曲、大腿向前且呈坐姿才算通过。站立时返回 seated=false，禁止用移动冒充坐姿。"
+            "通过后只在图二原图上定位臀部下缘与假想座面接触点的中心，包含图片留白，左上角为(0,0)，右下角为(1,1)，镜像前测量。"
+            "scale 是相对96像素站姿高度的比例，坐姿通常约0.8。flip_x 为是否需要水平镜像。只返回 JSON："
+            '{"seated":true,"hip_x":0.5,"hip_y":0.62,"scale":0.8,"flip_x":false}'
+        )
     return (
         "你将看到两张图片：\n"
         "1. 当前情景房间的等距剖面截图（按下方位置与坐标定位人物，忽略无关标记）；\n"
@@ -881,7 +897,11 @@ def _clamp_num(val, lo: float, hi: float, default: float) -> float:
     return round(max(lo, min(hi, num)), 3)
 
 
-def parse_standee_offset(text: str) -> dict:
+class StandeePoseMismatch(ValueError):
+    """视觉检查发现立牌姿势与座位不符。"""
+
+
+def parse_standee_offset(text: str, *, seated=False, image=b"") -> dict:
     """稳健解析 AI 返回的立牌偏移 JSON，超出安全区间则自动钳制。"""
     raw = str(text or "").strip()
     m = re.search(r"\{[^{}]*\}", raw, flags=re.S)
@@ -893,6 +913,26 @@ def parse_standee_offset(text: str) -> dict:
                 data = obj
         except ValueError:
             pass
+    if seated:
+        if data.get("seated") is False:
+            raise StandeePoseMismatch("检测到人物未坐下，已放弃这张立牌，请重新生成。")
+        valid = data.get("seated") is True and all(
+            isinstance(data.get(k), (float, int)) and 0 < data[k] < 1 for k in ("hip_x", "hip_y"))
+        if not valid:
+            data = {}
+        scale = _clamp_num(data.get("scale"), .65, 1.0, .8)
+        flip = data.get("flip_x") is True
+        # 对应 room_scene 的 76×96、xMidYMax meet 和底边 +6，按抠图后的宽高比还原。
+        ratio = .75
+        if image.startswith(b"\x89PNG\r\n\x1a\n") and len(image) >= 24:
+            w, h = struct.unpack(">II", image[16:24])
+            if w and h:
+                ratio = w / h
+        height = min(96, 76 / ratio) * scale
+        return dict(DEFAULT_STANDEE_OFFSET, scale=scale, flip_x=flip,
+                    offset_x=(.5 - data.get("hip_x", .5)) * height * ratio * (-1 if flip else 1),
+                    offset_y=(1 - data.get("hip_y", .62)) * height - 6,
+                    reason="座面视觉定位" if valid else "默认坐姿定位")
     if not data:
         return dict(DEFAULT_STANDEE_OFFSET)
     return {

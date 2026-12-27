@@ -353,7 +353,7 @@ class RoomPage(WebHostBase):
         sched = self._schedule_status_map()
         from comm.room_time import room_ambience
         from comm.room_space import map_layout
-        from comm.comm_visuals import room_poses, placed_geometry, actor_positions, map_anchor, infer_room_light, resolve_light_key, pose_bucket, outfit_digest, room_layout_digest
+        from comm.comm_visuals import room_poses, placed_geometry, actor_positions, map_anchor, infer_room_light, resolve_light_key, standee_pose_key, outfit_digest, room_layout_digest
         from comm.comm_wardrobe import match_outfit_preset
         light_phase = infer_room_light()
         lamp_mode = str(room.get("lamp_mode") or "off").strip().lower()
@@ -388,7 +388,7 @@ class RoomPage(WebHostBase):
             suffix = f" ({' · '.join(extras)})" if extras else ""
             vis_outfit = self.store.visible_outfit(aid)
             av_file = self._avatar_filename_for(aid, name)
-            pk = "standing" if points[aid][2] == "standing" else pose_bucket(pos_tag, act_tag)
+            pk = standee_pose_key(points[aid][2], pos_tag, act_tag)
             ok = outfit_digest(vis_outfit)
             matched_std = vstore.match_standee(rid, aid, pk, ok, light_key, layout_sig=layout_sig, position=pos_tag) if vstore else None
             preset_match = match_outfit_preset(aid, self.store.outfit_of(aid)) if not is_me else None
@@ -1208,8 +1208,8 @@ class RoomPage(WebHostBase):
                                 room_layout_png: str = "", diagram_key: str = "") -> dict:
         from comm.comm_snapshot import build_standee_prompt
         from comm.comm_visuals import (
-            DEFAULT_STANDEE_OFFSET, actor_positions, map_anchor, build_offset_prompt, effective_lamp_mode,
-            infer_room_light, outfit_digest, parse_standee_offset, pose_bucket,
+            StandeePoseMismatch, actor_positions, map_anchor, build_offset_prompt, effective_lamp_mode,
+            infer_room_light, outfit_digest, parse_standee_offset, standee_pose_key,
             remove_standee_background, resolve_light_key, room_layout_digest,
         )
         if self._standee_busy:
@@ -1236,7 +1236,8 @@ class RoomPage(WebHostBase):
         target_act = "" if target_id == "user" else self.store.activity_label(target_id, schedule_kind=sched.get(target_id, ""))
         furniture = {it.get("label"): it for it in room.get("layout", {}).get("items", [])}
         points = actor_positions(room, {aid: self.store.position_of(aid) for aid in occ_ids})
-        pk = "standing" if points[target_id][2] == "standing" else pose_bucket(target_pos, target_act)
+        pk = standee_pose_key(points[target_id][2], target_pos, target_act)
+        seated = points[target_id][2] in ("chair", "sofa")
         ok = outfit_digest(self.store.visible_outfit(target_id))
 
         sib_std = None
@@ -1304,7 +1305,7 @@ class RoomPage(WebHostBase):
                 final_mime = "image/png" if did_cutout else (mime or ai_assist.image_mime(cut_bytes) or "image/png")
 
                 # 调用默认 AI 根据房间高亮截图 + 立牌图计算合理偏移量
-                offset = dict(DEFAULT_STANDEE_OFFSET)
+                offset = parse_standee_offset("", seated=seated, image=cut_bytes)
                 if offset_prof and shot and callable(getattr(self.comm, "chat_fn", None)):
                     try:
                         off_prompt = build_offset_prompt(room, tname, target_pos, meta["activity"], meta["angle_hint"], anchor=points[target_id])
@@ -1312,11 +1313,13 @@ class RoomPage(WebHostBase):
                         p2 = ai_assist.image_content(offset_prof, cut_bytes, final_mime, off_prompt)
                         reply = self.comm.chat_fn(
                             offset_prof,
-                            "你是情景房间的 2.5D 等距视觉排版助手，请精准返回立牌偏移量 JSON。",
+                            "你是情景房间的等距视觉排版助手，请按要求检查人物姿态并返回指定的 JSON。",
                             [{"role": "user", "content": p1 + p2}],
                             max_tokens=400, temperature=0.15, timeout=60.0,
                         )
-                        offset = parse_standee_offset(reply)
+                        offset = parse_standee_offset(reply, seated=seated, image=cut_bytes)
+                    except StandeePoseMismatch:
+                        raise
                     except Exception:
                         pass
 
@@ -1343,7 +1346,10 @@ class RoomPage(WebHostBase):
 
             def _on_ok():
                 self._standee_busy = False
-                toast.success(tr("已为 {n} 生成立牌并自动校准位置", n=tname))
+                if seated and offset["reason"] == "默认坐姿定位":
+                    toast.warn(tr("已为 {n} 生成立牌，未能验证坐姿，已使用默认位置", n=tname))
+                else:
+                    toast.success(tr("已为 {n} 生成立牌并自动校准位置", n=tname))
                 self.refresh()
 
             self._call_on_ui(_on_ok)
