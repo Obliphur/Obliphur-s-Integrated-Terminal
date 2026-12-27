@@ -1055,7 +1055,7 @@ html[data-theme-name^="serene"] .log-title { display: inline-flex; align-items: 
           <button class="btn" id="btnRotate" type="button">转向观察 · 0°</button>
           <button class="btn" id="btnLocalPov" type="button">第一人称预览</button>
           <button class="btn" id="btnCamera" type="button">跟随 / 全屋</button>
-          <button class="btn" id="btnPixel" type="button">像素试装</button>
+          <button class="btn" id="btnPixel" type="button">人物样式</button>
           <button class="btn" id="btnRoomPerf" type="button">性能采样 · 60 秒</button>
           <button class="btn" id="btnObjects" type="button">物品与家具</button>
           <button class="btn" id="btnRenovate" type="button">装修房间</button>
@@ -1203,7 +1203,9 @@ function syncViewModeBtn() {
 }
 
 let STATE = null;
-let pixelTrial=false, cameraQuarter=0;
+// 只改变本地显示，不删除已有立牌，也不触发生成请求。
+let pixelTrial=true, cameraQuarter=0;
+try {pixelTrial=localStorage.getItem('oitRoomActorStyle')!=='standee';}catch{}
 let recoveringScene=false;
 let lastMapSig = "";
 let lastOccSig = "";
@@ -4028,8 +4030,9 @@ document.getElementById("btnPixel").addEventListener("click",()=>{
     toggle.onclick=()=>{walking=!walking;draw()};
     body.append(row,who,face,toggle);
     draw();
-  },[{label:"关闭",onClick:closeModal},{label:pixelTrial?"还原立牌":"在剖面试装",accent:true,onClick:()=>{
+  },[{label:"关闭",onClick:closeModal},{label:pixelTrial?"切换为原立牌":"切换为像素人物",accent:true,onClick:()=>{
     pixelTrial=!pixelTrial;
+    try{localStorage.setItem('oitRoomActorStyle',pixelTrial?'pixel':'standee');}catch{}
     closeModal();
     if(pixelTrial && viewMode==="plan")document.getElementById("btnViewMode").click();
     else if(STATE)renderScene(STATE);

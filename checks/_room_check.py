@@ -1947,6 +1947,17 @@ for(let q=0;q<4;q++){
   }
   const boxes=group('bed')._depthBoxes;
   assert(boxes.length>12);
+  const tones=new Set();
+  for(const [light,lamp_mode] of [['dawn','off'],['dusk','off'],['night','lamp'],['night','off'],['night','ceiling']]){
+    const host=node();
+    window.RoomScene.render(host,{...state,lamp_mode},{mode:'iso',quarter:q,light});
+    const wash=host.children[0].children.find(n=>n.attrs.class==='rs-lighting-wash');
+    assert.equal(wash.attrs['pointer-events'],'none');
+    const tint=wash.children.find(n=>n.attrs.class==='rs-ambience');
+    assert.equal(points(tint).length,6);tones.add(tint.attrs.fill);
+    if(lamp_mode==='lamp')assert(wash.children.some(n=>n.attrs['clip-path']));
+  }
+  assert.equal(tones.size,5);
   for(const part of ['rs-keys','rs-score']){
     assert.equal(group('piano').children.some(n=>n.attrs.class===part),q<2,part+' at '+q);
   }

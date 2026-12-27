@@ -353,7 +353,7 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
     const bg = colors.bg || "#f4f6fa";
     const card = colors.bg_card || "#ffffff";
     const accent = colors.accent || "#526da5";
-    const text = colors.text || "#1f2733";
+    const text = colors.text || (isDarkBg(bg) ? '#edf3ff' : '#1f2733');
     const textDim = colors.text_dim || "#64748b";
     const border = colors.border || "#d5dce6";
     const dark = isDarkBg(bg);
@@ -369,6 +369,7 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
 
     const finishes = state?.layout?.colors || {};
     const floorBase = finishes.floor || floorBases[tone] || floorBases.wood;
+    const trim = finishes.wood || (dark ? '#6e5647' : '#c6a481');
     const skyMap = {
       dawn: ["#e5a98d", "#f5d7be", "#98a9cf"],
       day:  ["#7cb0db", "#bddbf2", "#e8f3fb"],
@@ -402,9 +403,9 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
       wallTop: wallTopBase,
       wallWest: finishes.wall || wallWestBase,
       wallNorth: finishes.wall ? mix(finishes.wall,"#ffffff",0.06) : wallNorthBase,
-      baseboardW: mix(wallWestBase, dark ? "#181d26" : "#807a72", 0.30),
-      baseboardN: mix(wallNorthBase, dark ? "#181d26" : "#807a72", 0.25),
-      woodTop: finishes.wood || (dark ? "#6e5647" : "#c6a481"),
+      baseboardW: mix(trim,'#241a16',.36),
+      baseboardN: mix(trim,'#241a16',.22),
+      woodTop: trim,
       woodLeft: finishes.wood ? mix(finishes.wood,"#000000",.22) : dark ? "#534035" : "#ab8967",
       woodRight: finishes.wood ? mix(finishes.wood,"#000000",.34) : dark ? "#403128" : "#8f7052",
       woodDarkTop: dark ? "#4c3b32" : "#7b604a",
@@ -515,6 +516,12 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
       }
       for (let i = 0; i < n; i++) {
         const y0 = i / n, y1 = (i + 1) / n;
+        // 固定木板色差和细纹，不在每次重绘时随机变化。
+        el('polygon',{points:pts([floor(0,y0),floor(1,y0),floor(1,y1),floor(0,y1)]),
+          fill:i%3===1?'#392819':'#ffe1a8',opacity:[.025,.052,.065,.035][i%4]},parent);
+        const sx=.05+(i*.317)%.5, sy=y0+.035;
+        el('polyline',{points:pts([floor(sx,sy),floor(sx+.11,sy+.003),floor(sx+.26,sy)]),
+          fill:'none',stroke:pal.floorLine,'stroke-width':.8},parent);
         for (let k = 0; k < 2; k++) {
           const sx = ((i * 0.37 + k * 0.51) % 0.88) + 0.06;
           const a = floor(sx, y0, 0), b = floor(sx, y1, 0);
@@ -628,6 +635,16 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
       fill: pal.baseboardN,
     }, g);
 
+    // 墙角和底缘的接触暗部限在墙面内，不扩大拾取区域。
+    for(const west of [true,false]){
+      const at=(s,z)=>west?iso(0,s,z):iso(s,0,z);
+      for(const width of [.025,.055,.095,.15]){
+        el('polygon',{points:pts([at(0,9),at(width,9),at(width,H),at(0,H)]),fill:'#231a29',opacity:.034},g);
+        const h=9+width*98;
+        el('polygon',{points:pts([at(0,9),at(1,9),at(1,h),at(0,h)]),fill:'#291a24',opacity:.025},g);
+      }
+      el('polyline',{points:pts([at(0,9),at(1,9)]),stroke:pal.woodTop,'stroke-width':1.8},g);
+    }
     // 墙角柔和垂直线
     const c0 = iso(0, 0, 0), c1 = iso(0, 0, H);
     el("line", { x1: c0[0], y1: c0[1], x2: c1[0], y2: c1[1], stroke: pal.stroke, "stroke-width": 1 }, g);
@@ -1607,7 +1624,16 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
     const showPinAvatar = state.show_pin_avatar !== false;
     const obstacles = occs.map(a => {
       const p = actorScreen.get(a.id) || [400, 300];
-      if (a.pixelDir && mode!=="plan") return [p[0]-28,p[1]-96,p[0]+28,p[1]+6];
+      if (a.pixelDir && mode!=='plan'){
+        const pose=a.pixelPose;
+        if(pose.posture!=='stand'&&pose.contacts?.points){
+          const joints=Object.values(pose.contacts.points).map(([x,y,z])=>iso(x,y,z*ISO.pixelsPerMetre));
+          const xs=joints.map(t=>t[0]),ys=joints.map(t=>t[1]);
+          return [Math.min(p[0],...xs)-18,Math.min(p[1],...ys)-23,
+            Math.max(p[0],...xs)+18,Math.max(p[1],...ys)+6];
+        }
+        return [p[0]-28,p[1]-99,p[0]+28,p[1]+6];
+      }
       const off = (a.standee_url && a.standee_offset) ? a.standee_offset : null;
       const sc = off ? Math.max(0.65, Math.min(1.45, Number(off.scale || 1))) : 1;
       if (mode !== "plan" && a.standee_url) {
@@ -1801,7 +1827,7 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
       const tw = Math.max(30, Math.round(textPixelWidth(tagTxt, 10) + 14));
       const th = 16;
       const cands = [
-        [0, !a.pixelDir && mode !== "plan" && a.standee_url ? Math.max(10, Number(a.standee_offset?.offset_y || 0) + 10) : 10],
+        [0, Math.max(10,bodyBounds.get(a.id)[3]-sp[1]+4)],
         [0, labelTopOffset],
         [tw * 0.5 + 18, -24],
         [-(tw * 0.5 + 18), -24],
@@ -1821,6 +1847,7 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
         placeLabels();
       };
       lg.origin=[lx,ly];
+      lg.setAttribute("aria-label",tagTxt);
       el("rect", {
         x: lx - tw * 0.5, y: ly, width: tw, height: th, rx: 8,
         fill: pickLabelBg(pal), stroke: col, "stroke-width": 1,
@@ -1950,20 +1977,30 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
 
     openings(el('g',{class:'rs-cut-openings'},svg),order(front),true);
 
-    // 夜晚模式环境照明叠加：大灯柔和暖白光 / 全暗夜色微暗 / 台灯周围暗角对比
-    const shadeLayer = el("g", { class: "rs-lighting-wash", style: "pointer-events:none" }, svg);
-    if (pal.isCeilingOn) {
-      el("ellipse", { cx: ISO.ox, cy: ISO.oy + ISO.hh - 30, rx: 320, ry: 215, fill: `url(#${idPrefix}-ceiling)` }, shadeLayer);
-    } else if (light === "night" && pal.lampMode === "off") {
-      el("polygon", {
-        points: pts([iso(0, 0, 0), iso(1, 0, 0), iso(1, 1, 0), iso(0, 1, 0)]),
-        fill: "rgba(12,18,36,0.22)",
-      }, shadeLayer);
-    } else if (light === "night" && pal.lampMode === "lamp") {
-      el("polygon", {
-        points: pts([iso(0, 0, 0), iso(1, 0, 0), iso(1, 1, 0), iso(0, 1, 0)]),
-        fill: "rgba(12,16,32,0.14)",
-      }, shadeLayer);
+    // 统一给地面、墙壁和家具着色，避免夜间仍有白墙或灯晕溢到房间外。
+    const shadeLayer=el('g',{class:'rs-lighting-wash','pointer-events':'none'},svg);
+    const contour=pts([iso(0,0,ISO.wallH),iso(1,0,ISO.wallH),iso(1,0,0),
+      iso(1,1,0),iso(0,1,0),iso(0,1,ISO.wallH)]);
+    const night=pal.isCeilingOn?'rgba(45,40,62,.11)':pal.isLightNight?'rgba(15,25,57,.36)':'rgba(13,24,53,.49)';
+    const tone={dawn:'rgba(255,192,138,.11)',dusk:'rgba(128,65,71,.17)',night}[light];
+    if(tone)el('polygon',{points:contour,fill:tone,class:'rs-ambience'},shadeLayer);
+    if(pal.isCeilingOn){
+      el('polygon',{points:contour,fill:'url(#'+idPrefix+'-ceiling)'},shadeLayer);
+    }else if(pal.isLightNight || state.local_lights?.length){
+      const id=idPrefix+'-interior';
+      const cp=el('clipPath',{id},el('defs',{},shadeLayer));
+      el('polygon',{points:contour},cp);
+      const pool=el('g',{'clip-path':'url(#'+id+')'},shadeLayer);
+      const sources=[...(state.local_lights||[])];
+      if(pal.isLightNight)for(const desk of floorFurn.filter(it=>it.kind==='desk')){
+        const [x,y]=localFrame(desk.sourceItem||desk,state.quarter||0).view(.18,.30);
+        sources.push({x,y,z:1.03,level:3});
+      }
+      for(const p of sources){
+        const [cx,cy]=iso(p.x,p.y,(p.z||0)*ISO.pixelsPerMetre);
+        el('ellipse',{cx,cy,rx:122,ry:84,fill:'url(#'+idPrefix+'-lamp)',
+          opacity:(light==='night' ? .68 : .26)*Math.min(1,(p.level??2)/3)},pool);
+      }
     }
 
     drawOverlayActorsAndDrops(svg, state, pal, "iso", callbacks, depthBoxes, footprints);
