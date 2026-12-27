@@ -19,12 +19,22 @@ def guide_spec(store, actor, item, pose, *, point=None, items=()):
     base = item or {}
     point = point or (base.get('x', .5), base.get('y', .5), base.get('kind', 'center'))
     rig = frame(item, pose, point, items)
-    books = {}
+    books, props = {}, []
     for obj in store.objects.values():
         loc = obj['location']
-        if obj.get('template') == 'book' and loc.get('state') == 'in_hand' and loc.get('holder') == actor:
-            books[loc['hands'][0]] = bool(loc.get('open'))
-    return dict(is_user=is_user, **rig, books=books,
+        if loc.get('state') != 'in_hand' or loc.get('holder') != actor:
+            continue
+        hands = tuple(side for side in ('left','right') if side in loc.get('hands',()))
+        if not hands:
+            continue
+        kind = obj.get('template')
+        if kind == 'book':
+            books[hands[0]] = bool(loc.get('open'))
+        else:
+            if kind == 'consumable' and any(word in obj.get('name','') for word in ('茶','杯','咖啡','水')):
+                kind = 'cup'
+            props.append((hands,kind))
+    return dict(is_user=is_user, **rig, books=books, props=props,
                 colors=(swatch('body', 0x54687A), swatch('lower_body', 0x424953), swatch('feet', 0x463632)),
                 piano=rig.get('work', {}).get('kind') == 'piano' or bool(item and item.get('kind') == 'piano'),
                 occupied=[side for side in ('left', 'right') if store.hand_state(actor, side) == 'in_hand'])
@@ -91,6 +101,24 @@ def render_guide(spec, aspect=(3, 4), long_side=768, *, furniture=(), layers=Non
             for color, corners in book_panels(spec['books'][side]):
                 points = [palm + v(u, d*cos-h*sin, d*sin+h*cos) + .027*trunk for u,d,h in corners]
                 panels.append((np.array(points) @ camera.T, color))
+    # 双手提同一物品时在两掌间只画一份，不以左右手重复枚举。
+    for hands,kind in spec.get('props', ()):
+        palms = [bones[side+'_palm'] for side in hands]
+        center = np.mean(palms,axis=0)
+        if kind == 'cup':
+            oval(center+v(0,.044,.025), (.054,.054,.072), 0xE4EAF2)
+            oval(center+v(0,.044,.092), (.048,.048,.012), 0xFBF7EF)
+            oval(center+v(0,.044,.099), (.040,.040,.009), 0x8D562A)
+            continue
+        both = len(hands)==2
+        width = abs(palms[1][0]-palms[0][0])/2 if both else .056
+        depth = .097 if both else .045
+        height = .18 if both or kind=='bag' else .105
+        low = -.055 if both else .016
+        color = {'bag':0x49586B,'box':0xAE7C50,'consumable':0xC6A061}.get(kind,0x447B94)
+        corners = [center+v(u,d*cos-h*sin,d*sin+h*cos) for h in (low,low+height)
+                   for d in (-depth,depth) for u in (-width,width)]
+        panels.append((np.array(corners) @ camera.T,color))
     if furniture:
         from .room_guides import projected_parts
         panels.extend(projected_parts(spec, furniture, camera))

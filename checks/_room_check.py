@@ -435,6 +435,23 @@ def check_room_objects():
         for actor in (me, other):
             assert points[actor][:2] == seat_point(store, actor)
         assert points[third][2] == 'standing'
+        from comm.room_guides import spatial_refs
+        from comm.room_standee import render_guide
+        from comm.room_alignment import align_offset
+        from comm.comm_visuals import remove_standee_background
+        local_views = []
+        for who in (me,other,third):
+            spec = guide_spec(store,who,furniture('sofa'),standee_pose(furniture('sofa'),points[who][2]),
+                              point=points[who],items=snapshot['layout']['items'])
+            assert spec['anchor'][:2] == points[who][:2]
+            local = spatial_refs(spec,snapshot['layout'],'沙发',long_side=192)
+            if who==third:
+                assert not local and spec['support']=='feet'
+            else:
+                local_views.append(local[1][0])
+            image, cut = remove_standee_background(render_guide(spec,long_side=256),pose=spec['pose'])
+            assert cut and align_offset(spec,image,{})['depth_v1']
+        assert len(set(local_views))==2
         assert '_visual' not in store.rooms[rid]
         placed = placed_geometry(snapshot, [])
         assert [x['id'] for x in placed] == ['book1']
@@ -464,6 +481,11 @@ def check_room_objects():
         view = build_snapshot_plan(store, {}, light_phase='day', view_mode='down')
         assert view['prompt'].count('双手拿着箱子') + view['prompt'].count('both hands carry 箱子') <= 1
         assert '双手拿着箱子' in build_standee_prompt(store, {}, me)[0]
+        holding = guide_spec(store,me,None,'stand')
+        assert holding['props']==[(('left','right'),'box')] and not holding['books']
+        assert render_guide(holding,long_side=192)!=render_guide(dict(holding,props=[]),long_side=192)
+        recipient = guide_spec(store,other,None,'stand')
+        assert recipient['books']=={'right':False} and not recipient['props']
         assert act('carry', 'crate')['ok'] and len(store.available_hands(me)) == 2
         assert not store.enter_room(third, 'lounge', force=True)
         assert third not in store.seats and seat_point(store, third) is None
@@ -800,11 +822,21 @@ def check_furniture_extensions():
         assert act('return_book', second, **shelf)['code'] == 'CLOSED' and s.position_of(me) == '衣柜'
         assert wear('unhang')['ok'] and s.clothing_locations[coat]['state'] == 'carried'
         assert act('take', bag)['ok'] and act('carry', bag)['ok']
-        drink = add('consumable')
+        drink = act('create', name='红茶', template='consumable')['changes']['item_id']
         assert act('take_seat', drink, **args('chair', 'seat'))['ok']
         s = RoomStore(tmp)
         assert act('finish_seat', drink)['ok'] and seat_point(s, me)
+        from comm.room_standee import guide_spec,render_guide
+        from comm.room_alignment import align_offset
+        from comm.comm_visuals import remove_standee_background
+        items = s.current_room()['layout']['items']
+        chair = next(x for x in items if x['kind']=='chair')
+        tea = guide_spec(s,me,chair,'sit',point=(*seat_point(s,me),'chair'),items=items)
+        assert len(tea['props'])==1 and tea['props'][0][1]=='cup'
+        png,cut = remove_standee_background(render_guide(tea,long_side=320),pose='sit')
+        assert cut and align_offset(tea,png,{})['anchor']=='pelvis'
         assert act('consume', drink)['ok']
+        assert not guide_spec(s,me,chair,'sit')['props']
         turn = args('chair', 'turn')
         signature = room_layout_digest(s.current_room())
         assert act('turn', **turn)['ok']
@@ -1087,6 +1119,7 @@ def check_contact_rig():
         assert holding['left_palm']!=body['left_palm'] and holding['right_palm']==body['right_palm']
         stand = frame(bench,'stand',(*pos[:2],'standing'),[piano])
         assert 'work' not in stand and stand['support']=='feet' and stand['anchor'][2]==0
+        assert abs(world(stand,joints(stand)['right_ankle'])[2]-.098)<1e-6
         from comm.room_guides import support_items, spatial_refs
         layout = dict(items=[bench,piano,dict(kind='wardrobe',label='衣柜')])
         local = support_items(rig,layout,'琴凳')

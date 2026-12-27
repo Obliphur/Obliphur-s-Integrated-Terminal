@@ -77,8 +77,9 @@ def joints(spec):
         work = spec.get('work') if pose == 'sit' else None
         holding = side in spec.get('occupied', ())
         knee = (sign*.11, .03 if stand else .413, hip-.44 if stand else hip+.012)
-        ankle = (sign*.112, .015 if stand else (.85 if extended else .395),
-                 hip if extended else max(.098-z, hip-.54))
+        # 站立时小腿从膝盖向下延伸，不使用坐姿防悬脚的高凳限幅。
+        ankle_z = .098 if stand else hip if extended else max(.098-z, hip-.54)
+        ankle = (sign*.112, .015 if stand else (.85 if extended else .395), ankle_z)
         toe = (ankle[0], ankle[1]+(.06 if extended else .155), ankle[2]+(.18 if extended else -.038))
         elbow = spine(.222, sign*.238, .034)
         wrist = spine(-.04, sign*.227, .14) if stand else spine(.115,sign*.155,.305)
