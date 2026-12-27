@@ -148,6 +148,69 @@ try:
     BreakTimerApp._behavior_tick(f)
     assert f.reset, "外出结束后 Timer 页回到准备状态"
 
+    # 确认框不阻塞主循环；HTTP 回执只投递，重复提交、弹窗期间换状态、旧外出回执均无效。
+    from unittest.mock import Mock, patch
+    from pages.unified_shell import UnifiedWebShellServer
+    from pages.outing_dialog import OutingDialog
+    from app.app_daily import DailyMixin
+    daily = DailyMixin()
+    daily.shell_server = shell = UnifiedWebShellServer()
+    daily.root = Mock()
+    queued = []
+    daily.root.post_callback.side_effect = queued.append
+    daily.contract = Mock(active=False)
+    daily.sleep_since, daily.state = None, config.IDLE
+    daily.behavior = b2
+    daily.start_sleep = Mock()
+    daily._end_outing = Mock()
+
+    def reply(action):
+        modal = shell.get_state()['modal']
+        payload = dict(type='modal_reply', id=modal['id'], action=action)
+        shell.handle_action(payload)
+        shell.handle_action(payload)
+        assert len(queued) == 1 and not shell.get_state()['modal']
+        return queued.pop()
+
+    with patch('threading.Event.wait', side_effect=AssertionError('主循环等待确认')):
+        daily._sleep_click()
+        daily._sleep_click()
+        assert not shell._modal_events
+        reply('cancel')()
+        daily._sleep_click()
+        daily.contract.active = True
+        reply('ok')()
+        daily.contract.active = False
+        daily._sleep_click()
+        commit = reply('ok')
+        daily.start_sleep.assert_not_called()
+        commit()
+        daily.start_sleep.assert_called_once()
+        daily._sleep_click()
+        daily.root.after.call_args.args[1]()
+        queued.pop()()
+        assert not shell.get_state()['modal'] and daily._daily_pending is None
+    assert b2.start(2)[0]
+    daily._outing_click()
+    accept = reply('ok')
+    b2.stop()
+    assert b2.start(3)[0]
+    accept()
+    daily._end_outing.assert_not_called()
+    daily._outing_click()
+    reply('ok')()
+    daily._end_outing.assert_called_once()
+    with patch('pages.outing_dialog.web_modal.run_form_modal') as form:
+        done = Mock()
+        dlg = OutingDialog(daily.root, done)
+        for _ in range(2):
+            form.call_args.kwargs['on_done']({'hours': '2'})
+        done.assert_not_called()
+        while queued:
+            queued.pop(0)()
+        done.assert_called_once_with(2)
+        assert not dlg.winfo_exists()
+
     # Adapter 断网重叠解析: 睡眠记录不参与 休息 > 专注 > 空闲 叠加, 不能被对端的记录删掉
     old_sessions, old_study = dm.focus_sessions, dict(dm.study_data)
     try:

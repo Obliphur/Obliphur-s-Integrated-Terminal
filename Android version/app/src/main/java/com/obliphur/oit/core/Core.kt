@@ -1334,6 +1334,7 @@ class Core(val dir: File, val host: Host, val mono: () -> Double) {
 
     /** 开始外出. 返回 "" = 好, 否则是原因 (界面直接显示). */
     fun startOuting(hours: Int): String {
+        if (timer.sleepSince != null) return tr("请先起床再外出.")
         // 自由学习的外出不受限制: 专注 / 休息 / 合约中也可以 (MECHANICS 21.6)
         if (behavior.enabled()) {
             if (contract.active) return tr("合约中不能外出.")

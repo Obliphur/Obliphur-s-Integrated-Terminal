@@ -713,7 +713,9 @@ class UnifiedWebShellServer:
         self.notify()
 
     def ask_modal(self, message: str, title: str = "提示", ok_text: str | None = None,
-                  cancel_text: str | None = None, danger: bool = False, timeout: float = 120.0) -> bool:
+                  cancel_text: str | None = None, danger: bool = False, timeout: float = 120.0,
+                  *, on_reply: Callable[[bool], None] | None = None) -> bool | int:
+        """回调版只返回弹窗编号；HTTP 回执线程负责投递，不阻塞窗口消息循环。"""
         ev = threading.Event()
         result: dict[str, Any] = {"action": "cancel"}
         with self._lock:
@@ -729,8 +731,13 @@ class UnifiedWebShellServer:
                     {"label": str(ok_text or "确定"), "action": "ok", "primary": not danger, "danger": bool(danger)},
                 ],
             })
-            self._modal_events[mid] = (ev, result)
+            if on_reply is None:
+                self._modal_events[mid] = (ev, result)
+            else:
+                self._modal_callbacks[mid] = {"on_input": lambda action, _: on_reply(action == "ok")}
         self.notify()
+        if on_reply is not None:
+            return mid
         ev.wait(timeout=max(1.0, float(timeout)))
         with self._lock:
             self._modals = [m for m in self._modals if m["id"] != mid]

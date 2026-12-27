@@ -32,9 +32,14 @@ class OutingDialog:
             return ""
 
         def _done(vals: dict | None):
-            self._closed = True
-            if vals and callable(self.on_done):
-                self.on_done(int(vals["hours"]))
+            # 表单可能由 HTTP 线程或独立窗口关闭；计时器和外壳只在主窗口线程更新。
+            def finish():
+                if self._closed:
+                    return
+                self._closed = True
+                if vals and callable(self.on_done):
+                    self.on_done(int(vals["hours"]))
+            master.post_callback(finish)
 
         web_modal.run_form_modal(
             title=tr(f"{self.name}"),

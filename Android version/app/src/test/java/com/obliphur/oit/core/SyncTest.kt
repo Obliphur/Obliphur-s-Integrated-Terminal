@@ -97,6 +97,48 @@ class SyncTest {
         try { SyncCrypto.unseal(ka, JSONObject(e2.toString()).put("mac", "00")); fail("mac") } catch (_: SealError) {}
     }
 
+    /** 模拟同步线程持有写盘锁。计时器消费外出回执时，不能带着状态锁排队等写盘。 */
+    @Test fun dailyTransitionsReleaseStateBeforeSaving() {
+        val dir = Files.createTempDirectory("oit-daily").toFile()
+        val s = SyncService(dir, Fake("test"), MainRunner())
+        val save = SyncService::class.java.getDeclaredField("saveLock").apply { isAccessible = true }.get(s)!!
+        val stateLock = SyncService::class.java.getDeclaredField("lock").apply { isAccessible = true }
+            .get(s) as java.util.concurrent.locks.ReentrantLock
+        val errors = java.util.concurrent.ConcurrentLinkedQueue<Throwable>()
+        fun checkSave(action: () -> Unit) {
+            val task = Thread { runCatching(action).exceptionOrNull()?.let { errors.add(it) } }
+            try {
+                synchronized(save) {
+                    task.start()
+                    val end = System.nanoTime() + 3_000_000_000L
+                    while (task.state != Thread.State.BLOCKED && task.isAlive && System.nanoTime() < end) Thread.sleep(1)
+                    assertEquals(Thread.State.BLOCKED, task.state)
+                    assertTrue("等待写盘时状态锁必须可用", stateLock.tryLock())
+                    stateLock.unlock()
+                }
+            } finally { task.join(3000) }
+            assertFalse(task.isAlive)
+            errors.poll()?.let { throw it }
+        }
+        try {
+            val data = s.stateForTest()
+            for (field in listOf("away_prio", "adapter_back")) {
+                data.put(field, JSONObject().put("pc", JSONArray().put(5L).put(9L)))
+                val pop = if (field == "away_prio") s::popAwayPrio else s::popAdapterBack
+                checkSave { assertEquals(listOf(Triple("pc", 5L, 9L)), pop()) }
+                assertTrue(pop().isEmpty())
+            }
+            data.getJSONObject("status").put("old", JSONObject().put("ts", 1L))
+            checkSave { assertTrue(s.deviceStates().isEmpty()) }
+            val now = System.currentTimeMillis()
+            checkSave { s.addSelfOff(now - 100, now) }
+            val saved = JSONObject(dir.resolve("sync_state.json").readText())
+            assertEquals(1, saved.getJSONArray("self_off").length())
+            assertTrue(saved.getJSONObject("gone").has("old"))
+            assertEquals(0, saved.getJSONObject("away_prio").length())
+        } finally { s.stop(); dir.deleteRecursively() }
+    }
+
     private class Fake(val name: String) : SyncLocal {
         var mode = "proxy"
         val docs = linkedMapOf<String, MutableMap<String, Any?>>(

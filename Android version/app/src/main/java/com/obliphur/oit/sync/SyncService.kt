@@ -1548,23 +1548,23 @@ class SyncService(
     }
 
     /** 其他设备从 Adapter 断网回来了: (设备 id, 开始毫秒, 结束毫秒), 取出后清空 (本机据此处理自己记录里的重叠, 15.5). */
-    fun popAdapterBack(): List<Triple<String, Long, Long>> = lock.withLock {
-        val o = state.optJSONObject("adapter_back") ?: return emptyList()
-        val out = o.keys().asSequence().mapNotNull { k ->
-            o.optJSONArray(k)?.let { Triple(k, it.optLong(0), it.optLong(1)) }
-        }.toList()
-        if (out.isNotEmpty()) { state.put("adapter_back", JSONObject()); save() }
-        out
-    }
+    fun popAdapterBack() = popIntervals("adapter_back")
 
     /** 其他设备刚从自由学习的外出回来: (设备 id, 开始毫秒, 结束毫秒), 取出后清空 (本机据此处理自己记录里的重叠, MECHANICS 21.6). */
-    fun popAwayPrio(): List<Triple<String, Long, Long>> = lock.withLock {
-        val o = state.optJSONObject("away_prio") ?: return emptyList()
-        val out = o.keys().asSequence().mapNotNull { k ->
-            o.optJSONArray(k)?.let { Triple(k, it.optLong(0), it.optLong(1)) }
-        }.toList()
-        if (out.isNotEmpty()) { state.put("away_prio", JSONObject()); save() }
-        out
+    fun popAwayPrio() = popIntervals("away_prio")
+
+    // 取出与清空仍为同一次操作。save() 先拿写盘锁再取快照，不能持有状态锁调用它。
+    private fun popIntervals(field: String): List<Triple<String, Long, Long>> {
+        val intervals = lock.withLock {
+            val o = state.optJSONObject(field) ?: return emptyList()
+            val out = o.keys().asSequence().mapNotNull { k ->
+                o.optJSONArray(k)?.let { Triple(k, it.optLong(0), it.optLong(1)) }
+            }.toList()
+            if (out.isNotEmpty()) state.put(field, JSONObject())
+            out
+        }
+        if (intervals.isNotEmpty()) save()
+        return intervals
     }
 
     /** 收到关机指令 (MECHANICS 15.4): 和每台绑定的设备同步一轮 (子端平时不主动发), 让它们知道本机关机了.
@@ -2181,9 +2181,13 @@ class SyncService(
     /** 其他设备此刻的状态 (绑定的, 和转交过来的). online: 绑定的设备 OFFLINE_MS 之内有它的消息 (同步偶然失败一两次不算,
      *  除非是 HARD_ERRORS 里明确的失败);
      *  转交过来的设备 OFFLINE_FWD_MS 之内有消息. 不管它此刻在专注 / 休息 / 空闲, 一直没有消息就算离线. */
-    fun deviceStates(): List<DeviceState> = lock.withLock {
+    fun deviceStates(): List<DeviceState> {
         val now = System.currentTimeMillis()
         if (pruneForwarded(now)) save()
+        return readDeviceStates(now)
+    }
+
+    private fun readDeviceStates(now: Long): List<DeviceState> = lock.withLock {
         val peers = state.getJSONObject("peers")
         val status = state.getJSONObject("status")
         val gone = state.getJSONObject("gone")
@@ -2263,8 +2267,8 @@ class SyncService(
             for (i in 0 until old.length()) old.optJSONArray(i)?.let { if (it.optLong(1) > floor) keep.put(it) }
             keep.put(JSONArray().put(aMs).put(bMs))
             state.put("self_off", keep)
-            save()
         }
+        save()
     }
 
     private fun selfOff(): List<LongArray> = lock.withLock {

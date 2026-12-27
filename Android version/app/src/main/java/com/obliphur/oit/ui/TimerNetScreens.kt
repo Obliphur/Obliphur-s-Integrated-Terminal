@@ -30,6 +30,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -197,9 +198,12 @@ fun TimerScreen() {
     val fog = core.contract.fog()
     val outing = core.outing
     val away = core.away                       // 自由学习的外出: 什么都不限制 (MECHANICS 21.6)
-    var askOuting by rememberSaveable { mutableStateOf(false) }
+    // 睡眠遮罩是页面内组件，不能让独立的确认窗留在它上面拦截起床操作。
+    val sleeping = t.sleepState.collectAsState().value != null
+    val currentId = (outing ?: away)?.id
+    var askOuting by rememberSaveable(sleeping, currentId) { mutableStateOf(false) }
     var outingHours by rememberSaveable { mutableStateOf("2") }
-    var askEnd by rememberSaveable { mutableStateOf(false) }
+    var endId by rememberSaveable(sleeping, currentId) { mutableStateOf<String?>(null) }
     // 外出按钮上的名字: 封闭式管理 = 上学, 工作 = 工作, 自由学习 = 外出
     val outingKind = (outing ?: away)?.mode?.ifEmpty { null } ?: core.behavior.mode()
     val outingName = when (outingKind) { "closed" -> "上学"; "work" -> "工作"; else -> "外出" }
@@ -414,7 +418,7 @@ fun TimerScreen() {
                 else -> if (busy) tr("🚪  结束外出") else tr("🚪  外出")
             }
             if (outing != null) {
-                PrimaryHeroButton(outingBtnText, modifier = Modifier.fillMaxWidth()) { askEnd = true }
+                PrimaryHeroButton(outingBtnText, modifier = Modifier.fillMaxWidth()) { endId = currentId }
             } else {
                 val locked = t.breakLocked
                 when (t.state) {
@@ -466,7 +470,7 @@ fun TimerScreen() {
                                 SubtleActionButton(
                                     outingBtnText,
                                     modifier = Modifier.weight(1f),
-                                ) { if (busy) askEnd = true else askOuting = true }
+                                ) { if (busy) endId = currentId else askOuting = true }
                             }
                         }
                     }
@@ -474,7 +478,7 @@ fun TimerScreen() {
             }
         }
     }
-    if (askOuting) {
+    if (askOuting && !sleeping && currentId == null) {
         AlertDialog(
             onDismissRequest = { askOuting = false },
             title = { Text(when (outingName) { "上学" -> tr("🚪  上学"); "工作" -> tr("🚪  工作"); else -> tr("🚪  外出") }) },
@@ -500,15 +504,14 @@ fun TimerScreen() {
             containerColor = o.bg,
         )
     }
-    if (askEnd) {
-        val cur = outing ?: away
-        if (cur == null) askEnd = false
-        else Confirm(tr("结束外出?"),
+    val cur = outing ?: away
+    if (!sleeping && cur != null && endId == cur.id) {
+        Confirm(tr("结束外出?"),
             if (cur.isFree) tr("现在结束外出吗?")
             else tr("已经记录了 {h} 小时. 现在结束外出吗?", "h" to numText(core.behavior.recordedHours(cur))),
-            true, { askEnd = false }) {
-            askEnd = false
-            core.stopOuting()
+            true, { endId = null }) {
+            endId = null
+            if (t.sleepSince == null && core.behavior.current()?.id == cur.id) core.stopOuting()
         }
     }
 }

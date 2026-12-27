@@ -17,6 +17,23 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 
 class CoreTest {
+    @Test fun staleOutingAfterSleepCannotStart() {
+        val dir = tmp()
+        try {
+            val core = Core(dir, NoHost) { 1000.0 }
+            assertEquals("", core.timer.startSleep())
+            assertTrue(core.startOuting(2).isNotEmpty())
+            assertNull(core.behavior.current())
+            core.timer.wake()
+            assertEquals("", core.startOuting(2))
+            val id = core.behavior.current()!!.id
+            assertTrue(core.startOuting(2).isNotEmpty())
+            assertEquals(id, core.behavior.current()?.id)
+            core.stopOuting()
+            assertNull(core.behavior.current())
+        } finally { dir.deleteRecursively() }
+    }
+
     @Test fun sleepOverlayFollowsEntryWakeRestartAndSync() {
         val dir = tmp()
         try {

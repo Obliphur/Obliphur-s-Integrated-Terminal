@@ -21,6 +21,32 @@ from pages.prestart_dialog import PrestartDialog
 class DailyMixin:
     # ---- 睡眠 (MECHANICS 23): 独立的一种时间, 不同于专注 / 休息 / 空闲 ----
 
+    def _daily_confirm(self, title, message, ok_text, accepted, *, danger=False):
+        shell = getattr(self, 'shell_server', None)
+        if shell is None:
+            if toast.ask(message, title=title, ok_text=ok_text, danger=danger):
+                accepted()
+            return
+        if getattr(self, '_daily_pending', None) is shell:
+            return
+        self._daily_pending = shell
+        timeout = None
+
+        def finish(ok):
+            if getattr(self, '_daily_pending', None) is not shell:
+                return
+            self._daily_pending = None
+            if timeout is not None:
+                self.root.after_cancel(timeout)
+            if ok and self.shell_server is shell and not getattr(self, 'shutting_down', False):
+                accepted()
+
+        mid = shell.ask_modal(message, title=title, ok_text=ok_text, danger=danger,
+                              on_reply=lambda ok: self.root.post_callback(lambda: finish(ok)))
+        # 超时也走同一条一次性回执通道；已经答复的编号不会影响后开的弹窗。
+        timeout = self.root.after(120000, lambda: shell.handle_action(
+            dict(type='modal_reply', id=mid, action='cancel')))
+
     def _sleep_click(self):
         if self.sleep_since is not None:
             return
@@ -33,11 +59,11 @@ class DailyMixin:
         if self.state != IDLE:
             toast.warn(tr("请先结束专注 / 休息再睡眠."))
             return
-        if not toast.ask(tr("确定进入睡眠状态吗？"), title=tr("😴  睡眠"), ok_text=tr("开始睡眠")):
-            return
-        if self.sleep_since is not None or self.contract.active or self.behavior.active() is not None or self.state != IDLE:
-            return
-        self.start_sleep()
+        def accept():
+            if self.sleep_since is None and not self.contract.active and self.behavior.active() is None and self.state == IDLE:
+                self.start_sleep()
+
+        self._daily_confirm(tr("😴  睡眠"), tr("确定进入睡眠状态吗？"), tr("开始睡眠"), accept)
 
     def start_sleep(self):
         self._mine()
@@ -186,19 +212,19 @@ class DailyMixin:
 
     def _outing_click(self):
         active = self.behavior.active()
-        if active is not None:
-            h = self.behavior.recorded_hours(active)
-            if toast.ask(
-                tr("结束外出?"),
-                tr("已经记录了 {h} 小时. 现在结束外出吗?").format(h=_hours_text(h)),
-                ok_text=tr("结束外出"), danger=True
-            ):
-                self._end_outing()
-            return
-        if self.behavior.away() is not None:
-            # 自由学习的外出: 什么都没限制, 直接问一下结不结束 (MECHANICS 21.6)
-            if toast.ask(tr("结束外出?"), tr("现在结束外出吗?"), ok_text=tr("结束外出"), danger=True):
-                self._end_outing()
+        outing = active or self.behavior.away()
+        if outing is not None:
+            oid = outing['id']
+            message = tr("现在结束外出吗?")
+            if active:
+                message = tr("已经记录了 {h} 小时. 现在结束外出吗?").format(
+                    h=_hours_text(self.behavior.recorded_hours(active)))
+
+            def accept():
+                if (self.behavior.current() or {}).get('id') == oid:
+                    self._end_outing()
+
+            self._daily_confirm(tr("结束外出?"), message, tr("结束外出"), accept, danger=True)
             return
         if self.behavior.enabled():
             if self.contract.active:
@@ -221,6 +247,8 @@ class DailyMixin:
 
     def _start_outing(self, hours: int):
         # 填时长的窗口开着时, 可能已经开始了合约 / 专注 (MECHANICS 21.1); 自由学习的外出不受限制 (21.6)
+        if getattr(self, 'shutting_down', False) or self.sleep_since is not None:
+            return
         if self.behavior.enabled():
             if self.contract.active:
                 toast.warn(tr("合约中不能外出."))
