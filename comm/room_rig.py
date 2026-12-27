@@ -16,6 +16,8 @@ def frame(item, pose, point, items=()):
     height = 0. if standing else (.49 if item.get('kind') == 'piano' else surface(item))
     support = 'feet' if standing else 'back' if pose == 'lie' else 'pelvis'
     result = dict(pose='stand' if standing else pose, facing=facing, anchor=(x, y, height), support=support)
+    if pose == 'lie' and item.get('kind') == 'bed' and not item.get('space'):
+        result['pillow'] = True
     if pose != 'sit' or standing:
         return result
     # 只有在键盘或桌面前且手能触及时才建立手部约束。距离按世界轴占地计算。
@@ -66,6 +68,11 @@ def joints(spec):
     bones = dict(contact=(0.,0.,0.), pelvis=spine(.035), chest=spine(.30),
                  collar=spine(.505), neck=spine(.617), head=spine(.814),
                  crown=spine(.893, forward=-.015), hair=spine(.816, forward=-.067))
+    # 标准床枕面高于被面 7 厘米，后脑和颈部随枕头抬起，骨盆不移动。
+    if flat and spec.get('pillow'):
+        for key in ('head','hair','crown','neck'):
+            a,b,h = bones[key]
+            bones[key] = (a,b,h+(.04 if key == 'neck' else .092))
     for sign, side in ((-1, 'right'), (1, 'left')):
         work = spec.get('work') if pose == 'sit' else None
         holding = side in spec.get('occupied', ())
@@ -89,7 +96,7 @@ def joints(spec):
             length = math.dist(wrist, elbow)
             palm = tuple(w+.09*(w-e)/length for w,e in zip(wrist, elbow))
         for key, value in dict(root=spine(0, sign*.098), knee=knee, ankle=ankle, toe=toe,
-                               ear=spine(.829, sign*.139, .031), shoulder=spine(.51, sign*.206),
+                               ear=spine(.829, sign*.139, .123 if flat and spec.get('pillow') else .031), shoulder=spine(.51, sign*.206),
                                elbow=elbow, wrist=wrist, palm=palm).items():
             bones[side+'_'+key] = value
     return bones

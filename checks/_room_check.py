@@ -1030,6 +1030,15 @@ def check_contact_rig():
         assert holding['left_palm']!=body['left_palm'] and holding['right_palm']==body['right_palm']
         stand = frame(bench,'stand',(*pos[:2],'standing'),[piano])
         assert 'work' not in stand and stand['support']=='feet' and stand['anchor'][2]==0
+        from comm.room_guides import support_items, spatial_refs
+        layout = dict(items=[bench,piano,dict(kind='wardrobe',label='衣柜')])
+        local = support_items(rig,layout,'琴凳')
+        assert [x['kind'] for x in local]==['chair','piano']
+        assert spatial_refs(stand,layout,'琴凳') == []
+        spec = dict(rig,is_user=True,colors=(1,2,3),occupied=[],piano=True)
+        refs = spatial_refs(spec,layout,'琴凳',long_side=160)
+        assert refs == spatial_refs(spec,dict(items=[bench,piano]),'琴凳',long_side=160)
+        assert len(refs)==2 and refs[0][0]!=refs[1][0]
         bed = dict(kind='bed',rot=rot)
         flat = frame(bed,'lie',(*pos[:2],'bed'))
         assert flat['support']=='back' and flat['anchor'][2]==.55
@@ -1090,19 +1099,22 @@ def check_standee_references():
                 return gen.call_args.args[1], refs
 
             prompt, refs = request('user')
-            assert len(refs) == 1 and 'WHITE PLASTIC' in refs[0][1] and not library.called
+            assert len(refs) == 3 and 'WHITE PLASTIC' in refs[0][1] and not library.called
+            assert 'CONTACT ONLY' in refs[-2][1] and 'GEOMETRY ONLY' in refs[-1][1]
+            assert _decode_png_rgba(refs[-2][0]).shape == (640,640,4)
+            assert _decode_png_rgba(refs[-1][0]).shape == (448,448,4)
             assert 'blank' in prompt.lower() and '#707880' in prompt
             assert tuple(_decode_png_rgba(refs[0][0])[0,0,:3]) == (112,120,128)
             assert cache.standees[-1]['material'] == 'plastic-v1'
             prompt, refs = request(actor)
             assert 'WHITE MATTE PLASTIC' in prompt and 'No eyes, eyebrows, nose, mouth' in prompt and '#707880' in prompt
             assert 'REALISTIC HUMAN TEXTURE' not in prompt and 'VISIBLE CLOTHING ONLY:' in prompt
-            assert 'POSE + WHITE MATTE PLASTIC' in refs[0][1] and len(refs) == 2
+            assert 'POSE + WHITE MATTE PLASTIC' in refs[0][1] and len(refs) == 4
             assert tuple(_decode_png_rgba(refs[0][0])[0,0,:3]) == (112,120,128)
             assert refs[1][0] == photo and 'HAIR ONLY' in refs[1][1]
             assert all('blank' in label for _, label in refs)
             assert cache.standees[-1]['material'] == 'character-plastic-v2'
-            assert [raw for raw, _ in request(actor, url)[1]] == [refs[0][0], manual]
+            assert [raw for raw, _ in request(actor, url)[1]] == [refs[0][0], manual, refs[2][0], refs[3][0]]
             assert request('user', url)[1][1][0] == manual and library.call_count == 1
             assert not page._start_generate_standee(actor, reference_png='bad')['ok']
             page.comm.ai.task_profile.return_value = {'protocol':'openai', 'model':'offline'}

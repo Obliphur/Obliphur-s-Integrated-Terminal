@@ -1373,7 +1373,7 @@ class RoomPage(WebHostBase):
         def _worker():
             t0 = time.time()
             try:
-                # 生成阶段只输入单人参考；房间截图含头像、家具、文字，仅交给后续落点校准。
+                # 局部参考只含当前支撑与接触对象，不传全屋地图、其他角色或库存。
                 refs = []
                 prompt = base_prompt
                 if supports_refs:
@@ -1393,6 +1393,13 @@ class RoomPage(WebHostBase):
                             except OSError:
                                 pass
                     refs = references(spec, guide, selected, base_refs, history)
+                    if guide and pose != 'stand':
+                        from comm.room_guides import spatial_refs
+                        try:
+                            refs.extend(spatial_refs(spec, room['layout'], target_pos))
+                        except (ImportError, ValueError, ArithmeticError) as exc:
+                            if hasattr(self.comm, 'log'):
+                                self.comm.log(f'STANDEE spatial guide unavailable: {exc}')
                 fx, fy = spec["facing"]
                 view = "front" if fx + fy > 0 else "rear"
                 aim = "right" if fx - fy > 0 else "left"
@@ -1400,6 +1407,10 @@ class RoomPage(WebHostBase):
                            f"the figure's forward direction projects toward screen {aim}. "
                            "For a rear view do not turn the face back toward the camera."
                            " Keep one isolated full silhouette and a clean background for alpha extraction.")
+                if work := spec.get('work'):
+                    prompt += (f"\nSupport at {spec['anchor'][2]:.3f} m. Free hands rest on the invisible "
+                               f"{work['kind']} at {work['z']:.3f} m, reach {work['reach']:.3f} m. "
+                               "Keep held objects. Do not render the supporting furniture.")
                 if hasattr(self.comm, "log"):
                     self.comm.log(f"STANDEE material={material} pose={pose} refs={len(refs)} supported={supports_refs}")
 

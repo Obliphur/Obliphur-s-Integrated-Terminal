@@ -359,6 +359,23 @@ def placed_geometry(room, dropped):
     return result
 
 
+def furniture_boxes(items, skip=None):
+    """第一人称与局部姿态图共享同一套家具几何入口。"""
+    boxes = []
+    for i, it in enumerate(items):
+        k = it.get("kind")
+        if k == "wall" or it is skip:
+            continue
+        bottom = {"window": .18 if "落地" in _label(it) else .78, "board": 1.15}.get(k, 0.)
+        boxes.append((f"i{i}", _bounds(it), bottom, furniture_height(it)))
+        if k == "desk":
+            l, r, t, b = _bounds(it)
+            x, y = it["x"], it["y"]
+            boxes.append((f"book{i}", (x-.045, x+.035, y-.025, y+.032), .765, .79))
+            boxes.append((f"lamp{i}", (l+.032, l+.064, t+.02, t+.052), .765, 1.28))
+    return boxes
+
+
 def compute_viewer_pov(room: dict, user_pos: str, occupants: list[dict] | None = None,
                        gaze_target_id: str = "", aspect_ratio: str = "", dropped=(), *, viewer=None, view_mode="auto") -> dict:
     """仅输出当前镜头可见的部分。画外目标不参与默认镜头的选择。"""
@@ -497,18 +514,7 @@ def compute_viewer_pov(room: dict, user_pos: str, occupants: list[dict] | None =
     w, h = map(float, (aspect_ratio or "1:1").split(":"))
     slope = math.tan(math.radians(half_fov)) * w/h
     fov = math.degrees(2*math.atan(slope))
-    boxes = []
-    for i, it in enumerate(items):
-        k = it.get("kind")
-        if k == "wall" or (it is anchor and kind == "door"):
-            continue
-        bottom = {"window": .18 if "落地" in _label(it) else .78, "board": 1.15}.get(k, 0.)
-        boxes.append((f"i{i}", _bounds(it), bottom, furniture_height(it)))
-        if k == "desk":
-            l, r, t, b = _bounds(it)
-            x, y = it["x"], it["y"]
-            boxes.append((f"book{i}", (x-.045, x+.035, y-.025, y+.032), .765, .79))
-            boxes.append((f"lamp{i}", (l+.032, l+.064, t+.02, t+.052), .765, 1.28))
+    boxes = furniture_boxes(items, skip=anchor if kind == 'door' else None)
     for aid, (x, y, k) in actors.items():
         top = {"bed": 1.1, "chair": 1.3, "sofa": 1.2, "piano": 1.3}.get(k, 1.72)
         boxes.append(("a"+aid, (x-.04,x+.04,y-.04,y+.04), .45, top))

@@ -30,7 +30,7 @@ def guide_spec(store, actor, item, pose, *, point=None, items=()):
                 occupied=[side for side in ('left', 'right') if store.hand_state(actor, side) == 'in_hand'])
 
 
-def render_guide(spec, aspect=(3, 4), long_side=768):
+def render_guide(spec, aspect=(3, 4), long_side=768, *, furniture=(), layers=None):
     """等距正交投影。共用同一套带漫反射光照的塑料简模。"""
     import numpy as np
     from .comm_visuals import _encode_png_rgba
@@ -91,6 +91,9 @@ def render_guide(spec, aspect=(3, 4), long_side=768):
             for color, corners in book_panels(spec['books'][side]):
                 points = [palm + v(u, d*cos-h*sin, d*sin+h*cos) + .027*trunk for u,d,h in corners]
                 panels.append((np.array(points) @ camera.T, color))
+    if furniture:
+        from .room_guides import projected_parts
+        panels.extend(projected_parts(spec, furniture, camera))
     # 边界按投影椭圆计算，避免躺姿被画布裁脚。按前表面深度解遮挡。
     width, height = [round(long_side*x/max(aspect)) for x in aspect]
     lo = np.min([p[:2]-np.sqrt(np.diag(m)[:2]) for p,m,_ in shapes],axis=0)
@@ -138,9 +141,13 @@ def render_guide(spec, aspect=(3, 4), long_side=768):
             local = (np.stack((x,y), axis=-1) - xy[0]) / scale @ np.linalg.inv(axes[:2]).T
             z = start[2] + local @ axes[2]
             tile = depth[y0:y1,x0:x1]
-            hit = ((local >= 0) & (local <= 1)).all(axis=-1) & (z > tile)
+            # 共面时由较晚绘制的上层面覆盖下层（例如床单/床垫的床尾）。
+            hit = ((local >= 0) & (local <= 1)).all(axis=-1) & (z >= tile-1e-8)
             tile[hit] = z[hit]
             pixels[y0:y1,x0:x1,:3][hit] = np.array([color>>16, color>>8 & 255, color & 255])*shade
+    if layers is not None:
+        layers.update(depth=depth, origin=origin, scale=scale, camera=camera,
+                      points={k: (camera @ p)[:2]*scale+origin for k,p in bones.items()})
     return _encode_png_rgba(pixels)
 
 
