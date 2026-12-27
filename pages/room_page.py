@@ -2067,12 +2067,14 @@ class RoomPage(WebHostBase):
         self._update_busy_label(names)
         summon = (trigger_reason == "summon")
         user_obs = trigger_reason in ("user", "direct")
+        observed_revision = self.store.action_revision
 
         def work():
             try:
                 fn = self.comm.remote_chat if profile.get("kind") == "device" and callable(self.comm.remote_chat) else self.comm.chat_fn
                 reply = fn(profile, system, msgs, max_tokens=1200, temperature=0.85, timeout=90.0, cache=True)
                 parsed = parse_actor_reply(reply, set(occ_ids), set(self.store.rooms.keys()), default_target="user")
+                parsed["_observed_revision"] = observed_revision
                 self._schedule_ui(lambda: self._finish_actor_reply(
                     room_id, actor_id, parsed, "", summon=summon, generation=generation,
                     user_observed=user_obs, chain_depth=chain_depth))
@@ -2115,22 +2117,40 @@ class RoomPage(WebHostBase):
         names = self._persona_names()
         actor_name = names.get(actor_id, actor_id)
         room_id = self.store.occupants.get(actor_id) or room_id
+        from comm.room_actor_actions import execute, proposal
+        request = proposal(parsed, actor_id)
+        if request:
+            method, intent = request
+            if "_observed_revision" in parsed:
+                intent = dict(intent, expected_revision=parsed["_observed_revision"])
+            receipt = execute(self.store, room_id, actor_id, method, intent)
+            if (receipt["code"] == "CONSENT_REQUIRED" and receipt["changes"].get("confirm_by") == "user"
+                    and self._visible):
+                plan = receipt["changes"]
+                if method == "object_action":
+                    text = f"{actor_name} 想把「{self.store.objects[intent['item_id']]['name']}」递给你。接受吗？"
+                else:
+                    catalog = self.store.clothing_catalog()
+                    keys = plan.get("added", []) + plan.get("removed", []) or [intent.get("item_id")]
+                    items = "、".join(catalog[k]["name"] for k in keys if k in catalog)
+                    op = {"wear": "穿上", "remove": "脱下", "open": "敞开", "close": "扣好",
+                          "coverage": "调整遮盖", "modifier": "整理"}.get(intent["action"], "换装")
+                    text = f"{actor_name} 想帮你{op}「{items}」。同意吗？"
+                deadline = time.monotonic() + 60
+                accepted = win32_dialogs.msg_confirm(text, title="小屋互动", danger=True, parent=self.winfo_toplevel())
+                receipt = execute(self.store, room_id, actor_id, method,
+                                  dict(intent, expected_revision=receipt["revision"]),
+                                  confirm=lambda who, changes: (accepted and who == "user" and changes == plan
+                                                                and time.monotonic() <= deadline))
+            # 只采用执行器在事务中生成的完成叙述。提案夹带的台词、移动和印象不落盘。
+            if not receipt["ok"]:
+                self.store.append_log(room_id, "sys", "系统", [actor_id], "sys",
+                                      "操作未执行：" + receipt["message"])
+            self._start_next_actor_reply()
+            self.refresh()
+            return receipt
         self.store.update_impressions(actor_id, parsed.get("impressions"),
                                       set(self.store.occupants_in(room_id)))
-
-        clothing = parsed.get("clothing")
-        if isinstance(parsed.get("package"), dict):
-            err = self.store.change_package(room_id, actor_id, parsed["package"])
-            if err:
-                self.store.append_log(room_id, "sys", "系统", [actor_id], "sys", f"包裹操作失败：{err}")
-        if isinstance(clothing, dict):
-            target_id = str(clothing.get("target_id") or actor_id)
-            err = self.store.clothing_action(room_id, actor_id, dict(
-                target_id=target_id, item_id=str(clothing.get("item_id") or ""),
-                action=str(clothing.get("action") or ""), hand=str(clothing.get("hand") or ""),
-                wardrobe_room_id=str(clothing.get("wardrobe_room_id") or "")))["message"]
-            if err:
-                self.store.append_log(room_id, "sys", "系统", ["all"], "sys", f"衣物操作未执行：{err}")
 
         # 被隔房叫到名字：先走过去，之后说的话就落在走进去的那个房间里
         if summon:
@@ -2140,20 +2160,6 @@ class RoomPage(WebHostBase):
                 self.store.enter_room(actor_id, move_to, actor_name, bring_ids=bring, name_map=names)
                 room_id = self.store.occupants.get(actor_id) or room_id
                 parsed["move_to"] = None
-
-        for change in parsed.get("clothing_modifiers") or []:
-            hand = str(change.get("hand") or "").strip().lower() or self.store._clothing_hand(actor_id)
-            self.store.change_clothing_modifier(
-                room_id, actor_id, str(change.get("target_id") or ""),
-                str(change.get("item_id") or ""), str(change.get("operation") or ""),
-                str(change.get("modifier") or ""), hand=hand,
-            )
-        for change in parsed.get("clothing_coverage") or []:
-            hand = str(change.get("hand") or "").strip().lower() or self.store._clothing_hand(actor_id)
-            self.store.change_clothing_coverage(
-                room_id, actor_id, str(change.get("target_id") or ""),
-                str(change.get("item_id") or ""), str(change.get("coverage") or ""), hand=hand,
-            )
 
         # 1. 束缚/牵手：角色与用户是对等实体，动作按同一套规则结算
         bind = parsed.get("bind_hands")
@@ -2245,9 +2251,6 @@ class RoomPage(WebHostBase):
         # 7. 从内部锁门 / 开门
         if parsed.get("lock_door") is not None:
             self.store.set_room_lock(room_id, actor_id, bool(parsed["lock_door"]), actor_name)
-
-        if item_id := parsed.get("wardrobe_item_id"):
-            self.store.change_at_wardrobe(room_id, actor_id, actor_id, item_id)
 
         # NPC 间连锁接话：点名 / 互动 / 敲门 / 隔门说话 / 大声呼喊，带深度上限与冷却防死循环
         if chain_depth < self._MAX_CHAIN_DEPTH:

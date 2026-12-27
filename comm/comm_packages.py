@@ -34,7 +34,7 @@ class PackageMixin:
         rows = [f"{package['id']}={package['name']}（" +
                 ("你获得的包裹；" if package.get('owner') == actor_id else "") +
                 (f"衣柜 {package.get('room_id')}" if package['state'] == 'wardrobe'
-                 else "你随身携带") + "）" for package in self.packages_for(actor_id)]
+                 else "你随身携带") + "）" for package in self.packages_for(actor_id, self.occupants.get(actor_id))]
         return ("\n衣物包裹（未拆封，衣柜第三页）：" + ("；".join(rows) or "无") +
                 '\n可用 package={"action":"take|store|open|give|pack",'
                 '"package_id":"包裹 id","wardrobe_room_id":"衣柜房间 id",'

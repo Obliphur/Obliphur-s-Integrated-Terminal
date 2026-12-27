@@ -75,6 +75,11 @@ def menu(store, actor, rid, names):
         for x in item['slots']:
             sid, fid = x['id'], item['id']
             slot = dict(id=sid, type=x['type'])
+            if x['type'] in ('support', 'contain'):
+                slot['full'] = sum(1 for obj in store.objects.values()
+                                   if obj['location'].get('room_id') == rid
+                                   and obj['location'].get('furniture_id') == fid
+                                   and obj['location'].get('slot_id') == sid) >= x['capacity']
             if x['type'] == 'seat':
                 slot['busy'] = any(v['room_id'] == rid and v['furniture_id'] == fid and v['slot_id'] == sid
                                    and seat_point(store, a) for a, v in store.seats.items())

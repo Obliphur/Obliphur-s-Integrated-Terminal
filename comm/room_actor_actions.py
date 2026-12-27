@@ -1,0 +1,69 @@
+"""小屋人设只提交意图。以执行器的回执和日志为准，不发布预写的结果。"""
+import json
+from .room_objects import menu
+
+
+def options(store, actor, rid, names):
+    """只列出本人的可达物品、附近操作点与可执行参数。"""
+    view = menu(store, actor, rid, names)
+    actions = []
+    nearby = [(f, slot) for f in view['furniture'] if f['near'] for slot in f['slots']]
+    free = sum(store.hand_state(actor, side) == 'free' and not any(
+        a.get('hand') in (side, 'both') for a in store.pending_of(actor)) for side in ('left', 'right'))
+    if view['seated']:
+        actions.append(dict(action='stand'))
+    for f, slot in nearby:
+        if (slot['type'] == 'switch' and free) or (slot['type'] == 'seat' and not slot['busy']):
+            actions.append(dict(action='switch' if slot['type'] == 'switch' else 'sit',
+                                furniture_id=f['id'], slot_id=slot['id']))
+    for item in view['items']:
+        key = item['id']
+        held = item['state'] == 'in_hand'
+        if not held and free < store.objects[key].get('hands', 1):
+            continue
+        actions.append(dict(action='carry' if held else 'take', item_id=key))
+        if held or item['state'] == 'carried':
+            actions.append(dict(action='drop', item_id=key))
+            for f, slot in nearby:
+                if slot['type'] in ('support', 'contain') and not slot['full']:
+                    actions.append(dict(action='put', item_id=key, furniture_id=f['id'], slot_id=slot['id']))
+            if any(a['id'] == 'user' for a in view['people']):
+                actions.append(dict(action='give', item_id=key, target_id='user'))
+    return json.dumps(dict(items=view['items'], actions=actions), ensure_ascii=False, separators=(',', ':'))
+
+
+def object_intent(raw):
+    if not isinstance(raw, dict) or not any(raw.values()):
+        return None
+    return {field: str(raw.get(field) or '').strip()[:80] for field in
+            ('action', 'item_id', 'furniture_id', 'slot_id', 'target_id', 'container_id', 'hand')}
+
+
+def proposal(parsed, actor):
+    """一次回合只规划一次库存变化，防止后半段失败造成部分执行。"""
+    if parsed.get('object_action'):
+        return 'object_action', object_intent(parsed['object_action'])
+    if parsed.get('clothing'):
+        return 'clothing_action', parsed['clothing']
+    if parsed.get('wardrobe_item_id'):
+        return 'clothing_action', dict(action='toggle', target_id=actor, item_id=parsed['wardrobe_item_id'])
+    for field, action in (('clothing_modifiers', 'modifier'), ('clothing_coverage', 'coverage')):
+        if parsed.get(field):
+            return 'clothing_action', dict(parsed[field][0], action=action)
+    if parsed.get('package'):
+        return 'package', parsed['package']
+    return None
+
+
+def execute(store, rid, actor, method, intent, **context):
+    if method == 'package':
+        if intent.get('expected_revision', store.action_revision) != store.action_revision:
+            return dict(ok=False, code='STALE_STATE', message='房间状态已变化')
+        if (intent.get('wardrobe_room_id') or rid) != rid:
+            error = '当前无法取用'
+        else:
+            error = store.change_package(rid, actor, intent)
+        return dict(ok=not error, code='ITEM_UNREACHABLE' if error else 'OK', message=error)
+    if method not in ('object_action', 'clothing_action'):
+        raise ValueError('未知小屋意图')
+    return getattr(store, method)(rid, actor, intent, new_turn=True, **context)

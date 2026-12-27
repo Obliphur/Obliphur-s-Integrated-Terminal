@@ -463,8 +463,72 @@ def check_object_page():
         assert RoomStore(tmp).objects[key]['location']['holder'] == other
 
 
+def check_actor_receipt():
+    """T17：失败的取物提案不能将预写的成功叙述、动作或印象带进小屋。"""
+    from comm.comm_snapshot import build_snapshot_plan
+    with tempfile.TemporaryDirectory() as tmp:
+        s = RoomStore(tmp)
+        actor = 'Claudia.txt'
+        s.sync_personas([(actor, 'Claudia')])
+        rid = 'my_home'
+        s.occupants[actor] = rid
+        s.positions[actor] = '墙边'
+        names = {'user': '我', actor: 'Claudia'}
+        s.objects['remote'] = dict(id='remote', name='隔壁的蓝皮书', template='book', owner='user',
+                                   location=dict(state='dropped', room_id='lounge', position='墙边'))
+        s.objects['here'] = dict(id='here', name='同位置的红皮书', template='book', owner='user',
+                                 location=dict(state='dropped', room_id=rid, position='墙边'))
+        system, msgs = build_actor_turn_prompt('你是 Claudia', s, s.rooms[rid], actor, 'Claudia', names, [],
+                                               extra_note='检查衣柜')
+        assert '隔壁的蓝皮书' not in str(msgs) and '同位置的红皮书' in str(msgs)
+        assert 'claudia_black_bodice' not in str(msgs)
+        assert 'object_action' in system and '从任意衣柜' not in system
+        page = object.__new__(RoomPage)
+        page.store = s
+        page._destroyed = False
+        page._actor_request_generation = {}
+        page._busy_actors = set()
+        page._persona_names = lambda: names
+        page._start_next_actor_reply = MagicMock()
+        page.refresh = MagicMock()
+        page.comm = None
+        before = build_snapshot_plan(s, names, light_phase='day')
+
+        def propose(key):
+            raw = dict(object_action=dict(action='take', item_id=key, actor_id='user', management=True),
+                       speech='我已经拿到书了', action='翻开蓝皮书', position='书架',
+                       impressions={'Gemina.txt': '已经拿到书了'})
+            parsed = parse_actor_reply(json.dumps(raw), set(names))
+            return page._finish_actor_reply(rid, actor, parsed, '', chain_depth=page._MAX_CHAIN_DEPTH)
+
+        receipt = propose('remote')
+        assert not receipt['ok'] and receipt['code'] == 'ITEM_UNREACHABLE'
+        assert '未执行' in s.logs[-1]['text'] and s.logs[-1]['targets'] == [actor]
+        assert '已经拿到' not in str(s.logs) and '翻开蓝皮书' not in str(s.logs)
+        assert s.position_of(actor) == '墙边' and s.objects['remote']['location']['state'] == 'dropped'
+        after = build_snapshot_plan(s, names, light_phase='day')
+        assert before['signature'] == after['signature'] and '隔壁的蓝皮书' not in after['prompt']
+        assert propose('here')['ok']
+        assert s.objects['here']['location']['holder'] == actor
+        assert '同位置的红皮书' in s.logs[-1]['text'] and '已经拿到' not in str(s.logs)
+        assert RoomStore(tmp).hand_state(actor, 'right') == 'in_hand'
+        s.positions['user'] = '墙边'
+        page._visible = True
+        page.winfo_toplevel = lambda: None
+        transfer = dict(object_action=dict(action='give', item_id='here', target_id='user'))
+        with patch('pages.room_page.win32_dialogs.msg_confirm', return_value=False):
+            assert page._finish_actor_reply(rid, actor, transfer, '')['code'] == 'CONSENT_DECLINED'
+        with patch('pages.room_page.win32_dialogs.msg_confirm', side_effect=lambda *a, **kw: s.save() or True):
+            assert page._finish_actor_reply(rid, actor, transfer, '')['code'] == 'STALE_STATE'
+        assert s.objects['here']['location']['holder'] == actor
+        with patch('pages.room_page.win32_dialogs.msg_confirm', return_value=True):
+            assert page._finish_actor_reply(rid, actor, transfer, '')['ok']
+        assert s.objects['here']['location']['holder'] == 'user'
+
+
 def main():
     check_room_navigation()
+    check_actor_receipt()
     check_object_page()
     check_room_objects()
     check_room_migration()
