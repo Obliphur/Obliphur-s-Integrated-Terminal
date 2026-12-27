@@ -1885,6 +1885,77 @@ def check_daily_appearance():
         assert appearance('custom.txt', before) is None
 
 
+def check_iso_cutaway(layout):
+    """直接重放 SVG；统计同件家具内部和相邻家具间较近面被覆盖的采样点。"""
+    import subprocess
+    from pages.room_scene import SCENE_JS
+    # 仅在测试副本中暴露深度查询，读取实际绘制顺序，不使用真实房间文件。
+    script = SCENE_JS.replace('window.RoomScene = {', 'window.RoomScene = {furnitureDepth,')
+    js = 'global.window={};const layout='+json.dumps(layout)+';'+script+r"""
+const assert=require('node:assert/strict');
+const {iso,floorPoint,furnitureDepth}=window.RoomScene;
+function node(ns,tag){
+  return {tag:tag||ns,attrs:{},children:[],dataset:{},style:{},events:{},
+    classList:{add(){},remove(){}},querySelector(){return null},querySelectorAll(){return []},
+    appendChild(n){this.children.push(n);this.lastChild=n},append(...args){args.forEach(n=>this.appendChild(n))},
+    setAttribute(k,v){assert(!/NaN|Infinity/.test(v));this.attrs[k]=v},addEventListener(k,f){this.events[k]=f}};
+}
+global.document={createElement:node,createElementNS:node};
+function points(n){return n.attrs.points.split(' ').map(p=>p.split(',').map(Number))}
+function depthErrors(boxes){
+  const w=684,h=516,front=new Float32Array(w*h).fill(-Infinity),last=front.slice();
+  for(const box of boxes){
+    const depth=furnitureDepth([box],68-410,12-164,w,h,1);
+    for(let i=0;i<depth.length;i++)if(Number.isFinite(depth[i])){
+      front[i]=Math.max(front[i],depth[i]);last[i]=depth[i];
+    }
+  }
+  let wrong=0;
+  for(let i=0;i<front.length;i++)if(front[i]-last[i]>1)wrong++;
+  return wrong;
+}
+// 两个不相交但投影重叠的实体：反序绘制必须能被检测出来。
+const far=[.21,.35,.21,.35,0,92],near=[.36,.5,.36,.5,0,75];
+assert.equal(depthErrors([far,near]),0);assert(depthErrors([near,far])>100);
+const state={room:{id:'fixture'},layout,occupants:[],doors:[{locked:true,listening:true}]};
+const before=JSON.stringify(state),samples=[];
+for(let q=0;q<4;q++){
+  const stage=node(),view=RoomView.scene(state,q);
+  window.RoomScene.render(stage,state,{mode:'iso',quarter:q});
+  const layers=stage.children[0].children,layer=key=>layers.find(n=>n.attrs.class===key);
+  const groups=[...layer('rs-wall-openings').children,...layer('rs-furniture').children];
+  const item=kind=>view.layout.items.find(it=>it.kind===kind);
+  const group=kind=>groups.find(n=>n.attrs['data-token']===item(kind).token);
+  for(const kind of ['window','door','board','bed','piano','chair','desk','wardrobe','bookshelf']){
+    assert.equal(typeof group(kind)?.events.click,'function',kind+' missing at '+q);
+  }
+  const boxes=group('bed')._depthBoxes;
+  assert(boxes.length>12);
+  const door=item('door');
+  assert.equal(door.wall,['west','north','east','south'][q]);
+  const doorGroup=group('door');
+  const sill=doorGroup.children.find(n=>n.attrs.class==='rs-threshold') ||
+    doorGroup.children.filter(n=>n.tag==='polygon')[q===0?2:q===1?1:0];
+  const [a,b,,d]=points(sill);
+  const width=Math.abs((q===2?d[0]:b[0])-a[0])/320;
+  const rug=layer('rs-shell').children.find(n=>n.attrs.opacity==='0.92');
+  const [r,,s]=points(rug),[x,y]=floorPoint((r[0]+s[0])/2,(r[1]+s[1])/2+.5);
+  const [u,v]=RoomView.turn(q,[.45,.58]);
+  samples.push([depthErrors(boxes),Number(width.toFixed(3)),Math.hypot(x-u,y-v)<.001]);
+}
+assert.equal(JSON.stringify(state),before);
+// 逐批收紧上限：记录旧缺陷的规模，不要求修复后仍出现错误。
+const maxErrors=[600,3100,4600,2400];
+samples.forEach(([errors,width,aligned],q)=>{
+  assert(errors<=maxErrors[q],JSON.stringify(samples));
+  assert(width>=(q < 2 ? .144 : .084),JSON.stringify(samples));
+  if(q===0)assert(aligned);
+});
+if(process.env.OIT_ISO_REPORT)console.log('iso [depth conflicts, door width, rug aligned]',samples);
+"""
+    subprocess.run(['node'],input=js.encode(),check=True)
+
+
 def check_room_camera():
     import json
     import shutil
@@ -1909,6 +1980,7 @@ def check_room_camera():
         assert render_perspective(plan['perspective'], plan['phase'], plan['lamp']).startswith(b'\x89PNG')
     if not shutil.which('node'):
         return
+    check_iso_cutaway(layout)
     script = _ROOM_HTML.split('<script>')[1].split('</script>')[0]
     subprocess.run(['node','--check'], input=(SCENE_JS+'\n'+script).encode(), check=True)
     meter = script[script.index("const roomMeter="):script.index("function drawRoomScene(")]
