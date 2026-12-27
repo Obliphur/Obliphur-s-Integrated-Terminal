@@ -1474,7 +1474,7 @@ class RoomPage(WebHostBase):
                             layout_sig=layout_sig,
                         )
                     if hasattr(self.comm, "log"):
-                        self.comm.log(f"STANDEE ok {tname} {time.time() - t0:.1f}s cutout={did_cutout} offset={offset} extra_len={len(extra_note)} prompt_len={len(prompt)}")
+                        self.comm.log(f"STANDEE ok {tname} {time.time() - t0:.1f}s cutout={did_cutout} offset={offset.get('reason')} extra_len={len(extra_note)} prompt_len={len(prompt)}")
                 except Exception as exc:
                     toast.warn(tr("立牌保存失败：{err}", err=str(exc)))
                     self.refresh()

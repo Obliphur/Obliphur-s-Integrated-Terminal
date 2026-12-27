@@ -91,4 +91,52 @@ def align_offset(spec, png, fallback):
     return dict(fallback,scale=round(float(scale),5), flip_x=bool(flip),
                 offset_x=round((.5-u)*w*fit*scale*(-1 if flip else 1),4),
                 offset_y=round((1-v)*h*fit*scale-6,4), z_bias=0.,
-                anchor=spec['support'], reason='本地骨架配准 %.0f%%' % (match['confidence']*100))
+                anchor=spec['support'], reason='本地骨架配准 %.0f%%' % (match['confidence']*100),
+                depth_v1=depth_field(image,match,scale))
+
+
+def depth_field(image, match, scale):
+    """把骨架前表面映射到 SVG 76×96 框内，按屏幕方向存储，不破坏原始透明图。
+
+    字节 0 为轮廓外，128 为支撑点的水平深度；一个单位对应 (x+y)*320 的一像素。
+    不保存相机/房间坐标，换座时可以在新位置重新遮挡。
+    """
+    from base64 import b64encode
+    import numpy as np
+    h,w = image.shape[:2]
+    fit = min(96/h,76/w)
+    x0,y0,x1,y1 = match['box']
+    l,t,r,b = match['bounds']
+    sx,sy = np.meshgrid((np.arange(114)+.5)/1.5-38,(np.arange(144)+.5)/1.5-96)
+    flip = match['flip']
+    ix = w/2 + (-sx if flip else sx)/fit
+    iy = h+sy/fit
+    mask = (ix>=0)&(ix<w)&(iy>=0)&(iy<h)
+    mask &= image[iy.astype(int).clip(0,h-1),ix.astype(int).clip(0,w-1),3]>40
+    u,v = (ix-x0)/(x1-x0),(iy-y0)/(y1-y0)
+    if flip:
+        u = 1-u
+    layers = match['layers']
+    z = layers['depth']
+    ref_x = (l+u*(r-l)).astype(int).clip(l,r-1)
+    ref_y = (t+v*(b-t)).astype(int).clip(t,b-1)
+    front = z[ref_y,ref_x]
+    # 衣摆、蓬松头发超出简模时，优先沿用同一行最近的身体深度。
+    for row in np.flatnonzero((mask & ~np.isfinite(front)).any(axis=1)):
+        missing = mask[row] & ~np.isfinite(front[row])
+        line = z[ref_y[row,0]]
+        valid = np.flatnonzero(np.isfinite(line))
+        if valid.size:
+            front[row,missing] = np.interp(ref_x[row,missing], valid, line[valid])
+    front[~np.isfinite(front)] = 0
+    # 摄像机的竖直投影和朝向投影反变换为沿地面的距离。
+    dy = ((iy/h)-match['points']['contact'][1])*h*fit*scale
+    pixels_per_metre = (y1-y0)*fit*scale*layers['scale']/(b-t)
+    sin = 168/320
+    delta = sin*dy+(1-sin**2)**.5*front*pixels_per_metre
+    # 轻微扩张轮廓，避免亚像素边缘透出座面。透明区仍由原始 alpha 决定。
+    field = np.where(mask,np.clip(np.rint(delta)+128,1,255),0).astype('uint8')
+    edge = np.pad(field,1)
+    outer = np.maximum.reduce([edge[1:-1,:-2],edge[1:-1,2:],edge[2:,1:-1],edge[:-2,1:-1]])
+    field[~mask] = outer[~mask]
+    return b64encode(field.tobytes()).decode('ascii')

@@ -1211,6 +1211,9 @@ class RoomVisualStore:
         off = dict(DEFAULT_STANDEE_OFFSET)
         if isinstance(offset, dict):
             off.update({k: v for k, v in offset.items() if k in off})
+            depth = offset.get('depth_v1')
+            if isinstance(depth, str) and len(depth) == 21888:
+                off['depth_v1'] = depth
         entry = {
             "id": uuid.uuid4().hex[:12],
             "room_id": str(room_id or ""),

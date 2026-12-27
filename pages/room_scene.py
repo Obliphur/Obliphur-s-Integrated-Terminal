@@ -397,6 +397,7 @@ SCENE_JS = r"""
 
   function drawIsoBox(g, x0, y0, x1, y1, z0, z1, fills, pal, opts) {
     const o = opts || {};
+    if (g._depthBoxes) g._depthBoxes.push([x0,x1,y0,y1,z0,z1]);
     const sw = o.sw !== undefined ? o.sw : 0.9;
     const stroke = o.stroke !== undefined ? o.stroke : pal.stroke;
     const cls = o.outline ? "rs-outline" : null;
@@ -1423,7 +1424,59 @@ SCENE_JS = r"""
     return out;
   }
 
-  function drawOverlayActorsAndDrops(svg, state, pal, mode, callbacks) {
+  // 正交射线：固定屏幕 (u,v) 时，X-Y=u，Z=(X+Y)*hh/hw-v。
+  // 用实际画出的家具盒体求射线最前交点，深度单位为 (X+Y)，不依赖对象画序。
+  function furnitureDepth(boxes, x, y, width, height, step) {
+    const map = new Float32Array(width * height).fill(-Infinity);
+    const ratio = ISO.hh / ISO.hw;
+    for (const [a,b,c,d,z0,z1] of boxes) {
+      const x0 = a*ISO.hw, x1 = b*ISO.hw, y0 = c*ISO.hw, y1 = d*ISO.hw;
+      const left = Math.max(0, Math.ceil((x0-y1-x)/step - .5));
+      const right = Math.min(width, Math.floor((x1-y0-x)/step - .5)+1);
+      if (left >= right) continue;
+      const top = Math.max(0, Math.ceil(((x0+y0)*ratio-z1-y)/step - .5));
+      const bottom = Math.min(height, Math.floor(((x1+y1)*ratio-z0-y)/step - .5)+1);
+      for (let row=top; row<bottom; ++row) {
+        const v = y+(row+.5)*step, near = (v+z1)/ratio, far = (v+z0)/ratio;
+        for (let col=left; col<right; ++col) {
+          const u = x+(col+.5)*step;
+          const lo = Math.max(2*x0-u,2*y0+u,far), hi = Math.min(2*x1-u,2*y1+u,near);
+          const k = row*width+col;
+          if (hi >= lo && hi > map[k]) map[k] = hi;
+        }
+      }
+    }
+    return map;
+  }
+
+  function standeeMask(boxes, actor, sp, scale) {
+    const off = actor.standee_offset, depth = off?.depth_v1;
+    if (!actor.anchor || actor.standee_cutout === false || typeof depth !== 'string' || depth.length !== 21888 || !boxes.length) return '';
+    let body;
+    try { body = atob(depth); } catch { return ''; }
+    const w=114, h=144, step=scale/1.5;
+    if (body.length !== w*h) return '';
+    const dx=Number(off.offset_x||0)-38*scale, dy=Number(off.offset_y||0)+6-96*scale;
+    const z = furnitureDepth(boxes, sp[0]+dx-ISO.ox, sp[1]+dy-ISO.oy, w,h,step);
+    const base = (actor.anchor.x + actor.anchor.y)*ISO.hw;
+    let hidden=0, total=0, path='';
+    for (let y=0; y<h; ++y) {
+      let start=0;
+      for (let x=0; x<=w; ++x) {
+        const k=y*w+x, d=x<w ? body.charCodeAt(k) : 0;
+        if (d) total++;
+        if (x===w || (d && z[k]>base+d-128+1.5)) {
+          if (x<w) hidden++;
+          if (start<x) path+='M'+start+' '+y+'h'+(x-start)+'v1H'+start+'Z';
+          start=x+1;
+        }
+      }
+    }
+    // 只遮去确实被挡住的区域。姓名签和交互点仍保留，绝不将人物推离座面。
+    return total && hidden ? path : '';
+  }
+
+  function drawOverlayActorsAndDrops(svg, state, pal, mode, callbacks, depthBoxes=[]) {
     const layoutItems = (state.layout && Array.isArray(state.layout.items)) ? state.layout.items : [];
     const proj = (nx, ny, nz) => mode === "plan" ? pl(nx, ny) : iso(nx, ny, nz || 0);
 
@@ -1571,9 +1624,17 @@ SCENE_JS = r"""
         const sh = 96 * sc;
         const sw = 76 * sc;
         labelTopOffset = Math.min(-58, oy - sh - 18);
+        const mask = standeeMask(depthBoxes,a,sp,sc);
+        let parent = ag;
+        if (mask) {
+          const clipId = 'rs-depth-' + (uidCounter++);
+          const cp = el('clipPath', {id:clipId, clipPathUnits:'userSpaceOnUse'}, defsNode);
+          el('path', {d:mask, transform:'translate('+(ox-sw*.5)+' '+(oy-sh+6)+') scale('+(sc/1.5)+')'}, cp);
+          parent = el('g', {'clip-path':'url(#'+clipId+')',class:'rs-depth-mask'}, ag);
+        }
         const imgG = el("g", {
           transform: `translate(${ox.toFixed(1)}, ${oy.toFixed(1)})` + (flip ? " scale(-1,1)" : ""),
-        }, ag);
+        }, parent);
         el("image", {
           href: a.standee_url,
           x: (-sw * 0.5).toFixed(1),
@@ -1739,9 +1800,11 @@ SCENE_JS = r"""
 
     // 家具按 x + y 画家算法严格深度排序，高家具靠背墙零遮挡
     floorFurn.sort((a, b) => (a.x + a.y) - (b.x + b.y));
+    const depthBoxes = [];
     const furnLayer = el("g", { class: "rs-furniture" }, svg);
     for (const it of floorFurn) {
       const g = el("g", { class: "rs-item", tabindex: "0", "data-token": it.token }, furnLayer);
+      if (it.space?.material !== 'glass') g._depthBoxes = depthBoxes;
       drawFurnitureIso(g, it, pal, state, idPrefix);
       if (state.highlight_token && (it.token === state.highlight_token || it.label === state.highlight_token)) {
         const b = boundsOf(it);
@@ -1769,7 +1832,7 @@ SCENE_JS = r"""
       }, shadeLayer);
     }
 
-    drawOverlayActorsAndDrops(svg, state, pal, "iso", callbacks);
+    drawOverlayActorsAndDrops(svg, state, pal, "iso", callbacks, depthBoxes);
   }
 
   let uidCounter = 1;

@@ -1024,6 +1024,9 @@ def check_standee_alignment():
                 sample=np.pad(im[:,::-1] if flip else im,((40,2),(4,26),(0,0)))
                 a=align_offset(spec,_encode_png_rgba(sample),{})
                 assert a, pose
+                import base64
+                depth = np.frombuffer(base64.b64decode(a['depth_v1']),np.uint8).reshape(144,114)
+                assert np.count_nonzero(depth)>100 and depth.max()>128 and depth.min()==0
                 h,w=sample.shape[:2]
                 fit = min(96/h,76/w)*a['scale']
                 px = 4+(319 if flip else 0)
@@ -1032,6 +1035,15 @@ def check_standee_alignment():
                 yy=a['offset_y']+6+(py+layers['origin'][1]-h)*fit
                 assert abs(xx)<1 and abs(yy)<1 and a['flip_x']==flip, (pose,rot,flip,a)
     assert align_offset(spec,b'not png',{'fallback':True})=={'fallback':True}
+    from comm.comm_visuals import RoomVisualStore
+    with tempfile.TemporaryDirectory() as tmp:
+        cache = RoomVisualStore(tmp)
+        args = ('room','user','床','lie','clothes','day')
+        cache.save_standee(*args, png, offset=a, cutout=True)
+        key = ('room','user','lie','clothes','day')
+        assert RoomVisualStore(tmp).match_standee(*key,position='床')['offset']['depth_v1']==a['depth_v1']
+        cache.save_standee(*args, png, offset={'depth_v1':'bad'})
+        assert 'depth_v1' not in RoomVisualStore(tmp).match_standee(*key,position='床')['offset']
 
 
 def check_contact_rig():
