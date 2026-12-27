@@ -847,25 +847,55 @@ DEFAULT_STANDEE_OFFSET = {
 }
 
 
-def standee_pose_key(kind, position, activity):
-    """座面立牌单独换版，避免沿用旧站姿或跨灯光派生。"""
+_POSE_HINTS = {
+    "sit": "MANDATORY SEATED POSE, hips and knees bent about 90 degrees, thighs forward and lower legs down.",
+    "lean": "SEATED LEANING BACK, pelvis supported, torso tilted slightly back, bent knees.",
+    "recline": "SEMI-RECLINED, back tilted far back, pelvis supported, legs stretched forward.",
+    "lie": "LYING FLAT, head, torso and feet aligned horizontally along the support, legs extended.",
+}
+
+
+def standee_pose(item, kind, mode="auto"):
+    """与第一人称共用可用姿势及默认值，满员后分流到地面的角色保持站立。"""
+    if kind == "standing":
+        return "stand"
+    return choice(spatial_item(item or {}), mode)[0]
+
+
+def standee_pose_key(kind, position, activity, pose):
     if kind == "standing":
         return "standing"
-    pose = pose_bucket(position, activity)
-    return f"seat2:{kind}:{pose}" if kind in ("chair", "sofa") else pose
+    return f"pose3:{kind}:{pose}:{pose_bucket(position, activity)}"
 
 
-def build_offset_prompt(room: dict, actor_name: str, position: str, activity: str, angle_hint: str, *, anchor=None) -> str:
+def standee_hint(item, pose, fallback):
+    if pose == "stand":
+        if item and item.get("kind") == "custom":
+            return "Standing on the floor beside the object, isometric three-quarter view."
+        return fallback
+    item = spatial_item(item)
+    direction = {(0, 1): "south", (-1, 0): "west", (0, -1): "north", (1, 0): "east"}[furniture_direction(item)]
+    if item.get("kind") == "piano":
+        return _POSE_HINTS[pose] + " Facing the piano keyboard, isometric side-rear view."
+    return (f"{_POSE_HINTS[pose]} Invisible support at {surface(item):.2f} m above floor. "
+            f"Legs point {direction} in room coordinates. Isometric view from above. "
+            "No standing, no furniture. Ignore poses in appearance references.")
+
+
+def build_offset_prompt(room: dict, actor_name: str, position: str, activity: str, angle_hint: str, *, anchor=None, pose=None) -> str:
     """让默认聊天/视觉 AI 根据房间截图 + 立牌图输出合理 SVG 偏移参数 JSON。"""
     anchor = anchor or _item_anchor(room, position)
     kind = anchor[2]
-    if kind in ("chair", "sofa"):
+    if pose is None:
+        pose = standee_pose(_location(_items(room), position), kind)
+    if pose in _POSE_HINTS and kind != "piano":
+        contact = "躯干与床面接触区域的中心" if pose == "lie" else "臀部下缘与支撑面接触点的中心"
         return (
-            f"图一是等距房间，{actor_name} 在「{position}」座面中心。图二是独立人物。目标姿态：{angle_hint}。"
-            "先独立检查图二，只有髋膝弯曲、大腿向前且呈坐姿才算通过。站立时返回 seated=false，禁止用移动冒充坐姿。"
-            "通过后只在图二原图上定位臀部下缘与假想座面接触点的中心，包含图片留白，左上角为(0,0)，右下角为(1,1)，镜像前测量。"
+            f"图一是等距房间，{actor_name} 在「{position}」支撑面锚点。图二是独立人物。目标姿态：{angle_hint}。"
+            "先检查图二是否符合目标姿态。不符合时返回 pose_ok=false，禁止用移动冒充正确姿态。"
+            f"通过后只在图二原图上定位{contact}，包含图片留白，左上角为(0,0)，右下角为(1,1)，镜像前测量。"
             "scale 是相对96像素站姿高度的比例，坐姿通常约0.8。flip_x 为是否需要水平镜像。只返回 JSON："
-            '{"seated":true,"hip_x":0.5,"hip_y":0.62,"scale":0.8,"flip_x":false}'
+            '{"pose_ok":true,"contact_x":0.5,"contact_y":0.62,"scale":0.8,"flip_x":false}'
         )
     return (
         "你将看到两张图片：\n"
@@ -901,7 +931,7 @@ class StandeePoseMismatch(ValueError):
     """视觉检查发现立牌姿势与座位不符。"""
 
 
-def parse_standee_offset(text: str, *, seated=False, image=b"") -> dict:
+def parse_standee_offset(text: str, *, pose="stand", image=b"") -> dict:
     """稳健解析 AI 返回的立牌偏移 JSON，超出安全区间则自动钳制。"""
     raw = str(text or "").strip()
     m = re.search(r"\{[^{}]*\}", raw, flags=re.S)
@@ -913,14 +943,14 @@ def parse_standee_offset(text: str, *, seated=False, image=b"") -> dict:
                 data = obj
         except ValueError:
             pass
-    if seated:
-        if data.get("seated") is False:
-            raise StandeePoseMismatch("检测到人物未坐下，已放弃这张立牌，请重新生成。")
-        valid = data.get("seated") is True and all(
-            isinstance(data.get(k), (float, int)) and 0 < data[k] < 1 for k in ("hip_x", "hip_y"))
+    if pose in _POSE_HINTS:
+        if data.get("pose_ok") is False:
+            raise StandeePoseMismatch("检测到人物姿势与家具不符，已放弃这张立牌，请重新生成。")
+        valid = data.get("pose_ok") is True and all(
+            isinstance(data.get(k), (float, int)) and 0 < data[k] < 1 for k in ("contact_x", "contact_y"))
         if not valid:
             data = {}
-        scale = _clamp_num(data.get("scale"), .65, 1.0, .8)
+        scale = _clamp_num(data.get("scale"), .65, 1.45, 1.2 if pose == "lie" else .8)
         flip = data.get("flip_x") is True
         # 对应 room_scene 的 76×96、xMidYMax meet 和底边 +6，按抠图后的宽高比还原。
         ratio = .75
@@ -930,9 +960,9 @@ def parse_standee_offset(text: str, *, seated=False, image=b"") -> dict:
                 ratio = w / h
         height = min(96, 76 / ratio) * scale
         return dict(DEFAULT_STANDEE_OFFSET, scale=scale, flip_x=flip,
-                    offset_x=(.5 - data.get("hip_x", .5)) * height * ratio * (-1 if flip else 1),
-                    offset_y=(1 - data.get("hip_y", .62)) * height - 6,
-                    reason="座面视觉定位" if valid else "默认坐姿定位")
+                    offset_x=(.5 - data.get("contact_x", .5)) * height * ratio * (-1 if flip else 1),
+                    offset_y=(1 - data.get("contact_y", .5 if pose == "lie" else .62)) * height - 6,
+                    reason="支撑面视觉定位" if valid else "默认支撑面定位")
     if not data:
         return dict(DEFAULT_STANDEE_OFFSET)
     return {

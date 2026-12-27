@@ -12,7 +12,7 @@ import uuid
 
 import ai_assist
 from .comm_visuals import (
-    compute_relative_directions,
+    compute_relative_directions, standee_pose, standee_hint,
     compute_viewer_pov,
     effective_lamp_mode,
     infer_room_light,
@@ -478,7 +478,7 @@ def build_standee_prompt(store, names: dict[str, str], target_actor_id: str, *,
                          extra_note: str = "", light_phase: str = "", lamp_mode: str = "",
                          schedule_map: dict[str, str] | None = None,
                          has_room_screenshot: bool = False,
-                         history_mode: str = "") -> tuple[str, dict]:
+                         history_mode: str = "", pose=None) -> tuple[str, dict]:
     """构建单个角色立牌（纯白干净背景、匹配当前动作与 45°/背向等距角度）的生图提示词。"""
     room = store.current_room()
     aid = str(target_actor_id or "")
@@ -498,11 +498,9 @@ def build_standee_prompt(store, names: dict[str, str], target_actor_id: str, *,
     act_txt = str(act_label or "at rest")
     angle_hint = rel.get("angle_hint") or "three-quarter isometric view matching the room perspective"
 
-    if rel.get("kind") in ("chair", "sofa"):
-        angle_hint = ("MANDATORY SEATED POSE on an invisible seat, hips bent about 90 degrees, "
-                      "both thighs extending forward horizontally, knees bent about 90 degrees, "
-                      "lower legs hanging down, shoes visible below knees. No standing or squatting. "
-                      "Ignore poses in appearance references. " + angle_hint)
+    item = next((it for it in room.get("layout", {}).get("items", []) if it.get("label") == pos), {})
+    pose = pose or standee_pose(item, rel.get("kind"))
+    angle_hint = standee_hint(item, pose, angle_hint)
 
     if aid == "user":
         lines = [

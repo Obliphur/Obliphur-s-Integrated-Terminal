@@ -2254,14 +2254,14 @@ def main():
         assert "MANDATORY SEATED POSE" in std_p
         other_p, _ = build_standee_prompt(vroom, {}, "Claudia.txt")
         assert "standing beside" in other_p and "MANDATORY SEATED" not in other_p
-        assert standee_pose_key("chair", "椅子", "") != pose_bucket("椅子", "")
-        assert standee_pose_key("standing", "椅子", "") == "standing"
-        assert "hip_x" in build_offset_prompt(vroom.current_room(), "你", "椅子", "", seated_meta["angle_hint"])
-        hip = parse_standee_offset('{"seated":true,"hip_x":0.25,"hip_y":0.6,"scale":0.75,"flip_x":true}', seated=True)
+        assert standee_pose_key("chair", "椅子", "", "sit") != pose_bucket("椅子", "")
+        assert standee_pose_key("standing", "椅子", "", "stand") == "standing"
+        assert "contact_x" in build_offset_prompt(vroom.current_room(), "你", "椅子", "", seated_meta["angle_hint"])
+        hip = parse_standee_offset('{"pose_ok":true,"contact_x":0.25,"contact_y":0.6,"scale":0.75,"flip_x":true}', pose="sit")
         assert hip["offset_x"] == -13.5 and abs(hip["offset_y"] - 22.8) < .001
-        assert parse_standee_offset("", seated=True)["offset_y"] > 0
+        assert parse_standee_offset("", pose="sit")["offset_y"] > 0
         try:
-            parse_standee_offset('{"seated":false}', seated=True)
+            parse_standee_offset('{"pose_ok":false}', pose="sit")
         except StandeePoseMismatch:
             pass
         else:
@@ -2614,6 +2614,18 @@ def main():
             mode = rng.choice(options or ["auto"])+":"+rng.choice(["auto","down","left","up","right"])
             pov = compute_viewer_pov(room,"月牙舱",[{"id":"a","position":"月牙舱"}],
                                      aspect_ratio=rng.choice(["9:16","16:9","1:1"]), viewer=viewer,view_mode=mode)
+            from comm.comm_visuals import standee_pose, standee_hint, actor_positions
+            obj = layout["items"][0]
+            point = actor_positions(room, {"user": "月牙舱"})["user"]
+            actual = standee_pose(obj, point[2], mode)
+            assert actual == pov["pose"]
+            assert standee_pose(obj, point[2], "auto") == (options[0] if options else "stand")
+            assert standee_pose(obj, "standing", mode) == "stand"
+            assert standee_hint(obj, actual, "")
+            prompt = build_offset_prompt(room, "你", "月牙舱", "", "", anchor=point, pose=actual)
+            assert ("contact_x" in prompt) == bool(options)
+            if options:
+                assert len({standee_pose_key(point[2], "月牙舱", "", p) for p in options}) == len(options)
             assert pov["pose"] == (mode.split(":")[0] if options else "stand")
             assert pov["perspective"][1]
         from comm.comm_room import parse_generated_room as parse_space_room
