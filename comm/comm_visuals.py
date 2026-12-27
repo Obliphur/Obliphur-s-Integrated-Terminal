@@ -16,6 +16,7 @@ import zlib
 from collections import deque
 
 import ai_assist
+from .room_materials import palette, material_notes
 from .room_space import spatial_item, surface, height as furniture_height, choice, poses
 from .room_perspective import Camera, HALF_FOV, ROOM_M as _ROOM_M, build_parts, visible_columns, furniture_direction
 
@@ -41,24 +42,9 @@ _EXT_BY_MIME = {
 
 
 def infer_room_light(ambience: str = "", hour: int | None = None) -> str:
-    """与前端 roomLight() 一致地推断当前光影档位（dawn / day / dusk / night）。"""
-    txt = str(ambience or "")
-    if re.search(r"夜色|深夜|夜幕|月光|夜空", txt):
-        return "night"
-    if re.search(r"黄昏|夕阳|落日|晚霞", txt):
-        return "dusk"
-    if re.search(r"清晨|晨光|黎明|朝霞", txt):
-        return "dawn"
-    if re.search(r"正午|午后|白昼|烈日", txt):
-        return "day"
-    h = datetime.datetime.now().hour if hour is None else int(hour)
-    if 5 <= h < 8:
-        return "dawn"
-    if 8 <= h < 17:
-        return "day"
-    if 17 <= h < 19:
-        return "dusk"
-    return "night"
+    """旧调用可继续传入描述；光照仅由时钟确定。"""
+    from .room_time import phase_at
+    return phase_at(hour)
 
 
 def resolve_light_key(light: str, lamp_mode: str = "off") -> str:
@@ -149,6 +135,7 @@ def room_layout_digest(room: dict) -> str:
     payload = {
         "style": str(layout.get("style") or "room"),
         "tone": str(layout.get("floor_tone") or "wood"),
+        "colors": palette(layout),
         "items": items,
     }
     raw = json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
@@ -594,6 +581,7 @@ def compute_viewer_pov(room: dict, user_pos: str, occupants: list[dict] | None =
         "actor_spans": {aid: (cols[0]/80, cols[-1]/80) for aid in actors
                         if (cols := seen.get("a"+aid))},
         "drops": [d for i,d in enumerate(dropped) if f"d{i}" in seen],
+        "materials": material_notes(room.get("layout") or {}, items, seen),
         "projection": [desc for _,_,desc in sorted(projected)],
         "facing_label": aim + " / posture " + pose, "foreground": (foreground + " " + support).strip(),
         "eye_level": ("RECLINING" if reclining else "SEATED" if kind in ("chair", "bed", "sofa", "piano") else "STANDING")

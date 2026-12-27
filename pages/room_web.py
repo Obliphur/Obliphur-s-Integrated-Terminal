@@ -1253,20 +1253,15 @@ function applyTheme(colors) {
 }
 
 // 只改变地图衬色。明确写出的场景时间优先于本机时钟。
-function roomLight(ambience, hour) {
-  if (/夜色|深夜|夜幕|月光|夜空/.test(ambience)) return "night";
-  if (/黄昏|夕阳|落日|晚霞/.test(ambience)) return "dusk";
-  if (/清晨|晨光|黎明|朝霞/.test(ambience)) return "dawn";
-  if (/正午|午后|白昼|烈日/.test(ambience)) return "day";
-  if (hour < 5 || hour >= 20) return "night";
-  if (hour < 8) return "dawn";
-  return hour < 17 ? "day" : "dusk";
-}
-
 let lightTimer;
 function currentRoomLight() {
-  if (!STATE?.room) return "day";
-  return roomLight(STATE.room.ambience || "", new Date().getHours());
+  return STATE?.room?.phase || "day";
+}
+async function refreshRoomTime() {
+  clearTimeout(lightTimer);
+  if (document.hidden) return;
+  await fetchState();
+  updateRoomLight();
 }
 function updateRoomLight() {
   clearTimeout(lightTimer);
@@ -1280,15 +1275,15 @@ function updateRoomLight() {
   if (stage && window.RoomScene) renderScene(STATE);
   const next = new Date(now);
   next.setHours(now.getHours() + 1, 0, 0, 0);
-  lightTimer = setTimeout(updateRoomLight, next - now);
+  lightTimer = setTimeout(refreshRoomTime, next - now + 250);
 }
-document.addEventListener("visibilitychange", updateRoomLight);
+document.addEventListener("visibilitychange", refreshRoomTime);
 
 let sceneFade;
 function applyState(st) {
   if (!st || !st.room) return;
   const changed = STATE?.room && STATE.room.id !== st.room.id;
-  const relight = changed || STATE?.room?.ambience !== st.room.ambience ||
+  const relight = changed || STATE?.room?.phase !== st.room.phase || STATE?.room?.ambience !== st.room.ambience ||
     STATE?.colors?.name !== st.colors?.name || !STATE;
   STATE = st;
   applyTheme(st.colors);

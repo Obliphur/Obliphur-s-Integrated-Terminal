@@ -61,8 +61,9 @@ def build_preview_html(room: dict, colors: dict | None = None, light: str = "", 
                        highlight_token: str = "") -> str:
     """生成零外链、零 SSE 的房间静态 HTML（支持双视图验收或含人物位置的等距单视图供生图/偏移校准）。"""
     theme = dict(colors or config.web_theme_payload("room"))
-    amb = str(room.get("ambience") or "")
-    resolved_light = light if light in ("dawn", "day", "dusk", "night") else infer_preview_light(amb)
+    from comm.room_time import phase_at, room_ambience
+    resolved_light = light if light in ("dawn", "day", "dusk", "night") else phase_at()
+    amb = room_ambience(room, resolved_light)
     resolved_lamp = str(lamp_mode or room.get("lamp_mode") or "off").strip().lower()
     if resolved_lamp not in ("off", "lamp", "ceiling"):
         resolved_lamp = "off"

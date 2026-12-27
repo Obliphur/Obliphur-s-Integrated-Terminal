@@ -2439,6 +2439,28 @@ def main():
         # 公共客厅长沙发：参考图中同时保留穿着、坐垫与室内远景，横竖画幅都要检测实际像素。
         lounge = vroom.rooms["lounge"]
         sofa_idx = next(i for i,it in enumerate(lounge["layout"]["items"]) if it["kind"] == "sofa")
+        # 顶栏、角色氛围和实时光照使用同一个时段；旧描述中的时间词不锁定灯光。
+        from comm.room_time import phase_at, room_ambience, ambience_set
+        from comm.comm_visuals import infer_room_light as clock_light
+        from comm.room_materials import palette as room_colors
+        from comm.room_perspective import _tile
+        for hour, phase in ((4,"night"),(5,"dawn"),(8,"day"),(17,"dusk"),(19,"night"),(0,"night")):
+            assert phase_at(hour) == clock_light("夜色与午后",hour) == phase
+        legacy = ambience_set({"ambience":"阳光透过窗户洒在整洁的书桌上。"},vroom.rooms["my_home"]["layout"])
+        assert "阳光" in legacy["day"] and "阳光" not in legacy["night"]
+        assert "夜" in legacy["night"] and len(set(legacy.values())) == 4
+        from comm.comm_room import build_map_generation_prompt as generation_prompt
+        assert "ambience_by_phase" in generation_prompt("客厅","")[0]
+        assert "refreshRoomTime" in _ROOM_HTML and "STATE?.room?.phase" in _ROOM_HTML
+        assert len(set(_tile("rug"))) > 8 and _tile("rug") != _tile("plank")
+        assert room_colors(lounge["layout"])["sofa"] == "#637993"
+        sofa_view = compute_viewer_pov(lounge, "长沙发", aspect_ratio="2:3",viewer={"outfit":worn,"hands":{}})
+        locks = " ".join(sofa_view["materials"])
+        assert all(x in locks for x in ("1 cm","no reflections","plank flooring","woven upholstery","painted plaster"))
+        assert {"rug","plank","fabric","paint"} <= {p.material for p in sofa_view["perspective"][1]}
+        changed = dict(lounge,layout=dict(lounge["layout"],colors={"rug":"#887766"}))
+        assert room_layout_digest(changed) != room_layout_digest(lounge)
+        assert room_colors(dict(lounge["layout"],colors={"rug":"bad"}))["rug"] == "#627590"
         for ratio in ("9:16", "2:3", "1:1", "16:9"):
             for mode in ("auto", "down"):
                 seated = compute_viewer_pov(lounge, "长沙发", aspect_ratio=ratio,
@@ -2450,7 +2472,7 @@ def main():
                 assert sum(k.startswith("self/") for k in keys) > len(pixels)*.08
                 assert "sofa cushion" in seated["foreground"] and "trouser leg" in str(seated["viewer_parts"])
                 if mode == "auto":
-                    assert keys.count("shell") > len(pixels)*.25
+                    assert sum(k in ("shell","floor","wall","rug") for k in keys) > len(pixels)*.25
         for rot, axis in ((0, (0,1)), (90, (-1,0)), (180, (0,-1)), (270, (1,0))):
             seat = {"kind":"chair", "label":"椅子", "x":.5, "y":.5, "w":.095, "h":.095, "rot":rot}
             seated = compute_viewer_pov({"layout":{"items":[seat]}}, "椅子", aspect_ratio="9:16",
@@ -2527,10 +2549,17 @@ def main():
         from comm.comm_room import parse_generated_room as parse_space_room
         import json as space_json
         raw = dict(fixture, layout={"items":[dict(it,space={"geometry":"seat","capacity":2,"surface":.62})]})
+        raw["ambience_by_phase"] = dict(dawn="清晨微凉。",day="白天明亮。",dusk="晚霞映照。",night="夜里很静。")
+        raw["layout"]["colors"] = {"wall":"#112233"}
+        raw["layout"]["items"][0]["space"].update(material="leather",color="#ABCDEF")
         initial = parse_space_room(space_json.dumps(raw,ensure_ascii=False))
+        assert room_ambience(initial,"night") == "夜里很静。"
+        del raw["layout"]["colors"]
         del raw["layout"]["items"][0]["space"]
         renovated = parse_space_room(space_json.dumps(raw,ensure_ascii=False),previous=initial)
         assert renovated["layout"]["items"][0]["space"]["surface"] == .62
+        assert renovated["layout"]["colors"]["wall"] == "#112233"
+        assert renovated["layout"]["items"][0]["space"]["color"] == "#ABCDEF"
         points = actor_positions(renovated,{"user":"月牙舱","a":"月牙舱","b":"月牙舱"})
         assert points["a"][2] == "sofa" and points["b"][2] == "standing"
         assert len(set(points.values())) == 3

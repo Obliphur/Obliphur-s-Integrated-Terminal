@@ -330,10 +330,11 @@ class RoomPage(WebHostBase):
         self.store.name_map = names
 
         sched = self._schedule_status_map()
+        from comm.room_time import room_ambience
         from comm.room_space import map_layout
         from comm.comm_visuals import room_poses, placed_geometry, actor_positions, map_anchor, infer_room_light, resolve_light_key, pose_bucket, outfit_digest, room_layout_digest
         from comm.comm_wardrobe import match_outfit_preset
-        light_phase = infer_room_light(room.get("ambience") or "")
+        light_phase = infer_room_light()
         lamp_mode = str(room.get("lamp_mode") or "off").strip().lower()
         if lamp_mode not in ("off", "lamp", "ceiling"):
             lamp_mode = "off"
@@ -516,7 +517,8 @@ class RoomPage(WebHostBase):
                 "id": rid,
                 "name": room["name"],
                 "theme": room.get("theme") or "",
-                "ambience": room.get("ambience") or "",
+                "ambience": room_ambience(room, light_phase),
+                "phase": light_phase,
                 "locked_inside": bool(room.get("locked_inside")),
             },
             "cabinet": {
@@ -1068,7 +1070,7 @@ class RoomPage(WebHostBase):
             look = "auto"
         view_mode = pose + ":" + look[:128]
         self._snapshot_view = (rid, user_pos, view_mode)
-        light_phase = infer_room_light(room.get("ambience") or "")
+        light_phase = infer_room_light()
         lamp_mode = effective_lamp_mode(light_phase, room.get("lamp_mode") or "off")
         light_key = resolve_light_key(light_phase, lamp_mode)
         plan = build_snapshot_plan(
@@ -1108,7 +1110,7 @@ class RoomPage(WebHostBase):
                 if guide:
                     refs.append((guide, "PRIMARY first-person geometry. Preserve camera, crop, scale and overlaps."))
                     prompt += ("\nImage 1 is the exact perspective guide. Keep its framing, wall openings, "
-                               "silhouettes and negative space fixed. Replace simple shapes with realistic "
+                               "silhouettes and negative space fixed. Preserve material boundaries and base colors. Refine the preview with realistic "
                                "materials and lighting. Do not copy block edges or diagram styling.")
                     if plan["names"]:
                         prompt += " Replace teal figures with the specified people at their existing scale."
@@ -1121,7 +1123,7 @@ class RoomPage(WebHostBase):
                         previous = b""
                     if previous and ai_assist.image_mime(previous):
                         attached_history = hist_mode
-                        refs.append((previous, "Same camera, material reference only. Follow current lighting and crop."))
+                        refs.append((previous, "Same camera. Current surface lock and guide override older colors, materials and lighting."))
                 for raw, label in base_refs:
                     if ai_assist.image_mime(raw):
                         identity = label.split(" (", 1)[0]
@@ -1195,7 +1197,7 @@ class RoomPage(WebHostBase):
         names = self._persona_names()
         room = copy.deepcopy(self.store.current_room())
         sched = self._schedule_status_map()
-        light_phase = infer_room_light(room.get("ambience") or "")
+        light_phase = infer_room_light()
         lamp_mode = effective_lamp_mode(light_phase, room.get("lamp_mode") or "off")
         light_key = resolve_light_key(light_phase, lamp_mode)
         layout_sig = room_layout_digest(room)

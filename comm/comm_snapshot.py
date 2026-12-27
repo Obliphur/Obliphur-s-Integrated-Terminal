@@ -339,7 +339,7 @@ def build_snapshot_plan(store, names, *, gaze_action=None, extra_note="", light_
     room = store.current_room() if room is None else room
     rid = room["id"]
     pos = store.position_of("user")
-    phase = light_phase or infer_room_light(room.get("ambience") or "")
+    phase = light_phase or infer_room_light()
     lamp = effective_lamp_mode(phase, lamp_mode or room.get("lamp_mode") or "off")
     actors = [{"id": aid, "position": store.position_of(aid)}
               for aid in store.occupants_in(rid) if aid != "user"]
@@ -395,6 +395,9 @@ def build_snapshot_plan(store, names, *, gaze_action=None, extra_note="", light_
         "Visible geometry only, screen x from left to right. Bearing 0 is straight ahead; negative is left. "
         "Depth is along the optical axis. Maintain overlaps, empty regions and fixed heights:",
         *view["projection"],
+        "SURFACE LOCK: keep these intrinsic colors, materials and textures across shots. "
+        "Lighting changes shading only. Preserve floor contacts. Never print color codes.",
+        *view["materials"],
     ]
     if view["desk_visible"]:
         titles = [str(d["title"]) for d in room.get("desk_items") or [] if isinstance(d, dict) and d.get("title")]
@@ -484,7 +487,7 @@ def build_standee_prompt(store, names: dict[str, str], target_actor_id: str, *,
     occupants = [{"id": actor, "position": store.position_of(actor)} for actor in store.occupants_in(room["id"])]
     rel = next((row for row in compute_relative_directions(room, store.position_of("user"), occupants)
                 if row["id"] == aid), {})
-    phase = light_phase or infer_room_light(room.get("ambience") or "")
+    phase = light_phase or infer_room_light()
     ctx = {"light_phase": phase, "now_str": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
            "lamp_mode": effective_lamp_mode(phase, lamp_mode or room.get("lamp_mode") or "off")}
     outfit_obj = store.outfit_of(aid) if hasattr(store, "outfit_of") else {}

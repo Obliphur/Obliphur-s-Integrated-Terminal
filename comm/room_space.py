@@ -1,5 +1,6 @@
 """房间空间约定。平面坐标按房间归一化，高度与尺寸偏移用米。"""
 import math
+from .room_materials import COLORS, valid_color, palette, PROTOCOL as COLOR_PROTOCOL
 
 HEIGHTS = {"wardrobe": 2.1, "bookshelf": 1.85, "cabinet": .82, "piano": 1.25,
            "desk": .76, "table": .48, "chair": .88, "bed": .55, "sofa": .86,
@@ -8,13 +9,13 @@ SURFACES = {"chair": .495, "sofa": .47, "bed": .55, "desk": .76, "table": .48,
             "cabinet": .82, "piano": 1.25}
 POSES = {"bed": ("lie", "sit", "recline"), "sofa": ("sit", "lean"),
          "chair": ("sit",), "piano": ("sit",)}
-MATERIALS = {"wood": 0xB68660, "fabric": 0x7390A7, "metal": 0x929AA0, "stone": 0xACABA3}
+MATERIALS = ("wood", "fabric", "metal", "stone", "glass", "leather")
 PROTOCOL = """
 每件设施可含 rot（正面朝南为0，朝西90，朝北180，朝东270）。新型家具使用 kind=custom，并在该 layout.items 元素内加
 "space":{"geometry":"seat","height":1.05,"surface":0.46,"poses":["sit","lean","recline"],"capacity":1,"material":"fabric","collision":true,"anchor":[0.5,0.5]}。
 geometry 选 seat、bed、table、block。height 为总高，surface 为水平支撑面离地高度，单位米。
 poses 依用途选 sit 坐、lean 倚靠、recline 半躺、lie 平躺，首项为默认；仅长床面可平躺，桌面和普通物件用空列表。
-anchor 是占地内横纵比例的交互点。材质选 wood、fabric、stone、metal。保留已有设施的 space 参数。"""
+anchor 是占地内横纵比例的交互点。保留已有设施的 space 参数。""" + COLOR_PROTOCOL
 
 
 def number(value, default, low, high):
@@ -48,9 +49,11 @@ def normalize_space(item, raw=None):
     if not isinstance(anchor, list) or len(anchor) != 2:
         anchor = [.5, .5]
     material = str(raw.get("material") or "")
+    if material not in MATERIALS:
+        material = "fabric" if seat else "wood"
     return dict(geometry=role, height=height, surface=z, poses=(poses or [allowed[-1] if "lie" in allowed else "sit"]) if seat else [],
                 capacity=int(number(raw.get("capacity"), 1, 1, 6)), collision=raw.get("collision") is not False,
-                material=material if material in MATERIALS else ("fabric" if seat else "wood"),
+                material=material, color=valid_color(raw.get("color"), COLORS[material]),
                 anchor=[number(v, .5, .25, .75) for v in anchor])
 
 
@@ -109,6 +112,6 @@ def map_layout(layout):
     for it in layout.get("items", []):
         if it.get("kind") == "custom":
             spec = normalize_space(it, it.get("space"))
-            it = dict(it, space=spec, blocks=blocks(spec), tint=f"#{MATERIALS[spec['material']]:06x}")
+            it = dict(it, space=spec, blocks=blocks(spec), tint=spec["color"])
         result.append(it)
-    return dict(layout, items=result)
+    return dict(layout, items=result, colors=palette(layout))

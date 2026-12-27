@@ -5,6 +5,7 @@ from functools import lru_cache
 import math
 import struct
 import zlib
+from .room_materials import palette as room_palette, FLOORS
 
 
 ROOM_M = 5.2
@@ -45,7 +46,7 @@ def _clip(points):
     return out
 
 
-def _raster(camera, parts, width, height):
+def _raster(camera, parts, width, height, *, with_depth=False, skip_glass=False):
     """逐面扫描填充，插值逆深度。像素记录部件及面向，供可见性和着色共用。"""
     ux, uy, ez = camera.eye
     ex, ey = ux*ROOM_M, uy*ROOM_M
@@ -56,6 +57,8 @@ def _raster(camera, parts, width, height):
     depth = [0.] * (width*height)
     pixels = [-1] * (width*height)
     for index, part in enumerate(parts):
+        if skip_glass and part.material == "glass":
+            continue
         x0, x1, y0, y1, z0, z1 = part.bounds
         corners = []
         vertices = part.vertices or ((x,y,z) for z in (z0,z1) for y in (y0,y1) for x in (x0,x1))
@@ -101,7 +104,7 @@ def _raster(camera, parts, width, height):
                     if inv > depth[n]:
                         depth[n], pixels[n] = inv, code
                     inv += step
-    return pixels
+    return (pixels, depth) if with_depth else pixels
 
 
 @lru_cache(maxsize=24)
@@ -110,6 +113,8 @@ def visible_columns(camera, parts):
     width = max(81, round(128*camera.aspect))
     height = round(width/camera.aspect)
     pixels = _raster(camera, parts, width, height)
+    if any(p.material == "glass" for p in parts):
+        pixels.extend(_raster(camera, parts, width, height, skip_glass=True))
     spans = {}
     for n, code in enumerate(pixels):
         if code < 0:
@@ -129,12 +134,85 @@ def _chunk(kind, data):
     return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind+data))
 
 
+@lru_cache(maxsize=12)
+def _tile(material):
+    """按物理尺寸重复的明暗纹样，避免重绘或改变灯光时纹理跳动。"""
+    data = bytearray()
+    for y in range(128):
+        for x in range(128):
+            noise = ((x*7919 ^ y*3571 ^ x*y*31) % 9)-4
+            if material in ("wood","plank"):
+                v = 4*math.sin(y*1.47+2*math.sin(x*.049)+.9*math.sin(x*.098+y*.15))+noise*.6
+                if material == "plank":
+                    v += (y//16*7)%11-5
+                    if y%16 == 0 or (x+39*(y//16))%128 == 0:
+                        v -= 20
+            elif material in ("fabric","rug"):
+                v = (7 if ((x//2)^(y//2))&1 else -7) + noise*1.8
+            elif material in ("metal","glass","lacquer"):
+                v = max(0,math.cos((x+y)*math.pi/64))**18 * 39 + (noise if material=="metal" else 0)
+            else:
+                v = noise*(1.6 if material == "stone" else .75)
+            data.append(max(0,min(80,round(v)+32)))
+    return bytes(data)
+
+
+def _texture_rows(camera, parts, pixels, depth, colors, width, height):
+    """利用逆深度还原世界坐标；纹理固定在表面上，不随屏幕移动。"""
+    fx, fy = camera.forward
+    ex, ey, ez = camera.eye
+    ex *= ROOM_M
+    ey *= ROOM_M
+    pitch = math.radians(camera.pitch)
+    c, s = math.cos(pitch), math.sin(pitch)
+    focal = height/(2*math.tan(math.radians(camera.half_fov)))
+    horizontal = [(x+.5-width/2)/focal for x in range(width)]
+    styles = {}
+    for code in set(pixels):
+        if code < 0:
+            continue
+        part = parts[code//6]
+        mat = part.material
+        if mat in ("", "viewer","light","sky"):
+            continue
+        scale = {"rug":185,"fabric":245,"wood":130,"plank":90}.get(mat,110)
+        shades = [bytes(min(255,round(ch*(.68+i*.01))) for ch in colors[code]) for i in range(81)]
+        styles[code] = (_tile(mat),scale,shades,code%6//2)
+    behind = (_raster(camera, parts, width, height, skip_glass=True)
+              if any(p.material == "glass" for p in parts) else None)
+    rows = []
+    for y in range(height):
+        vertical = (height/2-y-.5)/focal
+        along, dz = c+s*vertical, c*vertical-s
+        row = [b"\0"]
+        for x in range(width):
+            n = y*width+x
+            code = pixels[n]
+            style = styles.get(code)
+            if not style:
+                row.append(colors[code])
+                continue
+            tile, scale, shades, axis = style
+            d = 1/depth[n]
+            a = horizontal[x]
+            u = ey+(fy*along+fx*a)*d if axis == 0 else ex+(fx*along-fy*a)*d
+            v = ey+(fy*along+fx*a)*d if axis == 2 else ez+dz*d
+            level = tile[((int(v*scale)&127)<<7)+(int(u*scale)&127)]
+            pixel = shades[level]
+            if behind and parts[code//6].material == "glass":
+                background = colors[behind[n]]
+                pixel = bytes((a*3+b*7)//10 for a,b in zip(pixel,background))
+            row.append(pixel)
+        rows.append(b"".join(row))
+    return b"".join(rows)
+
+
 def render_perspective(view, phase, lamp):
     """在生图工作线程内生成无标记、无额外元数据的 RGB 布局图。"""
     camera, parts = view
     height = round(864/max(1, camera.aspect))
     width = round(864*min(1, camera.aspect))
-    pixels = _raster(camera, parts, width, height)
+    pixels, depth = _raster(camera, parts, width, height, with_depth=True)
     sky = {"day": 0xBDE3FA, "dawn": 0xFFD6AE, "dusk": 0xEA9C83}.get(phase, 0x273F68)
     tint = {"day": (1., 1., 1.), "dawn": (1., .9, .81), "dusk": (.97, .77, .69)}.get(
         phase, (1., .91, .8) if lamp == "ceiling" else (.39, .47, .64))
@@ -159,8 +237,7 @@ def render_perspective(view, phase, lamp):
             palette.append(bytes(min(255, round(((color >> shift) & 255)*scale*factor))
                                  for shift, scale in zip((16,8,0), light)))
     palette.append(b"\x80\x80\x80")
-    scanlines = b"".join(b"\0"+b"".join(palette[i] for i in pixels[y:y+width])
-                         for y in range(0, len(pixels), width))
+    scanlines = _texture_rows(camera, parts, pixels, depth, palette, width, height)
     header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
     return (b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", header)
             + _chunk(b"IDAT", zlib.compress(scanlines, 4)) + _chunk(b"IEND", b""))
@@ -179,28 +256,34 @@ def furniture_direction(item):
 def build_parts(boxes, items, layout, desk_items, actor_seats):
     """将可交互物件拆成简模部件。坐标换算后统一使用米。"""
     parts = []
-    wood, edge, dark = 0xB68660, 0x795543, 0x423535
+    colors = room_palette(layout)
+    wood, edge, dark = int(colors["wood"][1:],16), 0x795543, 0x423535
     ivory, cloth, brass = 0xF3ECDD, 0x7390A7, 0xDBB474
-    floor = {"slate": 0x687581, "stone": 0xB8B3AD, "linen": 0xCCBC9E}.get(layout.get("floor_tone"), 0xBB916F)
+    floor_mat = FLOORS.get(layout.get("floor_tone"),FLOORS["wood"])[0]
     m = ROOM_M
 
     def add(bounds, color, material=""):
         parts.append(Part(key, bounds, color, material))
 
+    key = "floor"
+    add((0,m,0,m,-.04,0), int(colors["floor"][1:],16), "plank" if floor_mat == "wood" else floor_mat)
     key = "shell"
-    add((0,m,0,m,-.04,0), floor)
     add((0,m,0,m,2.75,2.8), 0xF9F6F0)
+    wall = int(colors["wall"][1:],16)
     for a,b in ((-.05,0), (m,m+.05)):
-        add((a,b,0,m,0,2.75), 0xD6D6D2)
-        add((0,m,a,b,0,2.75), 0xE7E3DA)
+        key = "wall"
+        add((a,b,0,m,0,2.75), wall, "paint")
+        add((0,m,a,b,0,2.75), wall, "paint")
         inner = 0 if a < 0 else m-.018
-        add((inner,inner+.018,0,m,0,.095), edge)
-        add((0,m,inner,inner+.018,0,.095), edge)
-    # 与等距视图的编织地毯范围保持一致。
+        key = "shell"
+        add((inner,inner+.018,0,m,0,.095), edge, "wood")
+        add((0,m,inner,inner+.018,0,.095), edge, "wood")
+    key = "rug"
     rug = (.24,.72,.45,.81) if layout.get("style") == "lounge" else (.23,.67,.39,.77)
-    for inset, z, color in ((0,.009,0x8192A1), (.024,.010,0xACBBC3), (.030,.011,0x8192A1)):
+    pile = int(colors["rug"][1:],16)
+    for inset, z, color in ((0,.009,pile), (.024,.010,0x93A1B3), (.030,.011,pile)):
         x0,x1,y0,y1 = rug
-        add(((x0+inset)*m,(x1-inset)*m,(y0+inset)*m,(y1-inset)*m,0,z), color)
+        add(((x0+inset)*m,(x1-inset)*m,(y0+inset)*m,(y1-inset)*m,0,z), color, "rug")
     for key, bounds, base, top in boxes:
         l,r,t,b = (v*m for v in bounds)
         it = items[int(key[1:])] if key.startswith("i") else {}
@@ -215,12 +298,15 @@ def build_parts(boxes, items, layout, desk_items, actor_seats):
                 u0,u1,v0,v1 = 1-v1,1-v0,u0,u1
             elif rot == 270:
                 u0,u1,v0,v1 = v0,v1,1-u1,1-u0
+            if not material and not key.startswith("a"):
+                material = {wood:"wood", edge:"wood", brass:"metal", cloth:"fabric",
+                            0x302D33:"lacquer",0x211F24:"lacquer"}.get(color,"")
             add((l+(r-l)*u0,l+(r-l)*u1,t+(b-t)*v0,t+(b-t)*v1,z0,z1), color, material)
 
         if it.get("space"):
-            from .room_space import blocks, MATERIALS
+            from .room_space import blocks
             for block in blocks(it["space"]):
-                box(*block, MATERIALS[it["space"]["material"]])
+                box(*block, int(it["space"]["color"][1:],16), it["space"]["material"])
         elif key.startswith("book"):
             box(0,1,0,1,.761,.77,edge)
             for u in (.012,.508):
@@ -349,12 +435,14 @@ def build_parts(boxes, items, layout, desk_items, actor_seats):
             box(0,1,.29,.39,.55,.59,0xA6B8CC)
             box(.12,.88,.075,.255,.51,.62,ivory)
         elif kind == "sofa":
-            box(0,1,0,1,.08,.36,0x4D6472)
+            upholstery = int(colors["sofa"][1:],16)
+            box(0,1,0,1,.08,.36,upholstery,"fabric")
             for u in (.08,.505):
-                box(u,u+.415,.22,1,.36,.47,cloth)
-                box(u,u+.415,0,.23,.36,top,cloth)
+                box(u,u+.415,.22,1,.36,.47,upholstery,"fabric")
+                box(u+.01,u+.405,.975,.986,.47,.472,0x495D70,"fabric")
+                box(u,u+.415,0,.23,.36,top,upholstery,"fabric")
             for u in (0,.92):
-                box(u,u+.08,0,1,.36,.66,0x607988)
+                box(u,u+.08,0,1,.36,.66,upholstery,"fabric")
         else:
             box(0,1,0,1,base,top,wood)
     return tuple(parts)

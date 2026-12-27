@@ -316,7 +316,8 @@ SCENE_JS = r"""
     const wallWestBase = dark ? "#2c3341" : (isClaude ? "#e5ddd0" : "#dfe5ee");
     const wallNorthBase = dark ? "#333b4a" : (isClaude ? "#ede6da" : "#e8edf4");
 
-    const floorBase = floorBases[tone] || floorBases.wood;
+    const finishes = state?.layout?.colors || {};
+    const floorBase = finishes.floor || floorBases[tone] || floorBases.wood;
     const skyMap = {
       dawn: ["#e5a98d", "#f5d7be", "#98a9cf"],
       day:  ["#7cb0db", "#bddbf2", "#e8f3fb"],
@@ -348,13 +349,13 @@ SCENE_JS = r"""
       slabLeft: mix(floorBase, dark ? "#141820" : "#5e564c", 0.36),
       slabRight: mix(floorBase, dark ? "#0f1218" : "#49423a", 0.50),
       wallTop: wallTopBase,
-      wallWest: wallWestBase,
-      wallNorth: wallNorthBase,
+      wallWest: finishes.wall || wallWestBase,
+      wallNorth: finishes.wall ? mix(finishes.wall,"#ffffff",0.06) : wallNorthBase,
       baseboardW: mix(wallWestBase, dark ? "#181d26" : "#807a72", 0.30),
       baseboardN: mix(wallNorthBase, dark ? "#181d26" : "#807a72", 0.25),
-      woodTop: dark ? "#6e5647" : "#c6a481",
-      woodLeft: dark ? "#534035" : "#ab8967",
-      woodRight: dark ? "#403128" : "#8f7052",
+      woodTop: finishes.wood || (dark ? "#6e5647" : "#c6a481"),
+      woodLeft: finishes.wood ? mix(finishes.wood,"#000000",.22) : dark ? "#534035" : "#ab8967",
+      woodRight: finishes.wood ? mix(finishes.wood,"#000000",.34) : dark ? "#403128" : "#8f7052",
       woodDarkTop: dark ? "#4c3b32" : "#7b604a",
       woodDarkLeft: dark ? "#392c25" : "#644c39",
       woodDarkRight: dark ? "#2a201b" : "#4f3b2c",
@@ -364,7 +365,7 @@ SCENE_JS = r"""
       fabricTop: mix(accent, dark ? "#364052" : "#edf1f7", dark ? 0.58 : 0.62),
       fabricLeft: mix(accent, dark ? "#28303e" : "#cfd8e6", dark ? 0.62 : 0.58),
       fabricRight: mix(accent, dark ? "#1e2531" : "#b8c4d8", dark ? 0.68 : 0.55),
-      rugFill: mix(accent, dark ? "#2b323e" : "#efeae1", dark ? 0.72 : 0.76),
+      rugFill: finishes.rug || mix(accent, dark ? "#2b323e" : "#efeae1", dark ? 0.72 : 0.76),
       rugBorder: mix(accent, dark ? "#5a677e" : "#b5a690", 0.55),
       pianoTop: dark ? "#2a2f3a" : "#343a47",
       pianoLeft: dark ? "#1d212a" : "#252b36",
@@ -833,13 +834,14 @@ SCENE_JS = r"""
     let labelPt = iso(b.cx, b.cy, 62);
 
     if (it.blocks && it.blocks.length) {
+      if (it.space.material === "glass") g.setAttribute("opacity","0.5");
       const angle = ({north:0, south:180, east:90, west:270})[it.wall] ?? rot;
       for (let [u,v,a,c,low,high] of it.blocks) {
         if (angle === 90) [u,v,a,c] = [1-c,1-a,u,v];
         if (angle === 180) [u,v,a,c] = [1-v,1-u,1-c,1-a];
         if (angle === 270) [u,v,a,c] = [a,c,1-v,1-u];
         drawIsoBox(g,b.x0+it.w*u,b.y0+it.h*a,b.x0+it.w*v,b.y0+it.h*c,low*50,high*50,
-          {top:it.tint,left:wood.left,right:wood.right},pal,{outline:true});
+          {top:it.tint,left:mix(it.tint,"#000000",.22),right:mix(it.tint,"#000000",.34)},pal,{outline:true});
       }
       labelPt = iso(b.cx,b.cy,it.space.height*50+12);
     } else if (kind === "wardrobe") {
@@ -1000,7 +1002,8 @@ SCENE_JS = r"""
       labelPt = iso(b.cx, b.cy, 46);
     } else if (kind === "sofa") {
       drawIsoFloorShadow(g, b.x0, b.y0, b.x1, b.y1, 0.016, pal);
-      const fab = { top: pal.fabricTop, left: pal.fabricLeft, right: pal.fabricRight };
+      const fabric = state.layout.colors?.sofa || pal.fabricTop;
+      const fab = {top:fabric, left:mix(fabric,"#000000",.22), right:mix(fabric,"#000000",.34)};
       // 坐垫
       drawIsoBox(g, b.x0, b.y0 + 0.03, b.x1, b.y1, 0, 20, fab, pal, { outline: true });
       // 靠背
