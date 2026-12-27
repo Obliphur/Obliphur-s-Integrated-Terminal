@@ -1005,6 +1005,35 @@ def check_actor_receipt():
         assert s.objects['here']['location']['holder'] == 'user'
 
 
+def check_standee_alignment():
+    """给立牌加非对称留白和镜像；按浏览器的 meet 变换复算误差。"""
+    import numpy as np
+    from comm.room_rig import frame
+    from comm.room_standee import render_guide
+    from comm.comm_visuals import _decode_png_rgba,_encode_png_rgba
+    from comm.room_alignment import align_offset
+    for pose in ['stand','sit','lean','lie','recline']:
+        for rot in (0,90,180,270):
+            item=dict(kind='bed' if pose in ('lie','recline') else 'chair',rot=rot)
+            spec=dict(frame(item,pose,(.4,.5,item['kind'])),colors=(0x557799,0x554466,0x652310),is_user=True,occupied=[],piano=False)
+            layers = {}
+            png = render_guide(spec,aspect=(1,1),long_side=320,layers=layers)
+            im = _decode_png_rgba(png)
+            im[:,:,3]=np.isfinite(layers['depth'])*255
+            for flip in (False,True):
+                sample=np.pad(im[:,::-1] if flip else im,((40,2),(4,26),(0,0)))
+                a=align_offset(spec,_encode_png_rgba(sample),{})
+                assert a, pose
+                h,w=sample.shape[:2]
+                fit = min(96/h,76/w)*a['scale']
+                px = 4+(319 if flip else 0)
+                py = 40
+                xx=a['offset_x']+(px-w/2+layers['origin'][0]*(-1 if flip else 1))*fit*(-1 if a['flip_x'] else 1)
+                yy=a['offset_y']+6+(py+layers['origin'][1]-h)*fit
+                assert abs(xx)<1 and abs(yy)<1 and a['flip_x']==flip, (pose,rot,flip,a)
+    assert align_offset(spec,b'not png',{'fallback':True})=={'fallback':True}
+
+
 def check_contact_rig():
     """四种朝向下，世界坐标与姿态简模使用同一个支撑点。"""
     from comm.room_rig import frame, joints, world
@@ -1195,6 +1224,7 @@ def check_async_render():
 def main():
     check_room_navigation()
     check_contact_rig()
+    check_standee_alignment()
     check_standee_references()
     check_async_render()
     check_actor_receipt()

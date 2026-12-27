@@ -1445,6 +1445,9 @@ class RoomPage(WebHostBase):
                         raise
                     except Exception:
                         pass
+                if did_cutout and pose == support_pose:
+                    from comm.room_alignment import align_offset
+                    offset = align_offset(spec, cut_bytes, offset)
 
             except Exception as exc:
                 err_msg = str(exc)
