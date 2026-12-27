@@ -1290,7 +1290,10 @@ function applyState(st) {
   const changed = STATE?.room && STATE.room.id !== st.room.id;
   const relight = changed || STATE?.room?.phase !== st.room.phase || STATE?.room?.ambience !== st.room.ambience ||
     STATE?.colors?.name !== st.colors?.name || !STATE;
+  const giftChanged = STATE?.gift_id !== st.gift_id;
   STATE = st;
+  if (giftChanged && document.getElementById("modalMask").classList.contains("open") &&
+      document.getElementById("modalTitle").textContent.startsWith("物品与家具 · ")) openObjects();
   applyTheme(st.colors);
   if (relight) updateRoomLight();
 
@@ -2644,7 +2647,19 @@ function openObjects() {
   };
   const nearby = data.furniture.filter(x => x.near);
   const carried = data.items.filter(x => ["carried", "in_hand"].includes(x.state));
+  const gift_id = STATE.gift_id;
   openModal("物品与家具 · " + data.position, body => {
+    if (gift_id) button(row(body, "礼物 · 等待对方确认"), "取消赠送", async () => {
+      await doAction({type:"cancel_gift", gift_id});
+      openObjects();
+    });
+    if (data.plan) {
+      const p = data.plan, id = {item_id:p.item_id};
+      const line = row(body, p.label ? "待入座 · " + p.label + " · " + p.slot_id : "待入座 · 原座位不可用");
+      if (p.available) button(line, "继续入座", () => run("finish_seat", id));
+      else if (p.label) line.firstChild.textContent += " · 暂不可用";
+      button(line, "取消入座", () => run("cancel_seat", id));
+    }
     if (data.seated) button(row(body, "已入座"), "起身", () => run("stand"));
     for (const f of data.furniture) {
       const line = row(body, f.label);
@@ -2665,11 +2680,32 @@ function openObjects() {
     for (const item of data.items) {
       const source = data.items.find(x => x.id === item.inside);
       const where = source?.name || item.slot || ({carried:"随身", in_hand:"手持", dropped:"地面"})[item.state];
-      const line = row(body, item.name + " · " + where);
+      const isBook = item.template === "book";
+      const progress = isBook ? (item.page ? "第 " + item.page + (item.pages ? "/" + item.pages : "") + " 页" : "未读")
+        : item.template === "consumable" ? "剩 " + item.remaining + " 份" : "";
+      const line = row(body, [item.name, where, progress].filter(Boolean).join(" · "));
       const id = { item_id: item.id };
+      if (isBook && item.state === "in_hand") {
+        button(line, "翻页", () => promptModal(item.name, item.pages ? "页码（1–" + item.pages + "）" : "页码",
+          String(Math.min(item.page + 1, item.pages || 99999)), page => run("read", {...id, page})));
+      }
+      if (isBook && !data.plan) {
+        const seats = data.furniture.flatMap(f => f.slots.filter(s => s.type === "seat" && !s.busy).map(s => [f,s]));
+        if (seats.length) button(line, item.state === "in_hand" ? "选座" : "取书入座", () => {
+          openModal("选择座位 · " + item.name, body => {
+            for (const [f, slot] of seats) button(row(body, f.label + " · " + slot.id), "选择",
+              () => run("take_seat", {...id, furniture_id:f.id, slot_id:slot.id}));
+          }, [{label:"返回", onClick:openObjects}]);
+        });
+      }
       if (item.state !== "in_hand") button(line, "拿起", () => run("take", id));
       else button(line, "收起", () => run("carry", id));
       if (!carried.includes(item)) continue;
+      if (item.template === "consumable" && item.mine) {
+        button(line, "使用一份", () => confirmModal("使用「" + item.name + "」",
+          item.remaining === 1 ? "用完最后一份后将移除这件物品。" : "使用后剩余 " + (item.remaining - 1) + " 份。",
+          () => run("consume", id)));
+      }
       const choices = [{ label: "放在这里", onClick: () => run("drop", id) }];
       for (const f of nearby) for (const slot of f.slots) {
         if (!["support", "contain"].includes(slot.type)) continue;
@@ -2679,18 +2715,30 @@ function openObjects() {
       for (const box of data.items.filter(x => x.container && x.id !== item.id)) {
         choices.push({label: "放入" + box.name, onClick: () => run("put", {...id, container_id:box.id})});
       }
-      for (const person of data.people) choices.push({label:"递给" + person.name,
-        onClick: () => run("give", {...id, target_id:person.id})});
+      for (const person of data.people) {
+        choices.push({label:"递给" + person.name, onClick: () => run("give", {...id, target_id:person.id})});
+        if (item.giftable && !gift_id) choices.push({label:"赠送给" + person.name, onClick: () =>
+          confirmModal("赠送「" + item.name + "」", person.name + " 接受后，这件物品将归对方所有。",
+            () => run("gift", {...id, target_id:person.id}))});
+      }
       const options = document.createElement("div");
       options.hidden = true;
       for (const choice of choices) button(options, choice.label, choice.onClick);
-      button(line, "放置 / 递交", () => { options.hidden = !options.hidden; });
+      button(line, item.giftable && data.people.length ? "放置 / 递交 / 赠送" : "放置 / 递交", () => { options.hidden = !options.hidden; });
       body.append(options);
     }
     const line = row(body, "添置随身物品");
-    for (const [template, label] of [["book", "书籍"], ["box", "箱子"], ["item", "小物件"]]) {
-      button(line, "＋" + label, () => promptModal("添置" + label, "名称", "", name => run("create", {template, name})));
+    for (const [template, label] of [["book", "书籍"], ["box", "箱子"], ["item", "小物件"], ["consumable", "消耗品"]]) {
+      button(line, "＋" + label, () => promptModal("添置" + label, "名称", "", name => {
+        if (template === "book") return promptModal(name, "总页数", "100", pages => run("create", {template, name, pages}));
+        if (template === "consumable") return promptModal(name, "份数", "1", uses => run("create", {template, name, uses}));
+        return run("create", {template, name});
+      }));
     }
+    if (data.gifts.length) button(line, "礼物记录", () => openModal("礼物记录", body => {
+      for (const g of data.gifts) row(body, new Date(g.ts).toLocaleString() + " · " +
+        (g.sent ? "送给" : "收到来自") + g.person + " · " + g.name);
+    }, [{label:"返回", onClick:openObjects}]));
   }, [{label:"完成", onClick:closeModal}]);
 }
 document.getElementById("btnObjects").addEventListener("click", openObjects);

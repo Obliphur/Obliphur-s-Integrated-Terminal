@@ -1543,6 +1543,7 @@ class RoomStore(PackageMixin):
         from .room_migration import SCHEMA, identity, migrate
         self._loading = True
         self.objects, self.switches, self.seats = {}, {}, {}
+        self.gift_records, self.reading_plans = [], {}
         self._legacy_bytes = None
         self.migration_report = {"conflicts": {}}
         baseline = None
@@ -1595,6 +1596,8 @@ class RoomStore(PackageMixin):
                     self.objects = data.get("objects") or {}
                     self.switches = data.get("switches") or {}
                     self.seats = data.get("seats") or {}
+                    self.gift_records = data.get("gift_records") or []
+                    self.reading_plans = data.get("reading_plans") or {}
                     self.clothing_packages = {
                         str(key): value for key, value in (data.get("clothing_packages") or {}).items()
                         if isinstance(value, dict) and isinstance(value.get("items"), list)
@@ -1879,6 +1882,8 @@ class RoomStore(PackageMixin):
                 "objects": self.objects,
                 "switches": self.switches,
                 "seats": self.seats,
+                "gift_records": self.gift_records,
+                "reading_plans": self.reading_plans,
                 "action_revision": self.action_revision + 1,
                 "action_results": self.action_results,
                 "clothing_packages": self.clothing_packages,
@@ -4793,6 +4798,8 @@ def build_actor_turn_prompt(persona_sys: str, store: RoomStore, room: dict, acto
     room_static_guide = (
         "\n\n【当前场景：古早文字游戏房间世界规则】\n"
         "每轮最多提出一个库存操作。通用物品用 object_action，照抄当前提供的候选动作参数，不能自定身份。"
+        "give 仅递交，gift 在接受后转移所有权。read 更新自己的书签，consume 用掉自己的一份消耗品。"
+        "take_seat 仅取书并记下目标座位，下一轮 finish_seat 才走过去坐下，cancel_seat 只取消后续入座。"
         "提出操作时不要同时填写动作描写、台词、印象或移动。系统执行后以实际回执为准，未确认不得宣称成功。\n"
         "衣着观察规则：有修饰词的衣物代表相对平时状态发生了明确变化，必须特别留意并视为穿着不同；优先留意角色穿着与平时的不同，如有可靠印象也可留意其他明确差异；没有明显变化就不必重复提及，也不要臆测平时穿着。\n"
         "在衣柜换装时，可选择当前房间库存衣物，也可主动转交自己当前穿着的衣物；不能直接拿走其他角色穿着的衣物。转交时衣物双方必须处于同一位置，成套衣物整体转交，并保留身体与下半身的 C 覆盖。\n\n"

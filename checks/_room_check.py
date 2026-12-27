@@ -470,6 +470,133 @@ def check_room_objects():
         assert not RoomStore(tmp).seats
 
 
+def check_room_p4():
+    """P4：仅在临时档验证确认、取消、重载；同名物品不共享进度。"""
+    from comm.room_objects import menu, seat_point
+    from comm.room_actor_actions import options, object_intent
+    from comm.comm_snapshot import visual_room
+    from copy import deepcopy
+    with tempfile.TemporaryDirectory() as tmp:
+        me, other, rid = 'user', 'Claudia.txt', 'my_home'
+        s = RoomStore(tmp)
+        s.sync_personas([(other, 'Claudia')])
+        s.enter_room(other, rid, force=True)
+        s.move_position(me, '书架')
+        s.move_position(other, '书架')
+
+        def act(action, key='', actor=me, *, preview=False, confirm=None, **fields):
+            return s.object_action(rid, actor, dict(action=action, item_id=key, **fields), management=actor == me,
+                                   preview=preview, confirm=confirm)
+
+        def create(kind, name, **fields):
+            return act('create', template=kind, name=name, **fields)['changes']['item_id']
+
+        def view(actor=me):
+            return menu(s, actor, rid, {me:'我', other:'Claudia'})
+
+        def item(key, actor=me):
+            return next(x for x in view(actor)['items'] if x['id'] == key)
+
+        def reload():
+            nonlocal s
+            s = RoomStore(tmp)
+
+        def snapshot():
+            return deepcopy((s.objects, s.gift_records, s.reading_plans, s.seats, s.logs, s.action_revision))
+
+        # 取消、拒绝和失效的赠送不产生记录；普通递交仍只是借用。
+        book = create('book', '月亮', pages=42)
+        twin = create('book', '月亮')
+        assert act('take', book)['ok']
+        before = snapshot()
+        assert act('gift', book, target_id=other)['code'] == 'CONSENT_REQUIRED'
+        assert act('gift', book, target_id=other, confirm=lambda *_: False)['code'] == 'CONSENT_DECLINED'
+        assert act('gift', book, target_id=other, expected_revision=-1)['code'] == 'STALE_STATE'
+        reload()
+        assert snapshot() == before
+        assert act('give', book, target_id=other, confirm=lambda *_: True)['ok']
+        assert s.objects[book]['owner'] == me and not s.gift_records
+        assert act('gift', book, other, target_id=me, confirm=lambda *_: True)['code'] == 'NOT_OWNER'
+        assert act('give', book, other, target_id=me, confirm=lambda *_: True)['ok']
+        before = snapshot()
+        assert act('read', book, page=12, preview=True)['changes']['page'] == 12
+        reload()
+        assert snapshot() == before
+        for invalid in (0, -2, True, 2.5, '1.1', 43):
+            assert act('read', book, page=invalid)['code'] == 'INVALID_NUMBER'
+        assert act('read', book, page='12')['ok']
+        reload()
+        assert item(book)['page'] == 12 and item(twin)['page'] == 0
+        def send():
+            return act('gift', book, target_id=other, request_id='gift-1', confirm=lambda *_: True)
+        receipt = send()
+        reload()
+        assert receipt['ok'] and send() == receipt and len(s.gift_records) == 1
+        assert view()['gifts'][0]['item_id'] == book and s.objects[book]['owner'] == other
+        assert item(book, other)['page'] == 0
+        assert act('read', book, other, page=4)['ok']
+        reload()
+        assert s.objects[book]['bookmarks'] == {me:12, other:4}
+        assert act('read', book, page=3)['code'] == 'ITEM_UNREACHABLE'
+        candidates = json.loads(options(s, other, rid, {}))['actions']
+        read = next(x for x in candidates if x['action'] == 'read')
+        assert object_intent(read)['page'] == '5'
+        assert act('carry', book, other)['ok']
+
+        # 已取书后跨回合继续；取消、座位被抢以及失败回滚都不丢书、不瞬移。
+        seat, slot = next((f, x) for f in view()['furniture'] for x in f['slots']
+                          if x['type'] == 'seat' and f['label'] != '书架')
+        dest = dict(furniture_id=seat['id'], slot_id=slot['id'])
+        assert act('drop', twin)['ok']
+        assert act('take_seat', twin, **dest)['ok']
+        reload()
+        assert view()['plan']['item_id'] == twin and s.objects[twin]['location']['state'] == 'in_hand'
+        assert act('cancel_seat', twin, other)['code'] == 'NO_PLAN'
+        assert act('cancel_seat', twin)['ok']
+        reload()
+        assert not view()['plan'] and not seat_point(s, me) and item(twin)['state'] == 'in_hand'
+        assert act('take_seat', twin, **dest)['ok']
+        s.move_position(other, seat['label'])
+        assert act('sit', actor=other, **dest)['ok']
+        assert act('finish_seat', twin)['code'] == 'FULL'
+        reload()
+        assert s.position_of(me) == '书架' and not view()['plan']['available']
+        assert act('stand', actor=other)['ok'] and view()['plan']['available']
+        assert act('finish_seat', twin)['ok']
+        reload()
+        assert seat_point(s, me) and not view()['plan'] and item(twin)['state'] == 'in_hand'
+        assert act('carry', twin)['ok']
+        box = create('box', '木盒')
+        assert act('put', twin, container_id=box)['ok']
+        assert not item(box)['giftable']
+        assert act('gift', box, target_id=other, confirm=lambda *_: True)['code'] == 'NOT_EMPTY'
+        assert act('take', twin)['ok'] and act('carry', twin)['ok']
+
+        # 消耗仅限本人所有；预览不扣次数，末份释放手，重放不多扣。
+        assert act('create', template='consumable', name='茶', uses=0)['code'] == 'INVALID_NUMBER'
+        tea = create('consumable', '茶', uses=2)
+        assert act('take', tea)['ok']
+        assert act('consume', twin)['code'] == 'INVALID_ITEM'
+        assert act('give', tea, target_id=other, confirm=lambda *_: True)['ok']
+        assert act('consume', tea, other)['code'] == 'NOT_OWNER'
+        assert act('give', tea, other, target_id=me, confirm=lambda *_: True)['ok']
+        before = snapshot()
+        assert act('consume', tea, preview=True)['changes']['remaining'] == 1
+        with patch.object(RoomStore, 'save', side_effect=OSError('写入失败')):
+            assert act('consume', tea)['code'] == 'SAVE_FAILED'
+        reload()
+        assert snapshot() == before
+        first = act('consume', tea, request_id='sip')
+        reload()
+        assert first['ok'] and act('consume', tea, request_id='sip') == first and item(tea)['remaining'] == 1
+        last = act('consume', tea, request_id='last')
+        reload()
+        assert last['ok'] and act('consume', tea, request_id='last') == last
+        assert tea not in s.objects and len(s.available_hands(me)) == 2
+        assert me not in visual_room(s, s.rooms[rid])['_visual']['held']
+        assert act('consume', tea)['code'] == 'ITEM_UNREACHABLE'
+
+
 def check_object_page():
     """离线走页面入口；发送方不能代接收方同意。"""
     from comm.room_objects import menu
@@ -500,10 +627,18 @@ def check_object_page():
         assert len(store.objects) == 1
         key = next(iter(store.objects))
         assert send('take', item_id=key)['state']['objects']['items'][0]['state'] == 'in_hand'
+        assert send('read', item_id=key, page='17')['state']['objects']['items'][0]['page'] == 17
         assert send('drop', item_id=key, expected_revision=-1)['code'] == 'STALE_STATE'
         with patch('pages.room_page.ai_assist.check_profile'), patch('pages.room_page.toast.warn'), \
                 patch('pages.room_page.threading.Thread') as worker:
             worker.side_effect = lambda target, **_: SimpleNamespace(start=target)
+            page.comm.chat_fn.return_value = '{"accept":true}'
+            assert send('gift', item_id=key, target_id=other)['code'] == 'CONSENT_REQUIRED'
+            gift_id = page._pending_offer['gift_id']
+            assert not page._handle_web_action(dict(type='cancel_gift', gift_id='unrelated'))['ok']
+            assert page._handle_web_action(dict(type='cancel_gift', gift_id=gift_id))['ok']
+            scheduled.pop()()
+            assert store.objects[key]['owner'] == me and not RoomStore(tmp).gift_records
             for accept, stale in ((False, False), (True, True), (True, False)):
                 page.comm.chat_fn.return_value = json.dumps({'accept': accept})
                 result = send('give', item_id=key, target_id=other, confirm=True, actor_id=other)
@@ -514,8 +649,16 @@ def check_object_page():
                 scheduled.pop()()
                 expected = other if accept and not stale else me
                 assert store.objects[key]['location']['holder'] == expected
+            assert send('create', template='consumable', name='薄荷糖', uses='3')['ok']
+            sweet = next(k for k in store.objects if k != key)
+            assert send('consume', item_id=sweet)['state']['objects']['items'][0]['remaining'] == 2
+            assert send('gift', item_id=sweet, target_id=other)['code'] == 'CONSENT_REQUIRED'
+            scheduled.pop()()
         assert not page._build_web_state()['objects']['items']
-        assert RoomStore(tmp).objects[key]['location']['holder'] == other
+        restored = RoomStore(tmp)
+        assert restored.objects[key]['location']['holder'] == other and restored.objects[key]['owner'] == me
+        assert restored.objects[sweet]['owner'] == other and len(restored.gift_records) == 1
+        assert menu(restored, 'unrelated', rid, {})['gifts'] == []
 
 
 def check_actor_receipt():
@@ -727,6 +870,7 @@ def main():
     check_async_render()
     check_actor_receipt()
     check_object_page()
+    check_room_p4()
     check_room_objects()
     check_room_migration()
     check_dressing_layers()

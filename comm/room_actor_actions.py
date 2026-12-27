@@ -12,6 +12,12 @@ def options(store, actor, rid, names):
         a.get('hand') in (side, 'both') for a in store.pending_of(actor)) for side in ('left', 'right'))
     if view['seated']:
         actions.append(dict(action='stand'))
+    pending = view['plan']
+    seats = [(f, x) for f in view['furniture'] for x in f['slots'] if x['type'] == 'seat' and not x['busy']]
+    if pending:
+        actions.append(dict(action='cancel_seat', item_id=pending['item_id']))
+        if pending['available']:
+            actions.append(dict(action='finish_seat', item_id=pending['item_id']))
     for f, slot in nearby:
         if (slot['type'] == 'switch' and free) or (slot['type'] == 'seat' and not slot['busy']):
             actions.append(dict(action='switch' if slot['type'] == 'switch' else 'sit',
@@ -22,21 +28,31 @@ def options(store, actor, rid, names):
         if not held and free < store.objects[key].get('hands', 1):
             continue
         actions.append(dict(action='carry' if held else 'take', item_id=key))
+        if item['template'] == 'book':
+            if held and item['page'] < (item['pages'] or 99999):
+                actions.append(dict(action='read', item_id=key, page=item['page'] + 1))
+            if not pending:
+                for f, slot in seats:
+                    actions.append(dict(action='take_seat', item_id=key, furniture_id=f['id'], slot_id=slot['id']))
         if held or item['state'] == 'carried':
+            if item['template'] == 'consumable' and item['mine']:
+                actions.append(dict(action='consume', item_id=key))
             actions.append(dict(action='drop', item_id=key))
             for f, slot in nearby:
                 if slot['type'] in ('support', 'contain') and not slot['full']:
                     actions.append(dict(action='put', item_id=key, furniture_id=f['id'], slot_id=slot['id']))
             if any(a['id'] == 'user' for a in view['people']):
                 actions.append(dict(action='give', item_id=key, target_id='user'))
-    return json.dumps(dict(items=view['items'], actions=actions), ensure_ascii=False, separators=(',', ':'))
+                if item['giftable']:
+                    actions.append(dict(action='gift', item_id=key, target_id='user'))
+    return json.dumps(dict(items=view['items'], plan=pending, actions=actions), ensure_ascii=False, separators=(',', ':'))
 
 
 def object_intent(raw):
     if not isinstance(raw, dict) or not any(raw.values()):
         return None
     return {field: str(raw.get(field) or '').strip()[:80] for field in
-            ('action', 'item_id', 'furniture_id', 'slot_id', 'target_id', 'container_id', 'hand')}
+            ('action', 'item_id', 'furniture_id', 'slot_id', 'target_id', 'container_id', 'hand', 'page')}
 
 
 def proposal(parsed, actor):

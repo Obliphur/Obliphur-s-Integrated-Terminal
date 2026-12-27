@@ -536,7 +536,9 @@ class RoomPage(WebHostBase):
                 })
 
         from comm.room_objects import menu
+        offer = getattr(self, "_pending_offer", None)
         return {
+            "gift_id": offer.get("gift_id") if offer and time.monotonic() <= offer["deadline"] else None,
             "objects": menu(self.store, "user", rid, names),
             "snapshot": {
                 "view_mode": mode,
@@ -687,10 +689,17 @@ class RoomPage(WebHostBase):
                 self.after(0, self.on_joint)
                 return {"ok": True}
             return {"ok": True, "toast": tr("联合行动入口暂不可用。")}
+        if atype == "cancel_gift":
+            offer = getattr(self, "_pending_offer", None)
+            if not offer or not offer.get("gift_id") or offer["gift_id"] != body.get("gift_id"):
+                return {"ok": False, "toast": "赠送请求已结束", "state": self._build_web_state()}
+            self._pending_offer = None
+            return {"ok": True, "toast": "已取消赠送", "state": self._build_web_state()}
         if atype == "object_action":
             rid = self.store.current_room_id()
             intent = {k: body[k] for k in ("action", "item_id", "target_id", "slot_id", "furniture_id",
-                      "container_id", "name", "template", "hand", "request_id", "expected_revision") if k in body}
+                      "container_id", "name", "template", "hand", "page", "pages", "uses",
+                      "request_id", "expected_revision") if k in body}
             result = self.store.object_action(rid, "user", intent, management=True, new_turn=True)
             if result["code"] == "CONSENT_REQUIRED":
                 result["message"] = self._request_offer("object_action", intent, result)
@@ -1810,7 +1819,8 @@ class RoomPage(WebHostBase):
         except Exception:
             return "对方暂时无法确认，未执行"
         if method == "object_action":
-            description = {"递交给你的物品": self.store.objects[intent["item_id"]]["name"]}
+            label = "赠送给你的礼物（接受后归你所有）" if intent["action"] == "gift" else "递交给你的物品"
+            description = {label: self.store.objects[intent["item_id"]]["name"]}
         else:
             catalog = self.store.clothing_catalog()
             changes = result["changes"]
@@ -1823,6 +1833,9 @@ class RoomPage(WebHostBase):
         system += '\n只决定你本人是否接受本次操作。只返回 JSON {"accept":true} 或 {"accept":false}，不确定时拒绝。'
         offer = dict(method=method, target=target, rid=rid, intent=dict(intent, expected_revision=result["revision"]),
                      changes=result["changes"], deadline=time.monotonic() + 60, generation=self._room_log_generation)
+        if method == "object_action" and intent["action"] == "gift":
+            import uuid
+            offer["gift_id"] = uuid.uuid4().hex
         self._pending_offer = offer
 
         def decide():
@@ -1845,6 +1858,7 @@ class RoomPage(WebHostBase):
             return
         if time.monotonic() > offer["deadline"] or not accepted:
             toast.warn("对方未确认，未执行")
+            self.refresh()
             return
         execute = getattr(self.store, offer["method"])
         result = execute(offer["rid"], "user", offer["intent"], management=True, new_turn=True,
@@ -2215,7 +2229,8 @@ class RoomPage(WebHostBase):
                     and self._visible):
                 plan = receipt["changes"]
                 if method == "object_action":
-                    text = f"{actor_name} 想把「{self.store.objects[intent['item_id']]['name']}」递给你。接受吗？"
+                    verb = "赠送给你，接受后归你所有" if intent["action"] == "gift" else "递给你"
+                    text = f"{actor_name} 想把「{self.store.objects[intent['item_id']]['name']}」{verb}。接受吗？"
                 else:
                     catalog = self.store.clothing_catalog()
                     keys = plan.get("added", []) + plan.get("removed", []) or [intent.get("item_id")]
