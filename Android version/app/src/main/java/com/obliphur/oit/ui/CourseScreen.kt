@@ -31,6 +31,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -305,9 +308,21 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, onPra
         return
     }
 
+    if (section == "teacher" && selectedTopic == null) {
+        DisposableEffect(Unit) {
+            onPractice(true)
+            onDispose { onPractice(false) }
+        }
+        drafts.SaveableStateProvider("${course.id}:$activeTrack:teacher") {
+            Classroom(course, activeTrack, null, "teacher", store, turns, day = today,
+                refresh = { refresh++ }, go = go, exitTeacher = { navigate("today") })
+        }
+        return
+    }
+
     val showScrollBottom by remember(section, selectedTopic, workspace, scroll) {
         derivedStateOf {
-            !workspace && (section == "teacher" || selectedTopic != null) && (scroll.maxValue - scroll.value > 220)
+            !workspace && selectedTopic != null && (scroll.maxValue - scroll.value > 220)
         }
     }
     CourseWorkspace(scroll, section, course, enabled,
@@ -426,12 +441,12 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, onPra
             return@CourseWorkspace
         }
 
-        if (selectedTopic != null || section == "teacher") {
-            val unit = selectedTopic?.id ?: "teacher"
+        if (selectedTopic != null) {
+            val unit = selectedTopic.id
             drafts.SaveableStateProvider("${course.id}:$activeTrack:$unit") {
-                val locked = selectedTopic != null && unit !in unlocked
-                if (selectedTopic != null) PlainButton(tr("← 返回课程")) { navigate(section) }
-                if (selectedTopic != null && !locked) {
+                val locked = unit !in unlocked
+                PlainButton(tr("← 返回课程")) { navigate(section) }
+                if (!locked) {
                     val options = buildList {
                         add("practice" to tr("沉浸练习"))
                         if (selectedTopic.stage != null) {
@@ -446,18 +461,18 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, onPra
                         Dim(tr("完成全部方向第 4 单元后开放阶段考试"))
                     }
                 }
-                val gaokaoTrack = remember(course.id, selectedTopic?.id, refresh) {
-                    if (selectedTopic != null && activeTrack == "study" && store.isGaokao(course.id)) {
+                val gaokaoTrack = remember(course.id, selectedTopic.id, refresh) {
+                    if (activeTrack == "study" && store.isGaokao(course.id)) {
                         store.gaokaoTrack(course.id, selectedTopic)
                     } else null
                 }
-                var activeLessonId by rememberSaveable(course.id, selectedTopic?.id) {
+                var activeLessonId by rememberSaveable(course.id, selectedTopic.id) {
                     mutableStateOf(gaokaoTrack?.nextLessonId.orEmpty())
                 }
                 if (gaokaoTrack != null && activeLessonId !in gaokaoTrack.lessons.map { it.id }) {
                     activeLessonId = gaokaoTrack.nextLessonId
                 }
-                if (!locked && selectedTopic != null && gaokaoTrack != null) {
+                if (!locked && gaokaoTrack != null) {
                     val goal = selectedTopic.id
                     val goalKey = course.id to goal
                     fun switchChapter(id: String): Boolean {
@@ -530,25 +545,23 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, onPra
                     onSelectLesson = { lid ->
                         resumeLesson = ""
                         activeLessonId = lid
-                        if (selectedTopic != null) store.startGaokaoLesson(course.id, selectedTopic.id, lid)
+                        store.startGaokaoLesson(course.id, selectedTopic.id, lid)
                         refresh++
                     },
                     refresh = { refresh++ },
                     go = go,
                 )
-                if (selectedTopic != null) {
-                    CourseTopicDetail(
-                        course = course, topic = selectedTopic,
-                        locked = locked, studied = unit in studied,
-                        onSaveStudy = { minutes, note ->
-                            val ok = store.recordStudy(course.id, course.name, activeTrack, selectedTopic, minutes, note)
-                            status = tr(if (ok) "学习记录已保存" else "学习记录保存失败")
-                            statusIsError = !ok
-                            if (ok) refresh++
-                            ok
-                        },
-                    )
-                }
+                CourseTopicDetail(
+                    course = course, topic = selectedTopic,
+                    locked = locked, studied = unit in studied,
+                    onSaveStudy = { minutes, note ->
+                        val ok = store.recordStudy(course.id, course.name, activeTrack, selectedTopic, minutes, note)
+                        status = tr(if (ok) "学习记录已保存" else "学习记录保存失败")
+                        statusIsError = !ok
+                        if (ok) refresh++
+                        ok
+                    },
+                )
             }
         } else when (section) {
             "outline" -> {
@@ -1241,6 +1254,7 @@ private fun Classroom(
     onSelectLesson: (String) -> Unit = {},
     refresh: () -> Unit,
     go: (String) -> Unit,
+    exitTeacher: (() -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     val comm = OitApp.instance.core.comm
@@ -1256,7 +1270,8 @@ private fun Classroom(
     var note by rememberSaveable(course.id, track, unit) { mutableStateOf("") }
     val targets = remember(course.id, unit) { if (track == "study" && topic != null) CourseTargets(course.id, unit) else null }
     LaunchedEffect(targets, gaokaoTrack, busy) { if (!busy) targets?.syncFromStore() }
-    val lastGenTurn = history.lastOrNull { it.optString("action") == "generate" }
+    var contextTurns by rememberSaveable { mutableStateOf(5) }
+    val lastGenTurn = if (exitTeacher != null) null else history.lastOrNull { it.optString("action") == "generate" }
     val exercise = lastGenTurn?.let { it.questionText(it.optString("reply")) }
     val exerciseImageRefs = lastGenTurn?.optJSONArray("question_image_refs")
     val activeLesson = gaokaoTrack?.lessons?.firstOrNull { it.id == activeLessonId } ?: gaokaoTrack?.lessons?.firstOrNull()
@@ -1285,6 +1300,7 @@ private fun Classroom(
                     val imageGenProfile = if (action == "generate") resolveImageGenProfile(store) else null
                     val staticSystem = buildString {
                         appendLine("你是${course.name}的主教师。方向：$label。请用纯文本，跟随学习者的语言。")
+                        if (exitTeacher != null) appendLine("可以自然闲聊，也可以根据学生发来的文字和图片答疑。除非学生要求，不主动出题或评分。")
                         appendLine(settings.optString("style"))
                         if (role == "teacher") appendLine(com.obliphur.oit.core.visualGuide)
                         if (exerciseImageRefs != null && exerciseImageRefs.length() > 0 && action in listOf("grade", "ask")) {
@@ -1365,7 +1381,7 @@ private fun Classroom(
                     val system = if (useStaticSys || dynamicCtx.isEmpty()) staticSystem else "$staticSystem\n$dynamicCtx"
                     val baseUser = if (prompt.isEmpty()) effText else "$effText\n【本次出题提示词】$prompt"
                     val finalUser = if (useStaticSys && dynamicCtx.isNotEmpty()) "$baseUser\n\n$dynamicCtx" else baseUser
-                    val context = if (action == "ask") history.takeLast(5).flatMap {
+                    val context = if (action == "ask") history.takeLast(contextTurns).flatMap {
                         listOf("user" to it.optString("input"), "assistant" to it.questionText(it.optString("reply")))
                     } else emptyList()
                     val qBytes = if (action in listOf("grade", "ask")) loadQuestionImageBytes(exerciseImageRefs, compressed = (action == "ask")) else emptyList()
@@ -1476,6 +1492,50 @@ private fun Classroom(
                 busy = false
             }
         }
+    }
+    if (exitTeacher != null) {
+        val messages = androidx.compose.foundation.lazy.rememberLazyListState()
+        var query by rememberSaveable { mutableStateOf("") }
+        val visible = remember(history, query) {
+            history.filter { it.optString("input").contains(query, true) || it.optString("reply").contains(query, true) }
+        }
+        LaunchedEffect(history.size, query) {
+            if (visible.isNotEmpty()) messages.scrollToItem(if (query.isBlank()) visible.lastIndex else 0)
+        }
+        Column(Modifier.fillMaxSize().imePadding().padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("$title · ${course.name}", Modifier.weight(1f), color = LocalOit.current.text, fontWeight = FontWeight.Bold)
+                PlainButton("上下文") { expanded = !expanded; if (!expanded) query = "" }
+                PlainButton("返回课程") { exitTeacher() }
+            }
+            if (expanded) {
+                Dim("随消息发送的最近对话")
+                Segmented(listOf("0" to "不附带", "1" to "1 轮", "5" to "5 轮", "10" to "10 轮"), contextTurns.toString()) {
+                    if (!busy) contextTurns = it.toInt()
+                }
+                OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
+                    label = { Text("搜索对话") })
+            }
+            androidx.compose.foundation.lazy.LazyColumn(
+                Modifier.weight(1f).fillMaxWidth(), state = messages, verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (visible.isEmpty()) item { Dim(if (query.isBlank()) "上传题目，或和老师聊聊" else "未找到匹配的历史对话") }
+                items(visible.size) { index -> LessonTurn(visible[index], course.id, title) }
+            }
+            Column(Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState())) {
+                AnswerImages(attachments, busy, { busy = it }, { error = it })
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(input, { input = it.take(4000) }, Modifier.weight(1f), enabled = !busy,
+                        label = { Text("消息或外部题目") }, maxLines = 4)
+                    AccentButton(if (busy) "发送中" else "发送", !busy && (input.isNotBlank() || attachments.isNotEmpty())) {
+                        query = ""
+                        request("ask", input.trim())
+                    }
+                }
+                if (error.isNotEmpty()) Dim(error, color = LocalOit.current.danger)
+            }
+        }
+        return
     }
     if (gaokaoTrack != null && topic != null && gaokaoTrack.lessons.isNotEmpty()) {
         val palette = LocalOit.current

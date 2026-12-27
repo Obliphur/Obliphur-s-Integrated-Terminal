@@ -1305,6 +1305,12 @@ def _run_main_checks():
                 "btnEngGoHandin", "展开作答与批改详情", "fallback_reason",
             ):
                 assert marker in _COURSE_HTML, f"缺少前端功能标记: {marker}"
+            teacher_view = _COURSE_HTML.split("function renderTeacherView(", 1)[1].split("function renderStyleView(", 1)[0]
+            for marker in ("immersive-overlay", "im-messages", "teacherPromptInput", "ai_teacher_ask",
+                           "btnManualCompress", "btnAddLiveMem", "btnSearchExchanges", "btnResumePausedWs"):
+                assert marker in teacher_view, marker
+            for marker in ("im-question", "data-im-sym", "data-im-quick", "im-review"):
+                assert marker not in teacher_view, marker
             for removed in ("navViewOverview", "navViewStaged", "navViewExternal", "navViewTeacher", "renderExternalView"):
                 assert removed not in _COURSE_HTML, f"已删除入口仍残留: {removed}"
 

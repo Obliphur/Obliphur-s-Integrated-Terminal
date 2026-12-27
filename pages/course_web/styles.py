@@ -316,6 +316,13 @@ COURSE_HEAD_CSS = r"""<!DOCTYPE html>
     border: 1px solid var(--border); background: #fff; cursor: zoom-in; transition: transform .14s ease;
   }
   .exchange-user-imgs img:hover { transform: scale(1.03); }
+  #teacherThread { position:relative; flex:1; min-height:0; display:flex; }
+  #teacherMessages { min-width:0; }
+  #teacherMessages .im-bubble { flex:none; }
+  #teacherContext { padding:0 1rem .6rem; }
+  #teacherOverlay .teacher-search { padding:8px 12px; border-bottom:1px solid var(--border); flex-wrap:wrap; }
+  #teacherOverlay .teacher-composer { margin:0; border:0; border-top:1px solid var(--border); border-radius:0; max-height:42vh; overflow:auto; }
+  #teacherOverlay.is-dragover .teacher-composer { outline:2px dashed var(--btn-primary-bg); outline-offset:-3px; }
   .teacher-composer {
     margin-top: 8px; display: flex; flex-direction: column; gap: 8px;
     padding: 10px; border: 1px solid var(--border); border-radius: 0.65rem;
