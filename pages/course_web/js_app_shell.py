@@ -358,7 +358,7 @@ async function fetchState(opts) {
       renderTopMidi();
       // 沉浸模式或用户正在输入框打字时（由后台 SSE 触发的刷新）不要整页重建 DOM，否则会吞掉草稿和焦点
       const ae = document.activeElement;
-      const typingInForm = !!(opts && opts.fromSse && ae && (ae.tagName === 'TEXTAREA' || ae.tagName === 'INPUT') && ae.closest && ae.closest('#mainArea'));
+      const typingInForm = !!(opts && opts.fromSse && ae && (ae.tagName === 'TEXTAREA' || ae.tagName === 'INPUT') && ae.closest && ae.closest('#mainArea, #teacherOverlay'));
       if (!workspace && !immersiveMode && !typingInForm) {
         renderMain();
       } else if (immersiveMode && immersiveMode.kind === 'practice') {
@@ -766,8 +766,11 @@ function renderMain() {
 }
 
 function _renderMainBody(area) {
-  if (typeof _syncTeacherScrollFab === 'function' && !(currentView === 'course' && currentTab === 'teacher')) {
-    _syncTeacherScrollFab(false);
+  const teacherPane = $('teacherOverlay');
+  if (teacherPane && (currentView !== 'course' || currentTab !== 'teacher' || workspace || immersiveMode)) {
+    teacherPane.remove();
+    document.querySelector('.app').inert = false;
+    parent.postMessage({type:'course_focus', active:false}, '*');
   }
   if (currentView === 'report') { renderReportView(area); return; }
   if (currentView === 'style') { renderStyleView(area); return; }
@@ -791,7 +794,7 @@ function _renderMainBody(area) {
     parent.postMessage({type:'course_focus', active:false}, '*');
   }
   const appEl = document.querySelector('.app');
-  if (appEl && appEl.inert) appEl.inert = false;
+  if (appEl && appEl.inert && !teacherPane) appEl.inert = false;
   if (currentTab === 'teacher') { renderTeacherView(area, ac); return; }
   if (currentTab === 'staged') { renderStagedQuestions(area, ac); return; }
   if (ac === 'oep') { renderScienceModuleView(area, ac); _bindBasicModeToggles(area); return; }

@@ -239,7 +239,50 @@ html[data-pixel="1"] .rs-mode-chip {
 }
 """
 
-SCENE_JS = PIXEL_JS + r"""
+VIEW_JS = r"""
+// 只投影视图副本。世界坐标、交互 ID 和服务器的路径始终保持原值。
+const RoomView=(()=>{
+  function turn(q,[x,y,...tail],vector=false){
+    const a=vector?0:1;
+    switch(q&3){
+      case 1:return [a-y,x,...tail];
+      case 2:return [a-x,a-y,...tail];
+      case 3:return [y,a-x,...tail];
+      default:return [x,y,...tail];
+    }
+  }
+  function scene(state,q){
+    if(!q)return state;
+    const point=p=>{
+      if(!p)return p;
+      const [x,y]=turn(q,[p.x,p.y]);
+      return {...p,x,y};
+    };
+    const walls=['north','east','south','west'];
+    const items=(state.layout?.items||[]).map(it=>{
+      const wall=walls.indexOf(it.wall);
+      return {...point(it),w:q%2?it.h:it.w,h:q%2?it.w:it.h,
+        wall:wall<0?it.wall:walls[(wall+q)%4],sourceItem:it};
+    });
+    const occupants=(state.occupants||[]).map(a=>{
+      const p=a.pixelPose;
+      const row={...a,anchor:point(a.anchor),standee_url:''};
+      if(!a.pixelDir||!p)return row;
+      const facing=turn(q,p.facing,true);
+      const contacts=p.contacts&&{...p.contacts,points:Object.fromEntries(
+        Object.entries(p.contacts.points).map(([key,v])=>[key,turn(q,v)]))};
+      return {...row,pixelDir:RoomPixel.direction(facing),
+        pixelPose:{...p,anchor:turn(q,p.anchor),facing,contacts}};
+    });
+    return {...state,quarter:q,layout:{...state.layout,items},occupants,
+      local_lights:(state.local_lights||[]).map(point),
+      dropped_clothing:(state.dropped_clothing||[]).map(d=>({...d,anchor:point(d.anchor)}))};
+  }
+  return {turn,scene};
+})();
+"""
+
+SCENE_JS = PIXEL_JS + VIEW_JS + r"""
 (function () {
   "use strict";
 
@@ -832,7 +875,20 @@ SCENE_JS = PIXEL_JS + r"""
     return it.wall === "west" ? 90 : 0;
   }
 
-  function drawFurnitureIso(g, it, pal, state, idPrefix) {
+  // 家具的每个局部部件先转到观察坐标再投影，让靠背、桌腿和深度盒共用边界。
+  function furnitureView(q){
+    function box(draw){
+      return (g,x,y,u,v,...args)=>{
+        const [a,b]=RoomView.turn(q,[x,y]),[c,d]=RoomView.turn(q,[u,v]);
+        return draw(g,Math.min(a,c),Math.min(b,d),Math.max(a,c),Math.max(b,d),...args);
+      };
+    }
+    return {iso:(x,y,z)=>iso(...RoomView.turn(q,[x,y]),z),
+      drawIsoBox:box(drawIsoBox),drawIsoFloorShadow:box(drawIsoFloorShadow)};
+  }
+
+  function drawFurnitureIso(g, it, pal, state, idPrefix,
+      {iso,drawIsoBox,drawIsoFloorShadow}=furnitureView(0)) {
     const b = boundsOf(it);
     const kind = it.kind || "custom";
     const rot = normRot(it);
@@ -1455,21 +1511,51 @@ SCENE_JS = PIXEL_JS + r"""
   }
 
   // 像素帧沿用实际家具深度，遮挡路径仅随落点和布局更新。
+  // 每批家具只建立一次投影边界。每个角色只检查可能挡住自己的盒子。
+  const clipIndex=new WeakMap();
+  const clearClip='M-30 -108h60v114h-60Z';
   function pixelClip(boxes,x,y){
-    const p=iso(x,y,0), base=(x+y)*ISO.hw;
-    const z=furnitureDepth(boxes,p[0]-ISO.ox-30,p[1]-ISO.oy-98,60,104,1);
-    let path='', hidden=false;
-    for(let j=0;j<104;j++){
+    let index=clipIndex.get(boxes);
+    if(!index){
+      const ratio=ISO.hh/ISO.hw;
+      index=boxes.map(([a,b,c,d,z0,z1])=>({
+        left:(a-d)*ISO.hw,right:(b-c)*ISO.hw,top:(a+c)*ISO.hh-z1,
+        bottom:(b+d)*ISO.hh-z0,front:(b+d)*ISO.hw,
+        x0:2*a*ISO.hw,x1:2*b*ISO.hw,y0:2*c*ISO.hw,y1:2*d*ISO.hw,
+        low:z0/ratio,high:z1/ratio
+      }));
+      clipIndex.set(boxes,index);
+    }
+    const u=(x-y)*ISO.hw-30, v=(x+y)*ISO.hh-108, limit=(x+y)*ISO.hw+1.5;
+    let mask=null;
+    for(const b of index){
+      if(b.front<=limit||b.left>u+60||b.right<u||b.top>v+114||b.bottom<v)continue;
+      const left=Math.max(0,Math.ceil(b.left-u-.5)),right=Math.min(60,Math.floor(b.right-u-.5)+1);
+      for(let i=left;i<right;i++){
+        const col=u+i+.5,lo=Math.max(b.x0-col,b.y0+col),hi=Math.min(b.x1-col,b.y1+col);
+        if(hi<lo||hi<=limit)continue;
+        // 每列的遮挡区间由箱体的上下表面和人物所在深度共同截取。
+        const ratio=ISO.hh/ISO.hw;
+        const first=Math.max(0,Math.ceil((lo-b.high)*ratio-v-.5-1e-9),
+          Math.floor((limit-b.high)*ratio-v-.5)+1);
+        const end=Math.min(114,Math.floor((hi-b.low)*ratio-v-.5+1e-9)+1);
+        if(first>=end)continue;
+        mask??=new Uint8Array(60*114);
+        mask.fill(1,i*114+first,i*114+end);
+      }
+    }
+    if(!mask)return clearClip;
+    let path='';
+    for(let i=0;i<60;i++){
       let start=0;
-      for(let i=0;i<=60;i++){
-        if(i===60 || z[j*60+i]>base+1.5){
-          if(i<60)hidden=true;
-          if(i>start)path+='M'+(start-30)+' '+(j-98)+'h'+(i-start)+'v1H'+(start-30)+'Z';
-          start=i+1;
+      for(let j=0;j<=114;j++){
+        if(j===114||mask[i*114+j]){
+          if(j>start)path+='M'+(i-30)+' '+(start-108)+'h1v'+(j-start)+'h-1Z';
+          start=j+1;
         }
       }
     }
-    return hidden ? path || 'M0 0Z' : 'M-30 -98h60v104h-60Z';
+    return path||'M0 0Z';
   }
 
   function standeeMask(boxes, actor, sp, scale) {
@@ -1506,8 +1592,9 @@ SCENE_JS = PIXEL_JS + r"""
     const sources=[...(state.local_lights||[])];
     if(pal.isLightNight)for(const it of layoutItems){
       if(it.kind!=='desk')continue;
-      const b=boundsOf(it);
-      sources.push({x:b.x0+.048,y:b.y0+.036,level:3});
+      const b=boundsOf(it.sourceItem||it);
+      const [x,y]=RoomView.turn(state.quarter||0,[b.x0+.048,b.y0+.036]);
+      sources.push({x,y,level:3});
     }
     function illuminate(node,x,y){
       const value=RoomPixel.lighting(pal.light,pal.lampMode,sources,x,y);
@@ -1666,7 +1753,8 @@ SCENE_JS = PIXEL_JS + r"""
           style:"image-rendering:pixelated", "pointer-events":"visiblePainted"},ag);
         const id='rs-pixel-'+uidCounter++;
         const clip=el("clipPath",{id,clipPathUnits:'userSpaceOnUse'},defsNode);
-        const cut=el("path",{d:pixelClip(depthBoxes,a.anchor.x,a.anchor.y)},clip);
+        let outline=pixelClip(depthBoxes,a.anchor.x,a.anchor.y);
+        const cut=el("path",{d:outline},clip);
         sprite.setAttribute("clip-path","url(#"+id+")");
         const props=a.pixelPose.contacts?.props||[];
         illuminate(sprite,a.anchor.x,a.anchor.y);
@@ -1674,7 +1762,8 @@ SCENE_JS = PIXEL_JS + r"""
         let last=a.pixelDir+'false';
         ag.updatePixel=(x,y,dir,moving)=>{
           illuminate(sprite,x,y);
-          cut.setAttribute("d",pixelClip(depthBoxes,x,y));
+          const next=pixelClip(depthBoxes,x,y);
+          if(outline!==next){outline=next;cut.setAttribute("d",outline);}
           if(last!==dir+moving){
             last=dir+moving;
             cancel();
@@ -1874,7 +1963,11 @@ SCENE_JS = PIXEL_JS + r"""
     for (const it of floorFurn) {
       const g = el("g", { class: "rs-item", tabindex: "0", "data-token": it.token }, furnLayer);
       if (it.space?.material !== 'glass') g._depthBoxes = depthBoxes;
-      drawFurnitureIso(g, it, pal, state, idPrefix);
+      if(it.kind==="board" && (it.wall==="south"||it.wall==="east")){
+        const [x,y]=iso(it.x,it.y,6);
+        el("rect",{x:x-18,y:y-5,width:36,height:10,rx:3,fill:pal.woodTop,stroke:pal.stroke},g);
+        appendHoverLabel(g,x,y-8,it.label,pal);
+      }else drawFurnitureIso(g,it.sourceItem||it,pal,state,idPrefix,furnitureView(state.quarter||0));
       if (state.highlight_token && (it.token === state.highlight_token || it.label === state.highlight_token)) {
         const b = boundsOf(it);
         el("polygon", {
@@ -1912,6 +2005,9 @@ SCENE_JS = PIXEL_JS + r"""
       return [(u+v)/2,(v-u)/2];
     },
     move(container,x,y,facing,moving,actor="user"){
+      const q=Number(container.dataset.quarter||0);
+      [x,y]=RoomView.turn(q,[x,y]);
+      facing=RoomView.turn(q,facing,true);
       const id=CSS.escape(actor);
       const node=container.querySelector('g.rs-actor[data-actor-id="'+id+'"]');
       if(!node)return;
@@ -1939,6 +2035,8 @@ SCENE_JS = PIXEL_JS + r"""
       const opts = options || {};
       const mode = opts.mode === "plan" ? "plan" : "iso";
       const light = opts.light || "day";
+      const q=mode==="iso"?(opts.quarter&3):0;
+      state=RoomView.scene(state,q);
       const callbacks = {
         onClickFacility: opts.onClickFacility,
         onClickActor: opts.onClickActor,
@@ -1959,7 +2057,7 @@ SCENE_JS = PIXEL_JS + r"""
       };
 
       const sig = JSON.stringify([
-        mode, light, state.lamp_mode || "off", state.show_pin_avatar !== false, state.highlight_token || "",
+        mode, q, light, state.lamp_mode || "off", state.show_pin_avatar !== false, state.highlight_token || "",
         state.colors, state.room.id, state.room.locked_inside,
         state.layout, state.occupants, state.doors,
         (state.desk_items || []).length,
@@ -2005,7 +2103,9 @@ SCENE_JS = PIXEL_JS + r"""
           supported:!!node.querySelector(".rs-supported")});
       });
 
-      const sameRoom = container.dataset.rsRoom === state.room.id && container.dataset.rsMode === mode;
+      const sameRoom = container.dataset.rsRoom === state.room.id && container.dataset.rsMode === mode &&
+        Number(container.dataset.quarter||0)===q;
+      container.dataset.quarter=String(q);
       container.dataset.rsRoom = state.room.id;
       container.dataset.rsMode = mode;
 

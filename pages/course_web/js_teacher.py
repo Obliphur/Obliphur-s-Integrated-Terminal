@@ -10,15 +10,10 @@ function _courseLabelById(cid) {
 }
 
 let _lastTeacherCourse = '';
-let _teacherScrollBound = false;
+let teacherSending = null;
 
 function _teacherScrollContainer() {
-  const main = $('mainArea');
-  if (!main) return null;
-  if (main.scrollHeight > main.clientHeight + 8) return main;
-  const p = main.parentElement;
-  if (p && p.scrollHeight > p.clientHeight + 8) return p;
-  return main;
+  return $('teacherMessages');
 }
 
 function _teacherDistFromBottom() {
@@ -30,7 +25,7 @@ function _teacherDistFromBottom() {
 function _ensureTeacherScrollFab() {
   let btn = document.getElementById('teacherScrollBottomBtn');
   if (btn) return btn;
-  const host = document.querySelector('.content-col');
+  const host = $('teacherThread');
   if (!host) return null;
   btn = document.createElement('button');
   btn.id = 'teacherScrollBottomBtn';
@@ -50,16 +45,7 @@ function _ensureTeacherScrollFab() {
     _syncTeacherScrollFab(true);
   };
   host.appendChild(btn);
-  if (!_teacherScrollBound) {
-    _teacherScrollBound = true;
-    const onScroll = () => _syncTeacherScrollFab(currentView === 'course' && currentTab === 'teacher');
-    const main = $('mainArea');
-    if (main) {
-      main.addEventListener('scroll', onScroll, { passive: true });
-      if (main.parentElement) main.parentElement.addEventListener('scroll', onScroll, { passive: true });
-    }
-    window.addEventListener('resize', onScroll, { passive: true });
-  }
+  _teacherScrollContainer().onscroll = () => _syncTeacherScrollFab(true);
   return btn;
 }
 
@@ -115,13 +101,28 @@ function _teacherExchangeImgsHtml(ex) {
   return items.length ? ('<div class="exchange-user-imgs">' + items.join('') + '</div>') : '';
 }
 
-function renderTeacherView(area, scopedCourse) {
+function renderTeacherView(main, scopedCourse) {
+  let area = $('teacherOverlay');
+  if (!area) {
+    main.replaceChildren();
+    area = document.createElement('div');
+    area.id = 'teacherOverlay';
+    area.className = 'immersive-overlay';
+    document.body.appendChild(area);
+    document.querySelector('.app').inert = true;
+    parent.postMessage({type:'course_focus', active:true}, '*');
+  }
+  const old = _teacherScrollContainer();
+  const top = old && old.scrollTop;
+  const follow = !old || _teacherDistFromBottom() <= 160;
+  const contextOpen = $('teacherContext') && !$('teacherContext').hidden;
   const ctx = (state && state.ai_context) || {};
   const activeCourse = scopedCourse || (state && state.active_course) || 'music';
   if (teacherAttachedCourse && teacherAttachedCourse !== activeCourse) {
     _clearTeacherAttachedContext();
   }
   if (_lastTeacherCourse && _lastTeacherCourse !== activeCourse) {
+    clearFormDrafts(['teacherSearchInput', 'newLiveMemInput', 'ctxRatioPct']);
     teacherSearchHits = null;
     teacherSearchQuery = '';
     teacherPendingImages = [];
@@ -132,16 +133,11 @@ function renderTeacherView(area, scopedCourse) {
   const shown = allEx.filter(e => !activeCourse || e.course === activeCourse);
   const mems = ctx.live_memories || [];
 
-  let html = '';
-  html += '<div class="gk-ctrl-bar">' +
-    '<div class="gk-ctrl-group">' +
-      '<strong style="font-size:15px;color:var(--text-strong)">教师对话 · ' + esc(_courseLabelById(activeCourse)) + '</strong>' +
-      '<span class="pill pill-accent">上下文 ' + (ctx.usage_pct || 0) + '%</span>' +
-    '</div>' +
-    '<div class="gk-ctrl-group">' +
-      '<button class="btn btn-sm" id="btnExitTeacherToCourse">← 返回上课</button>' +
-    '</div>' +
-  '</div>';
+  const draftKey = 'teacherPrompt:' + activeCourse;
+  let html = '<div class="immersive-header"><strong>教师对话 · ' + esc(_courseLabelById(activeCourse)) +
+    '</strong><div class="spacer"></div>' +
+    '<button class="btn btn-sm" id="btnToggleContext" aria-controls="teacherContext">上下文 ' + (ctx.usage_pct || 0) + '%</button>' +
+    '<button class="btn btn-sm" id="btnExitTeacherToCourse">返回课程</button></div>';
   if (pausedWorkspace) {
     html += '<div class="gk-notice-strip is-due"><span>已暂存刚才的练习与草稿</span>' +
       '<button class="btn btn-sm btn-primary" id="btnResumePausedWs">返回继续练习</button></div>';
@@ -164,9 +160,7 @@ function renderTeacherView(area, scopedCourse) {
   if (teacherError) html += '<div class="err-banner">' + esc(teacherError) + '</div>';
   if (teacherStatus) html += '<div class="ok-banner">' + esc(teacherStatus) + '</div>';
 
-  // 低频选项收进轻量折叠抽屉（置于对话记录上方）
-  html += '<details class="gk-details-inline">' +
-    '<summary>记忆与压缩（占用 ' + (ctx.usage_pct || 0) + '% · 触发 ' + (ctx.compress_ratio_pct || 75) + '% · 记忆 ' + mems.length + ' 条）</summary>' +
+  html += '<section class="im-options" id="teacherContext"' + (contextOpen ? '' : ' hidden') + '>' +
     '<div class="gk-details-body" style="gap:10px;padding-top:6px">' +
       '<div class="gk-ctrl-group">' +
         '<label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="ctxAutoCompress" ' + (ctx.auto_compress !== false ? 'checked' : '') + ' /> 自动压缩</label>' +
@@ -188,31 +182,32 @@ function renderTeacherView(area, scopedCourse) {
           '<button class="btn btn-sm" id="btnAddLiveMem">添加</button>' +
         '</div>' +
       '</div>' +
-    '</div></details>';
+    '</div></section>';
 
   // 对话记录区（按当前学科教师隔离）
   const displayList = teacherSearchHits !== null ? teacherSearchHits : shown;
-  html += '<div class="card"><div class="card-hdr"><div class="card-title">对话记录</div><div class="gk-ctrl-group">' +
+  html += '<div class="immersive-stack"><div class="im-chat-col" style="flex:1">' +
+    '<div class="row teacher-search">' +
     '<input class="input" id="teacherSearchInput" value="' + esc(teacherSearchQuery) + '" placeholder="搜索关键词…" style="width:168px;padding:4px 8px;font-size:12.5px" />' +
     '<button class="btn btn-sm" id="btnSearchExchanges">检索</button>' +
     (teacherSearchHits !== null ? '<button class="btn btn-sm btn-ghost" id="btnClearSearch">清除</button>' : '') +
-    '<span class="dim">共 ' + displayList.length + ' 轮</span></div></div>';
-  if (!displayList.length) {
-    html += '<div class="gk-empty">' + (teacherSearchHits !== null ? '未找到匹配的历史对话' : '暂无对话记录') + '</div>';
-  } else {
-    html += '<div class="exchange-box">';
-    displayList.forEach(ex => {
-      html += '<div>' +
-        '<div class="exchange-meta"><strong>你</strong><span>' + esc(_courseLabelById(ex.course)) + '</span><span>' + esc(ex.created_at || '') + '</span></div>' +
-        '<div class="exchange-prompt">' + esc(ex.prompt || '') + _teacherExchangeImgsHtml(ex) + '</div>' +
-        '<div class="exchange-meta" style="margin-top:6px"><strong>主教师</strong><span>' + esc(ex.model || '') + '</span>' +
-        '<div class="spacer"></div>' +
-        '<button class="btn btn-sm btn-ghost" data-save-ex-mem="' + ex.id + '">+ 存为记忆</button></div>' +
-        '<div class="exchange-reply"></div>' +
-      '</div>';
-    });
-    html += '</div>';
+    '<span class="dim">' + displayList.length + ' 轮</span></div>' +
+    '<div id="teacherThread"><div class="im-messages" id="teacherMessages">';
+  if (!displayList.length && !teacherSending) {
+    html += '<div class="gk-empty">' + (teacherSearchHits !== null ? '未找到匹配的历史对话' : '上传题目，或和老师聊聊') + '</div>';
   }
+  const studentBubble = ex => '<div class="im-bubble user"><div style="white-space:pre-wrap">' +
+    esc(ex.prompt || '') + '</div>' + _teacherExchangeImgsHtml(ex) + '</div>';
+  displayList.forEach(ex => {
+    html += studentBubble(ex) + '<div class="im-bubble ai"><div class="exchange-meta">' +
+      '<span>' + esc(ex.created_at || '') + '</span><div class="spacer"></div>' +
+      '<button class="btn btn-sm btn-ghost" data-save-ex-mem="' + ex.id + '">存为记忆</button></div>' +
+      '<div class="teacher-reply"></div></div>';
+  });
+  if (teacherSending?.course === activeCourse && teacherSearchHits === null) {
+    html += studentBubble(teacherSending) + '<div class="im-bubble ai">老师正在思考…</div>';
+  }
+  html += '</div></div>';
   const pendingThumbs = teacherPendingImages.map((img, idx) =>
     '<div class="teacher-img-chip">' +
       '<img src="' + esc(img.thumbUrl || img.dataUrl) + '" data-ac-zoom="' + esc(img.origUrl || img.dataUrl) + '" alt="待发送图片 ' + (idx + 1) + '" />' +
@@ -221,7 +216,7 @@ function renderTeacherView(area, scopedCourse) {
   ).join('');
   html += '<div class="teacher-composer" id="teacherComposerBox">' +
     (pendingThumbs ? '<div class="teacher-img-strip">' + pendingThumbs + '</div>' : '') +
-    '<textarea class="textarea" id="teacherPromptInput" rows="3" placeholder="输入问题、思路，或粘贴/拖拽/上传外部题目图片…（Ctrl+Enter 发送）"></textarea>' +
+    '<textarea class="textarea" id="teacherPromptInput" data-draft-key="' + esc(draftKey) + '" rows="2" placeholder="说点什么，或粘贴、拖入题目图片…（Ctrl+Enter 发送）"></textarea>' +
     '<div class="row" style="gap:8px;flex-wrap:wrap">' +
       '<input type="file" id="teacherImgInput" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp" multiple hidden />' +
       '<button type="button" class="btn btn-sm" id="btnTeacherAddImg"' + (teacherUploading || teacherBusy || teacherPendingImages.length >= 6 ? ' disabled' : '') + '>' +
@@ -230,16 +225,28 @@ function renderTeacherView(area, scopedCourse) {
       (teacherPendingImages.length ? '<button type="button" class="btn btn-sm btn-ghost" id="btnTeacherClearImg">清空图片</button>' : '') +
       '<div class="spacer"></div>' +
       '<button class="btn btn-primary" id="btnSendTeacher" ' + ((teacherBusy || teacherUploading) ? 'disabled' : '') + '>' +
-      (teacherBusy ? '思考中…' : '发送提问') + '</button>' +
-    '</div></div></div>';
+      (teacherBusy ? '思考中…' : '发送') + '</button>' +
+    '</div></div></div></div>';
 
   area.innerHTML = html;
+  const panel = $('teacherContext');
+  const toggle = $('btnToggleContext');
+  toggle.setAttribute('aria-expanded', String(!panel.hidden));
+  toggle.onclick = () => {
+    panel.hidden = !panel.hidden;
+    toggle.setAttribute('aria-expanded', String(!panel.hidden));
+  };
+  $('teacherPromptInput').disabled = teacherBusy;
+  restoreFormDrafts(area);
   _syncTeacherScrollFab(true);
-  area.querySelectorAll('.exchange-box .exchange-reply').forEach((node,i) => {
+  area.querySelectorAll('.teacher-reply').forEach((node,i) => {
     OitVisual.message(node, displayList[i].reply || '', (parent,text) =>
       parent.insertAdjacentHTML('beforeend', renderSimpleMd(text)));
   });
 
+  const messages = _teacherScrollContainer();
+  messages.scrollTop = follow ? messages.scrollHeight : top;
+  _syncTeacherScrollFab(true);
   area.querySelectorAll('[data-ac-zoom]').forEach(img => {
     img.onclick = () => {
       if (typeof _openQuickZoom === 'function') _openQuickZoom(img.getAttribute('data-ac-zoom'));
@@ -297,7 +304,7 @@ function renderTeacherView(area, scopedCourse) {
     const val = ($('newLiveMemInput').value || '').trim();
     if (!val) return;
     const r = await postAction({ type: 'ai_edit_live_memory', body: val, active: true });
-    if (r && r.ok) await fetchState();
+    if (r && r.ok) { clearFormDrafts('newLiveMemInput'); await fetchState(); }
     else { teacherError = (r && r.error) || '添加失败'; renderMain(); }
   };
   document.querySelectorAll('[data-del-mem]').forEach(btn => {
@@ -329,7 +336,7 @@ function renderTeacherView(area, scopedCourse) {
     };
   }
   if ($('btnClearSearch')) {
-    $('btnClearSearch').onclick = () => { teacherSearchQuery = ''; teacherSearchHits = null; renderMain(); };
+    $('btnClearSearch').onclick = () => { teacherSearchQuery = ''; teacherSearchHits = null; clearFormDrafts('teacherSearchInput'); renderMain(); };
   }
   document.querySelectorAll('[data-save-ex-mem]').forEach(btn => {
     btn.onclick = async () => {
@@ -356,18 +363,18 @@ function renderTeacherView(area, scopedCourse) {
     };
   });
   const addTeacherFiles = async (fileList) => {
+    if (teacherBusy || teacherUploading) return;
     const files = Array.from(fileList || []).filter(f => f && String(f.type || '').startsWith('image/'));
     if (!files.length) return;
     const remain = 6 - teacherPendingImages.length;
     if (remain <= 0) { teacherError = '单次提问最多附带 6 张图片。'; renderMain(); return; }
     teacherError = '';
     teacherUploading = true;
-    const savedText = ($('teacherPromptInput') && $('teacherPromptInput').value) || '';
     renderMain();
-    if ($('teacherPromptInput') && savedText) $('teacherPromptInput').value = savedText;
     try {
       for (const f of files.slice(0, remain)) {
         const up = await _uploadMediaFile(f);
+        if (state.active_course !== activeCourse) return;
         teacherPendingImages.push(up);
       }
       if (files.length > remain) teacherError = '最多附带 6 张图片，已保留前 6 张。';
@@ -375,15 +382,13 @@ function renderTeacherView(area, scopedCourse) {
       teacherError = (err && err.message) || '图片上传失败';
     } finally {
       teacherUploading = false;
-      const curText = ($('teacherPromptInput') && $('teacherPromptInput').value) || savedText;
       renderMain();
-      if ($('teacherPromptInput') && curText) $('teacherPromptInput').value = curText;
     }
   };
   if ($('btnTeacherAddImg') && $('teacherImgInput')) {
     $('btnTeacherAddImg').onclick = () => $('teacherImgInput').click();
     $('teacherImgInput').onchange = () => {
-      const files = $('teacherImgInput').files;
+      const files = Array.from($('teacherImgInput').files);
       $('teacherImgInput').value = '';
       addTeacherFiles(files);
     };
@@ -391,21 +396,17 @@ function renderTeacherView(area, scopedCourse) {
   if ($('btnTeacherClearImg')) {
     $('btnTeacherClearImg').onclick = () => {
       teacherPendingImages = [];
-      const curText = ($('teacherPromptInput') && $('teacherPromptInput').value) || '';
       renderMain();
-      if ($('teacherPromptInput') && curText) $('teacherPromptInput').value = curText;
     };
   }
   area.querySelectorAll('[data-teacher-del-img]').forEach(btn => {
     btn.onclick = () => {
       const idx = Number(btn.getAttribute('data-teacher-del-img'));
       if (!isNaN(idx)) teacherPendingImages.splice(idx, 1);
-      const curText = ($('teacherPromptInput') && $('teacherPromptInput').value) || '';
       renderMain();
-      if ($('teacherPromptInput') && curText) $('teacherPromptInput').value = curText;
     };
   });
-  const composerBox = $('teacherComposerBox');
+  const composerBox = area;
   if (composerBox) {
     composerBox.ondragover = (e) => { e.preventDefault(); composerBox.classList.add('is-dragover'); };
     composerBox.ondragleave = () => composerBox.classList.remove('is-dragover');
@@ -439,10 +440,14 @@ function renderTeacherView(area, scopedCourse) {
   $('btnSendTeacher').onclick = async () => {
     const prompt = ($('teacherPromptInput').value || '').trim();
     if ((!prompt && !teacherPendingImages.length) || teacherBusy || teacherUploading) return;
-    const wasNearBottom = _teacherDistFromBottom() <= 160;
+
     const sentImgs = teacherPendingImages.slice();
     const sendRefs = sentImgs.map(x => x.ref).filter(Boolean);
     const sendFallbackUrls = sentImgs.filter(x => !x.ref && x.dataUrl).map(x => x.dataUrl);
+    teacherSending = {course: activeCourse, prompt, image_refs: sentImgs.map(x => x.ref || {thumb_url:x.dataUrl})};
+    teacherSearchQuery = '';
+    teacherSearchHits = null;
+    clearFormDrafts([draftKey, 'teacherSearchInput']);
     teacherPendingImages = [];
     teacherBusy = true; teacherError = ''; teacherStatus = '';
     const attached = teacherAttachedContext;
@@ -456,6 +461,7 @@ function renderTeacherView(area, scopedCourse) {
     teacherAttachedQuestionRefs = [];
     teacherAttachedCourse = '';
     renderMain();
+    _scrollTeacherToBottom(true);
     const r = await postAction({
       type: 'ai_teacher_ask',
       course: activeCourse,
@@ -469,6 +475,9 @@ function renderTeacherView(area, scopedCourse) {
     });
     if (!r || !r.ok) {
       teacherBusy = false;
+      teacherSending = null;
+      formDrafts[draftKey] = prompt;
+      if (state.active_course !== activeCourse) { renderMain(); return; }
       teacherPendingImages = sentImgs;
       teacherAttachedContext = attached;
       teacherAttachedExerciseId = attachedExId;
@@ -484,10 +493,15 @@ function renderTeacherView(area, scopedCourse) {
     const jid = r.job_id;
     const finish = async (res) => {
       teacherBusy = false;
-      if (res && res.status === 'error') teacherError = res.error || '模型调用失败';
+      teacherSending = null;
+      if (res && res.status === 'error') {
+        teacherError = res.error || '模型调用失败';
+        formDrafts[draftKey] = prompt;
+        if (state.active_course === activeCourse) teacherPendingImages = sentImgs;
+      }
       await fetchState();
       if (currentView === 'course' && currentTab === 'teacher') {
-        _scrollTeacherToBottom(wasNearBottom);
+        _scrollTeacherToBottom(false);
       }
     };
     teacherJobCallbacks.set(jid, finish);

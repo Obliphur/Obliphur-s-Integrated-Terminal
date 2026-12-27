@@ -303,7 +303,7 @@ function connectSSE() {
 
 document.addEventListener('input', (e) => {
   const el = e.target;
-  if (!el || !el.closest || !el.closest('#mainArea') || workspace || immersiveMode) return;
+  if (!el || !el.closest || !el.closest('#mainArea, #teacherOverlay') || workspace || immersiveMode) return;
   const key = _draftKeyFor(el);
   if (!key) return;
   if (el.value) formDrafts[key] = el.value;

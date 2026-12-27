@@ -1448,6 +1448,22 @@ assert.equal(new Set(['dawn','day','dusk','night'].map(t=>tone(t,'off',[],0,0)))
 const lights=[{x:.3,y:.3,level:2}];
 assert.notEqual(tone('night','lamp',lights,.3,.3),tone('night','lamp',lights,.9,.9));
 assert.notEqual(tone('night','off',[],0,0),tone('night','ceiling',[],0,0));
+// 用逐点深度图校验分列裁切，覆盖四个方向的遮挡与高出头顶的发饰。
+const parts=[[.15,.26,.32,.52,0,44],[.56,.68,.22,.42,13,96],[.48,.82,.48,.53,12,32]];
+for(let i=0;i<180;i++){
+ const x=.43+.28*Math.sin(i*.11),y=.48+.32*Math.cos(i*.17),s=pixelClip(parts,x,y);
+ const mask=new Uint8Array(60*114);
+ if(s===clearClip)mask.fill(1);
+ else for(const m of s.matchAll(/M(-?\d+) (-?\d+)h1v(\d+)h-1Z/g)){
+   const first=(+m[1]+30)*114+(+m[2]+108);
+   mask.fill(1,first,first+Number(m[3]));
+ }
+ const depth=furnitureDepth(parts,(x-y)*ISO.hw-30,(x+y)*ISO.hh-108,60,114,1);
+ for(let col=0;col<60;col++)for(let row=0;row<114;row++){
+   const z=depth[row*60+col],limit=(x+y)*ISO.hw+1.5;
+   if(Math.abs(z-limit)>1e-4)assert.equal(mask[col*114+row],Number(z<=limit));
+ }
+}
 const clear=pixelClip([], .5,.5);
 assert.equal(pixelClip([[.3,.45,.3,.45,0,60]],.5,.5),clear);
 assert.notEqual(pixelClip([[.53,.59,.53,.59,0,60]],.5,.5),clear);
@@ -1554,6 +1570,7 @@ def check_floor_input():
     from pages.room_controls import CONTROLS_JS
     if not shutil.which('node'):
         return
+    from pages.room_scene import VIEW_JS
     harness = r"""
 const assert=require('node:assert/strict');
 const events={}, calls=[], frames=new Map(), draws=[];
@@ -1596,6 +1613,17 @@ const key=(code,extra={})=>events.keydown({code,target:stage,preventDefault(){},
  assert(calls.at(-1).stop);assert(position[0]<.5&&position[1]<.5);
  assert.equal(frames.size,0);
  const before=view;
+ const touch=(pointerId,x)=>({pointerId,pointerType:'touch',clientX:x,clientY:270,button:0});
+ events.pointerdown(touch(1,300));events.pointerdown(touch(2,400));
+ events.lostpointercapture({...touch(1,300),target:root});
+ events.pointermove(touch(2,500));assert.equal(+view.split(' ')[2],342);
+ events.pointerup(touch(1,300));events.pointercancel(touch(2,500));
+ key('Home');assert.equal(view,before);
+ for(let q=0;q<4;q++){
+   const p=floorStep(st.world,[.5,.5],[0,-1],q);
+   const [x,y]=RoomView.turn(q,p);
+   assert(x<.5&&y<.5&&Math.abs(x-y)<1e-8);
+ }
  events.wheel({deltaY:-100,clientX:410,clientY:270,preventDefault(){}});
  assert.notEqual(view,before);key('Home');assert.equal(view,before);
  await roomControls.approach('desk');await advance(4);key('KeyA');await advance(3);
@@ -1606,7 +1634,7 @@ const key=(code,extra={})=>events.keydown({code,target:stage,preventDefault(){},
  assert(calls.every((c,i)=>c.path.length<=32&&(!i||c.seq>calls[i-1].seq)));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """
-    subprocess.run(['node'],input=(harness+CONTROLS_JS+playback).encode(),check=True)
+    subprocess.run(['node'],input=(harness+VIEW_JS+CONTROLS_JS+playback).encode(),check=True)
 
 def check_support_actions():
     import math
@@ -1852,7 +1880,90 @@ def check_daily_appearance():
         assert appearance('custom.txt', before) is None
 
 
+def check_room_camera():
+    import json
+    import shutil
+    import subprocess
+    import tempfile
+    from comm.comm_room import RoomStore
+    from comm.room_space import map_layout
+    from comm.comm_snapshot import build_snapshot_plan
+    from comm.room_perspective import render_perspective
+    from pages.room_scene import SCENE_JS
+    from pages.room_web import _ROOM_HTML
+    with tempfile.TemporaryDirectory() as root:
+        store = RoomStore(root)
+        room = store.current_room()
+        layout = map_layout(room['layout'])
+        for direction in ([1,0], [0,1], [-1,0], [0,-1]):
+            store.actor_poses['user'] = dict(room_id=room['id'], label=store.position_of('user'),
+                                             xy=[.5,.5], facing=direction)
+            plan = build_snapshot_plan(store, {}, aspect_ratio='16:9')
+            camera = plan['perspective'][0]
+            assert list(camera.forward) == direction and camera.eye[:2] == (.5,.5)
+        assert render_perspective(plan['perspective'], plan['phase'], plan['lamp']).startswith(b'\x89PNG')
+    if not shutil.which('node'):
+        return
+    script = _ROOM_HTML.split('<script>')[1].split('</script>')[0]
+    subprocess.run(['node','--check'], input=(SCENE_JS+'\n'+script).encode(), check=True)
+    meter = script[script.index("const roomMeter="):script.index("function drawRoomScene(")]
+    playback = r"""
+const assert=require('node:assert/strict');
+const events={},button={},stage={clientWidth:900,clientHeight:660,dataset:{},
+ addEventListener:(k,f)=>events[k]=f,querySelectorAll:()=>[1],focus(){},replaceChildren(){}};
+let now=0,callback=null,report,viewMode="iso",cameraQuarter=0,pixelTrial=true,recoveringScene=false;
+const performance={now:()=>now},devicePixelRatio=2,STATE={room:{id:'r'},occupants:[{}]};
+const document={getElementById:id=>id==="sceneStage"?stage:button,addEventListener(){},createElement:()=>({style:{}})};
+const window={RoomScene:{}},RoomPixel={stats:()=>({hits:now/100,misses:1,size:8})};
+const requestAnimationFrame=f=>{callback=f;return 1},cancelAnimationFrame=()=>callback=null;
+const openModal=(title,body)=>report=body.textContent,closeRoomMenus=()=>{},closeModal=()=>{},showToast=()=>{};
+const syncViewModeBtn=()=>{};
+function drawRoomScene(){if(viewMode==="iso")throw Error("simulated failure");}
+"""
+    playback += meter + r"""
+button.onclick();callback(0);
+now=10;events.keydown({});roomMeter.walk({saved:true});
+for(now=20;now<=60000;now+=20)callback(now);
+assert.equal(callback,null);
+button.onclick();assert(report.includes("50.0 FPS")&&report.includes("10.00 ms")&&report.includes("20.00 ms"));
+assert(report.includes("位置保存 1"));
+console.warn=()=>{};renderScene(STATE);
+assert.equal(viewMode,"plan");assert(!pixelTrial&&!recoveringScene);
+"""
+    subprocess.run(['node'],input=playback.encode(),check=True)
+    js = 'global.window={};const layout='+json.dumps(layout)+';'+SCENE_JS+r"""
+const assert=require('node:assert/strict');
+let marks=[];
+function element(){
+ return {dataset:{},style:{},classList:{add(){},remove(){}},querySelector(){return null},
+ querySelectorAll(){return []},appendChild(n){this.lastChild=n},append(...args){this.lastChild=args.at(-1)},
+ setAttribute(k,v){assert(!/NaN|Infinity/.test(v));if(k==='points')marks.push(v)},addEventListener(){}};
+}
+global.document={createElement:element,createElementNS:element};
+const p={anchor:[.25,.5,.3],facing:[1,0],contacts:{points:{left_palm:[.2,.4,.7]}}};
+const a={id:'user',anchor:{x:.25,y:.5},pixelDir:'se',pixelPose:p};
+const state={room:{id:'a'},layout,occupants:[a],local_lights:[{x:.1,y:.2,z:.6}]};
+const original=JSON.stringify(state),views=new Set();
+for(let q=0;q<4;q++){
+ const row=RoomView.scene(state,q).occupants[0];
+ assert.deepEqual(RoomView.turn(-q,row.pixelPose.anchor),p.anchor);
+ assert.deepEqual(RoomView.turn(-q,row.pixelPose.facing,true),p.facing);
+ assert.equal(row.pixelPose.contacts.points.left_palm[2],.7);
+ marks=[];
+ window.RoomScene.render(element(),{...state,occupants:[]},{mode:'iso',quarter:q});
+ assert(marks.length>10);views.add(JSON.stringify(marks));
+ const xy=RoomView.turn(q,[.31,.74]);
+ const pt=window.RoomScene.iso(...xy,0);
+ const [x,y]=RoomView.turn(-q,window.RoomScene.floorPoint(...pt));
+ assert(Math.hypot(x-.31,y-.74)<1e-8);
+}
+assert.equal(views.size,4);assert.equal(JSON.stringify(state),original);
+"""
+    subprocess.run(['node'],input=js.encode(),check=True)
+
+
 def main():
+    check_room_camera()
     check_daily_appearance()
     check_local_plans()
     check_support_actions()

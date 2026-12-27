@@ -80,14 +80,15 @@ def motion(store, request):
         store.positions[aid]='房间中央'
         store.actor_poses[aid]=dict(room_id=rid,label='房间中央',xy=[pos[0]+dx,pos[1]+dy],facing=list(facing))
     now = time.monotonic()
-    if request.get('stop') is True or now-getattr(store,'_last_walk_save',0) >= 2:
+    saved = request.get('stop') is True or now-getattr(store,'_last_walk_save',0) >= 2
+    if saved:
         try:
             checkpoint(store)
             store._last_walk_save = now
         except (OSError,ValueError,TypeError):
             store.__dict__.update(old)
             return dict(ok=False, toast='位置保存失败，请刷新房间')
-    return dict(ok=True, xy=pos)
+    return dict(ok=True, xy=pos, saved=saved)
 
 
 def route(scene, start, goal, actor='user'):
