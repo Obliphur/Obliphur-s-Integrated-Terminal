@@ -533,7 +533,8 @@ def plan(store, actor, rid, req, management):
                 if not shelf or shelf['kind'] != 'bookshelf' or obj['template'] != 'book':
                     raise Rejected('INVALID_ITEM', '请选择书籍和书架')
                 _slot(shelf, sid, ('contain',))
-                store.move_position(actor, shelf['label'], store.name_map.get(actor, actor))
+                if store.position_of(actor) != shelf['label']:
+                    store.move_position(actor, shelf['label'], store.name_map.get(actor, actor))
                 change['position'] = shelf['label']
                 container = ''
             if action == 'hang_bag':

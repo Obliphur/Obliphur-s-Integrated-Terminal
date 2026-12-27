@@ -2649,12 +2649,13 @@ class RoomStore(PackageMixin):
         result = []
         seen = set()
         room = self.rooms.get(room_id) or {}
+        catalog = self.clothing_catalog()
         candidates = list((room.get("wardrobe") or {}).get("items") or [])
         for item in self.dropped_clothes_at(room_id, position):
             candidates.append(item)
         for item_id, location in self.clothing_locations.items():
             if location.get("state") == "carried" and location.get("owner") == actor_id:
-                item = self.clothing_catalog().get(item_id)
+                item = catalog.get(item_id)
                 if item:
                     candidates.append(item)
         for raw in candidates:
@@ -2668,7 +2669,7 @@ class RoomStore(PackageMixin):
             )
             if item_id and usable and item_id not in seen:
                 seen.add(item_id)
-                item = copy.deepcopy(self.clothing_catalog().get(item_id) or raw)
+                item = copy.deepcopy(catalog.get(item_id) or raw)
                 item["state"] = location.get("state")
                 if location.get("state") == "wardrobe":
                     item["wardrobe_room_id"] = location.get("room_id")

@@ -1587,6 +1587,7 @@ const RoomScene={move:(s,x,y,f,m)=>draws.push([x,y,m]),iso:(x,y)=>[410+320*(x-y)
 function requestAnimationFrame(fn){frames.set(++id,fn);return id}
 function cancelAnimationFrame(id){frames.delete(id)}
 const fetchState=()=>{}, showToast=()=>{};
+const STATE={room:{id:'a'},objects:{furniture:[{id:'desk',near:true}]}};
 let position=[.5,.5];
 async function doAction(p){
   if(p.type==='plan_floor')return {ok:true,start:position,path:[[.7,.5]],furniture_id:p.furniture_id};
@@ -1604,6 +1605,7 @@ const key=(code,extra={})=>events.keydown({code,target:stage,preventDefault(){},
 """
     playback = r"""
 (async()=>{
+ let opened=0;
  const st={room:{id:'a'},world:{room_m:5.2,version:1,issues:[],furniture:{desk:{label:'desk'}},
    actors:{user:{posture:'stand',anchor:[.5,.5,0],facing:[0,1],radius_m:.208}}}};
  roomControls.sync(st);
@@ -1626,10 +1628,13 @@ const key=(code,extra={})=>events.keydown({code,target:stage,preventDefault(){},
  }
  events.wheel({deltaY:-100,clientX:410,clientY:270,preventDefault(){}});
  assert.notEqual(view,before);key('Home');assert.equal(view,before);
- await roomControls.approach('desk');await advance(4);key('KeyA');await advance(3);
+ await roomControls.approach('desk',null,()=>opened++);await advance(4);key('KeyA');await advance(3);
  events.keyup({code:'KeyA'});await roomControls.settle();
  assert(!calls.some(c=>c.arrived));
- await roomControls.approach('desk');await advance(100);await roomControls.settle();
+ assert.equal(opened,0);
+ await roomControls.approach('desk',null,()=>opened++);await advance(100);
+ assert.equal(opened,1);await roomControls.settle();
+ key("Tab");await roomControls.approach("desk",()=>assert.fail("legacy teleport"));key("Tab");
  assert.deepEqual(position,[.7,.5]);assert.equal(calls.at(-1).arrived,'desk');
  assert(calls.every((c,i)=>c.path.length<=32&&(!i||c.seq>calls[i-1].seq)));
 })().catch(e=>{console.error(e);process.exitCode=1});
@@ -1927,6 +1932,9 @@ for(now=20;now<=60000;now+=20)callback(now);
 assert.equal(callback,null);
 button.onclick();assert(report.includes("50.0 FPS")&&report.includes("10.00 ms")&&report.includes("20.00 ms"));
 assert(report.includes("位置保存 1"));
+report=null;
+const restart=document.getElementById("perfStatus");
+assert.equal(restart.textContent,"查看采样结果");
 console.warn=()=>{};renderScene(STATE);
 assert.equal(viewMode,"plan");assert(!pixelTrial&&!recoveringScene);
 """
@@ -1962,7 +1970,109 @@ assert.equal(views.size,4);assert.equal(JSON.stringify(state),original);
     subprocess.run(['node'],input=js.encode(),check=True)
 
 
+def check_room_feedback():
+    """转椅不改脚点，衣柜按位置取用；模拟四宫格，不发起计费请求。"""
+    import io
+    import json
+    import math
+    import shutil
+    import subprocess
+    import tempfile
+    from unittest.mock import MagicMock, patch
+    from comm.comm_room import RoomStore
+    from comm.room_objects import menu
+    from comm.room_navigation import motion, plan, STEP
+    from comm.room_world import snapshot
+    from pages.room_page import RoomPage
+    from pages.room_web import RoomWebServer
+    from pages.room_closet import CLOSET_JS
+    with tempfile.TemporaryDirectory() as root:
+        s = RoomStore(root)
+        rid = s.current_room_id()
+        page = object.__new__(RoomPage)
+        page.store, page.comm = s, MagicMock()
+        page.comm.ai.task_profile.return_value = dict(model='offline')
+        args = dict(version=1, room_id=rid)
+        def walk(kind):
+            f = next(f for f in menu(s,'user',rid,{})['furniture'] if f['kind']==kind)
+            route = plan(s,dict(args,furniture_id=f['id']))
+            start = route['start']
+            for index, end in enumerate(route['path']):
+                count = max(1,math.ceil(math.dist(start,end)/STEP))
+                points = [[a+(b-a)*i/count for a,b in zip(start,end)] for i in range(1,count+1)]
+                while points:
+                    batch,points = points[:8],points[8:]
+                    done = not points and index == len(route['path'])-1
+                    reply = motion(s, dict(args,start=start,path=batch,facing=[1,0],
+                                           stop=done,arrived=f['id'] if done else None))
+                    assert reply['ok'], reply
+                    start = batch[-1]
+            return f
+        request = dict(type='wardrobe_sheet', room_id=rid, ids=['user_forest_shirt'])
+        assert not page._at_wardrobe() and not page._handle_web_action(request)['ok']
+        chair = walk('chair')
+        old = snapshot(s,s.current_room())['actors']['user']['anchor']
+        for _ in range(4):
+            turn = next(v['id'] for v in chair['slots'] if v['type']=='turn')
+            assert s.object_action(rid,'user',dict(action='turn',furniture_id=chair['id'],slot_id=turn),
+                                   management=True,new_turn=True)['ok']
+            s = page.store = RoomStore(root)
+            assert math.dist(old,snapshot(s,s.current_room())['actors']['user']['anchor'])<1e-7
+            again = plan(s, dict(args, furniture_id=chair['id']))
+            assert len(again['path']) == 1 and math.dist(again['path'][0], old[:2]) < 1e-7
+        walk('wardrobe')
+        assert page._at_wardrobe()
+        assert not page._handle_web_action(dict(request,ids=['unknown']))['ok']
+        assert not page._handle_web_action(dict(request,ids=['a']*5))['ok']
+        request['ids'] = [v['id'] for v in s.clothing_items_at(rid,'user',s.position_of('user'))][:4]
+        assert len(request['ids']) == 4
+        before = s.action_revision
+        server = RoomWebServer(lambda:{},page._handle_web_action)
+        server.start()
+        try:
+            handler = object.__new__(server._server.RequestHandlerClass)
+            raw = json.dumps(request).encode()
+            handler.path = '/api/action?token='+server.token
+            handler.headers = {'Content-Length':str(len(raw))}
+            handler.rfile = io.BytesIO(raw)
+            result = []
+            handler._send_json = lambda code,data:result.append(data)
+            with patch('ai_assist.generate_image',return_value=(b'preview','image/png')) as generate:
+                handler.do_POST()
+                assert generate.call_count == 1
+            assert result[0]['image'].startswith('data:image/png;') and '_sheet' not in result[0]
+            assert before == s.action_revision
+        finally:
+            server.stop()
+    if shutil.which('node'):
+        js = CLOSET_JS + r"""
+const assert=require('node:assert/strict');
+const data=new Uint8ClampedArray(256*256*4).fill(255);
+const check=n=>ClosetPreview.validate(data,256,256,n);
+assert(!check(1));
+for(let n=0;n<4;n++){
+  for(let i=30;i<95;i++)for(let j=30;j<95;j++)data[4*((i+128*(n>>1))*256+j+128*(n%2))]=32;
+  assert(check(n+1));
+}
+assert(!check(3));
+data[4*(128*256+64)]=10;
+assert(!check(4));
+data[4*(128*256+64)]=255;
+const cuts=[];
+global.Image=class {naturalWidth=256;naturalHeight=256;async decode(){}};
+global.document={createElement:()=>({getContext:()=>({
+ getImageData:()=>({data}),clearRect(){},drawImage(img,...args){if(args.length===8)cuts.push(args.slice(0,4))}
+}),toDataURL:()=>String(cuts.length)})};
+ClosetPreview.split('mock',[1,2,3,4]).then(urls=>{
+ assert.deepEqual(urls,['1','2','3','4']);
+ assert.deepEqual(cuts,[[0,0,128,128],[128,0,128,128],[0,128,128,128],[128,128,128,128]]);
+}).catch(e=>{console.error(e);process.exitCode=1});
+"""
+        subprocess.run(['node'],input=js.encode(),check=True)
+
+
 def main():
+    check_room_feedback()
     check_room_camera()
     check_daily_appearance()
     check_local_plans()
