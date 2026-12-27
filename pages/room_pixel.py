@@ -4,9 +4,14 @@ PIXEL_JS = r"""
 const RoomPixel = (() => {
   const cache = new Map();
   let hits=0,misses=0;
-  const dirs = {sw:[0,1], se:[1,0], nw:[-1,0], ne:[0,-1]};
+  // 输入为世界平面向量。先按等距轴转到屏幕朝向，八个扇区等宽，避免把镜头俯角算进方向。
+  const directions=['e','se','s','sw','w','nw','n','ne'];
+  const half=Math.SQRT1_2;
+  const dirs={e:[half,-half],se:[1,0],s:[half,half],sw:[0,1],
+    w:[-half,half],nw:[-1,0],n:[-half,-half],ne:[0,-1]};
   function direction([x,y]) {
-    return Math.abs(x)>Math.abs(y) ? (x>0?'se':'nw') : (y>=0?'sw':'ne');
+    if(!x&&!y)return 's';
+    return directions[Math.round(Math.atan2(x+y,x-y)*4/Math.PI)&7];
   }
   const samples={
     claudia:'hairpin earrings shirt cardigan bow skirt tights shoes watch',
@@ -43,7 +48,11 @@ const RoomPixel = (() => {
     const canvas=document.createElement('canvas');
     canvas.width=96; canvas.height=128;
     const ctx=canvas.getContext('2d');
-    const side=dir[1]==='e'?1:-1, back=dir[0]==='n';
+    const profile=dir==='e'||dir==='w',straight=dir==='s'||dir==='n';
+    const side=straight?0:dir.endsWith('e')?1:-1,back=dir.startsWith('n');
+    const nearHand=back?-1:1,farArm=side||1;
+    const face=side*(profile?8:4);
+    const eyes=profile?[-side]:[-1,1];
     const stride=walk?[0,4,6,4,0,-4,-6,-4][i]:0;
     const swing=walk?[0,1,2,1,0,-1,-2,-1][i]:0;
     const bob=walk?[0,1,1,1,0,1,1,1][i]:i===2?1:0;
@@ -85,9 +94,9 @@ const RoomPixel = (() => {
       }
     }
     function leg(s){
-      const d=side*stride*s, x=5*s+d, z=side*s*(back?1:-1);
+      const d=side*stride*s, x=(profile?2:5)*s+d, z=side*s*(back?1:-1);
       const lift=walk?Math.max(0,s*[4,2,0,0,-4,-2,0,0][i]):0;
-      const y=91+z-lift+Math.round((back?-1:1)*s*stride/3);
+      const y=91+z-lift+Math.round((back?-1:1)*s*stride/(straight?2:3));
       line(ink,4*s-3,62,x-3,y-6,7);
       line(twin?skin:sock,4*s-2,63,x-2,y-5,5);
       if(has('socks'))line(sock,Math.round((4*s+x*3)/4)-2,y-12,x-2,y-5,5);
@@ -104,12 +113,12 @@ const RoomPixel = (() => {
     if(model==='user'){
       // 中性占位有独立衣装和轮廓，不借用人设图层。
       const palms={};
-      for(const s of [side,-side]){
-        const a=15*s-side*stride*s;
+      for(const s of [farArm,-farArm]){
+        const a=(profile?8:15)*s-side*stride*s;
         line(ink,9*s-4,34,a-4,49,9);line('#46677e',9*s-3,34,a-3,49,7);
         line('#8cb4bb',9*s-2,34,a-2,49,3);
         oval(ink,a,58,3,4);oval(skin,a,58,2,3);
-        palms[s===(back?-1:1)?'left':'right']=[48+a,74+dy];
+        palms[s===nearHand?'left':'right']=[48+a,74+dy];
       }
       oval(ink,0,59,11,8);oval('#304054',0,59,10,7);
       oval(ink,0,44,12,16);box(ink,-11,40,23,21);
@@ -119,12 +128,13 @@ const RoomPixel = (() => {
       oval(ink,0,34,11,5);oval('#a5cdc5',0,34,10,4);
       oval(ink,0,17,16,16);oval('#393245',0,16,15,14);oval('#52445a',-2,12,12,9);
       if(!back){
-        oval(peach,side*4,23,11,9);oval(skin,side*4,23,10,8);
-        for(let s of [-1,1]){
-          box(ink,side*4+s*5-2,21,4,!walk&&i===3?1:5);
-          if(walk||i!==3)box(white,side*4+s*5-1,22);
+        oval(peach,face,23,profile?9:11,9);oval(skin,face,23,profile?8:10,8);
+        for(const s of eyes){
+          const ex=profile?side*11:face+s*5;
+          box(ink,ex-2,21,4,!walk&&i===3?1:5);
+          if(walk||i!==3)box(white,ex-1,22);
         }
-        box(tan,side*5-1,28,2);
+        box(tan,face+side*(profile?6:1)-1,28,2);
         for(let a=-2;a<3;a++)line('#393245',a*5-3,10,a*5+side*3-3,12+Math.abs(a)*2,6);
       }
       box('#796076',-9,8,7,2);box('#796076',1,7,4);
@@ -151,7 +161,7 @@ const RoomPixel = (() => {
     }
     const palms={};
     function arm(s){
-      const x=15*s-side*stride*s, y=55-s*side;
+      const x=(profile?7:15)*s-side*stride*s, y=55-s*side;
       line(ink,s*9-5,32,x-5,y-9,10);
       line(tan,s*9-4,33,x-4,y-9,8);
       line(cream,s*9-4,33,x-4,y-10,7);
@@ -159,16 +169,16 @@ const RoomPixel = (() => {
       oval(ink,x,y,3,4);oval(peach,x,y,2,3);box(skin,x-2,y-3,4,5);
       box(shoe,x-5,y-7,10,5);box(cream,x-4,y-7,8,4);
       for(let a=-3;a<=3;a+=3)box(ivory,x+a,y-7,1,3);
-      if(s===(back?-1:1)){
+      if(s===nearHand){
         if(has('watch')){box(black,x-4,y-5,8,2);box(gold,x-1,y-6,3,3);}
         if(has('bracelet')){box('#6047a5',x-3,y-4,7,2);box(glow,x,y-4,2,2);}
       }
-      palms[(s===(back?-1:1))?'left':'right']=[48+x,16+y+dy];
+      palms[s===nearHand?'left':'right']=[48+x,16+y+dy];
     }
-    arm(side);
+    arm(farArm);
     oval(ink,0,41,12,15);box(ink,-11,39,23,16);
     box(tan,-10,34,21,20);box(cream,-10,34,19,18);
-    const mid=side*3;
+    const mid=side*(profile?6:3);
     if(!back){
       if(has('shirt')||has('tee'))box(white,mid-4,32,9,15);box(shoe,mid-4,47,9,4);
       box(gold,mid-1,48,3,2);
@@ -194,17 +204,18 @@ const RoomPixel = (() => {
       box(tan,b*13-6,56,13);box(gold,b*13-1,55,3,4);
       if(twin){box(white,b*13+3,60,5);box(white,b*13+5,58,1,5);}
     }
-    arm(-side);
+    arm(-farArm);
     if(back)locks();
     if(back)for(let s=-1;s<=1;s++)curl(s||1,s*6,15,45-Math.abs(s)*3,swing*(s||1)-1,true);
     // 头顶、刘海和远侧脸根据朝向分别绘制。
-    const face=side*4;
+    // 保持异色瞳的解剖侧，正侧面只绘制可见眼睛。
     oval(ink,0,16,17,16);oval(dark,0,16,16,15);
     oval(red,0,14,16,13);oval(hair,-1,12,14,11);
     if(!back){
-      oval(dark,face,21,12,12);oval(peach,face,21,11,11);oval(skin,face,22,11,9);
-      for(const s of [-1,1]){
-        const x=face+s*5, w=s===side?4:5;
+      const rw=profile?8:11;
+      oval(dark,face,21,rw+1,12);oval(peach,face,21,rw,11);oval(skin,face,22,rw,9);
+      for(const s of eyes){
+        const x=profile?side*11:face+s*5, w=s===side?4:5;
         box('#e9836b',x-2,26,4);
         const closed=expression==='sleep'||(!walk&&i===3);
         const top=closed?23:expression==='focus'?21:19;
@@ -224,10 +235,11 @@ const RoomPixel = (() => {
           box(white,x-3,21,2);box(rim,face-1,22,3);
         }
       }
-      box('#ae5751',face+side-1,28,3);
+      box('#ae5751',face+side*(profile?6:1)-1,28,3);
       if(expression==='smile')for(const s of [-1,1])box('#ae5751',face+side+s*2,27);
       for(const s of [-1,1]){
-        const x=s===side?side*16:-side*12;
+        if(profile&&s===side)continue;
+        const x=straight?s*14:profile?s*7:s===side?side*16:-side*12;
         curl(s,x,11,s===side?22:33,0,true);
       }
       for(let a=-2;a<=2;a++){
@@ -256,9 +268,10 @@ const RoomPixel = (() => {
     }
     box(glow,-9,6,7,2);box(silver||twin?white:gold,-7,6,3);box(glow,2,5,4);
     // 花饰固定于本人左侧。远侧只露出外缘，发带与花瓣分别处理。
-    const near=side===-1, f=(back?-1:1)*(near?12:16), fy=near?13:10;
-    if(has('earrings')&&!back)box(gold,-side*11,29,2,3);
-    if(has('hairpin')&&(silver||twin)){
+    const near=side!==1, f=(back?-1:1)*(profile?6:near?12:16), fy=near?13:10;
+    if(has('earrings')&&!back)for(const s of eyes)box(gold,s*11,29,2,3);
+    const pin=has('hairpin')&&!(profile&&!near);
+    if(pin&&(silver||twin)){
       if(silver){
         box(dark,f-1,fy+3,3,14);box(white,f,fy+4,1,12);
         for(const s of [-1,1])for(const t of [-1,1]){
@@ -270,7 +283,7 @@ const RoomPixel = (() => {
           box(ink,f-r-1,fy+a,2*r+3);box(white,f-r,fy+a,2*r+1);
         }
       }
-    }else if(has('hairpin')){
+    }else if(pin){
       if(near){
         line(ink,f-1,fy+4,f+2,fy+18,4);line(black,f,fy+4,f-4,fy+16,3);
         box(ivory,f+2,fy+16,3,5);box(cream,f+1,fy+20,4,2);
@@ -284,7 +297,7 @@ const RoomPixel = (() => {
     }
     const result={canvas,url:canvas.toDataURL(),rect:[0,0,96,128],duration:walk?100:[1150,390,1420,110][i],
       root:[48,111],feet,palms,head:[48,32+dy],pelvis:[48,65+dy],spine:[48,53+dy],
-      flower:has('hairpin')&&!silver&&!twin?[48+f,16+fy+dy]:null,facing:dirs[dir]};
+      flower:pin&&!silver&&!twin?[48+f,16+fy+dy]:null,facing:dirs[dir]};
     remember(key,result);
     return result;
   }
@@ -431,6 +444,6 @@ const RoomPixel = (() => {
     const warm=Math.min(30,(time==='dusk'?18:time==='dawn'?9:0)+boost);
     return 'brightness('+Math.min(118,value+boost)+'%) sepia('+warm+'%)';
   }
-  return {frame,direction,play,supported,lighting,stats:()=>({hits,misses,size:cache.size})};
+  return {directions,frame,direction,play,supported,lighting,stats:()=>({hits,misses,size:cache.size})};
 })();
 """

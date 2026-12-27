@@ -127,15 +127,15 @@ const ClosetPreview=(()=>{
         const layers=daily.map(x=>x.id.slice(model.length+7));
         if(list.some(x=>x.closure==="closed"&&x.id.endsWith("_cardigan")))layers.push("closed");
         const row=document.createElement("div");
-        row.style.cssText="display:flex;justify-content:center;background:#23314a;border-radius:12px";
-        for(const d of ["sw","se","nw","ne"]){
+        row.style.cssText="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));justify-items:center;background:#23314a;border-radius:12px";
+        for(const d of RoomPixel.directions){
           const img=new Image();img.alt="搭配示意";
-          img.style.cssText="width:25%;max-width:144px;image-rendering:pixelated";
+          img.style.cssText="width:100%;max-width:116px;image-rendering:pixelated";
           img.src=RoomPixel.frame(d,"idle",0,model,{layers}).url;
           row.append(img);
         }
         const heading=document.createElement("div");
-        heading.textContent="常服部件 · 四向试搭";
+        heading.textContent="常服部件 · 八向试搭";
         body.append(heading,row);
       }
       const note=document.createElement("div");

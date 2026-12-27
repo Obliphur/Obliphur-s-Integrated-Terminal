@@ -1414,13 +1414,17 @@ global.document={createElement:()=>{
     for(let j=y;j<y+h;j++)pixels.fill(parseInt(this.fillStyle.slice(1),16),96*j+x,96*j+x+w);
   }}),toDataURL:()=>pixels.join(',')};
 }};
-for(const d of ["sw","se","nw","ne"]){
+assert.deepEqual(RoomPixel.directions,['e','se','s','sw','w','nw','n','ne']);
+for(const d of RoomPixel.directions){
   const poses=new Set();
   for(let i=0;i<8;i++){
     const f=RoomPixel.frame(d,"walk",i);
     assert.equal(RoomPixel.direction(f.facing),d);
     assert.deepEqual(f.root,[48,111]);
-    assert.equal(f.flower[0]>48,d[0]==="s");
+    if(d==='e')assert.equal(f.flower,null);
+    else assert.equal(f.flower[0]>48,!d.startsWith('n'));
+    const [x,y]=f.facing;
+    assert.equal(RoomPixel.direction([-y,x]),RoomPixel.directions[(RoomPixel.directions.indexOf(d)+2)%8]);
     assert(f.palms.left && f.palms.right && f.feet.length===2);
     poses.add(f.url);
   }
@@ -1430,8 +1434,13 @@ for(const d of ["sw","se","nw","ne"]){
 }
 const sample=(model,layers,expression='neutral')=>RoomPixel.frame('sw','idle',0,model,{layers,expression});
 for(const m of ['claudia','charlotte','gemina']){
-  for(const d of ['sw','se','nw','ne']){
-    for(let k=0;k<8;k++)assert.deepEqual(RoomPixel.frame(d,'walk',k,m).root,[48,111]);
+  assert.equal(new Set(RoomPixel.directions.map(d=>RoomPixel.frame(d,'idle',0,m).url)).size,8);
+  for(const d of RoomPixel.directions){
+    for(let k=0;k<8;k++){
+      const f=RoomPixel.frame(d,'walk',k,m);
+      assert.deepEqual(f.root,[48,111]);
+      assert(f.palms.left.every(Number.isFinite)&&f.palms.right.every(Number.isFinite));
+    }
   }
   const keys=['shirt','cardigan','shoes','skirt','hairpin'];
   const f=sample(m,keys);

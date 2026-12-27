@@ -4019,9 +4019,9 @@ document.getElementById("btnPixel").addEventListener("click",()=>{
     function draw(){
       toggle.textContent=walking?"切换待机":"切换行走";
       row.replaceChildren();
-      for(const dir of ["sw","se","nw","ne"]){
+      for(const dir of RoomPixel.directions){
         const img=document.createElement("img");
-        img.style.cssText="width:100%;image-rendering:pixelated";
+        img.style.cssText="width:100%;max-width:116px;justify-self:center;image-rendering:pixelated";
         img.alt=dir;
         row.append(img);
         RoomPixel.play(img,dir,walking,who.value,[],{expression:face.value});
