@@ -16,6 +16,20 @@ def _tone(name, fallback):
     return next((value for word, value in colors if word in name), fallback)
 
 
+def book_panels(opened):
+    """共用书本局部几何：手心为支点，书页朝向读者，打开时书脊稍低。"""
+    for side in ((-1, 1) if opened else (0,)):
+        center = .064*side
+        for width, depth, low, high, color in ((.064,.099,0,.005,0x365778),
+                                                (.060,.094,.005,.019,0xF1E6C9),
+                                                (.064,.099,.019,.023,0x365778)):
+            if opened and low > .01:
+                continue
+            corners = tuple((x, d, z + .45*d + side*.20*x) for z in (low, high)
+                            for d in (-depth, depth) for x in (center-width, center+width))
+            yield color, corners
+
+
 def viewer_parts(camera, axis, kind, reclining, viewer):
     """每个可独立入镜的部位单独编号，未入镜的饰物不参与提示词或缓存。"""
     layers = visible_items(viewer["outfit"])
@@ -141,8 +155,19 @@ def viewer_parts(camera, axis, kind, reclining, viewer):
                     center = 0 if two else sign*x
                     width = .15 if two else .092
                     desc = ("both hands carry " if two else side+" hand carries ") + name
-                    limb(side+"Object", desc, 0x395679,
-                         [(center,reach-.12,z-.074,width,.044),(center,reach+.08,z-.04,width,.022)])
+                    if side in viewer.get('books', {}):
+                        opened = viewer['books'][side]
+                        key = 'self/' + side + 'Object'
+                        labels[key] = desc + (' (open book)' if opened else ' (closed book)')
+                        faces = ((0,(0,2,6,4)), (1,(1,3,7,5)), (2,(0,1,5,4)),
+                                 (3,(2,3,7,6)), (4,(0,1,3,2)), (5,(4,5,7,6)))
+                        for color, corners in book_panels(opened):
+                            vertices = tuple(world(center+u, reach-.04+d, z+.022+h) for u,d,h in corners)
+                            bounds = tuple(v for axis_values in zip(*vertices) for v in (min(axis_values),max(axis_values)))
+                            parts.append(Part(key, bounds, color, 'viewer', vertices, faces))
+                    else:
+                        limb(side+"Object", desc, 0x395679,
+                             [(center,reach-.12,z-.074,width,.044),(center,reach+.08,z-.04,width,.022)])
 
         def interp(a, b, t, radius, thick):
             x,d,z = (v+(w-v)*t for v,w in zip(a,b))

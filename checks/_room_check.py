@@ -597,6 +597,94 @@ def check_room_p4():
         assert act('consume', tea)['code'] == 'ITEM_UNREACHABLE'
 
 
+def check_room_interactions():
+    """从取书到赠送、换装和起身，地图、第一人称与立牌使用同一状态。"""
+    from copy import deepcopy
+    from comm.room_objects import menu, seat_point
+    from comm.comm_snapshot import visual_room, visual_actor_key, build_snapshot_plan, build_standee_prompt
+    from comm.comm_visuals import actor_positions, room_layout_digest, room_poses, compute_viewer_pov
+    from comm.room_standee import guide_spec, render_guide
+    from comm.room_actor_actions import execute, object_intent
+    with tempfile.TemporaryDirectory() as tmp:
+        s = RoomStore(tmp)
+        me, npc, rid = 'user', 'Claudia.txt', 'my_home'
+        names = {me: '我', npc: 'Claudia'}
+        s.sync_personas([(npc, 'Claudia')])
+        s.enter_room(npc, rid, force=True)
+        s.move_position(me, '书架')
+        s.move_position(npc, '椅子')
+        chair = next(f for f in menu(s, me, rid, names)['furniture'] if f['label'] == '椅子')
+        seat = dict(furniture_id=chair['id'], slot_id=chair['slots'][0]['id'])
+        book = s.object_action(rid, me, dict(action='create', template='book', name='旅行札记', pages=50),
+                               management=True)['changes']['item_id']
+
+        def act(action, **fields):
+            return s.object_action(rid, me, dict(action=action, item_id=book, **fields), new_turn=True)
+
+        def npc_act(action, **fields):
+            return execute(s, rid, npc, 'object_action', object_intent(dict(action=action, item_id=book, **fields)))
+
+        def room():
+            return visual_room(s, s.current_room())
+
+        def frame():
+            plan = build_snapshot_plan(s, names, light_phase='day', view_mode='sit:down', aspect_ratio='4:3')
+            return (visual_actor_key(room(), me, s.visible_outfit(me)), plan['signature'],
+                    render_guide(guide_spec(s, me, chair, 'sit'), long_side=192))
+
+        def dress():
+            return s.clothing_action(rid, me, dict(action='apply_outfit', preset_id='preset_knight_daily'),
+                                     management=True, new_turn=True)
+
+        assert act('take_seat', **seat)['ok'] and act('finish_seat')['ok']
+        assert seat_point(s, me) and not room_poses(room(), '椅子', actor=npc)
+        closed = frame()
+        assert act('read', page=12)['ok']
+        opened = frame()
+        assert all(a != b for a, b in zip(closed, opened))
+        assert act('read', page=13)['ok'] and frame() == opened
+        assert '翻开' in build_standee_prompt(s, names, me)[0]
+        assert act('close_book')['ok'] and frame() == closed
+        s = RoomStore(tmp)
+        row = next(x for x in menu(s, me, rid, names)['items'] if x['id'] == book)
+        assert row['page'] == 13 and not row['opened']
+        assert act('read', page=row['page'])['ok'] and frame() == opened
+        assert dress()['code'] == 'HANDS_BUSY' and frame() == opened
+        s = RoomStore(tmp)
+        assert frame() == opened
+        assert s.object_action(rid, me, dict(action='gift', item_id=book, target_id=npc),
+                               confirm=lambda *_: True)['ok']
+        assert '旅行札记' not in build_standee_prompt(s, names, me)[0]
+        assert '翻开' not in build_standee_prompt(s, names, npc)[0]
+        assert npc_act('read', page=6)['ok'] and '翻开' in build_standee_prompt(s, names, npc)[0]
+        old = s.visible_outfit(me)
+        assert dress()['ok'] and s.visible_outfit(me) != old and seat_point(s, me)
+        assert act('stand')['ok']
+        assert npc_act('sit', **seat)['ok'] and npc_act('stand')['ok']
+        s = RoomStore(tmp)
+        r = room()
+        points = actor_positions(r, {aid:s.position_of(aid) for aid in names})
+        assert not room_poses(r, '椅子') and all(p[2] == 'standing' for p in points.values())
+        assert compute_viewer_pov(r, '椅子', view_mode='sit:down')['pose'] == 'stand'
+        for aid in names:
+            assert 'MANDATORY SEATED' not in build_standee_prompt(s, names, aid)[0]
+        assert s.objects[book]['bookmarks'] == {me:13, npc:6}
+        assert npc_act('close_book')['ok']
+        from comm.room_actor_actions import options
+        choice = next(a for a in json.loads(options(s, npc, rid, names))['actions'] if a['action'] == 'read')
+        assert choice['page'] == 6
+        assert npc_act('carry')['ok'] and not room()['_visual']['held']
+        assert act('sit', **seat)['ok'] and room_poses(room(), '椅子') == ('sit',)
+        assert act('stand')['ok']
+        s.move_position(me, '书架')
+        s.move_position(me, '椅子')
+        assert room_poses(room(), '椅子') == ('sit',)
+        changed = deepcopy(room())
+        obj = next(x for x in changed['layout']['items'] if x['id'] == chair['id'])
+        obj['slots'] = [dict(id='seat', type='seat', anchor=[.3,.5])]
+        assert room_layout_digest(room()) != room_layout_digest(changed)
+
+
 def check_object_page():
     """离线走页面入口；发送方不能代接收方同意。"""
     from comm.room_objects import menu
@@ -871,6 +959,7 @@ def main():
     check_actor_receipt()
     check_object_page()
     check_room_p4()
+    check_room_interactions()
     check_room_objects()
     check_room_migration()
     check_dressing_layers()

@@ -130,6 +130,8 @@ def room_layout_digest(room: dict) -> str:
             "wl": str(it.get("wall") or ""),
             "space": it.get("space"),
         })
+        if it.get("slots"):
+            items[-1]["slots"] = it["slots"]
     items.sort(key=lambda d: (d["t"], d["k"], d["x"], d["y"]))
     payload = {
         "style": str(layout.get("style") or "room"),
@@ -203,7 +205,8 @@ def actor_positions(room, positions):
         label = positions[aid]
         x, y, kind = _item_anchor(room, label)
         seat = _location(items, label) or {}
-        if (any(s.get('type') == 'seat' for s in seat.get('slots', []))
+        if (room.get('_visual', {}).get('standing', {}).get(aid) == label
+                or any(s.get('type') == 'seat' for s in seat.get('slots', []))
                 or any(positions.get(k) == label for k in assigned)):
             x, y = _standing_point(items, x, y)
             kind = 'standing'
@@ -288,7 +291,13 @@ def _facing_from_rot(rot: int) -> tuple[float, float]:
     return (0.0, 1.0)
 
 
-def room_poses(room, position):
+def room_poses(room, position, *, actor="user"):
+    visual = room.get('_visual', {})
+    if visual:
+        positions = dict(visual.get('seat_labels', {}))
+        positions[actor] = position
+        if actor_positions(room, positions)[actor][2] == 'standing':
+            return ()
     return poses(_location(_items(room), position) or {})
 
 

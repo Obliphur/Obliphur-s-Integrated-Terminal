@@ -1383,7 +1383,7 @@ class RoomStore(PackageMixin):
                 continue
             self.occupants.pop(aid, None)
             self.positions.pop(aid, None)
-            self.seats.pop(aid, None)
+            self._leave_seat(aid)
             self.following.pop(aid, None)
             self.hands.pop(aid, None)
             self.holding.pop(aid, None)
@@ -1419,6 +1419,7 @@ class RoomStore(PackageMixin):
                         if aid == "user" or aid in active_ids:
                             if fallback:
                                 self.occupants[aid] = fallback
+                                self._leave_seat(aid)
                                 self.positions[aid] = "门边"
                             self.listening_doors.pop(aid, None)
                             self.speaking_doors.pop(aid, None)
@@ -1544,6 +1545,7 @@ class RoomStore(PackageMixin):
         self._loading = True
         self.objects, self.switches, self.seats = {}, {}, {}
         self.gift_records, self.reading_plans = [], {}
+        self.standing_at = {}
         self._legacy_bytes = None
         self.migration_report = {"conflicts": {}}
         baseline = None
@@ -1596,6 +1598,7 @@ class RoomStore(PackageMixin):
                     self.objects = data.get("objects") or {}
                     self.switches = data.get("switches") or {}
                     self.seats = data.get("seats") or {}
+                    self.standing_at = data.get("standing_at") or {}
                     self.gift_records = data.get("gift_records") or []
                     self.reading_plans = data.get("reading_plans") or {}
                     self.clothing_packages = {
@@ -1882,6 +1885,7 @@ class RoomStore(PackageMixin):
                 "objects": self.objects,
                 "switches": self.switches,
                 "seats": self.seats,
+                "standing_at": self.standing_at,
                 "gift_records": self.gift_records,
                 "reading_plans": self.reading_plans,
                 "action_revision": self.action_revision + 1,
@@ -2001,6 +2005,7 @@ class RoomStore(PackageMixin):
         if target not in self.neighbors(cur_rid):
             return tr("只能选择与当前房间直接相连的门。")
         if not self.is_at_door(actor_id):
+            self._leave_seat(actor_id)
             self.positions[actor_id] = "门边"
         prev = self.listening_doors.get(actor_id)
         self.listening_doors[actor_id] = target
@@ -2028,6 +2033,7 @@ class RoomStore(PackageMixin):
         if target not in self.neighbors(cur_rid):
             return tr("只能选择与当前房间直接相连的门。")
         if not self.is_at_door(actor_id):
+            self._leave_seat(actor_id)
             self.positions[actor_id] = "门边"
         prev = self.speaking_doors.get(actor_id)
         self.speaking_doors[actor_id] = target
@@ -2050,6 +2056,7 @@ class RoomStore(PackageMixin):
         cur_name = (self.rooms.get(cur_rid) or {}).get("name", cur_rid)
         target_name = (self.rooms.get(target) or {}).get("name", target)
         if not self.is_at_door(actor_id):
+            self._leave_seat(actor_id)
             self.positions[actor_id] = "门边"
         self.speaking_doors[actor_id] = target
         self.append_log(cur_rid, "sys", "系统", ["all"], "sys",
@@ -2073,11 +2080,16 @@ class RoomStore(PackageMixin):
                     out[aid] = nb_room
         return out
 
+    def _leave_seat(self, actor_id):
+        """离开原位置后清除座位和显式站姿，旧档仍按家具推断默认姿态。"""
+        self.seats.pop(actor_id, None)
+        self.standing_at.pop(actor_id, None)
+
     def move_position(self, actor_id: str, pos_label: str, actor_name: str = "") -> bool:
         clean = str(pos_label or "").strip()[:30]
         if not clean or self.position_of(actor_id) == clean:
             return False
-        self.seats.pop(actor_id, None)
+        self._leave_seat(actor_id)
         self.positions[actor_id] = clean
         if not is_door_position(clean):
             self._clear_door_focus(actor_id)
@@ -2304,6 +2316,7 @@ class RoomStore(PackageMixin):
             for aid, cur in list(self.occupants.items()):
                 if cur == rid:
                     self.occupants[aid] = root
+                    self._leave_seat(aid)
                     self.positions[aid] = "门边"
         if dropped:
             for other in self.rooms.values():
@@ -3270,6 +3283,7 @@ class RoomStore(PackageMixin):
                 self.occupants[aid] = fallback or persona_room_id(aid)
                 if self.occupants[aid] not in self.rooms:
                     self.occupants[aid] = fallback
+                self._leave_seat(aid)
                 self.positions[aid] = "门边"
         self.logs = [e for e in self.logs if e.get("room_id") != room_id]
         self.placed_items.pop(room_id, None)
@@ -3536,12 +3550,12 @@ class RoomStore(PackageMixin):
                 if cid != actor_id and self.occupants.get(cid) == prev and cid not in companions:
                     companions.append(cid)
 
-        self.seats.pop(actor_id, None)
+        self._leave_seat(actor_id)
         self.occupants[actor_id] = room_id
         self.positions[actor_id] = "门边"
         self._clear_door_focus(actor_id)
         for cid in companions:
-            self.seats.pop(cid, None)
+            self._leave_seat(cid)
             self.occupants[cid] = room_id
             self.positions[cid] = "门边"
             self._clear_door_focus(cid)
@@ -3599,7 +3613,7 @@ class RoomStore(PackageMixin):
     def leave_room(self, actor_id: str, actor_name: str = "") -> bool:
         if actor_id == "user":
             return False
-        self.seats.pop(actor_id, None)
+        self._leave_seat(actor_id)
         prev = self.occupants.pop(actor_id, None)
         if not prev:
             return False
@@ -4798,7 +4812,7 @@ def build_actor_turn_prompt(persona_sys: str, store: RoomStore, room: dict, acto
     room_static_guide = (
         "\n\n【当前场景：古早文字游戏房间世界规则】\n"
         "每轮最多提出一个库存操作。通用物品用 object_action，照抄当前提供的候选动作参数，不能自定身份。"
-        "give 仅递交，gift 在接受后转移所有权。read 更新自己的书签，consume 用掉自己的一份消耗品。"
+        "give 仅递交，gift 在接受后转移所有权。read 打开书并更新自己的书签，close_book 合书保留书签，consume 用掉自己的一份消耗品。"
         "take_seat 仅取书并记下目标座位，下一轮 finish_seat 才走过去坐下，cancel_seat 只取消后续入座。"
         "提出操作时不要同时填写动作描写、台词、印象或移动。系统执行后以实际回执为准，未确认不得宣称成功。\n"
         "衣着观察规则：有修饰词的衣物代表相对平时状态发生了明确变化，必须特别留意并视为穿着不同；优先留意角色穿着与平时的不同，如有可靠印象也可留意其他明确差异；没有明显变化就不必重复提及，也不要臆测平时穿着。\n"

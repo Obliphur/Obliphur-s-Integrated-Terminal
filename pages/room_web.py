@@ -2686,6 +2686,8 @@ function openObjects() {
       const line = row(body, [item.name, where, progress].filter(Boolean).join(" · "));
       const id = { item_id: item.id };
       if (isBook && item.state === "in_hand") {
+        if (item.opened) button(line, "合书", () => run("close_book", id));
+        else button(line, item.page ? "续读" : "打开书", () => run("read", {...id, page:item.page || 1}));
         button(line, "翻页", () => promptModal(item.name, item.pages ? "页码（1–" + item.pages + "）" : "页码",
           String(Math.min(item.page + 1, item.pages || 99999)), page => run("read", {...id, page})));
       }

@@ -29,8 +29,12 @@ def options(store, actor, rid, names):
             continue
         actions.append(dict(action='carry' if held else 'take', item_id=key))
         if item['template'] == 'book':
-            if held and item['page'] < (item['pages'] or 99999):
-                actions.append(dict(action='read', item_id=key, page=item['page'] + 1))
+            if held:
+                if item['opened']:
+                    actions.append(dict(action='close_book', item_id=key))
+                page = item['page'] + 1 if item['opened'] else item['page'] or 1
+                if page <= (item['pages'] or 99999):
+                    actions.append(dict(action='read', item_id=key, page=page))
             if not pending:
                 for f, slot in seats:
                     actions.append(dict(action='take_seat', item_id=key, furniture_id=f['id'], slot_id=slot['id']))

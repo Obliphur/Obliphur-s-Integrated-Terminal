@@ -341,14 +341,21 @@ def visual_room(store, room):
     rid = room['id']
     items = {it.get('id'): it for it in room.get('layout', {}).get('items', [])}
     held, seats, switches, placed = {}, {}, [], []
+    standing = {}
     for actor in store.occupants_in(rid):
         if actor in getattr(store, 'seats', {}) and (xy := seat_point(store, actor)):
             seats[actor] = xy
+        elif (fid := getattr(store, 'standing_at', {}).get(actor)) and fid in items:
+            if items[fid]['label'] == store.position_of(actor):
+                standing[actor] = items[fid]['label']
     for obj in getattr(store, 'objects', {}).values():
         loc = obj['location']
         if loc['state'] == 'in_hand' and loc.get('holder') in store.occupants_in(rid):
             desc = '双手' if len(loc['hands']) == 2 else ('左手' if 'left' in loc['hands'] else '右手')
-            held.setdefault(loc['holder'], []).append(desc + '拿着' + obj['name'])
+            title = obj['name']
+            if obj.get('template') == 'book':
+                title = ('翻开的书' if loc.get('open') else '合上的书') + '《' + title + '》'
+            held.setdefault(loc['holder'], []).append(desc + '拿着' + title)
         if loc.get('room_id') != rid or loc['state'] not in ('supported', 'dropped'):
             continue
         row = dict(id=obj['id'], name=obj['name'], position=loc.get('position'), object_type=obj['template'])
@@ -363,7 +370,9 @@ def visual_room(store, room):
         for sid, enabled in values.items():
             if item and enabled and (xy := point(item, sid)):
                 switches.append(dict(id=fid, slot=sid, label=item['label'], x=xy[0], y=xy[1], z=surface(item)))
-    return dict(room, _visual=dict(seats=seats, held=held, switches=switches, placed=placed))
+    labels = {aid: store.position_of(aid) for aid in seats}
+    return dict(room, _visual=dict(seats=seats, seat_labels=labels, standing=standing,
+                                   held=held, switches=switches, placed=placed))
 
 
 def visual_actor_key(room, actor, clothes):
@@ -412,7 +421,7 @@ def build_snapshot_plan(store, names, *, gaze_action=None, extra_note="", light_
             targets[action["hand"]] = action.get("target_id")
             hands[action["hand"]] = "reaching"
     # 回合占用是操作约束，不是手势；随身物品也不等于手持物。
-    objects, held_ids = {}, []
+    objects, held_ids, books = {}, [], {}
     for side, state in hands.items():
         if state == "used":
             hands[side] = "free"
@@ -420,14 +429,17 @@ def build_snapshot_plan(store, names, *, gaze_action=None, extra_note="", light_
             hands[side] = "carrying"
             hand = store.hands_of("user")[side]
             held_ids.append(hand["item_id"])
-            objects[side] = store.objects[hand["item_id"]]["name"]
+            obj = store.objects[hand["item_id"]]
+            objects[side] = obj["name"]
+            if obj.get('template') == 'book':
+                books[side] = bool(obj['location'].get('open'))
     look = str(view_mode).partition(":")[2]
     if look.startswith("actor/"):
         gaze = next((a["id"] for a in actors if a["id"] == look[6:]), "")
     elif (look and look != "auto") or view_mode in ("down","up","left","right"):
         gaze = ""
     view = compute_viewer_pov(room, pos, actors, gaze, f"{w}:{h}", drops,
-                              viewer={"outfit": outfit, "hands": hands, "targets":targets, "objects":objects,
+                              viewer={"outfit": outfit, "hands": hands, "targets":targets, "objects":objects, "books":books,
                                       "two_handed": len(held_ids) == 2 and len(set(held_ids)) == 1}, view_mode=view_mode)
     lines = [
         "Render one realistic first-person photograph through a fixed rectilinear camera.",

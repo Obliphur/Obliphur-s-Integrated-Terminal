@@ -100,7 +100,8 @@ def menu(store, actor, rid, names):
                    template=obj.get('template'), mine=obj.get('owner') == actor)
         row['giftable'] = row['mine'] and key not in nonempty
         if row['template'] == 'book':
-            row.update(page=obj.get('bookmarks', {}).get(actor, 0), pages=obj.get('pages', 0))
+            row.update(page=obj.get('bookmarks', {}).get(actor, 0), pages=obj.get('pages', 0),
+                       opened=bool(loc.get('open')))
         if row['template'] == 'consumable':
             row['remaining'] = obj['remaining']
         rows.append(row)
@@ -265,6 +266,7 @@ def _reading_step(store, actor, rid, req, key, change):
     dest = _seat(store, actor, rid, item, pending['slot_id'])
     store.move_position(actor, item['label'], store.name_map.get(actor, actor))
     _near(store, actor, rid, dest['furniture_id'])
+    store.standing_at.pop(actor, None)
     store.seats[actor] = dest
     del store.reading_plans[actor]
     change.update(dest, position=item['label'])
@@ -298,8 +300,10 @@ def plan(store, actor, rid, req, management):
     elif action in ('take_seat', 'finish_seat', 'cancel_seat'):
         summary = _reading_step(store, actor, rid, req, key, change)
     elif action == 'stand':
-        if not store.seats.pop(actor, None):
+        seat = store.seats.pop(actor, None)
+        if not seat:
             return {}
+        store.standing_at[actor] = seat['furniture_id']
         summary = '起身了'
     elif action in ('sit', 'switch'):
         item = _near(store, actor, rid, fid)
@@ -307,6 +311,7 @@ def plan(store, actor, rid, req, management):
             dest = _seat(store, actor, rid, item, sid)
             if store.seats.get(actor) == dest:
                 return {}
+            store.standing_at.pop(actor, None)
             store.seats[actor] = dest
             store.reading_plans.pop(actor, None)
             change.update(dest)
@@ -319,7 +324,7 @@ def plan(store, actor, rid, req, management):
             change.update(furniture_id=fid, slot_id=sid, on=switches[sid])
             summary = ('打开' if switches[sid] else '关闭') + '了' + item['label'] + '的开关'
     else:
-        if action not in ('take', 'carry', 'drop', 'give', 'gift', 'put', 'read', 'consume'):
+        if action not in ('take', 'carry', 'drop', 'give', 'gift', 'put', 'read', 'close_book', 'consume'):
             raise Rejected('INVALID_ACTION', '不支持该物品操作')
         reachable(store, actor, rid, key)
         obj = store.objects[key]
@@ -329,7 +334,7 @@ def plan(store, actor, rid, req, management):
             raise Rejected('ITEM_UNREACHABLE', '请先拿起物品')
         if action in ('gift', 'consume') and obj.get('owner') != actor:
             raise Rejected('NOT_OWNER', '只能赠送或消耗自己的物品')
-        if action == 'read' and (obj.get('template') != 'book' or loc['state'] != 'in_hand'):
+        if action in ('read', 'close_book') and (obj.get('template') != 'book' or loc['state'] != 'in_hand'):
             raise Rejected('INVALID_ITEM', '请先把书拿在手中')
         if action == 'consume' and obj.get('template') != 'consumable':
             raise Rejected('INVALID_ITEM', '该物品不能消耗')
@@ -341,11 +346,17 @@ def plan(store, actor, rid, req, management):
         if action == 'read':
             page = _positive(req.get('page'), obj.get('pages') or 99999, '页码')
             bookmarks = obj.setdefault('bookmarks', {})
-            if bookmarks.get(actor) == page:
+            if bookmarks.get(actor) == page and loc.get('open'):
                 return {}
+            loc['open'] = True
             bookmarks[actor] = page
-            change.update(item_id=key, page=page)
+            change.update(item_id=key, page=page, opened=True)
             summary = f'把《{obj["name"]}》翻到第 {page} 页'
+        elif action == 'close_book':
+            if not loc.pop('open', False):
+                return {}
+            change.update(item_id=key, opened=False)
+            summary = f'合上了《{obj["name"]}》'
         elif action == 'consume':
             left = _positive(obj.get('remaining'), 999, '剩余份数') - 1
             if left:
