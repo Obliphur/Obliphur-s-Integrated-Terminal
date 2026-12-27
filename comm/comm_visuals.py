@@ -195,10 +195,19 @@ def _location(items, label):
 def actor_positions(room, positions):
     """地图、立牌与镜头共用落点。优先保留观察者的位置，同点角色按固定顺序分开。"""
     items = _items(room)
-    placed = {}
+    assigned = room.get('_visual', {}).get('seats', {})
+    placed = {aid: (*xy, _item_anchor(room, positions[aid])[2])
+              for aid, xy in assigned.items() if aid in positions}
     for aid in sorted(positions, key=lambda key: (key != "user", key)):
+        if aid in placed:
+            continue
         label = positions[aid]
         x, y, kind = _item_anchor(room, label)
+        seat = _location(items, label) or {}
+        if (any(s.get('type') == 'seat' for s in seat.get('slots', []))
+                or any(positions.get(k) == label for k in assigned)):
+            x, y = _standing_point(items, x, y)
+            kind = 'standing'
         def clear(a, b):
             return all(math.hypot(a-u, b-v) >= .078 for u, v, _ in placed.values())
         if not clear(x, y):
@@ -289,12 +298,20 @@ def placed_geometry(room, dropped):
     items = _items(room)
     counts = {}
     result = []
-    for obj in dropped:
+    for obj in [*dropped, *room.get('_visual', {}).get('placed', [])]:
         pos = obj.get("position")
-        it = _location(items, pos) or {}
-        if not it and pos != "房间中央":
+        if obj.get('xy'):
+            x, y = obj['xy']
+            n = counts.get((x, y), 0)
+            counts[x, y] = n + 1
+            base = obj['elevation'] + .09*n
+            result.append(dict(obj, anchor=dict(x=x, y=y, z=4+base*50), base=base,
+                               radius=.023, support=obj['elevation']))
             continue
-        z = surface(it)
+        it = _location(items, pos) or {}
+        if not it and pos != "房间中央" and not obj.get('object_type'):
+            continue
+        z = 0 if obj.get('object_type') else surface(it)
         x, y, _ = _item_anchor(room, pos)
         key = _label(it) or pos
         n = counts.get(key, 0)
@@ -327,7 +344,12 @@ def compute_viewer_pov(room: dict, user_pos: str, occupants: list[dict] | None =
     """仅输出当前镜头可见的部分。画外目标不参与默认镜头的选择。"""
     items = _items(room)
     anchor = _location(items, user_pos) or {}
-    ux, uy, kind = _item_anchor(room, user_pos)
+    positions = {o["id"]: o.get("position") or "房间中央" for o in occupants or () if o.get("id")}
+    positions["user"] = user_pos
+    actors = actor_positions(room, positions)
+    ux, uy, kind = actors.pop("user")
+    if kind == 'standing':
+        anchor = {}
     height = {"chair": 1.15, "piano": 1.15, "bed": 1.17, "sofa": 1.05}.get(kind, 1.60)
     # 床头与简模使用同一个局部轴。默认从枕头看向床尾，坐姿保留朝室内的镜位。
     pose, look = choice(anchor, view_mode)
@@ -347,10 +369,6 @@ def compute_viewer_pov(room: dict, user_pos: str, occupants: list[dict] | None =
            and it.get("space", {}).get("collision", True) and furniture_height(it) >= height
            and l < ux < r and t < uy < b for it in items for l,r,t,b in [_bounds(it)]):
         ux, uy = _standing_point(items, ux, uy)
-    positions = {o["id"]: o.get("position") or "房间中央" for o in occupants or () if o.get("id")}
-    positions["user"] = user_pos
-    actors = actor_positions(room, positions)
-    actors.pop("user")
     actor_seats = {}
     for o in occupants or ():
         aid = o.get("id")
@@ -477,7 +495,11 @@ def compute_viewer_pov(room: dict, user_pos: str, occupants: list[dict] | None =
     for i, obj in enumerate(dropped):
         x, y, size, z = obj["anchor"]["x"], obj["anchor"]["y"], obj["radius"], obj["base"]
         boxes.append((f"d{i}", (x-size,x+size,y-size,y+size), z, z+.09))
-    parts = build_parts(boxes, items, room.get("layout") or {}, bool(room.get("desk_items")), actor_seats)
+    for i, light in enumerate(room.get('_visual', {}).get('switches', [])):
+        x, y, z = light['x'], light['y'], light['z']
+        boxes.append((f"bulb{i}", (x-.017, x+.017, y-.017, y+.017), z, z+.29))
+    parts = build_parts(boxes, items, room.get("layout") or {}, bool(room.get("desk_items")), actor_seats,
+                        dropped=dropped)
     camera = Camera((ux, uy, height), (fx, fy), pitch, w/h, half_fov)
     labels = {}
     if viewer is not None:
@@ -546,6 +568,9 @@ def compute_viewer_pov(room: dict, user_pos: str, occupants: list[dict] | None =
             desc += " cropped edge only; keep center outside frame"
         if it.get("space"):
             desc += f" {it['space']['material']}, support height {surface(it):.2f}m"
+        for light in room.get('_visual', {}).get('switches', []):
+            if light['id'] == it.get('id'):
+                desc += f"; local light on at {light['slot']}"
         if k == "desk":
             desc += " wood top 0.76m"
             if f"book{i}" in seen:

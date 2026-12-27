@@ -1471,8 +1471,10 @@ function renderScene(st) {
       const pos = item.position || "房间中央";
       openMenu(ev.clientX, ev.clientY, [
         { label: `拾起「${item.name || item.id}」`, onClick: async () => {
-          await doAction({ type: "move_position", label: pos });
-          await doAction({ type: "clothing_action", action: "pickup", item_id: item.id, target_id: "user" });
+          const moved = await doAction({ type: "move_position", label: pos });
+          if (!moved.ok) return;
+          if (item.object_type) await doAction({ type: "object_action", action: "take", item_id: item.id });
+          else await doAction({ type: "clothing_action", action: "pickup", item_id: item.id, target_id: "user" });
         }},
       ]);
     },
@@ -2755,7 +2757,7 @@ function handleFacilityClick(hs, e, original = false) {
       { label: `✋ 与「${hs.label}」互动…`, onClick: () => openFacilityModal(hs) },
     ]);
   } else if (act === "position") {
-    const dropped = (STATE && STATE.dropped_clothing || []).filter(x => (x.position || "") === hs.label);
+    const dropped = (STATE && STATE.dropped_clothing || []).filter(x => !x.object_type && (x.position || "") === hs.label);
     const menu = [{ label: `🚶 移动到「${hs.label}」`, onClick: () => doAction({ type: "move_position", label: hs.label, hs }) }];
     if (dropped.length === 1) {
       const item = dropped[0];

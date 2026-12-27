@@ -216,7 +216,8 @@ def render_perspective(view, phase, lamp):
     sky = {"day": 0xBDE3FA, "dawn": 0xFFD6AE, "dusk": 0xEA9C83}.get(phase, 0x273F68)
     tint = {"day": (1., 1., 1.), "dawn": (1., .9, .81), "dusk": (.97, .77, .69)}.get(
         phase, (1., .91, .8) if lamp == "ceiling" else (.39, .47, .64))
-    bulbs = [(p.bounds[0], p.bounds[2]) for p in parts if p.material == "light"]
+    bulbs = [(p.bounds[0], p.bounds[2]) for p in parts if p.material == "local_light"
+             or (p.material == "light" and lamp == "lamp")]
     if lamp == "lamp" and not bulbs:
         # 画外光源只贡献环境光，不能为展示灯具而改变取景。
         tint = (.63, .55, .54)
@@ -227,11 +228,11 @@ def render_perspective(view, phase, lamp):
         light = tint
         if part.material == "sky":
             light = (1., 1., 1.)
-        elif lamp == "lamp" and bulbs:
+        elif bulbs:
             dist = min(math.hypot((x0+x1)/2-x, (y0+y1)/2-y) for x,y in bulbs)
-            glow = .88/(1+dist*dist*2)
+            glow = (.88 if phase == "night" else .24)/(1+dist*dist*2)
             light = (tint[0]+glow, tint[1]+glow*.6, tint[2]+glow*.16)
-            if part.material == "light":
+            if part.material == "local_light" or (part.material == "light" and lamp == "lamp"):
                 color, light = 0xFFE4A4, (1.2, 1.2, 1.2)
         for factor in (.78, .88, .81, .95, .64, 1.05):
             palette.append(bytes(min(255, round(((color >> shift) & 255)*scale*factor))
@@ -253,7 +254,7 @@ def furniture_direction(item):
     return {0: (0, 1), 90: (-1, 0), 180: (0, -1), 270: (1, 0)}.get(rot, (0, 1))
 
 
-def build_parts(boxes, items, layout, desk_items, actor_seats):
+def build_parts(boxes, items, layout, desk_items, actor_seats, *, dropped=()):
     """将可交互物件拆成简模部件。坐标换算后统一使用米。"""
     parts = []
     colors = room_palette(layout)
@@ -322,9 +323,23 @@ def build_parts(boxes, items, layout, desk_items, actor_seats):
             box(.44,.56,.44,.56,.79,1.21,brass)
             box(0,1,0,1,1.1,1.21,ivory,"light")
             box(.12,.88,.12,.88,1.21,1.28,ivory,"light")
+        elif key.startswith("bulb"):
+            box(.1,.9,.1,.9,base,base+.025,dark)
+            box(.45,.55,.45,.55,base+.025,top-.05,brass)
+            box(.05,.95,.05,.95,top-.11,top-.035,ivory,"local_light")
+            box(.2,.8,.2,.8,top-.035,top,ivory,"local_light")
         elif key.startswith("d"):
-            box(.03,.9,.02,.85,base,base+.052,cloth)
-            box(.28,.96,.14,.74,base+.052,top,0x52677B)
+            item_type = dropped[int(key[1:])].get('object_type') if dropped else None
+            if item_type == 'book':
+                box(.1,.9,.02,.98,base,base+.005,0x395679)
+                box(.12,.88,.045,.955,base+.005,base+.035,ivory)
+                box(.1,.9,.02,.98,base+.035,base+.04,0x395679)
+                box(.1,.14,.02,.98,base,base+.04,0x274368)
+            elif item_type == 'box':
+                box(.04,.96,.04,.96,base,top,0xAA754A,"wood")
+            else:
+                box(.03,.9,.02,.85,base,base+.052,cloth)
+                box(.28,.96,.14,.74,base+.052,top,0x52677B)
         elif key.startswith("a"):
             # 单色人物占位，头肩、躯干及腿部分层，不嵌入头像、姓名或界面标记。
             marker = 0x88ABB2

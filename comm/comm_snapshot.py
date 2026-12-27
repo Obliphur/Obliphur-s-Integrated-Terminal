@@ -332,11 +332,53 @@ def snapshot_formats(profile, size, selected):
     return list(choices.values()), value
 
 
+def visual_room(store, room):
+    """附加只读画面数据，地图、镜头、立牌共用；不暴露容器或随身库存。"""
+    if '_visual' in room:
+        return room
+    from .room_objects import point, seat_point
+    from .room_space import surface
+    rid = room['id']
+    items = {it.get('id'): it for it in room.get('layout', {}).get('items', [])}
+    held, seats, switches, placed = {}, {}, [], []
+    for actor in store.occupants_in(rid):
+        if actor in getattr(store, 'seats', {}) and (xy := seat_point(store, actor)):
+            seats[actor] = xy
+    for obj in getattr(store, 'objects', {}).values():
+        loc = obj['location']
+        if loc['state'] == 'in_hand' and loc.get('holder') in store.occupants_in(rid):
+            desc = '双手' if len(loc['hands']) == 2 else ('左手' if 'left' in loc['hands'] else '右手')
+            held.setdefault(loc['holder'], []).append(desc + '拿着' + obj['name'])
+        if loc.get('room_id') != rid or loc['state'] not in ('supported', 'dropped'):
+            continue
+        row = dict(id=obj['id'], name=obj['name'], position=loc.get('position'), object_type=obj['template'])
+        if loc['state'] == 'supported':
+            item = items.get(loc['furniture_id'])
+            if not item or not (xy := point(item, loc['slot_id'])):
+                continue
+            row.update(position=item['label'], xy=xy, elevation=surface(item))
+        placed.append(row)
+    for fid, values in getattr(store, 'switches', {}).get(rid, {}).items():
+        item = items.get(fid)
+        for sid, enabled in values.items():
+            if item and enabled and (xy := point(item, sid)):
+                switches.append(dict(id=fid, slot=sid, label=item['label'], x=xy[0], y=xy[1], z=surface(item)))
+    return dict(room, _visual=dict(seats=seats, held=held, switches=switches, placed=placed))
+
+
+def visual_actor_key(room, actor, clothes):
+    visual = room.get('_visual', {})
+    details = visual.get('held', {}).get(actor, [])
+    if details or visual.get('switches'):
+        clothes += repr((details, visual.get('switches')))
+    return outfit_digest(clothes)
+
+
 def build_snapshot_plan(store, names, *, gaze_action=None, extra_note="", light_phase="",
                         lamp_mode="", schedule_map=None, aspect_ratio="9:16", image_size="1K",
                         profile=None, room=None, view_mode="auto"):
     """在界面线程一次性冻结镜头、可见物、角色和缓存条件。后台不再读取房间。"""
-    room = store.current_room() if room is None else room
+    room = visual_room(store, store.current_room() if room is None else room)
     rid = room["id"]
     pos = store.position_of("user")
     phase = light_phase or infer_room_light()
@@ -370,13 +412,14 @@ def build_snapshot_plan(store, names, *, gaze_action=None, extra_note="", light_
             targets[action["hand"]] = action.get("target_id")
             hands[action["hand"]] = "reaching"
     # 回合占用是操作约束，不是手势；随身物品也不等于手持物。
-    objects = {}
+    objects, held_ids = {}, []
     for side, state in hands.items():
         if state == "used":
             hands[side] = "free"
         elif state == "in_hand":
             hands[side] = "carrying"
             hand = store.hands_of("user")[side]
+            held_ids.append(hand["item_id"])
             objects[side] = store.objects[hand["item_id"]]["name"]
     look = str(view_mode).partition(":")[2]
     if look.startswith("actor/"):
@@ -384,7 +427,8 @@ def build_snapshot_plan(store, names, *, gaze_action=None, extra_note="", light_
     elif (look and look != "auto") or view_mode in ("down","up","left","right"):
         gaze = ""
     view = compute_viewer_pov(room, pos, actors, gaze, f"{w}:{h}", drops,
-                              viewer={"outfit": outfit, "hands": hands, "targets":targets, "objects":objects}, view_mode=view_mode)
+                              viewer={"outfit": outfit, "hands": hands, "targets":targets, "objects":objects,
+                                      "two_handed": len(held_ids) == 2 and len(set(held_ids)) == 1}, view_mode=view_mode)
     lines = [
         "Render one realistic first-person photograph through a fixed rectilinear camera.",
         f"CAMERA LOCK: {view['camera']}. Origin NW, X east, Y south. {view['eye_level']}.",
@@ -398,6 +442,8 @@ def build_snapshot_plan(store, names, *, gaze_action=None, extra_note="", light_
         "Lighting changes shading only. Preserve floor contacts. Never print color codes.",
         *view["materials"],
     ]
+    if room['_visual']['switches']:
+        lines.append('A local light is on. Add a warm glow near the active switch, without changing the framing.')
     if view["desk_visible"]:
         titles = [str(d["title"]) for d in room.get("desk_items") or [] if isinstance(d, dict) and d.get("title")]
         if titles:
@@ -431,7 +477,10 @@ def build_snapshot_plan(store, names, *, gaze_action=None, extra_note="", light_
             pose = "lying on bed" if a["lying"] else "sitting on bed"
         elif view["actor_kinds"][aid] in ("chair","sofa") and pose == "standing":
             pose = "seated"
-        states[aid] = {"pos": a["position"], "outfit": outfit_digest(clothes)}
+        held = room['_visual']['held'].get(aid)
+        if held:
+            lines.append(name + ' · visible handheld items: ' + '、'.join(held))
+        states[aid] = {"pos": a["position"], "outfit": visual_actor_key(room, aid, clothes)}
         focus = " (gaze target)" if aid == gaze else ""
         lines.append(f"{name}{focus}: relative_to_viewer={direction}, x={start:.0%}..{end:.0%}, pose={pose} {action}, visible clothing={clothes}. "
                      "Keep original crop even if reference shows full body.")
@@ -479,7 +528,7 @@ def build_standee_prompt(store, names: dict[str, str], target_actor_id: str, *,
                          has_room_screenshot: bool = False,
                          history_mode: str = "", pose=None) -> tuple[str, dict]:
     """构建单个角色立牌（纯白干净背景、匹配当前动作与 45°/背向等距角度）的生图提示词。"""
-    room = store.current_room()
+    room = visual_room(store, store.current_room())
     aid = str(target_actor_id or "")
     target_name = names.get(aid, aid)
     pos = store.position_of(aid)
@@ -495,6 +544,10 @@ def build_standee_prompt(store, names: dict[str, str], target_actor_id: str, *,
     skind = str((schedule_map or {}).get(aid) or "")
     act_label = store.activity_label(aid, schedule_kind=skind)
     act_txt = str(act_label or "at rest")
+    if held := room['_visual']['held'].get(aid):
+        act_txt += ' · ' + '、'.join(held)
+    if room['_visual']['switches']:
+        act_txt += ' · warm local light'
     angle_hint = rel.get("angle_hint") or "three-quarter isometric view matching the room perspective"
 
     item = next((it for it in room.get("layout", {}).get("items", []) if it.get("label") == pos), {})

@@ -1420,7 +1420,13 @@ SCENE_JS = r"""
     const layoutItems = (state.layout && Array.isArray(state.layout.items)) ? state.layout.items : [];
     const proj = (nx, ny, nz) => mode === "plan" ? pl(nx, ny) : iso(nx, ny, nz || 0);
 
-    // 地面掉落衣物（放在偏开放地板侧，清晰可见）
+    for (const light of state.local_lights || []) {
+      const [x, y] = proj(light.x, light.y, 5 + 50 * light.z);
+      const marker = el("g", {"pointer-events":"none"}, svg);
+      for (const r of [32, 22, 13]) el("circle", {cx:x, cy:y, r, fill:"#ffcb5e", opacity:.15}, marker);
+      el("circle", {cx:x, cy:y, r:5, fill:"#fff7bf", stroke:"#bb852c"}, marker);
+    }
+    // 地面与支撑面上的衣物、普通物品共用后端锚点。
     const dropped = Array.isArray(state.dropped_clothing) ? state.dropped_clothing : [];
     if (dropped.length > 0) {
       const dg = el("g", { class: "rs-drops" }, svg);
@@ -1432,7 +1438,11 @@ SCENE_JS = r"""
         el("ellipse", { cx: 0, cy: 5, rx: 11, ry: 5, fill: pal.shadowSoft }, cg);
         el("rect", { x: -10, y: -4, width: 20, height: 10, rx: 3.5, fill: pal.gold, stroke: pal.dark ? "#1b2029" : "#ffffff", "stroke-width": 1.2 }, cg);
         el("line", { x1: -6, y1: 1, x2: 6, y2: 1, stroke: "rgba(255,255,255,0.68)", "stroke-width": 1.1 }, cg);
-        cg.addEventListener("mouseenter", () => callbacks.onHover && callbacks.onHover(`掉落衣物：${item.name || item.id}（点击拾起）`));
+        if (item.object_type) {
+          el("rect", {x:-10, y:-5, width:20, height:12, rx:2, fill:item.object_type === "book" ? "#456586" : "#a16844", stroke:"#f6ecd4"}, cg);
+          el("line", {x1:-6, y1:-4, x2:-6, y2:6, stroke:"#fcf4d8", "stroke-width":1.5}, cg);
+        }
+        cg.addEventListener("mouseenter", () => callbacks.onHover && callbacks.onHover(`${item.object_type ? "物品" : "掉落衣物"}：${item.name || item.id}（点击拾起）`));
         cg.addEventListener("mouseleave", () => callbacks.onHover && callbacks.onHover(null));
         cg.addEventListener("click", (ev) => {
           ev.stopPropagation();
@@ -1461,8 +1471,8 @@ SCENE_JS = r"""
             if (d < 0.1) { dx = 1; dy = 0; }
             else { dx /= d; dy /= d; }
             const push = (44 - d) * 0.52;
-            pa[0] -= dx * push; pa[1] -= dy * push * 0.65;
-            pb[0] += dx * push; pb[1] += dy * push * 0.65;
+            if (!occs[i].fixed_seat) { pa[0] -= dx * push; pa[1] -= dy * push * 0.65; }
+            if (!occs[j].fixed_seat) { pb[0] += dx * push; pb[1] += dy * push * 0.65; }
           }
         }
       }
@@ -1520,6 +1530,10 @@ SCENE_JS = r"""
         el("ellipse", { cx: 0, cy: 2, rx: 16.5, ry: 7.8, fill: "none", stroke: pal.accent, "stroke-width": 1.4, opacity: 0.78 }, ag);
       }
 
+      if (a.handheld?.length && (!a.standee_url || mode === "plan")) {
+        const icon = el("rect", {x:9, y:-19, width:13, height:10, rx:2, fill:"#456586", stroke:"#fff"}, ag);
+        el("title", {}, icon).textContent = a.handheld.join("、");
+      }
       let labelTopOffset = -58;
       if (a.standee_url && mode !== "plan") {
         // 优先渲染带 AI 自动校准偏移量的角色场景立牌
@@ -1768,7 +1782,7 @@ SCENE_JS = r"""
           (state.cabinet.layers.middle || []).length,
           (state.cabinet.layers.bottom || []).length,
         ] : [],
-        state.dropped_clothing,
+        state.dropped_clothing, state.local_lights,
       ]);
       if (container.dataset.rsSig === sig) return;
       container.dataset.rsSig = sig;

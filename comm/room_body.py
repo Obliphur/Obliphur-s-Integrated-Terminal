@@ -136,8 +136,13 @@ def viewer_parts(camera, axis, kind, reclining, viewer):
             tip = (x,reach,z)
             if state == "carrying":
                 name = viewer.get("objects", {}).get(side,"item")
-                limb(side+"Object",side+" hand carries "+name,0x64748B,
-                     [(sign*x,reach-.09,z-.07,.092,.085),(sign*x,reach+.045,z-.09,.09,.085)])
+                two = viewer.get("two_handed")
+                if not two or side == 'right':
+                    center = 0 if two else sign*x
+                    width = .15 if two else .092
+                    desc = ("both hands carry " if two else side+" hand carries ") + name
+                    limb(side+"Object", desc, 0x395679,
+                         [(center,reach-.12,z-.074,width,.044),(center,reach+.08,z-.04,width,.022)])
 
         def interp(a, b, t, radius, thick):
             x,d,z = (v+(w-v)*t for v,w in zip(a,b))

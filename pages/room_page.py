@@ -17,6 +17,7 @@ import toast
 import win32_dialogs
 from comm.comm_persona import room_personas, persona_system, persona_title
 from comm.comm_wardrobe import PARTS, visible_item_ids
+from comm.comm_snapshot import visual_room, visual_actor_key
 from comm.comm_room import (
     ACTION_CHANNEL_LABELS,
     ATTENTION_SPEECH,
@@ -327,7 +328,7 @@ class RoomPage(WebHostBase):
     def _diagram_key(self, room, layout_sig, light_key):
         """立牌截图必须对应请求时的布局、灯光、桌面和人物落点。"""
         positions = sorted((aid, self.store.position_of(aid)) for aid in self.store.occupants_in(room["id"]))
-        state = [room["id"], layout_sig, light_key, positions, room.get("desk_items")]
+        state = [room["id"], layout_sig, light_key, positions, room.get("desk_items"), room.get("_visual")]
         return hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()[:20]
 
     def _standee_pose(self, rid, aid, position, point, item):
@@ -337,7 +338,7 @@ class RoomPage(WebHostBase):
         return standee_pose(item, point[2], mode)
 
     def _build_web_state(self) -> dict:
-        room = self.store.current_room()
+        room = visual_room(self.store, self.store.current_room())
         rid = room["id"]
         names = self._persona_names()
 
@@ -399,7 +400,7 @@ class RoomPage(WebHostBase):
             av_file = self._avatar_filename_for(aid, name)
             pose = self._standee_pose(rid, aid, pos_tag, points[aid], furniture.get(pos_tag))
             pk = standee_pose_key(points[aid][2], pos_tag, act_tag, pose)
-            ok = outfit_digest(vis_outfit)
+            ok = visual_actor_key(room, aid, vis_outfit)
             if self._standee_busy and self._standee_ticket == (rid, aid, pos_tag, pk, ok, light_key, layout_sig):
                 matching_standee = True
             matched_std = vstore.match_standee(rid, aid, pk, ok, light_key, layout_sig=layout_sig, position=pos_tag) if vstore else None
@@ -423,6 +424,8 @@ class RoomPage(WebHostBase):
                 "listening_door": self.store.listening_door_of(aid) or "",
                 "speaking_door": self.store.speaking_door_of(aid) or "",
                 "hands": self.store.hands_brief(aid),
+                "handheld": room["_visual"]["held"].get(aid, []),
+                "fixed_seat": aid in room["_visual"]["seats"],
                 "visible_outfit": vis_outfit,
                 "chip_text": f"@{name}" + (" [我]" if is_me else "") + suffix,
             })
@@ -624,6 +627,7 @@ class RoomPage(WebHostBase):
             "layout": map_layout(room.get("layout") or normalize_layout(None, room)),
             "hotspots": hotspots,
             "dropped_clothing": placed_geometry(room, self.store.dropped_clothes_at(rid)),
+            "local_lights": room["_visual"]["switches"],
             "occupants": occ_list,
             "hands": {
                 side: {"state": h["state"], "note": h.get("note") or "",
@@ -1092,7 +1096,7 @@ class RoomPage(WebHostBase):
 
         profile = self.comm.ai.task_profile("image")
         names = self._persona_names()
-        room = copy.deepcopy(self.store.current_room())
+        room = visual_room(self.store, copy.deepcopy(self.store.current_room()))
         rid = room["id"]
         user_pos = self.store.position_of("user")
         previous = getattr(self, "_snapshot_view", None)
@@ -1260,7 +1264,7 @@ class RoomPage(WebHostBase):
 
         profile = self.comm.ai.task_profile("image")
         names = self._persona_names()
-        room = copy.deepcopy(self.store.current_room())
+        room = visual_room(self.store, copy.deepcopy(self.store.current_room()))
         sched = self._schedule_status_map()
         light_phase = infer_room_light()
         lamp_mode = effective_lamp_mode(light_phase, room.get("lamp_mode") or "off")
@@ -1277,7 +1281,7 @@ class RoomPage(WebHostBase):
         pk = standee_pose_key(points[target_id][2], target_pos, target_act, pose)
         # 钢琴交互点落在地面，琴凳不在钢琴的支撑面上。
         support_pose = pose if points[target_id][2] != "piano" else "stand"
-        ok = outfit_digest(self.store.visible_outfit(target_id))
+        ok = visual_actor_key(room, target_id, self.store.visible_outfit(target_id))
 
         sib_std = None
         if vstore and not ignore_history:
@@ -1294,6 +1298,7 @@ class RoomPage(WebHostBase):
         )
         preview_occs = [
             {"id": aid, "name": names.get(aid, aid), "is_me": aid == "user", "position": self.store.position_of(aid),
+             "fixed_seat": aid in room["_visual"]["seats"], "handheld": room["_visual"]["held"].get(aid, []),
              "anchor": map_anchor(points[aid], furniture.get(self.store.position_of(aid)))}
             for aid in occ_ids
         ]
@@ -1317,10 +1322,10 @@ class RoomPage(WebHostBase):
             self._standee_busy = False
             if self.store.current_room_id() != rid or self.store.occupants.get(target_id) != rid:
                 return False
-            live = self.store.current_room()
+            live = visual_room(self.store, self.store.current_room())
             now = resolve_light_key(infer_room_light(), live.get("lamp_mode") or "off")
             if (light_key != now or self.store.position_of(target_id) != target_pos
-                    or room_layout_digest(live) != layout_sig or outfit_digest(self.store.visible_outfit(target_id)) != ok):
+                    or room_layout_digest(live) != layout_sig or visual_actor_key(live, target_id, self.store.visible_outfit(target_id)) != ok):
                 return False
             live_point = actor_positions(live, {a: self.store.position_of(a) for a in self.store.occupants_in(rid)})[target_id]
             activity = "" if target_id == "user" else self.store.activity_label(

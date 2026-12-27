@@ -388,6 +388,18 @@ def check_room_objects():
         assert act('sit', furniture_id='sofa')['ok']
         assert act('sit', actor=other, furniture_id='sofa')['ok']
         assert seat_point(store, me) != seat_point(store, other)
+        from comm.comm_snapshot import visual_room, build_snapshot_plan, build_standee_prompt
+        from comm.comm_visuals import actor_positions, placed_geometry
+        snapshot = visual_room(store, store.rooms[rid])
+        points = actor_positions(snapshot, {a: '沙发' for a in (me, other, third)})
+        for actor in (me, other):
+            assert points[actor][:2] == seat_point(store, actor)
+        assert points[third][2] == 'standing'
+        assert '_visual' not in store.rooms[rid]
+        placed = placed_geometry(snapshot, [])
+        assert [x['id'] for x in placed] == ['book1']
+        assert placed[0]['xy'] == point(furniture('vanity'), 'top')
+        assert snapshot['_visual']['switches'][0]['slot'] == 'lamp'
         assert act('sit', actor=third, furniture_id='sofa')['code'] == 'FULL'
         assert not act('take', 'book1')['ok']
         store.move_position(me, '梳妆台')
@@ -409,6 +421,9 @@ def check_room_objects():
         assert act('put', 'crate', container_id='box')['code'] == 'CYCLE'
         assert act('take', 'crate')['ok']
         assert not store.available_hands(me)
+        view = build_snapshot_plan(store, {}, light_phase='day', view_mode='down')
+        assert view['prompt'].count('双手拿着箱子') + view['prompt'].count('both hands carry 箱子') <= 1
+        assert '双手拿着箱子' in build_standee_prompt(store, {}, me)[0]
         assert act('carry', 'crate')['ok'] and len(store.available_hands(me)) == 2
         assert not store.enter_room(third, 'lounge', force=True)
         assert third not in store.seats and seat_point(store, third) is None

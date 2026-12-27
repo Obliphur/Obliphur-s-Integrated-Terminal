@@ -62,6 +62,7 @@ def build_preview_html(room: dict, colors: dict | None = None, light: str = "", 
     """生成零外链、零 SSE 的房间静态 HTML（支持双视图验收或含人物位置的等距单视图供生图/偏移校准）。"""
     theme = dict(colors or config.web_theme_payload("room"))
     from comm.room_time import phase_at, room_ambience
+    from comm.comm_visuals import placed_geometry
     resolved_light = light if light in ("dawn", "day", "dusk", "night") else phase_at()
     amb = room_ambience(room, resolved_light)
     resolved_lamp = str(lamp_mode or room.get("lamp_mode") or "off").strip().lower()
@@ -84,7 +85,8 @@ def build_preview_html(room: dict, colors: dict | None = None, light: str = "", 
         "doors": [],
         "desk_items": list(room.get("desk_items") or []),
         "cabinet": room.get("cabinet") or {"enabled": False, "layers": {"top": [], "middle": [], "bottom": []}},
-        "dropped_clothing": [],
+        "dropped_clothing": placed_geometry(room, []),
+        "local_lights": room.get("_visual", {}).get("switches", []),
         "occupants": list(occupants or []),
     }
     css_vars = "; ".join([
