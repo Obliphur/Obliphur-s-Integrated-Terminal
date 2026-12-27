@@ -527,7 +527,7 @@ def build_standee_prompt(store, names: dict[str, str], target_actor_id: str, *,
                          schedule_map: dict[str, str] | None = None,
                          has_room_screenshot: bool = False,
                          history_mode: str = "", pose=None) -> tuple[str, dict]:
-    """单人立牌：统一灰底白色哑光塑料，角色使用模制发型和彩绘五官。"""
+    """单人立牌：统一灰底白色哑光塑料，人设保留模制发型，脸部完全留白。"""
     room = visual_room(store, store.current_room())
     aid = str(target_actor_id or "")
     target_name = names.get(aid, aid)
@@ -590,8 +590,8 @@ def build_standee_prompt(store, names: dict[str, str], target_actor_id: str, *,
         "Orthographic three-quarter view from about 32 degrees above. Keep both shoes and all hair in frame.",
         "- Smooth opaque white molded plastic for the face, neck, hands and all exposed body parts. "
         "Soft diffuse shading, rounded contours, the proportions of a small collectible figurine.",
-        "- Preserve character identity with sculpted locks in the character's hair color, simple painted eyes "
-        "and small painted facial details. Use references for design only, never for photographic texture.",
+        "- Preserve the character's hairstyle and hair color as molded plastic locks. Leave the entire face "
+        "smooth, blank and featureless, even when a reference shows a face.",
         "- Dress the figure ONLY in the current visible outfit below. Preserve its colors, folds, woven textures, "
         "shoes and accessories. Do not expose hidden layers or copy clothing from a reference.",
         "- Center on PURE SOLID UNIFORM MID-GRAY (#707880) with generous empty margin. "
@@ -601,7 +601,7 @@ def build_standee_prompt(store, names: dict[str, str], target_actor_id: str, *,
     if has_room_screenshot:
         lines.append("- The attached isometric room screenshot shows the exact room layout and camera angle; match the character's perspective/lighting direction accordingly.")
     if history_mode == "light_sibling":
-        lines.append("- A sibling-lighting standee is attached: PRESERVE the exact silhouette, pose, face, and clothing — adjust ONLY the lighting tint and shading (warm desk-lamp rim light vs even ceiling light).")
+        lines.append("- A sibling-lighting standee is attached: PRESERVE the exact silhouette, pose, blank face, hair and clothing — adjust ONLY the lighting tint and shading (warm desk-lamp rim light vs even ceiling light).")
 
     lines.extend([
         "",
@@ -627,7 +627,8 @@ def build_standee_prompt(store, names: dict[str, str], target_actor_id: str, *,
     if extra_note:
         lines.append(f"EXTRA NOTE: {extra_note}")
     lines.append("FINAL MATERIAL LOCK: one miniature with a white matte plastic body, colored molded hair "
-                 "and painted features. No living human, flesh tones, skin pores, individual hair strands, "
+                 "and a blank white face. No eyes, eyebrows, nose, mouth, ears, painted or sculpted facial features, "
+                 "flesh tones, skin pores, individual hair strands, "
                  "glossy finish, visible joints, pedestal, or duplicate views.")
     meta = {
         "target_name": target_name,

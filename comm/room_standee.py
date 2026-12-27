@@ -76,13 +76,12 @@ def render_guide(spec, aspect=(3, 4), long_side=768):
     oval(spine(.617), (.079,.079,.104), white, trunk)
     oval(spine(.814), (.153,.157,.188), white, trunk)
     if not is_user:
-        # 中性示意发模和点绘眼睛只提示材质；发型、颜色交给角色参考决定。
+        # 中性示意发模只提示材质；发型、颜色交给角色参考决定。
         hair = 0x73675E
         oval(spine(.893, forward=-.015), (.164,.165,.126), hair, trunk)
         oval(spine(.816, forward=-.067), (.161,.124,.173), hair, trunk)
         for side in (-1, 1):
             oval(spine(.829, side*.139, .031), (.029,.060,.082), hair, trunk)
-            oval(spine(.798, side*.057, .145), (.013,.009,.017), 0x342E2D, trunk)
     for sign, side in ((-1, 'right'), (1, 'left')):
         root = spine(0, sign*.098)
         knee = v(sign*.11, .03 if stand else .413, hip-.44 if stand else hip+.012)
@@ -170,10 +169,10 @@ def references(spec, guide, selected, library, previous):
     else:
         if guide:
             refs.append((guide, 'POSE + WHITE MATTE PLASTIC: match the body finish, scale, camera and pose. '
-                         'The sample hair, eyes and clothes are placeholders, not the character design.'))
-        identity = ('CHARACTER DESIGN ONLY: translate the hairstyle, hair color and distinctive features into '
-                    'molded hair and simple painted details on white plastic. Ignore skin texture, pose, '
-                    'outfit, lighting and background.')
+                         'Keep the face completely blank. Sample hair and clothing are placeholders.'))
+        identity = ('HAIR ONLY: use the hairstyle and hair color for molded plastic hair. '
+                    'Never copy facial features. Keep the white face completely blank. '
+                    'Ignore skin texture, pose, outfit, lighting and background.')
         if selected:
             refs.append((selected, identity))
         else:

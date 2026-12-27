@@ -891,8 +891,8 @@ _POSE_HINTS = {
 
 
 def standee_material(actor_id: str) -> str:
-    """用户立牌样式未变；旧真人和无材质记录的人设图不再参与显示或派生。"""
-    return "plastic-v1" if actor_id == "user" else "character-plastic-v1"
+    """用户立牌样式未变；旧真人、带五官和无材质记录的人设图不再参与显示或派生。"""
+    return "plastic-v1" if actor_id == "user" else "character-plastic-v2"
 
 
 def standee_pose(item, kind, mode="auto"):
