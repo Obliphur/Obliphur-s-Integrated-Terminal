@@ -825,6 +825,10 @@ def normalize_layout(raw_layout, room: dict) -> dict:
         })
         if kind == "custom" and isinstance(row.get("space"), dict):
             clean_items[-1]["space"] = row["space"]
+        if row.get("capabilities"):
+            from .room_objects import capabilities
+            _complete_space([clean_items[-1]])
+            capabilities(clean_items[-1], row)
         seen_tokens.add(tok)
 
     if not clean_items:
@@ -1356,6 +1360,7 @@ class RoomStore(PackageMixin):
                 continue
             self.occupants.pop(aid, None)
             self.positions.pop(aid, None)
+            self.seats.pop(aid, None)
             self.following.pop(aid, None)
             self.hands.pop(aid, None)
             self.holding.pop(aid, None)
@@ -1514,6 +1519,7 @@ class RoomStore(PackageMixin):
     def load(self):
         from .room_migration import SCHEMA, identity, migrate
         self._loading = True
+        self.objects, self.switches, self.seats = {}, {}, {}
         self._legacy_bytes = None
         self.migration_report = {"conflicts": {}}
         baseline = None
@@ -1563,6 +1569,9 @@ class RoomStore(PackageMixin):
                 if isinstance(data, dict):
                     self.action_revision = int(data.get("action_revision") or 0)
                     self.action_results = data.get("action_results") or {}
+                    self.objects = data.get("objects") or {}
+                    self.switches = data.get("switches") or {}
+                    self.seats = data.get("seats") or {}
                     self.clothing_packages = {
                         str(key): value for key, value in (data.get("clothing_packages") or {}).items()
                         if isinstance(value, dict) and isinstance(value.get("items"), list)
@@ -1844,6 +1853,9 @@ class RoomStore(PackageMixin):
                 os.makedirs(d, exist_ok=True)
             payload = {
                 "schema_version": SCHEMA,
+                "objects": self.objects,
+                "switches": self.switches,
+                "seats": self.seats,
                 "action_revision": self.action_revision + 1,
                 "action_results": self.action_results,
                 "clothing_packages": self.clothing_packages,
@@ -2037,6 +2049,7 @@ class RoomStore(PackageMixin):
         clean = str(pos_label or "").strip()[:30]
         if not clean or self.position_of(actor_id) == clean:
             return False
+        self.seats.pop(actor_id, None)
         self.positions[actor_id] = clean
         if not is_door_position(clean):
             self._clear_door_focus(actor_id)
@@ -2072,6 +2085,8 @@ class RoomStore(PackageMixin):
         if msg_count is not None and int(msg_count) < HOLD_HAND_MIN_MSGS:
             return tr("还不够熟络，暂时无法牵手带走。")
         mine = self.hands_of(actor_id)[side]
+        if mine["state"] == "in_hand":
+            return "请先收起手中的物品"
         if mine["state"] == "bound":
             return "这只手正被束缚着，无法牵手"
         if mine["state"] == "held":
@@ -2083,6 +2098,8 @@ class RoomStore(PackageMixin):
         if self.position_of(actor_id) != self.position_of(target_id):
             return "你和对方不在同一个位置，需先走到对方身边才能牵手"
         theirs = self.hands_of(target_id)[side]
+        if theirs["state"] == "in_hand":
+            return "对方这只手正拿着物品"
         if theirs["state"] == "bound":
             return tr("对方这只手正被束缚着，无法牵手。")
         if theirs["state"] in ("holding", "held"):
@@ -2246,7 +2263,8 @@ class RoomStore(PackageMixin):
             if rid in seen:
                 continue
             room = self.rooms.get(rid) or {}
-            if room.get("builtin") and rid in ("my_home", "lounge"):
+            from .room_objects import compatible
+            if (room.get("builtin") and rid in ("my_home", "lounge")) or not compatible(self, rid, None):
                 self.link_rooms(rid, root, save=False)
                 continue
             dropped.append(rid)
@@ -2819,6 +2837,11 @@ class RoomStore(PackageMixin):
         self.save()
         return ""
 
+    def object_action(self, room_id, actor_id, intent, **context):
+        from .room_actions import run
+        from .room_objects import plan
+        return run(self, actor_id, room_id, intent, plan, **context)
+
     def clothing_action(self, room_id, actor_id, intent, **context):
         from .room_actions import run
         from .room_dressing import plan
@@ -3194,6 +3217,10 @@ class RoomStore(PackageMixin):
             return False
         if actor_id and actor_id != "user" and room.get("owner") not in ("", actor_id):
             return False
+        from .room_objects import compatible
+        if not compatible(self, room_id, None):
+            return False
+        self.switches.pop(room_id, None)
         self.rooms.pop(room_id, None)
         for other in self.rooms.values():
             (other.get("doors") or {}).pop(room_id, None)
@@ -3249,10 +3276,18 @@ class RoomStore(PackageMixin):
             for field in ("floor_tone","colors"):
                 if field in old.get("layout",{}):
                     room["layout"][field] = copy.deepcopy(old["layout"][field])
-            old_specs = {it["token"]:it["space"] for it in old.get("layout",{}).get("items",[]) if it.get("space")}
+            prior = {it["token"]: it for it in old.get("layout", {}).get("items", [])}
+            old_specs = {token: it["space"] for token, it in prior.items() if it.get("space")}
             for it in room["layout"]["items"]:
                 if it["token"] in old_specs:
                     it.update(kind="custom", space=old_specs[it["token"]])
+                previous = prior.get(it["token"], {})
+                for field in ("id", "capabilities", "slots"):
+                    if field in previous:
+                        it[field] = copy.deepcopy(previous[field])
+        from .room_objects import compatible
+        if not compatible(self, room_id, room):
+            return None
         self.rooms[room_id] = room
         self._normalize_clothing_locations()
         self.save()
@@ -3462,10 +3497,12 @@ class RoomStore(PackageMixin):
                 if cid != actor_id and self.occupants.get(cid) == prev and cid not in companions:
                     companions.append(cid)
 
+        self.seats.pop(actor_id, None)
         self.occupants[actor_id] = room_id
         self.positions[actor_id] = "门边"
         self._clear_door_focus(actor_id)
         for cid in companions:
+            self.seats.pop(cid, None)
             self.occupants[cid] = room_id
             self.positions[cid] = "门边"
             self._clear_door_focus(cid)
@@ -3523,6 +3560,7 @@ class RoomStore(PackageMixin):
     def leave_room(self, actor_id: str, actor_name: str = "") -> bool:
         if actor_id == "user":
             return False
+        self.seats.pop(actor_id, None)
         prev = self.occupants.pop(actor_id, None)
         if not prev:
             return False
@@ -3866,6 +3904,10 @@ class RoomStore(PackageMixin):
 
     def _hand(self, actor_id: str, side: str) -> dict:
         """取某实体某只手的槽位（惰性创建，顺手清掉失效的临时状态）。"""
+        for obj in self.objects.values():
+            loc = obj["location"]
+            if loc.get("state") == "in_hand" and loc.get("holder") == actor_id and side in loc["hands"]:
+                return dict(state="in_hand", note="拿着" + obj["name"], item_id=obj["id"], link="", ts=0)
         sides = self.hands.setdefault(actor_id, {})
         h = sides.get(side)
         if not isinstance(h, dict):
@@ -3933,6 +3975,8 @@ class RoomStore(PackageMixin):
             return f"{name}: 被束缚" + (f"({note})" if note else "")
         if st == "held":
             return f"{name}: {note or '被握住'}"
+        if st == "in_hand":
+            return f"{name}: {note}"
         if st == "holding":
             return f"{name}: {note or '握住'}"
         if st == "used":
@@ -3946,7 +3990,7 @@ class RoomStore(PackageMixin):
     def available_hands(self, actor_id: str) -> list[str]:
         """自由 / 握住 / 刚用过的手都能脱离原动作再作新动作；被束缚或被别人牵着的不行。"""
         return [side for side in ("left", "right")
-                if self._hand(actor_id, side)["state"] not in ("bound", "held")]
+                if self._hand(actor_id, side)["state"] not in ("bound", "held", "in_hand")]
 
     def holding_of(self, actor_id: str, side: str) -> str:
         if self._hand(actor_id, side)["state"] != "holding":
@@ -3967,6 +4011,8 @@ class RoomStore(PackageMixin):
             return tr("不能对自己使用动作。")
         if channel in ("left", "right"):
             st = self.hand_state(actor_id, channel)
+            if st == "in_hand":
+                return "请先收起手中的物品"
             if st == "bound":
                 return "这只手正被束缚着，暂时无法行动"
             if st == "held":
@@ -4029,6 +4075,8 @@ class RoomStore(PackageMixin):
 
     def set_hand_bound(self, actor_id: str, side: str, bound: bool, note: str = ""):
         sides = ("left", "right") if side == "both" else ((side,) if side in ("left", "right") else ())
+        if bound and any(self.hand_state(actor_id, s) == "in_hand" for s in sides):
+            return
         if sides:
             self.raise_attention(actor_id, ATTENTION_TOUCH)
         for s in sides:
@@ -4504,6 +4552,9 @@ def build_map_generation_prompt(theme: str, desc: str, old_map: str = "", topolo
     )
     from .room_space import PROTOCOL
     system += PROTOCOL
+    system += ("\n家具保留唯一稳定 id。可选 capabilities 只允许 support、contain、switch、seat。"
+               "slots 数组每项为独立的 id、type（能力名）、capacity、anchor（局部 0 到 1 坐标对）。"
+               "座位需配合座椅几何；多人使用不同座位和落点，装修保留原有操作点编号。")
     user_msg = f"主题：{theme.strip()}\n场景设定与细节：{desc.strip() or '按主题自由发挥，富有复古文字游戏质感。'}"
     if old_map:
         user_msg += f"\n\n旧地图（请参考并修改）：\n{old_map}"

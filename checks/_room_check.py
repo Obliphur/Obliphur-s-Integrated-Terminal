@@ -329,8 +329,95 @@ def check_room_migration():
         assert path.read_bytes() == before
 
 
+def check_room_objects():
+    """T14–T16：家具操作点、物品、座位与递交，全部使用临时房间。"""
+    from copy import deepcopy
+    from comm.room_objects import point, seat_point
+    with tempfile.TemporaryDirectory() as tmp:
+        store = RoomStore(tmp)
+        me, other, third = 'user', 'Claudia.txt', 'Gemina.txt'
+        store.sync_personas([(other, 'Claudia'), (third, 'Gemina')])
+        desk = dict(id='vanity', kind='custom', token='[梳妆台]', x=.3, y=.4, w=.25, h=.15,
+                    space=dict(geometry='table'), capabilities=['support', 'contain', 'switch', 'unknown'],
+                    slots=[dict(id='top', type='support', anchor=[.2, .4], capacity=1),
+                           dict(id='drawer', type='contain', capacity=1), dict(id='lamp', type='switch')])
+        sofa = dict(id='sofa', kind='custom', token='[沙发]', x=.7, y=.7, w=.3, h=.2,
+                    space=dict(geometry='seat', capacity=2), capabilities=['seat'])
+        room = store.add_room(dict(id='objects_test', name='物品测试', ascii_map=['[梳妆台]  [沙发]  [门]'],
+                                   facilities=[dict(token=x['token'], label=x['token'][1:-1], action='position')
+                                               for x in (desk, sofa)], layout=dict(items=[desk, sofa])))
+        rid = room['id']
+        for a in (me, other, third):
+            assert not store.enter_room(a, rid, force=True)
+            store.move_position(a, '梳妆台')
+
+        def act(action, key='', actor=me, **fields):
+            return store.object_action(rid, actor, dict(action=action, item_id=key, **fields))
+
+        def furniture(fid):
+            return next(x for x in store.rooms[rid]['layout']['items'] if x['id'] == fid)
+
+        assert 'unknown' not in furniture('vanity')['capabilities']
+        for key in ('book1', 'book2', 'box', 'crate'):
+            obj = dict(id=key, template='book', name='同名书', owner=me, location=dict(state='carried', holder=me))
+            if key in ('box', 'crate'):
+                obj.update(template='box', name='箱子', capacity=3, hands=2)
+            store.objects[key] = obj
+        top = dict(furniture_id='vanity', slot_id='top')
+        assert act('put', 'book1', **top)['ok']
+        assert act('put', 'book2', **top)['code'] == 'NO_DESTINATION'
+        assert act('put', 'book2', furniture_id='vanity', slot_id='drawer')['ok']
+        assert act('switch', furniture_id='vanity', slot_id='lamp')['ok']
+        previous = point(furniture('vanity'), 'top')
+        moved = deepcopy(store.rooms[rid])
+        moved['layout_supplied'] = True
+        next(x for x in moved['layout']['items'] if x['id'] == 'vanity').update(x=.6, rot=90)
+        assert store.renovate_room(rid, moved)
+        store = RoomStore(tmp)
+        assert point(furniture('vanity'), 'top') != previous
+        assert store.objects['book1']['location'] == dict(state='supported', room_id=rid, **top)
+        assert store.objects['book2']['location']['slot_id'] == 'drawer'
+        assert store.switches[rid]['vanity']['lamp'] is True
+        plain = dict(store.rooms[rid], layout_supplied=False)
+        assert store.renovate_room(rid, plain)
+        assert point(furniture('vanity'), 'top') is not None
+        assert not store.delete_room(rid)
+        assert store.renovate_room(rid, dict(name='空房', ascii_map=['[门]'], layout_supplied=True)) is None
+        for a in (me, other, third):
+            store.move_position(a, '沙发')
+        assert act('sit', furniture_id='sofa')['ok']
+        assert act('sit', actor=other, furniture_id='sofa')['ok']
+        assert seat_point(store, me) != seat_point(store, other)
+        assert act('sit', actor=third, furniture_id='sofa')['code'] == 'FULL'
+        assert not act('take', 'book1')['ok']
+        store.move_position(me, '梳妆台')
+        assert act('sit', actor=third, furniture_id='sofa')['ok']
+        store.move_position(other, '梳妆台')
+        assert act('take', 'book1')['ok']
+        assert store.hand_state(me, 'right') == 'in_hand'
+        assert store.hold_hand(me, 'right', other)
+        assert not act('take', 'box')['ok']
+        transfer = dict(action='give', item_id='book1', target_id=other)
+        assert store.object_action(rid, me, transfer, confirm=lambda *_: False)['code'] == 'CONSENT_DECLINED'
+        assert store.objects['book1']['location']['holder'] == me
+        assert store.object_action(rid, me, transfer, confirm=lambda *_: True)['ok']
+        store = RoomStore(tmp)
+        assert store.hand_state(other, 'right') == 'in_hand'
+        assert store.objects['book1']['owner'] == me and store.objects['book1']['location']['holder'] == other
+        assert act('put', 'box', container_id='box')['code'] == 'CYCLE'
+        assert act('put', 'box', container_id='crate')['ok']
+        assert act('put', 'crate', container_id='box')['code'] == 'CYCLE'
+        assert act('take', 'crate')['ok']
+        assert not store.available_hands(me)
+        assert act('carry', 'crate')['ok'] and len(store.available_hands(me)) == 2
+        assert not store.enter_room(third, 'lounge', force=True)
+        assert third not in store.seats and seat_point(store, third) is None
+        assert not RoomStore(tmp).seats
+
+
 def main():
     check_room_navigation()
+    check_room_objects()
     check_room_migration()
     check_dressing_layers()
     check_dressing_transactions()
