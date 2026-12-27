@@ -202,3 +202,21 @@ def restore_backup(path, backup):
     finally:
         tmp.unlink(missing_ok=True)
     return export
+
+
+def backup_before_motion(path):
+    """首次写入精确位置前，留一份原样备份，不覆盖已有恢复点。"""
+    path = Path(path)
+    backup = path.with_name(path.name + '.pre-motion.bak')
+    if not backup.exists():
+        original = path.read_bytes()
+        if not json.loads(original).get('actor_poses'):
+            _write_exclusive(backup, original)
+    return backup
+
+
+def discard_motion(source):
+    """回退到位置标签，保留迁移之后发生的物品和房间变更。"""
+    data = copy.deepcopy(source)
+    data.pop('actor_poses', None)
+    return data

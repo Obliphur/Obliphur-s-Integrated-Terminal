@@ -16,7 +16,7 @@ import zlib
 
 import ai_assist
 from .room_materials import palette, material_notes
-from .room_space import spatial_item, surface, height as furniture_height, choice, poses
+from .room_space import ISO, spatial_item, surface, height as furniture_height, choice, poses, blocks_floor
 from .room_perspective import Camera, HALF_FOV, ROOM_M as _ROOM_M, build_parts, visible_columns, furniture_direction
 
 LAMP_MODES = ("off", "lamp", "ceiling")
@@ -166,7 +166,7 @@ def _standing_point(items, x, y):
     """选择最近可站立点，给家具及墙面预留人物半径。"""
     gap = .04
     boxes = [(l-gap, r+gap, t-gap, b+gap) for it in items
-             if it.get("space", {}).get("collision", True) and it.get("kind") not in ("wall", "door", "window", "board")
+             if blocks_floor(it)
              for l, r, t, b in [_bounds(it)]]
     def free(a, b):
         return gap <= a <= 1-gap and gap <= b <= 1-gap and not any(
@@ -199,6 +199,12 @@ def actor_positions(room, positions):
     assigned = room.get('_visual', {}).get('seats', {})
     placed = {aid: (*xy, _item_anchor(room, positions[aid])[2])
               for aid, xy in assigned.items() if aid in positions}
+    for aid, pose in room.get('_visual', {}).get('floor', {}).items():
+        if aid in positions and aid not in placed and positions[aid] == pose['label']:
+            x, y = pose['xy']
+            if all(math.hypot(max(l-x,0,x-r),max(t-y,0,y-b)) >= .04-1e-9
+                   for it in items if blocks_floor(it) for l,r,t,b in [_bounds(it)]):
+                placed[aid] = (x, y, 'standing')
     for aid in sorted(positions, key=lambda key: (key != "user", key)):
         if aid in placed:
             continue
@@ -245,7 +251,7 @@ def map_anchor(point, item=None):
     x, y, kind = point
     z = {"chair":22, "bed":30, "sofa":20}.get(kind, 4)
     if item and item.get("space") and kind in ("chair","sofa","bed"):
-        z = surface(item)*50
+        z = surface(item)*ISO["pixelsPerMetre"]
     return {"x": x, "y": y, "z": z}
 
 
@@ -402,8 +408,7 @@ def compute_viewer_pov(room: dict, user_pos: str, occupants: list[dict] | None =
         ux, uy = (l+r)/2 - bx*.34*length, (t+b)/2 - by*.34*length
         height = .97 + lift
     # 异常布局中的实体若占据眼点，先移到相邻空地，避免镜头从柜内向外看。
-    if any(it is not anchor and it.get("kind") not in ("door","window","wall","board")
-           and it.get("space", {}).get("collision", True) and furniture_height(it) >= height
+    if any(it is not anchor and blocks_floor(it) and furniture_height(it) >= height
            and l < ux < r and t < uy < b for it in items for l,r,t,b in [_bounds(it)]):
         ux, uy = _standing_point(items, ux, uy)
     actor_seats = {}
@@ -682,7 +687,7 @@ def compute_relative_directions(room: dict, user_pos: str, occupants: list[dict]
         ap = points[aid]
         ax, ay, kind = ap
         dx, dy = ax - ux, ay - uy
-        dist_m = round(max(0.4, math.hypot(dx, dy) * 5.2), 1)
+        dist_m = round(max(0.4, math.hypot(dx, dy) * _ROOM_M), 1)
         if abs(dx) < 0.08 and abs(dy) < 0.08:
             rel_dir = "就在用户身旁"
         else:

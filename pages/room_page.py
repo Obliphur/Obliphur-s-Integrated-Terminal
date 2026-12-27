@@ -103,6 +103,9 @@ class RoomPage(WebHostBase):
         self.store = comm.room_store if (comm is not None and hasattr(comm, "room_store")) else RoomStore(data_dir)
         if comm is not None:
             comm.on_room_changed = lambda: self._schedule_ui(self.refresh)
+        from comm.room_plans import LocalPlans
+        self._plans = LocalPlans(self.store)
+        self._plan_job = None
         self._auto_job = None
         self._busy_actors: set[str] = set()
         self._actor_request_generation: dict[str, int] = {}
@@ -270,7 +273,10 @@ class RoomPage(WebHostBase):
         self._visible = False
         if self.comm is not None:
             self.comm.on_room_changed = None
-        for attr in ("_auto_job", "_ui_poll_job"):
+        if hasattr(self,'_plans'):
+            for actor in list(self._plans.tasks):
+                self._plans.cancel(actor)
+        for attr in ("_auto_job", "_ui_poll_job", "_plan_job"):
             job = getattr(self, attr, None)
             if job:
                 try:
@@ -362,7 +368,7 @@ class RoomPage(WebHostBase):
         sched = self._schedule_status_map()
         from comm.room_time import room_ambience
         from comm.room_space import map_layout
-        from comm.comm_visuals import room_poses, placed_geometry, actor_positions, map_anchor, infer_room_light, resolve_light_key, standee_pose_key, outfit_digest, room_layout_digest
+        from comm.comm_visuals import room_poses, placed_geometry, infer_room_light, resolve_light_key, standee_pose_key, outfit_digest, room_layout_digest
         from comm.comm_wardrobe import match_outfit_preset
         light_phase = infer_room_light()
         lamp_mode = str(room.get("lamp_mode") or "off").strip().lower()
@@ -375,15 +381,21 @@ class RoomPage(WebHostBase):
         show_portrait = bool(self.comm.cfg.get("room_show_portrait", False)) if self.comm else False
         portrait_width = max(180, min(680, int((self.comm.cfg.get("room_portrait_width") if self.comm else 260) or 260)))
 
-        furniture = {it.get("label"): it for it in room.get("layout", {}).get("items", [])}
-        points = actor_positions(room, {aid: self.store.position_of(aid) for aid in occ_ids})
+        from comm.room_world import snapshot
+        from comm.room_appearance import appearance
+        view = getattr(self, "_snapshot_view", None)
+        activities = {aid: self.store.activity_label(aid, schedule_kind=sched.get(aid, ""))
+                      for aid in occ_ids if aid != "user"}
+        modes = {"user": view[2]} if view and view[:2] == (rid, self.store.position_of("user")) else {}
+        world = snapshot(self.store, room, activities=activities, modes=modes)
         occ_list = []
         matching_standee = False
         for aid in occ_ids:
             name = names.get(aid, aid)
             is_me = (aid == "user")
             pos_tag = self.store.position_of(aid)
-            act_tag = "" if is_me else self.store.activity_label(aid, schedule_kind=sched.get(aid, ""))
+            actor = world["actors"][aid]
+            act_tag = actor["activity"]
             hand_links = []
             is_bound = False
             for side in ("left", "right"):
@@ -398,19 +410,20 @@ class RoomPage(WebHostBase):
             suffix = f" ({' · '.join(extras)})" if extras else ""
             vis_outfit = self.store.visible_outfit(aid)
             av_file = self._avatar_filename_for(aid, name)
-            pose = self._standee_pose(rid, aid, pos_tag, points[aid], furniture.get(pos_tag))
-            pk = standee_pose_key(points[aid][2], pos_tag, act_tag, pose)
+            pk = standee_pose_key(actor["map_kind"], pos_tag, act_tag, actor["posture"])
             ok = visual_actor_key(room, aid, vis_outfit)
             if self._standee_busy and self._standee_ticket == (rid, aid, pos_tag, pk, ok, light_key, layout_sig):
                 matching_standee = True
             matched_std = vstore.match_standee(rid, aid, pk, ok, light_key, layout_sig=layout_sig, position=pos_tag) if vstore else None
-            preset_match = match_outfit_preset(aid, self.store.outfit_of(aid)) if not is_me else None
+            outfit = self.store.outfit_of(aid)
+            actor["appearance"] = appearance(aid, outfit, act_tag, self.store.mood_of(aid).get("label"))
+            preset_match = match_outfit_preset(aid, outfit) if not is_me else None
             occ_list.append({
                 "id": aid,
                 "name": name,
                 "is_me": is_me,
                 "position": pos_tag or "房间中央",
-                "anchor": map_anchor(points[aid], furniture.get(self.store.position_of(aid))),
+                "anchor": actor["map_anchor"],
                 "activity": act_tag or "",
                 "pose_key": pk,
                 "outfit_preset": (preset_match or {}).get("preset_name") or "",
@@ -631,6 +644,9 @@ class RoomPage(WebHostBase):
             "hotspots": hotspots,
             "dropped_clothing": placed_geometry(room, self.store.dropped_clothes_at(rid)),
             "local_lights": room["_visual"]["switches"],
+            "world": world,
+            "motion_seq": getattr(getattr(self,'_plans',None),'serial',0),
+            "moving_actors": list(getattr(getattr(self,'_plans',None),'tasks',{})),
             "occupants": occ_list,
             "hands": {
                 side: {"state": h["state"], "note": h.get("note") or "",
@@ -665,6 +681,37 @@ class RoomPage(WebHostBase):
         atype = str(body.get("type") or "")
         if self.store.migration_report["conflicts"] and atype not in ("back", "open_settings"):
             return {"ok": False, "toast": "小屋存档存在冲突，已暂停写入，原文件已保留。", "warn": True}
+        if atype == "reading_trip":
+            actor = str(body.get('actor_id') or '')
+            if body.get('cancel'):
+                self._plans.cancel(actor)
+                return dict(ok=True,state=self._build_web_state())
+            intent = dict(action="read_at", item_id=str(body.get('item_id') or ''),
+                          furniture_id=str(body.get('furniture_id') or ''), slot_id=str(body.get('slot_id') or ''),
+                          expected_revision=body.get('expected_revision'))
+            result = self._begin_plan(actor,intent)
+            return dict(ok=result['ok'],toast=result['message'],state=self._build_web_state())
+        if atype in ("cancel_contact","seat_contact"):
+            from comm.room_support import complete, release
+            with self.store._lock:
+                token = body.get("claim")
+                if atype == "cancel_contact":
+                    release(self.store,"user",token)
+                    return {"ok": True}
+                result = complete(self.store,"user",token)
+            return {"ok":result["ok"], "toast":result["message"], "state":self._build_web_state()}
+        if atype == "plan_floor":
+            from comm.room_navigation import plan
+            with self.store._lock:
+                return plan(self.store, body)
+        if atype == "walk_floor":
+            from comm.room_navigation import motion
+            seq = body.get('seq')
+            if type(seq) is not int or not getattr(self, '_walk_seq', -1) < seq <= 2**53-1:
+                return {"ok": False}
+            self._walk_seq = seq
+            with self.store._lock:
+                return dict(motion(self.store, body), seq=seq)
         if atype == "back":
             self.after(0, self._go_back)
             return {"ok": True}
@@ -700,7 +747,7 @@ class RoomPage(WebHostBase):
         if atype == "object_action":
             rid = self.store.current_room_id()
             intent = {k: body[k] for k in ("action", "item_id", "target_id", "slot_id", "furniture_id",
-                      "container_id", "name", "template", "hand", "page", "pages", "uses", "level",
+                      "container_id", "name", "template", "hand", "page", "pages", "uses", "level", "posture",
                       "request_id", "expected_revision") if k in body}
             result = self.store.object_action(rid, "user", intent, management=True, new_turn=True)
             if result["code"] == "CONSENT_REQUIRED":
@@ -908,6 +955,16 @@ class RoomPage(WebHostBase):
             msg_count = self.pair_msgs("user", actor_id)
             user_pos = self.store.position_of("user")
             target_pos = self.store.position_of(actor_id)
+            from comm.room_plans import reading_choices
+            from comm.room_support import within_reach
+            from comm.room_objects import menu
+            trips = []
+            if actor_id!='user' and self.store.occupants.get(actor_id)==self.store.current_room_id():
+                rid = self.store.current_room_id()
+                furniture = menu(self.store,actor_id,rid,self._persona_names())['furniture']
+                for choice in reading_choices(self.store,rid,furniture):
+                    trips.append(dict(choice,title=self.store.objects[choice['item_id']]['name'],
+                                      seat=next(f['label'] for f in furniture if f['id']==choice['furniture_id'])))
             pos_opts = position_interactions_for(user_pos, target_pos)
             holding_side = next((s for s in ("left", "right")
                                  if self.store.holding_of("user", s) == actor_id), "")
@@ -923,6 +980,7 @@ class RoomPage(WebHostBase):
                 "ok": True,
                 "info": {
                     "msg_count": msg_count,
+                    "reading_trips": trips,
                     "user_pos": user_pos,
                     "target_pos": target_pos,
                     "holding_side": holding_side,
@@ -944,7 +1002,7 @@ class RoomPage(WebHostBase):
                         "wear": tr("穿上"), "take_off": tr("脱下"),
                         "set_c": tr("遮盖性 C"), "set_n": tr("非遮盖性 N"),
                     },
-                    "same_position": user_pos == target_pos,
+                    "same_position": within_reach(self.store,"user",actor_id),
                     "parts": parts,
                     "pos_parts": pos_parts,
                     "custom_ok": msg_count >= CUSTOM_PART_MIN_MSGS,
@@ -2288,7 +2346,11 @@ class RoomPage(WebHostBase):
             method, intent = request
             if "_observed_revision" in parsed:
                 intent = dict(intent, expected_revision=parsed["_observed_revision"])
-            receipt = execute(self.store, room_id, actor_id, method, intent)
+            if (method=='object_action' and intent.get('action') in ('read_at','seat_at','finish_seat')
+                    and hasattr(self,'_plans') and room_id==self.store.current_room_id()):
+                receipt = self._begin_plan(actor_id,intent)
+            else:
+                receipt = execute(self.store, room_id, actor_id, method, intent)
             if (receipt["code"] == "CONSENT_REQUIRED" and receipt["changes"].get("confirm_by") == "user"
                     and self._visible):
                 plan = receipt["changes"]
@@ -2361,7 +2423,12 @@ class RoomPage(WebHostBase):
         # 3. 更新室内位置
         pos = parsed.get("position")
         if pos:
-            self.store.move_position(actor_id, pos, actor_name)
+            item=next((i for i in self.store.rooms[room_id]['layout']['items'] if i['label']==pos),None)
+            if (item and room_id==self.store.current_room_id() and hasattr(self,'_plans')
+                    and not parsed.get('move_to') and self.store.position_of(actor_id)!=pos):
+                self._begin_plan(actor_id,dict(action='walk',furniture_id=item['id']))
+            else:
+                self.store.move_position(actor_id, pos, actor_name)
 
         # 4. 更新跟随状态（言语请求跟随）
         fol = parsed.get("follow")
@@ -2473,6 +2540,33 @@ class RoomPage(WebHostBase):
 
     # ══════════════ NPC 自动对话与自主拜访调度 ══════════════
 
+    def _begin_plan(self, actor, intent):
+        from comm.room_actions import Rejected
+        try:
+            with self.store._lock:
+                self._plans.begin(actor, intent)
+        except Rejected as exc:
+            return dict(ok=False, code=exc.code, message=str(exc))
+        if not self._plan_job:
+            self._plan_time = time.monotonic()
+            self._plan_job = self.after(80, self._advance_plans)
+        return dict(ok=True, code='PLANNED', message='')
+
+    def _advance_plans(self):
+        self._plan_job = None
+        if self._destroyed:
+            return
+        now = time.monotonic()
+        update = self._plans.tick(now-self._plan_time)
+        self._plan_time = now
+        if self._web_server:
+            if update['moves'] or update['errors']:
+                self._web_server.notify("room_motion",update)
+            if update['refresh']:
+                self._web_server.notify_update('contact')
+        if self._plans.tasks:
+            self._plan_job = self.after(80, self._advance_plans)
+
     def _schedule_auto_tick(self):
         if self._auto_job:
             try:
@@ -2498,7 +2592,7 @@ class RoomPage(WebHostBase):
         sched = self._schedule_status_map()
         blocked = {aid for aid, k in sched.items() if k in ("focus", "sleep")}
         rid = self.store.current_room_id()
-        plan = auto_step_plan(self.store, rid, self._busy_actors, enabled, prob,
+        plan = auto_step_plan(self.store, rid, self._busy_actors | set(self._plans.tasks), enabled, prob,
                              include_other_rooms=True, blocked_ids=blocked,
                              always_model=bool(self.comm.cfg.get("room_npc_always_api", False)),
                              other_room_model=False)

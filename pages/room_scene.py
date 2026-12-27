@@ -4,6 +4,11 @@
 零外部依赖，共享同一份归一化 layout JSON，通过 CSS 变量自适应全部 OIT 主题与昼夜光影。
 """
 
+import json
+
+from comm.room_space import ISO
+from .room_pixel import PIXEL_JS
+
 SCENE_CSS = r"""
 .scene-stage {
   position: relative;
@@ -234,7 +239,7 @@ html[data-pixel="1"] .rs-mode-chip {
 }
 """
 
-SCENE_JS = r"""
+SCENE_JS = PIXEL_JS + r"""
 (function () {
   "use strict";
 
@@ -372,7 +377,7 @@ SCENE_JS = r"""
       pianoRight: dark ? "#161921" : "#1c212b",
       sky: skyMap[light] || skyMap.day,
       beam: beamMap[light] || beamMap.day,
-      tone,
+      tone, light,
       lampMode,
       isLightNight: isLampOn,
       isCeilingOn,
@@ -390,7 +395,7 @@ SCENE_JS = r"""
   }
 
   /* ── 等距投影 A2（x: 西->东, y: 北->南, z: 高度 px） ── */
-  const ISO = { ox: 410, oy: 164, hw: 320, hh: 168, wallH: 146, wt: 11, slab: 24 };
+  const ISO = { ...__ROOM_PROJECTION__, wallH: 146, wt: 11, slab: 24 };
   function iso(x, y, z) {
     return [ISO.ox + (x - y) * ISO.hw, ISO.oy + (x + y) * ISO.hh - (z || 0)];
   }
@@ -843,10 +848,10 @@ SCENE_JS = r"""
         if (angle === 90) [u,v,a,c] = [1-c,1-a,u,v];
         if (angle === 180) [u,v,a,c] = [1-v,1-u,1-c,1-a];
         if (angle === 270) [u,v,a,c] = [a,c,1-v,1-u];
-        drawIsoBox(g,b.x0+it.w*u,b.y0+it.h*a,b.x0+it.w*v,b.y0+it.h*c,low*50,high*50,
+        drawIsoBox(g,b.x0+it.w*u,b.y0+it.h*a,b.x0+it.w*v,b.y0+it.h*c,low*ISO.pixelsPerMetre,high*ISO.pixelsPerMetre,
           {top:it.tint,left:mix(it.tint,"#000000",.22),right:mix(it.tint,"#000000",.34)},pal,{outline:true});
       }
-      labelPt = iso(b.cx,b.cy,it.space.height*50+12);
+      labelPt = iso(b.cx,b.cy,it.space.height*ISO.pixelsPerMetre+12);
     } else if (kind === "wardrobe") {
       drawIsoFloorShadow(g, b.x0, b.y0, b.x1, b.y1, 0.015, pal);
       drawIsoBox(g, b.x0, b.y0, b.x1, b.y1, 0, 96, wood, pal, { outline: true });
@@ -1449,6 +1454,24 @@ SCENE_JS = r"""
     return map;
   }
 
+  // 像素帧沿用实际家具深度，遮挡路径仅随落点和布局更新。
+  function pixelClip(boxes,x,y){
+    const p=iso(x,y,0), base=(x+y)*ISO.hw;
+    const z=furnitureDepth(boxes,p[0]-ISO.ox-30,p[1]-ISO.oy-98,60,104,1);
+    let path='', hidden=false;
+    for(let j=0;j<104;j++){
+      let start=0;
+      for(let i=0;i<=60;i++){
+        if(i===60 || z[j*60+i]>base+1.5){
+          if(i<60)hidden=true;
+          if(i>start)path+='M'+(start-30)+' '+(j-98)+'h'+(i-start)+'v1H'+(start-30)+'Z';
+          start=i+1;
+        }
+      }
+    }
+    return hidden ? path || 'M0 0Z' : 'M-30 -98h60v104h-60Z';
+  }
+
   function standeeMask(boxes, actor, sp, scale) {
     const off = actor.standee_offset, depth = off?.depth_v1;
     if (!actor.anchor || actor.standee_cutout === false || typeof depth !== 'string' || depth.length !== 21888 || !boxes.length) return '';
@@ -1480,6 +1503,19 @@ SCENE_JS = r"""
     const layoutItems = (state.layout && Array.isArray(state.layout.items)) ? state.layout.items : [];
     const proj = (nx, ny, nz) => mode === "plan" ? pl(nx, ny) : iso(nx, ny, nz || 0);
 
+    const sources=[...(state.local_lights||[])];
+    if(pal.isLightNight)for(const it of layoutItems){
+      if(it.kind!=='desk')continue;
+      const b=boundsOf(it);
+      sources.push({x:b.x0+.048,y:b.y0+.036,level:3});
+    }
+    function illuminate(node,x,y){
+      const value=RoomPixel.lighting(pal.light,pal.lampMode,sources,x,y);
+      if(node.dataset.tone!==value){
+        node.style.filter=value;
+        node.dataset.tone=value;
+      }
+    }
     for (const light of state.local_lights || []) {
       const [x, y] = proj(light.x, light.y, 5 + 50 * light.z);
       const marker = el("g", {"pointer-events":"none"}, svg);
@@ -1521,7 +1557,7 @@ SCENE_JS = r"""
     const actorScreen = new Map();
     for (const a of occs) {
       const n = a.anchor || actorNormMap.get(a) || { x: 0.48, y: 0.56, z: 4 };
-      const pt = proj(n.x, n.y, n.z || 4);
+      const pt = proj(n.x, n.y, a.pixelDir && mode!=='plan' ? a.pixelPose.anchor[2]*ISO.pixelsPerMetre : n.z || 4);
       actorScreen.set(a.id, [pt[0], pt[1]]);
     }
     const ids = occs.map(a => a.id);
@@ -1557,7 +1593,7 @@ SCENE_JS = r"""
         const my = (aPos[1] + bPos[1]) * 0.5 - 18;
         el("path", {
           d: `M ${aPos[0].toFixed(1)} ${(aPos[1] - 12).toFixed(1)} Q ${mx.toFixed(1)} ${my.toFixed(1)} ${bPos[0].toFixed(1)} ${(bPos[1] - 12).toFixed(1)}`,
-          class: "rs-tether",
+          class: "rs-tether", "data-first":a.id, "data-second":lk.target_id,
         }, tetherLayer);
       }
     }
@@ -1568,6 +1604,7 @@ SCENE_JS = r"""
     const showPinAvatar = state.show_pin_avatar !== false;
     const obstacles = occs.map(a => {
       const p = actorScreen.get(a.id) || [400, 300];
+      if (a.pixelDir && mode!=="plan") return [p[0]-28,p[1]-96,p[0]+28,p[1]+6];
       const off = (a.standee_url && a.standee_offset) ? a.standee_offset : null;
       const sc = off ? Math.max(0.65, Math.min(1.45, Number(off.scale || 1))) : 1;
       if (mode !== "plan" && a.standee_url) {
@@ -1589,8 +1626,8 @@ SCENE_JS = r"""
       }
     }
     const sorted = occs.slice().sort((a, b) => {
-      const za = (actorScreen.get(a.id)[1]) + (a.standee_offset ? Number(a.standee_offset.z_bias || 0) * 28 : 0);
-      const zb = (actorScreen.get(b.id)[1]) + (b.standee_offset ? Number(b.standee_offset.z_bias || 0) * 28 : 0);
+      const za = (actorScreen.get(a.id)[1]) + (!a.pixelDir && a.standee_offset ? Number(a.standee_offset.z_bias || 0) * 28 : 0);
+      const zb = (actorScreen.get(b.id)[1]) + (!b.pixelDir && b.standee_offset ? Number(b.standee_offset.z_bias || 0) * 28 : 0);
       return za - zb;
     });
     for (const a of sorted) {
@@ -1609,12 +1646,42 @@ SCENE_JS = r"""
         el("ellipse", { cx: 0, cy: 2, rx: 16.5, ry: 7.8, fill: "none", stroke: pal.accent, "stroke-width": 1.4, opacity: 0.78 }, ag);
       }
 
-      if (a.handheld?.length && (!a.standee_url || mode === "plan")) {
+      if (!a.pixelDir && a.handheld?.length && (!a.standee_url || mode === "plan")) {
         const icon = el("rect", {x:9, y:-19, width:13, height:10, rx:2, fill:"#456586", stroke:"#fff"}, ag);
         el("title", {}, icon).textContent = a.handheld.join("、");
       }
       let labelTopOffset = -58;
-      if (a.standee_url && mode !== "plan") {
+      if (a.pixelDir && a.pixelPose.posture!=="stand" && mode!=="plan"){
+        labelTopOffset=-92;
+        if(a.pixelPose.map_kind==="piano"){
+          el("path",{d:"M-19 0L0 -10L19 0L0 10Z M-15 2v21h3V3 M15 2v21h-3V3",fill:pal.pianoLeft,stroke:pal.stroke},ag);
+        }
+        const url=RoomPixel.supported(a,depthBoxes,iso,ISO,furnitureDepth);
+        const seated=el("image",{href:url,x:-96,y:-96,width:192,height:192,class:"rs-supported",
+          style:"image-rendering:pixelated","pointer-events":"visiblePainted"},ag);
+        illuminate(seated,a.anchor.x,a.anchor.y);
+      } else if (a.pixelDir && mode !== "plan") {
+        labelTopOffset=-114;
+        const sprite=el("image",{class:"rs-pixel",x:-48,y:-111,width:96,height:128,
+          style:"image-rendering:pixelated", "pointer-events":"visiblePainted"},ag);
+        const id='rs-pixel-'+uidCounter++;
+        const clip=el("clipPath",{id,clipPathUnits:'userSpaceOnUse'},defsNode);
+        const cut=el("path",{d:pixelClip(depthBoxes,a.anchor.x,a.anchor.y)},clip);
+        sprite.setAttribute("clip-path","url(#"+id+")");
+        const props=a.pixelPose.contacts?.props||[];
+        illuminate(sprite,a.anchor.x,a.anchor.y);
+        let cancel=RoomPixel.play(sprite,a.pixelDir,false,a.pixelModel,props,a.pixelPose.appearance);
+        let last=a.pixelDir+'false';
+        ag.updatePixel=(x,y,dir,moving)=>{
+          illuminate(sprite,x,y);
+          cut.setAttribute("d",pixelClip(depthBoxes,x,y));
+          if(last!==dir+moving){
+            last=dir+moving;
+            cancel();
+            cancel=RoomPixel.play(sprite,dir,moving,a.pixelModel,props,a.pixelPose.appearance);
+          }
+        };
+      } else if (a.standee_url && mode !== "plan") {
         // 优先渲染带 AI 自动校准偏移量的角色场景立牌
         const off = a.standee_offset || {};
         const ox = Number(off.offset_x || 0);
@@ -1684,7 +1751,8 @@ SCENE_JS = r"""
       }
 
       // 姓名签统一绘制在顶层，并避开所有棋子本体与其他标签
-      const tagTxt = a.name || (a.is_me ? "我" : "?");
+      const tagTxt = (a.name || (a.is_me ? "我" : "?")) +
+        (a.pixelDir&&a.pixelPose.appearance?.missing?" · 部分衣装暂缺":"");
       const tw = Math.max(30, Math.round(textPixelWidth(tagTxt, 10) + 14));
       const th = 16;
       const cands = [
@@ -1705,6 +1773,7 @@ SCENE_JS = r"""
       const lx = sp[0] + chosen[0], ly = sp[1] + chosen[1];
       obstacles.push([lx - tw * 0.5, ly, lx + tw * 0.5, ly + th]);
       const lg = el("g", { class: "rs-actor-label", "data-actor-id": a.id }, labelLayer);
+      lg.origin=[lx,ly];
       el("rect", {
         x: lx - tw * 0.5, y: ly, width: tw, height: th, rx: 8,
         fill: pickLabelBg(pal), stroke: col, "stroke-width": 1,
@@ -1837,6 +1906,34 @@ SCENE_JS = r"""
 
   let uidCounter = 1;
   window.RoomScene = {
+    iso,
+    floorPoint(sx,sy){
+      const u=(sx-ISO.ox)/ISO.hw,v=(sy-ISO.oy)/ISO.hh;
+      return [(u+v)/2,(v-u)/2];
+    },
+    move(container,x,y,facing,moving,actor="user"){
+      const id=CSS.escape(actor);
+      const node=container.querySelector('g.rs-actor[data-actor-id="'+id+'"]');
+      if(!node)return;
+      const [u,v]=iso(x,y,node.updatePixel?0:4);
+      node.style.transition="none";
+      node.style.transform="translate("+u+"px,"+v+"px)";
+      node.updatePixel?.(x,y,RoomPixel.direction(facing),moving);
+      const tag=container.querySelector('g.rs-actor-label[data-actor-id="'+id+'"]');
+      if(tag)tag.setAttribute("transform","translate("+(u-tag.origin[0])+" "+(v+12-tag.origin[1])+")");
+      for(const arc of container.querySelectorAll(".rs-tether")){
+        if(arc.dataset.first!==actor&&arc.dataset.second!==actor)continue;
+        const ends=[arc.dataset.first,arc.dataset.second].map(k=>{
+          const person=container.querySelector('g.rs-actor[data-actor-id="'+CSS.escape(k)+'"]');
+          const nums=person?.style.transform.match(/-?[\d.]+/g);
+          return nums?[+nums[0],+nums[1]-(person.updatePixel?37:12)]:[u,v-12];
+        });
+        const [[a,b],[c,d]]=ends;
+        arc.setAttribute("d","M"+a+" "+b+" Q"+((a+c)/2)+" "+((b+d)/2-6)+" "+c+" "+d);
+      }
+      const next=Array.from(node.parentNode.children).find(other=>other!==node && parseFloat(other.style.transform.split(',')[1])>v);
+      if(node.nextElementSibling!==(next||null))node.parentNode.insertBefore(node,next||null);
+    },
     render(container, state, options) {
       if (!container || !state || !state.room) return;
       const opts = options || {};
@@ -1904,7 +2001,8 @@ SCENE_JS = r"""
 
       const prevActors = new Map();
       svg.querySelectorAll("g.rs-actor[data-actor-id]").forEach(node => {
-        prevActors.set(node.getAttribute("data-actor-id"), node.style.transform);
+        prevActors.set(node.getAttribute("data-actor-id"), {transform:node.style.transform,
+          supported:!!node.querySelector(".rs-supported")});
       });
 
       const sameRoom = container.dataset.rsRoom === state.room.id && container.dataset.rsMode === mode;
@@ -1923,9 +2021,12 @@ SCENE_JS = r"""
       if (sameRoom && prevActors.size > 0) {
         svg.querySelectorAll("g.rs-actor[data-actor-id]").forEach(node => {
           const aid = node.getAttribute("data-actor-id");
-          const oldT = prevActors.get(aid);
+          const previous=prevActors.get(aid), oldT=previous?.transform;
           const newT = node.style.transform;
-          if (oldT && newT && oldT !== newT) {
+          if (oldT && newT && oldT !== newT && (previous.supported || node.querySelector(".rs-supported"))){
+            if(!matchMedia("(prefers-reduced-motion: reduce)").matches)
+              node.animate([{transform:oldT},{transform:newT}],{duration:260,easing:"ease-out"});
+          }else if (!node.updatePixel && oldT && newT && oldT !== newT) {
             node.style.transition = "none";
             node.style.transform = oldT;
             node.getBoundingClientRect();
@@ -1937,4 +2038,4 @@ SCENE_JS = r"""
     },
   };
 })();
-"""
+""".replace("__ROOM_PROJECTION__", json.dumps(ISO))

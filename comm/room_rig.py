@@ -23,7 +23,7 @@ def frame(item, pose, point, items=()):
     # 只有在键盘或桌面前且手能触及时才建立手部约束。距离按世界轴占地计算。
     fx, fy = facing
     for obj in items:
-        if obj.get('kind') not in ('piano', 'desk') or obj is item:
+        if obj.get('kind') not in ('piano', 'desk') or (obj is item and kind != 'piano'):
             continue
         if furniture_direction(obj) != (-fx, -fy):
             continue

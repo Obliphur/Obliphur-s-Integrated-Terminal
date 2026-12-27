@@ -2,6 +2,23 @@
 import math
 from .room_materials import COLORS, valid_color, palette, PROTOCOL as COLOR_PROTOCOL
 
+ROOM_M = 5.2
+ISO = dict(ox=410, oy=164, hw=320, hh=168, pixelsPerMetre=50)
+
+
+def metres(x, y, z=0.):
+    """平面按房间归一化，高度始终以米计。"""
+    return x * ROOM_M, y * ROOM_M, z
+
+
+def normalized(x, y, z=0.):
+    return x / ROOM_M, y / ROOM_M, z
+
+
+def blocks_floor(item):
+    return (item.get('kind') not in ('wall', 'door', 'window', 'board', 'rug', 'carpet', 'marking')
+            and item.get('space', {}).get('collision', True) is not False)
+
 HEIGHTS = {"wardrobe": 2.1, "bookshelf": 1.85, "cabinet": .82, "piano": 1.25,
            "desk": .76, "table": .48, "chair": .88, "bed": .55, "sofa": .86,
            "door": 2.15, "window": 2.12, "board": 1.72}

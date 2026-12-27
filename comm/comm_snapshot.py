@@ -386,7 +386,10 @@ def visual_room(store, room):
                 level = _settings(store, rid, fid, sid).get('level', 2)
                 switches.append(dict(id=fid, slot=sid, label=item['label'], x=xy[0], y=xy[1], z=surface(item), level=level))
     labels = {aid: store.position_of(aid) for aid in seats}
-    return dict(room, _visual=dict(seats=seats, seat_labels=labels, standing=standing,
+    floor = {aid: pose for aid, pose in getattr(store, 'actor_poses', {}).items()
+             if pose['room_id'] == rid and aid in store.occupants_in(rid) and aid not in seats
+             and store.position_of(aid) == pose['label']}
+    return dict(room, _visual=dict(**({'floor': floor} if floor else {}), seats=seats, seat_labels=labels, standing=standing,
                                    held=held, switches=switches, placed=placed))
 
 

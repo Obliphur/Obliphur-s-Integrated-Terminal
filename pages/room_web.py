@@ -273,6 +273,7 @@ class RoomWebServer:
 
 from themes.serene_web import CSS as SERENE_CSS
 from .room_scene import SCENE_CSS, SCENE_JS
+from .room_controls import CONTROLS_JS
 
 _ROOM_HTML = r"""<!DOCTYPE html>
 <html lang="zh-CN">
@@ -1032,6 +1033,8 @@ html[data-theme-name^="serene"] .log-title { display: inline-flex; align-items: 
         <div class="hdr-popover" id="roomManageMenu">
           <select class="select" id="roomSelect" aria-label="切换房间"></select>
           <button class="btn" id="btnViewMode" type="button">视角：等距剖面</button>
+          <button class="btn" id="btnCamera" type="button">跟随 / 全屋</button>
+          <button class="btn" id="btnPixel" type="button">像素试装</button>
           <button class="btn" id="btnObjects" type="button">物品与家具</button>
           <button class="btn" id="btnRenovate" type="button">装修房间</button>
           <button class="btn" id="btnCreate" type="button">＋ 协商建房</button>
@@ -1177,6 +1180,7 @@ function syncViewModeBtn() {
 }
 
 let STATE = null;
+let pixelTrial=false;
 let lastMapSig = "";
 let lastOccSig = "";
 let lastPendingSig = "";
@@ -1211,16 +1215,19 @@ function updateVolumeAvailability() {
   });
 }
 
+let stateFetch=0;
 async function fetchState() {
+  const id=++stateFetch;
   try {
     const r = await fetch(apiUrl("/api/state"));
     const j = await r.json();
-    if (j.ok && j.state) applyState(j.state);
+    if (id===stateFetch && j.ok && j.state) applyState(j.state);
   } catch (e) {}
 }
 
 async function doAction(payload) {
   try {
+    if(!["walk_floor","plan_floor","cancel_contact","seat_contact"].includes(payload.type))await roomControls.settle();
     if (["object_action", "clothing_action", "wardrobe_outfit_apply", "wardrobe_toggle"].includes(payload.type)) {
       payload.request_id ??= crypto.randomUUID();
       payload.expected_revision ??= STATE?.wardrobe?.revision;
@@ -1233,7 +1240,7 @@ async function doAction(payload) {
     const j = await r.json();
     if (j.toast) showToast(j.toast, !!j.warn);
     if (!j.ok && j.error) showToast(j.error, true);
-    if (j.state) applyState(j.state);
+    if (j.state) {stateFetch++;applyState(j.state);}
     return j;
   } catch (e) {
     showToast("请求失败", true);
@@ -1462,6 +1469,10 @@ function renderScene(st) {
     lamp_mode: st.lamp_mode || "off",
     show_pin_avatar: st.show_pin_avatar !== false,
     occupants: (st.occupants || []).map(o => Object.assign({}, o, {
+      pixelModel:st.world?.actors?.[o.id]?.appearance?.model,
+      pixelDir: pixelTrial && viewMode==="iso" && st.world?.actors?.[o.id]?.appearance?.model &&
+        st.world?.actors?.[o.id]?.facing ? RoomPixel.direction(st.world.actors[o.id].facing) : null,
+      pixelPose:pixelTrial && viewMode==="iso" ? st.world?.actors?.[o.id] : null,
       avatar_url: o.avatar_file ? apiUrl("/api/avatar/" + encodeURIComponent(o.avatar_file) + "?v=" + encodeURIComponent(o.avatar_revision || "")) : "",
       standee_url: o.standee_file ? apiUrl("/api/visual/standee/" + encodeURIComponent(o.standee_file)) : "",
     })),
@@ -1473,7 +1484,7 @@ function renderScene(st) {
       document.getElementById("hoverTip").textContent = txt || DEFAULT_HOVER;
     },
     onClickLamp: (ev, desk) => openLampMenu(ev, desk),
-    onClickFacility: (hs, ev) => handleFacilityClick(hs, ev),
+    onClickFacility: (hs, ev) => roomControls.facility(hs, ev),
     onClickActor: (actor) => {
       if (actor.is_me || actor.id === "user") openSelfClothingModal();
       else openActorModal(actor.id, actor.name);
@@ -1492,6 +1503,7 @@ function renderScene(st) {
       ]);
     },
   });
+  roomControls.sync(st);
 }
 
 function renderOccupants(occupants) {
@@ -2666,7 +2678,10 @@ function openObjects() {
     if (data.plan) {
       const p = data.plan, id = {item_id:p.item_id};
       const line = row(body, p.label ? "待入座 · " + p.label + " · " + p.slot_id : "待入座 · 原座位不可用");
-      if (p.available) button(line, "继续入座", () => run("finish_seat", id));
+      if (p.available) button(line, "继续入座", () => {
+        if(viewMode!=="iso")return run("finish_seat", id);
+        closeModal();return roomControls.sit(p.furniture_id,p.slot_id);
+      });
       else if (p.label) line.firstChild.textContent += " · 暂不可用";
       button(line, "取消入座", () => run("cancel_seat", id));
     }
@@ -2675,8 +2690,9 @@ function openObjects() {
       const line = row(body, f.label);
       if (!f.near) {
         button(line, "走近", async () => {
-          const r = await doAction({ type: "move_position", label: f.label });
-          if (r.ok) openObjects();
+          closeModal();
+          const r = await roomControls.approach(f.label,()=>doAction({ type: "move_position", label: f.label }));
+          if (r?.ok) openObjects();
         });
         continue;
       }
@@ -2806,7 +2822,7 @@ function handleFacilityClick(hs, e, original = false) {
   const myOcc = STATE && STATE.occupants ? STATE.occupants.find(o => o.is_me) : null;
   const moveOpt = {
     label: `🚶 移动到「${hs.label}」`,
-    onClick: () => doAction({ type: "move_position", label: hs.label, hs }),
+    onClick: () => roomControls.approach(hs.label,()=>doAction({ type: "move_position", label: hs.label, hs })),
   };
   const interactive = STATE?.objects?.furniture?.find(x => x.token === (hs.token || hs.id) || x.id === hs.id);
   if (act === "wardrobe" || act === "cabinet") {
@@ -2822,13 +2838,20 @@ function handleFacilityClick(hs, e, original = false) {
   }
   if (!original && interactive) {
     const seats = (interactive.slots || []).filter(s => s.type === "seat");
-    const entries = seats.filter(s => !s.busy).map(s => ({
-      label: "坐到「" + interactive.label + "」" + (seats.length > 1 ? " · " + s.id : ""),
-      onClick: () => doAction({type:"object_action", action:"walk_sit", furniture_id:interactive.id, slot_id:s.id}),
-    }));
+    const poses=STATE.world?.furniture?.[interactive.id]?.poses||["sit"];
+    const verbs={sit:"坐下",lean:"倚靠",lie:"躺下",recline:"斜靠"};
+    const entries=seats.filter(s=>!s.busy).flatMap(s=>poses.map(posture=>({
+      label: verbs[posture]+" · "+interactive.label+(seats.length>1?" · "+s.id:""),
+      onClick:()=>roomControls.sit(interactive.id,s.id,posture),
+    })));
+    if(STATE.world?.actors?.user?.location?.furniture_id===interactive.id && STATE.objects.seated){
+      for(const posture of poses)if(posture!==STATE.world.actors.user.posture)entries.push({
+        label:verbs[posture],onClick:()=>doAction({type:"object_action",action:"posture",posture})
+      });
+    }
     if (seats.length) {
       moveOpt.label = "走到「" + interactive.label + "」旁";
-      moveOpt.onClick = () => doAction({type:"move_position", label:interactive.label, beside:interactive.id});
+      moveOpt.onClick = () => roomControls.approach(interactive.label,()=>doAction({type:"move_position", label:interactive.label, beside:interactive.id}));
       if (interactive.near && STATE.objects.seated) entries.unshift({label:"起身", onClick:() =>
         doAction({type:"object_action",action:"stand"})});
     }
@@ -2871,7 +2894,7 @@ function handleFacilityClick(hs, e, original = false) {
     ]);
   } else if (act === "position") {
     const dropped = (STATE && STATE.dropped_clothing || []).filter(x => !x.object_type && (x.position || "") === hs.label);
-    const menu = [{ label: `🚶 移动到「${hs.label}」`, onClick: () => doAction({ type: "move_position", label: hs.label, hs }) }];
+    const menu = [moveOpt];
     if (dropped.length === 1) {
       const item = dropped[0];
       menu.push({ label: `拾起「${item.name || item.id}」`, onClick: async () => {
@@ -2903,7 +2926,7 @@ function handleFacilityClick(hs, e, original = false) {
     const doorPos = hs.label === "门" ? "门边" : hs.label;
     const items = [{
       label: `🚶 移动到「${doorPos}」`,
-      onClick: () => doAction({ type: "move_position", label: doorPos, hs }),
+      onClick: () => roomControls.approach(hs.label,()=>doAction({ type: "move_position", label: doorPos, hs })),
     }];
     const doors = (STATE && Array.isArray(STATE.doors)) ? STATE.doors : [];
     if (doors.length) {
@@ -2979,7 +3002,7 @@ async function openActorModal(actorId, actorName) {
   const res = await doAction({ type: "actor_interact_info", actor_id: actorId });
   if (!res.ok || !res.info) return;
   const info = res.info;
-  const samePos = info.user_pos === info.target_pos;
+  const samePos = info.same_position ?? (info.user_pos === info.target_pos);
   const handBusy = (st) => ["bound", "held", "in_hand"].includes(st);
   const leftBound = handBusy(info.hands.left.state);
   const rightBound = handBusy(info.hands.right.state);
@@ -3007,10 +3030,28 @@ async function openActorModal(actorId, actorName) {
       bMove.textContent = `🚶 走到「${info.target_pos}」身旁`;
       bMove.addEventListener("click", async () => {
         closeModal();
+        if(viewMode==="iso")return roomControls.near(actorId);
         await doAction({ type: "move_near", target_pos: info.target_pos });
         openActorModal(actorId, actorName);
       });
       btns.appendChild(bMove);
+    }
+    if(STATE.moving_actors?.includes(actorId)||info.reading_trips?.length){
+      const read=document.createElement("button");
+      const cancel=STATE.moving_actors?.includes(actorId), revision=STATE.wardrobe.revision;
+      read.className="btn";read.textContent=cancel?"停止行动":"去书架阅读";
+      read.onclick=async e=>{
+        const run=async choice=>{
+          closeModal();
+          await doAction({type:"reading_trip",actor_id:actorId,cancel,expected_revision:revision,...choice});
+        };
+        if(cancel)return run({});
+        e.stopPropagation();closeModal();
+        openMenu(e.clientX,e.clientY,info.reading_trips.map(choice=>({
+          label:"《"+choice.title+"》 · "+choice.seat,onClick:()=>run(choice)
+        })));
+      };
+      btns.append(read);
     }
     top.append(meta, btns);
     body.appendChild(top);
@@ -3741,11 +3782,46 @@ document.getElementById("roomSelect").addEventListener("change", (e) => {
   closeRoomMenus();
   doAction({ type: "switch_room", room_id: e.target.value });
 });
-document.getElementById("btnViewMode").addEventListener("click", () => {
+document.getElementById("btnViewMode").addEventListener("click", async () => {
+  await roomControls.settle();
   viewMode = viewMode === "plan" ? "iso" : "plan";
   try { localStorage.setItem("oitRoomViewMode", viewMode); } catch (e) {}
   syncViewModeBtn();
   if (STATE) renderScene(STATE);
+});
+document.getElementById("btnPixel").addEventListener("click",()=>{
+  closeRoomMenus();
+  let walking=false;
+  openModal("常服试装",body=>{
+    const who=document.createElement("select"), face=document.createElement("select");
+    for(const name of ["Claudia","Charlotte","Gemina"])who.add(new Option(name,name.toLowerCase()));
+    for(const [key,name] of Object.entries({neutral:"自然",smile:"微笑",focus:"专注",frown:"皱眉",sleep:"闭眼"}))
+      face.add(new Option(name,key));
+    who.className=face.className="btn";
+    who.onchange=face.onchange=()=>draw();
+    const row=document.createElement("div"), toggle=document.createElement("button");
+    row.style.cssText="display:grid;grid-template-columns:repeat(4,1fr);background:#202e44;border-radius:12px;margin-bottom:12px";
+    toggle.className="btn";
+    function draw(){
+      toggle.textContent=walking?"切换待机":"切换行走";
+      row.replaceChildren();
+      for(const dir of ["sw","se","nw","ne"]){
+        const img=document.createElement("img");
+        img.style.cssText="width:100%;image-rendering:pixelated";
+        img.alt=dir;
+        row.append(img);
+        RoomPixel.play(img,dir,walking,who.value,[],{expression:face.value});
+      }
+    }
+    toggle.onclick=()=>{walking=!walking;draw()};
+    body.append(row,who,face,toggle);
+    draw();
+  },[{label:"关闭",onClick:closeModal},{label:pixelTrial?"还原立牌":"在剖面试装",accent:true,onClick:()=>{
+    pixelTrial=!pixelTrial;
+    closeModal();
+    if(pixelTrial && viewMode==="plan")document.getElementById("btnViewMode").click();
+    else if(STATE)renderScene(STATE);
+  }}]);
 });
 document.getElementById("btnRenovate").addEventListener("click", openRenovateModal);
 document.getElementById("btnCreate").addEventListener("click", openCreateRoomModal);
@@ -4125,11 +4201,13 @@ document.getElementById("entry").addEventListener("keydown", (e) => {
   }
 });
 
+"""+ CONTROLS_JS + r"""
 /* 启动 SSE + 首屏拉取 */
 fetchState();
 const es = new EventSource(apiUrl("/api/events"));
 window.oitMotion?.bind(es);
 es.addEventListener("update", () => fetchState());
+es.addEventListener("room_motion",e=>roomControls.motion(JSON.parse(e.data)));
 </script>
 </body>
 </html>

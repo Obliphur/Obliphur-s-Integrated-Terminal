@@ -5,18 +5,22 @@ from .room_actions import Rejected
 _BUILTIN = {}
 
 
-def _register(keys, layer, slot, regions, *, mask=None, blocks=None, coat=False):
+def _register(keys, layer, slot, regions, *, mask=None, blocks=None, coat=False, cardigan=False):
     spec = dict(layer=layer, slot=slot, regions=regions,
                 occludes={'closed': regions if mask is None else mask},
                 blocks_access=regions if blocks is None else blocks)
-    if coat:
-        spec.update(closure=['closed', 'open'], hands={'wear': 2, 'remove': 2})
+    if coat or cardigan:
+        spec.update(closure=['closed', 'open'], default_closure='open' if cardigan else 'closed')
+        if coat:
+            spec['hands'] = {'wear': 2, 'remove': 2}
         spec['occludes']['open'] = ['upper_arm', 'forearm']
     for key in keys.split():
         _BUILTIN[key] = spec
 
 
 _arms = ['torso', 'upper_arm', 'forearm']
+_register('claudia_daily_cardigan charlotte_daily_cardigan gemina_daily_cardigan',
+          20, 'knit', _arms, cardigan=True)
 _register('user_underwear_top', 0, 'base', ['torso'])
 _register('user_forest_tee user_nav_tee', 5, 'tee', ['torso', 'upper_arm'])
 _register('user_forest_shirt user_nav_shirt user_knight_shirt', 10, 'shirt', _arms)
@@ -41,8 +45,9 @@ def spec(item):
 
 
 def closure(item):
-    states = spec(item).get('closure') or []
-    return item.get('closure') if item.get('closure') in states else 'closed'
+    rule = spec(item)
+    states = rule.get('closure') or []
+    return item.get('closure') if item.get('closure') in states else rule.get('default_closure', 'closed')
 
 
 def ordered(layers):

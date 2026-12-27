@@ -3,7 +3,8 @@ import uuid
 from .room_actions import Rejected
 from .room_inventory import hang_count, hang_choices
 from .room_dressing import hands
-from .room_space import number, poses
+from .room_space import number, poses, spatial_item
+from .room_support import reserved, exit_point, within_reach
 
 
 CAPABILITIES = ('support', 'contain', 'switch', 'seat', 'hang', 'turn')
@@ -132,7 +133,7 @@ def menu(store, actor, rid, names):
                                    and obj['location'].get('furniture_id') == fid
                                    and obj['location'].get('slot_id') == sid) >= x['capacity']
             if x['type'] == 'seat':
-                slot['busy'] = any(v['room_id'] == rid and v['furniture_id'] == fid and v['slot_id'] == sid
+                slot['busy'] = reserved(store, actor, rid, fid, sid) or any(v['room_id'] == rid and v['furniture_id'] == fid and v['slot_id'] == sid
                                    and seat_point(store, a) for a, v in store.seats.items())
             if x['type'] == 'switch':
                 slot['on'] = store.switches.get(rid, {}).get(fid, {}).get(sid, False)
@@ -161,7 +162,7 @@ def menu(store, actor, rid, names):
             row['remaining'] = obj['remaining']
         rows.append(row)
     people = [dict(id=a, name=names.get(a, a)) for a in store.occupants_in(rid)
-              if a != actor and store.position_of(a) == pos]
+              if a != actor and within_reach(store,actor,a)]
     gifts = []
     for event in reversed(store.gift_records):
         if actor not in (event['sender'], event['recipient']):
@@ -177,7 +178,7 @@ def menu(store, actor, rid, names):
         available = any(f['id'] == pending['furniture_id'] and x['type'] == 'seat'
                         and x['id'] == pending['slot_id'] and not x['busy']
                         for f in nearby for x in f['slots'])
-        plan_view = dict(item_id=pending['item_id'], slot_id=pending['slot_id'],
+        plan_view = dict(furniture_id=pending['furniture_id'], item_id=pending['item_id'], slot_id=pending['slot_id'],
                          label=dest['label'] if dest else '', available=bool(dest and available))
     has_hook = any(f['near'] and any(x['type'] == 'hang' for x in f['slots']) for f in nearby)
     return dict(position=pos, items=rows, clothes=hang_choices(store, actor, rid) if has_hook else [],
@@ -309,7 +310,8 @@ def _seat(store, actor, rid, item, sid):
     used = {seat['slot_id'] for a, seat in store.seats.items() if a != actor
             and seat['room_id'] == rid and seat['furniture_id'] == item['id'] and seat_point(store, a)}
     seat = next((x for x in item.get('slots', []) if x['type'] == 'seat'
-                 and (not sid or x['id'] == sid) and x['id'] not in used), None)
+                 and (not sid or x['id'] == sid) and x['id'] not in used
+                 and not reserved(store, actor, rid, item['id'], x['id'])), None)
     if not seat:
         raise Rejected('FULL', '没有可用座位')
     return dict(room_id=rid, furniture_id=item['id'], slot_id=seat['id'])
@@ -382,10 +384,21 @@ def plan(store, actor, rid, req, management):
         summary = '添置了一件随身物品'
     elif action in ('take_seat', 'finish_seat', 'cancel_seat'):
         summary = _reading_step(store, actor, rid, req, key, change)
+    elif action == 'posture':
+        seat = store.seats.get(actor)
+        item = _find(store.rooms[rid], seat['furniture_id']) if seat else None
+        if not item or not seat_point(store, actor) or req.get('posture') not in poses(spatial_item(item)):
+            raise Rejected('INVALID_SLOT', '当前座位不支持该姿势')
+        seat['posture'] = req['posture']
+        change.update(seat)
+        summary = {'lie':'躺下了','sit':'坐直了','lean':'靠向椅背','recline':'斜靠休息'}[seat['posture']]
     elif action == 'stand':
-        seat = store.seats.pop(actor, None)
+        seat = store.seats.get(actor)
         if not seat:
             return {}
+        dest = exit_point(store, actor, seat)
+        store.seats.pop(actor)
+        store.actor_poses[actor] = dest
         store.standing_at[actor] = seat['furniture_id']
         summary = '起身了'
     elif action in ('open_slot', 'close_slot', 'brightness', 'turn'):
@@ -422,6 +435,10 @@ def plan(store, actor, rid, req, management):
         item = _find(store.rooms[rid], fid) if action == 'walk_sit' else _near(store, actor, rid, fid)
         if action != 'switch':
             dest = _seat(store, actor, rid, item, sid)
+            if req.get('posture'):
+                if req['posture'] not in poses(spatial_item(item)):
+                    raise Rejected('INVALID_SLOT','该座位不支持此姿势')
+                dest['posture'] = req['posture']
             if store.seats.get(actor) == dest and seat_point(store, actor):
                 return {}
             if action == 'walk_sit':
@@ -429,6 +446,7 @@ def plan(store, actor, rid, req, management):
                 _near(store, actor, rid, fid)
                 change['position'] = item['label']
             store.standing_at.pop(actor, None)
+            store.actor_poses.pop(actor, None)
             store.seats[actor] = dest
             store.reading_plans.pop(actor, None)
             change.update(dest)
@@ -495,7 +513,7 @@ def plan(store, actor, rid, req, management):
             summary = '放下了' + obj['name']
         elif action in ('give', 'gift'):
             target = str(req.get('target_id') or '')
-            if target == actor or store.occupants.get(target) != rid or store.position_of(target) != pos:
+            if target == actor or not within_reach(store,actor,target):
                 raise Rejected('ITEM_UNREACHABLE', '对方不在身边')
             dest = dict(state='in_hand', holder=target, hands=hands(store, target, '', count))
             change['confirm_by'] = target

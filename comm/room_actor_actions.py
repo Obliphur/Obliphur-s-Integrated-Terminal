@@ -14,6 +14,12 @@ def options(store, actor, rid, names):
         actions.append(dict(action='stand'))
     pending = view['plan']
     seats = [(f, x) for f in view['furniture'] for x in f['slots'] if x['type'] == 'seat' and not x['busy']]
+    if not pending and rid == store.current_room_id():
+        from .room_plans import reading_choices
+        if free:
+            actions.extend(reading_choices(store,rid,view['furniture']))
+        actions.extend(dict(action='seat_at',furniture_id=f['id'],slot_id=slot['id'])
+                       for f,slot in seats if not f['near'])
     if pending:
         actions.append(dict(action='cancel_seat', item_id=pending['item_id']))
         if pending['available']:
@@ -71,7 +77,9 @@ def options(store, actor, rid, names):
                 if item['giftable']:
                     actions.append(dict(action='gift', item_id=key, target_id='user'))
     fixtures = [dict(id=f['id'], name=f['label'], near=f['near']) for f in view['furniture']]
-    return json.dumps(dict(items=view['items'], clothes=view['clothes'], furniture=fixtures,
+    books = {action['item_id']:store.objects[action['item_id']]['name'] for action in actions
+             if action['action']=='read_at'}
+    return json.dumps(dict(items=view['items'], shelf_books=books, clothes=view['clothes'], furniture=fixtures,
                            plan=pending, actions=actions), ensure_ascii=False, separators=(',', ':'))
 
 

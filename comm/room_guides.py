@@ -1,7 +1,7 @@
 """无头像、文字和私人物品的局部空间参考。只接收姿态和家具布局。"""
 from .room_perspective import build_parts, ROOM_M
 from .room_rig import joints, world
-from .room_space import spatial_item
+from .room_space import metres, spatial_item
 
 
 def support_items(spec, layout, label):
@@ -34,7 +34,7 @@ def projected_parts(spec, parts, camera):
     import numpy as np
     x, y, z = spec['anchor']
     fx, fy = spec['facing']
-    base = np.array([x*ROOM_M,y*ROOM_M,z])
+    base = np.array(metres(x, y, z))
     axes = np.array([[fy,-fx,0],[fx,fy,0],[0,0,1]])
     for part in parts:
         l,r,t,b,lo,hi = part.bounds

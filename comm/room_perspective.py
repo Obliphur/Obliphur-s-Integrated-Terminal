@@ -6,9 +6,9 @@ import math
 import struct
 import zlib
 from .room_materials import palette as room_palette, FLOORS
+from .room_space import ROOM_M
 
 
-ROOM_M = 5.2
 HALF_FOV = 32
 NEAR = .08
 

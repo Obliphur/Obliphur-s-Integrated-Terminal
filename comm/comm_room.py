@@ -1551,6 +1551,8 @@ class RoomStore(PackageMixin):
         self.fixture_states = {}
         self.gift_records, self.reading_plans = [], {}
         self.standing_at = {}
+        self.actor_poses = {}
+        self._seat_claims = {}
         self._legacy_bytes = None
         self.migration_report = {"conflicts": {}}
         baseline = None
@@ -1646,6 +1648,8 @@ class RoomStore(PackageMixin):
                     pos = data.get("positions") or {}
                     if isinstance(pos, dict):
                         self.positions = {str(k): str(v)[:30] for k, v in pos.items() if isinstance(k, str) and v}
+                    from .room_navigation import saved_poses
+                    self.actor_poses = saved_poses(self, data.get("actor_poses"))
                     ld = data.get("listening_doors") or {}
                     if isinstance(ld, dict):
                         self.listening_doors = {
@@ -1903,6 +1907,7 @@ class RoomStore(PackageMixin):
                 "rooms": self.rooms,
                 "occupants": self.occupants,
                 "positions": self.positions,
+                **({"actor_poses": self.actor_poses} if self.actor_poses else {}),
                 "listening_doors": self.listening_doors,
                 "speaking_doors": self.speaking_doors,
                 "following": self.following,
@@ -1939,6 +1944,9 @@ class RoomStore(PackageMixin):
                     f.write(raw)
                 if self._legacy_bytes is not None:
                     backup_before_upgrade(self.path, self._legacy_bytes)
+                if self.actor_poses and os.path.isfile(self.path):
+                    from .room_migration import backup_before_motion
+                    backup_before_motion(self.path)
                 os.replace(tmp, self.path)
                 self._legacy_bytes = None
                 self.action_revision += 1
@@ -2089,6 +2097,7 @@ class RoomStore(PackageMixin):
 
     def _leave_seat(self, actor_id):
         """离开原位置后清除座位和显式站姿，旧档仍按家具推断默认姿态。"""
+        self.actor_poses.pop(actor_id, None)
         self.seats.pop(actor_id, None)
         self.standing_at.pop(actor_id, None)
 
@@ -2099,8 +2108,9 @@ class RoomStore(PackageMixin):
             item = _find(self.rooms.get(self.occupants.get(actor_id), {}), beside)
             if not item or item['label'] != clean or not any(s['type']=='seat' for s in item.get('slots', [])):
                 return False
-        if not clean or (self.position_of(actor_id) == clean and (not beside or self.standing_at.get(actor_id)==beside)):
+        if not clean or (self.position_of(actor_id) == clean and actor_id not in self.actor_poses and (not beside or self.standing_at.get(actor_id)==beside)):
             return False
+        self._seat_claims.pop(actor_id, None)
         self._leave_seat(actor_id)
         if beside:
             self.standing_at[actor_id] = beside
@@ -2149,7 +2159,8 @@ class RoomStore(PackageMixin):
             return "这只手刚用于调整衣物"
         if self.occupants.get(actor_id) != self.occupants.get(target_id):
             return "对方不在你当前所在的房间"
-        if self.position_of(actor_id) != self.position_of(target_id):
+        from .room_support import within_reach
+        if not within_reach(self,actor_id,target_id):
             return "你和对方不在同一个位置，需先走到对方身边才能牵手"
         theirs = self.hands_of(target_id)[side]
         if theirs["state"] == "in_hand":
@@ -4844,6 +4855,7 @@ def build_actor_turn_prompt(persona_sys: str, store: RoomStore, room: dict, acto
         "\n\n【当前场景：古早文字游戏房间世界规则】\n"
         "每轮最多提出一个库存操作。通用物品用 object_action，照抄当前提供的候选动作参数，不能自定身份。"
         "give 仅递交，gift 在接受后转移所有权。read 打开书并更新自己的书签，close_book 合书保留书签，consume 用掉自己的一份消耗品。"
+        "read_at 表示走到开放的书架取指定书、走到指定空座、入座并按书签阅读；seat_at 表示走近指定座位并坐下。只选择候选里的目标，后续由本地执行。"
         "take_seat 仅拿起书或消耗品并记下座位，下一轮 finish_seat 才过去坐下，cancel_seat 只取消后续入座。"
         "return_book 带书归架；hang、unhang 挂放或取回自己的衣物，hang_bag 挂背包。"
         "open_slot、close_slot 开合收纳区；turn 转椅子；brightness 调灯光亮度。以上均用 object_action。"

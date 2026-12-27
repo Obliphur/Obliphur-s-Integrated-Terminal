@@ -1318,7 +1318,549 @@ def check_async_render():
                 assert f.read() == red
 
 
+def check_room_world():
+    from copy import deepcopy
+    from pathlib import Path
+    import math
+    from comm.room_space import metres, normalized, blocks_floor, ISO
+    from pages.room_scene import SCENE_JS
+    assert json.dumps(ISO) in SCENE_JS and '__ROOM_PROJECTION__' not in SCENE_JS
+    from comm.room_world import preflight, snapshot, project, unproject, walkable, valid_intent
+    from comm.comm_visuals import actor_positions, map_anchor
+    from comm.comm_snapshot import visual_room
+    from comm.room_rig import frame
+    from comm.room_objects import operations, point
+
+    for xyz in ((0, 1, 0), (.312, .472, .495), (1, 0, 1.8)):
+        assert math.dist(normalized(*metres(*xyz)), xyz) < 1e-9
+        assert math.dist(unproject(*project(*xyz), xyz[2]), xyz) < 1e-9
+    assert not any(blocks_floor(dict(kind=k)) for k in ('rug', 'window', 'board', 'door'))
+    assert not blocks_floor(dict(kind='custom', space={'collision': False}))
+    with tempfile.TemporaryDirectory() as tmp:
+        store = RoomStore(tmp)
+        store.save()
+        raw = Path(store.path).read_bytes()
+        room = store.current_room()
+        rid = room['id']
+        old = deepcopy(store.rooms)
+        initial = preflight(store)[rid]
+        assert not initial['issues'] and store.rooms == old
+        assert json.loads(json.dumps(initial))['revision'] == snapshot(store, room)['revision']
+        assert Path(store.path).read_bytes() == raw
+        items = room['layout']['items']
+        chair = next(i for i in items if i['kind'] == 'chair')
+        fid = chair['id']
+        for item in items:
+            label = store.positions['user'] = item['label']
+            scene = snapshot(store, room)
+            actor = scene['actors']['user']
+            legacy = actor_positions(visual_room(store, room), {'user': label})['user']
+            assert actor['map_anchor'] == map_anchor(legacy, item)
+            assert actor['anchor'] == frame(item, actor['posture'], legacy, items)['anchor']
+            assert not scene['issues'], (label, scene['issues'])
+        assert not walkable(scene['furniture'], chair['x'], chair['y'])
+        assert not walkable(scene['furniture'], -.1, .5)
+        cmd = dict(version=1, room_id=rid, actor_id='user', revision=scene['revision'], seq=2,
+                   action='approach', furniture_id=fid, slot_id='seat')
+        assert valid_intent(scene, cmd, 'user', 1)
+        x, y, _ = initial['actors']['user']['anchor']
+        assert valid_intent(scene, dict(cmd, action='move', x=x, y=y), 'user', 1)
+        assert not valid_intent(scene, dict(cmd, action='move', x=chair['x'], y=chair['y']), 'user', 1)
+        assert not valid_intent(scene, cmd, 'user', 2)
+        for change in (dict(room_id='other'), dict(actor_id='other'), dict(slot_id='missing'),
+                       dict(revision='old'), dict(action='give'), dict(seq=True),
+                       dict(action='move', x=float('nan'), y=.5)):
+            assert not valid_intent(scene, dict(cmd, **change), 'user', 1)
+        store.positions['user'] = chair['label']
+        store.seats['user'] = dict(room_id=rid, furniture_id=fid, slot_id='seat')
+        before = snapshot(store, room)
+        chair['x'] += .03
+        after = snapshot(store, room)
+        actor = after['actors']['user']
+        assert before['revision'] != after['revision']
+        assert actor['location'] == dict(kind='support', furniture_id=fid, slot_id='seat')
+        assert actor['anchor'][:2] == point(operations(chair), 'seat')
+        store.seats['user']['slot_id'] = 'missing'
+        assert snapshot(store, room)['issues'][0]['code'] == 'unresolved_support'
+        store.seats.clear()
+        store.positions['user'] = '已移除的家具'
+        assert snapshot(store, room)['issues'][-1]['code'] == 'unknown_label'
+        items.append(deepcopy(chair))
+        assert preflight(store)[rid]['issues'][0]['code'] == 'invalid_furniture_id'
+        assert Path(store.path).read_bytes() == raw
+        restored = RoomStore(tmp)
+        assert preflight(restored)[rid]['revision'] == initial['revision']
+
+
+def check_pixel_frames():
+    import shutil
+    import subprocess
+    from pages.room_pixel import PIXEL_JS
+    from pages.room_scene import SCENE_JS
+    from pages.room_web import _ROOM_HTML
+    if not shutil.which("node"):
+        return
+    for script in (SCENE_JS, _ROOM_HTML.split("<script>")[-1].split("</script>")[0]):
+        subprocess.run(["node", "--check"], input=script.encode(), check=True)
+    depth = SCENE_JS[SCENE_JS.index("  function furnitureDepth"):SCENE_JS.index("  function standeeMask")]
+    from comm.room_space import ISO
+    subprocess.run(["node"], check=True, input=(PIXEL_JS + depth + "const ISO="+json.dumps(ISO)+";" + r"""
+function iso(x,y,z){return [ISO.ox+(x-y)*ISO.hw,ISO.oy+(x+y)*ISO.hh-z]}
+const assert=require("node:assert/strict");
+global.document={createElement:()=>{
+  const pixels=new Uint32Array(96*128);
+  return {getContext:()=>({fillRect(x,y,w,h){
+    assert(x>=0&&x+w<=96&&y>=0&&y+h<=128);
+    for(let j=y;j<y+h;j++)pixels.fill(parseInt(this.fillStyle.slice(1),16),96*j+x,96*j+x+w);
+  }}),toDataURL:()=>pixels.join(',')};
+}};
+for(const d of ["sw","se","nw","ne"]){
+  const poses=new Set();
+  for(let i=0;i<8;i++){
+    const f=RoomPixel.frame(d,"walk",i);
+    assert.equal(RoomPixel.direction(f.facing),d);
+    assert.deepEqual(f.root,[48,111]);
+    assert.equal(f.flower[0]>48,d[0]==="s");
+    assert(f.palms.left && f.palms.right && f.feet.length===2);
+    poses.add(f.url);
+  }
+  assert(poses.size>=5);
+  assert.equal(RoomPixel.frame(d),RoomPixel.frame(d));
+  assert.notEqual(RoomPixel.frame(d,'idle',0,'user').url,RoomPixel.frame(d).url);
+}
+const sample=(model,layers,expression='neutral')=>RoomPixel.frame('sw','idle',0,model,{layers,expression});
+for(const m of ['claudia','charlotte','gemina']){
+  for(const d of ['sw','se','nw','ne']){
+    for(let k=0;k<8;k++)assert.deepEqual(RoomPixel.frame(d,'walk',k,m).root,[48,111]);
+  }
+  const keys=['shirt','cardigan','shoes','skirt','hairpin'];
+  const f=sample(m,keys);
+  for(const layer of ['closed','bag',m==='gemina'?'headphones':m==='charlotte'?'glasses':'bow']){
+    assert.notEqual(sample(m,[...keys,layer]).url,f.url);
+  }
+  for(const face of ['focus','frown','smile','sleep'])assert.notEqual(sample(m,keys,face).url,f.url);
+  assert.equal(sample(m,keys),f);
+  assert.equal(sample(m,[]).flower,null);
+}
+assert.equal(new Set(['claudia','charlotte','gemina'].map(m=>sample(m,[]).url)).size,3);
+const tone=RoomPixel.lighting;
+assert.equal(new Set(['dawn','day','dusk','night'].map(t=>tone(t,'off',[],0,0))).size,4);
+const lights=[{x:.3,y:.3,level:2}];
+assert.notEqual(tone('night','lamp',lights,.3,.3),tone('night','lamp',lights,.9,.9));
+assert.notEqual(tone('night','off',[],0,0),tone('night','ceiling',[],0,0));
+const clear=pixelClip([], .5,.5);
+assert.equal(pixelClip([[.3,.45,.3,.45,0,60]],.5,.5),clear);
+assert.notEqual(pixelClip([[.53,.59,.53,.59,0,60]],.5,.5),clear);
+""").encode())
+
+def check_floor_motion():
+    import math
+    import shutil
+    import subprocess
+    from comm.room_navigation import STEP, motion
+    from comm.room_world import snapshot
+    from pages.room_controls import CONTROLS_JS
+    with tempfile.TemporaryDirectory() as tmp:
+        store = RoomStore(tmp)
+        room = store.current_room()
+        world = snapshot(store, room)
+        x, y, _ = world['actors']['user']['anchor']
+        path = [[x+STEP*i, y] for i in range(1, 5)]
+        cmd = dict(version=1, room_id=room['id'], start=[x,y], path=path, facing=[1,0])
+        assert not motion(store, dict(cmd, path=[[.99,.99]]))['ok']
+        assert not motion(store, dict(cmd, room_id='wrong'))['ok']
+        assert motion(store, cmd)['ok']
+        assert not motion(store, cmd)['ok']
+        after = snapshot(store, room)['actors']['user']
+        assert math.dist(after['anchor'][:2], path[-1])<1e-8 and after['facing']==(1,0)
+        store.move_position('user', '门边')
+        assert not store.actor_poses
+        if shutil.which("node"):
+            js = CONTROLS_JS.split('const roomControls=')[0] + 'const w='+json.dumps(world)+';'
+            js += r"""
+const assert=require("node:assert/strict");
+const p=w.actors.user.anchor;
+for(const key of [[1,0],[0,1],[-1,0],[0,-1],[1,1]]){
+  const q=floorStep(w,p,key);
+  assert(Math.abs(Math.hypot(q[0]-p[0],q[1]-p[1])-1.5/w.room_m/60)<1e-7);
+}
+assert(!floorFree(w,-.1,.5));
+for(const obj of Object.values(w.furniture)){
+  const [l,r,t,b]=obj.bounds;
+  if(obj.collision)assert(!floorFree(w,(l+r)/2,(t+b)/2));
+}
+"""
+            subprocess.run(['node'],input=js.encode(),check=True)
+
+def check_floor_routes():
+    import math
+    from pathlib import Path
+    from comm.room_navigation import STEP, plan, route, segment, motion, saved_poses
+    from comm.room_migration import discard_motion
+    from comm.room_world import snapshot
+    with tempfile.TemporaryDirectory() as tmp:
+        s = RoomStore(tmp)
+        s.save()
+        raw = Path(s.path).read_bytes()
+        room = s.current_room()
+        scene = snapshot(s,room)
+        start = scene['actors']['user']['anchor'][:2]
+        base = dict(version=1, room_id=room['id'])
+        assert not plan(s,dict(base,goal=[.84,.2]))['ok']
+        assert not plan(s,dict(base,furniture_id='missing'))['ok']
+        for fid in scene['furniture']:
+            result = plan(s,dict(base,furniture_id=fid))
+            assert result['ok'], (fid,result)
+            prev = start
+            for p in result['path']:
+                assert segment(scene,prev,p)
+                prev = p
+        test = dict(scene,furniture={'block':dict(bounds=(.4,.6,.2,.7),collision=True)})
+        path = route(test,(.2,.4),(.8,.4))
+        assert len(path)>=3 and all(segment(test,a,b) for a,b in zip([(.2,.4)]+path,path))
+        test['furniture']['block']['bounds'] = (.4,.6,0,1)
+        assert not route(test,(.2,.4),(.8,.4))
+        chair = next(k for k,o in scene['furniture'].items() if o['kind']=='chair')
+        trip = plan(s,dict(base,furniture_id=chair))
+        pts = []
+        prev = start
+        for p in trip['path']:
+            n = max(1,math.ceil(math.dist(prev,p)/STEP))
+            pts.extend([[a+(b-a)*i/n for a,b in zip(prev,p)] for i in range(1,n+1)])
+            prev = p
+        while pts:
+            batch,pts = pts[:8],pts[8:]
+            cmd = dict(base,start=start,path=batch,facing=[1,0],stop=not pts,arrived=None if pts else chair)
+            assert motion(s,cmd)['ok']
+            start = batch[-1]
+        assert s.position_of('user')==scene['furniture'][chair]['label'] and 'user' not in s.seats
+        assert Path(s.path+'.pre-motion.bak').read_bytes()==raw
+        loaded = RoomStore(tmp)
+        after = snapshot(loaded,loaded.current_room())['actors']['user']
+        assert math.dist(after['anchor'][:2],start)<1e-7 and after['posture']=='stand'
+        assert loaded.actor_poses==s.actor_poses
+        assert not saved_poses(s,{'user':dict(s.actor_poses['user'],xy=[.84,.2])})
+        data = json.loads(Path(s.path).read_bytes())
+        assert 'actor_poses' not in discard_motion(data) and 'actor_poses' in data
+        loaded.save()
+        old = s.actor_poses.copy()
+        assert not motion(s,dict(base,start=start,path=[],facing=[1,0],stop=True))['ok']
+        assert s.actor_poses==old and Path(s.path+'.pre-motion.bak').read_bytes()==raw
+
+def check_floor_input():
+    """回放剖面控制器，使用虚拟时钟与本地动作回执。"""
+    import shutil
+    import subprocess
+    from pages.room_controls import CONTROLS_JS
+    if not shutil.which('node'):
+        return
+    harness = r"""
+const assert=require('node:assert/strict');
+const events={}, calls=[], frames=new Map(), draws=[];
+let id=0, time=0, viewMode='iso', menu=false, view;
+const listen=(name,fn)=>{events[name]=fn};
+const root={querySelector:()=>null,setAttribute:(k,v)=>view=v,
+  insertBefore:()=>{},getScreenCTM:()=>({a:1,inverse:()=>null})};
+const stage={addEventListener:listen,focus(){document.activeElement=stage},dataset:{},
+  querySelector:()=>root,setAttribute:()=>{},setPointerCapture:()=>{}};
+const window={addEventListener:listen}, document={activeElement:stage,getElementById:()=>stage,
+  querySelector:()=>menu,addEventListener:listen,createElementNS:()=>({setAttribute(){},style:{},append(){}})};
+class DOMPoint{constructor(x,y){this.x=x;this.y=y} matrixTransform(){return this}}
+const RoomScene={move:(s,x,y,f,m)=>draws.push([x,y,m]),iso:(x,y)=>[410+320*(x-y),164+168*(x+y)]};
+function requestAnimationFrame(fn){frames.set(++id,fn);return id}
+function cancelAnimationFrame(id){frames.delete(id)}
+const fetchState=()=>{}, showToast=()=>{};
+let position=[.5,.5];
+async function doAction(p){
+  if(p.type==='plan_floor')return {ok:true,start:position,path:[[.7,.5]],furniture_id:p.furniture_id};
+  assert.deepEqual(p.start,position);
+  calls.push(p);position=p.path.at(-1)||position;return {ok:true,seq:p.seq};
+}
+async function advance(n){
+  for(let k=0;k<n;k++){
+    time+=17;
+    for(const [i,f] of [...frames]){frames.delete(i);f(time)}
+    await Promise.resolve();
+  }
+}
+const key=(code,extra={})=>events.keydown({code,target:stage,preventDefault(){},...extra});
+"""
+    playback = r"""
+(async()=>{
+ const st={room:{id:'a'},world:{room_m:5.2,version:1,issues:[],furniture:{desk:{label:'desk'}},
+   actors:{user:{posture:'stand',anchor:[.5,.5,0],facing:[0,1],radius_m:.208}}}};
+ roomControls.sync(st);
+ key('KeyW',{isComposing:true});key('KeyW',{ctrlKey:true});key('KeyA',{target:{}});
+ menu=true;key('ArrowUp');menu=false;await advance(3);assert(!draws.length);
+ key('KeyW');await advance(10);events.blur();await roomControls.settle();
+ assert(calls.at(-1).stop);assert(position[0]<.5&&position[1]<.5);
+ assert.equal(frames.size,0);
+ const before=view;
+ events.wheel({deltaY:-100,clientX:410,clientY:270,preventDefault(){}});
+ assert.notEqual(view,before);key('Home');assert.equal(view,before);
+ await roomControls.approach('desk');await advance(4);key('KeyA');await advance(3);
+ events.keyup({code:'KeyA'});await roomControls.settle();
+ assert(!calls.some(c=>c.arrived));
+ await roomControls.approach('desk');await advance(100);await roomControls.settle();
+ assert.deepEqual(position,[.7,.5]);assert.equal(calls.at(-1).arrived,'desk');
+ assert(calls.every((c,i)=>c.path.length<=32&&(!i||c.seq>calls[i-1].seq)));
+})().catch(e=>{console.error(e);process.exitCode=1});
+"""
+    subprocess.run(['node'],input=(harness+CONTROLS_JS+playback).encode(),check=True)
+
+def check_support_actions():
+    import math
+    import shutil
+    import subprocess
+    from comm.room_navigation import plan, motion, STEP
+    from comm.room_world import snapshot
+    from comm.room_support import complete, reserve, release, active
+    with tempfile.TemporaryDirectory() as tmp:
+        s=RoomStore(tmp)
+        s.save()
+        r=s.current_room()
+        rid=r['id']
+        base=dict(version=1,room_id=rid)
+        def act(action, **kw):
+            return s.object_action(rid,'user',dict(action=action,**kw),management=True,new_turn=True)
+        def go(kind,posture):
+            item=next(x for x in s.current_room()['layout']['items'] if x['kind']==kind)
+            p=plan(s,dict(base,furniture_id=item['id'],slot_id='seat',posture=posture))
+            assert p['ok'],p
+            start=prev=p['start']
+            steps=[]
+            for end in p['path']:
+                n=max(1,math.ceil(math.dist(prev,end)/STEP))
+                steps.extend([[a+(b-a)*j/n for a,b in zip(prev,end)] for j in range(1,n+1)])
+                prev=end
+            while steps:
+                batch, steps=steps[:8],steps[8:]
+                result=motion(s,dict(base,start=start,path=batch,facing=[1,0],stop=not steps,
+                                     arrived=None if steps else item['id']))
+                assert result['ok'],result
+                start=batch[-1]
+            assert not s.seats
+            assert complete(s,'user',p['claim'])['ok']
+            assert not complete(s,'user',p['claim'])['ok']
+            return snapshot(s,s.current_room())['actors']['user']
+        piano=next(i for i in r['layout']['items'] if i['kind']=='piano')
+        token=reserve(s,'user',rid,piano['id'],'seat')
+        release(s,'user',token)
+        assert not complete(s,'user',token)['ok']
+        token=reserve(s,'user',rid,piano['id'],'seat')
+        s._seat_claims['user']['expires']=0
+        assert not active(s)
+        token=reserve(s,'user',rid,piano['id'],'seat')
+        piano['x']+=.01
+        assert not complete(s,'user',token)['ok']
+        piano['x']-=.01
+        player=go('piano','sit')
+        assert player['work']['kind']=='piano' and len(player['contacts']['working'])==2
+        book=act('create',name='试读',template='book')['changes']['item_id']
+        assert act('take',item_id=book,hand='left')['ok']
+        held=snapshot(s,s.current_room())['actors']['user']
+        assert held['contacts']['working']==['right']
+        assert held['contacts']['points']['left_palm']!=player['contacts']['points']['left_palm']
+        assert act('stand')['ok'] and not s.seats and s.actor_poses
+        assert act('carry',item_id=book)['ok']
+        bed=go('bed','lie')
+        assert bed['contact']=='back' and act('posture',posture='recline')['ok']
+        assert not act('posture',posture='fly')['ok']
+        s=RoomStore(tmp)
+        assert snapshot(s,s.current_room())['actors']['user']['posture']=='recline'
+        assert act('stand')['ok']
+        if shutil.which('node'):
+            from pages.room_pixel import PIXEL_JS
+            from pages.room_scene import SCENE_JS
+            from comm.room_space import ISO
+            js=PIXEL_JS+SCENE_JS[SCENE_JS.index("  function furnitureDepth"):SCENE_JS.index("  function pixelClip")]
+            js+='const ISO='+json.dumps(ISO)+',cases='+json.dumps([player,held,bed])+';'
+            js+=r"""
+const assert=require("node:assert/strict");
+let count=0;
+global.document={createElement:()=>({getContext:()=>({fillRect(...a){
+  assert(a.every(Number.isFinite));count++;
+},drawImage(...a){assert(a[0]&&a.slice(1).every(Number.isFinite));}}),toDataURL:()=>"ok"})};
+for(const pose of cases)for(const pixelModel of ['user','claudia','charlotte','gemina']){
+ const sprite={pixelDir:RoomPixel.direction(pose.facing),pixelPose:pose,pixelModel};
+ assert.equal(RoomPixel.supported(sprite,[],(x,y,z)=>[410+(x-y)*320,164+(x+y)*168-z],ISO,furnitureDepth),"ok");
+}
+assert(count>100);
+global.matchMedia=()=>({matches:true});
+const node={tagName:'image',setAttribute(){}};
+const props=[{kind:'book',opened:false,hands:['right']}];
+const paint=()=>RoomPixel.play(node,'sw',false,'gemina',props);
+paint();
+const first=count;
+paint();
+assert.equal(count,first);
+props[0].hands=['left'];
+paint();
+assert(count>first);
+const second=count;
+props[0].opened=true;
+paint();
+assert(count>second);
+"""
+            subprocess.run(['node'],input=js.encode(),check=True)
+
+def check_local_plans():
+    from comm.room_plans import LocalPlans, reading_choices, Rejected
+    from comm.room_navigation import motion, STEP, plan
+    from comm.room_world import snapshot
+    from comm.room_objects import menu
+    from comm.room_support import active, reserve
+    from comm.room_actor_actions import options
+    import math
+    with tempfile.TemporaryDirectory() as tmp:
+        s=RoomStore(tmp)
+        a,b='Claudia.txt','Gemina.txt'
+        s.sync_personas([(a,'Claudia'),(b,'Gemina')])
+        rid='my_home'
+        s.occupants[a]=s.occupants[b]=rid
+        s.positions[a]='门边'
+        s.positions[b]='墙边'
+        ids={i['kind']:i['id'] for i in s.current_room()['layout']['items']}
+        loc=dict(state='contained',room_id=rid,furniture_id=ids['bookshelf'],slot_id='contain')
+        s.objects['text']=dict(template='book',owner='user',name='试读',id='text',
+                               location=loc.copy(),bookmarks={a:8})
+        s.save()
+        tasks=LocalPlans(s)
+        goal=next(reading_choices(s,rid,menu(s,a,rid,{})['furniture']))
+        assert goal in json.loads(options(s,a,rid,{}))['actions']
+        tasks.begin(a,goal)
+        assert active(s)[a]['slot_id']==goal['slot_id']
+        try:
+            reserve(s,'user',rid,goal['furniture_id'],goal['slot_id'])
+            raise AssertionError('允许重复预占')
+        except Rejected as e:
+            assert e.code=='FULL'
+        assert not plan(s,dict(version=1,room_id=rid,furniture_id=ids['chair'],slot_id='seat'))['ok']
+        tasks.cancel(a)
+        assert not active(s) and not s.seats and s.objects['text']['location']==loc
+        tasks.begin(a,goal)
+        s.objects['text']['location']=dict(state='carried',holder='user')
+        for _ in range(120):
+            result=tasks.tick()
+            if not tasks.tasks:
+                break
+        assert a in result['errors'] and not active(s)
+        assert s.objects['text']['location']==dict(state='carried',holder='user')
+        s.objects['text']['location']=loc.copy()
+        s.move_position(a,'门边')
+        tasks.begin(a,goal)
+        tasks.begin(b,dict(action='walk',furniture_id=ids['bed']))
+        # 第三人走向床边时，用户走到钢琴，阅读者从书架走到书桌椅。
+        from comm.room_support import complete
+        base=dict(version=1,room_id=rid)
+        bench=plan(s,dict(base,furniture_id=ids['piano'],slot_id='seat'))
+        assert bench['ok']
+        steps=[]
+        prev=start=bench['start']
+        for end in bench['path']:
+            n=max(1,math.ceil(math.dist(prev,end)/STEP))
+            steps.extend([[u+(v-u)*j/n for u,v in zip(prev,end)] for j in range(1,n+1)])
+            prev=end
+        for _ in range(160):
+            if steps:
+                batch,steps=steps[:5],steps[5:]
+                assert motion(s,dict(base,facing=[-1,0],path=batch,start=start,stop=not steps,
+                                     arrived=ids['piano'] if not steps else None))['ok']
+                start=batch[-1]
+                if not steps:
+                    assert complete(s,'user',bench['claim'])['ok']
+            result=tasks.tick()
+            assert not result['errors'], result
+            if not tasks.tasks:
+                break
+        assert not tasks.tasks and not active(s)
+        assert s.seats[a]['furniture_id']==ids['chair'] and s.position_of(b)=='床'
+        loaded=RoomStore(tmp)
+        obj=loaded.objects['text']
+        assert obj['location']['holder']==a and obj['location']['open'] and obj['bookmarks'][a]==8
+        assert loaded.seats[a]['slot_id']=='seat'
+        assert loaded.seats['user']['furniture_id']==ids['piano']
+        assert len(snapshot(loaded,loaded.current_room())['actors']['user']['contacts']['working'])==2
+        assert loaded.object_action(rid,'user',dict(action='stand'))['ok']
+        assert not loaded._seat_claims
+        assert loaded.object_action(rid,a,dict(action='stand'))['ok']
+        tasks=LocalPlans(loaded)
+        tasks.begin(a,dict(action='seat_at',furniture_id=ids['chair'],slot_id='seat'))
+        loaded.current_room()['layout']['items'][0]['x']+=.01
+        assert a in tasks.tick()['errors'] and not active(loaded) and not loaded.seats
+        assert loaded.objects['text']['location']['holder']==a
+
+    with tempfile.TemporaryDirectory() as tmp:
+        s=RoomStore(tmp)
+        s.sync_personas([(a,'Claudia')])
+        s.occupants[a]=rid
+        for actor,x in (('user',.42),(a,.55)):
+            s.positions[actor]='房间中央'
+            s.actor_poses[actor]=dict(room_id=rid,label='房间中央',xy=[x,.54],facing=[0,1])
+        assert not s.hold_hand('user','left',a)
+        scene=snapshot(s,s.current_room())
+        assert abs(scene['companions'][a][0]-.13)<1e-6
+        first=scene['actors']['user']['anchor'][:2]
+        cmd=dict(version=1,room_id=rid,start=first,path=[[first[0]+STEP,first[1]]],facing=[1,0],stop=True)
+        assert motion(s,cmd)['ok']
+        assert abs(s.actor_poses[a]['xy'][0]-.55-STEP)<1e-7
+        # 同行者先撞到床，双方都必须停止。
+        s.actor_poses[a]['xy']=[.669,.32]
+        s.actor_poses['user']['xy']=[.539,.32]
+        cmd.update(start=[.539,.32],path=[[.539+STEP,.32]])
+        assert not motion(s,cmd)['ok'] and s.actor_poses['user']['xy']==[.539,.32]
+        assert s.holding_of('user','left')==a
+        s.release_hand('user','left')
+        s.objects['prop']=dict(id='prop',template='item',owner='user',name='试验',
+                               location=dict(state='in_hand',holder='user',hands=['right']))
+        give=dict(action='give',target_id=a,item_id='prop')
+        assert s.object_action(rid,'user',give,confirm=lambda *_:False)['code']=='CONSENT_DECLINED'
+        assert s.objects['prop']['location']['holder']=='user'
+        s.actor_poses[a]['xy']=[.22,.6]
+        assert s.object_action(rid,'user',give,confirm=lambda *_:True)['code']=='ITEM_UNREACHABLE'
+        assert plan(s,dict(room_id=rid,version=1,near_actor=a))['ok']
+
+def check_daily_appearance():
+    from comm.comm_room import RoomStore
+    from comm.room_appearance import appearance
+    import tempfile
+    with tempfile.TemporaryDirectory() as root:
+        store = RoomStore(root)
+        names = ('Charlotte', 'Gemina', 'Claudia')
+        store.sync_personas([(n+'.txt', n) for n in names])
+        for name, feature in zip(names, ('glasses', 'headphones', 'bow')):
+            actor = name+'.txt'
+            store.ensure_outfit(actor)
+            before = store.outfit_of(actor)
+            look = appearance(actor, before, '阅读')
+            assert not look['missing'] and look['expression'] == 'focus'
+            assert feature in look['layers'] and 'bag' in look['layers']
+            assert not {'closed', 'book', 'pen', 'tablet_milk'}.intersection(look['layers'])
+            assert before == store.outfit_of(actor)
+            for action in ('close', 'open'):
+                result = store.clothing_action(store.occupants[actor], actor,
+                    dict(action=action, item_id=name.lower()+'_daily_cardigan'))
+                assert result['ok'], result
+                after = appearance(actor, store.outfit_of(actor))
+                assert ('closed' in after['layers']) == (action == 'close')
+            stripped = {part: [x for x in items if not x['id'].endswith('_bag')]
+                        for part, items in before.items()}
+            assert 'bag' not in appearance(actor, stripped)['layers']
+            assert appearance(actor, {}, '睡觉')['missing']
+            assert appearance(actor, {}, '睡觉')['expression'] == 'sleep'
+        assert appearance('user', before)['model'] == 'user'
+        assert appearance('custom.txt', before) is None
+
+
 def main():
+    check_daily_appearance()
+    check_local_plans()
+    check_support_actions()
+    check_floor_input()
+    check_floor_routes()
+    check_floor_motion()
+    check_pixel_frames()
+    check_room_world()
     check_room_navigation()
     check_contact_rig()
     check_standee_alignment()
@@ -2663,6 +3205,8 @@ def main():
             assert unchanged_volume["state"]["volume"] == "normal", "没有发言内容时服务端应忽略音量变更"
             st_web = page._build_web_state()
             assert set(st_web["hands"]) == {"left", "right"} and "label" in st_web["hands"]["left"]
+            assert all(o["anchor"] == st_web["world"]["actors"][o["id"]]["map_anchor"]
+                       for o in st_web["occupants"])
             assert "偷听" in st_web["vol_hint"]
             assert isinstance(st_web.get("doors"), list)
             assert st_web["clear_logs_label"] and st_web["clear_logs_confirm"]
