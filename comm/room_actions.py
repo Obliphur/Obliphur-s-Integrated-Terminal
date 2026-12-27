@@ -2,6 +2,7 @@
 import copy
 import json
 import logging
+import os
 import time
 
 
@@ -52,6 +53,14 @@ def run(store, actor, room, intent, planner, *, preview=False, confirm=None,
                 return result('REQUEST_CONFLICT', '请求编号已使用')
             return copy.deepcopy(cached['result'])
         rev = store.action_revision
+        if os.path.isfile(store.path) and store._legacy_bytes is None:
+            try:
+                with open(store.path, encoding='utf-8') as stream:
+                    disk = json.load(stream)
+                if disk.get('action_revision', 0) != rev:
+                    return result('STALE_STATE', '其他窗口已更新小屋，请重新读取存档')
+            except (OSError, ValueError, AttributeError):
+                return result('SAVE_FAILED', '无法核对存档版本，未更改小屋状态')
         if intent.get('expected_revision', rev) != rev:
             return result('STALE_STATE', '物品位置已变化，请刷新后重试')
         try:
@@ -75,6 +84,8 @@ def run(store, actor, room, intent, planner, *, preview=False, confirm=None,
                 return result('OK', changes=changes)
         except Rejected as error:
             return result(error.code, str(error))
+        except OSError:
+            return result('SAVE_FAILED', '物品处理失败，未更改小屋状态')
         if store.action_revision != rev:
             return result('STALE_STATE', '物品位置已变化，请刷新后重试')
         answer = result('OK', changes=changes)

@@ -44,6 +44,9 @@ def return_items(store, actor, target, room, items, destination):
             raise Rejected('NO_DESTINATION', '当前衣柜不可用')
         check_capacity(store, room, items)
         store._add_items_to_wardrobe(room, items)
+        stored = [x['id'] for x in store.rooms[room]['wardrobe']['items']]
+        if any(stored.count(x['id']) != 1 for x in items):
+            raise Rejected('NO_DESTINATION', '衣物未能完整归柜，已取消换装')
         loc = dict(state='wardrobe', room_id=room)
     elif destination == 'carried':
         loc = dict(state='carried', owner=target)

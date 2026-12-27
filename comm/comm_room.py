@@ -23,6 +23,7 @@ from .comm_wardrobe import (PARTS, PART_LABELS, default_items, normalize_items, 
                             visible_item_ids, outfit_coverage_error, ensure_persona_bra)
 
 ROOM_FILE = "comm_rooms.json"
+_ROOM_LOCKS = {}
 MAX_ROOM_LOGS = 500
 CUSTOM_PART_MIN_MSGS = 200
 HOLD_HAND_MIN_MSGS = 100
@@ -1015,8 +1016,10 @@ def normalize_room(raw: dict, *, persisted=False) -> dict:
                 for part, layers in outfit.items():
                     if not isinstance(part, str) or not isinstance(layers, list):
                         continue
-                    clean_outfit[part] = [copy.deepcopy(item) for item in layers[:80]
-                                         if isinstance(item, dict) and str(item.get("id") or "").strip()]
+                    clean_outfit[part] = [copy.deepcopy(item) if isinstance(item, dict) else {"id": item.strip()}
+                                          for item in layers[:80] if
+                                          (isinstance(item, dict) and str(item.get("id") or "").strip()) or
+                                          (isinstance(item, str) and item.strip())]
                 clean_entries.append({"id": preset_id, "name": preset_name, "outfit": clean_outfit})
             if clean_entries:
                 outfits[actor_id] = clean_entries
@@ -1176,8 +1179,9 @@ class RoomStore(PackageMixin):
     """管理分人设房间、钥匙分发、内部反锁、牵手/跟随带人、室内位置、双手槽位与定向听觉日志。"""
 
     def __init__(self, data_dir: str):
-        self._lock = threading.RLock()
         self.path = os.path.join(data_dir, ROOM_FILE)
+        # 同进程的页面与沟通后台可能持有不同 RoomStore；按存档路径共用写锁。
+        self._lock = _ROOM_LOCKS.setdefault(os.path.normcase(os.path.abspath(self.path)), threading.RLock())
         self.rooms: dict[str, dict] = {}
         self.occupants: dict[str, str] = {}
         self.positions: dict[str, str] = {}         # actor_id -> 当前室内位置（如 "墙边" / "椅子" / "房间中央"）
@@ -2625,11 +2629,14 @@ class RoomStore(PackageMixin):
             result.append(item)
         return result
 
-    def wardrobe_destinations(self, include_items: bool = False) -> list[dict]:
+    def wardrobe_destinations(self, include_items: bool = False, *, viewer: str = "") -> list[dict]:
+        from .room_inventory import accessible
         result = []
         catalog = self.clothing_catalog()
         for room_id, room in self.rooms.items():
             if not (room.get("wardrobe") or {}).get("enabled"):
+                continue
+            if viewer and not accessible(self, viewer, room_id):
                 continue
             entry = {"room_id": room_id, "name": room.get("name") or room_id}
             if include_items:
@@ -3087,6 +3094,10 @@ class RoomStore(PackageMixin):
     def change_clothing_modifier(self, room_id: str, actor_id: str, target_id: str,
                                  item_id: str, operation: str, modifier: str = "",
                                  hand: str = "") -> str:
+        return self.clothing_action(room_id, actor_id, dict(action="modifier", target_id=target_id,
+                                    item_id=item_id, operation=operation, modifier=modifier, hand=hand))["message"]
+
+    def _apply_modifier(self, room_id, actor_id, target_id, item_id, operation, modifier, hand):
         if self.occupants.get(actor_id) != room_id or self.occupants.get(target_id) != room_id:
             return "调整衣物状态时，双方必须在同一房间"
         if self.position_of(actor_id) != self.position_of(target_id):
@@ -3149,6 +3160,10 @@ class RoomStore(PackageMixin):
 
     def change_clothing_coverage(self, room_id: str, actor_id: str, target_id: str,
                                 item_id: str, coverage: str, hand: str = "") -> str:
+        return self.clothing_action(room_id, actor_id, dict(action="coverage", target_id=target_id,
+                                    item_id=item_id, coverage=coverage, hand=hand))["message"]
+
+    def _apply_coverage(self, room_id, actor_id, target_id, item_id, coverage, hand):
         if self.occupants.get(actor_id) != room_id:
             return "调整衣物状态时，调整者必须在当前房间"
         if self.occupants.get(target_id) != room_id:

@@ -136,6 +136,11 @@ def check_dressing_transactions():
         w.pop('capacity')
         s.save()
         before, disk = state(s), Path(s.path).read_bytes()
+        add = RoomStore._add_items_to_wardrobe
+        with patch.object(RoomStore, '_add_items_to_wardrobe', lambda draft, rid, items: add(draft, rid, items[:-1])):
+            result = s.clothing_action(home, me, dict(action='apply_outfit', preset_id=daily))
+            assert result['code'] == 'NO_DESTINATION'
+        assert state(s) == before and Path(s.path).read_bytes() == disk
         with patch('comm.comm_room.os.replace', side_effect=OSError('模拟写入失败')):
             assert s.apply_wardrobe_outfit(home, me, daily)
         assert state(s) == before and Path(s.path).read_bytes() == disk
@@ -176,6 +181,13 @@ def check_dressing_transactions():
         with ThreadPoolExecutor(2) as pool:
             results = list(pool.map(lambda a: s.clothing_action(home, a, dict(action='take', item_id='user_nav_watch')), (me, other)))
         assert sum(r['ok'] for r in results) == 1
+        s.reset_turn_hands(me)
+        s.reset_turn_hands(other)
+        stale = RoomStore(tmp)
+        req = dict(action='take', item_id='user_nav_glasses')
+        assert s.clothing_action(home, me, req)['ok']
+        assert stale.clothing_action(home, other, req)['code'] == 'STALE_STATE'
+        assert RoomStore(tmp).clothing_location('user_nav_glasses')['owner'] == me
 
     with tempfile.TemporaryDirectory() as tmp:
         # T11：拒绝、缺少授权、确认期间离开。
@@ -316,6 +328,13 @@ def check_room_migration():
         saved = path.read_bytes()
         exported = restore_backup(path, backup)
         assert path.read_bytes() == original and exported.read_bytes() == saved
+        short = deepcopy(old)
+        daily = short['rooms']['my_home']['wardrobe']['outfits']['user'][0]
+        daily['outfit'] = {p: [x['id'] for x in layer] for p, layer in daily['outfit'].items()}
+        path.write_text(json.dumps(short), encoding='utf8')
+        compact = RoomStore(tmp)
+        assert not compact.migration_report['conflicts']
+        assert compact.wardrobe_outfits('my_home', 'user')[0]['usable']
         bad = deepcopy(old)
         bad['clothing_locations']['user_knight_coat']['room_id'] = 'missing_room'
         bad['outfits']['user']['body'].append(deepcopy(bad['outfits']['user']['body'][0]))
@@ -324,6 +343,14 @@ def check_room_migration():
         before = path.read_bytes()
         blocked = RoomStore(tmp)
         assert not blocked.sync_personas([('New.txt', '新角色')])
+        page = object.__new__(RoomPage)
+        page.store, page.comm = blocked, MagicMock()
+        page._web_server = None
+        page.refresh = page._sync_portrait_sidebar = MagicMock()
+        page._schedule_auto_tick = MagicMock()
+        with patch('pages.room_page.toast.warn'):
+            page.show()
+        assert not page._schedule_auto_tick.called
         assert {'user_knight_coat', 'user_nav_pants', 'user_underwear_top'} <= set(blocked.migration_report['conflicts'])
         assert not blocked.clothing_action('my_home', 'user', dict(action='wear', item_id='user_knight_coat'))['ok']
         assert path.read_bytes() == before
@@ -799,10 +826,12 @@ def main():
         assert store.change_at_wardrobe(c_rid, "user", "user", "claudia_white_blouse") == ""
         assert store.change_at_wardrobe(c_rid, "user", "user", "user_underwear_top") == ""
         store.reset_turn_hands("user")
-        assert store.change_clothing_coverage(
-            c_rid, "user", "Claudia.txt", "claudia_dress_body", "N") == ""
-        assert store.change_clothing_coverage(
-            c_rid, "user", "Claudia.txt", "claudia_dress_body", "C") == ""
+        assert "等待对方确认" in store.change_clothing_coverage(
+            c_rid, "user", "Claudia.txt", "claudia_dress_body", "N")
+        for coverage in ("N", "C"):
+            assert store.clothing_action(c_rid, "user", dict(action="coverage", target_id="Claudia.txt",
+                                         item_id="claudia_dress_body", coverage=coverage),
+                                         confirm=lambda who, _: who == "Claudia.txt")["ok"]
         store.reset_turn_hands("user")
         assert "只能调整其他角色当前能看到的衣物" in store.change_clothing_coverage(
             c_rid, "user", "Claudia.txt", "claudia_bra", "N")

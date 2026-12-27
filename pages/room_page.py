@@ -136,7 +136,7 @@ class RoomPage(WebHostBase):
 
     def _sync_persona_rooms(self):
         """确保所有人设（含新建人设）都拥有专属房间，且专注/睡眠期间自动锁在自己房间里。"""
-        if not self.comm:
+        if not self.comm or self.store.migration_report["conflicts"]:
             return
         personas = room_personas(self.comm.personas)
         plist = [(p, persona_title(p)) for p in personas]
@@ -572,7 +572,7 @@ class RoomPage(WebHostBase):
                 "revision": self.store.action_revision,
                 "enabled": bool((room.get("wardrobe") or {}).get("enabled")),
                 "items": self.store.clothing_items_at(rid, "user", self.store.position_of("user")),
-                "destinations": self.store.wardrobe_destinations(include_items=True),
+                "destinations": self.store.wardrobe_destinations(include_items=True, viewer="user"),
                 "packages": self.store.packages_for("user", rid),
                 "parts": [{"id": part, "label": tr(label)} for part, label in PARTS],
                 "actors": [{"id": aid, "name": names.get(aid, aid),
@@ -1436,12 +1436,16 @@ class RoomPage(WebHostBase):
             self.comm.room_viewing = True
         self._sync_persona_rooms()
         room = self.store.current_room()
-        self.store.append_daily_outfit_hint("user", room["id"], self._actor_name("user"))
+        if not self.store.migration_report["conflicts"]:
+            self.store.append_daily_outfit_hint("user", room["id"], self._actor_name("user"))
         if self._web_server is not None:
             self._web_server.start()
         self._sync_portrait_sidebar()
         self.refresh()
-        self._schedule_auto_tick()
+        if self.store.migration_report["conflicts"]:
+            toast.warn("小屋存档预检发现冲突，已暂停写入并保留原档。")
+        else:
+            self._schedule_auto_tick()
 
     def hide(self):
         self._visible = False

@@ -62,9 +62,9 @@ def plan(store, actor, room, intent, management):
     if action in ('coverage', 'modifier'):
         side = hands(store, actor, preferred)[0]
         if action == 'coverage':
-            error = store.change_clothing_coverage(room, actor, target, key, intent.get('coverage'), side)
+            error = store._apply_coverage(room, actor, target, key, intent.get('coverage'), side)
         else:
-            error = store.change_clothing_modifier(room, actor, target, key, intent.get('operation'),
+            error = store._apply_modifier(room, actor, target, key, intent.get('operation'),
                                                    intent.get('modifier'), side)
         if error:
             raise Rejected('INVALID_CHANGE', error)
