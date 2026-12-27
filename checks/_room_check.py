@@ -385,6 +385,19 @@ def check_room_objects():
             return next(x for x in store.rooms[rid]['layout']['items'] if x['id'] == fid)
 
         assert 'unknown' not in furniture('vanity')['capabilities']
+        from comm.comm_room import normalize_layout
+        from comm.room_standee import guide_spec
+        from comm.comm_visuals import standee_pose
+        revised = normalize_layout(dict(items=[dict(token='[沙发]', rot=90, wall='')]), store.rooms[rid])
+        rotated = next(x for x in revised['items'] if x['id'] == 'sofa')
+        assert rotated['slots'] == furniture('sofa')['slots']
+        assert standee_pose(rotated, 'sofa') == 'sit'
+        for wall, direction in (('', (-1, 0)), ('west', (1, 0))):
+            model = dict(rotated, wall=wall, w=.38, h=.12)
+            assert guide_spec(store, me, model, 'sit')['facing'] == direction
+            for slot in model['slots']:
+                x, y = point(model, slot['id'])
+                assert abs(x-model['x']) <= .19 and abs(y-model['y']) <= .06
         for key in ('book1', 'book2', 'box', 'crate'):
             obj = dict(id=key, template='book', name='同名书', owner=me, location=dict(state='carried', holder=me))
             if key in ('box', 'crate'):
@@ -2825,6 +2838,15 @@ def main():
         # 紧裁后的中心仍是白色衬衫区域，应为不透明
         ch, cw, _ = dec.shape
         assert int(dec[ch // 2, cw // 2, 3]) == 255
+
+        # 同亮度的浅棕帆布包不能随灰底一起抠除；坐姿双腿之间的封闭底色应去掉。
+        test_bg = np.full((400, 256, 4), [106, 113, 120, 255], dtype=np.uint8)
+        test_bg[25:380, 60:175, :3] = [43, 36, 38]
+        test_bg[155:230, 160:210, :3] = [132, 121, 103]
+        test_bg[236:350, 95:115, :3] = [106, 113, 120]
+        matte, ok = remove_standee_background(_encode_png_rgba(test_bg), pose='sit')
+        decoded = _decode_png_rgba(matte)
+        assert ok and decoded[170, 134, 3] == 255 and decoded[270, 50, 3] == 0
 
         # AI 偏移量解析与边界钳制
         off = parse_standee_offset('{"offset_x": 999, "offset_y": -14, "scale": 1.15, "z_bias": 0.4, "flip_x": true, "reason": "贴合座面"}')

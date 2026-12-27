@@ -1506,9 +1506,24 @@ SCENE_JS = r"""
       const p = actorScreen.get(a.id) || [400, 300];
       const off = (a.standee_url && a.standee_offset) ? a.standee_offset : null;
       const sc = off ? Math.max(0.65, Math.min(1.45, Number(off.scale || 1))) : 1;
-      const h = a.standee_url ? 88 * sc : 42;
-      return [p[0] - 18, p[1] - h, p[0] + 18, p[1] + 6];
+      if (mode !== "plan" && a.standee_url) {
+        const x = p[0] + Number(off?.offset_x || 0), y = p[1] + Number(off?.offset_y || 0) + 6;
+        return [x - 38 * sc, y - 96 * sc, x + 38 * sc, y];
+      }
+      return [p[0] - 18, p[1] - 42, p[0] + 18, p[1] + 6];
     });
+    // 不挪动支撑面上的人物；让重叠的家具标签移到立牌上方。
+    if (mode !== "plan" && occs.some(a => a.standee_url)) {
+      for (const label of svg.querySelectorAll(".rs-item-label")) {
+        const box = label.querySelector("rect");
+        if (!box) continue;
+        const x = +box.getAttribute("x"), y = +box.getAttribute("y"), w = +box.getAttribute("width");
+        const hit = obstacles.filter(r => x < r[2] && x + w > r[0] && y < r[3] && y + 20 > r[1]);
+        const top = hit.length ? Math.min(...hit.map(r => r[1])) - 26 : y;
+        if (top !== y) label.setAttribute("transform", "translate(0," + (top - y) + ")");
+        obstacles.push([x, top, x + w, top + 20]);
+      }
+    }
     const sorted = occs.slice().sort((a, b) => {
       const za = (actorScreen.get(a.id)[1]) + (a.standee_offset ? Number(a.standee_offset.z_bias || 0) * 28 : 0);
       const zb = (actorScreen.get(b.id)[1]) + (b.standee_offset ? Number(b.standee_offset.z_bias || 0) * 28 : 0);
@@ -1601,7 +1616,7 @@ SCENE_JS = r"""
       const tw = Math.max(30, Math.round(textPixelWidth(tagTxt, 10) + 14));
       const th = 16;
       const cands = [
-        [0, 10],
+        [0, mode !== "plan" && a.standee_url ? Math.max(10, Number(a.standee_offset?.offset_y || 0) + 10) : 10],
         [0, labelTopOffset],
         [tw * 0.5 + 18, -24],
         [-(tw * 0.5 + 18), -24],

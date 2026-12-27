@@ -1384,7 +1384,7 @@ class RoomPage(WebHostBase):
                     aspect_ratio=aspect, image_size="1K",
                     timeout=300.0,
                 )
-                cut_bytes, did_cutout = remove_standee_background(raw)
+                cut_bytes, did_cutout = remove_standee_background(raw, pose=pose)
                 final_mime = "image/png" if did_cutout else (mime or ai_assist.image_mime(cut_bytes) or "image/png")
 
                 # 调用默认 AI 根据房间高亮截图 + 立牌图计算合理偏移量

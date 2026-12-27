@@ -13,7 +13,6 @@ import struct
 import time
 import uuid
 import zlib
-from collections import deque
 
 import ai_assist
 from .room_materials import palette, material_notes
@@ -778,7 +777,7 @@ def _encode_png_rgba(rgba) -> bytes:
     return PNG_MAGIC + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(bytes(raw), 6)) + chunk(b"IEND", b"")
 
 
-def remove_standee_background(data: bytes, *, tolerance: int = 34) -> tuple[bytes, bool]:
+def remove_standee_background(data: bytes, *, tolerance: int = 34, pose: str = "") -> tuple[bytes, bool]:
     """用四角采样 + 边缘泛洪移除纯色/浅底背景并紧裁留白；失败时原样返回 (data, False)。"""
     rgba = _decode_png_rgba(data)
     if rgba is None:
@@ -798,47 +797,58 @@ def remove_standee_background(data: bytes, *, tolerance: int = 34) -> tuple[byte
             rgba = rgba[y0:y1, x0:x1]
         return _encode_png_rgba(rgba), True
 
-    # 从四条边采样背景主色，仅允许从图像边缘连通的近背景像素被抠除，保护人物内部白色衣物！
-    # 先降采样做泛洪判断提速，再回映到全分辨率
-    step = max(1, max(h, w) // 512)
-    small = rgba[::step, ::step, :3].astype(np.int16)
-    sh, sw, _ = small.shape
-    border = np.concatenate([small[0, :], small[-1, :], small[:, 0], small[:, -1]], axis=0)
-    bg = np.median(border, axis=0)
-    dist = np.abs(small - bg).max(axis=2)
-    is_cand = dist <= tolerance
-    visited = np.zeros((sh, sw), dtype=bool)
-    q = deque()
-    for x in range(sw):
-        if is_cand[0, x]:
-            visited[0, x] = True
-            q.append((0, x))
-        if is_cand[sh - 1, x] and not visited[sh - 1, x]:
-            visited[sh - 1, x] = True
-            q.append((sh - 1, x))
-    for y in range(sh):
-        if is_cand[y, 0] and not visited[y, 0]:
-            visited[y, 0] = True
-            q.append((y, 0))
-        if is_cand[y, sw - 1] and not visited[y, sw - 1]:
-            visited[y, sw - 1] = True
-            q.append((y, sw - 1))
-    while q:
-        cy, cx = q.popleft()
-        for ny, nx in ((cy - 1, cx), (cy + 1, cx), (cy, cx - 1), (cy, cx + 1)):
-            if 0 <= ny < sh and 0 <= nx < sw and not visited[ny, nx] and is_cand[ny, nx]:
-                visited[ny, nx] = True
-                q.append((ny, nx))
-
-    bg_ratio = float(visited.mean())
-    if bg_ratio < 0.06 or bg_ratio > 0.96:
+    # 在原分辨率按水平连续区段做连通域，避免缩小再放大切穿细小轮廓。
+    rgb = rgba[:, :, :3].astype(np.int16)
+    border = np.concatenate([rgb[0], rgb[-1], rgb[:, 0], rgb[:, -1]])
+    bg = np.median(border, axis=0).astype(np.int16)
+    noise = np.percentile(np.abs(border-bg).max(axis=1), 95)
+    tolerance = min(tolerance, max(9, int(noise)+6))
+    near_dist = np.abs(rgb-bg).max(axis=2)
+    candidate = near_dist <= tolerance
+    full_mask = np.zeros((h, w), dtype=bool)
+    # 沿边缘去除背景；坐姿双腿闭合时，中下部也可能有狭长的独立背景缝隙。
+    seeds = np.zeros_like(candidate)
+    seeds[0] = seeds[-1] = True
+    seeds[:, 0] = seeds[:, -1] = True
+    check_gap = pose in ("sit", "lean", "stand") and min(w, h) >= 180
+    if check_gap:
+        seeds[int(.56*h):int(.92*h):8, int(.15*w):int(.85*w):8] = True
+    for y, x in zip(*np.where(seeds & candidate)):
+        if not candidate[y, x]:
+            continue
+        stack, runs = [(y, x)], []
+        x0 = x1 = x
+        y0 = y1 = y
+        while stack:
+            cy, cx = stack.pop()
+            row = candidate[cy]
+            if not row[cx]:
+                continue
+            before, after = row[:cx+1], row[cx:]
+            left = 0 if before.all() else cx + 1 - np.argmax(~before[::-1])
+            right = w if after.all() else cx + np.argmax(~after)
+            row[left:right] = False
+            runs.append((cy, left, right))
+            x0, x1 = min(x0, left), max(x1, right)
+            y0, y1 = min(y0, cy), max(y1, cy)
+            for ny in (cy-1, cy+1):
+                if 0 <= ny < h:
+                    stripe = candidate[ny, left:right]
+                    if stripe[0]:
+                        stack.append((ny, left))
+                    stack.extend((ny, left+i+1) for i in np.flatnonzero(stripe[1:] & ~stripe[:-1]))
+        edge_region = x0 == 0 or x1 == w or y0 == 0 or y1 == h-1
+        gap = (check_gap and y0 > .51*h and y1 > .76*h and y1-y0 > .075*h
+               and y1-y0 > 1.6*(x1-x0) and x1-x0 < .16*w)
+        if edge_region or gap:
+            for cy, left, right in runs:
+                full_mask[cy,left:right] = True
+    if not .06 <= float(full_mask.mean()) <= .96:
         return data, False
 
-    full_mask = np.repeat(np.repeat(visited, step, axis=0), step, axis=1)[:h, :w]
     out = rgba.copy()
     # 边缘柔化 1px：与背景接近且紧邻透明区的像素半透明过渡
     out[full_mask, 3] = 0
-    near_dist = np.abs(out[:, :, :3].astype(np.int16) - bg).max(axis=2)
     edge = (~full_mask) & (near_dist <= tolerance + 16)
     edge_nbr = np.zeros((h, w), dtype=bool)
     edge_nbr[1:, :] |= full_mask[:-1, :]

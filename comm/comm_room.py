@@ -751,6 +751,21 @@ def _complete_space(items, previous=()):
     return items
 
 
+def _inherit_furniture(row, previous):
+    """复检仅修正坐标时保留实例、交互点和形状。显式新 ID 不继承旧同名家具。"""
+    if not isinstance(row, dict):
+        return row
+    key = "id" if row.get("id") else "token"
+    matches = [item for item in previous if item.get(key) and item[key] == row.get(key)]
+    if len(matches) != 1:
+        return row
+    old = matches[0]
+    result = {**old, **row}
+    if old.get("space") and result.get("kind") == "custom":
+        result["space"] = {**old["space"], **(row["space"] if isinstance(row.get("space"), dict) else {})}
+    return result
+
+
 def normalize_layout(raw_layout, room: dict, *, persisted=False) -> dict:
     """校验并补全平台无关 2D layout；缺失或全部非法时回退自动派生。"""
     from .room_materials import palette
@@ -789,6 +804,7 @@ def normalize_layout(raw_layout, room: dict, *, persisted=False) -> dict:
         tok = fac["token"]
         if tok in seen_tokens:
             continue
+        row = _inherit_furniture(dict(row, token=tok), previous)
         fallback = derived_by_tok.get(tok) or {}
         action = str(fac.get("action") or "custom")
         kind = str(row.get("kind") or "").strip().lower()
@@ -4603,13 +4619,8 @@ def parse_generated_room(reply_text: str, fallback_theme: str = "自定义场景
         if isinstance(obj["layout"].get("colors"),dict):
             colors.update(obj["layout"]["colors"])
         obj["layout"]["colors"] = colors
-        old_specs = {it["token"]:it["space"] for it in previous.get("layout", {}).get("items", []) if it.get("space")}
-        for row in obj["layout"]["items"]:
-            if isinstance(row,dict) and isinstance(row.get("token"),str) and row["token"] in old_specs:
-                original = old_specs[row["token"]]
-                supplied = row.get("space")
-                row["space"] = {**original, **supplied} if isinstance(supplied,dict) else original
-                row.setdefault("kind","custom")
+        obj["layout"]["items"] = [_inherit_furniture(row, old_layout.get("items", []))
+                                   for row in obj["layout"]["items"]]
     room = normalize_room(obj)
     room["wardrobe_supplied"] = wardrobe_supplied
     room["layout_supplied"] = layout_supplied
@@ -4639,7 +4650,7 @@ def build_room_review_prompt(theme: str, desc: str, room: dict, *, is_renovate: 
         "5. 若 ok=true 且没有明显瑕疵（score>=8），可省略 layout；若 ok=false，必须给出修正后的完整 layout，且 token 须保留当前 facilities 中全部已有设施。"
     )
     from .room_space import PROTOCOL
-    system += PROTOCOL
+    system += PROTOCOL + "复检只调整布局，保留每件家具原有的 id、kind、space、capabilities 和 slots；不得重编号。"
     action_lbl = "装修" if is_renovate else "新建"
     facs = [{"token": f.get("token"), "label": f.get("label"), "action": f.get("action")}
             for f in (room.get("facilities") or []) if isinstance(f, dict)]

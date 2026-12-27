@@ -106,10 +106,11 @@ def point(item, slot_id):
     if not slot:
         return None
     u, v = slot['anchor']
-    dx, dy = (u - .5) * item['w'], (v - .5) * item['h']
-    for _ in range(item.get('rot', 0) // 90):
-        dx, dy = -dy, dx
-    return round(item['x'] + dx, 5), round(item['y'] + dy, 5)
+    # 投影器在固定占地内旋转局部坐标，先旋转再乘宽高，长条座面也不会越界。
+    from .room_perspective import furniture_direction
+    fx, fy = furniture_direction(item)
+    dx, dy = (u - .5) * fy + (v - .5) * fx, (v - .5) * fy - (u - .5) * fx
+    return round(item['x'] + dx * item['w'], 5), round(item['y'] + dy * item['h'], 5)
 
 
 def _find(room, fid):
