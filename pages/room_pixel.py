@@ -28,21 +28,45 @@ const RoomPixel = (() => {
     charlotte:'hairpin glasses shirt cardigan tie skirt tights shoes',
     gemina:'hairpin headphones tee cardigan skirt socks sneakers bracelet'
   };
+  const basic=['#344054','#50627a','#647d91'];
+  function userStyle(look){
+    const layers=new Set(look.layers??['forest_shirt','forest_cardigan','forest_pants','forest_shoes','forest_bag','forest_watch']);
+    const aliases={nav_glasses:'glasses',nav_clip:'clip',forest_bag:'bag',knight_tie:'tie',
+      nav_watch:'watch',forest_watch:'watch',nav_shoes:'sneakers',forest_shoes:'shoes',brown_leather_shoes:'shoes'};
+    for(const k of layers)if(aliases[k])layers.add(aliases[k]);
+    const has=k=>layers.has(k);
+    const inner=has('nav_shirt')?['#8696ab','#b2c6d9','#deebf4']:
+      has('knight_shirt')||has('forest_shirt')?['#b19785','#eee0c8','#fff7e4']:
+      has('forest_tee')||has('nav_tee')?['#aaafb7','#e0e1df','#fafafa']:['#46677e','#6490a3','#99c5ce'];
+    const outer=has('nav_jacket')?['#242735','#414753','#667484']:
+      has('knight_coat')?['#372630','#553e39','#836052']:null;
+    const middle=has('forest_cardigan')?['#492934','#75433a','#aa7051']:
+      has('knight_vest')?['#34313e','#534e5a','#827c88']:null;
+    const knit=outer||middle||inner;
+    const skirt=has('forest_pants')?['#302830','#4e4242','#766157']:
+      has('knight_pants')?['#212230','#393945','#62606e']:
+      has('nav_pants')?['#252834','#434855','#727884']:basic;
+    const sock=has('forest_socks')?'#503431':has('nav_socks')?'#404451':has('white_socks')?'#fffafa':'#ffdec2';
+    return {has,inner,middle,outer,knit,skirt,sock,sleeve:outer||(has('forest_cardigan')?middle:inner),
+      shoe:has('nav_shoes')?'#9998a4':has('forest_shoes')?'#422729':'#754636',
+      bag:'#be9662',watch:has('nav_watch')?'#53606f':'#d6c7b2',expression:look.expression||'neutral'};
+  }
   function style(model,look={}){
+    if(model==='user')return userStyle(look);
     const silver=model==='charlotte', twin=model==='gemina';
-    const layers=model==='user'?['shoes','tights']:look.layers??(samples[model]||'').split(' ');
+    const layers=look.layers??(samples[model]||'').split(' ');
     const has=k=>layers.includes(k), coat=has('cardigan');
     const shades=silver?['#625b85','#8984ac','#b1aed2','#dcdaef','#fafaff']:
       twin?['#343068','#474995','#5b5bbb','#8185ef','#adaaff']:
       ['#703436','#aa4932','#d76537','#ec8247','#ffa965'];
-    const knit=model==='user'?['#46677e','#6490a3','#99c5ce']:
-      !coat?(has('tee')||has('shirt')?['#bdab9c','#ede2d8','#fffaf1']:['#495264','#687890','#94acc1']):
+    const knit=!coat?(has('tee')||has('shirt')?['#bdab9c','#ede2d8','#fffaf1']:['#495264','#687890','#94acc1']):
       silver?['#77628c','#ae97bf','#dbc4e3']:twin?['#5968ab','#88ade9','#badcfa']:
       ['#b48365','#eaca9e','#fff1d7'];
-    const skirt=!has('skirt')?['#344054','#50627a','#647d91']:
+    const skirt=!has('skirt')?basic:
       silver?['#544e6e','#817994','#a89fb6']:twin?['#1b2148','#303768','#535f96']:
       ['#805034','#b77c51','#e4ad73'];
-    return {has,silver,twin,shades,knit,skirt,expression:look.expression||'neutral',
+    return {has,silver,twin,shades,knit,skirt,sleeve:knit,expression:look.expression||'neutral',
+      bag:twin?'#242949':silver?'#644578':'#6b3831',watch:twin?'#6047a5':'#efb870',
       shoe:has('sneakers')?'#505db7':has('shoes')?'#623837':'#84788a',
       sock:has('tights')?(silver?'#ede8f3':'#523444'):has('socks')?'#ebeffd':'#ffdec2'};
   }
@@ -66,8 +90,8 @@ const RoomPixel = (() => {
     const stride=walk?[0,4,6,4,0,-4,-6,-4][i]:0;
     const swing=walk?[0,1,2,1,0,-1,-2,-1][i]:0;
     const bob=walk?[0,1,1,1,0,1,1,1][i]:i===2?1:0;
-    const {has,silver,twin,shades,knit,skirt,expression,shoe,sock}=style(model,look);
-    const [dark,shadow,red,hair,glow]=shades,[tan,cream,ivory]=knit;
+    const {has,silver,twin,shades,knit,skirt,expression,shoe,sock,inner,middle,outer,bag,watch,sleeve}=style(model,look);
+    const [dark,shadow,red,hair,glow]=shades||[],[tan,cream,ivory]=knit;
     const ink=silver||twin?'#332945':'#402334',gold='#ffda91',skin='#ffdec2',
           peach='#ed9979',black='#302434',white='#fffafa';
     let dy=0;
@@ -107,10 +131,18 @@ const RoomPixel = (() => {
       const d=side*stride*s, x=(profile?2:5)*s+d, z=side*s*(back?1:-1);
       const lift=walk?Math.max(0,s*[4,2,0,0,-4,-2,0,0][i]):0;
       const y=91+z-lift+Math.round((back?-1:1)*s*stride/(straight?2:3));
-      line(ink,4*s-3,62,x-3,y-6,7);
-      line(twin?skin:sock,4*s-2,63,x-2,y-5,5);
-      if(has('socks'))line(sock,Math.round((4*s+x*3)/4)-2,y-12,x-2,y-5,5);
-      if(has('tights'))line(silver?'#fffafa':'#755055',4*s-2,68,x-2,y-5,2);
+      if(!has('skirt')){
+        line(ink,5*s-5,58,x-5,y-11,10);
+        line(skirt[1],5*s-4,59,x-4,y-11,8);
+        line(skirt[2],5*s-3,62,x-3,y-11,2);
+        box(skirt[0],x-4,y-5,8,2);
+        if(has('nav_pants'))box(skirt[0],5*s-3,68,7,4);
+      }else{
+        line(ink,4*s-3,62,x-3,y-6,7);
+        line(has('tights')?sock:skin,4*s-2,63,x-2,y-5,5);
+        if(has('socks'))line(sock,Math.round((4*s+x*3)/4)-2,y-12,x-2,y-5,5);
+        if(has('tights'))line(silver?'#fffafa':'#755055',4*s-2,68,x-2,y-5,2);
+      }
       oval(ink,x+side,y,5,3); oval(shoe,x+side,y,4,2);
       if(has('sneakers')){box(white,x+side-4,y+1,9,2);box(white,x-2,y-2,5);}
       if(has('shoes')){box('#b87a50',x-3,y-2,6);box(cream,x-2,y-2,2);
@@ -120,29 +152,57 @@ const RoomPixel = (() => {
     }
     const feet=[leg(-1),leg(1)];
     dy=bob;
+    if(!has('skirt')){
+      oval(ink,0,57,11,8);oval(skirt[1],0,57,10,7);box(skirt[0],-10,55,21,3);
+    }
     if(model==='user'){
-      // 中性占位有独立衣装和轮廓，不借用人设图层。
       const palms={};
-      for(const s of [farArm,-farArm]){
+      function userArm(s){
         const a=(profile?8:15)*s-side*stride*s;
-        line(ink,9*s-4,34,a-4,49,9);line('#46677e',9*s-3,34,a-3,49,7);
-        line('#8cb4bb',9*s-2,34,a-2,49,3);
+        line(ink,9*s-4,34,a-4,49,9);line(sleeve[1],9*s-3,34,a-3,49,7);
+        line(sleeve[2],9*s-2,34,a-2,49,3);box(sleeve[0],a-4,52,9,3);
+        if(s===nearHand&&has('watch')){box(black,a-4,53,9,3);box(watch,a-2,52,5,5);box(white,a-1,53,2);}
         oval(ink,a,58,3,4);oval(skin,a,58,2,3);
         palms[s===nearHand?'left':'right']=[48+a,74+dy];
       }
-      oval(ink,0,59,11,8);oval('#304054',0,59,10,7);
-      oval(ink,0,44,12,16);box(ink,-11,40,23,21);
-      oval('#5d8194',0,44,11,15);box('#5d8194',-10,40,21,19);
-      box('#304054',-10,56,21,3); box('#7ca1b0',-9,41,3,15);
-      if(!back){box('#cce2dd',side*3,35,1,21);box(gold,side*3-1,42,3,3);}
-      oval(ink,0,34,11,5);oval('#a5cdc5',0,34,10,4);
+      userArm(farArm);
+      oval(ink,0,44,12,16);box(ink,-11,40,23,19);
+      oval(cream,0,44,11,15);box(cream,-10,40,21,17);
+      box(tan,-10,55,21,3);box(ivory,-9,40,2,14);
+      const mid=side*(profile?5:2);
+      if(!back){
+        if(outer&&!has('closed'))box((middle||inner)[1],mid-4,33,9,22);
+        if(middle){
+          for(let j=0;j<11;j++){
+            const w=5-Math.floor(j/2);box(inner[1],mid-w,33+j,2*w+1);
+            for(const s of [-1,1])box(middle[2],mid+s*w,33+j,2);
+          }
+        }
+        if(has('tie')){box('#645476',mid-1,34,3,middle?9:17);box('#ac99c0',mid-2,34,5,3);}
+        if(!has('tie'))for(let k=39;k<55;k+=5)box(has('closed')?ivory:tan,mid,k,2,2);
+        if(has('closed')){box(tan,mid-1,32,2,23);box(ivory,mid,34,2,4);}
+        if(has('clip')){box('#cedde8',mid+5,38,2,7);box(white,mid+3,40,6,2);}
+      }
+      if(has('bag')){
+        const b=back?-1:1;
+        line(ink,-b*9-1,33,b*12-1,55,4);line(bag,-b*9,33,b*12,55,2);
+        box(ink,b*13-8,54,17,14);box(bag,b*13-7,55,15,12);
+        box('#835839',b*13-7,60,15,2);box(gold,b*13-1,59,3,4);
+      }
+      userArm(-farArm);
       oval(ink,0,17,16,16);oval('#393245',0,16,15,14);oval('#52445a',-2,12,12,9);
       if(!back){
         oval(peach,face,23,profile?9:11,9);oval(skin,face,23,profile?8:10,8);
         for(const s of eyes){
           const ex=profile?side*11:face+s*5;
-          box(ink,ex-2,21,4,!walk&&i===3?1:5);
-          if(walk||i!==3)box(white,ex-1,22);
+          const blink=expression==='sleep'||(!walk&&i===3);
+          box(ink,ex-2,21,4,blink?1:5);
+          if(!blink)box(white,ex-1,22);
+          if(has('glasses')){
+            box('#697584',ex-4,20,9);box('#697584',ex-4,26,9);
+            for(const e of [-4,4])box('#697584',ex+e,20,1,7);
+            box(white,ex-3,21,2);if(!profile)box('#697584',face-1,22,3);
+          }
         }
         box(tan,face+side*(profile?6:1)-1,28,2);
         for(let a=-2;a<3;a++)line('#393245',a*5-3,10,a*5+side*3-3,12+Math.abs(a)*2,6);
@@ -155,7 +215,7 @@ const RoomPixel = (() => {
     }
     if(!back)locks();
     // 格裙的褶线随裙摆展开，不随人体翻转。
-    const length=has('skirt')?(silver?37:twin?20:25):29;
+    const length=has('skirt')?(silver?37:twin?20:25):0;
     for(let k=0;k<length;k++){
       const w=10+Math.floor(k*8/length), y=47+k;
       for(let a=-w;a<=w;a++){
@@ -164,7 +224,7 @@ const RoomPixel = (() => {
         let c=band<2?'#875038':band===2?'#b77a4f':'#cc9058';
         if(row===1||row===2)c=band<2?'#5a3332':'#99613e';
         if(row===4||band===4)c=band<2?'#b77b52':'#ecbc80';
-        if(silver||twin||!has('skirt'))c=skirt[band===0?0:band===2?2:1];
+        if(silver||twin)c=skirt[band===0?0:band===2?2:1];
         if(Math.abs(a)===w||k===length-1)c=ink;
         box(c,a+swing,y+v-k);
       }
@@ -177,7 +237,7 @@ const RoomPixel = (() => {
       line(cream,s*9-4,33,x-4,y-10,7);
       line(ivory,s*9-3,33,x-3,y-11,4);
       oval(ink,x,y,3,4);oval(peach,x,y,2,3);box(skin,x-2,y-3,4,5);
-      box(shoe,x-5,y-7,10,5);box(cream,x-4,y-7,8,4);
+      box(ink,x-5,y-7,10,5);box(cream,x-4,y-7,8,4);
       for(let a=-3;a<=3;a+=3)box(ivory,x+a,y-7,1,3);
       if(s===nearHand){
         if(has('watch')){box(black,x-4,y-5,8,2);box(gold,x-1,y-6,3,3);}
@@ -190,7 +250,8 @@ const RoomPixel = (() => {
     box(tan,-10,34,21,20);box(cream,-10,34,19,18);
     const mid=side*(profile?6:3);
     if(!back){
-      if(has('shirt')||has('tee'))box(white,mid-4,32,9,15);box(shoe,mid-4,47,9,4);
+      if(has('shirt')||has('tee'))box(white,mid-4,32,9,15);
+      box(skirt[0],mid-4,47,9,4);
       box(gold,mid-1,48,3,2);
       for(const s of [-1,1]){
         line(ivory,mid+s*5-1,33,mid+s*5-1,52,3);
@@ -208,7 +269,7 @@ const RoomPixel = (() => {
       }
     }
     if(has('bag')){
-      const b=back?-1:1, c=twin?'#242949':silver?'#644578':'#6b3831';
+      const b=back?-1:1, c=bag;
       line(ink,-b*9,33,b*12,56,4);line(c,-b*9+1,33,b*12+1,56,2);
       box(ink,b*13-7,51,15,14);box(c,b*13-6,52,13,12);
       box(tan,b*13-6,56,13);box(gold,b*13-1,55,3,4);
@@ -327,7 +388,7 @@ const RoomPixel = (() => {
   function supported(actor,boxes,iso,projection,depth){
     const pose=actor.pixelPose, model=actor.pixelModel, dark='#342638';
     const look=pose.appearance||{};
-    const {has,knit,shades,skirt,sock,shoe,silver,twin}=style(model,look);
+    const {has,knit,shades,skirt,sock,shoe,silver,twin,inner,middle,outer,sleeve,watch,bag}=style(model,look);
     const [,cloth,light]=knit;
     const size=192,o=size/2,base=iso(...pose.anchor.slice(0,2),pose.anchor[2]*projection.pixelsPerMetre);
     const env=depth(boxes,base[0]-projection.ox-o,base[1]-projection.oy-o,size,size,1);
@@ -365,33 +426,45 @@ const RoomPixel = (() => {
     if(!rear)hair();
     for(const s of sides){
       const knee=pts[s+'_knee'],ankle=pts[s+'_ankle'];
-      tube(knee,ankle,4,sock);tube(ankle,pts[s+'_toe'],4,has('shoes')||has('sneakers')?shoe:sock);
-      tube(hip,knee,6,model==='user'?'#384459':skirt[1]);
+      const lower=has('skirt')?(has('tights')?sock:'#ffdec2'):skirt[1];
+      tube(knee,ankle,has('skirt')?4:5,lower);
+      if(has('socks'))tube(blend(knee,ankle,.68),ankle,4,sock);
+      tube(ankle,pts[s+'_toe'],4,has('shoes')||has('sneakers')?shoe:sock);
+      tube(hip,knee,6,skirt[1]);
     }
-    if(model!=='user'){
+    if(has('skirt')){
       for(let k=0;k<16;k++){
         const edge=blend(pts.left_knee,pts.right_knee,k/15);
         for(let j=0;j<=18;j++)dab(blend(hip,edge,j/18),3,
           skirt[k%5===0||(!silver&&!twin&&j%6===0)?0:j%6===1?2:1]);
-        if(silver&&has('skirt')){
+        if(silver){
           const hem=blend(pts.left_ankle,pts.right_ankle,k/15);
           for(let j=0;j<10;j++)dab(blend(edge,hem,j/15),3,skirt[k%4===0?0:1]);
         }
       }
     }
     tube(hip,chest,11,cloth);tube(chest,blend(chest,head,.52),9,light);
-    if(!rear&&!has('closed'))tube(blend(hip,chest,.35),blend(chest,head,.36),2,model==='user'?light:'#fff3df');
+    if(!rear){
+      const inset=outer&&!has('closed')?(middle||inner)[1]:middle?inner[1]:light;
+      tube(blend(hip,chest,middle ? .65 : .35),blend(chest,head,.36),3,
+        has('closed')?knit[0]:model==='user'?inset:'#fff3df');
+      if(has('clip'))dab(blend(chest,pts.right_shoulder,.6),2,'#dbe6f2');
+      if(has('bow')||has('tie'))dab(chest,3,model==='user'?'#9380a4':dark);
+    }
     if(has('bag')){
       tube(pts.right_shoulder,hip,2,dark);
-      dab([hip[0]+(rear?-11:11),hip[1],hip[2]],7,twin?'#242949':silver?'#644578':'#6b3831');
+      const pouch=[hip[0]+(rear?-11:11),hip[1],hip[2]];
+      dab(pouch,8,dark);dab(pouch,7,bag);
+      const [x,y,z]=pouch;
+      for(let dx=-6;dx<=6;dx++)dab([x+dx,y,z],1,dark);
+      dab(pouch,2,'#ffda91');
     }
     if(has('headphones'))for(const s of sides)dab(blend(chest,pts[s+'_shoulder'],.65),4,'#b5b5d3');
-    if(has('bow')||has('tie'))dab(chest,3,dark);
     for(const s of sides){
       const a=pts[s+'_shoulder'],b=pts[s+'_palm'],elbow=blend(a,b,.5);
       elbow[1]+=6;
-      tube(a,elbow,5,cloth);tube(elbow,b,4,light);
-      if(s==='left'&&(has('watch')||has('bracelet')))dab(blend(b,elbow,.3),4,twin?'#6047a5':'#efb870');
+      tube(a,elbow,5,sleeve[1]);tube(elbow,b,4,sleeve[2]);
+      if(s==='left'&&(has('watch')||has('bracelet')))dab(blend(b,elbow,.3),4,watch);
       dab(b,3,dark);dab(b,2,'#ffdab8');
     }
     if(rear)hair();
@@ -439,16 +512,22 @@ const RoomPixel = (() => {
     }
     return f.held.url;
   }
+  // 方向和持物不是步态。重绘同一节点时沿用步钟，不延后下一次落脚。
+  const gait=new WeakMap();
   function play(node,dir,walking=false,model='claudia',props=[],look={}) {
     let step=0,timer;
+    const prev=gait.get(node);
+    const start=walking&&prev?.model===model?prev.start:performance.now();
+    if(walking)gait.set(node,{start,model});else gait.delete(node);
     const still=matchMedia('(prefers-reduced-motion: reduce)').matches;
     function paint(){
-      const f=frame(dir,walking?'walk':'idle',step++,model,look);
+      const elapsed=Math.max(0,performance.now()-start);
+      const f=frame(dir,walking?'walk':'idle',walking&&!still?Math.floor(elapsed/100):step++,model,look);
       const url=withProps(f,props);
       node.setAttribute(node.tagName.toLowerCase()==='image'?'href':'src',url);
       if(!still)timer=setTimeout(()=>{
         if(node.isConnected && !node.closest('#modalMask:not(.open)'))paint();
-      },f.duration);
+      },walking?f.duration-elapsed%f.duration:f.duration);
     }
     paint();
     return ()=>clearTimeout(timer);

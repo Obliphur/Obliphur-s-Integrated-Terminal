@@ -1452,6 +1452,25 @@ for(const m of ['claudia','charlotte','gemina']){
   assert.equal(sample(m,[]).flower,null);
 }
 assert.equal(new Set(['claudia','charlotte','gemina'].map(m=>sample(m,[]).url)).size,3);
+for(const m of ['claudia','charlotte','gemina']){
+  const hem=f=>f.url.split(',').slice(96*80+32,96*80+64).map(Number).filter(Boolean).length;
+  assert(hem(sample(m,['skirt']))>hem(sample(m,[])));
+}
+for(const layer of ['forest_watch','forest_bag','nav_clip','nav_glasses','knight_tie','knight_vest',
+                    'forest_pants','nav_pants','knight_pants','white_socks','forest_shoes','nav_shoes']){
+  assert.notEqual(sample('user',[layer]).url,sample('user',[]).url,layer);
+}
+const clock={now:()=>time};let time=0,delay=0;
+Object.defineProperty(global,'performance',{value:clock});
+global.matchMedia=()=>({matches:false});global.setTimeout=(_,ms)=>{delay=ms};
+const sprite={tagName:'image',setAttribute(k,v){this.url=v}};
+RoomPixel.play(sprite,'sw',true,'user')();time=260;
+RoomPixel.play(sprite,'e',true,'user')();
+assert.equal(sprite.url,RoomPixel.frame('e','walk',2,'user').url);
+assert.equal(delay,40);
+RoomPixel.play(sprite,'e',false,'user')();time=390;
+RoomPixel.play(sprite,'w',true,'user')();
+assert.equal(sprite.url,RoomPixel.frame('w','walk',0,'user').url);
 const tone=RoomPixel.lighting;
 assert.equal(new Set(['dawn','day','dusk','night'].map(t=>tone(t,'off',[],0,0))).size,4);
 const lights=[{x:.3,y:.3,level:2}];
@@ -1905,7 +1924,21 @@ def check_daily_appearance():
             assert 'bag' not in appearance(actor, stripped)['layers']
             assert appearance(actor, {}, '睡觉')['missing']
             assert appearance(actor, {}, '睡觉')['expression'] == 'sleep'
-        assert appearance('user', before)['model'] == 'user'
+        from comm.comm_wardrobe import preset_outfits
+        forest, knight, nav = (p['outfit'] for p in preset_outfits('user'))
+        for suit, feature in [(forest, 'forest_bag'), (knight, 'knight_coat'), (nav, 'nav_glasses')]:
+            look = appearance('user', suit)
+            assert look['model'] == 'user' and not look['missing'] and feature in look['layers']
+            assert not {'forest_score_folder', 'nav_thermos', 'white_socks'}.intersection(look['layers'])
+        assert 'knight_tie' not in appearance('user', knight)['layers']
+        for outfit, key in ((knight, 'knight_tie'), (nav, 'nav_shirt')):
+            assert 'closed' in appearance('user', outfit)['layers']
+            next(x for x in outfit['body'] if x['id'].endswith(('_coat', '_jacket')))['closure'] = 'open'
+            layers = appearance('user', outfit)['layers']
+            assert 'closed' not in layers and key in layers
+        forest['feet'] = forest['feet'][:1]
+        assert 'forest_socks' in appearance('user', forest)['layers']
+        assert appearance('user', {})['missing'] and appearance('user', {})['layers'] == []
         assert appearance('custom.txt', before) is None
 
 
