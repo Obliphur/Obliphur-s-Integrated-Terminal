@@ -415,8 +415,57 @@ def check_room_objects():
         assert not RoomStore(tmp).seats
 
 
+def check_object_page():
+    """离线走页面入口；发送方不能代接收方同意。"""
+    from comm.room_objects import menu
+    with tempfile.TemporaryDirectory() as tmp:
+        store = RoomStore(tmp)
+        me, other, rid = 'user', 'Claudia.txt', 'my_home'
+        store.sync_personas([(other, 'Claudia')])
+        store.occupants[other] = rid
+        store.positions[other] = store.position_of(me)
+        page = object.__new__(RoomPage)
+        page.store = store
+        page.comm = MagicMock()
+        page.comm.profile.return_value = {'kind': 'test'}
+        page.comm.persona_system_for.return_value = '测试'
+        page._room_log_generation = 0
+        page._destroyed = False
+        page._notify_room_action_change = MagicMock()
+        page.refresh = MagicMock()
+        page._build_web_state = lambda: {'objects': menu(store, me, rid, {})}
+        scheduled = []
+        page._schedule_ui = scheduled.append
+
+        def send(action, **fields):
+            return page._handle_web_action(dict(type='object_action', action=action, **fields))
+
+        assert send('create', template='book', name='秋日', request_id='book1')['ok']
+        assert send('create', template='book', name='秋日', request_id='book1')['ok']
+        assert len(store.objects) == 1
+        key = next(iter(store.objects))
+        assert send('take', item_id=key)['state']['objects']['items'][0]['state'] == 'in_hand'
+        assert send('drop', item_id=key, expected_revision=-1)['code'] == 'STALE_STATE'
+        with patch('pages.room_page.ai_assist.check_profile'), patch('pages.room_page.toast.warn'), \
+                patch('pages.room_page.threading.Thread') as worker:
+            worker.side_effect = lambda target, **_: SimpleNamespace(start=target)
+            for accept, stale in ((False, False), (True, True), (True, False)):
+                page.comm.chat_fn.return_value = json.dumps({'accept': accept})
+                result = send('give', item_id=key, target_id=other, confirm=True, actor_id=other)
+                assert result['code'] == 'CONSENT_REQUIRED'
+                assert store.objects[key]['location']['holder'] == me
+                if stale:
+                    store.save()
+                scheduled.pop()()
+                expected = other if accept and not stale else me
+                assert store.objects[key]['location']['holder'] == expected
+        assert not page._build_web_state()['objects']['items']
+        assert RoomStore(tmp).objects[key]['location']['holder'] == other
+
+
 def main():
     check_room_navigation()
+    check_object_page()
     check_room_objects()
     check_room_migration()
     check_dressing_layers()

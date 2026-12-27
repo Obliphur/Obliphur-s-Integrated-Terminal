@@ -1,4 +1,5 @@
 """小屋通用实物与操作点。实物只引用稳定位置，不保存重复的世界坐标。"""
+import uuid
 from .room_actions import Rejected
 from .room_dressing import hands
 from .room_space import number, poses
@@ -44,8 +45,59 @@ def capabilities(item, row):
         item.update(capabilities=allowed, slots=slots)
 
 
+def operations(item):
+    """旧家具按原几何提供基础操作点，不向存档写回推断结果。"""
+    if not item or item.get('slots'):
+        return item
+    kind = item.get('kind')
+    geometry = item.get('space', {}).get('geometry')
+    if kind in ('desk', 'table') or geometry == 'table':
+        default = 'support'
+    elif kind in ('cabinet', 'bookshelf'):
+        default = 'contain'
+    elif 'sit' in poses(item):
+        default = 'seat'
+    else:
+        return item
+    result = dict(item)
+    capabilities(result, dict(capabilities=[default]))
+    return result
+
+
+def menu(store, actor, rid, names):
+    pos = store.position_of(actor)
+    rows, nearby = [], []
+    for raw in store.rooms[rid].get('layout', {}).get('items', []):
+        item = operations(raw)
+        if not item.get('slots'):
+            continue
+        slots = []
+        for x in item['slots']:
+            sid, fid = x['id'], item['id']
+            slot = dict(id=sid, type=x['type'])
+            if x['type'] == 'seat':
+                slot['busy'] = any(v['room_id'] == rid and v['furniture_id'] == fid and v['slot_id'] == sid
+                                   and seat_point(store, a) for a, v in store.seats.items())
+            if x['type'] == 'switch':
+                slot['on'] = store.switches.get(rid, {}).get(fid, {}).get(sid, False)
+            slots.append(slot)
+        nearby.append(dict(id=item['id'], label=item['label'], token=item['token'], slots=slots,
+                           near=item['label'] == pos))
+    for key, obj in store.objects.items():
+        try:
+            reachable(store, actor, rid, key)
+        except Rejected:
+            continue
+        loc = obj['location']
+        rows.append(dict(id=key, name=obj['name'], state=loc['state'], container=bool(obj.get('capacity')),
+                         slot=loc.get('slot_id', ''), inside=loc.get('container_id', '')))
+    people = [dict(id=a, name=names.get(a, a)) for a in store.occupants_in(rid)
+              if a != actor and store.position_of(a) == pos]
+    return dict(position=pos, items=rows, furniture=nearby, people=people, seated=bool(seat_point(store, actor)))
+
+
 def point(item, slot_id):
-    slot = next((x for x in item.get('slots', []) if x['id'] == slot_id), None)
+    slot = next((x for x in operations(item).get('slots', []) if x['id'] == slot_id), None)
     if not slot:
         return None
     u, v = slot['anchor']
@@ -57,7 +109,7 @@ def point(item, slot_id):
 
 def _find(room, fid):
     matches = [x for x in room.get('layout', {}).get('items', []) if x['id'] == fid]
-    return matches[0] if len(matches) == 1 else None
+    return operations(matches[0]) if len(matches) == 1 else None
 
 
 def seat_point(store, actor):
@@ -137,7 +189,18 @@ def plan(store, actor, rid, req, management):
     hand = str(req.get('hand') or '')
     pos = store.position_of(actor)
     change = dict(actor=actor, action=action, position=pos)
-    if action == 'stand':
+    if action == 'create' and management and actor == 'user':
+        template = str(req.get('template') or '')
+        name = str(req.get('name') or '').strip()[:60]
+        if not name or template not in ('book', 'box', 'item'):
+            raise Rejected('INVALID_ITEM', '请选择物品种类并填写名称')
+        key = 'obj_' + uuid.uuid4().hex
+        store.objects[key] = dict(id=key, template=template, name=name, owner=actor,
+                                  capacity=6 if template == 'box' else 0, hands=2 if template == 'box' else 1,
+                                  location=dict(state='carried', holder=actor))
+        change.update(item_id=key)
+        summary = '添置了一件随身物品'
+    elif action == 'stand':
         if not store.seats.pop(actor, None):
             return {}
         summary = '起身了'
