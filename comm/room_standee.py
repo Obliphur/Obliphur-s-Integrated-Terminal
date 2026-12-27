@@ -1,12 +1,12 @@
-"""立牌专用参考。局部坐标为角色的右向、前向、上向；不把房间缩略图当作人物样片。"""
+"""立牌专用参考。局部坐标为角色的左向、前向、上向；不把房间缩略图当作人物样片。"""
 import math
 
 from .room_body import _tone, book_panels
-from .room_perspective import furniture_direction
+from .room_rig import frame, joints, spine_angle
 from .comm_wardrobe import visible_items
 
 
-def guide_spec(store, actor, item, pose):
+def guide_spec(store, actor, item, pose, *, point=None, items=()):
     """在界面线程冻结参考所需数据。同一白塑料基底，用户无脸无发，人设保留造型。"""
     is_user = actor == 'user'
     layers = visible_items(store.outfit_of(actor))
@@ -16,19 +16,17 @@ def guide_spec(store, actor, item, pose):
             w in x['name'] for w in ('领带', '领结', '胸针', '工牌', '挂饰', '脚部覆盖'))]
         return _tone(items[-1]['name'], fallback) if items else fallback
 
-    facing = furniture_direction(item) if item else (0, 1)
-    if item and item.get('kind') == 'piano':
-        facing = tuple(-v for v in facing)
-    if pose == 'stand':
-        facing = (0, 1) if not item else tuple(-v for v in furniture_direction(item))
+    base = item or {}
+    point = point or (base.get('x', .5), base.get('y', .5), base.get('kind', 'center'))
+    rig = frame(item, pose, point, items)
     books = {}
     for obj in store.objects.values():
         loc = obj['location']
         if obj.get('template') == 'book' and loc.get('state') == 'in_hand' and loc.get('holder') == actor:
             books[loc['hands'][0]] = bool(loc.get('open'))
-    return dict(is_user=is_user, pose=pose, facing=facing, books=books,
+    return dict(is_user=is_user, **rig, books=books,
                 colors=(swatch('body', 0x54687A), swatch('lower_body', 0x424953), swatch('feet', 0x463632)),
-                piano=bool(item and item.get('kind') == 'piano'),
+                piano=rig.get('work', {}).get('kind') == 'piano' or bool(item and item.get('kind') == 'piano'),
                 occupied=[side for side in ('left', 'right') if store.hand_state(actor, side) == 'in_hand'])
 
 
@@ -38,10 +36,8 @@ def render_guide(spec, aspect=(3, 4), long_side=768):
     from .comm_visuals import _encode_png_rgba
     is_user = spec['is_user']
     pose = spec['pose']
-    stand = pose == 'stand'
-    flat = pose == 'lie'
-    extended = flat or pose == 'recline'
-    tilt = math.radians({'lean': 20, 'recline': 53, 'lie': 90}.get(pose, 0))
+    bones = {key: np.array(p) for key,p in joints(spec).items()}
+    tilt = spine_angle(pose)
     sin, cos = math.sin(tilt), math.cos(tilt)
     fx, fy = spec['facing']
     # 与 RoomScene 等距图同一相机：东南向西北俯视。
@@ -54,10 +50,6 @@ def render_guide(spec, aspect=(3, 4), long_side=768):
     white = 0xF7F8FB
     shirt, pants, shoes = spec['colors']
     v = lambda *p: np.array(p, dtype=float)
-    hip = .94 if stand else .5
-
-    def spine(h, side=0., forward=0.):
-        return v(side, forward*cos-h*sin, hip+h*cos+forward*sin)
 
     def oval(center, radii, color, axis=None):
         basis = np.eye(3)
@@ -75,35 +67,23 @@ def render_guide(spec, aspect=(3, 4), long_side=768):
         oval((start+end)/2, (width, depth or width, np.linalg.norm(axis)/2 + width*.52), color, axis)
 
     trunk = v(0,-sin,cos)
-    oval(spine(.035), (.178,.128,.132), pants, trunk)
-    oval(spine(.30), (.208,.144,.335), shirt, trunk)
-    oval(spine(.505), (.231,.13,.119), shirt, trunk)
-    oval(spine(.617), (.079,.079,.104), white, trunk)
-    oval(spine(.814), (.153,.157,.188), white, trunk)
+    oval(bones['pelvis'], (.178,.128,.132), pants, trunk)
+    oval(bones['chest'], (.208,.144,.335), shirt, trunk)
+    oval(bones['collar'], (.231,.13,.119), shirt, trunk)
+    oval(bones['neck'], (.079,.079,.104), white, trunk)
+    oval(bones['head'], (.153,.157,.188), white, trunk)
     if not is_user:
-        # 中性示意发模只提示材质；发型、颜色交给角色参考决定。
         hair = 0x73675E
-        oval(spine(.893, forward=-.015), (.164,.165,.126), hair, trunk)
-        oval(spine(.816, forward=-.067), (.161,.124,.173), hair, trunk)
-        for side in (-1, 1):
-            oval(spine(.829, side*.139, .031), (.029,.060,.082), hair, trunk)
-    for sign, side in ((-1, 'right'), (1, 'left')):
-        root = spine(0, sign*.098)
-        knee = v(sign*.11, .03 if stand else .413, hip-.44 if stand else hip+.012)
-        ankle = v(sign*.112, .015 if stand else (.85 if extended else .395), hip if extended else .098)
-        toe = ankle + (v(0,.06,.18) if extended else v(0,.155,-.038))
+        oval(bones['crown'], (.164,.165,.126), hair, trunk)
+        oval(bones['hair'], (.161,.124,.173), hair, trunk)
+        for side in ('right', 'left'):
+            oval(bones[side+'_ear'], (.029,.060,.082), hair, trunk)
+    for side in ('right', 'left'):
+        root, knee, ankle, toe, shoulder, elbow, wrist, palm = (
+            bones[side+'_'+k] for k in ('root','knee','ankle','toe','shoulder','elbow','wrist','palm'))
         limb(root, knee, .102, pants)
         limb(knee, ankle, .081, pants)
         limb(ankle+v(0,-.05,0), toe, .071, shoes, .062)
-        shoulder = spine(.51, sign*.206)
-        elbow = spine(.222, sign*.238, .034)
-        wrist = spine(-.04, sign*.227, .14) if stand else spine(.115,sign*.155,.305)
-        if flat:
-            wrist = spine(-.061,sign*.227,.088)
-        if spec['piano'] or side in spec['occupied']:
-            elbow = spine(.244,sign*.24,.085)
-            wrist = spine(.315,sign*.153,.36)
-        palm = wrist + .09*(wrist-elbow)/np.linalg.norm(wrist-elbow)
         limb(shoulder, elbow, .077, shirt)
         limb(elbow, wrist, .065, shirt)
         limb(wrist, palm, .053, white, .038)

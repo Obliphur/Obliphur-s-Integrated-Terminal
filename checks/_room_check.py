@@ -1005,6 +1005,41 @@ def check_actor_receipt():
         assert s.objects['here']['location']['holder'] == 'user'
 
 
+def check_contact_rig():
+    """四种朝向下，世界坐标与姿态简模使用同一个支撑点。"""
+    from comm.room_rig import frame, joints, world
+    from comm.room_perspective import ROOM_M, furniture_direction
+    from comm.room_standee import render_guide
+    for rot in (0,90,180,270):
+        bench = dict(kind='custom', label='琴凳', rot=rot, x=.42, y=.43, w=.1, h=.1,
+                     space=dict(geometry='seat', surface=.49))
+        fx,fy = furniture_direction(bench)
+        piano = dict(kind='piano', x=.42+fx*.14, y=.43+fy*.14, w=.14 if fx else .32,
+                     h=.14 if fy else .32, rot=(rot+180)%360)
+        pos = (.42+fy*.01,.43-fx*.01,'chair')
+        rig = frame(bench,'sit',pos,[piano,bench])
+        assert rig['support']=='pelvis' and rig['anchor']==(*pos[:2],.49)
+        assert rig['work']['kind']=='piano' and rig['facing']==(fx,fy)
+        body = joints(rig)
+        assert world(rig,body['contact'])==rig['anchor']
+        for side in ('left','right'):
+            x,y,z = world(rig,body[side+'_palm'])
+            assert .79<z<.84 and abs(x-piano['x'])<piano['w']/2 and abs(y-piano['y'])<piano['h']/2
+            assert abs(world(rig,body[side+'_ankle'])[2]-.098)<1e-6
+        holding = joints(dict(rig,occupied=['left']))
+        assert holding['left_palm']!=body['left_palm'] and holding['right_palm']==body['right_palm']
+        stand = frame(bench,'stand',(*pos[:2],'standing'),[piano])
+        assert 'work' not in stand and stand['support']=='feet' and stand['anchor'][2]==0
+        bed = dict(kind='bed',rot=rot)
+        flat = frame(bed,'lie',(*pos[:2],'bed'))
+        assert flat['support']=='back' and flat['anchor'][2]==.55
+        head = world(flat,joints(flat)['head'])
+        assert abs(((head[0]-pos[0])*fx+(head[1]-pos[1])*fy)*ROOM_M+.814)<1e-6
+        for pose in ('stand','sit','lean','recline','lie'):
+            spec = dict(rig,pose=pose,is_user=True,colors=(1,2,3),occupied=[],piano=True)
+            assert render_guide(spec,long_side=96).startswith(b'\x89PNG')
+
+
 def check_standee_references():
     """检查实际生图参数，既不调用外部接口也不使用本机头像。"""
     import base64
@@ -1147,6 +1182,7 @@ def check_async_render():
 
 def main():
     check_room_navigation()
+    check_contact_rig()
     check_standee_references()
     check_async_render()
     check_actor_receipt()

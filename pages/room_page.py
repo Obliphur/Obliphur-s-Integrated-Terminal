@@ -1316,7 +1316,8 @@ class RoomPage(WebHostBase):
             selected = decode_reference(reference_png)
         except ValueError as exc:
             return {"ok": False, "toast": str(exc), "warn": True}
-        spec = guide_spec(self.store, target_id, furniture.get(target_pos), pose)
+        spec = guide_spec(self.store, target_id, furniture.get(target_pos), pose,
+                          point=points[target_id], items=room['layout']['items'])
         aspect = "4:3" if pose in ("lie", "recline") else "3:4"
         material = standee_material(target_id)
         sib_std = None
