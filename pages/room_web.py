@@ -1430,7 +1430,7 @@ function renderPortraitPane(info, snap) {
   }
 }
 
-function openLampMenu(ev) {
+function openLampMenu(ev, desk) {
   const light = currentRoomLight();
   const cur = (STATE && STATE.lamp_mode) || "off";
   const dayNote = light !== "night" ? "（仅夜晚生效，当前自动关灯）" : "";
@@ -1443,6 +1443,11 @@ function openLampMenu(ev) {
     row("off", "关灯"),
     row("lamp", "开台灯（局部暖光）"),
     row("ceiling", "开大灯（全屋柔和照明）"),
+    ...(desk ? [{label:"移动到「" + desk.label + "」", onClick:() => doAction({type:"move_position", label:desk.label})},
+      {label:"调节桌灯亮度", onClick:async () => {
+        if (!(await doAction({type:"move_position", label:desk.label})).ok) return;
+        openObjects();
+      }}] : []),
   ]);
 }
 
@@ -1464,7 +1469,7 @@ function renderScene(st) {
     onHover: (txt) => {
       document.getElementById("hoverTip").textContent = txt || DEFAULT_HOVER;
     },
-    onClickLamp: (ev) => openLampMenu(ev),
+    onClickLamp: (ev, desk) => openLampMenu(ev, desk),
     onClickFacility: (hs, ev) => handleFacilityClick(hs, ev),
     onClickActor: (actor) => {
       if (actor.is_me || actor.id === "user") openSelfClothingModal();
@@ -1473,10 +1478,12 @@ function renderScene(st) {
     onClickDropped: (item, ev) => {
       const pos = item.position || "房间中央";
       openMenu(ev.clientX, ev.clientY, [
-        { label: `拾起「${item.name || item.id}」`, onClick: async () => {
+        { label: `${item.hung ? "取下" : "拾起"}「${item.name || item.id}」`, onClick: async () => {
           const moved = await doAction({ type: "move_position", label: pos });
           if (!moved.ok) return;
-          if (item.object_type) await doAction({ type: "object_action", action: "take", item_id: item.id });
+          if (item.hung && item.object_type === "clothing") await doAction({type:"clothing_action", action:"unhang",
+            item_id:item.id, furniture_id:item.furniture_id, slot_id:item.slot_id});
+          else if (item.object_type) await doAction({ type: "object_action", action: "take", item_id: item.id });
           else await doAction({ type: "clothing_action", action: "pickup", item_id: item.id, target_id: "user" });
         }},
       ]);
@@ -2661,7 +2668,7 @@ function openObjects() {
       button(line, "取消入座", () => run("cancel_seat", id));
     }
     if (data.seated) button(row(body, "已入座"), "起身", () => run("stand"));
-    for (const f of data.furniture) {
+    for (const f of [...nearby, ...data.furniture.filter(x => !x.near)]) {
       const line = row(body, f.label);
       if (!f.near) {
         button(line, "走近", async () => {
@@ -2672,9 +2679,33 @@ function openObjects() {
       }
       for (const slot of f.slots) {
         const args = { furniture_id: f.id, slot_id: slot.id };
-        if (slot.type === "switch") button(line, (slot.on ? "关闭 " : "打开 ") + slot.id, () => run("switch", args));
+        if (slot.type === "switch") {
+          button(line, (slot.on ? "关闭 " : "打开 ") + slot.id, () => run("switch", args));
+          if (slot.on) button(line, "亮度 · " + ["", "低", "中", "高"][slot.level],
+            () => run("brightness", {...args, level:slot.level % 3 + 1}));
+        }
+        if (slot.type === "turn" && !slot.busy) button(line, "转向 90°", () => run("turn", args));
+        if (slot.type === "contain") {
+          const name = slot.id === "contain" ? "收纳区" : slot.id;
+          button(line, (slot.open ? "关闭" : "打开") + name, () => run(slot.open ? "close_slot" : "open_slot", args));
+        }
+        if (slot.type === "hang") {
+          const hook = row(body, slot.id + (slot.full ? " · 已满" : ""));
+          const clothes = data.clothes || [];
+          const wear = (action, c) => run(action, {...args, type:"clothing_action", item_id:c.id});
+          for (const c of clothes.filter(c => c.state === "hung" && c.furniture_id === f.id && c.slot_id === slot.id)) {
+            button(hook, "取回 · " + c.name, () => wear("unhang", c));
+          }
+          if (!slot.full && clothes.some(c => c.state !== "hung")) button(hook, "挂衣物", () => {
+            openModal("挂到「" + f.label + "」", body => {
+              for (const c of clothes.filter(c => c.state !== "hung")) {
+                button(row(body, c.name), c.state === "worn" ? "脱下并挂好" : "挂好", () => wear("hang", c));
+              }
+            }, [{label:"返回", onClick:openObjects}]);
+          });
+        }
         if (slot.type === "seat" && !slot.busy) button(line, "坐下 · " + slot.id, () => run("sit", args));
-        if (["support", "contain"].includes(slot.type)) row(body, (slot.type === "support" ? "台面 · " : "收纳 · ") + slot.id);
+        if (slot.type === "support") row(body, slot.id === "support" ? "台面" : "台面 · " + slot.id);
       }
     }
     for (const item of data.items) {
@@ -2691,9 +2722,9 @@ function openObjects() {
         button(line, "翻页", () => promptModal(item.name, item.pages ? "页码（1–" + item.pages + "）" : "页码",
           String(Math.min(item.page + 1, item.pages || 99999)), page => run("read", {...id, page})));
       }
-      if (isBook && !data.plan) {
+      if ((isBook || item.template === "consumable") && !data.plan) {
         const seats = data.furniture.flatMap(f => f.slots.filter(s => s.type === "seat" && !s.busy).map(s => [f,s]));
-        if (seats.length) button(line, item.state === "in_hand" ? "选座" : "取书入座", () => {
+        if (seats.length) button(line, item.state === "in_hand" ? "选座" : isBook ? "取书入座" : "取用入座", () => {
           openModal("选择座位 · " + item.name, body => {
             for (const [f, slot] of seats) button(row(body, f.label + " · " + slot.id), "选择",
               () => run("take_seat", {...id, furniture_id:f.id, slot_id:slot.id}));
@@ -2709,8 +2740,18 @@ function openObjects() {
           () => run("consume", id)));
       }
       const choices = [{ label: "放在这里", onClick: () => run("drop", id) }];
+      if (isBook) for (const f of data.furniture.filter(f => f.kind === "bookshelf")) {
+        for (const slot of f.slots.filter(s => s.type === "contain" && s.open && !s.full)) {
+          choices.push({label:"归还到" + f.label + " · " + slot.id,
+            onClick: () => run("return_book", {...id, furniture_id:f.id, slot_id:slot.id})});
+        }
+      }
       for (const f of nearby) for (const slot of f.slots) {
-        if (!["support", "contain"].includes(slot.type)) continue;
+        if (slot.type === "hang" && !slot.full && item.template === "bag" && item.mine) {
+          choices.push({label:"挂到" + f.label + " · " + slot.id,
+            onClick: () => run("hang_bag", {...id, furniture_id:f.id, slot_id:slot.id})});
+        }
+        if (!["support", "contain"].includes(slot.type) || slot.full || slot.open === false) continue;
         choices.push({label: (slot.type === "support" ? "放到" : "放入") + f.label + " · " + slot.id,
           onClick: () => run("put", {...id, furniture_id:f.id, slot_id:slot.id})});
       }
@@ -2730,7 +2771,7 @@ function openObjects() {
       body.append(options);
     }
     const line = row(body, "添置随身物品");
-    for (const [template, label] of [["book", "书籍"], ["box", "箱子"], ["item", "小物件"], ["consumable", "消耗品"]]) {
+    for (const [template, label] of [["book", "书籍"], ["box", "箱子"], ["bag", "背包"], ["item", "小物件"], ["consumable", "消耗品"]]) {
       button(line, "＋" + label, () => promptModal("添置" + label, "名称", "", name => {
         if (template === "book") return promptModal(name, "总页数", "100", pages => run("create", {template, name, pages}));
         if (template === "consumable") return promptModal(name, "份数", "1", uses => run("create", {template, name, uses}));
@@ -2764,7 +2805,18 @@ function handleFacilityClick(hs, e, original = false) {
     label: `🚶 移动到「${hs.label}」`,
     onClick: () => doAction({ type: "move_position", label: hs.label, hs }),
   };
-  const interactive = STATE?.objects?.furniture?.find(x => x.token === hs.token || x.id === hs.id);
+  const interactive = STATE?.objects?.furniture?.find(x => x.token === (hs.token || hs.id) || x.id === hs.id);
+  if (act === "wardrobe" || act === "cabinet") {
+    const closet = act === "wardrobe";
+    const entries = [moveOpt, {label: closet ? "打开衣柜" : "打开储物柜",
+      onClick: closet ? openWardrobeModal : openCabinetModal}];
+    if (interactive) entries.push({label: closet ? "挂放与收纳" : "物品与家具", onClick: async () => {
+      if (!interactive.near && !(await doAction({type:"move_position", label:interactive.label})).ok) return;
+      openObjects();
+    }});
+    openMenu(cx, cy, entries);
+    return;
+  }
   if (!original && interactive) {
     openMenu(cx, cy, [moveOpt, {label:"物品与家具", onClick:async () => {
       if (!interactive.near && !(await doAction({ type:"move_position", label:interactive.label })).ok) return;
@@ -2772,11 +2824,7 @@ function handleFacilityClick(hs, e, original = false) {
     }}, {label:"更多互动", onClick:() => handleFacilityClick(hs, e, true)}]);
     return;
   }
-  if (act === "wardrobe") {
-    openWardrobeModal();
-  } else if (act === "cabinet") {
-    openCabinetModal();
-  } else if (act === "piano") {
+  if (act === "piano") {
     openMenu(e.clientX, e.clientY, [
       moveOpt,
       { label: "🎹 打开音乐演奏", onClick: () => doAction({ type: "open_music" }) },

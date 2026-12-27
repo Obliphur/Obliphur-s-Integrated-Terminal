@@ -312,7 +312,7 @@ def placed_geometry(room, dropped):
             x, y = obj['xy']
             n = counts.get((x, y), 0)
             counts[x, y] = n + 1
-            base = obj['elevation'] + .09*n
+            base = obj['elevation'] + (.32 if obj.get('hung') else .09)*n
             result.append(dict(obj, anchor=dict(x=x, y=y, z=4+base*50), base=base,
                                radius=.023, support=obj['elevation']))
             continue
@@ -502,10 +502,10 @@ def compute_viewer_pov(room: dict, user_pos: str, occupants: list[dict] | None =
         boxes.append(("a"+aid, (x-.04,x+.04,y-.04,y+.04), .45, top))
     for i, obj in enumerate(dropped):
         x, y, size, z = obj["anchor"]["x"], obj["anchor"]["y"], obj["radius"], obj["base"]
-        boxes.append((f"d{i}", (x-size,x+size,y-size,y+size), z, z+.09))
+        boxes.append((f"d{i}", (x-size,x+size,y-size,y+size), z, z+(.30 if obj.get('hung') else .09)))
     for i, light in enumerate(room.get('_visual', {}).get('switches', [])):
         x, y, z = light['x'], light['y'], light['z']
-        boxes.append((f"bulb{i}", (x-.017, x+.017, y-.017, y+.017), z, z+.29))
+        boxes.append((f"bulb{i}:{light.get('level', 2)}", (x-.017, x+.017, y-.017, y+.017), z, z+.29))
     parts = build_parts(boxes, items, room.get("layout") or {}, bool(room.get("desk_items")), actor_seats,
                         dropped=dropped)
     camera = Camera((ux, uy, height), (fx, fy), pitch, w/h, half_fov)
@@ -578,7 +578,7 @@ def compute_viewer_pov(room: dict, user_pos: str, occupants: list[dict] | None =
             desc += f" {it['space']['material']}, support height {surface(it):.2f}m"
         for light in room.get('_visual', {}).get('switches', []):
             if light['id'] == it.get('id'):
-                desc += f"; local light on at {light['slot']}"
+                desc += f"; local light on at {light['slot']}, brightness {light.get('level', 2)}/3"
         if k == "desk":
             desc += " wood top 0.76m"
             if f"book{i}" in seen:

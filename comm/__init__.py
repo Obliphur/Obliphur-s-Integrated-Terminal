@@ -129,7 +129,13 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
         self.room_viewing = False
         self.room_action_busy = False
         self.on_room_changed = None
-        from .comm_room import RoomStore
+        from .comm_room import ROOM_FILE, RoomStore
+        from .room_migration import apply_furniture_request
+        try:
+            apply_furniture_request(os.path.join(data_dir, ROOM_FILE))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            import logging
+            logging.exception("本次未完成小屋家具更新，保留原有读档流程")
         self.room_store = RoomStore(data_dir)
         from .comm_snapshot import SnapshotRefStore
         self.snapshot_refs = SnapshotRefStore(data_dir)

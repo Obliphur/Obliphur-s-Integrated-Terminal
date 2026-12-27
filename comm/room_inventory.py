@@ -1,6 +1,81 @@
 """旧存档位置适配。只读取索引，不因查询重建实物。"""
 import copy
+from .comm_wardrobe import PARTS, visible_item_ids
 from .room_actions import Rejected
+
+
+def group(catalog, key):
+    if key not in catalog:
+        raise Rejected('ITEM_MISSING', '找不到这件衣物')
+    pair = catalog[key].get('pair')
+    if not pair:
+        return {key}
+    parts = [x for x in catalog.values() if x.get('pair') == pair]
+    if len(parts) < 2 or len({x['part'] for x in parts}) != len(parts):
+        raise Rejected('PAIR_INCOMPLETE', '连体衣缺少配套部位')
+    return {x['id'] for x in parts}
+
+
+def hook_slot(store, actor, rid, fid, sid):
+    from .room_objects import _near, _slot
+    return _slot(_near(store, actor, rid, fid), sid, ('hang',))
+
+
+def hang_count(store, rid, fid, sid):
+    """同一挂钩的衣物与通用物品共用容量，连体衣只占一位。"""
+    def here(loc):
+        return (loc.get('state') == 'hung' and loc.get('room_id') == rid
+                and loc.get('furniture_id') == fid and loc.get('slot_id') == sid)
+
+    units = {('pair', pair) if (pair := loc['item'].get('pair')) else ('id', key)
+             for key, loc in store.clothing_locations.items() if here(loc)}
+    return len(units) + sum(here(obj['location']) for obj in store.objects.values())
+
+
+def hang_source(store, actor, rid, keys, worn, visible):
+    """列表和操作共用同一组权限检查；不能只核对连体衣的一个部位。"""
+    loc = store.clothing_locations.get(next(iter(keys)), {})
+    state = loc.get('state')
+    for key in keys:
+        part = store.clothing_locations.get(key, {})
+        if (part.get('owner') != actor or part.get('state') != state
+                or (part.get('item') or {}).get('id') != key):
+            raise Rejected('ITEM_UNREACHABLE', '只能操作自己完整持有的衣物')
+        if state == 'hung' and any(part.get(k) != loc.get(k) for k in ('room_id', 'furniture_id', 'slot_id')):
+            raise Rejected('PAIR_INCOMPLETE', '连体衣不在同一个挂钩上')
+    if state == 'hung' and loc.get('room_id') == rid:
+        hook_slot(store, actor, rid, loc.get('furniture_id'), loc.get('slot_id'))
+    elif state != 'carried' and not (state == 'worn' and keys <= worn and keys & visible):
+        raise Rejected('ITEM_UNREACHABLE', '只能操作自己可见的穿着、随身衣物或近旁挂放的衣物')
+    return loc
+
+
+def hang_choices(store, actor, rid):
+    """按衣物返回本人的挂放、取回选项，连体衣优先显示可见的主体。"""
+    if not rid or rid not in store.rooms or store.occupants.get(actor) != rid:
+        return []
+    catalog = store.clothing_catalog()
+    outfit = store.outfit_of(actor)
+    worn = {x['id'] for layers in outfit.values() for x in layers}
+    visible = visible_item_ids(outfit)
+    order = {part: i for i, (part, _) in enumerate(PARTS)}
+    result, seen = [], set()
+    for key, loc in store.clothing_locations.items():
+        if key in seen or loc.get('owner') != actor or loc.get('state') not in ('worn', 'carried', 'hung'):
+            continue
+        try:
+            keys = group(catalog, key)
+            seen.update(keys)
+            source = hang_source(store, actor, rid, keys, worn, visible)
+        except Rejected:
+            continue
+        candidates = keys & visible if source['state'] == 'worn' else keys
+        main = min(candidates, key=lambda k: (order.get(catalog[k]['part'], len(order)), k))
+        row = dict(id=main, name=catalog[main]['name'], state=source['state'])
+        if source['state'] == 'hung':
+            row.update(furniture_id=source['furniture_id'], slot_id=source['slot_id'])
+        result.append(row)
+    return sorted(result, key=lambda row: row['id'])
 
 
 def accessible(store, actor, rid):

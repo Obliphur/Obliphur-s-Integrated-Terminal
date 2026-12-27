@@ -3,23 +3,12 @@ import copy
 from .comm_wardrobe import normalize_outfit, outfit_coverage_error, toggle_worn, visible_item_ids
 from .room_actions import Rejected
 from .room_layers import closure, ordered, plan_layers, required_hands, spec
-from .room_inventory import accessible, check_capacity, return_items, source_error
+from .room_inventory import (accessible, check_capacity, group, hang_count, hang_source,
+                             hook_slot, return_items, source_error)
 
 
 def ids(outfit):
     return {x['id'] for items in outfit.values() for x in items}
-
-
-def group(catalog, key):
-    if key not in catalog:
-        raise Rejected('ITEM_MISSING', '找不到这件衣物')
-    pair = catalog[key].get('pair')
-    if not pair:
-        return {key}
-    parts = [x for x in catalog.values() if x.get('pair') == pair]
-    if len(parts) < 2 or len({x['part'] for x in parts}) != len(parts):
-        raise Rejected('PAIR_INCOMPLETE', '连体衣缺少配套部位')
-    return {x['id'] for x in parts}
 
 
 def hands(store, actor, preferred, count=1):
@@ -32,6 +21,42 @@ def hands(store, actor, preferred, count=1):
     return free[:count]
 
 
+def _hang(store, actor, room, intent, catalog, key, action, preferred):
+    fid = str(intent.get('furniture_id') or '')
+    sid = str(intent.get('slot_id') or '')
+    keys = group(catalog, key)
+    current = store.outfit_of(actor)
+    source = hang_source(store, actor, room, keys, ids(current), visible_item_ids(current))
+    count = max(required_hands(catalog[k], action) for k in keys)
+    if action == 'hang':
+        if source['state'] not in ('worn', 'carried'):
+            raise Rejected('ITEM_UNREACHABLE', '只能挂放自己穿着或随身携带的衣物')
+        slot = hook_slot(store, actor, room, fid, sid)
+        if hang_count(store, room, fid, sid) >= slot['capacity']:
+            raise Rejected('NO_DESTINATION', '挂钩已满')
+        if source['state'] == 'worn':
+            desired = {p: [x for x in layer if x['id'] not in keys] for p, layer in current.items()}
+            if error := outfit_coverage_error(desired):
+                raise Rejected('INVALID_OUTFIT', error)
+            count = max(count, plan_layers(current, desired, set(), keys))
+            store.outfits[actor] = desired
+        dest = dict(state='hung', owner=actor, room_id=room, furniture_id=fid, slot_id=sid)
+        verb = '挂好'
+    else:
+        if (source['state'] != 'hung' or source['furniture_id'] != fid or source['slot_id'] != sid):
+            raise Rejected('ITEM_UNREACHABLE', '这件衣物不在指定挂钩上')
+        dest = dict(state='carried', owner=actor)
+        verb = '从挂钩取回'
+    used = hands(store, actor, preferred, count)
+    for k in keys:
+        store.clothing_locations[k] = dict(dest, item=copy.deepcopy(catalog[k]))
+    for side in used[1:]:
+        store._set_hand(actor, side, 'used', '调整衣物：' + verb)
+    store._finish_clothing_action(room, actor, catalog[key], verb, used[0])
+    return dict(action=action, actor=actor, target=actor, items=sorted(keys), hands=used,
+                furniture_id=fid, slot_id=sid, destination=dest['state'])
+
+
 def plan(store, actor, room, intent, management):
     target = str(intent.get('target_id') or actor)
     key = str(intent.get('item_id') or '')
@@ -42,6 +67,10 @@ def plan(store, actor, room, intent, management):
     if store.occupants.get(target) != room or store.position_of(actor) != store.position_of(target):
         raise Rejected('ITEM_UNREACHABLE', '双方必须在同一房间的同一个位置')
     catalog = store.clothing_catalog()
+    if action in ('hang', 'unhang'):
+        if target != actor:
+            raise Rejected('ITEM_UNREACHABLE', '只能挂放或取回自己的衣物')
+        return _hang(store, actor, room, intent, catalog, key, action, preferred)
     if action in ('take', 'store', 'pickup', 'place', 'give'):
         cabinet = str(intent.get('wardrobe_room_id') or room)
         if action in ('take', 'store'):

@@ -685,6 +685,127 @@ def check_room_interactions():
         assert room_layout_digest(room()) != room_layout_digest(changed)
 
 
+def check_furniture_extensions():
+    """旧家具补点、走近、挂放、调节、归架和取茶入座，全程隔离存档。"""
+    from copy import deepcopy
+    from pathlib import Path
+    from comm.room_actor_actions import options, execute, object_intent
+    from comm.room_objects import menu, compatible, upgrade_furniture, seat_point
+    from comm.room_migration import migrate
+    from comm.comm_snapshot import visual_room
+    from comm.comm_visuals import room_layout_digest
+    from pages.room_web import _ROOM_HTML
+    assert 'x.token === (hs.token || hs.id)' in _ROOM_HTML and '打开衣柜' in _ROOM_HTML
+    with tempfile.TemporaryDirectory() as tmp:
+        me, npc, rid = 'user', 'Claudia.txt', 'my_home'
+        s = RoomStore(tmp)
+        s.sync_personas([(npc, 'Claudia')])
+        s.enter_room(npc, rid, force=True)
+        s.save()
+        file = Path(s.path)
+        data = json.loads(file.read_text('utf8'))
+        original = deepcopy(data)
+        assert upgrade_furniture(data) and not upgrade_furniture(data)
+        assert data['clothing_locations'] == original['clothing_locations']
+        from comm.room_migration import apply_furniture_request, FURNITURE_REQUEST
+        marker = file.with_name(FURNITURE_REQUEST)
+        assert not apply_furniture_request(file)
+        marker.write_bytes(b'add-missing-furniture-slots-v1\n')
+        s.move_position(me, '衣柜')
+        current = file.read_bytes()
+        with patch('comm.room_migration.os.replace', side_effect=OSError('模拟失败')):
+            try:
+                apply_furniture_request(file)
+            except OSError:
+                pass
+            assert file.read_bytes() == current and marker.exists()
+        assert apply_furniture_request(file) and not marker.exists()
+        assert not apply_furniture_request(file)
+        assert file.with_name(file.name+'.before-furniture-v1.bak').read_bytes() == current
+        s = RoomStore(tmp)
+        assert s.position_of(me) == '衣柜'
+
+        def view():
+            return menu(s, me, rid, {})
+
+        def args(kind, typ):
+            return next(dict(furniture_id=f['id'], slot_id=x['id']) for f in view()['furniture']
+                        for x in f['slots'] if f['kind'] == kind and x['type'] == typ)
+
+        def act(action, key='', **fields):
+            return s.object_action(rid, me, dict(action=action, item_id=key, **fields), new_turn=True, management=True)
+
+        def add(kind):
+            return act('create', name='测试'+kind, template=kind)['changes']['item_id']
+
+        def move(kind):
+            s.move_position(me, next(f['label'] for f in view()['furniture'] if f['kind'] == kind))
+
+        hook = args('wardrobe', 'hang')
+        move('wardrobe')
+        assert not s.apply_wardrobe_outfit(rid, me, 'preset_knight_daily')
+        coat = 'user_knight_coat'
+        def wear(action, **kw):
+            return s.clothing_action(rid, me, dict(action=action, item_id=coat, **hook), new_turn=True, **kw)
+        assert wear('hang', preview=True)['ok'] and s.clothing_locations[coat]['state'] == 'worn'
+        assert wear('hang')['ok']
+        s = RoomStore(tmp)
+        assert s.clothing_locations[coat]['state'] == 'hung' and not compatible(s, rid, None)
+        assert coat in {x['id'] for x in view()['clothes'] if x['state'] == 'hung'}
+        assert coat not in migrate(json.loads(file.read_text('utf8')))[1]['conflicts']
+        bag = add('bag')
+        assert act('hang_bag', bag, **hook)['ok']
+        assert act('hang_bag', add('bag'), **hook)['code'] == 'NO_DESTINATION'
+        s = RoomStore(tmp)
+        assert len([x for x in visual_room(s, s.current_room())['_visual']['placed'] if x.get('hung')]) == 2
+        move('desk')
+        assert not wear('unhang')['ok']
+        assert not act('take', bag)['ok']
+        drawer = args('desk', 'contain')
+        book = add('book')
+        assert act('put', book, **drawer)['ok']
+        assert act('close_slot', **drawer)['ok']
+        s = RoomStore(tmp)
+        assert act('take', book)['code'] == 'CLOSED' and book not in str(view()['items'])
+        assert act('open_slot', **drawer)['ok'] and act('take', book)['ok']
+        lamp = args('desk', 'switch')
+        assert act('brightness', level=3, **lamp)['code'] == 'LIGHT_OFF'
+        assert act('switch', **lamp)['ok']
+        assert act('brightness', level=4, **lamp)['code'] == 'INVALID_NUMBER'
+        assert act('brightness', level=3, **lamp)['ok']
+        s = RoomStore(tmp)
+        assert visual_room(s, s.current_room())['_visual']['switches'][0]['level'] == 3
+        shelf = args('bookshelf', 'contain')
+        assert act('return_book', book, **shelf)['ok']
+        assert s.position_of(me) == '书架' and s.objects[book]['location']['state'] == 'contained'
+        assert act('close_slot', **shelf)['ok']
+        second = add('book')
+        move('wardrobe')
+        assert act('return_book', second, **shelf)['code'] == 'CLOSED' and s.position_of(me) == '衣柜'
+        assert wear('unhang')['ok'] and s.clothing_locations[coat]['state'] == 'carried'
+        assert act('take', bag)['ok'] and act('carry', bag)['ok']
+        drink = add('consumable')
+        assert act('take_seat', drink, **args('chair', 'seat'))['ok']
+        s = RoomStore(tmp)
+        assert act('finish_seat', drink)['ok'] and seat_point(s, me)
+        assert act('consume', drink)['ok']
+        turn = args('chair', 'turn')
+        signature = room_layout_digest(s.current_room())
+        assert act('turn', **turn)['ok']
+        s = RoomStore(tmp)
+        assert signature != room_layout_digest(s.current_room()) and seat_point(s, me)
+        s.move_position(npc, '椅子')
+        assert s.object_action(rid, npc, dict(action='turn', **turn))['code'] == 'OCCUPIED'
+        s.move_position(npc, '书桌')
+        offered = json.loads(options(s, npc, rid, {}))['actions']
+        cmd = next(x for x in offered if x['action'] == 'brightness')
+        assert execute(s, rid, npc, 'object_action', object_intent(cmd))['ok']
+        s.move_position(npc, '衣柜')
+        offered = json.loads(options(s, npc, rid, {}))
+        assert any(x['action'] == 'hang' for x in offered['actions'])
+        assert all(c['id'] != coat for c in offered['clothes'])
+
+
 def check_object_page():
     """离线走页面入口；发送方不能代接收方同意。"""
     from comm.room_objects import menu
@@ -960,6 +1081,7 @@ def main():
     check_object_page()
     check_room_p4()
     check_room_interactions()
+    check_furniture_extensions()
     check_room_objects()
     check_room_migration()
     check_dressing_layers()

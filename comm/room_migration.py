@@ -16,7 +16,7 @@ def _keys(outfit):
 
 def identity(data):
     """签名只比较稳定引用与顺序，不比较房间的装饰或显示名称。"""
-    locations = {k: {f: v.get(f) for f in ('state', 'room_id', 'owner', 'position')}
+    locations = {k: {f: v.get(f) for f in ('state', 'room_id', 'owner', 'position', 'furniture_id', 'slot_id')}
                  for k, v in data['clothing_locations'].items()}
     worn = {a: _keys(o) for a, o in data.get('outfits', {}).items()}
     presets, furniture = {}, set()
@@ -84,6 +84,14 @@ def migrate(source):
             conflicts[key] = '房间不存在'
         elif state in ('worn', 'carried') and not loc.get('owner'):
             conflicts[key] = '缺少穿着者或携带者'
+        elif state == 'hung':
+            from .room_objects import operations
+            fixtures = rooms.get(loc.get('room_id'), {}).get('layout', {}).get('items', [])
+            if entries or not loc.get('owner') or not any(
+                    it.get('id') == loc.get('furniture_id') and slot.get('type') == 'hang'
+                    and slot.get('id') == loc.get('slot_id') for it in fixtures
+                    for slot in operations(it).get('slots', [])):
+                conflicts[key] = '挂钩不存在或挂放位置冲突'
         elif state not in ('worn', 'carried', 'wardrobe', 'dropped'):
             conflicts[key] = '位置类型无效'
         elif entries and any(loc.get(f) != v for f, v in entries[0].items() if f != 'item'):
@@ -99,7 +107,7 @@ def migrate(source):
             pairs[pair].append(key)
     for keys in pairs.values():
         parts = {locations[k]['item'].get('part') for k in keys}
-        places = {tuple(locations[k].get(f) for f in ('state', 'owner', 'room_id', 'position')) for k in keys}
+        places = {tuple(locations[k].get(f) for f in ('state', 'owner', 'room_id', 'position', 'furniture_id', 'slot_id')) for k in keys}
         if len(parts) != len(keys) or len(parts) < 2 or len(places) != 1 or any(k in conflicts for k in keys):
             for key in keys:
                 conflicts.setdefault(key, '连体衣残缺或位置不一致')
@@ -117,6 +125,49 @@ def _write_exclusive(path, raw):
         os.fsync(stream.fileno())
     if path.read_bytes() != raw:
         raise OSError('存档副本校验失败')
+
+
+FURNITURE_REQUEST = 'comm_rooms.furniture-v1.pending'
+
+
+def apply_furniture_request(path):
+    """仅在启动时处理明确登记的补点请求。以当时最新原档为基准，不回写预检副本。"""
+    from .room_objects import upgrade_furniture
+    path = Path(path)
+    marker = path.with_name(FURNITURE_REQUEST)
+    if not marker.is_file() or not path.is_file():
+        return 0
+    if marker.read_bytes() != b'add-missing-furniture-slots-v1\n':
+        return 0
+    raw = path.read_bytes()
+    data = json.loads(raw)
+    if data.get('schema_version') != SCHEMA or migrate(data)[1]['conflicts']:
+        raise ValueError('原档须先解决迁移冲突')
+    changed = upgrade_furniture(data)
+    if not changed:
+        marker.unlink(missing_ok=True)
+        return 0
+    data['action_revision'] = int(data.get('action_revision') or 0) + 1
+    output = json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8')
+    if json.loads(output) != data or migrate(data)[1]['conflicts']:
+        raise ValueError('家具补点校验未通过')
+    backup = path.with_name(path.name + '.before-furniture-v1.bak')
+    if backup.exists() and backup.read_bytes() != raw:
+        backup = path.with_name(path.name + '.' + uuid.uuid4().hex + '.before-furniture-v1.bak')
+    if not backup.exists():
+        _write_exclusive(backup, raw)
+    tmp = path.with_name(path.name + '.' + uuid.uuid4().hex + '.tmp')
+    try:
+        _write_exclusive(tmp, output)
+        if path.read_bytes() != raw or backup.read_bytes() != raw:
+            raise OSError('小屋数据已变化，暂缓补点')
+        os.replace(tmp, path)
+        if path.read_bytes() != output:
+            raise OSError('小屋更新后校验失败')
+        marker.unlink(missing_ok=True)
+        return len(changed)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def backup_before_upgrade(path, original):

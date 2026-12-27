@@ -336,7 +336,7 @@ def visual_room(store, room):
     """附加只读画面数据，地图、镜头、立牌共用；不暴露容器或随身库存。"""
     if '_visual' in room:
         return room
-    from .room_objects import point, seat_point
+    from .room_objects import point, seat_point, _settings
     from .room_space import surface
     rid = room['id']
     items = {it.get('id'): it for it in room.get('layout', {}).get('items', [])}
@@ -365,11 +365,26 @@ def visual_room(store, room):
                 continue
             row.update(position=item['label'], xy=xy, elevation=surface(item))
         placed.append(row)
+    # 挂放按挂钩定位。连体衣仅绘制一次；不把衣柜里的衣物画在外面。
+    seen = set()
+    hanging = [(k, loc, loc['item'], 'clothing') for k, loc in getattr(store, 'clothing_locations', {}).items()
+               if loc.get('state') == 'hung' and loc.get('room_id') == rid]
+    hanging.extend((obj['id'], obj['location'], obj, obj['template']) for obj in getattr(store, 'objects', {}).values()
+                   if obj['location']['state'] == 'hung' and obj['location'].get('room_id') == rid)
+    for key, loc, obj, kind in hanging:
+        item = items.get(loc.get('furniture_id'))
+        unit = obj.get('pair') or key
+        if unit in seen or not item or not (xy := point(item, loc['slot_id'])):
+            continue
+        seen.add(unit)
+        placed.append(dict(id=key, name=obj['name'], object_type=kind, hung=True, position=item['label'],
+                           furniture_id=item['id'], slot_id=loc['slot_id'], xy=xy, elevation=1.15))
     for fid, values in getattr(store, 'switches', {}).get(rid, {}).items():
         item = items.get(fid)
         for sid, enabled in values.items():
             if item and enabled and (xy := point(item, sid)):
-                switches.append(dict(id=fid, slot=sid, label=item['label'], x=xy[0], y=xy[1], z=surface(item)))
+                level = _settings(store, rid, fid, sid).get('level', 2)
+                switches.append(dict(id=fid, slot=sid, label=item['label'], x=xy[0], y=xy[1], z=surface(item), level=level))
     labels = {aid: store.position_of(aid) for aid in seats}
     return dict(room, _visual=dict(seats=seats, seat_labels=labels, standing=standing,
                                    held=held, switches=switches, placed=placed))
@@ -461,7 +476,7 @@ def build_snapshot_plan(store, names, *, gaze_action=None, extra_note="", light_
         if titles:
             lines.append("Visible desktop items: " + "、".join(titles))
     for obj in view["drops"]:
-        where = "supported" if obj["support"] else "floor"
+        where = "hanging" if obj.get("hung") else "supported" if obj["support"] else "floor"
         lines.append(f"Visible {where} item (height {obj['base']:.2f}m): {obj.get('name') or obj.get('id')} at {obj.get('position')}")
     states = {"user": {"pos": pos, "outfit": ""}}
     involved, presets = [], {}
@@ -559,7 +574,7 @@ def build_standee_prompt(store, names: dict[str, str], target_actor_id: str, *,
     if held := room['_visual']['held'].get(aid):
         act_txt += ' · ' + '、'.join(held)
     if room['_visual']['switches']:
-        act_txt += ' · warm local light'
+        act_txt += ' · warm local light: ' + ', '.join(str(x['level']) + '/3' for x in room['_visual']['switches'])
     angle_hint = rel.get("angle_hint") or "three-quarter isometric view matching the room perspective"
 
     item = next((it for it in room.get("layout", {}).get("items", []) if it.get("label") == pos), {})

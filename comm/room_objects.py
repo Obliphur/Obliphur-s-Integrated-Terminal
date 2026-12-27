@@ -1,16 +1,19 @@
 """小屋通用实物与操作点。实物只引用稳定位置，不保存重复的世界坐标。"""
 import uuid
 from .room_actions import Rejected
+from .room_inventory import hang_count, hang_choices
 from .room_dressing import hands
 from .room_space import number, poses
 
 
-CAPABILITIES = ('support', 'contain', 'switch', 'seat')
+CAPABILITIES = ('support', 'contain', 'switch', 'seat', 'hang', 'turn')
 
 
 def capabilities(item, row):
     allowed = row.get('capabilities')
     allowed = [k for k in CAPABILITIES if isinstance(allowed, list) and k in allowed]
+    if 'turn' in allowed and (item.get('wall') or 'sit' not in poses(item)):
+        allowed.remove('turn')
     slots, seen, seats = [], set(), set()
     base = item.get('space', {}).get('anchor', [.5, .5])
     rows = row.get('slots')
@@ -46,22 +49,60 @@ def capabilities(item, row):
 
 
 def operations(item):
-    """旧家具按原几何提供基础操作点，不向存档写回推断结果。"""
+    """给没有声明操作点的旧家具提供默认值，保留原虚拟槽位的编号。"""
     if not item or item.get('slots'):
         return item
     kind = item.get('kind')
     geometry = item.get('space', {}).get('geometry')
-    if kind in ('desk', 'table') or geometry == 'table':
-        default = 'support'
+    label = item.get('label', '')
+    def slot(key, typ, capacity=1, anchor=(.5, .5)):
+        return dict(id=key, type=typ, capacity=capacity, anchor=list(anchor))
+
+    if kind == 'wardrobe' or item.get('action') == 'wardrobe':
+        slots = [slot('外侧挂钩', 'hang', 2, (.18, 1.)), slot('柜门', 'contain', 6)]
+    elif kind == 'desk':
+        slots = [slot('support', 'support', 4), slot('抽屉', 'contain', 6), slot('台灯', 'switch', 1, (.8, .3))]
+    elif kind == 'table' or geometry == 'table':
+        slots = [slot('support', 'support', 4)]
     elif kind in ('cabinet', 'bookshelf'):
-        default = 'contain'
+        slots = [slot('contain', 'contain', 12)]
     elif 'sit' in poses(item):
-        default = 'seat'
+        result = dict(item)
+        capabilities(result, dict(capabilities=['seat']))
+        if kind == 'chair' and not item.get('wall'):
+            result['capabilities'].append('turn')
+            result['slots'].append(slot('朝向', 'turn'))
+        return result
+    elif any(word in label for word in ('衣帽架', '挂钩', '挂衣架', '衣架')):
+        slots = [slot('挂钩', 'hang', 4, (.5, 1.))]
+    elif '灯' in label and kind == 'custom':
+        slots = [slot('灯', 'switch')]
     else:
         return item
     result = dict(item)
-    capabilities(result, dict(capabilities=[default]))
+    capabilities(result, dict(capabilities=[x['type'] for x in slots], slots=slots))
     return result
+
+
+def upgrade_furniture(data):
+    """仅补充空缺的家具能力和操作点。调用方提供副本并负责持久化。"""
+    changed = []
+    for rid, room in data['rooms'].items():
+        items = room.get('layout', {}).get('items', [])
+        if len({x.get('id') for x in items}) != len(items) or any(not x.get('id') for x in items):
+            raise ValueError('家具缺少唯一编号，无法安全更新')
+        for item in items:
+            if item.get('slots') or item.get('capabilities'):
+                continue
+            enriched = operations(item)
+            if enriched.get('slots'):
+                item.update(capabilities=enriched['capabilities'], slots=enriched['slots'])
+                changed.append((rid, item['id']))
+    return changed
+
+
+def _settings(store, rid, fid, sid):
+    return getattr(store, 'fixture_states', {}).get(rid, {}).get(fid, {}).get(sid, {})
 
 
 def menu(store, actor, rid, names):
@@ -76,7 +117,16 @@ def menu(store, actor, rid, names):
         for x in item['slots']:
             sid, fid = x['id'], item['id']
             slot = dict(id=sid, type=x['type'])
-            if x['type'] in ('support', 'contain'):
+            settings = _settings(store, rid, fid, sid)
+            if x['type'] == 'contain':
+                slot['open'] = settings.get('open', True)
+            if x['type'] == 'turn':
+                slot['rotation'] = item.get('rot', 0)
+                slot['busy'] = any(a != actor and v['room_id'] == rid and v['furniture_id'] == fid
+                                   and seat_point(store, a) for a, v in store.seats.items())
+            if x['type'] == 'hang':
+                slot['full'] = hang_count(store, rid, fid, sid) >= x['capacity']
+            elif x['type'] in ('support', 'contain'):
                 slot['full'] = sum(1 for obj in store.objects.values()
                                    if obj['location'].get('room_id') == rid
                                    and obj['location'].get('furniture_id') == fid
@@ -86,8 +136,9 @@ def menu(store, actor, rid, names):
                                    and seat_point(store, a) for a, v in store.seats.items())
             if x['type'] == 'switch':
                 slot['on'] = store.switches.get(rid, {}).get(fid, {}).get(sid, False)
+                slot['level'] = settings.get('level', 2)
             slots.append(slot)
-        nearby.append(dict(id=item['id'], label=item['label'], token=item['token'], slots=slots,
+        nearby.append(dict(id=item['id'], label=item['label'], token=item['token'], kind=item['kind'], slots=slots,
                            near=item['label'] == pos))
     for key, obj in store.objects.items():
         try:
@@ -124,8 +175,9 @@ def menu(store, actor, rid, names):
                         for f in nearby for x in f['slots'])
         plan_view = dict(item_id=pending['item_id'], slot_id=pending['slot_id'],
                          label=dest['label'] if dest else '', available=bool(dest and available))
-    return dict(position=pos, items=rows, furniture=nearby, people=people, seated=bool(seat_point(store, actor)),
-                gifts=gifts, plan=plan_view)
+    has_hook = any(f['near'] and any(x['type'] == 'hang' for x in f['slots']) for f in nearby)
+    return dict(position=pos, items=rows, clothes=hang_choices(store, actor, rid) if has_hook else [],
+                furniture=nearby, people=people, seated=bool(seat_point(store, actor)), gifts=gifts, plan=plan_view)
 
 
 def point(item, slot_id):
@@ -157,7 +209,10 @@ def seat_point(store, actor):
 def compatible(store, rid, room):
     """改造后仍须容纳全部内容及已占用座位，禁止按显示名转移。"""
     counts = {}
-    for loc in [x['location'] for x in store.objects.values()] + list(store.seats.values()):
+    locations = [x['location'] for x in store.objects.values()] + list(store.seats.values())
+    hung = {(v.get('furniture_id'), v.get('slot_id'), v.get('item', {}).get('pair') or k): v
+            for k, v in store.clothing_locations.items() if v.get('state') == 'hung' and v.get('room_id') == rid}
+    for loc in locations + list(hung.values()):
         if loc.get('room_id') != rid:
             continue
         if not room:
@@ -166,7 +221,7 @@ def compatible(store, rid, room):
             continue
         fid, sid = loc['furniture_id'], loc['slot_id']
         item = _find(room, fid)
-        kind = {'supported': 'support', 'contained': 'contain'}.get(loc.get('state'), 'seat')
+        kind = {'supported': 'support', 'contained': 'contain', 'hung': 'hang'}.get(loc.get('state'), 'seat')
         slot = next((x for x in (item or {}).get('slots', []) if x['id'] == sid and x['type'] == kind), None)
         counts[fid, sid] = counts.get((fid, sid), 0) + 1
         if not slot or counts[fid, sid] > slot['capacity']:
@@ -197,8 +252,12 @@ def reachable(store, actor, rid, key, exclude=None):
         if loc.get('state') in ('carried', 'in_hand') and loc.get('holder') == actor:
             return
         if loc.get('room_id') == rid:
+            if loc.get('state') == 'hung' and obj.get('owner') != actor:
+                break
             if loc.get('furniture_id'):
                 _near(store, actor, rid, loc['furniture_id'])
+                if loc['state'] == 'contained' and not _settings(store, rid, loc['furniture_id'], loc['slot_id']).get('open', True):
+                    raise Rejected('CLOSED', '请先打开收纳分区')
                 return
             if loc.get('position') == store.position_of(actor):
                 return
@@ -233,26 +292,26 @@ def _seat(store, actor, rid, item, sid):
 
 
 def _reading_step(store, actor, rid, req, key, change):
-    """分两次提交，首步只取书，不预占座位。继续时核对实物、房间及原操作点。"""
+    """分两次提交，首步只取物，不预占座位。继续时核对实物、房间及原操作点。"""
     action = req['action']
     pending = store.reading_plans.get(actor)
     if action == 'take_seat':
         if pending:
             raise Rejected('PLAN_PENDING', '请先完成或取消上一次入座')
         reachable(store, actor, rid, key)
-        book = store.objects[key]
-        if book.get('template') != 'book':
-            raise Rejected('INVALID_ITEM', '请选择书籍')
+        obj = store.objects[key]
+        if obj.get('template') not in ('book', 'consumable'):
+            raise Rejected('INVALID_ITEM', '请选择书籍或消耗品')
         item = _find(store.rooms[rid], req.get('furniture_id'))
         dest = _seat(store, actor, rid, item, req.get('slot_id'))
         if store.seats.get(actor) == dest:
-            raise Rejected('ALREADY_SEATED', '已在该座位，请直接拿书')
-        if book['location']['state'] != 'in_hand':
-            sides = hands(store, actor, req.get('hand'), book.get('hands', 1))
-            book['location'] = dict(state='in_hand', holder=actor, hands=sides)
+            raise Rejected('ALREADY_SEATED', '已在该座位，请直接拿取物品')
+        if obj['location']['state'] != 'in_hand':
+            sides = hands(store, actor, req.get('hand'), obj.get('hands', 1))
+            obj['location'] = dict(state='in_hand', holder=actor, hands=sides)
         store.reading_plans[actor] = dict(dest, item_id=key)
-        change.update(item_id=key, destination=book['location'], pending=dest)
-        return '手持《' + book['name'] + '》，准备到' + item['label'] + '入座'
+        change.update(item_id=key, destination=obj['location'], pending=dest)
+        return '手持「' + obj['name'] + '」，准备到' + item['label'] + '入座'
     if not pending or pending['item_id'] != key:
         raise Rejected('NO_PLAN', '没有对应的待入座操作')
     change.update(item_id=key)
@@ -261,7 +320,7 @@ def _reading_step(store, actor, rid, req, key, change):
         return '取消了入座计划'
     loc = store.objects.get(key, {}).get('location', {})
     if pending['room_id'] != rid or loc.get('state') != 'in_hand' or loc.get('holder') != actor:
-        raise Rejected('ITEM_UNREACHABLE', '请带上原书回到原房间，或取消入座')
+        raise Rejected('ITEM_UNREACHABLE', '请带上原物品回到原房间，或取消入座')
     item = _find(store.rooms[rid], pending['furniture_id'])
     dest = _seat(store, actor, rid, item, pending['slot_id'])
     store.move_position(actor, item['label'], store.name_map.get(actor, actor))
@@ -270,7 +329,7 @@ def _reading_step(store, actor, rid, req, key, change):
     store.seats[actor] = dest
     del store.reading_plans[actor]
     change.update(dest, position=item['label'])
-    return '拿着书在' + item['label'] + '坐下了'
+    return '拿着「' + store.objects[key]['name'] + '」在' + item['label'] + '坐下了'
 
 
 def plan(store, actor, rid, req, management):
@@ -285,7 +344,7 @@ def plan(store, actor, rid, req, management):
     if action == 'create' and management and actor == 'user':
         template = str(req.get('template') or '')
         name = str(req.get('name') or '').strip()[:60]
-        if not name or template not in ('book', 'box', 'item', 'consumable'):
+        if not name or template not in ('book', 'box', 'item', 'consumable', 'bag'):
             raise Rejected('INVALID_ITEM', '请选择物品种类并填写名称')
         key = 'obj_' + uuid.uuid4().hex
         store.objects[key] = dict(id=key, template=template, name=name, owner=actor,
@@ -305,6 +364,36 @@ def plan(store, actor, rid, req, management):
             return {}
         store.standing_at[actor] = seat['furniture_id']
         summary = '起身了'
+    elif action in ('open_slot', 'close_slot', 'brightness', 'turn'):
+        item = _near(store, actor, rid, fid)
+        kind = {'brightness':'switch', 'turn':'turn'}.get(action, 'contain')
+        _slot(item, sid, (kind,))
+        hands(store, actor, hand)
+        if kind != 'turn':
+            settings = store.fixture_states.setdefault(rid, {}).setdefault(fid, {}).setdefault(sid, {})
+        change.update(furniture_id=fid, slot_id=sid)
+        if kind == 'turn':
+            if any(v['furniture_id'] == fid and v['room_id'] == rid and a != actor and seat_point(store, a)
+                   for a, v in store.seats.items()):
+                raise Rejected('OCCUPIED', '有人正在使用该座位')
+            raw = next(x for x in store.rooms[rid]['layout']['items'] if x['id'] == fid)
+            raw['rot'] = (raw.get('rot', 0) + 90) % 360
+            change['rotation'] = raw['rot']
+            summary = '把' + item['label'] + '转了 90°'
+        elif kind == 'switch':
+            level = _positive(req.get('level'), 3, '亮度')
+            if not store.switches.get(rid, {}).get(fid, {}).get(sid):
+                raise Rejected('LIGHT_OFF', '请先开灯')
+            if settings.get('level', 2) == level:
+                return {}
+            settings['level'] = change['level'] = level
+            summary = f'将{item["label"]}的灯调到第 {level} 档'
+        else:
+            opened = action == 'open_slot'
+            if settings.get('open', True) == opened:
+                return {}
+            settings['open'] = change['open'] = opened
+            summary = ('打开' if opened else '关闭') + '了' + item['label'] + '的' + ('收纳区' if sid == 'contain' else sid)
     elif action in ('sit', 'switch'):
         item = _near(store, actor, rid, fid)
         if action == 'sit':
@@ -324,7 +413,7 @@ def plan(store, actor, rid, req, management):
             change.update(furniture_id=fid, slot_id=sid, on=switches[sid])
             summary = ('打开' if switches[sid] else '关闭') + '了' + item['label'] + '的开关'
     else:
-        if action not in ('take', 'carry', 'drop', 'give', 'gift', 'put', 'read', 'close_book', 'consume'):
+        if action not in ('take', 'carry', 'drop', 'give', 'gift', 'put', 'read', 'close_book', 'consume', 'return_book', 'hang_bag'):
             raise Rejected('INVALID_ACTION', '不支持该物品操作')
         reachable(store, actor, rid, key)
         obj = store.objects[key]
@@ -363,6 +452,8 @@ def plan(store, actor, rid, req, management):
                 obj['remaining'] = left
             else:
                 del store.objects[key]
+                if store.reading_plans.get(actor, {}).get('item_id') == key:
+                    del store.reading_plans[actor]
             change.update(item_id=key, remaining=left)
             summary = f'用了一份「{obj["name"]}」，还剩 {left} 份'
         elif action == 'take':
@@ -390,18 +481,38 @@ def plan(store, actor, rid, req, management):
             summary = '把' + obj['name'] + verb + store.name_map.get(target, target)
         else:
             container = str(req.get('container_id') or '')
-            if container:
+            occupied = 0
+            if action == 'return_book':
+                shelf = _find(store.rooms[rid], fid)
+                if not shelf or shelf['kind'] != 'bookshelf' or obj['template'] != 'book':
+                    raise Rejected('INVALID_ITEM', '请选择书籍和书架')
+                _slot(shelf, sid, ('contain',))
+                store.move_position(actor, shelf['label'], store.name_map.get(actor, actor))
+                change['position'] = shelf['label']
+                container = ''
+            if action == 'hang_bag':
+                if obj['template'] != 'bag' or obj.get('owner') != actor:
+                    raise Rejected('INVALID_ITEM', '只能挂自己的背包')
+                cap = _slot(_near(store, actor, rid, fid), sid, ('hang',))['capacity']
+                dest = dict(state='hung', room_id=rid, furniture_id=fid, slot_id=sid)
+                occupied = hang_count(store, rid, fid, sid)
+            elif container:
                 reachable(store, actor, rid, container, exclude=key)
                 cap = store.objects[container].get('capacity', 0)
                 dest = dict(state='contained', container_id=container)
             else:
                 slot = _slot(_near(store, actor, rid, fid), sid, ('support', 'contain'))
+                if slot['type'] == 'contain' and not _settings(store, rid, fid, sid).get('open', True):
+                    raise Rejected('CLOSED', '请先打开收纳分区')
                 cap = slot['capacity']
                 dest = dict(state='supported' if slot['type'] == 'support' else 'contained',
                             room_id=rid, furniture_id=fid, slot_id=sid)
-            if sum(x['location'] == dest for x in store.objects.values()) >= cap:
+            if action != 'hang_bag':
+                occupied = sum(x['location'] == dest for x in store.objects.values())
+            if occupied >= cap:
                 raise Rejected('NO_DESTINATION', '没有可用的放置空间')
-            summary = '放好了' + (obj['name'] if dest['state'] == 'supported' else '物品')
+            summary = {'return_book':'把书放回了书架', 'hang_bag':'挂好了背包'}.get(
+                action, '放好了' + (obj['name'] if dest['state'] == 'supported' else '物品'))
         if dest is not None:
             if loc == dest:
                 return {}

@@ -1025,6 +1025,8 @@ SCENE_JS = r"""
         // 面向北墙书桌：靠背在南侧 (y = b.y1)
         drawIsoBox(g, b.x0, b.y1 - 0.016, b.x1, b.y1, 22, 41, wood, pal, { sw: 0.7 });
       } else if (rot === 90) {
+        drawIsoBox(g, b.x1 - 0.016, b.y0, b.x1, b.y1, 22, 41, wood, pal, { sw: 0.7 });
+      } else if (rot === 270) {
         drawIsoBox(g, b.x0, b.y0, b.x0 + 0.016, b.y1, 22, 41, wood, pal, { sw: 0.7 });
       } else {
         drawIsoBox(g, b.x0, b.y0, b.x1, b.y0 + 0.016, 22, 41, wood, pal, { sw: 0.7 });
@@ -1314,7 +1316,10 @@ SCENE_JS = r"""
             }
           });
         } else if (it.kind === "chair") {
-          if (rot === 180) {
+          if (rot === 90 || rot === 270) {
+            const x = rot === 90 ? px + pw - 4 : px + 4;
+            el("line", {x1:x, y1:py+5, x2:x, y2:py+ph-5, stroke:pal.woodDarkRight, "stroke-width":2.2}, g);
+          } else if (rot === 180) {
             el("line", { x1: px + 5, y1: py + ph - 4, x2: px + pw - 5, y2: py + ph - 4, stroke: pal.woodDarkRight, "stroke-width": 2.2 }, g);
           } else {
             el("line", { x1: px + 5, y1: py + 4, x2: px + pw - 5, y2: py + 4, stroke: pal.woodDarkRight, "stroke-width": 2.2 }, g);
@@ -1423,7 +1428,8 @@ SCENE_JS = r"""
     for (const light of state.local_lights || []) {
       const [x, y] = proj(light.x, light.y, 5 + 50 * light.z);
       const marker = el("g", {"pointer-events":"none"}, svg);
-      for (const r of [32, 22, 13]) el("circle", {cx:x, cy:y, r, fill:"#ffcb5e", opacity:.15}, marker);
+      const level = light.level || 2;
+      for (const r of [32, 22, 13]) el("circle", {cx:x, cy:y, r:r*(.6+.2*level), fill:"#ffcb5e", opacity:.075*level}, marker);
       el("circle", {cx:x, cy:y, r:5, fill:"#fff7bf", stroke:"#bb852c"}, marker);
     }
     // 地面与支撑面上的衣物、普通物品共用后端锚点。
@@ -1442,7 +1448,10 @@ SCENE_JS = r"""
           el("rect", {x:-10, y:-5, width:20, height:12, rx:2, fill:item.object_type === "book" ? "#456586" : "#a16844", stroke:"#f6ecd4"}, cg);
           el("line", {x1:-6, y1:-4, x2:-6, y2:6, stroke:"#fcf4d8", "stroke-width":1.5}, cg);
         }
-        cg.addEventListener("mouseenter", () => callbacks.onHover && callbacks.onHover(`${item.object_type ? "物品" : "掉落衣物"}：${item.name || item.id}（点击拾起）`));
+        if (item.hung) {
+          el("path", {d:"M0 -7 q-4 -6 1 -6 q4 1 0 5 l-10 4 h19 l-9 -4", fill:"none", stroke:pal.text, "stroke-width":1.5}, cg);
+        }
+        cg.addEventListener("mouseenter", () => callbacks.onHover && callbacks.onHover(`${item.hung ? "挂放" : item.object_type ? "物品" : "掉落衣物"}：${item.name || item.id}（点击${item.hung ? "取下" : "拾起"}）`));
         cg.addEventListener("mouseleave", () => callbacks.onHover && callbacks.onHover(null));
         cg.addEventListener("click", (ev) => {
           ev.stopPropagation();
@@ -1680,7 +1689,7 @@ SCENE_JS = r"""
     g.addEventListener("click", (ev) => {
       ev.stopPropagation();
       if (ev.target && ev.target.closest && ev.target.closest("[data-rs-lamp='1']")) {
-        callbacks.onClickLamp && callbacks.onClickLamp(ev);
+        callbacks.onClickLamp && callbacks.onClickLamp(ev, it);
         return;
       }
       callbacks.onClickFacility && callbacks.onClickFacility(hs, ev);

@@ -698,7 +698,7 @@ class RoomPage(WebHostBase):
         if atype == "object_action":
             rid = self.store.current_room_id()
             intent = {k: body[k] for k in ("action", "item_id", "target_id", "slot_id", "furniture_id",
-                      "container_id", "name", "template", "hand", "page", "pages", "uses",
+                      "container_id", "name", "template", "hand", "page", "pages", "uses", "level",
                       "request_id", "expected_revision") if k in body}
             result = self.store.object_action(rid, "user", intent, management=True, new_turn=True)
             if result["code"] == "CONSENT_REQUIRED":
@@ -1870,7 +1870,7 @@ class RoomPage(WebHostBase):
         self.refresh()
 
     def _submit_clothing(self, body, **intent):
-        for field in ("request_id", "expected_revision", "return_to"):
+        for field in ("request_id", "expected_revision", "return_to", "furniture_id", "slot_id"):
             if field in body:
                 intent[field] = body[field]
         result = self.store.clothing_action(self.store.current_room_id(), "user", intent,

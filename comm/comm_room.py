@@ -1544,6 +1544,7 @@ class RoomStore(PackageMixin):
         from .room_migration import SCHEMA, identity, migrate
         self._loading = True
         self.objects, self.switches, self.seats = {}, {}, {}
+        self.fixture_states = {}
         self.gift_records, self.reading_plans = [], {}
         self.standing_at = {}
         self._legacy_bytes = None
@@ -1597,6 +1598,7 @@ class RoomStore(PackageMixin):
                     self.action_results = data.get("action_results") or {}
                     self.objects = data.get("objects") or {}
                     self.switches = data.get("switches") or {}
+                    self.fixture_states = data.get("fixture_states") or {}
                     self.seats = data.get("seats") or {}
                     self.standing_at = data.get("standing_at") or {}
                     self.gift_records = data.get("gift_records") or []
@@ -1884,6 +1886,7 @@ class RoomStore(PackageMixin):
                 "schema_version": SCHEMA,
                 "objects": self.objects,
                 "switches": self.switches,
+                "fixture_states": self.fixture_states,
                 "seats": self.seats,
                 "standing_at": self.standing_at,
                 "gift_records": self.gift_records,
@@ -2390,6 +2393,9 @@ class RoomStore(PackageMixin):
             return "指定房间不存在"
         if not record:
             return "物品信息无效"
+        if (record["item_type"] == "clothing"
+                and self.clothing_locations.get(record["item_id"], {}).get("state") == "hung"):
+            return "请先从挂钩取回衣物"
         self._remove_placed_room_items(record["item_type"], {record["item_id"]})
         self.placed_items.setdefault(room_id, []).append(record)
         return ""
@@ -2401,6 +2407,8 @@ class RoomStore(PackageMixin):
         item_id = str(item_id or "").strip()
         position = str(position or "").strip()
         if not item_type or not item_id or not position:
+            return None
+        if item_type == "clothing" and self.clothing_locations.get(item_id, {}).get("state") == "hung":
             return None
         for record in self.placed_items.get(room_id, []):
             normalized = self._normalize_placed_item_record(record)
@@ -2494,6 +2502,10 @@ class RoomStore(PackageMixin):
                 owner = str(saved.get("owner") or "")
                 if owner and (owner in self.occupants or owner == "user"):
                     chosen = {"state": "carried", "owner": owner}
+            elif state == "hung":
+                # 挂放只依赖位置索引；挂钩失效也不能回退到旧衣柜或穿着副本。
+                chosen = {key: saved.get(key) for key in
+                          ("state", "owner", "room_id", "furniture_id", "slot_id")}
             elif state == "wardrobe":
                 room_id = str(saved.get("room_id") or "")
                 if room_id and room_id in wardrobe_in.get(item_id, []):
@@ -2923,6 +2935,8 @@ class RoomStore(PackageMixin):
         outfit = normalize_outfit(self.outfits.get(actor_id), catalog)
         modifiers = self.clothing_modifiers.get(actor_id) or {}
         for layers in outfit.values():
+            # 旧穿着快照可能含完整衣物，不能经 normalize_outfit 回退成可脱取的实物。
+            layers[:] = [item for item in layers if item["id"] in catalog]
             for item in layers:
                 if item["id"] in modifiers:
                     item["modifiers"] = list(modifiers[item["id"]])
@@ -3273,6 +3287,7 @@ class RoomStore(PackageMixin):
         if not compatible(self, room_id, None):
             return False
         self.switches.pop(room_id, None)
+        self.fixture_states.pop(room_id, None)
         self.rooms.pop(room_id, None)
         for other in self.rooms.values():
             (other.get("doors") or {}).pop(room_id, None)
@@ -4605,7 +4620,7 @@ def build_map_generation_prompt(theme: str, desc: str, old_map: str = "", topolo
     )
     from .room_space import PROTOCOL
     system += PROTOCOL
-    system += ("\n家具保留唯一稳定 id。可选 capabilities 只允许 support、contain、switch、seat。"
+    system += ("\n家具保留唯一稳定 id。可选 capabilities 只允许 support、contain、switch、seat、hang（挂钩）、turn（可调座椅方向）。"
                "slots 数组每项为独立的 id、type（能力名）、capacity、anchor（局部 0 到 1 坐标对）。"
                "座位需配合座椅几何；多人使用不同座位和落点，装修保留原有操作点编号。")
     user_msg = f"主题：{theme.strip()}\n场景设定与细节：{desc.strip() or '按主题自由发挥，富有复古文字游戏质感。'}"
@@ -4813,11 +4828,13 @@ def build_actor_turn_prompt(persona_sys: str, store: RoomStore, room: dict, acto
         "\n\n【当前场景：古早文字游戏房间世界规则】\n"
         "每轮最多提出一个库存操作。通用物品用 object_action，照抄当前提供的候选动作参数，不能自定身份。"
         "give 仅递交，gift 在接受后转移所有权。read 打开书并更新自己的书签，close_book 合书保留书签，consume 用掉自己的一份消耗品。"
-        "take_seat 仅取书并记下目标座位，下一轮 finish_seat 才走过去坐下，cancel_seat 只取消后续入座。"
+        "take_seat 仅拿起书或消耗品并记下座位，下一轮 finish_seat 才过去坐下，cancel_seat 只取消后续入座。"
+        "return_book 带书归架；hang、unhang 挂放或取回自己的衣物，hang_bag 挂背包。"
+        "open_slot、close_slot 开合收纳区；turn 转椅子；brightness 调灯光亮度。以上均用 object_action。"
         "提出操作时不要同时填写动作描写、台词、印象或移动。系统执行后以实际回执为准，未确认不得宣称成功。\n"
         "衣着观察规则：有修饰词的衣物代表相对平时状态发生了明确变化，必须特别留意并视为穿着不同；优先留意角色穿着与平时的不同，如有可靠印象也可留意其他明确差异；没有明显变化就不必重复提及，也不要臆测平时穿着。\n"
         "在衣柜换装时，可选择当前房间库存衣物，也可主动转交自己当前穿着的衣物；不能直接拿走其他角色穿着的衣物。转交时衣物双方必须处于同一位置，成套衣物整体转交，并保留身体与下半身的 C 覆盖。\n\n"
-        "只有和目标处于同一房间、同一室内位置时才可整理衣物。可用 clothing={\"target_id\": \"成员 id\", \"item_id\": \"衣物 id\", \"action\": \"wear|remove|pickup|place\", \"hand\": \"left|right\"} 为自己或目标穿上 / 脱下、拾取或放下衣物；脱下衣物默认随身，主动放下才可被拾取；每件衣物仅能处于穿着、携带、衣柜、掉落四种状态之一。替其他人脱衣只能选择当前可见衣物。\n"
+        "只有和目标处于同一房间、同一室内位置时才可整理衣物。可用 clothing={\"target_id\": \"成员 id\", \"item_id\": \"衣物 id\", \"action\": \"wear|remove|pickup|place\", \"hand\": \"left|right\"} 为自己或目标穿上 / 脱下、拾取或放下衣物；脱下衣物默认随身，主动放下才可被拾取；每件衣物仅能处于穿着、携带、衣柜、掉落或挂放之一。替其他人脱衣只能选择当前可见衣物。\n"
         "任何实体都可以用 clothing={\"target_id\": \"自己 id\", \"item_id\": \"衣物 id\", \"action\": \"take|store\", \"wardrobe_room_id\": \"衣柜所在房间 id\", \"hand\": \"left|right\"} 仅可在当前房间衣柜取放自己的可用衣物，不能跨房间。可用 package={\"action\":\"take|store|open|give|pack\",\"package_id\":\"包裹 id\",\"wardrobe_room_id\":\"衣柜房间 id\",\"target_id\":\"收件人 id\",\"name\":\"包裹名称\",\"item_ids\":[\"衣物 id\"]} 管理包裹；拆包仅能在衣柜进行且不占用手，赠送要求同房间同位置。\n"
         "动作互动中可用 clothing_modifiers 数组改变同房间成员当前可见衣物的修饰词；对其他角色只能调整观察者当前能看到的衣物。也可用 clothing_coverage 数组设置当前可见衣物的 C/N，格式为 {\"target_id\": \"成员 id\", \"item_id\": \"衣物 id\", \"coverage\": \"C|N\"}；身体和下半身始终各保留至少一件 C 衣物。\n\n"
         "【规则】\n"
@@ -5354,7 +5371,7 @@ def phone_room_status_note(store: RoomStore, actor_id: str, actor_name: str,
             wardrobe_block = "\n衣柜库存（仅限当前房间）：\n" + "\n".join(wardrobe_lines)
             wardrobe_instruction = ("可用 wardrobe={\"target_id\": \"角色 id\", \"item_id\": \"衣物 id\"} 在当前房间衣柜为同位置角色换装；可选择当前房间衣柜物品，也可主动将自己当前穿着的衣物转交给同位置角色，但不能直接拿走其他角色穿着的衣物。"
                                     "动作互动确实弄乱或整理衣物时，可用 clothing_modifiers 修改同房间成员当前可见衣物的修饰；对其他角色只能调整观察者当前能看到的衣物。也可用 clothing_coverage 设置可见衣物的 C/N，身体和下半身始终各保留至少一件 C 衣物。"
-                                    "你与目标必须处于同一室内位置；还可用 clothing={\"target_id\": \"角色 id\", \"item_id\": \"衣物 id\", \"action\": \"wear|remove|pickup|place\", \"hand\": \"left|right\"} 为同位置实体穿脱、拾取或放下衣物。脱下的衣物默认随身，主动放下才可被拾取；每件衣物只能处于穿着、携带、衣柜或掉落其中一种状态。"
+                                    "你与目标必须处于同一室内位置；还可用 clothing={\"target_id\": \"角色 id\", \"item_id\": \"衣物 id\", \"action\": \"wear|remove|pickup|place\", \"hand\": \"left|right\"} 为同位置实体穿脱、拾取或放下衣物。脱下的衣物默认随身，主动放下才可被拾取；每件衣物仅能处于穿着、携带、衣柜、掉落或挂放之一。"
                                     "任何实体都可用 clothing={\"target_id\": \"自己 id\", \"item_id\": \"衣物 id\", \"action\": \"take|store\", \"wardrobe_room_id\": \"衣柜房间 id\", \"hand\": \"left|right\"} 仅可在当前房间衣柜取放可用衣物。")
             pkg_block = store.package_brief(actor_id)
         else:

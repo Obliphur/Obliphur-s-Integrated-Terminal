@@ -216,7 +216,8 @@ def render_perspective(view, phase, lamp):
     sky = {"day": 0xBDE3FA, "dawn": 0xFFD6AE, "dusk": 0xEA9C83}.get(phase, 0x273F68)
     tint = {"day": (1., 1., 1.), "dawn": (1., .9, .81), "dusk": (.97, .77, .69)}.get(
         phase, (1., .91, .8) if lamp == "ceiling" else (.39, .47, .64))
-    bulbs = [(p.bounds[0], p.bounds[2]) for p in parts if p.material == "local_light"
+    bulbs = [(p.bounds[0], p.bounds[2], int(p.key.partition(':')[2] or 2)/2 if p.material == "local_light" else 1.)
+             for p in parts if p.material == "local_light"
              or (p.material == "light" and lamp == "lamp")]
     if lamp == "lamp" and not bulbs:
         # 画外光源只贡献环境光，不能为展示灯具而改变取景。
@@ -229,8 +230,8 @@ def render_perspective(view, phase, lamp):
         if part.material == "sky":
             light = (1., 1., 1.)
         elif bulbs:
-            dist = min(math.hypot((x0+x1)/2-x, (y0+y1)/2-y) for x,y in bulbs)
-            glow = (.88 if phase == "night" else .24)/(1+dist*dist*2)
+            power = max(level/(1+2*((.5*(x0+x1)-x)**2+(.5*(y0+y1)-y)**2)) for x,y,level in bulbs)
+            glow = (.88 if phase == "night" else .24)*power
             light = (tint[0]+glow, tint[1]+glow*.6, tint[2]+glow*.16)
             if part.material == "local_light" or (part.material == "light" and lamp == "lamp"):
                 color, light = 0xFFE4A4, (1.2, 1.2, 1.2)
@@ -330,7 +331,10 @@ def build_parts(boxes, items, layout, desk_items, actor_seats, *, dropped=()):
             box(.2,.8,.2,.8,top-.035,top,ivory,"local_light")
         elif key.startswith("d"):
             item_type = dropped[int(key[1:])].get('object_type') if dropped else None
-            if item_type == 'book':
+            if dropped and dropped[int(key[1:])].get('hung'):
+                box(.42,.58,.42,.58,top-.04,top+.07,brass)
+                box(.06,.94,.05,.95,base,top-.035,0x995737 if item_type == 'bag' else cloth, 'fabric')
+            elif item_type == 'book':
                 box(.1,.9,.02,.98,base,base+.005,0x395679)
                 box(.12,.88,.045,.955,base+.005,base+.035,ivory)
                 box(.1,.9,.02,.98,base+.035,base+.04,0x395679)

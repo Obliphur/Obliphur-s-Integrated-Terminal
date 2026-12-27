@@ -19,6 +19,20 @@ def options(store, actor, rid, names):
         if pending['available']:
             actions.append(dict(action='finish_seat', item_id=pending['item_id']))
     for f, slot in nearby:
+        dest = dict(furniture_id=f['id'], slot_id=slot['id'])
+        if free and slot['type'] == 'contain':
+            actions.append(dict(action='close_slot' if slot['open'] else 'open_slot', **dest))
+        if free and slot['type'] == 'turn' and not slot['busy']:
+            actions.append(dict(action='turn', **dest))
+        if free and slot['type'] == 'switch' and slot['on']:
+            actions.extend(dict(action='brightness', level=n, **dest) for n in (1,2,3) if n != slot['level'])
+        if free and slot['type'] == 'hang':
+            for c in view['clothes']:
+                if c['state'] == 'hung':
+                    if c['furniture_id'] == f['id'] and c['slot_id'] == slot['id']:
+                        actions.append(dict(action='unhang', item_id=c['id'], **dest))
+                elif not slot['full']:
+                    actions.append(dict(action='hang', item_id=c['id'], **dest))
         if (slot['type'] == 'switch' and free) or (slot['type'] == 'seat' and not slot['busy']):
             actions.append(dict(action='switch' if slot['type'] == 'switch' else 'sit',
                                 furniture_id=f['id'], slot_id=slot['id']))
@@ -35,28 +49,37 @@ def options(store, actor, rid, names):
                 page = item['page'] + 1 if item['opened'] else item['page'] or 1
                 if page <= (item['pages'] or 99999):
                     actions.append(dict(action='read', item_id=key, page=page))
-            if not pending:
-                for f, slot in seats:
-                    actions.append(dict(action='take_seat', item_id=key, furniture_id=f['id'], slot_id=slot['id']))
+            if held or item['state'] == 'carried':
+                for f in view['furniture']:
+                    if f['kind'] == 'bookshelf':
+                        actions.extend(dict(action='return_book', item_id=key, furniture_id=f['id'], slot_id=x['id'])
+                                       for x in f['slots'] if x['type'] == 'contain' and x['open'] and not x['full'])
+        if not pending and item['template'] in ('book', 'consumable'):
+            for f, slot in seats:
+                actions.append(dict(action='take_seat', item_id=key, furniture_id=f['id'], slot_id=slot['id']))
         if held or item['state'] == 'carried':
             if item['template'] == 'consumable' and item['mine']:
                 actions.append(dict(action='consume', item_id=key))
             actions.append(dict(action='drop', item_id=key))
             for f, slot in nearby:
-                if slot['type'] in ('support', 'contain') and not slot['full']:
+                if slot['type'] == 'hang' and item['template'] == 'bag' and item['mine'] and not slot['full']:
+                    actions.append(dict(action='hang_bag', item_id=key, furniture_id=f['id'], slot_id=slot['id']))
+                if slot['type'] in ('support', 'contain') and slot.get('open', True) and not slot['full']:
                     actions.append(dict(action='put', item_id=key, furniture_id=f['id'], slot_id=slot['id']))
             if any(a['id'] == 'user' for a in view['people']):
                 actions.append(dict(action='give', item_id=key, target_id='user'))
                 if item['giftable']:
                     actions.append(dict(action='gift', item_id=key, target_id='user'))
-    return json.dumps(dict(items=view['items'], plan=pending, actions=actions), ensure_ascii=False, separators=(',', ':'))
+    fixtures = [dict(id=f['id'], name=f['label'], near=f['near']) for f in view['furniture']]
+    return json.dumps(dict(items=view['items'], clothes=view['clothes'], furniture=fixtures,
+                           plan=pending, actions=actions), ensure_ascii=False, separators=(',', ':'))
 
 
 def object_intent(raw):
     if not isinstance(raw, dict) or not any(raw.values()):
         return None
     return {field: str(raw.get(field) or '').strip()[:80] for field in
-            ('action', 'item_id', 'furniture_id', 'slot_id', 'target_id', 'container_id', 'hand', 'page')}
+            ('action', 'item_id', 'furniture_id', 'slot_id', 'target_id', 'container_id', 'hand', 'page', 'level')}
 
 
 def proposal(parsed, actor):
@@ -76,6 +99,8 @@ def proposal(parsed, actor):
 
 
 def execute(store, rid, actor, method, intent, **context):
+    if method == 'object_action' and intent.get('action') in ('hang', 'unhang'):
+        method = 'clothing_action'
     if method == 'package':
         if intent.get('expected_revision', store.action_revision) != store.action_revision:
             return dict(ok=False, code='STALE_STATE', message='房间状态已变化')
