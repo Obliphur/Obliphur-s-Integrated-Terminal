@@ -2212,13 +2212,49 @@ def check_room_feedback():
                 assert [len(row) for row in grid] == [cols,cols]
                 assert grid[0]+grid[1] == [v['name'][:120] for v in clothes[:n]]+['空白']*(2*cols-n)
                 assert result[0]['image'].startswith('data:image/png;') and '_sheet' not in result[0]
+            from pathlib import Path
+            from pages.room_atlas import HEAD_SETS
+            refs = page.comm.snapshot_refs
+            refs.dir = root
+            refs.list_refs.return_value = [dict(id='sample',tag='Claudia',outfit_preset='preset_default'),
+                                           dict(id='other',tag='Charlotte',outfit_preset='preset_default')]
+            original = b'\x89PNG\r\n\x1a\nmock'
+            (Path(root)/'sample.png').write_bytes(original)
+            refs.ref_path.side_effect = lambda k: str(Path(root)/(k+'.png'))
+            page.comm.ai.task_profile.return_value = dict(model='gpt-image-2.6-flare',protocol='openai')
+            head = dict(type='pixel_head_sheet',room_id=rid,model='claudia',group='axes')
+            for bad in (dict(group='all'),dict(room_id='no'),dict(model='user'),dict(model='gemina')):
+                assert not page._handle_web_action(dict(head,**bad))['ok']
+            for group, dirs in HEAD_SETS.items():
+                raw = json.dumps(dict(head,group=group)).encode()
+                handler.headers = {'Content-Length':str(len(raw))}
+                handler.rfile = io.BytesIO(raw)
+                result.clear()
+                with patch('ai_assist.generate_image',return_value=(original,'image/png')) as generate:
+                    handler.do_POST()
+                    generate.assert_called_once()
+                assert generate.call_args.kwargs['reference_images'] == [(original,'Claudia · 常服三视图')]
+                assert generate.call_args.kwargs['aspect_ratio']=='1:1'
+                assert result[0]['directions']==list(dirs) and '_head_sheet' not in result[0]
+                with server._sheet_lock, patch('ai_assist.generate_image') as generate:
+                    handler.rfile = io.BytesIO(raw)
+                    handler.do_POST()
+                    assert not result[-1]['ok'] and '_head_sheet' not in result[-1]
+                    generate.assert_not_called()
             assert before == s.action_revision
         finally:
             server.stop()
     if shutil.which('node'):
-        js = CLOSET_JS + r"""
+        from pages.room_atlas import ATLAS_JS
+        js = CLOSET_JS + ATLAS_JS + r"""
 const assert=require('node:assert/strict');
 assert.equal(RoomSheet.limit,6);
+assert.equal(new Set(Object.values(atlasGroups).flat()).size,8);
+const blank=new Uint8ClampedArray(64*64*4).fill(255);
+assert.throws(()=>RoomAtlas.isolate(blank.slice(),64,64));
+for(let i=12;i<52;i++)for(const [x,y] of [[i,12],[i,51],[12,i],[51,i]])blank[(y*64+x)*4]=40;
+assert.deepEqual(RoomAtlas.isolate(blank,64,64),[12,12,40,40]);
+assert.equal(blank[3],0);assert.equal(blank[(32*64+32)*4+3],255);
 for(const count of [0,7,1.5])assert.equal(RoomSheet.grid(count),null);
 (async()=>{
 for(const cols of [2,3]){

@@ -35,6 +35,7 @@ class RoomWebServer:
         self._thread: threading.Thread | None = None
         self._port: int = 0
         self._sse_lock = threading.Lock()
+        self._sheet_lock = threading.Lock()
         self._sse_clients: list[queue.Queue] = []
         self._stopped = False
 
@@ -191,19 +192,31 @@ class RoomWebServer:
                     return
                 try:
                     res = srv_ref._handle_action(body)
-                    if body.get("type") == "wardrobe_sheet" and isinstance(res, dict) and "_sheet" in res:
+                    if isinstance(res, dict) and ('_sheet' in res or '_head_sheet' in res):
                         import base64
                         import ai_assist
-                        profile, names = res.pop("_sheet")
-                        prompt, ratio = wardrobe_sheet(names)
+                        head = res.pop('_head_sheet', None)
+                        clothing = res.pop('_sheet', None)
+                        if not srv_ref._sheet_lock.acquire(blocking=False):
+                            self._send_json(200, dict(ok=False, toast='已有合图在生成，请稍后再试', warn=True))
+                            return
                         try:
-                            raw, mime = ai_assist.generate_image(profile, prompt, aspect_ratio=ratio,
-                                                                  image_size="1K", timeout=300.0)
-                            if mime not in ("image/png", "image/jpeg", "image/webp") or len(raw)>16777216:
+                            if head:
+                                profile, prompt, refs = head
+                                ratio = '1:1'
+                            else:
+                                profile, names = clothing
+                                prompt, ratio = wardrobe_sheet(names)
+                                refs = []
+                            raw, mime = ai_assist.generate_image(profile, prompt, reference_images=refs,
+                                                                 aspect_ratio=ratio, image_size='1K', timeout=300.0)
+                            if mime not in ('image/png', 'image/jpeg', 'image/webp') or len(raw)>16777216:
                                 raise ValueError()
-                            res["image"] = "data:"+mime+";base64,"+base64.b64encode(raw).decode("ascii")
+                            res['image'] = 'data:'+mime+';base64,'+base64.b64encode(raw).decode('ascii')
                         except Exception:
-                            res = dict(ok=False, toast="衣物预览生成失败，请检查生图配置", warn=True)
+                            res = dict(ok=False, toast='合图生成失败，请检查生图配置', warn=True)
+                        finally:
+                            srv_ref._sheet_lock.release()
                     if body.get("type") == "local_pov" and isinstance(res, dict) and "_camera" in res:
                         import base64
                         from comm.room_perspective import render_perspective
@@ -293,6 +306,7 @@ from themes.serene_web import CSS as SERENE_CSS
 from .room_scene import SCENE_CSS, SCENE_JS
 from .room_controls import CONTROLS_JS
 from .room_closet import CLOSET_JS, wardrobe_sheet
+from .room_atlas import ATLAS_JS
 
 _ROOM_HTML = r"""<!DOCTYPE html>
 <html lang="zh-CN">
@@ -4003,6 +4017,7 @@ document.getElementById("btnLocalPov").onclick=async()=>{
   img.src="data:image/png;base64,"+data.png;
   pane.replaceChildren(img);
 };
+let trialPersona='claudia';
 document.getElementById("btnPixel").addEventListener("click",()=>{
   closeRoomMenus();
   let walking=false;
@@ -4012,7 +4027,8 @@ document.getElementById("btnPixel").addEventListener("click",()=>{
     for(const [key,name] of Object.entries({neutral:"自然",smile:"微笑",focus:"专注",frown:"皱眉",sleep:"闭眼"}))
       face.add(new Option(name,key));
     who.className=face.className="btn";
-    who.onchange=face.onchange=()=>draw();
+    who.value=trialPersona;
+    who.onchange=face.onchange=()=>{trialPersona=who.value;draw()};
     const row=document.createElement("div"), toggle=document.createElement("button");
     row.style.cssText="display:grid;grid-template-columns:repeat(4,1fr);background:#202e44;border-radius:12px;margin-bottom:12px";
     toggle.className="btn";
@@ -4029,6 +4045,7 @@ document.getElementById("btnPixel").addEventListener("click",()=>{
     }
     toggle.onclick=()=>{walking=!walking;draw()};
     body.append(row,who,face,toggle);
+    RoomAtlas.controls(body,who);
     draw();
   },[{label:"关闭",onClick:closeModal},{label:pixelTrial?"切换为原立牌":"切换为像素人物",accent:true,onClick:()=>{
     pixelTrial=!pixelTrial;
@@ -4416,7 +4433,7 @@ document.getElementById("entry").addEventListener("keydown", (e) => {
   }
 });
 
-"""+ CLOSET_JS + CONTROLS_JS + r"""
+"""+ CLOSET_JS + ATLAS_JS + CONTROLS_JS + r"""
 /* 启动 SSE + 首屏拉取 */
 fetchState();
 const es = new EventSource(apiUrl("/api/events"));

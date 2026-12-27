@@ -3,6 +3,16 @@
 PIXEL_JS = r"""
 const RoomPixel = (() => {
   const cache = new Map();
+  const heads=new Map();
+  function install(model,dirs,tiles){
+    if(!Object.hasOwn(samples,model)||dirs.length!==4||new Set(dirs).size!==4||
+       !dirs.every(d=>directions.includes(d))||tiles.length!==4||
+       !tiles.every(c=>c?.width===52&&c.height===41))throw Error('无效的头像组');
+    const next=new Map(heads.get(model));
+    dirs.forEach((d,i)=>next.set(d,tiles[i]));
+    heads.set(model,next);cache.clear();
+  }
+  function resetHeads(model){heads.delete(model);cache.clear()}
   let hits=0,misses=0;
   // 输入为世界平面向量。先按等距轴转到屏幕朝向，八个扇区等宽，避免把镜头俯角算进方向。
   const directions=['e','se','s','sw','w','nw','n','ne'];
@@ -207,66 +217,78 @@ const RoomPixel = (() => {
     arm(-farArm);
     if(back)locks();
     if(back)for(let s=-1;s<=1;s++)curl(s||1,s*6,15,45-Math.abs(s)*3,swing*(s||1)-1,true);
-    // 头顶、刘海和远侧脸根据朝向分别绘制。
-    // 保持异色瞳的解剖侧，正侧面只绘制可见眼睛。
-    oval(ink,0,16,17,16);oval(dark,0,16,16,15);
-    oval(red,0,14,16,13);oval(hair,-1,12,14,11);
-    if(!back){
-      const rw=profile?8:11;
-      oval(dark,face,21,rw+1,12);oval(peach,face,21,rw,11);oval(skin,face,22,rw,9);
-      for(const s of eyes){
-        const x=profile?side*11:face+s*5, w=s===side?4:5;
-        box('#e9836b',x-2,26,4);
-        const closed=expression==='sleep'||(!walk&&i===3);
-        const top=closed?23:expression==='focus'?21:19;
-        box(ink,x-2,top,w+1,closed?1:2);
-        if(expression==='frown')line(ink,x-3*s,18,x+2*s,16);
-        if(!closed){
-          const pink=twin&&s===-1;
-          box(ink,x-2,top+1,w,25-top);
-          box(pink?'#9a347c':silver?'#685393':'#9f4820',x-1,top+2,w-2,24-top);
-          box(pink?'#ed6dc0':silver?'#b099d9':'#f29b3e',x-1,24,w-2,2);
-          box(white,x-1,top+1);box(ink,x,top+2,1,2);
-        }
-        if(has('glasses')){
-          const rim='#766579';
-          box(rim,x-4,20,9);box(rim,x-4,26,9);
-          for(const edge of [-4,4])box(rim,x+edge,20,1,7);
-          box(white,x-3,21,2);box(rim,face-1,22,3);
-        }
-      }
-      box('#ae5751',face+side*(profile?6:1)-1,28,3);
-      if(expression==='smile')for(const s of [-1,1])box('#ae5751',face+side+s*2,27);
-      for(const s of [-1,1]){
-        if(profile&&s===side)continue;
-        const x=straight?s*14:profile?s*7:s===side?side*16:-side*12;
-        curl(s,x,11,s===side?22:33,0,true);
-      }
-      for(let a=-2;a<=2;a++){
-        const x=face+a*5, n=10+(a===0?4:Math.abs(a)*2);
-        for(let k=0;k<n;k++){
-          const w=Math.min(4,Math.ceil((n-k)*.48)), u=x-Math.round(side*(n-k)/4);
-          box(shadow,u-w,5+k,2*w+1);box(hair,u-w+1,5+k,2*w-1);
-          if(k===4||k===5)box(glow,u-w+2,5+k,w);
-        }
+    // 头像只替换头部。保留后发、衣装、手持和发饰；表情变化回退本地帧。
+    const head=heads.get(model)?.get(dir);
+    if(head && expression==='neutral'){
+      ctx.imageSmoothingEnabled=false;
+      ctx.drawImage(head,22,8+dy);
+      if(has('glasses')&&!back)for(const s of eyes){
+        const x=profile?side*11:face+s*5;
+        box('#766579',x-4,20,9);box('#766579',x-4,26,9);
+        for(const edge of [-4,4])box('#766579',x+edge,20,1,7);
       }
     }else{
-      oval(red,0,24,15,11);
-      for(let a=-2;a<=2;a++){
-        const x=a*6;
-        line(shadow,x,11,x+side*2,35+Math.abs(a)*2,2);line(hair,x-1,10,x+side,34,2);
-        box(glow,x-2,10+Math.abs(a),4,2);
+      // 头顶、刘海和远侧脸根据朝向分别绘制。
+      // 保持异色瞳的解剖侧，正侧面只绘制可见眼睛。
+      oval(ink,0,16,17,16);oval(dark,0,16,16,15);
+      oval(red,0,14,16,13);oval(hair,-1,12,14,11);
+      if(!back){
+        const rw=profile?8:11;
+        oval(dark,face,21,rw+1,12);oval(peach,face,21,rw,11);oval(skin,face,22,rw,9);
+        for(const s of eyes){
+          const x=profile?side*11:face+s*5, w=s===side?4:5;
+          box('#e9836b',x-2,26,4);
+          const closed=expression==='sleep'||(!walk&&i===3);
+          const top=closed?23:expression==='focus'?21:19;
+          box(ink,x-2,top,w+1,closed?1:2);
+          if(expression==='frown')line(ink,x-3*s,18,x+2*s,16);
+          if(!closed){
+            const pink=twin&&s===-1;
+            box(ink,x-2,top+1,w,25-top);
+            box(pink?'#9a347c':silver?'#685393':'#9f4820',x-1,top+2,w-2,24-top);
+            box(pink?'#ed6dc0':silver?'#b099d9':'#f29b3e',x-1,24,w-2,2);
+            box(white,x-1,top+1);box(ink,x,top+2,1,2);
+          }
+          if(has('glasses')){
+            const rim='#766579';
+            box(rim,x-4,20,9);box(rim,x-4,26,9);
+            for(const edge of [-4,4])box(rim,x+edge,20,1,7);
+            box(white,x-3,21,2);box(rim,face-1,22,3);
+          }
+        }
+        box('#ae5751',face+side*(profile?6:1)-1,28,3);
+        if(expression==='smile')for(const s of [-1,1])box('#ae5751',face+side+s*2,27);
+        for(const s of [-1,1]){
+          if(profile&&s===side)continue;
+          const x=straight?s*14:profile?s*7:s===side?side*16:-side*12;
+          curl(s,x,11,s===side?22:33,0,true);
+        }
+        for(let a=-2;a<=2;a++){
+          const x=face+a*5, n=10+(a===0?4:Math.abs(a)*2);
+          for(let k=0;k<n;k++){
+            const w=Math.min(4,Math.ceil((n-k)*.48)), u=x-Math.round(side*(n-k)/4);
+            box(shadow,u-w,5+k,2*w+1);box(hair,u-w+1,5+k,2*w-1);
+            if(k===4||k===5)box(glow,u-w+2,5+k,w);
+          }
+        }
+      }else{
+        oval(red,0,24,15,11);
+        for(let a=-2;a<=2;a++){
+          const x=a*6;
+          line(shadow,x,11,x+side*2,35+Math.abs(a)*2,2);line(hair,x-1,10,x+side,34,2);
+          box(glow,x-2,10+Math.abs(a),4,2);
+        }
       }
+      if(silver||twin){
+        line(shadow,-2,1,-3,-5,3);line(hair,-2,-4,3,-6,3);box(glow,3,-6,3,3);
+      }
+      if(twin)for(const s of [-1,1]){
+        const x=s*17,y=10+s*side;
+        oval(ink,x,y,7,8);oval(shadow,x,y,6,7);oval(hair,x,y-1,5,5);
+        oval(red,x,y,3,3);box(glow,x-3,y-5,4,2);box(hair,x,y,2,2);
+      }
+      box(glow,-9,6,7,2);box(silver||twin?white:gold,-7,6,3);box(glow,2,5,4);
     }
-    if(silver||twin){
-      line(shadow,-2,1,-3,-5,3);line(hair,-2,-4,3,-6,3);box(glow,3,-6,3,3);
-    }
-    if(twin)for(const s of [-1,1]){
-      const x=s*17,y=10+s*side;
-      oval(ink,x,y,7,8);oval(shadow,x,y,6,7);oval(hair,x,y-1,5,5);
-      oval(red,x,y,3,3);box(glow,x-3,y-5,4,2);box(hair,x,y,2,2);
-    }
-    box(glow,-9,6,7,2);box(silver||twin?white:gold,-7,6,3);box(glow,2,5,4);
     // 花饰固定于本人左侧。远侧只露出外缘，发带与花瓣分别处理。
     const near=side!==1, f=(back?-1:1)*(profile?6:near?12:16), fy=near?13:10;
     if(has('earrings')&&!back)for(const s of eyes)box(gold,s*11,29,2,3);
@@ -444,6 +466,6 @@ const RoomPixel = (() => {
     const warm=Math.min(30,(time==='dusk'?18:time==='dawn'?9:0)+boost);
     return 'brightness('+Math.min(118,value+boost)+'%) sepia('+warm+'%)';
   }
-  return {directions,frame,direction,play,supported,lighting,stats:()=>({hits,misses,size:cache.size})};
+  return {directions,frame,direction,play,supported,lighting,install,resetHeads,stats:()=>({hits,misses,size:cache.size})};
 })();
 """

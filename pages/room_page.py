@@ -714,6 +714,16 @@ class RoomPage(WebHostBase):
                     self.store.clothing_locations.get(str(body.get("item_id")), {}).get("state") == "wardrobe"))):
             if not self._at_wardrobe() or body.get("wardrobe_room_id") not in (None, "", self.store.current_room_id()):
                 return dict(ok=False, toast="请先走到对应衣柜旁", warn=True)
+        if atype == 'pixel_head_sheet':
+            from .room_atlas import head_sheet
+            if body.get('room_id') != self.store.current_room_id():
+                return dict(ok=False, toast='房间已切换，请重新确认')
+            try:
+                return head_sheet(self.comm, body.get('model'), body.get('group'))
+            except ValueError as exc:
+                return dict(ok=False, toast=str(exc), warn=True)
+            except OSError:
+                return dict(ok=False, toast='无法读取常服三视图', warn=True)
         if atype == "wardrobe_sheet":
             rid = self.store.current_room_id()
             ids = body.get("ids")
