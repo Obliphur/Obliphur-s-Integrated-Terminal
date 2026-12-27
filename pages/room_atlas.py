@@ -109,6 +109,14 @@ def head_sheet(comm, model, group):
               '只画头部到下巴，长发在下巴处结束，长发后段由游戏另画。背面不画眼睛。'
               '严格两行两列，四个等大方格，背景纯白，无分割线、投影、水印或底座。每格一个独立完整头部居中，'
               f'发顶和下巴高度统一，四周留白至少12%。从左上到右上、左下到右下依次为：{order}。')
+    if model == 'charlotte':
+        prompt += '保留银白偏淡紫发丝和头顶弯曲翘发，浅紫色瞳孔。务必去掉眼镜与发夹，游戏中另加。'
+    elif model == 'gemina':
+        prompt += ('保留双丸子发型、头顶翘发、蓝紫色发丝；本人右眼洋红、左眼金黄，'
+                   '即正面画面左眼洋红、右眼金黄。星星发卡和耳机由游戏另加。')
+    if group == 'diagonal':
+        prompt += ('四格均为45度斜向，不能有正面、纯侧面、纯背面。上排两格朝画面左，下排两格朝画面右。'
+                   '左上和右下是正面偏转、能看到两只眼；右上和左下是背面偏转，只看到后发和侧脸轮廓，不露眼。')
     return dict(ok=True, model=model, group=group, directions=list(directions),
                 _head_sheet=(profile, prompt, [(raw, name + ' · 常服三视图')]))
 

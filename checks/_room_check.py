@@ -1412,7 +1412,7 @@ global.document={createElement:()=>{
   return {getContext:()=>({fillRect(x,y,w,h){
     assert(x>=0&&x+w<=96&&y>=0&&y+h<=128);
     for(let j=y;j<y+h;j++)pixels.fill(parseInt(this.fillStyle.slice(1),16),96*j+x,96*j+x+w);
-  }}),toDataURL:()=>pixels.join(',')};
+  },drawImage(head,x,y){pixels[y*96+x]=head.marker}}),toDataURL:()=>pixels.join(',')};
 }};
 assert.deepEqual(RoomPixel.directions,['e','se','s','sw','w','nw','n','ne']);
 for(const d of RoomPixel.directions){
@@ -1460,6 +1460,29 @@ for(const layer of ['forest_watch','forest_bag','nav_clip','nav_glasses','knight
                     'forest_pants','nav_pants','knight_pants','white_socks','forest_shoes','nav_shoes']){
   assert.notEqual(sample('user',[layer]).url,sample('user',[]).url,layer);
 }
+// 合图识别成功时，各表情必须保留同一人头部；空白或透明区域不得被误判为眼睛。
+function tile(centers,opacity=255){
+  const data=new Uint8ClampedArray(52*41*4).fill(255);
+  for(const x of centers)for(let dx=-2;dx<=2;dx++)data.set([32,32,32,opacity],4*(22*52+x+dx));
+  return {width:52,height:41,marker:123,getContext:()=>({getImageData:()=>({data})})};
+}
+const normal=RoomPixel.frame('s','idle',0,'gemina');
+const head=tile([21,31]);
+const preview=RoomPixel.frame('s','idle',0,'gemina',{},head);
+assert.equal(RoomPixel.frame('s','idle',0,'gemina'),normal);
+RoomPixel.install('gemina',['s','w','n','e'],[head,tile([17]),tile([]),tile([35])]);
+const at=(f,x,y)=>Number(f.url.split(',')[y*96+x]);
+for(const dir of ['s','w','n','e'])for(const expression of ['neutral','focus','sleep','smile','frown']){
+ const f=RoomPixel.frame(dir,'idle',0,'gemina',{expression});
+ assert.equal(at(f,22,8),123);
+}
+assert.equal(at(preview,42,31),0xfffafa);
+assert.equal(at(preview,44,31),0xd45aa6);
+assert.equal(at(preview,54,31),0xbf602b);
+assert.notEqual(RoomPixel.frame('s','idle',3,'gemina').url,preview.url);
+assert.notEqual(at(RoomPixel.frame('s','idle',0,'gemina',{expression:'sleep'},tile([21,31],0)),22,8),123);
+RoomPixel.resetHeads('gemina');
+assert.equal(RoomPixel.frame('s','idle',0,'gemina').url,normal.url);
 const clock={now:()=>time};let time=0,delay=0;
 Object.defineProperty(global,'performance',{value:clock});
 global.matchMedia=()=>({matches:false});global.setTimeout=(_,ms)=>{delay=ms};

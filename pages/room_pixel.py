@@ -70,6 +70,44 @@ const RoomPixel = (() => {
       shoe:has('sneakers')?'#505db7':has('shoes')?'#623837':'#84788a',
       sock:has('tights')?(silver?'#ede8f3':'#523444'):has('socks')?'#ebeffd':'#ffdec2'};
   }
+  // 按头部图块和观察方向找睫毛下缘。只在下方有连续亮肤色且横向轮廓明确时使用。
+  const landmarks=new WeakMap();
+  function eyeAnchors(head,dir){
+    if(dir.startsWith('n'))return [];
+    const last=landmarks.get(head);
+    if(last?.dir===dir)return last.points;
+    const side=dir==='s'?0:dir.endsWith('e')?1:-1, profile=dir==='w'||dir==='e';
+    const centers=profile?[26+side*9]:[21+side*4,31+side*4];
+    const ctx=head.getContext('2d');
+    if(!ctx.getImageData)return null;
+    const p=ctx.getImageData(0,0,52,41).data;
+    const value=(x,y)=>{const i=4*(y*52+x);return (p[i]*2+3*p[i+1]+p[i+2])/6};
+    const candidates=[];
+    for(const center of centers){
+      const matches=[];
+      for(let y=19;y<31;y++)for(let x=center-3;x<=center+3;x++){
+        let score=0,lid=0,cheek=0;
+        for(let dx=-2;dx<=2;dx++){
+          const top=value(x+dx,y),below=value(x+dx,y+3);
+          if(top<120&&p[4*(y*52+x+dx)+3]>128)lid++;
+          if(below>164&&p[4*((y+3)*52+x+dx)+3]>128)cheek++;
+          score+=below-top;
+        }
+        score-=16*Math.abs(x-center)+8*Math.abs(y-23);
+        if(cheek>=3&&lid>=3&&score>305)matches.push({x:x-26,y:y-8,score});
+      }
+      candidates.push(matches.sort((a,b)=>b.score-a.score));
+    }
+    let result=profile&&candidates[0].length?[candidates[0][0]]:null,best=0;
+    // 远眼略窄时，约束双眼间距与高度，不能把发梢当作第二只眼睛。
+    if(!profile)for(const a of candidates[0])for(const b of candidates[1]){
+      const gap=b.x-a.x,diff=Math.abs(a.y-b.y);
+      if(gap<7||gap>14||diff>2)continue;
+      const score=a.score+b.score-96*diff-28*Math.abs(gap-(side?8:10));
+      if(score>best){result=[a,b];best=score;}
+    }
+    landmarks.set(head,{dir,points:result});return result;
+  }
   function remember(key,f){
     if(cache.size>=192)cache.delete(cache.keys().next().value);
     cache.set(key,f);
@@ -280,16 +318,38 @@ const RoomPixel = (() => {
     arm(-farArm);
     if(back)locks();
     if(back)for(let s=-1;s<=1;s++)curl(s||1,s*6,15,45-Math.abs(s)*3,swing*(s||1)-1,true);
-    // 头像只替换头部。保留后发、衣装、手持和发饰；表情变化回退本地帧。
+    // 头像只替换头部。可靠识别到眼睛时沿用原脸眨眼、阅读或闭眼。
     // 预览直接合成整身，绝不安装未确认的部件或污染正式帧缓存。
     const head=previewHead||heads.get(model)?.get(dir);
-    if(head && expression==='neutral'){
+    const marks=head&&eyeAnchors(head,dir);
+    if(head && (back||expression==='neutral'||marks)){
       ctx.imageSmoothingEnabled=false;
       ctx.drawImage(head,22,8+dy);
-      if(has('glasses')&&!back)for(const s of eyes){
-        const x=profile?side*11:face+s*5;
-        box('#766579',x-4,20,9);box('#766579',x-4,26,9);
-        for(const edge of [-4,4])box('#766579',x+edge,20,1,7);
+      const points=marks||eyes.map(s=>({x:profile?side*10:face+s*5,y:19}));
+      for(const [index,{x,y}] of points.entries()){
+        if(marks){
+          const closed=expression==='sleep'||(!walk&&i===3),pink=twin&&eyes[index]===-1;
+          if(expression==='frown')line(ink,x-2*eyes[index],y-1,x+2*eyes[index],y-3);
+          if(closed){
+            box('#ffe3d4',x-2,y-1,5,4);box(ink,x-2,y+1,5);
+          }else{
+            const top=expression==='focus'?y+1:y;
+            box(ink,x-2,top,5);box(ink,x-1,top+1,3,y+4-top);
+            box(pink?'#d45aa6':silver?'#8a72b8':'#bf602b',x-1,top+1,3,y+3-top);
+            box(white,x-1,top+1);box(black,x,top+1);box(pink?'#f2a6ce':silver?'#dbbeee':'#ffb763',x,y+3,2);
+          }
+        }
+        if(has('glasses')){
+          box('#766579',x-4,y-1,9);box('#766579',x-4,y+5,9);
+          for(const edge of [-4,4])box('#766579',x+edge,y-1,1,7);
+          box(white,x-3,y,2);
+          if(index)line('#766579',points[0].x+4,points[0].y+1,x-4,y+1);
+        }
+      }
+      if(marks&&!back&&expression==='smile'){
+        const x=profile?points[0].x+side*2:(points[0].x+points[1].x)/2+side;
+        const y=points[0].y+7;
+        box('#aa5055',x-1,y,3);box('#bd7071',x+2,y-1);box('#bd7071',x-2,y-1);
       }
     }else{
       // 头顶、刘海和远侧脸根据朝向分别绘制。
