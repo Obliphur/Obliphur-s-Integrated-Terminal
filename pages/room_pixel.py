@@ -74,11 +74,13 @@ const RoomPixel = (() => {
     if(cache.size>=192)cache.delete(cache.keys().next().value);
     cache.set(key,f);
   }
-  function frame(dir, action='idle', index=0, model='claudia',look={}) {
+  function frame(dir, action='idle', index=0, model='claudia',look={},previewHead=null) {
     const walk=action==='walk', i=index%(walk?8:4);
     const key=JSON.stringify([2,model,dir,action,i,look.layers,look.expression]);
-    if (cache.has(key)){hits++;return cache.get(key);}
-    misses++;
+    if(!previewHead){
+      if(cache.has(key)){hits++;return cache.get(key);}
+      misses++;
+    }
     const canvas=document.createElement('canvas');
     canvas.width=96; canvas.height=128;
     const ctx=canvas.getContext('2d');
@@ -279,7 +281,8 @@ const RoomPixel = (() => {
     if(back)locks();
     if(back)for(let s=-1;s<=1;s++)curl(s||1,s*6,15,45-Math.abs(s)*3,swing*(s||1)-1,true);
     // 头像只替换头部。保留后发、衣装、手持和发饰；表情变化回退本地帧。
-    const head=heads.get(model)?.get(dir);
+    // 预览直接合成整身，绝不安装未确认的部件或污染正式帧缓存。
+    const head=previewHead||heads.get(model)?.get(dir);
     if(head && expression==='neutral'){
       ctx.imageSmoothingEnabled=false;
       ctx.drawImage(head,22,8+dy);
@@ -381,7 +384,7 @@ const RoomPixel = (() => {
     const result={canvas,url:canvas.toDataURL(),rect:[0,0,96,128],duration:walk?100:[1150,390,1420,110][i],
       root:[48,111],feet,palms,head:[48,32+dy],pelvis:[48,65+dy],spine:[48,53+dy],
       flower:pin&&!silver&&!twin?[48+f,16+fy+dy]:null,facing:dirs[dir]};
-    remember(key,result);
+    if(!previewHead)remember(key,result);
     return result;
   }
   // 支撑姿势独立落格。逐段投影四肢和躯干，保留局部深度，不缩放站姿图。

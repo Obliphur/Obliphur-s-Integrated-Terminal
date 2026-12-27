@@ -2289,6 +2289,33 @@ def check_room_feedback():
                     handler.do_POST()
                     assert not result[-1]['ok'] and '_head_sheet' not in result[-1]
                     generate.assert_not_called()
+            # 只给已确认的四个方向写入独立素材文件。旧页面、旧房间或损坏图块不覆盖当前组。
+            import base64
+            page.data_dir = root
+            load = dict(type='pixel_atlas', op='load', room_id=rid, model='claudia')
+            def cache(**params):
+                return page._handle_web_action(dict(load, **params))
+            assert cache()['groups'] == {}
+            tile = base64.b64encode((bytes(4) + b'\xff' * 200 + bytes(4)) * 41).decode()
+            save = dict(op='save', group='axes', directions=list(HEAD_SETS['axes']),
+                        revision='', tiles=[tile] * 4, confirmed=True)
+            for invalid in (dict(confirmed=False), dict(tiles=[tile] * 3), dict(tiles=['?'] * 4),
+                            dict(model='../bad'), dict(room_id='away'), dict(directions=['s'] * 4)):
+                assert not cache(**dict(save, **invalid))['ok']
+            first = cache(**save)
+            assert first['ok'] and not cache(**save)['ok']
+            assert cache()['groups'] == {'axes': [tile] * 4}
+            assert not cache(model='gemina')['groups']
+            other = dict(save, revision=first['revision'], group='diagonal', directions=list(HEAD_SETS['diagonal']))
+            second = cache(**other)
+            assert second['ok'] and set(cache()['groups']) == set(HEAD_SETS)
+            with patch('continuity.durable_write', side_effect=OSError):
+                assert not cache(op='reset', revision=second['revision'])['ok']
+            assert cache()['revision'] == second['revision']
+            assert cache(op='reset', revision=second['revision'])['ok']
+            assert not cache()['groups'] and not cache(**save)['ok']
+            (Path(root)/'room_visuals/pixel/claudia.atlas').write_bytes(b'{')
+            assert not cache()['ok'] and cache(model='charlotte')['ok']
             assert before == s.action_revision
         finally:
             server.stop()

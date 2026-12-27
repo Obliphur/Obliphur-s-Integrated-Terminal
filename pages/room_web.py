@@ -1267,7 +1267,7 @@ async function fetchState() {
 
 async function doAction(payload) {
   try {
-    if(!["walk_floor","plan_floor","cancel_contact","seat_contact"].includes(payload.type))await roomControls.settle();
+    if(!["walk_floor","plan_floor","cancel_contact","seat_contact","pixel_atlas"].includes(payload.type))await roomControls.settle();
     if (["object_action", "clothing_action", "wardrobe_outfit_apply", "wardrobe_toggle"].includes(payload.type)) {
       payload.request_id ??= crypto.randomUUID();
       payload.expected_revision ??= STATE?.wardrobe?.revision;
@@ -1346,6 +1346,7 @@ function applyState(st) {
   const giftChanged = STATE?.gift_id !== st.gift_id;
   const newPreview = st.renovation && STATE?.renovation?.id !== st.renovation.id;
   STATE = st;
+  RoomAtlas.enter(st.room.id);
   document.getElementById("btnRenovate").textContent = st.renovation ? "查看装修预览" : "装修房间";
   if (newPreview && !document.getElementById("modalMask").classList.contains("open")) showRenovationPreview(st.renovation);
   if (giftChanged && document.getElementById("modalMask").classList.contains("open") &&
@@ -4026,7 +4027,7 @@ document.getElementById("btnPixel").addEventListener("click",()=>{
     for(const name of ["Claudia","Charlotte","Gemina"])who.add(new Option(name,name.toLowerCase()));
     for(const [key,name] of Object.entries({neutral:"自然",smile:"微笑",focus:"专注",frown:"皱眉",sleep:"闭眼"}))
       face.add(new Option(name,key));
-    who.className=face.className="btn";
+    who.id='pixelTrialWho';who.className=face.className="btn";
     who.value=trialPersona;
     who.onchange=face.onchange=()=>{trialPersona=who.value;draw()};
     const row=document.createElement("div"), toggle=document.createElement("button");
