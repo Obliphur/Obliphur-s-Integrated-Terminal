@@ -339,7 +339,7 @@ def build_snapshot_plan(store, names, *, gaze_action=None, extra_note="", light_
     room = store.current_room() if room is None else room
     rid = room["id"]
     pos = store.position_of("user")
-    phase = light_phase or infer_room_light(room.get("ambience") or "")
+    phase = light_phase or infer_room_light()
     lamp = effective_lamp_mode(phase, lamp_mode or room.get("lamp_mode") or "off")
     actors = [{"id": aid, "position": store.position_of(aid)}
               for aid in store.occupants_in(rid) if aid != "user"]
@@ -363,11 +363,29 @@ def build_snapshot_plan(store, names, *, gaze_action=None, extra_note="", light_
         outfit = default_outfit("user", {it["id"]: it for it in default_items("user")})
     hands = {side: store.hand_state("user", side) if hasattr(store, "hand_state") else "free"
              for side in ("left", "right")}
+    targets = {side: store.holding_of("user",side) for side,state in hands.items()
+               if state in ("holding","held") and hasattr(store,"holding_of")}
     for action in store.pending_of("user"):
         if action.get("hand") in hands:
+            targets[action["hand"]] = action.get("target_id")
             hands[action["hand"]] = "reaching"
+    objects = {}
+    for collection in ("clothing_locations","clothing_packages"):
+        for entry in (getattr(store, collection, {}) or {}).values():
+            if entry.get("owner") != "user" or entry.get("state") != "carried":
+                continue
+            item = entry.get("item") or entry
+            side = next((h for h in ("right","left") if hands[h] in ("free","used")), None)
+            if side:
+                hands[side] = "carrying"
+                objects[side] = item.get("name") or item.get("title") or "package"
+    look = str(view_mode).partition(":")[2]
+    if look.startswith("actor/"):
+        gaze = next((a["id"] for a in actors if a["id"] == look[6:]), "")
+    elif (look and look != "auto") or view_mode in ("down","up","left","right"):
+        gaze = ""
     view = compute_viewer_pov(room, pos, actors, gaze, f"{w}:{h}", drops,
-                              viewer={"outfit": outfit, "hands": hands}, view_mode=view_mode)
+                              viewer={"outfit": outfit, "hands": hands, "targets":targets, "objects":objects}, view_mode=view_mode)
     lines = [
         "Render one realistic first-person photograph through a fixed rectilinear camera.",
         f"CAMERA LOCK: {view['camera']}. Origin NW, X east, Y south. {view['eye_level']}.",
@@ -377,13 +395,17 @@ def build_snapshot_plan(store, names, *, gaze_action=None, extra_note="", light_
         "Visible geometry only, screen x from left to right. Bearing 0 is straight ahead; negative is left. "
         "Depth is along the optical axis. Maintain overlaps, empty regions and fixed heights:",
         *view["projection"],
+        "SURFACE LOCK: keep these intrinsic colors, materials and textures across shots. "
+        "Lighting changes shading only. Preserve floor contacts. Never print color codes.",
+        *view["materials"],
     ]
     if view["desk_visible"]:
         titles = [str(d["title"]) for d in room.get("desk_items") or [] if isinstance(d, dict) and d.get("title")]
         if titles:
             lines.append("Visible desktop items: " + "、".join(titles))
     for obj in view["drops"]:
-        lines.append(f"Visible floor item: {obj.get('name') or obj.get('id')} at {obj.get('position')}")
+        where = "supported" if obj["support"] else "floor"
+        lines.append(f"Visible {where} item (height {obj['base']:.2f}m): {obj.get('name') or obj.get('id')} at {obj.get('position')}")
     states = {"user": {"pos": pos, "outfit": ""}}
     involved, presets = [], {}
     for a in actors:
@@ -406,8 +428,10 @@ def build_snapshot_plan(store, names, *, gaze_action=None, extra_note="", light_
         pose = pose_bucket(a["position"], activity)
         if view["actor_kinds"][aid] == "standing":
             pose = "standing"
-        elif "床" in a["position"]:
+        elif view["actor_kinds"][aid] == "bed":
             pose = "lying on bed" if a["lying"] else "sitting on bed"
+        elif view["actor_kinds"][aid] in ("chair","sofa") and pose == "standing":
+            pose = "seated"
         states[aid] = {"pos": a["position"], "outfit": outfit_digest(clothes)}
         focus = " (gaze target)" if aid == gaze else ""
         lines.append(f"{name}{focus}: relative_to_viewer={direction}, x={start:.0%}..{end:.0%}, pose={pose} {action}, visible clothing={clothes}. "
@@ -424,7 +448,9 @@ def build_snapshot_plan(store, names, *, gaze_action=None, extra_note="", light_
     else:
         lines.append("Do not show the observer or their limbs.")
     # 光照另由 light_key 区分；不把时间戳、画外人物或历史日志纳入签名。
-    key = [room_layout_digest(room), w, h, image_size, gaze, states, lines]
+    # 同一横向范围内的动作或高度变化也会改变实际投影。
+    visible_geometry = hashlib.sha256(repr(view["perspective"]).encode()).hexdigest()
+    key = [room_layout_digest(room), w, h, image_size, gaze, states, lines, visible_geometry]
     digest = hashlib.sha256(json.dumps(key, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:24]
     illumination = {"dawn": "soft gold-blue dawn", "day": "bright diffuse daylight",
                     "dusk": "warm sunset glow"}.get(phase)
@@ -461,7 +487,7 @@ def build_standee_prompt(store, names: dict[str, str], target_actor_id: str, *,
     occupants = [{"id": actor, "position": store.position_of(actor)} for actor in store.occupants_in(room["id"])]
     rel = next((row for row in compute_relative_directions(room, store.position_of("user"), occupants)
                 if row["id"] == aid), {})
-    phase = light_phase or infer_room_light(room.get("ambience") or "")
+    phase = light_phase or infer_room_light()
     ctx = {"light_phase": phase, "now_str": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
            "lamp_mode": effective_lamp_mode(phase, lamp_mode or room.get("lamp_mode") or "off")}
     outfit_obj = store.outfit_of(aid) if hasattr(store, "outfit_of") else {}

@@ -12,6 +12,7 @@ import uuid
 
 import config
 import tempstore
+from comm.room_space import map_layout
 from .room_scene import SCENE_CSS, SCENE_JS
 
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
@@ -60,8 +61,9 @@ def build_preview_html(room: dict, colors: dict | None = None, light: str = "", 
                        highlight_token: str = "") -> str:
     """生成零外链、零 SSE 的房间静态 HTML（支持双视图验收或含人物位置的等距单视图供生图/偏移校准）。"""
     theme = dict(colors or config.web_theme_payload("room"))
-    amb = str(room.get("ambience") or "")
-    resolved_light = light if light in ("dawn", "day", "dusk", "night") else infer_preview_light(amb)
+    from comm.room_time import phase_at, room_ambience
+    resolved_light = light if light in ("dawn", "day", "dusk", "night") else phase_at()
+    amb = room_ambience(room, resolved_light)
     resolved_lamp = str(lamp_mode or room.get("lamp_mode") or "off").strip().lower()
     if resolved_lamp not in ("off", "lamp", "ceiling"):
         resolved_lamp = "off"
@@ -77,7 +79,7 @@ def build_preview_html(room: dict, colors: dict | None = None, light: str = "", 
             "ambience": amb,
             "locked_inside": bool(room.get("locked_inside")),
         },
-        "layout": room.get("layout") or {"version": 1, "ratio": 1.32, "style": "room", "floor_tone": "wood", "items": []},
+        "layout": map_layout(room["layout"]) if room.get("layout") else {"version": 1, "ratio": 1.32, "style": "room", "floor_tone": "wood", "items": []},
         "hotspots": [],
         "doors": [],
         "desk_items": list(room.get("desk_items") or []),

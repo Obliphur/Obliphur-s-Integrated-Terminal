@@ -12,6 +12,8 @@ import time
 import unicodedata
 import uuid
 
+from .room_time import ambience_set, room_ambience
+
 from .comm_packages import PackageMixin
 
 from i18n import tr
@@ -738,9 +740,23 @@ def derive_room_layout(room: dict) -> dict:
     }
 
 
+def _complete_space(items, previous=()):
+    from .room_space import normalize_space
+    prior = {it["token"]: it.get("space") for it in previous if isinstance(it, dict) and it.get("token")}
+    for it in items:
+        if it["kind"] == "custom":
+            it["space"] = normalize_space(it, it.get("space") or prior.get(it["token"]))
+    return items
+
+
 def normalize_layout(raw_layout, room: dict) -> dict:
     """校验并补全平台无关 2D layout；缺失或全部非法时回退自动派生。"""
+    from .room_materials import palette
     derived = derive_room_layout(room)
+    previous = (room.get("layout") or {}).get("items", [])
+    _complete_space(derived["items"], previous)
+    prior_colors = (room.get("layout") or {}).get("colors") or {}
+    derived["colors"] = palette(dict(derived,colors=prior_colors))
     if not isinstance(raw_layout, dict) or not isinstance(raw_layout.get("items"), list):
         return derived
     fac_by_tok = {f["token"]: f for f in (room.get("facilities") or []) if isinstance(f, dict) and f.get("token")}
@@ -775,7 +791,7 @@ def normalize_layout(raw_layout, room: dict) -> dict:
         action = str(fac.get("action") or "custom")
         kind = str(row.get("kind") or "").strip().lower()
         if kind not in VALID_FURNITURE_KINDS:
-            kind = infer_furniture_kind(tok, fac.get("label", ""), action)
+            kind = "custom" if isinstance(row.get("space"),dict) else infer_furniture_kind(tok, fac.get("label", ""), action)
         wall = str(row.get("wall") or "").strip().lower()
         if wall not in VALID_WALLS:
             wall = str(fallback.get("wall") or "")
@@ -792,7 +808,7 @@ def normalize_layout(raw_layout, room: dict) -> dict:
             x = 0.0
         elif wall == "east" and kind in ("window", "door", "board"):
             x = 1.0
-        rot = int(_safe_float(row.get("rot"), 0)) % 360
+        rot = ((int(_safe_float(row.get("rot"), fallback.get("rot", 0))) + 45)//90 * 90) % 360
         clean_items.append({
             "id": str(row.get("id") or _layout_item_id(tok))[:48],
             "token": tok,
@@ -807,6 +823,8 @@ def normalize_layout(raw_layout, room: dict) -> dict:
             "wall": wall,
             "desc": str(fac.get("desc") or ""),
         })
+        if kind == "custom" and isinstance(row.get("space"), dict):
+            clean_items[-1]["space"] = row["space"]
         seen_tokens.add(tok)
 
     if not clean_items:
@@ -825,12 +843,18 @@ def normalize_layout(raw_layout, room: dict) -> dict:
         floor_tone = derived["floor_tone"]
     ratio = round(_clamp(_safe_float(raw_layout.get("ratio"), derived["ratio"]), 0.9, 1.8), 2)
     style = str(raw_layout.get("style") or derived["style"]).strip()[:24] or derived["style"]
+    colors = dict(prior_colors) if isinstance(prior_colors, dict) else {}
+    if floor_tone != (room.get("layout") or {}).get("floor_tone"):
+        colors.pop("floor",None)
+    if isinstance(raw_layout.get("colors"),dict):
+        colors.update(raw_layout["colors"])
     return {
+        "colors": palette(dict(style=style, floor_tone=floor_tone, colors=colors)),
         "version": 1,
         "ratio": ratio,
         "style": style,
         "floor_tone": floor_tone,
-        "items": clean_items,
+        "items": _complete_space(clean_items, previous),
     }
 
 
@@ -1042,6 +1066,7 @@ def normalize_room(raw: dict) -> dict:
         "name": name,
         "theme": theme,
         "ambience": ambience,
+        "ambience_by_phase": ambience_set(raw, resolved_layout),
         "map_note": map_note,
         "builtin": bool(raw.get("builtin", False)),
         "renovated": bool(raw.get("renovated", False)),
@@ -3315,6 +3340,14 @@ class RoomStore(PackageMixin):
             "desk_items": copy.deepcopy(old.get("desk_items")) if old.get("desk_items") else data.get("desk_items"),
         })
         room = normalize_room(data)
+        if not raw.get("layout_supplied"):
+            for field in ("floor_tone","colors"):
+                if field in old.get("layout",{}):
+                    room["layout"][field] = copy.deepcopy(old["layout"][field])
+            old_specs = {it["token"]:it["space"] for it in old.get("layout",{}).get("items",[]) if it.get("space")}
+            for it in room["layout"]["items"]:
+                if it["token"] in old_specs:
+                    it.update(kind="custom", space=old_specs[it["token"]])
         self.rooms[room_id] = room
         self._normalize_clothing_locations()
         self.save()
@@ -4546,7 +4579,8 @@ def build_map_generation_prompt(theme: str, desc: str, old_map: str = "", topolo
         "{\n"
         '  "name": "房间名称(不超过12字)",\n'
         '  "theme": "场景主题",\n'
-        '  "ambience": "一句话氛围描写(不超过60字)",\n'
+        '  "ambience": "不限定时段的房间概述，不超过60字",\n'
+        '  "ambience_by_phase": {"dawn":"清晨描写","day":"白天描写","dusk":"黄昏描写","night":"夜晚描写"},\n'
         '  "ascii_map": ["第一行", "第二行", ...],\n'
         '  "facilities": [{"token": "[设施名]", "label": "设施名", "action": "piano|bookshelf|desk|board|door|position|timer|contract|music|coread|joint|custom", "desc": "简短说明"}],\n'
         '  "layout": {"floor_tone": "wood|stone|linen|slate", "items": [{"token": "[设施名]", "kind": "piano|bookshelf|wardrobe|cabinet|desk|bed|sofa|chair|table|board|window|door|wall|custom", "x": 0.5, "y": 0.5, "w": 0.2, "h": 0.12, "wall": "north|south|east|west|"}]},\n'
@@ -4554,6 +4588,7 @@ def build_map_generation_prompt(theme: str, desc: str, old_map: str = "", topolo
         '  "map_note": "用自然语言说明本地图中各个空间、门和相邻房间的连接关系"\n'
         "}\n"
         "要求：\n"
+        "ambience_by_phase 四项必填，每项用一句自然中文描写该时段的同一房间，结合实际陈设，不超过60字。勿虚构动作、天气、灯具开关或不存在的窗户。\n"
         "1. ascii_map 使用 Unicode 框线字符（┌ ─ ┐ │ └ ┘）绘制一个 8~12 行整齐的房间，内部尽量包含 [椅子] 和 [墙边] 等位置节点。\n"
         "2. 所有可点击设施与位置必须用半角方括号包裹，如 [钢琴]、[书架]、[书桌]、[椅子]、[墙边]、[门]。\n"
         "3. 地图底部必须包含 [门]（action 为 door），方便玩家进出房间。\n"
@@ -4562,6 +4597,8 @@ def build_map_generation_prompt(theme: str, desc: str, old_map: str = "", topolo
         "6. 旧房间原有衣柜时必须保留 [衣柜] 热点与原库存；仅当用户明确要求装修衣柜 / 增删衣物时才修改 wardrobe.items，否则完整照抄库存。新房间默认不带衣柜，除非用户明确要求。C 为遮盖性，N 为非遮盖性；没有标注时按 N 处理，内衣使用 C。成套衣物用相同 pair 关联不同 part，穿脱任一项时整组同步；长裤、长裙类衣物额外增加一个 part=feet、coverage=C 的脚部覆盖项，并与下半身衣物使用相同 pair。\n"
         "7. layout 字段用于 2.5D 空间场景渲染（坐标 x,y 归一化在 0~1，(0,0) 为北西内角；窗和门优先贴 north(y=0) 或 west(x=0) 立墙以获得最佳视角，避免家具重叠），token 须与 facilities 完全一致。"
     )
+    from .room_space import PROTOCOL
+    system += PROTOCOL
     user_msg = f"主题：{theme.strip()}\n场景设定与细节：{desc.strip() or '按主题自由发挥，富有复古文字游戏质感。'}"
     if old_map:
         user_msg += f"\n\n旧地图（请参考并修改）：\n{old_map}"
@@ -4571,7 +4608,7 @@ def build_map_generation_prompt(theme: str, desc: str, old_map: str = "", topolo
     return system, [{"role": "user", "content": user_msg}]
 
 
-def parse_generated_room(reply_text: str, fallback_theme: str = "自定义场景", room_id: str = "") -> dict | None:
+def parse_generated_room(reply_text: str, fallback_theme: str = "自定义场景", room_id: str = "", *, previous=None) -> dict | None:
     obj = _extract_json(reply_text)
     if not obj or not obj.get("ascii_map"):
         return None
@@ -4581,6 +4618,24 @@ def parse_generated_room(reply_text: str, fallback_theme: str = "自定义场景
     obj["id"] = room_id or f"custom_{uuid.uuid4().hex[:8]}"
     wardrobe_supplied = isinstance(obj.get("wardrobe"), dict)
     layout_supplied = isinstance(obj.get("layout"), dict) and isinstance(obj["layout"].get("items"), list) and bool(obj["layout"]["items"])
+    if previous and layout_supplied:
+        old_layout = previous.get("layout") or {}
+        colors = dict(old_layout.get("colors") or {})
+        for field in ("floor_tone","style"):
+            if field in old_layout:
+                obj["layout"].setdefault(field,old_layout[field])
+        if obj["layout"].get("floor_tone",old_layout.get("floor_tone")) != old_layout.get("floor_tone"):
+            colors.pop("floor",None)
+        if isinstance(obj["layout"].get("colors"),dict):
+            colors.update(obj["layout"]["colors"])
+        obj["layout"]["colors"] = colors
+        old_specs = {it["token"]:it["space"] for it in previous.get("layout", {}).get("items", []) if it.get("space")}
+        for row in obj["layout"]["items"]:
+            if isinstance(row,dict) and isinstance(row.get("token"),str) and row["token"] in old_specs:
+                original = old_specs[row["token"]]
+                supplied = row.get("space")
+                row["space"] = {**original, **supplied} if isinstance(supplied,dict) else original
+                row.setdefault("kind","custom")
     room = normalize_room(obj)
     room["wardrobe_supplied"] = wardrobe_supplied
     room["layout_supplied"] = layout_supplied
@@ -4609,6 +4664,8 @@ def build_room_review_prompt(theme: str, desc: str, room: dict, *, is_renovate: 
         "4. 用户点名要求的位置、角落与设施是否落实，floor_tone 与房间氛围是否协调。\n"
         "5. 若 ok=true 且没有明显瑕疵（score>=8），可省略 layout；若 ok=false，必须给出修正后的完整 layout，且 token 须保留当前 facilities 中全部已有设施。"
     )
+    from .room_space import PROTOCOL
+    system += PROTOCOL
     action_lbl = "装修" if is_renovate else "新建"
     facs = [{"token": f.get("token"), "label": f.get("label"), "action": f.get("action")}
             for f in (room.get("facilities") or []) if isinstance(f, dict)]
@@ -4783,7 +4840,7 @@ def build_actor_turn_prompt(persona_sys: str, store: RoomStore, room: dict, acto
     room_dynamic_state = (
         "【当前房间与世界状态】\n"
         f"当前房间：{room['name']}(id={room['id']}，主题：{room['theme']}，门锁：{'已从内部反锁' if room.get('locked_inside') else '未反锁'})\n"
-        f"氛围：{room.get('ambience', '')}\n"
+        f"氛围：{room_ambience(room)}\n"
         f"本房间在场成员与位置：{occ_desc}\n"
         + (f"当前在场成员穿着中的衣物及 id（可用于调整衣物状态）：{worn_desc}\n" if need_wardrobe_detail else "")
         + f"你的身份：{actor_name}(id={actor_id})\n"

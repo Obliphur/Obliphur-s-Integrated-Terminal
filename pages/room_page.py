@@ -330,9 +330,11 @@ class RoomPage(WebHostBase):
         self.store.name_map = names
 
         sched = self._schedule_status_map()
-        from comm.comm_visuals import actor_positions, map_anchor, infer_room_light, resolve_light_key, pose_bucket, outfit_digest, room_layout_digest
+        from comm.room_time import room_ambience
+        from comm.room_space import map_layout
+        from comm.comm_visuals import room_poses, placed_geometry, actor_positions, map_anchor, infer_room_light, resolve_light_key, pose_bucket, outfit_digest, room_layout_digest
         from comm.comm_wardrobe import match_outfit_preset
-        light_phase = infer_room_light(room.get("ambience") or "")
+        light_phase = infer_room_light()
         lamp_mode = str(room.get("lamp_mode") or "off").strip().lower()
         if lamp_mode not in ("off", "lamp", "ceiling"):
             lamp_mode = "off"
@@ -343,6 +345,7 @@ class RoomPage(WebHostBase):
         show_portrait = bool(self.comm.cfg.get("room_show_portrait", False)) if self.comm else False
         portrait_width = max(180, min(680, int((self.comm.cfg.get("room_portrait_width") if self.comm else 260) or 260)))
 
+        furniture = {it.get("label"): it for it in room.get("layout", {}).get("items", [])}
         points = actor_positions(room, {aid: self.store.position_of(aid) for aid in occ_ids})
         occ_list = []
         for aid in occ_ids:
@@ -373,7 +376,7 @@ class RoomPage(WebHostBase):
                 "name": name,
                 "is_me": is_me,
                 "position": pos_tag or "房间中央",
-                "anchor": map_anchor(points[aid]),
+                "anchor": map_anchor(points[aid], furniture.get(self.store.position_of(aid))),
                 "activity": act_tag or "",
                 "pose_key": pk,
                 "outfit_preset": (preset_match or {}).get("preset_name") or "",
@@ -497,8 +500,7 @@ class RoomPage(WebHostBase):
         return {
             "snapshot": {
                 "view_mode": mode,
-                "at_bed": any(it.get("kind") == "bed" and (it.get("label") or it.get("token","").strip("[]")) == user_pos
-                              for it in (room.get("layout") or {}).get("items", [])),
+                "poses": list(room_poses(room, user_pos)),
                 "diagram_key": self._diagram_key(room, layout_sig, light_key),
                 "busy": self._snapshot_busy,
                 "standee_busy": self._standee_busy,
@@ -515,7 +517,8 @@ class RoomPage(WebHostBase):
                 "id": rid,
                 "name": room["name"],
                 "theme": room.get("theme") or "",
-                "ambience": room.get("ambience") or "",
+                "ambience": room_ambience(room, light_phase),
+                "phase": light_phase,
                 "locked_inside": bool(room.get("locked_inside")),
             },
             "cabinet": {
@@ -578,9 +581,9 @@ class RoomPage(WebHostBase):
             "rooms_overview": rooms_overview,
             "personas": personas_ui,
             "map_text": map_text,
-            "layout": normalize_layout(room.get("layout"), room),
+            "layout": map_layout(room.get("layout") or normalize_layout(None, room)),
             "hotspots": hotspots,
-            "dropped_clothing": self.store.dropped_clothes_at(rid),
+            "dropped_clothing": placed_geometry(room, self.store.dropped_clothes_at(rid)),
             "occupants": occ_list,
             "hands": {
                 side: {"state": h["state"], "note": h.get("note") or "",
@@ -1057,10 +1060,17 @@ class RoomPage(WebHostBase):
         previous = getattr(self, "_snapshot_view", None)
         if view_mode is None and isinstance(previous, tuple) and previous[:2] == (rid, user_pos):
             view_mode = previous[2]
-        if view_mode not in ("sit", "down"):
-            view_mode = "auto"
+        from comm.comm_visuals import room_poses
+        pose, _, look = str(view_mode or "auto").partition(":")
+        if pose in ("down", "up", "left", "right"):
+            look, pose = pose, previous[2].partition(":")[0] if isinstance(previous, tuple) and previous[:2] == (rid, user_pos) else "auto"
+        if pose not in room_poses(room, user_pos):
+            pose = "auto"
+        if look not in ("up", "down", "left", "right") and not look.startswith(("item/", "drop/", "actor/")):
+            look = "auto"
+        view_mode = pose + ":" + look[:128]
         self._snapshot_view = (rid, user_pos, view_mode)
-        light_phase = infer_room_light(room.get("ambience") or "")
+        light_phase = infer_room_light()
         lamp_mode = effective_lamp_mode(light_phase, room.get("lamp_mode") or "off")
         light_key = resolve_light_key(light_phase, lamp_mode)
         plan = build_snapshot_plan(
@@ -1100,7 +1110,7 @@ class RoomPage(WebHostBase):
                 if guide:
                     refs.append((guide, "PRIMARY first-person geometry. Preserve camera, crop, scale and overlaps."))
                     prompt += ("\nImage 1 is the exact perspective guide. Keep its framing, wall openings, "
-                               "silhouettes and negative space fixed. Replace simple shapes with realistic "
+                               "silhouettes and negative space fixed. Preserve material boundaries and base colors. Refine the preview with realistic "
                                "materials and lighting. Do not copy block edges or diagram styling.")
                     if plan["names"]:
                         prompt += " Replace teal figures with the specified people at their existing scale."
@@ -1113,7 +1123,7 @@ class RoomPage(WebHostBase):
                         previous = b""
                     if previous and ai_assist.image_mime(previous):
                         attached_history = hist_mode
-                        refs.append((previous, "Same camera, material reference only. Follow current lighting and crop."))
+                        refs.append((previous, "Same camera. Current surface lock and guide override older colors, materials and lighting."))
                 for raw, label in base_refs:
                     if ai_assist.image_mime(raw):
                         identity = label.split(" (", 1)[0]
@@ -1187,7 +1197,7 @@ class RoomPage(WebHostBase):
         names = self._persona_names()
         room = copy.deepcopy(self.store.current_room())
         sched = self._schedule_status_map()
-        light_phase = infer_room_light(room.get("ambience") or "")
+        light_phase = infer_room_light()
         lamp_mode = effective_lamp_mode(light_phase, room.get("lamp_mode") or "off")
         light_key = resolve_light_key(light_phase, lamp_mode)
         layout_sig = room_layout_digest(room)
@@ -1196,6 +1206,7 @@ class RoomPage(WebHostBase):
 
         target_pos = self.store.position_of(target_id)
         target_act = "" if target_id == "user" else self.store.activity_label(target_id, schedule_kind=sched.get(target_id, ""))
+        furniture = {it.get("label"): it for it in room.get("layout", {}).get("items", [])}
         points = actor_positions(room, {aid: self.store.position_of(aid) for aid in occ_ids})
         pk = "standing" if points[target_id][2] == "standing" else pose_bucket(target_pos, target_act)
         ok = outfit_digest(self.store.visible_outfit(target_id))
@@ -1215,7 +1226,7 @@ class RoomPage(WebHostBase):
         )
         preview_occs = [
             {"id": aid, "name": names.get(aid, aid), "is_me": aid == "user", "position": self.store.position_of(aid),
-             "anchor": map_anchor(points[aid])}
+             "anchor": map_anchor(points[aid], furniture.get(self.store.position_of(aid)))}
             for aid in occ_ids
         ]
         # 优先使用配置了视觉能力的模型或默认主模型校准偏移量
@@ -1467,7 +1478,7 @@ class RoomPage(WebHostBase):
         def work():
             try:
                 fn = self.comm.remote_chat if profile.get("kind") == "device" and callable(self.comm.remote_chat) else self.comm.chat_fn
-                reply = fn(profile, system, msgs, max_tokens=1600, temperature=0.8, timeout=90.0)
+                reply = fn(profile, system, msgs, max_tokens=4096, temperature=0.8, timeout=90.0)
                 room = parse_generated_room(reply, fallback_theme=theme)
                 review_note = ""
                 if room:
@@ -1515,7 +1526,7 @@ class RoomPage(WebHostBase):
             "衣柜", "衣橱", "衣服", "衣物", "服装", "裙", "裤", "内衣", "鞋", "袜", "帽", "服饰", "饰品",
             "发饰", "领带", "外套", "衬衫", "dress", "outfit", "clothing", "garment",
         ))
-        old_text = self.store.map_snapshot()
+        old_text = self.store.map_snapshot() + "\n原布局：" + json.dumps(old.get("layout", {}), ensure_ascii=False)
         theme_val = old.get("theme") or old.get("name") or "装修房间"
         system, msgs = build_map_generation_prompt(theme_val, desc, old_text, self.store.map_description())
         preview_colors = config.web_theme_payload("room")
@@ -1523,8 +1534,8 @@ class RoomPage(WebHostBase):
         def work():
             try:
                 fn = self.comm.remote_chat if profile.get("kind") == "device" and callable(self.comm.remote_chat) else self.comm.chat_fn
-                reply = fn(profile, system, msgs, max_tokens=1600, temperature=0.8, timeout=90.0)
-                room = parse_generated_room(reply, fallback_theme=old.get("theme") or "自定义场景", room_id=room_id)
+                reply = fn(profile, system, msgs, max_tokens=4096, temperature=0.8, timeout=90.0)
+                room = parse_generated_room(reply, fallback_theme=old.get("theme") or "自定义场景", room_id=room_id, previous=old)
                 review_note = ""
                 if room:
                     preview_base = dict(room)
@@ -1620,7 +1631,7 @@ class RoomPage(WebHostBase):
                 content = ai_assist.image_content(review_prof, png, "image/png", user_text)
                 reply = fn(
                     review_prof, sys_prompt, [{"role": "user", "content": content}],
-                    max_tokens=1600, temperature=0.25, timeout=90.0,
+                    max_tokens=4096, temperature=0.25, timeout=90.0,
                 )
             except Exception as exc:
                 if ai_assist.request_policy.is_vision_rejected(str(exc)):

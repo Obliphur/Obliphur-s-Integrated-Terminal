@@ -662,6 +662,8 @@ _ROOM_HTML = r"""<!DOCTYPE html>
     font-size: 12.5px;
   }
   .snap-panel.open { display: flex; }
+  #snapPoseRow[hidden] { display:none; }
+  #snapView { max-width: 160px; }
   .snap-panel select, .snap-panel input {
     background: var(--bg-card); color: var(--text); border: 1px solid var(--border);
     border-radius: 6px; padding: 4px 8px; font-size: 12px; font-family: inherit;
@@ -1076,10 +1078,13 @@ html[data-theme-name^="serene"] .log-title { display: inline-flex; align-items: 
         <label>画幅
           <select id="snapAspect"></select>
         </label>
+        <label id="snapPoseRow" hidden>姿态 <select id="snapPose"></select></label>
         <label>视角
           <select id="snapView">
             <option value="auto">自然</option>
-            <option value="sit">坐姿</option>
+            <option value="up">抬头</option>
+            <option value="left">向左</option>
+            <option value="right">向右</option>
             <option value="down">低头</option>
           </select>
         </label>
@@ -1248,20 +1253,15 @@ function applyTheme(colors) {
 }
 
 // 只改变地图衬色。明确写出的场景时间优先于本机时钟。
-function roomLight(ambience, hour) {
-  if (/夜色|深夜|夜幕|月光|夜空/.test(ambience)) return "night";
-  if (/黄昏|夕阳|落日|晚霞/.test(ambience)) return "dusk";
-  if (/清晨|晨光|黎明|朝霞/.test(ambience)) return "dawn";
-  if (/正午|午后|白昼|烈日/.test(ambience)) return "day";
-  if (hour < 5 || hour >= 20) return "night";
-  if (hour < 8) return "dawn";
-  return hour < 17 ? "day" : "dusk";
-}
-
 let lightTimer;
 function currentRoomLight() {
-  if (!STATE?.room) return "day";
-  return roomLight(STATE.room.ambience || "", new Date().getHours());
+  return STATE?.room?.phase || "day";
+}
+async function refreshRoomTime() {
+  clearTimeout(lightTimer);
+  if (document.hidden) return;
+  await fetchState();
+  updateRoomLight();
 }
 function updateRoomLight() {
   clearTimeout(lightTimer);
@@ -1275,15 +1275,15 @@ function updateRoomLight() {
   if (stage && window.RoomScene) renderScene(STATE);
   const next = new Date(now);
   next.setHours(now.getHours() + 1, 0, 0, 0);
-  lightTimer = setTimeout(updateRoomLight, next - now);
+  lightTimer = setTimeout(refreshRoomTime, next - now + 250);
 }
-document.addEventListener("visibilitychange", updateRoomLight);
+document.addEventListener("visibilitychange", refreshRoomTime);
 
 let sceneFade;
 function applyState(st) {
   if (!st || !st.room) return;
   const changed = STATE?.room && STATE.room.id !== st.room.id;
-  const relight = changed || STATE?.room?.ambience !== st.room.ambience ||
+  const relight = changed || STATE?.room?.phase !== st.room.phase || STATE?.room?.ambience !== st.room.ambience ||
     STATE?.colors?.name !== st.colors?.name || !STATE;
   STATE = st;
   applyTheme(st.colors);
@@ -3536,10 +3536,20 @@ function setSnapPanel(open) {
     const aSel = document.getElementById("snapAspect");
     const sSel = document.getElementById("snapSize");
     const vSel = document.getElementById("snapView");
-    vSel.options[0].textContent = STATE.snapshot.at_bed ? "躺姿" : "自然";
-    vSel.options[1].hidden = !STATE.snapshot.at_bed;
-    vSel.options[1].disabled = !STATE.snapshot.at_bed;
-    vSel.value = STATE.snapshot.view_mode || "auto";
+    const [pose, ...direction] = (STATE.snapshot.view_mode || "auto").split(":");
+    const look = direction.join(":");
+    const pSel = document.getElementById("snapPose");
+    const names = {sit:"坐姿", lie:"躺姿", lean:"倚靠", recline:"半躺"};
+    const poses = STATE.snapshot.poses || [];
+    document.getElementById("snapPoseRow").hidden = poses.length < 2;
+    pSel.replaceChildren(...poses.map(p => new Option(names[p],p)));
+    if (poses.includes(pose)) pSel.value = pose;
+    while (vSel.options.length > 5) vSel.remove(5);
+    for (const a of STATE.occupants || []) if (!a.is_me) vSel.add(new Option("看向"+a.name, "actor/"+a.id));
+    for (const it of STATE.layout.items) if (it.kind !== "wall") vSel.add(new Option("看向"+it.label, "item/"+it.label));
+    for (const d of STATE.dropped_clothing || []) vSel.add(new Option("看向"+d.name, "drop/"+d.id));
+    vSel.value = look || "auto";
+    if (!vSel.value) vSel.value = "auto";
     fillSnapshotFormats(aSel, STATE.snapshot.image_size, STATE.snapshot.aspect_ratio);
     if (sSel && STATE.snapshot.image_size) sSel.value = STATE.snapshot.image_size;
   }
@@ -3729,7 +3739,7 @@ document.getElementById("btnSnapShoot").addEventListener("click", async () => {
   setSnapPanel(false);
   noteEl.value = "";
   if (igEl) igEl.checked = false;
-  await doAction({ type: "take_snapshot", view_mode: document.getElementById("snapView").value, aspect_ratio, image_size, extra_note, ignore_history });
+  await doAction({ type: "take_snapshot", view_mode: (document.getElementById("snapPose").value || "auto") + ":" + document.getElementById("snapView").value, aspect_ratio, image_size, extra_note, ignore_history });
 });
 document.getElementById("leftHand").addEventListener("click", () => {
   if (STATE && STATE.hands && ["holding", "held"].includes(STATE.hands.left.state)) {
