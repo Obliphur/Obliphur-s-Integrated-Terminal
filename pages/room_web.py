@@ -1042,6 +1042,7 @@ html[data-theme-name^="serene"] .log-title { display: inline-flex; align-items: 
           <button class="btn" id="btnLocalPov" type="button">第一人称预览</button>
           <button class="btn" id="btnCamera" type="button">跟随 / 全屋</button>
           <button class="btn" id="btnPixel" type="button">像素试装</button>
+          <button class="btn" id="btnRoomPerf" type="button">性能采样 · 60 秒</button>
           <button class="btn" id="btnObjects" type="button">物品与家具</button>
           <button class="btn" id="btnRenovate" type="button">装修房间</button>
           <button class="btn" id="btnCreate" type="button">＋ 协商建房</button>
@@ -1188,6 +1189,7 @@ function syncViewModeBtn() {
 
 let STATE = null;
 let pixelTrial=false, cameraQuarter=0;
+let recoveringScene=false;
 let lastMapSig = "";
 let lastOccSig = "";
 let lastPendingSig = "";
@@ -1245,6 +1247,7 @@ async function doAction(payload) {
       body: JSON.stringify(payload),
     });
     const j = await r.json();
+    if(payload.type==="walk_floor")roomMeter.walk(j);
     if (j.toast) showToast(j.toast, !!j.warn);
     if (!j.ok && j.error) showToast(j.error, true);
     if (j.state) {stateFetch++;applyState(j.state);}
@@ -1468,7 +1471,83 @@ function openLampMenu(ev, desk) {
   ]);
 }
 
+// 只采集本页帧间隔与首个绘制回调，不记录键值、位置或聊天内容。
+const roomMeter=(()=>{
+  const button=document.getElementById("btnRoomPerf"),stage=document.getElementById("sceneStage");
+  let run=null,report="";
+  const percentile=a=>a.length?a.slice().sort((x,y)=>x-y)[Math.ceil(.95*a.length)-1].toFixed(2)+" ms":"无样本";
+  function input(e){
+    if(run&&run.pending===null&&!e.repeat)run.pending=performance.now();
+  }
+  function cancel(){
+    if(!run)return;
+    cancelAnimationFrame(run.id);
+    run=null;button.textContent="性能采样 · 60 秒";
+  }
+  function tick(t){
+    const s=run;
+    if(!s)return;
+    if(document.hidden||STATE?.room?.id!==s.room||viewMode!=="iso"||cameraQuarter!==s.q||
+       pixelTrial!==s.trial||STATE.occupants.length!==s.people||devicePixelRatio!==s.dpr||
+       stage.clientWidth!==s.w||stage.clientHeight!==s.h){cancel();showToast("视图已变化，采样已停止");return;}
+    if(s.pending!==null){s.inputs.push(performance.now()-s.pending);s.pending=null;}
+    if(s.begin===null)s.begin=t;
+    else s.times.push(t-s.prev);
+    s.prev=t;
+    if(t-s.begin<60000){s.id=requestAnimationFrame(tick);return;}
+    const c=RoomPixel.stats(),elapsed=t-s.begin;
+    report=[
+      s.w+" × "+s.h+" · DPR "+devicePixelRatio+" · "+s.people+" 人 · "+s.pixels+" 个像素人物",
+      (elapsed/1000).toFixed(1)+" 秒 · "+(1000*s.times.length/elapsed).toFixed(1)+" FPS",
+      "帧间隔 P95  "+percentile(s.times),
+      "输入至帧回调 P95  "+percentile(s.inputs)+"（"+s.inputs.length+" 次）",
+      "帧缓存命中 "+(c.hits-s.cache.hits)+" · 未命中 "+(c.misses-s.cache.misses)+" · 当前 "+c.size,
+      "移动请求 "+s.requests+" · 位置保存 "+s.saves
+    ].join("\n");
+    cancel();button.textContent="查看采样结果";showToast("性能采样完成");
+  }
+  function start(){
+    if(viewMode!=="iso"||!STATE||!window.RoomScene){showToast("请先进入等距剖面");return;}
+    closeRoomMenus();stage.focus({preventScroll:true});report="";
+    run={room:STATE.room.id,q:cameraQuarter,trial:pixelTrial,dpr:devicePixelRatio,w:stage.clientWidth,h:stage.clientHeight,
+      people:STATE.occupants.length,pixels:stage.querySelectorAll(".rs-pixel,.rs-supported").length,
+      inputs:[],times:[],cache:RoomPixel.stats(),requests:0,saves:0,pending:null,begin:null};
+    button.textContent="停止采样";run.id=requestAnimationFrame(tick);
+    showToast("开始采样，请在剖面内走动 60 秒");
+  }
+  for(const type of ["keydown","pointerdown","wheel"])stage.addEventListener(type,input,{passive:true});
+  document.addEventListener("visibilitychange",()=>{if(document.hidden)cancel()});
+  button.onclick=()=>{
+    if(run){cancel();return;}
+    if(!report){start();return;}
+    const body=document.createElement("div");body.style.whiteSpace="pre-line";body.textContent=report;
+    openModal("剖面性能",body,[{label:"关闭",onClick:closeModal},
+      {label:"重新采样",onClick:()=>{closeModal();start()}}]);
+  };
+  return {cancel,walk(result){if(run){run.requests++;if(result.saved)run.saves++;}}};
+})();
+
 function renderScene(st) {
+  try{
+    drawRoomScene(st);
+  }catch(error){
+    if(viewMode!=="iso"||recoveringScene)throw error;
+    recoveringScene=true;
+    try{
+      roomMeter.cancel();
+      pixelTrial=false;cameraQuarter=0;
+      const stage=document.getElementById("sceneStage");
+      stage.dataset.rsSig="";
+      stage.replaceChildren();
+      viewMode="plan";
+      syncViewModeBtn();
+      drawRoomScene(st);
+      showToast("剖面渲染失败，已切回平面蓝图",true);
+      console.warn("剖面渲染失败",error);
+    }finally{recoveringScene=false;}
+  }
+}
+function drawRoomScene(st) {
   currentHotspots = (st && st.hotspots) || [];
   const stage = document.getElementById("sceneStage");
   if (!stage || !window.RoomScene) return;

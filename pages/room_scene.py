@@ -1511,21 +1511,51 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
   }
 
   // 像素帧沿用实际家具深度，遮挡路径仅随落点和布局更新。
+  // 每批家具只建立一次投影边界。每个角色只检查可能挡住自己的盒子。
+  const clipIndex=new WeakMap();
+  const clearClip='M-30 -108h60v114h-60Z';
   function pixelClip(boxes,x,y){
-    const p=iso(x,y,0), base=(x+y)*ISO.hw;
-    const z=furnitureDepth(boxes,p[0]-ISO.ox-30,p[1]-ISO.oy-98,60,104,1);
-    let path='', hidden=false;
-    for(let j=0;j<104;j++){
+    let index=clipIndex.get(boxes);
+    if(!index){
+      const ratio=ISO.hh/ISO.hw;
+      index=boxes.map(([a,b,c,d,z0,z1])=>({
+        left:(a-d)*ISO.hw,right:(b-c)*ISO.hw,top:(a+c)*ISO.hh-z1,
+        bottom:(b+d)*ISO.hh-z0,front:(b+d)*ISO.hw,
+        x0:2*a*ISO.hw,x1:2*b*ISO.hw,y0:2*c*ISO.hw,y1:2*d*ISO.hw,
+        low:z0/ratio,high:z1/ratio
+      }));
+      clipIndex.set(boxes,index);
+    }
+    const u=(x-y)*ISO.hw-30, v=(x+y)*ISO.hh-108, limit=(x+y)*ISO.hw+1.5;
+    let mask=null;
+    for(const b of index){
+      if(b.front<=limit||b.left>u+60||b.right<u||b.top>v+114||b.bottom<v)continue;
+      const left=Math.max(0,Math.ceil(b.left-u-.5)),right=Math.min(60,Math.floor(b.right-u-.5)+1);
+      for(let i=left;i<right;i++){
+        const col=u+i+.5,lo=Math.max(b.x0-col,b.y0+col),hi=Math.min(b.x1-col,b.y1+col);
+        if(hi<lo||hi<=limit)continue;
+        // 每列的遮挡区间由箱体的上下表面和人物所在深度共同截取。
+        const ratio=ISO.hh/ISO.hw;
+        const first=Math.max(0,Math.ceil((lo-b.high)*ratio-v-.5-1e-9),
+          Math.floor((limit-b.high)*ratio-v-.5)+1);
+        const end=Math.min(114,Math.floor((hi-b.low)*ratio-v-.5+1e-9)+1);
+        if(first>=end)continue;
+        mask??=new Uint8Array(60*114);
+        mask.fill(1,i*114+first,i*114+end);
+      }
+    }
+    if(!mask)return clearClip;
+    let path='';
+    for(let i=0;i<60;i++){
       let start=0;
-      for(let i=0;i<=60;i++){
-        if(i===60 || z[j*60+i]>base+1.5){
-          if(i<60)hidden=true;
-          if(i>start)path+='M'+(start-30)+' '+(j-98)+'h'+(i-start)+'v1H'+(start-30)+'Z';
-          start=i+1;
+      for(let j=0;j<=114;j++){
+        if(j===114||mask[i*114+j]){
+          if(j>start)path+='M'+(i-30)+' '+(start-108)+'h1v'+(j-start)+'h-1Z';
+          start=j+1;
         }
       }
     }
-    return hidden ? path || 'M0 0Z' : 'M-30 -98h60v104h-60Z';
+    return path||'M0 0Z';
   }
 
   function standeeMask(boxes, actor, sp, scale) {
@@ -1723,7 +1753,8 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
           style:"image-rendering:pixelated", "pointer-events":"visiblePainted"},ag);
         const id='rs-pixel-'+uidCounter++;
         const clip=el("clipPath",{id,clipPathUnits:'userSpaceOnUse'},defsNode);
-        const cut=el("path",{d:pixelClip(depthBoxes,a.anchor.x,a.anchor.y)},clip);
+        let outline=pixelClip(depthBoxes,a.anchor.x,a.anchor.y);
+        const cut=el("path",{d:outline},clip);
         sprite.setAttribute("clip-path","url(#"+id+")");
         const props=a.pixelPose.contacts?.props||[];
         illuminate(sprite,a.anchor.x,a.anchor.y);
@@ -1731,7 +1762,8 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
         let last=a.pixelDir+'false';
         ag.updatePixel=(x,y,dir,moving)=>{
           illuminate(sprite,x,y);
-          cut.setAttribute("d",pixelClip(depthBoxes,x,y));
+          const next=pixelClip(depthBoxes,x,y);
+          if(outline!==next){outline=next;cut.setAttribute("d",outline);}
           if(last!==dir+moving){
             last=dir+moving;
             cancel();

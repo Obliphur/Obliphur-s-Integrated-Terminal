@@ -3,6 +3,7 @@
 PIXEL_JS = r"""
 const RoomPixel = (() => {
   const cache = new Map();
+  let hits=0,misses=0;
   const dirs = {sw:[0,1], se:[1,0], nw:[-1,0], ne:[0,-1]};
   function direction([x,y]) {
     return Math.abs(x)>Math.abs(y) ? (x>0?'se':'nw') : (y>=0?'sw':'ne');
@@ -37,7 +38,8 @@ const RoomPixel = (() => {
   function frame(dir, action='idle', index=0, model='claudia',look={}) {
     const walk=action==='walk', i=index%(walk?8:4);
     const key=JSON.stringify([2,model,dir,action,i,look.layers,look.expression]);
-    if (cache.has(key)) return cache.get(key);
+    if (cache.has(key)){hits++;return cache.get(key);}
+    misses++;
     const canvas=document.createElement('canvas');
     canvas.width=96; canvas.height=128;
     const ctx=canvas.getContext('2d');
@@ -412,6 +414,6 @@ const RoomPixel = (() => {
     const warm=Math.min(30,(time==='dusk'?18:time==='dawn'?9:0)+boost);
     return 'brightness('+Math.min(118,value+boost)+'%) sepia('+warm+'%)';
   }
-  return {frame,direction,play,supported,lighting};
+  return {frame,direction,play,supported,lighting,stats:()=>({hits,misses,size:cache.size})};
 })();
 """

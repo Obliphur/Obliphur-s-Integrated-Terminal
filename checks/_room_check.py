@@ -1448,6 +1448,22 @@ assert.equal(new Set(['dawn','day','dusk','night'].map(t=>tone(t,'off',[],0,0)))
 const lights=[{x:.3,y:.3,level:2}];
 assert.notEqual(tone('night','lamp',lights,.3,.3),tone('night','lamp',lights,.9,.9));
 assert.notEqual(tone('night','off',[],0,0),tone('night','ceiling',[],0,0));
+// 用逐点深度图校验分列裁切，覆盖四个方向的遮挡与高出头顶的发饰。
+const parts=[[.15,.26,.32,.52,0,44],[.56,.68,.22,.42,13,96],[.48,.82,.48,.53,12,32]];
+for(let i=0;i<180;i++){
+ const x=.43+.28*Math.sin(i*.11),y=.48+.32*Math.cos(i*.17),s=pixelClip(parts,x,y);
+ const mask=new Uint8Array(60*114);
+ if(s===clearClip)mask.fill(1);
+ else for(const m of s.matchAll(/M(-?\d+) (-?\d+)h1v(\d+)h-1Z/g)){
+   const first=(+m[1]+30)*114+(+m[2]+108);
+   mask.fill(1,first,first+Number(m[3]));
+ }
+ const depth=furnitureDepth(parts,(x-y)*ISO.hw-30,(x+y)*ISO.hh-108,60,114,1);
+ for(let col=0;col<60;col++)for(let row=0;row<114;row++){
+   const z=depth[row*60+col],limit=(x+y)*ISO.hw+1.5;
+   if(Math.abs(z-limit)>1e-4)assert.equal(mask[col*114+row],Number(z<=limit));
+ }
+}
 const clear=pixelClip([], .5,.5);
 assert.equal(pixelClip([[.3,.45,.3,.45,0,60]],.5,.5),clear);
 assert.notEqual(pixelClip([[.53,.59,.53,.59,0,60]],.5,.5),clear);
@@ -1890,6 +1906,31 @@ def check_room_camera():
         return
     script = _ROOM_HTML.split('<script>')[1].split('</script>')[0]
     subprocess.run(['node','--check'], input=(SCENE_JS+'\n'+script).encode(), check=True)
+    meter = script[script.index("const roomMeter="):script.index("function drawRoomScene(")]
+    playback = r"""
+const assert=require('node:assert/strict');
+const events={},button={},stage={clientWidth:900,clientHeight:660,dataset:{},
+ addEventListener:(k,f)=>events[k]=f,querySelectorAll:()=>[1],focus(){},replaceChildren(){}};
+let now=0,callback=null,report,viewMode="iso",cameraQuarter=0,pixelTrial=true,recoveringScene=false;
+const performance={now:()=>now},devicePixelRatio=2,STATE={room:{id:'r'},occupants:[{}]};
+const document={getElementById:id=>id==="sceneStage"?stage:button,addEventListener(){},createElement:()=>({style:{}})};
+const window={RoomScene:{}},RoomPixel={stats:()=>({hits:now/100,misses:1,size:8})};
+const requestAnimationFrame=f=>{callback=f;return 1},cancelAnimationFrame=()=>callback=null;
+const openModal=(title,body)=>report=body.textContent,closeRoomMenus=()=>{},closeModal=()=>{},showToast=()=>{};
+const syncViewModeBtn=()=>{};
+function drawRoomScene(){if(viewMode==="iso")throw Error("simulated failure");}
+"""
+    playback += meter + r"""
+button.onclick();callback(0);
+now=10;events.keydown({});roomMeter.walk({saved:true});
+for(now=20;now<=60000;now+=20)callback(now);
+assert.equal(callback,null);
+button.onclick();assert(report.includes("50.0 FPS")&&report.includes("10.00 ms")&&report.includes("20.00 ms"));
+assert(report.includes("位置保存 1"));
+console.warn=()=>{};renderScene(STATE);
+assert.equal(viewMode,"plan");assert(!pixelTrial&&!recoveringScene);
+"""
+    subprocess.run(['node'],input=playback.encode(),check=True)
     js = 'global.window={};const layout='+json.dumps(layout)+';'+SCENE_JS+r"""
 const assert=require('node:assert/strict');
 let marks=[];
