@@ -1603,9 +1603,9 @@ function drawRoomScene(st) {
     show_pin_avatar: st.show_pin_avatar !== false,
     occupants: (st.occupants || []).map(o => Object.assign({}, o, {
       pixelModel:st.world?.actors?.[o.id]?.appearance?.model,
-      pixelDir: (pixelTrial||quarter) && viewMode==="iso" && st.world?.actors?.[o.id]?.appearance?.model &&
+      pixelDir: pixelTrial && viewMode==="iso" && st.world?.actors?.[o.id]?.appearance?.model &&
         st.world?.actors?.[o.id]?.facing ? RoomPixel.direction(st.world.actors[o.id].facing) : null,
-      pixelPose:(pixelTrial||quarter) && viewMode==="iso" ? st.world?.actors?.[o.id] : null,
+      pixelPose:pixelTrial && viewMode==="iso" ? st.world?.actors?.[o.id] : null,
       avatar_url: o.avatar_file ? apiUrl("/api/avatar/" + encodeURIComponent(o.avatar_file) + "?v=" + encodeURIComponent(o.avatar_revision || "")) : "",
       standee_url: o.standee_file ? apiUrl("/api/visual/standee/" + encodeURIComponent(o.standee_file)) : "",
     })),
@@ -3976,6 +3976,10 @@ document.getElementById("btnViewMode").addEventListener("click", async () => {
   syncViewModeBtn();
   if (STATE) renderScene(STATE);
 });
+// 镜头按钮不抢画布焦点；否则按下鼠标时 blur 会提前取消正在执行的路线。
+for(const id of ['btnRotate','btnCamera'])document.getElementById(id).addEventListener('pointerdown',e=>{
+  if(e.button===0 && document.activeElement===document.getElementById('sceneStage'))e.preventDefault();
+});
 document.getElementById("btnRotate").onclick=()=>{
   if(!STATE||viewMode!=="iso")return;
   roomControls.rotate();
@@ -4030,7 +4034,6 @@ document.getElementById("btnPixel").addEventListener("click",()=>{
     body.append(row,who,face,toggle);
     draw();
   },[{label:"关闭",onClick:closeModal},{label:pixelTrial?"还原立牌":"在剖面试装",accent:true,onClick:()=>{
-    if(pixelTrial)cameraQuarter=0;
     pixelTrial=!pixelTrial;
     closeModal();
     if(pixelTrial && viewMode==="plan")document.getElementById("btnViewMode").click();

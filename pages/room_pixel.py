@@ -361,8 +361,25 @@ const RoomPixel = (() => {
     }
     if(rear)hair();
     const f=frame(actor.pixelDir,'idle',0,model,look);
-    ctx.drawImage(f.canvas,22,8,52,41,head[0]-26,head[1]-24,52,41);
-    for(const prop of pose.contacts.props)propAt(ctx,prop,pts[prop.hands[0]+'_palm']);
+    // 头部与道具同样按接触点深度裁切；不能在身体遮挡完成后整张覆盖家具。
+    function visiblePatch([x,y,z],w,h,dx,dy,bias,draw){
+      if(!boxes.length){draw();return;}
+      const left=Math.max(0,Math.floor(x+dx)),right=Math.min(size,Math.ceil(x+dx+w));
+      ctx.save();ctx.beginPath();
+      for(let j=Math.max(0,Math.floor(y+dy));j<Math.min(size,y+dy+h);j++){
+        let start=left;
+        for(let i=left;i<=right;i++)if(i===right||env[j*size+i]>z+bias){
+          if(i>start)ctx.rect(start,j,i-start,1);
+          start=i+1;
+        }
+      }
+      ctx.clip();draw();ctx.restore();
+    }
+    visiblePatch(head,52,41,-26,-24,12,()=>ctx.drawImage(f.canvas,22,8,52,41,head[0]-26,head[1]-24,52,41));
+    for(const prop of pose.contacts.props){
+      const p=pts[prop.hands[0]+'_palm'];
+      if(p)visiblePatch(p,22,15,-11,-11,6,()=>propAt(ctx,prop,p));
+    }
     return canvas.toDataURL();
   }
   function propAt(ctx,prop,p){

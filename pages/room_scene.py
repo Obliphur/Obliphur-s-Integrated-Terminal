@@ -269,7 +269,7 @@ const RoomView=(()=>{
     });
     const occupants=(state.occupants||[]).map(a=>{
       const p=a.pixelPose;
-      const row={...a,anchor:point(a.anchor),standee_url:''};
+      const row={...a,anchor:point(a.anchor)};
       if(!a.pixelDir||!p)return row;
       const facing=turn(q,p.facing,true);
       const contacts=p.contacts&&{...p.contacts,points:Object.fromEntries(
@@ -1483,10 +1483,10 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
       }
     }
     // 只遮去确实被挡住的区域。姓名签和交互点仍保留，绝不将人物推离座面。
-    return total && hidden ? path : '';
+    return total && hidden ? (path || 'M0 0Z') : '';
   }
 
-  function drawOverlayActorsAndDrops(svg, state, pal, mode, callbacks, depthBoxes=[]) {
+  function drawOverlayActorsAndDrops(svg, state, pal, mode, callbacks, depthBoxes=[], footprints=null) {
     const layoutItems = (state.layout && Array.isArray(state.layout.items)) ? state.layout.items : [];
     const proj = (nx, ny, nz) => mode === "plan" ? pl(nx, ny) : iso(nx, ny, nz || 0);
 
@@ -1628,6 +1628,28 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
         obstacles.push([x, top, x + w, top + 20]);
       }
     }
+    const labels=[];
+    // 与初次绘制共用避让规则；只在坐标变化时更新标签，不重新测量 DOM。
+    function placeLabels(){
+      const taken=obstacles.slice();
+      for(const row of labels){
+        const {lg,tw,th,cands,x,y}=row;
+        let best=Infinity,chosen;
+        for(const [dx,dy] of cands){
+          const l=x+dx-tw/2,r=l+tw,t=y+dy,b=t+th;
+          let score=mode!=='plan' && (l<68||r>752||t<12||b>528) ? 1e6 : 0;
+          for(const [x0,y0,x1,y1] of taken){
+            score+=Math.max(0,Math.min(r+2,x1)-Math.max(l-2,x0))*Math.max(0,Math.min(b+2,y1)-Math.max(t-2,y0));
+          }
+          if(score<best){best=score;chosen=[l,t,r,b];}
+          if(!score)break;
+        }
+        taken.push(chosen);
+        const shift='translate('+(chosen[0]+tw/2-lg.origin[0])+' '+(chosen[1]-lg.origin[1])+')';
+        if(shift!==row.shift){lg.setAttribute('transform',shift);row.shift=shift;}
+      }
+    }
+    const bodyBounds=new Map(occs.map((a,i)=>[a.id,obstacles[i]]));
     const sorted = occs.slice().sort((a, b) => {
       const za = (actorScreen.get(a.id)[1]) + (!a.pixelDir && a.standee_offset ? Number(a.standee_offset.z_bias || 0) * 28 : 0);
       const zb = (actorScreen.get(b.id)[1]) + (!b.pixelDir && b.standee_offset ? Number(b.standee_offset.z_bias || 0) * 28 : 0);
@@ -1641,12 +1663,19 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
         "data-actor-id": a.id,
         style: `transform: translate(${sp[0].toFixed(1)}px, ${sp[1].toFixed(1)}px)`,
       }, actorLayer);
-      el("ellipse", { cx: 0, cy: 3, rx: a.standee_url ? 20 : 13.5, ry: a.standee_url ? 8 : 6, fill: pal.shadow }, ag);
+      // 光圈和阴影属于地面，不在人物图层盖住前景柜体和桌面。
+      const foot=footprints && a.anchor ? el('g',{'data-foot':a.id},footprints) : ag;
+      if(foot!==ag){
+        ag.foot=foot;
+        const [u,v]=iso(a.anchor.x,a.anchor.y,0);
+        foot.setAttribute('transform','translate('+u+' '+v+')');
+      }
+      el("ellipse", { cx: 0, cy: 3, rx: !a.pixelDir && a.standee_url ? 20 : 13.5, ry: !a.pixelDir && a.standee_url ? 8 : 6, fill: pal.shadow }, foot);
       if (a.bound) {
-        el("ellipse", { cx: 0, cy: 2, rx: 17, ry: 8, fill: "none", stroke: pal.danger, "stroke-width": 1.6, "stroke-dasharray": "4 2" }, ag);
+        el("ellipse", { cx: 0, cy: 2, rx: 17, ry: 8, fill: "none", stroke: pal.danger, "stroke-width": 1.6, "stroke-dasharray": "4 2" }, foot);
       }
       if (a.is_me) {
-        el("ellipse", { cx: 0, cy: 2, rx: 16.5, ry: 7.8, fill: "none", stroke: pal.accent, "stroke-width": 1.4, opacity: 0.78 }, ag);
+        el("ellipse", { cx: 0, cy: 2, rx: 16.5, ry: 7.8, fill: "none", stroke: pal.accent, "stroke-width": 1.4, opacity: 0.78 }, foot);
       }
 
       if (!a.pixelDir && a.handheld?.length && (!a.standee_url || mode === "plan")) {
@@ -1656,8 +1685,11 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
       let labelTopOffset = -58;
       if (a.pixelDir && a.pixelPose.posture!=="stand" && mode!=="plan"){
         labelTopOffset=-92;
-        if(a.pixelPose.map_kind==="piano"){
-          el("path",{d:"M-19 0L0 -10L19 0L0 10Z M-15 2v21h3V3 M15 2v21h-3V3",fill:pal.pianoLeft,stroke:pal.stroke},ag);
+        // 兼容没有独立琴凳的旧房间；临时座面在琴体之后参与遮挡。
+        if(a.pixelPose.map_kind==='piano' && footprints){
+          const [x,y]=a.pixelPose.anchor;
+          drawIsoBox(footprints,x-.029,y-.029,x+.029,y+.029,0,24.5,
+            {top:pal.pianoTop,left:pal.pianoLeft,right:pal.pianoRight},pal);
         }
         const url=RoomPixel.supported(a,depthBoxes,iso,ISO,furnitureDepth);
         const seated=el("image",{href:url,x:-96,y:-96,width:192,height:192,class:"rs-supported",
@@ -1696,13 +1728,21 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
         const sh = 96 * sc;
         const sw = 76 * sc;
         labelTopOffset = Math.min(-58, oy - sh - 18);
-        const mask = standeeMask(depthBoxes,a,sp,sc);
         let parent = ag;
-        if (mask) {
+        if(a.anchor && off.depth_v1 && depthBoxes.length){
           const clipId = 'rs-depth-' + (uidCounter++);
           const cp = el('clipPath', {id:clipId, clipPathUnits:'userSpaceOnUse'}, defsNode);
-          el('path', {d:mask, transform:'translate('+(ox-sw*.5)+' '+(oy-sh+6)+') scale('+(sc/1.5)+')'}, cp);
-          parent = el('g', {'clip-path':'url(#'+clipId+')',class:'rs-depth-mask'}, ag);
+          const cut=el('path',{transform:'translate('+(ox-sw*.5)+' '+(oy-sh+6)+') scale('+(sc/1.5)+')'},cp);
+          parent=el('g',{class:'rs-depth-mask'},ag);
+          let previous=null;
+          ag.moveMask=(x,y,p)=>{
+            const mask=standeeMask(depthBoxes,{...a,anchor:{x,y}},p,sc);
+            if(mask===previous)return;
+            previous=mask;
+            if(mask)cut.setAttribute('d',mask);
+            parent.setAttribute('clip-path',mask?'url(#'+clipId+')':'none');
+          };
+          ag.moveMask(a.anchor.x,a.anchor.y,sp);
         }
         const imgG = el("g", {
           transform: `translate(${ox.toFixed(1)}, ${oy.toFixed(1)})` + (flip ? " scale(-1,1)" : ""),
@@ -1761,23 +1801,25 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
       const tw = Math.max(30, Math.round(textPixelWidth(tagTxt, 10) + 14));
       const th = 16;
       const cands = [
-        [0, mode !== "plan" && a.standee_url ? Math.max(10, Number(a.standee_offset?.offset_y || 0) + 10) : 10],
+        [0, !a.pixelDir && mode !== "plan" && a.standee_url ? Math.max(10, Number(a.standee_offset?.offset_y || 0) + 10) : 10],
         [0, labelTopOffset],
         [tw * 0.5 + 18, -24],
         [-(tw * 0.5 + 18), -24],
         [0, 28],
-        [0, labelTopOffset - 18],
+        [0, labelTopOffset - 20],
+        ...Array.from({length:Math.min(occs.length,6)},(_,i)=>[0,48+20*i]),
+        [tw*.5+44,-24],[-tw*.5-44,-24],
       ];
-      let chosen = cands[0];
-      for (const [cxOff, cyOff] of cands) {
-        const bx0 = sp[0] + cxOff - tw * 0.5 - 2, bx1 = sp[0] + cxOff + tw * 0.5 + 2;
-        const by0 = sp[1] + cyOff - 2, by1 = sp[1] + cyOff + th + 2;
-        const hit = obstacles.some(r => bx0 < r[2] && bx1 > r[0] && by0 < r[3] && by1 > r[1]);
-        if (!hit) { chosen = [cxOff, cyOff]; break; }
-      }
-      const lx = sp[0] + chosen[0], ly = sp[1] + chosen[1];
-      obstacles.push([lx - tw * 0.5, ly, lx + tw * 0.5, ly + th]);
-      const lg = el("g", { class: "rs-actor-label", "data-actor-id": a.id }, labelLayer);
+      const lx=sp[0], ly=sp[1];
+      const lg = el('g',{class:'rs-actor-label','data-actor-id':a.id},labelLayer);
+      const label={lg,tw,th,cands,x:lx,y:ly,body:bodyBounds.get(a.id)};
+      labels.push(label);
+      ag.positionLabel=(u,v)=>{
+        const du=u-label.x,dv=v-label.y;
+        label.x=u;label.y=v;
+        label.body[0]+=du;label.body[2]+=du;label.body[1]+=dv;label.body[3]+=dv;
+        placeLabels();
+      };
       lg.origin=[lx,ly];
       el("rect", {
         x: lx - tw * 0.5, y: ly, width: tw, height: th, rx: 8,
@@ -1798,6 +1840,7 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
         callbacks.onClickActor && callbacks.onClickActor(a, ev);
       });
     }
+    placeLabels();
   }
 
   function findHotspotForItem(it, state) {
@@ -1888,6 +1931,7 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
     };
     const order=items=>depthOrder(items.map(footprint)).map(row=>row.it);
     const shadows=el('g',{class:'rs-floor-shadows','pointer-events':'none'},svg);
+    const footprints=el('g',{class:'rs-footprints','pointer-events':'none'},svg);
     const furnLayer = el('g', { class: 'rs-furniture' }, svg);
     for (const it of order(floorFurn)) {
       const g = el('g', { class: 'rs-item', tabindex: '0', 'data-token': it.token }, furnLayer);
@@ -1922,7 +1966,7 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
       }, shadeLayer);
     }
 
-    drawOverlayActorsAndDrops(svg, state, pal, "iso", callbacks, depthBoxes);
+    drawOverlayActorsAndDrops(svg, state, pal, "iso", callbacks, depthBoxes, footprints);
   }
 
   let uidCounter = 1;
@@ -1943,8 +1987,9 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
       node.style.transition="none";
       node.style.transform="translate("+u+"px,"+v+"px)";
       node.updatePixel?.(x,y,RoomPixel.direction(facing),moving);
-      const tag=container.querySelector('g.rs-actor-label[data-actor-id="'+id+'"]');
-      if(tag)tag.setAttribute("transform","translate("+(u-tag.origin[0])+" "+(v+12-tag.origin[1])+")");
+      node.positionLabel?.(u,v);
+      node.foot?.setAttribute('transform','translate('+u+' '+((x+y)*ISO.hh+ISO.oy)+')');
+      node.moveMask?.(x,y,[u,v]);
       for(const arc of container.querySelectorAll(".rs-tether")){
         if(arc.dataset.first!==actor&&arc.dataset.second!==actor)continue;
         const ends=[arc.dataset.first,arc.dataset.second].map(k=>{

@@ -1583,7 +1583,8 @@ const stage={addEventListener:listen,focus(){document.activeElement=stage},datas
 const window={addEventListener:listen}, document={activeElement:stage,getElementById:()=>stage,
   querySelector:()=>menu,addEventListener:listen,createElementNS:()=>({setAttribute(){},style:{},append(){}})};
 class DOMPoint{constructor(x,y){this.x=x;this.y=y} matrixTransform(){return this}}
-const RoomScene={move:(s,x,y,f,m)=>draws.push([x,y,m]),iso:(x,y)=>[410+320*(x-y),164+168*(x+y)]};
+const RoomScene={move:(s,x,y,f,m)=>draws.push([x,y,m]),iso:(x,y)=>[410+320*(x-y),164+168*(x+y)],
+ floorPoint:(u,v)=>[(u-410)/640+(v-164)/336,(v-164)/336-(u-410)/640]};
 function requestAnimationFrame(fn){frames.set(++id,fn);return id}
 function cancelAnimationFrame(id){frames.delete(id)}
 const fetchState=()=>{}, showToast=()=>{};
@@ -1632,10 +1633,18 @@ const key=(code,extra={})=>events.keydown({code,target:stage,preventDefault(){},
  events.keyup({code:'KeyA'});await roomControls.settle();
  assert(!calls.some(c=>c.arrived));
  assert.equal(opened,0);
- await roomControls.approach('desk',null,()=>opened++);await advance(100);
+ await roomControls.approach('desk',null,()=>opened++);await advance(4);
+ roomControls.rotate();stage.dataset.quarter='1';roomControls.sync(st);await advance(96);
  assert.equal(opened,1);await roomControls.settle();
  key("Tab");await roomControls.approach("desk",()=>assert.fail("legacy teleport"));key("Tab");
  assert.deepEqual(position,[.7,.5]);assert.equal(calls.at(-1).arrived,'desk');
+ STATE.occupants=[{id:'npc',anchor:{x:.3,y:.4,z:4}}];
+ st.world.actors.npc={posture:'stand',anchor:[.3,.4,0],map_anchor:{x:.3,y:.4,z:4}};
+ const move=seq=>roomControls.motion({seq,room_id:'a',moves:{npc:{xy:[.34,.41],facing:[1,0]}}});
+ move(2);await advance(6);move(1);
+ assert.deepEqual(STATE.occupants[0].anchor,{x:.34,y:.41,z:4});
+ assert.deepEqual(st.world.actors.npc.map_anchor,STATE.occupants[0].anchor);
+ roomControls.rotate();roomControls.sync(st);assert.equal(frames.size,0);
  assert(calls.every((c,i)=>c.path.length<=32&&(!i||c.seq>calls[i-1].seq)));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """
@@ -1713,10 +1722,16 @@ const assert=require("node:assert/strict");
 let count=0;
 global.document={createElement:()=>({getContext:()=>({fillRect(...a){
   assert(a.every(Number.isFinite));count++;
-},drawImage(...a){assert(a[0]&&a.slice(1).every(Number.isFinite));}}),toDataURL:()=>"ok"})};
+},drawImage(...a){assert(a[0]&&a.slice(1).every(Number.isFinite));},
+ save(){},restore(){},beginPath(){},rect(...a){assert(a.every(Number.isFinite))},clip(){clips++}}),toDataURL:()=>"ok"})};
+let clips=0;
 for(const pose of cases)for(const pixelModel of ['user','claudia','charlotte','gemina']){
  const sprite={pixelDir:RoomPixel.direction(pose.facing),pixelPose:pose,pixelModel};
- assert.equal(RoomPixel.supported(sprite,[],(x,y,z)=>[410+(x-y)*320,164+(x+y)*168-z],ISO,furnitureDepth),"ok");
+ const iso=(x,y,z)=>[410+(x-y)*320,164+(x+y)*168-z];
+ assert.equal(RoomPixel.supported(sprite,[],iso,ISO,furnitureDepth),"ok");
+ const start=clips;
+ assert.equal(RoomPixel.supported(sprite,[[.14,.2,.22,.48,0,96]],iso,ISO,furnitureDepth),"ok");
+ assert.equal(clips-start,1+pose.contacts.props.length);
 }
 assert(count>100);
 global.matchMedia=()=>({matches:true});
@@ -1982,6 +1997,26 @@ for(const items of [mirrored,mixed])for(let q=0;q<4;q++){
   assert.equal(piano.children.some(n=>n.attrs.class==='rs-keys'),visible);
   assert.equal(depthErrors(boxes),0,'mirrored or mixed layout at '+q);
 }
+// 三人靠近后再移动：标签保持避让、脚圈不盖家具、旧立牌始终保留。
+for(let q=0;q<4;q++){
+  const stage=node(), occupants=['Claudia','Charlotte','Gemina'].map((name,i)=>({
+    id:name,name,is_me:i===0,anchor:{x:.32+.11*i,y:.55,z:4},standee_url:'sample.png'}));
+  window.RoomScene.render(stage,{...state,occupants},{mode:'iso',quarter:q});
+  const layers=stage.children[0].children,idx=key=>layers.findIndex(n=>n.attrs.class===key);
+  assert(idx('rs-footprints')>=0&&idx('rs-footprints')<idx('rs-furniture'));
+  const actors=layers[idx('rs-actors')].children;
+  assert(actors.every(n=>n.foot&&n.foot!==n));
+  for(const n of actors)assert(n.children.some(g=>g.children.some(i=>i.attrs.href==='sample.png')));
+  const labels=layers[idx('rs-actor-labels')].children;
+  actors[0].positionLabel(410,310);actors[1].positionLabel(420,315);actors[2].positionLabel(435,320);
+  const rects=labels.map(label=>{
+    const {x,y,width,height}=label.children[0].attrs;
+    const [u,v]=label.attrs.transform.slice(10,-1).split(' ').map(Number);
+    return [+x+u,+y+v,+x+u+Number(width),+y+v+Number(height)];
+  });
+  for(const [i,r] of rects.entries())for(const t of rects.slice(i+1))
+    assert(r[2]<=t[0]||t[2]<=r[0]||r[3]<=t[1]||t[3]<=r[1],JSON.stringify(rects));
+}
 if(process.env.OIT_ISO_REPORT)console.log('iso [depth conflicts, door width, rug aligned]',samples);
 """
     subprocess.run(['node'],input=js.encode(),check=True)
@@ -2052,11 +2087,12 @@ function element(){
 }
 global.document={createElement:element,createElementNS:element};
 const p={anchor:[.25,.5,.3],facing:[1,0],contacts:{points:{left_palm:[.2,.4,.7]}}};
-const a={id:'user',anchor:{x:.25,y:.5},pixelDir:'se',pixelPose:p};
+const a={id:'user',anchor:{x:.25,y:.5},pixelDir:'se',pixelPose:p,standee_url:'sample.png'};
 const state={room:{id:'a'},layout,occupants:[a],local_lights:[{x:.1,y:.2,z:.6}]};
 const original=JSON.stringify(state),views=new Set();
 for(let q=0;q<4;q++){
  const row=RoomView.scene(state,q).occupants[0];
+ assert.equal(row.standee_url,'sample.png');
  assert.deepEqual(RoomView.turn(-q,row.pixelPose.anchor),p.anchor);
  assert.deepEqual(RoomView.turn(-q,row.pixelPose.facing,true),p.facing);
  assert.equal(row.pixelPose.contacts.points.left_palm[2],.7);

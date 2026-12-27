@@ -194,6 +194,13 @@ const roomControls=(()=>{
     raf=requestAnimationFrame(tick);
   }
   let serial=0, interpolator=0;
+  const idleTimers=new Map();
+  function stopInterpolation(){
+    if(interpolator)cancelAnimationFrame(interpolator);
+    interpolator=0;
+    for(const timer of idleTimers.values())clearTimeout(timer);
+    idleTimers.clear();
+  }
   function motion(update){
     if(update.room_id!==room||update.seq<=serial||!world)return;
     serial=update.seq;
@@ -203,7 +210,18 @@ const roomControls=(()=>{
       const actor=world.actors[id];
       if(!actor||actor.posture!=="stand"||world.companions?.[id])continue;
       rows.push([id,actor.anchor,p]);
+      // 连续 80ms 回执不能反复重启步态；仅在这名人物停下后切回待机。
+      clearTimeout(idleTimers.get(id));
+      if(mode==='iso')idleTimers.set(id,setTimeout(()=>{
+        idleTimers.delete(id);
+        RoomScene.move(stage,...p.xy,p.facing,false,id);
+      },180));
       actor.anchor=[...p.xy,0];actor.facing=p.facing;
+      // 旋转会重建 SVG；同步两份投影锚点，避免使用上次全量回执的旧位置。
+      const [x,y]=p.xy;
+      if(actor.map_anchor)Object.assign(actor.map_anchor,{x,y});
+      const occ=STATE?.occupants?.find(o=>o.id===id);
+      if(occ?.anchor)Object.assign(occ.anchor,{x,y});
     }
     if(mode!=="iso"||!rows.length)return;
     if(interpolator)cancelAnimationFrame(interpolator);
@@ -217,7 +235,7 @@ const roomControls=(()=>{
     interpolator=requestAnimationFrame(animate);
   }
   function sync(st){
-    if(interpolator){cancelAnimationFrame(interpolator);interpolator=0;}
+    stopInterpolation();
     serial=Math.max(serial,st.motion_seq||0);
     const w=st.world,a=w?.actors?.user;
     if(room!==st.room.id||mode!==viewMode){
