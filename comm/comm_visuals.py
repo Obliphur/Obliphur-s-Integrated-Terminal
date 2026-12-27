@@ -467,6 +467,10 @@ def compute_viewer_pov(room: dict, user_pos: str, occupants: list[dict] | None =
         if kind in ("desk", "table"):
             desk = anchor
 
+    floor = room.get("_visual", {}).get("floor", {}).get("user")
+    if kind == "standing" and floor:
+        fx, fy = floor["facing"]
+        aim = "standing along the current walking direction"
     # 头部转动不带动身体和家具旋转。
     body_axis = (fx, fy)
     dropped = placed_geometry(room, dropped)

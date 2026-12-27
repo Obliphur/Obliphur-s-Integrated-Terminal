@@ -681,6 +681,17 @@ class RoomPage(WebHostBase):
         atype = str(body.get("type") or "")
         if self.store.migration_report["conflicts"] and atype not in ("back", "open_settings"):
             return {"ok": False, "toast": "小屋存档存在冲突，已暂停写入，原文件已保留。", "warn": True}
+        if atype == "local_pov":
+            from comm.comm_snapshot import build_snapshot_plan
+            rid = self.store.current_room()["id"]
+            if body.get("room_id") != rid:
+                return dict(ok=False, toast="房间已切换")
+            previous = getattr(self, "_snapshot_view", None)
+            view = previous[2] if previous and previous[:2] == (rid, self.store.position_of("user")) else "auto"
+            plan = build_snapshot_plan(self.store, self._persona_names(), aspect_ratio="16:9",
+                                       schedule_map=self._schedule_status_map(), view_mode=view)
+            # 只在界面线程冻结场景，光栅化交给请求线程。
+            return dict(ok=True, room_id=rid, _camera=(plan["perspective"], plan["phase"], plan["lamp"]))
         if atype == "reading_trip":
             actor = str(body.get('actor_id') or '')
             if body.get('cancel'):

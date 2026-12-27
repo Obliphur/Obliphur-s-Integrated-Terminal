@@ -239,7 +239,50 @@ html[data-pixel="1"] .rs-mode-chip {
 }
 """
 
-SCENE_JS = PIXEL_JS + r"""
+VIEW_JS = r"""
+// 只投影视图副本。世界坐标、交互 ID 和服务器的路径始终保持原值。
+const RoomView=(()=>{
+  function turn(q,[x,y,...tail],vector=false){
+    const a=vector?0:1;
+    switch(q&3){
+      case 1:return [a-y,x,...tail];
+      case 2:return [a-x,a-y,...tail];
+      case 3:return [y,a-x,...tail];
+      default:return [x,y,...tail];
+    }
+  }
+  function scene(state,q){
+    if(!q)return state;
+    const point=p=>{
+      if(!p)return p;
+      const [x,y]=turn(q,[p.x,p.y]);
+      return {...p,x,y};
+    };
+    const walls=['north','east','south','west'];
+    const items=(state.layout?.items||[]).map(it=>{
+      const wall=walls.indexOf(it.wall);
+      return {...point(it),w:q%2?it.h:it.w,h:q%2?it.w:it.h,
+        wall:wall<0?it.wall:walls[(wall+q)%4],sourceItem:it};
+    });
+    const occupants=(state.occupants||[]).map(a=>{
+      const p=a.pixelPose;
+      const row={...a,anchor:point(a.anchor),standee_url:''};
+      if(!a.pixelDir||!p)return row;
+      const facing=turn(q,p.facing,true);
+      const contacts=p.contacts&&{...p.contacts,points:Object.fromEntries(
+        Object.entries(p.contacts.points).map(([key,v])=>[key,turn(q,v)]))};
+      return {...row,pixelDir:RoomPixel.direction(facing),
+        pixelPose:{...p,anchor:turn(q,p.anchor),facing,contacts}};
+    });
+    return {...state,quarter:q,layout:{...state.layout,items},occupants,
+      local_lights:(state.local_lights||[]).map(point),
+      dropped_clothing:(state.dropped_clothing||[]).map(d=>({...d,anchor:point(d.anchor)}))};
+  }
+  return {turn,scene};
+})();
+"""
+
+SCENE_JS = PIXEL_JS + VIEW_JS + r"""
 (function () {
   "use strict";
 
@@ -832,7 +875,20 @@ SCENE_JS = PIXEL_JS + r"""
     return it.wall === "west" ? 90 : 0;
   }
 
-  function drawFurnitureIso(g, it, pal, state, idPrefix) {
+  // 家具的每个局部部件先转到观察坐标再投影，让靠背、桌腿和深度盒共用边界。
+  function furnitureView(q){
+    function box(draw){
+      return (g,x,y,u,v,...args)=>{
+        const [a,b]=RoomView.turn(q,[x,y]),[c,d]=RoomView.turn(q,[u,v]);
+        return draw(g,Math.min(a,c),Math.min(b,d),Math.max(a,c),Math.max(b,d),...args);
+      };
+    }
+    return {iso:(x,y,z)=>iso(...RoomView.turn(q,[x,y]),z),
+      drawIsoBox:box(drawIsoBox),drawIsoFloorShadow:box(drawIsoFloorShadow)};
+  }
+
+  function drawFurnitureIso(g, it, pal, state, idPrefix,
+      {iso,drawIsoBox,drawIsoFloorShadow}=furnitureView(0)) {
     const b = boundsOf(it);
     const kind = it.kind || "custom";
     const rot = normRot(it);
@@ -1506,8 +1562,9 @@ SCENE_JS = PIXEL_JS + r"""
     const sources=[...(state.local_lights||[])];
     if(pal.isLightNight)for(const it of layoutItems){
       if(it.kind!=='desk')continue;
-      const b=boundsOf(it);
-      sources.push({x:b.x0+.048,y:b.y0+.036,level:3});
+      const b=boundsOf(it.sourceItem||it);
+      const [x,y]=RoomView.turn(state.quarter||0,[b.x0+.048,b.y0+.036]);
+      sources.push({x,y,level:3});
     }
     function illuminate(node,x,y){
       const value=RoomPixel.lighting(pal.light,pal.lampMode,sources,x,y);
@@ -1874,7 +1931,11 @@ SCENE_JS = PIXEL_JS + r"""
     for (const it of floorFurn) {
       const g = el("g", { class: "rs-item", tabindex: "0", "data-token": it.token }, furnLayer);
       if (it.space?.material !== 'glass') g._depthBoxes = depthBoxes;
-      drawFurnitureIso(g, it, pal, state, idPrefix);
+      if(it.kind==="board" && (it.wall==="south"||it.wall==="east")){
+        const [x,y]=iso(it.x,it.y,6);
+        el("rect",{x:x-18,y:y-5,width:36,height:10,rx:3,fill:pal.woodTop,stroke:pal.stroke},g);
+        appendHoverLabel(g,x,y-8,it.label,pal);
+      }else drawFurnitureIso(g,it.sourceItem||it,pal,state,idPrefix,furnitureView(state.quarter||0));
       if (state.highlight_token && (it.token === state.highlight_token || it.label === state.highlight_token)) {
         const b = boundsOf(it);
         el("polygon", {
@@ -1912,6 +1973,9 @@ SCENE_JS = PIXEL_JS + r"""
       return [(u+v)/2,(v-u)/2];
     },
     move(container,x,y,facing,moving,actor="user"){
+      const q=Number(container.dataset.quarter||0);
+      [x,y]=RoomView.turn(q,[x,y]);
+      facing=RoomView.turn(q,facing,true);
       const id=CSS.escape(actor);
       const node=container.querySelector('g.rs-actor[data-actor-id="'+id+'"]');
       if(!node)return;
@@ -1939,6 +2003,8 @@ SCENE_JS = PIXEL_JS + r"""
       const opts = options || {};
       const mode = opts.mode === "plan" ? "plan" : "iso";
       const light = opts.light || "day";
+      const q=mode==="iso"?(opts.quarter&3):0;
+      state=RoomView.scene(state,q);
       const callbacks = {
         onClickFacility: opts.onClickFacility,
         onClickActor: opts.onClickActor,
@@ -1959,7 +2025,7 @@ SCENE_JS = PIXEL_JS + r"""
       };
 
       const sig = JSON.stringify([
-        mode, light, state.lamp_mode || "off", state.show_pin_avatar !== false, state.highlight_token || "",
+        mode, q, light, state.lamp_mode || "off", state.show_pin_avatar !== false, state.highlight_token || "",
         state.colors, state.room.id, state.room.locked_inside,
         state.layout, state.occupants, state.doors,
         (state.desk_items || []).length,
@@ -2005,7 +2071,9 @@ SCENE_JS = PIXEL_JS + r"""
           supported:!!node.querySelector(".rs-supported")});
       });
 
-      const sameRoom = container.dataset.rsRoom === state.room.id && container.dataset.rsMode === mode;
+      const sameRoom = container.dataset.rsRoom === state.room.id && container.dataset.rsMode === mode &&
+        Number(container.dataset.quarter||0)===q;
+      container.dataset.quarter=String(q);
       container.dataset.rsRoom = state.room.id;
       container.dataset.rsMode = mode;
 

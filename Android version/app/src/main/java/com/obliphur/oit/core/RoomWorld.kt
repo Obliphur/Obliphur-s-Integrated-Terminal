@@ -13,6 +13,31 @@ internal data class RoomWorld(
         val contacts: Map<String, List<Double>>, val workingHands: Set<String>, val appearance: Appearance? = null
     )
 
+    /** 四向观察只产生视图副本。触屏先撤销平移和缩放，再由 floorPoint 还原落点。 */
+    data class Camera(val quarter: Int) {
+        private fun turn(p: List<Double>, q: Int, origin: Double): List<Double> {
+            val x = p[0]
+            val y = p[1]
+            return when (q and 3) {
+                1 -> listOf(origin - y, x)
+                2 -> listOf(origin - x, origin - y)
+                3 -> listOf(y, origin - x)
+                else -> listOf(x, y)
+            } + p.drop(2)
+        }
+
+        fun view(p: Pose) = p.copy(anchor = turn(p.anchor, quarter, 1.0),
+            facing = turn(p.facing, quarter, 0.0),
+            contacts = p.contacts.mapValues { turn(it.value, quarter, 1.0) })
+
+        fun floorPoint(sx: Double, sy: Double): List<Double>? {
+            val u = (sx - 410) / 320
+            val v = (sy - 164) / 168
+            return turn(listOf((u + v) / 2, (v - u) / 2), -quarter, 1.0)
+                .takeIf { xy -> xy.all { it in 0.0..1.0 } }
+        }
+    }
+
     companion object {
         private fun appearance(id: String, raw: Any?): Appearance? {
             val look = raw as? Map<*, *> ?: return null

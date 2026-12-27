@@ -191,6 +191,11 @@ class RoomWebServer:
                     return
                 try:
                     res = srv_ref._handle_action(body)
+                    if body.get("type") == "local_pov" and isinstance(res, dict) and "_camera" in res:
+                        import base64
+                        from comm.room_perspective import render_perspective
+                        raw = render_perspective(*res.pop("_camera"))
+                        res["png"] = base64.b64encode(raw).decode("ascii")
                     self._send_json(200, res if isinstance(res, dict) else {"ok": True})
                 except Exception as exc:
                     self._send_json(500, {"ok": False, "error": str(exc)})
@@ -1033,6 +1038,8 @@ html[data-theme-name^="serene"] .log-title { display: inline-flex; align-items: 
         <div class="hdr-popover" id="roomManageMenu">
           <select class="select" id="roomSelect" aria-label="切换房间"></select>
           <button class="btn" id="btnViewMode" type="button">视角：等距剖面</button>
+          <button class="btn" id="btnRotate" type="button">转向观察 · 0°</button>
+          <button class="btn" id="btnLocalPov" type="button">第一人称预览</button>
           <button class="btn" id="btnCamera" type="button">跟随 / 全屋</button>
           <button class="btn" id="btnPixel" type="button">像素试装</button>
           <button class="btn" id="btnObjects" type="button">物品与家具</button>
@@ -1180,7 +1187,7 @@ function syncViewModeBtn() {
 }
 
 let STATE = null;
-let pixelTrial=false;
+let pixelTrial=false, cameraQuarter=0;
 let lastMapSig = "";
 let lastOccSig = "";
 let lastPendingSig = "";
@@ -1465,20 +1472,24 @@ function renderScene(st) {
   currentHotspots = (st && st.hotspots) || [];
   const stage = document.getElementById("sceneStage");
   if (!stage || !window.RoomScene) return;
+  const quarter=viewMode==="iso"?cameraQuarter:0;
+  stage.style.touchAction=viewMode==="iso"?"none":"auto";
+  document.getElementById("btnRotate").disabled=viewMode!=="iso";
+  document.getElementById("btnRotate").textContent="转向观察 · "+quarter*90+"°";
   const enriched = Object.assign({}, st, {
     lamp_mode: st.lamp_mode || "off",
     show_pin_avatar: st.show_pin_avatar !== false,
     occupants: (st.occupants || []).map(o => Object.assign({}, o, {
       pixelModel:st.world?.actors?.[o.id]?.appearance?.model,
-      pixelDir: pixelTrial && viewMode==="iso" && st.world?.actors?.[o.id]?.appearance?.model &&
+      pixelDir: (pixelTrial||quarter) && viewMode==="iso" && st.world?.actors?.[o.id]?.appearance?.model &&
         st.world?.actors?.[o.id]?.facing ? RoomPixel.direction(st.world.actors[o.id].facing) : null,
-      pixelPose:pixelTrial && viewMode==="iso" ? st.world?.actors?.[o.id] : null,
+      pixelPose:(pixelTrial||quarter) && viewMode==="iso" ? st.world?.actors?.[o.id] : null,
       avatar_url: o.avatar_file ? apiUrl("/api/avatar/" + encodeURIComponent(o.avatar_file) + "?v=" + encodeURIComponent(o.avatar_revision || "")) : "",
       standee_url: o.standee_file ? apiUrl("/api/visual/standee/" + encodeURIComponent(o.standee_file)) : "",
     })),
   });
   window.RoomScene.render(stage, enriched, {
-    mode: viewMode,
+    mode: viewMode, quarter,
     light: currentRoomLight(),
     onHover: (txt) => {
       document.getElementById("hoverTip").textContent = txt || DEFAULT_HOVER;
@@ -3789,6 +3800,32 @@ document.getElementById("btnViewMode").addEventListener("click", async () => {
   syncViewModeBtn();
   if (STATE) renderScene(STATE);
 });
+document.getElementById("btnRotate").onclick=()=>{
+  if(!STATE||viewMode!=="iso")return;
+  roomControls.rotate();
+  cameraQuarter=(cameraQuarter+1)%4;
+  renderScene(STATE);
+  closeRoomMenus();
+  document.getElementById("sceneStage").focus({preventScroll:true});
+};
+document.getElementById("btnLocalPov").onclick=async()=>{
+  if(!STATE)return;
+  closeRoomMenus();
+  const rid=STATE.room.id;
+  const pane=document.createElement("div");
+  pane.textContent="正在绘制…";
+  openModal("第一人称预览",pane,[{label:"返回",onClick:closeModal}]);
+  const data=await doAction({type:"local_pov",room_id:rid});
+  if(!pane.isConnected)return;
+  if(!data.ok||!data.png||STATE?.room?.id!==data.room_id){
+    pane.textContent="当前视角暂不可用";return;
+  }
+  const img=new Image();
+  img.alt="第一人称空间预览";
+  img.style.cssText="display:block;width:100%;max-height:65vh;object-fit:contain";
+  img.src="data:image/png;base64,"+data.png;
+  pane.replaceChildren(img);
+};
 document.getElementById("btnPixel").addEventListener("click",()=>{
   closeRoomMenus();
   let walking=false;
@@ -3817,6 +3854,7 @@ document.getElementById("btnPixel").addEventListener("click",()=>{
     body.append(row,who,face,toggle);
     draw();
   },[{label:"关闭",onClick:closeModal},{label:pixelTrial?"还原立牌":"在剖面试装",accent:true,onClick:()=>{
+    if(pixelTrial)cameraQuarter=0;
     pixelTrial=!pixelTrial;
     closeModal();
     if(pixelTrial && viewMode==="plan")document.getElementById("btnViewMode").click();

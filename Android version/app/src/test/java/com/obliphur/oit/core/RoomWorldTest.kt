@@ -14,6 +14,18 @@ class RoomWorldTest {
             "furniture" to mapOf("chair" to mapOf("slots" to mapOf("s" to mapOf("type" to "seat")))))
         assertEquals("chair", RoomWorld.read(scene, "home")?.actors?.get("user")?.furnitureId)
         val seat = RoomWorld.read(scene, "home")!!.actors.getValue("user")
+        for (q in 0..3) {
+            val camera = RoomWorld.Camera(q)
+            val poseView = camera.view(seat)
+            val (x, y) = poseView.anchor
+            val point = camera.floorPoint(410 + (x-y)*320, 164 + (x+y)*168)!!
+            assertEquals(.3, point[0], 1e-8)
+            assertEquals(.4, point[1], 1e-8)
+            assertEquals(.8, poseView.contacts.getValue("left_palm")[2], 1e-8)
+            assertNull(camera.floorPoint(-100.0, -100.0))
+        }
+        assertEquals(listOf(-1.0, 0.0), RoomWorld.Camera(1).view(seat).facing)
+        assertEquals(listOf(.3,.4,.495), seat.anchor)
         assertNull(seat.appearance)
         val look = mapOf("model" to "gemina", "layers" to listOf("headphones", "bag"),
             "expression" to "focus", "missing" to false)

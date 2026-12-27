@@ -1554,6 +1554,7 @@ def check_floor_input():
     from pages.room_controls import CONTROLS_JS
     if not shutil.which('node'):
         return
+    from pages.room_scene import VIEW_JS
     harness = r"""
 const assert=require('node:assert/strict');
 const events={}, calls=[], frames=new Map(), draws=[];
@@ -1596,6 +1597,17 @@ const key=(code,extra={})=>events.keydown({code,target:stage,preventDefault(){},
  assert(calls.at(-1).stop);assert(position[0]<.5&&position[1]<.5);
  assert.equal(frames.size,0);
  const before=view;
+ const touch=(pointerId,x)=>({pointerId,pointerType:'touch',clientX:x,clientY:270,button:0});
+ events.pointerdown(touch(1,300));events.pointerdown(touch(2,400));
+ events.lostpointercapture({...touch(1,300),target:root});
+ events.pointermove(touch(2,500));assert.equal(+view.split(' ')[2],342);
+ events.pointerup(touch(1,300));events.pointercancel(touch(2,500));
+ key('Home');assert.equal(view,before);
+ for(let q=0;q<4;q++){
+   const p=floorStep(st.world,[.5,.5],[0,-1],q);
+   const [x,y]=RoomView.turn(q,p);
+   assert(x<.5&&y<.5&&Math.abs(x-y)<1e-8);
+ }
  events.wheel({deltaY:-100,clientX:410,clientY:270,preventDefault(){}});
  assert.notEqual(view,before);key('Home');assert.equal(view,before);
  await roomControls.approach('desk');await advance(4);key('KeyA');await advance(3);
@@ -1606,7 +1618,7 @@ const key=(code,extra={})=>events.keydown({code,target:stage,preventDefault(){},
  assert(calls.every((c,i)=>c.path.length<=32&&(!i||c.seq>calls[i-1].seq)));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """
-    subprocess.run(['node'],input=(harness+CONTROLS_JS+playback).encode(),check=True)
+    subprocess.run(['node'],input=(harness+VIEW_JS+CONTROLS_JS+playback).encode(),check=True)
 
 def check_support_actions():
     import math
@@ -1852,7 +1864,65 @@ def check_daily_appearance():
         assert appearance('custom.txt', before) is None
 
 
+def check_room_camera():
+    import json
+    import shutil
+    import subprocess
+    import tempfile
+    from comm.comm_room import RoomStore
+    from comm.room_space import map_layout
+    from comm.comm_snapshot import build_snapshot_plan
+    from comm.room_perspective import render_perspective
+    from pages.room_scene import SCENE_JS
+    from pages.room_web import _ROOM_HTML
+    with tempfile.TemporaryDirectory() as root:
+        store = RoomStore(root)
+        room = store.current_room()
+        layout = map_layout(room['layout'])
+        for direction in ([1,0], [0,1], [-1,0], [0,-1]):
+            store.actor_poses['user'] = dict(room_id=room['id'], label=store.position_of('user'),
+                                             xy=[.5,.5], facing=direction)
+            plan = build_snapshot_plan(store, {}, aspect_ratio='16:9')
+            camera = plan['perspective'][0]
+            assert list(camera.forward) == direction and camera.eye[:2] == (.5,.5)
+        assert render_perspective(plan['perspective'], plan['phase'], plan['lamp']).startswith(b'\x89PNG')
+    if not shutil.which('node'):
+        return
+    script = _ROOM_HTML.split('<script>')[1].split('</script>')[0]
+    subprocess.run(['node','--check'], input=(SCENE_JS+'\n'+script).encode(), check=True)
+    js = 'global.window={};const layout='+json.dumps(layout)+';'+SCENE_JS+r"""
+const assert=require('node:assert/strict');
+let marks=[];
+function element(){
+ return {dataset:{},style:{},classList:{add(){},remove(){}},querySelector(){return null},
+ querySelectorAll(){return []},appendChild(n){this.lastChild=n},append(...args){this.lastChild=args.at(-1)},
+ setAttribute(k,v){assert(!/NaN|Infinity/.test(v));if(k==='points')marks.push(v)},addEventListener(){}};
+}
+global.document={createElement:element,createElementNS:element};
+const p={anchor:[.25,.5,.3],facing:[1,0],contacts:{points:{left_palm:[.2,.4,.7]}}};
+const a={id:'user',anchor:{x:.25,y:.5},pixelDir:'se',pixelPose:p};
+const state={room:{id:'a'},layout,occupants:[a],local_lights:[{x:.1,y:.2,z:.6}]};
+const original=JSON.stringify(state),views=new Set();
+for(let q=0;q<4;q++){
+ const row=RoomView.scene(state,q).occupants[0];
+ assert.deepEqual(RoomView.turn(-q,row.pixelPose.anchor),p.anchor);
+ assert.deepEqual(RoomView.turn(-q,row.pixelPose.facing,true),p.facing);
+ assert.equal(row.pixelPose.contacts.points.left_palm[2],.7);
+ marks=[];
+ window.RoomScene.render(element(),{...state,occupants:[]},{mode:'iso',quarter:q});
+ assert(marks.length>10);views.add(JSON.stringify(marks));
+ const xy=RoomView.turn(q,[.31,.74]);
+ const pt=window.RoomScene.iso(...xy,0);
+ const [x,y]=RoomView.turn(-q,window.RoomScene.floorPoint(...pt));
+ assert(Math.hypot(x-.31,y-.74)<1e-8);
+}
+assert.equal(views.size,4);assert.equal(JSON.stringify(state),original);
+"""
+    subprocess.run(['node'],input=js.encode(),check=True)
+
+
 def main():
+    check_room_camera()
     check_daily_appearance()
     check_local_plans()
     check_support_actions()

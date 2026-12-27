@@ -17,8 +17,9 @@ function floorFree(world,x,y){
   };
   return clear(x,y)&&Object.values(companions).every(([dx,dy])=>clear(x+dx,y+dy));
 }
-function floorStep(world,[x,y],[u,v]){
-  const dx=u/320+v/168,dy=v/168-u/320,n=Math.hypot(dx,dy);
+function floorStep(world,[x,y],[u,v],q=0){
+  const vector=[u/320+v/168,v/168-u/320];
+  const [dx,dy]=q?RoomView.turn(-q,vector,true):vector,n=Math.hypot(dx,dy);
   if(!n)return null;
   const step=1.5/world.room_m/60;
   const a=dx/n*step,b=dy/n*step;
@@ -37,9 +38,12 @@ const roomControls=(()=>{
   let zoom=1,cx=410,cy=270,follow=false;
   let last=0,acc=0,raf=0,queue=[],sending=null,seq=Date.now()*100,epoch=0;
   const blocked=()=>document.querySelector("#modalMask.open,#ctxMenu.open,.hdr-popover.open")||document.hidden;
+  const quarter=()=>Number(stage.dataset.quarter||0);
+  const project=p=>RoomScene.iso(...(quarter()?RoomView.turn(quarter(),p):p),0);
   function camera(){
     if(!svg()||mode!=="iso")return;
-    if(follow&&xy){[cx,cy]=RoomScene.iso(...xy,0);cy-=38;}
+    const anchor=xy||world?.actors?.user?.anchor?.slice(0,2);
+    if(follow&&anchor){[cx,cy]=project(anchor);cy-=38;}
     cx=Math.max(68,Math.min(752,cx));cy=Math.max(12,Math.min(528,cy));
     svg().setAttribute("viewBox",[cx-342/zoom,cy-258/zoom,684/zoom,516/zoom].join(" "));
   }
@@ -77,7 +81,7 @@ const roomControls=(()=>{
     const root=svg();
     root?.querySelector(".rs-route")?.remove();
     if(!root||!path.length)return;
-    const pts=[xy,...path].map(p=>RoomScene.iso(...p,0)), [u,v]=pts.at(-1);
+    const pts=[xy,...path].map(project), [u,v]=pts.at(-1);
     const layer=document.createElementNS(root.namespaceURI,"g");
     layer.setAttribute("class","rs-route");
     layer.style.pointerEvents="none";
@@ -157,7 +161,7 @@ const roomControls=(()=>{
       }else{
         let u=0,v=0;
         for(const code of keys){u+=inputs[code][0];v+=inputs[code][1];}
-        p=floorStep(world,xy,[u,v]);
+        p=floorStep(world,xy,[u,v],quarter());
       }
       if(!p)break;
       const n=Math.hypot(p[0]-xy[0],p[1]-xy[1]);
@@ -200,7 +204,7 @@ const roomControls=(()=>{
     const w=st.world,a=w?.actors?.user;
     if(room!==st.room.id||mode!==viewMode){
       stop();epoch++;queue=[];sending=null;flush=dirty=false;arrival=null;
-      room=st.room.id;mode=viewMode;reset();
+      clearGesture();room=st.room.id;mode=viewMode;reset();
     }
     world=w;
     camera();
@@ -215,7 +219,7 @@ const roomControls=(()=>{
     if(mode!=="iso"||!control||!svg()||!xy||blocked()||e.defaultPrevented||e.button!==0||
        e.target.closest(".rs-item,.rs-actor,.rs-actor-label,.rs-drop,[data-rs-lamp]"))return;
     const p=point(e);
-    go(RoomScene.floorPoint(p.x,p.y));
+    go(RoomView.turn(-quarter(),RoomScene.floorPoint(p.x,p.y)));
   });
   stage.tabIndex=0;
   stage.setAttribute("aria-label","房间，方向键移动，Tab 切换观察，Shift+Tab 离开");
@@ -248,28 +252,66 @@ const roomControls=(()=>{
     if(!raf)raf=requestAnimationFrame(tick);
   });
   window.addEventListener("keyup",e=>{keysDown.delete(e.code);if(keys.delete(e.code)&&!keys.size)stop()});
-  for(const target of [stage,window])target.addEventListener("blur",()=>{keysDown.clear();stop()});
-  document.addEventListener("visibilitychange",stop);
+  for(const target of [stage,window])target.addEventListener("blur",()=>{keysDown.clear();clearGesture();stop()});
+  document.addEventListener("visibilitychange",()=>{clearGesture();stop()});
   stage.addEventListener("wheel",e=>{
     if(mode!=="iso"||!svg()||e.ctrlKey||e.metaKey)return;
     e.preventDefault();const p=point(e),old=zoom;follow=false;
     zoom=Math.max(.7,Math.min(4,zoom*Math.exp(-.0015*e.deltaY)));
     cx=p.x+(cx-p.x)*old/zoom;cy=p.y+(cy-p.y)*old/zoom;camera();
   },{passive:false});
+  const touches=new Map();
+  let pinch=null;
+  function pair(){
+    const [a,b]=touches.values();
+    return {clientX:(a.x+b.x)/2,clientY:(a.y+b.y)/2,d:Math.max(1,Math.hypot(a.x-b.x,a.y-b.y))};
+  }
+  function clearGesture(){
+    if(touches.size)swallow=true;
+    touches.clear();pinch=drag=null;
+  }
+  window.addEventListener("pagehide",clearGesture);
   stage.addEventListener("pointerdown",e=>{
     if(mode!=="iso"||!svg()||e.button>1)return;
-    if(path.length)stop();
+    if(e.pointerType==="touch"){
+      if(touches.size>=2)return;
+      touches.set(e.pointerId,{x:e.clientX,y:e.clientY});
+      if(touches.size===2){
+        const midpoint=pair();
+        pinch={anchor:point(midpoint),zoom,d:midpoint.d};
+        drag=null;follow=false;swallow=true;
+        for(const id of touches.keys())stage.setPointerCapture(id);
+        return;
+      }
+    }
     swallow=false;stage.focus({preventScroll:true});
     drag={id:e.pointerId,x:e.clientX,y:e.clientY,cx,cy,scale:svg().getScreenCTM().a};
   });
   stage.addEventListener("pointermove",e=>{
+    if(touches.has(e.pointerId)){
+      touches.set(e.pointerId,{x:e.clientX,y:e.clientY});
+      if(pinch){
+        const mid=pair();
+        zoom=Math.min(4,Math.max(.7,pinch.zoom*mid.d/pinch.d));
+        camera();
+        const now=point(mid);
+        cx+=pinch.anchor.x-now.x;cy+=pinch.anchor.y-now.y;camera();
+        return;
+      }
+    }
     if(!drag||drag.id!==e.pointerId)return;
     const u=e.clientX-drag.x,v=e.clientY-drag.y;
     if(!swallow&&Math.hypot(u,v)<5)return;
     swallow=true;follow=false;stage.setPointerCapture(e.pointerId);
     cx=drag.cx-u/drag.scale;cy=drag.cy-v/drag.scale;camera();
   });
-  for(const type of ["pointerup","pointercancel","lostpointercapture"])stage.addEventListener(type,()=>{drag=null});
+  for(const type of ["pointerup","pointercancel","lostpointercapture"])stage.addEventListener(type,e=>{
+    // 子元素把触点交给画布时也会冒泡失捕事件，仍应保留双指手势。
+    if(type==="lostpointercapture"&&e.target!==stage)return;
+    if(touches.delete(e.pointerId))pinch=null;
+    if(drag?.id===e.pointerId)drag=null;
+    if(type==="pointercancel")swallow=true;
+  });
   stage.addEventListener("click",e=>{
     if(swallow){e.stopImmediatePropagation();e.preventDefault();swallow=false;}
   },true);
@@ -278,6 +320,14 @@ const roomControls=(()=>{
     if(follow)reset();else{zoom=1.75;follow=true;camera();}
     stage.focus();
   };
+  function rotate(){
+    if(mode!=="iso")return;
+    if(!follow&&zoom!==1){
+      const old=RoomScene.floorPoint(cx,cy);
+      [cx,cy]=RoomScene.iso(...RoomView.turn(1,old),0);
+    }else if(!follow){cx=410;cy=270;}
+    clearGesture();
+  }
   function approach(label,legacy){
     if(mode!=="iso"||!xy||!control)return legacy();
     const fid=Object.keys(world.furniture).find(k=>world.furniture[k].label===label);
@@ -297,6 +347,6 @@ const roomControls=(()=>{
     const rid=room;
     seatClick=setTimeout(()=>{if(room===rid&&mode==="iso")handleFacilityClick(hs,e)},260);
   }
-  return {sync,stop,settle,approach,sit,facility,motion,near:id=>go(null,null,null,null,id)};
+  return {sync,stop,settle,rotate,approach,sit,facility,motion,near:id=>go(null,null,null,null,id)};
 })();
 """
