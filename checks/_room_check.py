@@ -57,8 +57,146 @@ def check_room_navigation():
         assert shown == ["comm"], "沟通入口应尊重用户选择，不强制切入小屋"
 
 
+def check_dressing_transactions():
+    """仅在临时目录验证场景换装，管理操作仍可跨房间。"""
+    from copy import deepcopy
+    from pathlib import Path
+    from concurrent.futures import ThreadPoolExecutor
+    home, me, other = 'my_home', 'user', 'Claudia.txt'
+    coat, daily = 'user_knight_coat', 'preset_knight_daily'
+
+    def setup(tmp):
+        s = RoomStore(tmp)
+        s.sync_personas([(other, 'Claudia')])
+        s.occupants[other] = home
+        s.positions[other] = s.position_of(me)
+        return s
+
+    def state(s):
+        return deepcopy({k: v for k, v in vars(s).items() if isinstance(v, (dict, list, int))})
+
+    with tempfile.TemporaryDirectory() as tmp:
+        s = setup(tmp)
+        # T01：取出、交给对方保管、换装失败、归还后重试、重载。
+        assert not s.change_clothing(home, me, me, coat, 'take')
+        assert not s.change_clothing(home, me, other, coat, 'give')
+        s.reset_turn_hands(me)
+        before = state(s)
+        assert s.change_clothing(home, me, me, coat, 'wear')
+        assert s.apply_wardrobe_outfit(home, me, daily), 'T01: 配装抢走别人保管的衣物'
+        assert state(s) == before
+        assert not s.change_clothing(home, other, me, coat, 'give')
+        assert not s.apply_wardrobe_outfit(home, me, daily)
+        again = RoomStore(tmp)
+        assert set(again.clothing_locations) == set(s.clothing_locations)
+        assert again.clothing_location(coat) == {'state': 'worn', 'owner': me}
+        assert sum(x['id'] == coat for x in again.outfit_of(me)['body']) == 1
+
+    with tempfile.TemporaryDirectory() as tmp:
+        s = setup(tmp)
+        # T03：精确三件互换，先释放空间再放入旧衣。
+        swap = dict(zip(('user_forest_cardigan', 'user_forest_shirt', 'user_forest_shoes'),
+                        (coat, 'user_knight_shirt', 'user_brown_leather_shoes')))
+        catalog = s.clothing_catalog()
+        desired = {p: [catalog[swap.get(x['id'], x['id'])] for x in entries]
+                   for p, entries in s.outfit_of(me).items()}
+        wardrobe = s.rooms[home]['wardrobe']
+        wardrobe['outfits'][me].append({'id': 'three', 'name': '交换', 'outfit': desired})
+        wardrobe['capacity'] = len({x.get('pair') or x['id'] for x in wardrobe['items']})
+        assert not s.apply_wardrobe_outfit(home, me, 'three')
+        assert all(s.clothing_locations[k]['state'] == 'wardrobe' for k in swap), 'T03: 未归柜'
+        assert not s.dropped_clothes_at(home)
+        # T04：主动放下才有摆放记录。
+        s.reset_turn_hands(me)
+        assert not s.change_clothing(home, me, me, coat, 'remove')
+        assert s.clothing_location(coat) == {'state': 'carried', 'owner': me}
+        assert not s.change_clothing(home, me, me, coat, 'place')
+        assert [x['id'] for x in s.dropped_clothes_at(home)] == [coat]
+
+    with tempfile.TemporaryDirectory() as tmp:
+        s = setup(tmp)
+        # T05：主动牵手和待发动作均不可抢占。
+        s.hold_hand(me, 'left', other)
+        assert s.holding_of(me, 'left') == other
+        s.pending[me] = [{'hand': 'right'}]
+        before = state(s)
+        assert s.apply_wardrobe_outfit(home, me, daily), 'T05: 手部占用时仍能换装'
+        assert s.change_clothing(home, me, me, coat, 'wear', 'left')
+        assert state(s) == before
+
+    with tempfile.TemporaryDirectory() as tmp:
+        s = setup(tmp)
+        # T06：柜容量差一件，以及写盘失败，原档与内存均保持原样。
+        w = s.rooms[home]['wardrobe']
+        w['capacity'] = len({x.get('pair') or x['id'] for x in w['items']})
+        before = state(s)
+        assert s.change_at_wardrobe(home, me, me, 'user_forest_cardigan'), 'T06: 满柜未拒绝'
+        assert state(s) == before
+        w.pop('capacity')
+        s.save()
+        before, disk = state(s), Path(s.path).read_bytes()
+        with patch('comm.comm_room.os.replace', side_effect=OSError('模拟写入失败')):
+            assert s.apply_wardrobe_outfit(home, me, daily)
+        assert state(s) == before and Path(s.path).read_bytes() == disk
+
+
+    with tempfile.TemporaryDirectory() as tmp:
+        # T02：同一件衣物，管理可跨房间，场景不可跨房间。
+        s = setup(tmp)
+        closet = persona_room_id(other)
+        s.rooms[closet]['keys'] = [me]
+        assert not s.change_clothing(home, me, me, coat, 'take')
+        assert not s.change_clothing(home, me, me, coat, 'store', wardrobe_room_id=closet)
+        s.reset_turn_hands(me)
+        assert s.apply_wardrobe_outfit(home, me, daily)
+        assert s.change_clothing(home, me, me, coat, 'wear')
+        take = dict(action='take', wardrobe_room_id=closet, item_id=coat, management=True)
+        assert not s.clothing_action(home, me, take)['ok']
+        for field in ('clothing', 'wardrobe'):
+            outcome = execute_room_tool(s, me, '我', {field: take}, {me: '我', other: 'Claudia'})
+            assert any('失败' in msg for msg in outcome['results']), outcome
+            assert s.clothing_locations[coat]['room_id'] == closet
+        s.rooms[closet]['keys'] = []
+        assert not s.clothing_action(home, me, take, management=True)['ok']
+        s.rooms[closet]['keys'] = [me]
+        assert s.clothing_action(home, me, take, management=True)['ok']
+
+    with tempfile.TemporaryDirectory() as tmp:
+        # T10：重放、重载、过期和竞争。
+        s = setup(tmp)
+        req = dict(action='apply_outfit', preset_id=daily, request_id='test', expected_revision=s.action_revision)
+        before = state(s)
+        assert s.clothing_action(home, me, req, preview=True)['ok'] and state(s) == before
+        first = s.clothing_action(home, me, req)
+        assert first['ok'] and s.clothing_action(home, me, req) == first
+        assert RoomStore(tmp).clothing_action(home, me, req) == first
+        assert s.clothing_action(home, me, dict(req, request_id='new'))['code'] == 'STALE_STATE'
+        s.reset_turn_hands(me)
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(lambda a: s.clothing_action(home, a, dict(action='take', item_id='user_nav_watch')), (me, other)))
+        assert sum(r['ok'] for r in results) == 1
+
+    with tempfile.TemporaryDirectory() as tmp:
+        # T11：拒绝、缺少授权、确认期间离开。
+        s = setup(tmp)
+        req = dict(action='wear', target_id=other, item_id=coat, consent=True)
+        before = state(s)
+        assert s.clothing_action(home, me, req)['code'] == 'CONSENT_REQUIRED'
+        assert s.clothing_action(home, me, req, confirm=lambda *_: False)['code'] == 'CONSENT_DECLINED'
+        assert state(s) == before
+
+        def leave(*_):
+            s.positions[other] = '门口'
+            return True
+
+        assert not s.clothing_action(home, me, req, confirm=leave)['ok']
+        before['positions'][other] = '门口'
+        assert state(s) == before
+
+
 def main():
     check_room_navigation()
+    check_dressing_transactions()
     with tempfile.TemporaryDirectory() as tmp:
         # 1. 默认房间、分人设专属房间与默认出生点（不在我的房间）
         store = RoomStore(tmp)
@@ -217,7 +355,8 @@ def main():
         assert store.enter_room("user", c_rid, "我") == "", "解除反锁后凭钥匙可以进入"
         store.positions["user"] = store.position_of("Claudia.txt")
         assert store.apply_wardrobe_outfit(c_rid, "Claudia.txt", "preset_fantasy") == ""
-        assert store.change_at_wardrobe(c_rid, "user", "Claudia.txt", "claudia_dress_body") == ""
+        assert store.clothing_action(c_rid, "user", dict(action="toggle", target_id="Claudia.txt",
+                                     item_id="claudia_dress_body"), confirm=lambda who, _: who == "Claudia.txt")["ok"]
         assert not any(item.get("pair") == "claudia_dress"
                        for part in ("body", "lower_body", "feet") for item in store.outfit_of("Claudia.txt")[part])
         assert store.change_at_wardrobe(c_rid, "Claudia.txt", "Claudia.txt", "claudia_dress_body") == ""
@@ -232,8 +371,10 @@ def main():
         assert "至少需要一件遮盖性衣物" in store.change_at_wardrobe(
             c_rid, "user", "user", "user_underwear_top")
         store.reset_turn_hands("user")
+        store.reset_turn_hands("Claudia.txt")
         assert store.change_clothing(c_rid, "Claudia.txt", "Claudia.txt",
                                      "claudia_white_blouse", "remove") == ""
+        assert store.change_clothing(c_rid, "Claudia.txt", "user", "claudia_white_blouse", "give") == ""
         assert store.change_at_wardrobe(c_rid, "user", "user", "claudia_white_blouse") == ""
         assert store.change_at_wardrobe(c_rid, "user", "user", "user_underwear_top") == ""
         store.reset_turn_hands("user")
@@ -289,6 +430,8 @@ def main():
         assert clothing_store.change_clothing(
             clothing_cid, "user", "user", "user_forest_cardigan", "remove") == ""
         assert clothing_store.hand_state("user", "right") == "used"
+        assert clothing_store.clothing_location("user_forest_cardigan") == {"state": "carried", "owner": "user"}
+        assert not clothing_store.change_clothing(clothing_cid, "user", "user", "user_forest_cardigan", "place")
         assert clothing_store.clothing_location("user_forest_cardigan") == {
             "state": "dropped", "room_id": clothing_cid, "position": "房间中央"
         }
@@ -487,7 +630,10 @@ def main():
             assert any(item["id"] == check_id for item in charlotte_store.rooms["my_home"]["wardrobe"]["items"])
             gift_preset = next(p for p in charlotte_store.wardrobe_outfits("my_home", "user") if p["name"] == pkg_name)
             assert gift_preset["usable"]
+            assert not charlotte_store.enter_room("user", "my_home", force=True)
             assert charlotte_store.apply_wardrobe_outfit("my_home", "user", gift_preset["id"]) == ""
+            assert not charlotte_store.enter_room("user", charlotte_closet, force=True)
+            charlotte_store.positions["user"] = charlotte_store.position_of("Charlotte.txt")
 
         # Gemina：初始仅有常服「星蓝草图」与印象装「霓星漫游」；首次穿印象装发放「深空领航」；确立关系后发放「双子星冕」与「恒星坐标」
         gemina_store = RoomStore(os.path.join(tmp, "gemina_wardrobe"))
@@ -543,7 +689,10 @@ def main():
             assert any(item["id"] == check_id for item in gemina_store.rooms["my_home"]["wardrobe"]["items"])
             gift_preset = next(p for p in gemina_store.wardrobe_outfits("my_home", "user") if p["name"] == pkg_name)
             assert gift_preset["usable"]
+            assert not gemina_store.enter_room("user", "my_home", force=True)
             assert gemina_store.apply_wardrobe_outfit("my_home", "user", gift_preset["id"]) == ""
+            assert not gemina_store.enter_room("user", gemina_closet, force=True)
+            gemina_store.positions["user"] = gemina_store.position_of("Gemina.txt")
 
         # 保留已有存档中的自定义配装与穿着状态
         assert charlotte_store.save_wardrobe_outfit(charlotte_closet, "Charlotte.txt", "自定义晚间配装") == ""
@@ -572,10 +721,11 @@ def main():
         assert claudia_pkgs["event_claudia_morning_andante"]["name"] == "晨间行板"
         assert claudia_pkgs["event_claudia_relationship"] == event_package
         assert not package_store.packages_for("user")
-        assert package_store.can_hear(package_store.logs[-1], "Claudia.txt")
-        assert not package_store.can_hear(package_store.logs[-1], "user")
+        grant_log = next(log for log in reversed(package_store.logs) if "晨昏律动" in log["text"])
+        assert package_store.can_hear(grant_log, "Claudia.txt")
+        assert not package_store.can_hear(grant_log, "user")
         assert event_package["outfit"]["feet"][-2:] == ["user_formal_trousers_feet", "user_formal_oxford_shoes"]
-        event_log = package_store.logs[-1]["text"]
+        event_log = grant_log["text"]
         assert "晨昏律动" in event_log
         assert all(item["name"] in event_log for item in event_package["items"])
         assert not any(item["id"] == "user_formal_wing_shirt"
@@ -939,8 +1089,8 @@ def main():
             {"wardrobe": {"target_id": "user", "item_id": "claudia_black_bodice"}},
             {"Claudia.txt": "Claudia", "Gemina.txt": "Gemina", "user": "我"},
         )
-        assert any("已为 我 换装" in result for result in wardrobe_result["results"])
-        assert any(item["id"] == "claudia_black_bodice"
+        assert any("等待对方确认" in result for result in wardrobe_result["results"]), wardrobe_result
+        assert not any(item["id"] == "claudia_black_bodice"
                    for item in tool_store.outfit_of("user")["body"])
         for aid, title in (("Claudia.txt", "Claudia"), ("Gemina.txt", "Gemina")):
             assert tool_store.enter_room(aid, "lounge", title, force=True) == ""

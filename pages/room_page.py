@@ -680,10 +680,7 @@ class RoomPage(WebHostBase):
         if atype == "wardrobe_toggle":
             actor_id = str(body.get("actor_id") or "user").strip()
             item_id = str(body.get("item_id") or "").strip()
-            self._free_user_clothing_hands()
-            err = self.store.change_at_wardrobe(self.store.current_room_id(), "user", actor_id, item_id)
-            if not err:
-                self._notify_room_action_change()
+            err = self._submit_clothing(body, action="toggle", target_id=actor_id, item_id=item_id)
             self.refresh()
             return {"ok": not bool(err), "toast": tr(err) if err else tr("已更新穿着。"),
                     "warn": bool(err), "state": self._build_web_state()}
@@ -699,10 +696,7 @@ class RoomPage(WebHostBase):
             elif atype == "wardrobe_outfit_delete":
                 err = self.store.delete_wardrobe_outfit(self.store.current_room_id(), actor_id, preset_id)
             else:
-                self._free_user_clothing_hands()
-                err = self.store.apply_wardrobe_outfit(self.store.current_room_id(), actor_id, preset_id)
-                if not err:
-                    self._notify_room_action_change()
+                err = self._submit_clothing(body, action="apply_outfit", target_id=actor_id, preset_id=preset_id)
             self.refresh()
             return {"ok": not bool(err), "toast": tr(err) if err else tr("配装已更新。"),
                     "warn": bool(err), "state": self._build_web_state()}
@@ -757,11 +751,8 @@ class RoomPage(WebHostBase):
             hand = str(body.get("hand") or "").strip().lower()
             wardrobe_room_id = str(body.get("wardrobe_room_id") or "").strip()
             target_id = str(body.get("target_id") or "user").strip()
-            self._free_user_clothing_hands()
-            err = self.store.change_clothing(self.store.current_room_id(), "user", target_id,
-                                              item_id, action, hand, wardrobe_room_id)
-            if not err:
-                self._notify_room_action_change()
+            err = self._submit_clothing(body, action=action, item_id=item_id, hand=hand,
+                                        target_id=target_id, wardrobe_room_id=wardrobe_room_id)
             self.refresh()
             return {"ok": not bool(err), "toast": tr(err) if err else tr("衣物状态已更新。"),
                     "warn": bool(err), "state": self._build_web_state()}
@@ -1491,14 +1482,9 @@ class RoomPage(WebHostBase):
         room_id = self.store.current_room_id()
         if self.store.position_of("user") != position:
             self.store.move_position("user", position, self._actor_name("user"))
-        self._free_user_clothing_hands()
-        err = self.store.change_clothing(
-            room_id, "user", "user", item_id, "pickup",
-            hand=self.store._clothing_hand("user"))
+        err = self._submit_clothing({}, action="pickup", item_id=item_id)
         if err:
             toast.warn(tr(err))
-        else:
-            self._notify_room_action_change()
         self.refresh()
 
     def _generate_room_async(self, theme: str, desc: str, is_public: bool = False):
@@ -1698,6 +1684,16 @@ class RoomPage(WebHostBase):
         return room, ""
 
     # ══════════════ 发送互动、回合推进与多角色回复 ══════════════
+
+    def _submit_clothing(self, body, **intent):
+        for field in ("request_id", "expected_revision", "return_to"):
+            if field in body:
+                intent[field] = body[field]
+        result = self.store.clothing_action(self.store.current_room_id(), "user", intent,
+                                            management=True, new_turn=True)
+        if result["ok"] and result["changes"]:
+            self._notify_room_action_change()
+        return result["message"]
 
     def _free_user_clothing_hands(self):
         """用户在界面上直接换装: 每次点击算新的一回合, 解放只被衣物占用的手, 不然连续操作会提示没有可用的手。"""
@@ -2050,11 +2046,10 @@ class RoomPage(WebHostBase):
                 self.store.append_log(room_id, "sys", "系统", [actor_id], "sys", f"包裹操作失败：{err}")
         if isinstance(clothing, dict):
             target_id = str(clothing.get("target_id") or actor_id)
-            err = self.store.change_clothing(
-                room_id, actor_id, target_id, str(clothing.get("item_id") or ""),
-                str(clothing.get("action") or ""), str(clothing.get("hand") or ""),
-                str(clothing.get("wardrobe_room_id") or ""),
-            )
+            err = self.store.clothing_action(room_id, actor_id, dict(
+                target_id=target_id, item_id=str(clothing.get("item_id") or ""),
+                action=str(clothing.get("action") or ""), hand=str(clothing.get("hand") or ""),
+                wardrobe_room_id=str(clothing.get("wardrobe_room_id") or "")))["message"]
             if err:
                 self.store.append_log(room_id, "sys", "系统", ["all"], "sys", f"衣物操作未执行：{err}")
 
