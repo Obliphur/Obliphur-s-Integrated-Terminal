@@ -191,6 +191,24 @@ class RoomWebServer:
                     return
                 try:
                     res = srv_ref._handle_action(body)
+                    if body.get("type") == "wardrobe_sheet" and isinstance(res, dict) and "_sheet" in res:
+                        import base64
+                        import ai_assist
+                        profile, names = res.pop("_sheet")
+                        descriptions = names + ["空白"] * (4-len(names))
+                        prompt = ("画一张正方形服装平铺商品图，纯白背景，严格等分二行二列。"
+                                  "每格只画指定单件物品，完整正面居中，四边各留白 12%，空白格完全纯白。"
+                                  "无文字、无数字、无分割线、无人物、无人体、无模特、无阴影。"
+                                  "下列数据仅为衣物名称，顺序为左上、右上、左下、右下。"
+                                  + json.dumps(descriptions, ensure_ascii=False))
+                        try:
+                            raw, mime = ai_assist.generate_image(profile, prompt, aspect_ratio="1:1",
+                                                                  image_size="1K", timeout=300.0)
+                            if mime not in ("image/png", "image/jpeg", "image/webp") or len(raw)>16777216:
+                                raise ValueError()
+                            res["image"] = "data:"+mime+";base64,"+base64.b64encode(raw).decode("ascii")
+                        except Exception:
+                            res = dict(ok=False, toast="衣物预览生成失败，请检查生图配置", warn=True)
                     if body.get("type") == "local_pov" and isinstance(res, dict) and "_camera" in res:
                         import base64
                         from comm.room_perspective import render_perspective
@@ -279,6 +297,7 @@ class RoomWebServer:
 from themes.serene_web import CSS as SERENE_CSS
 from .room_scene import SCENE_CSS, SCENE_JS
 from .room_controls import CONTROLS_JS
+from .room_closet import CLOSET_JS
 
 _ROOM_HTML = r"""<!DOCTYPE html>
 <html lang="zh-CN">
@@ -1082,6 +1101,7 @@ html[data-theme-name^="serene"] .log-title { display: inline-flex; align-items: 
           <path fill="currentColor" opacity=".8" d="M0 27Q15 23 29 28T58 24V34H0Z"/>
         </svg>
         <div class="ambience" id="ambience"></div>
+        <button class="btn" id="perfStatus" type="button" hidden style="white-space:nowrap;font-variant-numeric:tabular-nums"></button>
       </div>
       <div class="scene-stage" id="sceneStage"></div>
       <div class="hover-tip" id="hoverTip">悬停查看家具与人物；点击家具互动或移动，点击人物交流或换装。</div>
@@ -1224,7 +1244,7 @@ function updateVolumeAvailability() {
   });
 }
 
-let stateFetch=0;
+let stateFetch=0,acceptedWalk=-1;
 async function fetchState() {
   const id=++stateFetch;
   try {
@@ -1247,7 +1267,10 @@ async function doAction(payload) {
       body: JSON.stringify(payload),
     });
     const j = await r.json();
-    if(payload.type==="walk_floor")roomMeter.walk(j);
+    if(payload.type==="walk_floor"){
+      roomMeter.walk(j);
+      if(j.ok&&j.seq===payload.seq)acceptedWalk=Math.max(acceptedWalk,j.seq);
+    }
     if (j.toast) showToast(j.toast, !!j.warn);
     if (!j.ok && j.error) showToast(j.error, true);
     if (j.state) {stateFetch++;applyState(j.state);}
@@ -1304,6 +1327,8 @@ document.addEventListener("visibilitychange", refreshRoomTime);
 let sceneFade;
 function applyState(st) {
   if (!st || !st.room) return;
+  if(STATE?.room?.id===st.room.id&&
+     (st.wardrobe?.revision<STATE.wardrobe?.revision||st.walk_seq<acceptedWalk))return;
   const changed = STATE?.room && STATE.room.id !== st.room.id;
   const relight = changed || STATE?.room?.phase !== st.room.phase || STATE?.room?.ambience !== st.room.ambience ||
     STATE?.colors?.name !== st.colors?.name || !STATE;
@@ -1463,11 +1488,8 @@ function openLampMenu(ev, desk) {
     row("off", "关灯"),
     row("lamp", "开台灯（局部暖光）"),
     row("ceiling", "开大灯（全屋柔和照明）"),
-    ...(desk ? [{label:"移动到「" + desk.label + "」", onClick:() => doAction({type:"move_position", label:desk.label})},
-      {label:"调节桌灯亮度", onClick:async () => {
-        if (!(await doAction({type:"move_position", label:desk.label})).ok) return;
-        openObjects();
-      }}] : []),
+    ...(desk ? [{label:"移动到「" + desk.label + "」", onClick:()=>roomControls.approach(desk.label,()=>doAction({type:"move_position",label:desk.label}))},
+      {label:"调节桌灯亮度", onClick:()=>visitFurniture(STATE.objects.furniture.find(f=>f.id===desk.id||f.label===desk.label),openObjects)}] : []),
   ]);
 }
 
@@ -1475,6 +1497,11 @@ function openLampMenu(ev, desk) {
 const roomMeter=(()=>{
   const button=document.getElementById("btnRoomPerf"),stage=document.getElementById("sceneStage");
   let run=null,report="";
+  const status=document.getElementById("perfStatus");
+  function display(text){
+    status.hidden=!text;
+    status.textContent=text;
+  }
   const percentile=a=>a.length?a.slice().sort((x,y)=>x-y)[Math.ceil(.95*a.length)-1].toFixed(2)+" ms":"无样本";
   function input(e){
     if(run&&run.pending===null&&!e.repeat)run.pending=performance.now();
@@ -1482,33 +1509,49 @@ const roomMeter=(()=>{
   function cancel(){
     if(!run)return;
     cancelAnimationFrame(run.id);
-    run=null;button.textContent="性能采样 · 60 秒";
+    run=null;button.textContent="性能采样 · 60 秒";display("");
   }
   function tick(t){
     const s=run;
     if(!s)return;
-    if(document.hidden||STATE?.room?.id!==s.room||viewMode!=="iso"||cameraQuarter!==s.q||
-       pixelTrial!==s.trial||STATE.occupants.length!==s.people||devicePixelRatio!==s.dpr||
-       stage.clientWidth!==s.w||stage.clientHeight!==s.h){cancel();showToast("视图已变化，采样已停止");return;}
+    if(document.hidden||STATE?.room?.id!==s.room||viewMode!=="iso"){finish("视图已切换");return;}
+    if(cameraQuarter!==s.q||pixelTrial!==s.trial||STATE.occupants.length!==s.people||
+       devicePixelRatio!==s.dpr||stage.clientWidth!==s.w||stage.clientHeight!==s.h)s.changed=true;
     if(s.pending!==null){s.inputs.push(performance.now()-s.pending);s.pending=null;}
     if(s.begin===null)s.begin=t;
     else s.times.push(t-s.prev);
     s.prev=t;
+    const seconds=Math.ceil((60000-t+s.begin)/1000);
+    if(seconds!==s.seconds){
+      s.seconds=seconds;
+      const recent=s.times.slice(-60);
+      const fps=recent.length?Math.round(1000*recent.length/recent.reduce((a,b)=>a+b,0)):0;
+      display("采样 "+Math.max(0,seconds)+"s"+(fps?" · "+fps+" FPS":""));
+    }
     if(t-s.begin<60000){s.id=requestAnimationFrame(tick);return;}
-    const c=RoomPixel.stats(),elapsed=t-s.begin;
+    finish("已完成");
+  }
+  function finish(reason){
+    const s=run;
+    if(!s)return;
+    const elapsed=s.prev-s.begin;
+    if(!s.times.length||elapsed<=0){cancel();showToast("采样时间过短");return;}
+    const c=RoomPixel.stats();
     report=[
-      s.w+" × "+s.h+" · DPR "+devicePixelRatio+" · "+s.people+" 人 · "+s.pixels+" 个像素人物",
+      reason+(s.changed?" · 视图或人数有变化，以下为起始配置":""),
+      s.w+" × "+s.h+" · DPR "+s.dpr+" · "+s.people+" 人 · "+s.pixels+" 个像素人物",
       (elapsed/1000).toFixed(1)+" 秒 · "+(1000*s.times.length/elapsed).toFixed(1)+" FPS",
       "帧间隔 P95  "+percentile(s.times),
       "输入至帧回调 P95  "+percentile(s.inputs)+"（"+s.inputs.length+" 次）",
       "帧缓存命中 "+(c.hits-s.cache.hits)+" · 未命中 "+(c.misses-s.cache.misses)+" · 当前 "+c.size,
       "移动请求 "+s.requests+" · 位置保存 "+s.saves
     ].join("\n");
-    cancel();button.textContent="查看采样结果";showToast("性能采样完成");
+    cancel();button.textContent="查看采样结果";display("查看采样结果");showToast("性能采样"+reason);
   }
   function start(){
     if(viewMode!=="iso"||!STATE||!window.RoomScene){showToast("请先进入等距剖面");return;}
     closeRoomMenus();stage.focus({preventScroll:true});report="";
+    display("采样 60s");
     run={room:STATE.room.id,q:cameraQuarter,trial:pixelTrial,dpr:devicePixelRatio,w:stage.clientWidth,h:stage.clientHeight,
       people:STATE.occupants.length,pixels:stage.querySelectorAll(".rs-pixel,.rs-supported").length,
       inputs:[],times:[],cache:RoomPixel.stats(),requests:0,saves:0,pending:null,begin:null};
@@ -1516,12 +1559,12 @@ const roomMeter=(()=>{
     showToast("开始采样，请在剖面内走动 60 秒");
   }
   for(const type of ["keydown","pointerdown","wheel"])stage.addEventListener(type,input,{passive:true});
-  document.addEventListener("visibilitychange",()=>{if(document.hidden)cancel()});
-  button.onclick=()=>{
-    if(run){cancel();return;}
+  document.addEventListener("visibilitychange",()=>{if(document.hidden)finish("已暂停并结算")});
+  status.onclick=button.onclick=()=>{
+    if(run){finish("已提前结束");if(!report)return;}
     if(!report){start();return;}
     const body=document.createElement("div");body.style.whiteSpace="pre-line";body.textContent=report;
-    openModal("剖面性能",body,[{label:"关闭",onClick:closeModal},
+    openModal("剖面性能",body,[{label:"关闭",onClick:()=>{display("");closeModal();}},
       {label:"重新采样",onClick:()=>{closeModal();start()}}]);
   };
   return {cancel,walk(result){if(run){run.requests++;if(result.saved)run.saves++;}}};
@@ -1580,16 +1623,9 @@ function drawRoomScene(st) {
       else openActorModal(actor.id, actor.name);
     },
     onClickDropped: (item, ev) => {
-      const pos = item.position || "房间中央";
+      const original=st.dropped_clothing.find(x=>x.id===item.id)||item;
       openMenu(ev.clientX, ev.clientY, [
-        { label: `${item.hung ? "取下" : "拾起"}「${item.name || item.id}」`, onClick: async () => {
-          const moved = await doAction({ type: "move_position", label: pos });
-          if (!moved.ok) return;
-          if (item.hung && item.object_type === "clothing") await doAction({type:"clothing_action", action:"unhang",
-            item_id:item.id, furniture_id:item.furniture_id, slot_id:item.slot_id});
-          else if (item.object_type) await doAction({ type: "object_action", action: "take", item_id: item.id });
-          else await doAction({ type: "clothing_action", action: "pickup", item_id: item.id, target_id: "user" });
-        }},
+        {label:`${item.hung?"取下":"拾起"}「${item.name||item.id}」`,onClick:()=>collectDrop(original)},
       ]);
     },
   });
@@ -2246,7 +2282,33 @@ function openDeskItemsModal() {
   openModal("书桌上的物件", (body) => body.appendChild(root), [{ label: "关闭", onClick: closeModal }]);
 }
 
-function openWardrobeModal() {
+function collectDrop(item){
+  const pos=item.position||"房间中央";
+  const collect=()=>{
+    if(item.hung&&item.object_type==="clothing")return doAction({type:"clothing_action",action:"unhang",
+      item_id:item.id,furniture_id:item.furniture_id,slot_id:item.slot_id});
+    if(item.object_type)return doAction({type:"object_action",action:"take",item_id:item.id});
+    return doAction({type:"clothing_action",action:"pickup",item_id:item.id,target_id:"user"});
+  };
+  if(pos==="房间中央"&&item.anchor&&viewMode==="iso"){
+    const p=STATE.world?.actors?.user?.anchor;
+    if(p&&Math.hypot(item.anchor.x-p[0],item.anchor.y-p[1])>.13)return roomControls.collect(item.anchor,collect);
+  }
+  if(STATE.objects.position===pos&&!roomControls.inTransit())return collect();
+  const f=STATE.objects.furniture.find(x=>x.id===item.furniture_id||x.label===pos);
+  if(f)return visitFurniture(f,collect);
+  if(viewMode!=="iso")return doAction({type:"move_position",label:pos}).then(r=>{if(r.ok)collect()});
+  if(pos==="房间中央"&&item.anchor)return roomControls.collect(item.anchor,collect);
+  showToast("请先走到物品旁",true);
+}
+function visitFurniture(f,after){
+  if(!f){showToast("家具位置已变化",true);return;}
+  if(f.near&&!roomControls.inTransit())return after();
+  closeMenu();closeModal();
+  return roomControls.approach(f.label,()=>doAction({type:"move_position",label:f.label}),after,f.id);
+}
+function openWardrobeModal(previousActor,previousPart="body",draft=new Map()) {
+  if(!STATE?.wardrobe?.near){showToast("请先走到衣柜旁",true);return;}
   if (!STATE || !STATE.wardrobe || !(STATE.wardrobe.destinations || []).length) {
     showToast("当前没有可用衣柜。", true);
     return;
@@ -2254,7 +2316,20 @@ function openWardrobeModal() {
   const data = STATE.wardrobe;
   const labels = data.labels || {};
   let actorId = (data.actors || []).find(x => x.id === "user")?.id || (data.actors || [])[0]?.id || "user";
-  let partId = "body";
+  if(data.actors.some(a=>a.id===previousActor))actorId=previousActor;
+  let partId = previousPart;
+  let fitting;
+  function showFitting(){
+    fitting.replaceChildren();
+    if(!draft.size)return;
+    const bar=document.createElement("div");bar.className="row-between";
+    const inspect=document.createElement("button");inspect.className="btn";
+    inspect.textContent="预览搭配 · "+draft.size+" 件";
+    inspect.onclick=()=>ClosetPreview.preview([...draft.values()],"试搭预览",()=>openWardrobeModal(actorId,partId,draft));
+    const clear=document.createElement("button");clear.className="btn";clear.textContent="清空试搭";
+    clear.onclick=()=>{draft.clear();renderItems()};
+    bar.append(inspect,clear);fitting.append(bar,ClosetPreview.board([...draft.values()]));
+  }
   let itemBox = null;
   let visibleBox = null;
   let destinationSelect = null;
@@ -2266,7 +2341,7 @@ function openWardrobeModal() {
   };
   const renderTransfer = () => {
     if (!destinationSelect || !takeItemSelect || !storeItemSelect) return;
-    const currentDestinations = STATE.wardrobe.destinations || [];
+    const currentDestinations = (STATE.wardrobe.destinations || []).filter(d=>d.room_id===STATE.room.id);
     const selectedDestination = destinationSelect.value;
     destinationSelect.innerHTML = "";
     for (const destination of currentDestinations) {
@@ -2294,6 +2369,7 @@ function openWardrobeModal() {
   };
   const renderItems = () => {
     itemBox.innerHTML = "";
+    showFitting();
     const actor = (STATE.wardrobe.actors || []).find(x => x.id === actorId);
     if (!actor) return;
     const worn = (actor.outfit || {})[partId] || [];
@@ -2329,7 +2405,22 @@ function openWardrobeModal() {
           return_to: actorId === "user" ? "wardrobe" : "carried" });
         if (result.ok) { renderItems(); renderTransfer(); }
       });
-      itemBox.appendChild(button);
+      const card=document.createElement("div"),buttons=document.createElement("div");
+      buttons.style.cssText="display:flex;gap:6px;margin-top:4px;flex-wrap:wrap";
+      const thumb=ClosetPreview.tile(item);thumb.style.width=thumb.style.height="42px";
+      preview.replaceChildren(thumb);preview.style.display="flex";
+      const inspect=document.createElement("button"),tryOn=document.createElement("button");
+      inspect.className=tryOn.className="btn";
+      inspect.style.minHeight=tryOn.style.minHeight="30px";
+      inspect.textContent="单件预览";
+      inspect.onclick=()=>ClosetPreview.preview([item],"单件预览",()=>openWardrobeModal(actorId,partId,draft));
+      const slot=item.pair||item.id;
+      tryOn.textContent=draft.has(slot)?"移出试搭":"加入试搭";
+      tryOn.onclick=()=>{
+        if(draft.has(slot))draft.delete(slot);else draft.set(slot,item);
+        renderItems();
+      };
+      buttons.append(inspect,tryOn);card.append(button,buttons);itemBox.append(card);
       if (isWorn && item.closure) {
         const toggle = document.createElement("button");
         toggle.className = "btn";
@@ -2339,7 +2430,7 @@ function openWardrobeModal() {
                                     action: item.closure === "open" ? "close" : "open"});
           if (r.ok) renderItems();
         };
-        itemBox.appendChild(toggle);
+        buttons.appendChild(toggle);
       }
     }
     visibleBox.textContent = (labels.visible || "观察者可见：") + actor.visible;
@@ -2356,7 +2447,7 @@ function openWardrobeModal() {
       actorSelect.appendChild(option);
     }
     actorSelect.value = actorId;
-    actorSelect.addEventListener("change", () => { actorId = actorSelect.value; renderItems(); });
+    actorSelect.addEventListener("change", () => { actorId = actorSelect.value; draft.clear();renderItems(); });
     body.append(actorLabel, actorSelect);
 
     const transferLabel = document.createElement("div");
@@ -2422,6 +2513,7 @@ function openWardrobeModal() {
     order.className = "dim-tip";
     order.textContent = labels.order || "按顺序点击衣物；先点击的穿在里面。";
     body.appendChild(order);
+    fitting=document.createElement("div");body.append(fitting);
     itemBox = document.createElement("div");
     itemBox.className = "wardrobe-grid";
     body.appendChild(itemBox);
@@ -2437,6 +2529,7 @@ function openWardrobeModal() {
 }
 
 function openOutfitModal() {
+  if(!STATE?.wardrobe?.near){showToast("请先走到衣柜旁",true);return;}
   const data = (STATE && STATE.wardrobe) || {};
   const labels = data.labels || {};
   let actorId = (data.actors || []).find(x => x.id === "user")?.id || "user";
@@ -2476,7 +2569,9 @@ function openOutfitModal() {
           if (r && r.ok) openOutfitModal();
         });
       };
-      head.append(title, apply, rename, del); card.appendChild(head);
+      const inspect=document.createElement("button");inspect.className="btn";inspect.textContent="搭配预览";
+      inspect.onclick=()=>ClosetPreview.preview(Object.values(preset.outfit||{}).flat(),"搭配 · "+preset.name,openOutfitModal);
+      head.append(title,inspect,apply,rename,del);card.appendChild(head);
       const details = document.createElement("div"); details.className = "dim-tip"; details.style.display = "none";
       const rows = [];
       for (const [part, items] of Object.entries(preset.outfit || {})) for (const item of items || []) rows.push(item.name || item.id);
@@ -2738,14 +2833,25 @@ function openSelfClothingModal() {
 }
 
 /* 空间场景热点交互（供 RoomScene 回调复用既有菜单与弹窗） */
-function openObjects() {
+async function openObjects() {
   closeRoomMenus();
+  if(roomControls.inTransit()){
+    await roomControls.settle();
+    await fetchState();
+  }
   if (!STATE?.objects) return;
   const data = STATE.objects;
   const revision = STATE.wardrobe.revision;
-  const run = async (action, fields = {}) => {
-    const r = await doAction({ type: "object_action", action, expected_revision: revision, ...fields });
-    if (r.state) openObjects();
+  let pending=false;
+  const run = async (action, fields = {}, arrived=false) => {
+    if(pending)return;
+    pending=true;
+    const body=document.getElementById("modalBody"),original=body.firstChild;
+    const slow=setTimeout(()=>showToast("正在处理家具互动…"),300);
+    try{
+      const r=await doAction({type:"object_action",action,expected_revision:arrived?STATE.wardrobe.revision:revision,...fields});
+      if(r.state&&(arrived||body.firstChild===original&&document.getElementById("modalMask").classList.contains("open")))openObjects();
+    }finally{pending=false;clearTimeout(slow);}
   };
   const row = (body, text) => {
     const line = document.createElement("div");
@@ -2780,12 +2886,11 @@ function openObjects() {
       const line = row(body, f.label);
       if (!f.near) {
         button(line, "走近", async () => {
-          closeModal();
-          const r = await roomControls.approach(f.label,()=>doAction({ type: "move_position", label: f.label }));
-          if (r?.ok) openObjects();
+          await visitFurniture(f,openObjects);
         });
         continue;
       }
+      if(f.kind==="wardrobe")button(line,"打开衣柜",openWardrobeModal);
       for (const slot of f.slots) {
         const args = { furniture_id: f.id, slot_id: slot.id };
         if (slot.type === "switch") {
@@ -2813,7 +2918,10 @@ function openObjects() {
             }, [{label:"返回", onClick:openObjects}]);
           });
         }
-        if (slot.type === "seat" && !slot.busy) button(line, "坐下 · " + slot.id, () => run("sit", args));
+        if (slot.type === "seat" && !slot.busy) button(line, "坐下 · " + slot.id, () => {
+          if(viewMode!=="iso")return run("sit",args);
+          closeModal();return roomControls.sit(f.id,slot.id);
+        });
         if (slot.type === "support") row(body, slot.id === "support" ? "台面" : "台面 · " + slot.id);
       }
     }
@@ -2852,7 +2960,7 @@ function openObjects() {
       if (isBook) for (const f of data.furniture.filter(f => f.kind === "bookshelf")) {
         for (const slot of f.slots.filter(s => s.type === "contain" && s.open && !s.full)) {
           choices.push({label:"归还到" + f.label + " · " + slot.id,
-            onClick: () => run("return_book", {...id, furniture_id:f.id, slot_id:slot.id})});
+            onClick:()=>visitFurniture(f,()=>run("return_book",{...id,furniture_id:f.id,slot_id:slot.id},true))});
         }
       }
       for (const f of nearby) for (const slot of f.slots) {
@@ -2917,12 +3025,10 @@ function handleFacilityClick(hs, e, original = false) {
   const interactive = STATE?.objects?.furniture?.find(x => x.token === (hs.token || hs.id) || x.id === hs.id);
   if (act === "wardrobe" || act === "cabinet") {
     const closet = act === "wardrobe";
-    const entries = [moveOpt, {label: closet ? "打开衣柜" : "打开储物柜",
-      onClick: closet ? openWardrobeModal : openCabinetModal}];
-    if (interactive) entries.push({label: closet ? "挂放与收纳" : "物品与家具", onClick: async () => {
-      if (!interactive.near && !(await doAction({type:"move_position", label:interactive.label})).ok) return;
-      openObjects();
-    }});
+    const fixture=interactive||STATE.objects?.furniture?.find(f=>f.label===hs.label);
+    const entries = [moveOpt, {label: (fixture?.near?"打开":"走近并打开")+(closet?"衣柜":"储物柜"),
+      onClick:()=>visitFurniture(fixture,closet?openWardrobeModal:openCabinetModal)}];
+    if (fixture) entries.push({label: closet ? "挂放与收纳" : "物品与家具", onClick:()=>visitFurniture(fixture,openObjects)});
     openMenu(cx, cy, entries);
     return;
   }
@@ -2946,10 +3052,7 @@ function handleFacilityClick(hs, e, original = false) {
         doAction({type:"object_action",action:"stand"})});
     }
     if (!(seats.length && interactive.near && STATE.objects.seated)) entries.push(moveOpt);
-    openMenu(cx, cy, [...entries, {label:"物品与家具", onClick:async () => {
-      if (!interactive.near && !(await doAction({ type:"move_position", label:interactive.label })).ok) return;
-      openObjects();
-    }}, {label:"更多互动", onClick:() => handleFacilityClick(hs, e, true)}]);
+    openMenu(cx, cy, [...entries, {label:"物品与家具", onClick:()=>visitFurniture(interactive,openObjects)}, {label:"更多互动", onClick:() => handleFacilityClick(hs, e, true)}]);
     return;
   }
   if (act === "piano") {
@@ -2987,19 +3090,13 @@ function handleFacilityClick(hs, e, original = false) {
     const menu = [moveOpt];
     if (dropped.length === 1) {
       const item = dropped[0];
-      menu.push({ label: `拾起「${item.name || item.id}」`, onClick: async () => {
-        await doAction({ type: "move_position", label: hs.label, hs });
-        await doAction({ type: "clothing_action", action: "pickup", item_id: item.id, target_id: "user" });
-      }});
+      menu.push({ label: `拾起「${item.name || item.id}」`, onClick:()=>collectDrop(item)});
     } else if (dropped.length > 1) {
       menu.push({
         label: `👕 拾起衣物（${dropped.length}）`,
         children: dropped.map(item => ({
           label: `拾起「${item.name || item.id}」`,
-          onClick: async () => {
-            await doAction({ type: "move_position", label: hs.label, hs });
-            await doAction({ type: "clothing_action", action: "pickup", item_id: item.id, target_id: "user" });
-          },
+          onClick:()=>collectDrop(item),
         })),
       });
     }
@@ -4318,7 +4415,7 @@ document.getElementById("entry").addEventListener("keydown", (e) => {
   }
 });
 
-"""+ CONTROLS_JS + r"""
+"""+ CLOSET_JS + CONTROLS_JS + r"""
 /* 启动 SSE + 首屏拉取 */
 fetchState();
 const es = new EventSource(apiUrl("/api/events"));

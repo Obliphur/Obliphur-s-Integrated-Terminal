@@ -343,6 +343,26 @@ class RoomPage(WebHostBase):
         mode = view[2] if aid == "user" and view and view[:2] == (rid, position) else "auto"
         return standee_pose(item, point[2], mode)
 
+    def _at_wardrobe(self):
+        from comm.comm_visuals import _bounds
+        from math import hypot
+        room = self.store.current_room()
+        pose = self.store.actor_poses.get("user")
+        if "user" in self.store.seats:
+            return False
+        for item in room["layout"]["items"]:
+            if item.get("kind") != "wardrobe" and item.get("action") != "wardrobe":
+                continue
+            if item["label"] != self.store.position_of("user"):
+                continue
+            if not pose:
+                return True
+            x, y = pose["xy"]
+            l, r, t, b = _bounds(item)
+            if pose["room_id"] == room["id"] and hypot(max(l-x, 0, x-r), max(t-y, 0, y-b)) <= .10:
+                return True
+        return False
+
     def _build_web_state(self) -> dict:
         room = visual_room(self.store, self.store.current_room())
         rid = room["id"]
@@ -531,7 +551,7 @@ class RoomPage(WebHostBase):
             "has_history": False,
         }
         sig = None
-        if self._snapshot_busy or (vstore and getattr(vstore, "scenes", None)):
+        if self._snapshot_busy or (show_portrait and vstore and getattr(vstore, "scenes", None)):
             from comm.comm_snapshot import build_snapshot_plan
             plan = build_snapshot_plan(self.store, names, room=room, schedule_map=sched,
                                        light_phase=light_phase, lamp_mode=lamp_mode,
@@ -550,6 +570,7 @@ class RoomPage(WebHostBase):
 
         from comm.room_objects import menu
         offer = getattr(self, "_pending_offer", None)
+        at_closet = self._at_wardrobe()
         return {
             "gift_id": offer.get("gift_id") if offer and time.monotonic() <= offer["deadline"] else None,
             "objects": menu(self.store, "user", rid, names),
@@ -585,16 +606,19 @@ class RoomPage(WebHostBase):
             },
             "desk_items": list(room.get("desk_items") or []),
             "wardrobe": {
+                "near": at_closet,
                 "revision": self.store.action_revision,
                 "enabled": bool((room.get("wardrobe") or {}).get("enabled")),
-                "items": self.store.clothing_items_at(rid, "user", self.store.position_of("user")),
-                "destinations": self.store.wardrobe_destinations(include_items=True, viewer="user"),
+                "items": [x for x in self.store.clothing_items_at(rid, "user", self.store.position_of("user"))
+                          if at_closet or x.get("state") != "wardrobe"],
+                "destinations": [d for d in self.store.wardrobe_destinations(include_items=True, viewer="user")
+                                 if d["room_id"] == rid] if at_closet else [],
                 "packages": self.store.packages_for("user", rid),
                 "parts": [{"id": part, "label": tr(label)} for part, label in PARTS],
                 "actors": [{"id": aid, "name": names.get(aid, aid),
                             "position": self.store.position_of(aid), "outfit": self._menu_outfit(aid),
                             "visible": self.store.visible_outfit(aid),
-                            "outfits": self.store.wardrobe_outfits(rid, aid)} for aid in occ_ids],
+                            "outfits": self.store.wardrobe_outfits(rid, aid) if at_closet else []} for aid in occ_ids],
                 "dropped": self.store.dropped_clothes_at(rid),
                 "labels": {
                     "title": tr("衣柜换装"), "actor": tr("选择角色："), "part": tr("选择部位："),
@@ -646,6 +670,7 @@ class RoomPage(WebHostBase):
             "local_lights": room["_visual"]["switches"],
             "world": world,
             "motion_seq": getattr(getattr(self,'_plans',None),'serial',0),
+            "walk_seq": getattr(self, "_walk_seq", -1),
             "moving_actors": list(getattr(getattr(self,'_plans',None),'tasks',{})),
             "occupants": occ_list,
             "hands": {
@@ -681,6 +706,30 @@ class RoomPage(WebHostBase):
         atype = str(body.get("type") or "")
         if self.store.migration_report["conflicts"] and atype not in ("back", "open_settings"):
             return {"ok": False, "toast": "小屋存档存在冲突，已暂停写入，原文件已保留。", "warn": True}
+        if atype.startswith("wardrobe_outfit_") or atype in ("wardrobe_toggle", "wardrobe_sheet") or (
+                atype == "clothing_action" and (body.get("action") in ("take", "store", "apply_outfit")
+                or body.get("return_to") == "wardrobe"
+                or (body.get("action") in ("wear", "toggle") and
+                    self.store.clothing_locations.get(str(body.get("item_id")), {}).get("state") == "wardrobe"))):
+            if not self._at_wardrobe() or body.get("wardrobe_room_id") not in (None, "", self.store.current_room_id()):
+                return dict(ok=False, toast="请先走到对应衣柜旁", warn=True)
+        if atype == "wardrobe_sheet":
+            rid = self.store.current_room_id()
+            ids = body.get("ids")
+            if (body.get("room_id") != rid or not isinstance(ids, list) or not 1 <= len(ids) <= 4
+                    or not all(isinstance(k, str) for k in ids) or len(set(ids)) != len(ids)):
+                return dict(ok=False, toast="请在当前衣柜选择一至四件衣物")
+            allowed = {x["id"]: x for x in self.store.clothing_items_at(rid, "user", self.store.position_of("user"))}
+            for actor in self.store.occupants_in(rid):
+                for layers in self._menu_outfit(actor).values():
+                    allowed.update((x["id"], x) for x in layers)
+            if not self.comm or any(k not in allowed for k in ids):
+                return dict(ok=False, toast="衣物不可用，请重新选择")
+            profile = self.comm.ai.task_profile("image")
+            if not profile:
+                return dict(ok=False, toast="请先配置生图模型")
+            names = [str(allowed[k]["name"])[:120] for k in ids]
+            return dict(ok=True, _sheet=(profile, names))
         if atype == "local_pov":
             from comm.comm_snapshot import build_snapshot_plan
             rid = self.store.current_room()["id"]
@@ -765,7 +814,7 @@ class RoomPage(WebHostBase):
                 result["message"] = self._request_offer("object_action", intent, result)
             if result["ok"] and result["changes"]:
                 self._notify_room_action_change()
-            self.refresh()
+            # 本次响应已携带最新状态，避免再同步人设并通过 SSE 重建同一帧。
             return {"ok": result["ok"], "code": result["code"], "toast": result["message"],
                     "warn": not result["ok"], "state": self._build_web_state()}
         if atype == "switch_room":

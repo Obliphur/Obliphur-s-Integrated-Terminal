@@ -897,7 +897,16 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
     const white = { top: pal.whiteTop, left: pal.whiteLeft, right: pal.whiteRight };
     let labelPt = iso(b.cx, b.cy, 62);
 
-    if (it.blocks && it.blocks.length) {
+    // 柜门、抽屉和书脊只画在朝向镜头的面，背面保留完整箱体。
+    const q=state.quarter||0;
+    const [faceX,faceY]=RoomView.turn(q,rot===90?[1,0]:[0,1],true);
+    if(["wardrobe","cabinet","bookshelf"].includes(kind)&&faceX+faceY<0){
+      const h={wardrobe:96,cabinet:48,bookshelf:94}[kind];
+      drawIsoFloorShadow(g,b.x0,b.y0,b.x1,b.y1,.015,pal);
+      drawIsoBox(g,b.x0,b.y0,b.x1,b.y1,0,h,kind==="bookshelf"?woodD:wood,pal,{outline:true});
+      if(kind!=="bookshelf")drawIsoBox(g,b.x0-.006,b.y0-.006,b.x1+.006,b.y1+.006,h-1,h+4,woodD,pal);
+      labelPt=iso(b.cx,b.cy,h+10);
+    } else if (it.blocks && it.blocks.length) {
       if (it.space.material === "glass") g.setAttribute("opacity","0.5");
       const angle = ({north:0, south:180, east:90, west:270})[it.wall] ?? rot;
       for (let [u,v,a,c,low,high] of it.blocks) {
@@ -1619,6 +1628,22 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
         const pt = dropPos.get(item) || { x: 0.5, y: 0.56 };
         const p = item.anchor ? proj(item.anchor.x,item.anchor.y,item.anchor.z) : proj(pt.x,pt.y,4);
         const cg = el("g", { class: "rs-dropped", style: `transform: translate(${p[0].toFixed(1)}px, ${p[1].toFixed(1)}px)` }, dg);
+        if(mode!=="plan"&&item.anchor){
+          const z=furnitureDepth(depthBoxes,p[0]-ISO.ox-14,p[1]-ISO.oy-16,28,28,1);
+          const limit=(item.anchor.x+item.anchor.y)*ISO.hw+2;
+          let mask="";
+          for(let y=0;y<28;y++){
+            let start=0;
+            for(let x=0;x<=28;x++)if(x===28||z[y*28+x]>limit){
+              if(x>start)mask+="M"+(start-14)+" "+(y-16)+"h"+(x-start)+"v1H"+(start-14)+"Z";
+              start=x+1;
+            }
+          }
+          const clipId="rs-item-clip-"+uidCounter++;
+          const clip=el("clipPath",{id:clipId},cg);
+          el("path",{d:mask||"M0 0Z"},clip);
+          cg.setAttribute("clip-path","url(#"+clipId+")");
+        }
         el("ellipse", { cx: 0, cy: 5, rx: 11, ry: 5, fill: pal.shadowSoft }, cg);
         el("rect", { x: -10, y: -4, width: 20, height: 10, rx: 3.5, fill: pal.gold, stroke: pal.dark ? "#1b2029" : "#ffffff", "stroke-width": 1.2 }, cg);
         el("line", { x1: -6, y1: 1, x2: 6, y2: 1, stroke: "rgba(255,255,255,0.68)", "stroke-width": 1.1 }, cg);

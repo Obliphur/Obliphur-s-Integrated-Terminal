@@ -194,7 +194,10 @@ def plan(store, request):
         item = scene['furniture'].get(fid) if isinstance(fid,str) else None
         if not item:
             return dict(ok=False, toast='家具已变化')
-        goals = approaches(item)
+        # 转向后接近点的枚举顺序会改变，已在可用接近点时保留原脚点。
+        goals = list(approaches(item))
+        if any(math.dist(start, p) < 1e-6 for p in goals):
+            goals = [start]
     else:
         goal = request.get('goal')
         if not pair(goal):
