@@ -44,6 +44,8 @@ def run(store, actor, room, intent, planner, *, preview=False, confirm=None,
         return draft, planner(draft, actor, room, intent, management)
 
     with store._lock:
+        if store.migration_report['conflicts']:
+            return result('SAVE_CONFLICT', '小屋存档存在冲突，已暂停写入')
         cached = store.action_results.get(key) if request else None
         if cached:
             if cached['signature'] != signature:
@@ -86,6 +88,7 @@ def run(store, actor, room, intent, planner, *, preview=False, confirm=None,
             draft.save()
         except (OSError, ValueError, TypeError):
             return result('SAVE_FAILED', '保存失败，未更改小屋状态')
+        store._legacy_bytes = draft._legacy_bytes
         store.__dict__.update({k: v for k, v in vars(draft).items()
                                if (isinstance(v, (dict, list, set, int)) and k != '_planning'
                                    and v != getattr(store, k, None))})

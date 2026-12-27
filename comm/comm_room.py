@@ -1345,6 +1345,8 @@ class RoomStore(PackageMixin):
 
     def sync_personas(self, personas: list[tuple[str, str]], wardrobes: dict[str, dict] = None) -> bool:
         """为每个人设（含新建人设）确保专属房间存在，并默认让未就位的人设待在自己的房间里。"""
+        if self.migration_report["conflicts"]:
+            return False
         changed = False
         map_changed = False
         self.persona_wardrobes = wardrobes if isinstance(wardrobes, dict) else {}
@@ -1510,6 +1512,11 @@ class RoomStore(PackageMixin):
         return changed
 
     def load(self):
+        from .room_migration import SCHEMA, identity, migrate
+        self._loading = True
+        self._legacy_bytes = None
+        self.migration_report = {"conflicts": {}}
+        baseline = None
         self.action_revision = 0
         self.action_results = {}
         self.seeded_presets = []
@@ -1541,8 +1548,18 @@ class RoomStore(PackageMixin):
         self.daily_outfit_hints = {}
         if os.path.isfile(self.path):
             try:
-                with open(self.path, "r", encoding="utf-8") as f:
-                    data = json.load(f)
+                with open(self.path, "rb") as f:
+                    original = f.read()
+                data = json.loads(original)
+                if not isinstance(data, dict):
+                    raise ValueError("小屋存档格式无效")
+                if data.get("schema_version", 1) != SCHEMA:
+                    self._legacy_bytes = original
+                    data, self.migration_report = migrate(data)
+                    if not self.migration_report["conflicts"]:
+                        if migrate(data)[0] != data:
+                            raise ValueError("重复迁移结果不一致")
+                        baseline = identity(data)
                 if isinstance(data, dict):
                     self.action_revision = int(data.get("action_revision") or 0)
                     self.action_results = data.get("action_results") or {}
@@ -1799,24 +1816,34 @@ class RoomStore(PackageMixin):
                 except OSError:
                     pass
                 self.load_error = f"{type(exc).__name__}: {exc}"
+                self.migration_report["conflicts"]["file"] = self.load_error
         repaired = self._ensure_builtins()
         self._bootstrap_links()
         self.ensure_outfit("user")
         self._normalize_clothing_locations()
-        if repaired and os.path.isfile(self.path):
+        if baseline is not None:
+            actual = identity(vars(self))
+            if actual[:3] != baseline[:3] or not baseline[3] <= actual[3]:
+                self.migration_report["conflicts"]["identity"] = "读档后物品、穿着、配装或家具引用不一致"
+        self._loading = False
+        if repaired and os.path.isfile(self.path) and self._legacy_bytes is None and not self.migration_report["conflicts"]:
             self.save()
         self.pending = {}
         for aid in ("user", *self.hands):
             self.reset_turn_hands(aid, save=False)
 
     def save(self):
-        if getattr(self, "_planning", False):
+        if getattr(self, "_planning", False) or self._loading:
             return
+        from .room_migration import SCHEMA, backup_before_upgrade
+        if self.migration_report["conflicts"]:
+            raise OSError("小屋存档存在冲突，已暂停写入，请检查迁移报告")
         with self._lock:
             d = os.path.dirname(self.path)
             if d and not os.path.isdir(d):
                 os.makedirs(d, exist_ok=True)
             payload = {
+                "schema_version": SCHEMA,
                 "action_revision": self.action_revision + 1,
                 "action_results": self.action_results,
                 "clothing_packages": self.clothing_packages,
@@ -1859,7 +1886,10 @@ class RoomStore(PackageMixin):
                 raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
                 with open(tmp, "w", encoding="utf-8") as f:
                     f.write(raw)
+                if self._legacy_bytes is not None:
+                    backup_before_upgrade(self.path, self._legacy_bytes)
                 os.replace(tmp, self.path)
+                self._legacy_bytes = None
                 self.action_revision += 1
             except Exception:
                 try:

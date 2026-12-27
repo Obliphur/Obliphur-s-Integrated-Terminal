@@ -645,6 +645,8 @@ class RoomPage(WebHostBase):
 
     def _handle_web_action(self, body: dict) -> dict:
         atype = str(body.get("type") or "")
+        if self.store.migration_report["conflicts"] and atype not in ("back", "open_settings"):
+            return {"ok": False, "toast": "小屋存档存在冲突，已暂停写入，原文件已保留。", "warn": True}
         if atype == "back":
             self.after(0, self._go_back)
             return {"ok": True}

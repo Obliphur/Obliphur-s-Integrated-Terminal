@@ -259,8 +259,79 @@ def check_dressing_layers():
         assert json.dumps(s.hands, sort_keys=True) == hands_before and s.action_revision == version
 
 
+def check_room_migration():
+    """T13：从无版本、仅有旧掉落索引的副本升级，不能动原档或发新奖励。"""
+    from pathlib import Path
+    from copy import deepcopy
+    from comm.room_migration import migrate, SCHEMA, restore_backup
+    with tempfile.TemporaryDirectory() as tmp:
+        s = RoomStore(tmp)
+        s.sync_personas([('Claudia.txt', 'Claudia')])
+        key = 'user_forest_cardigan'
+        assert not s.change_clothing('my_home', 'user', 'user', key, 'remove')
+        assert not s.change_clothing('my_home', 'user', 'user', key, 'place')
+        path = Path(s.path)
+        old = json.loads(path.read_bytes())
+        old.pop('schema_version', None)
+        old.pop('placed_items')
+        old['clothing_locations'].pop(key)
+        room = old['rooms']['my_home']
+        for n in (1, 2):
+            token = f'[桌{n}]'
+            room['ascii_map'].append(token)
+            room['facilities'].append(dict(token=token, label='同名桌', action='position'))
+            room['layout']['items'].append(dict(id=f'desk{n}', token=token, label='同名桌', kind='table'))
+        original = json.dumps(old, ensure_ascii=False).encode('utf8')
+        path.write_bytes(original)
+        candidate, report = migrate(old)
+        assert not report['conflicts'], report
+        assert report['instances'] == len(s.clothing_locations) and report['pairs'] > 0
+        assert candidate == migrate(candidate)[0] and 'schema_version' not in old
+        assert path.read_bytes() == original
+        loaded = RoomStore(tmp)
+        assert path.read_bytes() == original
+        assert loaded.clothing_location(key) == s.clothing_location(key)
+        assert loaded.clothing_events == s.clothing_events
+        intent = dict(action='pickup', item_id=key)
+        path.write_bytes(original + b' ')
+        assert loaded.clothing_action('my_home', 'user', intent)['code'] == 'SAVE_FAILED'
+        assert path.read_bytes() == original + b' '
+        path.write_bytes(original)
+        with patch('comm.comm_room.os.replace', side_effect=OSError('模拟首次升级失败')):
+            assert loaded.clothing_action('my_home', 'user', intent)['code'] == 'SAVE_FAILED'
+        assert path.read_bytes() == original and loaded.clothing_location(key)['state'] == 'dropped'
+        loaded.save()
+        first = json.loads(path.read_bytes())
+        assert first['schema_version'] == SCHEMA
+        backup = Path(str(path) + '.pre-v2.bak')
+        assert backup.read_bytes() == original
+        again = RoomStore(tmp)
+        again.save()
+        second = json.loads(path.read_bytes())
+        for field in ('clothing_locations', 'outfits', 'clothing_events', 'placed_items'):
+            assert first[field] == second[field], field
+        assert second['rooms']['my_home']['wardrobe']['outfits'] == room['wardrobe']['outfits']
+        assert {'desk1', 'desk2'} <= {x['id'] for x in again.rooms['my_home']['layout']['items']}
+        assert backup.read_bytes() == original
+        saved = path.read_bytes()
+        exported = restore_backup(path, backup)
+        assert path.read_bytes() == original and exported.read_bytes() == saved
+        bad = deepcopy(old)
+        bad['clothing_locations']['user_knight_coat']['room_id'] = 'missing_room'
+        bad['outfits']['user']['body'].append(deepcopy(bad['outfits']['user']['body'][0]))
+        bad['clothing_locations']['user_nav_pants']['item']['pair'] = 'incomplete'
+        path.write_text(json.dumps(bad), encoding='utf8')
+        before = path.read_bytes()
+        blocked = RoomStore(tmp)
+        assert not blocked.sync_personas([('New.txt', '新角色')])
+        assert {'user_knight_coat', 'user_nav_pants', 'user_underwear_top'} <= set(blocked.migration_report['conflicts'])
+        assert not blocked.clothing_action('my_home', 'user', dict(action='wear', item_id='user_knight_coat'))['ok']
+        assert path.read_bytes() == before
+
+
 def main():
     check_room_navigation()
+    check_room_migration()
     check_dressing_layers()
     check_dressing_transactions()
     with tempfile.TemporaryDirectory() as tmp:
