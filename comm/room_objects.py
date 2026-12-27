@@ -140,6 +140,10 @@ def menu(store, actor, rid, names):
             slots.append(slot)
         nearby.append(dict(id=item['id'], label=item['label'], token=item['token'], kind=item['kind'], slots=slots,
                            near=item['label'] == pos))
+    # 有实体琴凳时，不再把钢琴机身的中心当成第二个座位。
+    for row in nearby:
+        if row['kind'] == 'piano' and piano_bench(store.rooms[rid], _find(store.rooms[rid], row['id'])):
+            row['slots'] = [x for x in row['slots'] if x['type'] != 'seat']
     for key, obj in store.objects.items():
         try:
             reachable(store, actor, rid, key)
@@ -184,7 +188,11 @@ def point(item, slot_id):
     slot = next((x for x in operations(item).get('slots', []) if x['id'] == slot_id), None)
     if not slot:
         return None
-    u, v = slot['anchor']
+    return local_point(item, slot['anchor'])
+
+
+def local_point(item, anchor):
+    u, v = anchor
     # 投影器在固定占地内旋转局部坐标，先旋转再乘宽高，长条座面也不会越界。
     from .room_perspective import furniture_direction
     fx, fy = furniture_direction(item)
@@ -197,12 +205,26 @@ def _find(room, fid):
     return operations(matches[0]) if len(matches) == 1 else None
 
 
+def piano_bench(room, piano):
+    from .room_perspective import furniture_direction
+    fx, fy = furniture_direction(piano)
+    for item in room['layout']['items']:
+        if '琴凳' not in item['label'] or 'sit' not in poses(item):
+            continue
+        dx, dy = item['x'] - piano['x'], item['y'] - piano['y']
+        if 0 < dx*fx + dy*fy < .28 and abs(dx*fy - dy*fx) < .08:
+            return item
+
+
 def seat_point(store, actor):
     seat = store.seats.get(actor, {})
     if seat.get('room_id') != store.occupants.get(actor):
         return None
     item = _find(store.rooms.get(seat.get('room_id'), {}), seat.get('furniture_id'))
     if item and item['label'] == store.position_of(actor):
+        if item['kind'] == 'piano':
+            from .comm_visuals import _item_anchor
+            return _item_anchor(store.rooms[seat['room_id']], item['label'])[:2]
         return point(item, seat['slot_id'])
 
 
@@ -282,6 +304,8 @@ def _positive(value, limit, label):
 def _seat(store, actor, rid, item, sid):
     if not item:
         raise Rejected('INVALID_SLOT', '目标座位已不存在')
+    if item['kind'] == 'piano' and piano_bench(store.rooms[rid], item):
+        raise Rejected('INVALID_SLOT', '请在钢琴前的琴凳上入座')
     used = {seat['slot_id'] for a, seat in store.seats.items() if a != actor
             and seat['room_id'] == rid and seat['furniture_id'] == item['id'] and seat_point(store, a)}
     seat = next((x for x in item.get('slots', []) if x['type'] == 'seat'
@@ -394,12 +418,16 @@ def plan(store, actor, rid, req, management):
                 return {}
             settings['open'] = change['open'] = opened
             summary = ('打开' if opened else '关闭') + '了' + item['label'] + '的' + ('收纳区' if sid == 'contain' else sid)
-    elif action in ('sit', 'switch'):
-        item = _near(store, actor, rid, fid)
-        if action == 'sit':
+    elif action in ('sit', 'switch') or (action == 'walk_sit' and management and actor == 'user'):
+        item = _find(store.rooms[rid], fid) if action == 'walk_sit' else _near(store, actor, rid, fid)
+        if action != 'switch':
             dest = _seat(store, actor, rid, item, sid)
-            if store.seats.get(actor) == dest:
+            if store.seats.get(actor) == dest and seat_point(store, actor):
                 return {}
+            if action == 'walk_sit':
+                store.move_position(actor, item['label'], store.name_map.get(actor, actor))
+                _near(store, actor, rid, fid)
+                change['position'] = item['label']
             store.standing_at.pop(actor, None)
             store.seats[actor] = dest
             store.reading_plans.pop(actor, None)

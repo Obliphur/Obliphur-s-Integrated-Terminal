@@ -37,7 +37,7 @@ def normalize_space(item, raw=None):
     seat = role in ("bed", "seat")
     z = number(raw.get("surface"), {"bed": .55, "seat": .47, "table": .76, "block": .9}[role],
                .15, .85 if seat else 2.3)
-    height = number(raw.get("height"), max(z, 1.) if seat else z, z, 2.6)
+    height = number(raw.get("height"), max(z, 1.) if seat and '凳' not in name else z, z, 2.6)
     if not seat:
         z = height
     choices = raw.get("poses")
@@ -112,6 +112,8 @@ def map_layout(layout):
     for it in layout.get("items", []):
         if it.get("kind") == "custom":
             spec = normalize_space(it, it.get("space"))
-            it = dict(it, space=spec, blocks=blocks(spec), tint=spec["color"])
+            # SVG 按绘制次序覆盖，必须先画腿/床架，再画座面/桌面，最后是靠背。
+            layers = sorted(blocks(spec), key=lambda box: (box[4], box[5]))
+            it = dict(it, space=spec, blocks=layers, tint=spec["color"])
         result.append(it)
     return dict(layout, items=result, colors=palette(layout))

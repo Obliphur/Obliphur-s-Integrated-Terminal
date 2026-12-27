@@ -259,8 +259,8 @@ def _item_anchor(room: dict, label: str) -> tuple[float, float, str]:
     kind = hit.get("kind", "custom")
     if kind in ("chair", "sofa", "bed"):
         if "space" in hit:
-            a, b = hit["space"]["anchor"]
-            return x+(a-.5)*hit["w"], y+(b-.5)*hit["h"], kind
+            from .room_objects import local_point
+            return (*local_point(hit, hit["space"]["anchor"]), kind)
         return x, y + (min(.03, hit.get("h", 0)/3) if kind == "bed" else 0), kind
     l, r, t, b = _bounds(hit)
     wall = hit.get("wall")
@@ -276,6 +276,18 @@ def _item_anchor(room: dict, label: str) -> tuple[float, float, str]:
         dx, dy = _facing_from_rot(hit.get("rot", 0))
         x += dx * ((r-l)/2 + .09)
         y += dy * ((b-t)/2 + .09)
+    # 书桌椅、钢琴凳会占据正前方，走近时应站在工作面侧前方，而非椅背外。
+    if kind in ('desk', 'piano'):
+        fx, fy = furniture_direction(hit)
+        for other in items:
+            if other.get('kind') != 'chair':
+                continue
+            l2, r2, t2, b2 = _bounds(other)
+            if l2-.04 < x < r2+.04 and t2-.04 < y < b2+.04:
+                ends = [(l2-.045, y), (r2+.045, y)] if fy else [(x, t2-.045), (x, b2+.045)]
+                x, y = min((_standing_point(items, *p) for p in ends),
+                           key=lambda p: math.hypot(p[0]-x, p[1]-y))
+                break
     return (*_standing_point(items, x, y), kind)
 
 
@@ -628,7 +640,7 @@ def _facing_angle_hint(target_pos: str, target_kind: str, dx: float, dy: float) 
     """根据家具类型与相对方向给出适合生图模型的朝向/角度建议。"""
     if target_kind == "standing":
         return "standing beside the furniture in a natural three-quarter view"
-    if target_kind == "chair" or "椅" in target_pos:
+    if (target_kind == "chair" or "椅" in target_pos) and "琴凳" not in target_pos:
         return "sitting naturally on the chair, three-quarter 45-degree rear/side view turned slightly toward the desk/room"
     if target_kind == "piano" or "琴" in target_pos:
         return "seated at the piano bench facing the keyboard, three-quarter side-rear view"

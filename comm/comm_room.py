@@ -505,6 +505,8 @@ def infer_furniture_kind(token: str = "", label: str = "", action: str = "") -> 
         return "wardrobe"
     if act == "cabinet" or any(k in text for k in ("储物柜", "收纳柜", "星图柜", "展示柜", "药柜", "柜子", "cabinet", "storage")):
         return "cabinet"
+    if "琴凳" in text:
+        return "custom"
     if act == "piano" or act == "music" or any(k in text for k in ("钢琴", "琴", "乐器", "留声机", "piano")):
         return "piano"
     if act == "bookshelf" or act == "coread" or any(k in text for k in ("书架", "书柜", "藏书", "bookshelf", "book")):
@@ -888,6 +890,8 @@ def _infer_action(label: str) -> str:
         return "cabinet"
     if any(k in low for k in ("衣柜", "衣橱", "wardrobe", "closet")):
         return "wardrobe"
+    if "琴凳" in low:
+        return "position"
     if any(k in low for k in ("钢琴", "琴", "乐器", "留声机", "音乐", "piano")):
         return "piano"
     if any(k in low for k in ("书架", "书柜", "藏书", "bookshelf", "book")):
@@ -2088,11 +2092,18 @@ class RoomStore(PackageMixin):
         self.seats.pop(actor_id, None)
         self.standing_at.pop(actor_id, None)
 
-    def move_position(self, actor_id: str, pos_label: str, actor_name: str = "") -> bool:
+    def move_position(self, actor_id: str, pos_label: str, actor_name: str = "", *, beside="") -> bool:
         clean = str(pos_label or "").strip()[:30]
-        if not clean or self.position_of(actor_id) == clean:
+        if beside:
+            from .room_objects import _find
+            item = _find(self.rooms.get(self.occupants.get(actor_id), {}), beside)
+            if not item or item['label'] != clean or not any(s['type']=='seat' for s in item.get('slots', [])):
+                return False
+        if not clean or (self.position_of(actor_id) == clean and (not beside or self.standing_at.get(actor_id)==beside)):
             return False
         self._leave_seat(actor_id)
+        if beside:
+            self.standing_at[actor_id] = beside
         self.positions[actor_id] = clean
         if not is_door_position(clean):
             self._clear_door_focus(actor_id)
@@ -3308,8 +3319,8 @@ class RoomStore(PackageMixin):
         self._map_changed()
         return True
 
-    def renovate_room(self, room_id: str, raw: dict, allow_wardrobe_changes: bool = False) -> dict | None:
-        """Apply an AI renovation while retaining identity, ownership and doors."""
+    def renovation_candidate(self, room_id: str, raw: dict, allow_wardrobe_changes: bool = False) -> dict | None:
+        """在副本中合并装修结果。已完成验收的布局不再执行全局排斥松弛。"""
         old = self.rooms.get(room_id)
         if not old:
             return None
@@ -3339,7 +3350,7 @@ class RoomStore(PackageMixin):
             "cabinet": copy.deepcopy(old.get("cabinet")) if old.get("cabinet") else data.get("cabinet"),
             "desk_items": copy.deepcopy(old.get("desk_items")) if old.get("desk_items") else data.get("desk_items"),
         })
-        room = normalize_room(data)
+        room = normalize_room(data, persisted=bool(raw.get("layout_supplied")))
         if not raw.get("layout_supplied"):
             for field in ("floor_tone","colors"):
                 if field in old.get("layout",{}):
@@ -3356,10 +3367,15 @@ class RoomStore(PackageMixin):
         from .room_objects import compatible
         if not compatible(self, room_id, room):
             return None
-        self.rooms[room_id] = room
-        self._normalize_clothing_locations()
-        self.save()
-        self._map_changed()
+        return room
+
+    def renovate_room(self, room_id: str, raw: dict, allow_wardrobe_changes: bool = False) -> dict | None:
+        room = self.renovation_candidate(room_id, raw, allow_wardrobe_changes)
+        if room:
+            self.rooms[room_id] = room
+            self._normalize_clothing_locations()
+            self.save()
+            self._map_changed()
         return room
 
     def rooms_brief(self, room_id: str) -> str:
@@ -4678,7 +4694,7 @@ def build_room_review_prompt(theme: str, desc: str, room: dict, *, is_renovate: 
         "}\n"
         "审查标准：\n"
         "1. 家具是否重叠、穿模、挤出边界、挡住门或挡住窗。\n"
-        "2. 像真实住人的房间：床头必须贴墙、钢琴/书架/衣柜/储物柜背面必须贴墙（北墙 rot=0 朝南 +y，西墙 rot=90 朝东 +x），书桌优先靠窗贴墙配椅子（rot=180 朝北），门前留足开门走道，中央活动区宽敞通透，绝不能把钢琴或床孤零零横插在房间正中间。\n"
+        "2. 像真实住人的房间：床头必须贴墙、钢琴/书架/衣柜/储物柜背面必须贴墙（北墙 rot=0 朝南 +y，西墙 rot=270 朝东 +x），书桌优先靠窗贴墙配椅子（rot=180 朝北），门前留足开门走道，中央活动区宽敞通透，绝不能把钢琴或床孤零零横插在房间正中间。\n"
         "3. 空间走道与中央区域是否通畅舒展，矮柜/椅子/茶几等配套是否就近合理。\n"
         "4. 用户点名要求的位置、角落与设施是否落实，floor_tone 与房间氛围是否协调。\n"
         "5. 若 ok=true 且没有明显瑕疵（score>=8），可省略 layout；若 ok=false，必须给出修正后的完整 layout，且 token 须保留当前 facilities 中全部已有设施。"

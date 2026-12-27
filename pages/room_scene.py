@@ -817,6 +817,8 @@ SCENE_JS = r"""
   }
 
   function normRot(it) {
+    // 旧版等距钢琴用 90 表示西墙，空间协议则用 270；两种存档都以墙为准。
+    if (it.kind === "piano" && (it.wall === "west" || (!it.wall && it.rot === 270))) return 90;
     const r = ((Number(it.rot || 0) % 360) + 360) % 360;
     if (r >= 45 && r < 135) return 90;
     if (r >= 135 && r < 225) return 180;
@@ -1460,7 +1462,7 @@ SCENE_JS = r"""
       }
     }
 
-    // 角色屏幕位置 + 轻量 2D 排斥防叠
+    // 世界坐标已在后端避让。只对无锚点的旧数据做屏幕排斥，避免地图与镜头错位。
     const occs = Array.isArray(state.occupants) ? state.occupants : [];
     const actorNormMap = resolvePositions(occs.filter(a => !a.anchor), layoutItems, a => a.position || "房间中央");
     const actorScreen = new Map();
@@ -1480,8 +1482,8 @@ SCENE_JS = r"""
             if (d < 0.1) { dx = 1; dy = 0; }
             else { dx /= d; dy /= d; }
             const push = (44 - d) * 0.52;
-            if (!occs[i].fixed_seat) { pa[0] -= dx * push; pa[1] -= dy * push * 0.65; }
-            if (!occs[j].fixed_seat) { pb[0] += dx * push; pb[1] += dy * push * 0.65; }
+            if (!occs[i].anchor && !occs[i].fixed_seat) { pa[0] -= dx * push; pa[1] -= dy * push * 0.65; }
+            if (!occs[j].anchor && !occs[j].fixed_seat) { pb[0] += dx * push; pb[1] += dy * push * 0.65; }
           }
         }
       }
@@ -1522,7 +1524,7 @@ SCENE_JS = r"""
       return [p[0] - 18, p[1] - 42, p[0] + 18, p[1] + 6];
     });
     // 不挪动支撑面上的人物；让重叠的家具标签移到立牌上方。
-    if (mode !== "plan" && occs.some(a => a.standee_url)) {
+    if (mode !== "plan" && occs.length) {
       for (const label of svg.querySelectorAll(".rs-item-label")) {
         const box = label.querySelector("rect");
         if (!box) continue;

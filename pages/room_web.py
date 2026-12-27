@@ -1291,7 +1291,10 @@ function applyState(st) {
   const relight = changed || STATE?.room?.phase !== st.room.phase || STATE?.room?.ambience !== st.room.ambience ||
     STATE?.colors?.name !== st.colors?.name || !STATE;
   const giftChanged = STATE?.gift_id !== st.gift_id;
+  const newPreview = st.renovation && STATE?.renovation?.id !== st.renovation.id;
   STATE = st;
+  document.getElementById("btnRenovate").textContent = st.renovation ? "查看装修预览" : "装修房间";
+  if (newPreview && !document.getElementById("modalMask").classList.contains("open")) showRenovationPreview(st.renovation);
   if (giftChanged && document.getElementById("modalMask").classList.contains("open") &&
       document.getElementById("modalTitle").textContent.startsWith("物品与家具 · ")) openObjects();
   applyTheme(st.colors);
@@ -2818,7 +2821,19 @@ function handleFacilityClick(hs, e, original = false) {
     return;
   }
   if (!original && interactive) {
-    openMenu(cx, cy, [moveOpt, {label:"物品与家具", onClick:async () => {
+    const seats = (interactive.slots || []).filter(s => s.type === "seat");
+    const entries = seats.filter(s => !s.busy).map(s => ({
+      label: "坐到「" + interactive.label + "」" + (seats.length > 1 ? " · " + s.id : ""),
+      onClick: () => doAction({type:"object_action", action:"walk_sit", furniture_id:interactive.id, slot_id:s.id}),
+    }));
+    if (seats.length) {
+      moveOpt.label = "走到「" + interactive.label + "」旁";
+      moveOpt.onClick = () => doAction({type:"move_position", label:interactive.label, beside:interactive.id});
+      if (interactive.near && STATE.objects.seated) entries.unshift({label:"起身", onClick:() =>
+        doAction({type:"object_action",action:"stand"})});
+    }
+    if (!(seats.length && interactive.near && STATE.objects.seated)) entries.push(moveOpt);
+    openMenu(cx, cy, [...entries, {label:"物品与家具", onClick:async () => {
       if (!interactive.near && !(await doAction({ type:"move_position", label:interactive.label })).ok) return;
       openObjects();
     }}, {label:"更多互动", onClick:() => handleFacilityClick(hs, e, true)}]);
@@ -3564,22 +3579,59 @@ function openKeysModal() {
   }, [{ label: "关闭", onClick: closeModal }]);
 }
 
+function showRenovationPreview(preview) {
+  const decide = async type => {
+    closeModal();
+    await doAction({type, id:preview.id});
+  };
+  openModal(preview.local ? "添置预览 · 保留原有家具" : "整屋装修预览", body => {
+    const diff = document.createElement("div");
+    diff.textContent = Object.entries(preview.changes).filter(([,xs]) => xs.length)
+      .map(([key,xs]) => key + "：" + xs.join("、")).join("  ·  ") || "家具无变化";
+    const note = document.createElement("div");
+    note.textContent = preview.note;
+    const box = document.createElement("div");
+    box.className = "scene-stage is-preview";
+    box.style.cssText = "width:100%;height:min(44vh,380px);flex:none;pointer-events:none";
+    const controls = document.createElement("div");
+    controls.style.cssText = "display:flex;gap:8px";
+    let before=false, mode="iso";
+    const draw = () => {
+      const state = {...STATE, layout:before ? STATE.layout : preview.layout,
+        occupants:[], dropped_clothing:[], hotspots:[]};
+      window.RoomScene.render(box, state, {mode, light:"day"});
+    };
+    for (const [label, fn] of [["原房间",()=>before=true],["装修后",()=>before=false],
+                               ["等距图",()=>mode="iso"],["平面图",()=>mode="plan"]]) {
+      const btn=document.createElement("button");
+      btn.className="btn"; btn.textContent=label; btn.onclick=()=>{fn();draw();};
+      controls.append(btn);
+    }
+    body.append(diff,controls,box,note);
+    draw();
+  }, [{label:"放弃方案",onClick:()=>decide("discard_renovation")},
+      {label:"应用装修",accent:true,onClick:()=>decide("apply_renovation")}]);
+}
+
 function openRenovateModal() {
+  if (STATE?.renovation) return showRenovationPreview(STATE.renovation);
   if (STATE && STATE.generating_map) { showToast("正在生成地图，请稍候…"); return; }
   let txt = null;
+  const whole = document.createElement("input"); whole.type="checkbox";
   openModal("装修当前房间", (body) => {
     const tip = document.createElement("div"); tip.className = "dim-tip";
-    tip.textContent = "AI 会参考当前房间布局与连接关系，按你的要求重新布置家具或接入新设施。";
+    tip.textContent = "添置家具时保留原布局，预览后再应用。";
     body.appendChild(tip);
     const lab = document.createElement("div"); lab.className = "field-label"; lab.textContent = "装修要求：";
     txt = document.createElement("textarea"); txt.className = "textarea";
-    body.append(lab, txt); setTimeout(() => txt.focus(), 30);
+    const scope=document.createElement("label"); scope.append(whole," 允许整屋重新布置");
+    body.append(lab, txt, scope); setTimeout(() => txt.focus(), 30);
   }, [
     { label: "取消", onClick: closeModal },
-    { label: "由 AI 装修", accent: true, onClick: async () => {
+    { label: "生成预览", accent: true, onClick: async () => {
       const desc = (txt.value || "").trim();
       if (!desc) { showToast("请先输入装修要求", true); return; }
-      const r = await doAction({ type: "renovate_room", desc });
+      const r = await doAction({ type: "renovate_room", desc, whole:whole.checked });
       if (r.ok) closeModal();
     } },
   ]);

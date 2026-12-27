@@ -654,6 +654,8 @@ class RoomPage(WebHostBase):
             "auto_status_text": auto_status_text,
             "busy_text": busy_text,
             "generating_map": self._generating_map,
+            "renovation": (self._renovation[2] if getattr(self, '_renovation', None)
+                           and self._renovation[0]['id'] == rid else None),
             "links": [{"id": n, "name": (self.store.rooms.get(n) or {}).get("name", n),
                        "locked": bool(self.store.door_between(rid, n).get("locked"))}
                       for n in self.store.neighbors(rid)],
@@ -881,7 +883,7 @@ class RoomPage(WebHostBase):
             return {"ok": True, "toast": msg, "state": st}
         if atype == "move_position":
             label = str(body.get("label") or "")
-            if self.store.move_position("user", label, self._actor_name("user")):
+            if self.store.move_position("user", label, self._actor_name("user"), beside=str(body.get('beside') or '')):
                 self._notify_room_action_change()
                 return {
                     "ok": True,
@@ -1029,11 +1031,23 @@ class RoomPage(WebHostBase):
                 return {"ok": False, "toast": tr("请先输入房间主题"), "warn": True}
             self._generate_room_async(theme, desc, is_pub)
             return {"ok": True, "state": self._build_web_state()}
+        if atype in ('apply_renovation', 'discard_renovation'):
+            from comm.room_renovation import apply_preview
+            pending = getattr(self, '_renovation', None)
+            if not pending or pending[2]['id'] != body.get('id'):
+                return dict(ok=False, toast='装修预览已失效', warn=True, state=self._build_web_state())
+            self._renovation = None
+            if atype == 'apply_renovation':
+                result = apply_preview(self.store, pending[0], pending[1])
+                self.refresh()
+                return dict(ok=result['ok'], toast=result['message'] or '已应用装修', warn=not result['ok'],
+                            state=self._build_web_state())
+            return dict(ok=True, state=self._build_web_state())
         if atype == "renovate_room":
             desc = str(body.get("desc") or "").strip()
             if not desc:
                 return {"ok": False, "toast": tr("请先输入装修要求"), "warn": True}
-            self._renovate_room_async(self.store.current_room_id(), desc)
+            self._renovate_room_async(self.store.current_room_id(), desc, whole=body.get('whole') is True)
             return {"ok": True, "state": self._build_web_state()}
         if atype == "set_lamp_mode":
             mode = str(body.get("mode") or "off").strip().lower()
@@ -1645,70 +1659,84 @@ class RoomPage(WebHostBase):
         toast.info(msg)
         self.refresh()
 
-    def _renovate_room_async(self, room_id: str, desc: str):
+    def _renovate_room_async(self, room_id: str, desc: str, *, whole=False):
+        from comm.room_renovation import adding, addition_prompt, add_furniture
         if self._generating_map or not self.comm:
             return
+        old = copy.deepcopy(self.store.rooms.get(room_id))
+        if not old:
+            toast.warn("当前房间不存在。")
+            return
+        local = not whole
+        bench = local and '琴凳' in desc and adding(desc)
         try:
             profile = self.comm.main_profile() if hasattr(self.comm, "main_profile") else self.comm.profile("")
             ai_assist.check_profile(profile)
         except Exception as exc:
-            toast.warn(tr("AI 模型未配置：{err}", err=exc)); return
-        old = self.store.rooms.get(room_id)
-        if not old:
-            toast.warn(tr("当前房间不存在。")); return
+            if not bench:
+                toast.warn(f"AI 模型未配置：{exc}")
+                return
+            profile = None
         self._generating_map = True
-        self._map_status_text = tr("正在装修房间布置…")
+        self._renovation = None
+        self._map_status_text = "正在生成装修预览…"
         self._update_busy_label(self._persona_names())
-        allow_wardrobe_changes = any(term in desc.casefold() for term in (
+        wardrobe = not local and any(term in desc.casefold() for term in (
             "衣柜", "衣橱", "衣服", "衣物", "服装", "裙", "裤", "内衣", "鞋", "袜", "帽", "服饰", "饰品",
             "发饰", "领带", "外套", "衬衫", "dress", "outfit", "clothing", "garment",
         ))
-        old_text = self.store.map_snapshot() + "\n原布局：" + json.dumps(old.get("layout", {}), ensure_ascii=False)
-        theme_val = old.get("theme") or old.get("name") or "装修房间"
-        system, msgs = build_map_generation_prompt(theme_val, desc, old_text, self.store.map_description())
-        preview_colors = config.web_theme_payload("room")
+        theme = old.get('theme') or old['name']
+        if local:
+            system, msgs = addition_prompt(old, desc)
+        else:
+            old_text = self.store.map_snapshot() + "\n原布局：" + json.dumps(old['layout'], ensure_ascii=False)
+            system, msgs = build_map_generation_prompt(theme, desc, old_text, self.store.map_description())
+        colors = config.web_theme_payload('room')
 
         def work():
             try:
-                fn = self.comm.remote_chat if profile.get("kind") == "device" and callable(self.comm.remote_chat) else self.comm.chat_fn
-                reply = fn(profile, system, msgs, max_tokens=4096, temperature=0.8, timeout=90.0)
-                room = parse_generated_room(reply, fallback_theme=old.get("theme") or "自定义场景", room_id=room_id, previous=old)
-                review_note = ""
-                if room:
-                    preview_base = dict(room)
-                    if old.get("cabinet"):
-                        preview_base["cabinet"] = old.get("cabinet")
-                    if old.get("desk_items"):
-                        preview_base["desk_items"] = old.get("desk_items")
-                    preview_base, review_note = self._review_and_refine_room(
-                        preview_base, profile, theme_val, desc, is_renovate=True, colors=preview_colors,
-                    )
-                    room["layout"] = preview_base.get("layout")
-                    if preview_base.get("layout_supplied"):
-                        room["layout_supplied"] = True
-                self._schedule_ui(lambda: self._finish_renovate_room(
-                    room, room_id, "", allow_wardrobe_changes=allow_wardrobe_changes, review_note=review_note))
+                reply = ''
+                if not bench:
+                    fn = self.comm.remote_chat if profile.get('kind') == 'device' and callable(self.comm.remote_chat) else self.comm.chat_fn
+                    reply = fn(profile, system, msgs, max_tokens=4096, temperature=.25, timeout=90.)
+                room = (add_furniture(old, desc, reply) if local else
+                        parse_generated_room(reply, fallback_theme=theme, room_id=room_id, previous=old))
+                if not room:
+                    raise ValueError('返回格式无效')
+                room['cabinet'], room['desk_items'] = old['cabinet'], old['desk_items']
+                note = '已按钢琴位置计算并检查占地'
+                if profile:
+                    room, note = self._review_and_refine_room(room, profile, theme, desc, is_renovate=True,
+                        colors=colors, original=old, locked=local)
+                self._schedule_ui(lambda: self._finish_renovate_room(room, old, '', wardrobe, note, local))
             except Exception as exc:
-                self._schedule_ui(lambda e=exc: self._finish_renovate_room(
-                    None, room_id, str(e), allow_wardrobe_changes=allow_wardrobe_changes))
-        threading.Thread(target=work, daemon=True, name="oit-room-renovate").start()
+                self._schedule_ui(lambda e=exc: self._finish_renovate_room(None, old, str(e)))
+        threading.Thread(target=work, daemon=True, name='oit-room-renovate').start()
 
-    def _finish_renovate_room(self, room: dict | None, room_id: str, err: str,
-                               allow_wardrobe_changes: bool = False, review_note: str = ""):
+    def _finish_renovate_room(self, room, old, err, wardrobe=False, note='', local=False):
+        from comm.room_space import map_layout
+        from comm.room_renovation import changes
         self._generating_map = False
-        self._map_status_text = ""
+        self._map_status_text = ''
         if self._destroyed:
             return
-        if err or not room:
-            toast.warn(tr("装修房间失败：{err}", err=err or "返回格式无效"))
+        rid = old['id']
+        if self.store.rooms.get(rid) != old or self.store.current_room_id() != rid:
+            err = '原房间已变化，请重新预览'
+        candidate = self.store.renovation_candidate(rid, room, wardrobe) if room and not err else None
+        if not candidate:
+            toast.warn(err or '装修与已有物品或座位冲突，未更改房间')
+        elif local and any(candidate[k] != room[k] for k in candidate):
+            toast.warn('保存前布局不一致，已取消添置')
         else:
-            saved = self.store.renovate_room(room_id, room, allow_wardrobe_changes=allow_wardrobe_changes)
-            if saved:
-                msg = tr("已完成房间装修：{name}", name=saved["name"])
-                if review_note:
-                    msg += f" · {review_note}"
-                toast.info(msg)
-        self._update_busy_label(self._persona_names()); self.refresh()
+            diff = changes(old, candidate)
+            if wardrobe and candidate['wardrobe'] != old['wardrobe']:
+                diff['库存变动'] = ['衣柜']
+            view = dict(id=os.urandom(12).hex(), local=local, note=note, changes=diff,
+                        layout=map_layout(candidate['layout']))
+            self._renovation = old, candidate, view
+        self._update_busy_label(self._persona_names())
+        self.refresh()
 
     def _pick_room_review_profile(self, primary_profile: dict) -> dict | None:
         if isinstance(primary_profile, dict) and primary_profile.get("supports_vision") is not False:
@@ -1739,13 +1767,14 @@ class RoomPage(WebHostBase):
         is_renovate: bool = False,
         colors: dict | None = None,
         max_rounds: int = 2,
-        capture_fn=None,
+        capture_fn=None, original=None, locked=False,
     ) -> tuple[dict, str]:
         """渲染双视图截图并交由视觉 AI 复核；发现布局问题时自动修正并复检（最多 max_rounds 轮）。"""
         review_prof = self._pick_room_review_profile(primary_profile)
         if not review_prof:
             return room, tr("已跳过看图自检（当前模型未开启视觉）")
         cap = capture_fn or capture_room_preview
+        before_png = cap(original, colors=colors) if original else None
         fn = (
             self.comm.remote_chat
             if review_prof.get("kind") == "device" and callable(self.comm.remote_chat)
@@ -1760,12 +1789,22 @@ class RoomPage(WebHostBase):
             self._set_map_status(tr("正在截图并由 AI 自检（{i}/{n}）…", i=idx, n=rounds))
             png = cap(room, colors=colors)
             if not png:
-                return room, "" if idx == 1 else (tr("看图复检已完成") + (f"：{last_summary}" if last_summary else ""))
+                return room, '截图不可用，请手动核对预览' if original else ''
             sys_prompt, user_text = build_room_review_prompt(
                 theme, desc, room, is_renovate=is_renovate, prev_notes=prev_notes,
             )
             try:
+                if original:
+                    from comm.room_renovation import changes
+                    user_text += '\n原布局和变更：' + json.dumps([original['layout'], changes(original, room)], ensure_ascii=False)
+                    user_text += '\n检查坐面是否遮住腿顶、琴凳长边是否平行键盘、走道与新增物的朝向。'
+                    if locked:
+                        sys_prompt += '本次仅验收新增物，不评价原房间缺陷，不返回修正布局，不允许重排。'
+                    if before_png:
+                        user_text += '\n第一张为原房间，第二张为装修方案。'
                 content = ai_assist.image_content(review_prof, png, "image/png", user_text)
+                if before_png:
+                    content = ai_assist.image_content(review_prof, before_png, 'image/png', '')[:1] + content
                 reply = fn(
                     review_prof, sys_prompt, [{"role": "user", "content": content}],
                     max_tokens=4096, temperature=0.25, timeout=90.0,
@@ -1776,20 +1815,18 @@ class RoomPage(WebHostBase):
                 return room, tr("已跳过看图自检（{err}）", err=str(exc)[:36])
             review = parse_room_review(reply)
             if not review:
-                break
+                return room, '未能解析验收结果，请手动核对预览'
             last_summary = review["summary"]
-            if review["ok"]:
+            if review["ok"] and review['score'] >= 8:
                 return room, tr("看图自检通过：{msg}", msg=last_summary)
             new_raw_layout = review.get("layout")
-            if not new_raw_layout:
-                break
+            if locked or idx == rounds or not new_raw_layout:
+                return room, '看图自检未通过：' + ('；'.join(review['issues']) or last_summary)
             self._set_map_status(tr("正在按自检建议调整布局（{i}/{n}）…", i=idx, n=rounds))
             room["layout"] = normalize_layout(new_raw_layout, room)
             room["layout_supplied"] = True
             prev_notes = "；".join(review["issues"]) or last_summary
-        if last_summary:
-            return room, tr("已按看图自检微调：{msg}", msg=last_summary)
-        return room, ""
+        return room, '未完成看图自检'
 
     # ══════════════ 发送互动、回合推进与多角色回复 ══════════════
 

@@ -806,6 +806,78 @@ def check_furniture_extensions():
         assert all(c['id'] != coat for c in offered['clothes'])
 
 
+def check_room_renovation():
+    """增量装修不得重排原设施；视觉复检无权越过预览、空间及占用检查。"""
+    from copy import deepcopy
+    from comm.room_renovation import add_furniture, apply_preview, changes
+    from comm.room_objects import seat_point, menu
+    from comm.room_space import map_layout
+    from comm.comm_snapshot import visual_room
+    from comm.comm_visuals import actor_positions, compute_viewer_pov, map_anchor
+    from comm.room_perspective import furniture_direction
+    with tempfile.TemporaryDirectory() as tmp:
+        s = RoomStore(tmp)
+        rid = s.current_room_id()
+        old = deepcopy(s.current_room())
+        p = next(x for x in old['layout']['items'] if x['kind']=='piano')
+        page = object.__new__(RoomPage)
+        page.store, page.comm = s, MagicMock()
+        page.comm.main_profile.return_value = dict(protocol='openai', model='mock')
+        page.comm.chat_fn.return_value = json.dumps(dict(ok=False, score=2, issues=['错误地建议搬床'],
+            layout=dict(items=[dict(token='[床]', x=.3, y=.4)])))
+        page._destroyed = page._generating_map = False
+        page._schedule_ui = lambda fn: fn()
+        page._update_busy_label = page.refresh = MagicMock()
+        page._persona_names = page._build_web_state = lambda: {}
+        with patch('pages.room_page.ai_assist.check_profile'), patch('pages.room_page.threading.Thread') as worker, \
+                patch('pages.room_page.capture_room_preview', return_value=b'png') as shots, \
+                patch('pages.room_page.ai_assist.image_content', side_effect=lambda *a: ['png',a[-1]]):
+            worker.side_effect = lambda target, **_: SimpleNamespace(start=target)
+            page._renovate_room_async(rid, '加一个琴凳')
+            assert shots.call_count == 2 and page.comm.chat_fn.call_count == 1
+            assert page.comm.chat_fn.call_args.args[2][0]['content'][:2] == ['png','png']
+            assert old == s.current_room()
+            before, candidate, view = page._renovation
+            assert '未通过' in view['note'] and view['local']
+            assert changes(before, candidate) == {'新增':['琴凳'],'修改':[],'移除':[]}
+            assert candidate['layout']['items'][:-1] == old['layout']['items']
+            assert candidate['wardrobe'] == old['wardrobe']
+            assert page._handle_web_action(dict(type='discard_renovation', id=view['id']))['ok']
+            assert old == s.current_room() and not page._renovation
+            page._renovate_room_async(rid, '加一个琴凳')
+            assert not page._handle_web_action(dict(type='apply_renovation', id=view['id']))['ok']
+            assert page._handle_web_action(dict(type='apply_renovation', id=page._renovation[2]['id']))['ok']
+        assert apply_preview(s, before, candidate)['code'] == 'STALE_STATE'
+        s = RoomStore(tmp)
+        assert s.current_room()['layout'] == candidate['layout']
+        bench = s.current_room()['layout']['items'][-1]
+        assert furniture_direction(bench) == tuple(-v for v in furniture_direction(p))
+        assert bench['y'] == p['y'] and bench['h'] > bench['w']
+        blocks = map_layout(candidate['layout'])['items'][-1]['blocks']
+        assert all(b[5] <= blocks[-1][4] for b in blocks[:-1]) and blocks[-1][5] == .49
+        for room, prompt, reply in [(candidate, '加一个琴凳', ''), (old, '添加花架', '{}'),
+                                    (old, '添加花架', '{"add":[{"label":"花架","x":0,"y":0,"w":0.2,"h":0.2}]}')]:
+            try:
+                add_furniture(room, prompt, reply)
+            except ValueError:
+                continue
+            raise AssertionError('未拒绝重复、无效或越界的装修方案')
+        for label in ('椅子','琴凳'):
+            f = next(x for x in menu(s,'user',rid,{})['furniture'] if x['label']==label)
+            sid = next(x['id'] for x in f['slots'] if x['type']=='seat')
+            a = dict(action='walk_sit', furniture_id=f['id'], slot_id=sid)
+            assert s.move_position('user', label, beside=f['id'])
+            assert actor_positions(visual_room(s,s.current_room()), {'user':label})['user'][2]=='standing'
+            assert s.object_action(rid, 'user', a, management=True)['ok']
+            s = RoomStore(tmp)
+            room = visual_room(s, s.current_room())
+            pt = actor_positions(room, {'user':label})['user']
+            assert pt[:2] == seat_point(s,'user') == compute_viewer_pov(room, label)['eye'][:2]
+            assert map_anchor(pt, bench if label=='琴凳' else None)['z'] == (24.5 if label=='琴凳' else 22)
+            assert s.object_action(rid, 'user', dict(action='stand'))['ok']
+        assert not next(f for f in menu(s,'user',rid,{})['furniture'] if f['kind']=='piano')['slots']
+
+
 def check_object_page():
     """离线走页面入口；发送方不能代接收方同意。"""
     from comm.room_objects import menu
@@ -1082,6 +1154,7 @@ def main():
     check_room_p4()
     check_room_interactions()
     check_furniture_extensions()
+    check_room_renovation()
     check_room_objects()
     check_room_migration()
     check_dressing_layers()
