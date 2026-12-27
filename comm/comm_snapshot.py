@@ -369,16 +369,15 @@ def build_snapshot_plan(store, names, *, gaze_action=None, extra_note="", light_
         if action.get("hand") in hands:
             targets[action["hand"]] = action.get("target_id")
             hands[action["hand"]] = "reaching"
+    # 回合占用是操作约束，不是手势；随身物品也不等于手持物。
     objects = {}
-    for collection in ("clothing_locations","clothing_packages"):
-        for entry in (getattr(store, collection, {}) or {}).values():
-            if entry.get("owner") != "user" or entry.get("state") != "carried":
-                continue
-            item = entry.get("item") or entry
-            side = next((h for h in ("right","left") if hands[h] in ("free","used")), None)
-            if side:
-                hands[side] = "carrying"
-                objects[side] = item.get("name") or item.get("title") or "package"
+    for side, state in hands.items():
+        if state == "used":
+            hands[side] = "free"
+        elif state == "in_hand":
+            hands[side] = "carrying"
+            hand = store.hands_of("user")[side]
+            objects[side] = store.objects[hand["item_id"]]["name"]
     look = str(view_mode).partition(":")[2]
     if look.startswith("actor/"):
         gaze = next((a["id"] for a in actors if a["id"] == look[6:]), "")

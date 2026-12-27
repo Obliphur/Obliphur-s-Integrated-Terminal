@@ -120,6 +120,7 @@ class RoomPage(WebHostBase):
         self._snapshot_result = None
         self._snapshot_busy = False
         self._standee_busy = False
+        self._scene_ticket = self._standee_ticket = None
         self._hotspots: list[dict] = []
         self._var_volume = _StrVar("normal")
         self._room_ids: list[str] = []
@@ -376,6 +377,7 @@ class RoomPage(WebHostBase):
         furniture = {it.get("label"): it for it in room.get("layout", {}).get("items", [])}
         points = actor_positions(room, {aid: self.store.position_of(aid) for aid in occ_ids})
         occ_list = []
+        matching_standee = False
         for aid in occ_ids:
             name = names.get(aid, aid)
             is_me = (aid == "user")
@@ -398,6 +400,8 @@ class RoomPage(WebHostBase):
             pose = self._standee_pose(rid, aid, pos_tag, points[aid], furniture.get(pos_tag))
             pk = standee_pose_key(points[aid][2], pos_tag, act_tag, pose)
             ok = outfit_digest(vis_outfit)
+            if self._standee_busy and self._standee_ticket == (rid, aid, pos_tag, pk, ok, light_key, layout_sig):
+                matching_standee = True
             matched_std = vstore.match_standee(rid, aid, pk, ok, light_key, layout_sig=layout_sig, position=pos_tag) if vstore else None
             preset_match = match_outfit_preset(aid, self.store.outfit_of(aid)) if not is_me else None
             occ_list.append({
@@ -510,15 +514,16 @@ class RoomPage(WebHostBase):
             "light_key": light_key,
             "has_history": False,
         }
-        if vstore and getattr(vstore, "scenes", None):
+        sig = None
+        if self._snapshot_busy or (vstore and getattr(vstore, "scenes", None)):
             from comm.comm_snapshot import build_snapshot_plan
             plan = build_snapshot_plan(self.store, names, room=room, schedule_map=sched,
                                        light_phase=light_phase, lamp_mode=lamp_mode,
                                        aspect_ratio=snap_aspect, image_size=snap_size,
                                        profile=profile, view_mode=mode)
             sig = plan["signature"]
-            portrait_info["has_history"] = bool(vstore.latest_scene(rid, user_pos, layout_sig=sig))
-            hit_scene = vstore.match_scene(rid, light_key, sig, plan["states"])
+            portrait_info["has_history"] = bool(vstore and vstore.latest_scene(rid, user_pos, layout_sig=sig))
+            hit_scene = vstore.match_scene(rid, light_key, sig, plan["states"]) if vstore else None
             if hit_scene:
                 portrait_info.update({
                     "source": "scene",
@@ -534,8 +539,9 @@ class RoomPage(WebHostBase):
                 "view_mode": mode,
                 "poses": list(room_poses(room, user_pos)),
                 "diagram_key": self._diagram_key(room, layout_sig, light_key),
-                "busy": self._snapshot_busy,
-                "standee_busy": self._standee_busy,
+                "busy": self._snapshot_busy and getattr(self, "_scene_ticket", None) == (
+                    rid, user_pos, light_key, sig, mode, snap_aspect, snap_size),
+                "standee_busy": matching_standee,
                 "formats": {size: pair[0] for size, pair in formats.items()},
                 "result": self._snapshot_result,
                 "aspect_ratio": snap_aspect,
@@ -1078,8 +1084,6 @@ class RoomPage(WebHostBase):
                              ignore_history: bool = False, view_mode=None, draft_id="") -> dict:
         from comm.comm_snapshot import ASPECT_RATIOS, IMAGE_SIZES, build_snapshot_plan, save_room_snapshot
         from comm.comm_visuals import infer_room_light, resolve_light_key, effective_lamp_mode
-        if self._snapshot_busy:
-            return {"ok": False, "toast": tr("正在生成场景图片，请稍候…"), "warn": True, "state": self._build_web_state()}
         if not self.comm:
             return {"ok": False, "toast": tr("请先配置生图模型"), "warn": True}
         aspect = aspect_ratio if aspect_ratio in ASPECT_RATIOS else str(self.comm.cfg.get("snapshot_aspect") or "9:16")
@@ -1123,8 +1127,26 @@ class RoomPage(WebHostBase):
         base_refs = (self.comm.snapshot_refs.match_references(
             plan["names"], persona_presets=plan["presets"], max_bg=2)
             if supports_refs and hasattr(self.comm, "snapshot_refs") else [])
+        ticket = (rid, user_pos, light_key, layout_sig, view_mode, aspect, size)
+        if self._snapshot_busy and getattr(self, "_scene_ticket", None) == ticket:
+            return {"ok": False, "toast": tr("正在生成相同场景，请稍候…"), "warn": True, "state": self._build_web_state()}
+        self._scene_ticket = ticket
         self._snapshot_busy = True
-        self._notify_room_action_change()
+
+        def current():
+            if self._scene_ticket is not ticket:
+                return False
+            self._snapshot_busy = False
+            if self.store.current_room_id() != rid or self.store.position_of("user") != user_pos:
+                return False
+            now = infer_room_light()
+            light = resolve_light_key(now, self.store.current_room().get("lamp_mode") or "off")
+            if light != light_key or self._snapshot_view != (rid, user_pos, view_mode):
+                return False
+            latest = build_snapshot_plan(self.store, self._persona_names(), profile=profile,
+                                         light_phase=now, schedule_map=self._schedule_status_map(),
+                                         aspect_ratio=aspect, image_size=size, view_mode=view_mode)
+            return latest["signature"] == layout_sig and latest["states"] == actor_states_map
 
         def _worker():
             t0 = time.time()
@@ -1178,33 +1200,40 @@ class RoomPage(WebHostBase):
                     aspect_ratio=aspect, image_size=size,
                     timeout=300.0,
                 )
-                fname = ""
-                if vstore:
-                    saved = vstore.save_scene(
-                        rid, user_pos, light_key, raw, mime,
-                        caption=caption, actor_ids=list(actor_states_map),
-                        layout_sig=layout_sig, actor_states=actor_states_map,
-                    )
-                    fname = saved.get("file") or ""
-                else:
-                    fname = save_room_snapshot(self.data_dir, raw, mime)
-                if hasattr(self.comm, "log"):
-                    self.comm.log(f"SNAPSHOT ok {time.time() - t0:.1f}s bytes={len(raw)} file={fname}")
             except Exception as exc:
                 err_msg = str(exc)
                 if hasattr(self.comm, "log"):
                     self.comm.log(f"SNAPSHOT err {time.time() - t0:.1f}s: {err_msg}")
                 def _on_err():
-                    self._snapshot_busy = False
-                    self.store.append_log(rid, "sys", "系统", ["user"], "sys",
-                                          tr("场景生成失败：{err}", err=err_msg))
+                    if not current():
+                        self.refresh()
+                        return
                     toast.warn(tr("场景生成失败：{err}", err=err_msg))
                     self.refresh()
                 self._call_on_ui(_on_err)
                 return
 
             def _on_ok():
-                self._snapshot_busy = False
+                if not current():
+                    self.refresh()
+                    return
+                try:
+                    fname = ""
+                    if vstore:
+                        saved = vstore.save_scene(
+                            rid, user_pos, light_key, raw, mime,
+                            caption=caption, actor_ids=list(actor_states_map),
+                            layout_sig=layout_sig, actor_states=actor_states_map,
+                        )
+                        fname = saved.get("file") or ""
+                    else:
+                        fname = save_room_snapshot(self.data_dir, raw, mime)
+                    if hasattr(self.comm, "log"):
+                        self.comm.log(f"SNAPSHOT ok {time.time() - t0:.1f}s bytes={len(raw)} file={fname}")
+                except Exception as exc:
+                    toast.warn(tr("场景保存失败：{err}", err=str(exc)))
+                    self.refresh()
+                    return
                 self._snapshot_result = {"draft_id": draft_id, "file": fname, "path": "/api/visual/scene/" if vstore else "/api/snapshot/"}
                 toast.success(tr("场景已生成"))
                 self.refresh()
@@ -1222,8 +1251,6 @@ class RoomPage(WebHostBase):
             infer_room_light, outfit_digest, parse_standee_offset, standee_pose_key,
             remove_standee_background, resolve_light_key, room_layout_digest,
         )
-        if self._standee_busy:
-            return {"ok": False, "toast": tr("正在生成立牌，请稍候…"), "warn": True, "state": self._build_web_state()}
         if not self.comm:
             return {"ok": False, "toast": tr("请先配置生图模型"), "warn": True}
         rid = self.store.current_room_id()
@@ -1278,8 +1305,28 @@ class RoomPage(WebHostBase):
         if diagram_key != self._diagram_key(room, layout_sig, light_key):
             room_layout_png = ""
         provided_shot = self._decode_data_url_png(room_layout_png)
+        ticket = (rid, target_id, target_pos, pk, ok, light_key, layout_sig)
+        if self._standee_busy and getattr(self, "_standee_ticket", None) == ticket:
+            return {"ok": False, "toast": tr("正在生成相同立牌，请稍候…"), "warn": True, "state": self._build_web_state()}
+        self._standee_ticket = ticket
         self._standee_busy = True
-        self._notify_room_action_change()
+
+        def current():
+            if self._standee_ticket is not ticket:
+                return False
+            self._standee_busy = False
+            if self.store.current_room_id() != rid or self.store.occupants.get(target_id) != rid:
+                return False
+            live = self.store.current_room()
+            now = resolve_light_key(infer_room_light(), live.get("lamp_mode") or "off")
+            if (light_key != now or self.store.position_of(target_id) != target_pos
+                    or room_layout_digest(live) != layout_sig or outfit_digest(self.store.visible_outfit(target_id)) != ok):
+                return False
+            live_point = actor_positions(live, {a: self.store.position_of(a) for a in self.store.occupants_in(rid)})[target_id]
+            activity = "" if target_id == "user" else self.store.activity_label(
+                target_id, schedule_kind=self._schedule_status_map().get(target_id, ""))
+            current_pose = self._standee_pose(rid, target_id, target_pos, live_point, furniture.get(target_pos))
+            return standee_pose_key(live_point[2], target_pos, activity, current_pose) == pk
 
         def _worker():
             t0 = time.time()
@@ -1335,29 +1382,36 @@ class RoomPage(WebHostBase):
                     except Exception:
                         pass
 
-                if vstore:
-                    vstore.save_standee(
-                        rid, target_id, target_pos, pk, ok, light_key,
-                        cut_bytes, final_mime, offset=offset, cutout=did_cutout,
-                        layout_sig=layout_sig,
-                    )
-                if hasattr(self.comm, "log"):
-                    self.comm.log(f"STANDEE ok {tname} {time.time() - t0:.1f}s cutout={did_cutout} offset={offset} extra_len={len(extra_note)} prompt_len={len(prompt)}")
             except Exception as exc:
                 err_msg = str(exc)
                 if hasattr(self.comm, "log"):
                     self.comm.log(f"STANDEE err {tname} {time.time() - t0:.1f}s: {err_msg}")
                 def _on_err():
-                    self._standee_busy = False
-                    self.store.append_log(rid, "sys", "系统", ["user"], "sys",
-                                          tr("立牌生成失败：{err}", err=err_msg))
+                    if not current():
+                        self.refresh()
+                        return
                     toast.warn(tr("立牌生成失败：{err}", err=err_msg))
                     self.refresh()
                 self._call_on_ui(_on_err)
                 return
 
             def _on_ok():
-                self._standee_busy = False
+                if not current():
+                    self.refresh()
+                    return
+                try:
+                    if vstore:
+                        vstore.save_standee(
+                            rid, target_id, target_pos, pk, ok, light_key,
+                            cut_bytes, final_mime, offset=offset, cutout=did_cutout,
+                            layout_sig=layout_sig,
+                        )
+                    if hasattr(self.comm, "log"):
+                        self.comm.log(f"STANDEE ok {tname} {time.time() - t0:.1f}s cutout={did_cutout} offset={offset} extra_len={len(extra_note)} prompt_len={len(prompt)}")
+                except Exception as exc:
+                    toast.warn(tr("立牌保存失败：{err}", err=str(exc)))
+                    self.refresh()
+                    return
                 if offset["reason"] == "默认支撑面定位":
                     toast.warn(tr("已为 {n} 生成立牌，未能验证姿势，已使用默认位置", n=tname))
                 else:

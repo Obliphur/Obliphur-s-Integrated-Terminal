@@ -750,7 +750,7 @@ def _complete_space(items, previous=()):
     return items
 
 
-def normalize_layout(raw_layout, room: dict) -> dict:
+def normalize_layout(raw_layout, room: dict, *, persisted=False) -> dict:
     """校验并补全平台无关 2D layout；缺失或全部非法时回退自动派生。"""
     from .room_materials import palette
     derived = derive_room_layout(room)
@@ -839,7 +839,9 @@ def normalize_layout(raw_layout, room: dict) -> dict:
         if tok not in seen_tokens:
             clean_items.append(copy.deepcopy(item))
             seen_tokens.add(tok)
-    _relax_floor_items(clean_items)
+    # 只在创建或装修时排布；已落盘的坐标再松弛会使每次重载的镜头漂移。
+    if not persisted:
+        _relax_floor_items(clean_items)
     for it in clean_items:
         it["x"] = round(float(it["x"]), 3)
         it["y"] = round(float(it["y"]), 3)
@@ -894,7 +896,7 @@ def _infer_action(label: str) -> str:
     return "custom"
 
 
-def normalize_room(raw: dict) -> dict:
+def normalize_room(raw: dict, *, persisted=False) -> dict:
     """校验并补全房间对象（含等宽对齐、房主、公共属性、钥匙列表与内部反锁状态）。"""
     rid = str(raw.get("id") or "").strip() or f"room_{uuid.uuid4().hex[:8]}"
     name = str(raw.get("name") or "未命名房间").strip()[:40]
@@ -1061,7 +1063,7 @@ def normalize_room(raw: dict) -> dict:
         "ascii_map": clean_lines,
         "facilities": normalized_facilities,
     }
-    resolved_layout = normalize_layout(raw.get("layout"), temp_for_layout)
+    resolved_layout = normalize_layout(raw.get("layout"), temp_for_layout, persisted=persisted)
 
     raw_lamp = str(raw.get("lamp_mode") or "off").strip().lower()
     lamp_mode = raw_lamp if raw_lamp in ("off", "lamp", "ceiling") else "off"
@@ -1602,7 +1604,7 @@ class RoomStore(PackageMixin):
                             continue
                         raw = dict(raw)
                         raw.setdefault("id", rid)
-                        norm = normalize_room(raw)
+                        norm = normalize_room(raw, persisted=True)
                         self.rooms[norm["id"]] = norm
                     occ = data.get("occupants") or {}
                     if isinstance(occ, dict):

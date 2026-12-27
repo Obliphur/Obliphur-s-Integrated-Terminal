@@ -526,8 +526,77 @@ def check_actor_receipt():
         assert s.objects['here']['location']['holder'] == 'user'
 
 
+def check_async_render():
+    """T18：两套穿着倒序返回。旧图不得先入缓存再靠界面过滤。"""
+    from comm.comm_visuals import RoomVisualStore, _encode_png_rgba
+    from comm.comm_snapshot import build_snapshot_plan
+    import numpy as np
+    with tempfile.TemporaryDirectory() as tmp:
+        s = RoomStore(tmp)
+        s.sync_personas([])
+        s.positions['user'] = '椅子'
+        page = object.__new__(RoomPage)
+        page.store = s
+        page.comm = MagicMock()
+        page.comm.cfg = {'snapshot_aspect': '9:16'}
+        profile = {'protocol': 'openai', 'model': 'offline'}
+        page.comm.ai.task_profile.return_value = profile
+        page.comm.visual_store = vs = RoomVisualStore(tmp)
+        page._snapshot_busy = page._standee_busy = page._destroyed = False
+        page._schedule_status_map = lambda: {}
+        page._persona_names = lambda: {'user': '我'}
+        page._build_web_state = lambda: {}
+        page._notify_room_action_change = MagicMock()
+        page.refresh = MagicMock()
+        page._call_on_ui = lambda fn: fn()
+        red = _encode_png_rgba(np.full((16, 12, 4), [220, 20, 10, 255], dtype=np.uint8))
+        blue = _encode_png_rgba(np.full((16, 12, 4), [10, 40, 230, 255], dtype=np.uint8))
+        with patch('pages.room_page.threading.Thread') as thread, patch('pages.room_page.toast.success'), \
+                patch('pages.room_page.toast.warn'), patch('comm.comm_visuals.infer_room_light', return_value='day'), \
+                patch('pages.room_page.capture_room_preview', return_value=b''), \
+                patch('ai_assist.image_reference_capable', return_value=False), \
+                patch('ai_assist.generate_image', return_value=(red, 'image/png')) as gen:
+            def start(tag):
+                assert page._start_room_snapshot(view_mode='sit:down', draft_id=tag)['ok']
+                scene = thread.call_args.kwargs['target']
+                assert page._start_generate_standee('user')['ok']
+                return scene, thread.call_args.kwargs['target']
+
+            assert not s.apply_wardrobe_outfit('my_home', 'user', 'preset_knight_daily')
+            first = start('first')
+            assert not page._start_room_snapshot(view_mode='sit:down')['ok']
+            assert not page._start_generate_standee('user')['ok']
+            assert not s.apply_wardrobe_outfit('my_home', 'user', 'preset_navigator_daily')
+            second = start('second')
+            for callback in second:
+                callback()
+            assert page._snapshot_result['draft_id'] == 'second'
+            gen.return_value = blue, 'image/png'
+            for callback in first:
+                callback()
+            assert page._snapshot_result['draft_id'] == 'second'
+            assert not page._snapshot_busy and not page._standee_busy
+            assert len(vs.scenes) == len(vs.standees) == 1
+            assert not page._notify_room_action_change.called
+            stale = start('third')
+            assert not s.apply_wardrobe_outfit('my_home', 'user', 'preset_default')
+            for callback in stale:
+                callback()
+            assert len(vs.scenes) == len(vs.standees) == 1 and page._snapshot_result['draft_id'] == 'second'
+            assert not s.apply_wardrobe_outfit('my_home', 'user', 'preset_navigator_daily')
+            restored = RoomStore(tmp)
+            cache = RoomVisualStore(tmp)
+            plan = build_snapshot_plan(restored, page._persona_names(), light_phase='day', profile=profile,
+                                       view_mode='sit:down')
+            hit = cache.match_scene('my_home', 'day', plan['signature'], plan['states'])
+            assert hit and hit['file'] == page._snapshot_result['file']
+            with open(cache.file_path('scene', hit['file']), 'rb') as f:
+                assert f.read() == red
+
+
 def main():
     check_room_navigation()
+    check_async_render()
     check_actor_receipt()
     check_object_page()
     check_room_objects()
@@ -2945,10 +3014,17 @@ def main():
             assert "Image 1" in generate.call_args.args[1]
             assert _decode_png_rgba(attached[0][0]).shape == (864, 576, 4)
             assert "Claudia" not in generate.call_args.args[1] and "床" not in generate.call_args.args[1]
-            assert vs.scenes[-1]["position"] == "椅子" and vs.scenes[-1]["layout_sig"].startswith("pov5-")
-            assert set(vs.scenes[-1]["actor_states"]) == {"user"}
+            # 移到床后，旧镜头即使已返回也不得落盘；回椅子后重新生成。
+            count_before = len(vs.scenes)
+            scene_page._call_on_ui.call_args.args[0]()
+            assert len(vs.scenes) == count_before and not scene_page._snapshot_busy
+            vroom.positions["user"] = "椅子"
+            assert RoomPage._start_room_snapshot(scene_page, draft_id="draft-1")["ok"]
+            thread.call_args.kwargs["target"]()
             with room_patch("pages.room_page.toast.success"):
                 scene_page._call_on_ui.call_args.args[0]()
+            assert vs.scenes[-1]["position"] == "椅子" and vs.scenes[-1]["layout_sig"].startswith("pov5-")
+            assert set(vs.scenes[-1]["actor_states"]) == {"user"}
             assert scene_page._snapshot_result == {"draft_id": "draft-1", "file": vs.scenes[-1]["file"], "path": "/api/visual/scene/"}
             assert not scene_page._snapshot_busy
             vroom.positions["user"] = "椅子"
