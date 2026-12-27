@@ -2476,6 +2476,67 @@ def main():
             vroom.positions["user"] = "椅子"
             chair = plan()["prompt"]
             assert "forearm sleeve" in chair and "trouser leg" not in chair
+        # 姿态、视线、物品支撑和动作缓存的组合回归。
+        from comm.comm_room import build_map_generation_prompt
+        from comm.room_space import PROTOCOL, map_layout, normalize_space
+        from comm.comm_visuals import placed_geometry, room_poses
+        assert PROTOCOL in build_map_generation_prompt("客厅", "躺椅")[0]
+        assert PROTOCOL in build_room_review_prompt("客厅", "躺椅", lounge)[0]
+        viewer = {"outfit": worn, "hands": {}}
+        bedroom = vroom.rooms["my_home"]
+        sit = compute_viewer_pov(bedroom, "床", view_mode="sit")
+        down = compute_viewer_pov(bedroom, "床", [{"id":"a","position":"钢琴"}], "a", view_mode="sit:down")
+        assert sit["eye"] == down["eye"] and down["pitch"] == 68 and not down["reclining"]
+        for location, room, z in (("床",bedroom,.55), ("长沙发",lounge,.47), ("门边",lounge,0)):
+            drops = [{"position":location,"id":"coat"}]
+            entry = placed_geometry(room,drops)[0]
+            assert entry["base"] == z
+            shot = compute_viewer_pov(room,location,viewer=viewer,aspect_ratio="9:16",
+                                      dropped=drops,view_mode="auto:drop/coat")
+            assert shot["drops"], location
+        for pos in ("房间中央","门边","窗户"):
+            signatures = set()
+            with room_patch.dict(vroom.positions, {"user":pos}):
+                for state in ("free","reaching","holding"):
+                    with room_patch.object(vroom,"hand_state",return_value=state):
+                        scene = plan(gaze_action={})
+                        signatures.add(scene["signature"])
+                        if state != "free":
+                            assert "right hand ("+state in scene["prompt"], pos
+            assert len(signatures) == 3
+        rng = random.Random(166)
+        fixture = {"id":"new", "facilities":[{"token":"[月牙舱]","label":"月牙舱","action":"position"}],
+                   "ascii_map":["[月牙舱]"]}
+        for n in range(48):
+            role = ("seat","bed","table","block")[n%4]
+            spec = {"geometry":role, "surface":rng.uniform(.35,.65), "capacity":2,
+                    "material":"fabric", "poses":["sit","lean","recline","lie"]}
+            it = dict(token="[月牙舱]", kind="custom", x=.5,y=.5, w=.36,h=.32,
+                      rot=rng.choice([0,90,180,270]), space=spec)
+            layout = normalize_layout({"items":[it]},fixture)
+            room = dict(fixture, layout=layout)
+            assert normalize_layout(layout,room)["items"][0]["space"] == layout["items"][0]["space"]
+            assert map_layout(layout)["items"][0]["blocks"]
+            options = room_poses(room,"月牙舱")
+            assert bool(options) == (role in ("seat","bed"))
+            mode = rng.choice(options or ["auto"])+":"+rng.choice(["auto","down","left","up","right"])
+            pov = compute_viewer_pov(room,"月牙舱",[{"id":"a","position":"月牙舱"}],
+                                     aspect_ratio=rng.choice(["9:16","16:9","1:1"]), viewer=viewer,view_mode=mode)
+            assert pov["pose"] == (mode.split(":")[0] if options else "stand")
+            assert pov["perspective"][1]
+        from comm.comm_room import parse_generated_room as parse_space_room
+        import json as space_json
+        raw = dict(fixture, layout={"items":[dict(it,space={"geometry":"seat","capacity":2,"surface":.62})]})
+        initial = parse_space_room(space_json.dumps(raw,ensure_ascii=False))
+        del raw["layout"]["items"][0]["space"]
+        renovated = parse_space_room(space_json.dumps(raw,ensure_ascii=False),previous=initial)
+        assert renovated["layout"]["items"][0]["space"]["surface"] == .62
+        points = actor_positions(renovated,{"user":"月牙舱","a":"月牙舱","b":"月牙舱"})
+        assert points["a"][2] == "sofa" and points["b"][2] == "standing"
+        assert len(set(points.values())) == 3
+        invalid = normalize_space({"label":"秋千"}, {"poses":[{}],"surface":"NaN","capacity":-1})
+        assert invalid["surface"] == .47 and invalid["capacity"] == 1 and invalid["poses"] == ["sit"]
+        assert 'id="snapPose"' in _ROOM_HTML and "drop/" in _ROOM_HTML
         assert 'id="snapView"' in _ROOM_HTML
         assert "openFreshRedrawModal" in _ROOM_HTML
         assert 'typeof b.onClick === "function" ? b.onClick : closeModal' in _ROOM_HTML

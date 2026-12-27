@@ -832,7 +832,17 @@ SCENE_JS = r"""
     const white = { top: pal.whiteTop, left: pal.whiteLeft, right: pal.whiteRight };
     let labelPt = iso(b.cx, b.cy, 62);
 
-    if (kind === "wardrobe") {
+    if (it.blocks && it.blocks.length) {
+      const angle = ({north:0, south:180, east:90, west:270})[it.wall] ?? rot;
+      for (let [u,v,a,c,low,high] of it.blocks) {
+        if (angle === 90) [u,v,a,c] = [1-c,1-a,u,v];
+        if (angle === 180) [u,v,a,c] = [1-v,1-u,1-c,1-a];
+        if (angle === 270) [u,v,a,c] = [a,c,1-v,1-u];
+        drawIsoBox(g,b.x0+it.w*u,b.y0+it.h*a,b.x0+it.w*v,b.y0+it.h*c,low*50,high*50,
+          {top:it.tint,left:wood.left,right:wood.right},pal,{outline:true});
+      }
+      labelPt = iso(b.cx,b.cy,it.space.height*50+12);
+    } else if (kind === "wardrobe") {
       drawIsoFloorShadow(g, b.x0, b.y0, b.x1, b.y1, 0.015, pal);
       drawIsoBox(g, b.x0, b.y0, b.x1, b.y1, 0, 96, wood, pal, { outline: true });
       drawIsoBox(g, b.x0 - 0.008, b.y0 - 0.006, b.x1 + 0.008, b.y1 + 0.008, 94, 101, woodD, pal, { sw: 0.8 });
@@ -1414,7 +1424,7 @@ SCENE_JS = r"""
       const dropPos = resolvePositions(dropped, layoutItems, d => d.position || "房间中央");
       for (const item of dropped) {
         const pt = dropPos.get(item) || { x: 0.5, y: 0.56 };
-        const p = proj(Math.max(0.12, pt.x - 0.12), Math.min(0.88, pt.y + 0.09), 4);
+        const p = item.anchor ? proj(item.anchor.x,item.anchor.y,item.anchor.z) : proj(pt.x,pt.y,4);
         const cg = el("g", { class: "rs-dropped", style: `transform: translate(${p[0].toFixed(1)}px, ${p[1].toFixed(1)}px)` }, dg);
         el("ellipse", { cx: 0, cy: 5, rx: 11, ry: 5, fill: pal.shadowSoft }, cg);
         el("rect", { x: -10, y: -4, width: 20, height: 10, rx: 3.5, fill: pal.gold, stroke: pal.dark ? "#1b2029" : "#ffffff", "stroke-width": 1.2 }, cg);

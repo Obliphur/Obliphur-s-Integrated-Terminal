@@ -1,0 +1,114 @@
+"""房间空间约定。平面坐标按房间归一化，高度与尺寸偏移用米。"""
+import math
+
+HEIGHTS = {"wardrobe": 2.1, "bookshelf": 1.85, "cabinet": .82, "piano": 1.25,
+           "desk": .76, "table": .48, "chair": .88, "bed": .55, "sofa": .86,
+           "door": 2.15, "window": 2.12, "board": 1.72}
+SURFACES = {"chair": .495, "sofa": .47, "bed": .55, "desk": .76, "table": .48,
+            "cabinet": .82, "piano": 1.25}
+POSES = {"bed": ("lie", "sit", "recline"), "sofa": ("sit", "lean"),
+         "chair": ("sit",), "piano": ("sit",)}
+MATERIALS = {"wood": 0xB68660, "fabric": 0x7390A7, "metal": 0x929AA0, "stone": 0xACABA3}
+PROTOCOL = """
+每件设施可含 rot（正面朝南为0，朝西90，朝北180，朝东270）。新型家具使用 kind=custom，并在该 layout.items 元素内加
+"space":{"geometry":"seat","height":1.05,"surface":0.46,"poses":["sit","lean","recline"],"capacity":1,"material":"fabric","collision":true,"anchor":[0.5,0.5]}。
+geometry 选 seat、bed、table、block。height 为总高，surface 为水平支撑面离地高度，单位米。
+poses 依用途选 sit 坐、lean 倚靠、recline 半躺、lie 平躺，首项为默认；仅长床面可平躺，桌面和普通物件用空列表。
+anchor 是占地内横纵比例的交互点。材质选 wood、fabric、stone、metal。保留已有设施的 space 参数。"""
+
+
+def number(value, default, low, high):
+    try:
+        n = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return round(max(low, min(n, high)), 3) if math.isfinite(n) else default
+
+
+def normalize_space(item, raw=None):
+    raw = raw if isinstance(raw, dict) else {}
+    name = str(item.get("label") or "")
+    role = str(raw.get("geometry") or "")
+    if role not in ("seat", "bed", "table", "block"):
+        role = ("bed" if any(k in name for k in ("床", "卧榻")) else
+                "seat" if any(k in name for k in ("椅", "凳", "沙发", "秋千", "座", "坐垫")) else
+                "table" if any(k in name for k in ("桌", "台", "几")) else "block")
+    seat = role in ("bed", "seat")
+    z = number(raw.get("surface"), {"bed": .55, "seat": .47, "table": .76, "block": .9}[role],
+               .15, .85 if seat else 2.3)
+    height = number(raw.get("height"), max(z, 1.) if seat else z, z, 2.6)
+    if not seat:
+        z = height
+    choices = raw.get("poses")
+    allowed = ["sit", "lean", "recline"]
+    if role == "bed" and max(item.get("w", 0), item.get("h", 0)) >= .3:
+        allowed.append("lie")
+    poses = list(dict.fromkeys(p for p in choices[:8] if p in allowed)) if isinstance(choices, list) else []
+    anchor = raw.get("anchor")
+    if not isinstance(anchor, list) or len(anchor) != 2:
+        anchor = [.5, .5]
+    material = str(raw.get("material") or "")
+    return dict(geometry=role, height=height, surface=z, poses=(poses or [allowed[-1] if "lie" in allowed else "sit"]) if seat else [],
+                capacity=int(number(raw.get("capacity"), 1, 1, 6)), collision=raw.get("collision") is not False,
+                material=material if material in MATERIALS else ("fabric" if seat else "wood"),
+                anchor=[number(v, .5, .25, .75) for v in anchor])
+
+
+def spatial_item(item):
+    """为旧布局和新家具提供同一套投影语义，原始设施及其点击动作保持不变。"""
+    k = item.get("kind")
+    if k != "custom":
+        return item
+    spec = normalize_space(item, item.get("space"))
+    role = spec["geometry"]
+    kind = {"bed": "bed", "seat": "sofa" if spec["capacity"] > 1 else "chair",
+            "table": "table", "block": "custom"}[role]
+    return dict(item, kind=kind, space=spec)
+
+
+def surface(item):
+    return item.get("space", {}).get("surface", SURFACES.get(item.get("kind"), 0.))
+
+
+def height(item):
+    return item.get("space", {}).get("height", HEIGHTS.get(item.get("kind"), 1.))
+
+
+def poses(item):
+    return item.get("space", {}).get("poses", POSES.get(item.get("kind"), ()))
+
+
+def blocks(spec):
+    """局部盒体，前四项为平面边界，后两项为离地高度。"""
+    role, z, top = spec["geometry"], spec["surface"], spec["height"]
+    if role == "block":
+        return [[0, 1, 0, 1, 0, top]]
+    boxes = [[0, 1, 0, 1, max(0, z-.09), z]]
+    if role == "bed":
+        boxes.append([.04,.96,.04,.96,0,z-.09])
+    else:
+        boxes.extend([u,u+.08,v,v+.08,0,z-.09] for u in (.04,.88) for v in (.04,.88))
+    if top > z:
+        boxes.append([0,1,0,.1,z,top])
+    return boxes
+
+
+def choice(item, mode):
+    options = poses(item)
+    pose, _, look = str(mode or "auto").partition(":")
+    if pose in ("down", "up", "left", "right"):
+        look, pose = pose, "auto"
+    if pose not in options:
+        pose = options[0] if options else "stand"
+    return pose, look or "auto"
+
+
+def map_layout(layout):
+    """等距图复用与第一人称相同的局部几何。"""
+    result = []
+    for it in layout.get("items", []):
+        if it.get("kind") == "custom":
+            spec = normalize_space(it, it.get("space"))
+            it = dict(it, space=spec, blocks=blocks(spec), tint=f"#{MATERIALS[spec['material']]:06x}")
+        result.append(it)
+    return dict(layout, items=result)

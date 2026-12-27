@@ -69,9 +69,16 @@ def viewer_parts(camera, axis, kind, reclining, viewer):
 
     seated = kind in ("chair","bed","sofa","piano")
     hip = .57 if kind == "bed" else .50 if seated else .91
+    lift = viewer.get("lift", 0.)
+    hip += lift
+    lean = {"lean": .09, "recline": .18}.get(viewer.get("pose"), 0.)
     if jacket:
         torso = [(0,.04,.625,.17,.083),(0,.32,.63,.18,.085),(0,.56,.622,.16,.074)] if reclining else [
             (0,-.105,hip,.17,.13),(0,-.119,eye-.29,.18,.132),(0,-.115,eye-.18,.19,.11)]
+        if reclining:
+            torso = [(x,d,z+lift,r,h) for x,d,z,r,h in torso]
+        elif lean:
+            torso = [(x,d+lean*(2-i),z,r,h) for i,(x,d,z,r,h) in enumerate(torso)]
         limb("top", "own clothed torso: "+jacket, _tone(jacket,0x586577), torso)
 
     for side, sign in (("left",-1),("right",1)):
@@ -87,11 +94,17 @@ def viewer_parts(camera, axis, kind, reclining, viewer):
             else:
                 leg = [(.092,-.023,.97,.092,.09),(.112,.063,.51,.072,.072),(.12,.045,.105,.056,.065)]
                 foot_d, foot_z = .08,.065
+            if reclining:
+                leg = [(x,d,z+lift,r,h) for x,d,z,r,h in leg]
+                foot_z += lift
+            elif lean:
+                leg = [(x,d+lean,z,r,h) for x,d,z,r,h in leg]
+                foot_d += lean
             limb(side+"Leg", side+" trouser leg: "+pants, _tone(pants,0x464958),
                  [(sign*x,d,z,r,h) for x,d,z,r,h in leg])
             if seated and not reclining:
                 limb(side+"Shin", side+" lower leg: "+pants, _tone(pants,0x464958),
-                     [(sign*.12,.415,hip+.04,.068,.066),(sign*.12,.385,.115,.053,.055)])
+                     [(sign*.12,.415+lean,hip+.04,.068,.066),(sign*.12,.385+lean,.115,.053,.055)])
             if shoes:
                 limb(side+"Foot", side+" foot: "+shoes, _tone(shoes,0x533B34),
                      [(sign*.12,foot_d-.095,foot_z,.055,.057),
@@ -111,9 +124,20 @@ def viewer_parts(camera, axis, kind, reclining, viewer):
             elbow, wrist_pos, tip = (.21,.103,1.07),(.15,.342,.978),(.103,.49,.921)
         else:
             elbow, wrist_pos, tip = (.225,0,1.067),(.221,.047,.802),(.2,.067,.628)
-        if state in ("holding","held","reaching"):
-            wrist_pos = (.19,wrist_pos[1]+.04,wrist_pos[2]+.1)
-            tip = (.18,tip[1]+.03,tip[2]+.115)
+        if reclining:
+            elbow, wrist_pos, tip = [(x,d,z+lift) for x,d,z in (elbow,wrist_pos,tip)]
+        if state in ("holding","held","reaching","carrying"):
+            lateral = viewer.get("offsets", {}).get(side, 0.)
+            reach = .62 if state == "reaching" else .54
+            x = .095 + sign*.13*lateral
+            z = eye - (.18 if reclining else .27 if state == "reaching" else .32)
+            elbow = (.21,.22,eye-.40 if not reclining else eye-.24)
+            wrist_pos = (x+.035,reach-.16,z-.045)
+            tip = (x,reach,z)
+            if state == "carrying":
+                name = viewer.get("objects", {}).get(side,"item")
+                limb(side+"Object",side+" hand carries "+name,0x64748B,
+                     [(sign*x,reach-.09,z-.07,.092,.085),(sign*x,reach+.045,z-.09,.09,.085)])
 
         def interp(a, b, t, radius, thick):
             x,d,z = (v+(w-v)*t for v,w in zip(a,b))

@@ -217,7 +217,11 @@ def build_parts(boxes, items, layout, desk_items, actor_seats):
                 u0,u1,v0,v1 = v0,v1,1-u1,1-u0
             add((l+(r-l)*u0,l+(r-l)*u1,t+(b-t)*v0,t+(b-t)*v1,z0,z1), color, material)
 
-        if key.startswith("book"):
+        if it.get("space"):
+            from .room_space import blocks, MATERIALS
+            for block in blocks(it["space"]):
+                box(*block, MATERIALS[it["space"]["material"]])
+        elif key.startswith("book"):
             box(0,1,0,1,.761,.77,edge)
             for u in (.012,.508):
                 box(u,u+.48,.015,.985,.77,.788,ivory)
@@ -233,8 +237,8 @@ def build_parts(boxes, items, layout, desk_items, actor_seats):
             box(0,1,0,1,1.1,1.21,ivory,"light")
             box(.12,.88,.12,.88,1.21,1.28,ivory,"light")
         elif key.startswith("d"):
-            box(.03,.9,.02,.85,0,.052,cloth)
-            box(.28,.96,.14,.74,.052,.09,0x52677B)
+            box(.03,.9,.02,.85,base,base+.052,cloth)
+            box(.28,.96,.14,.74,base+.052,top,0x52677B)
         elif key.startswith("a"):
             # 单色人物占位，头肩、躯干及腿部分层，不嵌入头像、姓名或界面标记。
             marker = 0x88ABB2
@@ -248,14 +252,19 @@ def build_parts(boxes, items, layout, desk_items, actor_seats):
                 w, h = seat["w"]*m, seat["h"]*m
                 l,r = seat["x"]*m-w/2,seat["x"]*m+w/2
                 t,b = seat["y"]*m-h/2,seat["y"]*m+h/2
-                box(.42,.58,.09,.22,.62,.82,marker)
-                box(.34,.66,.22,.56,.56,.75,marker)
+                lift = seat.get("space", {}).get("surface", .55)-.55
+                box(.42,.58,.09,.22,.62+lift,.82+lift,marker)
+                box(.34,.66,.22,.56,.56+lift,.75+lift,marker)
                 for x in (.365,.51):
-                    box(x,x+.125,.56,.94,.55,.68,marker)
+                    box(x,x+.125,.56,.94,.55+lift,.68+lift,marker)
                 continue
             hip = {"bed": .565, "chair": .49, "sofa": .47, "piano": .48}.get(seat_kind, .89)
             if seat_kind == "bed":
                 top = 1.32
+            seated = hip < .7
+            if seated and seat.get("space"):
+                top += seat["space"]["surface"]-hip
+                hip = seat["space"]["surface"]
             box(.17,.83,.22,.78,hip,top-.27,marker)
             box(.02,.98,.26,.74,top-.42,top-.26,marker)
             box(.4,.6,.4,.6,top-.26,top-.18,marker)
@@ -267,7 +276,7 @@ def build_parts(boxes, items, layout, desk_items, actor_seats):
             for x in (.2,.53):
                 if seat_kind == "bed":
                     box(x,x+.27,.38,2.22,hip,hip+.13,marker)
-                elif hip < .7:
+                elif seated:
                     box(x,x+.27,.32,1.52,hip,hip+.13,marker)
                     box(x,x+.27,1.25,1.52,0,hip,marker)
                 else:

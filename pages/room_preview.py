@@ -12,6 +12,7 @@ import uuid
 
 import config
 import tempstore
+from comm.room_space import map_layout
 from .room_scene import SCENE_CSS, SCENE_JS
 
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
@@ -77,7 +78,7 @@ def build_preview_html(room: dict, colors: dict | None = None, light: str = "", 
             "ambience": amb,
             "locked_inside": bool(room.get("locked_inside")),
         },
-        "layout": room.get("layout") or {"version": 1, "ratio": 1.32, "style": "room", "floor_tone": "wood", "items": []},
+        "layout": map_layout(room["layout"]) if room.get("layout") else {"version": 1, "ratio": 1.32, "style": "room", "floor_tone": "wood", "items": []},
         "hotspots": [],
         "doors": [],
         "desk_items": list(room.get("desk_items") or []),
