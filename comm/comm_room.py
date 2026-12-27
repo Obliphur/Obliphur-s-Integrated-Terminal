@@ -3041,7 +3041,7 @@ class RoomStore(PackageMixin):
         if hand not in ("left", "right"):
             return "当前没有可用的手。"
         state = self.hand_state(actor_id, hand)
-        if state in ("bound", "held"):
+        if state != "free":
             return "这只手当前无法行动"
         if any(action.get("hand") == hand for action in self.pending_of(actor_id)):
             return "这只手已有待发送的互动动作"
@@ -3087,7 +3087,6 @@ class RoomStore(PackageMixin):
         actor_name = self.name_map.get(actor_id, actor_id)
         self.append_log(room_id, "sys", "系统", ["all"], "sys",
                         f"{actor_name}调整了{target_name}的{item_name}：{change}。")
-        self._detach_hand(actor_id, hand)
         self._set_hand(actor_id, hand, "used", f"整理{target_name}的{item_name}")
         self.save()
         return ""
@@ -3107,7 +3106,7 @@ class RoomStore(PackageMixin):
         if hand not in ("left", "right"):
             return "当前没有可用的手。"
         state = self.hand_state(actor_id, hand)
-        if state in ("bound", "held"):
+        if state != "free":
             return "这只手当前无法行动"
         if any(action.get("hand") == hand for action in self.pending_of(actor_id)):
             return "这只手已有待发送的互动动作"
@@ -3133,7 +3132,6 @@ class RoomStore(PackageMixin):
         actor_name = self.name_map.get(actor_id, actor_id)
         self.append_log(room_id, "sys", "系统", ["all"], "sys",
                         f"{actor_name}调整了{target_name}的{item_name}：设为 {coverage}。")
-        self._detach_hand(actor_id, hand)
         self._set_hand(actor_id, hand, "used", f"整理{target_name}的{item_name}")
         self.save()
         return ""

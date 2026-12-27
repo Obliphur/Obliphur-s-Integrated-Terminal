@@ -110,7 +110,8 @@ def check_dressing_transactions():
         s.reset_turn_hands(me)
         assert not s.change_clothing(home, me, me, coat, 'remove')
         assert s.clothing_location(coat) == {'state': 'carried', 'owner': me}
-        assert not s.change_clothing(home, me, me, coat, 'place')
+        assert s.clothing_action(home, me, dict(action='place', item_id=coat))['code'] == 'HANDS_BUSY'
+        assert s.clothing_action(home, me, dict(action='place', item_id=coat), new_turn=True)['ok']
         assert [x['id'] for x in s.dropped_clothes_at(home)] == [coat]
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -194,8 +195,73 @@ def check_dressing_transactions():
         assert state(s) == before
 
 
+def check_dressing_layers():
+    from comm.comm_wardrobe import visible_item_ids, outfit_coverage_error
+    with tempfile.TemporaryDirectory() as tmp:
+        s = RoomStore(tmp)
+        s.sync_personas([])
+        me, home = 'user', 'my_home'
+        coat, shirt = 'user_knight_coat', 'user_nav_shirt'
+
+        def act(action, key, **kwargs):
+            return s.clothing_action(home, me, dict(action=action, item_id=key, **kwargs), new_turn=True)
+
+        # T12：重复点击不占手、不改日志和版本。缺件须提示，不能用归一化补发。
+        version = s.action_revision
+        assert not s.apply_wardrobe_outfit(home, me, 'preset_default')
+        assert version == s.action_revision
+        preset = s.rooms[home]['wardrobe']['outfits'][me][0]
+        preset['outfit']['body'].append({'id': 'missing_test'})
+        assert '缺少' in s.apply_wardrobe_outfit(home, me, preset['id'])
+        preset['outfit']['body'].pop()
+        assert s.action_revision == version
+        # T07：敞开外套仍挡住袖子，换衬衫需要两只手，不能挤掉外套。
+        assert act('wear', coat)['ok']
+        assert act('open', coat)['ok']
+        s.set_hand_bound(me, 'left', True)
+        assert act('wear', shirt)['code'] == 'HANDS_BUSY'
+        s.set_hand_bound(me, 'left', False)
+        result = act('wear', shirt)
+        assert result['ok'], result
+        body = s.outfit_of(me)['body']
+        assert body[-1]['id'] == coat and body[-1]['closure'] == 'open'
+        assert [x['id'] for x in body].index(shirt) < len(body) - 1
+        assert s.clothing_location('user_forest_shirt')['state'] == 'carried'
+        # T08：附着在衬衫上的胸针不是恒定可见，开合与基础遮盖无关。
+        pin = dict(id='test_pin', name='胸针', part='body', coverage='N', pair='',
+                   wear_spec=dict(slot='pin', layer=11, host=shirt, regions=['torso']))
+        s.clothing_locations['test_pin'] = dict(state='carried', owner=me, item=pin)
+        assert act('wear', 'test_pin')['ok']
+        assert act('close', coat)['ok']
+        assert not {shirt, 'test_pin'} & visible_item_ids(s.outfit_of(me))
+        assert not outfit_coverage_error(s.outfit_of(me))
+        assert act('open', coat)['ok']
+        s = RoomStore(tmp)
+        assert {shirt, 'test_pin'} <= visible_item_ids(s.outfit_of(me))
+        assert any(x.get('partial') and x['id'] == shirt for x in visible_items(s.outfit_of(me))['body'])
+        assert not outfit_coverage_error(s.outfit_of(me))
+        # T09：鞋袜分槽；残缺连体组不可操作。
+        assert act('wear', 'user_white_socks')['ok']
+        feet = [x['id'] for x in s.outfit_of(me)['feet']]
+        assert feet.index('user_white_socks') < feet.index('user_forest_shoes')
+        assert 'user_forest_socks' not in feet
+        broken = dict(id='broken_item', name='连体上部', part='body', coverage='N', pair='broken')
+        s.clothing_locations['broken_item'] = dict(state='carried', owner=me, item=broken)
+        version = s.action_revision
+        assert act('wear', 'broken_item')['code'] == 'PAIR_INCOMPLETE'
+        assert version == s.action_revision
+        cycle = dict(pin, id='cycle', wear_spec=dict(slot='cycle', layer=15, regions=['torso'], host='cycle'))
+        s.clothing_locations['cycle'] = dict(state='carried', owner=me, item=cycle)
+        assert act('wear', 'cycle')['code'] == 'LAYER_BLOCKED'
+        hands_before = json.dumps(s.hands, sort_keys=True)
+        assert not act('modifier', 'missing', operation='add', modifier='袖口微皱')['ok']
+        assert not act('coverage', shirt, coverage='bad')['ok']
+        assert json.dumps(s.hands, sort_keys=True) == hands_before and s.action_revision == version
+
+
 def main():
     check_room_navigation()
+    check_dressing_layers()
     check_dressing_transactions()
     with tempfile.TemporaryDirectory() as tmp:
         # 1. 默认房间、分人设专属房间与默认出生点（不在我的房间）
@@ -732,6 +798,7 @@ def main():
                        for item in package_store.rooms[package_closet]["wardrobe"]["items"])
         assert package_store.enter_room("user", package_closet, "我", force=True) == ""
         package_store.positions["user"] = package_store.position_of("Claudia.txt")
+        package_store.reset_turn_hands("user")
         event_package_id = event_package["id"]
         assert package_store.change_package(package_closet, "user", {
             "action": "take", "package_id": event_package_id, "wardrobe_room_id": package_closet,

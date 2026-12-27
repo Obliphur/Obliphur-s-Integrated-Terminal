@@ -1220,6 +1220,10 @@ async function fetchState() {
 
 async function doAction(payload) {
   try {
+    if (["clothing_action", "wardrobe_outfit_apply", "wardrobe_toggle"].includes(payload.type)) {
+      payload.request_id ??= crypto.randomUUID();
+      payload.expected_revision ??= STATE?.wardrobe?.revision;
+    }
     const r = await fetch(apiUrl("/api/action"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -2203,10 +2207,22 @@ function openWardrobeModal() {
       button.append(preview, meta);
       button.addEventListener("click", async () => {
         const action = itemState === "worn" ? "remove" : itemState === "dropped" ? "pickup" : "wear";
-        const result = await doAction({ type: "clothing_action", target_id: actorId, item_id: item.id, action });
+        const result = await doAction({ type: "clothing_action", target_id: actorId, item_id: item.id, action,
+          return_to: actorId === "user" ? "wardrobe" : "carried" });
         if (result.ok) { renderItems(); renderTransfer(); }
       });
       itemBox.appendChild(button);
+      if (isWorn && item.closure) {
+        const toggle = document.createElement("button");
+        toggle.className = "btn";
+        toggle.textContent = item.closure === "open" ? "扣好" : "敞开";
+        toggle.onclick = async () => {
+          const r = await doAction({type: "clothing_action", target_id: actorId, item_id: item.id,
+                                    action: item.closure === "open" ? "close" : "open"});
+          if (r.ok) renderItems();
+        };
+        itemBox.appendChild(toggle);
+      }
     }
     visibleBox.textContent = (labels.visible || "观察者可见：") + actor.visible;
   };
@@ -2322,9 +2338,11 @@ function openOutfitModal() {
       const title = document.createElement("button"); title.className = "btn";
       title.textContent = preset.name; title.style.flex = "1";
       const usable = !!preset.usable;
+      const reason = preset.missing?.length ? "缺少组件：" + preset.missing.join("、") :
+        Object.values(preset.problems || {}).includes("ITEM_HELD_BY_OTHER") ? "衣物正由其他角色保管或穿着" : "有衣物当前无法取用";
       const apply = document.createElement("button"); apply.className = "btn btn-accent";
       apply.textContent = labels.apply_outfit || "使用"; apply.disabled = !usable;
-      apply.title = usable ? "" : (labels.missing_outfit || "缺少组件，无法使用");
+      apply.title = usable ? "" : reason;
       apply.onclick = async () => { const r = await doAction({ type: "wardrobe_outfit_apply", actor_id: actorId, preset_id: preset.id }); if (r.ok) render(); };
       const rename = document.createElement("button"); rename.className = "btn"; rename.textContent = labels.rename_outfit || "重命名";
       rename.onclick = () => {
@@ -2344,7 +2362,7 @@ function openOutfitModal() {
       const details = document.createElement("div"); details.className = "dim-tip"; details.style.display = "none";
       const rows = [];
       for (const [part, items] of Object.entries(preset.outfit || {})) for (const item of items || []) rows.push(item.name || item.id);
-      details.textContent = (rows.length ? rows.join("、") : "空配装") + (usable ? "" : " · " + (labels.missing_outfit || "缺少组件，无法使用"));
+      details.textContent = (rows.length ? rows.join("、") : "空配装") + (usable ? "" : " · " + reason);
       title.onclick = () => { details.style.display = details.style.display === "none" ? "" : "none"; };
       card.appendChild(details); listBox.appendChild(card);
     }
@@ -3049,10 +3067,8 @@ async function openActorModal(actorId, actorName) {
     const visibleIds = new Set(info.visible_item_ids || []);
     const clothingHandAvailable = (side) => {
       const h = info.hands[side] || {};
-      if (!info.same_position || ["bound", "held"].includes(h.state)) return false;
-      const note = String(h.note || "");
-      return !(h.state === "used" && ["调整衣物", "整理", "拾起", "放下", "穿上", "脱下", "从衣柜取出", "放入衣柜"]
-        .some(prefix => note.startsWith(prefix)));
+      if (!info.same_position || ["bound", "held", "holding"].includes(h.state)) return false;
+      return h.state !== "used" || /^(调整衣物|整理|拾起|放下|穿上|脱下|从衣柜取出|放入衣柜)/.test(h.note || "");
     };
     for (const part of (info.wear_parts || [])) {
       const items = (outfit[part.id] || []).filter(item => actorId === "user" || visibleIds.has(item.id));
@@ -3105,19 +3121,29 @@ async function openActorModal(actorId, actorName) {
              });
              row.appendChild(coverageButton);
            }
-          const wear = document.createElement("button"); wear.className = "btn";
-          wear.textContent = wardrobeLabels.wear || "Wear";
-          wear.addEventListener("click", async () => {
-            const result = await doAction({ type: "clothing_action", target_id: actorId, item_id: item.id, action: "wear", hand: hand.value });
-            if (result.ok) { closeModal(); openActorModal(actorId, actorName); }
-          });
+          const more = document.createElement("details");
+          const title = document.createElement("summary");
+          title.textContent = "更多";
+          more.appendChild(title);
+          for (const control of [...row.children]) if (control !== label) more.appendChild(control);
+          if (item.closure) {
+            const toggle = document.createElement("button");
+            toggle.className = "btn";
+            toggle.textContent = item.closure === "open" ? "扣好" : "敞开";
+            toggle.onclick = async () => {
+              const r = await doAction({type: "clothing_action", target_id: actorId, item_id: item.id,
+                                        action: item.closure === "open" ? "close" : "open"});
+              if (r.ok) { closeModal(); openActorModal(actorId, actorName); }
+            };
+            row.appendChild(toggle);
+          }
           const takeOff = document.createElement("button"); takeOff.className = "btn";
           takeOff.textContent = wardrobeLabels.take_off || "Take off";
           takeOff.addEventListener("click", async () => {
-            const result = await doAction({ type: "clothing_action", target_id: actorId, item_id: item.id, action: "remove", hand: hand.value });
+            const result = await doAction({ type: "clothing_action", target_id: actorId, item_id: item.id, action: "remove", hand: more.open ? hand.value : "" });
             if (result.ok) { closeModal(); openActorModal(actorId, actorName); }
           });
-          row.append(wear, takeOff);
+          row.append(takeOff, more);
         }
         clothingPage.appendChild(row);
       }

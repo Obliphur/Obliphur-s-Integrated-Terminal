@@ -2,6 +2,7 @@
 import copy
 from .comm_wardrobe import normalize_outfit, outfit_coverage_error, toggle_worn, visible_item_ids
 from .room_actions import Rejected
+from .room_layers import closure, ordered, plan_layers, required_hands, spec
 from .room_inventory import accessible, check_capacity, return_items, source_error
 
 
@@ -58,6 +59,37 @@ def plan(store, actor, room, intent, management):
             raise Rejected('ITEM_UNREACHABLE', error)
         return dict(action=action, items=sorted(keys), target=target)
 
+    if action in ('coverage', 'modifier'):
+        side = hands(store, actor, preferred)[0]
+        if action == 'coverage':
+            error = store.change_clothing_coverage(room, actor, target, key, intent.get('coverage'), side)
+        else:
+            error = store.change_clothing_modifier(room, actor, target, key, intent.get('operation'),
+                                                   intent.get('modifier'), side)
+        if error:
+            raise Rejected('INVALID_CHANGE', error)
+        return dict(actor=actor, target=target, item=key, action=action,
+                    confirm_by=target if target != actor else '')
+    if action in ('open', 'close'):
+        outfit = store.outfit_of(target)
+        item = next((x for layer in outfit.values() for x in layer if x['id'] == key), None)
+        state = 'open' if action == 'open' else 'closed'
+        if not item or state not in (spec(item).get('closure') or []) or key not in visible_item_ids(outfit):
+            raise Rejected('LAYER_BLOCKED', '这件衣物目前无法开合')
+        if closure(item) == state:
+            return {}
+        used = hands(store, actor, preferred, required_hands(item, action))
+        item['closure'] = state
+        store.outfits[target] = outfit
+        store.clothing_locations[key]['item']['closure'] = state
+        for side in used:
+            store._set_hand(actor, side, 'used', '调整衣物：开合')
+        verb = '敞开' if action == 'open' else '扣好'
+        who = store.name_map.get(actor, actor)
+        whom = '' if actor == target else '为' + store.name_map.get(target, target)
+        store.append_log(room, 'sys', '系统', ['all'], 'sys', f'{who}{whom}{verb}了{item["name"]}。')
+        return dict(actor=actor, target=target, item=key, closure=state,
+                    confirm_by=target if actor != target else '')
     if action not in ('wear', 'remove', 'toggle', 'apply_outfit'):
         raise Rejected('INVALID_ACTION', '衣物操作无效')
     at_cabinet = action in ('toggle', 'apply_outfit')
@@ -86,6 +118,7 @@ def plan(store, actor, room, intent, management):
         if error := toggle_worn(toggled, target, catalog[key], catalog):
             raise Rejected('INVALID_OUTFIT', error)
         desired = toggled[target]
+    desired = {part: ordered(layers) for part, layers in desired.items()}
     wanted = ids(desired)
     if error := outfit_coverage_error(desired):
         raise Rejected('INVALID_OUTFIT', error)
@@ -110,7 +143,7 @@ def plan(store, actor, room, intent, management):
         if error := outfit_coverage_error(source):
             raise Rejected('INVALID_OUTFIT', error)
         store.outfits[actor] = source
-    used = hands(store, actor, preferred)
+    used = hands(store, actor, preferred, plan_layers(current, desired, added, removed))
     destination = intent.get('return_to') or 'auto'
     if destination == 'auto':
         destination = 'wardrobe' if at_cabinet and actor == target else 'carried'

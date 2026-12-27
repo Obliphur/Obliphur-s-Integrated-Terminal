@@ -557,13 +557,14 @@ class RoomPage(WebHostBase):
             },
             "desk_items": list(room.get("desk_items") or []),
             "wardrobe": {
+                "revision": self.store.action_revision,
                 "enabled": bool((room.get("wardrobe") or {}).get("enabled")),
                 "items": self.store.clothing_items_at(rid, "user", self.store.position_of("user")),
                 "destinations": self.store.wardrobe_destinations(include_items=True),
                 "packages": self.store.packages_for("user", rid),
                 "parts": [{"id": part, "label": tr(label)} for part, label in PARTS],
                 "actors": [{"id": aid, "name": names.get(aid, aid),
-                            "position": self.store.position_of(aid), "outfit": self.store.outfit_of(aid),
+                            "position": self.store.position_of(aid), "outfit": self._menu_outfit(aid),
                             "visible": self.store.visible_outfit(aid),
                             "outfits": self.store.wardrobe_outfits(rid, aid)} for aid in occ_ids],
                 "dropped": self.store.dropped_clothes_at(rid),
@@ -761,11 +762,8 @@ class RoomPage(WebHostBase):
             item_id = str(body.get("item_id") or "").strip()
             coverage = str(body.get("coverage") or "")
             hand = str(body.get("hand") or "")
-            self._free_user_clothing_hands()
-            err = self.store.change_clothing_coverage(
-                self.store.current_room_id(), "user", target_id, item_id, coverage, hand)
-            if not err:
-                self._notify_room_action_change()
+            err = self._submit_clothing(body, action="coverage", target_id=target_id, item_id=item_id,
+                                        hand=hand, coverage=coverage)
             self.refresh()
             return {"ok": not bool(err),
                     "toast": tr(err) if err else tr("已更新衣物遮盖性。"),
@@ -776,11 +774,8 @@ class RoomPage(WebHostBase):
             operation = str(body.get("operation") or "").strip()
             modifier = str(body.get("modifier") or "")
             hand = str(body.get("hand") or "")
-            self._free_user_clothing_hands()
-            err = self.store.change_clothing_modifier(
-                self.store.current_room_id(), "user", target_id, item_id, operation, modifier, hand)
-            if not err:
-                self._notify_room_action_change()
+            err = self._submit_clothing(body, action="modifier", target_id=target_id, item_id=item_id,
+                                        hand=hand, operation=operation, modifier=modifier)
             self.refresh()
             return {"ok": not bool(err),
                     "toast": tr(err) if err else tr("已更新衣物修饰。"),
@@ -898,7 +893,7 @@ class RoomPage(WebHostBase):
                         for side, h in self.store.hands_of("user").items()
                     },
                     "target_hands": self.store.hands_brief(actor_id),
-                    "outfit": self.store.outfit_of(actor_id),
+                    "outfit": self._menu_outfit(actor_id),
                     "visible_item_ids": list(visible_item_ids(self.store.outfit_of(actor_id))) if actor_id != "user" else [],
                     "available_clothing": self.store.clothing_items_at(
                         self.store.current_room_id(), "user", user_pos) if user_pos == target_pos else [],
@@ -1685,6 +1680,17 @@ class RoomPage(WebHostBase):
 
     # ══════════════ 发送互动、回合推进与多角色回复 ══════════════
 
+    def _menu_outfit(self, actor_id):
+        from comm.room_layers import closure, spec, visible
+        outfit = self.store.outfit_of(actor_id)
+        if actor_id != "user":
+            outfit = visible(outfit)
+        for entries in outfit.values():
+            for item in entries:
+                if spec(item).get("closure"):
+                    item["closure"] = closure(item)
+        return outfit
+
     def _submit_clothing(self, body, **intent):
         for field in ("request_id", "expected_revision", "return_to"):
             if field in body:
@@ -1694,12 +1700,6 @@ class RoomPage(WebHostBase):
         if result["ok"] and result["changes"]:
             self._notify_room_action_change()
         return result["message"]
-
-    def _free_user_clothing_hands(self):
-        """用户在界面上直接换装: 每次点击算新的一回合, 解放只被衣物占用的手, 不然连续操作会提示没有可用的手。"""
-        for side in ("left", "right"):
-            if self.store._hand_used_for_clothing("user", side):
-                self.store._set_hand("user", side, "free", "")
 
     def _notify_room_action_change(self):
         """切换公开动作（牵手/松手/换位置）时，通知同房角色观察并决定是否回应（可 silent）。"""

@@ -570,7 +570,12 @@ def _clean_item(raw: dict) -> dict | None:
         coverage = "N"
     if pair and not _ID.fullmatch(pair):
         return None
-    return {"id": item_id, "name": name, "part": part, "coverage": coverage, "pair": pair}
+    item = {"id": item_id, "name": name, "part": part, "coverage": coverage, "pair": pair}
+    if isinstance(raw.get("wear_spec"), dict):
+        item["wear_spec"] = copy.deepcopy(raw["wear_spec"])
+    if raw.get("closure") in ("open", "closed"):
+        item["closure"] = raw["closure"]
+    return item
 
 
 def normalize_modifiers(raw) -> list[str]:
@@ -676,15 +681,8 @@ def normalize_outfit(raw: dict, item_catalog: dict[str, dict]) -> dict[str, list
 
 
 def visible_items(outfit: dict) -> dict[str, list[dict]]:
-    visible = {}
-    for part, layers in (outfit or {}).items():
-        items = [item for item in layers if item.get("coverage") == "N"]
-        covered = [item for item in layers if item.get("coverage") == "C"]
-        if covered:
-            items.append(covered[-1])
-        if items:
-            visible[part] = items
-    return visible
+    from .room_layers import visible
+    return visible(outfit or {})
 
 
 def visible_outfit_text(outfit: dict) -> str:
@@ -692,7 +690,8 @@ def visible_outfit_text(outfit: dict) -> str:
     rows = []
     for part, _label in PARTS:
         if items := visible.get(part):
-            names = [item["name"] + (f"（{'、'.join(item['modifiers'])}）" if item.get("modifiers") else "")
+            names = [item["name"] + ("（敞开）" if item.get("closure") == "open" else "")
+                     + ("（部分可见）" if item.get("partial") else "") + (f"（{'、'.join(item['modifiers'])}）" if item.get("modifiers") else "")
                      for item in items]
             rows.append(f"{PART_LABELS.get(part, part)}：{'、'.join(names)}")
     return "；".join(rows) or "无可见衣物"
@@ -736,6 +735,9 @@ def toggle_worn(outfits: dict, target_id: str, item: dict, item_catalog: dict[st
             outfit[part] = [old for old in outfit[part] if old["id"] != entry["id"]]
         elif not any(old["id"] == entry["id"] for old in outfit[part]):
             outfit[part].append(copy.deepcopy(entry))
+    from .room_layers import replace_slots
+    if not is_worn:
+        outfit = replace_slots(outfit, {entry["id"] for _, entry in paired_items})
     if error := outfit_coverage_error(outfit):
         return error
     pair_parts = {}
