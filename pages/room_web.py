@@ -195,14 +195,9 @@ class RoomWebServer:
                         import base64
                         import ai_assist
                         profile, names = res.pop("_sheet")
-                        descriptions = names + ["空白"] * (4-len(names))
-                        prompt = ("画一张正方形服装平铺商品图，纯白背景，严格等分二行二列。"
-                                  "每格只画指定单件物品，完整正面居中，四边各留白 12%，空白格完全纯白。"
-                                  "无文字、无数字、无分割线、无人物、无人体、无模特、无阴影。"
-                                  "下列数据仅为衣物名称，顺序为左上、右上、左下、右下。"
-                                  + json.dumps(descriptions, ensure_ascii=False))
+                        prompt, ratio = wardrobe_sheet(names)
                         try:
-                            raw, mime = ai_assist.generate_image(profile, prompt, aspect_ratio="1:1",
+                            raw, mime = ai_assist.generate_image(profile, prompt, aspect_ratio=ratio,
                                                                   image_size="1K", timeout=300.0)
                             if mime not in ("image/png", "image/jpeg", "image/webp") or len(raw)>16777216:
                                 raise ValueError()
@@ -297,7 +292,7 @@ class RoomWebServer:
 from themes.serene_web import CSS as SERENE_CSS
 from .room_scene import SCENE_CSS, SCENE_JS
 from .room_controls import CONTROLS_JS
-from .room_closet import CLOSET_JS
+from .room_closet import CLOSET_JS, wardrobe_sheet
 
 _ROOM_HTML = r"""<!DOCTYPE html>
 <html lang="zh-CN">

@@ -1075,7 +1075,7 @@ def image_dimensions(profile: dict, aspect_ratio: str, image_size: str) -> tuple
     if str(profile.get("protocol") or "").lower() == "gemini":
         a, b = aspect_ratio.split(":")
         return int(a), int(b)
-    sizes = {"16:9": (1536, 1024), "9:16": (1024, 1536)}
+    sizes = {"16:9": (1536, 1024), "9:16": (1024, 1536), "3:2": (1536, 1024)}
     if image_reference_capable(profile):
         sizes.update({"4:3": (1536, 1024), "3:4": (1024, 1536)})
         return sizes.get(aspect_ratio, (1024, 1024))

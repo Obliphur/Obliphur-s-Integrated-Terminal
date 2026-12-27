@@ -2110,7 +2110,7 @@ assert.equal(views.size,4);assert.equal(JSON.stringify(state),original);
 
 
 def check_room_feedback():
-    """转椅不改脚点，衣柜按位置取用；模拟四宫格，不发起计费请求。"""
+    """转椅不改脚点，衣柜按位置取用；模拟四宫格和六宫格，不发起计费请求。"""
     import io
     import json
     import math
@@ -2162,50 +2162,73 @@ def check_room_feedback():
         walk('wardrobe')
         assert page._at_wardrobe()
         assert not page._handle_web_action(dict(request,ids=['unknown']))['ok']
-        assert not page._handle_web_action(dict(request,ids=['a']*5))['ok']
-        request['ids'] = [v['id'] for v in s.clothing_items_at(rid,'user',s.position_of('user'))][:4]
-        assert len(request['ids']) == 4
+        clothes = s.clothing_items_at(rid,'user',s.position_of('user'))
+        ids = [v['id'] for v in clothes[:7]]
+        assert len(ids) == 7
+        for invalid in ([],ids,[ids[0]]*6,ids[:5]+['unknown']):
+            assert not page._handle_web_action(dict(request,ids=invalid))['ok']
         before = s.action_revision
         server = RoomWebServer(lambda:{},page._handle_web_action)
         server.start()
         try:
             handler = object.__new__(server._server.RequestHandlerClass)
-            raw = json.dumps(request).encode()
             handler.path = '/api/action?token='+server.token
-            handler.headers = {'Content-Length':str(len(raw))}
-            handler.rfile = io.BytesIO(raw)
-            result = []
-            handler._send_json = lambda code,data:result.append(data)
-            with patch('ai_assist.generate_image',return_value=(b'preview','image/png')) as generate:
-                handler.do_POST()
-                assert generate.call_count == 1
-            assert result[0]['image'].startswith('data:image/png;') and '_sheet' not in result[0]
+            from ai_assist import image_dimensions
+            for n in range(1,7):
+                raw = json.dumps(dict(request,ids=ids[:n])).encode()
+                handler.headers = {'Content-Length':str(len(raw))}
+                handler.rfile = io.BytesIO(raw)
+                result = []
+                handler._send_json = lambda code,data:result.append(data)
+                with patch('ai_assist.generate_image',return_value=(b'preview','image/png')) as generate:
+                    handler.do_POST()
+                    generate.assert_called_once()
+                ratio = generate.call_args.kwargs['aspect_ratio']
+                assert ratio == ('1:1' if n<=4 else '3:2')
+                cols = 2 if n<=4 else 3
+                for model in ('gpt-image-2.6-flare','offline'):
+                    assert image_dimensions(dict(model=model),ratio,'1K') == (512*cols,1024)
+                grid = json.loads(generate.call_args.args[1].split('排列：',1)[1])
+                assert [len(row) for row in grid] == [cols,cols]
+                assert grid[0]+grid[1] == [v['name'][:120] for v in clothes[:n]]+['空白']*(2*cols-n)
+                assert result[0]['image'].startswith('data:image/png;') and '_sheet' not in result[0]
             assert before == s.action_revision
         finally:
             server.stop()
     if shutil.which('node'):
         js = CLOSET_JS + r"""
 const assert=require('node:assert/strict');
-const data=new Uint8ClampedArray(256*256*4).fill(255);
-const check=n=>ClosetPreview.validate(data,256,256,n);
-assert(!check(1));
-for(let n=0;n<4;n++){
-  for(let i=30;i<95;i++)for(let j=30;j<95;j++)data[4*((i+128*(n>>1))*256+j+128*(n%2))]=32;
-  assert(check(n+1));
+assert.equal(RoomSheet.limit,6);
+for(const count of [0,7,1.5])assert.equal(RoomSheet.grid(count),null);
+(async()=>{
+for(const cols of [2,3]){
+  const w=cols*128,h=256,data=new Uint8ClampedArray(w*h*4).fill(255);
+  const check=n=>ClosetPreview.validate(data,w,h,n);
+  const cuts=[];
+  global.Image=class {naturalWidth=w;naturalHeight=h;async decode(){}};
+  global.document={createElement:()=>({getContext:()=>({
+    getImageData:()=>({data}),clearRect(){},drawImage(img,...args){if(args.length===8)cuts.push(args.slice(0,4))}
+  }),toDataURL:()=>String(cuts.length)})};
+  const expected=[];
+  for(let i=0;i<cols*2;i++){
+    const x=128*(i%cols),y=128*Math.floor(i/cols);
+    assert(!check(i+1));
+    for(let a=30;a<95;a++)for(let b=30;b<95;b++)data[4*((y+a)*w+x+b)]=32;
+    expected.push([x,y,128,128]);
+    if(cols===3&&i<4)continue;
+    assert(check(i+1));
+    cuts.length=0;
+    const urls=await ClosetPreview.split('mock',Array.from({length:i+1},(_,j)=>j));
+    assert.deepEqual(urls,expected.map((_,k)=>String(k+1)));
+    assert.deepEqual(cuts,expected);
+  }
+  assert(!check(cols*2-1));assert(!check(7));
+  for(const [x,y] of [[64,128],[128,64],[128*(cols-1),64],[0,30]]){
+    const p=4*(y*w+x);data[p]=10;assert(!check(cols*2));data[p]=255;
+  }
+  assert(!ClosetPreview.validate(data,h,w,cols===2?6:5));
 }
-assert(!check(3));
-data[4*(128*256+64)]=10;
-assert(!check(4));
-data[4*(128*256+64)]=255;
-const cuts=[];
-global.Image=class {naturalWidth=256;naturalHeight=256;async decode(){}};
-global.document={createElement:()=>({getContext:()=>({
- getImageData:()=>({data}),clearRect(){},drawImage(img,...args){if(args.length===8)cuts.push(args.slice(0,4))}
-}),toDataURL:()=>String(cuts.length)})};
-ClosetPreview.split('mock',[1,2,3,4]).then(urls=>{
- assert.deepEqual(urls,['1','2','3','4']);
- assert.deepEqual(cuts,[[0,0,128,128],[128,0,128,128],[0,128,128,128],[128,128,128,128]]);
-}).catch(e=>{console.error(e);process.exitCode=1});
+})().catch(e=>{console.error(e);process.exitCode=1});
 """
         subprocess.run(['node'],input=js.encode(),check=True)
 

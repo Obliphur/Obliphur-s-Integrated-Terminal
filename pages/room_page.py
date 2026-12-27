@@ -43,6 +43,7 @@ from comm.comm_room import (
 from config import COLORS
 from i18n import tr
 from .room_web import RoomWebServer
+from .room_closet import SHEET_LIMIT
 from .room_preview import capture_room_preview
 from .webview2_host import WebHostBase
 
@@ -716,9 +717,9 @@ class RoomPage(WebHostBase):
         if atype == "wardrobe_sheet":
             rid = self.store.current_room_id()
             ids = body.get("ids")
-            if (body.get("room_id") != rid or not isinstance(ids, list) or not 1 <= len(ids) <= 4
+            if (body.get("room_id") != rid or not isinstance(ids, list) or not 1 <= len(ids) <= SHEET_LIMIT
                     or not all(isinstance(k, str) for k in ids) or len(set(ids)) != len(ids)):
-                return dict(ok=False, toast="请在当前衣柜选择一至四件衣物")
+                return dict(ok=False, toast=f"请在当前衣柜选择 1 至 {SHEET_LIMIT} 件不同衣物")
             allowed = {x["id"]: x for x in self.store.clothing_items_at(rid, "user", self.store.position_of("user"))}
             for actor in self.store.occupants_in(rid):
                 for layers in self._menu_outfit(actor).values():

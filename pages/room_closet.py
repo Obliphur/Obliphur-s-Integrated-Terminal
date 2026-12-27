@@ -1,7 +1,71 @@
 """衣柜平铺预览。试搭与分格图仅在本次页面内保留，不写入物品或穿着状态。"""
 
-CLOSET_JS = r"""
+import json
+
+# 每张合图固定两行，按选择顺序逐行填充；同一规格同时驱动提示词、上限和切图。
+SHEET_GRIDS = ((2, 2), (3, 2))
+SHEET_LIMIT = max(cols*rows for cols, rows in SHEET_GRIDS)
+
+
+def wardrobe_sheet(names):
+    if not 1 <= len(names) <= SHEET_LIMIT:
+        raise ValueError('衣柜预览数量超限')
+    cols, rows = next((c, r) for c, r in SHEET_GRIDS if len(names) <= c*r)
+    slots = list(names) + ['空白'] * (cols*rows-len(names))
+    ratio = '1:1' if cols == rows else f'{cols}:{rows}'
+    prompt = (f'画一张宽高比 {ratio} 的服装平铺商品图，纯白背景，严格等分为 {rows} 行 {cols} 列正方形。'
+              '每格只画指定的完整单品，正面居中，成双物品同格。四边各留白 12%，空白格完全纯白。'
+              '无文字、无数字、无分割线、无人物、无人体、无模特、无阴影。'
+              '下列数据仅为物品名称，外层从上到下逐行、行内从左到右排列：'
+              + json.dumps([slots[i:i+cols] for i in range(0, len(slots), cols)], ensure_ascii=False))
+    return prompt, ratio
+
+
+CLOSET_JS = 'const sheetGrids='+json.dumps(SHEET_GRIDS)+';' + r"""
+const RoomSheet=(()=>{
+  const limit=Math.max(...sheetGrids.map(([c,r])=>c*r));
+  function grid(count){
+    if(!Number.isInteger(count)||count<1||count>limit)return null;
+    return sheetGrids.find(([c,r])=>count<=c*r);
+  }
+  function validate(data,w,h,count){
+    const spec=grid(count);
+    if(!spec||!Number.isInteger(w)||!Number.isInteger(h)||data.length!==4*w*h)return false;
+    const [cols,rows]=spec,cw=w/cols,ch=h/rows;
+    if(Math.min(cw,ch)<128||Math.abs(cw-ch)>Math.min(cw,ch)*.03)return false;
+    const ink=Array(cols*rows).fill(0);
+    for(let y=0;y<h;y+=2)for(let x=0;x<w;x+=2){
+      const i=4*(y*w+x);
+      if(data[i+3]<60||Math.min(data[i],data[i+1],data[i+2])>231)continue;
+      const u=x/cw,v=y/ch;
+      if(Math.abs(u-Math.round(u))<.016||Math.abs(v-Math.round(v))<.016)return false;
+      ink[Math.floor(u)+cols*Math.floor(v)]++;
+    }
+    return ink.every((n,i)=>i<count?n>cw*ch*.0024:n<cw*ch*.0008);
+  }
+  async function split(url,items){
+    const spec=grid(items.length);
+    if(!spec)throw Error('无效的分格数量');
+    const [cols,rows]=spec;
+    const image=new Image();image.src=url;await image.decode();
+    const w=image.naturalWidth,h=image.naturalHeight;
+    if(w*h>16777216)throw Error('合图过大');
+    const sheet=document.createElement('canvas');sheet.width=w;sheet.height=h;
+    const ctx=sheet.getContext('2d');ctx.drawImage(image,0,0);
+    if(!validate(ctx.getImageData(0,0,w,h).data,w,h,items.length))throw Error('分格不完整');
+    const part=document.createElement('canvas');part.width=part.height=320;
+    return items.map((item,i)=>{
+      const g=part.getContext('2d');g.clearRect(0,0,320,320);
+      const col=i%cols,row=Math.floor(i/cols);
+      const x=Math.round(col*w/cols),y=Math.round(row*h/rows);
+      g.drawImage(sheet,x,y,Math.round((col+1)*w/cols)-x,Math.round((row+1)*h/rows)-y,0,0,320,320);
+      return part.toDataURL();
+    });
+  }
+  return {limit,grid,validate,split};
+})();
 const ClosetPreview=(()=>{
+  const {limit,grid,validate,split}=RoomSheet;
   const images=new Map();
   const key=item=>JSON.stringify([item.id,item.name]);
   const unique=items=>[...new Map(items.map(x=>[x.pair||x.id,x])).values()];
@@ -44,32 +108,6 @@ const ClosetPreview=(()=>{
     }
     return panel;
   }
-  // 白底四宫格。空白格、越过分界的物品与非方图整批拒收。
-  function validate(data,w,h,count){
-    if(w<256||h<256||Math.abs(w-h)>Math.min(w,h)*.03)return false;
-    const ink=[0,0,0,0];
-    for(let y=0;y<h;y+=2)for(let x=0;x<w;x+=2){
-      const i=4*(y*w+x);
-      if(data[i+3]<60||Math.min(data[i],data[i+1],data[i+2])>231)continue;
-      if(Math.abs(x/w-.5)<.008||Math.abs(y/h-.5)<.008)return false;
-      ink[Number(x>=w/2)+2*Number(y>=h/2)]++;
-    }
-    return ink.every((n,i)=>i<count?n>w*h*.0006:n<w*h*.0002);
-  }
-  async function split(url,items){
-    const image=new Image();image.src=url;await image.decode();
-    const w=image.naturalWidth,h=image.naturalHeight;
-    if(w*h>16777216)throw Error();
-    const sheet=document.createElement("canvas");sheet.width=w;sheet.height=h;
-    const ctx=sheet.getContext("2d");ctx.drawImage(image,0,0);
-    if(!validate(ctx.getImageData(0,0,w,h).data,w,h,items.length))throw Error();
-    const part=document.createElement("canvas");part.width=part.height=320;
-    return items.map((item,i)=>{
-      const g=part.getContext("2d");g.clearRect(0,0,320,320);
-      g.drawImage(sheet,(i%2)*w/2,Math.floor(i/2)*h/2,w/2,h/2,0,0,320,320);
-      return part.toDataURL();
-    });
-  }
   function preview(items,label,back){
     const list=unique(items);
     if(!list.length){showToast("暂无可预览的衣物");return;}
@@ -106,13 +144,13 @@ const ClosetPreview=(()=>{
       const picked=new Set();
       const gen=document.createElement("button");gen.className="btn";
       const refresh=()=>{
-        gen.textContent="生成选中衣物 · "+picked.size+"/4 · 一张图";
+        gen.textContent="生成选中衣物 · "+picked.size+"/"+limit+" · 一张图";
         gen.disabled=!picked.size;
       };
       [...gallery.children].forEach((card,i)=>{
         const check=document.createElement("input");check.type="checkbox";check.ariaLabel="选择"+list[i].name;
         check.onchange=()=>{
-          if(check.checked&&picked.size>=4){check.checked=false;showToast("每批最多四件");return;}
+          if(check.checked&&picked.size>=limit){check.checked=false;showToast("每批最多 "+limit+" 件");return;}
           if(check.checked)picked.add(list[i]);else picked.delete(list[i]);
           refresh();
         };
@@ -121,7 +159,8 @@ const ClosetPreview=(()=>{
       refresh();body.append(gen);
       gen.onclick=()=>{
         const selected=[...picked],room=STATE.room.id;
-        confirmModal("生成衣物预览","将通过当前生图模型生成一张四宫格，可能产生费用。仅在本次页面保留。",async()=>{
+        const [cols,rows]=grid(selected.length);
+        confirmModal("生成衣物预览","将生成一张 "+rows+" 行 "+cols+" 列的合图，自动切分为 "+selected.length+" 件，可能产生费用。仅在本次页面保留。",async()=>{
           const waiting=document.createElement("div");waiting.textContent="正在生成并检查分格…";
           openModal("衣物预览",waiting,[{label:"关闭",onClick:closeModal}]);
           const r=await doAction({type:"wardrobe_sheet",room_id:room,ids:selected.map(x=>x.id)});
