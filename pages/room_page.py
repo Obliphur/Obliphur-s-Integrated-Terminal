@@ -1254,7 +1254,7 @@ class RoomPage(WebHostBase):
         from comm.room_standee import guide_spec, decode_reference, render_guide, references
         from comm.comm_snapshot import build_standee_prompt
         from comm.comm_visuals import (
-            StandeePoseMismatch, actor_positions, map_anchor, build_offset_prompt, effective_lamp_mode,
+            StandeePoseMismatch, actor_positions, map_anchor, build_offset_prompt, standee_material, effective_lamp_mode,
             infer_room_light, outfit_digest, parse_standee_offset, standee_pose_key,
             remove_standee_background, resolve_light_key, room_layout_digest,
         )
@@ -1295,7 +1295,7 @@ class RoomPage(WebHostBase):
             return {"ok": False, "toast": str(exc), "warn": True}
         spec = guide_spec(self.store, target_id, furniture.get(target_pos), pose)
         aspect = "4:3" if pose in ("lie", "recline") else "3:4"
-        material = "plastic-v1" if spec["plastic"] else "photo-v1"
+        material = standee_material(target_id)
         sib_std = None
         if supports_refs and vstore and not ignore_history and not selected:
             sib_std, _ = vstore.find_standee_for_derivation(rid, target_id, pk, ok, light_key, layout_sig=layout_sig, position=target_pos)
@@ -1360,7 +1360,7 @@ class RoomPage(WebHostBase):
                     except (ImportError, ValueError, ArithmeticError) as exc:
                         if hasattr(self.comm, "log"):
                             self.comm.log(f"STANDEE pose guide unavailable: {exc}")
-                    if sib_std and sib_std.get("material") == material:
+                    if sib_std:
                         path = vstore.file_path("standee", sib_std.get("file") or "")
                         if path:
                             try:

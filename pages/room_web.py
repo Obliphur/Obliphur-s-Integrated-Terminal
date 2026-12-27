@@ -3767,7 +3767,7 @@ function openGenerateStandeeModal() {
     const update = () => {
       fileEl.value = "";
       const self = selEl.value === "user";
-      tip.textContent = (self ? "我 · 白色哑光塑料小人，保留当前衣物颜色。" : "人设 · 真人照片质感，优先匹配该角色的参考图库。") +
+      tip.textContent = (self ? "我 · 白色哑光塑料小人，保留当前衣物颜色。" : "人设 · 白色哑光塑料小人，保留发型、发色、简化彩绘五官和当前穿搭。") +
         (useRefs ? (self ? "可选一张材质样图。" : "可选一张人物参考图替代图库。") + "选图仅发送给本次生图模型，不加入图库。" : "当前模型仅支持文字提示。");
     };
     selEl.addEventListener("change", update);

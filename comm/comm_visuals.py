@@ -890,6 +890,11 @@ _POSE_HINTS = {
 }
 
 
+def standee_material(actor_id: str) -> str:
+    """用户立牌样式未变；旧真人和无材质记录的人设图不再参与显示或派生。"""
+    return "plastic-v1" if actor_id == "user" else "character-plastic-v1"
+
+
 def standee_pose(item, kind, mode="auto"):
     """与第一人称共用可用姿势及默认值，满员后分流到地面的角色保持站立。"""
     if kind == "standing":
@@ -1189,7 +1194,7 @@ class RoomVisualStore:
             "light_key": str(light_key or "day"),
             "layout_sig": str(layout_sig or ""),
             "cutout": bool(cutout),
-            "material": material,
+            "material": material or standee_material(actor_id),
             "offset": off,
             "file": fname,
             "ts": int(time.time() * 1000),
@@ -1208,8 +1213,9 @@ class RoomVisualStore:
         ok = str(outfit_key or "")
         lk = str(light_key or "")
         lsig = str(layout_sig or "")
+        material = standee_material(aid)
         for row in reversed(self.standees):
-            if (row.get("room_id") == rid and row.get("actor_id") == aid
+            if (row.get("material") == material and row.get("room_id") == rid and row.get("actor_id") == aid
                     and (not position or row.get("position") == position)
                     and row.get("pose_key") == pk and row.get("outfit_key") == ok
                     and row.get("light_key") == lk and row.get("layout_sig") == lsig):
@@ -1221,8 +1227,9 @@ class RoomVisualStore:
                                     *, layout_sig: str = "", position: str = "") -> tuple[dict | None, str]:
         sib = sibling_light_key(light_key)
         if sib:
+            material = standee_material(actor_id)
             for row in reversed(self.standees):
-                if (row.get("room_id") == room_id and row.get("actor_id") == actor_id
+                if (row.get("material") == material and row.get("room_id") == room_id and row.get("actor_id") == actor_id
                         and (not position or row.get("position") == position)
                         and row.get("pose_key") == pose_key and row.get("light_key") == sib
                         and row.get("layout_sig") == layout_sig

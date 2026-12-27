@@ -613,6 +613,10 @@ def check_standee_references():
         spec = guide_spec(store, 'user', {'kind':'sofa'}, 'sit')
         guides = [render_guide(dict(spec, pose=p), long_side=192) for p in ('stand','sit','lean','recline','lie')]
         assert len(set(guides)) == 5
+        for pose, blank in zip(('stand','sit','lean','recline','lie'), guides):
+            character = render_guide(dict(spec, pose=pose, is_user=False), long_side=192)
+            assert character != blank and tuple(_decode_png_rgba(character)[0,0,:3]) == (112,120,128)
+        assert '人设 · 白色哑光塑料小人' in _ROOM_HTML
         assert not any(raw == photo for raw, _ in references(spec, guides[0], None, library.return_value, None))
         with patch('pages.room_page.threading.Thread') as thread, patch('pages.room_page.toast.success'), \
                 patch('pages.room_page.toast.warn'), patch('pages.room_page.capture_room_preview', return_value=room), \
@@ -632,16 +636,19 @@ def check_standee_references():
             assert tuple(_decode_png_rgba(refs[0][0])[0,0,:3]) == (112,120,128)
             assert cache.standees[-1]['material'] == 'plastic-v1'
             prompt, refs = request(actor)
-            assert 'REALISTIC HUMAN TEXTURE' in prompt and 'photographic skin' in prompt
-            assert refs[0][0] == photo and 'POSE ONLY' in refs[1][1] and len(refs) == 2
-            assert tuple(_decode_png_rgba(refs[1][0])[0,0,:3]) == (20,25,35)
-            assert cache.standees[-1]['material'] == 'photo-v1'
-            assert request(actor, url)[1][0][0] == manual
+            assert 'WHITE MATTE PLASTIC' in prompt and 'painted eyes' in prompt and '#707880' in prompt
+            assert 'REALISTIC HUMAN TEXTURE' not in prompt and 'VISIBLE CLOTHING ONLY:' in prompt
+            assert 'POSE + WHITE MATTE PLASTIC' in refs[0][1] and len(refs) == 2
+            assert tuple(_decode_png_rgba(refs[0][0])[0,0,:3]) == (112,120,128)
+            assert refs[1][0] == photo and 'CHARACTER DESIGN ONLY' in refs[1][1]
+            assert cache.standees[-1]['material'] == 'character-plastic-v1'
+            assert [raw for raw, _ in request(actor, url)[1]] == [refs[0][0], manual]
             assert request('user', url)[1][1][0] == manual and library.call_count == 1
             assert not page._start_generate_standee(actor, reference_png='bad')['ok']
             page.comm.ai.task_profile.return_value = {'protocol':'openai', 'model':'offline'}
             assert not page._start_generate_standee(actor, reference_png=url)['ok']
-            assert not request(actor)[1] and not request('user')[1]
+            text_only, refs = request(actor)
+            assert not refs and 'WHITE MATTE PLASTIC' in text_only and not request('user')[1]
 
 
 def check_async_render():
@@ -2899,6 +2906,22 @@ def main():
         assert vs.match_standee("my_home", "Claudia.txt", "standing", "c1", "night_ceiling", layout_sig=lsig) is None
         assert vs.match_standee("my_home", "Claudia.txt", "standing", "c1", "night_lamp", layout_sig="other") is None
 
+        # 同一角色同位置下，旧真人和无标记记录既不显示也不作为灯光参考；不删除文件。
+        with tempfile.TemporaryDirectory() as legacy:
+            old = RoomVisualStore(legacy)
+            args = ("my_home", "Claudia.txt", "书架", "standing", "c1", "night_lamp", sample_png, "image/png")
+            old.save_standee(*args, material="photo-v1")
+            old.save_standee(*args).pop("material")
+            old.save()
+            old = RoomVisualStore(legacy)
+            key = ("my_home", "Claudia.txt", "standing", "c1")
+            assert len(old.standees) == 2 and old.match_standee(*key, "night_lamp") is None
+            assert old.find_standee_for_derivation(*key, "night_ceiling") == (None, "")
+            new_id = old.save_standee(*args)["id"]
+            old.save_standee(*args, material="photo-v1")
+            assert old.match_standee(*key, "night_lamp")["id"] == new_id
+            assert old.find_standee_for_derivation(*key, "night_ceiling")[0]["id"] == new_id
+
         assert vroom.set_lamp_mode("my_home", "lamp") == "lamp"
         assert RoomStore(os.path.join(vtmp, "vroom")).rooms["my_home"]["lamp_mode"] == "lamp"
         vroom.activities["Claudia.txt"] = {"label": "翻阅乐谱", "until": int(_time.time() * 1000) + 12 * 60_000, "room_id": "my_home"}
@@ -2917,7 +2940,7 @@ def main():
             vroom, {"user": "你", "Claudia.txt": "Claudia"}, "Claudia.txt",
             light_phase="night", lamp_mode="lamp", has_room_screenshot=True,
         )
-        assert "SOLID FLAT WHITE" in std_p and "REALISTIC HUMAN TEXTURE" in std_p and std_meta["target_name"] == "Claudia"
+        assert "#707880" in std_p and "WHITE MATTE PLASTIC" in std_p and std_meta["target_name"] == "Claudia"
         # 用户立牌为穿戴当前可见衣物的白色塑料小人（灰底防抠穿白身）
         u_std_p, u_std_meta = build_standee_prompt(
             vroom, {"user": "你", "Claudia.txt": "Claudia"}, "user",

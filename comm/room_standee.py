@@ -7,7 +7,7 @@ from .comm_wardrobe import visible_items
 
 
 def guide_spec(store, actor, item, pose):
-    """在界面线程冻结参考所需数据。仅 user 使用白塑料材质。"""
+    """在界面线程冻结参考所需数据。同一白塑料基底，用户无脸无发，人设保留造型。"""
     is_user = actor == 'user'
     layers = visible_items(store.outfit_of(actor))
 
@@ -21,17 +21,17 @@ def guide_spec(store, actor, item, pose):
         facing = tuple(-v for v in facing)
     if pose == 'stand':
         facing = (0, 1) if not item else tuple(-v for v in furniture_direction(item))
-    return dict(plastic=is_user, pose=pose, facing=facing,
+    return dict(is_user=is_user, pose=pose, facing=facing,
                 colors=(swatch('body', 0x54687A), swatch('lower_body', 0x424953), swatch('feet', 0x463632)),
                 piano=bool(item and item.get('kind') == 'piano'),
                 occupied=[side for side in ('left', 'right') if store.hand_state(actor, side) == 'in_hand'])
 
 
 def render_guide(spec, aspect=(3, 4), long_side=768):
-    """等距正交投影。用户用带光照的椭球简模，人设只给关节点图，不提供假人皮肤。"""
+    """等距正交投影。共用同一套带漫反射光照的塑料简模。"""
     import numpy as np
     from .comm_visuals import _encode_png_rgba
-    plastic = spec['plastic']
+    is_user = spec['is_user']
     pose = spec['pose']
     stand = pose == 'stand'
     flat = pose == 'lie'
@@ -67,40 +67,30 @@ def render_guide(spec, aspect=(3, 4), long_side=768):
 
     def limb(start, end, width, color, depth=None):
         axis = end - start
-        if not plastic:
-            width, depth = .014, .014
         oval((start+end)/2, (width, depth or width, np.linalg.norm(axis)/2 + width*.52), color, axis)
 
-    # 真人姿态图仅编码骨骼方向；右、左肢分别用冷暖两色。
-    def joint(p, color):
-        if not plastic:
-            oval(p, (.025,)*3, color)
-
     trunk = v(0,-sin,cos)
-    if plastic:
-        oval(spine(.035), (.178,.128,.132), pants, trunk)
-        oval(spine(.30), (.208,.144,.335), shirt, trunk)
-        oval(spine(.505), (.231,.13,.119), shirt, trunk)
-        oval(spine(.617), (.079,.079,.104), white, trunk)
-        oval(spine(.814), (.153,.157,.188), white, trunk)
-    else:
-        limb(spine(0), spine(.65), .015, 0xDFAC53)
-        limb(spine(.51,-.20), spine(.51,.20), .015, 0xDFAC53)
-        limb(spine(0,-.10), spine(0,.10), .015, 0xDFAC53)
-        oval(spine(.754), (.09,.092,.118), 0xEBB961, trunk)
-        oval(spine(.744,forward=.095), (.022,)*3, 0xD76357)
+    oval(spine(.035), (.178,.128,.132), pants, trunk)
+    oval(spine(.30), (.208,.144,.335), shirt, trunk)
+    oval(spine(.505), (.231,.13,.119), shirt, trunk)
+    oval(spine(.617), (.079,.079,.104), white, trunk)
+    oval(spine(.814), (.153,.157,.188), white, trunk)
+    if not is_user:
+        # 中性示意发模和点绘眼睛只提示材质；发型、颜色交给角色参考决定。
+        hair = 0x73675E
+        oval(spine(.893, forward=-.015), (.164,.165,.126), hair, trunk)
+        oval(spine(.816, forward=-.067), (.161,.124,.173), hair, trunk)
+        for side in (-1, 1):
+            oval(spine(.829, side*.139, .031), (.029,.060,.082), hair, trunk)
+            oval(spine(.798, side*.057, .145), (.013,.009,.017), 0x342E2D, trunk)
     for sign, side in ((-1, 'right'), (1, 'left')):
-        color = 0x4FC0E7 if sign < 0 else 0xEF7763
-        thigh = pants if plastic else color
-        sleeve = shirt if plastic else color
-        foot = shoes if plastic else color
         root = spine(0, sign*.098)
         knee = v(sign*.11, .03 if stand else .413, hip-.44 if stand else hip+.012)
         ankle = v(sign*.112, .015 if stand else (.85 if extended else .395), hip if extended else .098)
         toe = ankle + (v(0,.06,.18) if extended else v(0,.155,-.038))
-        limb(root, knee, .102, thigh)
-        limb(knee, ankle, .081, thigh)
-        limb(ankle+v(0,-.05,0), toe, .071, foot, .062)
+        limb(root, knee, .102, pants)
+        limb(knee, ankle, .081, pants)
+        limb(ankle+v(0,-.05,0), toe, .071, shoes, .062)
         shoulder = spine(.51, sign*.206)
         elbow = spine(.222, sign*.238, .034)
         wrist = spine(-.04, sign*.227, .14) if stand else spine(.115,sign*.155,.305)
@@ -110,11 +100,9 @@ def render_guide(spec, aspect=(3, 4), long_side=768):
             elbow = spine(.244,sign*.24,.085)
             wrist = spine(.315,sign*.153,.36)
         palm = wrist + .09*(wrist-elbow)/np.linalg.norm(wrist-elbow)
-        limb(shoulder, elbow, .077, sleeve)
-        limb(elbow, wrist, .065, sleeve)
-        limb(wrist, palm, .053, white if plastic else color, .038)
-        for p in (root,knee,ankle,shoulder,elbow,wrist):
-            joint(p, color)
+        limb(shoulder, elbow, .077, shirt)
+        limb(elbow, wrist, .065, shirt)
+        limb(wrist, palm, .053, white, .038)
     # 边界按投影椭圆计算，避免躺姿被画布裁脚。按前表面深度解遮挡。
     width, height = [round(long_side*x/max(aspect)) for x in aspect]
     lo = np.min([p[:2]-np.sqrt(np.diag(m)[:2]) for p,m,_ in shapes],axis=0)
@@ -122,7 +110,7 @@ def render_guide(spec, aspect=(3, 4), long_side=768):
     scale = .83 * min(width/(hi[0]-lo[0]), height/(hi[1]-lo[1]))
     origin = (np.array([width,height])-scale*(lo+hi))/2
     pixels = np.empty((height,width,4),dtype=np.uint8)
-    pixels[:] = (112,120,128,255) if plastic else (20,25,35,255)
+    pixels[:] = (112,120,128,255)
     depth = np.full((height,width), -np.inf)
     for center, matrix, color in shapes:
         cx, cy = center[:2]*scale+origin
@@ -139,12 +127,11 @@ def render_guide(spec, aspect=(3, 4), long_side=768):
         hit = (disc >= 0) & (z+center[2] > tile)
         tile[hit] = (z+center[2])[hit]
         rgb = np.array([color>>16, color>>8 & 255, color & 255])
-        if plastic:
-            nx,ny,nz = [row[0]*x+row[1]*y+row[2]*z for row in q]
-            norm = np.sqrt(nx**2+ny**2+nz**2)+1e-8
-            diffuse = np.maximum(0,(-.42*nx-.65*ny+.63*nz)/norm)
-            shade = .68+.34*diffuse+.055*(1-nz/norm)**2
-            rgb = np.clip(rgb*shade[hit,None],0,255)
+        nx,ny,nz = [row[0]*x+row[1]*y+row[2]*z for row in q]
+        norm = np.sqrt(nx**2+ny**2+nz**2)+1e-8
+        diffuse = np.maximum(0,(-.42*nx-.65*ny+.63*nz)/norm)
+        shade = .68+.34*diffuse+.055*(1-nz/norm)**2
+        rgb = np.clip(rgb*shade[hit,None],0,255)
         pixels[y0:y1,x0:x1,:3][hit] = rgb
     return _encode_png_rgba(pixels)
 
@@ -173,7 +160,7 @@ def references(spec, guide, selected, library, previous):
     """手选图优先于图库；姿态、材质和身份由不同来源控制。"""
     from ai_assist import image_mime
     refs = []
-    if spec['plastic']:
+    if spec['is_user']:
         if guide:
             refs.append((guide, 'POSE + WHITE PLASTIC MATERIAL: match this featureless head, hands, camera and pose. '
                          'Replace simplified clothing with the listed outfit. No visible ball joints.'))
@@ -181,16 +168,18 @@ def references(spec, guide, selected, library, previous):
             refs.append((selected, 'USER STYLE SAMPLE: white plastic finish and clothing details only. '
                          'Never transfer a face, hair, skin color, scenery or pose.'))
     else:
-        if selected:
-            refs.append((selected, 'PRIMARY IDENTITY: match face, hair and proportions. Render a real photographed person.'))
-        else:
-            for raw, label in library:
-                if raw and image_mime(raw) and all(raw != r[0] for r in refs):
-                    refs.append((raw, 'IDENTITY: ' + label + '. Match likeness, not pose, backdrop or illustration style.'))
         if guide:
-            refs.append((guide, 'POSE ONLY: cyan is the subject’s right, coral the left. Use joint locations and '
-                         'viewing angle. Never render the colored lines, markers or diagram. '
-                         'Preserve natural human anatomy and realistic skin.'))
+            refs.append((guide, 'POSE + WHITE MATTE PLASTIC: match the body finish, scale, camera and pose. '
+                         'The sample hair, eyes and clothes are placeholders, not the character design.'))
+        identity = ('CHARACTER DESIGN ONLY: translate the hairstyle, hair color and distinctive features into '
+                    'molded hair and simple painted details on white plastic. Ignore skin texture, pose, '
+                    'outfit, lighting and background.')
+        if selected:
+            refs.append((selected, identity))
+        else:
+            for raw, _ in library:
+                if raw and image_mime(raw) and all(raw != r[0] for r in refs):
+                    refs.append((raw, identity))
     if previous and not selected and image_mime(previous):
         refs.append((previous, 'LIGHTING HISTORY: same target only. Current material, pose and wardrobe take priority.'))
     return refs

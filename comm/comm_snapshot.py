@@ -527,7 +527,7 @@ def build_standee_prompt(store, names: dict[str, str], target_actor_id: str, *,
                          schedule_map: dict[str, str] | None = None,
                          has_room_screenshot: bool = False,
                          history_mode: str = "", pose=None) -> tuple[str, dict]:
-    """单人立牌：用户灰底白塑料，人设白底真人。"""
+    """单人立牌：统一灰底白色哑光塑料，角色使用模制发型和彩绘五官。"""
     room = visual_room(store, store.current_room())
     aid = str(target_actor_id or "")
     target_name = names.get(aid, aid)
@@ -586,15 +586,16 @@ def build_standee_prompt(store, names: dict[str, str], target_actor_id: str, *,
         return "\n".join(lines), meta
 
     lines = [
-        "Photograph exactly one real, living person in a full-body studio cutout. Orthographic three-quarter view "
-        "from about 32 degrees above, as if photographed with a long lens. Include the full hair and both shoes.",
-        "STRICT STANDEE / REALISM / CUTOUT RULES:",
-        "- Render with LIFELIKE REALISTIC HUMAN TEXTURE (natural skin tone and subtle shading, individual realistic hair strands, real woven fabric folds, realistic leather/cotton/velvet material sheen, natural physically based lighting — like a lifelike realistic-textured photographic cutout standee, NOT flat cel-shaded cartoon!).",
-        "- If identity references are attached, preserve this person's facial likeness, hair and body proportions. "
-        "Use only the current clothing list for wardrobe, not the pose or outfit of an older portrait. "
-        "Only show unusual ears or horns if listed as visible accessories.",
-        "- Place the character centered with generous pure SOLID FLAT WHITE (#FFFFFF) empty margin around the entire silhouette, hair tips, and shoes. ZERO floor shadow, ZERO scenery, ZERO text, ZERO frame.",
-        "- Do NOT draw room furniture (no full bed/desk/walls). If seated (e.g., on a chair or piano bench), show the seated posture cleanly with legs/skirt poised naturally so the sprite can sit onto the room's furniture.",
+        "Generate ONE full-body WHITE MATTE PLASTIC character miniature for an isometric room diorama. "
+        "Orthographic three-quarter view from about 32 degrees above. Keep both shoes and all hair in frame.",
+        "- Smooth opaque white molded plastic for the face, neck, hands and all exposed body parts. "
+        "Soft diffuse shading, rounded contours, the proportions of a small collectible figurine.",
+        "- Preserve character identity with sculpted locks in the character's hair color, simple painted eyes "
+        "and small painted facial details. Use references for design only, never for photographic texture.",
+        "- Dress the figure ONLY in the current visible outfit below. Preserve its colors, folds, woven textures, "
+        "shoes and accessories. Do not expose hidden layers or copy clothing from a reference.",
+        "- Center on PURE SOLID UNIFORM MID-GRAY (#707880) with generous empty margin. "
+        "No floor shadow, scenery, text, furniture, base or frame. Keep the requested pose without props for support.",
         f"- Pose & angle to match the isometric room: {angle_hint}.",
     ]
     if has_room_screenshot:
@@ -625,9 +626,9 @@ def build_standee_prompt(store, names: dict[str, str], target_actor_id: str, *,
             lines.append(f"OUTFIT SET: closest 「{match['preset_name']}」 ({cov}% worn" + (f"; {'; '.join(deltas)}" if deltas else "") + ")")
     if extra_note:
         lines.append(f"EXTRA NOTE: {extra_note}")
-    lines.append("FINAL MATERIAL LOCK: natural photographic skin, real hair, realistic anatomy and fabric. "
-                 "Not a figurine, toy, plastic mannequin, doll, CGI game model, or illustration. No pedestal, "
-                 "printed border, room, furniture, inset, joint markers, or duplicate views.")
+    lines.append("FINAL MATERIAL LOCK: one miniature with a white matte plastic body, colored molded hair "
+                 "and painted features. No living human, flesh tones, skin pores, individual hair strands, "
+                 "glossy finish, visible joints, pedestal, or duplicate views.")
     meta = {
         "target_name": target_name,
         "position": pos,
