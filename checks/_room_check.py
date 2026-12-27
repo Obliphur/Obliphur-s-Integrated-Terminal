@@ -1921,9 +1921,10 @@ const state={room:{id:'fixture'},layout,occupants:[],doors:[{locked:true,listeni
 const before=JSON.stringify(state),samples=[];
 for(let q=0;q<4;q++){
   const stage=node(),view=RoomView.scene(state,q);
-  window.RoomScene.render(stage,state,{mode:'iso',quarter:q});
+  let clicked;
+  window.RoomScene.render(stage,state,{mode:'iso',quarter:q,onClickFacility:hs=>clicked=hs.id});
   const layers=stage.children[0].children,layer=key=>layers.find(n=>n.attrs.class===key);
-  const groups=[...layer('rs-wall-openings').children,...layer('rs-furniture').children];
+  const groups=[...layer('rs-wall-openings').children,...layer('rs-furniture').children,...layer('rs-cut-openings').children];
   const item=kind=>view.layout.items.find(it=>it.kind===kind);
   const group=kind=>groups.find(n=>n.attrs['data-token']===item(kind).token);
   for(const kind of ['window','door','board','bed','piano','chair','desk','wardrobe','bookshelf']){
@@ -1934,10 +1935,23 @@ for(let q=0;q<4;q++){
   const door=item('door');
   assert.equal(door.wall,['west','north','east','south'][q]);
   const doorGroup=group('door');
-  const sill=doorGroup.children.find(n=>n.attrs.class==='rs-threshold') ||
-    doorGroup.children.filter(n=>n.tag==='polygon')[q===0?2:q===1?1:0];
-  const [a,b,,d]=points(sill);
-  const width=Math.abs((q===2?d[0]:b[0])-a[0])/320;
+  const sill=doorGroup.children.find(n=>n.attrs.class==='rs-threshold');
+  const [a,b]=points(sill),width=Math.abs(b[0]-a[0])/320;
+  const center=floorPoint((a[0]+b[0])/2,(a[1]+b[1])/2+1);
+  assert(Math.hypot(center[0]-door.x,center[1]-door.y)<.001);
+  assert(doorGroup.children.some(n=>n.attrs.class==='rs-lock'));
+  assert(doorGroup.children.some(n=>n.attrs.class==='rs-wave'));
+  doorGroup.events.click({stopPropagation(){}});
+  assert.equal(clicked,door.token);
+  if(q>=2){
+    assert(doorGroup.children.some(n=>n.attrs.class==='rs-door-ghost'));
+    assert(layer('rs-cut-openings').children.includes(doorGroup));
+    assert(doorGroup._depthBoxes.some(box=>box[5]===7));
+  }
+  if(['east','south'].includes(item('window').wall)){
+    assert(group('window').children.some(n=>n.attrs.class==='rs-sill'));
+    assert(group('board').children.some(n=>n.tag==='polygon'));
+  }
   const rug=layer('rs-shell').children.find(n=>n.attrs.opacity==='0.92');
   const [r,,s]=points(rug),[x,y]=floorPoint((r[0]+s[0])/2,(r[1]+s[1])/2+.5);
   const [u,v]=RoomView.turn(q,[.45,.58]);
@@ -1948,8 +1962,8 @@ assert.equal(JSON.stringify(state),before);
 const maxErrors=[600,3100,4600,2400];
 samples.forEach(([errors,width,aligned],q)=>{
   assert(errors<=maxErrors[q],JSON.stringify(samples));
-  assert(width>=(q < 2 ? .144 : .084),JSON.stringify(samples));
-  if(q===0)assert(aligned);
+  assert.equal(width,.16,JSON.stringify(samples));
+  assert(aligned,JSON.stringify(samples));
 });
 if(process.env.OIT_ISO_REPORT)console.log('iso [depth conflicts, door width, rug aligned]',samples);
 """
