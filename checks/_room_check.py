@@ -1932,6 +1932,9 @@ for(let q=0;q<4;q++){
   }
   const boxes=group('bed')._depthBoxes;
   assert(boxes.length>12);
+  for(const part of ['rs-keys','rs-score']){
+    assert.equal(group('piano').children.some(n=>n.attrs.class===part),q<2,part+' at '+q);
+  }
   const door=item('door');
   assert.equal(door.wall,['west','north','east','south'][q]);
   const doorGroup=group('door');
@@ -1958,13 +1961,27 @@ for(let q=0;q<4;q++){
   samples.push([depthErrors(boxes),Number(width.toFixed(3)),Math.hypot(x-u,y-v)<.001]);
 }
 assert.equal(JSON.stringify(state),before);
-// 逐批收紧上限：记录旧缺陷的规模，不要求修复后仍出现错误。
-const maxErrors=[600,3100,4600,2400];
-samples.forEach(([errors,width,aligned],q)=>{
-  assert(errors<=maxErrors[q],JSON.stringify(samples));
+samples.forEach(([errors,width,aligned])=>{
+  assert.equal(errors,0,JSON.stringify(samples));
   assert.equal(width,.16,JSON.stringify(samples));
   assert(aligned,JSON.stringify(samples));
 });
+// 镜像布局、南墙钢琴、沙发和自定义琴凳：相机方向与家具朝向分开测试。
+const mirrored=layout.items.map(it=>({...it,x:1-it.x,wall:it.wall==='west'?'east':it.wall}));
+const mixed=[{kind:'sofa',token:'sofa',x:.48,y:.55,w:.34,h:.15,rot:180},
+  {kind:'piano',token:'piano',wall:'south',x:.38,y:.92,w:.24,h:.14},
+  {kind:'custom',token:'bench',x:.38,y:.758,w:.135,h:.075,rot:180,tint:'#302927',
+    space:{height:.49},blocks:[[0,1,0,1,.40,.49],[0,.08,0,.08,0,.40],[.92,1,.92,1,0,.40]]}];
+for(const items of [mirrored,mixed])for(let q=0;q<4;q++){
+  const stage=node();
+  window.RoomScene.render(stage,{...state,layout:{...layout,items}},{mode:'iso',quarter:q});
+  const groups=stage.children[0].children.find(n=>n.attrs.class==='rs-furniture').children;
+  const boxes=groups[0]._depthBoxes;
+  const piano=groups.find(n=>n.attrs['data-token']===items.find(it=>it.kind==='piano').token);
+  const visible=items===mixed?q===1||q===2:q>=2;
+  assert.equal(piano.children.some(n=>n.attrs.class==='rs-keys'),visible);
+  assert.equal(depthErrors(boxes),0,'mirrored or mixed layout at '+q);
+}
 if(process.env.OIT_ISO_REPORT)console.log('iso [depth conflicts, door width, rug aligned]',samples);
 """
     subprocess.run(['node'],input=js.encode(),check=True)
