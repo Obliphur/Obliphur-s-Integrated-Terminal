@@ -1422,16 +1422,33 @@ class RoomPage(WebHostBase):
                 cut_bytes, did_cutout = remove_standee_background(raw, pose=pose)
                 final_mime = "image/png" if did_cutout else (mime or ai_assist.image_mime(cut_bytes) or "image/png")
 
-                # 调用默认 AI 根据房间高亮截图 + 立牌图计算合理偏移量
+                from comm.room_alignment import align_offset, composite_actors, review_composite
                 offset = parse_standee_offset("", pose=support_pose, image=cut_bytes)
+                if did_cutout and pose == support_pose:
+                    offset = align_offset(spec, cut_bytes, offset)
                 if offset_prof and callable(getattr(self.comm, "chat_fn", None)):
                     try:
-                        shot = provided_shot or capture_room_preview(
-                            room, colors=colors, light=light_phase, view="iso", lamp_mode=lamp_mode,
-                            occupants=preview_occs, highlight_token=target_pos, timeout=30.0)
+                        composite = bool(offset.get('depth_v1'))
+                        shot = None
+                        if composite:
+                            actors = composite_actors(preview_occs, target_id, cut_bytes, offset)
+                            safe = dict(id='check', name='合成验收', layout=room['layout'],
+                                        lamp_mode=lamp_mode, _visual={'switches':room['_visual']['switches']})
+                            shot = capture_room_preview(safe, colors=colors, light=light_phase, view="iso",
+                                lamp_mode=lamp_mode, occupants=actors, timeout=30.0)
+                        else:
+                            shot = provided_shot or capture_room_preview(
+                                room, colors=colors, light=light_phase, view="iso", lamp_mode=lamp_mode,
+                                occupants=preview_occs, highlight_token=target_pos, timeout=30.0)
                         if not shot:
                             raise ValueError("当前无法获取房间定位图")
                         off_prompt = build_offset_prompt(room, tname, target_pos, meta["activity"], meta["angle_hint"], anchor=points[target_id], pose=pose)
+                        if composite:
+                            off_prompt = (f'图一是已完成深度遮挡的等距合成图，检查“目标”在「{target_pos}」的 {pose} 姿势。'
+                                '图二是同一立牌的独立原图。检查承重点、身体可见性、前后遮挡，家具正常遮住腿不算错误。'
+                                '只返回 JSON，pose_ok 姿态正确，visible 人物可辨，occlusion_ok 遮挡合理。'
+                                'dx、dy 是相对于图一当前位置所需的微调，单位为地图宽度的 1/684，右正下正，无需移动填 0。'
+                                '{"pose_ok":true,"visible":true,"occlusion_ok":true,"dx":0,"dy":0}')
                         p1 = ai_assist.image_content(offset_prof, shot, "image/png", "")[:-1]
                         p2 = ai_assist.image_content(offset_prof, cut_bytes, final_mime, off_prompt)
                         reply = self.comm.chat_fn(
@@ -1440,14 +1457,14 @@ class RoomPage(WebHostBase):
                             [{"role": "user", "content": p1 + p2}],
                             max_tokens=400, temperature=0.15, timeout=60.0,
                         )
-                        offset = parse_standee_offset(reply, pose=support_pose, image=cut_bytes)
+                        if composite:
+                            offset = review_composite(offset, reply)
+                        else:
+                            offset = parse_standee_offset(reply, pose=support_pose, image=cut_bytes)
                     except StandeePoseMismatch:
                         raise
                     except Exception:
                         pass
-                if did_cutout and pose == support_pose:
-                    from comm.room_alignment import align_offset
-                    offset = align_offset(spec, cut_bytes, offset)
 
             except Exception as exc:
                 err_msg = str(exc)
@@ -1479,7 +1496,9 @@ class RoomPage(WebHostBase):
                     toast.warn(tr("立牌保存失败：{err}", err=str(exc)))
                     self.refresh()
                     return
-                if offset["reason"] == "默认支撑面定位":
+                if offset['reason'].startswith('本地骨架配准'):
+                    toast.success(tr('已为 {n} 生成立牌，本地对齐完成，未通过视觉确认', n=tname))
+                elif offset["reason"] == "默认支撑面定位":
                     toast.warn(tr("已为 {n} 生成立牌，未能验证姿势，已使用默认位置", n=tname))
                 else:
                     toast.success(tr("已为 {n} 生成立牌并自动校准位置", n=tname))

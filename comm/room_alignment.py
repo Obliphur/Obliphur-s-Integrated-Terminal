@@ -140,3 +140,46 @@ def depth_field(image, match, scale):
     outer = np.maximum.reduce([edge[1:-1,:-2],edge[1:-1,2:],edge[2:,1:-1],edge[:-2,1:-1]])
     field[~mask] = outer[~mask]
     return b64encode(field.tobytes()).decode('ascii')
+
+
+def review_composite(offset, reply):
+    """只接受合成图的相对误差，禁止覆盖骨架姿态、镜像和支撑面。"""
+    import json
+    import math
+    from .comm_visuals import StandeePoseMismatch
+    text = str(reply or '')
+    try:
+        data = json.loads(text[text.index('{'):text.rindex('}')+1])
+    except ValueError:
+        return offset
+    if not isinstance(data,dict):
+        return offset
+    if any(data.get(k) is False for k in ('pose_ok','visible','occlusion_ok')):
+        raise StandeePoseMismatch('合成验收未通过：姿势或遮挡不符，已保留原立牌。')
+    if not all(data.get(k) is True for k in ('pose_ok','visible','occlusion_ok')):
+        return offset
+    dx,dy = data.get('dx'), data.get('dy')
+    if not all(type(d) in (int,float) and -10000 <= d <= 10000 and math.isfinite(d) for d in (dx,dy)):
+        return offset
+    if math.hypot(dx,dy) > 4:
+        raise StandeePoseMismatch('合成偏差超过 4 个地图单位，已保留原立牌。')
+    # 次像素误差不动，防止多次验收累积抖动。此处不回写世界坐标。
+    if math.hypot(dx,dy) < .75:
+        return dict(offset,reason='合成验收通过')
+    return dict(offset,offset_x=round(offset['offset_x']+dx,3),
+                offset_y=round(offset['offset_y']+dy,3),reason='合成验收微调')
+
+
+def composite_actors(occupants, actor, png, offset):
+    """只在离线验收页注入本次的 PNG，其他角色使用匿名标记。"""
+    from base64 import b64encode
+    url = 'data:image/png;base64,' + b64encode(png).decode('ascii')
+    result = []
+    for i, occ in enumerate(occupants):
+        target = occ['id'] == actor
+        row = dict(id=str(i), name='目标' if target else '在场', position=occ['position'],
+                   anchor=occ['anchor'], fixed_seat=occ['fixed_seat'],is_me=target)
+        if target:
+            row.update(standee_url=url, standee_offset=offset, standee_cutout=True)
+        result.append(row)
+    return result

@@ -1128,7 +1128,7 @@ def check_standee_references():
         assert '人设 · 白色哑光塑料小人，无五官' in _ROOM_HTML
         assert not any(raw == photo for raw, _ in references(spec, guides[0], None, library.return_value, None))
         with patch('pages.room_page.threading.Thread') as thread, patch('pages.room_page.toast.success'), \
-                patch('pages.room_page.toast.warn'), patch('pages.room_page.capture_room_preview', return_value=room), \
+                patch('pages.room_page.toast.warn'), patch('pages.room_page.capture_room_preview', return_value=room) as capture, \
                 patch('ai_assist.generate_image', return_value=(color(77), 'image/png')) as gen:
             def request(aid, ref=''):
                 gen.reset_mock()
@@ -1163,6 +1163,37 @@ def check_standee_references():
             text_only, refs = request(actor)
             assert not refs and 'WHITE MATTE PLASTIC' in text_only and 'blank white face' in text_only
             assert not request('user')[1]
+            # 模拟生图返回灰底立牌，沿真实截图接口检查合成验收、微调、拒绝和离线回退。
+            from comm.room_alignment import review_composite
+            sample = guide_spec(store,'user',next(i for i in store.current_room()['layout']['items']
+                if i['label']=='椅子'),'sit',items=store.current_room()['layout']['items'])
+            gen.return_value = (render_guide(sample,long_side=320),'image/png')
+            page.comm.chat_fn.reset_mock()
+            feedback = dict(pose_ok=True,visible=True,occlusion_ok=True,dx=1.25,dy=-1)
+            page.comm.chat_fn.return_value=json.dumps(feedback)
+            request('user')
+            assert page.comm.chat_fn.call_count==1
+            actors=capture.call_args.kwargs['occupants']
+            assert len(actors)==2 and sum('standee_url' in a for a in actors)==1
+            target=next(a for a in actors if a['name']=='目标')
+            assert target['standee_url'].startswith('data:image/png;base64,')
+            offset=target['standee_offset']
+            saved=cache.standees[-1]['offset']
+            assert saved['depth_v1']==offset['depth_v1'] and saved['reason']=='合成验收微调'
+            assert saved['offset_x']==round(offset['offset_x']+1.25,3)
+            assert saved['offset_y']==round(offset['offset_y']-1,3)
+            assert review_composite(offset,'bad')==offset
+            assert review_composite(offset,json.dumps(dict(feedback,dx=True)))==offset
+            count=len(cache.standees)
+            for bad in (dict(dx=100),dict(visible=False),dict(pose_ok=False),dict(occlusion_ok=False)):
+                page.comm.chat_fn.return_value=json.dumps(dict(feedback,**bad))
+                request('user')
+                assert len(cache.standees)==count
+            capture.return_value=None
+            page.comm.chat_fn.reset_mock()
+            request('user')
+            assert len(cache.standees)==count+1 and not page.comm.chat_fn.called
+            assert cache.standees[-1]['offset']['reason'].startswith('本地骨架配准')
 
 
 def check_async_render():
