@@ -1446,7 +1446,7 @@ function renderScene(st) {
     lamp_mode: st.lamp_mode || "off",
     show_pin_avatar: st.show_pin_avatar !== false,
     occupants: (st.occupants || []).map(o => Object.assign({}, o, {
-      avatar_url: o.avatar_file ? apiUrl("/api/avatar/" + encodeURIComponent(o.avatar_file)) : "",
+      avatar_url: o.avatar_file ? apiUrl("/api/avatar/" + encodeURIComponent(o.avatar_file) + "?v=" + encodeURIComponent(o.avatar_revision || "")) : "",
       standee_url: o.standee_file ? apiUrl("/api/visual/standee/" + encodeURIComponent(o.standee_file)) : "",
     })),
   });

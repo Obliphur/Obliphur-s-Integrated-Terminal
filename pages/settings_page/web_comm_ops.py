@@ -168,7 +168,7 @@ class CommWebOps:
         av_dir = os.path.join(self.comm.dir, "avatars")
         if actor_key == "__user__":
             return os.path.join(av_dir, "room_user.png")
-        return os.path.join(av_dir, self.comm._avatar_name("ai", actor_key))
+        return os.path.join(av_dir, self.comm._avatar_name("room_ai", actor_key))
 
     def _room_avatar_path(self, actor_key: str) -> str:
         p = self._room_avatar_dest(actor_key)

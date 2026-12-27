@@ -200,6 +200,12 @@ class RoomPage(WebHostBase):
                 if os.path.isfile(os.path.join(av_dir, cand)):
                     return cand
             return ""
+        # 小屋专用头像优先，旧聊天头像只读回退。
+        from comm.comm_chat import ChatMixin
+        if actor_id:
+            custom = ChatMixin._avatar_name("room_ai", actor_id)
+            if os.path.isfile(os.path.join(av_dir, custom)):
+                return custom
         title = persona_title(actor_id) if actor_id else actor_name
         for t in (title, actor_name):
             if not t:
@@ -208,6 +214,15 @@ class RoomPage(WebHostBase):
             if os.path.isfile(os.path.join(av_dir, cand)):
                 return cand
         return ""
+
+    def _avatar_revision(self, filename: str) -> str:
+        if not filename:
+            return ""
+        try:
+            stat = os.stat(os.path.join(self.data_dir, "avatars", filename))
+            return f"{stat.st_mtime_ns}-{stat.st_size}"
+        except OSError:
+            return ""
 
     def _sync_portrait_sidebar(self):
         if not callable(self.on_set_sidebar_visible):
@@ -381,6 +396,7 @@ class RoomPage(WebHostBase):
                 "pose_key": pk,
                 "outfit_preset": (preset_match or {}).get("preset_name") or "",
                 "avatar_file": av_file,
+                "avatar_revision": self._avatar_revision(av_file),
                 "standee_file": matched_std.get("file") if matched_std else "",
                 "standee_offset": matched_std.get("offset") if matched_std else None,
                 "standee_cutout": bool(matched_std.get("cutout", True)) if matched_std else True,
@@ -1087,7 +1103,7 @@ class RoomPage(WebHostBase):
                 rid, user_pos, light_key, layout_sig=layout_sig)
         supports_refs = ai_assist.image_reference_capable(profile)
         base_refs = (self.comm.snapshot_refs.match_references(
-            plan["names"], persona_presets=plan["presets"], max_bg=0)
+            plan["names"], persona_presets=plan["presets"], max_bg=2)
             if supports_refs and hasattr(self.comm, "snapshot_refs") else [])
         self._snapshot_busy = True
         self._notify_room_action_change()
@@ -1126,6 +1142,10 @@ class RoomPage(WebHostBase):
                         refs.append((previous, "Same camera. Current surface lock and guide override older colors, materials and lighting."))
                 for raw, label in base_refs:
                     if ai_assist.image_mime(raw):
+                        if label.startswith("Background / Room environment"):
+                            refs.append((raw, label + ". Finish and palette reference only where unspecified. "
+                                         "Never copy people, furniture, camera or layout. Current surface locks take priority."))
+                            continue
                         identity = label.split(" (", 1)[0]
                         refs.append((raw, f"{identity}; identity only. Keep the specified crop."))
                 if hasattr(self.comm, "log"):
