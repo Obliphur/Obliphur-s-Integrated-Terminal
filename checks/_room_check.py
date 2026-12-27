@@ -641,6 +641,22 @@ def check_room_interactions():
         closed = frame()
         assert act('read', page=12)['ok']
         opened = frame()
+        from comm.room_references import scene_references, standee_references
+        from comm.comm_visuals import _decode_png_rgba
+        from comm.room_perspective import render_perspective
+        from comm.room_guides import spatial_refs
+        plan = build_snapshot_plan(s,names,light_phase='day',view_mode='sit:down',aspect_ratio='4:3')
+        assert plan['depth_needed'] and any(p.key.endswith('Object') for p in plan['perspective'][1])
+        image = render_perspective(plan['perspective'],'day','off')
+        refs = scene_references(plan,image,[(opened[2],'Character: 画外'),(image,'Background / Room environment')])
+        assert len(refs)==2 and refs[0][0]==image and 'DEPTH ONLY' in refs[1][1]
+        depth = _decode_png_rgba(refs[1][0])
+        assert depth.shape==(324,432,4) and depth[:,:,0].max()>depth[:,:,0].min()
+        spec = guide_spec(s,me,chair,'sit',items=room()['layout']['items'])
+        local = spatial_refs(spec,room()['layout'],'椅子',long_side=192)
+        assert len(local)==2 and True in spec['books'].values()
+        assert [raw for raw,_ in standee_references(spec,opened[2],None,[(image,'Character: test')],
+                opened[2],local)] == [opened[2],local[0][0],local[1][0]]
         assert all(a != b for a, b in zip(closed, opened))
         assert act('read', page=13)['ok'] and frame() == opened
         assert '翻开' in build_standee_prompt(s, names, me)[0]
@@ -1116,6 +1132,11 @@ def check_standee_references():
         def color(value):
             return _encode_png_rgba(np.full((30, 20, 4), [value, 20, 20, 255], dtype=np.uint8))
         photo, manual, room = color(160), color(210), color(40)
+        from comm.room_references import scene_references
+        library = [(photo,'Character: A'),(color(151),'Character: A (second)'),(manual,'Character: B'),
+                   (photo,'Background / Room environment'),(color(75),'Character: C')]
+        assert [img for img,_ in scene_references(dict(names=['A','B']),room,library,room)] == [room,photo,manual,color(151)]
+        assert not scene_references(dict(names=[]),None,library[:3])
         url = 'data:image/png;base64,' + base64.b64encode(manual).decode()
         library = page.comm.snapshot_refs.match_references
         library.return_value = [(photo, 'Claudia')]

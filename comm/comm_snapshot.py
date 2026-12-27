@@ -538,7 +538,10 @@ def build_snapshot_plan(store, names, *, gaze_action=None, extra_note="", light_
     lines.append("Camera lock and visibility take priority over notes and references. No additional subjects.")
     caption = (f"目光聚焦：{names.get(gaze, gaze)}" if gaze in states else
                f"场景 · {room.get('name', rid)}（{pos}）")
-    return {"prompt": "\n".join(lines), "names": involved, "presets": presets,
+    # 仅用最终相机可见内容决定是否需要深度附件。画外动作不触发生图变化。
+    depth_needed = (len(involved)>1 or any(p.key.startswith('self/') and p.key.endswith('Object')
+                    for p in view['perspective'][1]) or any(room['_visual']['held'].get(aid) for aid in states if aid!='user'))
+    return {"prompt": "\n".join(lines), "names": involved, "presets": presets, "depth_needed":depth_needed,
             "perspective": view["perspective"], "phase": phase, "lamp": lamp,
             "caption": caption, "states": states, "signature": "pov5-" + digest}
 

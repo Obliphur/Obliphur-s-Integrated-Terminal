@@ -1180,8 +1180,8 @@ class RoomPage(WebHostBase):
         def _worker():
             t0 = time.time()
             try:
-                # 透视简模优先，随后才是材质与人物参考。全屋剖面图只用于立牌。
-                refs = []
+                from comm.room_references import scene_references
+                previous = None
                 prompt = plan["prompt"]
                 attached_history = ""
                 guide = None
@@ -1193,7 +1193,6 @@ class RoomPage(WebHostBase):
                         if hasattr(self.comm, "log"):
                             self.comm.log(f"SNAPSHOT perspective fallback: {exc}")
                 if guide:
-                    refs.append((guide, "PRIMARY first-person geometry. Preserve camera, crop, scale and overlaps."))
                     prompt += ("\nImage 1 is the exact perspective guide. Keep its framing, wall openings, "
                                "silhouettes and negative space fixed. Preserve material boundaries and base colors. Refine the preview with realistic "
                                "materials and lighting. Do not copy block edges or diagram styling.")
@@ -1208,15 +1207,7 @@ class RoomPage(WebHostBase):
                         previous = b""
                     if previous and ai_assist.image_mime(previous):
                         attached_history = hist_mode
-                        refs.append((previous, "Same camera. Current surface lock and guide override older colors, materials and lighting."))
-                for raw, label in base_refs:
-                    if ai_assist.image_mime(raw):
-                        if label.startswith("Background / Room environment"):
-                            refs.append((raw, label + ". Finish and palette reference only where unspecified. "
-                                         "Never copy people, furniture, camera or layout. Current surface locks take priority."))
-                            continue
-                        identity = label.split(" (", 1)[0]
-                        refs.append((raw, f"{identity}; identity only. Keep the specified crop."))
+                refs = scene_references(plan,guide,base_refs,previous) if supports_refs else []
                 if hasattr(self.comm, "log"):
                     self.comm.log(
                         f"SNAPSHOT start model={profile.get('model')} prepared={len(base_refs)+bool(hist_entry)+bool(guide)} guide={bool(guide)} "
@@ -1274,7 +1265,8 @@ class RoomPage(WebHostBase):
 
     def _start_generate_standee(self, target_id: str, extra_note: str = "", ignore_history: bool = False,
                                 room_layout_png: str = "", diagram_key: str = "", reference_png: str = "") -> dict:
-        from comm.room_standee import guide_spec, decode_reference, render_guide, references
+        from comm.room_standee import guide_spec, decode_reference, render_guide
+        from comm.room_references import standee_references
         from comm.comm_snapshot import build_standee_prompt
         from comm.comm_visuals import (
             StandeePoseMismatch, actor_positions, map_anchor, build_offset_prompt, standee_material, effective_lamp_mode,
@@ -1392,14 +1384,15 @@ class RoomPage(WebHostBase):
                                     history = f.read()
                             except OSError:
                                 pass
-                    refs = references(spec, guide, selected, base_refs, history)
+                    spatial = []
                     if guide and pose != 'stand':
                         from comm.room_guides import spatial_refs
                         try:
-                            refs.extend(spatial_refs(spec, room['layout'], target_pos))
+                            spatial = spatial_refs(spec, room['layout'], target_pos)
                         except (ImportError, ValueError, ArithmeticError) as exc:
                             if hasattr(self.comm, 'log'):
                                 self.comm.log(f'STANDEE spatial guide unavailable: {exc}')
+                    refs = standee_references(spec, guide, selected, base_refs, history, spatial)
                 fx, fy = spec["facing"]
                 view = "front" if fx + fy > 0 else "rear"
                 aim = "right" if fx - fy > 0 else "left"
