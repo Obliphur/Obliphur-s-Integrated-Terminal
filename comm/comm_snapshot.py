@@ -12,7 +12,7 @@ import uuid
 
 import ai_assist
 from .comm_visuals import (
-    compute_relative_directions,
+    compute_relative_directions, standee_pose, standee_hint,
     compute_viewer_pov,
     effective_lamp_mode,
     infer_room_light,
@@ -478,14 +478,14 @@ def build_standee_prompt(store, names: dict[str, str], target_actor_id: str, *,
                          extra_note: str = "", light_phase: str = "", lamp_mode: str = "",
                          schedule_map: dict[str, str] | None = None,
                          has_room_screenshot: bool = False,
-                         history_mode: str = "") -> tuple[str, dict]:
+                         history_mode: str = "", pose=None) -> tuple[str, dict]:
     """构建单个角色立牌（纯白干净背景、匹配当前动作与 45°/背向等距角度）的生图提示词。"""
     room = store.current_room()
     aid = str(target_actor_id or "")
     target_name = names.get(aid, aid)
     pos = store.position_of(aid)
     occupants = [{"id": actor, "position": store.position_of(actor)} for actor in store.occupants_in(room["id"])]
-    rel = next((row for row in compute_relative_directions(room, store.position_of("user"), occupants)
+    rel = next((row for row in compute_relative_directions(room, store.position_of("user"), occupants, include_user=True)
                 if row["id"] == aid), {})
     phase = light_phase or infer_room_light()
     ctx = {"light_phase": phase, "now_str": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
@@ -495,9 +495,12 @@ def build_standee_prompt(store, names: dict[str, str], target_actor_id: str, *,
     outfit_vis = store.visible_outfit(aid) if hasattr(store, "visible_outfit") else visible_outfit_text(outfit_obj)
     skind = str((schedule_map or {}).get(aid) or "")
     act_label = store.activity_label(aid, schedule_kind=skind)
-    raw_act = (getattr(store, "activities", None) or {}).get(aid) or {}
-    act_txt = str(raw_act.get("label") or act_label or "standing calmly")
+    act_txt = str(act_label or "at rest")
     angle_hint = rel.get("angle_hint") or "three-quarter isometric view matching the room perspective"
+
+    item = next((it for it in room.get("layout", {}).get("items", []) if it.get("label") == pos), {})
+    pose = pose or standee_pose(item, rel.get("kind"))
+    angle_hint = standee_hint(item, pose, angle_hint)
 
     if aid == "user":
         lines = [
@@ -507,6 +510,7 @@ def build_standee_prompt(store, names: dict[str, str], target_actor_id: str, *,
             "- Dress this white plastic mannequin FAITHFULLY in the exact VISIBLE CLOTHING listed below (realistic fabric colors, textures, folds, sleeves, shoes, and bags/accessories — do NOT invent or expose hidden/underneath garments!).",
             "- Place the dressed figurine centered on a PURE SOLID UNIFORM MID-GRAY (#707880) flat background with generous empty margin around the entire silhouette. ZERO floor shadow, ZERO scenery, ZERO text, ZERO frame.",
             "- Do NOT draw room furniture (no chair/bed/desk). Match the exact pose and viewing angle below.",
+            f"- Location: {pos}. Activity: {act_txt}.",
             f"- Pose & angle to match the isometric room: {angle_hint}.",
             f"CURRENT TIME & LIGHTING: {ctx['now_str']} — {_lighting_prompt_block(ctx['light_phase'], ctx['lamp_mode'])}",
             f"VISIBLE CLOTHING ONLY: {outfit_vis}",
