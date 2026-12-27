@@ -2255,6 +2255,21 @@ def check_room_feedback():
             (Path(root)/'sample.png').write_bytes(original)
             refs.ref_path.side_effect = lambda k: str(Path(root)/(k+'.png'))
             page.comm.ai.task_profile.return_value = dict(model='gpt-image-2.6-flare',protocol='openai')
+            from ai_assist import ai_http
+            from ai_assist.ai_common import AIError
+            # 包括断连在内，服务端可能已收到的付费请求不能盲重发。
+            with patch('ai_assist.usage_log.record_entry'):
+                for protocol, attachments in [('openai', []), ('openai', [(original, '常服')]), ('gemini', [])]:
+                    opening = MagicMock(side_effect=OSError('UNEXPECTED_EOF_WHILE_READING'))
+                    try:
+                        ai_http.generate_image(dict(protocol=protocol, model='gpt-image-2.6-flare',
+                            base_url='https://example.invalid/v1', api_key='mock'), '测试',
+                            reference_images=attachments, opener=opening)
+                    except AIError as exc:
+                        assert exc.kind == 'network'
+                    else:
+                        raise AssertionError('断连不应成功')
+                    opening.assert_called_once()
             head = dict(type='pixel_head_sheet',room_id=rid,model='claudia',group='axes')
             for bad in (dict(group='all'),dict(room_id='no'),dict(model='user'),dict(model='gemina')):
                 assert not page._handle_web_action(dict(head,**bad))['ok']

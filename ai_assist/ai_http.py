@@ -91,13 +91,16 @@ def _is_tls_eof(exc) -> bool:
     return "UNEXPECTED_EOF_WHILE_READING" in text or "SSLEOFError" in text
 
 
-def _open_url(req, timeout, opener=None):
+def _open_url(req, timeout, opener=None, *, retry_tls=True):
     """通过当前系统代理发送请求；代理不可用时失败关闭，避免绕过 OIT 过滤规则.
 
     本地代理（如 127.0.0.1:7897）偶发在 TLS 握手阶段返回 UNEXPECTED_EOF_WHILE_READING，
     静默重试 2 次（短暂退避），避免单次握手抖动直接把请求打成失败.
     """
     call = (lambda: opener(req, timeout=timeout)) if opener is not None else (lambda: _OPENER.open(req, timeout=timeout))
+    # 生图 POST 断连时服务端仍可能已经计费，禁止自动重发。
+    if not retry_tls:
+        return call()
     for attempt in range(3):
         try:
             return call()
@@ -530,7 +533,8 @@ def _http_error(e, key: str):
     raise AIError("http", f"服务商返回 {e.code}:" + redact(_error_text(payload), key))
 
 
-def _send(profile: dict, body: dict, timeout: float, opener, url: str = None, max_bytes: int = 2_000_000) -> dict:
+def _send(profile: dict, body: dict, timeout: float, opener, url: str = None, max_bytes: int = 2_000_000,
+          *, retry_tls=True) -> dict:
     """把请求体 POST 给服务商 (url 默认是聊天接口), 返回解析好的 JSON. 失败抛 AIError."""
     check_profile(profile)
     key = (profile.get("api_key") or "").strip()
@@ -546,7 +550,7 @@ def _send(profile: dict, body: dict, timeout: float, opener, url: str = None, ma
                                  data=json.dumps(body).encode("utf-8"),
                                  headers=headers, method="POST")
     try:
-        with _open_url(req, timeout, opener) as resp:
+        with _open_url(req, timeout, opener, retry_tls=retry_tls) as resp:
             raw = resp.read(max_bytes)
     except urllib.error.HTTPError as e:
         _http_error(e, key)
@@ -1143,7 +1147,7 @@ def generate_image(profile: dict, prompt: str, *, reference_images: list[tuple[b
             gen_cfg["imageConfig"] = img_cfg
         body = {"contents": [{"role": "user", "parts": parts}], "generationConfig": gen_cfg}
         try:
-            data = _send(profile, body, timeout, opener, url=url, max_bytes=20_000_000)
+            data = _send(profile, body, timeout, opener, url=url, max_bytes=20_000_000, retry_tls=False)
         except Exception:
             _record_img_usage(gem_model, "gemini", "失败")
             raise
@@ -1218,7 +1222,7 @@ def generate_image(profile: dict, prompt: str, *, reference_images: list[tuple[b
                 headers["Authorization"] = f"Bearer {api_key}"
             req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
             try:
-                with _open_url(req, timeout, opener) as resp:
+                with _open_url(req, timeout, opener, retry_tls=False) as resp:
                     raw_resp = resp.read(20_000_000)
                 data = json.loads(raw_resp.decode("utf-8", errors="replace"))
                 if not isinstance(data, dict):
@@ -1251,7 +1255,7 @@ def generate_image(profile: dict, prompt: str, *, reference_images: list[tuple[b
                 "n": 1,
             }
             try:
-                data = _send(profile, body, timeout, opener, url=url, max_bytes=20_000_000)
+                data = _send(profile, body, timeout, opener, url=url, max_bytes=20_000_000, retry_tls=False)
             except Exception:
                 _record_img_usage(model_name, str(profile.get("protocol") or "openai"), "失败")
                 raise
@@ -1270,7 +1274,7 @@ def generate_image(profile: dict, prompt: str, *, reference_images: list[tuple[b
             "response_format": "b64_json",
         }
         try:
-            data = _send(profile, body, timeout, opener, url=url, max_bytes=20_000_000)
+            data = _send(profile, body, timeout, opener, url=url, max_bytes=20_000_000, retry_tls=False)
         except Exception:
             _record_img_usage(model_name, str(profile.get("protocol") or "openai"), "失败")
             raise
