@@ -568,6 +568,69 @@ def check_actor_receipt():
         assert s.objects['here']['location']['holder'] == 'user'
 
 
+def check_standee_references():
+    """检查实际生图参数，既不调用外部接口也不使用本机头像。"""
+    import base64
+    import numpy as np
+    from comm.room_standee import guide_spec, render_guide, references
+    from comm.comm_visuals import RoomVisualStore, _encode_png_rgba, _decode_png_rgba
+    from pages.room_web import _ROOM_HTML
+    assert '...occs.filter(o => o.is_me)' in _ROOM_HTML and 'standeeReference(file)' in _ROOM_HTML
+    with tempfile.TemporaryDirectory() as tmp:
+        actor = 'Claudia.txt'
+        store = RoomStore(tmp)
+        store.sync_personas([(actor, 'Claudia')])
+        assert not store.enter_room(actor, 'my_home', force=True)
+        store.positions.update({'user': '椅子', actor: '床'})
+        page = object.__new__(RoomPage)
+        page.store, page.comm = store, MagicMock()
+        page._persona_names = lambda: {'user': '我', actor: 'Claudia'}
+        page._schedule_status_map = page._build_web_state = lambda: {}
+        page._standee_busy = page._destroyed = False
+        page._call_on_ui = lambda fn: fn()
+        page.refresh = MagicMock()
+        page.comm.visual_store = cache = RoomVisualStore(tmp)
+        page.comm.ai.task_profile.return_value = {'protocol':'openai', 'model':'gpt-image-1'}
+        def color(value):
+            return _encode_png_rgba(np.full((30, 20, 4), [value, 20, 20, 255], dtype=np.uint8))
+        photo, manual, room = color(160), color(210), color(40)
+        url = 'data:image/png;base64,' + base64.b64encode(manual).decode()
+        library = page.comm.snapshot_refs.match_references
+        library.return_value = [(photo, 'Claudia')]
+        spec = guide_spec(store, 'user', {'kind':'sofa'}, 'sit')
+        guides = [render_guide(dict(spec, pose=p), long_side=192) for p in ('stand','sit','lean','recline','lie')]
+        assert len(set(guides)) == 5
+        assert not any(raw == photo for raw, _ in references(spec, guides[0], None, library.return_value, None))
+        with patch('pages.room_page.threading.Thread') as thread, patch('pages.room_page.toast.success'), \
+                patch('pages.room_page.toast.warn'), patch('pages.room_page.capture_room_preview', return_value=room), \
+                patch('ai_assist.generate_image', return_value=(color(77), 'image/png')) as gen:
+            def request(aid, ref=''):
+                gen.reset_mock()
+                assert page._start_generate_standee(aid, reference_png=ref)['ok']
+                thread.call_args.kwargs['target']()
+                assert gen.call_count == 1 and not page._standee_busy
+                refs = gen.call_args.kwargs['reference_images']
+                assert all(raw != room for raw, _ in refs)
+                return gen.call_args.args[1], refs
+
+            prompt, refs = request('user')
+            assert len(refs) == 1 and 'WHITE PLASTIC' in refs[0][1] and not library.called
+            assert 'blank' in prompt.lower() and '#707880' in prompt
+            assert tuple(_decode_png_rgba(refs[0][0])[0,0,:3]) == (112,120,128)
+            assert cache.standees[-1]['material'] == 'plastic-v1'
+            prompt, refs = request(actor)
+            assert 'REALISTIC HUMAN TEXTURE' in prompt and 'photographic skin' in prompt
+            assert refs[0][0] == photo and 'POSE ONLY' in refs[1][1] and len(refs) == 2
+            assert tuple(_decode_png_rgba(refs[1][0])[0,0,:3]) == (20,25,35)
+            assert cache.standees[-1]['material'] == 'photo-v1'
+            assert request(actor, url)[1][0][0] == manual
+            assert request('user', url)[1][1][0] == manual and library.call_count == 1
+            assert not page._start_generate_standee(actor, reference_png='bad')['ok']
+            page.comm.ai.task_profile.return_value = {'protocol':'openai', 'model':'offline'}
+            assert not page._start_generate_standee(actor, reference_png=url)['ok']
+            assert not request(actor)[1] and not request('user')[1]
+
+
 def check_async_render():
     """T18：两套穿着倒序返回。旧图不得先入缓存再靠界面过滤。"""
     from comm.comm_visuals import RoomVisualStore, _encode_png_rgba
@@ -638,6 +701,7 @@ def check_async_render():
 
 def main():
     check_room_navigation()
+    check_standee_references()
     check_async_render()
     check_actor_receipt()
     check_object_page()

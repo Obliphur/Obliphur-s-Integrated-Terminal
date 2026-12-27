@@ -527,7 +527,7 @@ def build_standee_prompt(store, names: dict[str, str], target_actor_id: str, *,
                          schedule_map: dict[str, str] | None = None,
                          has_room_screenshot: bool = False,
                          history_mode: str = "", pose=None) -> tuple[str, dict]:
-    """构建单个角色立牌（纯白干净背景、匹配当前动作与 45°/背向等距角度）的生图提示词。"""
+    """单人立牌：用户灰底白塑料，人设白底真人。"""
     room = visual_room(store, store.current_room())
     aid = str(target_actor_id or "")
     target_name = names.get(aid, aid)
@@ -569,6 +569,9 @@ def build_standee_prompt(store, names: dict[str, str], target_actor_id: str, *,
         ]
         if extra_note:
             lines.append(f"EXTRA NOTE: {extra_note}")
+        lines.append("FINAL MATERIAL LOCK: one dressed white molded plastic miniature. Blank smooth head, "
+                     "no eyes, eyebrows, nose, mouth, hair or flesh tones. Keep the listed clothing colors and "
+                     "textile details. No base, stand, hinges, room, outlines or second view. Full figure in frame.")
         meta = {
             "target_name": target_name,
             "position": pos,
@@ -583,10 +586,13 @@ def build_standee_prompt(store, names: dict[str, str], target_actor_id: str, *,
         return "\n".join(lines), meta
 
     lines = [
-        "Generate a single clean full-body REALISTIC / LIFELIKE HUMAN TEXTURED CHARACTER STANDEE sprite for an isometric 2.5D room diorama.",
+        "Photograph exactly one real, living person in a full-body studio cutout. Orthographic three-quarter view "
+        "from about 32 degrees above, as if photographed with a long lens. Include the full hair and both shoes.",
         "STRICT STANDEE / REALISM / CUTOUT RULES:",
         "- Render with LIFELIKE REALISTIC HUMAN TEXTURE (natural skin tone and subtle shading, individual realistic hair strands, real woven fabric folds, realistic leather/cotton/velvet material sheen, natural physically based lighting — like a lifelike realistic-textured photographic cutout standee, NOT flat cel-shaded cartoon!).",
-        "- Strictly preserve the character's exact facial likeness, hair color/style, eye color, body proportions, and outfit design from the matched outfit turnaround reference (casual/formal outfits have strictly normal human ears — NO cat ears/dragon horns unless wearing their impression outfit!).",
+        "- If identity references are attached, preserve this person's facial likeness, hair and body proportions. "
+        "Use only the current clothing list for wardrobe, not the pose or outfit of an older portrait. "
+        "Only show unusual ears or horns if listed as visible accessories.",
         "- Place the character centered with generous pure SOLID FLAT WHITE (#FFFFFF) empty margin around the entire silhouette, hair tips, and shoes. ZERO floor shadow, ZERO scenery, ZERO text, ZERO frame.",
         "- Do NOT draw room furniture (no full bed/desk/walls). If seated (e.g., on a chair or piano bench), show the seated posture cleanly with legs/skirt poised naturally so the sprite can sit onto the room's furniture.",
         f"- Pose & angle to match the isometric room: {angle_hint}.",
@@ -619,6 +625,9 @@ def build_standee_prompt(store, names: dict[str, str], target_actor_id: str, *,
             lines.append(f"OUTFIT SET: closest 「{match['preset_name']}」 ({cov}% worn" + (f"; {'; '.join(deltas)}" if deltas else "") + ")")
     if extra_note:
         lines.append(f"EXTRA NOTE: {extra_note}")
+    lines.append("FINAL MATERIAL LOCK: natural photographic skin, real hair, realistic anatomy and fabric. "
+                 "Not a figurine, toy, plastic mannequin, doll, CGI game model, or illustration. No pedestal, "
+                 "printed border, room, furniture, inset, joint markers, or duplicate views.")
     meta = {
         "target_name": target_name,
         "position": pos,

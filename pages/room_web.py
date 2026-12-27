@@ -3721,20 +3721,33 @@ function showSnapshotImage(url) {
     body.appendChild(im);
   }, [{ label: "关闭", onClick: closeModal }]);
 }
+async function standeeReference(file) {
+  if (!file) return "";
+  if (!["image/jpeg", "image/png", "image/webp"].includes(file.type) || file.size > 16 * 1024 * 1024)
+    throw new Error("请选择 16 MB 以内的 PNG、JPEG 或 WebP 图片");
+  const img = await createImageBitmap(file);
+  try {
+    const scale = Math.min(1, 896 / Math.max(img.width, img.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(img.width * scale));
+    canvas.height = Math.max(1, Math.round(img.height * scale));
+    canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL("image/png");
+  } finally { img.close(); }
+}
 function openGenerateStandeeModal() {
   const occs = (STATE && STATE.occupants) || [];
-  const targets = occs.filter(o => !o.is_me).length ? occs.filter(o => !o.is_me) : occs;
+  const targets = [...occs.filter(o => !o.is_me), ...occs.filter(o => o.is_me)];
   if (!targets.length) {
     showToast("当前房间没有可生成立牌的角色", true);
     return;
   }
-  let selEl = null, noteEl = null, igEl = null;
+  let selEl = null, noteEl = null, igEl = null, fileEl = null, submitting = false;
   openModal("生成角色场景立牌", (body) => {
     const tip = document.createElement("div");
     tip.className = "dim-tip";
     tip.style.marginBottom = "8px";
-    tip.textContent = "将使用与「生成场景」完全相同的房间截图、人物动作、自动活动与可见衣物数据，并调用默认 AI 自动校准偏移量。";
-    body.appendChild(tip);
+    const useRefs = !!STATE.snapshot.standee_refs;
 
     const row = document.createElement("div");
     row.style.cssText = "display:flex;align-items:center;gap:8px;margin-bottom:8px;";
@@ -3748,7 +3761,18 @@ function openGenerateStandeeModal() {
     }
     row.append(lbl, selEl);
     body.appendChild(row);
-
+    fileEl = document.createElement("input");
+    fileEl.type = "file"; fileEl.accept = "image/png,image/jpeg,image/webp";
+    fileEl.className = "input"; fileEl.hidden = !useRefs;
+    const update = () => {
+      fileEl.value = "";
+      const self = selEl.value === "user";
+      tip.textContent = (self ? "我 · 白色哑光塑料小人，保留当前衣物颜色。" : "人设 · 真人照片质感，优先匹配该角色的参考图库。") +
+        (useRefs ? (self ? "可选一张材质样图。" : "可选一张人物参考图替代图库。") + "选图仅发送给本次生图模型，不加入图库。" : "当前模型仅支持文字提示。");
+    };
+    selEl.addEventListener("change", update);
+    update();
+    body.append(tip, fileEl);
     noteEl = document.createElement("input");
     noteEl.type = "text"; noteEl.className = "entry"; noteEl.style.minHeight = "34px";
     noteEl.placeholder = "可选补充姿态细节（留空 OIT 会按位置自动推断角度）…";
@@ -3762,22 +3786,25 @@ function openGenerateStandeeModal() {
   }, [
     { label: "取消", onClick: closeModal },
     { label: "生成立牌", accent: true, onClick: async () => {
-      if (!selEl || !selEl.value) return;
+      if (!selEl || !selEl.value || submitting) return;
       const target_id = selEl.value;
-      const extra_note = noteEl ? noteEl.value.trim() : "";
-      const ignore_history = !!(igEl && igEl.checked);
-      closeModal();
+      const extra_note = noteEl.value.trim();
+      const ignore_history = igEl.checked;
       const diagram_key = STATE.snapshot.diagram_key;
       const roomId = STATE.room.id;
-      const room_layout_png = await captureRoomDiagramPng();
-      if (!STATE || STATE.room.id !== roomId) return;
-      await doAction({
-        type: "generate_standee",
-        target_id,
-        extra_note,
-        ignore_history,
-        diagram_key, room_layout_png,
-      });
+      submitting = true;
+      try {
+        const file = fileEl.files[0];
+        const reference_png = await standeeReference(file);
+        const room_layout_png = await captureRoomDiagramPng();
+        if (!selEl.isConnected || !document.getElementById("modalMask").classList.contains("open") ||
+            selEl.value !== target_id || fileEl.files[0] !== file || !STATE || STATE.room.id !== roomId) return;
+        closeModal();
+        await doAction({type:"generate_standee", target_id, extra_note, ignore_history,
+                        diagram_key, room_layout_png, reference_png});
+      } catch (err) {
+        showToast(err.message || "参考图读取失败", true);
+      } finally { submitting = false; }
     }},
   ]);
 }

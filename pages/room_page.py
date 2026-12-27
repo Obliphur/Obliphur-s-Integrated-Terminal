@@ -545,6 +545,7 @@ class RoomPage(WebHostBase):
                 "busy": self._snapshot_busy and getattr(self, "_scene_ticket", None) == (
                     rid, user_pos, light_key, sig, mode, snap_aspect, snap_size),
                 "standee_busy": matching_standee,
+                "standee_refs": bool(profile and ai_assist.image_reference_capable(profile)),
                 "formats": {size: pair[0] for size, pair in formats.items()},
                 "result": self._snapshot_result,
                 "aspect_ratio": snap_aspect,
@@ -1060,6 +1061,7 @@ class RoomPage(WebHostBase):
                 target_id=str(body.get("target_id") or "").strip(),
                 extra_note=str(body.get("extra_note") or "").strip(),
                 ignore_history=bool(body.get("ignore_history", False)),
+                reference_png=str(body.get("reference_png") or ""),
                 room_layout_png=str(body.get("room_layout_png") or ""),
                 diagram_key=str(body.get("diagram_key") or ""),
             )
@@ -1248,7 +1250,8 @@ class RoomPage(WebHostBase):
         return {"ok": True, "toast": tr("正在生成第一人称场景…"), "state": self._build_web_state()}
 
     def _start_generate_standee(self, target_id: str, extra_note: str = "", ignore_history: bool = False,
-                                room_layout_png: str = "", diagram_key: str = "") -> dict:
+                                room_layout_png: str = "", diagram_key: str = "", reference_png: str = "") -> dict:
+        from comm.room_standee import guide_spec, decode_reference, render_guide, references
         from comm.comm_snapshot import build_standee_prompt
         from comm.comm_visuals import (
             StandeePoseMismatch, actor_positions, map_anchor, build_offset_prompt, effective_lamp_mode,
@@ -1283,8 +1286,18 @@ class RoomPage(WebHostBase):
         support_pose = pose if points[target_id][2] != "piano" else "stand"
         ok = visual_actor_key(room, target_id, self.store.visible_outfit(target_id))
 
+        supports_refs = ai_assist.image_reference_capable(profile)
+        if reference_png and not supports_refs:
+            return {"ok": False, "toast": "当前生图模型不支持参考图，请切换模型。", "warn": True}
+        try:
+            selected = decode_reference(reference_png)
+        except ValueError as exc:
+            return {"ok": False, "toast": str(exc), "warn": True}
+        spec = guide_spec(self.store, target_id, furniture.get(target_pos), pose)
+        aspect = "4:3" if pose in ("lie", "recline") else "3:4"
+        material = "plastic-v1" if spec["plastic"] else "photo-v1"
         sib_std = None
-        if vstore and not ignore_history:
+        if supports_refs and vstore and not ignore_history and not selected:
             sib_std, _ = vstore.find_standee_for_derivation(rid, target_id, pk, ok, light_key, layout_sig=layout_sig, position=target_pos)
 
         base_prompt, meta = build_standee_prompt(
@@ -1294,7 +1307,7 @@ class RoomPage(WebHostBase):
         tname = meta["target_name"]
         base_refs = (
             self.comm.snapshot_refs.match_references([tname], persona_presets=meta["preset_map"], max_bg=0)
-            if (target_id != "user" and hasattr(self.comm, "snapshot_refs")) else []
+            if (supports_refs and not selected and target_id != "user" and getattr(self.comm, "snapshot_refs", None)) else []
         )
         preview_occs = [
             {"id": aid, "name": names.get(aid, aid), "is_me": aid == "user", "position": self.store.position_of(aid),
@@ -1336,33 +1349,39 @@ class RoomPage(WebHostBase):
         def _worker():
             t0 = time.time()
             try:
+                # 生成阶段只输入单人参考；房间截图含头像、家具、文字，仅交给后续落点校准。
                 refs = []
-                shot = provided_shot or capture_room_preview(
-                    room, colors=colors, light=light_phase,
-                    view="iso", lamp_mode=lamp_mode, occupants=preview_occs,
-                    highlight_token=target_pos,
-                    timeout=30.0,
-                )
-                supports_refs = ai_assist.image_reference_capable(profile)
-                if shot and supports_refs:
-                    lamp_note = " — DESK LAMP ON" if lamp_mode == "lamp" else ""
-                    refs.append((shot, f"Current room isometric layout{lamp_note}"))
                 prompt = base_prompt
-                if shot and supports_refs:
-                    prompt += "\nMatch the room reference perspective and light direction."
-                if supports_refs and sib_std and vstore:
-                    spath = vstore.file_path("standee", sib_std.get("file") or "")
-                    if spath:
-                        with open(spath, "rb") as _sf:
-                            sraw = _sf.read()
-                        if sraw:
-                            refs.append((sraw, "Previous standee from sibling lighting (keep exact pose & silhouette)"))
                 if supports_refs:
-                    refs.extend(base_refs)
+                    guide = history = None
+                    try:
+                        size = ai_assist.image_dimensions(profile, aspect, "1K")
+                        guide = render_guide(spec, aspect=size)
+                    except (ImportError, ValueError, ArithmeticError) as exc:
+                        if hasattr(self.comm, "log"):
+                            self.comm.log(f"STANDEE pose guide unavailable: {exc}")
+                    if sib_std and sib_std.get("material") == material:
+                        path = vstore.file_path("standee", sib_std.get("file") or "")
+                        if path:
+                            try:
+                                with open(path, "rb") as f:
+                                    history = f.read()
+                            except OSError:
+                                pass
+                    refs = references(spec, guide, selected, base_refs, history)
+                fx, fy = spec["facing"]
+                view = "front" if fx + fy > 0 else "rear"
+                aim = "right" if fx - fy > 0 else "left"
+                prompt += (f"\nCAMERA: orthographic, elevated 32 degrees, {view} three-quarter view; "
+                           f"the figure's forward direction projects toward screen {aim}. "
+                           "For a rear view do not turn the face back toward the camera."
+                           " Keep one isolated full silhouette and a clean background for alpha extraction.")
+                if hasattr(self.comm, "log"):
+                    self.comm.log(f"STANDEE material={material} pose={pose} refs={len(refs)} supported={supports_refs}")
 
                 raw, mime = ai_assist.generate_image(
                     profile, prompt, reference_images=refs,
-                    aspect_ratio="4:3" if pose in ("lie", "recline") else "3:4", image_size="1K",
+                    aspect_ratio=aspect, image_size="1K",
                     timeout=300.0,
                 )
                 cut_bytes, did_cutout = remove_standee_background(raw)
@@ -1370,8 +1389,13 @@ class RoomPage(WebHostBase):
 
                 # 调用默认 AI 根据房间高亮截图 + 立牌图计算合理偏移量
                 offset = parse_standee_offset("", pose=support_pose, image=cut_bytes)
-                if offset_prof and shot and callable(getattr(self.comm, "chat_fn", None)):
+                if offset_prof and callable(getattr(self.comm, "chat_fn", None)):
                     try:
+                        shot = provided_shot or capture_room_preview(
+                            room, colors=colors, light=light_phase, view="iso", lamp_mode=lamp_mode,
+                            occupants=preview_occs, highlight_token=target_pos, timeout=30.0)
+                        if not shot:
+                            raise ValueError("当前无法获取房间定位图")
                         off_prompt = build_offset_prompt(room, tname, target_pos, meta["activity"], meta["angle_hint"], anchor=points[target_id], pose=pose)
                         p1 = ai_assist.image_content(offset_prof, shot, "image/png", "")[:-1]
                         p2 = ai_assist.image_content(offset_prof, cut_bytes, final_mime, off_prompt)
@@ -1408,7 +1432,7 @@ class RoomPage(WebHostBase):
                     if vstore:
                         vstore.save_standee(
                             rid, target_id, target_pos, pk, ok, light_key,
-                            cut_bytes, final_mime, offset=offset, cutout=did_cutout,
+                            cut_bytes, final_mime, offset=offset, cutout=did_cutout, material=material,
                             layout_sig=layout_sig,
                         )
                     if hasattr(self.comm, "log"):

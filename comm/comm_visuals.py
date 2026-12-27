@@ -1164,7 +1164,7 @@ class RoomVisualStore:
     def save_standee(self, room_id: str, actor_id: str, position: str, pose_key: str,
                      outfit_key: str, light_key: str, raw: bytes, mime: str = "",
                      *, offset: dict | None = None, cutout: bool = False,
-                     layout_sig: str = "") -> dict:
+                     layout_sig: str = "", material: str = "") -> dict:
         fname = self._save_image(self.standees_dir, "std", raw, mime)
         off = dict(DEFAULT_STANDEE_OFFSET)
         if isinstance(offset, dict):
@@ -1179,6 +1179,7 @@ class RoomVisualStore:
             "light_key": str(light_key or "day"),
             "layout_sig": str(layout_sig or ""),
             "cutout": bool(cutout),
+            "material": material,
             "offset": off,
             "file": fname,
             "ts": int(time.time() * 1000),
