@@ -1,195 +1,84 @@
 <!doctype html>
-<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Orchestra · 对话工作台</title>
-<style>
-*{box-sizing:border-box}body{margin:0;display:flex;height:100dvh;font:14px/1.65 "Segoe UI","Microsoft YaHei UI",sans-serif;background:#f8f9f6;color:#173c39}
-button,textarea,select{font:inherit;color:inherit}button,select{cursor:pointer;border:0;background:transparent;border-radius:10px;padding:8px 13px}
-button:hover,select:hover{background:#e6eee9}button:disabled,select:disabled{opacity:.48;cursor:default}
-aside{background:#103a37;color:#e3f2ea;width:257px;flex:none;padding:27px 18px 20px;display:flex;flex-direction:column}
-.brand,header,footer,.line,.tools,.tabs{display:flex;align-items:center;gap:10px}
-.brand{font:600 25px Georgia;padding:0 9px 28px}.brand svg{color:#9ee2bd}
-aside button{color:inherit;text-align:left;width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:11px 13px}
-aside button:hover,aside .on{background:#26524e}#new{color:#153f38;background:#b1e8ca;font-weight:600;text-align:center}
-#new:hover{background:#ceefdd}#rows{overflow:auto;flex:1}aside small{color:#96bcb0;margin:28px 12px 10px;letter-spacing:2px}
-aside .line{padding:17px 10px 0;border-top:1px solid #36605b;color:#c2d8d2;font-size:12px}
-.dot{background:#98e5bc;width:7px;height:7px;border-radius:50%}
-main{min-width:0;flex:1;display:flex;flex-direction:column}header{padding:16px 4%;border-bottom:1px solid #e2e8e3;justify-content:space-between}
-select{background:white;border:1px solid #dae3dc;font-weight:600}.tabs{background:#e8ede9;border-radius:12px;padding:4px;gap:2px}
-.tabs button{padding:5px 17px;color:#62736b}.tabs .on{background:white;box-shadow:0 1px 4px #16382f1c;color:#16584c;font-weight:bold}
-#scroll{overflow:auto;flex:1;display:flex;flex-direction:column}
-#feed,#intro,.base{width:min(790px,90%);margin:0 auto}
-#intro{margin:auto;text-align:center;padding:35px 0}#wave{width:min(380px,90%);height:108px}
-h1{font-size:clamp(25px,3vw,36px);font-weight:600;margin:13px 0 7px;letter-spacing:1px}
-p,footer,#hint{color:#657a72}p{margin:0 0 28px}
-.cards{display:flex;gap:12px;justify-content:center;flex-wrap:wrap}
-.cards button{background:white;border:1px solid #dbe5dd;border-radius:15px;text-align:left;min-width:155px;padding:14px 20px}
-.cards button:hover{border-color:#529880;transform:translateY(-2px)}.cards b{font:italic 19px Georgia;color:#488771;margin-right:14px}
-.base{padding:15px 0 16px}#box{border:1px solid #ccdcd3;border-radius:21px;background:white;padding:15px 18px;box-shadow:0 5px 24px #2b50450a}
-#box:focus-within{border-color:#669e8a}textarea{background:transparent;padding:3px;width:100%;resize:vertical;border:0;outline:none;display:block}
-.tools{justify-content:space-between;margin-top:10px}.tools button{font-size:13px;padding:6px 10px}
-#send,#ok{background:#166454;color:white;padding:9px 20px;border-radius:12px;font-weight:600}
-footer{font-size:12px;margin:10px 6px 0;justify-content:space-between}#err{color:#a44830;white-space:pre-wrap;overflow-wrap:anywhere;max-height:130px;overflow:auto}
-article{margin:24px 0 32px;line-height:1.85;white-space:pre-wrap;overflow-wrap:anywhere;font-size:15px}
-article b{display:block;color:#257965;font-size:13px;margin-bottom:9px}.me{margin-left:auto;width:fit-content;max-width:85%;padding:11px 18px;border-radius:18px 18px 4px 18px;background:#deeee5}
-dialog{border:1px solid #d4e3da;color:inherit;width:min(480px,90%);border-radius:22px;padding:25px}dialog::backdrop{background:#092e2966}
-dialog textarea{padding:12px;border:1px solid #d4e3da;border-radius:10px;margin:12px 0}dialog .line{justify-content:end}
-#menu{display:none}#hint{font-size:12px;margin:0 6px 8px}#hint:empty{display:none}
-@media(max-width:760px){aside{display:none;position:fixed;inset:0 auto 0 0;z-index:2;box-shadow:0 0 0 100vw #103a3744}aside.open{display:flex}#menu{display:block}header{padding:10px 2%}.tabs button,select{padding:6px}.line{gap:2px}.cards button{min-width:0;padding:10px}.cards b,footer span:last-child{display:none}#box{padding:10px}.tools button{padding:5px}#wave{height:75px}}
-[hidden]{display:none!important}
-#desk{display:flex;width:100%;min-width:0}
-#map{width:100%;display:flex;flex-direction:column;overflow:auto;background:radial-gradient(#d5dfd9 1px,transparent 1px) center/22px 22px,#f7f9f6}
-#map header{padding:20px 4%;background:#fafbf9}
-#map .brand{padding:0;font-size:23px}
-#map .brand svg{color:#1c7964}
-#map header button{border:1px solid #cddbd4;background:white}
-#tree{margin:auto;width:min(760px,92%);padding:44px 0 max(44px,13vh)}
-.node{display:flex;align-items:center;justify-content:center;gap:15px;position:relative;background:white;border:1px solid #c2d5ca;border-radius:18px;height:102px;box-shadow:0 8px 22px #16382f0b;transition:box-shadow .16s,border-color .16s}
-.node:enabled:hover,.node[aria-pressed=true]{border-color:#228064;box-shadow:0 0 0 4px #cfe9dc,0 12px 26px #1a514818}
-.node:disabled{opacity:1;color:#70837b;background:#f6f8f6}
-.node strong{font-size:19px;font-weight:600;letter-spacing:-.4px}
-.node svg{width:30px;height:30px}
-.node:before,#main:after{content:"";position:absolute;top:-6px;left:calc(50% - 6px);width:8px;height:8px;border-radius:50%;border:2px solid #528e7d;background:#fbfffc}
-#main{margin:auto;width:min(292px,78%);height:112px;color:white;background:#103f39;border-color:#12544b}
-#main strong{font:600 30px Georgia;letter-spacing:0}
-#main svg{color:#a6e8c5}
-#main:before{display:none}
-#main:after{top:auto;bottom:-6px;background:#ade6c9;border-color:#175449}
-#route{position:absolute;top:74%;font-size:12px;color:#b0dfcd}
-#branch{display:block;width:100%;height:clamp(100px,17vh,170px)}
-#branch path{fill:none;stroke:#689887;stroke-width:1.7;vector-effect:non-scaling-stroke}
-#clients{display:grid;grid-template-columns:1fr 1fr;justify-items:center}
-#clients button{width:min(86%,275px)}
-#mapError{text-align:center;color:#a44830}
-#back{padding:7px 10px;color:#cae4d8;margin-bottom:15px}
-#return{white-space:nowrap}
-@media(max-width:760px){
- #map .brand{font-size:19px}#map header button{font-size:12px}
- #clients button{width:94%;gap:6px;padding:4px;height:84px}
- .node strong{font-size:15px}.node svg{width:22px}
- #return{padding:6px}#del{padding:5px}#provider{max-width:105px}
- #desk header{flex-wrap:wrap}
-}
-</style>
-<section id="map" aria-label="Orchestra 节点图">
-<header><div class="brand"><svg width="32" height="32" viewBox="0 0 32 32"><path d="M3 13v6M9 7v18M15 3v26M21 10v12M27 6v20" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"/></svg>Orchestra</div>
-<button id="offline" aria-pressed="true">离线演示</button></header>
-<div id="tree">
-<button id="main" class="node" aria-controls="desk" aria-expanded="false"><svg width="32" height="32" viewBox="0 0 32 32"><path d="M3 13v6M9 7v18M15 3v26M21 10v12M27 6v20" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"/></svg><strong>main</strong><span id="route">离线演示</span></button>
-<svg id="branch" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-<path d="M50 0 V20 C50 58 25 42 25 83 V100 M50 20 C50 58 75 42 75 83 V100"/>
-</svg>
-<div id="clients">
-<button class="node" data-client="codex" disabled><svg viewBox="0 0 32 32" fill="none" stroke="#26796b" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="28" height="26" rx="7"/><path d="m9 11 5 5-5 5m8 0h6"/></svg><strong>Codex</strong></button>
-<button class="node" data-client="claude" disabled><svg viewBox="0 0 32 32" fill="none" stroke="#cb7451" stroke-width="3" stroke-linecap="round"><path d="M16 2v28M2 16h28M6 6l20 20M6 26 26 6M10 3l12 26M3 22l26-12M3 10l26 12M10 29 22 3"/></svg><strong>Claude Code</strong></button>
-</div>
-<div id="mapError" role="alert"></div></div></section>
-<div id="desk" hidden><aside id="side"><div class="brand"><svg width="32" height="32" viewBox="0 0 32 32"><path d="M3 13v6M9 7v18M15 3v26M21 10v12M27 6v20" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"/></svg>Orchestra</div>
-<button id="back">←　节点图</button><button id="new">＋　新对话</button><small>最近会话</small><div id="rows"></div><div class="line"><i class="dot"></i>本机工作台　·　OIT</div></aside>
-<main><header><div class="line"><button id="return" title="返回节点图">← main</button><button id="menu" aria-label="会话">☰</button><select id="provider" aria-label="客户端"><option value="demo">离线演示</option><option value="codex">Codex</option><option value="claude">Claude Code</option></select></div>
-<div class="tabs"><button id="chat" class="on">对话</button><button id="agent">Agent</button></div>
-<button id="del" title="删除本地会话">删除</button></header>
-<section id="scroll"><div id="intro"><svg id="wave" viewBox="0 0 400 110" aria-hidden="true"></svg>
-<h1>今天，想从哪里开始？</h1><p id="caption">选一个本地工具，或切换到已登录的 CLI。</p>
-<div class="cards"><button data-q="查看课程"><b>01</b>浏览课程</button><button data-q="查看学习进度"><b>02</b>学习进度</button><button data-q="只读查看项目目录，介绍主要模块"><b>03</b>探索项目</button></div></div>
-<div id="feed" aria-live="polite"></div></section>
-<div class="base"><div id="err" role="alert"></div><div id="hint"></div><div id="box">
-<textarea id="message" maxlength="24000" rows="3" aria-label="消息" placeholder="输入消息…"></textarea>
-<div class="tools"><div class="line"><button id="memory">☷　会话偏好</button><button id="reset">↻　重建上下文</button></div><button id="send">发送　↑</button></div></div>
-<footer><span id="status"></span><span>Enter 发送　·　Shift + Enter 换行</span></footer></div></main></div>
-<dialog id="prefs"><strong>会话偏好</strong><textarea id="note" rows="6" maxlength="2000" placeholder="例如：用中文回答，先给结论，再给出依据。"></textarea><p>随下一条消息保存。更改后会用本地记录重建上下文。</p><div class="line"><button id="cancel">取消</button><button id="ok">确定</button></div></dialog>
-<script>
-const $=id=>document.getElementById(id), token=location.hash.slice(1), names={demo:'离线演示',codex:'Codex',claude:'Claude Code'};
-let current={}, agent=false, memory='', reset=false, busy=false, available=[];
-for(let j=0;j<17;j++){
- let path=document.createElementNS('http://www.w3.org/2000/svg','path'), d='';
- for(let x=0;x<=400;x+=2){
-  let y=55+Math.sin(Math.PI*x/400)**2*(44*Math.sin(x/38+j*.17)+6*Math.sin(x/17))+(j-8)*.62;
-  d+=(x?'L':'M')+x+' '+y;
- }
- path.setAttribute('d',d);path.setAttribute('fill','none');path.setAttribute('stroke',j<11?'#308773':'#c29856');path.setAttribute('opacity','.68');$('wave').append(path)
-}
-async function api(op,fields={}){
- const response=await fetch('/api',{method:'POST',headers:{'X-Orchestra':token,'Content-Type':'application/json'},body:JSON.stringify({op,id:current.id,...fields})});
- const data=await response.json();if(!response.ok)throw Error(data.error);return data
-}
-function error(e){$('err').textContent=$('mapError').textContent=e.message}
-function showDesk(expanded){
- $('main').setAttribute('aria-expanded',String(expanded));
- $('map').hidden=expanded;$('desk').hidden=!expanded;
- $('side').classList.remove('open');
- if(expanded)$('message').focus();else $('main').focus()
-}
-$('main').onclick=()=>showDesk(true);
-$('return').onclick=$('back').onclick=()=>showDesk(false);
-function pickClient(p){$('provider').value=p;refresh()}
-$('offline').onclick=()=>pickClient('demo');
-for(const node of document.querySelectorAll('[data-client]')){
- node.onclick=()=>pickClient(node.dataset.client)
-}
-document.addEventListener('keydown',e=>{
- if(e.key==='Escape'&&!busy&&!$('prefs').open&&!$('desk').hidden){
-  if($('side').classList.contains('open'))$('side').classList.remove('open');
-  else showDesk(false)
- }
-});
-function refresh(){
- const p=$('provider').value, changed=current.id&&(reset||current.provider!==p||current.agent!==agent||current.memory!==memory);
- $('route').textContent=names[p];
- $('offline').setAttribute('aria-pressed',String(p==='demo'));
- for(const node of document.querySelectorAll('[data-client]')){
-  node.disabled=!available.includes(node.dataset.client);
-  node.title=node.disabled?'未检测到客户端':'设为 main 的客户端';
-  node.setAttribute('aria-pressed',String(p===node.dataset.client))
- }
- $('chat').classList.toggle('on',!agent);$('agent').classList.toggle('on',agent);
- $('status').textContent=busy?'正在处理…':p==='demo'?'本地演示 · 不调用模型':changed?'下次发送将重建上下文':current.sid?'已连接会话 · 下次续接':'新上下文';
- $('caption').textContent=p==='demo'?'选一个本地工具，或切换到已登录的 CLI。':'使用 '+names[p]+' 对话，按需查询 OIT 课程。';
- $('hint').textContent=agent?(p==='demo'?'演示仅列出项目目录。':'Agent 可读取 OIT 项目'+(p==='codex'?'并在只读沙箱运行命令':'')+'。仅发送你同意交给客户端处理的内容。'):'';
- $('reset').textContent=reset?'撤销重建':'↻　重建上下文';
- document.querySelectorAll('main button,aside button,select,#message').forEach(b=>b.disabled=busy);
- $('del').disabled=$('reset').disabled=busy||!current.id;
- $('send').disabled=busy||!available.includes(p);
- $('send').textContent=busy?'运行中…':'发送　↑';
-}
-function add(text,label){
- const a=document.createElement('article');if(label){const b=document.createElement('b');b.textContent=label;a.append(b)}else a.className='me';
- a.append(document.createTextNode(text));$('feed').append(a);$('scroll').scrollTop=$('scroll').scrollHeight
-}
-function render(){
- $('intro').hidden=!!current.id||busy;$('feed').replaceChildren();
- for(const t of current.history||[]){add(t.user);add(t.answer,names[t.provider]+'   ·   '+t.status)}
- refresh()
-}
-function openChat(c){
- current=c;memory=c.memory||'';agent=!!c.agent;reset=false;$('provider').value=c.provider||'demo';$('mapError').textContent=$('err').textContent=$('message').value='';
- $('side').classList.remove('open');document.querySelectorAll('#rows button').forEach(b=>b.classList.toggle('on',b.dataset.key===c.id));render();$('message').focus()
-}
-async function list(){
- const data=await api('list');available=data.available;
- for(const o of $('provider').options){o.disabled=!available.includes(o.value);o.textContent=names[o.value]+(o.disabled?' · 未安装':'')}
- $('rows').replaceChildren();
- for(const row of data.rows){
-  const b=document.createElement('button');b.dataset.key=row.id;b.textContent=row.title;b.title=names[row.provider]+' · '+row.title;
-  b.classList.toggle('on',row.id===current.id);b.onclick=async()=>{try{const c=await api('get',{id:row.id});if(!busy)openChat(c)}catch(e){error(e)}};$('rows').append(b)
- }
- refresh()
-}
-async function send(){
- const message=$('message').value.trim(),provider=$('provider').value;
- if(!message||busy||!available.includes(provider))return;
- if(provider!=='demo'&&current.id&&provider!==current.provider&&!confirm('将把这段对话历史发送给 '+names[provider]+'，继续吗？'))return;
- busy=true;$('err').textContent='';render();add(message);
- try{const result=await api('send',{message,provider,agent,memory,reset});busy=false;openChat(result);await list()}
- catch(e){busy=false;render();error(e)}
-}
-$('new').onclick=()=>openChat({});$('menu').onclick=()=>$('side').classList.add('open');
-document.addEventListener('click',e=>{if(!e.target.closest('aside,#menu'))$('side').classList.remove('open')});
-$('chat').onclick=()=>{agent=false;refresh()};$('agent').onclick=()=>{agent=true;refresh()};
-$('provider').onchange=refresh;$('reset').onclick=()=>{reset=!reset;refresh()};
-$('memory').onclick=()=>{$('note').value=memory;$('prefs').showModal()};$('cancel').onclick=()=>$('prefs').close();
-$('ok').onclick=()=>{memory=$('note').value.trim();$('prefs').close();refresh()};
-$('send').onclick=send;$('message').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();send()}};
-$('del').onclick=async()=>{if(confirm('删除本地对话记录？CLI 自身的会话仍会保留。')){try{await api('delete');openChat({});await list()}catch(e){error(e)}}};
-document.querySelectorAll('[data-q]').forEach(b=>b.onclick=()=>{if(b.dataset.q.includes('项目'))agent=true;$('message').value=b.dataset.q;refresh();$('message').focus()});
-openChat({});list().catch(error);
-</script></html>
+<html lang="zh-CN">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Orchestra · 房间画布</title>
+<link rel="stylesheet" href="/board.css">
+<script defer src="/board.js"></script>
+<script defer src="/areas.js"></script>
+<script defer src="/studio.js"></script>
+<header><div class="brand"><svg width="30" height="32" viewBox="0 0 32 32"><path d="M3 13v6M9 7v18M15 3v26M21 10v12M27 6v20" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"/></svg>Orchestra</div>
+<nav><button id="boards">画布</button><button id="tasks">任务</button><button id="inbox">收件箱</button><button id="pause">暂停全部</button><button id="archive">历史</button><button id="configs">配置管理</button><button id="zones">工作区</button><button id="drawArea" title="拖出矩形">▧ 绘制工作区</button><button class="primary" id="create">＋ 新建房间</button></nav></header>
+<main id="canvas" aria-label="房间画布"><div id="world"><div id="areas"></div><svg id="edges" width="1" height="1"></svg><div id="nodes"></div></div></main>
+<div id="zoom"><button id="minus" aria-label="缩小">−</button><button id="fit" title="适应画布">100%</button><button id="plus" aria-label="放大">＋</button></div>
+<div id="guide">Shift 框选　·　拖动圆点连线　·　右键设置</div>
+<div id="menu" hidden></div>
+<template id="window">
+<section class="panel" role="dialog">
+<div class="bar handle"><h2></h2><button data-act="pin" title="置顶">◇</button><button data-act="min">−</button><button data-act="close">×</button></div>
+<div class="targets"><b>发送给</b><div class="recipients"></div></div>
+<div class="feed" aria-live="polite"></div>
+<div class="compose"><div class="files"></div><textarea rows="3" maxlength="24000" placeholder="输入消息…"></textarea>
+<div class="bar"><button data-act="attach" title="附加文件">＋</button><button data-act="folder">目录</button>
+<select data-act="kind" aria-label="发言方式"><option value="normal">按策略</option><option value="ask">要求回复</option><option value="notice">仅通知</option></select>
+<button data-act="ctx">上下文</button><button class="primary" data-act="send">发送 ↑</button></div></div>
+<input type="file" hidden multiple><input type="file" hidden multiple webkitdirectory>
+</section></template>
+<dialog id="tools" class="wide"><div class="bar"><h2></h2><button data-close>×</button></div><div id="toolBody"></div></dialog>
+<dialog id="approval"><h2></h2><pre></pre><div class="bar"><button id="deny">拒绝并取消任务</button><button id="later">稍后处理</button><button id="allow" class="primary">仅允许此次</button></div></dialog>
+<dialog id="areaEditor"><form id="areaForm">
+<div class="bar"><h2>工作区</h2><button type="button" data-close>×</button></div>
+<label>名称<input id="areaName" required maxlength="40"></label>
+<div id="swatches"></div>
+<div class="bar"><b>共享目录</b><button type="button" id="folderPick">＋ 选择文件夹</button></div>
+<div id="folderList"></div>
+<div class="bar"><input id="folderPath" placeholder="输入本机绝对路径"><button type="button" id="folderAdd">添加</button></div>
+<div id="areaMembers"></div>
+<div class="bar"><button type="button" id="areaDelete" class="danger">删除工作区</button><button class="primary">保存工作区</button></div>
+</form></dialog>
+<dialog id="room"><form id="roomForm">
+<div class="bar"><h2>房间属性</h2><button type="button" data-close>×</button></div>
+<label>房间名称<input id="roomName" required maxlength="40"></label>
+<label>配置<select id="binding"></select></label>
+<label>备用配置<select id="backup"></select></label>
+<label>运行模式<select id="mode"><option value="chat">对话 · 禁用文件工具</option><option value="controlled">受控工作 · 按工作区授权</option><option value="native">原生 Codex · 独立目录，逐轮审批</option></select></label>
+<label>回复策略<select id="policy"></select></label>
+<details><summary>连接与上下文</summary>
+<div id="overrides"></div>
+<label>上下文<select id="context"><option value="separate">按发送方隔离</option><option value="shared">房间共享</option><option value="task">按任务编号共享</option><option value="none">无记忆</option></select></label>
+<label><input type="checkbox" id="delegate">允许自主委托和发送资料</label>
+<label><input type="checkbox" id="accept">接收其他房间的消息</label>
+<label><input type="checkbox" id="bridge">允许查询 OIT 课程和进度</label>
+<label>长期记忆<textarea id="notes" maxlength="8000"></textarea></label>
+<div id="remembered"></div></details>
+<details><summary>工作区与权限</summary>
+<label>权限<select id="level"><option value="inherit">跟随工作区 · 区内只读</option><option value="0">L0 · 禁用文件访问</option><option value="1">L1 · 读取工作区</option><option value="2">L2 · 审批后写入</option><option value="3">L3 · 审批后运行自检</option><option value="4">L4 · 申请额外权限</option></select></label>
+<div id="roomMounts"></div>
+<label>超时（秒）<input type="number" min="10" max="1800" id="timeout"></label>
+<label>重试次数<input type="number" min="0" max="3" id="retries"></label></details>
+<label>房间指令<textarea id="memory" maxlength="1000" rows="4"></textarea></label>
+<label>标识颜色<select id="color"><option value="jade">松绿</option><option value="blue">海蓝</option><option value="gold">琥珀</option><option value="rose">玫瑰</option><option value="violet">紫藤</option></select></label>
+<div class="bar"><div><button type="button" id="manage">配置管理</button><button type="button" id="syncRoom">同步配置</button></div><button class="primary">保存属性</button></div>
+</form></dialog>
+<dialog id="profiles" class="wide">
+<div class="bar"><h2>配置管理</h2><div><button type="button" id="syncProfiles">同步 OIT 配置</button><button data-close>×</button></div></div>
+<div class="split"><div><button id="addProfile">＋ 新建配置</button><div id="profileList"></div></div>
+<form id="profileForm">
+<label>配置名称<input id="profileName" required maxlength="40"></label>
+<label>客户端<select id="provider"></select></label>
+<div id="oitFields">
+<label>接口地址<input id="baseURL" autocomplete="off"></label>
+<label>协议<select id="protocol"><option>openai</option><option>anthropic</option><option>gemini</option><option>cli</option></select></label>
+<label>密钥<input type="password" id="apiKey" autocomplete="new-password"></label>
+<label><input type="checkbox" id="clearKey">清除已存密钥</label>
+<label>客户端路径<input id="command"></label>
+<label>推理强度<select id="effort"><option>auto</option><option>default</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option></select></label>
+<label>图片质量<select id="quality"><option>auto</option><option>economy</option><option>standard</option><option>high</option><option>original</option></select></label></div>
+<label>模型<input id="model" list="models" maxlength="120" placeholder="使用客户端默认模型"></label>
+<datalist id="models"></datalist><div id="probes"><button type="button" id="discover">获取模型</button><button type="button" id="probe">测试连接</button><button type="button" id="copyProfile">复制</button></div>
+<label>公共指令<textarea id="instruction" maxlength="1000" rows="4"></textarea></label>
+<div id="used"></div>
+<div class="bar"><button type="button" class="danger" id="removeProfile">删除配置</button><button class="primary">保存配置</button></div>
+</form></div></dialog>
+<dialog id="records" class="wide"><div class="bar"><h2>历史会话</h2><button data-close>×</button></div><div class="split"><div id="threads"></div><div id="log"></div></div></dialog>
+<div id="notice" role="status" hidden></div>
+</html>

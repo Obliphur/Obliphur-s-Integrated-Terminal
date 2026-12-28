@@ -29,6 +29,10 @@ def check(folder):
         assert desk.request(req)["sid"] == "test-123"
         assert "查看课程" in run.call_args.kwargs["input"]
         assert "shell_tool" in run.call_args.args[0]
+        from orchestra.engine import command
+        for provider in ("codex", "claude"):
+            args = command(provider, False, "", "my-model")
+            assert args[args.index("--model")+1] == "my-model"
         req.update(message="第二句")
         desk.request(req)
         assert "resume" in run.call_args.args[0] and run.call_args.kwargs["input"] == "第二句"
@@ -56,6 +60,249 @@ def check(folder):
     assert not desk.request(dict(op="list"))["rows"]
 
 
+def check_board(folder):
+    desk = Desk(folder)
+    def call(op, **kw):
+        return desk.request(dict(op=op, **kw))
+
+    def reject(op, **kw):
+        try:
+            call(op, **kw)
+        except ValueError:
+            return
+        raise AssertionError("不应接受此操作")
+
+    graph = call("board")["board"]
+    route = dict(source="main", target="one", revision=0)
+    reject("deliver", **route, message="未配置")
+    for r in graph["rooms"][1:]:
+        r.update(profile="demo", x=r["x"] + 10)
+    graph = call("save_board", board=graph)
+    reject("save_board", board=dict(graph, revision=0))
+    reject("save_board", board=dict(graph, profiles=[]))
+    reject("save_board", board=dict(graph, edges=[["main", "one"], ["one", "main"]]))
+    assert Desk(folder).request({"op": "board"})["board"] == graph
+    route["revision"] = graph["revision"]
+    call("deliver", **route, message="仅一号可见")
+    assert call("history", **dict(route, target="two")) == []
+    assert "仅一号可见" in call("deliver", **route, message="上轮")["history"][-1]["answer"]
+    reject("deliver", **dict(route, source="two"), message="未连接")
+    graph["edges"].remove(["main", "one"])
+    graph = call("save_board", board=graph)
+    reject("deliver", **route, message="旧窗口")
+    reject("deliver", **dict(route, revision=graph["revision"]), message="断开后")
+
+
+def check_studio(folder):
+    import time
+    from orchestra.hub import Hub
+    from orchestra.protocol import parse
+    from orchestra.workspace import execute
+    from orchestra import runtime
+    hub = Hub(Desk(folder / "Orchestra"))
+    def call(op, **fields):
+        return hub.request(dict(op=op, **fields))
+
+    def wait_for(job, approval=False):
+        until = time.monotonic() + 6
+        while time.monotonic() < until:
+            row = next(v for v in call("jobs") if v["id"] == job)
+            if row["done"] or (approval and row["approval"]):
+                return row
+            time.sleep(.025)
+        raise AssertionError("任务超时")
+
+    try:
+        cat = call("catalog")
+        assert not any("api_key" in p for p in cat["rows"])
+        new = call("config_save", name="测试配置", preset="custom", version=cat["version"],
+                   base_url="https://example.org", protocol="openai", model="offline")
+        assert new["ref"] in {p["id"] for p in call("catalog")["rows"]}
+        try:
+            call("config_save", version=cat["version"], ref=new["ref"], remove=True)
+            raise AssertionError("未拦截并发配置更新")
+        except ValueError:
+            pass
+        g = call("board")["board"]
+        g["rooms"][1].update(delegate=True,profile="demo")
+        g["rooms"][2].update(profile="demo")
+        g["edges"].append(["one", "two"])
+        g = call("save_board", board=g)
+        def route(target="one", source="main"):
+            return dict(source=source, target=target, revision=g["revision"])
+        def run(message, kind="normal", **args):
+            result = wait_for(call("queue", **route(), message=message, kind=kind, **args)["id"])
+            assert not result.get("error"), result
+            return call("history", **route())[-1]
+
+        assert run("静默执行")["silent"]
+        assert run("请求确认：请选择")["confirmation"]
+        assert run("收到","ask")["answer"]
+        with patch.object(runtime,"turn",side_effect=AssertionError("通知不能调用模型")):
+            assert run("进度","notice")["pending"]
+        assert run("委托：房间 02：查看课程")["result"]
+        assert call("history",**route("two","one"))[-1]["sender"]=="房间 01"
+        assert not call("history",**route("two"))
+        assert parse('{"silent":true,"reply":"不应显示"}',"silent","")=={"silent":True}
+        g["rooms"][1].update(context="shared",overrides={"main":"receive"})
+        g = call("save_board",board=g)
+        with patch.object(runtime,"turn",side_effect=AssertionError):
+            assert run("仅接收","ask")["pending"]
+        assert call("history",**route("one","two"))[-1]["pending"]
+        g["rooms"][1].update(overrides={},level=2)
+        g["areas"]=[dict(id="area",x=-300,y=0,w=260,h=200,name="测试",color="jade",folders=[str(folder)])]
+        g = call("save_board",board=g)
+        with patch.object(runtime,"turn",side_effect=[
+                ('{"tool":"write_file","args":{"path":"sample.txt","content":"ok"}}',"","模拟"),
+                ('{"result":"完成"}',"","模拟")]), patch.object(runtime.protocol,"parse",
+                    side_effect=lambda raw,p,m,d: json.loads(raw)):
+            job=call("queue",**route(),message="写入")["id"]
+            approval=wait_for(job,True)["approval"]
+            assert approval and not (folder/"sample.txt").exists()
+            call("approve",id=job,approval=approval["id"],accept=True)
+            assert wait_for(job)["status"]=="已完成"
+            assert (folder/"sample.txt").read_text()=="ok"
+        try:
+            execute(g["rooms"][1],"read_file",dict(path="../bad"),None)
+            raise AssertionError("越界路径未拦截")
+        except ValueError:
+            pass
+        copy=call("new_canvas",graph=g,name="导入",imported=True)
+        other=call("board",canvas=copy["id"])["board"]
+        assert all(not r["profile"] and not r["level"] for r in other["rooms"])
+        call("schedule",target="two",message="查看课程",minutes=10)
+        g=call("board")["board"]
+        g["rooms"][2]["x"]+=30
+        g=call("save_board",board=g)
+        hub.timers[0]["next"]=0
+        hub.tick()
+        assert wait_for(call("jobs")[-1]["id"])["status"]=="已完成"
+        g["rooms"][2]["level"]=1
+        call("save_board",board=g)
+        hub.timers[0]["next"]=0
+        hub.tick()
+        assert hub.timers[0].get("error")
+        call("unschedule",id=hub.timers[0]["id"])
+        assert not call("timers")
+    finally:
+        hub.close()
+
+
+
+def check_native(folder):
+    import threading
+    from orchestra.bridge import handle
+    from orchestra.stream import preview, run
+    from orchestra.engine import turn
+    from orchestra.native import declarations, native_call
+    import ai_assist
+
+    tools = {"request_task":"target,message","list_connections":""}
+    args = {"target":"审查","message":"检查"}
+    channel = folder / "channel"
+    channel.mkdir()
+    (channel/"context.json").write_text(json.dumps(dict(tools=tools,info={"connections":["审查"]})),"utf8")
+    assert len(handle("tools/list",{},channel)["tools"])==2
+    handle("tools/call",{"name":"request_task","arguments":args},channel)
+    assert json.loads((channel/"action.json").read_text())["args"] == args
+    assert preview('{"tool":"write_file","args":{"content":"私有"}}')==""
+    assert preview('{"reply":"正在')=="正在"
+    signals = []
+    event = {"type":"agent_message_delta","delta":"回复"}
+    ctx = dict(cancel=threading.Event(), delta=signals.append, log=signals.append)
+    result = run([sys.executable,"-c","import sys;sys.stdin.read();print("+repr(json.dumps(event))+")"],
+                 "codex",folder,"test",10,ctx)
+    assert not result.returncode and signals==["回复"]
+    wire = {"name":"request_task","arguments":json.dumps(args)}
+    openai = dict(choices=[{"message":{"tool_calls":[{"function":wire}]}}])
+    samples = {"openai":openai,
+               "anthropic":{"content":[{"type":"tool_use","name":"request_task","input":args}]},
+               "gemini":{"candidates":[{"content":{"parts":[{"functionCall":{"name":"request_task","args":args}}]}}]}}
+    for kind, sample in samples.items():
+        assert declarations(tools,kind)
+        assert native_call(sample,kind)==dict(tool="request_task",args=args)
+    profile=ai_assist.default_profile("custom")
+    profile.update(base_url="https://example.org/v1",model="mock",api_key="offline")
+    ctx.update(profile=profile,tools=tools,info={},notes="",policy="always")
+    with patch("ai_assist.ai_http._send_stream",return_value=openai) as send:
+        text, _, _ = turn(dict(provider="api",agent=False,history=[],memory=""),"检查",folder,ctx)
+        assert json.loads(text)["args"]==args
+        assert send.call_args.args[1]["tools"][0]["function"]["name"]=="request_task"
+
+
+
+def check_areas(folder):
+    from orchestra import board, workspace, areas
+    from orchestra.hub import Hub
+    from orchestra.runtime import Job
+    import ai_assist
+    base = folder / "area-test"
+    hub = Hub(Desk(base / "Orchestra"))
+    try:
+        oit = ai_assist.shared_config(str(base/"ai_config.json"), template=ai_assist.DEFAULT_TEMPLATE)
+        catalog = hub.request(dict(op="catalog"))
+        saved = hub.request(dict(op="config_save", name="区域 API", preset="custom",
+                               version=catalog["version"],base_url="https://example.org/v1",
+                               protocol="openai", model="offline"))
+        ref=saved["ref"]
+        cid=ref.removeprefix("oit:")
+        assert oit.profile(cid)["model"]=="offline"
+        assert oit.rename_config(cid,"测试读取")
+        assert oit.save()
+        assert any(p["id"]==ref and p["name"]=="测试读取" for p in hub.request(dict(op="catalog"))["rows"])
+        folders = []
+        for key in ("a","b","c"):
+            directory=(base/key).resolve()
+            directory.mkdir()
+            (directory/"sample.txt").write_text("unique-"+key,"utf8")
+            folders.append(str(directory))
+        g=board.initial()
+        r=g["rooms"][1]
+        r.update(x=10,y=10,profile=ref)
+        g["areas"]=[dict(id="a",x=-80,y=-80,w=180,h=140,name="开发",color="jade",folders=folders[:2]),
+                    dict(id="b",x=0,y=0,w=180,h=140,name="素材",color="blue",folders=folders[1:])]
+        g=hub.request(dict(op="save_board",board=g))
+        scope=areas.effective(g,r)
+        assert scope["mounts"]==folders and scope["level"]==1
+        assert not areas.paths(g,dict(r,deny_files=True))
+        assert "write_file" not in workspace.tools(scope,[])
+        for bad in (dict(path="sample.txt"),dict(folder="D4",path="sample.txt"),dict(folder="D1",path="../b/sample.txt")):
+            try:
+                workspace.execute(scope,"read_file",bad,None)
+                raise AssertionError("目录选择校验失败")
+            except ValueError:
+                pass
+        req=dict(source="main",target="one",revision=g["revision"],message="请回答第三个目录的内容")
+        key=board.route(g,req,hub.main.catalog)["id"]
+        def packet(text):
+            return {"choices":[{"message":{"role":"assistant","content":text}}]}
+        fn=dict(name="read_file",arguments=json.dumps({"folder":"D3","path":"sample.txt"}))
+        tool=dict(choices=[{"message":{"tool_calls":[{"function":fn}]}}])
+        profile=hub.main.catalog.resolve(ref)
+        profile["api_key"]="offline"
+        with patch.object(hub.main.catalog,"resolve",return_value=profile), \
+             patch("ai_assist.ai_http._send_stream",side_effect=[tool,packet('{"reply":"读取成功"}')]) as http:
+            job=Job(hub.main,req,g)
+            job.run()
+            assert job.state["status"]=="已完成", job.state
+            assert http.call_count==2
+            assert "unique-c" in json.dumps(http.call_args.args[1])
+            assert "unique-b" not in json.dumps(http.call_args.args[1])
+        r["x"]=-10
+        assert areas.paths(g,r)==folders[:2] and board.route(g,req,hub.main.catalog)["id"]!=key
+        r["x"]=-160
+        assert not areas.paths(g,r)
+        assert "read_file" not in workspace.tools(areas.effective(g,r),[])
+        r["x"]=0
+        r["y"]=0
+        assert len(areas.paths(g,r))==3
+        g["areas"].clear()
+        assert not areas.paths(g,r)
+    finally:
+        hub.close()
+
+
+
 def check_http(folder):
     server = SimpleNamespace(host="127.0.0.1:7777", token="test", desk=Desk(folder))
     for method, token, status in (("GET", "", 200), ("POST", "", 403), ("POST", "test", 200)):
@@ -69,6 +316,89 @@ def check_http(folder):
         with patch.object(Handler, "log_message"):
             Handler(connection, ("127.0.0.1", 1), server)
         assert response.getvalue().startswith(f"HTTP/1.0 {status} ".encode())
+
+
+def check_encrypted_shared_config(folder):
+    if sys.platform != "win32":
+        return
+    import config
+    import securefile
+    import ai_assist
+    from ai_assist import ai_config
+    from orchestra.hub import Hub
+
+    saved_sf = (securefile._dir, securefile._key, securefile._strict, securefile._idx, securefile._on_tamper)
+    saved_tampered = list(securefile.tampered)
+    saved_cli = config.CLI_SUBSCRIPTION_ENABLED
+    saved_configs = dict(ai_config._CONFIGS)
+    dd = folder / "enc-oit"
+    dd.mkdir()
+    hub = None
+    try:
+        (dd / "ai_config.json").write_text(json.dumps({
+            "provider": "cfgabc123",
+            "order": ["cfgabc123"],
+            "names": {"cfgabc123": "加密共享"},
+            "profiles": {
+                "cfgabc123": {
+                    "base_url": "https://example.org/v1",
+                    "model": "mock-enc",
+                    "protocol": "openai",
+                    "api_key": "",
+                    "family": "other",
+                    "kind": "api",
+                    "command": "",
+                    "effort": "auto",
+                    "image_quality": "auto",
+                    "strict_course": "off",
+                    "preset": "custom",
+                }
+            },
+            "assign": {},
+            "tasks": {},
+            "dismissed_cli": [],
+            "model_help_seen": True,
+        }, ensure_ascii=False), "utf-8")
+        (dd / "app_settings.json").write_text(json.dumps({"effective": {"CLI_SUBSCRIPTION_ENABLED": 1}}), "utf-8")
+        securefile.configure(str(dd))
+        assert securefile.ensure_key()
+        assert (dd / "ai_config.json").read_bytes().startswith(securefile.MAGIC)
+        assert (dd / "app_settings.json").read_bytes().startswith(securefile.MAGIC)
+
+        # 模拟新启动的 Orchestra 进程：未提前调用 securefile.configure。
+        securefile._dir = securefile._key = securefile._idx = securefile._on_tamper = None
+        securefile._strict = False
+        del securefile.tampered[:]
+        config.CLI_SUBSCRIPTION_ENABLED = 0
+        ai_config._CONFIGS.clear()
+
+        hub = Hub(Desk(dd / "Orchestra"))
+        cat = hub.request(dict(op="catalog", force=True))
+        assert any(r["id"] == "oit:cfgabc123" and r["name"] == "加密共享" for r in cat["rows"]), cat
+        assert "claude_code" in cat["presets"], cat["presets"]
+        assert isinstance(cat.get("available"), list)
+
+        saved = hub.request(dict(op="config_save", name="新增加密", preset="custom",
+                                version=cat["version"], base_url="https://example.org/v1",
+                                protocol="openai", model="mock-new"))
+        assert (dd / "ai_config.json").read_bytes().startswith(securefile.MAGIC)
+        assert not securefile.tampered, securefile.tampered
+        refreshed = hub.request(dict(op="catalog", force=True))
+        assert saved["ref"] in {r["id"] for r in refreshed["rows"]}
+
+        oit = ai_assist.shared_config(str(dd / "ai_config.json"), template=ai_assist.DEFAULT_TEMPLATE)
+        assert oit.profile(saved["ref"].removeprefix("oit:"))["model"] == "mock-new"
+        assert oit.save()
+        assert (dd / "ai_config.json").read_bytes().startswith(securefile.MAGIC)
+        assert not securefile.tampered, securefile.tampered
+    finally:
+        if hub is not None:
+            hub.close()
+        securefile._dir, securefile._key, securefile._strict, securefile._idx, securefile._on_tamper = saved_sf
+        securefile.tampered[:] = saved_tampered
+        config.CLI_SUBSCRIPTION_ENABLED = saved_cli
+        ai_config._CONFIGS.clear()
+        ai_config._CONFIGS.update(saved_configs)
 
 
 def check_mcp():
@@ -86,6 +416,11 @@ if __name__ == "__main__":
     try:
         check(directory)
         check_http(directory)
+        check_board(directory)
+        check_studio(directory)
+        check_native(directory)
+        check_areas(directory)
+        check_encrypted_shared_config(directory)
         check_mcp()
         print("Orchestra OK")
     finally:

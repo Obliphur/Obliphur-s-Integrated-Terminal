@@ -1,0 +1,332 @@
+"""多画布入口。每个画布单独排队，统一限制同时运行的任务。"""
+import json
+import hashlib
+import secrets
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from . import board, areas, tasks, relations
+from .board import require
+from .runtime import Job
+
+
+class Hub:
+    def __init__(self, desk):
+        self.main = desk
+        self.folder = desk.folder / "canvas"
+        self.folder.mkdir(exist_ok=True)
+        self.desks = {"default":desk}
+        self.lock = threading.RLock()
+        self.pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="Orchestra")
+        self.jobs = {}
+        self.tail = {}
+        self.index = self.read("index", {"default":"主画布"})
+        self.timers = self.read("timers", [])
+        self.stop = threading.Event()
+
+    def read(self, name, default):
+        path = self.folder / (name+".json")
+        return json.loads(path.read_text("utf8")) if path.exists() else default
+
+    def store(self, name, data):
+        tmp = self.folder / (name+".new")
+        tmp.write_text(json.dumps(data,ensure_ascii=False), "utf8")
+        tmp.replace(tmp.with_suffix(".json"))
+
+    def desk(self, key):
+        require(key in self.index, "画布不存在")
+        if key not in self.desks:
+            desk = type(self.main)(self.folder / key)
+            desk.catalog = self.main.catalog
+            desk.paused = self.main.paused
+            self.desks[key] = desk
+        return self.desks[key]
+
+    def start(self, desk, req, tree=None, grant=None):
+        graph = board.load(desk.folder)
+        require(not self.stop.is_set() and not desk.paused, '已暂停全部任务')
+        require(sum(not j.finished for j in self.jobs.values())<60, '队列已满')
+        if tree is None:
+            board.route(graph,req,desk.catalog)
+            require(0<len(req['message'].strip())<=24000,'请填写消息')
+            require(relations.allowed(graph,req['source'],req['target'],'notice' if req.get('kind')=='notice' else 'send'),
+                    '该方向不允许发送消息')
+        else:
+            require(tree.get('scope')==tasks.scope(graph) and desk.catalog.stamp()==tree['version'],
+                    '配置或授权已变化，不能续办；请恢复原设置或新建任务')
+            tree.update(status='排队中',error='',question='',graph=graph['revision'])
+            tree.pop('approval',None)
+        job=Job(desk,req,graph,tree=tree,approval=grant)
+        job.db.save(job.t,clear=True)
+        job.state=tasks.public(job.t)
+        desk.states[job.id]=job.state
+        self.jobs[job.id]=job
+        lane=(desk,tasks.current(job.t)['target'])
+        previous=self.tail.get(lane)
+        self.tail[lane]=job
+        def worker():
+            try:
+                while previous and not previous.finished and not job.cancel.wait(.2):
+                    pass
+                job.run()
+            finally:
+                with self.lock:
+                    if self.jobs.get(job.id) is job:
+                        desk.states[job.id]=job.state
+                        del self.jobs[job.id]
+                    if self.tail.get(lane) is job:
+                        del self.tail[lane]
+                    old=[k for k,v in desk.states.items() if v['finished']]
+                    for k in old[:-80]:
+                        del desk.states[k]
+        self.pool.submit(worker)
+        return {'id':job.id}
+
+    def control(self, desk, req):
+        ident,op=req['id'],req['op']
+        job=self.jobs.get(ident)
+        if job and not job.state['done']:
+            require(job.desk is desk and op=='cancel','任务正在运行')
+            job.cancel.set()
+            return {}
+        t=desk.tasks.load(ident)
+        require(not t['finished'],'任务已结束')
+        if 'rev' in req:
+            require(t['rev']==req['rev'],'任务已更新，请刷新')
+        n=tasks.current(t)
+        grant=None
+        if op=='approve':
+            grant=t.get('approval')
+            require(grant and grant['id']==req.get('approval'),'授权已失效')
+            if req.get('accept') is not True:
+                op='cancel'
+        if op=='cancel':
+            if job:
+                self.jobs.pop(ident,None)
+            for c in t['nodes']:
+                if c['state'] not in ('已完成','已接收'):
+                    c['state']='已取消'
+            t.update(status='已取消',finished=True,approval=None,question='',files=[])
+            desk.tasks.save(t,clear=True,end=True)
+            desk.states[ident]=tasks.public(t)
+            return {}
+        if op=='respond':
+            require(req.get('rev')==t['rev'],'答复版本失效，请刷新')
+            text=req['message'].strip()
+            require(t['status']=='待确认' and 0<len(text)<=24000,'没有待答复问题或答复无效')
+            n['reply']=text
+            n['steps'].append('主房间对「'+t['question']+'」的答复：'+text)
+        if op=='retry':
+            require(t['status'] in ('失败','已中断'),'当前无需重试')
+            if t.get('effect'):
+                require(req.get('verified') is True,'先核实上一次操作是否已生效')
+                if req.get('applied'):
+                    n.pop('pending',None)
+                    n['steps'].append('用户已核实操作完成，禁止重复：'+t['effect'])
+                t.pop('effect')
+            if req.get('backup'):
+                require(not n.get('pending'),'请先处理未完成的工具操作')
+                room=next(r for r in board.load(desk.folder)['rooms'] if r['id']==n['target'])
+                require(room.get('backup') and room['backup']!=room['profile'],'无可用备用配置')
+                n.update(backup=True,images_sent=False)
+            if req.get('rebuild'):
+                n.update(rebuild=True,images_sent=False)
+            if req.get('renew') is True:
+                g=board.load(desk.folder)
+                t['limit']=t['calls']+g.get('rounds',8)
+                t['seconds']=g.get('seconds',600)
+                t['events'].append('用户批准追加一轮预算')
+            require(t['calls']<t['limit'] and t['seconds']>0,'剩余预算不足')
+        return self.start(desk,{},t,grant)
+
+    def request(self, req):
+        if req["op"] == "pick_directory":
+            from win32_dialogs import pick_directory
+            from pages.webview2_host import call_on_ui, WebHostBase
+            window = getattr(self, "window", None)
+            require(window, "请在原生窗口中选取目录，或直接填写路径")
+            path = call_on_ui(WebHostBase(window), window, lambda: pick_directory(title="选择共享目录", parent=window), timeout=300)
+            return {"path":path if isinstance(path,str) else ""}
+        with self.lock:
+            op = req["op"]
+            key = req.get("canvas","default")
+            desk = self.desk(key)
+            catalog = self.main.catalog
+            if op=="canvases":
+                return self.index.copy()
+            if op=="new_canvas":
+                name = req["name"].strip()
+                require(0<len(name)<=40 and name not in self.index.values(), "画布名称为空或重复")
+                uid = secrets.token_hex(8)
+                g = req["graph"]
+                g["revision"] = 0
+                if req.get("imported"):
+                    # 导入模板不得自动获得本地授权或凭据。
+                    for area in g.get("areas",[]):
+                        area["folders"]=[]
+                    for r in g["rooms"]:
+                        r.update(profile="",backup="",mode="controlled",agent=False,level=0,workspace="",delegate=False,bridge=False,deny_files=True)
+                board.validate(g)
+                self.index[uid] = name
+                board.update(self.desk(uid).folder,g)
+                self.store("index",self.index)
+                return {"id":uid}
+            if op=="catalog":
+                if req.get("force"):
+                    avail = self.main.refresh_available()
+                    for d in self.desks.values():
+                        d.available = list(avail)
+                    return dict(catalog.sync(), available=avail)
+                if req.get("version")==catalog.stamp():
+                    return {"unchanged":True}
+                return catalog.view()
+            if op=="config_save":
+                bound = {r.get(k) for cid in self.index for r in board.load(self.desk(cid).folder)["rooms"] for k in ("profile","backup")}
+                return catalog.modify(req,bound)
+            if op=="queue":
+                return self.start(desk,req)
+            if op=="jobs":
+                return [dict(self.jobs[k].state if k in self.jobs else v) for k,v in desk.states.items()]
+            if op=="pause":
+                self.main.paused = bool(req["value"])
+                for d in self.desks.values():
+                    d.paused=self.main.paused
+                return {}
+            if op in ('cancel','approve','respond','retry'):
+                return self.control(desk,req)
+            if op=='task_detail':
+                return desk.tasks.details(req['id'])
+            if op=='unread':
+                with desk.tasks.open() as db:
+                    return db.execute('SELECT count(*) FROM inbox WHERE seen=0').fetchone()[0]
+            if op=='inbox':
+                return desk.tasks.inbox(req.get('mark'))
+            if op=="activity":
+                require(any(r["id"]==req["target"] for r in board.load(desk.folder)["rooms"]), "房间不存在")
+                logs=[]
+                with desk.lock:
+                    for path in desk.folder.glob("*.json"):
+                        c=desk.load(path.stem)
+                        for t in c["history"]:
+                            if req["target"] in (t.get("source", c.get("source")), t.get("target", c.get("target"))):
+                                logs.append(dict(t,name=c.get("room_name","")))
+                return sorted(logs,key=lambda t:t.get("timestamp",0))[-150:]
+            if op=="context":
+                route = board.route(board.load(desk.folder),req,catalog)
+                with desk.lock:
+                    require(route["id"] not in desk.busy,"正在运行")
+                    c = desk.load(route["id"])
+                    c.pop("sid",None)
+                    c.pop("store",None)
+                    c["cut"] = len(c["history"])
+                    c["summary"] = req["summary"][:8000]
+                    desk.save(c)
+                return {}
+            if op=="timers":
+                return [s for s in self.timers if s["canvas"]==key]
+            if op=="schedule":
+                target = req["target"]
+                g=board.load(desk.folder)
+                route = board.route(g,dict(source="main",target=target,revision=g["revision"]),catalog)
+                r=next(r for r in g["rooms"] if r["id"]==target)
+                require(not r.get("delegate") and not r.get("level") and not r["agent"]
+                        and route["provider"]!="agy", "定时任务只支持未开启委托的 L0 房间")
+                minutes=int(req["minutes"])
+                require(5<=minutes<=525600 and 0<len(req["message"].strip())<=12000,"间隔或消息不合法")
+                self.timers.append(dict(canvas=key,target=target,id=secrets.token_hex(8),minutes=minutes,
+                        message=req["message"],next=time.time()+minutes*60,scope=self.schedule_scope(desk,g,target)))
+                self.store("timers",self.timers)
+                return {}
+            if op=="unschedule":
+                self.timers=[s for s in self.timers if s["id"]!=req["id"] or s["canvas"]!=key]
+                self.store("timers",self.timers)
+                return {}
+            if op=="board":
+                data=desk.request(req)
+                return dict(data,catalog=catalog.view(),paused=desk.paused)
+            if op=="copy_room":
+                graph = board.load(desk.folder)
+                require(req["revision"]==graph["revision"],"请刷新画布")
+                source = next(r for r in graph["rooms"] if r["id"]==req["target"] and r["id"]!="main")
+                require(not desk.busy and not any(j.desk is desk and not j.finished for j in self.jobs.values()),"任务仍在运行")
+                uid=secrets.token_hex(10)
+                new=dict(source,id=uid,name=req["name"].strip(),x=source["x"]+44,y=source["y"]+110,deny_files=True,mode="controlled")
+                graph["rooms"].append(new)
+                incoming = [a if b==source["id"] else b for a,b in graph["edges"] if source["id"] in (a,b)]
+                copies={}
+                if req.get("history"):
+                    for a in incoming:
+                        graph["edges"].append([a,uid])
+                        def channel(target):
+                            return board.route(graph,dict(source=a,target=target,revision=graph["revision"],
+                                                          task=req.get("task","")),catalog)["id"]
+                        if not source["profile"]:
+                            continue
+                        old=channel(source["id"])
+                        if not (desk.folder/(old+".json")).exists():
+                            continue
+                        new_id=channel(uid)
+                        if new_id in copies:
+                            continue
+                        c=desk.load(old)
+                        c.update(id=new_id,room_name=new["name"],target=uid)
+                        for t in c["history"]:
+                            t["target"]=uid
+                        for k in ("sid","store"):
+                            c.pop(k,None)
+                        copies[new_id]=c
+                relations.copy_links(graph,source['id'],uid)
+                graph=board.update(desk.folder,graph)
+                for c in copies.values():
+                    desk.save(c)
+                return graph
+            if op=="save_board":
+                require(not any(j.desk is desk and not j.finished for j in self.jobs.values()),"任务期间请勿更改画布")
+            if op=="notes":
+                require(any(r["id"]==req["target"] for r in board.load(desk.folder)["rooms"]), "房间不存在")
+                return {"text":desk.notes(req["target"],clear=req.get("clear") is True)}
+        if op in ("probe","models"):
+            return catalog.probe(req)
+        require(op in ("history","get","list","delete","save_board"),"未知操作")
+        return desk.request(req)
+
+    @staticmethod
+    def schedule_scope(desk, g, target):
+        room=next((r for r in g["rooms"] if r["id"]==target),None)
+        require(room and room.get("mode")!="native" and not areas.paths(g, room) and not room.get("delegate") and not room.get("level") and not room["agent"],
+                "定时房间授权已改变")
+        route=board.route(g,dict(source="main",target=target,revision=g["revision"]),desk.catalog)
+        require(route["provider"]!="agy","此客户端不支持定时任务")
+        settings={k:v for k,v in room.items() if k not in ("x","y","color","group","paused")}
+        payload=[settings,route,desk.catalog.stamp() if room["profile"].startswith("oit:") else None]
+        return hashlib.sha256(json.dumps(payload,sort_keys=True).encode()).hexdigest()
+
+    def tick(self):
+        with self.lock:
+            for s in self.timers:
+                if s.get("error") or s["next"]>time.time() or self.main.paused:
+                    continue
+                desk=self.desk(s["canvas"])
+                try:
+                    graph=board.load(desk.folder)
+                    require(s.get("scope")==self.schedule_scope(desk,graph,s["target"]),"接收配置已变更，请重新创建计划")
+                    if any(r.get("paused") and r["id"]==s["target"] for r in graph["rooms"]):
+                        continue
+                    s["next"]=time.time()+60*s["minutes"]
+                    self.store("timers",self.timers)
+                    self.start(desk,dict(s,source="main",scheduled=True,revision=graph["revision"]))
+                except Exception as exc:
+                    s["error"]=str(exc)
+                    self.store("timers",self.timers)
+
+    def loop(self):
+        while not self.stop.wait(10):
+            self.tick()
+
+    def close(self):
+        self.stop.set()
+        with self.lock:
+            for job in list(self.jobs.values()):
+                job.closing.set()
+                job.cancel.set()
+        self.pool.shutdown(wait=True)

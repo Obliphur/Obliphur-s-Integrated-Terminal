@@ -8,6 +8,8 @@ TOOLS = {"courses": "列出 OIT 注册课程及简介", "progress": "读取 OIT 
 
 def query(name):
     import config
+    from .profiles import ensure_secure
+    ensure_secure(Path(config.app_data_dir()))
     from course import get_course_registry
     from course.storage import _load_one_json
 
@@ -28,7 +30,7 @@ def query(name):
     return "\n".join(lines) or "没有可读取的长期课程进度。"
 
 
-def handle(method, params):
+def handle(method, params, channel=None):
     if method == "initialize":
         versions = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
         version = params.get("protocolVersion")
@@ -36,6 +38,23 @@ def handle(method, params):
                 "serverInfo": {"name": "oit", "version": "1.0"}, "capabilities": {"tools": {}}}
     if method == "ping":
         return {}
+    if channel and method in ("tools/list", "tools/call"):
+        from .native import schemas
+        context = json.loads((channel/"context.json").read_text("utf8"))
+        if method == "tools/list":
+            return {"tools":list(schemas(context["tools"]))}
+        name = params["name"]
+        if name not in context["tools"]:
+            raise ValueError("工具未授权")
+        if name=="list_connections":
+            output=json.dumps(context["info"]["connections"],ensure_ascii=False)
+        elif name in TOOLS:
+            output=query(name)
+        else:
+            with (channel/"action.json").open("x",encoding="utf8") as f:
+                json.dump(dict(tool=name,args=params.get("arguments") or {}),f)
+            output="操作已排队，请结束本轮并返回静默对象，等待宿主处理。"
+        return {"content":[{"type":"text","text":output}]}
     if method == "tools/list":
         return {"tools": [{"name": k, "description": v, "inputSchema": {
             "type": "object", "properties": {}, "additionalProperties": False}} for k, v in TOOLS.items()]}
@@ -45,6 +64,9 @@ def handle(method, params):
 
 
 if __name__ == "__main__":
+    channel = Path(sys.argv[1]) if len(sys.argv)>1 else None
+    if channel and not channel.name.startswith("orchestra-mcp-"):
+        raise ValueError("无效的请求目录")
     for line in sys.stdin.buffer:
         response = {"jsonrpc": "2.0", "id": None}
         try:
@@ -52,8 +74,7 @@ if __name__ == "__main__":
             if "id" not in request:
                 continue
             response["id"] = request["id"]
-            response["result"] = handle(request["method"], request.get("params") or {})
+            response["result"] = handle(request["method"], request.get("params") or {}, channel)
         except Exception as exc:
             response["error"] = {"code": -32602, "message": str(exc)}
         print(json.dumps(response), flush=True)
-

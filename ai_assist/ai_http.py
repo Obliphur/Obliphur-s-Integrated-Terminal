@@ -443,7 +443,11 @@ def _chat_once(profile: dict, system: str, messages: list, timeout: float, opene
     last_dropped = ""
     upstream_retried = False
     truncation_retries = 0
+    # 宿主可提供独立工具声明与解析器，默认对话完全沿用原协议。
+    native = profile.get("_native_adapter")
     while True:
+        if native:
+            body["tools"] = native[0]
         emitted = [False]
         if stream and on_delta:
             def delta_hook(text):
@@ -495,6 +499,10 @@ def _chat_once(profile: dict, system: str, messages: list, timeout: float, opene
                 body = _build_body(profile, system, messages, req_max_tokens, temperature, cache, think_off, think_on)
             else:
                 raise
+    if native:
+        call = native[1](data, profile["protocol"])
+        if call:
+            return json.dumps(call, ensure_ascii=False)
     if profile["protocol"] == "anthropic":
         try:
             text = "".join(b.get("text", "") for b in data.get("content", [])

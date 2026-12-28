@@ -1,9 +1,13 @@
-"""运行 python -m orchestra，浏览器仅连接本机随机端口。"""
+"""默认使用原生桌面窗口。浏览器兼容模式仅监听本机。"""
 import json
 import secrets
 import sys
 import threading
-import webbrowser
+import time
+from . import board
+from .profiles import Catalog, ensure_secure
+from .hub import Hub
+
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -17,7 +21,28 @@ class Desk:
         folder.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
         self.busy = set()
+        self.paused = False
+        self.catalog = Catalog(folder)
+        from .tasks import Store
+        self.tasks = Store(folder)
+        self.states = self.tasks.restore()
         self.available = [p for p in PROVIDERS if p == "demo" or command_path({"command": p})]
+
+    def refresh_available(self):
+        self.available = [p for p in PROVIDERS if p == "demo" or command_path({"command": p})]
+        return list(self.available)
+
+    def notes(self, target, note="", clear=False):
+        with self.lock:
+            path = self.folder / "canvas" / "memory.json"
+            data = json.loads(path.read_text("utf8")) if path.exists() else {}
+            if note or clear:
+                data[target] = "" if clear else (data.get(target,"") + "\n" + note)[-8000:]
+                path.parent.mkdir(exist_ok=True)
+                tmp = path.with_suffix(".new")
+                tmp.write_text(json.dumps(data), "utf8")
+                tmp.replace(path)
+            return data.get(target, "")
 
     def load(self, key):
         if len(key) != 24 or not all(c in "0123456789abcdef" for c in key):
@@ -33,11 +58,25 @@ class Desk:
     def request(self, req):
         op, key = req["op"], req.get("id", "")
         with self.lock:
+            if op == "board":
+                return dict(board=board.load(self.folder), available=self.available)
+            if op == "save_board":
+                if self.busy:
+                    raise ValueError("消息处理中，请稍后编辑画布。")
+                return board.update(self.folder, req["board"])
+            route = None
+            if op in ("deliver", "history"):
+                route = board.route(board.load(self.folder), req, self.catalog)
+                key = route["id"]
+                if op == "history":
+                    return self.load(key)["history"] if (self.folder / (key + ".json")).exists() else []
+                req = dict(route, message=req["message"], reset=req.get("reset"))
+                op = "send"
             if op == "list":
                 rows = []
                 for path in sorted(self.folder.glob("*.json"), key=lambda p: -p.stat().st_mtime):
                     chat = self.load(path.stem)
-                    rows.append({"id": path.stem, "title": chat["history"][0]["user"][:32]
+                    rows.append({"id": path.stem, "room": chat.get("room_name", ""), "title": chat["history"][0]["user"][:32]
                                  if chat["history"] else "新对话", "provider": chat["provider"]})
                 return {"rows": rows, "available": self.available}
             if op == "get":
@@ -54,8 +93,11 @@ class Desk:
             memory = req["memory"].strip()
             if not 0 < len(message) <= 24000 or len(memory) > 2000:
                 raise ValueError("请检查消息和偏好长度。")
-            chat = self.load(key) if key else {"id": secrets.token_hex(12), "history": []}
+            chat = self.load(key) if key and (not route or (self.folder / (key + ".json")).exists()) else {"id": key or secrets.token_hex(12), "history": []}
             settings = dict(provider=req["provider"], agent=req["agent"] is True, memory=memory)
+            if route:
+                settings.update(model=route["model"])
+                chat.update(source=route["source"], target=route["target"], room_name=route["room_name"])
             if req.get("reset") or any(chat.get(k) != v for k, v in settings.items()):
                 chat.pop("sid", None)
             chat.update(settings)
@@ -63,7 +105,7 @@ class Desk:
         try:
             answer, sid, status = turn(chat, message, self.folder / "empty")
             chat["sid"] = sid
-            chat["history"].append(dict(user=message, answer=answer, status=status, provider=chat["provider"]))
+            chat["history"].append(dict(user=message, answer=answer, timestamp=time.time_ns() // 1000000, status=status, provider=chat["provider"]))
             with self.lock:
                 self.save(chat)
             return chat
@@ -73,22 +115,30 @@ class Desk:
 
 
 class Handler(BaseHTTPRequestHandler):
-    def reply(self, status, result):
+    def log_message(self, fmt, *args):
+        if sys.stderr is not None:
+            super().log_message(fmt, *args)
+
+    def reply(self, status, result, mime="text/html"):
         page = isinstance(result, bytes)
         body = result if page else json.dumps(result).encode()
         self.send_response(status)
-        self.send_header("Content-Type", ("text/html" if page else "application/json") + "; charset=utf-8")
+        self.send_header("Content-Type", (mime if page else "application/json") + "; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; "
-                         "style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; "
+                         "style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
 
     def do_GET(self):
-        if self.path != "/" or self.headers.get("Host") != self.server.host:
+        files = {"/": ("index.html", "text/html"), "/board.css": ("board.css", "text/css"),
+                 "/board.js": ("board.js", "text/javascript"), "/studio.js": ("studio.js", "text/javascript"),
+                 "/areas.js": ("areas.js", "text/javascript")}
+        if self.path not in files or self.headers.get("Host") != self.server.host:
             return self.reply(404, {})
-        self.reply(200, Path(__file__).with_name("index.html").read_bytes())
+        name, mime = files[self.path]
+        self.reply(200, Path(__file__).with_name(name).read_bytes(), mime)
 
     def do_POST(self):
         if (self.path != "/api" or self.headers.get("Host") != self.server.host
@@ -97,29 +147,55 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(403, {"error": "请从启动窗口重新打开工作台。"})
         try:
             size = int(self.headers["Content-Length"])
-            if not 0 < size <= 150000:
+            if not 0 < size <= 18000000:
                 raise ValueError("请求过长")
-            result = self.server.desk.request(json.loads(self.rfile.read(size)))
+            request = json.loads(self.rfile.read(size))
+            result = self.server.desk.request(request)
         except Exception as exc:
             return self.reply(400, {"error": str(exc)[:600]})
         self.reply(200, result)
 
 
 def serve(folder, launch=True):
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
-        server.desk = Desk(folder)
-        server.host = "127.0.0.1:" + str(server.server_port)
-        server.token = secrets.token_urlsafe()
-        url = "http://" + server.host + "/#" + server.token
-        print(url, flush=True)
-        if launch:
-            webbrowser.open(url)
-        try:
-            server.serve_forever()
-        except KeyboardInterrupt:
-            pass
+    ensure_secure(Path(folder).parent)
+    settings = config.load_json_file(config.settings_file(), {})
+    if isinstance(settings, dict) and isinstance(settings.get("effective"), dict):
+        config.CLI_SUBSCRIPTION_ENABLED = int(settings["effective"].get("CLI_SUBSCRIPTION_ENABLED") in (True, 1, "1"))
+    hub = Hub(Desk(folder))
+    threading.Thread(target=hub.loop, daemon=True).start()
+    try:
+        browser = launch and "--browser" in sys.argv
+        if launch and not browser:
+            from .desktop import Desktop
+            browser = Desktop(hub).run()
+            hub.window = None
+        if not launch or browser:
+            with ThreadingHTTPServer(("127.0.0.1",0),Handler) as server:
+                server.desk = hub
+                server.host = "127.0.0.1:" + str(server.server_port)
+                server.token = secrets.token_urlsafe()
+                url = "http://" + server.host + "/#" + server.token
+                if browser:
+                    import webbrowser
+                    webbrowser.open(url)
+                elif sys.stdout:
+                    print(url, flush=True)
+                server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        hub.close()
+
+
+def main():
+    try:
+        serve(Path(config.app_data_dir()) / "Orchestra", "--no-browser" not in sys.argv)
+    except Exception as exc:
+        if sys.platform == "win32" and "--no-browser" not in sys.argv:
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(None, str(exc), "Orchestra 启动失败", 0x10)
+        raise
 
 
 if __name__ == "__main__":
-    serve(Path(config.app_data_dir()) / "Orchestra", "--no-browser" not in sys.argv)
-
+    main()

@@ -1,0 +1,55 @@
+"""同一份工具定义转换为各 API 与 MCP 的调用格式。"""
+import json
+
+DESCRIPTIONS = {
+    "ask_user":"直接提问主房间并挂起任务", "notify_user":"不等待答复，直接通知主房间",
+    "escalate":"直接向主房间报告阻塞并等待处理", "submit_final_result":"向主房间交付最终成果",
+    "request_review":"委托具有审核关系的房间独立检查成果",
+    "list_connections":"查询允许通信的房间", "get_task_status":"查询任务进展",
+    "send_message":"向已连接的房间发送消息", "request_task":"向已连接的房间委托任务并取得成果",
+    "share_artifact":"发送资料，不唤醒对方", "request_approval":"请用户作出决定",
+    "submit_result":"静默提交工作成果", "remember":"申请记录长期记忆",
+    "list_files":"列出工作目录", "read_file":"读取工作区内的文本", "write_file":"申请写入文本",
+    "run_test":"申请运行指定自检", "request_access":"申请更多权限",
+    "courses":"查询 OIT 课程", "progress":"查询学习进度",
+}
+
+
+def schemas(tools):
+    for name, fields in tools.items():
+        keys = [k for k in fields.split(":")[0].split(",") if k]
+        yield dict(name=name, description=DESCRIPTIONS[name] + "，参数：" + fields,
+                   inputSchema=dict(type="object", properties={k:dict(type="string") for k in keys},
+                                    required=keys, additionalProperties=False))
+
+
+def declarations(tools, protocol):
+    result = []
+    for item in schemas(tools):
+        schema = item.pop("inputSchema")
+        if protocol=="anthropic":
+            result.append(dict(item,input_schema=schema))
+        elif protocol=="gemini":
+            schema.pop("additionalProperties")
+            result.append(dict(item,parameters=schema))
+        else:
+            result.append(dict(type="function",function=dict(item,parameters=schema)))
+    return [{"functionDeclarations":result}] if protocol=="gemini" else result
+
+
+def native_call(data, protocol):
+    if protocol=="anthropic":
+        for b in data.get("content",[]):
+            if b.get("type")=="tool_use":
+                return dict(tool=b["name"],args=b["input"])
+    elif protocol=="gemini":
+        for p in data.get("candidates",[{}])[0].get("content",{}).get("parts",[]):
+            if "functionCall" in p and not p.get("thought"):
+                f=p["functionCall"]
+                return dict(tool=f["name"],args=f.get("args",{}))
+    else:
+        calls=data.get("choices",[{}])[0].get("message",{}).get("tool_calls",[])
+        if calls:
+            f=calls[0]["function"]
+            return dict(tool=f["name"],args=json.loads(f["arguments"] or "{}"))
+    return None

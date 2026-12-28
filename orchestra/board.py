@@ -1,0 +1,140 @@
+"""房间图与命名配置。每条有向消息通道独立续接。"""
+import hashlib
+import json
+import re
+from .engine import PROVIDERS
+from . import areas, relations
+
+
+def initial():
+    def room(key, name, x, y):
+        return dict(id=key, name=name, x=x, y=y, profile="", agent=False, memory="", color="jade")
+    return dict(revision=0, areas=[], rooms=[room("main", "main", 0, -110),
+                                  room("one", "房间 01", -168, 84),
+                                  room("two", "房间 02", 168, 84)],
+                edges=[["main", "one"], ["main", "two"]],
+                profiles=[dict(id="demo", name="离线演示", provider="demo", model="", instruction="")])
+
+
+def require(ok, message="画布数据无效"):
+    if not ok:
+        raise ValueError(message)
+
+
+POLICIES = ("silent", "auto", "always", "receive")
+
+
+def validate(board):
+    areas.validate(board.get("areas", []))
+    rooms, profiles, edges = board["rooms"], board["profiles"], board["edges"]
+    require(len(rooms) <= 150 and len(profiles) <= 80 and len(edges) <= 600, "画布容量已满")
+    require(isinstance(board.get("rounds",8),int) and 1<=board.get("rounds",8)<=30)
+    require(isinstance(board.get("seconds",600),int) and 30<=board.get("seconds",600)<=1800)
+    for rows in (rooms, profiles):
+        require(len({r["id"] for r in rows}) == len(rows))
+        require(len({r["name"].strip().casefold() for r in rows}) == len(rows), "名称重复")
+        for r in rows:
+            require(re.fullmatch(r"[a-zA-Z0-9_-]{1,48}", r["id"]))
+            require(0 < len(r["name"].strip()) <= 40, "请输入 1 至 40 字的名称")
+    for p in profiles:
+        require(p["provider"] in PROVIDERS)
+        require(re.fullmatch(r"(?:[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,119})?", p["model"]), "模型名称格式不正确")
+        require(len(p["instruction"]) <= 1000)
+    ids = {r["id"] for r in rooms}
+    profile_ids = {p["id"] for p in profiles}
+    require("main" in ids)
+    for r in rooms:
+        require(all(isinstance(r.get(k,False),bool) for k in ("accept","delegate","bridge","paused","deny_files")))
+        require(all(isinstance(r.get(k,""),str) for k in ("memory","workspace","group","notes")))
+        require(r.get("policy", "silent") in POLICIES)
+        require(r.get("context", "separate") in ("separate", "shared", "task", "none"))
+        require(r.get("level", 0) in range(5) and len(r.get("notes", "")) <= 8000)
+        require(10 <= r.get("timeout", 180) <= 1800 and r.get("retries", 0) in range(4))
+        require(all(v in POLICIES for v in r.get("overrides", {}).values()))
+        require(r.get("mode", "controlled") in ("controlled", "native", "chat"), "房间模式无效")
+        for ref in (r["profile"], r.get("backup", "")):
+            require(isinstance(ref, str) and (not ref or ref in profile_ids or re.fullmatch(r"oit:[a-zA-Z0-9_-]{1,80}", ref)),
+                    "请先解除房间的主配置或备用配置绑定")
+        require(r["id"] != "main" or (r["name"] == "main" and not r["profile"] and not r.get("backup")))
+        require(r["color"] in ("jade", "blue", "gold", "rose", "violet"))
+        require(isinstance(r["agent"], bool) and len(r["memory"]) <= 1000)
+        require(all(type(r[k]) is int and abs(r[k]) <= 50000 for k in ("x", "y")))
+    seen = set()
+    for edge in edges:
+        require(isinstance(edge, (list, tuple)) and len(edge) == 2 and all(isinstance(k, str) for k in edge), "连线格式无效")
+        a, b = edge
+        pair = frozenset((a, b))
+        require(a in ids and b in ids and a != b and pair not in seen, "无效或重复的连线")
+        seen.add(pair)
+    relations.validate(board)
+
+
+def load(folder):
+    path = folder / "canvas" / "board.json"
+    if not path.exists():
+        return initial()
+    graph = json.loads(path.read_text("utf-8"))
+    # 旧版自动创建的空配置在没有引用时让位给 OIT 目录。
+    bound = {r.get(k) for r in graph["rooms"] for k in ("profile", "backup")}
+    graph["profiles"] = [p for p in graph["profiles"] if not (
+        p["id"] not in bound and p["id"] == p["provider"] and
+        {"codex":"Codex", "claude":"Claude Code"}.get(p["id"]) == p["name"]
+        and not p["model"] and not p["instruction"])]
+    return graph
+
+
+def update(folder, data):
+    previous = load(folder)
+    require(data["revision"] == previous["revision"], "其他窗口已更改画布，请刷新后重试。")
+    validate(data)
+    # 仅本次保存生效，不把布局保护选项写入画布。
+    if data.pop("_preserveAccess", False):
+        require(areas.access(previous) == areas.access(data), "自动排列会改变文件授权，已保留原布局")
+    data["revision"] += 1
+    path = folder / "canvas" / "board.json"
+    path.parent.mkdir(exist_ok=True)
+    tmp = path.with_suffix(".new")
+    tmp.write_text(json.dumps(data, ensure_ascii=False), "utf-8")
+    tmp.replace(path)
+    return data
+
+
+def route(board, req, catalog=None):
+    source, target = req["source"], req["target"]
+    require(req["revision"] == board["revision"], "画布已更新，请刷新后重试。")
+    require(target != "main" and any({source, target} == set(e) for e in board["edges"]), "只能发送给直接相连的房间")
+    room = next(r for r in board["rooms"] if r["id"] == target)
+    if room["profile"].startswith("oit:") and catalog:
+        from .profiles import CLI
+        p = catalog.resolve(room["profile"])
+        profile = dict(id=room["profile"], provider=CLI.get(p["preset"], "api"), instruction="",
+                       model="" if p.get("model") == "订阅模型" else p.get("model", ""))
+    else:
+        profile = next((p for p in board["profiles"] if p["id"] == room["profile"]), None)
+    require(profile, "请先为房间选择配置")
+    # 不把其他客户端、配置或权限范围的历史自动交给新接收方。
+    parts = [source, target, profile["id"], profile["provider"], profile["model"], room["agent"]]
+    mode = room.get("mode", "controlled")
+    if mode != "controlled":
+        parts.append(mode)
+    if mode == "native":
+        parts.append(req.get("native_task", ""))
+    context = room.get("context", "separate")
+    if context == "shared":
+        parts[0] = "*"
+    if context == "task":
+        parts[0] = "task:" + req.get("task", "default")[:100]
+    if context == "none":
+        parts.append("none")
+    scope = areas.effective(board, room)
+    if scope["mounts"]:
+        parts.extend([scope["level"], scope["mounts"]])
+    if not room.get("bridge",True):
+        parts.append("no-oit-tools")
+    if room["profile"].startswith("oit:"):
+        parts.extend([p["preset"], p.get("base_url"), p.get("command")])
+    key = hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:24]
+    return dict(id=key, provider=profile["provider"], model=profile["model"], agent=room["agent"],
+                memory="\n".join(filter(None, [profile["instruction"], room["memory"]])),
+                source=source, target=target, room_name=room["name"], context=context,
+                policy=room.get("overrides", {}).get(source, room.get("policy", "silent")))

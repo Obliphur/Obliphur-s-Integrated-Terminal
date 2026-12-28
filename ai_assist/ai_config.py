@@ -68,9 +68,25 @@ class AIConfig:
         self.model_help_seen = False
         self.profiles = {k: default_profile(k) for k in self.order}
         self.needs_migration = False
+        self._live_file = False
+        self._disk_version = self._stamp()
         self.load()
         if self.needs_migration and ai_key.can_encrypt():
             self.save()                           # 把旧版明文 Key 改存为加密
+
+    def _stamp(self):
+        try:
+            stat = os.stat(self.path)
+            return stat.st_mtime_ns, stat.st_size, stat.st_ino
+        except OSError:
+            return None
+
+    def refresh_shared(self):
+        """其他进程已原子替换配置时，保留原实例引用并更新数据。"""
+        if self._live_file and self._stamp() != self._disk_version:
+            new = AIConfig(self.path, self.template)
+            new._live_file = True
+            self.__dict__.update(new.__dict__)
 
     def load(self):
         from_template = False
@@ -306,16 +322,19 @@ class AIConfig:
     # ---- 配置列表 ----
     def configs(self) -> list:
         """[(id, 名字, 型号)] 按界面上的顺序; 名字不会重复."""
+        self.refresh_shared()
         return [{"id": k, "name": self.names.get(k) or k, "model": self.profiles[k].get("model") or ""}
                 for k in self._visible_ids()]
 
     def config_name(self, cid: str = None) -> str:
+        self.refresh_shared()
         cid = cid or self._visible_default()
         return self.names.get(cid) or (PROVIDERS.get(cid) or {}).get("label") or cid or ""
 
     def config_for(self, persona: str) -> str:
         """这个人设用哪一份配置: 沟通页单独选的, 没选过就用默认的."""
         self._ensure_managed_profiles()
+        self.refresh_shared()
         cid = self.assign.get(persona or "")
         if cid in self.profiles and self._visible(cid):
             return cid
@@ -374,8 +393,8 @@ class AIConfig:
             self.provider = self._visible_default() or (self.order[0] if self.order else "")
         return True
 
-    def save(self) -> bool:
-        tmp = self.path + ".tmp"
+    def save(self, *, require_encryption=False, expected_version=None) -> bool:
+        tmp = self.path + (".orchestra.tmp" if expected_version else ".tmp")
         try:
             d = os.path.dirname(self.path)
             if d:
@@ -393,18 +412,33 @@ class AIConfig:
                             print(f"[OIT] API Key 加密失败，回退明文保存 ({type(exc).__name__}: {exc})", file=sys.stderr)
                         except Exception:
                             pass                          # 加密失败: 退回明文, 至少不丢 Key
+                if require_encryption and out.get("api_key"):
+                    return False
                 profiles[k] = out
+            payload = json.dumps({"provider": self.provider, "order": list(self.order), "names": dict(self.names),
+                                  "profiles": profiles, "assign": dict(self.assign), "tasks": dict(self.task_assign),
+                                  "dismissed_cli": sorted(self.dismissed_cli),
+                                  "model_help_seen": bool(self.model_help_seen)},
+                                 ensure_ascii=False, indent=1)
+            if securefile.managed(self.path):
+                # 加密文件由 securefile 负责原子落盘与计数递增，须在写入前检查版本冲突。
+                if (expected_version and not expected_version()) or (self._live_file and self._stamp() != self._disk_version):
+                    return False
+                with securefile.open(self.path, "w", encoding="utf-8") as f:
+                    f.write(payload)
+                self._disk_version = self._stamp()
+                return True
             with securefile.open(tmp, "w", encoding="utf-8") as f:
-                json.dump({"provider": self.provider, "order": list(self.order), "names": dict(self.names),
-                           "profiles": profiles, "assign": dict(self.assign), "tasks": dict(self.task_assign),
-                           "dismissed_cli": sorted(self.dismissed_cli),
-                           "model_help_seen": bool(self.model_help_seen)},
-                          f, ensure_ascii=False, indent=1)
+                f.write(payload)
             try:
                 os.chmod(tmp, 0o600)
             except OSError:
                 pass
+            if (expected_version and not expected_version()) or (self._live_file and self._stamp() != self._disk_version):
+                os.remove(tmp)
+                return False
             os.replace(tmp, self.path)
+            self._disk_version = self._stamp()
             return True
         except OSError:
             try:
@@ -416,6 +450,7 @@ class AIConfig:
     # ---- 单份配置 ----
     def profile(self, cid: str = None) -> dict:
         """一份配置的接口参数 (provider 是它的预设类型, 用来决定 Key 只能发往哪 / 缓存方式; config_id 是配置 id)."""
+        self.refresh_shared()
         cid = cid or self._visible_default()
         prof = self.profiles.get(cid) or default_profile()
         preset = self._profile_preset(cid, prof)
@@ -502,6 +537,8 @@ def shared_config(path: str, template: str = None) -> "AIConfig":
     cfg = _CONFIGS.get(key)
     if cfg is None:
         cfg = _CONFIGS[key] = AIConfig(path, template=template)
+        cfg._live_file = True
+    cfg.refresh_shared()
     return cfg
 
 
