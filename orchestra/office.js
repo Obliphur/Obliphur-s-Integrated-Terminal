@@ -625,7 +625,9 @@ function showContextMenu(it, ev) {
   menu.style.top = `${y}px`;
 }
 
+let historyWatch=null;
 function showDialog(title, buildFn) {
+  historyWatch=null;
   const d = $('officeDialog');
   d.classList.remove('monitor');
   document.body.append($('notice'));
@@ -708,6 +710,7 @@ async function openToolDialog(actionKey, focus) {
         notify('已发送至任务队列');
         await refreshOffice(true);
       }, 'primary'));
+      historyWatch={epoch:res.history_epoch,refresh:loadHist};
       body.append(sel, histBox, input, bar);
       loadHist().catch(() => {});
     });
@@ -790,6 +793,7 @@ async function openToolDialog(actionKey, focus) {
     const res = await api('list');
     const rows = res.rows || [];
     showDialog('历史会话存档', body => {
+      historyWatch={epoch:res.history_epoch,refresh:()=>openToolDialog('open_archive')};
       if (!rows.length) {
         body.append(el('div', '暂无历史会话记录', 'empty-state'));
         return;
@@ -1278,5 +1282,14 @@ setInterval(updateClock, 15000);
 bindStageEvents();
 refreshOffice(false);
 pollTimer = setInterval(() => {
-  if (!moveAnim && !activeKeys.size && !$('officeDialog').open) refreshOffice(true);
+  if (!$('officeDialog').open) {
+    if (!moveAnim && !activeKeys.size) refreshOffice(true);
+  } else if (historyWatch) {
+    const watch=historyWatch;
+    api('history_epoch').then(epoch=>{
+      if(watch!==historyWatch||!$('officeDialog').open||epoch===watch.epoch)return;
+      watch.epoch=epoch;
+      return watch.refresh();
+    }).catch(e=>notify(e.message));
+  }
 }, 3500);

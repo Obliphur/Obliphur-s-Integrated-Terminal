@@ -795,6 +795,7 @@ async function poll(){
   const known=Object.fromEntries(jobs.filter(j=>j.done).map(j=>[j.id,j.rev]));
   const state=await api('jobs',{revision,view:'updates',known});
   if(current!==canvasId)return;
+  syncHistoryEpoch(current,state.history_epoch);
   jobBefore=state.before;
   const changedRows=new Map(state.jobs.map(j=>[j.id,j]));
   jobs=state.ids?state.ids.map(id=>changedRows.get(id)||prev.get(id)).filter(Boolean):state.jobs;

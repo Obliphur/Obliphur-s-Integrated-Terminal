@@ -6,10 +6,11 @@ const TaskCenter = (() => {
  async function clearContext(canvas,confirmAction){
   const info=await api('clear_canvas_context',{canvas});
   if(!info.sessions)return notify(info.skipped?'有无法识别的会话，已跳过':'当前画布没有可清空的上下文');
-  const message='清空画布「'+info.canvas+'」全员的 '+info.sessions+' 个会话上下文？将重置模型续接和摘要，保留聊天记录、任务进度和长期记忆。'+(info.skipped?'另有 '+info.skipped+' 个文件无法识别，将保留。':'');
+  const message='清空画布「'+info.canvas+'」全员的 '+info.sessions+' 个会话、'+info.count+' 条聊天记录及上下文？此操作无法撤销。其他画布、任务、成果和长期记忆会保留。'+(info.skipped?'另有 '+info.skipped+' 个文件无法识别，将保留。':'');
   if(!await confirmAction(message))return;
-  await api('clear_canvas_context',{canvas,stamp:info.stamp});
-  notify('已清空全员上下文')
+  const result=await api('clear_canvas_context',{canvas,stamp:info.stamp});
+  if(typeof syncHistoryEpoch==='function')syncHistoryEpoch(canvas,result.history_epoch);
+  notify('已清空全员聊天记录和上下文')
  }
  function controls(host, rows, before, refresh, confirmAction, canvas){
   const bar=el('div','','bar');

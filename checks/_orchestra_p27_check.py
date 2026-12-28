@@ -82,9 +82,13 @@ def run(folder,dag=False,both=False):
             assert calls.count('员工乙')==(0 if dag else 1)
             hub.close()
             hub=Hub(Desk(folder))
-            c=dict(id='a'*24,history=[dict(user='保留',pending=True)],sid='旧会话',summary='旧摘要',store={'room':{'id':'旧'}})
+            c=dict(id='a'*24,history=[dict(user='旧消息',pending=True)],sid='旧会话',summary='旧摘要',store={'room':{'id':'旧'}})
             hub.main.save(c)
+            old=dict(id='b'*24,history=[dict(user='已重置过')],cut=1,summary='')
+            hub.main.save(old)
             info=api('clear_canvas_context')
+            assert info['sessions']>=2 and info['count']>=2
+            assert api('history_epoch')==0
             try:
                 api('clear_canvas_history',stamp=info['stamp'])
             except ValueError:
@@ -92,9 +96,10 @@ def run(folder,dag=False,both=False):
             else:
                 raise AssertionError('不能跨操作确认')
             api('clear_canvas_context',stamp=info['stamp'])
-            cleared=hub.main.load(c['id'])
-            assert cleared['cut']==1 and cleared['history']==[dict(user='保留')]
-            assert not cleared['summary'] and 'store' not in cleared and 'sid' not in cleared
+            for item in (c,old):
+                assert not (hub.main.folder/(item['id']+'.json')).exists()
+            assert api('history_epoch')==api('jobs',view='updates')['history_epoch']==1
+            assert api('list')['rows']==[]
             assert api('clear_canvas_context')['sessions']==0
             with patch.object(hub.pool,'submit',side_effect=lambda f,*a:f(*a)):
                 api('retry',id=tid,rev=state['rev'])

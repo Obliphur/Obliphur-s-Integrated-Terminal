@@ -158,11 +158,6 @@ async function interactions(page) {
   await reader.getByText('原文').click();
   assert.equal(await reader.locator('.raw').textContent(),md);
   await reader.close();
-  await page.click('.panel [data-act=ctx]');
-  await click('清空全员上下文');
-  await page.locator('.modalPrompt').getByText('确认清空').click();
-  await page.waitForFunction(async()=> (await api('clear_canvas_context')).sessions===0);
-  assert.equal(await page.evaluate(async()=> (await api('list')).rows.length),1);
   const clear=page.locator('.panel [data-act=clear]');
   await clear.click();
   await page.locator('.modalPrompt').getByText('取消').click();
@@ -173,10 +168,17 @@ async function interactions(page) {
     return false
   });
   assert.equal(rejected,true);
-  await clear.click();
+  await page.click('.panel [data-act=ctx]');
+  await click('清空全员上下文');
+  assert.match(await page.innerText('.modalPrompt'),/1 个会话、[1-9]\d* 条聊天记录/);
   await page.locator('.modalPrompt').getByText('确认清空').click();
   await page.waitForFunction(()=>document.querySelector('.feed').textContent==='还没有消息。');
   assert.equal(await page.evaluate(async()=> (await api('list')).rows.length),0);
+  await page.evaluate(()=>api('context',{source:'main',target:'one',revision:board.revision,summary:'仅有上下文'}));
+  await clear.click();
+  await page.locator('.modalPrompt').getByText('确认清空').click();
+  await page.waitForFunction(()=>document.querySelector('.feed').textContent==='还没有消息。');
+  await page.waitForFunction(async()=> (await api('list')).rows.length===0);
   assert.equal(await page.evaluate(async()=> (await api('jobs')).length),1);
   await page.evaluate(()=>api('context',{source:'main',target:'one',revision:board.revision,summary:'仅有上下文'}));
   await page.click('.panel [data-act=close]');

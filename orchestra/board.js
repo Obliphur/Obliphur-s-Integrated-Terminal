@@ -564,6 +564,13 @@ async function selectArchive(row){
  }catch(e){notify(e.message)}
 }
 let clearingHistory=false;
+const historyEpochs=new Map();
+function syncHistoryEpoch(canvas,epoch){
+ if(canvas!==canvasId||!epoch||epoch<=(historyEpochs.get(canvas)||0))return;
+ historyEpochs.set(canvas,epoch);
+ archiveRows=[];archiveSelected='';$('log').textContent='还没有会话';renderArchiveList();
+ for(const w of windows.values())w.clearLocalHistory();
+}
 async function clearCanvasHistory(){
  if(clearingHistory)return;
  clearingHistory=true;
@@ -576,9 +583,8 @@ async function clearCanvasHistory(){
   const message='将清空画布「'+info.canvas+'」所有员工的 '+info.sessions+' 个会话、'+info.count+' 条聊天记录及本地上下文，包括员工间对话和共享会话。'+skipped+
    '其他画布、任务、独立成果和员工记忆会保留。此操作无法撤销。';
   if(!await uiConfirm(message,{title:'清空所有聊天记录和上下文？',ok:'确认全部清空',danger:true}))return;
-  await api('clear_canvas_history',{stamp:info.stamp});
-  archiveRows=[];archiveSelected='';$('log').textContent='还没有会话';renderArchiveList();
-  for(const w of windows.values())w.clearLocalHistory();
+  const result=await api('clear_canvas_history',{stamp:info.stamp});
+  syncHistoryEpoch(canvasId,result.history_epoch);
   if($('tools').open&&!$('records').open)$('tools').close();
   if($('records').open)$('log').textContent='已清空所有聊天记录和上下文';
   else notify('已清空所有聊天记录和上下文')

@@ -386,13 +386,13 @@ class Hub:
     def _clear_canvas_history(self, desk, key, req):
         """只处理当前画布的会话文件，包括旧路由、员工间消息和仅含摘要的会话。"""
         with desk.lock:
-            context_only = req['op']=='clear_canvas_context'
+            allow_stopped = req['op']=='clear_canvas_context'
             require(not desk.busy and not any(not state.get("finished") and not
-                    (context_only and state.get('status') in ('失败','已中断'))
+                    (allow_stopped and state.get('status') in ('失败','已中断'))
                     for state in desk.states.values()),
                     "当前画布还有未结束的任务，请先完成或取消")
             require(not any(cid == key for cid, _ in self.memory_running), "正在整理员工记忆，请稍后重试")
-            digest = hashlib.sha256((key+'|'+req['op']).encode())
+            digest = hashlib.sha256((key+'|delete-history|'+req['op']).encode())
             sessions = {}
             count = skipped = 0
             for path in sorted(desk.folder.glob("*.json")):
@@ -408,9 +408,6 @@ class Hub:
                 if not isinstance(chat, dict) or chat.get("id") != ident or not isinstance(chat.get("history"), list):
                     skipped += 1
                     continue
-                if context_only and not (chat.get('sid') or chat.get('store') or chat.get('summary')
-                        or chat.get('cut')!=len(chat['history']) or any(t.get('pending') for t in chat['history'] if isinstance(t,dict))):
-                    continue
                 count += len(chat["history"])
                 digest.update(ident.encode())
                 digest.update(hashlib.sha256(data).digest())
@@ -424,26 +421,15 @@ class Hub:
             removed = []
             try:
                 for path in sessions:
-                    if context_only:
-                        chat=json.loads(sessions[path])
-                        chat.pop('sid',None)
-                        chat.pop('store',None)
-                        chat.update(cut=len(chat['history']),summary='')
-                        for entry in chat['history']:
-                            if isinstance(entry,dict):
-                                entry.pop('pending',None)
-                        desk.save(chat)
-                    else:
-                        path.unlink()
+                    path.unlink()
                     removed.append(path)
-            except (OSError,ValueError):
+            except OSError:
                 for path in removed:
-                    if context_only:
-                        desk.save(json.loads(sessions[path]))
-                    else:
-                        with path.open("xb") as restore:
-                            restore.write(sessions[path])
+                    with path.open("xb") as restore:
+                        restore.write(sessions[path])
                 raise
+            desk.history_epoch = getattr(desk, 'history_epoch', 0) + 1
+            info['history_epoch'] = desk.history_epoch
             return info
 
     def request(self, req):
@@ -729,7 +715,7 @@ class Hub:
                     rows = [tasks.poll_row(j) for j in rows
                             if not j['done'] or known.get(j['id'])!=j['rev']]
                     graph = board.load(desk.folder)
-                    return dict(ids=ids,jobs=rows,paused=self.main.paused,before=time.time(),
+                    return dict(ids=ids,jobs=rows,history_epoch=getattr(desk,'history_epoch',0),paused=self.main.paused,before=time.time(),
                                 board=graph if graph['revision']!=req.get('revision') else None)
                 if "revision" not in req:
                     return rows
@@ -1023,8 +1009,13 @@ class Hub:
                 self.timers=[s for s in self.timers if s["id"]!=req["id"] or s["canvas"]!=key]
                 self.store("timers",self.timers)
                 return {}
-            if op=="board":
+            if op == 'history_epoch':
+                return getattr(desk, 'history_epoch', 0)
+            if op in ('board','list'):
                 data=desk.request(req)
+                data['history_epoch']=getattr(desk,'history_epoch',0)
+                if op=='list':
+                    return data
                 return dict(data, catalog=catalog.view(), paused=desk.paused)
             if op == 'office_knock':
                 st = office_state.load(desk.folder)
