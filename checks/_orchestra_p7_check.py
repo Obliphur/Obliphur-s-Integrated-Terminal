@@ -203,7 +203,7 @@ def check_audit_and_regressions(root):
     stub = r"""
 const noop=()=>{};
 const elStub=()=>({style:{},classList:{add:noop,remove:noop,toggle:noop},dataset:{},value:'',textContent:'',
- append:noop,prepend:noop,before:noop,replaceChildren:noop,addEventListener:noop,remove:noop,
+ cloneNode:()=>elStub(),append:noop,prepend:noop,before:noop,replaceChildren:noop,addEventListener:noop,remove:noop,
  querySelector:()=>elStub(),querySelectorAll:()=>[],setAttribute:noop,closest:()=>null,focus:noop,showModal:noop,close:noop});
 const document={getElementById:()=>elStub(),createElement:()=>elStub(),createElementNS:()=>elStub(),
  createTextNode:()=>({}),addEventListener:noop,querySelector:()=>null,querySelectorAll:()=>[],body:elStub()};

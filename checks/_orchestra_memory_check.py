@@ -35,7 +35,7 @@ def wait_memory_done(desk, room_id, expected=("已完成", "失败", "已取消"
     end = time.monotonic() + 6
     while time.monotonic() < end:
         job = memories.get_job(desk.tasks, room_id)
-        if job and job["status"] in expected:
+        if job and (job["status"] in expected or ('重试' in expected and job['status'] == '等待中' and job['error'])):
             return job
         time.sleep(0.02)
     raise AssertionError("等待记忆整理完成超时")
@@ -193,8 +193,8 @@ def check_remember_tool_and_schedule(root):
             memories.schedule(desk.tasks, "two", tid, "触发坏 JSON", delay_seconds=0, now=time.time() - 10)
             with patch("orchestra.engine.turn", lambda *a, **k: ("not-json", "x", "mock")):
                 hub.tick()
-                bad_job = wait_memory_done(desk, "two")
-                assert bad_job["status"] == "失败", bad_job
+                bad_job = wait_memory_done(desk, "two", ('重试',))
+                assert bad_job['attempts'] == 1 and bad_job['run_at'] > time.time(), bad_job
             eff3 = memories.effective(desk, g["rooms"][2])
             assert eff3["work"] == "已解包的外层协议工作记忆", eff3
 
@@ -262,7 +262,8 @@ def check_auto_clear(root):
 
         def expire():
             with hub.main.tasks.open() as db:
-                db.execute("UPDATE clear_jobs SET run_at=0 WHERE room='one'")
+                db.execute("UPDATE clear_jobs SET run_at=0, finished_at=0 WHERE room='one'")
+                db.execute("UPDATE memory_jobs SET finished_at=0 WHERE room='one'")
 
         tid = finish('第一轮')
         job = memories.get_job(hub.main.tasks, 'one')
@@ -277,7 +278,8 @@ def check_auto_clear(root):
         memories.run_update(hub.main, hub.main.tasks, graph, hub.main.catalog, 'one',
                             llm_turn=lambda *_: '{"work":"缺个性"}')
         hub.tick()
-        assert memories.get_job(hub.main.tasks, 'one')['status'] == '失败'
+        failed = memories.get_job(hub.main.tasks, 'one')
+        assert failed['status'] == '等待中' and failed['attempts'] == 1 and clear_row()[2] == 'persona'
         assert hub.request(dict(op='history', **route))
         hub.request(dict(op='update_memory_now', target='one', scopes=['persona']))
         assert clear_row()[2] == ''
@@ -332,6 +334,100 @@ def check_auto_clear(root):
         hub.close()
 
 
+def check_retries_and_reconcile(root):
+    folder = root / 'Retry'
+    desk = Desk(folder)
+    graph = board.initial()
+    room = graph['rooms'][1]
+    room.update(profile='demo', auto_clear=True, auto_clear_minutes=1, auto_work_memory=True)
+    now = time.time() - 3600
+
+    def job():
+        return memories.get_job(desk.tasks, 'one')
+
+    def clear():
+        with desk.tasks.open() as db:
+            return db.execute("SELECT run_at,pending FROM clear_jobs WHERE room='one'").fetchone()
+
+    def run(turn=None, **kw):
+        return memories.run_update(desk, desk.tasks, graph, desk.catalog, 'one', llm_turn=turn, **kw)
+
+    # 兼容旧表，首次恢复不能丢失待整理摘要或提前放行清空。
+    with desk.tasks.open() as db:
+        db.execute("INSERT INTO memory_jobs(room,task,summary,run_at,status,error,updated) "
+                   "VALUES('one','old','旧版摘要',?,'等待中','',?)", (now + 240, now))
+        db.execute("INSERT INTO clear_jobs(room,task,run_at,pending) VALUES('one','old',?,'work')", (now + 60,))
+    memories.reconcile(desk, graph)
+    for index, delay in enumerate(memories.RETRY_SECONDS, 1):
+        with patch('orchestra.memories.time.time', return_value=now + 300):
+            run(lambda *_: 'not-json')
+        now += 300 + delay
+        assert job()['run_at'] == now and job()['attempts'] == index and clear()[1] == 'work'
+        assert not memories.due_jobs(desk.tasks, now - 1) and memories.due_jobs(desk.tasks, now)
+        desk = Desk(folder)
+        memories.reconcile(desk, graph)
+        assert job()['run_at'] == now and job()['attempts'] == index
+    run(lambda *_: 'not-json')
+    assert job()['status'] == '失败' and not memories.due_jobs(desk.tasks, now + 100000)
+    assert clear()[1] == 'work'
+    memories.interrupt(desk, 'one')
+    assert not clear() and job()['status'] == '待完工'
+    memories.reconcile(desk, graph)
+    assert not memories.due_jobs(desk.tasks, now + 100000)
+    memories.schedule(desk.tasks, 'one', 'new', '新任务', room=room, now=now)
+    assert '旧版摘要' in job()['summary'] and '新任务' in job()['summary'] and job()['attempts'] == 0
+
+    def pause(*_):
+        room.update(paused=True, auto_memory_minutes=11, auto_clear_minutes=15)
+        graph['auto_defaults'] = dict(auto_persona_memory=True)
+        memories.reconcile(desk, graph)
+        return '{"work":"过时"}'
+    assert not run(pause) and not desk.memories('one')['work']
+    assert job()['status'] == '已暂停' and job()['run_at'] == now + 660
+    assert clear() == (now + 900, 'work,persona') and not memories.due_jobs(desk.tasks, now + 100000)
+    room['paused'] = False
+    memories.reconcile(desk, graph)
+    assert job()['status'] == '等待中'
+    run(manual=True, force_scopes=['work'])
+    assert clear()[1] == 'persona'
+    room['auto_persona_memory'] = False
+    memories.reconcile(desk, graph)
+    assert clear() == (now + 900, '') and job()['status'] == '已完成'
+    room['auto_clear'] = False
+    memories.reconcile(desk, graph)
+    room['auto_clear'] = True
+    memories.reconcile(desk, graph)
+    assert not clear()  # 不给历史任务追溯清空。
+
+    # 仅有清空排程时新开启记忆，也要等待整理成功。
+    room['auto_work_memory'] = False
+    memories.schedule(desk.tasks, 'one', 'clear', '仅清空', room=room, now=now)
+    room['auto_work_memory'] = True
+    memories.reconcile(desk, graph)
+    assert job()['summary'] == '仅清空' and clear()[1] == 'work'
+    def clear_memory(*_):
+        desk.notes('one', clear=True, scope='all')
+        return '{"work":"不应写回"}'
+    assert not run(clear_memory) and not desk.memories('one')['work'] and not clear()
+    memories.schedule(desk.tasks, 'one', 'clean', '手动清理', room=room)
+    assert memories.claim_job(desk.tasks, 'one')
+    def clear_history(*_):
+        memories.history_cleared(desk, 'one')
+        return '{"work":"过时"}'
+    assert not run(clear_history, claimed=True) and not clear() and job()['status'] == '等待中'
+    assert not desk.memories('one')['work']
+    def clear_empty(*_):
+        memories.memory_cleared(desk, 'one')
+        return '{"work":"不应写回"}'
+    assert not run(clear_empty) and job()['status'] == '已取消' and not desk.memories('one')['work']
+    memories.schedule(desk.tasks, 'one', 'last', '最后一轮', room=room)
+    def remove(*_):
+        graph['rooms'].remove(room)
+        memories.reconcile(desk, graph)
+        return '{"work":"过时"}'
+    assert not run(remove) and not clear() and not job() and not desk.memories('one')['work']
+
+
 def check_frontend():
     orch = ROOT / "orchestra"
     html = (orch / "index.html").read_text("utf-8")
@@ -368,6 +464,7 @@ def main():
         check_remember_tool_and_schedule(root)
         check_demo_and_manual_update(root)
         check_auto_clear(root)
+        check_retries_and_reconcile(root)
         check_frontend()
         print("Orchestra memory OK")
     finally:

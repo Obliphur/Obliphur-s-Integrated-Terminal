@@ -767,7 +767,7 @@ async function openToolDialog(actionKey, focus) {
       if(canvas!==appState.canvas)return;
       showDialog(j.title||'任务详情',(body,dlg)=>{
         const act=async(op,args={})=>{await api(op,{canvas,id,rev:j.rev,...args});await refresh()};
-        body.append(button('返回任务',refresh),el('strong',j.status));
+        body.append(button('返回任务',refresh),el('strong',TaskCenter.status(j)));
         if(j.approval){
           body.append(el('h3',j.approval.title),el('pre',j.approval.detail),
             button('仅允许此次',()=>act('approve',{approval:j.approval.id,accept:true}),'primary'),
@@ -810,7 +810,7 @@ async function openToolDialog(actionKey, focus) {
         for(const j of group){
           const line=el('div','','dlg-row'),target=j.active||j.target;
           line.append(el('span',(appState.rooms.find(r=>r.id===target)?.name||target)+' · '+j.title),
-            button(j.status,()=>details(j.id),i===0?'primary':''));
+            button(TaskCenter.status(j),()=>details(j.id),i===0?'primary':''));
           section.append(line)
         }
         body.append(section)

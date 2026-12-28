@@ -21,6 +21,7 @@ class Desk:
         folder.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
         self.busy = set()
+        self.context_dirty = set()
         self.busy_cond = threading.Condition(self.lock)
         self.paused = False
         self.catalog = Catalog(folder)
@@ -121,6 +122,8 @@ class Desk:
         tmp = path.with_suffix(".new")
         tmp.write_text(json.dumps(chat, ensure_ascii=False), "utf-8")
         tmp.replace(path)
+        if chat.get('target'):
+            self.context_dirty.add(chat['id'])
 
     def request(self, req):
         op, key = req["op"], req.get("id", "")

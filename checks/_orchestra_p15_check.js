@@ -267,7 +267,7 @@ async function run() {
           one: {
             kind: 'waiting_sub', op: '等待下属 2/5', progress: '2/5', task_id: 't1', task_title: '并行研发任务',
             waiting_targets: [{id: 'c1', name: '员工', state: '执行中', op: '写入 · main.py'}],
-            recent_ops: ['派发 → 员工', '读取 · spec.md'],
+            instruction:'检查配置',recent_ops: ['派发 → 员工', '读取 · spec.md'],
           },
           two: {
             kind: 'review', op: '审核中', task_id: 't1', task_title: '并行研发任务',
@@ -316,6 +316,18 @@ async function run() {
     await wfPage.click('.node[data-id=one]');
     await wfPage.waitForSelector('#inspector:not([hidden])');
     assert.match(await wfPage.locator('#inspector').innerText(),/已耗时 .*调用次数 7/);
+    const drawer=wfPage.locator('#inspector');
+    assert.doesNotMatch(await drawer.innerText(),/读取 · spec|检查配置/);
+    await drawer.getByText('最近操作',{exact:true}).click();
+    await wfPage.evaluate(()=>paintJobs());
+    assert.match(await drawer.innerText(),/读取 · spec/);
+    assert.doesNotMatch(await drawer.innerText(),/检查配置/);
+    await wfPage.evaluate(()=>{
+      jobs[0].question='需要选择目录';
+      Object.assign(jobs[0].room_states.one,{kind:'waiting_user',waiting_for:[jobs[0].question]});paintJobs();
+    });
+    await drawer.getByRole('button',{name:'答复',exact:true}).waitFor();
+    assert.match(await drawer.innerText(),/需要选择目录/);
     assert.equal(await wfPage.locator('#inspector').getByText('查看办公室',{exact:true}).count(),0);
     for(const selector of ['.node[data-id=one]','#main']){
       await wfPage.click(selector,{button:'right'});

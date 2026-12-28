@@ -7,7 +7,7 @@ import secrets
 import sqlite3
 import time
 from contextlib import contextmanager
-from .board import require
+from .board import AUTO_DEFAULTS, require
 from . import metering
 
 
@@ -48,11 +48,14 @@ def node(source, target, message, kind='normal', parent='', action='send', *, al
     return item
 
 
-def scope(graph):
+def scope(graph, *, legacy=False):
     # 纯布局、颜色、折叠变化无需放弃任务；实际挂载范围和执行策略必须保持不变。
     rooms=[]
     for room in graph['rooms']:
         record={k:v for k,v in room.items() if k not in ('x','y','color','group')}
+        if not legacy:
+            for key in (*AUTO_DEFAULTS, 'paused'):
+                record.pop(key, None)
         for k,default in [('tool_plan','auto'),('tool_protocol','auto'),('tool_allow',[]),('mcp_tools',[])]:
             if record.get(k)==default:
                 record.pop(k)
@@ -64,6 +67,19 @@ def scope(graph):
         rooms.append(record)
     data=[rooms,graph['profiles'],graph['edges'],graph.get('relations',[]),graph.get('rounds',8),graph.get('seconds',600)]
     return hashlib.sha256(json.dumps(data,sort_keys=True).encode()).hexdigest()
+
+
+def restartable(tree):
+    # 仅认明确、已落盘的安全边界；不从「没有错误」推断外部操作未执行。
+    if (tree.get('effect') or tree.get('approval') or tree.get('question') or tree['finished']
+            or tree['seconds'] <= 0 or (tree['limit'] and tree['calls'] >= tree['limit'])
+            or tree.get('restarts', 0) >= 2):
+        return False
+    if any(n.get('turn_inflight') or n.get('pending_wait') or n.get('pending') or n.get('budget_reply')
+           or n.get('consult') or n.get('provider') == 'portal' for n in tree['nodes']):
+        return False
+    return ((tree['status'] == '排队中' and not tree['runs'] and not tree['calls'])
+            or (tree['status'] == '执行中' and tree.get('safe_checkpoint') is True))
 
 
 def create_batch(req, graph, version):
@@ -372,6 +388,12 @@ class Store:
         from .org_advisor import record_phases
         record_phases(tree, now)
         timeline = communications.events(tree) + list(timeline or [])
+        # 每次快照都使上个标记失效，避免复用调用前或工具提交前的旧检查点。
+        tree.pop('safe_checkpoint', None)
+        if (tree['status'] == '执行中' and not tree.get('effect') and
+                any(event[2] in ('subtask_done', 'parallel_joined') for event in timeline)
+                and not any(n.get('batch') and not n.get('finished_at') for n in tree['nodes'])):
+            tree['safe_checkpoint'] = True
         rev = tree['rev']+1
         ident = tree['id']
         data = json.dumps(dict(tree,rev=rev), ensure_ascii=False, separators=(',',':'))
@@ -453,8 +475,15 @@ class Store:
     def restore(self):
         states = {}
         for tree in self.recent():
-            if tree['status'] in ('排队中','执行中'):
+            if restartable(tree):
+                tree.update(status='冷却重试中', resume_at=time.time(), restart_pending=True,
+                            restarts=tree.get('restarts', 0) + 1)
+                self.save(tree, end=True, timeline=[(current(tree)['target'], 'system', 'restart_pending',
+                          '保留已完成的工作，将从安全检查点继续', tree['id'])])
+            elif tree['status'] in ('排队中','执行中'):
                 tree.update(status='已中断',error='运行中断，请核对已执行的操作后继续。')
+                if tree.get('effect') and tree.get('effect_node'):
+                    tree['current'] = tree['effect_node']
                 current(tree)['state']='已中断'
                 for n in tree['nodes']:
                     if n.get('batch') and n.get('state')=='执行中':

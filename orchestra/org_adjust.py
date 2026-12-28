@@ -40,7 +40,7 @@ def snapshot(graph):
 def diff_scope(tree, graph, version):
     """比对挂起任务快照与当前画布/配置，识别变更明细与提权风险。"""
     config_changed = tree.get("version") != version
-    scope_changed = tree.get("scope") != tasks.scope(graph)
+    scope_changed = tree.get("scope") not in (tasks.scope(graph), tasks.scope(graph, legacy=True))
     changed = config_changed or scope_changed
     old = tree.get("org_snapshot")
     new = snapshot(graph)
@@ -302,12 +302,13 @@ def add_room_to_graph(graph, req, *, allowed_profiles=None, room_id=""):
         context=context, accept=True, delegate=False, bridge=False, paused=False,
         timeout=_parse_int(req.get("timeout"), 180, 10, 1800),
         retries=_parse_int(req.get("retries"), 2, 0, 10),
-        auto_compact=_parse_bool(req.get("auto_compact"), True),
         cooldown_reset=_parse_bool(req.get("cooldown_reset"), True),
         cooldown_minutes=_parse_int(req.get("cooldown_minutes"), 5, 1, 120),
         cooldown_cycles=_parse_int(req.get("cooldown_cycles"), 2, 0, 10),
         memory=memory, color=color, notes="", workspace="", group="",
     )
+    if "auto_compact" in req:
+        new_room["auto_compact"] = _parse_bool(req["auto_compact"], True)
     next_g["rooms"].append(new_room)
     next_g["edges"].append([parent_id, rid])
     next_g.setdefault("relations", [])

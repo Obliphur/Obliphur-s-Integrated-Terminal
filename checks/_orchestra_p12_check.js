@@ -81,6 +81,56 @@ async function profileProbes(page) {
     await page.waitForFunction(()=>!$('profiles').open&&!$('apiKey').value);
   } finally { await page.unroute('**/api',mock) }
 }
+async function autoPolicies(page){
+  const click=text=>page.getByRole('button',{name:text,exact:true}).click();
+  const canvas=async()=>{await page.click('#boards');await click('画布属性');await page.click('#tools .roomSec summary')};
+  const saveCanvas=async()=>{await click('保存画布设置');await page.waitForSelector('#tools[open]',{state:'hidden'})};
+  const open=async(batch=false)=>{
+    await page.click('[data-id=one] .more');await click(batch?'批量自动策略':'员工属性');
+    if(!batch)await page.click('#secMemory summary');
+  };
+  const save=async()=>{await click('保存属性');await page.waitForSelector('#room[open]',{state:'hidden'})};
+  const get=()=>page.evaluate(async()=>{
+    const g=(await api('board')).board;
+    return [g.auto_defaults,...g.rooms.map(r=>Object.fromEntries(Object.entries(r).filter(([k])=>k.startsWith('auto_')||k==='compact_percent')))];
+  });
+  const profile=async()=>{await page.click('.resourceBox summary');await page.selectOption('[aria-label="单独设置配置"]','demo')};
+  const windowSize=page.locator('[name=context_window_tokens]');
+  await canvas();
+  assert.equal(await page.inputValue('#canvasCompactPercent'),'25');
+  await page.fill('#canvasCompactPercent','40');await page.click('#canvasAutoWorkMemory');
+  await profile();assert.equal(await windowSize.inputValue(),'32000');
+  await saveCanvas();
+  const defaults={compact_percent:40,auto_work_memory:true};
+  assert.deepEqual(await get(),[defaults,{},{},{}]);
+  assert.equal(await page.evaluate(()=>board.profile_limits?.demo),undefined);
+  await open();
+  assert.equal(await page.inputValue('#compactPercent'),'40');
+  assert.equal(await page.getAttribute('#autoWorkMemory','aria-pressed'),'true');
+  for(const bad of ['0','101','2.5']){
+    await page.fill('#compactPercent',bad);assert.equal(await page.evaluate(()=>$('compactPercent').checkValidity()),false);
+  }
+  await page.fill('#compactPercent','1');await page.uncheck('#autoCompact');await save();
+  assert.deepEqual(await get(),[defaults,{},{auto_compact:false,compact_percent:1},{}]);
+  await open();await page.selectOption('#roomAuto [data-field=compact_percent]','inherit');await save();
+  assert.deepEqual(await get(),[defaults,{},{auto_compact:false},{}]);
+  for(const id of ['main','one','two'])await page.click('.node[data-id='+id+']',{modifiers:['Shift']});
+  await open(true);assert.ok(await page.evaluate(()=>$('autoCompact').indeterminate));
+  await page.fill('#compactPercent','100');await page.click('#autoWorkMemory');await save();
+  const changes={compact_percent:100,auto_work_memory:false};
+  assert.deepEqual(await get(),[defaults,{},{...changes,auto_compact:false},changes]);
+  await open(true);await click('全部恢复继承');await save();
+  assert.deepEqual(await get(),[defaults,{},{},{}]);await page.keyboard.press('Escape');
+  await canvas();await click('恢复系统默认');await profile();
+  for(const bad of ['3999','4000.5','2000001']){
+    await windowSize.fill(bad);assert.equal(await windowSize.evaluate(c=>c.checkValidity()),false);
+  }
+  await windowSize.fill('64000');await saveCanvas();
+  assert.deepEqual(await get(),[{},{},{},{}]);
+  assert.deepEqual(await page.evaluate(()=>board.profile_limits.demo),{context_window_tokens:64000});
+  await open();assert.ok(await page.isChecked('#autoCompact'));assert.equal(await page.inputValue('#compactPercent'),'25');
+  await page.keyboard.press('Escape');
+}
 async function interactions(page) {
   const click = text => page.getByRole('button',{name:text,exact:true}).click();
   const escape = () => page.keyboard.press('Escape');
@@ -120,6 +170,7 @@ async function interactions(page) {
   await page.uncheck('#cooldownReset');
   assert.equal(await page.isVisible('#cooldownMinutes'), false);
   await escape();
+  await autoPolicies(page);
   await page.click('#minus');
   const scaleBefore = await page.innerText('#fit');
   await page.setViewportSize({width:840,height:680});
@@ -224,6 +275,8 @@ async function interactions(page) {
   assert.equal(await page.isVisible('#jobRows .taskRow'),false);
   await page.click('#jobRows summary');
   await page.click('#jobRows .taskTitle');
+  await page.waitForSelector('.runLog summary');
+  assert.equal(await page.locator('.runLog').evaluate(d=>d.open),false);
   await click('‹ 任务列表');
   await click('清空已结束');
   await page.locator('.modalPrompt').getByText('确认',{exact:true}).click();
@@ -282,6 +335,13 @@ async function soak(page) {
       const list = $('jobRows'), first = list.querySelector('.taskRow');
       await poll();
       if (!first || first !== list.querySelector('.taskRow')) throw Error('静态记录被重建');
+      active={id:'live',rev:1,done:false,source:'main',target:'one',status:'内部逐步日志',title:'任务测试'};
+      await poll();
+      if(list.innerText.includes(active.status)||!list.innerText.includes('执行中'))throw Error('任务列表逐步日志未收起');
+      const preview=windows.get('main').node.querySelector('.preview');
+      if(preview.textContent)throw Error('消息窗重复显示运行日志');
+      active.preview='公开回复';await poll();
+      if(preview.textContent!==active.preview)throw Error('公开回复预览丢失');
       $('tools').close();
       // 旧审批的迟到回执不能关闭下一张审批单。
       let finish, submits=0;

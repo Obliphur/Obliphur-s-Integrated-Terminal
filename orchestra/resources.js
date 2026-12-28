@@ -9,8 +9,10 @@ function resourceFields(source, scope='task'){
    control.type='number';control.required=true;control.min=0;
    control.step=key.includes('price')||key==='budget_cost'?'any':'1';
    if(key==='max_concurrency'){control.min=1;control.max=32}
+   if(key==='context_window_tokens'){control.min=4000;control.max=2000000}
   }
   if(control.type!=='checkbox')control.value=source[key]??initial;
+  if(scope==='profile')control.defaultValue=control.value;
   control.name=key;fields.set(key,control);label.append(control);panel.append(label)
  }
  if(scope!=='profile'){
@@ -24,6 +26,7 @@ function resourceFields(source, scope='task'){
  if(scope==='canvas'||scope==='profile')field('max_concurrency','并发上限',2);
  if(scope==='canvas')field('economy_route','轻量任务优先用备用配置',false);
  if(scope==='profile'){
+  field('context_window_tokens','上下文窗口 Token',32000);
   field('input_price','输入单价',1);field('output_price','输出单价',3);field('cached_price','缓存单价',0.25)
  }
  function value(){
@@ -33,6 +36,7 @@ function resourceFields(source, scope='task'){
     const details=c.closest('details');if(details)details.open=true;
     c.reportValidity();return null
    }
+   if(scope==='profile'&&c.valueAsNumber===Number(c.defaultValue))continue;
    data[key]=c.type==='checkbox'?c.checked:c.type==='number'?c.valueAsNumber:c.value
   }
   return data
@@ -45,18 +49,21 @@ function canvasResources(){
  const choice=el('select'),rates=el('div'),limits={...board.profile_limits};
  choice.setAttribute('aria-label','单独设置配置');choice.add(new Option('单独设置配置…',''));
  for(const row of profiles())choice.add(new Option(row.name,row.id));
- let selected='',editor;
+ let selected='',editor,original;
  function save(){
   if(!editor)return true;
   const data=editor.value();if(!data)return false;
-  limits[selected]=data;return true
+  if(original||Object.keys(data).length)limits[selected]={...original,...data};
+  else delete limits[selected];
+  return true
  }
  choice.onchange=()=>{
   if(!save()){choice.value=selected;return}
   selected=choice.value;editor=null;rates.replaceChildren();if(!selected)return;
-  const values=limits[selected]||{max_concurrency:base.value()?.max_concurrency||2};
+  original=limits[selected];
+  const values={max_concurrency:base.value()?.max_concurrency||2,...original};
   editor=resourceFields(values,'profile');
-  rates.append(el('h4','每百万 Token 单价（美元）'),editor.panel,button('跟随默认',()=>{
+  rates.append(el('h4','配置限额与单价（美元 / 百万 Token）'),editor.panel,button('跟随默认',()=>{
    delete limits[selected];selected=choice.value='';editor=null;rates.replaceChildren()
   }))
  };

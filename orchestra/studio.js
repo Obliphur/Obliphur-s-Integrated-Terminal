@@ -6,12 +6,71 @@ const value=id=>$(id).value.trim();
 const fail=e=>notify(e.message);
 let jobs=[],front=5,memoryLoaded='';
 const ctxNames={separate:'按发送方',shared:'员工共享',task:'按任务',none:'无记忆'};
-function setToggleBtn(id,on,prefix){
- const b=$(id);if(!b)return;
- b.dataset.on=on?'1':'0';
- b.setAttribute('aria-pressed',on?'true':'false');
- b.classList.toggle('on',!!on);
- b.textContent=prefix+'：'+(on?'开':'关')
+// 三种范围复用同一份控件。显示有效值与写入覆盖分开，混合选择只提交改动。
+const autoTemplate=$('roomAuto').cloneNode(true);
+let roomAutoEditor;
+function autoEditor(rows,canvasScope=false){
+ const panel=autoTemplate.cloneNode(true),fields=[],batch=rows.length>1;
+ const resetLabel=canvasScope?'恢复系统默认':'全部恢复继承';
+ if(canvasScope)panel.id='canvasAuto';
+ for(const c of panel.querySelectorAll('[name]')){
+  const key=c.name,numeric=c.type==='number',toggle=c.type==='button';
+  const label=toggle?c.textContent:c.closest('label').textContent;
+  const system=numeric?c.valueAsNumber:!!c.checked;
+  const base=canvasScope?system:board.auto_defaults?.[key]??system;
+  const values=rows.map(r=>r[key]??base),mixed=values.some(v=>v!==values[0]);
+  if(canvasScope)c.id='canvas'+c.id[0].toUpperCase()+c.id.slice(1);
+  const source=el('select','','autoSource');
+  source.dataset.field=key;source.setAttribute('aria-label',label+' · 来源');
+  if(batch)source.add(new Option('不修改','keep'));
+  source.add(new Option(canvasScope?'系统默认':'继承画布','inherit'));
+  source.add(new Option(canvasScope?'画布设置':'单独设置','set'));
+  c.closest('div').append(source);
+  function display(v){
+   if(numeric){c.required=v!==null;c.value=v??'';c.placeholder='不同'}
+   else if(toggle){
+    c.dataset.on=v===null?'':v?'1':'0';c.classList.toggle('on',!!v);
+    c.setAttribute('aria-pressed',v===null?'mixed':String(v));
+    c.textContent=label+'：'+(v===null?'不同':v?'开':'关')
+   }else{c.indeterminate=v===null;c.checked=!!v}
+  }
+  function change(mode,v){
+   source.value=mode;
+   if(v!==undefined)display(v);
+   source.classList.toggle('override',mode==='set');
+   if(panel.isConnected&&!canvasScope&&!batch)updateRoomBadges()
+  }
+  source.onchange=()=>{
+   if(source.value==='keep')change('keep',mixed?null:values[0]);
+   else if(source.value==='inherit')change('inherit',base);
+   else change('set',mixed?base:values[0])
+  };
+  if(toggle)c.onclick=()=>change('set',c.dataset.on!=='1');
+  else c.oninput=()=>{if(numeric)c.required=true;change('set')};
+  fields.push({c,reset:()=>change('inherit',base),apply(target){
+   if(source.value==='inherit')delete target[key];
+   if(source.value==='set')target[key]=numeric?c.valueAsNumber:toggle?c.dataset.on==='1':c.checked
+  }});
+  change(batch?'keep':key in rows[0]?'set':'inherit',mixed?null:values[0])
+ }
+ panel.append(button(resetLabel,()=>fields.forEach(f=>f.reset()),'resetAuto'));
+ return {panel,apply(target){for(const f of fields)f.apply(target);return target},valid(){
+  for(const {c} of fields)if(!c.checkValidity()){
+   const d=c.closest('details');if(d)d.open=true;c.reportValidity();return false
+  }
+  return true
+ }}
+}
+function editRoomAuto(rows){
+ const batch=rows.length>1;
+ roomAutoEditor=autoEditor(rows);
+ $('roomAuto').replaceWith(roomAutoEditor.panel);
+ $('roomForm').noValidate=batch;
+ for(const n of $('roomForm').querySelectorAll('.roomCore,#memoryNotes,details:not(#secMemory)'))n.hidden=batch;
+ $('room').querySelector('h2').textContent=batch?'批量自动策略 · '+rows.length+' 名员工':'员工属性';
+ $('secMemory').querySelector('summary span').textContent=batch?'自动策略':'自动策略与记忆';
+ $('secMemory').open=batch;
+ if(batch)$('badgeMemory').textContent='仅应用改动项'
 }
 function renderMemoryJob(job){
  const hint=$('memoryJobHint'),cancelBtn=$('cancelMemoryJob');
@@ -34,6 +93,7 @@ function updateRoomBadges(){
  const bm=$('badgeMemory'),bc=$('badgeCollab'),be=$('badgeExec'),bx=$('badgeMisc');
  if(bm){
   const parts=[];
+  parts.push($('autoCompact').checked?'压缩 '+value('compactPercent')+'%':'不压缩');
   if($('autoWorkMemory')?.dataset.on==='1'||$('autoPersonaMemory')?.dataset.on==='1')parts.push('自动更新');
   if($('autoClear')?.dataset.on==='1')parts.push('自动清空');
   const hasW=!!value('workMemory'),hasP=!!value('personaMemory');
@@ -78,16 +138,7 @@ function roomSettings(r){
   $(k).value=r[field]??v
  }
  for(const k of ['delegate','accept','bridge'])$(k).checked=r[k]??(k!=='delegate');
- $('autoCompact').checked=r.auto_compact??true;
  $('cooldownReset').checked=r.cooldown_reset??true;
- $('autoMemoryMinutes').value=r.auto_memory_minutes??4;
- $('autoClearMinutes').value=r.auto_clear_minutes??10;
- for(const [id,on,label] of [['autoWorkMemory',r.auto_work_memory,'自动更新工作记忆'],
-                            ['autoPersonaMemory',r.auto_persona_memory,'自动更新个性记忆'],
-                            ['autoClear',r.auto_clear,'自动清空上下文与聊天记录']]){
-  setToggleBtn(id,!!on,label);
-  $(id).onclick=()=>{setToggleBtn(id,$(id).dataset.on!=='1',label);updateRoomBadges()}
- }
  const inherited=fileAccess(board,{...r,mode:'controlled',level:0,agent:false,deny_files:false}).level;
  $('level').querySelector('[value="inherit"]').textContent='跟随工作区 · 当前 L'+inherited;
  $('level').value=r.deny_files?'0':String(r.level||(r.agent?1:'inherit'));
@@ -159,24 +210,19 @@ function roomSettings(r){
  updateRoomBadges();
  loadNotes()
 }
-function roomValues(){
- const attrs={overrides:{},mode:value('mode'),backup:value('backup'),persona:value('persona')};
+function roomValues(attrs={}){
+ Object.assign(attrs,{overrides:{},mode:value('mode'),backup:value('backup'),persona:value('persona')});
  for(const k of ['policy','context'])attrs[k]=value(k);
  for(const k of ['timeout','retries'])attrs[k]=Number(value(k));
  attrs.cooldown_minutes=Number(value('cooldownMinutes'))||5;
  attrs.cooldown_cycles=Number(value('cooldownCycles'));
- attrs.auto_compact=$('autoCompact').checked;
  attrs.cooldown_reset=$('cooldownReset').checked;
- attrs.auto_work_memory=$('autoWorkMemory').dataset.on==='1';
- attrs.auto_persona_memory=$('autoPersonaMemory').dataset.on==='1';
- attrs.auto_memory_minutes=Number(value('autoMemoryMinutes'));
- attrs.auto_clear=$('autoClear').dataset.on==='1';
- attrs.auto_clear_minutes=Number(value('autoClearMinutes'));
+ roomAutoEditor.apply(attrs);
  if(memoryLoaded===editing)attrs.notes='';
  for(const k of ['delegate','accept','bridge'])attrs[k]=$(k).checked;
  for(const s of $('overrides').querySelectorAll('select'))if(s.value)attrs.overrides[s.dataset.source]=s.value;
  const level=Number(value('level'))||0;
- return {...attrs,level,deny_files:value('level')==='0',agent:level>0}
+ return Object.assign(attrs,{level,deny_files:value('level')==='0',agent:level>0})
 }
 async function activity(r){
  const body=dialog(r.name+' · 运行记录');
@@ -197,7 +243,7 @@ async function activity(r){
   if(t.answer||t.result)body.append(el('pre',t.answer||t.result))
  }
  for(const j of jobs.filter(j=>j.active===r.id||j.target===r.id||j.source===r.id)){
-  body.append(el('div',(j.events?.join(' → ')||j.title)+' · '+j.status,'job'))
+  body.append(el('div',(j.title||j.task||'任务')+' · '+TaskCenter.status(j),'job'))
  }
  if(!body.children.length)body.textContent='暂无记录'
 }
@@ -489,7 +535,7 @@ function openPanel(id){
    for(const j of jobs){
     if(j.batch_targets?.length){
      if(!j.finished&&j.source===id&&(j.task||'')===task)for(const target of j.batch_targets){
-      if(chosen.has(target)&&!saved.some(t=>t.task_id===j.id&&t.target===target))extras.push({task_id:j.id,source:id,target,user:j.message,sender:'main',name:room(target)?.name||target,timestamp:j.created*1000,status:j.status,inFlight:!j.done,communication:j.receipts?.[target]})
+      if(chosen.has(target)&&!saved.some(t=>t.task_id===j.id&&t.target===target))extras.push({task_id:j.id,source:id,target,user:j.message,sender:'main',name:room(target)?.name||target,timestamp:j.created*1000,status:TaskCenter.status(j),inFlight:!j.done,communication:j.receipts?.[target]})
      }
      continue
     }
@@ -500,9 +546,9 @@ function openPanel(id){
     if(!user)continue;
     extras.push({
      task_id:j.id,source:id,target:j.target,user,sender:room(id)?.name||id,name:room(j.target)?.name||j.target,
-     timestamp:ts,status:j.status,confirmation:!!j.confirmation,answer:j.question||'',
+     timestamp:ts,status:TaskCenter.status(j),confirmation:!!j.confirmation,answer:j.question||'',
      approval:j.approval?.title||'',error:j.error||'',result:j.done&&j.result?j.result:'',
-     preview:j.preview||'',inFlight:!j.done,communication:j.receipts?.[j.target]
+     inFlight:!j.done,communication:j.receipts?.[j.target]
     });
    }
    for(const [k,v] of pendingMsgs){
@@ -647,7 +693,8 @@ function getRoomLiveState(id){
   }else if(j.status==='待确认'||j.status==='等待授权'){
    pick({kind:'waiting_user',badge:j.status,op:j.status,task_id:j.id,task_title:j.title||j.task,waiting_for:[j.question||j.approval?.title||j.status]})
   }else if(!j.done){
-   pick({kind:'thinking',badge:j.status||'思考中',op:j.status||'思考中',task_id:j.id,task_title:j.title||j.task})
+   const status=TaskCenter.status(j);
+   pick({kind:'thinking',badge:status,op:status,task_id:j.id,task_title:j.title||j.task})
   }
  }
  return best||{kind:'idle',badge:'',op:''}
@@ -680,7 +727,11 @@ function renderInspector(){
   }).catch(()=>{})
  }
  const instruction=st.instruction||(inspectedNode?.key===key&&inspectedNode.message)||(!st.node_id&&job?.message);
- if(instruction){const detail=el('details','');detail.append(el('summary','节点指令'),el('div',instruction));detail.open=!!box.querySelector('details[open]');secTask.append(detail)}
+ function disclosure(cls,text){
+  const d=el('details','',cls);d.append(el('summary',text));
+  d.open=box.dataset.room===r.id&&!!box.querySelector('details.'+cls+'[open]');return d
+ }
+ if(instruction){const detail=disclosure('instruction','节点指令');detail.append(el('div',instruction));secTask.append(detail)}
  const start=st.started_at||job?.created,count=st.calls??st.call_count??job?.calls,stats=[];
  if(start){
   const elapsed=Math.max(0,Math.floor(Date.now()/1000-start));
@@ -690,17 +741,17 @@ function renderInspector(){
  if(stats.length)secTask.append(el('div',stats.join(' · ')));
  if(st.error)secTask.append(el('div','异常：'+st.error,'danger'));
  body.push(secTask);
- if(st.waiting_targets?.length){
+ if(st.waiting_for?.length){
+  const secW=el('div','','inspSec');secW.append(el('b','阻塞等待'),el('div',st.waiting_for.join('；')));body.push(secW)
+ }else if(st.waiting_targets?.length){
   const secW=el('div','','inspSec');secW.append(el('b','等待对象（'+(st.progress||st.waiting_targets.length)+'）'));
   const ul=el('ul','','inspList');
   for(const w of st.waiting_targets){ul.append(el('li',`${w.name} · ${w.state}${w.op?'（'+w.op+'）':''}`))}
   secW.append(ul);body.push(secW)
- }else if(st.waiting_for?.length){
-  const secW=el('div','','inspSec');secW.append(el('b','阻塞等待'),el('div',st.waiting_for.join('；')));body.push(secW)
  }
  const ops=st.recent_tools||st.recent_ops;
  if(ops?.length){
-  const secOps=el('div','','inspSec');secOps.append(el('b','最近操作'));
+  const secOps=disclosure('recentOps','最近操作');secOps.classList.add('inspSec');
   const ul=el('ul','','inspList');
   for(const op of ops.slice(-5).reverse())ul.append(el('li',op));
   secOps.append(ul);body.push(secOps)
@@ -710,7 +761,7 @@ function renderInspector(){
  if(st.task_id)foot.append(button('任务详情',()=>taskDetail(st.task_id),'primary'));
  if(st.kind==='waiting_user'&&(job?.approval||job?.question))addTaskActions(foot,job);
  body.push(foot);
- box.replaceChildren(...body)
+ box.dataset.room=r.id;box.replaceChildren(...body)
 }
 
 function openInspector(id){
@@ -776,7 +827,7 @@ async function poll(){
    if((fresh.length||changed.some(j=>w.watch(j)||(w.readonly&&!j.done))||(w.readonly&&changed.length))&&!w.node.hidden)w.history();
    let out=w.node.querySelector('.preview');
    if(!out){out=el('div','','preview');w.node.querySelector('.compose').before(out)}
-   out.textContent=jobs.filter(j=>w.watch(j)&&!j.done).map(j=>j.preview||j.status).join(' · ')
+   out.textContent=jobs.filter(j=>w.watch(j)&&!j.done&&j.preview).map(j=>j.preview).join(' · ')
   }
   polledOnce=true;
   for(const j of fresh)if(j.error||j.confirmation)notify((room(j.target)?.name||'任务')+' · '+(j.error||'等待确认'));
@@ -850,7 +901,7 @@ function jobRows(){
   for(const j of group){
    const line=el('div','','job taskRow');line.dataset.id=j.id;
    const open=button(j.title||j.task||j.id.slice(0,8),()=>taskDetail(j.id),'taskTitle');
-   line.append(open,el('span',room(j.active||j.target)?.name||'原员工','planMeta'),el('span',j.status,'tag'));
+   line.append(open,el('span',room(j.active||j.target)?.name||'原员工','planMeta'),el('span',TaskCenter.status(j),'tag'));
    if(j.approval)line.append(button('授权',()=>{deferred.delete(j.approval.id);poll()},'primary'));
    else if(i===0)line.append(button('处理',()=>taskDetail(j.id),'primary'));
    section.append(line)
@@ -953,6 +1004,8 @@ async function canvasPage(tab='list'){
  const minutes=el('input','');minutes.type='number';minutes.min=1;minutes.max=1440;minutes.required=true;
  minutes.value=Math.max(1,Math.round((board.seconds||600)/60));
  const resourceOptions=canvasResources();
+ const defaults=autoEditor([board.auto_defaults||{}],true),autoBox=el('details','','roomSec');
+ autoBox.append(el('summary','默认自动策略'),defaults.panel);
  const lMin=el('label','任务总时长（分钟）');lMin.append(minutes);
  const nameInput=el('input','');nameInput.maxLength=40;nameInput.value=cur?.name||'';
  let theme=board.theme||'jade',bg=board.bg||'';
@@ -972,14 +1025,16 @@ async function canvasPage(tab='list'){
  saveRow.append(button('保存画布设置',async()=>{
   const nextName=nameInput.value.trim();if(!nextName){notify('请填写画布名称');return}
   try{
-   if(!minutes.reportValidity())return;
+   if(!minutes.reportValidity()||!defaults.valid())return;
    const options=resourceOptions.value();if(!options)return;
-   const res=await api('update_canvas',{...options,name:nextName,theme,bg,seconds:Number(minutes.value)*60,revision:board.revision});
-   adoptBoard(res.board);notify('画布设置已保存');if(currentPage(body))$('tools').close()
+   const res=await api('update_canvas',{...options,name:nextName,theme,bg,seconds:Number(minutes.value)*60,
+    auto_defaults:defaults.apply({}),revision:board.revision});
+   adoptBoard(res.board);
+   if(currentPage(body))$('tools').close();notify('画布设置已保存')
   }catch(e){fail(e)}
  },'primary'));
  const lName=el('label','画布名称');lName.append(nameInput);
- body.append(lName,lMin,el('span','主题颜色'),dots,bgRow,resourceOptions.panel,saveRow);return
+ body.append(lName,lMin,el('span','主题颜色'),dots,bgRow,autoBox,resourceOptions.panel,saveRow);return
  }
  const linkedIds=new Set(cur?.linked||[]);
  if(linkedIds.size){
@@ -1168,7 +1223,7 @@ async function taskDetail(id){
   const {nodes,runs,events,criterion,requirements,completion_report,state,artifacts=[],timeline=[],file_revisions=[],branches=[]}=await api('task_detail',{id});
   if(!currentPage(body))return;
   $('tools').querySelector('h2').textContent='任务 · '+(state.task||id.slice(0,8));
-  bar.append(button('‹ 任务列表',()=>$('tasks').click()),el('b',state.status));
+  bar.append(button('‹ 任务列表',()=>$('tasks').click()),el('b',TaskCenter.status(state)));
   if(!state.finished&&state.done)bar.append(button('组织调整',()=>openOrgAdjust(id,state)));
   bar.append(button('创建分支',()=>openBranchDialog(id,nodes,state)));
   if(file_revisions.length)bar.append(button('文件历史',()=>showFileHistory(id,file_revisions),'chosen'));
@@ -1276,18 +1331,18 @@ async function taskDetail(id){
     body.append(cb,cbOut)
    }
   }
-  body.append(el('h3','执行记录'));
-  for(const [stamp,status,count] of runs)body.append(el('div',new Date(stamp*1000).toLocaleString()+' · '+status+' · '+count+' 次调用'));
+  const log=el('details','','runLog job');log.append(el('summary','执行记录'));body.append(log);
+  for(const [stamp,status,count] of runs)log.append(el('div',new Date(stamp*1000).toLocaleString()+' · '+status+' · '+count+' 次调用'));
   if(timeline.length){
-   body.append(el('h3','结构化工作时间线'));
+   log.append(el('h3','结构化工作时间线'));
    const box=el('div','','tlBox');
    for(const ev of timeline){
     const row=el('div','','tlRow');
     row.append(el('small',new Date(ev.stamp*1000).toLocaleTimeString()),el('b',ev.actor||room(ev.room)?.name||ev.room),el('span',({delivered:'已送达',read:'已读取',executed:'已执行',follow_up:'追加要求',progress_report:'进度汇报',broadcast_down:'广播',interject_queued:'插话',circuit_open:'通信熔断',escalate:'升级',manager_request:'业务请示',manager_decision:'主管决定'})[ev.kind]||ev.kind,'tag draft'),el('span',ev.summary));
     box.append(row)
    }
-   body.append(box)
-  }else body.append(el('pre',events.join(' → ')))
+   log.append(box)
+  }else log.append(el('pre',events.join(' → ')))
  }catch(e){fail(e)}
 }
 async function openOrgAdjust(taskId,state){
@@ -1587,7 +1642,7 @@ function renderPlanPreview(plan,form){
   sel.onchange=()=>{r.profile=sel.value;refreshSvg()};
   const top=el('div','','bar');
   top.append(el('b',r.name+(r.level>0?' · L'+r.level+' 只读':' · 禁用文件')),el('span',policies[r.policy||'silent']+' · '+r.context));
-  const cfgInfo=`重试 ${r.retries??2} 次`+(r.cooldown_reset===false?'':' · 间歇 '+((r.cooldown_minutes??5)+'m×'+(r.cooldown_cycles??2)))+(r.auto_compact===false?'':' · 自动压缩');
+  const cfgInfo=`重试 ${r.retries??2} 次`+(r.cooldown_reset===false?'':' · 间歇 '+((r.cooldown_minutes??5)+'m×'+(r.cooldown_cycles??2)))+((r.auto_compact??plan.graph.auto_defaults?.auto_compact??true)?' · 自动压缩 '+(r.compact_percent??plan.graph.auto_defaults?.compact_percent??25)+'%':'');
   card.append(top,el('div',r.memory||''),el('div',cfgInfo,'planMeta'),sel);body.append(card)
  }
  // 连线关系清单

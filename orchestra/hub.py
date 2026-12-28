@@ -11,7 +11,7 @@ from . import office_wardrobe, office_design
 from . import communications, files_flow
 from .board import require
 from .runtime import Job
-from . import metering, scheduler
+from . import metering, scheduler, idle_context
 
 
 class Hub:
@@ -37,6 +37,8 @@ class Hub:
         self.office_previews = {}
         self.office_knocks = {}
         self.stop = threading.Event()
+        self.wake_idle = threading.Event()
+        self.idle_ready = set()
 
     def active_canvas(self, requested=""):
         req_id = str(requested or "").strip()
@@ -135,9 +137,11 @@ class Hub:
                 require(relations.allowed(graph,req['source'],req['target'],'notice' if req.get('kind')=='notice' else 'send'),
                         '该方向不允许发送消息')
         else:
-            require(tree.get('scope')==tasks.scope(graph) and desk.catalog.stamp()==tree['version'],
+            require((tree.get('scope') == tasks.scope(graph) or tree.get('scope') == tasks.scope(graph, legacy=True))
+                    and desk.catalog.stamp()==tree['version'],
                     '配置或授权已变化，不能续办；请恢复原设置或新建任务')
-            tree.update(status='排队中',error='',question='',graph=graph['revision'])
+            tree.pop('restart_pending', None)
+            tree.update(status='排队中',error='',question='',graph=graph['revision'],scope=tasks.scope(graph))
             tree.pop('approval',None)
         job=Job(desk,req,graph,tree=tree,approval=grant)
         job.db.save(job.t,clear=True,timeline=timeline)
@@ -176,6 +180,7 @@ class Hub:
                     del desk.states[k]
                 if not self.stop.is_set():
                     self._dispatch_jobs()
+                    self.wake_idle.set()
 
     def control(self, desk, req):
         ident,op=req['id'],req['op']
@@ -415,7 +420,7 @@ class Hub:
             if room_id is not None:
                 if chat.get('target') != room_id:
                     continue
-                if ident in desk.busy:
+                if ident in desk.busy or any(t.get('pending') for t in chat['history']):
                     return None
             count += len(chat["history"])
             digest.update(ident.encode())
@@ -438,6 +443,8 @@ class Hub:
                 with path.open("xb") as restore:
                     restore.write(sessions[path])
             raise
+        if room_id is None:
+            memories.history_cleared(desk)
         desk.history_epoch = getattr(desk, 'history_epoch', 0) + 1
         desk.auto_cleared = room_id is not None
         info['history_epoch'] = desk.history_epoch
@@ -541,13 +548,20 @@ class Hub:
                     require(not desk.busy and not any(j.desk is desk and not j.finished for j in self.jobs.values()),
                             '任务期间请勿更改时长')
                     g['seconds'] = req['seconds']
+                auto_changed = req.get('auto_defaults', g.get('auto_defaults', {})) != g.get('auto_defaults', {})
+                limits_changed = req.get('profile_limits', g.get('profile_limits', {})) != g.get('profile_limits', {})
+                if auto_changed:
+                    require(not desk.busy and not any(j.desk is desk and not j.finished for j in self.jobs.values()),
+                            '任务期间请勿更改自动策略')
                 for field in ('budget_tokens', 'budget_cost', 'budget_policy', 'priority', 'max_concurrency',
-                              'economy_route', 'profile_limits'):
+                              'economy_route', 'profile_limits', 'auto_defaults'):
                     if field in req:
                         g[field] = req[field]
                 g['theme'] = theme
                 g['bg'] = bg
                 updated = board.update(desk.folder, g)
+                if auto_changed or limits_changed:
+                    self._refresh_idle(key, desk, updated)
                 self.index[key] = name
                 self.store('index', self.index)
                 self._sync_peer_portals(key, name, theme)
@@ -570,6 +584,7 @@ class Hub:
                     self._remove_portal(pd, key)
                 self.timers = [s for s in self.timers if s['canvas'] != key]
                 self.store('timers', self.timers)
+                self.idle_ready.discard(key)
                 del self.index[key]
                 self.store('index', self.index)
                 saved_global = self.read("office_global", {})
@@ -987,6 +1002,7 @@ class Hub:
                         return dict(count=count, stamp=stamp, context=route["context"])
                     require(req["stamp"] == stamp, "会话内容已更新，请重新确认")
                     path.unlink()
+                    memories.history_cleared(desk, route['target'])
                     return dict(count=count)
             if op=="context":
                 route = board.route(board.load(desk.folder),req,catalog)
@@ -1127,12 +1143,10 @@ class Hub:
                 return graph
             if op=="save_board":
                 require(not any(j.desk is desk and not j.finished for j in self.jobs.values()),"任务期间请勿更改画布")
+                previous = board.load(desk.folder)
                 graph = desk.request(req)
-                enabled = {r['id'] for r in graph['rooms'] if r.get('auto_clear')}
-                with desk.tasks.open() as db:
-                    for rid, in db.execute('SELECT room FROM clear_jobs').fetchall():
-                        if rid not in enabled:
-                            db.execute('DELETE FROM clear_jobs WHERE room=?', (rid,))
+                if key not in self.idle_ready or self._idle_settings(previous) != self._idle_settings(graph):
+                    self._refresh_idle(key, desk, graph)
                 return graph
             if op=="knowledge":
                 return memories.manage(desk, board.load(desk.folder), req)
@@ -1145,7 +1159,9 @@ class Hub:
                     memories.cancel_job(desk.tasks, target)
                 elif req.get("clear") is True:
                     scope = str(req.get("scope") or "all").strip().lower()
-                    desk.notes(target, clear=True, scope=scope)
+                    with desk.lock:
+                        desk.notes(target, clear=True, scope=scope)
+                        memories.memory_cleared(desk, target)
                 elif req.get("set") is True:
                     kwargs = {"migrated": True}
                     if "work" in req:
@@ -1178,12 +1194,16 @@ class Hub:
         return int(raw), message.strip(), once
 
     @staticmethod
-    def schedule_scope(desk, g, target):
+    def schedule_scope(desk, g, target, *, legacy=False):
         room=next((r for r in g["rooms"] if r["id"]==target),None)
         require(room and not room.get('portal') and room.get('mode') != 'native', '定时任务只支持本画布非原生员工')
         route=board.route(g,dict(source="main",target=target,revision=g["revision"]),desk.catalog)
         require(route["provider"]!="agy","此客户端不支持定时任务")
+        route.pop("context_profile", None)  # 元数据不改变旧计划的授权指纹
         settings={k:v for k,v in room.items() if k not in ("x","y","color","group","paused")}
+        if not legacy:
+            for field in board.AUTO_DEFAULTS:
+                settings.pop(field, None)
         payload=[settings,route,desk.catalog.stamp() if room["profile"].startswith("oit:") else None]
         return hashlib.sha256(json.dumps(payload,sort_keys=True).encode()).hexdigest()
 
@@ -1195,7 +1215,11 @@ class Hub:
                 desk=self.desk(s["canvas"])
                 try:
                     graph=board.load(desk.folder)
-                    require(s.get("scope")==self.schedule_scope(desk,graph,s["target"]),"接收配置已变更，请重新创建计划")
+                    scope = self.schedule_scope(desk, graph, s['target'])
+                    if s.get('scope') != scope:
+                        require(s.get('scope') == self.schedule_scope(desk, graph, s['target'], legacy=True),
+                                '接收配置已变更，请重新创建计划')
+                        s['scope'] = scope
                     if any(r.get("paused") and r["id"]==s["target"] for r in graph["rooms"]):
                         continue
                     if s.get('once'):
@@ -1217,14 +1241,21 @@ class Hub:
         for cid in list(self.index):
             desk = self.desk(cid)
             for tree in desk.tasks.due_cooldowns():
-                if tree['id'] in self.jobs:
+                if tree['id'] in self.jobs or len(self.jobs) >= 60 or desk.paused:
                     continue
                 try:
-                    tree.pop('resume_at', None)
                     g = board.load(desk.folder)
-                    tree['seconds'] = g.get('seconds', 600)
+                    paused = {r['id'] for r in g['rooms'] if r.get('paused')}
+                    if any(n['target'] in paused and not n.get('finished_at') for n in tree['nodes']):
+                        continue
+                    tree.pop('resume_at', None)
+                    if tree.get('restart_pending'):
+                        kind, text = 'restart_resumed', '从上次安全检查点继续'
+                    else:
+                        tree['seconds'] = g.get('seconds', 600)
+                        kind, text = 'cooldown_resumed', '冷却期结束，自动开始下一轮重试'
                     cur = tasks.current(tree)
-                    self.start(desk, {}, tree, timeline=[(cur['target'], 'system', 'cooldown_resumed', '冷却期结束，自动开始下一轮重试', tree['id'])])
+                    self.start(desk, {}, tree, timeline=[(cur['target'], 'system', kind, text, tree['id'])])
                 except Exception as exc:
                     tree.pop('resume_at', None)
                     tree.update(status='失败', error='冷却恢复失败：'+str(exc)[:300])
@@ -1245,14 +1276,36 @@ class Hub:
         finally:
             with self.lock:
                 self.memory_running.discard((cid, room_id))
+                self.wake_idle.set()
+
+    @staticmethod
+    def _idle_settings(graph):
+        # 拖动画布、修改配色不应重排记忆或重新扫描会话。
+        keys = (*board.AUTO_DEFAULTS, 'profile', 'backup', 'paused', 'portal', 'context', 'memory', 'name')
+        return (graph.get('profile_limits'), graph['profiles'],
+                {rid: tuple(room.get(k) for k in keys) for rid, room in board.effective_rooms(graph).items()})
+
+    def _refresh_idle(self, cid, desk, graph):
+        memories.reconcile(desk, graph)
+        idle_context.rescan(desk)
+        self.idle_ready.add(cid)
+        self.wake_idle.set()
 
     def _tick_memories(self):
         for cid in list(self.index):
             desk = self.desk(cid)
+            if desk.paused:
+                continue
+            graph = board.load(desk.folder)
+            rooms = board.effective_rooms(graph)
+            if cid not in self.idle_ready:
+                self._refresh_idle(cid, desk, graph)
+            if desk.context_dirty:
+                idle_context.drain(desk, graph, rooms, lambda rid: self._room_busy(desk, rid))
             for job in memories.due_jobs(desk.tasks):
                 rid = job["room"]
                 key = (cid, rid)
-                if key in self.memory_running or self._room_busy(desk, rid):
+                if key in self.memory_running or self._room_busy(desk, rid) or rooms.get(rid, {}).get("paused"):
                     continue
                 if not memories.claim_job(desk.tasks, rid, expected=job["updated"]):
                     continue
@@ -1265,13 +1318,13 @@ class Hub:
             due = db.execute("SELECT room,task FROM clear_jobs WHERE pending='' AND run_at<=?", (time.time(),)).fetchall()
             if not due:
                 return
-            rooms = {r['id']: r for r in board.load(desk.folder)['rooms']}
+            rooms = board.effective_rooms(board.load(desk.folder))
             for rid, task in due:
                 room = rooms.get(rid, {})
                 if not room.get('auto_clear') or room.get('portal') or rid == 'main':
                     db.execute('DELETE FROM clear_jobs WHERE room=?', (rid,))
                     continue
-                if (cid, rid) in self.memory_running or self._room_busy(desk, rid):
+                if room.get('paused') or (cid, rid) in self.memory_running or self._room_busy(desk, rid):
                     continue
                 if any(not state.get('finished') and rid in (state.get('target'), state.get('active'),
                        *state.get('active_rooms', [])) for state in desk.states.values()):
@@ -1286,20 +1339,24 @@ class Hub:
                                            f"已自动清空 {info['sessions']} 个会话的上下文与聊天记录", rid, time.time())
 
     def loop(self):
-        while not self.stop.wait(2):
+        while not self.stop.is_set():
+            self.wake_idle.clear()
             self.tick()
+            self.wake_idle.wait(2)
 
     def close(self):
         self.stop.set()
+        self.wake_idle.set()
         with self.lock:
             for ev in list(self.meeting_cancels.values()):
                 ev.set()
             for job in list(self.jobs.values()):
                 job.closing.set()
                 job.cancel.set()
-            # 尚未出队的任务也走取消检查点，重启后显示已中断。
+            # 新任务已在 start 落盘，保留未出队状态；已有进展的续办任务需核对。
             for lane, job in self.waiting_jobs:
-                self.pool.submit(self._run_job, lane, job)
+                if not tasks.restartable(job.t):
+                    self.pool.submit(self._run_job, lane, job)
             self.waiting_jobs.clear()
         self.pool.shutdown(wait=True)
         self.meeting_pool.shutdown(wait=True)

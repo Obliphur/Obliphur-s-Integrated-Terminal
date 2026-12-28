@@ -260,7 +260,7 @@ def check_runtime_mechanisms(root):
             planner._normalize_req(dict(goal="测试", max_rooms=2, strategy="quality")), []
         ), dict(goal="测试", max_rooms=2, strategy="quality"), [])
         r1 = p["graph"]["rooms"][1]
-        assert r1["retries"] == 3 and r1["cooldown_reset"] is True and r1["auto_compact"] is True
+        assert r1["retries"] == 3 and r1["cooldown_reset"] is True and r1.get("auto_compact", True) is True
         g_wide = hub.request(dict(op="board"))["board"]
         g_wide["seconds"] = 7200
         g_wide = hub.request(dict(op="save_board", board=g_wide))

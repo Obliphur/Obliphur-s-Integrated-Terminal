@@ -3,6 +3,11 @@ const TaskCenter = (() => {
  function group(j){
   return j.finished ? 2 : j.approval || j.question || (j.done && j.status!=='冷却重试中') ? 0 : 1;
  }
+ // 运行中 status 可能是逐步工具日志；只在详情中展开，不改写待处理或终态。
+ function status(j){
+  if(!j.done&&!j.finished&&!j.approval&&!j.question&&!j.error&&j.status!=='排队中')return '执行中';
+  return j.status
+ }
  async function clearContext(canvas,confirmAction){
   const info=await api('clear_canvas_context',{canvas});
   if(!info.sessions)return notify(info.skipped?'有无法识别的会话，已跳过':'当前画布没有可清空的上下文');
@@ -71,5 +76,5 @@ const TaskCenter = (() => {
   host.append(bar,archive);
   pendingTimers(archive,canvas,confirmAction,rooms).catch(e=>{if(host.isConnected)notify(e.message)})
  }
- return {group,controls}
+ return {group,status,controls}
 })();

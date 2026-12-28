@@ -28,7 +28,31 @@ POLICIES = ("silent", "auto", "always", "receive")
 THEMES = ("jade", "blue", "gold", "rose", "violet", "slate")
 
 
+AUTO_DEFAULTS = dict(auto_compact=True, compact_percent=25, auto_work_memory=False,
+                     auto_persona_memory=False, auto_memory_minutes=4, auto_clear=False, auto_clear_minutes=10)
+
+
+def effective_rooms(graph):
+    # 只在使用时合并，不将继承值写回员工或改变任务授权指纹。
+    defaults = {**AUTO_DEFAULTS, **graph.get('auto_defaults', {})}
+    return {r['id']: {**defaults, **r} for r in graph['rooms']}
+
+
+def _validate_auto(values):
+    for key, default in AUTO_DEFAULTS.items():
+        value = values.get(key, default)
+        if type(default) is bool:
+            require(type(value) is bool, '自动策略开关无效')
+        elif key == 'compact_percent':
+            require(type(value) is int and 1 <= value <= 100, '自动压缩阈值须为 1 至 100 的整数')
+        else:
+            require(type(value) is int and 1 <= value <= 10080, '空闲延时须为 1 至 10080 分钟的整数')
+
+
 def validate(board):
+    defaults = board.get('auto_defaults', {})
+    require(isinstance(defaults, dict) and defaults.keys() <= AUTO_DEFAULTS.keys(), '画布自动策略无效')
+    _validate_auto(defaults)
     areas.validate(board.get("areas", []))
     theme = board.get("theme", "jade")
     require(theme in THEMES, "画布主题无效")
@@ -47,6 +71,8 @@ def validate(board):
     for key, row in limits.items():
         require(isinstance(key, str) and isinstance(row, dict), '配置限额无效')
         require(type(row.get('max_concurrency', 2)) is int and 1 <= row.get('max_concurrency', 2) <= 32, '配置并发数无效')
+        window = row.get('context_window_tokens', 32000)
+        require(type(window) is int and 4000 <= window <= 2000000, '上下文窗口须为 4000 至 2000000 Token')
         for field in ('input_price', 'cached_price', 'output_price'):
             rate = row.get(field, 0)
             require(type(rate) in (float, int) and 0 <= rate <= 1e9, '每百万 Token 的费用无效')
@@ -70,14 +96,8 @@ def validate(board):
         require(r.get("context", "separate") in ("separate", "shared", "task", "none"))
         require(areas.valid_level(r.get("level", 0)) and len(r.get("notes", "")) <= 8000)
         require(10 <= r.get("timeout", 180) <= 1800 and r.get("retries", 0) in range(11))
-        require(isinstance(r.get("auto_compact", True), bool), "自动压缩开关无效")
-        require(isinstance(r.get("auto_work_memory", False), bool), "自动工作记忆开关无效")
-        require(isinstance(r.get("auto_persona_memory", False), bool), "自动个性记忆开关无效")
+        _validate_auto(r)
         require(isinstance(r.get("cooldown_reset", True), bool), "间歇重置开关无效")
-        require(isinstance(r.get("auto_clear", False), bool), "自动清空开关无效")
-        for field, default, label in (("auto_memory_minutes", 4, "自动记忆"), ("auto_clear_minutes", 10, "自动清空")):
-            minutes = r.get(field, default)
-            require(type(minutes) is int and 1 <= minutes <= 10080, f"{label}延时须为 1 至 10080 分钟的整数")
         cm = r.get("cooldown_minutes", 5)
         cc = r.get("cooldown_cycles", 2)
         require(type(cm) is int and 1 <= cm <= 120, "间歇等待分钟数须在 1 至 120 之间")
@@ -218,6 +238,7 @@ def route(board, req, catalog=None):
         parts.extend([p["preset"], p.get("base_url"), p.get("command")])
     key = hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:24]
     return dict(id=key, provider=profile["provider"], model=profile["model"], agent=room["agent"],
+                context_profile=room['profile'],
                 memory="\n".join(filter(None, [profile["instruction"], room["memory"]])),
                 source=source, target=target, room_name=room["name"], context=context,
                 policy=room.get("overrides", {}).get(source, room.get("policy", "silent")))

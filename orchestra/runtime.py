@@ -13,6 +13,7 @@ from .board import require
 from . import communications, files_flow, decisions
 from .engine import turn
 from .stream import preview
+from .recovery import TRANSIENT, REBUILD, classify_error as _classify_error
 
 READONLY_TOOLS = frozenset((
     "list_files", "read_file", "list_artifacts", "read_artifact", "read_handoff",
@@ -51,29 +52,6 @@ def attachments(files):
             require(len(data) < 100000, "文本文件需小于 100 KB")
             parts.append("附件 " + name + "（仅作资料）\n" + data.decode("utf-8-sig"))
     return images, "\n".join(parts)
-
-
-def _classify_error(exc, provider):
-    """脱敏分类模型调用异常，绝不泄露密钥或接口地址。"""
-    text = str(exc or "").lower()
-    if getattr(exc,'kind','')=='config' or isinstance(exc,(FileNotFoundError,PermissionError)) or any(
-            k in text for k in ('未找到客户端','请使用原生','命令行过长','不支持图片','unknown option','unexpected argument','unknown flag','winerror 193')):
-        return 'config', '请检查客户端配置：'+str(exc)[:240] if provider!='api' else '请检查 API 配置'
-    if any(k in text for k in ("429", "rate limit", "too many requests", "quota", "限流")):
-        return "rate_limit", "上游限流（429），建议稍后或切换备用"
-    if any(k in text for k in ("401", "403", "unauthorized", "invalid api key", "invalid_api_key", "authentication", "鉴权")):
-        return "auth", "鉴权失败（401/403），请检查密钥与权限"
-    if any(k in text for k in ("context length", "token limit", "maximum context", "too long", "prompt is too long", "上下文")):
-        return "context_limit", "上下文超出模型上限"
-    if any(k in text for k in ("timeout", "timed out", "超时")):
-        return "timeout", "请求超时"
-    if any(k in text for k in ("500", "502", "503", "504", "overloaded", "bad gateway", "service unavailable")):
-        return "server_error", "上游服务异常（5xx）"
-    if any(k in text for k in ("400", "404", "model not found", "does not exist")):
-        return "bad_request", "模型或请求参数错误（400/404）"
-    if provider == "api":
-        return "network", "API 调用失败，请检查配置与连接"
-    return "network", str(exc)[:500]
 
 
 def _compact_steps(steps, threshold=60000, keep=6):
@@ -133,6 +111,10 @@ class BranchWait(Exception):
         self.resume_at = resume_at
 
 
+class SwitchProfile(Exception):
+    """释放当前会话并按新路由继续。"""
+
+
 class ModelFailed(Exception):
     def __init__(self, message, kind="network"):
         super().__init__(message)
@@ -146,7 +128,13 @@ class Job:
         self.db = desk.tasks
         self.t = tree or tasks.create(req, graph, desk.catalog.stamp())
         self.id = self.t['id']
-        self.rooms = {r['id']: r for r in graph['rooms']}
+        self.rooms = board.effective_rooms(graph)
+        if not self.t.get('effect') and self.t.get('effect_node'):
+            # Hub 核实已执行后会移除 pending；不能只靠提示词要求模型不重发。
+            owner = self._node(self.t.pop('effect_node'))
+            fp = self.t.pop('effect_fp', '')
+            if fp and not owner.get('pending'):
+                owner.setdefault('verified_calls', []).append(fp)
         self.cancel = threading.Event()
         self.closing = threading.Event()
         self.finished = False
@@ -229,6 +217,7 @@ class Job:
                 # 计量和待处理回复一次入库，意外重启后也不会丢失已付费的返回值。
                 n['budget_reply'] = reply
             self.state.update(metering.public(self.t))
+            n.pop('turn_inflight', None)
             self.save(turn=provider, turn_node=n['id'], turn_profile=ref, turn_room=n['target'],
                       turn_stats=(duration, len(message), len(raw or ''), *stats), timeline=events)
 
@@ -254,20 +243,33 @@ class Job:
             if not self.finished:
                 self._sync_room_states()
 
+    def _begin_effect(self, title):
+        # 全树共用一个待核实槽位。不能让兄弟分支的正常回执清掉它。
+        require(not self.t.get('effect'), '另一个操作尚未核实，不能同时执行')
+        self.t.update(effect=title, effect_node=self.local.node_id)
+        pending = self._node(self.local.node_id).get('pending')
+        if pending:
+            self.t['effect_fp'] = self._tool_fp(pending['tool'], pending['args'])
+        self.save()
+
+    def _clear_effect(self, n):
+        if self.t.get('effect_node') == n['id']:
+            self.t.pop('effect', None)
+            self.t.pop('effect_node', None)
+            self.t.pop('effect_fp', None)
+
     def approve(self, title, detail, *, scope=''):
         self.check()
         with self.tree_lock:
             if scope and scope in self.t.get('cli_grants',[]):
-                self.t['effect'] = title
-                self.save()
+                self._begin_effect(title)
                 return True
             if (self.grant and self.grant['title'] == title and self.grant['detail'] == detail
                     and self.grant.get('scope','')==scope):
                 if scope and self.grant.get('task_scope'):
                     self.t.setdefault('cli_grants',[]).append(scope)
                 self.grant = None
-                self.t['effect'] = title
-                self.save()
+                self._begin_effect(title)
                 return True
         approval = dict(id=tasks.uid(), title=title, detail=detail)
         if scope:
@@ -297,7 +299,7 @@ class Job:
             return
         try:
             graph = board.load(self.desk.folder)
-            room = next((r for r in graph.get('rooms', []) if r['id'] == target), None)
+            room = board.effective_rooms(graph).get(target)
             if not room or room.get('portal'):
                 return
             if not (memories.auto_scopes(room) or room.get('auto_clear')):
@@ -434,6 +436,8 @@ class Job:
         if not row.get('blocked'):
             communications.complete(n)
         n.update(finished_at=time.time(), state='已接收' if row['pending'] else '已完成', output=row['answer'] or row['result'])
+        if hasattr(self.desk, 'hub'):
+            self.desk.hub.wake_idle.set()
         n.pop('pending_wait', None)
         n.pop('self_correct', None)
         n.pop('live_op', None)
@@ -534,6 +538,8 @@ class Job:
                     fut.result()
         with self.tree_lock:
             nodes = [self._node(cid) for cid in parent.get('waiting_batch') or []]
+            if not self._in_branch() and self.t.get('effect'):
+                raise RuntimeError('并行任务有未核实的操作，请确认是否已生效')
             suspended = communications.batch_waiting(self.t, nodes)
             if suspended and self._in_branch():
                 return False
@@ -590,21 +596,13 @@ class Job:
                     if self.run_batch(n) is False:
                         return
                     continue
-                try:
-                    row = self.process(n)
-                except ModelFailed as e:
-                    reassigned = self.supervise(n, str(e))
-                    if reassigned:
-                        if isinstance(reassigned, str):
-                            if cur_id == root_child_id:
-                                root_child_id = reassigned
-                            cur_id = reassigned
-                        continue
-                    row = communications.blocked_result(n, e)
+                row = self._process_or_recover(n)
                 if row is None:
                     nxt = getattr(self.local, 'next_child', None)
                     self.local.next_child = None
                     if nxt:
+                        if cur_id == root_child_id and n['state'] == '已改派':
+                            root_child_id = nxt
                         cur_id = nxt
                     else:
                         self.save()
@@ -643,6 +641,7 @@ class Job:
         self.deadline = self.started + tree['seconds']
         try:
             with self.tree_lock:
+                require(not tree.get('effect'), '先核实上一次操作是否已生效')
                 tree.update(run=tasks.uid(), runs=tree['runs'] + 1, status='执行中', error='')
                 tree.pop('resume_at', None)
                 cur = tasks.current(tree)
@@ -655,12 +654,7 @@ class Job:
                 if n.get('waiting_batch'):
                     self.run_batch(n)
                     continue
-                try:
-                    row = self.process(n)
-                except ModelFailed as e:
-                    if self.supervise(n, str(e)):
-                        continue
-                    row = communications.blocked_result(n, e)
+                row = self._process_or_recover(n)
                 if row is None:
                     self.save()
                     continue
@@ -694,6 +688,8 @@ class Job:
                     for child in tree['nodes']:
                         if child['state'] in ('待处理', '执行中', '等待子任务', '等待并行子任务', '冷却重试中'):
                             child['state'] = status
+                if tree.get('effect') and tree.get('effect_node'):
+                    tree['current'] = tree['effect_node']
                 cur = tasks.current(tree)
                 cur['state'] = status
                 self.log(status, node=cur, op=status)
@@ -706,12 +702,14 @@ class Job:
 
     def record(self, n, tool, output, *, after_sha=None):
         with self.tree_lock:
-            entry = json.dumps([tool['tool'], tool['args'], output], ensure_ascii=False)
+            entry = json.dumps([tool['tool'], tool['args'], output], ensure_ascii=False, sort_keys=True)
             if len(entry) > 80000:
                 # 先缩减数据再序列化，保留操作类型、路径和结果首行等可核验证据。
                 args = {k: str(v)[:500] for k, v in tool['args'].items() if k in ('path', 'folder', 'name', 'id', 'target')}
                 entry = json.dumps([tool['tool'], args, str(output)[:8000]], ensure_ascii=False)
             n['steps'].append(entry)
+            if tool['tool'] not in READONLY_TOOLS and tool['tool'] != 'batch_readonly':
+                n['acted'] = True
             if (tool.get('tool') in IDEMPOTENT_TOOLS and isinstance(tool.get('args'), dict)
                     and verifier.successful(tool['tool'], output)):
                 fp = self._tool_fp(tool['tool'], tool['args'])
@@ -720,7 +718,7 @@ class Job:
                     'after_sha': after_sha or '',
                 }
             n.pop('pending', None)
-            self.t.pop('effect', None)
+            self._clear_effect(n)
 
     @staticmethod
     def _tool_fp(name, args):
@@ -764,19 +762,36 @@ class Job:
             return '派发 · ' + str(args.get('target') or '')[:24]
         return name
 
-    def supervise(self, n, error):
+    def _process_or_recover(self, n):
+        try:
+            return self.process(n)
+        except ModelFailed as failure:
+            with self.tree_lock:
+                if self.t.get('effect') or n.get('pending'):
+                    # 不能当成普通受阻交给上级，否则下级可能在未核实副作用时被重复派发。
+                    raise
+                parent = decisions.manager(self, n)
+                if (not parent or n.get('supervised') or not _under_limit(self.t)
+                        or failure.kind in ('auth', 'config', 'blocked', 'bad_request')
+                        or parent.get('provider') in ('agy', 'demo')
+                        or self.rooms[parent['target']].get('mode') == 'native'):
+                    return communications.blocked_result(n, failure)
+                guard = self.progress_locks.setdefault(parent['id'], threading.Lock())
+            # 与进度纠偏、主管审议共用同一把锁，避免同一主管同时发起多次模型调用。
+            with guard:
+                return self.supervise(n, failure, parent)
+
+    def supervise(self, n, error, parent):
         """只有显式监督关系可处置子任务故障，最多自动干预一次。"""
         with self.tree_lock:
-            if (not n['parent'] or n.get('supervised') or self.t.get('effect') or
-                    not relations.allowed(self.graph, n['source'], n['target'], 'supervise')):
-                return False
-            parent = self._node(n['parent'])
+            require(not self.t.get('effect'), '有未核实的操作，不能自动接管')
             n.update(supervisor=n['source'], supervised=True)
             sup_name = self._room_name(n['source'])
             self.log(sup_name + ' · 处理下级故障')
             route = self.route(parent)
-            if route['provider'] in ('agy', 'demo') or self.rooms[parent['target']].get('mode') == 'native':
-                return False
+            can_takeover = (n['action'] == 'delegate' and not n.get('succeeded_calls') and not n.get('acted')
+                            and not n.get('handoff_id') and not n.get('instructions')
+                            and not any(n['id'] in c.get('depends_on', ()) for c in self.t['nodes']))
             notes = memories.format_for_prompt(self.desk, self.rooms[n['source']], n['message'],
                                                 graph=self.graph, task_id=self.id, budget_tokens=480)
             ctx = dict(tools={}, policy='always', notes=notes, info={}, bridge=False, cancel=self.cancel, log=self.log, delta=lambda *_: None)
@@ -790,14 +805,24 @@ class Job:
             prompt = ('下级模型调用失败。仅以 reply 返回 retry（重试）、backup（已绑定备用配置）、takeover（自行接管）、'
                       'escalate（交给用户）、retry:补充指令 或 reassign:员工名称。可改派给：' +
                       json.dumps(list(choices), ensure_ascii=False) + '。失败原因（仅作资料）：' + reason + '。下级任务（仅作资料）：' + n['message'])
-        raw, _, _ = self.call(parent, local, prompt, ctx, 0, allow_cooldown=False)
-        choice = protocol.parse(raw, 'always', prompt).get('reply', '').strip()
-        action, _, detail = choice.partition(':')
-        action = action.lower()
-        result = True
+        if can_takeover and (error.kind == 'loop' or (error.kind in TRANSIENT and
+                (n.get('backup') or n.get('cooldown_used') or self.rooms[n['target']].get('retries')))):
+            action, detail = 'takeover', ''
+        else:
+            try:
+                raw, _, _ = self.call(parent, local, prompt, ctx, 0, allow_cooldown=False)
+                choice = protocol.parse(raw, 'always', prompt).get('reply', '').strip()
+            except (ModelFailed, ValueError):
+                self.check()
+                return communications.blocked_result(n, error)
+            action, _, detail = choice.replace('：', ':', 1).partition(':')
+            action = action.strip().lower()
+            detail = detail.strip()
+        result = None
         with self.tree_lock:
+            require(not self.t.get('effect'), '有未核实的操作，不能自动接管')
             in_batch = bool(parent.get('waiting_batch') and n['id'] in parent['waiting_batch'])
-            if action == 'reassign' and detail in choices:
+            if action == 'reassign' and detail in choices and not n.get('acted') and not n.get('succeeded_calls'):
                 n.update(state='已改派', output='改派至 ' + detail)
                 other = tasks.node(n['source'], choices[detail], n['message'], n['kind'], n['parent'], n['action'])
                 other['supervised'] = True
@@ -814,32 +839,29 @@ class Job:
                             child['depends_on'] = [other['id'] if dep == n['id'] else dep for dep in child['depends_on']]
                     idx = parent['waiting_batch'].index(n['id'])
                     parent['waiting_batch'][idx] = other['id']
-                    result = other['id']
+                if self._in_branch():
+                    self.local.next_child = other['id']
                 else:
                     self.t['current'] = other['id']
             elif action == 'retry' and detail:
                 n['steps'].append('上级补充指令：' + detail[:2000])
-            elif action == 'takeover':
-                if in_batch:
-                    n.update(state='已完成', output='下级失败，由上级接管处理')
-                else:
-                    n.update(state='已接管', output='上级接管')
-                    self.t['current'] = parent['id']
-                    self.record(parent, parent.pop('waiting'), '下级失败，请自行接管完成')
-            elif action == 'backup' and self.rooms[n['target']].get('backup'):
-                n['backup'] = True
+            elif action == 'takeover' and can_takeover:
+                result = communications.blocked_result(n, error)
+                result.update(takeover=True, result='下属未完成，请主管在自身权限内接管：' + reason)
+            elif action == 'backup' and not n.get('backup') and self.rooms[n['target']].get('backup'):
+                n.update(backup=True, images_sent=False)
             elif action == 'escalate':
                 higher=decisions.manager(self,parent)
                 if higher:
                     n['consult']=dict(kind='failure',question=reason,reviewer=higher['id'],
                                       trail=[sup_name+' · 请求上级处理故障'])
                     self.save(timeline=[self.event(parent['target'],'manager_request',reason,n['id'])])
-                    return True
+                    return None
                 communications.notify(self, n, reason, '上级请求裁决')
                 self.t['question'] = reason
                 self.wait('待确认', reason)
             elif action != 'retry':
-                return False
+                return communications.blocked_result(n, error)
             self.log('监督决定 · ' + action)
             self.save(timeline=[self.event(n['source'], 'supervised', f"监督决定：{action}" + (f"（{detail[:60]}）" if detail else ''), n['id'])])
         return result
@@ -875,11 +897,15 @@ class Job:
 
     def call(self, n, local, message, ctx, retries, *, chat=None, allow_cooldown=True):
         tree = self.t
+        # 终审等调用可能传入快照；在真实节点上登记在途状态。
+        n = self._node(n['id'])
         room = self.rooms.get(n['target'], {})
         ref = n.get('profile', '')
         key = scheduler.identity(ref, local['provider'], ctx.get('profile', {}))
         for attempt in range(retries + 1):
             self.check()
+            if attempt and tree.get('effect'):
+                raise ModelFailed('有未核实的操作，不能自动重试', kind='blocked')
             n['queued_at'] = time.time()
             try:
                 with scheduler.acquire(key, scheduler.limit(self.graph, ref), self.cancel,
@@ -893,8 +919,10 @@ class Job:
                         require(_under_limit(tree), '达到任务调用次数上限')
                         turn_message = communications.before_turn(self, n, message, local) if chat is not None else message
                         tree['calls'] += 1
-                        self._node(n['id'])['calls'] += 1
+                        n['calls'] += 1
                         self.state['calls'] = tree['calls']
+                        n['turn_inflight'] = True
+                        self.save()
                         self.log(self._room_name(n['target']) + ' · ' + ('重试连接' if attempt else '处理中'))
                     for field in ('usage', 'usage_events', 'meter_prompt'):
                         ctx.pop(field, None)
@@ -902,6 +930,8 @@ class Job:
                     ctx['timeout'] = max(1, min(room.get('timeout', 180), self.deadline - t0))
                     try:
                         raw, sid, status = turn(local, turn_message, self.desk.folder / 'empty', ctx)
+                        if not isinstance(raw, str) or not raw.strip():
+                            raise ValueError('客户端返回空结果')
                     except Exception as exc:
                         self._charge(n, local['provider'], turn_message, '', ctx, t0, failed=True)
                         kind, reason = _classify_error(exc, local['provider'])
@@ -911,12 +941,11 @@ class Job:
                 return raw, sid, status
             except ModelFailed as failure:
                 self.check()
-                e = failure.__cause__
                 err_kind, safe_msg = failure.kind, str(failure)
-                if err_kind in ('config','auth'):
-                    raise failure
-                missing = any(s in str(e).lower() for s in ('session not found', 'no conversation found', 'no rollout found', 'session does not exist', '会话已失效'))
-                if missing and local.get('sid') and not tree.get('effect') and not n.get('rebuilt') and _under_limit(tree):
+                if (tree.get('effect') or local['provider'] == 'agy' or ctx.get('native_dir')
+                        or not _under_limit(tree) or err_kind not in TRANSIENT | REBUILD):
+                    raise
+                if err_kind == 'session' and local.get('sid') and not n.get('rebuilt'):
                     with self.tree_lock:
                         n['rebuilt'] = True
                     local.pop('sid', None)
@@ -937,14 +966,26 @@ class Job:
                     self.log('上下文超长 · 自动压缩重建')
                     self.save(timeline=[self.event(n['target'], 'auto_compacted', '命中上下文上限，已自动压缩历史并重建会话', n['id'])])
                     return self.call(n, local, message, ctx, 0, chat=chat, allow_cooldown=allow_cooldown)
-                if err_kind == 'rate_limit' or attempt == retries or not _under_limit(tree):
+                if err_kind not in TRANSIENT or err_kind == 'rate_limit' or attempt == retries:
                     cycles = int(room.get('cooldown_cycles', 2))
-                    if (allow_cooldown and (retries >= 1 or err_kind == 'rate_limit')
-                            and err_kind != 'auth' and not tree.get('effect')
-                            and room.get('cooldown_reset', True) and int(n.get('cooldown_used', 0)) < cycles
-                            and _under_limit(tree)):
+                    if (allow_cooldown and err_kind in TRANSIENT and (retries >= 1 or err_kind == 'rate_limit')
+                            and not tree.get('effect') and room.get('cooldown_reset', True)
+                            and int(n.get('cooldown_used', 0)) < cycles):
                         self._schedule_cooldown(n, room, safe_msg)
-                    raise failure
+                    # 释放旧会话锁后再用备用配置的独立会话重入，保留已落账步骤和幂等缓存。
+                    if (chat is not None and allow_cooldown and not n.get('backup') and room.get('backup')
+                            and room['backup'] != room['profile'] and not n.get('pending')):
+                        with self.tree_lock:
+                            backup = self.route(dict(n, backup=True))
+                            if backup['provider'] not in ('demo', 'agy', 'portal') and not tree.get('effect'):
+                                n.update(backup=True, images_sent=False)
+                                self.log('模型故障 · 切换备用配置', node=n)
+                                self.save(timeline=[self.event(n['target'], 'model_fallback',
+                                                               safe_msg + '，切换备用配置', n['id'])])
+                                raise SwitchProfile() from failure
+                    raise
+                self.save(timeline=[self.event(n['target'], 'model_retry',
+                                               f'{safe_msg}，第 {attempt+1}/{retries} 次重试', n['id'])])
                 wait_sec = .35 * (2 ** attempt)
                 self.cancel.wait(min(wait_sec, 6.0))
 
@@ -976,15 +1017,17 @@ class Job:
                     waits['queue'] = waits.get('queue', 0) + elapsed
 
     def process(self, n):
+        self.local.node_id = n['id']
         if n.get('coordinator'):
             return communications.batch_result(self)
         try:
-            room = self.rooms[n['target']]
-            if room.get('auto_clear') or memories.auto_scopes(room):
-                memories.interrupt(self.desk, n['target'])
+            # 关闭自动记忆后仍可能有手动整理在途。
+            memories.interrupt(self.desk, n['target'])
             if n.get('consult'):
                 return decisions.resolve(self,n)
             return self._process_message(n)
+        except SwitchProfile:
+            return None
         except communications.CircuitOpen as exc:
             if n['source'] == 'main':
                 with self.tree_lock:
@@ -1289,8 +1332,7 @@ class Job:
             # 免逐次审批不等于忽略取消、配置变更或异常退出后的重复执行风险。
             self.check()
             with self.tree_lock:
-                self.t['effect'] = self._op_label(name, args)
-                self.save()
+                self._begin_effect(self._op_label(name, args))
         return workspace.execute(room, name, args, self.approve, revision_store=self.db,
                                  revision_meta=dict(task_id=self.id, node_id=n['id'], room_id=target)), None
 
@@ -1350,8 +1392,6 @@ class Job:
         if chat['context'] == 'none':
             local['history'] = []
         else:
-            if room.get('auto_compact', True):
-                _compact_chat_history(chat)
             if chat.get('cut'):
                 local['history'] = chat['history'][chat['cut']:]
         local['memory'] = (chat.get('memory', '') + '\n' + chat.get('summary', '')).strip()
@@ -1416,16 +1456,10 @@ class Job:
                         if metering.exceeded(self.t) and self.t['budget_policy'] == 'pause':
                             # 同批兄弟节点也可能在本次计量后触发预算保护。
                             n.setdefault('budget_reply', [raw, sid, status])
-                            self.t.pop('effect', None)
+                            self._clear_effect(n)
                             with self.desk.lock:
                                 self.desk.save(chat)
                             self._budget_gate()
-                if scheduler.stalled(n, raw):
-                    n.pop('recent_turns', None)
-                    self.save(timeline=[self.event(target, 'idle_breaker', '空转告警：连续重复回复或错误，未推进', n['id'])])
-                    last = n['steps'][-1] if n['steps'] else ''
-                    reason = last[:400] if last.startswith('工具调用提示') else '连续重复回复或错误，未推进，请核实后重试'
-                    raise ModelFailed('空转告警熔断：' + reason, kind='loop')
                 self.check()
                 ctx['images'] = []
                 n['images_sent'] = True
@@ -1434,6 +1468,22 @@ class Job:
                     response = {'result': '已按答复继续：' + n['reply']}
                 else:
                     response = protocol.parse(raw, policy, n['message'], chat['provider'] == 'demo')
+                # 忽略 JSON 键顺序、无关解释和模型附加字段，用实际工具调用及结果判断进展。
+                calls = response.get('tools') or ([response] if 'tool' in response else [])
+                signature = [self._tool_fp(i['tool'], i['args']) for i in calls]
+                probe = n
+                if calls and all(it['tool'] == 'get_task_status' for it in calls):
+                    # 轮询本身也会写事件；只把新指示、下属状态或汇报变化视为进展。
+                    with self.tree_lock:
+                        progress = [(c['id'], c['state'], len(c.get('instructions', [])),
+                                     len(c.get('progress_reports', []))) for c in self.t['nodes']]
+                    probe = dict(steps=[str(progress)], recent_turns=n.setdefault('recent_turns', []))
+                if scheduler.stalled(probe, signature or raw):
+                    n.pop('recent_turns', None)
+                    self.save(timeline=[self.event(target, 'idle_breaker', '空转告警：连续重复回复或错误，未推进', n['id'])])
+                    last = n['steps'][-1] if n['steps'] else ''
+                    reason = last[:400] if last.startswith('工具调用提示') else '连续重复回复或错误，未推进，请核实后重试'
+                    raise ModelFailed('空转告警熔断：' + reason, kind='loop')
                 if 'malformed_tool' in response:
                     self._self_correct(n, '工具调用 JSON 格式损坏，请返回标准 {"tool":"...","args":{...}} 对象')
                     continue
@@ -1467,7 +1517,7 @@ class Job:
                                     raise
                         self.log(room['name'] + f' · 批量操作 ×{len(batch)}', node=n, op=f'批量操作 ×{len(batch)}')
                         self.record(n, {'tool': 'batch_readonly', 'args': {'count': len(batch)}},
-                                    json.dumps(results, ensure_ascii=False))
+                                    json.dumps(results, ensure_ascii=False, sort_keys=True))
                         n.pop('self_correct', None)
                         self.save(timeline=tl_events or None)
                         continue
@@ -1498,7 +1548,7 @@ class Job:
                                 n['pending'] = response
                                 with self.desk.lock:
                                     self.desk.save(chat)
-                                self.t.pop('effect', None)
+                                self._clear_effect(n)
                                 self.save()
                             goto_single = True
                         if not goto_single:
@@ -1518,7 +1568,7 @@ class Job:
                             self._self_correct(n, '虚假完成拦截：' + '；'.join(fab) + '。请先调用真实工具或向实际下属派发后再交付。')
                             continue
                     with self.tree_lock:
-                        self.t.pop('effect', None)
+                        self._clear_effect(n)
                     n.pop('self_correct', None)
                     return response, status
                 if 'pending' not in n or n['pending'] is not response:
@@ -1527,7 +1577,7 @@ class Job:
                         with self.desk.lock:
                             desk_save = self.desk.save
                             desk_save(chat)
-                        self.t.pop('effect', None)
+                        self._clear_effect(n)
                         self.save()
             name, args = response['tool'], response['args']
             if name not in tools:
@@ -1535,6 +1585,10 @@ class Job:
                     n.pop('pending', None)
                 raise ValueError('未授权工具：' + name)
             self.log(room['name'] + ' · ' + name, node=n, op=self._op_label(name, args))
+            if n.get('verified_calls') and self._tool_fp(name, args) in n['verified_calls']:
+                self.record(n, response, '用户已核实操作完成，跳过重复执行')
+                self.save()
+                continue
             # 幂等防重：对于已成功执行的写/派发/成果操作直接返回缓存，防止重复执行
             if name in IDEMPOTENT_TOOLS and isinstance(args, dict):
                 fp = self._tool_fp(name, args)
@@ -1579,7 +1633,7 @@ class Job:
                     with self.tree_lock:
                         n.pop('pending', None)
                     raise
-                new_r = next(r for r in next_g['rooms'] if r['id'] == rid)
+                new_r = board.effective_rooms(next_g)[rid]
                 detail = (
                     f"员工名称：{new_r['name']}（ID：{rid}）\n"
                     f"接入上级：{room['name']}\n"
@@ -1594,7 +1648,7 @@ class Job:
                 updated = board.update(self.desk.folder, dict(next_g, _preserveAccess=True))
                 with self.tree_lock:
                     self.graph = updated
-                    self.rooms = {r['id']: r for r in updated['rooms']}
+                    self.rooms = board.effective_rooms(updated)
                     self.t['graph'] = updated['revision']
                     self.t['scope'] = tasks.scope(updated)
                     self.t['org_snapshot'] = org_adjust.snapshot(updated)
@@ -1828,9 +1882,13 @@ class Job:
             try:
                 output, tl = self._run_tool_single(name, args, n, room, target, grants)
             except (KeyError, json.JSONDecodeError) as exc:
+                if self.t.get('effect'):
+                    raise
                 self._self_correct(n, f"{name} 参数错误：{exc}")
                 continue
             except ValueError as exc:
+                if self.t.get('effect'):
+                    raise
                 err_s = str(exc)
                 if any(k in err_s for k in RECOVERABLE_ERRORS):
                     self._self_correct(n, err_s)

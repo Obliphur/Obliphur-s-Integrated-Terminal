@@ -286,7 +286,19 @@ button[data-pending]{opacity:.65;cursor:progress}
 .secBadge{font-weight:400;font-size:12px;color:var(--theme-muted);white-space:nowrap}
 .roomMisc{opacity:.92;border-style:dashed}
 .roomMisc[open]{opacity:1;border-style:solid}
-.memToggleRow{display:flex;flex-direction:column;gap:6px;margin:6px 0 10px}
+#badgeMemory{white-space:normal;text-align:right}
+.autoFields{font-size:13px}
+.autoFields>div,.autoFields label{display:flex;align-items:center;justify-content:space-between;gap:6px;margin:0}
+.autoFields>div{padding:4px 0}
+.autoFields>div:has(.toggleBtn){border-top:1px solid var(--theme-line);padding-top:8px;margin-top:4px}
+.autoFields>div:has(.toggleBtn)+div:has(.toggleBtn){border:0;padding-top:0}
+.autoFields label,.autoFields .toggleBtn{flex:1;min-width:0}
+.autoFields label:has([type=checkbox]){justify-content:flex-start}
+.autoFields input[type=number]{width:78px;flex:none;margin:0;padding:6px}
+.autoFields .autoSource{margin:0;padding:5px 2px;width:84px;font-size:12px;color:var(--theme-muted)}
+.autoFields .autoSource.override{color:var(--theme-deep);background:var(--theme-soft)}
+.autoFields>button{margin:6px 0;font-size:13px}
+#memoryNotes{border-top:1px solid var(--theme-line);padding-top:8px;margin-top:6px}
 .toggleBtn{text-align:left;padding:8px 12px;border:1px solid var(--theme-line);background:#fff;color:var(--theme-ink);border-radius:9px;font-size:13px}
 .toggleBtn.on{background:var(--theme-soft);border-color:var(--theme-main);color:var(--theme-deep);font-weight:600}
 .memActionRow{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:4px 0 10px;flex-wrap:wrap}

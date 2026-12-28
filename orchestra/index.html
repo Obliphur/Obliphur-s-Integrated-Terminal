@@ -58,16 +58,17 @@
 <label>运行模式<select id="mode"><option value="chat">对话 · 禁用文件工具</option><option value="controlled">受控工作 · 按工作区授权</option><option value="native">原生 Codex · 独立目录，需授权</option></select></label>
 </div>
 </div>
-<details id="secMemory" class="roomSec"><summary><span>记忆与自动清空</span><small id="badgeMemory" class="secBadge"></small></summary>
-<div class="memToggleRow">
-<button type="button" id="autoWorkMemory" class="toggleBtn" aria-pressed="false">自动更新工作记忆：关</button>
-<button type="button" id="autoPersonaMemory" class="toggleBtn" aria-pressed="false">自动更新个性记忆：关</button>
-<button type="button" id="autoClear" class="toggleBtn" aria-pressed="false">自动清空上下文与聊天记录：关</button>
+<details id="secMemory" class="roomSec"><summary><span>自动策略与记忆</span><small id="badgeMemory" class="secBadge"></small></summary>
+<div id="roomAuto" class="autoFields">
+<div><label><input type="checkbox" id="autoCompact" name="auto_compact" checked>空闲时立即自动压缩</label></div>
+<div><label>上下文占用阈值（%）<input id="compactPercent" name="compact_percent" type="number" min="1" max="100" required value="25"></label></div>
+<div><button type="button" id="autoWorkMemory" name="auto_work_memory" class="toggleBtn">自动更新工作记忆</button></div>
+<div><button type="button" id="autoPersonaMemory" name="auto_persona_memory" class="toggleBtn">自动更新个性记忆</button></div>
+<div><label>完工后更新（分钟）<input id="autoMemoryMinutes" name="auto_memory_minutes" type="number" min="1" max="10080" required value="4"></label></div>
+<div><button type="button" id="autoClear" name="auto_clear" class="toggleBtn">自动清空上下文与聊天记录</button></div>
+<div><label>完工后清空（分钟）<input id="autoClearMinutes" name="auto_clear_minutes" type="number" min="1" max="10080" required value="10"></label></div>
 </div>
-<div class="roomPairGrid">
-<label>完工后自动更新（分钟）<input id="autoMemoryMinutes" type="number" min="1" max="10080" required value="4"></label>
-<label>完工后自动清空（分钟）<input id="autoClearMinutes" type="number" min="1" max="10080" required value="10"></label>
-</div>
+<div id="memoryNotes">
 <div class="memActionRow">
 <span id="memoryJobHint" class="planMeta"></span>
 <div><button type="button" id="cancelMemoryJob" hidden>取消排程</button><button type="button" id="updateMemoryNow">立即整理更新</button></div>
@@ -76,13 +77,13 @@
 <textarea id="workMemory" maxlength="8000" rows="4" placeholder="记录工作规范、项目事实、分工与避坑经验…"></textarea>
 <div class="memHead"><span>个性记忆</span><button type="button" id="clearPersonaMemory">清空</button></div>
 <textarea id="personaMemory" maxlength="8000" rows="4" placeholder="记录表达风格、互动偏好、性格习惯与相处印象…"></textarea>
+</div>
 </details>
 <details id="secCollab" class="roomSec"><summary><span>协作与上下文</span><small id="badgeCollab" class="secBadge"></small></summary>
 <label>上下文<select id="context"><option value="separate">按发送方隔离</option><option value="shared">员工共享</option><option value="task">按任务编号共享</option><option value="none">无记忆</option></select></label>
 <div class="roomChecks">
 <label><input type="checkbox" id="delegate">允许自主委托和发送资料</label>
 <label><input type="checkbox" id="accept">接收其他员工的消息</label>
-<label><input type="checkbox" id="autoCompact" checked>自动压缩长上下文</label>
 </div>
 <div id="overrides"></div>
 </details>

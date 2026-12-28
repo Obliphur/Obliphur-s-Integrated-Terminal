@@ -267,7 +267,7 @@ function create(at){
  const pos=at||boardPoint((canvas.clientWidth/2-ox)/scale,(canvas.clientHeight/2-oy)/scale);
  while(board.rooms.some(r=>Math.abs(r.x-pos.x)<244&&Math.abs(r.y-pos.y)<112))pos.y+=142;
  const id=uid();
- commit(b=>b.rooms.push({...pos,id,name,profile:'',memory:'',color:'jade',agent:false,delegate:true,retries:2,auto_compact:true,cooldown_reset:true,cooldown_minutes:5,cooldown_cycles:2})).then(ok=>{if(ok)fit()})
+ commit(b=>b.rooms.push({...pos,id,name,profile:'',memory:'',color:'jade',agent:false,delegate:true,retries:2,cooldown_reset:true,cooldown_minutes:5,cooldown_cycles:2})).then(ok=>{if(ok)fit()})
 }
 function connect(a,b){
  link='';if(a===b||neighbors(a).some(r=>r.id===b)){draw();notify('请选择一名尚未连接的员工');return}
@@ -348,7 +348,7 @@ canvas.ondrop=async e=>{
  await w.addFiles(list,dest!==target?{via:dest,to:target}:null)
 };
 canvas.onpointerdown=e=>{
- if(!board||drag||areaDrag||e.button!==0||e.target.closest('button'))return;
+ if(!board||drag||areaDrag||e.button!==0||e.target.closest('button,#inspector'))return;
  const node=e.target.closest('.node'),id=node?.dataset.id;
  if(id&&locked())return;
  if(e.shiftKey){
@@ -403,7 +403,7 @@ function finish(e,cancel=false){
  else activate(d.id)
 }
 canvas.onpointerup=e=>finish(e);canvas.onpointercancel=e=>finish(e,true);
-canvas.ondblclick=e=>{if(!e.target.closest('.node,.hit'))create(point(e))};
+canvas.ondblclick=e=>{if(!e.target.closest('.node,.hit,#inspector'))create(point(e))};
 canvas.oncontextmenu=e=>{e.preventDefault();popup(e,[['在这里新建员工',()=>create(point(e))],['适应画布',fit]])};
 function place(node,x,y){
  node.style.left=clamp(x,0,innerWidth-node.offsetWidth)+'px';node.style.top=clamp(y,0,innerHeight-node.offsetHeight)+'px'
@@ -422,12 +422,13 @@ function context(r,e){
  if(r.id==='main')items.push(['共享记忆',openKnowledge]);
  if(r.portal)items.unshift(['前往对方画布',()=>switchTo(r.portal)],['管理跨画布连接',()=>canvasPage('links')]);
  if(r.id!=='main'&&!r.portal){
+  const batch=selection.has(r.id)?board.rooms.filter(v=>selection.has(v.id)&&v.id!=='main'&&!v.portal):[];
   const remove=async()=>{
    if(await uiConfirm('删除“'+r.name+'”及连线？历史仍会保留。',{title:'删除员工',ok:'删除',danger:true}))commit(g=>{g.rooms=g.rooms.filter(v=>v.id!==r.id);g.edges=g.edges.filter(v=>!v.includes(r.id))})
   };
   items.push(['配置 ›',()=>popup(e,[['解除绑定',()=>bind(r.id,'')],...profiles().map(p=>[(r.profile===p.id?'✓ ':'')+p.name,()=>bind(r.id,p.id)])])],
    [r.paused?'恢复运行':'暂停员工',()=>commit(g=>g.rooms.find(v=>v.id===r.id).paused=!r.paused)],
-   ['员工属性',()=>properties(r)],['更多 ›',()=>popup(e,[['复制员工',()=>duplicate(r)],['删除员工',remove,'danger']])])
+   batch.length>1?['批量自动策略',()=>properties(r,batch)]:['员工属性',()=>properties(r)],['更多 ›',()=>popup(e,[['复制员工',()=>duplicate(r)],['删除员工',remove,'danger']])])
  }
  popup(e,items)
 }
@@ -442,16 +443,26 @@ function bindings(value){
   $('backup').value=profile(cur)?cur:''
  }
 }
-function properties(r){
- editing=r.id;$('roomName').value=r.name;bindings(r.profile);
+let batchRooms=null;
+function properties(r,rows=[r]){
+ batchRooms=rows.length>1?new Set(rows.map(v=>v.id)):null;
+ editing=batchRooms?'':r.id;
+ editRoomAuto(rows);
+ if(batchRooms){$('room').showModal();return}
+ $('roomName').value=r.name;bindings(r.profile);
  roomSettings(r);$('memory').value=r.memory;$('color').value=r.color;
  $('room').showModal()
 }
 $('roomForm').onsubmit=async e=>{
  e.preventDefault();
- const id=editing;
- const changes={name:$('roomName').value.trim(),profile:$('binding').value,...roomValues(),memory:$('memory').value.trim(),color:$('color').value};
- if(!await commit(g=>Object.assign(g.rooms.find(r=>r.id===id),changes)))return;
+ const id=editing,ids=batchRooms,editor=roomAutoEditor;
+ if(!editor.valid())return;
+ if(ids){
+  if(await commit(g=>{for(const r of g.rooms)if(ids.has(r.id))editor.apply(r)}))$('room').close();
+  return
+ }
+ const changes={name:$('roomName').value.trim(),profile:$('binding').value,memory:$('memory').value.trim(),color:$('color').value};
+ if(!await commit(g=>roomValues(Object.assign(g.rooms.find(r=>r.id===id),changes))))return;
  if(typeof memoryLoaded!=='undefined'&&memoryLoaded===id){
   try{
    await api('notes',{target:id,set:true,work:$('workMemory').value.trim(),persona:$('personaMemory').value.trim()})
