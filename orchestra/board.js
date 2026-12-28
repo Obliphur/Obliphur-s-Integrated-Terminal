@@ -5,10 +5,12 @@ const canvas=$('canvas'),menu=$('menu'),windows=new Map();
 let board,available=[],saving=false,busy=false,noticeTimer;
 let scale=1,ox=0,oy=0,drag=null,link='',sender='',editing='',profileId='',reading=0;
 const desktop=typeof desktopKey!=='undefined',storage=desktop?desktopView:localStorage;
+const wfChannel=!desktop&&typeof window!=='undefined'&&typeof window.BroadcastChannel==='function'?new window.BroadcastChannel('orchestra_workflow'):null;
 let callId=0,viewTimeout;
 const calls=new Map();
 if(desktop)window.chrome.webview.addEventListener('message',e=>{
  const data=e.data;if(data.readerFallback){openReader(data.readerFallback.title,data.readerFallback.text,true);return}
+ if(data.selectCanvas&&typeof switchTo==='function'&&data.selectCanvas!==canvasId){switchTo(data.selectCanvas);return}
  const c=calls.get(data.id);if(!c)return;
  calls.delete(data.id);clearTimeout(c.timer);
  if(data.error)c.reject(Error(data.error));else c.resolve(data.data)
@@ -238,8 +240,6 @@ function draw(){
  applyCanvasTheme();
  drawAreas();
  canvas.classList.toggle('isoMode',canvasViewMode==='iso'&&!!window.OrchestraOffice);
- const vs=$('viewSwitch');
- if(vs)for(const b of vs.querySelectorAll('button'))b.classList.toggle('chosen',b.dataset.view===canvasViewMode);
  $('nodes').replaceChildren();
  for(const r of board.rooms){
   if(representative(r)!==r)continue;

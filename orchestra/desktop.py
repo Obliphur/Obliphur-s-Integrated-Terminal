@@ -22,13 +22,31 @@ class Listener(ctypes.Structure):
     _fields_ = [("table", ctypes.POINTER(Table))]
 
 
+def office_document(token, view):
+    """生成主窗口加载的都市办公室首屏文档。"""
+    from . import office_scene
+    def read(file):
+        return Path(__file__).with_name(file).read_text("utf8")
+    page = read("office.html")
+    css = read("office.css") + "\n" + office_scene.urban_css_bundle()
+    csp = f"default-src 'none'; script-src 'nonce-{token}'; style-src 'unsafe-inline'; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'"
+    page = page.replace('<link rel="stylesheet" href="/office.css">',
+                        f'<meta http-equiv="Content-Security-Policy" content="{csp}"><style>{css}</style>')
+    state = json.dumps(view).replace("<", "\\u003c")
+    scripts = [f'const desktopKey="{token}",desktopView={state};', office_scene.urban_js_bundle()]
+    for file in ("reader.js", "office.js"):
+        page = page.replace(f'<script defer src="/{file}"></script>', "")
+        scripts.append(read(file))
+    return page.replace("</html>", "\n".join(f'<script nonce="{token}">{code}</script>' for code in scripts) + "</html>")
+
+
 def document(token, view):
     from . import office_scene
     def read(file):
         return Path(__file__).with_name(file).read_text("utf8")
     page = read("index.html")
     css = read("board.css") + "\n" + office_scene.css_bundle()
-    csp = f"default-src 'none'; script-src 'nonce-{token}'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+    csp = f"default-src 'none'; script-src 'nonce-{token}'; style-src 'unsafe-inline'; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'"
     page = page.replace('<link rel="stylesheet" href="/board.css">',
                         f'<meta http-equiv="Content-Security-Policy" content="{csp}"><style>{css}</style>')
     state = json.dumps(view).replace("<", "\\u003c")
@@ -56,66 +74,148 @@ class Desktop:
         self.connected = False
         self.fallback = False
         self.view = hub.read("view", {})
+        self._wf_lock = threading.Lock()
+        self.workflow_win = None
         self.window = Win32WebViewWindow(title="Orchestra", width=1300, height=860, min_width=760,
-                         min_height=520, bg_hex="#f6f8f5", allow_context_menu=True, on_ready=self.ready,
+                         min_height=520, bg_hex="#0d1520", allow_context_menu=True, on_ready=self.ready,
                          user_data_dir=str(hub.main.folder / "WebView2"))
+        self.window.protocol("WM_DELETE_WINDOW", self._on_main_close)
         hub.window = self.window
-        self.pool = ThreadPoolExecutor(max_workers=4,thread_name_prefix="OrchestraUI")
+        self.pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="OrchestraUI")
 
-    def send(self, payload):
-        ptr = self.window._wv_ptr
+    def send(self, payload, win=None):
+        target = win or self.window
+        ptr = getattr(target, "_wv_ptr", None)
         if ptr:
             # ICoreWebView2::PostWebMessageAsJson
-            _vcall(ptr,32,HR,ctypes.c_wchar_p)(ptr,json.dumps(payload))
+            _vcall(ptr, 32, HR, ctypes.c_wchar_p)(ptr, json.dumps(payload))
 
-    def dispatch(self, seq, request):
+    def dispatch(self, seq, request, win=None):
+        target = win or self.window
         try:
             payload = dict(id=seq, data=self.hub.request(request))
         except Exception as exc:
             payload = dict(id=seq, error=str(exc)[:600])
-        self.window.post_callback(lambda:self.send(payload))
+        try:
+            target.post_callback(lambda: self.send(payload, target))
+        except Exception:
+            pass
 
-    def open_reader(self, msg):
+    def open_reader(self, msg, owner_win=None):
         title = str(msg.get("title") or "文档")[:180]
         text = msg.get("text")
         if not isinstance(text, str):
             return
+        host = owner_win or self.window
         page = reader_document(title, text)
         if len(page.encode("utf-16-le")) >= 2_000_000:
-            self.send(dict(readerFallback=msg))
+            host.post_callback(lambda: self.send(dict(readerFallback=msg), host))
             return
 
         def run():
             try:
-                # 独立消息循环，关闭阅读窗不会结束画布线程。
+                # 独立消息循环，关闭阅读窗不会结束画布或办公室主线程。
                 reader = Win32WebViewWindow(title=title + " · Orchestra", width=880, height=820,
                                             min_width=380, min_height=300, allow_context_menu=True,
                                             user_data_dir=str(self.hub.main.folder / "WebView2"),
                                             on_ready=lambda win: win.navigate_html(page))
                 reader.run()
             except Exception:
-                self.window.post_callback(lambda: self.send(dict(readerFallback=msg)))
+                try:
+                    host.post_callback(lambda: self.send(dict(readerFallback=msg), host))
+                except Exception:
+                    pass
 
         threading.Thread(target=run, daemon=True, name="OrchestraReader").start()
 
-    def receive(self, this, sender, args):
+    def open_workflow(self, msg=None):
+        target_canvas = (msg or {}).get("target_canvas") or (msg or {}).get("canvas") if isinstance(msg, dict) else ""
+        if target_canvas:
+            self.view = dict(self.view or {}, orchestraCanvas=str(target_canvas))
+        with self._wf_lock:
+            existing = self.workflow_win
+            if existing is not None:
+                def focus_existing():
+                    try:
+                        existing.deiconify()
+                        existing.restore()
+                        existing.lift()
+                        existing.focus_force()
+                        if target_canvas:
+                            self.send({"selectCanvas": str(target_canvas)}, existing)
+                    except Exception:
+                        pass
+                try:
+                    existing.post_callback(focus_existing)
+                    self.hub.workflow_open = True
+                    self.window.post_callback(lambda: self.send({"workflowState": {"open": True}}))
+                    return
+                except Exception:
+                    self.workflow_win = None
+            self.hub.workflow_open = True
+
+        def run_wf():
+            wf = None
+            try:
+                wf = Win32WebViewWindow(
+                    title="Orchestra · 工作流画布", width=1300, height=860,
+                    min_width=760, min_height=520, bg_hex="#f6f8f5", allow_context_menu=True,
+                    user_data_dir=str(self.hub.main.folder / "WebView2"),
+                    on_ready=lambda win: self._ready_window(win, is_workflow=True),
+                )
+                with self._wf_lock:
+                    self.workflow_win = wf
+                wf.run()
+            finally:
+                with self._wf_lock:
+                    if self.workflow_win is wf:
+                        self.workflow_win = None
+                        self.hub.workflow_open = False
+                try:
+                    self.window.post_callback(lambda: self.send({"workflowState": {"open": False}}))
+                except Exception:
+                    pass
+
+        threading.Thread(target=run_wf, daemon=True, name="OrchestraWorkflow").start()
+
+    def _on_main_close(self):
+        running = any(not j.finished for j in self.hub.jobs.values())
+        if running:
+            from win32_dialogs import msg_confirm
+            if not msg_confirm("仍有任务在后台运行，确定关闭 Orchestra 吗？", "Orchestra", parent=self.window):
+                return
+        with self._wf_lock:
+            wf = self.workflow_win
+            self.workflow_win = None
+            self.hub.workflow_open = False
+        if wf is not None:
+            try:
+                wf.post_callback(wf.destroy)
+            except Exception:
+                pass
+        self.window.destroy()
+
+    def _receive_from(self, target_win, is_workflow, this, sender, args):
         text = PTR()
         try:
             # ICoreWebView2WebMessageReceivedEventArgs::get_WebMessageAsJson
-            if _vcall(args,4,HR,ctypes.POINTER(PTR))(args,ctypes.byref(text)) or not text.value:
+            if _vcall(args, 4, HR, ctypes.POINTER(PTR))(args, ctypes.byref(text)) or not text.value:
                 return 0
             msg = json.loads(ctypes.wstring_at(text))
-            if not isinstance(msg,dict) or msg.get("key") != self.token:
+            if not isinstance(msg, dict) or msg.get("key") != self.token:
                 return 0
-            if isinstance(msg.get("reader"), dict):
-                self.open_reader(msg["reader"])
+            if isinstance(msg.get("openWorkflow"), dict):
+                self.open_workflow(msg["openWorkflow"])
+            elif isinstance(msg.get("reader"), dict):
+                self.open_reader(msg["reader"], target_win)
             elif "view" in msg:
                 self.view = msg["view"]
                 if msg.get("reload"):
-                    self.window.post_callback(lambda:self.window.navigate_html(document(self.token,self.view)))
+                    html_fn = document if is_workflow else office_document
+                    target_win.post_callback(lambda: target_win.navigate_html(html_fn(self.token, self.view)))
             elif "request" in msg:
                 self.connected = True
-                self.pool.submit(self.dispatch,msg["id"],msg["request"])
+                self.pool.submit(self.dispatch, msg["id"], msg["request"], target_win)
         finally:
             if text.value:
                 ctypes.windll.ole32.CoTaskMemFree(text)
@@ -124,27 +224,36 @@ class Desktop:
     def check_ready(self):
         if not self.connected:
             from win32_dialogs import msg_confirm
-            self.fallback = msg_confirm("WebView2 未能加载画布。改用本机浏览器打开？",
+            self.fallback = msg_confirm("WebView2 未能加载办公室画面。改用本机浏览器打开？",
                                         "Orchestra", parent=self.window)
             if self.fallback:
                 self.window.destroy()
 
-    def ready(self, win):
+    def _ready_window(self, win, *, is_workflow=False):
         def query(this, iid, ppv):
             ppv[0] = this
             return 0
-        table = Table(_QI_TYPE(query),_ADDREF_TYPE(lambda _:1),_RELEASE_TYPE(lambda _:1),EVENT(self.receive))
+        q_cb = _QI_TYPE(query)
+        a_cb = _ADDREF_TYPE(lambda _: 1)
+        r_cb = _RELEASE_TYPE(lambda _: 1)
+        e_cb = EVENT(lambda this, sender, args: self._receive_from(win, is_workflow, this, sender, args))
+        table = Table(q_cb, a_cb, r_cb, e_cb)
         listener = Listener(ctypes.pointer(table))
-        win._com_refs.extend([table,listener])
+        win._com_refs.extend([q_cb, a_cb, r_cb, e_cb, table, listener])
         cookie = ctypes.c_int64()
         # ICoreWebView2::add_WebMessageReceived
-        hr = _vcall(win._wv_ptr,34,HR,PTR,ctypes.POINTER(ctypes.c_int64))(
-            win._wv_ptr,ctypes.byref(listener),ctypes.byref(cookie))
-        win.after(15000,self.check_ready)
+        hr = _vcall(win._wv_ptr, 34, HR, PTR, ctypes.POINTER(ctypes.c_int64))(
+            win._wv_ptr, ctypes.byref(listener), ctypes.byref(cookie))
+        if not is_workflow:
+            win.after(15000, self.check_ready)
         if hr:
             win.navigate_html("<h2>Orchestra · 无法初始化窗口消息通道</h2>")
             return
-        win.navigate_html(document(self.token,self.view))
+        html_fn = document if is_workflow else office_document
+        win.navigate_html(html_fn(self.token, self.view))
+
+    def ready(self, win):
+        self._ready_window(win, is_workflow=False)
 
     def run(self):
         if not is_webview2_available():
@@ -153,5 +262,14 @@ class Desktop:
             self.window.run()
             return self.fallback
         finally:
-            self.pool.shutdown(wait=False,cancel_futures=True)
-            self.hub.store("view",self.view)
+            with self._wf_lock:
+                wf = self.workflow_win
+                self.workflow_win = None
+                self.hub.workflow_open = False
+            if wf is not None:
+                try:
+                    wf.post_callback(wf.destroy)
+                except Exception:
+                    pass
+            self.pool.shutdown(wait=False, cancel_futures=True)
+            self.hub.store("view", self.view)

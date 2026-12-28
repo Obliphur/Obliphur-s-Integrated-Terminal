@@ -1,6 +1,7 @@
 'use strict';
 // 由同名 Python 检查启动临时工作台，浏览器端不连接任何外部服务。
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const {chromium} = require('playwright');
 const [cycles, seconds] = process.argv.slice(2).map(Number);
 const url = new URL('http://localhost/');
@@ -12,29 +13,46 @@ pipe.on('line', line => {
   replies.get(msg.id)(msg);
   replies.delete(msg.id);
 });
+function callPy(payload) {
+  return new Promise(resolve => {
+    replies.set(++seq, resolve);
+    process.stdout.write(JSON.stringify([seq, payload]) + '\n');
+  });
+}
 async function dispatch(route) {
   const req = route.request(), target = new URL(req.url());
   if (target.origin !== url.origin) return route.abort();
   if (target.pathname === '/api') {
-    const result = await new Promise(resolve => {
-      replies.set(++seq,resolve);
-      process.stdout.write(JSON.stringify([seq,req.postDataJSON()])+'\n');
-    });
+    const result = await callPy(req.postDataJSON());
     return route.fulfill({status:result.error ? 400 : 200,json:result.error ? result : result.data});
   }
-  const file = target.pathname==='/' ? 'index.html' : target.pathname.slice(1);
-  if (!['index.html','board.css','board.js','areas.js','reader.js','studio.js'].includes(file)) return route.abort();
+  const file = target.pathname === '/' ? 'office.html' : target.pathname === '/workflow' ? 'index.html' : target.pathname.slice(1);
+  if (file === 'urban_scene.css' || file === 'urban_scene.js' || file === 'office_scene.css' || file === 'office_scene.js') {
+    const map = {'urban_scene.css': 'urban_css', 'urban_scene.js': 'urban_js', 'office_scene.css': 'office_css', 'office_scene.js': 'office_js'};
+    const res = await callPy({op: '__asset__', name: map[file]});
+    const ct = file.endsWith('.css') ? 'text/css; charset=utf-8' : 'application/javascript; charset=utf-8';
+    return route.fulfill({status: 200, contentType: ct, body: res.data.body});
+  }
+  if (file === 'office.html') {
+    const raw = fs.readFileSync('orchestra/office.html', 'utf8').replace(
+      '<link rel="stylesheet" href="/office.css">',
+      '<link rel="stylesheet" href="/office.css"><link rel="stylesheet" href="/urban_scene.css"><script defer src="/urban_scene.js"></script><script defer src="/reader.js"></script>'
+    );
+    return route.fulfill({status: 200, contentType: 'text/html; charset=utf-8', body: raw});
+  }
+  if (file === 'index.html') {
+    const raw = fs.readFileSync('orchestra/index.html', 'utf8').replace(
+      '<link rel="stylesheet" href="/board.css">',
+      '<link rel="stylesheet" href="/board.css"><link rel="stylesheet" href="/office_scene.css"><script defer src="/office_scene.js"></script>'
+    );
+    return route.fulfill({status: 200, contentType: 'text/html; charset=utf-8', body: raw});
+  }
+  if (!['office.css','office.js','board.css','board.js','areas.js','reader.js','studio.js'].includes(file)) return route.abort();
   return route.fulfill({path:'orchestra/'+file});
 }
 async function interactions(page) {
   const click = text => page.getByRole('button',{name:text,exact:true}).click();
   const escape = () => page.keyboard.press('Escape');
-  await page.addInitScript(() => {
-    localStorage.setItem('view-default', '{');
-    const interval = window.setInterval;
-    window.setInterval = (fn,ms) => interval(() => {if(!window.stress) fn()},ms);
-  });
-  await page.goto(url.href);
   await page.waitForSelector('#main');
   await page.waitForFunction(() => polledOnce && !polling);
   assert.equal(await page.locator('nav > button').count(), 6);
@@ -242,16 +260,34 @@ async function run() {
   const browser = await chromium.launch({headless:true,channel:process.env.ORCHESTRA_BROWSER ||
     (process.platform === 'win32' ? 'msedge' : 'chromium')});
   try {
-    const page = await browser.newPage({viewport:{width:1100,height:760}});
+    const context = await browser.newContext({viewport:{width:1100,height:760}});
+    await context.addInitScript(() => {
+      if (location.pathname === '/workflow') {
+        localStorage.setItem('view-default', '{');
+        const interval = window.setInterval;
+        window.setInterval = (fn,ms) => interval(() => {if(!window.stress) fn()},ms);
+      }
+    });
+    await context.route('**/*', dispatch);
+    const home = await context.newPage();
     const errors = [];
     let polls = 0;
-    page.setDefaultTimeout(9000);
-    page.on('pageerror',e => errors.push(e.message));
-    page.on('response',r => {
-      if (!r.ok() && !(r.status()===400 && r.request().postDataJSON()?.stamp==='过期版本')) errors.push(r.status()+' '+new URL(r.url()).pathname);
-      if (r.request().method()==='POST' && r.request().postDataJSON().op==='jobs') polls++;
-    });
-    await page.route('**/*', dispatch);
+    const attach = p => {
+      p.setDefaultTimeout(9000);
+      p.on('pageerror',e => errors.push(e.message));
+      p.on('response',r => {
+        if (!r.ok() && !(r.status()===400 && r.request().postDataJSON()?.stamp==='过期版本')) errors.push(r.status()+' '+new URL(r.url()).pathname);
+        if (r.request().method()==='POST' && r.request().postDataJSON().op==='jobs') polls++;
+      });
+    };
+    attach(home);
+    await home.goto(url.href);
+    await home.waitForSelector('svg.urban-svg .uo-actor');
+    const popupPromise = home.waitForEvent('popup');
+    await home.click('[data-furniture="main_workstation"]');
+    const page = await popupPromise;
+    attach(page);
+    await page.setViewportSize({width:1100,height:760});
     await interactions(page);
     await page.waitForFunction(() => {window.stress=true;return !polling});
     await soak(page);
@@ -276,6 +312,8 @@ async function run() {
       assert.ok(polls-before >= Math.floor(seconds/2));
       assert.equal(await page.evaluate(() => jobs.length===1 && windows.size===1 && !$('approval').open),true);
     }
+    await page.close();
+    assert.equal(await home.evaluate(() => !!document.querySelector('svg.urban-svg')), true);
     assert.deepEqual(errors,[]);
   } finally { await browser.close() }
 }

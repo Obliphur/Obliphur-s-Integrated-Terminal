@@ -1,0 +1,1150 @@
+'use strict';
+const $ = id => document.getElementById(id);
+const desktop = typeof desktopKey !== 'undefined';
+const token = location.hash.slice(1) || sessionStorage.getItem('orchestraToken') || '';
+if (!desktop && token) {
+  try { sessionStorage.setItem('orchestraToken', token); } catch {}
+}
+
+let callId = 0;
+const calls = new Map();
+let noticeTimer = 0;
+let navSeq = 0;
+let navTargetKey = '';
+let moveAnim = 0;
+let flushTimer = 0;
+let pollTimer = 0;
+let wfPopup = null;
+let wfWatchTimer = 0;
+const activeKeys = new Set();
+const wfChannel = !desktop && typeof window !== 'undefined' && typeof window.BroadcastChannel === 'function'
+  ? new window.BroadcastChannel('orchestra_workflow') : null;
+
+const ROOM_D = 0.8;
+const ACTOR_R = 0.036;
+const WALK_SPEED = 0.21;
+
+const appState = {
+  canvas: 'default',
+  canvasName: '主画布',
+  canvases: [],
+  rooms: [],
+  state: null,
+  unread: 0,
+  tasksActive: 0,
+  tasksTotal: 0,
+  attention: 0,
+  workflowOpen: false,
+  nearItem: null,
+  hoverItem: null,
+  lastPersistedXy: [0.18, 0.66],
+  viewBox: null,
+  renderHandle: null,
+};
+
+function el(tag, text = '', cls = '') {
+  const n = document.createElement(tag);
+  if (text !== '' && text !== null && text !== undefined) n.textContent = text;
+  if (cls) n.className = cls;
+  return n;
+}
+
+function button(text, action, cls = '') {
+  const b = el('button', text, cls);
+  b.type = 'button';
+  b.onclick = e => {
+    if (b.dataset.pending) return;
+    const res = action(e);
+    if (res?.then) {
+      b.dataset.pending = '1';
+      return res.catch(err => notify(err.message)).finally(() => { delete b.dataset.pending; });
+    }
+  };
+  return b;
+}
+
+function notify(text) {
+  const n = $('notice');
+  const host = document.querySelector('dialog[open]') || document.body;
+  host.append(n);
+  n.textContent = text;
+  n.hidden = false;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => { n.hidden = true; }, 3200);
+}
+
+if (desktop) {
+  window.chrome.webview.addEventListener('message', e => {
+    const data = e.data || {};
+    if (data.readerFallback) {
+      openReader(data.readerFallback.title, data.readerFallback.text, true);
+      return;
+    }
+    if (data.workflowState) {
+      onWorkflowStateChanged(Boolean(data.workflowState.open), data.workflowState.canvas);
+      return;
+    }
+    if (data.officeRefresh) {
+      refreshOffice(false);
+      return;
+    }
+    const c = calls.get(data.id);
+    if (!c) return;
+    calls.delete(data.id);
+    clearTimeout(c.timer);
+    if (data.error) c.reject(Error(data.error));
+    else c.resolve(data.data);
+  });
+}
+
+if (wfChannel) {
+  wfChannel.onmessage = ev => {
+    const m = ev.data || {};
+    if (m.type === 'workflow_closed') onWorkflowStateChanged(false);
+    else if (m.type === 'workflow_opened') onWorkflowStateChanged(true, m.canvas);
+    else if (m.type === 'board_updated') refreshOffice(false);
+  };
+}
+
+async function api(op, fields = {}) {
+  if (desktop) {
+    return new Promise((resolve, reject) => {
+      const id = ++callId;
+      const timer = setTimeout(() => {
+        calls.delete(id);
+        reject(Error('窗口请求超时'));
+      }, 310000);
+      calls.set(id, { resolve, reject, timer });
+      window.chrome.webview.postMessage({ id, key: desktopKey, request: { op, canvas: appState.canvas, ...fields } });
+    });
+  }
+  const res = await fetch('/api', {
+    method: 'POST',
+    headers: { 'X-Orchestra': token, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ op, canvas: appState.canvas, ...fields }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw Error(data.error || '请求失败');
+  return data;
+}
+
+function effectiveLight() {
+  const pref = appState.state?.prefs?.light || 'auto';
+  if (pref !== 'auto') return pref;
+  const h = new Date().getHours();
+  if (h >= 5 && h <= 7) return 'dawn';
+  if (h >= 8 && h <= 16) return 'day';
+  if (h >= 17 && h <= 19) return 'dusk';
+  return 'night';
+}
+
+function updateClock() {
+  const now = new Date();
+  const hh = String(now.getHours()).padStart(2, '0');
+  const mm = String(now.getMinutes()).padStart(2, '0');
+  $('clockPill').textContent = `${hh}:${mm}`;
+}
+
+function currentPerspective() {
+  return appState.state?.prefs?.perspective === 'plan' ? 'plan' : 'iso';
+}
+
+function computerMode() {
+  const actor = appState.state?.actor || {};
+  if (appState.workflowOpen || actor.pose_mode === 'computer') return 'active';
+  if (appState.tasksActive > 0 || actor.pose_mode === 'standby' || (actor.posture === 'sit' && actor.seat_id === 'main_chair')) return 'standby';
+  return 'off';
+}
+
+function renderScene(preserveView = true) {
+  const st = appState.state;
+  const stage = $('officeStage');
+  if (!st || !st.layout) return;
+  try {
+    if (!window.UrbanOfficeScene) throw Error('场景渲染模块未加载');
+    const mode = currentPerspective();
+    const light = effectiveLight();
+    const sceneState = {
+      layout: st.layout,
+      actor: st.actor,
+      computer_mode: computerMode(),
+      unread: appState.unread,
+      tasks_active: appState.tasksActive,
+      tasks_total: appState.tasksTotal,
+    };
+    appState.renderHandle = window.UrbanOfficeScene.render(stage, sceneState, {
+      mode,
+      light,
+      preserveView,
+      callbacks: {
+        onHover: it => { appState.hoverItem = it; updateActionHint(); },
+        onClickItem: it => onFurnitureClick(it),
+        onContextItem: (it, ev) => showContextMenu(it, ev),
+      },
+    });
+    const svg = stage.querySelector('svg.urban-svg');
+    if (svg && !appState.viewBox) {
+      const parts = (svg.getAttribute('viewBox') || '70 0 800 545').split(/\s+/).map(Number);
+      appState.viewBox = { x: parts[0], y: parts[1], w: parts[2], h: parts[3], baseW: parts[2], baseH: parts[3], baseX: parts[0], baseY: parts[1] };
+    }
+    $('officeFallback').hidden = true;
+    updateNearest();
+  } catch (err) {
+    $('fallbackReason').textContent = err.message || '空间渲染初始化失败';
+    $('officeFallback').hidden = false;
+  }
+}
+
+function applyPayload(data) {
+  const oldMode = currentPerspective();
+  appState.canvas = data.canvas || 'default';
+  appState.canvasName = data.canvas_name || '主画布';
+  appState.canvases = data.canvases || [];
+  appState.rooms = data.rooms || [];
+  appState.state = data.state;
+  appState.unread = Number(data.unread || 0);
+  appState.tasksActive = Number(data.tasks_active || 0);
+  appState.tasksTotal = Number(data.tasks_total || 0);
+  appState.attention = Number(data.attention || 0);
+  if (desktop && typeof data.workflow_open === 'boolean') appState.workflowOpen = data.workflow_open;
+  if (data.state?.actor?.posture !== 'sit' && Array.isArray(data.state?.actor?.xy)) {
+    appState.lastPersistedXy = [...data.state.actor.xy];
+  }
+
+  $('canvasTitle').textContent = appState.canvasName;
+  const badge = $('inboxBadge');
+  badge.textContent = String(appState.unread);
+  badge.hidden = appState.unread <= 0;
+
+  if (oldMode !== currentPerspective()) appState.viewBox = null;
+  renderScene(true);
+  if (data.fallback) notify('上次停留的画布已不存在，已回到默认画布');
+}
+
+async function refreshOffice(preserveActor = true) {
+  try {
+    const seqBefore = navSeq;
+    const data = await api('office_get', { canvas: appState.canvas });
+    if (preserveActor && appState.state?.actor && (moveAnim || activeKeys.size || navSeq !== seqBefore || appState.state.actor.posture === 'sit' || !data.state?.actor)) {
+      data.state.actor = structuredClone(appState.state.actor);
+    } else if (preserveActor && appState.state?.actor) {
+      data.state.actor = structuredClone(appState.state.actor);
+    }
+    applyPayload(data);
+  } catch (err) {
+    if (!appState.state) {
+      $('fallbackReason').textContent = err.message || '无法连接办公室服务';
+      $('officeFallback').hidden = false;
+    }
+  }
+}
+
+function itemBounds(it) {
+  const hw = Number(it.w || 0.1) * 0.5;
+  const hh = Number(it.h || 0.1) * 0.5;
+  return [
+    Math.max(0, it.x - hw),
+    Math.min(1.0, it.x + hw),
+    Math.max(0, it.y - hh),
+    Math.min(ROOM_D, it.y + hh),
+  ];
+}
+
+function walkableLocal(x, y) {
+  if (x < 0.04 + ACTOR_R || x > 1.0 - 0.04 - ACTOR_R) return false;
+  if (y < 0.04 + ACTOR_R || y > ROOM_D - 0.04 - ACTOR_R) return false;
+  for (const it of (appState.state?.layout?.items || [])) {
+    if (!it.collision) continue;
+    const [x0, x1, y0, y1] = itemBounds(it);
+    if (x >= x0 - ACTOR_R && x <= x1 + ACTOR_R && y >= y0 - ACTOR_R && y <= y1 + ACTOR_R) return false;
+  }
+  return true;
+}
+
+function itemFacing(it) {
+  if (it.wall === 'north') return [0, 1];
+  if (it.wall === 'south') return [0, -1];
+  if (it.wall === 'west') return [1, 0];
+  if (it.wall === 'east') return [-1, 0];
+  const r = Number(it.rot || 0) % 360;
+  if (r === 90) return [-1, 0];
+  if (r === 180) return [0, -1];
+  if (r === 270) return [1, 0];
+  return [0, 1];
+}
+
+function findItem(id) {
+  return (appState.state?.layout?.items || []).find(it => it.id === id) || null;
+}
+
+function defaultAction(it) {
+  const list = it?.interactions || [];
+  return list.find(a => a.default) || list[0] || null;
+}
+
+function updateNearest() {
+  const actor = appState.state?.actor;
+  const stage = $('officeStage');
+  if (!actor || !appState.state?.layout) return;
+  const [ax, ay] = actor.xy;
+  let best = null;
+  let bestDist = 0.16;
+  for (const it of appState.state.layout.items) {
+    if (!(it.interactions && it.interactions.length)) continue;
+    if (it.id === 'main_window_city') {
+      if (ay < 0.17) {
+        const d = ay;
+        if (d < bestDist) { bestDist = d; best = it; }
+      }
+      continue;
+    }
+    const d = Math.hypot(ax - it.x, ay - it.y);
+    if (d < bestDist) { bestDist = d; best = it; }
+  }
+  appState.nearItem = best;
+  for (const node of stage.querySelectorAll('.uo-furn.is-near')) node.classList.remove('is-near');
+  if (best) {
+    stage.querySelector(`[data-furniture="${CSS.escape(best.id)}"]`)?.classList.add('is-near');
+  }
+  updateActionHint();
+}
+
+function updateActionHint() {
+  const hint = $('actionHint');
+  const it = appState.hoverItem || appState.nearItem;
+  const act = defaultAction(it);
+  if (!it || !act || $('officeDialog').open || !$('contextMenu').hidden) {
+    hint.hidden = true;
+    return;
+  }
+  hint.textContent = `E ${act.label}`;
+  hint.hidden = false;
+}
+
+function stopWalkAnim() {
+  navTargetKey = '';
+  if (moveAnim) {
+    cancelAnimationFrame(moveAnim);
+    moveAnim = 0;
+  }
+  window.UrbanOfficeScene?.drawRoute($('officeStage'), [], currentPerspective());
+}
+
+async function persistActor(immediate = false) {
+  if (!appState.state?.actor) return;
+  const send = async () => {
+    try {
+      await api('office_move', { actor: appState.state.actor });
+      if (appState.state.actor.posture !== 'sit' && walkableLocal(...appState.state.actor.xy)) {
+        appState.lastPersistedXy = [...appState.state.actor.xy];
+      }
+    } catch {}
+  };
+  if (immediate) {
+    clearTimeout(flushTimer);
+    await send();
+  } else {
+    clearTimeout(flushTimer);
+    flushTimer = setTimeout(send, 260);
+  }
+}
+
+function animatePath(pts, seq) {
+  return new Promise(resolve => {
+    if (!pts.length || seq !== navSeq) { resolve(false); return; }
+    window.UrbanOfficeScene?.drawRoute($('officeStage'), pts, currentPerspective());
+    let idx = 0;
+    let lastT = performance.now();
+    const step = now => {
+      if (seq !== navSeq) { resolve(false); return; }
+      const dt = Math.min(0.05, (now - lastT) / 1000);
+      lastT = now;
+      let rem = WALK_SPEED * dt;
+      const actor = appState.state.actor;
+      let [x, y] = actor.xy;
+      while (rem > 1e-6 && idx < pts.length) {
+        const [tx, ty] = pts[idx];
+        const dx = tx - x, dy = ty - y;
+        const d = Math.hypot(dx, dy);
+        if (d <= rem) {
+          x = tx; y = ty;
+          if (d > 1e-4) actor.facing = [dx / d, dy / d];
+          idx++;
+          rem -= d;
+        } else {
+          x += (dx / d) * rem;
+          y += (dy / d) * rem;
+          actor.facing = [dx / d, dy / d];
+          rem = 0;
+        }
+      }
+      actor.xy = [x, y];
+      actor.posture = 'stand';
+      actor.seat_id = '';
+      actor.pose_mode = 'idle';
+      appState.renderHandle?.actorNode?.moveTo?.(x, y, actor.facing, true);
+      updateNearest();
+      if (idx >= pts.length) {
+        moveAnim = 0;
+        window.UrbanOfficeScene?.drawRoute($('officeStage'), [], currentPerspective());
+        renderScene(true);
+        resolve(true);
+        return;
+      }
+      moveAnim = requestAnimationFrame(step);
+    };
+    moveAnim = requestAnimationFrame(step);
+  });
+}
+
+async function standUpIfSeated() {
+  const actor = appState.state?.actor;
+  if (!actor || actor.posture !== 'sit') return;
+  const seat = findItem(actor.seat_id);
+  let standXy = [...appState.lastPersistedXy];
+  if (!walkableLocal(standXy[0], standXy[1])) {
+    const sx = seat ? seat.x : actor.xy[0];
+    const sy = seat ? seat.y : actor.xy[1];
+    const [fx, fy] = seat ? itemFacing(seat) : [0, 1];
+    const cands = [
+      [sx + fx * 0.11, sy + fy * 0.11],
+      [sx, sy + 0.11],
+      [sx - 0.11, sy],
+      [sx + 0.11, sy],
+      [sx, sy - 0.11],
+      [0.18, 0.66],
+    ];
+    standXy = cands.find(([cx, cy]) => walkableLocal(cx, cy)) || [0.18, 0.66];
+  }
+  actor.xy = standXy;
+  actor.posture = 'stand';
+  actor.seat_id = '';
+  actor.pose_mode = 'idle';
+  renderScene(true);
+  await persistActor(true);
+}
+
+function openWorkflowWindow(extra = {}) {
+  appState.workflowOpen = true;
+  if (desktop) {
+    window.chrome.webview.postMessage({ key: desktopKey, openWorkflow: { canvas: appState.canvas, ...extra } });
+    return;
+  }
+  try { localStorage.orchestraCanvas = appState.canvas; } catch {}
+  if (wfPopup && !wfPopup.closed) {
+    try { wfPopup.focus(); } catch {}
+    wfChannel?.postMessage({ type: 'select_canvas', canvas: appState.canvas, ...extra });
+    return;
+  }
+  const url = '/workflow#' + token;
+  wfPopup = window.open(url, 'orchestra_workflow');
+  if (wfPopup) {
+    setTimeout(() => wfChannel?.postMessage({ type: 'select_canvas', canvas: appState.canvas, ...extra }), 250);
+    clearInterval(wfWatchTimer);
+    wfWatchTimer = setInterval(() => {
+      if (!wfPopup || wfPopup.closed) {
+        clearInterval(wfWatchTimer);
+        wfWatchTimer = 0;
+        wfPopup = null;
+        onWorkflowStateChanged(false);
+      }
+    }, 450);
+  } else {
+    location.href = url;
+  }
+}
+
+function onWorkflowStateChanged(isOpen) {
+  appState.workflowOpen = isOpen;
+  const actor = appState.state?.actor;
+  if (actor) {
+    if (!isOpen && actor.pose_mode === 'computer') {
+      actor.pose_mode = actor.posture === 'sit' ? 'standby' : 'idle';
+      persistActor(true);
+    } else if (isOpen && actor.posture === 'sit' && actor.seat_id === 'main_chair') {
+      actor.pose_mode = 'computer';
+      persistActor(true);
+    }
+  }
+  renderScene(true);
+}
+
+async function performAction(it, actionSpec) {
+  const act = actionSpec || defaultAction(it);
+  if (!act) return;
+  const key = act.action;
+  const actor = appState.state.actor;
+
+  if (key === 'open_workflow') {
+    const desk = findItem('main_workstation');
+    const chair = findItem('main_chair');
+    if (actor.posture === 'sit' && actor.seat_id === 'main_chair') {
+      actor.pose_mode = 'computer';
+      openWorkflowWindow();
+      renderScene(true);
+      await persistActor(true);
+      return;
+    }
+    openWorkflowWindow();
+    if (navTargetKey === 'open_workflow') return;
+    const seq = ++navSeq;
+    stopWalkAnim();
+    navTargetKey = 'open_workflow';
+    const targetItem = chair || desk || it;
+    const plan = await api('office_plan', { start: actor.xy, item_id: targetItem.id });
+    if (seq !== navSeq) return;
+    if (plan.path?.length) {
+      await standUpIfSeated();
+      const ok = await animatePath(plan.path, seq);
+      if (!ok || seq !== navSeq) return;
+    }
+    navTargetKey = '';
+    if (chair) {
+      actor.xy = [chair.x, chair.y];
+      actor.facing = [0, -1];
+      actor.posture = 'sit';
+      actor.seat_id = chair.id;
+      actor.pose_mode = 'computer';
+      renderScene(true);
+      await persistActor(true);
+    }
+    return;
+  }
+
+  // 先平滑走到目标家具交互点，再执行动作
+  const seq = ++navSeq;
+  stopWalkAnim();
+  if (actor.posture === 'sit' && actor.seat_id !== it.id) await standUpIfSeated();
+  if (seq !== navSeq) return;
+  if (!(actor.posture === 'sit' && actor.seat_id === it.id)) {
+    const plan = await api('office_plan', { start: actor.xy, item_id: it.id });
+    if (seq !== navSeq) return;
+    if (plan.path?.length) {
+      const ok = await animatePath(plan.path, seq);
+      if (!ok || seq !== navSeq) return;
+    }
+    if (plan.approach && plan.approach.length >= 2) {
+      const dx = it.x - plan.approach[0], dy = it.y - plan.approach[1];
+      const d = Math.hypot(dx, dy);
+      actor.facing = d > 0.01 ? [dx / d, dy / d] : itemFacing(it);
+    } else {
+      actor.facing = itemFacing(it);
+    }
+  }
+
+  if (key === 'sit_chair') {
+    const seat = it.poses ? it : findItem(it.seat || 'main_chair');
+    if (seat) {
+      actor.xy = [seat.x, seat.y];
+      actor.facing = itemFacing(seat);
+      actor.posture = 'sit';
+      actor.seat_id = seat.id;
+      actor.pose_mode = seat.id === 'main_chair' ? (appState.workflowOpen ? 'computer' : 'standby') : 'sit';
+      renderScene(true);
+      await persistActor(true);
+      notify(`已在${seat.label}就座`);
+    }
+    return;
+  }
+  if (key === 'stand_up') {
+    await standUpIfSeated();
+    notify('已起身');
+    return;
+  }
+  if (key === 'local_view_city') {
+    actor.facing = [0, -1];
+    renderScene(true);
+    await persistActor(true);
+    notify('正在窗前查看城市天际线');
+    return;
+  }
+  if (key === 'local_make_coffee') {
+    renderScene(true);
+    await persistActor(true);
+    notify('咖啡已备好');
+    return;
+  }
+  renderScene(true);
+  await persistActor(true);
+  await openToolDialog(key, it);
+}
+
+function onFurnitureClick(it) {
+  hideContextMenu();
+  const act = defaultAction(it);
+  if (!act) return;
+  performAction(it, act).catch(err => notify(err.message));
+}
+
+function hideContextMenu() {
+  $('contextMenu').hidden = true;
+  updateActionHint();
+}
+
+function showContextMenu(it, ev) {
+  const menu = $('contextMenu');
+  const acts = it?.interactions || [];
+  if (!acts.length && it?.id !== 'main_workstation') return;
+  menu.replaceChildren();
+  menu.append(el('div', it.label || '交互菜单', 'ctx-title'));
+  for (const act of acts) {
+    menu.append(button(act.label, () => {
+      hideContextMenu();
+      performAction(it, act).catch(err => notify(err.message));
+    }));
+  }
+  if (appState.state?.actor?.posture === 'sit' && appState.state.actor.seat_id === it.id) {
+    menu.append(button('起身', () => {
+      hideContextMenu();
+      standUpIfSeated().catch(err => notify(err.message));
+    }));
+  }
+  menu.hidden = false;
+  const x = Math.min(window.innerWidth - 196, Math.max(8, ev.clientX));
+  const y = Math.min(window.innerHeight - 180, Math.max(54, ev.clientY));
+  menu.style.left = `${x}px`;
+  menu.style.top = `${y}px`;
+}
+
+function showDialog(title, buildFn) {
+  const d = $('officeDialog');
+  d.replaceChildren();
+  const head = el('div', '', 'dlg-head');
+  head.append(el('h2', title), button('关闭', () => d.close()));
+  const body = el('div', '', 'dlg-body');
+  buildFn(body, d);
+  d.append(head, body);
+  if (!d.open) d.showModal();
+}
+
+async function openToolDialog(actionKey) {
+  if (actionKey === 'open_inbox') {
+    const rows = await api('inbox');
+    showDialog('收件箱', body => {
+      const topBar = el('div', '', 'bar');
+      topBar.append(button('全部标为已读', async () => {
+        await api('inbox', { mark: 'all' });
+        await refreshOffice(true);
+        await openToolDialog('open_inbox');
+      }));
+      body.append(topBar);
+      if (!rows.length) {
+        body.append(el('div', '收件箱为空', 'empty-state'));
+        return;
+      }
+      for (const r of rows.slice(0, 40)) {
+        const card = el('div', '', 'dlg-card');
+        card.append(el('strong', `${r.kind || '消息'} · ${r.room || 'main'}`), el('div', String(r.message || '')));
+        body.append(card);
+      }
+    });
+    return;
+  }
+
+  if (actionKey === 'select_office') {
+    showDialog('切换画布与工作区', (body, dlg) => {
+      for (const c of appState.canvases) {
+        const row = el('div', '', 'dlg-row');
+        const label = c.id === appState.canvas ? `${c.name}（当前）` : c.name;
+        row.append(el('span', label));
+        const acts = el('div', '', 'bar');
+        if (c.id !== appState.canvas) {
+          acts.append(button('进入该办公室', async () => {
+            const data = await api('office_select_canvas', { target_canvas: c.id });
+            applyPayload(data);
+            dlg.close();
+          }, 'primary'));
+        }
+        acts.append(button('打开工作台', () => {
+          dlg.close();
+          openWorkflowWindow({ target_canvas: c.id });
+        }));
+        row.append(acts);
+        body.append(row);
+      }
+      const listHead = el('div', `当前画布员工房间（${appState.rooms.length}）`, 'ctx-title');
+      body.append(listHead);
+      if (!appState.rooms.length) {
+        body.append(el('div', '当前画布暂无下属房间，可进入工作台新建。', 'empty-state'));
+      } else {
+        for (const r of appState.rooms) {
+          const row = el('div', '', 'dlg-row');
+          row.append(el('span', r.name), el('span', r.busy ? '工作中' : '空闲'));
+          body.append(row);
+        }
+      }
+    });
+    return;
+  }
+
+  if (actionKey === 'open_chat') {
+    const res = await api('board');
+    const g = res.board;
+    const targets = g.edges
+      .filter(e => e.includes('main'))
+      .map(e => g.rooms.find(r => r.id === (e[0] === 'main' ? e[1] : e[0])))
+      .filter(Boolean);
+    showDialog('主管直连对话（main）', (body, dlg) => {
+      if (!targets.length) {
+        body.append(el('div', '尚未与任何员工房间连线，请先打开工作台建立协作关系。', 'empty-state'));
+        body.append(el('div', '', 'bar'));
+        body.lastChild.append(button('打开工作台', () => { dlg.close(); openWorkflowWindow(); }, 'primary'));
+        return;
+      }
+      const sel = el('select');
+      for (const t of targets) {
+        const opt = el('option', t.name);
+        opt.value = t.id;
+        sel.append(opt);
+      }
+      const histBox = el('div', '', 'dlg-card');
+      const loadHist = async () => {
+        histBox.replaceChildren(el('span', '正在读取记录...'));
+        const rows = await api('history', { source: 'main', target: sel.value, revision: g.revision });
+        histBox.replaceChildren();
+        if (!rows.length) histBox.append(el('span', '暂无历史对话'));
+        for (const row of rows.slice(-6)) {
+          histBox.append(el('div', `主管：${row.user || ''}`), el('div', `回复：${row.answer || ''}`));
+        }
+      };
+      sel.onchange = () => loadHist().catch(e => notify(e.message));
+      const input = el('textarea');
+      input.placeholder = '输入下发消息...';
+      const bar = el('div', '', 'bar');
+      bar.append(button('发送消息', async () => {
+        const text = input.value.trim();
+        if (!text) return;
+        await api('queue', { source: 'main', target: sel.value, message: text, revision: g.revision });
+        input.value = '';
+        notify('已发送至任务队列');
+        await refreshOffice(true);
+      }, 'primary'));
+      body.append(sel, histBox, input, bar);
+      loadHist().catch(() => {});
+    });
+    return;
+  }
+
+  if (actionKey === 'open_tasks') {
+    const res = await api('jobs', { revision: -1 });
+    const rows = res.jobs || [];
+    showDialog('任务中心', (body, dlg) => {
+      const bar = el('div', '', 'bar');
+      bar.append(button('打开工作台管理', () => { dlg.close(); openWorkflowWindow(); }, 'primary'));
+      body.append(bar);
+      if (!rows.length) {
+        body.append(el('div', '当前画布暂无任务记录', 'empty-state'));
+        return;
+      }
+      for (const j of rows.slice(0, 30)) {
+        const card = el('div', '', 'dlg-card');
+        card.append(el('strong', `${j.status || '未知'} · ${j.target || ''}`), el('div', String(j.question || j.result || j.error || '执行中').slice(0, 240)));
+        body.append(card);
+      }
+    });
+    return;
+  }
+
+  if (actionKey === 'open_archive') {
+    const res = await api('list');
+    const rows = res.rows || [];
+    showDialog('历史会话存档', body => {
+      if (!rows.length) {
+        body.append(el('div', '暂无历史会话记录', 'empty-state'));
+        return;
+      }
+      for (const row of rows.slice(0, 40)) {
+        const rEl = el('div', '', 'dlg-row');
+        rEl.append(el('span', `${row.room || '房间'} · ${row.title || '会话'}（${row.count} 条）`));
+        rEl.append(button('阅读全文', async () => {
+          const full = await api('get', { id: row.id });
+          const md = (full.history || []).map((t, idx) => `### 第 ${idx + 1} 轮\n\n**提问**\n\n${t.user || ''}\n\n**回复**\n\n${t.answer || ''}`).join('\n\n---\n\n');
+          openReader(`${row.room || '会话'} · 存档`, md || '空白会话');
+        }));
+        body.append(rEl);
+      }
+    });
+    return;
+  }
+
+  if (actionKey === 'open_reader') {
+    const res = await api('office_docs');
+    const docs = res.docs || [];
+    showDialog('文档成果与阅读器', (body, dlg) => {
+      if (!docs.length) {
+        body.append(el('div', '当前画布暂无保存的 Markdown 文档成果', 'empty-state'));
+        const bar = el('div', '', 'bar');
+        bar.append(button('打开工作台', () => { dlg.close(); openWorkflowWindow(); }, 'primary'));
+        body.append(bar);
+        return;
+      }
+      for (const d of docs) {
+        const row = el('div', '', 'dlg-row');
+        row.append(el('span', `${d.name || d.id} · v${d.version}`));
+        row.append(button('打开阅读', () => openReader(d.name || '成果文档', String(d.content || '')), 'primary'));
+        body.append(row);
+      }
+    });
+    return;
+  }
+
+  if (actionKey === 'open_meetings') {
+    const rows = await api('meetings', { limit: 25 });
+    showDialog('协作会议', (body, dlg) => {
+      const bar = el('div', '', 'bar');
+      bar.append(button('前往工作台组织会议', () => { dlg.close(); openWorkflowWindow(); }, 'primary'));
+      body.append(bar);
+      if (!rows.length) {
+        body.append(el('div', '暂无会议记录', 'empty-state'));
+        return;
+      }
+      for (const m of rows) {
+        const card = el('div', '', 'dlg-card');
+        card.append(el('strong', `${m.topic || '协作会议'}（${m.status}）`), el('div', String(m.resolution || '讨论中').slice(0, 220)));
+        body.append(card);
+      }
+    });
+    return;
+  }
+
+  if (actionKey === 'open_metrics') {
+    const m = await api('metrics');
+    showDialog('团队表现概览', body => {
+      const s = m.summary || m;
+      const entries = Object.entries(s).filter(([, v]) => typeof v !== 'object');
+      if (!entries.length) {
+        body.append(el('div', '暂无可展示统计数据', 'empty-state'));
+        return;
+      }
+      for (const [k, v] of entries.slice(0, 20)) {
+        const row = el('div', '', 'dlg-row');
+        row.append(el('span', String(k)), el('strong', String(v)));
+        body.append(row);
+      }
+    });
+    return;
+  }
+
+  if (actionKey === 'open_profiles') {
+    const cat = await api('catalog');
+    const rows = cat.rows || [];
+    showDialog('模型配置列表', (body, dlg) => {
+      const bar = el('div', '', 'bar');
+      bar.append(button('在工作台编辑模型', () => { dlg.close(); openWorkflowWindow(); }, 'primary'));
+      body.append(bar);
+      if (!rows.length) {
+        body.append(el('div', '尚未配置共享模型，办公室本地体验与工作台仍可正常进入。', 'empty-state'));
+        return;
+      }
+      for (const p of rows) {
+        const row = el('div', '', 'dlg-row');
+        row.append(el('span', p.name || p.id), el('span', `${p.provider || ''} ${p.model || ''}`.trim()));
+        body.append(row);
+      }
+    });
+  }
+}
+
+function openSettingsDialog() {
+  showDialog('设置 · 空间与显示', (body, dlg) => {
+    const curMode = currentPerspective();
+    const curLight = appState.state?.prefs?.light || 'auto';
+
+    const rowMode = el('div', '', 'dlg-row');
+    rowMode.append(el('span', '日常视角'));
+    const segMode = el('div', '', 'seg-group');
+    const btnIso = button('2.5D 等距剖面', async () => {
+      const r = await api('office_prefs', { perspective: 'iso' });
+      appState.state = r.state;
+      appState.viewBox = null;
+      renderScene(false);
+      openSettingsDialog();
+    }, curMode === 'iso' ? 'active' : '');
+    btnIso.setAttribute('aria-pressed', String(curMode === 'iso'));
+    const btnPlan = button('平面蓝图', async () => {
+      const r = await api('office_prefs', { perspective: 'plan' });
+      appState.state = r.state;
+      appState.viewBox = null;
+      renderScene(false);
+      openSettingsDialog();
+    }, curMode === 'plan' ? 'active' : '');
+    btnPlan.setAttribute('aria-pressed', String(curMode === 'plan'));
+    segMode.append(btnIso, btnPlan);
+    rowMode.append(segMode);
+    body.append(rowMode);
+
+    const rowLight = el('div', '', 'dlg-row');
+    rowLight.append(el('span', '环境光照'));
+    const lightSel = el('select');
+    for (const [val, label] of [['auto', '自动（按当地时间）'], ['day', '白天'], ['dawn', '晨光'], ['dusk', '黄昏'], ['night', '夜景']]) {
+      const o = el('option', label);
+      o.value = val;
+      if (val === curLight) o.selected = true;
+      lightSel.append(o);
+    }
+    lightSel.onchange = async () => {
+      const r = await api('office_prefs', { light: lightSel.value });
+      appState.state = r.state;
+      renderScene(true);
+    };
+    rowLight.append(lightSel);
+    body.append(rowLight);
+
+    const rowWf = el('div', '', 'dlg-row');
+    rowWf.append(el('span', '工作流编排画布'), button('直接进入工作台', () => { dlg.close(); openWorkflowWindow(); }, 'primary'));
+    body.append(rowWf);
+
+    const rowPos = el('div', '', 'dlg-row');
+    rowPos.append(el('span', '角色出生点与视角'), button('重置位置', async () => {
+      stopWalkAnim();
+      navSeq++;
+      const r = await api('office_move', { xy: [0.18, 0.66], facing: [0.7071, -0.7071], posture: 'stand', seat_id: '', pose_mode: 'idle' });
+      appState.state = r.state;
+      appState.viewBox = null;
+      renderScene(false);
+      notify('已重置角色位置');
+    }));
+    body.append(rowPos);
+
+    const rowReset = el('div', '', 'dlg-row');
+    rowReset.append(el('span', '办公室空间布局'), button('恢复默认布局', async () => {
+      stopWalkAnim();
+      navSeq++;
+      const r = await api('office_reset');
+      appState.state = r.state;
+      appState.viewBox = null;
+      renderScene(false);
+      notify('已恢复默认办公室布局');
+    }, 'danger'));
+    body.append(rowReset);
+  });
+}
+
+function unprojectPoint(clientX, clientY) {
+  const svg = $('officeStage').querySelector('svg.urban-svg');
+  if (!svg || !window.UrbanOfficeScene) return null;
+  const pt = svg.createSVGPoint();
+  pt.x = clientX;
+  pt.y = clientY;
+  const ctm = svg.getScreenCTM();
+  if (!ctm) return null;
+  const p = pt.matrixTransform(ctm.inverse());
+  const world = currentPerspective() === 'plan'
+    ? window.UrbanOfficeScene.unprojectPlan(p.x, p.y)
+    : window.UrbanOfficeScene.unprojectIso(p.x, p.y, 0);
+  if (!Number.isFinite(world[0]) || !Number.isFinite(world[1])) return null;
+  return [
+    Math.max(0.05, Math.min(0.95, world[0])),
+    Math.max(0.05, Math.min(ROOM_D - 0.05, world[1])),
+  ];
+}
+
+function applyViewBox() {
+  const svg = $('officeStage').querySelector('svg.urban-svg');
+  const vb = appState.viewBox;
+  if (!svg || !vb) return;
+  svg.setAttribute('viewBox', `${vb.x.toFixed(1)} ${vb.y.toFixed(1)} ${vb.w.toFixed(1)} ${vb.h.toFixed(1)}`);
+}
+
+function bindStageEvents() {
+  const stage = $('officeStage');
+  let pan = null;
+
+  stage.addEventListener('pointerdown', ev => {
+    stage.focus();
+    if (ev.button === 1 || (ev.button === 0 && ev.altKey)) {
+      ev.preventDefault();
+      pan = { x: ev.clientX, y: ev.clientY, start: appState.viewBox ? { ...appState.viewBox } : null };
+      stage.setPointerCapture(ev.pointerId);
+    }
+  });
+
+  stage.addEventListener('pointermove', ev => {
+    if (!pan || !pan.start || !appState.viewBox) return;
+    const rect = stage.getBoundingClientRect();
+    const dx = ((ev.clientX - pan.x) / Math.max(1, rect.width)) * pan.start.w;
+    const dy = ((ev.clientY - pan.y) / Math.max(1, rect.height)) * pan.start.h;
+    appState.viewBox.x = pan.start.x - dx;
+    appState.viewBox.y = pan.start.y - dy;
+    applyViewBox();
+  });
+
+  stage.addEventListener('pointerup', ev => {
+    if (pan) {
+      pan = null;
+      try { stage.releasePointerCapture(ev.pointerId); } catch {}
+    }
+  });
+
+  stage.addEventListener('wheel', ev => {
+    if (!appState.viewBox) return;
+    ev.preventDefault();
+    const vb = appState.viewBox;
+    const factor = ev.deltaY > 0 ? 1.1 : 0.9;
+    const newW = Math.max(vb.baseW * 0.42, Math.min(vb.baseW * 2.2, vb.w * factor));
+    const newH = newW * (vb.baseH / vb.baseW);
+    const rect = stage.getBoundingClientRect();
+    const rx = (ev.clientX - rect.left) / Math.max(1, rect.width);
+    const ry = (ev.clientY - rect.top) / Math.max(1, rect.height);
+    vb.x += (vb.w - newW) * rx;
+    vb.y += (vb.h - newH) * ry;
+    vb.w = newW;
+    vb.h = newH;
+    applyViewBox();
+  }, { passive: false });
+
+  stage.addEventListener('dblclick', ev => {
+    if (ev.target.closest('.uo-furn')) return;
+    if (!appState.viewBox) return;
+    appState.viewBox.x = appState.viewBox.baseX;
+    appState.viewBox.y = appState.viewBox.baseY;
+    appState.viewBox.w = appState.viewBox.baseW;
+    appState.viewBox.h = appState.viewBox.baseH;
+    applyViewBox();
+  });
+
+  stage.addEventListener('click', ev => {
+    hideContextMenu();
+    if (ev.altKey || ev.button !== 0 || ev.target.closest('.uo-furn')) return;
+    const pt = unprojectPoint(ev.clientX, ev.clientY);
+    if (!pt || !appState.state?.actor) return;
+    const seq = ++navSeq;
+    stopWalkAnim();
+    (async () => {
+      if (appState.state.actor.posture === 'sit') await standUpIfSeated();
+      const plan = await api('office_plan', { start: appState.state.actor.xy, goal: pt });
+      if (seq !== navSeq || !plan.path?.length) return;
+      const ok = await animatePath(plan.path, seq);
+      if (ok && seq === navSeq) await persistActor(true);
+    })().catch(err => notify(err.message));
+  });
+
+  stage.addEventListener('contextmenu', ev => {
+    if (!ev.target.closest('.uo-furn')) hideContextMenu();
+  });
+}
+
+function typingDisabled(ev) {
+  if (ev?.isComposing || ev?.keyCode === 229) return true;
+  if ($('officeDialog').open || !$('contextMenu').hidden) return true;
+  const tag = document.activeElement?.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || document.activeElement?.isContentEditable;
+}
+
+let keyAnim = 0;
+let lastKeyTick = 0;
+function runKeyLoop(now) {
+  if (!activeKeys.size || $('officeDialog').open || !$('contextMenu').hidden) {
+    keyAnim = 0;
+    return;
+  }
+  const dt = Math.min(0.05, Math.max(0.005, (now - lastKeyTick) / 1000));
+  lastKeyTick = now;
+
+  let dx = 0, dy = 0;
+  if (activeKeys.has('w') || activeKeys.has('arrowup')) dy -= 1;
+  if (activeKeys.has('s') || activeKeys.has('arrowdown')) dy += 1;
+  if (activeKeys.has('a') || activeKeys.has('arrowleft')) dx -= 1;
+  if (activeKeys.has('d') || activeKeys.has('arrowright')) dx += 1;
+  if (dx || dy) {
+    const len = Math.hypot(dx, dy);
+    const vx = (dx / len) * WALK_SPEED * dt;
+    const vy = (dy / len) * WALK_SPEED * dt;
+    const actor = appState.state?.actor;
+    if (actor) {
+      if (actor.posture === 'sit') {
+        standUpIfSeated().catch(() => {});
+        keyAnim = requestAnimationFrame(runKeyLoop);
+        return;
+      }
+      let [x, y] = actor.xy;
+      let nx = x, ny = y;
+      if (walkableLocal(x + vx, y)) nx = x + vx;
+      if (walkableLocal(nx, y + vy)) ny = y + vy;
+      actor.xy = [nx, ny];
+      actor.facing = [dx / len, dy / len];
+      actor.posture = 'stand';
+      actor.seat_id = '';
+      actor.pose_mode = 'idle';
+      appState.renderHandle?.actorNode?.moveTo?.(nx, ny, actor.facing, true);
+      updateNearest();
+      persistActor(false);
+    }
+  }
+  keyAnim = requestAnimationFrame(runKeyLoop);
+}
+
+window.addEventListener('keydown', ev => {
+  const k = ev.key.toLowerCase();
+  if (k === 'escape') {
+    hideContextMenu();
+    if ($('officeDialog').open) $('officeDialog').close();
+    navSeq++;
+    stopWalkAnim();
+    return;
+  }
+  if (typingDisabled(ev)) return;
+  if (k === 'e') {
+    const it = appState.hoverItem || appState.nearItem;
+    if (it) {
+      ev.preventDefault();
+      onFurnitureClick(it);
+    }
+    return;
+  }
+  if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) {
+    ev.preventDefault();
+    navSeq++;
+    stopWalkAnim();
+    activeKeys.add(k);
+    if (!keyAnim) {
+      lastKeyTick = performance.now();
+      keyAnim = requestAnimationFrame(runKeyLoop);
+    }
+  }
+});
+
+window.addEventListener('keyup', ev => {
+  const k = ev.key.toLowerCase();
+  if (activeKeys.delete(k) && !activeKeys.size && appState.state?.actor) {
+    renderScene(true);
+    persistActor(true);
+  }
+});
+
+window.addEventListener('blur', () => {
+  if (activeKeys.size) {
+    activeKeys.clear();
+    renderScene(true);
+    persistActor(true);
+  }
+});
+
+document.addEventListener('click', ev => {
+  if (!ev.target.closest('#contextMenu') && !ev.target.closest('.uo-furn')) hideContextMenu();
+});
+$('officeDialog').addEventListener('close', () => {
+  updateActionHint();
+  $('officeStage').focus();
+});
+
+$('inboxBtn').onclick = () => openToolDialog('open_inbox').catch(e => notify(e.message));
+$('settingsBtn').onclick = () => openSettingsDialog();
+$('fbWorkflow').onclick = () => openWorkflowWindow();
+$('fbReset').onclick = async () => {
+  try {
+    const res = await api('office_reset');
+    appState.state = res.state;
+    appState.viewBox = null;
+    $('officeFallback').hidden = true;
+    renderScene(false);
+  } catch (e) { notify(e.message); }
+};
+
+updateClock();
+setInterval(updateClock, 15000);
+bindStageEvents();
+refreshOffice(false);
+pollTimer = setInterval(() => {
+  if (!moveAnim && !activeKeys.size && !$('officeDialog').open) refreshOffice(true);
+}, 3500);

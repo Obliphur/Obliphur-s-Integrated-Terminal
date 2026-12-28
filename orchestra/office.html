@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Orchestra · 主管办公室</title>
+<link rel="stylesheet" href="/office.css">
+</head>
+<body>
+<header id="officeBar">
+  <div class="bar-left">
+    <svg class="brand-mark" width="22" height="24" viewBox="0 0 32 32" aria-hidden="true">
+      <path d="M3 13v6M9 7v18M15 3v26M21 10v12M27 6v20" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"/>
+    </svg>
+    <span id="canvasTitle" class="canvas-title">主画布</span>
+    <span class="office-tag">主管办公室</span>
+  </div>
+  <div class="bar-right">
+    <span id="clockPill" class="clock-pill" aria-label="当前时间">--:--</span>
+    <button id="inboxBtn" type="button">收件箱<span id="inboxBadge" class="badge" hidden>0</span></button>
+    <button id="settingsBtn" type="button" title="设置" aria-label="设置">⚙</button>
+  </div>
+</header>
+
+<main id="officeViewport">
+  <div id="officeStage" tabindex="0" aria-label="主管办公室交互区"></div>
+  <div id="actionHint" hidden></div>
+  <div id="notice" hidden role="status"></div>
+  <div id="officeFallback" class="fallback-card" hidden>
+    <h2>都市办公室加载遇到异常</h2>
+    <p id="fallbackReason">空间视图暂时无法显示，你可以直接进入工作流画布或恢复默认布局。</p>
+    <div class="bar">
+      <button id="fbWorkflow" type="button" class="primary">直接进入工作台</button>
+      <button id="fbReset" type="button">恢复默认布局</button>
+    </div>
+  </div>
+</main>
+
+<div id="contextMenu" class="ctx-menu" hidden role="menu"></div>
+<dialog id="officeDialog" aria-modal="true"></dialog>
+
+<script defer src="/office.js"></script>
+</body>
+</html>

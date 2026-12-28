@@ -13,7 +13,7 @@ import tempstore
 from comm.room_space import blocks_floor
 from orchestra.__main__ import Desk
 from orchestra.hub import Hub
-from orchestra import board, office_scene, org_adjust, planner, tasks
+from orchestra import board, desktop, office_scene, office_state, org_adjust, planner, tasks
 
 
 def check_generic_office_layout(root):
@@ -121,29 +121,90 @@ def check_room_states_machine():
     print("P15: 8-state machine & directional flow edges OK")
 
 
+def check_urban_office_geometry_and_isolation(root):
+    # 1. 验证默认都市高层办公室（10m × 8m）家具区齐备、无碰撞重叠且寻路连通
+    items = office_state.DEFAULT_MAIN_OFFICE_ITEMS
+    kinds = {it["kind"] for it in items}
+    assert {"curtain_window", "workstation", "desk_wing", "office_chair", "server_rack", "printer",
+            "file_cabinet", "shelf_rack", "glass_door", "office_sofa", "glass_table", "lounge_chair",
+            "floor_lamp", "e_whiteboard", "proj_screen", "meeting_table", "coffee_bar"}.issubset(kinds), kinds
+    colliders = [it for it in items if it.get("collision", True)]
+    for i, a in enumerate(colliders):
+        x0, x1, y0, y1 = office_state.item_bounds(a)
+        for b in colliders[i + 1:]:
+            ox0, ox1, oy0, oy1 = office_state.item_bounds(b)
+            assert min(min(x1, ox1) - max(x0, ox0), min(y1, oy1) - max(y0, oy0)) <= 1e-6, f"重叠: {a['id']} vs {b['id']}"
+    printer = next(it for it in items if it["id"] == "main_printer")
+    assert printer["interactions"] == [], "未实现打印导出的打印机不应保留死按钮"
+
+    hub = Hub(Desk(root / "urban_iso" / "Orchestra"))
+    try:
+        g0 = board.load(hub.desk("default").folder)
+        rev0 = g0["revision"]
+        area0 = g0.get("areas", [])
+
+        for target_id in ("main_workstation", "main_chair", "main_whiteboard", "main_sofa", "main_door"):
+            p = hub.request(dict(op="office_plan", start=list(office_state.SPAWN_POINT), item_id=target_id))
+            assert p["path"] and p["approach"], f"无法寻路至 {target_id}"
+        hub.request(dict(op="office_move", xy=[0.30, 0.56], facing=[1, 0], posture="stand"))
+        hub.request(dict(op="office_prefs", perspective="plan", light="night"))
+        hub.request(dict(op="office_move_item", id="main_floor_lamp", x=0.95, y=0.22))
+        hub.request(dict(op="office_reset"))
+
+        g1 = board.load(hub.desk("default").folder)
+        assert g1["revision"] == rev0 and g1.get("areas", []) == area0, "办公室空间变更不得改动画布版本或授权"
+
+        # 2. 画布切换持久化 + 删除后回退到 default
+        sub_id = hub.request(dict(op="new_canvas", graph=board.initial(), name="临时分部"))["id"]
+        sel = hub.request(dict(op="office_select_canvas", target_canvas=sub_id))
+        assert sel["canvas"] == sub_id
+        hub.request(dict(op="delete_canvas", canvas=sub_id))
+        fb_deleted = hub.request(dict(op="office_get", canvas=sub_id))
+        fb_saved = hub.request(dict(op="office_get"))
+        assert fb_deleted["canvas"] == "default" and fb_deleted["fallback"] is True
+        assert fb_saved["canvas"] == "default"
+    finally:
+        hub.close()
+
+    # 3. 验证桌面双窗 HTML 文档大小与 CSP
+    html_main = desktop.office_document("tok", {})
+    html_wf = desktop.document("tok", {})
+    assert "img-src 'self' data: blob:;" in html_main and "img-src 'self' data: blob:;" in html_wf
+    assert max(len(html_main.encode("utf-16-le")), len(html_wf.encode("utf-16-le"))) < 1_800_000
+    print("P15: urban office geometry, routing, isolation & fallback OK")
+
+
 def check_ui(root):
     env = dict(os.environ, TMP=str(root), TEMP=str(root), TMPDIR=str(root))
     modules = Path.home() / ".cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules"
     if modules.is_dir():
         env["NODE_PATH"] = os.pathsep.join(filter(None, [env.get("NODE_PATH"), str(modules)]))
     hub = Hub(Desk(root / "ui" / "Orchestra"))
+    hub.main.available = []  # 零模型配置也必须顺利打开并渲染主办公室
     try:
         g = board.initial()
         g["rooms"][1].update(name="主管", profile="demo", delegate=True)
         g["rooms"][2].update(name="员工", profile="demo")
         g["edges"] = [["main", "one"], ["one", "two"]]
         hub.request(dict(op="save_board", board=g))
+        rev_before = board.load(hub.desk("default").folder)["revision"]
         with subprocess.Popen(["node", str(Path(__file__).with_suffix(".js"))], cwd=ROOT, env=env,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf8") as proc:
-            timeout = threading.Timer(90, proc.kill)
+            timeout = threading.Timer(120, proc.kill)
             timeout.start()
             try:
                 for line in proc.stdout:
                     seq, req = json.loads(line)
                     if req.get("op") == "__asset__":
                         name = req["name"]
-                        body = office_scene.css_bundle() if name == "css" else office_scene.js_bundle()
+                        body = (office_scene.urban_css_bundle() if name == "urban_css"
+                                else office_scene.urban_js_bundle() if name == "urban_js"
+                                else office_scene.css_bundle() if name == "css"
+                                else office_scene.js_bundle())
                         result = dict(id=seq, data=dict(body=body))
+                    elif req.get("op") == "__desktop_close_wf__":
+                        hub.workflow_open = False
+                        result = dict(id=seq, data={})
                     else:
                         try:
                             result = dict(id=seq, data=hub.request(req))
@@ -152,11 +213,13 @@ def check_ui(root):
                     proc.stdin.write(json.dumps(result) + "\n")
                     proc.stdin.flush()
                 if proc.wait():
-                    raise RuntimeError("P15 前端双视图检查失败")
+                    raise RuntimeError("P15 都市办公室与双窗口检查失败")
             finally:
                 timeout.cancel()
                 if proc.poll() is None:
                     proc.kill()
+        rev_after = board.load(hub.desk("default").folder)["revision"]
+        assert rev_before == rev_after, f"办公室交互不应改变画布版本号: {rev_before} != {rev_after}"
     finally:
         hub.close()
 
@@ -166,6 +229,7 @@ if __name__ == "__main__":
     try:
         check_generic_office_layout(root)
         check_room_states_machine()
+        check_urban_office_geometry_and_isolation(root)
         check_ui(root)
     finally:
         shutil.rmtree(root, ignore_errors=True)

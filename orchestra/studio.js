@@ -1034,11 +1034,14 @@ window.onresize=()=>{
  viewWidth=width;viewHeight=height;
  for(const {node} of windows.values())if(!node.hidden)place(node,node.offsetLeft,node.offsetTop)
 };
-if($('viewSwitch'))for(const btn of $('viewSwitch').querySelectorAll('button')){
- btn.onclick=()=>{
-  canvasViewMode=btn.dataset.view==='iso'?'iso':'plan';
-  storage['viewMode-'+canvasId]=canvasViewMode;saveView();draw()
- }
+if(wfChannel){
+ wfChannel.onmessage=ev=>{
+  const m=ev.data||{};
+  if(m.type==='select_canvas'&&m.canvas&&m.canvas!==canvasId&&typeof switchTo==='function'){switchTo(m.canvas)}
+ };
+ wfChannel.postMessage({type:'workflow_opened',canvas:canvasId});
+ window.addEventListener('pagehide',()=>wfChannel.postMessage({type:'workflow_closed'}));
+ window.addEventListener('beforeunload',()=>wfChannel.postMessage({type:'workflow_closed'}));
 }
 api('board').then(data=>{
  ({board,available,catalog,paused}=data);officeLayouts=data.office_layouts||{};$('pause').textContent=paused?'恢复全部':'暂停全部';

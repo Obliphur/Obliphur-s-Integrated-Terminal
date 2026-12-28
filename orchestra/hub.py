@@ -6,7 +6,7 @@ import secrets
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from . import artifacts, board, areas, tasks, relations, planner, meetings, metrics, org_adjust, memories, office_scene
+from . import artifacts, board, areas, tasks, relations, planner, meetings, metrics, org_adjust, memories, office_scene, office_state
 from .board import require
 from .runtime import Job
 
@@ -28,7 +28,54 @@ class Hub:
         self.timers = self.read("timers", [])
         self.meeting_cancels = {}
         self.memory_running = set()
+        self.workflow_open = False
         self.stop = threading.Event()
+
+    def active_canvas(self, requested=""):
+        req_id = str(requested or "").strip()
+        if req_id in self.index:
+            return req_id, False
+        saved = str(self.read("office_global", {}).get("canvas") or "default")
+        resolved = saved if saved in self.index else "default"
+        return resolved, bool(req_id and req_id != resolved)
+
+    def _office_payload(self, key, fallback=False):
+        desk = self.desk(key)
+        state = office_state.load(desk.folder)
+        g = board.load(desk.folder)
+        with desk.tasks.open() as db:
+            unread = db.execute("SELECT count(*) FROM inbox WHERE seen=0").fetchone()[0]
+            done_count = db.execute("SELECT count(*) FROM tasks WHERE finished=1").fetchone()[0]
+            art_count = db.execute("SELECT count(*) FROM artifacts").fetchone()[0]
+        jobs = [dict(self.jobs[k].state if k in self.jobs else v) for k, v in desk.states.items()]
+        active_jobs = [j for j in jobs if not j.get("finished")]
+        need_confirm = sum(1 for j in active_jobs if j.get("status") in ("待确认", "等待授权"))
+        failed_jobs = sum(1 for j in jobs[-12:] if j.get("status") in ("失败", "已中断", "超时"))
+        rooms = [
+            dict(id=r["id"], name=r["name"], color=r.get("color", "jade"),
+                 busy=self._room_busy(desk, r["id"]), portal=r.get("portal", ""))
+            for r in g.get("rooms", []) if r.get("id") != "main"
+        ]
+        canvases = [dict(id=cid, name=cname, theme=board.load(self.desk(cid).folder).get("theme", "jade"))
+                    for cid, cname in self.index.items()]
+        return {
+            "canvas": key,
+            "canvas_name": self.index.get(key, "主画布"),
+            "fallback": fallback,
+            "state": state,
+            "board_revision": g.get("revision", 0),
+            "canvases": canvases,
+            "rooms": rooms,
+            "unread": unread,
+            "tasks_active": len(active_jobs),
+            "tasks_done": done_count,
+            "tasks_total": max(len(jobs), done_count + len(active_jobs)),
+            "attention": need_confirm,
+            "failed": failed_jobs,
+            "artifacts_count": art_count,
+            "workflow_open": bool(getattr(self, "workflow_open", False)),
+            "available_providers": list(self.main.available),
+        }
 
     def read(self, name, default):
         path = self.folder / (name+".json")
@@ -343,6 +390,14 @@ class Hub:
                     self.memory_running.discard(run_key)
         with self.lock:
             op = req["op"]
+            if op == "office_get":
+                key, fb = self.active_canvas(req.get("canvas"))
+                return self._office_payload(key, fb)
+            if op == "office_select_canvas":
+                target = str(req.get("target_canvas") or req.get("canvas") or "").strip()
+                require(target in self.index, "目标画布不存在")
+                self.store("office_global", {"canvas": target})
+                return self._office_payload(target, False)
             key = req.get("canvas","default")
             desk = self.desk(key)
             catalog = self.main.catalog
@@ -390,6 +445,9 @@ class Hub:
                 self.store('timers', self.timers)
                 del self.index[key]
                 self.store('index', self.index)
+                saved_global = self.read("office_global", {})
+                if saved_global.get("canvas") == key:
+                    self.store("office_global", {"canvas": "default"})
                 self.desks.pop(key, None)
                 target_dir = self.folder / key
                 if target_dir.exists():
@@ -768,6 +826,42 @@ class Hub:
                 return dict(data, catalog=catalog.view(), paused=desk.paused, office_layouts=layouts)
             if op=="office_layout":
                 return dict(layout=office_scene.office_layout(req.get("preset", "office"), desk.folder))
+            if op=="office_move":
+                patch = req.get("actor") if isinstance(req.get("actor"), dict) else req
+                return dict(state=office_state.update_actor(desk.folder, patch))
+            if op=="office_plan":
+                st = office_state.load(desk.folder)
+                layout = st["layout"]
+                start = req.get("start")
+                require(isinstance(start, (list, tuple)) and len(start) == 2, "无效起点")
+                sx, sy = float(start[0]), float(start[1])
+                if req.get("item_id"):
+                    item = next((i for i in layout["items"] if i["id"] == req["item_id"]), None)
+                    require(item is not None, "目标家具不存在")
+                    cands = office_state.approaches(layout, item)
+                    best_path, best_cand = [], None
+                    for cand in cands:
+                        p = office_state.route(layout, (sx, sy), (cand[0], cand[1]))
+                        if p and (not best_path or len(p) < len(best_path)):
+                            best_path, best_cand = p, cand
+                    return dict(path=best_path, approach=best_cand)
+                goal = req.get("goal")
+                require(isinstance(goal, (list, tuple)) and len(goal) == 2, "无效终点")
+                return dict(path=office_state.route(layout, (sx, sy), (float(goal[0]), float(goal[1]))))
+            if op=="office_prefs":
+                return dict(state=office_state.update_prefs(desk.folder, req))
+            if op=="office_move_item":
+                return dict(state=office_state.move_item(desk.folder, req["id"], req["x"], req["y"], req.get("rot")))
+            if op=="office_reset":
+                return dict(state=office_state.reset_default(desk.folder))
+            if op=="office_docs":
+                with desk.tasks.open() as db:
+                    rows = db.execute(
+                        "SELECT id,task,room,name,kind,version,status,content,stamp FROM artifacts ORDER BY stamp DESC LIMIT 40"
+                    ).fetchall()
+                docs = [dict(id=r[0], task=r[1], room=r[2], name=r[3], kind=r[4], version=r[5],
+                             status=r[6], content=r[7][:400000], stamp=r[8]) for r in rows]
+                return dict(docs=docs)
             if op=="copy_room":
                 graph = board.load(desk.folder)
                 require(req["revision"]==graph["revision"],"请刷新画布")

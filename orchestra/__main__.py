@@ -202,18 +202,30 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", (mime if page else "application/json") + "; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; "
-                         "style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+                         "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
 
     def do_GET(self):
         from . import office_scene
-        files = {"/": ("index.html", "text/html"), "/board.css": ("board.css", "text/css"),
-                 "/board.js": ("board.js", "text/javascript"), "/studio.js": ("studio.js", "text/javascript"),
-                 "/reader.js": ("reader.js", "text/javascript"), "/areas.js": ("areas.js", "text/javascript")}
+        files = {
+            "/": ("office.html", "text/html"),
+            "/office.css": ("office.css", "text/css"),
+            "/office.js": ("office.js", "text/javascript"),
+            "/workflow": ("index.html", "text/html"),
+            "/board.css": ("board.css", "text/css"),
+            "/board.js": ("board.js", "text/javascript"),
+            "/studio.js": ("studio.js", "text/javascript"),
+            "/reader.js": ("reader.js", "text/javascript"),
+            "/areas.js": ("areas.js", "text/javascript"),
+        }
         if self.headers.get("Host") != self.server.host:
             return self.reply(404, {})
+        if self.path == "/urban_scene.css":
+            return self.reply(200, office_scene.urban_css_bundle().encode("utf-8"), "text/css")
+        if self.path == "/urban_scene.js":
+            return self.reply(200, office_scene.urban_js_bundle().encode("utf-8"), "text/javascript")
         if self.path == "/office_scene.css":
             return self.reply(200, office_scene.css_bundle().encode("utf-8"), "text/css")
         if self.path == "/office_scene.js":
@@ -223,6 +235,13 @@ class Handler(BaseHTTPRequestHandler):
         name, mime = files[self.path]
         raw = Path(__file__).with_name(name).read_bytes()
         if self.path == "/":
+            text = raw.decode("utf-8").replace(
+                '<link rel="stylesheet" href="/office.css">',
+                '<link rel="stylesheet" href="/office.css"><link rel="stylesheet" href="/urban_scene.css">'
+                '<script defer src="/urban_scene.js"></script><script defer src="/reader.js"></script>',
+            )
+            raw = text.encode("utf-8")
+        elif self.path == "/workflow":
             text = raw.decode("utf-8").replace(
                 '<link rel="stylesheet" href="/board.css">',
                 '<link rel="stylesheet" href="/board.css"><link rel="stylesheet" href="/office_scene.css"><script defer src="/office_scene.js"></script>',

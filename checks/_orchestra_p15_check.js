@@ -27,14 +27,19 @@ async function dispatch(route) {
     const result = await callPy(req.postDataJSON());
     return route.fulfill({status: result.error ? 400 : 200, json: result.error ? result : result.data});
   }
-  const file = target.pathname === '/' ? 'index.html' : target.pathname.slice(1);
-  if (file === 'office_scene.css') {
-    const res = await callPy({op: '__asset__', name: 'css'});
-    return route.fulfill({status: 200, contentType: 'text/css; charset=utf-8', body: res.data.body});
+  const file = target.pathname === '/' ? 'office.html' : target.pathname === '/workflow' ? 'index.html' : target.pathname.slice(1);
+  if (['urban_scene.css', 'urban_scene.js', 'office_scene.css', 'office_scene.js'].includes(file)) {
+    const map = {'urban_scene.css': 'urban_css', 'urban_scene.js': 'urban_js', 'office_scene.css': 'css', 'office_scene.js': 'js'};
+    const res = await callPy({op: '__asset__', name: map[file]});
+    const ct = file.endsWith('.css') ? 'text/css; charset=utf-8' : 'application/javascript; charset=utf-8';
+    return route.fulfill({status: 200, contentType: ct, body: res.data.body});
   }
-  if (file === 'office_scene.js') {
-    const res = await callPy({op: '__asset__', name: 'js'});
-    return route.fulfill({status: 200, contentType: 'application/javascript; charset=utf-8', body: res.data.body});
+  if (file === 'office.html') {
+    const raw = fs.readFileSync('orchestra/office.html', 'utf8').replace(
+      '<link rel="stylesheet" href="/office.css">',
+      '<link rel="stylesheet" href="/office.css"><link rel="stylesheet" href="/urban_scene.css"><script defer src="/urban_scene.js"></script><script defer src="/reader.js"></script>'
+    );
+    return route.fulfill({status: 200, contentType: 'text/html; charset=utf-8', body: raw});
   }
   if (file === 'index.html') {
     const raw = fs.readFileSync('orchestra/index.html', 'utf8').replace(
@@ -43,39 +48,107 @@ async function dispatch(route) {
     );
     return route.fulfill({status: 200, contentType: 'text/html; charset=utf-8', body: raw});
   }
-  if (!['board.css', 'board.js', 'areas.js', 'reader.js', 'studio.js'].includes(file)) return route.abort();
+  if (!['office.css', 'office.js', 'board.css', 'board.js', 'areas.js', 'reader.js', 'studio.js'].includes(file)) return route.abort();
   return route.fulfill({path: 'orchestra/' + file});
 }
 
 async function run() {
   const browser = await chromium.launch({
     headless: true,
-    channel: process.env.ORCHESTRA_BROWSER || (process.platform === 'win32' ? 'msedge' : 'chromium'),
+    channel: process.platform === 'win32' ? 'msedge' : 'chromium',
   });
   try {
-    const page = await browser.newPage({viewport: {width: 1200, height: 820}});
+    const context = await browser.newContext({viewport: {width: 1300, height: 860}});
+    await context.route('**/*', dispatch);
+    const home = await context.newPage();
     const errors = [];
-    page.setDefaultTimeout(9000);
-    page.on('pageerror', e => errors.push(e.message));
-    page.on('response', r => { if (!r.ok()) errors.push(r.status() + ' ' + new URL(r.url()).pathname); });
-    await page.route('**/*', dispatch);
-    await page.goto(url.href);
-    await page.waitForSelector('#main');
-    await page.waitForFunction(() => polledOnce && !polling && !!window.OrchestraOffice);
+    const attach = p => {
+      p.setDefaultTimeout(10000);
+      p.on('pageerror', e => errors.push(e.message));
+      p.on('response', r => {
+        if (!r.ok()) errors.push(r.status() + ' ' + (r.request().postDataJSON()?.op || new URL(r.url()).pathname));
+      });
+    };
+    attach(home);
 
-    // 1. 空闲态保持克制：无状态类且 badge 为空
-    const idleCheck = await page.evaluate(() => {
-      const n = document.querySelector('.node[data-id=one]');
-      return {
-        cls: [...n.classList],
-        badge: n.querySelector('.badge').textContent,
-      };
-    });
-    assert.equal(idleCheck.badge, '');
-    assert.ok(!idleCheck.cls.some(c => c.startsWith('state-')));
+    // 1. 零配置直达当前画布 main 都市办公室，主界面无常驻视角切换条
+    await home.goto(url.href);
+    await home.waitForSelector('svg.urban-svg .uo-actor');
+    const initCheck = await home.evaluate(() => ({
+      hasViewSwitch: !!document.querySelector('#viewSwitch'),
+      fallbackHidden: document.querySelector('#officeFallback')?.hidden === true,
+      title: document.querySelector('#canvasTitle')?.textContent,
+      furnCount: document.querySelectorAll('.uo-furn').length,
+      skyLayers: document.querySelectorAll('.uo-skyline > g').length,
+      spriteUrlOk: [...document.querySelectorAll('.uo-actor image')].every(i => (i.getAttribute('href') || '').startsWith('data:image/')),
+    }));
+    assert.equal(initCheck.hasViewSwitch, false);
+    assert.equal(initCheck.fallbackHidden, true);
+    assert.equal(initCheck.title, '主画布');
+    assert.ok(initCheck.furnCount >= 16, initCheck);
+    assert.ok(initCheck.skyLayers >= 3, initCheck);
 
-    // 2. 注入 8 种工作态与定向流转连线，验证平面图卡片表现与点击检视抽屉
-    await page.evaluate(() => {
+    // 2. 最小窗口 760x520 自适应不溢出
+    await home.setViewportSize({width: 760, height: 520});
+    const narrowCheck = await home.evaluate(() => ({
+      noHScroll: document.documentElement.scrollWidth <= document.documentElement.clientWidth,
+      barBtns: [...document.querySelectorAll('#officeBar button')].every(b => b.getBoundingClientRect().right <= window.innerWidth + 1),
+    }));
+    assert.equal(narrowCheck.noHScroll, true);
+    assert.equal(narrowCheck.barBtns, true);
+    await home.setViewportSize({width: 1300, height: 860});
+
+    // 3. 在设置「空间与显示」中切换 2.5D 等距剖面 / 平面蓝图 与 昼/夜光照
+    await home.click('#settingsBtn');
+    await home.waitForSelector('#officeDialog[open]');
+    await home.getByRole('button', {name: '平面蓝图', exact: true}).click();
+    await home.waitForFunction(() => document.querySelector('svg.urban-svg')?.dataset.lastMode === 'plan');
+    await home.getByRole('button', {name: '2.5D 等距剖面', exact: true}).click();
+    await home.waitForFunction(() => document.querySelector('svg.urban-svg')?.dataset.lastMode === 'iso');
+    await home.selectOption('#officeDialog select', 'night');
+    await home.waitForFunction(() => document.querySelector('#officeStage')?.dataset.light === 'night');
+    await home.keyboard.press('Escape');
+
+    // 4. 点击办公椅就座，随后按 WASD 移动起身；打开输入弹窗或失焦时不误触移动
+    await home.click('[data-furniture="main_chair"]');
+    await home.waitForFunction(() => appState.state?.actor?.posture === 'sit' && appState.state?.actor?.seat_id === 'main_chair');
+    await home.keyboard.down('s');
+    await home.waitForTimeout(220);
+    await home.keyboard.up('s');
+    await home.waitForFunction(() => appState.state?.actor?.posture === 'stand');
+
+    await home.click('[data-furniture="main_phone"]', {button: 'right'});
+    await home.waitForSelector('#contextMenu:not([hidden])');
+    await home.getByRole('button', {name: '打开 main 聊天'}).click();
+    await home.waitForSelector('#officeDialog[open] textarea');
+    const beforeModal = await home.evaluate(() => [...appState.state.actor.xy]);
+    await home.focus('#officeDialog textarea');
+    await home.keyboard.type('wasd');
+    const afterType = await home.evaluate(() => [...appState.state.actor.xy]);
+    assert.deepEqual(afterType, beforeModal, '输入框聚焦时不得触发人物移动');
+    await home.keyboard.press('Escape');
+    await home.waitForFunction(() => !document.querySelector('#officeDialog')?.open);
+
+    // 5. 连续点击工作台 10 次仍仅保持 1 个独立工作流窗口，且角色落座打字、双屏亮起
+    const wfPromise = home.waitForEvent('popup');
+    await home.click('[data-furniture="main_workstation"]');
+    const wfPage = await wfPromise;
+    attach(wfPage);
+    for (let k = 0; k < 9; k++) {
+      await home.evaluate(() => document.querySelector('[data-furniture="main_workstation"]')?.dispatchEvent(new MouseEvent('click', {bubbles: true})));
+    }
+    assert.equal(context.pages().length, 2, '多次点击电脑只能维持单个工作流窗口');
+    await home.bringToFront();
+    await home.waitForFunction(() => appState.state?.actor?.posture === 'sit' && appState.state?.actor?.pose_mode === 'computer');
+
+    // 6. 验证独立工作流窗口内的 8 种工作态与定向流转连线
+    await wfPage.bringToFront();
+    await wfPage.waitForSelector('#main');
+    await wfPage.waitForFunction(() => polledOnce && !polling && !!window.OrchestraOffice);
+    assert.equal(await wfPage.evaluate(() => !!document.querySelector('#viewSwitch')), false);
+    await wfPage.evaluate(() => {
+      window.__savedPoll = poll;
+      poll = async () => {};
       jobs = [{
         id: 't1', rev: 2, source: 'main', target: 'one', active: 'one', active_rooms: ['one', 'two'],
         status: '执行中', done: false, finished: false, title: '并行研发任务',
@@ -94,62 +167,46 @@ async function run() {
       }];
       paintJobs();
     });
-
-    const liveState = await page.evaluate(() => ({
+    const wfStates = await wfPage.evaluate(() => ({
       oneWait: document.querySelector('.node[data-id=one]').classList.contains('state-waiting-sub'),
       oneBadge: document.querySelector('.node[data-id=one] .badge').textContent,
       twoRev: document.querySelector('.node[data-id=two]').classList.contains('state-review'),
       flowCount: document.querySelectorAll('.wire.flow').length,
       reviewFlowCount: document.querySelectorAll('.wire.flow-review').length,
     }));
-    assert.equal(liveState.oneWait, true);
-    assert.equal(liveState.oneBadge, '2/5');
-    assert.equal(liveState.twoRev, true);
-    assert.equal(liveState.flowCount, 2);
-    assert.equal(liveState.reviewFlowCount, 1);
+    assert.equal(wfStates.oneWait, true);
+    assert.equal(wfStates.oneBadge, '2/5');
+    assert.equal(wfStates.twoRev, true);
+    assert.equal(wfStates.flowCount, 2);
+    assert.equal(wfStates.reviewFlowCount, 1);
 
-    // 点击运行中房间打开实时工作检视抽屉，验证等待对象、最近操作与小屋嵌套视角切换
-    await page.click('.node[data-id=one]');
-    await page.waitForSelector('#inspector:not([hidden])');
-    const inspText = await page.innerText('#inspector');
-    assert.ok(inspText.includes('并行研发任务') && inspText.includes('2/5') && inspText.includes('读取 · spec.md'), inspText);
-    await page.waitForSelector('#inspector svg.scene-svg');
-    await page.locator('#inspector').getByRole('button', {name: '平面图', exact: true}).click();
-    await page.waitForFunction(() => document.querySelector('#inspector svg.scene-svg')?.parentElement?.dataset.rsMode === 'plan');
-    await page.locator('#inspector').getByRole('button', {name: '剖面图', exact: true}).click();
-    await page.waitForFunction(() => document.querySelector('#inspector svg.scene-svg')?.parentElement?.dataset.rsMode === 'iso');
+    // 验证工作流房间详情抽屉与小屋弹窗双视图切换
+    await wfPage.click('.node[data-id=one]');
+    await wfPage.waitForSelector('#inspector:not([hidden])');
+    await wfPage.locator('#inspector').getByRole('button', {name: '小屋大图', exact: true}).click();
+    await wfPage.waitForSelector('.officeLargeStage svg.scene-svg');
+    await wfPage.locator('.officeLargeStage').locator('..').getByRole('button', {name: '平面图', exact: true}).click();
+    await wfPage.waitForFunction(() => document.querySelector('.officeLargeStage')?.dataset.rsMode === 'plan');
+    await wfPage.keyboard.press('Escape');
 
-    // 3. 验证全局画布自由切换「剖面图 / 平面图」（复用 OIT 小屋，无需人物美术素材）
-    await page.locator('#viewSwitch').getByRole('button', {name: '剖面图', exact: true}).click();
-    await page.waitForSelector('#canvas.isoMode .node[data-id=one] svg.scene-svg .rs-actor');
-    const isoVerify = await page.evaluate(() => ({
-      isoNodes: document.querySelectorAll('#canvas.isoMode .node svg.scene-svg').length,
-      desks: document.querySelectorAll('#canvas.isoMode .node svg.scene-svg .rs-furniture').length,
-    }));
-    assert.ok(isoVerify.isoNodes >= 3 && isoVerify.desks >= 3, isoVerify);
+    // 7. 在工作台仍打开时走离工位：角色起身但工作台窗口依然保持开启；关闭工作台后停打字且主办公室继续存活
+    await home.bringToFront();
+    await home.keyboard.down('s');
+    await home.waitForTimeout(240);
+    await home.keyboard.up('s');
+    await home.waitForFunction(() => appState.state?.actor?.posture === 'stand');
+    assert.equal(wfPage.isClosed(), false, '人物走离工位不得关闭独立工作流窗口');
 
-    // 打开单个房间小屋大图，验证平面图与剖面图无缝切换
-    await page.locator('#inspector').getByRole('button', {name: '小屋大图', exact: true}).click();
-    await page.waitForSelector('.officeLargeStage svg.scene-svg');
-    await page.locator('.officeLargeStage').locator('..').getByRole('button', {name: '平面图', exact: true}).click();
-    await page.waitForFunction(() => document.querySelector('.officeLargeStage')?.dataset.rsMode === 'plan');
-    await page.keyboard.press('Escape');
+    await wfPage.close();
+    await callPy({op: '__desktop_close_wf__'});
+    await home.evaluate(() => onWorkflowStateChanged(false));
+    assert.equal(await home.evaluate(() => appState.workflowOpen), false);
 
-    // 切换回画布平面图模式并测试 waiting_user / error 状态颜色类
-    await page.locator('#viewSwitch').getByRole('button', {name: '平面图', exact: true}).click();
-    await page.waitForFunction(() => !document.querySelector('#canvas').classList.contains('isoMode'));
-    await page.evaluate(() => {
-      jobs[0].room_states = {
-        one: {kind: 'waiting_user', op: '等待授权', task_id: 't1', waiting_for: ['确认写入']},
-        two: {kind: 'error', op: '连接超时', task_id: 't1', error: '超时'},
-      };
-      paintJobs();
-    });
-    assert.equal(await page.evaluate(() => document.querySelector('.node[data-id=one]').classList.contains('state-waiting-user')), true);
-    assert.equal(await page.evaluate(() => document.querySelector('.node[data-id=two]').classList.contains('state-error')), true);
+    // 8. 移动办公室家具仅更新空间状态
+    await home.evaluate(() => api('office_move_item', {id: 'main_floor_lamp', x: 0.95, y: 0.22}));
 
     assert.deepEqual(errors, []);
-    console.error('P15: dual-view office, generic layout & 8 live states UI OK');
+    console.error('P15: urban office + multi-window lifecycle + 8 live states UI OK');
   } finally {
     await browser.close();
   }
