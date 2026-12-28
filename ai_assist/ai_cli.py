@@ -101,7 +101,14 @@ _PS_CLI_BRIDGE = (
     "$psi.UseShellExecute=$false;"
     "$psi.CreateNoWindow=$true;"
     "if($env:OIT_CLI_CWD){$psi.WorkingDirectory=$env:OIT_CLI_CWD};"
+    "if($env:OIT_CLI_CAPTURE -eq '1'){"
+    "$psi.RedirectStandardOutput=$true;$psi.RedirectStandardError=$true;"
+    "$psi.StandardOutputEncoding=[Text.Encoding]::UTF8;$psi.StandardErrorEncoding=[Text.Encoding]::UTF8;"
+    "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)};"
     "$pr=[System.Diagnostics.Process]::Start($psi);"
+    "if($psi.RedirectStandardOutput){"
+    "$outTask=$pr.StandardOutput.ReadToEndAsync();$errTask=$pr.StandardError.ReadToEndAsync();"
+    "[Console]::Out.Write($outTask.Result);[Console]::Error.Write($errTask.Result)};"
     "$pr.WaitForExit();"
     "exit $pr.ExitCode"
 )
@@ -221,6 +228,7 @@ def _run_cli(args: list[str], **run_kwargs):
         if os.name != "nt" or getattr(exc, "winerror", None) != 649:
             raise
         env = dict(run_kwargs.get("env") or os.environ)
+        env["OIT_CLI_CAPTURE"] = "1" if os.path.splitext(os.path.basename(args[0]))[0].lower()=="agy" else "0"
         env["OIT_CLI_EXE"] = args[0]
         env["OIT_CLI_ARGS"] = subprocess.list2cmdline(args[1:])
         cwd = run_kwargs.get("cwd")
@@ -538,6 +546,48 @@ def _parse_codex_events(raw: str) -> tuple[bool, list[str], str, dict, str]:
     return saw_event, final_texts, thread_id, turn_usage, error_msg
 
 
+def _agy_output(stdout, stderr):
+    """兼容单条结果、事件序列和带前置日志的输出，只提取终态答复。"""
+    raw = stdout.strip().lstrip("\ufeff").strip()
+    if not raw:
+        if _AUTH_ERROR_RE.search(stderr):
+            raise AIError("auth", "Antigravity 尚未登录，请在终端完成登录。")
+        if re.search(r"unknown (flag|option)|unrecognized argument", stderr, re.I):
+            raise AIError("config", "Antigravity 不支持当前参数，请核对 agy CLI 版本。")
+        raise AIError("format", "Antigravity 进程已退出但标准输出为空，请检查是否选择了支持 -p 的 agy CLI 并测试连接。")
+    try:
+        value = json.loads(raw, strict=False)
+    except ValueError:
+        events = []
+        for line in raw.splitlines():
+            if line.lstrip().startswith("{"):
+                try:
+                    events.append(json.loads(line))
+                except ValueError:
+                    continue
+        if not events:
+            if raw.startswith(("{","[")) or _BAD_STDOUT_RE.search(raw):
+                raise AIError("format", "Antigravity 输出不完整或 JSON 格式异常。")
+            return {"response":raw}
+        value=events
+    if isinstance(value,str):
+        return {"response":value}
+    if isinstance(value,list) and len(value)==1 and isinstance(value[0],str):
+        return {"response":value[0]}
+    for event in reversed(value if isinstance(value,list) else [value]):
+        if not isinstance(event,dict):
+            continue
+        if event.get("event")=="result" and isinstance(event.get("result"),dict):
+            return event["result"]
+        if event.get("event") and not event.get("error"):
+            continue
+        if any(k in event for k in ("error","is_error","status","response","result","text","message","content")):
+            return event
+        if any(k in event for k in ("reply","confirm","silent","tool","tools")):
+            return {"response":json.dumps(event,ensure_ascii=False)}
+    raise AIError("format","Antigravity 未返回最终答复（"+type(value).__name__+"），请检查 CLI 版本和输出格式。")
+
+
 def _error(profile: dict, text: str) -> AIError:
     msg = (text or "").strip().replace("\x00", "")
     if _AUTH_ERROR_RE.search(msg):
@@ -712,7 +762,10 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
     raw = (proc.stdout or "").strip()
     data = None
     try:
-        data = json.loads(raw)
+        data = _agy_output(raw, proc.stderr or "") if is_antigravity else json.loads(raw)
+    except AIError:
+        _log_cli("失败")
+        raise
     except (TypeError, ValueError):
         if is_codex:
             saw_event, texts, thread_id, turn_usage, err_msg = _parse_codex_events(raw)
@@ -763,7 +816,7 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
         _log_cli("失败", data.get("usage"))
         raise AIError("format", f"{_label(profile)} 没有返回内容.")
     _log_cli(cli_outcome, data.get("usage"))
-    new_id = str(data.get("session_id") or data.get("sessionId") or data.get("conversation_id")
+    new_id = str(data.get("session_id") or data.get("sessionId") or data.get("conversation_id") or data.get("conversationId")
                  or data.get("thread_id") or data.get("threadId") or sid or "")
     if has_store and new_id:
         store[key] = {"id": new_id, "sig": sig, "model": model_name, "updated": int(time.time())}

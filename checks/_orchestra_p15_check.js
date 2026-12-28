@@ -115,6 +115,9 @@ async function run() {
     await switchOutfit('my_home:preset_knight_daily');
     assert.ok(await sprite() !== initialSprite, '站立换装后应立即更换角色素材');
     assert.ok(initCheck.skyLayers >= 3, initCheck);
+    await home.click('#attentionBtn');
+    await home.locator('#officeDialog').getByRole('button',{name:'清空全员上下文',exact:true}).waitFor();
+    await home.keyboard.press('Escape');
 
     // 2. 最小窗口 760x520 自适应不溢出
     await home.setViewportSize({width: 760, height: 520});

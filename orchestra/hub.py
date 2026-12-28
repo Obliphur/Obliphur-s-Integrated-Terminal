@@ -245,6 +245,17 @@ class Hub:
                     n.pop('pending',None)
                     n['steps'].append('用户已核实操作完成，禁止重复：'+t['effect'])
                 t.pop('effect')
+            # 兼容旧版本把受阻子任务留在等待列表中的快照。保留成功分支和已落账步骤。
+            batch=set(n.get('waiting_batch',[]))
+            for child in t['nodes']:
+                if child['id'] not in batch or child['state'] not in ('受阻','失败','已中断'):
+                    continue
+                batch.update(child.get('waiting_batch',[]))
+                child.update(state='待处理',output='')
+                for field in ('blocked','error','finished_at','recent_turns','pending_wait'):
+                    child.pop(field,None)
+                if req.get('rebuild'):
+                    child.update(rebuild=True,images_sent=False)
             if req.get('backup'):
                 require(not n.get('pending'),'请先处理未完成的工具操作')
                 room=next(r for r in board.load(desk.folder)['rooms'] if r['id']==n['target'])
@@ -375,10 +386,13 @@ class Hub:
     def _clear_canvas_history(self, desk, key, req):
         """只处理当前画布的会话文件，包括旧路由、员工间消息和仅含摘要的会话。"""
         with desk.lock:
-            require(not desk.busy and not any(not state.get("finished") for state in desk.states.values()),
+            context_only = req['op']=='clear_canvas_context'
+            require(not desk.busy and not any(not state.get("finished") and not
+                    (context_only and state.get('status') in ('失败','已中断'))
+                    for state in desk.states.values()),
                     "当前画布还有未结束的任务，请先完成或取消")
             require(not any(cid == key for cid, _ in self.memory_running), "正在整理员工记忆，请稍后重试")
-            digest = hashlib.sha256(key.encode())
+            digest = hashlib.sha256((key+'|'+req['op']).encode())
             sessions = {}
             count = skipped = 0
             for path in sorted(desk.folder.glob("*.json")):
@@ -394,6 +408,9 @@ class Hub:
                 if not isinstance(chat, dict) or chat.get("id") != ident or not isinstance(chat.get("history"), list):
                     skipped += 1
                     continue
+                if context_only and not (chat.get('sid') or chat.get('store') or chat.get('summary')
+                        or chat.get('cut')!=len(chat['history']) or any(t.get('pending') for t in chat['history'] if isinstance(t,dict))):
+                    continue
                 count += len(chat["history"])
                 digest.update(ident.encode())
                 digest.update(hashlib.sha256(data).digest())
@@ -407,12 +424,25 @@ class Hub:
             removed = []
             try:
                 for path in sessions:
-                    path.unlink()
+                    if context_only:
+                        chat=json.loads(sessions[path])
+                        chat.pop('sid',None)
+                        chat.pop('store',None)
+                        chat.update(cut=len(chat['history']),summary='')
+                        for entry in chat['history']:
+                            if isinstance(entry,dict):
+                                entry.pop('pending',None)
+                        desk.save(chat)
+                    else:
+                        path.unlink()
                     removed.append(path)
-            except OSError:
+            except (OSError,ValueError):
                 for path in removed:
-                    with path.open("xb") as restore:
-                        restore.write(sessions[path])
+                    if context_only:
+                        desk.save(json.loads(sessions[path]))
+                    else:
+                        with path.open("xb") as restore:
+                            restore.write(sessions[path])
                 raise
             return info
 
@@ -934,7 +964,7 @@ class Hub:
                             if req["target"] in (t.get("source", c.get("source")), t.get("target", c.get("target"))):
                                 logs.append(dict(t,name=c.get("room_name","")))
                 return sorted(logs,key=lambda t:t.get("timestamp",0))[-150:]
-            if op == "clear_canvas_history":
+            if op in ("clear_canvas_history","clear_canvas_context"):
                 return self._clear_canvas_history(desk, key, req)
             if op == "clear_history":
                 require(req.get("source") == "main", "只允许清空主管的会话")

@@ -503,6 +503,13 @@ class Job:
                     and all(dep in done_map for dep in (c.get('depends_on') or []))
                 ]
                 if not ready:
+                    # 受阻分支不能作为下游输入，先完成无关分支，再报告真实阻塞原因。
+                    blocked = [c for c in nodes if c['state']=='受阻']
+                    if blocked:
+                        reasons = [self._room_name(c['target'])+'：'+
+                                   (c.get('error') or c.get('output') or '未返回结果').removeprefix('下属受阻，请上级决定：')[:180]
+                                   for c in blocked]
+                        raise RuntimeError('并行任务受阻，重试将保留已完成分支。'+'；'.join(reasons))
                     require(len(done_map) == len(nodes), '依赖任务未完成，无法汇总')
                     break
                 for c in ready:
@@ -545,7 +552,8 @@ class Job:
                 self.wait(status, text)
             failed = next((c for c in nodes if c['state'] in ('失败', '已中断')), None)
             if failed and not (parent.get('coordinator') and self.t.get('required_rooms') and not self.cancel.is_set()):
-                self.t['current'] = failed['id']
+                if not self._in_branch():
+                    self.t['current'] = failed['id']
                 raise RuntimeError(failed.get('error') or '并行子任务执行失败')
             summary = json.dumps([
                 dict(id=c.get('alias') or c['id'], target=c['target'], room=self._room_name(c['target']),

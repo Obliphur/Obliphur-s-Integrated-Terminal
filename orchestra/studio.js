@@ -582,6 +582,8 @@ function openPanel(id){
    ['验收条件'+(criterion?' · 已设置':''),async()=>{const next=await uiPrompt('填写验收条件（留空取消）',criterion,{title:'验收条件',maxLength:2000});if(next!==null)criterion=next.trim().slice(0,2000)}],
    ['本次预算与优先级'+(Object.keys(budget).length?' · 已设置':''),()=>editTaskResources(budget,value=>budget=value)],
    [reset?'撤销重建':'下次重建上下文',()=>{reset=!reset;act('ctx').textContent=reset?'待重建':'上下文'}]];
+  if(id==='main')actions.push(['清空全员上下文',()=>TaskCenter.clearContext(canvasId,
+    msg=>uiConfirm(msg,{title:'清空全员上下文',ok:'确认清空',danger:true}))]);
   if(chosen.size===1){
    const target=[...chosen][0];
    actions.push(['压缩或清空上下文',async()=>{
@@ -1268,7 +1270,6 @@ async function taskDetail(id){
    relBox.append(line);body.append(relBox)
   }
   if(criterion)body.append(el('pre','验收条件：'+criterion));
-  if(state.error||state.question)body.append(el('pre',state.question||state.error,'job'));
   const depth=new Map();
   for(const n of nodes){
    const d=el('div','','job'),level=(depth.get(n.parent)??-1)+1;depth.set(n.id,level);

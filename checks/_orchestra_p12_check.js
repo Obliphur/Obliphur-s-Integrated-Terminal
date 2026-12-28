@@ -158,6 +158,11 @@ async function interactions(page) {
   await reader.getByText('原文').click();
   assert.equal(await reader.locator('.raw').textContent(),md);
   await reader.close();
+  await page.click('.panel [data-act=ctx]');
+  await click('清空全员上下文');
+  await page.locator('.modalPrompt').getByText('确认清空').click();
+  await page.waitForFunction(async()=> (await api('clear_canvas_context')).sessions===0);
+  assert.equal(await page.evaluate(async()=> (await api('list')).rows.length),1);
   const clear=page.locator('.panel [data-act=clear]');
   await clear.click();
   await page.locator('.modalPrompt').getByText('取消').click();

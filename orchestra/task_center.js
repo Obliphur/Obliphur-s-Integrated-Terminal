@@ -3,8 +3,17 @@ const TaskCenter = (() => {
  function group(j){
   return j.finished ? 2 : j.approval || j.question || (j.done && j.status!=='冷却重试中') ? 0 : 1;
  }
+ async function clearContext(canvas,confirmAction){
+  const info=await api('clear_canvas_context',{canvas});
+  if(!info.sessions)return notify(info.skipped?'有无法识别的会话，已跳过':'当前画布没有可清空的上下文');
+  const message='清空画布「'+info.canvas+'」全员的 '+info.sessions+' 个会话上下文？将重置模型续接和摘要，保留聊天记录、任务进度和长期记忆。'+(info.skipped?'另有 '+info.skipped+' 个文件无法识别，将保留。':'');
+  if(!await confirmAction(message))return;
+  await api('clear_canvas_context',{canvas,stamp:info.stamp});
+  notify('已清空全员上下文')
+ }
  function controls(host, rows, before, refresh, confirmAction, canvas){
   const bar=el('div','','bar');
+  bar.append(button('清空全员上下文',()=>clearContext(canvas,confirmAction)));
   const run=async(op,msg,data)=>{
    if(!await confirmAction(msg))return;
    const res=await api(op,{canvas,confirmed:true,...data});
@@ -40,5 +49,5 @@ const TaskCenter = (() => {
   archive.ontoggle=()=>{if(archive.open)load()};
   host.append(bar,archive)
  }
- return {group,controls}
+ return {group,controls,clearContext}
 })();
