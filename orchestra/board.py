@@ -28,8 +28,8 @@ def validate(board):
     areas.validate(board.get("areas", []))
     rooms, profiles, edges = board["rooms"], board["profiles"], board["edges"]
     require(len(rooms) <= 150 and len(profiles) <= 80 and len(edges) <= 600, "画布容量已满")
-    require(isinstance(board.get("rounds",8),int) and 1<=board.get("rounds",8)<=30)
-    require(isinstance(board.get("seconds",600),int) and 30<=board.get("seconds",600)<=1800)
+    require(isinstance(board.get("rounds",0),int) and board.get("rounds",0)>=0)
+    require(isinstance(board.get("seconds",600),int) and 30<=board.get("seconds",600)<=86400)
     for rows in (rooms, profiles):
         require(len({r["id"] for r in rows}) == len(rows))
         require(len({r["name"].strip().casefold() for r in rows}) == len(rows), "名称重复")

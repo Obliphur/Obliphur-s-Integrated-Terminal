@@ -136,10 +136,11 @@ class Hub:
                 n.update(rebuild=True,images_sent=False)
             if req.get('renew') is True:
                 g=board.load(desk.folder)
-                t['limit']=t['calls']+g.get('rounds',8)
+                if t.get('limit'):
+                    t['limit']=t['calls']+g.get('rounds',8)
                 t['seconds']=g.get('seconds',600)
-                t['events'].append('用户批准追加一轮预算')
-            require(t['calls']<t['limit'] and t['seconds']>0,'剩余预算不足')
+                t['events'].append('用户已延长任务时长')
+            require((not t.get('limit') or t['calls']<t['limit']) and t['seconds']>0,'剩余时长不足')
         tl=None
         if op=='respond':
             tl=[(n['target'],'main','user_responded','主房间答复：'+req['message'].strip()[:120],n['id'])]

@@ -31,7 +31,7 @@ function roomSettings(r){
  roomMounts(r);$('remembered').replaceChildren();
  api('notes',{target:r.id}).then(({text})=>{
   if(text&&editing===r.id)$('remembered').replaceChildren(el('pre',text),button('清除已存记忆',async()=>{
-   if(confirm('清除已审批保存的记忆？')){await api('notes',{target:r.id,clear:true});$('remembered').replaceChildren()}
+   if(await uiConfirm('清除已审批保存的记忆？',{title:'清除记忆',ok:'清除',danger:true})){await api('notes',{target:r.id,clear:true});$('remembered').replaceChildren()}
   }))
  }).catch(fail)
 }
@@ -72,11 +72,12 @@ async function activity(r){
  if(!body.children.length)body.textContent='暂无记录'
 }
 async function duplicate(r){
- const name=prompt('副本名称',r.name+' 副本');if(!name)return;
- const history=confirm('同时复制连接和当前上下文？取消则只复制属性。');
- if(!history){await commit(g=>g.rooms.push({...r,id:uid(),name,x:r.x+44,y:r.y+110,overrides:{}}));return}
+ const name=await uiPrompt('输入新房间名称',r.name+' 副本',{title:'复制房间',maxLength:40});if(!name||!name.trim())return;
+ const trimmed=name.trim();
+ const history=await uiConfirm('同时复制连接和当前上下文？点击“仅属性”则只复制房间属性。',{title:'复制方式',ok:'复制连接与上下文',cancel:'仅属性'});
+ if(!history){await commit(g=>g.rooms.push({...r,id:uid(),name:trimmed,x:r.x+44,y:r.y+110,overrides:{}}));return}
  try{
-  const old=board;board=await api('copy_room',{target:r.id,name,history,revision:board.revision});
+  const old=board;board=await api('copy_room',{target:r.id,name:trimmed,history,revision:board.revision});
   undo.push(old);redo.length=0;draw();for(const w of windows.values())w.refresh()
  }catch(e){fail(e)}
 }
@@ -164,12 +165,12 @@ $('profileForm').onsubmit=async e=>{
  }catch(e){fail(e)}
 };
 $('removeProfile').onclick=async()=>{
- if(!confirm('删除这份配置？共享配置会同步从 OIT 删除。'))return;
+ if(!await uiConfirm('删除这份配置？共享配置会同步从 OIT 删除。',{title:'删除配置',ok:'删除',danger:true}))return;
  if(profile(profileId)?.preset){saveConfig(true).catch(fail);return}
  if(await commit(g=>g.profiles=g.profiles.filter(p=>p.id!==profileId)))editProfile('')
 };
 $('probe').onclick=async()=>{
- if(!confirm('使用已保存配置发送一次测试请求？'))return;
+ if(!await uiConfirm('使用已保存配置发送一次测试请求？',{title:'测试连接',ok:'发送测试'}))return;
  try{await api('probe',{ref:profileId});notify('连接成功')}catch(e){fail(e)}
 };
 $('discover').onclick=async()=>{
@@ -262,13 +263,13 @@ function openPanel(id){
  }
  kind.onchange=refresh;
  act('ctx').onclick=e=>{
-  const actions=[['任务编号 · '+(task||'默认'),()=>{task=prompt('任务编号',task)?.trim().slice(0,100)??task;refresh()}],
-   ['验收条件'+(criterion?' · 已设置':''),()=>{criterion=prompt('验收条件（留空取消）',criterion)?.trim().slice(0,2000)??criterion}],
+  const actions=[['任务编号 · '+(task||'默认'),async()=>{const next=await uiPrompt('设置任务编号',task,{title:'任务编号',maxLength:100});if(next!==null){task=next.trim().slice(0,100);refresh()}}],
+   ['验收条件'+(criterion?' · 已设置':''),async()=>{const next=await uiPrompt('填写验收条件（留空取消）',criterion,{title:'验收条件',maxLength:2000});if(next!==null)criterion=next.trim().slice(0,2000)}],
    [reset?'撤销重建':'下次重建上下文',()=>{reset=!reset;act('ctx').textContent=reset?'待重建':'上下文'}]];
   if(chosen.size===1){
    const target=[...chosen][0];
    actions.push(['压缩或清空上下文',async()=>{
-    const summary=prompt('填写今后保留的摘要。留空将清空模型上下文，本地历史保留。');if(summary===null)return;
+    const summary=await uiPrompt('填写今后保留的摘要。留空将清空模型上下文，本地历史保留。','',{title:'压缩或清空上下文',maxLength:8000});if(summary===null)return;
     try{await api('context',{...route(target),summary});notify('上下文已更新')}catch(e){fail(e)}
    }],['导出会话',async()=>download('conversation.json',await api('history',route(target)))])
   }
@@ -277,7 +278,7 @@ function openPanel(id){
  send.onclick=async()=>{
   const message=input.value.trim()||(files.length?'请查看附件':'');if(!message||!chosen.size||saving)return;
   const ids=[...chosen];
-  if(files.length&&ids.some(k=>profile(room(k).profile).provider!=='demo')&&!confirm('将 '+files.length+' 个附件交给 '+ids.map(k=>room(k).name).join('、')+' 处理？'))return;
+  if(files.length&&ids.some(k=>profile(room(k).profile).provider!=='demo')&&!await uiConfirm('将 '+files.length+' 个附件交给 '+ids.map(k=>room(k).name).join('、')+' 处理？',{title:'发送附件',ok:'确认发送'}))return;
   send.disabled=true;
   const results=await Promise.allSettled(ids.map(target=>api('queue',{...route(target),message,files,kind:kind.value,reset,criterion})));
   const failed=ids.filter((v,i)=>results[i].status==='rejected');
@@ -352,7 +353,7 @@ function jobRows(){
  list.replaceChildren();
  for(const j of [...jobs].reverse()){
   const d=el('div','','job'),line=el('div','','bar');
-  line.append(button((room(j.target)?.name||'历史房间')+' · '+j.status+' ›',()=>taskDetail(j.id),'chosen'),el('span',`${j.calls||0}/${j.limit||0} 次调用`));
+  line.append(button((room(j.target)?.name||'历史房间')+' · '+j.status+' ›',()=>taskDetail(j.id),'chosen'),el('span',`${j.calls||0} 次调用`));
   addTaskActions(line,j);
   d.append(line,el('div',j.title||''),el('div',j.question||j.error||j.events.slice(-4).join(' → ')));list.append(d)
  }
@@ -374,7 +375,7 @@ $('tasks').onclick=async()=>{
  for(const r of neighbors('main').filter(usable))dest.append(new Option(r.name,r.id));
  interval.type='number';interval.min=5;interval.value=1440;msg.placeholder='定时消息';
  body.append(dest,el('label','间隔（分钟）'),interval,msg,button('创建计划',async()=>{
-  if(!confirm('定时调用所选房间可能消耗模型额度，确认启用？'))return;
+  if(!await uiConfirm('定时调用所选房间可能消耗模型额度，确认启用？',{title:'创建定时计划',ok:'启用'}))return;
   try{await api('schedule',{target:dest.value,message:msg.value,minutes:interval.value});$('tasks').click()}catch(e){fail(e)}
  },'primary'));
  for(const t of await api('timers')){
@@ -403,16 +404,17 @@ function arrange(){
  },true,{preserveAccess:true}).then(ok=>{if(ok)fit()})
 }
 async function removeMany(){
- if(!selection.size||!confirm('删除所选普通房间？'))return;
+ if(!selection.size||!await uiConfirm('删除所选普通房间？',{title:'删除房间',ok:'删除',danger:true}))return;
  selection.delete('main');await commit(g=>{g.rooms=g.rooms.filter(r=>!selection.has(r.id));g.edges=g.edges.filter(e=>!e.some(id=>selection.has(id)))});selection.clear()
 }
 async function switchTo(id){
  if(jobs.some(j=>!j.done)){notify('请等待任务完成或先取消');return}
  storage.orchestraCanvas=id;saveView(true)
 }
-async function newCanvas(graph,imported=false){
- const name=prompt('画布名称');if(!name)return;
- try{const {id}=await api('new_canvas',{graph,name,imported});switchTo(id)}catch(e){fail(e)}
+async function newCanvas(graph,imported=false,presetName=''){
+ const name=presetName||await uiPrompt('输入新画布名称','',{title:'新建画布',maxLength:40});
+ if(!name||!name.trim())return;
+ try{const {id}=await api('new_canvas',{graph,name:name.trim(),imported});switchTo(id)}catch(e){fail(e)}
 }
 function template(type){
  const g=structuredClone(board);g.relations=[];g.areas=[];g.rooms=[{id:'main',name:'main',x:0,y:-140,profile:'',agent:false,color:'jade',memory:''}];g.edges=[];
@@ -424,26 +426,56 @@ function template(type){
  return g
 }
 $('boards').onclick=async()=>{
- const body=dialog('画布与模板');
- for(const [k,n] of Object.entries(await api('canvases')))body.append(button(n,()=>switchTo(k),canvasId===k?'chosen':''));
- const imp=el('input','');imp.type='file';imp.accept='.json';imp.hidden=true;
- imp.onchange=async()=>{try{await newCanvas(JSON.parse(await imp.files[0].text()),true)}catch(e){fail(e)}};
- body.append(el('h3','新建画布'),button('AI 创建工作流',()=>openPlanner(),'primary'),button('空白',()=>newCanvas(template(0))),button('开发与审查',()=>newCanvas(template(1))),button('并行研究',()=>newCanvas(template(2))),button('复制当前',()=>newCanvas(board)),imp,button('导入模板',()=>imp.click()),button('导出模板',()=>{
-  const g=structuredClone(board);for(const a of g.areas||[])a.folders=[];for(const r of g.rooms){r.notes='';r.workspace='';r.profile='';r.backup='';r.mode='controlled'}download('orchestra.json',g)
- }),el('h3','布局'));
- const action=(n,f)=>button(n,()=>{$('tools').close();f()});
- body.append(action('自动排列',arrange),action(board.snap?'取消吸附':'网格吸附',()=>commit(g=>g.snap=!g.snap)),action('撤销',()=>rewind(undo,redo)),action('重做',()=>rewind(redo,undo)),action('删除选中房间',removeMany),action('选中房间分组',()=>{
-  const group=prompt('组名，留空解除分组');if(group!==null)commit(g=>g.rooms.forEach(r=>{if(selection.has(r.id)&&r.id!=='main')r.group=group.trim()}))
- }));
- for(const group of new Set(board.rooms.map(r=>r.group).filter(Boolean))){
-  body.append(action('折叠 / 展开 · '+group,()=>commit(g=>{g.collapsed=g.collapsed||[];g.collapsed=g.collapsed.includes(group)?g.collapsed.filter(n=>n!==group):[...g.collapsed,group]})))
- }
- body.append(el('h3','任务预算'));
- const limits={};for(const [k,n,v,min,max] of [['rounds','最大调用次数',8,1,30],['seconds','总时长（秒）',600,30,1800]]){
-  const input=el('input','');input.type='number';input.min=min;input.max=max;input.value=board[k]||v;limits[k]=input;body.append(el('label',n),input)
- }
- body.append(action('保存预算',()=>commit(g=>{for(const [k,n] of Object.entries(limits))g[k]=clamp(Math.round(+n.value),+n.min,+n.max)})))
+ const body=dialog('画布');
+ const list=el('div','','bar');list.style.flexWrap='wrap';list.style.justifyContent='flex-start';
+ for(const [k,n] of Object.entries(await api('canvases')))list.append(button(n,()=>switchTo(k),canvasId===k?'chosen':''));
+ body.append(list,el('div',''));
+ const newBtn=button('＋ 新建画布',()=>openNewCanvas('manual'),'primary');
+ newBtn.style.marginTop='10px';
+ body.append(newBtn,el('h3','任务时长'));
+ const minutes=el('input','');minutes.type='number';minutes.min=1;minutes.max=1440;
+ minutes.value=Math.max(1,Math.round((board.seconds||600)/60));
+ const lMin=el('label','总时长（分钟）');lMin.append(minutes);
+ body.append(lMin,button('保存设置',()=>{
+  const mins=clamp(Math.round(Number(minutes.value)||10),1,1440);
+  commit(g=>{g.seconds=mins*60}).then(ok=>{if(ok){notify('已保存：'+mins+' 分钟');$('tools').close()}})
+ },'primary'))
 };
+function openNewCanvas(tab='manual',savedForm=null){
+ if(locked())return;
+ const body=dialog('新建画布');
+ const tabs=el('div','','tabBar');
+ tabs.append(
+  button('手动新建',()=>openNewCanvas('manual'),tab==='manual'?'chosen':''),
+  button('AI 生成工作流',()=>openNewCanvas('ai',savedForm),tab==='ai'?'chosen':'')
+ );
+ body.append(button('‹ 返回画布',()=>$('boards').click()),tabs);
+ if(tab==='ai'){
+  renderPlannerForm(body,savedForm);
+  return
+ }
+ const nameInput=el('input','');nameInput.maxLength=40;nameInput.placeholder='例如：研究工作台';
+ const source=el('select','');
+ source.append(...options({blank:'空白画布',copy:'复制当前画布',import:'从 JSON 导入'},'blank'));
+ const imp=el('input','');imp.type='file';imp.accept='.json';imp.hidden=true;
+ const impLabel=el('div','','planMeta');
+ imp.onchange=()=>{impLabel.textContent=imp.files[0]?'已选择：'+imp.files[0].name:''};
+ const impBtn=button('选择 JSON 文件',()=>imp.click());impBtn.hidden=true;
+ source.onchange=()=>{impBtn.hidden=source.value!=='import';if(source.value!=='import')impLabel.textContent=''};
+ const createBtn=button('创建画布',async()=>{
+  const name=nameInput.value.trim();if(!name){notify('请填写画布名称');return}
+  if(source.value==='import'){
+   if(!imp.files[0]){notify('请先选择 JSON 文件');return}
+   try{await newCanvas(JSON.parse(await imp.files[0].text()),true,name)}catch(e){fail(e)}
+   return
+  }
+  await newCanvas(source.value==='copy'?board:template(0),false,name)
+ },'primary');
+ const lName=el('label','画布名称'),lSrc=el('label','起始内容');
+ lName.append(nameInput);lSrc.append(source);
+ body.append(lName,lSrc,imp,impBtn,impLabel,createBtn);
+ nameInput.focus()
+}
 document.onkeydown=e=>{
  if(document.querySelector('dialog[open]'))return;
  if(e.key==='Escape'){
@@ -509,15 +541,15 @@ function addTaskActions(line,j){
   body.append(el('pre',j.question),input,button('答复并继续',()=>{if(input.value.trim())taskAction(j,'respond',{message:input.value.trim()})},'primary'));input.focus()
  },'primary'));
  if(j.status==='失败'||j.status==='已中断'||j.status==='冷却重试中'){
-  const retry=(backup=false,rebuild=false)=>{
+  const retry=async(backup=false,rebuild=false)=>{
    let applied=false;
    if(j.uncertain){
-    if(!confirm('上次操作可能已执行。请先核实文件和外部操作，确认已核实？'))return;
-    applied=confirm('上次操作已完成？确定则跳过，取消则重新申请执行。')
+    if(!await uiConfirm('上次操作可能已执行，请先核实文件和外部操作。确认已核实？',{title:'核实操作状态',ok:'已核实'}))return;
+    applied=await uiConfirm('上次操作是否已完成？选择“已执行”则跳过，“未执行”则重新申请。',{title:'确认操作结果',ok:'已执行',cancel:'未执行'})
    }
-   const renew=j.calls>=j.limit||j.error?.includes('超时');
-   if(renew&&!confirm('追加一轮画布预算？可能产生模型费用。'))return;
-   if(backup&&!confirm('将当前子任务及其资料交给备用配置处理？'))return;
+   const renew=Boolean(j.error?.includes('超时'));
+   if(renew&&!await uiConfirm('按画布设置延长任务总时长？',{title:'延长时长',ok:'延长并继续'}))return;
+   if(backup&&!await uiConfirm('将当前子任务及其资料交给备用配置处理？',{title:'切换备用配置',ok:'切换'}))return;
    taskAction(j,'retry',{backup,rebuild,verified:j.uncertain,applied,renew})
   };
   if(j.status==='冷却重试中'){
@@ -526,7 +558,7 @@ function addTaskActions(line,j){
   }else line.append(button('重试',()=>retry()),button('重建上下文',()=>retry(false,true)));
   if(room(j.active)?.backup&&!j.backup)line.append(button('切换备用',()=>retry(true)))
  }
- line.append(button('取消',()=>{if(confirm('取消整个任务及未完成的子任务？'))taskAction(j,'cancel')},'danger'))
+ line.append(button('取消',async()=>{if(await uiConfirm('取消整个任务及未完成的子任务？',{title:'取消任务',ok:'取消任务',danger:true}))taskAction(j,'cancel')},'danger'))
 }
 const artStatusClass={'草稿':'draft','待审':'pending','已驳回':'rejected','已通过':'approved','已交付':'delivered'};
 async function taskDetail(id){
@@ -889,8 +921,9 @@ function buildPlanPreviewSvg(graph){
  return svg
 }
 function openPlanner(savedForm=null){
- if(locked())return;
- const body=dialog('AI 创建工作流');
+ openNewCanvas('ai',savedForm)
+}
+function renderPlannerForm(body,savedForm=null){
  const readyRows=(catalog?.rows||[]).filter(r=>r.ready);
  const form=savedForm||{
   goal:'',planner:readyRows.find(r=>r.provider!=='demo')?.id||'demo',
@@ -970,7 +1003,7 @@ function renderPlanPreview(plan,form){
  const body=dialog('预览工作流方案');
  const nameInput=el('input','');nameInput.maxLength=40;nameInput.value=plan.canvas_name||'AI 工作流';
  const lName=el('label','新画布名称');lName.append(nameInput);
- body.append(lName,el('div',plan.summary+' · 预算 '+plan.graph.rounds+' 次调用 / '+plan.graph.seconds+' 秒','planMeta'));
+ body.append(lName,el('div',plan.summary+' · 总时长 '+Math.max(1,Math.round((plan.graph.seconds||600)/60))+' 分钟','planMeta'));
  for(const w of plan.warnings||[])body.append(el('div','提示：'+w,'planWarn'));
  const svgWrap=el('div','','planSvgWrap');
  const refreshSvg=()=>svgWrap.replaceChildren(buildPlanPreviewSvg(plan.graph));

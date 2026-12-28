@@ -163,5 +163,19 @@ path.flow{stroke:#168062;stroke-dasharray:7 6;animation:flow 1s linear infinite}
 .metricTable{width:100%;border-collapse:collapse;font-size:13px;margin:6px 0 14px}
 .metricTable th,.metricTable td{padding:7px 8px;border-bottom:1px solid #e2ebe5;text-align:left;overflow-wrap:anywhere}
 .metricTable th{color:#49685c;font-weight:600;background:#f4f8f6}
+.modalPrompt{width:min(410px,92vw);padding:20px 22px}
+.promptMsg{margin:10px 0 14px;color:#305249;white-space:pre-wrap;overflow-wrap:anywhere}
+.dangerBtn{background:#ae4433;color:#fff}.dangerBtn:hover{background:#8f3526;color:#fff}
+.archiveSearch{margin:0 0 10px;padding:7px 10px;font-size:13px}
+.archiveRow{display:flex;align-items:center;gap:4px;border-radius:9px;margin-bottom:4px;padding-right:2px}
+.archiveRow:hover,.archiveRow.chosen{background:#e0efe8}
+.archiveOpen{flex:1;min-width:0;text-align:left;padding:7px 9px;background:transparent!important}
+.archiveOpen strong,.archiveOpen small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.archiveOpen strong{font-size:13px;color:#183e38}
+.archiveOpen small{font-size:12px;color:#5e766d;font-weight:400}
+.archiveDel{flex:none;width:28px;height:28px;padding:0;color:#7a9087;font-size:17px}
+.archiveDel:hover{background:#fbe6e3!important;color:#ae4433!important}
+.archiveHead{position:sticky;top:-16px;background:#f8faf8;padding:4px 0 10px;margin:-4px 0 12px;border-bottom:1px solid #dce6e0}
+.archiveHead small{color:#617a70;font-size:12px}
 @media(max-width:650px){.planGrid{grid-template-columns:1fr}.metricCards{grid-template-columns:repeat(2,1fr)}}
 @media(max-width:990px){header{flex-wrap:wrap}nav{flex-wrap:wrap;gap:3px}nav button{padding:6px 9px}}

@@ -158,7 +158,7 @@ $('areaForm').onsubmit=async e=>{
  }))$('areaEditor').close()
 };
 $('areaDelete').onclick=async()=>{
- if(confirm('删除此工作区？房间和磁盘文件都会保留。')&&await commit(g=>g.areas=g.areas.filter(a=>a.id!==areaDraft.id)))$('areaEditor').close()
+ if(await uiConfirm('删除此工作区？房间和磁盘文件都会保留。',{title:'删除工作区',ok:'删除',danger:true})&&await commit(g=>g.areas=g.areas.filter(a=>a.id!==areaDraft.id)))$('areaEditor').close()
 };
 $('zones').onclick=()=>{
  const body=dialog('工作区');

@@ -204,7 +204,7 @@ const setInterval=noop,clearTimeout=noop,setTimeout=()=>1,confirm=()=>false,prom
     combined = stub + "\n" + "\n".join((ROOT / "orchestra" / n).read_text("utf-8") for n in ("board.js", "areas.js", "studio.js"))
     combined += r"""
 const assert=require('node:assert/strict');
-for (const sym of [artStatusClass, edgeMeta, planRelationSummary, openPlanner, openMeetings, openMetrics, openOrgAdjust, openBranchDialog]) {
+for (const sym of [artStatusClass, edgeMeta, planRelationSummary, openPlanner, openNewCanvas, uiConfirm, uiPrompt, openMeetings, openMetrics, openOrgAdjust, openBranchDialog]) {
  assert.ok(sym !== undefined);
 }
 assert.equal(artStatusClass['已交付'], 'delivered');

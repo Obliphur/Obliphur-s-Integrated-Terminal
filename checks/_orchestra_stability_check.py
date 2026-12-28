@@ -238,24 +238,44 @@ def check_runtime_mechanisms(root):
         assert "active_rooms" in ja_done
         print("Stability: AI create_room, approve, hot-rebind, delegate, metrics avg_ms OK")
 
-        # 7. P4 planner 校验新房间配置字段
+        # 7. P4 planner 校验新房间配置字段 + 去调用次数上限与分钟级总时长
         p = planner.compile_plan(planner.demo_plan(
             planner._normalize_req(dict(goal="测试", max_rooms=2, strategy="quality")), []
         ), dict(goal="测试", max_rooms=2, strategy="quality"), [])
         r1 = p["graph"]["rooms"][1]
         assert r1["retries"] == 3 and r1["cooldown_reset"] is True and r1["auto_compact"] is True
-        print("Stability: planner room config defaults OK")
+        g_wide = hub.request(dict(op="board"))["board"]
+        g_wide["seconds"] = 7200
+        g_wide = hub.request(dict(op="save_board", board=g_wide))
+        # 默认新建任务 limit == 0，超过 8 次调用不会被拦截
+        cnt = {"n": 0}
+        def many_calls(*a, **kw):
+            cnt["n"] += 1
+            if cnt["n"] <= 9:
+                return json.dumps(tool("list_connections")), "s", "mock"
+            return json.dumps(dict(result="十轮完成")), "s", "mock"
+        with patch("orchestra.runtime.turn", side_effect=many_calls):
+            mid = hub.request(dict(op="queue", source="main", target="pm", message="十轮测试", revision=g_wide["revision"]))["id"]
+            mj = wait_task(hub, mid, "已完成")
+            assert mj["limit"] == 0 and mj["calls"] == 10 and mj["result"] == "十轮完成"
+        print("Stability: unlimited calls, minute duration, planner defaults OK")
     finally:
         hub.close()
 
 
 def check_js_syntax():
+    import re
+    for name in ("board.js", "areas.js", "studio.js"):
+        src = (ROOT / "orchestra" / name).read_text("utf-8")
+        hits = re.findall(r"(?<![.\w])(?:confirm|prompt|alert)\s*\(", src)
+        assert not hits, f"{name} 仍含浏览器原生弹窗：{hits}"
     js = shutil.which("node") or shutil.which("bun")
     if not js:
         print("未安装 Node 或 Bun，跳过前端检查")
         return
     for name in ("board.js", "areas.js", "studio.js"):
         subprocess.run([js, "--check", str(ROOT / "orchestra" / name)], check=True, cwd=ROOT, timeout=20)
+    print("Stability: zero native confirm/prompt/alert & JS syntax OK")
 
 
 if __name__ == "__main__":

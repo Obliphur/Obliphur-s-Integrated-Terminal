@@ -35,6 +35,33 @@ function notify(text){
  const n=$('notice'),host=document.querySelector('dialog[open]')||document.body;
  host.append(n);n.textContent=text;n.hidden=false;clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>n.hidden=true,3600)
 }
+function uiConfirm(message,{title='请确认',ok='确定',cancel='取消',danger=false}={}){
+ return new Promise(resolve=>{
+  const d=el('dialog','','modalPrompt');
+  d.append(el('h2',title),el('p',String(message||''),'promptMsg'));
+  const bar=el('div','','bar');
+  const cancelBtn=button(cancel,()=>d.close('no'));
+  const okBtn=button(ok,()=>d.close('yes'),danger?'dangerBtn':'primary');
+  bar.append(cancelBtn,okBtn);d.append(bar);document.body.append(d);
+  d.onclose=()=>{d.remove();resolve(d.returnValue==='yes')};
+  d.showModal();okBtn.focus()
+ })
+}
+function uiPrompt(message,defaultValue='',{title='请输入',placeholder='',ok='确定',cancel='取消',maxLength=2000}={}){
+ return new Promise(resolve=>{
+  const d=el('dialog','','modalPrompt'),form=el('form','');
+  form.append(el('h2',title));
+  if(message)form.append(el('p',String(message),'promptMsg'));
+  const input=el('input','');input.value=defaultValue??'';input.placeholder=placeholder;input.maxLength=maxLength;
+  const bar=el('div','','bar');
+  const cancelBtn=button(cancel,()=>d.close('cancel'));
+  const okBtn=el('button',ok,'primary');okBtn.type='submit';
+  bar.append(cancelBtn,okBtn);form.append(input,bar);d.append(form);document.body.append(d);
+  form.onsubmit=e=>{e.preventDefault();d.close('ok')};
+  d.onclose=()=>{d.remove();resolve(d.returnValue==='ok'?input.value:null)};
+  d.showModal();input.focus();input.select()
+ })
+}
 async function api(op,fields={}){
  if(desktop)return new Promise((resolve,reject)=>{
   const id=++callId,timer=setTimeout(()=>{calls.delete(id);reject(Error('窗口请求超时'))},310000);
@@ -310,8 +337,8 @@ function context(r,e){
   items.push([r.paused?'恢复运行':'暂停房间',()=>commit(g=>g.rooms.find(v=>v.id===r.id).paused=!r.paused)],['复制房间',()=>duplicate(r)],['选择配置 ›',()=>popup(e,[['解除绑定',()=>bind(r.id,'')],...profiles().map(p=>[(r.profile===p.id?'✓ ':'')+p.name,()=>bind(r.id,p.id)]),['配置管理',manage]])],['房间属性',()=>properties(r)]);
  }
  for(const dest of neighbors(r.id))items.push(['断开 · '+dest.name,()=>disconnect(r.id,dest.id)]);
- if(r.id!=='main')items.push([],['删除房间',()=>{
-  if(confirm('删除“'+r.name+'”及连线？历史仍会保留。'))commit(g=>{g.rooms=g.rooms.filter(v=>v.id!==r.id);g.edges=g.edges.filter(v=>!v.includes(r.id))})
+ if(r.id!=='main')items.push([],['删除房间',async()=>{
+  if(await uiConfirm('删除“'+r.name+'”及连线？历史仍会保留。',{title:'删除房间',ok:'删除',danger:true}))commit(g=>{g.rooms=g.rooms.filter(v=>v.id!==r.id);g.edges=g.edges.filter(v=>!v.includes(r.id))})
  },'danger']);
  popup(e,items)
 }
@@ -341,19 +368,63 @@ function entries(container,rows){
  }
  container.scrollTop=container.scrollHeight
 }
+let archiveRows=[],archiveSelected='';
+async function removeArchive(id){
+ if(busy)return;
+ try{
+  await api('delete',{id});
+  archiveRows=archiveRows.filter(r=>r.id!==id);
+  if(archiveSelected===id){archiveSelected='';$('log').textContent=archiveRows.length?'请选择历史会话':'还没有会话'}
+  renderArchiveList();
+  for(const w of windows.values())w.history();
+  notify('已删除本地历史')
+ }catch(e){notify(e.message)}
+}
+function renderArchiveList(){
+ const q=($('archiveSearch')?.value||'').trim().toLowerCase();
+ const list=$('threads');list.replaceChildren();
+ const search=el('input','');search.id='archiveSearch';search.className='archiveSearch';
+ search.placeholder='搜索房间或标题…';search.value=$('archiveSearch')?.value||'';
+ search.oninput=()=>{
+  const kw=search.value.trim().toLowerCase();
+  for(const item of list.querySelectorAll('.archiveRow')){
+   item.hidden=!!kw&&!item.dataset.key.includes(kw)
+  }
+ };
+ list.append(search);
+ const filtered=archiveRows.filter(r=>!q||((r.room||clients[r.provider]||'')+' '+(r.title||'')).toLowerCase().includes(q));
+ if(!archiveRows.length){list.append(el('div','暂无历史会话','planMeta'));return}
+ for(const row of archiveRows){
+  const wrap=el('div','','archiveRow'+(archiveSelected===row.id?' chosen':''));
+  const roomLabel=row.room||clients[row.provider]||row.provider;
+  wrap.dataset.key=(roomLabel+' '+(row.title||'')).toLowerCase();
+  wrap.hidden=!filtered.includes(row);
+  const openBtn=button('',()=>selectArchive(row),'archiveOpen');
+  openBtn.append(el('strong',roomLabel),el('small',row.title||'无标题'));
+  const delBtn=button('×',e=>{e.stopPropagation();removeArchive(row.id)},'archiveDel');
+  delBtn.title='直接删除';delBtn.setAttribute('aria-label','删除');
+  wrap.append(openBtn,delBtn);list.append(wrap)
+ }
+}
+async function selectArchive(row){
+ archiveSelected=row.id;renderArchiveList();
+ try{
+  const c=await api('get',{id:row.id});
+  const head=el('div','','archiveHead bar');
+  const roomLabel=row.room||clients[row.provider]||row.provider;
+  const info=el('div','');info.append(el('b',roomLabel),el('small','　'+(clients[row.provider]||row.provider)+' · '+c.history.length+' 条记录'));
+  head.append(info,button('删除此记录',()=>removeArchive(row.id),'danger'));
+  const body=el('div','');
+  entries(body,c.history.map(t=>({...t,name:roomLabel})));
+  $('log').replaceChildren(head,body)
+ }catch(e){notify(e.message)}
+}
 $('archive').onclick=async()=>{
  try{
-  const {rows}=await api('list');$('threads').replaceChildren();$('log').textContent=rows.length?'请选择历史会话':'还没有会话';
-  for(const row of rows)$('threads').append(button((row.room||clients[row.provider])+' · '+row.title,async()=>{
-   try{
-    const c=await api('get',{id:row.id});entries($('log'),c.history.map(t=>({...t,name:row.room||clients[t.provider]})));
-    $('log').append(button('删除此记录',async()=>{
-     if(!busy&&confirm('删除本地历史？客户端自身的记录仍会保留。')){
-      await api('delete',{id:row.id});$('records').close();for(const w of windows.values())w.history();$('archive').click()
-     }
-    },'danger'))
-   }catch(e){notify(e.message)}
-  }));
+  const {rows}=await api('list');
+  archiveRows=rows;archiveSelected='';
+  renderArchiveList();
+  $('log').textContent=rows.length?'请选择历史会话':'还没有会话';
   $('records').showModal()
  }catch(e){notify(e.message)}
 };

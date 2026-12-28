@@ -22,6 +22,11 @@ MAX_SELF_CORRECT = 2
 SHARE = {'request_task':'delegate','send_message':'send','share_artifact':'notice','request_review':'review'}
 
 
+def _under_limit(tree):
+    lim = int(tree.get('limit') or 0)
+    return lim <= 0 or tree['calls'] < lim
+
+
 def attachments(files):
     images, parts = [], []
     require(len(files) <= 12, "一次最多 12 个附件")
@@ -510,7 +515,7 @@ class Job:
         for attempt in range(retries + 1):
             self.check()
             with self.tree_lock:
-                require(tree['calls'] < tree['limit'], '达到任务调用次数上限')
+                require(_under_limit(tree), '达到任务调用次数上限')
                 tree['calls'] += 1
                 n['calls'] += 1
                 self.state['calls'] = tree['calls']
@@ -529,14 +534,14 @@ class Job:
                 self.check()
                 err_kind, safe_msg = _classify_error(e, local['provider'])
                 missing = any(s in str(e).lower() for s in ('session not found', 'no conversation found', 'no rollout found', 'session does not exist', '会话已失效'))
-                if missing and local.get('sid') and not tree.get('effect') and not n.get('rebuilt') and tree['calls'] < tree['limit']:
+                if missing and local.get('sid') and not tree.get('effect') and not n.get('rebuilt') and _under_limit(tree):
                     with self.tree_lock:
                         n['rebuilt'] = True
                     local.pop('sid', None)
                     self.log('原会话失效 · 从历史重建')
                     return self.call(n, local, message, ctx, 0, chat=chat, allow_cooldown=allow_cooldown)
                 if (err_kind == 'context_limit' and chat is not None and room.get('auto_compact', True)
-                        and not n.get('compacted_retry') and tree['calls'] < tree['limit']):
+                        and not n.get('compacted_retry') and _under_limit(tree)):
                     with self.tree_lock:
                         n['compacted_retry'] = True
                         n['steps'], _ = _compact_steps(n['steps'], threshold=0, keep=3)
@@ -548,11 +553,11 @@ class Job:
                     self.log('上下文超长 · 自动压缩重建')
                     self.save(timeline=[self.event(n['target'], 'auto_compacted', '命中上下文上限，已自动压缩历史并重建会话', n['id'])])
                     return self.call(n, local, message, ctx, 0, chat=chat, allow_cooldown=allow_cooldown)
-                if attempt == retries or tree['calls'] >= tree['limit']:
+                if attempt == retries or not _under_limit(tree):
                     cycles = int(room.get('cooldown_cycles', 2))
                     if (allow_cooldown and retries >= 1 and err_kind != 'auth' and not tree.get('effect')
                             and room.get('cooldown_reset', True) and int(n.get('cooldown_used', 0)) < cycles
-                            and tree['calls'] < tree['limit']):
+                            and _under_limit(tree)):
                         self._schedule_cooldown(n, room, safe_msg)
                     raise ModelFailed(safe_msg, kind=err_kind) from e
                 wait_sec = (.7 if err_kind == 'rate_limit' else .35) * (2 ** attempt)
@@ -730,7 +735,7 @@ class Job:
                 response = n['pending']
             else:
                 with self.tree_lock:
-                    require(self.t['calls'] < self.t['limit'], '达到任务调用次数上限')
+                    require(_under_limit(self.t), '达到任务调用次数上限')
                 if mode == 'native':
                     from . import agent_mode
                     agent_mode.validate(chat['provider'])

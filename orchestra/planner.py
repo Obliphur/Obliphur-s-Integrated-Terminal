@@ -276,8 +276,8 @@ def compile_plan(raw, req, candidates):
     require(isinstance(raw_links, list), "连线列表格式无效")
     rounds = data.get("rounds", 12)
     seconds = data.get("seconds", 600)
-    require(type(rounds) is int and 1 <= rounds <= 30, "任务调用预算须在 1 至 30 之间")
-    require(type(seconds) is int and 30 <= seconds <= 1800, "任务时长预算须在 30 至 1800 秒之间")
+    require(type(rounds) is int and rounds >= 0, "任务轮数须为非负整数")
+    require(type(seconds) is int and 30 <= seconds <= 86400, "任务时长须在 30 至 86400 秒之间")
     rooms = [dict(id="main", name="main", x=0, y=-160, profile="", backup="", agent=False,
                   mode="controlled", level=0, deny_files=True, memory="", color="jade")]
     seen_ids, seen_names = {"main"}, {"main"}

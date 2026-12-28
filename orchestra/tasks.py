@@ -36,7 +36,7 @@ def create(req, graph, version):
     return dict(id=first['id'], rev=0, version=version, graph=graph['revision'], scope=scope(graph),
                 org_snapshot=org_adjust.snapshot(graph),
                 nodes=[first], current=first['id'], events=[], calls=0, runs=0,
-                limit=graph.get('rounds',8), seconds=graph.get('seconds',600),
+                limit=0, seconds=graph.get('seconds',600),
                 files=req.get('files',[]), reset=bool(req.get('reset')), task=req.get('task','')[:100],
                 scheduled=bool(req.get('scheduled')), status='排队中', created=time.time(), question='',
                 criterion=req.get('criterion','')[:2000], error='', finished=False)
@@ -100,7 +100,7 @@ def branch(source_tree, graph, version, *, node_id='', message='', target='', ba
     return dict(id=first['id'], rev=0, version=version, graph=graph['revision'], scope=scope(graph),
                 org_snapshot=org_adjust.snapshot(graph),
                 nodes=[first], current=first['id'], events=['自任务 '+source_tree['id'][:8]+' 创建分支'],
-                calls=0, runs=0, limit=graph.get('rounds',8), seconds=graph.get('seconds',600),
+                calls=0, runs=0, limit=0, seconds=graph.get('seconds',600),
                 files=[], reset=True, task=source_tree.get('task','')[:100], scheduled=False,
                 status='排队中', created=time.time(), question='',
                 criterion=source_tree.get('criterion','')[:2000], error='', finished=False,
