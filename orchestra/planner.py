@@ -36,7 +36,7 @@ def _normalize_req(req):
     goal = str(req.get("goal", "")).strip()
     require(0 < len(goal) <= 4000, "请填写 1 至 4000 字的工作目标")
     max_rooms = req.get("max_rooms", 6)
-    require(type(max_rooms) is int and 1 <= max_rooms <= 15, "最大房间数须在 1 至 15 之间")
+    require(type(max_rooms) is int and 1 <= max_rooms <= 15, "最大员工数须在 1 至 15 之间")
     strategy = req.get("strategy", "balanced")
     require(strategy in STRATEGIES, "策略无效")
     automation = req.get("automation", "controlled")
@@ -83,20 +83,20 @@ def prompt_payload(req, candidates):
     """组装脱敏提示词；严禁向规划模型传入 api_key、base_url 或 command。"""
     safe_candidates = [{k: c.get(k) for k in SAFE_FIELDS} for c in candidates]
     system = (
-        "你是 Orchestra 的组织设计助手。请根据用户的工作目标与约束，设计一份清晰、可执行的多房间 AI 协作工作流。\n"
+        "你是 Orchestra 的组织设计助手。请根据用户的工作目标与约束，设计一份清晰、可执行的多名 AI 员工协作工作流。\n"
         "只返回一个 JSON 对象，不要附加解释文字。结构如下：\n"
         '{"canvas_name":"1-40字画布名","summary":"简要说明分工与流转","rounds":12,"seconds":600,'
         '"rooms":[{"id":"pm","name":"项目经理","profile":"配置id或空字符串","backup":"可选备用id或空",'
         '"memory":"职责说明","policy":"silent|auto|always|receive","context":"separate|shared|task|none",'
         '"retries":2,"cooldown_reset":true,"cooldown_minutes":5,"cooldown_cycles":2,"auto_compact":true,"timeout":180,'
         '"color":"jade|blue|gold|rose|violet|slate","needs_workspace":false}],'
-        '"links":[{"source":"main或房间id","target":"房间id或main","actions":["send","delegate","notice","review","supervise"]}],'
-        '"initial_task":{"target":"与main直连的房间id","message":"首条任务指令","criterion":"验收条件"}}\n'
+        '"links":[{"source":"main或员工 ID","target":"员工 ID或main","actions":["send","delegate","notice","review","supervise"]}],'
+        '"initial_task":{"target":"与main直连的员工 ID","message":"首条任务指令","criterion":"验收条件"}}\n'
         "硬性规则：\n"
-        "1. 房间数量 1..max_rooms，禁止创建 id 或名称为 main 的房间。\n"
+        "1. 员工数量 1..max_rooms，禁止创建 id 或名称为 main 的员工。\n"
         "2. profile/backup 只能从提供的 candidates 中选取 id，或留空；不得编造配置。\n"
-        "3. 所有房间必须从 main 沿有效连线可达；supervise/delegate/review 关系均不得成环。\n"
-        "4. 若 independent_review 为 true，必须设置独立的审查房间，并建立指向它的 review 关系，审查房间不得反向 delegate 回被审方。\n"
+        "3. 所有员工必须从 main 沿有效连线可达；supervise/delegate/review 关系均不得成环。\n"
+        "4. 若 independent_review 为 true，必须设置独立的审查员，并建立指向它的 review 关系，审查员不得反向 delegate 回被审方。\n"
         "5. 不要请求 native 模式或写入权限；needs_workspace=true 仅表示需要只读访问用户提供的目录。\n"
         "6. main 只能作为普通通信/通知的接收方（target=main 时 actions 仅限 send/notice），且 source=main 不含 supervise。"
     )
@@ -159,7 +159,7 @@ def demo_plan(req, candidates):
         target = "solo"
     else:
         rooms = [dict(id="pm", name="项目经理", profile=_pick_profile(candidates, 0), backup="",
-                      memory=f"职责：拆解「{goal_short}」、协调执行与审核并向主房间汇报。", policy="silent",
+                      memory=f"职责：拆解「{goal_short}」、协调执行与审核并向主管汇报。", policy="silent",
                       context="task", color="jade", needs_workspace=False)]
         links = [dict(source="main", target="pm", actions=["send", "delegate", "notice"]),
                  dict(source="pm", target="main", actions=["send", "notice"])]
@@ -192,7 +192,7 @@ def demo_plan(req, candidates):
     rounds = 8 if req["strategy"] == "economy" else 16 if req["strategy"] == "quality" else 12
     return dict(
         canvas_name=canvas_name,
-        summary=f"离线生成 {len(rooms)} 房间协作方案" + ("（含独立审查）" if review else ""),
+        summary=f"离线生成 {len(rooms)} 人协作方案" + ("（含独立审查）" if review else ""),
         rounds=rounds,
         seconds=600,
         rooms=rooms,
@@ -200,13 +200,13 @@ def demo_plan(req, candidates):
         initial_task=dict(
             target=target,
             message=req["goal"],
-            criterion="输出结构完整、可核验的成果，必要时向主房间请求决策确认。",
+            criterion="输出结构完整、可核验的成果，必要时向主管请求决策确认。",
         ),
     )
 
 
 def _layout_and_area(graph, ws_ids, directories):
-    """BFS 分层自动排版；若绑定目录，精准包裹 needs_workspace 房间并隔离其余房间。"""
+    """BFS 分层自动排版；若绑定目录，精准包裹 needs_workspace 员工并隔离其余员工。"""
     rooms_by_id = {r["id"]: r for r in graph["rooms"]}
     adj = {rid: [] for rid in rooms_by_id}
     for a, b in graph["edges"]:
@@ -244,13 +244,13 @@ def _layout_and_area(graph, ws_ids, directories):
     ax, ay = min_x - pad_x, min_y - pad_y
     aw = max(320, (max_x - min_x) + pad_x * 2)
     ah = max(180, (max_y - min_y) + pad_y * 2)
-    # 防止非工作区房间被意外包入矩形
+    # 防止非工作区员工被意外包入矩形
     for r in graph["rooms"]:
         if r["id"] in ws_ids or r["id"] == "main":
             continue
         if ax <= r["x"] <= ax + aw and ay <= r["y"] <= ay + ah:
             r["x"] = ax + aw + 170
-    # 若同层非工作区房间外移后与别人太近，按 x 递增微调避让
+    # 若同层非工作区员工外移后与别人太近，按 x 递增微调避让
     for lvl in range(1, max_lvl + 1):
         outside = sorted([r for r in graph["rooms"] if levels.get(r["id"]) == lvl and r["id"] not in ws_ids],
                          key=lambda item: item["x"])
@@ -272,7 +272,7 @@ def compile_plan(raw, req, candidates):
     raw_rooms = data.get("rooms")
     raw_links = data.get("links")
     require(isinstance(raw_rooms, list) and 1 <= len(raw_rooms) <= norm_req["max_rooms"],
-            f"房间数量须在 1 至 {norm_req['max_rooms']} 之间")
+            f"员工数量须在 1 至 {norm_req['max_rooms']} 之间")
     require(isinstance(raw_links, list), "连线列表格式无效")
     rounds = data.get("rounds", 12)
     seconds = data.get("seconds", 600)
@@ -283,13 +283,13 @@ def compile_plan(raw, req, candidates):
     seen_ids, seen_names = {"main"}, {"main"}
     ws_ids = set()
     for idx, item in enumerate(raw_rooms):
-        require(isinstance(item, dict), "房间定义格式无效")
+        require(isinstance(item, dict), "员工定义格式无效")
         rid = str(item.get("id", "")).strip()
         name = str(item.get("name", "")).strip()
-        require(rid and rid != "main" and re.fullmatch(r"[a-zA-Z0-9_-]{1,48}", rid), f"房间 ID 无效：{rid}")
-        require(0 < len(name) <= 40 and name.casefold() != "main", f"房间名称无效：{name}")
-        require(rid not in seen_ids, f"房间 ID 重复：{rid}")
-        require(name.casefold() not in seen_names, f"房间名称重复：{name}")
+        require(rid and rid != "main" and re.fullmatch(r"[a-zA-Z0-9_-]{1,48}", rid), f"员工 ID 无效：{rid}")
+        require(0 < len(name) <= 40 and name.casefold() != "main", f"员工名称无效：{name}")
+        require(rid not in seen_ids, f"员工 ID 重复：{rid}")
+        require(name.casefold() not in seen_names, f"员工名称重复：{name}")
         seen_ids.add(rid)
         seen_names.add(name.casefold())
         profile = str(item.get("profile", "") or "").strip()
@@ -300,9 +300,9 @@ def compile_plan(raw, req, candidates):
         req_mode = item.get("mode", "controlled")
         req_level = item.get("level", 0)
         if req_mode == "native":
-            warnings.append(f"房间「{name}」企图启用原生 Agent 模式，已按安全策略强制降级。")
+            warnings.append(f"员工「{name}」企图启用原生 Agent 模式，已按安全策略强制降级。")
         if isinstance(req_level, int) and req_level >= 2:
-            warnings.append(f"房间「{name}」企图启用 L{req_level} 权限，已按安全策略强制降级。")
+            warnings.append(f"员工「{name}」企图启用 L{req_level} 权限，已按安全策略强制降级。")
         mode = "chat" if norm_req["automation"] == "chat" else "controlled"
         needs_ws = bool(item.get("needs_workspace")) and mode == "controlled" and bool(norm_req["directories"])
         level = 1 if needs_ws else 0
@@ -390,7 +390,7 @@ def compile_plan(raw, req, candidates):
                 reachable.add(nxt)
                 q.append(nxt)
     unreachable = sorted(room_by_id[k]["name"] for k in (seen_ids - reachable))
-    require(not unreachable, "存在从 main 无法到达的房间：" + "、".join(unreachable))
+    require(not unreachable, "存在从 main 无法到达的员工：" + "、".join(unreachable))
     # 委派与审核依赖不得成环
     dep = TopologicalSorter()
     for (src, dst), acts in rel_map.items():
@@ -432,9 +432,9 @@ def compile_plan(raw, req, candidates):
             continue
         actual_paths = areas.paths(graph, r)
         if r["id"] in ws_ids:
-            require(bool(actual_paths), f"工作区未能覆盖房间：{r['name']}")
+            require(bool(actual_paths), f"工作区未能覆盖员工：{r['name']}")
         else:
-            require(not actual_paths, f"非工作区房间被意外授权目录：{r['name']}")
+            require(not actual_paths, f"非工作区员工被意外授权目录：{r['name']}")
     board.validate(graph)
     # 规范首条任务
     main_targets = [b if a == "main" else a for a, b in edges if "main" in (a, b)]
@@ -448,7 +448,7 @@ def compile_plan(raw, req, candidates):
         criterion=str(raw_init.get("criterion") or "").strip()[:2000],
     )
     canvas_name = str(data.get("canvas_name") or norm_req["goal"][:24] or "AI 工作流").strip()[:40]
-    summary = str(data.get("summary") or f"共 {len(rooms) - 1} 个工作房间").strip()[:600]
+    summary = str(data.get("summary") or f"共 {len(rooms) - 1} 名员工").strip()[:600]
     access_summary = [
         dict(room_id=rid, room_name=room_by_id[rid]["name"], level=1, folders=list(norm_req["directories"]))
         for rid in sorted(ws_ids)

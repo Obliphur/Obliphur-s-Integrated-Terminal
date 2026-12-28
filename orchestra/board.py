@@ -1,4 +1,4 @@
-"""房间图与命名配置。每条有向消息通道独立续接。"""
+"""员工图与命名配置。每条有向消息通道独立续接。"""
 import hashlib
 import json
 import re
@@ -11,8 +11,8 @@ def initial():
     def room(key, name, x, y):
         return dict(id=key, name=name, x=x, y=y, profile="", agent=False, memory="", color="jade")
     return dict(revision=0, areas=[], rooms=[room("main", "main", 0, -110),
-                                  room("one", "房间 01", -168, 84),
-                                  room("two", "房间 02", 168, 84)],
+                                  room("one", "员工 01", -168, 84),
+                                  room("two", "员工 02", 168, 84)],
                 edges=[["main", "one"], ["main", "two"]],
                 profiles=[dict(id="demo", name="离线演示", provider="demo", model="", instruction="")],
                 budget_tokens=0, budget_cost=0.0, budget_policy="warn", priority="normal",
@@ -79,13 +79,13 @@ def validate(board):
         require(type(cm) is int and 1 <= cm <= 120, "间歇等待分钟数须在 1 至 120 之间")
         require(type(cc) is int and 0 <= cc <= 10, "间歇重置轮数须在 0 至 10 之间")
         require(all(v in POLICIES for v in r.get("overrides", {}).values()))
-        require(r.get("mode", "controlled") in ("controlled", "native", "chat"), "房间模式无效")
+        require(r.get("mode", "controlled") in ("controlled", "native", "chat"), "员工模式无效")
         persona = r.get("persona", "")
         require(isinstance(persona, str) and (not persona or re.fullmatch(r"[a-zA-Z0-9_\u4e00-\u9fff-]{1,60}", persona)),
-                "房间人设标识无效")
+                "员工人设标识无效")
         for ref in (r["profile"], r.get("backup", "")):
             require(isinstance(ref, str) and (not ref or ref in profile_ids or re.fullmatch(r"oit:[a-zA-Z0-9_-]{1,80}", ref)),
-                    "请先解除房间的主配置或备用配置绑定")
+                    "请先解除员工的主配置或备用配置绑定")
         require(r["id"] != "main" or (r["name"] == "main" and not r["profile"] and not r.get("backup") and not r.get("portal")))
         portal = r.get("portal", "")
         require(isinstance(portal, str) and (not portal or re.fullmatch(r"[a-zA-Z0-9_-]{1,48}", portal)), "外交官目标画布无效")
@@ -137,7 +137,7 @@ _write_lock = threading.RLock()
 
 
 def update(folder, data, *, change_portals=False, advance_org=False):
-    # 后台建房与前端保存必须串行完成版本检查及替换。
+    # 后台新增员工与前端保存必须串行完成版本检查及替换。
     with _write_lock:
         return _update(folder, data, change_portals, advance_org)
 
@@ -171,7 +171,7 @@ def _update(folder, data, change_portals, advance_org=False):
 def route(board, req, catalog=None):
     source, target = req["source"], req["target"]
     require(req["revision"] == board["revision"], "画布已更新，请刷新后重试。")
-    require(target != "main" and any({source, target} == set(e) for e in board["edges"]), "只能发送给直接相连的房间")
+    require(target != "main" and any({source, target} == set(e) for e in board["edges"]), "只能发送给直接相连的员工")
     room = next(r for r in board["rooms"] if r["id"] == target)
     if room.get("portal"):
         parts = [source, target, "portal", room["portal"]]
@@ -186,7 +186,7 @@ def route(board, req, catalog=None):
                        model="" if p.get("model") == "订阅模型" else p.get("model", ""))
     else:
         profile = next((p for p in board["profiles"] if p["id"] == room["profile"]), None)
-    require(profile, "请先为房间选择配置")
+    require(profile, "请先为员工选择配置")
     # 不把其他客户端、配置或权限范围的历史自动交给新接收方。
     parts = [source, target, profile["id"], profile["provider"], profile["model"], room["agent"]]
     mode = room.get("mode", "controlled")

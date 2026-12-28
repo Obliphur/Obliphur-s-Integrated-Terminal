@@ -64,14 +64,14 @@ def scope(graph):
 
 
 def create_batch(req, graph, version):
-    """主房间仅做汇总，复用单发预算与并行续办机制，不额外调用首位收件人。"""
+    """主管仅做汇总，复用单发预算与并行续办机制，不额外调用首位收件人。"""
     targets = req['batch_targets']
     require(isinstance(targets, list) and all(isinstance(t, str) for t in targets)
-            and 2 <= len(targets) <= len(graph['rooms']) and len(set(targets)) == len(targets), '请选择不同的批次房间')
+            and 2 <= len(targets) <= len(graph['rooms']) and len(set(targets)) == len(targets), '请选择不同的批次员工')
     required = req.get('required_rooms', [])
     if isinstance(required, bool):
         required = targets if required else []
-    require(isinstance(required, list) and all(t in targets for t in required), '必选房间必须是批次收件人')
+    require(isinstance(required, list) and all(t in targets for t in required), '必选员工必须是批次收件人')
     tree = create(dict(req, target='main'), graph, version)
     root = current(tree)
     root.pop('communication')
@@ -109,7 +109,7 @@ def create(req, graph, version):
             r = rooms[rid]
             require(r.get('profile') and not r.get('paused') and not r.get('portal')
                     and r.get('mode','controlled') == 'controlled'
-                    and r.get('overrides', {}).get(sender, r.get('policy')) != 'receive', '该房间不能转交任务附件')
+                    and r.get('overrides', {}).get(sender, r.get('policy')) != 'receive', '该员工不能转交任务附件')
         # 明确的用户转交指令走标准委派栈，不让模型猜测附件目标。
         first['attachment_target'] = relay
         first['pending'] = dict(tool='request_task',args=dict(target=rooms[relay]['name'],message=first['message']))
@@ -140,7 +140,7 @@ def _room_state_priority(kind):
 
 
 def compute_room_states(tree, rooms_by_id=None):
-    """计算画布房间的 P15 实时工作状态机与定向流转连线（空闲时不产生噪点）。"""
+    """计算画布员工的 P15 实时工作状态机与定向流转连线（空闲时不产生噪点）。"""
     status = tree.get('status', '')
     if tree.get('finished') and status in ('已完成', '已接收', '已取消', '部分完成'):
         return {}, []
@@ -242,10 +242,10 @@ def branch(source_tree, graph, version, *, node_id='', message='', target='', ba
     dest = str(target or '').strip() or (base['target'] if base['source']=='main' else root_target)
     rooms = {r['id']: r for r in graph['rooms']}
     room = rooms.get(dest)
-    require(room and dest!='main' and room.get('profile') and not room.get('paused'), '分支目标房间不可用')
-    require(any({'main', dest}==set(e) for e in graph['edges']), '分支目标房间须与 main 直连')
+    require(room and dest!='main' and room.get('profile') and not room.get('paused'), '分支目标员工不可用')
+    require(any({'main', dest}==set(e) for e in graph['edges']), '分支目标员工须与 main 直连')
     if backup:
-        require(room.get('backup') and room['backup']!=room['profile'], '分支目标房间无可用备用配置')
+        require(room.get('backup') and room['backup']!=room['profile'], '分支目标员工无可用备用配置')
     new_msg = str(message or '').strip() or base['message']
     require(0<len(new_msg)<=24000, '分支指令须在 1 至 24000 字之间')
     first = node('main', dest, new_msg, kind='normal', parent='', action='send')
@@ -332,7 +332,7 @@ class Store:
             db.close()
 
     def record_background(self, kind, room, profile, provider, stats):
-        # 会议、整理使用房间配置，但不反向消耗已交付任务的授权预算。
+        # 会议、整理使用员工配置，但不反向消耗已交付任务的授权预算。
         with self.open() as db:
             self._insert_turn(db, '', kind, provider, time.time(), profile, room, stats)
 

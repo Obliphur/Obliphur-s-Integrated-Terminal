@@ -153,7 +153,7 @@ def proposal(diagnosis, graph, catalog_view):
     for r in diagnosis['idle']:
         if r['archive']:
             rid = r['room_id']
-            offer('archive_room', rid, '归档 ' + r['room'], '长期零调用，删除画布房间及连线，保留历史')
+            offer('archive_room', rid, '归档 ' + r['room'], '长期零调用，删除画布员工及连线，保留历史')
     for r in diagnosis['model_fit']:
         rid, name = r['room_id'], r['room']
         room = rooms[rid]
@@ -214,7 +214,7 @@ def _change(graph, item):
     rid, kind = item['room_id'], item['kind']
     updated = copy.deepcopy(graph)
     room = next(r for r in updated['rooms'] if r['id'] == rid)
-    require(rid != 'main' and not room.get('portal'), '不可变更主房间或外交官')
+    require(rid != 'main' and not room.get('portal'), '不可变更主管或外交官')
     if kind == 'split_room':
         actions = ['send', 'review'] if item['action'] == 'review' else ['send']
         updated, _ = org_adjust.add_room_to_graph(graph, dict(name=item['name'], parent_room=item['parent'],

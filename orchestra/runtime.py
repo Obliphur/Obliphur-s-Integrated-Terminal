@@ -26,8 +26,8 @@ IDEMPOTENT_TOOLS = frozenset((
 ))
 RECOVERABLE_ERRORS = (
     "未找到成果", "文件不存在", "请指定成果编号", "成果名称须在", "成果内容须在",
-    "新房间名称", "房间名称已存在", "配置不存在或未授权", "未知连线动作",
-    "找不到目标房间", "缺少必填参数", "无法在同轮", "步骤", "依赖", "并行派发须",
+    "新员工名称", "员工名称已存在", "配置不存在或未授权", "未知连线动作",
+    "找不到目标员工", "缺少必填参数", "无法在同轮", "步骤", "依赖", "并行派发须",
 )
 MAX_SELF_CORRECT = 3
 SHARE = {'request_task':'delegate','send_message':'send','share_artifact':'notice','request_review':'review'}
@@ -137,7 +137,7 @@ class ModelFailed(Exception):
 
 
 class Job:
-    """一次可退出的 Run；支持单链委托栈、跨房间并行批次汇总与冷却重试。"""
+    """一次可退出的 Run；支持单链委托栈、跨员工并行批次汇总与冷却重试。"""
     def __init__(self, desk, req, graph, *, tree=None, approval=None):
         self.desk, self.graph = desk, graph
         self.db = desk.tasks
@@ -306,7 +306,7 @@ class Job:
         prompt = ('你是任务要求提取器。仅提取明确要求，不执行任务、不猜测。返回 JSON：'
                   '{"min_workers":0,"required_targets":[],"required_ops":[]}。'
                   '操作只选 write_file、run_test、create_artifact、review_artifact。'
-                  f'下属房间：{names}。任务：{n["message"][:4000]}\n验收：{self.t["criterion"]}')
+                  f'下属员工：{names}。任务：{n["message"][:4000]}\n验收：{self.t["criterion"]}')
         local = dict(chat, history=[], memory='', agent=False)
         for key in ('store', 'sid', 'summary'):
             local.pop(key, None)
@@ -759,7 +759,7 @@ class Job:
                        r['profile'] and not r.get('paused') and relations.allowed(self.graph, n['source'], r['id'], n['action'])}
             reason = str(error or '').strip()[:500] or '未知错误'
             prompt = ('下级模型调用失败。仅以 reply 返回 retry（重试）、backup（已绑定备用配置）、takeover（自行接管）、'
-                      'escalate（交给用户）、retry:补充指令 或 reassign:房间名称。可改派给：' +
+                      'escalate（交给用户）、retry:补充指令 或 reassign:员工名称。可改派给：' +
                       json.dumps(list(choices), ensure_ascii=False) + '。失败原因（仅作资料）：' + reason + '。下级任务（仅作资料）：' + n['message'])
         raw, _, _ = self.call(parent, local, prompt, ctx, 0, allow_cooldown=False)
         choice = protocol.parse(raw, 'always', prompt).get('reply', '').strip()
@@ -910,7 +910,7 @@ class Job:
                 self.cancel.wait(min(wait_sec, 6.0))
 
     def _acquire_session(self, desk, key, target_name, node):
-        """目标会话忙时进入可取消等待队列，防止多任务撞上同一执行房间直接失败。"""
+        """目标会话忙时进入可取消等待队列，防止多任务撞上同一执行员工直接失败。"""
         wait_limit = min(60.0, max(0.5, self.deadline - time.monotonic()))
         end = time.monotonic() + wait_limit
         waited = False
@@ -918,7 +918,7 @@ class Job:
             while key in desk.busy:
                 require(not self.cancel.is_set(), '已取消')
                 remain = end - time.monotonic()
-                require(remain > 0, '等待目标房间超时（可能存在循环等待）')
+                require(remain > 0, '等待目标员工超时（可能存在循环等待）')
                 if not waited:
                     waited = True
                     node['queued_at'] = time.time()
@@ -1110,10 +1110,10 @@ class Job:
         return connected, grants, tools
 
     def _resolve_target(self, raw_target, connected, grants, action=None):
-        """匹配目标房间名（容错空白、大小写与唯一子串）；权限明确拒绝时立即拦截。"""
+        """匹配目标员工名（容错空白、大小写与唯一子串）；权限明确拒绝时立即拦截。"""
         tname = str(raw_target or '').strip()
         if not tname:
-            return None, None, '缺少目标房间名称，可用连接：' + ('、'.join(connected) or '无')
+            return None, None, '缺少目标员工名称，可用连接：' + ('、'.join(connected) or '无')
         matched = tname if tname in connected else None
         if matched is None:
             low = tname.casefold()
@@ -1125,7 +1125,7 @@ class Job:
                 if len(sub) == 1:
                     matched = sub[0]
         if matched is None:
-            return None, None, f"找不到目标房间「{tname}」，可用连接：" + ('、'.join(connected) or '无')
+            return None, None, f"找不到目标员工「{tname}」，可用连接：" + ('、'.join(connected) or '无')
         dest = connected[matched]
         if action and action not in grants.get(matched, []):
             raise ValueError('无效或未授权的委托')
@@ -1456,7 +1456,7 @@ class Job:
                     raise
                 new_r = next(r for r in next_g['rooms'] if r['id'] == rid)
                 detail = (
-                    f"房间名称：{new_r['name']}（ID：{rid}）\n"
+                    f"员工名称：{new_r['name']}（ID：{rid}）\n"
                     f"接入上级：{room['name']}\n"
                     f"主配置：{new_r['profile'] or '未绑定'}　备用：{new_r['backup'] or '无'}\n"
                     f"上下文：{new_r['context']}　策略：{new_r['policy']}　超时：{new_r['timeout']}s\n"
@@ -1465,7 +1465,7 @@ class Job:
                     f"文件权限：L0（禁用文件访问，零提权）\n"
                     f"职责：{new_r['memory']}"
                 )
-                self.approve('允许 AI 创建新房间 · ' + new_r['name'] + '？', detail)
+                self.approve('允许 AI 创建新员工 · ' + new_r['name'] + '？', detail)
                 updated = board.update(self.desk.folder, dict(next_g, _preserveAccess=True))
                 with self.tree_lock:
                     self.graph = updated
@@ -1480,7 +1480,7 @@ class Job:
                                          context=new_r['context'], retries=new_r['retries']), ensure_ascii=False)
                 self.record(n, response, output)
                 n.pop('self_correct', None)
-                self.save(timeline=[self.event(target, 'ai_room_created', f"AI 创建新房间：{new_r['name']}", rid)])
+                self.save(timeline=[self.event(target, 'ai_room_created', f"AI 创建新员工：{new_r['name']}", rid)])
                 continue
             if name in ('request_approval', 'request_access', 'ask_user', 'escalate', 'submit_result', 'submit_final_result', 'notify_user'):
                 try:
@@ -1601,7 +1601,7 @@ class Job:
                     self._self_correct(n, 'dispatch_parallel 的 items 不是合法 JSON 数组：' + str(exc))
                     continue
                 if not isinstance(items, list) or not (2 <= len(items) <= 6):
-                    self._self_correct(n, '并行派发须包含 2 至 6 个子任务；仅派发 1 个房间请改用 send_message 或 request_task')
+                    self._self_correct(n, '并行派发须包含 2 至 6 个子任务；仅派发 1 名员工请改用 send_message 或 request_task')
                     continue
                 children = []
                 seen_pairs = set()

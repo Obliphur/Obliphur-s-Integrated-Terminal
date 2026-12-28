@@ -18,7 +18,7 @@ def lifecycle():
 
 
 def register(tree, node, parent=None, *, max_pair_turns=MAX_PAIR_TURNS):
-    """登记路由调用栈，同一对房间双向共用次数；返回空串表示允许。"""
+    """登记路由调用栈，同一对员工双向共用次数；返回空串表示允许。"""
     source, target = node.get("source", ""), node.get("target", "")
     chain = list((parent or {}).get("call_chain") or [])
     if not chain:
@@ -125,7 +125,7 @@ def decorate(store, rows):
 
 
 def interject(job, req):
-    require(req.get('source', 'main') == 'main', '插话只能由主房间发起')
+    require(req.get('source', 'main') == 'main', '插话只能由主管发起')
     with job.tree_lock:
         require(not job.finished and not job.t['finished'] and not job.cancel.is_set()
                 and job.t['status'] == '执行中', '任务当前不能插话')
@@ -223,7 +223,7 @@ def blocked_result(node, failure):
 
 
 def notify(job, node, message, kind):
-    """只能沿父链借助已授权的主房间通知边升级。"""
+    """只能沿父链借助已授权的主管通知边升级。"""
     sender = node
     while True:
         if relations.allowed(job.graph, sender['target'], 'main', 'notice'):

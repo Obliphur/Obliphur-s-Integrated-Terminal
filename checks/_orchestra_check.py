@@ -183,8 +183,8 @@ def check_studio(folder):
         assert run("收到","ask")["answer"]
         with patch.object(runtime,"turn",side_effect=AssertionError("通知不能调用模型")):
             assert run("进度","notice")["pending"]
-        assert run("委托：房间 02：查看课程")["result"]
-        assert call("history",**route("two","one"))[-1]["sender"]=="房间 01"
+        assert run("委托：员工 02：查看课程")["result"]
+        assert call("history",**route("two","one"))[-1]["sender"]=="员工 01"
         assert not call("history",**route("two"))
         assert parse('{"silent":true,"reply":"不应显示"}',"silent","")=={"silent":True}
         g["rooms"][1].update(context="shared",overrides={"main":"receive"})

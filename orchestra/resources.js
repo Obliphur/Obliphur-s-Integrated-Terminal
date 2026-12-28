@@ -96,7 +96,7 @@ function usageLedger(data){
   for(const b of tabs.children)b.classList.toggle('chosen',b.dataset.key===key);
   view.replaceChildren(table)
  }
- for(const [k,v] of Object.entries({rooms:'房间',profiles:'配置',tasks:'任务'})){
+ for(const [k,v] of Object.entries({rooms:'员工',profiles:'配置',tasks:'任务'})){
   const b=button(v,()=>draw(k));b.dataset.key=k;tabs.append(b)
  }
  box.ontoggle=()=>{if(box.open&&!view.firstChild)draw('rooms')};return box

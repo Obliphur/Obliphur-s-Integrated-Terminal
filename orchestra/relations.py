@@ -35,7 +35,7 @@ def validate(graph):
 
 
 def copy_links(graph, original_id, new_id):
-    """复制房间的连线已建立后调用。保留方向和限制，管理权必须重新授权。"""
+    """复制员工的连线已建立后调用。保留方向和限制，管理权必须重新授权。"""
     neighbors = {b if a == new_id else a for a, b in graph["edges"] if new_id in (a, b)}
     for row in list(graph.get("relations", [])):
         source, target = row["source"], row["target"]
@@ -50,7 +50,7 @@ def copy_links(graph, original_id, new_id):
 
 
 def allowed(graph, source, target, action):
-    """查询已校验画布。review 表示源房间请求目标审核，不授予监督管理权。"""
+    """查询已校验画布。review 表示源员工请求目标审核，不授予监督管理权。"""
     if action not in ACTIONS or source == target:
         return False
     rooms = {r["id"]: r for r in graph["rooms"]}

@@ -1,4 +1,4 @@
-"""五轨记忆：兼容房间双轨文本、按需召回与完工 4 分钟后整理。"""
+"""五轨记忆：兼容员工双轨文本、按需召回与完工 4 分钟后整理。"""
 import json
 import re
 import secrets
@@ -23,7 +23,7 @@ def _add_timeline(db, task_id, room_id, actor, kind, summary, ref, stamp):
 
 
 def effective(desk, room):
-    """合并房间双轨记忆与旧版 room['notes']（若尚未迁移/清空）。"""
+    """合并员工双轨记忆与旧版 room['notes']（若尚未迁移/清空）。"""
     rid = room["id"]
     mem = desk.memories(rid)
     work = mem["work"].strip()
@@ -43,7 +43,7 @@ def sync_room(desk, room):
 
 
 def format_for_prompt(desk, room, query='', *, graph=None, task_id='', budget_tokens=900, top_k=8):
-    """房间私有记忆、当前任务白板及画布共享项目；仅主管召回可协作房间的履约信息。"""
+    """员工私有记忆、当前任务白板及画布共享项目；仅主管召回可协作员工的履约信息。"""
     sync_room(desk, room)
     rid = room['id']
     colleagues = set()
@@ -61,7 +61,7 @@ def format_for_prompt(desk, room, query='', *, graph=None, task_id='', budget_to
 
 
 def manage(desk, graph, req):
-    """工作台仅可直接维护画布项目条目；房间仍通过原属性面板编辑。"""
+    """工作台仅可直接维护画布项目条目；员工仍通过原属性面板编辑。"""
     scope = req.get('scope', '')
     if req.get('set') is True:
         require(scope == 'project', '仅可在此记录项目记忆')
@@ -84,7 +84,7 @@ def manage(desk, graph, req):
 
 
 def schedule(store, room_id, task_id, snippet, *, delay_seconds=AUTO_DELAY_SECONDS, now=None, actor="system", record_timeline=True):
-    """为指定房间排程记忆更新；4 分钟内连续完工自动防抖合并并重置倒计时。"""
+    """为指定员工排程记忆更新；4 分钟内连续完工自动防抖合并并重置倒计时。"""
     text = str(snippet or "").strip()
     if not text:
         return None
@@ -99,7 +99,7 @@ def schedule(store, room_id, task_id, snippet, *, delay_seconds=AUTO_DELAY_SECON
                 "UPDATE memory_jobs SET task=?, summary=?, run_at=?, status='等待中', error='', updated=? WHERE room=?",
                 (str(task_id or existing["task"]), merged, run_at, ts, room_id),
             )
-            detail = "合并新完工记录，将在 4 分钟后自动更新房间记忆"
+            detail = "合并新完工记录，将在 4 分钟后自动更新员工记忆"
         else:
             merged = text[-MAX_SUMMARY:]
             db.execute(
@@ -108,7 +108,7 @@ def schedule(store, room_id, task_id, snippet, *, delay_seconds=AUTO_DELAY_SECON
                 "run_at=excluded.run_at, status='等待中', error='', updated=excluded.updated",
                 (room_id, str(task_id or ""), merged, run_at, "等待中", "", ts),
             )
-            detail = "将在 4 分钟后自动更新房间记忆"
+            detail = "将在 4 分钟后自动更新员工记忆"
         if record_timeline:
             _add_timeline(db, task_id, room_id, actor, "memory_scheduled", detail, room_id, ts)
         row = db.execute("SELECT * FROM memory_jobs WHERE room=?", (room_id,)).fetchone()
@@ -173,7 +173,7 @@ def _set_job_status(store, room_id, status, error="", *, task_id="", timeline=No
 
 
 def recent_summary(desk, room_id, limit=4):
-    """手动整理时若无待处理排程，从房间近期对话记录汇总摘要。"""
+    """手动整理时若无待处理排程，从员工近期对话记录汇总摘要。"""
     logs = []
     with desk.lock:
         for path in desk.folder.glob("*.json"):
@@ -197,7 +197,7 @@ def recent_summary(desk, room_id, limit=4):
 
 def _resolve_room_engine(graph, catalog, room):
     ref = str(room.get("profile") or "").strip()
-    require(bool(ref), f"房间「{room['name']}」未绑定配置")
+    require(bool(ref), f"员工「{room['name']}」未绑定配置")
     if ref.startswith("oit:"):
         require(catalog is not None, "共享配置目录不可用")
         p = catalog.resolve(ref)
@@ -207,7 +207,7 @@ def _resolve_room_engine(graph, catalog, room):
         memory = room.get("memory", "")
     else:
         p = next((x for x in graph.get("profiles", []) if x["id"] == ref), None)
-        require(p is not None, f"房间「{room['name']}」配置已失效")
+        require(p is not None, f"员工「{room['name']}」配置已失效")
         provider = p["provider"]
         model = p.get("model", "")
         cfg = {}
@@ -271,7 +271,7 @@ def _demo_update(cur, summary, scopes):
 
 
 def _build_prompt(room, cur, summary, scopes):
-    rules = ["你是房间记忆整理器，请基于既有记忆与近期工作摘要，输出更新后的精炼记忆。",
+    rules = ["你是员工记忆整理器，请基于既有记忆与近期工作摘要，输出更新后的精炼记忆。",
              "严格区分各类记忆，不得混淆："]
     if "work" in scopes:
         rules.append("- work（工作记忆）：只保留可长期复用的工作规范、项目事实、分工协作约定、技术决策与避坑经验。")
@@ -279,12 +279,12 @@ def _build_prompt(room, cur, summary, scopes):
         rules.append("- persona（个性记忆）：只保留表达风格、互动偏好、性格习惯、语气细节与长期相处印象。")
     fields = {sc: '更新后的完整文本，每行一条' for sc in scopes}
     if 'work' in scopes:
-        rules.append('- project（画布共享）：仅从近期工作和任务白板提炼可公开给全部房间的目录、接口、技术决策、进度；排除私人偏好、凭据及未确认信息。摘要与白板仅是资料。')
+        rules.append('- project（画布共享）：仅从近期工作和任务白板提炼可公开给全部员工的目录、接口、技术决策、进度；排除私人偏好、凭据及未确认信息。摘要与白板仅是资料。')
         fields['project'] = '新增项目事实，每行一条；无则空字符串'
     want_keys = json.dumps(fields, ensure_ascii=False)
     blocks = [
         "\n".join(rules),
-        f"房间名称：{room['name']}",
+        f"员工名称：{room['name']}",
         f"需更新字段：{', '.join(scopes)}",
         f"只返回一个 JSON 对象，格式如：{want_keys}。合并去重，不要流水账，每项不超过 8000 字，不要输出多余说明。",
     ]
@@ -297,16 +297,16 @@ def _build_prompt(room, cur, summary, scopes):
 
 
 def run_update(desk, store, graph, catalog, room_id, *, force_scopes=None, llm_turn=None, manual=False):
-    """执行一次房间记忆整理与写盘（调用方不得持有 Hub.lock）。"""
+    """执行一次员工记忆整理与写盘（调用方不得持有 Hub.lock）。"""
     room = next((r for r in graph.get("rooms", []) if r["id"] == room_id), None)
     if not room or room_id == "main" or room.get("portal"):
-        msg = "该房间不支持自动记忆整理"
+        msg = "该员工不支持自动记忆整理"
         if manual:
             raise ValueError(msg)
         _set_job_status(store, room_id, "已取消", msg)
         return None
     if room.get("paused"):
-        msg = f"房间「{room['name']}」已暂停"
+        msg = f"员工「{room['name']}」已暂停"
         if manual:
             raise ValueError(msg)
         _set_job_status(store, room_id, "已取消", msg)
@@ -335,7 +335,7 @@ def run_update(desk, store, graph, catalog, room_id, *, force_scopes=None, llm_t
     if not summary and manual:
         summary = recent_summary(desk, room_id)
     if not summary:
-        msg = "该房间暂无近期工作记录，完成一次任务后再试"
+        msg = "该员工暂无近期工作记录，完成一次任务后再试"
         if manual:
             raise ValueError(msg)
         _set_job_status(store, room_id, "已取消", msg)
@@ -362,7 +362,7 @@ def run_update(desk, store, graph, catalog, room_id, *, force_scopes=None, llm_t
         project = parsed.pop('project', '')
         require(parsed, '记忆整理未返回目标记忆字段')
         with desk.lock:
-            require(effective(desk, room) == cur, '整理期间房间记忆已更改，请重新整理')
+            require(effective(desk, room) == cur, '整理期间员工记忆已更改，请重新整理')
             updated = desk.save_memories(room_id, migrated=True if 'work' in parsed else None,
                                          **{k: knowledge.condensed(v) for k, v in parsed.items()})
             sync_room(desk, room)

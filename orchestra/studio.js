@@ -5,7 +5,7 @@ const opts=(id,obj,v)=>$(id).replaceChildren(...options(obj,v));
 const value=id=>$(id).value.trim();
 const fail=e=>notify(e.message);
 let jobs=[],front=5,memoryLoaded='';
-const ctxNames={separate:'按发送方',shared:'房间共享',task:'按任务',none:'无记忆'};
+const ctxNames={separate:'按发送方',shared:'员工共享',task:'按任务',none:'无记忆'};
 function setToggleBtn(id,on,prefix){
  const b=$(id);if(!b)return;
  b.dataset.on=on?'1':'0';
@@ -69,7 +69,7 @@ function roomSettings(r){
  $('overrides').replaceChildren();
  for(const other of neighbors(r.id)){
   const label=el('label','来自 '+other.name),s=el('select','');s.dataset.source=other.id;
-  s.append(...options({'':'继承房间策略',...policies},r.overrides?.[other.id]||''));label.append(s);$('overrides').append(label)
+  s.append(...options({'':'继承员工策略',...policies},r.overrides?.[other.id]||''));label.append(s);$('overrides').append(label)
  }
  for(const [k,v] of Object.entries({context:'separate',timeout:180,retries:0,cooldownMinutes:5,cooldownCycles:2})){
   const field=k==='cooldownMinutes'?'cooldown_minutes':k==='cooldownCycles'?'cooldown_cycles':k;
@@ -113,7 +113,7 @@ function roomSettings(r){
   updateRoomBadges()
  }).catch(fail);
  $('clearWorkMemory').onclick=async()=>{
-  if(!await uiConfirm('清空该房间的工作记忆？',{title:'清空工作记忆',ok:'清空',danger:true}))return;
+  if(!await uiConfirm('清空该员工的工作记忆？',{title:'清空工作记忆',ok:'清空',danger:true}))return;
   try{
    const res=await api('notes',{target:r.id,clear:true,scope:'work'});
    if(editing!==r.id)return;
@@ -121,7 +121,7 @@ function roomSettings(r){
   }catch(e){fail(e)}
  };
  $('clearPersonaMemory').onclick=async()=>{
-  if(!await uiConfirm('清空该房间的个性记忆？',{title:'清空个性记忆',ok:'清空',danger:true}))return;
+  if(!await uiConfirm('清空该员工的个性记忆？',{title:'清空个性记忆',ok:'清空',danger:true}))return;
   try{
    const res=await api('notes',{target:r.id,clear:true,scope:'persona'});
    if(editing!==r.id)return;
@@ -147,7 +147,7 @@ function roomSettings(r){
     renderMemoryJob(res.job);
     updateRoomBadges()
    }
-   notify('已更新房间记忆')
+   notify('已更新员工记忆')
   }catch(e){fail(e)}finally{btn.disabled=false;btn.textContent='立即整理更新'}
  };
  updateRoomBadges();
@@ -193,9 +193,9 @@ async function activity(r){
  if(!body.children.length)body.textContent='暂无记录'
 }
 async function duplicate(r){
- const name=await uiPrompt('输入新房间名称',r.name+' 副本',{title:'复制房间',maxLength:40});if(!name||!name.trim())return;
+ const name=await uiPrompt('输入新员工名称',r.name+' 副本',{title:'复制员工',maxLength:40});if(!name||!name.trim())return;
  const trimmed=name.trim();
- const history=await uiConfirm('同时复制连接和当前上下文？点击“仅属性”则只复制房间属性。',{title:'复制方式',ok:'复制连接与上下文',cancel:'仅属性'});
+ const history=await uiConfirm('同时复制连接和当前上下文？点击“仅属性”则只复制员工属性。',{title:'复制方式',ok:'复制连接与上下文',cancel:'仅属性'});
  if(!history){await commit(g=>g.rooms.push({...r,id:uid(),name:trimmed,x:r.x+44,y:r.y+110,overrides:{}}));return}
  try{
   const old=board;board=await api('copy_room',{target:r.id,name:trimmed,history,revision:board.revision});
@@ -422,7 +422,7 @@ function openPanel(id){
    const info=await api('clear_history',session);
    if(!info.stamp){notify('当前会话没有记录');return}
    const scope=info.context==='shared'?'此会话由所有发送方共享。':info.context==='task'?'此会话由同一任务编号的发送方共享。':'';
-   if(!await uiConfirm(scope+'将删除「'+name+'」当前会话的 '+info.count+' 条本地记录，并重置本地上下文。任务、独立成果和房间记忆会保留。此操作无法撤销。',{title:'清空聊天记录',ok:'确认清空',danger:true}))return;
+   if(!await uiConfirm(scope+'将删除「'+name+'」当前会话的 '+info.count+' 条本地记录，并重置本地上下文。任务、独立成果和员工记忆会保留。此操作无法撤销。',{title:'清空聊天记录',ok:'确认清空',danger:true}))return;
    await api('clear_history',{...session,stamp:info.stamp});
    for(const [key,item] of pendingMsgs)if(item.target===target)pendingMsgs.delete(key);
    for(const w of windows.values())if(!w.node.hidden)w.history();
@@ -458,7 +458,7 @@ function openPanel(id){
  async function history(){
   const seq=++sequence;
   if(readonly){
-   if(!chosen.size){feed.textContent='选择直连房间查看双向对话记录。';return}
+   if(!chosen.size){feed.textContent='选择直连员工查看双向对话记录。';return}
    try{
     const {rows}=await api('room_dialog',{room:id,peers:[...chosen]});
     if(seq!==sequence)return;
@@ -467,7 +467,7 @@ function openPanel(id){
    }catch(e){fail(e)}
    return
   }
-  if(!chosen.size){feed.textContent='选择直连房间，点击未配置的房间可绑定配置。';return}
+  if(!chosen.size){feed.textContent='选择直连员工，点击未配置的员工可绑定配置。';return}
   try{
    const rows=await Promise.all([...chosen].map(async target=>(await api('history',route(target))).map(t=>({...t,source:t.source||id,target:t.target||target,name:room(target)?.name}))));
    if(seq!==sequence)return;
@@ -521,7 +521,7 @@ function openPanel(id){
     },on?'chosen':'');
     b.setAttribute('aria-pressed',String(on));area.append(b)
    }
-   if(!targets.length)area.textContent='暂无直连房间';
+   if(!targets.length)area.textContent='暂无直连员工';
    history();
    return
   }
@@ -537,10 +537,10 @@ function openPanel(id){
    },on?'chosen':'');
    b.title=(p?.name||'未绑定')+' · '+policies[policy];b.setAttribute('aria-pressed',String(on));area.append(b)
   }
-  if(!targets.length)area.textContent='没有直连的接收房间';
+  if(!targets.length)area.textContent='没有直连的接收方';
   act('batch').hidden=chosen.size<2;
   if(chosen.size<2)act('required').checked=false;
-  clear.disabled=sending||chosen.size!==1;clear.title=chosen.size===1?'清空当前会话':'请先选择一个房间';
+  clear.disabled=sending||chosen.size!==1;clear.title=chosen.size===1?'清空当前会话':'请先选择一名员工';
   send.disabled=sending||!chosen.size||paused;send.textContent=chosen.size>1?'发送 × '+chosen.size:'发送 ↑';
   history()
  }
@@ -829,7 +829,7 @@ function jobRows(){
   for(const j of group){
    const line=el('div','','job taskRow');line.dataset.id=j.id;
    const open=button(j.title||j.task||j.id.slice(0,8),()=>taskDetail(j.id),'taskTitle');
-   line.append(open,el('span',room(j.active||j.target)?.name||'历史房间','planMeta'),el('span',j.status,'tag'));
+   line.append(open,el('span',room(j.active||j.target)?.name||'原员工','planMeta'),el('span',j.status,'tag'));
    if(j.approval)line.append(button('授权',()=>{deferred.delete(j.approval.id);poll()},'primary'));
    else if(i===0)line.append(button('处理',()=>taskDetail(j.id),'primary'));
    section.append(line)
@@ -860,11 +860,11 @@ function openSchedules(){
  const dest=el('select',''),interval=el('input',''),msg=el('textarea','');
  const schedTargets=neighbors('main').filter(r=>usable(r)&&!r.portal&&!r.delegate&&!r.level&&!r.agent&&!fileAccess(board,r).level&&r.mode!=='native');
  for(const r of schedTargets)dest.append(new Option(r.name,r.id));
- if(!schedTargets.length)dest.append(new Option('暂无符合条件的房间（须关闭委托且为 L0）',''));
+ if(!schedTargets.length)dest.append(new Option('暂无符合条件的员工（须关闭委托且为 L0）',''));
  interval.type='number';interval.min=5;interval.value=1440;msg.placeholder='定时消息';
  const addPlanBtn=button('创建计划',async()=>{
-  if(!dest.value){notify('暂无可用于定时任务的房间');return}
-  if(!await uiConfirm('定时调用所选房间可能消耗模型额度，确认启用？',{title:'创建定时计划',ok:'启用'}))return;
+  if(!dest.value){notify('暂无可用于定时任务的员工');return}
+  if(!await uiConfirm('定时调用所选员工可能消耗模型额度，确认启用？',{title:'创建定时计划',ok:'启用'}))return;
   try{await api('schedule',{target:dest.value,message:msg.value,minutes:interval.value});msg.value='';await reloadTimers()}catch(e){fail(e)}
  },'primary');
  addPlanBtn.disabled=!schedTargets.length;
@@ -876,7 +876,7 @@ function openSchedules(){
   if(!timers.length){rows.append(el('div','暂无计划','planMeta'));form.open=true}
   for(const t of timers){
    const line=el('div','','bar job');
-   line.append(el('span',(room(t.target)?.name||'已删除房间')+' · '+(t.error||new Date(t.next*1000).toLocaleString())+' · '+t.message.slice(0,40)),button('删除',async()=>{await api('unschedule',{id:t.id});await reloadTimers()},'danger'));rows.append(line)
+   line.append(el('span',(room(t.target)?.name||'已删除的员工')+' · '+(t.error||new Date(t.next*1000).toLocaleString())+' · '+t.message.slice(0,40)),button('删除',async()=>{await api('unschedule',{id:t.id});await reloadTimers()},'danger'));rows.append(line)
   }
  }
  reloadTimers().catch(fail)
@@ -908,8 +908,8 @@ function arrange(){
 }
 async function removeMany(){
  const ids=new Set([...selection].filter(id=>id!=='main'&&room(id)&&!room(id).portal));
- if(!ids.size){notify('请选择普通房间');return}
- if(!await uiConfirm('删除所选 '+ids.size+' 个普通房间？',{title:'删除房间',ok:'删除',danger:true}))return;
+ if(!ids.size){notify('请选择普通员工');return}
+ if(!await uiConfirm('删除所选 '+ids.size+' 名普通员工？',{title:'删除员工',ok:'删除',danger:true}))return;
  if(await commit(g=>{g.rooms=g.rooms.filter(r=>!ids.has(r.id));g.edges=g.edges.filter(e=>!e.some(id=>ids.has(id)))})){selection.clear();draw()}
 }
 async function switchTo(id){
@@ -936,7 +936,7 @@ function navMenu(id,entries){
  popup({clientX:rect.left,clientY:rect.bottom+6},entries)
 }
 $('newMenu').onclick=()=>navMenu('newMenu',[
- ['新建房间',()=>create()],[drawing?'取消绘制':'绘制工作区',toggleDrawing],
+ ['新建员工',()=>create()],[drawing?'取消绘制':'绘制工作区',toggleDrawing],
  ['AI 生成工作流',()=>openNewCanvas('ai')],['新建画布',()=>openNewCanvas()]]);
 $('settingsMenu').onclick=()=>navMenu('settingsMenu',[['配置管理',manage],['工作区管理',openAreas],['画布属性',()=>canvasPage('settings')],[''],['工作区文件',()=>openWorkspace()],['共享记忆',()=>openKnowledge()]]);
 $('boards').onclick=()=>canvasPage();
@@ -961,7 +961,7 @@ async function canvasPage(tab='list'){
   saveRow.append(button('导入画布',()=>openNewCanvas('import')),button('导出画布',()=>download('orchestra.json',board)));
   body.append(saveRow,button('清空所有聊天记录和上下文',clearCanvasHistory,'danger'));
   if(canvasId!=='default')saveRow.append(button('删除此画布',async()=>{
-   if(!await uiConfirm('删除画布“'+cur.name+'”？将同时移除对端画布的外交官房间。',{title:'删除画布',ok:'删除',danger:true}))return;
+   if(!await uiConfirm('删除画布“'+cur.name+'”？将同时移除对端画布的外交官。',{title:'删除画布',ok:'删除',danger:true}))return;
    const res=await api('delete_canvas');storage.orchestraCanvas=res.fallback||'default';saveView(true)
   },'danger'));
   return
@@ -1008,7 +1008,7 @@ async function canvasPage(tab='list'){
    chip.append(dot,el('span',peer.name),
     button('前往',()=>switchTo(pid)),
     button('断开',async()=>{
-     if(!await uiConfirm('断开与“'+peer.name+'”的拼接？两端外交官房间会一并移除。',{title:'断开拼接',ok:'断开',danger:true}))return;
+     if(!await uiConfirm('断开与“'+peer.name+'”的拼接？两端外交官会一并移除。',{title:'断开拼接',ok:'断开',danger:true}))return;
      try{const res=await api('unlink_canvas',{peer:pid});adoptBoard(res.board);if(currentPage(body))canvasPage('links')}catch(e){fail(e)}
     },'danger'));
    chips.append(chip)
@@ -1020,7 +1020,7 @@ async function canvasPage(tab='list'){
   const linkRow=el('div','','bar'),peerSel=el('select','');peerSel.style.margin='0';
   for(const m of others)peerSel.append(new Option(m.name,m.id));
   linkRow.append(peerSel,button('拼接画布',async()=>{
-   try{const res=await api('link_canvas',{peer:peerSel.value});adoptBoard(res.board);notify('已创建双向外交官房间');if(currentPage(body))canvasPage('links')}catch(e){fail(e)}
+   try{const res=await api('link_canvas',{peer:peerSel.value});adoptBoard(res.board);notify('已创建双向外交官');if(currentPage(body))canvasPage('links')}catch(e){fail(e)}
   },'primary'));
   body.append(linkRow)
  }else if(!linkedIds.size){
@@ -1315,7 +1315,7 @@ async function openOrgAdjust(taskId,state){
    for(const line of diff.summary||[])box.append(el('div',line,'planMeta'));
    body.append(box)
   }else body.append(el('div','当前画布与任务快照一致，无需重绑定；仍可人工转派当前节点。','planMeta'));
-  const toSel=el('select','');toSel.append(new Option('保持当前房间不变',''));
+  const toSel=el('select','');toSel.append(new Option('保持当前员工不变',''));
   for(const c of diff.reassign_candidates||[])toSel.append(new Option('转派给：'+c.name,c.id));
   if(diff.uncertain){toSel.disabled=true;body.append(el('div','存在未核实的外部操作，禁止直接转派。','planWarn'))}
   const replyInput=el('textarea','');replyInput.rows=2;replyInput.placeholder='（可选）若任务为待确认且不转派，可在此输入答复并直接继续';
@@ -1333,25 +1333,25 @@ async function openOrgAdjust(taskId,state){
   const lTo=el('label','转派目标'),lReason=el('label','备注');lTo.append(toSel);lReason.append(reason);
   const barA=el('div','','bar');barA.append(button('仅重绑定',()=>doRebind(false)),button('重绑定并继续',()=>doRebind(true),'primary'));
   body.append(lTo,lReason,state.status==='待确认'?replyInput:el('div',''),ackLabel,barA);
-  body.append(el('h3','B. 动态增派新房间（默认 L0 禁用文件访问）'));
+  body.append(el('h3','B. 动态增派新员工（默认 L0 禁用文件访问）'));
   const rName=el('input','');rName.maxLength=40;rName.placeholder='例如：补充审查 / 临时测试';
   const rProf=el('select','');rProf.append(new Option('暂不绑定',''),...profiles().map(p=>new Option(p.name,p.id)));
   const rParent=el('select','');
-  for(const r of board.rooms)rParent.append(new Option(r.id==='main'?'main（主房间）':r.name,r.id,false,r.id===(state.target||'main')));
+  for(const r of board.rooms)rParent.append(new Option(r.id==='main'?'main（主管）':r.name,r.id,false,r.id===(state.target||'main')));
   const rAct=el('select','');rAct.append(...options({delegate:'委派任务（send + delegate）',review:'独立审核（send + review）',send:'普通通信（send）'},'delegate'));
-  const rMem=el('textarea','');rMem.rows=2;rMem.maxLength=1000;rMem.placeholder='新房间职责说明';
+  const rMem=el('textarea','');rMem.rows=2;rMem.maxLength=1000;rMem.placeholder='新员工职责说明';
   const mvLabel=el('label',''),mvChk=el('input','');mvChk.type='checkbox';
-  mvLabel.append(mvChk,'创建后将当前任务节点转派给该新房间');
-  const addBtn=button('增派房间并同步重绑定',async()=>{
-   if(!rName.value.trim()){notify('请填写新房间名称');return}
+  mvLabel.append(mvChk,'创建后将当前任务节点转派给该新员工');
+  const addBtn=button('增派员工并重新绑定任务',async()=>{
+   if(!rName.value.trim()){notify('请填写新员工名称');return}
    const actions=rAct.value==='review'?['send','review']:rAct.value==='delegate'?['send','delegate']:['send'];
    try{
     const res=await api('adjust_org',{name:rName.value.trim(),profile:rProf.value,parent_room:rParent.value,
      actions,memory:rMem.value.trim(),task_id:taskId,rev:diff.rev,rebind:true,reassign_to_new:mvChk.checked,resume:false});
-    adoptBoard(res.board);notify('已增派新房间并重绑定任务');if(currentPage(body))taskDetail(taskId)
+    adoptBoard(res.board);notify('已增派新员工并重新绑定任务');if(currentPage(body))taskDetail(taskId)
    }catch(e){fail(e)}
   },'primary');
-  const lr1=el('label','新房间名称'),lr2=el('label','绑定配置'),lr3=el('label','接入上级'),lr4=el('label','关系类型');
+  const lr1=el('label','新员工名称'),lr2=el('label','绑定配置'),lr3=el('label','接入上级'),lr4=el('label','关系类型');
   lr1.append(rName);lr2.append(rProf);lr3.append(rParent);lr4.append(rAct);
   body.append(lr1,lr2,lr3,lr4,rMem,mvLabel,addBtn)
  }catch(e){fail(e)}
@@ -1363,14 +1363,14 @@ function openBranchDialog(sourceId,nodes,state){
  for(const r of neighbors('main').filter(r=>usable(r)&&!r.portal))targetSel.append(new Option(r.name,r.id,false,r.id===state.target));
  const msg=el('textarea','');msg.rows=4;msg.maxLength=24000;msg.value=nodes[0]?.message||'';
  const bkLabel=el('label',''),bkChk=el('input','');bkChk.type='checkbox';
- bkLabel.append(bkChk,'切换至目标房间的备用配置（须已绑定）');
+ bkLabel.append(bkChk,'切换至目标员工的备用配置（须已绑定）');
  const submit=button('创建并运行分支',async()=>{
   try{
    const res=await api('branch_task',{id:sourceId,label:label.value.trim(),target:targetSel.value,message:msg.value.trim(),backup:bkChk.checked});
    notify('已创建分支任务');await poll();if(currentPage(body))taskDetail(res.id)
   }catch(e){fail(e)}
  },'primary');
- const l1=el('label','分支标签'),l2=el('label','入口房间'),l3=el('label','分支指令');
+ const l1=el('label','分支标签'),l2=el('label','入口员工'),l3=el('label','分支指令');
  l1.append(label);l2.append(targetSel);l3.append(msg);
  const bar=el('div','','bar');bar.append(button('返回详情',()=>taskDetail(sourceId)),submit);
  body.append(l1,l2,l3,bkLabel,bar)
@@ -1400,7 +1400,7 @@ async function openMeetings(preset=null){
  const startBtn=button('发起会议',async()=>{
   const list=[...chosen];
   if(!topic.value.trim()){notify('请填写会议议题');return}
-  if(list.length<2||list.length>6){notify('请选择 2 至 6 个参会房间');return}
+  if(list.length<2||list.length>6){notify('请选择 2 至 6 名参会员工');return}
   startBtn.disabled=true;
   try{
    const res=await api('start_meeting',{topic:topic.value.trim(),participants:list,host:hostSel.value,
@@ -1411,14 +1411,14 @@ async function openMeetings(preset=null){
  const lTopic=el('label','会议议题'),lHost=el('label','主持人'),lRounds=el('label','讨论轮数');
  lTopic.append(topic);lHost.append(hostSel);lRounds.append(rounds);
  const grid=el('div','','planGrid');grid.append(lHost,lRounds,el('div',''));
- body.append(lTopic,el('b','参会房间（2–6 个）'),partBox,grid,saveLabel,startBtn,el('h3','历史与进行中会议'));
+ body.append(lTopic,el('b','参会员工（2–6 人）'),partBox,grid,saveLabel,startBtn,el('h3','历史与进行中会议'));
  try{
   const rows=await api('meetings');
   if(!rows.length)body.append(el('div','暂无会议记录','planMeta'));
   for(const m of rows){
    const card=el('div','','job'),top=el('div','','bar');
    top.append(button(m.topic.slice(0,36)+' ›',()=>meetingDetail(m.id),'chosen'),el('span',m.status,'tag '+(m.status==='已完成'?'approved':m.status==='失败'?'rejected':'pending')));
-   card.append(top,el('div',`${m.participants.length} 房间 · ${m.rounds} 轮 · ${new Date(m.updated*1000).toLocaleString()}`,'planMeta'));
+   card.append(top,el('div',`${m.participants.length} 名员工 · ${m.rounds} 轮 · ${new Date(m.updated*1000).toLocaleString()}`,'planMeta'));
    body.append(card)
   }
  }catch(e){fail(e)}
@@ -1472,9 +1472,9 @@ async function openMetrics(){
    for(const v of [p.name,p.calls,p.nodes,fmtMs(p.avg_ms),pct(p.success_rate),pct(p.approval_rate),p.supervised,p.hint||'—'])tr.append(el('td',String(v)));
    pt.append(tr)
   }
-  body.append(pt,el('h3','房间表现'));
+  body.append(pt,el('h3','员工表现'));
   const rt=el('table','','metricTable'),rh=el('tr','');
-  for(const h of ['房间','当前配置','调用','节点','均耗','成功率','成果','参会'])rh.append(el('th',h));
+  for(const h of ['员工','当前配置','调用','节点','均耗','成功率','成果','参会'])rh.append(el('th',h));
   rt.append(rh);
   for(const r of data.rooms){
    const tr=el('tr','');
@@ -1485,7 +1485,7 @@ async function openMetrics(){
  }catch(e){fail(e)}
 }
 $('inbox').onclick=async()=>{
- const body=dialog('主房间 · 收件箱');
+ const body=dialog('主管 · 收件箱');
  body.append(button('历史会话',openArchive));
  try{
   const mails=await api('inbox');
@@ -1568,7 +1568,7 @@ function renderPlannerForm(body,savedForm=null){
   max_rooms:6,strategy:'balanced',automation:'controlled',independent_review:true,directories:[]
  };
  const goal=el('textarea','');goal.rows=4;goal.maxLength=4000;
- goal.placeholder='例如：开发一款本地音乐学习软件，完成后由独立审查房间检查质量和边界。';goal.value=form.goal;
+ goal.placeholder='例如：开发一款本地音乐学习软件，完成后由独立审查员检查质量和边界。';goal.value=form.goal;
  const plannerSel=el('select','');
  plannerSel.append(new Option('离线演示（不调用模型）','demo',false,form.planner==='demo'));
  for(const r of readyRows)plannerSel.append(new Option(r.name+(r.model?' · '+r.model:''),r.id,false,form.planner===r.id));
@@ -1581,14 +1581,14 @@ function renderPlannerForm(body,savedForm=null){
    chk.onchange=()=>{if(chk.checked){if(!form.allowed.includes(c.id))form.allowed.push(c.id)}else form.allowed=form.allowed.filter(k=>k!==c.id)};
    poolChecks.set(c.id,chk);label.append(chk,c.name+(c.model?' ('+c.model+')':''));poolBox.append(label)
   }
-  if(!candidates.length)poolBox.textContent='当前无可用配置，将生成未绑定房间的骨架'
+  if(!candidates.length)poolBox.textContent='当前无可用配置，将生成未绑定模型的员工框架'
  };
  renderPool();
  const maxRooms=el('input','');maxRooms.type='number';maxRooms.min=1;maxRooms.max=15;maxRooms.value=form.max_rooms;
  const strategy=el('select','');strategy.append(...options({balanced:'均衡',economy:'省额度',quality:'质量优先'},form.strategy));
  const automation=el('select','');automation.append(...options({controlled:'受控工作（仅只读工作区）',chat:'仅对话（禁用文件工具）'},form.automation));
  const reviewLabel=el('label',''),reviewChk=el('input','');reviewChk.type='checkbox';reviewChk.checked=form.independent_review;
- reviewLabel.append(reviewChk,'需要独立审查房间');
+ reviewLabel.append(reviewChk,'需要独立审查员');
  const dirList=el('div',''),dirInput=el('input','');dirInput.placeholder='可选：输入本机绝对目录路径';dirInput.style.margin='0';
  const renderDirs=()=>{
   dirList.replaceChildren(...form.directories.map((p,i)=>{
@@ -1611,7 +1611,7 @@ function renderPlannerForm(body,savedForm=null){
   for(const [id,chk] of poolChecks){chk.checked=true;if(!form.allowed.includes(id))form.allowed.push(id)}
  }),button('清空',()=>{for(const chk of poolChecks.values())chk.checked=false;form.allowed=[]}));
  const grid=el('div','','planGrid');
- const fMax=el('label','最大房间数'),fStrat=el('label','策略'),fAuto=el('label','自动化程度');
+ const fMax=el('label','最大员工数'),fStrat=el('label','策略'),fAuto=el('label','自动化程度');
  fMax.append(maxRooms);fStrat.append(strategy);fAuto.append(automation);grid.append(fMax,fStrat,fAuto);
  const submit=button('生成组织方案',async()=>{
   const nextForm={
@@ -1645,8 +1645,8 @@ function renderPlanPreview(plan,form){
  const svgWrap=el('div','','planSvgWrap');
  const refreshSvg=()=>svgWrap.replaceChildren(buildPlanPreviewSvg(plan.graph));
  refreshSvg();body.append(svgWrap);
- // 房间清单与即时配置微调
- body.append(el('h3','房间与模型绑定'));
+ // 员工清单与即时配置微调
+ body.append(el('h3','员工与模型绑定'));
  const candidateSet=new Set(form.allowed);
  const assignable=profiles().filter(p=>candidateSet.has(p.id));
  for(const r of plan.graph.rooms){

@@ -1,4 +1,4 @@
-"""单画布五轨知识索引。房间双轨保留旧文本接口，任务白板随任务原子归档。"""
+"""单画布五轨知识索引。员工双轨保留旧文本接口，任务白板随任务原子归档。"""
 import hashlib
 import json
 import math
@@ -218,7 +218,7 @@ def _line(item):
 
 def search_entries(store, query='', *, room_id='', task_id='', scopes=None, top_k=8, budget_tokens=900,
                    mounts=(), room_name='', colleagues=()):
-    """先在数据库隔离房间和任务，再按标签、路径、指令与目标房间加权，含标题和换行计费。"""
+    """先在数据库隔离员工和任务，再按标签、路径、指令与目标员工加权，含标题和换行计费。"""
     requested = _tokens(query)
     folders = _tokens(' '.join(Path(p).name for p in mounts))
     target = _tokens(room_name + ' ' + room_id)

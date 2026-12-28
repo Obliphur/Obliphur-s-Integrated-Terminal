@@ -1,4 +1,4 @@
-"""基于 SQLite 账本统计配置与房间表现评价（纯只读聚合）。"""
+"""基于 SQLite 账本统计配置与员工表现评价（纯只读聚合）。"""
 import json
 from . import metering
 

@@ -67,7 +67,7 @@ def change(store, meta, scope, alias, path, before, after, approve=None):
 
 def room_scope(graph, rid):
     r = next((r for r in graph['rooms'] if r['id'] == rid), None)
-    require(r, '房间不存在')
+    require(r, '员工不存在')
     return areas.effective(graph, r)
 
 
@@ -113,12 +113,12 @@ def request(store, graph, req):
 def handoff(store, graph, task, source, dest, args, artifact=False):
     require(relations.allowed(graph, source, dest, 'send') and dest != 'main', '未授权交接')
     recipient = room_scope(graph, dest)
-    require(not recipient.get('portal') and recipient.get('mode','controlled') == 'controlled', '仅支持受控房间')
+    require(not recipient.get('portal') and recipient.get('mode','controlled') == 'controlled', '仅支持受控员工')
     require(recipient.get('overrides',{}).get(source,recipient.get('policy')) != 'receive', '接收方仅接收通知，不能读取交接包')
     aid = args.get('artifact_id','') if artifact else ''
     if artifact:
         obj = artifacts.get(store, aid, task_id=task)
-        require(obj['room'] == source, '只能交接本房间成果')
+        require(obj['room'] == source, '只能交接该员工成果')
         label, content = obj['name'], obj['content']
     else:
         scope = room_scope(graph, source)

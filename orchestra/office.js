@@ -743,7 +743,7 @@ async function openToolDialog(actionKey, focus) {
       }
       for (const row of rows.slice(0, 40)) {
         const rEl = el('div', '', 'dlg-row');
-        rEl.append(el('span', `${row.room || '房间'} · ${row.title || '会话'}（${row.count} 条）`));
+        rEl.append(el('span', `${row.room || '员工'} · ${row.title || '会话'}（${row.count} 条）`));
         rEl.append(button('阅读全文', async () => {
           const full = await api('get', { id: row.id });
           const md = (full.history || []).map((t, idx) => `### 第 ${idx + 1} 轮\n\n**提问**\n\n${t.user || ''}\n\n**回复**\n\n${t.answer || ''}`).join('\n\n---\n\n');

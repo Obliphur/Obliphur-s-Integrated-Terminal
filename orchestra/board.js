@@ -249,7 +249,7 @@ function draw(){
   const box=el('div','','nodeHead'),p=profile(r.profile);
   box.append(el('strong',r.group?r.group+' / '+r.name:r.name));
   if(!main)box.append(el('small',portal?'跨画布外交官':(p?p.name+(r.mode==='native'?' · 原生':r.mode==='chat'?' · 对话':r.agent?' · 受控':''):r.profile?'配置已失效':'未配置')));
-  const more=button('•••',e=>context(r,e),'more');more.title='房间菜单';
+  const more=button('•••',e=>context(r,e),'more');more.title='员工菜单';
   const icon=el('span',portal?'⇄':'◇','icon');if(main)icon.replaceChildren(document.querySelector('.brand svg').cloneNode(true));
   if(!main&&!portal&&r.persona&&window.OrchestraOffice){
    const avatar=el('img','','personaBadge');avatar.src=OrchestraOffice.avatar(r);avatar.alt=r.persona;avatar.title=r.persona;avatar.draggable=false;icon.replaceChildren(avatar)
@@ -263,14 +263,14 @@ function draw(){
 }
 function create(at){
  if(locked())return;
- let i=1,name;do{name='房间 '+String(i++).padStart(2,'0')}while(board.rooms.some(r=>r.name===name));
+ let i=1,name;do{name='员工 '+String(i++).padStart(2,'0')}while(board.rooms.some(r=>r.name===name));
  const pos=at||boardPoint((canvas.clientWidth/2-ox)/scale,(canvas.clientHeight/2-oy)/scale);
  while(board.rooms.some(r=>Math.abs(r.x-pos.x)<244&&Math.abs(r.y-pos.y)<112))pos.y+=142;
  const id=uid();
  commit(b=>b.rooms.push({...pos,id,name,profile:'',memory:'',color:'jade',agent:false,delegate:true,retries:2,auto_compact:true,cooldown_reset:true,cooldown_minutes:5,cooldown_cycles:2})).then(ok=>{if(ok)fit()})
 }
 function connect(a,b){
- link='';if(a===b||neighbors(a).some(r=>r.id===b)){draw();notify('请选择另一个尚未连接的房间');return}
+ link='';if(a===b||neighbors(a).some(r=>r.id===b)){draw();notify('请选择一名尚未连接的员工');return}
  commit(g=>g.edges.push([a,b]))
 }
 function disconnect(a,b){commit(g=>g.edges=g.edges.filter(e=>!(e.includes(a)&&e.includes(b))))}
@@ -322,7 +322,7 @@ function editRelation(a,b){
    }
   }))$('tools').close()
  }
- const bar=el('div','','bar');bar.append(button('恢复房间默认权限',()=>save(true)),button('保存连接权限',()=>save(false),'primary'));body.append(bar)
+ const bar=el('div','','bar');bar.append(button('恢复员工默认权限',()=>save(true)),button('保存连接权限',()=>save(false),'primary'));body.append(bar)
 }
 function activate(id){
  if(link){connect(link,id);return}
@@ -342,7 +342,7 @@ canvas.ondrop=async e=>{
   if(!await uiConfirm('经 '+manager.name+' 转交给 '+room(target).name+'？',{title:'转交任务附件'}))return;
   dest=manager.id
  }
- if(target!=='main'&&(!usable(room(target))||room(target).portal)){notify('接收房间不可用');return}
+ if(target!=='main'&&(!usable(room(target))||room(target).portal)){notify('接收方不可用');return}
  openPanel('main');const w=windows.get('main');
  if(dest!=='main')w.applyDraft({target:dest,drop:true});
  await w.addFiles(list,dest!==target?{via:dest,to:target}:null)
@@ -395,7 +395,7 @@ function finish(e,cancel=false){
  if(d.port){
   const dest=document.elementFromPoint(e.clientX,e.clientY)?.closest('.node');
   if(d.moved&&dest)connect(d.id,dest.dataset.id);
-  else{if(d.moved)link='';else notify('点击另一个房间完成连接');draw()}
+  else{if(d.moved)link='';else notify('点击另一名员工完成连接');draw()}
  }else if(d.moved)commit(g=>{
   const snap=v=>board.snap?Math.round(v/22)*22:v;
   for(const v of g.rooms)if(v.id===d.id||selection.has(v.id)){v.x+=snap(x)-d.rx;v.y+=snap(y)-d.ry}
@@ -404,7 +404,7 @@ function finish(e,cancel=false){
 }
 canvas.onpointerup=e=>finish(e);canvas.onpointercancel=e=>finish(e,true);
 canvas.ondblclick=e=>{if(!e.target.closest('.node,.hit'))create(point(e))};
-canvas.oncontextmenu=e=>{e.preventDefault();popup(e,[['在这里新建房间',()=>create(point(e))],['适应画布',fit]])};
+canvas.oncontextmenu=e=>{e.preventDefault();popup(e,[['在这里新建员工',()=>create(point(e))],['适应画布',fit]])};
 function place(node,x,y){
  node.style.left=clamp(x,0,innerWidth-node.offsetWidth)+'px';node.style.top=clamp(y,0,innerHeight-node.offsetHeight)+'px'
 }
@@ -416,17 +416,17 @@ function popup(e,items){
 document.addEventListener('pointerdown',e=>{if(!menu.contains(e.target))menu.hidden=true});
 function context(r,e){
  if(locked())return;link='';draw();
- const connections=()=>popup(e,[['连接到…',()=>{link=r.id;draw();notify('点击目标房间，Esc 取消')}],
+ const connections=()=>popup(e,[['连接到…',()=>{link=r.id;draw();notify('点击目标员工，Esc 取消')}],
   ...neighbors(r.id).map(dest=>[dest.name+' ›',()=>popup(e,[['连接权限',()=>editRelation(r,dest)],['断开 · '+dest.name,()=>disconnect(r.id,dest.id),'danger']])])]);
  const items=[['打开消息窗',()=>openPanel(r.id)],['运行记录',()=>activity(r)],['连接管理 ›',connections]];
  if(r.portal)items.unshift(['前往对方画布',()=>switchTo(r.portal)],['管理跨画布连接',()=>canvasPage('links')]);
  if(r.id!=='main'&&!r.portal){
   const remove=async()=>{
-   if(await uiConfirm('删除“'+r.name+'”及连线？历史仍会保留。',{title:'删除房间',ok:'删除',danger:true}))commit(g=>{g.rooms=g.rooms.filter(v=>v.id!==r.id);g.edges=g.edges.filter(v=>!v.includes(r.id))})
+   if(await uiConfirm('删除“'+r.name+'”及连线？历史仍会保留。',{title:'删除员工',ok:'删除',danger:true}))commit(g=>{g.rooms=g.rooms.filter(v=>v.id!==r.id);g.edges=g.edges.filter(v=>!v.includes(r.id))})
   };
   items.push(['配置 ›',()=>popup(e,[['解除绑定',()=>bind(r.id,'')],...profiles().map(p=>[(r.profile===p.id?'✓ ':'')+p.name,()=>bind(r.id,p.id)]),['配置管理',manage]])],
-   [r.paused?'恢复运行':'暂停房间',()=>commit(g=>g.rooms.find(v=>v.id===r.id).paused=!r.paused)],
-   ['房间属性',()=>properties(r)],['更多 ›',()=>popup(e,[['复制房间',()=>duplicate(r)],['删除房间',remove,'danger']])])
+   [r.paused?'恢复运行':'暂停员工',()=>commit(g=>g.rooms.find(v=>v.id===r.id).paused=!r.paused)],
+   ['员工属性',()=>properties(r)],['更多 ›',()=>popup(e,[['复制员工',()=>duplicate(r)],['删除员工',remove,'danger']])])
  }
  popup(e,items)
 }
@@ -523,7 +523,7 @@ function renderArchiveList(){
  const q=rawQ.trim().toLowerCase();
  const list=$('threads');list.replaceChildren();
  const search=el('input','');search.id='archiveSearch';search.className='archiveSearch';
- search.placeholder='搜索房间或标题…';search.value=rawQ;
+ search.placeholder='搜索员工或标题…';search.value=rawQ;
  search.oninput=()=>{
   const kw=search.value.trim().toLowerCase();
   for(const item of list.querySelectorAll('.archiveRow')){
@@ -573,8 +573,8 @@ async function clearCanvasHistory(){
   if(!info.sessions){
    await uiConfirm('当前画布没有可清空的会话。'+skipped,{title:'聊天记录和上下文',ok:'知道了',cancel:''});return
   }
-  const message='将清空画布「'+info.canvas+'」所有房间的 '+info.sessions+' 个会话、'+info.count+' 条聊天记录及本地上下文，包括房间间对话和共享会话。'+skipped+
-   '其他画布、任务、独立成果和房间记忆会保留。此操作无法撤销。';
+  const message='将清空画布「'+info.canvas+'」所有员工的 '+info.sessions+' 个会话、'+info.count+' 条聊天记录及本地上下文，包括员工间对话和共享会话。'+skipped+
+   '其他画布、任务、独立成果和员工记忆会保留。此操作无法撤销。';
   if(!await uiConfirm(message,{title:'清空所有聊天记录和上下文？',ok:'确认全部清空',danger:true}))return;
   await api('clear_canvas_history',{stamp:info.stamp});
   archiveRows=[];archiveSelected='';$('log').textContent='还没有会话';renderArchiveList();

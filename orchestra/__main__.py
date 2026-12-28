@@ -60,13 +60,13 @@ class Desk:
         return dict(work="", persona="", migrated=False)
 
     def memories(self, target):
-        """读取房间的双轨记忆（兼容旧版单字符串格式）。"""
+        """读取员工的双轨记忆（兼容旧版单字符串格式）。"""
         with self.lock:
             entry = self._unpack_memory(self._read_memory_map().get(target))
             return {"work": entry["work"], "persona": entry["persona"], "migrated": entry["migrated"]}
 
     def save_memories(self, target, *, work=None, persona=None, migrated=None):
-        """原子更新房间的双轨记忆并限制单类长度不超过 8000 字。"""
+        """原子更新员工的双轨记忆并限制单类长度不超过 8000 字。"""
         with self.lock:
             data = self._read_memory_map()
             entry = self._unpack_memory(data.get(target))

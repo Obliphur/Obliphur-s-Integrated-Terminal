@@ -160,7 +160,7 @@ def check_audit_and_regressions(root):
     g["rooms"][2]["profile"] = "demo"
     hub.request(dict(op="save_board", board=g))
     rec = meetings.create_record(hub.main.tasks, topic="模拟中断会议", task_id="", artifact_id="",
-                                 host_id="one", participants=[dict(id="one", name="房间 01"), dict(id="two", name="房间 02")], rounds=1)
+                                 host_id="one", participants=[dict(id="one", name="员工 01"), dict(id="two", name="员工 02")], rounds=1)
     hub.close()
     hub = Hub(Desk(folder))
     try:

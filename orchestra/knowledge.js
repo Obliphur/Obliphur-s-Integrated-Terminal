@@ -38,7 +38,7 @@ async function openKnowledge(){
    if(!entries.length)list.append(el('p','暂无匹配记忆'));
    for(const item of entries){
     const card=el('article','','job'),head=el('div','','bar');
-    const owner=item.scope==='task'?item.task_id.slice(0,8):item.scope==='project'?'':room(item.owner)?.name||'历史房间';
+    const owner=item.scope==='task'?item.task_id.slice(0,8):item.scope==='project'?'':room(item.owner)?.name||'原员工';
     head.append(el('span',names[item.scope],'tag'),el('strong',owner),el('span','命中 '+item.hit_count+' · '+new Date(item.updated_at*1000).toLocaleDateString(),'planMeta'));
     if(item.status!=='active')head.append(el('span',item.status==='replaced'?'已替换':'已归档','tag'));
     else if(item.scope==='project')head.append(button('归档',async()=>{

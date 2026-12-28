@@ -106,7 +106,7 @@ async function interactions(page) {
   await click('工作区管理');
   await escape();
   await page.click('[data-id=one] .more');
-  await click('房间属性');
+  await click('员工属性');
   await page.selectOption('#mode','chat');
   await page.click('#secExec summary');
   assert.equal(await page.isVisible('#level'), false);
@@ -120,7 +120,7 @@ async function interactions(page) {
   await page.setViewportSize({width:840,height:680});
   await page.evaluate(async () => {
     const next = structuredClone(board);
-    next.rooms.push({...next.rooms[2], id:'new', name:'后台新房间', y:280});
+    next.rooms.push({...next.rooms[2], id:'new', name:'后台新员工', y:280});
     await api('save_board', {board:next});
   });
   await page.waitForSelector('[data-id=new]');

@@ -53,7 +53,7 @@ def tools(room, downstream, action=""):
 
 def root(room, alias=""):
     folders = room.get("mounts",[])
-    require(folders,"房间不在已绑定目录的工作区内")
+    require(folders,"员工不在已绑定目录的工作区内")
     if not alias and len(folders)==1:
         alias = "D1"
     require(alias in aliases(room),"请指定有效目录编号，例如 D1")
@@ -164,7 +164,7 @@ def _run_program(command, cwd):
 
 
 def execute(room, name, args, approve, revision_store=None, revision_meta=None):
-    require(name in tools(room,False),"该房间未获此操作权限")
+    require(name in tools(room,False),"该员工未获此操作权限")
     alias = args.get("folder","")
     full = room.get('level') == FULL_ACCESS
     if full and name == 'run_program':

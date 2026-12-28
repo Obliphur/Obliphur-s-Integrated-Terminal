@@ -116,7 +116,7 @@ class Catalog:
             require(cid in cfg.profiles and cfg._visible(cid), "找不到配置")
         try:
             if req.get("remove"):
-                require("oit:"+cid not in bound, "请先解除房间绑定")
+                require("oit:"+cid not in bound, "请先解除员工绑定")
                 require(cid not in cfg.assign.values() and cid not in cfg.task_assign.values()
                         and cid != cfg.provider, "OIT 正在使用该配置")
                 require(cfg.remove_config(cid), "无法删除该配置")

@@ -69,11 +69,11 @@ def diff_scope(tree, graph, version):
             result["added_rooms"].append(dict(id=rid, name=r["name"]))
             if r["mounts"] or r["mode"] == "native" or r["level"] >= 2:
                 result["escalated"] = True
-            result["summary"].append(f"新增房间：{r['name']}")
+            result["summary"].append(f"新增员工：{r['name']}")
     for rid, r in old_rooms.items():
         if rid not in new_rooms:
             result["removed_rooms"].append(dict(id=rid, name=r["name"]))
-            result["summary"].append(f"移除房间：{r['name']}")
+            result["summary"].append(f"移除员工：{r['name']}")
     for rid, nr in new_rooms.items():
         if rid not in old_rooms:
             continue
@@ -104,7 +104,7 @@ def diff_scope(tree, graph, version):
             result["modified_rooms"].append(dict(id=rid, name=nr["name"], changes=changes, escalated=esc))
             if esc:
                 result["escalated"] = True
-            result["summary"].append(f"变更房间 {nr['name']}：" + "；".join(changes))
+            result["summary"].append(f"变更员工 {nr['name']}：" + "；".join(changes))
     old_edges = {tuple(e) for e in old.get("edges", [])}
     new_edges = {tuple(e) for e in new.get("edges", [])}
     for e in sorted(new_edges - old_edges):
@@ -125,7 +125,7 @@ def diff_scope(tree, graph, version):
 
 
 def reassign_candidates(tree, graph):
-    """返回当前活跃节点可人工转派的合法目标房间列表。"""
+    """返回当前活跃节点可人工转派的合法目标员工列表。"""
     cur = tasks.current(tree)
     src = cur["source"]
     action = cur["action"]
@@ -144,7 +144,7 @@ def reassign_candidates(tree, graph):
 
 
 def rebind(tree, graph, version, *, reassign_to="", reason=""):
-    """经用户显式确认后刷新任务作用域，作废旧授权，并可选将当前节点转派至新房间。"""
+    """经用户显式确认后刷新任务作用域，作废旧授权，并可选将当前节点转派至新员工。"""
     require(not tree["finished"], "任务已结束，不能再调整")
     require(tree["status"] not in ("排队中", "执行中"), "任务正在运行，请先等待暂停或取消")
     diff = diff_scope(tree, graph, version)
@@ -159,7 +159,7 @@ def rebind(tree, graph, version, *, reassign_to="", reason=""):
     if reassign_to:
         require(not tree.get("effect"), "存在未核实的外部操作，禁止直接转派；请先核实")
         cands = {c["id"]: c["name"] for c in reassign_candidates(tree, graph)}
-        require(reassign_to in cands, "目标房间不可用或未获该方向授权")
+        require(reassign_to in cands, "目标员工不可用或未获该方向授权")
         target_name = cands[reassign_to]
         old_target = cur["target"]
         cur["state"] = "已改派"
@@ -187,9 +187,9 @@ def rebind(tree, graph, version, *, reassign_to="", reason=""):
                    f"人工将节点转派至 {target_name}" + (f"（{reason[:60]}）" if reason else ""),
                    replacement["id"]))
     else:
-        # 若原房间已被删除且未转派，禁止静默留下悬空目标
+        # 若原员工已被删除且未转派，禁止静默留下悬空目标
         require(any(r["id"] == cur["target"] for r in graph["rooms"]),
-                "当前节点所属房间已从画布删除，请选择转派目标房间")
+                "当前节点所属员工已从画布删除，请选择转派目标员工")
         tl.append((cur["target"], "main", "org_adjusted",
                    "用户确认并重绑定组织变更" + (f"：{reason[:80]}" if reason else ""),
                    tree["id"]))
@@ -204,7 +204,7 @@ def rebind(tree, graph, version, *, reassign_to="", reason=""):
 
 
 def _find_safe_pos(graph, parent_room):
-    """在父房间下方寻找不与已有房间重叠、且不落入任何工作区矩形的安全坐标。"""
+    """在上级员工下方寻找不与已有员工重叠、且不落入任何工作区矩形的安全坐标。"""
     def blocked(x, y):
         for r in graph["rooms"]:
             if abs(r["x"] - x) < 245 and abs(r["y"] - y) < 115:
@@ -220,7 +220,7 @@ def _find_safe_pos(graph, parent_room):
             x, y = int(px + dx), int(py + row * 170)
             if abs(x) <= 45000 and abs(y) <= 45000 and not blocked(x, y):
                 return x, y
-    # 回退到全部工作区与房间的最右侧安全带
+    # 回退到全部工作区与员工的最右侧安全带
     max_x = max([r["x"] for r in graph["rooms"]] + [a["x"] + a["w"] for a in graph.get("areas", [])] + [0])
     return int(max_x + 280), int(py)
 
@@ -248,15 +248,15 @@ def _parse_int(val, default, lo, hi):
 
 
 def add_room_to_graph(graph, req, *, allowed_profiles=None, room_id=""):
-    """向画布动态增派新房间（默认 zero-privilege：controlled、deny_files=True、level=0）。"""
+    """向画布动态增派新员工（默认 zero-privilege：controlled、deny_files=True、level=0）。"""
     before_access = areas.access(graph)
     next_g = copy.deepcopy(graph)
     name = str(req.get("name", "")).strip()
-    require(0 < len(name) <= 40, "新房间名称须在 1 至 40 字之间")
-    require(all(r["name"].strip().casefold() != name.casefold() for r in next_g["rooms"]), "房间名称已存在")
+    require(0 < len(name) <= 40, "新员工名称须在 1 至 40 字之间")
+    require(all(r["name"].strip().casefold() != name.casefold() for r in next_g["rooms"]), "员工名称已存在")
     parent_id = str(req.get("parent_room", "main") or "main").strip()
     parent_room = next((r for r in next_g["rooms"] if r["id"] == parent_id), None)
-    require(parent_room is not None, "接入上级房间不存在")
+    require(parent_room is not None, "接入上级员工不存在")
     profile = str(req.get("profile", "") or "").strip()
     backup = str(req.get("backup", "") or "").strip()
     if allowed_profiles is not None:
@@ -284,7 +284,7 @@ def add_room_to_graph(graph, req, *, allowed_profiles=None, room_id=""):
         if act not in cleaned:
             cleaned.append(act)
     rid = str(room_id or "").strip() or ("dyn_" + secrets.token_hex(4))
-    require(all(r["id"] != rid for r in next_g["rooms"]), "房间 ID 已存在")
+    require(all(r["id"] != rid for r in next_g["rooms"]), "员工 ID 已存在")
     x, y = _find_safe_pos(next_g, parent_room)
     new_room = dict(
         id=rid, name=name, x=x, y=y, profile=profile, backup=backup,

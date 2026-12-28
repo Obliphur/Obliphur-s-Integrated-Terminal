@@ -123,13 +123,13 @@ class Hub:
         if tree is None:
             require(0<len(req['message'].strip())<=24000,'请填写消息')
             if 'batch_targets' in req:
-                require(req.get('source') == 'main', '批次只能由主房间发起')
+                require(req.get('source') == 'main', '批次只能由主管发起')
                 tree = tasks.create_batch(req, graph, desk.catalog.stamp())
                 for child in tree['nodes'][1:]:
                     target = child['target']
                     board.route(graph, dict(req, target=target), desk.catalog)
                     require(relations.allowed(graph,'main',target,child['action']), '该方向不允许发送消息')
-                    require(not next(r for r in graph['rooms'] if r['id']==target).get('paused'), '批次房间已暂停')
+                    require(not next(r for r in graph['rooms'] if r['id']==target).get('paused'), '批次员工已暂停')
             else:
                 board.route(graph,req,desk.catalog)
                 require(relations.allowed(graph,req['source'],req['target'],'notice' if req.get('kind')=='notice' else 'send'),
@@ -150,7 +150,7 @@ class Hub:
         return {'id':job.id}
 
     def _dispatch_jobs(self):
-        # 持有 Hub 锁；同房间串行，但排队中的任务按优先级、入队先后选取。
+        # 持有 Hub 锁；同一员工的任务串行，但排队中的任务按优先级、入队先后选取。
         while len(self.active_lanes) < self.worker_limit:
             ready = [pair for pair in self.waiting_jobs if pair[0] not in self.active_lanes]
             if not ready:
@@ -228,7 +228,7 @@ class Hub:
             text=req['message'].strip()
             require(t['status']=='待确认' and 0<len(text)<=24000,'没有待答复问题或答复无效')
             n['reply']=text
-            n['steps'].append('主房间对「'+t['question']+'」的答复：'+text)
+            n['steps'].append('主管对「'+t['question']+'」的答复：'+text)
         if op=='retry':
             n.pop('recent_turns', None)
             require(t['status'] in ('失败','已中断','冷却重试中'),'当前无需重试')
@@ -255,11 +255,11 @@ class Hub:
             require((not t.get('limit') or t['calls']<t['limit']) and t['seconds']>0,'剩余时长不足')
         tl=None
         if op=='respond':
-            tl=[(n['target'],'main','user_responded','主房间答复：'+req['message'].strip()[:120],n['id'])]
+            tl=[(n['target'],'main','user_responded','主管答复：'+req['message'].strip()[:120],n['id'])]
         elif op=='approve':
-            tl=[(n['target'],'main','user_approved','主房间批准授权：'+grant['title'][:120],n['id'])]
+            tl=[(n['target'],'main','user_approved','主管批准授权：'+grant['title'][:120],n['id'])]
         elif op=='retry':
-            tl=[(n['target'],'main','user_retried','主房间发起重试'+('（切换备用）' if req.get('backup') else ''),n['id'])]
+            tl=[(n['target'],'main','user_retried','主管发起重试'+('（切换备用）' if req.get('backup') else ''),n['id'])]
         return self.start(desk,{},t,grant,timeline=tl)
 
     def _portal_id(self, peer_id):
@@ -339,7 +339,7 @@ class Hub:
                 if relations.allowed(pg, portal_id, other_id, 'send') or relations.allowed(pg, portal_id, other_id, 'delegate'):
                     candidates.append(rm)
             if not candidates:
-                # 对方外交官仅连接 main：直接送达主房间收件箱并返回送达回执
+                # 对方外交官仅连接 main：直接送达主管收件箱并返回送达回执
                 text = f'[来自画布「{from_name}」· {sender_label}]\n{message}'
                 now = time.time()
                 with peer_desk.tasks.open() as db:
@@ -347,7 +347,7 @@ class Hub:
                                (tasks.uid(), '', portal_id, '跨画布来信', text[:24000], now))
                     db.execute('INSERT INTO timeline VALUES(?,?,?,?,?,?,?,?)',
                                (tasks.uid(), '', portal_id, from_name, 'portal_received', f'收到跨画布来信：{message[:100]}', from_canvas, now))
-                return f'已送达画布「{peer_name}」主房间收件箱。'
+                return f'已送达画布「{peer_name}」主管收件箱。'
             candidates.sort(key=lambda r: (0 if r.get('delegate') else 1, r['name']))
             dest = candidates[0]
             kind = 'normal'
@@ -367,11 +367,11 @@ class Hub:
                     return f'画布「{peer_name}」当前状态：{st["status"]}（请前往该画布处理）'
             cancel_event.wait(0.08)
     def _clear_canvas_history(self, desk, key, req):
-        """只处理当前画布的会话文件，包括旧路由、房间间消息和仅含摘要的会话。"""
+        """只处理当前画布的会话文件，包括旧路由、员工间消息和仅含摘要的会话。"""
         with desk.lock:
             require(not desk.busy and not any(not state.get("finished") for state in desk.states.values()),
                     "当前画布还有未结束的任务，请先完成或取消")
-            require(not any(cid == key for cid, _ in self.memory_running), "正在整理房间记忆，请稍后重试")
+            require(not any(cid == key for cid, _ in self.memory_running), "正在整理员工记忆，请稍后重试")
             digest = hashlib.sha256(key.encode())
             sessions = {}
             count = skipped = 0
@@ -455,9 +455,9 @@ class Hub:
                 catalog = self.main.catalog
                 graph = board.load(desk.folder)
                 room = next((r for r in graph["rooms"] if r["id"] == req.get("target")), None)
-                require(room is not None, "房间不存在")
+                require(room is not None, "员工不存在")
                 run_key = (cid, room["id"])
-                require(run_key not in self.memory_running, "该房间正在整理记忆，请稍候")
+                require(run_key not in self.memory_running, "该员工正在整理记忆，请稍候")
                 self.memory_running.add(run_key)
             try:
                 return memories.run_update(desk, desk.tasks, graph, catalog, room["id"],
@@ -631,7 +631,7 @@ class Hub:
                 bound = {r.get(k) for cid in self.index for r in board.load(self.desk(cid).folder)["rooms"] for k in ("profile","backup")}
                 return catalog.modify(req,bound)
             if op=="queue":
-                require(req.get("source")=="main","只能从主房间发起消息，其他房间仅可查看对话")
+                require(req.get("source")=="main","只能从主管发起消息，其他员工仅可查看对话")
                 return self.start(desk,req)
             if op=="interject":
                 job = self.jobs.get(req.get('id'))
@@ -737,7 +737,7 @@ class Hub:
                         require(0<len(msg)<=24000,'待确认任务续办请填写答复内容')
                         n=tasks.current(t)
                         n['reply']=msg
-                        n['steps'].append('主房间对「'+t['question']+'」的答复：'+msg)
+                        n['steps'].append('主管对「'+t['question']+'」的答复：'+msg)
                     self.start(desk,{},t,timeline=tl)
                 else:
                     desk.tasks.save(t,clear=True,timeline=tl)
@@ -755,7 +755,7 @@ class Hub:
                     if 'rev' in req:
                         require(req['rev']==t['rev'],'任务已更新，请刷新')
                     reassign_to=rid if req.get('reassign_to_new') else str(req.get('reassign_to','') or '').strip()
-                    t,_,tl=org_adjust.rebind(t,updated,catalog.stamp(),reassign_to=reassign_to,reason='动态增派房间：'+str(req.get('name','')))
+                    t,_,tl=org_adjust.rebind(t,updated,catalog.stamp(),reassign_to=reassign_to,reason='动态增派员工：'+str(req.get('name','')))
                     if req.get('resume') is True:
                         self.start(desk,{},t,timeline=tl)
                     else:
@@ -772,7 +772,7 @@ class Hub:
                 g = board.load(desk.folder)
                 room_map = {r["id"]: r["name"] for r in g["rooms"]}
                 view_id = str(req.get("room") or "")
-                require(view_id in room_map, "房间不存在")
+                require(view_id in room_map, "员工不存在")
                 raw_peers = req.get("peers")
                 if isinstance(raw_peers, list) and raw_peers:
                     peers_set = {str(x) for x in raw_peers if str(x) in room_map and str(x) != view_id}
@@ -856,7 +856,7 @@ class Hub:
                 rows.sort(key=lambda r: float(r.get("timestamp") or 0))
                 return {"rows": communications.decorate(desk.tasks, rows[-200:])}
             if op=="activity":
-                require(any(r["id"]==req["target"] for r in board.load(desk.folder)["rooms"]), "房间不存在")
+                require(any(r["id"]==req["target"] for r in board.load(desk.folder)["rooms"]), "员工不存在")
                 logs=[]
                 with desk.lock:
                     for path in desk.folder.glob("*.json"):
@@ -877,14 +877,14 @@ class Hub:
             if op == "clear_canvas_history":
                 return self._clear_canvas_history(desk, key, req)
             if op == "clear_history":
-                require(req.get("source") == "main", "只允许清空主房间的会话")
+                require(req.get("source") == "main", "只允许清空主管的会话")
                 route = board.route(board.load(desk.folder), req, catalog)
                 ident = route["id"]
                 with desk.lock:
                     require(ident not in desk.busy, "会话正在运行，请稍后再清空")
                     require(not any(not state.get("finished") and route["target"] in
                                     (state.get("target"), state.get("active"), *state.get("active_rooms", []))
-                                    for state in desk.states.values()), "该房间还有未结束的任务，请先完成或取消")
+                                    for state in desk.states.values()), "该员工还有未结束的任务，请先完成或取消")
                     path = desk.folder / (ident + ".json")
                     if not path.exists():
                         return dict(count=0)
@@ -922,7 +922,7 @@ class Hub:
                 route = board.route(g,dict(source="main",target=target,revision=g["revision"]),catalog)
                 r=next(r for r in g["rooms"] if r["id"]==target)
                 require(not areas.effective(g, r)['level'] and not r.get("delegate") and not r.get("level") and not r["agent"]
-                        and route["provider"]!="agy", "定时任务只支持未开启委托的 L0 房间")
+                        and route["provider"]!="agy", "定时任务只支持未开启委托的 L0 员工")
                 minutes=int(req["minutes"])
                 require(5<=minutes<=525600 and 0<len(req["message"].strip())<=12000,"间隔或消息不合法")
                 self.timers.append(dict(canvas=key,target=target,id=secrets.token_hex(8),minutes=minutes,
@@ -1035,7 +1035,7 @@ class Hub:
             if op=="notes":
                 graph = board.load(desk.folder)
                 room = next((r for r in graph["rooms"] if r["id"]==req["target"]), None)
-                require(room is not None, "房间不存在")
+                require(room is not None, "员工不存在")
                 target = room["id"]
                 if req.get("cancel_job") is True:
                     memories.cancel_job(desk.tasks, target)
@@ -1064,7 +1064,7 @@ class Hub:
     def schedule_scope(desk, g, target):
         room=next((r for r in g["rooms"] if r["id"]==target),None)
         require(room and room.get("mode")!="native" and not areas.effective(g, room)['level'] and not room.get("delegate") and not room.get("level") and not room["agent"],
-                "定时房间授权已改变")
+                "定时任务的员工授权已改变")
         route=board.route(g,dict(source="main",target=target,revision=g["revision"]),desk.catalog)
         require(route["provider"]!="agy","此客户端不支持定时任务")
         settings={k:v for k,v in room.items() if k not in ("x","y","color","group","paused")}

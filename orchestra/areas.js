@@ -25,7 +25,7 @@ function accessChanges(before,after){
  return changes
 }
 function confirmAccess(changes){
- // 独立模态框保留所有差异，避免原生 confirm 截断长路径或多个房间。
+ // 独立模态框保留所有差异，避免原生 confirm 截断长路径或多名员工。
  const d=el('dialog','','wide');d.append(el('h2','确认文件授权变更'));
  for(const {name,old,next} of changes){
   const item=el('div','','folderItem');item.append(el('b',name+' · L'+old.level+' → L'+next.level));
@@ -165,7 +165,7 @@ $('areaForm').onsubmit=async e=>{
  }))$('areaEditor').close()
 };
 $('areaDelete').onclick=async()=>{
- if(await uiConfirm('删除此工作区？房间和磁盘文件都会保留。',{title:'删除工作区',ok:'删除',danger:true})&&await commit(g=>g.areas=g.areas.filter(a=>a.id!==areaDraft.id)))$('areaEditor').close()
+ if(await uiConfirm('删除此工作区？员工和磁盘文件都会保留。',{title:'删除工作区',ok:'删除',danger:true})&&await commit(g=>g.areas=g.areas.filter(a=>a.id!==areaDraft.id)))$('areaEditor').close()
 };
 function openAreas(){
  const body=dialog('工作区');

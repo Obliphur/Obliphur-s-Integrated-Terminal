@@ -228,7 +228,7 @@ def detect_fabrication(node, candidate_text, ledger, *, reqs=None, is_root=False
             honest_gap = bool(re.search(r"(?:未能|无法|缺少|只有|仅|不足|部分完成|未完成)", text))
             claim_all = bool(re.search(r"(?:两位|两名|三位|全部|各位|分别).{0,10}(?:结果|完成|如下|生成|返回)", text))
             if claim_all and not honest_gap:
-                issues.append(f"回答声称已完成多名员工结果，但实际仅收到 {actual} 个不同房间交付")
+                issues.append(f"回答声称已完成多名员工结果，但实际仅收到 {actual} 名不同员工的交付")
     return issues
 
 
@@ -266,21 +266,21 @@ def verify_completion(tree, root_node, candidate_output, ledger, graph, *, llm_c
     for rid in required:
         if not any(c['target'] == rid and c['state'] == '已完成' and not c.get('blocked')
                    and (not tree.get('batch_targets') or c.get('recipient')) for c in tree['nodes']):
-            reason = f"必选房间「{names.get(rid, rid)}」未完成交付"
+            reason = f"必选员工「{names.get(rid, rid)}」未完成交付"
             gaps.append(reason)
             missing_items.append(reason)
     avail = _available_downstream(graph, root_node.get("target", ""))
     unused = [r for r in avail if r["id"] not in distinct]
 
     if min_w > 0 and len(distinct) < min_w:
-        gaps.append(f"要求至少 {min_w} 个不同员工房间分别执行，实际仅完成 {len(distinct)} 个")
+        gaps.append(f"要求至少 {min_w} 名不同员工分别执行，实际仅完成 {len(distinct)} 人")
         missing_items.append(f"人数不足：需 {min_w} 名员工各自执行，当前仅 {len(distinct)} 名交付")
 
     done_names = set(ledger.get("distinct_worker_names") or [])
     for tname in reqs.get("required_targets") or []:
         if tname not in done_names:
-            gaps.append(f"指定房间「{tname}」尚未完成交付")
-            missing_items.append(f"缺少房间「{tname}」的独立执行结果")
+            gaps.append(f"指定员工「{tname}」尚未完成交付")
+            missing_items.append(f"缺少员工「{tname}」的独立执行结果")
 
     succeeded = set(ledger.get("succeeded_tools") or [])
     for op in reqs.get("required_ops") or []:
@@ -335,8 +335,8 @@ def verify_completion(tree, root_node, candidate_output, ledger, graph, *, llm_c
     if can_repair:
         hints = [f"【完工前校验未通过（第 {attempts + 1} 次补办提示）】"] + [f"- {g}" for g in gaps]
         if unused_names:
-            hints.append("尚未委派的可用下属房间：" + "、".join(unused_names))
-        hints.append("请补全上述遗漏操作或使用 dispatch_parallel / request_task / send_message 向其余可用房间派发后再汇总交付。")
+            hints.append("尚未委派的可用下属员工：" + "、".join(unused_names))
+        hints.append("请补全上述遗漏操作或使用 dispatch_parallel / request_task / send_message 向其余可用员工派发后再汇总交付。")
         repair_prompt = "\n".join(hints)
 
     return dict(

@@ -191,7 +191,7 @@ def check_self_correct_and_idempotency(root):
                 if pm_turns == 1:
                     return json.dumps(tool("send_message", target="不存在的部门", message="干活")), "s", "mock"
                 if pm_turns == 2:
-                    assert "找不到目标房间" in msg and "开发" in msg, msg
+                    assert "找不到目标员工" in msg and "开发" in msg, msg
                     # 空格/空白容错解析到「开发」
                     return json.dumps(tool("send_message", target=" 开发 ", message="生成数字")), "s", "mock"
                 if pm_turns == 3:

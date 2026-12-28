@@ -239,7 +239,7 @@ def check_runtime_mechanisms(root):
         with patch("orchestra.runtime.turn", side_effect=ai_room_mock):
             arid = hub.request(dict(op="queue", source="main", target="pm", message="自主建房", revision=g["revision"]))["id"]
             jap = wait_task(hub, arid, "等待授权")
-            assert "允许 AI 创建新房间" in jap["approval"]["title"]
+            assert "允许 AI 创建新员工" in jap["approval"]["title"]
             assert "重试：4 次" in jap["approval"]["detail"]
             hub.request(dict(op="approve", id=arid, approval=jap["approval"]["id"], accept=True))
             ja_done = wait_task(hub, arid, "已完成")

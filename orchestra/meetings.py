@@ -1,4 +1,4 @@
-"""临时会议（只读圆桌讨论）：多房间轮流发言、主持人决议并可选沉淀为 Artifact。"""
+"""临时会议（只读圆桌讨论）：多名员工轮流发言、主持人决议并可选沉淀为 Artifact。"""
 import json
 import secrets
 import sqlite3
@@ -94,23 +94,23 @@ def prepare(req, graph, catalog, store):
     rounds = req.get("rounds", 2)
     require(type(rounds) is int and 1 <= rounds <= MAX_ROUNDS, f"会议轮数须在 1 至 {MAX_ROUNDS} 之间")
     raw_ids = req.get("participants")
-    require(isinstance(raw_ids, list), "请选择参会房间")
+    require(isinstance(raw_ids, list), "请选择参会员工")
     ordered = []
     for rid in raw_ids:
         if isinstance(rid, str) and rid not in ordered:
             ordered.append(rid)
     require(MIN_PARTICIPANTS <= len(ordered) <= MAX_PARTICIPANTS,
-            f"参会房间须在 {MIN_PARTICIPANTS} 至 {MAX_PARTICIPANTS} 个之间")
+            f"参会员工人数须为 {MIN_PARTICIPANTS} 至 {MAX_PARTICIPANTS} 人")
     rooms_by_id = {r["id"]: r for r in graph["rooms"]}
     local_profiles = {p["id"]: p for p in graph["profiles"]}
     participants = []
     for rid in ordered:
         r = rooms_by_id.get(rid)
-        require(r is not None and rid != "main", "参会房间无效或包含 main")
-        require(not r.get("paused"), f"房间「{r['name']}」已暂停")
-        require(r.get("accept", True), f"房间「{r['name']}」已关闭接收")
+        require(r is not None and rid != "main", "参会员工无效或包含 main")
+        require(not r.get("paused"), f"员工「{r['name']}」已暂停")
+        require(r.get("accept", True), f"员工「{r['name']}」已关闭接收")
         ref = r.get("profile", "")
-        require(bool(ref), f"房间「{r['name']}」未绑定配置")
+        require(bool(ref), f"员工「{r['name']}」未绑定配置")
         if ref.startswith("oit:"):
             p = catalog.resolve(ref)
             provider = CLI.get(p["preset"], "api")
@@ -119,7 +119,7 @@ def prepare(req, graph, catalog, store):
             memory = r.get("memory", "")
         else:
             p = local_profiles.get(ref)
-            require(p is not None, f"房间「{r['name']}」配置已失效")
+            require(p is not None, f"员工「{r['name']}」配置已失效")
             provider = p["provider"]
             model = p.get("model", "")
             cfg = {}
@@ -128,7 +128,7 @@ def prepare(req, graph, catalog, store):
                                  limit=scheduler.limit(graph, ref), rates=graph.get('profile_limits', {}).get(ref, {}),
                                  model=model, memory=memory, cfg=cfg))
     host_id = str(req.get("host") or ordered[0]).strip()
-    require(host_id in ordered, "主持人须为参会房间之一")
+    require(host_id in ordered, "主持人须为参会员工之一")
     task_id = str(req.get("task_id") or "").strip()
     artifact_id = str(req.get("artifact_id") or "").strip()
     context_text = ""

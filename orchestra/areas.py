@@ -67,7 +67,7 @@ def paths(graph, room):
 
 
 def access(graph):
-    """以实际挂载和权限级别比对布局，排除 main 和没有文件访问权的房间。"""
+    """以实际挂载和权限级别比对布局，排除 main 和没有文件访问权的员工。"""
     result = {}
     for room in graph["rooms"]:
         scope = effective(graph, room)
