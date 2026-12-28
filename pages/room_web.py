@@ -116,7 +116,7 @@ class RoomWebServer:
                     self._send_json(404, {"ok": False, "error": "font_not_found"})
                     return
                 if path in ("/assets/room_art.png", "/assets/room_bodies.png", "/assets/room_user.png",
-                            "/assets/room_rest.png", "/assets/room_relax.png"):
+                            "/assets/room_rest.png", "/assets/room_relax.png", "/assets/room_keys.png"):
                     from pathlib import Path
                     try:
                         data = Path(__file__).with_name(path.rsplit('/',1)[1]).read_bytes()

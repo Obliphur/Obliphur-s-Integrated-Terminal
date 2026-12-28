@@ -1900,6 +1900,22 @@ for(const [posture,offset] of [['lean',6],['recline',0]]){
 const prevClips=clips,prevCount=count;
 for(const lift of ['','inhale'])assert.equal(RoomPixel.supported(asleep,[[0,1,0,1,0,24]],project,ISO,furnitureDepth,0,lift),'ok');
 assert.equal(clips-prevClips,2);assert.equal(count,prevCount);assert.equal(JSON.stringify(asleep),before);
+// 演奏图按配装和方向取格。抬腕不重解码，不接管已占用的手。
+assert.throws(()=>RoomPixel.loadKeys(relax));RoomPixel.loadKeys(rest);
+const make=document.createElement,reads=[],outputs=[];
+document.createElement=()=>{
+ const c=make(),ctx=c.getContext();
+ ctx.getImageData=()=>({data:new Uint8ClampedArray(192*192*4)});
+ ctx.createImageData=ctx.getImageData;ctx.putImageData=()=>outputs.push(1);
+ ctx.drawImage=(im,...a)=>{if(im===rest)reads.push(a.slice(0,2))};
+ c.getContext=()=>ctx;return c;
+};
+const pianist={pixelDir:'nw',pixelModel:'claudia',pixelPose:{...cases[0],appearance:{layers,playing:true}}};
+const savedPose=JSON.stringify(pianist);
+for(const side of ['','left','right'])RoomPixel.supported(pianist,[],project,ISO,furnitureDepth,0,side);
+assert.deepEqual(reads,[[576,0]]);assert.equal(outputs.length,3);assert.equal(JSON.stringify(pianist),savedPose);
+RoomPixel.supported({...pianist,pixelPose:{...pianist.pixelPose,contacts:cases[1].contacts}},[],project,ISO,furnitureDepth);
+assert.equal(outputs.length,3);document.createElement=make;
 global.matchMedia=()=>({matches:true});
 const node={tagName:'image',setAttribute(){}};
 const props=[{kind:'book',opened:false,hands:['right']}];
@@ -4976,7 +4992,7 @@ def main():
                 for apath, ctype in (("/assets/room_scene.css", "text/css"), ("/assets/room_scene.js", "application/javascript"),
                                      ("/assets/room_art.png", "image/png"), ("/assets/room_bodies.png", "image/png"),
                                      ("/assets/room_user.png", "image/png"), ("/assets/room_rest.png", "image/png"),
-                                     ("/assets/room_relax.png", "image/png")):
+                                     ("/assets/room_relax.png", "image/png"), ("/assets/room_keys.png", "image/png")):
                     with _urlr2.urlopen(f"{_rbase}{apath}?token={_urlp2.quote(_rsrv.token)}", timeout=10) as resp:
                         assert resp.status == 200 and ctype in (resp.headers.get("Content-Type") or "")
                         resource = resp.read()
@@ -4985,7 +5001,7 @@ def main():
                             import struct
                             assert resource.startswith(b'\x89PNG\r\n\x1a\n')
                             size = {'/assets/room_art.png':(416,139),'/assets/room_rest.png':(768,1152),
-                                    '/assets/room_relax.png':(768,2304)}.get(apath,(768,672))
+                                    '/assets/room_relax.png':(768,2304),'/assets/room_keys.png':(768,1152)}.get(apath,(768,672))
                             assert struct.unpack('>II',resource[16:24])==size
                     try:
                         _urlr2.urlopen(f"{_rbase}{apath}", timeout=5)

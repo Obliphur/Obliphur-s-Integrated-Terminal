@@ -229,7 +229,7 @@ const RoomAtlas=(()=>{
     }
     return (await Promise.all([load('room_art',RoomPixel.loadArt),load('room_bodies',RoomPixel.loadBodies),
       load('room_user',image=>RoomPixel.loadBodies(image,true)),load('room_rest',RoomPixel.loadRest),
-      load('room_relax',RoomPixel.loadRelax)])).some(Boolean);
+      load('room_relax',RoomPixel.loadRelax),load('room_keys',RoomPixel.loadKeys)])).some(Boolean);
   }
   async function enter(room){
     if(room===roomId)return;

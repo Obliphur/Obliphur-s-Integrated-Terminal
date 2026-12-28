@@ -150,7 +150,21 @@ const RoomPixel = (() => {
     }
     cache.clear();
   }
-  let bodies=null,userBodies=null,restArt=null,relaxArt=null;
+  let bodies=null,userBodies=null,restArt=null,relaxArt=null,keyArt=null;
+  const keyCache=new Map();
+  function keyPixels({image,sx,sy}){
+    const id=sx+sy*4;
+    if(!keyCache.has(id)){
+      const canvas=document.createElement('canvas');canvas.width=canvas.height=192;
+      const ctx=canvas.getContext('2d');ctx.drawImage(image,sx,sy,192,192,0,0,192,192);
+      keyCache.set(id,new Uint32Array(ctx.getImageData(0,0,192,192).data.buffer));
+    }
+    return keyCache.get(id);
+  }
+  function loadKeys(image){
+    if(image.naturalWidth!==768||image.naturalHeight!==1152)throw Error('演奏图集尺寸异常');
+    keyArt=image;keyCache.clear();
+  }
   function loadRelax(image){
     if(image.naturalWidth!==768||image.naturalHeight!==2304)throw Error('斜靠图集尺寸异常');
     relaxArt=image;
@@ -167,13 +181,13 @@ const RoomPixel = (() => {
   function bodyArt(model,dir,look,pose){
     const col=bodyOrder.indexOf(dir),user=model==='user';
     if(col<0)return null;
-    const supportedPose=['lie','lean','recline'].includes(pose);
+    const supportedPose=['lie','lean','recline','keys'].includes(pose);
     const custom=!supportedPose&&look.artKey&&outfits.get(look.artKey+pose);
     if(!custom&&heads.get(model)?.has(dir))return null;
     const layers=look.layers?.slice().sort().join(' ');
     const row=user?(layers?userDaily.indexOf(layers):0):['claudia','charlotte','gemina'].indexOf(model);
     if(custom)return {image:custom[col],row:Math.max(0,row),sx:0,sy:0,user,custom:true};
-    const image=supportedPose?(pose==='lie'?restArt:relaxArt):(user?userBodies:bodies);
+    const image=supportedPose?({lie:restArt,lean:relaxArt,recline:relaxArt,keys:keyArt})[pose]:(user?userBodies:bodies);
     if(!image||row<0||look.missing||(!user&&layers!==undefined&&layers!==daily[row]))return null;
     if(supportedPose){
       // 家具沿两条世界轴放置。个人形象、混搭或定制配装不能借用常服姿势。
@@ -670,6 +684,46 @@ const RoomPixel = (() => {
     const {pelvis:hip,chest,head}=pts, sides=['left','right'].sort((a,b)=>pts[a+'_shoulder'][2]-pts[b+'_shoulder'][2]);
     const rear=actor.pixelDir[0]==='n';
     const props=pose.contacts.props;
+    const player=pose.posture==='sit'&&pose.work?.kind==='piano'&&pose.contacts.working?.length===2&&
+      !actor.bound&&!actor.hand_links?.length&&!props.length&&bodyArt(model,actor.pixelDir,look,'keys');
+    if(player){
+      const near=pts[sides[1]+'_palm'],far=pts[sides[0]+'_palm'];
+      const side=actor.pixelDir.endsWith('e')?1:-1;
+      const knee=blend(pts.left_knee,pts.right_knee,.5);
+      // 原画以坐骨和腕部为锚。只在袖口附近反向采样，琴凳进深和手腕抬落不改变腿、肩或座位。
+      const output=ctx.createImageData(size,size),dst=new Uint32Array(output.data.buffer);
+      const src=keyPixels(player),reach=side*(near[0]-hip[0]),target=side*(far[0]-hip[0]);
+      const lifted=lift&&pts[lift+'_palm'];
+      const index=player.sy/size;
+      const handLine=rear?[-22,-26,-23,-23,-20,-20][index]:[-15,-16,-12,-9,-6,-8][index];
+      for(let j=-91;j<54;j++){
+        const y=hip[1]+j;
+        const legDepth=blend(hip,knee,Math.min(1,Math.max(0,(j+12)/18)))[2];
+        for(let i=-72;i<80;i++){
+          const x=hip[0]+side*i;
+          const hand=(i>(target+reach)/2)===rear?near:far;
+          const t=Math.min(1,Math.max(0,(i-9)/Math.max(1,Math.max(target,reach)-12)));
+          // 凳面在臀部下方，腿脚则伸向琴体。两段独立比较，避免凳面割去臀部。
+          let z=legDepth+6;
+          if(rear&&i>9&&j<=-11)z=Math.max(hand[2],hip[2]-i)+6;
+          if(rear&&j>=-10&&j<11&&i<15)z=Math.max(z,hip[2]+Math.min(j,7)*projection.hw/projection.hh+2);
+          if(boxes.length&&env[y*size+x]>z)continue;
+          const wrist=hand[1]-hip[1];
+          const w=rear?Math.min(1,Math.max(0,(j+44)/14,(-j-6)/12)):
+            Math.max(0,Math.min(1,(j+29)/22,(22-j)/18));
+          const bend=t*w;
+          const u=i-bend*(Math.max(reach,target)-(rear?42:32));
+          const adjust=rear?handLine-near[1]+hip[1]:Math.max(-9,handLine-far[1]+hip[1]);
+          const farArm=rear&&index===4?Math.max(0,1-Math.abs(i-target)/12)*
+            Math.max(0,1-Math.abs(j+30)/10):0;
+          const v=j+bend*adjust+farArm*7;
+          const raise=lifted===hand?3*Math.min(1,t*2)*w*Math.max(0,1-Math.abs(j-wrist)/16):0;
+          dst[y*size+x]=src[(o+Math.round(v+raise))*size+o+side*Math.round(u)];
+        }
+      }
+      ctx.putImageData(output,0,0);
+      return canvas.toDataURL();
+    }
     const flat=resting(actor);
     if(flat){
       // 以承重面为原点。每列沿头胸、膝足之间的实际投影插值，头枕高度来自接触点。
@@ -977,6 +1031,6 @@ const RoomPixel = (() => {
     const warm=Math.min(30,(time==='dusk'?18:time==='dawn'?9:0)+boost);
     return 'brightness('+Math.min(118,value+boost)+'%) sepia('+warm+'%)';
   }
-  return {directions,frame,direction,play,travel,bend,seatedGrip,supported,resting,lighting,install,resetHeads,loadArt,loadBodies,loadRest,loadRelax,outfit,clearOutfits,stats:()=>({hits,misses,size:cache.size})};
+  return {directions,frame,direction,play,travel,bend,seatedGrip,supported,resting,lighting,install,resetHeads,loadArt,loadBodies,loadRest,loadRelax,loadKeys,outfit,clearOutfits,stats:()=>({hits,misses,size:cache.size})};
 })();
 """
