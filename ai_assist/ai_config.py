@@ -116,6 +116,9 @@ class AIConfig:
                 for field in ("base_url", "model", "protocol", "api_key", "family", "kind", "command", "effort", "image_quality", "strict_course", "preset", "target_device", "target_name"):
                     if isinstance(prof.get(field), str):
                         out[field] = prof[field]
+                window = prof.get('context_window_tokens')
+                if type(window) is int and 4000 <= window <= 2000000:
+                    out['context_window_tokens'] = window
                 if isinstance(prof.get("supports_vision"), bool):
                     out["supports_vision"] = prof["supports_vision"]
                 if isinstance(prof.get("max_image_bytes"), (int, float)) and not isinstance(prof.get("max_image_bytes"), bool):
@@ -477,7 +480,12 @@ class AIConfig:
         if prof is None:
             return
         for k, v in fields.items():
-            if k in prof and isinstance(v, str):
+            if k == 'context_window_tokens':
+                if v is None:
+                    prof.pop(k, None)
+                elif type(v) is int and 4000 <= v <= 2000000:
+                    prof[k] = v
+            elif k in prof and isinstance(v, str):
                 prof[k] = v.strip()
             elif k == "supports_vision":
                 if v is None:

@@ -47,24 +47,27 @@ function notify(text){
  const n=$('notice'),host=document.querySelector('dialog[open]')||document.body;
  host.append(n);n.textContent=text;n.hidden=false;clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>n.hidden=true,3600)
 }
-function uiConfirm(message,{title='请确认',ok='确定',cancel='取消',danger=false}={}){
+function uiConfirm(message,{title='请确认',ok='确定',cancel='取消',danger=false,dismiss=''}={}){
  return new Promise(resolve=>{
   const d=el('dialog','','modalPrompt');
   d.append(el('h2',title),el('p',String(message||''),'promptMsg'));
   const bar=el('div','','bar');
   const cancelBtn=button(cancel,()=>d.close('no'));
   const okBtn=button(ok,()=>d.close('yes'),danger?'dangerBtn':'primary');
+  const back=dismiss?button(dismiss,()=>d.close()):null;
+  if(back)bar.append(back);
   if(cancel)bar.append(cancelBtn);bar.append(okBtn);d.append(bar);document.body.append(d);
-  d.onclose=()=>{d.remove();resolve(d.returnValue==='yes')};
-  d.showModal();(danger&&cancel?cancelBtn:okBtn).focus()
+  // 两个选项都能继续执行时，关闭窗口不代表选择了其中任何一个。
+  d.onclose=()=>{d.remove();resolve(back&&!['yes','no'].includes(d.returnValue)?null:d.returnValue==='yes')};
+  d.showModal();(back||(danger&&cancel?cancelBtn:okBtn)).focus()
  })
 }
-function uiPrompt(message,defaultValue='',{title='请输入',placeholder='',ok='确定',cancel='取消',maxLength=2000}={}){
+function uiPrompt(message,defaultValue='',{title='请输入',placeholder='',ok='确定',cancel='取消',maxLength=2000,multiline=false}={}){
  return new Promise(resolve=>{
   const d=el('dialog','','modalPrompt'),form=el('form','');
   form.append(el('h2',title));
   if(message)form.append(el('p',String(message),'promptMsg'));
-  const input=el('input','');input.value=defaultValue??'';input.placeholder=placeholder;input.maxLength=maxLength;
+  const input=el(multiline?'textarea':'input','');if(multiline)input.rows=9;input.value=defaultValue??'';input.placeholder=placeholder;input.maxLength=maxLength;
   const bar=el('div','','bar');
   const cancelBtn=button(cancel,()=>d.close('cancel'));
   const okBtn=el('button',ok,'primary');okBtn.type='submit';
@@ -238,6 +241,18 @@ function applyCanvasTheme(){
   else canvas.style.backgroundColor=''
  }
 }
+let multiSelect=false;
+function endSelection(){multiSelect=false;selection.clear();draw()}
+function selectionBar(){
+ const bar=$('selectionBar');
+ const batch=board.rooms.filter(v=>selection.has(v.id)&&v.id!=='main'&&!v.portal);
+ bar.hidden=!multiSelect&&batch.length<2;
+ bar.replaceChildren();
+ if(bar.hidden)return;
+ const edit=button('批量自动策略',()=>properties(batch[0],batch),'primary');
+ edit.disabled=batch.length<2;
+ bar.append(el('span','已选 '+batch.length+' 人'),edit,button('退出多选',endSelection))
+}
 function draw(){
  applyCanvasTheme();
  drawAreas();
@@ -259,7 +274,7 @@ function draw(){
   n.onkeydown=e=>{if(e.target===n&&e.key==='Enter')activate(r.id)};
   decorateMounts(n,r);n.append(el('span','','badge'));$('nodes').append(n)
  }
- lines();paintJobs()
+ selectionBar();lines();paintJobs()
 }
 function create(at){
  if(locked())return;
@@ -351,13 +366,14 @@ canvas.onpointerdown=e=>{
  if(!board||drag||areaDrag||e.button!==0||e.target.closest('button,#inspector'))return;
  const node=e.target.closest('.node'),id=node?.dataset.id;
  if(id&&locked())return;
- if(e.shiftKey){
+ if(multiSelect&&id&&(id==='main'||room(id).portal))return;
+ if(e.shiftKey||(multiSelect&&id)){
   if(id){if(selection.has(id))selection.delete(id);else selection.add(id);draw();return}
   const box=el('div','','marquee');canvas.append(box);
   drag={box,x:e.clientX,y:e.clientY};canvas.setPointerCapture(e.pointerId);return
  }
  if(id&&room(id).group&&board.collapsed?.includes(room(id).group)){selection.clear();for(const v of board.rooms)if(v.group===room(id).group)selection.add(v.id)}
- if(id&&!selection.has(id)){selection.clear();for(const v of document.querySelectorAll('.selected'))v.classList.remove('selected')}
+ if(id&&!selection.has(id)){selection.clear();for(const v of document.querySelectorAll('.selected'))v.classList.remove('selected');selectionBar()}
  if(!id&&link){link='';draw();return}
  const r=id&&room(id);
  drag={group:board.rooms.filter(v=>selection.has(v.id)).map(v=>({...v})),id,x:e.clientX,y:e.clientY,ox,oy,rx:r?.x,ry:r?.y,port:e.target.classList.contains('port')};
@@ -422,13 +438,13 @@ function context(r,e){
  if(r.id==='main')items.push(['共享记忆',openKnowledge]);
  if(r.portal)items.unshift(['前往对方画布',()=>switchTo(r.portal)],['管理跨画布连接',()=>canvasPage('links')]);
  if(r.id!=='main'&&!r.portal){
-  const batch=selection.has(r.id)?board.rooms.filter(v=>selection.has(v.id)&&v.id!=='main'&&!v.portal):[];
+  if(!multiSelect)items.push(['多选员工',()=>{multiSelect=true;selection.add(r.id);draw()}]);
   const remove=async()=>{
    if(await uiConfirm('删除“'+r.name+'”及连线？历史仍会保留。',{title:'删除员工',ok:'删除',danger:true}))commit(g=>{g.rooms=g.rooms.filter(v=>v.id!==r.id);g.edges=g.edges.filter(v=>!v.includes(r.id))})
   };
   items.push(['配置 ›',()=>popup(e,[['解除绑定',()=>bind(r.id,'')],...profiles().map(p=>[(r.profile===p.id?'✓ ':'')+p.name,()=>bind(r.id,p.id)])])],
    [r.paused?'恢复运行':'暂停员工',()=>commit(g=>g.rooms.find(v=>v.id===r.id).paused=!r.paused)],
-   batch.length>1?['批量自动策略',()=>properties(r,batch)]:['员工属性',()=>properties(r)],['更多 ›',()=>popup(e,[['复制员工',()=>duplicate(r)],['删除员工',remove,'danger']])])
+   ['员工属性',()=>properties(r)],['更多 ›',()=>popup(e,[['复制员工',()=>duplicate(r)],['删除员工',remove,'danger']])])
  }
  popup(e,items)
 }
@@ -458,17 +474,19 @@ $('roomForm').onsubmit=async e=>{
  const id=editing,ids=batchRooms,editor=roomAutoEditor;
  if(!editor.valid())return;
  if(ids){
-  if(await commit(g=>{for(const r of g.rooms)if(ids.has(r.id))editor.apply(r)}))$('room').close();
+  if(await commit(g=>{for(const r of g.rooms)if(ids.has(r.id))editor.apply(r)})){ $('room').close();if(multiSelect)endSelection() }
   return
  }
+ if(editor.notesBusy)return notify('请等待记忆操作完成');
  const changes={name:$('roomName').value.trim(),profile:$('binding').value,memory:$('memory').value.trim(),color:$('color').value};
- if(!await commit(g=>roomValues(Object.assign(g.rooms.find(r=>r.id===id),changes))))return;
- if(typeof memoryLoaded!=='undefined'&&memoryLoaded===id){
-  try{
-   await api('notes',{target:id,set:true,work:$('workMemory').value.trim(),persona:$('personaMemory').value.trim()})
-  }catch(err){notify(err.message);return}
- }
- $('room').close()
+ const notes=editor.memoryChanges(),canvas=canvasId;
+ $('roomForm').inert=true;
+ try{
+  if(!await commit(g=>roomValues(Object.assign(g.rooms.find(r=>r.id===id),changes))))return;
+  if(notes)await api('notes',{canvas,target:id,set:true,...notes});
+  if(roomAutoEditor===editor)$('room').close()
+ }catch(err){notify('属性已保存，记忆未保存：'+err.message)}
+ finally{if(roomAutoEditor===editor)$('roomForm').inert=false}
 };
 document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>b.closest('dialog').close());
 function entries(container,rows,opts={}){

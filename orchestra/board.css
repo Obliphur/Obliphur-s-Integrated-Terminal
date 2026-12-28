@@ -146,6 +146,8 @@ summary{cursor:pointer;font-weight:600}
 .badge{position:absolute;bottom:-25px;right:4px;font-size:12px;color:var(--theme-muted);white-space:nowrap;padding:1px 8px;border-radius:999px;background:transparent}
 .badge:empty{display:none}
 .node.running{outline:3px solid var(--theme-accent)}
+#selectionBar{position:fixed;top:74px;left:50%;transform:translateX(-50%);z-index:4;padding:5px 8px;border:1px solid var(--theme-line);background:white;border-radius:12px;box-shadow:0 4px 15px #0001;white-space:nowrap;font-size:13px}
+#selectionBar button{padding:9px 10px}
 .node.selected{outline:3px solid #ebba56}
 .node.state-thinking{border-color:var(--theme-main);animation:orchThink 2.2s ease-in-out infinite}
 .node.state-thinking .badge{background:var(--theme-soft);color:var(--theme-deep)}
@@ -295,6 +297,7 @@ button[data-pending]{opacity:.65;cursor:progress}
 .autoFields label,.autoFields .toggleBtn{flex:1;min-width:0}
 .autoFields label:has([type=checkbox]){justify-content:flex-start}
 .autoFields input[type=number]{width:78px;flex:none;margin:0;padding:6px}
+.autoFields .restoreField{flex:none;font-size:18px;line-height:1;padding:8px;color:var(--theme-deep)}
 .autoFields .autoSource{margin:0;padding:5px 2px;width:84px;font-size:12px;color:var(--theme-muted)}
 .autoFields .autoSource.override{color:var(--theme-deep);background:var(--theme-soft)}
 .autoFields>button{margin:6px 0;font-size:13px}

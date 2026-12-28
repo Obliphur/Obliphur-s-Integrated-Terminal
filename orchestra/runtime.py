@@ -10,7 +10,7 @@ import threading
 import time
 from . import artifacts, areas, board, bridge, memories, org_adjust, protocol, relations, metering, scheduler, tasks, verifier, workspace
 from .board import require
-from . import communications, files_flow, decisions
+from . import communications, files_flow, decisions, idle_context
 from .engine import turn
 from .stream import preview
 from .recovery import TRANSIENT, REBUILD, classify_error as _classify_error
@@ -73,28 +73,6 @@ def _compact_steps(steps, threshold=60000, keep=6):
         folded.append(raw if str(raw).startswith("[已折叠] ") else "[已折叠] " + str(raw)[:240])
     header = f"（已按规则自动折叠 {len(folded)} 条早期步骤，保留最近 {keep} 步详情）"
     return [header] + folded + list(steps[-keep:]), True
-
-
-def _compact_chat_history(chat, threshold=60000, keep=8, force=False):
-    """零费用规则压缩早期会话历史至 chat['summary'] 并推进 chat['cut']。"""
-    history = chat.get("history") or []
-    cut = int(chat.get("cut") or 0)
-    visible = history[cut:]
-    keep_n = 2 if force else keep
-    if len(visible) <= keep_n:
-        return False
-    if not force and sum(len(json.dumps(t, ensure_ascii=False)) for t in visible) <= threshold:
-        return False
-    old = visible[:-keep_n]
-    lines = []
-    for t in old:
-        u = str(t.get("user", ""))[:140].replace("\n", " ")
-        a = str(t.get("answer") or t.get("result") or "")[:180].replace("\n", " ")
-        lines.append(f"- {t.get('sender','main')}：{u} → {a}")
-    prev = chat.get("summary", "")
-    chat["summary"] = (prev + "\n" + "\n".join(lines)).strip()[-8000:]
-    chat["cut"] = len(history) - keep_n
-    return True
 
 
 class Waiting(Exception):
@@ -297,19 +275,27 @@ class Job:
         target = n.get('target', '')
         if not target or target == 'main':
             return
-        try:
-            graph = board.load(self.desk.folder)
-            room = board.effective_rooms(graph).get(target)
-            if not room or room.get('portal'):
+        # 排程仅写本地事务；短暂失败重试，不重放模型或工具调用。
+        for delay in (0, .05, .2):
+            if delay:
+                time.sleep(delay)
+            try:
+                graph = board.load(self.desk.folder)
+                room = board.effective_rooms(graph).get(target)
+                if not room or room.get('portal'):
+                    return
+                if not (memories.auto_scopes(room) or room.get('auto_clear')):
+                    return
+                digest = f"任务指令：{str(n.get('message', ''))[:1200]}\n工作结果：{str(n.get('output', ''))[:2000]}"
+                with self.desk.lock:
+                    memories.schedule(self.db, target, self.id, digest, actor=room.get('name') or 'system',
+                                      room=room, now=n['finished_at'])
                 return
-            if not (memories.auto_scopes(room) or room.get('auto_clear')):
-                return
-            digest = f"任务指令：{str(n.get('message', ''))[:1200]}\n工作结果：{str(n.get('output', ''))[:2000]}"
-            with self.desk.lock:
-                memories.schedule(self.db, target, self.id, digest, actor=room.get('name') or 'system',
-                                  room=room, now=n['finished_at'])
-        except Exception:
-            pass
+            except Exception as exc:
+                reason = type(exc).__name__
+        text = f"{self._room_name(target)} 的自动排程未保存（{reason}），已保留会话，请检查存储后手动整理。"
+        self.t.setdefault('schedule_warnings', []).append(text)
+        self.t['events'].append(text)
 
     def _extract_constraints(self, n, chat, grants, ctx):
         """首轮前仅对复杂指令补充一次提取，不复用聊天会话或工具权限。"""
@@ -938,6 +924,8 @@ class Job:
                         raise ModelFailed(reason, kind=kind) from exc
                     self._charge(n, local['provider'], turn_message, raw, ctx, t0,
                                  reply=[raw, sid, status] if chat is not None else None)
+                if chat is not None:
+                    idle_context.observe(chat, ctx, raw)
                 return raw, sid, status
             except ModelFailed as failure:
                 self.check()
@@ -957,12 +945,12 @@ class Job:
                     with self.tree_lock:
                         n['compacted_retry'] = True
                         n['steps'], _ = _compact_steps(n['steps'], threshold=0, keep=3)
-                    _compact_chat_history(chat, force=True)
+                    idle_context.compress(chat, room, self.graph, force=True, catalog=self.desk.catalog)
                     chat.pop('sid', None)
                     ctx.get('store',{}).clear()
                     local.pop('sid', None)
-                    local['history'] = chat['history'][chat.get('cut', 0):]
-                    local['memory'] = (chat.get('memory', '') + '\n' + chat.get('summary', '')).strip()
+                    local['history'] = idle_context.visible_history(chat)
+                    local['memory'] = idle_context.prompt_memory(chat)
                     self.log('上下文超长 · 自动压缩重建')
                     self.save(timeline=[self.event(n['target'], 'auto_compacted', '命中上下文上限，已自动压缩历史并重建会话', n['id'])])
                     return self.call(n, local, message, ctx, 0, chat=chat, allow_cooldown=allow_cooldown)
@@ -1021,8 +1009,10 @@ class Job:
         if n.get('coordinator'):
             return communications.batch_result(self)
         try:
-            # 关闭自动记忆后仍可能有手动整理在途。
-            memories.interrupt(self.desk, n['target'])
+            # 通知只进入待接收队列，不能打断前一轮整理；待接收行本身会阻止清空。
+            room = self.rooms[n['target']]
+            if n['kind'] != 'notice' and room.get('overrides', {}).get(n['source'], room.get('policy')) != 'receive':
+                memories.interrupt(self.desk, n['target'])
             if n.get('consult'):
                 return decisions.resolve(self,n)
             return self._process_message(n)
@@ -1389,12 +1379,8 @@ class Job:
             ctx['profile'] = self.desk.catalog.resolve(n['profile'])
         self._extract_constraints(n, chat, grants, ctx)
         local = dict(chat, agent=False)
-        if chat['context'] == 'none':
-            local['history'] = []
-        else:
-            if chat.get('cut'):
-                local['history'] = chat['history'][chat['cut']:]
-        local['memory'] = (chat.get('memory', '') + '\n' + chat.get('summary', '')).strip()
+        local['history'] = idle_context.visible_history(chat)
+        local['memory'] = idle_context.prompt_memory(chat)
         while True:
             self.check()
             if n.get('pending'):

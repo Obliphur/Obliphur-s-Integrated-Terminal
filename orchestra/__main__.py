@@ -4,7 +4,7 @@ import secrets
 import sys
 import threading
 import time
-from . import board
+from . import board, idle_context
 from .profiles import Catalog, ensure_secure
 from .hub import Hub
 
@@ -176,13 +176,15 @@ class Desk:
             settings = dict(provider=req["provider"], agent=req["agent"] is True, memory=memory)
             if route:
                 settings.update(model=route["model"])
-                chat.update(source=route["source"], target=route["target"], room_name=route["room_name"])
+                chat.update(source=route['source'], target=route['target'], room_name=route['room_name'],
+                            context=route['context'], context_profile=route.get('context_profile'))
             if req.get("reset") or any(chat.get(k) != v for k, v in settings.items()):
                 chat.pop("sid", None)
             chat.update(settings)
             self.busy.add(chat["id"])
         try:
-            answer, sid, status = turn(chat, message, self.folder / "empty")
+            local = dict(chat, history=idle_context.visible_history(chat), memory=idle_context.prompt_memory(chat))
+            answer, sid, status = turn(local, message, self.folder / "empty")
             chat["sid"] = sid
             chat["history"].append(dict(user=message, answer=answer, timestamp=time.time_ns() // 1000000, status=status, provider=chat["provider"]))
             with self.lock:
@@ -191,6 +193,8 @@ class Desk:
         finally:
             with self.lock:
                 self.busy.discard(chat["id"])
+                if route and hasattr(self, 'hub'):
+                    self.hub.wake_idle.set()
 
 
 class Handler(BaseHTTPRequestHandler):

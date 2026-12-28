@@ -19,6 +19,7 @@
 <aside id="inspector" hidden aria-live="polite"></aside></main>
 <div id="zoom"><button id="minus" aria-label="缩小">−</button><button id="fit" title="适应画布">100%</button><button id="plus" aria-label="放大">＋</button></div>
 <div id="guide">Shift 框选　·　拖动圆点连线　·　右键设置</div>
+<div id="selectionBar" class="bar" hidden></div>
 <div id="menu" hidden></div>
 <template id="window">
 <section class="panel" role="dialog">
@@ -125,6 +126,7 @@
 <label>推理强度<select id="effort"><option>auto</option><option>default</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option></select></label>
 <label>图片质量<select id="quality"><option>auto</option><option>economy</option><option>standard</option><option>high</option><option>original</option></select></label></div>
 <label>模型<input id="model" maxlength="120" placeholder="输入模型名或从列表选择"></label>
+<label>共享上下文窗口（Token）<input type="number" id="sharedWindow" placeholder="跟随默认" min="4000" max="2000000" step="1"></label>
 <div id="probes"><button type="button" id="discover">获取模型</button><button type="button" id="probe">测试连接</button><button type="button" id="copyProfile">复制</button>
 <div id="probeStatus" role="status" aria-live="polite"></div>
 <select id="models" aria-label="可用模型" hidden></select></div>

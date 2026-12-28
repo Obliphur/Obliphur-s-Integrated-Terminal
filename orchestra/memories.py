@@ -141,12 +141,12 @@ def memory_cleared(desk, room_id):
 
 
 def interrupt(desk, room_id):
-    """新任务开始时撤销清空，保留未整理的摘要供下次完工合并。"""
+    """撤销旧清空；忙碌由 Hub 阻拦，未成功完工时原整理排程仍能执行。"""
     with desk.lock, desk.tasks.open() as db:
         _invalidate(desk, room_id)
         db.execute('DELETE FROM clear_jobs WHERE room=?', (room_id,))
-        db.execute("UPDATE memory_jobs SET status='待完工', updated=max(updated+.000001,?) "
-                   "WHERE room=? AND status NOT IN ('已完成','已取消')", (time.time(), room_id))
+        db.execute("UPDATE memory_jobs SET status='等待中', updated=max(updated+.000001,?) "
+                   "WHERE room=? AND status IN ('更新中','待完工')", (time.time(), room_id))
 
 
 def schedule(store, room_id, task_id, snippet, *, delay_seconds=AUTO_DELAY_SECONDS, now=None,
@@ -195,12 +195,24 @@ def schedule(store, room_id, task_id, snippet, *, delay_seconds=AUTO_DELAY_SECON
 def reconcile(desk, graph):
     """保存画布或恢复任务后按完工时间重算已有排程；绝不从历史任务新建清空排程。"""
     rooms = effective_rooms(graph)
+    profiles = {p['id']: p for p in graph.get('profiles', [])}
+    fields = ('profile', 'name', 'memory', 'notes', 'paused', 'portal', 'auto_work_memory',
+              'auto_persona_memory', 'auto_memory_minutes', 'auto_clear', 'auto_clear_minutes')
+    settings = {rid: (tuple(room.get(k) for k in fields), json.dumps(profiles.get(room.get('profile')), sort_keys=True))
+                for rid, room in rooms.items()}
     with desk.lock, desk.tasks.open() as db:
+        previous = getattr(desk, 'memory_settings', None)
+        changed = None if previous is None else {rid for rid in previous.keys() | settings.keys()
+                                                if previous.get(rid) != settings.get(rid)}
         _begin(db)
         jobs = {r['room']: r for r in db.execute('SELECT * FROM memory_jobs')}
         clears = {r['room']: r for r in db.execute('SELECT * FROM clear_jobs')}
         for rid in jobs.keys() | clears.keys():
             room = rooms.get(rid)
+            # 仅清空的排程可能在两次协调之间建立；以落盘状态为准，补齐新增的记忆门闩。
+            if changed is not None and rid not in changed and not (
+                    rid in clears and clears[rid]['summary'] and room and auto_scopes(room)):
+                continue
             if not room or room.get('portal') or rid == 'main':
                 db.execute('DELETE FROM memory_jobs WHERE room=?', (rid,))
                 db.execute('DELETE FROM clear_jobs WHERE room=?', (rid,))
@@ -230,7 +242,7 @@ def reconcile(desk, graph):
             if not job:
                 continue
             status = job['status']
-            if status in ('待完工', '已取消'):
+            if status == '已取消':
                 db.execute('DELETE FROM clear_jobs WHERE room=?', (rid,))
                 continue
             if not clear and status == '已完成':
@@ -259,7 +271,13 @@ def reconcile(desk, graph):
                 status = '已暂停' if room.get('paused') else '等待中'
             db.execute('UPDATE memory_jobs SET finished_at=?,run_at=?,completed=?,status=?,updated=? WHERE room=?',
                        (start, max(start + delay, job['retry_at']), done, status, _stamp(time.time(), job), rid))
-        _invalidate(desk, None)
+        db.commit()
+        desk.memory_settings = settings
+        if changed is None:
+            _invalidate(desk, None)
+        else:
+            for rid in changed:
+                _invalidate(desk, rid)
 
 
 def get_job(store, room_id):

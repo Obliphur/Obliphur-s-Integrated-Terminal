@@ -4,7 +4,7 @@ const options=(obj,value)=>Object.entries(obj).map(([k,v])=>new Option(v,k,false
 const opts=(id,obj,v)=>$(id).replaceChildren(...options(obj,v));
 const value=id=>$(id).value.trim();
 const fail=e=>notify(e.message);
-let jobs=[],front=5,memoryLoaded='';
+let jobs=[],front=5;
 const ctxNames={separate:'按发送方',shared:'员工共享',task:'按任务',none:'无记忆'};
 // 三种范围复用同一份控件。显示有效值与写入覆盖分开，混合选择只提交改动。
 const autoTemplate=$('roomAuto').cloneNode(true);
@@ -12,6 +12,14 @@ let roomAutoEditor;
 function autoEditor(rows,canvasScope=false){
  const panel=autoTemplate.cloneNode(true),fields=[],batch=rows.length>1;
  const resetLabel=canvasScope?'恢复系统默认':'全部恢复继承';
+ let ready=false;
+ function dependencies(){
+  const byKey=Object.fromEntries(fields.map(f=>[f.c.name,f]));
+  const compact=byKey.auto_compact.c;
+  byKey.compact_percent.hide(!compact.checked&&!compact.indeterminate);
+  byKey.auto_memory_minutes.hide(byKey.auto_work_memory.c.dataset.on==='0'&&byKey.auto_persona_memory.c.dataset.on==='0');
+  byKey.auto_clear_minutes.hide(byKey.auto_clear.c.dataset.on==='0')
+ }
  if(canvasScope)panel.id='canvasAuto';
  for(const c of panel.querySelectorAll('[name]')){
   const key=c.name,numeric=c.type==='number',toggle=c.type==='button';
@@ -20,11 +28,17 @@ function autoEditor(rows,canvasScope=false){
   const base=canvasScope?system:board.auto_defaults?.[key]??system;
   const values=rows.map(r=>r[key]??base),mixed=values.some(v=>v!==values[0]);
   if(canvasScope)c.id='canvas'+c.id[0].toUpperCase()+c.id.slice(1);
-  const source=el('select','','autoSource');
-  source.dataset.field=key;source.setAttribute('aria-label',label+' · 来源');
-  if(batch)source.add(new Option('不修改','keep'));
-  source.add(new Option(canvasScope?'系统默认':'继承画布','inherit'));
-  source.add(new Option(canvasScope?'画布设置':'单独设置','set'));
+  const source=batch?el('select','','autoSource'):button('↶',()=>change('inherit',base),'restoreField');
+  source.dataset.field=key;
+  if(batch){
+   source.setAttribute('aria-label',label+' · 来源');
+   source.add(new Option('不修改','keep'));
+   source.add(new Option('继承画布','inherit'));
+   source.add(new Option('单独设置','set'))
+  }else{
+   source.title=canvasScope?'恢复系统默认':'恢复继承';
+   source.setAttribute('aria-label',label+' · '+source.title)
+  }
   c.closest('div').append(source);
   function display(v){
    if(numeric){c.required=v!==null;c.value=v??'';c.placeholder='不同'}
@@ -34,25 +48,34 @@ function autoEditor(rows,canvasScope=false){
     c.textContent=label+'：'+(v===null?'不同':v?'开':'关')
    }else{c.indeterminate=v===null;c.checked=!!v}
   }
+  let lastValid;
   function change(mode,v){
    source.value=mode;
    if(v!==undefined)display(v);
-   source.classList.toggle('override',mode==='set');
+   if(numeric&&c.validity.valid)lastValid=[mode,c.value===''?null:c.valueAsNumber];
+   if(batch)source.classList.toggle('override',mode==='set');
+   else source.hidden=mode!=='set';
+   if(!numeric&&ready)dependencies();
    if(panel.isConnected&&!canvasScope&&!batch)updateRoomBadges()
   }
-  source.onchange=()=>{
+  if(batch)source.onchange=()=>{
    if(source.value==='keep')change('keep',mixed?null:values[0]);
    else if(source.value==='inherit')change('inherit',base);
    else change('set',mixed?base:values[0])
   };
   if(toggle)c.onclick=()=>change('set',c.dataset.on!=='1');
   else c.oninput=()=>{if(numeric)c.required=true;change('set')};
-  fields.push({c,reset:()=>change('inherit',base),apply(target){
+  fields.push({c,hide(hidden){
+   // 收起时只撤回未输入完整的数字，正常覆盖值原样保留。
+   if(hidden&&!c.validity.valid&&lastValid)change(...lastValid);
+   c.closest('div').hidden=hidden
+  },reset:()=>change('inherit',base),apply(target){
    if(source.value==='inherit')delete target[key];
    if(source.value==='set')target[key]=numeric?c.valueAsNumber:toggle?c.dataset.on==='1':c.checked
   }});
   change(batch?'keep':key in rows[0]?'set':'inherit',mixed?null:values[0])
  }
+ ready=true;dependencies();
  panel.append(button(resetLabel,()=>fields.forEach(f=>f.reset()),'resetAuto'));
  return {panel,apply(target){for(const f of fields)f.apply(target);return target},valid(){
   for(const {c} of fields)if(!c.checkValidity()){
@@ -65,6 +88,7 @@ function editRoomAuto(rows){
  const batch=rows.length>1;
  roomAutoEditor=autoEditor(rows);
  $('roomAuto').replaceWith(roomAutoEditor.panel);
+ $('roomForm').inert=false;
  $('roomForm').noValidate=batch;
  for(const n of $('roomForm').querySelectorAll('.roomCore,#memoryNotes,details:not(#secMemory)'))n.hidden=batch;
  $('room').querySelector('h2').textContent=batch?'批量自动策略 · '+rows.length+' 名员工':'员工属性';
@@ -75,17 +99,19 @@ function editRoomAuto(rows){
 function renderMemoryJob(job){
  const hint=$('memoryJobHint'),cancelBtn=$('cancelMemoryJob');
  if(!hint||!cancelBtn)return;
- cancelBtn.hidden=true;
+ cancelBtn.hidden=true;hint.textContent='';
  if(!job||job.status==='已完成'||job.status==='已取消'){
   hint.textContent=job?.status==='已完成'?'上次整理已完成':'';
   return
  }
+ if(job.status==='已暂停'||job.status==='已停用'){hint.textContent='自动整理'+job.status;return}
  if(job.status==='待完工'){hint.textContent='等待任务完成后重新计时';return}
  if(job.status==='更新中'){hint.textContent='正在整理记忆…';return}
  if(job.status==='失败'){hint.textContent='上次整理失败：'+(job.error||'');return}
  if(job.status==='等待中'){
-  const mins=Math.max(1,Math.ceil((job.run_at-Date.now()/1000)/60));
-  hint.textContent='将于约 '+mins+' 分钟后自动整理';
+  const seconds=Math.ceil(job.run_at-Date.now()/1000);
+  const when=seconds<=0?'空闲后':seconds<60?seconds+' 秒后':'约 '+Math.ceil(seconds/60)+' 分钟后';
+  hint.textContent=job.error?'上次整理失败，'+when+'重试':when+'自动整理';
   cancelBtn.hidden=false
  }
 }
@@ -159,56 +185,56 @@ function roomSettings(r){
   const node=$(id);if(node)node.onchange=updateRoomBadges
  }
  $('accept').onchange=showMode;
- $('workMemory').oninput=$('personaMemory').oninput=updateRoomBadges;
- memoryLoaded='';$('workMemory').value='';$('personaMemory').value='';renderMemoryJob(null);
- const loadNotes=()=>api('notes',{target:r.id}).then(res=>{
-  if(editing!==r.id)return;
-  $('workMemory').value=res.work||'';
-  $('personaMemory').value=res.persona||'';
-  memoryLoaded=r.id;
-  renderMemoryJob(res.job);
-  updateRoomBadges()
- }).catch(fail);
- $('clearWorkMemory').onclick=async()=>{
-  if(!await uiConfirm('清空该员工的工作记忆？',{title:'清空工作记忆',ok:'清空',danger:true}))return;
-  try{
-   const res=await api('notes',{target:r.id,clear:true,scope:'work'});
-   if(editing!==r.id)return;
-   $('workMemory').value=res.work||'';renderMemoryJob(res.job);updateRoomBadges();notify('已清空工作记忆')
-  }catch(e){fail(e)}
+ editRoomMemory(r,roomAutoEditor)
+}
+function editRoomMemory(r,editor){
+ // 同一员工关闭再打开也有新编辑会话，旧请求不能刷新新草稿。
+ const current=()=>roomAutoEditor===editor&&editing===r.id;
+ const fields={work:$('workMemory'),persona:$('personaMemory')},base={};
+ const update=$('updateMemoryNow');
+ const controls=$('memoryNotes').querySelectorAll('button,textarea');
+ function disable(locked){for(const c of controls)c.disabled=locked}
+ function sync(res,keys){
+  for(const key of keys)fields[key].value=base[key]=res[key]||'';
+  renderMemoryJob(res.job);updateRoomBadges()
+ }
+ editor.memoryChanges=()=>{
+  const expected={},changes={};
+  for(const [key,c] of Object.entries(fields)){
+   if(!(key in base)||c.value.trim()===base[key].replace(/\r\n?/g,'\n').trim())continue;
+   changes[key]=c.value.trim();expected[key]=base[key]
+  }
+  return Object.keys(changes).length?{...changes,expected}:null
  };
- $('clearPersonaMemory').onclick=async()=>{
-  if(!await uiConfirm('清空该员工的个性记忆？',{title:'清空个性记忆',ok:'清空',danger:true}))return;
+ async function run(op,params,keys,message){
+  if(!current()||editor.notesBusy)return;
+  editor.notesBusy=true;disable(true);
+  if(op==='update_memory_now')update.textContent='整理中…';
   try{
-   const res=await api('notes',{target:r.id,clear:true,scope:'persona'});
-   if(editing!==r.id)return;
-   $('personaMemory').value=res.persona||'';renderMemoryJob(res.job);updateRoomBadges();notify('已清空个性记忆')
-  }catch(e){fail(e)}
+   const res=await api(op,{target:r.id,...params});
+   if(current()){sync(res,keys);notify(message)}
+  }catch(e){if(current())fail(e)}finally{
+   editor.notesBusy=false;
+   if(current()){disable(false);update.textContent='立即整理更新'}
+  }
+ }
+ for(const [key,label] of Object.entries({work:'工作记忆',persona:'个性记忆'})){
+  fields[key].value='';fields[key].oninput=updateRoomBadges;
+  $(key==='work'?'clearWorkMemory':'clearPersonaMemory').onclick=async()=>{
+   if(!await uiConfirm('清空该员工的'+label+'？',{title:'清空'+label,ok:'清空',danger:true}))return;
+   await run('notes',{clear:true,scope:key,expected:{[key]:base[key]}},[key],'已清空'+label)
+  }
+ }
+ $('cancelMemoryJob').onclick=()=>run('notes',{cancel_job:true},[],'已取消自动更新排程');
+ update.textContent='立即整理更新';
+ update.onclick=()=>{
+  if(editor.memoryChanges())return notify('请先保存已修改的记忆');
+  return run('update_memory_now',{},Object.keys(fields),'已更新员工记忆')
  };
- $('cancelMemoryJob').onclick=async()=>{
-  try{
-   const res=await api('notes',{target:r.id,cancel_job:true});
-   if(editing!==r.id)return;
-   renderMemoryJob(res.job);notify('已取消自动更新排程')
-  }catch(e){fail(e)}
- };
- $('updateMemoryNow').onclick=async()=>{
-  const btn=$('updateMemoryNow');
-  btn.disabled=true;btn.textContent='整理中…';
-  try{
-   const res=await api('update_memory_now',{target:r.id});
-   if(editing===r.id){
-    $('workMemory').value=res.work||'';
-    $('personaMemory').value=res.persona||'';
-    memoryLoaded=r.id;
-    renderMemoryJob(res.job);
-    updateRoomBadges()
-   }
-   notify('已更新员工记忆')
-  }catch(e){fail(e)}finally{btn.disabled=false;btn.textContent='立即整理更新'}
- };
- updateRoomBadges();
- loadNotes()
+ renderMemoryJob(null);updateRoomBadges();disable(true);
+ api('notes',{target:r.id}).then(res=>{
+  if(current()){sync(res,Object.keys(fields));disable(false)}
+ }).catch(e=>{if(current())fail(e)})
 }
 function roomValues(attrs={}){
  Object.assign(attrs,{overrides:{},mode:value('mode'),backup:value('backup'),persona:value('persona')});
@@ -218,7 +244,6 @@ function roomValues(attrs={}){
  attrs.cooldown_cycles=Number(value('cooldownCycles'));
  attrs.cooldown_reset=$('cooldownReset').checked;
  roomAutoEditor.apply(attrs);
- if(memoryLoaded===editing)attrs.notes='';
  for(const k of ['delegate','accept','bridge'])attrs[k]=$(k).checked;
  for(const s of $('overrides').querySelectorAll('select'))if(s.value)attrs.overrides[s.dataset.source]=s.value;
  const level=Number(value('level'))||0;
@@ -266,6 +291,8 @@ function showPreset(v){
  $('command').parentElement.hidden=!cli;
  $('apiKey').value='';$('apiKey').placeholder=v.hasKey?'已保存，留空保留':'输入 API Key';$('clearKey').checked=false;
  $('model').disabled=!oit&&v.provider==='demo';
+ $('sharedWindow').parentElement.hidden=!oit;$('sharedWindow').disabled=!oit;
+ $('sharedWindow').value=oit?v.context_window_tokens??'':'';
  $('protocol').disabled=v.preset!=='custom';
  for(const [k,f] of Object.entries({baseURL:'base_url',protocol:'protocol',model:'model',command:'command',quality:'image_quality',effort:'effort'}))$(k).value=v[f]||'';
  resetProbe()
@@ -329,6 +356,7 @@ $('copyProfile').onclick=()=>{
 function profileFields(){
  return {ref:profileId,version:catalog.version,name:value('profileName'),preset:value('provider'),
  base_url:value('baseURL'),model:value('model'),command:value('command'),protocol:value('protocol'),effort:value('effort'),
+ context_window_tokens:value('sharedWindow')?$('sharedWindow').valueAsNumber:null,
  image_quality:value('quality'),key:value('apiKey'),clear:$('clearKey').checked}
 }
 async function saveConfig(remove=false){
@@ -360,11 +388,13 @@ $('profileForm').addEventListener('input',e=>{
  const id=e.target.id;
  if(id==='apiKey'&&value(id))$('clearKey').checked=false;
  if(id==='clearKey'&&$('clearKey').checked)$('apiKey').value='';
- if(id==='model')$('models').value=value(id);
+ if(id==='sharedWindow')return;
+ if(id==='model'){$('models').value=value(id);$('sharedWindow').value=''}
  if(id!=='profileName'&&id!=='models')resetProbe(!['model','effort','quality'].includes(id))
 });
 $('models').onchange=()=>{
  if(!$('models').value)return;
+ if(value('model')!==$('models').value)$('sharedWindow').value='';
  $('model').value=$('models').value;resetProbe(false)
 };
 async function probeForm(op){
@@ -606,9 +636,23 @@ function openPanel(id){
    [reset?'撤销重建':'下次重建上下文',()=>{reset=!reset;act('ctx').textContent=reset?'待重建':'上下文'}]];
   if(chosen.size===1){
    const target=[...chosen][0];
-   actions.push(['压缩或清空上下文',async()=>{
-    const summary=await uiPrompt('填写今后保留的摘要。留空将清空模型上下文，本地历史保留。','',{title:'压缩或清空上下文',maxLength:8000});if(summary===null)return;
-    try{await api('context',{...route(target),summary});notify('上下文已更新')}catch(e){fail(e)}
+   const address=route(target);
+   actions.push(['立即压缩上下文',async()=>{
+    try{
+     const res=await api('context',{...address,compact:true});
+     notify(res.changed?'上下文已压缩':'暂无可压缩的历史')
+    }catch(e){fail(e)}
+   }],['编辑保留摘要',async()=>{
+    try{
+     const current=await api('context',{...address,read:true});
+     const summary=await uiPrompt('保存后用摘要替代已处理的历史，本地记录保留。',current.summary,{title:'编辑保留摘要',ok:'保存',multiline:true,maxLength:8000});
+     if(summary===null||summary===current.summary)return;
+     if(!summary.trim()){notify('如需清空，请选择「清空上下文」');return}
+     await api('context',{...address,summary});notify('摘要已保存')
+    }catch(e){fail(e)}
+   }],['清空上下文',async()=>{
+    if(!await uiConfirm('清空本次会话的模型上下文与摘要？保留本地聊天记录和待接收消息。',{title:'清空上下文',ok:'确认清空',danger:true}))return;
+    try{await api('context',{...address,summary:''});notify('上下文已清空')}catch(e){fail(e)}
    }],['导出会话',async()=>download('conversation.json',await api('history',route(target)))])
   }
   popup(e,actions)
@@ -1107,7 +1151,7 @@ document.onkeydown=e=>{
   if(drawing||areaDrag){endAreaDraw();return}
   if(!menu.hidden)menu.hidden=true;
   else if(link){link='';draw()}
-  else if(selection.size){selection.clear();draw()}
+  else if(selection.size||multiSelect)endSelection()
   else {const w=[...windows.values()].filter(v=>!v.node.hidden).sort((a,b)=>+b.node.style.zIndex- +a.node.style.zIndex)[0];w?.close()}
   return
  }
@@ -1200,7 +1244,8 @@ function addTaskActions(line,j){
    let applied=false;
    if(j.uncertain){
     if(!await uiConfirm('上次操作可能已执行，请先核实文件和外部操作。确认已核实？',{title:'核实操作状态',ok:'已核实'}))return;
-    applied=await uiConfirm('上次操作是否已完成？选择“已执行”则跳过，“未执行”则重新申请。',{title:'确认操作结果',ok:'已执行',cancel:'未执行'})
+    applied=await uiConfirm('上次操作是否已完成？选择“已执行”则跳过，“未执行”则重新申请。',{title:'确认操作结果',ok:'已执行',cancel:'未执行',dismiss:'取消'});
+    if(applied===null)return
    }
    const renew=Boolean(j.error?.includes('超时'));
    if(renew&&!await uiConfirm('按画布设置延长任务总时长？',{title:'延长时长',ok:'延长并继续'}))return;
@@ -1229,6 +1274,7 @@ async function taskDetail(id){
   if(file_revisions.length)bar.append(button('文件历史',()=>showFileHistory(id,file_revisions),'chosen'));
   addTaskActions(bar,state);body.append(bar,el('h3',state.title||state.task||'任务'),el('div',(state.calls||0)+' 次调用','planMeta'));
   taskUsage(body,state);
+  for(const text of state.schedule_warnings||[])body.append(el('div',text,'planWarn'));
   if(completion_report&&!completion_report.ok){
    const box=el('div','','planWarn');
    box.append(el('b','完工核对：'+completion_report.status));

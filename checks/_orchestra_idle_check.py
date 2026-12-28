@@ -1,6 +1,9 @@
 """P28–30 真实任务库、空闲唤醒、继承和跨重启检查。"""
 from pathlib import Path
+from unittest.mock import patch
+import json
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -89,6 +92,21 @@ def idle(folder):
     assert not idle_context.compress(small, rooms['one'], graph)
     assert not idle_context.compress(chat(pending=True), rooms['one'], graph)
     assert not idle_context.compress(chat(), dict(rooms['one'], compact_percent=50), graph)
+    constrained = chat()
+    constrained['history'][0].update(user='甲'*550 + '不允许交付未审核文档' + '乙'*550,
+                                     answer='已确认采用第二方案，下一步提交 design.md')
+    assert idle_context.compress(constrained, rooms['one'], graph)
+    assert all(v in constrained['summary'] for v in ('不允许交付未审核文档', '第二方案', 'design.md'))
+    constrained['history'].append(dict(user='丙'*1200, answer='完成'))
+    assert idle_context.compress(constrained, rooms['one'], graph)
+    assert '不允许交付未审核文档' in constrained['summary']
+    oversized = dict(chat(), memory='前'*990)
+    assert not idle_context.compress(oversized, rooms['one'], graph) and 'cut' not in oversized
+    for ctx in [dict(meter_prompt='甲'*1100),dict(usage_events=[{'input_tokens':8}, {'input_tokens':1001}])]:
+        measured = dict(small)
+        idle_context.observe(measured, ctx, '答')
+        assert idle_context.compress(measured, rooms['one'], graph)
+        assert not idle_context.compress(measured, rooms['one'], graph)
     original = chat()
     key = original['id']
     desk.save(original)
@@ -124,9 +142,116 @@ def idle(folder):
             worker.join(3)
 
 
+def crash_recovery(folder):
+    # 仅强制终止本检查自己启动的离线子进程：模拟调用中断，不能再次自动付费。
+    script = '''
+import sys, time
+from pathlib import Path
+from orchestra.__main__ import Desk
+from orchestra.hub import Hub
+from orchestra import runtime, board
+folder = Path(sys.argv[1])
+hub = Hub(Desk(folder))
+g = board.initial()
+g['rooms'][1]['profile'] = 'demo'
+g = hub.request(dict(op='save_board', board=g))
+def turn(*args):
+    (folder / 'inflight').touch()
+    time.sleep(60)
+runtime.turn = turn
+hub.request(dict(op='queue', source='main', target='one', message='进程中断测试', revision=g['revision']))
+time.sleep(60)
+'''
+    with subprocess.Popen([sys.executable, '-X', 'utf8', '-c', script, str(folder)],
+                          cwd=Path(__file__).resolve().parents[1]) as worker:
+        try:
+            until(lambda: (folder / 'inflight').exists(), 15)
+        finally:
+            worker.kill()
+            worker.wait(timeout=5)
+    hub = Hub(Desk(folder))
+    try:
+        hub.tick()
+        tree, = hub.main.tasks.recent()
+        assert tree['status'] == '已中断' and tree['calls'] == 1 and not hub.jobs
+    finally:
+        hub.close()
+
+
+def safety(folder):
+    desk, graph = setup(folder)
+    hub = Hub(desk)
+    try:
+        args = dict(op='notes', target='one', set=True)
+        hub.request(dict(args, work='另一窗口的工作'))
+        saved = hub.request(dict(args, persona='简明', expected={'persona': ''}))
+        assert saved['work'] == '另一窗口的工作'
+        try:
+            hub.request(dict(args, work='过期编辑', expected={'work': ''}))
+            raise AssertionError('不能覆盖另一窗口改动')
+        except ValueError as exc:
+            assert '记忆已更新' in str(exc)
+        try:
+            hub.request(dict(op='notes', target='one', clear=True, scope='work', expected={'work': ''}))
+            raise AssertionError('不能清空已更新的记忆')
+        except ValueError as exc:
+            assert '记忆已更新' in str(exc) and desk.memories('one')['work'] == saved['work']
+        # 即使第一个画布损坏，后面的画布仍然能处理到期工作，并能在修复后恢复。
+        cid = hub.request(dict(op='new_canvas', name='保留', graph=board.initial()))['id']
+        path = desk.folder / 'canvas' / 'board.json'
+        original = path.read_bytes()
+        path.write_bytes(b'{')
+        hub.tick()
+        assert cid in hub.idle_ready and ('default', '读取配置') in hub.idle_faults
+        path.write_bytes(original)
+        hub.tick()
+        assert not hub.idle_faults
+        hub.tick(background=True)
+        with patch.object(board, 'load', wraps=board.load) as reads:
+            for _ in range(100):
+                hub.tick(background=True)
+            assert reads.call_count == 0
+            chat = dict(board.route(graph, dict(source='main', target='one', revision=graph['revision'])),
+                        history=[dict(user='甲'*900, answer='已完成')])
+            desk.save(chat)
+            hub.tick(background=True)
+            assert reads.call_count == 1 and reads.call_args.args[0] == desk.folder
+        req = dict(op='context', source='main', target='one', revision=graph['revision'])
+        assert not hub.request(dict(req, read=True))['summary']
+        result = hub.request(dict(req, compact=True))
+        assert result['changed'] and result['summary'] == hub.request(dict(req, read=True))['summary']
+        assert desk.load(chat['id'])['history'] == chat['history']
+        graph['profiles'].append(dict(id='offline', provider='codex', name='模拟', model='', instruction=''))
+        graph['rooms'][1].update(profile='offline', auto_clear=True, auto_work_memory=False)
+        graph = hub.request(dict(op='save_board', board=graph))
+        route = dict(source='main', target='one', revision=graph['revision'])
+        key = board.route(graph, route)['id']
+        seen = []
+        def capture(chat, *args):
+            seen.append([r['user'] for r in chat['history']])
+            return json.dumps(dict(reply='完成')), '', 'mock'
+        with patch('orchestra.runtime.turn', capture):
+            hub.request(dict(route, op='queue', kind='notice', message='重要通知'))
+            until(lambda: not hub.jobs)
+            hub.request(dict(route, op='context', summary='保留摘要'))
+            for _ in range(2):
+                hub.request(dict(route, op='queue', message='处理'))
+                until(lambda: not hub.jobs)
+            assert seen == [['重要通知'], ['处理']], seen
+            assert not desk.load(key)['history'][0].get('pending')
+        with desk.tasks.open() as db:
+            db.execute('UPDATE clear_jobs SET run_at=0')
+        hub.tick()
+        assert not (desk.folder / (key + '.json')).exists()
+    finally:
+        hub.close()
+
+
 if __name__ == '__main__':
     root = Path(tempstore.mkdtemp('misc', prefix='orchestra-idle-'))
     try:
+        crash_recovery(root/'crash')
+        safety(root/'safety')
         resume(root/'resume')
         idle(root/'idle')
         print('Orchestra P28–30 安全恢复、策略继承、空闲压缩和待接收保护 OK')

@@ -158,7 +158,11 @@ def check_studio(folder):
         cat = call("catalog")
         assert not any("api_key" in p for p in cat["rows"])
         new = call("config_save", name="测试配置", preset="custom", version=cat["version"],
-                   base_url="https://example.org", protocol="openai", model="offline")
+                   base_url="https://example.org", protocol="openai", model="offline", context_window_tokens=64000)
+        from orchestra.idle_context import context_window
+        assert context_window({}, new['ref'], hub.main.catalog) == 64000
+        assert context_window({'profile_limits': {new['ref']: {'context_window_tokens': 48000}}},
+                              new['ref'], hub.main.catalog) == 48000
         assert new["ref"] in {p["id"] for p in call("catalog")["rows"]}
         check_profile_probe(hub, new)
         try:

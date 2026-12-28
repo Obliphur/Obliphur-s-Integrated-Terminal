@@ -371,7 +371,7 @@ def check_retries_and_reconcile(root):
     assert job()['status'] == '失败' and not memories.due_jobs(desk.tasks, now + 100000)
     assert clear()[1] == 'work'
     memories.interrupt(desk, 'one')
-    assert not clear() and job()['status'] == '待完工'
+    assert not clear() and job()['status'] == '失败'  # 打断不应重置已耗尽的重试次数
     memories.reconcile(desk, graph)
     assert not memories.due_jobs(desk.tasks, now + 100000)
     memories.schedule(desk.tasks, 'one', 'new', '新任务', room=room, now=now)
@@ -428,6 +428,48 @@ def check_retries_and_reconcile(root):
     assert not run(remove) and not clear() and not job() and not desk.memories('one')['work']
 
 
+def check_isolation(root):
+    desk = Desk(root / 'Independent')
+    hub = Hub(desk)
+    try:
+        graph = board.initial()
+        graph['rooms'][1].update(profile='demo', auto_work_memory=True)
+        graph = hub.request(dict(op='save_board', board=graph))
+        room = board.effective_rooms(graph)['one']
+        memories.schedule(desk.tasks, 'one', 'previous', '上次成果', room=room)
+        assert memories.claim_job(desk.tasks, 'one')
+        def independent(*_):
+            graph['rooms'][2]['compact_percent'] = 37
+            hub.request(dict(op='save_board', board=graph))
+            return '{"work":"已保存"}'
+        assert memories.run_update(desk, desk.tasks, graph, desk.catalog, 'one', llm_turn=independent, claimed=True)
+        assert desk.memories('one')['work'] == '已保存'
+        graph = board.load(desk.folder)
+        def send(kind='normal'):
+            tid = hub.request(dict(op='queue', source='main', target='one', kind=kind,
+                                   message='交付', revision=graph['revision']))['id']
+            wait_task(hub, 'default', tid, '已接收' if kind == 'notice' else '已完成')
+            return desk.tasks.load(tid)
+        before = memories.schedule(desk.tasks, 'one', 'previous', '待整理', room=room)
+        send('notice')
+        assert memories.get_job(desk.tasks, 'one')['run_at'] == before['run_at']
+        assert memories.due_jobs(desk.tasks, before['run_at'] + 1)
+        original = memories.schedule
+        def retry(*args, **kw):
+            if flaky.call_count == 1:
+                raise OSError('临时写入失败')
+            return original(*args, **kw)
+        with patch.object(memories, 'schedule', side_effect=retry) as flaky:
+            tree = send()
+            assert flaky.call_count == 2 and not tree.get('schedule_warnings') and tree['calls'] == 1
+        with patch.object(memories, 'schedule', side_effect=OSError('无法写入')) as broken:
+            tree = send()
+            assert broken.call_count == 3 and tasks.public(tree)['schedule_warnings'] and tree['calls'] == 1
+        assert memories.get_job(desk.tasks, 'one')['status'] == '等待中'
+    finally:
+        hub.close()
+
+
 def check_frontend():
     orch = ROOT / "orchestra"
     html = (orch / "index.html").read_text("utf-8")
@@ -465,6 +507,7 @@ def main():
         check_demo_and_manual_update(root)
         check_auto_clear(root)
         check_retries_and_reconcile(root)
+        check_isolation(root)
         check_frontend()
         print("Orchestra memory OK")
     finally:

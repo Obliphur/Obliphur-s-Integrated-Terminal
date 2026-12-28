@@ -791,6 +791,7 @@ async function openToolDialog(actionKey, focus) {
             },'primary'))
         }
         if(j.error||j.result)body.append(el('pre',j.error||j.result));
+        for(const text of j.schedule_warnings||[])body.append(el('div',text,'planWarn'));
         if(!j.finished&&!j.approval)body.append(button('取消任务',async()=>{if(await confirmAction('取消整个任务？'))await act('cancel')},'danger'));
         body.append(button('打开工作台管理',()=>{dlg.close();openWorkflowWindow()}))
       })

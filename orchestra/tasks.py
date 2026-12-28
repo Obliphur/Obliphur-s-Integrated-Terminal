@@ -224,7 +224,7 @@ def compute_room_states(tree, rooms_by_id=None):
 
 
 def brief(state):
-    fields = 'id rev target source active status task title created done finished error question approval uncertain batch_targets'
+    fields = 'id rev target source active status task title created done finished error question approval uncertain batch_targets schedule_warnings'
     row={k: state.get(k) for k in fields.split()}
     if row['approval']:
         row['approval']={'id':row['approval']['id'],'title':row['approval']['title']}
@@ -253,6 +253,7 @@ def public(tree, rooms_by_id=None):
     return dict(id=tree['id'], rev=tree['rev'], target=first['target'], source=first['source'], active=n['target'],
                 active_rooms=active_rooms, resume_at=tree.get('resume_at', 0),
                 status=tree['status'], task=tree['task'], title=first['message'][:100], message=first['message'][:4000], created=tree['created'], events=tree['events'][-50:],
+                schedule_warnings=tree.get('schedule_warnings', []),
                 error=tree['error'], confirmation=bool(tree['question']), question=tree['question'],
                 approval=tree.get('approval'), calls=tree['calls'], runs=tree['runs'], limit=tree['limit'],
                 # done 仅表示当次运行已退出；finished 表示任务已终结。

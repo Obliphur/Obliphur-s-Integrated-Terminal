@@ -26,7 +26,7 @@ function resourceFields(source, scope='task'){
  if(scope==='canvas'||scope==='profile')field('max_concurrency','并发上限',2);
  if(scope==='canvas')field('economy_route','轻量任务优先用备用配置',false);
  if(scope==='profile'){
-  field('context_window_tokens','上下文窗口 Token',32000);
+  field('context_window_tokens','画布上下文窗口（Token）',32000);
   field('input_price','输入单价',1);field('output_price','输出单价',3);field('cached_price','缓存单价',0.25)
  }
  function value(){
@@ -45,7 +45,7 @@ function resourceFields(source, scope='task'){
 }
 function canvasResources(){
  const details=el('details','','resourceBox'),base=resourceFields(board,'canvas');
- details.append(el('summary','预算与调度'),base.panel);
+ details.append(el('summary','模型窗口、预算与调度'),base.panel);
  const choice=el('select'),rates=el('div'),limits={...board.profile_limits};
  choice.setAttribute('aria-label','单独设置配置');choice.add(new Option('单独设置配置…',''));
  for(const row of profiles())choice.add(new Option(row.name,row.id));
@@ -61,7 +61,8 @@ function canvasResources(){
   if(!save()){choice.value=selected;return}
   selected=choice.value;editor=null;rates.replaceChildren();if(!selected)return;
   original=limits[selected];
-  const values={max_concurrency:base.value()?.max_concurrency||2,...original};
+  const shared=profiles().find(p=>p.id===selected)?.context_window_tokens;
+  const values={max_concurrency:base.value()?.max_concurrency||2,context_window_tokens:shared||32000,...original};
   editor=resourceFields(values,'profile');
   rates.append(el('h4','配置限额与单价（美元 / 百万 Token）'),editor.panel,button('跟随默认',()=>{
    delete limits[selected];selected=choice.value='';editor=null;rates.replaceChildren()

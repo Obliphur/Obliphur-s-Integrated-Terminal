@@ -62,12 +62,26 @@ async function profileProbes(page) {
   try {
     await page.click('#settingsMenu');
     await page.waitForSelector('#profiles[open]');
+    await page.evaluate(()=>editProfile('demo'));
+    assert.equal(await page.isVisible('#sharedWindow'),false);
     await page.click('#addProfile');
+    assert.equal(await page.isVisible('#sharedWindow'),true);
+    assert.equal(await page.evaluate(()=>profileFields().context_window_tokens),null);
+    await page.evaluate(()=>showPreset({...catalog.presets.custom,context_window_tokens:128000}));
+    assert.equal(await page.inputValue('#sharedWindow'),'128000');
+    for(const bad of ['3999','2000001','4000.5']){
+      await page.fill('#sharedWindow',bad);assert.equal(await page.evaluate(()=>$('sharedWindow').checkValidity()),false);
+    }
+    await page.fill('#sharedWindow','64000');
     await page.fill('#baseURL','https://example.org/v1');
     await page.fill('#apiKey','draft-test');
     await page.click('#discover');
     await page.selectOption('#models','mock-b');
     assert.equal(await page.inputValue('#model'),'mock-b');
+    assert.equal(await page.inputValue('#sharedWindow'),'');
+    await page.fill('#sharedWindow','8000');await page.fill('#model','mock-a');
+    assert.equal(await page.inputValue('#sharedWindow'),'');
+    await page.selectOption('#models','mock-b');
     await page.click('#probe');
     await page.locator('.modalPrompt .primary').click();
     await page.waitForSelector('#probeStatus[data-state=ok]');
@@ -75,6 +89,7 @@ async function profileProbes(page) {
     assert.deepEqual(requests.map(x=>x.op),['models','probe']);
     assert.equal(requests[0].key,'draft-test');
     assert.equal(requests[1].model,'mock-b');
+    assert.equal(requests[0].context_window_tokens,64000);assert.equal(requests[1].context_window_tokens,null);
     await page.fill('#baseURL','https://other.example/v1');
     assert.equal(await page.isVisible('#models'),false);
     await page.keyboard.press('Escape');
@@ -86,7 +101,7 @@ async function autoPolicies(page){
   const canvas=async()=>{await page.click('#boards');await click('画布属性');await page.click('#tools .roomSec summary')};
   const saveCanvas=async()=>{await click('保存画布设置');await page.waitForSelector('#tools[open]',{state:'hidden'})};
   const open=async(batch=false)=>{
-    await page.click('[data-id=one] .more');await click(batch?'批量自动策略':'员工属性');
+    if(!batch)await page.click('[data-id=one] .more');await click(batch?'批量自动策略':'员工属性');
     if(!batch)await page.click('#secMemory summary');
   };
   const save=async()=>{await click('保存属性');await page.waitForSelector('#room[open]',{state:'hidden'})};
@@ -112,14 +127,26 @@ async function autoPolicies(page){
   }
   await page.fill('#compactPercent','1');await page.uncheck('#autoCompact');await save();
   assert.deepEqual(await get(),[defaults,{},{auto_compact:false,compact_percent:1},{}]);
-  await open();await page.selectOption('#roomAuto [data-field=compact_percent]','inherit');await save();
+  await open();assert.equal(await page.isVisible('#compactPercent'),false);
+  assert.equal(await page.locator('#roomAuto select').count(),0);
+  await page.check('#autoCompact');assert.equal(await page.inputValue('#compactPercent'),'1');
+  await page.click('#roomAuto [data-field=compact_percent]');assert.equal(await page.inputValue('#compactPercent'),'40');
+  await page.uncheck('#autoCompact');await save();
   assert.deepEqual(await get(),[defaults,{},{auto_compact:false},{}]);
   for(const id of ['main','one','two'])await page.click('.node[data-id='+id+']',{modifiers:['Shift']});
   await open(true);assert.ok(await page.evaluate(()=>$('autoCompact').indeterminate));
   await page.fill('#compactPercent','100');await page.click('#autoWorkMemory');await save();
   const changes={compact_percent:100,auto_work_memory:false};
   assert.deepEqual(await get(),[defaults,{},{...changes,auto_compact:false},changes]);
+  await open(true);
+  await page.selectOption('#roomAuto [data-field=compact_percent]','inherit');await save();
+  assert.deepEqual(await get(),[defaults,{},{auto_compact:false,auto_work_memory:false},{auto_work_memory:false}]);
+  await page.keyboard.press('Escape');
+  await page.click('[data-id=one] .more');await click('多选员工');
+  assert.ok(await page.isDisabled('#selectionBar .primary'));
+  await page.click('.node[data-id=two]');
   await open(true);await click('全部恢复继承');await save();
+  assert.equal(await page.isVisible('#selectionBar'),false);
   assert.deepEqual(await get(),[defaults,{},{},{}]);await page.keyboard.press('Escape');
   await canvas();await click('恢复系统默认');await profile();
   for(const bad of ['3999','4000.5','2000001']){
@@ -130,6 +157,59 @@ async function autoPolicies(page){
   assert.deepEqual(await page.evaluate(()=>board.profile_limits.demo),{context_window_tokens:64000});
   await open();assert.ok(await page.isChecked('#autoCompact'));assert.equal(await page.inputValue('#compactPercent'),'25');
   await page.keyboard.press('Escape');
+}
+async function memoryAndRetry(page){
+  const click=text=>page.getByRole('button',{name:text,exact:true}).click();
+  const open=async()=>{
+    await page.click('[data-id=one] .more');await click('员工属性');await page.click('#secMemory summary');
+    await page.waitForSelector('#workMemory:enabled');
+  };
+  const save=async()=>{await click('保存属性');await page.waitForSelector('#room[open]',{state:'hidden'})};
+  const notes=async(fields={})=>(await callPy({op:'notes',target:'one',...fields})).data;
+  const writes=[];
+  const capture=req=>{
+    if(req.method()!=='POST')return;
+    const data=req.postDataJSON();if(data.op==='notes'&&data.set)writes.push(data);
+  };
+  page.on('request',capture);
+  await open();await notes({set:true,work:'另一窗口的新记忆'});
+  await page.fill('#compactPercent','35');await save();
+  assert.equal((await notes()).work,'另一窗口的新记忆');assert.equal(writes.length,0);
+  await open();await notes({set:true,work:'后台刚整理的记忆'});
+  await page.fill('#personaMemory','保留个性草稿');await save();
+  assert.equal(writes.length,1);assert.deepEqual(writes[0].expected,{persona:''});
+  assert.equal(writes[0].persona,'保留个性草稿');assert.ok(!('work' in writes[0]));
+  assert.equal((await notes()).work,'后台刚整理的记忆');
+  await open();await page.fill('#personaMemory','修改草稿');
+  await page.click('#clearWorkMemory');await page.click('.modalPrompt .dangerBtn');
+  await page.waitForFunction(()=>!$('workMemory').disabled&&!$('workMemory').value);
+  assert.equal(await page.inputValue('#personaMemory'),'修改草稿');
+  await page.click('#updateMemoryNow');assert.match(await page.innerText('#notice'),/先保存/);
+  await save();assert.deepEqual(writes[1].expected,{persona:'保留个性草稿'});
+  assert.equal((await notes()).persona,'修改草稿');page.off('request',capture);
+  await open();await page.fill('#personaMemory','本地不同意覆盖');
+  await notes({set:true,persona:'另一窗口同步更新'});
+  await click('保存属性');await page.waitForFunction(()=>$('notice').textContent.includes('记忆未保存'));
+  assert.equal((await notes()).persona,'另一窗口同步更新');
+  assert.equal(await page.inputValue('#personaMemory'),'本地不同意覆盖');
+  await page.keyboard.press('Escape');
+
+  // 核实操作结果时关闭不等于“未执行”；只有明确选择才可发出重试。
+  await page.evaluate(()=>{
+    window.retryCalls=[];window.origAction=taskAction;taskAction=(j,op,fields)=>retryCalls.push({op,fields});
+    const line=el('div');line.id='verifyRetry';line.style='position:fixed;top:80px;left:20px;z-index:99999';
+    document.body.append(line);addTaskActions(line,{active:'one',uncertain:true,status:'失败'})
+  });
+  try{
+    for(const decision of ['Escape','取消','未执行','已执行']){
+      await click('重试');await click('已核实');await page.waitForSelector('.modalPrompt .primary');
+      if(decision==='Escape')await page.keyboard.press('Escape');
+      else await page.locator('.modalPrompt').getByRole('button',{name:decision,exact:true}).click();
+      await page.waitForSelector('#verifyRetry button[data-pending]',{state:'detached'});
+    }
+    assert.deepEqual(await page.evaluate(()=>retryCalls.map(c=>[c.op,c.fields.verified,c.fields.applied])),
+      [['retry',true,false],['retry',true,true]]);
+  }finally{await page.evaluate(()=>{taskAction=window.origAction;$('verifyRetry').remove();delete window.origAction;delete window.retryCalls})}
 }
 async function interactions(page) {
   const click = text => page.getByRole('button',{name:text,exact:true}).click();
@@ -155,7 +235,8 @@ async function interactions(page) {
   await page.click('#secMemory summary');
   assert.equal(await page.inputValue('#autoMemoryMinutes'),'4');
   assert.equal(await page.getAttribute('#autoClear','aria-pressed'),'false');
-  await page.click('#autoClear');
+  assert.equal(await page.isVisible('#autoMemoryMinutes'),false);assert.equal(await page.isVisible('#autoClearMinutes'),false);
+  await page.click('#autoClear');await page.click('#autoWorkMemory');
   await page.fill('#autoMemoryMinutes','7');
   await page.fill('#autoClearMinutes','2');
   const attrs=await page.evaluate(()=>roomValues());
@@ -170,7 +251,12 @@ async function interactions(page) {
   await page.uncheck('#cooldownReset');
   assert.equal(await page.isVisible('#cooldownMinutes'), false);
   await escape();
+  const hints=await page.evaluate(()=>['已暂停','已停用','等待中'].map(status=>{
+    renderMemoryJob({status,error:'重试',run_at:Date.now()/1000+30});return $('memoryJobHint').textContent
+  }));
+  assert.match(hints[0],/已暂停/);assert.match(hints[1],/已停用/);assert.match(hints[2],/秒后重试/);
   await autoPolicies(page);
+  await memoryAndRetry(page);
   await page.click('#minus');
   const scaleBefore = await page.innerText('#fit');
   await page.setViewportSize({width:840,height:680});
@@ -208,6 +294,21 @@ async function interactions(page) {
   await reader.getByText('原文').click();
   assert.equal(await reader.locator('.raw').textContent(),md);
   await reader.close();
+  const ctx=page.locator('.panel [data-act=ctx]');
+  const read=()=>page.evaluate(()=>api('context',{source:'main',target:'one',revision:board.revision,read:true}));
+  await ctx.click();await click('立即压缩上下文');
+  await page.waitForFunction(()=>/上下文已压缩|暂无可压缩/.test($('notice').textContent));
+  await ctx.click();await click('编辑保留摘要');
+  const summary=page.locator('.modalPrompt textarea');
+  assert.equal(await summary.inputValue(),(await read()).summary);
+  await summary.fill('自定义摘要\n后续计划');await page.click('.modalPrompt .primary');
+  await page.waitForFunction(()=>$('notice').textContent==='摘要已保存');
+  assert.equal((await read()).summary,'自定义摘要\n后续计划');
+  await ctx.click();await click('清空上下文');await escape();
+  assert.equal((await read()).summary,'自定义摘要\n后续计划');
+  await ctx.click();await click('清空上下文');await page.click('.modalPrompt .dangerBtn');
+  await page.waitForFunction(()=>$('notice').textContent==='上下文已清空');
+  assert.equal((await read()).summary,'');
   const clear=page.locator('.panel [data-act=clear]');
   await clear.click();
   await page.locator('.modalPrompt').getByText('取消').click();
@@ -412,7 +513,10 @@ async function run() {
       p.setDefaultTimeout(9000);
       p.on('pageerror',e => errors.push(e.message));
       p.on('response',r => {
-        if (!r.ok() && !(r.status()===400 && r.request().postDataJSON()?.stamp==='过期版本')) errors.push(r.status()+' '+new URL(r.url()).pathname);
+        if(!r.ok()){
+          const req=r.request().postDataJSON();
+          if(!(r.status()===400&&(req?.stamp==='过期版本'||(req?.op==='notes'&&req.persona==='本地不同意覆盖'))))errors.push(r.status()+' '+new URL(r.url()).pathname);
+        }
         if (r.request().method()==='POST' && r.request().postDataJSON().op==='jobs') polls++;
       });
     };

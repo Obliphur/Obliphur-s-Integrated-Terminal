@@ -5,6 +5,7 @@ const TaskCenter = (() => {
  }
  // 运行中 status 可能是逐步工具日志；只在详情中展开，不改写待处理或终态。
  function status(j){
+  if(j.schedule_warnings?.length)return j.status+' · 排程异常';
   if(!j.done&&!j.finished&&!j.approval&&!j.question&&!j.error&&j.status!=='排队中')return '执行中';
   return j.status
  }

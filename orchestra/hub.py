@@ -1,5 +1,6 @@
 """多画布入口。每个画布单独排队，统一限制同时运行的任务。"""
 import json
+import logging
 import shutil
 import hashlib
 import secrets
@@ -39,6 +40,8 @@ class Hub:
         self.stop = threading.Event()
         self.wake_idle = threading.Event()
         self.idle_ready = set()
+        self.idle_faults = {}
+        self.idle_until = {}
 
     def active_canvas(self, requested=""):
         req_id = str(requested or "").strip()
@@ -180,6 +183,7 @@ class Hub:
                     del desk.states[k]
                 if not self.stop.is_set():
                     self._dispatch_jobs()
+                    self.idle_until.pop(desk.canvas_id, None)
                     self.wake_idle.set()
 
     def control(self, desk, req):
@@ -505,6 +509,8 @@ class Hub:
             finally:
                 with self.lock:
                     self.memory_running.discard(run_key)
+                    self.idle_until.pop(cid, None)
+                    self.wake_idle.set()
         with self.lock:
             op = req["op"]
             if op == "office_get":
@@ -559,9 +565,10 @@ class Hub:
                         g[field] = req[field]
                 g['theme'] = theme
                 g['bg'] = bg
-                updated = board.update(desk.folder, g)
-                if auto_changed or limits_changed:
-                    self._refresh_idle(key, desk, updated)
+                with desk.lock:
+                    updated = board.update(desk.folder, g)
+                    if auto_changed or limits_changed:
+                        self._refresh_idle(key, desk, updated)
                 self.index[key] = name
                 self.store('index', self.index)
                 self._sync_peer_portals(key, name, theme)
@@ -585,6 +592,7 @@ class Hub:
                 self.timers = [s for s in self.timers if s['canvas'] != key]
                 self.store('timers', self.timers)
                 self.idle_ready.discard(key)
+                self.idle_until.pop(key, None)
                 del self.index[key]
                 self.store('index', self.index)
                 saved_global = self.read("office_global", {})
@@ -682,7 +690,11 @@ class Hub:
                 return catalog.view()
             if op=="config_save":
                 bound = {r.get(k) for cid in self.index for r in board.load(self.desk(cid).folder)["rooms"] for k in ("profile","backup")}
-                return catalog.modify(req,bound)
+                updated = catalog.modify(req,bound)
+                for existing in self.desks.values():
+                    idle_context.rescan(existing)
+                self.wake_idle.set()
+                return updated
             if op=="queue":
                 require(req.get("source")=="main","只能从主管发起消息，其他员工仅可查看对话")
                 return self.start(desk,req)
@@ -1005,15 +1017,26 @@ class Hub:
                     memories.history_cleared(desk, route['target'])
                     return dict(count=count)
             if op=="context":
-                route = board.route(board.load(desk.folder),req,catalog)
+                graph = board.load(desk.folder)
+                route = board.route(graph,req,catalog)
                 summary = str(req.get("summary") or "")[:8000]
                 with desk.lock:
                     require(route["id"] not in desk.busy,"正在运行")
                     path = desk.folder / (route["id"] + ".json")
+                    if req.get('read') is True or req.get('compact') is True:
+                        c = desk.load(route['id']) if path.exists() else {}
+                        changed = False
+                        if c and req.get('compact') is True:
+                            room = board.effective_rooms(graph)[route['target']]
+                            changed = idle_context.compress(c, room, graph, force=True, catalog=desk.catalog)
+                            if changed:
+                                desk.save(c)
+                        return dict(changed=changed, summary=c.get('summary', ''))
                     if path.exists():
                         c = desk.load(route["id"])
                         c.pop("sid",None)
                         c.pop("store",None)
+                        c.pop("last_context_tokens", None)
                         c["cut"] = len(c["history"])
                         c["summary"] = summary
                         desk.save(c)
@@ -1143,10 +1166,11 @@ class Hub:
                 return graph
             if op=="save_board":
                 require(not any(j.desk is desk and not j.finished for j in self.jobs.values()),"任务期间请勿更改画布")
-                previous = board.load(desk.folder)
-                graph = desk.request(req)
-                if key not in self.idle_ready or self._idle_settings(previous) != self._idle_settings(graph):
-                    self._refresh_idle(key, desk, graph)
+                with desk.lock:
+                    previous = board.load(desk.folder)
+                    graph = desk.request(req)
+                    if key not in self.idle_ready or self._idle_settings(previous) != self._idle_settings(graph):
+                        self._refresh_idle(key, desk, graph)
                 return graph
             if op=="knowledge":
                 return memories.manage(desk, board.load(desk.folder), req)
@@ -1155,27 +1179,41 @@ class Hub:
                 room = next((r for r in graph["rooms"] if r["id"]==req["target"]), None)
                 require(room is not None, "员工不存在")
                 target = room["id"]
-                if req.get("cancel_job") is True:
-                    memories.cancel_job(desk.tasks, target)
-                elif req.get("clear") is True:
-                    scope = str(req.get("scope") or "all").strip().lower()
-                    with desk.lock:
+                with desk.lock:
+                    if req.get("cancel_job") is True:
+                        memories.cancel_job(desk.tasks, target)
+                    elif req.get("clear") is True:
+                        scope = str(req.get("scope") or "all").strip().lower()
+                        require(scope in ('work', 'persona', 'all'), '请选择记忆类型')
+                        if 'expected' in req:
+                            expected = req['expected']
+                            current = memories.effective(desk, room)
+                            require(isinstance(expected, dict) and all(expected.get(k) == current[k]
+                                    for k in current if scope in (k, 'all')), '记忆已更新，请重新确认清空')
                         desk.notes(target, clear=True, scope=scope)
                         memories.memory_cleared(desk, target)
-                elif req.get("set") is True:
-                    kwargs = {"migrated": True}
-                    if "work" in req:
-                        w = req.get("work", "")
-                        require(isinstance(w, str) and len(w) <= 8000, "工作记忆长度不能超过 8000 字")
-                        kwargs["work"] = w
-                    if "persona" in req:
-                        pm = req.get("persona", "")
-                        require(isinstance(pm, str) and len(pm) <= 8000, "个性记忆长度不能超过 8000 字")
-                        kwargs["persona"] = pm
-                    desk.save_memories(target, **kwargs)
-                eff = memories.sync_room(desk, room)
-                return {"text": desk.notes(target), "work": eff["work"], "persona": eff["persona"],
-                        "job": memories.get_job(desk.tasks, target)}
+                    elif req.get("set") is True:
+                        kwargs = {}
+                        if 'expected' in req:
+                            expected = req['expected']
+                            require(isinstance(expected, dict), '记忆版本无效')
+                            current = memories.effective(desk, room)
+                            for field, label in [('work', '工作'), ('persona', '个性')]:
+                                if field in req:
+                                    require(current[field] in (expected.get(field), req[field]),
+                                            f'{label}记忆已更新，请重新打开员工属性后再编辑')
+                        if "work" in req:
+                            w = req.get("work", "")
+                            require(isinstance(w, str) and len(w) <= 8000, "工作记忆长度不能超过 8000 字")
+                            kwargs.update(work=w, migrated=True)
+                        if "persona" in req:
+                            pm = req.get("persona", "")
+                            require(isinstance(pm, str) and len(pm) <= 8000, "个性记忆长度不能超过 8000 字")
+                            kwargs["persona"] = pm
+                        desk.save_memories(target, **kwargs)
+                    eff = memories.sync_room(desk, room)
+                    return {"text": desk.notes(target), "work": eff["work"], "persona": eff["persona"],
+                            "job": memories.get_job(desk.tasks, target)}
         require(op in ("history","get","list","delete"),"未知操作")
         data = desk.request(req)
         return communications.decorate(desk.tasks, data) if op == 'history' else data
@@ -1207,60 +1245,110 @@ class Hub:
         payload=[settings,route,desk.catalog.stamp() if room["profile"].startswith("oit:") else None]
         return hashlib.sha256(json.dumps(payload,sort_keys=True).encode()).hexdigest()
 
-    def tick(self):
-        with self.lock:
-            for s in list(self.timers):
-                if s.get("error") or s["next"]>time.time() or self.main.paused:
-                    continue
-                desk=self.desk(s["canvas"])
-                try:
-                    graph=board.load(desk.folder)
-                    scope = self.schedule_scope(desk, graph, s['target'])
-                    if s.get('scope') != scope:
-                        require(s.get('scope') == self.schedule_scope(desk, graph, s['target'], legacy=True),
-                                '接收配置已变更，请重新创建计划')
-                        s['scope'] = scope
-                    if any(r.get("paused") and r["id"]==s["target"] for r in graph["rooms"]):
-                        continue
-                    if s.get('once'):
-                        self._save_timers([item for item in self.timers if item is not s])
-                    else:
-                        s["next"]=time.time()+60*s["minutes"]
-                        self.store("timers",self.timers)
-                    self.start(desk,dict(s,source="main",scheduled=True,revision=graph["revision"]))
-                except Exception as exc:
-                    s["error"]=str(exc)
-                    if s not in self.timers:
-                        self.timers.append(s)
-                    self.store("timers",self.timers)
-            if not self.main.paused:
-                self._tick_cooldowns()
-                self._tick_memories()
+    def _guard(self, cid, stage, callback, *args):
+        # 按画布和阶段隔离短暂的文件、数据库及配置错误。连续异常只在首次与定期记录。
+        key = (cid, stage)
+        try:
+            result = callback(*args)
+        except Exception as exc:
+            count = self.idle_faults.get(key, 0) + 1
+            self.idle_faults[key] = count
+            if count == 1 or count % 60 == 0:
+                logging.getLogger(__name__).warning('画布 %s 的%s异常，将重试：%s', cid, stage, type(exc).__name__)
+            return None
+        self.idle_faults.pop(key, None)
+        return result
 
-    def _tick_cooldowns(self):
-        for cid in list(self.index):
-            desk = self.desk(cid)
-            for tree in desk.tasks.due_cooldowns():
-                if tree['id'] in self.jobs or len(self.jobs) >= 60 or desk.paused:
+    def tick(self, background=False):
+        with self.lock:
+            if self.main.paused:
+                return
+            for i, timer in enumerate(list(self.timers)):
+                self._guard('timer', i, self._tick_timer, timer)
+            for cid in list(self.index):
+                desk = self._guard(cid, '打开画布', self.desk, cid)
+                if desk is None or desk.paused:
                     continue
-                try:
-                    g = board.load(desk.folder)
-                    paused = {r['id'] for r in g['rooms'] if r.get('paused')}
-                    if any(n['target'] in paused and not n.get('finished_at') for n in tree['nodes']):
-                        continue
-                    tree.pop('resume_at', None)
-                    if tree.get('restart_pending'):
-                        kind, text = 'restart_resumed', '从上次安全检查点继续'
-                    else:
-                        tree['seconds'] = g.get('seconds', 600)
-                        kind, text = 'cooldown_resumed', '冷却期结束，自动开始下一轮重试'
-                    cur = tasks.current(tree)
-                    self.start(desk, {}, tree, timeline=[(cur['target'], 'system', kind, text, tree['id'])])
-                except Exception as exc:
-                    tree.pop('resume_at', None)
-                    tree.update(status='失败', error='冷却恢复失败：'+str(exc)[:300])
-                    desk.tasks.save(tree, end=True)
-                    desk.states[tree['id']] = tasks.public(tree)
+                if background and not desk.context_dirty and self.idle_until.get(cid, 0) > time.time():
+                    continue
+                graph = self._guard(cid, '读取配置', board.load, desk.folder)
+                if graph is None:
+                    continue
+                self._guard(cid, '冷却续办', self._tick_cooldowns, desk, graph)
+                if cid not in self.idle_ready:
+                    self._guard(cid, '初始化', self._refresh_idle, cid, desk, graph)
+                    if cid not in self.idle_ready:
+                        continue  # 未协调旧排程前禁止自动清空
+                rooms = self._guard(cid, '读取策略', board.effective_rooms, graph)
+                if rooms is None:
+                    continue
+                if desk.context_dirty:
+                    self._guard(cid, '压缩', idle_context.drain, desk, graph, rooms,
+                                lambda rid: self._room_busy(desk, rid))
+                self._guard(cid, '整理记忆', self._tick_memories, cid, desk, rooms)
+                self._guard(cid, '清空', self._tick_clear, cid, desk)
+                if background:
+                    failed = any(key == cid and stage != '下次检查' for key, stage in self.idle_faults)
+                    self.idle_until[cid] = 0 if failed else self._guard(cid, '下次检查', self._next_idle, desk) or 0
+
+    @staticmethod
+    def _next_idle(desk):
+        # 空画布仅每分钟兜底一次。定时任务仍独立检查，会话写入与完工事件不等兜底。
+        now = time.time()
+        due = [now + 60]
+        due.extend(st['resume_at'] for st in desk.states.values() if st.get('resume_at'))
+        with desk.tasks.open() as db:
+            times = db.execute("SELECT min(run_at) FROM memory_jobs WHERE status='等待中' "
+                               "UNION ALL SELECT min(run_at) FROM clear_jobs WHERE pending=''").fetchall()
+        due.extend(row[0] for row in times if row[0] is not None)
+        return max(now + 1, min(due))
+
+    def _tick_timer(self, s):
+        if s.get('error') or s['next'] > time.time() or self.main.paused:
+            return
+        desk = self.desk(s['canvas'])
+        graph = board.load(desk.folder)  # 配置文件暂时不可读时保留未执行的定时任务。
+        try:
+            scope = self.schedule_scope(desk, graph, s['target'])
+            if s.get('scope') != scope:
+                require(s.get('scope') == self.schedule_scope(desk, graph, s['target'], legacy=True),
+                        '接收配置已变更，请重新创建计划')
+                s['scope'] = scope
+            if any(r.get("paused") and r["id"]==s["target"] for r in graph["rooms"]):
+                return
+            if s.get('once'):
+                self._save_timers([item for item in self.timers if item is not s])
+            else:
+                s["next"]=time.time()+60*s["minutes"]
+                self.store("timers",self.timers)
+            self.start(desk,dict(s,source="main",scheduled=True,revision=graph["revision"]))
+        except Exception as exc:
+            s["error"]=str(exc)
+            if s not in self.timers:
+                self.timers.append(s)
+            self.store("timers",self.timers)
+
+    def _tick_cooldowns(self, desk, g):
+        for tree in desk.tasks.due_cooldowns():
+            if tree['id'] in self.jobs or len(self.jobs) >= 60 or desk.paused:
+                continue
+            try:
+                paused = {r['id'] for r in g['rooms'] if r.get('paused')}
+                if any(n['target'] in paused and not n.get('finished_at') for n in tree['nodes']):
+                    continue
+                tree.pop('resume_at', None)
+                if tree.get('restart_pending'):
+                    kind, text = 'restart_resumed', '从上次安全检查点继续'
+                else:
+                    tree['seconds'] = g.get('seconds', 600)
+                    kind, text = 'cooldown_resumed', '冷却期结束，自动开始下一轮重试'
+                cur = tasks.current(tree)
+                self.start(desk, {}, tree, timeline=[(cur['target'], 'system', kind, text, tree['id'])])
+            except Exception as exc:
+                tree.pop('resume_at', None)
+                tree.update(status='失败', error='冷却恢复失败：'+str(exc)[:300])
+                desk.tasks.save(tree, end=True)
+                desk.states[tree['id']] = tasks.public(tree)
 
     def _room_busy(self, desk, room_id):
         for j in self.jobs.values():
@@ -1273,9 +1361,17 @@ class Hub:
         try:
             graph = board.load(desk.folder)
             memories.run_update(desk, desk.tasks, graph, desk.catalog, room_id, manual=False, claimed=True)
+        except Exception as exc:
+            # 领取后、调用前失败也要释放排程；线程池不会主动上报 Future 异常。
+            logging.getLogger(__name__).warning('记忆后台处理异常：%s', type(exc).__name__)
+            with desk.lock:
+                job = memories.get_job(desk.tasks, room_id)
+                if job and job['status'] == '更新中':
+                    memories._set_job_status(desk.tasks, room_id, '失败', '暂时无法读取画布或记忆', job=job)
         finally:
             with self.lock:
                 self.memory_running.discard((cid, room_id))
+                self.idle_until.pop(cid, None)
                 self.wake_idle.set()
 
     @staticmethod
@@ -1286,32 +1382,23 @@ class Hub:
                 {rid: tuple(room.get(k) for k in keys) for rid, room in board.effective_rooms(graph).items()})
 
     def _refresh_idle(self, cid, desk, graph):
+        self.idle_ready.discard(cid)
+        self.idle_until.pop(cid, None)
         memories.reconcile(desk, graph)
         idle_context.rescan(desk)
         self.idle_ready.add(cid)
         self.wake_idle.set()
 
-    def _tick_memories(self):
-        for cid in list(self.index):
-            desk = self.desk(cid)
-            if desk.paused:
+    def _tick_memories(self, cid, desk, rooms):
+        for job in memories.due_jobs(desk.tasks):
+            rid = job["room"]
+            key = (cid, rid)
+            if key in self.memory_running or self._room_busy(desk, rid) or rooms.get(rid, {}).get("paused"):
                 continue
-            graph = board.load(desk.folder)
-            rooms = board.effective_rooms(graph)
-            if cid not in self.idle_ready:
-                self._refresh_idle(cid, desk, graph)
-            if desk.context_dirty:
-                idle_context.drain(desk, graph, rooms, lambda rid: self._room_busy(desk, rid))
-            for job in memories.due_jobs(desk.tasks):
-                rid = job["room"]
-                key = (cid, rid)
-                if key in self.memory_running or self._room_busy(desk, rid) or rooms.get(rid, {}).get("paused"):
-                    continue
-                if not memories.claim_job(desk.tasks, rid, expected=job["updated"]):
-                    continue
-                self.memory_running.add(key)
-                self.meeting_pool.submit(self._run_memory_job, cid, desk, rid)
-            self._tick_clear(cid, desk)
+            if not memories.claim_job(desk.tasks, rid, expected=job["updated"]):
+                continue
+            self.memory_running.add(key)
+            self.meeting_pool.submit(self._run_memory_job, cid, desk, rid)
 
     def _tick_clear(self, cid, desk):
         with desk.lock, desk.tasks.open() as db:
@@ -1341,7 +1428,7 @@ class Hub:
     def loop(self):
         while not self.stop.is_set():
             self.wake_idle.clear()
-            self.tick()
+            self._guard('hub', '后台调度', self.tick, True)
             self.wake_idle.wait(2)
 
     def close(self):

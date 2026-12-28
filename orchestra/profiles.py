@@ -75,6 +75,8 @@ class Catalog:
         for c in cfg.configs():
             p = cfg.profile(c["id"])
             fields = {k: p.get(k, "") for k in FIELDS}
+            if 'context_window_tokens' in p:
+                fields['context_window_tokens'] = p['context_window_tokens']
             provider = CLI.get(p["preset"], "api")
             rows.append(dict(fields, id="oit:"+c["id"], name=c["name"], provider=provider,
                              preset=p["preset"], hasKey=bool(p.get("api_key")), instruction="",
@@ -105,6 +107,11 @@ class Catalog:
             require(old["preset"] == preset and old.get("base_url") == params.get("base_url"),
                     "改变接口地址时请重新输入密钥或清除旧密钥")
             key = old["api_key"]
+        if 'context_window_tokens' in req or old.get('model') != params.get('model', old.get('model')):
+            window = req.get('context_window_tokens')
+            require(window is None or type(window) is int and 4000 <= window <= 2000000,
+                    '共享上下文窗口须为 4000 至 2000000 Token')
+            params['context_window_tokens'] = window
         cfg.set_profile(cid, preset=preset, api_key=key, **params)
         return cfg.profile(cid)
 
