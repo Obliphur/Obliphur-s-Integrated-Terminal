@@ -13,9 +13,14 @@ def uid():
     return secrets.token_hex(12)
 
 
-def node(source, target, message, kind='normal', parent='', action='send'):
-    return dict(id=uid(), parent=parent, source=source, target=target, message=message,
+def node(source, target, message, kind='normal', parent='', action='send', *, alias='', depends_on=None):
+    item = dict(id=uid(), parent=parent, source=source, target=target, message=message,
                 kind=kind, action=action, state='待处理', steps=[], output='', calls=0)
+    if alias:
+        item['alias'] = str(alias)[:40]
+    if depends_on:
+        item['depends_on'] = list(depends_on)
+    return item
 
 
 def scope(graph):
@@ -30,16 +35,23 @@ def scope(graph):
 
 
 def create(req, graph, version):
-    from . import org_adjust
+    from . import org_adjust, verifier
     first = node(req['source'], req['target'], req['message'].strip(), req.get('kind','normal'),
                  action='notice' if req.get('kind')=='notice' else 'send')
+    rooms = {r['id']: r for r in graph.get('rooms', [])}
+    tgt = req['target']
+    conn_names = [rooms[other]['name'] for e in graph.get('edges', []) if tgt in e
+                  for other in e if other not in ('main', tgt) and other in rooms]
+    criterion = req.get('criterion', '')[:2000]
+    reqs = verifier.extract_requirements(first['message'], criterion, conn_names)
     return dict(id=first['id'], rev=0, version=version, graph=graph['revision'], scope=scope(graph),
                 org_snapshot=org_adjust.snapshot(graph),
                 nodes=[first], current=first['id'], events=[], calls=0, runs=0,
                 limit=0, seconds=graph.get('seconds',600),
                 files=req.get('files',[]), reset=bool(req.get('reset')), task=req.get('task','')[:100],
                 scheduled=bool(req.get('scheduled')), status='排队中', created=time.time(), question='',
-                criterion=req.get('criterion','')[:2000], error='', finished=False,
+                criterion=criterion, requirements=reqs, verify_attempts=0, completion_report=None,
+                error='', finished=False,
                 portal_hops=int(req.get('portal_hops', 0) or 0))
 
 
@@ -47,7 +59,79 @@ def current(tree):
     return next(n for n in tree['nodes'] if n['id']==tree['current'])
 
 
-def public(tree):
+def _room_state_priority(kind):
+    return {
+        'idle': 0, 'thinking': 1, 'tool': 2, 'dispatching': 3,
+        'waiting_sub': 4, 'review': 5, 'waiting_user': 6, 'error': 7,
+    }.get(kind, 0)
+
+
+def compute_room_states(tree, rooms_by_id=None):
+    """计算画布房间的 P15 实时工作状态机与定向流转连线（空闲时不产生噪点）。"""
+    status = tree.get('status', '')
+    if tree.get('finished') and status in ('已完成', '已接收', '已取消', '部分完成'):
+        return {}, []
+    nodes = tree.get('nodes') or []
+    by_id = {n['id']: n for n in nodes}
+    children_of = {}
+    for n in nodes:
+        if n.get('parent'):
+            children_of.setdefault(n['parent'], []).append(n)
+    rnames = {k: (v.get('name', k) if isinstance(v, dict) else str(v)) for k, v in (rooms_by_id or {}).items()}
+    states = {}
+    edges = []
+    title = (nodes[0]['message'][:80] if nodes else '') or tree.get('task', '')
+
+    def put(rid, kind, **extra):
+        cur = states.get(rid)
+        if cur and _room_state_priority(cur['kind']) > _room_state_priority(kind):
+            return
+        row = dict(kind=kind, task_id=tree.get('id', ''), task_title=title, **extra)
+        states[rid] = row
+
+    for n in nodes:
+        st = n.get('state', '')
+        rid = n.get('target', '')
+        if not rid or rid == 'main':
+            continue
+        op = str(n.get('live_op') or '').strip()
+        recent = list(n.get('recent_ops') or [])[-6:]
+        if st in ('失败', '已中断', '超时', '冷却重试中'):
+            put(rid, 'error', node_id=n['id'], op=op or st, error=n.get('error') or tree.get('error', ''), recent_ops=recent)
+        elif st in ('待确认', '等待授权'):
+            put(rid, 'waiting_user', node_id=n['id'], op=op or st, recent_ops=recent,
+                waiting_for=[tree.get('question') or (tree.get('approval') or {}).get('title') or st])
+        elif st in ('等待并行子任务', '等待子任务'):
+            kids = [by_id[cid] for cid in (n.get('waiting_batch') or []) if cid in by_id] or children_of.get(n['id'], [])
+            done_cnt = sum(1 for c in kids if c.get('state') in ('已完成', '已接收', '已取消', '已改派', '已接管'))
+            total_cnt = len(kids)
+            wlist = [dict(id=c['id'], room_id=c['target'], name=rnames.get(c['target'], c['target']),
+                          state=c.get('state', ''), op=c.get('live_op', '')) for c in kids]
+            progress = f"{done_cnt}/{total_cnt}" if total_cnt else ''
+            put(rid, 'waiting_sub', node_id=n['id'], op=op or (f"等待下属 {progress}" if progress else '等待下属'),
+                progress=progress, done_count=done_cnt, total_count=total_cnt,
+                waiting_targets=wlist, recent_ops=recent)
+            for c in kids:
+                if c.get('state') in ('待处理', '排队中', '执行中'):
+                    edges.append(dict(source=rid, target=c['target'], kind='review' if c.get('action') == 'review' else 'dispatch'))
+        elif st == '执行中':
+            if n.get('action') == 'review':
+                put(rid, 'review', node_id=n['id'], op=op or '审核中', recent_ops=recent)
+            elif op.startswith(('派发', '下发', '委托')):
+                put(rid, 'dispatching', node_id=n['id'], op=op, recent_ops=recent)
+            elif op and op != '思考中':
+                put(rid, 'tool', node_id=n['id'], op=op, recent_ops=recent)
+            else:
+                put(rid, 'thinking', node_id=n['id'], op=op or '思考中', recent_ops=recent)
+            if n.get('source'):
+                edges.append(dict(source=n['source'], target=rid, kind='review' if n.get('action') == 'review' else 'dispatch'))
+    if not states and status in ('排队中', '执行中') and nodes:
+        cur_n = current(tree)
+        put(cur_n['target'], 'thinking', node_id=cur_n['id'], op=cur_n.get('live_op') or status, recent_ops=list(cur_n.get('recent_ops') or [])[-6:])
+    return states, edges
+
+
+def public(tree, rooms_by_id=None):
     n = current(tree)
     first = tree['nodes'][0]
     active_rooms = []
@@ -56,13 +140,18 @@ def public(tree):
             active_rooms.append(node_item['target'])
     if not active_rooms:
         active_rooms = [n['target']]
+    room_states, active_edges = compute_room_states(tree, rooms_by_id)
     return dict(id=tree['id'], rev=tree['rev'], target=first['target'], source=first['source'], active=n['target'],
                 active_rooms=active_rooms, resume_at=tree.get('resume_at', 0),
                 status=tree['status'], task=tree['task'], title=first['message'][:100], message=first['message'][:4000], created=tree['created'], events=tree['events'][-50:],
                 error=tree['error'], confirmation=bool(tree['question']), question=tree['question'],
                 approval=tree.get('approval'), calls=tree['calls'], runs=tree['runs'], limit=tree['limit'],
                 # done 仅表示当次运行已退出；finished 表示任务已终结。
-                done=tree['status'] not in ('排队中','执行中'), finished=tree['finished'], preview='',
+                done=tree['status'] not in ('排队中','执行中'), finished=tree['finished'],
+                partial=tree['status'] == '部分完成',
+                completion_report=tree.get('completion_report'),
+                room_states=room_states, active_edges=active_edges,
+                preview='',
                 uncertain=bool(tree.get('effect')), backup=bool(n.get('backup')), result=first['output'][:4000],
                 branch_of=tree.get('branch_of',''), branch_label=tree.get('branch_label',''))
 
@@ -282,9 +371,11 @@ class Store:
         with self.open() as db:
             rows=db.execute('''SELECT r.started,r.status,count(t.run) FROM runs r LEFT JOIN turns t ON t.run=r.id
                             WHERE r.task=? GROUP BY r.id ORDER BY r.started''',(ident,)).fetchall()
-        fields=('id','parent','target','source','message','state','output','calls','action','directory','profile','supervisor','batch','waiting_batch','error')
+        fields=('id','parent','target','source','message','state','output','calls','action','directory','profile','supervisor','batch','waiting_batch','depends_on','alias','live_op','recent_ops','error')
         return dict(nodes=[{k:n[k] for k in fields if k in n} for n in tree['nodes']],
-                    runs=rows,events=tree['events'],criterion=tree['criterion'],state=public(tree),
+                    runs=rows,events=tree['events'],criterion=tree['criterion'],
+                    requirements=tree.get('requirements'),completion_report=tree.get('completion_report'),
+                    state=public(tree),
                     artifacts=artifacts.list_for_task(self, ident),
                     timeline=self.timeline(task_id=ident),
                     branches=self.branches(ident))

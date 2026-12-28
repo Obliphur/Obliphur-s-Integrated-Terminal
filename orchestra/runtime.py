@@ -2,23 +2,33 @@
 import base64
 from concurrent.futures import ThreadPoolExecutor
 import copy
+from graphlib import CycleError, TopologicalSorter
+import hashlib
 import json
+from pathlib import Path
 import threading
 import time
-from . import artifacts, areas, board, bridge, memories, org_adjust, protocol, relations, tasks, workspace
+from . import artifacts, areas, board, bridge, memories, org_adjust, protocol, relations, tasks, verifier, workspace
 from .board import require
 from .engine import turn
 from .stream import preview
 
 READONLY_TOOLS = frozenset((
     "list_files", "read_file", "list_artifacts", "read_artifact",
-    "list_connections", "get_task_status", "courses", "progress",
+    "list_connections", "get_task_status", "inspect_subtasks", "courses", "progress",
+))
+MULTI_SAFE_TOOLS = READONLY_TOOLS | frozenset(("create_artifact", "notify_user"))
+IDEMPOTENT_TOOLS = frozenset((
+    "write_file", "create_artifact", "run_test",
+    "request_task", "send_message", "request_review", "share_artifact",
+    "dispatch_parallel", "dispatch_plan",
 ))
 RECOVERABLE_ERRORS = (
     "未找到成果", "文件不存在", "请指定成果编号", "成果名称须在", "成果内容须在",
     "新房间名称", "房间名称已存在", "配置不存在或未授权", "未知连线动作",
+    "找不到目标房间", "缺少必填参数", "无法在同轮", "步骤", "依赖", "并行派发须",
 )
-MAX_SELF_CORRECT = 2
+MAX_SELF_CORRECT = 3
 SHARE = {'request_task':'delegate','send_message':'send','share_artifact':'notice','request_review':'review'}
 
 
@@ -140,7 +150,7 @@ class Job:
         self.started = None
         self.tree_lock = threading.RLock()
         self.local = threading.local()
-        self.state = tasks.public(self.t)
+        self.state = tasks.public(self.t, self.rooms)
 
     def _in_branch(self):
         return bool(getattr(self.local, 'in_branch', False))
@@ -154,10 +164,43 @@ class Job:
     def event(self, room_id, kind, summary, ref='', actor=''):
         return (room_id, actor or self._room_name(room_id), kind, str(summary)[:500], str(ref)[:100])
 
-    def log(self, text):
+    def _sync_room_states(self):
+        rs, ae = tasks.compute_room_states(self.t, self.rooms)
+        self.state['room_states'] = rs
+        self.state['active_edges'] = ae
+
+    def _set_live_op(self, n, op, *, record=True):
+        if not n:
+            return
+        label = str(op or '').strip()[:120]
+        n['live_op'] = label
+        if record and label and label not in ('思考中', '处理中', '重试连接'):
+            hist = n.setdefault('recent_ops', [])
+            if not hist or hist[-1] != label:
+                hist.append(label)
+                if len(hist) > 12:
+                    del hist[:-12]
+        self._sync_room_states()
+
+    def log(self, text, node=None, op=None):
         with self.tree_lock:
             self.t['events'].append(text[:400])
             self.state.update(status=text, events=self.t['events'][-50:])
+            target_node = node
+            if target_node is None:
+                try:
+                    target_node = tasks.current(self.t)
+                except StopIteration:
+                    target_node = None
+            inferred = op
+            if inferred is None and isinstance(text, str):
+                if ' · ' in text:
+                    head, tail = text.split(' · ', 1)
+                    inferred = text if head in ('工具', '原生') else tail
+                elif text:
+                    inferred = text
+            if target_node is not None and inferred:
+                self._set_live_op(target_node, inferred, record=not inferred.startswith(('处理中', '重试连接')))
 
     def check(self):
         require(not self.cancel.is_set(), '已取消')
@@ -177,6 +220,8 @@ class Job:
             if self.started is not None:
                 self.t['seconds'] = max(0, self.deadline - time.monotonic())
             self.db.save(self.t, timeline=timeline, **kwargs)
+            if not self.finished:
+                self._sync_room_states()
 
     def approve(self, title, detail):
         self.check()
@@ -222,15 +267,104 @@ class Job:
         except Exception:
             pass
 
+    def _llm_verify(self, root_node, candidate_output, ledger):
+        """仅在复杂语义验收条件下触发低成本一次终审判定。"""
+        route = self.route(root_node)
+        if route['provider'] in ('demo', 'agy') or self.rooms.get(root_node['target'], {}).get('mode') == 'native':
+            return None
+        ctx = dict(tools={}, policy='always', notes='', info={}, bridge=False,
+                   cancel=self.cancel, log=lambda *_: None, delta=lambda *_: None)
+        ref = root_node.get('profile', '')
+        if ref.startswith('oit:'):
+            ctx['profile'] = self.desk.catalog.resolve(ref)
+        local = dict(route, history=[], agent=False)
+        ledger_brief = dict(
+            workers=ledger.get('distinct_worker_names', []),
+            tools=ledger.get('succeeded_tools', []),
+            artifacts=[dict(name=a['name'], status=a['status']) for a in ledger.get('artifacts', [])],
+        )
+        prompt = (
+            '你是任务完工验收器，请严格核对交付结果是否满足用户任务与验收条件。\n'
+            '只返回 JSON：{"pass":true,"missing":[]} 或 {"pass":false,"missing":["具体遗漏项"]}。\n'
+            f'任务指令：{root_node.get("message", "")[:2000]}\n'
+            f'验收条件：{self.t.get("criterion", "")[:1500]}\n'
+            f'客观台账：{json.dumps(ledger_brief, ensure_ascii=False)}\n'
+            f'待验收交付：{str(candidate_output or "")[:3000]}'
+        )
+        try:
+            raw, _, _ = self.call(root_node, local, prompt, ctx, 0, allow_cooldown=False)
+            txt = protocol.parse(raw, 'always', prompt).get('reply', '').strip()
+            txt = txt.removeprefix('```json').removeprefix('```').removesuffix('```').strip()
+            data = json.loads(txt)
+            if isinstance(data, dict) and isinstance(data.get('pass'), bool):
+                return data
+        except Exception:
+            return None
+        return None
+
+    def _check_root_completion(self, n, row):
+        """P13 完工前检验门禁：核对台账、触发自动补办或判定部分完成。"""
+        if row['confirmation'] or n.get('kind') == 'notice' or n.get('provider') == 'demo':
+            return 'pass'
+        candidate = row['answer'] or row['result']
+        with self.tree_lock:
+            tree_snap = copy.deepcopy(self.t)
+            node_snap = copy.deepcopy(n)
+            ledger = verifier.build_ledger(self.t, self.db, self.rooms)
+        report = verifier.verify_completion(tree_snap, node_snap, candidate, ledger, self.graph, llm_check=None)
+        reqs = tree_snap.get('requirements') or {}
+        if report['ok'] and reqs.get('needs_model_check') and _under_limit(tree_snap) and time.monotonic() + 5 < self.deadline:
+            report = verifier.verify_completion(
+                tree_snap, node_snap, candidate, ledger, self.graph,
+                llm_check=lambda t, out, ldg: self._llm_verify(node_snap, out, ldg),
+            )
+        if report['ok']:
+            with self.tree_lock:
+                self.t['completion_report'] = report
+            return 'pass'
+        if report['can_auto_repair'] and _under_limit(self.t) and time.monotonic() + 3 < self.deadline:
+            with self.tree_lock:
+                self.t['verify_attempts'] = int(self.t.get('verify_attempts') or 0) + 1
+                n['state'] = '执行中'
+                self._set_live_op(n, f"补办遗漏（第 {self.t['verify_attempts']} 次）")
+                n['steps'].append(report['repair_prompt'])
+                self.save(timeline=[self.event(
+                    n['target'], 'verify_repair',
+                    f"完工前校验触发第 {self.t['verify_attempts']} 次自动补办：" + '；'.join(report['gaps'][:2]),
+                    n['id'],
+                )])
+            return 'repair'
+        # 无法在现有授权/预算内补办 -> 落为「部分完成」状态
+        parts = [candidate] if candidate else []
+        if report['completed_items']:
+            parts.append('【已完成部分】\n' + '\n'.join('- ' + x for x in report['completed_items']))
+        if report['missing_items']:
+            parts.append('【未完成/受限原因】\n' + '\n'.join('- ' + x for x in report['missing_items']))
+        final_text = '\n\n'.join(parts).strip() or '；'.join(report['missing_items'])
+        with self.tree_lock:
+            n.update(state='部分完成', output=final_text)
+            n.pop('live_op', None)
+            n.pop('pending_wait', None)
+            self.t.update(status='部分完成', finished=True, completion_report=report, files=[], silent=row['silent'])
+            self.t.pop('resume_at', None)
+            self.log('部分完成', node=n, op='部分完成')
+            self.save(
+                end=True,
+                mail=('部分完成', final_text, n['target']),
+                timeline=[self.event(n['target'], 'partial_completed', '部分完成：' + '；'.join(report['missing_items'][:2]), self.id)],
+            )
+        return 'partial'
+
     def _finish_node_to_parent(self, n, row):
         n.update(state='已接收' if row['pending'] else '已完成', output=row['answer'] or row['result'])
         n.pop('pending_wait', None)
         n.pop('self_correct', None)
+        n.pop('live_op', None)
         self._schedule_memory_if_enabled(n)
         if not n['parent']:
             self.t.update(status=n['state'], finished=True, files=[], silent=row['silent'])
             self.t.pop('resume_at', None)
-            self.log(n['state'])
+            self.log(n['state'], node=n, op='')
             ev = self.event(n['target'], 'completed', f"任务{n['state']}：{n['output'][:120]}", self.id)
             self.save(end=True, mail=('成果', n['output'], n['target']) if n['output'] and not n.get('submitted') else None,
                       timeline=[ev])
@@ -246,7 +380,8 @@ class Job:
         tool = parent.pop('waiting')
         result = n['output'] or '已送达'
         self.record(parent, tool, result)
-        if tool['tool'] not in ('request_task', 'request_review') or parent.get('provider') == 'demo':
+        # 修复 P14：非演示模式中，send_message / share_artifact 不再绕过主管直接提前结单
+        if parent.get('provider') == 'demo':
             parent['return_result'] = result
         self.save(timeline=[self.event(n['target'], 'subtask_done', f"子任务交付：{result[:100]}", n['id'])])
         return False
@@ -270,11 +405,34 @@ class Job:
                     q = pw.get('question') or self.t.get('question') or '请确认下一步'
                     self.t['question'] = q
                     self.wait(status, q)
-            pending = [c for c in nodes if c['state'] not in ('已完成', '已接收', '已取消')]
-        if pending:
-            groups = {}
-            for c in pending:
-                groups.setdefault(c['target'], []).append(c['id'])
+        # 支持纯并行批次与带 depends_on 的有向无环拓扑分波执行
+        while True:
+            with self.tree_lock:
+                nodes = [self._node(cid) for cid in (parent.get('waiting_batch') or [])]
+                done_map = {c['id']: c for c in nodes if c['state'] in ('已完成', '已接收')}
+                suspended = next((c for c in nodes if c.get('pending_wait') or c['state'] in ('待确认', '等待授权', '冷却重试中')), None)
+                failed = next((c for c in nodes if c['state'] in ('失败', '已中断')), None)
+                if suspended or failed:
+                    break
+                ready = [
+                    c for c in nodes
+                    if c['state'] in ('待处理', '排队中', '执行中')
+                    and all(dep in done_map for dep in (c.get('depends_on') or []))
+                ]
+                if not ready:
+                    break
+                for c in ready:
+                    if c.get('depends_on') and not c.get('deps_injected'):
+                        dep_lines = []
+                        for dep_id in c['depends_on']:
+                            dn = done_map[dep_id]
+                            tag = dn.get('alias') or self._room_name(dn['target'])
+                            dep_lines.append(f"- {self._room_name(dn['target'])}（{tag}）：{dn.get('output', '')}")
+                        c['message'] = c['message'] + "\n\n【前置依赖步骤成果】\n" + "\n".join(dep_lines)
+                        c['deps_injected'] = True
+                groups = {}
+                for c in ready:
+                    groups.setdefault(c['target'], []).append(c['id'])
             def run_group(ids):
                 for cid in ids:
                     self.drive_branch(cid)
@@ -304,17 +462,18 @@ class Job:
                 self.t['current'] = failed['id']
                 raise RuntimeError(failed.get('error') or '并行子任务执行失败')
             summary = json.dumps([
-                dict(target=c['target'], room=self._room_name(c['target']), action=c['action'],
-                     state=c['state'], output=c['output'])
+                dict(id=c.get('alias') or c['id'], target=c['target'], room=self._room_name(c['target']),
+                     action=c['action'], state=c['state'], output=c['output'])
                 for c in nodes
             ], ensure_ascii=False)
             tool = parent.pop('waiting')
             parent.pop('waiting_batch', None)
+            parent.pop('batch_dag', None)
             parent['state'] = '执行中'
             self.record(parent, tool, summary)
             self.t['current'] = parent['id']
             self.save(timeline=[self.event(parent['target'], 'parallel_joined',
-                                           f"已汇总 {len(nodes)} 个并行子任务成果", parent['id'])])
+                                           f"已汇总 {len(nodes)} 个子任务成果", parent['id'])])
 
     def drive_branch(self, root_child_id):
         """在独立线程中推进单个并行子分支；挂起或失败只落在该节点，不打断兄弟线程。"""
@@ -410,6 +569,12 @@ class Job:
                     with self.tree_lock:
                         tree['question'] = row['answer']
                     self.wait('待确认', row['answer'])
+                if not n.get('parent'):
+                    verdict = self._check_root_completion(n, row)
+                    if verdict == 'repair':
+                        continue
+                    if verdict == 'partial':
+                        break
                 with self.tree_lock:
                     finished = self._finish_node_to_parent(n, row)
                 if finished:
@@ -428,12 +593,12 @@ class Job:
                             child['state'] = status
                 cur = tasks.current(tree)
                 cur['state'] = status
-                self.log(status)
+                self.log(status, node=cur, op=status)
                 self.save(end=True, mail=None if tree['finished'] else (status, tree['error']),
                           timeline=[self.event(cur['target'], 'failed', f"{status}：{tree['error'][:120]}", cur['id'])])
         finally:
             with self.tree_lock:
-                self.state = tasks.public(tree)
+                self.state = tasks.public(tree, self.rooms)
                 self.finished = True
 
     def record(self, n, tool, output):

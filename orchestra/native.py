@@ -1,4 +1,5 @@
 """同一份工具定义转换为各 API 与 MCP 的调用格式。"""
+import copy
 import json
 
 DESCRIPTIONS = {
@@ -9,15 +10,52 @@ DESCRIPTIONS = {
     "list_artifacts":"列出当前任务下的全部成果元数据",
     "read_artifact":"按编号读取当前任务的完整成果内容",
     "review_artifact":"对指定成果提交 approve 或 reject 审核结论（仅审查节点可用）",
-    "dispatch_parallel":"一次并行派发 2 至 6 个子任务并在全部完成后自动汇总，items 为 JSON 数组",
+    "dispatch_parallel":"一次并行派发 2 至 6 个相互独立的子任务并在全部完成后自动汇总，items 为 JSON 数组",
+    "dispatch_plan":"按依赖编排多个串行/并行子任务（DAG），支持 depends_on 指定前置步骤 id",
     "create_room":"申请在画布上创建新房间并设置合理配置（零文件提权，需用户审批后生效）",
-    "list_connections":"查询允许通信的房间", "get_task_status":"查询任务进展",
-    "send_message":"向已连接的房间发送消息", "request_task":"向已连接的房间委托任务并取得成果",
-    "share_artifact":"发送资料，不唤醒对方", "request_approval":"请用户作出决定",
+    "list_connections":"查询允许通信的房间", "get_task_status":"查询任务进展事件流",
+    "inspect_subtasks":"主动检查下属与子任务的最新状态、耗时、工具操作与交付预览",
+    "send_message":"向已连接房间发送单向消息或指示；对方回复会返回给你继续决策（不会直接结束整个任务）",
+    "request_task":"向已连接的房间正式委托子任务并取得成果返回给你",
+    "share_artifact":"发送资料通知（仅送达不等待处理）", "request_approval":"请用户作出决定",
     "submit_result":"静默提交工作成果", "remember":"申请记录长期记忆（scope 可选 work 工作记忆 或 persona 个性记忆，默认 work）",
     "list_files":"列出工作目录", "read_file":"读取工作区内的文本", "write_file":"申请写入文本",
     "run_test":"申请运行指定自检", "request_access":"申请更多权限",
     "courses":"查询 OIT 课程", "progress":"查询学习进度",
+}
+
+_PARAM_SPECS = {
+    ("review_artifact", "verdict"): dict(type="string", enum=["approve", "reject"], description="审核结论"),
+    ("remember", "scope"): dict(type="string", enum=["work", "persona"], description="记忆类型"),
+    ("create_artifact", "kind"): dict(type="string", enum=["text", "code", "design", "report", "file_manifest", "other"], description="成果类型"),
+    ("inspect_subtasks", "target"): dict(type="string", description="可选，按房间名称或编号过滤"),
+    ("inspect_subtasks", "include_steps"): dict(type="boolean", description="是否附带下属近期工具足迹"),
+    ("dispatch_parallel", "items"): dict(
+        type="array", minItems=2, maxItems=6,
+        description="2 至 6 个独立子任务；示例：[{\"target\":\"房间名\",\"message\":\"完整指令\"}]",
+        items=dict(
+            type="object", required=["target", "message"],
+            properties=dict(
+                target=dict(type="string", description="已连接的房间名称"),
+                message=dict(type="string", description="交给该房间的指令"),
+                action=dict(type="string", enum=["send", "delegate", "notice", "review"], description="连线动作"),
+            ),
+        ),
+    ),
+    ("dispatch_plan", "steps"): dict(
+        type="array", minItems=1, maxItems=8,
+        description="支持串行、并行与汇聚依赖的步骤列表；前置步骤完成后会自动把输出注入后续步骤",
+        items=dict(
+            type="object", required=["id", "target", "message"],
+            properties=dict(
+                id=dict(type="string", description="步骤短代号，如 s1、dev、review"),
+                target=dict(type="string", description="已连接的房间名称"),
+                message=dict(type="string", description="交给该房间的任务指令"),
+                action=dict(type="string", enum=["send", "delegate", "notice", "review"], description="可选，默认按连接授权推断"),
+                depends_on=dict(type="array", items=dict(type="string"), description="可选，须等待的前置步骤 id 列表"),
+            ),
+        ),
+    ),
 }
 
 
@@ -28,12 +66,8 @@ def schemas(tools):
         for tok in tokens:
             optional = tok.endswith("?")
             key = tok[:-1] if optional else tok
-            if name == "dispatch_parallel" and key == "items":
-                props[key] = dict(type="array", minItems=2, maxItems=6, items=dict(
-                    type="object", required=["target", "message"],
-                    properties=dict(target=dict(type="string", description="已连接的房间名称"),
-                                    message=dict(type="string", description="交给该房间的指令"),
-                                    action=dict(type="string", enum=["send", "delegate", "notice", "review"]))))
+            if (name, key) in _PARAM_SPECS:
+                props[key] = copy.deepcopy(_PARAM_SPECS[(name, key)])
             else:
                 props[key] = dict(type="string")
             if not optional:

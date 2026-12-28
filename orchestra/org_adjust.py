@@ -295,7 +295,7 @@ def add_room_to_graph(graph, req, *, allowed_profiles=None, room_id=""):
         cooldown_reset=_parse_bool(req.get("cooldown_reset"), True),
         cooldown_minutes=_parse_int(req.get("cooldown_minutes"), 5, 1, 120),
         cooldown_cycles=_parse_int(req.get("cooldown_cycles"), 2, 0, 10),
-        memory=memory, color=color, notes="", workspace="", group="",
+        memory=memory, color=color, notes="", workspace="", group="", office="office",
     )
     next_g["rooms"].append(new_room)
     next_g["edges"].append([parent_id, rid])

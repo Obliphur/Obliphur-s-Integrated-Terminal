@@ -1,0 +1,276 @@
+"""P13 任务执行可靠性与完整性检验：需求提取、工具台账核对、虚假完成拦截与部分完成降级。"""
+import json
+import re
+from . import artifacts, relations
+
+MAX_VERIFY_REPAIRS = 2
+
+_CN_NUM = {"两": 2, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6}
+_OP_PATTERNS = (
+    ("write_file", re.compile(r"(?:写入文件|保存(?:到|为)文件|写入工作区|修改文件|生成文件|write_file)")),
+    ("create_artifact", re.compile(r"(?:创建(?:独立)?成果|生成\s*Artifact|create_artifact)", re.I)),
+    ("run_test", re.compile(r"(?:运行自检|跑(?:一下|通)?(?:测试|自检)|run_test)")),
+    ("review_artifact", re.compile(r"(?:独立审查|提交(?:审核|审查)|review_artifact|request_review)")),
+)
+_CLAIM_PATTERNS = (
+    ("write_file", re.compile(r"(?:已(?:成功)?写入|文件已(?:保存|写入|更新)|已修改并保存)")),
+    ("create_artifact", re.compile(r"(?:已创建(?:独立)?成果|已生成\s*Artifact)")),
+    ("run_test", re.compile(r"(?:自检已通过|测试已(?:全部)?通过|退出码\s*(?:为\s*)?0)")),
+)
+_DIST_HINT = re.compile(r"(?:分别|各自|每人|逐一|独立(?:生成|完成|回答|输出)|各自生成|各自报)")
+_WORKER_NUM_RE = re.compile(
+    r"([2-6]|[两二三四五六])\s*(?:个|名|位)\s*(?:员工|同事|房间|成员|下属|人)"
+)
+
+
+def _extract_named_targets(text, connected_names):
+    if not text or not connected_names:
+        return []
+    hits = []
+    for name in sorted(connected_names, key=len, reverse=True):
+        if name and name in text and name not in hits:
+            hits.append(name)
+    return hits
+
+
+def extract_requirements(message, criterion="", connected_names=()):
+    """优先用零费用本地规则提取结构化执行要求；仅复杂语义验收条件标记需要模型复核。"""
+    msg = str(message or "").strip()
+    crit = str(criterion or "").strip()
+    combined = f"{msg}\n{crit}".strip()
+
+    min_workers = 0
+    m = _WORKER_NUM_RE.search(combined)
+    if m:
+        tok = m.group(1)
+        min_workers = _CN_NUM.get(tok) or int(tok)
+
+    named = _extract_named_targets(combined, connected_names)
+    distinct_hint = bool(_DIST_HINT.search(combined))
+    if distinct_hint and len(named) >= 2:
+        min_workers = max(min_workers, len(named))
+    elif distinct_hint and min_workers == 0 and re.search(r"(?:多(?:名|个|位)|全部|所有).{0,6}(?:员工|房间|下属)", combined):
+        min_workers = max(2, len(connected_names)) if connected_names else 2
+
+    required_ops = [op for op, pat in _OP_PATTERNS if pat.search(combined)]
+    required_targets = named if (distinct_hint or len(named) >= 2 or re.search(r"(?:交给|由|必须).{0,12}(?:完成|执行|审查)", combined)) else []
+
+    # 复杂语义验收标准（非空且非纯数字/工具关键词）才触发额外模型终审
+    stripped_crit = crit
+    for _, pat in _OP_PATTERNS:
+        stripped_crit = pat.sub("", stripped_crit)
+    stripped_crit = _WORKER_NUM_RE.sub("", stripped_crit).strip(" ，。；：、,.!！?？")
+    needs_model_check = bool(crit and len(stripped_crit) >= 8)
+
+    return dict(
+        source="rules",
+        min_workers=min_workers,
+        distinct_workers=bool(distinct_hint or min_workers >= 2),
+        required_targets=required_targets,
+        required_ops=required_ops,
+        needs_model_check=needs_model_check,
+    )
+
+
+def _parse_step_entry(raw):
+    if isinstance(raw, str) and raw.startswith("[已折叠] "):
+        m = re.match(r"\[已折叠\]\s*([a-zA-Z0-9_]+)\((.*?)\)\s*→\s*(.*)$", raw, re.S)
+        if m:
+            try:
+                args = json.loads(m.group(2)) if m.group(2).strip().startswith("{") else {}
+            except ValueError:
+                args = {}
+            return m.group(1), args, m.group(3), True
+        return None
+    try:
+        arr = json.loads(raw)
+        if isinstance(arr, list) and len(arr) == 3 and isinstance(arr[0], str):
+            args = arr[1] if isinstance(arr[1], dict) else {}
+            out = str(arr[2] or "")
+            ok = not (out.startswith("工具调用错误：") or out.startswith("调用失败："))
+            return arr[0], args, out, ok
+    except (ValueError, TypeError):
+        pass
+    return None
+
+
+def build_ledger(tree, store=None, rooms=None):
+    """基于节点快照、步骤工具记录与成果库构造客观执行台账。"""
+    nodes = tree.get("nodes") or []
+    rooms = rooms or {}
+    root_id = nodes[0]["id"] if nodes else ""
+    tool_calls = []
+    succeeded_tools = set()
+    completed_children = []
+    failed_children = []
+    distinct_workers = {}
+
+    for nd in nodes:
+        nid = nd.get("id", "")
+        rid = nd.get("target", "")
+        rname = rooms.get(rid, {}).get("name", rid)
+        if nd.get("parent"):
+            st = nd.get("state", "")
+            act = nd.get("action", "send")
+            if st in ("已完成", "已接收") and act != "notice":
+                entry = dict(id=nid, target=rid, room=rname, action=act, state=st, output=nd.get("output", ""))
+                completed_children.append(entry)
+                distinct_workers.setdefault(rid, entry)
+            elif st in ("失败", "已中断", "已取消"):
+                failed_children.append(dict(id=nid, target=rid, room=rname, state=st, error=nd.get("error", "")))
+        for raw in nd.get("steps") or []:
+            parsed = _parse_step_entry(raw)
+            if not parsed:
+                continue
+            tname, args, out, ok = parsed
+            tool_calls.append(dict(node=nid, room_id=rid, room=rname, tool=tname, args=args, output=out, ok=ok))
+            if ok:
+                if tname == "run_test":
+                    if "退出码 0" in out:
+                        succeeded_tools.add(tname)
+                else:
+                    succeeded_tools.add(tname)
+
+    art_rows = []
+    if store is not None and tree.get("id"):
+        try:
+            art_rows = artifacts.list_for_task(store, tree["id"], include_content=False)
+        except Exception:
+            art_rows = []
+    if art_rows:
+        succeeded_tools.add("create_artifact")
+        if any(a.get("status") in ("已通过", "已驳回") for a in art_rows):
+            succeeded_tools.add("review_artifact")
+
+    return dict(
+        root_id=root_id,
+        completed_children=completed_children,
+        failed_children=failed_children,
+        distinct_worker_targets=distinct_workers,
+        distinct_worker_names=[v["room"] for v in distinct_workers.values()],
+        tool_calls=tool_calls,
+        succeeded_tools=sorted(succeeded_tools),
+        artifacts=art_rows,
+    )
+
+
+def detect_fabrication(node, candidate_text, ledger, *, reqs=None, is_root=False):
+    """拦截声称执行了未在真实工具调用与子任务台账中出现的声明。"""
+    text = str(candidate_text or "").strip()
+    if not text or node.get("directory"):
+        return []
+    succeeded = set(ledger.get("succeeded_tools") or ())
+    # 若仅统计本节点对自身宣称的局部工具动作（非全局子节点）
+    node_tools = {c["tool"] for c in ledger.get("tool_calls", []) if c["node"] == node.get("id") and c["ok"]}
+    all_tools = succeeded | node_tools
+    issues = []
+    for tool_name, pat in _CLAIM_PATTERNS:
+        if pat.search(text) and tool_name not in all_tools:
+            issues.append(f"回答声称已完成 {tool_name} 操作，但执行台账中无对应成功调用记录")
+    if is_root and reqs and reqs.get("min_workers", 0) >= 2:
+        actual = len(ledger.get("distinct_worker_targets") or {})
+        if actual < reqs["min_workers"]:
+            # 若明确说明了缺失或部分完成则不算虚报；仅拦截伪装全部完成的说法
+            honest_gap = bool(re.search(r"(?:未能|无法|缺少|只有|仅|不足|部分完成|未完成)", text))
+            claim_all = bool(re.search(r"(?:两位|两名|三位|全部|各位|分别).{0,10}(?:结果|完成|如下|生成|返回)", text))
+            if claim_all and not honest_gap:
+                issues.append(f"回答声称已完成多名员工结果，但实际仅收到 {actual} 个不同房间交付")
+    return issues
+
+
+def _available_downstream(graph, source_id):
+    rooms = {r["id"]: r for r in graph.get("rooms", [])}
+    out = []
+    for edge in graph.get("edges", []):
+        if source_id not in edge:
+            continue
+        other = edge[1] if edge[0] == source_id else edge[0]
+        if other in ("main", source_id) or other not in rooms:
+            continue
+        rm = rooms[other]
+        if rm.get("paused") or not (rm.get("profile") or rm.get("portal")):
+            continue
+        if relations.allowed(graph, source_id, other, "delegate") or relations.allowed(graph, source_id, other, "send"):
+            out.append(rm)
+    return out
+
+
+def verify_completion(tree, root_node, candidate_output, ledger, graph, *, llm_check=None):
+    """完工前完整性校验，区分 已完成 / 部分完成 与可自动补办情形。"""
+    reqs = tree.get("requirements") or extract_requirements(root_node.get("message", ""), tree.get("criterion", ""))
+    gaps = []
+    missing_items = []
+    completed_items = []
+
+    distinct = ledger.get("distinct_worker_targets") or {}
+    for rid, info in distinct.items():
+        completed_items.append(f"{info['room']}：{str(info.get('output') or '已完成')[:120]}")
+
+    min_w = int(reqs.get("min_workers") or 0)
+    avail = _available_downstream(graph, root_node.get("target", ""))
+    unused = [r for r in avail if r["id"] not in distinct]
+
+    if min_w > 0 and len(distinct) < min_w:
+        gaps.append(f"要求至少 {min_w} 个不同员工房间分别执行，实际仅完成 {len(distinct)} 个")
+        missing_items.append(f"人数不足：需 {min_w} 名员工各自执行，当前仅 {len(distinct)} 名交付")
+
+    done_names = set(ledger.get("distinct_worker_names") or [])
+    for tname in reqs.get("required_targets") or []:
+        if tname not in done_names:
+            gaps.append(f"指定房间「{tname}」尚未完成交付")
+            missing_items.append(f"缺少房间「{tname}」的独立执行结果")
+
+    succeeded = set(ledger.get("succeeded_tools") or [])
+    for op in reqs.get("required_ops") or []:
+        if op not in succeeded:
+            gaps.append(f"缺少要求的关键操作：{op}")
+            missing_items.append(f"未检测到成功的 {op} 执行记录")
+
+    fab_issues = detect_fabrication(root_node, candidate_output, ledger, reqs=reqs, is_root=True)
+    for fi in fab_issues:
+        if fi not in gaps:
+            gaps.append(fi)
+            missing_items.append(fi)
+
+    if not gaps and reqs.get("needs_model_check") and llm_check is not None:
+        verdict = llm_check(tree, candidate_output, ledger)
+        if verdict and not verdict.get("pass", True):
+            for item in verdict.get("missing") or ["未满足任务验收条件"]:
+                gaps.append(str(item))
+                missing_items.append(str(item))
+
+    if not gaps:
+        return dict(
+            ok=True, status="已完成", gaps=[],
+            completed_items=completed_items, missing_items=[],
+            can_auto_repair=False, repair_prompt="",
+        )
+
+    attempts = int(tree.get("verify_attempts") or 0)
+    # 判断是否在现有拓扑授权范围内可自动补办
+    has_room_capacity = True
+    if min_w > 0 and len(distinct) < min_w:
+        has_room_capacity = len(avail) >= min_w and len(unused) >= 1
+    for tname in reqs.get("required_targets") or []:
+        if tname not in done_names and not any(r["name"] == tname for r in avail):
+            has_room_capacity = False
+
+    can_repair = (
+        attempts < MAX_VERIFY_REPAIRS
+        and root_node.get("provider") != "demo"
+        and has_room_capacity
+    )
+    unused_names = [r["name"] for r in unused]
+    repair_prompt = ""
+    if can_repair:
+        hints = [f"【完工前校验未通过（第 {attempts + 1} 次补办提示）】"] + [f"- {g}" for g in gaps]
+        if unused_names:
+            hints.append("尚未委派的可用下属房间：" + "、".join(unused_names))
+        hints.append("请补全上述遗漏操作或使用 dispatch_parallel / request_task / send_message 向其余可用房间派发后再汇总交付。")
+        repair_prompt = "\n".join(hints)
+
+    return dict(
+        ok=False, status="部分完成", gaps=gaps,
+        completed_items=completed_items, missing_items=missing_items,
+        can_auto_repair=can_repair, repair_prompt=repair_prompt,
+    )

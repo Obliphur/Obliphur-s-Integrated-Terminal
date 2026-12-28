@@ -9,7 +9,7 @@ from . import areas, relations
 
 def initial():
     def room(key, name, x, y):
-        return dict(id=key, name=name, x=x, y=y, profile="", agent=False, memory="", color="jade")
+        return dict(id=key, name=name, x=x, y=y, profile="", agent=False, memory="", color="jade", office="office")
     return dict(revision=0, areas=[], rooms=[room("main", "main", 0, -110),
                                   room("one", "房间 01", -168, 84),
                                   room("two", "房间 02", 168, 84)],
@@ -69,6 +69,8 @@ def validate(board):
         persona = r.get("persona", "")
         require(isinstance(persona, str) and (not persona or re.fullmatch(r"[a-zA-Z0-9_\u4e00-\u9fff-]{1,60}", persona)),
                 "房间人设标识无效")
+        office = r.get("office", "office")
+        require(isinstance(office, str) and office in ("office", "oit_home", "oit_lounge"), "房间工作空间预设无效")
         for ref in (r["profile"], r.get("backup", "")):
             require(isinstance(ref, str) and (not ref or ref in profile_ids or re.fullmatch(r"oit:[a-zA-Z0-9_-]{1,80}", ref)),
                     "请先解除房间的主配置或备用配置绑定")

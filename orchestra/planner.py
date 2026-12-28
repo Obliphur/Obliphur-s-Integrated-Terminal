@@ -338,7 +338,7 @@ def compile_plan(raw, req, candidates):
             cooldown_reset=cooldown_reset, cooldown_minutes=cooldown_minutes, cooldown_cycles=cooldown_cycles,
             accept=True, delegate=False, bridge=False, paused=False,
             memory=str(item.get("memory", "") or "").strip()[:1000],
-            color=color, notes="", workspace="", group="",
+            color=color, notes="", workspace="", group="", office="office",
         ))
     # 整理有向连线与无向边
     edges_map = {}
