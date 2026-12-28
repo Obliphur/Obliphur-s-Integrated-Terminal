@@ -54,6 +54,8 @@ class Reading:
     page: int = 0
     due: float = 0.
     returning: bool = False
+    resume_at: float = 0.
+    remaining: float = 0.
 
 
 @dataclass
@@ -128,7 +130,9 @@ class LocalPlans:
     def begin(self, actor, intent):
         s = self.store
         rid = s.current_room_id()
-        if (actor=='user' or s.occupants.get(actor)!=rid or actor in self.tasks
+        previous = self.tasks.get(actor)
+        replace = previous and previous.reading and intent.get('action') in ('walk','seat_at')
+        if (actor=='user' or s.occupants.get(actor)!=rid or (previous and not replace)
                 or s.migration_report['conflicts'] or (actor in s.reading_plans and intent.get('action')!='finish_seat')):
             raise Rejected('BUSY','人物不在本房间或已有行动')
         if intent.get('expected_revision',s.action_revision)!=s.action_revision:
@@ -155,6 +159,9 @@ class LocalPlans:
         if intent['action']!='walk':
             t.seat = fid
             t.token = reserve(s,actor,rid,fid,intent.get('slot_id'),intent.get('posture') or 'sit')
+        # 新目标先通过版本、家具和预占校验，再让系统阅读让位。旧令牌不能释放新预占。
+        if replace:
+            self.cancel(actor)
         try:
             if actor in s.seats:
                 self._action(t,'stand')
@@ -182,10 +189,11 @@ class LocalPlans:
         if not receipt['ok']:
             raise Rejected(receipt['code'],receipt['message'])
 
-    def _read(self,t):
+    def _read(self,t,talking):
         s,a,r = self.store,t.actor,t.reading
         seat = s.seats.get(a,{})
-        if seat.get('furniture_id')!=t.seat or (r and seat.get('slot_id')!=r.seat_slot):
+        if (seat.get('furniture_id')!=t.seat or (r and (seat.get('slot_id')!=r.seat_slot
+                or seat.get('room_id')!=t.room or seat.get('posture','sit')!='sit'))):
             raise Rejected('STALE_STATE','已离开座位')
         obj = s.objects.get(t.book,{})
         page = obj.get('bookmarks',{}).get(a,1)
@@ -195,8 +203,24 @@ class LocalPlans:
         if r.page:
             if not obj['location'].get('open') or page!=r.page:
                 raise Rejected('STALE_STATE','手中的书或页码已变化')
+        # 只有已经入座且翻开书的阅读可以暂停。保留本页剩余时间，不在谈话期间补翻。
+        now = self.clock()
+        if talking:
+            if not r.page:
+                return 'done'
+            first = not r.resume_at
+            if first:
+                r.remaining = max(0.,r.due-now)
+            r.resume_at = now+8
+            return 'refresh' if first else None
+        if r.resume_at:
+            if now<r.resume_at:
+                return None
+            r.resume_at = 0.
+            r.due = now+r.remaining
+            return 'refresh'
         lit = reading_light(s,t.room)
-        if r.page and lit and self.clock()<r.due:
+        if r.page and lit and now<r.due:
             return None
         if not lit or not r.pages_left or (r.page and page>=(obj.get('pages') or 99999)):
             if r.page:
@@ -207,7 +231,7 @@ class LocalPlans:
         if r.page:
             page += 1
         self._action(t,'read',item_id=t.book,page=page)
-        r.page,r.due = page,self.clock()+45
+        r.page,r.due = page,now+45
         r.pages_left -= 1
         return 'refresh'
 
@@ -223,12 +247,16 @@ class LocalPlans:
         self._action(t,'put',item_id=t.book,furniture_id=fid,slot_id=sid)
         return 'done'
 
-    def _advance(self,t,dt):
+    def _advance(self,t,dt,talking):
         s,a = self.store,t.actor
         r = t.reading
-        if r and (s.last_user_interact.get(a,0)!=r.interaction or s.pending_of(a)
-                  or a in s.following or a in s.following.values()):
-            return 'done'
+        if r:
+            interaction = s.last_user_interact.get(a,0)
+            talking = talking or interaction!=r.interaction
+            r.interaction = interaction
+            if ((talking and (t.phase!='read' or not r.page)) or s.pending_of(a)
+                    or a in s.following or a in s.following.values()):
+                return 'done'
         if (s.current_room_id()!=t.room or s.occupants.get(a)!=t.room
                 or geometry(s.rooms[t.room])!=t.layout or s.migration_report['conflicts']):
             raise Rejected('STALE_STATE','人物或家具已移动')
@@ -245,7 +273,7 @@ class LocalPlans:
                     or (r and r.returning and loc.get('open'))):
                 raise Rejected('ITEM_UNREACHABLE','手中物品已变化')
         if t.phase=='read':
-            return self._read(t)
+            return self._read(t,talking)
         if t.phase=='rise':
             seat = s.seats.get(a,{})
             if (seat.get('furniture_id')!=t.seat or seat.get('slot_id')!=r.seat_slot or loc.get('open')):
@@ -326,13 +354,13 @@ class LocalPlans:
             return 'refresh'
         return dict(xy=end,facing=facing)
 
-    def tick(self,dt=.08):
+    def tick(self,dt=.08,*,talking=()):
         self.serial+=1
         moves, errors, refresh = {}, {}, False
         with self.store._lock:
             for actor,t in list(self.tasks.items()):
                 try:
-                    result=self._advance(t,min(.12,max(0.,dt)))
+                    result=self._advance(t,min(.12,max(0.,dt)),actor in talking)
                     if isinstance(result,dict):
                         moves[actor]=result
                     elif result:

@@ -48,6 +48,17 @@ from .room_preview import capture_room_preview
 from .webview2_host import WebHostBase
 
 
+def _listen_turn(actor, target):
+    """相对身体最多转一个八向格；镜头旋转不改变转头方向或接触点。"""
+    x,y = actor['anchor'][:2]
+    dx,dy = target['anchor'][0]-x,target['anchor'][1]-y
+    fx,fy = actor['facing']
+    cross,dot = fx*dy-fy*dx,fx*dx+fy*dy
+    if abs(cross)<1e-7 or abs(cross)<.41421356*dot:
+        return 0
+    return 1 if cross>0 else -1
+
+
 class _StrVar:
     def __init__(self, value: str = ""):
         self._v = str(value)
@@ -411,8 +422,12 @@ class RoomPage(WebHostBase):
         modes = {"user": view[2]} if view and view[:2] == (rid, self.store.position_of("user")) else {}
         for aid,t in getattr(getattr(self,'_plans',None),'tasks',{}).items():
             if aid in activities and t.reading and sched.get(aid) not in ('focus','sleep'):
-                activities[aid] = '还书中' if t.reading.returning or t.phase=='rise' else (
-                    '看书中' if t.reading.page else '准备阅读')
+                if t.reading.resume_at:
+                    activities[aid] = '抬头倾听'
+                elif t.reading.returning or t.phase=='rise':
+                    activities[aid] = '还书中'
+                else:
+                    activities[aid] = '看书中' if t.reading.page else '准备阅读'
         world = snapshot(self.store, room, activities=activities, modes=modes)
         occ_list = []
         matching_standee = False
@@ -443,6 +458,8 @@ class RoomPage(WebHostBase):
             matched_std = vstore.match_standee(rid, aid, pk, ok, light_key, layout_sig=layout_sig, position=pos_tag) if vstore else None
             outfit = self.store.outfit_of(aid)
             actor["appearance"] = appearance(aid, outfit, act_tag, self.store.mood_of(aid).get("label"))
+            if act_tag=='抬头倾听' and 'user' in world['actors']:
+                actor['appearance']['listenTurn'] = _listen_turn(actor,world['actors']['user'])
             preset_match = match_outfit_preset(aid, outfit) if not is_me else None
             occ_list.append({
                 "id": aid,
@@ -2655,11 +2672,10 @@ class RoomPage(WebHostBase):
                 sched = self._schedule_status_map(readers)
                 self._plan_schedule_at = now+1
             for aid in readers:
-                if (not enabled or sched.get(aid) in ('focus','sleep') or aid in self._busy_actors
-                        or aid in self._queued_actor_ids):
+                if not enabled or sched.get(aid) in ('focus','sleep'):
                     self._plans.cancel(aid)
                     interrupted = True
-        update = self._plans.tick(now-self._plan_time)
+        update = self._plans.tick(now-self._plan_time, talking=self._busy_actors | self._queued_actor_ids)
         self._plan_time = now
         if self._web_server:
             if update['moves'] or update['errors']:

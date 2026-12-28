@@ -1986,7 +1986,13 @@ def check_idle_reading():
         saved = RoomStore(tmp).objects['text']
         assert saved['location']==loc and saved['bookmarks']=={a:10,b:2} and saved['owner']=='user'
 
-    for case in ('talk','closed','full','hide','focus','lights'):
+    from pages.room_page import _listen_turn
+    for x,y in ((1,0),(0,1),(-1,0),(0,-1)):
+        who = dict(anchor=[0,0,0],facing=[x,y])
+        assert _listen_turn(who,dict(anchor=[x,y]))==0
+        assert _listen_turn(who,dict(anchor=[-y,x]))==1
+        assert _listen_turn(who,dict(anchor=[y,-x]))==-1
+    for case in ('talk','closed','full','hide','focus','lights','resume','cancel','replace','changed'):
         with tempfile.TemporaryDirectory() as tmp, patch('comm.room_plans.phase_at',return_value='night'):
             s,plans,clock,ids,loc = setup(tmp)
             page = object.__new__(RoomPage)
@@ -2016,6 +2022,55 @@ def check_idle_reading():
                 advance(lambda:plans.tasks[a].reading.page==8)
                 page._advance_plans()
                 assert page.after.call_args.args[0]==1000
+                if case in ('resume','cancel','replace','changed'):
+                    rev = s.action_revision
+                    clock[0] = 15
+                    page._queued_actor_ids.add(a)
+                    page._advance_plans()
+                    reading = plans.tasks[a].reading
+                    assert reading.remaining==30 and reading.resume_at==23
+                    clock[0] = 100
+                    page._queued_actor_ids.clear()
+                    page._busy_actors.add(a)
+                    page._advance_plans()
+                    assert reading.resume_at==108 and s.action_revision==rev
+                    page._busy_actors.clear()
+                    if case=='resume':
+                        clock[0] = 107
+                        s.note_phone_contact(a)
+                        page._advance_plans()
+                        assert reading.resume_at==115
+                        clock[0] = 115
+                        page._advance_plans()
+                        assert not reading.resume_at and reading.due==145 and s.action_revision==rev
+                        clock[0] = 144
+                        assert not plans.tick()['refresh']
+                        clock[0] = 145
+                        assert plans.tick()['refresh'] and s.objects['text']['bookmarks'][a]==9
+                        clock[0] += 45
+                        plans.tick()
+                        clock[0] += 45
+                        advance(lambda:not plans.tasks)
+                        assert s.objects['text']['location']==loc and not s.seats
+                    elif case=='replace':
+                        intent = dict(action='walk',furniture_id=ids['bed'])
+                        assert not page._begin_plan(a,dict(intent,expected_revision=rev-1))['ok']
+                        assert not page._begin_plan(a,dict(intent,furniture_id='missing'))['ok']
+                        assert plans.tasks[a].reading is reading
+                        assert page._begin_plan(a,intent)['ok']
+                        advance(lambda:not plans.tasks)
+                        assert s.position_of(a)=='床' and s.objects['text']['location']['holder']==a
+                    else:
+                        if case=='changed':
+                            assert s.object_action(rid,a,dict(action='read',item_id='text',page=4))['ok']
+                        else:
+                            plans.cancel(a)
+                        clock[0] += 600
+                        result = plans.tick()
+                        assert (a in result['errors'])==(case=='changed') and not plans.tasks
+                        assert s.objects['text']['bookmarks'][a]==(4 if case=='changed' else 8)
+                        assert s.objects['text']['location']['open'] and a in s.seats
+                    continue
                 s.current_room()['lamp_mode'] = 'off'
                 advance(lambda:plans.tasks[a].reading.returning)
                 if case=='lights':

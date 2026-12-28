@@ -531,7 +531,10 @@ const RoomPixel = (() => {
       dab(b,3,dark);dab(b,2,'#ffdab8');
     }
     if(rear)hair();
-    const f=frame(actor.pixelDir,'idle',0,model,look);
+    // 倾听只转头，不旋转坐姿骨架、手中书本或家具的遮挡深度。
+    const turn=look.listenTurn===1?1:look.listenTurn===-1?-1:0;
+    const headDir=directions[(directions.indexOf(actor.pixelDir)+turn)&7];
+    const f=frame(headDir,'idle',0,model,look);
     // 头部与道具同样按接触点深度裁切；不能在身体遮挡完成后整张覆盖家具。
     function visiblePatch([x,y,z],w,h,dx,dy,bias,draw){
       if(!boxes.length){draw();return;}
