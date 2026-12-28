@@ -369,7 +369,7 @@ class LocalPlans:
             if c.seat:
                 self._action(t,'stand')
                 t.last = tuple(s.actor_poses[a]['xy'])
-            t.phase,t.wait = 'walk',.12
+            t.phase,t.wait = 'walk',.32 if c.seat else .12
             return 'refresh'
         if (c.label!=user['position'] or math.dist(c.target,user['anchor'][:2])>.035
                 or math.dist(t.path[-1],user['anchor'][:2])>.20):
@@ -418,6 +418,7 @@ class LocalPlans:
         try:
             if actor in s.seats:
                 self._action(t,'stand')
+                t.wait=.32
             scene = snapshot(s,s.current_room())
             if scene['actors'][actor]['posture']!='stand' or scene['issues']:
                 raise Rejected('NO_PATH','需要先确认站立位置')
@@ -612,7 +613,7 @@ class LocalPlans:
                 raise Rejected('STALE_STATE','座位或书本状态已变化')
             self._action(t,'stand')
             r.returning = True
-            t.fid,t.phase,t.retries = r.origin['furniture_id'],'walk',0
+            t.fid,t.phase,t.retries,t.wait = r.origin['furniture_id'],'walk',0,.32
             self._route(t,snapshot(s,s.current_room()))
             return 'refresh'
         scene = snapshot(s,s.current_room())

@@ -200,37 +200,57 @@ const RoomPixel = (() => {
     const {image,row,sx,sy,user,custom}=art;
     const ctx=canvas.getContext('2d'),col=bodyOrder.indexOf(dir),[vx,vy]=dirs[dir];
     const side=Math.sign(vx-vy),rear=dir.startsWith('n'),profile=dir==='e'||dir==='w';
-    const step=walk?[0,3,5,3,0,-3,-5,-3][i]:0;
-    const bob=walk?Math.round(Math.abs(step)*.4):i===2?-1:0;
-    const pivot=user?74:[81,91,82][row];
-    const feet=[],axis=user?48:[[48,40,48,58,46,39,51,52],[48,43,48,55,48,41,49,51],
-      [48,38,48,59,46,39,48,51]][row][col],offset=48-axis;
-    const stride=step*(profile?1.4:.7)*side;
-    const shift=s=>Math.round(stride*s),lift=s=>Math.round(Math.max(0,s*step)*.7);
-    // 同一原画逐行变形：上身起伏、裙摆缓动，脚部交替着地。帧只在首次使用时合成。
+    // 0/4 为摆动脚经过支撑脚，2/6 为双脚交接。落地段与抬脚段分开，
+    // 避免腿迈得最远时反而悬空，也避免正侧面前后半步完全相同。
+    const stride=walk?[0,5,8,5,0,-5,-8,-5][i]:0;
+    const swing=walk?[0,1,2,1,0,-1,-2,-1][i]:0;
+    const bob=walk?[-1,0,1,0,-1,0,1,0][i]:i===2?-1:0;
+    const pivot=custom?87:user?73:[84,92,84][row];
+    const feet=[],axis=custom?48:user?[48,48,48,48,49,47,48,48][col]:
+      [[48,40,48,58,46,39,51,52],[48,43,48,55,48,41,49,51],[48,38,48,59,46,39,48,51]][row][col],offset=48-axis;
+    const shortLeg=!user&&!custom&&row===1;
+    const sideStep=profile?(shortLeg ? .82:1.25):side?(shortLeg ? .36:.58):0;
+    const shift=s=>Math.round(stride*s*sideStep*side);
+    const lift=s=>walk?Math.max(0,s*[4,2,0,-2,-4,-2,0,2][i]):0;
+    const ground=s=>Math.round(stride*s*(rear?-.42:.42)*(profile?0:side ? .65:1));
+    const arm=s=>Math.round((profile?-side:-s)*swing*(profile?1.5:1));
     ctx.imageSmoothingEnabled=false;
     const project=y=>3+y+Math.round(bob*Math.min(1,(108-y)/32));
-    for(let y=0;y<108;y++){
+    // 衣摆在腿根收回原位。整身图按袖口附近的宽度局部伸缩，不裁下头部或手臂重贴。
+    for(let y=0;y<(walk?pivot:108);y++){
       const dy=project(y),height=Math.max(1,project(y+1)-dy);
-      if(!walk||y<pivot){
-        const sway=walk&&y>47?Math.round(step*(y-47)/105):0;
-        ctx.drawImage(image,sx,sy+y,96,1,offset+sway,dy,96,height);
+      const weight=walk?Math.max(0,Math.min(1,(y-44)/21,(pivot-y)/10)):0;
+      const left=Math.round(arm(-1)*weight),right=Math.round(arm(1)*weight);
+      if(!walk||profile||(!left&&!right)){
+        ctx.drawImage(image,sx,sy+y,96,1,offset+left,dy,96+right-left,height);
       }else{
-        const t=(y-pivot)/(107-pivot);
-        // 侧面原画只有一条可见的腿，前后脚共享整只鞋的轮廓，不能切成两半。
-        for(const s of [-1,1]){
-          const l=profile||s<0?0:axis,w=profile?96:s<0?axis:96-axis;
-          const dx=Math.round(shift(s)*t),up=Math.round(lift(s)*t);
-          ctx.drawImage(image,sx+l,sy+y,w,1,offset+l+dx,dy-up,w,1);
+        // 对角视图按肩线逆向扭转，前后两臂不与躯干同时横移。
+        const seam=axis+Math.round(swing*side*weight);
+        ctx.drawImage(image,sx,sy+y,axis,1,offset+left,dy,seam-left,height);
+        ctx.drawImage(image,sx+axis,sy+y,96-axis,1,offset+seam,dy,96+right-seam,height);
+      }
+    }
+    // 以目标行反采样，拉伸膝部、保持鞋底完整；脚向镜头迈出时也不会留下透明横缝。
+    const legs=[-1,1].sort((a,b)=>ground(a)-ground(b)||lift(b)-lift(a));
+    for(const s of legs){
+      const dx=shift(s),dy=ground(s)-lift(s);
+      if(walk){
+        const l=profile||s<0?0:axis,w=profile?96:s<0?axis:96-axis;
+        const from=project(pivot),to=111+dy,shoe=7;
+        for(let v=from;v<to;v++){
+          const u=Math.min(1,(v-from)/(to-from-shoe));
+          const y=v>=to-shoe?108+v-to:Math.floor(pivot+u*(108-shoe-pivot));
+          const knee=Math.sin(Math.PI*u)*lift(s)*side*.65;
+          ctx.drawImage(image,sx+l,sy+y,w,1,offset+l+Math.round(dx*u+knee),v,w,1);
         }
       }
+      feet[s<0?0:1]=[48+s*(profile?0:6)+dx,111+dy];
     }
     if(!custom)faceDetails(ctx,user?6:row,col,offset,3+bob,look.expression,!walk&&i===3);
     const palms={};
     for(const s of [-1,1]){
       const x=profile?48-side*2:48+s*(side?12:15);
-      palms[(rear?-s:s)>0?'left':'right']=[x,70+bob];
-      feet.push([48+s*(profile?0:6)+shift(s),111-lift(s)]);
+      palms[(rear?-s:s)>0?'left':'right']=[x+Math.round(arm(s)*(profile?1:.4)),70+bob];
     }
     return {canvas,url:canvas.toDataURL(),rect:[0,0,96,128],duration:walk?100:[1150,390,1420,110][i],
       root:[48,111],feet,palms,head:[48,29+bob],pelvis:[48,66+bob],spine:[48,53+bob],facing:dirs[dir]};
@@ -585,6 +605,15 @@ const RoomPixel = (() => {
     if(!previewHead)remember(key,result);
     return result;
   }
+  const seatOffset=[0,-5,0,5,-3,3,-3,3],seatPalm=[48,27,48,69,37,27,69,59];
+  function seatedGrip(actor,iso,projection){
+    const p=actor.pixelPose,dir=actor.pixelDir,col=bodyOrder.indexOf(dir),props=p.contacts?.props;
+    if(p.posture!=='sit'||props?.length!==1||props[0].kind!=='book'||p.work?.kind==='piano'||
+       !bodyArt(actor.pixelModel,dir,p.appearance||{},'sit'))return null;
+    const [x,y,z]=p.contacts.points.pelvis,[u,v]=iso(x,y,z*projection.pixelsPerMetre);
+    const [fx,fy]=iso(p.anchor[0],p.anchor[1],0);
+    return [u-fx+seatOffset[col]+seatPalm[col],111+v-fy-3];
+  }
   // 支撑姿势独立落格。逐段投影四肢和躯干，保留局部深度，不缩放站姿图。
   function supported(actor,boxes,iso,projection,depth,leaf=0,lift=''){
     const pose=actor.pixelPose, model=actor.pixelModel, dark='#342638';
@@ -628,7 +657,7 @@ const RoomPixel = (() => {
       art&&!art.custom&&!art.user&&actor.pixelDir.length===2;
     if(art&&simpleGrip&&pose.posture==='sit'&&(keyboard||(pose.work?.kind!=='piano'&&pose.map_kind!=='piano'))){
       const {image,row,sx,sy,user,custom}=art,col=bodyOrder.indexOf(actor.pixelDir);
-      const dx=[0,-5,0,5,-3,3,-3,3][col],x=hip[0]-48+dx,y=hip[1]-79;
+      const dx=seatOffset[col],x=hip[0]-48+dx,y=hip[1]-79;
       const knee=blend(pts.left_knee,pts.right_knee,.5);
       const right=actor.pixelDir.endsWith('e');
       function playArm(s){
@@ -668,7 +697,7 @@ const RoomPixel = (() => {
         faceDetails(ctx,user?7:row+3,col,faceX,y,look.expression,false));
       for(const prop of props){
         const palm=pts[prop.hands[0]+'_palm'];if(!palm||actor.pixelDir==='n')continue;
-        const grip=[x+[48,27,48,69,37,27,69,59][col],y+76,palm[2]];
+        const grip=[x+seatPalm[col],y+76,palm[2]];
         visiblePatch(grip,22,16,-11,-13,6,()=>propAt(ctx,prop,grip,leaf));
       }
       return canvas.toDataURL();
@@ -781,12 +810,63 @@ const RoomPixel = (() => {
     }
     return f.held.url;
   }
+  // 站坐中间格：以足底为原点，膝盖向前、骨盆下降、上身微倾。手持物随同一行移动。
+  function bend(dir,model,look,props,level,seatGrip=null){
+    const f=frame(dir,'idle',0,model,look);
+    const canvas=document.createElement('canvas');canvas.width=96;canvas.height=128;
+    const ctx=canvas.getContext('2d');ctx.imageSmoothingEnabled=false;
+    const [vx,vy]=dirs[dir],side=Math.sign(vx-vy);
+    const drop=Math.round(level*14),hip=68+drop;
+    const lean=y=>Math.round(side*level*(y<hip?5*Math.min(1,(hip-y)/38):
+      7*Math.sin(Math.PI*Math.min(1,(y-hip)/(111-hip)))));
+    for(let y=drop;y<111;y++){
+      const source=y<hip?y-drop:68+Math.floor(43*(y-hip)/(111-hip));
+      ctx.drawImage(f.canvas,0,source,96,1,lean(y),y,96,1);
+    }
+    for(const prop of props){
+      const grip=f.palms[prop.hands[0]];
+      if(!grip)continue;
+      const y=Math.round(grip[1]<=68?grip[1]+drop:hip+(grip[1]-68)*(111-hip)/43);
+      const x=grip[0]+lean(y),mix=level*level;
+      if(seatGrip&&dir==='n'&&mix>.5)continue;
+      const tx=seatGrip?Math.round(x+(seatGrip[0]-x)*mix):x;
+      const ty=seatGrip?Math.round(y+(seatGrip[1]-y)*mix):y;
+      if(Math.hypot(tx-x,ty-y)>5){
+        // 从袖口接到握书点，避免合书悬在胸前。只绘制这段临时前臂。
+        const colors=style(model,look).sleeve;
+        for(let r=3;r>=1;r--){
+          ctx.fillStyle=colors[3-r];
+          for(let i=0;i<=20;i++){
+            const u=i/20;
+            ctx.fillRect(Math.round(x+(tx-x)*u)-r,Math.round(y+(ty-y)*u+2*Math.sin(Math.PI*u))-r,2*r+1,2*r);
+          }
+        }
+      }
+      propAt(ctx,prop,[tx,ty]);
+    }
+    return canvas.toDataURL();
+  }
   // 方向和持物不是步态。重绘同一节点时沿用步钟，不延后下一次落脚。
   const gait=new WeakMap();
+  // 场景按实际行程推进步相；独立图集预览没有路径，继续使用时间步钟。
+  function travel(node,dir,model,props,look,x,y){
+    let state=gait.get(node);
+    if(state?.x==null||state.model!==model)state={model,x,y,phase:0};
+    const distance=Math.hypot(x-state.x,y-state.y);
+    state.phase=distance>.08?0:(state.phase+distance/.016)%8;
+    state.x=x;state.y=y;
+    const still=state.still??=matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const index=still?0:Math.floor(state.phase);
+    if(state.index!==index||state.dir!==dir){
+      node.setAttribute('href',withProps(frame(dir,still?'idle':'walk',index,model,look),props));
+      state.index=index;state.dir=dir;
+    }
+    gait.set(node,state);
+  }
   function play(node,dir,walking=false,model='claudia',props=[],look={}) {
     let step=0,timer;
     const prev=gait.get(node);
-    const start=walking&&prev?.model===model?prev.start:performance.now();
+    const start=walking&&prev?.model===model&&prev.start!=null?prev.start:performance.now();
     if(walking)gait.set(node,{start,model});else gait.delete(node);
     const still=matchMedia('(prefers-reduced-motion: reduce)').matches;
     function paint(){
@@ -798,7 +878,11 @@ const RoomPixel = (() => {
         if(node.isConnected && !node.closest('#modalMask:not(.open)'))paint();
       },walking?f.duration-elapsed%f.duration:f.duration);
     }
-    paint();
+    // 停步时先收回迈得最远的脚，再落到待机图，转向或再次起步可立即取消。
+    if(!still&&!walking&&prev?.model===model&&prev.dir===dir&&prev.index%4===2){
+      node.setAttribute('href',withProps(frame(dir,'walk',prev.index+1,model,look),props));
+      timer=setTimeout(()=>{if(node.isConnected)paint()},60);
+    }else paint();
     return ()=>clearTimeout(timer);
   }
   // 亮度分档，跨档只刷新显示滤镜，保留原帧与调色阶梯。
@@ -814,6 +898,6 @@ const RoomPixel = (() => {
     const warm=Math.min(30,(time==='dusk'?18:time==='dawn'?9:0)+boost);
     return 'brightness('+Math.min(118,value+boost)+'%) sepia('+warm+'%)';
   }
-  return {directions,frame,direction,play,supported,lighting,install,resetHeads,loadArt,loadBodies,outfit,clearOutfits,stats:()=>({hits,misses,size:cache.size})};
+  return {directions,frame,direction,play,travel,bend,seatedGrip,supported,lighting,install,resetHeads,loadArt,loadBodies,outfit,clearOutfits,stats:()=>({hits,misses,size:cache.size})};
 })();
 """

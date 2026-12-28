@@ -1503,6 +1503,50 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
     return total && hidden ? (path || 'M0 0Z') : '';
   }
 
+  // 只有同一角色在相邻落点间确实站坐切换才补帧。最终场景和交互仍由事务回执决定。
+  function seatChange(node,previous){
+    const next=node.poseState, old=previous.pose;
+    if(!old||!next||old.posture===next.posture||old.identity!==next.identity||
+       matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+    const down=next.posture==='sit',sitting=down?next:old,standing=down?old:next;
+    if(sitting.posture!=='sit'||standing.posture!=='stand'||!sitting.slot||
+       Math.hypot(sitting.x-standing.x,sitting.y-standing.y)>.24)return;
+    const sprite=node.querySelector('.rs-pixel,.rs-supported');
+    const layer=el('g',{'class':'rs-seat-change','pointer-events':'visiblePainted'},node);
+    const clip=el('clipPath',{id:'rs-bend-'+uidCounter++,clipPathUnits:'userSpaceOnUse'},layer);
+    const cut=el('path',{},clip);
+    const temp=el('image',{x:-48,y:-111,width:96,height:128,'clip-path':'url(#'+clip.id+')',
+      style:'image-rendering:pixelated'},layer);
+    temp.style.filter=sprite.style.filter;
+    const base=iso(next.x,next.y,next.z*ISO.pixelsPerMetre),start=performance.now();
+    const levels=[0,.15,.37,.64,.88,1];
+    const footEnd=node.foot?.getAttribute('transform');
+    let raf,last=-1;
+    function finish(){
+      cancelAnimationFrame(raf);layer.remove();sprite.style.visibility='';node.finishPose=null;
+      if(footEnd)node.foot.setAttribute('transform',footEnd);
+    }
+    node.finishPose=finish;
+    function paint(now){
+      if(!node.isConnected||now-start>=300){finish();return;}
+      const progress=Math.max(0,(now-start)/300);
+      const t=down?progress:1-progress;
+      const k=Math.min(5,Math.floor(t*6));
+      if(k!==last){
+        const dir=k===0?standing.dir:sitting.dir;
+        temp.setAttribute('href',RoomPixel.bend(dir,next.model,next.look,next.props,levels[k],sitting.grip));last=k;
+      }
+      const w=t*t*(3-2*t),x=standing.x+(sitting.x-standing.x)*w,y=standing.y+(sitting.y-standing.y)*w;
+      const [u,v]=iso(x,y,0);
+      layer.setAttribute('transform','translate('+(u-base[0])+' '+(v-base[1])+')');
+      if(footEnd)node.foot.setAttribute('transform','translate('+u+' '+v+')');
+      cut.setAttribute('d',pixelClip(next.boxes,x,y));
+      sprite.style.visibility='hidden';
+      raf=requestAnimationFrame(paint);
+    }
+    paint(start);
+  }
+
   function drawOverlayActorsAndDrops(svg, state, pal, mode, callbacks, depthBoxes=[], footprints=null) {
     const layoutItems = (state.layout && Array.isArray(state.layout.items)) ? state.layout.items : [];
     const proj = (nx, ny, nz) => mode === "plan" ? pl(nx, ny) : iso(nx, ny, nz || 0);
@@ -1708,6 +1752,13 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
         const icon = el("rect", {x:9, y:-19, width:13, height:10, rx:2, fill:"#456586", stroke:"#fff"}, ag);
         el("title", {}, icon).textContent = a.handheld.join("、");
       }
+      if(a.pixelDir&&mode!=='plan'){
+        const pose=a.pixelPose,look=pose.appearance||{},props=pose.contacts?.props||[];
+        ag.poseState={x:a.anchor.x,y:a.anchor.y,z:pose.anchor[2],posture:pose.posture,dir:a.pixelDir,
+          slot:pose.location?.furniture_id,model:a.pixelModel,look,props,boxes:depthBoxes,
+          grip:RoomPixel.seatedGrip(a,iso,ISO),
+          identity:JSON.stringify([a.pixelModel,look.artKey,look.layers,props])};
+      }
       let labelTopOffset = -58;
       if (a.pixelDir && a.pixelPose.posture!=="stand" && mode!=="plan"){
         labelTopOffset=-92;
@@ -1749,16 +1800,24 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
         const props=a.pixelPose.contacts?.props||[];
         illuminate(sprite,a.anchor.x,a.anchor.y);
         let cancel=RoomPixel.play(sprite,a.pixelDir,false,a.pixelModel,props,a.pixelPose.appearance);
-        let last=a.pixelDir+'false';
+        let last=a.pixelDir+'false',px=a.anchor.x,py=a.anchor.y;
         ag.updatePixel=(x,y,dir,moving)=>{
+          if(ag.finishPose)ag.finishPose();
+          Object.assign(ag.poseState,{x,y,dir});
           illuminate(sprite,x,y);
           const next=pixelClip(depthBoxes,x,y);
           if(outline!==next){outline=next;cut.setAttribute("d",outline);}
-          if(last!==dir+moving){
-            last=dir+moving;
-            cancel();
-            cancel=RoomPixel.play(sprite,dir,moving,a.pixelModel,props,a.pixelPose.appearance);
+          if(moving){
+            if(cancel){
+              cancel();cancel=null;
+              RoomPixel.travel(sprite,dir,a.pixelModel,props,a.pixelPose.appearance,px,py);
+            }
+            RoomPixel.travel(sprite,dir,a.pixelModel,props,a.pixelPose.appearance,x,y);
+          }else if(last!==dir+moving){
+            cancel?.();
+            cancel=RoomPixel.play(sprite,dir,false,a.pixelModel,props,a.pixelPose.appearance);
           }
+          last=dir+moving;px=x;py=y;
         };
       } else if (a.standee_url && mode !== "plan") {
         // 优先渲染带 AI 自动校准偏移量的角色场景立牌
@@ -2126,7 +2185,8 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
       const prevActors = new Map();
       svg.querySelectorAll("g.rs-actor[data-actor-id]").forEach(node => {
         prevActors.set(node.getAttribute("data-actor-id"), {transform:node.style.transform,
-          supported:!!node.querySelector(".rs-supported"),reading:node.reading});
+          pose:node.poseState,reading:node.reading});
+        node.finishPose?.();
       });
 
       const sameRoom = container.dataset.rsRoom === state.room.id && container.dataset.rsMode === mode &&
@@ -2158,9 +2218,8 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
             setTimeout(()=>{if(sprite.isConnected)sprite.setAttribute('href',second)},130);
             setTimeout(()=>{if(sprite.isConnected)sprite.setAttribute('href',rest)},280);
           }
-          if (oldT && newT && oldT !== newT && (previous.supported || node.querySelector(".rs-supported"))){
-            if(!matchMedia("(prefers-reduced-motion: reduce)").matches)
-              node.animate([{transform:oldT},{transform:newT}],{duration:260,easing:"ease-out"});
+          if (previous?.pose && node.poseState){
+            seatChange(node,previous);
           }else if (!node.updatePixel && oldT && newT && oldT !== newT) {
             node.style.transition = "none";
             node.style.transform = oldT;

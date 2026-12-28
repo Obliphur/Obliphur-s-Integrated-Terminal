@@ -1522,7 +1522,17 @@ for(const dir of RoomPixel.directions){
  const last=strips;
  const f=RoomPixel.frame(dir,'idle',0,'claudia',dailyLook);
  assert.equal(strips-last,108);assert.deepEqual(f.root,[48,111]);
- for(const i of [1,2,6])assert(RoomPixel.frame(dir,'walk',i,'claudia',dailyLook).palms.left.every(Number.isFinite));
+ for(let i=0;i<8;i++){
+   const step=RoomPixel.frame(dir,'walk',i,'claudia',dailyLook);
+   assert(step.palms.left.every(Number.isFinite));assert.deepEqual(step.root,[48,111]);
+   assert(step.feet.flat().every(Number.isFinite));
+   if(i===0||i===4)assert.equal(step.feet[i===0?0:1][1],111);
+ }
+ const before=JSON.stringify(f.palms);
+ for(const t of [0,.15,.37,.64,.88,1]){
+   assert(RoomPixel.bend(dir,'claudia',dailyLook,[],t));
+ }
+ assert.equal(JSON.stringify(f.palms),before);
 }
 const count=strips;
 for(const removed of ['bag','hairpin','cardigan','skirt','tights','watch'])
@@ -1545,6 +1555,19 @@ assert.equal(delay,40);
 RoomPixel.play(sprite,'e',false,'user')();time=390;
 RoomPixel.play(sprite,'w',true,'user')();
 assert.equal(sprite.url,RoomPixel.frame('w','walk',0,'user').url);
+// 场景内移动按行程计算，重复位置不踩空，转向沿用步相，停步收脚。
+const walker={...sprite,isConnected:true};
+const advance=(x,d='e')=>RoomPixel.travel(walker,d,'user',[],{},x,.4);
+advance(.2);advance(.233);assert.equal(walker.url,RoomPixel.frame('e','walk',2,'user').url);
+time+=2000;advance(.233,'w');assert.equal(walker.url,RoomPixel.frame('w','walk',2,'user').url);
+RoomPixel.play(walker,'w',false,'user')();assert.equal(delay,60);
+assert.equal(walker.url,RoomPixel.frame('w','walk',3,'user').url);
+advance(.2);advance(.21);advance(.22);advance(.233);
+assert.equal(walker.url,RoomPixel.frame('e','walk',2,'user').url);
+advance(.6);assert.equal(walker.url,RoomPixel.frame('e','walk',0,'user').url);
+global.matchMedia=()=>({matches:true});RoomPixel.play(walker,'e',false,'user')();
+advance(.2);advance(.233);assert.equal(walker.url,RoomPixel.frame('e','idle',0,'user').url);
+global.matchMedia=()=>({matches:false});
 const tone=RoomPixel.lighting;
 assert.equal(new Set(['dawn','day','dusk','night'].map(t=>tone(t,'off',[],0,0))).size,4);
 const lights=[{x:.3,y:.3,level:2}];
