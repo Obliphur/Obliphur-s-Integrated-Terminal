@@ -30,9 +30,11 @@ def scope(graph):
 
 
 def create(req, graph, version):
+    from . import org_adjust
     first = node(req['source'], req['target'], req['message'].strip(), req.get('kind','normal'),
                  action='notice' if req.get('kind')=='notice' else 'send')
     return dict(id=first['id'], rev=0, version=version, graph=graph['revision'], scope=scope(graph),
+                org_snapshot=org_adjust.snapshot(graph),
                 nodes=[first], current=first['id'], events=[], calls=0, runs=0,
                 limit=graph.get('rounds',8), seconds=graph.get('seconds',600),
                 files=req.get('files',[]), reset=bool(req.get('reset')), task=req.get('task','')[:100],
@@ -86,8 +88,10 @@ def branch(source_tree, graph, version, *, node_id='', message='', target='', ba
     if chain:
         chain.reverse()
         first['steps'].append('分支自原任务，以下为原任务参考成果（仅作背景，勿重复原外部写入）：\n'+'\n---\n'.join(chain))
+    from . import org_adjust
     root_id = source_tree.get('branch_root') or source_tree['id']
     return dict(id=first['id'], rev=0, version=version, graph=graph['revision'], scope=scope(graph),
+                org_snapshot=org_adjust.snapshot(graph),
                 nodes=[first], current=first['id'], events=['自任务 '+source_tree['id'][:8]+' 创建分支'],
                 calls=0, runs=0, limit=graph.get('rounds',8), seconds=graph.get('seconds',600),
                 files=[], reset=True, task=source_tree.get('task','')[:100], scheduled=False,
@@ -181,6 +185,16 @@ class Store:
                 self.save(tree,end=True,mail=('已中断',tree['error']),
                           timeline=[(current(tree)['target'],'system','interrupted',tree['error'],tree['id'])])
             states[tree['id']] = public(tree)
+        # 恢复重启前残留的执行中会议，避免僵尸态
+        now = time.time()
+        with self.open() as db:
+            stale = db.execute("SELECT id, task, host FROM meetings WHERE status='执行中'").fetchall()
+            for mid, task_id, host_id in stale:
+                db.execute("UPDATE meetings SET status='已中断', error='运行中断，会议未完成。', updated=? WHERE id=?",
+                           (now, mid))
+                db.execute("INSERT INTO timeline VALUES(?,?,?,?,?,?,?,?)",
+                           (uid(), task_id or '', host_id or '', 'system', 'meeting_interrupted',
+                            '运行中断，会议未完成。', mid, now))
         return states
 
     def timeline(self, task_id=None, room_id=None, limit=200):

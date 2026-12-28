@@ -5,7 +5,7 @@ import secrets
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from . import artifacts, board, areas, tasks, relations, planner, meetings, metrics
+from . import artifacts, board, areas, tasks, relations, planner, meetings, metrics, org_adjust
 from .board import require
 from .runtime import Job
 
@@ -18,6 +18,7 @@ class Hub:
         self.desks = {"default":desk}
         self.lock = threading.RLock()
         self.pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="Orchestra")
+        self.meeting_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="OrchMeet")
         self.jobs = {}
         self.tail = {}
         self.index = self.read("index", {"default":"主画布"})
@@ -269,7 +270,7 @@ class Hub:
                     finally:
                         with self.lock:
                             self.meeting_cancels.pop(mid,None)
-                self.pool.submit(runner)
+                self.meeting_pool.submit(runner)
                 return {'id':mid}
             if op=='meetings':
                 return meetings.list_recent(desk.tasks,req.get('limit',50))
@@ -287,6 +288,54 @@ class Hub:
                 return {}
             if op=='metrics':
                 return metrics.summarize(desk.tasks,board.load(desk.folder),catalog.view())
+            if op=='org_diff':
+                t=desk.tasks.load(req['id'])
+                g=board.load(desk.folder)
+                d=org_adjust.diff_scope(t,g,catalog.stamp())
+                d['reassign_candidates']=org_adjust.reassign_candidates(t,g)
+                d['rev']=t['rev']
+                d['uncertain']=bool(t.get('effect'))
+                return d
+            if op=='rebind_task':
+                require(req.get('confirm') is True,'请先核对组织变更并勾选确认')
+                t=desk.tasks.load(req['id'])
+                require(req.get('rev')==t['rev'],'任务已更新，请刷新')
+                g=board.load(desk.folder)
+                reassign_to=str(req.get('reassign_to','') or '').strip()
+                t,diff_info,tl=org_adjust.rebind(t,g,catalog.stamp(),reassign_to=reassign_to,reason=str(req.get('reason','') or ''))
+                resume=req.get('resume') is True
+                if resume:
+                    if t['status']=='待确认' and not reassign_to:
+                        msg=str(req.get('message','') or '').strip()
+                        require(0<len(msg)<=24000,'待确认任务续办请填写答复内容')
+                        n=tasks.current(t)
+                        n['reply']=msg
+                        n['steps'].append('主房间对「'+t['question']+'」的答复：'+msg)
+                    self.start(desk,{},t,timeline=tl)
+                else:
+                    desk.tasks.save(t,clear=True,timeline=tl)
+                    desk.states[t['id']]=tasks.public(t)
+                return {'id':t['id'],'rev':t['rev'],'state':tasks.public(t),'diff':diff_info}
+            if op=='adjust_org':
+                require(not desk.busy and not any(j.desk is desk and not j.finished for j in self.jobs.values()),
+                        '任务仍在运行，请先等待完成或取消')
+                g=board.load(desk.folder)
+                next_g,rid=org_adjust.add_room_to_graph(g,req)
+                updated=board.update(desk.folder,dict(next_g,_preserveAccess=True))
+                task_info=None
+                if req.get('task_id') and req.get('rebind',True):
+                    t=desk.tasks.load(req['task_id'])
+                    if 'rev' in req:
+                        require(req['rev']==t['rev'],'任务已更新，请刷新')
+                    reassign_to=rid if req.get('reassign_to_new') else str(req.get('reassign_to','') or '').strip()
+                    t,_,tl=org_adjust.rebind(t,updated,catalog.stamp(),reassign_to=reassign_to,reason='动态增派房间：'+str(req.get('name','')))
+                    if req.get('resume') is True:
+                        self.start(desk,{},t,timeline=tl)
+                    else:
+                        desk.tasks.save(t,clear=True,timeline=tl)
+                        desk.states[t['id']]=tasks.public(t)
+                    task_info=tasks.public(t)
+                return {'board':updated,'room_id':rid,'task':task_info}
             if op=='unread':
                 with desk.tasks.open() as db:
                     return db.execute('SELECT count(*) FROM inbox WHERE seen=0').fetchone()[0]
@@ -423,3 +472,4 @@ class Hub:
                 job.closing.set()
                 job.cancel.set()
         self.pool.shutdown(wait=True)
+        self.meeting_pool.shutdown(wait=True)

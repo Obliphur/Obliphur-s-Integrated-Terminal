@@ -1,0 +1,270 @@
+"""P7 动态组织调整：任务组织快照、作用域差异诊断、人工重绑定/转派与零提权动态增派。"""
+import copy
+import secrets
+from . import areas, board, relations, tasks
+from .board import require
+
+
+def snapshot(graph):
+    """提取可比对的轻量组织快照（忽略纯坐标、颜色与分组折叠）。"""
+    rooms = {}
+    for r in graph["rooms"]:
+        rooms[r["id"]] = dict(
+            name=r["name"],
+            profile=r.get("profile", ""),
+            backup=r.get("backup", ""),
+            mode=r.get("mode", "controlled"),
+            level=int(r.get("level", int(r.get("agent", False)))),
+            mounts=areas.paths(graph, r),
+            delegate=bool(r.get("delegate", False)),
+            accept=bool(r.get("accept", True)),
+            paused=bool(r.get("paused", False)),
+        )
+    edges = sorted([sorted(e) for e in graph.get("edges", [])])
+    rels = sorted(
+        [dict(source=x["source"], target=x["target"], actions=sorted(x["actions"]))
+         for x in graph.get("relations", [])],
+        key=lambda item: (item["source"], item["target"]),
+    )
+    return dict(
+        rooms=rooms,
+        edges=edges,
+        relations=rels,
+        rounds=int(graph.get("rounds", 8)),
+        seconds=int(graph.get("seconds", 600)),
+    )
+
+
+def diff_scope(tree, graph, version):
+    """比对挂起任务快照与当前画布/配置，识别变更明细与提权风险。"""
+    config_changed = tree.get("version") != version
+    scope_changed = tree.get("scope") != tasks.scope(graph)
+    changed = config_changed or scope_changed
+    old = tree.get("org_snapshot")
+    new = snapshot(graph)
+    result = dict(
+        changed=changed,
+        config_changed=config_changed,
+        scope_changed=scope_changed,
+        added_rooms=[],
+        removed_rooms=[],
+        modified_rooms=[],
+        edge_changes=[],
+        escalated=False,
+        summary=[],
+    )
+    if not changed:
+        return result
+    if config_changed:
+        result["summary"].append("OIT 共享配置集合或内容已变化")
+    if not isinstance(old, dict):
+        if scope_changed:
+            result["summary"].append("任务创建时未记录组织快照，无法逐项展开画布差异")
+        return result
+    old_rooms, new_rooms = old.get("rooms", {}), new.get("rooms", {})
+    for rid, r in new_rooms.items():
+        if rid not in old_rooms:
+            result["added_rooms"].append(dict(id=rid, name=r["name"]))
+            if r["mounts"] or r["mode"] == "native" or r["level"] >= 2:
+                result["escalated"] = True
+            result["summary"].append(f"新增房间：{r['name']}")
+    for rid, r in old_rooms.items():
+        if rid not in new_rooms:
+            result["removed_rooms"].append(dict(id=rid, name=r["name"]))
+            result["summary"].append(f"移除房间：{r['name']}")
+    for rid, nr in new_rooms.items():
+        if rid not in old_rooms:
+            continue
+        or_ = old_rooms[rid]
+        changes = []
+        esc = False
+        for field, label in (
+            ("name", "名称"), ("profile", "主配置"), ("backup", "备用配置"),
+            ("mode", "运行模式"), ("level", "权限等级"), ("delegate", "自主委托"),
+            ("accept", "接收开关"), ("paused", "暂停状态"),
+        ):
+            if or_.get(field) != nr.get(field):
+                changes.append(f"{label}：{or_.get(field)} → {nr.get(field)}")
+        added_mounts = sorted(set(nr["mounts"]) - set(or_["mounts"]))
+        removed_mounts = sorted(set(or_["mounts"]) - set(nr["mounts"]))
+        if added_mounts:
+            changes.append("新增目录挂载：" + "、".join(added_mounts))
+            esc = True
+        if removed_mounts:
+            changes.append("移除目录挂载：" + "、".join(removed_mounts))
+        if nr["level"] > or_["level"]:
+            esc = True
+        if nr["mode"] == "native" and or_["mode"] != "native":
+            esc = True
+        if or_["mode"] == "chat" and nr["mode"] == "controlled" and nr["mounts"]:
+            esc = True
+        if changes:
+            result["modified_rooms"].append(dict(id=rid, name=nr["name"], changes=changes, escalated=esc))
+            if esc:
+                result["escalated"] = True
+            result["summary"].append(f"变更房间 {nr['name']}：" + "；".join(changes))
+    old_edges = {tuple(e) for e in old.get("edges", [])}
+    new_edges = {tuple(e) for e in new.get("edges", [])}
+    for e in sorted(new_edges - old_edges):
+        result["edge_changes"].append(f"新增连线：{e[0]} — {e[1]}")
+    for e in sorted(old_edges - new_edges):
+        result["edge_changes"].append(f"移除连线：{e[0]} — {e[1]}")
+    old_rels = {(x["source"], x["target"]): tuple(x["actions"]) for x in old.get("relations", [])}
+    new_rels = {(x["source"], x["target"]): tuple(x["actions"]) for x in new.get("relations", [])}
+    for key in sorted(set(old_rels) | set(new_rels)):
+        oa, na = old_rels.get(key, ()), new_rels.get(key, ())
+        if oa != na:
+            result["edge_changes"].append(f"权限变化 {key[0]}→{key[1]}：{list(oa)} → {list(na)}")
+            if set(na) - set(oa) & {"supervise", "delegate"}:
+                if "supervise" in (set(na) - set(oa)) or "delegate" in (set(na) - set(oa)):
+                    result["escalated"] = True
+    if result["edge_changes"]:
+        result["summary"].extend(result["edge_changes"][:8])
+    return result
+
+
+def reassign_candidates(tree, graph):
+    """返回当前活跃节点可人工转派的合法目标房间列表。"""
+    cur = tasks.current(tree)
+    src = cur["source"]
+    action = cur["action"]
+    out = []
+    for r in graph["rooms"]:
+        rid = r["id"]
+        if rid in ("main", cur["target"]) or not r.get("profile") or r.get("paused"):
+            continue
+        if src == "main":
+            ok = any({"main", rid} == set(e) for e in graph["edges"])
+        else:
+            ok = relations.allowed(graph, src, rid, action)
+        if ok:
+            out.append(dict(id=rid, name=r["name"], profile=r["profile"]))
+    return out
+
+
+def rebind(tree, graph, version, *, reassign_to="", reason=""):
+    """经用户显式确认后刷新任务作用域，作废旧授权，并可选将当前节点转派至新房间。"""
+    require(not tree["finished"], "任务已结束，不能再调整")
+    require(tree["status"] not in ("排队中", "执行中"), "任务正在运行，请先等待暂停或取消")
+    diff = diff_scope(tree, graph, version)
+    # 无论是否变更，重绑定一律作废旧授权令牌，防止绕过审批
+    had_approval = bool(tree.pop("approval", None))
+    cur = tasks.current(tree)
+    tl = []
+    notes = []
+    if had_approval:
+        notes.append("旧授权已作废")
+    reassign_to = str(reassign_to or "").strip()
+    if reassign_to:
+        require(not tree.get("effect"), "存在未核实的外部操作，禁止直接转派；请先核实")
+        cands = {c["id"]: c["name"] for c in reassign_candidates(tree, graph)}
+        require(reassign_to in cands, "目标房间不可用或未获该方向授权")
+        target_name = cands[reassign_to]
+        old_target = cur["target"]
+        cur["state"] = "已改派"
+        cur["output"] = f"人工调配至 {target_name}"
+        replacement = tasks.node(cur["source"], reassign_to, cur["message"],
+                                 cur["kind"], cur["parent"], cur["action"])
+        if cur.get("steps"):
+            replacement["steps"].append(
+                "人工转派参考（原节点已执行记录，仅作背景，勿重复写入）：\n" + "\n".join(cur["steps"])[-60000:]
+            )
+        tree["nodes"].append(replacement)
+        if cur.get("parent"):
+            parent = next((n for n in tree["nodes"] if n["id"] == cur["parent"]), None)
+            if parent and parent.get("waiting_batch") and cur["id"] in parent["waiting_batch"]:
+                replacement["batch"] = parent["id"]
+                idx = parent["waiting_batch"].index(cur["id"])
+                parent["waiting_batch"][idx] = replacement["id"]
+        tree["current"] = replacement["id"]
+        tree["question"] = ""
+        tree["error"] = ""
+        if tree["status"] in ("待确认", "等待授权", "失败", "已中断"):
+            tree["status"] = "已中断"
+        notes.append(f"当前节点已从 {old_target} 转派至 {target_name}")
+        tl.append((reassign_to, "main", "org_adjusted",
+                   f"人工将节点转派至 {target_name}" + (f"（{reason[:60]}）" if reason else ""),
+                   replacement["id"]))
+    else:
+        # 若原房间已被删除且未转派，禁止静默留下悬空目标
+        require(any(r["id"] == cur["target"] for r in graph["rooms"]),
+                "当前节点所属房间已从画布删除，请选择转派目标房间")
+        tl.append((cur["target"], "main", "org_adjusted",
+                   "用户确认并重绑定组织变更" + (f"：{reason[:80]}" if reason else ""),
+                   tree["id"]))
+    tree["scope"] = tasks.scope(graph)
+    tree["version"] = version
+    tree["graph"] = graph["revision"]
+    tree["org_snapshot"] = snapshot(graph)
+    desc = "组织调整已确认" + ("（" + "；".join(notes) + "）" if notes else "")
+    tree["events"].append(desc)
+    return tree, diff, tl
+
+
+def _find_safe_pos(graph, parent_room):
+    """在父房间下方寻找不与已有房间重叠、且不落入任何工作区矩形的安全坐标。"""
+    def blocked(x, y):
+        for r in graph["rooms"]:
+            if abs(r["x"] - x) < 245 and abs(r["y"] - y) < 115:
+                return True
+        for a in graph.get("areas", []):
+            if a["x"] - 10 <= x <= a["x"] + a["w"] + 10 and a["y"] - 10 <= y <= a["y"] + a["h"] + 10:
+                return True
+        return False
+
+    px, py = parent_room["x"], parent_room["y"]
+    for row in range(1, 10):
+        for dx in (0, 270, -270, 540, -540, 810, -810):
+            x, y = int(px + dx), int(py + row * 170)
+            if abs(x) <= 45000 and abs(y) <= 45000 and not blocked(x, y):
+                return x, y
+    # 回退到全部工作区与房间的最右侧安全带
+    max_x = max([r["x"] for r in graph["rooms"]] + [a["x"] + a["w"] for a in graph.get("areas", [])] + [0])
+    return int(max_x + 280), int(py)
+
+
+def add_room_to_graph(graph, req):
+    """向画布动态增派新房间（默认 zero-privilege：controlled、deny_files=True、level=0）。"""
+    before_access = areas.access(graph)
+    next_g = copy.deepcopy(graph)
+    name = str(req.get("name", "")).strip()
+    require(0 < len(name) <= 40, "新房间名称须在 1 至 40 字之间")
+    require(all(r["name"].strip().casefold() != name.casefold() for r in next_g["rooms"]), "房间名称已存在")
+    parent_id = str(req.get("parent_room", "main") or "main").strip()
+    parent_room = next((r for r in next_g["rooms"] if r["id"] == parent_id), None)
+    require(parent_room is not None, "接入上级房间不存在")
+    profile = str(req.get("profile", "") or "").strip()
+    memory = str(req.get("memory", "") or "").strip()[:1000]
+    color = str(req.get("color", "blue") or "blue")
+    if color not in ("jade", "blue", "gold", "rose", "violet"):
+        color = "blue"
+    raw_actions = req.get("actions")
+    if raw_actions is None:
+        raw_actions = ["send", "delegate"] if parent_id != "main" else ["send", "notice"]
+    require(isinstance(raw_actions, list), "连线动作无效")
+    cleaned = []
+    for act in raw_actions:
+        require(act in relations.ACTIONS, f"未知连线动作：{act}")
+        if parent_id == "main" and act == "supervise":
+            continue
+        if act not in cleaned:
+            cleaned.append(act)
+    rid = "dyn_" + secrets.token_hex(4)
+    x, y = _find_safe_pos(next_g, parent_room)
+    new_room = dict(
+        id=rid, name=name, x=x, y=y, profile=profile, backup="",
+        mode="controlled", agent=False, level=0, deny_files=True,
+        policy=req.get("policy", "silent") if req.get("policy") in board.POLICIES else "silent",
+        context="separate", accept=True, delegate=False, bridge=False, paused=False,
+        memory=memory, color=color, notes="", workspace="", group="",
+    )
+    next_g["rooms"].append(new_room)
+    next_g["edges"].append([parent_id, rid])
+    next_g.setdefault("relations", [])
+    next_g["relations"].append(dict(source=parent_id, target=rid, actions=cleaned))
+    next_g["relations"].append(dict(source=rid, target=parent_id, actions=["send", "notice"]))
+    if parent_id != "main" and cleaned:
+        parent_room["delegate"] = True
+    board.validate(next_g)
+    require(areas.access(next_g) == before_access, "动态增派不得扩大现有文件目录授权")
+    return next_g, rid

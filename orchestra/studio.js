@@ -511,13 +511,25 @@ function addTaskActions(line,j){
  }
  line.append(button('取消',()=>{if(confirm('取消整个任务及未完成的子任务？'))taskAction(j,'cancel')},'danger'))
 }
+const artStatusClass={'草稿':'draft','待审':'pending','已驳回':'rejected','已通过':'approved','已交付':'delivered'};
 async function taskDetail(id){
  try{
   const {nodes,runs,events,criterion,state,artifacts=[],timeline=[],branches=[]}=await api('task_detail',{id});
   const body=dialog('任务 · '+(state.task||id.slice(0,8))),bar=el('div','','bar');
   bar.append(button('‹ 任务列表',()=>$('tasks').click()),el('b',state.status));
+  if(!state.finished&&state.done)bar.append(button('组织调整',()=>openOrgAdjust(id,state)));
   bar.append(button('创建分支',()=>openBranchDialog(id,nodes,state)),button('围绕此任务开会',()=>openMeetings({task_id:id,topic:'讨论任务：'+(state.title||''),artifact_id:artifacts.at(-1)?.id||''})));
   addTaskActions(bar,state);body.append(bar);
+  const diffSlot=el('div','');body.append(diffSlot);
+  if(!state.finished&&state.done){
+   api('org_diff',{id}).then(d=>{
+    if(!d.changed||!$('tools').open)return;
+    const warn=el('div','','planWarn bar');
+    warn.append(el('span','画布或配置已变化'+(d.escalated?'（含权限扩大）':'')+'，需核对确认后方可续办'),
+     button('核对并调整',()=>openOrgAdjust(id,state),'primary'));
+    diffSlot.replaceChildren(warn)
+   }).catch(()=>{})
+  }
   if(state.branch_of||branches.length){
    const relBox=el('div','','job');
    const line=el('div','','bar');line.style.flexWrap='wrap';
@@ -605,6 +617,59 @@ async function taskDetail(id){
    }
    body.append(box)
   }else body.append(el('pre',events.join(' → ')))
+ }catch(e){fail(e)}
+}
+async function openOrgAdjust(taskId,state){
+ const body=dialog('动态组织调整');
+ body.append(button('‹ 返回任务详情',()=>taskDetail(taskId)));
+ try{
+  const diff=await api('org_diff',{id:taskId});
+  body.append(el('h3','A. 核对组织变更与人工转派'));
+  if(diff.changed){
+   const box=el('div','',diff.escalated?'planAccess':'job');
+   box.append(el('b',diff.escalated?'检测到变更（含权限或授权扩大，请仔细核对）':'检测到画布或配置变更'));
+   for(const line of diff.summary||[])box.append(el('div',line,'planMeta'));
+   body.append(box)
+  }else body.append(el('div','当前画布与任务快照一致，无需重绑定；仍可人工转派当前节点。','planMeta'));
+  const toSel=el('select','');toSel.append(new Option('保持当前房间不变',''));
+  for(const c of diff.reassign_candidates||[])toSel.append(new Option('转派给：'+c.name,c.id));
+  if(diff.uncertain){toSel.disabled=true;body.append(el('div','存在未核实的外部操作，禁止直接转派。','planWarn'))}
+  const replyInput=el('textarea','');replyInput.rows=2;replyInput.placeholder='（可选）若任务为待确认且不转派，可在此输入答复并直接继续';
+  const ackLabel=el('label',''),ackChk=el('input','');ackChk.type='checkbox';
+  ackLabel.append(ackChk,'我已核对上述组织变化，确认重绑定并作废旧授权令牌');
+  const reason=el('input','');reason.placeholder='调整备注（可选）';reason.maxLength=80;
+  const doRebind=async resume=>{
+   if(!ackChk.checked){notify('请先勾选确认');return}
+   try{
+    await api('rebind_task',{id:taskId,rev:diff.rev,confirm:true,reassign_to:toSel.value,
+     reason:reason.value.trim(),resume,message:replyInput.value.trim()});
+    notify(resume?'已重绑定并提交续办':'已重绑定任务');await poll();taskDetail(taskId)
+   }catch(e){fail(e)}
+  };
+  const lTo=el('label','转派目标'),lReason=el('label','备注');lTo.append(toSel);lReason.append(reason);
+  const barA=el('div','','bar');barA.append(button('仅重绑定',()=>doRebind(false)),button('重绑定并继续',()=>doRebind(true),'primary'));
+  body.append(lTo,lReason,state.status==='待确认'?replyInput:el('div',''),ackLabel,barA);
+  body.append(el('h3','B. 动态增派新房间（默认 L0 禁用文件访问）'));
+  const rName=el('input','');rName.maxLength=40;rName.placeholder='例如：补充审查 / 临时测试';
+  const rProf=el('select','');rProf.append(new Option('暂不绑定',''),...profiles().map(p=>new Option(p.name,p.id)));
+  const rParent=el('select','');
+  for(const r of board.rooms)rParent.append(new Option(r.id==='main'?'main（主房间）':r.name,r.id,false,r.id===(state.target||'main')));
+  const rAct=el('select','');rAct.append(...options({delegate:'委派任务（send + delegate）',review:'独立审核（send + review）',send:'普通通信（send）'},'delegate'));
+  const rMem=el('textarea','');rMem.rows=2;rMem.maxLength=1000;rMem.placeholder='新房间职责说明';
+  const mvLabel=el('label',''),mvChk=el('input','');mvChk.type='checkbox';
+  mvLabel.append(mvChk,'创建后将当前任务节点转派给该新房间');
+  const addBtn=button('增派房间并同步重绑定',async()=>{
+   if(!rName.value.trim()){notify('请填写新房间名称');return}
+   const actions=rAct.value==='review'?['send','review']:rAct.value==='delegate'?['send','delegate']:['send'];
+   try{
+    const res=await api('adjust_org',{name:rName.value.trim(),profile:rProf.value,parent_room:rParent.value,
+     actions,memory:rMem.value.trim(),task_id:taskId,rev:diff.rev,rebind:true,reassign_to_new:mvChk.checked,resume:false});
+    board=res.board;draw();notify('已增派新房间并重绑定任务');taskDetail(taskId)
+   }catch(e){fail(e)}
+  },'primary');
+  const lr1=el('label','新房间名称'),lr2=el('label','绑定配置'),lr3=el('label','接入上级'),lr4=el('label','关系类型');
+  lr1.append(rName);lr2.append(rProf);lr3.append(rParent);lr4.append(rAct);
+  body.append(lr1,lr2,lr3,lr4,rMem,mvLabel,addBtn)
  }catch(e){fail(e)}
 }
 function openBranchDialog(sourceId,nodes,state){
