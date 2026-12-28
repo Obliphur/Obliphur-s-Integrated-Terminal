@@ -1859,6 +1859,34 @@ for(const pose of cases)for(const pixelModel of ['user','claudia','charlotte','g
  assert.equal(clips-start,1+pose.contacts.props.length);
 }
 assert(count>100);
+// 卧姿与床朝向一同转动；仅完整且未被个人资源覆盖的常服可使用整身卧姿。
+const rest={naturalWidth:768,naturalHeight:1152};
+const layers='bag bow cardigan earrings hairpin shirt shoes skirt tights watch'.split(' ');
+const asleep={pixelModel:'claudia',pixelDir:'se',pixelPose:{...cases[2],appearance:{layers,artKey:'look'}}};
+const pose=asleep.pixelPose;
+assert(!RoomPixel.resting(asleep));
+assert.throws(()=>RoomPixel.loadRest({...rest,naturalHeight:672}));
+RoomPixel.loadRest(rest);
+const before=JSON.stringify(asleep);
+for(const [col,dir] of ['se','sw','ne','nw'].entries()){
+ const art=RoomPixel.resting({...asleep,pixelDir:dir});
+ assert.equal(art.image,rest);assert.equal(art.sx,col*192);assert.equal(art.sy,0);
+}
+for(const extra of [{pixelDir:'s'},{bound:true},{hand_links:[{side:'left'}]}])assert(!RoomPixel.resting({...asleep,...extra}));
+for(const change of [{posture:'recline'},{appearance:{layers,missing:true}},{appearance:{layers:layers.slice(1)}},
+ {contacts:{...pose.contacts,props:[{kind:'book',hands:['left']}]}}]){
+ assert(!RoomPixel.resting({...asleep,pixelPose:{...pose,...change}}));
+}
+for(const kind of ['stand','sit']){
+ RoomPixel.outfit('look',kind,Array(8).fill({width:96,height:112}));
+ assert(!RoomPixel.resting(asleep));RoomPixel.clearOutfits();
+}
+RoomPixel.install('claudia',['se','sw','ne','nw'],Array(4).fill({width:52,height:41}));
+assert(!RoomPixel.resting(asleep));RoomPixel.resetHeads('claudia');
+const project=(x,y,z)=>[410+(x-y)*320,164+(x+y)*168-z];
+const prevClips=clips,prevCount=count;
+for(const lift of ['','inhale'])assert.equal(RoomPixel.supported(asleep,[[0,1,0,1,0,24]],project,ISO,furnitureDepth,0,lift),'ok');
+assert.equal(clips-prevClips,2);assert.equal(count,prevCount);assert.equal(JSON.stringify(asleep),before);
 global.matchMedia=()=>({matches:true});
 const node={tagName:'image',setAttribute(){}};
 const props=[{kind:'book',opened:false,hands:['right']}];
@@ -4934,7 +4962,7 @@ def main():
                 _rbase = _rurl.split("/?", 1)[0]
                 for apath, ctype in (("/assets/room_scene.css", "text/css"), ("/assets/room_scene.js", "application/javascript"),
                                      ("/assets/room_art.png", "image/png"), ("/assets/room_bodies.png", "image/png"),
-                                     ("/assets/room_user.png", "image/png")):
+                                     ("/assets/room_user.png", "image/png"), ("/assets/room_rest.png", "image/png")):
                     with _urlr2.urlopen(f"{_rbase}{apath}?token={_urlp2.quote(_rsrv.token)}", timeout=10) as resp:
                         assert resp.status == 200 and ctype in (resp.headers.get("Content-Type") or "")
                         resource = resp.read()
@@ -4942,7 +4970,7 @@ def main():
                         if ctype=='image/png':
                             import struct
                             assert resource.startswith(b'\x89PNG\r\n\x1a\n')
-                            size = (416,139) if apath.endswith('art.png') else (768,672)
+                            size = {'/assets/room_art.png':(416,139),'/assets/room_rest.png':(768,1152)}.get(apath,(768,672))
                             assert struct.unpack('>II',resource[16:24])==size
                     try:
                         _urlr2.urlopen(f"{_rbase}{apath}", timeout=5)

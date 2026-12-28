@@ -225,10 +225,10 @@ const RoomAtlas=(()=>{
       try{
         const image=new Image();image.src=apiUrl('/assets/'+name+'.png');
         await image.decode();install(image);return true;
-      }catch{return false} // 两张图集独立降级，不影响个人素材。
+      }catch{return false} // 内置图集独立降级，不影响个人素材。
     }
     return (await Promise.all([load('room_art',RoomPixel.loadArt),load('room_bodies',RoomPixel.loadBodies),
-      load('room_user',image=>RoomPixel.loadBodies(image,true))])).some(Boolean);
+      load('room_user',image=>RoomPixel.loadBodies(image,true)),load('room_rest',RoomPixel.loadRest)])).some(Boolean);
   }
   async function enter(room){
     if(room===roomId)return;

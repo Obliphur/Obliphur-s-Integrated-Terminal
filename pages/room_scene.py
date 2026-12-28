@@ -1672,6 +1672,7 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
         const pose=a.pixelPose;
         if(pose.posture!=='stand'&&pose.contacts?.points){
           const joints=Object.values(pose.contacts.points).map(([x,y,z])=>iso(x,y,z*ISO.pixelsPerMetre));
+          if(pose.posture==='lie')return [p[0]-80,p[1]-63,p[0]+80,p[1]+55];
           const xs=joints.map(t=>t[0]),ys=joints.map(t=>t[1]);
           return [Math.min(p[0],...xs)-18,Math.min(p[1],...ys)-23,
             Math.max(p[0],...xs)+18,Math.max(p[1],...ys)+6];
@@ -1777,7 +1778,15 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
         const seated=el("image",{href:url,x:-96,y:-96,width:192,height:192,class:"rs-supported",
           style:"image-rendering:pixelated","pointer-events":"visiblePainted"},ag);
         illuminate(seated,a.anchor.x,a.anchor.y);
-        if(a.pixelPose.appearance?.playing && a.pixelPose.contacts?.working?.length===2 &&
+        if(RoomPixel.resting(a)&&!matchMedia('(prefers-reduced-motion: reduce)').matches){
+          const inhale=RoomPixel.supported(a,depthBoxes,iso,ISO,furnitureDepth,0,'inhale');
+          let up=false;
+          setTimeout(function breathe(){
+            if(!seated.isConnected)return;
+            if(!document.hidden){up=!up;seated.setAttribute('href',up?inhale:url);}
+            setTimeout(breathe,up?1600:2300);
+          },1900);
+        }else if(a.pixelPose.appearance?.playing && a.pixelPose.contacts?.working?.length===2 &&
            !matchMedia('(prefers-reduced-motion: reduce)').matches){
           // 两个交替抬腕帧仅在落座时生成，页面重绘或关闭后终止旧回调。
           const [left,right]=['left','right'].map(side=>RoomPixel.supported(a,depthBoxes,iso,ISO,furnitureDepth,0,side));

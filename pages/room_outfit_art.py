@@ -135,15 +135,19 @@ OUTFIT_JS = 'const OutfitArt=(()=>{const order='+json.dumps(ORDER)+';' + r"""
     if(st.room.id!==roomId){roomId=st.room.id;generation++;loaded.clear();pending.clear();RoomPixel.clearOutfits()}
     for(const [actor_id,p] of Object.entries(st.world?.actors||{})){
       const key=p.appearance?.artKey;if(!key)continue;
-      const pose=p.posture==='sit'?'sit':'stand',id=key+pose;
-      if(loaded.has(id)||pending.has(id))continue;
-      const ticket={};pending.set(id,ticket);
-      doAction({type:'outfit_art',op:'load',room_id:roomId,actor_id,key,pose}).then(r=>{
-        if(pending.get(id)!==ticket)return;
-        pending.delete(id);
-        if(!r.ok||r.key!==key||r.pose!==pose)return;
-        apply(key,pose,r.tiles);if(r.tiles)redraw();
-      });
+      // 直接在床上进入房间时，也要识别只为坐姿保存过个人图的配装。
+      const poses=p.posture==='lie'?['stand','sit']:[p.posture==='sit'?'sit':'stand'];
+      for(const pose of poses){
+        const id=key+pose;
+        if(loaded.has(id)||pending.has(id))continue;
+        const ticket={};pending.set(id,ticket);
+        doAction({type:'outfit_art',op:'load',room_id:roomId,actor_id,key,pose}).then(r=>{
+          if(pending.get(id)!==ticket)return;
+          pending.delete(id);
+          if(!r.ok||r.key!==key||r.pose!==pose)return;
+          apply(key,pose,r.tiles);if(r.tiles)redraw();
+        });
+      }
     }
   }
   async function cut(src,pose){

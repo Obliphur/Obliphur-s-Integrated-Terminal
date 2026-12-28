@@ -150,7 +150,11 @@ const RoomPixel = (() => {
     }
     cache.clear();
   }
-  let bodies=null,userBodies=null;
+  let bodies=null,userBodies=null,restArt=null;
+  function loadRest(image){
+    if(image.naturalWidth!==768||image.naturalHeight!==1152)throw Error('卧姿图集尺寸异常');
+    restArt=image;
+  }
   function loadBodies(image,user=false){
     if(image.naturalWidth!==768||image.naturalHeight!==672)throw Error('整身图集尺寸异常');
     if(user)userBodies=image;else bodies=image;
@@ -159,13 +163,19 @@ const RoomPixel = (() => {
   function bodyArt(model,dir,look,pose){
     const col=bodyOrder.indexOf(dir),user=model==='user';
     if(col<0)return null;
-    const custom=look.artKey&&outfits.get(look.artKey+pose);
+    const custom=pose!=='lie'&&look.artKey&&outfits.get(look.artKey+pose);
     if(!custom&&heads.get(model)?.has(dir))return null;
     const layers=look.layers?.slice().sort().join(' ');
     const row=user?(layers?userDaily.indexOf(layers):0):['claudia','charlotte','gemina'].indexOf(model);
     if(custom)return {image:custom[col],row:Math.max(0,row),sx:0,sy:0,user,custom:true};
-    const image=user?userBodies:bodies;
+    const image=pose==='lie'?restArt:user?userBodies:bodies;
     if(!image||row<0||look.missing||(!user&&layers!==undefined&&layers!==daily[row]))return null;
+    if(pose==='lie'){
+      // 床沿两条世界轴放置。个人形象、混搭或定制配装不能借用常服卧姿。
+      const view=['se','sw','ne','nw'].indexOf(dir);
+      if(view<0||!layers||look.artKey&&(outfits.has(look.artKey+'stand')||outfits.has(look.artKey+'sit')))return null;
+      return {image,row,sx:view*192,sy:(row+(user?3:0))*192,user};
+    }
     return {image,row,sx:col*96,sy:(row+(pose==='sit'?3:0))*112,user};
   }
   // 图内眼线和掌心标记。背面不绘五官，眼镜和发饰已在整身原画内。
@@ -615,6 +625,11 @@ const RoomPixel = (() => {
     return [u-fx+seatOffset[col]+seatPalm[col],111+v-fy-3];
   }
   // 支撑姿势独立落格。逐段投影四肢和躯干，保留局部深度，不缩放站姿图。
+  function resting(actor){
+    const p=actor.pixelPose;
+    if(p.posture!=='lie'||p.contacts.props.length||actor.bound||actor.hand_links?.length)return null;
+    return bodyArt(actor.pixelModel,actor.pixelDir,p.appearance||{},'lie');
+  }
   function supported(actor,boxes,iso,projection,depth,leaf=0,lift=''){
     const pose=actor.pixelPose, model=actor.pixelModel, dark='#342638';
     const look=pose.appearance||{};
@@ -649,8 +664,46 @@ const RoomPixel = (() => {
     }
     const {pelvis:hip,chest,head}=pts, sides=['left','right'].sort((a,b)=>pts[a+'_shoulder'][2]-pts[b+'_shoulder'][2]);
     const rear=actor.pixelDir[0]==='n';
-    const art=bodyArt(model,actor.pixelDir,look,'sit');
     const props=pose.contacts.props;
+    const flat=resting(actor);
+    if(flat){
+      // 以承重面为原点。每列沿头胸、膝足之间的实际投影插值，头枕高度来自接触点。
+      const foot=blend(pts.left_ankle,pts.right_ankle,.5);
+      const sign=Math.sign(foot[0]-head[0]);
+      const ox=hip[0]-o+sign*2,oy=hip[1]-o+Math.sign(foot[1]-head[1]);
+      const slope=projection.hw/projection.hh;
+      ctx.imageSmoothingEnabled=false;
+      if(boxes.length){
+        ctx.beginPath();
+        for(let u=0;u<size;u++){
+          const t=Math.max(0,Math.min(1,(u-head[0])/(foot[0]-head[0])));
+          const axis=blend(head,foot,t),offset=axis[2]+(.5-axis[1])*slope;
+          // 床头视角下发丝铺在枕面，不能沿屏幕向下无限延展到床头板前。
+          const limit=rear?head[2]+12+sign*(u-head[0]):Infinity;
+          let start=0;
+          for(let v=0;v<=size;v++){
+            const z=Math.min(offset+v*slope,limit);
+            if(v===size||env[v*size+u]>z+2){
+              if(v>start)ctx.rect(u,start,1,v-start);
+              start=v+1;
+            }
+          }
+        }
+        ctx.clip();
+      }
+      ctx.drawImage(flat.image,flat.sx,flat.sy,size,size,ox,oy,size,size);
+      if(lift==='inhale'){
+        // 只在胸口内侧移动一像素，头发、枕面、承重处及家具遮挡保持静止。
+        for(let dy=-8;dy<8;dy++){
+          const w=Math.round(12*Math.sqrt(1-dy*dy/64));
+          if(!w)continue;
+          const x=chest[0]-w,y=chest[1]+dy-2;
+          ctx.drawImage(flat.image,flat.sx+x-ox,flat.sy+y-oy+1,2*w,1,x,y,2*w,1);
+        }
+      }
+      return canvas.toDataURL();
+    }
+    const art=bodyArt(model,actor.pixelDir,look,'sit');
     const simpleGrip=!props.length||(props.length===1&&props[0].kind==='book');
     // 只有校准过肩、袖、膝的原画使用琴姿变体。其他配装仍按真实关节落位。
     const keyboard=pose.work?.kind==='piano'&&!props.length&&pose.contacts.working?.length===2&&
@@ -898,6 +951,6 @@ const RoomPixel = (() => {
     const warm=Math.min(30,(time==='dusk'?18:time==='dawn'?9:0)+boost);
     return 'brightness('+Math.min(118,value+boost)+'%) sepia('+warm+'%)';
   }
-  return {directions,frame,direction,play,travel,bend,seatedGrip,supported,lighting,install,resetHeads,loadArt,loadBodies,outfit,clearOutfits,stats:()=>({hits,misses,size:cache.size})};
+  return {directions,frame,direction,play,travel,bend,seatedGrip,supported,resting,lighting,install,resetHeads,loadArt,loadBodies,loadRest,outfit,clearOutfits,stats:()=>({hits,misses,size:cache.size})};
 })();
 """
