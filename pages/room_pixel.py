@@ -399,7 +399,7 @@ const RoomPixel = (() => {
     function leg(s){
       const d=side*stride*s, x=(profile?2:5)*s+d, z=side*s*(back?1:-1);
       const lift=walk?Math.max(0,s*[4,2,0,0,-4,-2,0,0][i]):0;
-      const y=91+z-lift+Math.round((back?-1:1)*s*stride/(straight?2:3));
+      const y=91+z-(walk?0:Math.abs(z))-lift+Math.round((back?-1:1)*s*stride/(straight?2:3));
       if(!has('skirt')){
         line(ink,5*s-5,58,x-5,y-11,10);
         line(skirt[1],5*s-4,59,x-4,y-11,8);
@@ -769,6 +769,19 @@ const RoomPixel = (() => {
       ctx.fillStyle=colors[band];ctx.fillRect(x,y-h,1,3);
     }
   }
+  const headCrops=new WeakMap();
+  function headBounds(canvas){
+    if(headCrops.has(canvas))return headCrops.get(canvas);
+    const ctx=canvas.getContext('2d');
+    if(!ctx.getImageData)return [22,8,52,41];
+    const data=ctx.getImageData(22,8,52,41).data;
+    let l=52,t=41,r=-1,b=-1;
+    for(let y=0;y<41;y++)for(let x=0;x<52;x++)if(data[(y*52+x)*4+3]>96){
+      l=Math.min(l,x);r=Math.max(r,x);t=Math.min(t,y);b=Math.max(b,y);
+    }
+    const bounds=r<0?[22,8,52,41]:[22+l,8+t,r-l+1,b-t+1];
+    headCrops.set(canvas,bounds);return bounds;
+  }
   function supported(actor,boxes,iso,projection,depth,leaf=0,lift=''){
     const pose=actor.pixelPose, model=actor.pixelModel, dark='#342638';
     const look=pose.appearance||{};
@@ -970,6 +983,43 @@ const RoomPixel = (() => {
       }
       return canvas.toDataURL();
     }
+    // 倾听只转头，不旋转坐姿骨架、手中书本或家具的遮挡深度。
+    const turn=look.listenTurn===1?1:look.listenTurn===-1?-1:0;
+    const headDir=directions[(directions.indexOf(actor.pixelDir)+turn)&7];
+    const f=frame(headDir,'idle',lift==='blink'?3:0,model,look,null,true);
+    // 混搭、个人头像或手部约束走分层路径。只调整投影后的轮廓，深度、坐骨、
+    // 琴键和道具接触点继续使用真实关节。非直立姿势沿座面长轴展开。
+    const lying=pose.posture==='lie',extended=lying||pose.posture==='recline',lean=pose.posture==='lean';
+    const sign=actor.pixelDir.endsWith('e')?1:-1;
+    const [left,top,width,height]=headBounds(f.canvas);
+    const dx=Math.round((left+width*.5-48)*.9);
+    const w=Math.round(width*.9),h=Math.round(height*.9);
+    const crown=extended?54:60;
+    if(extended||lean){
+      const span=lying?52-w/2:extended?32:13;
+      head[0]=hip[0]-sign*Math.round(span)-(lying?dx:0);
+      if(lying)head[1]=hip[1]+(rear?12:-21);
+    }
+    if(!lying)head[1]=hip[1]-crown+Math.round(h/2);
+    const center=blend(pts.left_shoulder,pts.right_shoulder,.5);
+    for(const side of sides){
+      const knee=pts[side+'_knee'],ankle=pts[side+'_ankle'],toe=pts[side+'_toe'];
+      const shoulder=pts[side+'_shoulder'],palm=pts[side+'_palm'];
+      for(const axis of [0,1]){
+        const offset=shoulder[axis]-center[axis];
+        shoulder[axis]=Math.round(hip[axis]+(head[axis]-hip[axis])*.65+offset*.83);
+        if(extended&&!props.length&&!actor.bound&&!actor.hand_links?.length&&!pose.contacts.working?.includes(side))
+          palm[axis]=Math.round(hip[axis]+(palm[axis]-hip[axis])*.8);
+      }
+      // 鞋底最低点按坐姿图的下半身校准，保持左右脚及前后视角的高差。
+      for(const pt of [knee,ankle,toe]){
+        pt[0]=hip[0]+Math.round((pt[0]-hip[0])*(extended ? .74 : .68));
+        pt[1]=hip[1]+Math.round((pt[1]-hip[1])*(extended ? .74 : .49));
+      }
+    }
+    for(const axis of [0,1])chest[axis]=Math.round(hip[axis]+(head[axis]-hip[axis])*.47);
+    // 平躺时头部向坐骨收拢，深度也须同步投影，否则枕面会切过脸部。
+    if(lying)head[2]=hip[2]+(head[2]-hip[2])*.68;
     function hair(){
       if(model==='user')return;
       for(const s of [-1,1]){
@@ -998,7 +1048,8 @@ const RoomPixel = (() => {
         }
       }
     }
-    tube(hip,chest,11,cloth);tube(chest,blend(chest,head,.52),9,light);
+    tube(hip,chest,11,cloth);tube(chest,blend(chest,head,.62),9,light);
+    tube(blend(chest,head,.54),head,5,'#ffdec2');
     if(!rear){
       const inset=outer&&!has('closed')?(middle||inner)[1]:middle?inner[1]:light;
       tube(blend(hip,chest,middle ? .65 : .35),blend(chest,head,.36),3,
@@ -1023,10 +1074,6 @@ const RoomPixel = (() => {
       dab(b,3,dark);dab(b,2,'#ffdab8');
     }
     if(rear)hair();
-    // 倾听只转头，不旋转坐姿骨架、手中书本或家具的遮挡深度。
-    const turn=look.listenTurn===1?1:look.listenTurn===-1?-1:0;
-    const headDir=directions[(directions.indexOf(actor.pixelDir)+turn)&7];
-    const f=frame(headDir,'idle',lift==='blink'?3:0,model,look,null,true);
     // 头部与道具同样按接触点深度裁切；不能在身体遮挡完成后整张覆盖家具。
     function visiblePatch([x,y,z],w,h,dx,dy,bias,draw){
       if(!boxes.length){draw();return;}
@@ -1041,7 +1088,9 @@ const RoomPixel = (() => {
       }
       ctx.clip();draw();ctx.restore();
     }
-    visiblePatch(head,52,41,-26,-24,12,()=>ctx.drawImage(f.canvas,22,8,52,41,head[0]-26,head[1]-24,52,41));
+    const x0=dx-Math.round(w/2),y0=-Math.round(h/2);
+    ctx.imageSmoothingEnabled=false;
+    visiblePatch(head,w,h,x0,y0,12,()=>ctx.drawImage(f.canvas,left,top,width,height,head[0]+x0,head[1]+y0,w,h));
     if(pose.posture==='lie'&&pose.map_kind==='bed'&&look.covered)
       visiblePatch(hip,164,128,-82,-72,16,()=>quilt(ctx,hip,actor.pixelDir,look.covered,false));
     for(const prop of pose.contacts.props){

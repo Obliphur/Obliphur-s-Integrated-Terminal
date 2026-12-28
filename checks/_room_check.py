@@ -1463,6 +1463,10 @@ for(const d of RoomPixel.directions){
     const f=RoomPixel.frame(d,"walk",i);
     assert.equal(RoomPixel.direction(f.facing),d);
     assert.deepEqual(f.root,[48,111]);
+    for(const m of ['user','claudia','charlotte','gemina']){
+      const mixed=RoomPixel.frame(d,'idle',0,m,{layers:['shirt','shoes']});
+      assert.equal(Math.max(...mixed.feet.map(p=>p[1])),110);
+    }
     if(d==='e')assert.equal(f.flower,null);
     else assert.equal(f.flower[0]>48,!d.startsWith('n'));
     const [x,y]=f.facing;
@@ -2011,6 +2015,23 @@ still({appearance:{layers:layers.slice(1)}});still({},[[0,1,0,1,0,24]]);
 assert.equal(renders,5);
 RoomPixel.loadRest(rest);still();assert.equal(renders,6);
 RoomPixel.clearOutfits();still();assert.equal(renders,7);
+// 混搭的坐姿与整身图以同一坐骨为原点。投影修正不回写关节或工作中的手。
+const mixedCreate=document.createElement;
+for(const posture of ['sit','lean','recline','lie']){
+ const mixed={...asleep,pixelPose:{...pose,posture,appearance:{layers:layers.slice(1)}}};
+ const raw=JSON.stringify(mixed),pixels=[];
+ document.createElement=()=>{const c=mixedCreate(),g=c.getContext();
+  g.drawImage=(_src,...args)=>{if(args.length===8)pixels.push(args.slice(-4))};
+  c.getContext=()=>g;return c};
+ RoomPixel.supported(mixed,[],project,ISO,furnitureDepth);
+ assert.equal(JSON.stringify(mixed),raw);assert.equal(pixels.length,1);
+ const [x,y,w,h]=pixels[0];assert(w>0&&h>0);
+ const [px,py,pz]=pose.contacts.points.pelvis,base=project(...pose.anchor.slice(0,2),pose.anchor[2]*ISO.pixelsPerMetre);
+ const [u,v]=project(px,py,pz*ISO.pixelsPerMetre);
+ if(posture==='lie')assert(Math.abs(Math.round(96+u-base[0])-x-52)<=1);
+ else assert.equal(Math.round(96+v-base[1])-y,posture==='recline'?54:60);
+}
+document.createElement=mixedCreate;
 const prevClips=clips,prevCount=count;
 for(const lift of ['','inhale'])assert.equal(RoomPixel.supported(asleep,[[0,1,0,1,0,24]],project,ISO,furnitureDepth,0,lift),'ok');
 assert.equal(clips-prevClips,2);assert.equal(count,prevCount);assert.equal(JSON.stringify(asleep),before);
@@ -2789,9 +2810,15 @@ def check_iso_cutaway(layout):
     from pages.room_scene import SCENE_JS
     # 仅在测试副本中暴露深度查询，读取实际绘制顺序，不使用真实房间文件。
     script = SCENE_JS.replace('window.RoomScene = {', 'window.RoomScene = {furnitureDepth,')
+    start = script.index('    function labelY(')
+    script += script[start:script.index('\n    if (mode !== "plan")',start)]
     js = 'global.window={};const layout='+json.dumps(layout)+';'+script+r"""
 const assert=require('node:assert/strict');
 const {iso,floorPoint,furnitureDepth}=window.RoomScene;
+// 上移后遇到第二个标签继续寻找空间，不能挤出视图上边缘。
+assert(labelY(100,100,40,[[98,98,150,118],[95,72,140,92]])<=50);
+assert(labelY(100,22,40,[[100,15,150,50]])>=52);
+assert.equal(labelY(100,100,40,[[160,98,200,118]]),100);
 function node(ns,tag){
   return {tag:tag||ns,attrs:{},children:[],dataset:{},style:{},events:{},
     classList:{add(){},remove(){}},querySelector(){return null},querySelectorAll(){return []},

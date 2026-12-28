@@ -1892,14 +1892,25 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
       }
       return [p[0] - 18, p[1] - 42, p[0] + 18, p[1] + 6];
     });
-    // 不挪动支撑面上的人物；让重叠的家具标签移到立牌上方。
-    if (mode !== "plan" && occs.length) {
+    // 标签上移后还可能碰到另一张标签。沿原横坐标逐层避让，顶端空间不足时试下方。
+    function labelY(x,y,w,rects){
+      const column=rects.filter(r=>x<r[2]+2&&x+w>r[0]-2);
+      for(const up of [true,false]){
+        let t=Math.max(12,Math.min(508,y));
+        while(t>=12&&t<=508){
+          const hit=column.find(r=>t<r[3]+2&&t+22>r[1]);
+          if(!hit)return t;
+          t=up?Math.floor(hit[1])-23:Math.ceil(hit[3])+3;
+        }
+      }
+      return y;
+    }
+    if (mode !== "plan") {
       for (const label of svg.querySelectorAll(".rs-item-label")) {
         const box = label.querySelector("rect");
         if (!box) continue;
         const x = +box.getAttribute("x"), y = +box.getAttribute("y"), w = +box.getAttribute("width");
-        const hit = obstacles.filter(r => x < r[2] && x + w > r[0] && y < r[3] && y + 20 > r[1]);
-        const top = hit.length ? Math.min(...hit.map(r => r[1])) - 26 : y;
+        const top = labelY(x,y,w,obstacles);
         if (top !== y) label.setAttribute("transform", "translate(0," + (top - y) + ")");
         obstacles.push([x, top, x + w, top + 20]);
       }
