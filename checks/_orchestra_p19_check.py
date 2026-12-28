@@ -1,0 +1,290 @@
+"""Orchestra P19：预算、实际/估算计量、配置并发槽位和预算恢复。"""
+import json
+import shutil
+import sqlite3
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+import tempstore
+from orchestra.__main__ import Desk
+from orchestra.hub import Hub
+from orchestra import engine, memories, metering, scheduler
+
+
+def wait(hub, ident, status='已完成'):
+    end = time.monotonic() + 8
+    while time.monotonic() < end:
+        item = next(x for x in hub.request(dict(op='jobs')) if x['id'] == ident)
+        if item['done']:
+            assert item['status'] == status, item
+            return item
+        time.sleep(.02)
+    raise AssertionError(item)
+
+
+def reject(fn, **kw):
+    try:
+        fn(**kw)
+    except ValueError:
+        return
+    raise AssertionError('应拒绝无效设置')
+
+
+def queue(hub, g, message, target='one', **kw):
+    return hub.request(dict(op='queue', source='main', target=target, message=message,
+                            revision=g['revision'], **kw))['id']
+
+
+def setup(hub):
+    g = hub.request(dict(op='board'))['board']
+    g['profiles'].extend([dict(id='full', name='主模型', provider='codex', model='large', instruction=''),
+                          dict(id='cheap', name='经济', provider='claude', model='small', instruction='')])
+    for r in g['rooms'][1:]:
+        r.update(profile='full', backup='cheap', policy='always', retries=0, cooldown_minutes=1)
+    g = hub.request(dict(op='save_board', board=g))
+    rates = dict(max_concurrency=1, input_price=2, output_price=4, cached_price=.5)
+    return hub.request(dict(op='update_canvas', revision=g['revision'], budget_tokens=100, budget_policy='pause',
+                            priority='high', max_concurrency=3, profile_limits={'full': rates}))['board']
+
+
+def check_provider(root):
+    chat = dict(provider='api', history=[], agent=False, memory='')
+    ctx = dict(profile=dict(preset='custom', protocol='openai', model='offline',
+                            api_key='', base_url='http://localhost:11434/v1'))
+    data = dict(choices=[dict(message=dict(content='收到'), finish_reason='stop')],
+                usage=dict(prompt_tokens=80, completion_tokens=20, prompt_tokens_details=dict(cached_tokens=30)))
+    with patch('ai_assist.ai_http._send', return_value=data), patch('ai_assist.request_policy.record'):
+        answer = engine.turn(chat, '问题', root, ctx)[0]
+    assert metering.measure(ctx, '', answer, {}) == (80, 20, 30, .0001175, False)
+    for provider, output, expected in [
+        ('codex', '\n'.join(map(json.dumps, [dict(type='item.completed', item=dict(type='agent_message', text='ok')),
+                                           dict(type='turn.completed', usage=dict(input_tokens=50, cached_input_tokens=11, output_tokens=7))])), (50, 7, 11)),
+        ('claude', json.dumps(dict(result='ok', usage=dict(input_tokens=20, cache_read_input_tokens=7,
+                                                          cache_creation_input_tokens=2, output_tokens=8))), (29, 8, 7))]:
+        proc = SimpleNamespace(returncode=0, stdout=output, stderr='')
+        ctx = dict(bridge=False)
+        with patch.object(engine, 'command', return_value=['offline']), patch.object(engine, '_run_cli', return_value=proc):
+            engine.turn(dict(chat, provider=provider), '问题', root, ctx)
+        assert metering.measure(ctx, '', '', {})[:3] == expected
+    assert metering.measure(dict(usage=dict(promptTokenCount=14, candidatesTokenCount=5, thoughtsTokenCount=2)), '', '', {})[:2] == (14, 7)
+    assert metering.measure({'usage': {'input_tokens': 6}}, 'abc', '中文abcd', {}) == (6, 3, 0, .000015, True)
+    assert metering.estimate('中文') > metering.estimate('ab')
+    assert metering.measure(dict(usage_events=[data['usage'], data['usage']]), '', '', {}) == (160, 40, 60, .000235, False)
+    node = dict(steps=[])
+    for i in range(5):
+        node['steps'].append(f'新进度 {i}')
+        assert not scheduler.stalled(node, '重复轮询')
+    node['steps'].append('工具调用提示：参数错误')
+    assert not scheduler.stalled(node, '方案甲')
+    assert not scheduler.stalled(node, '方案乙')
+    assert scheduler.stalled(node, '方案丙')
+    print('P19: API + CLI usage, cache and fallback OK')
+
+
+def check_slots():
+    key = scheduler.identity('a', 'api', dict(api_key='offline', model='A'))
+    assert key == scheduler.identity('b', 'api', dict(api_key='offline', model='B'))
+    assert key != scheduler.identity('c', 'api', dict(api_key='other'))
+    assert scheduler.identity('a', 'codex', {}) == scheduler.identity('b', 'codex', {})
+    order = []
+    def take(priority, started):
+        with scheduler.acquire(key, 1, priority=priority, timeout=3, on_wait=lambda _: started.set()):
+            order.append(priority)
+    with ThreadPoolExecutor(3) as pool:
+        with scheduler.acquire(key, 1):
+            futures = []
+            for p in ('background', 'normal', 'high'):
+                started = threading.Event()
+                futures.append(pool.submit(take, p, started))
+                assert started.wait(2)
+        for f in futures:
+            f.result(4)
+    assert order == ['high', 'normal', 'background']
+    try:
+        with scheduler.acquire(key, cooldown_seconds=.18):
+            raise ValueError('HTTP 429')
+    except ValueError:
+        pass
+    assert scheduler.cooling(key) > 0
+    with scheduler.acquire(key, timeout=1):
+        assert scheduler.cooling(key) == 0
+    print('P19: shared identity, priority and cooldown OK')
+
+
+def check_budget(root):
+    folder = root / 'Orchestra'
+    (folder / 'canvas').mkdir(parents=True)
+    with sqlite3.connect(folder / 'canvas' / 'workflow.sqlite3') as db:
+        db.execute('CREATE TABLE turns(run TEXT,node TEXT,provider TEXT,stamp REAL)')
+    db.close()
+    hub = Hub(Desk(folder))
+    calls = []
+    def actual(chat, message, folder, ctx):
+        calls.append(chat['model'])
+        ctx['usage'] = dict(input_tokens=80, output_tokens=20, cached_tokens=30)
+        return json.dumps(dict(reply='ok')), '', 'mock'
+    try:
+        g = setup(hub)
+        for invalid in (dict(budget_tokens=-1), dict(budget_cost=float('nan')), dict(priority='unknown'), dict(budget_policy='skip')):
+            reject(queue, hub=hub, g=g, message='异常值', **invalid)
+        with patch('orchestra.runtime.turn', actual):
+            tid = queue(hub, g, '预算测试')
+            state = wait(hub, tid, '预算挂起')
+            assert state['priority'] == 'high' and state['calls'] == 1 and state['budget_warning']
+            assert 'budget_reply' not in str(hub.request(dict(op='task_detail', id=tid)))
+            assert not state['estimated'] and state['total_tokens'] == 100 and state['cost_est'] == .000195
+            hub.close()
+            hub = Hub(Desk(folder))
+            req = dict(op='resume_budget', id=tid, rev=state['rev'], budget_tokens=101, budget_cost=1.)
+            for bad in (dict(rev=0), dict(budget_tokens=100), dict(budget_cost=.0001), dict(budget_cost=-1)):
+                reject(lambda: hub.request(dict(req, **bad)))
+            hub.request(req)
+            done = wait(hub, tid)
+            assert done['calls'] == 1 and done['runs'] == 2 and calls == ['large'] and done['result'] == 'ok'
+            assert not done['budget_warning']
+            metrics = hub.request(dict(op='metrics'))
+            for item in [metrics['overview'], metrics['profiles'][0], metrics['rooms'][0], metrics['tasks'][0]]:
+                assert item['total_tokens'] == 100 and item['cached_tokens'] == 30 and item['cost_est'] == .000195
+            assert hub.request(dict(op='task_detail', id=tid))['state']['total_tokens'] == 100
+            with hub.main.tasks.open() as db:
+                assert db.execute('SELECT in_tokens,out_tokens,cached_tokens,profile_id,room_id FROM turns').fetchall() == [(80, 20, 30, 'full', 'one')]
+            warning = wait(hub, queue(hub, g, '提醒', budget_policy='warn', budget_tokens=0, budget_cost=.0001))
+            assert warning['budget_warning']
+            cid = queue(hub, g, '取消')
+            wait(hub, cid, '预算挂起')
+            hub.request(dict(op='cancel', id=cid))
+            wait(hub, cid, '已取消')
+            plain = wait(hub, queue(hub, g, '测试甲', lightweight=True, budget_tokens=0))
+            assert not plain['backup']
+            g = hub.request(dict(op='update_canvas', revision=g['revision'], economy_route=True))['board']
+            cheap = wait(hub, queue(hub, g, '测试乙', lightweight=True, budget_tokens=0))
+            assert cheap['backup'] and calls[-1] == 'small'
+        print('P19: migration, pricing, ledger, warn, pause, restart, resume, cancellation, economy OK')
+        tool = json.dumps(dict(tool='list_connections', args={}))
+        models = []
+        def two_steps(chat, message, folder, ctx):
+            models.append(chat['model'])
+            return (tool if len(models) == 1 else json.dumps(dict(reply='ok'))), '', 'mock'
+        with patch('orchestra.runtime.turn', two_steps):
+            state = wait(hub, queue(hub, g, '降级', budget_tokens=1, budget_policy='downgrade'))
+            assert models == ['large', 'small'] and state['estimated_turns'] == 2, state
+            with hub.main.tasks.open() as db:
+                rows = db.execute('''SELECT profile_id,estimated FROM turns t JOIN runs r ON r.id=t.run
+                                     WHERE r.task=? ORDER BY t.rowid''', (state['id'],)).fetchall()
+            assert rows == [('full', 1), ('cheap', 1)], rows
+            metrics = hub.request(dict(op='metrics'))
+            for k in ('in_tokens', 'out_tokens', 'cached_tokens', 'total_tokens', 'estimated_turns'):
+                for dimension in ('profiles', 'rooms', 'tasks'):
+                    assert sum(row[k] for row in metrics[dimension]) == metrics['overview'][k]
+        with patch('orchestra.runtime.turn', return_value=(tool, '', 'mock')):
+            stuck = wait(hub, queue(hub, g, '空转', budget_tokens=0), '失败')
+            assert stuck['calls'] == 3 and '空转' in stuck['error'], stuck
+        assert any(e['kind'] == 'idle_breaker' for e in hub.request(dict(op='timeline', task=stuck['id'])))
+        print('P19: downgrade and idle breaker OK')
+        check_parallel(hub, g)
+        check_scheduling(hub, g)
+        check_background(hub, g)
+        check_cooldown(hub, g)
+    finally:
+        hub.close()
+
+
+def check_parallel(hub, g):
+    seen = []
+    def run(chat, msg, folder, ctx):
+        seen.append(chat['room_name'])
+        ctx['usage'] = dict(input_tokens=8, output_tokens=2)
+        return json.dumps(dict(reply='ok')), '', 'mock'
+    with patch('orchestra.runtime.turn', run):
+        tid = queue(hub, g, '分别答复', batch_targets=['one', 'two'], budget_tokens=10)
+        paused = wait(hub, tid, '预算挂起')
+        assert len(seen) == 1 and paused['calls'] == 1
+        hub.request(dict(op='resume_budget', id=tid, rev=paused['rev'], budget_tokens=0))
+        result = wait(hub, tid)
+        assert result['total_tokens'] == 20 and result['calls'] == len(set(seen)) == 2, result
+    print('P19: batch budget resume without replay OK')
+
+
+def check_scheduling(hub, g):
+    order = []
+    entered, release = threading.Event(), threading.Event()
+    def run(chat, msg, folder, ctx):
+        order.append(msg)
+        if msg == '占用':
+            entered.set()
+            assert release.wait(5)
+        return json.dumps(dict(reply='ok')), '', 'mock'
+    with patch('orchestra.runtime.turn', run):
+        first = queue(hub, g, '占用', budget_tokens=0)
+        assert entered.wait(4)
+        try:
+            ids = [queue(hub, g, priority, priority=priority, budget_tokens=0)
+                   for priority in ('normal', 'background', 'high')]
+            canceled = queue(hub, g, '待取消任务', budget_tokens=0)
+            hub.request(dict(op='cancel', id=canceled))
+            assert wait(hub, canceled, '已取消')['calls'] == 0
+            second = queue(hub, g, '同配置另一房间', target='two', budget_tokens=0)
+            time.sleep(.15)
+            assert order == ['占用'], order
+        finally:
+            release.set()
+        for ident in [first, second, *ids]:
+            wait(hub, ident)
+    assert [s for s in order if s.isascii()] == ['high', 'normal', 'background'], order
+    print('P19: Hub room priority and per-profile cap OK')
+
+
+def check_cooldown(hub, g):
+    key = scheduler.identity('full', 'codex', {})
+    with patch('orchestra.runtime.turn', side_effect=ValueError('HTTP 429')) as mock:
+        ident = queue(hub, g, '上游限流')
+        wait(hub, ident, '冷却重试中')
+        assert scheduler.cooling(key) > 0
+        queued = queue(hub, g, '同账号另一房间', target='two')
+        time.sleep(.15)
+        hub.request(dict(op='cancel', id=queued))
+        assert wait(hub, queued, '已取消')['calls'] == 0
+        assert mock.call_count == 1
+    print('P19: runtime 429 pool and cancellable waiter OK')
+
+
+def check_background(hub, g):
+    desk = hub.main
+    memories.schedule(desk.tasks, 'one', '', '测试记忆')
+    called = threading.Event()
+    def fake(chat, prompt, folder, ctx):
+        called.set()
+        return json.dumps(dict(work='整理结果')), '', 'mock'
+    key = scheduler.identity('full', 'codex', {})
+    with patch('orchestra.engine.turn', fake), ThreadPoolExecutor(1) as pool:
+        with scheduler.acquire(key, 3):
+            future = pool.submit(memories.run_update, desk, desk.tasks, g, desk.catalog, 'one', force_scopes=['work'], manual=True)
+            assert not called.wait(.15)
+        assert future.result(timeout=4)['work'] == '整理结果'
+    assert called.is_set()
+    with desk.tasks.open() as db:
+        stats = db.execute("SELECT in_tokens,out_tokens,estimated FROM turns WHERE node='memory' AND room_id='one'").fetchone()
+        assert stats and stats[0] > 0 and stats[1] > 0 and stats[2] == 1, stats
+    print('P19: memory only when idle, independent metering OK')
+
+
+def main():
+    root = Path(tempstore.mkdtemp('misc', prefix='orchestra-p19-'))
+    try:
+        check_provider(root)
+        check_slots()
+        check_budget(root)
+        print('Orchestra P19 OK')
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+if __name__ == '__main__':
+    main()

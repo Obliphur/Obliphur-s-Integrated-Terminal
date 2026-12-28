@@ -45,13 +45,14 @@ def document(token, view):
     def read(file):
         return Path(__file__).with_name(file).read_text("utf8")
     page = read("index.html")
-    css = read("board.css") + "\n" + office_scene.css_bundle()
+    page = page.replace('<link rel="stylesheet" href="/files.css">', '')
+    css = "\n".join((read("board.css"), read("files.css"), office_scene.css_bundle()))
     csp = f"default-src 'none'; script-src 'nonce-{token}'; style-src 'unsafe-inline'; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'"
     page = page.replace('<link rel="stylesheet" href="/board.css">',
                         f'<meta http-equiv="Content-Security-Policy" content="{csp}"><style>{css}</style>')
     state = json.dumps(view).replace("<", "\\u003c")
     scripts = [f'const desktopKey="{token}",desktopView={state};', office_scene.js_bundle()]
-    for file in ("board.js", "areas.js", "reader.js", "studio.js"):
+    for file in ("board.js", "areas.js", "reader.js", "resources.js", "files.js", "knowledge.js", "advisor.js", "studio.js"):
         page = page.replace(f'<script defer src="/{file}"></script>', "")
         scripts.append(read(file))
     return page.replace("</html>", "\n".join(f'<script nonce="{token}">{code}</script>' for code in scripts)+"</html>")

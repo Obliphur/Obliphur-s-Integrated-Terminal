@@ -269,7 +269,8 @@ def check_runtime_mechanisms(root):
         def many_calls(*a, **kw):
             cnt["n"] += 1
             if cnt["n"] <= 9:
-                return json.dumps(tool("list_connections")), "s", "mock"
+                # 交替检查不同对象，避免把不限轮次测试变成 P19 空转熔断测试。
+                return json.dumps(tool("list_connections" if cnt["n"] % 2 else "list_artifacts")), "s", "mock"
             return json.dumps(dict(result="十轮完成")), "s", "mock"
         with patch("orchestra.runtime.turn", side_effect=many_calls):
             mid = hub.request(dict(op="queue", source="main", target="pm", message="十轮测试", revision=g_wide["revision"]))["id"]

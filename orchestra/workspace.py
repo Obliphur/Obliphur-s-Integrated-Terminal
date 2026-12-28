@@ -1,5 +1,9 @@
 """房间的受限文件工具。写入与测试须经用户逐次确认。"""
+import base64
+import hashlib
+import mimetypes
 import os
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -10,9 +14,10 @@ from .areas import aliases
 TESTS = ("_orchestra_check.py", "_ai_dialog_check.py", "_ai_assist_check.py", "_comm_tools_check.py")
 OPS = {"list_connections": "", "get_task_status": "", "inspect_subtasks": "target?,include_steps?",
        "request_approval": "message", "submit_result": "message", "remember": "message,scope?",
+       "write_whiteboard": "message", "read_whiteboard": "query?",
        "create_artifact": "name,content,kind?,parent?", "list_artifacts": "", "read_artifact": "id"}
 OPS.update(ask_user="message",notify_user="message",escalate="message",submit_final_result="message,artifact_id?")
-SHARE = {"request_review":"target,message,artifact_id?", "send_message": "target,message", "request_task": "target,message", "share_artifact": "target,message", "dispatch_parallel": "items", "dispatch_plan": "steps"}
+SHARE = {"request_review":"target,message,artifact_id?", "send_message": "target,message", "request_task": "target,message", "share_artifact": "target,message,artifact_id?", "dispatch_parallel": "items", "dispatch_plan": "steps"}
 CREATE_ROOM_OP = {"create_room": "name,memory,profile?,backup?,context?,policy?,retries?,cooldown_reset?,cooldown_minutes?,cooldown_cycles?,auto_compact?,actions?,color?"}
 REVIEW_OPS = {"review_artifact": "id,verdict,notes?"}
 
@@ -26,6 +31,8 @@ def tools(room, downstream, action=""):
         result.update(CREATE_ROOM_OP)
     if downstream:
         result.update(SHARE)
+        if level >= 1:
+            result.update(handoff_file='target,folder,path,message?')
     if room.get("bridge", True):
         result.update(courses="", progress="")
     if level >= 1:
@@ -53,24 +60,80 @@ def root(room, alias=""):
 def resolve(room, name, alias=""):
     base = root(room,alias)
     sub = Path(name or ".")
-    require(not sub.anchor and ":" not in str(sub) and ".." not in sub.parts, "仅可访问相对路径")
+    require(not sub.anchor and ":" not in str(sub) and ".." not in sub.parts and '\0' not in str(sub), "仅可访问相对路径")
+    probe = base
     for part in sub.parts:
         require(not part.startswith(".") and part.rstrip(" .") == part and
                 part.lower() not in ("config_local.py", "ai_config.json", "credentials.json")
                 and not part.lower().endswith((".pem", ".key", ".pfx")), "不能访问私密文件")
+        probe /= part
+        reserved = os.path.isreserved(probe) if hasattr(os.path, 'isreserved') else probe.is_reserved()
+        require(not reserved, '不能访问系统设备')
+        try:
+            attrs = getattr(probe.lstat(), 'st_file_attributes', 0)
+        except FileNotFoundError:
+            continue
+        require(not (attrs & (stat.FILE_ATTRIBUTE_HIDDEN | stat.FILE_ATTRIBUTE_REPARSE_POINT)), '不能访问隐藏文件或链接')
     path = (base / sub).resolve()
     require(path.is_relative_to(base) and path == base / sub, "路径超出授权范围或经过链接")
+    if path.is_file():
+        require(path.stat().st_nlink == 1, '不能访问硬链接')
     return path
 
 
-def execute(room, name, args, approve):
+def list_tree(room, folder="", path="", *, limit=400, offset=0):
+    """列出授权工作区中的文件树；所有路径仍经 resolve() 校验。"""
+    base = root(room, folder)
+    current = resolve(room, path, folder)
+    require(current.is_dir(), "目录不存在")
+    rows = []
+    items = sorted(current.iterdir(), key=lambda p:p.name.casefold())
+    offset = max(0, int(offset))
+    for item in items[offset:offset+limit]:
+        rel = item.relative_to(base).as_posix()
+        try:
+            resolve(room, rel, folder)
+        except (OSError, ValueError, RuntimeError):
+            continue
+        if item.is_dir():
+            rows.append(dict(name=item.name, path=rel, kind="directory"))
+        elif item.is_file():
+            rows.append(dict(name=item.name, path=rel, kind="file", size=item.stat().st_size,
+                             type=mimetypes.guess_type(item.name)[0] or "application/octet-stream"))
+    return dict(folder=folder or 'D1', path=path or '', root=base.name,
+                entries=sorted(rows, key=lambda r:r['kind']), more=offset+limit if offset+limit<len(items) else None)
+
+
+def preview(room, folder, path, *, max_bytes=400000):
+    """读取授权文件的只读预览数据；图片只返回 Base64，不执行文件内容。"""
+    target = resolve(room, path, folder)
+    mime = {'.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp'}.get(
+        target.suffix.lower(), mimetypes.guess_type(target.name)[0] or 'application/octet-stream')
+    limit = 11000000 if mime.startswith('image/') else max_bytes
+    require(target.is_file() and target.stat().st_size <= limit, "文件不存在或超过预览大小")
+    with target.open('rb') as f:
+        data = f.read(limit+1)
+    require(len(data)<=limit, '文件超过预览大小')
+    sha = hashlib.sha256(data).hexdigest()[:16]
+    result = dict(folder=folder, path=target.relative_to(root(room, folder)).as_posix(), name=target.name,
+                  size=len(data), mime=mime, sha=sha)
+    if mime.startswith("image/"):
+        require(mime in ("image/png", "image/jpeg", "image/webp"), "仅支持 PNG/JPG/WebP 图片预览")
+        result.update(kind="image", data=base64.b64encode(data).decode("ascii"))
+    else:
+        require(b'\0' not in data,'仅支持 UTF-8 文本和 PNG/JPG/WebP 图片')
+        result.update(kind="text", text=data.decode("utf-8-sig"), data="")
+    return result
+
+
+def execute(room, name, args, approve, revision_store=None, revision_meta=None):
     require(name in tools(room,False),"该房间未获此操作权限")
     alias = args.get("folder","")
     if name=="list_files" and not alias and not args.get("path") and len(room.get("mounts",[]))>1:
         return aliases(room)
     path = resolve(room, args.get("path", ""), alias)
     if name == "list_files":
-        return "\n".join(p.name for p in sorted(path.iterdir())[:200] if not p.name.startswith("."))
+        return "\n".join(p['name'] for p in list_tree(room, alias, args.get('path',''), limit=200)['entries'])
     if name == "read_file":
         require(path.is_file() and path.stat().st_size <= 160000, "文件不存在或超过 160 KB")
         return path.read_text("utf-8-sig")
@@ -78,28 +141,10 @@ def execute(room, name, args, approve):
         text = args["content"]
         require(path.suffix.lower() in (".txt", ".py", ".md", ".json", ".js", ".css", ".html", ".kt")
                 and len(text) <= 60000 and path.parent.is_dir(), "仅支持工作区中的文本文件")
-        before = path.read_bytes() if path.exists() else None
-        require(before is None or len(before) <= 160000, "目标文件过大")
-        import difflib
-        diff = "".join(difflib.unified_diff((before or b"").decode("utf-8").splitlines(True),
-                       text.splitlines(True), fromfile=str(path), tofile=str(path)))
-        if not diff:
-            return "没有变化"
-        require(approve("写入文件 " + str(path), diff), "用户拒绝写入")
-        require(resolve(room, args["path"], alias) == path and
-                (path.read_bytes() if path.exists() else None) == before, "文件已改变，请重新确认")
-        import tempstore
-        import shutil
-        fd, tmp = tempstore.mkstemp("misc", prefix="orchestra-edit-")
-        try:
-            with os.fdopen(fd, "wb") as out:
-                out.write(text.encode())
-            if path.exists() and path.stat().st_nlink > 1:
-                raise ValueError("不写入硬链接")
-            shutil.copyfile(tmp, path)
-        finally:
-            Path(tmp).unlink(missing_ok=True)
-        return "已写入 " + str(path)
+        from . import files_flow
+        require(approve and revision_store and revision_meta, '文件写入需要审批与任务历史')
+        return files_flow.change(revision_store, revision_meta, room, alias, path,
+                                 files_flow.snapshot(path), text.encode(), approve)
     if name == "run_test":
         test = args["name"]
         require(test in TESTS and root(room,alias) == ROOT, "只允许在 OIT 目录运行指定自检")

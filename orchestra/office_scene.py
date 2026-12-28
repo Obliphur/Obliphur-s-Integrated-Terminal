@@ -125,6 +125,26 @@ window.OrchestraOffice = (() => {
     error: '异常',
   };
 
+  function personaModel(room) {
+    const id = String(room?.persona || '').trim().toLowerCase();
+    return ['claudia','charlotte','gemina'].includes(id) ? id : 'user';
+  }
+
+  const portraits = new Map();
+  function avatar(room) {
+    const model = personaModel(room);
+    const pin = RoomPixel.pinAvatar(model);
+    if (pin) return pin;
+    // 未安装头像图集时从同一角色的正面帧裁切，避免依赖外部资源。
+    if (!portraits.has(model)) {
+      const tile = document.createElement('canvas');
+      tile.width = tile.height = 52;
+      tile.getContext('2d').drawImage(RoomPixel.frame('s','idle',0,model,{}).canvas,22,6,52,52,0,0,52,52);
+      portraits.set(model,tile.toDataURL());
+    }
+    return portraits.get(model);
+  }
+
   function actorAnchorForState(kind, isMain) {
     if (isMain) return { x: 0.54, y: 0.61, z: 4 };
     if (kind === 'dispatching' || kind === 'waiting_user' || kind === 'waiting_sub') {
@@ -139,7 +159,12 @@ window.OrchestraOffice = (() => {
   function buildState(roomObj, roomState, themeKey, layoutOverride = null) {
     const kind = roomState?.kind || 'idle';
     const isMain = roomObj?.id === 'main';
-    const pal = PALETTES[themeKey] || PALETTES.jade;
+    const basePal = PALETTES[themeKey] || PALETTES.jade;
+    const stateAccent = {
+      review: '#7c4dff', waiting_user: '#d97706', error: '#dc2626',
+      dispatching: '#2f6c99', tool: '#2563eb', waiting_sub: '#0f766e',
+    }[kind];
+    const pal = stateAccent ? { ...basePal, accent: stateAccent } : basePal;
     const layout = layoutOverride || GENERIC_LAYOUT;
     const active = kind !== 'idle';
     const opLabel = roomState?.op || STATE_LABELS[kind] || '';
@@ -161,10 +186,10 @@ window.OrchestraOffice = (() => {
         name: roomObj?.name || '通用办公室',
         locked_inside: !!(roomObj?.paused || kind === 'error'),
       },
-      colors: { ...pal, accent: pal.accent },
+      colors: { ...pal, accent: pal.accent, danger: '#dc2626' },
       layout,
       lamp_mode: kind === 'idle' ? 'off' : 'lamp',
-      show_pin_avatar: false,
+      show_pin_avatar: !!roomObj?.persona,
       highlight_token: kind === 'waiting_sub' || kind === 'review' ? '[任务白板]' : (kind === 'tool' ? '[办公桌]' : ''),
       doors: [{ locked: !!(roomObj?.paused || kind === 'error'), listening: kind === 'waiting_user', speaking: kind === 'dispatching' }],
       listening_door: kind === 'waiting_user',
@@ -183,17 +208,16 @@ window.OrchestraOffice = (() => {
     const light = options.light || officeDaylight();
     const themeKey = options.theme || 'jade';
     const state = buildState(roomObj, roomState, themeKey, options.layout || null);
-    if (options.observe && mode === 'iso') {
-      const actor = state.occupants[0];
-      const model = String(roomObj.persona || '').toLowerCase();
-      const avatar = ['claudia','charlotte','gemina'].includes(model) ? model : 'user';
-      const working = ['thinking','tool','review','error'].includes(roomState?.kind);
-      const dir = working ? 'ne' : (actor.anchor.x < 0.3 ? 'sw' : 's');
-      // 仅借用像素立绘，不向被观察的办公室注册任何动作回调。
-      actor.standee_url = RoomPixel.frame(dir,'idle',0,avatar,{}).url;
+    const actor = state.occupants[0], model = personaModel(roomObj), kind = roomState?.kind || 'idle';
+    const working = ['thinking','tool','review','error'].includes(kind);
+    const dir = working ? 'ne' : (actor.anchor.x < 0.3 ? 'sw' : 's');
+    if (mode === 'iso') {
+      const frame = RoomPixel.frame(dir,'idle',0,model,{});
+      actor.standee_url = kind === 'idle' ? RoomPixel.withProps(frame,[{kind:'book',opened:true,hands:['left','right']}],model,{}) : frame.url;
       actor.standee_offset = {scale:1.12, offset_y:14};
-      if (working && !options.layout) actor.anchor = {x:0.34,y:0.30,z:4};
-    }
+      if (working && (!roomObj.office || roomObj.office === 'office')) actor.anchor = {x:0.34,y:0.30,z:4};
+    } else if (state.show_pin_avatar) actor.avatar_url = avatar(roomObj);
+    const previous = container.dataset.rsSig;
     window.RoomScene.render(container, state, {
       mode,
       light,
@@ -202,10 +226,61 @@ window.OrchestraOffice = (() => {
       onClickActor: options.onClickActor,
       onHover: options.onHover,
     });
+    if (previous !== container.dataset.rsSig || container.dataset.work !== kind) {
+      container.dataset.work = kind;
+      const svg = container.querySelector('svg.scene-svg');
+      svg?.querySelector('.officeSignal')?.remove();
+      if (svg && mode === 'iso' && kind !== 'idle') {
+        const sprite = svg.querySelector('.rs-standee-img');
+        if (sprite) RoomPixel.play(sprite,dir,false,model);
+        drawSignal(svg,state,roomState);
+      }
+    }
     return true;
   }
 
-  return { GENERIC_LAYOUT, STATE_LABELS, buildState, render };
+  // 信号与原小屋共用家具坐标；不绑定设施、移动或存档事件。
+  function drawSignal(svg,state,work) {
+    const kind = work.kind, color = state.colors.accent;
+    const add = (parent,tag,attrs) => {
+      const node = document.createElementNS(svg.namespaceURI,tag);
+      for (const [key,value] of Object.entries(attrs)) node.setAttribute(key,value);
+      parent.append(node);
+      return node;
+    };
+    const item = key => state.layout.items.find(i=>i.kind===key) || GENERIC_LAYOUT.items.find(i=>i.kind===key);
+    const layer = add(svg,'g',{class:'officeSignal','pointer-events':'none'});
+    const at = (point,h) => {
+      const [x,y] = RoomScene.iso(point.x,point.y,h);
+      layer.setAttribute('transform','translate('+x+' '+Math.max(26,y)+')');
+    };
+    if (kind === 'thinking') {
+      at(state.occupants[0].anchor,98);
+      for (const x of [-12,0,12]) add(layer,'circle',{cx:x,cy:0,r:5,fill:color,stroke:'white',class:'rs-wave'});
+    } else if (kind === 'tool' || kind === 'waiting_sub') {
+      const wait = kind === 'waiting_sub';
+      at(item(wait?'board':'desk'),wait?80:46);
+      const raw = (wait ? work.progress : work.op) || STATE_LABELS[kind];
+      const label = raw.length > 18 ? raw.slice(0,17)+'…' : raw;
+      const width = Math.max(62,label.length*16+22);
+      add(layer,'rect',{x:-width/2,y:-16,width,height:32,rx:12,fill:color});
+      add(layer,'text',{y:6,'text-anchor':'middle','font-size':17,fill:'white'}).textContent = label;
+    } else if (kind === 'review') {
+      at(item('desk'),43);
+      add(layer,'ellipse',{cx:0,cy:0,rx:54,ry:32,fill:color,opacity:.24,class:'rs-lamp-glow'});
+      add(layer,'path',{d:'M-25 0L-3 -12L26 2L4 14Z',fill:'white',stroke:color});
+      add(layer,'path',{d:'M-8 -2L-2 4L10 -5',stroke:'#dc2626','stroke-width':3,fill:'none'});
+    } else if (kind === 'error') {
+      at(item('desk'),77);
+      add(layer,'circle',{r:19,fill:color,stroke:'white','stroke-width':3});
+      add(layer,'text',{y:9,'text-anchor':'middle','font-size':26,'font-weight':700,fill:'white'}).textContent='!';
+    } else {
+      at(item('door'),54);
+      add(layer,'circle',{r:16,fill:'none',stroke:color,'stroke-width':3,class:'rs-wave'});
+    }
+  }
+
+  return { GENERIC_LAYOUT, STATE_LABELS, avatar, buildState, render };
 })();
 """
 

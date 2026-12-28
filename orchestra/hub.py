@@ -6,10 +6,12 @@ import secrets
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from . import artifacts, board, areas, tasks, relations, planner, meetings, metrics, org_adjust, memories, office_scene, office_state
+from . import artifacts, board, areas, tasks, relations, planner, meetings, metrics, org_adjust, org_advisor, memories, office_scene, office_state
 from . import office_wardrobe
+from . import communications, files_flow
 from .board import require
 from .runtime import Job
+from . import metering, scheduler
 
 
 class Hub:
@@ -21,10 +23,12 @@ class Hub:
         desk.canvas_id = "default"
         self.desks = {"default":desk}
         self.lock = threading.RLock()
-        self.pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="Orchestra")
+        self.worker_limit = 8
+        self.pool = ThreadPoolExecutor(max_workers=self.worker_limit, thread_name_prefix="Orchestra")
         self.meeting_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="OrchMeet")
         self.jobs = {}
-        self.tail = {}
+        self.waiting_jobs = []
+        self.active_lanes = set()
         self.index = self.read("index", {"default":"主画布"})
         self.timers = self.read("timers", [])
         self.meeting_cancels = {}
@@ -104,10 +108,19 @@ class Hub:
         require(not self.stop.is_set() and not desk.paused, '已暂停全部任务')
         require(sum(not j.finished for j in self.jobs.values())<60, '队列已满')
         if tree is None:
-            route_info = board.route(graph,req,desk.catalog)
             require(0<len(req['message'].strip())<=24000,'请填写消息')
-            require(relations.allowed(graph,req['source'],req['target'],'notice' if req.get('kind')=='notice' else 'send'),
-                    '该方向不允许发送消息')
+            if 'batch_targets' in req:
+                require(req.get('source') == 'main', '批次只能由主房间发起')
+                tree = tasks.create_batch(req, graph, desk.catalog.stamp())
+                for child in tree['nodes'][1:]:
+                    target = child['target']
+                    board.route(graph, dict(req, target=target), desk.catalog)
+                    require(relations.allowed(graph,'main',target,child['action']), '该方向不允许发送消息')
+                    require(not next(r for r in graph['rooms'] if r['id']==target).get('paused'), '批次房间已暂停')
+            else:
+                board.route(graph,req,desk.catalog)
+                require(relations.allowed(graph,req['source'],req['target'],'notice' if req.get('kind')=='notice' else 'send'),
+                        '该方向不允许发送消息')
         else:
             require(tree.get('scope')==tasks.scope(graph) and desk.catalog.stamp()==tree['version'],
                     '配置或授权已变化，不能续办；请恢复原设置或新建任务')
@@ -119,52 +132,82 @@ class Hub:
         desk.states[job.id]=job.state
         self.jobs[job.id]=job
         lane=(desk,tasks.current(job.t)['target'])
-        previous=self.tail.get(lane)
-        self.tail[lane]=job
-        def worker():
-            try:
-                while previous and not previous.finished and not job.cancel.wait(.2):
-                    pass
-                job.run()
-            finally:
-                with self.lock:
-                    if self.jobs.get(job.id) is job:
-                        desk.states[job.id]=job.state
-                        del self.jobs[job.id]
-                    if self.tail.get(lane) is job:
-                        del self.tail[lane]
-                    old=[k for k,v in desk.states.items() if v['finished']]
-                    for k in old[:-80]:
-                        del desk.states[k]
-        self.pool.submit(worker)
+        self.waiting_jobs.append((lane, job))
+        self._dispatch_jobs()
         return {'id':job.id}
+
+    def _dispatch_jobs(self):
+        # 持有 Hub 锁；同房间串行，但排队中的任务按优先级、入队先后选取。
+        while len(self.active_lanes) < self.worker_limit:
+            ready = [pair for pair in self.waiting_jobs if pair[0] not in self.active_lanes]
+            if not ready:
+                break
+            lane, job = min(ready, key=lambda pair: scheduler.RANK[pair[1].t.get('priority', 'normal')])
+            self.waiting_jobs.remove((lane, job))
+            self.active_lanes.add(lane)
+            self.pool.submit(self._run_job, lane, job)
+
+    def _run_job(self, lane, job):
+        desk = job.desk
+        try:
+            job.run()
+        finally:
+            with self.lock:
+                if self.jobs.get(job.id) is job:
+                    desk.states[job.id] = job.state
+                    del self.jobs[job.id]
+                self.active_lanes.discard(lane)
+                old = [k for k, v in desk.states.items() if v['finished']]
+                for k in old[:-80]:
+                    del desk.states[k]
+                if not self.stop.is_set():
+                    self._dispatch_jobs()
 
     def control(self, desk, req):
         ident,op=req['id'],req['op']
         job=self.jobs.get(ident)
         if job and not job.state['done']:
             require(job.desk is desk and op=='cancel','任务正在运行')
-            job.cancel.set()
-            return {}
+            pending = next((pair for pair in self.waiting_jobs if pair[1] is job), None)
+            if pending is None:
+                job.cancel.set()
+                return {}
         t=desk.tasks.load(ident)
         require(not t['finished'],'任务已结束')
         if 'rev' in req:
             require(t['rev']==req['rev'],'任务已更新，请刷新')
         n=tasks.current(t)
         grant=None
+        if op=='resume_budget':
+            require(t.get('status') == '预算挂起', '任务当前未因预算挂起')
+            require(req.get('rev') == t['rev'], '任务已更新，请刷新')
+            limits = metering.settings(req, t)
+            bt, bc = limits['budget_tokens'], limits['budget_cost']
+            require(bt == 0 or bt > int(t.get('in_tokens', 0)) + int(t.get('out_tokens', 0)), '追加后的 Token 预算仍低于已用量')
+            require(bc == 0 or bc > float(t.get('cost_est', 0) or 0), '追加后的费用预算仍低于已用量')
+            t.update(budget_tokens=bt, budget_cost=bc, budget_warning='')
+            t['events'].append('用户追加预算并恢复任务')
+            for item in t['nodes']:
+                if item['state'] == '预算挂起':
+                    item.pop('pending_wait', None)
+                    item['state'] = '待处理'
+            return self.start(desk, {}, t, timeline=[(n['target'], 'main', 'budget_resumed',
+                                                       '用户追加预算并恢复任务', n['id'])])
         if op=='approve':
             grant=t.get('approval')
             require(grant and grant['id']==req.get('approval'),'授权已失效')
             if req.get('accept') is not True:
                 op='cancel'
         if op=='cancel':
-            if job:
-                self.jobs.pop(ident,None)
             for c in t['nodes']:
+                c.pop('budget_reply', None)
                 if c['state'] not in ('已完成','已接收'):
                     c['state']='已取消'
             t.update(status='已取消',finished=True,approval=None,question='',files=[])
             desk.tasks.save(t,clear=True,end=True)
+            if job:
+                self.waiting_jobs[:] = [pair for pair in self.waiting_jobs if pair[1] is not job]
+                self.jobs.pop(ident, None)
             desk.states[ident]=tasks.public(t)
             return {}
         if op=='respond':
@@ -174,6 +217,7 @@ class Hub:
             n['reply']=text
             n['steps'].append('主房间对「'+t['question']+'」的答复：'+text)
         if op=='retry':
+            n.pop('recent_turns', None)
             require(t['status'] in ('失败','已中断','冷却重试中'),'当前无需重试')
             t.pop('resume_at',None)
             if t.get('effect'):
@@ -367,12 +411,19 @@ class Hub:
                 desk = self.desk(key)
                 catalog = self.main.catalog
                 catalog_view = catalog.view()
-                local_profiles = board.load(desk.folder)["profiles"]
+                graph = board.load(desk.folder)
+                local_profiles = graph["profiles"]
                 ref = str(req.get("planner", "demo") or "demo").strip()
                 planner_profile = catalog.resolve(ref) if ref.startswith("oit:") else None
                 require(ref == "demo" or planner_profile is not None, "规划师配置须为离线演示或 OIT 共享配置")
                 folder = desk.folder
-            return planner.generate(req, catalog_view, local_profiles, planner_profile, folder)
+            if planner_profile is None:
+                return planner.generate(req, catalog_view, local_profiles, planner_profile, folder)
+            from .profiles import CLI
+            provider = CLI.get(planner_profile.get('preset'), 'api')
+            account = scheduler.identity(ref, provider, planner_profile)
+            with scheduler.acquire(account, scheduler.limit(graph, ref), self.stop, 120):
+                return planner.generate(req, catalog_view, local_profiles, planner_profile, folder)
         if req["op"] == "update_memory_now":
             with self.lock:
                 cid = req.get("canvas", "default")
@@ -428,6 +479,10 @@ class Hub:
                     require(not desk.busy and not any(j.desk is desk and not j.finished for j in self.jobs.values()),
                             '任务期间请勿更改时长')
                     g['seconds'] = req['seconds']
+                for field in ('budget_tokens', 'budget_cost', 'budget_policy', 'priority', 'max_concurrency',
+                              'economy_route', 'profile_limits'):
+                    if field in req:
+                        g[field] = req[field]
                 g['theme'] = theme
                 g['bg'] = bg
                 updated = board.update(desk.folder, g)
@@ -551,6 +606,12 @@ class Hub:
             if op=="queue":
                 require(req.get("source")=="main","只能从主房间发起消息，其他房间仅可查看对话")
                 return self.start(desk,req)
+            if op=="interject":
+                job = self.jobs.get(req.get('id'))
+                require(job and job.desk is desk, '当前画布没有该运行任务')
+                return communications.interject(job, req)
+            if op in ('workspace_tree','workspace_preview','file_revisions','file_revision','file_rollback'):
+                return files_flow.request(desk.tasks, board.load(desk.folder), req)
             if op=="jobs":
                 rows = [dict(self.jobs[k].state if k in self.jobs else v) for k,v in desk.states.items()]
                 if "revision" not in req:
@@ -563,7 +624,7 @@ class Hub:
                 for d in self.desks.values():
                     d.paused=self.main.paused
                 return {}
-            if op in ('cancel','approve','respond','retry'):
+            if op in ('cancel','approve','respond','retry','resume_budget'):
                 return self.control(desk,req)
             if op=='task_detail':
                 return desk.tasks.details(req['id'])
@@ -571,11 +632,14 @@ class Hub:
                 return desk.tasks.timeline(task_id=req.get('task'),room_id=req.get('target'),limit=req.get('limit',200))
             if op=='artifact_diff':
                 return artifacts.diff(desk.tasks,req['left'],req['right'],req['task'],right_task_id=req.get('right_task'))
-            if op=='branch_task':
+            if op in ('branch_task', 'org_rerun'):
                 src=desk.tasks.load(req['id'])
                 g=board.load(desk.folder)
-                new_tree=tasks.branch(src,g,catalog.stamp(),node_id=req.get('node',''),message=req.get('message',''),
-                                      target=req.get('target',''),backup=bool(req.get('backup')),label=req.get('label',''))
+                if op == 'org_rerun' or req.get('org_rerun') is True:
+                    new_tree = org_advisor.rerun(src, g, catalog.stamp(), req)
+                else:
+                    new_tree=tasks.branch(src,g,catalog.stamp(),node_id=req.get('node',''),message=req.get('message',''),
+                                          target=req.get('target',''),backup=bool(req.get('backup')),label=req.get('label',''))
                 dest=new_tree['nodes'][0]['target']
                 tl=[(dest,'main','branched','自任务 '+src['id'][:8]+' 创建分支'+(('：'+new_tree['branch_label']) if new_tree['branch_label'] else ''),src['id'])]
                 self.start(desk,{},new_tree,timeline=tl)
@@ -613,6 +677,17 @@ class Hub:
                 return {}
             if op=='metrics':
                 return metrics.summarize(desk.tasks,board.load(desk.folder),catalog.view())
+            if op in ('org_advisor', 'org_proposal'):
+                report = org_advisor.report(desk, req.get('limit', 20))
+                return report if op == 'org_advisor' else report['proposal']
+            if op == 'org_versions':
+                return org_advisor.versions(desk.tasks, req.get('limit', 20))
+            if op == 'org_apply':
+                require(not desk.busy and not any(j.desk is desk and not j.finished for j in self.jobs.values())
+                        and not any(c == key for c, _ in self.memory_running), '任务或记忆整理仍在运行')
+                return org_advisor.apply(desk, req, {s['target'] for s in self.timers if s['canvas'] == key})
+            if op == 'org_compare':
+                return metrics.compare_tasks(desk.tasks, req.get('before'), req.get('after'))
             if op=='org_diff':
                 t=desk.tasks.load(req['id'])
                 g=board.load(desk.folder)
@@ -730,6 +805,8 @@ class Hub:
                         dst = nd.get("target", "")
                         if not ((src == view_id and dst in peers_set) or (dst == view_id and src in peers_set)):
                             continue
+                        if nd.get('coordinator'):
+                            continue
                         msg = str(nd.get("message") or "").strip()
                         if not msg or (tid, src, dst, msg) in seen_keys:
                             continue
@@ -741,7 +818,7 @@ class Hub:
                         appr = (tr.get("approval") or {}).get("title", "") if (is_cur and tr.get("approval")) else ""
                         err = tr.get("error", "") if (is_cur and state in ("失败", "已中断", "超时")) else nd.get("error", "")
                         rows.append(dict(
-                            task_id=tid, source=src, target=dst,
+                            task_id=tid, source=src, target=dst, node_id=nd['id'], communication=nd.get('communication'),
                             sender=room_map.get(src, src), name=room_map.get(dst, dst),
                             user=msg, answer=ans, approval=appr, error=err,
                             result=done_out, status=state,
@@ -750,7 +827,7 @@ class Hub:
                             timestamp=base_ts + idx,
                         ))
                 rows.sort(key=lambda r: float(r.get("timestamp") or 0))
-                return {"rows": rows[-200:]}
+                return {"rows": communications.decorate(desk.tasks, rows[-200:])}
             if op=="activity":
                 require(any(r["id"]==req["target"] for r in board.load(desk.folder)["rooms"]), "房间不存在")
                 logs=[]
@@ -911,6 +988,8 @@ class Hub:
                 return graph
             if op=="save_board":
                 require(not any(j.desk is desk and not j.finished for j in self.jobs.values()),"任务期间请勿更改画布")
+            if op=="knowledge":
+                return memories.manage(desk, board.load(desk.folder), req)
             if op=="notes":
                 graph = board.load(desk.folder)
                 room = next((r for r in graph["rooms"] if r["id"]==req["target"]), None)
@@ -932,13 +1011,14 @@ class Hub:
                         require(isinstance(pm, str) and len(pm) <= 8000, "个性记忆长度不能超过 8000 字")
                         kwargs["persona"] = pm
                     desk.save_memories(target, **kwargs)
-                eff = memories.effective(desk, room)
+                eff = memories.sync_room(desk, room)
                 return {"text": desk.notes(target), "work": eff["work"], "persona": eff["persona"],
                         "job": memories.get_job(desk.tasks, target)}
         if op in ("probe","models"):
             return catalog.probe(req)
         require(op in ("history","get","list","delete","save_board"),"未知操作")
-        return desk.request(req)
+        data = desk.request(req)
+        return communications.decorate(desk.tasks, data) if op == 'history' else data
 
     @staticmethod
     def schedule_scope(desk, g, target):
@@ -1030,5 +1110,9 @@ class Hub:
             for job in list(self.jobs.values()):
                 job.closing.set()
                 job.cancel.set()
+            # 尚未出队的任务也走取消检查点，重启后显示已中断。
+            for lane, job in self.waiting_jobs:
+                self.pool.submit(self._run_job, lane, job)
+            self.waiting_jobs.clear()
         self.pool.shutdown(wait=True)
         self.meeting_pool.shutdown(wait=True)

@@ -66,18 +66,60 @@ function renderReader(doc,title,source){
   }
   flush()
  }
+ function structured(){
+  if(/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(source)){
+   bar.replaceChildren(bar.firstChild);
+   const img=make('img');img.src=source;img.alt=title;let scale=100;
+   for(const delta of [-25,25]){const b=make('button',delta<0?'缩小':'放大');b.onclick=()=>{scale=Math.max(25,Math.min(500,scale+delta));img.style.width=scale+'%'};bar.append(b)}
+   img.style.width='100%';body.append(img);return
+  }
+  if(/\.json$/i.test(title)){
+   try{
+    const root=JSON.parse(source);
+    function branch(key,value){
+     if(!value||typeof value!=='object')return make('div',key+JSON.stringify(value));
+     const d=make('details');d.style.marginLeft='1em';d.append(make('summary',key+(Array.isArray(value)?'数组':'对象')+' · '+Object.keys(value).length));
+     d.ontoggle=()=>{if(d.open&&d.children.length===1)for(const [k,v] of Object.entries(value))d.append(branch(k+' : ',v))};return d
+    }
+    const tree=branch('',root);tree.open=true;body.append(tree);
+    const pretty=make('details');pretty.append(make('summary','格式化'),make('pre',JSON.stringify(root,null,2)));body.append(pretty)
+   }catch(e){body.append(make('p','JSON 校验失败：'+e.message))}return
+  }
+  if(/\.[ct]sv$/i.test(title)){
+   const sep=/\.tsv$/i.test(title)||source.split('\n',1)[0].includes('\t')?'\t':',';
+   const rows=[];let row=[],cell='',quoted=false;
+   for(let i=0;i<source.length;i++){
+    const c=source[i];if(c==='"'){if(quoted&&source[i+1]==='"'){cell+='"';i++}else quoted=!quoted}
+    else if(!quoted&&c===sep){row.push(cell);cell=''}
+    else if(!quoted&&c==='\n'){row.push(cell.replace(/\r$/,''));rows.push(row);row=[];cell=''}else cell+=c
+   }
+   if(cell||row.length)rows.push([...row,cell]);
+   const head=rows.shift()||[],table=make('table'),section=make('section'),tr=make('tr'),data=make('tbody'),filters=[];
+   section.style.maxHeight='74vh';section.append(table);table.append(tr,data);body.append(section);
+   function refresh(){data.replaceChildren();for(const values of rows){if(filters.some((f,i)=>!(values[i]||'').includes(f.value)))continue;const r=make('tr');for(const v of values)r.append(make('td',v));data.append(r)}}
+   head.forEach((h,i)=>{const th=make('th'),b=make('button',h+' ↕'),f=make('input');let dir=1;th.style.cssText='position:sticky;top:0';f.placeholder='筛选';f.oninput=refresh;filters.push(f);b.onclick=()=>{rows.sort((a,b)=>dir*(a[i]||'').localeCompare(b[i]||'','zh',{numeric:true}));dir*=-1;refresh()};th.append(b,f);tr.append(th)});refresh();return
+  }
+  if(/\.(code|py|js|ts|kt|java|css|html|xml|yaml|toml|sql|cpp|c|go|rs)$/i.test(title)){
+   const code=make('pre');source.split('\n').forEach((line,i)=>{const n=make('span',String(i+1).padStart(5)+' │ ');n.style.color='#789388';code.append(n);line.split(/\b(def|class|function|return|if|else|for|while|const|let|var|import|from|async|await|try|except|true|false|null|None|fun|val)\b/g).forEach((v,j)=>{if(j%2){const k=make('b',v);k.style.color='#8545ab';code.append(k)}else code.append(v)});code.append('\n')});body.append(code);return
+  }
+  parse()
+ }
  const offsets=[0,0];let mode=-1;
  function show(index){
   if(index===mode)return;
   if(mode>=0)offsets[mode]=doc.documentElement.scrollTop;
   mode=index;body.replaceChildren();
   preview.setAttribute('aria-pressed',String(!index));raw.setAttribute('aria-pressed',String(!!index));
-  if(index){const pre=make('pre',source);pre.className='raw';body.append(pre)}else parse();
+  if(index){const pre=make('pre',source);pre.className='raw';body.append(pre)}else structured();
   doc.documentElement.scrollTop=offsets[index]
  }
  preview.onclick=()=>show(0);raw.onclick=()=>show(1);show(0)
 }
 
+function openAttachment(file){
+ if(['image/png','image/jpeg','image/webp'].includes(file.type))openReader(file.name,'data:'+file.type+';base64,'+file.data,true);
+ else openReader(file.name,new TextDecoder().decode(Uint8Array.from(atob(file.data),c=>c.charCodeAt(0))))
+}
 function openReader(title,source,fallback=false){
  if(typeof source!=='string')return;
  if(desktop&&!fallback&&source.length<700000){

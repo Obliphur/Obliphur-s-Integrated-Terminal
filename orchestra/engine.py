@@ -79,7 +79,8 @@ def command(provider, agent, sid, model="", profile=None, bridge=True, channel=N
 
 def turn(chat, message, folder, ctx=None):
     from . import protocol
-    ctx = ctx or {}
+    if ctx is None:
+        ctx = {}
     provider, agent = chat["provider"], chat["agent"]
     history, sid = chat["history"], chat.get("sid", "")
     native_dir = None
@@ -121,6 +122,7 @@ def turn(chat, message, folder, ctx=None):
                   json.dumps([[t.get("sender", ""), t["user"], t.get("document",""), t.get("answer") or t.get("result", "")]
                               for t in history], ensure_ascii=False) +
                   "\n本轮用户消息：\n" + message)
+    ctx['meter_prompt'] = prompt
     images = ctx.get("images", [])
     if provider in ("api", "agy"):
         import ai_assist as ai
@@ -139,6 +141,7 @@ def turn(chat, message, folder, ctx=None):
                 content.extend(ai.image_content(cfg, data, mime, "")[:-1])
             content.append({"text": prompt} if cfg["protocol"] == "gemini" else {"type": "text", "text": prompt})
         # API 使用本地历史，订阅客户端由 OIT 维护自己的续接标识。
+        cfg['_usage_sink'] = ctx['usage_events'] = []
         try:
             answer = ai.chat_messages(cfg, "使用中文，按本轮通信协议输出。",
                                       [{"role": "user", "content": content}], timeout=timeout,
@@ -150,6 +153,8 @@ def turn(chat, message, folder, ctx=None):
             answer = ai.chat_messages(cfg, "仅返回本轮约定的 JSON。",
                                       [{"role":"user", "content":content}], timeout=timeout,
                                       on_delta=ctx.get("delta"))
+        if ctx['usage_events']:
+            ctx['usage'] = ctx['usage_events'][-1]
         return answer, "", "API" if provider == "api" else "Antigravity"
     if native_dir:
         cwd = native_dir
@@ -184,15 +189,24 @@ def turn(chat, message, folder, ctx=None):
                             capture_output=True, encoding="utf-8", errors="replace", timeout=timeout,
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         requested = (channel/"action.json").read_text("utf8") if channel and (channel/"action.json").exists() else ""
+    if provider == "codex":
+        _, texts, new_id, ctx['usage'], error = _parse_codex_events(proc.stdout)
+    else:
+        try:
+            data = json.loads(proc.stdout.strip() or "{}")
+        except ValueError:
+            if not proc.returncode:
+                raise
+            data = {}
+        if isinstance(data, dict):
+            ctx['usage'] = data.get('usage') or data.get('usageMetadata') or {}
     if proc.returncode:
         raise ValueError((proc.stderr or proc.stdout or "调用失败，请检查登录状态。")[-500:])
     if provider == "codex":
-        _, texts, new_id, _, error = _parse_codex_events(proc.stdout)
         if error or not texts:
             raise ValueError(error or "没有收到 Codex 回复")
         answer = texts[-1]
     else:
-        data = json.loads(proc.stdout.strip() or "{}")
         answer, new_id = data.get("result"), data.get("session_id")
         if data.get("is_error") or not answer:
             raise ValueError(str(answer or "没有收到 Claude 回复")[:500])

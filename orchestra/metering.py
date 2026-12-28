@@ -1,0 +1,61 @@
+"""按次计量，缓存命中包含在输入内；单价为每百万 Token 的美元数。"""
+from math import ceil
+from ai_assist.usage_log import parse_usage
+from .board import require
+
+DEFAULTS = dict(budget_tokens=0, budget_cost=0., budget_policy='warn', priority='normal')
+PRICES = dict(input_price=1., output_price=3., cached_price=.25)
+EMPTY = dict(in_tokens=0, out_tokens=0, cached_tokens=0, total_tokens=0, cost_est=0., estimated_turns=0, estimated=False)
+
+
+def settings(req, graph):
+    s = {k: req.get(k, graph.get(k, v)) for k, v in DEFAULTS.items()}
+    require(type(s['budget_tokens']) is int and 0 <= s['budget_tokens'] <= 2**53-1, 'Token 预算无效')
+    require(type(s['budget_cost']) in (int, float) and 0 <= s['budget_cost'] <= 1e12, '费用预算无效')
+    require(s['budget_policy'] in ('warn', 'pause', 'downgrade'), '预算策略无效')
+    require(s['priority'] in ('high', 'normal', 'background'), '任务优先级无效')
+    return s
+
+
+def public(tree):
+    return {k: tree.get(k, v) for k, v in dict(DEFAULTS, **EMPTY, budget_warning='').items()}
+
+
+def exceeded(t):
+    return bool((t.get('budget_tokens') and t.get('total_tokens', 0) >= t['budget_tokens']) or
+                (t.get('budget_cost') and t.get('cost_est', 0) >= t['budget_cost']))
+
+
+def estimate(text):
+    return ceil(sum(1 if ch.isascii() else 4 for ch in text) / 4)
+
+
+def measure(ctx, message, raw, rates, failed=False):
+    events = ctx.get('usage_events', [])
+    if len(events) > 1:
+        parts = [measure(dict(usage=u), message, raw, rates, failed) for u in events]
+        return (*[sum(column) for column in list(zip(*parts))[:4]], any(p[4] for p in parts))
+    u = (events[0] if events else ctx.get('usage')) or {}
+    if not isinstance(u, dict):
+        u = {}
+    stats = parse_usage(u)
+    i, o = stats['input_tokens'], stats['output_tokens']
+    c = stats['cached_tokens'] or u.get('cached_tokens') or u.get('cached_input_tokens') or 0
+    missing_i = not any(type(u.get(k)) is int for k in ('input_tokens', 'prompt_tokens', 'promptTokenCount'))
+    missing_o = not any(type(u.get(k)) is int for k in ('output_tokens', 'completion_tokens', 'candidatesTokenCount'))
+    if missing_i and not failed:
+        i = estimate(ctx.get('meter_prompt', message))
+    if missing_o and not failed:
+        o = estimate(raw or '')
+    c = min(i, max(0, c)) if type(c) is int else 0
+    price = {**PRICES, **rates}
+    cost = ((i-c)*price['input_price'] + c*price['cached_price'] + o*price['output_price']) / 1e6
+    return i, o, c, cost, (missing_i or missing_o) and not failed
+
+
+def add(row, i, o, c, cost, estimated):
+    for k, v in zip(('in_tokens', 'out_tokens', 'cached_tokens', 'estimated_turns'), (i, o, c, int(estimated))):
+        row[k] = row.get(k, 0) + v
+    row['total_tokens'] = row['in_tokens'] + row['out_tokens']
+    row['cost_est'] = round(row.get('cost_est', 0.) + cost, 12)
+    row['estimated'] = bool(row['estimated_turns'])

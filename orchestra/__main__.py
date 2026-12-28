@@ -217,6 +217,9 @@ class Handler(BaseHTTPRequestHandler):
             "/board.css": ("board.css", "text/css"),
             "/board.js": ("board.js", "text/javascript"),
             "/studio.js": ("studio.js", "text/javascript"),
+            "/files.css": ("files.css", "text/css"),
+            **{f"/{name}.js": (f"{name}.js", "text/javascript")
+               for name in ("resources", "files", "knowledge", "advisor")},
             "/reader.js": ("reader.js", "text/javascript"),
             "/areas.js": ("areas.js", "text/javascript"),
         }

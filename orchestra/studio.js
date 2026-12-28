@@ -295,12 +295,16 @@ $('probe').onclick=async()=>{
 $('discover').onclick=async()=>{
  try{const {models}=await api('models',{ref:profileId});$('models').replaceChildren(...models.map(m=>new Option(m,m)));$('model').focus();notify('已读取 '+models.length+' 个模型')}catch(e){fail(e)}
 };
-function rich(parent,text){
+function rich(parent,text,roomId=''){
+ const filePattern=/(^|[\s(（：，])((?:D\d+\/)?[\p{L}\d_-][\p{L}\d_./-]*\.(?:txt|md|csv|tsv|json|py|js|css|html|kt|log|yaml|toml|png|jpe?g|webp))(?![\w])/giu;
  for(const [i,part] of text.split(/[\x60]{3}/).entries()){
   if(i%2){parent.append(el('pre',part));continue}
   for(const token of part.split(/(\*\*[^*\n]+\*\*|\x60[^\x60]+\x60|\$[^$\n]+\$)/)){
    if(token.startsWith('**'))parent.append(el('strong',token.slice(2,-2)));
-   else if(token.startsWith('\x60'))parent.append(el('code',token.slice(1,-1)));
+   else if(token.startsWith('\x60')){
+    const inline=token.slice(1,-1),match=inline.match(filePattern);
+    if(match?.[0]===inline)rich(parent,inline,roomId);else parent.append(el('code',inline))
+   }
    else if(token.startsWith('$')&&token.endsWith('$')){
     const math=el('span','','formula');
     for(const t of token.slice(1,-1).split(/([_^](?:\{[^}]*\}|\w))/)){
@@ -308,7 +312,19 @@ function rich(parent,text){
      else math.append(document.createTextNode(t))
     }
     parent.append(math)
-   }else parent.append(document.createTextNode(token))
+   }else{
+    let last=0;
+    for(const m of token.matchAll(filePattern)){
+     const start=m.index+(m[1]||'').length;
+     if(start>last)parent.append(document.createTextNode(token.slice(last,start)));
+
+     const full=m[2],parts=full.match(/^(D\d+)\/(.+)$/);
+     if(roomId&&typeof openWorkspaceFile==='function')parent.append(button(full,()=>openWorkspaceFile({room:roomId,folder:parts?.[1]||'',path:parts?.[2]||full}),'fileChip'));
+     else parent.append(full);
+     last=start+full.length;
+    }
+    parent.append(document.createTextNode(token.slice(last)));
+   }
   }
  }
 }
@@ -328,9 +344,9 @@ function openPanel(id){
   find('.targets b').textContent='查看对话';
   find('.compose').hidden=true
  }
- let sequence=0,pinned=false,first=true,reset=false,task='',criterion='',chosen=new Set(),files=[],offset,pendingMsgs=new Map();
+ let sequence=0,pinned=false,first=true,reset=false,task='',criterion='',budget={},chosen=new Set(),files=[],offset,pendingMsgs=new Map();
  let sending=false;
- const route=target=>({source:id,target,revision:board.revision,task,native_task:[...jobs].reverse().find(j=>j.source===id&&j.target===target&&j.task===task)?.id||''});
+ const route=target=>({source:id,target,revision:board.revision,task,native_task:[...jobs].reverse().find(j=>j.source===id&&(j.target===target||j.batch_targets?.includes(target))&&j.task===task)?.id||''});
  function raise(){node.style.zIndex=(pinned?10000:0)+ ++front}
  const shift=windows.size*28;
  place(node,node.offsetLeft+shift,node.offsetTop+shift);raise();
@@ -373,20 +389,19 @@ function openPanel(id){
  function contents(){
   find('.files').replaceChildren(...files.map((f,i)=>{
    const chip=el('span','','fileChip');
-   if(/\.md$/i.test(f.name)){
-    chip.append(button(f.name,()=>openReader(f.name,new TextDecoder().decode(Uint8Array.from(atob(f.data),c=>c.charCodeAt(0))))))
-   }else chip.append(el('span',f.name));
+   chip.append(button(f.name,()=>openAttachment(f)));
+   if(f.relay)chip.append(el('span',' → '+(room(f.relay.to)?.name||'不可用')));
    const remove=button('×',()=>{files.splice(i,1);contents()});remove.title='移除附件';chip.append(remove);return chip
   }))
  }
- async function addFiles(list){
+ async function addFiles(list,relay=null){
   if(readonly)return;
   try{
    if(files.length+list.length>12||[...files,...list].reduce((n,f)=>n+f.size,0)>11000000)throw Error('最多 12 个文件，合计 11 MB');
    for(const f of list){
-    if(!['image/png','image/jpeg','image/webp'].includes(f.type)&&(f.size>100000||!/\.(txt|md|csv|json|py|js|kt|html|css|xml|log|yaml|toml)$/i.test(f.name)))throw Error('仅支持图片或 100 KB 以内的文本文件');
+    if(!['image/png','image/jpeg','image/webp'].includes(f.type)&&(f.size>=100000||!/\.(txt|md|csv|tsv|json|py|js|kt|html|css|xml|log|yaml|toml)$/i.test(f.name)))throw Error('仅支持图片或 100 KB 以内的文本文件');
     const data=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result.split(',')[1]);reader.onerror=reject;reader.readAsDataURL(f)});
-    files.push({name:f.webkitRelativePath||f.name,type:f.type,size:f.size,data});contents()
+    files.push({name:f.webkitRelativePath||f.name,type:f.type,size:f.size,data,relay});contents()
    }
   }catch(e){fail(e)}
  }
@@ -416,11 +431,17 @@ function openPanel(id){
    const saved=rows.flat();
    const seenIds=new Set(saved.map(t=>t.task_id).filter(Boolean));
    for(const [k,v] of pendingMsgs){
-    if(seenIds.has(k)||jobs.some(j=>j.id===k))pendingMsgs.delete(k);
+    if(seenIds.has(v.task_id)||jobs.some(j=>j.id===v.task_id))pendingMsgs.delete(k);
     else if(Date.now()-v.timestamp>60000)pendingMsgs.delete(k);
    }
    const extras=[];
    for(const j of jobs){
+    if(j.batch_targets?.length){
+     if(!j.finished&&j.source===id&&(j.task||'')===task)for(const target of j.batch_targets){
+      if(chosen.has(target)&&!saved.some(t=>t.task_id===j.id&&t.target===target))extras.push({task_id:j.id,source:id,target,user:j.message,sender:'main',name:room(target)?.name||target,timestamp:j.created*1000,status:j.status,inFlight:!j.done,communication:j.receipts?.[target]})
+     }
+     continue
+    }
     if(j.finished||j.source!==id||!chosen.has(j.target)||(j.task||'')!==task||seenIds.has(j.id))continue;
     seenIds.add(j.id);
     const ts=j.created?j.created*1000:Date.now();
@@ -430,7 +451,7 @@ function openPanel(id){
      task_id:j.id,source:id,target:j.target,user,sender:room(id)?.name||id,name:room(j.target)?.name||j.target,
      timestamp:ts,status:j.status,confirmation:!!j.confirmation,answer:j.question||'',
      approval:j.approval?.title||'',error:j.error||'',result:j.done&&j.result?j.result:'',
-     preview:j.preview||'',inFlight:!j.done
+     preview:j.preview||'',inFlight:!j.done,communication:j.receipts?.[j.target]
     });
    }
    for(const [k,v] of pendingMsgs){
@@ -474,6 +495,8 @@ function openPanel(id){
    b.title=(p?.name||'未绑定')+' · '+policies[policy];b.setAttribute('aria-pressed',String(on));area.append(b)
   }
   if(!targets.length)area.textContent='没有直连的接收房间';
+  act('batch').hidden=chosen.size<2;
+  if(chosen.size<2)act('required').checked=false;
   clear.disabled=sending||chosen.size!==1;clear.title=chosen.size===1?'清空当前会话':'请先选择一个房间';
   send.disabled=sending||!chosen.size||paused;send.textContent=chosen.size>1?'发送 × '+chosen.size:'发送 ↑';
   history()
@@ -482,6 +505,7 @@ function openPanel(id){
  act('ctx').onclick=e=>{
   const actions=[['任务编号 · '+(task||'默认'),async()=>{const next=await uiPrompt('设置任务编号',task,{title:'任务编号',maxLength:100});if(next!==null){task=next.trim().slice(0,100);refresh()}}],
    ['验收条件'+(criterion?' · 已设置':''),async()=>{const next=await uiPrompt('填写验收条件（留空取消）',criterion,{title:'验收条件',maxLength:2000});if(next!==null)criterion=next.trim().slice(0,2000)}],
+   ['本次预算与优先级'+(Object.keys(budget).length?' · 已设置':''),()=>editTaskResources(budget,value=>budget=value)],
    [reset?'撤销重建':'下次重建上下文',()=>{reset=!reset;act('ctx').textContent=reset?'待重建':'上下文'}]];
   if(chosen.size===1){
    const target=[...chosen][0];
@@ -496,8 +520,13 @@ function openPanel(id){
   if(readonly||sending||paused)return;
   const draft=input.value,attached=files.slice();
   const message=input.value.trim()||(files.length?'请查看附件':'');if(!message||!chosen.size||saving)return;
-  const ids=[...chosen];
-  if(files.length&&ids.some(k=>profile(room(k).profile)?.provider!=='demo')&&!await uiConfirm('将 '+files.length+' 个附件交给 '+ids.map(k=>room(k).name).join('、')+' 处理？',{title:'发送附件',ok:'确认发送'}))return;
+  const ids=[...chosen],relay=attached.find(f=>f.relay)?.relay;
+  if(relay){
+   if(ids.length!==1||ids[0]!==relay.via||!attached.every(f=>f.relay?.to===relay.to&&f.relay?.via===relay.via)||kind.value==='notice'||!relationAllowed(relay.via,relay.to,'delegate')){
+    notify('转交附件须单独发给原主管，不能混发或仅通知');return
+   }
+   if(!await uiConfirm('将 '+attached.length+' 个附件经「'+room(relay.via).name+'」转交给「'+room(relay.to).name+'」？',{title:'发送任务附件',ok:'确认转交'}))return
+  }else if(files.length&&ids.some(k=>profile(room(k).profile)?.provider!=='demo')&&!await uiConfirm('将 '+files.length+' 个附件交给 '+ids.map(k=>room(k).name).join('、')+' 处理？',{title:'发送附件',ok:'确认发送'}))return;
   sending=send.disabled=true;
   const temps=ids.map(target=>{
    const key='tmp_'+uid();
@@ -505,23 +534,18 @@ function openPanel(id){
    return key
   });
   history();
-  const results=await Promise.allSettled(ids.map(target=>api('queue',{...route(target),message,files:attached,kind:kind.value,reset,criterion})));
-  sending=false;
-  temps.forEach((tmpKey,i)=>{
-   pendingMsgs.delete(tmpKey);
-   if(results[i].status==='fulfilled'&&results[i].value?.id){
-    const qid=results[i].value.id;
-    pendingMsgs.set(qid,{task_id:qid,source:id,target:ids[i],user:message,sender:room(id)?.name||id,name:room(ids[i])?.name||ids[i],timestamp:Date.now(),status:'排队中',inFlight:true})
-   }
-  });
-  const failed=ids.filter((v,i)=>results[i].status==='rejected');
-  if(failed.length){chosen=new Set(failed);fail(results.find(r=>r.status==='rejected').reason)}
-  else{if(input.value===draft)input.value='';files=files.filter(f=>!attached.includes(f));contents();reset=false;act('ctx').textContent='上下文';kind.value='normal'}
+  try{
+   const batch=ids.length>1?{batch_targets:ids,required_rooms:act('required').checked?ids:[]}:{};
+   const {id:qid}=await api('queue',{...route(ids[0]),...batch,message,files:attached.map(({relay,...file})=>file),attachment_target:relay?.to,kind:kind.value,reset,criterion,...budget});
+   temps.forEach(k=>{if(pendingMsgs.has(k))pendingMsgs.get(k).task_id=qid});
+   if(input.value===draft)input.value='';files=files.filter(f=>!attached.includes(f));contents();reset=false;budget={};act('ctx').textContent='上下文';kind.value='normal'
+  }catch(e){temps.forEach(k=>pendingMsgs.delete(k));fail(e)}finally{sending=false}
   refresh();if(!node.hidden)input.focus();poll()
  };
  input.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();send.click()}};
  const applyDraft=draft=>{
   if(readonly)return;
+  if(draft.drop)kind.value='normal';
   if(draft.target&&room(draft.target)&&usable(room(draft.target))&&relationAllowed(id,draft.target,'send'))chosen=new Set([draft.target]);
   if(draft.criterion)criterion=String(draft.criterion).slice(0,2000);
   if(draft.message)input.value=String(draft.message).slice(0,24000);
@@ -529,19 +553,19 @@ function openPanel(id){
  };
  const watch=readonly
   ?(j=>j.source===id||j.target===id||j.active===id||(j.active_rooms||[]).includes(id))
-  :(j=>chosen.has(j.target)&&j.source===id);
+  :(j=>j.source===id&&(chosen.has(j.target)||j.batch_targets?.some(k=>chosen.has(k))));
  function clearLocalHistory(){
   sequence++;pendingMsgs.clear();reset=false;act('ctx').textContent='上下文';
   feed.replaceChildren();
   if(!node.hidden)history()
  }
- windows.set(id,{node,refresh,history,input,raise,applyDraft,watch,readonly,close,clearLocalHistory});refresh();if(!readonly)input.focus()
+ windows.set(id,{node,refresh,history,input,raise,applyDraft,watch,readonly,close,clearLocalHistory,addFiles});refresh();if(!readonly)input.focus()
 }
 
 const STATE_PRIORITY={idle:0,thinking:1,tool:2,dispatching:3,waiting_sub:4,review:5,waiting_user:6,error:7};
 const STATE_CLASS={thinking:'state-thinking',tool:'state-tool',dispatching:'state-dispatching',waiting_sub:'state-waiting-sub',review:'state-review',waiting_user:'state-waiting-user',error:'state-error'};
 const STATE_TITLE={idle:'空闲',thinking:'思考中',tool:'执行工具',dispatching:'下发任务',waiting_sub:'等待下属',review:'审核中',waiting_user:'等待用户',error:'异常'};
-let inspectedRoom='';
+let inspectedRoom='',inspectedNode=null;
 
 function getRoomLiveState(id){
  const r=room(id);
@@ -593,6 +617,26 @@ function renderInspector(){
 
  const secTask=el('div','','inspSec');
  secTask.append(el('b','当前任务与状态'),el('div',(st.task_title||'当前无在途任务')+(st.op?' · '+st.op:'')));
+ const job=jobs.find(j=>j.id===st.task_id);
+ // 旧版 jobs 只带根指令；仅在检视节点变化时补取一次，不随实时刷新或切换视角重拉。
+ const key=JSON.stringify([st.task_id,st.node_id]);
+ if(st.task_id&&st.node_id&&!st.instruction&&inspectedNode?.key!==key){
+  const pending=inspectedNode={key};
+  api('task_detail',{id:st.task_id}).then(({nodes})=>{
+   if(inspectedNode!==pending)return;
+   pending.message=nodes.find(n=>n.id===st.node_id)?.message;
+   if(inspectedRoom===r.id&&!officeObserver?.open)renderInspector()
+  }).catch(()=>{})
+ }
+ const instruction=st.instruction||(inspectedNode?.key===key&&inspectedNode.message)||(!st.node_id&&job?.message);
+ if(instruction){const detail=el('details','');detail.append(el('summary','节点指令'),el('div',instruction));detail.open=!!box.querySelector('details[open]');secTask.append(detail)}
+ const start=st.started_at||job?.created,count=st.calls??st.call_count??job?.calls,stats=[];
+ if(start){
+  const elapsed=Math.max(0,Math.floor(Date.now()/1000-start));
+  stats.push('已耗时 '+Math.floor(elapsed/60)+'分'+String(elapsed%60).padStart(2,'0')+'秒')
+ }
+ if(count!=null)stats.push('调用次数 '+count);
+ if(stats.length)secTask.append(el('div',stats.join(' · ')));
  if(st.error)secTask.append(el('div','异常：'+st.error,'danger'));
  body.push(secTask);
  if(st.waiting_targets?.length){
@@ -603,16 +647,18 @@ function renderInspector(){
  }else if(st.waiting_for?.length){
   const secW=el('div','','inspSec');secW.append(el('b','阻塞等待'),el('div',st.waiting_for.join('；')));body.push(secW)
  }
- if(st.recent_ops?.length){
+ const ops=st.recent_tools||st.recent_ops;
+ if(ops?.length){
   const secOps=el('div','','inspSec');secOps.append(el('b','最近操作'));
   const ul=el('ul','','inspList');
-  for(const op of [...st.recent_ops].reverse())ul.append(el('li',op));
+  for(const op of ops.slice(-5).reverse())ul.append(el('li',op));
   secOps.append(ul);body.push(secOps)
  }
  const foot=el('div','','bar');foot.style.marginTop='10px';
  foot.append(button('打开对话',()=>openPanel(r.id)));
  if(!r.portal)foot.append(button('查看办公室',()=>openOfficeRoom(r.id)));
  if(st.task_id)foot.append(button('任务详情',()=>taskDetail(st.task_id),'primary'));
+ if(st.kind==='waiting_user'&&(job?.approval||job?.question))addTaskActions(foot,job);
  body.push(foot);
  box.replaceChildren(...body)
 }
@@ -634,8 +680,9 @@ function openOfficeRoom(id){
  exit.title='退出观察（Esc）';
  name.setAttribute('aria-live','polite');
  stage.inert=true;
- let current=id,mode='iso';
- const toggle=button('平面图',()=>{mode=mode==='iso'?'plan':'iso';paint()},'watchMode');
+ const modeKey='watchMode-'+canvasId;
+ let current=id,mode=storage[modeKey]==='plan'?'plan':'iso';
+ const toggle=button('平面图',()=>{mode=mode==='iso'?'plan':'iso';storage[modeKey]=mode;saveView();paint()},'watchMode');
  const members=()=>board.rooms.filter(r=>!r.portal&&r.id!=='main');
  function step(direction){
   const list=members();if(!list.length)return;
@@ -657,7 +704,8 @@ function openOfficeRoom(id){
   count.textContent=i<0?'':(i+1)+' / '+list.length;
   prev.hidden=next.hidden=list.length < (i<0?1:2);
   state.textContent=(STATE_TITLE[st.kind]||'空闲')+(st.progress?' · '+st.progress:'');
-  state.title=st.op||'';
+  state.title=st.error||st.op||'';
+  state.dataset.kind=st.kind;
   clock.textContent=now.toTimeString().slice(0,5);
   toggle.textContent=mode==='iso'?'平面图':'剖面图';
   if(!window.OrchestraOffice){stage.textContent='办公室渲染组件未加载';return}
@@ -921,7 +969,7 @@ function navMenu(id,entries){
 $('newMenu').onclick=()=>navMenu('newMenu',[
  ['新建房间',()=>create()],[drawing?'取消绘制':'绘制工作区',toggleDrawing],
  ['AI 生成工作流',()=>openNewCanvas('ai')],['新建画布',()=>openNewCanvas()]]);
-$('settingsMenu').onclick=()=>navMenu('settingsMenu',[['配置管理',manage],['工作区管理',openAreas],['画布属性',()=>canvasPage('settings')]]);
+$('settingsMenu').onclick=()=>navMenu('settingsMenu',[['配置管理',manage],['工作区管理',openAreas],['画布属性',()=>canvasPage('settings')],[''],['工作区文件',()=>openWorkspace()],['共享记忆',()=>openKnowledge()]]);
 $('boards').onclick=()=>canvasPage();
 async function canvasPage(tab='list'){
  if(!board)return;
@@ -952,6 +1000,7 @@ async function canvasPage(tab='list'){
  if(tab==='settings'){
  const minutes=el('input','');minutes.type='number';minutes.min=1;minutes.max=1440;minutes.required=true;
  minutes.value=Math.max(1,Math.round((board.seconds||600)/60));
+ const resourceOptions=canvasResources();
  const lMin=el('label','任务总时长（分钟）');lMin.append(minutes);
  const nameInput=el('input','');nameInput.maxLength=40;nameInput.value=cur?.name||'';
  let theme=board.theme||'jade',bg=board.bg||'';
@@ -972,12 +1021,13 @@ async function canvasPage(tab='list'){
   const nextName=nameInput.value.trim();if(!nextName){notify('请填写画布名称');return}
   try{
    if(!minutes.reportValidity())return;
-   const res=await api('update_canvas',{name:nextName,theme,bg,seconds:Number(minutes.value)*60,revision:board.revision});
+   const options=resourceOptions.value();if(!options)return;
+   const res=await api('update_canvas',{...options,name:nextName,theme,bg,seconds:Number(minutes.value)*60,revision:board.revision});
    adoptBoard(res.board);notify('画布设置已保存');if(currentPage(body))$('tools').close()
   }catch(e){fail(e)}
  },'primary'));
  const lName=el('label','画布名称');lName.append(nameInput);
- body.append(lName,lMin,el('span','主题颜色'),dots,bgRow,saveRow);return
+ body.append(lName,lMin,el('span','主题颜色'),dots,bgRow,resourceOptions.panel,saveRow);return
  }
  const linkedIds=new Set(cur?.linked||[]);
  if(linkedIds.size){
@@ -1117,6 +1167,17 @@ async function taskAction(j,op,fields={}){
   await poll();notify(op==='cancel'?'已请求取消':'已提交续办')
  }catch(e){fail(e)}
 }
+function receiptBadge(c){
+ const names={delivered:'已送达',read:'已读取',executed:'已执行'};
+ const badge=el('span',names[c.status]||c.status,'tag draft');
+ badge.title=Object.keys(names).filter(k=>c[k+'_at']).map(k=>names[k]+' '+new Date(c[k+'_at']*1000).toLocaleString()).join('\n');
+ return badge
+}
+async function interjectTask(id,n){
+ const message=await uiPrompt('输入补充指示','',{title:'插话 · '+(room(n.target)?.name||n.target),maxLength:24000,ok:'发送'});
+ if(!message?.trim())return;
+ try{await api('interject',{id,target:n.target,node:n.id,message:message.trim()});notify('插话已送达');poll()}catch(e){fail(e)}
+}
 function addTaskActions(line,j){
  if(j.finished)return;
  if(j.approval)line.append(button('查看授权',()=>{deferred.delete(j.approval.id);poll()},'primary'));
@@ -1146,16 +1207,19 @@ function addTaskActions(line,j){
  line.append(button('取消',async()=>{if(await uiConfirm('取消整个任务及未完成的子任务？',{title:'取消任务',ok:'取消任务',danger:true}))return taskAction(j,'cancel')},'danger'))
 }
 const artStatusClass={'草稿':'draft','待审':'pending','已驳回':'rejected','已通过':'approved','已交付':'delivered'};
+function showFileHistory(taskId,rows){return fileHistoryPage(taskId,rows)}
 async function taskDetail(id){
  try{
   const body=dialog('任务详情'),bar=el('div','','bar');
-  const {nodes,runs,events,criterion,requirements,completion_report,state,artifacts=[],timeline=[],branches=[]}=await api('task_detail',{id});
+  const {nodes,runs,events,criterion,requirements,completion_report,state,artifacts=[],timeline=[],file_revisions=[],branches=[]}=await api('task_detail',{id});
   if(!currentPage(body))return;
   $('tools').querySelector('h2').textContent='任务 · '+(state.task||id.slice(0,8));
   bar.append(button('‹ 任务列表',()=>$('tasks').click()),el('b',state.status));
   if(!state.finished&&state.done)bar.append(button('组织调整',()=>openOrgAdjust(id,state)));
   bar.append(button('创建分支',()=>openBranchDialog(id,nodes,state)),button('围绕此任务开会',()=>openMeetings({task_id:id,topic:'讨论任务：'+(state.title||''),artifact_id:artifacts.at(-1)?.id||''})));
+  if(file_revisions.length)bar.append(button('文件历史',()=>showFileHistory(id,file_revisions),'chosen'));
   addTaskActions(bar,state);body.append(bar,el('h3',state.title||state.task||'任务'),el('div',(state.calls||0)+' 次调用','planMeta'));
+  taskUsage(body,state);
   if(completion_report&&!completion_report.ok){
    const box=el('div','','planWarn');
    box.append(el('b','完工核对：'+completion_report.status));
@@ -1191,6 +1255,10 @@ async function taskDetail(id){
    d.style.marginLeft=Math.min(6,level)*18+'px';
    const head=el('div','','bar');
    head.append(el('b',(room(n.target)?.name||n.target)+' · '+n.state+' · '+n.calls+' 次调用'));
+   if(n.communication)head.append(receiptBadge(n.communication));
+   if(!state.done&&!n.coordinator&&['执行中','等待子任务','等待并行子任务'].includes(n.state)&&n.action!=='notice'&&!room(n.target)?.portal)head.append(button('插话',()=>interjectTask(id,n)));
+   if(n.coordinator)head.append(el('span','协同批次 ×'+state.batch_targets.length,'tag draft'));
+   if(n.recipient&&state.required_rooms.includes(n.target))head.append(el('span','必选','tag pending'));
    if(n.alias)head.append(el('span','步骤 '+n.alias,'tag draft'));
    if(n.live_op)head.append(el('span',n.live_op,'tag pending'));
    if(n.waiting_batch?.length)head.append(el('span','并行汇总 ×'+n.waiting_batch.length,'tag pending'));
@@ -1206,7 +1274,7 @@ async function taskDetail(id){
     const card=el('div','','job artCard'),top=el('div','','bar');
     const title=el('b',`${a.name} · v${a.version}（${a.kind}）`);
     const badge=el('span',a.status,'tag '+(artStatusClass[a.status]||'draft'));
-    top.append(title,badge,button('新窗口阅读',()=>openReader(a.name,a.content),'readDoc'));
+    top.append(title,badge,button('新窗口阅读',()=>openReader(a.kind==='code'&&!a.name.includes('.')?a.name+'.code':a.name,a.content),'readDoc'));
     card.append(top,el('div',`产出：${room(a.room)?.name||a.room}`+(a.reviewer?`　|　审查：${room(a.reviewer)?.name||a.reviewer}`:''),'planMeta'));
     if(a.review_notes)card.append(el('div','审查意见：'+a.review_notes,'planMeta'));
     const det=el('details','');det.append(el('summary','查看内容（'+a.content.length+' 字）'),el('pre',a.content));
@@ -1257,7 +1325,7 @@ async function taskDetail(id){
    const box=el('div','','tlBox');
    for(const ev of timeline){
     const row=el('div','','tlRow');
-    row.append(el('small',new Date(ev.stamp*1000).toLocaleTimeString()),el('b',ev.actor||room(ev.room)?.name||ev.room),el('span',ev.kind,'tag draft'),el('span',ev.summary));
+    row.append(el('small',new Date(ev.stamp*1000).toLocaleTimeString()),el('b',ev.actor||room(ev.room)?.name||ev.room),el('span',({delivered:'已送达',read:'已读取',executed:'已执行',follow_up:'追加要求',progress_report:'进度汇报',broadcast_down:'广播',interject_queued:'插话',circuit_open:'通信熔断',escalate:'升级'})[ev.kind]||ev.kind,'tag draft'),el('span',ev.summary));
     box.append(row)
    }
    body.append(box)
@@ -1424,7 +1492,7 @@ async function openMetrics(){
   ]){
    const c=el('div','','metricCard');c.append(el('small',k),el('strong',String(v)));cards.append(c)
   }
-  body.append(cards,el('h3','配置表现评价'));
+  body.append(cards,usageLedger(data),button('组织诊断',()=>openAdvisor()),el('h3','配置表现评价'));
   const pt=el('table','','metricTable'),ph=el('tr','');
   for(const h of ['配置','调用','节点','均耗','成功率','通过率','监督','提示'])ph.append(el('th',h));
   pt.append(ph);

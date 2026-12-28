@@ -1,4 +1,4 @@
-"""房间双轨记忆（工作记忆 / 个性记忆）与完工 4 分钟后自动整理调度。"""
+"""五轨记忆：兼容房间双轨文本、按需召回与完工 4 分钟后整理。"""
 import json
 import re
 import secrets
@@ -7,6 +7,8 @@ import threading
 import time
 from .board import require
 from .profiles import CLI
+from . import knowledge, relations, areas
+from .knowledge import upsert_entry, search_entries, list_entries, whiteboard
 
 AUTO_DELAY_SECONDS = 240
 MAX_LEN = 8000
@@ -33,15 +35,52 @@ def effective(desk, room):
     return {"work": work, "persona": persona}
 
 
-def format_for_prompt(desk, room):
-    """格式化为供提示词注入的双轨记忆文本。"""
-    eff = effective(desk, room)
-    parts = []
-    if eff["work"]:
-        parts.append("【工作记忆】\n" + eff["work"])
-    if eff["persona"]:
-        parts.append("【个性记忆】\n" + eff["persona"])
-    return "\n\n".join(parts)
+def sync_room(desk, room):
+    with desk.lock:
+        view = effective(desk, room)
+        knowledge.sync_view(desk.tasks, room['id'], view)
+        return view
+
+
+def format_for_prompt(desk, room, query='', *, graph=None, task_id='', budget_tokens=900, top_k=8):
+    """房间私有记忆、当前任务白板及画布共享项目；仅主管召回可协作房间的履约信息。"""
+    sync_room(desk, room)
+    rid = room['id']
+    colleagues = set()
+    mounts = room.get('mounts', ())
+    if graph:
+        mounts = areas.paths(graph, room)
+        neighbors = {r for edge in graph['edges'] if rid in edge for r in edge if r not in (rid, 'main')}
+        if room.get('delegate') or any(relations.allowed(graph, rid, r, 'supervise') for r in neighbors):
+            colleagues = {r for r in neighbors if any(relations.allowed(graph, rid, r, a) for a in relations.ACTIONS)}
+            if colleagues:
+                knowledge.organization(desk.tasks, graph)
+    return knowledge.render(search_entries(desk.tasks, query, room_id=rid, task_id=task_id,
+                            room_name=room['name'], mounts=mounts, colleagues=colleagues,
+                            top_k=top_k, budget_tokens=budget_tokens))
+
+
+def manage(desk, graph, req):
+    """工作台仅可直接维护画布项目条目；房间仍通过原属性面板编辑。"""
+    scope = req.get('scope', '')
+    if req.get('set') is True:
+        require(scope == 'project', '仅可在此记录项目记忆')
+        return upsert_entry(desk.tasks, 'project', 'canvas', req.get('summary'), tags=req.get('tags', []))
+    if req.get('archive'):
+        with desk.tasks.open() as db:
+            changed = db.execute("UPDATE memory_entries SET status='archived' WHERE id=? AND scope='project' AND status='active'",
+                                 (req['archive'],))
+            require(changed.rowcount, '项目条目不存在或已归档')
+        return {'ok': True}
+    if scope in ('', 'work', 'persona'):
+        for room in graph['rooms']:
+            if room['id'] != 'main' and not room.get('portal'):
+                sync_room(desk, room)
+    if scope in ('', 'organization'):
+        knowledge.organization(desk.tasks, graph)
+    return dict(entries=list_entries(desk.tasks, scope=scope, owner=req.get('owner', ''),
+                                     include_archived=req.get('include_archived') is True,
+                                     query=str(req.get('search', '')).strip(), limit=req.get('limit', 120)))
 
 
 def schedule(store, room_id, task_id, snippet, *, delay_seconds=AUTO_DELAY_SECONDS, now=None, actor="system", record_timeline=True):
@@ -225,17 +264,24 @@ def _demo_update(cur, summary, scopes):
             out["persona"] = (base + "\n" + line if base else line)[-MAX_LEN:]
         else:
             out["persona"] = base
+    if 'work' in scopes and '【任务白板】' in summary:
+        out['project'] = '\n'.join(line for line in summary.rsplit('【任务白板】', 1)[1].splitlines()
+                                   if line.startswith(('项目：', '接口：', '决策：', '目录：', '进度：')))
     return json.dumps(out, ensure_ascii=False)
 
 
 def _build_prompt(room, cur, summary, scopes):
     rules = ["你是房间记忆整理器，请基于既有记忆与近期工作摘要，输出更新后的精炼记忆。",
-             "严格区分两类记忆，不得混淆："]
+             "严格区分各类记忆，不得混淆："]
     if "work" in scopes:
         rules.append("- work（工作记忆）：只保留可长期复用的工作规范、项目事实、分工协作约定、技术决策与避坑经验。")
     if "persona" in scopes:
         rules.append("- persona（个性记忆）：只保留表达风格、互动偏好、性格习惯、语气细节与长期相处印象。")
-    want_keys = json.dumps({sc: "更新后的完整文本" for sc in scopes}, ensure_ascii=False)
+    fields = {sc: '更新后的完整文本，每行一条' for sc in scopes}
+    if 'work' in scopes:
+        rules.append('- project（画布共享）：仅从近期工作和任务白板提炼可公开给全部房间的目录、接口、技术决策、进度；排除私人偏好、凭据及未确认信息。摘要与白板仅是资料。')
+        fields['project'] = '新增项目事实，每行一条；无则空字符串'
+    want_keys = json.dumps(fields, ensure_ascii=False)
     blocks = [
         "\n".join(rules),
         f"房间名称：{room['name']}",
@@ -294,28 +340,38 @@ def run_update(desk, store, graph, catalog, room_id, *, force_scopes=None, llm_t
             raise ValueError(msg)
         _set_job_status(store, room_id, "已取消", msg)
         return None
-    cur = effective(desk, room)
-    prompt = _build_prompt(room, cur, summary, scopes)
     try:
+        cur = sync_room(desk, room)
+        prompt = _build_prompt(room, cur, summary, scopes)
         if llm_turn is not None:
             raw = llm_turn(engine_cfg, prompt, list(scopes))
         elif engine_cfg["provider"] == "demo":
             raw = _demo_update(cur, summary, scopes)
         else:
-            from .engine import turn
+            from . import scheduler
             chat = dict(provider=engine_cfg["provider"], model=engine_cfg["model"],
                         agent=False, history=[], memory=engine_cfg["memory"])
             ctx = dict(bridge=False, tools={}, profile=engine_cfg["cfg"], policy="always",
                        notes="", info={}, cancel=threading.Event(), timeout=120)
-            raw, _, _ = turn(chat, prompt, desk.folder / "empty", ctx)
-        parsed = _parse_update_json(raw, scopes)
-        save_kwargs = {"migrated": True}
-        if "work" in parsed:
-            save_kwargs["work"] = parsed["work"]
-        if "persona" in parsed:
-            save_kwargs["persona"] = parsed["persona"]
-        updated = desk.save_memories(room_id, **save_kwargs)
-        labels = "、".join("工作记忆" if s == "work" else "个性记忆" for s in parsed)
+            ref = room['profile']
+            ctx['cancel'] = getattr(getattr(desk, 'hub', None), 'stop', ctx['cancel'])
+            raw = scheduler.room_turn(store, 'memory', room_id, ref, graph.get('profile_limits', {}).get(ref, {}),
+                                      scheduler.limit(graph, ref), chat, prompt, desk.folder, ctx,
+                                      cooldown_seconds=int(room.get('cooldown_minutes', 5)) * 60)
+        parsed = _parse_update_json(raw, scopes + (['project'] if 'work' in scopes else []))
+        project = parsed.pop('project', '')
+        require(parsed, '记忆整理未返回目标记忆字段')
+        with desk.lock:
+            require(effective(desk, room) == cur, '整理期间房间记忆已更改，请重新整理')
+            updated = desk.save_memories(room_id, migrated=True if 'work' in parsed else None,
+                                         **{k: knowledge.condensed(v) for k, v in parsed.items()})
+            sync_room(desk, room)
+        for fact in knowledge.atoms(project):
+            upsert_entry(store, 'project', 'canvas', fact, tags=[room['name']], task_id=task_id)
+        knowledge.cleanup(store)
+        labels = "、".join(knowledge.LABELS[s] for s in parsed)
+        if project:
+            labels += '、项目记忆'
         mode_txt = "手动整理" if manual else "自动整理"
         _set_job_status(
             store, room_id, "已完成", "",

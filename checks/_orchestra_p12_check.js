@@ -47,7 +47,7 @@ async function dispatch(route) {
     );
     return route.fulfill({status: 200, contentType: 'text/html; charset=utf-8', body: raw});
   }
-  if (!['office.css','office.js','board.css','board.js','areas.js','reader.js','studio.js'].includes(file)) return route.abort();
+  if (!['office.css','office.js','board.css','board.js','areas.js','reader.js','studio.js','resources.js','files.js','files.css','knowledge.js','advisor.js'].includes(file)) return route.abort();
   return route.fulfill({path:'orchestra/'+file});
 }
 async function interactions(page) {
@@ -183,7 +183,21 @@ async function interactions(page) {
   });
   assert.ok(!(await page.innerText('#tools')).includes('过期计划'));
   await click('评价');
+  await page.click('.resourceBox summary');
+  await page.waitForSelector('.usageScroll table');
+  await click('组织诊断');
+  await page.waitForFunction(()=>!$('toolBody').innerText.includes('正在计算'));
   await escape();
+  for(const label of ['工作区文件','共享记忆','画布属性']){
+    await page.click('#settingsMenu');await click(label);
+    await page.waitForSelector('#tools[open]');
+    if(label==='画布属性'){
+      await page.click('.resourceBox summary');
+      await page.fill('.resourceBox [name=budget_tokens]','25000');
+      await click('保存画布设置');
+      await page.waitForFunction(()=>board.budget_tokens===25000&&!$('tools').open);
+    }else await escape();
+  }
   console.error('P12: 画布、属性、暂停、离线任务、草稿、延迟响应 OK');
 }
 

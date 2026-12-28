@@ -1,5 +1,6 @@
 """基于 SQLite 账本统计配置与房间表现评价（纯只读聚合）。"""
 import json
+from . import metering
 
 
 def _rate(num, den):
@@ -21,7 +22,9 @@ def summarize(store, graph, catalog_view):
         parallel_batches = db.execute(
             "SELECT count(*) FROM timeline WHERE kind='parallel_dispatch'"
         ).fetchone()[0]
-        turn_rows = db.execute("SELECT node, duration_ms FROM turns").fetchall()
+        turn_rows = db.execute('''SELECT t.node,t.duration_ms,t.profile_id,t.room_id,r.task,
+                               t.in_tokens,t.out_tokens,t.cached_tokens,t.cost_est,t.estimated
+                               FROM turns t LEFT JOIN runs r ON r.id=t.run''').fetchall()
 
     overview = dict(
         tasks_total=0, tasks_completed=0, tasks_partial=0, tasks_failed=0, tasks_cancelled=0, tasks_active=0,
@@ -38,7 +41,7 @@ def summarize(store, graph, catalog_view):
             name, provider = profile_meta.get(pid, (pid or "未记录", ""))
             p_stats[pid] = dict(id=pid, name=name, provider=provider, nodes=0, calls=0,
                                 completed=0, failed=0, supervised=0, artifacts=0,
-                                reviewed=0, approved=0, rejected=0, _dur_sum=0, _dur_cnt=0)
+                                reviewed=0, approved=0, rejected=0, **metering.EMPTY, _dur_sum=0, _dur_cnt=0)
         return p_stats[pid]
 
     def get_r(rid):
@@ -48,12 +51,16 @@ def summarize(store, graph, catalog_view):
             pname = profile_meta.get(pref, (pref or "未配置", ""))[0] if pref else "未配置"
             r_stats[rid] = dict(id=rid, name=rm.get("name", rid), profile_name=pname,
                                 nodes=0, calls=0, completed=0, failed=0, artifacts=0, meetings=0,
-                                _dur_sum=0, _dur_cnt=0)
+                                **metering.EMPTY, _dur_sum=0, _dur_cnt=0)
         return r_stats[rid]
 
+    overview.update(metering.EMPTY)
+    task_stats = {}
     node_owner = {}
     for (snap,) in task_rows:
         t = json.loads(snap)
+        title = t.get('task') or t['nodes'][0]['message'][:100]
+        task_stats[t['id']] = dict(metering.EMPTY, id=t['id'], name=title, calls=t.get('calls', 0))
         overview["tasks_total"] += 1
         overview["total_calls"] += int(t.get("calls", 0))
         st = t.get("status", "")
@@ -76,6 +83,7 @@ def summarize(store, graph, catalog_view):
             calls = int(n.get("calls", 0))
             ps["nodes"] += 1
             rs["nodes"] += 1
+            # 有按次配置字段时优先按实际路由归属，旧任务沿用节点快照。
             ps["calls"] += calls
             rs["calls"] += calls
             nst = n.get("state", "")
@@ -116,14 +124,23 @@ def summarize(store, graph, catalog_view):
         for rid in parts:
             get_r(rid)["meetings"] += 1
 
-    for node_id, dur in turn_rows:
-        dur_v = int(dur or 0)
-        if dur_v > 0 and node_id in node_owner:
-            pid, rid = node_owner[node_id]
-            p_stats[pid]["_dur_sum"] += dur_v
-            p_stats[pid]["_dur_cnt"] += 1
-            r_stats[rid]["_dur_sum"] += dur_v
-            r_stats[rid]["_dur_cnt"] += 1
+    for node_id, dur, pid, rid, tid, *usage in turn_rows:
+        fallback_p, fallback_r = node_owner.get(node_id, ('(未记录)', ''))
+        ps, rs = get_p(pid or fallback_p), get_r(rid or fallback_r)
+        if tid is None:
+            overview['total_calls'] += 1
+            ps['calls'] += 1
+            rs['calls'] += 1
+        elif pid and pid != fallback_p and node_id in node_owner:
+            get_p(fallback_p)['calls'] -= 1
+            ps['calls'] += 1
+        for stats in (ps, rs, overview, task_stats.get(tid)):
+            if stats is not None:
+                metering.add(stats, *usage)
+        for stats in (ps, rs):
+            if dur:
+                stats['_dur_sum'] += dur
+                stats['_dur_cnt'] += 1
 
     profiles_out = []
     for ps in p_stats.values():
@@ -148,4 +165,57 @@ def summarize(store, graph, catalog_view):
         rooms_out.append(dict(rs, success_rate=_rate(rs["completed"], rs["completed"] + rs["failed"]), avg_ms=avg_ms))
     rooms_out.sort(key=lambda item: (-item["calls"], -item["nodes"], item["name"]))
 
-    return dict(overview=overview, profiles=profiles_out, rooms=rooms_out)
+    return dict(overview=overview, profiles=profiles_out, rooms=rooms_out, tasks=list(task_stats.values()))
+
+
+def task_ledger(db, trees):
+    """按节点汇总真实调用，未上线阶段计时的旧任务不伪造等待时间。"""
+    nodes = [n['id'] for t in trees for n in t['nodes']]
+    result = {}
+    for i in range(0, len(nodes), 400):
+        part = nodes[i:i+400]
+        marks = ','.join('?' for _ in part)
+        for nid, cnt, ms, it, ot, cost, est in db.execute(f'''
+            SELECT node,count(*),sum(duration_ms),sum(in_tokens),sum(out_tokens),sum(cost_est),sum(estimated)
+            FROM turns WHERE node IN ({marks}) GROUP BY node''', part):
+            result[nid] = dict(calls=cnt, duration_ms=ms, in_tokens=it, out_tokens=ot,
+                               cost_est=cost, estimated_turns=est)
+    return result
+
+
+def compare_tasks(store, before, after):
+    """只接受成对的代表任务与其在新版组织上的独立重跑，按任务而非节点计成功率。"""
+    from .board import require
+    left = before if isinstance(before, list) else [before]
+    right = after if isinstance(after, list) else [after]
+    require(0 < len(left) == len(right) <= 100 and all(isinstance(x, str) and x for x in left + right),
+            '请选择配对的历史任务和验收分支')
+    require(len(set(right)) == len(right), '验收分支重复')
+    original, reruns = [store.load(k) for k in left], [store.load(k) for k in right]
+    for a, b in zip(original, reruns):
+        require(b.get('branch_of') == a['id'] and b.get('org_baseline_rev') == a['rev'] and
+                b.get('org_version', 0) > a.get('org_version', 0), '重跑与原任务版本不匹配')
+        require(b['finished'] or b['status'] in ('失败', '已中断'), '重跑尚未结束')
+    with store.open() as db:
+        turns = task_ledger(db, original + reruns)
+
+    def aggregate(group):
+        rows = [turns[n['id']] for t in group for n in t['nodes'] if n['id'] in turns]
+        count = len(group)
+        def total(key):
+            return sum(r[key] for r in rows)
+        calls, ms = total('calls'), total('duration_ms')
+        wait = sum(sum(n.get('wait_seconds', {}).values()) for t in group for n in t['nodes'])
+        timed = all(any('phase_seconds' in n for n in t['nodes']) for t in group)
+        return dict(tasks=count, org_versions=sorted({t.get('org_version', 0) for t in group}),
+                    success_rate=_rate(sum(t['status'] in ('已完成', '已接收') for t in group), count),
+                    avg_ms=round(ms / calls) if calls else None, avg_calls=round(calls / count, 2),
+                    avg_wait_seconds=round(wait / count, 2) if timed else None,
+                    in_tokens=total('in_tokens'), out_tokens=total('out_tokens'),
+                    total_tokens=total('in_tokens') + total('out_tokens'),
+                    cost_est=round(total('cost_est'), 8), estimated=bool(total('estimated_turns')))
+
+    old, new = aggregate(original), aggregate(reruns)
+    delta = {k: round(new[k] - old[k], 8) if None not in (old[k], new[k]) else None
+             for k in ('success_rate', 'avg_ms', 'avg_wait_seconds', 'total_tokens', 'cost_est')}
+    return dict(before=old, after=new, delta=delta)

@@ -6,6 +6,7 @@ import time
 from . import artifacts
 from .board import require
 from .profiles import CLI
+from . import scheduler
 
 MIN_PARTICIPANTS = 2
 MAX_PARTICIPANTS = 6
@@ -124,6 +125,7 @@ def prepare(req, graph, catalog, store):
             cfg = {}
             memory = "\n".join(filter(None, [p.get("instruction", ""), r.get("memory", "")]))
         participants.append(dict(id=rid, name=r["name"], profile=ref, provider=provider,
+                                 limit=scheduler.limit(graph, ref), rates=graph.get('profile_limits', {}).get(ref, {}),
                                  model=model, memory=memory, cfg=cfg))
     host_id = str(req.get("host") or ordered[0]).strip()
     require(host_id in ordered, "主持人须为参会房间之一")
@@ -159,12 +161,13 @@ def _speak(participant, prompt, folder, cancel_event, llm_turn=None):
             return f"【离线会议决议】{participant['name']}综合各方观点，建议先锁定验收边界、分步交付并安排独立审查。"
         return f"{participant['name']}（离线发言）：已审阅议题与前序纪要，建议保持低耦合方案并补全边界校验。"
     from . import protocol
-    from .engine import turn
     chat = dict(provider=participant["provider"], model=participant["model"],
                 agent=False, history=[], memory=participant["memory"])
     ctx = dict(bridge=False, tools={}, profile=participant["cfg"], policy="always",
                notes="", info={}, cancel=cancel_event, timeout=120)
-    raw, _, _ = turn(chat, prompt, folder / "empty", ctx)
+    ref = participant.get('profile', '')
+    raw = scheduler.room_turn(participant.get('_store'), 'meeting', participant.get('id', ''), ref, participant.get('rates', {}),
+                              participant.get('limit', 2), chat, prompt, folder, ctx)
     text = str(raw).strip()
     try:
         parsed = protocol.parse(text, "always", prompt)
@@ -178,7 +181,7 @@ def _speak(participant, prompt, folder, cancel_event, llm_turn=None):
 
 def run(desk, store, meeting_id, spec, cancel_event, stop_event, *, llm_turn=None):
     transcript = []
-    participants = spec["participants"]
+    participants = [dict(p, _store=store) for p in spec["participants"]]
     host = next(p for p in participants if p["id"] == spec["host_id"])
     base_ctx = f"会议议题：{spec['topic']}"
     if spec["context_text"]:

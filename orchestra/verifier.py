@@ -5,21 +5,21 @@ from . import artifacts, relations
 
 MAX_VERIFY_REPAIRS = 2
 
-_CN_NUM = {"两": 2, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6}
+_CN_NUM = {**dict(two=2, three=3, four=4, five=5, six=6), "两": 2, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6}
 _OP_PATTERNS = (
-    ("write_file", re.compile(r"(?:写入文件|保存(?:到|为)文件|写入工作区|修改文件|生成文件|write_file)")),
+    ("write_file", re.compile(r"(?:写入文件|保存(?:到|为)文件|写入工作区|修改文件|生成文件|(?:写入|保存(?:到|为)?)\s*[\w./-]+\.\w+|write_file|\b(?:write|save) (?:a |the )?file\b)", re.I)),
     ("create_artifact", re.compile(r"(?:创建(?:独立)?成果|生成\s*Artifact|create_artifact)", re.I)),
-    ("run_test", re.compile(r"(?:运行自检|跑(?:一下|通)?(?:测试|自检)|run_test)")),
+    ("run_test", re.compile(r"(?:运行(?:测试|自检)|跑(?:一下|通)?(?:测试|自检)|run_test|\brun (?:the )?tests?\b)", re.I)),
     ("review_artifact", re.compile(r"(?:独立审查|提交(?:审核|审查)|review_artifact|request_review)")),
 )
 _CLAIM_PATTERNS = (
     ("write_file", re.compile(r"(?:已(?:成功)?写入|文件已(?:保存|写入|更新)|已修改并保存)")),
     ("create_artifact", re.compile(r"(?:已创建(?:独立)?成果|已生成\s*Artifact)")),
-    ("run_test", re.compile(r"(?:自检已通过|测试已(?:全部)?通过|退出码\s*(?:为\s*)?0)")),
+    ("run_test", re.compile(r"(?:自检已通过|测试(?:已|都)?(?:全部)?通过|退出码\s*(?:为\s*)?0)")),
 )
 _DIST_HINT = re.compile(r"(?:分别|各自|每人|逐一|独立(?:生成|完成|回答|输出)|各自生成|各自报)")
 _WORKER_NUM_RE = re.compile(
-    r"([2-6]|[两二三四五六])\s*(?:个|名|位)\s*(?:员工|同事|房间|成员|下属|人)"
+    r"(?<!\d)([2-9]|[1-9]\d|[两二三四五六]|\btwo|\bthree|\bfour|\bfive|\bsix)\s*(?:个|名|位)?\s*(?:员工|同事|房间|成员|下属|人|workers?\b|rooms?\b|employees?\b|agents?\b)", re.I
 )
 
 
@@ -42,7 +42,7 @@ def extract_requirements(message, criterion="", connected_names=()):
     min_workers = 0
     m = _WORKER_NUM_RE.search(combined)
     if m:
-        tok = m.group(1)
+        tok = m.group(1).lower()
         min_workers = _CN_NUM.get(tok) or int(tok)
 
     named = _extract_named_targets(combined, connected_names)
@@ -69,7 +69,30 @@ def extract_requirements(message, criterion="", connected_names=()):
         required_targets=required_targets,
         required_ops=required_ops,
         needs_model_check=needs_model_check,
+        needs_extraction=bool(crit or len(re.findall(r"[；;\n]|然后|最后|依赖|汇总后", msg)) >= 3),
     )
+
+
+def enrich_requirements(reqs, data, names):
+    """模型只能追加白名单中的要求，不能消除本地硬约束或创建新授权。"""
+    if not isinstance(data, dict):
+        return
+    count = data.get("min_workers")
+    if type(count) is int and 0 <= count <= 99:
+        reqs["min_workers"] = max(reqs["min_workers"], count)
+        reqs["distinct_workers"] |= count >= 2
+    for key, allowed in (("required_targets", names), ("required_ops", [op for op, _ in _OP_PATTERNS])):
+        values = data.get(key)
+        if isinstance(values, list):
+            reqs[key] += [v for v in allowed if v in values and v not in reqs[key]]
+    reqs["source"] = "rules+model"
+
+
+def successful(tool, output):
+    text = str(output).removeprefix("（幂等防重命中，已跳过重复执行）")
+    if tool == "run_test":
+        return text.splitlines()[:1] == ["退出码 0"]
+    return not text.startswith(("工具调用错误：", "调用失败："))
 
 
 def _parse_step_entry(raw):
@@ -80,14 +103,14 @@ def _parse_step_entry(raw):
                 args = json.loads(m.group(2)) if m.group(2).strip().startswith("{") else {}
             except ValueError:
                 args = {}
-            return m.group(1), args, m.group(3), True
+            return m.group(1), args, m.group(3), successful(m.group(1), m.group(3))
         return None
     try:
         arr = json.loads(raw)
         if isinstance(arr, list) and len(arr) == 3 and isinstance(arr[0], str):
             args = arr[1] if isinstance(arr[1], dict) else {}
             out = str(arr[2] or "")
-            ok = not (out.startswith("工具调用错误：") or out.startswith("调用失败："))
+            ok = successful(arr[0], out)
             return arr[0], args, out, ok
     except (ValueError, TypeError):
         pass
@@ -112,7 +135,7 @@ def build_ledger(tree, store=None, rooms=None):
         if nd.get("parent"):
             st = nd.get("state", "")
             act = nd.get("action", "send")
-            if st in ("已完成", "已接收") and act != "notice":
+            if st == "已完成" and act != "notice":
                 entry = dict(id=nid, target=rid, room=rname, action=act, state=st, output=nd.get("output", ""))
                 completed_children.append(entry)
                 distinct_workers.setdefault(rid, entry)
@@ -167,6 +190,9 @@ def detect_fabrication(node, candidate_text, ledger, *, reqs=None, is_root=False
     for tool_name, pat in _CLAIM_PATTERNS:
         if pat.search(text) and tool_name not in all_tools:
             issues.append(f"回答声称已完成 {tool_name} 操作，但执行台账中无对应成功调用记录")
+    claimed = re.search(r"已(?:经)?(?:分别)?(?:安排|委托|派发给|分派给)\s*((?:[2-9两二三四五六])\s*(?:位|名|个)?(?:员工|房间|下属))", text)
+    if is_root and claimed and len(ledger.get("distinct_worker_targets") or {}) < extract_requirements(claimed[1])["min_workers"]:
+        issues.append("回答声称已委派多名员工，但台账中的实际交付人数不足")
     if is_root and reqs and reqs.get("min_workers", 0) >= 2:
         actual = len(ledger.get("distinct_worker_targets") or {})
         if actual < reqs["min_workers"]:
@@ -207,6 +233,14 @@ def verify_completion(tree, root_node, candidate_output, ledger, graph, *, llm_c
         completed_items.append(f"{info['room']}：{str(info.get('output') or '已完成')[:120]}")
 
     min_w = int(reqs.get("min_workers") or 0)
+    required = tree.get('required_rooms') or reqs.get('required_rooms') or []
+    names = {r['id']: r['name'] for r in graph['rooms']}
+    for rid in required:
+        if not any(c['target'] == rid and c['state'] == '已完成' and not c.get('blocked')
+                   and (not tree.get('batch_targets') or c.get('recipient')) for c in tree['nodes']):
+            reason = f"必选房间「{names.get(rid, rid)}」未完成交付"
+            gaps.append(reason)
+            missing_items.append(reason)
     avail = _available_downstream(graph, root_node.get("target", ""))
     unused = [r for r in avail if r["id"] not in distinct]
 
@@ -258,7 +292,7 @@ def verify_completion(tree, root_node, candidate_output, ledger, graph, *, llm_c
     can_repair = (
         attempts < MAX_VERIFY_REPAIRS
         and root_node.get("provider") != "demo"
-        and has_room_capacity
+        and has_room_capacity and not root_node.get('coordinator')
     )
     unused_names = [r["name"] for r in unused]
     repair_prompt = ""

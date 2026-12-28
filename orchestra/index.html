@@ -6,6 +6,11 @@
 <script defer src="/board.js"></script>
 <script defer src="/areas.js"></script>
 <script defer src="/reader.js"></script>
+<link rel="stylesheet" href="/files.css">
+<script defer src="/resources.js"></script>
+<script defer src="/files.js"></script>
+<script defer src="/knowledge.js"></script>
+<script defer src="/advisor.js"></script>
 <script defer src="/studio.js"></script>
 <header><div class="brand"><svg width="30" height="32" viewBox="0 0 32 32"><path d="M3 13v6M9 7v18M15 3v26M21 10v12M27 6v20" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"/></svg>Orchestra</div>
 <nav><button id="boards">画布 ▾</button><button id="tasks">任务</button><button id="inbox">收件箱</button><button id="pause">暂停全部</button><button class="primary" id="newMenu">＋ 新建 ▾</button><button id="settingsMenu" title="设置" aria-label="设置">⚙</button></nav></header>
@@ -18,6 +23,7 @@
 <section class="panel" role="dialog">
 <div class="bar handle"><h2></h2><button data-act="pin" title="置顶">◇</button><button data-act="min">−</button><button data-act="close">×</button></div>
 <div class="targets"><b>发送给</b><div class="recipients"></div>
+<label data-act="batch" hidden><input type="checkbox" data-act="required">必须全部完成</label>
 <button data-act="read" title="在新窗口阅读本地 Markdown 文件">打开 MD</button>
 <button data-act="clear" class="danger">清空记录</button></div>
 <div class="feed" aria-live="polite"></div>

@@ -62,7 +62,14 @@ function roomMounts(r){
  }
 }
 function box(n,a){
- Object.assign(n.style,{left:a.x+'px',top:a.y+'px',width:a.w+'px',height:a.h+'px'});
+ const p=projectStation(a);
+ Object.assign(n.style,{left:p.x+'px',top:p.y+'px',width:a.w+'px',height:a.h+'px'});
+ if(isoBoard()){
+  // 只投影地面；标题与尺寸手柄保持正立，手柄跟随远角。
+  const u=projectStation({x:1,y:0}),v=projectStation({x:0,y:1}),end=projectStation({x:a.w,y:a.h});
+  n.style.setProperty('--floor','matrix('+[u.x,u.y,v.x,v.y,0,0].join(',')+')');
+  n.style.setProperty('--far-x',end.x+'px');n.style.setProperty('--far-y',end.y+'px')
+ }
  n.style.setProperty('--tone',palette[a.color][1])
 }
 function drawAreas(){
@@ -166,7 +173,7 @@ function openAreas(){
  for(const a of zones()){
   const row=el('div','','bar folderItem');row.style.borderColor=palette[a.color][1];
   row.append(el('b',a.name),el('span',a.folders.length+' 个目录 · '+zoneRooms(a).length+' 个房间'),
-    button('定位',()=>{$('tools').close();ox=canvas.clientWidth/2-(a.x+a.w/2)*scale;oy=canvas.clientHeight/2-(a.y+a.h/2)*scale;view()}),
+    button('定位',()=>{$('tools').close();const p=projectStation({x:a.x+a.w/2,y:a.y+a.h/2});ox=canvas.clientWidth/2-p.x*scale;oy=canvas.clientHeight/2-p.y*scale;view()}),
     button('编辑',()=>{$('tools').close();editArea(a)}));
   body.append(row)
  }

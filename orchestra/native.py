@@ -3,6 +3,8 @@ import copy
 import json
 
 DESCRIPTIONS = {
+    "follow_up":"向直属下属追加纠偏，不替换运行中的任务", "report_progress":"向直属上级报告阶段进度并继续工作",
+    "broadcast_down":"向有委派权限的直属下属广播统一规范或背景",
     "ask_user":"直接提问主房间并挂起任务", "notify_user":"不等待答复，直接通知主房间",
     "escalate":"直接向主房间报告阻塞并等待处理", "submit_final_result":"向主房间交付最终成果，可选附带 artifact_id",
     "request_review":"委托具有审核关系的房间独立检查成果，可选附带 artifact_id",
@@ -13,11 +15,14 @@ DESCRIPTIONS = {
     "dispatch_parallel":"一次并行派发 2 至 6 个相互独立的子任务并在全部完成后自动汇总，items 为 JSON 数组",
     "dispatch_plan":"按依赖编排多个串行/并行子任务（DAG），支持 depends_on 指定前置步骤 id",
     "create_room":"申请在画布上创建新房间并设置合理配置（零文件提权，需用户审批后生效）",
+    "write_whiteboard":"记录本任务跨房间共享的阶段结论或约束变化", "read_whiteboard":"查询本任务共享白板",
     "list_connections":"查询允许通信的房间", "get_task_status":"查询任务进展事件流",
     "inspect_subtasks":"主动检查下属与子任务的最新状态、耗时、工具操作与交付预览",
     "send_message":"向已连接房间发送单向消息或指示；对方回复会返回给你继续决策（不会直接结束整个任务）",
     "request_task":"向已连接的房间正式委托子任务并取得成果返回给你",
-    "share_artifact":"发送资料通知（仅送达不等待处理）", "request_approval":"请用户作出决定",
+    "handoff_file":"向允许普通通信的房间交接工作区文件只读快照",
+    "read_handoff":"读取本任务发给本房间的只读交接包",
+    "share_artifact":"携带 artifact_id 交接本房间成果，否则仅发送通知", "request_approval":"请用户作出决定",
     "submit_result":"静默提交工作成果", "remember":"申请记录长期记忆（scope 可选 work 工作记忆 或 persona 个性记忆，默认 work）",
     "list_files":"列出工作目录", "read_file":"读取工作区内的文本", "write_file":"申请写入文本",
     "run_test":"申请运行指定自检", "request_access":"申请更多权限",

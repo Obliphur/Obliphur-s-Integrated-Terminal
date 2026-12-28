@@ -1,0 +1,103 @@
+// 画布默认额度与单次发送的覆盖值共用表单。仅在保存时读取。
+function resourceFields(source, scope='task'){
+ const panel=el('div','','resourceForm'),fields=new Map();
+ function field(key,title,initial,options=null){
+  const label=el('label',title),control=el(options?'select':'input');
+  if(options){for(const [v,name] of Object.entries(options))control.add(new Option(name,v))}
+  else if(typeof initial==='boolean'){control.type='checkbox';control.checked=!!(source[key]??initial)}
+  else{
+   control.type='number';control.required=true;control.min=0;
+   control.step=key.includes('price')||key==='budget_cost'?'any':'1';
+   if(key==='max_concurrency'){control.min=1;control.max=32}
+  }
+  if(control.type!=='checkbox')control.value=source[key]??initial;
+  control.name=key;fields.set(key,control);label.append(control);panel.append(label)
+ }
+ if(scope!=='profile'){
+  field('budget_tokens','Token 上限（0 不限）',0);field('budget_cost','费用上限（美元，0 不限）',0);
+  if(scope!=='resume'){
+   field('budget_policy','达到上限后','warn',{warn:'提醒',pause:'挂起确认',downgrade:'改用经济配置'});
+   field('priority','任务优先级','normal',{high:'高',normal:'普通',background:'后台'})
+  }
+  if(scope==='task')field('lightweight','轻量任务',false)
+ }
+ if(scope==='canvas'||scope==='profile')field('max_concurrency','并发上限',2);
+ if(scope==='canvas')field('economy_route','轻量任务优先用备用配置',false);
+ if(scope==='profile'){
+  field('input_price','输入单价',1);field('output_price','输出单价',3);field('cached_price','缓存单价',0.25)
+ }
+ function value(){
+  const data={};
+  for(const [key,c] of fields){
+   if(!c.checkValidity()){
+    const details=c.closest('details');if(details)details.open=true;
+    c.reportValidity();return null
+   }
+   data[key]=c.type==='checkbox'?c.checked:c.type==='number'?c.valueAsNumber:c.value
+  }
+  return data
+ }
+ return {panel,value}
+}
+function canvasResources(){
+ const details=el('details','','resourceBox'),base=resourceFields(board,'canvas');
+ details.append(el('summary','预算与调度'),base.panel);
+ const choice=el('select'),rates=el('div'),limits={...board.profile_limits};
+ choice.setAttribute('aria-label','单独设置配置');choice.add(new Option('单独设置配置…',''));
+ for(const row of profiles())choice.add(new Option(row.name,row.id));
+ let selected='',editor;
+ function save(){
+  if(!editor)return true;
+  const data=editor.value();if(!data)return false;
+  limits[selected]=data;return true
+ }
+ choice.onchange=()=>{
+  if(!save()){choice.value=selected;return}
+  selected=choice.value;editor=null;rates.replaceChildren();if(!selected)return;
+  const values=limits[selected]||{max_concurrency:base.value()?.max_concurrency||2};
+  editor=resourceFields(values,'profile');
+  rates.append(el('h4','每百万 Token 单价（美元）'),editor.panel,button('跟随默认',()=>{
+   delete limits[selected];selected=choice.value='';editor=null;rates.replaceChildren()
+  }))
+ };
+ details.append(choice,rates);
+ return {panel:details,value:()=>{const v=base.value();return v&&save()?{...v,profile_limits:limits}:null}}
+}
+function editTaskResources(initial,apply){
+ const body=dialog('本次发送 · 预算与优先级'),form=resourceFields({...board,...initial});
+ const bar=el('div','','bar');body.append(form.panel,bar);
+ bar.append(button('跟随画布',()=>{apply({});$('tools').close()}),button('确定',()=>{
+  const data=form.value();if(data){apply(data);$('tools').close()}
+ },'primary'))
+}
+function taskUsage(body,state){
+ const dollars=n=>Number(n||0).toFixed(6);
+ if(state.total_tokens||state.budget_cost||state.budget_tokens){
+  body.append(el('div',[(state.estimated?'估算 ':'')+(state.total_tokens||0)+(state.budget_tokens?' / '+state.budget_tokens:'')+' Token',
+   '缓存 '+(state.cached_tokens||0),'预估 $'+dollars(state.cost_est)+(state.budget_cost?' / $'+state.budget_cost:'')].join(' · '),'planMeta'))
+ }
+ if(state.budget_warning)body.append(el('div',state.budget_warning,'planWarn'));
+ if(state.status==='预算挂起'){
+  const editor=resourceFields(state,'resume');body.append(editor.panel,button('更新预算并继续',()=>{
+   const data=editor.value();if(data)return taskAction(state,'resume_budget',data)
+  },'primary'))
+ }
+}
+function usageLedger(data){
+ const box=el('details','','resourceBox'),view=el('div','','usageScroll'),tabs=el('div','','tabBar');
+ box.append(el('summary','用量与费用 · '+(data.overview.total_tokens||0)+' Token · 预估 $'+Number(data.overview.cost_est||0).toFixed(6)),tabs,view);
+ function draw(key){
+  const table=el('table','','metricTable'),head=table.insertRow();
+  for(const label of ['名称','输入','输出','缓存','合计','预估费用（美元）','计量'])head.append(el('th',label));
+  for(const x of data[key]||[]){
+   const row=table.insertRow();row.append(el('td',x.name||x.id));
+   for(const v of [x.in_tokens,x.out_tokens,x.cached_tokens,x.total_tokens,Number(x.cost_est||0).toFixed(6),x.estimated?'含估算':x.total_tokens?'已上报':'—'])row.append(el('td',String(v??0)))
+  }
+  for(const b of tabs.children)b.classList.toggle('chosen',b.dataset.key===key);
+  view.replaceChildren(table)
+ }
+ for(const [k,v] of Object.entries({rooms:'房间',profiles:'配置',tasks:'任务'})){
+  const b=button(v,()=>draw(k));b.dataset.key=k;tabs.append(b)
+ }
+ box.ontoggle=()=>{if(box.open&&!view.firstChild)draw('rooms')};return box
+}

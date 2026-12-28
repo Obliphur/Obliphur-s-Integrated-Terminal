@@ -91,7 +91,7 @@ def check_approval(folder):
 
     try:
         # 同步运行队列，确认拒绝和未审批时均不会启动客户端。
-        with patch.object(hub.pool, "submit", side_effect=lambda f: f()), \
+        with patch.object(hub.pool, "submit", side_effect=lambda f, *args: f(*args)), \
                 patch.object(engine, "command_path", return_value="codex.exe"), \
                 patch.object(engine, "_run_cli", side_effect=AssertionError), \
                 patch.object(stream, "run", side_effect=client) as mock:

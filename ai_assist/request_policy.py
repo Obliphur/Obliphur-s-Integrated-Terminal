@@ -186,6 +186,10 @@ def lower(profile, body, level):
 
 
 def measure(profile, usage):
+    # 供调用方逐次收集原始用量，不改变既有 on_usage 双参数约定。
+    sink = profile.get('_usage_sink')
+    if isinstance(sink, list) and isinstance(usage, dict) and usage:
+        sink.append(usage)
     metrics = profile.get("_metrics")
     if isinstance(metrics, dict) and isinstance(usage, dict):
         total = usage.get("total_tokens", usage.get("totalTokenCount"))
@@ -229,6 +233,8 @@ def dispatch(profile, body, send):
                           and not re.search("quota|balance|billing|credit|rate limit|余额|额度|context length", msg, re.I))
             if not compatible or level == "default" or strict or actual == "默认":
                 err_usage = getattr(exc, "usage", None)
+                if isinstance(profile.get('_usage_sink'), list):
+                    measure(profile, err_usage)
                 record(profile, started, actual, limit, images,
                        "严格视觉模式拒绝降级" if strict_vision and compatible else ("严格模式拒绝降级" if strict and compatible else "失败"),
                        usage=err_usage if isinstance(err_usage, dict) else None)

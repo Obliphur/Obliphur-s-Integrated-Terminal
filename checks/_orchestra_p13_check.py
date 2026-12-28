@@ -143,6 +143,9 @@ def check_fabrication_and_complex_verify(root):
     try:
         def fab_script(chat, msg, folder, ctx):
             if chat["room_name"] == "主管":
+                if '你是任务要求提取器' in msg:
+                    assert not pm_prompts and not ctx['tools']
+                    return json.dumps(dict(min_workers=0, required_ops=['write_file'])), '', 'mock'
                 pm_prompts.append(msg)
                 n = len(pm_prompts)
                 if n == 1:
@@ -182,6 +185,13 @@ def check_fabrication_and_complex_verify(root):
                     break
                 time.sleep(0.02)
             assert j["status"] == "已完成" and (ws_dir / "out.txt").read_text("utf-8") == "ok", j
+            info = hub.request(dict(op='task_detail', id=tid))
+            assert info['requirements']['source'] == 'rules+model'
+        assert verifier.extract_requirements('Ask three employees to run tests')['min_workers'] == 3
+        assert verifier.detect_fabrication({}, '已分别安排两位员工', {}, is_root=True)
+        failed = dict(id='one', target='one', steps=[json.dumps(['run_test', {}, '退出码 1\n退出码 0'])])
+        ledger = verifier.build_ledger(dict(nodes=[failed]))
+        assert verifier.detect_fabrication(failed, '测试已通过', ledger)
         print("P13: fabrication guard & complex criterion model check OK")
     finally:
         hub.close()

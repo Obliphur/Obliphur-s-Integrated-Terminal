@@ -14,7 +14,9 @@ def initial():
                                   room("one", "房间 01", -168, 84),
                                   room("two", "房间 02", 168, 84)],
                 edges=[["main", "one"], ["main", "two"]],
-                profiles=[dict(id="demo", name="离线演示", provider="demo", model="", instruction="")])
+                profiles=[dict(id="demo", name="离线演示", provider="demo", model="", instruction="")],
+                budget_tokens=0, budget_cost=0.0, budget_policy="warn", priority="normal",
+                economy_route=False, max_concurrency=2)
 
 
 def require(ok, message="画布数据无效"):
@@ -36,6 +38,18 @@ def validate(board):
     require(len(rooms) <= 150 and len(profiles) <= 80 and len(edges) <= 600, "画布容量已满")
     require(isinstance(board.get("rounds",0),int) and board.get("rounds",0)>=0)
     require(isinstance(board.get("seconds",600),int) and 30<=board.get("seconds",600)<=86400)
+    from . import metering
+    metering.settings({}, board)
+    require(type(board.get('max_concurrency', 2)) is int and 1 <= board.get('max_concurrency', 2) <= 32, '并发上限无效')
+    require(type(board.get('economy_route', False)) is bool, '经济路由开关无效')
+    limits = board.get('profile_limits', {})
+    require(isinstance(limits, dict) and len(limits) <= 500, '配置限额无效')
+    for key, row in limits.items():
+        require(isinstance(key, str) and isinstance(row, dict), '配置限额无效')
+        require(type(row.get('max_concurrency', 2)) is int and 1 <= row.get('max_concurrency', 2) <= 32, '配置并发数无效')
+        for field in ('input_price', 'cached_price', 'output_price'):
+            rate = row.get(field, 0)
+            require(type(rate) in (float, int) and 0 <= rate <= 1e9, '每百万 Token 的费用无效')
     for rows in (rooms, profiles):
         require(len({r["id"] for r in rows}) == len(rows))
         require(len({r["name"].strip().casefold() for r in rows}) == len(rows), "名称重复")
@@ -121,15 +135,19 @@ def detach_portals(graph, peer=None):
 _write_lock = threading.RLock()
 
 
-def update(folder, data, *, change_portals=False):
+def update(folder, data, *, change_portals=False, advance_org=False):
     # 后台建房与前端保存必须串行完成版本检查及替换。
     with _write_lock:
-        return _update(folder, data, change_portals)
+        return _update(folder, data, change_portals, advance_org)
 
 
-def _update(folder, data, change_portals):
+def _update(folder, data, change_portals, advance_org=False):
     previous = load(folder)
     require(data["revision"] == previous["revision"], "其他窗口已更改画布，请刷新后重试。")
+    # 组织版本只由已审批的优化递增，不接受前端保存、撤销或导入的自报版本。
+    data.pop('org_version', None)
+    if advance_org or previous.get('org_version'):
+        data['org_version'] = previous.get('org_version', 0) + int(advance_org)
     validate(data)
     if not change_portals:
         def links(g):

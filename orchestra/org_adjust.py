@@ -196,6 +196,7 @@ def rebind(tree, graph, version, *, reassign_to="", reason=""):
     tree["version"] = version
     tree["graph"] = graph["revision"]
     tree["org_snapshot"] = snapshot(graph)
+    tree["org_version"] = graph.get("org_version", 0)
     desc = "组织调整已确认" + ("（" + "；".join(notes) + "）" if notes else "")
     tree["events"].append(desc)
     return tree, diff, tl

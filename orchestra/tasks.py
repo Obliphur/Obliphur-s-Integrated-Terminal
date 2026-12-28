@@ -2,20 +2,45 @@
 import hashlib
 import json
 from . import areas
+from . import communications, relations
 import secrets
 import sqlite3
 import time
 from contextlib import contextmanager
 from .board import require
+from . import metering
 
 
 def uid():
     return secrets.token_hex(12)
 
 
+def ensure_p16_schema(db):
+    """P16 文件历史表的独立 DDL，供新旧 workflow.sqlite3 安全升级。"""
+    db.executescript('''
+    CREATE TABLE IF NOT EXISTS file_revisions(
+        id TEXT PRIMARY KEY, task_id TEXT NOT NULL, node_id TEXT NOT NULL, room_id TEXT NOT NULL,
+        area_folder TEXT NOT NULL, rel_path TEXT NOT NULL, before_sha TEXT NOT NULL, after_sha TEXT NOT NULL,
+        before_content TEXT NOT NULL, after_content TEXT NOT NULL, diff_text TEXT NOT NULL, stamp REAL NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS file_revision_task ON file_revisions(task_id, stamp DESC);
+    CREATE INDEX IF NOT EXISTS file_revision_path ON file_revisions(area_folder, rel_path, stamp DESC);
+    CREATE TABLE IF NOT EXISTS task_handoffs(
+        id TEXT PRIMARY KEY, task_id TEXT NOT NULL, source_room TEXT NOT NULL, target_room TEXT NOT NULL,
+        rel_path TEXT NOT NULL, artifact_id TEXT NOT NULL DEFAULT '', bundle TEXT NOT NULL, stamp REAL NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS task_handoff_task ON task_handoffs(task_id, stamp DESC);
+    ''')
+
+
+def _file_text(data):
+    return (data or b'').decode('utf-8')
+
+
 def node(source, target, message, kind='normal', parent='', action='send', *, alias='', depends_on=None):
     item = dict(id=uid(), parent=parent, source=source, target=target, message=message,
-                kind=kind, action=action, state='待处理', steps=[], output='', calls=0)
+                kind=kind, action=action, state='待处理', steps=[], output='', calls=0,
+                communication=communications.lifecycle())
     if alias:
         item['alias'] = str(alias)[:40]
     if depends_on:
@@ -34,24 +59,62 @@ def scope(graph):
     return hashlib.sha256(json.dumps(data,sort_keys=True).encode()).hexdigest()
 
 
+def create_batch(req, graph, version):
+    """主房间仅做汇总，复用单发预算与并行续办机制，不额外调用首位收件人。"""
+    targets = req['batch_targets']
+    require(isinstance(targets, list) and all(isinstance(t, str) for t in targets)
+            and 2 <= len(targets) <= len(graph['rooms']) and len(set(targets)) == len(targets), '请选择不同的批次房间')
+    required = req.get('required_rooms', [])
+    if isinstance(required, bool):
+        required = targets if required else []
+    require(isinstance(required, list) and all(t in targets for t in required), '必选房间必须是批次收件人')
+    tree = create(dict(req, target='main'), graph, version)
+    root = current(tree)
+    root.pop('communication')
+    root.update(coordinator=True, state='等待并行子任务', waiting={'tool': 'batch_send', 'args': {'targets': targets}})
+    tree.update(batch_targets=targets, required_rooms=list(dict.fromkeys(required)))
+    tree['requirements']['required_rooms'] = tree['required_rooms']
+    for target in targets:
+        child = node('main', target, root['message'], root['kind'], root['id'], root['action'])
+        child.update(batch=root['id'], recipient=True, lightweight=req.get('lightweight') is True)
+        tree['nodes'].append(child)
+    root['waiting_batch'] = [child['id'] for child in tree['nodes'][1:]]
+    return tree
+
+
 def create(req, graph, version):
     from . import org_adjust, verifier
     first = node(req['source'], req['target'], req['message'].strip(), req.get('kind','normal'),
                  action='notice' if req.get('kind')=='notice' else 'send')
     rooms = {r['id']: r for r in graph.get('rooms', [])}
+    first['lightweight'] = req.get('lightweight') is True
     tgt = req['target']
+    relay = req.get('attachment_target')
+    if relay:
+        require(req['source'] == 'main' and req.get('files') and first['action'] == 'send'
+                and relations.allowed(graph, tgt, relay, 'delegate'), '未授权的附件转交')
+        for rid, sender in ((tgt,'main'), (relay,tgt)):
+            r = rooms[rid]
+            require(r.get('profile') and not r.get('paused') and not r.get('portal')
+                    and r.get('mode','controlled') == 'controlled'
+                    and r.get('overrides', {}).get(sender, r.get('policy')) != 'receive', '该房间不能转交任务附件')
+        # 明确的用户转交指令走标准委派栈，不让模型猜测附件目标。
+        first['attachment_target'] = relay
+        first['pending'] = dict(tool='request_task',args=dict(target=rooms[relay]['name'],message=first['message']))
     conn_names = [rooms[other]['name'] for e in graph.get('edges', []) if tgt in e
                   for other in e if other not in ('main', tgt) and other in rooms]
     criterion = req.get('criterion', '')[:2000]
     reqs = verifier.extract_requirements(first['message'], criterion, conn_names)
     return dict(id=first['id'], rev=0, version=version, graph=graph['revision'], scope=scope(graph),
-                org_snapshot=org_adjust.snapshot(graph),
+                org_version=graph.get('org_version', 0), org_snapshot=org_adjust.snapshot(graph),
                 nodes=[first], current=first['id'], events=[], calls=0, runs=0,
                 limit=0, seconds=graph.get('seconds',600),
-                files=req.get('files',[]), reset=bool(req.get('reset')), task=req.get('task','')[:100],
+                files=req.get('files',[]), had_attachments=bool(req.get('files')),
+                reset=bool(req.get('reset')), task=req.get('task','')[:100],
                 scheduled=bool(req.get('scheduled')), status='排队中', created=time.time(), question='',
+                **metering.settings(req, graph), **metering.EMPTY,
                 criterion=criterion, requirements=reqs, verify_attempts=0, completion_report=None,
-                error='', finished=False,
+                error='', finished=False, budget_warning='', task_injections={}, pair_turns={},
                 portal_hops=int(req.get('portal_hops', 0) or 0))
 
 
@@ -150,9 +213,12 @@ def public(tree, rooms_by_id=None):
                 done=tree['status'] not in ('排队中','执行中'), finished=tree['finished'],
                 partial=tree['status'] == '部分完成',
                 completion_report=tree.get('completion_report'),
+                **metering.public(tree),
                 room_states=room_states, active_edges=active_edges,
-                preview='',
+                preview='', required_rooms=list(tree.get('required_rooms') or []),
+                batch_targets=tree.get('batch_targets', []), receipts=communications.receipts(tree),
                 uncertain=bool(tree.get('effect')), backup=bool(n.get('backup')), result=first['output'][:4000],
+                org_version=tree.get('org_version', 0),
                 branch_of=tree.get('branch_of',''), branch_label=tree.get('branch_label',''))
 
 
@@ -188,12 +254,13 @@ def branch(source_tree, graph, version, *, node_id='', message='', target='', ba
     from . import org_adjust
     root_id = source_tree.get('branch_root') or source_tree['id']
     return dict(id=first['id'], rev=0, version=version, graph=graph['revision'], scope=scope(graph),
-                org_snapshot=org_adjust.snapshot(graph),
+                org_version=graph.get('org_version', 0), org_snapshot=org_adjust.snapshot(graph),
                 nodes=[first], current=first['id'], events=['自任务 '+source_tree['id'][:8]+' 创建分支'],
                 calls=0, runs=0, limit=0, seconds=graph.get('seconds',600),
                 files=[], reset=True, task=source_tree.get('task','')[:100], scheduled=False,
                 status='排队中', created=time.time(), question='',
                 criterion=source_tree.get('criterion','')[:2000], error='', finished=False,
+                **metering.settings(source_tree, graph), **metering.EMPTY, budget_warning='',
                 branch_of=source_tree['id'], branch_root=root_id, branch_node=base['id'],
                 branch_label=str(label or '')[:60])
 
@@ -213,17 +280,34 @@ class Store:
             CREATE TABLE IF NOT EXISTS timeline(id TEXT PRIMARY KEY, task TEXT NOT NULL, room TEXT NOT NULL, actor TEXT NOT NULL, kind TEXT NOT NULL, summary TEXT NOT NULL, ref TEXT NOT NULL, stamp REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS meetings(id TEXT PRIMARY KEY, topic TEXT NOT NULL, task TEXT NOT NULL, artifact TEXT NOT NULL, host TEXT NOT NULL, participants TEXT NOT NULL, rounds INTEGER NOT NULL, status TEXT NOT NULL, transcript TEXT NOT NULL, resolution TEXT NOT NULL, resolution_artifact TEXT NOT NULL, error TEXT NOT NULL, created REAL NOT NULL, updated REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS memory_jobs(room TEXT PRIMARY KEY, task TEXT NOT NULL, summary TEXT NOT NULL, run_at REAL NOT NULL, status TEXT NOT NULL, error TEXT NOT NULL, updated REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS org_versions(version INTEGER PRIMARY KEY, stamp REAL NOT NULL, reason TEXT NOT NULL, snapshot TEXT NOT NULL, after_snapshot TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS task_time ON tasks(finished,updated);
+            CREATE INDEX IF NOT EXISTS turns_node ON turns(node);
             CREATE INDEX IF NOT EXISTS artifact_task ON artifacts(task,stamp);
             CREATE INDEX IF NOT EXISTS timeline_task ON timeline(task,stamp);
             CREATE INDEX IF NOT EXISTS timeline_room ON timeline(room,stamp);
+            CREATE INDEX IF NOT EXISTS timeline_receipts ON timeline(ref,kind);
             CREATE INDEX IF NOT EXISTS meeting_time ON meetings(updated DESC);
             CREATE INDEX IF NOT EXISTS memory_job_due ON memory_jobs(status, run_at);
+            CREATE TABLE IF NOT EXISTS memory_entries(
+                id TEXT PRIMARY KEY, scope TEXT NOT NULL, owner TEXT NOT NULL, task_id TEXT NOT NULL DEFAULT '',
+                tags TEXT NOT NULL DEFAULT '[]', summary TEXT NOT NULL, updated_at REAL NOT NULL,
+                hit_count INTEGER NOT NULL DEFAULT 0, ttl REAL, status TEXT NOT NULL DEFAULT 'active',
+                replaced_by TEXT NOT NULL DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS memory_entries_scope ON memory_entries(scope, owner, status, updated_at DESC);
+            CREATE INDEX IF NOT EXISTS memory_entries_task ON memory_entries(task_id, status);
+            CREATE TABLE IF NOT EXISTS memory_views(room TEXT, scope TEXT, digest TEXT, PRIMARY KEY(room,scope));
             ''')
             cols = {r[1] for r in db.execute('PRAGMA table_info(turns)').fetchall()}
-            for col in ('duration_ms', 'in_chars', 'out_chars'):
+            for col in ('duration_ms', 'in_chars', 'out_chars', 'in_tokens', 'out_tokens', 'cached_tokens', 'cost_est', 'estimated'):
                 if col not in cols:
-                    db.execute(f'ALTER TABLE turns ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0')
+                    kind = 'REAL' if col == 'cost_est' else 'INTEGER'
+                    db.execute(f'ALTER TABLE turns ADD COLUMN {col} {kind} NOT NULL DEFAULT 0')
+            for col in ('profile_id', 'room_id'):
+                if col not in cols:
+                    db.execute(f"ALTER TABLE turns ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+            ensure_p16_schema(db)
 
     @contextmanager
     def open(self):
@@ -234,8 +318,25 @@ class Store:
         finally:
             db.close()
 
-    def save(self, tree, *, start=False, end=False, turn='', turn_node=None, turn_stats=None, mail=None, clear=False, timeline=None):
+    def record_background(self, kind, room, profile, provider, stats):
+        # 会议、整理使用房间配置，但不反向消耗已交付任务的授权预算。
+        with self.open() as db:
+            self._insert_turn(db, '', kind, provider, time.time(), profile, room, stats)
+
+    @staticmethod
+    def _insert_turn(db, run, node_id, provider, stamp, profile, room, stats):
+        values = tuple(stats or ())
+        values += (0,) * (8 - len(values))
+        db.execute('''INSERT INTO turns(run,node,provider,stamp,profile_id,room_id,
+                       duration_ms,in_chars,out_chars,in_tokens,out_tokens,cached_tokens,cost_est,estimated)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                   (run, node_id, provider, stamp, profile, room, *values))
+
+    def save(self, tree, *, start=False, end=False, turn='', turn_node=None, turn_stats=None, turn_profile='', turn_room='', mail=None, clear=False, timeline=None):
         now = time.time()
+        from .org_advisor import record_phases
+        record_phases(tree, now)
+        timeline = communications.events(tree) + list(timeline or [])
         rev = tree['rev']+1
         ident = tree['id']
         data = json.dumps(dict(tree,rev=rev), ensure_ascii=False, separators=(',',':'))
@@ -249,9 +350,11 @@ class Store:
             if start:
                 db.execute('INSERT INTO runs VALUES(?,?,?,NULL,?)',(tree['run'],ident,now,'执行中'))
             if turn:
-                dur, inc, outc = turn_stats if turn_stats else (0, 0, 0)
-                db.execute('INSERT INTO turns(run,node,provider,stamp,duration_ms,in_chars,out_chars) VALUES(?,?,?,?,?,?,?)',
-                           (tree['run'],turn_node or tree['current'],turn,now,int(dur),int(inc),int(outc)))
+                self._insert_turn(db, tree['run'], turn_node or tree['current'], turn, now,
+                                  turn_profile, turn_room, turn_stats)
+            if tree['finished']:
+                from .knowledge import finish_task
+                finish_task(db, ident)
             if end:
                 db.execute('UPDATE runs SET ended=?, status=? WHERE task=? AND ended IS NULL',(now,tree['status'],ident))
             if clear:
@@ -274,7 +377,15 @@ class Store:
         with self.open() as db:
             row = db.execute('SELECT snapshot FROM tasks WHERE id=?',(ident,)).fetchone()
         require(row,'未找到任务')
-        return json.loads(row[0])
+        tree = json.loads(row[0])
+        notices = [dict(node_id=n['id'], communication=n['communication']) for n in tree['nodes']
+                   if n.get('state') == '已接收' and n.get('communication')]
+        if notices:
+            communications.decorate(self, notices)
+            for n in tree['nodes']:
+                if n.get('state') == '已接收' and n.get('communication'):
+                    n['logged'] = [stage for stage in communications.LABEL if n['communication'].get(stage + '_at')]
+        return tree
 
     def recent(self):
         with self.open() as db:
@@ -365,19 +476,52 @@ class Store:
         root_b = tb.get('branch_root') or tb['id']
         return root_a == root_b or ta.get('branch_of') == task_b or tb.get('branch_of') == task_a
 
+    def record_file_revision(self, *, task_id, node_id, room_id, area_folder, rel_path, before, after, diff_text):
+        ident = uid()
+        with self.open() as db:
+            db.execute('''INSERT INTO file_revisions
+                (id,task_id,node_id,room_id,area_folder,rel_path,before_sha,after_sha,before_content,after_content,diff_text,stamp)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?)''',
+                (ident, str(task_id), str(node_id), str(room_id), str(area_folder), str(rel_path),
+                 hashlib.sha256(before).hexdigest() if before is not None else 'MISSING',
+                 hashlib.sha256(after).hexdigest() if after is not None else 'MISSING',
+                 _file_text(before), _file_text(after), str(diff_text), time.time()))
+        return ident
+
+    def file_revisions(self, task_id, *, area_folder='', rel_path='', limit=100):
+        with self.open() as db:
+            db.row_factory = sqlite3.Row
+            where, args = (['task_id=?'], [str(task_id)]) if task_id else (['1'], [])
+            if area_folder:
+                where.append('area_folder=?'); args.append(str(area_folder))
+            if rel_path:
+                where.append('rel_path=?'); args.append(str(rel_path))
+            args.append(max(1, min(int(limit or 100), 500)))
+            rows = db.execute('SELECT id,room_id,task_id,area_folder,rel_path,before_sha,after_sha,stamp FROM file_revisions WHERE '+ ' AND '.join(where) +
+                              ' ORDER BY stamp DESC LIMIT ?', args).fetchall()
+        return [dict(r) for r in rows]
+
+    def file_revision(self, ident, task_id=None):
+        with self.open() as db:
+            db.row_factory = sqlite3.Row
+            row = db.execute('SELECT * FROM file_revisions WHERE id=?', (str(ident),)).fetchone()
+        require(row is not None and (task_id is None or row['task_id'] == str(task_id)), '未找到文件历史')
+        return dict(row)
+
     def details(self, ident):
         from . import artifacts
         tree = self.load(ident)
         with self.open() as db:
             rows=db.execute('''SELECT r.started,r.status,count(t.run) FROM runs r LEFT JOIN turns t ON t.run=r.id
                             WHERE r.task=? GROUP BY r.id ORDER BY r.started''',(ident,)).fetchall()
-        fields=('id','parent','target','source','message','state','output','calls','action','directory','profile','supervisor','batch','waiting_batch','depends_on','alias','live_op','recent_ops','error')
+        fields=('id','parent','target','source','message','state','output','calls','action','directory','profile','supervisor','batch','waiting_batch','depends_on','alias','live_op','recent_ops','error','communication','call_chain','pair_turn','progress_reports','coordinator','recipient','instructions','blocked')
         return dict(nodes=[{k:n[k] for k in fields if k in n} for n in tree['nodes']],
                     runs=rows,events=tree['events'],criterion=tree['criterion'],
                     requirements=tree.get('requirements'),completion_report=tree.get('completion_report'),
-                    state=public(tree),
+                    state=public(tree), tree=metering.public(tree),
                     artifacts=artifacts.list_for_task(self, ident),
                     timeline=self.timeline(task_id=ident),
+                    file_revisions=self.file_revisions(ident),
                     branches=self.branches(ident))
 
     def inbox(self, mark=None):
