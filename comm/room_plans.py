@@ -91,9 +91,89 @@ class LocalPlans:
         self.tasks = {}
         self.cooldown,self.history = {},{}
         self.idle_seats = {}
+        self.paused = {}
         self.serial = 0
 
+    def suspend(self, actor):
+        """离开页面或日程占用时释放路线和预占。仅记录可以安全复核的本地进度。"""
+        s = self.store
+        with s._lock:
+            t = self.tasks.get(actor)
+            self.cancel(actor)
+            if not t or t.call:
+                return
+            r,p,now = t.reading,t.life,self.clock()
+            if r and not r.returning and not r.reopening and t.phase in ('walk','contact','read'):
+                if t.fid!=t.seat or not self._has_book(t):
+                    return
+                if not r.resume_at:
+                    r.remaining = max(0.,r.due-now)
+            elif p and p.slot and t.phase=='pastime':
+                p.pause(now)
+            else:
+                return
+            mark = s.objects.get(t.book,{}).get('bookmarks',{}).get(actor)
+            self.paused[actor] = (t,now,(s.seats.get(actor) or {}).copy(),mark)
+
+    def _has_book(self,t):
+        s,a = self.store,t.actor
+        obj = s.objects.get(t.book,{})
+        loc = obj.get('location',{})
+        return (loc.get('state')=='in_hand' and loc.get('holder')==a
+                and bool(loc.get('open'))==bool(t.reading.page)
+                and (not t.reading.page or obj.get('bookmarks',{}).get(a)==t.reading.page)
+                and all(s.hand_state(a,k) in ('free','used') or k in loc.get('hands',())
+                        for k in ('left','right')))
+
+    def resume(self,actor,schedule):
+        """只在角色、座位、书签、授权及环境仍匹配时续办，不补算后台时间。"""
+        s = self.store
+        with s._lock:
+            if actor not in self.paused or schedule not in ('idle','rest'):
+                return False
+            t,when,seat,mark = self.paused.pop(actor)
+            now = self.clock()
+            if (now-when>900 or actor in self.tasks or actor in active(s) or actor in s.reading_plans
+                    or actor in s.following or actor in s.following.values() or s.pending_of(actor)
+                    or s.current_room_id()!=t.room or s.occupants.get(actor)!=t.room
+                    or geometry(s.current_room())!=t.layout or s.migration_report['conflicts']
+                    or s.activities.get(actor,{}).get('until',0)>time.time()*1000
+                    or seat!=s.seats.get(actor,{}) or (seat and not seat_point(s,actor))
+                    or s.last_user_interact.get(actor,0)!=(t.reading or t.life).interaction):
+                return False
+            if t.reading:
+                r = t.reading
+                if (not self._has_book(t) or mark!=s.objects[t.book].get('bookmarks',{}).get(actor)
+                        or not reading_light(s,t.room)):
+                    return False
+                if t.phase=='read':
+                    if not seat or seat.get('furniture_id')!=t.seat or seat.get('slot_id')!=r.seat_slot:
+                        return False
+                    r.resume_at,r.due = 0.,now+r.remaining
+                else:
+                    scene = snapshot(s,s.current_room())
+                    row = scene['actors'][actor]
+                    if scene['issues'] or row['posture']!='stand' or math.dist(row['anchor'][:2],t.last)>1e-6:
+                        return False
+                    try:
+                        self._route(t,scene)
+                        t.token = reserve(s,actor,t.room,t.seat,r.seat_slot)
+                    except Rejected:
+                        return False
+                    t.phase,t.retries,t.detour = 'walk',0,False
+            else:
+                p = t.life
+                if (not seat or seat.get('posture')!='sit' or seat.get('furniture_id')!=t.fid
+                        or seat.get('slot_id')!=p.slot or any(s.hand_state(actor,k) not in ('free','used')
+                        for k in ('left','right')) or (p.kind=='piano' and (phase_at()=='night' or schedule=='rest'))):
+                    return False
+                p.due,p.resume = now+p.left,0.
+                self.idle_seats.pop(actor,None)
+            self.tasks[actor] = t
+            return True
+
     def cancel(self, actor):
+        self.paused.pop(actor,None)
         task = self.tasks.pop(actor,None)
         if task and (task.life or task.reading):
             now = self.clock()
@@ -145,6 +225,7 @@ class LocalPlans:
                     pos = scene['actors'][actor]['anchor'][:2]
                     self.tasks[actor] = Task(actor,rid,geometry(s.current_room()),'',phase='pastime',last=tuple(pos))
                     life.due = now+DURATION['listen']
+                    life.origin = dict(label=s.position_of(actor))
                 else:
                     try:
                         self.begin(actor,dict(action='seat_at' if life.slot else 'walk',
@@ -172,11 +253,17 @@ class LocalPlans:
         elif p.kind=='listen':
             player = self.tasks.get(p.item)
             if (not player or not player.life or player.life.kind!='piano' or player.phase!='pastime'
-                    or player.life.resume or player.room!=t.room or a in s.seats
+                    or s.seats.get(p.item,{}).get('furniture_id')!=player.fid
+                    or player.life.resume or player.room!=t.room or a in s.seats or phase_at()=='night'
+                    or s.position_of(a)!=p.origin['label'] or tuple(s.actor_poses.get(a,{}).get('xy',t.last))!=t.last
                     or not seat_point(s,p.item) or s.occupants.get(p.item)!=t.room):
                 return 'done'
         elif (tuple(s.actor_poses.get(a,{}).get('xy',()))!=t.last or a in s.seats
               or s.position_of(a)!=s.actor_poses[a]['label']):
+            return 'done'
+        if p.kind in ('piano','window') and phase_at()=='night':
+            if p.slot and not talking and not p.resume:
+                self._action(t,'stand')
             return 'done'
         if talking:
             first = not p.resume
@@ -187,7 +274,7 @@ class LocalPlans:
                 return None
             p.due,p.resume = now+p.left,0.
             return 'refresh'
-        if now<p.due and not (p.kind in ('piano','window') and phase_at()=='night'):
+        if now<p.due:
             return None
         if p.slot:
             self._action(t,'stand')
@@ -230,22 +317,29 @@ class LocalPlans:
                 return False
             furniture = menu(s,actor,rid,{})['furniture']
             claimed = {t.book for t in self.tasks.values()}
-            choice = None
+            candidates = []
             for goal in reading_choices(s,rid,furniture):
                 key = goal['item_id']
                 obj = s.objects[key]
                 mark = obj.get('bookmarks',{}).get(actor,0)
                 if key in claimed or (obj.get('hands')==2 and free<2) or mark >= (obj.get('pages') or 99999):
                     continue
-                if choice is None or mark:
-                    choice = goal
-                if mark:
+                candidates.append((bool(mark),goal))
+            # 不可达的首选书架不应挡住全部候选；同一书架只试一次寻路。
+            unreachable = set()
+            for _,choice in sorted(candidates,key=lambda row:not row[0]):
+                shelf = s.objects[choice['item_id']]['location']['furniture_id']
+                if shelf in unreachable:
+                    continue
+                try:
+                    self.begin(actor,choice)
                     break
-            if not choice:
-                return False
-            try:
-                self.begin(actor,choice)
-            except Rejected:
+                except Rejected as exc:
+                    if exc.code=='NO_PATH':
+                        unreachable.add(shelf)
+                    elif exc.code not in ('FULL','INVALID_SLOT'):
+                        return False
+            else:
                 return False
             t = self.tasks[actor]
             t.reading = Reading(s.objects[t.book]['location'].copy(), choice['slot_id'],
@@ -423,6 +517,7 @@ class LocalPlans:
             if scene['actors'][actor]['posture']!='stand' or scene['issues']:
                 raise Rejected('NO_PATH','需要先确认站立位置')
             self._route(t,scene)
+            self.paused.pop(actor,None)
             self.tasks[actor] = t
         except Exception:
             release(s,actor,t.token)
@@ -570,7 +665,9 @@ class LocalPlans:
             interaction = s.last_user_interact.get(a,0)
             talking = talking or interaction!=r.interaction
             r.interaction = interaction
-            if ((talking and (t.phase!='read' or not r.page)) or s.pending_of(a)
+            if ((talking and (t.phase!='read' or not r.page)) or s.pending_of(a) or a in s.reading_plans
+                    or any(s.hand_state(a,k)=='in_hand' and k not in s.objects.get(t.book,{}).get('location',{}).get('hands',())
+                           for k in ('left','right'))
                     or a in s.following or a in s.following.values()):
                 return 'done'
         if (s.current_room_id()!=t.room or s.occupants.get(a)!=t.room
@@ -585,10 +682,18 @@ class LocalPlans:
             interaction = s.last_user_interact.get(a,0)
             talking = talking or interaction!=p.interaction
             p.interaction = interaction
+            if t.phase!='pastime' and p.kind in ('window','piano') and phase_at()=='night':
+                return 'done'
             carrying = p.kind=='tidy' and t.fid==p.shelf
+            if carrying:
+                held = s.objects.get(p.item,{}).get('location',{})
+                if (held.get('state')!='in_hand' or held.get('holder')!=a or held.get('open')
+                        or not reading_light(s,t.room) or not open_shelf(s,t.room,p.shelf,p.section)
+                        or any(s.hand_state(a,k)=='in_hand' and k not in held.get('hands',())
+                               for k in ('left','right'))):
+                    return 'done'
             if (s.pending_of(a) or a in s.following or a in s.following.values() or a in s.reading_plans
-                    or (not carrying and any(s.hand_state(a,k)=='in_hand' for k in ('left','right')))
-                    or (carrying and s.objects.get(p.item,{}).get('location',{}).get('holder')!=a)):
+                    or (not carrying and any(s.hand_state(a,k)=='in_hand' for k in ('left','right')))):
                 return 'done'
             if t.phase=='pastime':
                 return self._pastime(t,talking)
@@ -650,8 +755,6 @@ class LocalPlans:
                 return 'refresh'
             if t.life and t.life.kind=='tidy':
                 return self._tidy(t,scene)
-            if t.life and t.life.kind in ('piano','window') and phase_at()=='night':
-                return 'done'
             if t.life and t.life.slot:
                 xy = scene['furniture'][t.fid]['slots'][t.life.slot]['xy']
                 if any(math.dist(xy,p['anchor'][:2])<.08 for k,p in scene['actors'].items() if k!=a):

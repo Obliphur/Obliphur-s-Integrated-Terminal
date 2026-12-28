@@ -2290,6 +2290,42 @@ def check_room_life():
         clock[0]+=100
         assert not plans.begin_idle(a,'idle') and a in s.seats
 
+    for case in ('night','listen','hidden','follow','hand','unreachable'):
+        with tempfile.TemporaryDirectory() as tmp,patch('comm.room_plans.phase_at',return_value='day') as phase:
+            s,ids,plans,clock = setup(tmp)
+            if case=='unreachable':
+                with patch('comm.room_plans.route',return_value=[]):
+                    assert not plans.begin_idle(a,'idle') and not active(s) and not plans.tasks
+                continue
+            assert plans.begin_idle(a,'idle')
+            if case=='night':
+                phase.return_value='night'
+                assert plans.tick()['refresh'] and not active(s) and not plans.tasks and not s.seats
+                continue
+            advance(lambda:plans.tasks[a].phase=='pastime')
+            if case=='listen':
+                assert plans.begin_idle(b,'idle') and plans.tasks[b].life.kind=='listen'
+                s.move_position(b,'门边')
+                assert plans.tick()['refresh'] and b not in plans.tasks and a in plans.tasks
+                continue
+            clock[0]+=13
+            left=plans.tasks[a].life.due-clock[0]
+            plans.suspend(a)
+            assert not plans.tasks and a in s.seats and not active(s)
+            clock[0]+=100
+            assert not plans.resume(a,'focus')
+            if case=='follow':
+                s.following[a]='user'
+            if case=='hand':
+                s.objects['held']=dict(id='held',owner=a,template='item',name='手持',
+                                       location=dict(state='in_hand',holder=a,hands=['left']))
+            assert plans.resume(a,'idle')==(case=='hidden')
+            if case=='hidden':
+                assert plans.tasks[a].life.due==clock[0]+left
+                assert not plans.tick()['refresh'] and a in s.seats
+            else:
+                assert a in s.seats and not plans.tasks
+
     for case in ('complete','stolen','full','closed','other','stop'):
         with tempfile.TemporaryDirectory() as tmp,patch('comm.room_plans.phase_at',return_value='day'):
             s,ids,plans,clock = setup(tmp)
@@ -2405,6 +2441,40 @@ def check_idle_reading():
         assert not plans.begin_idle_read(a,'idle')
         saved = RoomStore(tmp).objects['text']
         assert saved['location']==loc and saved['bookmarks']=={a:10,b:2} and saved['owner']=='user'
+
+    # 页面隐藏时释放预占，原处重新规划；已落座时保留本页剩余时间。变更优先于恢复。
+    for case in ('walk','stolen','pause','page','dark','expired','manual'):
+        with tempfile.TemporaryDirectory() as tmp,patch('comm.room_plans.phase_at',return_value='night'):
+            s,plans,clock,ids,loc = setup(tmp)
+            assert plans.begin_idle_read(a,'idle')
+            if case in ('walk','stolen'):
+                advance(lambda:s.objects['text']['location'].get('holder')==a)
+            else:
+                advance(lambda:plans.tasks[a].reading.page==8)
+            clock[0]+=11
+            plans.suspend(a)
+            assert not plans.tasks and not active(s)
+            if case=='stolen':
+                reserve(s,'user',rid,ids['chair'],'seat')
+            elif case=='page':
+                assert s.object_action(rid,a,dict(action='read',item_id='text',page=4))['ok']
+            elif case=='dark':
+                s.current_room()['lamp_mode']='off'
+            elif case=='manual':
+                plans.cancel(a)
+            rev = s.action_revision
+            clock[0]+=901 if case=='expired' else 80
+            assert plans.resume(a,'idle')==(case in ('walk','pause'))
+            assert s.action_revision==rev and not plans.paused
+            if case=='walk':
+                assert a in active(s)
+                advance(lambda:plans.tasks[a].reading.page==8)
+            elif case=='pause':
+                assert plans.tasks[a].reading.due==clock[0]+34
+                assert not plans.tick()['refresh']
+            else:
+                assert not plans.tasks and s.objects['text']['location']['holder']==a
+                assert s.objects['text']['bookmarks'][a]==(4 if case=='page' else 8)
 
     from pages.room_page import _listen_turn
     for x,y in ((1,0),(0,1),(-1,0),(0,-1)):

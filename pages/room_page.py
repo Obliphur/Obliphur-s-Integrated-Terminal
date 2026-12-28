@@ -1745,7 +1745,7 @@ class RoomPage(WebHostBase):
         # 后台系统步进即将接管，停止页面自主行动，不回滚已提交动作。
         for aid,t in list(self._plans.tasks.items()):
             if t.reading or t.call or t.life:
-                self._plans.cancel(aid)
+                self._plans.suspend(aid)
         if self.comm is not None:
             self.comm.room_viewing = False
         self._sync_portrait_sidebar()
@@ -2768,8 +2768,11 @@ class RoomPage(WebHostBase):
                 self._plan_schedule_at = now+1
             for aid in scheduled:
                 item = self._plans.tasks[aid]
-                if (not self._visible or ((item.reading or item.life) and not enabled)
-                        or sched.get(aid) in ('focus','sleep')):
+                if not self._visible or sched.get(aid) in ('focus','sleep'):
+                    self._plans.suspend(aid)
+                    interrupted = True
+                elif ((item.reading or item.life) and not enabled) or (
+                        sched.get(aid)=='rest' and item.life and item.life.kind in ('piano','window')):
                     self._plans.cancel(aid)
                     interrupted = True
         update = self._plans.tick(now-self._plan_time, talking=self._busy_actors | self._queued_actor_ids)
@@ -2809,6 +2812,16 @@ class RoomPage(WebHostBase):
         sched = self._schedule_status_map()
         blocked = {aid for aid, k in sched.items() if k in ("focus", "sleep")}
         rid = self.store.current_room_id()
+        # 续办只复核被隐藏或日程暂停的本地意图，不多抽一次模型或消耗发言额度。
+        if not enabled or not prob:
+            self._plans.paused.clear()
+        resumed = False
+        for aid in list(self._plans.paused):
+            if aid not in blocked and aid not in self._busy_actors and self._plans.resume(aid,sched.get(aid,'idle')):
+                resumed = True
+        if resumed:
+            self._wake_plans()
+            self.refresh()
         plan = auto_step_plan(self.store, rid, self._busy_actors | set(self._plans.tasks), enabled, prob,
                              include_other_rooms=True, blocked_ids=blocked,
                              always_model=bool(self.comm.cfg.get("room_npc_always_api", False)),
