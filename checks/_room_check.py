@@ -1752,7 +1752,7 @@ def check_floor_input():
 const assert=require('node:assert/strict');
 const events={}, calls=[], frames=new Map(), draws=[];
 let id=0, time=0, viewMode='iso', menu=false, view;
-const listen=(name,fn)=>{events[name]=fn};
+const listen=(name,fn,options)=>{if(options!==true)events[name]=fn};
 const root={querySelector:()=>null,setAttribute:(k,v)=>view=v,
   insertBefore:()=>{},getScreenCTM:()=>({a:1,inverse:()=>null})};
 const stage={addEventListener:listen,focus(){document.activeElement=stage},dataset:{},
@@ -1766,9 +1766,18 @@ function requestAnimationFrame(fn){frames.set(++id,fn);return id}
 function cancelAnimationFrame(id){frames.delete(id)}
 const fetchState=()=>{}, showToast=()=>{};
 const STATE={room:{id:'a'},objects:{furniture:[{id:'desk',near:true}]}};
-let position=[.5,.5];
+let position=[.5,.5], stand, rises=0;
+const plans=[];
 async function doAction(p){
-  if(p.type==='plan_floor')return {ok:true,start:position,path:[[.7,.5]],furniture_id:p.furniture_id};
+  if(p.type==='object_action'){
+    assert.equal(p.action,'stand');rises++;
+    await roomControls.settle();
+    return stand();
+  }
+  if(p.type==='plan_floor'){
+    plans.push(p);
+    return {ok:true,start:position,path:[p.goal||[.7,.5]],furniture_id:p.furniture_id};
+  }
   assert.deepEqual(p.start,position);
   calls.push(p);position=p.path.at(-1)||position;return {ok:true,seq:p.seq};
 }
@@ -1815,6 +1824,38 @@ const key=(code,extra={})=>events.keydown({code,target:stage,preventDefault(){},
  assert.equal(opened,1);await roomControls.settle();
  key("Tab");await roomControls.approach("desk",()=>assert.fail("legacy teleport"));key("Tab");
  assert.deepEqual(position,[.7,.5]);assert.equal(calls.at(-1).arrived,'desk');
+ // 椅子、床上的锚点不是脚点。起身完成后只能从回执提供的出口走起。
+ const me=st.world.actors.user;
+ function rest(posture){
+   Object.assign(me,{posture,location:{kind:'support'},anchor:[.84,.2,.55]});
+   roomControls.sync(st);
+ }
+ stand=()=>{
+   position=[.5,.5];
+   Object.assign(me,{posture:'stand',location:{kind:'floor'},anchor:[...position,0]});
+   roomControls.sync(st);return {ok:true};
+ };
+ stage.dataset.quarter='0';
+ rest('lie');
+ events.click({clientX:442,clientY:348.8,button:0,target:{closest:()=>null}});
+ await advance(80);
+ assert.equal(rises,1);assert(Math.hypot(position[0]-.6,position[1]-.5)<1e-8);
+ rest('lean');await roomControls.approach('desk',null,()=>opened++);await advance(80);
+ assert.equal(opened,2);assert.equal(calls.at(-1).arrived,'desk');
+ rest('sit');key('KeyW');events.keyup({code:'KeyW'});await advance(20);
+ assert(position[0]<.5&&position[1]<.5);assert.equal(frames.size,0);
+ rest('recline');key('KeyW');key('KeyD');events.keyup({code:'KeyW'});await advance(20);
+ events.keyup({code:'KeyD'});await roomControls.settle();
+ assert(position[0]>.5&&position[1]<.5);assert.equal(rises,4);
+ rest('lie');const count=plans.length;
+ await Promise.all([roomControls.near('npc'),roomControls.sit('chair','seat','sit')]);
+ assert.equal(rises,5);assert.equal(plans.length,count+1);
+ assert.equal(plans.at(-1).slot_id,'seat');assert.equal(plans.at(-1).furniture_id,'chair');
+ await roomControls.settle();
+ rest('sit');const cancelled=roomControls.near('npc');key('Escape');await cancelled;
+ assert.equal(plans.length,count+1);assert.equal(frames.size,0);
+ rest('lie');stand=()=>({ok:false});await roomControls.near('npc');
+ assert.equal(plans.length,count+1);assert.equal(me.posture,'lie');
  STATE.occupants=[{id:'npc',anchor:{x:.3,y:.4,z:4}}];
  st.world.actors.npc={posture:'stand',anchor:[.3,.4,0],map_anchor:{x:.3,y:.4,z:4}};
  const move=seq=>roomControls.motion({seq,room_id:'a',moves:{npc:{xy:[.34,.41],facing:[1,0]}}});
@@ -1887,7 +1928,18 @@ def check_support_actions():
         assert not act('posture',posture='fly')['ok']
         s=RoomStore(tmp)
         assert snapshot(s,s.current_room())['actors']['user']['posture']=='recline'
+        with patch('comm.room_navigation.approaches',return_value=[]):
+            assert act('stand')['code']=='NO_EXIT' and s.seats['user']['posture']=='recline'
         assert act('stand')['ok']
+        # 旧位置存档只含家具标签，没有显式座位。起身后不能重新推断为坐卧。
+        for kind in ('chair','bed','piano'):
+            label=next(it['label'] for it in s.current_room()['layout']['items'] if it['kind']==kind)
+            s.move_position('user',label)
+            assert not s.seats and snapshot(s,s.current_room())['actors']['user']['location']['kind']=='support'
+            assert act('stand')['ok']
+            s=RoomStore(tmp)
+            trip=plan(s,dict(base,goal=[.5,.56]))
+            assert trip['ok'] and list(trip['start'])==s.actor_poses['user']['xy']
         if shutil.which('node'):
             from pages.room_pixel import PIXEL_JS
             from pages.room_scene import SCENE_JS
@@ -2145,6 +2197,20 @@ def check_room_calls():
             if stop():
                 return
         raise AssertionError('人物未完成交谈站位')
+
+    for posture in ('lie','recline',None):
+        with tempfile.TemporaryDirectory() as tmp:
+            s=RoomStore(tmp)
+            s.sync_personas([(a,names[a])])
+            s.occupants[a],s.positions[a]=rid,'床'
+            if posture:
+                bed=next(i for i in s.current_room()['layout']['items'] if i['kind']=='bed')
+                assert s.object_action(rid,a,dict(action='sit',furniture_id=bed['id'],slot_id='seat',posture=posture))['ok']
+            clock=[0.]
+            plans=LocalPlans(s,lambda:clock[0])
+            plans.call_user(a,True)
+            advance(lambda:plans.tasks[a].phase=='chat')
+            assert a not in s.seats and within_reach(s,a,'user')
 
     # 夹在书架与书桌之间的衣柜：后来者若先到会封住另一人的唯一转角。
     with tempfile.TemporaryDirectory() as tmp,patch('comm.room_plans.phase_at',return_value='day'):

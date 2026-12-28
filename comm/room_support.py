@@ -77,6 +77,20 @@ def complete(store, actor, token):
         release(store, actor, token)
 
 
+def current_support(store, actor, scene=None):
+    """旧档可能只记录家具标签；仅使用快照能唯一解析的支撑点，不补写占座。"""
+    seat = store.seats.get(actor)
+    if seat:
+        return seat.copy()
+    if scene is None:
+        from .room_world import snapshot
+        scene = snapshot(store, store.rooms[store.occupants[actor]])
+    loc = scene['actors'][actor]['location']
+    if loc['kind'] == 'support':
+        return dict(room_id=scene['room_id'], furniture_id=loc['furniture_id'], slot_id=loc['slot_id'])
+    return {}
+
+
 def exit_point(store, actor, seat):
     from .room_world import snapshot
     from .room_navigation import approaches, free

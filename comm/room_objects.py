@@ -4,7 +4,7 @@ from .room_actions import Rejected
 from .room_inventory import hang_count, hang_choices
 from .room_dressing import hands
 from .room_space import number, poses, spatial_item
-from .room_support import reserved, exit_point, within_reach
+from .room_support import current_support, reserved, exit_point, within_reach
 
 
 CAPABILITIES = ('support', 'contain', 'switch', 'seat', 'hang', 'turn')
@@ -393,11 +393,11 @@ def plan(store, actor, rid, req, management):
         change.update(seat)
         summary = {'lie':'躺下了','sit':'坐直了','lean':'靠向椅背','recline':'斜靠休息'}[seat['posture']]
     elif action == 'stand':
-        seat = store.seats.get(actor)
+        seat = current_support(store, actor)
         if not seat:
             return {}
         dest = exit_point(store, actor, seat)
-        store.seats.pop(actor)
+        store.seats.pop(actor, None)
         store.actor_poses[actor] = dest
         store.standing_at[actor] = seat['furniture_id']
         summary = '起身了'

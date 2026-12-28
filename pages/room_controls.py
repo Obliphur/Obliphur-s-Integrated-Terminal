@@ -57,21 +57,37 @@ const roomControls=(()=>{
     if(follow)camera();
   }
   let path=[],target=null,intent=0,dirty=false,flush=false,arrival=null;
-  let claim=null,contact=null,standing=false,seatClick=0;
+  let claim=null,contact=null,standing=null,seatClick=0;
   let onArrival=null,completion=null;
   const release=token=>{if(token)doAction({type:"cancel_contact",claim:token})};
   const seated=()=>world?.actors?.user?.location?.kind==="support";
-  async function rise(code){
-    if(standing||!seated())return;
-    standing=true;
-    try{
-      const result=await doAction({type:"object_action",action:"stand"});
-      if(result.ok&&xy&&code&&keysDown.has(code)&&document.activeElement===stage){
-        keys.add(code);if(!raf)raf=requestAnimationFrame(tick);
-      }
-    }finally{standing=false;}
-  }
+  const canMove=()=>control&&mode==="iso"&&(!!xy||seated());
   const keysDown=new Set();
+  // 起身回执会同步新的站立脚点。连续输入共享一次起身，只续接最后的移动意图。
+  function rise(){
+    if(!standing)standing=doAction({type:"object_action",action:"stand"}).finally(()=>{standing=null;});
+    return standing;
+  }
+  async function readyToWalk(){
+    const pending=seated()?rise():settle();
+    const ticket=++intent;
+    const result=await pending;
+    if(ticket!==intent||result?.ok===false||!xy||!control||mode!=="iso"||
+       document.activeElement!==stage||blocked())return null;
+    return ticket;
+  }
+  async function walkFromSeat(code){
+    const token=await readyToWalk();
+    if(token!==intent)return;
+    for(const held of keysDown)keys.add(held);
+    if(!keys.size){
+      // 短按在回执前已松开，也走一步；不要把它变成持续行走。
+      const step=floorStep(world,xy,inputs[code],quarter());
+      if(!step)return;
+      path=[step];
+    }
+    if(!raf)raf=requestAnimationFrame(tick);
+  }
   const finish=async token=>{
     await new Promise(resolve=>setTimeout(resolve,140));
     if(token!==contact)return;
@@ -147,11 +163,10 @@ const roomControls=(()=>{
     while(sending)await sending;
   }
   async function go(goal,fid,slot_id,posture,near_actor,after){
-    if(!control||mode!=="iso"||!xy){showToast("请先进入站立操控状态");return;}
+    if(!canMove()){showToast("请先切回操控模式或等待位置同步");return;}
     stage.focus({preventScroll:true});
-    const pending=settle(), token=intent;
-    await pending;
-    if(token!==intent||!xy)return;
+    const token=await readyToWalk();
+    if(token!==intent)return;
     const waiting=setTimeout(()=>{if(token===intent)showToast("正在规划路线…")},250);
     const reply=await doAction({type:"plan_floor",room_id:room,version:1,goal,furniture_id:fid,slot_id,posture,near_actor});
     clearTimeout(waiting);
@@ -245,14 +260,15 @@ const roomControls=(()=>{
     world=w;
     camera();
     if(mode!=="iso"||w?.version!==1||a?.posture!=="stand"||w.issues.length){
-      stop();xy=null;return;
+      if(!standing||!seated()||w.issues.length)stop();
+      xy=null;return;
     }
     if(!keys.size&&!path.length&&!sending&&!queue.length){xy=start=a.anchor.slice(0,2);facing=a.facing;}
     else {paint(true);trace();}
     camera();
   }
   stage.addEventListener("click",e=>{
-    if(mode!=="iso"||!control||!svg()||!xy||blocked()||e.defaultPrevented||e.button!==0||
+    if(!canMove()||!svg()||blocked()||e.defaultPrevented||e.button!==0||
        e.target.closest(".rs-item,.rs-actor,.rs-actor-label,.rs-drop,[data-rs-lamp]"))return;
     const p=point(e);
     go(RoomView.turn(-quarter(),RoomScene.floorPoint(p.x,p.y)));
@@ -281,8 +297,12 @@ const roomControls=(()=>{
       return;
     }
     if(!inputs[e.code])return;
-    keysDown.add(e.code);
-    if(!xy){if(seated()&&!e.repeat){e.preventDefault();rise(e.code);}return;}
+    if(!canMove())return;
+    if(!xy){
+      e.preventDefault();
+      if(!e.repeat){keysDown.add(e.code);walkFromSeat(e.code);}
+      return;
+    }
     if(e.repeat&&!keys.has(e.code))return;
     e.preventDefault();cancelRoute();keys.add(e.code);
     if(!raf)raf=requestAnimationFrame(tick);
@@ -370,12 +390,8 @@ const roomControls=(()=>{
       if(result?.ok&&after)after();
       return result;
     }
-    if(!control||!xy){
-      showToast(seated()?"请先起身再走近家具":"请先切回操控模式或等待位置同步",true);
-      return;
-    }
-    const fid=furnitureId||Object.keys(world.furniture).find(k=>world.furniture[k].label===label);
-    if(!fid||!world.furniture[fid]){showToast("没有找到可达的交互点",true);return;}
+    const fid=furnitureId||Object.keys(world?.furniture||{}).find(k=>world.furniture[k].label===label);
+    if(!fid||!world?.furniture?.[fid]){showToast("没有找到可达的交互点",true);return;}
     return go(null,fid,null,null,null,after);
   }
   function sit(fid,sid,posture="sit"){
@@ -386,13 +402,13 @@ const roomControls=(()=>{
     clearTimeout(seatClick);
     const f=STATE.objects?.furniture?.find(x=>x.label===hs.label);
     const seat=f?.slots.find(s=>s.type==="seat"&&!s.busy);
-    if(mode!=="iso"||!seat||!xy||!e.detail)return handleFacilityClick(hs,e);
+    if(!canMove()||!seat||!e.detail)return handleFacilityClick(hs,e);
     if(e.detail>=2)return sit(f.id,seat.id,world.furniture[f.id].poses.includes("sit")?"sit":world.furniture[f.id].poses[0]);
     const rid=room;
     seatClick=setTimeout(()=>{if(room===rid&&mode==="iso")handleFacilityClick(hs,e)},260);
   }
   return {sync,stop,settle,rotate,approach,sit,facility,motion,
-    inTransit:()=>!!(sending||flush||queue.length||dirty||raf),
+    inTransit:()=>!!(standing||sending||flush||queue.length||dirty||raf),
     collect:({x,y},after)=>go([x,y],null,null,null,null,after),near:id=>go(null,null,null,null,id)};
 })();
 """

@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 
 from .room_actions import Rejected
 from .room_conversation import Call, conversation_path, facing as toward
-from .room_support import exit_point
+from .room_support import current_support, exit_point
 from .room_life import Pastime, DURATION, choices, open_shelf
 from .room_navigation import approaches, free, route, segment, checkpoint
 from .room_objects import _find, _settings, menu, operations, seat_point
@@ -396,9 +396,9 @@ class LocalPlans:
             return
         scene = snapshot(s,s.current_room())
         row = scene['actors'][actor]
-        if scene['issues'] or row['posture'] not in ('sit','stand','lean'):
+        if scene['issues'] or (not come and row['posture'] not in ('sit','stand','lean')):
             raise Rejected('BUSY','当前姿势不适合回应')
-        c = Call(seat=(s.seats.get(actor) or {}).copy(),reader=reader,until=self.clock()+8,
+        c = Call(seat=current_support(s,actor,scene),reader=reader,until=self.clock()+8,
                  interaction=s.last_user_interact.get(actor,0))
         t = Task(actor,rid,geometry(s.current_room()),'',phase='listen',call=c,
                  last=tuple(row['anchor'][:2]))
@@ -450,7 +450,7 @@ class LocalPlans:
             self.tasks[a] = old
             return 'refresh'
         if t.phase in ('answer','stand_up'):
-            if (s.seats.get(a) or {})!=c.seat:
+            if current_support(s,a,scene)!=c.seat:
                 raise Rejected('STALE_STATE','原座位已变化')
             # 窄道中后到者的终点可能恰在前一人的拐点上。先在原座等待，
             # 不要起身占住出口；只等更早的呼唤，且每次仍复核座位和目标。
@@ -522,10 +522,11 @@ class LocalPlans:
         if replace:
             self.cancel(actor)
         try:
-            if actor in s.seats:
+            scene = snapshot(s,s.current_room())
+            if current_support(s,actor,scene):
                 self._action(t,'stand')
                 t.wait=.32
-            scene = snapshot(s,s.current_room())
+                scene = snapshot(s,s.current_room())
             if scene['actors'][actor]['posture']!='stand' or scene['issues']:
                 raise Rejected('NO_PATH','需要先确认站立位置')
             self._route(t,scene)
