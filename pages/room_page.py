@@ -460,6 +460,10 @@ class RoomPage(WebHostBase):
             actor["appearance"] = appearance(aid, outfit, act_tag, self.store.mood_of(aid).get("label"))
             if act_tag=='抬头倾听' and 'user' in world['actors']:
                 actor['appearance']['listenTurn'] = _listen_turn(actor,world['actors']['user'])
+            task = getattr(getattr(self,'_plans',None),'tasks',{}).get(aid)
+            if task and task.reading and task.phase=='read' and task.reading.page:
+                # 只给画面发送已提交的页码。换书、首次打开或转动镜头不触发翻页。
+                actor['appearance']['reading'] = [task.book,task.reading.page]
             preset_match = match_outfit_preset(aid, outfit) if not is_me else None
             occ_list.append({
                 "id": aid,

@@ -219,14 +219,24 @@ const RoomAtlas=(()=>{
     document.getElementById('sceneStage').dataset.rsSig='';
     renderScene(STATE);
   }
+  let builtin;
+  async function loadBuiltin(){
+    try{
+      const image=new Image();image.src=apiUrl('/assets/room_art.png');
+      await image.decode();RoomPixel.loadArt(image);
+      return true;
+    }catch{return false} // 缺图时仍有程序化人物和书本，个人素材照常读取。
+  }
   async function enter(room){
     if(room===roomId)return;
     roomId=room;const token=++epoch;
     preview++;revisions.clear();
     for(const m of models)RoomPixel.resetHeads(m);
-    const replies=await Promise.all(models.map(model=>doAction({type:'pixel_atlas',op:'load',room_id:room,model})));
+    builtin??=loadBuiltin();
+    const [loaded,...replies]=await Promise.all([builtin,...models.map(model=>
+      doAction({type:'pixel_atlas',op:'load',room_id:room,model}))]);
     if(token!==epoch||room!==STATE?.room?.id)return;
-    let changed=false;
+    let changed=loaded;
     for(const [i,r] of replies.entries()){
       if(!r.ok||r.model!==models[i]){revisions.set(models[i],null);continue;}
       try{

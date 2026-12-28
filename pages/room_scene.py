@@ -1718,6 +1718,11 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
             {top:pal.pianoTop,left:pal.pianoLeft,right:pal.pianoRight},pal);
         }
         const url=RoomPixel.supported(a,depthBoxes,iso,ISO,furnitureDepth);
+        const reading=a.pixelPose.appearance?.reading;
+        if(reading){
+          ag.reading=reading;
+          ag.turnLeaf=leaf=>RoomPixel.supported(a,depthBoxes,iso,ISO,furnitureDepth,leaf);
+        }
         const seated=el("image",{href:url,x:-96,y:-96,width:192,height:192,class:"rs-supported",
           style:"image-rendering:pixelated","pointer-events":"visiblePainted"},ag);
         illuminate(seated,a.anchor.x,a.anchor.y);
@@ -2110,7 +2115,7 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
       const prevActors = new Map();
       svg.querySelectorAll("g.rs-actor[data-actor-id]").forEach(node => {
         prevActors.set(node.getAttribute("data-actor-id"), {transform:node.style.transform,
-          supported:!!node.querySelector(".rs-supported")});
+          supported:!!node.querySelector(".rs-supported"),reading:node.reading});
       });
 
       const sameRoom = container.dataset.rsRoom === state.room.id && container.dataset.rsMode === mode &&
@@ -2133,6 +2138,15 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
           const aid = node.getAttribute("data-actor-id");
           const previous=prevActors.get(aid), oldT=previous?.transform;
           const newT = node.style.transform;
+          const [book,page]=node.reading||[];
+          if(book&&previous?.reading?.[0]===book&&previous.reading[1]+1===page&&
+             !matchMedia('(prefers-reduced-motion: reduce)').matches){
+            const sprite=node.querySelector('.rs-supported'),rest=sprite.getAttribute('href');
+            const first=node.turnLeaf(1),second=node.turnLeaf(2);
+            sprite.setAttribute('href',first);
+            setTimeout(()=>{if(sprite.isConnected)sprite.setAttribute('href',second)},130);
+            setTimeout(()=>{if(sprite.isConnected)sprite.setAttribute('href',rest)},280);
+          }
           if (oldT && newT && oldT !== newT && (previous.supported || node.querySelector(".rs-supported"))){
             if(!matchMedia("(prefers-reduced-motion: reduce)").matches)
               node.animate([{transform:oldT},{transform:newT}],{duration:260,easing:"ease-out"});

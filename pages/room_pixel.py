@@ -4,6 +4,29 @@ PIXEL_JS = r"""
 const RoomPixel = (() => {
   const cache = new Map();
   const heads=new Map();
+  // 内置图集和个人头像分层，重置个人素材不会清空内置图。原始参考图不随程序分发。
+  let defaults=new Map(),books=[];
+  function loadArt(image){
+    if(image.naturalWidth!==416||image.naturalHeight!==139)throw Error('内置图集尺寸异常');
+    const next=new Map();
+    function tile(x,y,w,h){
+      const c=document.createElement('canvas');c.width=w;c.height=h;
+      const ctx=c.getContext('2d');ctx.drawImage(image,x,y,w,h,0,0,w,h);
+      const data=ctx.getImageData(0,0,w,h).data;
+      let n=0;
+      for(let i=3;i<data.length;i+=4)if(data[i]>32)n++;
+      if(n<w*h*.15||n>w*h*.96)throw Error('内置图格异常');
+      return c;
+    }
+    const order=['s','w','n','e','sw','nw','ne','se'];
+    ['claudia','charlotte','gemina'].forEach((m,y)=>{
+      next.set(m,new Map(order.map((d,x)=>[d,tile(x*52,y*41,52,41)])));
+    });
+    // 右斜向远眼藏在刘海下。只标记该内置画布，不影响个人导入的头像。
+    landmarks.set(next.get('charlotte').get('se'),{dir:'se',points:[{x:4,y:16},{x:12,y:16}]});
+    const props=[0,1,2,3].map(i=>tile(i*22,123,22,16));
+    defaults=next;books=props;cache.clear();
+  }
   function install(model,dirs,tiles){
     if(!Object.hasOwn(samples,model)||dirs.length!==4||new Set(dirs).size!==4||
        !dirs.every(d=>directions.includes(d))||tiles.length!==4||
@@ -320,7 +343,7 @@ const RoomPixel = (() => {
     if(back)for(let s=-1;s<=1;s++)curl(s||1,s*6,15,45-Math.abs(s)*3,swing*(s||1)-1,true);
     // 头像只替换头部。可靠识别到眼睛时沿用原脸眨眼、阅读或闭眼。
     // 预览直接合成整身，绝不安装未确认的部件或污染正式帧缓存。
-    const head=previewHead||heads.get(model)?.get(dir);
+    const head=previewHead||heads.get(model)?.get(dir)||defaults.get(model)?.get(dir);
     const marks=head&&eyeAnchors(head,dir);
     if(head && (back||expression==='neutral'||marks)){
       ctx.imageSmoothingEnabled=false;
@@ -448,7 +471,7 @@ const RoomPixel = (() => {
     return result;
   }
   // 支撑姿势独立落格。逐段投影四肢和躯干，保留局部深度，不缩放站姿图。
-  function supported(actor,boxes,iso,projection,depth){
+  function supported(actor,boxes,iso,projection,depth,leaf=0){
     const pose=actor.pixelPose, model=actor.pixelModel, dark='#342638';
     const look=pose.appearance||{};
     const {has,knit,shades,skirt,sock,shoe,silver,twin,inner,middle,outer,sleeve,watch,bag}=style(model,look);
@@ -552,14 +575,22 @@ const RoomPixel = (() => {
     visiblePatch(head,52,41,-26,-24,12,()=>ctx.drawImage(f.canvas,22,8,52,41,head[0]-26,head[1]-24,52,41));
     for(const prop of pose.contacts.props){
       const p=pts[prop.hands[0]+'_palm'];
-      if(p)visiblePatch(p,22,15,-11,-11,6,()=>propAt(ctx,prop,p));
+      if(p)visiblePatch(p,22,16,-11,-13,6,()=>propAt(ctx,prop,p,leaf));
     }
     return canvas.toDataURL();
   }
-  function propAt(ctx,prop,p){
+  function propAt(ctx,prop,p,leaf=0){
     if(!p)return;
     const [x,y]=p,book=prop.kind==='book',w=book?(prop.opened?18:10):7;
     const l=Math.round(x-w/2);
+    if(book&&books.length){
+      const tile=books[prop.opened?(leaf===1?2:leaf===2?3:1):0];
+      ctx.drawImage(tile,Math.round(x)-11,Math.round(y)-13);
+      const thumb=prop.hands[0]==='left'?l+w-3:l;
+      ctx.fillStyle='#442d34';ctx.fillRect(thumb,y-2,4,4);
+      ctx.fillStyle='#ffdab8';ctx.fillRect(thumb+1,y-1,2,2);
+      return;
+    }
     ctx.fillStyle='#302438';ctx.fillRect(l,y-9,w,11);
     ctx.fillStyle=book?'#41617f':'#b86c42';ctx.fillRect(l+1,y-8,w-2,9);
     ctx.fillStyle='#ffedc9';ctx.fillRect(l+1,y-8,w-2,prop.opened?7:2);
@@ -611,6 +642,6 @@ const RoomPixel = (() => {
     const warm=Math.min(30,(time==='dusk'?18:time==='dawn'?9:0)+boost);
     return 'brightness('+Math.min(118,value+boost)+'%) sepia('+warm+'%)';
   }
-  return {directions,frame,direction,play,supported,lighting,install,resetHeads,stats:()=>({hits,misses,size:cache.size})};
+  return {directions,frame,direction,play,supported,lighting,install,resetHeads,loadArt,stats:()=>({hits,misses,size:cache.size})};
 })();
 """

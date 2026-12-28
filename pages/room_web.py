@@ -115,6 +115,15 @@ class RoomWebServer:
                         pass
                     self._send_json(404, {"ok": False, "error": "font_not_found"})
                     return
+                if path == "/assets/room_art.png":
+                    from pathlib import Path
+                    try:
+                        data = Path(__file__).with_name('room_art.png').read_bytes()
+                    except OSError:
+                        self._send_json(404, {"ok": False, "error": "art_not_found"})
+                        return
+                    self._send_bytes(200, data, "image/png")
+                    return
                 if path == "/assets/room_scene.css":
                     self._send_bytes(200, SCENE_CSS.encode("utf-8"), "text/css; charset=utf-8", cache="no-store")
                     return

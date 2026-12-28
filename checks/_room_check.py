@@ -1483,6 +1483,28 @@ assert.notEqual(RoomPixel.frame('s','idle',3,'gemina').url,preview.url);
 assert.notEqual(at(RoomPixel.frame('s','idle',0,'gemina',{expression:'sleep'},tile([21,31],0)),22,8),123);
 RoomPixel.resetHeads('gemina');
 assert.equal(RoomPixel.frame('s','idle',0,'gemina').url,normal.url);
+// 内置图集：个人素材只覆盖对应方向；恢复后使用内置图而不是清空所有头像。
+const create=document.createElement, source={naturalWidth:416,naturalHeight:139};
+let cells=[];
+function loadSheet(input){
+ document.createElement=()=>{
+   const c={getContext:()=>({drawImage(_,x,y,w,h){cells.push([x,y,w,h]);c.marker=1000+x+y;},
+     getImageData(){const data=new Uint8ClampedArray(c.width*c.height*4);data.fill(255,0,data.length/2);return {data}}})};
+   return c;
+ };
+ try{RoomPixel.loadArt(input)}finally{document.createElement=create}
+}
+assert.throws(()=>loadSheet({...source,naturalHeight:123}));
+loadSheet(source);
+assert.equal(cells.length,28);
+assert.deepEqual(cells.slice(-4),[0,1,2,3].map(i=>[i*22,123,22,16]));
+const builtin=(d,m='gemina')=>at(RoomPixel.frame(d,'idle',0,m),22,8);
+for(const [y,m] of ['claudia','charlotte','gemina'].entries())
+ for(const [x,d] of ['s','w','n','e','sw','nw','ne','se'].entries())assert.equal(builtin(d,m),1000+x*52+y*41);
+RoomPixel.install('gemina',['s','w','n','e'],[head,head,head,head]);
+assert.equal(builtin('s'),123);assert.equal(builtin('sw'),1290);
+assert.equal(builtin('s','claudia'),1000);
+RoomPixel.resetHeads('gemina');assert.equal(builtin('s'),1082);
 const clock={now:()=>time};let time=0,delay=0;
 Object.defineProperty(global,'performance',{value:clock});
 global.matchMedia=()=>({matches:false});global.setTimeout=(_,ms)=>{delay=ms};
@@ -4534,10 +4556,16 @@ def main():
             try:
                 _rurl = _rsrv.start()
                 _rbase = _rurl.split("/?", 1)[0]
-                for apath, ctype in (("/assets/room_scene.css", "text/css"), ("/assets/room_scene.js", "application/javascript")):
+                for apath, ctype in (("/assets/room_scene.css", "text/css"), ("/assets/room_scene.js", "application/javascript"),
+                                     ("/assets/room_art.png", "image/png")):
                     with _urlr2.urlopen(f"{_rbase}{apath}?token={_urlp2.quote(_rsrv.token)}", timeout=10) as resp:
                         assert resp.status == 200 and ctype in (resp.headers.get("Content-Type") or "")
-                        assert len(resp.read()) > 500
+                        resource = resp.read()
+                        assert len(resource) > 500
+                        if ctype=='image/png':
+                            import struct
+                            assert resource.startswith(b'\x89PNG\r\n\x1a\n')
+                            assert struct.unpack('>II',resource[16:24])==(416,139)
                     try:
                         _urlr2.urlopen(f"{_rbase}{apath}", timeout=5)
                         assert False, f"{apath} 缺少 token 时应返回 403"
