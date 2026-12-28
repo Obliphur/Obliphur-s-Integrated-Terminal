@@ -1416,6 +1416,17 @@ def check_pixel_frames():
         return
     for script in (SCENE_JS, _ROOM_HTML.split("<script>")[-1].split("</script>")[0]):
         subprocess.run(["node", "--check"], input=script.encode(), check=True)
+    scale = PIXEL_JS[PIXEL_JS.index('  const proportions='):PIXEL_JS.index('  function quilt')]
+    subprocess.run(['node'],check=True,input=(scale + r"""
+const assert=require('node:assert/strict');
+for(const [pose,expected] of Object.entries({lean:60,keys:60,recline:54,lie:104})){
+ for(let row=0;row<6;row++)for(let col=0;col<4;col++){
+   const [k,lower]=artScale({sx:col*192,sy:(row+(pose==='lean'?6:0))*192},pose);
+   assert(k>.6&&k<1);assert.equal(Math.round(k*proportions[pose][row][col]),expected);
+   if(pose==='lean'&&col<2)assert.equal(Math.round(lower*proportions.feet[row][col]),28);
+ }
+}
+""").encode())
     depth = SCENE_JS[SCENE_JS.index("  function furnitureDepth"):SCENE_JS.index("  function standeeMask")]
     from comm.room_space import ISO
     subprocess.run(["node"], check=True, input=(PIXEL_JS + depth + "const ISO="+json.dumps(ISO)+";" + r"""
@@ -1924,6 +1935,16 @@ for(const [posture,offset] of [['lean',6],['recline',0]]){
 const prevClips=clips,prevCount=count;
 for(const lift of ['','inhale'])assert.equal(RoomPixel.supported(asleep,[[0,1,0,1,0,24]],project,ISO,furnitureDepth,0,lift),'ok');
 assert.equal(clips-prevClips,2);assert.equal(count,prevCount);assert.equal(JSON.stringify(asleep),before);
+// 被面只参与平躺的视觉层，不修改衣物、手部、承重锚点和原始姿势。
+for(const dir of ['se','sw','ne','nw']){
+ const a={...asleep,pixelDir:dir,pixelPose:{...pose,appearance:{layers,covered:true}}};
+ const original=JSON.stringify(a),n=count;
+ RoomPixel.supported(a,[],project,ISO,furnitureDepth);
+ assert(count>n+500);assert.equal(JSON.stringify(a),original);
+ const after=count;
+ RoomPixel.supported({...a,pixelPose:{...a.pixelPose,posture:'recline'}},[],project,ISO,furnitureDepth);
+ assert.equal(count,after);
+}
 // 演奏图按配装和方向取格。抬腕不重解码，不接管已占用的手。
 assert.throws(()=>RoomPixel.loadKeys(relax));RoomPixel.loadKeys(rest);
 const make=document.createElement,reads=[],outputs=[];

@@ -206,7 +206,7 @@ const RoomPixel = (() => {
     [[46,42,53],[46,35],null,[45,60],[47,36,46],null,null,[47,50,61]],
     [[43,42,53],[42,32],null,[41,63],[46,36,46],null,null,[45,51,62]],
     [[25,42,53],[24,39],null,[24,57],[25,39,49],null,null,[25,47,57]],
-    [[41,42,53],[40,39],null,[40,57],[41,39,49],null,null,[41,47,57]]];
+    [[41,42,53],[40,39],null,[40,57],[39,40,49],null,null,[39,47,56]]];
   function faceDetails(ctx,row,col,x,y,expression,blink){
     const mark=lids[row][col];if(!mark)return;
     const [line,...eyes]=mark;
@@ -223,6 +223,22 @@ const RoomPixel = (() => {
     }
     if(expression==='smile'&&eyes.length===2){
       ctx.fillStyle='#9e5054';ctx.fillRect(x+Math.round((eyes[0]+eyes[1])/2)-1,y+line+6,3,1);
+    }
+  }
+  // 个人整身图沿用头像的眼缘识别。找不到可靠双眼时保留原图，绝不套用他人的眼位。
+  const outfitEyes=new WeakMap();
+  function customBlink(ctx,image,dir,x,y,seated){
+    if(dir.startsWith('n')||!image.getContext)return;
+    const top=seated?20:5;
+    if(!outfitEyes.has(image)){
+      const tile=document.createElement('canvas');tile.width=52;tile.height=41;
+      tile.getContext('2d').drawImage(image,22,top,52,41,0,0,52,41);
+      outfitEyes.set(image,eyeAnchors(tile,dir));
+    }
+    for(const eye of outfitEyes.get(image)||[]){
+      const u=x+48+eye.x-2,v=y+top+eye.y+8;
+      ctx.fillStyle='#ffdfcf';ctx.fillRect(u,v-2,5,5);
+      ctx.fillStyle='#493048';ctx.fillRect(u,v+1,5,1);
     }
   }
   function standingArt(canvas,art,dir,look,walk,i){
@@ -249,7 +265,9 @@ const RoomPixel = (() => {
     for(let y=0;y<(walk?pivot:108);y++){
       const dy=project(y),height=Math.max(1,project(y+1)-dy);
       const weight=walk?Math.max(0,Math.min(1,(y-44)/21,(pivot-y)/10)):0;
-      const left=Math.round(arm(-1)*weight),right=Math.round(arm(1)*weight);
+      // 只微移发尾、衣摆的外轮廓，鞋底、眼线和袖口不变。
+      const sway=!walk&&i===2&&((y>=38&&y<55)||(y>=78&&y<85))?1:0;
+      const left=Math.round(arm(-1)*weight)-sway,right=Math.round(arm(1)*weight)+sway;
       if(!walk||profile||(!left&&!right)){
         ctx.drawImage(image,sx,sy+y,96,1,offset+left,dy,96+right-left,height);
       }else{
@@ -276,6 +294,7 @@ const RoomPixel = (() => {
       feet[s<0?0:1]=[48+s*(profile?0:6)+dx,111+dy];
     }
     if(!custom)faceDetails(ctx,user?6:row,col,offset,3+bob,look.expression,!walk&&i===3);
+    else if(look.expression==='sleep'||(!walk&&i===3))customBlink(ctx,image,dir,offset,3+bob,false);
     const palms={};
     for(const s of [-1,1]){
       const hand=(rear?-s:s)>0?'left':'right';
@@ -658,6 +677,54 @@ const RoomPixel = (() => {
     if(!['lie','lean','recline'].includes(p.posture)||p.contacts.props.length||actor.bound||actor.hand_links?.length)return null;
     return bodyArt(actor.pixelModel,actor.pixelDir,p.appearance||{},p.posture);
   }
+  // 原画实测：每格以坐骨为零，记录发顶和鞋底距离，卧姿记录沿床方向的投影宽度。
+  // 与 102 像素站姿、89 像素坐姿同尺。仅在绘制时换算，接触点和图集不缩放。
+  const proportions={
+    lean:[[75,76,71,70],[77,78,74,74],[84,83,76,74],[78,77,73,72],[74,74,70,69],[78,78,70,71]],
+    feet:[[38,35],[36,38],[32,32],[44,44],[34,34],[44,44]],
+    recline:[[71,67,68,67],[72,72,71,70],[77,77,73,72],[70,70,69,70],[69,69,69,69],[70,71,67,68]],
+    lie:[[129,123,140,140],[140,136,144,138],[135,137,153,153],[143,135,144,143],[133,132,135,146],[139,136,145,139]],
+    keys:[[78,78,76,76],[84,84,85,85],[79,79,82,82],[77,76,77,77],[74,74,75,75],[75,75,76,76]]
+  };
+  function artScale(art,pose){
+    const row=art.sy/192%6,col=art.sx/192;
+    const scale=({lean:60,recline:54,lie:104,keys:60})[pose]/proportions[pose][row][col];
+    const lower=pose==='lean'&&col<2?28/proportions.feet[row][col]:scale;
+    return [scale,lower];
+  }
+  // 以床面长轴为经线，沿横向拱起，按屏幕深度从远到近铺被。被沿不越过肩颈。
+  function quilt(ctx,hip,dir,amount,breath){
+    if(!(amount>0))return;
+    const side=dir.endsWith('e')?1:-1,front=dir.startsWith('n')?-1:1;
+    const edge=Math.round(41-amount*(front>0?55:49));
+    const colors=['#7887a5','#8b9cba','#a0b1d0','#aebeda','#bdcce4','#d4def0','#e8eff9'];
+    // 不同鞋尖高度有差异，贴着已经过家具深度裁剪的足部轮廓补出被角。
+    if(ctx.getImageData){
+      const data=ctx.getImageData(0,0,192,192).data;
+      for(let i=Math.max(24,edge+3);i<76;i++){
+        const x=hip[0]+side*i;
+        let top=192,bottom=0;
+        for(let j=0;j<192;j++)if(data[(j*192+x)*4+3]>96){top=Math.min(top,j);bottom=j;}
+        if(top>bottom)continue;
+        ctx.fillStyle=colors[2];ctx.fillRect(x-2,top-2,5,bottom-top+5);
+        ctx.fillStyle=colors[4];ctx.fillRect(x-2,top-2,5,2);
+      }
+    }
+    for(let z=-84;z<=84;z++)for(let dx=-85;dx<=85;dx++){
+      const t=(dx+front*z)/2,u=dx-t;
+      const start=edge+Math.round(2*Math.sin(u/8));
+      if(t<start||t>46||Math.abs(u)>24)continue;
+      const arch=Math.max(0,1-(u/24)**2),hem=t-start;
+      const puff=arch*(12+3*Math.cos(t/9)+Math.max(0,7-Math.abs(t-34)*.85)+(breath&&t<0?1:0));
+      const h=Math.round(puff*Math.min(1,(47-t)/8)+(hem<6?3:0)+arch*Math.sin(u*.48+t*.16));
+      const fold=Math.sin(u*.48+t*.16)+.5*Math.sin(t*.54+u*.1);
+      const shade=Math.round(1+2*arch+.55*fold+front*u*.035);
+      const band=hem<1?6:hem<6?5:hem<7?1:hem<8?4:Math.max(0,Math.min(4,shade));
+      const x=hip[0]+side*dx,y=hip[1]+8+Math.round(z*.525);
+      ctx.fillStyle=colors[Math.max(0,shade-1)];ctx.fillRect(x,y-h,1,Math.max(2,h+1));
+      ctx.fillStyle=colors[band];ctx.fillRect(x,y-h,1,3);
+    }
+  }
   function supported(actor,boxes,iso,projection,depth,leaf=0,lift=''){
     const pose=actor.pixelPose, model=actor.pixelModel, dark='#342638';
     const look=pose.appearance||{};
@@ -704,6 +771,7 @@ const RoomPixel = (() => {
       const src=keyPixels(player),reach=side*(near[0]-hip[0]),target=side*(far[0]-hip[0]);
       const lifted=lift&&pts[lift+'_palm'];
       const index=player.sy/size;
+      const [scale]=artScale(player,'keys');
       const handLine=rear?[-22,-26,-23,-23,-20,-20][index]:[-15,-16,-12,-9,-6,-8][index];
       for(let j=-91;j<54;j++){
         const y=hip[1]+j;
@@ -720,12 +788,15 @@ const RoomPixel = (() => {
           const wrist=hand[1]-hip[1];
           const w=rear?Math.min(1,Math.max(0,(j+44)/14,(-j-6)/12)):
             Math.max(0,Math.min(1,(j+29)/22,(22-j)/18));
+          // 手腕区保持原来的键位采样，袖口逐渐过渡到统一比例的肩胯。
           const bend=t*w;
-          const u=i-bend*(Math.max(reach,target)-(rear?42:32));
+          const mix=Math.min(1,t*1.65)*Math.min(1,w*1.5);
+          const u=i+(i/scale-i)*(1-mix)-bend*(Math.max(reach,target)-(rear?42:32));
           const adjust=rear?handLine-near[1]+hip[1]:Math.max(-9,handLine-far[1]+hip[1]);
           const farArm=rear&&index===4?Math.max(0,1-Math.abs(i-target)/12)*
             Math.max(0,1-Math.abs(j+30)/10):0;
-          const v=j+bend*adjust+farArm*7;
+          const v=j+(j/scale-j)*(1-mix)+bend*adjust+farArm*7;
+          if(Math.abs(u)>94||Math.abs(v)>91)continue;
           const raise=lifted===hand?3*Math.min(1,t*2)*w*Math.max(0,1-Math.abs(j-wrist)/16):0;
           dst[y*size+x]=src[(o+Math.round(v+raise))*size+o+side*Math.round(u)];
         }
@@ -733,11 +804,14 @@ const RoomPixel = (() => {
       ctx.putImageData(output,0,0);
       return canvas.toDataURL();
     }
-    const flat=resting(actor);
+    // 床心没有可以垂腿的边缘。坐起时用同一套斜靠原画伸腿，绕骨盆扶直上身。
+    const upright=pose.posture==='sit'&&pose.map_kind==='bed'&&!props.length&&!actor.bound&&
+      !actor.hand_links?.length&&bodyArt(model,actor.pixelDir,look,'recline');
+    const flat=upright||resting(actor);
     if(flat){
       // 以承重面为原点。每列沿头胸、膝足之间的实际投影插值，头枕高度来自接触点。
       const foot=blend(pts.left_ankle,pts.right_ankle,.5);
-      const sign=Math.sign(foot[0]-head[0]);
+      const sign=actor.pixelDir.endsWith('e')?1:-1;
       const lying=pose.posture==='lie',lean=pose.posture==='lean';
       const ox=hip[0]-o+(lying?sign*2:0),oy=hip[1]-o+(lying?Math.sign(foot[1]-head[1]):0);
       const slope=projection.hw/projection.hh;
@@ -780,16 +854,21 @@ const RoomPixel = (() => {
         }
         ctx.clip();
       }
-      ctx.drawImage(flat.image,flat.sx,flat.sy,size,size,ox,oy,size,size);
-      if(lift==='inhale'){
-        // 只在胸口内侧移动一像素，头发、枕面、承重处及家具遮挡保持静止。
-        for(let dy=-8;dy<8;dy++){
-          const w=Math.round(12*Math.sqrt(1-dy*dy/64));
-          if(!w)continue;
-          const x=chest[0]-w,y=chest[1]+dy-2;
-          ctx.drawImage(flat.image,flat.sx+x-ox,flat.sy+y-oy+1,2*w,1,x,y,2*w,1);
-        }
+      const [scale,lower]=artScale(flat,lying?'lie':lean?'lean':'recline');
+      const half=Math.round(o*scale),sh=Math.round(o*lower);
+      const bx=ox+o,by=oy+o,turn=look.listenTurn||0;
+      // 反向逐行采样，头、肩随姿势变化，坐骨及贴地的脚不随呼吸移动。
+      const top=half+(upright?10:0);
+      for(let dy=-top;dy<sh;dy++){
+        const k=Math.max(0,Math.min(1,(-dy-4)/38));
+        const tilt=upright?Math.round(16*k)*sign:0;
+        const shift=tilt+(lying?0:Math.round(3*k*turn));
+        const source=Math.round((dy+(upright?Math.round(6*k):0))/(dy<0?scale:lower));
+        if(source < -o||source>=o)continue;
+        const inhale=lift==='inhale'&&Math.abs(dy-(lying?-4:-18))<6;
+        ctx.drawImage(flat.image,flat.sx,flat.sy+o+source+(inhale?1:0),size,1,bx-half+shift,by+dy,half*2,1);
       }
+      if(lying&&pose.map_kind==='bed')quilt(ctx,hip,actor.pixelDir,look.covered,lift==='inhale');
       return canvas.toDataURL();
     }
     const art=bodyArt(model,actor.pixelDir,look,'sit');
@@ -819,8 +898,10 @@ const RoomPixel = (() => {
       // 仅通过身体原画内部的横向微偏转响应倾听，椅面和手的位置不随镜头漂移。
       const turn=look.listenTurn||0;
       for(let j=19;j<108;j++){
-        const shift=Math.round(turn*3*Math.min(1,Math.max(0,(68-j)/20)));
-        const z=blend(hip,knee,Math.max(0,Math.min(1,(j-66)/20)))[2];
+        const sway=lift==='sway'&&j>50&&j<66?1:0;
+        const shift=Math.round(turn*3*Math.min(1,Math.max(0,(68-j)/20)))+sway;
+        let z=blend(hip,knee,Math.max(0,Math.min(1,(j-66)/20)))[2];
+        if(!rear&&pose.map_kind==='sofa'&&j>78)z=Math.max(z,Math.min(2*knee[2]-hip[2],hip[2]+(j-78)*2));
         visiblePatch([x+shift,y+j,z],96,1,0,0,j<65?9:4,()=>
           ctx.drawImage(image,sx,sy+j,96,1,x+shift,y+j,96,1));
       }
@@ -835,7 +916,9 @@ const RoomPixel = (() => {
       }
       const faceX=x+turn*3;
       if(!custom)visiblePatch([faceX,y+32,head[2]],96,28,0,0,9,()=>
-        faceDetails(ctx,user?7:row+3,col,faceX,y,look.expression,false));
+        faceDetails(ctx,user?7:row+3,col,faceX,y,look.expression,lift==='blink'));
+      else if(lift==='blink'||look.expression==='sleep')visiblePatch([faceX,y+32,head[2]],96,28,0,0,9,()=>
+        customBlink(ctx,image,actor.pixelDir,faceX,y,true));
       for(const prop of props){
         const palm=pts[prop.hands[0]+'_palm'];if(!palm||actor.pixelDir==='n')continue;
         const grip=[x+seatPalm[col]+lapOffset(actor.pixelDir,props,prop),y+76,palm[2]];
@@ -899,7 +982,7 @@ const RoomPixel = (() => {
     // 倾听只转头，不旋转坐姿骨架、手中书本或家具的遮挡深度。
     const turn=look.listenTurn===1?1:look.listenTurn===-1?-1:0;
     const headDir=directions[(directions.indexOf(actor.pixelDir)+turn)&7];
-    const f=frame(headDir,'idle',0,model,look,null,true);
+    const f=frame(headDir,'idle',lift==='blink'?3:0,model,look,null,true);
     // 头部与道具同样按接触点深度裁切；不能在身体遮挡完成后整张覆盖家具。
     function visiblePatch([x,y,z],w,h,dx,dy,bias,draw){
       if(!boxes.length){draw();return;}
@@ -915,6 +998,8 @@ const RoomPixel = (() => {
       ctx.clip();draw();ctx.restore();
     }
     visiblePatch(head,52,41,-26,-24,12,()=>ctx.drawImage(f.canvas,22,8,52,41,head[0]-26,head[1]-24,52,41));
+    if(pose.posture==='lie'&&pose.map_kind==='bed'&&look.covered)
+      visiblePatch(hip,164,128,-82,-72,16,()=>quilt(ctx,hip,actor.pixelDir,look.covered,false));
     for(const prop of pose.contacts.props){
       const first=pts[prop.hands[0]+'_palm'],other=pts[prop.hands[1]+'_palm'];
       const p=first&&other?blend(first,other,.5).map(Math.round):first;

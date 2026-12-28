@@ -1231,6 +1231,10 @@ function syncViewModeBtn() {
 let STATE = null;
 // 只改变本地显示，不删除已有立牌，也不触发生成请求。
 let pixelTrial=true, cameraQuarter=0;
+// 仅本次躺卧的显示选择；不写存档，不执行更衣或收纳。
+let bedCover=null;
+function inBed(p){return p?.map_kind==='bed'&&p.posture==='lie'}
+function covered(p,me){return inBed(p)&&(me?(bedCover?.value??currentRoomLight()==='night'):p.appearance?.expression==='sleep')}
 try {pixelTrial=localStorage.getItem('oitRoomActorStyle')!=='standee';}catch{}
 let recoveringScene=false;
 let lastMapSig = "";
@@ -1623,6 +1627,9 @@ function drawRoomScene(st) {
   stage.style.touchAction=viewMode==="iso"?"none":"auto";
   document.getElementById("btnRotate").disabled=viewMode!=="iso";
   document.getElementById("btnRotate").textContent="转向观察 · "+quarter*90+"°";
+  const sleeper=st.world?.actors?.user;
+  const bedKey=JSON.stringify([st.room.id,sleeper?.location?.furniture_id,sleeper?.location?.slot_id]);
+  if(!inBed(sleeper)||bedCover?.key!==bedKey)bedCover=inBed(sleeper)?{key:bedKey}:null;
   const enriched = Object.assign({}, st, {
     lamp_mode: st.lamp_mode || "off",
     show_pin_avatar: st.show_pin_avatar !== false,
@@ -1630,7 +1637,10 @@ function drawRoomScene(st) {
       pixelModel:st.world?.actors?.[o.id]?.appearance?.model,
       pixelDir: pixelTrial && viewMode==="iso" && st.world?.actors?.[o.id]?.appearance?.model &&
         st.world?.actors?.[o.id]?.facing ? RoomPixel.direction(st.world.actors[o.id].facing) : null,
-      pixelPose:pixelTrial && viewMode==="iso" ? st.world?.actors?.[o.id] : null,
+      pixelPose:pixelTrial && viewMode==="iso" ? (()=>{
+        const p=st.world?.actors?.[o.id];
+        return covered(p,o.id==='user')?{...p,appearance:{...p.appearance,covered:true}}:p;
+      })() : null,
       avatar_url: o.avatar_file ? apiUrl("/api/avatar/" + encodeURIComponent(o.avatar_file) + "?v=" + encodeURIComponent(o.avatar_revision || "")) : "",
       standee_url: o.standee_file ? apiUrl("/api/visual/standee/" + encodeURIComponent(o.standee_file)) : "",
     })),
@@ -3071,6 +3081,10 @@ function handleFacilityClick(hs, e, original = false) {
       onClick:()=>roomControls.sit(interactive.id,s.id,posture),
     })));
     if(STATE.world?.actors?.user?.location?.furniture_id===interactive.id && STATE.objects.seated){
+      if(pixelTrial&&viewMode==='iso'&&bedCover&&inBed(STATE.world.actors.user)){
+        const on=covered(STATE.world.actors.user,true);
+        entries.push({label:on?'揭被':'盖被',onClick:()=>{if(bedCover){bedCover.value=!on;renderScene(STATE)}}});
+      }
       for(const posture of poses)if(posture!==STATE.world.actors.user.posture)entries.push({
         label:verbs[posture],onClick:()=>doAction({type:"object_action",action:"posture",posture})
       });

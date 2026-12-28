@@ -1666,6 +1666,46 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
     paint(start);
   }
 
+  // 支撑姿势只在同一承重点交替。揭被用旧卧姿的投影，避免起身后把被子带到脚边。
+  function supportChange(node,previous){
+    const next=node.poseState,old=previous.pose;
+    if(!old||!next||old.identity!==next.identity||matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+    const before=!!old.look.covered,after=!!next.look.covered;
+    const same=old.slot&&old.slot===next.slot&&old.dir===next.dir&&
+      Math.hypot(old.x-next.x,old.y-next.y,old.z-next.z)<.001;
+    const rise=old.posture==='lie'&&next.posture==='stand'&&before&&Math.hypot(old.x-next.x,old.y-next.y)<.32;
+    if(!same&&!rise||old.posture===next.posture&&before===after||!previous.still||!next.still&&!rise)return;
+    const sprite=node.querySelector('.rs-supported,.rs-pixel');
+    const [u,v]=iso(old.x,old.y,old.z*ISO.pixelsPerMetre),[x,y]=iso(next.x,next.y,next.z*ISO.pixelsPerMetre);
+    const ghost=el('image',{x:u-x-96,y:v-y-96,width:192,height:192,class:'rs-support-change',
+      style:'image-rendering:pixelated','pointer-events':'none'},node);
+    ghost.style.filter=sprite.style.filter;
+    const open=before&&!after,close=after&&!before,change=old.posture!==next.posture;
+    const quilt=open?previous.cover:close?node.cover:null;
+    const start=performance.now(),duration=(quilt?240:0)+(change?180:0);
+    let raf,last=-1;
+    function finish(){
+      cancelAnimationFrame(raf);ghost.remove();sprite.style.opacity='';node.finishPose=null;
+      if(close)sprite.setAttribute('href',next.still);
+    }
+    function paint(now){
+      if(!node.isConnected||now-start>=duration){finish();return;}
+      const elapsed=Math.max(0,now-start),k=Math.floor(elapsed/45);
+      if(k!==last){
+        last=k;
+        const slide=quilt&&(open?elapsed<240:elapsed>=(change?180:0));
+        const t=change?Math.max(0,Math.min(1,(elapsed-(open?240:0))/180)):0;
+        const w=Math.min(1,(elapsed-(close&&change?180:0))/240);
+        ghost.setAttribute('href',slide?quilt(open?1-w:w):previous.still);
+        ghost.style.opacity=slide?1:1-t;sprite.style.opacity=slide?0:t;
+        if(close&&change&&!slide)sprite.setAttribute('href',node.cover(0));
+        else if(close)sprite.setAttribute('href',next.still);
+      }
+      raf=requestAnimationFrame(paint);
+    }
+    node.finishPose=finish;paint(start);
+  }
+
   // 只有同一角色在相邻落点间确实站坐切换才补帧。最终场景和交互仍由事务回执决定。
   function seatChange(node,previous){
     const next=node.poseState, old=previous.pose;
@@ -1948,6 +1988,11 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
             {top:pal.pianoTop,left:pal.pianoLeft,right:pal.pianoRight},pal);
         }
         const url=RoomPixel.supported(a,depthBoxes,iso,ISO,furnitureDepth);
+        ag.poseState.still=url;
+        if(a.pixelPose.appearance?.covered){
+          ag.cover=covered=>RoomPixel.supported({...a,pixelPose:{...a.pixelPose,
+            appearance:{...a.pixelPose.appearance,covered}}},depthBoxes,iso,ISO,furnitureDepth);
+        }
         const reading=a.pixelPose.appearance?.reading;
         if(reading){
           ag.reading=reading;
@@ -1974,6 +2019,17 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
             if(!document.hidden)seated.setAttribute('href',frames[++step%4]);
             setTimeout(play,230);
           },230);
+        }else if(a.pixelPose.posture==='sit'&&!matchMedia('(prefers-reduced-motion: reduce)').matches){
+          // 错开眨眼，首次需要时再构建两张待机帧。不抢占翻页、递交或起身动画。
+          const variants={},delay=2700+Array.from(a.id).reduce((n,c)=>(n*31+c.charCodeAt(0))%1300,0);
+          let step=0;
+          setTimeout(function idle(){
+            if(!seated.isConnected)return;
+            if(document.hidden||ag.finishPose){setTimeout(idle,900);return;}
+            const key=['sway','','blink',''][step];
+            seated.setAttribute('href',key?(variants[key]??=RoomPixel.supported(a,depthBoxes,iso,ISO,furnitureDepth,0,key)):url);
+            step=(step+1)%4;setTimeout(idle,[delay,590,1270,110][step]);
+          },delay);
         }
       } else if (a.pixelDir && mode !== "plan") {
         labelTopOffset=-114;
@@ -2377,7 +2433,7 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
       const prevActors = new Map();
       svg.querySelectorAll("g.rs-actor[data-actor-id]").forEach(node => {
         prevActors.set(node.getAttribute("data-actor-id"), {transform:node.style.transform,
-          pose:node.poseState,reading:node.reading});
+          pose:node.poseState,reading:node.reading,still:node.poseState?.still,cover:node.cover});
         node.finishPose?.();
       });
 
@@ -2411,7 +2467,8 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
             setTimeout(()=>{if(sprite.isConnected)sprite.setAttribute('href',rest)},280);
           }
           if (previous?.pose && node.poseState){
-            seatChange(node,previous);
+            supportChange(node,previous);
+            if(!node.finishPose)seatChange(node,previous);
           }else if (!node.updatePixel && oldT && newT && oldT !== newT) {
             node.style.transition = "none";
             node.style.transform = oldT;
