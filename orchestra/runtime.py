@@ -719,6 +719,8 @@ class Job:
             return '读取 · ' + Path(str(args.get('path') or '')).name
         if name == 'write_file':
             return '写入 · ' + Path(str(args.get('path') or '')).name
+        if name == 'run_program':
+            return '运行 · ' + Path(str(args.get('program') or '')).name
         if name == 'list_files':
             return '列目录 · ' + (str(args.get('path') or '') or '根目录')
         if name == 'create_artifact':
@@ -1201,6 +1203,12 @@ class Job:
             return f'已记录到{label}', None
         if name in bridge.TOOLS:
             return bridge.query(name), None
+        if room['level'] == areas.FULL_ACCESS and name in ('write_file', 'run_test', 'run_program'):
+            # 免逐次审批不等于忽略取消、配置变更或异常退出后的重复执行风险。
+            self.check()
+            with self.tree_lock:
+                self.t['effect'] = self._op_label(name, args)
+                self.save()
         return workspace.execute(room, name, args, self.approve, revision_store=self.db,
                                  revision_meta=dict(task_id=self.id, node_id=n['id'], room_id=target)), None
 

@@ -53,7 +53,11 @@ def scope(graph):
     rooms=[]
     for room in graph['rooms']:
         record={k:v for k,v in room.items() if k not in ('x','y','color','group')}
-        record['mounts']=areas.paths(graph,room)
+        access = areas.effective(graph, room)
+        record['mounts'] = access['mounts']
+        # 旧工作区缺省 L1，不改变其任务指纹；显式授权与继承变化都须重新核对。
+        if not room.get('level') and access['level'] and (access['level'] > 1 or not access['mounts']):
+            record['inherited_level'] = access['level']
         rooms.append(record)
     data=[rooms,graph['profiles'],graph['edges'],graph.get('relations',[]),graph.get('rounds',8),graph.get('seconds',600)]
     return hashlib.sha256(json.dumps(data,sort_keys=True).encode()).hexdigest()

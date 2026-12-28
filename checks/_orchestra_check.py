@@ -93,6 +93,48 @@ def check_board(folder):
     reject("deliver", **dict(route, revision=graph["revision"]), message="断开后")
 
 
+def check_profile_probe(hub, new):
+    """模拟 HTTP 响应，覆盖新建、编辑、换地址与试连的副作用边界。"""
+    import ai_assist as ai
+    catalog = hub.main.catalog
+    draft = dict(preset="custom", protocol="openai", version=new["version"],
+                 base_url="https://example.org/v1", key="draft-secret", model="")
+    before = catalog.path.read_bytes()
+    with patch("ai_assist.ai_http._open_url", side_effect=[
+        BytesIO(b'{"data":[{"id":"small"},{"id":"large"}]}'),
+        BytesIO(b'{"choices":[{"message":{"content":"OK"}}]}')
+    ]) as send:
+        assert hub.request(dict(draft, op="models"))["models"] == ["large", "small"]
+        request = send.call_args.args[0]
+        assert request.full_url == "https://example.org/v1/models"
+        assert request.get_header("Authorization") == "Bearer draft-secret"
+        assert hub.request(dict(draft, op="probe", ref=new["ref"], model="small")) == {"ok": True}
+        request = send.call_args.args[0]
+        assert request.full_url == "https://example.org/v1/chat/completions"
+        assert json.loads(request.data)["model"] == "small"
+    assert catalog.path.read_bytes() == before
+    assert catalog.resolve(new["ref"])["model"] == "offline"
+    saved = catalog.cfg.profiles[new["ref"].removeprefix("oit:")]
+    with patch.dict(saved, api_key="stored-secret"), patch.object(ai, "list_models", return_value=["ok"]) as listing:
+        existing = dict(draft, op="models", ref=new["ref"], key="", base_url=saved["base_url"])
+        assert hub.request(existing)["models"] == ["ok"]
+        assert listing.call_args.args[0]["api_key"] == "stored-secret"
+        for bad in [dict(existing, base_url="https://other.example"), dict(existing, version="stale"),
+                    dict(existing, protocol="cli")]:
+            try:
+                hub.request(bad)
+                raise AssertionError("不应发送请求")
+            except ValueError:
+                pass
+        assert listing.call_count == 1
+        listing.side_effect = ai.AIError("auth", "stored-secret")
+        try:
+            hub.request(existing)
+            raise AssertionError("不应忽略鉴权失败")
+        except ValueError as exc:
+            assert "密钥" in str(exc) and "stored-secret" not in str(exc)
+
+
 def check_studio(folder):
     import time
     from orchestra.hub import Hub
@@ -118,6 +160,7 @@ def check_studio(folder):
         new = call("config_save", name="测试配置", preset="custom", version=cat["version"],
                    base_url="https://example.org", protocol="openai", model="offline")
         assert new["ref"] in {p["id"] for p in call("catalog")["rows"]}
+        check_profile_probe(hub, new)
         try:
             call("config_save", version=cat["version"], ref=new["ref"], remove=True)
             raise AssertionError("未拦截并发配置更新")

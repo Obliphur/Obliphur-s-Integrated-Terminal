@@ -24,8 +24,7 @@ def snapshot(path):
 def change(store, meta, scope, alias, path, before, after, approve=None):
     if before == after:
         return '没有变化'
-    folder = workspace.root(scope, alias)
-    rel = path.relative_to(folder).as_posix()
+    folder, rel = workspace.location(scope, alias, path)
     lines = lambda data: (data or b'').decode('utf8').splitlines(True)
     diff = ''.join(line if line.endswith('\n') else line+'\n\\ 行尾无换行\n' for line in
                    difflib.unified_diff(lines(before), lines(after), fromfile=rel if before is not None else '/dev/null',
@@ -34,7 +33,8 @@ def change(store, meta, scope, alias, path, before, after, approve=None):
         require(approve('写入文件 '+str(path), diff), '用户拒绝写入')
     with _lock:
         def verify():
-            require(workspace.resolve(scope, rel, alias) == path and snapshot(path) == before, '文件已改变，请重新确认')
+            reference = str(path) if scope.get('level') == areas.FULL_ACCESS else rel
+            require(workspace.resolve(scope, reference, alias) == path and snapshot(path) == before, '文件已改变，请重新确认')
         verify()
         tmp = None
         ident = None
@@ -46,7 +46,7 @@ def change(store, meta, scope, alias, path, before, after, approve=None):
                     out.write(after)
                     out.flush()
                     os.fsync(out.fileno())
-            ident = store.record_file_revision(**meta, area_folder=str(folder), rel_path=rel,
+            ident = store.record_file_revision(**meta, area_folder=str(folder or ''), rel_path=rel,
                                                 before=before, after=after, diff_text=diff)
             verify()
             if after is None:
@@ -78,7 +78,10 @@ def request(store, graph, req):
         rev = store.file_revision(req['id'], req.get('task'))
         scope = room_scope(graph, rev['room_id'])
         alias = next(('D'+str(i) for i, p in enumerate(scope['mounts'], 1) if Path(p).resolve() == Path(rev['area_folder'])), '')
-        require(alias and workspace.root(scope, alias) == Path(rev['area_folder']), '原工作区已解除绑定')
+        if rev['area_folder']:
+            require(alias and workspace.root(scope, alias) == Path(rev['area_folder']), '原工作区已解除绑定')
+        else:
+            require(scope['level'] == areas.FULL_ACCESS and Path(rev['rel_path']).is_absolute(), '跨区文件需要 L5 权限')
         target = workspace.resolve(scope, rev['rel_path'], alias)
         if op == 'file_revision':
             return dict(diff_text=rev['diff_text'])
@@ -100,12 +103,11 @@ def request(store, graph, req):
     if op == 'workspace_tree':
         return workspace.list_tree(scope, alias, path, offset=req.get('offset',0))
     if op == 'workspace_preview':
-        if not alias and len(scope['mounts']) > 1:
+        if not alias and len(scope['mounts']) > 1 and not (scope.get('level') == areas.FULL_ACCESS and Path(path).is_absolute()):
             return dict(choices=areas.aliases(scope))
         return workspace.preview(scope, alias, path)
-    base = workspace.root(scope, alias)
-    rel = workspace.resolve(scope, path, alias).relative_to(base).as_posix()
-    return dict(rows=store.file_revisions('', area_folder=str(base), rel_path=rel))
+    base, rel = workspace.location(scope, alias, workspace.resolve(scope, path, alias))
+    return dict(rows=store.file_revisions('', area_folder=str(base or ''), rel_path=rel))
 
 
 def handoff(store, graph, task, source, dest, args, artifact=False):

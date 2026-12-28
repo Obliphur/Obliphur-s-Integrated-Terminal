@@ -329,6 +329,12 @@ def urban_css_bundle():
 .urban-svg text {
   font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
 }
+.uo-staff { cursor: pointer; outline: none; }
+.uo-staff:hover .uo-badge, .uo-staff:focus-visible .uo-badge {
+  stroke: #fff;
+  stroke-width: 1.6;
+  filter: drop-shadow(0 1px 3px #153d5d);
+}
 .uo-furn {
   cursor: pointer;
   transition: filter 140ms ease;
@@ -414,7 +420,7 @@ window.UrbanOfficeScene = (() => {
     return "#" + ch(r1 + (r2 - r1) * t) + ch(g1 + (g2 - g1) * t) + ch(b1 + (b2 - b1) * t);
   }
 
-  function getPalette(light) {
+  function getPalette(light, layout) {
     const dark = light === "night" || light === "dusk";
     const skyMap = {
       dawn: ["#5c6f94", "#a89bb2", "#e8b99e"],
@@ -428,16 +434,17 @@ window.UrbanOfficeScene = (() => {
       dusk: "rgba(230,145,105,0.24)",
       night: "rgba(56,96,158,0.22)",
     };
+    const paint = (value, base) => /^#[0-9a-f]{6}$/i.test(value) ? mix(value, base, dark ? .48 : .12) : base;
     return {
       light, dark,
       sky: skyMap[light] || skyMap.day,
       haze: hazeMap[light] || hazeMap.day,
-      wallWest: light === "night" ? "#262d38" : light === "dusk" ? "#3b4352" : "#cfd6df",
-      wallNorth: light === "night" ? "#2c3442" : light === "dusk" ? "#434c5c" : "#dde3ec",
+      wallWest: paint(layout.tint, light === "night" ? "#262d38" : light === "dusk" ? "#3b4352" : "#cfd6df"),
+      wallNorth: paint(layout.tint, light === "night" ? "#2c3442" : light === "dusk" ? "#434c5c" : "#dde3ec"),
       wallTop: light === "night" ? "#353e4d" : "#eef2f7",
       slabL: light === "night" ? "#1b212b" : "#8993a0",
       slabR: light === "night" ? "#141922" : "#6c7684",
-      floor: light === "night" ? "#2f3640" : light === "dusk" ? "#5d636e" : "#bfc6cf",
+      floor: paint(layout.floor, light === "night" ? "#2f3640" : light === "dusk" ? "#5d636e" : "#bfc6cf"),
       floorLine: light === "night" ? "rgba(255,255,255,0.04)" : "rgba(30,40,56,0.07)",
       carpet: dark ? "#344457" : "#8097aa",
       carpetEdge: dark ? "#61798b" : "#b1c4cc",
@@ -682,13 +689,19 @@ window.UrbanOfficeScene = (() => {
       el("polyline", { points: pts([iso(0, gy, 0.2), iso(ROOM_W, gy, 0.2)]), stroke: pal.floorLine, "stroke-width": 0.9 }, g);
     }
     // 地毯沿各组家具的实际占地展开，内框与楼板保持同一投影。
-    for (const group of [["workstation", "desk_wing", "office_chair"], ["office_sofa", "glass_table", "lounge_chair"]]) {
-      const boxes = items.filter(i => group.includes(i.kind)).map(boundsOf);
+    const desks = items.filter(i => i.kind === "workstation");
+    const rugs = desks.length > 1
+      ? desks.map(desk => items.filter(i => i === desk || i.id === desk.seat))
+      : [items.filter(i => ["workstation", "desk_wing", "office_chair"].includes(i.kind))];
+    rugs.push(items.filter(i => ["office_sofa", "glass_table", "lounge_chair"].includes(i.kind)));
+    for (const group of rugs) {
+      const boxes = group.map(boundsOf);
       if (!boxes.length) continue;
-      const x0 = Math.max(0, Math.min(...boxes.map(b => b.x0)) - 0.03);
-      const x1 = Math.min(ROOM_W, Math.max(...boxes.map(b => b.x1)) + 0.03);
-      const y0 = Math.max(0, Math.min(...boxes.map(b => b.y0)) - 0.03);
-      const y1 = Math.min(ROOM_D, Math.max(...boxes.map(b => b.y1)) + 0.05);
+      const pad = desks.length > 1 ? .017 : .03;
+      const x0 = Math.max(0, Math.min(...boxes.map(b => b.x0)) - pad);
+      const x1 = Math.min(ROOM_W, Math.max(...boxes.map(b => b.x1)) + pad);
+      const y0 = Math.max(0, Math.min(...boxes.map(b => b.y0)) - pad);
+      const y1 = Math.min(ROOM_D, Math.max(...boxes.map(b => b.y1)) + pad + .02);
       for (const d of [0, 0.009]) {
         el("polygon", { points: pts([iso(x0+d,y0+d), iso(x1-d,y0+d), iso(x1-d,y1-d), iso(x0+d,y1-d)]),
           fill: d ? "none" : pal.carpet, stroke: pal.carpetEdge, "stroke-width": d ? 0.65 : 1 }, g);
@@ -726,7 +739,7 @@ window.UrbanOfficeScene = (() => {
     if (cwin) drawSkylineBackdrop(defs, g, pal, cwin, pal.light);
   }
 
-  function drawMonitor(g, cx, cy, yawDeg, zBase, pal, screenMode) {
+  function drawMonitor(g, cx, cy, yawDeg, zBase, pal, screenMode, iso) {
     // 绘制底座、倾斜支架、背壳、窄边框、显示面板及线缆
     const rad = (yawDeg * Math.PI) / 180;
     const dx = Math.cos(rad) * 0.042, dy = Math.sin(rad) * 0.042;
@@ -763,7 +776,7 @@ window.UrbanOfficeScene = (() => {
     const sTR = lerp(lerp(pTR, pBL, inset), lerp(pTL, pBR, inset), 0.08);
     const sBR = lerp(lerp(pBR, pTL, inset), lerp(pBL, pTR, inset), 0.08);
     const sBL = lerp(lerp(pBL, pTR, inset), lerp(pBR, pTL, inset), 0.08);
-    const scrBg = screenMode === "active" ? "#112430" : (screenMode === "standby" ? "#141a24" : "#0e1117");
+    const scrBg = screenMode === "active" ? "#174866" : (screenMode === "standby" ? "#141a24" : "#0e1117");
     el("polygon", { points: pts([sTL, sTR, sBR, sBL]), fill: scrBg, class: "uo-mon-panel" }, g);
     if (screenMode === "active") {
       // 低细节节点与连线缩略图（绝不绘制敏感内容）
@@ -829,8 +842,27 @@ window.UrbanOfficeScene = (() => {
     }
   }
 
+  // 家具占地已经由布局旋转；在局部坐标里画细节，最后按相同角度还原深度盒与屏幕。
+  function furnitureFrame(it) {
+    const initial = { server_rack: 3, printer: 3, shelf_rack: 3, file_cabinet: 3,
+      e_whiteboard: 1, proj_screen: 1, coffee_bar: 2, glass_door: 3 }[it.kind] || 0;
+    const q = (localTurn(it) - initial) & 3;
+    if (!q) return { b: boundsOf(it), iso, boxFaces, floorShadow, q };
+    const hw = (q % 2 ? it.h : it.w) / 2, hh = (q % 2 ? it.w : it.h) / 2;
+    const b = { cx: it.x, cy: it.y, x0: it.x - hw, x1: it.x + hw, y0: it.y - hh, y1: it.y + hh };
+    const xy = (x, y) => {
+      const [u,v] = RoomView.turn(q, [x - it.x, y - it.y], true);
+      return [it.x + u, it.y + v];
+    };
+    const rotated = draw => (g, x0, y0, x1, y1, ...args) => {
+      const [ax,ay] = xy(x0,y0), [bx,by] = xy(x1,y1);
+      draw(g, Math.min(ax,bx), Math.min(ay,by), Math.max(ax,bx), Math.max(ay,by), ...args);
+    };
+    return { b, q, iso: (x,y,z) => iso(...xy(x,y),z), boxFaces: rotated(boxFaces), floorShadow: rotated(floorShadow) };
+  }
+
   function drawFurniture(g, it, pal, state, depthBoxes) {
-    const b = boundsOf(it), kind = it.kind;
+    const {b, iso, boxFaces, floorShadow} = furnitureFrame(it), kind = it.kind;
     if (kind === "curtain_window") {
       // 可点击窗框命中热区（已在 shell 层绘完三层天际线）
       el("polygon", {
@@ -1123,8 +1155,8 @@ window.UrbanOfficeScene = (() => {
       pts[side + "_palm"] = world(palm);
     }
     return {
-      id: "main_user",
-      pixelModel: "user",
+      id: actor.id || "main_user",
+      pixelModel: actor.model || "user",
       pixelDir: RoomPixel.direction([fx, fy]),
       pixelPose: {
         anchor: [x, y, z],
@@ -1145,6 +1177,7 @@ window.UrbanOfficeScene = (() => {
     const seated = actorState.posture === "sit" && actorState.seat_id;
     const seatItem = seated ? (layout.items || []).find(i => i.id === actorState.seat_id) : null;
     const look = actorState.looks?.[seatItem ? 'sit' : 'stand'] || {};
+    const model = actorState.model || "user";
     // 与本体一致：没有任何整身图匹配时只画棋子，不冒充另一套衣服。
     if (look.match === null) {
       const height = seatItem ? Number(seatItem.surface || 0.46) * ISO.pixelsPerMetre : 0;
@@ -1186,7 +1219,7 @@ window.UrbanOfficeScene = (() => {
     if (typeof RoomPixel !== "undefined") {
       const sprite = el("image", { x: -48, y: -111, width: 96, height: 128, style: "image-rendering:pixelated", "pointer-events": "none" }, ag);
       const dir = RoomPixel.direction(facing);
-      let cancel = RoomPixel.play(sprite, dir, false, "user", [], look);
+      let cancel = RoomPixel.play(sprite, dir, false, model, [], look);
       let lastDir = dir, lastWalk = false;
       ag.moveTo = (nx, ny, nf, moving) => {
         const pt = iso(nx, ny, 0);
@@ -1194,10 +1227,10 @@ window.UrbanOfficeScene = (() => {
         const ndir = RoomPixel.direction(nf);
         if (moving) {
           if (cancel) { cancel(); cancel = null; }
-          RoomPixel.travel(sprite, ndir, "user", [], look, nx, ny);
+          RoomPixel.travel(sprite, ndir, model, [], look, nx, ny);
         } else if (ndir !== lastDir || lastWalk !== moving) {
           cancel?.();
-          cancel = RoomPixel.play(sprite, ndir, false, "user", [], look);
+          cancel = RoomPixel.play(sprite, ndir, false, model, [], look);
         }
         lastDir = ndir; lastWalk = moving;
       };
@@ -1205,9 +1238,84 @@ window.UrbanOfficeScene = (() => {
     return ag;
   }
 
-  function drawPlanView(svg, state, callbacks) {
+  function screenMode(it, state) {
+    if (it.seat && state.staff?.some(person => person.busy && person.seat_id === it.seat)) return "active";
+    if (!state.hideActor && it.seat && it.seat === state.actor?.seat_id) {
+      return state.actor.pose_mode === "computer" ? "active" : state.computer_mode || "standby";
+    }
+    return it.id === "main_workstation" && !state.hideActor ? state.computer_mode || "off" : "off";
+  }
+
+  // 站立者按脚底位置插入家具之间；坐姿的遮挡由 RoomPixel 逐像素计算。
+  function placeStanding(cache, node, x, y) {
+    const u = x - y, margin = 15 / ISO.hw;
+    const front = cache.ordered.find(({it, bounds: [l,r,t,b]}) => it.collision !== false &&
+      x <= r && y <= b && u >= l - b - margin && u <= r - t + margin);
+    const next = front?.node || null;
+    if (node.parentNode !== cache.furnLayer || node.nextSibling !== next) cache.furnLayer.insertBefore(node, next);
+  }
+
+  const accents = {jade:'#64e1b5', blue:'#77caff', gold:'#ffcc71', rose:'#ff97ab', violet:'#c3a5ff', slate:'#b0c1db'};
+  function staffBadge(parent, person, x, y, plan) {
+    const title = (person.name || person.id) + (person.busy ? ' · 工作中' : ' · 空闲');
+    const color = accents[person.color] || accents.jade;
+    const g = el('g', {class:'uo-staff', 'data-staff':person.id, 'data-busy':String(!!person.busy),
+      transform:'translate('+x+','+y+')', role:'button', 'aria-label':title, tabindex:0},parent);
+    el('title',{},g).textContent = title;
+    if (plan) {
+      el('circle',{r:11,fill:color,stroke:'#152b42','stroke-width':2},g);
+    } else {
+      // 只命中身体附近，不让 192px 透明画布挡住相邻电脑。
+      el('rect',{x:-14,y:-84,width:28,height:79,rx:11,fill:'transparent'},g);
+    }
+    const chars = Array.from(person.name || person.id), name = chars.length > 7 ? chars.slice(0,6).join('')+'…' : chars.join('');
+    const text = el('text', {x:4,y:plan?-18:-93,fill:'#f1f8ff','text-anchor':'middle','font-size':10,'font-weight':600},g);
+    text.textContent = name;
+    const width = Math.max(34,Math.ceil(text.getComputedTextLength() || name.length*10)+22);
+    const badge = el('rect',{class:'uo-badge',x:-width/2,y:plan?-31:-106,width,height:18,rx:7,
+      fill:'#0c1e30','fill-opacity':.94,stroke:color,'stroke-width':.85},g);
+    g.insertBefore(badge,text);
+    el('circle',{cx:-width/2+7,cy:plan?-22:-97,r:2.6,fill:person.busy?'#56f4c5':'#8296a8'},g);
+    const open = ev => {
+      ev.stopPropagation();
+      const cache = g.ownerSVGElement._uoCache;
+      cache.onStaffClick?.(cache.people.get(person.id));
+    };
+    g.addEventListener('click',open);
+    g.addEventListener('keydown',ev=>{ if (ev.key==='Enter'||ev.key===' ') { ev.preventDefault(); open(ev); } });
+    return g;
+  }
+
+  function drawStaff(svg, state, click, plan = false) {
+    const cache = svg._uoCache;
+    const people = (state.staff || []).filter(p => Array.isArray(p.xy)).sort((a,b) => a.xy[0]+a.xy[1]-b.xy[0]-b.xy[1]);
+    cache.people = new Map(people.map(p=>[p.id,p]));
+    cache.onStaffClick = click;
+    // 轮询未变化时保留角色、打字动画与键盘焦点。
+    const sig = JSON.stringify([!!click, people]);
+    if (sig === cache.peopleSig) return;
+    cache.peopleSig = sig;
+    for (const layer of cache.staffLayers || []) layer.remove();
+    const badges = el('g', {class:'uo-staff-labels','pointer-events':click?'auto':'none'},svg);
+    cache.staffLayers = [badges];
+    for (const p of people) {
+      if (!plan) {
+        const layer = el('g', {class:'uo-staff-body','pointer-events':'none'},svg);
+        cache.staffLayers.push(layer);
+        const persona = String(p.persona || '').trim().toLowerCase();
+        const model = ['claudia','charlotte','gemina'].includes(persona) ? persona : 'user';
+        drawActor(layer,{...p,model},state.layout,cache.depthBoxes);
+        if (p.posture !== 'sit') placeStanding(cache,layer,...p.xy);
+      }
+      const badge = staffBadge(badges,p,...(plan ? pl(...p.xy) : iso(...p.xy)),plan);
+      if (!click) badge.removeAttribute('tabindex');
+    }
+    svg.append(badges);
+  }
+
+  function drawPlanView(svg, state) {
     svg.setAttribute("viewBox", "70 36 740 608");
-    const pal = getPalette(state.light || "day");
+    const pal = getPalette(state.light || "day", state.layout);
     const bgLayer = el("g", { class: "uo-bg" }, svg);
     el("rect", { x: PLAN.x - 12, y: PLAN.y - 12, width: PLAN.w + 24, height: PLAN.h + 24, rx: 8, fill: pal.wallTop, stroke: pal.stroke, "stroke-width": 1.6 }, bgLayer);
     el("rect", { x: PLAN.x, y: PLAN.y, width: PLAN.w, height: PLAN.h, fill: pal.floor, stroke: pal.stroke, "stroke-width": 2 }, bgLayer);
@@ -1231,14 +1339,19 @@ window.UrbanOfficeScene = (() => {
       el("rect", { x: px, y: py, width: pw, height: ph, rx: 3, fill, stroke: pal.stroke, "stroke-width": 1.3, class: "uo-hl" }, g);
       if (it.kind === "workstation") {
         // 平面图上的双屏与键盘轮廓
-        const active = state.computer_mode === "active";
-        el("line", { x1: px + pw * 0.25, y1: py + 12, x2: px + pw * 0.48, y2: py + 10, stroke: active ? "#38bdf8" : "#1f2937", "stroke-width": 4 }, g);
-        el("line", { x1: px + pw * 0.52, y1: py + 10, x2: px + pw * 0.75, y2: py + 12, stroke: active ? "#38bdf8" : "#1f2937", "stroke-width": 4 }, g);
-        el("rect", { x: px + pw * 0.36, y: py + ph * 0.52, width: pw * 0.26, height: 10, rx: 2, fill: "#1e293b" }, g);
+        const active = screenMode(it, state) === "active";
+        const q = localTurn(it), w = q%2 ? ph : pw, h = q%2 ? pw : ph;
+        const top = el('g', { transform:'translate('+(px+pw/2)+','+(py+ph/2)+') rotate('+(q*90)+')' },g);
+        for (const sign of [-1,1]) {
+          el("line", { x1: sign*w*.25, y1: 12-h/2, x2: sign*w*.02, y2: 10-h/2,
+            stroke: active ? "#38bdf8" : "#1f2937", "stroke-width": 4 }, top);
+        }
+        el("rect", { x: -w*.14, y: h*.02, width: w*.26, height: 10, rx: 2, fill: "#1e293b" }, top);
       }
-      bindItemEvents(g, it, callbacks);
+      bindItemEvents(g, it, svg);
     }
     const routeLayer = el("g", { class: "uo-route-layer", style: "pointer-events:none" }, svg);
+    if (state.hideActor) return {mode:'plan', actorNode:null, depthBoxes:[], routeLayer};
     const actorLayer = el("g", { class: "uo-actors" }, svg);
     const [ax, ay] = pl(...(state.actor?.xy || [0.352, 0.55]));
     const f = state.actor?.facing || [1, 0];
@@ -1259,24 +1372,27 @@ window.UrbanOfficeScene = (() => {
     return { mode: "plan", actorNode: ag, depthBoxes: [], routeLayer };
   }
 
-  function bindItemEvents(g, it, callbacks) {
-    g.addEventListener("mouseenter", () => callbacks.onHover?.(it));
-    g.addEventListener("mouseleave", () => callbacks.onHover?.(null));
-    g.addEventListener("click", ev => { ev.stopPropagation(); callbacks.onClickItem?.(it, ev); });
-    g.addEventListener("contextmenu", ev => { ev.preventDefault(); ev.stopPropagation(); callbacks.onContextItem?.(it, ev); });
+  function bindItemEvents(g, it, svg) {
+    g.addEventListener("mouseenter", () => svg._callbacks.onHover?.(it));
+    g.addEventListener("mouseleave", () => svg._callbacks.onHover?.(null));
+    g.addEventListener("click", ev => { ev.stopPropagation(); svg._callbacks.onClickItem?.(it, ev); });
+    g.addEventListener("contextmenu", ev => { ev.preventDefault(); ev.stopPropagation(); svg._callbacks.onContextItem?.(it, ev); });
   }
 
+  let sceneId = 0;
   function render(container, state, options = {}) {
     if (!container || !state?.layout) return null;
     const mode = options.mode === "plan" ? "plan" : "iso";
     const light = options.light || "day";
     const callbacks = options.callbacks || {};
+    const staffClick = options.onStaffClick || callbacks.onStaffClick;
     container.dataset.light = light;
     let svg = container.querySelector("svg.urban-svg");
     if (!svg) {
       container.replaceChildren();
-      svg = el("svg", { class: "urban-svg", role: "img", "aria-label": "主管都市办公室" }, container);
+      svg = el("svg", { class: "urban-svg", role: "group", "aria-label": "办公室" }, container);
     }
+    svg._callbacks = callbacks;
 
     if (mode === "plan") {
       delete svg.dataset.staticSig;
@@ -1284,9 +1400,10 @@ window.UrbanOfficeScene = (() => {
       const preserveVb = options.preserveView && svg.dataset.lastMode === "plan" ? svg.getAttribute("viewBox") : "";
       svg.dataset.lastMode = "plan";
       svg.replaceChildren();
-      const res = drawPlanView(svg, { ...state, light }, callbacks);
+      const res = drawPlanView(svg, { ...state, light });
       if (preserveVb) svg.setAttribute("viewBox", preserveVb);
       svg._uoCache = { routeLayer: res.routeLayer };
+      drawStaff(svg, state, staffClick, true);
       return res;
     }
 
@@ -1298,7 +1415,7 @@ window.UrbanOfficeScene = (() => {
       svg.setAttribute("viewBox", preserveVb || "70 0 800 545");
       svg.replaceChildren();
       const defs = el("defs", {}, svg);
-      const pal = getPalette(light);
+      const pal = getPalette(light, state.layout);
       const bgLayer = el("g", { class: "uo-bg" }, svg);
       drawShell(defs, bgLayer, pal, state.layout.items || []);
 
@@ -1333,7 +1450,16 @@ window.UrbanOfficeScene = (() => {
         if (["workstation", "inbox_tray", "e_whiteboard"].includes(it.kind)) {
           devices.set(it.id, el("g", { class: "uo-dyn-layer" }, g));
         }
-        bindItemEvents(g, it, callbacks);
+        bindItemEvents(g, it, svg);
+      }
+      // 同页多路监控需各用自己的渐变、裁切及阴影，不能引用首个房间的天空。
+      const suffix = '-' + (++sceneId);
+      for (const def of defs.children) if (def.id) def.id += suffix;
+      for (const n of svg.querySelectorAll('[fill^="url("], [filter], [clip-path]')) {
+        for (const attr of ['fill','filter','clip-path']) {
+          const url = n.getAttribute(attr);
+          if (url?.startsWith('url(#uo-')) n.setAttribute(attr,url.slice(0,-1)+suffix+')');
+        }
       }
       svg._uoCache = { pal, depthBoxes, devices, routeLayer, actorLayer, furnLayer, ordered };
     }
@@ -1345,16 +1471,19 @@ window.UrbanOfficeScene = (() => {
     for (const it of (state.layout.items || [])) {
       const device = cache.devices.get(it.id);
       if (!device) continue;
+      const status = it.kind === 'workstation' ? screenMode(it,state) : it.kind === 'inbox_tray' ? state.unread || 0 : state.tasks_active || 0;
+      if (device.dataset.status === String(status)) continue;
+      device.dataset.status = String(status);
       device.replaceChildren();
       if (it.kind === "workstation") {
-        const b = boundsOf(it);
-        drawMonitor(device, b.cx - 0.048, b.y0 + 0.026, -8, 36.6, pal, state.computer_mode || "off");
-        drawMonitor(device, b.cx + 0.048, b.y0 + 0.026, 8, 36.6, pal, state.computer_mode || "off");
+        const {b,iso} = furnitureFrame(it);
+        drawMonitor(device, b.cx - 0.048, b.y0 + 0.026, -8, 36.6, pal, status, iso);
+        drawMonitor(device, b.cx + 0.048, b.y0 + 0.026, 8, 36.6, pal, status, iso);
       } else if (it.kind === "inbox_tray" && (state.unread || 0) > 0) {
         const bp = iso(it.x, it.y, 49);
         el("circle", { cx: bp[0], cy: bp[1], r: 4.5, fill: "#f59e0b", stroke: "#fff", "stroke-width": 1.2, class: "uo-led-pulse" }, device);
       } else if (it.kind === "e_whiteboard") {
-        const b = boundsOf(it);
+        const {b,iso} = furnitureFrame(it);
         const active = state.tasks_active || 0;
         for (let r = 0; r < 4; r++) {
           const z = 65 - r * 10, point = dy => iso(b.cx + 0.008, b.y1 - dy, z);
@@ -1365,22 +1494,17 @@ window.UrbanOfficeScene = (() => {
         }
       }
     }
-    const actorNode = drawActor(cache.actorLayer, state.actor || {}, state.layout, cache.depthBoxes);
-    // 坐姿由 RoomPixel 逐像素裁剪；站立和行走按脚底所在的等距射线插入家具层。
-    const { actorLayer, furnLayer, ordered } = cache;
+    const {actorLayer} = cache;
     actorLayer.setAttribute("pointer-events", "none");
-    if (actorNode.moveTo && state.actor?.posture !== "sit") {
-      const place = (x, y) => {
-        const u = x - y, margin = 15 / ISO.hw;
-        const front = ordered.find(({it, bounds: [l,r,t,b]}) => it.collision !== false &&
-          x <= r && y <= b && u >= l - b - margin && u <= r - t + margin);
-        const next = front?.node || null;
-        if (actorLayer.parentNode !== furnLayer || actorLayer.nextSibling !== next) furnLayer.insertBefore(actorLayer, next);
-      };
+    if (state.hideActor) actorLayer.replaceChildren();
+    const actorNode = state.hideActor ? null : drawActor(actorLayer, state.actor || {}, state.layout, cache.depthBoxes);
+    if (actorNode?.moveTo && state.actor?.posture !== "sit") {
+      const place = (x, y) => placeStanding(cache, actorLayer, x, y);
       place(...(state.actor?.xy || [0.352, 0.55]));
       const move = actorNode.moveTo;
       actorNode.moveTo = (x, y, ...args) => { place(x, y); move(x, y, ...args); };
     } else if (actorLayer.parentNode !== svg) svg.append(actorLayer);
+    drawStaff(svg,state,staffClick);
     return { mode: "iso", actorNode, depthBoxes: cache.depthBoxes, routeLayer: cache.routeLayer };
   }
 

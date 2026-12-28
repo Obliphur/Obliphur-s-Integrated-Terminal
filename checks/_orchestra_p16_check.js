@@ -8,6 +8,21 @@ async function check(){
   p.on('pageerror',e=>{console.error(e);errors.push(e.message)});p.setDefaultTimeout(12000);
   await p.context().route('**/*',r=>new URL(r.request().url()).origin===url.origin?r.continue():r.abort());
   await p.goto(url.href);await p.waitForSelector('.node[data-id="one"]');
+  await p.evaluate(()=>editArea(board.areas[0]));
+  assert.equal(await p.inputValue('#areaLevel'),'1');
+  await p.selectOption('#areaLevel','5');
+  await p.locator('#areaForm .primary').click();
+  await p.waitForFunction(()=>board.areas[0].level===5);
+  assert.equal(await p.evaluate(()=>fileAccess(board,room('one')).level),2);
+  await p.evaluate(()=>properties(room('one')));
+  await p.locator('#room').evaluate(d=>{d.querySelector('#level').closest('details').open=true});
+  await p.selectOption('#level','inherit');
+  await p.locator('#roomForm').evaluate(form=>form.requestSubmit());
+  await p.getByText(/L5 可读写工作区内外/).waitFor();
+  await p.getByRole('button',{name:'确认变更'}).click();
+  await p.waitForFunction(()=>fileAccess(board,room('one')).level===5&&!$('room').open);
+  await p.reload();await p.waitForSelector('.node[data-id="one"]');
+  assert.equal(await p.evaluate(()=>fileAccess(board,room('one')).level),5);
   await p.evaluate(()=>openWorkspace());await p.locator('.workspaceDrawer summary').click();
   async function preview(name){
    const button=p.getByRole('button',{name,exact:true});await button.waitFor();

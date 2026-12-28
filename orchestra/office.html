@@ -13,10 +13,11 @@
       <path d="M3 13v6M9 7v18M15 3v26M21 10v12M27 6v20" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"/>
     </svg>
     <span id="canvasTitle" class="canvas-title">主画布</span>
-    <span class="office-tag">主管办公室</span>
+    <button type="button" id="spaceDoor" class="office-tag">主管办公室</button>
   </div>
   <div class="bar-right">
     <span id="clockPill" class="clock-pill" aria-label="当前时间">--:--</span>
+    <button id="monitorBtn" type="button">房间监控</button>
     <button id="inboxBtn" type="button">收件箱<span id="inboxBadge" class="badge" hidden>0</span></button>
     <button id="settingsBtn" type="button" title="设置" aria-label="设置">⚙</button>
   </div>
@@ -40,5 +41,6 @@
 <dialog id="officeDialog" aria-modal="true"></dialog>
 
 <script defer src="/office.js"></script>
+<script defer src="/spaces.js"></script>
 </body>
 </html>

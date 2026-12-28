@@ -47,14 +47,46 @@ async function dispatch(route) {
     );
     return route.fulfill({status: 200, contentType: 'text/html; charset=utf-8', body: raw});
   }
-  if (!['office.css','office.js','board.css','board.js','areas.js','reader.js','studio.js','resources.js','files.js','files.css','knowledge.js','advisor.js'].includes(file)) return route.abort();
+  if (!['office.css','office.js','spaces.js','board.css','board.js','areas.js','reader.js','studio.js','resources.js','files.js','files.css','knowledge.js','advisor.js'].includes(file)) return route.abort();
   return route.fulfill({path:'orchestra/'+file});
+}
+async function profileProbes(page) {
+  const requests=[];
+  const mock=async route=>{
+    const request=route.request().postDataJSON();
+    if(!['models','probe'].includes(request.op))return route.fallback();
+    requests.push(request);
+    return route.fulfill({json:request.op==='models'?{models:['mock-a','mock-b']}:{ok:true}});
+  };
+  await page.route('**/api',mock);
+  try {
+    await page.click('#settingsMenu');
+    await page.getByRole('button',{name:'配置管理',exact:true}).click();
+    await page.click('#addProfile');
+    await page.fill('#baseURL','https://example.org/v1');
+    await page.fill('#apiKey','draft-test');
+    await page.click('#discover');
+    await page.selectOption('#models','mock-b');
+    assert.equal(await page.inputValue('#model'),'mock-b');
+    await page.click('#probe');
+    await page.locator('.modalPrompt .primary').click();
+    await page.waitForSelector('#probeStatus[data-state=ok]');
+    assert.match(await page.innerText('#probeStatus'),/连接成功/);
+    assert.deepEqual(requests.map(x=>x.op),['models','probe']);
+    assert.equal(requests[0].key,'draft-test');
+    assert.equal(requests[1].model,'mock-b');
+    await page.fill('#baseURL','https://other.example/v1');
+    assert.equal(await page.isVisible('#models'),false);
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(()=>!$('profiles').open&&!$('apiKey').value);
+  } finally { await page.unroute('**/api',mock) }
 }
 async function interactions(page) {
   const click = text => page.getByRole('button',{name:text,exact:true}).click();
   const escape = () => page.keyboard.press('Escape');
   await page.waitForSelector('#main');
   await page.waitForFunction(() => polledOnce && !polling);
+  await profileProbes(page);
   assert.equal(await page.locator('nav > button').count(), 6);
   await page.evaluate(() => { $('pause').click(); $('pause').click() });
   await page.waitForSelector('#pause:enabled');

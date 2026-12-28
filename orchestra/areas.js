@@ -7,12 +7,14 @@ const zoneRooms=a=>board.rooms.filter(r=>r.id!=='main'&&inside(a,r));
 const memberZones=r=>zones().filter(a=>inside(a,r));
 // 与 areas.effective 对齐；路径原文不折叠，宁可多确认一次也不漏掉目录变化。
 function fileAccess(graph,r){
- let folders=[];
- if(r&&r.id!=='main'&&!r.deny_files&&(r.mode||'controlled')==='controlled'){
-  if(graph.areas)folders=graph.areas.filter(a=>inside(a,r)).flatMap(a=>a.folders);
-  else if(r.workspace&&r.level>0)folders=[r.workspace]
- }
- return {level:folders.length?Math.max(1,r.level??(r.agent?1:0)):0,folders:[...new Set(folders)].sort()}
+ const denied={level:0,folders:[]};
+ if(!r||r.id==='main'||r.portal||r.deny_files||(r.mode||'controlled')!=='controlled')return denied;
+ const groups=(graph.areas||[]).filter(a=>inside(a,r));
+ const inherited=groups.length?Math.min(...groups.map(a=>a.level??1)):0;
+ const level=r.level||(r.agent?1:inherited);
+ const folders=!graph.areas&&r.workspace&&r.level>0?[r.workspace]:groups.flatMap(a=>a.folders);
+ if(!level||(!folders.length&&!groups.length&&level!==5))return denied;
+ return {level,folders:[...new Set(folders)].sort()}
 }
 function accessChanges(before,after){
  const prior=new Map(before.rooms.map(r=>[r.id,r])),changes=[];
@@ -27,6 +29,7 @@ function confirmAccess(changes){
  const d=el('dialog','','wide');d.append(el('h2','确认文件授权变更'));
  for(const {name,old,next} of changes){
   const item=el('div','','folderItem');item.append(el('b',name+' · L'+old.level+' → L'+next.level));
+  if(next.level===5)item.append(el('div','L5 可读写工作区内外的文件，并以当前系统用户身份运行程序，无需逐次审批。','danger'));
   for(const [label,scope] of [['原目录',old],['新目录',next]])if(scope.folders.length){
    item.append(el('div',label));for(const path of scope.folders)item.append(el('div',path))
   }
@@ -43,7 +46,7 @@ function decorateMounts(n,r,areas=memberZones(r)){
  if(r.id==='main')return;
  n.querySelector('.mounts')?.remove();
  if(!areas.length)return;
- const chips=el('span','','mounts');chips.title=areas.map(a=>a.name+' · '+a.folders.length+' 个目录').join('\n');
+ const chips=el('span','','mounts');chips.title=areas.map(a=>a.name+' · L'+(a.level??1)+' · '+a.folders.length+' 个目录').join('\n');
  for(const a of areas.slice(0,6)){const chip=el('i','');chip.style.backgroundColor=palette[a.color][1];chips.append(chip)}
  if(areas.length>6)chips.append(el('small','+'+(areas.length-6)));
  n.append(chips)
@@ -58,25 +61,18 @@ function roomMounts(r){
  if(!groups.length)out.append(el('div',!board.areas&&r.workspace?'旧目录 · '+r.workspace:'未处于工作区'));
  for(const a of groups){
   const item=el('div','','folderItem');item.style.borderColor=palette[a.color][1];
-  item.append(el('b',a.name),el('div',a.folders.join('\n')||'未绑定目录'));out.append(item)
+  item.append(el('b',a.name+' · L'+(a.level??1)),el('div',a.folders.join('\n')||'未绑定目录'));out.append(item)
  }
 }
 function box(n,a){
- const p=projectStation(a);
- Object.assign(n.style,{left:p.x+'px',top:p.y+'px',width:a.w+'px',height:a.h+'px'});
- if(isoBoard()){
-  // 只投影地面；标题与尺寸手柄保持正立，手柄跟随远角。
-  const u=projectStation({x:1,y:0}),v=projectStation({x:0,y:1}),end=projectStation({x:a.w,y:a.h});
-  n.style.setProperty('--floor','matrix('+[u.x,u.y,v.x,v.y,0,0].join(',')+')');
-  n.style.setProperty('--far-x',end.x+'px');n.style.setProperty('--far-y',end.y+'px')
- }
+ Object.assign(n.style,{left:a.x+'px',top:a.y+'px',width:a.w+'px',height:a.h+'px'});
  n.style.setProperty('--tone',palette[a.color][1])
 }
 function drawAreas(){
  $('areas').replaceChildren();
  for(const a of zones()){
   const n=el('section','','zone');n.dataset.zone=a.id;box(n,a);
-  const head=el('div','','zoneHead');head.append(el('b',a.name),el('span',a.folders.length+' 个目录'),button('•••',()=>editArea(a)));
+  const head=el('div','','zoneHead');head.append(el('b',a.name),el('span','L'+(a.level??1)+' · '+a.folders.length+' 个目录'),button('•••',()=>editArea(a)));
   n.append(head,el('div','','grip'));n.querySelector('.grip').title='拖动调整尺寸';
   n.oncontextmenu=e=>{e.stopPropagation();e.preventDefault();editArea(a)};
   $('areas').append(n)
@@ -86,7 +82,7 @@ function freshArea(){
  let i=1;while(zones().some(a=>a.name==='工作区 '+i))i++;
  const colors=Object.keys(palette);
  const color=colors.find(k=>!zones().some(a=>a.color===k))||colors[zones().length%colors.length];
- return {id:uid(),name:'工作区 '+i,color,folders:[],x:0,y:0,w:0,h:0}
+ return {id:uid(),name:'工作区 '+i,color,folders:[],level:1,x:0,y:0,w:0,h:0}
 }
 function setDrawing(on){
  $('newMenu').textContent=on?'绘制中 ▾':'＋ 新建 ▾';
@@ -135,11 +131,15 @@ function renderDraft(){
  $('folderList').replaceChildren(...a.folders.map((p,i)=>{
   const row=el('div','','bar');row.append(el('span',p),button('×',()=>{a.folders.splice(i,1);renderDraft()}));return row
  }));
- $('areaMembers').textContent='覆盖房间 · '+(zoneRooms(a).map(r=>r.name+(r.deny_files?'（禁用）':'')).join('、')||'无')
+ const graph={areas:[...zones().filter(v=>v.id!==a.id),a]};
+ const members=zoneRooms(a).map(r=>r.name+' · L'+fileAccess(graph,r).level);
+ $('areaMembers').textContent='覆盖员工（重叠时跟随最低等级） · '+(members.join('、')||'无')
 }
 function editArea(a){
  if(locked())return;
  areaDraft=structuredClone(a);$('areaName').value=a.name;$('folderPath').value='';
+ $('areaLevel').value=String(a.level??1);
+ $('areaLevel').onchange=()=>{areaDraft.level=Number($('areaLevel').value);renderDraft()};
  $('areaDelete').hidden=!zones().some(v=>v.id===a.id);renderDraft();$('areaEditor').showModal()
 }
 $('areaEditor').onclose=()=>{areaDraft=null;drawAreas();previewMounts()};
@@ -172,8 +172,8 @@ function openAreas(){
  body.append(button('＋ 绘制工作区',()=>{$('tools').close();setDrawing(true)},'primary'));
  for(const a of zones()){
   const row=el('div','','bar folderItem');row.style.borderColor=palette[a.color][1];
-  row.append(el('b',a.name),el('span',a.folders.length+' 个目录 · '+zoneRooms(a).length+' 个房间'),
-    button('定位',()=>{$('tools').close();const p=projectStation({x:a.x+a.w/2,y:a.y+a.h/2});ox=canvas.clientWidth/2-p.x*scale;oy=canvas.clientHeight/2-p.y*scale;view()}),
+  row.append(el('b',a.name),el('span','L'+(a.level??1)+' · '+a.folders.length+' 个目录 · '+zoneRooms(a).length+' 名员工'),
+    button('定位',()=>{$('tools').close();ox=canvas.clientWidth/2-(a.x+a.w/2)*scale;oy=canvas.clientHeight/2-(a.y+a.h/2)*scale;view()}),
     button('编辑',()=>{$('tools').close();editArea(a)}));
   body.append(row)
  }

@@ -9,13 +9,14 @@ def snapshot(graph):
     """提取可比对的轻量组织快照（忽略纯坐标、颜色与分组折叠）。"""
     rooms = {}
     for r in graph["rooms"]:
+        scope = areas.effective(graph, r)
         rooms[r["id"]] = dict(
             name=r["name"],
             profile=r.get("profile", ""),
             backup=r.get("backup", ""),
             mode=r.get("mode", "controlled"),
-            level=int(r.get("level", int(r.get("agent", False)))),
-            mounts=areas.paths(graph, r),
+            level=scope['level'],
+            mounts=scope['mounts'],
             delegate=bool(r.get("delegate", False)),
             accept=bool(r.get("accept", True)),
             paused=bool(r.get("paused", False)),
@@ -296,7 +297,7 @@ def add_room_to_graph(graph, req, *, allowed_profiles=None, room_id=""):
         cooldown_reset=_parse_bool(req.get("cooldown_reset"), True),
         cooldown_minutes=_parse_int(req.get("cooldown_minutes"), 5, 1, 120),
         cooldown_cycles=_parse_int(req.get("cooldown_cycles"), 2, 0, 10),
-        memory=memory, color=color, notes="", workspace="", group="", office="office",
+        memory=memory, color=color, notes="", workspace="", group="",
     )
     next_g["rooms"].append(new_room)
     next_g["edges"].append([parent_id, rid])

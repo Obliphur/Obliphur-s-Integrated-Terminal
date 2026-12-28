@@ -1,4 +1,4 @@
-"""Orchestra P15 离线检查：通用默认办公室、8 种工作态与平面图/剖面图前端联动验证。"""
+"""Orchestra P15 离线检查：共享办公室、8 种工作态与实时监控、建房及装修。"""
 import json
 import os
 import shutil
@@ -17,20 +17,32 @@ from orchestra import board, desktop, office_scene, office_state, org_adjust, pl
 
 
 def check_generic_office_layout(root):
-    # 1. 新建画布 / 规划画布 / 动态增派房间均默认使用通用办公室
+    # 1. 新建画布、规划画布和动态增派员工都不再附带个人办公室
     g = board.initial()
-    assert all(r.get("office") == "office" for r in g["rooms"])
+    assert all("office" not in r for r in g["rooms"])
     board.validate(g)
 
     plan = planner.generate(
         {"goal": "构建测试工具", "planner": "demo", "allowed_profiles": [], "max_rooms": 3},
         {"rows": []}, [], None, root / "p"
     )
-    assert all(r.get("office") == "office" for r in plan["graph"]["rooms"] if r["id"] != "main")
+    assert all("office" not in r for r in plan["graph"]["rooms"] if r["id"] != "main")
 
     next_g, rid = org_adjust.add_room_to_graph(g, {"name": "补充测试", "parent_room": "main"})
     added = next(r for r in next_g["rooms"] if r["id"] == rid)
-    assert added.get("office") == "office"
+    assert "office" not in added
+
+    # 老画布读入不改写原文件，下次保存时移除过期预设。
+    legacy = root / "legacy"
+    path = legacy / "canvas" / "board.json"
+    path.parent.mkdir(parents=True)
+    for node in g["rooms"]:
+        node["office"] = "oit_home"
+    path.write_text(json.dumps(g), "utf-8")
+    assert all("office" not in node for node in board.load(legacy)["rooms"])
+    assert '"oit_home"' in path.read_text("utf-8")
+    board.update(legacy, g)
+    assert all("office" not in node for node in json.loads(path.read_text("utf-8"))["rooms"])
 
     # 2. 通用办公室布局无卧室物件且地面家具零重叠
     items = office_scene.GENERIC_OFFICE_LAYOUT["items"]
@@ -60,7 +72,7 @@ def check_generic_office_layout(root):
     before_bytes = rooms_file.read_bytes()
     loaded = office_scene.office_layout("oit_home", oit_dir / "Orchestra")
     assert loaded["floor_tone"] == "slate" and rooms_file.read_bytes() == before_bytes
-    print("P15: generic office default & read-only OIT room reuse OK")
+    print("P15: shared-space nodes & read-only OIT room reuse OK")
 
 
 def check_room_states_machine():
@@ -193,6 +205,70 @@ def check_urban_office_geometry_and_isolation(root):
     print("P15: urban office geometry, routing, isolation & fallback OK")
 
 
+def check_shared_offices(root):
+    from orchestra import office_spaces as spaces
+    folder = root / 'shared' / 'Orchestra'
+    target = office_state._state_path(folder)
+    target.parent.mkdir(parents=True)
+    old = office_state.default_state()
+    old['layout']['items'][-1]['x'] = .60
+    target.write_text(json.dumps({k:old[k] for k in ('layout','actor','prefs')}), 'utf8')
+    staff = [dict(id=str(n),busy=True) for n in range(9)]
+    state = office_state.load(folder)
+    assert state['layout']['items'][-1]['x'] == .60
+    layout = state['spaces']['public']['layout']
+    assert state['spaces']['public']['parent'] == 'director'
+    for item in layout['items']:
+        assert any(office_state.route(layout, (.06,.69), p) for p in office_state.approaches(layout,item)), item['id']
+    def change(action, room='public', **kw):
+        return spaces.change(folder, dict(action=action,room=room,**kw),staff)
+    def reject(*args, **kw):
+        before = target.read_bytes()
+        try:
+            change(*args, **kw)
+        except ValueError:
+            assert target.read_bytes() == before
+            return
+        raise AssertionError('没有拒绝无效的空间修改')
+    state = change('assign',employee='8',facility='pc1')
+    spaces.place(state,staff)
+    assert staff[8]['seat_id'] == 'pc1_seat' and len({p['seat_id'] for p in staff}) == 9
+    assert all(p['posture']=='sit' and p['room']=='public' for p in staff)
+    reject('assign', employee='1',facility='pc1')
+    reject('assign', employee='2',facility='main_door')
+    reject('assign', employee='main',facility='pc3')
+    reject('remove', id='pc1')
+    reject('properties',id='pc1',work=False)
+    reject('move',id='pc1',x=.5,y=.32)
+    state = change('build',name='研讨室',preset='empty')
+    new = next(k for k in state['spaces'] if k not in ('director','public'))
+    reject('enter', new)
+    change('enter')
+    state = change('enter',new)
+    assert state['current']==new
+    state = change('add',new,kind='workstation',x=.45,y=.37,rot=90)
+    table, chair = state['layout']['items'][-2:]
+    assert chair['x'] < table['x'] and chair['y']==table['y']
+    change('move', new, id=table['id'],x=.45,y=.42,rot=180)
+    state = change('add',new,kind='printer',x=.82,y=.3)
+    printer = state['layout']['items'][-1]['id']
+    reject('assign',new,employee='0',facility=printer)
+    change('properties',new,id=printer,work=True)
+    change('assign',new,employee='0',facility=printer)
+    change('assign',new,employee='1',facility=table['id'])
+    change('style',new,name='设备间',floor='#535353',tint='#655454')
+    state = office_state.load(folder)
+    spaces.place(state,staff)
+    assert state['layout']['floor']=='#535353' and staff[0]['facility']==printer
+    assert staff[1]['room']==new and staff[1]['seat_id']==chair['id'] and staff[1]['xy']==[.45,.335]
+    staff[1]['busy']=False
+    state = change('invite',employee='1')
+    assert spaces.place(state,staff)[1]['room']=='public'
+    state = change('dismiss',employee='1')
+    assert spaces.place(state,staff)[1]['room']==new
+    print('P15: shared offices, navigation, live seats, assignments & renovation OK')
+
+
 def check_wardrobe(root):
     from comm.comm_room import ROOM_FILE
     from comm.comm_wardrobe import preset_outfits
@@ -285,6 +361,7 @@ if __name__ == "__main__":
         check_generic_office_layout(root)
         check_room_states_machine()
         check_urban_office_geometry_and_isolation(root)
+        check_shared_offices(root)
         check_wardrobe(root)
         check_ui(root)
     finally:

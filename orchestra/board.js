@@ -21,36 +21,9 @@ function saveView(reload=false){
  const post=()=>window.chrome.webview.postMessage({key:desktopKey,view:storage,reload});
  if(reload)post();else viewTimeout=setTimeout(post,120)
 }
-let catalog,canvasId=storage.orchestraCanvas||'default',paused=false,canvasViewMode=(storage['viewMode-'+(storage.orchestraCanvas||'default')]==='iso'?'iso':'plan'),officeLayouts={};
+let catalog,canvasId=storage.orchestraCanvas||'default',paused=false;
 const undo=[],redo=[],selection=new Set();
-// 图数据始终使用平面坐标，只有绘制和指针输入经过小屋投影。
-const isoBoard=()=>canvasViewMode==='iso'&&!!window.OrchestraOffice;
-const stationUnit=220;
-function projectStation({x,y}){
- if(!isoBoard())return {x,y};
- const [u,v]=RoomScene.iso(x/stationUnit,y/stationUnit),[u0,v0]=RoomScene.iso(0,0);
- return {x:u-u0,y:v-v0}
-}
-function boardPoint(x,y){
- if(isoBoard()){
-  const [u,v]=RoomScene.iso(0,0),[a,b]=RoomScene.floorPoint(x+u,y+v);
-  x=a*stationUnit;y=b*stationUnit
- }
- return {x:Math.round(x),y:Math.round(y)}
-}
-function syncCanvasViewSwitch(){
- if(!window.OrchestraOffice||!$('zoom'))return;
- let toggle=$('viewModeToggle');
- if(!toggle){
-  toggle=button('',()=>{
-   if(drag||areaDrag||drawing)return;
-   canvasViewMode=isoBoard()?'plan':'iso';
-   storage['viewMode-'+canvasId]=canvasViewMode;draw();fit()
-  });
-  toggle.id='viewModeToggle';toggle.title='切换画布视图';$('zoom').prepend(toggle)
- }
- toggle.textContent=isoBoard()?'平面图':'剖面图'
-}
+function boardPoint(x,y){return {x:Math.round(x),y:Math.round(y)}}
 const profiles=()=>[...catalog.rows,...board.profiles];
 const room=id=>board.rooms.find(r=>r.id===id), profile=id=>profiles().find(p=>p.id===id);
 const uid=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('');
@@ -145,15 +118,12 @@ function view(){
 }
 function fit(){
  if(!board)return;
- const points=board.rooms.map(projectStation),xs=points.map(r=>r.x),ys=points.map(r=>r.y);
+ const xs=board.rooms.map(r=>r.x),ys=board.rooms.map(r=>r.y);
  for(const a of board.areas||[]){
-  if(!isoBoard()){xs.push(a.x+112,a.x+a.w-112);ys.push(a.y+46,a.y+a.h-46);continue}
-  for(const x of [a.x,a.x+a.w])for(const y of [a.y,a.y+a.h]){
-   const p=projectStation({x,y});xs.push(p.x);ys.push(p.y)
-  }
+  xs.push(a.x+112,a.x+a.w-112);ys.push(a.y+46,a.y+a.h-46)
  }
  const l=Math.min(...xs),t=Math.min(...ys),r=Math.max(...xs),b=Math.max(...ys);
- scale=Math.min(1,(canvas.clientWidth-28)/(r-l+(isoBoard()?272:252)),(canvas.clientHeight-96)/(b-t+(isoBoard()?220:132)));
+ scale=Math.min(1,(canvas.clientWidth-28)/(r-l+252),(canvas.clientHeight-96)/(b-t+132));
  scale=Math.max(.05,scale);ox=canvas.clientWidth/2-scale*(l+r)/2;oy=canvas.clientHeight/2-20-scale*(t+b)/2;view()
 }
 function zoom(f,x=canvas.clientWidth/2,y=canvas.clientHeight/2){
@@ -196,16 +166,9 @@ function addMarkers(svg){
 }
 function wire(a,b,preview=false){
  if(!preview&&b.id==='main')[a,b]=[b,a];
- const iso=isoBoard();
- if(iso){a={...a,...projectStation(a)};b={...b,...projectStation(b)}}
  const sign=a.id==='main'||b.y>=a.y?1:-1;
- const y=a.y+sign*(iso?(a.id==='main'?76:83):46);
- const z=b.y-(preview?0:sign*(iso?83:46)),bend=Math.max(44,Math.abs(y-z)*.55)*sign;
- // 两侧控制点一同抬高，弧顶随工位跨度变化，命中区与权限标签沿同一条曲线。
- const lift=iso?Math.min(94,Math.hypot(b.x-a.x,z-y)*.16):0;
- const side=lift*Math.max(0,1-Math.abs(b.x-a.x)/180);
- const c1y=y+bend-lift,c2y=z-bend-lift;
- const d='M'+a.x+' '+y+' C'+(a.x+side)+' '+c1y+' '+(b.x+side)+' '+c2y+' '+b.x+' '+z;
+ const y=a.y+sign*46,z=b.y-(preview?0:sign*46),bend=Math.max(44,Math.abs(y-z)*.55)*sign;
+ const d='M'+a.x+' '+y+' C'+a.x+' '+(y+bend)+' '+b.x+' '+(z-bend)+' '+b.x+' '+z;
  const meta=preview?{configured:false,kind:'default',forward:false,backward:false,label:'',title:''}:edgeMeta(a.id,b.id);
  const isPortal=!preview&&(a.portal||b.portal);
  let gradId='';
@@ -248,7 +211,7 @@ function wire(a,b,preview=false){
   $('edges').append(p)
  }
  if(!preview&&meta.label){
-  const mx=(a.x+b.x)/2+.75*side,my=(y+3*c1y+3*c2y+z)/8;
+  const mx=(a.x+b.x)/2,my=(y+z)/2;
   const w=Math.max(32,meta.label.length*12+12),h=18;
   const g=svgEl('g',{class:'edgeTag rel-'+meta.kind});
   g.append(svgEl('rect',{x:mx-w/2,y:my-h/2,width:w,height:h,rx:9}));
@@ -262,7 +225,7 @@ function lines(){
  for(const [a,b] of board.edges)wire(room(a),room(b));
  if(link&&drag?.point)wire(room(link),drag.point,true)
 }
-function position(n,r){if(!n)return;const p=projectStation(r);n.style.left=p.x+'px';n.style.top=p.y+'px'}
+function position(n,r){if(!n)return;n.style.left=r.x+'px';n.style.top=r.y+'px'}
 function representative(r){
  return r.group&&board.collapsed?.includes(r.group)?board.rooms.find(v=>v.group===r.group):r
 }
@@ -277,9 +240,7 @@ function applyCanvasTheme(){
 }
 function draw(){
  applyCanvasTheme();
- syncCanvasViewSwitch();
  drawAreas();
- canvas.classList.toggle('isoMode',canvasViewMode==='iso'&&!!window.OrchestraOffice);
  $('nodes').replaceChildren();
  for(const r of board.rooms){
   if(representative(r)!==r)continue;
@@ -290,16 +251,10 @@ function draw(){
   if(!main)box.append(el('small',portal?'跨画布外交官':(p?p.name+(r.mode==='native'?' · 原生':r.mode==='chat'?' · 对话':r.agent?' · 受控':''):r.profile?'配置已失效':'未配置')));
   const more=button('•••',e=>context(r,e),'more');more.title='房间菜单';
   const icon=el('span',portal?'⇄':'◇','icon');if(main)icon.replaceChildren(document.querySelector('.brand svg').cloneNode(true));
-  if(!main&&!portal&&r.persona&&!isoBoard()&&window.OrchestraOffice){
+  if(!main&&!portal&&r.persona&&window.OrchestraOffice){
    const avatar=el('img','','personaBadge');avatar.src=OrchestraOffice.avatar(r);avatar.alt=r.persona;avatar.title=r.persona;avatar.draggable=false;icon.replaceChildren(avatar)
   }
-  if(isoBoard()&&!portal){
-   const stage=el('div','','officeMiniStage officeSceneHost');
-   n.append(icon,box,stage,more,el('span','','port top'),el('span','','port bottom'));
-   stage.inert=true
-  }else{
-   n.append(icon,box,more,el('span','','port top'),el('span','','port bottom'));
-  }
+  n.append(icon,box,more,el('span','','port top'),el('span','','port bottom'));
   n.oncontextmenu=e=>{e.preventDefault();e.stopPropagation();context(r,e)};
   n.onkeydown=e=>{if(e.target===n&&e.key==='Enter')activate(r.id)};
   decorateMounts(n,r);n.append(el('span','','badge'));$('nodes').append(n)
@@ -312,7 +267,7 @@ function create(at){
  const pos=at||boardPoint((canvas.clientWidth/2-ox)/scale,(canvas.clientHeight/2-oy)/scale);
  while(board.rooms.some(r=>Math.abs(r.x-pos.x)<244&&Math.abs(r.y-pos.y)<112))pos.y+=142;
  const id=uid();
- commit(b=>b.rooms.push({...pos,id,name,profile:'',memory:'',color:'jade',office:'office',agent:false,delegate:true,retries:2,auto_compact:true,cooldown_reset:true,cooldown_minutes:5,cooldown_cycles:2})).then(ok=>{if(ok)fit()})
+ commit(b=>b.rooms.push({...pos,id,name,profile:'',memory:'',color:'jade',agent:false,delegate:true,retries:2,auto_compact:true,cooldown_reset:true,cooldown_minutes:5,cooldown_cycles:2})).then(ok=>{if(ok)fit()})
 }
 function connect(a,b){
  link='';if(a===b||neighbors(a).some(r=>r.id===b)){draw();notify('请选择另一个尚未连接的房间');return}
@@ -464,7 +419,6 @@ function context(r,e){
  const connections=()=>popup(e,[['连接到…',()=>{link=r.id;draw();notify('点击目标房间，Esc 取消')}],
   ...neighbors(r.id).map(dest=>[dest.name+' ›',()=>popup(e,[['连接权限',()=>editRelation(r,dest)],['断开 · '+dest.name,()=>disconnect(r.id,dest.id),'danger']])])]);
  const items=[['打开消息窗',()=>openPanel(r.id)],['运行记录',()=>activity(r)],['连接管理 ›',connections]];
- if(!r.portal)items.splice(1,0,['查看办公室',()=>openOfficeRoom(r.id)]);
  if(r.portal)items.unshift(['前往对方画布',()=>switchTo(r.portal)],['管理跨画布连接',()=>canvasPage('links')]);
  if(r.id!=='main'&&!r.portal){
   const remove=async()=>{
@@ -490,13 +444,12 @@ function bindings(value){
 function properties(r){
  editing=r.id;$('roomName').value=r.name;bindings(r.profile);
  roomSettings(r);$('memory').value=r.memory;$('color').value=r.color;
- if($('officePreset'))$('officePreset').value=r.office||'office';
  $('room').showModal()
 }
 $('roomForm').onsubmit=async e=>{
  e.preventDefault();
  const id=editing;
- const changes={name:$('roomName').value.trim(),profile:$('binding').value,...roomValues(),memory:$('memory').value.trim(),color:$('color').value,office:$('officePreset')?.value||'office'};
+ const changes={name:$('roomName').value.trim(),profile:$('binding').value,...roomValues(),memory:$('memory').value.trim(),color:$('color').value};
  if(!await commit(g=>Object.assign(g.rooms.find(r=>r.id===id),changes)))return;
  if(typeof memoryLoaded!=='undefined'&&memoryLoaded===id){
   try{

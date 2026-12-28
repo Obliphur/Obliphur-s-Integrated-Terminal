@@ -1,4 +1,4 @@
-"""房间的受限文件工具。写入与测试须经用户逐次确认。"""
+"""员工文件工具。仅显式授权的 L5 可跨目录并免逐次审批。"""
 import base64
 import hashlib
 import mimetypes
@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 from .board import require
 from .engine import ROOT
-from .areas import aliases
+from .areas import FULL_ACCESS, aliases
 
 TESTS = ("_orchestra_check.py", "_ai_dialog_check.py", "_ai_assist_check.py", "_comm_tools_check.py")
 OPS = {"list_connections": "", "get_task_status": "", "inspect_subtasks": "target?,include_steps?",
@@ -23,7 +23,9 @@ REVIEW_OPS = {"review_artifact": "id,verdict,notes?"}
 
 
 def tools(room, downstream, action=""):
-    level = room.get("level", int(room["agent"]))
+    level = room.get('level', int(bool(room.get('agent'))))
+    if not room.get('mounts') and level != FULL_ACCESS:
+        level = 0
     result = dict(OPS)
     if action == "review":
         result.update(REVIEW_OPS)
@@ -41,7 +43,10 @@ def tools(room, downstream, action=""):
         result.update(write_file="folder,path,content")
     if level >= 3 and any(Path(p)==ROOT for p in room.get("mounts",[])):
         result.update(run_test="folder,name: " + ", ".join(TESTS))
-    if level >= 4:
+    if level == FULL_ACCESS:
+        result.update(list_files='folder?,path?', read_file='folder?,path', write_file='folder?,path,content',
+                      run_program='program,arguments?,folder?,cwd?')
+    elif level == 4:
         result.update(request_access="message")
     return result
 
@@ -58,8 +63,14 @@ def root(room, alias=""):
 
 
 def resolve(room, name, alias=""):
-    base = root(room,alias)
     sub = Path(name or ".")
+    if room.get('level') == FULL_ACCESS:
+        require('\0' not in str(sub), '路径无效')
+        if not sub.is_absolute():
+            require(not sub.anchor, '请使用完整绝对路径或相对路径')
+            sub = root(room, alias) / sub
+        return sub.resolve()
+    base = root(room,alias)
     require(not sub.anchor and ":" not in str(sub) and ".." not in sub.parts and '\0' not in str(sub), "仅可访问相对路径")
     probe = base
     for part in sub.parts:
@@ -81,16 +92,29 @@ def resolve(room, name, alias=""):
     return path
 
 
+def location(room, folder, path):
+    """跨区文件以绝对路径入账，撤销 L5 后不再允许解析该记录。"""
+    if room.get('level') == FULL_ACCESS:
+        for mount in room.get('mounts', []):
+            base = Path(mount).resolve()
+            if path.is_relative_to(base):
+                return base, path.relative_to(base).as_posix()
+        return None, str(path)
+    base = root(room, folder)
+    return base, path.relative_to(base).as_posix()
+
+
 def list_tree(room, folder="", path="", *, limit=400, offset=0):
     """列出授权工作区中的文件树；所有路径仍经 resolve() 校验。"""
-    base = root(room, folder)
     current = resolve(room, path, folder)
+    absolute = room.get('level') == FULL_ACCESS and Path(path or '.').is_absolute()
+    base = current if absolute else root(room, folder)
     require(current.is_dir(), "目录不存在")
     rows = []
     items = sorted(current.iterdir(), key=lambda p:p.name.casefold())
     offset = max(0, int(offset))
     for item in items[offset:offset+limit]:
-        rel = item.relative_to(base).as_posix()
+        rel = str(item) if absolute else os.path.relpath(item, base).replace(os.sep, '/')
         try:
             resolve(room, rel, folder)
         except (OSError, ValueError, RuntimeError):
@@ -115,7 +139,7 @@ def preview(room, folder, path, *, max_bytes=400000):
         data = f.read(limit+1)
     require(len(data)<=limit, '文件超过预览大小')
     sha = hashlib.sha256(data).hexdigest()[:16]
-    result = dict(folder=folder, path=target.relative_to(root(room, folder)).as_posix(), name=target.name,
+    result = dict(folder=folder, path=location(room, folder, target)[1], name=target.name,
                   size=len(data), mime=mime, sha=sha)
     if mime.startswith("image/"):
         require(mime in ("image/png", "image/jpeg", "image/webp"), "仅支持 PNG/JPG/WebP 图片预览")
@@ -126,9 +150,33 @@ def preview(room, folder, path, *, max_bytes=400000):
     return result
 
 
+def _run_program(command, cwd):
+    require(cwd.is_dir(), '工作目录不存在')
+    try:
+        result = subprocess.run(command, cwd=cwd, stdin=subprocess.DEVNULL,
+                                capture_output=True, timeout=120, shell=False,
+                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError('程序运行超时（120 秒）') from exc
+    except OSError as exc:
+        raise ValueError(f'程序启动失败：{exc}') from exc
+    return f"退出码 {result.returncode}\n" + (result.stdout+result.stderr)[-6000:].decode("utf8", "replace")
+
+
 def execute(room, name, args, approve, revision_store=None, revision_meta=None):
     require(name in tools(room,False),"该房间未获此操作权限")
     alias = args.get("folder","")
+    full = room.get('level') == FULL_ACCESS
+    if full and name == 'run_program':
+        program, args_list = args.get('program'), args.get('arguments', [])
+        require(isinstance(program, str) and program.strip() and isinstance(args_list, list)
+                and all(isinstance(a, str) and '\0' not in a for a in [program, *args_list]),
+                '请提供程序名及字符串参数数组')
+        workdir = args.get('cwd') or ''
+        if room.get('mounts') and not alias:
+            alias = 'D1'
+        cwd = resolve(room, workdir, alias) if workdir or alias else Path.home()
+        return _run_program([program, *args_list], cwd)
     if name=="list_files" and not alias and not args.get("path") and len(room.get("mounts",[]))>1:
         return aliases(room)
     path = resolve(room, args.get("path", ""), alias)
@@ -139,17 +187,16 @@ def execute(room, name, args, approve, revision_store=None, revision_meta=None):
         return path.read_text("utf-8-sig")
     if name == "write_file":
         text = args["content"]
-        require(path.suffix.lower() in (".txt", ".py", ".md", ".json", ".js", ".css", ".html", ".kt")
-                and len(text) <= 60000 and path.parent.is_dir(), "仅支持工作区中的文本文件")
+        require(isinstance(text, str) and len(text) <= 60000 and path.parent.is_dir(), '请提供不超过 60000 字的文本和有效的父目录')
+        require(full or path.suffix.lower() in (".txt", ".py", ".md", ".json", ".js", ".css", ".html", ".kt"),
+                "仅支持工作区中的文本文件")
         from . import files_flow
-        require(approve and revision_store and revision_meta, '文件写入需要审批与任务历史')
+        require((full or approve) and revision_store and revision_meta, '文件写入需要审批与任务历史')
         return files_flow.change(revision_store, revision_meta, room, alias, path,
-                                 files_flow.snapshot(path), text.encode(), approve)
+                                 files_flow.snapshot(path), text.encode(), None if full else approve)
     if name == "run_test":
         test = args["name"]
         require(test in TESTS and root(room,alias) == ROOT, "只允许在 OIT 目录运行指定自检")
-        require(approve("运行 OIT 自检", f"python checks/{test}\n将以当前用户权限运行本地项目代码。"), "用户拒绝执行")
-        result = subprocess.run([sys.executable, str(ROOT / "checks" / test)], cwd=ROOT,
-                                capture_output=True, timeout=120, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        return f"退出码 {result.returncode}\n" + (result.stdout+result.stderr)[-6000:].decode("utf8", "replace")
+        require(full or approve("运行 OIT 自检", f"python checks/{test}\n将以当前用户权限运行本地项目代码。"), "用户拒绝执行")
+        return _run_program([sys.executable, str(ROOT / "checks" / test)], ROOT)
     raise ValueError("不支持的操作")

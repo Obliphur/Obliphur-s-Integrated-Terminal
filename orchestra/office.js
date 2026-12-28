@@ -143,7 +143,7 @@ function updateClock() {
 }
 
 function currentPerspective() {
-  return appState.state?.prefs?.perspective === 'plan' ? 'plan' : 'iso';
+  return 'iso';
 }
 
 function computerMode() {
@@ -163,6 +163,7 @@ function renderScene(preserveView = true) {
     const light = effectiveLight();
     const sceneState = {
       layout: st.layout,
+      staff: appState.rooms.filter(p => p.room === st.current),
       actor: { ...st.actor, looks: appState.outfit?.looks },
       computer_mode: computerMode(),
       unread: appState.unread,
@@ -173,6 +174,7 @@ function renderScene(preserveView = true) {
       mode,
       light,
       preserveView,
+      onStaffClick: person => openMonitor(person.room, person.id),
       callbacks: {
         onHover: it => { appState.hoverItem = it; updateActionHint(); },
         onClickItem: it => onFurnitureClick(it),
@@ -198,7 +200,14 @@ function applyPayload(data) {
   appState.canvasName = data.canvas_name || '主画布';
   appState.canvases = data.canvases || [];
   appState.rooms = data.rooms || [];
+  appState.furniture = data.furniture;
+  appState.boardRevision = data.board_revision;
+  if (appState.state?.current !== data.state.current) {
+    appState.hoverItem = appState.nearItem = null;
+    appState.viewBox = null;
+  }
   appState.state = data.state;
+  $('spaceDoor').textContent = data.state.spaces[data.state.current].name + ' ▾';
   appState.unread = Number(data.unread || 0);
   appState.tasksActive = Number(data.tasks_active || 0);
   appState.tasksTotal = Number(data.tasks_total || 0);
@@ -222,13 +231,15 @@ function applyPayload(data) {
   if (data.fallback) notify('上次停留的画布已不存在，已回到默认画布');
 }
 
+let refreshSeq = 0;
 async function refreshOffice(preserveActor = true) {
+  const seq = ++refreshSeq;
+  const navigation = navSeq;
   try {
-    const seqBefore = navSeq;
     const data = await api('office_get', { canvas: appState.canvas });
-    if (preserveActor && appState.state?.actor && (moveAnim || activeKeys.size || navSeq !== seqBefore || appState.state.actor.posture === 'sit' || !data.state?.actor)) {
-      data.state.actor = structuredClone(appState.state.actor);
-    } else if (preserveActor && appState.state?.actor) {
+    if (seq !== refreshSeq) return;
+    if (data.canvas === appState.canvas && data.state.current === appState.state?.current && appState.state?.actor &&
+        (preserveActor || moveAnim || activeKeys.size || navigation !== navSeq)) {
       data.state.actor = structuredClone(appState.state.actor);
     }
     applyPayload(data);
@@ -252,8 +263,9 @@ function itemBounds(it) {
 }
 
 function walkableLocal(x, y) {
-  if (x < 0.04 + ACTOR_R || x > 1.0 - 0.04 - ACTOR_R) return false;
-  if (y < 0.04 + ACTOR_R || y > ROOM_D - 0.04 - ACTOR_R) return false;
+  if (x < ACTOR_R || x > 1.0 - ACTOR_R) return false;
+  if (y < ACTOR_R || y > ROOM_D - ACTOR_R) return false;
+  if (appState.rooms.some(p => p.room === appState.state.current && Math.hypot(x-p.xy[0], y-p.xy[1]) < 2*ACTOR_R)) return false;
   for (const it of (appState.state?.layout?.items || [])) {
     if (!it.collision) continue;
     const [x0, x1, y0, y1] = itemBounds(it);
@@ -477,9 +489,10 @@ async function performAction(it, actionSpec) {
   const actor = appState.state.actor;
 
   if (key === 'open_workflow') {
-    const desk = findItem('main_workstation');
-    const chair = findItem('main_chair');
-    if (actor.posture === 'sit' && actor.seat_id === 'main_chair') {
+    const desk = it.kind === 'workstation' ? it : findItem(it.paired || 'main_workstation');
+    const chair = findItem(desk?.seat || 'main_chair');
+    if (chair && seatTaken(chair.id)) { openWorkflowWindow(); return; }
+    if (actor.posture === 'sit' && actor.seat_id === chair?.id) {
       actor.pose_mode = 'computer';
       openWorkflowWindow();
       renderScene(true);
@@ -502,7 +515,7 @@ async function performAction(it, actionSpec) {
     navTargetKey = '';
     if (chair) {
       actor.xy = [chair.x, chair.y];
-      actor.facing = [0, -1];
+      actor.facing = itemFacing(chair);
       actor.posture = 'sit';
       actor.seat_id = chair.id;
       actor.pose_mode = 'computer';
@@ -535,6 +548,7 @@ async function performAction(it, actionSpec) {
 
   if (key === 'sit_chair') {
     const seat = it.poses ? it : findItem(it.seat || 'main_chair');
+    if (seat && seatTaken(seat.id)) return notify('此座位已被占用');
     if (seat) {
       actor.xy = [seat.x, seat.y];
       actor.facing = itemFacing(seat);
@@ -609,6 +623,8 @@ function showContextMenu(it, ev) {
 
 function showDialog(title, buildFn) {
   const d = $('officeDialog');
+  d.classList.remove('monitor');
+  document.body.append($('notice'));
   d.replaceChildren();
   const head = el('div', '', 'dlg-head');
   head.append(el('h2', title), button('关闭', () => d.close()));
@@ -618,7 +634,8 @@ function showDialog(title, buildFn) {
   if (!d.open) d.showModal();
 }
 
-async function openToolDialog(actionKey) {
+async function openToolDialog(actionKey, focus) {
+  if (actionKey === 'monitor') return openMonitor();
   if (actionKey === 'open_inbox') {
     const rows = await api('inbox');
     showDialog('收件箱', body => {
@@ -643,7 +660,19 @@ async function openToolDialog(actionKey) {
   }
 
   if (actionKey === 'select_office') {
-    showDialog('切换画布与工作区', (body, dlg) => {
+    showDialog('房间与画布', (body, dlg) => {
+      const { spaces, current } = appState.state;
+      body.append(el('strong', spaces[current].name + ' · 相邻房间'));
+      for (const [key, row] of Object.entries(spaces)) {
+        if (row.parent !== current && spaces[current].parent !== key) continue;
+        const line = el('div', '', 'dlg-row');
+        line.append(el('span', row.name), button('进入', async () => {
+          await editSpace('enter', key);
+          dlg.close();
+        }, 'primary'));
+        body.append(line);
+      }
+      body.append(button('房间监控与装修', () => openMonitor(current)), el('strong', '画布'));
       for (const c of appState.canvases) {
         const row = el('div', '', 'dlg-row');
         const label = c.id === appState.canvas ? `${c.name}（当前）` : c.name;
@@ -652,6 +681,7 @@ async function openToolDialog(actionKey) {
         if (c.id !== appState.canvas) {
           acts.append(button('进入该办公室', async () => {
             const data = await api('office_select_canvas', { target_canvas: c.id });
+            ++refreshSeq;
             applyPayload(data);
             dlg.close();
           }, 'primary'));
@@ -662,17 +692,6 @@ async function openToolDialog(actionKey) {
         }));
         row.append(acts);
         body.append(row);
-      }
-      const listHead = el('div', `当前画布员工房间（${appState.rooms.length}）`, 'ctx-title');
-      body.append(listHead);
-      if (!appState.rooms.length) {
-        body.append(el('div', '当前画布暂无下属房间，可进入工作台新建。', 'empty-state'));
-      } else {
-        for (const r of appState.rooms) {
-          const row = el('div', '', 'dlg-row');
-          row.append(el('span', r.name), el('span', r.busy ? '工作中' : '空闲'));
-          body.append(row);
-        }
       }
     });
     return;
@@ -687,7 +706,7 @@ async function openToolDialog(actionKey) {
       .filter(Boolean);
     showDialog('主管直连对话（main）', (body, dlg) => {
       if (!targets.length) {
-        body.append(el('div', '尚未与任何员工房间连线，请先打开工作台建立协作关系。', 'empty-state'));
+        body.append(el('div', '尚未与任何员工连线，请先打开工作台建立协作关系。', 'empty-state'));
         body.append(el('div', '', 'bar'));
         body.lastChild.append(button('打开工作台', () => { dlg.close(); openWorkflowWindow(); }, 'primary'));
         return;
@@ -698,6 +717,7 @@ async function openToolDialog(actionKey) {
         opt.value = t.id;
         sel.append(opt);
       }
+      if (targets.some(t => t.id === focus)) sel.value = focus;
       const histBox = el('div', '', 'dlg-card');
       const loadHist = async () => {
         histBox.replaceChildren(el('span', '正在读取记录...'));
@@ -944,31 +964,7 @@ async function openWardrobe(origin) {
 
 function openSettingsDialog() {
   showDialog('设置 · 空间与显示', (body, dlg) => {
-    const curMode = currentPerspective();
     const curLight = appState.state?.prefs?.light || 'auto';
-
-    const rowMode = el('div', '', 'dlg-row');
-    rowMode.append(el('span', '日常视角'));
-    const segMode = el('div', '', 'seg-group');
-    const btnIso = button('2.5D 等距剖面', async () => {
-      const r = await api('office_prefs', { perspective: 'iso' });
-      appState.state = r.state;
-      appState.viewBox = null;
-      renderScene(false);
-      openSettingsDialog();
-    }, curMode === 'iso' ? 'active' : '');
-    btnIso.setAttribute('aria-pressed', String(curMode === 'iso'));
-    const btnPlan = button('平面蓝图', async () => {
-      const r = await api('office_prefs', { perspective: 'plan' });
-      appState.state = r.state;
-      appState.viewBox = null;
-      renderScene(false);
-      openSettingsDialog();
-    }, curMode === 'plan' ? 'active' : '');
-    btnPlan.setAttribute('aria-pressed', String(curMode === 'plan'));
-    segMode.append(btnIso, btnPlan);
-    rowMode.append(segMode);
-    body.append(rowMode);
 
     const rowLight = el('div', '', 'dlg-row');
     rowLight.append(el('span', '环境光照'));
@@ -1012,13 +1008,15 @@ function openSettingsDialog() {
     body.append(rowPos);
 
     const rowReset = el('div', '', 'dlg-row');
-    rowReset.append(el('span', '办公室空间布局'), button('恢复默认布局', async () => {
+    rowReset.append(el('span', '办公室空间布局'), button('重置当前房间布局', async e => {
+      if (e.currentTarget.textContent !== '确认重置布局') { e.currentTarget.textContent = '确认重置布局'; return; }
       stopWalkAnim();
       navSeq++;
       const r = await api('office_reset');
       appState.state = r.state;
       appState.viewBox = null;
-      renderScene(false);
+      await refreshOffice(false);
+      dlg.close();
       notify('已恢复默认办公室布局');
     }, 'danger'));
     body.append(rowReset);
@@ -1099,7 +1097,7 @@ function bindStageEvents() {
   }, { passive: false });
 
   stage.addEventListener('dblclick', ev => {
-    if (ev.target.closest('.uo-furn')) return;
+    if (ev.target.closest('.uo-furn,[data-staff]')) return;
     if (!appState.viewBox) return;
     appState.viewBox.x = appState.viewBox.baseX;
     appState.viewBox.y = appState.viewBox.baseY;
@@ -1110,7 +1108,7 @@ function bindStageEvents() {
 
   stage.addEventListener('click', ev => {
     hideContextMenu();
-    if (ev.altKey || ev.button !== 0 || ev.target.closest('.uo-furn')) return;
+    if (ev.altKey || ev.button !== 0 || ev.target.closest('.uo-furn,[data-staff]')) return;
     const pt = unprojectPoint(ev.clientX, ev.clientY);
     if (!pt || !appState.state?.actor) return;
     const seq = ++navSeq;

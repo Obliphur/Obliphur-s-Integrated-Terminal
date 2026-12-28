@@ -1,4 +1,5 @@
 """连接 OIT 的配置文件，网页只接收允许展示的字段。"""
+from copy import copy
 import hashlib
 import os
 import config
@@ -82,6 +83,31 @@ class Catalog:
                     presets={k: dict(ai.default_profile(k), label=v["label"]) for k, v in PROVIDERS.items()
                              if k not in CLI_PROVIDERS or ai.cli_subscription_enabled()})
 
+    def _apply(self, cfg, cid, req):
+        """保存和试连共用字段校验，避免草稿把已有密钥带到新地址。"""
+        preset = req["preset"]
+        require(preset in PROVIDERS and (preset not in CLI_PROVIDERS or ai.cli_subscription_enabled()),
+                "未知供应商或未启用订阅客户端")
+        old = cfg.profile(cid)
+        params = {k: str(req[k]).strip() for k in FIELDS if k in req}
+        if preset != old.get("preset"):
+            cfg.profiles[cid] = ai.default_profile(preset)
+        if preset in CLI_PROVIDERS:
+            command = params.get("command") or PROVIDERS[preset]["command"]
+            require(Path(command).stem.lower() == CLI[preset] and
+                    (command == CLI[preset] or Path(command).is_absolute()), "请填写对应客户端的绝对路径")
+        else:
+            require(params.get("protocol", "openai") in ("openai", "anthropic", "gemini"), "请选择 API 协议")
+            params["command"] = ""
+        key = req.get("key", "").strip()
+        require(not (key and req.get("clear")), "请勿同时输入和清除密钥")
+        if not key and not req.get("clear") and old.get("api_key"):
+            require(old["preset"] == preset and old.get("base_url") == params.get("base_url"),
+                    "改变接口地址时请重新输入密钥或清除旧密钥")
+            key = old["api_key"]
+        cfg.set_profile(cid, preset=preset, api_key=key, **params)
+        return cfg.profile(cid)
+
     def modify(self, req, bound):
         cfg = self.reload()
         require(self.version == req["version"], "OIT 配置已改变，请刷新再保存")
@@ -95,43 +121,56 @@ class Catalog:
                         and cid != cfg.provider, "OIT 正在使用该配置")
                 require(cfg.remove_config(cid), "无法删除该配置")
             else:
-                preset = req["preset"]
-                require(preset in self.view()["presets"], "未知供应商")
                 name = req["name"].strip()
                 require(0 < len(name) <= 40, "请填写配置名称")
                 if not cid:
                     cid = cfg.add_config(name)
                     require(cid, "配置数量已达上限")
                 require(cfg.rename_config(cid, name), "配置名称重复")
-                old = cfg.profile(cid)
-                params = {k: str(req[k]).strip() for k in FIELDS if k in req}
-                if preset != old.get("preset"):
-                    cfg.profiles[cid] = ai.default_profile(preset)
-                if preset in CLI_PROVIDERS:
-                    command = params.get("command") or PROVIDERS[preset]["command"]
-                    require(Path(command).stem.lower() == CLI[preset] and
-                            (command == CLI[preset] or Path(command).is_absolute()), "请填写对应客户端的绝对路径")
-                key = req.get("key", "").strip()
-                if not key and not req.get("clear") and old.get("api_key"):
-                    require(old["preset"] == preset and old.get("base_url") == params.get("base_url"),
-                            "改变接口地址时请重新输入密钥或清除旧密钥")
-                    key = old["api_key"]
-                cfg.set_profile(cid, preset=preset, api_key=key, **params)
-                if key:
-                    ai.check_profile(cfg.profile(cid))
+                profile = self._apply(cfg, cid, req)
+                if profile.get("api_key"):
+                    ai.check_profile(profile)
             require(cfg.save(expected_version=lambda: self.stamp() == self.version),
                     "保存失败，请检查配置冲突、密钥加密和写入权限")
         finally:
             self.version = None
         return dict(self.view(), ref="oit:"+cid)
 
-    def probe(self, req):
-        p = self.resolve(req["ref"])
+    def probe_profile(self, req):
+        """只在副本上套用当前表单，不占配置名额、不落盘。"""
+        if "preset" not in req:
+            return self.resolve(req["ref"])
+        cfg = self.reload()
+        require(self.version == req.get("version"), "OIT 配置已改变，请同步后重试")
+        cid = req.get("ref", "").removeprefix("oit:")
+        if cid:
+            require(cid in cfg.profiles and cfg._visible(cid), "找不到配置")
+        draft = copy(cfg)
+        draft.profiles = {cid or "draft": dict(cfg.profiles[cid]) if cid else ai.default_profile()}
+        return self._apply(draft, cid or "draft", req)
+
+    def probe(self, req, profile=None):
+        if profile is None:
+            profile = self.probe_profile(req)
+        op = req["op"]
         try:
-            if req["op"] == "models":
-                return dict(models=ai.list_models(p))
-            ai.check_profile(p)
-            ai.chat(p, "仅回复 OK。", "连接测试", timeout=40)
-            return dict(ok=True)
+            if op == "models":
+                models = ai.list_models(profile)
+            else:
+                ai.check_profile(profile)
+                reply = ai.chat(profile, "仅回复 OK。", "连接测试", timeout=40)
+        except ai.AIError as exc:
+            # 上游报错正文可能含密钥或其它私密字段，不回传网页。
+            detail = {"config": str(exc), "auth": "密钥无效或没有权限，请检查密钥与模型权限",
+                      "network": "网络连接失败或超时，请检查地址和代理",
+                      "blocked": "请求被代理拦截，请检查网络规则",
+                      "format": "无法读取模型列表，可手动输入模型名" if op == "models" else "响应格式不匹配，请检查协议",
+                      "http": "服务商拒绝请求，请检查接口地址、协议及模型"}.get(exc.kind)
+            raise ValueError(detail or "客户端或服务商返回错误，请检查登录状态和模型配置") from exc
         except Exception as exc:
             raise ValueError("连接失败，请检查客户端、接口和模型配置") from exc
+        if op == "models":
+            require(models, "未获取到模型，可手动输入模型名")
+            return dict(models=models)
+        require(reply and reply.strip(), "模型返回了空内容，请检查模型和协议")
+        return dict(ok=True)

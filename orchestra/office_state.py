@@ -3,6 +3,7 @@ import copy
 import heapq
 import json
 import math
+import re
 from pathlib import Path
 from .board import require
 
@@ -16,6 +17,7 @@ SPAWN_POINT = (0.352, 0.55)
 SPAWN_FACING = (0.7071, -0.7071)
 
 ACTION_REGISTRY = {
+    "monitor": {"label": "房间监控", "pose": "stand", "scope": "panel"},
     "open_workflow": {"label": "使用电脑", "pose": "computer", "scope": "window"},
     "sit_chair": {"label": "落座", "pose": "sit", "scope": "local"},
     "stand_up": {"label": "起身", "pose": "stand", "scope": "local"},
@@ -27,7 +29,7 @@ ACTION_REGISTRY = {
     "open_meetings": {"label": "发起临时会议", "pose": "stand", "scope": "panel"},
     "open_metrics": {"label": "查看表现评价", "pose": "stand", "scope": "panel"},
     "open_profiles": {"label": "管理模型配置", "pose": "stand", "scope": "panel"},
-    "select_office": {"label": "切换画布或员工办公室", "pose": "stand", "scope": "panel"},
+    "select_office": {"label": "前往相邻房间或切换画布", "pose": "stand", "scope": "panel"},
     "local_view_city": {"label": "望向城市窗景", "pose": "stand", "scope": "local"},
     "local_make_coffee": {"label": "制作咖啡", "pose": "stand", "scope": "local"},
 }
@@ -41,9 +43,10 @@ _ORIGINAL_OFFICE_ITEMS = [
     # 中后部主工位（L 形行政办公桌 + 双屏显示器 + 键鼠 + 主机 + 电话 + 收件托盘 + 工学办公椅）
     {"id": "main_workstation", "label": "主管办公桌", "kind": "workstation",
      "x": 0.44, "y": 0.165, "w": 0.28, "h": 0.11, "rot": 0, "wall": "", "collision": True,
-     "seat": "main_chair",
+     "seat": "main_chair", "work": True,
      "interactions": [
          {"label": "使用电脑", "action": "open_workflow", "pose": "computer", "default": True},
+         {"label": "房间监控", "action": "monitor", "pose": "stand", "default": False},
          {"label": "管理配置", "action": "open_profiles", "pose": "computer"},
      ]},
     {"id": "main_desk_wing", "label": "工位副台", "kind": "desk_wing",
@@ -80,7 +83,7 @@ _ORIGINAL_OFFICE_ITEMS = [
     # 前侧入口（West 偏南玻璃门 + 门牌）
     {"id": "main_door", "label": "玻璃入口门", "kind": "glass_door",
      "x": 0.0, "y": 0.69, "w": 0.04, "h": 0.13, "rot": 270, "wall": "west", "collision": False,
-     "interactions": [{"label": "选择办公室或切换画布", "action": "select_office", "pose": "stand", "default": True}]},
+     "interactions": [{"label": "前往相邻房间或切换画布", "action": "select_office", "pose": "stand", "default": True}]},
     # 临窗局部会客区（右上角落局部）
     {"id": "main_sofa", "label": "会客双人沙发", "kind": "office_sofa",
      "x": 0.84, "y": 0.13, "w": 0.20, "h": 0.095, "rot": 0, "wall": "", "collision": True,
@@ -165,9 +168,12 @@ def default_layout():
 
 
 def default_state():
+    from .office_spaces import initial
+    spaces = initial()
     return {
-        "version": 1,
-        "layout": default_layout(),
+        "version": 2, "current": "director", "edit_revision": 0,
+        "spaces": spaces, "layout": spaces["director"]["layout"],
+        "assignments": {}, "visits": {},
         "prefs": {
             "perspective": "iso",   # "iso" | "plan"
             "light": "auto",        # "auto" | "day" | "dawn" | "dusk" | "night"
@@ -212,6 +218,8 @@ def item_facing(it):
 
 def walkable(layout, x, y, *, ignore_id=""):
     r = ACTOR_RADIUS
+    if any(math.dist((x,y),p) < 2*r for p in layout.get('occupied', ())):
+        return False
     if not (r <= x <= MAX_X - r and r <= y <= MAX_Y - r):
         return False
     for it in layout.get("items", []):
@@ -244,6 +252,13 @@ def approaches(layout, item):
             py = cy + fy * (hh + extra)
             if walkable(layout, px, py):
                 candidates.append((px, py))
+    if not candidates or item.get("kind") in ("glass_door", "curtain_window"):
+        # 沿用 OIT 小屋的窄通道、侧向及前角接近点，并用办公室实际纵深复核。
+        from comm.room_navigation import approaches as house_approaches
+        kind = {"glass_door": "door", "curtain_window": "window", "workstation": "desk"}.get(item["kind"], item["kind"])
+        for p in house_approaches(dict(kind=kind, bounds=(l,r,t,b), facing=(fx,fy))):
+            if walkable(layout, *p) and p not in candidates:
+                candidates.append(p)
     return candidates
 
 
@@ -324,11 +339,8 @@ def _state_path(folder):
     return Path(folder) / "canvas" / "office_state.json"
 
 
-def _sanitize_state(raw):
-    base = default_state()
-    if not isinstance(raw, dict):
-        return base
-    layout = raw.get("layout")
+def _clean_layout(layout, fallback):
+    from .office_spaces import setup
     if isinstance(layout, dict) and isinstance(layout.get("items"), list) and layout["items"]:
         valid_items = []
         seen_ids = set()
@@ -343,7 +355,7 @@ def _sanitize_state(raw):
                                      action=act["action"], pose=str(act.get("pose") or "stand"),
                                      default=bool(act.get("default"))))
             clean = dict(it, interactions=acts)
-            valid_items.append(clean)
+            valid_items.append(setup(clean))
             seen_ids.add(clean["id"])
         # 保存时动作已补全 default=False，不能以原始字典直接比较旧版默认布局。
         original = False
@@ -355,13 +367,23 @@ def _sanitize_state(raw):
                     original = True
                     break
         if valid_items and not original:
-            base["layout"] = dict(
+            return dict(
                 version=3,
                 preset=str(layout.get("preset") or "urban_main"),
                 room_w_m=float(layout.get("room_w_m") or ROOM_W_M),
                 room_d_m=float(layout.get("room_d_m") or ROOM_D_M),
-                items=valid_items,
+                items=valid_items, **{k: layout[k] for k in ("floor", "tint")
+                                      if re.fullmatch(r"#[a-fA-F0-9]{6}", str(layout.get(k)))},
             )
+    return fallback
+
+
+def _sanitize_state(raw):
+    from .office_spaces import restore
+    base = default_state()
+    if not isinstance(raw, dict):
+        return base
+    restore(base, raw)
     prefs = raw.get("prefs")
     if isinstance(prefs, dict):
         if prefs.get("perspective") in ("iso", "plan"):
@@ -415,7 +437,7 @@ def save(folder, state):
     p = _state_path(folder)
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(".new")
-    tmp.write_text(json.dumps(clean, ensure_ascii=False), "utf-8")
+    tmp.write_text(json.dumps({k:v for k,v in clean.items() if k != "layout"}, ensure_ascii=False), "utf-8")
     tmp.replace(p)
     return clean
 
@@ -458,33 +480,9 @@ def update_prefs(folder, patch):
 
 def reset_default(folder):
     cur = load(folder)
-    fresh = default_state()
-    fresh["prefs"] = cur["prefs"]
-    return save(folder, fresh)
-
-
-def move_item(folder, item_id, x, y, rot=None):
-    """仅更新办公室内单件家具位置与朝向，不触发工作流画布版本或授权变更。"""
-    cur = load(folder)
-    layout = cur["layout"]
-    items = layout["items"]
-    idx = next((i for i, it in enumerate(items) if it["id"] == item_id), -1)
-    require(idx >= 0, "家具不存在")
-    cand = dict(items[idx])
-    cand["x"] = round(max(0.03, min(MAX_X - 0.03, float(x))), 4)
-    cand["y"] = round(max(0.0, min(MAX_Y - 0.03, float(y))), 4)
-    if rot is not None:
-        require(int(rot) in (0, 90, 180, 270), "旋转角度须为 0/90/180/270")
-        cand["rot"] = int(rot)
-    if cand.get("collision", True):
-        x0, x1, y0, y1 = item_bounds(cand)
-        for j, other in enumerate(items):
-            if j == idx or not other.get("collision", True):
-                continue
-            # 工位主桌与副台、沙发与茶几不相互压死（允许贴边但不能中心重度重叠）
-            ox0, ox1, oy0, oy1 = item_bounds(other)
-            if x0 < ox1 - 0.015 and x1 > ox0 + 0.015 and y0 < oy1 - 0.015 and y1 > oy0 + 0.015:
-                raise ValueError(f"与「{other['label']}」位置重叠")
-    items[idx] = cand
+    from .office_spaces import new_layout
+    key = cur["current"]
+    cur["spaces"][key]["layout"] = new_layout(cur["layout"]["preset"])
+    cur["actor"] = {}
+    cur["edit_revision"] += 1
     return save(folder, cur)
-

@@ -113,7 +113,9 @@ def turn(chat, message, folder, ctx=None):
         if not native_dir:
             if ctx.get('bridge',True):
                 role += "可按需使用 OIT 只读课程工具。"
-            if ctx.get('tools'):
+            if 'run_program' in ctx.get('tools', {}):
+                role += "只使用本轮列出的工具。已获 L5，允许通过宿主工具读写本机文件及运行与任务相关的程序。"
+            elif ctx.get('tools'):
                 role += "只使用本轮列出的工具。文件操作仅限宿主明确授权的目录，禁止自行执行命令。"
             else:
                 role += "可以只读分析当前 OIT 项目，禁止修改文件。" if agent else "只进行对话，不访问文件或执行命令。"

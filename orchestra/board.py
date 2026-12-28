@@ -9,7 +9,7 @@ from . import areas, relations
 
 def initial():
     def room(key, name, x, y):
-        return dict(id=key, name=name, x=x, y=y, profile="", agent=False, memory="", color="jade", office="office")
+        return dict(id=key, name=name, x=x, y=y, profile="", agent=False, memory="", color="jade")
     return dict(revision=0, areas=[], rooms=[room("main", "main", 0, -110),
                                   room("one", "房间 01", -168, 84),
                                   room("two", "房间 02", 168, 84)],
@@ -68,7 +68,7 @@ def validate(board):
         require(all(isinstance(r.get(k,""),str) for k in ("memory","workspace","group","notes")))
         require(r.get("policy", "silent") in POLICIES)
         require(r.get("context", "separate") in ("separate", "shared", "task", "none"))
-        require(r.get("level", 0) in range(5) and len(r.get("notes", "")) <= 8000)
+        require(areas.valid_level(r.get("level", 0)) and len(r.get("notes", "")) <= 8000)
         require(10 <= r.get("timeout", 180) <= 1800 and r.get("retries", 0) in range(11))
         require(isinstance(r.get("auto_compact", True), bool), "自动压缩开关无效")
         require(isinstance(r.get("auto_work_memory", False), bool), "自动工作记忆开关无效")
@@ -83,8 +83,6 @@ def validate(board):
         persona = r.get("persona", "")
         require(isinstance(persona, str) and (not persona or re.fullmatch(r"[a-zA-Z0-9_\u4e00-\u9fff-]{1,60}", persona)),
                 "房间人设标识无效")
-        office = r.get("office", "office")
-        require(isinstance(office, str) and office in ("office", "oit_home", "oit_lounge"), "房间工作空间预设无效")
         for ref in (r["profile"], r.get("backup", "")):
             require(isinstance(ref, str) and (not ref or ref in profile_ids or re.fullmatch(r"oit:[a-zA-Z0-9_-]{1,80}", ref)),
                     "请先解除房间的主配置或备用配置绑定")
@@ -109,6 +107,9 @@ def load(folder):
     if not path.exists():
         return initial()
     graph = json.loads(path.read_text("utf-8"))
+    # 原有的节点办公室预设已废弃；共享空间独立保存在画布的空间状态中。
+    for node in graph["rooms"]:
+        node.pop("office", None)
     # 旧版自动创建的空配置在没有引用时让位给 OIT 目录。
     bound = {r.get(k) for r in graph["rooms"] for k in ("profile", "backup")}
     graph["profiles"] = [p for p in graph["profiles"] if not (
@@ -149,6 +150,8 @@ def _update(folder, data, change_portals, advance_org=False):
     if advance_org or previous.get('org_version'):
         data['org_version'] = previous.get('org_version', 0) + int(advance_org)
     validate(data)
+    for node in data["rooms"]:
+        node.pop("office", None)
     if not change_portals:
         def links(g):
             return {r["id"]: r["portal"] for r in g["rooms"] if r.get("portal")}
@@ -199,7 +202,7 @@ def route(board, req, catalog=None):
     if context == "none":
         parts.append("none")
     scope = areas.effective(board, room)
-    if scope["mounts"]:
+    if scope["level"]:
         parts.extend([scope["level"], scope["mounts"]])
     if not room.get("bridge",True):
         parts.append("no-oit-tools")

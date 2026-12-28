@@ -38,6 +38,7 @@
 <dialog id="areaEditor"><form id="areaForm">
 <div class="bar"><h2>工作区</h2><button type="button" data-close>×</button></div>
 <label>名称<input id="areaName" required maxlength="40"></label>
+<label>工作区权限<select id="areaLevel"><option value="0">L0 · 禁用文件访问</option><option value="1">L1 · 读取工作区</option><option value="2">L2 · 审批后写入</option><option value="3">L3 · 审批后运行自检</option><option value="4">L4 · 申请额外权限</option><option value="5">L5 · 全机读写及运行程序（无需审批）</option></select></label>
 <div id="swatches"></div>
 <div class="bar"><b>共享目录</b><button type="button" id="folderPick">＋ 选择文件夹</button></div>
 <div id="folderList"></div>
@@ -80,7 +81,7 @@
 <div id="overrides"></div>
 </details>
 <details id="secExec" class="roomSec"><summary><span>工作区与执行</span><small id="badgeExec" class="secBadge"></small></summary>
-<label>文件权限<select id="level"><option value="inherit">跟随工作区 · 区内只读</option><option value="0">L0 · 禁用文件访问</option><option value="1">L1 · 读取工作区</option><option value="2">L2 · 审批后写入</option><option value="3">L3 · 审批后运行自检</option><option value="4">L4 · 申请额外权限</option></select></label>
+<label>文件权限<select id="level"><option value="inherit">跟随工作区</option><option value="0">L0 · 禁用文件访问</option><option value="1">L1 · 读取工作区</option><option value="2">L2 · 审批后写入</option><option value="3">L3 · 审批后运行自检</option><option value="4">L4 · 申请额外权限</option><option value="5">L5 · 全机读写及运行程序（无需审批）</option></select></label>
 <div id="roomMounts"></div>
 <div class="roomPairGrid">
 <label>超时（秒）<input type="number" min="10" max="1800" id="timeout"></label>
@@ -98,7 +99,6 @@
 <label>标识颜色<select id="color"><option value="jade">松绿</option><option value="blue">海蓝</option><option value="gold">琥珀</option><option value="rose">玫瑰</option><option value="violet">紫藤</option><option value="slate">石青</option></select></label>
 <label>角色人设标识<input id="persona" maxlength="60" placeholder="可选"></label>
 </div>
-<label>办公空间预设<select id="officePreset"><option value="office">通用办公室（默认）</option><option value="oit_home">OIT 小屋 · 我的房间（只读）</option><option value="oit_lounge">OIT 小屋 · 公共客厅（只读）</option></select></label>
 <label><input type="checkbox" id="bridge">允许查询 OIT 课程和进度</label>
 </details>
 <div class="bar roomFoot"><button type="button" data-close>取消</button><button class="primary">保存属性</button></div>
@@ -111,14 +111,16 @@
 <label>客户端<select id="provider"></select></label>
 <div id="oitFields">
 <label>接口地址<input id="baseURL" autocomplete="off"></label>
-<label>协议<select id="protocol"><option>openai</option><option>anthropic</option><option>gemini</option><option>cli</option></select></label>
+<label>协议<select id="protocol"><option>openai</option><option>anthropic</option><option>gemini</option><option hidden disabled>cli</option></select></label>
 <label>密钥<input type="password" id="apiKey" autocomplete="new-password"></label>
 <label><input type="checkbox" id="clearKey">清除已存密钥</label>
 <label>客户端路径<input id="command"></label>
 <label>推理强度<select id="effort"><option>auto</option><option>default</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option></select></label>
 <label>图片质量<select id="quality"><option>auto</option><option>economy</option><option>standard</option><option>high</option><option>original</option></select></label></div>
-<label>模型<input id="model" list="models" maxlength="120" placeholder="使用客户端默认模型"></label>
-<datalist id="models"></datalist><div id="probes"><button type="button" id="discover">获取模型</button><button type="button" id="probe">测试连接</button><button type="button" id="copyProfile">复制</button></div>
+<label>模型<input id="model" maxlength="120" placeholder="输入模型名或从列表选择"></label>
+<div id="probes"><button type="button" id="discover">获取模型</button><button type="button" id="probe">测试连接</button><button type="button" id="copyProfile">复制</button>
+<div id="probeStatus" role="status" aria-live="polite"></div>
+<select id="models" aria-label="可用模型" hidden></select></div>
 <label>公共指令<textarea id="instruction" maxlength="1000" rows="4"></textarea></label>
 <div id="used"></div>
 <div class="bar"><button type="button" class="danger" id="removeProfile">删除配置</button><button class="primary">保存配置</button></div>

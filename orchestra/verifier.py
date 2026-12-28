@@ -111,7 +111,7 @@ def enrich_requirements(reqs, data, names):
 
 def successful(tool, output):
     text = str(output).removeprefix("（幂等防重命中，已跳过重复执行）")
-    if tool == "run_test":
+    if tool in ("run_test", "run_program"):
         return text.splitlines()[:1] == ["退出码 0"]
     return not text.startswith(("工具调用错误：", "调用失败："))
 
@@ -213,6 +213,8 @@ def detect_fabrication(node, candidate_text, ledger, *, reqs=None, is_root=False
     all_tools = succeeded | node_tools
     issues = []
     for tool_name, pat in _CLAIM_PATTERNS:
+        if tool_name == 'run_test' and 'run_program' in all_tools and not re.search('测试|自检', text):
+            continue
         if pat.search(text) and tool_name not in all_tools:
             issues.append(f"回答声称已完成 {tool_name} 操作，但执行台账中无对应成功调用记录")
     claimed = re.search(r"已(?:经)?(?:分别)?(?:安排|委托|派发给|分派给)\s*((?:[2-9两二三四五六])\s*(?:位|名|个)?(?:员工|房间|下属))", text)

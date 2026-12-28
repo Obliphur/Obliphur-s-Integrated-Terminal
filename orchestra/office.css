@@ -358,3 +358,25 @@ dialog.readerFallback iframe {
   .clock-pill { padding: 2px 8px; font-size: 11px; }
   button { padding: 4px 9px; font-size: 13px; }
 }
+
+#spaceDoor { overflow:hidden; max-width:18vw; text-overflow:ellipsis; }
+.bar-right { flex:none; white-space:nowrap; }
+#monitorBtn { color:#8ad8f7; border-color:#34657c; }
+dialog#officeDialog.monitor { width:min(1220px,96vw); max-height:94vh; }
+.monitor .dlg-body { display:grid; padding:0; max-height:none; gap:0; grid-template-columns:minmax(0,1fr) clamp(232px,24vw,302px); grid-template-rows:auto min(70vh,720px); }
+.camera-top { grid-column:span 2; display:flex; align-items:center; gap:12px; padding:9px 14px; border-bottom:1px solid var(--line); }
+.camera-top select { width:auto; max-width:30vw; }
+.camera-top .seg-group { margin-left:auto; }
+.camera-top button[aria-pressed=true] { background:#285064; color:#b9efff; }
+.camera-status { font-size:12px; color:#75d6be; }
+.camera-stage.placing, .camera-stage.placing * { cursor:crosshair; }
+.camera-panel { overflow:auto; border-left:1px solid var(--line); padding:14px; }
+.camera-tools,.live-people { display:grid; grid-template-columns:minmax(0,1fr); gap:10px; }
+.live-people button { text-align:left; overflow-wrap:anywhere; white-space:normal; }
+.current-post { color:var(--muted); overflow-wrap:anywhere; }
+.camera-tools label { display:grid; gap:5px; }
+.camera-tools label:has(input:not([type=text])) { display:flex; justify-content:space-between; }
+.camera-tools input,.camera-tools select { min-width:0; }
+.camera-tools input[type=text] { padding:7px; border:1px solid var(--line); background:var(--bg); color:var(--ink); border-radius:6px; }
+@media(max-height:600px) { .monitor .dlg-body { grid-template-rows:auto calc(94vh - 126px); } }
+@media(max-width:760px) { .clock-pill { display:none; } .camera-top { gap:5px; } }

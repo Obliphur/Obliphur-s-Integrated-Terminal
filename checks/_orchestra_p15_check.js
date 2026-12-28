@@ -48,7 +48,7 @@ async function dispatch(route) {
     );
     return route.fulfill({status: 200, contentType: 'text/html; charset=utf-8', body: raw});
   }
-  if (!['office.css', 'office.js', 'board.css', 'board.js', 'areas.js', 'reader.js', 'studio.js', 'resources.js', 'files.js', 'files.css', 'knowledge.js', 'advisor.js'].includes(file)) return route.abort();
+  if (!['office.css', 'office.js', 'spaces.js', 'board.css', 'board.js', 'areas.js', 'reader.js', 'studio.js', 'resources.js', 'files.js', 'files.css', 'knowledge.js', 'advisor.js'].includes(file)) return route.abort();
   return route.fulfill({path: 'orchestra/' + file});
 }
 
@@ -131,13 +131,43 @@ async function run() {
     await home.keyboard.press('Escape');
     await home.setViewportSize({width: 1300, height: 860});
 
-    // 3. 在设置「空间与显示」中切换 2.5D 等距剖面 / 平面蓝图 与 昼/夜光照
+    const dialogButton = name => home.locator('#officeDialog').getByRole('button', {name, exact:true});
+    // 监控独立于主管位置；可切换观察目标、固定工位和经过门进入。
+    await home.click('#monitorBtn');
+    await home.waitForSelector('.camera-stage [data-staff=one]');
+    assert.equal(await home.locator('.camera-stage [data-staff]').count(), 2);
+    await home.selectOption('[aria-label="工作设施"]','pc2');
+    await dialogButton('保存工作地点').click();
+    await home.waitForFunction(() => appState.state.assignments.one?.facility === 'pc2');
+    await dialogButton('建房').click();
+    await home.getByLabel('新房间名称').fill('设计室');
+    await dialogButton('创建并连接').click();
+    await home.waitForSelector('[aria-label="新增家具"]');
+    await home.selectOption('[aria-label="新增家具"]','workstation');
+    await dialogButton('在画面中放置').click();
+    await home.locator('.camera-stage').click();
+    await home.getByLabel('是工作设施').waitFor();
+    assert.equal(await home.getByLabel('是工作设施').isChecked(),true);
+    await home.getByLabel('家具名称').fill('设计电脑');
+    await dialogButton('保存家具属性').click();
+    await home.waitForFunction(()=>Object.values(appState.state.spaces).some(s=>s.layout.items.some(i=>i.label==='设计电脑')));
+    await dialogButton('互动').click();
+    await dialogButton('邀请到此房间').click();
+    await home.waitForSelector('.camera-stage [data-staff=one]');
+    await dialogButton('返回工作地点').click();
+    await home.waitForFunction(()=>!appState.state.visits.one);
+    await home.selectOption('[aria-label="监控房间"]','director');
+    assert.equal(await home.locator('.camera-stage [data-staff]').count(),0);
+    await home.keyboard.press('Escape');
+    await home.click('#spaceDoor');
+    await dialogButton('进入').click();
+    await home.waitForSelector('#officeStage [data-staff=one]');
+    await home.click('#spaceDoor');
+    await home.locator('#officeDialog .dlg-row').filter({hasText:'主管办公室'}).getByRole('button',{name:'进入'}).click();
+    await home.waitForSelector('#officeStage [data-furniture=main_chair]');
     await home.click('#settingsBtn');
     await home.waitForSelector('#officeDialog[open]');
-    await home.getByRole('button', {name: '平面蓝图', exact: true}).click();
-    await home.waitForFunction(() => document.querySelector('svg.urban-svg')?.dataset.lastMode === 'plan');
-    await home.getByRole('button', {name: '2.5D 等距剖面', exact: true}).click();
-    await home.waitForFunction(() => document.querySelector('svg.urban-svg')?.dataset.lastMode === 'iso');
+    assert.equal(await home.getByText('2.5D 等距剖面').count(),0);
     await home.selectOption('#officeDialog select', 'night');
     await home.waitForFunction(() => document.querySelector('#officeStage')?.dataset.light === 'night');
     await home.keyboard.press('Escape');
@@ -182,9 +212,7 @@ async function run() {
     await wfPage.bringToFront();
     await wfPage.waitForSelector('#main');
     await wfPage.waitForFunction(() => polledOnce && !polling && !!window.OrchestraOffice);
-    assert.equal(await wfPage.evaluate(() => !!document.querySelector('#viewSwitch')), false);
-    const viewToggle = wfPage.locator('#viewModeToggle');
-    await viewToggle.waitFor();
+    assert.equal(await wfPage.locator('#viewSwitch, #viewModeToggle, #officePreset').count(), 0);
     await wfPage.evaluate(() => {
       // 定时器持有原 poll 引用，注入模拟任务前锁定轮询，避免真实空结果关掉详情抽屉。
       polling = true;
@@ -227,65 +255,34 @@ async function run() {
     const badge=wfPage.locator('.node[data-id=one] .personaBadge');
     assert.equal(await badge.getAttribute('alt'),'claudia');
     const planWire=await wfPage.locator('.wire').first().getAttribute('d');
-    await viewToggle.click();
-    const mini=wfPage.locator('.node[data-id=one] .officeMiniStage');
-    assert.equal(await mini.locator('.officeSignal text').textContent(),'2/5');
-    assert.equal(await wfPage.locator('.wire.flow').count(),2);
-    assert.notEqual(await wfPage.locator('.wire').first().getAttribute('d'),planWire);
-    assert.ok(await wfPage.evaluate(()=>{
-      const floor=getComputedStyle(document.querySelector('.zone'),'::before');
-      const m=new DOMMatrix(floor.transform),a=board.areas[0],p=projectStation(a);
-      const q=boardPoint(p.x+m.a*a.w+m.c*a.h,p.y+m.b*a.w+m.d*a.h);
-      return m.b>0&&m.c<0&&q.x===a.x+a.w&&q.y===a.y+a.h&&storage['viewMode-'+canvasId]==='iso';
-    }));
-    assert.equal(await mini.locator('.rs-standee-img').count(),1);
-    assert.equal(await wfPage.locator('.node[data-id=two] .officeSignal ellipse').getAttribute('fill'),'#7c4dff');
     await wfPage.evaluate(()=>{
-      const state=jobs[0].room_states.one,stage=document.querySelector('.node[data-id=one] .officeMiniStage');
+      storage['viewMode-'+canvasId]='iso'; // 旧存档也只画平面节点。
+      draw();
+      const state=jobs[0].room_states.one,node=document.querySelector('.node[data-id=one]');
       for(const kind of ['thinking','tool','dispatching','waiting_user','error','idle']){
         jobs[0].room_states.one={kind,op:kind==='tool'?'读取 · a.js':''};paintJobs();
-        const signal=stage.querySelector('.officeSignal');
-        if(stage.dataset.work!==kind||!!signal!==(kind!=='idle'))throw Error(kind);
-        if(kind==='tool'&&signal.textContent!=='读取 · a.js')throw Error('工具标签');
-        if(kind==='waiting_user'&&!signal.querySelector('.rs-wave[stroke="#d97706"]'))throw Error('等待授权');
+        if(STATE_CLASS[kind]&&!node.classList.contains(STATE_CLASS[kind]))throw Error(kind);
+        if(kind==='tool'&&node.querySelector('.badge').textContent!=='读取 · a.js')throw Error('工具标签');
+        if(kind==='idle'&&node.classList.contains('running'))throw Error('未恢复空闲');
       }
       jobs[0].room_states.one=state;paintJobs();
     });
-    await viewToggle.click();
+    assert.equal(await wfPage.locator('#canvas.isoMode, .officeMiniStage').count(),0);
     assert.equal(await wfPage.evaluate(()=>JSON.stringify(board)),snapshot);
     assert.equal(await wfPage.locator('.wire').first().getAttribute('d'),planWire);
+    assert.equal(await wfPage.locator('.wire.flow').count(),2);
 
-    // 全窗口观察：详情和右键菜单都不再打开小窗；观察不控制人物。
+    // 员工和 main 都不再提供独立办公室入口。
     await wfPage.click('.node[data-id=one]');
     await wfPage.waitForSelector('#inspector:not([hidden])');
     assert.match(await wfPage.locator('#inspector').innerText(),/已耗时 .*调用次数 7/);
-    await wfPage.locator('#inspector').getByRole('button', {name: '查看办公室', exact: true}).click();
-    const view = wfPage.locator('.officeObserver');
-    const stage = view.locator('.officeLargeStage');
-    await stage.locator('svg.scene-svg').waitFor();
-    assert.ok(await view.evaluate(v=>v.clientWidth===innerWidth && v.clientHeight===innerHeight));
-    assert.ok(await stage.evaluate(s=>s.inert && s.dataset.rsMode==='iso' && s.dataset.light===officeDaylight()));
-    assert.deepEqual(await wfPage.evaluate(()=>[5,8,17,20].map(h=>officeDaylight(new Date(2026,0,1,h)))),['dawn','day','dusk','night']);
-    await view.locator('.watchNext').click();
-    assert.equal(await stage.getAttribute('data-rs-room'), 'two');
-    await wfPage.keyboard.press('ArrowRight');
-    assert.equal(await stage.getAttribute('data-rs-room'), 'one');
-    await view.locator('.watchPrev').click();
-    assert.equal(await stage.getAttribute('data-rs-room'), 'two');
-    const beforeState = await view.locator('.watchState').innerText();
-    await wfPage.evaluate(()=>{jobs[0].room_states.two.kind='thinking';paintJobs()});
-    assert.notEqual(await view.locator('.watchState').innerText(),beforeState);
-    await view.locator('.watchMode').click();
-    assert.equal(await stage.getAttribute('data-rs-mode'), 'plan');
-    assert.equal(await stage.locator('.rs-actor image').count(),1);
-    await view.locator('.watchExit').click();
-    await view.waitFor({state:'detached'});
-    await wfPage.click('.node[data-id=one]',{button:'right'});
-    await wfPage.locator('#menu').getByText('查看办公室',{exact:true}).click();
-    await stage.locator('svg.scene-svg').waitFor();
-    assert.equal(await stage.getAttribute('data-rs-mode'),'plan');
-    await wfPage.keyboard.press('Escape');
-    await view.waitFor({state:'detached'});
+    assert.equal(await wfPage.locator('#inspector').getByText('查看办公室',{exact:true}).count(),0);
+    for(const selector of ['.node[data-id=one]','#main']){
+      await wfPage.click(selector,{button:'right'});
+      await wfPage.waitForSelector('#menu:not([hidden])');
+      assert.equal(await wfPage.locator('#menu').getByText('查看办公室',{exact:true}).count(),0);
+      await wfPage.keyboard.press('Escape');
+    }
 
     // 7. 在工作台仍打开时走离工位：角色起身但工作台窗口依然保持开启；关闭工作台后停打字且主办公室继续存活
     await home.bringToFront();

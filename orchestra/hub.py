@@ -6,7 +6,7 @@ import secrets
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from . import artifacts, board, areas, tasks, relations, planner, meetings, metrics, org_adjust, org_advisor, memories, office_scene, office_state
+from . import artifacts, board, areas, tasks, relations, planner, meetings, metrics, org_adjust, org_advisor, memories, office_spaces, office_state
 from . import office_wardrobe
 from . import communications, files_flow
 from .board import require
@@ -44,6 +44,17 @@ class Hub:
         resolved = saved if saved in self.index else "default"
         return resolved, bool(req_id and req_id != resolved)
 
+    def _employees(self, desk, g):
+        active = {}
+        for job in self.jobs.values():
+            if job.desk is desk and not job.finished:
+                for rid, signal in job.state.get('room_states', {}).items():
+                    if signal['kind'] not in ('idle', 'error'):
+                        active[rid] = signal.get('op') or '工作中'
+        return [dict(id=r['id'], name=r['name'], color=r.get('color', 'jade'), persona=r.get('persona',''),
+                     busy=r['id'] in active or self._room_busy(desk, r['id']), activity=active.get(r['id'],''))
+                for r in g['rooms'] if r['id'] != 'main' and not r.get('portal')]
+
     def _office_payload(self, key, fallback=False):
         desk = self.desk(key)
         state = office_state.load(desk.folder)
@@ -56,11 +67,7 @@ class Hub:
         active_jobs = [j for j in jobs if not j.get("finished")]
         need_confirm = sum(1 for j in active_jobs if j.get("status") in ("待确认", "等待授权"))
         failed_jobs = sum(1 for j in jobs[-12:] if j.get("status") in ("失败", "已中断", "超时"))
-        rooms = [
-            dict(id=r["id"], name=r["name"], color=r.get("color", "jade"),
-                 busy=self._room_busy(desk, r["id"]), portal=r.get("portal", ""))
-            for r in g.get("rooms", []) if r.get("id") != "main"
-        ]
+        rooms = office_spaces.place(state, self._employees(desk, g))
         canvases = [dict(id=cid, name=cname, theme=board.load(self.desk(cid).folder).get("theme", "jade"))
                     for cid, cname in self.index.items()]
         return {
@@ -72,6 +79,7 @@ class Hub:
             "board_revision": g.get("revision", 0),
             "canvases": canvases,
             "rooms": rooms,
+            "furniture": office_spaces.catalog(),
             "unread": unread,
             "tasks_active": len(active_jobs),
             "tasks_done": done_count,
@@ -405,6 +413,13 @@ class Hub:
             require(window, "请在原生窗口中选取目录，或直接填写路径")
             path = call_on_ui(WebHostBase(window), window, lambda: pick_directory(title="选择共享目录", parent=window), timeout=300)
             return {"path":path if isinstance(path,str) else ""}
+        if req["op"] in ("probe", "models"):
+            # 只在锁内快照表单及密钥，实际请求不阻塞工作台。
+            with self.lock:
+                self.desk(req.get("canvas", "default"))
+                catalog = self.main.catalog
+                profile = catalog.probe_profile(req)
+            return catalog.probe(req, profile)
         if req["op"] == "plan_workflow":
             with self.lock:
                 key = req.get("canvas","default")
@@ -550,6 +565,9 @@ class Hub:
             if op=="apply_plan":
                 g = req.get("graph")
                 require(isinstance(g, dict), "方案画布数据无效")
+                for area in g.get('areas', []):
+                    require(areas.valid_level(area.get('level', 1)) and area.get('level', 1) <= 1,
+                            'AI 方案不能授予高于 L1 的工作区权限')
                 for r in g.get("rooms", []):
                     require(r.get("mode", "controlled") != "native" and r.get("level", 0) <= 1,
                             "AI 方案不能直接启用原生模式或高于 L1 的写入权限")
@@ -583,7 +601,7 @@ class Hub:
                 if req.get("imported"):
                     # 导入模板不得自动获得本地授权或凭据。
                     for area in g.get("areas",[]):
-                        area["folders"]=[]
+                        area.update(folders=[], level=1)
                     for r in g["rooms"]:
                         r.update(profile="",backup="",mode="controlled",agent=False,level=0,workspace="",delegate=False,bridge=False,deny_files=True)
                 board.validate(g)
@@ -894,7 +912,7 @@ class Hub:
                 g=board.load(desk.folder)
                 route = board.route(g,dict(source="main",target=target,revision=g["revision"]),catalog)
                 r=next(r for r in g["rooms"] if r["id"]==target)
-                require(not r.get("delegate") and not r.get("level") and not r["agent"]
+                require(not areas.effective(g, r)['level'] and not r.get("delegate") and not r.get("level") and not r["agent"]
                         and route["provider"]!="agy", "定时任务只支持未开启委托的 L0 房间")
                 minutes=int(req["minutes"])
                 require(5<=minutes<=525600 and 0<len(req["message"].strip())<=12000,"间隔或消息不合法")
@@ -908,17 +926,24 @@ class Hub:
                 return {}
             if op=="board":
                 data=desk.request(req)
-                presets = {r.get("office", "office") for r in data["board"].get("rooms", [])}
-                layouts = {p: office_scene.office_layout(p, desk.folder) for p in presets if p != "office"}
-                return dict(data, catalog=catalog.view(), paused=desk.paused, office_layouts=layouts)
-            if op=="office_layout":
-                return dict(layout=office_scene.office_layout(req.get("preset", "office"), desk.folder))
+                return dict(data, catalog=catalog.view(), paused=desk.paused)
+            if op in ('office_edit', 'office_move_item'):
+                staff = self._employees(desk, board.load(desk.folder))
+                if op == 'office_move_item':
+                    return dict(state=office_spaces.change(desk.folder, dict(req, action='move'), staff))
+                office_spaces.change(desk.folder, req, staff)
+                return self._office_payload(key)
             if op=="office_move":
                 patch = req.get("actor") if isinstance(req.get("actor"), dict) else req
+                if patch.get('posture') == 'sit':
+                    state = office_state.load(desk.folder)
+                    people = office_spaces.place(state, self._employees(desk, board.load(desk.folder)))
+                    require(not any(p['room']==state['current'] and p['seat_id']==patch.get('seat_id') for p in people), '工位已有人使用')
                 return dict(state=office_state.update_actor(desk.folder, patch))
             if op=="office_plan":
                 st = office_state.load(desk.folder)
-                layout = st["layout"]
+                staff = office_spaces.place(st, self._employees(desk, board.load(desk.folder)))
+                layout = dict(st["layout"], occupied=[p['xy'] for p in staff if p['room']==st['current'] and p['posture']=='stand'])
                 start = req.get("start")
                 require(isinstance(start, (list, tuple)) and len(start) == 2, "无效起点")
                 sx, sy = float(start[0]), float(start[1])
@@ -1014,8 +1039,6 @@ class Hub:
                 eff = memories.sync_room(desk, room)
                 return {"text": desk.notes(target), "work": eff["work"], "persona": eff["persona"],
                         "job": memories.get_job(desk.tasks, target)}
-        if op in ("probe","models"):
-            return catalog.probe(req)
         require(op in ("history","get","list","delete","save_board"),"未知操作")
         data = desk.request(req)
         return communications.decorate(desk.tasks, data) if op == 'history' else data
@@ -1023,7 +1046,7 @@ class Hub:
     @staticmethod
     def schedule_scope(desk, g, target):
         room=next((r for r in g["rooms"] if r["id"]==target),None)
-        require(room and room.get("mode")!="native" and not areas.paths(g, room) and not room.get("delegate") and not room.get("level") and not room["agent"],
+        require(room and room.get("mode")!="native" and not areas.effective(g, room)['level'] and not room.get("delegate") and not room.get("level") and not room["agent"],
                 "定时房间授权已改变")
         route=board.route(g,dict(source="main",target=target,revision=g["revision"]),desk.catalog)
         require(route["provider"]!="agy","此客户端不支持定时任务")

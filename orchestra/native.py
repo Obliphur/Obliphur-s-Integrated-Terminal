@@ -24,12 +24,14 @@ DESCRIPTIONS = {
     "read_handoff":"读取本任务发给本房间的只读交接包",
     "share_artifact":"携带 artifact_id 交接本房间成果，否则仅发送通知", "request_approval":"请用户作出决定",
     "submit_result":"静默提交工作成果", "remember":"申请记录长期记忆（scope 可选 work 工作记忆 或 persona 个性记忆，默认 work）",
-    "list_files":"列出工作目录", "read_file":"读取工作区内的文本", "write_file":"申请写入文本",
-    "run_test":"申请运行指定自检", "request_access":"申请更多权限",
+    "list_files":"列出目录", "read_file":"读取授权范围内的文本", "write_file":"写入授权范围内的文本",
+    "run_program":"L5：直接运行本机程序，arguments 为独立字符串参数数组，cwd 为工作目录，不解析 shell 语法",
+    "run_test":"运行指定自检", "request_access":"申请更多权限",
     "courses":"查询 OIT 课程", "progress":"查询学习进度",
 }
 
 _PARAM_SPECS = {
+    ("run_program", "arguments"): dict(type="array", items=dict(type="string"), description="每个参数单独一项"),
     ("review_artifact", "verdict"): dict(type="string", enum=["approve", "reject"], description="审核结论"),
     ("remember", "scope"): dict(type="string", enum=["work", "persona"], description="记忆类型"),
     ("create_artifact", "kind"): dict(type="string", enum=["text", "code", "design", "report", "file_manifest", "other"], description="成果类型"),

@@ -29,6 +29,66 @@ def denied(fn, *args, **kwargs):
     raise AssertionError('错误放行：' + str(fn))
 
 
+def check_levels(root, hub):
+    from orchestra import org_adjust, verifier
+    data = root / 'level-test'
+    data.mkdir()
+    g = board.initial()
+    for r in g['rooms'][1:]:
+        r.update(profile='demo', level=0, agent=False)
+    employee = g['rooms'][1]
+    a = dict(id='dev', name='开发', x=-300, y=-200, w=600, h=500, color='jade', folders=[str(data)])
+    g['areas'] = [a]
+    old = dict(scope=tasks.scope(g), org_snapshot=org_adjust.snapshot(g), version='')
+    route = lambda: board.route(g, dict(source='main', target='one', revision=0))['id']
+    old_channel = route()
+    outside = root / 'outside.ini'
+    for level in range(6):
+        a.update(level=level)
+        board.validate(g)
+        assert not areas.effective(g, g['rooms'][0])['level']
+        assert all(areas.effective(g, r)['level'] == level for r in g['rooms'][1:])
+        assert areas.effective(g, dict(employee, level=1))['level'] == 1
+        assert not areas.effective(g, dict(employee, deny_files=True))['level']
+        if level != 5:
+            restricted = areas.effective(g, employee)
+            assert 'run_program' not in workspace.tools(restricted, False)
+            denied(workspace.execute, restricted, 'read_file', dict(path=str(outside)), None)
+            denied(workspace.execute, restricted, 'run_program', dict(program=sys.executable), None)
+    for bad in (-1, 6, True, 5.0, '5'):
+        denied(board.validate, dict(g, areas=[dict(a,level=bad)]))
+    assert tasks.scope(g) != old['scope'] and route() != old_channel
+    assert org_adjust.diff_scope(old, g, '')['escalated']
+    overlap = dict(g, areas=[a, dict(a,id='low',level=1)])
+    assert areas.effective(overlap,employee)['level'] == 1
+    assert areas.effective(dict(g, areas=[]), dict(employee, level=5))['level'] == 5
+    assert not areas.effective(dict(g,areas=[]), employee)['level']
+    denied(hub.request, dict(op='apply_plan', graph=g, name='非法提权'))
+    scope = areas.effective(g, employee)
+    schemas = {s['name']:s for s in native.schemas(workspace.tools(scope, False))}
+    assert schemas['run_program']['inputSchema']['properties']['arguments']['type'] == 'array'
+    db = hub.main.tasks
+    meta = dict(task_id=tasks.uid(), node_id=tasks.uid(), room_id='one')
+    def unexpected(*_):
+        raise AssertionError('L5 不应逐次审批')
+    def run(name, **args):
+        return workspace.execute(scope, name, args, unexpected, db, meta)
+    run('write_file', path=str(outside), content='测试')
+    assert run('read_file', path='../outside.ini') == '测试'
+    assert outside.name in run('list_files', path=str(root))
+    row, = db.file_revisions(meta['task_id'])
+    req = dict(op='file_rollback', id=row['id'], confirm=True)
+    denied(files_flow.request, db, overlap, req)
+    files_flow.request(db,g,req)
+    assert not outside.exists()
+    run('write_file', path='.inside.cfg', content='ok')
+    assert (data / '.inside.cfg').read_text('utf8') == 'ok'
+    result = run('run_program',program=sys.executable, arguments=['-c','print(42)'],cwd=str(root))
+    assert '42' in result and verifier.successful('run_program',result)
+    assert not verifier.successful('run_program','退出码 1')
+    print('P16 工作区权限继承、隔离、L5 跨区读写、回退和免审批运行 OK')
+
+
 def check(root, hub):
     data = root / '测试目录'
     data.mkdir()
@@ -189,6 +249,7 @@ if __name__=='__main__':
     try:
         hub = Hub(Desk(root/'Orchestra'))
         try:
+            check_levels(root,hub)
             check(root,hub)
         finally:
             hub.close()
