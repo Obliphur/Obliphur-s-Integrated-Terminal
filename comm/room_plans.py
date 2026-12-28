@@ -1,10 +1,12 @@
 """同房人物的本地行动。路线可丢弃，持物、书签和入座分别以事务回执为准。"""
 import math
+import time
 from dataclasses import dataclass, field
 
 from .room_actions import Rejected
 from .room_navigation import approaches, route, segment, checkpoint
-from .room_objects import _find, _settings
+from .room_objects import _find, _settings, menu, operations
+from .room_time import phase_at
 from .room_support import active, complete, geometry, release, reserve
 from .room_world import snapshot
 
@@ -33,6 +35,27 @@ def reading_choices(store, rid, furniture):
                 yield dict(action='read_at',item_id=key,furniture_id=f['id'],slot_id=slot['id'])
 
 
+def reading_light(store, rid):
+    room = store.rooms[rid]
+    if phase_at() != 'night' or room.get('lamp_mode') in ('lamp','ceiling'):
+        return True
+    switches = store.switches.get(rid, {})
+    return any(slot['type']=='switch' and switches.get(f['id'],{}).get(slot['id'])
+               for f in room['layout']['items'] for slot in operations(f).get('slots',[]))
+
+
+@dataclass
+class Reading:
+    # 临时意图，不是库存副本。中断时只丢弃后续步骤，不撤销真实动作。
+    origin: dict
+    seat_slot: str
+    interaction: int
+    pages_left: int
+    page: int = 0
+    due: float = 0.
+    returning: bool = False
+
+
 @dataclass
 class Task:
     actor: str
@@ -47,12 +70,14 @@ class Task:
     retries: int = 0
     wait: float = 0.
     last: tuple = ()
+    reading: Reading | None = None
 
 
 class LocalPlans:
     """由页面定时推进。后台停顿不补算，处理多人时每一步读取前一人的新落点。"""
-    def __init__(self, store):
+    def __init__(self, store, clock=time.monotonic):
         self.store = store
+        self.clock = clock
         self.tasks = {}
         self.serial = 0
 
@@ -60,6 +85,45 @@ class LocalPlans:
         task = self.tasks.pop(actor,None)
         if task and task.token:
             release(self.store, actor, task.token)
+
+    def begin_idle_read(self, actor, schedule):
+        """仅同房系统步进可创建连续阅读。模型或手动 read_at 仍停在翻开书处。"""
+        s = self.store
+        with s._lock:
+            rid = s.current_room_id()
+            if (schedule not in ('idle','rest') or actor=='user' or s.occupants.get(actor)!=rid
+                    or actor in self.tasks or actor in s.seats or actor in active(s)
+                    or s.pending_of(actor) or actor in s.following or actor in s.following.values()
+                    or s.activities.get(actor,{}).get('until',0) > time.time()*1000
+                    or s.migration_report['conflicts'] or not reading_light(s,rid)):
+                return False
+            states = [s.hand_state(actor,k) for k in ('left','right')]
+            free = states.count('free')
+            if not free or any(st not in ('free','used') for st in states):
+                return False
+            furniture = menu(s,actor,rid,{})['furniture']
+            claimed = {t.book for t in self.tasks.values()}
+            choice = None
+            for goal in reading_choices(s,rid,furniture):
+                key = goal['item_id']
+                obj = s.objects[key]
+                mark = obj.get('bookmarks',{}).get(actor,0)
+                if key in claimed or (obj.get('hands')==2 and free<2) or mark >= (obj.get('pages') or 99999):
+                    continue
+                if choice is None or mark:
+                    choice = goal
+                if mark:
+                    break
+            if not choice:
+                return False
+            try:
+                self.begin(actor,choice)
+            except Rejected:
+                return False
+            t = self.tasks[actor]
+            t.reading = Reading(s.objects[t.book]['location'].copy(), choice['slot_id'],
+                                s.last_user_interact.get(actor,0), 3 if schedule=='rest' else 6)
+            return True
 
     def begin(self, actor, intent):
         s = self.store
@@ -83,6 +147,8 @@ class LocalPlans:
         t = Task(actor,rid,geometry(s.rooms[rid]),fid)
         if intent['action']=='read_at':
             t.book = intent.get('item_id')
+            if any(other.book==t.book for other in self.tasks.values()):
+                raise Rejected('BUSY','已有其他人前往取这本书')
             t.fid = dict(shelf_books(s,rid)).get(t.book)
             if not t.fid or not any(s.hand_state(actor,k)=='free' for k in ('left','right')):
                 raise Rejected('ITEM_UNREACHABLE','没有可取的书或没有空手')
@@ -116,8 +182,53 @@ class LocalPlans:
         if not receipt['ok']:
             raise Rejected(receipt['code'],receipt['message'])
 
+    def _read(self,t):
+        s,a,r = self.store,t.actor,t.reading
+        seat = s.seats.get(a,{})
+        if seat.get('furniture_id')!=t.seat or (r and seat.get('slot_id')!=r.seat_slot):
+            raise Rejected('STALE_STATE','已离开座位')
+        obj = s.objects.get(t.book,{})
+        page = obj.get('bookmarks',{}).get(a,1)
+        if not r:
+            self._action(t,'read',item_id=t.book,page=page)
+            return 'done'
+        if r.page:
+            if not obj['location'].get('open') or page!=r.page:
+                raise Rejected('STALE_STATE','手中的书或页码已变化')
+        lit = reading_light(s,t.room)
+        if r.page and lit and self.clock()<r.due:
+            return None
+        if not lit or not r.pages_left or (r.page and page>=(obj.get('pages') or 99999)):
+            if r.page:
+                self._action(t,'close_book',item_id=t.book)
+            t.phase,t.wait = 'rise',.32
+            return 'refresh'
+        # 一次只翻一页，系统休眠再回来也不追补整段页码。
+        if r.page:
+            page += 1
+        self._action(t,'read',item_id=t.book,page=page)
+        r.page,r.due = page,self.clock()+45
+        r.pages_left -= 1
+        return 'refresh'
+
+    def _return(self,t):
+        s,r = self.store,t.reading
+        fid,sid = r.origin['furniture_id'],r.origin['slot_id']
+        item = _find(s.rooms[t.room],fid)
+        kind = 'contain' if r.origin['state']=='contained' else 'support'
+        if (not item or item['kind']!='bookshelf' or not _settings(s,t.room,fid,sid).get('open',True)
+                or not any(x['id']==sid and x['type']==kind for x in item.get('slots',[]))):
+            raise Rejected('NO_DESTINATION','原书架分区已关闭或发生变化，书仍在手中')
+        # put 必须已到达，兼容开放层板和收纳分区；由事务最终核验容量。
+        self._action(t,'put',item_id=t.book,furniture_id=fid,slot_id=sid)
+        return 'done'
+
     def _advance(self,t,dt):
         s,a = self.store,t.actor
+        r = t.reading
+        if r and (s.last_user_interact.get(a,0)!=r.interaction or s.pending_of(a)
+                  or a in s.following or a in s.following.values()):
+            return 'done'
         if (s.current_room_id()!=t.room or s.occupants.get(a)!=t.room
                 or geometry(s.rooms[t.room])!=t.layout or s.migration_report['conflicts']):
             raise Rejected('STALE_STATE','人物或家具已移动')
@@ -128,25 +239,36 @@ class LocalPlans:
         if t.wait>0:
             t.wait-=dt
             return None
+        loc = s.objects.get(t.book,{}).get('location',{})
+        if t.book and (t.fid==t.seat or (r and r.returning)):
+            if (loc.get('state')!='in_hand' or loc.get('holder')!=a
+                    or (r and r.returning and loc.get('open'))):
+                raise Rejected('ITEM_UNREACHABLE','手中物品已变化')
         if t.phase=='read':
-            if s.seats.get(a,{}).get('furniture_id')!=t.seat:
-                raise Rejected('STALE_STATE','已离开座位')
-            page = s.objects.get(t.book,{}).get('bookmarks',{}).get(a,1)
-            self._action(t,'read',item_id=t.book,page=page)
-            return 'done'
+            return self._read(t)
+        if t.phase=='rise':
+            seat = s.seats.get(a,{})
+            if (seat.get('furniture_id')!=t.seat or seat.get('slot_id')!=r.seat_slot or loc.get('open')):
+                raise Rejected('STALE_STATE','座位或书本状态已变化')
+            self._action(t,'stand')
+            r.returning = True
+            t.fid,t.phase,t.retries = r.origin['furniture_id'],'walk',0
+            self._route(t,snapshot(s,s.current_room()))
+            return 'refresh'
         scene = snapshot(s,s.current_room())
         row = scene['actors'][a]
         pos = row['anchor'][:2]
         if row['posture']!='stand' or math.dist(pos,t.last)>1e-6:
             raise Rejected('STALE_STATE','位置发生变化')
-        if t.book and t.fid==t.seat:
-            obj = s.objects.get(t.book,{}).get('location',{})
-            if obj.get('state')!='in_hand' or obj.get('holder')!=a:
-                raise Rejected('ITEM_UNREACHABLE','手中物品已变化')
         if t.phase=='contact':
+            if r and r.returning:
+                return self._return(t)
             if t.book and t.fid!=t.seat:
-                if dict(shelf_books(s,t.room)).get(t.book)!=t.fid:
+                if (dict(shelf_books(s,t.room)).get(t.book)!=t.fid
+                        or (r and s.objects[t.book]['location']!=r.origin)):
                     raise Rejected('ITEM_UNREACHABLE','原书已经移走')
+                if r and not reading_light(s,t.room):
+                    return 'done'
                 self._action(t,'take',item_id=t.book)
                 t.fid,t.phase,t.retries = t.seat,'walk',0
                 self._route(t,scene)

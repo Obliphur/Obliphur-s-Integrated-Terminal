@@ -107,6 +107,7 @@ class RoomPage(WebHostBase):
         from comm.room_plans import LocalPlans
         self._plans = LocalPlans(self.store)
         self._plan_job = None
+        self._plan_schedule_at = 0.
         self._auto_job = None
         self._busy_actors: set[str] = set()
         self._actor_request_generation: dict[str, int] = {}
@@ -408,6 +409,10 @@ class RoomPage(WebHostBase):
         activities = {aid: self.store.activity_label(aid, schedule_kind=sched.get(aid, ""))
                       for aid in occ_ids if aid != "user"}
         modes = {"user": view[2]} if view and view[:2] == (rid, self.store.position_of("user")) else {}
+        for aid,t in getattr(getattr(self,'_plans',None),'tasks',{}).items():
+            if aid in activities and t.reading and sched.get(aid) not in ('focus','sleep'):
+                activities[aid] = '还书中' if t.reading.returning or t.phase=='rise' else (
+                    '看书中' if t.reading.page else '准备阅读')
         world = snapshot(self.store, room, activities=activities, modes=modes)
         occ_list = []
         matching_standee = False
@@ -1657,6 +1662,10 @@ class RoomPage(WebHostBase):
 
     def hide(self):
         self._visible = False
+        # 后台系统步进即将接管，停止页面自主行动，不回滚已提交动作。
+        for aid,t in list(self._plans.tasks.items()):
+            if t.reading:
+                self._plans.cancel(aid)
         if self.comm is not None:
             self.comm.room_viewing = False
         self._sync_portrait_sidebar()
@@ -2623,25 +2632,43 @@ class RoomPage(WebHostBase):
                 self._plans.begin(actor, intent)
         except Rejected as exc:
             return dict(ok=False, code=exc.code, message=str(exc))
-        if not self._plan_job:
-            self._plan_time = time.monotonic()
-            self._plan_job = self.after(80, self._advance_plans)
+        self._wake_plans()
         return dict(ok=True, code='PLANNED', message='')
+
+    def _wake_plans(self):
+        if self._plan_job:
+            self.after_cancel(self._plan_job)
+        self._plan_time = time.monotonic()
+        self._plan_job = self.after(80, self._advance_plans)
 
     def _advance_plans(self):
         self._plan_job = None
         if self._destroyed:
             return
         now = time.monotonic()
+        readers = [a for a,t in self._plans.tasks.items() if t.reading]
+        interrupted = False
+        if readers:
+            enabled = self._visible and self.comm and self.comm.cfg.get('room_npc_chat',False)
+            sched = {}
+            if enabled and now>=self._plan_schedule_at:
+                sched = self._schedule_status_map(readers)
+                self._plan_schedule_at = now+1
+            for aid in readers:
+                if (not enabled or sched.get(aid) in ('focus','sleep') or aid in self._busy_actors
+                        or aid in self._queued_actor_ids):
+                    self._plans.cancel(aid)
+                    interrupted = True
         update = self._plans.tick(now-self._plan_time)
         self._plan_time = now
         if self._web_server:
             if update['moves'] or update['errors']:
                 self._web_server.notify("room_motion",update)
-            if update['refresh']:
+            if update['refresh'] or interrupted:
                 self._web_server.notify_update('contact')
         if self._plans.tasks:
-            self._plan_job = self.after(80, self._advance_plans)
+            waiting = all(t.phase=='read' and t.reading and t.reading.page for t in self._plans.tasks.values())
+            self._plan_job = self.after(1000 if waiting else 80, self._advance_plans)
 
     def _schedule_auto_tick(self):
         if self._auto_job:
@@ -2678,7 +2705,10 @@ class RoomPage(WebHostBase):
                 self.store.spend_auto_budget(aid)
                 self._trigger_actor_reply(actor_room, aid, trigger_reason="auto")
             else:
-                self.store.perform_idle_system_step(aid, self._actor_name(aid))
+                if actor_room==rid and self._plans.begin_idle_read(aid,sched.get(aid,'idle')):
+                    self._wake_plans()
+                else:
+                    self.store.perform_idle_system_step(aid, self._actor_name(aid))
                 self.refresh()
         self._schedule_auto_tick()
 

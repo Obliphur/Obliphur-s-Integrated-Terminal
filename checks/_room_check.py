@@ -1919,6 +1919,126 @@ def check_local_plans():
         assert s.object_action(rid,'user',give,confirm=lambda *_:True)['code']=='ITEM_UNREACHABLE'
         assert plan(s,dict(room_id=rid,version=1,near_actor=a))['ok']
 
+def check_idle_reading():
+    from comm.room_plans import LocalPlans, Rejected
+    from comm.room_support import active, reserve, release
+    from comm.room_world import snapshot
+    a,b,rid = 'Claudia.txt','Gemina.txt','my_home'
+
+    def setup(tmp):
+        s = RoomStore(tmp)
+        s.sync_personas([(a,'Claudia'),(b,'Gemina')])
+        s.occupants[a] = s.occupants[b] = rid
+        s.positions[a],s.positions[b] = '门边','墙边'
+        s.current_room()['lamp_mode'] = 'lamp'
+        ids = {i['kind']:i['id'] for i in s.current_room()['layout']['items']}
+        loc = dict(state='contained',room_id=rid,furniture_id=ids['bookshelf'],slot_id='contain')
+        s.objects['text'] = dict(template='book',owner='user',name='试读',id='text',
+                                 location=loc.copy(),bookmarks={a:8,b:2},pages=10)
+        s.save()
+        clock = [0.]
+        return s,LocalPlans(s,lambda:clock[0]),clock,ids,loc
+
+    def advance(stop):
+        for _ in range(160):
+            res = plans.tick()
+            assert not res['errors'],res
+            if stop():
+                return
+        raise AssertionError('未到达指定阅读阶段')
+
+    with tempfile.TemporaryDirectory() as tmp, patch('comm.room_plans.phase_at',return_value='night'):
+        s,plans,clock,ids,loc = setup(tmp)
+        assert not plans.begin_idle_read(a,'sleep') and not plans.begin_idle_read(a,'focus')
+        s.current_room()['lamp_mode'] = 'off'
+        assert not plans.begin_idle_read(a,'idle')
+        s.switches[rid] = {ids['desk']:{'台灯':True}}
+        reserve(s,'user',rid,ids['chair'],'seat')
+        assert not plans.begin_idle_read(a,'idle')
+        release(s,'user')
+        assert plans.begin_idle_read(a,'rest')
+        assert not plans.begin_idle_read(b,'idle')
+        try:
+            plans.begin(b,dict(action='read_at',furniture_id=ids['chair'],slot_id='seat',item_id='text'))
+            raise AssertionError('不应重复领同一本书')
+        except Rejected as exc:
+            assert exc.code=='BUSY'
+        plans.cancel(a)
+        assert not active(s) and s.objects['text']['location']==loc
+        assert plans.begin_idle_read(a,'idle')
+        advance(lambda: plans.tasks[a].reading.page==8)
+        prop = snapshot(s,s.current_room())['actors'][a]['contacts']['props'][0]
+        assert prop['kind']=='book' and prop['opened'] and prop['hands']
+        before = s.action_revision
+        clock[0] = 44
+        with patch('comm.room_plans.snapshot',side_effect=AssertionError('静坐期间不需重建场景')):
+            assert not plans.tick()['refresh'] and s.action_revision==before
+        clock[0] += 3600
+        plans.tick()
+        assert s.objects['text']['bookmarks'][a]==9 and not plans.tick()['refresh']
+        clock[0] += 45
+        plans.tick()
+        assert s.objects['text']['bookmarks'][a]==10
+        clock[0] += 45
+        advance(lambda:not plans.tasks)
+        assert not s.seats and not active(s) and s.position_of(a)=='书架'
+        assert not plans.begin_idle_read(a,'idle')
+        saved = RoomStore(tmp).objects['text']
+        assert saved['location']==loc and saved['bookmarks']=={a:10,b:2} and saved['owner']=='user'
+
+    for case in ('talk','closed','full','hide','focus','lights'):
+        with tempfile.TemporaryDirectory() as tmp, patch('comm.room_plans.phase_at',return_value='night'):
+            s,plans,clock,ids,loc = setup(tmp)
+            page = object.__new__(RoomPage)
+            page.store,page._plans,page._web_server = s,plans,None
+            page._visible,page._destroyed = True,False
+            page._plan_job,page._plan_schedule_at,page._auto_job = None,0.,None
+            page._active_actor_id,page._actor_reply_queue = None,[]
+            page._busy_actors,page._queued_actor_ids = set(),set()
+            page.comm = SimpleNamespace(cfg={'room_npc_chat':True},room_viewing=True)
+            page._sync_persona_rooms = page._sync_portrait_sidebar = page.refresh = lambda:None
+            page._schedule_status_map = lambda *_:{a:'rest'}
+            page.after,page.after_cancel = MagicMock(return_value='job'),MagicMock()
+            with patch('pages.room_page.auto_step_plan',return_value=('system',a,rid)):
+                page._on_auto_tick()
+            assert page._plan_job and plans.tasks[a].reading.pages_left==3
+            advance(lambda:s.objects['text']['location'].get('holder')==a)
+            if case=='talk':
+                s.note_phone_contact(a)
+                advance(lambda:not plans.tasks)
+            elif case=='hide':
+                page.hide()
+                assert not page.comm.room_viewing
+            elif case=='focus':
+                page._schedule_status_map = lambda *_:{a:'focus'}
+                page._advance_plans()
+            else:
+                advance(lambda:plans.tasks[a].reading.page==8)
+                page._advance_plans()
+                assert page.after.call_args.args[0]==1000
+                s.current_room()['lamp_mode'] = 'off'
+                advance(lambda:plans.tasks[a].reading.returning)
+                if case=='lights':
+                    advance(lambda:not plans.tasks)
+                    assert s.objects['text']['location']==loc and s.objects['text']['bookmarks'][a]==8
+                    continue
+                if case=='closed':
+                    s.fixture_states[rid] = {ids['bookshelf']:{'contain':{'open':False}}}
+                else:
+                    for i in range(12):
+                        key = '占位'+str(i)
+                        s.objects[key] = dict(id=key,name=key,template='item',owner='user',location=loc.copy())
+                for _ in range(120):
+                    result = plans.tick()
+                    if not plans.tasks:
+                        break
+                assert a in result['errors'],result
+            assert not active(s) and not plans.tasks
+            assert not s.perform_idle_system_step(a,'Claudia')
+            assert s.objects['text']['location']['holder']==a and s.objects['text']['bookmarks'][a]==8
+            assert RoomStore(tmp).objects['text']['location']['holder']==a
+
+
 def check_daily_appearance():
     from comm.comm_room import RoomStore
     from comm.room_appearance import appearance
@@ -2392,6 +2512,7 @@ def main():
     check_room_camera()
     check_daily_appearance()
     check_local_plans()
+    check_idle_reading()
     check_support_actions()
     check_floor_input()
     check_floor_routes()

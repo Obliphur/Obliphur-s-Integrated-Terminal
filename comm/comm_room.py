@@ -3931,8 +3931,11 @@ class RoomStore(PackageMixin):
         cur_rid = self.occupants.get(actor_id)
         if not cur_rid or cur_rid not in self.rooms:
             return ""
-        if self.pending_of(actor_id) or any(self.holding_of(actor_id, s) for s in ("left", "right")):
-            return ""                       # 手上有事（待发动作 / 正牵着人）就不随意走开
+        if (self.pending_of(actor_id) or actor_id in self.seats or actor_id in self.reading_plans
+                or actor_id in self.following or actor_id in self.following.values()
+                or any(self.hand_state(actor_id, side) in ('in_hand','holding','held','bound')
+                       for side in ('left','right'))):
+            return ""                       # 不打断真实持物、入座、牵手和跟随
 
         enterable = [
             rid for rid in self.neighbors(cur_rid)
@@ -3945,7 +3948,11 @@ class RoomStore(PackageMixin):
                 self.save()
                 return f"move:{target_rid}"
 
-        label, lo_m, hi_m, tpl = r.choice(IDLE_ACTIVITIES)
+        # 眼前的阅读必须经真实取书和入座，不能在无书、无灯或无座时用日志伪造。
+        choices = IDLE_ACTIVITIES
+        if cur_rid == self.current_room_id():
+            choices = [row for row in choices if row[0] != '看书']
+        label, lo_m, hi_m, tpl = r.choice(choices)
         mins = r.randint(lo_m, hi_m)
         self.activities[actor_id] = {
             "label": label,
