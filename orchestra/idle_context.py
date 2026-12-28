@@ -177,6 +177,12 @@ def rescan(desk):
 def drain(desk, graph, rooms, busy):
     # 每个脏会话只检查一次，工作中或暂时无法写入的会话留待下次检查。
     with desk.lock:
+        # 挂起期间仅保存键，工作结束唤醒时再检查，不重复读取大文件。
+        held = desk.context_held = getattr(desk, 'context_held', {})
+        for key, rid in list(held.items()):
+            if key in desk.context_dirty or not busy(rid):
+                del held[key]
+                desk.context_dirty.add(key)
         for key in tuple(desk.context_dirty):
             if key in desk.busy:
                 continue
@@ -188,6 +194,8 @@ def drain(desk, graph, rooms, busy):
                     desk.context_dirty.discard(key)
                     continue
                 if room and busy(room['id']):
+                    held[key] = room['id']
+                    desk.context_dirty.discard(key)
                     continue
                 if room and chat.get('id') == key and compress(chat, room, graph, catalog=desk.catalog):
                     desk.save(chat)

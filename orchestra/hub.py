@@ -234,6 +234,8 @@ class Hub:
                 self.waiting_jobs[:] = [pair for pair in self.waiting_jobs if pair[1] is not job]
                 self.jobs.pop(ident, None)
             desk.states[ident]=tasks.public(t)
+            self.idle_until.pop(desk.canvas_id, None)
+            self.wake_idle.set()
             return {}
         if op=='respond':
             require(req.get('rev')==t['rev'],'答复版本失效，请刷新')
@@ -242,6 +244,8 @@ class Hub:
             t.pop('business_decisions',None)
             n.pop('last_consult',None)
             n.pop('reused_consult',None)
+            from .work_progress import remember_decision
+            remember_decision(n, t['question'], text)
             n['reply']=text
             n['steps'].append('主管对「'+t['question']+'」的答复：'+text)
         if op=='retry':
@@ -851,6 +855,8 @@ class Hub:
                         msg=str(req.get('message','') or '').strip()
                         require(0<len(msg)<=24000,'待确认任务续办请填写答复内容')
                         n=tasks.current(t)
+                        from .work_progress import remember_decision
+                        remember_decision(n, t['question'], msg)
                         n['reply']=msg
                         n['steps'].append('主管对「'+t['question']+'」的答复：'+msg)
                     self.start(desk,{},t,timeline=tl)
@@ -1001,9 +1007,7 @@ class Hub:
                 ident = route["id"]
                 with desk.lock:
                     require(ident not in desk.busy, "会话正在运行，请稍后再清空")
-                    require(not any(not state.get("finished") and route["target"] in
-                                    (state.get("target"), state.get("active"), *state.get("active_rooms", []))
-                                    for state in desk.states.values()), "该员工还有未结束的任务，请先完成或取消")
+                    require(not self._context_in_use(desk, route['target']), '该员工还有未结束的任务，请先完成或取消')
                     path = desk.folder / (ident + ".json")
                     if not path.exists():
                         return dict(count=0)
@@ -1282,25 +1286,27 @@ class Hub:
                 rooms = self._guard(cid, '读取策略', board.effective_rooms, graph)
                 if rooms is None:
                     continue
-                if desk.context_dirty:
+                if desk.context_dirty or getattr(desk, 'context_held', None):
                     self._guard(cid, '压缩', idle_context.drain, desk, graph, rooms,
-                                lambda rid: self._room_busy(desk, rid))
+                                lambda rid: self._context_in_use(desk, rid))
                 self._guard(cid, '整理记忆', self._tick_memories, cid, desk, rooms)
                 self._guard(cid, '清空', self._tick_clear, cid, desk)
                 if background:
                     failed = any(key == cid and stage != '下次检查' for key, stage in self.idle_faults)
                     self.idle_until[cid] = 0 if failed else self._guard(cid, '下次检查', self._next_idle, desk) or 0
 
-    @staticmethod
-    def _next_idle(desk):
+    def _next_idle(self, desk):
         # 空画布仅每分钟兜底一次。定时任务仍独立检查，会话写入与完工事件不等兜底。
         now = time.time()
         due = [now + 60]
         due.extend(st['resume_at'] for st in desk.states.values() if st.get('resume_at'))
         with desk.tasks.open() as db:
-            times = db.execute("SELECT min(run_at) FROM memory_jobs WHERE status='等待中' "
-                               "UNION ALL SELECT min(run_at) FROM clear_jobs WHERE pending=''").fetchall()
-        due.extend(row[0] for row in times if row[0] is not None)
+            memory = db.execute("SELECT min(run_at) FROM memory_jobs WHERE status='等待中'").fetchone()[0]
+            clears = db.execute("SELECT room,run_at FROM clear_jobs WHERE pending=''").fetchall()
+        if memory is not None:
+            due.append(memory)
+        # 长期受阻不能让已到期的旧清理不断唤醒画布。完工、取消时主动唤醒。
+        due.extend(at for rid, at in clears if at > now or not self._context_in_use(desk, rid))
         return max(now + 1, min(due))
 
     def _tick_timer(self, s):
@@ -1349,6 +1355,17 @@ class Hub:
                 tree.update(status='失败', error='冷却恢复失败：'+str(exc)[:300])
                 desk.tasks.save(tree, end=True)
                 desk.states[tree['id']] = tasks.public(tree)
+
+    def _context_in_use(self, desk, rid):
+        # 一轮执行退出不代表工作结束。暂停、失败和等待时也要保护父节点与并行分支。
+        for ident, state in desk.states.items():
+            job = self.jobs.get(ident)
+            if job and job.desk is desk and any(n['target'] == rid for n in job.t['nodes']):
+                return True
+            if not state.get('finished') and (rid in state.get('context_rooms', ()) or
+                    rid in (state.get('target'), state.get('active'), *state.get('active_rooms', ()))):
+                return True
+        return False
 
     def _room_busy(self, desk, room_id):
         for j in self.jobs.values():
@@ -1411,10 +1428,7 @@ class Hub:
                 if not room.get('auto_clear') or room.get('portal') or rid == 'main':
                     db.execute('DELETE FROM clear_jobs WHERE room=?', (rid,))
                     continue
-                if room.get('paused') or (cid, rid) in self.memory_running or self._room_busy(desk, rid):
-                    continue
-                if any(not state.get('finished') and rid in (state.get('target'), state.get('active'),
-                       *state.get('active_rooms', [])) for state in desk.states.values()):
+                if room.get('paused') or (cid, rid) in self.memory_running or self._context_in_use(desk, rid):
                     continue
                 try:
                     info = self._clear_sessions(desk, cid, {'op': 'auto_clear'}, room_id=rid)

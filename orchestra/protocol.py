@@ -11,6 +11,8 @@ RULES = {
 
 def _examples(tools):
     hints = []
+    if "update_plan" in tools:
+        hints.append('复杂工作先用 update_plan 拆分，阶段变化再更新，简单工作直接做。stages 提交完整数组，每项 title、status（待办/进行中/已完成/受阻），已完成或受阻用 note 写明结果或恢复条件。合并、改名、删项须填 reason。先落实再标完成，不得遗漏原要求。')
     if "schedule_task" in tools:
         hints.append('仅按用户明确要求用 schedule_task 定时执行，minutes 为整数分钟（周期至少 5，once=true 仅一次至少 1），target 默认自己。'
                      '后台不能读写文件、委托或调用外部工具。list_schedules 查询，cancel_schedule 按编号取消。工具成功前不得声称已设置或取消。')
@@ -19,7 +21,7 @@ def _examples(tools):
     if "dispatch_plan" in tools:
         hints.append('依赖编排示例：{"tool":"dispatch_plan","args":{"steps":[{"id":"s1","target":"开发","message":"实现"},{"id":"s2","target":"审查","message":"检查","depends_on":["s1"]}]}}')
     if "write_file" in tools:
-        hints.append('写文件示例：{"tool":"write_file","args":{"folder":"D1","path":"note.md","content":"正文"}}')
+        hints.append('修改已有文件前先 read_file，有冲突须重读并保留他人修改。写文件示例：{"tool":"write_file","args":{"folder":"D1","path":"note.md","content":"正文"}}')
     if "run_program" in tools:
         hints.append('已获 L5：文件可用本机绝对路径或目录编号加相对路径。写文件及运行程序无需逐次审批，限当前任务所需。'
                      '运行示例：{"tool":"run_program","args":{"program":"python","arguments":["--version"],"folder":"D1"}}。')

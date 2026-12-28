@@ -256,6 +256,12 @@ def verify_completion(tree, root_node, candidate_output, ledger, graph, *, llm_c
     missing_items = []
     completed_items = []
 
+    for stage in (tree.get('work_plan') or {}).get('stages', []):
+        if stage['status'] != '已完成':
+            reason = f"阶段{stage['status']}：{stage['title']}" + (' · ' + stage['note'] if stage.get('note') else '')
+            gaps.append(reason)
+            missing_items.append(reason)
+
     distinct = ledger.get("distinct_worker_targets") or {}
     for rid, info in distinct.items():
         completed_items.append(f"{info['room']}：{str(info.get('output') or '已完成')[:120]}")

@@ -142,6 +142,50 @@ def idle(folder):
             worker.join(3)
 
 
+def outage(folder):
+    desk, graph = setup(folder)
+    graph['profiles'].append(dict(id='offline', provider='codex', name='模拟', model='', instruction=''))
+    graph['rooms'][1].update(profile='offline', retries=0, auto_clear=True, auto_work_memory=False)
+    graph['profile_limits']['offline'] = dict(context_window_tokens=4000)
+    graph = board.update(folder, graph)
+    route = dict(source='main', target='one', revision=graph['revision'])
+    chat = dict(board.route(graph, route), history=[dict(user='重要资料'*500, answer='收到')], sid='old', store={'a':1})
+    desk.save(chat)
+    hub = Hub(desk)
+    try:
+        with patch('orchestra.runtime.turn', side_effect=RuntimeError('HTTP 503 Service Unavailable')):
+            tid = hub.request(dict(route, op='queue', message='继续处理'))['id']
+            until(lambda: not hub.jobs)
+        state = desk.states[tid]
+        assert not state['finished'] and state['status'] in ('失败','冷却重试中'), state
+        room = board.effective_rooms(graph)['one']
+        memories.schedule(desk.tasks, 'one', 'other', '另一个任务完成', room=room, now=time.time()-86400)
+        hub.tick()
+        assert desk.load(chat['id']) == chat
+        # 主管及活跃分支都是 two，受阻分支 one 必须跨重启受到保护。
+        tree = tasks.create(dict(source='main',target='two',message='并行'), graph, desk.catalog.stamp())
+        tree.update(status='已中断')
+        tree['nodes'].append(dict(tasks.node('two','one','分支',parent=tree['id']),state='受阻'))
+        desk.tasks.save(tree)
+        hub.request(dict(op='cancel', id=tid))
+    finally:
+        hub.close()
+    hub = Hub(Desk(folder))
+    try:
+        hub.tick(background=True)
+        assert hub.main.load(chat['id']) == chat
+        assert hub.idle_until['default'] > time.time()+30
+        with patch.object(board, 'load', wraps=board.load) as reads:
+            for _ in range(50):
+                hub.tick(background=True)
+            assert reads.call_count == 0
+        hub.request(dict(op='cancel',id=tree['id']))
+        hub.tick(background=True)
+        assert not (folder / (chat['id']+'.json')).exists()
+    finally:
+        hub.close()
+
+
 def crash_recovery(folder):
     # 仅强制终止本检查自己启动的离线子进程：模拟调用中断，不能再次自动付费。
     script = '''
@@ -250,6 +294,7 @@ def safety(folder):
 if __name__ == '__main__':
     root = Path(tempstore.mkdtemp('misc', prefix='orchestra-idle-'))
     try:
+        outage(root/'outage')
         crash_recovery(root/'crash')
         safety(root/'safety')
         resume(root/'resume')

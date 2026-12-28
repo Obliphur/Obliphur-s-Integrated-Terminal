@@ -1265,7 +1265,7 @@ function showFileHistory(taskId,rows){return fileHistoryPage(taskId,rows)}
 async function taskDetail(id){
  try{
   const body=dialog('任务详情'),bar=el('div','','bar');
-  const {nodes,runs,events,criterion,requirements,completion_report,state,artifacts=[],timeline=[],file_revisions=[],branches=[]}=await api('task_detail',{id});
+  const {nodes,runs,events,criterion,requirements,completion_report,work_plan,state,artifacts=[],timeline=[],file_revisions=[],branches=[]}=await api('task_detail',{id});
   if(!currentPage(body))return;
   $('tools').querySelector('h2').textContent='任务 · '+(state.task||id.slice(0,8));
   bar.append(button('‹ 任务列表',()=>$('tasks').click()),el('b',TaskCenter.status(state)));
@@ -1275,6 +1275,13 @@ async function taskDetail(id){
   addTaskActions(bar,state);body.append(bar,el('h3',state.title||state.task||'任务'),el('div',(state.calls||0)+' 次调用','planMeta'));
   taskUsage(body,state);
   for(const text of state.schedule_warnings||[])body.append(el('div',text,'planWarn'));
+  if(work_plan?.stages?.length){
+   const plan=el('details','','job'),stages=work_plan.stages,done=stages.filter(s=>s.status==='已完成').length;
+   const current=stages.find(s=>s.status==='受阻')||stages.find(s=>s.status==='进行中')||stages.find(s=>s.status==='待办');
+   plan.append(el('summary','阶段进度 '+done+'/'+stages.length+(current?' · '+current.status+'：'+current.title:'')));
+   for(const s of stages)plan.append(el('div',s.status+' · '+s.title+(s.note?'：'+s.note:''),s.status==='受阻'?'planWarn':''));
+   body.append(plan)
+  }
   if(completion_report&&!completion_report.ok){
    const box=el('div','','planWarn');
    box.append(el('b','完工核对：'+completion_report.status));
@@ -1384,7 +1391,7 @@ async function taskDetail(id){
    const box=el('div','','tlBox');
    for(const ev of timeline){
     const row=el('div','','tlRow');
-    row.append(el('small',new Date(ev.stamp*1000).toLocaleTimeString()),el('b',ev.actor||room(ev.room)?.name||ev.room),el('span',({delivered:'已送达',read:'已读取',executed:'已执行',follow_up:'追加要求',progress_report:'进度汇报',broadcast_down:'广播',interject_queued:'插话',circuit_open:'通信熔断',escalate:'升级',manager_request:'业务请示',manager_decision:'主管决定'})[ev.kind]||ev.kind,'tag draft'),el('span',ev.summary));
+    row.append(el('small',new Date(ev.stamp*1000).toLocaleTimeString()),el('b',ev.actor||room(ev.room)?.name||ev.room),el('span',({work_checkpoint:'进度保存',delivered:'已送达',read:'已读取',executed:'已执行',follow_up:'追加要求',progress_report:'进度汇报',broadcast_down:'广播',interject_queued:'插话',circuit_open:'通信熔断',escalate:'升级',manager_request:'业务请示',manager_decision:'主管决定'})[ev.kind]||ev.kind,'tag draft'),el('span',ev.summary));
     box.append(row)
    }
    log.append(box)

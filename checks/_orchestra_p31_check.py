@@ -1,0 +1,156 @@
+"""长期任务清理会话、重启、切换模型及人工交接的真实任务库回归。"""
+import json
+from pathlib import Path
+import shutil
+import sys
+import time
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import tempstore
+from orchestra import board, tasks, work_progress, native
+from orchestra.__main__ import Desk
+from orchestra.hub import Hub
+
+
+def wait(hub, tid, status):
+    until = time.monotonic()+8
+    while tid in hub.jobs and time.monotonic()<until:
+        time.sleep(.02)
+    t = hub.main.tasks.load(tid)
+    assert t['status']==status, (status,t['status'],t['error'],t['events'][-6:])
+    return t
+
+
+def plan(done=False):
+    return dict(tool='update_plan',args=dict(stages=[dict(title='核对清单',status='已完成',note='共五条'),
+        dict(title='整理结论',status='已完成' if done else '进行中',note='已核对' if done else '')]))
+
+
+def checkpoint(folder):
+    desk = Desk(folder)
+    graph = board.initial()
+    graph['rooms'][1]['profile'] = 'demo'
+    graph = board.update(folder, graph)
+    for inflight in (False, True):
+        tree = tasks.create(dict(source='main',target='one',message='按清单工作'),graph,desk.catalog.stamp())
+        n = tasks.current(tree)
+        tree.update(status='执行中',runs=1,calls=2)
+        n.update(state='执行中',turn_inflight=inflight)
+        work_progress.update(tree,n,plan()['args'])
+        desk.tasks.save(tree,timeline=[('one','one','work_checkpoint','原进度',n['id'])])
+        if not inflight:
+            safe = tree['id']
+    restored = Desk(folder)
+    assert restored.states[safe]['status']=='冷却重试中'
+    assert restored.states[tree['id']]['status']=='已中断'
+    assert restored.tasks.load(safe)['work_plan']['stages']==plan()['args']['stages']
+
+
+def check(folder):
+    desk = Desk(folder)
+    graph = board.initial()
+    for i, room in enumerate(graph['rooms'][1:]):
+        ref = 'offline'+str(i)
+        graph['profiles'].append(dict(id=ref,provider='codex',name=ref,model=ref,instruction=''))
+        room.update(profile=ref,retries=0)
+    graph = board.update(folder, graph)
+    hub = Hub(desk)
+    req = dict(op='queue',source='main',target='one',revision=graph['revision'],message='按顺序处理，禁止发布\n1. 核对清单\n2. 整理结论',budget_tokens=50000)
+    def respond(value):
+        return json.dumps(value,ensure_ascii=False),'mock','mock'
+    try:
+        with patch('orchestra.runtime.turn',side_effect=[respond(plan()),respond(dict(confirm='选哪一版？'))]) as model:
+            tid = hub.request(req)['id']
+            tree = wait(hub, tid, '待确认')
+            assert '可参考的阶段清单' in model.call_args_list[0].args[1]
+            assert '共五条' in model.call_args_list[1].args[1]
+            assert 'update_plan' in model.call_args.args[3]['tools']
+        assert tree['work_plan']['revision']==1
+        with patch('orchestra.runtime.turn',side_effect=RuntimeError('HTTP 401')):
+            hub.request(dict(op='respond',id=tid,rev=tree['rev'],message='采用蓝版'))
+            tree = wait(hub,tid,'失败')
+        clear = dict(op='clear_canvas_context')
+        info = hub.request(clear)
+        assert info['sessions']
+        hub.request(dict(clear,stamp=info['stamp']))
+        assert not hub.request(clear)['sessions']
+        prior = tasks.current(tree)
+        prior['steps'].append('["read_file",{},"私有文件不交接"]')
+        prior['file_versions']={'私有路径':'old'}
+        desk.tasks.save(tree)
+    finally:
+        hub.close()
+    hub = Hub(Desk(folder))
+    try:
+        replies = iter([respond(dict(reply='先交付')),respond(plan(True)),respond(dict(reply='最终蓝版'))])
+        first = []
+        def resume(chat, *args):
+            if not first:
+                first.append((chat['model'],len(chat['history'])))
+            return next(replies)
+        with patch('orchestra.runtime.turn',side_effect=resume) as model:
+            hub.request(dict(op='rebind_task',id=tid,rev=tree['rev'],confirm=True,reassign_to='two',resume=True))
+            done = wait(hub,tid,'已完成')
+            chat, msg = model.call_args_list[0].args[:2]
+            assert first == [('offline1',0)], first
+            assert all(x in msg for x in ('禁止发布','共五条','整理结论','采用蓝版','剩余Token'))
+            assert '私有文件' not in msg and '私有路径' not in msg
+            assert '完工前校验未通过' in model.call_args_list[1].args[1]
+        detail = hub.request(dict(op='task_detail',id=tid))
+        assert detail['state']['result']=='最终蓝版' and detail['state']['target']=='two'
+        assert detail['work_plan']['revision']==2 and done['calls']==tree['calls']+3
+        assert sum(e['kind']=='work_checkpoint' for e in detail['timeline'])==2
+        assert not tasks.current(done).get('file_versions')
+        branch = tasks.branch(done,graph,hub.main.catalog.stamp(),message='重新核对')
+        assert 'work_plan' not in branch
+        # 同一授权目录在接手者处可能是不同编号；没有读取权限时连文件名也不带入。
+        shared = folder/'shared'
+        shared.mkdir()
+        (shared/'report.md').write_text('仅交接索引', encoding='utf8')
+        hub.main.tasks.record_file_revision(task_id=tid,node_id=prior['id'],room_id='one',area_folder=str(shared.resolve()),
+                                            rel_path='report.md',before=None,after=b'x',diff_text='test')
+        room = dict(level=1,mounts=[str(folder),str(shared)])
+        owner = dict(tasks.current(done), tool_names=['read_file'])
+        assert work_progress.shared_paths(hub.main.tasks,done,owner,room)==['D2:report.md']
+        assert not work_progress.shared_paths(hub.main.tasks,done,dict(owner,tool_names=[]),room)
+        assert not work_progress.shared_paths(hub.main.tasks,done,owner,dict(room,mounts=[str(folder)]))
+        with patch('orchestra.runtime.turn',return_value=respond(dict(reply='答案'))) as model:
+            simple = wait(hub,hub.request(dict(req,message='简答'))['id'],'已完成')
+            assert model.call_count==1 and not simple.get('work_plan')
+        with patch('orchestra.runtime.turn',side_effect=[respond(plan())]+[respond(dict(reply=f'未处理{i}')) for i in range(5)]):
+            partial = wait(hub,hub.request(dict(req,message='另一次任务'))['id'],'部分完成')
+            assert '整理结论' in partial['completion_report']['missing_items'][0]
+        def unavailable(chat, msg, *args):
+            if '任务完工验收器' in msg:
+                raise RuntimeError('HTTP 503')
+            return respond({} if '任务要求提取器' in msg else dict(reply='待验收成果'))
+        with patch('orchestra.runtime.turn',side_effect=unavailable):
+            review_id = hub.request(dict(req,message='汇总资料',criterion='请说明实现方案和具体风险'))['id']
+            failed = wait(hub,review_id,'失败')
+            saved = tasks.current(failed)['awaiting_review']
+            assert not failed['finished'] and (saved['answer'] or saved['result'])=='待验收成果',saved
+        with patch('orchestra.runtime.turn',return_value=respond(dict(reply='{"pass":true}'))) as review:
+            hub.request(dict(op='retry',id=review_id,rev=failed['rev']))
+            recovered = wait(hub,review_id,'已完成')
+            assert review.call_count==1 and '任务完工验收器' in review.call_args.args[1]
+            assert tasks.current(recovered)['output']=='待验收成果'
+        assert next(native.schemas({'update_plan':'stages,reason?'}))['inputSchema']['properties']['stages']['type']=='array'
+        for stages in ([],[dict(title='核对清单',status='已完成')],[dict(title='核对清单',status='待办')]):
+            try:
+                work_progress.update(tree,prior,dict(stages=stages))
+            except ValueError:
+                continue
+            raise AssertionError(stages)
+    finally:
+        hub.close()
+
+
+if __name__=='__main__':
+    root = Path(tempstore.mkdtemp('misc',prefix='orchestra-p31-'))
+    try:
+        checkpoint(root/'snapshots')
+        check(root/'desk')
+        print('Orchestra P31 清空、重启、跨模型交接、阶段验收与简单任务 OK')
+    finally:
+        shutil.rmtree(root)

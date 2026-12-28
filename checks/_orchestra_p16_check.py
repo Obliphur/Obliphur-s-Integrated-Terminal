@@ -89,6 +89,98 @@ def check_levels(root, hub):
     print('P16 工作区权限继承、隔离、L5 跨区读写、回退和免审批运行 OK')
 
 
+def check_versions(root):
+    """两个真实任务先读同一版本，审批时重建 Desk/Job，不借助内存缓存。"""
+    from orchestra.runtime import Job
+    desk = Desk(root / 'versions')
+    g = board.initial()
+    g['profiles'].append(dict(id='mock', provider='codex', name='模拟', model='', instruction=''))
+    g['rooms'][1].update(profile='mock', level=2)
+    g['rooms'][2].update(profile='mock', level=5)
+    g['areas'] = [dict(id='a', name='共享', color='jade', x=-300, y=0, w=600, h=200, folders=[str(root)])]
+    g = board.update(desk.folder, g)
+    path = root / 'shared.txt'
+    old = b'\xef\xbb\xbfbase\r\n'
+    path.write_bytes(old)
+    read = dict(tool='read_file', args=dict(path=path.name))
+
+    def write(content, name=path.name):
+        return dict(tool='write_file', args=dict(path=name, content=content))
+
+    def run(target, *steps, resume=None):
+        tree = desk.tasks.load(resume) if resume else None
+        job = Job(desk, dict(source='main', target=target, message='核对共享稿'), g,
+                  tree=tree, approval=tree.pop('approval') if tree else None)
+        plan = iter(steps)
+        with patch('orchestra.runtime.turn', side_effect=lambda *_: (json.dumps(next(plan)), 's', 'mock')):
+            job.run()
+        saved = desk.tasks.load(job.id)
+        assert saved['status'] in ('等待授权', '已完成') and not saved.get('effect'), job.state
+        assert next(plan, None) is None
+        return saved
+
+    def conflicts(tree):
+        return sum('重新读取' in step and 'read_file' in step for step in tasks.current(tree)['steps'])
+
+    done = dict(result='核对完毕')
+    pending = run('one', read, write('stale'))
+    key = workspace.version_key(path.resolve())
+    assert pending['approval'] and tasks.current(pending)['file_versions'][key] == files_flow.version(old)
+    first = run('two', write('blind'), read, write('v1', str(path)), write('v2'), done)
+    assert conflicts(first) == 1 and path.read_bytes() == b'v2'
+    assert len(desk.tasks.file_revisions(first['id'])) == 2
+    desk = Desk(desk.folder)
+    merged = run('one', read, write('v2+merged'), resume=pending['id'])
+    assert conflicts(merged) == 1 and path.read_bytes() == b'v2'
+    assert '-v2' in merged['approval']['detail'] and not desk.tasks.file_revisions(merged['id'])
+
+    # 已审批、已记历史但尚未替换时发生外改：回收历史和 effect，不能报告成功。
+    record = desk.tasks.record_file_revision
+    def raced(**kw):
+        ident = record(**kw)
+        path.write_bytes(b'v3')
+        return ident
+    with patch.object(desk.tasks, 'record_file_revision', side_effect=raced):
+        rejected = run('one', done, resume=merged['id'])
+    assert conflicts(rejected) == 2 and not desk.tasks.file_revisions(rejected['id'])
+    assert path.read_bytes() == b'v3' and not list(root.glob('.oit-edit-*'))
+
+    # 替换完成、工具记账前又有写入，重复原参数也不能命中错误版本的防重回执。
+    change = files_flow.change
+    def changed(*args, **kwargs):
+        result = change(*args, **kwargs)
+        path.write_bytes(b'v5')
+        return result
+    with patch.object(files_flow, 'change', side_effect=changed):
+        last = run('two', read, write('v4'), write('v4'), done)
+    node = tasks.current(last)
+    assert conflicts(last) == 1 and path.read_bytes() == b'v5'
+    assert node['file_versions'][key] == files_flow.version(b'v4')
+    cached, = node['succeeded_calls'].values()
+    assert cached['after_sha'] == node['file_versions'][key]
+    # 两个审批同时返回：两份差异都合法，但只有先持锁的一份可落盘。
+    from concurrent.futures import ThreadPoolExecutor
+    barrier = threading.Barrier(2, timeout=5)
+    task_id = tasks.uid()
+    def compete(room):
+        scope = dict(mounts=[str(root)], level=2)
+        versions = {}
+        meta = dict(task_id=task_id, room_id=room, node_id=tasks.uid())
+        assert workspace.execute(scope, 'read_file', read['args'], None, file_versions=versions) == 'v5'
+        try:
+            workspace.execute(scope, 'write_file', write(room)['args'], lambda *_: barrier.wait() >= 0,
+                              desk.tasks, meta, file_versions=versions)
+            return room
+        except files_flow.FileConflict:
+            assert versions[key] == files_flow.version(b'v5')
+            return None
+    with ThreadPoolExecutor(2) as pool:
+        winner, = filter(None, pool.map(compete, ['one', 'two']))
+    row, = desk.tasks.file_revisions(task_id)
+    assert row['room_id'] == winner == path.read_text('utf8')
+    print('P33.1 双员工并发与旧版拦截、L5、重启审批、锁内复核和写后防重竞态 OK')
+
+
 def check(root, hub):
     data = root / '测试目录'
     data.mkdir()
@@ -131,12 +223,14 @@ def check(root, hub):
         if chat['room_name']=='主管':
             seen.append('主管')
             if len(seen)==1:
-                return tool('write_file',folder='D1',path='demo.py',content='def new():\n    return 2\n')
+                return tool('read_file',folder='D1',path='demo.py')
             if len(seen)==2:
-                return tool('handoff_file',target='下游',folder='D1',path='demo.py')
+                return tool('write_file',folder='D1',path='demo.py',content='def new():\n    return 2\n')
             if len(seen)==3:
-                return tool('create_artifact',name='文档',content='验收稿')
+                return tool('handoff_file',target='下游',folder='D1',path='demo.py')
             if len(seen)==4:
+                return tool('create_artifact',name='文档',content='验收稿')
+            if len(seen)==5:
                 with db.open() as con:
                     aid = con.execute('SELECT id FROM artifacts WHERE name=?',('文档',)).fetchone()[0]
                 return tool('share_artifact',target='下游',artifact_id=aid,message='请核对')
@@ -247,6 +341,7 @@ def browser(root,hub,tid):
 if __name__=='__main__':
     root = Path(tempstore.mkdtemp('misc',prefix='p16-'))
     try:
+        check_versions(root)
         hub = Hub(Desk(root/'Orchestra'))
         try:
             check_levels(root,hub)

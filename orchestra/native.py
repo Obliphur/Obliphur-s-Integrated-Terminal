@@ -3,6 +3,7 @@ import copy
 import json
 
 DESCRIPTIONS = {
+    "update_plan":"多阶段工作时保存完整阶段清单，重要进展或调整后更新。计划不替代验收或授权",
     "follow_up":"向直属下属追加纠偏，不替换运行中的任务", "report_progress":"向直属上级报告阶段进度并继续工作",
     "broadcast_down":"向有委派权限的直属下属广播统一规范或背景",
     "ask_user":"请示缺失信息，由主管先行答复，必要时转交用户", "notify_user":"不等待答复，直接通知主管",
@@ -34,6 +35,11 @@ DESCRIPTIONS = {
 }
 
 _PARAM_SPECS = {
+    ("update_plan", "stages"): dict(type="array", minItems=1, maxItems=24, items=dict(
+        type="object", required=["title", "status"], properties=dict(
+            title=dict(type="string"), status=dict(type="string", enum=["待办","进行中","已完成","受阻"]),
+            note=dict(type="string", description="结果或恢复条件")))),
+    ("update_plan", "reason"): dict(type="string", description="调整或合并阶段的理由"),
     ("run_program", "arguments"): dict(type="array", items=dict(type="string"), description="每个参数单独一项"),
     ("review_artifact", "verdict"): dict(type="string", enum=["approve", "reject"], description="审核结论"),
     ("remember", "scope"): dict(type="string", enum=["work", "persona"], description="记忆类型"),

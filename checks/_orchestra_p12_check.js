@@ -333,6 +333,20 @@ async function interactions(page) {
   await page.waitForFunction(()=>document.querySelector('.feed').textContent==='还没有消息。');
   await page.waitForFunction(async()=> (await api('list')).rows.length===0);
   assert.equal(await page.evaluate(async()=> (await api('jobs')).length),1);
+  await page.evaluate(async()=>{
+    const original=api,[job]=await api('jobs');
+    try{
+      api=async(op,req)=>{
+        const result=await original(op,req);
+        if(op==='task_detail')result.work_plan={stages:[{title:'核查',status:'已完成',note:'共五项'},{title:'复核',status:'受阻',note:'等待文件'}]};
+        return result
+      };
+      await taskDetail(job.id)
+    }finally{api=original}
+  });
+  await page.locator('#tools summary').filter({hasText:'阶段进度 1/2 · 受阻：复核'}).click();
+  assert.match(await page.innerText('#tools'),/等待文件/);
+  await escape();
   await page.evaluate(()=>api('context',{source:'main',target:'one',revision:board.revision,summary:'仅有上下文'}));
   await page.click('.panel [data-act=close]');
   await page.click('#boards');

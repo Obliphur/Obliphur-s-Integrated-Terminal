@@ -242,7 +242,7 @@ def poll_row(state):
 
 def public(tree, rooms_by_id=None):
     n = current(tree)
-    first = tree['nodes'][0]
+    first = next((node for node in reversed(tree['nodes']) if not node.get('parent')), tree['nodes'][0])
     active_rooms = []
     for node_item in tree['nodes']:
         if node_item.get('state') == '执行中' and node_item.get('target') not in active_rooms:
@@ -252,6 +252,7 @@ def public(tree, rooms_by_id=None):
     room_states, active_edges = compute_room_states(tree, rooms_by_id)
     return dict(id=tree['id'], rev=tree['rev'], target=first['target'], source=first['source'], active=n['target'],
                 active_rooms=active_rooms, resume_at=tree.get('resume_at', 0),
+                context_rooms=[] if tree['finished'] else sorted({node['target'] for node in tree['nodes']}),
                 status=tree['status'], task=tree['task'], title=first['message'][:100], message=first['message'][:4000], created=tree['created'], events=tree['events'][-50:],
                 schedule_warnings=tree.get('schedule_warnings', []),
                 error=tree['error'], confirmation=bool(tree['question']), question=tree['question'],
@@ -392,7 +393,7 @@ class Store:
         # 每次快照都使上个标记失效，避免复用调用前或工具提交前的旧检查点。
         tree.pop('safe_checkpoint', None)
         if (tree['status'] == '执行中' and not tree.get('effect') and
-                any(event[2] in ('subtask_done', 'parallel_joined') for event in timeline)
+                any(event[2] in ('subtask_done', 'parallel_joined', 'work_checkpoint') for event in timeline)
                 and not any(n.get('batch') and not n.get('finished_at') for n in tree['nodes'])):
             tree['safe_checkpoint'] = True
         rev = tree['rev']+1
@@ -591,7 +592,7 @@ class Store:
                             WHERE r.task=? GROUP BY r.id ORDER BY r.started''',(ident,)).fetchall()
         fields=('id','parent','target','source','message','state','output','calls','action','directory','profile','tool_names','transport','supervisor','batch','waiting_batch','depends_on','alias','live_op','recent_ops','error','communication','call_chain','pair_turn','progress_reports','coordinator','recipient','instructions','blocked')
         return dict(nodes=[{k:n[k] for k in fields if k in n} for n in tree['nodes']],
-                    runs=rows,events=tree['events'],criterion=tree['criterion'],
+                    runs=rows,events=tree['events'],criterion=tree['criterion'],work_plan=tree.get('work_plan'),
                     requirements=tree.get('requirements'),completion_report=tree.get('completion_report'),
                     state=public(tree), tree=metering.public(tree),
                     artifacts=artifacts.list_for_task(self, ident),

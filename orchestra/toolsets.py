@@ -12,8 +12,8 @@ from .native import DESCRIPTIONS
 PLANS = {
     'auto': None, 'chat': set(),
     'lookup': set('list_files read_file read_handoff list_artifacts read_artifact courses progress read_whiteboard'.split()),
-    'files': set('list_files read_file write_file handoff_file read_handoff create_artifact list_artifacts read_artifact'.split()),
-    'dev': set('list_files read_file write_file run_test run_program handoff_file read_handoff create_artifact list_artifacts read_artifact'.split()),
+    'files': set('update_plan list_files read_file write_file handoff_file read_handoff create_artifact list_artifacts read_artifact'.split()),
+    'dev': set('update_plan list_files read_file write_file run_test run_program handoff_file read_handoff create_artifact list_artifacts read_artifact'.split()),
     'manage': set(DESCRIPTIONS)-set('run_program run_test write_file read_file list_files handoff_file courses progress'.split()),
     'oit': {'courses','progress'}, 'custom': set()
 }

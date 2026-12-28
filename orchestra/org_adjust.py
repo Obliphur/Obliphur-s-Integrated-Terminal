@@ -1,7 +1,7 @@
 """P7 动态组织调整：任务组织快照、作用域差异诊断、人工重绑定/转派与零提权动态增派。"""
 import copy
 import secrets
-from . import areas, board, relations, tasks
+from . import areas, board, relations, tasks, work_progress
 from .board import require
 
 
@@ -175,10 +175,15 @@ def rebind(tree, graph, version, *, reassign_to="", reason=""):
         cur["output"] = f"人工调配至 {target_name}"
         replacement = tasks.node(cur["source"], reassign_to, cur["message"],
                                  cur["kind"], cur["parent"], cur["action"])
-        if cur.get("steps"):
-            replacement["steps"].append(
-                "人工转派参考（原节点已执行记录，仅作背景，勿重复写入）：\n" + "\n".join(cur["steps"])[-60000:]
-            )
+        work_progress.transfer(cur, replacement)
+        queued = tree.get('task_injections', {}).pop(cur['id'], [])
+        if queued:
+            for row in queued:
+                row['node_id'] = replacement['id']
+            tree['task_injections'][replacement['id']] = queued
+        for child in tree['nodes']:
+            if cur['id'] in child.get('depends_on', ()):
+                child['depends_on'] = [replacement['id'] if dep == cur['id'] else dep for dep in child['depends_on']]
         tree["nodes"].append(replacement)
         if cur.get("parent"):
             parent = next((n for n in tree["nodes"] if n["id"] == cur["parent"]), None)

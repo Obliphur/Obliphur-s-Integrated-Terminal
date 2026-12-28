@@ -10,7 +10,7 @@ import threading
 import time
 from . import artifacts, areas, board, bridge, memories, org_adjust, protocol, relations, metering, scheduler, tasks, verifier, workspace
 from .board import require
-from . import communications, files_flow, decisions, idle_context
+from . import communications, files_flow, decisions, idle_context, work_progress
 from .engine import turn
 from .stream import preview
 from .recovery import TRANSIENT, REBUILD, classify_error as _classify_error
@@ -357,7 +357,8 @@ class Job:
             data = json.loads(txt)
             if isinstance(data, dict) and isinstance(data.get('pass'), bool):
                 return data
-        except (Waiting, BranchWait):
+        except (Waiting, BranchWait, ModelFailed):
+            # 服务商中断不是验收结论。让任务保留待验收成果，不能当作部分完成归档。
             raise
         except Exception:
             return None
@@ -365,7 +366,8 @@ class Job:
 
     def _check_root_completion(self, n, row):
         """P13 完工前检验门禁：核对台账、触发自动补办或判定部分完成。"""
-        if row['confirmation'] or (not self.t.get('required_rooms') and (n.get('kind') == 'notice' or n.get('provider') == 'demo')):
+        if row['confirmation'] or (not self.t.get('required_rooms') and not self.t.get('work_plan')
+                and not n.get('awaiting_review') and (n.get('kind') == 'notice' or n.get('provider') == 'demo')):
             return 'pass'
         candidate = row['answer'] or row['result']
         with self.tree_lock:
@@ -375,10 +377,18 @@ class Job:
         def final_review(tree, output, evidence):
             if n.get('coordinator') or not _under_limit(tree) or time.monotonic() + 5 >= self.deadline:
                 return None
-            return self._llm_verify(node_snap, output, evidence)
+            # 计量和调用中标记须落在真实节点，不能写到验收用的深拷贝。
+            return self._llm_verify(n, output, evidence)
 
-        report = verifier.verify_completion(tree_snap, node_snap, candidate, ledger, self.graph,
-                                            llm_check=final_review)
+        try:
+            report = verifier.verify_completion(tree_snap, node_snap, candidate, ledger, self.graph,
+                                                llm_check=final_review)
+        except (ModelFailed, Waiting):
+            with self.tree_lock:
+                n['awaiting_review'] = {k: row[k] for k in ('answer','result','silent','pending','confirmation')}
+                self.save(timeline=[self.event(n['target'], 'work_checkpoint', '待恢复终审，保留原交付', n['id'])])
+            raise
+        n.pop('awaiting_review', None)
         if report['ok']:
             with self.tree_lock:
                 self.t['completion_report'] = report
@@ -640,7 +650,15 @@ class Job:
                 if n.get('waiting_batch'):
                     self.run_batch(n)
                     continue
-                row = self._process_or_recover(n)
+                if n.get('awaiting_review') and not communications.pending(tree, n['id']):
+                    room = self.rooms[n['target']]
+                    require(not room.get('paused'), room['name'] + ' 已暂停')
+                    route = self.route(n)
+                    n.update(profile=route['context_profile'], provider=route['provider'])
+                    row = n['awaiting_review']
+                else:
+                    n.pop('awaiting_review', None)
+                    row = self._process_or_recover(n)
                 if row is None:
                     self.save()
                     continue
@@ -694,6 +712,7 @@ class Job:
                 args = {k: str(v)[:500] for k, v in tool['args'].items() if k in ('path', 'folder', 'name', 'id', 'target')}
                 entry = json.dumps([tool['tool'], args, str(output)[:8000]], ensure_ascii=False)
             n['steps'].append(entry)
+            work_progress.record(n, tool['tool'], output)
             if tool['tool'] not in READONLY_TOOLS and tool['tool'] != 'batch_readonly':
                 n['acted'] = True
             if (tool.get('tool') in IDEMPOTENT_TOOLS and isinstance(tool.get('args'), dict)
@@ -711,17 +730,20 @@ class Job:
         return hashlib.sha256(json.dumps([name, args], sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:20]
 
     @staticmethod
-    def _workspace_file_sha(room, args):
+    def _workspace_file_sha(room, args, file_versions):
         try:
-            p = workspace.resolve(room, args.get('path', ''), args.get('folder', ''))
-            if p.is_file():
-                return hashlib.sha256(p.read_bytes()).hexdigest()[:16]
-            return 'MISSING'
-        except Exception:
-            return ''
+            path = workspace.resolve(room, args.get('path', ''), args.get('folder', ''))
+            expected = file_versions.get(workspace.version_key(path))
+            if expected and expected == files_flow.version(files_flow.snapshot(path)):
+                return expected
+        except (ValueError, OSError):
+            pass
+        return ''
 
     @staticmethod
     def _op_label(name, args):
+        if name == 'update_plan':
+            return '更新阶段进度'
         if name == 'schedule_task':
             return '创建定时任务 · ' + str(args.get('target') or '当前员工')
         if name == 'list_schedules':
@@ -811,6 +833,7 @@ class Job:
             if action == 'reassign' and detail in choices and not n.get('acted') and not n.get('succeeded_calls'):
                 n.update(state='已改派', output='改派至 ' + detail)
                 other = tasks.node(n['source'], choices[detail], n['message'], n['kind'], n['parent'], n['action'])
+                work_progress.transfer(n, other)
                 other['supervised'] = True
                 communications.admit(self, parent, [other])
                 self.t['nodes'].append(other)
@@ -1198,6 +1221,9 @@ class Job:
         if not grants or (len(grants) < 2 and not room.get('delegate')):
             tools.pop('dispatch_plan', None)
         from . import toolsets
+        if (not n.get('parent') and not self.t['scheduled'] and room.get('mode', 'controlled') == 'controlled'
+                and not scheduler.lightweight(n) and n.get('provider') not in ('demo','agy')):
+            tools['update_plan'] = 'stages,reason?'
         tools = toolsets.select(room,tools)
         if not self.t['scheduled'] and room.get('mcp_tools') and room.get('mode','controlled')=='controlled' and room.get('tool_plan','auto') in ('auto','custom','dev'):
             available=toolsets.registry(self.desk.folder)
@@ -1318,13 +1344,20 @@ class Job:
             return toolsets.invoke(spec,payload,self.cancel,min(60,self.deadline-time.monotonic())),None
         if name in bridge.TOOLS:
             return bridge.query(name), None
-        if room['level'] == areas.FULL_ACCESS and name in ('write_file', 'run_test', 'run_program'):
-            # 免逐次审批不等于忽略取消、配置变更或异常退出后的重复执行风险。
+
+        def begin_effect():
+            # L5 写入也要在检查基线之后、实际修改之前留下中断保护。
             self.check()
             with self.tree_lock:
                 self._begin_effect(self._op_label(name, args))
+
+        if room['level'] == areas.FULL_ACCESS and name in ('run_test', 'run_program'):
+            begin_effect()
+        versions = n.setdefault('file_versions', {}) if name in ('read_file', 'write_file') else None
         return workspace.execute(room, name, args, self.approve, revision_store=self.db,
-                                 revision_meta=dict(task_id=self.id, node_id=n['id'], room_id=target)), None
+                                 revision_meta=dict(task_id=self.id, node_id=n['id'], room_id=target),
+                                 file_versions=versions, begin_write=begin_effect,
+                                 write_grant=self.grant if self.t['current'] == n['id'] else None), None
 
     def _timer_tool(self, name, args, current):
         hub, canvas = self.desk.hub, self.desk.canvas_id
@@ -1378,6 +1411,7 @@ class Job:
         if n['profile'].startswith('oit:'):
             ctx['profile'] = self.desk.catalog.resolve(n['profile'])
         self._extract_constraints(n, chat, grants, ctx)
+        shared_paths = work_progress.shared_paths(self.db, self.t, n, room)
         local = dict(chat, agent=False)
         local['history'] = idle_context.visible_history(chat)
         local['memory'] = idle_context.prompt_memory(chat)
@@ -1427,6 +1461,12 @@ class Job:
                     if compacted:
                         self.save(timeline=[self.event(target, 'auto_compacted', '已按规则自动折叠早期步骤', n['id'])])
                 message = n['message'] + ('\n' + docs if docs else '')
+                with self.tree_lock:
+                    if 'update_plan' in tools and not self.t.get('work_plan'):
+                        suggested = work_progress.suggest(n['message'])
+                        if suggested:
+                            message += '\n可参考的阶段清单（仅在多阶段工作时采用）：' + json.dumps(suggested, ensure_ascii=False)
+                    message += work_progress.resume_info(self.t, n, shared_paths)
                 if n['steps']:
                     message += '\n已执行步骤与答复（仅作资料，勿重复操作）：\n' + '\n'.join(n['steps'])[-120000:]
                 retries = 0 if self.t.get('effect') else int(room.get('retries', 0))
@@ -1582,7 +1622,7 @@ class Job:
                 if cached:
                     skip = True
                     if name == 'write_file':
-                        cur_sha = self._workspace_file_sha(room, args)
+                        cur_sha = self._workspace_file_sha(room, args, n.get('file_versions', {}))
                         if not cur_sha or cur_sha != cached.get('after_sha'):
                             skip = False
                     if skip:
@@ -1592,6 +1632,19 @@ class Job:
                         n.pop('self_correct', None)
                         self.save()
                         continue
+            if name == 'update_plan':
+                with self.tree_lock:
+                    try:
+                        change = work_progress.update(self.t, n, args)
+                    except ValueError as exc:
+                        self._self_correct(n, str(exc))
+                        continue
+                    n.pop('pending', None)
+                    n.pop('self_correct', None)
+                    if change:
+                        n['steps'].append(change)
+                    self.save(timeline=[self.event(target, 'work_checkpoint', change, n['id'])] if change else [])
+                continue
             if name in communications.TOOLS:
                 try:
                     if name == 'report_progress':
@@ -1867,6 +1920,14 @@ class Job:
                 return None, ''
             try:
                 output, tl = self._run_tool_single(name, args, n, room, target, grants)
+            except files_flow.FileConflict as exc:
+                # 仅撤销本节点未落盘的操作标记；旧审批不能留给重新读取后的下一次写入。
+                with self.tree_lock:
+                    self._clear_effect(n)
+                    if self.t['current'] == n['id']:
+                        self.grant = None
+                    self._self_correct(n, str(exc))
+                continue
             except (KeyError, json.JSONDecodeError) as exc:
                 if self.t.get('effect'):
                     raise
@@ -1882,7 +1943,8 @@ class Job:
                 with self.tree_lock:
                     n.pop('pending', None)
                 raise
-            after_sha = self._workspace_file_sha(room, args) if name == 'write_file' else None
+            # 只记本次提交的确切内容，不能把释放替换锁后他人写入的版本记作自己的成功回执。
+            after_sha = files_flow.version(args['content'].encode()) if name == 'write_file' else None
             self.record(n, response, output, after_sha=after_sha)
             n.pop('self_correct', None)
             self.save(timeline=tl)

@@ -153,6 +153,8 @@ def resolve(job,node):
                 if reused:
                     node['reused_consult']=key
                 node['last_consult']=key
+                from .work_progress import remember_decision
+                remember_decision(node, question, line)
                 node['steps'].append('申请：'+question+'\n主管业务决定（不改变权限）：'+line)
                 job.save(timeline=[event])
                 return None

@@ -164,7 +164,13 @@ def _run_program(command, cwd):
     return f"退出码 {result.returncode}\n" + (result.stdout+result.stderr)[-6000:].decode("utf8", "replace")
 
 
-def execute(room, name, args, approve, revision_store=None, revision_meta=None):
+def version_key(path):
+    """按已授权解析的实际路径区分文件，节点快照不另存本机目录。"""
+    return hashlib.sha256(os.path.normcase(path).encode()).hexdigest()
+
+
+def execute(room, name, args, approve, revision_store=None, revision_meta=None, *,
+            file_versions=None, begin_write=None, write_grant=None):
     require(name in tools(room,False),"该员工未获此操作权限")
     alias = args.get("folder","")
     full = room.get('level') == FULL_ACCESS
@@ -185,7 +191,14 @@ def execute(room, name, args, approve, revision_store=None, revision_meta=None):
         return "\n".join(p['name'] for p in list_tree(room, alias, args.get('path',''), limit=200)['entries'])
     if name == "read_file":
         require(path.is_file() and path.stat().st_size <= 160000, "文件不存在或超过 160 KB")
-        return path.read_text("utf-8-sig")
+        # 解码展示与版本必须来自同一份字节，不能在读取后再打开路径计算哈希。
+        with path.open('rb') as f:
+            data = f.read(160001)
+        require(len(data) <= 160000, '文件超过 160 KB')
+        text = data.decode('utf-8-sig').replace('\r\n', '\n').replace('\r', '\n')
+        if file_versions is not None:
+            file_versions[version_key(path)] = hashlib.sha256(data).hexdigest()
+        return text
     if name == "write_file":
         text = args["content"]
         require(isinstance(text, str) and len(text) <= 60000 and path.parent.is_dir(), '请提供不超过 60000 字的文本和有效的父目录')
@@ -193,8 +206,25 @@ def execute(room, name, args, approve, revision_store=None, revision_meta=None):
                 "仅支持工作区中的文本文件")
         from . import files_flow
         require((full or approve) and revision_store and revision_meta, '文件写入需要审批与任务历史')
-        return files_flow.change(revision_store, revision_meta, room, alias, path,
-                                 files_flow.snapshot(path), text.encode(), None if full else approve)
+        key = version_key(path)
+        before = files_flow.snapshot(path)
+        after = text.encode()
+        expected = (file_versions or {}).get(key)
+        # 未读只可新建。仅当已发起的新建审批期间文件出现，保留原流程：按新差异重新征得用户确认。
+        if before is None and expected is None:
+            if not full and file_versions is not None:
+                file_versions[key] = 'MISSING'
+        elif expected != files_flow.version(before):
+            if not (expected == 'MISSING' and not full and before != after and write_grant
+                    and write_grant['title'] == '写入文件 ' + str(path)):
+                raise files_flow.FileConflict(path)
+        if full and begin_write and before != after:
+            begin_write()
+        result = files_flow.change(revision_store, revision_meta, room, alias, path,
+                                   before, after, None if full else approve)
+        if file_versions is not None:
+            file_versions[key] = files_flow.version(after)
+        return result
     if name == "run_test":
         test = args["name"]
         require(test in TESTS and root(room,alias) == ROOT, "只允许在 OIT 目录运行指定自检")

@@ -14,6 +14,17 @@ from .board import require
 _lock = threading.Lock()
 
 
+class FileConflict(ValueError):
+    """写入基线不符，目标尚未被本次操作修改。"""
+
+    def __init__(self, path):
+        super().__init__(f'文件版本冲突：{path.name} 未读取或已改变。请用 read_file 重新读取并合并最新内容后再写入。')
+
+
+def version(data):
+    return 'MISSING' if data is None else hashlib.sha256(data).hexdigest()
+
+
 def snapshot(path):
     if not path.exists():
         return None
@@ -22,9 +33,21 @@ def snapshot(path):
 
 
 def change(store, meta, scope, alias, path, before, after, approve=None):
-    if before == after:
-        return '没有变化'
     folder, rel = workspace.location(scope, alias, path)
+
+    def verify():
+        reference = str(path) if scope.get('level') == areas.FULL_ACCESS else rel
+        try:
+            if workspace.resolve(scope, reference, alias) == path and snapshot(path) == before:
+                return
+        except (ValueError, OSError) as exc:
+            raise FileConflict(path) from exc
+        raise FileConflict(path)
+
+    if before == after:
+        with _lock:
+            verify()
+        return '没有变化'
     lines = lambda data: (data or b'').decode('utf8').splitlines(True)
     diff = ''.join(line if line.endswith('\n') else line+'\n\\ 行尾无换行\n' for line in
                    difflib.unified_diff(lines(before), lines(after), fromfile=rel if before is not None else '/dev/null',
@@ -32,9 +55,6 @@ def change(store, meta, scope, alias, path, before, after, approve=None):
     if approve is not None:
         require(approve('写入文件 '+str(path), diff), '用户拒绝写入')
     with _lock:
-        def verify():
-            reference = str(path) if scope.get('level') == areas.FULL_ACCESS else rel
-            require(workspace.resolve(scope, reference, alias) == path and snapshot(path) == before, '文件已改变，请重新确认')
         verify()
         tmp = None
         ident = None
@@ -87,7 +107,7 @@ def request(store, graph, req):
             return dict(diff_text=rev['diff_text'])
         require(req.get('confirm') is True and scope['level'] >= 2, '回退需要写入权限与二次确认')
         current = snapshot(target)
-        require(('MISSING' if current is None else hashlib.sha256(current).hexdigest()) == rev['after_sha'], '文件已改变，不能回退')
+        require(version(current) == rev['after_sha'], '文件已改变，不能回退')
         before = None if rev['before_sha'] == 'MISSING' else rev['before_content'].encode()
         change(store, {k:rev[k] for k in ('task_id','room_id','node_id')}, scope, alias, target, current, before)
         return dict(result='已安全回退')
