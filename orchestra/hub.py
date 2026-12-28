@@ -230,6 +230,9 @@ class Hub:
             require(req.get('rev')==t['rev'],'答复版本失效，请刷新')
             text=req['message'].strip()
             require(t['status']=='待确认' and 0<len(text)<=24000,'没有待答复问题或答复无效')
+            t.pop('business_decisions',None)
+            n.pop('last_consult',None)
+            n.pop('reused_consult',None)
             n['reply']=text
             n['steps'].append('主管对「'+t['question']+'」的答复：'+text)
         if op=='retry':

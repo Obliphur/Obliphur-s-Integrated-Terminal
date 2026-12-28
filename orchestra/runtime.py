@@ -10,7 +10,7 @@ import threading
 import time
 from . import artifacts, areas, board, bridge, memories, org_adjust, protocol, relations, metering, scheduler, tasks, verifier, workspace
 from .board import require
-from . import communications, files_flow
+from . import communications, files_flow, decisions
 from .engine import turn
 from .stream import preview
 
@@ -436,7 +436,9 @@ class Job:
         n.pop('pending_wait', None)
         n.pop('self_correct', None)
         n.pop('live_op', None)
-        if row.get('blocked'):
+        if row.get('takeover'):
+            n.update(state='已接管',blocked=True)
+        elif row.get('blocked'):
             n.update(state='受阻', blocked=True)
         elif not n.get('coordinator'):
             self._schedule_memory_if_enabled(n)
@@ -490,7 +492,7 @@ class Job:
         while True:
             with self.tree_lock:
                 nodes = [self._node(cid) for cid in (parent.get('waiting_batch') or [])]
-                done_map = {c['id']: c for c in nodes if c['state'] in ('已完成', '已接收')}
+                done_map = {c['id']: c for c in nodes if c['state'] in ('已完成', '已接收', '已接管')}
                 suspended = communications.batch_waiting(self.t, nodes)
                 failed = next((c for c in nodes if c['state'] in ('失败', '已中断')), None)
                 if suspended or failed:
@@ -812,6 +814,12 @@ class Job:
             elif action == 'backup' and self.rooms[n['target']].get('backup'):
                 n['backup'] = True
             elif action == 'escalate':
+                higher=decisions.manager(self,parent)
+                if higher:
+                    n['consult']=dict(kind='failure',question=reason,reviewer=higher['id'],
+                                      trail=[sup_name+' · 请求上级处理故障'])
+                    self.save(timeline=[self.event(parent['target'],'manager_request',reason,n['id'])])
+                    return True
                 communications.notify(self, n, reason, '上级请求裁决')
                 self.t['question'] = reason
                 self.wait('待确认', reason)
@@ -956,6 +964,8 @@ class Job:
         if n.get('coordinator'):
             return communications.batch_result(self)
         try:
+            if n.get('consult'):
+                return decisions.resolve(self,n)
             return self._process_message(n)
         except communications.CircuitOpen as exc:
             if n['source'] == 'main':
@@ -1059,7 +1069,13 @@ class Job:
             with self.tree_lock:
                 if communications.superseded(self, n, row):
                     return None
-                if row['confirmation'] and status not in ('ask_user','escalate','request_approval','request_access') and source != 'main' and n.get('parent'):
+                if row['confirmation'] and decisions.begin(self,n,row['answer'],status):
+                    # 先保存下属会话。主管在释放此锁之后独立审议，不向用户显示中间请求。
+                    with desk.lock:
+                        desk.save(chat)
+                    self.save(timeline=[self.event(target,'manager_request',row['answer'][:200],n['id'])])
+                    return None
+                if row['confirmation'] and status not in decisions.REQUESTS and source != 'main' and n.get('parent'):
                     row.update(blocked=True, confirmation=False, answer='下属受阻，请上级决定：' + row['answer'])
             if docs:
                 row['document'] = docs
@@ -1545,7 +1561,7 @@ class Job:
                         continue
                 with self.tree_lock:
                     n.pop('pending', None)
-                if name == 'escalate' and (n.get('parent') or not n.get('notified_user')):
+                if name == 'escalate' and not decisions.manager(self,n) and (n.get('parent') or not n.get('notified_user')):
                     with self.tree_lock:
                         communications.notify(self, n, text, '请求裁决')
                 if name == 'notify_user':

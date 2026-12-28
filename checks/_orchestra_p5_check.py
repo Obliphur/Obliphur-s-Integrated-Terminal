@@ -233,6 +233,8 @@ def check_parallel_and_recovery(root):
         def suspend_mock(chat, msg, folder, ctx):
             name = chat["room_name"]
             if name == "主管":
+                if '【主管审议】' in msg:
+                    return json.dumps(dict(reply='user:需要用户选择配色')), '', 'mock'
                 pm2.append(msg)
                 if len(pm2) == 1:
                     return json.dumps(tool("dispatch_parallel", items=[

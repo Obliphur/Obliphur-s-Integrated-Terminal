@@ -99,6 +99,8 @@ def check_rebind_and_reassign(root):
         def batch_mock(chat, msg, folder, ctx):
             name = chat["room_name"]
             if name == "主管":
+                if '【主管审议】' in msg:
+                    return json.dumps(dict(reply='user:需要人工确认')), '', 'mock'
                 if "替补接手完成" in msg and "设计完成" in msg:
                     return json.dumps(dict(result="转派汇总成功")), "s", "mock"
                 return json.dumps(tool("dispatch_parallel", items=[

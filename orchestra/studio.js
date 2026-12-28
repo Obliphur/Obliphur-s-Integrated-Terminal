@@ -209,7 +209,7 @@ async function activity(r){
   const box=el('div','','tlBox');
   for(const ev of tls){
    const row=el('div','','tlRow');
-   row.append(el('small',new Date(ev.stamp*1000).toLocaleString()),el('span',ev.kind,'tag'),el('span',ev.summary));
+   row.append(el('small',new Date(ev.stamp*1000).toLocaleString()),el('span',({manager_request:'业务请示',manager_decision:'主管决定'})[ev.kind]||ev.kind,'tag'),el('span',ev.summary));
    box.append(row)
   }
   body.append(box)
@@ -1350,7 +1350,7 @@ async function taskDetail(id){
    const box=el('div','','tlBox');
    for(const ev of timeline){
     const row=el('div','','tlRow');
-    row.append(el('small',new Date(ev.stamp*1000).toLocaleTimeString()),el('b',ev.actor||room(ev.room)?.name||ev.room),el('span',({delivered:'已送达',read:'已读取',executed:'已执行',follow_up:'追加要求',progress_report:'进度汇报',broadcast_down:'广播',interject_queued:'插话',circuit_open:'通信熔断',escalate:'升级'})[ev.kind]||ev.kind,'tag draft'),el('span',ev.summary));
+    row.append(el('small',new Date(ev.stamp*1000).toLocaleTimeString()),el('b',ev.actor||room(ev.room)?.name||ev.room),el('span',({delivered:'已送达',read:'已读取',executed:'已执行',follow_up:'追加要求',progress_report:'进度汇报',broadcast_down:'广播',interject_queued:'插话',circuit_open:'通信熔断',escalate:'升级',manager_request:'业务请示',manager_decision:'主管决定'})[ev.kind]||ev.kind,'tag draft'),el('span',ev.summary));
     box.append(row)
    }
    body.append(box)

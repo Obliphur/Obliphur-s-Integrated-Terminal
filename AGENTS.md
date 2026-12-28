@@ -21,6 +21,7 @@ OIT (Obliphur's Integrated Terminal)：Windows 10/11 + Python 3.10+ (`tkinter`�
 
 运行 `python checks/_xxx_check.py`（退出码 0 且输出 `… OK` 通过）；新增检查脚本须登记于此，提交前跑相关检查：
 
+- `_orchestra_p26_check.py`（主管业务审议、逐级上报、统一答复、权限隔离与并行续办）
 - `_orchestra_p25_check.py`（P21–25 客户端授权、工具方案、协议回退、MCP 调用、任务归档与增量轮询）
 - `_orchestra_p16_check.py`（工作区等级继承、L5 授权、文件预览、历史回退与交接）、`_orchestra_p17_check.py`（群发、插话、通信生命周期与熔断）、`_orchestra_p18_check.py`（分层记忆、召回、去重与过期）、`_orchestra_p19_check.py`（用量、预算、并发与冷却）、`_orchestra_p20_check.py`（组织诊断、提案审批、版本和分支对照）
 - `_orchestra_p15_check.py` (共享办公室、房间监控、工位分配、建房装修、多人互动及独立工作流窗口，需 Node、Playwright、Edge 或 Chromium), `_orchestra_p14_check.py` (AI工具动态裁剪、Schema增强、DAG依赖编排、参数自愈、幂等防重与主管巡检), `_orchestra_p13_check.py` (任务要求提取、台账核对、自动补办、虚假完成拦截与部分完成状态), `_orchestra_p12_check.py` (前端交互与持续运行，需 Node、Playwright、Edge 或 Chromium，可选 --cycles 3000 --seconds 90), `_orchestra_memory_check.py` (房间双轨记忆、4分钟自动更新与属性弹窗重构), `_orchestra_planner_check.py` (AI 自动布线、硬校验、排版与有向连线解析), `_orchestra_canvas_portal_check.py` (画布主题、设置与跨画布外交官拼接), `_orchestra_p5_check.py` (独立成果、并行汇总、重启不重算与时间线), `_orchestra_p6_check.py` (临时会议、工作流分支、跨分支对比与表现评价), `_orchestra_p7_check.py` (动态组织调整与阶段体检), `_orchestra_stability_check.py` (无黑窗、工具自纠、排队等待、批量只读、自动压缩、冷却重置与AI建房), `_orchestra_workflow_check.py` (任务续办、委派、审核、监督、备用配置), `_orchestra_relations_check.py` (布局与连线授权), `_orchestra_agent_check.py` (原生 CLI 审批与隔离目录)
