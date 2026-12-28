@@ -127,7 +127,8 @@ def summarize(store, graph, catalog_view):
     for ps in p_stats.values():
         srate = _rate(ps["completed"], ps["completed"] + ps["failed"])
         arate = _rate(ps["approved"], ps["reviewed"])
-        avg_ms = round(ps.pop("_dur_sum") / ps.pop("_dur_cnt")) if ps["_dur_cnt"] else None
+        d_sum, d_cnt = ps.pop("_dur_sum"), ps.pop("_dur_cnt")
+        avg_ms = round(d_sum / d_cnt) if d_cnt else None
         hints = []
         if (ps["completed"] + ps["failed"]) >= 3 and srate is not None and srate < 60:
             hints.append("故障偏高，建议排查连接或绑定备用")
@@ -140,7 +141,8 @@ def summarize(store, graph, catalog_view):
 
     rooms_out = []
     for rs in r_stats.values():
-        avg_ms = round(rs.pop("_dur_sum") / rs.pop("_dur_cnt")) if rs["_dur_cnt"] else None
+        d_sum, d_cnt = rs.pop("_dur_sum"), rs.pop("_dur_cnt")
+        avg_ms = round(d_sum / d_cnt) if d_cnt else None
         rooms_out.append(dict(rs, success_rate=_rate(rs["completed"], rs["completed"] + rs["failed"]), avg_ms=avg_ms))
     rooms_out.sort(key=lambda item: (-item["calls"], -item["nodes"], item["name"]))
 

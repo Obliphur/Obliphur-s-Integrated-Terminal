@@ -98,7 +98,7 @@ def turn(chat, message, folder, ctx=None):
             "演示模式只做本地查询与历史回放。试试「查看课程」或「学习进度」。", "", "本地回放"
     cfg = ctx.get("profile", {})
     timeout = ctx.get("timeout", 360 if agent or native_dir else 180)
-    if ctx:
+    if ctx and "policy" in ctx:
         message = protocol.prompt(ctx) + "\n本轮消息：\n" + message
     if native_dir:
         message = agent_mode.INSTRUCTIONS + "\n" + message
@@ -130,7 +130,7 @@ def turn(chat, message, folder, ctx=None):
         cfg = dict(cfg)
         if provider == "agy":
             cfg.update(_session_store=ctx.setdefault("store", {}), _session_key="room")
-        elif ctx["tools"]:
+        elif ctx.get("tools"):
             cfg["_native_adapter"] = (declarations(ctx["tools"],cfg["protocol"]), native_call)
         content = prompt
         if images:

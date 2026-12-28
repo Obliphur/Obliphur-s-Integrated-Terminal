@@ -11,7 +11,7 @@ from .profiles import CLI
 
 STRATEGIES = ("economy", "balanced", "quality")
 AUTOMATIONS = ("chat", "controlled")
-COLORS = ("jade", "blue", "gold", "rose", "violet")
+COLORS = board.THEMES
 SAFE_FIELDS = ("id", "name", "provider", "model", "ready")
 
 
@@ -89,7 +89,7 @@ def prompt_payload(req, candidates):
         '"rooms":[{"id":"pm","name":"项目经理","profile":"配置id或空字符串","backup":"可选备用id或空",'
         '"memory":"职责说明","policy":"silent|auto|always|receive","context":"separate|shared|task|none",'
         '"retries":2,"cooldown_reset":true,"cooldown_minutes":5,"cooldown_cycles":2,"auto_compact":true,"timeout":180,'
-        '"color":"jade|blue|gold|rose|violet","needs_workspace":false}],'
+        '"color":"jade|blue|gold|rose|violet|slate","needs_workspace":false}],'
         '"links":[{"source":"main或房间id","target":"房间id或main","actions":["send","delegate","notice","review","supervise"]}],'
         '"initial_task":{"target":"与main直连的房间id","message":"首条任务指令","criterion":"验收条件"}}\n'
         "硬性规则：\n"
@@ -372,7 +372,7 @@ def compile_plan(raw, req, candidates):
     rel_list = [dict(source=src, target=dst, actions=acts) for (src, dst), acts in rel_map.items()]
     room_by_id = {r["id"]: r for r in rooms}
     for (src, dst), acts in rel_map.items():
-        if src != "main" and dst != "main" and acts:
+        if src != "main" and dst != "main" and "delegate" in acts:
             room_by_id[src]["delegate"] = True
     graph = dict(revision=0, areas=[], rooms=rooms, edges=edges, relations=rel_list,
                  profiles=[], rounds=rounds, seconds=seconds)

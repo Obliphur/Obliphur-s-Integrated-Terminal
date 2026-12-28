@@ -158,13 +158,22 @@ def _speak(participant, prompt, folder, cancel_event, llm_turn=None):
         if "决议" in prompt and "主持" in prompt:
             return f"【离线会议决议】{participant['name']}综合各方观点，建议先锁定验收边界、分步交付并安排独立审查。"
         return f"{participant['name']}（离线发言）：已审阅议题与前序纪要，建议保持低耦合方案并补全边界校验。"
+    from . import protocol
     from .engine import turn
     chat = dict(provider=participant["provider"], model=participant["model"],
                 agent=False, history=[], memory=participant["memory"])
     ctx = dict(bridge=False, tools={}, profile=participant["cfg"], policy="always",
                notes="", info={}, cancel=cancel_event, timeout=120)
     raw, _, _ = turn(chat, prompt, folder / "empty", ctx)
-    return str(raw).strip()[:8000]
+    text = str(raw).strip()
+    try:
+        parsed = protocol.parse(text, "always", prompt)
+        unwrapped = parsed.get("reply") or parsed.get("result") or parsed.get("confirm")
+        if isinstance(unwrapped, str) and unwrapped.strip():
+            text = unwrapped.strip()
+    except Exception:
+        pass
+    return text[:8000]
 
 
 def run(desk, store, meeting_id, spec, cancel_event, stop_event, *, llm_turn=None):

@@ -199,6 +199,10 @@ def _parse_update_json(raw, scopes):
         if isinstance(val, str):
             out[sc] = val.strip()[-MAX_LEN:]
     if not out:
+        for wrap_key in ("reply", "result"):
+            inner = data.get(wrap_key)
+            if isinstance(inner, str) and inner.strip() and inner.strip() != text:
+                return _parse_update_json(inner, scopes)
         raise ValueError("记忆整理未返回目标记忆字段")
     return out
 
@@ -303,7 +307,7 @@ def run_update(desk, store, graph, catalog, room_id, *, force_scopes=None, llm_t
                         agent=False, history=[], memory=engine_cfg["memory"])
             ctx = dict(bridge=False, tools={}, profile=engine_cfg["cfg"], policy="always",
                        notes="", info={}, cancel=threading.Event(), timeout=120)
-            raw, _, _ = turn(chat, prompt, desk.folder, ctx)
+            raw, _, _ = turn(chat, prompt, desk.folder / "empty", ctx)
         parsed = _parse_update_json(raw, scopes)
         save_kwargs = {"migrated": True}
         if "work" in parsed:

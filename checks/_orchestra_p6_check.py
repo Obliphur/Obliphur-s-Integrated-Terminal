@@ -182,7 +182,7 @@ def check_branches_and_metrics(root):
         mid = hub.request(dict(op="start_meeting", topic="复盘", participants=["pm", "dev"], rounds=1))["id"]
         wait_meeting(hub, mid, "已完成")
 
-        # 表现评价统计验证
+        # 表现评价统计验证（且 0 耗时记录不泄漏 _dur_sum / _dur_cnt 内部键）
         rep = hub.request(dict(op="metrics"))
         ov = rep["overview"]
         assert ov["tasks_total"] == 3 and ov["tasks_completed"] == 3 and ov["tasks_failed"] == 0
@@ -191,6 +191,15 @@ def check_branches_and_metrics(root):
         assert any(p["id"] == "demo" and p["completed"] >= 2 for p in rep["profiles"])
         assert any(p["id"] == "alt_p" and p["completed"] >= 1 for p in rep["profiles"])
         assert any(r["id"] == "pm" and r["meetings"] == 1 for r in rep["rooms"])
+        for row in list(rep["profiles"]) + list(rep["rooms"]):
+            assert "_dur_sum" not in row and "_dur_cnt" not in row, row
+        # 验证 meetings._speak 解包外层协议 JSON {"reply": "..."}
+        import threading
+        from orchestra import meetings
+        with patch("orchestra.engine.turn", return_value=('{"reply":"简洁的圆桌观点"}', "", "API")):
+            spoken = meetings._speak(dict(provider="api", model="mock", memory="", cfg={}, name="参会室"),
+                                     "请发言", root / "branch", threading.Event())
+        assert spoken == "简洁的圆桌观点", spoken
         print("P6: metrics aggregation OK")
     finally:
         hub.close()

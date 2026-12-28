@@ -174,14 +174,29 @@ def check_remember_tool_and_schedule(root):
             assert eff2["persona"] == "回答末尾习惯带一个简短总结", eff2
             assert "work" in captured_prompt[0]
 
-            # 6) 模型返回损坏 JSON 时报错但不破坏现有记忆
+            # 6) 协议外层 {"reply": "..."} 自动解包 & turn cwd 指向 empty 子目录
+            wrapped_raw = json.dumps({"reply": json.dumps({"work": "已解包的外层协议工作记忆"}, ensure_ascii=False)}, ensure_ascii=False)
+            assert memories._parse_update_json(wrapped_raw, ["work"]) == {"work": "已解包的外层协议工作记忆"}
+            seen_dirs = []
+            def capture_turn(chat, prompt, folder, ctx):
+                seen_dirs.append(Path(folder).name)
+                return wrapped_raw, "ms2", "mock"
+            memories.schedule(desk.tasks, "two", tid, "验证 empty 目录与解包", delay_seconds=0, now=time.time() - 10)
+            with patch("orchestra.engine.turn", capture_turn):
+                hub.tick()
+                ok_job = wait_memory_done(desk, "two")
+                assert ok_job["status"] == "已完成", ok_job
+            assert seen_dirs == ["empty"], seen_dirs
+            assert memories.effective(desk, g["rooms"][2])["work"] == "已解包的外层协议工作记忆"
+
+            # 7) 模型返回损坏 JSON 时报错但不破坏现有记忆
             memories.schedule(desk.tasks, "two", tid, "触发坏 JSON", delay_seconds=0, now=time.time() - 10)
             with patch("orchestra.engine.turn", lambda *a, **k: ("not-json", "x", "mock")):
                 hub.tick()
                 bad_job = wait_memory_done(desk, "two")
                 assert bad_job["status"] == "失败", bad_job
             eff3 = memories.effective(desk, g["rooms"][2])
-            assert eff3["work"] == "工作记忆已整理：UTF-8 + 默认归类规范", eff3
+            assert eff3["work"] == "已解包的外层协议工作记忆", eff3
 
             # 7) 取消排程与时间线检查
             memories.schedule(desk.tasks, "two", tid, "待取消记录", delay_seconds=240)

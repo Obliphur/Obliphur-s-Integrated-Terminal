@@ -62,21 +62,22 @@ def run(args, provider, cwd, prompt, timeout, ctx):
                         kind = item.get("type")
                         if native and kind in ("command_execution", "file_change"):
                             # 不收集命令、标准输出或差异内容，只报告操作类型。
-                            if kind == "command_execution" and event.get("type") == "item.started":
-                                ctx["log"]("原生 · 执行命令")
-                            elif kind == "file_change" and event.get("type") == "item.completed":
-                                ctx["log"]("原生 · 文件变更")
+                            if ctx.get("log"):
+                                if kind == "command_execution" and event.get("type") == "item.started":
+                                    ctx["log"]("原生 · 执行命令")
+                                elif kind == "file_change" and event.get("type") == "item.completed":
+                                    ctx["log"]("原生 · 文件变更")
                             continue
                         out.append(line)
-                        if event.get("type") in ("response.output_text.delta", "agent_message_delta"):
+                        if event.get("type") in ("response.output_text.delta", "agent_message_delta") and ctx.get("delta"):
                             ctx["delta"](event.get("delta", ""))
-                        if event.get("type") == "item.started" and kind == "mcp_tool_call":
+                        if event.get("type") == "item.started" and kind == "mcp_tool_call" and ctx.get("log"):
                             ctx["log"]("工具 · " + str(item.get("tool", "")))
                     elif event.get("type")=="result":
                         out[:] = [line]
                     elif event.get("type")=="stream_event":
                         delta = event.get("event",{}).get("delta",{})
-                        if delta.get("type")=="text_delta":
+                        if delta.get("type")=="text_delta" and ctx.get("delta"):
                             ctx["delta"](delta.get("text", ""))
                 except (ValueError, AttributeError, KeyError):
                     continue

@@ -116,9 +116,8 @@ def diff_scope(tree, graph, version):
         oa, na = old_rels.get(key, ()), new_rels.get(key, ())
         if oa != na:
             result["edge_changes"].append(f"权限变化 {key[0]}→{key[1]}：{list(oa)} → {list(na)}")
-            if set(na) - set(oa) & {"supervise", "delegate"}:
-                if "supervise" in (set(na) - set(oa)) or "delegate" in (set(na) - set(oa)):
-                    result["escalated"] = True
+            if (set(na) - set(oa)) & {"supervise", "delegate"}:
+                result["escalated"] = True
     if result["edge_changes"]:
         result["summary"].extend(result["edge_changes"][:8])
     return result
@@ -264,7 +263,7 @@ def add_room_to_graph(graph, req, *, allowed_profiles=None, room_id=""):
                 require(ref in allowed_profiles, f"配置不存在或未授权：{ref}")
     memory = str(req.get("memory", "") or "").strip()[:1000]
     color = str(req.get("color", "blue") or "blue")
-    if color not in ("jade", "blue", "gold", "rose", "violet"):
+    if color not in board.THEMES:
         color = "blue"
     context = str(req.get("context", "separate") or "separate").strip()
     if context not in ("separate", "shared", "task", "none"):
@@ -303,7 +302,7 @@ def add_room_to_graph(graph, req, *, allowed_profiles=None, room_id=""):
     next_g.setdefault("relations", [])
     next_g["relations"].append(dict(source=parent_id, target=rid, actions=cleaned))
     next_g["relations"].append(dict(source=rid, target=parent_id, actions=["send", "notice"]))
-    if parent_id != "main" and cleaned:
+    if parent_id != "main" and "delegate" in cleaned:
         parent_room["delegate"] = True
     board.validate(next_g)
     require(areas.access(next_g) == before_access, "动态增派不得扩大现有文件目录授权")

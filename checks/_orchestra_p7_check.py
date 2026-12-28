@@ -171,6 +171,15 @@ def check_audit_and_regressions(root):
     finally:
         hub.close()
 
+    # 1.5 验证 add_room_to_graph 纯 review 不静默开启上级 delegate，且支持 color="slate"
+    from orchestra import board, org_adjust
+    base_g = board.initial()
+    base_g["rooms"][1]["delegate"] = False
+    added_g, new_rid = org_adjust.add_room_to_graph(
+        base_g, dict(name="独立复核", parent_room="one", actions=["send", "review"], color="slate"))
+    assert next(r for r in added_g["rooms"] if r["id"] == "one")["delegate"] is False
+    assert next(r for r in added_g["rooms"] if r["id"] == new_rid)["color"] == "slate"
+
     # 2. desktop.document() 单页 HTML 完整性
     html = desktop.document("tok123", {"k": "v"})
     assert 'nonce="tok123"' in html and html.count("<script ") == html.count("</script>")
