@@ -158,6 +158,23 @@ class Catalog:
                 models = ai.list_models(profile)
             else:
                 ai.check_profile(profile)
+                if profile.get('preset') in CLI:
+                    from .engine import turn, preflight
+                    import tempstore
+                    import shutil
+                    provider=CLI[profile['preset']]
+                    exe=preflight(provider,profile)
+                    model=profile.get('model','')
+                    chat=dict(provider=provider,model='' if model in ('订阅模型','auto','subscription') else model,
+                              agent=False,history=[],memory='')
+                    folder=Path(tempstore.mkdtemp('misc',prefix='orchestra-probe-'))
+                    try:
+                        reply,_,_=turn(chat,'仅回复 OK，不调用工具。',folder,
+                                       dict(profile=profile,bridge=False,timeout=40,authorized_cli=exe))
+                    finally:
+                        shutil.rmtree(folder,ignore_errors=True)
+                    require(reply.strip(),'客户端返回空内容')
+                    return dict(ok=True,detail=exe+' · '+('文字对话' if provider=='agy' else 'MCP 可配置'+(' · 支持图片' if provider=='codex' else '')))
                 reply = ai.chat(profile, "仅回复 OK。", "连接测试", timeout=40)
         except ai.AIError as exc:
             # 上游报错正文可能含密钥或其它私密字段，不回传网页。
@@ -167,6 +184,12 @@ class Catalog:
                       "format": "无法读取模型列表，可手动输入模型名" if op == "models" else "响应格式不匹配，请检查协议",
                       "http": "服务商拒绝请求，请检查接口地址、协议及模型"}.get(exc.kind)
             raise ValueError(detail or "客户端或服务商返回错误，请检查登录状态和模型配置") from exc
+        except ValueError as exc:
+            if profile.get('preset') in CLI:
+                from .runtime import _classify_error
+                kind,reason=_classify_error(exc,CLI[profile['preset']])
+                raise ValueError(reason if kind!='network' else '客户端调用失败，请检查登录状态、参数及模型') from exc
+            raise ValueError('连接失败，请检查接口配置') from exc
         except Exception as exc:
             raise ValueError("连接失败，请检查客户端、接口和模型配置") from exc
         if op == "models":

@@ -150,6 +150,7 @@ def rebind(tree, graph, version, *, reassign_to="", reason=""):
     diff = diff_scope(tree, graph, version)
     # 无论是否变更，重绑定一律作废旧授权令牌，防止绕过审批
     had_approval = bool(tree.pop("approval", None))
+    had_approval = bool(tree.pop("cli_grants", None)) or had_approval
     cur = tasks.current(tree)
     tl = []
     notes = []

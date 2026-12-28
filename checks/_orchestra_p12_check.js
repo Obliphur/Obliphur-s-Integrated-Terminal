@@ -47,7 +47,7 @@ async function dispatch(route) {
     );
     return route.fulfill({status: 200, contentType: 'text/html; charset=utf-8', body: raw});
   }
-  if (!['office.css','office.js','spaces.js','board.css','board.js','areas.js','reader.js','studio.js','resources.js','files.js','files.css','knowledge.js','advisor.js'].includes(file)) return route.abort();
+  if (!['task_center.js','office.css','office.js','spaces.js','board.css','board.js','areas.js','reader.js','studio.js','resources.js','files.js','files.css','knowledge.js','advisor.js'].includes(file)) return route.abort();
   return route.fulfill({path:'orchestra/'+file});
 }
 async function profileProbes(page) {
@@ -107,6 +107,12 @@ async function interactions(page) {
   await escape();
   await page.click('[data-id=one] .more');
   await click('员工属性');
+  await page.click('#secTools summary');
+  await page.selectOption('#toolPlan','custom');
+  await page.waitForSelector('#toolPick input');
+  await page.locator('#toolPick input').first().check();
+  assert.equal(await page.evaluate(()=>roomValues().tool_allow.length),1);
+  await page.click('#secTools summary');
   await page.selectOption('#mode','chat');
   await page.click('#secExec summary');
   assert.equal(await page.isVisible('#level'), false);
@@ -196,6 +202,12 @@ async function interactions(page) {
   await page.click('#jobRows summary');
   await page.click('#jobRows .taskTitle');
   await click('‹ 任务列表');
+  await click('清空已结束');
+  await page.locator('.modalPrompt').getByText('确认',{exact:true}).click();
+  await page.waitForSelector('#jobRows summary',{state:'detached'});
+  await page.click('#jobControls summary');
+  await page.locator('#jobControls button').filter({hasText:'恢复'}).first().click();
+  await page.waitForSelector('#jobRows summary');
   // 切换页面后才返回旧请求，确定性复现串页，避免依赖机器速度。
   await page.evaluate(() => {
     const real = api;

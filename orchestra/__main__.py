@@ -213,6 +213,7 @@ class Handler(BaseHTTPRequestHandler):
             "/": ("office.html", "text/html"),
             "/office.css": ("office.css", "text/css"),
             "/spaces.js": ("spaces.js", "text/javascript"),
+            "/task_center.js": ("task_center.js", "text/javascript"),
             "/office.js": ("office.js", "text/javascript"),
             "/workflow": ("index.html", "text/html"),
             "/board.css": ("board.css", "text/css"),

@@ -219,6 +219,7 @@ function applyPayload(data) {
   }
 
   $('canvasTitle').textContent = appState.canvasName;
+  $('attentionBtn').textContent = appState.attention ? '待处理 ' + appState.attention : '任务';
   const badge = $('inboxBadge');
   badge.textContent = String(appState.unread);
   badge.hidden = appState.unread <= 0;
@@ -714,21 +715,73 @@ async function openToolDialog(actionKey, focus) {
   }
 
   if (actionKey === 'open_tasks') {
-    const res = await api('jobs', { revision: -1 });
-    const rows = res.jobs || [];
-    showDialog('任务中心', (body, dlg) => {
-      const bar = el('div', '', 'bar');
-      bar.append(button('打开工作台管理', () => { dlg.close(); openWorkflowWindow(); }, 'primary'));
+    const canvas=appState.canvas;
+    const {jobs:rows,before}=await api('jobs',{view:'summary'});
+    if(canvas!==appState.canvas)return;
+    const refresh=async()=>{
+      if(canvas!==appState.canvas)return;
+      await refreshOffice(true);
+      if(canvas===appState.canvas&&$('officeDialog').open)await openToolDialog('open_tasks')
+    };
+    const confirmAction=msg=>new Promise(resolve=>{
+      const d=document.createElement('dialog');
+      d.append(el('p',msg),button('取消',()=>d.close()),button('确认',()=>d.close('yes'),'danger'));
+      d.onclose=()=>{resolve(d.returnValue==='yes');d.remove()};
+      document.body.append(d);d.showModal()
+    });
+    async function details(id){
+      const {state:j}=await api('task_detail',{id,canvas});
+      if(canvas!==appState.canvas)return;
+      showDialog(j.title||'任务详情',(body,dlg)=>{
+        const act=async(op,args={})=>{await api(op,{canvas,id,rev:j.rev,...args});await refresh()};
+        body.append(button('返回任务',refresh),el('strong',j.status));
+        if(j.approval){
+          body.append(el('h3',j.approval.title),el('pre',j.approval.detail),
+            button('仅允许此次',()=>act('approve',{approval:j.approval.id,accept:true}),'primary'),
+            button('拒绝并取消任务',()=>act('approve',{approval:j.approval.id,accept:false}),'danger'));
+          if(j.approval.scope)body.append(button('本任务允许该员工使用此客户端',()=>act('approve',{approval:j.approval.id,accept:true,task_scope:true})));
+        }else if(j.status==='待确认'){
+          const input=el('textarea','');input.maxLength=24000;
+          body.append(el('p',j.question),input,button('答复并继续',()=>act('respond',{message:input.value.trim()}),'primary'))
+        }
+        if(['失败','已中断','冷却重试中'].includes(j.status)&&!j.uncertain){
+          body.append(button('重试',()=>act('retry'),'primary'))
+        }
+        if(j.status==='预算挂起'){
+          const tokens=el('input',''),cost=el('input','');
+          tokens.type=cost.type='number';tokens.min=cost.min='0';cost.step='any';
+          tokens.value=j.budget_tokens;cost.value=j.budget_cost;
+          body.append(el('span','Token 上限（0 不限）'),tokens,el('span','费用上限（美元，0 不限）'),cost,
+            button('更新预算并继续',async()=>{
+              if(!tokens.value||!cost.value||!tokens.checkValidity()||!cost.checkValidity())return notify('请输入有效的预算上限');
+              if(await confirmAction('按新预算继续此任务？'))await act('resume_budget',{budget_tokens:Number(tokens.value),budget_cost:Number(cost.value)})
+            },'primary'))
+        }
+        if(j.error||j.result)body.append(el('pre',j.error||j.result));
+        if(!j.finished&&!j.approval)body.append(button('取消任务',async()=>{if(await confirmAction('取消整个任务？'))await act('cancel')},'danger'));
+        body.append(button('打开工作台管理',()=>{dlg.close();openWorkflowWindow()}))
+      })
+    }
+    showDialog('任务中心',(body,dlg)=>{
+      const bar=el('div','','bar');
+      bar.append(button('临时会议',()=>openToolDialog('open_meetings')),button('表现评价',()=>openToolDialog('open_metrics')),
+        button('刷新',refresh),button('打开工作台管理',()=>{dlg.close();openWorkflowWindow()},'primary'));
       body.append(bar);
-      if (!rows.length) {
-        body.append(el('div', '当前画布暂无任务记录', 'empty-state'));
-        return;
-      }
-      for (const j of rows.slice(0, 30)) {
-        const card = el('div', '', 'dlg-card');
-        card.append(el('strong', `${j.status || '未知'} · ${j.target || ''}`), el('div', String(j.question || j.result || j.error || '执行中').slice(0, 240)));
-        body.append(card);
-      }
+      TaskCenter.controls(body,rows,before,refresh,confirmAction,canvas);
+      if(!rows.length)body.append(el('div','当前画布暂无任务记录','empty-state'));
+      ['待处理','运行中','已结束'].forEach((title,i)=>{
+        const group=rows.filter(j=>TaskCenter.group(j)===i).sort((a,b)=>b.created-a.created);
+        if(!group.length)return;
+        const section=el(i===2?'details':'section','');
+        section.append(el(i===2?'summary':'h3',title+' · '+group.length));
+        for(const j of group){
+          const line=el('div','','dlg-row'),target=j.active||j.target;
+          line.append(el('span',(appState.rooms.find(r=>r.id===target)?.name||target)+' · '+j.title),
+            button(j.status,()=>details(j.id),i===0?'primary':''));
+          section.append(line)
+        }
+        body.append(section)
+      })
     });
     return;
   }
@@ -1204,6 +1257,9 @@ $('officeDialog').addEventListener('close', () => {
   $('officeStage').focus();
 });
 
+$('attentionBtn').onclick = async () => {
+  try { await openToolDialog('open_tasks'); } catch (e) { notify(e.message); }
+};
 $('inboxBtn').onclick = () => openToolDialog('open_inbox').catch(e => notify(e.message));
 $('settingsBtn').onclick = () => openSettingsDialog();
 $('fbWorkflow').onclick = () => openWorkflowWindow();

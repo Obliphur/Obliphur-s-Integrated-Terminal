@@ -63,11 +63,11 @@ class Hub:
         g = board.load(desk.folder)
         with desk.tasks.open() as db:
             unread = db.execute("SELECT count(*) FROM inbox WHERE seen=0").fetchone()[0]
-            done_count = db.execute("SELECT count(*) FROM tasks WHERE finished=1").fetchone()[0]
+            done_count = db.execute("SELECT count(*) FROM tasks WHERE finished=1 AND id NOT IN (SELECT id FROM task_archive)").fetchone()[0]
             art_count = db.execute("SELECT count(*) FROM artifacts").fetchone()[0]
         jobs = [dict(self.jobs[k].state if k in self.jobs else v) for k, v in desk.states.items()]
         active_jobs = [j for j in jobs if not j.get("finished")]
-        need_confirm = sum(1 for j in active_jobs if j.get("status") in ("待确认", "等待授权"))
+        need_confirm = sum(1 for j in active_jobs if j.get("status") in ("待确认", "等待授权", "预算挂起", "失败", "已中断"))
         failed_jobs = sum(1 for j in jobs[-12:] if j.get("status") in ("失败", "已中断", "超时"))
         rooms = office_spaces.place(state, self._employees(desk, g))
         for person in rooms:
@@ -167,7 +167,8 @@ class Hub:
         finally:
             with self.lock:
                 if self.jobs.get(job.id) is job:
-                    desk.states[job.id] = job.state
+                    if job.id in desk.states:
+                        desk.states[job.id] = job.state
                     del self.jobs[job.id]
                 self.active_lanes.discard(lane)
                 old = [k for k, v in desk.states.items() if v['finished']]
@@ -209,6 +210,8 @@ class Hub:
         if op=='approve':
             grant=t.get('approval')
             require(grant and grant['id']==req.get('approval'),'授权已失效')
+            if grant.get('scope') and req.get('task_scope') is True:
+                grant=dict(grant,task_scope=True)
             if req.get('accept') is not True:
                 op='cancel'
         if op=='cancel':
@@ -486,6 +489,11 @@ class Hub:
             key = req.get("canvas","default")
             desk = self.desk(key)
             catalog = self.main.catalog
+            if op=='tool_catalog':
+                from . import toolsets
+                options=toolsets.registry(desk.folder)
+                return dict(builtin=toolsets.catalog(),mcp={k:v['description'] for k,v in options.items()},
+                            path=str(desk.folder/'mcp_tools.json'))
             if op=="canvases":
                 return self.index.copy()
             if op=='canvas_meta':
@@ -639,8 +647,57 @@ class Hub:
                 return communications.interject(job, req)
             if op in ('workspace_tree','workspace_preview','file_revisions','file_revision','file_rollback'):
                 return files_flow.request(desk.tasks, board.load(desk.folder), req)
+            if op == 'archived_tasks':
+                return desk.tasks.archived(req.get('query',''),req.get('offset',0))
+            if op == 'restore_task':
+                ident = req['id']
+                with desk.tasks.open() as db:
+                    require(db.execute('DELETE FROM task_archive WHERE id=?',(ident,)).rowcount, '归档记录已变更')
+                    db.execute('UPDATE tasks SET updated=? WHERE id=?',(time.time(),ident))
+                desk.states[ident] = tasks.public(desk.tasks.load(ident))
+                finished=[k for k,v in desk.states.items() if v['finished']]
+                for old in finished[:-80]:
+                    desk.states.pop(old,None)
+                return {}
+            if op == 'archive_tasks':
+                before = min(float(req['before']),time.time())
+                ids = desk.tasks.archive_finished(before)
+                for ident in ids:
+                    desk.states.pop(ident,None)
+                return {}
+            if op in ('cancel_active','discard_failed'):
+                require(req.get('confirmed') is True,'请确认批量操作')
+                changed = []
+                for ident, rev in req['versions'].items():
+                    state = desk.states.get(ident)
+                    if not state or state['finished'] or state['rev']!=rev:
+                        continue
+                    if op=='discard_failed':
+                        if state['status'] not in ('失败','已中断') or state.get('uncertain'):
+                            continue
+                    elif state['status'] not in ('执行中','排队中','冷却重试中'):
+                        continue
+                    self.control(desk,dict(op='cancel',id=ident,rev=rev))
+                    changed.append(ident)
+                if op=='discard_failed':
+                    with desk.tasks.open() as db:
+                        db.executemany('INSERT OR IGNORE INTO task_archive SELECT id,? FROM tasks WHERE id=? AND finished=1',
+                                       [(time.time(),i) for i in changed])
+                    for ident in changed:
+                        desk.states.pop(ident,None)
+                return dict(count=len(changed))
             if op=="jobs":
                 rows = [dict(self.jobs[k].state if k in self.jobs else v) for k,v in desk.states.items()]
+                if req.get('view')=='summary':
+                    return dict(jobs=[tasks.brief(j) for j in rows], before=time.time())
+                if req.get('view')=='updates':
+                    known = req.get('known',{})
+                    ids = [j['id'] for j in rows]
+                    rows = [tasks.poll_row(j) for j in rows
+                            if not j['done'] or known.get(j['id'])!=j['rev']]
+                    graph = board.load(desk.folder)
+                    return dict(ids=ids,jobs=rows,paused=self.main.paused,before=time.time(),
+                                board=graph if graph['revision']!=req.get('revision') else None)
                 if "revision" not in req:
                     return rows
                 graph = board.load(desk.folder)

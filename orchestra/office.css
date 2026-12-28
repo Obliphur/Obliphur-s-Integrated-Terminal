@@ -253,6 +253,11 @@ dialog#officeDialog::backdrop { background: rgba(6, 10, 16, 0.62); }
   flex-direction: column;
   gap: 12px;
 }
+.dlg-body pre { white-space:pre-wrap; overflow-wrap:anywhere; }
+.dlg-body summary { cursor:pointer; padding:8px 0; }
+.dlg-body section > .dlg-row, .dlg-body details > .dlg-row { margin-top:6px; }
+.dlg-row > span { min-width:0; overflow-wrap:anywhere; }
+.dlg-row > button { flex-shrink:0; }
 .dlg-row {
   display: flex;
   align-items: center;

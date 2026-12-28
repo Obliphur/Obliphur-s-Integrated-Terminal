@@ -56,6 +56,9 @@ def attachments(files):
 def _classify_error(exc, provider):
     """脱敏分类模型调用异常，绝不泄露密钥或接口地址。"""
     text = str(exc or "").lower()
+    if getattr(exc,'kind','')=='config' or isinstance(exc,(FileNotFoundError,PermissionError)) or any(
+            k in text for k in ('未找到客户端','请使用原生','命令行过长','不支持图片','unknown option','unexpected argument','unknown flag','winerror 193')):
+        return 'config', '请检查客户端配置：'+str(exc)[:240] if provider!='api' else '请检查 API 配置'
     if any(k in text for k in ("429", "rate limit", "too many requests", "quota", "限流")):
         return "rate_limit", "上游限流（429），建议稍后或切换备用"
     if any(k in text for k in ("401", "403", "unauthorized", "invalid api key", "invalid_api_key", "authentication", "鉴权")):
@@ -251,15 +254,24 @@ class Job:
             if not self.finished:
                 self._sync_room_states()
 
-    def approve(self, title, detail):
+    def approve(self, title, detail, *, scope=''):
         self.check()
         with self.tree_lock:
-            if self.grant and self.grant['title'] == title and self.grant['detail'] == detail:
+            if scope and scope in self.t.get('cli_grants',[]):
+                self.t['effect'] = title
+                self.save()
+                return True
+            if (self.grant and self.grant['title'] == title and self.grant['detail'] == detail
+                    and self.grant.get('scope','')==scope):
+                if scope and self.grant.get('task_scope'):
+                    self.t.setdefault('cli_grants',[]).append(scope)
                 self.grant = None
                 self.t['effect'] = title
                 self.save()
                 return True
         approval = dict(id=tasks.uid(), title=title, detail=detail)
+        if scope:
+            approval['scope']=scope
         if self._in_branch():
             raise BranchWait('等待授权', approval=approval)
         with self.tree_lock:
@@ -878,11 +890,14 @@ class Job:
                 self.check()
                 e = failure.__cause__
                 err_kind, safe_msg = failure.kind, str(failure)
+                if err_kind in ('config','auth'):
+                    raise failure
                 missing = any(s in str(e).lower() for s in ('session not found', 'no conversation found', 'no rollout found', 'session does not exist', '会话已失效'))
                 if missing and local.get('sid') and not tree.get('effect') and not n.get('rebuilt') and _under_limit(tree):
                     with self.tree_lock:
                         n['rebuilt'] = True
                     local.pop('sid', None)
+                    ctx.get('store',{}).clear()
                     self.log('原会话失效 · 从历史重建')
                     return self.call(n, local, message, ctx, 0, chat=chat, allow_cooldown=allow_cooldown)
                 if (err_kind == 'context_limit' and chat is not None and room.get('auto_compact', True)
@@ -892,6 +907,7 @@ class Job:
                         n['steps'], _ = _compact_steps(n['steps'], threshold=0, keep=3)
                     _compact_chat_history(chat, force=True)
                     chat.pop('sid', None)
+                    ctx.get('store',{}).clear()
                     local.pop('sid', None)
                     local['history'] = chat['history'][chat.get('cut', 0):]
                     local['memory'] = (chat.get('memory', '') + '\n' + chat.get('summary', '')).strip()
@@ -1107,6 +1123,14 @@ class Job:
             tools.pop('dispatch_parallel', None)
         if not grants or (len(grants) < 2 and not room.get('delegate')):
             tools.pop('dispatch_plan', None)
+        from . import toolsets
+        tools = toolsets.select(room,tools)
+        if not self.t['scheduled'] and room.get('mcp_tools') and room.get('mode','controlled')=='controlled' and room.get('tool_plan','auto') in ('auto','custom','dev'):
+            available=toolsets.registry(self.desk.folder)
+            for key in room['mcp_tools']:
+                if key in available:
+                    tools['mcp_'+key]='arguments: '+available[key]['description']
+        n['tool_names']=sorted(tools)
         return connected, grants, tools
 
     def _resolve_target(self, raw_target, connected, grants, action=None):
@@ -1201,6 +1225,16 @@ class Job:
             self.desk.notes(target, note, scope=scope)
             memories.sync_room(self.desk, room)
             return f'已记录到{label}', None
+        if name.startswith('mcp_'):
+            from . import toolsets
+            key=name[4:]
+            require(key in room.get('mcp_tools',[]) and not self.t['scheduled'],'未授权 MCP 工具')
+            spec=toolsets.registry(self.desk.folder)[key]
+            payload=json.loads(args.get('arguments','{}'))
+            require(isinstance(payload,dict),'MCP 参数须为 JSON 对象')
+            detail=toolsets.describe(spec,payload)
+            self.approve('允许调用外部 MCP · '+key+'？',detail)
+            return toolsets.invoke(spec,payload,self.cancel,min(60,self.deadline-time.monotonic())),None
         if name in bridge.TOOLS:
             return bridge.query(name), None
         if room['level'] == areas.FULL_ACCESS and name in ('write_file', 'run_test', 'run_program'):
@@ -1221,7 +1255,7 @@ class Job:
             room = dict(room, level=0, mounts=[], agent=False)
         connected, grants, tools = self._refresh_links(target, n, room)
         ctx = dict(cancel=self.cancel, log=self.log, policy=policy, images=images if not n.get('images_sent') else [],
-                   bridge=room.get('bridge', True),
+                   bridge='courses' in tools or 'progress' in tools, tool_protocol=room.get('tool_protocol','auto'),
                    notes=memories.format_for_prompt(self.desk, room, n['message'] + ' ' + self.t['criterion'],
                                                     graph=self.graph, task_id=self.id, budget_tokens=900),
                    tools=tools, store=chat.setdefault('store', {}),
@@ -1255,17 +1289,25 @@ class Job:
                             # 释放当前会话锁，下一步用备用配置独立的会话键重入。
                             return None, ''
                         require(_under_limit(self.t), '达到任务调用次数上限')
+                if not replay and (mode=='native' or chat['provider']=='agy'):
+                    if mode=='native':
+                        from . import agent_mode
+                        agent_mode.validate(chat['provider'])
+                    from .engine import preflight
+                    exe = preflight(chat['provider'],ctx.get('profile',{}),ctx.get('images'))
+                    scope = hashlib.sha256(json.dumps([self.id,target,n['profile'],chat['provider'],exe,mode]).encode()).hexdigest()
                 if not replay and mode == 'native':
-                    from . import agent_mode
-                    agent_mode.validate(chat['provider'])
                     require(not self.t['scheduled'], '定时任务禁止原生模式')
+                    ctx['profile']=dict(ctx.get('profile',{}), command=exe)
                     path = agent_mode.directory(self.desk.folder, self.id, target)
                     n['directory'] = ctx['native_dir'] = str(path)
-                    self.approve('允许本轮原生 Agent · ' + room['name'] + '？',
-                                 '客户端：' + chat['provider'] + '\n独立工作目录：' + str(path) + '\n允许客户端在其自身权限内运行命令和读写文件。独立目录不等于系统沙箱，操作无法自动撤销。')
+                    self.approve('允许原生 Agent · ' + room['name'] + '？',
+                                 '客户端：' + exe + '\n独立工作目录：' + str(path) + '\n允许客户端在其自身权限内运行命令和读写文件。独立目录不等于系统沙箱，操作无法自动撤销。', scope=scope)
                 elif not replay and chat['provider'] == 'agy':
                     require(not self.t['scheduled'], '禁止定时调用 Antigravity')
-                    self.approve('允许本轮调用 Antigravity？', '该客户端使用本机自身的工具权限，Orchestra 无法强制实施其沙箱。')
+                    self.approve('允许调用 Antigravity · '+room['name']+'？',
+                                 '客户端：'+exe+'\n客户端使用本机权限，Orchestra 无法限制其文件与命令操作。',scope=scope)
+                    ctx['authorized_cli']=exe
                 chunks = []
                 def delta(text, *args):
                     if policy != 'silent' and isinstance(text, str) and not self.cancel.is_set() and not self.desk.paused and not self._in_branch():
@@ -1286,6 +1328,10 @@ class Job:
                     raw, sid, status = n.pop('budget_reply')
                 else:
                     raw, sid, status = self.call(n, local, message, ctx, retries, chat=chat)
+                    if chat['provider']=='api':
+                        n['transport']='原生函数调用' if tools and not ctx.get('json_fallback') and ctx['tool_protocol']!='json' else 'JSON 文本'
+                    else:
+                        n['transport']=chat['provider']+' · '+status
                     with self.tree_lock:
                         if metering.exceeded(self.t) and self.t['budget_policy'] == 'pause':
                             # 同批兄弟节点也可能在本次计量后触发预算保护。
@@ -1441,7 +1487,6 @@ class Job:
                 self.save()
                 continue
             if name == 'create_room':
-                import hashlib
                 valid_ids = {p['id'] for p in self._available_profiles()}
                 req_args = dict(args, parent_room=target)
                 stable_rid = 'dyn_' + hashlib.sha256(f"{self.id}:{n['id']}:{str(args.get('name','')).strip()}".encode()).hexdigest()[:8]

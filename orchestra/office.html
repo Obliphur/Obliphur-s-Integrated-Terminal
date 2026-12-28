@@ -17,6 +17,7 @@
   </div>
   <div class="bar-right">
     <span id="clockPill" class="clock-pill" aria-label="当前时间">--:--</span>
+    <button id="attentionBtn" type="button">任务</button>
     <button id="monitorBtn" type="button">房间监控</button>
     <button id="inboxBtn" type="button">收件箱<span id="inboxBadge" class="badge" hidden>0</span></button>
     <button id="settingsBtn" type="button" title="设置" aria-label="设置">⚙</button>
@@ -40,6 +41,7 @@
 <div id="contextMenu" class="ctx-menu" hidden role="menu"></div>
 <dialog id="officeDialog" aria-modal="true"></dialog>
 
+<script defer src="/task_center.js"></script>
 <script defer src="/office.js"></script>
 <script defer src="/spaces.js"></script>
 </body>

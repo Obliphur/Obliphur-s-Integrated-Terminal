@@ -48,7 +48,7 @@ async function dispatch(route) {
     );
     return route.fulfill({status: 200, contentType: 'text/html; charset=utf-8', body: raw});
   }
-  if (!['office.css', 'office.js', 'spaces.js', 'board.css', 'board.js', 'areas.js', 'reader.js', 'studio.js', 'resources.js', 'files.js', 'files.css', 'knowledge.js', 'advisor.js'].includes(file)) return route.abort();
+  if (!['task_center.js','office.css', 'office.js', 'spaces.js', 'board.css', 'board.js', 'areas.js', 'reader.js', 'studio.js', 'resources.js', 'files.js', 'files.css', 'knowledge.js', 'advisor.js'].includes(file)) return route.abort();
   return route.fulfill({path: 'orchestra/' + file});
 }
 
