@@ -99,6 +99,7 @@ _PS_CLI_BRIDGE = (
     "$psi.FileName=$env:OIT_CLI_EXE;"
     "$psi.Arguments=$env:OIT_CLI_ARGS;"
     "$psi.UseShellExecute=$false;"
+    "$psi.CreateNoWindow=$true;"
     "if($env:OIT_CLI_CWD){$psi.WorkingDirectory=$env:OIT_CLI_CWD};"
     "$pr=[System.Diagnostics.Process]::Start($psi);"
     "$pr.WaitForExit();"
@@ -211,6 +212,9 @@ def _where_windows(command: str, search_path: str) -> str:
 
 def _run_cli(args: list[str], **run_kwargs):
     """执行本地 CLI；在 Store Python 触发 WinError 649 时经 PowerShell ProcessStartInfo 桥接。"""
+    if os.name == "nt":
+        run_kwargs = dict(run_kwargs)
+        run_kwargs.setdefault("creationflags", getattr(subprocess, "CREATE_NO_WINDOW", 0))
     try:
         return subprocess.run(args, **run_kwargs)
     except OSError as exc:
@@ -227,6 +231,8 @@ def _run_cli(args: list[str], **run_kwargs):
         ps_kwargs = dict(run_kwargs)
         ps_kwargs["env"] = env
         ps_kwargs.pop("cwd", None)
+        if os.name == "nt":
+            ps_kwargs.setdefault("creationflags", getattr(subprocess, "CREATE_NO_WINDOW", 0))
         return subprocess.run(
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", _PS_CLI_BRIDGE],
             **ps_kwargs,

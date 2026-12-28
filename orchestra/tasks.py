@@ -49,7 +49,14 @@ def current(tree):
 def public(tree):
     n = current(tree)
     first = tree['nodes'][0]
+    active_rooms = []
+    for node_item in tree['nodes']:
+        if node_item.get('state') == '执行中' and node_item.get('target') not in active_rooms:
+            active_rooms.append(node_item['target'])
+    if not active_rooms:
+        active_rooms = [n['target']]
     return dict(id=tree['id'], rev=tree['rev'], target=first['target'], source=first['source'], active=n['target'],
+                active_rooms=active_rooms, resume_at=tree.get('resume_at', 0),
                 status=tree['status'], task=tree['task'], title=first['message'][:100], events=tree['events'][-50:],
                 error=tree['error'], confirmation=bool(tree['question']), question=tree['question'],
                 approval=tree.get('approval'), calls=tree['calls'], runs=tree['runs'], limit=tree['limit'],
@@ -121,6 +128,10 @@ class Store:
             CREATE INDEX IF NOT EXISTS timeline_room ON timeline(room,stamp);
             CREATE INDEX IF NOT EXISTS meeting_time ON meetings(updated DESC);
             ''')
+            cols = {r[1] for r in db.execute('PRAGMA table_info(turns)').fetchall()}
+            for col in ('duration_ms', 'in_chars', 'out_chars'):
+                if col not in cols:
+                    db.execute(f'ALTER TABLE turns ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0')
 
     @contextmanager
     def open(self):
@@ -131,7 +142,7 @@ class Store:
         finally:
             db.close()
 
-    def save(self, tree, *, start=False, end=False, turn='', turn_node=None, mail=None, clear=False, timeline=None):
+    def save(self, tree, *, start=False, end=False, turn='', turn_node=None, turn_stats=None, mail=None, clear=False, timeline=None):
         now = time.time()
         rev = tree['rev']+1
         ident = tree['id']
@@ -146,7 +157,9 @@ class Store:
             if start:
                 db.execute('INSERT INTO runs VALUES(?,?,?,NULL,?)',(tree['run'],ident,now,'执行中'))
             if turn:
-                db.execute('INSERT INTO turns VALUES(?,?,?,?)',(tree['run'],turn_node or tree['current'],turn,now))
+                dur, inc, outc = turn_stats if turn_stats else (0, 0, 0)
+                db.execute('INSERT INTO turns(run,node,provider,stamp,duration_ms,in_chars,out_chars) VALUES(?,?,?,?,?,?,?)',
+                           (tree['run'],turn_node or tree['current'],turn,now,int(dur),int(inc),int(outc)))
             if end:
                 db.execute('UPDATE runs SET ended=?, status=? WHERE task=? AND ended IS NULL',(now,tree['status'],ident))
             if clear:
@@ -172,6 +185,18 @@ class Store:
             rows = db.execute('''SELECT snapshot FROM tasks WHERE finished=0 OR id IN
                 (SELECT id FROM tasks WHERE finished=1 ORDER BY updated DESC LIMIT 80) ORDER BY updated''').fetchall()
         return [json.loads(row[0]) for row in rows]
+
+    def due_cooldowns(self, now=None):
+        stamp = time.time() if now is None else now
+        out = []
+        with self.open() as db:
+            rows = db.execute('SELECT snapshot FROM tasks WHERE finished=0').fetchall()
+        for (snap,) in rows:
+            t = json.loads(snap)
+            ra = t.get('resume_at') or 0
+            if t.get('status') == '冷却重试中' and ra and ra <= stamp:
+                out.append(t)
+        return out
 
     def restore(self):
         states = {}

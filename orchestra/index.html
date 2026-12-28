@@ -48,13 +48,17 @@
 <label><input type="checkbox" id="delegate">允许自主委托和发送资料</label>
 <label><input type="checkbox" id="accept">接收其他房间的消息</label>
 <label><input type="checkbox" id="bridge">允许查询 OIT 课程和进度</label>
+<label><input type="checkbox" id="autoCompact" checked>自动压缩长上下文</label>
 <label>长期记忆<textarea id="notes" maxlength="8000"></textarea></label>
 <div id="remembered"></div></details>
 <details><summary>工作区与权限</summary>
 <label>权限<select id="level"><option value="inherit">跟随工作区 · 区内只读</option><option value="0">L0 · 禁用文件访问</option><option value="1">L1 · 读取工作区</option><option value="2">L2 · 审批后写入</option><option value="3">L3 · 审批后运行自检</option><option value="4">L4 · 申请额外权限</option></select></label>
 <div id="roomMounts"></div>
 <label>超时（秒）<input type="number" min="10" max="1800" id="timeout"></label>
-<label>重试次数<input type="number" min="0" max="3" id="retries"></label></details>
+<label>重试次数<input type="number" min="0" max="10" id="retries"></label>
+<label><input type="checkbox" id="cooldownReset" checked>启用间歇重置（连续重试失败后间隔再试）</label>
+<label>间歇等待（分钟）<input type="number" min="1" max="120" id="cooldownMinutes"></label>
+<label>间歇重置轮数<input type="number" min="0" max="10" id="cooldownCycles"></label></details>
 <label>房间指令<textarea id="memory" maxlength="1000" rows="4"></textarea></label>
 <label>标识颜色<select id="color"><option value="jade">松绿</option><option value="blue">海蓝</option><option value="gold">琥珀</option><option value="rose">玫瑰</option><option value="violet">紫藤</option></select></label>
 <div class="bar"><div><button type="button" id="manage">配置管理</button><button type="button" id="syncRoom">同步配置</button></div><button class="primary">保存属性</button></div>

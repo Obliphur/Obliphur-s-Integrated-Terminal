@@ -15,8 +15,13 @@ function roomSettings(r){
   const label=el('label','来自 '+other.name),s=el('select','');s.dataset.source=other.id;
   s.append(...options({'':'继承房间策略',...policies},r.overrides?.[other.id]||''));label.append(s);$('overrides').append(label)
  }
- for(const [k,v] of Object.entries({context:'separate',notes:'',timeout:180,retries:0}))$(k).value=r[k]??v;
+ for(const [k,v] of Object.entries({context:'separate',notes:'',timeout:180,retries:0,cooldownMinutes:5,cooldownCycles:2})){
+  const field=k==='cooldownMinutes'?'cooldown_minutes':k==='cooldownCycles'?'cooldown_cycles':k;
+  $(k).value=r[field]??v
+ }
  for(const k of ['delegate','accept','bridge'])$(k).checked=r[k]??(k!=='delegate');
+ $('autoCompact').checked=r.auto_compact??true;
+ $('cooldownReset').checked=r.cooldown_reset??true;
  $('level').value=r.deny_files?'0':String(r.level||(r.agent?1:'inherit'));
  const showMode=()=>{
   const locked=value('mode')!=='controlled';
@@ -34,6 +39,10 @@ function roomValues(){
  const attrs={overrides:{},mode:value('mode'),backup:value('backup')};
  for(const k of ['policy','context','notes'])attrs[k]=value(k);
  for(const k of ['timeout','retries'])attrs[k]=Number(value(k));
+ attrs.cooldown_minutes=Number(value('cooldownMinutes'))||5;
+ attrs.cooldown_cycles=Number(value('cooldownCycles'));
+ attrs.auto_compact=$('autoCompact').checked;
+ attrs.cooldown_reset=$('cooldownReset').checked;
  for(const k of ['delegate','accept','bridge'])attrs[k]=$(k).checked;
  for(const s of $('overrides').querySelectorAll('select'))if(s.value)attrs.overrides[s.dataset.source]=s.value;
  const level=Number(value('level'))||0;
@@ -289,14 +298,19 @@ function openPanel(id){
 function paintJobs(){
  if(!board)return;
  for(const n of document.querySelectorAll('.node')){
-  const id=n.dataset.id,r=room(id),items=jobs.filter(j=>j.target===id||j.active===id);
+  const id=n.dataset.id,r=room(id),items=jobs.filter(j=>j.target===id||j.active===id||(j.active_rooms||[]).includes(id));
   const j=items.find(v=>!v.done)||items.at(-1);
   n.classList.toggle('running',!!j&&!j.done);
-  n.querySelector('.badge').textContent=r.paused?'暂停':j?.status||'';
+  const badge=r.paused?'暂停':j?.status==='冷却重试中'&&j.resume_at?'冷却至 '+new Date(j.resume_at*1000).toLocaleTimeString():j?.status||'';
+  n.querySelector('.badge').textContent=badge;
   n.title=j?.error||r.name
  }
  document.querySelectorAll('.wire').forEach((w,i)=>{
-  const pair=board.edges[i];w.classList.toggle('flow',!!pair&&jobs.some(j=>!j.done&&pair.includes(j.source)&&pair.includes(j.target)))
+  const pair=board.edges[i];w.classList.toggle('flow',!!pair&&jobs.some(j=>{
+   if(j.done)return false;
+   const activeSet=new Set(j.active_rooms||[j.active]);
+   return (pair.includes(j.source)&&pair.includes(j.target))||(pair.some(id=>activeSet.has(id)));
+  }))
  })
 }
 let polling=false,jobView=false,approvalKey='';
@@ -494,7 +508,7 @@ function addTaskActions(line,j){
   input.rows=5;input.maxLength=24000;input.placeholder='输入决定或补充说明';
   body.append(el('pre',j.question),input,button('答复并继续',()=>{if(input.value.trim())taskAction(j,'respond',{message:input.value.trim()})},'primary'));input.focus()
  },'primary'));
- if(j.status==='失败'||j.status==='已中断'){
+ if(j.status==='失败'||j.status==='已中断'||j.status==='冷却重试中'){
   const retry=(backup=false,rebuild=false)=>{
    let applied=false;
    if(j.uncertain){
@@ -506,7 +520,10 @@ function addTaskActions(line,j){
    if(backup&&!confirm('将当前子任务及其资料交给备用配置处理？'))return;
    taskAction(j,'retry',{backup,rebuild,verified:j.uncertain,applied,renew})
   };
-  line.append(button('重试',()=>retry()),button('重建上下文',()=>retry(false,true)));
+  if(j.status==='冷却重试中'){
+   if(j.resume_at)line.append(el('span','将于 '+new Date(j.resume_at*1000).toLocaleTimeString()+' 自动重试','planMeta'));
+   line.append(button('立即重试',()=>retry()))
+  }else line.append(button('重试',()=>retry()),button('重建上下文',()=>retry(false,true)));
   if(room(j.active)?.backup&&!j.backup)line.append(button('切换备用',()=>retry(true)))
  }
  line.append(button('取消',()=>{if(confirm('取消整个任务及未完成的子任务？'))taskAction(j,'cancel')},'danger'))
@@ -769,6 +786,7 @@ async function openMetrics(){
  try{
   const data=await api('metrics'),ov=data.overview;
   const pct=v=>v===null||v===undefined?'—':v+'%';
+  const fmtMs=v=>v===null||v===undefined?'—':(v/1000).toFixed(1)+'s';
   const cards=el('div','','metricCards');
   for(const [k,v] of [
    ['总任务',ov.tasks_total],['已完成',ov.tasks_completed],['失败 / 中断',ov.tasks_failed],
@@ -779,20 +797,20 @@ async function openMetrics(){
   }
   body.append(cards,el('h3','配置表现评价'));
   const pt=el('table','','metricTable'),ph=el('tr','');
-  for(const h of ['配置','调用','节点','成功率','通过率','监督介入','提示'])ph.append(el('th',h));
+  for(const h of ['配置','调用','节点','均耗','成功率','通过率','监督','提示'])ph.append(el('th',h));
   pt.append(ph);
   for(const p of data.profiles){
    const tr=el('tr','');
-   for(const v of [p.name,p.calls,p.nodes,pct(p.success_rate),pct(p.approval_rate),p.supervised,p.hint||'—'])tr.append(el('td',String(v)));
+   for(const v of [p.name,p.calls,p.nodes,fmtMs(p.avg_ms),pct(p.success_rate),pct(p.approval_rate),p.supervised,p.hint||'—'])tr.append(el('td',String(v)));
    pt.append(tr)
   }
   body.append(pt,el('h3','房间表现'));
   const rt=el('table','','metricTable'),rh=el('tr','');
-  for(const h of ['房间','当前配置','调用','节点','成功率','成果','参会'])rh.append(el('th',h));
+  for(const h of ['房间','当前配置','调用','节点','均耗','成功率','成果','参会'])rh.append(el('th',h));
   rt.append(rh);
   for(const r of data.rooms){
    const tr=el('tr','');
-   for(const v of [r.name,r.profile_name,r.calls,r.nodes,pct(r.success_rate),r.artifacts,r.meetings])tr.append(el('td',String(v)));
+   for(const v of [r.name,r.profile_name,r.calls,r.nodes,fmtMs(r.avg_ms),pct(r.success_rate),r.artifacts,r.meetings])tr.append(el('td',String(v)));
    rt.append(tr)
   }
   body.append(rt)
@@ -970,7 +988,8 @@ function renderPlanPreview(plan,form){
   sel.onchange=()=>{r.profile=sel.value;refreshSvg()};
   const top=el('div','','bar');
   top.append(el('b',r.name+(r.level>0?' · L'+r.level+' 只读':' · 禁用文件')),el('span',policies[r.policy||'silent']+' · '+r.context));
-  card.append(top,el('div',r.memory||''),sel);body.append(card)
+  const cfgInfo=`重试 ${r.retries??2} 次`+(r.cooldown_reset===false?'':' · 间歇 '+((r.cooldown_minutes??5)+'m×'+(r.cooldown_cycles??2)))+(r.auto_compact===false?'':' · 自动压缩');
+  card.append(top,el('div',r.memory||''),el('div',cfgInfo,'planMeta'),sel);body.append(card)
  }
  // 连线关系清单
  body.append(el('h3','有向连线关系'));

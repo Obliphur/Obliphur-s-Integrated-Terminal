@@ -1,0 +1,269 @@
+"""Orchestra 稳定性加固离线检查：无黑窗、工具自纠、排队等待、批量只读、自动压缩、间歇重置与 AI 建房。"""
+import json
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+import tempstore
+from ai_assist import ai_cli
+from orchestra.__main__ import Desk, _hide_owned_console
+from orchestra.hub import Hub
+from orchestra import areas, board, native, planner, protocol, runtime
+
+
+def tool(_name, **args):
+    return dict(tool=_name, args=args)
+
+
+def setup_hub(root):
+    hub = Hub(Desk(root / "Orchestra"))
+    g = hub.request(dict(op="board"))["board"]
+    g.update(
+        rounds=24,
+        edges=[["main", "pm"], ["pm", "dev"], ["main", "b"]],
+        relations=[
+            dict(source="pm", target="dev", actions=["send", "delegate"]),
+        ],
+    )
+    main_r = g["rooms"][0]
+    g["rooms"] = [
+        main_r,
+        dict(id="pm", name="主管", x=0, y=100, profile="mock", agent=False, memory="", color="jade",
+             delegate=True, retries=0, auto_compact=True, cooldown_reset=True, cooldown_minutes=1, cooldown_cycles=1),
+        dict(id="dev", name="开发", x=-180, y=260, profile="mock", agent=False, memory="", color="blue",
+             retries=2, auto_compact=True, cooldown_reset=True, cooldown_minutes=1, cooldown_cycles=1),
+        dict(id="b", name="主管二", x=240, y=100, profile="mock", agent=False, memory="", color="violet",
+             delegate=True, retries=0, auto_compact=True, cooldown_reset=False),
+    ]
+    g["edges"].append(["b", "dev"])
+    g["relations"].append(dict(source="b", target="dev", actions=["send", "delegate"]))
+    g["profiles"].append(dict(id="mock", provider="codex", name="模拟", model="", instruction=""))
+    g = hub.request(dict(op="save_board", board=g))
+    return hub, g
+
+
+def wait_task(hub, ident, status, timeout=8):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        j = next(r for r in hub.request(dict(op="jobs")) if r["id"] == ident)
+        if j["done"]:
+            assert j["status"] == status, j
+            return j
+        time.sleep(0.02)
+    raise AssertionError("等待任务超时：" + status)
+
+
+def check_no_console_and_protocol():
+    assert callable(_hide_owned_console)
+    assert "CreateNoWindow=$true" in ai_cli._PS_CLI_BRIDGE
+    # 多工具调用不再丢弃 calls[1:]
+    oa = {"choices": [{"message": {"tool_calls": [
+        {"function": {"name": "list_artifacts", "arguments": "{}"}},
+        {"function": {"name": "list_connections", "arguments": "{}"}},
+    ]}}]}
+    assert len(native.native_call(oa, "openai")["tools"]) == 2
+    an = {"content": [
+        {"type": "tool_use", "name": "list_artifacts", "input": {}},
+        {"type": "tool_use", "name": "list_connections", "input": {}},
+    ]}
+    assert len(native.native_call(an, "anthropic")["tools"]) == 2
+    gm = {"candidates": [{"content": {"parts": [
+        {"functionCall": {"name": "list_artifacts", "args": {}}},
+        {"functionCall": {"name": "list_connections", "args": {}}},
+    ]}}]}
+    assert len(native.native_call(gm, "gemini")["tools"]) == 2
+    # 损坏工具 JSON 被显式识别为 malformed_tool 而非吞成 result
+    bad = protocol.parse('{"tool":"read_artifact","args":{"id":"abc"', "silent", "查一下")
+    assert "malformed_tool" in bad
+    # 错误分类脱敏
+    k1, m1 = runtime._classify_error(RuntimeError("HTTP 429 rate limit https://secret.example/k=SK123"), "api")
+    assert k1 == "rate_limit" and "SK123" not in m1 and "secret.example" not in m1
+    k2, m2 = runtime._classify_error(RuntimeError("HTTP 401 unauthorized key=SK999"), "api")
+    assert k2 == "auth" and "SK999" not in m2
+    k3, _ = runtime._classify_error(RuntimeError("maximum context length exceeded"), "api")
+    assert k3 == "context_limit"
+    # 零费用步骤折叠
+    big_steps = [json.dumps(["read_file", {"path": f"f{i}.py"}, "x" * 10000]) for i in range(10)]
+    compacted, changed = runtime._compact_steps(big_steps, threshold=20000, keep=3)
+    assert changed and len(compacted) == 11 and "已折叠" in compacted[1]
+    print("Stability: no-console, multi-tool, malformed JSON, redaction, compaction OK")
+
+
+def check_runtime_mechanisms(root):
+    hub, g = setup_hub(root)
+    try:
+        # 1. 损坏工具 JSON + 缺参数/查无成果 轻度自纠，硬越权清 pending 防死循环
+        seq = [
+            '{"tool":"read_artifact","args":{"id":"broken',
+            json.dumps(tool("read_artifact", id="not-exist")),
+            json.dumps(dict(result="自纠成功")),
+        ]
+        with patch("orchestra.runtime.turn", side_effect=lambda *a, **kw: (seq.pop(0), "s", "mock")):
+            tid = hub.request(dict(op="queue", source="main", target="pm", message="自纠测试", revision=g["revision"]))["id"]
+            j = wait_task(hub, tid, "已完成")
+            assert j["result"] == "自纠成功" and j["calls"] == 3
+        with patch("orchestra.runtime.turn", return_value=(json.dumps(tool("nonexistent_tool")), "s", "mock")):
+            bid = hub.request(dict(op="queue", source="main", target="pm", message="越权工具", revision=g["revision"]))["id"]
+            jb = wait_task(hub, bid, "失败")
+            assert "pending" not in hub.main.tasks.load(bid)["nodes"][0]
+        print("Stability: self-correction & no pending retry loop OK")
+
+        # 2. 纯只读工具单轮批量执行（2 个只读工具仅耗 2 次调用而非 3 次）
+        batch_seq = [
+            json.dumps({"tools": [tool("list_artifacts"), tool("list_connections")]}),
+            json.dumps(dict(result="批读完成")),
+        ]
+        with patch("orchestra.runtime.turn", side_effect=lambda *a, **kw: (batch_seq.pop(0), "s", "mock")):
+            btid = hub.request(dict(op="queue", source="main", target="pm", message="批读", revision=g["revision"]))["id"]
+            bj = wait_task(hub, btid, "已完成")
+            assert bj["result"] == "批读完成" and bj["calls"] == 2
+        print("Stability: readonly batch execution OK")
+
+        # 3. 下游会话可取消排队等待（两个任务同时委派给 dev 不再直接失败）
+        dev_entered = threading.Event()
+        dev_release = threading.Event()
+        first_flag = {"used": False}
+        lock = threading.Lock()
+
+        def queue_mock(chat, msg, folder, ctx):
+            name = chat["room_name"]
+            if name in ("主管", "主管二"):
+                if "开发完成" in msg:
+                    return json.dumps(dict(result="汇总：" + name)), "s", "mock"
+                return json.dumps(tool("request_task", target="开发", message="干活-" + name)), "s", "mock"
+            with lock:
+                is_first = not first_flag["used"]
+                if is_first:
+                    first_flag["used"] = True
+            if is_first:
+                dev_entered.set()
+                dev_release.wait(2)
+            return json.dumps(dict(result="开发完成")), "s", "mock"
+
+        with patch("orchestra.runtime.turn", side_effect=queue_mock):
+            t1 = hub.request(dict(op="queue", source="main", target="pm", message="任务一", revision=g["revision"]))["id"]
+            assert dev_entered.wait(3)
+            t2 = hub.request(dict(op="queue", source="main", target="b", message="任务二", revision=g["revision"]))["id"]
+            time.sleep(0.25)
+            dev_release.set()
+            wait_task(hub, t1, "已完成")
+            wait_task(hub, t2, "已完成")
+        print("Stability: downstream session queue wait OK")
+
+        # 4. 上下文超长自动压缩重建续跑
+        ctx_seq = [RuntimeError("maximum context length exceeded"), json.dumps(dict(result="压缩后成功"))]
+        def ctx_mock(chat, msg, folder, ctx):
+            item = ctx_seq.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            return item, "s2", "mock"
+
+        with patch("orchestra.runtime.turn", side_effect=ctx_mock):
+            ctid = hub.request(dict(op="queue", source="main", target="pm", message="超长测试", revision=g["revision"]))["id"]
+            cj = wait_task(hub, ctid, "已完成")
+            assert cj["result"] == "压缩后成功"
+            assert any(e["kind"] == "auto_compacted" for e in hub.request(dict(op="timeline", task=ctid)))
+        print("Stability: context limit auto-compaction rebuild OK")
+
+        # 5. 间歇重置（Cooldown Retry）持久化 + 重启保留 + 到期自动唤醒
+        fail_cnt = {"n": 0}
+        def cooldown_mock(chat, msg, folder, ctx):
+            if chat["room_name"] == "主管":
+                if "冷却恢复成功" in msg:
+                    return json.dumps(dict(result="全链路恢复")), "s", "mock"
+                return json.dumps(tool("request_task", target="开发", message="不稳定任务")), "s", "mock"
+            fail_cnt["n"] += 1
+            if fail_cnt["n"] <= 3:
+                raise RuntimeError("HTTP 503 service unavailable")
+            return json.dumps(dict(result="冷却恢复成功")), "s", "mock"
+
+        with patch("orchestra.runtime.turn", side_effect=cooldown_mock):
+            cdid = hub.request(dict(op="queue", source="main", target="pm", message="冷却测试", revision=g["revision"]))["id"]
+            jcd = wait_task(hub, cdid, "冷却重试中")
+            assert jcd["resume_at"] > time.time() and fail_cnt["n"] == 3
+        # 重启 Hub 验证状态未丢
+        hub.close()
+        hub = Hub(Desk(root / "Orchestra"))
+        assert next(r for r in hub.request(dict(op="jobs")) if r["id"] == cdid)["status"] == "冷却重试中"
+        # 将 resume_at 调至已到期并触发 tick 自动续跑
+        raw_cd = hub.main.tasks.load(cdid)
+        raw_cd["resume_at"] = time.time() - 1
+        hub.main.tasks.save(raw_cd)
+        with patch("orchestra.runtime.turn", side_effect=cooldown_mock):
+            hub.tick()
+            jcd_done = wait_task(hub, cdid, "已完成")
+            assert jcd_done["result"] == "全链路恢复"
+            assert any(e["kind"] == "cooldown_resumed" for e in hub.request(dict(op="timeline", task=cdid)))
+        print("Stability: cooldown retry persist, restart, auto-resume OK")
+
+        # 6. AI 自主创建房间 create_room（审批 -> 零提权落盘 -> 热重绑定 -> 紧接着委派）
+        g = hub.request(dict(op="board"))["board"]
+        before_access = areas.access(g)
+        ai_seq = [
+            tool("create_room", name="调研助手", memory="负责检索资料", profile="mock",
+                 context="task", policy="silent", retries=4, cooldown_reset=True,
+                 cooldown_minutes=3, cooldown_cycles=2, auto_compact=True, actions=["send", "delegate"]),
+            tool("request_task", target="调研助手", message="查资料"),
+            dict(result="调研完毕"),
+            dict(result="主管交付完成"),
+        ]
+        def ai_room_mock(chat, msg, folder, ctx):
+            if chat["room_name"] == "主管" and not ai_seq[0].get("tool"):
+                pass
+            item = ai_seq.pop(0)
+            return json.dumps(item, ensure_ascii=False), "s", "mock"
+
+        with patch("orchestra.runtime.turn", side_effect=ai_room_mock):
+            arid = hub.request(dict(op="queue", source="main", target="pm", message="自主建房", revision=g["revision"]))["id"]
+            jap = wait_task(hub, arid, "等待授权")
+            assert "允许 AI 创建新房间" in jap["approval"]["title"]
+            assert "重试：4 次" in jap["approval"]["detail"]
+            hub.request(dict(op="approve", id=arid, approval=jap["approval"]["id"], accept=True))
+            ja_done = wait_task(hub, arid, "已完成")
+            assert ja_done["result"] == "主管交付完成"
+        g_after = hub.request(dict(op="board"))["board"]
+        assert areas.access(g_after) == before_access
+        nr = next(r for r in g_after["rooms"] if r["name"] == "调研助手")
+        assert nr["retries"] == 4 and nr["context"] == "task" and nr["cooldown_minutes"] == 3 and nr["deny_files"]
+        assert any(e["kind"] == "ai_room_created" for e in hub.request(dict(op="timeline", task=arid)))
+        # 验证 metrics 返回 avg_ms 且 active_rooms 字段存在
+        rep = hub.request(dict(op="metrics"))
+        assert "avg_ms" in rep["profiles"][0] and "avg_ms" in rep["rooms"][0]
+        assert "active_rooms" in ja_done
+        print("Stability: AI create_room, approve, hot-rebind, delegate, metrics avg_ms OK")
+
+        # 7. P4 planner 校验新房间配置字段
+        p = planner.compile_plan(planner.demo_plan(
+            planner._normalize_req(dict(goal="测试", max_rooms=2, strategy="quality")), []
+        ), dict(goal="测试", max_rooms=2, strategy="quality"), [])
+        r1 = p["graph"]["rooms"][1]
+        assert r1["retries"] == 3 and r1["cooldown_reset"] is True and r1["auto_compact"] is True
+        print("Stability: planner room config defaults OK")
+    finally:
+        hub.close()
+
+
+def check_js_syntax():
+    js = shutil.which("node") or shutil.which("bun")
+    if not js:
+        print("未安装 Node 或 Bun，跳过前端检查")
+        return
+    for name in ("board.js", "areas.js", "studio.js"):
+        subprocess.run([js, "--check", str(ROOT / "orchestra" / name)], check=True, cwd=ROOT, timeout=20)
+
+
+if __name__ == "__main__":
+    root = Path(tempstore.mkdtemp("misc", prefix="orchestra-stability-"))
+    try:
+        check_no_console_and_protocol()
+        check_runtime_mechanisms(root / "run")
+        check_js_syntax()
+        print("Orchestra stability OK")
+    finally:
+        shutil.rmtree(root, ignore_errors=True)

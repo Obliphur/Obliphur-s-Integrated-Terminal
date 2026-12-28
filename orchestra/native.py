@@ -10,6 +10,7 @@ DESCRIPTIONS = {
     "read_artifact":"按编号读取当前任务的完整成果内容",
     "review_artifact":"对指定成果提交 approve 或 reject 审核结论（仅审查节点可用）",
     "dispatch_parallel":"一次并行派发 2 至 6 个子任务并在全部完成后自动汇总，items 为 JSON 数组",
+    "create_room":"申请在画布上创建新房间并设置合理配置（零文件提权，需用户审批后生效）",
     "list_connections":"查询允许通信的房间", "get_task_status":"查询任务进展",
     "send_message":"向已连接的房间发送消息", "request_task":"向已连接的房间委托任务并取得成果",
     "share_artifact":"发送资料，不唤醒对方", "request_approval":"请用户作出决定",
@@ -50,18 +51,23 @@ def declarations(tools, protocol):
 
 
 def native_call(data, protocol):
+    calls = []
     if protocol=="anthropic":
         for b in data.get("content",[]):
             if b.get("type")=="tool_use":
-                return dict(tool=b["name"],args=b["input"])
+                calls.append(dict(tool=b["name"],args=b["input"]))
     elif protocol=="gemini":
         for p in data.get("candidates",[{}])[0].get("content",{}).get("parts",[]):
             if "functionCall" in p and not p.get("thought"):
                 f=p["functionCall"]
-                return dict(tool=f["name"],args=f.get("args",{}))
+                calls.append(dict(tool=f["name"],args=f.get("args",{})))
     else:
-        calls=data.get("choices",[{}])[0].get("message",{}).get("tool_calls",[])
-        if calls:
-            f=calls[0]["function"]
-            return dict(tool=f["name"],args=json.loads(f["arguments"] or "{}"))
-    return None
+        raw_calls=data.get("choices",[{}])[0].get("message",{}).get("tool_calls",[])
+        for c in raw_calls:
+            f=c["function"]
+            calls.append(dict(tool=f["name"],args=json.loads(f["arguments"] or "{}")))
+    if not calls:
+        return None
+    if len(calls)==1:
+        return calls[0]
+    return dict(tools=calls)

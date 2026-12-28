@@ -34,15 +34,23 @@ def parse(raw, policy, message, demo=False):
         if message.startswith("收到") or message in ("谢谢", "好的"):
             return {"reply": text} if policy == "always" else {"silent": True}
     else:
+        stripped = re.sub(r"^```(?:json)?\s*|\s*```$", "", text).strip()
         try:
-            data = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", text))
+            data = json.loads(stripped)
         except ValueError:
+            if re.match(r'^\{\s*"tools?"\s*:', stripped):
+                return {"malformed_tool": stripped[:400]}
             data = None
         if isinstance(data, dict):
             if data.get("silent") is True:
                 if policy == "always":
                     raise ValueError("当前要求回复，客户端却返回静默")
                 return {"silent": True}
+            if isinstance(data.get("tools"), list) and data["tools"]:
+                items = [t for t in data["tools"] if isinstance(t, dict) and isinstance(t.get("tool"), str) and isinstance(t.get("args"), dict)]
+                if len(items) == len(data["tools"]):
+                    return {"tools": items}
+                return {"malformed_tool": stripped[:400]}
             if isinstance(data.get("tool"), str) and isinstance(data.get("args"), dict):
                 return {"tool": data["tool"], "args": data["args"]}
             for k in ("confirm", "reply", "result"):

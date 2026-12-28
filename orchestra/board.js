@@ -173,7 +173,7 @@ function create(at){
  const pos=at||{x:Math.round((canvas.clientWidth/2-ox)/scale),y:Math.round((canvas.clientHeight/2-oy)/scale)};
  while(board.rooms.some(r=>Math.abs(r.x-pos.x)<244&&Math.abs(r.y-pos.y)<112))pos.y+=142;
  const id=uid();
- commit(b=>b.rooms.push({...pos,id,name,profile:'',memory:'',color:'jade',agent:false})).then(ok=>{if(ok)fit()})
+ commit(b=>b.rooms.push({...pos,id,name,profile:'',memory:'',color:'jade',agent:false,retries:2,auto_compact:true,cooldown_reset:true,cooldown_minutes:5,cooldown_cycles:2})).then(ok=>{if(ok)fit()})
 }
 $('create').onclick=()=>create();
 function connect(a,b){

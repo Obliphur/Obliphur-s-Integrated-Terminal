@@ -223,7 +223,29 @@ def _find_safe_pos(graph, parent_room):
     return int(max_x + 280), int(py)
 
 
-def add_room_to_graph(graph, req):
+def _parse_bool(val, default):
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, str):
+        low = val.strip().lower()
+        if low in ("true", "1", "yes", "on"):
+            return True
+        if low in ("false", "0", "no", "off"):
+            return False
+    return default
+
+
+def _parse_int(val, default, lo, hi):
+    if val is None or val == "":
+        return default
+    try:
+        num = int(val)
+    except (TypeError, ValueError):
+        return default
+    return max(lo, min(hi, num))
+
+
+def add_room_to_graph(graph, req, *, allowed_profiles=None, room_id=""):
     """向画布动态增派新房间（默认 zero-privilege：controlled、deny_files=True、level=0）。"""
     before_access = areas.access(graph)
     next_g = copy.deepcopy(graph)
@@ -234,11 +256,21 @@ def add_room_to_graph(graph, req):
     parent_room = next((r for r in next_g["rooms"] if r["id"] == parent_id), None)
     require(parent_room is not None, "接入上级房间不存在")
     profile = str(req.get("profile", "") or "").strip()
+    backup = str(req.get("backup", "") or "").strip()
+    if allowed_profiles is not None:
+        for ref in (profile, backup):
+            if ref:
+                require(ref in allowed_profiles, f"配置不存在或未授权：{ref}")
     memory = str(req.get("memory", "") or "").strip()[:1000]
     color = str(req.get("color", "blue") or "blue")
     if color not in ("jade", "blue", "gold", "rose", "violet"):
         color = "blue"
+    context = str(req.get("context", "separate") or "separate").strip()
+    if context not in ("separate", "shared", "task", "none"):
+        context = "separate"
     raw_actions = req.get("actions")
+    if isinstance(raw_actions, str):
+        raw_actions = [a.strip() for a in raw_actions.split(",") if a.strip()]
     if raw_actions is None:
         raw_actions = ["send", "delegate"] if parent_id != "main" else ["send", "notice"]
     require(isinstance(raw_actions, list), "连线动作无效")
@@ -249,13 +281,20 @@ def add_room_to_graph(graph, req):
             continue
         if act not in cleaned:
             cleaned.append(act)
-    rid = "dyn_" + secrets.token_hex(4)
+    rid = str(room_id or "").strip() or ("dyn_" + secrets.token_hex(4))
+    require(all(r["id"] != rid for r in next_g["rooms"]), "房间 ID 已存在")
     x, y = _find_safe_pos(next_g, parent_room)
     new_room = dict(
-        id=rid, name=name, x=x, y=y, profile=profile, backup="",
+        id=rid, name=name, x=x, y=y, profile=profile, backup=backup,
         mode="controlled", agent=False, level=0, deny_files=True,
         policy=req.get("policy", "silent") if req.get("policy") in board.POLICIES else "silent",
-        context="separate", accept=True, delegate=False, bridge=False, paused=False,
+        context=context, accept=True, delegate=False, bridge=False, paused=False,
+        timeout=_parse_int(req.get("timeout"), 180, 10, 1800),
+        retries=_parse_int(req.get("retries"), 2, 0, 10),
+        auto_compact=_parse_bool(req.get("auto_compact"), True),
+        cooldown_reset=_parse_bool(req.get("cooldown_reset"), True),
+        cooldown_minutes=_parse_int(req.get("cooldown_minutes"), 5, 1, 120),
+        cooldown_cycles=_parse_int(req.get("cooldown_cycles"), 2, 0, 10),
         memory=memory, color=color, notes="", workspace="", group="",
     )
     next_g["rooms"].append(new_room)

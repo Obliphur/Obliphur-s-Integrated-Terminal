@@ -21,6 +21,7 @@ class Desk:
         folder.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
         self.busy = set()
+        self.busy_cond = threading.Condition(self.lock)
         self.paused = False
         self.catalog = Catalog(folder)
         from .tasks import Store
@@ -187,8 +188,29 @@ def serve(folder, launch=True):
         hub.close()
 
 
+def _hide_owned_console():
+    """双击 .py 启动时仅隐藏并脱离当前进程独享的控制台，不误伤开发终端。"""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        hwnd = kernel32.GetConsoleWindow()
+        if not hwnd:
+            return
+        pids = (ctypes.c_uint32 * 4)()
+        count = kernel32.GetConsoleProcessList(pids, 4)
+        if count <= 1:
+            ctypes.windll.user32.ShowWindow(hwnd, 0)
+            kernel32.FreeConsole()
+    except Exception:
+        pass
+
+
 def main():
     try:
+        if "--no-browser" not in sys.argv and "--console" not in sys.argv:
+            _hide_owned_console()
         serve(Path(config.app_data_dir()) / "Orchestra", "--no-browser" not in sys.argv)
     except Exception as exc:
         if sys.platform == "win32" and "--no-browser" not in sys.argv:

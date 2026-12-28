@@ -21,6 +21,7 @@ def summarize(store, graph, catalog_view):
         parallel_batches = db.execute(
             "SELECT count(*) FROM timeline WHERE kind='parallel_dispatch'"
         ).fetchone()[0]
+        turn_rows = db.execute("SELECT node, duration_ms FROM turns").fetchall()
 
     overview = dict(
         tasks_total=0, tasks_completed=0, tasks_failed=0, tasks_cancelled=0, tasks_active=0,
@@ -37,7 +38,7 @@ def summarize(store, graph, catalog_view):
             name, provider = profile_meta.get(pid, (pid or "未记录", ""))
             p_stats[pid] = dict(id=pid, name=name, provider=provider, nodes=0, calls=0,
                                 completed=0, failed=0, supervised=0, artifacts=0,
-                                reviewed=0, approved=0, rejected=0)
+                                reviewed=0, approved=0, rejected=0, _dur_sum=0, _dur_cnt=0)
         return p_stats[pid]
 
     def get_r(rid):
@@ -46,9 +47,11 @@ def summarize(store, graph, catalog_view):
             pref = rm.get("profile", "")
             pname = profile_meta.get(pref, (pref or "未配置", ""))[0] if pref else "未配置"
             r_stats[rid] = dict(id=rid, name=rm.get("name", rid), profile_name=pname,
-                                nodes=0, calls=0, completed=0, failed=0, artifacts=0, meetings=0)
+                                nodes=0, calls=0, completed=0, failed=0, artifacts=0, meetings=0,
+                                _dur_sum=0, _dur_cnt=0)
         return r_stats[rid]
 
+    node_owner = {}
     for (snap,) in task_rows:
         t = json.loads(snap)
         overview["tasks_total"] += 1
@@ -65,6 +68,7 @@ def summarize(store, graph, catalog_view):
         for n in t.get("nodes", []):
             rid = n.get("target", "")
             pid = n.get("profile") or room_meta.get(rid, {}).get("profile") or "(未记录)"
+            node_owner[n.get("id", "")] = (pid, rid)
             ps = get_p(pid)
             rs = get_r(rid)
             calls = int(n.get("calls", 0))
@@ -110,10 +114,20 @@ def summarize(store, graph, catalog_view):
         for rid in parts:
             get_r(rid)["meetings"] += 1
 
+    for node_id, dur in turn_rows:
+        dur_v = int(dur or 0)
+        if dur_v > 0 and node_id in node_owner:
+            pid, rid = node_owner[node_id]
+            p_stats[pid]["_dur_sum"] += dur_v
+            p_stats[pid]["_dur_cnt"] += 1
+            r_stats[rid]["_dur_sum"] += dur_v
+            r_stats[rid]["_dur_cnt"] += 1
+
     profiles_out = []
     for ps in p_stats.values():
         srate = _rate(ps["completed"], ps["completed"] + ps["failed"])
         arate = _rate(ps["approved"], ps["reviewed"])
+        avg_ms = round(ps.pop("_dur_sum") / ps.pop("_dur_cnt")) if ps["_dur_cnt"] else None
         hints = []
         if (ps["completed"] + ps["failed"]) >= 3 and srate is not None and srate < 60:
             hints.append("故障偏高，建议排查连接或绑定备用")
@@ -121,12 +135,13 @@ def summarize(store, graph, catalog_view):
             hints.append("驳回偏多，建议细化指令或切换模型")
         if ps["supervised"] > 0:
             hints.append(f"曾触发 {ps['supervised']} 次监督介入")
-        profiles_out.append(dict(ps, success_rate=srate, approval_rate=arate, hint="；".join(hints)))
+        profiles_out.append(dict(ps, success_rate=srate, approval_rate=arate, avg_ms=avg_ms, hint="；".join(hints)))
     profiles_out.sort(key=lambda item: (-item["calls"], -item["nodes"], item["name"]))
 
     rooms_out = []
     for rs in r_stats.values():
-        rooms_out.append(dict(rs, success_rate=_rate(rs["completed"], rs["completed"] + rs["failed"])))
+        avg_ms = round(rs.pop("_dur_sum") / rs.pop("_dur_cnt")) if rs["_dur_cnt"] else None
+        rooms_out.append(dict(rs, success_rate=_rate(rs["completed"], rs["completed"] + rs["failed"]), avg_ms=avg_ms))
     rooms_out.sort(key=lambda item: (-item["calls"], -item["nodes"], item["name"]))
 
     return dict(overview=overview, profiles=profiles_out, rooms=rooms_out)

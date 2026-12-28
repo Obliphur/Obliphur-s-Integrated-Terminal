@@ -88,6 +88,7 @@ def prompt_payload(req, candidates):
         '{"canvas_name":"1-40字画布名","summary":"简要说明分工与流转","rounds":12,"seconds":600,'
         '"rooms":[{"id":"pm","name":"项目经理","profile":"配置id或空字符串","backup":"可选备用id或空",'
         '"memory":"职责说明","policy":"silent|auto|always|receive","context":"separate|shared|task|none",'
+        '"retries":2,"cooldown_reset":true,"cooldown_minutes":5,"cooldown_cycles":2,"auto_compact":true,"timeout":180,'
         '"color":"jade|blue|gold|rose|violet","needs_workspace":false}],'
         '"links":[{"source":"main或房间id","target":"房间id或main","actions":["send","delegate","notice","review","supervise"]}],'
         '"initial_task":{"target":"与main直连的房间id","message":"首条任务指令","criterion":"验收条件"}}\n'
@@ -317,11 +318,24 @@ def compile_plan(raw, req, candidates):
         color = item.get("color", COLORS[idx % len(COLORS)])
         if color not in COLORS:
             color = COLORS[idx % len(COLORS)]
+        default_retries = 1 if norm_req["strategy"] == "economy" else 3 if norm_req["strategy"] == "quality" else 2
+        retries = item.get("retries", default_retries)
+        retries = max(0, min(10, retries)) if type(retries) is int else default_retries
+        timeout = item.get("timeout", 180)
+        timeout = max(10, min(1800, timeout)) if type(timeout) is int else 180
+        cooldown_reset = bool(item.get("cooldown_reset", True))
+        cm = item.get("cooldown_minutes", 5)
+        cooldown_minutes = max(1, min(120, cm)) if type(cm) is int else 5
+        cc = item.get("cooldown_cycles", 2)
+        cooldown_cycles = max(0, min(10, cc)) if type(cc) is int else 2
+        auto_compact = bool(item.get("auto_compact", True))
         rooms.append(dict(
             id=rid, name=name, x=0, y=0,
             profile=profile, backup=backup,
             mode=mode, agent=level > 0, level=level, deny_files=deny_files,
             policy=policy, context=context,
+            timeout=timeout, retries=retries, auto_compact=auto_compact,
+            cooldown_reset=cooldown_reset, cooldown_minutes=cooldown_minutes, cooldown_cycles=cooldown_cycles,
             accept=True, delegate=False, bridge=False, paused=False,
             memory=str(item.get("memory", "") or "").strip()[:1000],
             color=color, notes="", workspace="", group="",

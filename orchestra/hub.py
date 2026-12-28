@@ -119,7 +119,8 @@ class Hub:
             n['reply']=text
             n['steps'].append('主房间对「'+t['question']+'」的答复：'+text)
         if op=='retry':
-            require(t['status'] in ('失败','已中断'),'当前无需重试')
+            require(t['status'] in ('失败','已中断','冷却重试中'),'当前无需重试')
+            t.pop('resume_at',None)
             if t.get('effect'):
                 require(req.get('verified') is True,'先核实上一次操作是否已生效')
                 if req.get('applied'):
@@ -458,9 +459,27 @@ class Hub:
                 except Exception as exc:
                     s["error"]=str(exc)
                     self.store("timers",self.timers)
+            if not self.main.paused:
+                self._tick_cooldowns()
+
+    def _tick_cooldowns(self):
+        for cid in list(self.index):
+            desk = self.desk(cid)
+            for tree in desk.tasks.due_cooldowns():
+                if tree['id'] in self.jobs:
+                    continue
+                try:
+                    tree.pop('resume_at', None)
+                    cur = tasks.current(tree)
+                    self.start(desk, {}, tree, timeline=[(cur['target'], 'system', 'cooldown_resumed', '冷却期结束，自动开始下一轮重试', tree['id'])])
+                except Exception as exc:
+                    tree.pop('resume_at', None)
+                    tree.update(status='失败', error='冷却恢复失败：'+str(exc)[:300])
+                    desk.tasks.save(tree, end=True, mail=('失败', tree['error']))
+                    desk.states[tree['id']] = tasks.public(tree)
 
     def loop(self):
-        while not self.stop.wait(10):
+        while not self.stop.wait(2):
             self.tick()
 
     def close(self):
