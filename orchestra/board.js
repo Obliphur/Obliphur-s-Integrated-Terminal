@@ -175,18 +175,28 @@ function position(n,r){if(!n)return;n.style.left=r.x+'px';n.style.top=r.y+'px'}
 function representative(r){
  return r.group&&board.collapsed?.includes(r.group)?board.rooms.find(v=>v.group===r.group):r
 }
+function applyCanvasTheme(){
+ if(!board||typeof document==='undefined'||!document.body)return;
+ const t=board.theme||'jade';
+ if(document.body.dataset)document.body.dataset.theme=t;
+ if(canvas?.style){
+  if(board.bg)canvas.style.backgroundColor=board.bg;
+  else canvas.style.backgroundColor=''
+ }
+}
 function draw(){
+ applyCanvasTheme();
  drawAreas();
  $('nodes').replaceChildren();
  for(const r of board.rooms){
   if(representative(r)!==r)continue;
-  const main=r.id==='main',n=el('div','','node'+(main?' main':'')+(link===r.id?' active':''));
+  const main=r.id==='main',portal=!!r.portal,n=el('div','','node'+(main?' main':'')+(portal?' portal':'')+(link===r.id?' active':''));
   n.dataset.id=r.id;if(main)n.id="main";n.classList.toggle('selected',selection.has(r.id));n.dataset.color=r.color;n.tabIndex=0;n.setAttribute('role','button');position(n,r);
   const box=el('div',''),p=profile(r.profile);
   box.append(el('strong',r.group?r.group+' / '+r.name:r.name));
-  if(!main)box.append(el('small',p?p.name+(r.mode==='native'?' · 原生':r.mode==='chat'?' · 对话':r.agent?' · 受控':''):r.profile?'配置已失效':'未配置'));
+  if(!main)box.append(el('small',portal?'跨画布外交官':(p?p.name+(r.mode==='native'?' · 原生':r.mode==='chat'?' · 对话':r.agent?' · 受控':''):r.profile?'配置已失效':'未配置')));
   const more=button('•••',e=>context(r,e),'more');more.title='房间菜单';
-  const icon=el('span','◇','icon');if(main)icon.replaceChildren(document.querySelector('.brand svg').cloneNode(true));
+  const icon=el('span',portal?'⇄':'◇','icon');if(main)icon.replaceChildren(document.querySelector('.brand svg').cloneNode(true));
   n.append(icon,box,more,el('span','','port top'),el('span','','port bottom'));
   n.oncontextmenu=e=>{e.preventDefault();e.stopPropagation();context(r,e)};
   n.onkeydown=e=>{if(e.target===n&&e.key==='Enter')activate(r.id)};
@@ -333,7 +343,8 @@ document.addEventListener('pointerdown',e=>{if(!menu.contains(e.target))menu.hid
 function context(r,e){
  if(locked())return;link='';draw();
  const items=[['打开消息窗',()=>openPanel(r.id)],['运行记录',()=>activity(r)],['连接到…',()=>{link=r.id;draw();notify('点击目标房间，Esc 取消')}]];
- if(r.id!=='main'){
+ if(r.portal)items.unshift(['前往对方画布',()=>switchTo(r.portal)]);
+ if(r.id!=='main'&&!r.portal){
   items.push([r.paused?'恢复运行':'暂停房间',()=>commit(g=>g.rooms.find(v=>v.id===r.id).paused=!r.paused)],['复制房间',()=>duplicate(r)],['选择配置 ›',()=>popup(e,[['解除绑定',()=>bind(r.id,'')],...profiles().map(p=>[(r.profile===p.id?'✓ ':'')+p.name,()=>bind(r.id,p.id)]),['配置管理',manage]])],['房间属性',()=>properties(r)]);
  }
  for(const dest of neighbors(r.id))items.push(['断开 · '+dest.name,()=>disconnect(r.id,dest.id)]);

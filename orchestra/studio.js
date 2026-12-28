@@ -194,7 +194,9 @@ function rich(parent,text){
  }
 }
 function usable(r){
- const p=profile(r.profile);return !!p&&!r.paused&&(p.preset?p.ready:available.includes(p.provider))
+ if(!r||r.paused)return false;
+ if(r.portal)return true;
+ const p=profile(r.profile);return !!p&&(p.preset?p.ready:available.includes(p.provider))
 }
 function openPanel(id){
  if(windows.has(id)){const w=windows.get(id);w.node.hidden=false;w.node.classList.remove('mini');place(w.node,w.node.offsetLeft,w.node.offsetTop);w.raise();w.refresh();w.input.focus();return}
@@ -425,18 +427,87 @@ function template(type){
  });
  return g
 }
+const canvasThemes={jade:['松绿','#156351','#f6f8f5'],blue:['海蓝','#2f6c99','#f3f7fb'],gold:['琥珀','#9e6f20','#fbf8f0'],rose:['玫瑰','#a64d63','#fbf4f6'],violet:['紫藤','#6f509c','#f7f4fb'],slate:['石青','#455d69','#f4f6f7']};
 $('boards').onclick=async()=>{
  const body=dialog('画布');
- const list=el('div','','bar');list.style.flexWrap='wrap';list.style.justifyContent='flex-start';
- for(const [k,n] of Object.entries(await api('canvases')))list.append(button(n,()=>switchTo(k),canvasId===k?'chosen':''));
- body.append(list,el('div',''));
- const newBtn=button('＋ 新建画布',()=>openNewCanvas('manual'),'primary');
- newBtn.style.marginTop='10px';
- body.append(newBtn,el('h3','任务时长'));
+ const meta=await api('canvas_meta');
+ const cur=meta.find(m=>m.id===canvasId)||meta[0];
+ // 顶部画布列表行：「＋ 新建画布」位于列表右侧
+ const bar=el('div','','canvasBar');
+ for(const m of meta)bar.append(button(m.name,()=>switchTo(m.id),canvasId===m.id?'chosen':''));
+ bar.append(button('＋ 新建画布',()=>openNewCanvas('manual'),'primary newCanvasBtn'));
+ body.append(bar);
+ // 当前画布设置：名称、主题色、自定义背景色、删除
+ body.append(el('h3','当前画布设置'));
+ const nameInput=el('input','');nameInput.maxLength=40;nameInput.value=cur?.name||'';
+ let theme=board.theme||'jade',bg=board.bg||'';
+ const dots=el('div','','themeDots');
+ const bgInput=el('input','');bgInput.type='color';bgInput.value=bg||canvasThemes[theme]?.[2]||'#f6f8f5';
+ const renderDots=()=>{
+  dots.replaceChildren(...Object.entries(canvasThemes).map(([k,[label,color]])=>{
+   const b=button(theme===k?'✓':'',()=>{theme=k;if(!bg)bgInput.value=canvasThemes[k][2];renderDots()},'themeDot'+(theme===k?' chosen':''));
+   b.style.backgroundColor=color;b.title=label;b.setAttribute('aria-label',label);return b
+  }))
+ };
+ renderDots();
+ const bgRow=el('div','','bgRow');
+ bgInput.onchange=()=>{bg=bgInput.value};
+ bgRow.append(el('span','背景色'),bgInput,button('恢复主题默认',()=>{bg='';bgInput.value=canvasThemes[theme]?.[2]||'#f6f8f5'}));
+ const saveRow=el('div','','bar');
+ saveRow.append(button('保存画布设置',async()=>{
+  const nextName=nameInput.value.trim();if(!nextName){notify('请填写画布名称');return}
+  try{
+   const res=await api('update_canvas',{name:nextName,theme,bg});
+   board=res.board;applyCanvasTheme();draw();notify('画布设置已保存');$('boards').click()
+  }catch(e){fail(e)}
+ },'primary'));
+ if(canvasId!=='default'){
+  saveRow.append(button('删除此画布',async()=>{
+   if(!await uiConfirm('删除画布“'+(cur?.name||canvasId)+'”？将同时移除对端画布的外交官房间。',{title:'删除画布',ok:'删除',danger:true}))return;
+   try{
+    const res=await api('delete_canvas');
+    storage.orchestraCanvas=res.fallback||'default';saveView(true)
+   }catch(e){fail(e)}
+  },'danger'))
+ }
+ const lName=el('label','画布名称');lName.append(nameInput);
+ body.append(lName,el('span','主题颜色'),dots,bgRow,saveRow);
+ // 画布拼接（跨画布外交官房间）
+ body.append(el('h3','画布拼接（外交官房间）'));
+ const linkedIds=new Set(cur?.linked||[]);
+ if(linkedIds.size){
+  const chips=el('div','','bar');chips.style.flexWrap='wrap';chips.style.justifyContent='flex-start';
+  for(const pid of linkedIds){
+   const peer=meta.find(m=>m.id===pid);if(!peer)continue;
+   const chip=el('span','','portalChip'),dot=el('i','');
+   dot.style.backgroundColor=canvasThemes[peer.theme||'jade']?.[1]||'#156351';
+   chip.append(dot,el('span',peer.name),
+    button('前往',()=>switchTo(pid)),
+    button('断开',async()=>{
+     if(!await uiConfirm('断开与“'+peer.name+'”的拼接？两端外交官房间会一并移除。',{title:'断开拼接',ok:'断开',danger:true}))return;
+     try{const res=await api('unlink_canvas',{peer:pid});board=res.board;draw();$('boards').click()}catch(e){fail(e)}
+    },'danger'));
+   chips.append(chip)
+  }
+  body.append(chips)
+ }
+ const others=meta.filter(m=>m.id!==canvasId&&!linkedIds.has(m.id));
+ if(others.length){
+  const linkRow=el('div','','bar'),peerSel=el('select','');peerSel.style.margin='0';
+  for(const m of others)peerSel.append(new Option(m.name,m.id));
+  linkRow.append(peerSel,button('拼接画布',async()=>{
+   try{const res=await api('link_canvas',{peer:peerSel.value});board=res.board;draw();notify('已创建双向外交官房间');$('boards').click()}catch(e){fail(e)}
+  },'primary'));
+  body.append(linkRow)
+ }else if(!linkedIds.size){
+  body.append(el('div','暂无其他画布可拼接，先点击右上“＋ 新建画布”。','planMeta'))
+ }
+ // 任务时长（分钟）
+ body.append(el('h3','任务时长'));
  const minutes=el('input','');minutes.type='number';minutes.min=1;minutes.max=1440;
  minutes.value=Math.max(1,Math.round((board.seconds||600)/60));
  const lMin=el('label','总时长（分钟）');lMin.append(minutes);
- body.append(lMin,button('保存设置',()=>{
+ body.append(lMin,button('保存时长',()=>{
   const mins=clamp(Math.round(Number(minutes.value)||10),1,1440);
   commit(g=>{g.seconds=mins*60}).then(ok=>{if(ok){notify('已保存：'+mins+' 分钟');$('tools').close()}})
  },'primary'))

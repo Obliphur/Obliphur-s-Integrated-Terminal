@@ -1,5 +1,6 @@
 """多画布入口。每个画布单独排队，统一限制同时运行的任务。"""
 import json
+import shutil
 import hashlib
 import secrets
 import threading
@@ -15,9 +16,11 @@ class Hub:
         self.main = desk
         self.folder = desk.folder / "canvas"
         self.folder.mkdir(exist_ok=True)
+        desk.hub = self
+        desk.canvas_id = "default"
         self.desks = {"default":desk}
         self.lock = threading.RLock()
-        self.pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="Orchestra")
+        self.pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="Orchestra")
         self.meeting_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="OrchMeet")
         self.jobs = {}
         self.tail = {}
@@ -41,6 +44,8 @@ class Hub:
             desk = type(self.main)(self.folder / key)
             desk.catalog = self.main.catalog
             desk.paused = self.main.paused
+            desk.hub = self
+            desk.canvas_id = key
             self.desks[key] = desk
         return self.desks[key]
 
@@ -49,7 +54,7 @@ class Hub:
         require(not self.stop.is_set() and not desk.paused, '已暂停全部任务')
         require(sum(not j.finished for j in self.jobs.values())<60, '队列已满')
         if tree is None:
-            board.route(graph,req,desk.catalog)
+            route_info = board.route(graph,req,desk.catalog)
             require(0<len(req['message'].strip())<=24000,'请填写消息')
             require(relations.allowed(graph,req['source'],req['target'],'notice' if req.get('kind')=='notice' else 'send'),
                     '该方向不允许发送消息')
@@ -150,6 +155,119 @@ class Hub:
             tl=[(n['target'],'main','user_retried','主房间发起重试'+('（切换备用）' if req.get('backup') else ''),n['id'])]
         return self.start(desk,{},t,grant,timeline=tl)
 
+    def _portal_id(self, peer_id):
+        return 'portal_' + peer_id
+
+    def _ensure_portal(self, desk, peer_id, peer_name, peer_theme):
+        g = board.load(desk.folder)
+        rid = self._portal_id(peer_id)
+        label = ('外交 · ' + peer_name)[:40]
+        existing = next((r for r in g['rooms'] if r['id'] == rid or r.get('portal') == peer_id), None)
+        other_names = {r['name'].strip().casefold() for r in g['rooms'] if r is not existing}
+        if label.casefold() in other_names:
+            label = (label[:33] + '-' + peer_id[:5])[:40]
+        if existing is not None:
+            existing.update(name=label, color=peer_theme if peer_theme in board.THEMES else 'jade', portal=peer_id)
+        else:
+            main_room = next(r for r in g['rooms'] if r['id'] == 'main')
+            x, y = org_adjust._find_safe_pos(g, main_room)
+            g['rooms'].append(dict(
+                id=rid, name=label, x=x, y=y, profile='', backup='',
+                mode='controlled', agent=False, level=0, deny_files=True,
+                policy='always', context='separate', accept=True, delegate=True,
+                bridge=False, paused=False, memory='跨画布外交官：连接画布「'+peer_name+'」',
+                color=peer_theme if peer_theme in board.THEMES else 'jade',
+                notes='', workspace='', group='', portal=peer_id,
+            ))
+            if not any({'main', rid} == set(e) for e in g['edges']):
+                g['edges'].append(['main', rid])
+        return board.update(desk.folder, dict(g, _preserveAccess=True))
+
+    def _remove_portal(self, desk, peer_id):
+        g = board.load(desk.folder)
+        drop = {r['id'] for r in g['rooms'] if r['id'] == self._portal_id(peer_id) or r.get('portal') == peer_id}
+        if not drop:
+            return g
+        g['rooms'] = [r for r in g['rooms'] if r['id'] not in drop]
+        g['edges'] = [e for e in g['edges'] if not any(k in drop for k in e)]
+        if 'relations' in g:
+            g['relations'] = [x for x in g['relations'] if x['source'] not in drop and x['target'] not in drop]
+        for r in g['rooms']:
+            if r.get('overrides'):
+                for k in list(r['overrides']):
+                    if k in drop:
+                        del r['overrides'][k]
+        return board.update(desk.folder, dict(g, _preserveAccess=True))
+
+    def _sync_peer_portals(self, canvas_id, name, theme):
+        for cid in list(self.index):
+            if cid == canvas_id:
+                continue
+            peer = self.desk(cid)
+            if peer.busy or any(j.desk is peer and not j.finished for j in self.jobs.values()):
+                continue
+            pg = board.load(peer.folder)
+            if any(r.get('portal') == canvas_id for r in pg['rooms']):
+                self._ensure_portal(peer, canvas_id, name, theme)
+
+    def _canvas_meta_list(self):
+        rows = []
+        for cid, cname in self.index.items():
+            g = board.load(self.desk(cid).folder)
+            linked = [r['portal'] for r in g['rooms'] if r.get('portal') and r['portal'] in self.index]
+            rows.append(dict(id=cid, name=cname, theme=g.get('theme', 'jade'), bg=g.get('bg', ''), linked=linked))
+        return rows
+
+    def relay_portal(self, *, from_canvas, target_canvas, sender_label, message, hops, cancel_event, deadline):
+        require(hops < 3, '跨画布通信跳数超限，已阻止循环')
+        with self.lock:
+            require(target_canvas in self.index, '目标画布不存在')
+            peer_desk = self.desk(target_canvas)
+            peer_name = self.index[target_canvas]
+            from_name = self.index.get(from_canvas, from_canvas)
+            pg = board.load(peer_desk.folder)
+            portal = next((r for r in pg['rooms'] if r.get('portal') == from_canvas), None)
+            require(portal is not None, f'画布「{peer_name}」尚未拼接本画布')
+            portal_id = portal['id']
+            rooms_by_id = {r['id']: r for r in pg['rooms']}
+            candidates = []
+            for e in pg['edges']:
+                if portal_id not in e:
+                    continue
+                other_id = e[1] if e[0] == portal_id else e[0]
+                rm = rooms_by_id.get(other_id)
+                if not rm or other_id == 'main' or rm.get('portal') or not rm.get('profile') or rm.get('paused'):
+                    continue
+                if relations.allowed(pg, portal_id, other_id, 'send') or relations.allowed(pg, portal_id, other_id, 'delegate'):
+                    candidates.append(rm)
+            if not candidates:
+                # 对方外交官仅连接 main：直接送达主房间收件箱并返回送达回执
+                text = f'[来自画布「{from_name}」· {sender_label}]\n{message}'
+                now = time.time()
+                with peer_desk.tasks.open() as db:
+                    db.execute('INSERT INTO inbox VALUES(?,?,?,?,?,?,0)',
+                               (tasks.uid(), '', portal_id, '跨画布来信', text[:24000], now))
+                    db.execute('INSERT INTO timeline VALUES(?,?,?,?,?,?,?,?)',
+                               (tasks.uid(), '', portal_id, from_name, 'portal_received', f'收到跨画布来信：{message[:100]}', from_canvas, now))
+                return f'已送达画布「{peer_name}」主房间收件箱。'
+            candidates.sort(key=lambda r: (0 if r.get('delegate') else 1, r['name']))
+            dest = candidates[0]
+            kind = 'normal'
+            forwarded = f'[来自画布「{from_name}」· {sender_label}]\n{message}'
+            res = self.start(peer_desk, dict(source=portal_id, target=dest['id'], message=forwarded,
+                                             kind=kind, revision=pg['revision'], portal_hops=hops + 1))
+            child_id = res['id']
+        # 锁外等待对端画布任务完成
+        while True:
+            require(not cancel_event.is_set(), '已取消')
+            require(time.monotonic() < deadline, '等待对端画布超时')
+            with self.lock:
+                st = peer_desk.states.get(child_id)
+                if st and st.get('done'):
+                    if st['status'] in ('已完成', '已接收'):
+                        return st.get('result') or f'画布「{peer_name}」已处理完成。'
+                    return f'画布「{peer_name}」当前状态：{st["status"]}（请前往该画布处理）'
+            cancel_event.wait(0.08)
     def request(self, req):
         if req["op"] == "pick_directory":
             from win32_dialogs import pick_directory
@@ -177,6 +295,57 @@ class Hub:
             catalog = self.main.catalog
             if op=="canvases":
                 return self.index.copy()
+            if op=='canvas_meta':
+                return self._canvas_meta_list()
+            if op=='update_canvas':
+                name = str(req.get('name', self.index[key]) or '').strip()
+                require(0 < len(name) <= 40, '画布名称须在 1 至 40 字之间')
+                require(all(cid == key or cname != name for cid, cname in self.index.items()), '画布名称重复')
+                theme = str(req.get('theme', '') or 'jade').strip()
+                bg = str(req.get('bg', '') or '').strip()
+                g = board.load(desk.folder)
+                g['theme'] = theme
+                g['bg'] = bg
+                updated = board.update(desk.folder, g)
+                self.index[key] = name
+                self.store('index', self.index)
+                self._sync_peer_portals(key, name, theme)
+                return {'id': key, 'name': name, 'board': updated, 'meta': self._canvas_meta_list()}
+            if op=='delete_canvas':
+                require(key != 'default', '主画布不能删除')
+                require(not desk.busy and not any(j.desk is desk and not j.finished for j in self.jobs.values()), '当前画布有运行中任务，不能删除')
+                for cid in list(self.index):
+                    if cid != key:
+                        self._remove_portal(self.desk(cid), key)
+                self.timers = [s for s in self.timers if s['canvas'] != key]
+                self.store('timers', self.timers)
+                del self.index[key]
+                self.store('index', self.index)
+                self.desks.pop(key, None)
+                target_dir = self.folder / key
+                if target_dir.exists():
+                    shutil.rmtree(target_dir, ignore_errors=True)
+                return {'fallback': 'default', 'meta': self._canvas_meta_list()}
+            if op=='link_canvas':
+                peer_id = str(req.get('peer', '') or '').strip()
+                require(peer_id in self.index and peer_id != key, '请选择其他有效画布')
+                peer_desk = self.desk(peer_id)
+                require(not desk.busy and not any(j.desk is desk and not j.finished for j in self.jobs.values()), '当前画布有运行中任务，请稍后再拼接')
+                require(not peer_desk.busy and not any(j.desk is peer_desk and not j.finished for j in self.jobs.values()), '目标画布有运行中任务，请稍后再拼接')
+                cur_g = board.load(desk.folder)
+                peer_g = board.load(peer_desk.folder)
+                updated = self._ensure_portal(desk, peer_id, self.index[peer_id], peer_g.get('theme', 'jade'))
+                self._ensure_portal(peer_desk, key, self.index[key], cur_g.get('theme', 'jade'))
+                return {'board': updated, 'meta': self._canvas_meta_list()}
+            if op=='unlink_canvas':
+                peer_id = str(req.get('peer', '') or '').strip()
+                require(peer_id in self.index and peer_id != key, '目标画布无效')
+                peer_desk = self.desk(peer_id)
+                require(not desk.busy and not any(j.desk is desk and not j.finished for j in self.jobs.values()), '当前画布有运行中任务，请稍后再断开')
+                require(not peer_desk.busy and not any(j.desk is peer_desk and not j.finished for j in self.jobs.values()), '目标画布有运行中任务，请稍后再断开')
+                updated = self._remove_portal(desk, peer_id)
+                self._remove_portal(peer_desk, key)
+                return {'board': updated, 'meta': self._canvas_meta_list()}
             if op=="apply_plan":
                 g = req.get("graph")
                 require(isinstance(g, dict), "方案画布数据无效")

@@ -22,10 +22,15 @@ def require(ok, message="画布数据无效"):
 
 
 POLICIES = ("silent", "auto", "always", "receive")
+THEMES = ("jade", "blue", "gold", "rose", "violet", "slate")
 
 
 def validate(board):
     areas.validate(board.get("areas", []))
+    theme = board.get("theme", "jade")
+    require(theme in THEMES, "画布主题无效")
+    bg = board.get("bg", "")
+    require(isinstance(bg, str) and (not bg or re.fullmatch(r"#[0-9a-fA-F]{6}", bg)), "背景颜色格式须为 #RRGGBB")
     rooms, profiles, edges = board["rooms"], board["profiles"], board["edges"]
     require(len(rooms) <= 150 and len(profiles) <= 80 and len(edges) <= 600, "画布容量已满")
     require(isinstance(board.get("rounds",0),int) and board.get("rounds",0)>=0)
@@ -64,8 +69,10 @@ def validate(board):
         for ref in (r["profile"], r.get("backup", "")):
             require(isinstance(ref, str) and (not ref or ref in profile_ids or re.fullmatch(r"oit:[a-zA-Z0-9_-]{1,80}", ref)),
                     "请先解除房间的主配置或备用配置绑定")
-        require(r["id"] != "main" or (r["name"] == "main" and not r["profile"] and not r.get("backup")))
-        require(r["color"] in ("jade", "blue", "gold", "rose", "violet"))
+        require(r["id"] != "main" or (r["name"] == "main" and not r["profile"] and not r.get("backup") and not r.get("portal")))
+        portal = r.get("portal", "")
+        require(isinstance(portal, str) and (not portal or re.fullmatch(r"[a-zA-Z0-9_-]{1,48}", portal)), "外交官目标画布无效")
+        require(r["color"] in THEMES)
         require(isinstance(r["agent"], bool) and len(r["memory"]) <= 1000)
         require(all(type(r[k]) is int and abs(r[k]) <= 50000 for k in ("x", "y")))
     seen = set()
@@ -113,6 +120,12 @@ def route(board, req, catalog=None):
     require(req["revision"] == board["revision"], "画布已更新，请刷新后重试。")
     require(target != "main" and any({source, target} == set(e) for e in board["edges"]), "只能发送给直接相连的房间")
     room = next(r for r in board["rooms"] if r["id"] == target)
+    if room.get("portal"):
+        parts = [source, target, "portal", room["portal"]]
+        key = hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:24]
+        return dict(id=key, provider="portal", portal=room["portal"], model="", agent=False,
+                    memory="", source=source, target=target, room_name=room["name"],
+                    context="separate", policy="always")
     if room["profile"].startswith("oit:") and catalog:
         from .profiles import CLI
         p = catalog.resolve(room["profile"])

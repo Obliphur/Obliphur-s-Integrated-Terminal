@@ -39,7 +39,8 @@ def create(req, graph, version):
                 limit=0, seconds=graph.get('seconds',600),
                 files=req.get('files',[]), reset=bool(req.get('reset')), task=req.get('task','')[:100],
                 scheduled=bool(req.get('scheduled')), status='排队中', created=time.time(), question='',
-                criterion=req.get('criterion','')[:2000], error='', finished=False)
+                criterion=req.get('criterion','')[:2000], error='', finished=False,
+                portal_hops=int(req.get('portal_hops', 0) or 0))
 
 
 def current(tree):

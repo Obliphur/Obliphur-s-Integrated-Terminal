@@ -590,6 +590,34 @@ class Job:
         with self.tree_lock:
             n.update(state='执行中', provider=route['provider'], profile=room['backup'] if n.get('backup') else room['profile'])
             n.pop('pending_wait', None)
+        if route['provider'] == 'portal':
+            require(hasattr(desk, 'hub') and hasattr(desk, 'canvas_id'), '跨画布中继不可用')
+            self.log('跨画布发送 · ' + room['name'])
+            reply_text = desk.hub.relay_portal(
+                from_canvas=desk.canvas_id,
+                target_canvas=route['portal'],
+                sender_label=self._room_name(source),
+                message=n['message'],
+                hops=int(self.t.get('portal_hops', 0) or 0),
+                cancel_event=self.cancel,
+                deadline=self.deadline,
+            )
+            row = dict(user=n['message'], sender=self._room_name(source), source=source, target=target,
+                       timestamp=time.time_ns() // 1000000, status='跨画布', provider='portal', task_id=self.id,
+                       pending=False, attachments=[], answer=reply_text, silent=False, result=reply_text, confirmation=False)
+            self._acquire_session(desk, key, room['name'])
+            try:
+                chat = desk.load(key) if (desk.folder / (key + '.json')).exists() else dict(id=key, history=[])
+                chat.update(route)
+                chat['history'].append(row)
+                with desk.lock:
+                    desk.save(chat)
+            finally:
+                with desk.busy_cond:
+                    desk.busy.discard(key)
+                    desk.busy_cond.notify_all()
+            self.save(timeline=[self.event(target, 'portal_sent', f"跨画布外交：{reply_text[:100]}", route['portal'])])
+            return row
         self._acquire_session(desk, key, room['name'])
         try:
             chat = desk.load(key) if (desk.folder / (key + '.json')).exists() else dict(id=key, history=[])
@@ -656,7 +684,7 @@ class Job:
 
     def _refresh_links(self, target, n, room):
         connected = {self.rooms[r]['name']: r for edge in self.graph['edges'] if target in edge for r in edge
-                     if r not in ('main', target) and self.rooms[r]['profile'] and self.rooms[r].get('accept', True)}
+                     if r not in ('main', target) and (self.rooms[r]['profile'] or self.rooms[r].get('portal')) and self.rooms[r].get('accept', True)}
         grants = {name: [a for a in SHARE.values() if relations.allowed(self.graph, target, r, a)]
                   for name, r in connected.items()}
         if not room.get('delegate') or self.t['scheduled']:

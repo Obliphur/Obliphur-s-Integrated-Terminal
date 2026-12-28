@@ -19,6 +19,7 @@ def snapshot(graph):
             delegate=bool(r.get("delegate", False)),
             accept=bool(r.get("accept", True)),
             paused=bool(r.get("paused", False)),
+            portal=r.get("portal", ""),
         )
     edges = sorted([sorted(e) for e in graph.get("edges", [])])
     rels = sorted(
