@@ -28,12 +28,22 @@ DESCRIPTIONS = {
     "run_program":"L5：直接运行本机程序，arguments 为独立字符串参数数组，cwd 为工作目录，不解析 shell 语法",
     "run_test":"运行指定自检", "request_access":"申请更多权限",
     "courses":"查询 OIT 课程", "progress":"查询学习进度",
+    "schedule_task":"按用户明确要求创建单次或周期定时任务，需批准；后台无文件、委托、MCP 权限",
+    "list_schedules":"查看当前员工的后台定时任务",
+    "cancel_schedule":"取消当前员工的后台定时任务，需要用户批准",
 }
 
 _PARAM_SPECS = {
     ("run_program", "arguments"): dict(type="array", items=dict(type="string"), description="每个参数单独一项"),
     ("review_artifact", "verdict"): dict(type="string", enum=["approve", "reject"], description="审核结论"),
     ("remember", "scope"): dict(type="string", enum=["work", "persona"], description="记忆类型"),
+    ("schedule_task", "minutes"): dict(type="integer", minimum=1, maximum=525600, description="延时分钟数，周期任务至少 5 分钟"),
+    ("schedule_task", "once"): dict(type="boolean", description="仅执行一次为 true，默认循环"),
+    ("schedule_task", "target"): dict(type="string", description="目标员工名称，可省略为当前员工"),
+    ("schedule_task", "message"): dict(type="string", description="每次执行时发送给员工的任务"),
+    ("list_schedules", "target"): dict(type="string", description="目标员工名称，可省略为当前员工"),
+    ("cancel_schedule", "id"): dict(type="string", description="定时任务编号"),
+    ("cancel_schedule", "target"): dict(type="string", description="目标员工名称，可省略为当前员工"),
     ("create_artifact", "kind"): dict(type="string", enum=["text", "code", "design", "report", "file_manifest", "other"], description="成果类型"),
     ("inspect_subtasks", "target"): dict(type="string", description="可选，按员工名称或编号过滤"),
     ("inspect_subtasks", "include_steps"): dict(type="boolean", description="是否附带下属近期工具足迹"),

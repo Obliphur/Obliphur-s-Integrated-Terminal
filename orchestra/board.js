@@ -419,12 +419,13 @@ function context(r,e){
  const connections=()=>popup(e,[['连接到…',()=>{link=r.id;draw();notify('点击目标员工，Esc 取消')}],
   ...neighbors(r.id).map(dest=>[dest.name+' ›',()=>popup(e,[['连接权限',()=>editRelation(r,dest)],['断开 · '+dest.name,()=>disconnect(r.id,dest.id),'danger']])])]);
  const items=[['打开消息窗',()=>openPanel(r.id)],['运行记录',()=>activity(r)],['连接管理 ›',connections]];
+ if(r.id==='main')items.push(['共享记忆',openKnowledge]);
  if(r.portal)items.unshift(['前往对方画布',()=>switchTo(r.portal)],['管理跨画布连接',()=>canvasPage('links')]);
  if(r.id!=='main'&&!r.portal){
   const remove=async()=>{
    if(await uiConfirm('删除“'+r.name+'”及连线？历史仍会保留。',{title:'删除员工',ok:'删除',danger:true}))commit(g=>{g.rooms=g.rooms.filter(v=>v.id!==r.id);g.edges=g.edges.filter(v=>!v.includes(r.id))})
   };
-  items.push(['配置 ›',()=>popup(e,[['解除绑定',()=>bind(r.id,'')],...profiles().map(p=>[(r.profile===p.id?'✓ ':'')+p.name,()=>bind(r.id,p.id)]),['配置管理',manage]])],
+  items.push(['配置 ›',()=>popup(e,[['解除绑定',()=>bind(r.id,'')],...profiles().map(p=>[(r.profile===p.id?'✓ ':'')+p.name,()=>bind(r.id,p.id)])])],
    [r.paused?'恢复运行':'暂停员工',()=>commit(g=>g.rooms.find(v=>v.id===r.id).paused=!r.paused)],
    ['员工属性',()=>properties(r)],['更多 ›',()=>popup(e,[['复制员工',()=>duplicate(r)],['删除员工',remove,'danger']])])
  }
@@ -563,7 +564,6 @@ async function selectArchive(row){
   $('log').replaceChildren(head,body)
  }catch(e){notify(e.message)}
 }
-let clearingHistory=false;
 const historyEpochs=new Map();
 function syncHistoryEpoch(canvas,epoch,partial=false){
  if(canvas!==canvasId||!epoch||epoch<=(historyEpochs.get(canvas)||0))return;
@@ -576,27 +576,6 @@ function syncHistoryEpoch(canvas,epoch,partial=false){
  archiveRows=[];archiveSelected='';$('log').textContent='还没有会话';renderArchiveList();
  for(const w of windows.values())w.clearLocalHistory();
 }
-async function clearCanvasHistory(){
- if(clearingHistory)return;
- clearingHistory=true;
- try{
-  const info=await api('clear_canvas_history');
-  const skipped=info.skipped?'有 '+info.skipped+' 个无法识别的文件将保留。':'';
-  if(!info.sessions){
-   await uiConfirm('当前画布没有可清空的会话。'+skipped,{title:'聊天记录和上下文',ok:'知道了',cancel:''});return
-  }
-  const message='将清空画布「'+info.canvas+'」所有员工的 '+info.sessions+' 个会话、'+info.count+' 条聊天记录及本地上下文，包括员工间对话和共享会话。'+skipped+
-   '其他画布、任务、独立成果和员工记忆会保留。此操作无法撤销。';
-  if(!await uiConfirm(message,{title:'清空所有聊天记录和上下文？',ok:'确认全部清空',danger:true}))return;
-  const result=await api('clear_canvas_history',{stamp:info.stamp});
-  syncHistoryEpoch(canvasId,result.history_epoch);
-  if($('tools').open&&!$('records').open)$('tools').close();
-  if($('records').open)$('log').textContent='已清空所有聊天记录和上下文';
-  else notify('已清空所有聊天记录和上下文')
- }catch(e){await uiConfirm(e.message,{title:'无法清空会话',ok:'知道了',cancel:''})}
- finally{clearingHistory=false}
-}
-$('clearCanvasHistory').onclick=clearCanvasHistory;
 async function openArchive(){
  try{
   const {rows}=await api('list');

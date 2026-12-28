@@ -15,6 +15,7 @@ TESTS = ("_orchestra_check.py", "_ai_dialog_check.py", "_ai_assist_check.py", "_
 OPS = {"list_connections": "", "get_task_status": "", "inspect_subtasks": "target?,include_steps?",
        "request_approval": "message", "submit_result": "message", "remember": "message,scope?",
        "write_whiteboard": "message", "read_whiteboard": "query?",
+       "schedule_task": "target?,minutes,message,once?", "list_schedules": "target?", "cancel_schedule": "id,target?",
        "create_artifact": "name,content,kind?,parent?", "list_artifacts": "", "read_artifact": "id"}
 OPS.update(ask_user="message",notify_user="message",escalate="message",submit_final_result="message,artifact_id?")
 SHARE = {"request_review":"target,message,artifact_id?", "send_message": "target,message", "request_task": "target,message", "share_artifact": "target,message,artifact_id?", "dispatch_parallel": "items", "dispatch_plan": "steps"}

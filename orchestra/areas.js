@@ -73,6 +73,7 @@ function drawAreas(){
  for(const a of zones()){
   const n=el('section','','zone');n.dataset.zone=a.id;box(n,a);
   const head=el('div','','zoneHead');head.append(el('b',a.name),el('span','L'+(a.level??1)+' · '+a.folders.length+' 个目录'),button('•••',()=>editArea(a)));
+  if(a.folders.length)head.insertBefore(button('文件',()=>openWorkspace(a.id)),head.lastChild);
   n.append(head,el('div','','grip'));n.querySelector('.grip').title='拖动调整尺寸';
   n.oncontextmenu=e=>{e.stopPropagation();e.preventDefault();editArea(a)};
   $('areas').append(n)
@@ -166,15 +167,4 @@ $('areaForm').onsubmit=async e=>{
 };
 $('areaDelete').onclick=async()=>{
  if(await uiConfirm('删除此工作区？员工和磁盘文件都会保留。',{title:'删除工作区',ok:'删除',danger:true})&&await commit(g=>g.areas=g.areas.filter(a=>a.id!==areaDraft.id)))$('areaEditor').close()
-};
-function openAreas(){
- const body=dialog('工作区');
- body.append(button('＋ 绘制工作区',()=>{$('tools').close();setDrawing(true)},'primary'));
- for(const a of zones()){
-  const row=el('div','','bar folderItem');row.style.borderColor=palette[a.color][1];
-  row.append(el('b',a.name),el('span','L'+(a.level??1)+' · '+a.folders.length+' 个目录 · '+zoneRooms(a).length+' 名员工'),
-    button('定位',()=>{$('tools').close();ox=canvas.clientWidth/2-(a.x+a.w/2)*scale;oy=canvas.clientHeight/2-(a.y+a.h/2)*scale;view()}),
-    button('编辑',()=>{$('tools').close();editArea(a)}));
-  body.append(row)
- }
 };

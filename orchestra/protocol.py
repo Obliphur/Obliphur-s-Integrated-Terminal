@@ -11,6 +11,9 @@ RULES = {
 
 def _examples(tools):
     hints = []
+    if "schedule_task" in tools:
+        hints.append('仅按用户明确要求用 schedule_task 定时执行，minutes 为整数分钟（周期至少 5，once=true 仅一次至少 1），target 默认自己。'
+                     '后台不能读写文件、委托或调用外部工具。list_schedules 查询，cancel_schedule 按编号取消。工具成功前不得声称已设置或取消。')
     if "dispatch_parallel" in tools:
         hints.append('并行示例：{"tool":"dispatch_parallel","args":{"items":[{"target":"员工A","message":"指令1"},{"target":"员工B","message":"指令2"}]}}')
     if "dispatch_plan" in tools:

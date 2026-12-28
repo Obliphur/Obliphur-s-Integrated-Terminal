@@ -12,7 +12,27 @@ const TaskCenter = (() => {
   if(typeof syncHistoryEpoch==='function')syncHistoryEpoch(canvas,result.history_epoch);
   notify('已清空全员聊天记录和上下文')
  }
- function controls(host, rows, before, refresh, confirmAction, canvas){
+ // 只在已有计划时随任务显示，员工被删除或模型离线时也能停止后续调用。
+ async function pendingTimers(host,canvas,confirmAction,rooms){
+  const timers=await api('timers',{canvas});
+  if(!host.isConnected||!timers.length)return;
+  const section=el('details',''),heading=el('summary','定时任务 · '+timers.length);
+  section.append(heading);
+  for(const t of timers){
+   const line=el('div','','bar job'),who=rooms.find(r=>r.id===t.target)?.name||'原员工';
+   const due=t.error||((t.once?'单次':'每 '+t.minutes+' 分钟')+' · '+new Date(t.next*1000).toLocaleString());
+   line.append(el('span',who+' · '+due+' · '+t.message.slice(0,60)),button('取消定时',async()=>{
+    if(!await confirmAction('取消「'+who+'」的定时任务？\n'+t.message)||!line.isConnected)return;
+    await api('unschedule',{canvas,id:t.id});
+    line.remove();
+    if(section.childElementCount===1)section.remove();
+    else heading.textContent='定时任务 · '+(section.childElementCount-1)
+   },'danger'));
+   section.append(line)
+  }
+  host.after(section)
+ }
+ function controls(host, rows, before, refresh, confirmAction, canvas, rooms){
   const bar=el('div','','bar');
   bar.append(button('清空全员上下文',()=>clearContext(canvas,confirmAction)));
   const run=async(op,msg,data)=>{
@@ -48,7 +68,8 @@ const TaskCenter = (() => {
   }
   archive.append(el('summary','归档'),query,button('搜索',()=>load()),list);
   archive.ontoggle=()=>{if(archive.open)load()};
-  host.append(bar,archive)
+  host.append(bar,archive);
+  pendingTimers(archive,canvas,confirmAction,rooms).catch(e=>{if(host.isConnected)notify(e.message)})
  }
- return {group,controls,clearContext}
+ return {group,controls}
 })();

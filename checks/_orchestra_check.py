@@ -213,6 +213,60 @@ def check_studio(folder):
         copy=call("new_canvas",graph=g,name="导入",imported=True)
         other=call("board",canvas=copy["id"])["board"]
         assert all(not r["profile"] and not r["level"] for r in other["rooms"])
+        # 聊天创建、查询和取消计划：员工可照常使用委托与文件，后台按受限工具集执行。
+        g = call('board')['board']
+        def timer_turn(tool, args, approve=False):
+            outputs = [json.dumps(dict(tool=tool, args=args)), '{"result":"完成"}']
+            with patch.object(runtime, 'turn', side_effect=lambda *a: (outputs.pop(0), '', '模拟')), \
+                    patch.object(runtime.protocol, 'parse', side_effect=lambda raw,*a: json.loads(raw)):
+                tid = call('queue', **route(), message='处理定时计划')['id']
+                row = wait_for(tid)
+                if approve:
+                    assert row['status'] == '等待授权' and '定时任务' in row['approval']['title'], row
+                    call('approve', id=tid, approval=row['approval']['id'], accept=True)
+                    row = wait_for(tid)
+                assert row['status'] == '已完成', row
+                return hub.main.tasks.load(tid)['nodes'][0]['steps']
+        plan = dict(minutes=20, message='查询学习进度')
+        timer_turn('schedule_task', plan, True)
+        timer_turn('schedule_task', plan)
+        assert len(call('timers')) == 1 and not call('timers', canvas=copy['id'])
+        ident = call('timers')[0]['id']
+        assert ident in str(timer_turn('list_schedules', {}))
+        # 反向仅有普通发送权限的员工，不能管理上级的计划。
+        peer = runtime.Job(hub.main, dict(source='main', target='two', message='查看计划'), g)
+        node = peer.t['nodes'][0]
+        _, grants, tools = peer._refresh_links('two', node, peer.rooms['two'])
+        for op in ('schedule_task', 'list_schedules', 'cancel_schedule'):
+            try:
+                peer._run_tool_single(op, dict(target='员工 01', id=ident, **plan), node, peer.rooms['two'], 'two', grants)
+                raise AssertionError('仅有发送权限却可管理对方计划')
+            except ValueError as exc:
+                assert '未授权' in str(exc), exc
+        peer.t['scheduled'] = True
+        elevated = dict(peer.rooms['two'], level=5, agent=True, delegate=True, mounts=[str(folder)])
+        _, grants, tools = peer._refresh_links('two', node, elevated)
+        for op in ('schedule_task', 'write_file', 'run_program'):
+            try:
+                peer._run_tool_single(op, {}, node, elevated, 'two', grants)
+                raise AssertionError('越权的后台工具调用未被拒绝')
+            except ValueError as exc:
+                assert '未授权' in str(exc), exc
+        def restricted(chat, message, folder, ctx):
+            assert not set(ctx['tools']).intersection({'schedule_task', 'list_schedules', 'cancel_schedule',
+                'write_file', 'list_files', 'read_file', 'run_program', 'create_room', 'request_task', 'send_message'})
+            return '进度', '', '模拟'
+        with patch.object(runtime, 'turn', side_effect=restricted):
+            hub.timers[0]['next'] = 0
+            hub.tick()
+            assert wait_for(call('jobs')[-1]['id'])['status'] == '已完成'
+        timer_turn('cancel_schedule', {'id': ident}, True)
+        assert not call('timers')
+        timer_turn('schedule_task', dict(target='员工 02', once=True, minutes=1, message='一次提醒'), True)
+        assert hub.timers[0]['target'] == 'two'
+        hub.timers[0]['next'] = 0
+        hub.tick()
+        assert wait_for(call('jobs')[-1]['id'])['status'] == '已完成' and not call('timers')
         call("schedule",target="two",message="查看课程",minutes=10)
         g=call("board")["board"]
         g["rooms"][2]["x"]+=30

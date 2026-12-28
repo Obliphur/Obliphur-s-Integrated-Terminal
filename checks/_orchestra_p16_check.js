@@ -23,7 +23,7 @@ async function check(){
   await p.waitForFunction(()=>fileAccess(board,room('one')).level===5&&!$('room').open);
   await p.reload();await p.waitForSelector('.node[data-id="one"]');
   assert.equal(await p.evaluate(()=>fileAccess(board,room('one')).level),5);
-  await p.evaluate(()=>openWorkspace());await p.locator('.workspaceDrawer summary').click();
+  await p.locator('.zoneHead').getByText('文件',{exact:true}).first().click();await p.locator('.workspaceDrawer summary').click();
   async function preview(name){
    const button=p.getByRole('button',{name,exact:true});await button.waitFor();
    const [w]=await Promise.all([p.waitForEvent('popup',{timeout:12000}),button.click()]);

@@ -62,39 +62,9 @@ function updateRoomBadges(){
   bx.textContent=parts.length?parts.join(' · '):'默认'
  }
 }
-let toolSelection,toolLoad=0;
-function loadTools(r){
- const seq=++toolLoad;
- $('toolPlan').value=r.tool_plan||'auto';
- $('toolProtocol').value=r.tool_protocol||'auto';
- toolSelection={tool_allow:new Set(r.tool_allow||[]),mcp_tools:new Set(r.mcp_tools||[])};
- const builtin=$('toolPick'),mcp=$('mcpPick');
- builtin.replaceChildren();mcp.replaceChildren();
- const display=()=>{
-   builtin.hidden=value('toolPlan')!=='custom';
-   mcp.hidden=!['auto','custom','dev'].includes(value('toolPlan'))||value('mode')!=='controlled'
- };
- $('toolPlan').onchange=display;
- $('mode').oninput=display;
- display();
- api('tool_catalog').then(data=>{
-   if(seq!==toolLoad)return;
-   for(const [host,items,set] of [[builtin,data.builtin,toolSelection.tool_allow],[mcp,data.mcp,toolSelection.mcp_tools]]){
-     for(const [key,desc] of Object.entries(items)){
-       const label=el('label',''),check=el('input','');
-       check.type='checkbox';check.checked=set.has(key);
-       check.onchange=()=>check.checked?set.add(key):set.delete(key);
-       label.append(check,document.createTextNode(key+' · '+desc));host.append(label)
-     }
-   }
-   const info=el('details','');
-   info.append(el('summary','外部 MCP 登记文件'),el('pre',data.path),el('pre',JSON.stringify({example:{command:'可执行文件绝对路径',args:[],tool:'工具名',description:'用途和参数说明'}},null,2)));
-   mcp.append(info)
- }).catch(e=>{if(seq===toolLoad)builtin.textContent=mcp.textContent=e.message})
-}
 function roomSettings(r){
  opts('policy',policies,r.policy||'silent');
- $('mode').value=r.mode||'controlled';loadTools(r);
+ $('mode').value=r.mode||'controlled';
  $('backup').replaceChildren(new Option('不使用',''),...profiles().map(p=>new Option(p.name,p.id)));
  $('backup').value=r.backup||'';
  $('persona').value=r.persona||'';
@@ -192,8 +162,6 @@ function roomSettings(r){
 function roomValues(){
  const attrs={overrides:{},mode:value('mode'),backup:value('backup'),persona:value('persona')};
  for(const k of ['policy','context'])attrs[k]=value(k);
- attrs.tool_plan=value('toolPlan');attrs.tool_protocol=value('toolProtocol');
- attrs.tool_allow=[...toolSelection.tool_allow];attrs.mcp_tools=[...toolSelection.mcp_tools];
  for(const k of ['timeout','retries'])attrs[k]=Number(value(k));
  attrs.cooldown_minutes=Number(value('cooldownMinutes'))||5;
  attrs.cooldown_cycles=Number(value('cooldownCycles'));
@@ -305,9 +273,8 @@ async function syncNow(btn){
   if(btn){btn.disabled=false;btn.textContent=label}
  }
 }
-$('manage').onclick=manage;
+$('settingsMenu').onclick=manage;
 $('syncProfiles').onclick=()=>syncNow($('syncProfiles'));
-$('syncRoom').onclick=()=>syncNow($('syncRoom'));
 $('profiles').onclose=()=>{resetProbe();$('apiKey').value='';if($('room').open)bindings(value('binding'));draw()};
 $('addProfile').onclick=()=>{editProfile('');$('profileName').focus()};
 $('copyProfile').onclick=()=>{
@@ -591,8 +558,6 @@ function openPanel(id){
    ['验收条件'+(criterion?' · 已设置':''),async()=>{const next=await uiPrompt('填写验收条件（留空取消）',criterion,{title:'验收条件',maxLength:2000});if(next!==null)criterion=next.trim().slice(0,2000)}],
    ['本次预算与优先级'+(Object.keys(budget).length?' · 已设置':''),()=>editTaskResources(budget,value=>budget=value)],
    [reset?'撤销重建':'下次重建上下文',()=>{reset=!reset;act('ctx').textContent=reset?'待重建':'上下文'}]];
-  if(id==='main')actions.push(['清空全员上下文',()=>TaskCenter.clearContext(canvasId,
-    msg=>uiConfirm(msg,{title:'清空全员上下文',ok:'确认清空',danger:true}))]);
   if(chosen.size===1){
    const target=[...chosen][0];
    actions.push(['压缩或清空上下文',async()=>{
@@ -783,12 +748,7 @@ function paintJobs(){
  if(inspectedRoom&&!$('inspector')?.hidden)renderInspector()
 }
 let jobBefore=0;
-let polling=false,polledOnce=false,jobView=false,approvalKey='',pausePending=false,pauseEpoch=0;
-function setPaused(value){
- const changed=paused!==value;paused=value;
- $('pause').textContent=paused?'恢复全部':'暂停全部';
- if(changed)refreshPanels()
-}
+let polling=false,polledOnce=false,jobView=false,approvalKey='';
 function adoptBoard(next){
  board=next;undo.length=redo.length=0;
  for(const id of selection)if(!room(id))selection.delete(id);
@@ -799,7 +759,7 @@ const deferred=new Set();
 async function poll(){
  if(polling||!board)return;polling=true;
  try{
-  const prev=new Map(jobs.map(j=>[j.id,j])),revision=board.revision,epoch=pauseEpoch;
+  const prev=new Map(jobs.map(j=>[j.id,j])),revision=board.revision;
   const current=canvasId;
   const known=Object.fromEntries(jobs.filter(j=>j.done).map(j=>[j.id,j.rev]));
   const state=await api('jobs',{revision,view:'updates',known});
@@ -808,7 +768,7 @@ async function poll(){
   jobBefore=state.before;
   const changedRows=new Map(state.jobs.map(j=>[j.id,j]));
   jobs=state.ids?state.ids.map(id=>changedRows.get(id)||prev.get(id)).filter(Boolean):state.jobs;
-  if(!pausePending&&epoch===pauseEpoch)setPaused(state.paused);
+  if(paused!==state.paused){paused=state.paused;refreshPanels()}
   if(state.board&&board.revision===revision&&!saving&&!busy&&!drag&&!areaDrag&&!drawing&&!document.querySelector('dialog[open]'))adoptBoard(state.board);
   const fresh=jobs.filter(j=>j.done&&prev.get(j.id)?.rev!==j.rev&&(!j.finished||prev.has(j.id)||polledOnce));
   const changed=jobs.filter(j=>!prev.has(j.id)||prev.get(j.id).rev!==j.rev||prev.get(j.id).status!==j.status);
@@ -877,7 +837,7 @@ function jobRows(){
  if(controls&&!controls.querySelector('details[open]')){
   controls.replaceChildren();
   TaskCenter.controls(controls,jobs,jobBefore,async()=>{await poll();$('tasks').click()},
-   msg=>uiConfirm(msg,{title:'管理任务',ok:'确认',danger:true}),canvasId);
+   msg=>uiConfirm(msg,{title:'管理任务',ok:'确认',danger:true}),canvasId,board.rooms);
   controls.querySelector('details').addEventListener('toggle',e=>{
     if(!e.target.open&&controls.isConnected){delete list.dataset.signature;jobRows()}
   })
@@ -905,8 +865,6 @@ function taskTabs(active){
  const tabs=el('div','','tabBar');
  tabs.append(
   button('任务',()=>$('tasks').click(),active==='tasks'?'chosen':''),
-  button('计划',openSchedules,active==='plans'?'chosen':''),
-  button('会议',()=>openMeetings(),active==='meetings'?'chosen':''),
   button('评价',()=>openMetrics(),active==='metrics'?'chosen':'')
  );
  return tabs
@@ -914,40 +872,6 @@ function taskTabs(active){
 $('tasks').onclick=()=>{
  const body=dialog('任务中心');jobView=true;
  const list=el('div',''),controls=el('div','');controls.id='jobControls';list.id='jobRows';body.append(taskTabs('tasks'),controls,list);jobRows()
-};
-function openSchedules(){
- const body=dialog('定时计划'),rows=el('div','');
- body.append(taskTabs('plans'),rows);
- const dest=el('select',''),interval=el('input',''),msg=el('textarea','');
- const schedTargets=neighbors('main').filter(r=>usable(r)&&!r.portal&&!r.delegate&&!r.level&&!r.agent&&!fileAccess(board,r).level&&r.mode!=='native');
- for(const r of schedTargets)dest.append(new Option(r.name,r.id));
- if(!schedTargets.length)dest.append(new Option('暂无符合条件的员工（须关闭委托且为 L0）',''));
- interval.type='number';interval.min=5;interval.value=1440;msg.placeholder='定时消息';
- const addPlanBtn=button('创建计划',async()=>{
-  if(!dest.value){notify('暂无可用于定时任务的员工');return}
-  if(!await uiConfirm('定时调用所选员工可能消耗模型额度，确认启用？',{title:'创建定时计划',ok:'启用'}))return;
-  try{await api('schedule',{target:dest.value,message:msg.value,minutes:interval.value});msg.value='';await reloadTimers()}catch(e){fail(e)}
- },'primary');
- addPlanBtn.disabled=!schedTargets.length;
- const form=el('details','','scheduleForm');form.append(el('summary','新建计划'),dest,el('label','间隔（分钟）'),interval,msg,addPlanBtn);body.append(form);
- let seq=0;
- async function reloadTimers(){
-  const request=++seq,timers=await api('timers');if(request!==seq||!currentPage(body))return;
-  rows.replaceChildren();
-  if(!timers.length){rows.append(el('div','暂无计划','planMeta'));form.open=true}
-  for(const t of timers){
-   const line=el('div','','bar job');
-   line.append(el('span',(room(t.target)?.name||'已删除的员工')+' · '+(t.error||new Date(t.next*1000).toLocaleString())+' · '+t.message.slice(0,40)),button('删除',async()=>{await api('unschedule',{id:t.id});await reloadTimers()},'danger'));rows.append(line)
-  }
- }
- reloadTimers().catch(fail)
-}
-$('pause').onclick=async()=>{
- if(pausePending||!board)return;
- pausePending=true;pauseEpoch++;$('pause').disabled=true;
- const value=!paused;
- try{await api('pause',{value});setPaused(value)}catch(e){fail(e)}
- finally{pausePending=false;pauseEpoch++;$('pause').disabled=false}
 };
 function download(name,data){
  const a=el('a','');a.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000)
@@ -997,9 +921,7 @@ function navMenu(id,entries){
  popup({clientX:rect.left,clientY:rect.bottom+6},entries)
 }
 $('newMenu').onclick=()=>navMenu('newMenu',[
- ['新建员工',()=>create()],[drawing?'取消绘制':'绘制工作区',toggleDrawing],
- ['AI 生成工作流',()=>openNewCanvas('ai')],['新建画布',()=>openNewCanvas()]]);
-$('settingsMenu').onclick=()=>navMenu('settingsMenu',[['配置管理',manage],['工作区管理',openAreas],['画布属性',()=>canvasPage('settings')],[''],['工作区文件',()=>openWorkspace()],['共享记忆',()=>openKnowledge()]]);
+ ['新建员工',()=>create()],[drawing?'取消绘制':'绘制工作区',toggleDrawing]]);
 $('boards').onclick=()=>canvasPage();
 async function canvasPage(tab='list'){
  if(!board)return;
@@ -1020,7 +942,7 @@ async function canvasPage(tab='list'){
  if(tab==='more'){
   const saveRow=el('div','','bar');
   saveRow.append(button('导入画布',()=>openNewCanvas('import')),button('导出画布',()=>download('orchestra.json',board)));
-  body.append(saveRow,button('清空所有聊天记录和上下文',clearCanvasHistory,'danger'));
+  body.append(saveRow);
   if(canvasId!=='default')saveRow.append(button('删除此画布',async()=>{
    if(!await uiConfirm('删除画布“'+cur.name+'”？将同时移除对端画布的外交官。',{title:'删除画布',ok:'删除',danger:true}))return;
    const res=await api('delete_canvas');storage.orchestraCanvas=res.fallback||'default';saveView(true)
@@ -1085,7 +1007,7 @@ async function canvasPage(tab='list'){
   },'primary'));
   body.append(linkRow)
  }else if(!linkedIds.size){
-  body.append(el('div','暂无其他画布可拼接，先点击右上“＋ 新建画布”。','planMeta'))
+  body.append(el('div','暂无其他画布可拼接。','planMeta'))
  }
 }
 function openNewCanvas(tab='manual',savedForm=null){
@@ -1156,7 +1078,7 @@ if(wfChannel){
  window.addEventListener('beforeunload',()=>wfChannel.postMessage({type:'workflow_closed'}));
 }
 api('board').then(data=>{
- ({board,available,catalog,paused}=data);$('pause').textContent=paused?'恢复全部':'暂停全部';
+ ({board,available,catalog,paused}=data);
   // 旧版剖面图的视口偏移不适用于平面坐标，首次打开时重新居中。
   const legacyMode=storage['viewMode-'+canvasId];delete storage['viewMode-'+canvasId];
   let v;if(legacyMode!=='iso')try{v=JSON.parse(storage['view-'+canvasId]||'null')}catch{}
@@ -1248,7 +1170,7 @@ async function taskDetail(id){
   $('tools').querySelector('h2').textContent='任务 · '+(state.task||id.slice(0,8));
   bar.append(button('‹ 任务列表',()=>$('tasks').click()),el('b',state.status));
   if(!state.finished&&state.done)bar.append(button('组织调整',()=>openOrgAdjust(id,state)));
-  bar.append(button('创建分支',()=>openBranchDialog(id,nodes,state)),button('围绕此任务开会',()=>openMeetings({task_id:id,topic:'讨论任务：'+(state.title||''),artifact_id:artifacts.at(-1)?.id||''})));
+  bar.append(button('创建分支',()=>openBranchDialog(id,nodes,state)));
   if(file_revisions.length)bar.append(button('文件历史',()=>showFileHistory(id,file_revisions),'chosen'));
   addTaskActions(bar,state);body.append(bar,el('h3',state.title||state.task||'任务'),el('div',(state.calls||0)+' 次调用','planMeta'));
   taskUsage(body,state);
@@ -1439,79 +1361,6 @@ function openBranchDialog(sourceId,nodes,state){
  l1.append(label);l2.append(targetSel);l3.append(msg);
  const bar=el('div','','bar');bar.append(button('返回详情',()=>taskDetail(sourceId)),submit);
  body.append(l1,l2,l3,bkLabel,bar)
-}
-async function openMeetings(preset=null){
- const body=dialog('临时会议');
- body.append(taskTabs('meetings'));
- const avail=board.rooms.filter(r=>r.id!=='main'&&!r.portal&&usable(r)&&r.accept!==false);
- const topic=el('textarea','');topic.rows=3;topic.maxLength=4000;
- topic.placeholder='输入圆桌讨论议题（仅只读讨论，不执行文件写入或委托）';
- if(preset?.topic)topic.value=preset.topic;
- const partBox=el('div','','planPool'),chosen=new Set(avail.slice(0,3).map(r=>r.id));
- const hostSel=el('select','');
- const syncHost=()=>{
-  const cur=hostSel.value;hostSel.replaceChildren();
-  for(const r of avail)if(chosen.has(r.id))hostSel.append(new Option(r.name,r.id,false,r.id===cur))
- };
- for(const r of avail){
-  const label=el('label',''),chk=el('input','');chk.type='checkbox';chk.checked=chosen.has(r.id);
-  chk.onchange=()=>{if(chk.checked)chosen.add(r.id);else chosen.delete(r.id);syncHost()};
-  label.append(chk,r.name);partBox.append(label)
- }
- syncHost();
- const rounds=el('select','');rounds.append(...options({'1':'1 轮','2':'2 轮','3':'3 轮'},'2'));
- const saveLabel=el('label',''),saveChk=el('input','');saveChk.type='checkbox';saveChk.checked=!!preset?.task_id;saveChk.disabled=!preset?.task_id;
- saveLabel.append(saveChk,preset?.task_id?'将会议决议沉淀为该任务的 Artifact':'关联任务后可将决议沉淀为 Artifact');
- const startBtn=button('发起会议',async()=>{
-  const list=[...chosen];
-  if(!topic.value.trim()){notify('请填写会议议题');return}
-  if(list.length<2||list.length>6){notify('请选择 2 至 6 名参会员工');return}
-  startBtn.disabled=true;
-  try{
-   const res=await api('start_meeting',{topic:topic.value.trim(),participants:list,host:hostSel.value,
-    rounds:Number(rounds.value),task_id:preset?.task_id||'',artifact_id:preset?.artifact_id||'',save_artifact:saveChk.checked});
-   if(currentPage(body))meetingDetail(res.id)
-  }catch(e){fail(e);startBtn.disabled=false}
- },'primary');
- const lTopic=el('label','会议议题'),lHost=el('label','主持人'),lRounds=el('label','讨论轮数');
- lTopic.append(topic);lHost.append(hostSel);lRounds.append(rounds);
- const grid=el('div','','planGrid');grid.append(lHost,lRounds,el('div',''));
- body.append(lTopic,el('b','参会员工（2–6 人）'),partBox,grid,saveLabel,startBtn,el('h3','历史与进行中会议'));
- try{
-  const rows=await api('meetings');
-  if(!rows.length)body.append(el('div','暂无会议记录','planMeta'));
-  for(const m of rows){
-   const card=el('div','','job'),top=el('div','','bar');
-   top.append(button(m.topic.slice(0,36)+' ›',()=>meetingDetail(m.id),'chosen'),el('span',m.status,'tag '+(m.status==='已完成'?'approved':m.status==='失败'?'rejected':'pending')));
-   card.append(top,el('div',`${m.participants.length} 名员工 · ${m.rounds} 轮 · ${new Date(m.updated*1000).toLocaleString()}`,'planMeta'));
-   body.append(card)
-  }
- }catch(e){fail(e)}
-}
-async function meetingDetail(id){
- try{
-  const body=dialog('会议详情'),m=await api('meeting_detail',{id});
-  if(!currentPage(body))return;
-  $('tools').querySelector('h2').textContent='会议 · '+m.topic.slice(0,28);
-  const bar=el('div','','bar');
-  bar.append(button('‹ 会议列表',()=>openMeetings()),el('span',m.status,'tag '+(m.status==='已完成'?'approved':m.status==='失败'?'rejected':'pending')));
-  bar.append(button('刷新',()=>meetingDetail(id)));
-  if(m.status==='执行中')bar.append(button('取消会议',async()=>{try{await api('cancel_meeting',{id});if(currentPage(body))meetingDetail(id)}catch(e){fail(e)}},'danger'));
-  if(m.task)bar.append(button('查看关联任务',()=>taskDetail(m.task)));
-  body.append(bar,el('pre',m.topic));
-  body.append(el('div','参会：'+m.participants.map(k=>room(k)?.name||k).join('、')+'　|　主持：'+(room(m.host)?.name||m.host),'planMeta'));
-  if(m.error)body.append(el('pre','错误：'+m.error,'job'));
-  body.append(el('h3','讨论记录'));
-  if(!m.transcript.length)body.append(el('div','等待发言中…','planMeta'));
-  for(const t of m.transcript){
-   const c=el('div','','turnCard');
-   c.append(el('b',`第 ${t.round} 轮 · ${t.name}`),el('pre',t.text));
-   body.append(c)
-  }
-  if(m.resolution){
-   body.append(el('h3','最终决议'+(m.resolution_artifact?'（已存为 Artifact）':'')),el('pre',m.resolution))
-  }
- }catch(e){fail(e)}
 }
 async function openMetrics(){
  const body=dialog('表现评价');

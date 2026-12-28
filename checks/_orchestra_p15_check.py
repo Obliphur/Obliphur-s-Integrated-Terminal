@@ -149,7 +149,7 @@ def check_urban_office_geometry_and_isolation(root):
             assert min(min(x1, ox1) - max(x0, ox0), min(y1, oy1) - max(y0, oy0)) <= 1e-6, f"重叠: {a['id']} vs {b['id']}"
     assert not kinds.intersection({"printer", "proj_screen", "meeting_table", "lounge_chair", "meeting_chair"})
     board_actions = next(it for it in items if it["id"] == "main_whiteboard")["interactions"]
-    assert {a["action"] for a in board_actions} == {"open_tasks", "open_meetings", "open_metrics"}
+    assert {a["action"] for a in board_actions} == {"open_tasks", "open_metrics"}
     old = dict(version=1, preset="urban_main", items=office_state._ORIGINAL_OFFICE_ITEMS)
     assert office_state._sanitize_state(dict(layout=old))["layout"]["items"] == items
     old["items"] = [dict(it, x=0.95) if it["id"] == "main_floor_lamp" else it for it in old["items"]]
@@ -161,7 +161,9 @@ def check_urban_office_geometry_and_isolation(root):
     old = dict(version=2, preset="urban_main", items=saved)
     assert office_state._sanitize_state(dict(layout=old))["layout"]["items"] == items
     saved[1]["x"] += 0.01
-    assert office_state._sanitize_state(dict(layout=old))["layout"]["items"] == saved
+    # 保留自定义位置，只过滤已撤下的临时会议动作。
+    expected = [dict(it, interactions=[a for a in it['interactions'] if a['action'] != 'open_meetings']) for it in saved]
+    assert office_state._sanitize_state(dict(layout=old))["layout"]["items"] == expected
     for it in items:
         if it["kind"] in ("office_phone", "inbox_tray"):
             l, r, t, b = office_state.item_bounds(it)

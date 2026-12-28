@@ -24,7 +24,6 @@ ACTION_REGISTRY = {
     "open_archive": {"label": "查看历史会话", "pose": "stand", "scope": "panel"},
     "open_reader": {"label": "打开 Markdown 阅读器", "pose": "stand", "scope": "window"},
     "open_inbox": {"label": "查看收件箱", "pose": "stand", "scope": "panel"},
-    "open_meetings": {"label": "发起临时会议", "pose": "stand", "scope": "panel"},
     "open_metrics": {"label": "查看表现评价", "pose": "stand", "scope": "panel"},
     "open_profiles": {"label": "管理模型配置", "pose": "stand", "scope": "panel"},
     "select_office": {"label": "房门选项", "pose": "stand", "scope": "panel"},
@@ -153,6 +152,7 @@ _PLACEMENT = {
 DEFAULT_MAIN_OFFICE_ITEMS = copy.deepcopy(_V2_ITEMS)
 for _item in DEFAULT_MAIN_OFFICE_ITEMS:
     _item.update(_PLACEMENT.get(_item["id"], {}))
+    _item["interactions"] = [a for a in _item["interactions"] if a["action"] in ACTION_REGISTRY]
 del _item
 
 

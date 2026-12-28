@@ -14,7 +14,7 @@
 <script defer src="/task_center.js"></script>
 <script defer src="/studio.js"></script>
 <header><div class="brand"><svg width="30" height="32" viewBox="0 0 32 32"><path d="M3 13v6M9 7v18M15 3v26M21 10v12M27 6v20" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"/></svg>Orchestra</div>
-<nav><button id="boards">画布 ▾</button><button id="tasks">任务</button><button id="inbox">收件箱</button><button id="pause">暂停全部</button><button class="primary" id="newMenu">＋ 新建 ▾</button><button id="settingsMenu" title="设置" aria-label="设置">⚙</button></nav></header>
+<nav><button id="boards">画布 ▾</button><button id="tasks">任务</button><button id="inbox">收件箱</button><button class="primary" id="newMenu">＋ 新建 ▾</button><button id="settingsMenu" title="配置管理" aria-label="配置管理">⚙</button></nav></header>
 <main id="canvas" aria-label="员工画布"><div id="world"><div id="areas"></div><svg id="edges" width="1" height="1"></svg><div id="nodes"></div></div>
 <aside id="inspector" hidden aria-live="polite"></aside></main>
 <div id="zoom"><button id="minus" aria-label="缩小">−</button><button id="fit" title="适应画布">100%</button><button id="plus" aria-label="放大">＋</button></div>
@@ -51,20 +51,13 @@
 <div class="bar"><h2>员工属性</h2><button type="button" data-close>×</button></div>
 <div class="roomCore">
 <label>员工名称<input id="roomName" required maxlength="40"></label>
-<label>配置<div class="roomBindRow"><select id="binding"></select><button type="button" id="manage">配置管理</button><button type="button" id="syncRoom">同步配置</button></div></label>
+<label>配置<select id="binding"></select></label>
 <label>员工指令<textarea id="memory" maxlength="1000" rows="4" placeholder="描述这名员工的职责与行为约束…"></textarea></label>
 <div class="roomCoreGrid">
 <label>回复策略<select id="policy"></select></label>
 <label>运行模式<select id="mode"><option value="chat">对话 · 禁用文件工具</option><option value="controlled">受控工作 · 按工作区授权</option><option value="native">原生 Codex · 独立目录，需授权</option></select></label>
 </div>
 </div>
-<details id="secTools" class="roomSec"><summary>工具与调用协议</summary>
-<div class="roomCoreGrid">
-<label>宿主工具方案<select id="toolPlan"><option value="auto">全部已授权工具</option><option value="chat">纯对话</option><option value="lookup">资料检索</option><option value="files">文件处理</option><option value="dev">编程开发</option><option value="manage">项目管理</option><option value="oit">OIT 联动</option><option value="custom">自定义</option></select></label>
-<label>API 工具协议<select id="toolProtocol"><option value="auto">自动兼容</option><option value="native">原生函数调用</option><option value="json">JSON 文本</option></select></label>
-</div>
-<div id="toolPick"></div><div id="mcpPick"></div>
-</details>
 <details id="secMemory" class="roomSec"><summary><span>记忆与自动清空</span><small id="badgeMemory" class="secBadge"></small></summary>
 <div class="memToggleRow">
 <button type="button" id="autoWorkMemory" class="toggleBtn" aria-pressed="false">自动更新工作记忆：关</button>
@@ -138,6 +131,6 @@
 <div id="used"></div>
 <div class="bar"><button type="button" class="danger" id="removeProfile">删除配置</button><button class="primary">保存配置</button></div>
 </form></div></dialog>
-<dialog id="records" class="wide"><div class="bar"><h2>历史会话</h2><button id="clearCanvasHistory" class="danger">清空所有聊天记录和上下文</button><button data-close>×</button></div><div class="split"><div id="threads"></div><div id="log"></div></div></dialog>
+<dialog id="records" class="wide"><div class="bar"><h2>历史会话</h2><button data-close>×</button></div><div class="split"><div id="threads"></div><div id="log"></div></div></dialog>
 <div id="notice" role="status" hidden></div>
 </html>

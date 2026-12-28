@@ -8,7 +8,7 @@ async function openWorkspaceFile(ref){
  }
  openReader(data.name,data.kind==='image'?`data:${data.mime};base64,${data.data}`:data.text,data.kind==='image')
 }
-function openWorkspace(){
+function openWorkspace(area){
  const body=dialog('工作区文件'),revision=board.revision;
  body.className='workspaceDrawer';
  function branch(parent,label,ref){
@@ -23,7 +23,7 @@ function openWorkspace(){
     for(const item of entries){
      const child={...ref,path:item.path};
      if(item.kind==='directory'){branch(list,item.name,child);continue}
-     const row=el('div','','bar');row.append(button(item.name,()=>openWorkspaceFile(child)),el('span',item.size+' B'),button('历史',async()=>showFileHistory('',(await api('file_revisions',child)).rows)));list.append(row)
+     const row=el('div','','bar');row.append(button(item.name,()=>openWorkspaceFile(child)),el('span',item.size+' B'),button('历史',async()=>fileHistoryPage('',(await api('file_revisions',child)).rows,area)));list.append(row)
     }
     if(more)list.append(button('加载更多',e=>{e.currentTarget.remove();return load(more)}));
     else if(!list.children.length)list.textContent='目录为空'
@@ -31,13 +31,13 @@ function openWorkspace(){
   }
  }
  for(const a of board.areas||[]){
-  if(!a.folders.length)continue;
+  if(!a.folders.length||(area&&a.id!==area))continue;
   body.append(el('h3',a.name));a.folders.forEach((path,i)=>branch(body,path,{area:a.id,folder:'D'+(i+1),revision}))
  }
- if(!body.children.length)body.append(button('绑定工作区目录',openAreas))
+ if(!body.children.length)body.textContent='暂无工作区文件'
 }
-async function fileHistoryPage(task,rows){
- const body=dialog('文件历史');body.className='fileHistory';body.append(button('‹ 返回',()=>task?taskDetail(task):openWorkspace()));
+async function fileHistoryPage(task,rows,area){
+ const body=dialog('文件历史');body.className='fileHistory';body.append(button('‹ 返回',()=>task?taskDetail(task):openWorkspace(area)));
  if(!rows.length)body.append(el('p','暂无文件修改记录'));
  for(const row of rows){
   const card=el('details','','job'),summary=el('summary',`${row.area_folder} / ${row.rel_path} · ${new Date(row.stamp*1000).toLocaleString()}`);
@@ -47,7 +47,7 @@ async function fileHistoryPage(task,rows){
    try{pre.textContent=(await api('file_revision',ref)).diff_text}catch(e){pre.textContent=e.message;return}
    card.append(button('回退此修改',async()=>{
     if(!await uiConfirm(`${row.before_sha==='MISSING'?'删除新建文件':'恢复修改前版本'}：${row.rel_path}？`,{title:'确认回退',ok:'回退',danger:true}))return;
-    await api('file_rollback',{...ref,confirm:true});notify('已安全回退');task?taskDetail(task):openWorkspace()
+    await api('file_rollback',{...ref,confirm:true});notify('已安全回退');task?taskDetail(task):openWorkspace(area)
    },'dangerBtn'))
   }
  }

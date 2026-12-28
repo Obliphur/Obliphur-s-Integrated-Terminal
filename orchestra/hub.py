@@ -1007,23 +1007,23 @@ class Hub:
                         desk.save(c)
                 return {}
             if op=="timers":
-                return [s for s in self.timers if s["canvas"]==key]
+                return [dict(s) for s in self.timers if s["canvas"]==key]
             if op=="schedule":
-                target = req["target"]
-                g=board.load(desk.folder)
-                route = board.route(g,dict(source="main",target=target,revision=g["revision"]),catalog)
-                r=next(r for r in g["rooms"] if r["id"]==target)
-                require(not areas.effective(g, r)['level'] and not r.get("delegate") and not r.get("level") and not r["agent"]
-                        and route["provider"]!="agy", "定时任务只支持未开启委托的 L0 员工")
-                minutes=int(req["minutes"])
-                require(5<=minutes<=525600 and 0<len(req["message"].strip())<=12000,"间隔或消息不合法")
-                self.timers.append(dict(canvas=key,target=target,id=secrets.token_hex(8),minutes=minutes,
-                        message=req["message"],next=time.time()+minutes*60,scope=self.schedule_scope(desk,g,target)))
-                self.store("timers",self.timers)
-                return {}
+                target = req['target']
+                graph = board.load(desk.folder)
+                scope = self.schedule_scope(desk, graph, target)
+                minutes, message, once = self.timer_args(req)
+                for timer in self.timers:
+                    if (timer['canvas'] == key and timer['target'] == target and timer['minutes'] == minutes
+                            and timer['message'].strip() == message and bool(timer.get('once')) == once
+                            and timer.get('scope') == scope and not timer.get('error')):
+                        return dict(id=timer['id'], duplicate=True)
+                item = dict(canvas=key, target=target, id=secrets.token_hex(8), minutes=minutes,
+                            message=message, once=once, next=time.time()+minutes*60, scope=scope)
+                self._save_timers([*self.timers, item])
+                return dict(id=item['id'], duplicate=False)
             if op=="unschedule":
-                self.timers=[s for s in self.timers if s["id"]!=req["id"] or s["canvas"]!=key]
-                self.store("timers",self.timers)
+                self._save_timers([s for s in self.timers if s['id'] != req['id'] or s['canvas'] != key])
                 return {}
             if op == 'history_epoch':
                 return getattr(desk, 'history_epoch', 0)
@@ -1164,11 +1164,23 @@ class Hub:
         data = desk.request(req)
         return communications.decorate(desk.tasks, data) if op == 'history' else data
 
+    def _save_timers(self, timers):
+        self.store('timers', timers)
+        self.timers = timers
+
+    @staticmethod
+    def timer_args(req):
+        raw, message, once = req.get('minutes'), req.get('message'), req.get('once', False)
+        require(type(once) is bool and str(raw).isdecimal() and len(str(raw)) <= 6
+                and (1 if once else 5) <= int(raw) <= 525600,
+                '定时任务须为整数分钟，单次至少 1 分钟，周期至少 5 分钟，最长 525600 分钟')
+        require(isinstance(message, str) and 0 < len(message.strip()) <= 12000, '定时任务内容须为 1 至 12000 字')
+        return int(raw), message.strip(), once
+
     @staticmethod
     def schedule_scope(desk, g, target):
         room=next((r for r in g["rooms"] if r["id"]==target),None)
-        require(room and room.get("mode")!="native" and not areas.effective(g, room)['level'] and not room.get("delegate") and not room.get("level") and not room["agent"],
-                "定时任务的员工授权已改变")
+        require(room and not room.get('portal') and room.get('mode') != 'native', '定时任务只支持本画布非原生员工')
         route=board.route(g,dict(source="main",target=target,revision=g["revision"]),desk.catalog)
         require(route["provider"]!="agy","此客户端不支持定时任务")
         settings={k:v for k,v in room.items() if k not in ("x","y","color","group","paused")}
@@ -1177,7 +1189,7 @@ class Hub:
 
     def tick(self):
         with self.lock:
-            for s in self.timers:
+            for s in list(self.timers):
                 if s.get("error") or s["next"]>time.time() or self.main.paused:
                     continue
                 desk=self.desk(s["canvas"])
@@ -1186,11 +1198,16 @@ class Hub:
                     require(s.get("scope")==self.schedule_scope(desk,graph,s["target"]),"接收配置已变更，请重新创建计划")
                     if any(r.get("paused") and r["id"]==s["target"] for r in graph["rooms"]):
                         continue
-                    s["next"]=time.time()+60*s["minutes"]
-                    self.store("timers",self.timers)
+                    if s.get('once'):
+                        self._save_timers([item for item in self.timers if item is not s])
+                    else:
+                        s["next"]=time.time()+60*s["minutes"]
+                        self.store("timers",self.timers)
                     self.start(desk,dict(s,source="main",scheduled=True,revision=graph["revision"]))
                 except Exception as exc:
                     s["error"]=str(exc)
+                    if s not in self.timers:
+                        self.timers.append(s)
                     self.store("timers",self.timers)
             if not self.main.paused:
                 self._tick_cooldowns()

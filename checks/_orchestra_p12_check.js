@@ -61,7 +61,7 @@ async function profileProbes(page) {
   await page.route('**/api',mock);
   try {
     await page.click('#settingsMenu');
-    await page.getByRole('button',{name:'配置管理',exact:true}).click();
+    await page.waitForSelector('#profiles[open]');
     await page.click('#addProfile');
     await page.fill('#baseURL','https://example.org/v1');
     await page.fill('#apiKey','draft-test');
@@ -87,13 +87,8 @@ async function interactions(page) {
   await page.waitForSelector('#main');
   await page.waitForFunction(() => polledOnce && !polling);
   await profileProbes(page);
-  assert.equal(await page.locator('nav > button').count(), 6);
-  await page.evaluate(() => { $('pause').click(); $('pause').click() });
-  await page.waitForSelector('#pause:enabled');
-  assert.equal(await page.innerText('#pause'), '恢复全部');
-  assert.equal(await page.evaluate(async () => (await api('board')).paused), true);
-  await page.click('#pause');
-  await page.waitForSelector('#pause:enabled');
+  assert.equal(await page.locator('nav > button').count(),5);
+  assert.equal(await page.locator('#pause,#secTools,#clearCanvasHistory,#syncRoom').count(),0);
   await page.click('#boards');
   for (const text of ['画布属性', '跨画布连接', '更多', '导入画布']) await click(text);
   await page.waitForSelector('#toolBody input[type=file]', {state:'attached'});
@@ -102,8 +97,8 @@ async function interactions(page) {
   await click('绘制工作区');
   await page.waitForSelector('#canvas.drawing');
   await escape();
-  await page.click('#settingsMenu');
-  await click('工作区管理');
+  await page.click('#main .more');
+  await click('共享记忆');
   await escape();
   await page.click('[data-id=one] .more');
   await click('员工属性');
@@ -116,12 +111,7 @@ async function interactions(page) {
   const attrs=await page.evaluate(()=>roomValues());
   assert.deepEqual([attrs.auto_clear,attrs.auto_clear_minutes,attrs.auto_memory_minutes],[true,2,7]);
   await page.click('#secMemory summary');
-  await page.click('#secTools summary');
-  await page.selectOption('#toolPlan','custom');
-  await page.waitForSelector('#toolPick input');
-  await page.locator('#toolPick input').first().check();
-  assert.equal(await page.evaluate(()=>roomValues().tool_allow.length),1);
-  await page.click('#secTools summary');
+  assert.ok(!['tool_protocol','tool_plan','tool_allow','mcp_tools'].some(k=>k in attrs));
   await page.selectOption('#mode','chat');
   await page.click('#secExec summary');
   assert.equal(await page.isVisible('#level'), false);
@@ -177,10 +167,12 @@ async function interactions(page) {
     return false
   });
   assert.equal(rejected,true);
-  await page.click('.panel [data-act=ctx]');
+  await page.click('#tasks');
+  assert.deepEqual(await page.locator('#tools .tabBar button').allTextContents(),['任务','评价']);
   await click('清空全员上下文');
   assert.match(await page.innerText('.modalPrompt'),/1 个会话、[1-9]\d* 条聊天记录/);
-  await page.locator('.modalPrompt').getByText('确认清空').click();
+  await page.locator('.modalPrompt').getByText('确认',{exact:true}).click();
+  await escape();
   await page.waitForFunction(()=>document.querySelector('.feed').textContent==='还没有消息。');
   assert.equal(await page.evaluate(async()=> (await api('list')).rows.length),0);
   await page.evaluate(()=>api('context',{source:'main',target:'one',revision:board.revision,summary:'仅有上下文'}));
@@ -193,7 +185,10 @@ async function interactions(page) {
   await page.click('.panel [data-act=close]');
   await page.click('#boards');
   await click('更多');
-  await click('清空所有聊天记录和上下文');
+  assert.ok(!(await page.innerText('#tools')).includes('清空'));
+  await escape();
+  await page.click('#tasks');
+  await click('清空全员上下文');
   assert.match(await page.innerText('.modalPrompt'),/1 个会话、0 条/);
   await page.locator('.modalPrompt').getByText('取消').click();
   assert.equal(await page.evaluate(async()=> (await api('list')).rows.length),1);
@@ -204,11 +199,14 @@ async function interactions(page) {
   await page.getByText('暂无消息', {exact:true}).waitFor();
   assert.equal(await page.evaluate(async()=> (await api('inbox')).length),0);
   await click('历史会话');
-  await page.click('#clearCanvasHistory');
-  await click('确认全部清空');
-  await page.waitForFunction(()=>document.querySelector('#log').textContent.includes('已清空'));
-  assert.equal(await page.evaluate(async()=> (await api('list')).rows.length),0);
+  await page.waitForSelector('#records[open]');
+  assert.ok(!(await page.innerText('#records')).includes('清空所有'));
   await escape();
+  await escape();
+  await page.click('#tasks');
+  await click('清空全员上下文');
+  await page.locator('.modalPrompt').getByText('确认',{exact:true}).click();
+  await page.waitForFunction(async()=> (await api('list')).rows.length===0);
   await escape();
   await page.click('#main');
   await page.fill('.panel textarea','保留草稿');
@@ -216,8 +214,13 @@ async function interactions(page) {
   await page.click('#main');
   assert.equal(await page.inputValue('.panel textarea'),'保留草稿');
   await page.click('.panel [data-act=close]');
+  await page.evaluate(()=>api('schedule',{target:'one',minutes:10,message:'离线取消测试'}));
   await page.click('#tasks');
   await page.waitForSelector('#jobRows summary');
+  await page.locator('#jobControls summary').filter({hasText:'定时任务'}).click();
+  await click('取消定时');
+  await page.locator('.modalPrompt').getByText('确认',{exact:true}).click();
+  await page.waitForFunction(async()=>!(await api('timers')).length);
   assert.equal(await page.isVisible('#jobRows .taskRow'),false);
   await page.click('#jobRows summary');
   await page.click('#jobRows .taskTitle');
@@ -233,36 +236,31 @@ async function interactions(page) {
     const real = api;
     window.delayed = new Promise(resolve => {
       api = (op, fields) => {
-        if (op !== 'timers') return real(op, fields);
+        if (op !== 'metrics') return real(op, fields);
         api = real;
         return new Promise(release => resolve(release));
       };
     });
   });
-  await click('计划');
-  await click('会议');
+  await click('评价');
+  await page.locator('#toolBody').getByRole('button',{name:'任务',exact:true}).click();
   await page.evaluate(async () => {
-    (await window.delayed)([{target:'one', next:1, message:'过期计划'}]);
+    (await window.delayed)({overview:{},rooms:[],profiles:[]});
     await new Promise(requestAnimationFrame);
   });
-  assert.ok(!(await page.innerText('#tools')).includes('过期计划'));
+  assert.equal(await page.locator('#tools .metricCards').count(),0);
   await click('评价');
   await page.click('.resourceBox summary');
   await page.waitForSelector('.usageScroll table');
   await click('组织诊断');
   await page.waitForFunction(()=>!$('toolBody').innerText.includes('正在计算'));
   await escape();
-  for(const label of ['工作区文件','共享记忆','画布属性']){
-    await page.click('#settingsMenu');await click(label);
-    await page.waitForSelector('#tools[open]');
-    if(label==='画布属性'){
-      await page.click('.resourceBox summary');
-      await page.fill('.resourceBox [name=budget_tokens]','25000');
-      await click('保存画布设置');
-      await page.waitForFunction(()=>board.budget_tokens===25000&&!$('tools').open);
-    }else await escape();
-  }
-  console.error('P12: 画布、属性、暂停、离线任务、草稿、延迟响应 OK');
+  await page.click('#boards');await click('画布属性');
+  await page.click('.resourceBox summary');
+  await page.fill('.resourceBox [name=budget_tokens]','25000');
+  await click('保存画布设置');
+  await page.waitForFunction(()=>board.budget_tokens===25000&&!$('tools').open);
+  console.error('P12: 画布、属性、精简入口、离线任务、草稿、延迟响应 OK');
 }
 
 async function soak(page) {

@@ -16,18 +16,18 @@ from .stream import preview
 
 READONLY_TOOLS = frozenset((
     "list_files", "read_file", "list_artifacts", "read_artifact", "read_handoff",
-    "list_connections", "get_task_status", "inspect_subtasks", "read_whiteboard", "courses", "progress",
+    "list_connections", "get_task_status", "inspect_subtasks", "read_whiteboard", "courses", "progress", "list_schedules",
 ))
 MULTI_SAFE_TOOLS = READONLY_TOOLS | frozenset(("create_artifact",))
 IDEMPOTENT_TOOLS = frozenset((
-    "write_file", "create_artifact", "run_test",
+    "write_file", "create_artifact", "run_test", "schedule_task", "cancel_schedule",
     "request_task", "send_message", "request_review", "share_artifact", "handoff_file",
     "dispatch_parallel", "dispatch_plan",
 ))
 RECOVERABLE_ERRORS = (
     "未找到成果", "文件不存在", "请指定成果编号", "成果名称须在", "成果内容须在",
     "新员工名称", "员工名称已存在", "配置不存在或未授权", "未知连线动作",
-    "找不到目标员工", "缺少必填参数", "无法在同轮", "步骤", "依赖", "并行派发须",
+    "找不到目标员工", "缺少必填参数", "定时任务", "无法在同轮", "步骤", "依赖", "并行派发须",
 )
 MAX_SELF_CORRECT = 3
 SHARE = {'request_task':'delegate','send_message':'send','share_artifact':'notice','request_review':'review'}
@@ -738,6 +738,12 @@ class Job:
 
     @staticmethod
     def _op_label(name, args):
+        if name == 'schedule_task':
+            return '创建定时任务 · ' + str(args.get('target') or '当前员工')
+        if name == 'list_schedules':
+            return '查看定时任务'
+        if name == 'cancel_schedule':
+            return '取消定时任务 · ' + str(args.get('id') or '')[:12]
         if name == 'read_file':
             return '读取 · ' + Path(str(args.get('path') or '')).name
         if name == 'write_file':
@@ -1130,6 +1136,7 @@ class Job:
                   for name, r in connected.items()}
         if self.t['scheduled']:
             grants = {}
+            room = dict(room, level=0, mounts=[], agent=False, delegate=False)
         grants = {k: v for k, v in grants.items() if v}
         tools = workspace.tools(room, grants, action=n.get('action', ''))
         communications.expose(self, n, tools)
@@ -1139,6 +1146,10 @@ class Job:
             tools.pop('handoff_file', None)
         if not relations.allowed(self.graph, target, 'main', 'notice'):
             tools.pop('notify_user', None)
+        if self.t['scheduled'] or n.get('source') != 'main' or n.get('parent'):
+            tools.pop('schedule_task', None)
+            tools.pop('list_schedules', None)
+            tools.pop('cancel_schedule', None)
         if self.t['scheduled']:
             tools.pop('create_room', None)
         for key, action in SHARE.items():
@@ -1187,6 +1198,13 @@ class Job:
 
     def _run_tool_single(self, name, args, n, room, target, grants):
         self._set_live_op(n, self._op_label(name, args))
+        if self.t['scheduled']:
+            require(name in n.get('tool_names', ()) and name in workspace.OPS.keys() | bridge.TOOLS.keys(),
+                    '未授权的后台工具')
+        if name in ('schedule_task', 'list_schedules', 'cancel_schedule'):
+            require(n.get('source') == 'main' and not n.get('parent') and n['target'] == target
+                    and name in n.get('tool_names', ()), '未授权的定时任务管理操作')
+            return self._timer_tool(name, args, target), None
         if name == 'inspect_subtasks':
             filt = str(args.get('target') or '').strip().casefold()
             inc_steps = bool(args.get('include_steps', False))
@@ -1276,16 +1294,48 @@ class Job:
         return workspace.execute(room, name, args, self.approve, revision_store=self.db,
                                  revision_meta=dict(task_id=self.id, node_id=n['id'], room_id=target)), None
 
+    def _timer_tool(self, name, args, current):
+        hub, canvas = self.desk.hub, self.desk.canvas_id
+        require(not self.t['scheduled'], '定时任务不能管理计划')
+        raw = str(args.get('target') or '').strip()
+        dest = current
+        if raw and raw != self._room_name(current):
+            dest = next((r['id'] for r in self.rooms.values() if r['name'] == raw), None)
+            # 普通发送关系不授予查阅或管理其他员工计划的权限。
+            require(dest and not self.rooms[dest].get('portal') and relations.allowed(self.graph, current, dest, 'delegate')
+                    and relations.allowed(self.graph, 'main', dest, 'send'), '定时任务目标未授权')
+        timers = [t for t in hub.request(dict(op='timers', canvas=canvas)) if t['target'] == dest]
+        if name == 'list_schedules':
+            return json.dumps([{k: v for k, v in t.items() if k not in ('canvas', 'scope')} for t in timers], ensure_ascii=False)
+        who = self._room_name(dest)
+        if name == 'cancel_schedule':
+            item = next((t for t in timers if t['id'] == args.get('id')), None)
+            require(item, '定时任务编号无效，请先查询该员工的计划')
+            self.approve('取消定时任务 · ' + who + '？', item['id'] + '：' + item['message'])
+            hub.request(dict(op='unschedule', canvas=canvas, id=item['id']))
+            return '已取消定时任务：' + item['id']
+        scope = hub.schedule_scope(self.desk, self.graph, dest)
+        minutes, message, once = hub.timer_args(args)
+        for t in timers:
+            if (not t.get('error') and t['scope'] == scope and t['minutes'] == minutes
+                    and bool(t.get('once')) == once and t['message'].strip() == message):
+                return '已有相同定时任务：' + t['id']
+        when = f'{minutes} 分钟后执行一次' if once else f'每 {minutes} 分钟执行，直至取消'
+        self.approve('创建定时任务 · ' + who + '？', when + '，可能消耗模型额度。后台禁用文件、委托和 MCP。\n' + message)
+        result = hub.request(dict(op='schedule', canvas=canvas, target=dest, message=message, minutes=minutes, once=once))
+        return json.dumps(result, ensure_ascii=False)
+
     def execute(self, n, room, chat, policy, images, docs):
         if 'return_result' in n and not communications.pending(self.t, n['id']):
             return {'result': n.pop('return_result')}, '下级已交付'
         target = n['target']
         mode = room.get('mode', 'controlled')
-        if mode != 'controlled':
+        # 计划执行不会继承交互会话的文件和命令权限。
+        if mode != 'controlled' or self.t['scheduled']:
             room = dict(room, level=0, mounts=[], agent=False)
         connected, grants, tools = self._refresh_links(target, n, room)
         ctx = dict(cancel=self.cancel, log=self.log, policy=policy, images=images if not n.get('images_sent') else [],
-                   bridge='courses' in tools or 'progress' in tools, tool_protocol=room.get('tool_protocol','auto'),
+                   bridge='courses' in tools or 'progress' in tools, tool_protocol='auto',
                    notes=memories.format_for_prompt(self.desk, room, n['message'] + ' ' + self.t['criterion'],
                                                     graph=self.graph, task_id=self.id, budget_tokens=900),
                    tools=tools, store=chat.setdefault('store', {}),

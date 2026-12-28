@@ -797,10 +797,10 @@ async function openToolDialog(actionKey, focus) {
     }
     showDialog('任务中心',(body,dlg)=>{
       const bar=el('div','','bar');
-      bar.append(button('临时会议',()=>openToolDialog('open_meetings')),button('表现评价',()=>openToolDialog('open_metrics')),
+      bar.append(button('表现评价',()=>openToolDialog('open_metrics')),
         button('刷新',refresh),button('打开工作台管理',()=>{dlg.close();openWorkflowWindow()},'primary'));
       body.append(bar);
-      TaskCenter.controls(body,rows,before,refresh,confirmAction,canvas);
+      TaskCenter.controls(body,rows,before,refresh,confirmAction,canvas,appState.rooms);
       if(!rows.length)body.append(el('div','当前画布暂无任务记录','empty-state'));
       ['待处理','运行中','已结束'].forEach((title,i)=>{
         const group=rows.filter(j=>TaskCenter.group(j)===i).sort((a,b)=>b.created-a.created);
@@ -858,25 +858,6 @@ async function openToolDialog(actionKey, focus) {
         row.append(el('span', `${d.name || d.id} · v${d.version}`));
         row.append(button('打开阅读', () => openReader(d.name || '成果文档', String(d.content || '')), 'primary'));
         body.append(row);
-      }
-    });
-    return;
-  }
-
-  if (actionKey === 'open_meetings') {
-    const rows = await api('meetings', { limit: 25 });
-    showDialog('协作会议', (body, dlg) => {
-      const bar = el('div', '', 'bar');
-      bar.append(button('前往工作台组织会议', () => { dlg.close(); openWorkflowWindow(); }, 'primary'));
-      body.append(bar);
-      if (!rows.length) {
-        body.append(el('div', '暂无会议记录', 'empty-state'));
-        return;
-      }
-      for (const m of rows) {
-        const card = el('div', '', 'dlg-card');
-        card.append(el('strong', `${m.topic || '协作会议'}（${m.status}）`), el('div', String(m.resolution || '讨论中').slice(0, 220)));
-        body.append(card);
       }
     });
     return;

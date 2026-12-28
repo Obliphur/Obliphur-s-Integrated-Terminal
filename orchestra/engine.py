@@ -182,8 +182,6 @@ def turn(chat, message, folder, ctx=None):
                 raise
             cfg.pop("_native_adapter")
             ctx['json_fallback']=True
-            if ctx.get('log'):
-                ctx['log']('接口拒绝工具声明，本轮改用 JSON 协议')
             answer = ai.chat_messages(cfg, "仅返回本轮约定的 JSON。",
                                       [{"role":"user", "content":content}], timeout=timeout,
                                       on_delta=ctx.get("delta"))

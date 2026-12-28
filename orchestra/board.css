@@ -179,8 +179,8 @@ path.flow.flow-review{stroke:#7c4dff}
 .inspList li{margin:2px 0;overflow-wrap:anywhere}
 #menu,#notice{z-index:30000}
 #jobRows{overflow:auto;max-height:62vh;scrollbar-gutter:stable}
-#jobRows h3,#jobRows summary,.scheduleForm summary{font-size:14px;margin:16px 0 8px;color:var(--theme-deep);font-weight:600}
-#jobRows summary,.scheduleForm summary{cursor:pointer;padding:9px 0}
+#jobRows h3,#jobRows summary{font-size:14px;margin:16px 0 8px;color:var(--theme-deep);font-weight:600}
+#jobRows summary{cursor:pointer;padding:9px 0}
 #jobRows .taskRow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:6px 12px}
 .taskTitle{flex:1;min-width:120px;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;background:transparent}
 .taskRow .planMeta{max-width:32%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -274,9 +274,6 @@ button[data-pending]{opacity:.65;cursor:progress}
 .portalChip{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;background:color-mix(in srgb,var(--theme-soft) 45%,white);border:1px solid var(--theme-line);font-size:13px}
 .portalChip i{display:inline-block;width:10px;height:10px;border-radius:50%}
 .roomCore{margin-bottom:10px}
-.roomBindRow{display:flex;align-items:center;gap:6px;margin:4px 0 8px}
-.roomBindRow select{flex:1;min-width:0;margin:0}
-.roomBindRow button{flex:none;white-space:nowrap;padding:8px 10px}
 .roomCoreGrid,.roomPairGrid{display:grid;grid-template-columns:1fr 1fr;gap:0 12px}
 .roomChecks{display:flex;flex-direction:column;gap:2px;margin:6px 0}
 .roomChecks label{margin:4px 0}
