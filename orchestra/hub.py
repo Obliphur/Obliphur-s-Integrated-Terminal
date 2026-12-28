@@ -7,6 +7,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from . import artifacts, board, areas, tasks, relations, planner, meetings, metrics, org_adjust, memories, office_scene, office_state
+from . import office_wardrobe
 from .board import require
 from .runtime import Job
 
@@ -63,6 +64,7 @@ class Hub:
             "canvas_name": self.index.get(key, "主画布"),
             "fallback": fallback,
             "state": state,
+            "wardrobe_stamp": office_wardrobe.stamp(self.main.folder.parent),
             "board_revision": g.get("revision", 0),
             "canvases": canvases,
             "rooms": rooms,
@@ -393,6 +395,14 @@ class Hub:
             if op == "office_get":
                 key, fb = self.active_canvas(req.get("canvas"))
                 return self._office_payload(key, fb)
+            if op in ('office_wardrobe', 'office_outfit'):
+                apply = op == 'office_outfit'
+                selected = req.get('id') if apply else self.read('office_outfit', {}).get('id', '')
+                result = office_wardrobe.wardrobe(self.main.folder.parent, selected, apply=apply,
+                                                    bodies=req.get('bodies'), previews=req.get('previews'))
+                if apply:
+                    self.store('office_outfit', {'id': result['selected']})
+                return result
             if op == "office_select_canvas":
                 target = str(req.get("target_canvas") or req.get("canvas") or "").strip()
                 require(target in self.index, "目标画布不存在")

@@ -125,17 +125,36 @@ def check_urban_office_geometry_and_isolation(root):
     # 1. 验证默认都市高层办公室（10m × 8m）家具区齐备、无碰撞重叠且寻路连通
     items = office_state.DEFAULT_MAIN_OFFICE_ITEMS
     kinds = {it["kind"] for it in items}
-    assert {"curtain_window", "workstation", "desk_wing", "office_chair", "server_rack", "printer",
-            "file_cabinet", "shelf_rack", "glass_door", "office_sofa", "glass_table", "lounge_chair",
-            "floor_lamp", "e_whiteboard", "proj_screen", "meeting_table", "coffee_bar"}.issubset(kinds), kinds
+    assert {"curtain_window", "workstation", "desk_wing", "office_chair", "server_rack",
+            "file_cabinet", "shelf_rack", "glass_door", "office_sofa", "glass_table",
+            "floor_lamp", "e_whiteboard", "coffee_bar"}.issubset(kinds), kinds
     colliders = [it for it in items if it.get("collision", True)]
     for i, a in enumerate(colliders):
         x0, x1, y0, y1 = office_state.item_bounds(a)
         for b in colliders[i + 1:]:
             ox0, ox1, oy0, oy1 = office_state.item_bounds(b)
             assert min(min(x1, ox1) - max(x0, ox0), min(y1, oy1) - max(y0, oy0)) <= 1e-6, f"重叠: {a['id']} vs {b['id']}"
-    printer = next(it for it in items if it["id"] == "main_printer")
-    assert printer["interactions"] == [], "未实现打印导出的打印机不应保留死按钮"
+    assert not kinds.intersection({"printer", "proj_screen", "meeting_table", "lounge_chair", "meeting_chair"})
+    board_actions = next(it for it in items if it["id"] == "main_whiteboard")["interactions"]
+    assert {a["action"] for a in board_actions} == {"open_tasks", "open_meetings", "open_metrics"}
+    old = dict(version=1, preset="urban_main", items=office_state._ORIGINAL_OFFICE_ITEMS)
+    assert office_state._sanitize_state(dict(layout=old))["layout"]["items"] == items
+    old["items"] = [dict(it, x=0.95) if it["id"] == "main_floor_lamp" else it for it in old["items"]]
+    assert len(office_state._sanitize_state(dict(layout=old))["layout"]["items"]) == len(old["items"])
+
+    # v2 保存时会给非默认动作补上 False，仍应识别为未改动的默认布局。
+    saved = [{**it, "interactions": [{"default": False, **a} for a in it["interactions"]]}
+             for it in office_state._V2_ITEMS]
+    old = dict(version=2, preset="urban_main", items=saved)
+    assert office_state._sanitize_state(dict(layout=old))["layout"]["items"] == items
+    saved[1]["x"] += 0.01
+    assert office_state._sanitize_state(dict(layout=old))["layout"]["items"] == saved
+    for it in items:
+        if it["kind"] in ("office_phone", "inbox_tray"):
+            l, r, t, b = office_state.item_bounds(it)
+            assert any(x0 <= l <= r <= x1 and y0 <= t <= b <= y1
+                       for x0, x1, y0, y1 in (office_state.item_bounds(o) for o in items
+                                               if o["kind"] in ("desk_wing", "workstation")))
 
     hub = Hub(Desk(root / "urban_iso" / "Orchestra"))
     try:
@@ -143,7 +162,7 @@ def check_urban_office_geometry_and_isolation(root):
         rev0 = g0["revision"]
         area0 = g0.get("areas", [])
 
-        for target_id in ("main_workstation", "main_chair", "main_whiteboard", "main_sofa", "main_door"):
+        for target_id in (item["id"] for item in items if item.get("interactions")):
             p = hub.request(dict(op="office_plan", start=list(office_state.SPAWN_POINT), item_id=target_id))
             assert p["path"] and p["approach"], f"无法寻路至 {target_id}"
         hub.request(dict(op="office_move", xy=[0.30, 0.56], facing=[1, 0], posture="stand"))
@@ -172,6 +191,40 @@ def check_urban_office_geometry_and_isolation(root):
     assert "img-src 'self' data: blob:;" in html_main and "img-src 'self' data: blob:;" in html_wf
     assert max(len(html_main.encode("utf-16-le")), len(html_wf.encode("utf-16-le"))) < 1_800_000
     print("P15: urban office geometry, routing, isolation & fallback OK")
+
+
+def check_wardrobe(root):
+    from comm.comm_room import ROOM_FILE
+    from comm.comm_wardrobe import preset_outfits
+    from pages.room_outfit_art import match_art, outfit_key
+    folder = root / "wardrobe"
+    hub = Hub(Desk(folder / "Orchestra"))
+    try:
+        suit = preset_outfits("user")[0]["outfit"]
+        next(row for row in suit.values() if row).pop()
+        entry = dict(id="test", name="自定义搭配", outfit=suit)
+        wardrobe = dict(enabled=True, outfits=dict(user=[entry]))
+        path = folder / ROOM_FILE
+        data = dict(rooms=dict(my_home=dict(name="我的房间", wardrobe=wardrobe)),
+                    seeded_presets=["user:" + p["id"] for p in preset_outfits("user")])
+        before = json.dumps(data).encode()
+        path.write_bytes(before)
+        fetched = hub.request(dict(op="office_wardrobe"))
+        assert len(fetched["rows"]) == 2
+        row = fetched["rows"][1]
+        assert row["name"] == entry["name"]
+        for pose in ("stand", "sit"):
+            match = match_art("user", suit, outfit_key("user", suit), [entry], {}, pose)
+            assert match and match["hits"] < match["total"] and match["borrowed"]
+            assert row["looks"][pose]["match"] == match
+        hub.request(dict(op="office_outfit", id=row["id"]))
+        assert hub.request(dict(op="office_wardrobe"))["selected"] == row["id"]
+        assert path.read_bytes() == before
+        wardrobe["outfits"]["user"].clear()
+        path.write_bytes(json.dumps(data).encode())
+        assert not hub.request(dict(op="office_wardrobe"))["selected"]
+    finally:
+        hub.close()
 
 
 def check_ui(root):
@@ -232,6 +285,7 @@ if __name__ == "__main__":
         check_generic_office_layout(root)
         check_room_states_machine()
         check_urban_office_geometry_and_isolation(root)
+        check_wardrobe(root)
         check_ui(root)
     finally:
         shutil.rmtree(root, ignore_errors=True)

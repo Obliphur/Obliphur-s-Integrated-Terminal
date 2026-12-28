@@ -343,8 +343,8 @@ window.UrbanOfficeScene = (() => {
       slabR: light === "night" ? "#141922" : "#6c7684",
       floor: light === "night" ? "#2f3640" : light === "dusk" ? "#5d636e" : "#bfc6cf",
       floorLine: light === "night" ? "rgba(255,255,255,0.04)" : "rgba(30,40,56,0.07)",
-      carpet: light === "night" ? "#242c37" : "#9aa4b2",
-      carpetEdge: light === "night" ? "#3b4656" : "#7e8999",
+      carpet: dark ? "#344457" : "#8097aa",
+      carpetEdge: dark ? "#61798b" : "#b1c4cc",
       wood: { top: dark ? "#4e392d" : "#6d4f3d", left: dark ? "#3a2920" : "#543c2e", right: dark ? "#2b1e17" : "#3f2c21" },
       metal: { top: dark ? "#5c6675" : "#8f9aa8", left: dark ? "#414a57" : "#6c7785", right: dark ? "#313843" : "#555f6d" },
       slate: { top: dark ? "#2f3744" : "#444e5e", left: dark ? "#222833" : "#343d4b", right: dark ? "#191e27" : "#262e39" },
@@ -352,7 +352,7 @@ window.UrbanOfficeScene = (() => {
       fabric: { top: dark ? "#353f4e" : "#4a5669", left: dark ? "#27303c" : "#384252", right: dark ? "#1d242e" : "#2a3340" },
       stroke: dark ? "rgba(180,200,228,0.22)" : "rgba(26,36,52,0.26)",
       strokeSoft: dark ? "rgba(180,200,228,0.11)" : "rgba(26,36,52,0.12)",
-      shadow: dark ? "rgba(0,0,0,0.48)" : "rgba(20,30,45,0.16)",
+      shadow: dark ? "rgba(5,11,21,0.29)" : "rgba(20,30,45,0.16)",
       accent: "#3d8fb8",
       warmGlow: "#ffcf7d",
     };
@@ -387,7 +387,7 @@ window.UrbanOfficeScene = (() => {
   function floorShadow(g, x0, y0, x1, y1, pad, pal) {
     el("polygon", {
       points: pts([iso(x0 - pad, y0 - pad, 0.3), iso(x1 + pad, y0 - pad, 0.3), iso(x1 + pad, y1 + pad, 0.3), iso(x0 - pad, y1 + pad, 0.3)]),
-      fill: pal.shadow, "pointer-events": "none",
+      fill: pal.shadow, "pointer-events": "none", filter: "url(#uo-soft-shadow)",
     }, g);
   }
 
@@ -585,12 +585,30 @@ window.UrbanOfficeScene = (() => {
     for (let gy = 0.1; gy < ROOM_D; gy += 0.1) {
       el("polyline", { points: pts([iso(0, gy, 0.2), iso(ROOM_W, gy, 0.2)]), stroke: pal.floorLine, "stroke-width": 0.9 }, g);
     }
-    // 局部工位地垫 + 局部会客区地毯
-    for (const [x0, y0, x1, y1] of [[0.20, 0.10, 0.60, 0.36], [0.64, 0.08, 0.97, 0.33]]) {
-      el("polygon", {
-        points: pts([iso(x0, y0, 0.4), iso(x1, y0, 0.4), iso(x1, y1, 0.4), iso(x0, y1, 0.4)]),
-        fill: pal.carpet, stroke: pal.carpetEdge, "stroke-width": 1,
-      }, g);
+    // 地毯沿各组家具的实际占地展开，内框与楼板保持同一投影。
+    for (const group of [["workstation", "desk_wing", "office_chair"], ["office_sofa", "glass_table", "lounge_chair"]]) {
+      const boxes = items.filter(i => group.includes(i.kind)).map(boundsOf);
+      if (!boxes.length) continue;
+      const x0 = Math.max(0, Math.min(...boxes.map(b => b.x0)) - 0.03);
+      const x1 = Math.min(ROOM_W, Math.max(...boxes.map(b => b.x1)) + 0.03);
+      const y0 = Math.max(0, Math.min(...boxes.map(b => b.y0)) - 0.03);
+      const y1 = Math.min(ROOM_D, Math.max(...boxes.map(b => b.y1)) + 0.05);
+      for (const d of [0, 0.009]) {
+        el("polygon", { points: pts([iso(x0+d,y0+d), iso(x1-d,y0+d), iso(x1-d,y1-d), iso(x0+d,y1-d)]),
+          fill: d ? "none" : pal.carpet, stroke: pal.carpetEdge, "stroke-width": d ? 0.65 : 1 }, g);
+      }
+    }
+    const blur = el("filter", { id: "uo-soft-shadow", x: "-30%", y: "-30%", width: "160%", height: "160%" }, defs);
+    el("feGaussianBlur", { stdDeviation: 2.2 }, blur);
+    const glow = el("radialGradient", { id: "uo-warm-light" }, defs);
+    el("stop", { offset: 0, "stop-color": pal.warmGlow, "stop-opacity": 0.58 }, glow);
+    el("stop", { offset: 1, "stop-color": pal.warmGlow, "stop-opacity": 0 }, glow);
+    const lamp = items.find(i => i.kind === "floor_lamp");
+    if (lamp && pal.dark) {
+      const [cx, cy] = iso(lamp.x, lamp.y);
+      const clip = el("clipPath", { id: "uo-floor-clip" }, defs);
+      el("polygon", { points: pts([iso(0,0),iso(ROOM_W,0),iso(ROOM_W,ROOM_D),iso(0,ROOM_D)]) }, clip);
+      el("ellipse", { cx, cy, rx: 76, ry: 38, fill: "url(#uo-warm-light)", "clip-path": "url(#uo-floor-clip)" }, g);
     }
 
     const H = ISO.wallH, t = 0.028;
@@ -615,7 +633,7 @@ window.UrbanOfficeScene = (() => {
   function drawMonitor(g, cx, cy, yawDeg, zBase, pal, screenMode) {
     // 绘制底座、倾斜支架、背壳、窄边框、显示面板及线缆
     const rad = (yawDeg * Math.PI) / 180;
-    const dx = Math.cos(rad) * 0.044, dy = Math.sin(rad) * 0.018;
+    const dx = Math.cos(rad) * 0.042, dy = Math.sin(rad) * 0.042;
     const bx = -Math.sin(rad) * 0.014, by = Math.cos(rad) * 0.014;
     // 底座与支架
     const b0 = iso(cx - dx * 0.45, cy - dy * 0.45, zBase);
@@ -633,7 +651,7 @@ window.UrbanOfficeScene = (() => {
     const lo = zBase + 7, hi = zBase + 28;
     const pBL = iso(cx - dx, cy - dy, lo), pBR = iso(cx + dx, cy + dy, lo);
     const pTR = iso(cx + dx, cy + dy, hi), pTL = iso(cx - dx, cy - dy, hi);
-    const backShift = [0, -3];
+    const backShift = [(by + bx) * ISO.hw * 0.45, (bx - by) * ISO.hh * 0.45];
     // 背壳与厚度边框
     el("polygon", {
       points: pts([[pTL[0] + backShift[0], pTL[1] + backShift[1]], [pTR[0] + backShift[0], pTR[1] + backShift[1]],
@@ -661,7 +679,7 @@ window.UrbanOfficeScene = (() => {
       }
       if (pal.dark) {
         const gc = iso(cx, cy + 0.03, zBase + 14);
-        el("ellipse", { cx: gc[0], cy: gc[1], rx: 32, ry: 18, fill: "rgba(92,190,235,0.22)", class: "uo-screen-glow", "pointer-events": "none" }, g);
+        el("ellipse", { cx: gc[0], cy: gc[1], rx: 32, ry: 18, fill: "rgba(92,190,235,0.08)", class: "uo-screen-glow", "pointer-events": "none" }, g);
       }
     } else if (screenMode === "standby") {
       const mid = lerp(sTL, sBR, 0.5);
@@ -715,7 +733,7 @@ window.UrbanOfficeScene = (() => {
     }
   }
 
-  function drawFurniture(g, it, pal, state, depthBoxes, dynLayer) {
+  function drawFurniture(g, it, pal, state, depthBoxes) {
     const b = boundsOf(it), kind = it.kind;
     if (kind === "curtain_window") {
       // 可点击窗框命中热区（已在 shell 层绘完三层天际线）
@@ -734,11 +752,11 @@ window.UrbanOfficeScene = (() => {
       for (const [lx, ly] of [[b.x0 + 0.01, b.y1 - 0.01], [b.x1 - 0.01, b.y1 - 0.01]]) {
         boxFaces(g, lx - 0.006, ly - 0.006, lx + 0.006, ly + 0.006, 0, 32, pal.metal, pal, depthBoxes, 0.6);
       }
-      boxFaces(g, b.x0, b.y0, b.x1, b.y1, 32, 36.5, pal.wood, pal, depthBoxes);
-      // 桌侧下方立式电脑主机（PC Tower）
-      boxFaces(g, b.x0 + 0.012, b.y0 + 0.03, b.x0 + 0.062, b.y0 + 0.11, 1, 23, pal.slate, pal, depthBoxes, 0.7);
-      const led = iso(b.x0 + 0.063, b.y0 + 0.085, 19);
+      // 主机在副台下方，先绘制，再由台板封顶。
+      boxFaces(g, b.x0 + 0.02, b.y0 + 0.056, b.x1 - 0.01, b.y0 + 0.121, 0, 26, pal.slate, pal, depthBoxes, 0.7);
+      const led = iso(b.x1 - 0.01, b.y0 + 0.102, 19);
       el("circle", { cx: led[0], cy: led[1], r: 1.5, fill: "#38bdf8", class: "uo-led-pulse" }, g);
+      boxFaces(g, b.x0, b.y0, b.x1, b.y1, 32, 36.5, pal.wood, pal, depthBoxes);
       // 文件立架
       boxFaces(g, b.x0 + 0.015, b.y0 + 0.02, b.x0 + 0.065, b.y0 + 0.06, 36.5, 45, pal.metal, pal, null, 0.6);
       return;
@@ -774,13 +792,8 @@ window.UrbanOfficeScene = (() => {
       el("polygon", { points: pts([[lHead[0] - 5, lHead[1]], [lHead[0] + 7, lHead[1] + 2], [lHead[0] + 3, lHead[1] - 6], [lHead[0] - 4, lHead[1] - 5]]), fill: pal.slate.top, stroke: pal.stroke, "stroke-width": 0.7 }, g);
       if (pal.dark) {
         const cone = iso(b.x0 + 0.055, b.cy + 0.015, 37);
-        el("ellipse", { cx: cone[0], cy: cone[1], rx: 42, ry: 24, fill: "rgba(255,208,122,0.22)", "pointer-events": "none" }, g);
+        el("ellipse", { cx: cone[0], cy: cone[1], rx: 29, ry: 14.5, fill: "url(#uo-warm-light)", "pointer-events": "none" }, g);
       }
-      // 动态双屏显示器（渲染入 dynLayer 避免重绘静态场景）
-      const screenMode = state.computer_mode || "off";
-      const monG = el("g", { class: "uo-monitors" }, dynLayer);
-      drawMonitor(monG, b.cx - 0.048, b.y0 + 0.034, 8, 36.6, pal, screenMode);
-      drawMonitor(monG, b.cx + 0.048, b.y0 + 0.034, -8, 36.6, pal, screenMode);
       return;
     }
     if (kind === "office_phone") {
@@ -796,10 +809,6 @@ window.UrbanOfficeScene = (() => {
                      iso(b.x1 - 0.01, b.y1 - 0.01, 41.8), iso(b.x0 + 0.01, b.y1 - 0.01, 41.8)]),
         fill: "#f4f6fa", stroke: pal.strokeSoft, "stroke-width": 0.6,
       }, g);
-      if ((state.unread || 0) > 0) {
-        const bp = iso(b.cx, b.cy, 49);
-        el("circle", { cx: bp[0], cy: bp[1], r: 4.5, fill: "#f59e0b", stroke: "#fff", "stroke-width": 1.2, class: "uo-led-pulse" }, dynLayer);
-      }
       return;
     }
     if (kind === "server_rack") {
@@ -809,7 +818,7 @@ window.UrbanOfficeScene = (() => {
         const z = 14 + r * 13;
         const p1 = iso(b.x1 + 0.001, b.y0 + 0.014, z), p2 = iso(b.x1 + 0.001, b.y1 - 0.014, z);
         el("line", { x1: p1[0], y1: p1[1], x2: p2[0], y2: p2[1], stroke: "#48566a", "stroke-width": 1.6 }, g);
-        el("circle", { cx: p1[0] + 4, cy: p1[1] + 2, r: 1.4, fill: r % 2 ? "#34d399" : "#38bdf8", class: "uo-led-pulse" }, g);
+        el("circle", { cx: p1[0] - 3, cy: p1[1] + 1.5, r: 1.4, fill: r % 2 ? "#34d399" : "#38bdf8", class: "uo-led-pulse" }, g);
       }
       return;
     }
@@ -831,13 +840,28 @@ window.UrbanOfficeScene = (() => {
           const a = iso(b.x1 + 0.001, b.y0 + 0.012, z), c = iso(b.x1 + 0.001, b.y1 - 0.012, z);
           el("line", { x1: a[0], y1: a[1], x2: c[0], y2: c[1], stroke: pal.stroke, "stroke-width": 1.1 }, g);
         }
+        // 盆栽固定在柜顶，随资料柜移动。
+        const [px, py] = iso(b.cx, b.cy, h);
+        const pot = el("g", {transform: "translate("+px+","+py+")"}, g);
+        el("path", {d: "M -8 -11 h16 l-2 11 q-6 4 -12 0 Z", fill: pal.white.left}, pot);
+        el("ellipse", {cx:0,cy:-11,rx:8,ry:3.6,fill:pal.wood.left},pot);
+        for (const [dx,dy,col] of [[-11,-15,"#407d6f"],[4,-21,"#639686"],[12,-12,"#57a180"],[-4,-10,"#7eb092"]]) {
+          el("path", {d: ["M0 -10 q-9",dy/2,dx,dy,"q8",-dy/2,-dx,-dy].join(" "),fill:col},pot);
+        }
       } else {
-        const cols = ["#4c77a6", "#588b82", "#8e7b6a", "#5f6c80"];
+        // 书脊只铺在朝向室内的立面，不能穿出顶板或侧板。
+        const cols = ["#7198ae", "#63a397", "#c39468", "#617089", "#bdbaa8"];
+        const face = (a, c, z, h, fill) => el("polygon", { fill, points: pts([
+          iso(b.x1,a,z), iso(b.x1,c,z), iso(b.x1,c,z+h), iso(b.x1,a,z+h)]) }, g);
+        const step = (b.y1 - b.y0 - 0.02) / 8;
         for (let s = 0; s < 3; s++) {
-          const z = 14 + s * 22;
-          for (let j = 0; j < 4; j++) {
-            const u0 = b.y0 + 0.016 + j * 0.022;
-            boxFaces(g, b.x0 + 0.012, u0, b.x1 - 0.004, u0 + 0.017, z, z + 15, { top: cols[(s + j) % cols.length], left: cols[(s + j) % cols.length], right: mix(cols[(s + j) % cols.length], "#000000", 0.25) }, pal, null, 0.45);
+          const z = 6 + s * 23;
+          face(b.y0 + 0.007, b.y1 - 0.007, z, 20, "#171c24");
+          for (let j = 0; j < 8; j++) {
+            if (s === 1 && j < 2) continue;
+            const u = b.y0 + 0.01 + j * step;
+            face(u, u + step * 0.86, z, 14 + (s + 3*j) % 6, cols[(s + j) % cols.length]);
+            face(u + 0.003, u + step * 0.7, z + 9, 3, "#ffffff77");
           }
         }
       }
@@ -857,10 +881,14 @@ window.UrbanOfficeScene = (() => {
     }
     if (kind === "office_sofa") {
       floorShadow(g, b.x0, b.y0, b.x1, b.y1, 0.01, pal);
-      boxFaces(g, b.x0, b.y0, b.x1, b.y1, 2, 19, pal.fabric, pal, depthBoxes);
-      boxFaces(g, b.x0, b.y0, b.x1, b.y0 + 0.024, 19, 39, pal.fabric, pal, depthBoxes);
-      boxFaces(g, b.x0, b.y0, b.x0 + 0.018, b.y1, 19, 31, pal.fabric, pal, depthBoxes);
-      boxFaces(g, b.x1 - 0.018, b.y0, b.x1, b.y1, 19, 31, pal.fabric, pal, depthBoxes);
+      boxFaces(g, b.x0, b.y0, b.x1, b.y1, 2, 15, pal.fabric, pal, depthBoxes);
+      const cushion = {...pal.fabric, top: pal.dark ? "#486274" : "#688999"};
+      boxFaces(g, b.x0, b.y0, b.x1, b.y0 + 0.02, 15, 39, cushion, pal, depthBoxes);
+      boxFaces(g, b.x0, b.y0 + 0.02, b.x0 + 0.018, b.y1, 15, 31, cushion, pal, depthBoxes);
+      for (const [a,c] of [[b.x0 + 0.018,b.cx],[b.cx,b.x1 - 0.018]]) {
+        boxFaces(g, a, b.y0 + 0.02, c, b.y1, 15, 21, cushion, pal, depthBoxes);
+      }
+      boxFaces(g, b.x1 - 0.018, b.y0 + 0.02, b.x1, b.y1, 15, 31, cushion, pal, depthBoxes);
       return;
     }
     if (kind === "glass_table") {
@@ -876,21 +904,21 @@ window.UrbanOfficeScene = (() => {
       el("ellipse", { cx: p0[0], cy: p0[1], rx: 7, ry: 3.5, fill: pal.metal.top, stroke: pal.stroke, "stroke-width": 0.7 }, g);
       el("line", { x1: p0[0], y1: p0[1], x2: p1[0], y2: p1[1], stroke: pal.metal.right, "stroke-width": 2.4 }, g);
       el("polygon", { points: pts([[p1[0] - 9, p1[1]], [p1[0] + 9, p1[1]], [p1[0] + 6, p1[1] - 13], [p1[0] - 6, p1[1] - 13]]), fill: pal.dark ? "#ffe2a6" : pal.white.top, stroke: pal.stroke, "stroke-width": 0.8 }, g);
-      if (pal.dark) el("ellipse", { cx: p0[0] - 6, cy: p0[1] + 2, rx: 52, ry: 28, fill: "rgba(255,212,132,0.20)", "pointer-events": "none" }, g);
+      if (pal.dark) el("circle", { cx: p1[0], cy: p1[1] - 4, r: 26, fill: "url(#uo-warm-light)", "pointer-events": "none" }, g);
       return;
     }
     if (kind === "e_whiteboard") {
       // 立式电子白板（含铝框、滚轮脚架、实时极简待办进度条）
       floorShadow(g, b.x0, b.y0, b.x1, b.y1, 0.008, pal);
-      boxFaces(g, b.x0 + 0.006, b.y0 + 0.01, b.x1 - 0.006, b.y1 - 0.01, 0, 12, pal.metal, pal, depthBoxes, 0.6);
-      boxFaces(g, b.x0 + 0.01, b.y0 + 0.008, b.x1 - 0.01, b.y1 - 0.008, 12, 74, pal.white, pal, depthBoxes, 0.9);
-      const boardDyn = el("g", {}, dynLayer);
-      const rows = Math.min(4, Math.max(1, (state.tasks_active || 0) + (state.tasks_total ? 1 : 0)));
-      for (let r = 0; r < rows; r++) {
-        const z = 56 - r * 9;
-        const p1 = iso(b.x0 + 0.004, b.y0 + 0.025, z), p2 = iso(b.x0 + 0.004, b.y1 - 0.035, z);
-        el("line", { x1: p1[0], y1: p1[1], x2: p2[0], y2: p2[1], stroke: r === 0 && (state.tasks_active || 0) > 0 ? "#38bdf8" : "#64748b", "stroke-width": 2.4, "stroke-linecap": "round" }, boardDyn);
+      for (const y of [b.y0 + 0.032, b.y1 - 0.032]) {
+        boxFaces(g, b.x0, y - 0.006, b.x1, y + 0.006, 0, 4, pal.metal, pal, depthBoxes);
+        boxFaces(g, b.cx - 0.004, y - 0.004, b.cx + 0.004, y + 0.004, 4, 24, pal.metal, pal, depthBoxes);
       }
+      boxFaces(g, b.cx - 0.008, b.y0, b.cx + 0.008, b.y1, 24, 76, pal.slate, pal, depthBoxes);
+      // 屏幕与动态内容共用面向镜头的 +x 面。
+      const face = (a,z) => iso(b.cx + 0.008, a, z);
+      el("polygon", {points: pts([face(b.y0+0.006,27),face(b.y1-0.006,27),face(b.y1-0.006,73),face(b.y0+0.006,73)]),
+        fill: "#152c40", stroke: "#537386", "stroke-width": 0.8}, g);
       return;
     }
     if (kind === "proj_screen") {
@@ -925,11 +953,13 @@ window.UrbanOfficeScene = (() => {
       boxFaces(g, b.x0 - 0.003, b.y0 - 0.003, b.x1 + 0.003, b.y1 + 0.003, 34, 37.5, pal.wood, pal, depthBoxes);
       // 意式咖啡机 + 温杯托盘 + 两只陶瓷杯
       boxFaces(g, b.cx - 0.012, b.cy - 0.022, b.cx + 0.036, b.cy + 0.018, 37.5, 53, pal.metal, pal, depthBoxes, 0.7);
-      const ind = iso(b.cx - 0.013, b.cy, 49);
+      boxFaces(g, b.cx - 0.016, b.cy - 0.024, b.cx + 0.04, b.cy + 0.022, 53, 56, pal.slate, pal, depthBoxes);
+      const ind = iso(b.cx + 0.036, b.cy - 0.01, 49);
       el("circle", { cx: ind[0], cy: ind[1], r: 1.6, fill: "#38bdf8" }, g);
       for (const dy of [-0.01, 0.012]) {
-        const cup = iso(b.cx - 0.042, b.cy + dy, 38.5);
-        el("ellipse", { cx: cup[0], cy: cup[1], rx: 3.4, ry: 2.2, fill: pal.white.top, stroke: pal.stroke, "stroke-width": 0.7 }, g);
+        const [cx,cy] = iso(b.cx - 0.046, b.cy + dy, 44);
+        el("rect", {x: cx-3.5, y:cy, width:7, height:6, rx:1.8, fill:pal.white.left},g);
+        el("ellipse", {cx,cy,rx:3.1,ry:1.6,fill:pal.wood.left,stroke:pal.white.top,"stroke-width":1},g);
       }
     }
   }
@@ -962,7 +992,7 @@ window.UrbanOfficeScene = (() => {
   }
 
   function buildSeatedRig(actor, seatItem, layoutItems, poseMode) {
-    const fx = actor.facing?.[0] || 0, fy = actor.facing?.[1] || -1;
+    const fx = actor.facing?.[0] ?? 0, fy = actor.facing?.[1] ?? -1;
     const x = seatItem.x, y = seatItem.y;
     const z = Number(seatItem.surface || 0.46);
     const hip = 0.104;
@@ -1006,7 +1036,7 @@ window.UrbanOfficeScene = (() => {
         map_kind: "chair",
         facing: [fx, fy],
         work: working ? { kind: "desk", reach, z: 0.76 } : null,
-        appearance: { expression: working ? "focus" : "neutral" },
+        appearance: { ...actor.looks?.sit, expression: working ? "focus" : "neutral" },
         contacts: { points: pts, props: [], working: working ? ["left", "right"] : [] },
       },
     };
@@ -1014,10 +1044,25 @@ window.UrbanOfficeScene = (() => {
 
   function drawActor(actorLayer, actorState, layout, depthBoxes) {
     actorLayer.replaceChildren();
-    const xy = actorState.xy || [0.18, 0.66];
+    const xy = actorState.xy || [0.352, 0.55];
     const facing = actorState.facing || [0.7, -0.7];
     const seated = actorState.posture === "sit" && actorState.seat_id;
     const seatItem = seated ? (layout.items || []).find(i => i.id === actorState.seat_id) : null;
+    const look = actorState.looks?.[seatItem ? 'sit' : 'stand'] || {};
+    // 与本体一致：没有任何整身图匹配时只画棋子，不冒充另一套衣服。
+    if (look.match === null) {
+      const height = seatItem ? Number(seatItem.surface || 0.46) * ISO.pixelsPerMetre : 0;
+      const ag = el('g', { class: 'uo-actor' }, actorLayer);
+      el('path', { d: 'M-9 0 Q-7 -33 0 -18 Q7 -33 9 0 Z', fill: '#5fb3d9' }, ag);
+      el('circle', { cx: 0, cy: -27, r: 11, fill: '#172332', stroke: '#5fb3d9', 'stroke-width': 2 }, ag);
+      el('text', { x: 0, y: -23, 'text-anchor': 'middle', fill: '#edfaff', 'font-size': 11 }, ag).textContent = '我';
+      ag.moveTo = (x, y) => {
+        const [u, v] = iso(x, y, height);
+        ag.style.transform = `translate(${u}px, ${v}px)`;
+      };
+      ag.moveTo(...xy);
+      return ag;
+    }
 
     if (seatItem && typeof RoomPixel !== "undefined") {
       const p = iso(seatItem.x, seatItem.y, Number(seatItem.surface || 0.46) * ISO.pixelsPerMetre);
@@ -1045,7 +1090,7 @@ window.UrbanOfficeScene = (() => {
     if (typeof RoomPixel !== "undefined") {
       const sprite = el("image", { x: -48, y: -111, width: 96, height: 128, style: "image-rendering:pixelated", "pointer-events": "none" }, ag);
       const dir = RoomPixel.direction(facing);
-      let cancel = RoomPixel.play(sprite, dir, false, "user", [], {});
+      let cancel = RoomPixel.play(sprite, dir, false, "user", [], look);
       let lastDir = dir, lastWalk = false;
       ag.moveTo = (nx, ny, nf, moving) => {
         const pt = iso(nx, ny, 0);
@@ -1053,10 +1098,10 @@ window.UrbanOfficeScene = (() => {
         const ndir = RoomPixel.direction(nf);
         if (moving) {
           if (cancel) { cancel(); cancel = null; }
-          RoomPixel.travel(sprite, ndir, "user", [], {}, nx, ny);
+          RoomPixel.travel(sprite, ndir, "user", [], look, nx, ny);
         } else if (ndir !== lastDir || lastWalk !== moving) {
           cancel?.();
-          cancel = RoomPixel.play(sprite, ndir, false, "user", [], {});
+          cancel = RoomPixel.play(sprite, ndir, false, "user", [], look);
         }
         lastDir = ndir; lastWalk = moving;
       };
@@ -1099,7 +1144,7 @@ window.UrbanOfficeScene = (() => {
     }
     const routeLayer = el("g", { class: "uo-route-layer", style: "pointer-events:none" }, svg);
     const actorLayer = el("g", { class: "uo-actors" }, svg);
-    const [ax, ay] = pl(state.actor?.xy?.[0] || 0.18, state.actor?.xy?.[1] || 0.66);
+    const [ax, ay] = pl(...(state.actor?.xy || [0.352, 0.55]));
     const f = state.actor?.facing || [1, 0];
     const fl = Math.hypot(f[0], f[1]) || 1;
     const fx = (f[0] / fl) * 14, fy = (f[1] / fl) * 14;
@@ -1163,43 +1208,83 @@ window.UrbanOfficeScene = (() => {
 
       const depthBoxes = [];
       const furnLayer = el("g", { class: "uo-furn-layer" }, svg);
-      const dynLayer = el("g", { class: "uo-dyn-layer" }, svg);
+      const devices = new Map();
       const routeLayer = el("g", { class: "uo-route-layer", style: "pointer-events:none" }, svg);
       const actorLayer = el("g", { class: "uo-actor-layer" }, svg);
 
-      const depthKey = it => it.x + it.y + (it.kind === "office_phone" || it.kind === "inbox_tray" ? 0.5 : 0);
-      const ordered = (state.layout.items || []).slice().sort((a, b) => depthKey(a) - depthKey(b));
-      for (const it of ordered) {
+      // 先按占地的偏序绘制，不能只比较中心点。桌面小件紧跟承托它的桌板，
+      // 不额外增加全局深度，否则会盖住桌前的人和椅背。
+      const parts = state.layout.items.map(it => {
+        const {x0, x1, y0, y1} = boundsOf(it);
+        return { it, bounds: [x0, x1, y0, y1, 0, 1], accessories: [] };
+      });
+      const bases = parts.filter(({it}) => {
+        if (!["office_phone", "inbox_tray"].includes(it.kind)) return true;
+        const base = parts.find(({it: parent, bounds: [l,r,t,b]}) =>
+          ["workstation", "desk_wing"].includes(parent.kind) && l <= it.x && it.x <= r && t <= it.y && it.y <= b);
+        if (base) base.accessories.push(it);
+        return !base;
+      });
+      bases.sort((a,b) => a.it.x + a.it.y - b.it.x - b.it.y);
+      const ordered = depthOrder(bases);
+      const shadows = el("g", { class: "uo-shadows", "pointer-events": "none" }, bgLayer);
+      for (const part of ordered) for (const it of [part.it, ...part.accessories]) {
         const g = el("g", { class: "uo-furn", "data-furniture": it.id }, furnLayer);
-        drawFurniture(g, it, pal, state, depthBoxes, dynLayer);
+        if (part.it === it) part.node = g;
+        drawFurniture(g, it, pal, state, depthBoxes);
+        for (const shadow of g.querySelectorAll('[filter="url(#uo-soft-shadow)"]')) shadows.append(shadow);
+        // 设备随所属家具接收点击，显示器和指示灯不会把点击透传到地板。
+        if (["workstation", "inbox_tray", "e_whiteboard"].includes(it.kind)) {
+          devices.set(it.id, el("g", { class: "uo-dyn-layer" }, g));
+        }
         bindItemEvents(g, it, callbacks);
       }
-      svg._uoCache = { pal, depthBoxes, dynLayer, routeLayer, actorLayer };
+      svg._uoCache = { pal, depthBoxes, devices, routeLayer, actorLayer, furnLayer, ordered };
     }
 
     const cache = svg._uoCache;
     // 更新动态设备与角色层（不重建墙体、天空与静态家具）
-    cache.dynLayer.replaceChildren();
+
     const pal = cache.pal;
     for (const it of (state.layout.items || [])) {
+      const device = cache.devices.get(it.id);
+      if (!device) continue;
+      device.replaceChildren();
       if (it.kind === "workstation") {
         const b = boundsOf(it);
-        drawMonitor(cache.dynLayer, b.cx - 0.048, b.y0 + 0.034, 8, 36.6, pal, state.computer_mode || "off");
-        drawMonitor(cache.dynLayer, b.cx + 0.048, b.y0 + 0.034, -8, 36.6, pal, state.computer_mode || "off");
+        drawMonitor(device, b.cx - 0.048, b.y0 + 0.026, -8, 36.6, pal, state.computer_mode || "off");
+        drawMonitor(device, b.cx + 0.048, b.y0 + 0.026, 8, 36.6, pal, state.computer_mode || "off");
       } else if (it.kind === "inbox_tray" && (state.unread || 0) > 0) {
         const bp = iso(it.x, it.y, 49);
-        el("circle", { cx: bp[0], cy: bp[1], r: 4.5, fill: "#f59e0b", stroke: "#fff", "stroke-width": 1.2, class: "uo-led-pulse" }, cache.dynLayer);
+        el("circle", { cx: bp[0], cy: bp[1], r: 4.5, fill: "#f59e0b", stroke: "#fff", "stroke-width": 1.2, class: "uo-led-pulse" }, device);
       } else if (it.kind === "e_whiteboard") {
         const b = boundsOf(it);
-        const rows = Math.min(4, Math.max(1, (state.tasks_active || 0) + (state.tasks_total ? 1 : 0)));
-        for (let r = 0; r < rows; r++) {
-          const z = 56 - r * 9;
-          const p1 = iso(b.x0 + 0.004, b.y0 + 0.025, z), p2 = iso(b.x0 + 0.004, b.y1 - 0.035, z);
-          el("line", { x1: p1[0], y1: p1[1], x2: p2[0], y2: p2[1], stroke: r === 0 && (state.tasks_active || 0) > 0 ? "#38bdf8" : "#64748b", "stroke-width": 2.4, "stroke-linecap": "round" }, cache.dynLayer);
+        const active = state.tasks_active || 0;
+        for (let r = 0; r < 4; r++) {
+          const z = 65 - r * 10, point = dy => iso(b.cx + 0.008, b.y1 - dy, z);
+          const [cx,cy] = point(0.025);
+          el("circle", {cx, cy, r: 2.1, fill: r < active ? "#62e7ba" : "#507289"}, device);
+          el("polyline", { points: pts([point(0.042),point([0.14,0.10,0.127,0.084][r])]),
+            stroke: r < active ? "#5fc4e8" : "#507289", "stroke-width": 2, "stroke-linecap": "round" }, device);
         }
       }
     }
     const actorNode = drawActor(cache.actorLayer, state.actor || {}, state.layout, cache.depthBoxes);
+    // 坐姿由 RoomPixel 逐像素裁剪；站立和行走按脚底所在的等距射线插入家具层。
+    const { actorLayer, furnLayer, ordered } = cache;
+    actorLayer.setAttribute("pointer-events", "none");
+    if (actorNode.moveTo && state.actor?.posture !== "sit") {
+      const place = (x, y) => {
+        const u = x - y, margin = 15 / ISO.hw;
+        const front = ordered.find(({it, bounds: [l,r,t,b]}) => it.collision !== false &&
+          x <= r && y <= b && u >= l - b - margin && u <= r - t + margin);
+        const next = front?.node || null;
+        if (actorLayer.parentNode !== furnLayer || actorLayer.nextSibling !== next) furnLayer.insertBefore(actorLayer, next);
+      };
+      place(...(state.actor?.xy || [0.352, 0.55]));
+      const move = actorNode.moveTo;
+      actorNode.moveTo = (x, y, ...args) => { place(x, y); move(x, y, ...args); };
+    } else if (actorLayer.parentNode !== svg) svg.append(actorLayer);
     return { mode: "iso", actorNode, depthBoxes: cache.depthBoxes, routeLayer: cache.routeLayer };
   }
 

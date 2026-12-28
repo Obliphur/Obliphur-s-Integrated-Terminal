@@ -85,7 +85,35 @@ async function run() {
     assert.equal(initCheck.hasViewSwitch, false);
     assert.equal(initCheck.fallbackHidden, true);
     assert.equal(initCheck.title, '主画布');
-    assert.ok(initCheck.furnCount >= 16, initCheck);
+    assert.equal(initCheck.furnCount, 15);
+    assert.equal(await home.locator('[data-furniture="main_workstation"] .uo-mon-panel').count(), 2);
+    // 在同一条投影线上从桌后走到桌前，人物应跨过桌子和桌面装饰层。
+    await home.waitForFunction(() => !!appState.outfit);
+    assert.ok(await home.evaluate(() => {
+      const player = document.querySelector('.uo-actor-layer');
+      const desk = document.querySelector('[data-furniture="main_workstation"]');
+      const actor = appState.renderHandle.actorNode;
+      actor.moveTo(0.33, 0.08, [0,1], true);
+      const behind = player.compareDocumentPosition(desk) & Node.DOCUMENT_POSITION_FOLLOWING;
+      actor.moveTo(0.65, 0.4, [0,1], true);
+      const front = player.compareDocumentPosition(desk) & Node.DOCUMENT_POSITION_PRECEDING;
+      renderScene(true);
+      return behind && front;
+    }));
+    const switchOutfit = async id => {
+      await home.click('#settingsBtn');
+      await home.click('#wardrobeBtn');
+      const card = home.locator('[data-outfit="' + id + '"]');
+      await card.waitFor();
+      assert.match(await card.innerText(), /匹配度 100%/);
+      await card.locator('img').evaluate(img => img.decode());
+      await card.click();
+      await home.waitForFunction(id => !document.querySelector('#officeDialog').open && appState.outfit.id === id, id);
+    };
+    const sprite = () => home.locator('.uo-actor image').getAttribute('href');
+    const initialSprite = await sprite();
+    await switchOutfit('my_home:preset_knight_daily');
+    assert.ok(await sprite() !== initialSprite, '站立换装后应立即更换角色素材');
     assert.ok(initCheck.skyLayers >= 3, initCheck);
 
     // 2. 最小窗口 760x520 自适应不溢出
@@ -96,6 +124,11 @@ async function run() {
     }));
     assert.equal(narrowCheck.noHScroll, true);
     assert.equal(narrowCheck.barBtns, true);
+    await home.click('#settingsBtn');
+    await home.click('#wardrobeBtn');
+    await home.locator('.outfit-grid').waitFor();
+    assert.ok(await home.locator('.outfit-grid').evaluate(grid => grid.scrollWidth <= grid.clientWidth));
+    await home.keyboard.press('Escape');
     await home.setViewportSize({width: 1300, height: 860});
 
     // 3. 在设置「空间与显示」中切换 2.5D 等距剖面 / 平面蓝图 与 昼/夜光照
@@ -112,6 +145,10 @@ async function run() {
     // 4. 点击办公椅就座，随后按 WASD 移动起身；打开输入弹窗或失焦时不误触移动
     await home.click('[data-furniture="main_chair"]');
     await home.waitForFunction(() => appState.state?.actor?.posture === 'sit' && appState.state?.actor?.seat_id === 'main_chair');
+    const seatedSprite = await sprite();
+    await switchOutfit('');
+    assert.ok(await sprite() !== seatedSprite, '坐姿应独立应用本体匹配素材');
+    assert.equal(await home.evaluate(() => appState.state.actor.seat_id), 'main_chair');
     await home.keyboard.down('s');
     await home.waitForTimeout(220);
     await home.keyboard.up('s');
@@ -131,7 +168,7 @@ async function run() {
 
     // 5. 连续点击工作台 10 次仍仅保持 1 个独立工作流窗口，且角色落座打字、双屏亮起
     const wfPromise = home.waitForEvent('popup');
-    await home.click('[data-furniture="main_workstation"]');
+    await home.locator('.uo-mon-panel').first().click();
     const wfPage = await wfPromise;
     attach(wfPage);
     for (let k = 0; k < 9; k++) {
@@ -147,8 +184,8 @@ async function run() {
     await wfPage.waitForFunction(() => polledOnce && !polling && !!window.OrchestraOffice);
     assert.equal(await wfPage.evaluate(() => !!document.querySelector('#viewSwitch')), false);
     await wfPage.evaluate(() => {
-      window.__savedPoll = poll;
-      poll = async () => {};
+      // 定时器持有原 poll 引用，注入模拟任务前锁定轮询，避免真实空结果关掉详情抽屉。
+      polling = true;
       jobs = [{
         id: 't1', rev: 2, source: 'main', target: 'one', active: 'one', active_rooms: ['one', 'two'],
         status: '执行中', done: false, finished: false, title: '并行研发任务',

@@ -22,6 +22,7 @@ const wfChannel = !desktop && typeof window !== 'undefined' && typeof window.Bro
 
 const ROOM_D = 0.8;
 const ACTOR_R = 0.036;
+const SPAWN = [0.352, 0.55];
 const WALK_SPEED = 0.21;
 
 const appState = {
@@ -37,7 +38,7 @@ const appState = {
   workflowOpen: false,
   nearItem: null,
   hoverItem: null,
-  lastPersistedXy: [0.18, 0.66],
+  lastPersistedXy: [...SPAWN],
   viewBox: null,
   renderHandle: null,
 };
@@ -166,7 +167,7 @@ function renderScene(preserveView = true) {
     const light = effectiveLight();
     const sceneState = {
       layout: st.layout,
-      actor: st.actor,
+      actor: { ...st.actor, looks: appState.outfit?.looks },
       computer_mode: computerMode(),
       unread: appState.unread,
       tasks_active: appState.tasksActive,
@@ -218,6 +219,10 @@ function applyPayload(data) {
 
   if (oldMode !== currentPerspective()) appState.viewBox = null;
   renderScene(true);
+  if (data.wardrobe_stamp && appState.wardrobeStamp !== data.wardrobe_stamp) {
+    appState.wardrobeStamp = data.wardrobe_stamp;
+    loadWardrobe().catch(err => notify(err.message));
+  }
   if (data.fallback) notify('上次停留的画布已不存在，已回到默认画布');
 }
 
@@ -412,9 +417,9 @@ async function standUpIfSeated() {
       [sx - 0.11, sy],
       [sx + 0.11, sy],
       [sx, sy - 0.11],
-      [0.18, 0.66],
+      [...SPAWN],
     ];
-    standXy = cands.find(([cx, cy]) => walkableLocal(cx, cy)) || [0.18, 0.66];
+    standXy = cands.find(([cx, cy]) => walkableLocal(cx, cy)) || [...SPAWN];
   }
   actor.xy = standXy;
   actor.posture = 'stand';
@@ -845,6 +850,102 @@ async function openToolDialog(actionKey) {
   }
 }
 
+let wardrobeSeq = 0;
+let bodiesReady = false;
+
+async function loadWardrobe(previews = false, id = undefined) {
+  const ticket = ++wardrobeSeq;
+  const data = await api(id === undefined ? 'office_wardrobe' : 'office_outfit', {
+    id, bodies: !bodiesReady, previews,
+  });
+  if (ticket !== wardrobeSeq) return;
+  if (data.bodies) {
+    const img = new Image();
+    img.src = 'data:image/png;base64,' + data.bodies;
+    await img.decode();
+    if (ticket !== wardrobeSeq) return;
+    RoomPixel.loadBodies(img, true);
+    bodiesReady = true;
+  }
+  RoomPixel.clearOutfits();
+  const installed = new Set();
+  for (const row of data.rows) {
+    for (const [pose, look] of Object.entries(row.looks)) {
+      const pick = look.match;
+      if (!pick) continue;
+      // 本体按姿势分别借用整身图；不改变配装本身的素材键。
+      const key = pick.key + pose;
+      const tiles = data.tiles[key];
+      if (tiles && !installed.has(key)) {
+        RoomPixel.outfit(pick.key, pose, tiles.map(encoded => {
+          const c = el('canvas');
+          c.width = 96; c.height = 112;
+          const pixels = Uint8ClampedArray.from(atob(encoded), ch => ch.charCodeAt(0));
+          c.getContext('2d').putImageData(new ImageData(pixels, 96, 112), 0, 0);
+          return c;
+        }));
+        installed.add(key);
+      }
+      row.looks[pose] = { ...look, artKey: pick.layers ? '' : pick.key,
+        layers: pick.layers || look.layers, missing: !pick.layers };
+    }
+  }
+  appState.outfit = data.rows.find(row => row.id === data.selected);
+  appState.wardrobeStamp = data.stamp;
+  renderScene(true);
+  return data.rows;
+}
+
+function outfitMatch(look) {
+  const m = look?.match;
+  if (!m) return '暂无匹配素材';
+  const pct = +(100 * m.hits / m.total).toFixed(1);
+  return `匹配度 ${pct}% · ${m.hits}/${m.total} 件`;
+}
+
+async function openWardrobe(origin) {
+  const rows = await loadWardrobe(true);
+  if (!rows || !origin.isConnected || !$('officeDialog').open) return;
+  showDialog('衣柜 · 快捷换装', (body, dlg) => {
+    const grid = el('div', '', 'outfit-grid');
+    const pose = appState.state.actor.posture === 'sit' ? 'sit' : 'stand';
+    for (const row of rows) {
+      const active = row.id === appState.outfit.id;
+      const card = button('', async () => {
+        if (active) { dlg.close(); return; }
+        const buttons = grid.querySelectorAll('button');
+        buttons.forEach(b => b.disabled = true);
+        try {
+          if (!await loadWardrobe(false, row.id)) return;
+          if (grid.isConnected) dlg.close();
+          const look = appState.outfit.looks[pose];
+          notify(`${appState.outfit.name} · ${outfitMatch(look)}`);
+        } finally {
+          buttons.forEach(b => b.disabled = false);
+        }
+      }, 'outfit-card');
+      card.dataset.outfit = row.id;
+      card.setAttribute('aria-pressed', String(active));
+      const look = row.looks[pose];
+      const preview = el('span', '', 'outfit-preview');
+      if (row.looks.stand.match) {
+        const img = el('img');
+        img.alt = '';
+        img.src = RoomPixel.frame('s', 'idle', 0, 'user', row.looks.stand).url;
+        preview.append(img);
+      } else preview.textContent = '我';
+      const info = el('span', '', 'outfit-info');
+      info.append(el('strong', row.name), el('span', outfitMatch(look), 'outfit-match'));
+      if (look.match?.borrowed) info.append(el('span', `借用「${look.match.name}」`, 'outfit-borrowed'));
+      if (row.room) info.append(el('span', row.room));
+      card.append(preview, info);
+      if (active) card.append(el('span', '当前', 'outfit-current'));
+      grid.append(card);
+    }
+    body.append(grid, button('返回设置', openSettingsDialog));
+  });
+}
+
 function openSettingsDialog() {
   showDialog('设置 · 空间与显示', (body, dlg) => {
     const curMode = currentPerspective();
@@ -890,6 +991,14 @@ function openSettingsDialog() {
     rowLight.append(lightSel);
     body.append(rowLight);
 
+    const rowOutfit = el('div', '', 'dlg-row');
+    const closet = button('打开衣柜', () => openWardrobe(rowOutfit), 'primary');
+    closet.id = 'wardrobeBtn';
+    rowOutfit.append(el('span', '服装切换'));
+    if (appState.outfit) rowOutfit.append(el('span', appState.outfit.name, 'outfit-name'));
+    rowOutfit.append(closet);
+    body.append(rowOutfit);
+
     const rowWf = el('div', '', 'dlg-row');
     rowWf.append(el('span', '工作流编排画布'), button('直接进入工作台', () => { dlg.close(); openWorkflowWindow(); }, 'primary'));
     body.append(rowWf);
@@ -898,7 +1007,7 @@ function openSettingsDialog() {
     rowPos.append(el('span', '角色出生点与视角'), button('重置位置', async () => {
       stopWalkAnim();
       navSeq++;
-      const r = await api('office_move', { xy: [0.18, 0.66], facing: [0.7071, -0.7071], posture: 'stand', seat_id: '', pose_mode: 'idle' });
+      const r = await api('office_move', { xy: [...SPAWN], facing: [0.7071, -0.7071], posture: 'stand', seat_id: '', pose_mode: 'idle' });
       appState.state = r.state;
       appState.viewBox = null;
       renderScene(false);

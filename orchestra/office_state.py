@@ -12,7 +12,7 @@ MAX_X = 1.0
 MAX_Y = ROOM_D_M / ROOM_W_M  # 0.80（10m × 8m 等比例）
 ACTOR_RADIUS = 0.036         # ~0.36m 碰撞半径
 WALK_SPEED = 2.1 / ROOM_W_M  # 2.1 m/s 归一化速度
-SPAWN_POINT = (0.18, 0.66)
+SPAWN_POINT = (0.352, 0.55)
 SPAWN_FACING = (0.7071, -0.7071)
 
 ACTION_REGISTRY = {
@@ -33,7 +33,7 @@ ACTION_REGISTRY = {
 }
 
 # 10m × 8m 高层主管办公室默认布局（x ∈ [0, 1.0], y ∈ [0, 0.80]）
-DEFAULT_MAIN_OFFICE_ITEMS = [
+_ORIGINAL_OFFICE_ITEMS = [
     # 后方外墙（y=0）：整面连续落地窗景（至少三层都市楼群）
     {"id": "main_window_city", "label": "城市落地窗", "kind": "curtain_window",
      "x": 0.53, "y": 0.0, "w": 0.84, "h": 0.04, "rot": 0, "wall": "north", "collision": False,
@@ -116,9 +116,47 @@ DEFAULT_MAIN_OFFICE_ITEMS = [
 ]
 
 
+# 合并会议和任务入口，保留旧布局用于识别未改动的存档。
+_RETIRED = {"main_printer", "main_lounge_chair", "main_proj_screen",
+            "main_meeting_table", "main_meeting_chair_w"}
+_V2_ITEMS = [copy.deepcopy(it) for it in _ORIGINAL_OFFICE_ITEMS if it["id"] not in _RETIRED]
+for _item in _V2_ITEMS:
+    if _item["id"] == "main_whiteboard":
+        _item.update(label="协作屏", x=0.935, y=0.53, interactions=[
+            dict(label="任务中心", action="open_tasks", pose="stand", default=True),
+            dict(label="临时会议", action="open_meetings", pose="stand"),
+            dict(label="表现评价", action="open_metrics", pose="stand"),
+        ])
+    elif _item["id"] == "main_file_cabinet":
+        _item.update(y=0.29)
+    elif _item["id"] == "main_bookshelf":
+        _item.update(y=0.455)
+# L 形桌沿后缘齐平，电话单放在副台前端。主通道从门口贯穿到会客区，
+# 协作屏与茶几在等距投影的横轴 (x-y) 上也留出间隙。
+_PLACEMENT = {
+    "main_workstation": dict(x=0.432, y=0.185, w=0.292),
+    "main_desk_wing": dict(x=0.241, y=0.225, h=0.19),
+    "main_chair": dict(x=0.432, y=0.289),
+    "main_phone": dict(x=0.241, y=0.284),
+    "main_inbox_tray": dict(x=0.544, y=0.20),
+    "main_server_rack": dict(x=0.055, y=0.102, w=0.08),
+    "main_file_cabinet": dict(y=0.272, h=0.14),
+    "main_bookshelf": dict(y=0.462, h=0.15),
+    "main_sofa": dict(x=0.81, y=0.115),
+    "main_glass_table": dict(x=0.81, y=0.282, w=0.14),
+    "main_floor_lamp": dict(x=0.954, y=0.097),
+    "main_whiteboard": dict(x=0.908, y=0.59),
+    "main_coffee_bar": dict(x=0.64, y=0.705, w=0.18),
+}
+DEFAULT_MAIN_OFFICE_ITEMS = copy.deepcopy(_V2_ITEMS)
+for _item in DEFAULT_MAIN_OFFICE_ITEMS:
+    _item.update(_PLACEMENT.get(_item["id"], {}))
+del _item
+
+
 def default_layout():
     return {
-        "version": 1,
+        "version": 3,
         "preset": "urban_main",
         "room_w_m": ROOM_W_M,
         "room_d_m": ROOM_D_M,
@@ -307,9 +345,18 @@ def _sanitize_state(raw):
             clean = dict(it, interactions=acts)
             valid_items.append(clean)
             seen_ids.add(clean["id"])
-        if valid_items:
+        # 保存时动作已补全 default=False，不能以原始字典直接比较旧版默认布局。
+        original = False
+        if layout.get("preset") == "urban_main" and layout.get("version", 1) in (1, 2):
+            for template in (_ORIGINAL_OFFICE_ITEMS, _V2_ITEMS):
+                normalized = [dict(it, interactions=[{"default": False, **a} for a in it["interactions"]])
+                              for it in template]
+                if layout["items"] in (template, normalized):
+                    original = True
+                    break
+        if valid_items and not original:
             base["layout"] = dict(
-                version=1,
+                version=3,
                 preset=str(layout.get("preset") or "urban_main"),
                 room_w_m=float(layout.get("room_w_m") or ROOM_W_M),
                 room_d_m=float(layout.get("room_d_m") or ROOM_D_M),
