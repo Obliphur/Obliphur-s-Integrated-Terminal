@@ -586,7 +586,7 @@ const RoomPixel = (() => {
     return result;
   }
   // 支撑姿势独立落格。逐段投影四肢和躯干，保留局部深度，不缩放站姿图。
-  function supported(actor,boxes,iso,projection,depth,leaf=0){
+  function supported(actor,boxes,iso,projection,depth,leaf=0,lift=''){
     const pose=actor.pixelPose, model=actor.pixelModel, dark='#342638';
     const look=pose.appearance||{};
     const {has,knit,shades,skirt,sock,shoe,silver,twin,inner,middle,outer,sleeve,watch,bag}=style(model,look);
@@ -598,6 +598,10 @@ const RoomPixel = (() => {
     for(const [key,[x,y,z]] of Object.entries(pose.contacts.points)){
       let [u,v]=iso(x,y,z*projection.pixelsPerMetre);
       pts[key]=[Math.round(o+u-base[0]),Math.round(o+v-base[1]),(x+y)*projection.hw];
+    }
+    // 只抬离键盘一只手，不修改实际骨架、琴凳位置或手部占用。
+    if(lift&&look.playing&&pose.work?.kind==='piano'&&pose.contacts.working?.includes(lift)){
+      pts[lift+'_palm'][1]-=3;
     }
     const blend=(a,b,t)=>a.map((v,k)=>v+(b[k]-v)*t);
     function dab([x,y,z],radius,c){
@@ -619,10 +623,29 @@ const RoomPixel = (() => {
     const art=bodyArt(model,actor.pixelDir,look,'sit');
     const props=pose.contacts.props;
     const simpleGrip=!props.length||(props.length===1&&props[0].kind==='book');
-    if(art&&simpleGrip&&pose.posture==='sit'&&pose.work?.kind!=='piano'&&pose.map_kind!=='piano'){
+    // 只有校准过肩、袖、膝的原画使用琴姿变体。其他配装仍按真实关节落位。
+    const keyboard=pose.work?.kind==='piano'&&!props.length&&pose.contacts.working?.length===2&&
+      art&&!art.custom&&!art.user&&actor.pixelDir.length===2;
+    if(art&&simpleGrip&&pose.posture==='sit'&&(keyboard||(pose.work?.kind!=='piano'&&pose.map_kind!=='piano'))){
       const {image,row,sx,sy,user,custom}=art,col=bodyOrder.indexOf(actor.pixelDir);
       const dx=[0,-5,0,5,-3,3,-3,3][col],x=hip[0]-48+dx,y=hip[1]-79;
       const knee=blend(pts.left_knee,pts.right_knee,.5);
+      const right=actor.pixelDir.endsWith('e');
+      function playArm(s){
+        const near=s===sides[1], shoulder=rear?[35,37,35][row]:[50,50,49][row];
+        const a=[x+(right?96-shoulder:shoulder)+(near?0:right?3:-3),y+61,pts[s+'_shoulder'][2]];
+        const p=pts[s+'_palm'],elbow=blend(a,p,.42);
+        elbow[1]+=7;
+        const colors=[['#855345','#c69a7e','#efd4bd','#fff1db'],['#604773','#9785b5','#c1b2db','#e9ddfb'],
+          ['#494684','#646bbd','#92abf9','#c1dcff']][row];
+        for(let layer=0;layer<4;layer++)for(let k=0;k<=32;k++){
+          const q=k<16?blend(a,elbow,k/16):blend(elbow,p,(k-16)/19);
+          q[1]-=layer*.45;
+          dab(q,Math.max(0,(k<16?4:3)-layer),colors[layer]);
+        }
+        dab(blend(elbow,p,.8),2,colors[1]);dab(p,3,'#885348');dab(p,2,'#ffdec6');
+      }
+      if(keyboard)playArm(sides[0]);
       // 仅通过身体原画内部的横向微偏转响应倾听，椅面和手的位置不随镜头漂移。
       const turn=look.listenTurn||0;
       for(let j=19;j<108;j++){
@@ -630,6 +653,15 @@ const RoomPixel = (() => {
         const z=blend(hip,knee,Math.max(0,Math.min(1,(j-66)/20)))[2];
         visiblePatch([x+shift,y+j,z],96,1,0,0,j<65?9:4,()=>
           ctx.drawImage(image,sx,sy+j,96,1,x+shift,y+j,96,1));
+      }
+      if(keyboard){
+        // 原坐姿双手交叠在膝上，按各自材质从同张图延展裙摆，不能留下第二双手。
+        const [u,v,w,h]= (rear?[[24,75,7,5],[26,72,5,5],[21,75,5,5]]:
+                              [[29,74,19,6],[30,71,15,5],[30,75,12,5]])[row];
+        const start=right?96-u-w:u;
+        for(let k=0;k<h;k++)visiblePatch([x+start,y+v+k,hip[2]],w,1,0,0,4,()=>
+          ctx.drawImage(image,sx+start,sy+v+h+1, w,1,x+start,y+v+k,w,1));
+        playArm(sides[1]);
       }
       const faceX=x+turn*3;
       if(!custom)visiblePatch([faceX,y+32,head[2]],96,28,0,0,9,()=>

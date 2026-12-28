@@ -2076,6 +2076,144 @@ def check_room_calls():
             assert plans.tick()['refresh'] and not plans.tasks
 
 
+def check_room_life():
+    from comm.room_plans import LocalPlans
+    from comm.room_support import active, reserve
+    from comm.room_renovation import add_furniture
+    from comm.room_life import DURATION
+    a,b,c = people = ('Claudia.txt','Gemina.txt','Charlotte.txt')
+    rid = 'my_home'
+
+    def setup(tmp):
+        s = RoomStore(tmp)
+        s.sync_personas([(i,i[:-4]) for i in people])
+        for aid,label in zip(people,('门边','墙边','书架')):
+            s.occupants[aid],s.positions[aid] = rid,label
+        ids = {it['kind']:it['id'] for it in s.current_room()['layout']['items']}
+        s.save()
+        clock = [0.]
+        return s,ids,LocalPlans(s,lambda:clock[0]),clock
+
+    def advance(stop):
+        for _ in range(180):
+            clock[0]+=.08
+            result=plans.tick()
+            assert not result['errors'],result
+            if stop():
+                return
+        raise AssertionError('自主活动没有按计划到达')
+
+    for bench in (False,True):
+        with tempfile.TemporaryDirectory() as tmp,patch('comm.room_plans.phase_at',return_value='day'):
+            s,ids,plans,clock = setup(tmp)
+            if bench:
+                s.rooms[rid]=add_furniture(s.current_room(),'加一个琴凳')
+                s.save()
+            page=object.__new__(RoomPage)
+            page.store,page._plans,page.comm,page.data_dir=s,plans,None,tmp
+            page._persona_names=lambda:{i:i.split('.')[0] for i in s.occupants}
+            page._var_volume=SimpleNamespace(get=lambda:'normal')
+            page._room_action_status=lambda names:''
+            page._standee_busy=page._generating_map=page._snapshot_busy=False
+            page._renovation=page._snapshot_result=page._snapshot_view=None
+            page._room_ids=[]
+            def actors():
+                return page._build_web_state()['world']['actors']
+            assert not plans.begin_idle('user','idle') and not plans.begin_idle(a,'focus')
+            assert not plans.begin_idle(a,'sleep') and plans.begin_idle(a,'idle')
+            assert actors()[a]['activity']=='走向钢琴' and a not in s.seats
+            assert plans.tasks[a].life.kind=='piano' and a in active(s)
+            assert plans.begin_idle(b,'idle') and plans.tasks[b].life.kind=='window'
+            assert plans.begin_idle(c,'rest') and plans.tasks[c].life.kind=='rest'
+            advance(lambda:all(t.phase=='pastime' for t in plans.tasks.values()))
+            people_now=actors()
+            assert not active(s) and s.position_of(a)==('琴凳' if bench else '钢琴')
+            assert people_now[a]['work']['kind']=='piano' and len(people_now[a]['contacts']['working'])==2
+            assert people_now[a]['appearance']['playing'] and people_now[b]['activity']=='看窗外'
+            assert people_now[c]['appearance']['expression']=='sleep' and c in s.seats
+            rev=s.action_revision
+            clock[0]+=DURATION['window']+1
+            with patch('comm.room_plans.snapshot',side_effect=AssertionError('静坐时不需要重算寻路')):
+                assert plans.tick()['refresh'] and s.action_revision==rev
+            assert b not in plans.tasks and not plans.begin_idle(b,'idle')
+            clock[0]+=46
+            assert plans.begin_idle(b,'idle') and plans.tasks[b].life.kind=='listen'
+            assert actors()[b]['activity']=='听琴中'
+            p=plans.tasks[a].life
+            remain=p.due-clock[0]
+            plans.call_user(a,False)
+            plans.tick()
+            assert b not in plans.tasks and p.left==remain and a in s.seats
+            assert actors()[a]['activity']=='抬头倾听' and 'playing' not in actors()[a]['appearance']
+            clock[0]+=12
+            assert plans.tick()['refresh'] and p.due==clock[0]+remain
+            assert actors()[a]['appearance']['playing']
+            clock[0]+=remain+.2
+            assert plans.tick()['refresh'] and not s.seats and not plans.tasks
+            assert not RoomStore(tmp).seats
+
+    with tempfile.TemporaryDirectory() as tmp,patch('comm.room_plans.phase_at',return_value='day'):
+        s,ids,plans,clock = setup(tmp)
+        assert plans.begin_idle(a,'rest')
+        advance(lambda:plans.tasks[a].phase=='pastime')
+        plans.cancel(a)
+        assert a in s.seats and not plans.begin_idle(a,'idle')
+        clock[0]+=50
+        assert not plans.begin_idle(a,'idle') and a not in s.seats
+        # 人工选择的座位不能被后来的系统步进接管。
+        assert s.object_action(rid,a,dict(action='sit',furniture_id=ids['chair'],slot_id='seat'))['ok']
+        clock[0]+=100
+        assert not plans.begin_idle(a,'idle') and a in s.seats
+
+    for case in ('complete','stolen','full','closed','other','stop'):
+        with tempfile.TemporaryDirectory() as tmp,patch('comm.room_plans.phase_at',return_value='day'):
+            s,ids,plans,clock = setup(tmp)
+            origin=dict(state='supported',room_id=rid,furniture_id=ids['desk'],slot_id='support')
+            dest=dict(state='contained',room_id=rid,furniture_id=ids['bookshelf'],slot_id='contain')
+            s.objects['note']=dict(id='note',name='笔记',template='book',owner=b if case=='other' else a,
+                                   location=origin.copy(),bookmarks={a:4})
+            s.save()
+            assert plans.begin_idle(a,'idle')
+            if case=='other':
+                assert plans.tasks[a].life.kind!='tidy' and s.objects['note']['location']==origin
+                continue
+            assert plans.tasks[a].life.kind=='tidy'
+            if case=='stolen':
+                s.objects['note']['location']=dict(state='carried',holder=b)
+                advance(lambda:not plans.tasks)
+                assert s.objects['note']['location']['holder']==b
+                continue
+            advance(lambda:s.objects['note']['location'].get('holder')==a)
+            assert s.position_of(a)=='书桌'
+            if case=='closed':
+                s.fixture_states[rid]={ids['bookshelf']:{'contain':{'open':False}}}
+            elif case=='full':
+                for i in range(12):
+                    k=str(i)
+                    s.objects[k]=dict(id=k,name=k,template='item',owner=b,location=dest.copy())
+            elif case=='stop':
+                plans.cancel(a)
+            advance(lambda:not plans.tasks)
+            saved=RoomStore(tmp).objects['note']
+            assert saved['owner']==a and saved['bookmarks']=={a:4}
+            if case=='complete':
+                assert saved['location']==dest and s.position_of(a)=='书架'
+            else:
+                assert saved['location']['state']=='in_hand' and saved['location']['holder']==a
+                clock[0]+=500
+                assert not plans.begin_idle(a,'idle')
+
+    with tempfile.TemporaryDirectory() as tmp,patch('comm.room_plans.phase_at',return_value='night'):
+        s,ids,plans,clock = setup(tmp)
+        reserve(s,'user',rid,ids['chair'],'seat')
+        assert plans.begin_idle(a,'idle') and plans.tasks[a].life.kind=='rest'
+        assert plans.tasks[a].fid==ids['bed'] and not plans.begin_idle(b,'idle')
+        plans.call_user(a,True)
+        assert set(active(s))=={'user'}
+        advance(lambda:plans.tasks[a].phase=='chat')
+        assert not s.seats and 'user' in active(s)
+
+
 def check_idle_reading():
     from comm.room_plans import LocalPlans, Rejected
     from comm.room_support import active, reserve, release
@@ -2803,6 +2941,7 @@ def main():
     check_daily_appearance()
     check_local_plans()
     check_room_calls()
+    check_room_life()
     check_idle_reading()
     check_support_actions()
     check_floor_input()

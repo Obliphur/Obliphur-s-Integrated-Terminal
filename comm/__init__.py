@@ -2502,7 +2502,7 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
                     status_map, c2 = self._room_sync()
                     changed = changed or c2
                 blocked = {aid for aid, k in status_map.items() if k in ("focus", "sleep")}
-                prob = int(self.cfg.get("room_npc_prob") or 30)
+                prob = int(self.cfg.get("room_npc_prob",30) or 0)
                 plan = auto_step_plan(self.room_store, self.room_store.current_room_id(),
                                       set(), True, prob, include_other_rooms=True, blocked_ids=blocked,
                                       always_model=bool(self.cfg.get("room_npc_always_api", False)),

@@ -6,8 +6,9 @@ from dataclasses import dataclass, field
 from .room_actions import Rejected
 from .room_conversation import Call, conversation_path, facing as toward
 from .room_support import exit_point
+from .room_life import Pastime, DURATION, choices, open_shelf
 from .room_navigation import approaches, free, route, segment, checkpoint
-from .room_objects import _find, _settings, menu, operations
+from .room_objects import _find, _settings, menu, operations, seat_point
 from .room_time import phase_at
 from .room_support import active, complete, geometry, release, reserve
 from .room_world import snapshot
@@ -77,6 +78,7 @@ class Task:
     last: tuple = ()
     reading: Reading | None = None
     call: Call | None = None
+    life: Pastime | None = None
     yields: int = 0
     detour: bool = False
 
@@ -87,12 +89,129 @@ class LocalPlans:
         self.store = store
         self.clock = clock
         self.tasks = {}
+        self.cooldown,self.history = {},{}
+        self.idle_seats = {}
         self.serial = 0
 
     def cancel(self, actor):
         task = self.tasks.pop(actor,None)
+        if task and (task.life or task.reading):
+            now = self.clock()
+            self.cooldown[actor] = now+45
+            self.history.setdefault(actor,{})[task.life.kind if task.life else 'read'] = now
+        if task and task.life and task.life.slot and task.phase=='pastime':
+            seat = self.store.seats.get(actor,{})
+            if (seat.get('room_id')==task.room and seat.get('furniture_id')==task.fid
+                    and seat.get('slot_id')==task.life.slot and seat.get('posture')=='sit'):
+                # 隐藏或停止时不擅自起身。下次空闲仅可离开此前自己选定且没有变化的座位。
+                self.idle_seats[actor] = (seat.copy(),task.layout,self.store.action_revision)
         if task and task.token:
             release(self.store, actor, task.token)
+
+    def begin_idle(self,actor,schedule):
+        """同房系统步进。按角色轮换，短时间内不重复领任务；不可达改选其他目标。"""
+        s = self.store
+        with s._lock:
+            rid,now = s.current_room_id(),self.clock()
+            if (schedule not in ('idle','rest') or actor=='user' or s.occupants.get(actor)!=rid
+                    or actor in self.tasks or actor in active(s) or actor in s.reading_plans
+                    or self.cooldown.get(actor,0)>now or s.migration_report['conflicts']
+                    or s.activities.get(actor,{}).get('until',0)>time.time()*1000
+                    or s.pending_of(actor) or actor in s.following or actor in s.following.values()
+                    or any(s.hand_state(actor,k) not in ('used','free') for k in ('left','right'))):
+                return False
+            previous = self.idle_seats.pop(actor,None)
+            if actor in s.seats:
+                if (not previous or previous!=(s.seats[actor],geometry(s.current_room()),s.action_revision)
+                        or not seat_point(s,actor)):
+                    return False
+                try:
+                    self._action(Task(actor,rid,previous[1],previous[0]['furniture_id']),'stand')
+                except Rejected:
+                    return False
+                self.cooldown[actor] = now+20
+                return False
+            # 首次优先处理书籍；之后选最久没做的活动，避免每次都去同一本书。
+            history = self.history.setdefault(actor,{})
+            options = choices(self,actor,rid,schedule,phase_at(),reading_light(s,rid))
+            for life in sorted(options,key=lambda x:history.get(x.kind,-1)):
+                if now-history.get(life.kind,-1000)<180:
+                    continue
+                if life.kind=='read':
+                    if not self.begin_idle_read(actor,schedule):
+                        continue
+                elif life.kind=='listen':
+                    scene = snapshot(s,s.current_room())
+                    pos = scene['actors'][actor]['anchor'][:2]
+                    self.tasks[actor] = Task(actor,rid,geometry(s.current_room()),'',phase='pastime',last=tuple(pos))
+                    life.due = now+DURATION['listen']
+                else:
+                    try:
+                        self.begin(actor,dict(action='seat_at' if life.slot else 'walk',
+                                              furniture_id=life.fid,slot_id=life.slot))
+                    except Rejected as exc:
+                        if exc.code not in ('NO_PATH','INVALID_SLOT','FULL'):
+                            return False
+                        continue
+                history[life.kind]=now
+                if life.kind!='read':
+                    life.interaction = s.last_user_interact.get(actor,0)
+                    self.tasks[actor].life = life
+                return True
+            self.cooldown[actor] = now+20
+            return False
+
+    def _pastime(self,t,talking):
+        s,a,p = self.store,t.actor,t.life
+        now = self.clock()
+        if p.slot:
+            seat = s.seats.get(a,{})
+            if (seat.get('room_id')!=t.room or seat.get('furniture_id')!=p.fid or seat.get('slot_id')!=p.slot
+                    or seat.get('posture','sit')!='sit' or not seat_point(s,a)):
+                return 'done'
+        elif p.kind=='listen':
+            player = self.tasks.get(p.item)
+            if (not player or not player.life or player.life.kind!='piano' or player.phase!='pastime'
+                    or player.life.resume or player.room!=t.room or a in s.seats
+                    or not seat_point(s,p.item) or s.occupants.get(p.item)!=t.room):
+                return 'done'
+        elif (tuple(s.actor_poses.get(a,{}).get('xy',()))!=t.last or a in s.seats
+              or s.position_of(a)!=s.actor_poses[a]['label']):
+            return 'done'
+        if talking:
+            first = not p.resume
+            p.pause(now)
+            return 'refresh' if first else None
+        if p.resume:
+            if now<p.resume:
+                return None
+            p.due,p.resume = now+p.left,0.
+            return 'refresh'
+        if now<p.due and not (p.kind in ('piano','window') and phase_at()=='night'):
+            return None
+        if p.slot:
+            self._action(t,'stand')
+        return 'done'
+
+    def _tidy(self,t,scene):
+        s,p = self.store,t.life
+        obj = s.objects.get(p.item,{})
+        loc = obj.get('location',{})
+        if (obj.get('owner')!=t.actor or obj.get('template')!='book' or loc.get('open')
+                or not open_shelf(s,t.room,p.shelf,p.section)):
+            return 'done'
+        if t.fid==p.fid:
+            if loc!=p.origin or not reading_light(s,t.room):
+                return 'done'
+            # 先验证返回路线，再拿书。之后情况改变时保留真实的手持状态。
+            t.fid = p.shelf
+            self._route(t,scene)
+            self._action(t,'take',item_id=p.item)
+            t.phase,t.wait,t.retries = 'walk',.4,0
+            return 'refresh'
+        if loc.get('state')=='in_hand' and loc.get('holder')==t.actor:
+            self._action(t,'put',item_id=p.item,furniture_id=p.shelf,slot_id=p.section)
+        return 'done'
 
     def begin_idle_read(self, actor, schedule):
         """仅同房系统步进可创建连续阅读。模型或手动 read_at 仍停在翻开书处。"""
@@ -162,7 +281,15 @@ class LocalPlans:
             old.call.until = self.clock()+8
             return
         reader = old if old and old.reading and old.phase=='read' and old.reading.page else None
-        if old and not reader and old.phase!='listen':
+        if old and old.life and old.phase=='pastime' and old.life.slot:
+            seat = s.seats.get(actor,{})
+            if (seat.get('furniture_id')!=old.fid or seat.get('slot_id')!=old.life.slot
+                    or seat.get('posture','sit')!='sit' or not seat_point(s,actor)):
+                raise Rejected('STALE_STATE','原座位已变化')
+        if old and old.life and not come and old.phase=='pastime':
+            old.life.pause(self.clock())
+            return
+        if old and not reader and not old.life and old.phase!='listen':
             raise Rejected('BUSY','已有行动，请先停止')
         if reader and reader.reading.reopening:
             raise Rejected('BUSY','正在重新落座')
@@ -182,7 +309,8 @@ class LocalPlans:
         t = Task(actor,rid,geometry(s.current_room()),'',phase='listen',call=c,
                  last=tuple(row['anchor'][:2]))
         if come:
-            if (actor in active(s) or actor in s.following or actor in s.following.values()
+            if ((actor in active(s) and not (old and old.life and old.token==active(s)[actor]['token']))
+                    or actor in s.following or actor in s.following.values()
                     or any(s.hand_state(actor,k) in ('holding','held','bound') for k in ('left','right'))):
                 raise Rejected('BUSY','当前无法独自行走')
             if not c.seat and row['posture']!='stand':
@@ -192,6 +320,8 @@ class LocalPlans:
             t.phase,t.wait = 'answer',.32
             if reader:
                 self._read(reader,True)
+        if old and old.life:
+            self.cancel(actor)
         self.tasks[actor] = t
 
     def _called(self,t,scene,talking):
@@ -253,7 +383,8 @@ class LocalPlans:
         s = self.store
         rid = s.current_room_id()
         previous = self.tasks.get(actor)
-        replace = previous and previous.reading and intent.get('action') in ('walk','seat_at')
+        replace = previous and ((previous.reading and intent.get('action') in ('walk','seat_at'))
+                                or (previous.life and intent.get('action') in ('walk','seat_at','read_at')))
         if (actor=='user' or s.occupants.get(actor)!=rid or (previous and not replace)
                 or s.migration_report['conflicts'] or (actor in s.reading_plans and intent.get('action')!='finish_seat')):
             raise Rejected('BUSY','人物不在本房间或已有行动')
@@ -301,7 +432,15 @@ class LocalPlans:
         t.last = tuple(pos)
         reserved = [other.path[-1] for other in self.tasks.values()
                     if other.actor!=t.actor and other.room==t.room and other.path]
-        for p in approaches(scene['furniture'][t.fid]):
+        item = scene['furniture'][t.fid]
+        goals = approaches(item)
+        if item['kind']=='window':
+            # 窗前常有书桌。给椅子和其他人留出空隙，优先在靠近来路的一侧停下。
+            seats = [slot['xy'] for f in scene['furniture'].values() for slot in f['slots'].values()
+                     if slot['type']=='seat']
+            people = [row['anchor'][:2] for aid,row in scene['actors'].items() if aid!=t.actor]
+            goals = sorted(goals,key=lambda p:(any(math.dist(p,q)<.13 for q in seats+people),math.dist(pos,p)))
+        for p in goals:
             if any(math.dist(q,p)<.085 for q in reserved):
                 continue
             path = route(scene,pos,p,t.actor)
@@ -440,6 +579,20 @@ class LocalPlans:
             raise Rejected('FULL','座位预占已失效')
         if any(s.hand_state(a,k) in ('holding','held','bound') for k in ('left','right')):
             raise Rejected('BUSY','已停止独自行走')
+        if t.life:
+            p = t.life
+            interaction = s.last_user_interact.get(a,0)
+            talking = talking or interaction!=p.interaction
+            p.interaction = interaction
+            carrying = p.kind=='tidy' and t.fid==p.shelf
+            if (s.pending_of(a) or a in s.following or a in s.following.values() or a in s.reading_plans
+                    or (not carrying and any(s.hand_state(a,k)=='in_hand' for k in ('left','right')))
+                    or (carrying and s.objects.get(p.item,{}).get('location',{}).get('holder')!=a)):
+                return 'done'
+            if t.phase=='pastime':
+                return self._pastime(t,talking)
+            if talking:
+                return 'done'
         if t.wait>0:
             t.wait-=dt
             return None
@@ -494,6 +647,14 @@ class LocalPlans:
                 t.fid,t.phase,t.retries = t.seat,'walk',0
                 self._route(t,scene)
                 return 'refresh'
+            if t.life and t.life.kind=='tidy':
+                return self._tidy(t,scene)
+            if t.life and t.life.kind in ('piano','window') and phase_at()=='night':
+                return 'done'
+            if t.life and t.life.slot:
+                xy = scene['furniture'][t.fid]['slots'][t.life.slot]['xy']
+                if any(math.dist(xy,p['anchor'][:2])<.08 for k,p in scene['actors'].items() if k!=a):
+                    return 'done'
             if t.token:
                 receipt=complete(s,a,t.token)
                 if not receipt['ok']:
@@ -502,6 +663,9 @@ class LocalPlans:
                 if t.book:
                     t.phase,t.wait='read',.3
                     return 'refresh'
+            if t.life:
+                t.phase,t.life.due = 'pastime',self.clock()+DURATION[t.life.kind]
+                return 'refresh'
             return 'done'
         goal=t.path[0]
         length=math.dist(pos,goal)

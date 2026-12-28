@@ -1726,6 +1726,17 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
         const seated=el("image",{href:url,x:-96,y:-96,width:192,height:192,class:"rs-supported",
           style:"image-rendering:pixelated","pointer-events":"visiblePainted"},ag);
         illuminate(seated,a.anchor.x,a.anchor.y);
+        if(a.pixelPose.appearance?.playing && a.pixelPose.contacts?.working?.length===2 &&
+           !matchMedia('(prefers-reduced-motion: reduce)').matches){
+          // 两个交替抬腕帧仅在落座时生成，页面重绘或关闭后终止旧回调。
+          const [left,right]=['left','right'].map(side=>RoomPixel.supported(a,depthBoxes,iso,ISO,furnitureDepth,0,side));
+          const frames=[url,left,url,right];let step=0;
+          setTimeout(function play(){
+            if(!seated.isConnected)return;
+            if(!document.hidden)seated.setAttribute('href',frames[++step%4]);
+            setTimeout(play,230);
+          },230);
+        }
       } else if (a.pixelDir && mode !== "plan") {
         labelTopOffset=-114;
         const sprite=el("image",{class:"rs-pixel",x:-48,y:-111,width:96,height:128,

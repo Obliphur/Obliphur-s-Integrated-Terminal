@@ -426,6 +426,10 @@ class RoomPage(WebHostBase):
                 continue
             if t.call:
                 activities[aid] = {'walk':'走近中','chat':'交谈中','stand_up':'准备起身'}.get(t.phase,'抬头倾听')
+            elif t.life:
+                activities[aid] = t.life.label(t.phase)
+                if t.life.kind=='tidy' and t.fid==t.life.shelf:
+                    activities[aid] = '送书回书架'
             elif t.reading:
                 if t.reading.reopening:
                     activities[aid] = '返回座位'
@@ -475,6 +479,16 @@ class RoomPage(WebHostBase):
                 elif actor['appearance']:
                     actor['appearance']['listenTurn'] = _listen_turn(actor,target)
             task = getattr(getattr(self,'_plans',None),'tasks',{}).get(aid)
+            if task and task.life and act_tag=='听琴中':
+                player = world['actors'].get(task.life.item)
+                if player and actor['posture']=='stand':
+                    from comm.room_conversation import facing
+                    actor['facing'] = facing(actor['anchor'][:2],player['anchor'][:2],actor['facing'])
+            if actor['appearance'] and task and task.life and task.phase=='pastime':
+                if act_tag=='闭目养神':
+                    actor['appearance']['expression'] = 'sleep'
+                if act_tag=='弹琴中' and (actor.get('work') or {}).get('kind')=='piano':
+                    actor['appearance']['playing'] = True
             if actor['appearance'] and task and task.reading and task.phase=='read' and task.reading.page:
                 # 只给画面发送已提交的页码。换书、首次打开或转动镜头不触发翻页。
                 actor['appearance']['reading'] = [task.book,task.reading.page]
@@ -538,7 +552,7 @@ class RoomPage(WebHostBase):
 
         npc_on = bool(self.comm.cfg.get("room_npc_chat", False)) if self.comm else False
         interval = int(self.comm.cfg.get("room_npc_interval") or 30) if self.comm else 30
-        prob = int(self.comm.cfg.get("room_npc_prob") or 30) if self.comm else 30
+        prob = int(self.comm.cfg.get("room_npc_prob",30) or 0) if self.comm else 30
         idle_m = int(self.comm.cfg.get("room_npc_idle_min") or 15) if self.comm else 15
         auto_status_text = (
             tr("● 自动行动已开 ({s}s/{p}% · 注意力半衰期 {m}m)", s=interval, p=prob, m=idle_m)
@@ -1711,7 +1725,7 @@ class RoomPage(WebHostBase):
         self._visible = False
         # 后台系统步进即将接管，停止页面自主行动，不回滚已提交动作。
         for aid,t in list(self._plans.tasks.items()):
-            if t.reading or t.call:
+            if t.reading or t.call or t.life:
                 self._plans.cancel(aid)
         if self.comm is not None:
             self.comm.room_viewing = False
@@ -2573,7 +2587,8 @@ class RoomPage(WebHostBase):
         pos = parsed.get("position")
         # 文本回执中的旧位置标签不能抹掉本地呼唤计划和精确脚点。
         ongoing = getattr(getattr(self,'_plans',None),'tasks',{}).get(actor_id)
-        if pos and not (ongoing and ongoing.call and not parsed.get('move_to')):
+        if pos and not (ongoing and (ongoing.call or (ongoing.life and self.store.position_of(actor_id)==pos))
+                        and not parsed.get('move_to')):
             item=next((i for i in self.store.rooms[room_id]['layout']['items'] if i['label']==pos),None)
             if (item and room_id==self.store.current_room_id() and hasattr(self,'_plans')
                     and not parsed.get('move_to') and self.store.position_of(actor_id)!=pos):
@@ -2724,16 +2739,17 @@ class RoomPage(WebHostBase):
         if self._destroyed:
             return
         now = time.monotonic()
-        readers = [a for a,t in self._plans.tasks.items() if t.reading or t.call]
+        scheduled = [a for a,t in self._plans.tasks.items() if t.reading or t.call or t.life]
         interrupted = False
-        if readers:
+        if scheduled:
             enabled = self._visible and self.comm and self.comm.cfg.get('room_npc_chat',False)
             sched = {}
             if self._visible and now>=self._plan_schedule_at:
-                sched = self._schedule_status_map(readers)
+                sched = self._schedule_status_map(scheduled)
                 self._plan_schedule_at = now+1
-            for aid in readers:
-                if (not self._visible or (self._plans.tasks[aid].reading and not enabled)
+            for aid in scheduled:
+                item = self._plans.tasks[aid]
+                if (not self._visible or ((item.reading or item.life) and not enabled)
                         or sched.get(aid) in ('focus','sleep')):
                     self._plans.cancel(aid)
                     interrupted = True
@@ -2745,7 +2761,7 @@ class RoomPage(WebHostBase):
             if update['refresh'] or interrupted:
                 self._web_server.notify_update('contact')
         if self._plans.tasks:
-            waiting = all(t.phase in ('listen','chat') or (t.phase=='read' and t.reading
+            waiting = all(t.phase in ('listen','chat','pastime') or (t.phase=='read' and t.reading
                           and t.reading.page and not t.reading.reopening) for t in self._plans.tasks.values())
             self._plan_job = self.after(1000 if waiting else 80, self._advance_plans)
 
@@ -2770,7 +2786,7 @@ class RoomPage(WebHostBase):
             return
         self._sync_persona_rooms()
         enabled = bool(self.comm.cfg.get("room_npc_chat", False))
-        prob = int(self.comm.cfg.get("room_npc_prob") or 30)
+        prob = int(self.comm.cfg.get("room_npc_prob",30) or 0)
         sched = self._schedule_status_map()
         blocked = {aid for aid, k in sched.items() if k in ("focus", "sleep")}
         rid = self.store.current_room_id()
@@ -2784,8 +2800,10 @@ class RoomPage(WebHostBase):
                 self.store.spend_auto_budget(aid)
                 self._trigger_actor_reply(actor_room, aid, trigger_reason="auto")
             else:
-                if actor_room==rid and self._plans.begin_idle_read(aid,sched.get(aid,'idle')):
-                    self._wake_plans()
+                if actor_room==rid:
+                    # 眼前没有合适的目标就保持原状，不降级为随机日志或瞬移。
+                    if self._plans.begin_idle(aid,sched.get(aid,'idle')):
+                        self._wake_plans()
                 else:
                     self.store.perform_idle_system_step(aid, self._actor_name(aid))
                 self.refresh()
