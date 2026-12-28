@@ -370,13 +370,13 @@ class Job:
             tree_snap = copy.deepcopy(self.t)
             node_snap = copy.deepcopy(n)
             ledger = verifier.build_ledger(self.t, self.db, self.rooms)
-        report = verifier.verify_completion(tree_snap, node_snap, candidate, ledger, self.graph, llm_check=None)
-        reqs = tree_snap.get('requirements') or {}
-        if not n.get('coordinator') and report['ok'] and reqs.get('needs_model_check') and _under_limit(tree_snap) and time.monotonic() + 5 < self.deadline:
-            report = verifier.verify_completion(
-                tree_snap, node_snap, candidate, ledger, self.graph,
-                llm_check=lambda t, out, ldg: self._llm_verify(node_snap, out, ldg),
-            )
+        def final_review(tree, output, evidence):
+            if n.get('coordinator') or not _under_limit(tree) or time.monotonic() + 5 >= self.deadline:
+                return None
+            return self._llm_verify(node_snap, output, evidence)
+
+        report = verifier.verify_completion(tree_snap, node_snap, candidate, ledger, self.graph,
+                                            llm_check=final_review)
         if report['ok']:
             with self.tree_lock:
                 self.t['completion_report'] = report
@@ -489,6 +489,7 @@ class Job:
                     and all(dep in done_map for dep in (c.get('depends_on') or []))
                 ]
                 if not ready:
+                    require(len(done_map) == len(nodes), '依赖任务未完成，无法汇总')
                     break
                 for c in ready:
                     if c.get('depends_on') and not c.get('deps_injected'):
@@ -682,7 +683,12 @@ class Job:
 
     def record(self, n, tool, output, *, after_sha=None):
         with self.tree_lock:
-            n['steps'].append(json.dumps([tool['tool'], tool['args'], output], ensure_ascii=False)[:80000])
+            entry = json.dumps([tool['tool'], tool['args'], output], ensure_ascii=False)
+            if len(entry) > 80000:
+                # 先缩减数据再序列化，保留操作类型、路径和结果首行等可核验证据。
+                args = {k: str(v)[:500] for k, v in tool['args'].items() if k in ('path', 'folder', 'name', 'id', 'target')}
+                entry = json.dumps([tool['tool'], args, str(output)[:8000]], ensure_ascii=False)
+            n['steps'].append(entry)
             if (tool.get('tool') in IDEMPOTENT_TOOLS and isinstance(tool.get('args'), dict)
                     and verifier.successful(tool['tool'], output)):
                 fp = self._tool_fp(tool['tool'], tool['args'])
@@ -768,6 +774,13 @@ class Job:
                 self.t['nodes'].append(other)
                 if in_batch:
                     other['batch'] = parent['id']
+                    for key in ('alias', 'depends_on', 'deps_injected'):
+                        if key in n:
+                            other[key] = n[key]
+                    for cid in parent['waiting_batch']:
+                        child = self._node(cid)
+                        if n['id'] in child.get('depends_on', ()):
+                            child['depends_on'] = [other['id'] if dep == n['id'] else dep for dep in child['depends_on']]
                     idx = parent['waiting_batch'].index(n['id'])
                     parent['waiting_batch'][idx] = other['id']
                     result = other['id']

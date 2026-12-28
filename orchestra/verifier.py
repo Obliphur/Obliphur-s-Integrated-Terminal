@@ -19,7 +19,7 @@ _CLAIM_PATTERNS = (
 )
 _DIST_HINT = re.compile(r"(?:分别|各自|每人|逐一|独立(?:生成|完成|回答|输出)|各自生成|各自报)")
 _WORKER_NUM_RE = re.compile(
-    r"(?<!\d)([2-9]|[1-9]\d|[两二三四五六]|\btwo|\bthree|\bfour|\bfive|\bsix)\s*(?:个|名|位)?\s*(?:员工|同事|房间|成员|下属|人|workers?\b|rooms?\b|employees?\b|agents?\b)", re.I
+    r"(?<!\d)([2-9]|[1-9]\d|[两二三四五六]|\btwo|\bthree|\bfour|\bfive|\bsix)\s*(?:个|名|位)?\s*(?:员工|同事|房间|成员|下属|人(?!称|物|格|次|民|组)|workers?\b|rooms?\b|employees?\b|agents?\b)", re.I
 )
 
 
@@ -33,12 +33,29 @@ def _extract_named_targets(text, connected_names):
     return hits
 
 
+_NON_ACTION = re.compile(
+    r"(?:不要|禁止|不得|不准|无需|不必|不允许|不可|避免|只读|仅分析|只分析|介绍|解释|举例|"
+    r"不(?=运行|写入|保存|跑测试|修改|委托)|\b(?:do not|don't|never|without|explain|describe)\b)", re.I)
+
+
+def _action_text(text):
+    # 否定范围截至分句末尾；不能把“不要运行测试”变成自动补办指令。
+    positive, excluded = [], []
+    for part in re.split(r"[，,。；;！!?？\n]|但是|而是|但要|改为", text):
+        marker = _NON_ACTION.search(part)
+        positive.append(part[:marker.start()] if marker else part)
+        if marker:
+            excluded.append(part[marker.start():])
+    return "\n".join(positive), "\n".join(excluded)
+
+
 def extract_requirements(message, criterion="", connected_names=()):
     """优先用零费用本地规则提取结构化执行要求；仅复杂语义验收条件标记需要模型复核。"""
     msg = str(message or "").strip()
     crit = str(criterion or "").strip()
     combined = f"{msg}\n{crit}".strip()
 
+    combined, excluded = _action_text(combined)
     min_workers = 0
     m = _WORKER_NUM_RE.search(combined)
     if m:
@@ -68,6 +85,9 @@ def extract_requirements(message, criterion="", connected_names=()):
         distinct_workers=bool(distinct_hint or min_workers >= 2),
         required_targets=required_targets,
         required_ops=required_ops,
+        excluded_ops=[op for op, pat in _OP_PATTERNS if pat.search(excluded) and op not in required_ops],
+        excluded_targets=[name for name in connected_names if name in excluded and name not in combined],
+        excluded_count=bool(_WORKER_NUM_RE.search(excluded)),
         needs_model_check=needs_model_check,
         needs_extraction=bool(crit or len(re.findall(r"[；;\n]|然后|最后|依赖|汇总后", msg)) >= 3),
     )
@@ -78,13 +98,14 @@ def enrich_requirements(reqs, data, names):
     if not isinstance(data, dict):
         return
     count = data.get("min_workers")
-    if type(count) is int and 0 <= count <= 99:
+    if not reqs.get('excluded_count') and type(count) is int and 0 <= count <= 99:
         reqs["min_workers"] = max(reqs["min_workers"], count)
         reqs["distinct_workers"] |= count >= 2
     for key, allowed in (("required_targets", names), ("required_ops", [op for op, _ in _OP_PATTERNS])):
         values = data.get(key)
         if isinstance(values, list):
-            reqs[key] += [v for v in allowed if v in values and v not in reqs[key]]
+            excluded = reqs.get('excluded_ops' if key == 'required_ops' else 'excluded_targets', ())
+            reqs[key] += [v for v in allowed if v in values and v not in excluded and v not in reqs[key]]
     reqs["source"] = "rules+model"
 
 
@@ -127,6 +148,7 @@ def build_ledger(tree, store=None, rooms=None):
     completed_children = []
     failed_children = []
     distinct_workers = {}
+    dispatched = set()
 
     for nd in nodes:
         nid = nd.get("id", "")
@@ -135,7 +157,9 @@ def build_ledger(tree, store=None, rooms=None):
         if nd.get("parent"):
             st = nd.get("state", "")
             act = nd.get("action", "send")
-            if st == "已完成" and act != "notice":
+            if act != "notice" and rid:
+                dispatched.add(rid)
+            if st == "已完成" and act != "notice" and not nd.get('blocked'):
                 entry = dict(id=nid, target=rid, room=rname, action=act, state=st, output=nd.get("output", ""))
                 completed_children.append(entry)
                 distinct_workers.setdefault(rid, entry)
@@ -169,6 +193,7 @@ def build_ledger(tree, store=None, rooms=None):
         root_id=root_id,
         completed_children=completed_children,
         failed_children=failed_children,
+        dispatched_worker_targets=sorted(dispatched),
         distinct_worker_targets=distinct_workers,
         distinct_worker_names=[v["room"] for v in distinct_workers.values()],
         tool_calls=tool_calls,
@@ -191,8 +216,9 @@ def detect_fabrication(node, candidate_text, ledger, *, reqs=None, is_root=False
         if pat.search(text) and tool_name not in all_tools:
             issues.append(f"回答声称已完成 {tool_name} 操作，但执行台账中无对应成功调用记录")
     claimed = re.search(r"已(?:经)?(?:分别)?(?:安排|委托|派发给|分派给)\s*((?:[2-9两二三四五六])\s*(?:位|名|个)?(?:员工|房间|下属))", text)
-    if is_root and claimed and len(ledger.get("distinct_worker_targets") or {}) < extract_requirements(claimed[1])["min_workers"]:
-        issues.append("回答声称已委派多名员工，但台账中的实际交付人数不足")
+    dispatched = ledger.get('dispatched_worker_targets', ledger.get('distinct_worker_targets')) or ()
+    if is_root and claimed and len(dispatched) < extract_requirements(claimed[1])["min_workers"]:
+        issues.append("回答声称已委派多名员工，但台账中的实际派发人数不足")
     if is_root and reqs and reqs.get("min_workers", 0) >= 2:
         actual = len(ledger.get("distinct_worker_targets") or {})
         if actual < reqs["min_workers"]:
@@ -266,12 +292,20 @@ def verify_completion(tree, root_node, candidate_output, ledger, graph, *, llm_c
             gaps.append(fi)
             missing_items.append(fi)
 
-    if not gaps and reqs.get("needs_model_check") and llm_check is not None:
-        verdict = llm_check(tree, candidate_output, ledger)
-        if verdict and not verdict.get("pass", True):
-            for item in verdict.get("missing") or ["未满足任务验收条件"]:
-                gaps.append(str(item))
-                missing_items.append(str(item))
+    unavailable = False
+    if not gaps and reqs.get("needs_model_check"):
+        verdict = llm_check(tree, candidate_output, ledger) if llm_check else None
+        if not isinstance(verdict, dict) or type(verdict.get('pass')) is not bool:
+            unavailable = True
+            gaps.append('复杂验收条件尚未核验：未取得有效终审结果，请人工核对')
+            missing_items.extend(gaps)
+        elif not verdict['pass']:
+            reasons = verdict.get('missing')
+            if not isinstance(reasons, list) or not reasons:
+                reasons = ['未满足任务验收条件']
+            for item in reasons[:20]:
+                gaps.append(str(item)[:500])
+                missing_items.append(str(item)[:500])
 
     if not gaps:
         return dict(
@@ -290,7 +324,7 @@ def verify_completion(tree, root_node, candidate_output, ledger, graph, *, llm_c
             has_room_capacity = False
 
     can_repair = (
-        attempts < MAX_VERIFY_REPAIRS
+        not unavailable and attempts < MAX_VERIFY_REPAIRS
         and root_node.get("provider") != "demo"
         and has_room_capacity and not root_node.get('coordinator')
     )

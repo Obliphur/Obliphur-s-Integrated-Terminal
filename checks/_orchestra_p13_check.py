@@ -55,7 +55,39 @@ def check_requirements_rules():
     r2 = verifier.extract_requirements("让员工甲和员工乙分别写一首诗并写入文件", "必须包含押韵评价与逻辑一致性分析", ["员工甲", "员工乙"])
     assert r2["min_workers"] == 2 and "write_file" in r2["required_ops"]
     assert set(r2["required_targets"]) == {"员工甲", "员工乙"} and r2["needs_model_check"], r2
+    negative = verifier.extract_requirements('请不要运行测试，也不要写入 out.txt')
+    verifier.enrich_requirements(negative, {'required_ops':['run_test','write_file']}, [])
+    assert not negative['required_ops']
+    for text in ('分析三人称叙事','请介绍 two agents 的区别'):
+        assert not verifier.extract_requirements(text)['min_workers']
+    assert verifier.extract_requirements('不要写入文件，但要运行测试')['required_ops']==['run_test']
     print("P13: requirement extraction rules OK")
+
+
+def check_unavailable(root):
+    from orchestra import tasks, runtime
+    hub, g = setup_hub(root)
+    try:
+        req = dict(op='queue', source='main', target='one', message='总结方案',
+                   criterion='必须包含性能说明及风险分析', revision=g['revision'])
+        answers = [('{}','','mock'), ('{"result":"已总结"}','','mock'), ('invalid','','mock')]
+        with patch('orchestra.runtime.turn',side_effect=answers) as model:
+            state=wait_task(hub,hub.request(req)['id'])
+        assert model.call_count==3 and state['partial'] and '尚未核验' in state['missing_items'][0],state
+        source = tasks.create(req,g,'v')
+        tree = tasks.branch(source,g,'v',message='让员工甲与员工乙分别工作')
+        assert tree['requirements']['needs_model_check'] and tree['requirements']['min_workers']==2
+        job = runtime.Job(hub.main,req,g,tree=tree)
+        first=tree['nodes'][0]
+        job.record(first,tool('write_file',path='a.md',content='\n'*50000),'已写入 a.md')
+        for rid, st in [('two','已完成'),('three','失败')]:
+            tree['nodes'].append(dict(tasks.node('one',rid,'工作',parent=first['id']),state=st))
+        ledger = verifier.build_ledger(tree)
+        assert 'write_file' in ledger['succeeded_tools']
+        assert not verifier.detect_fabrication(first,'已安排两位员工，但只有一位已交付',ledger,is_root=True)
+        print('P13: invalid verdict, branch requirements & long evidence OK')
+    finally:
+        hub.close()
 
 
 def check_47_auto_repair(root):
@@ -201,6 +233,7 @@ if __name__ == "__main__":
     root = Path(tempstore.mkdtemp("misc", prefix="orchestra-p13-"))
     try:
         check_requirements_rules()
+        check_unavailable(root)
         check_47_auto_repair(root)
         check_partial_completion(root)
         check_fabrication_and_complex_verify(root)

@@ -294,6 +294,22 @@ def check_parallel_and_recovery(root):
             assert j3["result"] == "改派汇总完成"
         print("P5: parallel failure supervised reassignment OK")
 
+        pm3.clear()
+        def dag_reassign(chat, msg, folder, ctx):
+            if chat['room_name']=='主管' and not pm3:
+                pm3.append(msg)
+                return json.dumps(tool('dispatch_plan', steps=[
+                    dict(id='s1', target='开发', message='需要改派'),
+                    dict(id='s2', target='设计', message='依赖改派', depends_on=['s1']),
+                ])), 's', 'mock'
+            if chat['room_name']=='设计':
+                assert '替补搞定' in msg and 's1' in msg, msg
+            return reassign_mock(chat,msg,folder,ctx)
+        with patch('orchestra.runtime.turn', side_effect=dag_reassign):
+            ident = hub.request(dict(op='queue',source='main',target='pm',message='改派后继续',revision=g['revision']))['id']
+            assert wait_task(hub,ident,'已完成')['result']=='改派汇总完成'
+        print('P5: DAG dependency survives reassignment OK')
+
         # 4. dispatch_parallel 越权动作与数量越界拦截
         def bad_batch_mock(chat, msg, folder, ctx):
             if "一项" in msg:

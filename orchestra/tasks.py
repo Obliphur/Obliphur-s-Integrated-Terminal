@@ -82,8 +82,16 @@ def create_batch(req, graph, version):
     return tree
 
 
+def _requirements(graph, first, criterion):
+    from . import verifier
+    tgt = first['target']
+    linked = {other for edge in graph.get('edges', []) if tgt in edge for other in edge if other not in ('main', tgt)}
+    names = [r['name'] for r in graph['rooms'] if r['id'] in linked]
+    return verifier.extract_requirements(first['message'], criterion, names)
+
+
 def create(req, graph, version):
-    from . import org_adjust, verifier
+    from . import org_adjust
     first = node(req['source'], req['target'], req['message'].strip(), req.get('kind','normal'),
                  action='notice' if req.get('kind')=='notice' else 'send')
     rooms = {r['id']: r for r in graph.get('rooms', [])}
@@ -101,10 +109,8 @@ def create(req, graph, version):
         # 明确的用户转交指令走标准委派栈，不让模型猜测附件目标。
         first['attachment_target'] = relay
         first['pending'] = dict(tool='request_task',args=dict(target=rooms[relay]['name'],message=first['message']))
-    conn_names = [rooms[other]['name'] for e in graph.get('edges', []) if tgt in e
-                  for other in e if other not in ('main', tgt) and other in rooms]
     criterion = req.get('criterion', '')[:2000]
-    reqs = verifier.extract_requirements(first['message'], criterion, conn_names)
+    reqs = _requirements(graph, first, criterion)
     return dict(id=first['id'], rev=0, version=version, graph=graph['revision'], scope=scope(graph),
                 org_version=graph.get('org_version', 0), org_snapshot=org_adjust.snapshot(graph),
                 nodes=[first], current=first['id'], events=[], calls=0, runs=0,
@@ -213,6 +219,7 @@ def public(tree, rooms_by_id=None):
                 done=tree['status'] not in ('排队中','执行中'), finished=tree['finished'],
                 partial=tree['status'] == '部分完成',
                 completion_report=tree.get('completion_report'),
+                missing_items=(tree.get('completion_report') or {}).get('missing_items', []),
                 **metering.public(tree),
                 room_states=room_states, active_edges=active_edges,
                 preview='', required_rooms=list(tree.get('required_rooms') or []),
@@ -253,13 +260,15 @@ def branch(source_tree, graph, version, *, node_id='', message='', target='', ba
         first['steps'].append('分支自原任务，以下为原任务参考成果（仅作背景，勿重复原外部写入）：\n'+'\n---\n'.join(chain))
     from . import org_adjust
     root_id = source_tree.get('branch_root') or source_tree['id']
+    criterion = source_tree.get('criterion', '')[:2000]
     return dict(id=first['id'], rev=0, version=version, graph=graph['revision'], scope=scope(graph),
                 org_version=graph.get('org_version', 0), org_snapshot=org_adjust.snapshot(graph),
                 nodes=[first], current=first['id'], events=['自任务 '+source_tree['id'][:8]+' 创建分支'],
                 calls=0, runs=0, limit=0, seconds=graph.get('seconds',600),
                 files=[], reset=True, task=source_tree.get('task','')[:100], scheduled=False,
                 status='排队中', created=time.time(), question='',
-                criterion=source_tree.get('criterion','')[:2000], error='', finished=False,
+                criterion=criterion, requirements=_requirements(graph, first, criterion),
+                verify_attempts=0, completion_report=None, error='', finished=False,
                 **metering.settings(source_tree, graph), **metering.EMPTY, budget_warning='',
                 branch_of=source_tree['id'], branch_root=root_id, branch_node=base['id'],
                 branch_label=str(label or '')[:60])
