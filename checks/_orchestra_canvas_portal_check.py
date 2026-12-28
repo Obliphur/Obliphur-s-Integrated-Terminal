@@ -138,6 +138,12 @@ def check_js_symbols():
     for name in ("board.js", "areas.js", "studio.js"):
         subprocess.run([js, "--check", str(ROOT / "orchestra" / name)], check=True, cwd=ROOT, timeout=20)
     assert "applyCanvasTheme" in (ROOT / "orchestra" / "board.js").read_text("utf-8")
+    bjs = (ROOT / "orchestra" / "board.js").read_text("utf-8")
+    bcss = (ROOT / "orchestra" / "board.css").read_text("utf-8")
+    assert "pgrad-" in bjs and "portalWire" in bjs
+    for theme in ("blue", "gold", "rose", "violet", "slate"):
+        assert f"body[data-theme={theme}]" in bcss
+    assert "var(--theme-deep)" in bcss and "var(--theme-wire)" in bcss and "var(--theme-accent)" in bcss
     assert "newCanvasBtn" in (ROOT / "orchestra" / "studio.js").read_text("utf-8")
 
 

@@ -129,9 +129,14 @@ function svgEl(tag,attrs={}){
  for(const [k,v] of Object.entries(attrs))node.setAttribute(k,String(v));
  return node
 }
+const THEME_WIRE={jade:'#7ca596',blue:'#6d97b8',gold:'#b89452',rose:'#bc7587',violet:'#8f75b5',slate:'#728894'};
+const THEME_ACCENT={jade:'#156351',blue:'#2f6c99',gold:'#9e6f20',rose:'#a64d63',violet:'#6f509c',slate:'#455d69'};
+let portalGradSeq=0;
 function addMarkers(svg){
  const defs=svgEl('defs');
- const colors={default:'#7ca596',supervise:'#156351',delegate:'#3f78a6',review:'#b07e2f',send:'#5d8f7e',notice:'#8ba39a',blocked:'#c6d2cc'};
+ const tKey=board?.theme||'jade';
+ const colors={default:THEME_WIRE[tKey]||THEME_WIRE.jade,supervise:THEME_ACCENT[tKey]||THEME_ACCENT.jade,delegate:'#3f78a6',review:'#b07e2f',send:THEME_WIRE[tKey]||THEME_WIRE.jade,notice:'#8ba39a',blocked:'#c6d2cc'};
+ for(const [tk,col] of Object.entries(THEME_ACCENT))colors['t-'+tk]=col;
  for(const [k,color] of Object.entries(colors)){
   const m=svgEl('marker',{id:'arr-'+k,viewBox:'0 0 10 10',refX:8,refY:5,markerWidth:6,markerHeight:6,orient:'auto-start-reverse'});
   m.append(svgEl('path',{d:'M0 1.5 L8.5 5 L0 8.5 Z',fill:color}));
@@ -146,14 +151,42 @@ function wire(a,b,preview=false){
  const c1y=y+bend,c2y=z-bend;
  const d='M'+a.x+' '+y+' C'+a.x+' '+c1y+' '+b.x+' '+c2y+' '+b.x+' '+z;
  const meta=preview?{configured:false,kind:'default',forward:false,backward:false,label:'',title:''}:edgeMeta(a.id,b.id);
+ const isPortal=!preview&&(a.portal||b.portal);
+ let gradId='';
+ if(isPortal){
+  const curTheme=board?.theme||'jade';
+  const tA=a.portal?(a.color||curTheme):curTheme;
+  const tB=b.portal?(b.color||curTheme):curTheme;
+  const colA=THEME_ACCENT[tA]||THEME_ACCENT.jade;
+  const colB=THEME_ACCENT[tB]||THEME_ACCENT.jade;
+  gradId='pgrad-'+(++portalGradSeq);
+  const defs=$('edges').querySelector('defs');
+  if(defs){
+   const grad=svgEl('linearGradient',{id:gradId,gradientUnits:'userSpaceOnUse',x1:a.x,y1:y,x2:b.x,y2:z});
+   grad.append(
+    svgEl('stop',{offset:'0%','stop-color':colA}),
+    svgEl('stop',{offset:'48%','stop-color':colA}),
+    svgEl('stop',{offset:'52%','stop-color':colB}),
+    svgEl('stop',{offset:'100%','stop-color':colB})
+   );
+   defs.append(grad)
+  }
+ }
  for(const cls of preview?['wire']:['hit','wire']){
-  const p=svgEl('path',{d,class:cls==='wire'&&meta.configured?'wire rel-'+meta.kind:cls});
+  const wCls=cls==='wire'?(meta.configured?'wire rel-'+meta.kind:'wire')+(isPortal?' portalWire':''):cls;
+  const p=svgEl('path',{d,class:wCls});
   if(cls==='hit'){
    if(meta.title)p.append(Object.assign(svgEl('title'),{textContent:meta.title}));
    p.oncontextmenu=e=>{e.preventDefault();e.stopPropagation();popup(e,[['连接权限',()=>editRelation(a,b)],['断开连接',()=>disconnect(a.id,b.id)]])}
-  }else if(meta.configured){
-   if(meta.forward)p.setAttribute('marker-end','url(#arr-'+meta.kind+')');
-   if(meta.backward)p.setAttribute('marker-start','url(#arr-'+meta.kind+')')
+  }else{
+   if(isPortal&&gradId)p.setAttribute('stroke','url(#'+gradId+')');
+   if(meta.configured){
+    const curTheme=board?.theme||'jade';
+    const endKey=isPortal?'t-'+(b.portal?(b.color||curTheme):curTheme):meta.kind;
+    const startKey=isPortal?'t-'+(a.portal?(a.color||curTheme):curTheme):meta.kind;
+    if(meta.forward)p.setAttribute('marker-end','url(#arr-'+endKey+')');
+    if(meta.backward)p.setAttribute('marker-start','url(#arr-'+startKey+')')
+   }
   }
   $('edges').append(p)
  }
@@ -167,6 +200,7 @@ function wire(a,b,preview=false){
  }
 }
 function lines(){
+ portalGradSeq=0;
  const svg=$('edges');svg.replaceChildren();addMarkers(svg);
  for(const [a,b] of board.edges)wire(room(a),room(b));
  if(link&&drag?.point)wire(room(link),drag.point,true)

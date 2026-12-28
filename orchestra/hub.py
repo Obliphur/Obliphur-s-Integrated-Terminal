@@ -640,6 +640,8 @@ class Hub:
                     continue
                 try:
                     tree.pop('resume_at', None)
+                    g = board.load(desk.folder)
+                    tree['seconds'] = g.get('seconds', 600)
                     cur = tasks.current(tree)
                     self.start(desk, {}, tree, timeline=[(cur['target'], 'system', 'cooldown_resumed', '冷却期结束，自动开始下一轮重试', tree['id'])])
                 except Exception as exc:

@@ -191,16 +191,33 @@ def check_runtime_mechanisms(root):
         hub.close()
         hub = Hub(Desk(root / "Orchestra"))
         assert next(r for r in hub.request(dict(op="jobs")) if r["id"] == cdid)["status"] == "冷却重试中"
-        # 将 resume_at 调至已到期并触发 tick 自动续跑
+        # 将 resume_at 调至已到期并触发 tick 自动续跑（且验证 seconds 自动补回画布时长）
         raw_cd = hub.main.tasks.load(cdid)
         raw_cd["resume_at"] = time.time() - 1
+        raw_cd["seconds"] = 1
         hub.main.tasks.save(raw_cd)
         with patch("orchestra.runtime.turn", side_effect=cooldown_mock):
             hub.tick()
             jcd_done = wait_task(hub, cdid, "已完成")
             assert jcd_done["result"] == "全链路恢复"
             assert any(e["kind"] == "cooldown_resumed" for e in hub.request(dict(op="timeline", task=cdid)))
-        print("Stability: cooldown retry persist, restart, auto-resume OK")
+        assert hub.main.tasks.load(cdid)["seconds"] > 500
+        # 全局暂停不扣任务时长（deadline 顺延）
+        pause_tree = dict(hub.main.tasks.load(cdid))
+        pause_tree.update(id="pause-test", rev=0, finished=False, status="排队中")
+        from orchestra.runtime import Job
+        job_p = Job(hub.main, {}, hub.request(dict(op="board"))["board"], tree=pause_tree)
+        job_p.started = time.monotonic()
+        job_p.deadline = job_p.started + 1.0
+        hub.main.paused = True
+        def _unpause():
+            time.sleep(0.35)
+            hub.main.paused = False
+        threading.Thread(target=_unpause, daemon=True).start()
+        before_dl = job_p.deadline
+        job_p.check()
+        assert job_p.deadline >= before_dl + 0.3
+        print("Stability: cooldown retry persist, restart, auto-resume, refill & pause-safe deadline OK")
 
         # 6. AI 自主创建房间 create_room（审批 -> 零提权落盘 -> 热重绑定 -> 紧接着委派）
         g = hub.request(dict(op="board"))["board"]

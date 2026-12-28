@@ -164,10 +164,13 @@ class Job:
         require(time.monotonic() < self.deadline, '任务超时')
         require(self.desk.catalog.stamp() == self.t['version'], '配置已变化，请核对后重新开始')
         require(self.t['graph'] == board.load(self.desk.folder)['revision'], '画布已改变，请核对后重新开始')
-        while self.desk.paused:
-            with self.tree_lock:
-                self.state['status'] = '已暂停'
-            require(not self.cancel.wait(.2) and time.monotonic() < self.deadline, '已取消或超时')
+        if self.desk.paused:
+            pause_start = time.monotonic()
+            while self.desk.paused:
+                with self.tree_lock:
+                    self.state['status'] = '已暂停'
+                require(not self.cancel.wait(.2), '已取消')
+            self.deadline += time.monotonic() - pause_start
 
     def save(self, *, timeline=None, **kwargs):
         with self.tree_lock:
