@@ -53,7 +53,48 @@ def public(tree):
                 approval=tree.get('approval'), calls=tree['calls'], runs=tree['runs'], limit=tree['limit'],
                 # done 仅表示当次运行已退出；finished 表示任务已终结。
                 done=tree['status'] not in ('排队中','执行中'), finished=tree['finished'], preview='',
-                uncertain=bool(tree.get('effect')), backup=bool(n.get('backup')), result=first['output'][:4000])
+                uncertain=bool(tree.get('effect')), backup=bool(n.get('backup')), result=first['output'][:4000],
+                branch_of=tree.get('branch_of',''), branch_label=tree.get('branch_label',''))
+
+
+def branch(source_tree, graph, version, *, node_id='', message='', target='', backup=False, label=''):
+    """从已有任务（或指定节点）派生独立平行分支；绝不继承未核实的 effect/approval/pending。"""
+    nodes = source_tree['nodes']
+    base = next((n for n in nodes if n['id']==node_id), None) if node_id else nodes[0]
+    require(base is not None, '指定的分叉节点不存在')
+    root_target = nodes[0]['target']
+    dest = str(target or '').strip() or (base['target'] if base['source']=='main' else root_target)
+    rooms = {r['id']: r for r in graph['rooms']}
+    room = rooms.get(dest)
+    require(room and dest!='main' and room.get('profile') and not room.get('paused'), '分支目标房间不可用')
+    require(any({'main', dest}==set(e) for e in graph['edges']), '分支目标房间须与 main 直连')
+    if backup:
+        require(room.get('backup') and room['backup']!=room['profile'], '分支目标房间无可用备用配置')
+    new_msg = str(message or '').strip() or base['message']
+    require(0<len(new_msg)<=24000, '分支指令须在 1 至 24000 字之间')
+    first = node('main', dest, new_msg, kind='normal', parent='', action='send')
+    if backup:
+        first['backup'] = True
+    # 沿祖先收集只读参考成果
+    by_id = {n['id']: n for n in nodes}
+    chain = []
+    cur = base
+    while cur:
+        if cur.get('output'):
+            chain.append(f"原节点 {rooms.get(cur['target'],{}).get('name',cur['target'])}（{cur['state']}）：{cur['output'][:4000]}")
+        cur = by_id.get(cur.get('parent')) if cur.get('parent') else None
+    if chain:
+        chain.reverse()
+        first['steps'].append('分支自原任务，以下为原任务参考成果（仅作背景，勿重复原外部写入）：\n'+'\n---\n'.join(chain))
+    root_id = source_tree.get('branch_root') or source_tree['id']
+    return dict(id=first['id'], rev=0, version=version, graph=graph['revision'], scope=scope(graph),
+                nodes=[first], current=first['id'], events=['自任务 '+source_tree['id'][:8]+' 创建分支'],
+                calls=0, runs=0, limit=graph.get('rounds',8), seconds=graph.get('seconds',600),
+                files=[], reset=True, task=source_tree.get('task','')[:100], scheduled=False,
+                status='排队中', created=time.time(), question='',
+                criterion=source_tree.get('criterion','')[:2000], error='', finished=False,
+                branch_of=source_tree['id'], branch_root=root_id, branch_node=base['id'],
+                branch_label=str(label or '')[:60])
 
 
 class Store:
@@ -69,10 +110,12 @@ class Store:
             CREATE TABLE IF NOT EXISTS inbox(id TEXT PRIMARY KEY, task TEXT, room TEXT, kind TEXT, message TEXT, stamp REAL, seen INTEGER);
             CREATE TABLE IF NOT EXISTS artifacts(id TEXT PRIMARY KEY, task TEXT NOT NULL, node TEXT NOT NULL, room TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, version INTEGER NOT NULL, parent TEXT NOT NULL, status TEXT NOT NULL, content TEXT NOT NULL, review_notes TEXT NOT NULL, reviewer TEXT NOT NULL, stamp REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS timeline(id TEXT PRIMARY KEY, task TEXT NOT NULL, room TEXT NOT NULL, actor TEXT NOT NULL, kind TEXT NOT NULL, summary TEXT NOT NULL, ref TEXT NOT NULL, stamp REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS meetings(id TEXT PRIMARY KEY, topic TEXT NOT NULL, task TEXT NOT NULL, artifact TEXT NOT NULL, host TEXT NOT NULL, participants TEXT NOT NULL, rounds INTEGER NOT NULL, status TEXT NOT NULL, transcript TEXT NOT NULL, resolution TEXT NOT NULL, resolution_artifact TEXT NOT NULL, error TEXT NOT NULL, created REAL NOT NULL, updated REAL NOT NULL);
             CREATE INDEX IF NOT EXISTS task_time ON tasks(finished,updated);
             CREATE INDEX IF NOT EXISTS artifact_task ON artifacts(task,stamp);
             CREATE INDEX IF NOT EXISTS timeline_task ON timeline(task,stamp);
             CREATE INDEX IF NOT EXISTS timeline_room ON timeline(room,stamp);
+            CREATE INDEX IF NOT EXISTS meeting_time ON meetings(updated DESC);
             ''')
 
     @contextmanager
@@ -155,6 +198,36 @@ class Store:
                                   (limit,)).fetchall()
         return [dict(r) for r in rows]
 
+    def branches(self, ident):
+        target = self.load(ident)
+        root_id = target.get('branch_root') or target['id']
+        with self.open() as db:
+            rows = db.execute('SELECT snapshot FROM tasks ORDER BY updated DESC').fetchall()
+        out = []
+        for (snap,) in rows:
+            t = json.loads(snap)
+            if t['id'] == ident:
+                continue
+            t_root = t.get('branch_root') or t['id']
+            if t_root == root_id or t.get('branch_of') == ident or ident == t.get('branch_of'):
+                out.append(dict(id=t['id'], title=t['nodes'][0]['message'][:80], status=t['status'],
+                                branch_of=t.get('branch_of',''), branch_label=t.get('branch_label',''),
+                                finished=bool(t['finished'])))
+        return out
+
+    def related(self, task_a, task_b):
+        if task_a == task_b:
+            return True
+        with self.open() as db:
+            ra = db.execute('SELECT snapshot FROM tasks WHERE id=?', (task_a,)).fetchone()
+            rb = db.execute('SELECT snapshot FROM tasks WHERE id=?', (task_b,)).fetchone()
+        if not ra or not rb:
+            return False
+        ta, tb = json.loads(ra[0]), json.loads(rb[0])
+        root_a = ta.get('branch_root') or ta['id']
+        root_b = tb.get('branch_root') or tb['id']
+        return root_a == root_b or ta.get('branch_of') == task_b or tb.get('branch_of') == task_a
+
     def details(self, ident):
         from . import artifacts
         tree = self.load(ident)
@@ -165,7 +238,8 @@ class Store:
         return dict(nodes=[{k:n[k] for k in fields if k in n} for n in tree['nodes']],
                     runs=rows,events=tree['events'],criterion=tree['criterion'],state=public(tree),
                     artifacts=artifacts.list_for_task(self, ident),
-                    timeline=self.timeline(task_id=ident))
+                    timeline=self.timeline(task_id=ident),
+                    branches=self.branches(ident))
 
     def inbox(self, mark=None):
         with self.open() as db:

@@ -344,9 +344,18 @@ function jobRows(){
  }
  if(!jobs.length)list.textContent='暂无运行记录'
 }
+function taskTabs(active){
+ const tabs=el('div','','tabBar');
+ tabs.append(
+  button('任务与计划',()=>$('tasks').click(),active==='tasks'?'chosen':''),
+  button('临时会议',()=>openMeetings(),active==='meetings'?'chosen':''),
+  button('表现评价',()=>openMetrics(),active==='metrics'?'chosen':'')
+ );
+ return tabs
+}
 $('tasks').onclick=async()=>{
  const body=dialog('任务与计划');jobView=true;
- const list=el('div','');list.id='jobRows';body.append(list,el('h3','定时任务 · 工作台运行期间生效'));jobRows();
+ const list=el('div','');list.id='jobRows';body.append(taskTabs('tasks'),list,el('h3','定时任务 · 工作台运行期间生效'));jobRows();
  const dest=el('select',''),interval=el('input',''),msg=el('textarea','');
  for(const r of neighbors('main').filter(usable))dest.append(new Option(r.name,r.id));
  interval.type='number';interval.min=5;interval.value=1440;msg.placeholder='定时消息';
@@ -502,12 +511,23 @@ function addTaskActions(line,j){
  }
  line.append(button('取消',()=>{if(confirm('取消整个任务及未完成的子任务？'))taskAction(j,'cancel')},'danger'))
 }
-const artStatusClass={'草稿':'draft','待审':'pending','已驳回':'rejected','已通过':'approved','已交付':'delivered'};
 async function taskDetail(id){
  try{
-  const {nodes,runs,events,criterion,state,artifacts=[],timeline=[]}=await api('task_detail',{id});
+  const {nodes,runs,events,criterion,state,artifacts=[],timeline=[],branches=[]}=await api('task_detail',{id});
   const body=dialog('任务 · '+(state.task||id.slice(0,8))),bar=el('div','','bar');
-  bar.append(button('‹ 任务列表',()=>$('tasks').click()),el('b',state.status));addTaskActions(bar,state);body.append(bar);
+  bar.append(button('‹ 任务列表',()=>$('tasks').click()),el('b',state.status));
+  bar.append(button('创建分支',()=>openBranchDialog(id,nodes,state)),button('围绕此任务开会',()=>openMeetings({task_id:id,topic:'讨论任务：'+(state.title||''),artifact_id:artifacts.at(-1)?.id||''})));
+  addTaskActions(bar,state);body.append(bar);
+  if(state.branch_of||branches.length){
+   const relBox=el('div','','job');
+   const line=el('div','','bar');line.style.flexWrap='wrap';
+   if(state.branch_of)line.append(button('↑ 返回源任务 '+state.branch_of.slice(0,6),()=>taskDetail(state.branch_of),'chosen'));
+   if(state.branch_label)line.append(el('span','分支标签：'+state.branch_label,'tag draft'));
+   for(const b of branches){
+    line.append(button(`${b.branch_label||b.id.slice(0,6)} · ${b.status}`,()=>taskDetail(b.id)))
+   }
+   relBox.append(line);body.append(relBox)
+  }
   if(criterion)body.append(el('pre','验收条件：'+criterion));
   if(state.error||state.question)body.append(el('pre',state.question||state.error,'job'));
   const depth=new Map();
@@ -550,6 +570,28 @@ async function taskDetail(id){
     });
     diffBar.append(selA,selB,btn);body.append(diffBar,diffOut)
    }
+   if(branches.length){
+    const cb=el('div','','bar diffBar'),selCur=el('select',''),selBr=el('select',''),selBrArt=el('select',''),cbOut=el('div','');
+    for(const a of artifacts)selCur.append(new Option(`当前：${a.name} v${a.version}`,a.id));
+    for(const b of branches)selBr.append(new Option(`分支：${b.branch_label||b.title.slice(0,18)}`,b.id));
+    const loadBrArts=async()=>{
+     selBrArt.replaceChildren();
+     try{
+      const bd=await api('task_detail',{id:selBr.value});
+      for(const a of bd.artifacts||[])selBrArt.append(new Option(`${a.name} v${a.version}`,a.id));
+      if(!selBrArt.options.length)selBrArt.append(new Option('该分支暂无成果',''))
+     }catch(e){fail(e)}
+    };
+    selBr.onchange=loadBrArts;loadBrArts();
+    cb.append(selCur,selBr,selBrArt,button('跨分支对比',async()=>{
+     if(!selBrArt.value){notify('所选分支暂无成果');return}
+     try{
+      const res=await api('artifact_diff',{task:id,right_task:selBr.value,left:selCur.value,right:selBrArt.value});
+      cbOut.replaceChildren(el('pre',res.diff))
+     }catch(e){fail(e)}
+    }));
+    body.append(cb,cbOut)
+   }
   }
   body.append(el('h3','执行记录'));
   for(const [stamp,status,count] of runs)body.append(el('div',new Date(stamp*1000).toLocaleString()+' · '+status+' · '+count+' 次调用'));
@@ -563,6 +605,132 @@ async function taskDetail(id){
    }
    body.append(box)
   }else body.append(el('pre',events.join(' → ')))
+ }catch(e){fail(e)}
+}
+function openBranchDialog(sourceId,nodes,state){
+ const body=dialog('创建任务分支');
+ const label=el('input','');label.maxLength=60;label.placeholder='例如：备用方案 / 换用另一模型';
+ const targetSel=el('select','');
+ for(const r of neighbors('main').filter(usable))targetSel.append(new Option(r.name,r.id,false,r.id===state.target));
+ const msg=el('textarea','');msg.rows=4;msg.maxLength=24000;msg.value=nodes[0]?.message||'';
+ const bkLabel=el('label',''),bkChk=el('input','');bkChk.type='checkbox';
+ bkLabel.append(bkChk,'切换至目标房间的备用配置（须已绑定）');
+ const submit=button('创建并运行分支',async()=>{
+  try{
+   const res=await api('branch_task',{id:sourceId,label:label.value.trim(),target:targetSel.value,message:msg.value.trim(),backup:bkChk.checked});
+   notify('已创建分支任务');await poll();taskDetail(res.id)
+  }catch(e){fail(e)}
+ },'primary');
+ const l1=el('label','分支标签'),l2=el('label','入口房间'),l3=el('label','分支指令');
+ l1.append(label);l2.append(targetSel);l3.append(msg);
+ const bar=el('div','','bar');bar.append(button('返回详情',()=>taskDetail(sourceId)),submit);
+ body.append(l1,l2,l3,bkLabel,bar)
+}
+async function openMeetings(preset=null){
+ const body=dialog('临时会议');
+ body.append(taskTabs('meetings'));
+ const avail=board.rooms.filter(r=>r.id!=='main'&&usable(r)&&r.accept!==false);
+ const topic=el('textarea','');topic.rows=3;topic.maxLength=4000;
+ topic.placeholder='输入圆桌讨论议题（仅只读讨论，不执行文件写入或委托）';
+ if(preset?.topic)topic.value=preset.topic;
+ const partBox=el('div','','planPool'),chosen=new Set(avail.slice(0,3).map(r=>r.id));
+ const hostSel=el('select','');
+ const syncHost=()=>{
+  const cur=hostSel.value;hostSel.replaceChildren();
+  for(const r of avail)if(chosen.has(r.id))hostSel.append(new Option(r.name,r.id,false,r.id===cur))
+ };
+ for(const r of avail){
+  const label=el('label',''),chk=el('input','');chk.type='checkbox';chk.checked=chosen.has(r.id);
+  chk.onchange=()=>{if(chk.checked)chosen.add(r.id);else chosen.delete(r.id);syncHost()};
+  label.append(chk,r.name);partBox.append(label)
+ }
+ syncHost();
+ const rounds=el('select','');rounds.append(...options({'1':'1 轮','2':'2 轮','3':'3 轮'},'2'));
+ const saveLabel=el('label',''),saveChk=el('input','');saveChk.type='checkbox';saveChk.checked=!!preset?.task_id;saveChk.disabled=!preset?.task_id;
+ saveLabel.append(saveChk,preset?.task_id?'将会议决议沉淀为该任务的 Artifact':'关联任务后可将决议沉淀为 Artifact');
+ const startBtn=button('发起会议',async()=>{
+  const list=[...chosen];
+  if(!topic.value.trim()){notify('请填写会议议题');return}
+  if(list.length<2||list.length>6){notify('请选择 2 至 6 个参会房间');return}
+  startBtn.disabled=true;
+  try{
+   const res=await api('start_meeting',{topic:topic.value.trim(),participants:list,host:hostSel.value,
+    rounds:Number(rounds.value),task_id:preset?.task_id||'',artifact_id:preset?.artifact_id||'',save_artifact:saveChk.checked});
+   meetingDetail(res.id)
+  }catch(e){fail(e);startBtn.disabled=false}
+ },'primary');
+ const lTopic=el('label','会议议题'),lHost=el('label','主持人'),lRounds=el('label','讨论轮数');
+ lTopic.append(topic);lHost.append(hostSel);lRounds.append(rounds);
+ const grid=el('div','','planGrid');grid.append(lHost,lRounds,el('div',''));
+ body.append(lTopic,el('b','参会房间（2–6 个）'),partBox,grid,saveLabel,startBtn,el('h3','历史与进行中会议'));
+ try{
+  const rows=await api('meetings');
+  if(!rows.length)body.append(el('div','暂无会议记录','planMeta'));
+  for(const m of rows){
+   const card=el('div','','job'),top=el('div','','bar');
+   top.append(button(m.topic.slice(0,36)+' ›',()=>meetingDetail(m.id),'chosen'),el('span',m.status,'tag '+(m.status==='已完成'?'approved':m.status==='失败'?'rejected':'pending')));
+   card.append(top,el('div',`${m.participants.length} 房间 · ${m.rounds} 轮 · ${new Date(m.updated*1000).toLocaleString()}`,'planMeta'));
+   body.append(card)
+  }
+ }catch(e){fail(e)}
+}
+async function meetingDetail(id){
+ try{
+  const m=await api('meeting_detail',{id});
+  const body=dialog('会议 · '+m.topic.slice(0,28));
+  const bar=el('div','','bar');
+  bar.append(button('‹ 会议列表',()=>openMeetings()),el('span',m.status,'tag '+(m.status==='已完成'?'approved':m.status==='失败'?'rejected':'pending')));
+  bar.append(button('刷新',()=>meetingDetail(id)));
+  if(m.status==='执行中')bar.append(button('取消会议',async()=>{try{await api('cancel_meeting',{id});meetingDetail(id)}catch(e){fail(e)}},'danger'));
+  if(m.task)bar.append(button('查看关联任务',()=>taskDetail(m.task)));
+  body.append(bar,el('pre',m.topic));
+  body.append(el('div','参会：'+m.participants.map(k=>room(k)?.name||k).join('、')+'　|　主持：'+(room(m.host)?.name||m.host),'planMeta'));
+  if(m.error)body.append(el('pre','错误：'+m.error,'job'));
+  body.append(el('h3','讨论记录'));
+  if(!m.transcript.length)body.append(el('div','等待发言中…','planMeta'));
+  for(const t of m.transcript){
+   const c=el('div','','turnCard');
+   c.append(el('b',`第 ${t.round} 轮 · ${t.name}`),el('pre',t.text));
+   body.append(c)
+  }
+  if(m.resolution){
+   body.append(el('h3','最终决议'+(m.resolution_artifact?'（已存为 Artifact）':'')),el('pre',m.resolution))
+  }
+ }catch(e){fail(e)}
+}
+async function openMetrics(){
+ const body=dialog('表现评价');
+ body.append(taskTabs('metrics'));
+ try{
+  const data=await api('metrics'),ov=data.overview;
+  const pct=v=>v===null||v===undefined?'—':v+'%';
+  const cards=el('div','','metricCards');
+  for(const [k,v] of [
+   ['总任务',ov.tasks_total],['已完成',ov.tasks_completed],['失败 / 中断',ov.tasks_failed],
+   ['总调用',ov.total_calls],['平均调用 / 任务',ov.avg_calls_per_task],['并行汇总批',ov.parallel_batches],
+   ['独立成果',ov.artifacts_total],['通过 / 驳回',ov.artifacts_approved+' / '+ov.artifacts_rejected],['会议次数',ov.meetings_total]
+  ]){
+   const c=el('div','','metricCard');c.append(el('small',k),el('strong',String(v)));cards.append(c)
+  }
+  body.append(cards,el('h3','配置表现评价'));
+  const pt=el('table','','metricTable'),ph=el('tr','');
+  for(const h of ['配置','调用','节点','成功率','通过率','监督介入','提示'])ph.append(el('th',h));
+  pt.append(ph);
+  for(const p of data.profiles){
+   const tr=el('tr','');
+   for(const v of [p.name,p.calls,p.nodes,pct(p.success_rate),pct(p.approval_rate),p.supervised,p.hint||'—'])tr.append(el('td',String(v)));
+   pt.append(tr)
+  }
+  body.append(pt,el('h3','房间表现'));
+  const rt=el('table','','metricTable'),rh=el('tr','');
+  for(const h of ['房间','当前配置','调用','节点','成功率','成果','参会'])rh.append(el('th',h));
+  rt.append(rh);
+  for(const r of data.rooms){
+   const tr=el('tr','');
+   for(const v of [r.name,r.profile_name,r.calls,r.nodes,pct(r.success_rate),r.artifacts,r.meetings])tr.append(el('td',String(v)));
+   rt.append(tr)
+  }
+  body.append(rt)
  }catch(e){fail(e)}
 }
 $('inbox').onclick=async()=>{

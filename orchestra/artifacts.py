@@ -93,9 +93,12 @@ def mark_status(store, artifact_id, task_id, status):
     return _row_to_dict(updated)
 
 
-def diff(store, id_a, id_b, task_id):
+def diff(store, id_a, id_b, task_id, right_task_id=None):
+    other_task = str(right_task_id or "").strip() or task_id
+    if other_task != task_id:
+        require(store.related(task_id, other_task), "无权跨无关任务对比成果")
     left = get(store, id_a, task_id=task_id)
-    right = get(store, id_b, task_id=task_id)
+    right = get(store, id_b, task_id=other_task)
     lines = list(difflib.unified_diff(
         left["content"].splitlines(True),
         right["content"].splitlines(True),
@@ -103,7 +106,7 @@ def diff(store, id_a, id_b, task_id):
         tofile=f"{right['name']} v{right['version']} ({right['id'][:6]})",
     ))
     return dict(
-        left={k: left[k] for k in ("id", "name", "version", "status", "room")},
-        right={k: right[k] for k in ("id", "name", "version", "status", "room")},
+        left={k: left[k] for k in ("id", "task", "name", "version", "status", "room")},
+        right={k: right[k] for k in ("id", "task", "name", "version", "status", "room")},
         diff="".join(lines) or "内容无差异",
     )

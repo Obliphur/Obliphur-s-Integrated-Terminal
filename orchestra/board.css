@@ -153,5 +153,15 @@ path.flow{stroke:#168062;stroke-dasharray:7 6;animation:flow 1s linear infinite}
 .tlRow{display:flex;align-items:baseline;gap:8px;padding:4px 0;border-bottom:1px dashed #e1ebe5;font-size:13px;overflow-wrap:anywhere}
 .tlRow:last-child{border-bottom:0}
 .tlRow small{flex:none;color:#688076;font-size:11px}
-@media(max-width:650px){.planGrid{grid-template-columns:1fr}}
+.tabBar{display:flex;gap:6px;padding-bottom:10px;margin-bottom:12px;border-bottom:1px solid #dce6e0}
+.turnCard{margin:8px 0;padding:8px 10px;border-left:3px solid #5e8f7e;background:#f4f8f6;border-radius:6px}
+.turnCard pre{margin:4px 0 0;background:transparent;padding:0}
+.metricCards{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:8px 0 12px}
+.metricCard{padding:10px 12px;border:1px solid #dbe6df;border-radius:10px;background:#f8fbf9}
+.metricCard small{display:block;color:#5f776d;font-size:12px}
+.metricCard strong{font-size:20px;color:#123f39}
+.metricTable{width:100%;border-collapse:collapse;font-size:13px;margin:6px 0 14px}
+.metricTable th,.metricTable td{padding:7px 8px;border-bottom:1px solid #e2ebe5;text-align:left;overflow-wrap:anywhere}
+.metricTable th{color:#49685c;font-weight:600;background:#f4f8f6}
+@media(max-width:650px){.planGrid{grid-template-columns:1fr}.metricCards{grid-template-columns:repeat(2,1fr)}}
 @media(max-width:990px){header{flex-wrap:wrap}nav{flex-wrap:wrap;gap:3px}nav button{padding:6px 9px}}

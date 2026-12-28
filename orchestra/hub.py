@@ -5,7 +5,7 @@ import secrets
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from . import artifacts, board, areas, tasks, relations, planner
+from . import artifacts, board, areas, tasks, relations, planner, meetings, metrics
 from .board import require
 from .runtime import Job
 
@@ -22,6 +22,7 @@ class Hub:
         self.tail = {}
         self.index = self.read("index", {"default":"主画布"})
         self.timers = self.read("timers", [])
+        self.meeting_cancels = {}
         self.stop = threading.Event()
 
     def read(self, name, default):
@@ -243,7 +244,49 @@ class Hub:
             if op=='timeline':
                 return desk.tasks.timeline(task_id=req.get('task'),room_id=req.get('target'),limit=req.get('limit',200))
             if op=='artifact_diff':
-                return artifacts.diff(desk.tasks,req['left'],req['right'],req['task'])
+                return artifacts.diff(desk.tasks,req['left'],req['right'],req['task'],right_task_id=req.get('right_task'))
+            if op=='branch_task':
+                src=desk.tasks.load(req['id'])
+                g=board.load(desk.folder)
+                new_tree=tasks.branch(src,g,catalog.stamp(),node_id=req.get('node',''),message=req.get('message',''),
+                                      target=req.get('target',''),backup=bool(req.get('backup')),label=req.get('label',''))
+                dest=new_tree['nodes'][0]['target']
+                tl=[(dest,'main','branched','自任务 '+src['id'][:8]+' 创建分支'+(('：'+new_tree['branch_label']) if new_tree['branch_label'] else ''),src['id'])]
+                self.start(desk,{},new_tree,timeline=tl)
+                return {'id':new_tree['id'],'branch_of':src['id']}
+            if op=='start_meeting':
+                g=board.load(desk.folder)
+                spec=meetings.prepare(req,g,catalog,desk.tasks)
+                rec=meetings.create_record(desk.tasks,topic=spec['topic'],task_id=spec['task_id'],
+                                           artifact_id=spec['artifact_id'],host_id=spec['host_id'],
+                                           participants=spec['participants'],rounds=spec['rounds'])
+                mid=rec['id']
+                ev=threading.Event()
+                self.meeting_cancels[mid]=ev
+                def runner():
+                    try:
+                        meetings.run(desk,desk.tasks,mid,spec,ev,self.stop)
+                    finally:
+                        with self.lock:
+                            self.meeting_cancels.pop(mid,None)
+                self.pool.submit(runner)
+                return {'id':mid}
+            if op=='meetings':
+                return meetings.list_recent(desk.tasks,req.get('limit',50))
+            if op=='meeting_detail':
+                return meetings.get(desk.tasks,req['id'])
+            if op=='cancel_meeting':
+                mid=req['id']
+                ev=self.meeting_cancels.get(mid)
+                if ev:
+                    ev.set()
+                else:
+                    rec=meetings.get(desk.tasks,mid)
+                    if rec['status']=='执行中':
+                        meetings.update_record(desk.tasks,mid,status='已取消')
+                return {}
+            if op=='metrics':
+                return metrics.summarize(desk.tasks,board.load(desk.folder),catalog.view())
             if op=='unread':
                 with desk.tasks.open() as db:
                     return db.execute('SELECT count(*) FROM inbox WHERE seen=0').fetchone()[0]
@@ -374,6 +417,8 @@ class Hub:
     def close(self):
         self.stop.set()
         with self.lock:
+            for ev in list(self.meeting_cancels.values()):
+                ev.set()
             for job in list(self.jobs.values()):
                 job.closing.set()
                 job.cancel.set()
