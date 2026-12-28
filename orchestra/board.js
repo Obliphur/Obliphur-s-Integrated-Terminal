@@ -565,9 +565,14 @@ async function selectArchive(row){
 }
 let clearingHistory=false;
 const historyEpochs=new Map();
-function syncHistoryEpoch(canvas,epoch){
+function syncHistoryEpoch(canvas,epoch,partial=false){
  if(canvas!==canvasId||!epoch||epoch<=(historyEpochs.get(canvas)||0))return;
  historyEpochs.set(canvas,epoch);
+ if(partial){
+  for(const w of windows.values())if(!w.node.hidden)w.history();
+  if($('records').open)openArchive();
+  return
+ }
  archiveRows=[];archiveSelected='';$('log').textContent='还没有会话';renderArchiveList();
  for(const w of windows.values())w.clearLocalHistory();
 }

@@ -1,4 +1,4 @@
-"""五轨记忆：兼容员工双轨文本、按需召回与完工 4 分钟后整理。"""
+"""五轨记忆：兼容员工双轨文本、按需召回与完工后定时整理。"""
 import json
 import re
 import secrets
@@ -83,36 +83,50 @@ def manage(desk, graph, req):
                                      query=str(req.get('search', '')).strip(), limit=req.get('limit', 120)))
 
 
-def schedule(store, room_id, task_id, snippet, *, delay_seconds=AUTO_DELAY_SECONDS, now=None, actor="system", record_timeline=True):
-    """为指定员工排程记忆更新；4 分钟内连续完工自动防抖合并并重置倒计时。"""
+def auto_scopes(room):
+    return [scope for scope in SCOPES if room.get(f"auto_{scope}_memory")]
+
+
+def interrupt(desk, room_id):
+    """新任务开始时撤销清空，保留未整理的摘要供下次完工合并。"""
+    with desk.lock, desk.tasks.open() as db:
+        db.execute("DELETE FROM clear_jobs WHERE room=?", (room_id,))
+        db.execute("UPDATE memory_jobs SET status='待完工', updated=? WHERE room=? AND status IN ('等待中','更新中')",
+                   (time.time(), room_id))
+
+
+def schedule(store, room_id, task_id, snippet, *, delay_seconds=AUTO_DELAY_SECONDS, now=None,
+             actor="system", record_timeline=True, room=None):
+    """同一完工时刻起算两个延时；清空还须等待本轮开启的全部记忆落盘。"""
     text = str(snippet or "").strip()
     if not text:
         return None
     ts = float(now if now is not None else time.time())
+    scopes = auto_scopes(room) if room is not None else None
+    if room is not None:
+        delay_seconds = room.get("auto_memory_minutes", 4) * 60
     run_at = ts + max(0, int(delay_seconds))
     with store.open() as db:
         db.row_factory = sqlite3.Row
+        db.execute("BEGIN IMMEDIATE")
+        if room and room.get("auto_clear"):
+            db.execute("INSERT OR REPLACE INTO clear_jobs(room,task,run_at,pending) VALUES(?,?,?,?)",
+                       (room_id, task_id, ts + room.get("auto_clear_minutes", 10) * 60, ','.join(scopes)))
+        if scopes == []:
+            db.execute("UPDATE memory_jobs SET status='已取消', updated=? WHERE room=? AND status='待完工'",
+                       (ts, room_id))
+            return None
         existing = db.execute("SELECT * FROM memory_jobs WHERE room=?", (room_id,)).fetchone()
-        if existing and existing["status"] == "等待中":
-            merged = (existing["summary"] + "\n---\n" + text).strip()[-MAX_SUMMARY:]
-            db.execute(
-                "UPDATE memory_jobs SET task=?, summary=?, run_at=?, status='等待中', error='', updated=? WHERE room=?",
-                (str(task_id or existing["task"]), merged, run_at, ts, room_id),
-            )
-            detail = "合并新完工记录，将在 4 分钟后自动更新员工记忆"
-        else:
-            merged = text[-MAX_SUMMARY:]
-            db.execute(
-                "INSERT INTO memory_jobs(room, task, summary, run_at, status, error, updated) VALUES(?,?,?,?,?,?,?) "
-                "ON CONFLICT(room) DO UPDATE SET task=excluded.task, summary=excluded.summary, "
-                "run_at=excluded.run_at, status='等待中', error='', updated=excluded.updated",
-                (room_id, str(task_id or ""), merged, run_at, "等待中", "", ts),
-            )
-            detail = "将在 4 分钟后自动更新员工记忆"
+        merge = existing and existing["status"] in ("等待中", "待完工", "更新中")
+        if merge:
+            text = existing["summary"] + "\n---\n" + text
+        db.execute("INSERT OR REPLACE INTO memory_jobs(room,task,summary,run_at,status,error,updated) "
+                   "VALUES(?,?,?,?,?,?,?)", (room_id, str(task_id or ""), text[-MAX_SUMMARY:], run_at, "等待中", "", ts))
         if record_timeline:
+            detail = ("合并新完工记录，" if merge else "") + f"将在 {delay_seconds / 60:g} 分钟后自动更新员工记忆"
             _add_timeline(db, task_id, room_id, actor, "memory_scheduled", detail, room_id, ts)
         row = db.execute("SELECT * FROM memory_jobs WHERE room=?", (room_id,)).fetchone()
-    return dict(row) if row else None
+    return dict(row)
 
 
 def get_job(store, room_id):
@@ -133,12 +147,13 @@ def due_jobs(store, now=None):
     return [dict(r) for r in rows]
 
 
-def claim_job(store, room_id, now=None):
+def claim_job(store, room_id, now=None, *, expected=None):
     ts = float(now if now is not None else time.time())
     with store.open() as db:
         cur = db.execute(
-            "UPDATE memory_jobs SET status='更新中', updated=? WHERE room=? AND status='等待中'",
-            (ts, room_id),
+            "UPDATE memory_jobs SET status='更新中', updated=? WHERE room=? AND status='等待中' "
+            "AND (? IS NULL OR updated=?)",
+            (ts, room_id, expected, expected),
         )
     return cur.rowcount == 1
 
@@ -153,10 +168,21 @@ def cancel_job(store, room_id, now=None):
     return cur.rowcount == 1
 
 
-def _set_job_status(store, room_id, status, error="", *, task_id="", timeline=None):
+def _set_job_status(store, room_id, status, error="", *, job, task_id="", timeline=None, completed=(), room=None):
     ts = time.time()
     with store.open() as db:
-        existing = db.execute("SELECT room FROM memory_jobs WHERE room=?", (room_id,)).fetchone()
+        db.execute("BEGIN IMMEDIATE")
+        existing = db.execute("SELECT updated FROM memory_jobs WHERE room=?", (room_id,)).fetchone()
+        if existing != ((job["updated"],) if job else None):
+            return  # 整理期间开始了新任务，旧结果不能覆盖新排程。
+        if completed:
+            row = db.execute("SELECT pending FROM clear_jobs WHERE room=? AND task=?", (room_id, task_id)).fetchone()
+            if row:
+                pending = [s for s in row[0].split(',') if s and s not in completed]
+                db.execute("UPDATE clear_jobs SET pending=? WHERE room=?", (','.join(pending), room_id))
+                if pending:
+                    # 用户手动只整理了部分类型时仍保留自动排程；已关闭的类型不能反复重试。
+                    status = "等待中" if set(pending).intersection(auto_scopes(room)) else "已取消"
         if existing:
             db.execute(
                 "UPDATE memory_jobs SET status=?, error=?, updated=? WHERE room=?",
@@ -296,40 +322,42 @@ def _build_prompt(room, cur, summary, scopes):
     return "\n\n".join(blocks)
 
 
-def run_update(desk, store, graph, catalog, room_id, *, force_scopes=None, llm_turn=None, manual=False):
+def run_update(desk, store, graph, catalog, room_id, *, force_scopes=None, llm_turn=None, manual=False, claimed=False):
     """执行一次员工记忆整理与写盘（调用方不得持有 Hub.lock）。"""
+    job = get_job(store, room_id)
+    if claimed and (not job or job["status"] != "更新中"):
+        return None
     room = next((r for r in graph.get("rooms", []) if r["id"] == room_id), None)
     if not room or room_id == "main" or room.get("portal"):
         msg = "该员工不支持自动记忆整理"
         if manual:
             raise ValueError(msg)
-        _set_job_status(store, room_id, "已取消", msg)
+        _set_job_status(store, room_id, "已取消", msg, job=job)
         return None
     if room.get("paused"):
         msg = f"员工「{room['name']}」已暂停"
         if manual:
             raise ValueError(msg)
-        _set_job_status(store, room_id, "已取消", msg)
+        _set_job_status(store, room_id, "已取消", msg, job=job)
         return None
     if force_scopes is not None:
         scopes = [s for s in force_scopes if s in SCOPES]
         require(bool(scopes), "请选择要更新的记忆类型")
     else:
-        scopes = [s for s, k in (("work", "auto_work_memory"), ("persona", "auto_persona_memory")) if room.get(k)]
+        scopes = auto_scopes(room)
         if not scopes:
             if manual:
                 scopes = ["work", "persona"]
             else:
-                _set_job_status(store, room_id, "已取消", "自动记忆开关已关闭")
+                _set_job_status(store, room_id, "已取消", "自动记忆开关已关闭", job=job)
                 return None
     try:
         engine_cfg = _resolve_room_engine(graph, catalog, room)
     except Exception as exc:
         if manual:
             raise
-        _set_job_status(store, room_id, "已取消", str(exc))
+        _set_job_status(store, room_id, "已取消", str(exc), job=job)
         return None
-    job = get_job(store, room_id)
     summary = (job["summary"] if job else "").strip()
     task_id = job["task"] if job else ""
     if not summary and manual:
@@ -338,7 +366,7 @@ def run_update(desk, store, graph, catalog, room_id, *, force_scopes=None, llm_t
         msg = "该员工暂无近期工作记录，完成一次任务后再试"
         if manual:
             raise ValueError(msg)
-        _set_job_status(store, room_id, "已取消", msg)
+        _set_job_status(store, room_id, "已取消", msg, job=job)
         return None
     try:
         cur = sync_room(desk, room)
@@ -360,8 +388,13 @@ def run_update(desk, store, graph, catalog, room_id, *, force_scopes=None, llm_t
                                       cooldown_seconds=int(room.get('cooldown_minutes', 5)) * 60)
         parsed = _parse_update_json(raw, scopes + (['project'] if 'work' in scopes else []))
         project = parsed.pop('project', '')
-        require(parsed, '记忆整理未返回目标记忆字段')
+        require(all(s in parsed for s in scopes), '记忆整理未返回全部目标记忆字段')
         with desk.lock:
+            latest = get_job(store, room_id)
+            if (latest or {}).get("updated") != (job or {}).get("updated"):
+                if manual:
+                    raise ValueError("任务已变化，请重新整理")
+                return None
             require(effective(desk, room) == cur, '整理期间员工记忆已更改，请重新整理')
             updated = desk.save_memories(room_id, migrated=True if 'work' in parsed else None,
                                          **{k: knowledge.condensed(v) for k, v in parsed.items()})
@@ -374,7 +407,7 @@ def run_update(desk, store, graph, catalog, room_id, *, force_scopes=None, llm_t
             labels += '、项目记忆'
         mode_txt = "手动整理" if manual else "自动整理"
         _set_job_status(
-            store, room_id, "已完成", "",
+            store, room_id, "已完成", "", job=job, completed=parsed, room=room,
             task_id=task_id,
             timeline=(task_id, room["name"], "memory_updated", f"{mode_txt}已更新：{labels}"),
         )
@@ -383,7 +416,7 @@ def run_update(desk, store, graph, catalog, room_id, *, force_scopes=None, llm_t
     except Exception as exc:
         err = str(exc)[:500]
         _set_job_status(
-            store, room_id, "失败", err,
+            store, room_id, "失败", err, job=job,
             task_id=task_id,
             timeline=(task_id, room["name"], "memory_failed", f"记忆整理失败：{err[:120]}"),
         )

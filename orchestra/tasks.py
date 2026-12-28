@@ -314,6 +314,7 @@ class Store:
             CREATE TABLE IF NOT EXISTS timeline(id TEXT PRIMARY KEY, task TEXT NOT NULL, room TEXT NOT NULL, actor TEXT NOT NULL, kind TEXT NOT NULL, summary TEXT NOT NULL, ref TEXT NOT NULL, stamp REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS meetings(id TEXT PRIMARY KEY, topic TEXT NOT NULL, task TEXT NOT NULL, artifact TEXT NOT NULL, host TEXT NOT NULL, participants TEXT NOT NULL, rounds INTEGER NOT NULL, status TEXT NOT NULL, transcript TEXT NOT NULL, resolution TEXT NOT NULL, resolution_artifact TEXT NOT NULL, error TEXT NOT NULL, created REAL NOT NULL, updated REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS memory_jobs(room TEXT PRIMARY KEY, task TEXT NOT NULL, summary TEXT NOT NULL, run_at REAL NOT NULL, status TEXT NOT NULL, error TEXT NOT NULL, updated REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS clear_jobs(room TEXT PRIMARY KEY, task TEXT NOT NULL, run_at REAL NOT NULL, pending TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS org_versions(version INTEGER PRIMARY KEY, stamp REAL NOT NULL, reason TEXT NOT NULL, snapshot TEXT NOT NULL, after_snapshot TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS task_time ON tasks(finished,updated);
             CREATE INDEX IF NOT EXISTS turns_node ON turns(node);

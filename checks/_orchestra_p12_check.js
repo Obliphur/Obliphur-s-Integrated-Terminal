@@ -107,6 +107,15 @@ async function interactions(page) {
   await escape();
   await page.click('[data-id=one] .more');
   await click('员工属性');
+  await page.click('#secMemory summary');
+  assert.equal(await page.inputValue('#autoMemoryMinutes'),'4');
+  assert.equal(await page.getAttribute('#autoClear','aria-pressed'),'false');
+  await page.click('#autoClear');
+  await page.fill('#autoMemoryMinutes','7');
+  await page.fill('#autoClearMinutes','2');
+  const attrs=await page.evaluate(()=>roomValues());
+  assert.deepEqual([attrs.auto_clear,attrs.auto_clear_minutes,attrs.auto_memory_minutes],[true,2,7]);
+  await page.click('#secMemory summary');
   await page.click('#secTools summary');
   await page.selectOption('#toolPlan','custom');
   await page.waitForSelector('#toolPick input');

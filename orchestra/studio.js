@@ -21,6 +21,7 @@ function renderMemoryJob(job){
   hint.textContent=job?.status==='已完成'?'上次整理已完成':'';
   return
  }
+ if(job.status==='待完工'){hint.textContent='等待任务完成后重新计时';return}
  if(job.status==='更新中'){hint.textContent='正在整理记忆…';return}
  if(job.status==='失败'){hint.textContent='上次整理失败：'+(job.error||'');return}
  if(job.status==='等待中'){
@@ -33,7 +34,8 @@ function updateRoomBadges(){
  const bm=$('badgeMemory'),bc=$('badgeCollab'),be=$('badgeExec'),bx=$('badgeMisc');
  if(bm){
   const parts=[];
-  if($('autoWorkMemory')?.dataset.on==='1'||$('autoPersonaMemory')?.dataset.on==='1')parts.push('自动开');
+  if($('autoWorkMemory')?.dataset.on==='1'||$('autoPersonaMemory')?.dataset.on==='1')parts.push('自动更新');
+  if($('autoClear')?.dataset.on==='1')parts.push('自动清空');
   const hasW=!!value('workMemory'),hasP=!!value('personaMemory');
   if(hasW&&hasP)parts.push('双轨已存');
   else if(hasW)parts.push('工作已存');
@@ -108,10 +110,14 @@ function roomSettings(r){
  for(const k of ['delegate','accept','bridge'])$(k).checked=r[k]??(k!=='delegate');
  $('autoCompact').checked=r.auto_compact??true;
  $('cooldownReset').checked=r.cooldown_reset??true;
- setToggleBtn('autoWorkMemory',!!r.auto_work_memory,'工作记忆 · 完工4分钟自动更新');
- setToggleBtn('autoPersonaMemory',!!r.auto_persona_memory,'个性记忆 · 完工4分钟自动更新');
- $('autoWorkMemory').onclick=()=>{setToggleBtn('autoWorkMemory',$('autoWorkMemory').dataset.on!=='1','工作记忆 · 完工4分钟自动更新');updateRoomBadges()};
- $('autoPersonaMemory').onclick=()=>{setToggleBtn('autoPersonaMemory',$('autoPersonaMemory').dataset.on!=='1','个性记忆 · 完工4分钟自动更新');updateRoomBadges()};
+ $('autoMemoryMinutes').value=r.auto_memory_minutes??4;
+ $('autoClearMinutes').value=r.auto_clear_minutes??10;
+ for(const [id,on,label] of [['autoWorkMemory',r.auto_work_memory,'自动更新工作记忆'],
+                            ['autoPersonaMemory',r.auto_persona_memory,'自动更新个性记忆'],
+                            ['autoClear',r.auto_clear,'自动清空上下文与聊天记录']]){
+  setToggleBtn(id,!!on,label);
+  $(id).onclick=()=>{setToggleBtn(id,$(id).dataset.on!=='1',label);updateRoomBadges()}
+ }
  const inherited=fileAccess(board,{...r,mode:'controlled',level:0,agent:false,deny_files:false}).level;
  $('level').querySelector('[value="inherit"]').textContent='跟随工作区 · 当前 L'+inherited;
  $('level').value=r.deny_files?'0':String(r.level||(r.agent?1:'inherit'));
@@ -195,6 +201,9 @@ function roomValues(){
  attrs.cooldown_reset=$('cooldownReset').checked;
  attrs.auto_work_memory=$('autoWorkMemory').dataset.on==='1';
  attrs.auto_persona_memory=$('autoPersonaMemory').dataset.on==='1';
+ attrs.auto_memory_minutes=Number(value('autoMemoryMinutes'));
+ attrs.auto_clear=$('autoClear').dataset.on==='1';
+ attrs.auto_clear_minutes=Number(value('autoClearMinutes'));
  if(memoryLoaded===editing)attrs.notes='';
  for(const k of ['delegate','accept','bridge'])attrs[k]=$(k).checked;
  for(const s of $('overrides').querySelectorAll('select'))if(s.value)attrs.overrides[s.dataset.source]=s.value;
@@ -795,7 +804,7 @@ async function poll(){
   const known=Object.fromEntries(jobs.filter(j=>j.done).map(j=>[j.id,j.rev]));
   const state=await api('jobs',{revision,view:'updates',known});
   if(current!==canvasId)return;
-  syncHistoryEpoch(current,state.history_epoch);
+  syncHistoryEpoch(current,state.history_epoch,state.auto_cleared);
   jobBefore=state.before;
   const changedRows=new Map(state.jobs.map(j=>[j.id,j]));
   jobs=state.ids?state.ids.map(id=>changedRows.get(id)||prev.get(id)).filter(Boolean):state.jobs;

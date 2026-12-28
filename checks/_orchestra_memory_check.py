@@ -1,4 +1,4 @@
-"""Orchestra 房间双轨记忆（工作记忆 / 个性记忆）、4 分钟自动更新与属性弹窗重构离线检查。"""
+"""Orchestra 员工双轨记忆、定时更新与自动清空离线检查。"""
 import json
 import re
 import shutil
@@ -231,6 +231,107 @@ def check_demo_and_manual_update(root):
         hub.close()
 
 
+def check_auto_clear(root):
+    folder = root / 'AutoClear'
+    hub = Hub(Desk(folder))
+    try:
+        graph = board.initial()
+        room = graph['rooms'][1]
+        room.update(profile='demo', policy='always', auto_clear=True, auto_clear_minutes=2,
+                    auto_work_memory=True, auto_persona_memory=True, auto_memory_minutes=7)
+        for field, invalid in [('auto_clear', 1), ('auto_memory_minutes', False), ('auto_clear_minutes', 0),
+                               ('auto_clear_minutes', 1.5), ('auto_memory_minutes', 10081)]:
+            prev = room[field]
+            room[field] = invalid
+            try:
+                board.validate(graph)
+                raise AssertionError((field, invalid))
+            except ValueError:
+                pass
+            room[field] = prev
+        graph = hub.request(dict(op='save_board', board=graph))
+        route = dict(source='main', target='one', revision=graph['revision'])
+        def finish(message):
+            tid = hub.request(dict(op='queue', message=message, **route))['id']
+            wait_task(hub, 'default', tid, '已完成')
+            return tid
+
+        def clear_row():
+            with hub.main.tasks.open() as db:
+                return db.execute("SELECT task,run_at,pending FROM clear_jobs WHERE room='one'").fetchone()
+
+        def expire():
+            with hub.main.tasks.open() as db:
+                db.execute("UPDATE clear_jobs SET run_at=0 WHERE room='one'")
+
+        tid = finish('第一轮')
+        job = memories.get_job(hub.main.tasks, 'one')
+        assert job['run_at'] == job['updated'] + 420
+        assert clear_row() == (tid, job['updated'] + 120, 'work,persona')
+        expire()
+        hub.tick()
+        assert hub.request(dict(op='history', **route))
+        # 工作记忆成功仍须等待个性记忆；缺失字段的返回不能解锁清空。
+        hub.request(dict(op='update_memory_now', target='one', scopes=['work']))
+        assert clear_row()[2] == 'persona'
+        memories.run_update(hub.main, hub.main.tasks, graph, hub.main.catalog, 'one',
+                            llm_turn=lambda *_: '{"work":"缺个性"}')
+        hub.tick()
+        assert memories.get_job(hub.main.tasks, 'one')['status'] == '失败'
+        assert hub.request(dict(op='history', **route))
+        hub.request(dict(op='update_memory_now', target='one', scopes=['persona']))
+        assert clear_row()[2] == ''
+        # 仅清除此员工接收的会话，含旧路由、仅摘要会话，保留任务和长期记忆。
+        hub.main.save(dict(id='a'*24, target='one', source='two', history=[], summary='旧摘要', sid='旧标识'))
+        hub.main.save(dict(id='b'*24, target='two', source='one', history=[], summary='保留'))
+        hub.close()
+        hub = Hub(Desk(folder))
+        hub.tick()
+        assert not clear_row() and not hub.request(dict(op='history', **route))
+        assert not (folder / ('a'*24 + '.json')).exists() and hub.main.load('b'*24)['summary'] == '保留'
+        assert hub.main.tasks.load(tid)['finished'] and hub.main.memories('one')['persona']
+        # 旧记忆回调即便晚于下一轮完工，也不得把新排程标为完成。
+        finish('第二轮')
+        def late_result(*args):
+            finish('第三轮')
+            return '{"work":"过时","persona":"过时"}'
+        memories.run_update(hub.main, hub.main.tasks, graph, hub.main.catalog, 'one', llm_turn=late_result)
+        job = memories.get_job(hub.main.tasks, 'one')
+        assert job['status'] == '等待中' and '第二轮' in job['summary'] and '第三轮' in job['summary']
+        assert clear_row()[2] == 'work,persona' and hub.main.memories('one')['work'] != '过时'
+        # 整理早于清空截止时间时，不提前清空。
+        with hub.main.tasks.open() as db:
+            db.execute('UPDATE memory_jobs SET run_at=0')
+        hub.tick()
+        assert wait_memory_done(hub.main, 'one')['status'] == '已完成'
+        hub.tick()
+        assert clear_row()[2] == '' and hub.request(dict(op='history', **route))
+        # 没有自动记忆时只等完工延时，新一轮运行中旧排程已撤销。
+        room.update(auto_work_memory=False, auto_persona_memory=False)
+        graph = hub.request(dict(op='save_board', board=graph))
+        route['revision'] = graph['revision']
+        from orchestra.runtime import Job
+        original = Job._process_message
+        def during(job, node):
+            assert clear_row() is None
+            return original(job, node)
+        expire()
+        with patch.object(Job, '_process_message', during):
+            tid = finish('第四轮')
+        assert clear_row()[0] == tid and clear_row()[1] > time.time() + 115 and clear_row()[2] == ''
+        hub.tick()
+        assert hub.request(dict(op='history', **route))
+        expire()
+        hub.tick()
+        assert not hub.request(dict(op='history', **route)) and not clear_row()
+        finish('关闭开关')
+        room['auto_clear'] = False
+        hub.request(dict(op='save_board', board=graph))
+        assert not clear_row()
+    finally:
+        hub.close()
+
+
 def check_frontend():
     orch = ROOT / "orchestra"
     html = (orch / "index.html").read_text("utf-8")
@@ -246,6 +347,7 @@ def check_frontend():
     assert 0 < core_pos < sec_mem < sec_col < sec_exe < sec_misc, (core_pos, sec_mem, sec_col, sec_exe, sec_misc)
     for must in ('id="roomName"', 'id="binding"', 'id="memory"', 'id="policy"', 'id="mode"',
                  'id="autoWorkMemory"', 'id="autoPersonaMemory"', 'id="workMemory"', 'id="personaMemory"',
+                 'id="autoClear"', 'id="autoMemoryMinutes"', 'id="autoClearMinutes"',
                  'id="updateMemoryNow"', 'id="cancelMemoryJob"', 'value="slate"', 'id="persona"'):
         assert must in dlg, f"房间弹窗缺少：{must}"
     assert " open" not in dlg[sec_misc:sec_misc + 60], "其他与杂项分组必须默认收起"
@@ -265,6 +367,7 @@ def main():
         check_storage_and_migration(root)
         check_remember_tool_and_schedule(root)
         check_demo_and_manual_update(root)
+        check_auto_clear(root)
         check_frontend()
         print("Orchestra memory OK")
     finally:

@@ -74,6 +74,10 @@ def validate(board):
         require(isinstance(r.get("auto_work_memory", False), bool), "自动工作记忆开关无效")
         require(isinstance(r.get("auto_persona_memory", False), bool), "自动个性记忆开关无效")
         require(isinstance(r.get("cooldown_reset", True), bool), "间歇重置开关无效")
+        require(isinstance(r.get("auto_clear", False), bool), "自动清空开关无效")
+        for field, default, label in (("auto_memory_minutes", 4, "自动记忆"), ("auto_clear_minutes", 10, "自动清空")):
+            minutes = r.get(field, default)
+            require(type(minutes) is int and 1 <= minutes <= 10080, f"{label}延时须为 1 至 10080 分钟的整数")
         cm = r.get("cooldown_minutes", 5)
         cc = r.get("cooldown_cycles", 2)
         require(type(cm) is int and 1 <= cm <= 120, "间歇等待分钟数须在 1 至 120 之间")

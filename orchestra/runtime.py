@@ -289,7 +289,7 @@ class Job:
                       timeline=[self.event(cur['target'], 'waiting', f"{status}：{text[:120]}", cur['id'])])
         raise Waiting()
 
-    def _schedule_memory_if_enabled(self, n):
+    def _schedule_after_completion(self, n):
         if n.get('state') != '已完成':
             return
         target = n.get('target', '')
@@ -300,10 +300,12 @@ class Job:
             room = next((r for r in graph.get('rooms', []) if r['id'] == target), None)
             if not room or room.get('portal'):
                 return
-            if not (room.get('auto_work_memory') or room.get('auto_persona_memory')):
+            if not (memories.auto_scopes(room) or room.get('auto_clear')):
                 return
             digest = f"任务指令：{str(n.get('message', ''))[:1200]}\n工作结果：{str(n.get('output', ''))[:2000]}"
-            memories.schedule(self.db, target, self.id, digest, actor=room.get('name') or 'system')
+            with self.desk.lock:
+                memories.schedule(self.db, target, self.id, digest, actor=room.get('name') or 'system',
+                                  room=room, now=n['finished_at'])
         except Exception:
             pass
 
@@ -440,7 +442,7 @@ class Job:
         elif row.get('blocked'):
             n.update(state='受阻', blocked=True)
         elif not n.get('coordinator'):
-            self._schedule_memory_if_enabled(n)
+            self._schedule_after_completion(n)
         if not n['parent']:
             self.t.update(status=n['state'], finished=True, files=[], silent=row['silent'])
             self.t.pop('resume_at', None)
@@ -971,6 +973,9 @@ class Job:
         if n.get('coordinator'):
             return communications.batch_result(self)
         try:
+            room = self.rooms[n['target']]
+            if room.get('auto_clear') or memories.auto_scopes(room):
+                memories.interrupt(self.desk, n['target'])
             if n.get('consult'):
                 return decisions.resolve(self,n)
             return self._process_message(n)

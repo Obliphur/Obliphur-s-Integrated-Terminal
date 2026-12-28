@@ -392,45 +392,56 @@ class Hub:
                     for state in desk.states.values()),
                     "当前画布还有未结束的任务，请先完成或取消")
             require(not any(cid == key for cid, _ in self.memory_running), "正在整理员工记忆，请稍后重试")
-            digest = hashlib.sha256((key+'|delete-history|'+req['op']).encode())
-            sessions = {}
-            count = skipped = 0
-            for path in sorted(desk.folder.glob("*.json")):
-                ident = path.stem
-                if len(ident) != 24 or not all(ch in "0123456789abcdef" for ch in ident):
+            return self._clear_sessions(desk, key, req)
+
+    def _clear_sessions(self, desk, key, req, *, room_id=None):
+        """持有 desk.lock。仅内部员工定时清空可跳过手动二次确认。"""
+        digest = hashlib.sha256((key+'|delete-history|'+req['op']).encode())
+        sessions = {}
+        count = skipped = 0
+        for path in sorted(desk.folder.glob("*.json")):
+            ident = path.stem
+            if len(ident) != 24 or not all(ch in "0123456789abcdef" for ch in ident):
+                continue
+            data = path.read_bytes()
+            try:
+                chat = json.loads(data)
+            except (ValueError, UnicodeError):
+                skipped += 1
+                continue
+            if not isinstance(chat, dict) or chat.get("id") != ident or not isinstance(chat.get("history"), list):
+                skipped += 1
+                continue
+            if room_id is not None:
+                if chat.get('target') != room_id:
                     continue
-                data = path.read_bytes()
-                try:
-                    chat = json.loads(data)
-                except (ValueError, UnicodeError):
-                    skipped += 1
-                    continue
-                if not isinstance(chat, dict) or chat.get("id") != ident or not isinstance(chat.get("history"), list):
-                    skipped += 1
-                    continue
-                count += len(chat["history"])
-                digest.update(ident.encode())
-                digest.update(hashlib.sha256(data).digest())
-                sessions[path] = data if "stamp" in req else None
-            info = dict(canvas=self.index[key], sessions=len(sessions), count=count,
-                        skipped=skipped, stamp=digest.hexdigest())
+                if ident in desk.busy:
+                    return None
+            count += len(chat["history"])
+            digest.update(ident.encode())
+            digest.update(hashlib.sha256(data).digest())
+            sessions[path] = data if room_id is not None or "stamp" in req else None
+        info = dict(canvas=self.index[key], sessions=len(sessions), count=count,
+                    skipped=skipped, stamp=digest.hexdigest())
+        if room_id is None:
             if "stamp" not in req:
                 return info
             require(req["stamp"] == info["stamp"], "会话内容已更新，请重新确认")
-            # 会话文件同时保存摘要、待接收消息和客户端续接信息。保留任务库与长期记忆。
-            removed = []
-            try:
-                for path in sessions:
-                    path.unlink()
-                    removed.append(path)
-            except OSError:
-                for path in removed:
-                    with path.open("xb") as restore:
-                        restore.write(sessions[path])
-                raise
-            desk.history_epoch = getattr(desk, 'history_epoch', 0) + 1
-            info['history_epoch'] = desk.history_epoch
-            return info
+        # 会话文件同时保存摘要、待接收消息和客户端续接信息。保留任务库与长期记忆。
+        removed = []
+        try:
+            for path in sessions:
+                path.unlink()
+                removed.append(path)
+        except OSError:
+            for path in removed:
+                with path.open("xb") as restore:
+                    restore.write(sessions[path])
+            raise
+        desk.history_epoch = getattr(desk, 'history_epoch', 0) + 1
+        desk.auto_cleared = room_id is not None
+        info['history_epoch'] = desk.history_epoch
+        return info
 
     def request(self, req):
         if req["op"] == "pick_directory":
@@ -716,6 +727,7 @@ class Hub:
                             if not j['done'] or known.get(j['id'])!=j['rev']]
                     graph = board.load(desk.folder)
                     return dict(ids=ids,jobs=rows,history_epoch=getattr(desk,'history_epoch',0),paused=self.main.paused,before=time.time(),
+                                auto_cleared=getattr(desk,'auto_cleared',False),
                                 board=graph if graph['revision']!=req.get('revision') else None)
                 if "revision" not in req:
                     return rows
@@ -1115,6 +1127,13 @@ class Hub:
                 return graph
             if op=="save_board":
                 require(not any(j.desk is desk and not j.finished for j in self.jobs.values()),"任务期间请勿更改画布")
+                graph = desk.request(req)
+                enabled = {r['id'] for r in graph['rooms'] if r.get('auto_clear')}
+                with desk.tasks.open() as db:
+                    for rid, in db.execute('SELECT room FROM clear_jobs').fetchall():
+                        if rid not in enabled:
+                            db.execute('DELETE FROM clear_jobs WHERE room=?', (rid,))
+                return graph
             if op=="knowledge":
                 return memories.manage(desk, board.load(desk.folder), req)
             if op=="notes":
@@ -1141,7 +1160,7 @@ class Hub:
                 eff = memories.sync_room(desk, room)
                 return {"text": desk.notes(target), "work": eff["work"], "persona": eff["persona"],
                         "job": memories.get_job(desk.tasks, target)}
-        require(op in ("history","get","list","delete","save_board"),"未知操作")
+        require(op in ("history","get","list","delete"),"未知操作")
         data = desk.request(req)
         return communications.decorate(desk.tasks, data) if op == 'history' else data
 
@@ -1198,14 +1217,14 @@ class Hub:
     def _room_busy(self, desk, room_id):
         for j in self.jobs.values():
             if j.desk is desk and not j.finished:
-                if any(n.get("state") == "执行中" and n.get("target") == room_id for n in j.t.get("nodes", [])):
+                if any(n.get("target") == room_id and not n.get("finished_at") for n in j.t.get("nodes", [])):
                     return True
         return False
 
     def _run_memory_job(self, cid, desk, room_id):
         try:
             graph = board.load(desk.folder)
-            memories.run_update(desk, desk.tasks, graph, desk.catalog, room_id, manual=False)
+            memories.run_update(desk, desk.tasks, graph, desk.catalog, room_id, manual=False, claimed=True)
         finally:
             with self.lock:
                 self.memory_running.discard((cid, room_id))
@@ -1218,10 +1237,36 @@ class Hub:
                 key = (cid, rid)
                 if key in self.memory_running or self._room_busy(desk, rid):
                     continue
-                if not memories.claim_job(desk.tasks, rid):
+                if not memories.claim_job(desk.tasks, rid, expected=job["updated"]):
                     continue
                 self.memory_running.add(key)
                 self.meeting_pool.submit(self._run_memory_job, cid, desk, rid)
+            self._tick_clear(cid, desk)
+
+    def _tick_clear(self, cid, desk):
+        with desk.lock, desk.tasks.open() as db:
+            due = db.execute("SELECT room,task FROM clear_jobs WHERE pending='' AND run_at<=?", (time.time(),)).fetchall()
+            if not due:
+                return
+            rooms = {r['id']: r for r in board.load(desk.folder)['rooms']}
+            for rid, task in due:
+                room = rooms.get(rid, {})
+                if not room.get('auto_clear') or room.get('portal') or rid == 'main':
+                    db.execute('DELETE FROM clear_jobs WHERE room=?', (rid,))
+                    continue
+                if (cid, rid) in self.memory_running or self._room_busy(desk, rid):
+                    continue
+                if any(not state.get('finished') and rid in (state.get('target'), state.get('active'),
+                       *state.get('active_rooms', [])) for state in desk.states.values()):
+                    continue
+                try:
+                    info = self._clear_sessions(desk, cid, {'op': 'auto_clear'}, room_id=rid)
+                except OSError:
+                    continue  # 删除失败时保留排程，稍后重试。
+                if info is not None:
+                    db.execute('DELETE FROM clear_jobs WHERE room=?', (rid,))
+                    memories._add_timeline(db, task, rid, 'system', 'auto_clear',
+                                           f"已自动清空 {info['sessions']} 个会话的上下文与聊天记录", rid, time.time())
 
     def loop(self):
         while not self.stop.wait(2):

@@ -65,10 +65,15 @@
 </div>
 <div id="toolPick"></div><div id="mcpPick"></div>
 </details>
-<details id="secMemory" class="roomSec"><summary><span>记忆与自动更新</span><small id="badgeMemory" class="secBadge"></small></summary>
+<details id="secMemory" class="roomSec"><summary><span>记忆与自动清空</span><small id="badgeMemory" class="secBadge"></small></summary>
 <div class="memToggleRow">
-<button type="button" id="autoWorkMemory" class="toggleBtn" aria-pressed="false">工作记忆 · 完工4分钟自动更新：关</button>
-<button type="button" id="autoPersonaMemory" class="toggleBtn" aria-pressed="false">个性记忆 · 完工4分钟自动更新：关</button>
+<button type="button" id="autoWorkMemory" class="toggleBtn" aria-pressed="false">自动更新工作记忆：关</button>
+<button type="button" id="autoPersonaMemory" class="toggleBtn" aria-pressed="false">自动更新个性记忆：关</button>
+<button type="button" id="autoClear" class="toggleBtn" aria-pressed="false">自动清空上下文与聊天记录：关</button>
+</div>
+<div class="roomPairGrid">
+<label>完工后自动更新（分钟）<input id="autoMemoryMinutes" type="number" min="1" max="10080" required value="4"></label>
+<label>完工后自动清空（分钟）<input id="autoClearMinutes" type="number" min="1" max="10080" required value="10"></label>
 </div>
 <div class="memActionRow">
 <span id="memoryJobHint" class="planMeta"></span>
