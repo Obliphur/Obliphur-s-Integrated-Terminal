@@ -24,7 +24,7 @@ def tools(room, downstream, action=""):
         result.update(REVIEW_OPS)
     if room.get("delegate"):
         result.update(CREATE_ROOM_OP)
-    if downstream and room.get("delegate"):
+    if downstream:
         result.update(SHARE)
     if room.get("bridge", True):
         result.update(courses="", progress="")

@@ -244,7 +244,7 @@ function create(at){
  const pos=at||{x:Math.round((canvas.clientWidth/2-ox)/scale),y:Math.round((canvas.clientHeight/2-oy)/scale)};
  while(board.rooms.some(r=>Math.abs(r.x-pos.x)<244&&Math.abs(r.y-pos.y)<112))pos.y+=142;
  const id=uid();
- commit(b=>b.rooms.push({...pos,id,name,profile:'',memory:'',color:'jade',agent:false,retries:2,auto_compact:true,cooldown_reset:true,cooldown_minutes:5,cooldown_cycles:2})).then(ok=>{if(ok)fit()})
+ commit(b=>b.rooms.push({...pos,id,name,profile:'',memory:'',color:'jade',agent:false,delegate:true,retries:2,auto_compact:true,cooldown_reset:true,cooldown_minutes:5,cooldown_cycles:2})).then(ok=>{if(ok)fit()})
 }
 $('create').onclick=()=>create();
 function connect(a,b){
@@ -410,13 +410,32 @@ $('roomForm').onsubmit=async e=>{
  $('room').close()
 };
 document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>b.closest('dialog').close());
-function entries(container,rows){
+function entries(container,rows,opts={}){
  container.replaceChildren();
+ const viewer=opts.viewer||'';
  for(const t of rows){
-  const user=el('article',t.user,'me');user.title=t.sender||'';container.append(user);
-  if(t.answer){const a=el('article','',t.confirmation?'confirm':'');a.append(el('b',t.name+' · '+(t.confirmation?'待确认':t.status)));rich(a,t.answer);container.append(a)}
-  if(t.result){const d=el('details','');d.append(el('summary',t.name+' · 工作成果'));rich(d,t.result);container.append(d)}
-  if(t.pending&&container.id==='log')container.append(el('small','已接收 · 待下次调用读取'))
+  const userIsMe=viewer?(!t.source||t.source===viewer):true;
+  if(userIsMe){
+   const user=el('article',t.user,'me');user.title=t.sender||'';container.append(user)
+  }else{
+   const user=el('article','','peer');user.title=t.sender||'';
+   user.append(el('b',t.sender||t.source||'对方'));rich(user,t.user);container.append(user)
+  }
+  const replyIsMe=!!viewer&&!!t.target&&t.target===viewer;
+  if(t.answer){
+   const cls=replyIsMe?(t.confirmation?'me confirm':'me'):(t.confirmation?'confirm':'peer');
+   const a=el('article','',cls);a.append(el('b',t.name+' · '+(t.confirmation?'待确认':t.status)));rich(a,t.answer);container.append(a)
+  }else if(t.approval){
+   const a=el('article','',replyIsMe?'me confirm':'confirm');a.append(el('b',t.name+' · 等待授权'));rich(a,t.approval);container.append(a)
+  }else if(t.error){
+   const a=el('article','',replyIsMe?'me confirm':'confirm');a.append(el('b',t.name+' · '+(t.status||'失败')));rich(a,t.error);container.append(a)
+  }else if(!t.result&&t.inFlight){
+   container.append(el('div',t.name+' · '+(t.preview||t.status||'处理中'),replyIsMe?'planMeta rightNote':'planMeta'))
+  }
+  if(t.result){
+   const d=el('details','','resultCard'+(replyIsMe?' meResult':''));d.append(el('summary',t.name+' · 工作成果'));rich(d,t.result);container.append(d)
+  }
+  if(t.pending&&(container.id==='log'||opts.showPending))container.append(el('small','已接收 · 待下次调用读取',replyIsMe?'rightNote':''))
  }
  container.scrollTop=container.scrollHeight
 }
@@ -433,10 +452,11 @@ async function removeArchive(id){
  }catch(e){notify(e.message)}
 }
 function renderArchiveList(){
- const q=($('archiveSearch')?.value||'').trim().toLowerCase();
+ const rawQ=$('archiveSearch')?.value||'';
+ const q=rawQ.trim().toLowerCase();
  const list=$('threads');list.replaceChildren();
  const search=el('input','');search.id='archiveSearch';search.className='archiveSearch';
- search.placeholder='搜索房间或标题…';search.value=$('archiveSearch')?.value||'';
+ search.placeholder='搜索房间或标题…';search.value=rawQ;
  search.oninput=()=>{
   const kw=search.value.trim().toLowerCase();
   for(const item of list.querySelectorAll('.archiveRow')){
@@ -448,18 +468,23 @@ function renderArchiveList(){
  if(!archiveRows.length){list.append(el('div','暂无历史会话','planMeta'));return}
  for(const row of archiveRows){
   const wrap=el('div','','archiveRow'+(archiveSelected===row.id?' chosen':''));
+  wrap.dataset.id=row.id;
   const roomLabel=row.room||clients[row.provider]||row.provider;
+  const titleText=(row.title||'无标题')+(typeof row.count==='number'?'（'+row.count+'）':'');
   wrap.dataset.key=(roomLabel+' '+(row.title||'')).toLowerCase();
   wrap.hidden=!filtered.includes(row);
   const openBtn=button('',()=>selectArchive(row),'archiveOpen');
-  openBtn.append(el('strong',roomLabel),el('small',row.title||'无标题'));
+  openBtn.append(el('strong',roomLabel),el('small',titleText));
   const delBtn=button('×',e=>{e.stopPropagation();removeArchive(row.id)},'archiveDel');
   delBtn.title='直接删除';delBtn.setAttribute('aria-label','删除');
   wrap.append(openBtn,delBtn);list.append(wrap)
  }
 }
 async function selectArchive(row){
- archiveSelected=row.id;renderArchiveList();
+ archiveSelected=row.id;
+ for(const item of $('threads').querySelectorAll('.archiveRow')){
+  item.classList.toggle('chosen',item.dataset.id===row.id)
+ }
  try{
   const c=await api('get',{id:row.id});
   const head=el('div','','archiveHead bar');
@@ -467,7 +492,7 @@ async function selectArchive(row){
   const info=el('div','');info.append(el('b',roomLabel),el('small','　'+(clients[row.provider]||row.provider)+' · '+c.history.length+' 条记录'));
   head.append(info,button('删除此记录',()=>removeArchive(row.id),'danger'));
   const body=el('div','');
-  entries(body,c.history.map(t=>({...t,name:roomLabel})));
+  entries(body,c.history.map(t=>({...t,name:roomLabel})),{showPending:true});
   $('log').replaceChildren(head,body)
  }catch(e){notify(e.message)}
 }

@@ -317,9 +317,14 @@ function openPanel(id){
  if(windows.has(id)){const w=windows.get(id);w.node.hidden=false;w.node.classList.remove('mini');place(w.node,w.node.offsetLeft,w.node.offsetTop);w.raise();w.refresh();w.input.focus();return}
  const node=$('window').content.firstElementChild.cloneNode(true);
  document.body.append(node);
+ const readonly=id!=='main';
  const find=q=>node.querySelector(q),act=name=>find('[data-act="'+name+'"]');
  const input=find('textarea'),area=find('.recipients'),feed=find('.feed'),send=act('send'),kind=act('kind');
- let sequence=0,pinned=false,first=true,reset=false,task='',criterion='',chosen=new Set(),files=[],offset;
+ if(readonly){
+  find('.targets b').textContent='查看对话';
+  find('.compose').hidden=true
+ }
+ let sequence=0,pinned=false,first=true,reset=false,task='',criterion='',chosen=new Set(),files=[],offset,pendingMsgs=new Map();
  const route=target=>({source:id,target,revision:board.revision,task,native_task:[...jobs].reverse().find(j=>j.source===id&&j.target===target&&j.task===task)?.id||''});
  function raise(){node.style.zIndex=(pinned?10000:0)+ ++front}
  const shift=windows.size*28;
@@ -336,6 +341,7 @@ function openPanel(id){
   find('.files').replaceChildren(...files.map((f,i)=>button(f.name+' ×',()=>{files.splice(i,1);contents()})))
  }
  async function addFiles(list){
+  if(readonly)return;
   try{
    if(files.length+list.length>12||[...files,...list].reduce((n,f)=>n+f.size,0)>11000000)throw Error('最多 12 个文件，合计 11 MB');
    for(const f of list){
@@ -348,20 +354,74 @@ function openPanel(id){
  for(const [i,file] of node.querySelectorAll('input[type=file]').entries()){
   act(i?'folder':'attach').onclick=()=>file.click();file.onchange=()=>{addFiles([...file.files]);file.value=''}
  }
- input.onpaste=e=>{if(e.clipboardData.files.length){e.preventDefault();addFiles([...e.clipboardData.files])}};
- feed.ondblclick=e=>{const a=e.target.closest('article');if(a){input.value+='> '+a.innerText.replaceAll('\n','\n> ')+'\n';input.focus()}};
+ if(!readonly){
+  input.onpaste=e=>{if(e.clipboardData.files.length){e.preventDefault();addFiles([...e.clipboardData.files])}};
+  feed.ondblclick=e=>{const a=e.target.closest('article');if(a){input.value+='> '+a.innerText.replaceAll('\n','\n> ')+'\n';input.focus()}}
+ }
  async function history(){
   const seq=++sequence;
+  if(readonly){
+   if(!chosen.size){feed.textContent='选择直连房间查看双向对话记录。';return}
+   try{
+    const {rows}=await api('room_dialog',{room:id,peers:[...chosen]});
+    if(seq!==sequence)return;
+    entries(feed,rows,{viewer:id,showPending:true});
+    if(!feed.children.length)feed.textContent='暂无对话记录。'
+   }catch(e){fail(e)}
+   return
+  }
   if(!chosen.size){feed.textContent='选择直连房间，点击未配置的房间可绑定配置。';return}
   try{
-   const rows=await Promise.all([...chosen].map(async target=>(await api('history',route(target))).map(t=>({...t,name:room(target)?.name}))));
-   if(seq!==sequence)return;entries(feed,rows.flat().sort((a,b)=>a.timestamp-b.timestamp));
+   const rows=await Promise.all([...chosen].map(async target=>(await api('history',route(target))).map(t=>({...t,source:t.source||id,target:t.target||target,name:room(target)?.name}))));
+   if(seq!==sequence)return;
+   const saved=rows.flat();
+   const seenIds=new Set(saved.map(t=>t.task_id).filter(Boolean));
+   for(const [k,v] of pendingMsgs){
+    if(seenIds.has(k)||jobs.some(j=>j.id===k))pendingMsgs.delete(k);
+    else if(Date.now()-v.timestamp>60000)pendingMsgs.delete(k);
+   }
+   const extras=[];
+   for(const j of jobs){
+    if(j.source!==id||!chosen.has(j.target)||(j.task||'')!==task||seenIds.has(j.id))continue;
+    seenIds.add(j.id);
+    const ts=j.created?j.created*1000:Date.now();
+    const user=j.message||j.title||'';
+    if(!user)continue;
+    extras.push({
+     task_id:j.id,source:id,target:j.target,user,sender:room(id)?.name||id,name:room(j.target)?.name||j.target,
+     timestamp:ts,status:j.status,confirmation:!!j.confirmation,answer:j.question||'',
+     approval:j.approval?.title||'',error:j.error||'',result:j.done&&j.result?j.result:'',
+     preview:j.preview||'',inFlight:!j.done
+    });
+   }
+   for(const [k,v] of pendingMsgs){
+    if(chosen.has(v.target)&&!seenIds.has(k))extras.push(v);
+   }
+   entries(feed,[...saved,...extras].sort((a,b)=>(a.timestamp||0)-(b.timestamp||0)),{viewer:id});
    if(!feed.children.length)feed.textContent='还没有消息。'
   }catch(e){fail(e)}
  }
  function refresh(){
   if(!room(id)){node.remove();windows.delete(id);return}
-  find('h2').textContent=room(id).name+(task?' / '+task:'');
+  const h2=find('h2');
+  h2.replaceChildren(document.createTextNode(room(id).name+(task?' / '+task:'')));
+  if(readonly)h2.append(el('span','只读','roTag'));
+  if(readonly){
+   const targets=neighbors(id);
+   chosen=new Set([...chosen].filter(k=>targets.some(r=>r.id===k)));
+   if(first&&targets.length)chosen.add(targets[0].id);first=false;
+   area.replaceChildren();
+   for(const r of targets){
+    const on=chosen.has(r.id);
+    const b=button((on?'✓ ':'')+r.name,()=>{
+     if(on)chosen.delete(r.id);else chosen.add(r.id);refresh()
+    },on?'chosen':'');
+    b.setAttribute('aria-pressed',String(on));area.append(b)
+   }
+   if(!targets.length)area.textContent='暂无直连房间';
+   history();
+   return
+  }
   const targets=neighbors(id).filter(r=>r.id!=='main'),valid=targets.filter(r=>usable(r)&&relationAllowed(id,r.id,kind.value==='notice'?'notice':'send'));
   chosen=new Set([...chosen].filter(k=>valid.some(r=>r.id===k)));
   if(first&&valid.length===1)chosen.add(valid[0].id);first=false;
@@ -393,11 +453,25 @@ function openPanel(id){
   popup(e,actions)
  };
  send.onclick=async()=>{
+  if(readonly)return;
   const message=input.value.trim()||(files.length?'请查看附件':'');if(!message||!chosen.size||saving)return;
   const ids=[...chosen];
   if(files.length&&ids.some(k=>profile(room(k).profile).provider!=='demo')&&!await uiConfirm('将 '+files.length+' 个附件交给 '+ids.map(k=>room(k).name).join('、')+' 处理？',{title:'发送附件',ok:'确认发送'}))return;
   send.disabled=true;
+  const temps=ids.map(target=>{
+   const key='tmp_'+uid();
+   pendingMsgs.set(key,{id:key,source:id,target,user:message,sender:room(id)?.name||id,name:room(target)?.name||target,timestamp:Date.now(),status:'排队中',inFlight:true});
+   return key
+  });
+  history();
   const results=await Promise.allSettled(ids.map(target=>api('queue',{...route(target),message,files,kind:kind.value,reset,criterion})));
+  temps.forEach((tmpKey,i)=>{
+   pendingMsgs.delete(tmpKey);
+   if(results[i].status==='fulfilled'&&results[i].value?.id){
+    const qid=results[i].value.id;
+    pendingMsgs.set(qid,{task_id:qid,source:id,target:ids[i],user:message,sender:room(id)?.name||id,name:room(ids[i])?.name||ids[i],timestamp:Date.now(),status:'排队中',inFlight:true})
+   }
+  });
   const failed=ids.filter((v,i)=>results[i].status==='rejected');
   if(failed.length){chosen=new Set(failed);fail(results.find(r=>r.status==='rejected').reason)}
   else{input.value='';files=[];contents();reset=false;act('ctx').textContent='上下文';kind.value='normal'}
@@ -405,12 +479,16 @@ function openPanel(id){
  };
  input.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();send.click()}};
  const applyDraft=draft=>{
+  if(readonly)return;
   if(draft.target&&room(draft.target)&&usable(room(draft.target))&&relationAllowed(id,draft.target,'send'))chosen=new Set([draft.target]);
   if(draft.criterion)criterion=String(draft.criterion).slice(0,2000);
   if(draft.message)input.value=String(draft.message).slice(0,24000);
   refresh();input.focus()
  };
- windows.set(id,{node,refresh,history,input,raise,applyDraft,watch:j=>chosen.has(j.target)&&j.source===id});refresh();input.focus()
+ const watch=readonly
+  ?(j=>j.source===id||j.target===id||j.active===id||(j.active_rooms||[]).includes(id))
+  :(j=>chosen.has(j.target)&&j.source===id);
+ windows.set(id,{node,refresh,history,input,raise,applyDraft,watch});refresh();if(!readonly)input.focus()
 }
 
 function paintJobs(){
@@ -431,19 +509,21 @@ function paintJobs(){
   }))
  })
 }
-let polling=false,jobView=false,approvalKey='';
+let polling=false,polledOnce=false,jobView=false,approvalKey='';
 const deferred=new Set();
 async function poll(){
  if(polling||!board)return;polling=true;
  try{
   const prev=new Map(jobs.map(j=>[j.id,j]));jobs=await api('jobs');
-  const fresh=jobs.filter(j=>j.done&&prev.get(j.id)?.rev!==j.rev&&(!j.finished||prev.has(j.id)));
+  const fresh=jobs.filter(j=>j.done&&prev.get(j.id)?.rev!==j.rev&&(!j.finished||prev.has(j.id)||polledOnce));
+  const changed=jobs.filter(j=>!prev.has(j.id)||prev.get(j.id).rev!==j.rev||prev.get(j.id).status!==j.status);
   for(const w of windows.values()){
-   if(fresh.length&&!w.node.hidden)w.history();
+   if((fresh.length||changed.some(j=>w.watch(j)))&&!w.node.hidden)w.history();
    let out=w.node.querySelector('.preview');
    if(!out){out=el('div','','preview');w.node.querySelector('.compose').before(out)}
    out.textContent=jobs.filter(j=>w.watch(j)&&!j.done).map(j=>j.preview||j.status).join(' · ')
   }
+  polledOnce=true;
   for(const j of fresh)if(j.error||j.confirmation)notify((room(j.target)?.name||'任务')+' · '+(j.error||'等待确认'));
   const pending=jobs.find(j=>j.approval&&!deferred.has(j.approval.id));
   if(!pending&&$('approval').open)$('approval').close();

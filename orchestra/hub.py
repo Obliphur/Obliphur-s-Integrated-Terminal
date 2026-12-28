@@ -419,6 +419,7 @@ class Hub:
                 bound = {r.get(k) for cid in self.index for r in board.load(self.desk(cid).folder)["rooms"] for k in ("profile","backup")}
                 return catalog.modify(req,bound)
             if op=="queue":
+                require(req.get("source")=="main","只能从主房间发起消息，其他房间仅可查看对话")
                 return self.start(desk,req)
             if op=="jobs":
                 return [dict(self.jobs[k].state if k in self.jobs else v) for k,v in desk.states.items()]
@@ -530,6 +531,90 @@ class Hub:
                     return db.execute('SELECT count(*) FROM inbox WHERE seen=0').fetchone()[0]
             if op=='inbox':
                 return desk.tasks.inbox(req.get('mark'))
+            if op=="room_dialog":
+                g = board.load(desk.folder)
+                room_map = {r["id"]: r["name"] for r in g["rooms"]}
+                view_id = str(req.get("room") or "")
+                require(view_id in room_map, "房间不存在")
+                raw_peers = req.get("peers")
+                if isinstance(raw_peers, list) and raw_peers:
+                    peers_set = {str(x) for x in raw_peers if str(x) in room_map and str(x) != view_id}
+                else:
+                    peers_set = {b if a == view_id else a for a, b in g["edges"] if view_id in (a, b)}
+                if not peers_set:
+                    return {"rows": []}
+                rows = []
+                seen_keys = set()
+                with desk.lock:
+                    for path in desk.folder.glob("*.json"):
+                        stem = path.stem
+                        if len(stem) != 24 or not all(c in "0123456789abcdef" for c in stem):
+                            continue
+                        try:
+                            c = desk.load(stem)
+                            hist = c.get("history")
+                            if not isinstance(hist, list):
+                                continue
+                        except Exception:
+                            continue
+                        for t in hist:
+                            src = t.get("source") or c.get("source") or ""
+                            dst = t.get("target") or c.get("target") or ""
+                            if {src, dst} == {view_id, next((q for q in (src, dst) if q != view_id), "")} and (
+                                    (src == view_id and dst in peers_set) or (dst == view_id and src in peers_set)):
+                                item = dict(t)
+                                item["source"] = src
+                                item["target"] = dst
+                                item["sender"] = t.get("sender") or room_map.get(src, src)
+                                item["name"] = room_map.get(dst, c.get("room_name", dst))
+                                rows.append(item)
+                                tid = str(t.get("task_id") or "")
+                                if tid:
+                                    seen_keys.add((tid, src, dst, str(t.get("user") or "").strip()))
+                # 补充尚未落盘的活跃/待处理/失败任务节点
+                trees = []
+                seen_tids = set()
+                for j in self.jobs.values():
+                    if j.desk is desk and not j.finished:
+                        trees.append(j.t)
+                        seen_tids.add(j.id)
+                for tid, st in desk.states.items():
+                    if tid in seen_tids:
+                        continue
+                    try:
+                        if not st.get("finished"):
+                            trees.append(desk.tasks.load(tid))
+                    except Exception:
+                        continue
+                for tr in trees:
+                    tid = tr.get("id", "")
+                    base_ts = float(tr.get("created") or time.time()) * 1000
+                    for idx, nd in enumerate(tr.get("nodes", [])):
+                        src = nd.get("source", "")
+                        dst = nd.get("target", "")
+                        if not ((src == view_id and dst in peers_set) or (dst == view_id and src in peers_set)):
+                            continue
+                        msg = str(nd.get("message") or "").strip()
+                        if not msg or (tid, src, dst, msg) in seen_keys:
+                            continue
+                        seen_keys.add((tid, src, dst, msg))
+                        state = nd.get("state", "")
+                        is_cur = tr.get("current") == nd.get("id")
+                        done_out = nd.get("output", "") if state in ("已完成", "已接收") else ""
+                        ans = tr.get("question", "") if (is_cur and tr.get("question")) else ""
+                        appr = (tr.get("approval") or {}).get("title", "") if (is_cur and tr.get("approval")) else ""
+                        err = tr.get("error", "") if (is_cur and state in ("失败", "已中断", "超时")) else nd.get("error", "")
+                        rows.append(dict(
+                            task_id=tid, source=src, target=dst,
+                            sender=room_map.get(src, src), name=room_map.get(dst, dst),
+                            user=msg, answer=ans, approval=appr, error=err,
+                            result=done_out, status=state,
+                            confirmation=bool(ans),
+                            inFlight=state in ("待处理", "排队中", "执行中"),
+                            timestamp=base_ts + idx,
+                        ))
+                rows.sort(key=lambda r: float(r.get("timestamp") or 0))
+                return {"rows": rows[-200:]}
             if op=="activity":
                 require(any(r["id"]==req["target"] for r in board.load(desk.folder)["rooms"]), "房间不存在")
                 logs=[]

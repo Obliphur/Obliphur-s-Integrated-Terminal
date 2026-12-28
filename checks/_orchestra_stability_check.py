@@ -280,6 +280,86 @@ def check_runtime_mechanisms(root):
         hub.close()
 
 
+def check_dialog_links_and_archive(root):
+    from orchestra.runtime import Job
+    desk = Desk(root)
+    hub = Hub(desk)
+    try:
+        g = board.initial()
+        g["profiles"].append(dict(id="mock", provider="codex", name="模拟", model="", instruction=""))
+        g["rooms"][1].update(name="主管", profile="mock", delegate=False)
+        g["rooms"][2].update(name="员工甲", profile="mock")
+        g["rooms"].append(dict(id="three", name="员工乙", x=300, y=180, profile="mock", agent=False, memory="", color="blue"))
+        g["edges"] = [["main", "one"], ["one", "two"], ["one", "three"]]
+        g = hub.request(dict(op="save_board", board=g))
+
+        # 1. 非主房间不得通过 op="queue" 代发任务
+        try:
+            hub.request(dict(op="queue", source="one", target="two", message="代发", revision=g["revision"]))
+            raise AssertionError("应拒绝非主房间代发任务")
+        except ValueError:
+            pass
+
+        # 2. 未勾选 delegate 时，_refresh_links 仍应暴露已授权 send/notice 的连接与 send_message/dispatch_parallel
+        job = Job(desk, dict(source="main", target="one", message="检查连接", revision=g["revision"]), g)
+        connected, grants, tools = job._refresh_links("one", job.t["nodes"][0], g["rooms"][1])
+        assert set(connected.keys()) == {"员工甲", "员工乙"}, connected
+        assert "send" in grants["员工甲"] and "notice" in grants["员工甲"], grants
+        assert "send_message" in tools and "dispatch_parallel" in tools and "request_task" not in tools, tools
+        hint = protocol.prompt(dict(policy="silent", tools=tools, info=dict(connections=list(grants)), notes=""))
+        assert "notify_user" in hint and "ask_user" in hint
+
+        # 3. 省略 action 的 dispatch_parallel 自动走已授权的 send，显式传未授权 action="delegate" 仍拦截
+        def fake_links(chat, msg, folder, ctx):
+            if chat["room_name"] == "主管":
+                if "收到甲" in msg or "收到乙" in msg:
+                    return json.dumps(dict(result="汇总完成")), "s", "mock"
+                if "越权并行" in msg:
+                    return json.dumps(tool("dispatch_parallel", items=[
+                        dict(target="员工甲", message="越权1", action="delegate"),
+                        dict(target="员工乙", message="越权2", action="delegate"),
+                    ])), "s", "mock"
+                return json.dumps(tool("dispatch_parallel", items=[
+                    dict(target="员工甲", message="发数字A"),
+                    dict(target="员工乙", message="发数字B"),
+                ])), "s", "mock"
+            return json.dumps(dict(result="收到甲" if chat["room_name"] == "员工甲" else "收到乙")), "s", "mock"
+
+        with patch("orchestra.runtime.turn", side_effect=fake_links):
+            tid = hub.request(dict(op="queue", source="main", target="one", message="并发通知", revision=g["revision"]))["id"]
+            wait_task(hub, tid, "已完成")
+            # 验证双向只读视图：主管视角含 main->主管 与 主管->员工甲，带 source/target
+            dlg_pm = hub.request(dict(op="room_dialog", room="one", peers=["main", "two"]))["rows"]
+            assert any(r["source"] == "main" and r["target"] == "one" for r in dlg_pm), dlg_pm
+            assert any(r["source"] == "one" and r["target"] == "two" for r in dlg_pm), dlg_pm
+            dlg_emp = hub.request(dict(op="room_dialog", room="two", peers=["one"]))["rows"]
+            assert any(r["source"] == "one" and r["target"] == "two" for r in dlg_emp), dlg_emp
+            # 显式传未授权 delegate 仍被拦截
+            bad_tid = hub.request(dict(op="queue", source="main", target="one", message="越权并行", revision=g["revision"]))["id"]
+            bad_j = wait_task(hub, bad_tid, "失败")
+            assert "未授权" in bad_j["error"], bad_j
+
+        # 4. 历史列表容错：忽略非 24 位 hex json 与损坏 json
+        (desk.folder / "misc.json").write_text("{bad", "utf-8")
+        (desk.folder / ("a" * 24 + ".json")).write_text("not-json", "utf-8")
+        lst = hub.request(dict(op="list"))
+        assert lst["rows"] and all(len(r["id"]) == 24 for r in lst["rows"]), lst
+
+        # 5. 前端契约静态校验
+        css = (ROOT / "orchestra" / "board.css").read_text("utf-8")
+        bjs = (ROOT / "orchestra" / "board.js").read_text("utf-8")
+        sjs = (ROOT / "orchestra" / "studio.js").read_text("utf-8")
+        assert "#threads button" not in css, "board.css 仍包含覆盖删除按钮的 #threads button"
+        assert ".peer{" in css and ".roTag{" in css and "#threads .archiveDel{" in css
+        assert "const rawQ=$('archiveSearch')?.value||''" in bjs
+        assert "opts.viewer" in bjs or "const viewer=opts.viewer" in bjs
+        assert "const readonly=id!=='main'" in sjs and "room_dialog" in sjs
+        assert "polledOnce" in sjs and "pendingMsgs" in sjs
+        print("Stability: links, readonly room_dialog, archive resilience & bubbles OK")
+    finally:
+        hub.close()
+
+
 def check_js_syntax():
     import re
     for name in ("board.js", "areas.js", "studio.js"):
@@ -300,6 +380,7 @@ if __name__ == "__main__":
     try:
         check_no_console_and_protocol()
         check_runtime_mechanisms(root / "run")
+        check_dialog_links_and_archive(root / "ui_fix")
         check_js_syntax()
         print("Orchestra stability OK")
     finally:

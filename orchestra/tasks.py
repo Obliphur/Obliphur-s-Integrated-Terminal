@@ -58,7 +58,7 @@ def public(tree):
         active_rooms = [n['target']]
     return dict(id=tree['id'], rev=tree['rev'], target=first['target'], source=first['source'], active=n['target'],
                 active_rooms=active_rooms, resume_at=tree.get('resume_at', 0),
-                status=tree['status'], task=tree['task'], title=first['message'][:100], events=tree['events'][-50:],
+                status=tree['status'], task=tree['task'], title=first['message'][:100], message=first['message'][:4000], created=tree['created'], events=tree['events'][-50:],
                 error=tree['error'], confirmation=bool(tree['question']), question=tree['question'],
                 approval=tree.get('approval'), calls=tree['calls'], runs=tree['runs'], limit=tree['limit'],
                 # done 仅表示当次运行已退出；finished 表示任务已终结。

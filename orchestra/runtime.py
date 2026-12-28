@@ -709,7 +709,7 @@ class Job:
                      if r not in ('main', target) and (self.rooms[r]['profile'] or self.rooms[r].get('portal')) and self.rooms[r].get('accept', True)}
         grants = {name: [a for a in SHARE.values() if relations.allowed(self.graph, target, r, a)]
                   for name, r in connected.items()}
-        if not room.get('delegate') or self.t['scheduled']:
+        if self.t['scheduled']:
             grants = {}
         grants = {k: v for k, v in grants.items() if v}
         tools = workspace.tools(room, grants, action=n.get('action', ''))
@@ -951,7 +951,12 @@ class Job:
                         require(isinstance(item, dict), '并行子任务项格式无效')
                         tname = str(item.get('target', '')).strip()
                         msg = str(item.get('message', '')).strip()
-                        action = str(item.get('action', 'delegate') or 'delegate').strip()
+                        raw_action = item.get('action')
+                        if raw_action is None or str(raw_action).strip() == '':
+                            t_grants = grants.get(tname, [])
+                            action = 'delegate' if 'delegate' in t_grants else ('send' if 'send' in t_grants else 'delegate')
+                        else:
+                            action = str(raw_action).strip()
                         require(action in SHARE.values(), '并行子任务动作无效')
                         dest = connected.get(tname)
                         if not (dest and action in grants.get(tname, []) and 0 < len(msg) <= 24000):

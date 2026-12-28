@@ -142,9 +142,18 @@ class Desk:
             if op == "list":
                 rows = []
                 for path in sorted(self.folder.glob("*.json"), key=lambda p: -p.stat().st_mtime):
-                    chat = self.load(path.stem)
-                    rows.append({"id": path.stem, "room": chat.get("room_name", ""), "title": chat["history"][0]["user"][:32]
-                                 if chat["history"] else "新对话", "provider": chat["provider"]})
+                    stem = path.stem
+                    if len(stem) != 24 or not all(c in "0123456789abcdef" for c in stem):
+                        continue
+                    try:
+                        chat = self.load(stem)
+                        hist = chat.get("history") if isinstance(chat, dict) else None
+                        if not isinstance(hist, list):
+                            continue
+                    except Exception:
+                        continue
+                    rows.append({"id": stem, "room": chat.get("room_name", ""), "title": hist[0]["user"][:32]
+                                 if hist else "新对话", "provider": chat.get("provider", ""), "count": len(hist)})
                 return {"rows": rows, "available": self.available}
             if op == "get":
                 return self.load(key)
