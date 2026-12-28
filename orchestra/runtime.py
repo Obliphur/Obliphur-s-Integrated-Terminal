@@ -232,7 +232,7 @@ class Job:
             self.t.pop('resume_at', None)
             self.log(n['state'])
             ev = self.event(n['target'], 'completed', f"任务{n['state']}：{n['output'][:120]}", self.id)
-            self.save(end=True, mail=('成果', n['output']) if n['output'] and not n.get('submitted') else None,
+            self.save(end=True, mail=('成果', n['output'], n['target']) if n['output'] and not n.get('submitted') else None,
                       timeline=[ev])
             return True
         parent = self._node(n['parent'])
@@ -921,7 +921,7 @@ class Job:
                     n.pop('pending', None)
                 if name == 'notify_user':
                     self.record(n, response, '已通知用户')
-                    self.save(mail=('通知', text), timeline=[self.event(target, 'notified', text[:120], n['id'])])
+                    self.save(mail=('通知', text, target), timeline=[self.event(target, 'notified', text[:120], n['id'])])
                     continue
                 if name == 'submit_final_result':
                     aid = str(args.get('artifact_id', '') or '').strip()
@@ -931,7 +931,7 @@ class Job:
                         tl.append(self.event(target, 'artifact_delivered', f"交付成果：{art['name']} v{art['version']}", aid))
                     with self.tree_lock:
                         n['submitted'] = True
-                    self.save(mail=('成果', text), timeline=tl or None)
+                    self.save(mail=('成果', text, target), timeline=tl or None)
                 return {'result' if name.startswith('submit') else 'confirm': text}, name
             if name == 'dispatch_parallel':
                 try:

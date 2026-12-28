@@ -168,8 +168,12 @@ class Store:
             if clear:
                 db.execute("UPDATE inbox SET seen=1 WHERE task=? AND kind IN ('待确认','等待授权','失败','已中断')",(ident,))
             if mail:
-                kind, message = mail
-                db.execute('INSERT INTO inbox VALUES(?,?,?,?,?,?,0)',(uid(),ident,current(tree)['target'],kind,message[:24000],now))
+                if len(mail) == 3:
+                    kind, message, mail_room = mail
+                else:
+                    kind, message = mail
+                    mail_room = current(tree)['target']
+                db.execute('INSERT INTO inbox VALUES(?,?,?,?,?,?,0)',(uid(),ident,mail_room,kind,message[:24000],now))
             if timeline:
                 for item in timeline:
                     room_id, actor, kind, summary, ref = item

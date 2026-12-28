@@ -339,13 +339,68 @@ def check_dialog_links_and_archive(root):
             bad_j = wait_task(hub, bad_tid, "失败")
             assert "未授权" in bad_j["error"], bad_j
 
-        # 4. 历史列表容错：忽略非 24 位 hex json 与损坏 json
+        # 4. 历史列表与运行记录容错：忽略非 24 位 hex json 与损坏 json
         (desk.folder / "misc.json").write_text("{bad", "utf-8")
         (desk.folder / ("a" * 24 + ".json")).write_text("not-json", "utf-8")
         lst = hub.request(dict(op="list"))
         assert lst["rows"] and all(len(r["id"]) == 24 for r in lst["rows"]), lst
+        act = hub.request(dict(op="activity", target="one"))
+        assert isinstance(act, list) and act, act
 
-        # 5. 前端契约静态校验
+        # 5. 空会话通道调用 op="context" 不抛 FileNotFoundError（新建无历史的直连通道）
+        empty_g = json.loads(json.dumps(g))
+        empty_g["rooms"].append(dict(id="four", name="空闲室", x=450, y=180, profile="mock", agent=False, memory="", color="slate"))
+        empty_g["edges"].append(["main", "four"])
+        g = hub.request(dict(op="save_board", board=empty_g))
+        empty_res = hub.request(dict(op="context", source="main", target="four", revision=g["revision"], summary=""))
+        assert empty_res == {}
+        seed_res = hub.request(dict(op="context", source="main", target="four", revision=g["revision"], summary="预置摘要"))
+        assert seed_res == {}
+
+        # 6. 并行子任务 notify_user 收件箱精确归属员工房间 ID
+        def fake_notify(chat, msg, folder, ctx):
+            if chat["room_name"] == "主管":
+                if "甲完毕" in msg or "乙完毕" in msg:
+                    return json.dumps(dict(result="全员完成")), "s", "mock"
+                return json.dumps(tool("dispatch_parallel", items=[
+                    dict(target="员工甲", message="报数通知A"),
+                    dict(target="员工乙", message="报数通知B"),
+                ])), "s", "mock"
+            if chat["room_name"] == "员工甲" and "已通知用户" not in msg:
+                return json.dumps(tool("notify_user", message="来自员工甲的直达消息")), "s", "mock"
+            return json.dumps(dict(result="甲完毕" if chat["room_name"] == "员工甲" else "乙完毕")), "s", "mock"
+
+        with patch("orchestra.runtime.turn", side_effect=fake_notify):
+            ntid = hub.request(dict(op="queue", source="main", target="one", message="测试通知归属", revision=g["revision"]))["id"]
+            wait_task(hub, ntid, "已完成")
+        mails = [m for m in hub.request(dict(op="inbox")) if m["message"] == "来自员工甲的直达消息"]
+        assert len(mails) == 1 and mails[0]["room"] == "two", mails
+
+        # 7. 删除已拼接画布时若对端画布有运行中任务须被拦截
+        cid_b = hub.request(dict(op="new_canvas", name="副画布校验", graph=board.initial()))["id"]
+        hub.request(dict(op="link_canvas", canvas="default", peer=cid_b))
+        import threading
+        gate = threading.Event()
+        def hold_turn(*a, **kw):
+            gate.wait(5)
+            return json.dumps(dict(result="结束")), "s", "mock"
+        gd = hub.request(dict(op="board", canvas="default"))["board"]
+        try:
+            with patch("orchestra.runtime.turn", side_effect=hold_turn):
+                htid = hub.request(dict(op="queue", canvas="default", source="main", target="one", message="占用", revision=gd["revision"]))["id"]
+                time.sleep(0.15)
+                try:
+                    hub.request(dict(op="delete_canvas", canvas=cid_b))
+                    raise AssertionError("对端画布运行中应禁止删除已拼接画布")
+                except ValueError as exc:
+                    assert "运行中" in str(exc), exc
+                gate.set()
+                wait_task(hub, htid, "已完成")
+        finally:
+            gate.set()
+        hub.request(dict(op="delete_canvas", canvas=cid_b))
+
+        # 8. 前端契约静态校验
         css = (ROOT / "orchestra" / "board.css").read_text("utf-8")
         bjs = (ROOT / "orchestra" / "board.js").read_text("utf-8")
         sjs = (ROOT / "orchestra" / "studio.js").read_text("utf-8")
@@ -355,7 +410,8 @@ def check_dialog_links_and_archive(root):
         assert "opts.viewer" in bjs or "const viewer=opts.viewer" in bjs
         assert "const readonly=id!=='main'" in sjs and "room_dialog" in sjs
         assert "polledOnce" in sjs and "pendingMsgs" in sjs
-        print("Stability: links, readonly room_dialog, archive resilience & bubbles OK")
+        assert "?.provider!=='demo'" in sjs and "!r.portal" in sjs and "w.readonly" in sjs
+        print("Stability: links, readonly room_dialog, archive resilience, inbox & bubbles OK")
     finally:
         hub.close()
 

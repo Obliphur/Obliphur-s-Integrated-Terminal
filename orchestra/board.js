@@ -23,7 +23,7 @@ const undo=[],redo=[],selection=new Set();
 const profiles=()=>[...catalog.rows,...board.profiles];
 const room=id=>board.rooms.find(r=>r.id===id), profile=id=>profiles().find(p=>p.id===id);
 const uid=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('');
-const neighbors=id=>board.edges.filter(e=>e.includes(id)).map(e=>room(e.find(k=>k!==id)));
+const neighbors=id=>board.edges.filter(e=>e.includes(id)).map(e=>room(e.find(k=>k!==id))).filter(Boolean);
 const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
 function el(tag,text,cls=''){
  const n=document.createElement(tag);n.textContent=text;n.className=cls;return n
@@ -391,7 +391,12 @@ function bind(id,value){commit(g=>g.rooms.find(r=>r.id===id).profile=value)}
 
 function bindings(value){
  $('binding').replaceChildren(new Option('未配置',''),...profiles().map(p=>new Option(p.name,p.id)));
- $('binding').value=profile(value)?value:''
+ $('binding').value=profile(value)?value:'';
+ if($('backup')){
+  const cur=$('backup').value;
+  $('backup').replaceChildren(new Option('不使用',''),...profiles().map(p=>new Option(p.name,p.id)));
+  $('backup').value=profile(cur)?cur:''
+ }
 }
 function properties(r){
  editing=r.id;$('roomName').value=r.name;bindings(r.profile);

@@ -332,9 +332,19 @@ class Hub:
             if op=='delete_canvas':
                 require(key != 'default', '主画布不能删除')
                 require(not desk.busy and not any(j.desk is desk and not j.finished for j in self.jobs.values()), '当前画布有运行中任务，不能删除')
+                require(not any(c == key for c, _ in self.memory_running), '当前画布正在整理记忆，请稍后再删除')
+                peers_with_portal = []
                 for cid in list(self.index):
-                    if cid != key:
-                        self._remove_portal(self.desk(cid), key)
+                    if cid == key:
+                        continue
+                    pd = self.desk(cid)
+                    pg = board.load(pd.folder)
+                    if any(r.get('portal') == key for r in pg['rooms']):
+                        require(not pd.busy and not any(j.desk is pd and not j.finished for j in self.jobs.values()),
+                                f'对端画布「{self.index[cid]}」有运行中任务，请稍后再删除')
+                        peers_with_portal.append(pd)
+                for pd in peers_with_portal:
+                    self._remove_portal(pd, key)
                 self.timers = [s for s in self.timers if s['canvas'] != key]
                 self.store('timers', self.timers)
                 del self.index[key]
@@ -576,7 +586,8 @@ class Hub:
                 seen_tids = set()
                 for j in self.jobs.values():
                     if j.desk is desk and not j.finished:
-                        trees.append(j.t)
+                        with j.tree_lock:
+                            trees.append(json.loads(json.dumps(j.t, ensure_ascii=False)))
                         seen_tids.add(j.id)
                 for tid, st in desk.states.items():
                     if tid in seen_tids:
@@ -620,21 +631,37 @@ class Hub:
                 logs=[]
                 with desk.lock:
                     for path in desk.folder.glob("*.json"):
-                        c=desk.load(path.stem)
-                        for t in c["history"]:
+                        stem = path.stem
+                        if len(stem) != 24 or not all(ch in "0123456789abcdef" for ch in stem):
+                            continue
+                        try:
+                            c = desk.load(stem)
+                            hist = c.get("history")
+                            if not isinstance(hist, list):
+                                continue
+                        except Exception:
+                            continue
+                        for t in hist:
                             if req["target"] in (t.get("source", c.get("source")), t.get("target", c.get("target"))):
                                 logs.append(dict(t,name=c.get("room_name","")))
                 return sorted(logs,key=lambda t:t.get("timestamp",0))[-150:]
             if op=="context":
                 route = board.route(board.load(desk.folder),req,catalog)
+                summary = str(req.get("summary") or "")[:8000]
                 with desk.lock:
                     require(route["id"] not in desk.busy,"正在运行")
-                    c = desk.load(route["id"])
-                    c.pop("sid",None)
-                    c.pop("store",None)
-                    c["cut"] = len(c["history"])
-                    c["summary"] = req["summary"][:8000]
-                    desk.save(c)
+                    path = desk.folder / (route["id"] + ".json")
+                    if path.exists():
+                        c = desk.load(route["id"])
+                        c.pop("sid",None)
+                        c.pop("store",None)
+                        c["cut"] = len(c["history"])
+                        c["summary"] = summary
+                        desk.save(c)
+                    elif summary.strip():
+                        c = dict(id=route["id"], history=[], cut=0, summary=summary)
+                        c.update(route)
+                        desk.save(c)
                 return {}
             if op=="timers":
                 return [s for s in self.timers if s["canvas"]==key]
