@@ -622,7 +622,7 @@ def open_task_model_settings(_parent, cfg: "ai_assist.AIConfig", role: str, titl
     """选择聊天主模型或某项任务使用的 AI 配置。"""
     options = list(cfg.configs())
     if role != "main":
-        options = [{"id": "", "name": tr("跟随聊天模型")}] + options
+        options = [{"id": "", "name": tr("跟随默认模型")}] + options
     selected_id = cfg.config_for("") if role == "main" else cfg.task_assign.get(role, "")
     vals = web_modal.run_form_modal(
         title=tr(title),

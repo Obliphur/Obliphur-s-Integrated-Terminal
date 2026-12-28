@@ -7,7 +7,7 @@ from .web_comm_ops import CommWebOps
 
 
 _MODELS = (
-    ("main", "聊天模型（主模型）"), ("ocr", "识字模型"), ("review", "评判模型"),
+    ("main", "默认模型"), ("ocr", "识字模型"), ("review", "评判模型"),
     ("memory", "记忆整理模型"), ("image", "生图模型（小屋记录）"),
 )
 _ROOM_NUMBERS = (
@@ -95,7 +95,7 @@ class _Page(CommWebOps):
             self._section(f"更多模型（{len(following)}）")
             self.cards[-1]["collapsible"] = True
             for role, title, short in following:
-                self._label(short, "跟随主模型")
+                self._label(short, "跟随默认模型")
                 self._button(f"models.{role}", "单独配置", partial(self._pick_task_model, role, title))
 
     def _show_restore(self, current):

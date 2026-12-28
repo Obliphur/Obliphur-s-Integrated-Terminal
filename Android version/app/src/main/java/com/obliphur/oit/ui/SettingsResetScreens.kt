@@ -113,7 +113,7 @@ private fun settingIndex(theme: String, setup: Boolean, sync: Boolean) = buildLi
     add(SettingHit("extra", "music", "音乐引擎"))
     add(SettingHit("extra", "obsidian", "Obsidian"))
     add(SettingHit("models", "api", "新增/修改 AI 配置"))
-    add(SettingHit("models", "main", "聊天模型（主模型）"))
+    add(SettingHit("models", "main", "默认模型"))
     add(SettingHit("models", "ocr", "识字模型"))
     add(SettingHit("models", "review", "评判模型"))
     add(SettingHit("models", "memory", "记忆整理模型"))
@@ -287,7 +287,7 @@ fun SettingsScreen(tab: String, setTab: (String) -> Unit, act: MainActivity) {
             val modelCfg = remember(modelRevision, comm.aiRevision) { comm.aiConfig() }
             if (aiSettings) AiSettingsDialog { aiSettings = false; comm.bumpAiRevision(); modelRevision++ }
             val allRoles = listOf(
-                "main" to "主模型",
+                "main" to "默认模型",
                 "ocr" to "识字",
                 "review" to "评判",
                 "memory" to "记忆整理",
@@ -452,7 +452,7 @@ private fun ModelAssignmentItem(role: String, title: String, cfg: com.obliphur.o
     val ids = if (role == "main") cfg.order else listOf("") + cfg.order
     var selected by remember(revision, aiRev, role) { mutableStateOf(if (role == "main") cfg.provider else cfg.taskAssign[role].orEmpty()) }
     var open by remember { mutableStateOf(false) }
-    val label = if (selected.isEmpty()) tr("跟随主模型") else
+    val label = if (selected.isEmpty()) tr("跟随默认模型") else
         "${cfg.configName(selected)} · ${cfg.profile(selected).model.ifEmpty { "—" }}"
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -463,7 +463,7 @@ private fun ModelAssignmentItem(role: String, title: String, cfg: com.obliphur.o
             PlainButton(tr("修改")) { open = true }
             DropdownMenu(open, { open = false }) {
                 for (id in ids) {
-                    val name = if (id.isEmpty()) tr("跟随主模型") else cfg.configName(id)
+                    val name = if (id.isEmpty()) tr("跟随默认模型") else cfg.configName(id)
                     DropdownMenuItem(text = { Text(name, color = o.text) }, onClick = {
                         selected = id
                         if (role == "main") {
