@@ -5265,6 +5265,15 @@ def auto_step_plan(store: RoomStore, room_id: str, busy_ids: set[str],
     return "system", aid, rid
 
 
+def summon_names(aid, name_map):
+    title = str(name_map.get(aid) or '').strip()
+    names = [os.path.splitext(aid)[0]]
+    if title:
+        names.extend([title, title.split()[0]])
+        names.extend(part.strip(' \t（）()【】[]') for part in re.split(r'[（(·/／]| - ', title))
+    return {name.strip().casefold() for name in names if len(name.strip()) >= 2}
+
+
 def summon_targets(store: RoomStore, text: str, name_map: dict[str, str]) -> list[str]:
     """在用户的话里找出被叫到名字的实体（按出现先后排序）：标题、标题里的别名、文件名主干都算。"""
     raw = str(text or "")
@@ -5275,20 +5284,9 @@ def summon_targets(store: RoomStore, text: str, name_map: dict[str, str]) -> lis
     for aid in store.occupants:
         if aid == "user":
             continue
-        cands = []
-        title = str(name_map.get(aid) or "").strip()
-        if title:
-            cands.extend([title, title.split()[0]])
-            cands.extend(part.strip(" \t（）()【】[]") for part in re.split(r"[（(·/／]| - ", title))
-        stem = os.path.splitext(aid)[0]
-        if stem:
-            cands.append(stem)
         pos = 0
-        for cand in cands:
-            clean = str(cand or "").strip()
-            if len(clean) < 2:
-                continue
-            idx = low.find(clean.casefold())
+        for clean in summon_names(aid, name_map):
+            idx = low.find(clean)
             if idx >= 0 and (not pos or idx + 1 < pos):
                 pos = idx + 1
         if pos:

@@ -1970,6 +1970,112 @@ def check_local_plans():
         assert s.object_action(rid,'user',give,confirm=lambda *_:True)['code']=='ITEM_UNREACHABLE'
         assert plan(s,dict(room_id=rid,version=1,near_actor=a))['ok']
 
+def check_room_calls():
+    import math
+    from itertools import combinations
+    from comm.room_conversation import addressed
+    from comm.room_plans import LocalPlans, Task, geometry, Rejected
+    from comm.room_support import within_reach
+    from comm.room_world import snapshot
+    a,b,c = people = ('Claudia.txt','Gemina.txt','Charlotte.txt')
+    names = {a:'Claudia（克劳迪娅）',b:'Gemina',c:'Charlotte'}
+    rid = 'my_home'
+
+    def advance(stop):
+        for _ in range(170):
+            clock[0]+=.08
+            result = plans.tick()
+            assert not result['errors'],result
+            scene = snapshot(s,s.current_room())
+            assert not scene['issues']
+            for x,y in combinations(scene['actors'].values(),2):
+                assert math.dist(x['anchor'][:2],y['anchor'][:2])>=.08-1e-7
+            if stop():
+                return
+        raise AssertionError('人物未完成交谈站位')
+
+    for case in ('center','door','cross','opposite','move','same'):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = RoomStore(tmp)
+            s.sync_personas(list(names.items()))
+            for aid,label in zip(people,('门边','墙边','书架')):
+                s.occupants[aid],s.positions[aid] = rid,label
+            clock = [0.]
+            plans = LocalPlans(s,lambda:clock[0])
+            s.save()
+            if case in ('opposite','cross'):
+                # 两条已下发路径随后相交：后发者必须等候或移到侧边。
+                ids = {i['kind']:i['id'] for i in s.current_room()['layout']['items']}
+                endpoints = [((.24,.72),(.76,.72)),((.76,.72),(.24,.72)) if case=='opposite'
+                             else ((.50,.94),(.50,.46))]
+                for who,(start,end) in zip((a,b),endpoints):
+                    s.positions[who]='房间中央'
+                    s.actor_poses[who]=dict(xy=list(start),facing=[1,0],label='房间中央',room_id=rid)
+                    plans.tasks[who]=Task(who,rid,geometry(s.current_room()),ids['desk'],path=[end],last=start)
+                if case=='cross':
+                    s.actor_poses['user']=dict(xy=[.73,.54],facing=[1,0],label='房间中央',room_id=rid)
+                later=plans.tasks[b]
+                advance(lambda:all(t.phase=='contact' for t in plans.tasks.values()))
+                assert later.yields and all(math.dist(s.actor_poses[who]['xy'],p[1])<1e-6
+                                            for who,p in zip((a,b),endpoints))
+                continue
+            if case=='same':
+                fid=next(i['id'] for i in s.current_room()['layout']['items'] if i['kind']=='bed')
+                for who in (a,b):
+                    plans.begin(who,dict(action='walk',furniture_id=fid))
+                assert math.dist(plans.tasks[a].path[-1],plans.tasks[b].path[-1])>=.085
+                advance(lambda:not plans.tasks)
+                assert s.position_of(a)==s.position_of(b)=='床'
+                continue
+            if case=='door':
+                s.move_position('user','门边')
+                s.move_position(a,'房间中央')
+            page = object.__new__(RoomPage)
+            page.store,page._plans,page._visible = s,plans,True
+            page._actor_reply_queue,page._chain_cooldown = [],{}
+            page._actor_name,page._persona_names = lambda *_:'你',lambda:names
+            page.refresh,page._wake_plans,page._queue_actor_replies = MagicMock(),MagicMock(),MagicMock()
+            page._build_web_state = lambda:{}
+            page._var_volume = SimpleNamespace(get=lambda:'normal')
+            page.comm = MagicMock()
+            page._schedule_status_map = lambda *_:{a:'focus'}
+            call = dict(type='call_near',actor_id=a,room_id=rid,expected_revision=s.action_revision)
+            assert not page._handle_web_action(call)['ok'] and not plans.tasks
+            page._schedule_status_map = lambda *_:{}
+            assert not page._handle_web_action(dict(call,room_id='old'))['ok']
+            assert not page._handle_web_action(dict(call,expected_revision=-1))['ok']
+            assert addressed('克劳迪娅，过来一下！',[a],people,names)==([a],True)
+            assert addressed('Claudia 和 Gemina 过来',[a,b],people,names)==([a,b],True)
+            assert addressed('过来一下',[],[b],names)==([b],True)
+            for msg in ('过来一下','Claudia不要过来','她说Claudia过来一下','如果 Claudia 过来呢'):
+                assert not addressed(msg,summon_targets(s,msg,names),people,names)[0]
+            page._send_text('Claudia！')
+            assert list(plans.tasks)==[a] and plans.tasks[a].phase=='listen'
+            if case=='move':
+                page._send_text('过来一下')
+                assert list(plans.tasks)==[a] and plans.tasks[a].phase=='answer'
+                assert page._handle_web_action(dict(call,expected_revision=s.action_revision))['ok']
+                advance(lambda:plans.tasks[a].phase=='walk')
+                s.move_position('user','书架')
+            else:
+                page._send_text('大家都过来一下')
+                assert len(plans.tasks)==3
+            advance(lambda:all(t.phase=='chat' for t in plans.tasks.values()))
+            scene=snapshot(s,s.current_room())
+            user=scene['actors']['user']
+            for aid in plans.tasks:
+                p=scene['actors'][aid]
+                assert within_reach(s,aid,'user')
+                assert math.dist(p['anchor'][:2],user['anchor'][:2])>=.092
+                assert sum((v-u)*f for u,v,f in zip(p['anchor'],user['anchor'],p['facing']))>.09
+            assert RoomStore(tmp).actor_poses==s.actor_poses
+            clock[0]+=9
+            plans.tick(talking={a})
+            assert list(plans.tasks)==[a]
+            clock[0]+=9
+            assert plans.tick()['refresh'] and not plans.tasks
+
+
 def check_idle_reading():
     from comm.room_plans import LocalPlans, Rejected
     from comm.room_support import active, reserve, release
@@ -2043,7 +2149,8 @@ def check_idle_reading():
         assert _listen_turn(who,dict(anchor=[x,y]))==0
         assert _listen_turn(who,dict(anchor=[-y,x]))==1
         assert _listen_turn(who,dict(anchor=[y,-x]))==-1
-    for case in ('talk','closed','full','hide','focus','lights','resume','cancel','replace','changed'):
+    for case in ('talk','closed','full','hide','focus','lights','resume','cancel','replace','changed',
+                 'called','occupied','stop_call','no_path','lost_page'):
         with tempfile.TemporaryDirectory() as tmp, patch('comm.room_plans.phase_at',return_value='night'):
             s,plans,clock,ids,loc = setup(tmp)
             page = object.__new__(RoomPage)
@@ -2073,6 +2180,46 @@ def check_idle_reading():
                 advance(lambda:plans.tasks[a].reading.page==8)
                 page._advance_plans()
                 assert page.after.call_args.args[0]==1000
+                if case in ('called','occupied','stop_call','no_path','lost_page'):
+                    clock[0] = 12
+                    original = plans.tasks[a]
+                    plans.call_user(a,False)
+                    assert original.reading.remaining==33 and a in s.seats
+                    if case=='no_path':
+                        with patch('comm.room_plans.conversation_path',side_effect=Rejected('NO_PATH','不可达')):
+                            assert page._call_near(a,True,{})=='不可达'
+                        assert plans.tasks[a] is original and s.objects['text']['location']['open'] and a in s.seats
+                        continue
+                    plans.call_user(a,True)
+                    assert plans.tasks[a].phase=='answer' and a in s.seats
+                    advance(lambda:plans.tasks[a].phase=='stand_up')
+                    assert a in s.seats and not s.objects['text']['location'].get('open')
+                    advance(lambda:plans.tasks[a].phase=='chat')
+                    assert not s.seats and not active(s)
+                    if case=='stop_call':
+                        plans.cancel(a)
+                    elif case=='occupied':
+                        reserve(s,'user',rid,ids['chair'],'seat')
+                    clock[0]+=10
+                    result=plans.tick()
+                    if case in ('occupied','stop_call'):
+                        assert not plans.tasks and not s.seats and not result['errors']
+                        assert not s.objects['text']['location'].get('open')
+                        assert s.objects['text']['location']['holder']==a
+                        assert ('user' in active(s))==(case=='occupied')
+                        continue
+                    assert plans.tasks[a] is original and a in active(s)
+                    if case=='lost_page':
+                        assert s.object_action(rid,a,dict(action='read',item_id='text',page=5))['ok']
+                        advance(lambda:not plans.tasks)
+                        assert not active(s) and not s.seats and s.objects['text']['bookmarks'][a]==5
+                        continue
+                    advance(lambda:original.phase=='read' and not original.reading.reopening)
+                    assert original.reading.due==clock[0]+33 and s.seats[a]['furniture_id']==ids['chair']
+                    assert s.objects['text']['location']['open'] and s.objects['text']['bookmarks'][a]==8
+                    clock[0]+=33
+                    assert plans.tick()['refresh'] and s.objects['text']['bookmarks'][a]==9
+                    continue
                 if case in ('resume','cancel','replace','changed'):
                     rev = s.action_revision
                     clock[0] = 15
@@ -2655,6 +2802,7 @@ def main():
     check_room_camera()
     check_daily_appearance()
     check_local_plans()
+    check_room_calls()
     check_idle_reading()
     check_support_actions()
     check_floor_input()

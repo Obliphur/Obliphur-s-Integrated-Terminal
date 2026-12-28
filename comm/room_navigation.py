@@ -161,6 +161,14 @@ def approaches(item):
             yield ((l+r)/2 + u*((r-l)/2+gap) + v*d*(r-l),
                    (t+b)/2 + v*((b-t)/2+gap) + u*d*(b-t))
 
+    # 狭窄家具正面的第一排可能已被呼唤者占满。补充一臂内的侧向站位，
+    # 同样用于到达校验与读档，不能只给画面一个任意的家具标签。
+    if item['kind'] in ('door','wardrobe','desk','cabinet','bookshelf'):
+        for depth in (.12,.17,.21):
+            for side in (0,.045,-.045,.085,-.085,.145,-.145):
+                yield ((l+r)/2 + fx*((r-l)/2+depth) + fy*side,
+                       (t+b)/2 + fy*((b-t)/2+depth) - fx*side)
+
     if item['kind'] in ('window','board','wall'):
         for extra in (.09,.16,.22):
             for d in (0,.38,-.38):

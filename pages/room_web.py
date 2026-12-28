@@ -3252,6 +3252,13 @@ async function openActorModal(actorId, actorName) {
       });
       btns.appendChild(bMove);
     }
+    if(actorId!=="user" && viewMode==="iso"){
+      const call=document.createElement("button"),room_id=STATE.room.id,expected_revision=STATE.wardrobe.revision;
+      call.className="btn";call.textContent="叫到身边";
+      call.onclick=()=>{closeModal();doAction({type:"call_near",actor_id:actorId,room_id,expected_revision})};
+      btns.style.flexWrap="wrap";
+      btns.append(call);
+    }
     if(STATE.moving_actors?.includes(actorId)||info.reading_trips?.length){
       const read=document.createElement("button");
       const cancel=STATE.moving_actors?.includes(actorId), revision=STATE.wardrobe.revision;

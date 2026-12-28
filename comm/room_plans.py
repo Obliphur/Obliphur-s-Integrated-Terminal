@@ -4,7 +4,9 @@ import time
 from dataclasses import dataclass, field
 
 from .room_actions import Rejected
-from .room_navigation import approaches, route, segment, checkpoint
+from .room_conversation import Call, conversation_path, facing as toward
+from .room_support import exit_point
+from .room_navigation import approaches, free, route, segment, checkpoint
 from .room_objects import _find, _settings, menu, operations
 from .room_time import phase_at
 from .room_support import active, complete, geometry, release, reserve
@@ -56,6 +58,7 @@ class Reading:
     returning: bool = False
     resume_at: float = 0.
     remaining: float = 0.
+    reopening: bool = False
 
 
 @dataclass
@@ -73,6 +76,9 @@ class Task:
     wait: float = 0.
     last: tuple = ()
     reading: Reading | None = None
+    call: Call | None = None
+    yields: int = 0
+    detour: bool = False
 
 
 class LocalPlans:
@@ -127,6 +133,122 @@ class LocalPlans:
                                 s.last_user_interact.get(actor,0), 3 if schedule=='rest' else 6)
             return True
 
+    def _approach(self,t,scene,start):
+        user = scene['actors']['user']
+        reserved = [other.path[-1] for other in self.tasks.values()
+                    if other.actor!=t.actor and other.room==t.room and other.path]
+        t.fid,t.path = conversation_path(scene,t.actor,start,reserved)
+        t.detour = False
+        t.call.target = tuple(user['anchor'][:2])
+        t.call.label = user['position']
+
+    def call_user(self,actor,come):
+        """先校验目标和出口，不因不可达的呼唤合书或起身。调用方持房间锁。"""
+        s = self.store
+        rid = s.current_room_id()
+        old = self.tasks.get(actor)
+        if (actor=='user' or s.occupants.get(actor)!=rid or s.migration_report['conflicts']
+                or actor in s.reading_plans or s.pending_of(actor)):
+            raise Rejected('BUSY','人物不在这里或正忙')
+        if old and (old.room!=rid or old.layout!=geometry(s.current_room())):
+            raise Rejected('STALE_STATE','房间已变化，请重新选择')
+        if old and old.call and old.phase!='listen':
+            if come and old.phase=='chat':
+                scene = snapshot(s,s.current_room())
+                user = scene['actors']['user']
+                if user['position']!=old.call.label or math.dist(user['anchor'][:2],old.last)>.20:
+                    self._approach(old,scene,old.last)
+                    old.phase,old.call.redirects,old.retries='walk',0,0
+            old.call.until = self.clock()+8
+            return
+        reader = old if old and old.reading and old.phase=='read' and old.reading.page else None
+        if old and not reader and old.phase!='listen':
+            raise Rejected('BUSY','已有行动，请先停止')
+        if reader and reader.reading.reopening:
+            raise Rejected('BUSY','正在重新落座')
+        if reader:
+            loc = s.objects.get(reader.book,{}).get('location',{})
+            if loc.get('holder')!=actor or loc.get('state')!='in_hand':
+                raise Rejected('STALE_STATE','手中的书已变化')
+        if not come and reader:
+            self._read(reader,True)
+            return
+        scene = snapshot(s,s.current_room())
+        row = scene['actors'][actor]
+        if scene['issues'] or row['posture'] not in ('sit','stand','lean'):
+            raise Rejected('BUSY','当前姿势不适合回应')
+        c = Call(seat=(s.seats.get(actor) or {}).copy(),reader=reader,until=self.clock()+8,
+                 interaction=s.last_user_interact.get(actor,0))
+        t = Task(actor,rid,geometry(s.current_room()),'',phase='listen',call=c,
+                 last=tuple(row['anchor'][:2]))
+        if come:
+            if (actor in active(s) or actor in s.following or actor in s.following.values()
+                    or any(s.hand_state(actor,k) in ('holding','held','bound') for k in ('left','right'))):
+                raise Rejected('BUSY','当前无法独自行走')
+            if not c.seat and row['posture']!='stand':
+                raise Rejected('BUSY','请先确认座位')
+            start = exit_point(s,actor,c.seat)['xy'] if c.seat else t.last
+            self._approach(t,scene,start)
+            t.phase,t.wait = 'answer',.32
+            if reader:
+                self._read(reader,True)
+        self.tasks[actor] = t
+
+    def _called(self,t,scene,talking):
+        s,a,c = self.store,t.actor,t.call
+        user = scene['actors']['user']
+        now = self.clock()
+        if s.pending_of(a) or a in s.following or a in s.following.values():
+            return 'done'
+        if t.phase in ('listen','chat'):
+            interaction = s.last_user_interact.get(a,0)
+            if talking or interaction!=c.interaction:
+                c.until = now+8
+                c.interaction = interaction
+            if now<c.until and (t.phase=='listen' or math.dist(t.last,user['anchor'][:2])<=.22):
+                return None
+            if not c.reader or t.phase!='chat':
+                return 'done'
+            # 交谈期间不霸占旧座位；只在书、书签和座位仍适合时重新预占。
+            old = c.reader
+            if not reading_light(s,t.room) or a in active(s) or a in s.reading_plans:
+                return 'done'
+            try:
+                old.token = reserve(s,a,t.room,old.seat,old.reading.seat_slot)
+                old.phase,old.retries,old.wait = 'walk',0,0.
+                old.reading.reopening = True
+                old.reading.interaction = s.last_user_interact.get(a,0)
+                self._route(old,scene)
+            except Rejected:
+                if old.token:
+                    release(s,a,old.token)
+                return 'done'
+            self.tasks[a] = old
+            return 'refresh'
+        if t.phase in ('answer','stand_up'):
+            if (s.seats.get(a) or {})!=c.seat:
+                raise Rejected('STALE_STATE','原座位已变化')
+            start = exit_point(s,a,c.seat)['xy'] if c.seat else t.last
+            if (c.label!=user['position'] or math.dist(c.target,user['anchor'][:2])>.035
+                    or not free(scene,t.path[-1],a)):
+                self._approach(t,scene,start)
+            if c.reader and t.phase=='answer':
+                self._action(t,'close_book',item_id=c.reader.book)
+                t.phase,t.wait = 'stand_up',.3
+                return 'refresh'
+            if c.seat:
+                self._action(t,'stand')
+                t.last = tuple(s.actor_poses[a]['xy'])
+            t.phase,t.wait = 'walk',.12
+            return 'refresh'
+        if (c.label!=user['position'] or math.dist(c.target,user['anchor'][:2])>.035
+                or math.dist(t.path[-1],user['anchor'][:2])>.20):
+            if c.redirects>=3:
+                raise Rejected('NO_PATH','对方正在移动，已停步')
+            self._approach(t,scene,t.last)
+            c.redirects+=1
+        return 'step'
+
     def begin(self, actor, intent):
         s = self.store
         rid = s.current_room_id()
@@ -177,7 +299,11 @@ class LocalPlans:
     def _route(self,t,scene):
         pos = scene['actors'][t.actor]['anchor'][:2]
         t.last = tuple(pos)
+        reserved = [other.path[-1] for other in self.tasks.values()
+                    if other.actor!=t.actor and other.room==t.room and other.path]
         for p in approaches(scene['furniture'][t.fid]):
+            if any(math.dist(q,p)<.085 for q in reserved):
+                continue
             path = route(scene,pos,p,t.actor)
             if path:
                 t.path = path
@@ -200,6 +326,12 @@ class LocalPlans:
         if not r:
             self._action(t,'read',item_id=t.book,page=page)
             return 'done'
+        if r.reopening:
+            self._action(t,'read',item_id=t.book,page=r.page)
+            r.reopening = False
+            r.resume_at = 0.
+            r.due = self.clock()+r.remaining
+            return 'refresh'
         if r.page:
             if not obj['location'].get('open') or page!=r.page:
                 raise Rejected('STALE_STATE','手中的书或页码已变化')
@@ -247,6 +379,50 @@ class LocalPlans:
         self._action(t,'put',item_id=t.book,furniture_id=fid,slot_id=sid)
         return 'done'
 
+    def _yield_lane(self,t,scene,pos,heading,length):
+        """按计划先后让行。交叉者短暂停步，迎面者只选一次侧移点，不交换脚点。"""
+        if t.detour or not length:
+            return False
+        for aid,other in self.tasks.items():
+            if aid==t.actor:
+                break
+            if other.room!=t.room or other.phase!='walk' or not other.path or aid not in scene['actors']:
+                continue
+            xy = scene['actors'][aid]['anchor'][:2]
+            if math.dist(pos,xy)>.27:
+                continue
+            delta = [b-a for a,b in zip(xy,other.path[0])]
+            size = math.hypot(*delta)
+            if not size:
+                continue
+            u,v = (q/size for q in delta)
+            if u*heading[0]+v*heading[1]>.98:
+                continue
+            # 预测两个脚点未来约半秒的最小间隔，不对只是在附近经过的人让行。
+            def point(p,d,n,k):
+                return [x+y*min(n,.02*k) for x,y in zip(p,d)]
+            if all(math.dist(point(pos,heading,length,k),point(xy,(u,v),size,k))>=.09 for k in range(1,8)):
+                continue
+            t.yields += 1
+            if t.yields>12:
+                return False
+            dx,dy = pos[0]-xy[0],pos[1]-xy[1]
+            if abs(u*dy-v*dx)<.09 and 0 < dx*u+dy*v < size+.08:
+                # 已在对方路线中，向更近的路侧避让；狭路优先退到后方的空隙。
+                sign = 1 if u*dy-v*dx>=0 else -1
+                for back in (0,.08,.16):
+                    for side in (sign,-sign):
+                        p = pos[0]+back*u-.106*side*v,pos[1]+back*v+.106*side*u
+                        if (abs(u*(p[1]-xy[1])-v*(p[0]-xy[0]))>=.09
+                                and segment(scene,pos,p,t.actor)):
+                            t.path.insert(0,p)
+                            t.detour = True
+                            return True
+                return False
+            t.wait = .16
+            return True
+        return False
+
     def _advance(self,t,dt,talking):
         s,a = self.store,t.actor
         r = t.reading
@@ -272,6 +448,9 @@ class LocalPlans:
             if (loc.get('state')!='in_hand' or loc.get('holder')!=a
                     or (r and r.returning and loc.get('open'))):
                 raise Rejected('ITEM_UNREACHABLE','手中物品已变化')
+        if r and r.reopening and (loc.get('open') or s.objects[t.book].get('bookmarks',{}).get(a)!=r.page
+                                 or not reading_light(s,t.room) or talking):
+            return 'done'
         if t.phase=='read':
             return self._read(t,talking)
         if t.phase=='rise':
@@ -286,6 +465,20 @@ class LocalPlans:
         scene = snapshot(s,s.current_room())
         row = scene['actors'][a]
         pos = row['anchor'][:2]
+        if t.call:
+            if scene['issues'] or math.dist(pos,t.last)>1e-6:
+                raise Rejected('STALE_STATE','交谈位置已变化')
+            reader = t.call.reader
+            if reader:
+                obj = s.objects.get(reader.book,{})
+                held = obj.get('location',{})
+                if (held.get('state')!='in_hand' or held.get('holder')!=a
+                        or bool(held.get('open'))!=(t.phase=='answer')
+                        or obj.get('bookmarks',{}).get(a)!=reader.reading.page):
+                    raise Rejected('STALE_STATE','书本状态已变化')
+            result = self._called(t,scene,talking)
+            if result!='step':
+                return result
         if row['posture']!='stand' or math.dist(pos,t.last)>1e-6:
             raise Rejected('STALE_STATE','位置发生变化')
         if t.phase=='contact':
@@ -314,6 +507,8 @@ class LocalPlans:
         length=math.dist(pos,goal)
         step=min(length,dt*1.25/scene['room_m'])
         facing=[(v-u)/length for u,v in zip(pos,goal)] if length else row['facing']
+        if self._yield_lane(t,scene,pos,facing,length):
+            return None
         end=[u+step*d for u,d in zip(pos,facing)]
         if not segment(scene,pos,end,a):
             t.retries+=1
@@ -322,14 +517,26 @@ class LocalPlans:
             t.wait=.15+.05*t.retries
             if t.retries>=2:
                 try:
-                    self._route(t,scene)
+                    t.detour=False
+                    if t.call:
+                        self._approach(t,scene,pos)
+                    else:
+                        self._route(t,scene)
                 except Rejected:
                     pass
             return None
         if step==length:
+            t.retries=0
             t.path.pop(0)
+            if t.detour:
+                t.wait,t.detour=.24,False
         label='房间中央'
-        if not t.path:
+        if not t.path and t.call:
+            label=t.call.label if t.fid else '房间中央'
+            item=scene['furniture'].get(t.fid,{'slots':{}})
+            facing=toward(end,scene['actors']['user']['anchor'][:2],row['facing'])
+            t.phase,t.call.until='chat',self.clock()+8
+        elif not t.path:
             item=scene['furniture'][t.fid]
             label='门边' if item['kind']=='door' else item['label']
             l,r,top,b=item['bounds']

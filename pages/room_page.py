@@ -422,8 +422,14 @@ class RoomPage(WebHostBase):
                       for aid in occ_ids if aid != "user"}
         modes = {"user": view[2]} if view and view[:2] == (rid, self.store.position_of("user")) else {}
         for aid,t in getattr(getattr(self,'_plans',None),'tasks',{}).items():
-            if aid in activities and t.reading and sched.get(aid) not in ('focus','sleep'):
-                if t.reading.resume_at:
+            if aid not in activities or sched.get(aid) in ('focus','sleep') or t.room!=rid:
+                continue
+            if t.call:
+                activities[aid] = {'walk':'走近中','chat':'交谈中','stand_up':'准备起身'}.get(t.phase,'抬头倾听')
+            elif t.reading:
+                if t.reading.reopening:
+                    activities[aid] = '返回座位'
+                elif t.reading.resume_at:
                     activities[aid] = '抬头倾听'
                 elif t.reading.returning or t.phase=='rise':
                     activities[aid] = '还书中'
@@ -461,8 +467,13 @@ class RoomPage(WebHostBase):
             actor["appearance"] = appearance(aid, outfit, act_tag, self.store.mood_of(aid).get("label"))
             if actor['appearance']:
                 actor['appearance']['artKey'] = outfit_key(aid,outfit)
-            if actor['appearance'] and act_tag=='抬头倾听' and 'user' in world['actors']:
-                actor['appearance']['listenTurn'] = _listen_turn(actor,world['actors']['user'])
+            if act_tag in ('抬头倾听','交谈中') and 'user' in world['actors']:
+                target = world['actors']['user']
+                if actor['posture']=='stand':
+                    from comm.room_conversation import facing
+                    actor['facing'] = facing(actor['anchor'][:2],target['anchor'][:2],actor['facing'])
+                elif actor['appearance']:
+                    actor['appearance']['listenTurn'] = _listen_turn(actor,target)
             task = getattr(getattr(self,'_plans',None),'tasks',{}).get(aid)
             if actor['appearance'] and task and task.reading and task.phase=='read' and task.reading.page:
                 # 只给画面发送已提交的页码。换书、首次打开或转动镜头不触发翻页。
@@ -790,6 +801,14 @@ class RoomPage(WebHostBase):
                                        schedule_map=self._schedule_status_map(), view_mode=view)
             # 只在界面线程冻结场景，光栅化交给请求线程。
             return dict(ok=True, room_id=rid, _camera=(plan["perspective"], plan["phase"], plan["lamp"]))
+        if atype == 'call_near':
+            actor = str(body.get('actor_id') or '')
+            if (body.get('room_id')!=self.store.current_room_id()
+                    or body.get('expected_revision')!=self.store.action_revision
+                    or actor not in self.store.occupants_in(self.store.current_room_id()) or actor=='user'):
+                return dict(ok=False,toast='房间已变化，请重新选择')
+            error = self._call_near(actor,True,self._schedule_status_map([actor]))
+            return dict(ok=not error,toast=error,state=self._build_web_state())
         if atype == "reading_trip":
             actor = str(body.get('actor_id') or '')
             if body.get('cancel'):
@@ -1692,7 +1711,7 @@ class RoomPage(WebHostBase):
         self._visible = False
         # 后台系统步进即将接管，停止页面自主行动，不回滚已提交动作。
         for aid,t in list(self._plans.tasks.items()):
-            if t.reading:
+            if t.reading or t.call:
                 self._plans.cancel(aid)
         if self.comm is not None:
             self.comm.room_viewing = False
@@ -2148,7 +2167,24 @@ class RoomPage(WebHostBase):
         # 点名：被叫到名字的人无论在哪、是否还在「对话窗口」里都要听见；专注 / 睡眠时先记下来，之后补上
         named_here, named_far = [], []
         if text:
-            for aid in summon_targets(self.store, text, names):
+            named = summon_targets(self.store, text, names)
+            if hasattr(self,'_plans'):
+                from comm.room_conversation import addressed
+                called,come = addressed(text,named,occ_npcs,names)
+                # 多人同房时，紧接着一次单独点名的“过来一下”只对该倾听者生效。
+                last = getattr(self,'_last_called',None)
+                self._last_called = None
+                if not named and not called and last:
+                    aid,task,deadline = last
+                    if (aid in occ_npcs and task is self._plans.tasks.get(aid) and task.room==room_id
+                            and deadline>self._plans.clock()):
+                        called,come = addressed(text,[],[aid],names)
+                for aid in called:
+                    if aid not in blocked and ('all' in targets or aid in targets or aid in named):
+                        error = self._call_near(aid,come,sched)
+                        if not error and len(called)==1 and not come:
+                            self._last_called = aid,self._plans.tasks[aid],self._plans.clock()+8
+            for aid in named:
                 if aid in blocked:
                     self.store.add_heard(aid, text, room_name, names.get("user", "你"))
                     continue
@@ -2535,7 +2571,9 @@ class RoomPage(WebHostBase):
 
         # 3. 更新室内位置
         pos = parsed.get("position")
-        if pos:
+        # 文本回执中的旧位置标签不能抹掉本地呼唤计划和精确脚点。
+        ongoing = getattr(getattr(self,'_plans',None),'tasks',{}).get(actor_id)
+        if pos and not (ongoing and ongoing.call and not parsed.get('move_to')):
             item=next((i for i in self.store.rooms[room_id]['layout']['items'] if i['label']==pos),None)
             if (item and room_id==self.store.current_room_id() and hasattr(self,'_plans')
                     and not parsed.get('move_to') and self.store.position_of(actor_id)!=pos):
@@ -2653,6 +2691,18 @@ class RoomPage(WebHostBase):
 
     # ══════════════ NPC 自动对话与自主拜访调度 ══════════════
 
+    def _call_near(self, actor, come, sched):
+        from comm.room_actions import Rejected
+        if not self._visible or sched.get(actor) in ('focus','sleep'):
+            return '对方正在专注或休息'
+        try:
+            with self.store._lock:
+                self._plans.call_user(actor,come)
+        except Rejected as exc:
+            return str(exc)
+        self._wake_plans()
+        return ''
+
     def _begin_plan(self, actor, intent):
         from comm.room_actions import Rejected
         try:
@@ -2674,16 +2724,17 @@ class RoomPage(WebHostBase):
         if self._destroyed:
             return
         now = time.monotonic()
-        readers = [a for a,t in self._plans.tasks.items() if t.reading]
+        readers = [a for a,t in self._plans.tasks.items() if t.reading or t.call]
         interrupted = False
         if readers:
             enabled = self._visible and self.comm and self.comm.cfg.get('room_npc_chat',False)
             sched = {}
-            if enabled and now>=self._plan_schedule_at:
+            if self._visible and now>=self._plan_schedule_at:
                 sched = self._schedule_status_map(readers)
                 self._plan_schedule_at = now+1
             for aid in readers:
-                if not enabled or sched.get(aid) in ('focus','sleep'):
+                if (not self._visible or (self._plans.tasks[aid].reading and not enabled)
+                        or sched.get(aid) in ('focus','sleep')):
                     self._plans.cancel(aid)
                     interrupted = True
         update = self._plans.tick(now-self._plan_time, talking=self._busy_actors | self._queued_actor_ids)
@@ -2694,7 +2745,8 @@ class RoomPage(WebHostBase):
             if update['refresh'] or interrupted:
                 self._web_server.notify_update('contact')
         if self._plans.tasks:
-            waiting = all(t.phase=='read' and t.reading and t.reading.page for t in self._plans.tasks.values())
+            waiting = all(t.phase in ('listen','chat') or (t.phase=='read' and t.reading
+                          and t.reading.page and not t.reading.reopening) for t in self._plans.tasks.values())
             self._plan_job = self.after(1000 if waiting else 80, self._advance_plans)
 
     def _schedule_auto_tick(self):
