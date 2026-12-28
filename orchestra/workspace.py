@@ -9,14 +9,18 @@ from .areas import aliases
 
 TESTS = ("_orchestra_check.py", "_ai_dialog_check.py", "_ai_assist_check.py", "_comm_tools_check.py")
 OPS = {"list_connections": "", "get_task_status": "", "request_approval": "message",
-       "submit_result": "message", "remember": "message"}
-OPS.update(ask_user="message",notify_user="message",escalate="message",submit_final_result="message")
-SHARE = {"request_review":"target,message", "send_message": "target,message", "request_task": "target,message", "share_artifact": "target,message"}
+       "submit_result": "message", "remember": "message",
+       "create_artifact": "name,content,kind?,parent?", "list_artifacts": "", "read_artifact": "id"}
+OPS.update(ask_user="message",notify_user="message",escalate="message",submit_final_result="message,artifact_id?")
+SHARE = {"request_review":"target,message,artifact_id?", "send_message": "target,message", "request_task": "target,message", "share_artifact": "target,message", "dispatch_parallel": "items"}
+REVIEW_OPS = {"review_artifact": "id,verdict,notes?"}
 
 
-def tools(room, downstream):
+def tools(room, downstream, action=""):
     level = room.get("level", int(room["agent"]))
     result = dict(OPS)
+    if action == "review":
+        result.update(REVIEW_OPS)
     if downstream and room.get("delegate"):
         result.update(SHARE)
     if room.get("bridge", True):

@@ -52,6 +52,9 @@ def validate(board):
         require(10 <= r.get("timeout", 180) <= 1800 and r.get("retries", 0) in range(4))
         require(all(v in POLICIES for v in r.get("overrides", {}).values()))
         require(r.get("mode", "controlled") in ("controlled", "native", "chat"), "房间模式无效")
+        persona = r.get("persona", "")
+        require(isinstance(persona, str) and (not persona or re.fullmatch(r"[a-zA-Z0-9_\u4e00-\u9fff-]{1,60}", persona)),
+                "房间人设标识无效")
         for ref in (r["profile"], r.get("backup", "")):
             require(isinstance(ref, str) and (not ref or ref in profile_ids or re.fullmatch(r"oit:[a-zA-Z0-9_-]{1,80}", ref)),
                     "请先解除房间的主配置或备用配置绑定")

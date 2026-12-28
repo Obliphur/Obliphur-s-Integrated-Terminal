@@ -67,7 +67,12 @@ class Store:
             CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, task TEXT, started REAL, ended REAL, status TEXT);
             CREATE TABLE IF NOT EXISTS turns(run TEXT, node TEXT, provider TEXT, stamp REAL);
             CREATE TABLE IF NOT EXISTS inbox(id TEXT PRIMARY KEY, task TEXT, room TEXT, kind TEXT, message TEXT, stamp REAL, seen INTEGER);
+            CREATE TABLE IF NOT EXISTS artifacts(id TEXT PRIMARY KEY, task TEXT NOT NULL, node TEXT NOT NULL, room TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, version INTEGER NOT NULL, parent TEXT NOT NULL, status TEXT NOT NULL, content TEXT NOT NULL, review_notes TEXT NOT NULL, reviewer TEXT NOT NULL, stamp REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS timeline(id TEXT PRIMARY KEY, task TEXT NOT NULL, room TEXT NOT NULL, actor TEXT NOT NULL, kind TEXT NOT NULL, summary TEXT NOT NULL, ref TEXT NOT NULL, stamp REAL NOT NULL);
             CREATE INDEX IF NOT EXISTS task_time ON tasks(finished,updated);
+            CREATE INDEX IF NOT EXISTS artifact_task ON artifacts(task,stamp);
+            CREATE INDEX IF NOT EXISTS timeline_task ON timeline(task,stamp);
+            CREATE INDEX IF NOT EXISTS timeline_room ON timeline(room,stamp);
             ''')
 
     @contextmanager
@@ -79,7 +84,7 @@ class Store:
         finally:
             db.close()
 
-    def save(self, tree, *, start=False, end=False, turn='', turn_node=None, mail=None, clear=False):
+    def save(self, tree, *, start=False, end=False, turn='', turn_node=None, mail=None, clear=False, timeline=None):
         now = time.time()
         rev = tree['rev']+1
         ident = tree['id']
@@ -102,6 +107,11 @@ class Store:
             if mail:
                 kind, message = mail
                 db.execute('INSERT INTO inbox VALUES(?,?,?,?,?,?,0)',(uid(),ident,current(tree)['target'],kind,message[:24000],now))
+            if timeline:
+                for item in timeline:
+                    room_id, actor, kind, summary, ref = item
+                    db.execute('INSERT INTO timeline VALUES(?,?,?,?,?,?,?,?)',
+                               (uid(),ident,str(room_id),str(actor),str(kind),str(summary)[:500],str(ref)[:100],now))
         tree['rev'] = rev
 
     def load(self, ident):
@@ -122,18 +132,40 @@ class Store:
             if tree['status'] in ('排队中','执行中'):
                 tree.update(status='已中断',error='运行中断，请核对已执行的操作后继续。')
                 current(tree)['state']='已中断'
-                self.save(tree,end=True,mail=('已中断',tree['error']))
+                for n in tree['nodes']:
+                    if n.get('batch') and n.get('state')=='执行中':
+                        n['state']='已中断'
+                self.save(tree,end=True,mail=('已中断',tree['error']),
+                          timeline=[(current(tree)['target'],'system','interrupted',tree['error'],tree['id'])])
             states[tree['id']] = public(tree)
         return states
 
+    def timeline(self, task_id=None, room_id=None, limit=200):
+        limit = max(1, min(int(limit or 200), 500))
+        with self.open() as db:
+            db.row_factory = sqlite3.Row
+            if task_id:
+                rows = db.execute('SELECT * FROM timeline WHERE task=? ORDER BY stamp ASC, rowid ASC LIMIT ?',
+                                  (task_id, limit)).fetchall()
+            elif room_id:
+                rows = db.execute('SELECT * FROM timeline WHERE room=? ORDER BY stamp DESC, rowid DESC LIMIT ?',
+                                  (room_id, limit)).fetchall()
+            else:
+                rows = db.execute('SELECT * FROM timeline ORDER BY stamp DESC, rowid DESC LIMIT ?',
+                                  (limit,)).fetchall()
+        return [dict(r) for r in rows]
+
     def details(self, ident):
+        from . import artifacts
         tree = self.load(ident)
         with self.open() as db:
             rows=db.execute('''SELECT r.started,r.status,count(t.run) FROM runs r LEFT JOIN turns t ON t.run=r.id
                             WHERE r.task=? GROUP BY r.id ORDER BY r.started''',(ident,)).fetchall()
-        fields=('id','parent','target','source','message','state','output','calls','action','directory','profile','supervisor')
+        fields=('id','parent','target','source','message','state','output','calls','action','directory','profile','supervisor','batch','waiting_batch','error')
         return dict(nodes=[{k:n[k] for k in fields if k in n} for n in tree['nodes']],
-                    runs=rows,events=tree['events'],criterion=tree['criterion'],state=public(tree))
+                    runs=rows,events=tree['events'],criterion=tree['criterion'],state=public(tree),
+                    artifacts=artifacts.list_for_task(self, ident),
+                    timeline=self.timeline(task_id=ident))
 
     def inbox(self, mark=None):
         with self.open() as db:

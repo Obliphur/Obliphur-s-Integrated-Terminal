@@ -41,7 +41,18 @@ function roomValues(){
 }
 async function activity(r){
  const body=dialog(r.name+' · 运行记录');
- const rows=await api('activity',{target:r.id});
+ const [rows,tls]=await Promise.all([api('activity',{target:r.id}),api('timeline',{target:r.id,limit:80}).catch(()=>[])]);
+ if(tls.length){
+  body.append(el('h3','结构化工作时间线'));
+  const box=el('div','','tlBox');
+  for(const ev of tls){
+   const row=el('div','','tlRow');
+   row.append(el('small',new Date(ev.stamp*1000).toLocaleString()),el('span',ev.kind,'tag'),el('span',ev.summary));
+   box.append(row)
+  }
+  body.append(box)
+ }
+ if(rows.length)body.append(el('h3','消息记录'));
  for(const t of rows){
   body.append(el('b',(t.sender||'main')+' → '+t.name+'　'+new Date(t.timestamp).toLocaleString()),el('pre',t.user));
   if(t.answer||t.result)body.append(el('pre',t.answer||t.result))
@@ -491,9 +502,10 @@ function addTaskActions(line,j){
  }
  line.append(button('取消',()=>{if(confirm('取消整个任务及未完成的子任务？'))taskAction(j,'cancel')},'danger'))
 }
+const artStatusClass={'草稿':'draft','待审':'pending','已驳回':'rejected','已通过':'approved','已交付':'delivered'};
 async function taskDetail(id){
  try{
-  const {nodes,runs,events,criterion,state}=await api('task_detail',{id});
+  const {nodes,runs,events,criterion,state,artifacts=[],timeline=[]}=await api('task_detail',{id});
   const body=dialog('任务 · '+(state.task||id.slice(0,8))),bar=el('div','','bar');
   bar.append(button('‹ 任务列表',()=>$('tasks').click()),el('b',state.status));addTaskActions(bar,state);body.append(bar);
   if(criterion)body.append(el('pre','验收条件：'+criterion));
@@ -502,13 +514,55 @@ async function taskDetail(id){
   for(const n of nodes){
    const d=el('div','','job'),level=(depth.get(n.parent)??-1)+1;depth.set(n.id,level);
    d.style.marginLeft=Math.min(6,level)*18+'px';
-   d.append(el('b',(room(n.target)?.name||n.target)+' · '+n.state+' · '+n.calls+' 次调用'),el('pre',n.message));
+   const head=el('div','','bar');
+   head.append(el('b',(room(n.target)?.name||n.target)+' · '+n.state+' · '+n.calls+' 次调用'));
+   if(n.waiting_batch?.length)head.append(el('span','并行汇总 ×'+n.waiting_batch.length,'tag pending'));
+   else if(n.batch)head.append(el('span','并行子任务','tag draft'));
+   d.append(head,el('pre',n.message));
    if(n.directory)d.append(el('pre','独立目录：'+n.directory));
+   if(n.error)d.append(el('pre','错误：'+n.error));
    if(n.output)d.append(el('pre',n.output));body.append(d)
+  }
+  if(artifacts.length){
+   body.append(el('h3','独立成果（Artifacts）'));
+   for(const a of artifacts){
+    const card=el('div','','job artCard'),top=el('div','','bar');
+    const title=el('b',`${a.name} · v${a.version}（${a.kind}）`);
+    const badge=el('span',a.status,'tag '+(artStatusClass[a.status]||'draft'));
+    top.append(title,badge);
+    card.append(top,el('div',`产出：${room(a.room)?.name||a.room}`+(a.reviewer?`　|　审查：${room(a.reviewer)?.name||a.reviewer}`:''),'planMeta'));
+    if(a.review_notes)card.append(el('div','审查意见：'+a.review_notes,'planMeta'));
+    const det=el('details','');det.append(el('summary','查看内容（'+a.content.length+' 字）'),el('pre',a.content));
+    card.append(det);body.append(card)
+   }
+   if(artifacts.length>=2){
+    const diffBar=el('div','','bar diffBar'),selA=el('select',''),selB=el('select',''),diffOut=el('div','');
+    for(const a of artifacts){
+     selA.append(new Option(`${a.name} v${a.version} (${a.status})`,a.id));
+     selB.append(new Option(`${a.name} v${a.version} (${a.status})`,a.id))
+    }
+    selB.selectedIndex=artifacts.length-1;
+    const btn=button('对比差异',async()=>{
+     try{
+      const res=await api('artifact_diff',{task:id,left:selA.value,right:selB.value});
+      diffOut.replaceChildren(el('pre',res.diff))
+     }catch(e){fail(e)}
+    });
+    diffBar.append(selA,selB,btn);body.append(diffBar,diffOut)
+   }
   }
   body.append(el('h3','执行记录'));
   for(const [stamp,status,count] of runs)body.append(el('div',new Date(stamp*1000).toLocaleString()+' · '+status+' · '+count+' 次调用'));
-  body.append(el('pre',events.join(' → ')))
+  if(timeline.length){
+   body.append(el('h3','结构化工作时间线'));
+   const box=el('div','','tlBox');
+   for(const ev of timeline){
+    const row=el('div','','tlRow');
+    row.append(el('small',new Date(ev.stamp*1000).toLocaleTimeString()),el('b',ev.actor||room(ev.room)?.name||ev.room),el('span',ev.kind,'tag draft'),el('span',ev.summary));
+    box.append(row)
+   }
+   body.append(box)
+  }else body.append(el('pre',events.join(' → ')))
  }catch(e){fail(e)}
 }
 $('inbox').onclick=async()=>{

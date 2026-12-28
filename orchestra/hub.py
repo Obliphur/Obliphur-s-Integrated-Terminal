@@ -5,7 +5,7 @@ import secrets
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from . import board, areas, tasks, relations, planner
+from . import artifacts, board, areas, tasks, relations, planner
 from .board import require
 from .runtime import Job
 
@@ -42,7 +42,7 @@ class Hub:
             self.desks[key] = desk
         return self.desks[key]
 
-    def start(self, desk, req, tree=None, grant=None):
+    def start(self, desk, req, tree=None, grant=None, timeline=None):
         graph = board.load(desk.folder)
         require(not self.stop.is_set() and not desk.paused, '已暂停全部任务')
         require(sum(not j.finished for j in self.jobs.values())<60, '队列已满')
@@ -57,7 +57,7 @@ class Hub:
             tree.update(status='排队中',error='',question='',graph=graph['revision'])
             tree.pop('approval',None)
         job=Job(desk,req,graph,tree=tree,approval=grant)
-        job.db.save(job.t,clear=True)
+        job.db.save(job.t,clear=True,timeline=timeline)
         job.state=tasks.public(job.t)
         desk.states[job.id]=job.state
         self.jobs[job.id]=job
@@ -137,7 +137,14 @@ class Hub:
                 t['seconds']=g.get('seconds',600)
                 t['events'].append('用户批准追加一轮预算')
             require(t['calls']<t['limit'] and t['seconds']>0,'剩余预算不足')
-        return self.start(desk,{},t,grant)
+        tl=None
+        if op=='respond':
+            tl=[(n['target'],'main','user_responded','主房间答复：'+req['message'].strip()[:120],n['id'])]
+        elif op=='approve':
+            tl=[(n['target'],'main','user_approved','主房间批准授权：'+grant['title'][:120],n['id'])]
+        elif op=='retry':
+            tl=[(n['target'],'main','user_retried','主房间发起重试'+('（切换备用）' if req.get('backup') else ''),n['id'])]
+        return self.start(desk,{},t,grant,timeline=tl)
 
     def request(self, req):
         if req["op"] == "pick_directory":
@@ -233,6 +240,10 @@ class Hub:
                 return self.control(desk,req)
             if op=='task_detail':
                 return desk.tasks.details(req['id'])
+            if op=='timeline':
+                return desk.tasks.timeline(task_id=req.get('task'),room_id=req.get('target'),limit=req.get('limit',200))
+            if op=='artifact_diff':
+                return artifacts.diff(desk.tasks,req['left'],req['right'],req['task'])
             if op=='unread':
                 with desk.tasks.open() as db:
                     return db.execute('SELECT count(*) FROM inbox WHERE seen=0').fetchone()[0]

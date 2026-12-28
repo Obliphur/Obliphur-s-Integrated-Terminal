@@ -3,8 +3,13 @@ import json
 
 DESCRIPTIONS = {
     "ask_user":"直接提问主房间并挂起任务", "notify_user":"不等待答复，直接通知主房间",
-    "escalate":"直接向主房间报告阻塞并等待处理", "submit_final_result":"向主房间交付最终成果",
-    "request_review":"委托具有审核关系的房间独立检查成果",
+    "escalate":"直接向主房间报告阻塞并等待处理", "submit_final_result":"向主房间交付最终成果，可选附带 artifact_id",
+    "request_review":"委托具有审核关系的房间独立检查成果，可选附带 artifact_id",
+    "create_artifact":"创建独立版本化成果对象，返回编号和版本号",
+    "list_artifacts":"列出当前任务下的全部成果元数据",
+    "read_artifact":"按编号读取当前任务的完整成果内容",
+    "review_artifact":"对指定成果提交 approve 或 reject 审核结论（仅审查节点可用）",
+    "dispatch_parallel":"一次并行派发 2 至 6 个子任务并在全部完成后自动汇总，items 为 JSON 数组",
     "list_connections":"查询允许通信的房间", "get_task_status":"查询任务进展",
     "send_message":"向已连接的房间发送消息", "request_task":"向已连接的房间委托任务并取得成果",
     "share_artifact":"发送资料，不唤醒对方", "request_approval":"请用户作出决定",
@@ -17,10 +22,17 @@ DESCRIPTIONS = {
 
 def schemas(tools):
     for name, fields in tools.items():
-        keys = [k for k in fields.split(":")[0].split(",") if k]
+        tokens = [k.strip() for k in fields.split(":")[0].split(",") if k.strip()]
+        props, req = {}, []
+        for tok in tokens:
+            optional = tok.endswith("?")
+            key = tok[:-1] if optional else tok
+            props[key] = dict(type="string")
+            if not optional:
+                req.append(key)
         yield dict(name=name, description=DESCRIPTIONS[name] + "，参数：" + fields,
-                   inputSchema=dict(type="object", properties={k:dict(type="string") for k in keys},
-                                    required=keys, additionalProperties=False))
+                   inputSchema=dict(type="object", properties=props,
+                                    required=req, additionalProperties=False))
 
 
 def declarations(tools, protocol):
