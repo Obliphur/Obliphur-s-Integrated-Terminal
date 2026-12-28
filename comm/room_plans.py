@@ -452,6 +452,18 @@ class LocalPlans:
         if t.phase in ('answer','stand_up'):
             if (s.seats.get(a) or {})!=c.seat:
                 raise Rejected('STALE_STATE','原座位已变化')
+            # 窄道中后到者的终点可能恰在前一人的拐点上。先在原座等待，
+            # 不要起身占住出口；只等更早的呼唤，且每次仍复核座位和目标。
+            if c.seat and t.yields<16:
+                for who,earlier in self.tasks.items():
+                    if who==a:
+                        break
+                    if (earlier.call and earlier.room==t.room and earlier.path and (
+                            any(math.dist(pt,t.path[-1])<.085 for pt in earlier.path[:-1])
+                            or math.dist(earlier.last,t.path[-1])<.085)):
+                        t.yields+=1
+                        t.wait=.12
+                        return None
             start = exit_point(s,a,c.seat)['xy'] if c.seat else t.last
             if (c.label!=user['position'] or math.dist(c.target,user['anchor'][:2])>.035
                     or not free(scene,t.path[-1],a)):

@@ -25,7 +25,7 @@ const RoomPixel = (() => {
     // 右斜向远眼藏在刘海下。只标记该内置画布，不影响个人导入的头像。
     landmarks.set(next.get('charlotte').get('se'),{dir:'se',points:[{x:4,y:16},{x:12,y:16}]});
     const props=[0,1,2,3].map(i=>tile(i*22,123,22,16));
-    defaults=next;books=props;cache.clear();
+    defaults=next;books=props;invalidate();
   }
   function install(model,dirs,tiles){
     if(!Object.hasOwn(samples,model)||dirs.length!==4||new Set(dirs).size!==4||
@@ -33,10 +33,23 @@ const RoomPixel = (() => {
        !tiles.every(c=>c?.width===52&&c.height===41))throw Error('无效的头像组');
     const next=new Map(heads.get(model));
     dirs.forEach((d,i)=>next.set(d,tiles[i]));
-    heads.set(model,next);cache.clear();
+    heads.set(model,next);invalidate();
   }
-  function resetHeads(model){heads.delete(model);cache.clear()}
+  function resetHeads(model){heads.delete(model);invalidate()}
   let hits=0,misses=0;
+  const supportedFrames=new Map();
+  function invalidate(){cache.clear();supportedFrames.clear()}
+  // 同室其他人走停时复用未改变的支撑姿势。投影、遮挡、衣层和手部均参与匹配。
+  function stillFrame(actor,boxes,iso,projection,depth,leaf=0,lift=''){
+    const p=actor.pixelPose;
+    const key=JSON.stringify([actor.pixelModel,actor.pixelDir,actor.bound,actor.hand_links,p.anchor,p.contacts,
+      p.appearance,p.posture,p.map_kind,p.work,boxes,projection,leaf,lift]);
+    if(!supportedFrames.has(key)){
+      if(supportedFrames.size>=36)supportedFrames.delete(supportedFrames.keys().next().value);
+      supportedFrames.set(key,supported(actor,boxes,iso,projection,depth,leaf,lift));
+    }
+    return supportedFrames.get(key);
+  }
   // 输入为世界平面向量。先按等距轴转到屏幕朝向，八个扇区等宽，避免把镜头俯角算进方向。
   const directions=['e','se','s','sw','w','nw','n','ne'];
   const half=Math.SQRT1_2;
@@ -141,14 +154,14 @@ const RoomPixel = (() => {
     'brown_leather_shoes closed knight_coat knight_pants',
     'closed nav_clip nav_glasses nav_jacket nav_pants nav_shoes nav_watch'];
   const outfits=new Map();
-  function clearOutfits(){outfits.clear();cache.clear()}
+  function clearOutfits(){outfits.clear();invalidate()}
   function outfit(key,pose,tiles){
     if(!tiles)outfits.delete(key+pose);
     else{
       if(tiles.length!==8||!tiles.every(c=>c.width===96&&c.height===112))throw Error('无效配装图');
       outfits.set(key+pose,[0,2,4,6,1,3,5,7].map(i=>tiles[i]));
     }
-    cache.clear();
+    invalidate();
   }
   let bodies=null,userBodies=null,restArt=null,relaxArt=null,keyArt=null;
   const keyCache=new Map();
@@ -163,20 +176,33 @@ const RoomPixel = (() => {
   }
   function loadKeys(image){
     if(image.naturalWidth!==768||image.naturalHeight!==1152)throw Error('演奏图集尺寸异常');
-    keyArt=image;keyCache.clear();
+    keyArt=image;keyCache.clear();supportedFrames.clear();
   }
   function loadRelax(image){
     if(image.naturalWidth!==768||image.naturalHeight!==2304)throw Error('斜靠图集尺寸异常');
-    relaxArt=image;
+    relaxArt=image;supportedFrames.clear();
   }
   function loadRest(image){
     if(image.naturalWidth!==768||image.naturalHeight!==1152)throw Error('卧姿图集尺寸异常');
-    restArt=image;
+    restArt=image;supportedFrames.clear();
   }
   function loadBodies(image,user=false){
     if(image.naturalWidth!==768||image.naturalHeight!==672)throw Error('整身图集尺寸异常');
-    if(user)userBodies=image;else bodies=image;
-    cache.clear();
+    if(user){userBodies=image;plainEyes=null;}else bodies=image;
+    invalidate();
+  }
+  // 信标取下眼镜时只替换同一人物眼周，不因一件饰品退回分层身体。
+  let plainEyes;
+  function withoutGlasses(){
+    if(!plainEyes){
+      plainEyes=document.createElement('canvas');plainEyes.width=768;plainEyes.height=672;
+      const ctx=plainEyes.getContext('2d');ctx.drawImage(userBodies,0,0);
+      for(const col of [0,1,3,4,7])for(const y of [20,372]){
+        const x=col*96+32;
+        ctx.drawImage(userBodies,x,y,32,11,x,y+224,32,11);
+      }
+    }
+    return plainEyes;
   }
   function bodyArt(model,dir,look,pose){
     const col=bodyOrder.indexOf(dir),user=model==='user';
@@ -185,7 +211,8 @@ const RoomPixel = (() => {
     const custom=!supportedPose&&look.artKey&&outfits.get(look.artKey+pose);
     if(!custom&&heads.get(model)?.has(dir))return null;
     const layers=look.layers?.slice().sort().join(' ');
-    const row=user?(layers?userDaily.indexOf(layers):0):['claudia','charlotte','gemina'].indexOf(model);
+    const plain=user&&!supportedPose&&layers===userDaily[2].replace('nav_glasses ','');
+    const row=user?(plain?2:layers?userDaily.indexOf(layers):0):['claudia','charlotte','gemina'].indexOf(model);
     if(custom)return {image:custom[col],row:Math.max(0,row),sx:0,sy:0,user,custom:true};
     const image=supportedPose?({lie:restArt,lean:relaxArt,recline:relaxArt,keys:keyArt})[pose]:(user?userBodies:bodies);
     if(!image||row<0||look.missing||(!user&&layers!==undefined&&layers!==daily[row]))return null;
@@ -195,7 +222,7 @@ const RoomPixel = (() => {
       if(view<0||!layers||look.artKey&&(outfits.has(look.artKey+'stand')||outfits.has(look.artKey+'sit')))return null;
       return {image,row,sx:view*192,sy:(row+(user?3:0)+(pose==='lean'?6:0))*192,user};
     }
-    return {image,row,sx:col*96,sy:(row+(pose==='sit'?3:0))*112,user};
+    return {image:plain?withoutGlasses():image,row,sx:col*96,sy:(row+(pose==='sit'?3:0))*112,user};
   }
   // 图内眼线和掌心标记。背面不绘五官，眼镜和发饰已在整身原画内。
   const lids=[
@@ -313,7 +340,7 @@ const RoomPixel = (() => {
   function frame(dir, action='idle', index=0, model='claudia',look={},previewHead=null,partsOnly=false) {
     const walk=action==='walk', i=index%(walk?8:4);
     const art=previewHead||partsOnly?null:bodyArt(model,dir,look,'stand');
-    const key=JSON.stringify([art?.row,look.artKey,model,dir,action,i,look.layers,look.expression]);
+    const key=JSON.stringify([art?.row,look.artKey,model,dir,action,i,look.layers,look.expression,partsOnly]);
     if(!previewHead){
       if(cache.has(key)){hits++;return cache.get(key);}
       misses++;
@@ -393,6 +420,21 @@ const RoomPixel = (() => {
       return [48+x+side,16+y+3];
     }
     const feet=[leg(-1),leg(1)];
+    // 混搭与个人头像没有匹配的整身图时，仍按脚底统一到 102 像素身高。
+    // 仅重采样躯干以上区域，脚步、落地点和头像预览框沿用原坐标。
+    function alignBody(palms){
+      if(previewHead||partsOnly||!ctx.getImageData||!ctx.clearRect)return;
+      const rgba=ctx.getImageData(0,0,96,40).data;
+      const index=rgba.findIndex((alpha,k)=>k%4===3&&alpha>96);
+      if(index<0)return;
+      const top=Math.floor(index/384),target=9+bob;
+      if(top===target)return;
+      const patch=document.createElement('canvas');patch.width=96;patch.height=86;
+      patch.getContext('2d').drawImage(canvas,0,0);
+      ctx.clearRect(0,0,96,86);ctx.imageSmoothingEnabled=false;
+      ctx.drawImage(patch,0,top,96,86-top,0,target,96,86-target);
+      for(const palm of Object.values(palms))palm[1]=86-Math.round((86-palm[1])*(86-target)/(86-top));
+    }
     dy=bob;
     if(!has('skirt')){
       oval(ink,0,57,11,8);oval(skirt[1],0,57,10,7);box(skirt[0],-10,55,21,3);
@@ -457,7 +499,8 @@ const RoomPixel = (() => {
       }
       box('#796076',-9,8,7,2);box('#796076',1,7,4);
       }
-      const user={canvas,url:canvas.toDataURL(),rect:[0,0,96,128],duration:walk?100:[1150,390,1420,110][i],
+      alignBody(palms);
+      const user={canvas,dir,url:canvas.toDataURL(),rect:[0,0,96,128],duration:walk?100:[1150,390,1420,110][i],
         root:[48,111],feet,palms,head:[48,32+dy],pelvis:[48,65+dy],spine:[48,53+dy],facing:dirs[dir]};
       remember(key,user);
       return user;
@@ -650,7 +693,8 @@ const RoomPixel = (() => {
       }
       box(gold,f-1,fy-1,3,3); box(white,f-1,fy-1);
     }
-    const result={canvas,url:canvas.toDataURL(),rect:[0,0,96,128],duration:walk?100:[1150,390,1420,110][i],
+    alignBody(palms);
+    const result={canvas,dir,url:canvas.toDataURL(),rect:[0,0,96,128],duration:walk?100:[1150,390,1420,110][i],
       root:[48,111],feet,palms,head:[48,32+dy],pelvis:[48,65+dy],spine:[48,53+dy],
       flower:pin&&!silver&&!twin?[48+f,16+fy+dy]:null,facing:dirs[dir]};
     if(!previewHead)remember(key,result);
@@ -1203,6 +1247,6 @@ const RoomPixel = (() => {
     const warm=Math.min(30,(time==='dusk'?18:time==='dawn'?9:0)+boost);
     return 'brightness('+Math.min(118,value+boost)+'%) sepia('+warm+'%)';
   }
-  return {directions,frame,direction,play,travel,bend,withProps,gripPoint,reachArm,propAt,seatedGrip,supported,resting,lighting,install,resetHeads,loadArt,loadBodies,loadRest,loadRelax,loadKeys,outfit,clearOutfits,stats:()=>({hits,misses,size:cache.size})};
+  return {directions,frame,direction,play,travel,bend,withProps,gripPoint,reachArm,propAt,seatedGrip,supported,stillFrame,resting,lighting,install,resetHeads,loadArt,loadBodies,loadRest,loadRelax,loadKeys,outfit,clearOutfits,stats:()=>({hits,misses,size:cache.size})};
 })();
 """

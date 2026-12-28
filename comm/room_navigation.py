@@ -169,6 +169,16 @@ def approaches(item):
                 yield ((l+r)/2 + fx*((r-l)/2+depth) + fy*side,
                        (t+b)/2 + fy*((b-t)/2+depth) - fx*side)
 
+        # 两侧被桌柜夹住时保留前角的斜向交谈点，仍须通过碰撞、距离和预占校验。
+        for sign in (-1,1):
+            yield ((l+r)/2 + fx*((r-l)/2+.065) + fy*sign*((r-l)/2+.065),
+                   (t+b)/2 + fy*((b-t)/2+.065) - fx*sign*((b-t)/2+.065))
+
+        if item['kind']=='wardrobe':
+            for side,depth in ((.19,.19),(-.19,.19)):
+                yield ((l+r)/2 + fx*((r-l)/2+depth) + fy*side,
+                       (t+b)/2 + fy*((b-t)/2+depth) - fx*side)
+
     if item['kind'] in ('window','board','wall'):
         for extra in (.09,.16,.22):
             for d in (0,.38,-.38):

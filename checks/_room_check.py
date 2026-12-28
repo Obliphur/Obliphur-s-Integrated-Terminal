@@ -2119,6 +2119,25 @@ def check_room_calls():
                 return
         raise AssertionError('人物未完成交谈站位')
 
+    # 夹在书架与书桌之间的衣柜：后来者若先到会封住另一人的唯一转角。
+    with tempfile.TemporaryDirectory() as tmp,patch('comm.room_plans.phase_at',return_value='day'):
+        s=RoomStore(tmp)
+        s.sync_personas(list(names.items()))
+        for aid,label in zip((a,c,b),('门边','墙边','书架')):
+            s.occupants[aid],s.positions[aid]=rid,label
+        clock=[0.]
+        plans=LocalPlans(s,lambda:clock[0])
+        for aid,schedule in zip((a,c,b),('idle','idle','rest')):
+            assert plans.begin_idle(aid,schedule)
+        advance(lambda:all(t.phase=='pastime' for t in plans.tasks.values()))
+        s.move_position('user','衣柜')
+        s.actor_poses['user']=dict(room_id=rid,label='衣柜',xy=[.2022,.172],facing=[0,-1])
+        for aid in (a,c,b):
+            plans.call_user(aid,True)
+        advance(lambda:all(t.phase=='chat' for t in plans.tasks.values()))
+        assert len(plans.tasks)==3 and all(within_reach(s,aid,'user') for aid in people)
+        assert RoomStore(tmp).actor_poses==s.actor_poses
+
     for case in ('center','door','cross','opposite','move','same'):
         with tempfile.TemporaryDirectory() as tmp:
             s = RoomStore(tmp)

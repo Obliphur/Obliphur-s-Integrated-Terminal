@@ -1987,7 +1987,7 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
           drawIsoBox(footprints,x-.029,y-.029,x+.029,y+.029,0,24.5,
             {top:pal.pianoTop,left:pal.pianoLeft,right:pal.pianoRight},pal);
         }
-        const url=RoomPixel.supported(a,depthBoxes,iso,ISO,furnitureDepth);
+        const url=RoomPixel.stillFrame(a,depthBoxes,iso,ISO,furnitureDepth);
         ag.poseState.still=url;
         if(a.pixelPose.appearance?.covered){
           ag.cover=covered=>RoomPixel.supported({...a,pixelPose:{...a.pixelPose,
@@ -1996,13 +1996,13 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
         const reading=a.pixelPose.appearance?.reading;
         if(reading){
           ag.reading=reading;
-          ag.turnLeaf=leaf=>RoomPixel.supported(a,depthBoxes,iso,ISO,furnitureDepth,leaf);
+          ag.turnLeaf=leaf=>RoomPixel.stillFrame(a,depthBoxes,iso,ISO,furnitureDepth,leaf);
         }
         const seated=el("image",{href:url,x:-96,y:-96,width:192,height:192,class:"rs-supported",
           style:"image-rendering:pixelated","pointer-events":"visiblePainted"},ag);
         illuminate(seated,a.anchor.x,a.anchor.y);
         if(RoomPixel.resting(a)&&!matchMedia('(prefers-reduced-motion: reduce)').matches){
-          const inhale=RoomPixel.supported(a,depthBoxes,iso,ISO,furnitureDepth,0,'inhale');
+          const inhale=RoomPixel.stillFrame(a,depthBoxes,iso,ISO,furnitureDepth,0,'inhale');
           let up=false;
           setTimeout(function breathe(){
             if(!seated.isConnected)return;
@@ -2012,7 +2012,7 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
         }else if(a.pixelPose.appearance?.playing && a.pixelPose.contacts?.working?.length===2 &&
            !matchMedia('(prefers-reduced-motion: reduce)').matches){
           // 两个交替抬腕帧仅在落座时生成，页面重绘或关闭后终止旧回调。
-          const [left,right]=['left','right'].map(side=>RoomPixel.supported(a,depthBoxes,iso,ISO,furnitureDepth,0,side));
+          const [left,right]=['left','right'].map(side=>RoomPixel.stillFrame(a,depthBoxes,iso,ISO,furnitureDepth,0,side));
           const frames=[url,left,url,right];let step=0;
           setTimeout(function play(){
             if(!seated.isConnected)return;
@@ -2027,7 +2027,7 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
             if(!seated.isConnected)return;
             if(document.hidden||ag.finishPose){setTimeout(idle,900);return;}
             const key=['sway','','blink',''][step];
-            seated.setAttribute('href',key?(variants[key]??=RoomPixel.supported(a,depthBoxes,iso,ISO,furnitureDepth,0,key)):url);
+            seated.setAttribute('href',key?(variants[key]??=RoomPixel.stillFrame(a,depthBoxes,iso,ISO,furnitureDepth,0,key)):url);
             step=(step+1)%4;setTimeout(idle,[delay,590,1270,110][step]);
           },delay);
         }
