@@ -14,6 +14,20 @@ header{padding:17px 3%;background:#fff;border-bottom:1px solid #dce6e0}
 #world{position:absolute;transform-origin:0 0}
 #edges{position:absolute;overflow:visible}
 path.wire{stroke:#7ca596;stroke-width:2;fill:none;pointer-events:none}
+path.wire.rel-supervise{stroke:#156351;stroke-width:2.5}
+path.wire.rel-delegate{stroke:#3f78a6;stroke-width:2.2}
+path.wire.rel-review{stroke:#b07e2f;stroke-dasharray:6 4}
+path.wire.rel-send{stroke:#5d8f7e}
+path.wire.rel-notice{stroke:#8ba39a;stroke-dasharray:2 4}
+path.wire.rel-blocked{stroke:#c6d2cc;stroke-dasharray:3 5}
+.edgeTag{pointer-events:none}
+.edgeTag rect{fill:#ffffffeb;stroke:#cfe0d7;stroke-width:1}
+.edgeTag text{font-size:11px;fill:#33594f;font-family:"Segoe UI","Microsoft YaHei UI",sans-serif}
+.edgeTag.rel-supervise rect{stroke:#15635188}
+.edgeTag.rel-delegate rect{stroke:#3f78a688}
+.edgeTag.rel-review rect{stroke:#b07e2f88}
+.edgeTag.rel-blocked rect{stroke:#c6d2cc}
+.edgeTag.rel-blocked text{fill:#7f928a}
 path.hit{stroke:transparent;stroke-width:18;fill:none;cursor:pointer;pointer-events:stroke}
 .hit:hover+.wire{stroke:#c17a52;stroke-width:3}
 .node{position:absolute;display:flex;align-items:center;padding:0 18px;gap:12px;width:224px;height:92px;margin:-46px 0 0 -112px;background:white;border:1px solid #c5d7cc;border-radius:17px;box-shadow:0 6px 20px #16382f0b;cursor:grab;--accent:#28866d}
@@ -118,4 +132,14 @@ path.flow{stroke:#168062;stroke-dasharray:7 6;animation:flow 1s linear infinite}
 #areaMembers{margin:16px 0;overflow-wrap:anywhere;color:#64786e}
 .folderItem{border-left:4px solid #5e8378;padding:8px 10px;margin:9px 0;background:#f5f8f6;border-radius:4px;overflow-wrap:anywhere;white-space:pre-wrap}
 #roomMounts{margin-bottom:14px}
+.planGrid{display:grid;grid-template-columns:repeat(3,1fr);gap:0 12px}
+.planPool{display:flex;flex-wrap:wrap;gap:6px 14px;padding:8px 10px;border:1px solid #d6e2db;border-radius:10px;background:#f7faf8;max-height:110px;overflow:auto}
+.planPool label{margin:0;white-space:nowrap}
+.planSvgWrap{margin:10px 0;padding:8px;border:1px solid #d6e2db;border-radius:12px;background:#f8fbf9;overflow:auto}
+.planSvg{display:block;width:100%;max-height:280px}
+.planMeta{color:#506c62;font-size:13px;margin:4px 0}
+.planWarn{margin:6px 0;padding:8px 11px;border-left:3px solid #c17a52;background:#fff6ef;border-radius:6px;font-size:13px}
+.planAccess{margin:12px 0;padding:10px 12px;border:1px solid #d49d4a;border-left:4px solid #b07e2f;background:#fffaf0;border-radius:8px;overflow-wrap:anywhere}
+.planRoom select{margin:6px 0 0;padding:6px 9px}
+@media(max-width:650px){.planGrid{grid-template-columns:1fr}}
 @media(max-width:990px){header{flex-wrap:wrap}nav{flex-wrap:wrap;gap:3px}nav button{padding:6px 9px}}

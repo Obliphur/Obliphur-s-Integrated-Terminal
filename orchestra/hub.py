@@ -5,7 +5,7 @@ import secrets
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from . import board, areas, tasks, relations
+from . import board, areas, tasks, relations, planner
 from .board import require
 from .runtime import Job
 
@@ -147,6 +147,18 @@ class Hub:
             require(window, "请在原生窗口中选取目录，或直接填写路径")
             path = call_on_ui(WebHostBase(window), window, lambda: pick_directory(title="选择共享目录", parent=window), timeout=300)
             return {"path":path if isinstance(path,str) else ""}
+        if req["op"] == "plan_workflow":
+            with self.lock:
+                key = req.get("canvas","default")
+                desk = self.desk(key)
+                catalog = self.main.catalog
+                catalog_view = catalog.view()
+                local_profiles = board.load(desk.folder)["profiles"]
+                ref = str(req.get("planner", "demo") or "demo").strip()
+                planner_profile = catalog.resolve(ref) if ref.startswith("oit:") else None
+                require(ref == "demo" or planner_profile is not None, "规划师配置须为离线演示或 OIT 共享配置")
+                folder = desk.folder
+            return planner.generate(req, catalog_view, local_profiles, planner_profile, folder)
         with self.lock:
             op = req["op"]
             key = req.get("canvas","default")
@@ -154,6 +166,31 @@ class Hub:
             catalog = self.main.catalog
             if op=="canvases":
                 return self.index.copy()
+            if op=="apply_plan":
+                g = req.get("graph")
+                require(isinstance(g, dict), "方案画布数据无效")
+                for r in g.get("rooms", []):
+                    require(r.get("mode", "controlled") != "native" and r.get("level", 0) <= 1,
+                            "AI 方案不能直接启用原生模式或高于 L1 的写入权限")
+                target_mode = req.get("target", "new_canvas")
+                if target_mode == "new_canvas":
+                    name = str(req.get("name", "")).strip()
+                    require(0<len(name)<=40 and name not in self.index.values(), "画布名称为空或重复")
+                    uid = secrets.token_hex(8)
+                    g = dict(g, revision=0)
+                    board.validate(g)
+                    self.index[uid] = name
+                    board.update(self.desk(uid).folder, g)
+                    self.store("index", self.index)
+                    return {"id": uid}
+                require(target_mode == "replace_current", "不支持的应用目标")
+                require(not desk.busy and not any(j.desk is desk and not j.finished for j in self.jobs.values()),
+                        "任务仍在运行，请先等待完成或取消")
+                current = board.load(desk.folder)
+                require(req.get("revision") == current["revision"], "画布已更新，请刷新后重试")
+                g = dict(g, revision=current["revision"])
+                updated = board.update(desk.folder, g)
+                return {"id": key, "board": updated}
             if op=="new_canvas":
                 name = req["name"].strip()
                 require(0<len(name)<=40 and name not in self.index.values(), "画布名称为空或重复")

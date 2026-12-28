@@ -79,7 +79,7 @@ def check(root):
                          tool('submit_final_result',message='交付计算器')])
             api('respond',id=ident,message='浅色',rev=j['rev'])
             j=wait(ident,'已完成')
-            assert '浅色' in calls[2][1] and '浅色' in calls[4][1] and '驳回' in calls[7][1]
+            assert '浅色' in calls[2][1] and '短暂故障' in calls[3][1] and '浅色' in calls[4][1] and '驳回' in calls[7][1]
             assert not plan and j['calls']==12 and j['runs']==2 and j['result']=='交付计算器',j
             d=api('task_detail',id=ident)
             assert len(d['nodes'])==5 and all(n['parent']==ident for n in d['nodes'][1:])

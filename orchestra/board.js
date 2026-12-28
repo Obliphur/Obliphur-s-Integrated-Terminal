@@ -85,19 +85,63 @@ function zoom(f,x=canvas.clientWidth/2,y=canvas.clientHeight/2){
 $('minus').onclick=()=>zoom(.8);$('plus').onclick=()=>zoom(1.25);$('fit').onclick=fit;
 canvas.onwheel=e=>{e.preventDefault();if(drag||areaDrag)return;zoom(e.deltaY<0?1.1:1/1.1,e.clientX,e.clientY-canvas.offsetTop)};
 function point(e){return {x:Math.round((e.clientX-ox)/scale),y:Math.round((e.clientY-canvas.offsetTop-oy)/scale)}}
+function edgeMeta(aId,bId){
+ const rows=(board.relations||[]).filter(r=>(r.source===aId&&r.target===bId)||(r.source===bId&&r.target===aId));
+ if(!rows.length)return {configured:false,kind:'default',forward:false,backward:false,label:'',title:''};
+ const eff=(src,dst)=>relationActions(board,src,dst).filter(k=>src==='main'?k!=='supervise':dst==='main'?k==='send'||k==='notice':true);
+ const ab=eff(aId,bId),ba=eff(bId,aId),all=new Set([...ab,...ba]);
+ const kind=all.has('supervise')?'supervise':all.has('review')?'review':all.has('delegate')?'delegate':all.has('send')?'send':all.has('notice')?'notice':'blocked';
+ const label=!ab.length&&!ba.length?'禁通':all.has('supervise')&&all.has('delegate')?'上下级':all.has('supervise')?'监督':all.has('review')?'审核':all.has('delegate')?'委派':all.has('notice')&&!all.has('send')?'通知':ab.length&&ba.length?'双向':'单向';
+ const na=room(aId)?.name||aId,nb=room(bId)?.name||bId;
+ const fmt=list=>list.length?list.map(k=>relationNames[k]).join('、'):'禁止';
+ const title=na+' → '+nb+'：'+fmt(ab)+'\n'+nb+' → '+na+'：'+fmt(ba);
+ return {configured:true,kind,forward:ab.length>0,backward:ba.length>0,label,title}
+}
+function svgEl(tag,attrs={}){
+ const node=document.createElementNS('http://www.w3.org/2000/svg',tag);
+ for(const [k,v] of Object.entries(attrs))node.setAttribute(k,String(v));
+ return node
+}
+function addMarkers(svg){
+ const defs=svgEl('defs');
+ const colors={default:'#7ca596',supervise:'#156351',delegate:'#3f78a6',review:'#b07e2f',send:'#5d8f7e',notice:'#8ba39a',blocked:'#c6d2cc'};
+ for(const [k,color] of Object.entries(colors)){
+  const m=svgEl('marker',{id:'arr-'+k,viewBox:'0 0 10 10',refX:8,refY:5,markerWidth:6,markerHeight:6,orient:'auto-start-reverse'});
+  m.append(svgEl('path',{d:'M0 1.5 L8.5 5 L0 8.5 Z',fill:color}));
+  defs.append(m)
+ }
+ svg.append(defs)
+}
 function wire(a,b,preview=false){
  if(!preview&&b.id==='main')[a,b]=[b,a];
  const sign=a.id==='main'||b.y>=a.y?1:-1;
  const y=a.y+sign*46,z=b.y-(preview?0:sign*46),bend=Math.max(44,Math.abs(y-z)*.55)*sign;
- const d='M'+a.x+' '+y+' C'+a.x+' '+(y+bend)+' '+b.x+' '+(z-bend)+' '+b.x+' '+z;
+ const c1y=y+bend,c2y=z-bend;
+ const d='M'+a.x+' '+y+' C'+a.x+' '+c1y+' '+b.x+' '+c2y+' '+b.x+' '+z;
+ const meta=preview?{configured:false,kind:'default',forward:false,backward:false,label:'',title:''}:edgeMeta(a.id,b.id);
  for(const cls of preview?['wire']:['hit','wire']){
-  const p=document.createElementNS('http://www.w3.org/2000/svg','path');p.setAttribute('d',d);p.setAttribute('class',cls);
-  if(cls==='hit')p.oncontextmenu=e=>{e.preventDefault();e.stopPropagation();popup(e,[['连接权限',()=>editRelation(a,b)],['断开连接',()=>disconnect(a.id,b.id)]])};
+  const p=svgEl('path',{d,class:cls==='wire'&&meta.configured?'wire rel-'+meta.kind:cls});
+  if(cls==='hit'){
+   if(meta.title)p.append(Object.assign(svgEl('title'),{textContent:meta.title}));
+   p.oncontextmenu=e=>{e.preventDefault();e.stopPropagation();popup(e,[['连接权限',()=>editRelation(a,b)],['断开连接',()=>disconnect(a.id,b.id)]])}
+  }else if(meta.configured){
+   if(meta.forward)p.setAttribute('marker-end','url(#arr-'+meta.kind+')');
+   if(meta.backward)p.setAttribute('marker-start','url(#arr-'+meta.kind+')')
+  }
   $('edges').append(p)
+ }
+ if(!preview&&meta.label){
+  const mx=(a.x+b.x)/2,my=(y+3*c1y+3*c2y+z)/8;
+  const w=Math.max(32,meta.label.length*12+12),h=18;
+  const g=svgEl('g',{class:'edgeTag rel-'+meta.kind});
+  g.append(svgEl('rect',{x:mx-w/2,y:my-h/2,width:w,height:h,rx:9}));
+  const t=svgEl('text',{x:mx,y:my+4,'text-anchor':'middle'});t.textContent=meta.label;
+  g.append(t);$('edges').append(g)
  }
 }
 function lines(){
- $('edges').replaceChildren();for(const [a,b] of board.edges)wire(room(a),room(b));
+ const svg=$('edges');svg.replaceChildren();addMarkers(svg);
+ for(const [a,b] of board.edges)wire(room(a),room(b));
  if(link&&drag?.point)wire(room(link),drag.point,true)
 }
 function position(n,r){if(!n)return;n.style.left=r.x+'px';n.style.top=r.y+'px'}

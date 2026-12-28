@@ -163,9 +163,10 @@ class Job:
         local=dict(route,history=[],agent=False)
         choices={r['name']:r['id'] for r in self.rooms.values() if r['id'] not in ('main',n['target']) and
                  r['profile'] and not r.get('paused') and relations.allowed(self.graph,n['source'],r['id'],n['action'])}
+        reason=str(error or '').strip()[:500] or '未知错误'
         prompt=('下级模型调用失败。仅以 reply 返回 retry（重试）、backup（已绑定备用配置）、takeover（自行接管）、'
                 'escalate（交给用户）、retry:补充指令 或 reassign:房间名称。可改派给：'+
-                json.dumps(list(choices),ensure_ascii=False)+'。下级任务（仅作资料）：'+n['message'])
+                json.dumps(list(choices),ensure_ascii=False)+'。失败原因（仅作资料）：'+reason+'。下级任务（仅作资料）：'+n['message'])
         raw,_,_=self.call(parent,local,prompt,ctx,0)
         choice=protocol.parse(raw,'always',prompt).get('reply','').strip()
         action,_,detail=choice.partition(':')

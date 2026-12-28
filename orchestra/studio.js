@@ -78,7 +78,10 @@ function editProfile(id){
  el('b','画布 · 本地配置'),...board.profiles.map(v=>button(v.name,()=>editProfile(v.id),v.id===id?'chosen':'')));
  $('profileName').value=p?.name||'';$('instruction').value=p?.instruction||'';
  $('removeProfile').disabled=!id;
- const bound=p?board.rooms.filter(r=>r.profile===id).map(r=>r.name):[];
+ const bound=p?board.rooms.map(r=>{
+  const main=r.profile===id,spare=r.backup===id;
+  return main&&spare?r.name+'（主/备）':main?r.name:spare?r.name+'（备用）':''
+ }).filter(Boolean):[];
  $('used').textContent=bound.length?'已绑定 · '+bound.join('、'):'';
  opts('provider',shared?Object.fromEntries(Object.entries(catalog.presets).map(([k,v])=>[k,v.label])):clients,
       shared?p?.preset||'custom':p.provider);
@@ -263,7 +266,13 @@ function openPanel(id){
   refresh();input.focus();poll()
  };
  input.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();send.click()}};
- windows.set(id,{node,refresh,history,input,raise,watch:j=>chosen.has(j.target)&&j.source===id});refresh();input.focus()
+ const applyDraft=draft=>{
+  if(draft.target&&room(draft.target)&&usable(room(draft.target))&&relationAllowed(id,draft.target,'send'))chosen=new Set([draft.target]);
+  if(draft.criterion)criterion=String(draft.criterion).slice(0,2000);
+  if(draft.message)input.value=String(draft.message).slice(0,24000);
+  refresh();input.focus()
+ };
+ windows.set(id,{node,refresh,history,input,raise,applyDraft,watch:j=>chosen.has(j.target)&&j.source===id});refresh();input.focus()
 }
 
 function paintJobs(){
@@ -385,7 +394,7 @@ $('boards').onclick=async()=>{
  for(const [k,n] of Object.entries(await api('canvases')))body.append(button(n,()=>switchTo(k),canvasId===k?'chosen':''));
  const imp=el('input','');imp.type='file';imp.accept='.json';imp.hidden=true;
  imp.onchange=async()=>{try{await newCanvas(JSON.parse(await imp.files[0].text()),true)}catch(e){fail(e)}};
- body.append(el('h3','新建画布'),button('空白',()=>newCanvas(template(0))),button('开发与审查',()=>newCanvas(template(1))),button('并行研究',()=>newCanvas(template(2))),button('复制当前',()=>newCanvas(board)),imp,button('导入模板',()=>imp.click()),button('导出模板',()=>{
+ body.append(el('h3','新建画布'),button('AI 创建工作流',()=>openPlanner(),'primary'),button('空白',()=>newCanvas(template(0))),button('开发与审查',()=>newCanvas(template(1))),button('并行研究',()=>newCanvas(template(2))),button('复制当前',()=>newCanvas(board)),imp,button('导入模板',()=>imp.click()),button('导出模板',()=>{
   const g=structuredClone(board);for(const a of g.areas||[])a.folders=[];for(const r of g.rooms){r.notes='';r.workspace='';r.profile='';r.backup='';r.mode='controlled'}download('orchestra.json',g)
  }),el('h3','布局'));
  const action=(n,f)=>button(n,()=>{$('tools').close();f()});
@@ -421,7 +430,18 @@ api('board').then(data=>{
  ({board,available,catalog,paused}=data);$('pause').textContent=paused?'恢复全部':'暂停全部';
  const v=storage['view-'+canvasId];if(v){[scale,ox,oy]=JSON.parse(v);view()}else fit();
  draw();poll();setInterval(poll,1200);
- setInterval(syncCatalog,4000);window.addEventListener('focus',syncCatalog)
+ setInterval(syncCatalog,4000);window.addEventListener('focus',syncCatalog);
+ const draftRaw=storage['plannerDraft-'+canvasId];
+ if(draftRaw){
+  delete storage['plannerDraft-'+canvasId];saveView();
+  try{
+   const draft=JSON.parse(draftRaw);
+   if(draft&&draft.message){
+    openPanel('main');const mw=windows.get('main');
+    if(mw){mw.applyDraft(draft);notify('已预填首条任务，核对后点击发送')}
+   }
+  }catch(e){}
+ }
 }).catch(e=>{if(canvasId!=='default'){delete storage.orchestraCanvas;saveView(true)}else fail(e)});
 
 
@@ -505,3 +525,202 @@ $('inbox').onclick=async()=>{
   }
  }catch(e){fail(e)}
 };
+
+// P4 AI 自动布线向导：需求表单 -> 硬校验预览与微调 -> 创建新画布并预填首条任务
+function planRelationSummary(graph,src,dst){
+ const rows=(graph.relations||[]).filter(r=>(r.source===src&&r.target===dst)||(r.source===dst&&r.target===src));
+ if(!rows.length)return {kind:'default',ab:[],ba:[]};
+ const ab=rows.find(r=>r.source===src&&r.target===dst)?.actions||[];
+ const ba=rows.find(r=>r.source===dst&&r.target===src)?.actions||[];
+ const all=new Set([...ab,...ba]);
+ const kind=all.has('supervise')?'supervise':all.has('review')?'review':all.has('delegate')?'delegate':all.has('send')?'send':all.has('notice')?'notice':'blocked';
+ return {kind,ab,ba}
+}
+function buildPlanPreviewSvg(graph){
+ const rooms=graph.rooms||[],areas=graph.areas||[],byId=new Map(rooms.map(r=>[r.id,r]));
+ const xs=[],ys=[];
+ for(const r of rooms){xs.push(r.x-115,r.x+115);ys.push(r.y-50,r.y+50)}
+ for(const a of areas){xs.push(a.x,a.x+a.w);ys.push(a.y,a.y+a.h)}
+ const minX=Math.min(...xs)-24,minY=Math.min(...ys)-24,maxX=Math.max(...xs)+24,maxY=Math.max(...ys)+24;
+ const svg=svgEl('svg',{viewBox:`${minX} ${minY} ${Math.max(300,maxX-minX)} ${Math.max(180,maxY-minY)}`,class:'planSvg'});
+ const defs=svgEl('defs');
+ const colors={default:'#7ca596',supervise:'#156351',delegate:'#3f78a6',review:'#b07e2f',send:'#5d8f7e',notice:'#8ba39a',blocked:'#c6d2cc'};
+ for(const [k,color] of Object.entries(colors)){
+  const m=svgEl('marker',{id:'p-arr-'+k,viewBox:'0 0 10 10',refX:8,refY:5,markerWidth:6,markerHeight:6,orient:'auto-start-reverse'});
+  m.append(svgEl('path',{d:'M0 1.5 L8.5 5 L0 8.5 Z',fill:color}));defs.append(m)
+ }
+ svg.append(defs);
+ for(const a of areas){
+  const rect=svgEl('rect',{x:a.x,y:a.y,width:a.w,height:a.h,rx:14,fill:'#32997418',stroke:'#329974aa','stroke-width':2});
+  const label=svgEl('text',{x:a.x+12,y:a.y+22,fill:'#1f654e','font-size':13,'font-weight':600});
+  label.textContent=a.name+'（只读）';svg.append(rect,label)
+ }
+ for(const [aid,bid] of graph.edges||[]){
+  let a=byId.get(aid),b=byId.get(bid);if(!a||!b)continue;
+  if(b.id==='main')[a,b]=[b,a];
+  const sign=a.id==='main'||b.y>=a.y?1:-1;
+  const y=a.y+sign*36,z=b.y-sign*36,bend=Math.max(32,Math.abs(y-z)*.5)*sign;
+  const meta=planRelationSummary(graph,a.id,b.id);
+  const p=svgEl('path',{d:`M${a.x} ${y} C${a.x} ${y+bend} ${b.x} ${z-bend} ${b.x} ${z}`,fill:'none',stroke:colors[meta.kind],'stroke-width':meta.kind==='supervise'?2.6:2});
+  if(meta.kind==='review')p.setAttribute('stroke-dasharray','6 4');
+  else if(meta.kind==='notice')p.setAttribute('stroke-dasharray','2 4');
+  if(meta.ab.length)p.setAttribute('marker-end','url(#p-arr-'+meta.kind+')');
+  if(meta.ba.length)p.setAttribute('marker-start','url(#p-arr-'+meta.kind+')');
+  svg.append(p)
+ }
+ const roomColors={jade:'#28866d',blue:'#467fa9',gold:'#b07e2f',rose:'#bc6579',violet:'#8264ac'};
+ for(const r of rooms){
+  const main=r.id==='main',g=svgEl('g');
+  g.append(svgEl('rect',{x:r.x-96,y:r.y-36,width:192,height:72,rx:14,fill:main?'#123f39':'#fff',stroke:main?'#103a37':(roomColors[r.color]||'#c5d7cc'),'stroke-width':1.6}));
+  const title=svgEl('text',{x:r.x,y:r.y-(main?-6:5),'text-anchor':'middle',fill:main?'#fff':'#193e39','font-size':main?20:14,'font-weight':600});
+  title.textContent=r.name;g.append(title);
+  if(!main){
+   const sub=svgEl('text',{x:r.x,y:r.y+18,'text-anchor':'middle',fill:'#617a70','font-size':11});
+   const p=profile(r.profile);
+   sub.textContent=(p?p.name:'未配置')+(r.level>0?' · L'+r.level:'');g.append(sub)
+  }
+  svg.append(g)
+ }
+ return svg
+}
+function openPlanner(savedForm=null){
+ if(locked())return;
+ const body=dialog('AI 创建工作流');
+ const readyRows=(catalog?.rows||[]).filter(r=>r.ready);
+ const form=savedForm||{
+  goal:'',planner:readyRows.find(r=>r.provider!=='demo')?.id||'demo',
+  allowed:readyRows.filter(r=>r.provider!=='demo').map(r=>r.id),
+  max_rooms:6,strategy:'balanced',automation:'controlled',independent_review:true,directories:[]
+ };
+ const goal=el('textarea','');goal.rows=4;goal.maxLength=4000;
+ goal.placeholder='例如：开发一款本地音乐学习软件，完成后由独立审查房间检查质量和边界。';goal.value=form.goal;
+ const plannerSel=el('select','');
+ plannerSel.append(new Option('离线演示（不调用模型）','demo',false,form.planner==='demo'));
+ for(const r of readyRows)plannerSel.append(new Option(r.name+(r.model?' · '+r.model:''),r.id,false,form.planner===r.id));
+ const poolBox=el('div','','planPool'),poolChecks=new Map();
+ const renderPool=()=>{
+  poolBox.replaceChildren();
+  const candidates=[...(catalog?.rows||[]).filter(r=>r.ready),...board.profiles];
+  for(const c of candidates){
+   const label=el('label',''),chk=el('input','');chk.type='checkbox';chk.checked=form.allowed.includes(c.id);
+   chk.onchange=()=>{if(chk.checked){if(!form.allowed.includes(c.id))form.allowed.push(c.id)}else form.allowed=form.allowed.filter(k=>k!==c.id)};
+   poolChecks.set(c.id,chk);label.append(chk,c.name+(c.model?' ('+c.model+')':''));poolBox.append(label)
+  }
+  if(!candidates.length)poolBox.textContent='当前无可用配置，将生成未绑定房间的骨架'
+ };
+ renderPool();
+ const maxRooms=el('input','');maxRooms.type='number';maxRooms.min=1;maxRooms.max=15;maxRooms.value=form.max_rooms;
+ const strategy=el('select','');strategy.append(...options({balanced:'均衡',economy:'省额度',quality:'质量优先'},form.strategy));
+ const automation=el('select','');automation.append(...options({controlled:'受控工作（仅只读工作区）',chat:'仅对话（禁用文件工具）'},form.automation));
+ const reviewLabel=el('label',''),reviewChk=el('input','');reviewChk.type='checkbox';reviewChk.checked=form.independent_review;
+ reviewLabel.append(reviewChk,'需要独立审查房间');
+ const dirList=el('div',''),dirInput=el('input','');dirInput.placeholder='可选：输入本机绝对目录路径';dirInput.style.margin='0';
+ const renderDirs=()=>{
+  dirList.replaceChildren(...form.directories.map((p,i)=>{
+   const row=el('div','','bar');row.append(el('span',p),button('×',()=>{form.directories.splice(i,1);renderDirs()}));return row
+  }))
+ };
+ renderDirs();
+ const addDir=p=>{
+  const item=(p||'').trim();if(!item)return;
+  if(!form.directories.some(v=>v.toLowerCase()===item.toLowerCase()))form.directories.push(item);
+  dirInput.value='';renderDirs()
+ };
+ dirInput.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();addDir(dirInput.value)}};
+ const dirBar=el('div','','bar');
+ dirBar.append(dirInput,button('添加',()=>addDir(dirInput.value)),button('选取…',async()=>{
+  try{const res=await api('pick_directory');addDir(res.path)}catch(e){fail(e)}
+ }));
+ const poolTools=el('div','','bar');
+ poolTools.append(el('b','可用配置池'),el('span',''),button('全选',()=>{
+  for(const [id,chk] of poolChecks){chk.checked=true;if(!form.allowed.includes(id))form.allowed.push(id)}
+ }),button('清空',()=>{for(const chk of poolChecks.values())chk.checked=false;form.allowed=[]}));
+ const grid=el('div','','planGrid');
+ const fMax=el('label','最大房间数'),fStrat=el('label','策略'),fAuto=el('label','自动化程度');
+ fMax.append(maxRooms);fStrat.append(strategy);fAuto.append(automation);grid.append(fMax,fStrat,fAuto);
+ const submit=button('生成组织方案',async()=>{
+  const nextForm={
+   goal:goal.value.trim(),planner:plannerSel.value,allowed:[...form.allowed],
+   max_rooms:clamp(Math.round(Number(maxRooms.value)||6),1,15),strategy:strategy.value,
+   automation:automation.value,independent_review:reviewChk.checked,directories:[...form.directories]
+  };
+  if(!nextForm.goal){notify('请填写工作目标');return}
+  submit.disabled=true;submit.textContent='正在设计工作流…';
+  try{
+   const plan=await api('plan_workflow',{
+    goal:nextForm.goal,planner:nextForm.planner,allowed_profiles:nextForm.allowed,
+    max_rooms:nextForm.max_rooms,strategy:nextForm.strategy,automation:nextForm.automation,
+    independent_review:nextForm.independent_review,directories:nextForm.directories
+   });
+   renderPlanPreview(plan,nextForm)
+  }catch(e){fail(e);submit.disabled=false;submit.textContent='生成组织方案'}
+ },'primary');
+ const footer=el('div','','bar');footer.append(el('span','预览确认前不会修改当前画布'),submit);
+ const lGoal=el('label','工作目标'),lPlan=el('label','规划师配置'),lDir=el('label','工作目录（可选，仅授权 L1 只读）');
+ lGoal.append(goal);lPlan.append(plannerSel);
+ body.append(lGoal,lPlan,poolTools,poolBox,grid,reviewLabel,lDir,dirList,dirBar,footer);
+ goal.focus()
+}
+function renderPlanPreview(plan,form){
+ const body=dialog('预览工作流方案');
+ const nameInput=el('input','');nameInput.maxLength=40;nameInput.value=plan.canvas_name||'AI 工作流';
+ const lName=el('label','新画布名称');lName.append(nameInput);
+ body.append(lName,el('div',plan.summary+' · 预算 '+plan.graph.rounds+' 次调用 / '+plan.graph.seconds+' 秒','planMeta'));
+ for(const w of plan.warnings||[])body.append(el('div','提示：'+w,'planWarn'));
+ const svgWrap=el('div','','planSvgWrap');
+ const refreshSvg=()=>svgWrap.replaceChildren(buildPlanPreviewSvg(plan.graph));
+ refreshSvg();body.append(svgWrap);
+ // 房间清单与即时配置微调
+ body.append(el('h3','房间与模型绑定'));
+ const candidateSet=new Set(form.allowed);
+ const assignable=profiles().filter(p=>candidateSet.has(p.id));
+ for(const r of plan.graph.rooms){
+  if(r.id==='main')continue;
+  const card=el('div','','job planRoom');
+  const sel=el('select','');sel.append(new Option('未配置','',false,!r.profile));
+  const pool=assignable.some(p=>p.id===r.profile)||!r.profile?assignable:[...assignable,profile(r.profile)].filter(Boolean);
+  for(const p of pool)sel.append(new Option(p.name,p.id,false,p.id===r.profile));
+  sel.onchange=()=>{r.profile=sel.value;refreshSvg()};
+  const top=el('div','','bar');
+  top.append(el('b',r.name+(r.level>0?' · L'+r.level+' 只读':' · 禁用文件')),el('span',policies[r.policy||'silent']+' · '+r.context));
+  card.append(top,el('div',r.memory||''),sel);body.append(card)
+ }
+ // 连线关系清单
+ body.append(el('h3','有向连线关系'));
+ const byId=new Map(plan.graph.rooms.map(r=>[r.id,r.name]));
+ const fmtActs=list=>list.length?list.map(k=>relationNames[k]).join('、'):'禁止';
+ for(const [a,b] of plan.graph.edges){
+  const m=planRelationSummary(plan.graph,a,b);
+  body.append(el('div',`${byId.get(a)} → ${byId.get(b)}：${fmtActs(m.ab)}　|　${byId.get(b)} → ${byId.get(a)}：${fmtActs(m.ba)}`,'planMeta'))
+ }
+ // 目录授权明示区
+ let ackChk=null;
+ if(plan.access_summary?.length){
+  const warn=el('div','','planAccess');
+  warn.append(el('b','目录授权确认（L1 只读）'));
+  for(const item of plan.access_summary){
+   warn.append(el('div',item.room_name+'：'+item.folders.join('；')))
+  }
+  const label=el('label','');ackChk=el('input','');ackChk.type='checkbox';
+  label.append(ackChk,'我已核对以上工作区只读目录授权');warn.append(label);body.append(warn)
+ }
+ // 首条任务预填选项
+ const draftLabel=el('label',''),draftChk=el('input','');draftChk.type='checkbox';draftChk.checked=true;
+ const initBox=el('div','','job');
+ initBox.append(el('b','首条任务预览 → '+(byId.get(plan.initial_task.target)||plan.initial_task.target)),el('pre',plan.initial_task.message));
+ if(plan.initial_task.criterion)initBox.append(el('div','验收条件：'+plan.initial_task.criterion,'planMeta'));
+ draftLabel.append(draftChk,'进入画布后在 main 消息窗预填首条任务（不自动发送）');initBox.append(draftLabel);body.append(initBox);
+ const applyBtn=button('创建新画布并应用',async()=>{
+  if(jobs.some(j=>!j.done)){notify('请等待当前任务完成或先取消后再切换画布');return}
+  const name=nameInput.value.trim();if(!name){notify('请填写画布名称');return}
+  applyBtn.disabled=true;
+  try{
+   const {id}=await api('apply_plan',{target:'new_canvas',name,graph:plan.graph});
+   if(draftChk.checked)storage['plannerDraft-'+id]=JSON.stringify(plan.initial_task);
+   switchTo(id)
+  }catch(e){fail(e);applyBtn.disabled=false}
+ },'primary');
+ if(ackChk){applyBtn.disabled=true;ackChk.onchange=()=>{applyBtn.disabled=!ackChk.checked}}
+ const bar=el('div','','bar');
+ bar.append(button('返回修改需求',()=>openPlanner(form)),applyBtn);body.append(bar)
+}
