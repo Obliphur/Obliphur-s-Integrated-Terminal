@@ -24,7 +24,7 @@ def summarize(store, graph, catalog_view):
         turn_rows = db.execute("SELECT node, duration_ms FROM turns").fetchall()
 
     overview = dict(
-        tasks_total=0, tasks_completed=0, tasks_failed=0, tasks_cancelled=0, tasks_active=0,
+        tasks_total=0, tasks_completed=0, tasks_partial=0, tasks_failed=0, tasks_cancelled=0, tasks_active=0,
         total_calls=0, avg_calls_per_task=0.0, parallel_batches=int(parallel_batches),
         artifacts_total=len(art_rows), artifacts_approved=0, artifacts_rejected=0,
         meetings_total=len(meet_rows),
@@ -59,6 +59,8 @@ def summarize(store, graph, catalog_view):
         st = t.get("status", "")
         if st in ("已完成", "已接收"):
             overview["tasks_completed"] += 1
+        elif st == "部分完成":
+            overview["tasks_partial"] += 1
         elif st in ("失败", "已中断"):
             overview["tasks_failed"] += 1
         elif st == "已取消":

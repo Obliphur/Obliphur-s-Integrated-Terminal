@@ -9,7 +9,9 @@
 <script defer src="/studio.js"></script>
 <header><div class="brand"><svg width="30" height="32" viewBox="0 0 32 32"><path d="M3 13v6M9 7v18M15 3v26M21 10v12M27 6v20" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"/></svg>Orchestra</div>
 <nav><button id="boards">画布 ▾</button><button id="tasks">任务</button><button id="inbox">收件箱</button><button id="pause">暂停全部</button><button class="primary" id="newMenu">＋ 新建 ▾</button><button id="settingsMenu" title="设置" aria-label="设置">⚙</button></nav></header>
-<main id="canvas" aria-label="房间画布"><div id="world"><div id="areas"></div><svg id="edges" width="1" height="1"></svg><div id="nodes"></div></div></main>
+<main id="canvas" aria-label="房间画布"><div id="world"><div id="areas"></div><svg id="edges" width="1" height="1"></svg><div id="nodes"></div></div>
+<div id="viewSwitch" role="group" aria-label="办公视图模式"><button type="button" data-view="plan" class="chosen">平面图</button><button type="button" data-view="iso">剖面图</button></div>
+<aside id="inspector" hidden aria-live="polite"></aside></main>
 <div id="zoom"><button id="minus" aria-label="缩小">−</button><button id="fit" title="适应画布">100%</button><button id="plus" aria-label="放大">＋</button></div>
 <div id="guide">Shift 框选　·　拖动圆点连线　·　右键设置</div>
 <div id="menu" hidden></div>
@@ -91,6 +93,7 @@
 <label>标识颜色<select id="color"><option value="jade">松绿</option><option value="blue">海蓝</option><option value="gold">琥珀</option><option value="rose">玫瑰</option><option value="violet">紫藤</option><option value="slate">石青</option></select></label>
 <label>角色人设标识<input id="persona" maxlength="60" placeholder="可选"></label>
 </div>
+<label>办公空间预设<select id="officePreset"><option value="office">通用办公室（默认）</option><option value="oit_home">OIT 小屋 · 我的房间（只读）</option><option value="oit_lounge">OIT 小屋 · 公共客厅（只读）</option></select></label>
 <label><input type="checkbox" id="bridge">允许查询 OIT 课程和进度</label>
 </details>
 <div class="bar roomFoot"><button type="button" data-close>取消</button><button class="primary">保存属性</button></div>

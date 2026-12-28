@@ -6,7 +6,7 @@ import secrets
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from . import artifacts, board, areas, tasks, relations, planner, meetings, metrics, org_adjust, memories
+from . import artifacts, board, areas, tasks, relations, planner, meetings, metrics, org_adjust, memories, office_scene
 from .board import require
 from .runtime import Job
 
@@ -763,7 +763,11 @@ class Hub:
                 return {}
             if op=="board":
                 data=desk.request(req)
-                return dict(data,catalog=catalog.view(),paused=desk.paused)
+                presets = {r.get("office", "office") for r in data["board"].get("rooms", [])}
+                layouts = {p: office_scene.office_layout(p, desk.folder) for p in presets if p != "office"}
+                return dict(data, catalog=catalog.view(), paused=desk.paused, office_layouts=layouts)
+            if op=="office_layout":
+                return dict(layout=office_scene.office_layout(req.get("preset", "office"), desk.folder))
             if op=="copy_room":
                 graph = board.load(desk.folder)
                 require(req["revision"]==graph["revision"],"请刷新画布")

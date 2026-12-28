@@ -538,23 +538,157 @@ function openPanel(id){
  windows.set(id,{node,refresh,history,input,raise,applyDraft,watch,readonly,close,clearLocalHistory});refresh();if(!readonly)input.focus()
 }
 
+const STATE_PRIORITY={idle:0,thinking:1,tool:2,dispatching:3,waiting_sub:4,review:5,waiting_user:6,error:7};
+const STATE_CLASS={thinking:'state-thinking',tool:'state-tool',dispatching:'state-dispatching',waiting_sub:'state-waiting-sub',review:'state-review',waiting_user:'state-waiting-user',error:'state-error'};
+const STATE_TITLE={idle:'空闲',thinking:'思考中',tool:'执行工具',dispatching:'下发任务',waiting_sub:'等待下属',review:'审核中',waiting_user:'等待用户',error:'异常'};
+let inspectedRoom='',inspViewMode='iso',officeLight='day';
+
+function getRoomLiveState(id){
+ const r=room(id);
+ if(!r)return {kind:'idle',badge:'',op:''};
+ if(r.paused)return {kind:'idle',badge:'暂停',op:'已暂停'};
+ let best=null;
+ const pick=(cand)=>{
+  if(!best||(STATE_PRIORITY[cand.kind]||0)>(STATE_PRIORITY[best.kind]||0))best=cand
+ };
+ for(const j of jobs){
+  if(j.finished)continue;
+  const rs=j.room_states?.[id];
+  if(rs){
+   let badge=rs.op||'';
+   if(rs.kind==='waiting_sub')badge=rs.progress||rs.op||'等待下属';
+   else if(rs.kind==='review')badge=rs.op||'审核中';
+   else if(rs.kind==='waiting_user')badge=rs.op||'等待处理';
+   else if(rs.kind==='error')badge=rs.op||'异常';
+   else if(rs.kind==='thinking')badge='思考中';
+   pick({...rs,badge});
+   continue
+  }
+  const hit=j.target===id||j.active===id||(j.active_rooms||[]).includes(id);
+  if(!hit)continue;
+  if(j.status==='失败'||j.status==='已中断'||j.status==='冷却重试中'){
+   const badge=j.status==='冷却重试中'&&j.resume_at?'冷却至 '+new Date(j.resume_at*1000).toLocaleTimeString():j.status;
+   pick({kind:'error',badge,op:badge,task_id:j.id,task_title:j.title||j.task,error:j.error})
+  }else if(j.status==='待确认'||j.status==='等待授权'){
+   pick({kind:'waiting_user',badge:j.status,op:j.status,task_id:j.id,task_title:j.title||j.task,waiting_for:[j.question||j.approval?.title||j.status]})
+  }else if(!j.done){
+   pick({kind:'thinking',badge:j.status||'思考中',op:j.status||'思考中',task_id:j.id,task_title:j.title||j.task})
+  }
+ }
+ return best||{kind:'idle',badge:'',op:''}
+}
+
+function renderInspector(){
+ const box=$('inspector');if(!box)return;
+ if(!inspectedRoom||!room(inspectedRoom)){box.hidden=true;inspectedRoom='';return}
+ const r=room(inspectedRoom),st=getRoomLiveState(r.id);
+ if(st.kind==='idle'&&!box.dataset.pinnedIdle){box.hidden=true;inspectedRoom='';return}
+ box.hidden=false;
+ const head=el('div','','bar');
+ const titleWrap=el('div','','bar');
+ titleWrap.append(el('h3',r.name),el('span',STATE_TITLE[st.kind]||'运行中','tag '+(st.kind==='error'?'rejected':st.kind==='waiting_user'?'pending':st.kind==='review'?'approved':'draft')));
+ const closeBtn=button('×',()=>{box.hidden=true;delete box.dataset.pinnedIdle;inspectedRoom=''});
+ head.append(titleWrap,closeBtn);
+ const body=[head];
+ if(window.OrchestraOffice&&!r.portal){
+  const ctrl=el('div','','bar');ctrl.style.marginTop='6px';
+  const bPlan=button('平面图',()=>{inspViewMode='plan';renderInspector()},inspViewMode==='plan'?'chosen':'');
+  const bIso=button('剖面图',()=>{inspViewMode='iso';renderInspector()},inspViewMode==='iso'?'chosen':'');
+  ctrl.append(el('small','小屋视角'),el('div','', 'bar'));ctrl.lastChild.append(bPlan,bIso);
+  const stage=el('div','','officeInspStage officeSceneHost');
+  body.push(ctrl,stage);
+  requestAnimationFrame(()=>{
+   if(stage.isConnected)window.OrchestraOffice.render(stage,r,st,{mode:inspViewMode,light:officeLight,theme:board?.theme||'jade',layout:officeLayouts[r.office||'office']||null})
+  })
+ }
+ const secTask=el('div','','inspSec');
+ secTask.append(el('b','当前任务与状态'),el('div',(st.task_title||'当前无在途任务')+(st.op?' · '+st.op:'')));
+ if(st.error)secTask.append(el('div','异常：'+st.error,'danger'));
+ body.push(secTask);
+ if(st.waiting_targets?.length){
+  const secW=el('div','','inspSec');secW.append(el('b','等待对象（'+(st.progress||st.waiting_targets.length)+'）'));
+  const ul=el('ul','','inspList');
+  for(const w of st.waiting_targets){ul.append(el('li',`${w.name} · ${w.state}${w.op?'（'+w.op+'）':''}`))}
+  secW.append(ul);body.push(secW)
+ }else if(st.waiting_for?.length){
+  const secW=el('div','','inspSec');secW.append(el('b','阻塞等待'),el('div',st.waiting_for.join('；')));body.push(secW)
+ }
+ if(st.recent_ops?.length){
+  const secOps=el('div','','inspSec');secOps.append(el('b','最近操作'));
+  const ul=el('ul','','inspList');
+  for(const op of [...st.recent_ops].reverse())ul.append(el('li',op));
+  secOps.append(ul);body.push(secOps)
+ }
+ const foot=el('div','','bar');foot.style.marginTop='10px';
+ foot.append(button('打开对话',()=>openPanel(r.id)));
+ if(!r.portal)foot.append(button('小屋大图',()=>openOfficeRoom(r.id)));
+ if(st.task_id)foot.append(button('任务详情',()=>taskDetail(st.task_id),'primary'));
+ body.push(foot);
+ box.replaceChildren(...body)
+}
+
+function openInspector(id){
+ inspectedRoom=id;delete $('inspector')?.dataset.pinnedIdle;renderInspector()
+}
+
+function openOfficeRoom(id){
+ const r=room(id);if(!r)return;
+ const body=dialog('办公室 · '+r.name);
+ let mode=canvasViewMode==='plan'?'plan':'iso';
+ const bar=el('div','','bar'),tabs=el('div','','bar'),lightSel=el('select','');
+ lightSel.style.width='auto';lightSel.style.margin='0';
+ lightSel.append(...options({day:'白昼',dawn:'晨光',dusk:'暮色',night:'夜色'},officeLight));
+ const stage=el('div','','officeLargeStage officeSceneHost');
+ const paint=()=>{
+  for(const b of tabs.children)b.classList.toggle('chosen',b.dataset.m===mode);
+  const st=getRoomLiveState(r.id);
+  if(window.OrchestraOffice){
+   window.OrchestraOffice.render(stage,r,st,{mode,light:officeLight,theme:board?.theme||'jade',layout:officeLayouts[r.office||'office']||null})
+  }else stage.textContent='当前离线环境未加载小屋渲染组件'
+ };
+ const bPlan=button('平面图',()=>{mode='plan';paint()});bPlan.dataset.m='plan';
+ const bIso=button('剖面图',()=>{mode='iso';paint()});bIso.dataset.m='iso';
+ tabs.append(bPlan,bIso);
+ lightSel.onchange=()=>{officeLight=lightSel.value;paint()};
+ bar.append(tabs,lightSel,button('打开对话',()=>{$('tools').close();openPanel(r.id)}));
+ const st=getRoomLiveState(r.id);
+ body.append(bar,stage,el('div',`空间预设：${r.office==='oit_home'?'OIT 我的房间':r.office==='oit_lounge'?'OIT 公共客厅':'通用办公室'}　·　当前状态：${STATE_TITLE[st.kind]||'空闲'}${st.op?'（'+st.op+'）':''}`,'planMeta'));
+ paint()
+}
+
 function paintJobs(){
  if(!board)return;
- for(const n of document.querySelectorAll('.node')){
-  const id=n.dataset.id,r=room(id),items=jobs.filter(j=>j.target===id||j.active===id||(j.active_rooms||[]).includes(id));
-  const j=items.find(v=>!v.done)||items.at(-1);
-  n.classList.toggle('running',!!j&&!j.done);
-  const badge=r.paused?'暂停':j?.status==='冷却重试中'&&j.resume_at?'冷却至 '+new Date(j.resume_at*1000).toLocaleTimeString():j?.status||'';
-  n.querySelector('.badge').textContent=badge;
-  n.title=j?.error||r.name
+ const activeEdges=[];
+ for(const j of jobs){
+  if(j.finished)continue;
+  if(Array.isArray(j.active_edges)&&j.active_edges.length)activeEdges.push(...j.active_edges);
+  else if(!j.done){
+   for(const ar of (j.active_rooms||[j.active]))if(j.source&&ar)activeEdges.push({source:j.source,target:ar,kind:'dispatch'})
+  }
  }
- document.querySelectorAll('.wire').forEach((w,i)=>{
-  const pair=board.edges[i];w.classList.toggle('flow',!!pair&&jobs.some(j=>{
-   if(j.done)return false;
-   const activeSet=new Set(j.active_rooms||[j.active]);
-   return (pair.includes(j.source)&&pair.includes(j.target))||(pair.some(id=>activeSet.has(id)));
-  }))
- })
+ for(const n of document.querySelectorAll('.node')){
+  const id=n.dataset.id,r=room(id);if(!r)continue;
+  const st=getRoomLiveState(id);
+  n.classList.toggle('running',st.kind!=='idle'&&st.kind!=='error');
+  for(const cls of Object.values(STATE_CLASS))n.classList.remove(cls);
+  if(STATE_CLASS[st.kind])n.classList.add(STATE_CLASS[st.kind]);
+  n.querySelector('.badge').textContent=st.badge||'';
+  n.title=st.error||(st.op?r.name+' · '+st.op:r.name);
+  if(canvasViewMode==='iso'&&window.OrchestraOffice){
+   const stage=n.querySelector('.officeMiniStage');
+   if(stage)window.OrchestraOffice.render(stage,r,st,{mode:'iso',theme:board.theme||'jade',layout:officeLayouts[r.office||'office']||null})
+  }
+ }
+ document.querySelectorAll('.wire').forEach(w=>{
+  w.classList.remove('flow','flow-fwd','flow-rev','flow-review');
+  const from=w.dataset.from,to=w.dataset.to;
+  if(!from||!to)return;
+  const hit=activeEdges.find(ae=>(ae.source===from&&ae.target===to)||(ae.source===to&&ae.target===from));
+  if(!hit)return;
+  w.classList.add('flow',hit.source===from?'flow-fwd':'flow-rev');
+  if(hit.kind==='review')w.classList.add('flow-review')
+ });
+ if(inspectedRoom&&!$('inspector')?.hidden)renderInspector()
 }
 let polling=false,polledOnce=false,jobView=false,approvalKey='',pausePending=false,pauseEpoch=0;
 function setPaused(value){
@@ -739,10 +873,10 @@ async function newCanvas(graph,imported=false,presetName=''){
  try{const {id}=await api('new_canvas',{graph,name:name.trim(),imported});switchTo(id)}catch(e){fail(e)}
 }
 function template(type){
- const g=structuredClone(board);g.relations=[];g.areas=[];g.rooms=[{id:'main',name:'main',x:0,y:-140,profile:'',agent:false,color:'jade',memory:''}];g.edges=[];
+ const g=structuredClone(board);g.relations=[];g.areas=[];g.rooms=[{id:'main',name:'main',x:0,y:-140,profile:'',agent:false,color:'jade',memory:'',office:'office'}];g.edges=[];
  const names=type===1?['项目经理','开发','审查']:type===2?['资料整理','独立审查']:[];
  names.forEach((name,i)=>{
-  g.rooms.push({id:'unit'+i,name,x:type===1&&i===0?0:(i-(type===1?1.5:.5))*290,y:type===1&&i>0?200:30,profile:'',agent:false,color:['jade','blue','gold'][i],memory:'职责：'+name,delegate:type===1&&i===0});
+  g.rooms.push({id:'unit'+i,name,x:type===1&&i===0?0:(i-(type===1?1.5:.5))*290,y:type===1&&i>0?200:30,profile:'',agent:false,color:['jade','blue','gold'][i],memory:'职责：'+name,delegate:type===1&&i===0,office:'office'});
   g.edges.push([type===1&&i>0?'unit0':'main','unit'+i])
  });
  return g
@@ -900,8 +1034,14 @@ window.onresize=()=>{
  viewWidth=width;viewHeight=height;
  for(const {node} of windows.values())if(!node.hidden)place(node,node.offsetLeft,node.offsetTop)
 };
+if($('viewSwitch'))for(const btn of $('viewSwitch').querySelectorAll('button')){
+ btn.onclick=()=>{
+  canvasViewMode=btn.dataset.view==='iso'?'iso':'plan';
+  storage['viewMode-'+canvasId]=canvasViewMode;saveView();draw()
+ }
+}
 api('board').then(data=>{
- ({board,available,catalog,paused}=data);$('pause').textContent=paused?'恢复全部':'暂停全部';
+ ({board,available,catalog,paused}=data);officeLayouts=data.office_layouts||{};$('pause').textContent=paused?'恢复全部':'暂停全部';
   let v;try{v=JSON.parse(storage['view-'+canvasId]||'null')}catch{}
   if(Array.isArray(v)&&v.length===3&&v.every(Number.isFinite)&&v[0]>=.05&&v[0]<=2){[scale,ox,oy]=v;view()}else fit();
  draw();poll();setInterval(poll,1200);
@@ -974,13 +1114,19 @@ const artStatusClass={'草稿':'draft','待审':'pending','已驳回':'rejected'
 async function taskDetail(id){
  try{
   const body=dialog('任务详情'),bar=el('div','','bar');
-  const {nodes,runs,events,criterion,state,artifacts=[],timeline=[],branches=[]}=await api('task_detail',{id});
+  const {nodes,runs,events,criterion,requirements,completion_report,state,artifacts=[],timeline=[],branches=[]}=await api('task_detail',{id});
   if(!currentPage(body))return;
   $('tools').querySelector('h2').textContent='任务 · '+(state.task||id.slice(0,8));
   bar.append(button('‹ 任务列表',()=>$('tasks').click()),el('b',state.status));
   if(!state.finished&&state.done)bar.append(button('组织调整',()=>openOrgAdjust(id,state)));
   bar.append(button('创建分支',()=>openBranchDialog(id,nodes,state)),button('围绕此任务开会',()=>openMeetings({task_id:id,topic:'讨论任务：'+(state.title||''),artifact_id:artifacts.at(-1)?.id||''})));
   addTaskActions(bar,state);body.append(bar,el('h3',state.title||state.task||'任务'),el('div',(state.calls||0)+' 次调用','planMeta'));
+  if(completion_report&&!completion_report.ok){
+   const box=el('div','','planWarn');
+   box.append(el('b','完工核对：'+completion_report.status));
+   for(const m of completion_report.missing_items||[])box.append(el('div','· '+m));
+   body.append(box)
+  }
   if(state.question||state.error)body.append(el('pre',state.question||state.error,'job'));
   const diffSlot=el('div','');body.append(diffSlot);
   if(!state.finished&&state.done){
@@ -1010,6 +1156,8 @@ async function taskDetail(id){
    d.style.marginLeft=Math.min(6,level)*18+'px';
    const head=el('div','','bar');
    head.append(el('b',(room(n.target)?.name||n.target)+' · '+n.state+' · '+n.calls+' 次调用'));
+   if(n.alias)head.append(el('span','步骤 '+n.alias,'tag draft'));
+   if(n.live_op)head.append(el('span',n.live_op,'tag pending'));
    if(n.waiting_batch?.length)head.append(el('span','并行汇总 ×'+n.waiting_batch.length,'tag pending'));
    else if(n.batch)head.append(el('span','并行子任务','tag draft'));
    d.append(head,el('pre',n.message));
@@ -1235,7 +1383,7 @@ async function openMetrics(){
   const fmtMs=v=>v===null||v===undefined?'—':(v/1000).toFixed(1)+'s';
   const cards=el('div','','metricCards');
   for(const [k,v] of [
-   ['总任务',ov.tasks_total],['已完成',ov.tasks_completed],['失败 / 中断',ov.tasks_failed],
+   ['总任务',ov.tasks_total],['已完成',ov.tasks_completed],['部分完成',ov.tasks_partial||0],['失败 / 中断',ov.tasks_failed],
    ['总调用',ov.total_calls],['平均调用 / 任务',ov.avg_calls_per_task],['并行汇总批',ov.parallel_batches],
    ['独立成果',ov.artifacts_total],['通过 / 驳回',ov.artifacts_approved+' / '+ov.artifacts_rejected],['会议次数',ov.meetings_total]
   ]){

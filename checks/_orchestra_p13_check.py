@@ -1,0 +1,199 @@
+"""Orchestra P13 离线检查：任务要求提取、台账核对、自动补办、虚假完成拦截、部分完成与复杂复核。"""
+import json
+import shutil
+import sys
+import time
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+import tempstore
+from orchestra.__main__ import Desk
+from orchestra.hub import Hub
+from orchestra import verifier
+
+
+def tool(_name, **args):
+    return dict(tool=_name, args=args)
+
+
+def wait_task(hub, ident):
+    end = time.monotonic() + 8
+    while time.monotonic() < end:
+        j = next(r for r in hub.request(dict(op="jobs")) if r["id"] == ident)
+        if j["done"]:
+            return j
+        time.sleep(0.02)
+    raise AssertionError("等待任务超时")
+
+
+def setup_hub(root, two_workers=True):
+    hub = Hub(Desk(root / "Orchestra"))
+    g = hub.request(dict(op="board"))["board"]
+    g["profiles"].append(dict(id="mock", provider="codex", name="模拟", model="", instruction=""))
+    g["rounds"] = 20
+    g["rooms"][1].update(name="主管", profile="mock", delegate=True, policy="silent")
+    g["rooms"][2].update(name="员工甲", profile="mock", policy="silent")
+    if two_workers:
+        g["rooms"].append(dict(g["rooms"][2], id="three", name="员工乙", x=320, y=180))
+        g["edges"] = [["main", "one"], ["one", "two"], ["one", "three"]]
+        g["relations"] = [
+            dict(source="one", target="two", actions=["send", "delegate"]),
+            dict(source="one", target="three", actions=["send", "delegate"]),
+        ]
+    else:
+        g["edges"] = [["main", "one"], ["one", "two"]]
+        g["relations"] = [dict(source="one", target="two", actions=["send", "delegate"])]
+    g = hub.request(dict(op="save_board", board=g))
+    return hub, g
+
+
+def check_requirements_rules():
+    r1 = verifier.extract_requirements("让两个员工分别生成一个随机数", "", ["员工甲", "员工乙"])
+    assert r1["min_workers"] == 2 and r1["distinct_workers"] and not r1["needs_model_check"], r1
+    r2 = verifier.extract_requirements("让员工甲和员工乙分别写一首诗并写入文件", "必须包含押韵评价与逻辑一致性分析", ["员工甲", "员工乙"])
+    assert r2["min_workers"] == 2 and "write_file" in r2["required_ops"]
+    assert set(r2["required_targets"]) == {"员工甲", "员工乙"} and r2["needs_model_check"], r2
+    print("P13: requirement extraction rules OK")
+
+
+def check_47_auto_repair(root):
+    """复现「两个员工分别生成随机数却只派 1 人返回 47」：应拦截并自动补办第二人。"""
+    hub, g = setup_hub(root / "repair", two_workers=True)
+    pm_prompts = []
+    try:
+        def scripted(chat, msg, folder, ctx):
+            name = chat["room_name"]
+            if name == "主管":
+                pm_prompts.append(msg)
+                n = len(pm_prompts)
+                if n == 1:
+                    # 故意只用一次 send_message 发给员工甲
+                    return json.dumps(tool("send_message", target="员工甲", message="请生成一个随机数")), "s", "mock"
+                if n == 2:
+                    # 收到 47 后故意漏派员工乙，试图直接返回 47
+                    assert "47" in msg
+                    return json.dumps(dict(result="47")), "s", "mock"
+                if n == 3:
+                    # 收到 P13 完工检验自动补办提示后补派员工乙
+                    assert "完工前校验未通过" in msg and "员工乙" in msg, msg
+                    return json.dumps(tool("send_message", target="员工乙", message="请生成一个随机数")), "s", "mock"
+                assert "83" in msg
+                return json.dumps(dict(result="员工甲：47；员工乙：83")), "s", "mock"
+            if name == "员工甲":
+                return json.dumps(dict(result="47")), "s", "mock"
+            if name == "员工乙":
+                return json.dumps(dict(result="83")), "s", "mock"
+            raise AssertionError(name)
+
+        with patch("orchestra.runtime.turn", side_effect=scripted):
+            tid = hub.request(dict(op="queue", source="main", target="one",
+                                   message="让两个员工分别生成一个随机数", revision=g["revision"]))["id"]
+            j = wait_task(hub, tid)
+            assert j["status"] == "已完成" and not j["partial"], j
+            assert "47" in j["result"] and "83" in j["result"]
+            detail = hub.request(dict(op="task_detail", id=tid))
+            assert detail["completion_report"]["ok"]
+            assert any(e["kind"] == "verify_repair" for e in detail["timeline"])
+        print("P13: '47' incomplete dispatch caught & auto-repaired OK")
+    finally:
+        hub.close()
+
+
+def check_partial_completion(root):
+    """仅连接 1 个员工房间时要求 2 人分别执行，应落为「部分完成」而非「已完成」。"""
+    hub, g = setup_hub(root / "partial", two_workers=False)
+    pm_turns = 0
+    try:
+        def scripted(chat, msg, folder, ctx):
+            nonlocal pm_turns
+            if chat["room_name"] == "主管":
+                pm_turns += 1
+                if pm_turns == 1:
+                    return json.dumps(tool("send_message", target="员工甲", message="生成一个随机数")), "s", "mock"
+                return json.dumps(dict(result="员工甲生成了 47，但没有第二名员工可用")), "s", "mock"
+            return json.dumps(dict(result="47")), "s", "mock"
+
+        with patch("orchestra.runtime.turn", side_effect=scripted):
+            tid = hub.request(dict(op="queue", source="main", target="one",
+                                   message="让两个员工分别生成一个随机数", revision=g["revision"]))["id"]
+            j = wait_task(hub, tid)
+            assert j["status"] == "部分完成" and j["partial"] and j["finished"], j
+            assert j["completion_report"]["missing_items"]
+            assert "47" in j["result"] and "未完成" in j["result"]
+            mails = hub.request(dict(op="inbox"))
+            assert any(m["kind"] == "部分完成" for m in mails), mails
+            ov = hub.request(dict(op="metrics"))["overview"]
+            assert ov["tasks_partial"] == 1 and ov["tasks_completed"] == 0, ov
+        print("P13: partial completion state & metrics OK")
+    finally:
+        hub.close()
+
+
+def check_fabrication_and_complex_verify(root):
+    """虚假声称写文件必须拦截；复杂 criterion 才调用模型终审。"""
+    hub, g = setup_hub(root / "fab", two_workers=True)
+    ws_dir = root / "ws"
+    ws_dir.mkdir(parents=True, exist_ok=True)
+    g["areas"] = [dict(id="a1", name="工作区", color="jade", x=-300, y=0, w=800, h=400, folders=[str(ws_dir)])]
+    g["rooms"][1].update(level=2, deny_files=False, agent=True)
+    g = hub.request(dict(op="save_board", board=g))
+    pm_prompts = []
+    try:
+        def fab_script(chat, msg, folder, ctx):
+            if chat["room_name"] == "主管":
+                pm_prompts.append(msg)
+                n = len(pm_prompts)
+                if n == 1:
+                    # 未调用 write_file 却宣称已写入文件
+                    return json.dumps(dict(result="已写入 out.txt，任务全部完成")), "s", "mock"
+                if n == 2:
+                    assert "虚假完成拦截" in msg, msg
+                    return json.dumps(tool("write_file", folder="D1", path="out.txt", content="ok")), "s", "mock"
+                if n == 3:
+                    return json.dumps(dict(result="已实际写入 out.txt")), "s", "mock"
+                if n == 4:
+                    # 复杂语义终审第 1 次驳回
+                    assert "你是任务完工验收器" in msg, msg
+                    return json.dumps(dict(reply=json.dumps({"pass": False, "missing": ["缺少性能说明"]}))), "s", "mock"
+                if n == 5:
+                    assert "缺少性能说明" in msg, msg
+                    return json.dumps(dict(result="已实际写入 out.txt，附带性能说明：O(1)")), "s", "mock"
+                assert "你是任务完工验收器" in msg
+                return json.dumps(dict(reply=json.dumps({"pass": True, "missing": []}))), "s", "mock"
+            raise AssertionError(chat["room_name"])
+
+        with patch("orchestra.runtime.turn", side_effect=fab_script):
+            tid = hub.request(dict(
+                op="queue", source="main", target="one",
+                message="把结果写入文件 out.txt",
+                criterion="输出须包含对实现方案的性能说明与边界条件分析",
+                revision=g["revision"],
+            ))["id"]
+            end = time.monotonic() + 8
+            approved = False
+            while time.monotonic() < end:
+                j = next(r for r in hub.request(dict(op="jobs")) if r["id"] == tid)
+                if j.get("approval") and not approved:
+                    approved = True
+                    hub.request(dict(op="approve", id=tid, approval=j["approval"]["id"], accept=True))
+                if j["done"] and not j.get("approval"):
+                    break
+                time.sleep(0.02)
+            assert j["status"] == "已完成" and (ws_dir / "out.txt").read_text("utf-8") == "ok", j
+        print("P13: fabrication guard & complex criterion model check OK")
+    finally:
+        hub.close()
+
+
+if __name__ == "__main__":
+    root = Path(tempstore.mkdtemp("misc", prefix="orchestra-p13-"))
+    try:
+        check_requirements_rules()
+        check_47_auto_repair(root)
+        check_partial_completion(root)
+        check_fabrication_and_complex_verify(root)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+    print("Orchestra P13 OK")

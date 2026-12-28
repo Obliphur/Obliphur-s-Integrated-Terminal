@@ -19,7 +19,7 @@ function saveView(reload=false){
  const post=()=>window.chrome.webview.postMessage({key:desktopKey,view:storage,reload});
  if(reload)post();else viewTimeout=setTimeout(post,120)
 }
-let catalog,canvasId=storage.orchestraCanvas||'default',paused=false;
+let catalog,canvasId=storage.orchestraCanvas||'default',paused=false,canvasViewMode=(storage['viewMode-'+(storage.orchestraCanvas||'default')]==='iso'?'iso':'plan'),officeLayouts={};
 const undo=[],redo=[],selection=new Set();
 const profiles=()=>[...catalog.rows,...board.profiles];
 const room=id=>board.rooms.find(r=>r.id===id), profile=id=>profiles().find(p=>p.id===id);
@@ -190,6 +190,7 @@ function wire(a,b,preview=false){
  for(const cls of preview?['wire']:['hit','wire']){
   const wCls=cls==='wire'?(meta.configured?'wire rel-'+meta.kind:'wire')+(isPortal?' portalWire':''):cls;
   const p=svgEl('path',{d,class:wCls});
+  if(!preview){p.dataset.from=a.id;p.dataset.to=b.id}
   if(cls==='hit'){
    if(meta.title)p.append(Object.assign(svgEl('title'),{textContent:meta.title}));
    p.oncontextmenu=e=>{e.preventDefault();e.stopPropagation();popup(e,[['连接权限',()=>editRelation(a,b)],['断开连接',()=>disconnect(a.id,b.id)]])}
@@ -236,17 +237,26 @@ function applyCanvasTheme(){
 function draw(){
  applyCanvasTheme();
  drawAreas();
+ canvas.classList.toggle('isoMode',canvasViewMode==='iso'&&!!window.OrchestraOffice);
+ const vs=$('viewSwitch');
+ if(vs)for(const b of vs.querySelectorAll('button'))b.classList.toggle('chosen',b.dataset.view===canvasViewMode);
  $('nodes').replaceChildren();
  for(const r of board.rooms){
   if(representative(r)!==r)continue;
   const main=r.id==='main',portal=!!r.portal,n=el('div','','node'+(main?' main':'')+(portal?' portal':'')+(link===r.id?' active':''));
   n.dataset.id=r.id;if(main)n.id="main";n.classList.toggle('selected',selection.has(r.id));n.dataset.color=r.color;n.tabIndex=0;n.setAttribute('role','button');position(n,r);
-  const box=el('div',''),p=profile(r.profile);
+  const box=el('div','','nodeHead'),p=profile(r.profile);
   box.append(el('strong',r.group?r.group+' / '+r.name:r.name));
   if(!main)box.append(el('small',portal?'跨画布外交官':(p?p.name+(r.mode==='native'?' · 原生':r.mode==='chat'?' · 对话':r.agent?' · 受控':''):r.profile?'配置已失效':'未配置')));
   const more=button('•••',e=>context(r,e),'more');more.title='房间菜单';
   const icon=el('span',portal?'⇄':'◇','icon');if(main)icon.replaceChildren(document.querySelector('.brand svg').cloneNode(true));
-  n.append(icon,box,more,el('span','','port top'),el('span','','port bottom'));
+  if(canvasViewMode==='iso'&&window.OrchestraOffice&&!portal){
+   const stage=el('div','','officeMiniStage officeSceneHost');
+   n.append(icon,box,stage,more,el('span','','port top'),el('span','','port bottom'));
+   window.OrchestraOffice.render(stage,r,{kind:'idle'},{mode:'iso',theme:board.theme||'jade',layout:officeLayouts[r.office||'office']||null})
+  }else{
+   n.append(icon,box,more,el('span','','port top'),el('span','','port bottom'));
+  }
   n.oncontextmenu=e=>{e.preventDefault();e.stopPropagation();context(r,e)};
   n.onkeydown=e=>{if(e.target===n&&e.key==='Enter')activate(r.id)};
   decorateMounts(n,r);n.append(el('span','','badge'));$('nodes').append(n)
@@ -259,7 +269,7 @@ function create(at){
  const pos=at||{x:Math.round((canvas.clientWidth/2-ox)/scale),y:Math.round((canvas.clientHeight/2-oy)/scale)};
  while(board.rooms.some(r=>Math.abs(r.x-pos.x)<244&&Math.abs(r.y-pos.y)<112))pos.y+=142;
  const id=uid();
- commit(b=>b.rooms.push({...pos,id,name,profile:'',memory:'',color:'jade',agent:false,delegate:true,retries:2,auto_compact:true,cooldown_reset:true,cooldown_minutes:5,cooldown_cycles:2})).then(ok=>{if(ok)fit()})
+ commit(b=>b.rooms.push({...pos,id,name,profile:'',memory:'',color:'jade',office:'office',agent:false,delegate:true,retries:2,auto_compact:true,cooldown_reset:true,cooldown_minutes:5,cooldown_cycles:2})).then(ok=>{if(ok)fit()})
 }
 function connect(a,b){
  link='';if(a===b||neighbors(a).some(r=>r.id===b)){draw();notify('请选择另一个尚未连接的房间');return}
@@ -318,6 +328,8 @@ function editRelation(a,b){
 }
 function activate(id){
  if(link){connect(link,id);return}
+ const st=typeof getRoomLiveState==='function'?getRoomLiveState(id):null;
+ if(id!=='main'&&st&&st.kind&&st.kind!=='idle'&&typeof openInspector==='function'){openInspector(id);return}
  if(id==='main'||room(id)?.portal||neighbors(id).some(r=>r.id!=='main'))openPanel(id);
  else properties(room(id))
 }
@@ -392,7 +404,7 @@ function context(r,e){
  if(locked())return;link='';draw();
  const connections=()=>popup(e,[['连接到…',()=>{link=r.id;draw();notify('点击目标房间，Esc 取消')}],
   ...neighbors(r.id).map(dest=>[dest.name+' ›',()=>popup(e,[['连接权限',()=>editRelation(r,dest)],['断开 · '+dest.name,()=>disconnect(r.id,dest.id),'danger']])])]);
- const items=[['打开消息窗',()=>openPanel(r.id)],['运行记录',()=>activity(r)],['连接管理 ›',connections]];
+ const items=[['打开消息窗',()=>openPanel(r.id)],['查看办公室（平面/剖面）',()=>openOfficeRoom(r.id)],['运行记录',()=>activity(r)],['连接管理 ›',connections]];
  if(r.portal)items.unshift(['前往对方画布',()=>switchTo(r.portal)],['管理跨画布连接',()=>canvasPage('links')]);
  if(r.id!=='main'&&!r.portal){
   const remove=async()=>{
@@ -417,12 +429,14 @@ function bindings(value){
 }
 function properties(r){
  editing=r.id;$('roomName').value=r.name;bindings(r.profile);
- roomSettings(r);$('memory').value=r.memory;$('color').value=r.color;$('room').showModal()
+ roomSettings(r);$('memory').value=r.memory;$('color').value=r.color;
+ if($('officePreset'))$('officePreset').value=r.office||'office';
+ $('room').showModal()
 }
 $('roomForm').onsubmit=async e=>{
  e.preventDefault();
  const id=editing;
- const changes={name:$('roomName').value.trim(),profile:$('binding').value,...roomValues(),memory:$('memory').value.trim(),color:$('color').value};
+ const changes={name:$('roomName').value.trim(),profile:$('binding').value,...roomValues(),memory:$('memory').value.trim(),color:$('color').value,office:$('officePreset')?.value||'office'};
  if(!await commit(g=>Object.assign(g.rooms.find(r=>r.id===id),changes)))return;
  if(typeof memoryLoaded!=='undefined'&&memoryLoaded===id){
   try{

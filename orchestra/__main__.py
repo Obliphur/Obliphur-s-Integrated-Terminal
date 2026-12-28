@@ -208,13 +208,27 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        from . import office_scene
         files = {"/": ("index.html", "text/html"), "/board.css": ("board.css", "text/css"),
                  "/board.js": ("board.js", "text/javascript"), "/studio.js": ("studio.js", "text/javascript"),
                  "/reader.js": ("reader.js", "text/javascript"), "/areas.js": ("areas.js", "text/javascript")}
-        if self.path not in files or self.headers.get("Host") != self.server.host:
+        if self.headers.get("Host") != self.server.host:
+            return self.reply(404, {})
+        if self.path == "/office_scene.css":
+            return self.reply(200, office_scene.css_bundle().encode("utf-8"), "text/css")
+        if self.path == "/office_scene.js":
+            return self.reply(200, office_scene.js_bundle().encode("utf-8"), "text/javascript")
+        if self.path not in files:
             return self.reply(404, {})
         name, mime = files[self.path]
-        self.reply(200, Path(__file__).with_name(name).read_bytes(), mime)
+        raw = Path(__file__).with_name(name).read_bytes()
+        if self.path == "/":
+            text = raw.decode("utf-8").replace(
+                '<link rel="stylesheet" href="/board.css">',
+                '<link rel="stylesheet" href="/board.css"><link rel="stylesheet" href="/office_scene.css"><script defer src="/office_scene.js"></script>',
+            )
+            raw = text.encode("utf-8")
+        self.reply(200, raw, mime)
 
     def do_POST(self):
         if (self.path != "/api" or self.headers.get("Host") != self.server.host

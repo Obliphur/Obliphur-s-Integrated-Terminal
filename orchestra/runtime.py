@@ -601,11 +601,51 @@ class Job:
                 self.state = tasks.public(tree, self.rooms)
                 self.finished = True
 
-    def record(self, n, tool, output):
+    def record(self, n, tool, output, *, after_sha=None):
         with self.tree_lock:
             n['steps'].append(json.dumps([tool['tool'], tool['args'], output], ensure_ascii=False)[:80000])
+            if tool.get('tool') in IDEMPOTENT_TOOLS and isinstance(tool.get('args'), dict):
+                fp = self._tool_fp(tool['tool'], tool['args'])
+                n.setdefault('succeeded_calls', {})[fp] = {
+                    'output': str(output)[:1000],
+                    'after_sha': after_sha or '',
+                }
             n.pop('pending', None)
             self.t.pop('effect', None)
+
+    @staticmethod
+    def _tool_fp(name, args):
+        return hashlib.sha256(json.dumps([name, args], sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:20]
+
+    @staticmethod
+    def _workspace_file_sha(room, args):
+        try:
+            p = workspace.resolve(room, args.get('path', ''), args.get('folder', ''))
+            if p.is_file():
+                return hashlib.sha256(p.read_bytes()).hexdigest()[:16]
+            return 'MISSING'
+        except Exception:
+            return ''
+
+    @staticmethod
+    def _op_label(name, args):
+        if name == 'read_file':
+            return '读取 · ' + Path(str(args.get('path') or '')).name
+        if name == 'write_file':
+            return '写入 · ' + Path(str(args.get('path') or '')).name
+        if name == 'list_files':
+            return '列目录 · ' + (str(args.get('path') or '') or '根目录')
+        if name == 'create_artifact':
+            return '创建成果 · ' + str(args.get('name') or '')[:24]
+        if name == 'review_artifact':
+            return '提交审核结论'
+        if name == 'inspect_subtasks':
+            return '检查下属进展'
+        if name in ('dispatch_parallel', 'dispatch_plan'):
+            return '派发子任务'
+        if name in SHARE:
+            return '派发 · ' + str(args.get('target') or '')[:24]
+        return name
 
     def supervise(self, n, error):
         """只有显式监督关系可处置子任务故障，最多自动干预一次。"""
@@ -883,11 +923,62 @@ class Job:
         for key, action in SHARE.items():
             if not any(action in v for v in grants.values()):
                 tools.pop(key, None)
-        if not grants:
+        has_children = any(c.get('parent') == n['id'] for c in self.t.get('nodes', []))
+        if not grants and not has_children:
+            tools.pop('inspect_subtasks', None)
+        if len(grants) < 2:
             tools.pop('dispatch_parallel', None)
+        if not grants or (len(grants) < 2 and not room.get('delegate')):
+            tools.pop('dispatch_plan', None)
         return connected, grants, tools
 
+    def _resolve_target(self, raw_target, connected, grants, action=None):
+        """匹配目标房间名（容错空白、大小写与唯一子串）；权限明确拒绝时立即拦截。"""
+        tname = str(raw_target or '').strip()
+        if not tname:
+            return None, None, '缺少目标房间名称，可用连接：' + ('、'.join(connected) or '无')
+        matched = tname if tname in connected else None
+        if matched is None:
+            low = tname.casefold()
+            ci = [k for k in connected if k.casefold() == low]
+            if len(ci) == 1:
+                matched = ci[0]
+            else:
+                sub = [k for k in connected if low in k.casefold() or k.casefold() in low]
+                if len(sub) == 1:
+                    matched = sub[0]
+        if matched is None:
+            return None, None, f"找不到目标房间「{tname}」，可用连接：" + ('、'.join(connected) or '无')
+        dest = connected[matched]
+        if action and action not in grants.get(matched, []):
+            raise ValueError('无效或未授权的委托')
+        return matched, dest, ''
+
     def _run_tool_single(self, name, args, n, room, target, grants):
+        self._set_live_op(n, self._op_label(name, args))
+        if name == 'inspect_subtasks':
+            filt = str(args.get('target') or '').strip().casefold()
+            inc_steps = bool(args.get('include_steps', False))
+            with self.tree_lock:
+                children = []
+                for c in self.t.get('nodes', []):
+                    if c.get('parent') != n['id']:
+                        continue
+                    rname = self._room_name(c['target'])
+                    if filt and filt not in rname.casefold() and filt != c['target'].casefold():
+                        continue
+                    row = dict(
+                        id=c['id'], alias=c.get('alias', ''), target=c['target'], room=rname,
+                        action=c.get('action', ''), state=c.get('state', ''), calls=c.get('calls', 0),
+                        depends_on=c.get('depends_on', []), live_op=c.get('live_op', ''),
+                        output_preview=str(c.get('output') or '')[:600],
+                        error=c.get('error', ''),
+                    )
+                    if inc_steps:
+                        row['recent_ops'] = list(c.get('recent_ops') or [])[-6:]
+                    children.append(row)
+                arts = artifacts.list_for_task(self.db, self.id, include_content=False)
+                return json.dumps(dict(subtasks=children, artifacts=arts), ensure_ascii=False), None
         if name == 'create_artifact':
             art = artifacts.create(self.db, task_id=self.id, node_id=n['id'], room_id=target,
                                  name=args['name'], content=args['content'],
@@ -996,55 +1087,116 @@ class Job:
                     continue
                 if 'tools' in response:
                     batch = response['tools']
-                    if (1 <= len(batch) <= 6 and all(isinstance(it, dict) and it.get('tool') in READONLY_TOOLS and it.get('tool') in tools for it in batch)):
+                    if (1 <= len(batch) <= 6 and all(isinstance(it, dict) and it.get('tool') in MULTI_SAFE_TOOLS and it.get('tool') in tools for it in batch)):
                         results = []
+                        tl_events = []
                         for it in batch:
+                            tname, targs = it['tool'], it['args']
                             try:
-                                out, _ = self._run_tool_single(it['tool'], it['args'], n, room, target, grants)
-                                results.append(dict(tool=it['tool'], args=it['args'], output=out))
+                                if tname in IDEMPOTENT_TOOLS:
+                                    fp = self._tool_fp(tname, targs)
+                                    cached = (n.get('succeeded_calls') or {}).get(fp)
+                                    if cached:
+                                        results.append(dict(tool=tname, args=targs, output='（幂等防重命中，已跳过重复执行）' + cached['output']))
+                                        continue
+                                out, tl = self._run_tool_single(tname, targs, n, room, target, grants)
+                                if tname in IDEMPOTENT_TOOLS:
+                                    fp = self._tool_fp(tname, targs)
+                                    n.setdefault('succeeded_calls', {})[fp] = {'output': str(out)[:1000], 'after_sha': ''}
+                                if tl:
+                                    tl_events.extend(tl)
+                                results.append(dict(tool=tname, args=targs, output=out))
                             except (KeyError, ValueError) as exc:
                                 err_s = str(exc)
                                 if isinstance(exc, KeyError) or any(k in err_s for k in RECOVERABLE_ERRORS):
-                                    results.append(dict(tool=it['tool'], args=it['args'], error=err_s))
+                                    results.append(dict(tool=tname, args=targs, error=err_s))
                                 else:
                                     raise
-                        self.log(room['name'] + f' · 批量只读 ×{len(batch)}')
+                        self.log(room['name'] + f' · 批量操作 ×{len(batch)}', node=n, op=f'批量操作 ×{len(batch)}')
                         self.record(n, {'tool': 'batch_readonly', 'args': {'count': len(batch)}},
                                     json.dumps(results, ensure_ascii=False))
                         n.pop('self_correct', None)
-                        self.save()
+                        self.save(timeline=tl_events or None)
                         continue
                     if len(batch) == 1:
                         response = batch[0]
                     elif (2 <= len(batch) <= 6 and 'dispatch_parallel' in tools and
-                          all(it['tool'] in ('send_message', 'request_task') and it['tool'] in tools
-                              for it in batch)):
-                        # 兼容模型一次返回多条独立发送调用。保留每项原始权限，统一走批次校验与汇总。
+                          all(it['tool'] in SHARE and it['tool'] in tools for it in batch)):
+                        # 兼容模型一次返回多条独立发送/委派/审核调用。保留每项原始权限，统一走批次校验与汇总。
                         items = [dict(target=it['args'].get('target') or '',
-                                      message=it['args'].get('message') or '', action=SHARE[it['tool']])
+                                      message=it['args'].get('message') or '', action=SHARE[it['tool']],
+                                      artifact_id=it['args'].get('artifact_id', ''))
                                  for it in batch]
                         response = {'tool': 'dispatch_parallel', 'args': {'items': items}}
+                    elif (2 <= len(batch) <= 6 and batch[-1].get('tool') in tools and
+                          all(it.get('tool') in READONLY_TOOLS and it.get('tool') in tools for it in batch[:-1])):
+                        # 前置只读工具先行落账，最后一个动作工具继续在本轮执行。
+                        goto_single = False
+                        for it in batch[:-1]:
+                            try:
+                                out, _ = self._run_tool_single(it['tool'], it['args'], n, room, target, grants)
+                                self.record(n, it, out)
+                            except (KeyError, ValueError) as exc:
+                                self._self_correct(n, f"{it['tool']} 错误：{exc}")
+                                break
+                        else:
+                            response = batch[-1]
+                            with self.tree_lock:
+                                n['pending'] = response
+                                with self.desk.lock:
+                                    self.desk.save(chat)
+                                self.t.pop('effect', None)
+                                self.save()
+                            goto_single = True
+                        if not goto_single:
+                            continue
                     else:
-                        self._self_correct(n, '这批工具尚未执行。仅支持最多 6 个只读调用或 2 至 6 个发送、委托调用，其他工具请逐个调用。')
+                        self._self_correct(n, '这批工具尚未执行。仅支持最多 6 个安全操作/只读前置+单个写/派发调用，或 2 至 6 个发送/委托调用，其余请逐个调用。')
                         continue
                 if 'tool' not in response:
+                    if chat['provider'] != 'demo' and ('result' in response or 'reply' in response):
+                        cand = response.get('result') or response.get('reply')
+                        with self.tree_lock:
+                            ldg = verifier.build_ledger(self.t, self.db, self.rooms)
+                        reqs = self.t.get('requirements') if not n.get('parent') else None
+                        fab = verifier.detect_fabrication(n, cand, ldg, reqs=reqs, is_root=not n.get('parent'))
+                        if fab and int(n.get('fab_retries') or 0) < 2:
+                            n['fab_retries'] = int(n.get('fab_retries') or 0) + 1
+                            self._self_correct(n, '虚假完成拦截：' + '；'.join(fab) + '。请先调用真实工具或向实际下属派发后再交付。')
+                            continue
                     with self.tree_lock:
                         self.t.pop('effect', None)
                     n.pop('self_correct', None)
                     return response, status
-                with self.tree_lock:
-                    n['pending'] = response
-                    with self.desk.lock:
-                        desk_save = self.desk.save
-                        desk_save(chat)
-                    self.t.pop('effect', None)
-                    self.save()
+                if 'pending' not in n or n['pending'] is not response:
+                    with self.tree_lock:
+                        n['pending'] = response
+                        with self.desk.lock:
+                            desk_save = self.desk.save
+                            desk_save(chat)
+                        self.t.pop('effect', None)
+                        self.save()
             name, args = response['tool'], response['args']
             if name not in tools:
                 with self.tree_lock:
                     n.pop('pending', None)
                 raise ValueError('未授权工具：' + name)
-            self.log(room['name'] + ' · ' + name)
+            self.log(room['name'] + ' · ' + name, node=n, op=self._op_label(name, args))
+            # 幂等防重：对于已成功执行的写/派发/成果操作直接返回缓存，防止重复执行
+            if name in IDEMPOTENT_TOOLS and isinstance(args, dict):
+                fp = self._tool_fp(name, args)
+                cached = (n.get('succeeded_calls') or {}).get(fp)
+                if cached:
+                    skip = True
+                    if name == 'write_file':
+                        cur_sha = self._workspace_file_sha(room, args)
+                        if not cur_sha or cur_sha != cached.get('after_sha'):
+                            skip = False
+                    if skip:
+                        self.record(n, response, '（幂等防重命中，已跳过重复执行）' + cached['output'])
+                        n.pop('self_correct', None)
+                        self.save()
+                        continue
             if name == 'create_room':
                 import hashlib
                 valid_ids = {p['id'] for p in self._available_profiles()}
@@ -1094,6 +1246,15 @@ class Job:
                     self._self_correct(n, f"{name} 缺少必填参数 message")
                     continue
                 require(0 < len(text) <= 24000, '消息长度无效')
+                if name in ('submit_result', 'submit_final_result') and chat['provider'] != 'demo':
+                    with self.tree_lock:
+                        ldg = verifier.build_ledger(self.t, self.db, self.rooms)
+                    reqs = self.t.get('requirements') if not n.get('parent') else None
+                    fab = verifier.detect_fabrication(n, text, ldg, reqs=reqs, is_root=not n.get('parent'))
+                    if fab and int(n.get('fab_retries') or 0) < 2:
+                        n['fab_retries'] = int(n.get('fab_retries') or 0) + 1
+                        self._self_correct(n, '虚假完成拦截：' + '；'.join(fab) + '。请先调用真实工具或向实际下属派发后再交付。')
+                        continue
                 with self.tree_lock:
                     n.pop('pending', None)
                 if name == 'notify_user':
@@ -1106,10 +1267,83 @@ class Job:
                     if aid:
                         art = artifacts.mark_status(self.db, aid, self.id, '已交付')
                         tl.append(self.event(target, 'artifact_delivered', f"交付成果：{art['name']} v{art['version']}", aid))
-                    with self.tree_lock:
-                        n['submitted'] = True
-                    self.save(mail=('成果', text, target), timeline=tl or None)
+                    if n.get('parent'):
+                        with self.tree_lock:
+                            n['submitted'] = True
+                        self.save(mail=('成果', text, target), timeline=tl or None)
+                    elif tl:
+                        self.save(timeline=tl)
                 return {'result' if name.startswith('submit') else 'confirm': text}, name
+            if name == 'dispatch_plan':
+                try:
+                    raw_steps = args.get('steps')
+                    steps = json.loads(raw_steps) if isinstance(raw_steps, str) else raw_steps
+                except ValueError as exc:
+                    self._self_correct(n, 'dispatch_plan 的 steps 不是合法 JSON 数组：' + str(exc))
+                    continue
+                if not isinstance(steps, list) or not (1 <= len(steps) <= 8):
+                    self._self_correct(n, '步骤编排须包含 1 至 8 个步骤数组 steps')
+                    continue
+                try:
+                    alias_to_item = {}
+                    topo = TopologicalSorter()
+                    for idx, st in enumerate(steps):
+                        require(isinstance(st, dict), '步骤项格式无效')
+                        sid_alias = str(st.get('id') or f's{idx + 1}').strip()[:40]
+                        require(sid_alias and sid_alias not in alias_to_item, f'步骤 id 重复或为空：{sid_alias}')
+                        alias_to_item[sid_alias] = st
+                    for sid_alias, st in alias_to_item.items():
+                        deps = st.get('depends_on') or []
+                        require(isinstance(deps, list), 'depends_on 须为步骤 id 数组')
+                        for d in deps:
+                            require(str(d) in alias_to_item and str(d) != sid_alias, f'步骤 {sid_alias} 引用了无效依赖 {d}')
+                        topo.add(sid_alias, *[str(d) for d in deps])
+                    ordered_aliases = list(topo.static_order())
+                except (CycleError, ValueError) as exc:
+                    self._self_correct(n, '步骤依赖编排有误：' + str(exc))
+                    continue
+                children = []
+                alias_to_node_id = {}
+                err_hint = ''
+                with self.tree_lock:
+                    for sid_alias in ordered_aliases:
+                        st = alias_to_item[sid_alias]
+                        raw_tname = st.get('target', '')
+                        msg = str(st.get('message', '')).strip()
+                        if not msg or len(msg) > 24000:
+                            err_hint = f'步骤 {sid_alias} 的 message 须在 1 至 24000 字之间'
+                            break
+                        matched, dest, hint = self._resolve_target(raw_tname, connected, grants)
+                        if not dest:
+                            err_hint = hint
+                            break
+                        raw_action = st.get('action')
+                        if raw_action is None or str(raw_action).strip() == '':
+                            t_grants = grants.get(matched, [])
+                            action = 'delegate' if 'delegate' in t_grants else ('send' if 'send' in t_grants else 'delegate')
+                        else:
+                            action = str(raw_action).strip()
+                        if action not in SHARE.values() or action not in grants.get(matched, []):
+                            n.pop('pending', None)
+                            raise ValueError('无效或未授权的委派：' + matched)
+                        dep_node_ids = [alias_to_node_id[str(d)] for d in (st.get('depends_on') or [])]
+                        child = tasks.node(target, dest, msg, 'notice' if action == 'notice' else 'normal',
+                                           n['id'], action, alias=sid_alias, depends_on=dep_node_ids)
+                        child['batch'] = n['id']
+                        alias_to_node_id[sid_alias] = child['id']
+                        children.append(child)
+                    if not err_hint:
+                        self.t['nodes'].extend(children)
+                        n.update(state='等待并行子任务', waiting=n.pop('pending'),
+                                 waiting_batch=[c['id'] for c in children], batch_dag=True)
+                        self._set_live_op(n, f"编排 {len(children)} 步子任务")
+                        self.save(timeline=[self.event(target, 'plan_dispatched',
+                                                       f"编排派发 {len(children)} 步任务：" + ' → '.join(self._room_name(c['target']) for c in children[:4]),
+                                                       n['id'])])
+                if err_hint:
+                    self._self_correct(n, err_hint)
+                    continue
+                return None, ''
             if name == 'dispatch_parallel':
                 try:
                     raw_items = args.get('items')
@@ -1118,27 +1352,41 @@ class Job:
                     self._self_correct(n, 'dispatch_parallel 的 items 不是合法 JSON 数组：' + str(exc))
                     continue
                 if not isinstance(items, list) or not (2 <= len(items) <= 6):
-                    with self.tree_lock:
-                        n.pop('pending', None)
-                    raise ValueError('并行派发须包含 2 至 6 个子任务')
+                    self._self_correct(n, '并行派发须包含 2 至 6 个子任务；仅派发 1 个房间请改用 send_message 或 request_task')
+                    continue
                 children = []
                 seen_pairs = set()
+                err_hint = ''
                 with self.tree_lock:
                     for item in items:
-                        require(isinstance(item, dict), '并行子任务项格式无效')
-                        tname = str(item.get('target', '')).strip()
+                        if not isinstance(item, dict):
+                            err_hint = '并行子任务项须为包含 target 与 message 的对象'
+                            break
+                        raw_tname = item.get('target', '')
                         msg = str(item.get('message', '')).strip()
+                        if not (0 < len(msg) <= 24000):
+                            err_hint = '并行子任务 message 须在 1 至 24000 字之间'
+                            break
+                        matched, dest, hint = self._resolve_target(raw_tname, connected, grants)
+                        if not dest:
+                            err_hint = hint
+                            break
                         raw_action = item.get('action')
                         if raw_action is None or str(raw_action).strip() == '':
-                            t_grants = grants.get(tname, [])
+                            t_grants = grants.get(matched, [])
                             action = 'delegate' if 'delegate' in t_grants else ('send' if 'send' in t_grants else 'delegate')
                         else:
                             action = str(raw_action).strip()
-                        require(action in SHARE.values(), '并行子任务动作无效')
-                        dest = connected.get(tname)
-                        if not (dest and action in grants.get(tname, []) and 0 < len(msg) <= 24000):
+                        if action not in SHARE.values():
+                            err_hint = '并行子任务动作无效：' + action
+                            break
+                        if action not in grants.get(matched, []):
                             n.pop('pending', None)
-                            raise ValueError('无效或未授权的并行委托：' + tname)
+                            raise ValueError('无效或未授权的并行委托：' + matched)
+                        aid = str(item.get('artifact_id') or '').strip()
+                        if action == 'review' and aid:
+                            art = artifacts.mark_status(self.db, aid, self.id, '待审')
+                            msg += f"\n关联成果：[{art['id']}] {art['name']} v{art['version']}（{art['kind']}，请用 read_artifact 读取并用 review_artifact 提交审核结论）"
                         require((dest, msg) not in seen_pairs, '并行批次内存在重复子任务')
                         require(not any(c['source'] == target and c['target'] == dest and c['message'] == msg for c in self.t['nodes']),
                                 '已阻止重复消息循环')
@@ -1146,22 +1394,33 @@ class Job:
                         child = tasks.node(target, dest, msg, 'notice' if action == 'notice' else 'normal', n['id'], action)
                         child['batch'] = n['id']
                         children.append(child)
-                    self.t['nodes'].extend(children)
-                    n.update(state='等待并行子任务', waiting=n.pop('pending'), waiting_batch=[c['id'] for c in children])
-                    self.save(timeline=[self.event(target, 'parallel_dispatch',
-                                                   f"并行派发 {len(children)} 个子任务：" + '、'.join(self._room_name(c['target']) for c in children),
-                                                   n['id'])])
+                    if not err_hint:
+                        self.t['nodes'].extend(children)
+                        n.update(state='等待并行子任务', waiting=n.pop('pending'), waiting_batch=[c['id'] for c in children])
+                        self._set_live_op(n, f"等待下属 0/{len(children)}")
+                        self.save(timeline=[self.event(target, 'parallel_dispatch',
+                                                       f"并行派发 {len(children)} 个子任务：" + '、'.join(self._room_name(c['target']) for c in children),
+                                                       n['id'])])
+                if err_hint:
+                    self._self_correct(n, err_hint)
+                    continue
                 return None, ''
             if name in SHARE:
                 try:
-                    tname = args['target']
+                    raw_tname = args['target']
                     msg = str(args['message']).strip()
                 except KeyError as exc:
                     self._self_correct(n, f"{name} 缺少必填参数：{exc}")
                     continue
-                dest = connected.get(tname)
+                if not (0 < len(msg) <= 24000):
+                    self._self_correct(n, f"{name} 的 message 不能为空且不超过 24000 字")
+                    continue
                 action = SHARE[name]
-                if not (dest and action in grants.get(tname, []) and 0 < len(msg) <= 24000):
+                matched, dest, hint = self._resolve_target(raw_tname, connected, grants)
+                if not dest:
+                    self._self_correct(n, hint)
+                    continue
+                if action not in grants.get(matched, []):
                     with self.tree_lock:
                         n.pop('pending', None)
                     raise ValueError('无效或未授权的委托')
@@ -1171,18 +1430,19 @@ class Job:
                     if aid:
                         art = artifacts.mark_status(self.db, aid, self.id, '待审')
                         msg += f"\n关联成果：[{art['id']}] {art['name']} v{art['version']}（{art['kind']}，请用 read_artifact 读取并用 review_artifact 提交审核结论）"
-                        tl.append(self.event(target, 'review_requested', f"提审成果：{art['name']} v{art['version']} → {tname}", aid))
+                        tl.append(self.event(target, 'review_requested', f"提审成果：{art['name']} v{art['version']} → {matched}", aid))
                 with self.tree_lock:
                     require(not any(c['source'] == target and c['target'] == dest and c['message'] == msg for c in self.t['nodes']),
                             '已阻止重复消息循环')
                     child = tasks.node(target, dest, msg, 'notice' if action == 'notice' else 'normal', n['id'], action)
                     n.update(state='等待子任务', waiting=n.pop('pending'))
+                    self._set_live_op(n, f"派发 → {matched}")
                     self.t['nodes'].append(child)
                     if self._in_branch():
                         self.local.next_child = child['id']
                     else:
                         self.t['current'] = child['id']
-                    tl.append(self.event(target, 'delegated', f"{action} → {tname}：{msg[:80]}", child['id']))
+                    tl.append(self.event(target, 'delegated', f"{action} → {matched}：{msg[:80]}", child['id']))
                     self.save(timeline=tl)
                 return None, ''
             try:
@@ -1198,6 +1458,7 @@ class Job:
                 with self.tree_lock:
                     n.pop('pending', None)
                 raise
-            self.record(n, response, output)
+            after_sha = self._workspace_file_sha(room, args) if name == 'write_file' else None
+            self.record(n, response, output, after_sha=after_sha)
             n.pop('self_correct', None)
             self.save(timeline=tl)
