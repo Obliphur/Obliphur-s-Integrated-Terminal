@@ -416,6 +416,7 @@ class RoomPage(WebHostBase):
 
         from comm.room_world import snapshot
         from comm.room_appearance import appearance
+        from .room_outfit_art import outfit_key
         view = getattr(self, "_snapshot_view", None)
         activities = {aid: self.store.activity_label(aid, schedule_kind=sched.get(aid, ""))
                       for aid in occ_ids if aid != "user"}
@@ -458,10 +459,12 @@ class RoomPage(WebHostBase):
             matched_std = vstore.match_standee(rid, aid, pk, ok, light_key, layout_sig=layout_sig, position=pos_tag) if vstore else None
             outfit = self.store.outfit_of(aid)
             actor["appearance"] = appearance(aid, outfit, act_tag, self.store.mood_of(aid).get("label"))
-            if act_tag=='抬头倾听' and 'user' in world['actors']:
+            if actor['appearance']:
+                actor['appearance']['artKey'] = outfit_key(aid,outfit)
+            if actor['appearance'] and act_tag=='抬头倾听' and 'user' in world['actors']:
                 actor['appearance']['listenTurn'] = _listen_turn(actor,world['actors']['user'])
             task = getattr(getattr(self,'_plans',None),'tasks',{}).get(aid)
-            if task and task.reading and task.phase=='read' and task.reading.page:
+            if actor['appearance'] and task and task.reading and task.phase=='read' and task.reading.page:
                 # 只给画面发送已提交的页码。换书、首次打开或转动镜头不触发翻页。
                 actor['appearance']['reading'] = [task.book,task.reading.page]
             preset_match = match_outfit_preset(aid, outfit) if not is_me else None
@@ -645,7 +648,8 @@ class RoomPage(WebHostBase):
                 "actors": [{"id": aid, "name": names.get(aid, aid),
                             "position": self.store.position_of(aid), "outfit": self._menu_outfit(aid),
                             "visible": self.store.visible_outfit(aid),
-                            "outfits": self.store.wardrobe_outfits(rid, aid) if at_closet else []} for aid in occ_ids],
+                            "outfits": [dict(p,artKey=outfit_key(aid,p['outfit'])) for p in self.store.wardrobe_outfits(rid,aid)]
+                                       if at_closet else []} for aid in occ_ids],
                 "dropped": self.store.dropped_clothes_at(rid),
                 "labels": {
                     "title": tr("衣柜换装"), "actor": tr("选择角色："), "part": tr("选择部位："),
@@ -740,6 +744,9 @@ class RoomPage(WebHostBase):
                     self.store.clothing_locations.get(str(body.get("item_id")), {}).get("state") == "wardrobe"))):
             if not self._at_wardrobe() or body.get("wardrobe_room_id") not in (None, "", self.store.current_room_id()):
                 return dict(ok=False, toast="请先走到对应衣柜旁", warn=True)
+        if atype == 'outfit_art':
+            from .room_outfit_art import outfit_action
+            return outfit_action(self,body)
         if atype == 'pixel_atlas':
             if body.get('room_id') != self.store.current_room_id():
                 return dict(ok=False, toast='房间已切换，未更新头像')

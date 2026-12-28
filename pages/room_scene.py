@@ -1431,7 +1431,7 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
   // 像素帧沿用实际家具深度，遮挡路径仅随落点和布局更新。
   // 每批家具只建立一次投影边界。每个角色只检查可能挡住自己的盒子。
   const clipIndex=new WeakMap();
-  const clearClip='M-30 -108h60v114h-60Z';
+  const clearClip='M-44 -108h88v114h-88Z';
   function pixelClip(boxes,x,y){
     let index=clipIndex.get(boxes);
     if(!index){
@@ -1444,11 +1444,11 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
       }));
       clipIndex.set(boxes,index);
     }
-    const u=(x-y)*ISO.hw-30, v=(x+y)*ISO.hh-108, limit=(x+y)*ISO.hw+1.5;
+    const u=(x-y)*ISO.hw-44, v=(x+y)*ISO.hh-108, limit=(x+y)*ISO.hw+1.5;
     let mask=null;
     for(const b of index){
-      if(b.front<=limit||b.left>u+60||b.right<u||b.top>v+114||b.bottom<v)continue;
-      const left=Math.max(0,Math.ceil(b.left-u-.5)),right=Math.min(60,Math.floor(b.right-u-.5)+1);
+      if(b.front<=limit||b.left>u+88||b.right<u||b.top>v+114||b.bottom<v)continue;
+      const left=Math.max(0,Math.ceil(b.left-u-.5)),right=Math.min(88,Math.floor(b.right-u-.5)+1);
       for(let i=left;i<right;i++){
         const col=u+i+.5,lo=Math.max(b.x0-col,b.y0+col),hi=Math.min(b.x1-col,b.y1+col);
         if(hi<lo||hi<=limit)continue;
@@ -1458,17 +1458,17 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
           Math.floor((limit-b.high)*ratio-v-.5)+1);
         const end=Math.min(114,Math.floor((hi-b.low)*ratio-v-.5+1e-9)+1);
         if(first>=end)continue;
-        mask??=new Uint8Array(60*114);
+        mask??=new Uint8Array(88*114);
         mask.fill(1,i*114+first,i*114+end);
       }
     }
     if(!mask)return clearClip;
     let path='';
-    for(let i=0;i<60;i++){
+    for(let i=0;i<88;i++){
       let start=0;
       for(let j=0;j<=114;j++){
         if(j===114||mask[i*114+j]){
-          if(j>start)path+='M'+(i-30)+' '+(start-108)+'h1v'+(j-start)+'h-1Z';
+          if(j>start)path+='M'+(i-44)+' '+(start-108)+'h1v'+(j-start)+'h-1Z';
           start=j+1;
         }
       }
@@ -1632,7 +1632,7 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
           return [Math.min(p[0],...xs)-18,Math.min(p[1],...ys)-23,
             Math.max(p[0],...xs)+18,Math.max(p[1],...ys)+6];
         }
-        return [p[0]-28,p[1]-99,p[0]+28,p[1]+6];
+        return [p[0]-40,p[1]-105,p[0]+40,p[1]+6];
       }
       const off = (a.standee_url && a.standee_offset) ? a.standee_offset : null;
       const sc = off ? Math.max(0.65, Math.min(1.45, Number(off.scale || 1))) : 1;

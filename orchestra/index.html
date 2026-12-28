@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Orchestra · 对话工作台</title>
+<style>
+*{box-sizing:border-box}body{margin:0;display:flex;height:100dvh;font:14px/1.65 "Segoe UI","Microsoft YaHei UI",sans-serif;background:#f8f9f6;color:#173c39}
+button,textarea,select{font:inherit;color:inherit}button,select{cursor:pointer;border:0;background:transparent;border-radius:10px;padding:8px 13px}
+button:hover,select:hover{background:#e6eee9}button:disabled,select:disabled{opacity:.48;cursor:default}
+aside{background:#103a37;color:#e3f2ea;width:257px;flex:none;padding:27px 18px 20px;display:flex;flex-direction:column}
+.brand,header,footer,.line,.tools,.tabs{display:flex;align-items:center;gap:10px}
+.brand{font:600 25px Georgia;padding:0 9px 28px}.brand svg{color:#9ee2bd}
+aside button{color:inherit;text-align:left;width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:11px 13px}
+aside button:hover,aside .on{background:#26524e}#new{color:#153f38;background:#b1e8ca;font-weight:600;text-align:center}
+#new:hover{background:#ceefdd}#rows{overflow:auto;flex:1}aside small{color:#96bcb0;margin:28px 12px 10px;letter-spacing:2px}
+aside .line{padding:17px 10px 0;border-top:1px solid #36605b;color:#c2d8d2;font-size:12px}
+.dot{background:#98e5bc;width:7px;height:7px;border-radius:50%}
+main{min-width:0;flex:1;display:flex;flex-direction:column}header{padding:16px 4%;border-bottom:1px solid #e2e8e3;justify-content:space-between}
+select{background:white;border:1px solid #dae3dc;font-weight:600}.tabs{background:#e8ede9;border-radius:12px;padding:4px;gap:2px}
+.tabs button{padding:5px 17px;color:#62736b}.tabs .on{background:white;box-shadow:0 1px 4px #16382f1c;color:#16584c;font-weight:bold}
+#scroll{overflow:auto;flex:1;display:flex;flex-direction:column}
+#feed,#intro,.base{width:min(790px,90%);margin:0 auto}
+#intro{margin:auto;text-align:center;padding:35px 0}#wave{width:min(380px,90%);height:108px}
+h1{font-size:clamp(25px,3vw,36px);font-weight:600;margin:13px 0 7px;letter-spacing:1px}
+p,footer,#hint{color:#657a72}p{margin:0 0 28px}
+.cards{display:flex;gap:12px;justify-content:center;flex-wrap:wrap}
+.cards button{background:white;border:1px solid #dbe5dd;border-radius:15px;text-align:left;min-width:155px;padding:14px 20px}
+.cards button:hover{border-color:#529880;transform:translateY(-2px)}.cards b{font:italic 19px Georgia;color:#488771;margin-right:14px}
+.base{padding:15px 0 16px}#box{border:1px solid #ccdcd3;border-radius:21px;background:white;padding:15px 18px;box-shadow:0 5px 24px #2b50450a}
+#box:focus-within{border-color:#669e8a}textarea{background:transparent;padding:3px;width:100%;resize:vertical;border:0;outline:none;display:block}
+.tools{justify-content:space-between;margin-top:10px}.tools button{font-size:13px;padding:6px 10px}
+#send,#ok{background:#166454;color:white;padding:9px 20px;border-radius:12px;font-weight:600}
+footer{font-size:12px;margin:10px 6px 0;justify-content:space-between}#err{color:#a44830;white-space:pre-wrap;overflow-wrap:anywhere;max-height:130px;overflow:auto}
+article{margin:24px 0 32px;line-height:1.85;white-space:pre-wrap;overflow-wrap:anywhere;font-size:15px}
+article b{display:block;color:#257965;font-size:13px;margin-bottom:9px}.me{margin-left:auto;width:fit-content;max-width:85%;padding:11px 18px;border-radius:18px 18px 4px 18px;background:#deeee5}
+dialog{border:1px solid #d4e3da;color:inherit;width:min(480px,90%);border-radius:22px;padding:25px}dialog::backdrop{background:#092e2966}
+dialog textarea{padding:12px;border:1px solid #d4e3da;border-radius:10px;margin:12px 0}dialog .line{justify-content:end}
+#menu{display:none}#hint{font-size:12px;margin:0 6px 8px}#hint:empty{display:none}
+@media(max-width:760px){aside{display:none;position:fixed;inset:0 auto 0 0;z-index:2;box-shadow:0 0 0 100vw #103a3744}aside.open{display:flex}#menu{display:block}header{padding:10px 2%}.tabs button,select{padding:6px}.line{gap:2px}.cards button{min-width:0;padding:10px}.cards b,footer span:last-child{display:none}#box{padding:10px}.tools button{padding:5px}#wave{height:75px}}
+[hidden]{display:none!important}
+#desk{display:flex;width:100%;min-width:0}
+#map{width:100%;display:flex;flex-direction:column;overflow:auto;background:radial-gradient(#d5dfd9 1px,transparent 1px) center/22px 22px,#f7f9f6}
+#map header{padding:20px 4%;background:#fafbf9}
+#map .brand{padding:0;font-size:23px}
+#map .brand svg{color:#1c7964}
+#map header button{border:1px solid #cddbd4;background:white}
+#tree{margin:auto;width:min(760px,92%);padding:44px 0 max(44px,13vh)}
+.node{display:flex;align-items:center;justify-content:center;gap:15px;position:relative;background:white;border:1px solid #c2d5ca;border-radius:18px;height:102px;box-shadow:0 8px 22px #16382f0b;transition:box-shadow .16s,border-color .16s}
+.node:enabled:hover,.node[aria-pressed=true]{border-color:#228064;box-shadow:0 0 0 4px #cfe9dc,0 12px 26px #1a514818}
+.node:disabled{opacity:1;color:#70837b;background:#f6f8f6}
+.node strong{font-size:19px;font-weight:600;letter-spacing:-.4px}
+.node svg{width:30px;height:30px}
+.node:before,#main:after{content:"";position:absolute;top:-6px;left:calc(50% - 6px);width:8px;height:8px;border-radius:50%;border:2px solid #528e7d;background:#fbfffc}
+#main{margin:auto;width:min(292px,78%);height:112px;color:white;background:#103f39;border-color:#12544b}
+#main strong{font:600 30px Georgia;letter-spacing:0}
+#main svg{color:#a6e8c5}
+#main:before{display:none}
+#main:after{top:auto;bottom:-6px;background:#ade6c9;border-color:#175449}
+#route{position:absolute;top:74%;font-size:12px;color:#b0dfcd}
+#branch{display:block;width:100%;height:clamp(100px,17vh,170px)}
+#branch path{fill:none;stroke:#689887;stroke-width:1.7;vector-effect:non-scaling-stroke}
+#clients{display:grid;grid-template-columns:1fr 1fr;justify-items:center}
+#clients button{width:min(86%,275px)}
+#mapError{text-align:center;color:#a44830}
+#back{padding:7px 10px;color:#cae4d8;margin-bottom:15px}
+#return{white-space:nowrap}
+@media(max-width:760px){
+ #map .brand{font-size:19px}#map header button{font-size:12px}
+ #clients button{width:94%;gap:6px;padding:4px;height:84px}
+ .node strong{font-size:15px}.node svg{width:22px}
+ #return{padding:6px}#del{padding:5px}#provider{max-width:105px}
+ #desk header{flex-wrap:wrap}
+}
+</style>
+<section id="map" aria-label="Orchestra 节点图">
+<header><div class="brand"><svg width="32" height="32" viewBox="0 0 32 32"><path d="M3 13v6M9 7v18M15 3v26M21 10v12M27 6v20" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"/></svg>Orchestra</div>
+<button id="offline" aria-pressed="true">离线演示</button></header>
+<div id="tree">
+<button id="main" class="node" aria-controls="desk" aria-expanded="false"><svg width="32" height="32" viewBox="0 0 32 32"><path d="M3 13v6M9 7v18M15 3v26M21 10v12M27 6v20" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"/></svg><strong>main</strong><span id="route">离线演示</span></button>
+<svg id="branch" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+<path d="M50 0 V20 C50 58 25 42 25 83 V100 M50 20 C50 58 75 42 75 83 V100"/>
+</svg>
+<div id="clients">
+<button class="node" data-client="codex" disabled><svg viewBox="0 0 32 32" fill="none" stroke="#26796b" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="28" height="26" rx="7"/><path d="m9 11 5 5-5 5m8 0h6"/></svg><strong>Codex</strong></button>
+<button class="node" data-client="claude" disabled><svg viewBox="0 0 32 32" fill="none" stroke="#cb7451" stroke-width="3" stroke-linecap="round"><path d="M16 2v28M2 16h28M6 6l20 20M6 26 26 6M10 3l12 26M3 22l26-12M3 10l26 12M10 29 22 3"/></svg><strong>Claude Code</strong></button>
+</div>
+<div id="mapError" role="alert"></div></div></section>
+<div id="desk" hidden><aside id="side"><div class="brand"><svg width="32" height="32" viewBox="0 0 32 32"><path d="M3 13v6M9 7v18M15 3v26M21 10v12M27 6v20" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"/></svg>Orchestra</div>
+<button id="back">←　节点图</button><button id="new">＋　新对话</button><small>最近会话</small><div id="rows"></div><div class="line"><i class="dot"></i>本机工作台　·　OIT</div></aside>
+<main><header><div class="line"><button id="return" title="返回节点图">← main</button><button id="menu" aria-label="会话">☰</button><select id="provider" aria-label="客户端"><option value="demo">离线演示</option><option value="codex">Codex</option><option value="claude">Claude Code</option></select></div>
+<div class="tabs"><button id="chat" class="on">对话</button><button id="agent">Agent</button></div>
+<button id="del" title="删除本地会话">删除</button></header>
+<section id="scroll"><div id="intro"><svg id="wave" viewBox="0 0 400 110" aria-hidden="true"></svg>
+<h1>今天，想从哪里开始？</h1><p id="caption">选一个本地工具，或切换到已登录的 CLI。</p>
+<div class="cards"><button data-q="查看课程"><b>01</b>浏览课程</button><button data-q="查看学习进度"><b>02</b>学习进度</button><button data-q="只读查看项目目录，介绍主要模块"><b>03</b>探索项目</button></div></div>
+<div id="feed" aria-live="polite"></div></section>
+<div class="base"><div id="err" role="alert"></div><div id="hint"></div><div id="box">
+<textarea id="message" maxlength="24000" rows="3" aria-label="消息" placeholder="输入消息…"></textarea>
+<div class="tools"><div class="line"><button id="memory">☷　会话偏好</button><button id="reset">↻　重建上下文</button></div><button id="send">发送　↑</button></div></div>
+<footer><span id="status"></span><span>Enter 发送　·　Shift + Enter 换行</span></footer></div></main></div>
+<dialog id="prefs"><strong>会话偏好</strong><textarea id="note" rows="6" maxlength="2000" placeholder="例如：用中文回答，先给结论，再给出依据。"></textarea><p>随下一条消息保存。更改后会用本地记录重建上下文。</p><div class="line"><button id="cancel">取消</button><button id="ok">确定</button></div></dialog>
+<script>
+const $=id=>document.getElementById(id), token=location.hash.slice(1), names={demo:'离线演示',codex:'Codex',claude:'Claude Code'};
+let current={}, agent=false, memory='', reset=false, busy=false, available=[];
+for(let j=0;j<17;j++){
+ let path=document.createElementNS('http://www.w3.org/2000/svg','path'), d='';
+ for(let x=0;x<=400;x+=2){
+  let y=55+Math.sin(Math.PI*x/400)**2*(44*Math.sin(x/38+j*.17)+6*Math.sin(x/17))+(j-8)*.62;
+  d+=(x?'L':'M')+x+' '+y;
+ }
+ path.setAttribute('d',d);path.setAttribute('fill','none');path.setAttribute('stroke',j<11?'#308773':'#c29856');path.setAttribute('opacity','.68');$('wave').append(path)
+}
+async function api(op,fields={}){
+ const response=await fetch('/api',{method:'POST',headers:{'X-Orchestra':token,'Content-Type':'application/json'},body:JSON.stringify({op,id:current.id,...fields})});
+ const data=await response.json();if(!response.ok)throw Error(data.error);return data
+}
+function error(e){$('err').textContent=$('mapError').textContent=e.message}
+function showDesk(expanded){
+ $('main').setAttribute('aria-expanded',String(expanded));
+ $('map').hidden=expanded;$('desk').hidden=!expanded;
+ $('side').classList.remove('open');
+ if(expanded)$('message').focus();else $('main').focus()
+}
+$('main').onclick=()=>showDesk(true);
+$('return').onclick=$('back').onclick=()=>showDesk(false);
+function pickClient(p){$('provider').value=p;refresh()}
+$('offline').onclick=()=>pickClient('demo');
+for(const node of document.querySelectorAll('[data-client]')){
+ node.onclick=()=>pickClient(node.dataset.client)
+}
+document.addEventListener('keydown',e=>{
+ if(e.key==='Escape'&&!busy&&!$('prefs').open&&!$('desk').hidden){
+  if($('side').classList.contains('open'))$('side').classList.remove('open');
+  else showDesk(false)
+ }
+});
+function refresh(){
+ const p=$('provider').value, changed=current.id&&(reset||current.provider!==p||current.agent!==agent||current.memory!==memory);
+ $('route').textContent=names[p];
+ $('offline').setAttribute('aria-pressed',String(p==='demo'));
+ for(const node of document.querySelectorAll('[data-client]')){
+  node.disabled=!available.includes(node.dataset.client);
+  node.title=node.disabled?'未检测到客户端':'设为 main 的客户端';
+  node.setAttribute('aria-pressed',String(p===node.dataset.client))
+ }
+ $('chat').classList.toggle('on',!agent);$('agent').classList.toggle('on',agent);
+ $('status').textContent=busy?'正在处理…':p==='demo'?'本地演示 · 不调用模型':changed?'下次发送将重建上下文':current.sid?'已连接会话 · 下次续接':'新上下文';
+ $('caption').textContent=p==='demo'?'选一个本地工具，或切换到已登录的 CLI。':'使用 '+names[p]+' 对话，按需查询 OIT 课程。';
+ $('hint').textContent=agent?(p==='demo'?'演示仅列出项目目录。':'Agent 可读取 OIT 项目'+(p==='codex'?'并在只读沙箱运行命令':'')+'。仅发送你同意交给客户端处理的内容。'):'';
+ $('reset').textContent=reset?'撤销重建':'↻　重建上下文';
+ document.querySelectorAll('main button,aside button,select,#message').forEach(b=>b.disabled=busy);
+ $('del').disabled=$('reset').disabled=busy||!current.id;
+ $('send').disabled=busy||!available.includes(p);
+ $('send').textContent=busy?'运行中…':'发送　↑';
+}
+function add(text,label){
+ const a=document.createElement('article');if(label){const b=document.createElement('b');b.textContent=label;a.append(b)}else a.className='me';
+ a.append(document.createTextNode(text));$('feed').append(a);$('scroll').scrollTop=$('scroll').scrollHeight
+}
+function render(){
+ $('intro').hidden=!!current.id||busy;$('feed').replaceChildren();
+ for(const t of current.history||[]){add(t.user);add(t.answer,names[t.provider]+'   ·   '+t.status)}
+ refresh()
+}
+function openChat(c){
+ current=c;memory=c.memory||'';agent=!!c.agent;reset=false;$('provider').value=c.provider||'demo';$('mapError').textContent=$('err').textContent=$('message').value='';
+ $('side').classList.remove('open');document.querySelectorAll('#rows button').forEach(b=>b.classList.toggle('on',b.dataset.key===c.id));render();$('message').focus()
+}
+async function list(){
+ const data=await api('list');available=data.available;
+ for(const o of $('provider').options){o.disabled=!available.includes(o.value);o.textContent=names[o.value]+(o.disabled?' · 未安装':'')}
+ $('rows').replaceChildren();
+ for(const row of data.rows){
+  const b=document.createElement('button');b.dataset.key=row.id;b.textContent=row.title;b.title=names[row.provider]+' · '+row.title;
+  b.classList.toggle('on',row.id===current.id);b.onclick=async()=>{try{const c=await api('get',{id:row.id});if(!busy)openChat(c)}catch(e){error(e)}};$('rows').append(b)
+ }
+ refresh()
+}
+async function send(){
+ const message=$('message').value.trim(),provider=$('provider').value;
+ if(!message||busy||!available.includes(provider))return;
+ if(provider!=='demo'&&current.id&&provider!==current.provider&&!confirm('将把这段对话历史发送给 '+names[provider]+'，继续吗？'))return;
+ busy=true;$('err').textContent='';render();add(message);
+ try{const result=await api('send',{message,provider,agent,memory,reset});busy=false;openChat(result);await list()}
+ catch(e){busy=false;render();error(e)}
+}
+$('new').onclick=()=>openChat({});$('menu').onclick=()=>$('side').classList.add('open');
+document.addEventListener('click',e=>{if(!e.target.closest('aside,#menu'))$('side').classList.remove('open')});
+$('chat').onclick=()=>{agent=false;refresh()};$('agent').onclick=()=>{agent=true;refresh()};
+$('provider').onchange=refresh;$('reset').onclick=()=>{reset=!reset;refresh()};
+$('memory').onclick=()=>{$('note').value=memory;$('prefs').showModal()};$('cancel').onclick=()=>$('prefs').close();
+$('ok').onclick=()=>{memory=$('note').value.trim();$('prefs').close();refresh()};
+$('send').onclick=send;$('message').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();send()}};
+$('del').onclick=async()=>{if(confirm('删除本地对话记录？CLI 自身的会话仍会保留。')){try{await api('delete');openChat({});await list()}catch(e){error(e)}}};
+document.querySelectorAll('[data-q]').forEach(b=>b.onclick=()=>{if(b.dataset.q.includes('项目'))agent=true;$('message').value=b.dataset.q;refresh();$('message').focus()});
+openChat({});list().catch(error);
+</script></html>

@@ -115,10 +115,10 @@ class RoomWebServer:
                         pass
                     self._send_json(404, {"ok": False, "error": "font_not_found"})
                     return
-                if path == "/assets/room_art.png":
+                if path in ("/assets/room_art.png", "/assets/room_bodies.png", "/assets/room_user.png"):
                     from pathlib import Path
                     try:
-                        data = Path(__file__).with_name('room_art.png').read_bytes()
+                        data = Path(__file__).with_name(path.rsplit('/',1)[1]).read_bytes()
                     except OSError:
                         self._send_json(404, {"ok": False, "error": "art_not_found"})
                         return
@@ -201,18 +201,19 @@ class RoomWebServer:
                     return
                 try:
                     res = srv_ref._handle_action(body)
-                    if isinstance(res, dict) and ('_sheet' in res or '_head_sheet' in res):
+                    if isinstance(res, dict) and any(k in res for k in ('_sheet','_head_sheet','_outfit_sheet')):
                         import base64
                         import ai_assist
+                        outfit = res.pop('_outfit_sheet', None)
                         head = res.pop('_head_sheet', None)
                         clothing = res.pop('_sheet', None)
                         if not srv_ref._sheet_lock.acquire(blocking=False):
                             self._send_json(200, dict(ok=False, toast='已有合图在生成，请稍后再试', warn=True))
                             return
                         try:
-                            if head:
-                                profile, prompt, refs = head
-                                ratio = '1:1'
+                            if head or outfit:
+                                profile, prompt, refs = head or outfit
+                                ratio = '3:2' if outfit else '1:1'
                             else:
                                 profile, names = clothing
                                 prompt, ratio = wardrobe_sheet(names)
@@ -316,6 +317,7 @@ from .room_scene import SCENE_CSS, SCENE_JS
 from .room_controls import CONTROLS_JS
 from .room_closet import CLOSET_JS, wardrobe_sheet
 from .room_atlas import ATLAS_JS
+from .room_outfit_art import OUTFIT_JS
 
 _ROOM_HTML = r"""<!DOCTYPE html>
 <html lang="zh-CN">
@@ -1276,7 +1278,7 @@ async function fetchState() {
 
 async function doAction(payload) {
   try {
-    if(!["walk_floor","plan_floor","cancel_contact","seat_contact","pixel_atlas"].includes(payload.type))await roomControls.settle();
+    if(!["walk_floor","plan_floor","cancel_contact","seat_contact","pixel_atlas","outfit_art"].includes(payload.type))await roomControls.settle();
     if (["object_action", "clothing_action", "wardrobe_outfit_apply", "wardrobe_toggle"].includes(payload.type)) {
       payload.request_id ??= crypto.randomUUID();
       payload.expected_revision ??= STATE?.wardrobe?.revision;
@@ -1356,6 +1358,7 @@ function applyState(st) {
   const newPreview = st.renovation && STATE?.renovation?.id !== st.renovation.id;
   STATE = st;
   RoomAtlas.enter(st.room.id);
+  OutfitArt.enter(st);
   document.getElementById("btnRenovate").textContent = st.renovation ? "查看装修预览" : "装修房间";
   if (newPreview && !document.getElementById("modalMask").classList.contains("open")) showRenovationPreview(st.renovation);
   if (giftChanged && document.getElementById("modalMask").classList.contains("open") &&
@@ -2469,7 +2472,9 @@ function openWardrobeModal(previousActor,previousPart="body",draft=new Map()) {
     }
     actorSelect.value = actorId;
     actorSelect.addEventListener("change", () => { actorId = actorSelect.value; draft.clear();renderItems(); });
-    body.append(actorLabel, actorSelect);
+    const art=document.createElement('button');art.className='btn';art.textContent='生成当前穿着美术';
+    art.onclick=()=>OutfitArt.open(actorId,null,()=>openWardrobeModal(actorId,partId,draft));
+    body.append(actorLabel, actorSelect,art);
 
     const transferLabel = document.createElement("div");
     transferLabel.className = "field-label";
@@ -2543,17 +2548,17 @@ function openWardrobeModal(previousActor,previousPart="body",draft=new Map()) {
     body.appendChild(visibleBox);
     renderItems();
   }, [
-    { label: labels.outfits || "配装", onClick: () => { closeModal(); openOutfitModal(); } },
+    { label: labels.outfits || "配装", onClick: () => { closeModal(); openOutfitModal(actorId); } },
     { label: labels.packages || "包裹", onClick: () => { closeModal(); openPackageModal(); } },
     { label: "关闭", onClick: closeModal },
   ]);
 }
 
-function openOutfitModal() {
+function openOutfitModal(previousActor="user") {
   if(!STATE?.wardrobe?.near){showToast("请先走到衣柜旁",true);return;}
   const data = (STATE && STATE.wardrobe) || {};
   const labels = data.labels || {};
-  let actorId = (data.actors || []).find(x => x.id === "user")?.id || "user";
+  let actorId = (data.actors || []).find(x => x.id === previousActor)?.id || "user";
   let selectedId = "";
   let listBox = null;
   const actor = () => (((STATE && STATE.wardrobe && STATE.wardrobe.actors) || data.actors || []).find(x => x.id === actorId) || {});
@@ -2592,7 +2597,10 @@ function openOutfitModal() {
       };
       const inspect=document.createElement("button");inspect.className="btn";inspect.textContent="搭配预览";
       inspect.onclick=()=>ClosetPreview.preview(Object.values(preset.outfit||{}).flat(),"搭配 · "+preset.name,openOutfitModal);
-      head.append(title,inspect,apply,rename,del);card.appendChild(head);
+      const art=document.createElement('button');art.className='btn';art.textContent='生成配装美术';
+      art.disabled=!!preset.missing?.length;
+      art.onclick=()=>OutfitArt.open(actorId,preset,()=>openOutfitModal(actorId));
+      head.style.flexWrap='wrap';head.append(title,inspect,art,apply,rename,del);card.appendChild(head);
       const details = document.createElement("div"); details.className = "dim-tip"; details.style.display = "none";
       const rows = [];
       for (const [part, items] of Object.entries(preset.outfit || {})) for (const item of items || []) rows.push(item.name || item.id);
@@ -4443,7 +4451,7 @@ document.getElementById("entry").addEventListener("keydown", (e) => {
   }
 });
 
-"""+ CLOSET_JS + ATLAS_JS + CONTROLS_JS + r"""
+"""+ CLOSET_JS + ATLAS_JS + OUTFIT_JS + CONTROLS_JS + r"""
 /* 启动 SSE + 首屏拉取 */
 fetchState();
 const es = new EventSource(apiUrl("/api/events"));

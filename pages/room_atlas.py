@@ -221,11 +221,14 @@ const RoomAtlas=(()=>{
   }
   let builtin;
   async function loadBuiltin(){
-    try{
-      const image=new Image();image.src=apiUrl('/assets/room_art.png');
-      await image.decode();RoomPixel.loadArt(image);
-      return true;
-    }catch{return false} // 缺图时仍有程序化人物和书本，个人素材照常读取。
+    async function load(name,install){
+      try{
+        const image=new Image();image.src=apiUrl('/assets/'+name+'.png');
+        await image.decode();install(image);return true;
+      }catch{return false} // 两张图集独立降级，不影响个人素材。
+    }
+    return (await Promise.all([load('room_art',RoomPixel.loadArt),load('room_bodies',RoomPixel.loadBodies),
+      load('room_user',image=>RoomPixel.loadBodies(image,true))])).some(Boolean);
   }
   async function enter(room){
     if(room===roomId)return;

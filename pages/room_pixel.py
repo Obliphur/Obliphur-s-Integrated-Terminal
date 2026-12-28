@@ -131,19 +131,127 @@ const RoomPixel = (() => {
     }
     landmarks.set(head,{dir,points:result});return result;
   }
+  // 整身常服图：每格 96×112，前三行站姿，后三行坐姿。坐姿以臀部而非脚底定位。
+  const bodyOrder=['s','w','n','e','sw','nw','ne','se'];
+  const daily=[
+    'bag bow cardigan earrings hairpin shirt shoes skirt tights watch',
+    'bag cardigan glasses hairpin shirt shoes skirt tie tights',
+    'bag bracelet cardigan hairpin headphones skirt sneakers socks tee'];
+  const userDaily=['forest_bag forest_cardigan forest_pants forest_shirt forest_shoes forest_watch',
+    'brown_leather_shoes closed knight_coat knight_pants',
+    'closed nav_clip nav_glasses nav_jacket nav_pants nav_shoes nav_watch'];
+  const outfits=new Map();
+  function clearOutfits(){outfits.clear();cache.clear()}
+  function outfit(key,pose,tiles){
+    if(!tiles)outfits.delete(key+pose);
+    else{
+      if(tiles.length!==8||!tiles.every(c=>c.width===96&&c.height===112))throw Error('无效配装图');
+      outfits.set(key+pose,[0,2,4,6,1,3,5,7].map(i=>tiles[i]));
+    }
+    cache.clear();
+  }
+  let bodies=null,userBodies=null;
+  function loadBodies(image,user=false){
+    if(image.naturalWidth!==768||image.naturalHeight!==672)throw Error('整身图集尺寸异常');
+    if(user)userBodies=image;else bodies=image;
+    cache.clear();
+  }
+  function bodyArt(model,dir,look,pose){
+    const col=bodyOrder.indexOf(dir),user=model==='user';
+    if(col<0)return null;
+    const custom=look.artKey&&outfits.get(look.artKey+pose);
+    if(!custom&&heads.get(model)?.has(dir))return null;
+    const layers=look.layers?.slice().sort().join(' ');
+    const row=user?(layers?userDaily.indexOf(layers):0):['claudia','charlotte','gemina'].indexOf(model);
+    if(custom)return {image:custom[col],row:Math.max(0,row),sx:0,sy:0,user,custom:true};
+    const image=user?userBodies:bodies;
+    if(!image||row<0||look.missing||(!user&&layers!==undefined&&layers!==daily[row]))return null;
+    return {image,row,sx:col*96,sy:(row+(pose==='sit'?3:0))*112,user};
+  }
+  // 图内眼线和掌心标记。背面不绘五官，眼镜和发饰已在整身原画内。
+  const lids=[
+    [[28,42,54],[28,31],null,[28,65],[33,35,48],null,null,[33,51,62]],
+    [[33,42,53],[33,33],null,[33,63],[35,36,48],null,null,[35,50,61]],
+    [[29,42,53],[29,31],null,[29,65],[34,36,46],null,null,[33,54,64]],
+    [[44,42,54],[44,31],null,[42,64],[45,35,47],null,null,[44,53,64]],
+    [[46,42,53],[46,35],null,[45,60],[47,36,46],null,null,[47,50,61]],
+    [[43,42,53],[42,32],null,[41,63],[46,36,46],null,null,[45,51,62]],
+    [[25,42,53],[24,39],null,[24,57],[25,39,49],null,null,[25,47,57]],
+    [[41,42,53],[40,39],null,[40,57],[41,39,49],null,null,[41,47,57]]];
+  function faceDetails(ctx,row,col,x,y,expression,blink){
+    const mark=lids[row][col];if(!mark)return;
+    const [line,...eyes]=mark;
+    const dark='#493048',skin='#ffdfce';
+    for(const [i,u] of eyes.entries()){
+      const l=x+u-2,t=y+line;
+      if(blink||expression==='sleep'){
+        ctx.fillStyle=skin;ctx.fillRect(l,t-1,5,5);
+        ctx.fillStyle=dark;ctx.fillRect(l,t+2,5,1);
+      }else if(expression==='focus'||expression==='frown'){
+        ctx.fillStyle=dark;ctx.fillRect(l,t,5,1);
+        if(expression==='frown')ctx.fillRect(l+3*i,t-2,2,1);
+      }
+    }
+    if(expression==='smile'&&eyes.length===2){
+      ctx.fillStyle='#9e5054';ctx.fillRect(x+Math.round((eyes[0]+eyes[1])/2)-1,y+line+6,3,1);
+    }
+  }
+  function standingArt(canvas,art,dir,look,walk,i){
+    const {image,row,sx,sy,user,custom}=art;
+    const ctx=canvas.getContext('2d'),col=bodyOrder.indexOf(dir),[vx,vy]=dirs[dir];
+    const side=Math.sign(vx-vy),rear=dir.startsWith('n'),profile=dir==='e'||dir==='w';
+    const step=walk?[0,3,5,3,0,-3,-5,-3][i]:0;
+    const bob=walk?Math.round(Math.abs(step)*.4):i===2?-1:0;
+    const pivot=user?74:[81,91,82][row];
+    const feet=[],axis=user?48:[[48,40,48,58,46,39,51,52],[48,43,48,55,48,41,49,51],
+      [48,38,48,59,46,39,48,51]][row][col],offset=48-axis;
+    const stride=step*(profile?1.4:.7)*side;
+    const shift=s=>Math.round(stride*s),lift=s=>Math.round(Math.max(0,s*step)*.7);
+    // 同一原画逐行变形：上身起伏、裙摆缓动，脚部交替着地。帧只在首次使用时合成。
+    ctx.imageSmoothingEnabled=false;
+    const project=y=>3+y+Math.round(bob*Math.min(1,(108-y)/32));
+    for(let y=0;y<108;y++){
+      const dy=project(y),height=Math.max(1,project(y+1)-dy);
+      if(!walk||y<pivot){
+        const sway=walk&&y>47?Math.round(step*(y-47)/105):0;
+        ctx.drawImage(image,sx,sy+y,96,1,offset+sway,dy,96,height);
+      }else{
+        const t=(y-pivot)/(107-pivot);
+        // 侧面原画只有一条可见的腿，前后脚共享整只鞋的轮廓，不能切成两半。
+        for(const s of [-1,1]){
+          const l=profile||s<0?0:axis,w=profile?96:s<0?axis:96-axis;
+          const dx=Math.round(shift(s)*t),up=Math.round(lift(s)*t);
+          ctx.drawImage(image,sx+l,sy+y,w,1,offset+l+dx,dy-up,w,1);
+        }
+      }
+    }
+    if(!custom)faceDetails(ctx,user?6:row,col,offset,3+bob,look.expression,!walk&&i===3);
+    const palms={};
+    for(const s of [-1,1]){
+      const x=profile?48-side*2:48+s*(side?12:15);
+      palms[(rear?-s:s)>0?'left':'right']=[x,70+bob];
+      feet.push([48+s*(profile?0:6)+shift(s),111-lift(s)]);
+    }
+    return {canvas,url:canvas.toDataURL(),rect:[0,0,96,128],duration:walk?100:[1150,390,1420,110][i],
+      root:[48,111],feet,palms,head:[48,29+bob],pelvis:[48,66+bob],spine:[48,53+bob],facing:dirs[dir]};
+  }
   function remember(key,f){
     if(cache.size>=192)cache.delete(cache.keys().next().value);
     cache.set(key,f);
   }
-  function frame(dir, action='idle', index=0, model='claudia',look={},previewHead=null) {
+  function frame(dir, action='idle', index=0, model='claudia',look={},previewHead=null,partsOnly=false) {
     const walk=action==='walk', i=index%(walk?8:4);
-    const key=JSON.stringify([2,model,dir,action,i,look.layers,look.expression]);
+    const art=previewHead||partsOnly?null:bodyArt(model,dir,look,'stand');
+    const key=JSON.stringify([art?.row,look.artKey,model,dir,action,i,look.layers,look.expression]);
     if(!previewHead){
       if(cache.has(key)){hits++;return cache.get(key);}
       misses++;
     }
     const canvas=document.createElement('canvas');
     canvas.width=96; canvas.height=128;
+    if(art){
+      const f=standingArt(canvas,art,dir,look,walk,i);remember(key,f);return f;
+    }
     const ctx=canvas.getContext('2d');
     const profile=dir==='e'||dir==='w',straight=dir==='s'||dir==='n';
     const side=straight?0:dir.endsWith('e')?1:-1,back=dir.startsWith('n');
@@ -253,6 +361,12 @@ const RoomPixel = (() => {
         box('#835839',b*13-7,60,15,2);box(gold,b*13-1,59,3,4);
       }
       userArm(-farArm);
+      // 混搭没有专属整身图时也沿用新版发型。取无眼镜或有眼镜的同人头部。
+      if(userBodies){
+        const col=bodyOrder.indexOf(dir),x=48-([48,47,48,49,48,48,48,48][col]);
+        ctx.drawImage(userBodies,col*96+27,has('glasses')?230:6,42,30,27+x,18+dy,42,30);
+        faceDetails(ctx,6,col,x,12+dy,expression,!walk&&i===3);
+      }else{
       oval(ink,0,17,16,16);oval('#393245',0,16,15,14);oval('#52445a',-2,12,12,9);
       if(!back){
         oval(peach,face,23,profile?9:11,9);oval(skin,face,23,profile?8:10,8);
@@ -271,6 +385,7 @@ const RoomPixel = (() => {
         for(let a=-2;a<3;a++)line('#393245',a*5-3,10,a*5+side*3-3,12+Math.abs(a)*2,6);
       }
       box('#796076',-9,8,7,2);box('#796076',1,7,4);
+      }
       const user={canvas,url:canvas.toDataURL(),rect:[0,0,96,128],duration:walk?100:[1150,390,1420,110][i],
         root:[48,111],feet,palms,head:[48,32+dy],pelvis:[48,65+dy],spine:[48,53+dy],facing:dirs[dir]};
       remember(key,user);
@@ -501,6 +616,31 @@ const RoomPixel = (() => {
     }
     const {pelvis:hip,chest,head}=pts, sides=['left','right'].sort((a,b)=>pts[a+'_shoulder'][2]-pts[b+'_shoulder'][2]);
     const rear=actor.pixelDir[0]==='n';
+    const art=bodyArt(model,actor.pixelDir,look,'sit');
+    const props=pose.contacts.props;
+    const simpleGrip=!props.length||(props.length===1&&props[0].kind==='book');
+    if(art&&simpleGrip&&pose.posture==='sit'&&pose.work?.kind!=='piano'&&pose.map_kind!=='piano'){
+      const {image,row,sx,sy,user,custom}=art,col=bodyOrder.indexOf(actor.pixelDir);
+      const dx=[0,-5,0,5,-3,3,-3,3][col],x=hip[0]-48+dx,y=hip[1]-79;
+      const knee=blend(pts.left_knee,pts.right_knee,.5);
+      // 仅通过身体原画内部的横向微偏转响应倾听，椅面和手的位置不随镜头漂移。
+      const turn=look.listenTurn||0;
+      for(let j=19;j<108;j++){
+        const shift=Math.round(turn*3*Math.min(1,Math.max(0,(68-j)/20)));
+        const z=blend(hip,knee,Math.max(0,Math.min(1,(j-66)/20)))[2];
+        visiblePatch([x+shift,y+j,z],96,1,0,0,j<65?9:4,()=>
+          ctx.drawImage(image,sx,sy+j,96,1,x+shift,y+j,96,1));
+      }
+      const faceX=x+turn*3;
+      if(!custom)visiblePatch([faceX,y+32,head[2]],96,28,0,0,9,()=>
+        faceDetails(ctx,user?7:row+3,col,faceX,y,look.expression,false));
+      for(const prop of props){
+        const palm=pts[prop.hands[0]+'_palm'];if(!palm||actor.pixelDir==='n')continue;
+        const grip=[x+[48,27,48,69,37,27,69,59][col],y+76,palm[2]];
+        visiblePatch(grip,22,16,-11,-13,6,()=>propAt(ctx,prop,grip,leaf));
+      }
+      return canvas.toDataURL();
+    }
     function hair(){
       if(model==='user')return;
       for(const s of [-1,1]){
@@ -557,7 +697,7 @@ const RoomPixel = (() => {
     // 倾听只转头，不旋转坐姿骨架、手中书本或家具的遮挡深度。
     const turn=look.listenTurn===1?1:look.listenTurn===-1?-1:0;
     const headDir=directions[(directions.indexOf(actor.pixelDir)+turn)&7];
-    const f=frame(headDir,'idle',0,model,look);
+    const f=frame(headDir,'idle',0,model,look,null,true);
     // 头部与道具同样按接触点深度裁切；不能在身体遮挡完成后整张覆盖家具。
     function visiblePatch([x,y,z],w,h,dx,dy,bias,draw){
       if(!boxes.length){draw();return;}
@@ -642,6 +782,6 @@ const RoomPixel = (() => {
     const warm=Math.min(30,(time==='dusk'?18:time==='dawn'?9:0)+boost);
     return 'brightness('+Math.min(118,value+boost)+'%) sepia('+warm+'%)';
   }
-  return {directions,frame,direction,play,supported,lighting,install,resetHeads,loadArt,stats:()=>({hits,misses,size:cache.size})};
+  return {directions,frame,direction,play,supported,lighting,install,resetHeads,loadArt,loadBodies,outfit,clearOutfits,stats:()=>({hits,misses,size:cache.size})};
 })();
 """

@@ -1505,6 +1505,35 @@ RoomPixel.install('gemina',['s','w','n','e'],[head,head,head,head]);
 assert.equal(builtin('s'),123);assert.equal(builtin('sw'),1290);
 assert.equal(builtin('s','claudia'),1000);
 RoomPixel.resetHeads('gemina');assert.equal(builtin('s'),1082);
+// 常服使用同一张整身原画，衣层变化或个人头像必须切回分层渲染。
+const full={naturalWidth:768,naturalHeight:672};
+assert.throws(()=>RoomPixel.loadBodies({...full,naturalHeight:0}));
+RoomPixel.loadBodies(full);
+const originalCreate=document.createElement;
+let strips=0;
+document.createElement=()=>{
+ const c=originalCreate(),ctx=c.getContext('2d'),draw=ctx.drawImage;
+ ctx.drawImage=(src,...args)=>{if(src!==full)return draw(src,...args);
+   assert.equal(args.length,8);assert(args.every(Number.isFinite));strips++};
+ c.getContext=()=>ctx;return c;
+};
+const dailyLook={layers:'bag bow cardigan earrings hairpin shirt shoes skirt tights watch'.split(' ')};
+for(const dir of RoomPixel.directions){
+ const last=strips;
+ const f=RoomPixel.frame(dir,'idle',0,'claudia',dailyLook);
+ assert.equal(strips-last,108);assert.deepEqual(f.root,[48,111]);
+ for(const i of [1,2,6])assert(RoomPixel.frame(dir,'walk',i,'claudia',dailyLook).palms.left.every(Number.isFinite));
+}
+const count=strips;
+for(const removed of ['bag','hairpin','cardigan','skirt','tights','watch'])
+ RoomPixel.frame('s','idle',0,'claudia',{layers:dailyLook.layers.filter(k=>k!==removed)});
+RoomPixel.frame('s','idle',0,'claudia',{...dailyLook,missing:true});
+RoomPixel.frame('s','idle',0,'claudia',{layers:[...dailyLook.layers,'closed']});
+RoomPixel.install('claudia',['s','w','n','e'],[head,head,head,head]);
+assert.equal(at(RoomPixel.frame('s','idle',0,'claudia',dailyLook),22,8),123);
+assert.equal(strips,count);RoomPixel.resetHeads('claudia');
+RoomPixel.frame('s','idle',0,'claudia',dailyLook);assert(strips>count);
+document.createElement=originalCreate;
 const clock={now:()=>time};let time=0,delay=0;
 Object.defineProperty(global,'performance',{value:clock});
 global.matchMedia=()=>({matches:false});global.setTimeout=(_,ms)=>{delay=ms};
@@ -1525,15 +1554,15 @@ assert.notEqual(tone('night','off',[],0,0),tone('night','ceiling',[],0,0));
 const parts=[[.15,.26,.32,.52,0,44],[.56,.68,.22,.42,13,96],[.48,.82,.48,.53,12,32]];
 for(let i=0;i<180;i++){
  const x=.43+.28*Math.sin(i*.11),y=.48+.32*Math.cos(i*.17),s=pixelClip(parts,x,y);
- const mask=new Uint8Array(60*114);
+ const mask=new Uint8Array(88*114);
  if(s===clearClip)mask.fill(1);
  else for(const m of s.matchAll(/M(-?\d+) (-?\d+)h1v(\d+)h-1Z/g)){
-   const first=(+m[1]+30)*114+(+m[2]+108);
+   const first=(+m[1]+44)*114+(+m[2]+108);
    mask.fill(1,first,first+Number(m[3]));
  }
- const depth=furnitureDepth(parts,(x-y)*ISO.hw-30,(x+y)*ISO.hh-108,60,114,1);
- for(let col=0;col<60;col++)for(let row=0;row<114;row++){
-   const z=depth[row*60+col],limit=(x+y)*ISO.hw+1.5;
+ const depth=furnitureDepth(parts,(x-y)*ISO.hw-44,(x+y)*ISO.hh-108,88,114,1);
+ for(let col=0;col<88;col++)for(let row=0;row<114;row++){
+   const z=depth[row*88+col],limit=(x+y)*ISO.hw+1.5;
    if(Math.abs(z-limit)>1e-4)assert.equal(mask[col*114+row],Number(z<=limit));
  }
 }
@@ -2512,6 +2541,43 @@ def check_room_feedback():
             # 只给已确认的四个方向写入独立素材文件。旧页面、旧房间或损坏图块不覆盖当前组。
             import base64
             page.data_dir = root
+            from pages.room_outfit_art import outfit_key,ORDER
+            from comm.comm_wardrobe import preset_outfits
+            outfits = preset_outfits('user')
+            keys = [outfit_key('user',p['outfit']) for p in outfits]
+            assert len(set(keys))==3
+            key = outfit_key('user',s.outfit_of('user'))
+            art = dict(type='outfit_art',op='load',room_id=rid,actor_id='user',key=key,pose='stand')
+            handle = page._handle_web_action
+            assert handle(art)['tiles'] is None
+            assert not handle(dict(art,op='generate',confirmed=True))['ok']
+            page.comm.ai.task_profile.return_value = dict(protocol='openai',model='gpt-image-2.6-flare',
+                                                          base_url='https://chuanapi.com/v1')
+            for invalid in (dict(key='bad'),dict(pose='other'),dict(actor_id='bad'),dict(confirmed=False),
+                            dict(preset_id='unknown'),dict(room_id='old')):
+                assert not handle(dict(dict(art,op='generate',confirmed=True),**invalid))['ok']
+            with patch.object(page,'_at_wardrobe',return_value=False):
+                assert not handle(dict(art,op='generate',confirmed=True))['ok']
+                assert handle(art)['ok']
+            raw = json.dumps(dict(art,op='generate',confirmed=True)).encode()
+            handler.headers = {'Content-Length':str(len(raw))}
+            handler.rfile = io.BytesIO(raw)
+            with patch('ai_assist.generate_image',return_value=(original,'image/png')) as generate:
+                handler.do_POST()
+                generate.assert_called_once()
+                assert generate.call_args.kwargs['aspect_ratio']=='3:2'
+                assert '四列两行' in generate.call_args.args[1]
+                assert len(generate.call_args.kwargs['reference_images'])==1
+                assert result[-1]['image'].startswith('data:image/png;') and '_outfit_sheet' not in result[-1]
+            rgba = base64.b64encode(bytes(384)+(bytes(96)+bytes([255])*192+bytes(96))*110+bytes(384)).decode()
+            write = dict(art,op='save',tiles=[rgba]*8,revision='',confirmed=True,directions=ORDER)
+            for bad in (dict(tiles=[rgba]*7),dict(directions=ORDER[::-1]),dict(confirmed=False),dict(key='../x')):
+                assert not handle(dict(write,**bad))['ok']
+            saved = handle(write)
+            assert saved['ok'] and not handle(write)['ok'] and handle(art)['tiles']==[rgba]*8
+            assert not handle(dict(art,pose='sit'))['tiles']
+            assert handle(dict(art,op='reset',confirmed=True,revision=saved['revision']))['ok']
+            assert handle(art)['tiles'] is None and not handle(write)['ok']
             load = dict(type='pixel_atlas', op='load', room_id=rid, model='claudia')
             def cache(**params):
                 return page._handle_web_action(dict(load, **params))
@@ -4557,7 +4623,8 @@ def main():
                 _rurl = _rsrv.start()
                 _rbase = _rurl.split("/?", 1)[0]
                 for apath, ctype in (("/assets/room_scene.css", "text/css"), ("/assets/room_scene.js", "application/javascript"),
-                                     ("/assets/room_art.png", "image/png")):
+                                     ("/assets/room_art.png", "image/png"), ("/assets/room_bodies.png", "image/png"),
+                                     ("/assets/room_user.png", "image/png")):
                     with _urlr2.urlopen(f"{_rbase}{apath}?token={_urlp2.quote(_rsrv.token)}", timeout=10) as resp:
                         assert resp.status == 200 and ctype in (resp.headers.get("Content-Type") or "")
                         resource = resp.read()
@@ -4565,7 +4632,8 @@ def main():
                         if ctype=='image/png':
                             import struct
                             assert resource.startswith(b'\x89PNG\r\n\x1a\n')
-                            assert struct.unpack('>II',resource[16:24])==(416,139)
+                            size = (416,139) if apath.endswith('art.png') else (768,672)
+                            assert struct.unpack('>II',resource[16:24])==size
                     try:
                         _urlr2.urlopen(f"{_rbase}{apath}", timeout=5)
                         assert False, f"{apath} 缺少 token 时应返回 403"
