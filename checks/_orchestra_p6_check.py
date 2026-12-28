@@ -97,12 +97,13 @@ def check_meetings(root):
                                name="设计稿", content="方案A\n细节1\n", kind="design")
         # 模拟非 demo 房间会议调用
         seen_prompts = []
+        entered = threading.Event() if False else __import__("threading").Event()
+        proceed = __import__("threading").Event()
 
         def mock_speak(participant, prompt, folder, cancel_event, llm_turn=None):
-            acquired = hub.lock.acquire(blocking=False)
-            if acquired:
-                hub.lock.release()
-            assert acquired, "会议调用模型期间不应持有 hub.lock"
+            if not entered.is_set():
+                entered.set()
+                assert proceed.wait(3), "主线程未能在会议调用期间并发访问 hub"
             seen_prompts.append(prompt)
             if "主持人" in prompt and "最终会议决议" in prompt:
                 return "决议：采纳方案A并补充压测。"
@@ -112,6 +113,11 @@ def check_meetings(root):
             mid2 = hub.request(dict(op="start_meeting", topic="评审设计稿", participants=["pm", "dev"],
                                     host="pm", rounds=1, task_id=t1, artifact_id=art["id"],
                                     save_artifact=True))["id"]
+            assert entered.wait(3), "会议未启动发言"
+            # 主线程在 mock_speak 阻塞期间必须能拿到 hub.lock 读取会议状态
+            live = hub.request(dict(op="meeting_detail", id=mid2))
+            assert live["status"] == "执行中"
+            proceed.set()
             m2 = wait_meeting(hub, mid2, "已完成")
             assert len(m2["transcript"]) == 2 and m2["resolution_artifact"]
             assert any("方案A" in p for p in seen_prompts)
