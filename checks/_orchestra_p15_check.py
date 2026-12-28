@@ -199,6 +199,8 @@ def check_ui(root):
                         name = req["name"]
                         body = (office_scene.urban_css_bundle() if name == "urban_css"
                                 else office_scene.urban_js_bundle() if name == "urban_js"
+                                else desktop.office_document("wv_tok", {}) if name == "desktop_office_html"
+                                else desktop.document("wv_tok", {}) if name == "desktop_wf_html"
                                 else office_scene.css_bundle() if name == "css"
                                 else office_scene.js_bundle())
                         result = dict(id=seq, data=dict(body=body))

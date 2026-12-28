@@ -1,7 +1,7 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const desktop = typeof desktopKey !== 'undefined';
-const token = location.hash.slice(1) || sessionStorage.getItem('orchestraToken') || '';
+const token = desktop ? '' : (location.hash.slice(1) || (() => { try { return sessionStorage.getItem('orchestraToken') || ''; } catch { return ''; } })());
 if (!desktop && token) {
   try { sessionStorage.setItem('orchestraToken', token); } catch {}
 }

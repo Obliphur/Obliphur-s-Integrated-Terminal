@@ -205,6 +205,46 @@ async function run() {
     // 8. 移动办公室家具仅更新空间状态
     await home.evaluate(() => api('office_move_item', {id: 'main_floor_lamp', x: 0.95, y: 0.22}));
 
+    // 9. 验证 WebView2 NavigateToString（about:blank 隔离源）下的 desktop.office_document / desktop.document 内联文档可完整加载执行
+    for (const [assetName, readyCheck] of [
+      ['desktop_office_html', () => document.querySelector('#clockPill')?.textContent !== '--:--' && document.querySelectorAll('svg.urban-svg .uo-actor').length > 0],
+      ['desktop_wf_html', () => !!document.querySelector('#main') && !!window.OrchestraOffice],
+    ]) {
+      const wvRes = await callPy({op: '__asset__', name: assetName});
+      const wvPage = await browser.newPage({viewport: {width: 1200, height: 800}});
+      attach(wvPage);
+      const posted = [];
+      await wvPage.addInitScript(() => {
+        const listeners = [];
+        window.chrome = {
+          webview: {
+            addEventListener(type, fn) { if (type === 'message') listeners.push(fn); },
+            postMessage(msg) { window.__wvPost(msg); },
+          },
+        };
+        window.__wvDeliver = payload => listeners.forEach(fn => fn({data: payload}));
+      });
+      await wvPage.exposeFunction('__wvPost', async msg => {
+        posted.push(msg);
+        if (msg?.request) {
+          const reply = await callPy(msg.request);
+          await wvPage.evaluate(({id, reply}) => {
+            window.__wvDeliver(reply.error ? {id, error: reply.error} : {id, data: reply.data});
+          }, {id: msg.id, reply});
+        }
+      });
+      await wvPage.goto('about:blank');
+      await wvPage.setContent(wvRes.data.body);
+      await wvPage.waitForFunction(readyCheck);
+      if (assetName === 'desktop_office_html') {
+        assert.ok(posted.some(m => m?.request?.op === 'office_get'), 'WebView2 主界面须完成首屏请求');
+        await wvPage.click('[data-furniture="main_workstation"]');
+        await wvPage.waitForFunction(() => true);
+        assert.ok(posted.some(m => m?.openWorkflow?.canvas), '点击电脑须发出 openWorkflow 消息');
+      }
+      await wvPage.close();
+    }
+
     assert.deepEqual(errors, []);
     console.error('P15: urban office + multi-window lifecycle + 8 live states UI OK');
   } finally {
