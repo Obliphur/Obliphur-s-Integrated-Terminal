@@ -399,8 +399,15 @@ function properties(r){
 }
 $('roomForm').onsubmit=async e=>{
  e.preventDefault();
+ const id=editing;
  const changes={name:$('roomName').value.trim(),profile:$('binding').value,...roomValues(),memory:$('memory').value.trim(),color:$('color').value};
- if(await commit(g=>Object.assign(g.rooms.find(r=>r.id===editing),changes)))$('room').close()
+ if(!await commit(g=>Object.assign(g.rooms.find(r=>r.id===id),changes)))return;
+ if(typeof memoryLoaded!=='undefined'&&memoryLoaded===id){
+  try{
+   await api('notes',{target:id,set:true,work:$('workMemory').value.trim(),persona:$('personaMemory').value.trim()})
+  }catch(err){notify(err.message);return}
+ }
+ $('room').close()
 };
 document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>b.closest('dialog').close());
 function entries(container,rows){

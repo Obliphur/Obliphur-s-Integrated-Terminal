@@ -56,6 +56,8 @@ def validate(board):
         require(r.get("level", 0) in range(5) and len(r.get("notes", "")) <= 8000)
         require(10 <= r.get("timeout", 180) <= 1800 and r.get("retries", 0) in range(11))
         require(isinstance(r.get("auto_compact", True), bool), "自动压缩开关无效")
+        require(isinstance(r.get("auto_work_memory", False), bool), "自动工作记忆开关无效")
+        require(isinstance(r.get("auto_persona_memory", False), bool), "自动个性记忆开关无效")
         require(isinstance(r.get("cooldown_reset", True), bool), "间歇重置开关无效")
         cm = r.get("cooldown_minutes", 5)
         cc = r.get("cooldown_cycles", 2)

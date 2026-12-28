@@ -218,5 +218,30 @@ path.flow{stroke:var(--theme-main);stroke-dasharray:7 6;animation:flow 1s linear
 .bgRow input[type=color]{width:44px;height:34px;padding:2px;margin:0;border-radius:8px;cursor:pointer}
 .portalChip{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;background:color-mix(in srgb,var(--theme-soft) 45%,white);border:1px solid var(--theme-line);font-size:13px}
 .portalChip i{display:inline-block;width:10px;height:10px;border-radius:50%}
-@media(max-width:650px){.planGrid{grid-template-columns:1fr}.metricCards{grid-template-columns:repeat(2,1fr)}}
+.roomCore{margin-bottom:10px}
+.roomBindRow{display:flex;align-items:center;gap:6px;margin:4px 0 8px}
+.roomBindRow select{flex:1;min-width:0;margin:0}
+.roomBindRow button{flex:none;white-space:nowrap;padding:8px 10px}
+.roomCoreGrid,.roomPairGrid{display:grid;grid-template-columns:1fr 1fr;gap:0 12px}
+.roomChecks{display:flex;flex-direction:column;gap:2px;margin:6px 0}
+.roomChecks label{margin:4px 0}
+.roomSec{margin:9px 0;padding:0;border:1px solid var(--theme-line);border-radius:12px;background:color-mix(in srgb,var(--theme-soft) 28%,white);overflow:hidden}
+.roomSec>summary{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;list-style:none;user-select:none}
+.roomSec>summary::-webkit-details-marker{display:none}
+.roomSec>summary:hover{background:color-mix(in srgb,var(--theme-soft) 55%,white)}
+.roomSec[open]{padding:0 12px 12px}
+.roomSec[open]>summary{margin:0 -12px 8px;border-bottom:1px solid var(--theme-line)}
+.secBadge{font-weight:400;font-size:12px;color:var(--theme-muted);white-space:nowrap}
+.roomMisc{opacity:.92;border-style:dashed}
+.roomMisc[open]{opacity:1;border-style:solid}
+.memToggleRow{display:flex;flex-direction:column;gap:6px;margin:6px 0 10px}
+.toggleBtn{text-align:left;padding:8px 12px;border:1px solid var(--theme-line);background:#fff;color:var(--theme-ink);border-radius:9px;font-size:13px}
+.toggleBtn.on{background:var(--theme-soft);border-color:var(--theme-main);color:var(--theme-deep);font-weight:600}
+.memActionRow{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:4px 0 10px;flex-wrap:wrap}
+.memActionRow>div{display:flex;gap:6px;margin-left:auto}
+.memHead{display:flex;align-items:center;justify-content:space-between;margin:8px 0 4px;font-size:13px;font-weight:600;color:var(--theme-ink)}
+.memHead button{padding:3px 9px;font-size:12px}
+#room textarea{min-height:74px;resize:vertical}
+.roomFoot{position:sticky;bottom:-22px;background:#fff;padding:12px 0 4px;margin-top:12px;border-top:1px solid var(--theme-line)}
+@media(max-width:650px){.planGrid,.roomCoreGrid,.roomPairGrid{grid-template-columns:1fr}.metricCards{grid-template-columns:repeat(2,1fr)}}
 @media(max-width:990px){header{flex-wrap:wrap}nav{flex-wrap:wrap;gap:3px}nav button{padding:6px 9px}}

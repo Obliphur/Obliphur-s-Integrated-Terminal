@@ -6,7 +6,7 @@ import secrets
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from . import artifacts, board, areas, tasks, relations, planner, meetings, metrics, org_adjust
+from . import artifacts, board, areas, tasks, relations, planner, meetings, metrics, org_adjust, memories
 from .board import require
 from .runtime import Job
 
@@ -27,6 +27,7 @@ class Hub:
         self.index = self.read("index", {"default":"主画布"})
         self.timers = self.read("timers", [])
         self.meeting_cancels = {}
+        self.memory_running = set()
         self.stop = threading.Event()
 
     def read(self, name, default):
@@ -288,6 +289,23 @@ class Hub:
                 require(ref == "demo" or planner_profile is not None, "规划师配置须为离线演示或 OIT 共享配置")
                 folder = desk.folder
             return planner.generate(req, catalog_view, local_profiles, planner_profile, folder)
+        if req["op"] == "update_memory_now":
+            with self.lock:
+                cid = req.get("canvas", "default")
+                desk = self.desk(cid)
+                catalog = self.main.catalog
+                graph = board.load(desk.folder)
+                room = next((r for r in graph["rooms"] if r["id"] == req.get("target")), None)
+                require(room is not None, "房间不存在")
+                run_key = (cid, room["id"])
+                require(run_key not in self.memory_running, "该房间正在整理记忆，请稍候")
+                self.memory_running.add(run_key)
+            try:
+                return memories.run_update(desk, desk.tasks, graph, catalog, room["id"],
+                                           force_scopes=req.get("scopes"), manual=True)
+            finally:
+                with self.lock:
+                    self.memory_running.discard(run_key)
         with self.lock:
             op = req["op"]
             key = req.get("canvas","default")
@@ -594,8 +612,29 @@ class Hub:
             if op=="save_board":
                 require(not any(j.desk is desk and not j.finished for j in self.jobs.values()),"任务期间请勿更改画布")
             if op=="notes":
-                require(any(r["id"]==req["target"] for r in board.load(desk.folder)["rooms"]), "房间不存在")
-                return {"text":desk.notes(req["target"],clear=req.get("clear") is True)}
+                graph = board.load(desk.folder)
+                room = next((r for r in graph["rooms"] if r["id"]==req["target"]), None)
+                require(room is not None, "房间不存在")
+                target = room["id"]
+                if req.get("cancel_job") is True:
+                    memories.cancel_job(desk.tasks, target)
+                elif req.get("clear") is True:
+                    scope = str(req.get("scope") or "all").strip().lower()
+                    desk.notes(target, clear=True, scope=scope)
+                elif req.get("set") is True:
+                    kwargs = {"migrated": True}
+                    if "work" in req:
+                        w = req.get("work", "")
+                        require(isinstance(w, str) and len(w) <= 8000, "工作记忆长度不能超过 8000 字")
+                        kwargs["work"] = w
+                    if "persona" in req:
+                        pm = req.get("persona", "")
+                        require(isinstance(pm, str) and len(pm) <= 8000, "个性记忆长度不能超过 8000 字")
+                        kwargs["persona"] = pm
+                    desk.save_memories(target, **kwargs)
+                eff = memories.effective(desk, room)
+                return {"text": desk.notes(target), "work": eff["work"], "persona": eff["persona"],
+                        "job": memories.get_job(desk.tasks, target)}
         if op in ("probe","models"):
             return catalog.probe(req)
         require(op in ("history","get","list","delete","save_board"),"未知操作")
@@ -631,6 +670,7 @@ class Hub:
                     self.store("timers",self.timers)
             if not self.main.paused:
                 self._tick_cooldowns()
+                self._tick_memories()
 
     def _tick_cooldowns(self):
         for cid in list(self.index):
@@ -649,6 +689,34 @@ class Hub:
                     tree.update(status='失败', error='冷却恢复失败：'+str(exc)[:300])
                     desk.tasks.save(tree, end=True, mail=('失败', tree['error']))
                     desk.states[tree['id']] = tasks.public(tree)
+
+    def _room_busy(self, desk, room_id):
+        for j in self.jobs.values():
+            if j.desk is desk and not j.finished:
+                if any(n.get("state") == "执行中" and n.get("target") == room_id for n in j.t.get("nodes", [])):
+                    return True
+        return False
+
+    def _run_memory_job(self, cid, desk, room_id):
+        try:
+            graph = board.load(desk.folder)
+            memories.run_update(desk, desk.tasks, graph, desk.catalog, room_id, manual=False)
+        finally:
+            with self.lock:
+                self.memory_running.discard((cid, room_id))
+
+    def _tick_memories(self):
+        for cid in list(self.index):
+            desk = self.desk(cid)
+            for job in memories.due_jobs(desk.tasks):
+                rid = job["room"]
+                key = (cid, rid)
+                if key in self.memory_running or self._room_busy(desk, rid):
+                    continue
+                if not memories.claim_job(desk.tasks, rid):
+                    continue
+                self.memory_running.add(key)
+                self.meeting_pool.submit(self._run_memory_job, cid, desk, rid)
 
     def loop(self):
         while not self.stop.wait(2):

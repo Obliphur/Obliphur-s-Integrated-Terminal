@@ -4,45 +4,160 @@ const options=(obj,value)=>Object.entries(obj).map(([k,v])=>new Option(v,k,false
 const opts=(id,obj,v)=>$(id).replaceChildren(...options(obj,v));
 const value=id=>$(id).value.trim();
 const fail=e=>notify(e.message);
-let jobs=[],front=5;
+let jobs=[],front=5,memoryLoaded='';
+const ctxNames={separate:'按发送方',shared:'房间共享',task:'按任务',none:'无记忆'};
+function setToggleBtn(id,on,prefix){
+ const b=$(id);if(!b)return;
+ b.dataset.on=on?'1':'0';
+ b.setAttribute('aria-pressed',on?'true':'false');
+ b.classList.toggle('on',!!on);
+ b.textContent=prefix+'：'+(on?'开':'关')
+}
+function renderMemoryJob(job){
+ const hint=$('memoryJobHint'),cancelBtn=$('cancelMemoryJob');
+ if(!hint||!cancelBtn)return;
+ cancelBtn.hidden=true;
+ if(!job||job.status==='已完成'||job.status==='已取消'){
+  hint.textContent=job?.status==='已完成'?'上次整理已完成':'';
+  return
+ }
+ if(job.status==='更新中'){hint.textContent='正在整理记忆…';return}
+ if(job.status==='失败'){hint.textContent='上次整理失败：'+(job.error||'');return}
+ if(job.status==='等待中'){
+  const mins=Math.max(1,Math.ceil((job.run_at-Date.now()/1000)/60));
+  hint.textContent='将于约 '+mins+' 分钟后自动整理';
+  cancelBtn.hidden=false
+ }
+}
+function updateRoomBadges(){
+ const bm=$('badgeMemory'),bc=$('badgeCollab'),be=$('badgeExec'),bx=$('badgeMisc');
+ if(bm){
+  const parts=[];
+  if($('autoWorkMemory')?.dataset.on==='1'||$('autoPersonaMemory')?.dataset.on==='1')parts.push('自动开');
+  const hasW=!!value('workMemory'),hasP=!!value('personaMemory');
+  if(hasW&&hasP)parts.push('双轨已存');
+  else if(hasW)parts.push('工作已存');
+  else if(hasP)parts.push('个性已存');
+  bm.textContent=parts.length?parts.join(' · '):'未设置'
+ }
+ if(bc){
+  const parts=[ctxNames[value('context')]||''];
+  if($('delegate')?.checked)parts.push('可委托');
+  if(!$('accept')?.checked)parts.push('拒收');
+  bc.textContent=parts.filter(Boolean).join(' · ')
+ }
+ if(be){
+  const lv=value('level');
+  const mode=value('mode');
+  const lvText=mode!=='controlled'?(mode==='native'?'原生 Codex':'禁用文件'):(lv==='inherit'?'跟随工作区':'L'+lv);
+  be.textContent=lvText+' · 重试 '+($('retries')?.value||'0')
+ }
+ if(bx){
+  const parts=[];
+  if(value('backup'))parts.push('有备选');
+  const p=value('persona');if(p)parts.push(p);
+  if($('bridge')?.checked)parts.push('OIT');
+  bx.textContent=parts.length?parts.join(' · '):'默认'
+ }
+}
 function roomSettings(r){
  opts('policy',policies,r.policy||'silent');
  $('mode').value=r.mode||'controlled';
  $('backup').replaceChildren(new Option('不使用',''),...profiles().map(p=>new Option(p.name,p.id)));
  $('backup').value=r.backup||'';
+ $('persona').value=r.persona||'';
  $('overrides').replaceChildren();
  for(const other of neighbors(r.id)){
   const label=el('label','来自 '+other.name),s=el('select','');s.dataset.source=other.id;
   s.append(...options({'':'继承房间策略',...policies},r.overrides?.[other.id]||''));label.append(s);$('overrides').append(label)
  }
- for(const [k,v] of Object.entries({context:'separate',notes:'',timeout:180,retries:0,cooldownMinutes:5,cooldownCycles:2})){
+ for(const [k,v] of Object.entries({context:'separate',timeout:180,retries:0,cooldownMinutes:5,cooldownCycles:2})){
   const field=k==='cooldownMinutes'?'cooldown_minutes':k==='cooldownCycles'?'cooldown_cycles':k;
   $(k).value=r[field]??v
  }
  for(const k of ['delegate','accept','bridge'])$(k).checked=r[k]??(k!=='delegate');
  $('autoCompact').checked=r.auto_compact??true;
  $('cooldownReset').checked=r.cooldown_reset??true;
+ setToggleBtn('autoWorkMemory',!!r.auto_work_memory,'工作记忆 · 完工4分钟自动更新');
+ setToggleBtn('autoPersonaMemory',!!r.auto_persona_memory,'个性记忆 · 完工4分钟自动更新');
+ $('autoWorkMemory').onclick=()=>{setToggleBtn('autoWorkMemory',$('autoWorkMemory').dataset.on!=='1','工作记忆 · 完工4分钟自动更新');updateRoomBadges()};
+ $('autoPersonaMemory').onclick=()=>{setToggleBtn('autoPersonaMemory',$('autoPersonaMemory').dataset.on!=='1','个性记忆 · 完工4分钟自动更新');updateRoomBadges()};
  $('level').value=r.deny_files?'0':String(r.level||(r.agent?1:'inherit'));
  const showMode=()=>{
   const locked=value('mode')!=='controlled';
   $('level').disabled=locked;$('roomMounts').hidden=locked;
+  updateRoomBadges()
  };
  $('mode').onchange=showMode;showMode();
- roomMounts(r);$('remembered').replaceChildren();
- api('notes',{target:r.id}).then(({text})=>{
-  if(text&&editing===r.id)$('remembered').replaceChildren(el('pre',text),button('清除已存记忆',async()=>{
-   if(await uiConfirm('清除已审批保存的记忆？',{title:'清除记忆',ok:'清除',danger:true})){await api('notes',{target:r.id,clear:true});$('remembered').replaceChildren()}
-  }))
- }).catch(fail)
+ roomMounts(r);
+ // 默认收起所有分组，打开时直达核心属性
+ const secs=$('room').querySelectorAll('details.roomSec');
+ for(const d of secs)d.open=false;
+ for(const id of ['context','delegate','accept','level','retries','backup','persona','bridge']){
+  const node=$(id);if(node)node.onchange=updateRoomBadges
+ }
+ $('workMemory').oninput=$('personaMemory').oninput=updateRoomBadges;
+ memoryLoaded='';$('workMemory').value='';$('personaMemory').value='';renderMemoryJob(null);
+ const loadNotes=()=>api('notes',{target:r.id}).then(res=>{
+  if(editing!==r.id)return;
+  $('workMemory').value=res.work||'';
+  $('personaMemory').value=res.persona||'';
+  memoryLoaded=r.id;
+  renderMemoryJob(res.job);
+  updateRoomBadges()
+ }).catch(fail);
+ $('clearWorkMemory').onclick=async()=>{
+  if(!await uiConfirm('清空该房间的工作记忆？',{title:'清空工作记忆',ok:'清空',danger:true}))return;
+  try{
+   const res=await api('notes',{target:r.id,clear:true,scope:'work'});
+   if(editing!==r.id)return;
+   $('workMemory').value=res.work||'';renderMemoryJob(res.job);updateRoomBadges();notify('已清空工作记忆')
+  }catch(e){fail(e)}
+ };
+ $('clearPersonaMemory').onclick=async()=>{
+  if(!await uiConfirm('清空该房间的个性记忆？',{title:'清空个性记忆',ok:'清空',danger:true}))return;
+  try{
+   const res=await api('notes',{target:r.id,clear:true,scope:'persona'});
+   if(editing!==r.id)return;
+   $('personaMemory').value=res.persona||'';renderMemoryJob(res.job);updateRoomBadges();notify('已清空个性记忆')
+  }catch(e){fail(e)}
+ };
+ $('cancelMemoryJob').onclick=async()=>{
+  try{
+   const res=await api('notes',{target:r.id,cancel_job:true});
+   if(editing!==r.id)return;
+   renderMemoryJob(res.job);notify('已取消自动更新排程')
+  }catch(e){fail(e)}
+ };
+ $('updateMemoryNow').onclick=async()=>{
+  const btn=$('updateMemoryNow');
+  btn.disabled=true;btn.textContent='整理中…';
+  try{
+   const res=await api('update_memory_now',{target:r.id});
+   if(editing===r.id){
+    $('workMemory').value=res.work||'';
+    $('personaMemory').value=res.persona||'';
+    memoryLoaded=r.id;
+    renderMemoryJob(res.job);
+    updateRoomBadges()
+   }
+   notify('已更新房间记忆')
+  }catch(e){fail(e)}finally{btn.disabled=false;btn.textContent='立即整理更新'}
+ };
+ updateRoomBadges();
+ loadNotes()
 }
 function roomValues(){
- const attrs={overrides:{},mode:value('mode'),backup:value('backup')};
- for(const k of ['policy','context','notes'])attrs[k]=value(k);
+ const attrs={overrides:{},mode:value('mode'),backup:value('backup'),persona:value('persona')};
+ for(const k of ['policy','context'])attrs[k]=value(k);
  for(const k of ['timeout','retries'])attrs[k]=Number(value(k));
  attrs.cooldown_minutes=Number(value('cooldownMinutes'))||5;
  attrs.cooldown_cycles=Number(value('cooldownCycles'));
  attrs.auto_compact=$('autoCompact').checked;
  attrs.cooldown_reset=$('cooldownReset').checked;
+ attrs.auto_work_memory=$('autoWorkMemory').dataset.on==='1';
+ attrs.auto_persona_memory=$('autoPersonaMemory').dataset.on==='1';
+ if(memoryLoaded===editing)attrs.notes='';
  for(const k of ['delegate','accept','bridge'])attrs[k]=$(k).checked;
  for(const s of $('overrides').querySelectorAll('select'))if(s.value)attrs.overrides[s.dataset.source]=s.value;
  const level=Number(value('level'))||0;

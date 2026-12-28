@@ -5,7 +5,7 @@ import copy
 import json
 import threading
 import time
-from . import artifacts, areas, board, bridge, org_adjust, protocol, relations, tasks, workspace
+from . import artifacts, areas, board, bridge, memories, org_adjust, protocol, relations, tasks, workspace
 from .board import require
 from .engine import turn
 from .stream import preview
@@ -204,10 +204,29 @@ class Job:
                       timeline=[self.event(cur['target'], 'waiting', f"{status}：{text[:120]}", cur['id'])])
         raise Waiting()
 
+    def _schedule_memory_if_enabled(self, n):
+        if n.get('state') != '已完成':
+            return
+        target = n.get('target', '')
+        if not target or target == 'main':
+            return
+        try:
+            graph = board.load(self.desk.folder)
+            room = next((r for r in graph.get('rooms', []) if r['id'] == target), None)
+            if not room or room.get('portal'):
+                return
+            if not (room.get('auto_work_memory') or room.get('auto_persona_memory')):
+                return
+            digest = f"任务指令：{str(n.get('message', ''))[:1200]}\n工作结果：{str(n.get('output', ''))[:2000]}"
+            memories.schedule(self.db, target, self.id, digest, actor=room.get('name') or 'system')
+        except Exception:
+            pass
+
     def _finish_node_to_parent(self, n, row):
         n.update(state='已接收' if row['pending'] else '已完成', output=row['answer'] or row['result'])
         n.pop('pending_wait', None)
         n.pop('self_correct', None)
+        self._schedule_memory_if_enabled(n)
         if not n['parent']:
             self.t.update(status=n['state'], finished=True, files=[], silent=row['silent'])
             self.t.pop('resume_at', None)
@@ -727,9 +746,13 @@ class Job:
                 return list(self.t['events'][-30:]), None
         if name == 'remember':
             note = str(args['message'])[:1000]
-            self.approve('存入 ' + room['name'] + ' 的长期记忆？', note)
-            self.desk.notes(target, note)
-            return '已记录', None
+            scope = str(args.get('scope') or 'work').strip().lower()
+            if scope not in ('work', 'persona'):
+                scope = 'work'
+            label = '个性记忆' if scope == 'persona' else '工作记忆'
+            self.approve(f"存入 {room['name']} 的{label}？", note)
+            self.desk.notes(target, note, scope=scope)
+            return f'已记录到{label}', None
         if name in bridge.TOOLS:
             return bridge.query(name), None
         return workspace.execute(room, name, args, self.approve), None
@@ -743,7 +766,7 @@ class Job:
             room = dict(room, level=0, mounts=[], agent=False)
         connected, grants, tools = self._refresh_links(target, n, room)
         ctx = dict(cancel=self.cancel, log=self.log, policy=policy, images=images if not n.get('images_sent') else [],
-                   bridge=room.get('bridge', True), notes=room.get('notes', '') + '\n' + self.desk.notes(target),
+                   bridge=room.get('bridge', True), notes=memories.format_for_prompt(self.desk, room),
                    tools=tools, store=chat.setdefault('store', {}),
                    info=dict(folders=areas.aliases(room), room=room['name'], sender=self._room_name(n['source']),
                              action=n['action'], task=self.t['task'] or self.id, criterion=self.t['criterion'],

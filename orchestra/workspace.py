@@ -9,7 +9,7 @@ from .areas import aliases
 
 TESTS = ("_orchestra_check.py", "_ai_dialog_check.py", "_ai_assist_check.py", "_comm_tools_check.py")
 OPS = {"list_connections": "", "get_task_status": "", "request_approval": "message",
-       "submit_result": "message", "remember": "message",
+       "submit_result": "message", "remember": "message,scope?",
        "create_artifact": "name,content,kind?,parent?", "list_artifacts": "", "read_artifact": "id"}
 OPS.update(ask_user="message",notify_user="message",escalate="message",submit_final_result="message,artifact_id?")
 SHARE = {"request_review":"target,message,artifact_id?", "send_message": "target,message", "request_task": "target,message", "share_artifact": "target,message", "dispatch_parallel": "items"}

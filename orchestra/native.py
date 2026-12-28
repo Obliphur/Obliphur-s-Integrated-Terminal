@@ -14,7 +14,7 @@ DESCRIPTIONS = {
     "list_connections":"查询允许通信的房间", "get_task_status":"查询任务进展",
     "send_message":"向已连接的房间发送消息", "request_task":"向已连接的房间委托任务并取得成果",
     "share_artifact":"发送资料，不唤醒对方", "request_approval":"请用户作出决定",
-    "submit_result":"静默提交工作成果", "remember":"申请记录长期记忆",
+    "submit_result":"静默提交工作成果", "remember":"申请记录长期记忆（scope 可选 work 工作记忆 或 persona 个性记忆，默认 work）",
     "list_files":"列出工作目录", "read_file":"读取工作区内的文本", "write_file":"申请写入文本",
     "run_test":"申请运行指定自检", "request_access":"申请更多权限",
     "courses":"查询 OIT 课程", "progress":"查询学习进度",

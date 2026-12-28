@@ -123,11 +123,13 @@ class Store:
             CREATE TABLE IF NOT EXISTS artifacts(id TEXT PRIMARY KEY, task TEXT NOT NULL, node TEXT NOT NULL, room TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, version INTEGER NOT NULL, parent TEXT NOT NULL, status TEXT NOT NULL, content TEXT NOT NULL, review_notes TEXT NOT NULL, reviewer TEXT NOT NULL, stamp REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS timeline(id TEXT PRIMARY KEY, task TEXT NOT NULL, room TEXT NOT NULL, actor TEXT NOT NULL, kind TEXT NOT NULL, summary TEXT NOT NULL, ref TEXT NOT NULL, stamp REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS meetings(id TEXT PRIMARY KEY, topic TEXT NOT NULL, task TEXT NOT NULL, artifact TEXT NOT NULL, host TEXT NOT NULL, participants TEXT NOT NULL, rounds INTEGER NOT NULL, status TEXT NOT NULL, transcript TEXT NOT NULL, resolution TEXT NOT NULL, resolution_artifact TEXT NOT NULL, error TEXT NOT NULL, created REAL NOT NULL, updated REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS memory_jobs(room TEXT PRIMARY KEY, task TEXT NOT NULL, summary TEXT NOT NULL, run_at REAL NOT NULL, status TEXT NOT NULL, error TEXT NOT NULL, updated REAL NOT NULL);
             CREATE INDEX IF NOT EXISTS task_time ON tasks(finished,updated);
             CREATE INDEX IF NOT EXISTS artifact_task ON artifacts(task,stamp);
             CREATE INDEX IF NOT EXISTS timeline_task ON timeline(task,stamp);
             CREATE INDEX IF NOT EXISTS timeline_room ON timeline(room,stamp);
             CREATE INDEX IF NOT EXISTS meeting_time ON meetings(updated DESC);
+            CREATE INDEX IF NOT EXISTS memory_job_due ON memory_jobs(status, run_at);
             ''')
             cols = {r[1] for r in db.execute('PRAGMA table_info(turns)').fetchall()}
             for col in ('duration_ms', 'in_chars', 'out_chars'):
@@ -221,6 +223,8 @@ class Store:
                 db.execute("INSERT INTO timeline VALUES(?,?,?,?,?,?,?,?)",
                            (uid(), task_id or '', host_id or '', 'system', 'meeting_interrupted',
                             '运行中断，会议未完成。', mid, now))
+            # 将异常中断遗留的记忆整理任务重置为等待中，避免重启后卡死
+            db.execute("UPDATE memory_jobs SET status='等待中', updated=? WHERE status='更新中'", (now,))
         return states
 
     def timeline(self, task_id=None, room_id=None, limit=200):

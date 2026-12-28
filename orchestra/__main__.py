@@ -33,17 +33,83 @@ class Desk:
         self.available = [p for p in PROVIDERS if p == "demo" or command_path({"command": p})]
         return list(self.available)
 
-    def notes(self, target, note="", clear=False):
+    def _memory_path(self):
+        return self.folder / "canvas" / "memory.json"
+
+    def _read_memory_map(self):
+        path = self._memory_path()
+        if not path.exists():
+            return {}
+        data = json.loads(path.read_text("utf8"))
+        return data if isinstance(data, dict) else {}
+
+    def _write_memory_map(self, data):
+        path = self._memory_path()
+        path.parent.mkdir(exist_ok=True)
+        tmp = path.with_suffix(".new")
+        tmp.write_text(json.dumps(data, ensure_ascii=False), "utf8")
+        tmp.replace(path)
+
+    @staticmethod
+    def _unpack_memory(raw):
+        if isinstance(raw, dict):
+            return dict(work=str(raw.get("work", "")), persona=str(raw.get("persona", "")),
+                        migrated=bool(raw.get("migrated", False)))
+        if isinstance(raw, str):
+            return dict(work=raw, persona="", migrated=False)
+        return dict(work="", persona="", migrated=False)
+
+    def memories(self, target):
+        """读取房间的双轨记忆（兼容旧版单字符串格式）。"""
         with self.lock:
-            path = self.folder / "canvas" / "memory.json"
-            data = json.loads(path.read_text("utf8")) if path.exists() else {}
-            if note or clear:
-                data[target] = "" if clear else (data.get(target,"") + "\n" + note)[-8000:]
-                path.parent.mkdir(exist_ok=True)
-                tmp = path.with_suffix(".new")
-                tmp.write_text(json.dumps(data), "utf8")
-                tmp.replace(path)
-            return data.get(target, "")
+            entry = self._unpack_memory(self._read_memory_map().get(target))
+            return {"work": entry["work"], "persona": entry["persona"], "migrated": entry["migrated"]}
+
+    def save_memories(self, target, *, work=None, persona=None, migrated=None):
+        """原子更新房间的双轨记忆并限制单类长度不超过 8000 字。"""
+        with self.lock:
+            data = self._read_memory_map()
+            entry = self._unpack_memory(data.get(target))
+            if work is not None:
+                entry["work"] = str(work).strip()[-8000:]
+            if persona is not None:
+                entry["persona"] = str(persona).strip()[-8000:]
+            if migrated is not None:
+                entry["migrated"] = bool(migrated)
+            data[target] = entry
+            self._write_memory_map(data)
+            return {"work": entry["work"], "persona": entry["persona"], "migrated": entry["migrated"]}
+
+    def notes(self, target, note="", clear=False, scope="work"):
+        """向后兼容的记忆读写入口；支持 work / persona / all（仅清空时）。"""
+        sc = str(scope or "work").strip().lower()
+        with self.lock:
+            data = self._read_memory_map()
+            entry = self._unpack_memory(data.get(target))
+            if clear:
+                if sc == "persona":
+                    entry["persona"] = ""
+                elif sc == "work":
+                    entry["work"] = ""
+                    entry["migrated"] = True
+                else:
+                    entry["work"] = ""
+                    entry["persona"] = ""
+                    entry["migrated"] = True
+                data[target] = entry
+                self._write_memory_map(data)
+            elif note:
+                key = "persona" if sc == "persona" else "work"
+                prev = entry[key]
+                entry[key] = (prev + "\n" + str(note) if prev else str(note)).strip()[-8000:]
+                data[target] = entry
+                self._write_memory_map(data)
+            work, persona = entry["work"].strip(), entry["persona"].strip()
+            if not persona:
+                return work
+            if not work:
+                return "【个性记忆】\n" + persona
+            return "【工作记忆】\n" + work + "\n\n【个性记忆】\n" + persona
 
     def load(self, key):
         if len(key) != 24 or not all(c in "0123456789abcdef" for c in key):
