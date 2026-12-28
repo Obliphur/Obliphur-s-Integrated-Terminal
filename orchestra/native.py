@@ -28,7 +28,14 @@ def schemas(tools):
         for tok in tokens:
             optional = tok.endswith("?")
             key = tok[:-1] if optional else tok
-            props[key] = dict(type="string")
+            if name == "dispatch_parallel" and key == "items":
+                props[key] = dict(type="array", minItems=2, maxItems=6, items=dict(
+                    type="object", required=["target", "message"],
+                    properties=dict(target=dict(type="string", description="已连接的房间名称"),
+                                    message=dict(type="string", description="交给该房间的指令"),
+                                    action=dict(type="string", enum=["send", "delegate", "notice", "review"]))))
+            else:
+                props[key] = dict(type="string")
             if not optional:
                 req.append(key)
         yield dict(name=name, description=DESCRIPTIONS[name] + "，参数：" + fields,

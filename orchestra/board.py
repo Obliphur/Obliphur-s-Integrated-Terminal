@@ -2,6 +2,7 @@
 import hashlib
 import json
 import re
+import threading
 from .engine import PROVIDERS
 from . import areas, relations
 
@@ -101,10 +102,37 @@ def load(folder):
     return graph
 
 
-def update(folder, data):
+def detach_portals(graph, peer=None):
+    """复制画布或解除拼接时，一并清除外交官的连线与策略。"""
+    drop = {r["id"] for r in graph["rooms"] if r.get("portal") and (peer is None or r["portal"] == peer)}
+    if not drop:
+        return False
+    graph["rooms"] = [r for r in graph["rooms"] if r["id"] not in drop]
+    graph["edges"] = [e for e in graph["edges"] if drop.isdisjoint(e)]
+    graph["relations"] = [r for r in graph.get("relations", []) if not drop.intersection((r["source"], r["target"]))]
+    for room in graph["rooms"]:
+        for key in drop:
+            room.get("overrides", {}).pop(key, None)
+    return True
+
+
+_write_lock = threading.RLock()
+
+
+def update(folder, data, *, change_portals=False):
+    # 后台建房与前端保存必须串行完成版本检查及替换。
+    with _write_lock:
+        return _update(folder, data, change_portals)
+
+
+def _update(folder, data, change_portals):
     previous = load(folder)
     require(data["revision"] == previous["revision"], "其他窗口已更改画布，请刷新后重试。")
     validate(data)
+    if not change_portals:
+        def links(g):
+            return {r["id"]: r["portal"] for r in g["rooms"] if r.get("portal")}
+        require(links(data) == links(previous), "请在跨画布连接中管理外交官")
     # 仅本次保存生效，不把布局保护选项写入画布。
     if data.pop("_preserveAccess", False):
         require(areas.access(previous) == areas.access(data), "自动排列会改变文件授权，已保留原布局")

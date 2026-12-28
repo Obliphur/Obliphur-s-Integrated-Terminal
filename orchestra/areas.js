@@ -82,12 +82,12 @@ function freshArea(){
  return {id:uid(),name:'工作区 '+i,color,folders:[],x:0,y:0,w:0,h:0}
 }
 function setDrawing(on){
- drawing=on;canvas.classList.toggle('drawing',on);$('drawArea').classList.toggle('chosen',on);
- $('drawArea').textContent=on?'取消绘制':'▧ 绘制工作区';
+ $('newMenu').textContent=on?'绘制中 ▾':'＋ 新建 ▾';
+ drawing=on;canvas.classList.toggle('drawing',on);
  $('guide').textContent=on?'拖出矩形　·　按 Esc 取消':'Shift 框选　·　拖动圆点连线　·　右键设置'
 }
 function endAreaDraw(){areaDrag=null;setDrawing(false);drawAreas();previewMounts()}
-$('drawArea').onclick=()=>{if(!locked()){link='';setDrawing(!drawing)}};
+function toggleDrawing(){if(!locked()){link='';setDrawing(!drawing)}};
 canvas.addEventListener('pointerdown',e=>{
  if(e.button!==0||!board||drag||areaDrag)return;
  const handle=e.target.closest('.zoneHead,.grip');
@@ -160,7 +160,7 @@ $('areaForm').onsubmit=async e=>{
 $('areaDelete').onclick=async()=>{
  if(await uiConfirm('删除此工作区？房间和磁盘文件都会保留。',{title:'删除工作区',ok:'删除',danger:true})&&await commit(g=>g.areas=g.areas.filter(a=>a.id!==areaDraft.id)))$('areaEditor').close()
 };
-$('zones').onclick=()=>{
+function openAreas(){
  const body=dialog('工作区');
  body.append(button('＋ 绘制工作区',()=>{$('tools').close();setDrawing(true)},'primary'));
  for(const a of zones()){

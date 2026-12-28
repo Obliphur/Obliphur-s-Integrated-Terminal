@@ -5,9 +5,10 @@
 <link rel="stylesheet" href="/board.css">
 <script defer src="/board.js"></script>
 <script defer src="/areas.js"></script>
+<script defer src="/reader.js"></script>
 <script defer src="/studio.js"></script>
 <header><div class="brand"><svg width="30" height="32" viewBox="0 0 32 32"><path d="M3 13v6M9 7v18M15 3v26M21 10v12M27 6v20" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"/></svg>Orchestra</div>
-<nav><button id="boards">画布</button><button id="tasks">任务</button><button id="inbox">收件箱</button><button id="pause">暂停全部</button><button id="archive">历史</button><button id="configs">配置管理</button><button id="zones">工作区</button><button id="drawArea" title="拖出矩形">▧ 绘制工作区</button><button class="primary" id="create">＋ 新建房间</button></nav></header>
+<nav><button id="boards">画布 ▾</button><button id="tasks">任务</button><button id="inbox">收件箱</button><button id="pause">暂停全部</button><button class="primary" id="newMenu">＋ 新建 ▾</button><button id="settingsMenu" title="设置" aria-label="设置">⚙</button></nav></header>
 <main id="canvas" aria-label="房间画布"><div id="world"><div id="areas"></div><svg id="edges" width="1" height="1"></svg><div id="nodes"></div></div></main>
 <div id="zoom"><button id="minus" aria-label="缩小">−</button><button id="fit" title="适应画布">100%</button><button id="plus" aria-label="放大">＋</button></div>
 <div id="guide">Shift 框选　·　拖动圆点连线　·　右键设置</div>
@@ -15,12 +16,14 @@
 <template id="window">
 <section class="panel" role="dialog">
 <div class="bar handle"><h2></h2><button data-act="pin" title="置顶">◇</button><button data-act="min">−</button><button data-act="close">×</button></div>
-<div class="targets"><b>发送给</b><div class="recipients"></div></div>
+<div class="targets"><b>发送给</b><div class="recipients"></div>
+<button data-act="read" title="在新窗口阅读本地 Markdown 文件">打开 MD</button>
+<button data-act="clear" class="danger">清空记录</button></div>
 <div class="feed" aria-live="polite"></div>
-<div class="compose"><div class="files"></div><textarea rows="3" maxlength="24000" placeholder="输入消息…"></textarea>
-<div class="bar"><button data-act="attach" title="附加文件">＋</button><button data-act="folder">目录</button>
+<div class="compose"><div class="files"></div><textarea rows="2" maxlength="24000" placeholder="输入消息，Shift + Enter 换行"></textarea>
+<div class="bar"><button data-act="attach" title="附加文件">＋ 文件</button><button data-act="folder">目录</button>
 <select data-act="kind" aria-label="发言方式"><option value="normal">按策略</option><option value="ask">要求回复</option><option value="notice">仅通知</option></select>
-<button data-act="ctx">上下文</button><button class="primary" data-act="send">发送 ↑</button></div></div>
+<button data-act="ctx">上下文 ▾</button><button class="primary" data-act="send">发送 ↑</button></div></div>
 <input type="file" hidden multiple><input type="file" hidden multiple webkitdirectory>
 </section></template>
 <dialog id="tools" class="wide"><div class="bar"><h2></h2><button data-close>×</button></div><div id="toolBody"></div></dialog>
@@ -112,6 +115,6 @@
 <div id="used"></div>
 <div class="bar"><button type="button" class="danger" id="removeProfile">删除配置</button><button class="primary">保存配置</button></div>
 </form></div></dialog>
-<dialog id="records" class="wide"><div class="bar"><h2>历史会话</h2><button data-close>×</button></div><div class="split"><div id="threads"></div><div id="log"></div></div></dialog>
+<dialog id="records" class="wide"><div class="bar"><h2>历史会话</h2><button id="clearCanvasHistory" class="danger">清空所有聊天记录和上下文</button><button data-close>×</button></div><div class="split"><div id="threads"></div><div id="log"></div></div></dialog>
 <div id="notice" role="status" hidden></div>
 </html>

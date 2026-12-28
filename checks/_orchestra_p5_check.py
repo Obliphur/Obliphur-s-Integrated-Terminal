@@ -199,6 +199,33 @@ def check_parallel_and_recovery(root):
         assert any(e["kind"] == "parallel_joined" for e in tl)
         print("P5: true parallel fan-out/join (Barrier=2) OK")
 
+        # 多条原生发送调用也必须全部执行，不能只交付第一条。
+        from orchestra.native import native_call, schemas
+        spec = next(schemas({"dispatch_parallel": "items"}))
+        assert spec["inputSchema"]["properties"]["items"]["type"] == "array"
+        results = {"开发": "47", "设计": "82"}
+        delivered = []
+        def multiple_sends(chat, msg, folder, ctx):
+            name = chat["room_name"]
+            if name != "主管":
+                delivered.append(name)
+                return json.dumps(dict(result=results[name])), "s", "mock"
+            if not delivered:
+                calls = [dict(function=dict(name="send_message", arguments=json.dumps(
+                    dict(target=target, message="返回一个数字")))) for target in results]
+                raw = native_call({"choices": [{"message": {"tool_calls": calls}}]}, "openai")
+                return json.dumps(raw), "s", "mock"
+            assert all(value in msg for value in results.values()), msg
+            return json.dumps(dict(result="开发 47，设计 82")), "s", "mock"
+
+        with patch("orchestra.runtime.turn", side_effect=multiple_sends):
+            tid = hub.request(dict(op="queue", source="main", target="pm", message="两个员工分别报数", revision=g["revision"]))["id"]
+            assert wait_task(hub, tid, "已完成")["result"] == "开发 47，设计 82"
+            assert sorted(delivered) == sorted(results)
+            detail = hub.request(dict(op="task_detail", id=tid))
+            assert [n["action"] for n in detail["nodes"] if n["parent"]] == ["send", "send"]
+        print("P5: multiple native sends joined without permission changes OK")
+
         # 2. 并行中途挂起 + 重启 Hub + 答复继续（已完成兄弟绝不重算）
         counts = {"开发": 0, "设计": 0}
         pm2 = []

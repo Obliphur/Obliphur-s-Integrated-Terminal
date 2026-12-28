@@ -64,6 +64,27 @@ def check_canvas_and_portals(root):
         linked = hub.request(dict(op="link_canvas", canvas="default", peer=cid_b))
         ba = linked["board"]
         bb = hub.request(dict(op="board", canvas=cid_b))["board"]
+        # 普通保存、旧快照与复制不得制造单边连接。
+        snap = json.loads(json.dumps(ba))
+        assert board.detach_portals(snap)
+        rejected(hub.request, dict(op="save_board", board=snap))
+        rejected(hub.request, dict(op="copy_room", target=next(r["id"] for r in ba["rooms"] if r.get("portal")),
+                                   revision=ba["revision"], name="副本"))
+        copy = hub.request(dict(op="new_canvas", graph=json.loads(json.dumps(ba)), name="副本"))["id"]
+        assert not any(r.get("portal") for r in hub.request(dict(op="board", canvas=copy))["board"]["rooms"])
+        hub.request(dict(op="delete_canvas", canvas=copy))
+        poll = hub.request(dict(op="jobs", revision=ba["revision"]))
+        assert poll["board"] is None and not poll["paused"]
+        assert hub.request(dict(op="jobs", revision=-1))["board"] == ba
+        # 第二端保存失败时，第一端也必须恢复。
+        remove = hub._remove_portal
+        def fail_peer(desk, peer):
+            if peer == "default":
+                raise ValueError("模拟对端保存失败")
+            return remove(desk, peer)
+        with patch.object(hub, "_remove_portal", side_effect=fail_peer):
+            rejected(hub.request, dict(op="unlink_canvas", peer=cid_b))
+        ba = hub.request(dict(op="board"))["board"]
         pa = next(r for r in ba["rooms"] if r.get("portal") == cid_b)
         pb = next(r for r in bb["rooms"] if r.get("portal") == "default")
         assert pa["color"] == "violet" and "语言画布" in pa["name"] and pa["deny_files"] and pa["level"] == 0

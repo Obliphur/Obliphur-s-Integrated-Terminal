@@ -849,7 +849,19 @@ class Job:
                         n.pop('self_correct', None)
                         self.save()
                         continue
-                    response = batch[0]
+                    if len(batch) == 1:
+                        response = batch[0]
+                    elif (2 <= len(batch) <= 6 and 'dispatch_parallel' in tools and
+                          all(it['tool'] in ('send_message', 'request_task') and it['tool'] in tools
+                              for it in batch)):
+                        # 兼容模型一次返回多条独立发送调用。保留每项原始权限，统一走批次校验与汇总。
+                        items = [dict(target=it['args'].get('target') or '',
+                                      message=it['args'].get('message') or '', action=SHARE[it['tool']])
+                                 for it in batch]
+                        response = {'tool': 'dispatch_parallel', 'args': {'items': items}}
+                    else:
+                        self._self_correct(n, '这批工具尚未执行。仅支持最多 6 个只读调用或 2 至 6 个发送、委托调用，其他工具请逐个调用。')
+                        continue
                 if 'tool' not in response:
                     with self.tree_lock:
                         self.t.pop('effect', None)

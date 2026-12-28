@@ -210,7 +210,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         files = {"/": ("index.html", "text/html"), "/board.css": ("board.css", "text/css"),
                  "/board.js": ("board.js", "text/javascript"), "/studio.js": ("studio.js", "text/javascript"),
-                 "/areas.js": ("areas.js", "text/javascript")}
+                 "/reader.js": ("reader.js", "text/javascript"), "/areas.js": ("areas.js", "text/javascript")}
         if self.path not in files or self.headers.get("Host") != self.server.host:
             return self.reply(404, {})
         name, mime = files[self.path]

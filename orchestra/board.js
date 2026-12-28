@@ -8,7 +8,8 @@ const desktop=typeof desktopKey!=='undefined',storage=desktop?desktopView:localS
 let callId=0,viewTimeout;
 const calls=new Map();
 if(desktop)window.chrome.webview.addEventListener('message',e=>{
- const data=e.data,c=calls.get(data.id);if(!c)return;
+ const data=e.data;if(data.readerFallback){openReader(data.readerFallback.title,data.readerFallback.text,true);return}
+ const c=calls.get(data.id);if(!c)return;
  calls.delete(data.id);clearTimeout(c.timer);
  if(data.error)c.reject(Error(data.error));else c.resolve(data.data)
 });
@@ -29,7 +30,15 @@ function el(tag,text,cls=''){
  const n=document.createElement(tag);n.textContent=text;n.className=cls;return n
 }
 function button(text,action,cls=''){
- const b=el('button',text,cls);b.type='button';b.onclick=action;return b
+ const b=el('button',text,cls);b.type='button';
+ b.onclick=e=>{
+  if(b.dataset.pending)return;
+  const result=action(e);
+  if(result?.then){
+   b.dataset.pending='1';
+   return result.catch(err=>notify(err.message)).finally(()=>{delete b.dataset.pending})
+  }
+ };return b
 }
 function notify(text){
  const n=$('notice'),host=document.querySelector('dialog[open]')||document.body;
@@ -42,9 +51,9 @@ function uiConfirm(message,{title='请确认',ok='确定',cancel='取消',danger
   const bar=el('div','','bar');
   const cancelBtn=button(cancel,()=>d.close('no'));
   const okBtn=button(ok,()=>d.close('yes'),danger?'dangerBtn':'primary');
-  bar.append(cancelBtn,okBtn);d.append(bar);document.body.append(d);
+  if(cancel)bar.append(cancelBtn);bar.append(okBtn);d.append(bar);document.body.append(d);
   d.onclose=()=>{d.remove();resolve(d.returnValue==='yes')};
-  d.showModal();okBtn.focus()
+  d.showModal();(danger&&cancel?cancelBtn:okBtn).focus()
  })
 }
 function uiPrompt(message,defaultValue='',{title='请输入',placeholder='',ok='确定',cancel='取消',maxLength=2000}={}){
@@ -74,6 +83,12 @@ async function api(op,fields={}){
 function locked(){
  if(busy||saving||!board){notify('请等待当前操作完成');return true}return false
 }
+function refreshPanels(){
+ for(const [id,w] of windows){
+  if(!room(id))w.close();
+  else if(!w.node.hidden)w.refresh()
+ }
+}
 async function commit(change,record=true,{preserveAccess=false}={}){
  if(locked())return false;
  if(drag||areaDrag){notify('请先结束拖动');return false}
@@ -90,7 +105,7 @@ async function commit(change,record=true,{preserveAccess=false}={}){
   board=await api('save_board',{board:copy});
   if(record){undo.push(old);if(undo.length>40)undo.shift();redo.length=0}return true
  }catch(e){notify(e.message);return false}
- finally{saving=false;draw();for(const w of windows.values())if(!w.node.hidden)w.refresh()}
+ finally{saving=false;draw();refreshPanels()}
 }
 function view(){
  storage['view-'+canvasId]=JSON.stringify([scale,ox,oy]);saveView();
@@ -246,7 +261,6 @@ function create(at){
  const id=uid();
  commit(b=>b.rooms.push({...pos,id,name,profile:'',memory:'',color:'jade',agent:false,delegate:true,retries:2,auto_compact:true,cooldown_reset:true,cooldown_minutes:5,cooldown_cycles:2})).then(ok=>{if(ok)fit()})
 }
-$('create').onclick=()=>create();
 function connect(a,b){
  link='';if(a===b||neighbors(a).some(r=>r.id===b)){draw();notify('请选择另一个尚未连接的房间');return}
  commit(g=>g.edges.push([a,b]))
@@ -304,7 +318,7 @@ function editRelation(a,b){
 }
 function activate(id){
  if(link){connect(link,id);return}
- if(id==='main'||neighbors(id).some(r=>r.id!=='main'))openPanel(id);
+ if(id==='main'||room(id)?.portal||neighbors(id).some(r=>r.id!=='main'))openPanel(id);
  else properties(room(id))
 }
 canvas.onpointerdown=e=>{
@@ -376,15 +390,18 @@ function popup(e,items){
 document.addEventListener('pointerdown',e=>{if(!menu.contains(e.target))menu.hidden=true});
 function context(r,e){
  if(locked())return;link='';draw();
- const items=[['打开消息窗',()=>openPanel(r.id)],['运行记录',()=>activity(r)],['连接到…',()=>{link=r.id;draw();notify('点击目标房间，Esc 取消')}]];
- if(r.portal)items.unshift(['前往对方画布',()=>switchTo(r.portal)]);
+ const connections=()=>popup(e,[['连接到…',()=>{link=r.id;draw();notify('点击目标房间，Esc 取消')}],
+  ...neighbors(r.id).map(dest=>[dest.name+' ›',()=>popup(e,[['连接权限',()=>editRelation(r,dest)],['断开 · '+dest.name,()=>disconnect(r.id,dest.id),'danger']])])]);
+ const items=[['打开消息窗',()=>openPanel(r.id)],['运行记录',()=>activity(r)],['连接管理 ›',connections]];
+ if(r.portal)items.unshift(['前往对方画布',()=>switchTo(r.portal)],['管理跨画布连接',()=>canvasPage('links')]);
  if(r.id!=='main'&&!r.portal){
-  items.push([r.paused?'恢复运行':'暂停房间',()=>commit(g=>g.rooms.find(v=>v.id===r.id).paused=!r.paused)],['复制房间',()=>duplicate(r)],['选择配置 ›',()=>popup(e,[['解除绑定',()=>bind(r.id,'')],...profiles().map(p=>[(r.profile===p.id?'✓ ':'')+p.name,()=>bind(r.id,p.id)]),['配置管理',manage]])],['房间属性',()=>properties(r)]);
+  const remove=async()=>{
+   if(await uiConfirm('删除“'+r.name+'”及连线？历史仍会保留。',{title:'删除房间',ok:'删除',danger:true}))commit(g=>{g.rooms=g.rooms.filter(v=>v.id!==r.id);g.edges=g.edges.filter(v=>!v.includes(r.id))})
+  };
+  items.push(['配置 ›',()=>popup(e,[['解除绑定',()=>bind(r.id,'')],...profiles().map(p=>[(r.profile===p.id?'✓ ':'')+p.name,()=>bind(r.id,p.id)]),['配置管理',manage]])],
+   [r.paused?'恢复运行':'暂停房间',()=>commit(g=>g.rooms.find(v=>v.id===r.id).paused=!r.paused)],
+   ['房间属性',()=>properties(r)],['更多 ›',()=>popup(e,[['复制房间',()=>duplicate(r)],['删除房间',remove,'danger']])])
  }
- for(const dest of neighbors(r.id))items.push(['断开 · '+dest.name,()=>disconnect(r.id,dest.id)]);
- if(r.id!=='main')items.push([],['删除房间',async()=>{
-  if(await uiConfirm('删除“'+r.name+'”及连线？历史仍会保留。',{title:'删除房间',ok:'删除',danger:true}))commit(g=>{g.rooms=g.rooms.filter(v=>v.id!==r.id);g.edges=g.edges.filter(v=>!v.includes(r.id))})
- },'danger']);
  popup(e,items)
 }
 function bind(id,value){commit(g=>g.rooms.find(r=>r.id===id).profile=value)}
@@ -416,6 +433,8 @@ $('roomForm').onsubmit=async e=>{
 };
 document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>b.closest('dialog').close());
 function entries(container,rows,opts={}){
+ const previous=container.scrollTop,follow=container.scrollHeight-container.clientHeight-previous<48;
+ const expanded=new Set(Array.from(container.querySelectorAll('.resultCard[open]'),d=>d.dataset.key));
  container.replaceChildren();
  const viewer=opts.viewer||'';
  for(const t of rows){
@@ -426,10 +445,21 @@ function entries(container,rows,opts={}){
    const user=el('article','','peer');user.title=t.sender||'';
    user.append(el('b',t.sender||t.source||'对方'));rich(user,t.user);container.append(user)
   }
+  if(t.document&&t.attachments?.some(name=>/\.md$/i.test(name))){
+   const docs=t.document.split(/\n(?=附件 [^\n]+（仅作资料）\n|\[图片：)/);
+   for(const part of docs){
+    const match=part.match(/^附件 (.+\.md)（仅作资料）\n/i);
+    if(match&&t.attachments.includes(match[1]))container.append(button(match[1]+' ↗',()=>openReader(match[1],part.slice(match[0].length)),'readDoc attachedDoc'))
+   }
+  }
   const replyIsMe=!!viewer&&!!t.target&&t.target===viewer;
   if(t.answer){
    const cls=replyIsMe?(t.confirmation?'me confirm':'me'):(t.confirmation?'confirm':'peer');
-   const a=el('article','',cls);a.append(el('b',t.name+' · '+(t.confirmation?'待确认':t.status)));rich(a,t.answer);container.append(a)
+   const a=el('article','',cls);a.append(el('b',t.name+' · '+(t.confirmation?'待确认':t.status)));a.dataset.quote=t.answer;
+   if(t.answer.length>200||/(^|\n)(#{1,6} |\x60{3}|\|)|\*\*/.test(t.answer)){
+    a.firstChild.append(button('新窗口阅读',()=>openReader(t.name+' · 回复',t.answer),'readDoc'))
+   }
+   rich(a,t.answer);container.append(a)
   }else if(t.approval){
    const a=el('article','',replyIsMe?'me confirm':'confirm');a.append(el('b',t.name+' · 等待授权'));rich(a,t.approval);container.append(a)
   }else if(t.error){
@@ -438,15 +468,19 @@ function entries(container,rows,opts={}){
    container.append(el('div',t.name+' · '+(t.preview||t.status||'处理中'),replyIsMe?'planMeta rightNote':'planMeta'))
   }
   if(t.result){
-   const d=el('details','','resultCard'+(replyIsMe?' meResult':''));d.append(el('summary',t.name+' · 工作成果'));rich(d,t.result);container.append(d)
+   const d=el('details','','resultCard'+(replyIsMe?' meResult':''));
+   const summary=el('summary',''),label=el('span',t.name+' · 工作成果');
+   const read=button('新窗口阅读 ↗',e=>{e.preventDefault();openReader(label.textContent,t.result)},'readDoc');
+   summary.append(label,read);d.dataset.key=[t.task_id,t.timestamp,t.source,t.target].join('/');
+   d.open=expanded.has(d.dataset.key);d.append(summary);rich(d,t.result);container.append(d)
   }
   if(t.pending&&(container.id==='log'||opts.showPending))container.append(el('small','已接收 · 待下次调用读取',replyIsMe?'rightNote':''))
  }
- container.scrollTop=container.scrollHeight
+ container.scrollTop=follow?container.scrollHeight:previous
 }
 let archiveRows=[],archiveSelected='';
 async function removeArchive(id){
- if(busy)return;
+ if(busy||!await uiConfirm('将删除所选本地会话及其上下文。任务与独立成果仍会保留。',{title:'删除历史会话',ok:'删除',danger:true}))return;
  try{
   await api('delete',{id});
   archiveRows=archiveRows.filter(r=>r.id!==id);
@@ -491,7 +525,7 @@ async function selectArchive(row){
   item.classList.toggle('chosen',item.dataset.id===row.id)
  }
  try{
-  const c=await api('get',{id:row.id});
+  const c=await api('get',{id:row.id});if(archiveSelected!==row.id)return;
   const head=el('div','','archiveHead bar');
   const roomLabel=row.room||clients[row.provider]||row.provider;
   const info=el('div','');info.append(el('b',roomLabel),el('small','　'+(clients[row.provider]||row.provider)+' · '+c.history.length+' 条记录'));
@@ -501,7 +535,30 @@ async function selectArchive(row){
   $('log').replaceChildren(head,body)
  }catch(e){notify(e.message)}
 }
-$('archive').onclick=async()=>{
+let clearingHistory=false;
+async function clearCanvasHistory(){
+ if(clearingHistory)return;
+ clearingHistory=true;
+ try{
+  const info=await api('clear_canvas_history');
+  const skipped=info.skipped?'有 '+info.skipped+' 个无法识别的文件将保留。':'';
+  if(!info.sessions){
+   await uiConfirm('当前画布没有可清空的会话。'+skipped,{title:'聊天记录和上下文',ok:'知道了',cancel:''});return
+  }
+  const message='将清空画布「'+info.canvas+'」所有房间的 '+info.sessions+' 个会话、'+info.count+' 条聊天记录及本地上下文，包括房间间对话和共享会话。'+skipped+
+   '其他画布、任务、独立成果和房间记忆会保留。此操作无法撤销。';
+  if(!await uiConfirm(message,{title:'清空所有聊天记录和上下文？',ok:'确认全部清空',danger:true}))return;
+  await api('clear_canvas_history',{stamp:info.stamp});
+  archiveRows=[];archiveSelected='';$('log').textContent='还没有会话';renderArchiveList();
+  for(const w of windows.values())w.clearLocalHistory();
+  if($('tools').open&&!$('records').open)$('tools').close();
+  if($('records').open)$('log').textContent='已清空所有聊天记录和上下文';
+  else notify('已清空所有聊天记录和上下文')
+ }catch(e){await uiConfirm(e.message,{title:'无法清空会话',ok:'知道了',cancel:''})}
+ finally{clearingHistory=false}
+}
+$('clearCanvasHistory').onclick=clearCanvasHistory;
+async function openArchive(){
  try{
   const {rows}=await api('list');
   archiveRows=rows;archiveSelected='';

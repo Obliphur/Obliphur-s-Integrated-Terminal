@@ -84,18 +84,22 @@ function roomSettings(r){
  $('autoPersonaMemory').onclick=()=>{setToggleBtn('autoPersonaMemory',$('autoPersonaMemory').dataset.on!=='1','个性记忆 · 完工4分钟自动更新');updateRoomBadges()};
  $('level').value=r.deny_files?'0':String(r.level||(r.agent?1:'inherit'));
  const showMode=()=>{
-  const locked=value('mode')!=='controlled';
-  $('level').disabled=locked;$('roomMounts').hidden=locked;
+  const locked=value('mode')!=='controlled',cool=$('cooldownReset').checked;
+  $('level').disabled=locked;$('level').closest('label').hidden=locked;$('roomMounts').hidden=locked;
+  $('cooldownMinutes').closest('.roomPairGrid').hidden=!cool;
+  for(const id of ['cooldownMinutes','cooldownCycles'])$(id).disabled=!cool;
+  $('overrides').hidden=!$('accept').checked||!$('overrides').children.length;
   updateRoomBadges()
  };
- $('mode').onchange=showMode;showMode();
- roomMounts(r);
+ $('mode').onchange=$('cooldownReset').onchange=showMode;
+ roomMounts(r);showMode();
  // 默认收起所有分组，打开时直达核心属性
  const secs=$('room').querySelectorAll('details.roomSec');
  for(const d of secs)d.open=false;
  for(const id of ['context','delegate','accept','level','retries','backup','persona','bridge']){
   const node=$(id);if(node)node.onchange=updateRoomBadges
  }
+ $('accept').onchange=showMode;
  $('workMemory').oninput=$('personaMemory').oninput=updateRoomBadges;
  memoryLoaded='';$('workMemory').value='';$('personaMemory').value='';renderMemoryJob(null);
  const loadNotes=()=>api('notes',{target:r.id}).then(res=>{
@@ -257,7 +261,7 @@ async function syncNow(btn){
   if(btn){btn.disabled=false;btn.textContent=label}
  }
 }
-$('configs').onclick=$('manage').onclick=manage;
+$('manage').onclick=manage;
 $('syncProfiles').onclick=()=>syncNow($('syncProfiles'));
 $('syncRoom').onclick=()=>syncNow($('syncRoom'));
 $('profiles').onclose=()=>{$('apiKey').value='';if($('room').open)bindings(value('binding'));draw()};
@@ -325,6 +329,7 @@ function openPanel(id){
   find('.compose').hidden=true
  }
  let sequence=0,pinned=false,first=true,reset=false,task='',criterion='',chosen=new Set(),files=[],offset,pendingMsgs=new Map();
+ let sending=false;
  const route=target=>({source:id,target,revision:board.revision,task,native_task:[...jobs].reverse().find(j=>j.source===id&&j.target===target&&j.task===task)?.id||''});
  function raise(){node.style.zIndex=(pinned?10000:0)+ ++front}
  const shift=windows.size*28;
@@ -335,10 +340,44 @@ function openPanel(id){
  handle.onpointermove=e=>{if(offset)place(node,e.clientX-offset[0],e.clientY-offset[1])};
  handle.onlostpointercapture=()=>offset=null;
  act('pin').onclick=()=>{pinned=!pinned;act('pin').textContent=pinned?'◆':'◇';raise()};
- act('close').onclick=()=>node.hidden=true;
+ function close(){
+  // 主窗口保留未发消息和附件，只读窗口直接释放。
+  if(!readonly){node.hidden=true;return}
+  sequence++;node.remove();if(windows.get(id)?.node===node)windows.delete(id)
+ }
+ act('close').onclick=close;
  act('min').onclick=()=>node.classList.toggle('mini');
+ const picker=el('input','');picker.type='file';picker.accept='.md,.markdown';picker.hidden=true;
+ node.append(picker);
+ act('read').onclick=()=>picker.click();
+ picker.onchange=async()=>{
+  const file=picker.files[0];picker.value='';if(!file)return;
+  try{openReader(file.name,await file.text())}catch(e){fail(e)}
+ };
+ const clear=act('clear');clear.hidden=readonly;
+ clear.onclick=async()=>{
+  if(readonly||sending||chosen.size!==1)return;
+  const target=[...chosen][0],session=route(target),name=room(target).name;
+  clear.disabled=true;
+  try{
+   const info=await api('clear_history',session);
+   if(!info.stamp){notify('当前会话没有记录');return}
+   const scope=info.context==='shared'?'此会话由所有发送方共享。':info.context==='task'?'此会话由同一任务编号的发送方共享。':'';
+   if(!await uiConfirm(scope+'将删除「'+name+'」当前会话的 '+info.count+' 条本地记录，并重置本地上下文。任务、独立成果和房间记忆会保留。此操作无法撤销。',{title:'清空聊天记录',ok:'确认清空',danger:true}))return;
+   await api('clear_history',{...session,stamp:info.stamp});
+   for(const [key,item] of pendingMsgs)if(item.target===target)pendingMsgs.delete(key);
+   for(const w of windows.values())if(!w.node.hidden)w.history();
+   notify('已清空聊天记录')
+  }catch(e){fail(e)}finally{clear.disabled=sending||chosen.size!==1}
+ };
  function contents(){
-  find('.files').replaceChildren(...files.map((f,i)=>button(f.name+' ×',()=>{files.splice(i,1);contents()})))
+  find('.files').replaceChildren(...files.map((f,i)=>{
+   const chip=el('span','','fileChip');
+   if(/\.md$/i.test(f.name)){
+    chip.append(button(f.name,()=>openReader(f.name,new TextDecoder().decode(Uint8Array.from(atob(f.data),c=>c.charCodeAt(0))))))
+   }else chip.append(el('span',f.name));
+   const remove=button('×',()=>{files.splice(i,1);contents()});remove.title='移除附件';chip.append(remove);return chip
+  }))
  }
  async function addFiles(list){
   if(readonly)return;
@@ -351,12 +390,12 @@ function openPanel(id){
    }
   }catch(e){fail(e)}
  }
- for(const [i,file] of node.querySelectorAll('input[type=file]').entries()){
+ for(const [i,file] of node.querySelectorAll('input[type=file]:not([accept])').entries()){
   act(i?'folder':'attach').onclick=()=>file.click();file.onchange=()=>{addFiles([...file.files]);file.value=''}
  }
  if(!readonly){
   input.onpaste=e=>{if(e.clipboardData.files.length){e.preventDefault();addFiles([...e.clipboardData.files])}};
-  feed.ondblclick=e=>{const a=e.target.closest('article');if(a){input.value+='> '+a.innerText.replaceAll('\n','\n> ')+'\n';input.focus()}}
+  feed.ondblclick=e=>{if(e.target.closest('button'))return;const a=e.target.closest('article');if(a){input.value+='> '+(a.dataset.quote||a.innerText).replaceAll('\n','\n> ')+'\n';input.focus()}}
  }
  async function history(){
   const seq=++sequence;
@@ -382,7 +421,7 @@ function openPanel(id){
    }
    const extras=[];
    for(const j of jobs){
-    if(j.source!==id||!chosen.has(j.target)||(j.task||'')!==task||seenIds.has(j.id))continue;
+    if(j.finished||j.source!==id||!chosen.has(j.target)||(j.task||'')!==task||seenIds.has(j.id))continue;
     seenIds.add(j.id);
     const ts=j.created?j.created*1000:Date.now();
     const user=j.message||j.title||'';
@@ -435,7 +474,8 @@ function openPanel(id){
    b.title=(p?.name||'未绑定')+' · '+policies[policy];b.setAttribute('aria-pressed',String(on));area.append(b)
   }
   if(!targets.length)area.textContent='没有直连的接收房间';
-  send.disabled=!chosen.size||paused;send.textContent=chosen.size>1?'发送 × '+chosen.size:'发送 ↑';
+  clear.disabled=sending||chosen.size!==1;clear.title=chosen.size===1?'清空当前会话':'请先选择一个房间';
+  send.disabled=sending||!chosen.size||paused;send.textContent=chosen.size>1?'发送 × '+chosen.size:'发送 ↑';
   history()
  }
  kind.onchange=refresh;
@@ -453,18 +493,20 @@ function openPanel(id){
   popup(e,actions)
  };
  send.onclick=async()=>{
-  if(readonly)return;
+  if(readonly||sending||paused)return;
+  const draft=input.value,attached=files.slice();
   const message=input.value.trim()||(files.length?'请查看附件':'');if(!message||!chosen.size||saving)return;
   const ids=[...chosen];
   if(files.length&&ids.some(k=>profile(room(k).profile)?.provider!=='demo')&&!await uiConfirm('将 '+files.length+' 个附件交给 '+ids.map(k=>room(k).name).join('、')+' 处理？',{title:'发送附件',ok:'确认发送'}))return;
-  send.disabled=true;
+  sending=send.disabled=true;
   const temps=ids.map(target=>{
    const key='tmp_'+uid();
    pendingMsgs.set(key,{id:key,source:id,target,user:message,sender:room(id)?.name||id,name:room(target)?.name||target,timestamp:Date.now(),status:'排队中',inFlight:true});
    return key
   });
   history();
-  const results=await Promise.allSettled(ids.map(target=>api('queue',{...route(target),message,files,kind:kind.value,reset,criterion})));
+  const results=await Promise.allSettled(ids.map(target=>api('queue',{...route(target),message,files:attached,kind:kind.value,reset,criterion})));
+  sending=false;
   temps.forEach((tmpKey,i)=>{
    pendingMsgs.delete(tmpKey);
    if(results[i].status==='fulfilled'&&results[i].value?.id){
@@ -474,8 +516,8 @@ function openPanel(id){
   });
   const failed=ids.filter((v,i)=>results[i].status==='rejected');
   if(failed.length){chosen=new Set(failed);fail(results.find(r=>r.status==='rejected').reason)}
-  else{input.value='';files=[];contents();reset=false;act('ctx').textContent='上下文';kind.value='normal'}
-  refresh();input.focus();poll()
+  else{if(input.value===draft)input.value='';files=files.filter(f=>!attached.includes(f));contents();reset=false;act('ctx').textContent='上下文';kind.value='normal'}
+  refresh();if(!node.hidden)input.focus();poll()
  };
  input.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();send.click()}};
  const applyDraft=draft=>{
@@ -488,7 +530,12 @@ function openPanel(id){
  const watch=readonly
   ?(j=>j.source===id||j.target===id||j.active===id||(j.active_rooms||[]).includes(id))
   :(j=>chosen.has(j.target)&&j.source===id);
- windows.set(id,{node,refresh,history,input,raise,applyDraft,watch,readonly});refresh();if(!readonly)input.focus()
+ function clearLocalHistory(){
+  sequence++;pendingMsgs.clear();reset=false;act('ctx').textContent='上下文';
+  feed.replaceChildren();
+  if(!node.hidden)history()
+ }
+ windows.set(id,{node,refresh,history,input,raise,applyDraft,watch,readonly,close,clearLocalHistory});refresh();if(!readonly)input.focus()
 }
 
 function paintJobs(){
@@ -509,12 +556,26 @@ function paintJobs(){
   }))
  })
 }
-let polling=false,polledOnce=false,jobView=false,approvalKey='';
+let polling=false,polledOnce=false,jobView=false,approvalKey='',pausePending=false,pauseEpoch=0;
+function setPaused(value){
+ const changed=paused!==value;paused=value;
+ $('pause').textContent=paused?'恢复全部':'暂停全部';
+ if(changed)refreshPanels()
+}
+function adoptBoard(next){
+ board=next;undo.length=redo.length=0;
+ for(const id of selection)if(!room(id))selection.delete(id);
+ if(link&&!room(link))link='';
+ menu.hidden=true;draw();refreshPanels()
+}
 const deferred=new Set();
 async function poll(){
  if(polling||!board)return;polling=true;
  try{
-  const prev=new Map(jobs.map(j=>[j.id,j]));jobs=await api('jobs');
+  const prev=new Map(jobs.map(j=>[j.id,j])),revision=board.revision,epoch=pauseEpoch;
+  const state=await api('jobs',{revision});jobs=state.jobs;
+  if(!pausePending&&epoch===pauseEpoch)setPaused(state.paused);
+  if(state.board&&board.revision===revision&&!saving&&!busy&&!drag&&!areaDrag&&!drawing&&!document.querySelector('dialog[open]'))adoptBoard(state.board);
   const fresh=jobs.filter(j=>j.done&&prev.get(j.id)?.rev!==j.rev&&(!j.finished||prev.has(j.id)||polledOnce));
   const changed=jobs.filter(j=>!prev.has(j.id)||prev.get(j.id).rev!==j.rev||prev.get(j.id).status!==j.status);
   for(const w of windows.values()){
@@ -525,12 +586,28 @@ async function poll(){
   }
   polledOnce=true;
   for(const j of fresh)if(j.error||j.confirmation)notify((room(j.target)?.name||'任务')+' · '+(j.error||'等待确认'));
-  const pending=jobs.find(j=>j.approval&&!deferred.has(j.approval.id));
-  if(!pending&&$('approval').open)$('approval').close();
+  // 只保留仍在等待的审批，避免长期运行时累积过期编号。
+  const approvals=jobs.filter(j=>!j.finished&&j.approval);
+  if(deferred.size){
+   const live=new Set(approvals.map(j=>j.approval.id));
+   for(const id of deferred)if(!live.has(id))deferred.delete(id)
+  }
+  const pending=approvals.find(j=>!deferred.has(j.approval.id));
+  if(!pending){
+   approvalKey='';
+   if($('approval').open)$('approval').close()
+  }
   if(pending&&approvalKey!==pending.approval.id){
    const d=$('approval');approvalKey=pending.approval.id;
    d.querySelector('h2').textContent=pending.approval.title;d.querySelector('pre').textContent=pending.approval.detail;
-   const decide=async accept=>{try{await api('approve',{id:pending.id,approval:pending.approval.id,accept})}catch(e){fail(e)}finally{d.close();approvalKey=''}};
+   const key=approvalKey;
+   let submitting=false;
+   const decide=async accept=>{
+    if(submitting)return;
+    submitting=true;
+    try{await api('approve',{id:pending.id,approval:key,accept})}catch(e){fail(e)}
+    finally{if(approvalKey===key){d.close();approvalKey=''}}
+   };
    const later=()=>{deferred.add(pending.approval.id);approvalKey='';d.close()};
    $('allow').onclick=()=>decide(true);$('deny').onclick=()=>decide(false);$('later').onclick=later;d.oncancel=e=>{e.preventDefault();later()};
    if(!d.open)d.showModal()
@@ -542,32 +619,61 @@ async function poll(){
  }catch(e){$('tasks').textContent='连接中断'}finally{polling=false}
 }
 function dialog(title){
- const d=$('tools');jobView=false;d.querySelector('h2').textContent=title;$('toolBody').replaceChildren();
- if(!d.open)d.showModal();return $('toolBody')
+ const d=$('tools'),body=el('div','');jobView=false;d.querySelector('h2').textContent=title;
+ // 每页独占容器，迟到的响应只能修改已经移除的页面。
+ $('toolBody').replaceChildren(body);d.scrollTop=0;
+ if(!d.open)d.showModal();return body
 }
+function currentPage(body){return body.isConnected&&$('tools').open}
 function jobRows(){
  const list=$('jobRows');if(!list)return;
- list.replaceChildren();
+ const groups=[[],[],[]];
  for(const j of [...jobs].reverse()){
-  const d=el('div','','job'),line=el('div','','bar');
-  line.append(button((room(j.target)?.name||'历史房间')+' · '+j.status+' ›',()=>taskDetail(j.id),'chosen'),el('span',`${j.calls||0} 次调用`));
-  addTaskActions(line,j);
-  d.append(line,el('div',j.title||''),el('div',j.question||j.error||j.events.slice(-4).join(' → ')));list.append(d)
+  const waiting=j.approval||j.question||(j.done&&j.status!=='冷却重试中');
+  groups[j.finished?2:waiting?0:1].push(j)
  }
- if(!jobs.length)list.textContent='暂无运行记录'
+ const signature=JSON.stringify(groups.map(group=>group.map(j=>[j.id,j.rev,j.status,j.active,j.approval?.id,j.title])));
+ if(list.dataset.signature===signature)return;
+ list.dataset.signature=signature;
+ const expanded=list.querySelector('details')?.open,scroll=list.scrollTop;
+ const focus=list.contains(document.activeElement)?document.activeElement.closest('.job')?.dataset.id:null;
+ list.replaceChildren();
+ groups.forEach((group,i)=>{
+  if(!group.length)return;
+  const section=el(i===2?'details':'section','');
+  if(i===2)section.open=!!expanded;
+  section.append(el(i===2?'summary':'h3',['待处理','运行中','已结束'][i]+' · '+group.length));
+  for(const j of group){
+   const line=el('div','','job taskRow');line.dataset.id=j.id;
+   const open=button(j.title||j.task||j.id.slice(0,8),()=>taskDetail(j.id),'taskTitle');
+   line.append(open,el('span',room(j.active||j.target)?.name||'历史房间','planMeta'),el('span',j.status,'tag'));
+   if(j.approval)line.append(button('授权',()=>{deferred.delete(j.approval.id);poll()},'primary'));
+   else if(i===0)line.append(button('处理',()=>taskDetail(j.id),'primary'));
+   section.append(line)
+  }
+  list.append(section)
+ });
+ if(!jobs.length)list.textContent='暂无运行记录';
+ if(focus)Array.from(list.querySelectorAll('.job')).find(n=>n.dataset.id===focus)?.querySelector('button')?.focus({preventScroll:true});
+ list.scrollTop=scroll
 }
 function taskTabs(active){
  const tabs=el('div','','tabBar');
  tabs.append(
-  button('任务与计划',()=>$('tasks').click(),active==='tasks'?'chosen':''),
-  button('临时会议',()=>openMeetings(),active==='meetings'?'chosen':''),
-  button('表现评价',()=>openMetrics(),active==='metrics'?'chosen':'')
+  button('任务',()=>$('tasks').click(),active==='tasks'?'chosen':''),
+  button('计划',openSchedules,active==='plans'?'chosen':''),
+  button('会议',()=>openMeetings(),active==='meetings'?'chosen':''),
+  button('评价',()=>openMetrics(),active==='metrics'?'chosen':'')
  );
  return tabs
 }
-$('tasks').onclick=async()=>{
- const body=dialog('任务与计划');jobView=true;
- const list=el('div','');list.id='jobRows';body.append(taskTabs('tasks'),list,el('h3','定时任务 · 工作台运行期间生效'));jobRows();
+$('tasks').onclick=()=>{
+ const body=dialog('任务中心');jobView=true;
+ const list=el('div','');list.id='jobRows';body.append(taskTabs('tasks'),list);jobRows()
+};
+function openSchedules(){
+ const body=dialog('定时计划'),rows=el('div','');
+ body.append(taskTabs('plans'),rows);
  const dest=el('select',''),interval=el('input',''),msg=el('textarea','');
  const schedTargets=neighbors('main').filter(r=>usable(r)&&!r.portal&&!r.delegate&&!r.level&&!r.agent&&r.mode!=='native');
  for(const r of schedTargets)dest.append(new Option(r.name,r.id));
@@ -576,16 +682,28 @@ $('tasks').onclick=async()=>{
  const addPlanBtn=button('创建计划',async()=>{
   if(!dest.value){notify('暂无可用于定时任务的房间');return}
   if(!await uiConfirm('定时调用所选房间可能消耗模型额度，确认启用？',{title:'创建定时计划',ok:'启用'}))return;
-  try{await api('schedule',{target:dest.value,message:msg.value,minutes:interval.value});$('tasks').click()}catch(e){fail(e)}
+  try{await api('schedule',{target:dest.value,message:msg.value,minutes:interval.value});msg.value='';await reloadTimers()}catch(e){fail(e)}
  },'primary');
  addPlanBtn.disabled=!schedTargets.length;
- body.append(dest,el('label','间隔（分钟）'),interval,msg,addPlanBtn);
- for(const t of await api('timers')){
-  const line=el('div','','bar');line.append(el('span',room(t.target)?.name+' · '+(t.error||new Date(t.next*1000).toLocaleString())+' · '+t.message.slice(0,40)),button('删除',async()=>{await api('unschedule',{id:t.id});$('tasks').click()}));body.append(line)
+ const form=el('details','','scheduleForm');form.append(el('summary','新建计划'),dest,el('label','间隔（分钟）'),interval,msg,addPlanBtn);body.append(form);
+ let seq=0;
+ async function reloadTimers(){
+  const request=++seq,timers=await api('timers');if(request!==seq||!currentPage(body))return;
+  rows.replaceChildren();
+  if(!timers.length){rows.append(el('div','暂无计划','planMeta'));form.open=true}
+  for(const t of timers){
+   const line=el('div','','bar job');
+   line.append(el('span',(room(t.target)?.name||'已删除房间')+' · '+(t.error||new Date(t.next*1000).toLocaleString())+' · '+t.message.slice(0,40)),button('删除',async()=>{await api('unschedule',{id:t.id});await reloadTimers()},'danger'));rows.append(line)
+  }
  }
-};
+ reloadTimers().catch(fail)
+}
 $('pause').onclick=async()=>{
- try{await api('pause',{value:!paused});paused=!paused;$('pause').textContent=paused?'恢复全部':'暂停全部';for(const w of windows.values())w.refresh()}catch(e){fail(e)}
+ if(pausePending||!board)return;
+ pausePending=true;pauseEpoch++;$('pause').disabled=true;
+ const value=!paused;
+ try{await api('pause',{value});setPaused(value)}catch(e){fail(e)}
+ finally{pausePending=false;pauseEpoch++;$('pause').disabled=false}
 };
 function download(name,data){
  const a=el('a','');a.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000)
@@ -606,8 +724,10 @@ function arrange(){
  },true,{preserveAccess:true}).then(ok=>{if(ok)fit()})
 }
 async function removeMany(){
- if(!selection.size||!await uiConfirm('删除所选普通房间？',{title:'删除房间',ok:'删除',danger:true}))return;
- selection.delete('main');await commit(g=>{g.rooms=g.rooms.filter(r=>!selection.has(r.id));g.edges=g.edges.filter(e=>!e.some(id=>selection.has(id)))});selection.clear()
+ const ids=new Set([...selection].filter(id=>id!=='main'&&room(id)&&!room(id).portal));
+ if(!ids.size){notify('请选择普通房间');return}
+ if(!await uiConfirm('删除所选 '+ids.size+' 个普通房间？',{title:'删除房间',ok:'删除',danger:true}))return;
+ if(await commit(g=>{g.rooms=g.rooms.filter(r=>!ids.has(r.id));g.edges=g.edges.filter(e=>!e.some(id=>ids.has(id)))})){selection.clear();draw()}
 }
 async function switchTo(id){
  if(jobs.some(j=>!j.done)){notify('请等待任务完成或先取消');return}
@@ -628,17 +748,45 @@ function template(type){
  return g
 }
 const canvasThemes={jade:['松绿','#156351','#f6f8f5'],blue:['海蓝','#2f6c99','#f3f7fb'],gold:['琥珀','#9e6f20','#fbf8f0'],rose:['玫瑰','#a64d63','#fbf4f6'],violet:['紫藤','#6f509c','#f7f4fb'],slate:['石青','#455d69','#f4f6f7']};
-$('boards').onclick=async()=>{
- const body=dialog('画布');
- const meta=await api('canvas_meta');
+function navMenu(id,entries){
+ const rect=$(id).getBoundingClientRect();
+ popup({clientX:rect.left,clientY:rect.bottom+6},entries)
+}
+$('newMenu').onclick=()=>navMenu('newMenu',[
+ ['新建房间',()=>create()],[drawing?'取消绘制':'绘制工作区',toggleDrawing],
+ ['AI 生成工作流',()=>openNewCanvas('ai')],['新建画布',()=>openNewCanvas()]]);
+$('settingsMenu').onclick=()=>navMenu('settingsMenu',[['配置管理',manage],['工作区管理',openAreas],['画布属性',()=>canvasPage('settings')]]);
+$('boards').onclick=()=>canvasPage();
+async function canvasPage(tab='list'){
+ if(!board)return;
+ const body=dialog('画布'),tabs=el('div','','tabBar');
+ for(const [key,label] of [['list','切换画布'],['settings','画布属性'],['links','跨画布连接'],['more','更多']]){
+  tabs.append(button(label,()=>canvasPage(key),key===tab?'chosen':''))
+ }
+ body.append(tabs);
+ let meta;try{meta=await api('canvas_meta')}catch(e){fail(e);return}
+ if(!currentPage(body))return;
  const cur=meta.find(m=>m.id===canvasId)||meta[0];
- // 顶部画布列表行：「＋ 新建画布」位于列表右侧
+ if(tab==='list'){
  const bar=el('div','','canvasBar');
- for(const m of meta)bar.append(button(m.name,()=>switchTo(m.id),canvasId===m.id?'chosen':''));
+ for(const m of meta)bar.append(button(m.name,()=>m.id===canvasId?$('tools').close():switchTo(m.id),canvasId===m.id?'chosen':''));
  bar.append(button('＋ 新建画布',()=>openNewCanvas('manual'),'primary newCanvasBtn'));
- body.append(bar);
- // 当前画布设置：名称、主题色、自定义背景色、删除
- body.append(el('h3','当前画布设置'));
+ body.append(bar);return
+ }
+ if(tab==='more'){
+  const saveRow=el('div','','bar');
+  saveRow.append(button('导入画布',()=>openNewCanvas('import')),button('导出画布',()=>download('orchestra.json',board)));
+  body.append(saveRow,button('清空所有聊天记录和上下文',clearCanvasHistory,'danger'));
+  if(canvasId!=='default')saveRow.append(button('删除此画布',async()=>{
+   if(!await uiConfirm('删除画布“'+cur.name+'”？将同时移除对端画布的外交官房间。',{title:'删除画布',ok:'删除',danger:true}))return;
+   const res=await api('delete_canvas');storage.orchestraCanvas=res.fallback||'default';saveView(true)
+  },'danger'));
+  return
+ }
+ if(tab==='settings'){
+ const minutes=el('input','');minutes.type='number';minutes.min=1;minutes.max=1440;minutes.required=true;
+ minutes.value=Math.max(1,Math.round((board.seconds||600)/60));
+ const lMin=el('label','任务总时长（分钟）');lMin.append(minutes);
  const nameInput=el('input','');nameInput.maxLength=40;nameInput.value=cur?.name||'';
  let theme=board.theme||'jade',bg=board.bg||'';
  const dots=el('div','','themeDots');
@@ -657,23 +805,14 @@ $('boards').onclick=async()=>{
  saveRow.append(button('保存画布设置',async()=>{
   const nextName=nameInput.value.trim();if(!nextName){notify('请填写画布名称');return}
   try{
-   const res=await api('update_canvas',{name:nextName,theme,bg});
-   board=res.board;applyCanvasTheme();draw();notify('画布设置已保存');$('boards').click()
+   if(!minutes.reportValidity())return;
+   const res=await api('update_canvas',{name:nextName,theme,bg,seconds:Number(minutes.value)*60,revision:board.revision});
+   adoptBoard(res.board);notify('画布设置已保存');if(currentPage(body))$('tools').close()
   }catch(e){fail(e)}
  },'primary'));
- if(canvasId!=='default'){
-  saveRow.append(button('删除此画布',async()=>{
-   if(!await uiConfirm('删除画布“'+(cur?.name||canvasId)+'”？将同时移除对端画布的外交官房间。',{title:'删除画布',ok:'删除',danger:true}))return;
-   try{
-    const res=await api('delete_canvas');
-    storage.orchestraCanvas=res.fallback||'default';saveView(true)
-   }catch(e){fail(e)}
-  },'danger'))
- }
  const lName=el('label','画布名称');lName.append(nameInput);
- body.append(lName,el('span','主题颜色'),dots,bgRow,saveRow);
- // 画布拼接（跨画布外交官房间）
- body.append(el('h3','画布拼接（外交官房间）'));
+ body.append(lName,lMin,el('span','主题颜色'),dots,bgRow,saveRow);return
+ }
  const linkedIds=new Set(cur?.linked||[]);
  if(linkedIds.size){
   const chips=el('div','','bar');chips.style.flexWrap='wrap';chips.style.justifyContent='flex-start';
@@ -685,7 +824,7 @@ $('boards').onclick=async()=>{
     button('前往',()=>switchTo(pid)),
     button('断开',async()=>{
      if(!await uiConfirm('断开与“'+peer.name+'”的拼接？两端外交官房间会一并移除。',{title:'断开拼接',ok:'断开',danger:true}))return;
-     try{const res=await api('unlink_canvas',{peer:pid});board=res.board;draw();$('boards').click()}catch(e){fail(e)}
+     try{const res=await api('unlink_canvas',{peer:pid});adoptBoard(res.board);if(currentPage(body))canvasPage('links')}catch(e){fail(e)}
     },'danger'));
    chips.append(chip)
   }
@@ -696,22 +835,13 @@ $('boards').onclick=async()=>{
   const linkRow=el('div','','bar'),peerSel=el('select','');peerSel.style.margin='0';
   for(const m of others)peerSel.append(new Option(m.name,m.id));
   linkRow.append(peerSel,button('拼接画布',async()=>{
-   try{const res=await api('link_canvas',{peer:peerSel.value});board=res.board;draw();notify('已创建双向外交官房间');$('boards').click()}catch(e){fail(e)}
+   try{const res=await api('link_canvas',{peer:peerSel.value});adoptBoard(res.board);notify('已创建双向外交官房间');if(currentPage(body))canvasPage('links')}catch(e){fail(e)}
   },'primary'));
   body.append(linkRow)
  }else if(!linkedIds.size){
   body.append(el('div','暂无其他画布可拼接，先点击右上“＋ 新建画布”。','planMeta'))
  }
- // 任务时长（分钟）
- body.append(el('h3','任务时长'));
- const minutes=el('input','');minutes.type='number';minutes.min=1;minutes.max=1440;
- minutes.value=Math.max(1,Math.round((board.seconds||600)/60));
- const lMin=el('label','总时长（分钟）');lMin.append(minutes);
- body.append(lMin,button('保存时长',()=>{
-  const mins=clamp(Math.round(Number(minutes.value)||10),1,1440);
-  commit(g=>{g.seconds=mins*60}).then(ok=>{if(ok){notify('已保存：'+mins+' 分钟');$('tools').close()}})
- },'primary'))
-};
+}
 function openNewCanvas(tab='manual',savedForm=null){
  if(locked())return;
  const body=dialog('新建画布');
@@ -733,6 +863,7 @@ function openNewCanvas(tab='manual',savedForm=null){
  imp.onchange=()=>{impLabel.textContent=imp.files[0]?'已选择：'+imp.files[0].name:''};
  const impBtn=button('选择 JSON 文件',()=>imp.click());impBtn.hidden=true;
  source.onchange=()=>{impBtn.hidden=source.value!=='import';if(source.value!=='import')impLabel.textContent=''};
+ if(tab==='import'){source.value='import';source.onchange()}
  const createBtn=button('创建画布',async()=>{
   const name=nameInput.value.trim();if(!name){notify('请填写画布名称');return}
   if(source.value==='import'){
@@ -754,7 +885,7 @@ document.onkeydown=e=>{
   if(!menu.hidden)menu.hidden=true;
   else if(link){link='';draw()}
   else if(selection.size){selection.clear();draw()}
-  else {const w=[...windows.values()].filter(v=>!v.node.hidden).sort((a,b)=>+b.node.style.zIndex- +a.node.style.zIndex)[0];if(w)w.node.hidden=true}
+  else {const w=[...windows.values()].filter(v=>!v.node.hidden).sort((a,b)=>+b.node.style.zIndex- +a.node.style.zIndex)[0];w?.close()}
   return
  }
  if(e.target.closest('input,textarea,select'))return;
@@ -762,10 +893,17 @@ document.onkeydown=e=>{
  if(e.ctrlKey&&e.key==='y')rewind(redo,undo);
  if(e.key==='Delete')removeMany()
 };
-window.onresize=()=>{fit();for(const {node} of windows.values())if(!node.hidden)place(node,node.offsetLeft,node.offsetTop)};
+let viewWidth=canvas.clientWidth,viewHeight=canvas.clientHeight;
+window.onresize=()=>{
+ const width=canvas.clientWidth,height=canvas.clientHeight;if(!width||!height)return;
+ if(board){ox+=(width-viewWidth)/2;oy+=(height-viewHeight)/2;view()}
+ viewWidth=width;viewHeight=height;
+ for(const {node} of windows.values())if(!node.hidden)place(node,node.offsetLeft,node.offsetTop)
+};
 api('board').then(data=>{
  ({board,available,catalog,paused}=data);$('pause').textContent=paused?'恢复全部':'暂停全部';
- const v=storage['view-'+canvasId];if(v){[scale,ox,oy]=JSON.parse(v);view()}else fit();
+  let v;try{v=JSON.parse(storage['view-'+canvasId]||'null')}catch{}
+  if(Array.isArray(v)&&v.length===3&&v.every(Number.isFinite)&&v[0]>=.05&&v[0]<=2){[scale,ox,oy]=v;view()}else fit();
  draw();poll();setInterval(poll,1200);
  setInterval(syncCatalog,4000);window.addEventListener('focus',syncCatalog);
  const draftRaw=storage['plannerDraft-'+canvasId];
@@ -784,13 +922,12 @@ api('board').then(data=>{
 
 let syncing=false;
 async function syncCatalog(){
- if(!catalog||syncing||saving||areaDrag||drag||$('profiles').open||document.hidden)return;
+ if(!catalog||syncing||saving||areaDrag||drag||$('profiles').open||$('room').open||document.hidden)return;
  syncing=true;
  try{
   const version=catalog.version,latest=await api('catalog',{version});
-  if(!latest.unchanged&&catalog.version===version&&!$('profiles').open&&!drag&&!areaDrag){
+  if(!latest.unchanged&&catalog.version===version&&!$('profiles').open&&!$('room').open&&!drag&&!areaDrag){
    catalog=latest;draw();
-   if($('room').open)bindings(value('binding'));
    for(const w of windows.values())if(!w.node.hidden)w.refresh()
   }
  }catch(e){fail(e)}finally{syncing=false}
@@ -798,9 +935,11 @@ async function syncCatalog(){
 
 // 待确认、授权与故障都属于原任务；任何恢复操作都带上看到的版本。
 async function taskAction(j,op,fields={}){
+ const page=$('toolBody').firstElementChild;
  try{
   await api(op,{id:j.id,rev:j.rev,...fields});
-  $('tools').close();await poll();notify(op==='cancel'?'已请求取消':'已提交续办')
+  if(page&&currentPage(page))$('tools').close();
+  await poll();notify(op==='cancel'?'已请求取消':'已提交续办')
  }catch(e){fail(e)}
 }
 function addTaskActions(line,j){
@@ -809,7 +948,7 @@ function addTaskActions(line,j){
  if(j.question)line.append(button('答复',()=>{
   const body=dialog('答复 · '+(room(j.active)?.name||j.active)),input=el('textarea','');
   input.rows=5;input.maxLength=24000;input.placeholder='输入决定或补充说明';
-  body.append(el('pre',j.question),input,button('答复并继续',()=>{if(input.value.trim())taskAction(j,'respond',{message:input.value.trim()})},'primary'));input.focus()
+  body.append(el('pre',j.question),input,button('答复并继续',()=>{if(input.value.trim())return taskAction(j,'respond',{message:input.value.trim()})},'primary'));input.focus()
  },'primary'));
  if(j.status==='失败'||j.status==='已中断'||j.status==='冷却重试中'){
   const retry=async(backup=false,rebuild=false)=>{
@@ -821,7 +960,7 @@ function addTaskActions(line,j){
    const renew=Boolean(j.error?.includes('超时'));
    if(renew&&!await uiConfirm('按画布设置延长任务总时长？',{title:'延长时长',ok:'延长并继续'}))return;
    if(backup&&!await uiConfirm('将当前子任务及其资料交给备用配置处理？',{title:'切换备用配置',ok:'切换'}))return;
-   taskAction(j,'retry',{backup,rebuild,verified:j.uncertain,applied,renew})
+   return taskAction(j,'retry',{backup,rebuild,verified:j.uncertain,applied,renew})
   };
   if(j.status==='冷却重试中'){
    if(j.resume_at)line.append(el('span','将于 '+new Date(j.resume_at*1000).toLocaleTimeString()+' 自动重试','planMeta'));
@@ -829,17 +968,20 @@ function addTaskActions(line,j){
   }else line.append(button('重试',()=>retry()),button('重建上下文',()=>retry(false,true)));
   if(room(j.active)?.backup&&!j.backup)line.append(button('切换备用',()=>retry(true)))
  }
- line.append(button('取消',async()=>{if(await uiConfirm('取消整个任务及未完成的子任务？',{title:'取消任务',ok:'取消任务',danger:true}))taskAction(j,'cancel')},'danger'))
+ line.append(button('取消',async()=>{if(await uiConfirm('取消整个任务及未完成的子任务？',{title:'取消任务',ok:'取消任务',danger:true}))return taskAction(j,'cancel')},'danger'))
 }
 const artStatusClass={'草稿':'draft','待审':'pending','已驳回':'rejected','已通过':'approved','已交付':'delivered'};
 async function taskDetail(id){
  try{
+  const body=dialog('任务详情'),bar=el('div','','bar');
   const {nodes,runs,events,criterion,state,artifacts=[],timeline=[],branches=[]}=await api('task_detail',{id});
-  const body=dialog('任务 · '+(state.task||id.slice(0,8))),bar=el('div','','bar');
+  if(!currentPage(body))return;
+  $('tools').querySelector('h2').textContent='任务 · '+(state.task||id.slice(0,8));
   bar.append(button('‹ 任务列表',()=>$('tasks').click()),el('b',state.status));
   if(!state.finished&&state.done)bar.append(button('组织调整',()=>openOrgAdjust(id,state)));
   bar.append(button('创建分支',()=>openBranchDialog(id,nodes,state)),button('围绕此任务开会',()=>openMeetings({task_id:id,topic:'讨论任务：'+(state.title||''),artifact_id:artifacts.at(-1)?.id||''})));
-  addTaskActions(bar,state);body.append(bar);
+  addTaskActions(bar,state);body.append(bar,el('h3',state.title||state.task||'任务'),el('div',(state.calls||0)+' 次调用','planMeta'));
+  if(state.question||state.error)body.append(el('pre',state.question||state.error,'job'));
   const diffSlot=el('div','');body.append(diffSlot);
   if(!state.finished&&state.done){
    api('org_diff',{id}).then(d=>{
@@ -881,7 +1023,7 @@ async function taskDetail(id){
     const card=el('div','','job artCard'),top=el('div','','bar');
     const title=el('b',`${a.name} · v${a.version}（${a.kind}）`);
     const badge=el('span',a.status,'tag '+(artStatusClass[a.status]||'draft'));
-    top.append(title,badge);
+    top.append(title,badge,button('新窗口阅读',()=>openReader(a.name,a.content),'readDoc'));
     card.append(top,el('div',`产出：${room(a.room)?.name||a.room}`+(a.reviewer?`　|　审查：${room(a.reviewer)?.name||a.reviewer}`:''),'planMeta'));
     if(a.review_notes)card.append(el('div','审查意见：'+a.review_notes,'planMeta'));
     const det=el('details','');det.append(el('summary','查看内容（'+a.content.length+' 字）'),el('pre',a.content));
@@ -963,7 +1105,7 @@ async function openOrgAdjust(taskId,state){
    try{
     await api('rebind_task',{id:taskId,rev:diff.rev,confirm:true,reassign_to:toSel.value,
      reason:reason.value.trim(),resume,message:replyInput.value.trim()});
-    notify(resume?'已重绑定并提交续办':'已重绑定任务');await poll();taskDetail(taskId)
+    notify(resume?'已重绑定并提交续办':'已重绑定任务');await poll();if(currentPage(body))taskDetail(taskId)
    }catch(e){fail(e)}
   };
   const lTo=el('label','转派目标'),lReason=el('label','备注');lTo.append(toSel);lReason.append(reason);
@@ -984,7 +1126,7 @@ async function openOrgAdjust(taskId,state){
    try{
     const res=await api('adjust_org',{name:rName.value.trim(),profile:rProf.value,parent_room:rParent.value,
      actions,memory:rMem.value.trim(),task_id:taskId,rev:diff.rev,rebind:true,reassign_to_new:mvChk.checked,resume:false});
-    board=res.board;draw();notify('已增派新房间并重绑定任务');taskDetail(taskId)
+    adoptBoard(res.board);notify('已增派新房间并重绑定任务');if(currentPage(body))taskDetail(taskId)
    }catch(e){fail(e)}
   },'primary');
   const lr1=el('label','新房间名称'),lr2=el('label','绑定配置'),lr3=el('label','接入上级'),lr4=el('label','关系类型');
@@ -1003,7 +1145,7 @@ function openBranchDialog(sourceId,nodes,state){
  const submit=button('创建并运行分支',async()=>{
   try{
    const res=await api('branch_task',{id:sourceId,label:label.value.trim(),target:targetSel.value,message:msg.value.trim(),backup:bkChk.checked});
-   notify('已创建分支任务');await poll();taskDetail(res.id)
+   notify('已创建分支任务');await poll();if(currentPage(body))taskDetail(res.id)
   }catch(e){fail(e)}
  },'primary');
  const l1=el('label','分支标签'),l2=el('label','入口房间'),l3=el('label','分支指令');
@@ -1041,7 +1183,7 @@ async function openMeetings(preset=null){
   try{
    const res=await api('start_meeting',{topic:topic.value.trim(),participants:list,host:hostSel.value,
     rounds:Number(rounds.value),task_id:preset?.task_id||'',artifact_id:preset?.artifact_id||'',save_artifact:saveChk.checked});
-   meetingDetail(res.id)
+   if(currentPage(body))meetingDetail(res.id)
   }catch(e){fail(e);startBtn.disabled=false}
  },'primary');
  const lTopic=el('label','会议议题'),lHost=el('label','主持人'),lRounds=el('label','讨论轮数');
@@ -1061,12 +1203,13 @@ async function openMeetings(preset=null){
 }
 async function meetingDetail(id){
  try{
-  const m=await api('meeting_detail',{id});
-  const body=dialog('会议 · '+m.topic.slice(0,28));
+  const body=dialog('会议详情'),m=await api('meeting_detail',{id});
+  if(!currentPage(body))return;
+  $('tools').querySelector('h2').textContent='会议 · '+m.topic.slice(0,28);
   const bar=el('div','','bar');
   bar.append(button('‹ 会议列表',()=>openMeetings()),el('span',m.status,'tag '+(m.status==='已完成'?'approved':m.status==='失败'?'rejected':'pending')));
   bar.append(button('刷新',()=>meetingDetail(id)));
-  if(m.status==='执行中')bar.append(button('取消会议',async()=>{try{await api('cancel_meeting',{id});meetingDetail(id)}catch(e){fail(e)}},'danger'));
+  if(m.status==='执行中')bar.append(button('取消会议',async()=>{try{await api('cancel_meeting',{id});if(currentPage(body))meetingDetail(id)}catch(e){fail(e)}},'danger'));
   if(m.task)bar.append(button('查看关联任务',()=>taskDetail(m.task)));
   body.append(bar,el('pre',m.topic));
   body.append(el('div','参会：'+m.participants.map(k=>room(k)?.name||k).join('、')+'　|　主持：'+(room(m.host)?.name||m.host),'planMeta'));
@@ -1121,13 +1264,14 @@ async function openMetrics(){
 }
 $('inbox').onclick=async()=>{
  const body=dialog('主房间 · 收件箱');
+ body.append(button('历史会话',openArchive));
  try{
   const mails=await api('inbox');
-  if(!mails.length)body.textContent='暂无消息';
+  if(!mails.length)body.append(el('p','暂无消息','planMeta'));
   for(const m of mails){
    const d=el('div','','job'),bar=el('div','','bar');
    bar.append(button((m.seen?'':'● ')+(room(m.room)?.name||m.room)+' · '+m.kind+' ›',()=>taskDetail(m.task),'chosen'),el('span',new Date(m.stamp*1000).toLocaleString()));
-   if(!m.seen)bar.append(button('标为已读',async()=>{try{await api('inbox',{mark:m.id});$('inbox').click()}catch(e){fail(e)}}));
+   if(!m.seen)bar.append(button('标为已读',async()=>{try{await api('inbox',{mark:m.id});if(currentPage(body))$('inbox').click()}catch(e){fail(e)}}));
    const j=jobs.find(j=>j.id===m.task);if(j&&!m.seen&&['待确认','失败','已中断'].includes(m.kind))addTaskActions(bar,j);
    d.append(bar,el('pre',m.message));body.append(d)
   }
@@ -1261,7 +1405,7 @@ function renderPlannerForm(body,savedForm=null){
     max_rooms:nextForm.max_rooms,strategy:nextForm.strategy,automation:nextForm.automation,
     independent_review:nextForm.independent_review,directories:nextForm.directories
    });
-   renderPlanPreview(plan,nextForm)
+   if(currentPage(body))renderPlanPreview(plan,nextForm)
   }catch(e){fail(e);submit.disabled=false;submit.textContent='生成组织方案'}
  },'primary');
  const footer=el('div','','bar');footer.append(el('span','预览确认前不会修改当前画布'),submit);

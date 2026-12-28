@@ -163,7 +163,8 @@ class Hub:
         g = board.load(desk.folder)
         rid = self._portal_id(peer_id)
         label = ('外交 · ' + peer_name)[:40]
-        existing = next((r for r in g['rooms'] if r['id'] == rid or r.get('portal') == peer_id), None)
+        existing = next((r for r in g['rooms'] if r.get('portal') == peer_id), None)
+        require(existing is not None or all(r['id'] != rid for r in g['rooms']), '外交官编号已被占用')
         other_names = {r['name'].strip().casefold() for r in g['rooms'] if r is not existing}
         if label.casefold() in other_names:
             label = (label[:33] + '-' + peer_id[:5])[:40]
@@ -182,23 +183,13 @@ class Hub:
             ))
             if not any({'main', rid} == set(e) for e in g['edges']):
                 g['edges'].append(['main', rid])
-        return board.update(desk.folder, dict(g, _preserveAccess=True))
+        return board.update(desk.folder, dict(g, _preserveAccess=True), change_portals=True)
 
     def _remove_portal(self, desk, peer_id):
         g = board.load(desk.folder)
-        drop = {r['id'] for r in g['rooms'] if r['id'] == self._portal_id(peer_id) or r.get('portal') == peer_id}
-        if not drop:
+        if not board.detach_portals(g, peer_id):
             return g
-        g['rooms'] = [r for r in g['rooms'] if r['id'] not in drop]
-        g['edges'] = [e for e in g['edges'] if not any(k in drop for k in e)]
-        if 'relations' in g:
-            g['relations'] = [x for x in g['relations'] if x['source'] not in drop and x['target'] not in drop]
-        for r in g['rooms']:
-            if r.get('overrides'):
-                for k in list(r['overrides']):
-                    if k in drop:
-                        del r['overrides'][k]
-        return board.update(desk.folder, dict(g, _preserveAccess=True))
+        return board.update(desk.folder, dict(g, _preserveAccess=True), change_portals=True)
 
     def _sync_peer_portals(self, canvas_id, name, theme):
         for cid in list(self.index):
@@ -269,6 +260,50 @@ class Hub:
                         return st.get('result') or f'画布「{peer_name}」已处理完成。'
                     return f'画布「{peer_name}」当前状态：{st["status"]}（请前往该画布处理）'
             cancel_event.wait(0.08)
+    def _clear_canvas_history(self, desk, key, req):
+        """只处理当前画布的会话文件，包括旧路由、房间间消息和仅含摘要的会话。"""
+        with desk.lock:
+            require(not desk.busy and not any(not state.get("finished") for state in desk.states.values()),
+                    "当前画布还有未结束的任务，请先完成或取消")
+            require(not any(cid == key for cid, _ in self.memory_running), "正在整理房间记忆，请稍后重试")
+            digest = hashlib.sha256(key.encode())
+            sessions = {}
+            count = skipped = 0
+            for path in sorted(desk.folder.glob("*.json")):
+                ident = path.stem
+                if len(ident) != 24 or not all(ch in "0123456789abcdef" for ch in ident):
+                    continue
+                data = path.read_bytes()
+                try:
+                    chat = json.loads(data)
+                except (ValueError, UnicodeError):
+                    skipped += 1
+                    continue
+                if not isinstance(chat, dict) or chat.get("id") != ident or not isinstance(chat.get("history"), list):
+                    skipped += 1
+                    continue
+                count += len(chat["history"])
+                digest.update(ident.encode())
+                digest.update(hashlib.sha256(data).digest())
+                sessions[path] = data if "stamp" in req else None
+            info = dict(canvas=self.index[key], sessions=len(sessions), count=count,
+                        skipped=skipped, stamp=digest.hexdigest())
+            if "stamp" not in req:
+                return info
+            require(req["stamp"] == info["stamp"], "会话内容已更新，请重新确认")
+            # 会话文件同时保存摘要、待接收消息和客户端续接信息。保留任务库与长期记忆。
+            removed = []
+            try:
+                for path in sessions:
+                    path.unlink()
+                    removed.append(path)
+            except OSError:
+                for path in removed:
+                    with path.open("xb") as restore:
+                        restore.write(sessions[path])
+                raise
+            return info
+
     def request(self, req):
         if req["op"] == "pick_directory":
             from win32_dialogs import pick_directory
@@ -322,6 +357,12 @@ class Hub:
                 theme = str(req.get('theme', '') or 'jade').strip()
                 bg = str(req.get('bg', '') or '').strip()
                 g = board.load(desk.folder)
+                if 'revision' in req:
+                    require(g['revision'] == req['revision'], '画布已更新，请重新打开属性')
+                if 'seconds' in req and req['seconds'] != g.get('seconds', 600):
+                    require(not desk.busy and not any(j.desk is desk and not j.finished for j in self.jobs.values()),
+                            '任务期间请勿更改时长')
+                    g['seconds'] = req['seconds']
                 g['theme'] = theme
                 g['bg'] = bg
                 updated = board.update(desk.folder, g)
@@ -363,7 +404,11 @@ class Hub:
                 cur_g = board.load(desk.folder)
                 peer_g = board.load(peer_desk.folder)
                 updated = self._ensure_portal(desk, peer_id, self.index[peer_id], peer_g.get('theme', 'jade'))
-                self._ensure_portal(peer_desk, key, self.index[key], cur_g.get('theme', 'jade'))
+                try:
+                    self._ensure_portal(peer_desk, key, self.index[key], cur_g.get('theme', 'jade'))
+                except Exception:
+                    board.update(desk.folder, dict(cur_g, revision=updated['revision']), change_portals=True)
+                    raise
                 return {'board': updated, 'meta': self._canvas_meta_list()}
             if op=='unlink_canvas':
                 peer_id = str(req.get('peer', '') or '').strip()
@@ -371,8 +416,13 @@ class Hub:
                 peer_desk = self.desk(peer_id)
                 require(not desk.busy and not any(j.desk is desk and not j.finished for j in self.jobs.values()), '当前画布有运行中任务，请稍后再断开')
                 require(not peer_desk.busy and not any(j.desk is peer_desk and not j.finished for j in self.jobs.values()), '目标画布有运行中任务，请稍后再断开')
+                original = board.load(desk.folder)
                 updated = self._remove_portal(desk, peer_id)
-                self._remove_portal(peer_desk, key)
+                try:
+                    self._remove_portal(peer_desk, key)
+                except Exception:
+                    board.update(desk.folder, dict(original, revision=updated['revision']), change_portals=True)
+                    raise
                 return {'board': updated, 'meta': self._canvas_meta_list()}
             if op=="apply_plan":
                 g = req.get("graph")
@@ -386,6 +436,7 @@ class Hub:
                     require(0<len(name)<=40 and name not in self.index.values(), "画布名称为空或重复")
                     uid = secrets.token_hex(8)
                     g = dict(g, revision=0)
+                    board.detach_portals(g)
                     board.validate(g)
                     self.index[uid] = name
                     board.update(self.desk(uid).folder, g)
@@ -404,6 +455,7 @@ class Hub:
                 require(0<len(name)<=40 and name not in self.index.values(), "画布名称为空或重复")
                 uid = secrets.token_hex(8)
                 g = req["graph"]
+                board.detach_portals(g)
                 g["revision"] = 0
                 if req.get("imported"):
                     # 导入模板不得自动获得本地授权或凭据。
@@ -432,7 +484,12 @@ class Hub:
                 require(req.get("source")=="main","只能从主房间发起消息，其他房间仅可查看对话")
                 return self.start(desk,req)
             if op=="jobs":
-                return [dict(self.jobs[k].state if k in self.jobs else v) for k,v in desk.states.items()]
+                rows = [dict(self.jobs[k].state if k in self.jobs else v) for k,v in desk.states.items()]
+                if "revision" not in req:
+                    return rows
+                graph = board.load(desk.folder)
+                return dict(jobs=rows, paused=self.main.paused,
+                            board=graph if graph["revision"] != req["revision"] else None)
             if op=="pause":
                 self.main.paused = bool(req["value"])
                 for d in self.desks.values():
@@ -645,6 +702,28 @@ class Hub:
                             if req["target"] in (t.get("source", c.get("source")), t.get("target", c.get("target"))):
                                 logs.append(dict(t,name=c.get("room_name","")))
                 return sorted(logs,key=lambda t:t.get("timestamp",0))[-150:]
+            if op == "clear_canvas_history":
+                return self._clear_canvas_history(desk, key, req)
+            if op == "clear_history":
+                require(req.get("source") == "main", "只允许清空主房间的会话")
+                route = board.route(board.load(desk.folder), req, catalog)
+                ident = route["id"]
+                with desk.lock:
+                    require(ident not in desk.busy, "会话正在运行，请稍后再清空")
+                    require(not any(not state.get("finished") and route["target"] in
+                                    (state.get("target"), state.get("active"), *state.get("active_rooms", []))
+                                    for state in desk.states.values()), "该房间还有未结束的任务，请先完成或取消")
+                    path = desk.folder / (ident + ".json")
+                    if not path.exists():
+                        return dict(count=0)
+                    chat = desk.load(ident)
+                    count = len(chat["history"])
+                    stamp = hashlib.sha256(path.read_bytes()).hexdigest()
+                    if "stamp" not in req:
+                        return dict(count=count, stamp=stamp, context=route["context"])
+                    require(req["stamp"] == stamp, "会话内容已更新，请重新确认")
+                    path.unlink()
+                    return dict(count=count)
             if op=="context":
                 route = board.route(board.load(desk.folder),req,catalog)
                 summary = str(req.get("summary") or "")[:8000]
@@ -690,6 +769,7 @@ class Hub:
                 require(req["revision"]==graph["revision"],"请刷新画布")
                 source = next(r for r in graph["rooms"] if r["id"]==req["target"] and r["id"]!="main")
                 require(not desk.busy and not any(j.desk is desk and not j.finished for j in self.jobs.values()),"任务仍在运行")
+                require(not source.get("portal"), "不能复制外交官")
                 uid=secrets.token_hex(10)
                 new=dict(source,id=uid,name=req["name"].strip(),x=source["x"]+44,y=source["y"]+110,deny_files=True,mode="controlled")
                 graph["rooms"].append(new)

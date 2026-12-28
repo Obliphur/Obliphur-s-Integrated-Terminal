@@ -1,0 +1,92 @@
+'use strict';
+// 独立阅读窗口只接收文本，不执行文档中的 HTML，也不加载远程资源。
+function renderReader(doc,title,source){
+ const make=(tag,text='')=>{const n=doc.createElement(tag);n.textContent=text;return n};
+ doc.title=title+' · Orchestra';
+ doc.documentElement.lang='zh-CN';
+ doc.head.append(make('style', `
+ *{box-sizing:border-box}body{margin:0;color:#25382f;background:#fcfcfa;font:16px/1.85 "Segoe UI","Microsoft YaHei UI",sans-serif;overflow-wrap:anywhere}
+ header{position:sticky;top:0;display:flex;gap:6px;align-items:center;padding:12px 4%;background:#fff;border-bottom:1px solid #dce5e0;font-size:14px}
+ header b{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+ button{background:transparent;color:#355a4c;border:0;border-radius:8px;padding:7px 12px;cursor:pointer;font:inherit;white-space:nowrap}
+ button:hover,button[aria-pressed=true]{background:#e2efe9}
+ main{max-width:820px;margin:auto;padding:28px 6% 75px}
+ h1,h2,h3,h4,h5,h6{line-height:1.45;margin:1.4em 0 .5em;color:#163c32}
+ main>:first-child{margin-top:0}p{margin:.8em 0;white-space:pre-line}
+ blockquote{border-left:3px solid #619884;background:#edf4f0;margin:14px 0;padding:8px 16px}
+ pre,code{background:#eaf0ed;border-radius:5px;font: .92em/1.6 Consolas,monospace}
+ code{padding:2px 5px}pre{padding:16px;overflow:auto}pre.raw{padding:0;background:none;white-space:pre-wrap}
+ section{overflow:auto}table{border-collapse:collapse;width:100%;font-size:.94em}th,td{border:1px solid #dbe4df;padding:7px 12px;text-align:left}th{background:#eaf0ed}
+ hr{border:0;border-top:1px solid #dbe4df;margin:24px 0}
+ `));
+ const bar=make('header'),body=make('main'),preview=make('button','阅读'),raw=make('button','原文');
+ bar.append(make('b',title),preview,raw);doc.body.replaceChildren(bar,body);
+ function inline(tag,text){
+  const n=make(tag);
+  for(const part of text.split(/(\x60[^\x60\n]+\x60|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\[[^\]\n]+\]\([^) \n]+\))/)){
+   if(/^\x60[^\x60]+\x60$/.test(part))n.append(make('code',part.slice(1,-1)));
+   else if(/^\*\*.+\*\*$/.test(part))n.append(make('strong',part.slice(2,-2)));
+   else if(/^~~.+~~$/.test(part))n.append(make('del',part.slice(2,-2)));
+   else n.append(part.replace(/^\[([^\]]+)\]\(([^)]+)\)$/,'$1（$2）'))
+  }
+  return n
+ }
+ const cells=line=>line.trim().replace(/^\||\|$/g,'').split('|').map(s=>s.trim());
+ function parse(){
+  const lines=source.replace(/\r\n?/g,'\n').split('\n');
+  let paragraph=[],list=null;
+  const flush=()=>{if(paragraph.length)body.append(inline('p',paragraph.join('\n')));paragraph=[]};
+  for(let i=0;i<lines.length;i++){
+   const line=lines[i],s=line.trim(),item=s.match(/^([-*+]|\d+[.)])\s+(.+)/);
+   if(item){
+    flush();
+    const tag=/^\d/.test(item[1])?'ol':'ul';
+    if(!list||list.localName!==tag){
+     list=make(tag);if(tag==='ol')list.start=parseInt(item[1],10);body.append(list)
+    }
+    list.append(inline('li',item[2]));continue
+   }
+   list=null;
+   const heading=s.match(/^(#{1,6})\s+(.+)/),fence=s.match(/^(\x60{3,}|~{3,})/);
+   if(fence){
+    flush();const code=[];
+    while(++i<lines.length&&!lines[i].trim().startsWith(fence[1]))code.push(lines[i]);
+    body.append(make('pre',code.join('\n')))
+   }else if(!s)flush();
+   else if(heading){flush();body.append(inline('h'+heading[1].length,heading[2]))}
+   else if(/^(-{3,}|\*{3,}|_{3,})$/.test(s)){flush();body.append(make('hr'))}
+   else if(s.startsWith('>')){flush();body.append(inline('blockquote',s.slice(1).trim()))}
+   else if(s.includes('|')&&lines[i+1]?.includes('|')&&cells(lines[i+1]).every(c=>/^:?-{3,}:?$/.test(c))){
+    flush();const section=make('section'),table=make('table');
+    const row=(text,tag)=>{const tr=make('tr');for(const c of cells(text))tr.append(inline(tag,c));table.append(tr)};
+    row(s,'th');i++;
+    while(lines[i+1]?.includes('|'))row(lines[++i],'td');
+    section.append(table);body.append(section)
+   }else paragraph.push(line)
+  }
+  flush()
+ }
+ const offsets=[0,0];let mode=-1;
+ function show(index){
+  if(index===mode)return;
+  if(mode>=0)offsets[mode]=doc.documentElement.scrollTop;
+  mode=index;body.replaceChildren();
+  preview.setAttribute('aria-pressed',String(!index));raw.setAttribute('aria-pressed',String(!!index));
+  if(index){const pre=make('pre',source);pre.className='raw';body.append(pre)}else parse();
+  doc.documentElement.scrollTop=offsets[index]
+ }
+ preview.onclick=()=>show(0);raw.onclick=()=>show(1);show(0)
+}
+
+function openReader(title,source,fallback=false){
+ if(typeof source!=='string')return;
+ if(desktop&&!fallback&&source.length<700000){
+  window.chrome.webview.postMessage({key:desktopKey,reader:{title,text:source}});return
+ }
+ const win=desktop?null:window.open('','_blank','popup,width=880,height=820,resizable=yes');
+ if(win){win.opener=null;renderReader(win.document,title,source);return}
+ // 弹窗受限或文档超出原生 HTML 大小限制时仍可在应用内阅读。
+ const d=el('dialog','','readerFallback'),frame=el('iframe','');
+ frame.title=title;d.append(button('关闭',()=>d.close()),frame);
+ d.onclose=()=>d.remove();document.body.append(d);d.showModal();renderReader(frame.contentDocument,title,source)
+}

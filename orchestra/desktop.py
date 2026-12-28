@@ -2,6 +2,7 @@
 import ctypes
 import json
 import secrets
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -31,10 +32,20 @@ def document(token, view):
                         f'<meta http-equiv="Content-Security-Policy" content="{csp}"><style>{css}</style>')
     state = json.dumps(view).replace("<", "\\u003c")
     scripts = [f'const desktopKey="{token}",desktopView={state};']
-    for file in ("board.js", "areas.js", "studio.js"):
+    for file in ("board.js", "areas.js", "reader.js", "studio.js"):
         page = page.replace(f'<script defer src="/{file}"></script>', "")
         scripts.append(read(file))
     return page.replace("</html>", "\n".join(f'<script nonce="{token}">{code}</script>' for code in scripts)+"</html>")
+
+
+def reader_document(title, text):
+    """只传入文本，不向阅读窗口提供工作台令牌或消息接口。"""
+    nonce = secrets.token_urlsafe()
+    script = Path(__file__).with_name("reader.js").read_text("utf8")
+    args = json.dumps([title, text], ensure_ascii=False).replace("<", "\\u003c")
+    return (f'<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" '
+            f'content="default-src \'none\'; style-src \'unsafe-inline\'; script-src \'nonce-{nonce}\'">'
+            f'<body><script nonce="{nonce}">{script}\nrenderReader(document,...{args})</script></body>')
 
 
 class Desktop:
@@ -63,6 +74,29 @@ class Desktop:
             payload = dict(id=seq, error=str(exc)[:600])
         self.window.post_callback(lambda:self.send(payload))
 
+    def open_reader(self, msg):
+        title = str(msg.get("title") or "文档")[:180]
+        text = msg.get("text")
+        if not isinstance(text, str):
+            return
+        page = reader_document(title, text)
+        if len(page.encode("utf-16-le")) >= 2_000_000:
+            self.send(dict(readerFallback=msg))
+            return
+
+        def run():
+            try:
+                # 独立消息循环，关闭阅读窗不会结束画布线程。
+                reader = Win32WebViewWindow(title=title + " · Orchestra", width=880, height=820,
+                                            min_width=380, min_height=300, allow_context_menu=True,
+                                            user_data_dir=str(self.hub.main.folder / "WebView2"),
+                                            on_ready=lambda win: win.navigate_html(page))
+                reader.run()
+            except Exception:
+                self.window.post_callback(lambda: self.send(dict(readerFallback=msg)))
+
+        threading.Thread(target=run, daemon=True, name="OrchestraReader").start()
+
     def receive(self, this, sender, args):
         text = PTR()
         try:
@@ -72,7 +106,9 @@ class Desktop:
             msg = json.loads(ctypes.wstring_at(text))
             if not isinstance(msg,dict) or msg.get("key") != self.token:
                 return 0
-            if "view" in msg:
+            if isinstance(msg.get("reader"), dict):
+                self.open_reader(msg["reader"])
+            elif "view" in msg:
                 self.view = msg["view"]
                 if msg.get("reload"):
                     self.window.post_callback(lambda:self.window.navigate_html(document(self.token,self.view)))

@@ -1,0 +1,282 @@
+'use strict';
+// 由同名 Python 检查启动临时工作台，浏览器端不连接任何外部服务。
+const assert = require('node:assert/strict');
+const {chromium} = require('playwright');
+const [cycles, seconds] = process.argv.slice(2).map(Number);
+const url = new URL('http://localhost/');
+const replies = new Map();
+let seq = 0;
+const pipe = require('node:readline').createInterface({input:process.stdin});
+pipe.on('line', line => {
+  const msg = JSON.parse(line);
+  replies.get(msg.id)(msg);
+  replies.delete(msg.id);
+});
+async function dispatch(route) {
+  const req = route.request(), target = new URL(req.url());
+  if (target.origin !== url.origin) return route.abort();
+  if (target.pathname === '/api') {
+    const result = await new Promise(resolve => {
+      replies.set(++seq,resolve);
+      process.stdout.write(JSON.stringify([seq,req.postDataJSON()])+'\n');
+    });
+    return route.fulfill({status:result.error ? 400 : 200,json:result.error ? result : result.data});
+  }
+  const file = target.pathname==='/' ? 'index.html' : target.pathname.slice(1);
+  if (!['index.html','board.css','board.js','areas.js','reader.js','studio.js'].includes(file)) return route.abort();
+  return route.fulfill({path:'orchestra/'+file});
+}
+async function interactions(page) {
+  const click = text => page.getByRole('button',{name:text,exact:true}).click();
+  const escape = () => page.keyboard.press('Escape');
+  await page.addInitScript(() => {
+    localStorage.setItem('view-default', '{');
+    const interval = window.setInterval;
+    window.setInterval = (fn,ms) => interval(() => {if(!window.stress) fn()},ms);
+  });
+  await page.goto(url.href);
+  await page.waitForSelector('#main');
+  await page.waitForFunction(() => polledOnce && !polling);
+  assert.equal(await page.locator('nav > button').count(), 6);
+  await page.evaluate(() => { $('pause').click(); $('pause').click() });
+  await page.waitForSelector('#pause:enabled');
+  assert.equal(await page.innerText('#pause'), '恢复全部');
+  assert.equal(await page.evaluate(async () => (await api('board')).paused), true);
+  await page.click('#pause');
+  await page.waitForSelector('#pause:enabled');
+  await page.click('#boards');
+  for (const text of ['画布属性', '跨画布连接', '更多', '导入画布']) await click(text);
+  await page.waitForSelector('#toolBody input[type=file]', {state:'attached'});
+  await escape();
+  await page.click('#newMenu');
+  await click('绘制工作区');
+  await page.waitForSelector('#canvas.drawing');
+  await escape();
+  await page.click('#settingsMenu');
+  await click('工作区管理');
+  await escape();
+  await page.click('[data-id=one] .more');
+  await click('房间属性');
+  await page.selectOption('#mode','chat');
+  await page.click('#secExec summary');
+  assert.equal(await page.isVisible('#level'), false);
+  await page.selectOption('#mode','controlled');
+  await page.waitForSelector('#level');
+  await page.uncheck('#cooldownReset');
+  assert.equal(await page.isVisible('#cooldownMinutes'), false);
+  await escape();
+  await page.click('#minus');
+  const scaleBefore = await page.innerText('#fit');
+  await page.setViewportSize({width:840,height:680});
+  await page.evaluate(async () => {
+    const next = structuredClone(board);
+    next.rooms.push({...next.rooms[2], id:'new', name:'后台新房间', y:280});
+    await api('save_board', {board:next});
+  });
+  await page.waitForSelector('[data-id=new]');
+  assert.equal(await page.innerText('#fit'), scaleBefore);
+  await page.click('#main');
+  await page.locator('.panel input[type=file]:not([accept]):not([webkitdirectory])').setInputFiles({
+    name:'计划.md',mimeType:'text/markdown',buffer:Buffer.from('# 离线附件\n\n正文')
+  });
+  await page.waitForSelector('.fileChip');
+  await page.fill('.panel textarea','离线回归任务');
+  await page.evaluate(() => {
+    const b = document.querySelector('.panel [data-act=send]');
+    b.click(); b.click();
+  });
+  await page.waitForFunction(() => jobs.length === 1 && jobs[0].finished);
+  const [attachment]=await Promise.all([
+    page.waitForEvent('popup'),page.locator('.attachedDoc').click()
+  ]);
+  assert.equal(await attachment.innerText('h1'),'离线附件');
+  await attachment.close();
+  const md='# 开发记录\n\n| 模块 | 状态 |\n| --- | --- |\n| 同步 | 通过 |\n\n<script>throw Error(1)</script>';
+  const [reader]=await Promise.all([
+    page.waitForEvent('popup'),
+    page.locator('.panel input[accept]').setInputFiles({name:'记录.md',mimeType:'text/markdown',buffer:Buffer.from(md)})
+  ]);
+  await reader.waitForSelector('table');
+  assert.equal(await reader.innerText('h1'),'开发记录');
+  assert.equal(await reader.locator('script').count(),0);
+  await reader.getByText('原文').click();
+  assert.equal(await reader.locator('.raw').textContent(),md);
+  await reader.close();
+  const clear=page.locator('.panel [data-act=clear]');
+  await clear.click();
+  await page.locator('.modalPrompt').getByText('取消').click();
+  await page.waitForSelector('.feed article');
+  const rejected=await page.evaluate(async()=>{
+    try{await api('clear_history',{source:'main',target:'one',revision:board.revision,stamp:'过期版本'})}
+    catch(e){return e.message.includes('重新确认')}
+    return false
+  });
+  assert.equal(rejected,true);
+  await clear.click();
+  await page.locator('.modalPrompt').getByText('确认清空').click();
+  await page.waitForFunction(()=>document.querySelector('.feed').textContent==='还没有消息。');
+  assert.equal(await page.evaluate(async()=> (await api('list')).rows.length),0);
+  assert.equal(await page.evaluate(async()=> (await api('jobs')).length),1);
+  await page.evaluate(()=>api('context',{source:'main',target:'one',revision:board.revision,summary:'仅有上下文'}));
+  await page.click('.panel [data-act=close]');
+  await page.click('#boards');
+  await click('更多');
+  await click('清空所有聊天记录和上下文');
+  assert.match(await page.innerText('.modalPrompt'),/1 个会话、0 条/);
+  await page.locator('.modalPrompt').getByText('取消').click();
+  assert.equal(await page.evaluate(async()=> (await api('list')).rows.length),1);
+  await escape();
+  await page.click('#inbox');
+  await click('历史会话');
+  await page.click('#clearCanvasHistory');
+  await click('确认全部清空');
+  await page.waitForFunction(()=>document.querySelector('#log').textContent.includes('已清空'));
+  assert.equal(await page.evaluate(async()=> (await api('list')).rows.length),0);
+  await escape();
+  await escape();
+  await page.click('#main');
+  await page.fill('.panel textarea','保留草稿');
+  await page.click('.panel [data-act=close]');
+  await page.click('#main');
+  assert.equal(await page.inputValue('.panel textarea'),'保留草稿');
+  await page.click('.panel [data-act=close]');
+  await page.click('#tasks');
+  await page.waitForSelector('#jobRows summary');
+  assert.equal(await page.isVisible('#jobRows .taskRow'),false);
+  await page.click('#jobRows summary');
+  await page.click('#jobRows .taskTitle');
+  await click('‹ 任务列表');
+  // 切换页面后才返回旧请求，确定性复现串页，避免依赖机器速度。
+  await page.evaluate(() => {
+    const real = api;
+    window.delayed = new Promise(resolve => {
+      api = (op, fields) => {
+        if (op !== 'timers') return real(op, fields);
+        api = real;
+        return new Promise(release => resolve(release));
+      };
+    });
+  });
+  await click('计划');
+  await click('会议');
+  await page.evaluate(async () => {
+    (await window.delayed)([{target:'one', next:1, message:'过期计划'}]);
+    await new Promise(requestAnimationFrame);
+  });
+  assert.ok(!(await page.innerText('#tools')).includes('过期计划'));
+  await click('评价');
+  await escape();
+  console.error('P12: 画布、属性、暂停、离线任务、草稿、延迟响应 OK');
+}
+
+async function soak(page) {
+  const started = Date.now();
+  const result = await page.evaluate(async count => {
+    // 加速阶段使用固定规模的任务历史，只替换数据源，执行实际渲染与窗口逻辑。
+    const real = api, rows = Array.from({length:80}, (_,i) =>
+      ({id:'job'+i, rev:1, status:'已完成', finished:true, done:true, target:'one', title:'记录 '+i}));
+    let active = null, peak = 0;
+    api = async (op, fields) => {
+      if (op === 'jobs') return {jobs:active ? [...rows,active] : rows, paused:false};
+      if (op === 'room_dialog') return {rows:[]};
+      if (op === 'unread') return 0;
+      return real(op, fields);
+    };
+    try {
+      $('tasks').click();
+      await poll();
+      const list = $('jobRows'), first = list.querySelector('.taskRow');
+      await poll();
+      if (!first || first !== list.querySelector('.taskRow')) throw Error('静态记录被重建');
+      $('tools').close();
+      // 旧审批的迟到回执不能关闭下一张审批单。
+      let finish, submits=0;
+      const fixture=api;
+      api=(op,fields)=>{
+        if(op!=='approve')return fixture(op,fields);
+        submits++;
+        return new Promise(resolve=>{finish=resolve});
+      };
+      const approval=id=>({id,done:true,approval:{id,title:id,detail:'离线'}});
+      active=approval('first');
+      await poll();
+      $('allow').click();
+      $('allow').click();
+      if(submits!==1)throw Error('重复提交审批');
+      active=approval('second');
+      await poll();
+      finish({});
+      await Promise.resolve();
+      if(!$('approval').open || approvalKey!=='second')throw Error('迟到回执关闭了新审批');
+      active=null;
+      await poll();
+      api=fixture;
+      const initial = document.querySelectorAll('*').length;
+      for (let i=0;i<count;i++) {
+        openPanel('one');
+        if (i%10===0) {
+          active = {id:'running',rev:i+1,done:true,approval:{id:'a'+i,title:'模拟审批',detail:'离线'}};
+          await poll();
+          if (!$('approval').open) throw Error('审批未显示');
+          $('later').click();
+          await poll();
+          if ($('approval').open || deferred.size!==1) throw Error('有效的暂缓审批丢失');
+          active = null;
+        }
+        await poll();
+        windows.get('one').close();
+        peak = Math.max(peak, deferred.size);
+        if (windows.size !== 1 || document.querySelectorAll('.panel').length !== 1 ||
+            $('tasks').textContent === '连接中断') throw Error('窗口或轮询异常 '+i);
+        if (i%50===0) await new Promise(requestAnimationFrame);
+      }
+      return {peak, pending:deferred.size, growth:document.querySelectorAll('*').length-initial};
+    } finally { api=real;window.stress=false }
+  },cycles);
+  console.error('P12: 加速轮询',cycles,'耗时毫秒',Date.now()-started,result);
+  assert.equal(result.pending,0,'已结束的审批仍在稍后处理集合中');
+  assert.ok(result.growth <= 2,'节点数量异常增长');
+}
+
+async function run() {
+  const browser = await chromium.launch({headless:true,channel:process.env.ORCHESTRA_BROWSER ||
+    (process.platform === 'win32' ? 'msedge' : 'chromium')});
+  try {
+    const page = await browser.newPage({viewport:{width:1100,height:760}});
+    const errors = [];
+    let polls = 0;
+    page.setDefaultTimeout(9000);
+    page.on('pageerror',e => errors.push(e.message));
+    page.on('response',r => {
+      if (!r.ok() && !(r.status()===400 && r.request().postDataJSON()?.stamp==='过期版本')) errors.push(r.status()+' '+new URL(r.url()).pathname);
+      if (r.request().method()==='POST' && r.request().postDataJSON().op==='jobs') polls++;
+    });
+    await page.route('**/*', dispatch);
+    await interactions(page);
+    await page.waitForFunction(() => {window.stress=true;return !polling});
+    await soak(page);
+    if (seconds) {
+      const before = polls;
+      const start = Date.now();
+      let loops=0;
+      while(Date.now()-start < seconds*1000) {
+        await page.evaluate(() => {
+          openPanel('one');
+          $('tasks').click();
+        });
+        await page.waitForTimeout(Math.min(1500, Math.max(0,seconds*1000-(Date.now()-start))));
+        await page.evaluate(() => {
+          if ($('tasks').textContent==='连接中断' || !document.querySelector('#jobRows .taskRow')) throw Error('持续运行期间任务列表异常');
+          $('tools').close();
+          windows.get('one').close()
+        });
+        loops++;
+      }
+      console.error('P12: 实际运行秒数',(Date.now()-start)/1000,'后台轮询次数',polls-before,'交互轮数',loops);
+      assert.ok(polls-before >= Math.floor(seconds/2));
+      assert.equal(await page.evaluate(() => jobs.length===1 && windows.size===1 && !$('approval').open),true);
+    }
+    assert.deepEqual(errors,[]);
+  } finally { await browser.close() }
+}
+run().catch(e => { console.error(e);process.exitCode=1 }).finally(()=>{pipe.close();process.stdin.unref()});

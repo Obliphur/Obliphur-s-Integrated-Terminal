@@ -10,7 +10,13 @@ RULES = {
 
 
 def prompt(ctx):
-    return (RULES[ctx["policy"]] +
+    dispatch = ""
+    if "dispatch_parallel" in ctx["tools"]:
+        dispatch = ("\n当要求多名员工分别执行并回报时，用一次 dispatch_parallel，items 为 2 至 6 项的数组。"
+                    "每项填 target（连接中的房间名）和 message（该员工的完整指令）。"
+                    "不要只发给一人，单次 send_message 会直接以该接收方的结果结束。"
+                    "收到汇总后按房间逐一列出各自结果。人数不足或缺少权限时明确说明，不能代答。")
+    return (RULES[ctx["policy"]] + dispatch +
             '\n只返回一个 JSON 对象。无话可说用 {"silent":true}，成果用 {"result":"内容"}，'
             '请求确认用 {"confirm":"问题和选项"}，直接回答用 {"reply":"内容"}。'
             '\n可以选择调用工具，格式为 {"tool":"工具名","args":{...}}。可用工具和参数：' +
