@@ -1980,6 +1980,10 @@ class RoomPage(WebHostBase):
             toast.warn('保存前布局不一致，已取消添置')
         else:
             diff = changes(old, candidate)
+            finishes = [name for field, name in (('floor_tone', '地面材质'), ('colors', '配色'))
+                        if old['layout'].get(field) != candidate['layout'].get(field)]
+            if finishes:
+                diff['装饰'] = finishes
             if wardrobe and candidate['wardrobe'] != old['wardrobe']:
                 diff['库存变动'] = ['衣柜']
             view = dict(id=os.urandom(12).hex(), local=local, note=note, changes=diff,
@@ -2047,7 +2051,9 @@ class RoomPage(WebHostBase):
                 if original:
                     from comm.room_renovation import changes
                     user_text += '\n原布局和变更：' + json.dumps([original['layout'], changes(original, room)], ensure_ascii=False)
-                    user_text += '\n检查坐面是否遮住腿顶、琴凳长边是否平行键盘、走道与新增物的朝向。'
+                    user_text += '\n检查实际存在的座面与椅腿、走道和新增物朝向。四时段氛围按文字验收，截图仅显示一个时段。'
+                    if any('琴凳' in item['label'] for item in room['layout']['items']):
+                        user_text += '检查琴凳长边是否平行键盘。'
                     if locked:
                         sys_prompt += '本次仅验收新增物，不评价原房间缺陷，不返回修正布局，不允许重排。'
                     if before_png:

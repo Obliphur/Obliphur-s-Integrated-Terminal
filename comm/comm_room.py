@@ -541,46 +541,54 @@ def _layout_item_id(token: str) -> str:
     return f"fac_{clean or 'item'}"
 
 
-def _relax_floor_items(items: list[dict], iterations: int = 14):
-    """对非贴墙家具执行轻量排斥松弛，避免旧房间或 AI 建房出现家具重叠。"""
-    floor = [it for it in items if it.get("wall") not in ("north", "south", "east", "west") or it.get("kind") not in ("window", "door", "board", "wall")]
-    # 仅移动非窗/非门/非墙挂物件，保留四面墙上的建筑开口不动
-    movable = [it for it in floor if it.get("kind") not in ("window", "door", "board")]
+def _relax_floor_items(items: list[dict], iterations: int = 14, *, explicit=False):
+    """自动推导的布局预留间隙；显式布局仅修正越界和实际相交的占地。"""
+    from .room_space import blocks_floor
+    movable = [it for it in items if blocks_floor(it)]
+
+    def fit(it):
+        # 中心点保留三位小数；半宽向上取整，避免保存时再次越界。
+        for axis, size in (("x", "w"), ("y", "h")):
+            half = (round(it[size] * 1000) + 1) // 2 / 1000
+            it[axis] = _clamp(it[axis], half, 1 - half)
+
+    if explicit:
+        for it in movable:
+            fit(it)
     if len(movable) < 2:
         return
-    pad = 0.03
+    pad = 0. if explicit else 0.03
     for _ in range(iterations):
         moved = False
         for i in range(len(movable)):
             a = movable[i]
             for j in range(i + 1, len(movable)):
                 b = movable[j]
-                if a.get("kind") == "wall" and b.get("kind") == "wall":
-                    continue
                 dx = a["x"] - b["x"]
                 dy = a["y"] - b["y"]
                 need_x = (a["w"] + b["w"]) * 0.5 + pad
                 need_y = (a["h"] + b["h"]) * 0.5 + pad
                 ov_x = need_x - abs(dx)
                 ov_y = need_y - abs(dy)
-                if ov_x <= 0 or ov_y <= 0:
+                if min(ov_x, ov_y) <= 1e-8:
                     continue
                 moved = True
-                if ov_x < ov_y:
-                    sgn = 1.0 if dx >= 0 else -1.0
-                    shift = ov_x * 0.5
-                    if a.get("wall") not in ("west", "east"):
-                        a["x"] += sgn * shift
-                    if b.get("wall") not in ("west", "east"):
-                        b["x"] -= sgn * shift
-                else:
-                    sgn = 1.0 if dy >= 0 else -1.0
-                    shift = ov_y * 0.5
-                    if a.get("wall") not in ("north", "south"):
-                        a["y"] += sgn * shift
-                    if b.get("wall") not in ("north", "south"):
-                        b["y"] -= sgn * shift
+                # 同墙家具沿墙分开；只有一件能移动时由它承担全部位移。
+                axes = [(ov_x, "x", dx, ("west", "east")), (ov_y, "y", dy, ("north", "south"))]
+                for overlap, axis, delta, walls in sorted(axes, key=lambda entry: entry[0]):
+                    move_a, move_b = a.get("wall") not in walls, b.get("wall") not in walls
+                    if not (move_a or move_b):
+                        continue
+                    shift = (overlap + .001) * (1 if delta >= 0 else -1) / (move_a + move_b)
+                    if move_a:
+                        a[axis] += shift
+                    if move_b:
+                        b[axis] -= shift
+                    break
         for it in movable:
+            if explicit:
+                fit(it)
+                continue
             if it.get("wall") == "north":
                 it["x"] = _clamp(it["x"], 0.14, 0.88)
                 it["y"] = _clamp(it["y"], 0.08, 0.16)
@@ -860,7 +868,7 @@ def normalize_layout(raw_layout, room: dict, *, persisted=False) -> dict:
             seen_tokens.add(tok)
     # 只在创建或装修时排布；已落盘的坐标再松弛会使每次重载的镜头漂移。
     if not persisted:
-        _relax_floor_items(clean_items)
+        _relax_floor_items(clean_items, explicit=True)
     for it in clean_items:
         it["x"] = round(float(it["x"]), 3)
         it["y"] = round(float(it["y"]), 3)
@@ -4729,6 +4737,7 @@ def build_room_review_prompt(theme: str, desc: str, room: dict, *, is_renovate: 
         "theme": theme,
         "user_request": desc.strip() or "按主题自由发挥，布置舒适有序。",
         "ambience": room.get("ambience") or "",
+        "ambience_by_phase": room.get("ambience_by_phase") or {},
         "facilities": facs,
         "current_layout": room.get("layout") or {},
     }

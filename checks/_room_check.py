@@ -881,6 +881,21 @@ def check_room_renovation():
         s = RoomStore(tmp)
         rid = s.current_room_id()
         old = deepcopy(s.current_room())
+        # 整屋只换材质时，桌椅的合法小间隙与北墙床头不应被自动排布挪动。
+        from comm.comm_room import normalize_layout, build_room_review_prompt
+        layout = dict(floor_tone='linen', colors={'wall': '#B7CDB9'},
+                      items=[dict(token=i['token']) for i in old['layout']['items']])
+        raw = dict(ascii_map=old['ascii_map'], facilities=old['facilities'], layout=layout)
+        changed = parse_generated_room(json.dumps(raw), room_id=rid, previous=old)
+        assert changed['layout']['items'] == old['layout']['items']
+        assert normalize_layout(layout, changed)['items'] == old['layout']['items']
+        assert changed['layout']['colors']['wall'] == '#B7CDB9'
+        assert 'ambience_by_phase' in build_room_review_prompt('阅读室', '换色', changed)[1]
+        # 同墙重叠要沿墙分开，且深家具半宽须参与边界计算。
+        from comm.comm_room import _relax_floor_items
+        pair = [dict(kind='bed', wall='north', x=.5, y=.16, w=.26, h=.371) for _ in range(2)]
+        _relax_floor_items(pair, explicit=True)
+        assert abs(pair[0]['x'] - pair[1]['x']) >= .26 and min(i['y'] for i in pair) >= .1855
         p = next(x for x in old['layout']['items'] if x['kind']=='piano')
         page = object.__new__(RoomPage)
         page.store, page.comm = s, MagicMock()
@@ -895,6 +910,8 @@ def check_room_renovation():
                 patch('pages.room_page.capture_room_preview', return_value=b'png') as shots, \
                 patch('pages.room_page.ai_assist.image_content', side_effect=lambda *a: ['png',a[-1]]):
             worker.side_effect = lambda target, **_: SimpleNamespace(start=target)
+            page._finish_renovate_room(changed, old, '')
+            assert page._renovation[2]['changes']['装饰'] == ['地面材质', '配色']
             page._renovate_room_async(rid, '加一个琴凳')
             assert shots.call_count == 2 and page.comm.chat_fn.call_count == 1
             assert page.comm.chat_fn.call_args.args[2][0]['content'][:2] == ['png','png']
@@ -1932,6 +1949,16 @@ for(const [posture,offset] of [['lean',6],['recline',0]]){
  RoomPixel.outfit('look','sit',Array(8).fill({width:96,height:112}));
  assert(!RoomPixel.resting(a));RoomPixel.clearOutfits();
 }
+// 深度计算调用次数区分重新绘制和缓存命中；换姿态、被面、遮挡和图集均应重绘。
+let renders=0;
+const renderDepth=(...args)=>{renders++;return furnitureDepth(...args)};
+const still=(delta={},boxes=[])=>RoomPixel.stillFrame({...asleep,pixelPose:{...pose,...delta}},boxes,project,ISO,renderDepth);
+still();still();assert.equal(renders,1);
+still({appearance:{layers,covered:true}});still({posture:'recline'});
+still({appearance:{layers:layers.slice(1)}});still({},[[0,1,0,1,0,24]]);
+assert.equal(renders,5);
+RoomPixel.loadRest(rest);still();assert.equal(renders,6);
+RoomPixel.clearOutfits();still();assert.equal(renders,7);
 const prevClips=clips,prevCount=count;
 for(const lift of ['','inhale'])assert.equal(RoomPixel.supported(asleep,[[0,1,0,1,0,24]],project,ISO,furnitureDepth,0,lift),'ok');
 assert.equal(clips-prevClips,2);assert.equal(count,prevCount);assert.equal(JSON.stringify(asleep),before);
