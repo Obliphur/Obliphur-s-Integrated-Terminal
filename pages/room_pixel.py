@@ -150,7 +150,11 @@ const RoomPixel = (() => {
     }
     cache.clear();
   }
-  let bodies=null,userBodies=null,restArt=null;
+  let bodies=null,userBodies=null,restArt=null,relaxArt=null;
+  function loadRelax(image){
+    if(image.naturalWidth!==768||image.naturalHeight!==2304)throw Error('斜靠图集尺寸异常');
+    relaxArt=image;
+  }
   function loadRest(image){
     if(image.naturalWidth!==768||image.naturalHeight!==1152)throw Error('卧姿图集尺寸异常');
     restArt=image;
@@ -163,18 +167,19 @@ const RoomPixel = (() => {
   function bodyArt(model,dir,look,pose){
     const col=bodyOrder.indexOf(dir),user=model==='user';
     if(col<0)return null;
-    const custom=pose!=='lie'&&look.artKey&&outfits.get(look.artKey+pose);
+    const supportedPose=['lie','lean','recline'].includes(pose);
+    const custom=!supportedPose&&look.artKey&&outfits.get(look.artKey+pose);
     if(!custom&&heads.get(model)?.has(dir))return null;
     const layers=look.layers?.slice().sort().join(' ');
     const row=user?(layers?userDaily.indexOf(layers):0):['claudia','charlotte','gemina'].indexOf(model);
     if(custom)return {image:custom[col],row:Math.max(0,row),sx:0,sy:0,user,custom:true};
-    const image=pose==='lie'?restArt:user?userBodies:bodies;
+    const image=supportedPose?(pose==='lie'?restArt:relaxArt):(user?userBodies:bodies);
     if(!image||row<0||look.missing||(!user&&layers!==undefined&&layers!==daily[row]))return null;
-    if(pose==='lie'){
-      // 床沿两条世界轴放置。个人形象、混搭或定制配装不能借用常服卧姿。
+    if(supportedPose){
+      // 家具沿两条世界轴放置。个人形象、混搭或定制配装不能借用常服姿势。
       const view=['se','sw','ne','nw'].indexOf(dir);
       if(view<0||!layers||look.artKey&&(outfits.has(look.artKey+'stand')||outfits.has(look.artKey+'sit')))return null;
-      return {image,row,sx:view*192,sy:(row+(user?3:0))*192,user};
+      return {image,row,sx:view*192,sy:(row+(user?3:0)+(pose==='lean'?6:0))*192,user};
     }
     return {image,row,sx:col*96,sy:(row+(pose==='sit'?3:0))*112,user};
   }
@@ -627,8 +632,8 @@ const RoomPixel = (() => {
   // 支撑姿势独立落格。逐段投影四肢和躯干，保留局部深度，不缩放站姿图。
   function resting(actor){
     const p=actor.pixelPose;
-    if(p.posture!=='lie'||p.contacts.props.length||actor.bound||actor.hand_links?.length)return null;
-    return bodyArt(actor.pixelModel,actor.pixelDir,p.appearance||{},'lie');
+    if(!['lie','lean','recline'].includes(p.posture)||p.contacts.props.length||actor.bound||actor.hand_links?.length)return null;
+    return bodyArt(actor.pixelModel,actor.pixelDir,p.appearance||{},p.posture);
   }
   function supported(actor,boxes,iso,projection,depth,leaf=0,lift=''){
     const pose=actor.pixelPose, model=actor.pixelModel, dark='#342638';
@@ -670,7 +675,8 @@ const RoomPixel = (() => {
       // 以承重面为原点。每列沿头胸、膝足之间的实际投影插值，头枕高度来自接触点。
       const foot=blend(pts.left_ankle,pts.right_ankle,.5);
       const sign=Math.sign(foot[0]-head[0]);
-      const ox=hip[0]-o+sign*2,oy=hip[1]-o+Math.sign(foot[1]-head[1]);
+      const lying=pose.posture==='lie',lean=pose.posture==='lean';
+      const ox=hip[0]-o+(lying?sign*2:0),oy=hip[1]-o+(lying?Math.sign(foot[1]-head[1]):0);
       const slope=projection.hw/projection.hh;
       ctx.imageSmoothingEnabled=false;
       if(boxes.length){
@@ -679,10 +685,30 @@ const RoomPixel = (() => {
           const t=Math.max(0,Math.min(1,(u-head[0])/(foot[0]-head[0])));
           const axis=blend(head,foot,t),offset=axis[2]+(.5-axis[1])*slope;
           // 床头视角下发丝铺在枕面，不能沿屏幕向下无限延展到床头板前。
-          const limit=rear?head[2]+12+sign*(u-head[0]):Infinity;
+          const limit=lying&&rear?head[2]+12+sign*(u-head[0]):Infinity;
+          const along=(u-hip[0])*sign;
+          const leg=hip[2]+(foot[2]-hip[2])*Math.min(1,Math.max(0,along/(lean?23:46)));
           let start=0;
           for(let v=0;v<=size;v++){
-            const z=Math.min(offset+v*slope,limit);
+            let z=Math.min(offset+v*slope,limit);
+            if(!lying){
+              // 后仰时头部离开床面。背靠、扶手按肩胯深度裁切，腿部则沿脚踝方向延展。
+              const upper=Math.min(1,Math.max(0,(hip[1]-v-4)/38));
+              const torso=hip[2]+(head[2]-hip[2])*upper;
+              z=(along>6&&v>=hip[1]-(rear?32:8)?leg:torso)+(upper*5+5);
+              if(lean&&!rear&&v>=hip[1]-10){
+                // 小腿跨过座缘，两只鞋在同一前向平面，外侧脚不能被坐垫截断。
+                const edge=2*foot[2]-hip[2]-along+4;
+                z=Math.max(z,Math.min(edge,hip[2]+(v-hip[1]+10)*2.5));
+              }
+              if(lean){
+                // 靠背内沿是一个竖直面。同一深度画整排发丝会在反面穿出靠背。
+                z=rear?Math.min(z,hip[2]+along+18):Math.max(z,hip[2]-along-18);
+              }else{
+                // 落在被面上的发尾与裤脚不能沿用抬高的头部深度。
+                z=Math.max(z,hip[2]+(v-hip[1])*slope);
+              }
+            }
             if(v===size||env[v*size+u]>z+2){
               if(v>start)ctx.rect(u,start,1,v-start);
               start=v+1;
@@ -951,6 +977,6 @@ const RoomPixel = (() => {
     const warm=Math.min(30,(time==='dusk'?18:time==='dawn'?9:0)+boost);
     return 'brightness('+Math.min(118,value+boost)+'%) sepia('+warm+'%)';
   }
-  return {directions,frame,direction,play,travel,bend,seatedGrip,supported,resting,lighting,install,resetHeads,loadArt,loadBodies,loadRest,outfit,clearOutfits,stats:()=>({hits,misses,size:cache.size})};
+  return {directions,frame,direction,play,travel,bend,seatedGrip,supported,resting,lighting,install,resetHeads,loadArt,loadBodies,loadRest,loadRelax,outfit,clearOutfits,stats:()=>({hits,misses,size:cache.size})};
 })();
 """

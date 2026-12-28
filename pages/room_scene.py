@@ -1673,6 +1673,7 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
         if(pose.posture!=='stand'&&pose.contacts?.points){
           const joints=Object.values(pose.contacts.points).map(([x,y,z])=>iso(x,y,z*ISO.pixelsPerMetre));
           if(pose.posture==='lie')return [p[0]-80,p[1]-63,p[0]+80,p[1]+55];
+          if(pose.posture==='lean'||pose.posture==='recline')return [p[0]-72,p[1]-96,p[0]+72,p[1]+42];
           const xs=joints.map(t=>t[0]),ys=joints.map(t=>t[1]);
           return [Math.min(p[0],...xs)-18,Math.min(p[1],...ys)-23,
             Math.max(p[0],...xs)+18,Math.max(p[1],...ys)+6];

@@ -1884,6 +1884,19 @@ for(const kind of ['stand','sit']){
 RoomPixel.install('claudia',['se','sw','ne','nw'],Array(4).fill({width:52,height:41}));
 assert(!RoomPixel.resting(asleep));RoomPixel.resetHeads('claudia');
 const project=(x,y,z)=>[410+(x-y)*320,164+(x+y)*168-z];
+const relax={naturalWidth:768,naturalHeight:2304};
+assert.throws(()=>RoomPixel.loadRelax(rest));RoomPixel.loadRelax(relax);
+for(const [posture,offset] of [['lean',6],['recline',0]]){
+ const a={...asleep,pixelPose:{...pose,posture}};
+ for(const [j,dir] of ['se','sw','ne','nw'].entries()){
+  const tile=RoomPixel.resting({...a,pixelDir:dir});
+  assert.equal(tile.image,relax);assert.equal(tile.sx,j*192);assert.equal(tile.sy,offset*192);
+ }
+ assert(!RoomPixel.resting({...a,bound:true}));
+ assert(!RoomPixel.resting({...a,pixelPose:{...a.pixelPose,contacts:{...pose.contacts,props:[{kind:'book',hands:['left']}]}}}));
+ RoomPixel.outfit('look','sit',Array(8).fill({width:96,height:112}));
+ assert(!RoomPixel.resting(a));RoomPixel.clearOutfits();
+}
 const prevClips=clips,prevCount=count;
 for(const lift of ['','inhale'])assert.equal(RoomPixel.supported(asleep,[[0,1,0,1,0,24]],project,ISO,furnitureDepth,0,lift),'ok');
 assert.equal(clips-prevClips,2);assert.equal(count,prevCount);assert.equal(JSON.stringify(asleep),before);
@@ -4962,7 +4975,8 @@ def main():
                 _rbase = _rurl.split("/?", 1)[0]
                 for apath, ctype in (("/assets/room_scene.css", "text/css"), ("/assets/room_scene.js", "application/javascript"),
                                      ("/assets/room_art.png", "image/png"), ("/assets/room_bodies.png", "image/png"),
-                                     ("/assets/room_user.png", "image/png"), ("/assets/room_rest.png", "image/png")):
+                                     ("/assets/room_user.png", "image/png"), ("/assets/room_rest.png", "image/png"),
+                                     ("/assets/room_relax.png", "image/png")):
                     with _urlr2.urlopen(f"{_rbase}{apath}?token={_urlp2.quote(_rsrv.token)}", timeout=10) as resp:
                         assert resp.status == 200 and ctype in (resp.headers.get("Content-Type") or "")
                         resource = resp.read()
@@ -4970,7 +4984,8 @@ def main():
                         if ctype=='image/png':
                             import struct
                             assert resource.startswith(b'\x89PNG\r\n\x1a\n')
-                            size = {'/assets/room_art.png':(416,139),'/assets/room_rest.png':(768,1152)}.get(apath,(768,672))
+                            size = {'/assets/room_art.png':(416,139),'/assets/room_rest.png':(768,1152),
+                                    '/assets/room_relax.png':(768,2304)}.get(apath,(768,672))
                             assert struct.unpack('>II',resource[16:24])==size
                     try:
                         _urlr2.urlopen(f"{_rbase}{apath}", timeout=5)

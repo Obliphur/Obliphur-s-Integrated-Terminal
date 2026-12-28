@@ -136,7 +136,7 @@ OUTFIT_JS = 'const OutfitArt=(()=>{const order='+json.dumps(ORDER)+';' + r"""
     for(const [actor_id,p] of Object.entries(st.world?.actors||{})){
       const key=p.appearance?.artKey;if(!key)continue;
       // 直接在床上进入房间时，也要识别只为坐姿保存过个人图的配装。
-      const poses=p.posture==='lie'?['stand','sit']:[p.posture==='sit'?'sit':'stand'];
+      const poses=['lie','recline','lean'].includes(p.posture)?['stand','sit']:[p.posture==='sit'?'sit':'stand'];
       for(const pose of poses){
         const id=key+pose;
         if(loaded.has(id)||pending.has(id))continue;
