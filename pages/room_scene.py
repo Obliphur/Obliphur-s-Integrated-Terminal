@@ -1503,6 +1503,169 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
     return total && hidden ? (path || 'M0 0Z') : '';
   }
 
+  // 只比较前后两次真实物品落点。没有唯一物品 ID、同名但不同物、跨房和换镜头不补动画。
+  function itemSnapshot(state){
+    const items=new Map();
+    for(const row of state.scene_objects||[])items.set(row.id,row);
+    for(const item of state.dropped_clothing||[]){
+      if(item.object_type&&item.object_type!=='clothing'&&item.anchor)
+        items.set(item.id,{id:item.id,kind:item.object_type,anchor:item.anchor});
+    }
+    return {items,revision:state.wardrobe?.revision,layout:JSON.stringify(state.layout)};
+  }
+  function exchanges(before,after){
+    if(!before||before.layout!==after.layout||!(after.revision>before.revision))return [];
+    const moves=[];
+    for(const [id,to] of after.items){
+      const from=before.items.get(id);
+      if(!from||from.kind!==to.kind||(!from.actor&&!to.actor))continue;
+      if(from.actor===to.actor&&!!from.hands.length===!!to.hands.length)continue;
+      moves.push([from,to]);
+    }
+    // 同一角色一帧里有多次取放时，直接画最终状态，避免复制另一只手的物品。
+    const busy=new Set(),multiple=new Set();
+    for(const pair of moves)for(const id of new Set(pair.map(row=>row.actor).filter(Boolean))){
+      if(busy.has(id))multiple.add(id);
+      busy.add(id);
+    }
+    return moves.filter(pair=>!pair.some(row=>multiple.has(row.actor)));
+  }
+  function animateExchange(svg,state,prevActors,from,to){
+    const nodes=new Map(Array.from(svg.querySelectorAll('g.rs-actor[data-actor-id]'),n=>[n.getAttribute('data-actor-id'),n]));
+    const participants=new Set([from.actor,to.actor].filter(Boolean));
+    const group=[];
+    for(const aid of participants){
+      const node=nodes.get(aid),pose=node?.poseState,last=prevActors.get(aid)?.pose;
+      if(!pose||!last||node.finishPose||pose.posture!==last.posture||pose.dir!==last.dir||
+         !['stand','sit'].includes(pose.posture)||pose.costume!==last.costume||
+         Math.hypot(pose.x-last.x,pose.y-last.y)>.025)return;
+      group.push(node);
+    }
+    const boxes=group[0].poseState.boxes;
+    function endpoint(row,source){
+      if(row.actor){
+        const node=nodes.get(row.actor),p=node.poseState;
+        const pose=source?prevActors.get(row.actor).pose:p;
+        const [u,v]=iso(p.x,p.y,p.z*ISO.pixelsPerMetre);
+        const z=(p.x+p.y)*ISO.hw;
+        if(!row.hands.length)return {x:u,y:v-(p.posture==='sit'?9:42),z,stored:true};
+        const prop=pose.props.find(a=>a.kind===row.kind&&a.hands.join()===row.hands.join());
+        if(!prop)return;
+        if(p.posture==='stand'){
+          const f=RoomPixel.frame(p.dir,'idle',0,p.model,p.look),grip=RoomPixel.gripPoint(f,prop);
+          if(grip)return {x:u-48+grip[0],y:v-111+grip[1],z,node,prop};
+        }else{
+          const first=p.palms[row.hands[0]],other=p.palms[row.hands[1]];
+          const grip=pose.grips.get(prop)||(other?first.map((v,i)=>(v+other[i])/2):first);
+          if(grip)return {x:u-48+grip[0],y:v-111+grip[1],z,node,prop};
+        }
+        return;
+      }
+      if(row.anchor){
+        const a=row.anchor,[x,y]=iso(a.x,a.y,a.z);
+        return {x,y:y+4,z:(a.x+a.y)*ISO.hw,placed:true};
+      }
+      const item=state.layout.items.find(it=>it.id===row.fixture);if(!item)return;
+      const [a,b]=localFrame(item.sourceItem||item,state.quarter||0).view(.5,1);
+      const [x,y]=iso(a,b,{wardrobe:46,bookshelf:43,cabinet:30,desk:25}[item.kind]||26);
+      return {x,y,z:(a+b)*ISO.hw,stored:true};
+    }
+    const a=endpoint(from,true),b=endpoint(to,false);
+    if(!a||!b||(!a.prop&&!b.prop)||Math.hypot(b.x-a.x,b.y-a.y)>114||Math.abs(b.z-a.z)>114)return;
+    const prop=b.prop||a.prop;
+    const ox=Math.round((a.x+b.x)/2)-92,oy=Math.round((a.y+b.y)/2)-100;
+    const canvas=document.createElement('canvas');canvas.width=canvas.height=184;
+    const ctx=canvas.getContext('2d');ctx.imageSmoothingEnabled=false;
+    const env=furnitureDepth(boxes,ox-ISO.ox,oy-ISO.oy,184,184,1);
+    const layer=el('image',{class:'rs-exchange',x:ox,y:oy,width:184,height:184,
+      style:'image-rendering:pixelated','pointer-events':'none'},svg);
+    svg.insertBefore(layer,svg.querySelector('.rs-actor-labels'));
+    const restore=[];
+    // 站姿从脚底微微前倾，不移动脚点。另一手照常持物，交接物只画一份。
+    for(const end of [a,b]){
+      if(!end.node)continue;
+      const sprite=end.node.querySelector('.rs-pixel,.rs-supported');
+      const bare=sprite.cloneNode(false);bare.classList.remove('rs-pixel','rs-supported');
+      if(end===b||end.node.poseState.posture==='stand')
+        bare.setAttribute('href',end.node.withoutProp(end.prop));
+      const holder=el('g',{'clip-path':sprite.getAttribute('clip-path')});
+      bare.removeAttribute('clip-path');holder.appendChild(bare);sprite.after(holder);end.bare=bare;
+      sprite.style.visibility='hidden';restore.push(()=>{holder.remove();sprite.style.visibility=''});
+    }
+    if(b.placed){
+      const drop=Array.from(svg.querySelectorAll('.rs-dropped')).find(n=>n.itemId===to.id);
+      if(drop){drop.style.visibility='hidden';restore.push(()=>drop.style.visibility='');}
+    }
+    layer.style.filter=group[0].querySelector('.rs-pixel,.rs-supported').style.filter;
+    const start=performance.now(),duration=group.length===2?400:320;
+    // 后脑、长发和衣摆位于远手前面，活动物品只在越出轮廓后显露。
+    const masks=[];
+    for(const end of [a,b]){
+      const p=end.node?.poseState;if(!p||p.posture!=='stand'||!p.dir.startsWith('n'))continue;
+      const [u,v]=iso(p.x,p.y,p.z*ISO.pixelsPerMetre);
+      masks.push([end,RoomPixel.frame(p.dir,'idle',0,p.model,p.look).canvas,Math.round(u-ox),Math.round(v-oy)]);
+    }
+    let raf,last=-1;
+    function finish(){
+      cancelAnimationFrame(raf);layer.remove();for(const f of restore)f();
+      for(const node of group)node.finishPose=null;
+    }
+    for(const node of group)node.finishPose=finish;
+    function paint(now){
+      if(!layer.isConnected||now-start>=duration){finish();return;}
+      const k=Math.max(0,Math.floor((now-start)*8/duration));
+      if(last!==k){
+        last=k;
+        const phase=k/7;
+        const t=group.length===2?phase:a.node?Math.min(1,phase*1.4):Math.max(0,(phase-2/7)*1.4);
+        const w=t*t*(3-2*t),h=Math.sin(Math.PI*t);
+        const x=Math.round(a.x+(b.x-a.x)*w-ox),y=Math.round(a.y+(b.y-a.y)*w-oy-8*h);
+        ctx.clearRect(0,0,184,184);
+        for(const end of [a,b]){
+          if(!end.node)continue;
+          const p=end.node.poseState,base=iso(p.x,p.y,p.z*ISO.pixelsPerMetre);
+          const joining=end===a?1-t:t;
+          const use=group.length===2?Math.min(1,Math.max(0,(joining-.12)*3)):
+            Math.min(1,3.5*(end===a?1-phase:phase));
+          if(!use){end.matrix=[1,0,0,1,0,0];end.bare.removeAttribute('transform');continue;}
+          // 原画背向远手伸出发梢，前臂仍须从袖子而非物品中心出发。
+          const offset=p.posture==='sit'?end.x-base[0]:Math.max(-13,Math.min(13,end.x-base[0]));
+          const pt=[Math.round(base[0]+offset-ox),Math.round(end.y-oy)-3];
+          const bend=p.posture==='stand'?Math.min(1,Math.max(0,(Math.hypot(x-pt[0],y-pt[1])-28)/32))*use:0;
+          const lean=Math.sign(x-pt[0])*bend*.24,lower=Math.max(0,Math.min(.22,(y-pt[1])/100))*bend;
+          end.matrix=[1,0,-lean,1-lower,0,0];
+          end.bare.setAttribute('transform','matrix('+end.matrix.join(' ')+')');
+          const rise=base[1]-oy-pt[1];pt[0]+=Math.round(lean*rise);pt[1]+=Math.round(lower*rise);
+          for(const d of end.prop.hands.length===2?[-1,1]:[0]){
+            const start=d?[p.posture==='sit'?pt[0]+d*7:Math.round(base[0]-ox+lean*rise)+d*12,pt[1]+3]:pt;
+            const dx=x+d*8-start[0],dy=y-start[1];
+            const reach=Math.min(use,52/Math.max(1,Math.hypot(dx,dy)));
+            RoomPixel.reachArm(ctx,start,[start[0]+Math.round(dx*reach),start[1]+Math.round(dy*reach)],p.model,p.look);
+          }
+        }
+        if(!(t===0&&a.stored||t===1&&b.stored))RoomPixel.propAt(ctx,prop,[x,y]);
+        ctx.globalCompositeOperation='destination-out';
+        for(const [end,image,u,v] of masks){
+          ctx.save();ctx.translate(u,v);ctx.transform(...end.matrix);ctx.drawImage(image,-48,-111);ctx.restore();
+        }
+        ctx.globalCompositeOperation='source-over';
+        const pixels=ctx.getImageData(0,0,184,184);
+        const vx=b.x-a.x,vy=b.y-a.y,len=Math.max(1,vx*vx+vy*vy);
+        for(let i=0;i<env.length;i++)if(pixels.data[i*4+3]){
+          const f=Math.min(1,Math.max(0,((ox+i%184-a.x)*vx+(oy+Math.floor(i/184)-a.y)*vy)/len));
+          const z=a.z+(b.z-a.z)*f+9;
+          // 桌面会遮住低于桌沿的手臂，但不能把已拿起的物品整个裁掉。
+          const nearProp=Math.abs(i%184-x)<=11&&Math.abs(Math.floor(i/184)-y+5)<=9;
+          const height=nearProp?Math.max(z,a.z+(b.z-a.z)*w+8):z;
+          if(env[i]>height)pixels.data[i*4+3]=0;
+        }
+        ctx.putImageData(pixels,0,0);layer.setAttribute('href',canvas.toDataURL());
+      }
+      raf=requestAnimationFrame(paint);
+    }
+    paint(start);
+  }
+
   // 只有同一角色在相邻落点间确实站坐切换才补帧。最终场景和交互仍由事务回执决定。
   function seatChange(node,previous){
     const next=node.poseState, old=previous.pose;
@@ -1580,6 +1743,7 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
         const pt = dropPos.get(item) || { x: 0.5, y: 0.56 };
         const p = item.anchor ? proj(item.anchor.x,item.anchor.y,item.anchor.z) : proj(pt.x,pt.y,4);
         const cg = el("g", { class: "rs-dropped", style: `transform: translate(${p[0].toFixed(1)}px, ${p[1].toFixed(1)}px)` }, dg);
+        cg.itemId=item.id;
         if(mode!=="plan"&&item.anchor){
           const z=furnitureDepth(depthBoxes,p[0]-ISO.ox-14,p[1]-ISO.oy-16,28,28,1);
           const limit=(item.anchor.x+item.anchor.y)*ISO.hw+2;
@@ -1758,8 +1922,21 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
         const pose=a.pixelPose,look=pose.appearance||{},props=pose.contacts?.props||[];
         ag.poseState={x:a.anchor.x,y:a.anchor.y,z:pose.anchor[2],posture:pose.posture,dir:a.pixelDir,
           slot:pose.location?.furniture_id,model:a.pixelModel,look,props,boxes:depthBoxes,
-          grip:RoomPixel.seatedGrip(a,iso,ISO),
+          palms:{},grips:new Map(props.map(prop=>[prop,RoomPixel.seatedGrip(a,iso,ISO,prop)])),
+          grip:RoomPixel.seatedGrip(a,iso,ISO,props[0],true),
+          costume:JSON.stringify([a.pixelModel,look.artKey,look.layers,look.missing]),
           identity:JSON.stringify([a.pixelModel,look.artKey,look.layers,props])};
+        if(pose.posture==='sit')for(const side of ['left','right']){
+          const [x,y,z]=pose.contacts.points[side+'_palm'],[u,v]=iso(x,y,z*ISO.pixelsPerMetre);
+          ag.poseState.palms[side]=[48+u-sp[0],111+v-sp[1]];
+        }
+        ag.withoutProp=prop=>{
+          const rest=props.filter(item=>item!==prop);
+          if(pose.posture==='stand')return RoomPixel.withProps(
+            RoomPixel.frame(ag.poseState.dir,'idle',0,a.pixelModel,look),rest,a.pixelModel,look,prop);
+          const pixelPose={...pose,contacts:{...pose.contacts,props:rest}};
+          return RoomPixel.supported({...a,pixelPose},depthBoxes,iso,ISO,furnitureDepth);
+        };
       }
       let labelTopOffset = -58;
       if (a.pixelDir && a.pixelPose.posture!=="stand" && mode!=="plan"){
@@ -2161,7 +2338,7 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
           (state.cabinet.layers.middle || []).length,
           (state.cabinet.layers.bottom || []).length,
         ] : [],
-        state.dropped_clothing, state.local_lights,
+        state.dropped_clothing, state.local_lights, state.scene_objects,
       ]);
       if (container.dataset.rsSig === sig) return;
       container.dataset.rsSig = sig;
@@ -2192,6 +2369,11 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
         chip.lastChild.textContent = `${mode === "plan" ? "平面蓝图" : "等距剖面"} · ${LIGHT_NAMES[light] || "白昼"}${lm}`;
       }
 
+      const previousItems=svg.itemSnapshot;
+      svg.itemSnapshot=mode==='iso'&&state.scene_objects?itemSnapshot(state):null;
+      // 旧回执不能降低动画修订基线，否则同一次拿取会在下一帧重放。
+      if(svg.itemSnapshot&&previousItems&&container.dataset.rsRoom===state.room.id&&
+         svg.itemSnapshot.revision<previousItems.revision)svg.itemSnapshot=previousItems;
       const prevActors = new Map();
       svg.querySelectorAll("g.rs-actor[data-actor-id]").forEach(node => {
         prevActors.set(node.getAttribute("data-actor-id"), {transform:node.style.transform,
@@ -2238,6 +2420,10 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
             node.style.transform = newT;
           }
         });
+        if(svg.itemSnapshot&&!matchMedia('(prefers-reduced-motion: reduce)').matches){
+          for(const [from,to] of exchanges(previousItems,svg.itemSnapshot))
+            animateExchange(svg,state,prevActors,from,to);
+        }
       }
     },
   };

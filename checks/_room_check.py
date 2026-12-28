@@ -529,7 +529,15 @@ def check_room_p4():
         # 取消、拒绝和失效的赠送不产生记录；普通递交仍只是借用。
         book = create('book', '月亮', pages=42)
         twin = create('book', '月亮')
+        from pages.room_page import _scene_objects
+        from comm.room_world import snapshot as scene_snapshot
+        def scene_items():
+            rows = _scene_objects(s, rid, scene_snapshot(s, s.current_room()))
+            assert all(set(row) <= {'id','kind','actor','hands','fixture','slot'} for row in rows)
+            return {row['id']:row for row in rows}
+        assert not scene_items()[twin]['hands']
         assert act('take', book)['ok']
+        assert scene_items()[book]['hands'] and not scene_items()[twin]['hands']
         before = snapshot()
         assert act('gift', book, target_id=other)['code'] == 'CONSENT_REQUIRED'
         assert act('gift', book, target_id=other, confirm=lambda *_: False)['code'] == 'CONSENT_DECLINED'
@@ -537,6 +545,7 @@ def check_room_p4():
         reload()
         assert snapshot() == before
         assert act('give', book, target_id=other, confirm=lambda *_: True)['ok']
+        assert scene_items()[book]['actor'] == other and scene_items()[twin]['actor'] == me
         assert s.objects[book]['owner'] == me and not s.gift_records
         assert act('gift', book, other, target_id=me, confirm=lambda *_: True)['code'] == 'NOT_OWNER'
         assert act('give', book, other, target_id=me, confirm=lambda *_: True)['ok']
@@ -802,7 +811,12 @@ def check_furniture_extensions():
         drawer = args('desk', 'contain')
         book = add('book')
         assert act('put', book, **drawer)['ok']
-        assert act('close_slot', **drawer)['ok']
+        from pages.room_page import _scene_objects
+        from comm.room_world import snapshot as scene_snapshot
+        def shown():
+            return {x['id'] for x in _scene_objects(s,rid,scene_snapshot(s,s.current_room()))}
+        assert book in shown()
+        assert act('close_slot', **drawer)['ok'] and book not in shown()
         s = RoomStore(tmp)
         assert act('take', book)['code'] == 'CLOSED' and book not in str(view()['items'])
         assert act('open_slot', **drawer)['ok'] and act('take', book)['ok']
@@ -1529,6 +1543,16 @@ for(const dir of RoomPixel.directions){
    if(i===0||i===4)assert.equal(step.feet[i===0?0:1][1],111);
  }
  const before=JSON.stringify(f.palms);
+ const box={kind:'box',hands:['left','right']};
+ assert(RoomPixel.gripPoint(f,box).every(Number.isFinite));
+ assert(RoomPixel.withProps(f,[box],'claudia',dailyLook));
+ const props=[{kind:'bag',hands:['left']},{kind:'consumable',hands:['right']}];
+ const seat={pixelDir:dir,pixelModel:'claudia',pixelPose:{posture:'sit',anchor:[.2,.3,.45],
+   appearance:dailyLook,contacts:{props,points:{pelvis:[.2,.3,.5]}}}};
+ const [l,r]=props.map(prop=>RoomPixel.seatedGrip(seat,iso,ISO,prop));
+ assert.equal(Math.abs(l[0]-r[0]),14);
+ assert.equal(l[1],108+Math.round(-.05*ISO.pixelsPerMetre));
+ assert(RoomPixel.seatedGrip(seat,iso,ISO,props[0],true)[1]<l[1]);
  for(const t of [0,.15,.37,.64,.88,1]){
    assert(RoomPixel.bend(dir,'claudia',dailyLook,[],t));
  }
@@ -2714,6 +2738,22 @@ def check_room_camera():
     if not shutil.which('node'):
         return
     check_iso_cutaway(layout)
+    exchange = SCENE_JS[SCENE_JS.index('  function itemSnapshot'):SCENE_JS.index('  function animateExchange')]
+    subprocess.run(['node'], check=True, input=(exchange + r'''
+const assert=require('node:assert/strict');
+const hand={id:'a',actor:'u',hands:['left'],kind:'book'},other={...hand,actor:'n'};
+const bag={...hand,hands:[]},table={id:'a',object_type:'book',anchor:{x:.5,y:.5,z:20}};
+const snap=(scene_objects,revision=1,dropped_clothing=[],layout={})=>
+ itemSnapshot({scene_objects,wardrobe:{revision},layout,dropped_clothing});
+const start=snap([hand]);
+for(const dest of [snap([other],2),snap([bag],2),snap([],2,[table])]){
+ assert.equal(exchanges(start,dest).length,1);
+ assert.equal(exchanges(dest,start).length,0);
+}
+for(const dest of [snap([other]),snap([other],2,[],{changed:true}),snap([{...other,id:'twin'}],2),
+                   snap([{...other,kind:'bag'}],2),snap([hand],3)])assert.deepEqual(exchanges(start,dest),[]);
+assert.deepEqual(exchanges(snap([bag,{...bag,id:'b'}]),snap([hand,{...hand,id:'b',hands:['right']}],2)),[]);
+''').encode())
     script = _ROOM_HTML.split('<script>')[1].split('</script>')[0]
     subprocess.run(['node','--check'], input=(SCENE_JS+'\n'+script).encode(), check=True)
     meter = script[script.index("const roomMeter="):script.index("function drawRoomScene(")]

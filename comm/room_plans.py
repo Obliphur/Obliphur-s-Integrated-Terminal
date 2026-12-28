@@ -645,7 +645,7 @@ class LocalPlans:
                 if r and not reading_light(s,t.room):
                     return 'done'
                 self._action(t,'take',item_id=t.book)
-                t.fid,t.phase,t.retries = t.seat,'walk',0
+                t.fid,t.phase,t.retries,t.wait = t.seat,'walk',0,.36
                 self._route(t,scene)
                 return 'refresh'
             if t.life and t.life.kind=='tidy':

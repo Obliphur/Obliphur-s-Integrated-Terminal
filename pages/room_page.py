@@ -48,6 +48,24 @@ from .room_preview import capture_room_preview
 from .webview2_host import WebHostBase
 
 
+def _scene_objects(store, rid, world):
+    """只给桌面画面提供同室物品的交接端点，不发送容器内容、书名或所有者。"""
+    from comm.room_objects import _settings
+    endpoints = []
+    for key, obj in store.objects.items():
+        loc = obj['location']
+        state, aid = loc['state'], loc.get('holder')
+        if state in ('in_hand', 'carried') and aid in world['actors']:
+            endpoints.append(dict(id=key, kind=obj['template'], actor=aid, hands=loc.get('hands', [])))
+        elif state == 'contained' and loc.get('room_id') == rid:
+            fid, sid = loc.get('furniture_id'), loc.get('slot_id')
+            item = world['furniture'].get(fid)
+            if (item and sid in item['slots'] and item['slots'][sid]['type'] == 'contain'
+                    and _settings(store, rid, fid, sid).get('open', True)):
+                endpoints.append(dict(id=key, kind=obj['template'], fixture=fid, slot=sid))
+    return endpoints
+
+
 def _listen_turn(actor, target):
     """相对身体最多转一个八向格；镜头旋转不改变转头方向或接触点。"""
     x,y = actor['anchor'][:2]
@@ -723,6 +741,7 @@ class RoomPage(WebHostBase):
             "layout": map_layout(room.get("layout") or normalize_layout(None, room)),
             "hotspots": hotspots,
             "dropped_clothing": placed_geometry(room, self.store.dropped_clothes_at(rid)),
+            "scene_objects": _scene_objects(self.store, rid, world),
             "local_lights": room["_visual"]["switches"],
             "world": world,
             "motion_seq": getattr(getattr(self,'_plans',None),'serial',0),
