@@ -97,7 +97,7 @@ def choices(plans,actor,rid,schedule,phase,lit):
                 if schedule=='rest' or phase=='night' or not lit:
                     continue
                 item = next(it for it in items if it['id']==fid)
-                rig = frame(item,'sit',(*xy,item['kind']),items)
+                rig = frame(item,'sit',(*xy,item['kind']),items,room_m=scene['room_m'])
                 if rig.get('work',{}).get('kind')=='piano':
                     yield Pastime('piano',fid,sid)
             elif f['kind'] in ('chair','sofa','bed') and '琴凳' not in f['label']:

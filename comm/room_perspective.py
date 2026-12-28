@@ -6,7 +6,7 @@ import math
 import struct
 import zlib
 from .room_materials import palette as room_palette, FLOORS
-from .room_space import ROOM_M
+from .room_space import ROOM_M, room_side
 
 
 HALF_FOV = 32
@@ -20,6 +20,7 @@ class Camera:
     pitch: float
     aspect: float
     half_fov: float = HALF_FOV
+    room_m: float = ROOM_M
 
 
 @dataclass(frozen=True)
@@ -49,7 +50,7 @@ def _clip(points):
 def _raster(camera, parts, width, height, *, with_depth=False, skip_glass=False):
     """逐面扫描填充，插值逆深度。像素记录部件及面向，供可见性和着色共用。"""
     ux, uy, ez = camera.eye
-    ex, ey = ux*ROOM_M, uy*ROOM_M
+    ex, ey = ux*camera.room_m, uy*camera.room_m
     fx, fy = camera.forward
     pitch = math.radians(camera.pitch)
     c, s = math.cos(pitch), math.sin(pitch)
@@ -161,8 +162,8 @@ def _texture_rows(camera, parts, pixels, depth, colors, width, height):
     """利用逆深度还原世界坐标；纹理固定在表面上，不随屏幕移动。"""
     fx, fy = camera.forward
     ex, ey, ez = camera.eye
-    ex *= ROOM_M
-    ey *= ROOM_M
+    ex *= camera.room_m
+    ey *= camera.room_m
     pitch = math.radians(camera.pitch)
     c, s = math.cos(pitch), math.sin(pitch)
     focal = height/(2*math.tan(math.radians(camera.half_fov)))
@@ -262,7 +263,7 @@ def build_parts(boxes, items, layout, desk_items, actor_seats, *, dropped=()):
     wood, edge, dark = int(colors["wood"][1:],16), 0x795543, 0x423535
     ivory, cloth, brass = 0xF3ECDD, 0x7390A7, 0xDBB474
     floor_mat = FLOORS.get(layout.get("floor_tone"),FLOORS["wood"])[0]
-    m = ROOM_M
+    m = room_side(layout)
 
     def add(bounds, color, material=""):
         parts.append(Part(key, bounds, color, material))

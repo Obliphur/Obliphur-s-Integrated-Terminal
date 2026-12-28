@@ -11,7 +11,7 @@ from .room_perspective import furniture_direction
 from .room_rig import frame
 from .room_support import contacts
 from .room_space import poses
-from .room_space import ISO, ROOM_M, blocks_floor, height, surface
+from .room_space import ISO, ROOM_M, room_side, blocks_floor, height, surface
 
 VERSION = 1
 RADIUS_M = .04 * ROOM_M
@@ -29,9 +29,9 @@ def unproject(sx, sy, z=0.):
     return (u+v)/2, (v-u)/2, z
 
 
-def walkable(furniture, x, y, radius_m=RADIUS_M):
+def walkable(furniture, x, y, radius_m=RADIUS_M, *, room_m=ROOM_M):
     """圆盘与家具平面占地的静态查询，座位落点不走此判定。"""
-    r = radius_m / ROOM_M
+    r = radius_m / room_m
     if not (0 < r <= .5 and r <= x <= 1-r and r <= y <= 1-r):
         return False
     for row in furniture.values():
@@ -74,6 +74,7 @@ def snapshot(store, room, *, activities=None, modes=None):
     """预检和渲染共用的投影。旧标签只生成候选，不擅自占用新座位。"""
     from .comm_snapshot import visual_room
     room = visual_room(store, room)
+    side = room_side(room.get('layout'))
     rid = room['id']
     labels = {a: store.position_of(a) for a in store.occupants_in(rid)}
     points = actor_positions(room, labels)
@@ -89,7 +90,7 @@ def snapshot(store, room, *, activities=None, modes=None):
         seat = assigned.get(aid)
         mode = (seat or {}).get('posture') or (modes or {}).get(aid, 'auto')
         pose = standee_pose(item, p[2], mode)
-        rig = frame(item, pose, p, items)
+        rig = frame(item, pose, p, items, room_m=side)
         floor = room['_visual'].get('floor', {}).get(aid)
         if floor and p[2] == 'standing':
             rig['facing'] = tuple(floor['facing'])
@@ -118,7 +119,7 @@ def snapshot(store, room, *, activities=None, modes=None):
                 loc = dict(kind='support', furniture_id=fid, slot_id=sid)
                 if offset:
                     loc['offset'] = offset
-        elif not walkable(furniture, *p[:2]):
+        elif not walkable(furniture, *p[:2], room_m=side):
             issues.append(dict(actor_id=aid, code='blocked_floor'))
         if not item and label != '房间中央':
             issues.append(dict(actor_id=aid, code='unknown_label'))
@@ -143,7 +144,7 @@ def snapshot(store, room, *, activities=None, modes=None):
     blocked = any(actors[a]['posture']!='stand' for a in party) or any(
         math.dist(actors[a]['anchor'][:2],actors[b]['anchor'][:2])>.24
         for a,b in links if a in party)
-    scene = dict(version=VERSION, room_id=rid, room_m=ROOM_M, furniture=furniture,
+    scene = dict(version=VERSION, room_id=rid, room_m=side, furniture=furniture,
                  companions=offsets, party_blocked=blocked,
                  actors=actors, issues=issues)
     # 内容修订号只用于比较快照，命令顺序由每个控制会话的序号保证。
@@ -173,7 +174,7 @@ def valid_intent(scene, command, actor_id, last_seq):
         return False
     if action == 'move':
         xy = command.get('x'), command.get('y')
-        return all(type(n) in (int, float) and 0 <= n <= 1 for n in xy) and walkable(scene['furniture'], *xy)
+        return all(type(n) in (int, float) and 0 <= n <= 1 for n in xy) and walkable(scene['furniture'], *xy, room_m=scene['room_m'])
     if action == 'approach':
         fid, sid = command.get('furniture_id'), command.get('slot_id')
         return (isinstance(fid, str) and fid in scene['furniture']

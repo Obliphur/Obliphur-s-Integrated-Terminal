@@ -442,7 +442,13 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
   }
 
   /* ── 等距投影 A2（x: 西->东, y: 北->南, z: 高度 px） ── */
+  // 一个尺寸一个投影闭包。预览不同大小的房间不会影响主场景的遮挡或动画。
+  function scaledScene(side) {
+  const scale = side / 5.2;
   const ISO = { ...__ROOM_PROJECTION__, wallH: 146, wt: 11, slab: 24 };
+  ISO.hw *= scale;
+  ISO.hh *= scale;
+  const viewport=[ISO.ox-ISO.hw-22, 12, 2*ISO.hw+44, 2*ISO.hh+180];
   function iso(x, y, z) {
     return [ISO.ox + (x - y) * ISO.hw, ISO.oy + (x + y) * ISO.hh - (z || 0)];
   }
@@ -1023,7 +1029,7 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
       const {view}=localFrame(it,q);
       const top=(u,v,z)=>{
         const [x,y]=view(u,v);
-        return window.RoomScene.iso(x,y,z);
+        return iso(x,y,z);
       };
       // 桌面
       drawIsoBox(g, b.x0, b.y0, b.x1, b.y1, 32, 38, wood, pal, { outline: true });
@@ -2250,7 +2256,7 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
   }
 
   function drawIsoScene(svg, state, pal, light, callbacks, idPrefix) {
-    svg.setAttribute("viewBox", "68 12 684 516");
+    svg.setAttribute("viewBox", viewport.join(" "));
     drawIsoShell(svg, pal, state);
     const beamLayer = el("g", { class: "rs-beams", style: "pointer-events:none" }, svg);
     const items = (state.layout && Array.isArray(state.layout.items)) ? state.layout.items : [];
@@ -2340,8 +2346,8 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
   }
 
   let uidCounter = 1;
-  window.RoomScene = {
-    iso,
+  return {
+    iso, viewport,
     floorPoint(sx,sy){
       const u=(sx-ISO.ox)/ISO.hw,v=(sy-ISO.oy)/ISO.hh;
       return [(u+v)/2,(v-u)/2];
@@ -2511,6 +2517,20 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
             animateExchange(svg,state,prevActors,from,to);
         }
       }
+    },
+  };
+  }
+  const projections = new Map([4,5.2,7.8,10.4].map(side=>[side,scaledScene(side)]));
+  const sceneFor = side => projections.get(side) || projections.get(5.2);
+  window.RoomScene = {
+    ...sceneFor(5.2),
+    forSize: sceneFor,
+    move(container, ...args) { sceneFor(Number(container.dataset.roomM)).move(container, ...args); },
+    render(container, state, options) {
+      if(!container || !state)return;
+      const side = state.layout?.room_m || 5.2;
+      container.dataset.roomM = String(side);
+      sceneFor(side).render(container,state,options);
     },
   };
 })();

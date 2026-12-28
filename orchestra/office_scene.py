@@ -348,6 +348,8 @@ def urban_css_bundle():
 .uo-furn.is-near .uo-ring {
   opacity: 0.9 !important;
 }
+@keyframes uoTyping { 50% { transform: translateY(-2px) } }
+.uo-tap { animation: uoTyping .5s steps(2) infinite; }
 @keyframes uoLedPulse {
   0%, 100% { opacity: 0.45; }
   50% { opacity: 1.0; }
@@ -363,7 +365,7 @@ def urban_css_bundle():
   animation: uoScreenGlow 3.6s ease-in-out infinite;
 }
 @media (prefers-reduced-motion: reduce) {
-  .uo-led-pulse, .uo-screen-glow { animation: none !important; }
+  .uo-led-pulse, .uo-screen-glow, .uo-tap { animation: none !important; }
 }
 """
 
@@ -420,8 +422,15 @@ window.UrbanOfficeScene = (() => {
     return "#" + ch(r1 + (r2 - r1) * t) + ch(g1 + (g2 - g1) * t) + ch(b1 + (b2 - b1) * t);
   }
 
+  // 每个场景独立确定边界；世界坐标始终以十米为一个单位，不缩放角色及家具。
+  function dimensions(layout) {
+    return {w: Number(layout.room_w_m) / 10 || ROOM_W, d: Number(layout.room_d_m) / 10 || ROOM_D};
+  }
+
   function getPalette(light, layout) {
-    const dark = light === "night" || light === "dusk";
+    const mainLight = layout.main_light !== false;
+    const night = light === "night" || light === "dusk";
+    const dark = night && !mainLight;
     const skyMap = {
       dawn: ["#5c6f94", "#a89bb2", "#e8b99e"],
       day: ["#5e91c4", "#9bc2e6", "#dcebfa"],
@@ -434,21 +443,21 @@ window.UrbanOfficeScene = (() => {
       dusk: "rgba(230,145,105,0.24)",
       night: "rgba(56,96,158,0.22)",
     };
-    const paint = (value, base) => /^#[0-9a-f]{6}$/i.test(value) ? mix(value, base, dark ? .48 : .12) : base;
+    const paint = (value, base) => /^#[0-9a-f]{6}$/i.test(value) ? mix(value, base, dark ? .48 : mainLight ? .32 : .12) : base;
     return {
-      light, dark,
+      light, dark: night, mainLight,
       sky: skyMap[light] || skyMap.day,
       haze: hazeMap[light] || hazeMap.day,
-      wallWest: paint(layout.tint, light === "night" ? "#262d38" : light === "dusk" ? "#3b4352" : "#cfd6df"),
-      wallNorth: paint(layout.tint, light === "night" ? "#2c3442" : light === "dusk" ? "#434c5c" : "#dde3ec"),
-      wallTop: light === "night" ? "#353e4d" : "#eef2f7",
-      slabL: light === "night" ? "#1b212b" : "#8993a0",
-      slabR: light === "night" ? "#141922" : "#6c7684",
-      floor: paint(layout.floor, light === "night" ? "#2f3640" : light === "dusk" ? "#5d636e" : "#bfc6cf"),
-      floorLine: light === "night" ? "rgba(255,255,255,0.04)" : "rgba(30,40,56,0.07)",
+      wallWest: paint(layout.tint, mainLight ? (night ? "#a5a6ad" : "#d4d8dc") : light === "night" ? "#262d38" : light === "dusk" ? "#3b4352" : "#cfd6df"),
+      wallNorth: paint(layout.tint, mainLight ? (night ? "#bcbbc1" : "#e8e7e1") : light === "night" ? "#2c3442" : light === "dusk" ? "#434c5c" : "#dde3ec"),
+      wallTop: dark ? "#353e4d" : "#eef2f7",
+      slabL: dark ? "#1b212b" : "#8993a0",
+      slabR: dark ? "#141922" : "#6c7684",
+      floor: paint(layout.floor, mainLight ? (night ? "#9c9692" : "#ccc6be") : light === "night" ? "#2f3640" : light === "dusk" ? "#5d636e" : "#bfc6cf"),
+      floorLine: dark ? "rgba(255,255,255,0.04)" : "rgba(30,40,56,0.07)",
       carpet: dark ? "#344457" : "#8097aa",
       carpetEdge: dark ? "#61798b" : "#b1c4cc",
-      wood: { top: dark ? "#4e392d" : "#6d4f3d", left: dark ? "#3a2920" : "#543c2e", right: dark ? "#2b1e17" : "#3f2c21" },
+      wood: { top: dark ? "#4e392d" : mainLight ? "#a17b61" : "#6d4f3d", left: dark ? "#3a2920" : "#543c2e", right: dark ? "#2b1e17" : "#3f2c21" },
       metal: { top: dark ? "#5c6675" : "#8f9aa8", left: dark ? "#414a57" : "#6c7785", right: dark ? "#313843" : "#555f6d" },
       slate: { top: dark ? "#2f3744" : "#444e5e", left: dark ? "#222833" : "#343d4b", right: dark ? "#191e27" : "#262e39" },
       white: { top: dark ? "#6c7585" : "#eef1f5", left: dark ? "#505866" : "#d5dce5", right: dark ? "#3e4552" : "#bdc6d2" },
@@ -464,9 +473,9 @@ window.UrbanOfficeScene = (() => {
   function boundsOf(it) {
     return {
       x0: Math.max(0, it.x - it.w * 0.5),
-      x1: Math.min(ROOM_W, it.x + it.w * 0.5),
+      x1: it.x + it.w * 0.5,
       y0: Math.max(0, it.y - it.h * 0.5),
-      y1: Math.min(ROOM_D, it.y + it.h * 0.5),
+      y1: it.y + it.h * 0.5,
       cx: it.x, cy: it.y,
     };
   }
@@ -671,8 +680,9 @@ window.UrbanOfficeScene = (() => {
     el("line", { x1: h1[0], y1: h1[1], x2: h2[0], y2: h2[1], stroke: frameCol, "stroke-width": 1.3, opacity: 0.78 }, g);
   }
 
-  function drawShell(defs, g, pal, items) {
-    // 接地悬影与 10m × 8m 楼板厚度
+  function drawShell(defs, g, pal, layout) {
+    const {w:ROOM_W, d:ROOM_D} = dimensions(layout), items = layout.items || [];
+    // 接地悬影与楼板厚度
     el("polygon", {
       points: pts([iso(0, 0, -2), iso(ROOM_W, 0, -2), iso(ROOM_W, ROOM_D, -2), iso(0, ROOM_D, -2)]),
       fill: pal.shadow, transform: "translate(0, 18)",
@@ -691,9 +701,11 @@ window.UrbanOfficeScene = (() => {
     // 地毯沿各组家具的实际占地展开，内框与楼板保持同一投影。
     const desks = items.filter(i => i.kind === "workstation");
     const rugs = desks.length > 1
-      ? desks.map(desk => items.filter(i => i === desk || i.id === desk.seat))
+      ? []
       : [items.filter(i => ["workstation", "desk_wing", "office_chair"].includes(i.kind))];
-    rugs.push(items.filter(i => ["office_sofa", "glass_table", "lounge_chair"].includes(i.kind)));
+    if (!items.some(i => i.kind === "rug")) {
+      rugs.push(items.filter(i => ["office_sofa", "glass_table", "lounge_chair"].includes(i.kind)));
+    }
     for (const group of rugs) {
       const boxes = group.map(boundsOf);
       if (!boxes.length) continue;
@@ -712,11 +724,18 @@ window.UrbanOfficeScene = (() => {
     const glow = el("radialGradient", { id: "uo-warm-light" }, defs);
     el("stop", { offset: 0, "stop-color": pal.warmGlow, "stop-opacity": 0.58 }, glow);
     el("stop", { offset: 1, "stop-color": pal.warmGlow, "stop-opacity": 0 }, glow);
+    const clip = el("clipPath", { id: "uo-floor-clip" }, defs);
+    el("polygon", { points: pts([iso(0,0),iso(ROOM_W,0),iso(ROOM_W,ROOM_D),iso(0,ROOM_D)]) }, clip);
+    if (pal.mainLight) {
+      const wash = el('g', {'clip-path':'url(#uo-floor-clip)',opacity:.56},g);
+      for (const fraction of [.25,.75]) {
+        const [cx,cy] = iso(fraction*ROOM_W,ROOM_D*.5);
+        el('ellipse',{cx,cy,rx:ROOM_D*350,ry:ROOM_D*180,fill:'url(#uo-warm-light)'},wash);
+      }
+    }
     const lamp = items.find(i => i.kind === "floor_lamp");
     if (lamp && pal.dark) {
       const [cx, cy] = iso(lamp.x, lamp.y);
-      const clip = el("clipPath", { id: "uo-floor-clip" }, defs);
-      el("polygon", { points: pts([iso(0,0),iso(ROOM_W,0),iso(ROOM_W,ROOM_D),iso(0,ROOM_D)]) }, clip);
       el("ellipse", { cx, cy, rx: 76, ry: 38, fill: "url(#uo-warm-light)", "clip-path": "url(#uo-floor-clip)" }, g);
     }
 
@@ -733,10 +752,25 @@ window.UrbanOfficeScene = (() => {
     el("polygon", { points: pts([iso(0, 0, 0), iso(ROOM_W, 0, 0), iso(ROOM_W, 0, 7), iso(0, 0, 7)]), fill: pal.metal.left }, g);
     // 顶部暗槽线性办公灯带（夜晚/清晨微亮）
     if (pal.light === "night" || pal.light === "dusk" || pal.light === "dawn") {
-      el("polyline", { points: pts([iso(0.06, 0.015, H - 5), iso(0.95, 0.015, H - 5)]), stroke: "#ffd99a", "stroke-width": 2.4, opacity: pal.light === "dawn" ? 0.35 : 0.65 }, g);
+      el("polyline", { points: pts([iso(0.06, 0.015, H - 5), iso(ROOM_W-.05, 0.015, H - 5)]), stroke: "#ffd99a", "stroke-width": 2.4, opacity: pal.light === "dawn" ? 0.35 : 0.65 }, g);
     }
     const cwin = items.find(i => i.kind === "curtain_window");
     if (cwin) drawSkylineBackdrop(defs, g, pal, cwin, pal.light);
+    // 西墙上方的线形吊灯。灯具投影贴近墙顶，以免遮住人员和可交互的桌面。
+    const count = Math.max(1,Math.round(ROOM_D/.43));
+    const lum = el('g',{class:'uo-main-light','data-on':String(pal.mainLight),'pointer-events':'none'},g);
+    for (let i=0; i<count; i++) {
+      const y = (i+.5)*ROOM_D/count, len = ROOM_D/count*.28;
+      const center = iso(.06,y,H-15);
+      const lamp = el('g',{transform:'translate('+center.join(' ')+') rotate(-26.565)'},lum);
+      const span = len*ISO.hw*Math.sqrt(1.25);
+      if (pal.mainLight) el('ellipse',{cx:0,cy:6,rx:span*1.6,ry:48,fill:'url(#uo-warm-light)'},lamp);
+      for (const x of [-span*.72,span*.72]) {
+        el('path',{d:'M'+x+',0 l6,-12',stroke:'#556273','stroke-width':1.2},lamp);
+      }
+      el('rect',{x:-span,y:-4,width:2*span,height:8,rx:2,fill:'#414854',stroke:'#788291','stroke-width':.65},lamp);
+      el('rect',{x:1-span,y:0,width:2*span-2,height:4,rx:1.5,fill:pal.mainLight?'#fff9dd':'#b7c1c8'},lamp);
+    }
   }
 
   function drawMonitor(g, cx, cy, yawDeg, zBase, pal, screenMode, iso) {
@@ -861,6 +895,19 @@ window.UrbanOfficeScene = (() => {
     return { b, q, iso: (x,y,z) => iso(...xy(x,y),z), boxFaces: rotated(boxFaces), floorShadow: rotated(floorShadow) };
   }
 
+  function pottedPlant(g, origin, scale=1) {
+    const plant = el('g',{transform:'translate('+origin.join(' ')+') scale('+scale+')'},g);
+    el('ellipse',{cx:0,cy:0,rx:14,ry:6,fill:'#303844',opacity:.2},plant);
+    el('path',{d:'M-14 -20 H14 L11 -2 Q0 6 -11 -2 Z',fill:'#b86e50',stroke:'#855339'},plant);
+    el('path',{d:'M-13 -20 L5 -20 L4 1 Q-8 2 -11 -2 Z',fill:'#eca772'},plant);
+    el('ellipse',{cy:-20,rx:13,ry:5,fill:'#564339',stroke:'#ffbd89','stroke-width':3},plant);
+    for (const [x,y,c] of [[-16,-60,'#216550'],[10,-73,'#418759'],[24,-50,'#1f735d'],[-25,-42,'#439167'],[4,-54,'#6eab62'],[18,-38,'#91bd6e'],[-6,-44,'#589451']]) {
+      el('path',{d:'M0 -19 Q0 -34 '+x+' '+y,fill:'none',stroke:'#286949','stroke-width':2},plant);
+      el('path',{d:'M0 0 Q-16 -14 0 -33 Q14 -16 0 0',fill:c,
+        transform:'translate('+x*.55+','+(y+22)+') rotate('+x*2.5+') scale(.8)'},plant);
+    }
+  }
+
   function drawFurniture(g, it, pal, state, depthBoxes) {
     const {b, iso, boxFaces, floorShadow} = furnitureFrame(it), kind = it.kind;
     if (kind === "curtain_window") {
@@ -873,6 +920,34 @@ window.UrbanOfficeScene = (() => {
     }
     if (kind === "office_chair" || kind === "meeting_chair" || kind === "lounge_chair") {
       drawOfficeChair(g, it, pal, depthBoxes);
+      return;
+    }
+    if (kind === 'plant') {
+      pottedPlant(g,iso(b.cx,b.cy));
+      return;
+    }
+    if (kind === 'water_dispenser') {
+      floorShadow(g,b.x0,b.y0,b.x1,b.y1,.01,pal);
+      boxFaces(g,b.x0,b.y0,b.x1,b.y1,1,48,pal.white,pal,depthBoxes);
+      boxFaces(g,b.x0,b.y1,b.x1,b.y1+.002,22,41,pal.slate,pal,null);
+      for (const sign of [-1,1]) {
+        const [cx,cy] = iso(b.cx+.014*sign,b.y1,39);
+        el('rect',{x:cx-3,y:cy-3,width:6,height:5,rx:1,fill:sign>0?'#89e6fb':'#ff8468'},g);
+        el('path',{d:'M'+cx+' '+(cy+2)+'v4',stroke:'#dce4ec','stroke-width':2},g);
+      }
+      const [x,y] = iso(b.cx,b.cy,48);
+      const bottle = el('g',{transform:'translate('+x+','+y+')'},g);
+      el('rect',{x:-11,y:-26,width:22,height:26,rx:7,fill:'#9dd2ee',stroke:'#5585a2'},bottle);
+      el('rect',{x:-10,y:-19,width:20,height:18,rx:6,fill:'#52add3'},bottle);
+      el('path',{d:'M-6 -20v12',stroke:'#edfaff','stroke-width':3,'stroke-linecap':'round'},bottle);
+      return;
+    }
+    if (kind === 'rug') {
+      const edge = Math.min(it.w,it.h)*.08;
+      for (const d of [0,edge,1.3*edge]) {
+        el('polygon',{points:pts([iso(b.x0+d,b.y0+d),iso(b.x1-d,b.y0+d),iso(b.x1-d,b.y1-d),iso(b.x0+d,b.y1-d)]),
+          fill:d?'none':pal.mainLight?'#638483':'#395659',stroke:'#edc69e','stroke-width':d ? .85 : 1.4},g);
+      }
       return;
     }
     if (kind === "desk_wing") {
@@ -912,6 +987,16 @@ window.UrbanOfficeScene = (() => {
       const mp = iso(b.cx + 0.048, b.cy + 0.018, 37.3);
       el("ellipse", { cx: mp[0], cy: mp[1], rx: 4.5, ry: 2.8, fill: "#2e3746", stroke: "#5c6a82", "stroke-width": 0.7 }, g);
 
+      if (it.id !== 'main_workstation') {
+        const point = iso(b.x1-.02,b.cy+.02,37);
+        if (it.id.charCodeAt(it.id.length-1)%2) pottedPlant(g,point,.28);
+        else {
+          const [x,y] = point;
+          el('circle',{cx:x+4,cy:y-4,r:3,fill:'none',stroke:'#fed39e','stroke-width':1.8},g);
+          el('rect',{x:x-4,y:y-8,width:8,height:8,rx:2,fill:'#fed39e'},g);
+          el('ellipse',{cx:x,cy:y-8,rx:4,ry:2,fill:'#653f30',stroke:'#fff6df'},g);
+        }
+      }
       // 折臂金属台灯（位于桌左前角，夜晚散发暖光）
       const lBase = iso(b.x0 + 0.032, b.y0 + 0.03, 37);
       const lJoint = [lBase[0] - 5, lBase[1] - 13], lHead = [lBase[0] + 6, lBase[1] - 20];
@@ -1073,6 +1158,9 @@ window.UrbanOfficeScene = (() => {
       floorShadow(g, b.x0, b.y0, b.x1, b.y1, 0.01, pal);
       boxFaces(g, b.cx - 0.012, b.cy - 0.012, b.cx + 0.012, b.cy + 0.012, 0, 32, pal.metal, pal, depthBoxes, 0.6);
       boxFaces(g, b.x0, b.y0, b.x1, b.y1, 32, 36, pal.wood, pal, depthBoxes);
+      boxFaces(g,b.cx-.05,b.cy-.024,b.cx+.01,b.cy+.012,36,38,pal.white,pal,null,.5);
+      for(const k of [0,.008,.016]) el('polyline',{points:pts([iso(b.cx-.045,b.cy+k-.016,39),iso(b.cx-.006,b.cy+k-.016,39)]),stroke:'#6c8e9d','stroke-width':.7},g);
+      pottedPlant(g,iso(b.cx+.04,b.cy-.01,36),.35);
       return;
     }
     if (kind === "coffee_bar") {
@@ -1256,22 +1344,62 @@ window.UrbanOfficeScene = (() => {
   }
 
   const accents = {jade:'#64e1b5', blue:'#77caff', gold:'#ffcc71', rose:'#ff97ab', violet:'#c3a5ff', slate:'#b0c1db'};
-  function staffBadge(parent, person, x, y, plan) {
-    const title = (person.name || person.id) + (person.busy ? ' · 工作中' : ' · 空闲');
+  // 未配置模型时使用几何小人，不借用主管的身体、衣服和头像。
+  function drawFigure(parent, p, seat) {
+    const [x,y] = iso(...p.xy), color = accents[p.color] || accents.jade;
+    const [fx,fy] = p.facing || [1,0], dir = Math.sign(fx-fy) || 1;
+    const rise = seat ? (Number(seat.surface)||.46)*ISO.pixelsPerMetre : 25;
+    const body = el('g',{class:'uo-actor uo-figure','data-pose':seat?'sit':'stand',
+      transform:'translate('+x+' '+(y-rise)+') scale('+dir+' 1)'},parent);
+    const edge = mix(color,'#0e2337',.66), mid = mix(color,'#0e2337',.27);
+    const bead = (cx,cy,r,fill,owner=body) => el('circle',{cx,cy,r,fill},owner);
+    const limb = (points,stroke,width) => el('polyline',{points:pts(points),fill:'none',stroke,
+      'stroke-width':width,'stroke-linecap':'round','stroke-linejoin':'round'},body);
+    if (!seat) el('ellipse',{cy:rise,rx:15,ry:6,fill:'#162336',opacity:.25},body);
+    for(const sign of [1,-1]) {
+      const foot = sign*5+(seat?13:0), knee = seat ? -1 : rise*.46;
+      limb([[sign*4,0],[foot,knee],[foot,rise-4]],edge,7);
+      limb([[foot,rise-4],[foot+3,rise-4]],'#263c4b',6);
+    }
+    el('rect',{x:-11,y:-26,width:22,height:29,rx:8,fill:mid,stroke:edge,'stroke-width':1.2},body);
+    el('rect',{x:-9,y:-26,width:19,height:23,rx:7,fill:color},body);
+    if (fx+fy>=0) el('rect',{x:3,y:-19,width:5,height:7,rx:1,fill:'#edf7ff'},body);
+    for(const sign of [1,-1]) {
+      const x = p.busy || seat ? 16+sign*5 : sign*13, y = p.busy ? -17-sign*3 : -5;
+      limb([[sign*8,-18],[sign*12,-9],[x,y]],mid,6);
+      const hand = bead(x,y,3.7,'#e6f6ff');
+      if (p.busy) { hand.setAttribute('class','uo-tap'); hand.style.animationDelay=sign>0?'-.25s':'0s'; }
+    }
+    bead(0,-38,14.5,edge);
+    bead(0,-39,13.4,mix(color,'#ffffff',.4));
+    bead(-3,-42,10.1,mix(color,'#ffffff',.61));
+    if (fx+fy>=0) {
+      el('rect',{x:-6,y:-43,width:19,height:10,rx:5,fill:edge},body);
+      for (const x of [1,8]) bead(x,-38,1.65,'#fff');
+    }
+  }
+
+  function staffBadge(parent, person, x, y, plan, geometric) {
+    const activity = person.busy ? '工作中' : person.activity || '空闲';
+    const title = (person.name || person.id) + ' · ' + activity;
     const color = accents[person.color] || accents.jade;
     const g = el('g', {class:'uo-staff', 'data-staff':person.id, 'data-busy':String(!!person.busy),
-      transform:'translate('+x+','+y+')', role:'button', 'aria-label':title, tabindex:0},parent);
+      transform:'translate('+x+','+(y+(plan ? 0 : geometric ? 8 : -10))+')', role:'button', 'aria-label':title, tabindex:0},parent);
     el('title',{},g).textContent = title;
     if (plan) {
       el('circle',{r:11,fill:color,stroke:'#152b42','stroke-width':2},g);
     } else {
       // 只命中身体附近，不让 192px 透明画布挡住相邻电脑。
-      el('rect',{x:-14,y:-84,width:28,height:79,rx:11,fill:'transparent'},g);
+      el('rect',{x:-14,y:-84,width:28,height:geometric?74:94,rx:11,fill:'transparent'},g);
     }
     const chars = Array.from(person.name || person.id), name = chars.length > 7 ? chars.slice(0,6).join('')+'…' : chars.join('');
     const text = el('text', {x:4,y:plan?-18:-93,fill:'#f1f8ff','text-anchor':'middle','font-size':10,'font-weight':600},g);
     text.textContent = name;
-    const width = Math.max(34,Math.ceil(text.getComputedTextLength() || name.length*10)+22);
+    if (!person.busy && person.activity) {
+      const label = Array.from(person.activity);
+      el('tspan',{fill:'#b5e5ed','font-weight':400},text).textContent=' · '+label.slice(0,5).join('')+(label.length>5?'…':'');
+    }
+    const width = Math.max(34,Math.ceil(text.getComputedTextLength() || text.textContent.length*10)+22);
     const badge = el('rect',{class:'uo-badge',x:-width/2,y:plan?-31:-106,width,height:18,rx:7,
       fill:'#0c1e30','fill-opacity':.94,stroke:color,'stroke-width':.85},g);
     g.insertBefore(badge,text);
@@ -1299,33 +1427,36 @@ window.UrbanOfficeScene = (() => {
     const badges = el('g', {class:'uo-staff-labels','pointer-events':click?'auto':'none'},svg);
     cache.staffLayers = [badges];
     for (const p of people) {
+      const persona = String(p.persona || '').trim().toLowerCase();
+      const geometric = !['claudia','charlotte','gemina'].includes(persona);
       if (!plan) {
         const layer = el('g', {class:'uo-staff-body','pointer-events':'none'},svg);
         cache.staffLayers.push(layer);
-        const persona = String(p.persona || '').trim().toLowerCase();
-        const model = ['claudia','charlotte','gemina'].includes(persona) ? persona : 'user';
-        drawActor(layer,{...p,model},state.layout,cache.depthBoxes);
+        if (geometric) drawFigure(layer,p,p.posture==='sit' && state.layout.items.find(i=>i.id===p.seat_id));
+        else drawActor(layer,{...p,model:persona},state.layout,cache.depthBoxes);
         if (p.posture !== 'sit') placeStanding(cache,layer,...p.xy);
       }
-      const badge = staffBadge(badges,p,...(plan ? pl(...p.xy) : iso(...p.xy)),plan);
+      const badge = staffBadge(badges,p,...(plan ? pl(...p.xy) : iso(...p.xy)),plan,geometric);
       if (!click) badge.removeAttribute('tabindex');
     }
     svg.append(badges);
   }
 
   function drawPlanView(svg, state) {
-    svg.setAttribute("viewBox", "70 36 740 608");
+    const {w,d} = dimensions(state.layout);
+    const plan = { ...PLAN, w:w*PLAN.w, h:d*PLAN.w };
+    svg.setAttribute("viewBox", [70,36,plan.w+80,plan.h+80].join(' '));
     const pal = getPalette(state.light || "day", state.layout);
     const bgLayer = el("g", { class: "uo-bg" }, svg);
-    el("rect", { x: PLAN.x - 12, y: PLAN.y - 12, width: PLAN.w + 24, height: PLAN.h + 24, rx: 8, fill: pal.wallTop, stroke: pal.stroke, "stroke-width": 1.6 }, bgLayer);
-    el("rect", { x: PLAN.x, y: PLAN.y, width: PLAN.w, height: PLAN.h, fill: pal.floor, stroke: pal.stroke, "stroke-width": 2 }, bgLayer);
-    for (let i = 1; i < 10; i++) {
-      const x = PLAN.x + (PLAN.w * i) / 10;
-      el("line", { x1: x, y1: PLAN.y, x2: x, y2: PLAN.y + PLAN.h, stroke: pal.floorLine }, bgLayer);
+    el("rect", { x: plan.x - 12, y: plan.y - 12, width: plan.w + 24, height: plan.h + 24, rx: 8, fill: pal.wallTop, stroke: pal.stroke, "stroke-width": 1.6 }, bgLayer);
+    el("rect", { x: plan.x, y: plan.y, width: plan.w, height: plan.h, fill: pal.floor, stroke: pal.stroke, "stroke-width": 2 }, bgLayer);
+    for (let i = 1; i < w*10; i++) {
+      const x = plan.x + PLAN.w*i/10;
+      el("line", { x1: x, y1: plan.y, x2: x, y2: plan.y + plan.h, stroke: pal.floorLine }, bgLayer);
     }
-    for (let j = 1; j < 8; j++) {
-      const y = PLAN.y + (PLAN.h * j) / 8;
-      el("line", { x1: PLAN.x, y1: y, x2: PLAN.x + PLAN.w, y2: y, stroke: pal.floorLine }, bgLayer);
+    for (let j = 1; j < d*10; j++) {
+      const y = plan.y + PLAN.w*j/10;
+      el("line", { x1: plan.x, y1: y, x2: plan.x + plan.w, y2: y, stroke: pal.floorLine }, bgLayer);
     }
     const itemsLayer = el("g", { class: "uo-items" }, svg);
     for (const it of (state.layout?.items || [])) {
@@ -1393,11 +1524,14 @@ window.UrbanOfficeScene = (() => {
       svg = el("svg", { class: "urban-svg", role: "group", "aria-label": "办公室" }, container);
     }
     svg._callbacks = callbacks;
+    const {w,d} = dimensions(state.layout);
+    const sameSize = svg.dataset.roomSize === [w,d].join();
+    svg.dataset.roomSize = [w,d].join();
 
     if (mode === "plan") {
       delete svg.dataset.staticSig;
       svg._uoCache = null;
-      const preserveVb = options.preserveView && svg.dataset.lastMode === "plan" ? svg.getAttribute("viewBox") : "";
+      const preserveVb = sameSize && options.preserveView && svg.dataset.lastMode === "plan" ? svg.getAttribute("viewBox") : "";
       svg.dataset.lastMode = "plan";
       svg.replaceChildren();
       const res = drawPlanView(svg, { ...state, light });
@@ -1410,14 +1544,15 @@ window.UrbanOfficeScene = (() => {
     const staticSig = JSON.stringify([mode, light, state.layout]);
     if (svg.dataset.staticSig !== staticSig || !svg._uoCache || svg.dataset.lastMode !== "iso") {
       svg.dataset.staticSig = staticSig;
-      const preserveVb = options.preserveView && svg.dataset.lastMode === "iso" ? svg.getAttribute("viewBox") : "";
+      const preserveVb = sameSize && options.preserveView && svg.dataset.lastMode === "iso" ? svg.getAttribute("viewBox") : "";
       svg.dataset.lastMode = "iso";
-      svg.setAttribute("viewBox", preserveVb || "70 0 800 545");
+      const extent = [ISO.ox - ISO.hw*d - 36, 0, (w+d)*ISO.hw + 72, ISO.oy + (w+d)*ISO.hh + 48];
+      svg.setAttribute("viewBox", preserveVb || extent.join(' '));
       svg.replaceChildren();
       const defs = el("defs", {}, svg);
       const pal = getPalette(light, state.layout);
       const bgLayer = el("g", { class: "uo-bg" }, svg);
-      drawShell(defs, bgLayer, pal, state.layout.items || []);
+      drawShell(defs, bgLayer, pal, state.layout);
 
       const depthBoxes = [];
       const furnLayer = el("g", { class: "uo-furn-layer" }, svg);
@@ -1439,10 +1574,12 @@ window.UrbanOfficeScene = (() => {
         return !base;
       });
       bases.sort((a,b) => a.it.x + a.it.y - b.it.x - b.it.y);
-      const ordered = depthOrder(bases);
+      // 地毯不参与立体遮挡排序，避免扩展到家具下方后盖住桌椅。
+      const ordered = [...bases.filter(p=>p.it.kind==='rug'), ...depthOrder(bases.filter(p=>p.it.kind!=='rug'))];
       const shadows = el("g", { class: "uo-shadows", "pointer-events": "none" }, bgLayer);
       for (const part of ordered) for (const it of [part.it, ...part.accessories]) {
         const g = el("g", { class: "uo-furn", "data-furniture": it.id }, furnLayer);
+        if (it.kind === 'rug' && !container.classList.contains('camera-stage')) g.setAttribute('pointer-events','none');
         if (part.it === it) part.node = g;
         drawFurniture(g, it, pal, state, depthBoxes);
         for (const shadow of g.querySelectorAll('[filter="url(#uo-soft-shadow)"]')) shadows.append(shadow);

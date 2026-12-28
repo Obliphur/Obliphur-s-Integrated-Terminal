@@ -20,7 +20,8 @@ const activeKeys = new Set();
 const wfChannel = !desktop && typeof window !== 'undefined' && typeof window.BroadcastChannel === 'function'
   ? new window.BroadcastChannel('orchestra_workflow') : null;
 
-const ROOM_D = 0.8;
+const roomWidth = () => (appState.state?.layout?.room_w_m || 10) / 10;
+const roomDepth = () => (appState.state?.layout?.room_d_m || 8) / 10;
 const ACTOR_R = 0.036;
 const SPAWN = [0.352, 0.55];
 const WALK_SPEED = 0.21;
@@ -177,7 +178,7 @@ function renderScene(preserveView = true) {
       onStaffClick: person => openMonitor(person.room, person.id),
       callbacks: {
         onHover: it => { appState.hoverItem = it; updateActionHint(); },
-        onClickItem: it => onFurnitureClick(it),
+        onClickItem: (it, ev) => onFurnitureClick(it, ev),
         onContextItem: (it, ev) => showContextMenu(it, ev),
       },
     });
@@ -256,15 +257,15 @@ function itemBounds(it) {
   const hh = Number(it.h || 0.1) * 0.5;
   return [
     Math.max(0, it.x - hw),
-    Math.min(1.0, it.x + hw),
+    Math.min(roomWidth(), it.x + hw),
     Math.max(0, it.y - hh),
-    Math.min(ROOM_D, it.y + hh),
+    Math.min(roomDepth(), it.y + hh),
   ];
 }
 
 function walkableLocal(x, y) {
-  if (x < ACTOR_R || x > 1.0 - ACTOR_R) return false;
-  if (y < ACTOR_R || y > ROOM_D - ACTOR_R) return false;
+  if (x < ACTOR_R || x > roomWidth() - ACTOR_R) return false;
+  if (y < ACTOR_R || y > roomDepth() - ACTOR_R) return false;
   if (appState.rooms.some(p => p.room === appState.state.current && Math.hypot(x-p.xy[0], y-p.xy[1]) < 2*ACTOR_R)) return false;
   for (const it of (appState.state?.layout?.items || [])) {
     if (!it.collision) continue;
@@ -573,10 +574,10 @@ async function performAction(it, actionSpec) {
     notify('正在窗前查看城市天际线');
     return;
   }
-  if (key === 'local_make_coffee') {
+  if (key === 'drink' || key === 'local_make_coffee') {
     renderScene(true);
     await persistActor(true);
-    notify('咖啡已备好');
+    notify(key === 'drink' ? '已接好一杯水' : '咖啡已备好');
     return;
   }
   renderScene(true);
@@ -584,7 +585,8 @@ async function performAction(it, actionSpec) {
   await openToolDialog(key, it);
 }
 
-function onFurnitureClick(it) {
+function onFurnitureClick(it, ev) {
+  if (it?.kind === "glass_door") return doorMenu(ev);
   hideContextMenu();
   const act = defaultAction(it);
   if (!act) return;
@@ -597,6 +599,7 @@ function hideContextMenu() {
 }
 
 function showContextMenu(it, ev) {
+  if (it?.kind === "glass_door") return doorMenu(ev);
   const menu = $('contextMenu');
   const acts = it?.interactions || [];
   if (!acts.length && it?.id !== 'main_workstation') return;
@@ -659,43 +662,7 @@ async function openToolDialog(actionKey, focus) {
     return;
   }
 
-  if (actionKey === 'select_office') {
-    showDialog('房间与画布', (body, dlg) => {
-      const { spaces, current } = appState.state;
-      body.append(el('strong', spaces[current].name + ' · 相邻房间'));
-      for (const [key, row] of Object.entries(spaces)) {
-        if (row.parent !== current && spaces[current].parent !== key) continue;
-        const line = el('div', '', 'dlg-row');
-        line.append(el('span', row.name), button('进入', async () => {
-          await editSpace('enter', key);
-          dlg.close();
-        }, 'primary'));
-        body.append(line);
-      }
-      body.append(button('房间监控与装修', () => openMonitor(current)), el('strong', '画布'));
-      for (const c of appState.canvases) {
-        const row = el('div', '', 'dlg-row');
-        const label = c.id === appState.canvas ? `${c.name}（当前）` : c.name;
-        row.append(el('span', label));
-        const acts = el('div', '', 'bar');
-        if (c.id !== appState.canvas) {
-          acts.append(button('进入该办公室', async () => {
-            const data = await api('office_select_canvas', { target_canvas: c.id });
-            ++refreshSeq;
-            applyPayload(data);
-            dlg.close();
-          }, 'primary'));
-        }
-        acts.append(button('打开工作台', () => {
-          dlg.close();
-          openWorkflowWindow({ target_canvas: c.id });
-        }));
-        row.append(acts);
-        body.append(row);
-      }
-    });
-    return;
-  }
+  if (actionKey === 'select_office' || actionKey === 'to_door') return;
 
   if (actionKey === 'open_chat') {
     const res = await api('board');
@@ -983,6 +950,11 @@ function openSettingsDialog() {
     rowLight.append(lightSel);
     body.append(rowLight);
 
+    const lamp = button(appState.state.layout.main_light === false ? '打开主灯' : '关闭主灯', async () => {
+      await editSpace('light', appState.state.current, {on:appState.state.layout.main_light === false});
+      openSettingsDialog();
+    });
+    rowLight.append(lamp);
     const rowOutfit = el('div', '', 'dlg-row');
     const closet = button('打开衣柜', () => openWardrobe(rowOutfit), 'primary');
     closet.id = 'wardrobeBtn';
@@ -999,7 +971,8 @@ function openSettingsDialog() {
     rowPos.append(el('span', '角色出生点与视角'), button('重置位置', async () => {
       stopWalkAnim();
       navSeq++;
-      const r = await api('office_move', { xy: [...SPAWN], facing: [0.7071, -0.7071], posture: 'stand', seat_id: '', pose_mode: 'idle' });
+      const origin = appState.state.current === 'director' ? [...SPAWN] : [.06, findItem('main_door').y];
+      const r = await api('office_move', { xy: origin, facing: [0.7071, -0.7071], posture: 'stand', seat_id: '', pose_mode: 'idle' });
       appState.state = r.state;
       appState.viewBox = null;
       renderScene(false);
@@ -1037,8 +1010,8 @@ function unprojectPoint(clientX, clientY) {
     : window.UrbanOfficeScene.unprojectIso(p.x, p.y, 0);
   if (!Number.isFinite(world[0]) || !Number.isFinite(world[1])) return null;
   return [
-    Math.max(0.05, Math.min(0.95, world[0])),
-    Math.max(0.05, Math.min(ROOM_D - 0.05, world[1])),
+    Math.max(0.05, Math.min(roomWidth() - 0.05, world[0])),
+    Math.max(0.05, Math.min(roomDepth() - 0.05, world[1])),
   ];
 }
 
@@ -1224,7 +1197,7 @@ window.addEventListener('blur', () => {
 });
 
 document.addEventListener('click', ev => {
-  if (!ev.target.closest('#contextMenu') && !ev.target.closest('.uo-furn')) hideContextMenu();
+  if (!ev.composedPath().includes($('contextMenu')) && !ev.target.closest('#spaceDoor,.uo-furn')) hideContextMenu();
 });
 $('officeDialog').addEventListener('close', () => {
   updateActionHint();

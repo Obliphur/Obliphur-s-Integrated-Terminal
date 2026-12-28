@@ -5,7 +5,7 @@ from .room_perspective import ROOM_M, furniture_direction
 from .room_space import spatial_item, surface
 
 
-def frame(item, pose, point, items=()):
+def frame(item, pose, point, items=(), *, room_m=ROOM_M):
     """以事务分配的座位为原点，不用家具中心覆盖多人座偏移。"""
     item = spatial_item(item or {})
     x, y, kind = point
@@ -16,6 +16,8 @@ def frame(item, pose, point, items=()):
     height = 0. if standing else (.49 if item.get('kind') == 'piano' else surface(item))
     support = 'feet' if standing else 'back' if pose == 'lie' else 'pelvis'
     result = dict(pose='stand' if standing else pose, facing=facing, anchor=(x, y, height), support=support)
+    if room_m != ROOM_M:
+        result['room_m'] = room_m
     if pose == 'lie' and item.get('kind') == 'bed' and not item.get('space'):
         result['pillow'] = True
     if pose != 'sit' or standing:
@@ -30,7 +32,7 @@ def frame(item, pose, point, items=()):
         dx, dy = obj['x']-x, obj['y']-y
         span = abs(fy)*obj['w'] + abs(fx)*obj['h']
         side = dx*fy-dy*fx
-        reach = (dx*fx+dy*fy-(abs(fx)*obj['w']+abs(fy)*obj['h'])/2)*ROOM_M
+        reach = (dx*fx+dy*fy-(abs(fx)*obj['w']+abs(fy)*obj['h'])/2)*room_m
         if not (.18 <= reach <= .55 and abs(side)+.025 < span/2):
             continue
         piano = obj['kind'] == 'piano'
@@ -45,7 +47,8 @@ def world(rig, local):
     left, forward, up = local
     x, y, z = rig['anchor']
     fx, fy = rig['facing']
-    return (x+(fy*left+fx*forward)/ROOM_M, y+(-fx*left+fy*forward)/ROOM_M, z+up)
+    side = rig.get('room_m', ROOM_M)
+    return (x+(fy*left+fx*forward)/side, y+(-fx*left+fy*forward)/side, z+up)
 
 
 def spine_angle(pose):

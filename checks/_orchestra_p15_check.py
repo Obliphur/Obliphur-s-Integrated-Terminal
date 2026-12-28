@@ -218,8 +218,26 @@ def check_shared_offices(root):
     assert state['layout']['items'][-1]['x'] == .60
     layout = state['spaces']['public']['layout']
     assert state['spaces']['public']['parent'] == 'director'
+    assert office_state.extent(layout)==(1.6,1.2) and state['layout']['main_light'] and layout['main_light']
+    idle = [dict(id=str(n),busy=False) for n in range(3)]
+    spaces.place(state,idle,now=0)
+    before = {p['id']:p['leisure'] for p in idle}
+    assert len(set(before.values()))==3 and all(before.values())
+    assert all(p['leisure'] != before[p['id']] for p in spaces.place(state,idle,now=48))
+    compact=spaces.new_layout('empty',6,5)
+    assert office_state.walkable(compact,*spaces.doorway(compact)) and not office_state.walkable(compact,.70,.35)
+    # 旧公共区只在模板没有装修过时扩建，不能把用户的旧家具挪回默认点。
+    legacy=office_state.default_layout()
+    legacy['items']=[i for i in legacy['items'] if i['kind'] in ('curtain_window','glass_door')]
+    legacy['preset']='shared'
+    for n in range(9):
+        legacy['items'].extend(spaces.desk(f'pc{n+1}',f'电脑工位 {n+1:02}',round(.18+.32*(n%3),3),round(.055+.265*(n//3),3)))
+    raw=dict(spaces={'public':dict(layout=legacy)})
+    assert office_state.extent(office_state._sanitize_state(raw)['spaces']['public']['layout'])==(1.6,1.2)
+    legacy['items'][2]['label']='固定桌'
+    assert office_state._sanitize_state(raw)['spaces']['public']['layout']['items'][2]['label']=='固定桌'
     for item in layout['items']:
-        assert any(office_state.route(layout, (.06,.69), p) for p in office_state.approaches(layout,item)), item['id']
+        assert any(office_state.route(layout, spaces.doorway(layout), p) for p in office_state.approaches(layout,item)), item['id']
     def change(action, room='public', **kw):
         return spaces.change(folder, dict(action=action,room=room,**kw),staff)
     def reject(*args, **kw):
@@ -239,7 +257,7 @@ def check_shared_offices(root):
     reject('assign', employee='main',facility='pc3')
     reject('remove', id='pc1')
     reject('properties',id='pc1',work=False)
-    reject('move',id='pc1',x=.5,y=.32)
+    reject('move',id='pc1',x=.59,y=.445)
     state = change('build',name='研讨室',preset='empty')
     new = next(k for k in state['spaces'] if k not in ('director','public'))
     reject('enter', new)

@@ -99,7 +99,7 @@ def exit_point(store, actor, seat):
     if not item or actor not in scene['actors']:
         raise Rejected('INVALID_SLOT', '原座位已变化')
     pose = scene['actors'][actor]
-    candidates = [p for p in approaches(item) if free(scene, p, actor)]
+    candidates = [p for p in approaches(item, scene['room_m']) if free(scene, p, actor)]
     if not candidates:
         raise Rejected('NO_EXIT', '座位周围没有起身空间')
     pos = min(candidates, key=lambda p: math.dist(p,pose['anchor'][:2]))

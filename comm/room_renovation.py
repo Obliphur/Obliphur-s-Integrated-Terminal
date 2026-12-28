@@ -15,10 +15,11 @@ def adding(desc):
 
 
 def addition_prompt(old, desc):
+    from .room_space import size_hint
     return ('你只负责在已有房间内新增用户点名的家具，禁止重新设计原房间。只输出 JSON，'
             '例如 {"add":[{"label":"脚凳","kind":"custom","x":0.45,"y":0.54,"w":0.11,"h":0.08,"rot":0,"desc":"低矮脚凳"}]}。'
             '只返回新增项，名称不要加形容词。不移动任何原有物品。归一化中心坐标 x 向东、y 向南，w/h 为世界轴占地，'
-            '避开所有家具占地及门前通道，空间不足返回空数组。' + PROTOCOL,
+            '避开所有家具占地及门前通道，空间不足返回空数组。' + PROTOCOL + size_hint(old['layout'].get('room_m')),
             [{'role':'user', 'content':desc + '\n锁定布局：' + json.dumps(old['layout'], ensure_ascii=False)}])
 
 

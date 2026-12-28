@@ -3,7 +3,7 @@
 import math
 
 from .comm_wardrobe import visible_items, _is_base_underwear
-from .room_perspective import Part, ROOM_M
+from .room_perspective import Part
 
 
 def _tone(name, fallback):
@@ -56,7 +56,7 @@ def viewer_parts(camera, axis, kind, reclining, viewer):
     fx, fy = axis
 
     def world(x, d, z):
-        return ux*ROOM_M + fx*d - fy*x, uy*ROOM_M + fy*d + fx*x, z
+        return ux*camera.room_m + fx*d - fy*x, uy*camera.room_m + fy*d + fx*x, z
 
     def limb(key, text, color, rings):
         # 截面椭圆沿肢体轴连接，局部坐标为横向、前向、高度和两条半径。

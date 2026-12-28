@@ -542,7 +542,7 @@ class LocalPlans:
         reserved = [other.path[-1] for other in self.tasks.values()
                     if other.actor!=t.actor and other.room==t.room and other.path]
         item = scene['furniture'][t.fid]
-        goals = approaches(item)
+        goals = approaches(item, scene['room_m'])
         if item['kind']=='window':
             # 窗前常有书桌。给椅子和其他人留出空隙，优先在靠近来路的一侧停下。
             seats = [slot['xy'] for f in scene['furniture'].values() for slot in f['slots'].values()

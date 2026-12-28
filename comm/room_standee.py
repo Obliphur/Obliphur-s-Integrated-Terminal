@@ -18,7 +18,10 @@ def guide_spec(store, actor, item, pose, *, point=None, items=()):
 
     base = item or {}
     point = point or (base.get('x', .5), base.get('y', .5), base.get('kind', 'center'))
-    rig = frame(item, pose, point, items)
+    from .room_space import room_side
+    location = getattr(store, 'occupants', {}).get(actor)
+    layout = getattr(store, 'rooms', {}).get(location, {}).get('layout')
+    rig = frame(item, pose, point, items, room_m=room_side(layout))
     books, props = {}, []
     for obj in store.objects.values():
         loc = obj['location']

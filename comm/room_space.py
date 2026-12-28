@@ -3,16 +3,30 @@ import math
 from .room_materials import COLORS, valid_color, palette, PROTOCOL as COLOR_PROTOCOL
 
 ROOM_M = 5.2
+ROOM_SIDES = (4., ROOM_M, 7.8, 10.4)
+
+
+def room_side(layout):
+    """方形地面边长（米）；旧布局与未识别的尺寸沿用标准间。"""
+    m = layout.get('room_m') if isinstance(layout, dict) else None
+    return float(m) if m in ROOM_SIDES else ROOM_M
+
+
+def size_hint(room_m):
+    m = room_side({'room_m': room_m})
+    return (f'\n房间实际为 {m:g} × {m:g} 米，边长固定。x/y/w/h 均按边长归一化，'
+            f'例如一米宽的家具 w={1/m:.3f}；门口与常用通道至少留 {0.72/m:.3f} 的宽度。')
+
 ISO = dict(ox=410, oy=164, hw=320, hh=168, pixelsPerMetre=50)
 
 
-def metres(x, y, z=0.):
+def metres(x, y, z=0., *, room_m=ROOM_M):
     """平面按房间归一化，高度始终以米计。"""
-    return x * ROOM_M, y * ROOM_M, z
+    return x * room_m, y * room_m, z
 
 
-def normalized(x, y, z=0.):
-    return x / ROOM_M, y / ROOM_M, z
+def normalized(x, y, z=0., *, room_m=ROOM_M):
+    return x / room_m, y / room_m, z
 
 
 def blocks_floor(item):

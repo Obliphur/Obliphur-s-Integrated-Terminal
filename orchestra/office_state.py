@@ -9,8 +9,6 @@ from .board import require
 
 ROOM_W_M = 10.0
 ROOM_D_M = 8.0
-MAX_X = 1.0
-MAX_Y = ROOM_D_M / ROOM_W_M  # 0.80（10m × 8m 等比例）
 ACTOR_RADIUS = 0.036         # ~0.36m 碰撞半径
 WALK_SPEED = 2.1 / ROOM_W_M  # 2.1 m/s 归一化速度
 SPAWN_POINT = (0.352, 0.55)
@@ -29,8 +27,9 @@ ACTION_REGISTRY = {
     "open_meetings": {"label": "发起临时会议", "pose": "stand", "scope": "panel"},
     "open_metrics": {"label": "查看表现评价", "pose": "stand", "scope": "panel"},
     "open_profiles": {"label": "管理模型配置", "pose": "stand", "scope": "panel"},
-    "select_office": {"label": "前往相邻房间或切换画布", "pose": "stand", "scope": "panel"},
+    "select_office": {"label": "房门选项", "pose": "stand", "scope": "panel"},
     "local_view_city": {"label": "望向城市窗景", "pose": "stand", "scope": "local"},
+    "drink": {"label": "接水", "pose": "stand", "scope": "local"},
     "local_make_coffee": {"label": "制作咖啡", "pose": "stand", "scope": "local"},
 }
 
@@ -83,7 +82,7 @@ _ORIGINAL_OFFICE_ITEMS = [
     # 前侧入口（West 偏南玻璃门 + 门牌）
     {"id": "main_door", "label": "玻璃入口门", "kind": "glass_door",
      "x": 0.0, "y": 0.69, "w": 0.04, "h": 0.13, "rot": 270, "wall": "west", "collision": False,
-     "interactions": [{"label": "前往相邻房间或切换画布", "action": "select_office", "pose": "stand", "default": True}]},
+     "interactions": [{"label": "房门选项", "action": "select_office", "pose": "stand", "default": True}]},
     # 临窗局部会客区（右上角落局部）
     {"id": "main_sofa", "label": "会客双人沙发", "kind": "office_sofa",
      "x": 0.84, "y": 0.13, "w": 0.20, "h": 0.095, "rot": 0, "wall": "", "collision": True,
@@ -161,6 +160,7 @@ def default_layout():
     return {
         "version": 3,
         "preset": "urban_main",
+        "main_light": True,
         "room_w_m": ROOM_W_M,
         "room_d_m": ROOM_D_M,
         "items": copy.deepcopy(DEFAULT_MAIN_OFFICE_ITEMS),
@@ -188,12 +188,18 @@ def default_state():
     }
 
 
-def item_bounds(it):
+def extent(layout):
+    """保持 1 单位为 10 米；扩大房间不放大家具与人物。"""
+    return layout.get('room_w_m', ROOM_W_M)/10, layout.get('room_d_m', ROOM_D_M)/10
+
+
+def item_bounds(it, layout=None):
     hw = float(it.get("w", 0.1)) * 0.5
     hh = float(it.get("h", 0.1)) * 0.5
     cx = float(it.get("x", 0.5))
     cy = float(it.get("y", 0.4))
-    return (max(0.0, cx - hw), min(MAX_X, cx + hw), max(0.0, cy - hh), min(MAX_Y, cy + hh))
+    width, depth = extent(layout) if layout else (math.inf, math.inf)
+    return (max(0.0, cx - hw), min(width, cx + hw), max(0.0, cy - hh), min(depth, cy + hh))
 
 
 def item_facing(it):
@@ -218,10 +224,16 @@ def item_facing(it):
 
 def walkable(layout, x, y, *, ignore_id=""):
     r = ACTOR_RADIUS
-    if any(math.dist((x,y),p) < 2*r for p in layout.get('occupied', ())):
+    if layout.get("occupied") and any(math.dist((x,y),p) < 2*r for p in layout["occupied"]):
         return False
-    if not (r <= x <= MAX_X - r and r <= y <= MAX_Y - r):
+    width, depth = extent(layout)
+    if not (r <= x <= width - r and r <= y <= depth - r):
         return False
+    if '_cells' in layout:
+        for l,right,t,b in layout['_cells'].get((int(x*10),int(y*10)), ()):
+            if math.hypot(max(l-x,0,x-right), max(t-y,0,y-b)) < r-1e-6:
+                return False
+        return True
     for it in layout.get("items", []):
         if not it.get("collision", True) or it.get("id") == ignore_id:
             continue
@@ -233,7 +245,7 @@ def walkable(layout, x, y, *, ignore_id=""):
 
 def approaches(layout, item):
     """生成家具四向可达交互点，优先正面。"""
-    l, r, t, b = item_bounds(item)
+    l, r, t, b = item_bounds(item, layout)
     cx, cy = (l + r) * 0.5, (t + b) * 0.5
     hw, hh = (r - l) * 0.5, (b - t) * 0.5
     fx, fy = item_facing(item)
@@ -264,6 +276,17 @@ def approaches(layout, item):
 
 def route(layout, start, goal):
     """8 邻接 A* 寻路 + 视距抽稀，斜穿不挤撞障碍角。"""
+    # 仅为本次搜索建立 1 米网格，避免大房间每个采样点扫描全部家具。
+    cells = {}
+    for item in layout['items']:
+        if not item.get('collision',True):
+            continue
+        bounds = item_bounds(item)
+        l,r,t,b = bounds
+        for x in range(int((l-ACTOR_RADIUS)*10),int((r+ACTOR_RADIUS)*10)+1):
+            for y in range(int((t-ACTOR_RADIUS)*10),int((b+ACTOR_RADIUS)*10)+1):
+                cells.setdefault((x,y),[]).append(bounds)
+    layout = dict(layout,_cells=cells)
     sx, sy = float(start[0]), float(start[1])
     gx, gy = float(goal[0]), float(goal[1])
     if not walkable(layout, gx, gy):
@@ -370,6 +393,7 @@ def _clean_layout(layout, fallback):
             return dict(
                 version=3,
                 preset=str(layout.get("preset") or "urban_main"),
+                main_light=layout.get("main_light") is not False,
                 room_w_m=float(layout.get("room_w_m") or ROOM_W_M),
                 room_d_m=float(layout.get("room_d_m") or ROOM_D_M),
                 items=valid_items, **{k: layout[k] for k in ("floor", "tint")
@@ -482,7 +506,11 @@ def reset_default(folder):
     cur = load(folder)
     from .office_spaces import new_layout
     key = cur["current"]
-    cur["spaces"][key]["layout"] = new_layout(cur["layout"]["preset"])
+    layout = cur["layout"]
+    if layout["preset"] == 'shared' and (layout['room_w_m'] < 16 or layout['room_d_m'] < 12):
+        cur['spaces'][key]['layout'] = new_layout('shared')
+    else:
+        cur["spaces"][key]["layout"] = new_layout(layout["preset"], layout["room_w_m"], layout["room_d_m"])
     cur["actor"] = {}
     cur["edit_revision"] += 1
     return save(folder, cur)

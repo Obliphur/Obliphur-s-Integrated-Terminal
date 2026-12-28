@@ -1349,6 +1349,50 @@ def check_async_render():
                 assert f.read() == red
 
 
+def check_room_sizes():
+    """房间尺寸在 AI 生成、存档、装修及人物移动之间一致。"""
+    import math
+    from comm.comm_room import build_map_generation_prompt
+    from comm.room_space import ROOM_SIDES, room_side, metres, normalized
+    from comm.room_world import snapshot, walkable
+    from comm.room_navigation import motion
+    from comm.room_perspective import build_parts
+    from comm.comm_visuals import room_layout_digest
+    geometry = set()
+    assert room_side({}) == room_side({'room_m': -2}) == 5.2
+    with tempfile.TemporaryDirectory() as tmp:
+        store = RoomStore(tmp)
+        reply = json.dumps(dict(name='茶室', ascii_map=['[书桌]', '      ', '[门]'],
+            layout=dict(room_m=999,items=[dict(token='[书桌]',kind='desk',x=.2,y=.2,w=.15,h=.1),
+                                         dict(token='[门]',kind='door',x=0,y=.8,wall='west')])))
+        for side in ROOM_SIDES:
+            system,_ = build_map_generation_prompt('茶室','',room_m=side)
+            assert f'{side:g} × {side:g} 米' in system
+            room = parse_generated_room(reply,room_m=side)
+            layout = room['layout']
+            assert room_side(layout) == side
+            assert room_side(parse_generated_room(reply, previous=room)['layout']) == side
+            geometry.add(room_layout_digest(room))
+            assert math.isclose(build_parts([],[],layout,False,{})[0].bounds[1],side)
+            assert math.isclose(normalized(*metres(.22,.78,room_m=side),room_m=side)[0],.22)
+            saved = store.add_room(room)
+            rid = saved['id']
+            store.enter_room('user',rid,'用户')
+            state = snapshot(store, store.current_room())
+            assert state['room_id']==rid and state['room_m']==side and not state['issues'], state
+            assert walkable({},.03,.5,room_m=side) == (side > 7)
+            x,y = state['actors']['user']['anchor'][:2]
+            step = 1.5/side/60
+            cmd = dict(room_id=rid, version=1, start=[x,y], facing=[1,0], path=[[x+step*2,y]],stop=True)
+            assert not motion(store,cmd)['ok']
+            cmd['path']=[[x+step,y]]
+            assert motion(store,cmd)['ok']
+            store.save()
+            store = RoomStore(tmp)
+            assert room_side(store.current_room()['layout'])==side
+    assert len(geometry)==len(ROOM_SIDES)
+
+
 def check_room_world():
     from copy import deepcopy
     from pathlib import Path
@@ -2816,7 +2860,7 @@ def check_iso_cutaway(layout):
     import subprocess
     from pages.room_scene import SCENE_JS
     # 仅在测试副本中暴露深度查询，读取实际绘制顺序，不使用真实房间文件。
-    script = SCENE_JS.replace('window.RoomScene = {', 'window.RoomScene = {furnitureDepth,')
+    script = SCENE_JS.replace('iso, viewport,', 'iso, viewport, furnitureDepth,')
     start = script.index('    function labelY(')
     script += script[start:script.index('\n    if (mode !== "plan")',start)]
     js = 'global.window={};const layout='+json.dumps(layout)+';'+script+r"""
@@ -3049,6 +3093,16 @@ for(let q=0;q<4;q++){
  assert(Math.hypot(x-.31,y-.74)<1e-8);
 }
 assert.equal(views.size,4);assert.equal(JSON.stringify(state),original);
+for (const m of [4,5.2,7.8,10.4]) {
+ const host=element(), proj=window.RoomScene.forSize(m);
+ window.RoomScene.render(host,{...state,occupants:[],layout:{...layout,room_m:m}},{mode:'iso'});
+ assert.equal(Number(host.dataset.roomM),m);
+ const pt=proj.iso(.2,.8,0);
+ const [x,y]=proj.floorPoint(...pt);
+ assert(Math.hypot(x-.2,y-.8)<1e-8);
+ assert(Math.abs(proj.viewport[2]-(640*m/5.2+44))<1e-6);
+ assert.deepEqual(window.RoomScene.iso(.5,.5),[410,332]);
+}
 """
     subprocess.run(['node'],input=js.encode(),check=True)
 
@@ -3331,6 +3385,7 @@ def main():
     check_floor_routes()
     check_floor_motion()
     check_pixel_frames()
+    check_room_sizes()
     check_room_world()
     check_room_navigation()
     check_contact_rig()

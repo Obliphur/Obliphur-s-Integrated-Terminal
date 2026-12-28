@@ -779,7 +779,16 @@ def _inherit_furniture(row, previous):
 def normalize_layout(raw_layout, room: dict, *, persisted=False) -> dict:
     """校验并补全平台无关 2D layout；缺失或全部非法时回退自动派生。"""
     from .room_materials import palette
+    from .room_space import ROOM_M, room_side
+    side = room_side(room.get('layout') or raw_layout)
     derived = derive_room_layout(room)
+    if side != ROOM_M:
+        derived['room_m'] = side
+        # 仅缩放根据文字地图补齐的缺省尺寸；模型给出的归一化几何已经按目标尺寸规划。
+        for item in derived['items']:
+            item['w'] = round(_clamp(item['w'] * ROOM_M / side, .04, .55), 3)
+            item['h'] = round(_clamp(item['h'] * ROOM_M / side, .04, .48), 3)
+        _relax_floor_items(derived['items'], explicit=True)
     previous = (room.get("layout") or {}).get("items", [])
     _complete_space(derived["items"], previous)
     prior_colors = (room.get("layout") or {}).get("colors") or {}
@@ -886,6 +895,7 @@ def normalize_layout(raw_layout, room: dict, *, persisted=False) -> dict:
         "colors": palette(dict(style=style, floor_tone=floor_tone, colors=colors)),
         "version": 1,
         "ratio": ratio,
+        **({"room_m": side} if side != ROOM_M else {}),
         "style": style,
         "floor_tone": floor_tone,
         "items": _complete_space(clean_items, previous),
@@ -3372,7 +3382,7 @@ class RoomStore(PackageMixin):
         })
         room = normalize_room(data, persisted=bool(raw.get("layout_supplied")))
         if not raw.get("layout_supplied"):
-            for field in ("floor_tone","colors"):
+            for field in ("floor_tone","colors","room_m"):
                 if field in old.get("layout",{}):
                     room["layout"][field] = copy.deepcopy(old["layout"][field])
             prior = {it["token"]: it for it in old.get("layout", {}).get("items", [])}
@@ -4636,7 +4646,7 @@ def _map_corner_hints(map_text: str) -> str:
     return "；".join(f"{label}附近：{snippet or '边界空位'}" for label, snippet in corners)
 
 
-def build_map_generation_prompt(theme: str, desc: str, old_map: str = "", topology: str = "") -> tuple[str, list[dict]]:
+def build_map_generation_prompt(theme: str, desc: str, old_map: str = "", topology: str = "", *, room_m=None) -> tuple[str, list[dict]]:
     system = (
         "你是古早文字冒险游戏的场景地图设计师。请根据用户协商的主题与场景描述，生成或装修一个字符画房间地图。\n"
         "严格只输出一个 JSON 对象，不要附加任何解释或多余文字，字段如下：\n"
@@ -4662,7 +4672,8 @@ def build_map_generation_prompt(theme: str, desc: str, old_map: str = "", topolo
         "7. layout 字段用于 2.5D 空间场景渲染（坐标 x,y 归一化在 0~1，(0,0) 为北西内角；窗和门优先贴 north(y=0) 或 west(x=0) 立墙以获得最佳视角，避免家具重叠），token 须与 facilities 完全一致。"
     )
     from .room_space import PROTOCOL
-    system += PROTOCOL
+    from .room_space import size_hint
+    system += PROTOCOL + size_hint(room_m)
     system += ("\n家具保留唯一稳定 id。可选 capabilities 只允许 support、contain、switch、seat、hang（挂钩）、turn（可调座椅方向）。"
                "slots 数组每项为独立的 id、type（能力名）、capacity、anchor（局部 0 到 1 坐标对）。"
                "座位需配合座椅几何；多人使用不同座位和落点，装修保留原有操作点编号。")
@@ -4675,7 +4686,7 @@ def build_map_generation_prompt(theme: str, desc: str, old_map: str = "", topolo
     return system, [{"role": "user", "content": user_msg}]
 
 
-def parse_generated_room(reply_text: str, fallback_theme: str = "自定义场景", room_id: str = "", *, previous=None) -> dict | None:
+def parse_generated_room(reply_text: str, fallback_theme: str = "自定义场景", room_id: str = "", *, previous=None, room_m=None) -> dict | None:
     obj = _extract_json(reply_text)
     if not obj or not obj.get("ascii_map"):
         return None
@@ -4685,6 +4696,10 @@ def parse_generated_room(reply_text: str, fallback_theme: str = "自定义场景
     obj["id"] = room_id or f"custom_{uuid.uuid4().hex[:8]}"
     wardrobe_supplied = isinstance(obj.get("wardrobe"), dict)
     layout_supplied = isinstance(obj.get("layout"), dict) and isinstance(obj["layout"].get("items"), list) and bool(obj["layout"]["items"])
+    from .room_space import room_side
+    # 尺寸由建房界面决定；验收修订和装修不能擅自改变原房间的尺度。
+    obj['layout'] = dict(obj['layout']) if isinstance(obj.get('layout'), dict) else {}
+    obj['layout']['room_m'] = room_side(previous.get('layout') if previous else {'room_m':room_m})
     if previous and layout_supplied:
         old_layout = previous.get("layout") or {}
         colors = dict(old_layout.get("colors") or {})

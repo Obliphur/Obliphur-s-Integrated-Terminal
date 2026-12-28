@@ -10,14 +10,15 @@ def support_items(spec, layout, label):
     x, y, _ = spec['anchor']
     fx, fy = spec['facing']
     work = spec.get('work') or {}
+    side = spec.get('room_m', ROOM_M)
     result = []
     for obj in layout.get('items', []):
         if obj.get('label') == label:
             result.append(spatial_item(obj))
         elif work and obj.get('kind') == work['kind']:
             # 与确立手部约束的是同一张桌子或同一台钢琴。
-            px = x + fx*work['reach']/ROOM_M
-            py = y + fy*work['reach']/ROOM_M
+            px = x + fx*work['reach']/side
+            py = y + fy*work['reach']/side
             if abs(px-obj['x']) <= obj['w']/2 and abs(py-obj['y']) <= obj['h']/2:
                 result.append(obj)
     return result
@@ -34,7 +35,7 @@ def projected_parts(spec, parts, camera):
     import numpy as np
     x, y, z = spec['anchor']
     fx, fy = spec['facing']
-    base = np.array(metres(x, y, z))
+    base = np.array(metres(x, y, z, room_m=spec.get('room_m', ROOM_M)))
     axes = np.array([[fy,-fx,0],[fx,fy,0],[0,0,1]])
     for part in parts:
         l,r,t,b,lo,hi = part.bounds
@@ -46,8 +47,9 @@ def local_plan(spec, parts, size=448):
     """北上、东右。青色为身体朝向，橙色为承重中心，金色为双手。"""
     import numpy as np
     from .comm_visuals import _encode_png_rgba
-    center = np.array(spec['anchor'][:2])*ROOM_M
-    pts = {k: np.array(world(spec,v)[:2])*ROOM_M for k,v in joints(spec).items()}
+    side = spec.get('room_m', ROOM_M)
+    center = np.array(spec['anchor'][:2])*side
+    pts = {k: np.array(world(spec,v)[:2])*side for k,v in joints(spec).items()}
     lo, hi = center-.65, center+.65
     for part in parts:
         l,r,t,b,_,_ = part.bounds

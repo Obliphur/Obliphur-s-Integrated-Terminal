@@ -3933,6 +3933,13 @@ function openCreateRoomModal() {
     return;
   }
   let inpTheme = null, txtDesc = null, chkPub = null;
+  const size = document.createElement('select');
+  size.className = 'input';
+  size.setAttribute('aria-label', '房间尺寸');
+  for (const [label, m] of [['紧凑',4], ['标准',5.2], ['宽敞',7.8], ['大厅',10.4]]) {
+    size.add(new Option(label + ' · ' + m + ' × ' + m + ' 米', String(m)));
+  }
+  size.value = '5.2';
   openModal("协商新建房间", (body) => {
     const tip = document.createElement("div");
     tip.className = "dim-tip";
@@ -3944,7 +3951,10 @@ function openCreateRoomModal() {
     l1.textContent = "房间主题（如：深夜天文台、雨夜旧书店）：";
     inpTheme = document.createElement("input");
     inpTheme.className = "input";
-    body.append(l1, inpTheme);
+    const sizeLabel = document.createElement('div');
+    sizeLabel.className = 'field-label';
+    sizeLabel.textContent = '房间尺寸：';
+    body.append(l1, inpTheme, sizeLabel, size);
 
     const l2 = document.createElement("div");
     l2.className = "field-label";
@@ -3970,6 +3980,7 @@ function openCreateRoomModal() {
         const r = await doAction({
           type: "create_room",
           theme,
+          room_m: Number(size.value),
           desc: txtDesc.value.trim(),
           is_public: !!chkPub.checked,
         });

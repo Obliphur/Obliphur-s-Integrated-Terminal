@@ -1253,7 +1253,11 @@ class RoomPage(WebHostBase):
             is_pub = bool(body.get("is_public", False))
             if not theme:
                 return {"ok": False, "toast": tr("请先输入房间主题"), "warn": True}
-            self._generate_room_async(theme, desc, is_pub)
+            from comm.room_space import ROOM_SIDES, ROOM_M
+            side = body.get('room_m', ROOM_M)
+            if side not in ROOM_SIDES:
+                return dict(ok=False, toast='房间尺寸无效', warn=True)
+            self._generate_room_async(theme, desc, is_pub, room_m=side)
             return {"ok": True, "state": self._build_web_state()}
         if atype in ('apply_renovation', 'discard_renovation'):
             from comm.room_renovation import apply_preview
@@ -1864,7 +1868,7 @@ class RoomPage(WebHostBase):
             toast.warn(tr(err))
         self.refresh()
 
-    def _generate_room_async(self, theme: str, desc: str, is_public: bool = False):
+    def _generate_room_async(self, theme: str, desc: str, is_public: bool = False, *, room_m=None):
         if not self.comm:
             return
         try:
@@ -1878,14 +1882,14 @@ class RoomPage(WebHostBase):
         self._map_status_text = tr("正在生成房间布置…")
         self._update_busy_label(self._persona_names())
         topology = self.store.map_description()
-        system, msgs = build_map_generation_prompt(theme, desc, old_map=self.store.map_snapshot(), topology=topology)
+        system, msgs = build_map_generation_prompt(theme, desc, old_map=self.store.map_snapshot(), topology=topology, room_m=room_m)
         preview_colors = config.web_theme_payload("room")
 
         def work():
             try:
                 fn = self.comm.remote_chat if profile.get("kind") == "device" and callable(self.comm.remote_chat) else self.comm.chat_fn
                 reply = fn(profile, system, msgs, max_tokens=4096, temperature=0.8, timeout=90.0)
-                room = parse_generated_room(reply, fallback_theme=theme)
+                room = parse_generated_room(reply, fallback_theme=theme, room_m=room_m)
                 review_note = ""
                 if room:
                     room, review_note = self._review_and_refine_room(
@@ -1945,7 +1949,7 @@ class RoomPage(WebHostBase):
             system, msgs = addition_prompt(old, desc)
         else:
             old_text = self.store.map_snapshot() + "\n原布局：" + json.dumps(old['layout'], ensure_ascii=False)
-            system, msgs = build_map_generation_prompt(theme, desc, old_text, self.store.map_description())
+            system, msgs = build_map_generation_prompt(theme, desc, old_text, self.store.map_description(), room_m=old['layout'].get('room_m'))
         colors = config.web_theme_payload('room')
 
         def work():

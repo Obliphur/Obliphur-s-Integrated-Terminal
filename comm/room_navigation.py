@@ -1,7 +1,7 @@
 """小屋地面导航。请求只含短距离的脚点轨迹，禁止通过终点跳过障碍物。"""
 import math
 
-from .room_space import ROOM_M
+from .room_space import ROOM_M, room_side
 from .room_perspective import furniture_direction
 from .room_world import RADIUS_M, snapshot, walkable
 
@@ -9,17 +9,18 @@ STEP = 1.5 / ROOM_M / 60
 
 
 def free(scene, xy, actor='user'):
+    side = scene.get('room_m', ROOM_M)
     companions = scene.get('companions',{}) if actor=='user' else {}
     def clear(p):
-        return walkable(scene['furniture'], *p) and all(
-            math.dist(p, row['anchor'][:2]) >= (RADIUS_M + row['radius_m']) / ROOM_M - 1e-9
+        return walkable(scene['furniture'], *p, room_m=side) and all(
+            math.dist(p, row['anchor'][:2]) >= (RADIUS_M + row['radius_m']) / side - 1e-9
             for aid, row in scene['actors'].items() if aid != actor and aid not in companions)
     return clear(xy) and all(clear((xy[0]+dx,xy[1]+dy)) for dx,dy in companions.values())
 
 
 def segment(scene, a, b, actor='user'):
     """用小于脚点半径八分之一的步距扫掠，路径规划与移动校验共用。"""
-    n = max(1, math.ceil(math.dist(a, b) / STEP))
+    n = max(1, math.ceil(math.dist(a, b) / STEP * scene.get('room_m', ROOM_M)/ROOM_M))
     return all(free(scene, (a[0]+(b[0]-a[0])*i/n, a[1]+(b[1]-a[1])*i/n), actor)
                for i in range(1, n+1))
 
@@ -49,7 +50,7 @@ def motion(store, request):
     if not pair(facing) or abs(math.hypot(*facing)-1) > 1e-5 or not isinstance(path, list) or len(path) > 32 or (not path and request.get('stop') is not True):
         return dict(ok=False)
     for p in path:
-        if not pair(p) or math.dist(pos, p) > STEP+1e-7 or not segment(scene, pos, p):
+        if not pair(p) or math.dist(pos, p) > 1.5 / scene['room_m'] / 60 + 1e-7 or not segment(scene, pos, p):
             return dict(ok=False, toast='前方无法通行')
         pos = p
     import time
@@ -57,7 +58,7 @@ def motion(store, request):
     fid = request.get('arrived')
     if fid is not None:
         item = scene['furniture'].get(fid) if isinstance(fid,str) else None
-        if not item or not any(math.dist(pos, p)<1e-6 for p in approaches(item)):
+        if not item or not any(math.dist(pos, p)<1e-6 for p in approaches(item, scene['room_m'])):
             return dict(ok=False, toast='家具位置已变化')
         label = '门边' if item['kind']=='door' else item['label']
         if any(slot['type']=='seat' for slot in item['slots'].values()):
@@ -151,10 +152,10 @@ def route(scene, start, goal, actor='user'):
     return []
 
 
-def approaches(item):
+def approaches(item, room_m=ROOM_M):
     """从家具四边给出可站立的接近点，优先使用正面。"""
     l,r,t,b = item['bounds']
-    gap = RADIUS_M/ROOM_M + .012
+    gap = (RADIUS_M + .012*ROOM_M)/room_m
     fx,fy = item['facing']
     for u,v in ((fx,fy),(fy,-fx),(-fy,fx),(-fx,-fy)):
         for d in (0, .32, -.32, .44, -.44):
@@ -205,7 +206,7 @@ def plan(store, request):
         label=person['position']
         fid=next((key for key,obj in scene['furniture'].items() if obj['label']==label or
                   (label=='门边' and obj['kind']=='door')),None)
-        candidates = approaches(scene['furniture'][fid]) if fid else (
+        candidates = approaches(scene['furniture'][fid], scene['room_m']) if fid else (
             (x+.13*math.sin(i*math.pi/8),y+.13*math.cos(i*math.pi/8)) for i in range(16))
         goals=sorted((p for p in candidates if math.dist(p,(x,y))<=.195),key=lambda p:math.dist(start,p))
     elif fid is not None:
@@ -213,7 +214,7 @@ def plan(store, request):
         if not item:
             return dict(ok=False, toast='家具已变化')
         # 转向后接近点的枚举顺序会改变，已在可用接近点时保留原脚点。
-        goals = list(approaches(item))
+        goals = list(approaches(item, scene['room_m']))
         if any(math.dist(start, p) < 1e-6 for p in goals):
             goals = [start]
     else:
@@ -244,21 +245,23 @@ def saved_poses(store, records):
     for aid, pose in records.items():
         if not isinstance(pose,dict) or aid not in store.occupants or aid in store.seats:
             continue
+        side = room_side(store.rooms[store.occupants[aid]].get('layout'))
+        gap = RADIUS_M / side
         xy, facing = pose.get('xy'), pose.get('facing')
         if (pose.get('room_id') != store.occupants[aid] or pose.get('label') != store.position_of(aid)
                 or not pair(xy) or not pair(facing) or abs(math.hypot(*facing)-1)>1e-5
-                or any(not .04 <= n <= .96 for n in xy)):
+                or any(not gap <= n <= 1-gap for n in xy)):
             continue
         from .comm_visuals import _items, _bounds
         from .room_space import blocks_floor
         items = _items(store.rooms[pose['room_id']])
-        if any(math.hypot(max(l-xy[0],0,xy[0]-r),max(t-xy[1],0,xy[1]-b)) < .04-1e-9
+        if any(math.hypot(max(l-xy[0],0,xy[0]-r),max(t-xy[1],0,xy[1]-b)) < gap-1e-9
                for it in items if blocks_floor(it) for l,r,t,b in [_bounds(it)]):
             continue
         if pose['label'] != '房间中央' and not any(
                 (it['label'] == pose['label'] or (it['kind']=='door' and pose['label']=='门边'))
                 and any(math.dist(xy, p)<1e-6 for p in approaches(
-                    dict(bounds=_bounds(it), kind=it['kind'], facing=furniture_direction(it))))
+                    dict(bounds=_bounds(it), kind=it['kind'], facing=furniture_direction(it)),side))
                 for it in items):
             continue
         result[aid] = dict(room_id=pose['room_id'], label=pose['label'], xy=list(xy), facing=list(facing))

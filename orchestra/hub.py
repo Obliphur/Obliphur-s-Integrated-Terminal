@@ -7,7 +7,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from . import artifacts, board, areas, tasks, relations, planner, meetings, metrics, org_adjust, org_advisor, memories, office_spaces, office_state
-from . import office_wardrobe
+from . import office_wardrobe, office_design
 from . import communications, files_flow
 from .board import require
 from .runtime import Job
@@ -34,6 +34,8 @@ class Hub:
         self.meeting_cancels = {}
         self.memory_running = set()
         self.workflow_open = False
+        self.office_previews = {}
+        self.office_knocks = {}
         self.stop = threading.Event()
 
     def active_canvas(self, requested=""):
@@ -68,6 +70,9 @@ class Hub:
         need_confirm = sum(1 for j in active_jobs if j.get("status") in ("待确认", "等待授权"))
         failed_jobs = sum(1 for j in jobs[-12:] if j.get("status") in ("失败", "已中断", "超时"))
         rooms = office_spaces.place(state, self._employees(desk, g))
+        for person in rooms:
+            if not person['busy'] and self.office_knocks.get((key,person['room']),0)>time.monotonic():
+                person['activity'] = '听见敲门声'
         canvases = [dict(id=cid, name=cname, theme=board.load(self.desk(cid).folder).get("theme", "jade"))
                     for cid, cname in self.index.items()]
         return {
@@ -420,6 +425,10 @@ class Hub:
                 catalog = self.main.catalog
                 profile = catalog.probe_profile(req)
             return catalog.probe(req, profile)
+        if req["op"] == "office_design":
+            return office_design.preview(self, req)
+        if req["op"] == "office_apply_design":
+            return office_design.apply(self, req)
         if req["op"] == "plan_workflow":
             with self.lock:
                 key = req.get("canvas","default")
@@ -927,6 +936,15 @@ class Hub:
             if op=="board":
                 data=desk.request(req)
                 return dict(data, catalog=catalog.view(), paused=desk.paused)
+            if op == 'office_knock':
+                st = office_state.load(desk.folder)
+                room, current = req.get('room'), st['current']
+                spaces = st['spaces']
+                require(room in spaces and (spaces[room]['parent']==current or spaces[current]['parent']==room), '请在相邻房间敲门')
+                people = office_spaces.place(st, self._employees(desk,board.load(desk.folder)))
+                count = sum(p['room']==room for p in people)
+                self.office_knocks[(key,room)] = time.monotonic()+10
+                return dict(message=f'已敲门 · 房内有 {count} 人' if count else '敲了敲门，门内无人')
             if op in ('office_edit', 'office_move_item'):
                 staff = self._employees(desk, board.load(desk.folder))
                 if op == 'office_move_item':
@@ -952,18 +970,17 @@ class Hub:
                     require(item is not None, "目标家具不存在")
                     cands = office_state.approaches(layout, item)
                     best_path, best_cand = [], None
-                    for cand in cands:
+                    for cand in sorted(cands, key=lambda p:(p[0]-sx)**2+(p[1]-sy)**2):
                         p = office_state.route(layout, (sx, sy), (cand[0], cand[1]))
                         if p and (not best_path or len(p) < len(best_path)):
                             best_path, best_cand = p, cand
+                            break
                     return dict(path=best_path, approach=best_cand)
                 goal = req.get("goal")
                 require(isinstance(goal, (list, tuple)) and len(goal) == 2, "无效终点")
                 return dict(path=office_state.route(layout, (sx, sy), (float(goal[0]), float(goal[1]))))
             if op=="office_prefs":
                 return dict(state=office_state.update_prefs(desk.folder, req))
-            if op=="office_move_item":
-                return dict(state=office_state.move_item(desk.folder, req["id"], req["x"], req["y"], req.get("rot")))
             if op=="office_reset":
                 return dict(state=office_state.reset_default(desk.folder))
             if op=="office_docs":

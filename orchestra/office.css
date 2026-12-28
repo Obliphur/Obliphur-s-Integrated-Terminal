@@ -380,3 +380,15 @@ dialog#officeDialog.monitor { width:min(1220px,96vw); max-height:94vh; }
 .camera-tools input[type=text] { padding:7px; border:1px solid var(--line); background:var(--bg); color:var(--ink); border-radius:6px; }
 @media(max-height:600px) { .monitor .dlg-body { grid-template-rows:auto calc(94vh - 126px); } }
 @media(max-width:760px) { .clock-pill { display:none; } .camera-top { gap:5px; } }
+
+.camera-stage.wide { grid-column:1 / -1; }
+.camera-panel[hidden] { display:none; }
+.camera-top button { white-space:nowrap; }
+.camera-size { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+.camera-size label { display:grid !important; }
+.camera-tools input[type=number] { width:100%; padding:6px; border:1px solid var(--line); background:var(--bg); color:var(--ink); border-radius:6px; }
+.camera-tools textarea { width:100%; resize:vertical; min-height:84px; }
+.camera-tools [role=status] { overflow-wrap:anywhere; }
+.ctx-menu { max-height:calc(100vh - 60px); max-width:min(370px,95vw); overflow:auto; }
+.ctx-menu button { white-space:normal; overflow-wrap:anywhere; flex:none; }
+@media(max-width:850px) { .camera-top { gap:6px; } .camera-top select { max-width:20vw; } .camera-status { font-size:11px; } .camera-top button { padding:5px 8px; } }

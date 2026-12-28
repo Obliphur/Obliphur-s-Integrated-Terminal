@@ -39,15 +39,21 @@ const roomControls=(()=>{
   let last=0,acc=0,raf=0,queue=[],sending=null,seq=Date.now()*100,epoch=0;
   const blocked=()=>document.querySelector("#modalMask.open,#ctxMenu.open,.hdr-popover.open")||document.hidden;
   const quarter=()=>Number(stage.dataset.quarter||0);
-  const project=p=>RoomScene.iso(...(quarter()?RoomView.turn(quarter(),p):p),0);
+  const projection=()=>RoomScene.forSize?.(world?.room_m) || RoomScene;
+  const viewport=()=>projection().viewport || [68,12,684,516];
+  const project=p=>projection().iso(...(quarter()?RoomView.turn(quarter(),p):p),0);
   function camera(){
     if(!svg()||mode!=="iso")return;
     const anchor=xy||world?.actors?.user?.anchor?.slice(0,2);
     if(follow&&anchor){[cx,cy]=project(anchor);cy-=38;}
-    cx=Math.max(68,Math.min(752,cx));cy=Math.max(12,Math.min(528,cy));
-    svg().setAttribute("viewBox",[cx-342/zoom,cy-258/zoom,684/zoom,516/zoom].join(" "));
+    const [x,y,w,h]=viewport();
+    cx=Math.max(x,Math.min(x+w,cx));cy=Math.max(y,Math.min(y+h,cy));
+    svg().setAttribute("viewBox",[cx-w/2/zoom,cy-h/2/zoom,w/zoom,h/zoom].join(" "));
   }
-  function reset(){follow=false;zoom=1;cx=410;cy=270;camera();}
+  function reset(){
+    const [x,y,w,h]=viewport();
+    follow=false;zoom=1;cx=x+w/2;cy=y+h/2;camera();
+  }
   function point(e){return new DOMPoint(e.clientX,e.clientY).matrixTransform(svg().getScreenCTM().inverse());}
   function paint(moving){
     if(!xy||mode!=="iso")return;
@@ -253,9 +259,9 @@ const roomControls=(()=>{
     stopInterpolation();
     serial=Math.max(serial,st.motion_seq||0);
     const w=st.world,a=w?.actors?.user;
-    if(room!==st.room.id||mode!==viewMode){
+    if(room!==st.room.id||mode!==viewMode||world?.room_m!==w?.room_m){
       stop();epoch++;queue=[];sending=null;flush=dirty=false;arrival=null;
-      clearGesture();room=st.room.id;mode=viewMode;reset();
+      clearGesture();room=st.room.id;mode=viewMode;world=w;reset();
     }
     world=w;
     camera();
@@ -271,7 +277,7 @@ const roomControls=(()=>{
     if(!canMove()||!svg()||blocked()||e.defaultPrevented||e.button!==0||
        e.target.closest(".rs-item,.rs-actor,.rs-actor-label,.rs-drop,[data-rs-lamp]"))return;
     const p=point(e);
-    go(RoomView.turn(-quarter(),RoomScene.floorPoint(p.x,p.y)));
+    go(RoomView.turn(-quarter(),projection().floorPoint(p.x,p.y)));
   });
   stage.tabIndex=0;
   stage.setAttribute("aria-label","房间，方向键移动，Tab 切换观察，Shift+Tab 离开");
@@ -379,9 +385,9 @@ const roomControls=(()=>{
   function rotate(){
     if(mode!=="iso")return;
     if(!follow&&zoom!==1){
-      const old=RoomScene.floorPoint(cx,cy);
-      [cx,cy]=RoomScene.iso(...RoomView.turn(1,old),0);
-    }else if(!follow){cx=410;cy=270;}
+      const old=projection().floorPoint(cx,cy);
+      [cx,cy]=projection().iso(...RoomView.turn(1,old),0);
+    }else if(!follow)reset();
     clearGesture();
   }
   async function approach(label,legacy,after,furnitureId){

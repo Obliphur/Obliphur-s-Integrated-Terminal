@@ -67,7 +67,7 @@ def conversation_path(scene, actor, start, reserved):
     fid = next((k for k,it in scene['furniture'].items() if it['label']==label or
                 (label=='门边' and it['kind']=='door')), '')
     if fid:
-        points = list(approaches(scene['furniture'][fid]))
+        points = list(approaches(scene['furniture'][fid],scene['room_m']))
     else:
         points = [(center[0]+r*math.cos(i*math.pi/8),center[1]+r*math.sin(i*math.pi/8))
                   for i in range(16) for r in (.155,.185,.12)]
