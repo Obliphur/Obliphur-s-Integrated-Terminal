@@ -132,11 +132,7 @@ async function api(op, fields = {}) {
 function effectiveLight() {
   const pref = appState.state?.prefs?.light || 'auto';
   if (pref !== 'auto') return pref;
-  const h = new Date().getHours();
-  if (h >= 5 && h <= 7) return 'dawn';
-  if (h >= 8 && h <= 16) return 'day';
-  if (h >= 17 && h <= 19) return 'dusk';
-  return 'night';
+  return officeDaylight();
 }
 
 function updateClock() {

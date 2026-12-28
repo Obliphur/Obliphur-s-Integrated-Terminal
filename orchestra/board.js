@@ -404,7 +404,8 @@ function context(r,e){
  if(locked())return;link='';draw();
  const connections=()=>popup(e,[['连接到…',()=>{link=r.id;draw();notify('点击目标房间，Esc 取消')}],
   ...neighbors(r.id).map(dest=>[dest.name+' ›',()=>popup(e,[['连接权限',()=>editRelation(r,dest)],['断开 · '+dest.name,()=>disconnect(r.id,dest.id),'danger']])])]);
- const items=[['打开消息窗',()=>openPanel(r.id)],['查看办公室（平面/剖面）',()=>openOfficeRoom(r.id)],['运行记录',()=>activity(r)],['连接管理 ›',connections]];
+ const items=[['打开消息窗',()=>openPanel(r.id)],['运行记录',()=>activity(r)],['连接管理 ›',connections]];
+ if(!r.portal)items.splice(1,0,['查看办公室',()=>openOfficeRoom(r.id)]);
  if(r.portal)items.unshift(['前往对方画布',()=>switchTo(r.portal)],['管理跨画布连接',()=>canvasPage('links')]);
  if(r.id!=='main'&&!r.portal){
   const remove=async()=>{

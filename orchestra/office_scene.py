@@ -100,6 +100,16 @@ def css_bundle():
     return bridge_css + "\n" + SCENE_CSS
 
 
+_OFFICE_TIME_JS = r"""
+function officeDaylight(now=new Date()) {
+  const h = now.getHours();
+  if (h >= 5 && h <= 7) return 'dawn';
+  if (h >= 8 && h <= 16) return 'day';
+  if (h >= 17 && h <= 19) return 'dusk';
+  return 'night';
+}
+"""
+
 _OFFICE_ADAPTER_JS = r"""
 window.OrchestraOffice = (() => {
   const GENERIC_LAYOUT = __GENERIC_LAYOUT__;
@@ -170,9 +180,20 @@ window.OrchestraOffice = (() => {
   function render(container, roomObj, roomState, options = {}) {
     if (!container || !window.RoomScene) return false;
     const mode = options.mode === 'plan' ? 'plan' : 'iso';
-    const light = options.light || 'day';
+    const light = options.light || officeDaylight();
     const themeKey = options.theme || 'jade';
     const state = buildState(roomObj, roomState, themeKey, options.layout || null);
+    if (options.observe && mode === 'iso') {
+      const actor = state.occupants[0];
+      const model = String(roomObj.persona || '').toLowerCase();
+      const avatar = ['claudia','charlotte','gemina'].includes(model) ? model : 'user';
+      const working = ['thinking','tool','review','error'].includes(roomState?.kind);
+      const dir = working ? 'ne' : (actor.anchor.x < 0.3 ? 'sw' : 's');
+      // 仅借用像素立绘，不向被观察的办公室注册任何动作回调。
+      actor.standee_url = RoomPixel.frame(dir,'idle',0,avatar,{}).url;
+      actor.standee_offset = {scale:1.12, offset_y:14};
+      if (working && !options.layout) actor.anchor = {x:0.34,y:0.30,z:4};
+    }
     window.RoomScene.render(container, state, {
       mode,
       light,
@@ -196,7 +217,7 @@ def js_bundle():
         .replace("__GENERIC_LAYOUT__", json.dumps(GENERIC_OFFICE_LAYOUT, ensure_ascii=False))
         .replace("__THEME_PALETTES__", json.dumps(THEME_PALETTES, ensure_ascii=False))
     )
-    return SCENE_JS + "\n" + adapter
+    return SCENE_JS + _OFFICE_TIME_JS + adapter
 
 
 def urban_css_bundle():
@@ -1310,5 +1331,5 @@ window.UrbanOfficeScene = (() => {
 
 def urban_js_bundle():
     """都市办公室专用前端引擎（仅复用 RoomPixel 与 RoomView，保留住宅版不受修改）。"""
-    return PIXEL_JS + "\n" + VIEW_JS + "\n" + _URBAN_OFFICE_JS
+    return PIXEL_JS + "\n" + VIEW_JS + _OFFICE_TIME_JS + _URBAN_OFFICE_JS
 

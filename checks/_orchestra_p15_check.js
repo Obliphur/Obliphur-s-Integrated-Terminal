@@ -217,14 +217,34 @@ async function run() {
     assert.equal(wfStates.flowCount, 2);
     assert.equal(wfStates.reviewFlowCount, 1);
 
-    // 验证工作流房间详情抽屉与小屋弹窗双视图切换
+    // 全窗口观察：详情和右键菜单都不再打开小窗；观察不控制人物。
     await wfPage.click('.node[data-id=one]');
     await wfPage.waitForSelector('#inspector:not([hidden])');
-    await wfPage.locator('#inspector').getByRole('button', {name: '小屋大图', exact: true}).click();
-    await wfPage.waitForSelector('.officeLargeStage svg.scene-svg');
-    await wfPage.locator('.officeLargeStage').locator('..').getByRole('button', {name: '平面图', exact: true}).click();
-    await wfPage.waitForFunction(() => document.querySelector('.officeLargeStage')?.dataset.rsMode === 'plan');
+    await wfPage.locator('#inspector').getByRole('button', {name: '查看办公室', exact: true}).click();
+    const view = wfPage.locator('.officeObserver');
+    const stage = view.locator('.officeLargeStage');
+    await stage.locator('svg.scene-svg').waitFor();
+    assert.ok(await view.evaluate(v=>v.clientWidth===innerWidth && v.clientHeight===innerHeight));
+    assert.ok(await stage.evaluate(s=>s.inert && s.dataset.rsMode==='iso' && s.dataset.light===officeDaylight()));
+    assert.deepEqual(await wfPage.evaluate(()=>[5,8,17,20].map(h=>officeDaylight(new Date(2026,0,1,h)))),['dawn','day','dusk','night']);
+    await view.locator('.watchNext').click();
+    assert.equal(await stage.getAttribute('data-rs-room'), 'two');
+    await wfPage.keyboard.press('ArrowRight');
+    assert.equal(await stage.getAttribute('data-rs-room'), 'one');
+    await view.locator('.watchPrev').click();
+    assert.equal(await stage.getAttribute('data-rs-room'), 'two');
+    const beforeState = await view.locator('.watchState').innerText();
+    await wfPage.evaluate(()=>{jobs[0].room_states.two.kind='thinking';paintJobs()});
+    assert.notEqual(await view.locator('.watchState').innerText(),beforeState);
+    await view.locator('.watchMode').click();
+    assert.equal(await stage.getAttribute('data-rs-mode'), 'plan');
+    await view.locator('.watchExit').click();
+    await view.waitFor({state:'detached'});
+    await wfPage.click('.node[data-id=one]',{button:'right'});
+    await wfPage.locator('#menu').getByText('查看办公室',{exact:true}).click();
+    await stage.locator('svg.scene-svg').waitFor();
     await wfPage.keyboard.press('Escape');
+    await view.waitFor({state:'detached'});
 
     // 7. 在工作台仍打开时走离工位：角色起身但工作台窗口依然保持开启；关闭工作台后停打字且主办公室继续存活
     await home.bringToFront();

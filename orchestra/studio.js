@@ -541,7 +541,7 @@ function openPanel(id){
 const STATE_PRIORITY={idle:0,thinking:1,tool:2,dispatching:3,waiting_sub:4,review:5,waiting_user:6,error:7};
 const STATE_CLASS={thinking:'state-thinking',tool:'state-tool',dispatching:'state-dispatching',waiting_sub:'state-waiting-sub',review:'state-review',waiting_user:'state-waiting-user',error:'state-error'};
 const STATE_TITLE={idle:'空闲',thinking:'思考中',tool:'执行工具',dispatching:'下发任务',waiting_sub:'等待下属',review:'审核中',waiting_user:'等待用户',error:'异常'};
-let inspectedRoom='',inspViewMode='iso',officeLight='day';
+let inspectedRoom='';
 
 function getRoomLiveState(id){
  const r=room(id);
@@ -590,17 +590,7 @@ function renderInspector(){
  const closeBtn=button('×',()=>{box.hidden=true;delete box.dataset.pinnedIdle;inspectedRoom=''});
  head.append(titleWrap,closeBtn);
  const body=[head];
- if(window.OrchestraOffice&&!r.portal){
-  const ctrl=el('div','','bar');ctrl.style.marginTop='6px';
-  const bPlan=button('平面图',()=>{inspViewMode='plan';renderInspector()},inspViewMode==='plan'?'chosen':'');
-  const bIso=button('剖面图',()=>{inspViewMode='iso';renderInspector()},inspViewMode==='iso'?'chosen':'');
-  ctrl.append(el('small','小屋视角'),el('div','', 'bar'));ctrl.lastChild.append(bPlan,bIso);
-  const stage=el('div','','officeInspStage officeSceneHost');
-  body.push(ctrl,stage);
-  requestAnimationFrame(()=>{
-   if(stage.isConnected)window.OrchestraOffice.render(stage,r,st,{mode:inspViewMode,light:officeLight,theme:board?.theme||'jade',layout:officeLayouts[r.office||'office']||null})
-  })
- }
+
  const secTask=el('div','','inspSec');
  secTask.append(el('b','当前任务与状态'),el('div',(st.task_title||'当前无在途任务')+(st.op?' · '+st.op:'')));
  if(st.error)secTask.append(el('div','异常：'+st.error,'danger'));
@@ -621,7 +611,7 @@ function renderInspector(){
  }
  const foot=el('div','','bar');foot.style.marginTop='10px';
  foot.append(button('打开对话',()=>openPanel(r.id)));
- if(!r.portal)foot.append(button('小屋大图',()=>openOfficeRoom(r.id)));
+ if(!r.portal)foot.append(button('查看办公室',()=>openOfficeRoom(r.id)));
  if(st.task_id)foot.append(button('任务详情',()=>taskDetail(st.task_id),'primary'));
  body.push(foot);
  box.replaceChildren(...body)
@@ -631,29 +621,70 @@ function openInspector(id){
  inspectedRoom=id;delete $('inspector')?.dataset.pinnedIdle;renderInspector()
 }
 
+let officeObserver=null;
 function openOfficeRoom(id){
- const r=room(id);if(!r)return;
- const body=dialog('办公室 · '+r.name);
- let mode=canvasViewMode==='plan'?'plan':'iso';
- const bar=el('div','','bar'),tabs=el('div','','bar'),lightSel=el('select','');
- lightSel.style.width='auto';lightSel.style.margin='0';
- lightSel.append(...options({day:'白昼',dawn:'晨光',dusk:'暮色',night:'夜色'},officeLight));
- const stage=el('div','','officeLargeStage officeSceneHost');
- const paint=()=>{
-  for(const b of tabs.children)b.classList.toggle('chosen',b.dataset.m===mode);
-  const st=getRoomLiveState(r.id);
-  if(window.OrchestraOffice){
-   window.OrchestraOffice.render(stage,r,st,{mode,light:officeLight,theme:board?.theme||'jade',layout:officeLayouts[r.office||'office']||null})
-  }else stage.textContent='当前离线环境未加载小屋渲染组件'
+ const target=room(id);
+ if(!target||target.portal)return;
+ if(officeObserver?.open){officeObserver.watch(id);return}
+ const view=el('dialog','','officeObserver');
+ view.setAttribute('aria-label','观察办公室');
+ const top=el('header','','watchBar'),name=el('strong'),state=el('span','','watchState');
+ const count=el('span','','watchCount'),clock=el('time'),stage=el('div','','officeLargeStage officeSceneHost');
+ const exit=button('退出',()=>view.close(),'watchExit');
+ exit.title='退出观察（Esc）';
+ name.setAttribute('aria-live','polite');
+ stage.inert=true;
+ let current=id,mode='iso';
+ const toggle=button('平面图',()=>{mode=mode==='iso'?'plan':'iso';paint()},'watchMode');
+ const members=()=>board.rooms.filter(r=>!r.portal&&r.id!=='main');
+ function step(direction){
+  const list=members();if(!list.length)return;
+  const i=list.findIndex(r=>r.id===current);
+  view.watch(list[i<0?(direction>0?0:list.length-1):(i+direction+list.length)%list.length].id);
+ }
+ const prev=button('‹',()=>step(-1),'watchArrow watchPrev');
+ const next=button('›',()=>step(1),'watchArrow watchNext');
+ prev.setAttribute('aria-label','上一位');next.setAttribute('aria-label','下一位');
+ top.append(el('span','观察中','watchTag'),name,state,count,clock,toggle,exit);
+ view.append(top,stage,prev,next);
+ function paint(){
+  if(!view.open)return;
+  const list=members();
+  let r=room(current);
+  if(!r||r.portal){r=list[0];if(!r){view.close();return}current=r.id}
+  const i=list.findIndex(item=>item.id===current),st=getRoomLiveState(current),now=new Date();
+  name.textContent=r.name;name.title=r.name;
+  count.textContent=i<0?'':(i+1)+' / '+list.length;
+  prev.hidden=next.hidden=list.length < (i<0?1:2);
+  state.textContent=(STATE_TITLE[st.kind]||'空闲')+(st.progress?' · '+st.progress:'');
+  state.title=st.op||'';
+  clock.textContent=now.toTimeString().slice(0,5);
+  toggle.textContent=mode==='iso'?'平面图':'剖面图';
+  if(!window.OrchestraOffice){stage.textContent='办公室渲染组件未加载';return}
+  window.OrchestraOffice.render(stage,r,st,{mode,observe:true,light:officeDaylight(now),theme:board.theme||'jade',layout:officeLayouts[r.office||'office']||null});
+  const svg=stage.querySelector('svg');
+  if(svg){
+   svg.setAttribute('aria-label',r.name+'的办公室');
+   if(mode==='iso')svg.setAttribute('viewBox','68 -4 684 538');
+  }
+ }
+ view.watch=key=>{current=key;paint()};
+ view.repaint=paint;
+ view.onkeydown=e=>{
+  if(e.key==='ArrowLeft'||e.key==='ArrowRight'){
+   e.preventDefault();if(!prev.hidden)step(e.key==='ArrowLeft'?-1:1);
+  }
+  e.stopPropagation();
  };
- const bPlan=button('平面图',()=>{mode='plan';paint()});bPlan.dataset.m='plan';
- const bIso=button('剖面图',()=>{mode='iso';paint()});bIso.dataset.m='iso';
- tabs.append(bPlan,bIso);
- lightSel.onchange=()=>{officeLight=lightSel.value;paint()};
- bar.append(tabs,lightSel,button('打开对话',()=>{$('tools').close();openPanel(r.id)}));
- const st=getRoomLiveState(r.id);
- body.append(bar,stage,el('div',`空间预设：${r.office==='oit_home'?'OIT 我的房间':r.office==='oit_lounge'?'OIT 公共客厅':'通用办公室'}　·　当前状态：${STATE_TITLE[st.kind]||'空闲'}${st.op?'（'+st.op+'）':''}`,'planMeta'));
- paint()
+ view.oncontextmenu=e=>e.preventDefault();
+ document.body.append(view);officeObserver=view;
+ view.showModal();exit.focus();paint();
+ const timer=setInterval(paint,1000);
+ view.onclose=()=>{
+  clearInterval(timer);view.remove();
+  if(officeObserver===view)officeObserver=null;
+  renderInspector();
+ };
 }
 
 function paintJobs(){
@@ -688,7 +719,8 @@ function paintJobs(){
   w.classList.add('flow',hit.source===from?'flow-fwd':'flow-rev');
   if(hit.kind==='review')w.classList.add('flow-review')
  });
- if(inspectedRoom&&!$('inspector')?.hidden)renderInspector()
+ if(officeObserver?.open)officeObserver.repaint();
+ else if(inspectedRoom&&!$('inspector')?.hidden)renderInspector()
 }
 let polling=false,polledOnce=false,jobView=false,approvalKey='',pausePending=false,pauseEpoch=0;
 function setPaused(value){
