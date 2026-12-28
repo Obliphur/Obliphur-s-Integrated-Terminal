@@ -5,6 +5,8 @@ import json
 import secrets
 import threading
 from pathlib import Path
+from fractions import Fraction
+from functools import lru_cache
 
 from comm.room_layers import visible
 
@@ -34,7 +36,108 @@ def _tiles(rows):
     return rows
 
 
-def _cache(root,key,pose,body):
+def _ids(outfit):
+    # 与素材的可见层键不同，匹配度以实际穿着的整套衣物为准，重复 ID 只计一次。
+    return frozenset(item['id'] for row in outfit.values() for item in row if item.get('id'))
+
+
+@lru_cache(maxsize=8)
+def _presets(actor):
+    from comm.comm_wardrobe import preset_outfits, formal_preset
+    from comm.room_appearance import appearance
+    rows = []
+    for entry in [*preset_outfits(actor), formal_preset(actor)]:
+        if not entry:
+            continue
+        outfit = entry['outfit']
+        look = appearance(actor, outfit)
+        layers = None if look['missing'] else look['layers']
+        rows.append((outfit_key(actor, outfit), entry['name'], _ids(outfit), layers))
+    return rows
+
+
+@lru_cache(maxsize=8)
+def _atlas_index(folder, fingerprint):
+    # 素材变化后才校验图块，缓存只保留匹配信息，不缓存图片。旧文件仍可用衣柜配装键定位。
+    result = {}
+    for filename, _, size in fingerprint:
+        path = folder/filename
+        try:
+            if path.resolve().parent != folder or size > 500000:
+                continue
+            data = json.loads(path.read_bytes())
+            if not isinstance(data, dict) or data.get('format') != 1 or not data.get('tiles'):
+                continue
+            key, pose = data['key'], data['pose']
+            if (pose not in ('stand', 'sit') or not isinstance(key, str) or len(key) != 64
+                    or path.name != f'{key}-{pose}.atlas' or not isinstance(data.get('revision'), str)):
+                continue
+            _tiles(data['tiles'])
+            ids = data.get('items', [])
+            if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+                continue
+            result[key, pose] = (data.get('actor'), frozenset(ids), str(data.get('name') or '自定义配装'))
+        except (OSError, ValueError, KeyError, RecursionError):
+            continue
+    return result
+
+
+def art_index(root):
+    folder = Path(root)/'room_visuals'/'outfits'
+    try:
+        if folder.resolve() != Path(root).resolve()/'room_visuals'/'outfits':
+            return {}
+        fingerprint = []
+        for path in sorted(folder.glob('*.atlas')):
+            try:
+                stat = path.stat()
+            except OSError:
+                continue
+            fingerprint.append((path.name, stat.st_mtime_ns, stat.st_size))
+        return _atlas_index(folder.resolve(), tuple(fingerprint))
+    except OSError:
+        return {}
+
+
+def match_art(actor, outfit, key, entries, index, pose):
+    """只比较本人、当前姿势有图的套装。完全相同优先；同覆盖率优先自定义图、重合件数。"""
+    worn = _ids(outfit)
+    if not worn:
+        return None
+    options = []
+    def add(k, name, ids, layers=None):
+        hits, total = len(worn & ids), len(ids)
+        if not hits:
+            return
+        exact = k == key and ids == worn
+        custom = layers is None
+        rank = (Fraction(hits, total), exact, custom, hits, k)
+        options.append((rank, dict(key=k, name=name, hits=hits, total=total, layers=layers, borrowed=not exact)))
+
+    known = {}
+    for k, name, ids, layers in _presets(actor):
+        known[k] = name, ids
+        if layers is not None:
+            add(k, name, ids, layers)
+    if index and pose in ('stand', 'sit'):
+        for entry in entries:
+            if isinstance(entry, dict) and isinstance(entry.get('outfit'), dict):
+                suit = entry['outfit']
+                known[outfit_key(actor, suit)] = entry.get('name') or '自定义配装', _ids(suit)
+        known.setdefault(key, ('自定义配装', worn))
+        for (k, kind), (owner, ids, name) in index.items():
+            if kind != pose or owner not in (None, actor):
+                continue
+            if k in known:
+                name, old_ids = known[k]
+                ids = ids or old_ids
+            elif owner != actor:
+                continue
+            add(k, name, ids)
+    return max(options, key=lambda pair: pair[0])[1] if options else None
+
+
+def _cache(root,key,pose,body,metadata=None):
     from continuity import durable_write
     path = Path(root)/'room_visuals'/'outfits'/(key+'-'+pose+'.atlas')
     if path.resolve()!=Path(root).resolve()/'room_visuals'/'outfits'/path.name:
@@ -63,7 +166,10 @@ def _cache(root,key,pose,body):
             tiles = None
         revision = secrets.token_hex(12)
         record = dict(format=1,key=key,pose=pose,revision=revision,tiles=tiles)
+        if tiles and metadata:
+            record.update(metadata)
         durable_write(str(path),json.dumps(record,separators=(',',':')).encode())
+        _atlas_index.cache_clear()
         return dict(ok=True,key=key,pose=pose,revision=revision)
 
 
@@ -89,7 +195,18 @@ def outfit_action(page,body):
         return dict(ok=False,toast='衣层已变化，请按当前搭配重新确认')
     try:
         if op!='generate':
-            return _cache(page.data_dir,key,pose,body)
+            if op == 'load' and not preset and body.get('matched'):
+                entries = page.store.current_room().get('wardrobe', {}).get('outfits', {}).get(actor, [])
+                pick = match_art(actor, outfit, key, entries, art_index(page.data_dir), pose)
+                if not pick or pick['layers'] is not None or pick['key'] != body['matched']:
+                    return dict(ok=False, toast='匹配配装已变化')
+                key = pick['key']
+            metadata = None
+            if op == 'save':
+                name = entry['name'] if preset else '自定义搭配 · ' + '、'.join(
+                    str(i['name']) for row in visible(outfit).values() for i in row)[:32]
+                metadata = dict(actor=actor, items=sorted(_ids(outfit)), name=name)
+            return _cache(page.data_dir,key,pose,body,metadata)
         import ai_assist
         ai = getattr(page.comm,'ai',None)
         profile = ai.task_profile('image') if ai else None
@@ -129,25 +246,22 @@ OUTFIT_JS = 'const OutfitArt=(()=>{const order='+json.dumps(ORDER)+';' + r"""
       const a=Uint8ClampedArray.from(atob(data),ch=>ch.charCodeAt(0));
       c.getContext('2d').putImageData(new ImageData(a,96,112),0,0);return c;
     }));
-    loaded.add(key+pose);
+    if(tiles)loaded.add(key+pose);else loaded.delete(key+pose);
   }
   function enter(st){
     if(st.room.id!==roomId){roomId=st.room.id;generation++;loaded.clear();pending.clear();RoomPixel.clearOutfits()}
     for(const [actor_id,p] of Object.entries(st.world?.actors||{})){
-      const key=p.appearance?.artKey;if(!key)continue;
-      // 直接在床上进入房间时，也要识别只为坐姿保存过个人图的配装。
-      const poses=['lie','recline','lean'].includes(p.posture)?['stand','sit']:[p.posture==='sit'?'sit':'stand'];
-      for(const pose of poses){
-        const id=key+pose;
-        if(loaded.has(id)||pending.has(id))continue;
-        const ticket={};pending.set(id,ticket);
-        doAction({type:'outfit_art',op:'load',room_id:roomId,actor_id,key,pose}).then(r=>{
-          if(pending.get(id)!==ticket)return;
-          pending.delete(id);
-          if(!r.ok||r.key!==key||r.pose!==pose)return;
-          apply(key,pose,r.tiles);if(r.tiles)redraw();
-        });
-      }
+      const key=p.appearance?.artKey,pick=p.appearance?.match;
+      if(!key||!pick||pick.layers)continue;
+      const pose=p.posture,id=pick.key+pose;
+      if(loaded.has(id)||pending.has(id))continue;
+      const ticket={};pending.set(id,ticket);
+      doAction({type:'outfit_art',op:'load',room_id:roomId,actor_id,key,matched:pick.key,pose}).then(r=>{
+        if(pending.get(id)!==ticket)return;
+        pending.delete(id);
+        if(!r.ok||r.key!==pick.key||r.pose!==pose||!r.tiles)return;
+        apply(pick.key,pose,r.tiles);redraw();
+      });
     }
   }
   async function cut(src,pose){
@@ -212,7 +326,7 @@ OUTFIT_JS = 'const OutfitArt=(()=>{const order='+json.dumps(ORDER)+';' + r"""
         if(!valid()||busy)return;
         confirmModal('确认生图','将发送内置角色参考图和本套可见衣物名称，调用一次 gpt-image-2.6-flare，可能收费。已有素材在确认保存前不会替换。',generate);
       }});
-      wait.textContent=(pose==='sit'?'坐姿':'站姿')+' · '+(old.tiles?'已有自定义素材':'正在使用默认素材');
+      wait.textContent=(pose==='sit'?'坐姿':'站姿')+' · '+(old.tiles?'已有自定义素材':'无专属素材，按穿着匹配已有模型');
       openModal(title,wait,buttons);
       async function save(tiles){
         if(busy||!valid())return;busy=true;
@@ -220,7 +334,7 @@ OUTFIT_JS = 'const OutfitArt=(()=>{const order='+json.dumps(ORDER)+';' + r"""
         try{
           const result=await doAction({...args,op:tiles?'save':'reset',revision:old.revision,confirmed:true,directions:order,tiles});
           if(!result.ok||!valid())return;
-          pending.delete(key+pose);apply(key,pose,tiles);redraw();
+          pending.delete(key+pose);apply(key,pose,tiles);await fetchState();redraw();
           if(live(wait))back();
         }finally{busy=false}
       }

@@ -735,6 +735,8 @@ _ROOM_HTML = r"""<!DOCTYPE html>
   .hand-pill.held:hover { border-color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, transparent); }
   .hand-pill.bound { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 55%, transparent); }
   .dim-tip { font-size: 11.5px; color: var(--text-dim); opacity: 0.78; }
+  .outfit-match { padding: 8px 10px; border-left: 3px solid var(--accent); background: var(--bg-card);
+    font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
 
   .pending-list {
     display: flex; flex-direction: column; gap: 4px; max-height: 84px; overflow-y: auto;
@@ -2342,6 +2344,11 @@ function visitFurniture(f,after){
   closeMenu();closeModal();
   return roomControls.approach(f.label,()=>doAction({type:"move_position",label:f.label}),after,f.id);
 }
+function outfitNotice(node,actorId){
+  const pick=STATE?.world?.actors?.[actorId]?.appearance?.match;
+  node.className='outfit-match';node.hidden=!pick?.borrowed;
+  node.textContent=pick?.borrowed?`当前穿着借用「${pick.name}」模型 · 匹配 ${pick.hits}/${pick.total} 件（${+(100*pick.hits/pick.total).toFixed(1)}%）。外观可能与实际穿着不一致。`:'';
+}
 function openWardrobeModal(previousActor,previousPart="body",draft=new Map()) {
   if(!STATE?.wardrobe?.near){showToast("请先走到衣柜旁",true);return;}
   if (!STATE || !STATE.wardrobe || !(STATE.wardrobe.destinations || []).length) {
@@ -2353,6 +2360,7 @@ function openWardrobeModal(previousActor,previousPart="body",draft=new Map()) {
   let actorId = (data.actors || []).find(x => x.id === "user")?.id || (data.actors || [])[0]?.id || "user";
   if(data.actors.some(a=>a.id===previousActor))actorId=previousActor;
   let partId = previousPart;
+  const notice=document.createElement('div');
   let fitting;
   function showFitting(){
     fitting.replaceChildren();
@@ -2405,6 +2413,7 @@ function openWardrobeModal(previousActor,previousPart="body",draft=new Map()) {
   const renderItems = () => {
     itemBox.innerHTML = "";
     showFitting();
+    outfitNotice(notice,actorId);
     const actor = (STATE.wardrobe.actors || []).find(x => x.id === actorId);
     if (!actor) return;
     const worn = (actor.outfit || {})[partId] || [];
@@ -2485,7 +2494,7 @@ function openWardrobeModal(previousActor,previousPart="body",draft=new Map()) {
     actorSelect.addEventListener("change", () => { actorId = actorSelect.value; draft.clear();renderItems(); });
     const art=document.createElement('button');art.className='btn';art.textContent='生成当前穿着美术';
     art.onclick=()=>OutfitArt.open(actorId,null,()=>openWardrobeModal(actorId,partId,draft));
-    body.append(actorLabel, actorSelect,art);
+    body.append(actorLabel, actorSelect,art,notice);
 
     const transferLabel = document.createElement("div");
     transferLabel.className = "field-label";
@@ -2575,6 +2584,7 @@ function openOutfitModal(previousActor="user") {
   const actor = () => (((STATE && STATE.wardrobe && STATE.wardrobe.actors) || data.actors || []).find(x => x.id === actorId) || {});
   const render = () => {
     listBox.innerHTML = "";
+    const notice=document.createElement('div');outfitNotice(notice,actorId);listBox.appendChild(notice);
     const entries = actor().outfits || [];
     if (!entries.length) {
       const empty = document.createElement("div"); empty.className = "dim-tip";

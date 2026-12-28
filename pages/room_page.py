@@ -434,7 +434,8 @@ class RoomPage(WebHostBase):
 
         from comm.room_world import snapshot
         from comm.room_appearance import appearance
-        from .room_outfit_art import outfit_key
+        from .room_outfit_art import outfit_key, art_index, match_art
+        art = art_index(self.data_dir)
         view = getattr(self, "_snapshot_view", None)
         activities = {aid: self.store.activity_label(aid, schedule_kind=sched.get(aid, ""))
                       for aid in occ_ids if aid != "user"}
@@ -488,7 +489,11 @@ class RoomPage(WebHostBase):
             outfit = self.store.outfit_of(aid)
             actor["appearance"] = appearance(aid, outfit, act_tag, self.store.mood_of(aid).get("label"))
             if actor['appearance']:
-                actor['appearance']['artKey'] = outfit_key(aid,outfit)
+                look = actor['appearance']
+                look['artKey'] = outfit_key(aid, outfit)
+                entries = (room.get('wardrobe') or {}).get('outfits', {}).get(aid, [])
+                pose = 'keys' if (actor.get('work') or {}).get('kind') == 'piano' else actor['posture']
+                look['match'] = match_art(aid, outfit, look['artKey'], entries, art, pose)
             if act_tag in ('抬头倾听','交谈中') and 'user' in world['actors']:
                 target = world['actors']['user']
                 if actor['posture']=='stand':

@@ -1564,6 +1564,13 @@ document.createElement=()=>{
  c.getContext=()=>ctx;return c;
 };
 const dailyLook={layers:'bag bow cardigan earrings hairpin shirt shoes skirt tights watch'.split(' ')};
+const hasArt=(appearance,posture='stand')=>RoomPixel.hasArtwork({pixelDir:'se',pixelModel:'claudia',
+ pixelPose:{posture,appearance,contacts:{props:[],points:{}}}});
+const mixLook={layers:dailyLook.layers.slice(1),artKey:'mixed'};
+assert(hasArt(dailyLook)&&!hasArt(mixLook)&&!hasArt(mixLook,'sit'));
+RoomPixel.outfit('mixed','stand',Array(8).fill({width:96,height:112}));
+assert(hasArt(mixLook)&&!hasArt(mixLook,'sit')&&!hasArt({...mixLook,artKey:'other'}));
+RoomPixel.outfit('mixed','stand',null);assert(!hasArt(mixLook));
 for(const dir of RoomPixel.directions){
  const last=strips;
  const f=RoomPixel.frame(dir,'idle',0,'claudia',dailyLook);
@@ -3211,7 +3218,33 @@ def check_room_feedback():
             saved = handle(write)
             assert saved['ok'] and not handle(write)['ok'] and handle(art)['tiles']==[rgba]*8
             assert not handle(dict(art,pose='sit'))['tiles']
+            from pages.room_outfit_art import art_index, match_art
+            index = art_index(root)
+            assert index[key, 'stand'][0] == 'user' and index[key, 'stand'][1]
+            assert handle(dict(art,matched=key))['tiles'] == [rgba]*8
+            assert not handle(dict(art,matched=keys[1]))['ok']
+            # 2/3 优于 3/5；多穿与重复 ID 不扣分，不跨人或跨姿势取图。
+            catalog = {('A','stand'): ('user', set('abcde'), '一'),
+                       ('B','stand'): ('user', set('abd'), '二'),
+                       ('C','stand'): ('Gemina.txt', set('abc'), '三'),
+                       ('D','sit'): ('user', set('abc'), '四')}
+            def pick(ids, pose='stand', current='other'):
+                return match_art('user', {'body':[dict(id=i) for i in ids]}, current, [], catalog, pose)
+            best = pick('abcaxx')
+            assert best['key']=='B' and (best['hits'],best['total'])==(2,3) and best['borrowed']
+            assert pick('abc','sit')['key']=='D' and not pick('xyz') and not pick('')
+            assert pick('abdx')['borrowed'] and not pick('abd',current='B')['borrowed']
+            catalog['E','stand'] = ('user',set('acx'),'五')
+            assert pick('abc')['key']==pick('cba')['key']=='E'
+            # 旧素材无件数记录时，使用同角色的配装表定位；没有图的预设不参与。
+            outfit = outfits[2]['outfit']
+            partial = {part: [i for i in row if i['id']!='user_nav_glasses'] for part,row in outfit.items()}
+            old = {(keys[2],'stand'):(None,frozenset(),'')}
+            borrowed = match_art('user', partial, outfit_key('user',partial), outfits, old, 'stand')
+            assert borrowed['name']=='地面信标' and borrowed['layers'] is None and borrowed['borrowed']
+            assert (borrowed['hits'],borrowed['total'])==(12,13)
             assert handle(dict(art,op='reset',confirmed=True,revision=saved['revision']))['ok']
+            assert (key,'stand') not in art_index(root)
             assert handle(art)['tiles'] is None and not handle(write)['ok']
             load = dict(type='pixel_atlas', op='load', room_id=rid, model='claudia')
             def cache(**params):

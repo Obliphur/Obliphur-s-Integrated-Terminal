@@ -2114,19 +2114,23 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
         if (a.activity) {
           el("circle", { cx: sw * 0.34, cy: oy - sh + 14, r: 3.8, fill: pal.gold, stroke: pal.card, "stroke-width": 1.2 }, ag);
         }
-      } else if (showPinAvatar && a.avatar_url) {
+      } else if (showPinAvatar && !a.is_me && a.id!=='user' && a.avatar_url) {
         // 回退到圆形 Q 版小头像立牌
         const clipId = `rs-av-${hashStr(a.id + "|" + mode)}-${Math.round(Math.random() * 99999)}`;
         const cp = el("clipPath", { id: clipId }, defsNode);
         el("circle", { cx: 0, cy: -28.5, r: 16.5 }, cp);
         el("path", { d: "M -6 1 L 0 -12 L 6 1 Z", fill: col, stroke: pal.card, "stroke-width": 1.1 }, ag);
         el("circle", { cx: 0, cy: -28.5, r: 18, fill: pal.card, stroke: col, "stroke-width": 2.3 }, ag);
-        el("image", {
+        const avatar=el("image", {
           href: a.avatar_url,
           x: -16.5, y: -45, width: 33, height: 33,
           preserveAspectRatio: "xMidYMid slice",
           "clip-path": `url(#${clipId})`,
         }, ag);
+        avatar.addEventListener('error',()=>{
+          const fallback=RoomPixel.pinAvatar(a.pixelModel);
+          if(fallback&&fallback!==a.avatar_url)avatar.setAttribute('href',fallback);
+        },{once:true});
         labelTopOffset = -64;
         if (a.activity) {
           el("circle", { cx: 13.5, cy: -41, r: 3.8, fill: pal.gold, stroke: pal.card, "stroke-width": 1.2 }, ag);
@@ -2152,7 +2156,7 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
 
       // 姓名签统一绘制在顶层，并避开所有棋子本体与其他标签
       const tagTxt = (a.name || (a.is_me ? "我" : "?")) +
-        (a.pixelDir&&a.pixelPose.appearance?.missing?" · 部分衣装暂缺":"");
+        (a.pixelDir&&a.pixelPose.appearance?.missing&&!a.pixelPose.appearance.match?" · 部分衣装暂缺":"");
       const tw = Math.max(30, Math.round(textPixelWidth(tagTxt, 10) + 14));
       const th = 16;
       const cands = [
@@ -2376,6 +2380,20 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
       const light = opts.light || "day";
       const q=mode==="iso"?(opts.quarter&3):0;
       state=RoomView.scene(state,q);
+      // 在计算尺寸、遮挡和动画之前切回原有棋子。只改本次投影，换装或图集就绪后可直接恢复。
+      if(mode==='iso'&&state.occupants)state={...state,occupants:state.occupants.map(a=>{
+        if(!a.pixelDir)return a;
+        const look=a.pixelPose.appearance,pick=look?.match;
+        // 实际穿着和素材编辑键保持不变；借用的图只参与当前姿势的渲染。
+        if(pick){
+          const appearance={...look,artKey:pick.layers?'':pick.key,layers:pick.layers||look.layers,missing:!pick.layers};
+          a={...a,pixelPose:{...a.pixelPose,appearance}};
+        }
+        if(pick!==null&&RoomPixel.hasArtwork(a))return a;
+        const avatar_url=a.is_me||a.id==='user'||state.show_pin_avatar===false?'':
+          a.avatar_url||RoomPixel.pinAvatar(a.pixelModel);
+        return {...a,pixelDir:null,pixelPose:null,standee_url:'',standee_offset:null,avatar_url};
+      })};
       const callbacks = {
         onClickFacility: opts.onClickFacility,
         onClickActor: opts.onClickActor,

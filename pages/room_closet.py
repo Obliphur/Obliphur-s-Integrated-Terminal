@@ -123,20 +123,22 @@ const ClosetPreview=(()=>{
       const daily=list.filter(x=>/^(claudia|charlotte|gemina)_daily_/.test(x.id));
       const models=new Set(daily.map(x=>x.id.split("_daily_")[0]));
       const model=[...models][0];
-      if(daily.length>1&&models.size===1){
+      if(daily.length>1&&daily.length===list.length&&models.size===1){
         const layers=daily.map(x=>x.id.slice(model.length+7));
         if(list.some(x=>x.closure==="closed"&&x.id.endsWith("_cardigan")))layers.push("closed");
-        const row=document.createElement("div");
-        row.style.cssText="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));justify-items:center;background:#23314a;border-radius:12px";
-        for(const d of RoomPixel.directions){
-          const img=new Image();img.alt="搭配示意";
-          img.style.cssText="width:100%;max-width:116px;image-rendering:pixelated";
-          img.src=RoomPixel.frame(d,"idle",0,model,{layers}).url;
-          row.append(img);
+        if(RoomPixel.hasArtwork({pixelDir:'s',pixelModel:model,pixelPose:{posture:'stand',appearance:{layers}}})){
+          const row=document.createElement("div");
+          row.style.cssText="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));justify-items:center;background:#23314a;border-radius:12px";
+          for(const d of RoomPixel.directions){
+            const img=new Image();img.alt="搭配示意";
+            img.style.cssText="width:100%;max-width:116px;image-rendering:pixelated";
+            img.src=RoomPixel.frame(d,"idle",0,model,{layers}).url;
+            row.append(img);
+          }
+          const heading=document.createElement("div");
+          heading.textContent="常服部件 · 八向试搭";
+          body.append(heading,row);
         }
-        const heading=document.createElement("div");
-        heading.textContent="常服部件 · 八向试搭";
-        body.append(heading,row);
       }
       const note=document.createElement("div");
       note.textContent=list.some(x=>!images.has(key(x)))?"款式示意 · 勾选衣物可生成细节图":"已生成的衣物预览";
