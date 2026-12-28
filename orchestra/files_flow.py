@@ -11,7 +11,7 @@ import tempstore
 from . import areas, artifacts, relations, tasks, workspace
 from .board import require
 
-_lock = threading.Lock()
+_lock = threading.RLock()
 
 
 class FileConflict(ValueError):
@@ -32,7 +32,14 @@ def snapshot(path):
     return path.read_bytes()
 
 
-def change(store, meta, scope, alias, path, before, after, approve=None):
+def difference(rel, before, after):
+    lines = lambda data: (data or b'').decode('utf8').splitlines(True)
+    return ''.join(line if line.endswith('\n') else line+'\n\\ 行尾无换行\n' for line in
+                   difflib.unified_diff(lines(before), lines(after), fromfile=rel if before is not None else '/dev/null',
+                                        tofile=rel if after is not None else '/dev/null')) or '空文件变更'
+
+
+def change(store, meta, scope, alias, path, before, after, approve=None, *, merged=False):
     folder, rel = workspace.location(scope, alias, path)
 
     def verify():
@@ -48,12 +55,11 @@ def change(store, meta, scope, alias, path, before, after, approve=None):
         with _lock:
             verify()
         return '没有变化'
-    lines = lambda data: (data or b'').decode('utf8').splitlines(True)
-    diff = ''.join(line if line.endswith('\n') else line+'\n\\ 行尾无换行\n' for line in
-                   difflib.unified_diff(lines(before), lines(after), fromfile=rel if before is not None else '/dev/null',
-                                        tofile=rel if after is not None else '/dev/null')) or '空文件变更'
+    diff = difference(rel, before, after)
     if approve is not None:
-        require(approve('写入文件 '+str(path), diff), '用户拒绝写入')
+        # 仅比对统一差异不够：上下文之外的并发修改也必须使旧审批失效。
+        detail = ('三方合并\n' if merged else '') + f'{version(before)} → {version(after)}\n{diff}'
+        require(approve('写入文件 '+str(path), detail), '用户拒绝写入')
     with _lock:
         verify()
         tmp = None
@@ -94,23 +100,10 @@ def room_scope(graph, rid):
 def request(store, graph, req):
     op = req['op']
     require(req.get('revision', graph['revision']) == graph['revision'], '请刷新画布')
-    if op in ('file_revision', 'file_rollback'):
-        rev = store.file_revision(req['id'], req.get('task'))
-        scope = room_scope(graph, rev['room_id'])
-        alias = next(('D'+str(i) for i, p in enumerate(scope['mounts'], 1) if Path(p).resolve() == Path(rev['area_folder'])), '')
-        if rev['area_folder']:
-            require(alias and workspace.root(scope, alias) == Path(rev['area_folder']), '原工作区已解除绑定')
-        else:
-            require(scope['level'] == areas.FULL_ACCESS and Path(rev['rel_path']).is_absolute(), '跨区文件需要 L5 权限')
-        target = workspace.resolve(scope, rev['rel_path'], alias)
-        if op == 'file_revision':
-            return dict(diff_text=rev['diff_text'])
-        require(req.get('confirm') is True and scope['level'] >= 2, '回退需要写入权限与二次确认')
-        current = snapshot(target)
-        require(version(current) == rev['after_sha'], '文件已改变，不能回退')
-        before = None if rev['before_sha'] == 'MISSING' else rev['before_content'].encode()
-        change(store, {k:rev[k] for k in ('task_id','room_id','node_id')}, scope, alias, target, current, before)
-        return dict(result='已安全回退')
+    if op in ('file_revision', 'file_rollback', 'task_file_preview', 'task_file_rollback'):
+        from . import file_restore
+        with _lock:
+            return file_restore.request(store, graph, req)
     if op == 'file_revisions' and req.get('task'):
         return dict(rows=store.file_revisions(req['task']))
     if req.get('area'):

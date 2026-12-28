@@ -175,12 +175,7 @@ def rebind(tree, graph, version, *, reassign_to="", reason=""):
         cur["output"] = f"人工调配至 {target_name}"
         replacement = tasks.node(cur["source"], reassign_to, cur["message"],
                                  cur["kind"], cur["parent"], cur["action"])
-        work_progress.transfer(cur, replacement)
-        queued = tree.get('task_injections', {}).pop(cur['id'], [])
-        if queued:
-            for row in queued:
-                row['node_id'] = replacement['id']
-            tree['task_injections'][replacement['id']] = queued
+        work_progress.transfer(cur, replacement, tree)
         for child in tree['nodes']:
             if cur['id'] in child.get('depends_on', ()):
                 child['depends_on'] = [replacement['id'] if dep == cur['id'] else dep for dep in child['depends_on']]

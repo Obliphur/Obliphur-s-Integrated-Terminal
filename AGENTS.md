@@ -21,6 +21,9 @@ OIT (Obliphur's Integrated Terminal)：Windows 10/11 + Python 3.10+ (`tkinter`�
 
 运行 `python checks/_xxx_check.py`（退出码 0 且输出 `… OK` 通过）；新增检查脚本须登记于此，提交前跑相关检查：
 
+- `_orchestra_p34_check.py`（委派能力匹配、历史降级、主管决策与端到端授权检查）
+- `_orchestra_p33_check.py`（文件三方合并、整组回退与失败补偿、真实历史页面，需 Node、Playwright、Edge 或 Chromium）、`_orchestra_handover_check.py`（冲突协调、依赖交接与合并写防重）
+- `_orchestra_p32_check.py`（Windows 单实例与托盘、无前端调度、连续工作、暂停与重连保护）
 - `_orchestra_p31_check.py`（长期任务阶段计划、清空与重启、跨模型交接和验收）
 - `_orchestra_idle_check.py`（P28–30 安全恢复、服务商故障期间上下文保护、空闲压缩、继承与待接收保护）、`_orchestra_p28_check.py`（故障分流、无进展检测和重复执行保护）
 - `_orchestra_p27_check.py`（Antigravity 输出、并行受阻重试、依赖隔离与全员上下文清理）

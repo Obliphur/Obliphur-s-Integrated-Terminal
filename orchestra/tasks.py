@@ -252,6 +252,7 @@ def public(tree, rooms_by_id=None):
     room_states, active_edges = compute_room_states(tree, rooms_by_id)
     return dict(id=tree['id'], rev=tree['rev'], target=first['target'], source=first['source'], active=n['target'],
                 active_rooms=active_rooms, resume_at=tree.get('resume_at', 0),
+                offline_wait=tree['status']=='冷却重试中' and bool(n.get('offline_wait')),
                 context_rooms=[] if tree['finished'] else sorted({node['target'] for node in tree['nodes']}),
                 status=tree['status'], task=tree['task'], title=first['message'][:100], message=first['message'][:4000], created=tree['created'], events=tree['events'][-50:],
                 schedule_warnings=tree.get('schedule_warnings', []),
@@ -576,6 +577,36 @@ class Store:
             rows = db.execute('SELECT id,room_id,task_id,area_folder,rel_path,before_sha,after_sha,stamp FROM file_revisions WHERE '+ ' AND '.join(where) +
                               ' ORDER BY stamp DESC LIMIT ?', args).fetchall()
         return [dict(r) for r in rows]
+
+    def file_window(self, task_id, ident=None):
+        """从本次首条修改起核对同路径的其他任务，包括跨挂载别名及改回相同 SHA 的情况。"""
+        from pathlib import Path
+        with self.open() as db:
+            db.row_factory = sqlite3.Row
+            where, args = ('task_id=?', (task_id,)) if ident is None else ('id=? AND task_id=?', (ident, task_id))
+            rows = db.execute(f'''SELECT rowid,id,area_folder,rel_path FROM file_revisions WHERE {where}
+                                  ORDER BY rowid LIMIT 201''', args).fetchall()
+            require(rows and len(rows) <= 200, '无文件修改或历史超过 200 条，请逐条核对')
+            def path(row):
+                return Path(row['area_folder']) / row['rel_path']
+            first = {}
+            for row in rows:
+                first.setdefault(path(row), row['rowid'])
+            for row in db.execute('''SELECT rowid,task_id,area_folder,rel_path FROM file_revisions
+                                     WHERE rowid>?''', (rows[0]['rowid'],)):
+                start = first.get(path(row))
+                if start is not None and row['rowid'] > start:
+                    require(row['task_id'] == task_id, '有其他任务修改过同一文件，不能回退')
+                    require(ident is None, '该文件已有后续修改，请核对最新历史')
+            return [row['id'] for row in rows]
+
+    def file_lineage(self, area_folder, rel_path):
+        # 与展示用时间戳无关，按同库的实际写入顺序检查，限制单次追溯成本。
+        with self.open() as db:
+            db.row_factory = sqlite3.Row
+            return db.execute('''SELECT before_sha,after_sha,before_content,after_content
+                FROM file_revisions WHERE area_folder=? AND rel_path=? ORDER BY rowid DESC LIMIT 16''',
+                (area_folder, rel_path)).fetchall()
 
     def file_revision(self, ident, task_id=None):
         with self.open() as db:

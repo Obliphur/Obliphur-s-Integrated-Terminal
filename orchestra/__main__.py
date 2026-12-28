@@ -278,6 +278,19 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def serve(folder, launch=True):
+    instance = None
+    if sys.platform == 'win32':
+        from .background import Instance
+        instance = Instance(Path(folder))
+    try:
+        if not instance or instance.owner:
+            _serve(folder, launch, instance)
+    finally:
+        if instance:
+            instance.close()
+
+
+def _serve(folder, launch, instance):
     ensure_secure(Path(folder).parent)
     settings = config.load_json_file(config.settings_file(), {})
     if isinstance(settings, dict) and isinstance(settings.get("effective"), dict):
@@ -288,7 +301,7 @@ def serve(folder, launch=True):
         browser = launch and "--browser" in sys.argv
         if launch and not browser:
             from .desktop import Desktop
-            browser = Desktop(hub).run()
+            browser = Desktop(hub, instance).run()
             hub.window = None
         if not launch or browser:
             with ThreadingHTTPServer(("127.0.0.1",0),Handler) as server:
@@ -301,6 +314,8 @@ def serve(folder, launch=True):
                     webbrowser.open(url)
                 elif sys.stdout:
                     print(url, flush=True)
+                if instance and browser:
+                    instance.watch(lambda: webbrowser.open(url))
                 server.serve_forever()
     except KeyboardInterrupt:
         pass

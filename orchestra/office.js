@@ -75,9 +75,15 @@ function notify(text) {
   noticeTimer = setTimeout(() => { n.hidden = true; }, 3200);
 }
 
+let officeHidden = false;
 if (desktop) {
   window.chrome.webview.addEventListener('message', e => {
     const data = e.data || {};
+    if (typeof data.officeHidden === 'boolean') {
+      officeHidden = data.officeHidden;
+      if (!officeHidden && !$('officeDialog').open) refreshOffice(true);
+      return;
+    }
     if (data.readerFallback) {
       openReader(data.readerFallback.title, data.readerFallback.text, true);
       return;
@@ -1290,6 +1296,7 @@ setInterval(updateClock, 15000);
 bindStageEvents();
 refreshOffice(false);
 pollTimer = setInterval(() => {
+  if (officeHidden) return;
   if (!$('officeDialog').open) {
     if (!moveAnim && !activeKeys.size) refreshOffice(true);
   } else if (historyWatch) {

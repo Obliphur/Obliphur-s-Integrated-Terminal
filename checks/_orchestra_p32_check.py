@@ -1,0 +1,211 @@
+"""Windows 单实例、通知区与无前端任务推进。"""
+import ctypes as c
+from ctypes import wintypes as w
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+import tempstore
+from orchestra import board, tasks
+from orchestra.background import Instance, Tray
+from orchestra.desktop import Desktop
+from orchestra.__main__ import Desk
+from orchestra.hub import Hub
+
+
+def shell(folder):
+    owner = Instance(folder)
+    try:
+        assert owner.owner
+        got = threading.Event()
+        owner.watch(got.set)
+        subprocess.run([sys.executable, '-c', 'from orchestra.background import Instance;from pathlib import Path;'
+                        'import sys;a=Instance(Path(sys.argv[1]));assert not a.owner;a.close()',str(folder)],cwd=ROOT,check=True)
+        assert got.wait(3)
+    finally:
+        owner.close()
+    later = Instance(folder)
+    assert later.owner
+    later.close()
+    ui = c.WinDLL('user32')
+    ui.CreateWindowExW.restype = w.HWND
+    hwnd = w.HWND(ui.CreateWindowExW(0,'STATIC','P32',0,0,0,0,0,None,None,None,None))
+    assert hwnd
+    try:
+        actions = []
+        tray = Tray(SimpleNamespace(hwnd=hwnd.value,post_callback=lambda f:f()),lambda:actions.append('restore'),lambda:actions.append('quit'))
+        assert tray.attached
+        tray.show()
+        ui.SendMessageW(hwnd,tray.data.message,1,0x202)
+        with patch.object(tray,'menu',return_value=2):
+            ui.SendMessageW(hwnd,tray.data.message,1,0x205)
+        assert actions == ['restore','quit']
+    finally:
+        ui.DestroyWindow(hwnd)
+    assert not tray.visible
+    desktop = Desktop.__new__(Desktop)
+    desktop.window,desktop.tray,desktop.send,desktop._quit = Mock(),Mock(),Mock(),Mock()
+    desktop._on_main_close()
+    desktop.window.withdraw.assert_called_once()
+    desktop._quit.assert_not_called()
+    desktop._restore()
+    desktop.tray.hide.assert_called_once()
+    desktop.tray.show.return_value = False
+    desktop._on_main_close()
+    desktop._quit.assert_called_once()
+    print('P32.1 跨进程唤回、关闭隐藏、托盘恢复与退出、不可用回退 OK')
+
+
+def setup(folder):
+    desk = Desk(folder)
+    graph = board.initial()
+    graph['profiles'].append(dict(id='offline',name='离线',provider='codex',model='offline',instruction=''))
+    graph['rooms'][1].update(profile='offline', retries=0)
+    g = board.update(folder,graph)
+    return Hub(desk),dict(op='queue',source='main',target='one',message='请处理这份资料',revision=g['revision'])
+
+
+def wait(hub, tid, status):
+    until = time.monotonic()+8
+    while time.monotonic()<until:
+        with hub.lock:
+            if tid not in hub.jobs:
+                tree = hub.main.tasks.load(tid)
+                if tree['status']==status:
+                    return tree
+        time.sleep(.03)
+    raise AssertionError(hub.main.tasks.load(tid)['events'][-6:])
+
+
+def reply(**data):
+    return json.dumps(data,ensure_ascii=False),'','mock'
+
+
+def headless(folder):
+    hub,req = setup(folder)
+    tree = tasks.create(req,board.load(folder),hub.main.catalog.stamp())
+    hub.main.tasks.save(tree)
+    hub.close()
+    hub = Hub(Desk(folder))
+    worker = threading.Thread(target=hub.loop,daemon=True)
+    try:
+        with patch('orchestra.runtime.turn',return_value=reply(result='已完成')) as model:
+            worker.start()
+            done = wait(hub,tree['id'],'已完成')
+            assert done['restarts']==model.call_count==1
+    finally:
+        hub.close()
+        worker.join(2)
+        assert not worker.is_alive()
+    print('P32.1 后台调度无界面恢复安全任务，仅执行一次 OK')
+
+
+def stages(count):
+    return reply(tool='update_plan',args=dict(stages=[dict(title=f'环节{i}',status='已完成' if i<=count else '待办',
+                 note='已检查' if i<=count else '') for i in range(1,6)]))
+
+
+def progression(folder):
+    hub,req = setup(folder)
+    try:
+        seq = [part for i in range(1,6) for part in (stages(i),reply(result=f'阶段交付{i}'))]
+        with patch('orchestra.runtime.turn',side_effect=seq) as model:
+            tree = wait(hub,hub.request(req)['id'],'已完成')
+            assert tree['verify_attempts']==0 and tree['advanced_count']==4
+            assert model.call_count==10 and tasks.current(tree)['output']=='阶段交付5'
+            assert '阶段交付3' in model.call_args_list[6].args[1]
+        with patch('orchestra.runtime.turn',side_effect=[stages(1),reply(confirm='确认？')]) as model:
+            tree = wait(hub,hub.request(req)['id'],'待确认')
+            assert model.call_count==2 and not tree.get('advanced_count')
+        print('P32.2 五阶段连续交付、独立验收、请示中止 OK')
+    finally:
+        hub.close()
+
+
+def guards(folder):
+    from orchestra.runtime import Job
+    from concurrent.futures import ThreadPoolExecutor
+    hub,req = setup(folder)
+    try:
+        seq = [reply(tool='update_plan',args=dict(stages=[dict(title=f'反复调整{i}',status='进行中')],reason='调整')) for i in range(8)]
+        with patch('orchestra.runtime.turn',side_effect=seq) as model:
+            tree = wait(hub,hub.request(req)['id'],'失败')
+            assert model.call_count==6 and '调整计划' in tree['error'] and not tree['finished'],tree['error']
+        job = Job(hub.main,req,board.load(folder))
+        job.started = time.monotonic()
+        original = job.deadline = job.started + 20
+        hub.request(dict(op='pause',value=True))
+        with ThreadPoolExecutor(4) as pool:
+            try:
+                batch = [pool.submit(job.check) for _ in range(4)]
+                time.sleep(.32)
+            finally:
+                hub.request(dict(op='pause',value=False))
+            for f in batch:
+                f.result()
+        assert .3 < job.deadline-original < .85,job.deadline-original
+        hub.request(dict(op='pause',value=True))
+    finally:
+        hub.close()
+    hub = Hub(Desk(folder))
+    try:
+        assert hub.main.paused
+        hub.request(dict(op='pause',value=False))
+        assert not hub.main.paused and hub.wake_idle.is_set()
+    finally:
+        hub.close()
+    print('P32.3 改计划空转拦截、四路并行暂停不重复延期、暂停跨重启 OK')
+
+
+def recovery(folder):
+    hub,req = setup(folder)
+    graph = board.load(folder)
+    graph['rooms'][1].update(retries=1,cooldown_minutes=5)
+    graph = board.update(folder,graph)
+    req.update(revision=graph['revision'])
+    try:
+        with patch('orchestra.recovery.connected',return_value=False),patch('orchestra.runtime.turn',side_effect=ConnectionError()):
+            offline = wait(hub,hub.request(req)['id'],'冷却重试中')
+            assert tasks.current(offline)['offline_wait']
+        other = tasks.create(req,graph,hub.main.catalog.stamp())
+        other.update(status='冷却重试中',resume_at=time.time()+300,error='HTTP 429')
+        hub.main.tasks.save(other)
+    finally:
+        hub.close()
+    hub = Hub(Desk(folder))
+    try:
+        with patch('orchestra.recovery.connected',return_value=True),patch('orchestra.runtime.turn',return_value=reply(result='恢复')) as model:
+            hub.request(dict(op='pause',value=True))
+            hub.tick(True)
+            assert not hub.jobs
+            hub.request(dict(op='pause',value=False))
+            hub.tick(True)
+            done = wait(hub,offline['id'],'已完成')
+            assert not tasks.current(done).get('offline_wait') and model.call_count==1
+            assert hub.main.tasks.load(other['id'])['status']=='冷却重试中'
+            hub.request(dict(op='cancel',id=other['id']))
+            assert not hub.main.states[other['id']]['resume_at']
+            assert any(t['kind']=='network_resumed' for t in hub.request(dict(op='timeline',task=done['id'])))
+        print('P32.4 断网到重连、重启、暂停闸门、限流隔离 OK')
+    finally:
+        hub.close()
+
+
+if __name__=='__main__':
+    root = Path(tempstore.mkdtemp('misc',prefix='orchestra-p32-'))
+    try:
+        shell(root)
+        headless(root/'background')
+        progression(root/'stages')
+        guards(root/'guards')
+        recovery(root/'network')
+    finally:
+        shutil.rmtree(root)

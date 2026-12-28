@@ -51,3 +51,13 @@ def classify_error(exc, provider):
             '连接中断', '连接失败', '网络', '短暂故障'):
         return 'network', '连接出现短暂故障，请检查网络'
     return 'unknown', '模型调用失败，请检查配置与连接'
+
+
+def connected():
+    """只查询本地网络状态，不向任何站点发探测请求；信号不可用时走原冷却。"""
+    import ctypes
+    try:
+        flags = ctypes.c_ulong()
+        return bool(ctypes.windll.wininet.InternetGetConnectedState(ctypes.byref(flags), 0))
+    except (AttributeError, OSError):
+        return None

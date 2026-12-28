@@ -69,7 +69,9 @@ def reader_document(title, text):
 
 
 class Desktop:
-    def __init__(self, hub):
+    def __init__(self, hub, instance=None):
+        self.instance = instance
+        self.tray = None
         self.hub = hub
         self.token = secrets.token_urlsafe()
         self.connected = False
@@ -180,8 +182,28 @@ class Desktop:
         threading.Thread(target=run_wf, daemon=True, name="OrchestraWorkflow").start()
 
     def _on_main_close(self):
-        running = any(not j.finished for j in self.hub.jobs.values())
+        # 通知区不可用时不隐藏到无法找回的后台。
+        if self.tray and self.tray.show():
+            self.send({'officeHidden': True})
+            self.window.withdraw()
+            return
+        self._quit()
+
+    def _restore(self):
+        self.window.deiconify()
+        self.window.restore()
+        self.window.lift()
+        self.window.focus_force()
+        if self.tray:
+            self.tray.hide()
+        self.send({'officeHidden': False})
+
+    def _quit(self):
+        with self.hub.lock:
+            running = bool(self.hub.jobs or self.hub.meeting_cancels or self.hub.memory_running or
+                           any(s.get('resume_at') for d in self.hub.desks.values() for s in d.states.values()))
         if running:
+            self._restore()
             from win32_dialogs import msg_confirm
             if not msg_confirm("仍有任务在后台运行，确定关闭 Orchestra 吗？", "Orchestra", parent=self.window):
                 return
@@ -254,6 +276,13 @@ class Desktop:
         win.navigate_html(html_fn(self.token, self.view))
 
     def ready(self, win):
+        from .background import Tray
+        try:
+            self.tray = Tray(win, self._restore, self._quit)
+        except (AttributeError, OSError):
+            self.tray = None
+        if self.instance:
+            self.instance.watch(lambda: win.post_callback(self._restore))
         self._ready_window(win, is_workflow=False)
 
     def run(self):

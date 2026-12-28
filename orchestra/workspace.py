@@ -164,9 +164,24 @@ def _run_program(command, cwd):
     return f"退出码 {result.returncode}\n" + (result.stdout+result.stderr)[-6000:].decode("utf8", "replace")
 
 
+def require_writable(room, path):
+    require(room.get('level', 0) >= 2 and path.parent.is_dir(), '需要写入权限和有效的父目录')
+    require(room['level'] == FULL_ACCESS or path.suffix.lower() in ('.txt', '.py', '.md', '.json', '.js', '.css', '.html', '.kt'),
+            '仅支持工作区中的文本文件')
+
+
 def version_key(path):
     """按已授权解析的实际路径区分文件，节点快照不另存本机目录。"""
     return hashlib.sha256(os.path.normcase(path).encode()).hexdigest()
+
+
+class WriteResult(str):
+    """工具输出仍是文本；回执使用本次实际提交的字节，不再打开文件。"""
+
+    def __new__(cls, text, after_sha):
+        value = super().__new__(cls, text)
+        value.after_sha = after_sha
+        return value
 
 
 def execute(room, name, args, approve, revision_store=None, revision_meta=None, *,
@@ -197,19 +212,23 @@ def execute(room, name, args, approve, revision_store=None, revision_meta=None, 
         require(len(data) <= 160000, '文件超过 160 KB')
         text = data.decode('utf-8-sig').replace('\r\n', '\n').replace('\r', '\n')
         if file_versions is not None:
-            file_versions[version_key(path)] = hashlib.sha256(data).hexdigest()
+            key = version_key(path)
+            file_versions[key] = hashlib.sha256(data).hexdigest()
+            file_versions.pop('reread:' + key, None)
         return text
     if name == "write_file":
         text = args["content"]
         require(isinstance(text, str) and len(text) <= 60000 and path.parent.is_dir(), '请提供不超过 60000 字的文本和有效的父目录')
-        require(full or path.suffix.lower() in (".txt", ".py", ".md", ".json", ".js", ".css", ".html", ".kt"),
-                "仅支持工作区中的文本文件")
+        require_writable(room, path)
         from . import files_flow
         require((full or approve) and revision_store and revision_meta, '文件写入需要审批与任务历史')
         key = version_key(path)
         before = files_flow.snapshot(path)
         after = text.encode()
         expected = (file_versions or {}).get(key)
+        if (file_versions or {}).get('reread:' + key):
+            raise files_flow.FileConflict(path)
+        merged = False
         # 未读只可新建。仅当已发起的新建审批期间文件出现，保留原流程：按新差异重新征得用户确认。
         if before is None and expected is None:
             if not full and file_versions is not None:
@@ -217,14 +236,24 @@ def execute(room, name, args, approve, revision_store=None, revision_meta=None, 
         elif expected != files_flow.version(before):
             if not (expected == 'MISSING' and not full and before != after and write_grant
                     and write_grant['title'] == '写入文件 ' + str(path)):
-                raise files_flow.FileConflict(path)
+                from . import file_merge
+                folder, rel = location(room, alias, path)
+                after = file_merge.from_history(revision_store, folder, rel, expected, before, after)
+                if after is None:
+                    raise files_flow.FileConflict(path)
+                merged = True
         if full and begin_write and before != after:
             begin_write()
         result = files_flow.change(revision_store, revision_meta, room, alias, path,
-                                   before, after, None if full else approve)
+                                   before, after, None if full else approve, merged=merged)
+        sha = files_flow.version(after)
         if file_versions is not None:
-            file_versions[key] = files_flow.version(after)
-        return result
+            file_versions[key] = sha
+            if merged:
+                # 当前节点只见过合并前的文本，下一次全量写入前必须重读。
+                file_versions['reread:' + key] = True
+                result += '（已三方合并，继续修改前请用 read_file 重新读取）'
+        return WriteResult(result, sha)
     if name == "run_test":
         test = args["name"]
         require(test in TESTS and root(room,alias) == ROOT, "只允许在 OIT 目录运行指定自检")

@@ -32,6 +32,7 @@ class Hub:
         self.active_lanes = set()
         self.index = self.read("index", {"default":"主画布"})
         self.timers = self.read("timers", [])
+        desk.paused = self.read('paused', False) is True
         self.meeting_cancels = {}
         self.memory_running = set()
         self.workflow_open = False
@@ -158,7 +159,7 @@ class Hub:
 
     def _dispatch_jobs(self):
         # 持有 Hub 锁；同一员工的任务串行，但排队中的任务按优先级、入队先后选取。
-        while len(self.active_lanes) < self.worker_limit:
+        while not self.main.paused and not self.stop.is_set() and len(self.active_lanes) < self.worker_limit:
             ready = [pair for pair in self.waiting_jobs if pair[0] not in self.active_lanes]
             if not ready:
                 break
@@ -229,6 +230,7 @@ class Hub:
                 if c['state'] not in ('已完成','已接收'):
                     c['state']='已取消'
             t.update(status='已取消',finished=True,approval=None,question='',files=[])
+            t.pop('resume_at', None)
             desk.tasks.save(t,clear=True,end=True)
             if job:
                 self.waiting_jobs[:] = [pair for pair in self.waiting_jobs if pair[1] is not job]
@@ -250,6 +252,9 @@ class Hub:
             n['steps'].append('主管对「'+t['question']+'」的答复：'+text)
         if op=='retry':
             n.pop('recent_turns', None)
+            n.pop('planning_only', None)
+            n.pop('write_conflicts', None)
+            n.pop('self_correct', None)
             require(t['status'] in ('失败','已中断','冷却重试中'),'当前无需重试')
             t.pop('resume_at',None)
             if t.get('effect'):
@@ -706,7 +711,8 @@ class Hub:
                 job = self.jobs.get(req.get('id'))
                 require(job and job.desk is desk, '当前画布没有该运行任务')
                 return communications.interject(job, req)
-            if op in ('workspace_tree','workspace_preview','file_revisions','file_revision','file_rollback'):
+            if op in ('workspace_tree','workspace_preview','file_revisions','file_revision','file_rollback',
+                      'task_file_preview','task_file_rollback'):
                 return files_flow.request(desk.tasks, board.load(desk.folder), req)
             if op == 'archived_tasks':
                 return desk.tasks.archived(req.get('query',''),req.get('offset',0))
@@ -766,9 +772,14 @@ class Hub:
                 return dict(jobs=rows, paused=self.main.paused,
                             board=graph if graph["revision"] != req["revision"] else None)
             if op=="pause":
-                self.main.paused = bool(req["value"])
+                paused = bool(req['value'])
+                self.store('paused', paused)
                 for d in self.desks.values():
-                    d.paused=self.main.paused
+                    d.paused = paused
+                if not paused:
+                    self._dispatch_jobs()
+                    self.idle_until.clear()
+                    self.wake_idle.set()
                 return {}
             if op in ('cancel','approve','respond','retry','resume_budget'):
                 return self.control(desk,req)
@@ -1273,12 +1284,13 @@ class Hub:
                 desk = self._guard(cid, '打开画布', self.desk, cid)
                 if desk is None or desk.paused:
                     continue
-                if background and not desk.context_dirty and self.idle_until.get(cid, 0) > time.time():
+                online = self._guard(cid, '网络恢复', self._network_ready, desk)
+                if background and not online and not desk.context_dirty and self.idle_until.get(cid, 0) > time.time():
                     continue
                 graph = self._guard(cid, '读取配置', board.load, desk.folder)
                 if graph is None:
                     continue
-                self._guard(cid, '冷却续办', self._tick_cooldowns, desk, graph)
+                self._guard(cid, '冷却续办', self._tick_cooldowns, desk, graph, online)
                 if cid not in self.idle_ready:
                     self._guard(cid, '初始化', self._refresh_idle, cid, desk, graph)
                     if cid not in self.idle_ready:
@@ -1299,7 +1311,7 @@ class Hub:
         # 空画布仅每分钟兜底一次。定时任务仍独立检查，会话写入与完工事件不等兜底。
         now = time.time()
         due = [now + 60]
-        due.extend(st['resume_at'] for st in desk.states.values() if st.get('resume_at'))
+        due.extend(st['resume_at'] for st in desk.states.values() if not st.get('finished') and st.get('resume_at'))
         with desk.tasks.open() as db:
             memory = db.execute("SELECT min(run_at) FROM memory_jobs WHERE status='等待中'").fetchone()[0]
             clears = db.execute("SELECT room,run_at FROM clear_jobs WHERE pending=''").fetchall()
@@ -1334,8 +1346,17 @@ class Hub:
                 self.timers.append(s)
             self.store("timers",self.timers)
 
-    def _tick_cooldowns(self, desk, g):
-        for tree in desk.tasks.due_cooldowns():
+    @staticmethod
+    def _network_ready(desk):
+        from . import recovery
+        return any(s.get('offline_wait') for s in desk.states.values()) and recovery.connected() is True
+
+    def _tick_cooldowns(self, desk, g, online=False):
+        for tree in desk.tasks.due_cooldowns(float('inf') if online else None):
+            cur = tasks.current(tree)
+            earlier = tree['resume_at'] > time.time()
+            if earlier and not (online and cur.get('offline_wait')):
+                continue
             if tree['id'] in self.jobs or len(self.jobs) >= 60 or desk.paused:
                 continue
             try:
@@ -1343,7 +1364,10 @@ class Hub:
                 if any(n['target'] in paused and not n.get('finished_at') for n in tree['nodes']):
                     continue
                 tree.pop('resume_at', None)
-                if tree.get('restart_pending'):
+                cur.pop('offline_wait', None)
+                if earlier:
+                    kind, text = 'network_resumed', '网络已连接，从中断处继续'
+                elif tree.get('restart_pending'):
                     kind, text = 'restart_resumed', '从上次安全检查点继续'
                 else:
                     tree['seconds'] = g.get('seconds', 600)

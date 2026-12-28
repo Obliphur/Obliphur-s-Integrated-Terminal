@@ -54,9 +54,15 @@ def remember_decision(node, question, answer):
     del history[:-8]
 
 
-def transfer(source, dest):
+def transfer(source, dest, tree=None):
     # 不复制原员工的工具输入、文件内容、私有会话、审批、文件基线或工作区权限。
     dest['predecessor'] = source['id']
+    if tree is not None:
+        queued = tree.get('task_injections', {}).pop(source['id'], [])
+        if queued:
+            for row in queued:
+                row['node_id'] = dest['id']
+            tree['task_injections'][dest['id']] = queued
     if source.get('work_decisions'):
         dest['work_decisions'] = list(source['work_decisions'])
     if source.get('instructions'):
@@ -93,23 +99,38 @@ def record(node, name, output):
     del records[:-32]
 
 
+def shared_artifacts(store, tree, node):
+    sources = set(node.get('depends_on', ()))
+    if node.get('predecessor'):
+        sources.add(node['predecessor'])
+    if not sources or 'read_artifact' not in node.get('tool_names', ()):
+        return []
+    with store.open() as db:
+        rows = db.execute('SELECT node,id,name,version,status FROM artifacts WHERE task=? ORDER BY stamp DESC,rowid DESC LIMIT 64',
+                          (tree['id'],)).fetchall()
+    return [dict(id=aid,name=name,version=v,status=status) for source,aid,name,v,status in rows if source in sources][:12]
+
+
 def shared_paths(store, tree, node, room):
     """只提示当前接手者有权重新读取的本任务文件，按新员工目录编号映射。"""
-    if not node.get('predecessor') or 'read_file' not in node.get('tool_names', ()) or not room.get('mounts'):
+    if not (node.get('predecessor') or node.get('depends_on')) or 'read_file' not in node.get('tool_names', ()) or not room.get('mounts'):
         return []
     from pathlib import Path
     from . import workspace
     paths = []
-    revisions = store.file_revisions(tree['id'], limit=32)
+    with store.open() as db:
+        revisions = db.execute('SELECT node_id,area_folder,rel_path FROM file_revisions WHERE task_id=? ORDER BY stamp DESC,rowid DESC LIMIT 32',
+                               (tree['id'],)).fetchall()
     for i in range(len(room['mounts'])):
         alias = 'D' + str(i+1)
         try:
             root = workspace.root(room, alias)
         except (ValueError, OSError):
             continue
-        for item in revisions:
-            rel = item['rel_path']
-            if Path(item['area_folder']) != root or Path(rel).is_absolute():
+        for source, folder, rel in revisions:
+            if not node.get('predecessor') and source not in node.get('depends_on', ()):
+                continue
+            if Path(folder) != root or Path(rel).is_absolute():
                 continue
             try:
                 path = workspace.resolve(room, rel, alias)
@@ -121,12 +142,40 @@ def shared_paths(store, tree, node, room):
     return paths[:12]
 
 
-def resume_info(tree, node, paths=()):
+def next_stage(plan):
+    for status in ('进行中', '待办'):
+        for row in plan['stages']:
+            if row['status'] == status:
+                return row['title']
+    return ''
+
+
+def advance(tree, node):
+    """每个确实新增的完成阶段最多续推一次，改名、退回、反复提交不重置上限。"""
+    plan = tree.get('work_plan')
+    if not plan or node.get('parent') or tree.get('effect') or tree.get('scheduled'):
+        return ''
+    target = next_stage(plan)
+    done = sum(row['status']=='已完成' for row in plan['stages'])
+    if not target or done <= tree.get('advanced_count', 0) or any(row['status']=='受阻' for row in plan['stages']):
+        return ''
+    tree['advanced_count'] = done
+    return target
+
+
+def resume_info(tree, node, paths=(), artifacts=()):
     plan = tree.get('work_plan') if not node.get('parent') else None
     previous = node.get('predecessor')
     info = {}
     if plan:
         info['阶段（员工记录，非验收结论）'] = plan['stages']
+        focus = next_stage(plan)
+        if focus:
+            info['下一步（先检查依赖、原要求及授权，不得绕过阻塞）'] = focus
+        elif all(s['status']=='已完成' for s in plan['stages']):
+            info['下一步'] = '核对原始要求并交付，禁止自行增加工作'
+        else:
+            info['下一步'] = '报告阻塞原因与恢复条件，需要决策时请示，不可自行扩大授权'
     if previous:
         by_id = {n['id']:n for n in tree['nodes']}
         operations = []
@@ -137,8 +186,10 @@ def resume_info(tree, node, paths=()):
             operations = (before.get('work_records', []) + operations)[-32:]
             previous = before.get('predecessor')
         info['接替工作，勿重复已执行操作；文件须按当前权限重新读取'] = operations[-32:]
-        if paths:
-            info['本任务共享文件'] = paths
+    if paths:
+        info['本任务共享文件（须按现有权限重新读取）'] = paths
+    if artifacts:
+        info['前序成果索引（仅作参考，用 read_artifact 核对）'] = artifacts
     if node.get('work_decisions'):
         info['既有业务答复，不改变授权'] = node['work_decisions']
     if not info and not (node.get('work_records') and tree.get('runs', 0)>1):

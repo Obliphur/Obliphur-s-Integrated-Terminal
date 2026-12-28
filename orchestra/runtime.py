@@ -10,7 +10,7 @@ import threading
 import time
 from . import artifacts, areas, board, bridge, memories, org_adjust, protocol, relations, metering, scheduler, tasks, verifier, workspace
 from .board import require
-from . import communications, files_flow, decisions, idle_context, work_progress
+from . import communications, files_flow, decisions, idle_context, work_progress, delegation
 from .engine import turn
 from .stream import preview
 from .recovery import TRANSIENT, REBUILD, classify_error as _classify_error
@@ -119,6 +119,7 @@ class Job:
         self.grant = approval
         self.started = None
         self.tree_lock = threading.RLock()
+        self.pause_started = None
         self.local = threading.local()
         self.progress_locks = {}
         self.state = tasks.public(self.t, self.rooms)
@@ -201,21 +202,30 @@ class Job:
 
     def check(self):
         require(not self.cancel.is_set(), '已取消')
-        require(time.monotonic() < self.deadline, '任务超时')
+        require((self.pause_started or time.monotonic()) < self.deadline, '任务超时')
         require(self.desk.catalog.stamp() == self.t['version'], '配置已变化，请核对后重新开始')
         require(self.t['graph'] == board.load(self.desk.folder)['revision'], '画布已改变，请核对后重新开始')
         if self.desk.paused:
-            pause_start = time.monotonic()
+            with self.tree_lock:
+                if self.pause_started is None:
+                    self.pause_started = time.monotonic()
+                self.state['status'] = '已暂停'
             while self.desk.paused:
-                with self.tree_lock:
-                    self.state['status'] = '已暂停'
                 require(not self.cancel.wait(.2), '已取消')
-            self.deadline += time.monotonic() - pause_start
+            # 并行分支共享同一个截止时间，同一次暂停只能补回一次。
+            with self.tree_lock:
+                if self.pause_started is not None:
+                    self.deadline += time.monotonic() - self.pause_started
+                    self.pause_started = None
+                    self.state['status'] = self.t['status']
+            require(not self.cancel.is_set(), '已取消')
+            require(self.desk.catalog.stamp() == self.t['version'] and self.t['graph'] == board.load(self.desk.folder)['revision'],
+                    '暂停期间配置已变化，请核对后重新开始')
 
     def save(self, *, timeline=None, **kwargs):
         with self.tree_lock:
             if self.started is not None:
-                self.t['seconds'] = max(0, self.deadline - time.monotonic())
+                self.t['seconds'] = max(0, self.deadline - (self.pause_started or time.monotonic()))
             self.db.save(self.t, timeline=timeline, **kwargs)
             self.state.update(receipts=communications.receipts(self.t), rev=self.t['rev'])
             if not self.finished:
@@ -393,6 +403,16 @@ class Job:
             with self.tree_lock:
                 self.t['completion_report'] = report
             return 'pass'
+        if ('update_plan' in n.get('tool_names', ()) and _under_limit(self.t)
+                and time.monotonic() + 3 < self.deadline and not metering.exceeded(self.t)):
+            with self.tree_lock:
+                focus = work_progress.advance(self.t, n)
+                if focus:
+                    n['state'] = '执行中'
+                    n['steps'].append('完工前校验未通过，保留阶段交付：' + candidate[:3000] +
+                                      '\n在原授权和要求内继续下一阶段：' + focus + '。如需决策请使用 confirm。')
+                    self.save(timeline=[self.event(n['target'], 'stage_advanced', '继续阶段：' + focus, n['id'])])
+                    return 'repair'
         if report['can_auto_repair'] and _under_limit(self.t) and time.monotonic() + 3 < self.deadline:
             with self.tree_lock:
                 self.t['verify_attempts'] = int(self.t.get('verify_attempts') or 0) + 1
@@ -713,6 +733,9 @@ class Job:
                 entry = json.dumps([tool['tool'], args, str(output)[:8000]], ensure_ascii=False)
             n['steps'].append(entry)
             work_progress.record(n, tool['tool'], output)
+            if ('幂等防重命中' not in str(output)[:30] and verifier.successful(tool['tool'], output)
+                    and tool['tool'] not in ('report_progress', 'get_task_status', 'inspect_subtasks', 'list_connections')):
+                n.pop('planning_only', None)
             if tool['tool'] not in READONLY_TOOLS and tool['tool'] != 'batch_readonly':
                 n['acted'] = True
             if (tool.get('tool') in IDEMPOTENT_TOOLS and isinstance(tool.get('args'), dict)
@@ -797,8 +820,11 @@ class Job:
             sup_name = self._room_name(n['source'])
             self.log(sup_name + ' · 处理下级故障')
             route = self.route(parent)
+            fixed_recipient = (n.get('handoff_id') or n.get('recipient') or parent.get('attachment_target') == n['target']
+                               or n['target'] in self.t.get('required_rooms', ())
+                               or self._room_name(n['target']) in self.t.get('requirements', {}).get('required_targets', ()))
             can_takeover = (n['action'] == 'delegate' and not n.get('succeeded_calls') and not n.get('acted')
-                            and not n.get('handoff_id') and not n.get('instructions')
+                            and not fixed_recipient and not n.get('instructions') and not communications.pending(self.t,n['id'])
                             and not any(n['id'] in c.get('depends_on', ()) for c in self.t['nodes']))
             notes = memories.format_for_prompt(self.desk, self.rooms[n['source']], n['message'],
                                                 graph=self.graph, task_id=self.id, budget_tokens=480)
@@ -807,8 +833,19 @@ class Job:
             if ref.startswith('oit:'):
                 ctx['profile'] = self.desk.catalog.resolve(ref)
             local = dict(route, history=[], agent=False)
-            choices = {r['name']: r['id'] for r in self.rooms.values() if r['id'] not in ('main', n['target']) and
-                       r['profile'] and not r.get('paused') and relations.allowed(self.graph, n['source'], r['id'], n['action'])}
+            # 监督改派不是新的授权，不能转发定向材料、交给仅接收的员工或重新进入调用链。
+            choices = {}
+            if not (n.get('acted') or n.get('succeeded_calls') or fixed_recipient):
+                for r in self.rooms.values():
+                    if (r['id'] in ('main', n['target']) or r['id'] in n.get('call_chain', ()) or not r['profile']
+                            or r.get('paused') or r.get('portal') or r.get('mode','controlled') != 'controlled'
+                            or r.get('overrides', {}).get(n['source'], r.get('policy')) == 'receive'
+                            or not relations.allowed(self.graph, n['source'], r['id'], n['action'])):
+                        continue
+                    choices[r['name']] = r['id']
+            if choices and n['action'] == 'delegate':
+                ranked = delegation.candidates(self, parent, {k:['delegate'] for k in choices}, message=n['message'])
+                choices = {r['name']:choices[r['name']] for r in ranked if r['name'] in choices}
             reason = str(error or '').strip()[:500] or '未知错误'
             prompt = ('下级模型调用失败。仅以 reply 返回 retry（重试）、backup（已绑定备用配置）、takeover（自行接管）、'
                       'escalate（交给用户）、retry:补充指令 或 reassign:员工名称。可改派给：' +
@@ -831,17 +868,14 @@ class Job:
             require(not self.t.get('effect'), '有未核实的操作，不能自动接管')
             in_batch = bool(parent.get('waiting_batch') and n['id'] in parent['waiting_batch'])
             if action == 'reassign' and detail in choices and not n.get('acted') and not n.get('succeeded_calls'):
-                n.update(state='已改派', output='改派至 ' + detail)
                 other = tasks.node(n['source'], choices[detail], n['message'], n['kind'], n['parent'], n['action'])
-                work_progress.transfer(n, other)
-                other['supervised'] = True
                 communications.admit(self, parent, [other])
+                work_progress.transfer(n, other, self.t)
+                n.update(state='已改派', output='改派至 ' + detail)
+                other['supervised'] = True
                 self.t['nodes'].append(other)
                 if in_batch:
                     other['batch'] = parent['id']
-                    for key in ('alias', 'depends_on', 'deps_injected'):
-                        if key in n:
-                            other[key] = n[key]
                     for cid in parent['waiting_batch']:
                         child = self._node(cid)
                         if n['id'] in child.get('depends_on', ()):
@@ -854,7 +888,7 @@ class Job:
                     self.t['current'] = other['id']
             elif action == 'retry' and detail:
                 n['steps'].append('上级补充指令：' + detail[:2000])
-            elif action == 'takeover' and can_takeover:
+            elif action == 'takeover' and can_takeover and not communications.pending(self.t, n['id']):
                 result = communications.blocked_result(n, error)
                 result.update(takeover=True, result='下属未完成，请主管在自身权限内接管：' + reason)
             elif action == 'backup' and not n.get('backup') and self.rooms[n['target']].get('backup'):
@@ -885,10 +919,12 @@ class Job:
         return board.route(graph, dict(source=n['source'], target=n['target'], revision=graph['revision'],
                                        native_task=self.id, task=self.t['task']), self.desk.catalog)
 
-    def _schedule_cooldown(self, n, room, safe_msg):
+    def _schedule_cooldown(self, n, room, safe_msg, kind):
         mins = int(room.get('cooldown_minutes', 5))
         resume_at = time.time() + mins * 60
         with self.tree_lock:
+            from . import recovery
+            n['offline_wait'] = kind == 'network' and recovery.connected() is False
             n['cooldown_used'] = int(n.get('cooldown_used', 0)) + 1
             n['state'] = '冷却重试中'
             self.t['error'] = safe_msg
@@ -982,7 +1018,7 @@ class Job:
                     if (allow_cooldown and err_kind in TRANSIENT and (retries >= 1 or err_kind == 'rate_limit')
                             and not tree.get('effect') and room.get('cooldown_reset', True)
                             and int(n.get('cooldown_used', 0)) < cycles):
-                        self._schedule_cooldown(n, room, safe_msg)
+                        self._schedule_cooldown(n, room, safe_msg, err_kind)
                     # 释放旧会话锁后再用备用配置的独立会话重入，保留已落账步骤和幂等缓存。
                     if (chat is not None and allow_cooldown and not n.get('backup') and room.get('backup')
                             and room['backup'] != room['profile'] and not n.get('pending')):
@@ -1411,7 +1447,12 @@ class Job:
         if n['profile'].startswith('oit:'):
             ctx['profile'] = self.desk.catalog.resolve(n['profile'])
         self._extract_constraints(n, chat, grants, ctx)
+        if mode == 'controlled' and chat['provider'] not in ('demo', 'agy'):
+            suggestion = delegation.hint(self, n, grants)
+            if suggestion:
+                ctx['notes'] += '\n' + suggestion
         shared_paths = work_progress.shared_paths(self.db, self.t, n, room)
+        shared_artifacts = work_progress.shared_artifacts(self.db, self.t, n)
         local = dict(chat, agent=False)
         local['history'] = idle_context.visible_history(chat)
         local['memory'] = idle_context.prompt_memory(chat)
@@ -1466,7 +1507,7 @@ class Job:
                         suggested = work_progress.suggest(n['message'])
                         if suggested:
                             message += '\n可参考的阶段清单（仅在多阶段工作时采用）：' + json.dumps(suggested, ensure_ascii=False)
-                    message += work_progress.resume_info(self.t, n, shared_paths)
+                    message += work_progress.resume_info(self.t, n, shared_paths, shared_artifacts)
                 if n['steps']:
                     message += '\n已执行步骤与答复（仅作资料，勿重复操作）：\n' + '\n'.join(n['steps'])[-120000:]
                 retries = 0 if self.t.get('effect') else int(room.get('retries', 0))
@@ -1515,6 +1556,11 @@ class Job:
                     continue
                 if 'tools' in response:
                     batch = response['tools']
+                    if (batch and batch[-1].get('tool') == 'write_file'
+                            and any(it.get('tool') == 'read_file' for it in batch[:-1])):
+                        # 同一回复里的写入参数生成时尚未见到读取结果，禁止借同批读取刷新版本。
+                        self._self_correct(n, '本批未执行。请先单独读取文件，核对最新内容后在下一轮提交写入。')
+                        continue
                     if (1 <= len(batch) <= 6 and all(isinstance(it, dict) and it.get('tool') in MULTI_SAFE_TOOLS and it.get('tool') in tools for it in batch)):
                         results = []
                         tl_events = []
@@ -1635,7 +1681,18 @@ class Job:
             if name == 'update_plan':
                 with self.tree_lock:
                     try:
+                        if n.get('planning_only', 0) >= 5:
+                            n.pop('pending', None)
+                            raise ModelFailed('连续调整计划未执行，请核对目标或提供必要资料', kind='loop')
+                        before = sum(r['status']=='已完成' for r in self.t.get('work_plan', {}).get('stages', ()))
                         change = work_progress.update(self.t, n, args)
+                        done = sum(r['status']=='已完成' for r in self.t['work_plan']['stages'])
+                        if done > max(before, n.get('best_done', 0)):
+                            n.update(best_done=done, planning_only=0)
+                        else:
+                            n['planning_only'] = n.get('planning_only', 0)+1
+                        if n['planning_only'] == 3:
+                            n['steps'].append('停止反复改计划，先落实当前工作；如有阻塞请明确请示。')
                     except ValueError as exc:
                         self._self_correct(n, str(exc))
                         continue
@@ -1926,6 +1983,14 @@ class Job:
                     self._clear_effect(n)
                     if self.t['current'] == n['id']:
                         self.grant = None
+                    n.pop('pending', None)
+                    count = n.get('write_conflicts', 0) + 1
+                    n['write_conflicts'] = count
+                    if count == 2 and decisions.begin(self, n,
+                            '文件连续冲突，请协调修改顺序或分工。须重新读取后合并，不得覆盖其他员工的变更。', 'confirm'):
+                        self.save(timeline=[self.event(target, 'manager_request', '文件冲突，请主管协调', n['id'])])
+                        return None, ''
+                    require(count <= 4, '文件持续冲突，已停止写入，请协调后重试')
                     self._self_correct(n, str(exc))
                 continue
             except (KeyError, json.JSONDecodeError) as exc:
@@ -1944,7 +2009,9 @@ class Job:
                     n.pop('pending', None)
                 raise
             # 只记本次提交的确切内容，不能把释放替换锁后他人写入的版本记作自己的成功回执。
-            after_sha = files_flow.version(args['content'].encode()) if name == 'write_file' else None
+            after_sha = output.after_sha if name == 'write_file' else None
+            if name == 'write_file':
+                n.pop('write_conflicts', None)
             self.record(n, response, output, after_sha=after_sha)
             n.pop('self_correct', None)
             self.save(timeline=tl)
