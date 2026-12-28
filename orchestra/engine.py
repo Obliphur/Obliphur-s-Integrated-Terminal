@@ -21,6 +21,8 @@ def command(provider, agent, sid, model="", profile=None, bridge=True, channel=N
     exe = command_path({"command": profile.get("command") or provider})
     if not exe:
         raise ValueError("未找到客户端，请先安装并登录。")
+    if Path(exe).suffix.lower()=='.ps1':
+        raise ValueError('请使用原生客户端，或选择 Codex 的 .cmd 入口')
     if sid and not re.fullmatch(r"[\w-]{1,128}", sid):
         raise ValueError("会话编号无效，请重建上下文。")
     # 用固定脚本入口启动 MCP，即使对话的工作目录不同也能导入 OIT。
@@ -36,8 +38,10 @@ def command(provider, agent, sid, model="", profile=None, bridge=True, channel=N
             base = Path(exe).parent
             entry = base / "node_modules/@openai/codex/bin/codex.js"
             node = base / "node.exe"
+            if not node.is_file():
+                node = Path(command_path({'command':'node.exe'}) or '')
             if not entry.is_file() or not node.is_file():
-                raise ValueError("请使用原生 Codex 或与 Node 同目录的 npm 安装。")
+                raise ValueError("请使用原生 Codex，或检查 npm 安装与 Node 路径。")
             args = [str(node), str(entry)]
         args += ["exec", "--ignore-user-config", "--skip-git-repo-check"]
         if native_dir is not None:
@@ -77,20 +81,39 @@ def command(provider, agent, sid, model="", profile=None, bridge=True, channel=N
     return args
 
 
+def preflight(provider, profile, images=False):
+    if provider not in ('codex','claude','agy'):
+        return ''
+    exe = command_path({'command':profile.get('command') or provider})
+    if not exe:
+        raise ValueError(f'未找到客户端 {provider}，请在共享配置填写可执行文件路径')
+    if provider=='agy' and Path(exe).suffix.lower() in ('.bat','.cmd','.ps1'):
+        raise ValueError('请使用原生 Antigravity 可执行文件，以免多行输入被截断')
+    if images and provider!='codex':
+        raise ValueError('该客户端暂不支持图片，请使用 Codex 或视觉 API')
+    if provider!='agy':
+        command(provider,False,'',profile=profile,bridge=False)
+    return exe
+
+
 def turn(chat, message, folder, ctx=None):
     from . import protocol
     if ctx is None:
         ctx = {}
     provider, agent = chat["provider"], chat["agent"]
     history, sid = chat["history"], chat.get("sid", "")
+    if provider=='agy':
+        sid=ctx.get('store',{}).get('room',{}).get('id','')
     native_dir = None
     if "native_dir" in ctx:
         agent_mode.validate(provider)
         native_dir = agent_mode.working_directory(folder.parent, ctx["native_dir"])
+    if provider=='agy' and not ctx.get('authorized_cli'):
+        raise ValueError('Antigravity 需要前台授权，请为后台任务选择受控客户端或 API')
     if provider == "demo":
-        if "进度" in message:
+        if "进度" in message and "progress" in ctx.get("tools", {"progress":""}):
             return query("progress"), "", "OIT / progress"
-        if "课程" in message:
+        if "课程" in message and "courses" in ctx.get("tools", {"courses":""}):
             return query("courses"), "", "OIT / courses"
         if agent and "项目" in message:
             return "项目根目录\n" + "   ·   ".join(sorted(p.name for p in ROOT.iterdir()
@@ -133,8 +156,11 @@ def turn(chat, message, folder, ctx=None):
         ai.check_profile(cfg)
         cfg = dict(cfg)
         if provider == "agy":
+            cfg['command'] = ctx['authorized_cli']
+            if sys.platform=='win32' and len(subprocess.list2cmdline([cfg['command'],'-p',prompt]).encode('utf-16-le'))>62000:
+                raise ValueError('Antigravity 命令行过长，请压缩上下文、缩短附件或切换 API')
             cfg.update(_session_store=ctx.setdefault("store", {}), _session_key="room")
-        elif ctx.get("tools"):
+        elif ctx.get("tools") and ctx.get('tool_protocol')!='json' and not ctx.get('json_fallback'):
             cfg["_native_adapter"] = (declarations(ctx["tools"],cfg["protocol"]), native_call)
         content = prompt
         if images:
@@ -149,15 +175,23 @@ def turn(chat, message, folder, ctx=None):
                                       [{"role": "user", "content": content}], timeout=timeout,
                                       on_delta=ctx.get("delta"))
         except ai.AIError as exc:
-            if "_native_adapter" not in cfg or exc.kind!="http" or "400" not in str(exc) or "tool" not in str(exc).lower():
+            msg=str(exc).lower()
+            if (ctx.get('tool_protocol')=='native' or "_native_adapter" not in cfg or exc.kind!="http"
+                    or not any(code in msg for code in ('400','422'))
+                    or not any(word in msg for word in ('tool','function','工具','函数'))):
                 raise
             cfg.pop("_native_adapter")
+            ctx['json_fallback']=True
+            if ctx.get('log'):
+                ctx['log']('接口拒绝工具声明，本轮改用 JSON 协议')
             answer = ai.chat_messages(cfg, "仅返回本轮约定的 JSON。",
                                       [{"role":"user", "content":content}], timeout=timeout,
                                       on_delta=ctx.get("delta"))
         if ctx['usage_events']:
             ctx['usage'] = ctx['usage_events'][-1]
-        return answer, "", "API" if provider == "api" else "Antigravity"
+        if provider=='agy':
+            return answer,ctx['store'].get('room',{}).get('id',''),'Antigravity'
+        return answer, "", "API"
     if native_dir:
         cwd = native_dir
     else:

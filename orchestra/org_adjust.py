@@ -150,6 +150,15 @@ def rebind(tree, graph, version, *, reassign_to="", reason=""):
     diff = diff_scope(tree, graph, version)
     # 无论是否变更，重绑定一律作废旧授权令牌，防止绕过审批
     had_approval = bool(tree.pop("approval", None))
+    had_approval = bool(tree.pop("cli_grants", None)) or had_approval
+    tree.pop('business_decisions',None)
+    for node in tree['nodes']:
+        node.pop('last_consult',None)
+        node.pop('reused_consult',None)
+        request=node.pop('consult',None)
+        if request:
+            node.pop('live_op',None)
+            node['steps'].append('组织变更，原请示未获批准，请重新评估：'+request['question'])
     cur = tasks.current(tree)
     tl = []
     notes = []

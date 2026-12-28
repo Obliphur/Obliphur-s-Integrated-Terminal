@@ -48,7 +48,7 @@ async function dispatch(route) {
     );
     return route.fulfill({status: 200, contentType: 'text/html; charset=utf-8', body: raw});
   }
-  if (!['office.css', 'office.js', 'spaces.js', 'board.css', 'board.js', 'areas.js', 'reader.js', 'studio.js', 'resources.js', 'files.js', 'files.css', 'knowledge.js', 'advisor.js'].includes(file)) return route.abort();
+  if (!['task_center.js','office.css', 'office.js', 'spaces.js', 'board.css', 'board.js', 'areas.js', 'reader.js', 'studio.js', 'resources.js', 'files.js', 'files.css', 'knowledge.js', 'advisor.js'].includes(file)) return route.abort();
   return route.fulfill({path: 'orchestra/' + file});
 }
 
@@ -114,7 +114,27 @@ async function run() {
     const initialSprite = await sprite();
     await switchOutfit('my_home:preset_knight_daily');
     assert.ok(await sprite() !== initialSprite, '站立换装后应立即更换角色素材');
+    await home.click('#inboxBtn');
+    await home.getByText('主管来信').waitFor();
+    assert.equal(await home.locator('#officeDialog .dlg-card').count(), 1);
+    const dialogButton = name => home.locator('#officeDialog').getByRole('button', {name, exact:true});
+    await dialogButton('全部标为已读').click();
+    await home.locator('#inboxBadge').waitFor({state:'hidden'});
+    await dialogButton('清空收件箱').click();
+    await dialogButton('取消').click();
+    await home.getByText('主管来信').waitFor();
+    await dialogButton('清空收件箱').click();
+    await dialogButton('确认清空').click();
+    await home.getByText('收件箱为空').waitFor();
+    await home.keyboard.press('Escape');
+    await home.evaluate(() => openToolDialog('open_tasks'));
+    await dialogButton('表现评价').click();
+    await home.getByText('任务总数').waitFor();
+    await home.keyboard.press('Escape');
     assert.ok(initCheck.skyLayers >= 3, initCheck);
+    await home.click('#attentionBtn');
+    await home.locator('#officeDialog').getByRole('button',{name:'清空全员上下文',exact:true}).waitFor();
+    await home.keyboard.press('Escape');
 
     // 2. 最小窗口 760x520 自适应不溢出
     await home.setViewportSize({width: 760, height: 520});
@@ -131,7 +151,6 @@ async function run() {
     await home.keyboard.press('Escape');
     await home.setViewportSize({width: 1300, height: 860});
 
-    const dialogButton = name => home.locator('#officeDialog').getByRole('button', {name, exact:true});
     // 监控独立于主管位置；可切换观察目标、固定工位和经过门进入。
     await home.click('#monitorBtn');
     await home.waitForSelector('.camera-stage [data-staff=one]');

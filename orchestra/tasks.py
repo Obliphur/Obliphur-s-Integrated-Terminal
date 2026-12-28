@@ -53,6 +53,9 @@ def scope(graph):
     rooms=[]
     for room in graph['rooms']:
         record={k:v for k,v in room.items() if k not in ('x','y','color','group')}
+        for k,default in [('tool_plan','auto'),('tool_protocol','auto'),('tool_allow',[]),('mcp_tools',[])]:
+            if record.get(k)==default:
+                record.pop(k)
         access = areas.effective(graph, room)
         record['mounts'] = access['mounts']
         # 旧工作区缺省 L1，不改变其任务指纹；显式授权与继承变化都须重新核对。
@@ -204,6 +207,23 @@ def compute_room_states(tree, rooms_by_id=None):
     return states, edges
 
 
+def brief(state):
+    fields = 'id rev target source active status task title created done finished error question approval uncertain batch_targets'
+    row={k: state.get(k) for k in fields.split()}
+    if row['approval']:
+        row['approval']={'id':row['approval']['id'],'title':row['approval']['title']}
+    row['question']=bool(row['question'])
+    return row
+
+
+def poll_row(state):
+    if state['finished']:
+        return brief(state)
+    fields = ('message confirmation question approval calls active_rooms active_edges room_states '
+              'preview receipts backup result resume_at')
+    return dict(brief(state), **{k:state.get(k) for k in fields.split()})
+
+
 def public(tree, rooms_by_id=None):
     n = current(tree)
     first = tree['nodes'][0]
@@ -285,6 +305,7 @@ class Store:
         self.db = path/'workflow.sqlite3'
         with self.open() as db:
             db.executescript('''
+            CREATE TABLE IF NOT EXISTS task_archive(id TEXT PRIMARY KEY, stamp REAL);
             CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, rev INTEGER, finished INTEGER, updated REAL, snapshot TEXT);
             CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, task TEXT, started REAL, ended REAL, status TEXT);
             CREATE TABLE IF NOT EXISTS turns(run TEXT, node TEXT, provider TEXT, stamp REAL);
@@ -373,11 +394,8 @@ class Store:
             if clear:
                 db.execute("UPDATE inbox SET seen=1 WHERE task=? AND kind IN ('待确认','等待授权','失败','已中断')",(ident,))
             if mail:
-                if len(mail) == 3:
-                    kind, message, mail_room = mail
-                else:
-                    kind, message = mail
-                    mail_room = current(tree)['target']
+                kind, message, mail_room = mail
+                require(kind == '通知', '任务状态不能写入收件箱')
                 db.execute('INSERT INTO inbox VALUES(?,?,?,?,?,?,0)',(uid(),ident,mail_room,kind,message[:24000],now))
             if timeline:
                 for item in timeline:
@@ -400,10 +418,23 @@ class Store:
                     n['logged'] = [stage for stage in communications.LABEL if n['communication'].get(stage + '_at')]
         return tree
 
+    def archive_finished(self, before):
+        with self.open() as db:
+            db.execute('INSERT OR IGNORE INTO task_archive SELECT id,? FROM tasks WHERE finished=1 AND updated<=?',
+                       (time.time(), before))
+            return {k for k, in db.execute('SELECT id FROM task_archive')}
+
+    def archived(self, query='', offset=0):
+        with self.open() as db:
+            rows = db.execute('''SELECT t.snapshot FROM task_archive a JOIN tasks t ON t.id=a.id
+                WHERE instr(lower(json_extract(t.snapshot,'$.nodes[0].message')), lower(?))>0
+                ORDER BY a.stamp DESC,t.updated DESC LIMIT 51 OFFSET ?''', (query[:100], max(0,int(offset)))).fetchall()
+        return dict(rows=[brief(public(json.loads(s))) for s, in rows[:50]], more=len(rows)>50)
+
     def recent(self):
         with self.open() as db:
             rows = db.execute('''SELECT snapshot FROM tasks WHERE finished=0 OR id IN
-                (SELECT id FROM tasks WHERE finished=1 ORDER BY updated DESC LIMIT 80) ORDER BY updated''').fetchall()
+                (SELECT id FROM tasks WHERE finished=1 AND id NOT IN (SELECT id FROM task_archive) ORDER BY updated DESC LIMIT 80) ORDER BY updated''').fetchall()
         return [json.loads(row[0]) for row in rows]
 
     def due_cooldowns(self, now=None):
@@ -427,7 +458,7 @@ class Store:
                 for n in tree['nodes']:
                     if n.get('batch') and n.get('state')=='执行中':
                         n['state']='已中断'
-                self.save(tree,end=True,mail=('已中断',tree['error']),
+                self.save(tree,end=True,
                           timeline=[(current(tree)['target'],'system','interrupted',tree['error'],tree['id'])])
             states[tree['id']] = public(tree)
         # 恢复重启前残留的执行中会议，避免僵尸态
@@ -527,7 +558,7 @@ class Store:
         with self.open() as db:
             rows=db.execute('''SELECT r.started,r.status,count(t.run) FROM runs r LEFT JOIN turns t ON t.run=r.id
                             WHERE r.task=? GROUP BY r.id ORDER BY r.started''',(ident,)).fetchall()
-        fields=('id','parent','target','source','message','state','output','calls','action','directory','profile','supervisor','batch','waiting_batch','depends_on','alias','live_op','recent_ops','error','communication','call_chain','pair_turn','progress_reports','coordinator','recipient','instructions','blocked')
+        fields=('id','parent','target','source','message','state','output','calls','action','directory','profile','tool_names','transport','supervisor','batch','waiting_batch','depends_on','alias','live_op','recent_ops','error','communication','call_chain','pair_turn','progress_reports','coordinator','recipient','instructions','blocked')
         return dict(nodes=[{k:n[k] for k in fields if k in n} for n in tree['nodes']],
                     runs=rows,events=tree['events'],criterion=tree['criterion'],
                     requirements=tree.get('requirements'),completion_report=tree.get('completion_report'),
@@ -537,9 +568,35 @@ class Store:
                     file_revisions=self.file_revisions(ident),
                     branches=self.branches(ident))
 
-    def inbox(self, mark=None):
+    @staticmethod
+    def _mail_filter(graph):
+        # 按当前连线重新核验旧信，避免历史任务状态和已撤销的授权继续产生角标。
+        parts, args = [], []
+        for kind, action in (('通知', 'notice'), ('跨画布来信', 'send')):
+            ids = [r['id'] for r in graph['rooms']
+                   if (kind != '跨画布来信' or r.get('portal'))
+                   and relations.allowed(graph, r['id'], 'main', action)]
+            if ids:
+                parts.append("(kind=? AND room IN (" + ",".join("?" for _ in ids) + "))")
+                args.extend([kind, *ids])
+        return '(' + (' OR '.join(parts) or '0') + ')', args
+
+    def unread(self, graph):
+        where, args = self._mail_filter(graph)
         with self.open() as db:
-            if mark:
-                db.execute('UPDATE inbox SET seen=1 WHERE id=?',(mark,))
-            db.row_factory=sqlite3.Row
-            return [dict(r) for r in db.execute('SELECT * FROM inbox ORDER BY seen,stamp DESC LIMIT 200')]
+            return db.execute('SELECT count(*) FROM inbox WHERE seen=0 AND ' + where, args).fetchone()[0]
+
+    def inbox(self, graph, mark=None, *, clear=False, before=None):
+        where, args = self._mail_filter(graph)
+        names = {r['id']: r['name'] for r in graph['rooms']}
+        with self.open() as db:
+            if clear:
+                require(type(before) in (float, int) and 0 < before <= time.time(), '请重新打开收件箱后确认清空')
+                return db.execute('DELETE FROM inbox WHERE stamp<=? AND ' + where, [before, *args]).rowcount
+            if mark == 'all':
+                db.execute('UPDATE inbox SET seen=1 WHERE ' + where, args)
+            elif mark:
+                db.execute('UPDATE inbox SET seen=1 WHERE id=? AND ' + where, [mark, *args])
+            db.row_factory = sqlite3.Row
+            return [dict(r, sender=names[r['room']]) for r in db.execute(
+                'SELECT * FROM inbox WHERE ' + where + ' ORDER BY seen,stamp DESC LIMIT 200', args)]

@@ -476,7 +476,7 @@ def generate(req, catalog_view, local_profiles, planner_profile, folder, *, llm_
         ai.check_profile(planner_profile)
         cfg = dict(planner_profile)
         if provider == "agy":
-            cfg.update(_session_store={}, _session_key="planner")
+            raise ValueError('自动规划无法隔离 Antigravity 工具，请选用受控客户端或 API')
         raw = ai.chat_messages(cfg, system, [{"role": "user", "content": user}], timeout=120)
     else:
         from .engine import turn

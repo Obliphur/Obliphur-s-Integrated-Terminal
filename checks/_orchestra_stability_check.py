@@ -358,7 +358,17 @@ def check_dialog_links_and_archive(root):
         seed_res = hub.request(dict(op="context", source="main", target="four", revision=g["revision"], summary="预置摘要"))
         assert seed_res == {}
 
-        # 6. 并行子任务 notify_user 收件箱精确归属员工房间 ID
+        # 6. 并行子任务仅在员工与 main 直连且有通知权限时才可投递
+        job.graph = g
+        def can_notify():
+            return "notify_user" in job._refresh_links("two", job.t["nodes"][0], g["rooms"][2])[2]
+        assert not can_notify()
+        g["edges"].append(["main", "two"])
+        g.setdefault("relations", []).append(dict(source="two", target="main", actions=["send"]))
+        assert not can_notify()
+        g["relations"][-1]["actions"].append("notice")
+        assert can_notify()
+        g = hub.request(dict(op="save_board", board=g))
         def fake_notify(chat, msg, folder, ctx):
             if chat["room_name"] == "主管":
                 if "甲完毕" in msg or "乙完毕" in msg:

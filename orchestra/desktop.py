@@ -34,7 +34,7 @@ def office_document(token, view):
                         f'<meta http-equiv="Content-Security-Policy" content="{csp}"><style>{css}</style>')
     state = json.dumps(view).replace("<", "\\u003c")
     scripts = [f'const desktopKey="{token}",desktopView={state};', office_scene.urban_js_bundle()]
-    for file in ("reader.js", "office.js", "spaces.js"):
+    for file in ("reader.js", "task_center.js", "office.js", "spaces.js"):
         page = page.replace(f'<script defer src="/{file}"></script>', "")
         scripts.append(read(file))
     return page.replace("</html>", "\n".join(f'<script nonce="{token}">{code}</script>' for code in scripts) + "</html>")
@@ -52,7 +52,7 @@ def document(token, view):
                         f'<meta http-equiv="Content-Security-Policy" content="{csp}"><style>{css}</style>')
     state = json.dumps(view).replace("<", "\\u003c")
     scripts = [f'const desktopKey="{token}",desktopView={state};', office_scene.js_bundle()]
-    for file in ("board.js", "areas.js", "reader.js", "resources.js", "files.js", "knowledge.js", "advisor.js", "studio.js"):
+    for file in ("board.js", "areas.js", "reader.js", "resources.js", "files.js", "knowledge.js", "advisor.js", "task_center.js", "studio.js"):
         page = page.replace(f'<script defer src="/{file}"></script>', "")
         scripts.append(read(file))
     return page.replace("</html>", "\n".join(f'<script nonce="{token}">{code}</script>' for code in scripts)+"</html>")

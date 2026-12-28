@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -334,6 +335,10 @@ def check_ui(root):
         g["rooms"][2].update(name="员工", profile="demo")
         g["edges"] = [["main", "one"], ["one", "two"]]
         hub.request(dict(op="save_board", board=g))
+        with hub.desk("default").tasks.open() as db:
+            for rid, kind, msg in [("one", "通知", "主管来信"), ("two", "通知", "间接来信"), ("one", "成果", "旧任务结果")]:
+                db.execute("INSERT INTO inbox VALUES(?,?,?,?,?,?,0)", (tasks.uid(), "", rid, kind, msg, time.time()))
+        assert hub.request(dict(op="office_get"))["unread"] == 1
         rev_before = board.load(hub.desk("default").folder)["revision"]
         with subprocess.Popen(["node", str(Path(__file__).with_suffix(".js"))], cwd=ROOT, env=env,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf8") as proc:

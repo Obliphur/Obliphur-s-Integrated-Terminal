@@ -62,14 +62,14 @@ def check(root):
                               dict(id='spare',provider='claude',name='备用',model='',instruction='')])
         g=api('save_board',board=g)
         with patch('orchestra.runtime.turn',side_effect=mock):
-            plan.extend([tool('request_task',target='开发',message='实现'),tool('ask_user',message='选什么颜色？')])
+            plan.extend([tool('request_task',target='开发',message='实现'),tool('ask_user',message='选什么颜色？'),dict(reply='user:请用户确认配色')])
             ident=queue()
             j=wait(ident,'待确认')
             assert not j['finished'] and j['active']=='two' and not j['approval']
-            assert api('inbox')[0]['room']=='two' and api('unread')==1
+            assert not api('inbox') and api('unread')==0
             restart()
             j=wait(ident,'待确认')
-            assert len(calls)==2
+            assert len(calls)==3 and '【主管审议】' in calls[2][1]
             g['rooms'][2]['x']+=1
             g=api('save_board',board=g)
             plan.extend([RuntimeError('短暂故障'),dict(reply='retry'),dict(result='初版'),
@@ -79,12 +79,12 @@ def check(root):
                          tool('submit_final_result',message='交付计算器')])
             api('respond',id=ident,message='浅色',rev=j['rev'])
             j=wait(ident,'已完成')
-            assert '浅色' in calls[2][1] and '短暂故障' in calls[3][1] and '浅色' in calls[4][1] and '驳回' in calls[7][1]
-            assert not plan and j['calls']==12 and j['runs']==2 and j['result']=='交付计算器',j
+            assert '浅色' in calls[3][1] and '短暂故障' in calls[4][1] and '浅色' in calls[5][1] and '驳回' in calls[8][1]
+            assert not plan and j['calls']==13 and j['runs']==2 and j['result']=='交付计算器',j
             d=api('task_detail',id=ident)
             assert len(d['nodes'])==5 and all(n['parent']==ident for n in d['nodes'][1:])
-            assert d['nodes'][1]['supervisor']=='one' and sum(r[2] for r in d['runs'])==12
-            assert api('unread')==1 and api('inbox')[0]['kind']=='成果'
+            assert d['nodes'][1]['supervisor']=='one' and sum(r[2] for r in d['runs'])==13
+            assert api('unread')==0 and not api('inbox')
             reject('respond',id=ident,message='重复答复')
             print('P1/P2: delegate, restart, answer, supervise, reject, repair, review OK')
             plan.extend([RuntimeError('断线'),dict(result='已恢复')])
@@ -111,7 +111,17 @@ def check(root):
             api('cancel',id=j['id'])
             plan.extend([tool('notify_user',message='已开工'),tool('escalate',message='需要介入')])
             j=wait(queue(),'待确认')
-            assert any(m['message']=='已开工' for m in api('inbox'))
+            view = api('inbox_view')
+            assert [m['message'] for m in view['rows']] == ['已开工'] and api('unread') == 1
+            assert view['rows'][0]['sender'] == '主管'
+            api('inbox', mark='all')
+            assert api('unread') == 0 and api('inbox')[0]['seen']
+            reject('clear_inbox')
+            with hub.desk('default').tasks.open() as db:
+                db.execute("INSERT INTO inbox VALUES(?,?,?,?,?,?,0)", ('later', '', 'one', '通知', '新来信', time.time()))
+            assert api('clear_inbox', before=view['before']) == 1
+            assert [m['message'] for m in api('inbox')] == ['新来信'] and api('unread') == 1
+            assert wait(j['id'],'待确认')['status'] == '待确认'
             api('cancel',id=j['id'])
             assert wait(j['id'],'已取消')['finished']
             print('P2: denied edge, notify, escalate, cancel OK')

@@ -60,9 +60,39 @@ function updateRoomBadges(){
   bx.textContent=parts.length?parts.join(' · '):'默认'
  }
 }
+let toolSelection,toolLoad=0;
+function loadTools(r){
+ const seq=++toolLoad;
+ $('toolPlan').value=r.tool_plan||'auto';
+ $('toolProtocol').value=r.tool_protocol||'auto';
+ toolSelection={tool_allow:new Set(r.tool_allow||[]),mcp_tools:new Set(r.mcp_tools||[])};
+ const builtin=$('toolPick'),mcp=$('mcpPick');
+ builtin.replaceChildren();mcp.replaceChildren();
+ const display=()=>{
+   builtin.hidden=value('toolPlan')!=='custom';
+   mcp.hidden=!['auto','custom','dev'].includes(value('toolPlan'))||value('mode')!=='controlled'
+ };
+ $('toolPlan').onchange=display;
+ $('mode').oninput=display;
+ display();
+ api('tool_catalog').then(data=>{
+   if(seq!==toolLoad)return;
+   for(const [host,items,set] of [[builtin,data.builtin,toolSelection.tool_allow],[mcp,data.mcp,toolSelection.mcp_tools]]){
+     for(const [key,desc] of Object.entries(items)){
+       const label=el('label',''),check=el('input','');
+       check.type='checkbox';check.checked=set.has(key);
+       check.onchange=()=>check.checked?set.add(key):set.delete(key);
+       label.append(check,document.createTextNode(key+' · '+desc));host.append(label)
+     }
+   }
+   const info=el('details','');
+   info.append(el('summary','外部 MCP 登记文件'),el('pre',data.path),el('pre',JSON.stringify({example:{command:'可执行文件绝对路径',args:[],tool:'工具名',description:'用途和参数说明'}},null,2)));
+   mcp.append(info)
+ }).catch(e=>{if(seq===toolLoad)builtin.textContent=mcp.textContent=e.message})
+}
 function roomSettings(r){
  opts('policy',policies,r.policy||'silent');
- $('mode').value=r.mode||'controlled';
+ $('mode').value=r.mode||'controlled';loadTools(r);
  $('backup').replaceChildren(new Option('不使用',''),...profiles().map(p=>new Option(p.name,p.id)));
  $('backup').value=r.backup||'';
  $('persona').value=r.persona||'';
@@ -156,6 +186,8 @@ function roomSettings(r){
 function roomValues(){
  const attrs={overrides:{},mode:value('mode'),backup:value('backup'),persona:value('persona')};
  for(const k of ['policy','context'])attrs[k]=value(k);
+ attrs.tool_plan=value('toolPlan');attrs.tool_protocol=value('toolProtocol');
+ attrs.tool_allow=[...toolSelection.tool_allow];attrs.mcp_tools=[...toolSelection.mcp_tools];
  for(const k of ['timeout','retries'])attrs[k]=Number(value(k));
  attrs.cooldown_minutes=Number(value('cooldownMinutes'))||5;
  attrs.cooldown_cycles=Number(value('cooldownCycles'));
@@ -177,7 +209,7 @@ async function activity(r){
   const box=el('div','','tlBox');
   for(const ev of tls){
    const row=el('div','','tlRow');
-   row.append(el('small',new Date(ev.stamp*1000).toLocaleString()),el('span',ev.kind,'tag'),el('span',ev.summary));
+   row.append(el('small',new Date(ev.stamp*1000).toLocaleString()),el('span',({manager_request:'业务请示',manager_decision:'主管决定'})[ev.kind]||ev.kind,'tag'),el('span',ev.summary));
    box.append(row)
   }
   body.append(box)
@@ -188,7 +220,7 @@ async function activity(r){
   if(t.answer||t.result)body.append(el('pre',t.answer||t.result))
  }
  for(const j of jobs.filter(j=>j.active===r.id||j.target===r.id||j.source===r.id)){
-  body.append(el('div',j.events.join(' → ')+' · '+j.status,'job'))
+  body.append(el('div',(j.events?.join(' → ')||j.title)+' · '+j.status,'job'))
  }
  if(!body.children.length)body.textContent='暂无记录'
 }
@@ -315,7 +347,7 @@ $('models').onchange=()=>{
 };
 async function probeForm(op){
  const discover=op==='models',version=++probeVersion;
- if(!discover&&!await uiConfirm('使用当前表单发送一次测试请求？不会保存更改。',{title:'测试连接',ok:'发送测试'}))return;
+ if(!discover&&!await uiConfirm(value('provider')==='antigravity'?'允许本次用本机权限启动 Antigravity 测试？客户端工具无法隔离。':'使用当前表单发送一次测试请求？不会保存更改。',{title:'测试连接',ok:'发送测试'}))return;
  if(version!==probeVersion)return;
  if(discover){$('models').hidden=true;$('models').replaceChildren()}
  probeStatus(discover?'正在获取模型…':'正在测试连接…','busy');
@@ -332,7 +364,7 @@ async function probeForm(op){
    probeStatus('已获取 '+models.length+' 个模型','ok')
   }else{
    if(!result.ok)throw Error('未收到有效响应');
-   probeStatus('连接成功 · '+Math.round(performance.now()-start)+' ms','ok')
+   probeStatus('连接成功 · '+Math.round(performance.now()-start)+' ms'+(result.detail?' · '+result.detail:''),'ok')
   }
  }catch(e){if(version===probeVersion)probeStatus((discover?'获取模型失败：':'测试连接失败：')+e.message,'error')}
 }
@@ -550,6 +582,8 @@ function openPanel(id){
    ['验收条件'+(criterion?' · 已设置':''),async()=>{const next=await uiPrompt('填写验收条件（留空取消）',criterion,{title:'验收条件',maxLength:2000});if(next!==null)criterion=next.trim().slice(0,2000)}],
    ['本次预算与优先级'+(Object.keys(budget).length?' · 已设置':''),()=>editTaskResources(budget,value=>budget=value)],
    [reset?'撤销重建':'下次重建上下文',()=>{reset=!reset;act('ctx').textContent=reset?'待重建':'上下文'}]];
+  if(id==='main')actions.push(['清空全员上下文',()=>TaskCenter.clearContext(canvasId,
+    msg=>uiConfirm(msg,{title:'清空全员上下文',ok:'确认清空',danger:true}))]);
   if(chosen.size===1){
    const target=[...chosen][0];
    actions.push(['压缩或清空上下文',async()=>{
@@ -739,6 +773,7 @@ function paintJobs(){
  });
  if(inspectedRoom&&!$('inspector')?.hidden)renderInspector()
 }
+let jobBefore=0;
 let polling=false,polledOnce=false,jobView=false,approvalKey='',pausePending=false,pauseEpoch=0;
 function setPaused(value){
  const changed=paused!==value;paused=value;
@@ -756,7 +791,14 @@ async function poll(){
  if(polling||!board)return;polling=true;
  try{
   const prev=new Map(jobs.map(j=>[j.id,j])),revision=board.revision,epoch=pauseEpoch;
-  const state=await api('jobs',{revision});jobs=state.jobs;
+  const current=canvasId;
+  const known=Object.fromEntries(jobs.filter(j=>j.done).map(j=>[j.id,j.rev]));
+  const state=await api('jobs',{revision,view:'updates',known});
+  if(current!==canvasId)return;
+  syncHistoryEpoch(current,state.history_epoch);
+  jobBefore=state.before;
+  const changedRows=new Map(state.jobs.map(j=>[j.id,j]));
+  jobs=state.ids?state.ids.map(id=>changedRows.get(id)||prev.get(id)).filter(Boolean):state.jobs;
   if(!pausePending&&epoch===pauseEpoch)setPaused(state.paused);
   if(state.board&&board.revision===revision&&!saving&&!busy&&!drag&&!areaDrag&&!drawing&&!document.querySelector('dialog[open]'))adoptBoard(state.board);
   const fresh=jobs.filter(j=>j.done&&prev.get(j.id)?.rev!==j.rev&&(!j.finished||prev.has(j.id)||polledOnce));
@@ -785,13 +827,15 @@ async function poll(){
    d.querySelector('h2').textContent=pending.approval.title;d.querySelector('pre').textContent=pending.approval.detail;
    const key=approvalKey;
    let submitting=false;
-   const decide=async accept=>{
+   const decide=async (accept,task_scope=false)=>{
     if(submitting)return;
     submitting=true;
-    try{await api('approve',{id:pending.id,approval:key,accept})}catch(e){fail(e)}
+    try{await api('approve',{id:pending.id,approval:key,accept,task_scope})}catch(e){fail(e)}
     finally{if(approvalKey===key){d.close();approvalKey=''}}
    };
    const later=()=>{deferred.add(pending.approval.id);approvalKey='';d.close()};
+   $('allowTask').hidden=!pending.approval.scope;
+   $('allowTask').onclick=()=>decide(true,true);
    $('allow').onclick=()=>decide(true);$('deny').onclick=()=>decide(false);$('later').onclick=later;d.oncancel=e=>{e.preventDefault();later()};
    if(!d.open)d.showModal()
   }
@@ -812,8 +856,7 @@ function jobRows(){
  const list=$('jobRows');if(!list)return;
  const groups=[[],[],[]];
  for(const j of [...jobs].reverse()){
-  const waiting=j.approval||j.question||(j.done&&j.status!=='冷却重试中');
-  groups[j.finished?2:waiting?0:1].push(j)
+  groups[TaskCenter.group(j)].push(j)
  }
  const signature=JSON.stringify(groups.map(group=>group.map(j=>[j.id,j.rev,j.status,j.active,j.approval?.id,j.title])));
  if(list.dataset.signature===signature)return;
@@ -821,6 +864,15 @@ function jobRows(){
  const expanded=list.querySelector('details')?.open,scroll=list.scrollTop;
  const focus=list.contains(document.activeElement)?document.activeElement.closest('.job')?.dataset.id:null;
  list.replaceChildren();
+ const controls=$('jobControls');
+ if(controls&&!controls.querySelector('details[open]')){
+  controls.replaceChildren();
+  TaskCenter.controls(controls,jobs,jobBefore,async()=>{await poll();$('tasks').click()},
+   msg=>uiConfirm(msg,{title:'管理任务',ok:'确认',danger:true}),canvasId);
+  controls.querySelector('details').addEventListener('toggle',e=>{
+    if(!e.target.open&&controls.isConnected){delete list.dataset.signature;jobRows()}
+  })
+ }
  groups.forEach((group,i)=>{
   if(!group.length)return;
   const section=el(i===2?'details':'section','');
@@ -852,7 +904,7 @@ function taskTabs(active){
 }
 $('tasks').onclick=()=>{
  const body=dialog('任务中心');jobView=true;
- const list=el('div','');list.id='jobRows';body.append(taskTabs('tasks'),list);jobRows()
+ const list=el('div',''),controls=el('div','');controls.id='jobControls';list.id='jobRows';body.append(taskTabs('tasks'),controls,list);jobRows()
 };
 function openSchedules(){
  const body=dialog('定时计划'),rows=el('div','');
@@ -1219,7 +1271,6 @@ async function taskDetail(id){
    relBox.append(line);body.append(relBox)
   }
   if(criterion)body.append(el('pre','验收条件：'+criterion));
-  if(state.error||state.question)body.append(el('pre',state.question||state.error,'job'));
   const depth=new Map();
   for(const n of nodes){
    const d=el('div','','job'),level=(depth.get(n.parent)??-1)+1;depth.set(n.id,level);
@@ -1235,6 +1286,11 @@ async function taskDetail(id){
    if(n.waiting_batch?.length)head.append(el('span','并行汇总 ×'+n.waiting_batch.length,'tag pending'));
    else if(n.batch)head.append(el('span','并行子任务','tag draft'));
    d.append(head,el('pre',n.message));
+   if(n.tool_names){
+    const tools=el('details','');
+    tools.append(el('summary',(n.transport||'宿主工具')+' · '+n.tool_names.length+' 项'),el('pre',n.tool_names.join('、')||'未启用宿主工具'));
+    d.append(tools)
+   }
    if(n.directory)d.append(el('pre','独立目录：'+n.directory));
    if(n.error)d.append(el('pre','错误：'+n.error));
    if(n.output)d.append(el('pre',n.output));body.append(d)
@@ -1296,7 +1352,7 @@ async function taskDetail(id){
    const box=el('div','','tlBox');
    for(const ev of timeline){
     const row=el('div','','tlRow');
-    row.append(el('small',new Date(ev.stamp*1000).toLocaleTimeString()),el('b',ev.actor||room(ev.room)?.name||ev.room),el('span',({delivered:'已送达',read:'已读取',executed:'已执行',follow_up:'追加要求',progress_report:'进度汇报',broadcast_down:'广播',interject_queued:'插话',circuit_open:'通信熔断',escalate:'升级'})[ev.kind]||ev.kind,'tag draft'),el('span',ev.summary));
+    row.append(el('small',new Date(ev.stamp*1000).toLocaleTimeString()),el('b',ev.actor||room(ev.room)?.name||ev.room),el('span',({delivered:'已送达',read:'已读取',executed:'已执行',follow_up:'追加要求',progress_report:'进度汇报',broadcast_down:'广播',interject_queued:'插话',circuit_open:'通信熔断',escalate:'升级',manager_request:'业务请示',manager_decision:'主管决定'})[ev.kind]||ev.kind,'tag draft'),el('span',ev.summary));
     box.append(row)
    }
    body.append(box)
@@ -1488,13 +1544,28 @@ $('inbox').onclick=async()=>{
  const body=dialog('主管 · 收件箱');
  body.append(button('历史会话',openArchive));
  try{
-  const mails=await api('inbox');
+  const canvas=canvasId;
+  const {rows:mails,before}=await api('inbox_view');
+  if(!currentPage(body)||canvas!==canvasId)return;
+  async function update(op,fields){
+   if(!currentPage(body)||canvas!==canvasId)return;
+   try{
+    await api(op,fields);
+    const unread=await api('unread');
+    if(canvas===canvasId)$('inbox').textContent='收件箱'+(unread?' '+unread:'');
+    if(currentPage(body)&&canvas===canvasId)$('inbox').click();
+   }catch(e){fail(e)}
+  }
+  if(mails.some(m=>!m.seen))body.append(button('全部标为已读',()=>update('inbox',{mark:'all'})));
+  if(mails.length)body.append(button('清空收件箱',async()=>{
+   if(await uiConfirm('清空当前画布的全部来信？任务和聊天记录会保留。',{title:'清空收件箱',ok:'确认清空',danger:true}))await update('clear_inbox',{before});
+  },'danger'));
   if(!mails.length)body.append(el('p','暂无消息','planMeta'));
   for(const m of mails){
    const d=el('div','','job'),bar=el('div','','bar');
-   bar.append(button((m.seen?'':'● ')+(room(m.room)?.name||m.room)+' · '+m.kind+' ›',()=>taskDetail(m.task),'chosen'),el('span',new Date(m.stamp*1000).toLocaleString()));
-   if(!m.seen)bar.append(button('标为已读',async()=>{try{await api('inbox',{mark:m.id});if(currentPage(body))$('inbox').click()}catch(e){fail(e)}}));
-   const j=jobs.find(j=>j.id===m.task);if(j&&!m.seen&&['待确认','失败','已中断'].includes(m.kind))addTaskActions(bar,j);
+   const label=(m.seen?'':'● ')+m.sender+' · '+m.kind;
+   bar.append(m.task?button(label+' ›',()=>taskDetail(m.task),'chosen'):el('strong',label),el('span',new Date(m.stamp*1000).toLocaleString()));
+   if(!m.seen)bar.append(button('标为已读',()=>update('inbox',{mark:m.id})));
    d.append(bar,el('pre',m.message));body.append(d)
   }
  }catch(e){fail(e)}

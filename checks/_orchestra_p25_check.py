@@ -1,0 +1,102 @@
+"""离线验证客户端授权、工具选择和任务中心。"""
+import json
+from pathlib import Path
+import shutil
+import sys
+from threading import Event
+from unittest.mock import patch
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+import ai_assist as ai
+import tempstore
+from orchestra import board, engine, toolsets
+from orchestra.__main__ import Desk
+from orchestra.hub import Hub
+
+
+def check_tools(root):
+    tools=dict(read_file='path',write_file='path,content',courses='')
+    assert toolsets.select(dict(tool_plan='chat'),tools)=={}
+    assert 'write_file' not in toolsets.select(dict(tool_plan='lookup'),tools)
+    assert toolsets.select(dict(tool_plan='custom',tool_allow=['courses','run_program']),tools)=={'courses':''}
+    spec=dict(command=sys.executable,args=['-m','orchestra.bridge'],tool='courses',description='课程')
+    (root/'mcp_tools.json').write_text(json.dumps({'oit':spec}),'utf8')
+    assert toolsets.registry(root)['oit']==spec
+    assert '音乐' in toolsets.invoke(spec,{},Event(),15)
+    chat=dict(provider='api',agent=False,memory='',history=[])
+    ctx=dict(tools=tools,profile={'protocol':'openai'})
+    calls=[]
+    def respond(cfg,*args,**kwargs):
+        calls.append('_native_adapter' in cfg)
+        if calls[-1]:
+            raise ai.AIError('http','服务商返回 422 functions unsupported')
+        return 'OK'
+    with patch.object(ai,'check_profile'), patch.object(ai,'chat_messages',respond):
+        engine.turn(chat,'测试',root,ctx)
+        engine.turn(chat,'继续',root,ctx)
+        assert calls==[True,False,False]
+        try:
+            engine.turn(dict(chat,provider='agy'),'后台',root,{})
+        except ValueError as e:
+            assert '授权' in str(e)
+        else:
+            raise AssertionError('后台未授权客户端不应运行')
+
+
+def check_tasks(root):
+    desk=Desk(root/'desk')
+    graph=board.initial()
+    graph['profiles'].append(dict(id='cli',provider='codex',model='',name='模拟',instruction=''))
+    graph['rooms'][1].update(profile='cli',mode='native')
+    board.update(desk.folder,graph)
+    hub=Hub(desk)
+    def api(op,**kw):
+        return hub.request(dict(op=op,**kw))
+    def queue():
+        return api('queue',source='main',target='one',message='测试任务',revision=graph['revision'])['id']
+    try:
+        with patch.object(hub.pool,'submit',side_effect=lambda f,*a:f(*a)), \
+                patch.object(engine,'command_path',return_value='codex.exe'), \
+                patch('orchestra.runtime.turn',side_effect=[('{"tool":"get_task_status","args":{}}','abc','模拟'),
+                                                            ('{"result":"结束"}','abc','模拟')]) as mocked:
+            a=queue()
+            approval=desk.states[a]['approval']
+            assert approval['scope'] and not mocked.called
+            api('approve',id=a,approval=approval['id'],accept=True,task_scope=True)
+            assert desk.states[a]['finished'] and mocked.call_count==2,desk.states[a]
+            b=queue()
+            assert desk.states[b]['approval'] and mocked.call_count==2
+            summary=api('jobs',view='summary')
+            assert all('events' not in j for j in summary['jobs'])
+            delta=api('jobs',view='updates',known={a:desk.states[a]['rev']})
+            assert [j['id'] for j in delta['jobs']]==[b]
+            api('archive_tasks',before=summary['before'])
+            assert set(desk.states)=={b}
+            assert api('task_detail',id=a)['state']['finished']
+            api('cancel',id=b)
+            with patch.object(engine,'command_path',return_value=''):
+                failed=queue()
+                assert desk.states[failed]['status']=='失败'
+                rev=desk.states[failed]['rev']
+                assert not api('discard_failed',confirmed=True,versions={failed:rev-1})['count']
+                assert api('discard_failed',confirmed=True,versions={failed:rev})['count']==1
+                assert failed not in desk.states
+        hub.close()
+        desk=Desk(root/'desk')
+        hub=Hub(desk)
+        assert set(desk.states)=={b}
+        assert {j['id'] for j in api('archived_tasks',query='测试')['rows']}=={a,failed}
+        api('restore_task',id=a)
+        assert set(desk.states)=={a,b} and api('archived_tasks')['rows'][0]['id']==failed
+    finally:
+        hub.close()
+
+
+if __name__=='__main__':
+    root=Path(tempstore.mkdtemp('misc',prefix='orchestra-p25-'))
+    try:
+        check_tools(root)
+        check_tasks(root)
+        print('Orchestra P21–25 OK')
+    finally:
+        shutil.rmtree(root)

@@ -155,7 +155,7 @@ def check_partial_completion(root):
             assert j["completion_report"]["missing_items"]
             assert "47" in j["result"] and "未完成" in j["result"]
             mails = hub.request(dict(op="inbox"))
-            assert any(m["kind"] == "部分完成" for m in mails), mails
+            assert not any(m["kind"] == "部分完成" for m in mails), mails
             ov = hub.request(dict(op="metrics"))["overview"]
             assert ov["tasks_partial"] == 1 and ov["tasks_completed"] == 0, ov
         print("P13: partial completion state & metrics OK")

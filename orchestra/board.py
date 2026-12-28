@@ -79,6 +79,8 @@ def validate(board):
         require(type(cm) is int and 1 <= cm <= 120, "间歇等待分钟数须在 1 至 120 之间")
         require(type(cc) is int and 0 <= cc <= 10, "间歇重置轮数须在 0 至 10 之间")
         require(all(v in POLICIES for v in r.get("overrides", {}).values()))
+        from . import toolsets
+        toolsets.validate(r)
         require(r.get("mode", "controlled") in ("controlled", "native", "chat"), "员工模式无效")
         persona = r.get("persona", "")
         require(isinstance(persona, str) and (not persona or re.fullmatch(r"[a-zA-Z0-9_\u4e00-\u9fff-]{1,60}", persona)),
@@ -183,7 +185,7 @@ def route(board, req, catalog=None):
         from .profiles import CLI
         p = catalog.resolve(room["profile"])
         profile = dict(id=room["profile"], provider=CLI.get(p["preset"], "api"), instruction="",
-                       model="" if p.get("model") == "订阅模型" else p.get("model", ""))
+                       model="" if p.get("model") in ("订阅模型","subscription","auto") else p.get("model", ""))
     else:
         profile = next((p for p in board["profiles"] if p["id"] == room["profile"]), None)
     require(profile, "请先为员工选择配置")
@@ -204,6 +206,8 @@ def route(board, req, catalog=None):
     scope = areas.effective(board, room)
     if scope["level"]:
         parts.extend([scope["level"], scope["mounts"]])
+    if room.get('tool_plan','auto')!='auto' or room.get('mcp_tools') or room.get('tool_protocol','auto')!='auto':
+        parts.extend([room.get('tool_plan'),room.get('tool_allow'),room.get('mcp_tools'),room.get('tool_protocol')])
     if not room.get("bridge",True):
         parts.append("no-oit-tools")
     if room["profile"].startswith("oit:"):

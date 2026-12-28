@@ -11,6 +11,7 @@
 <script defer src="/files.js"></script>
 <script defer src="/knowledge.js"></script>
 <script defer src="/advisor.js"></script>
+<script defer src="/task_center.js"></script>
 <script defer src="/studio.js"></script>
 <header><div class="brand"><svg width="30" height="32" viewBox="0 0 32 32"><path d="M3 13v6M9 7v18M15 3v26M21 10v12M27 6v20" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"/></svg>Orchestra</div>
 <nav><button id="boards">画布 ▾</button><button id="tasks">任务</button><button id="inbox">收件箱</button><button id="pause">暂停全部</button><button class="primary" id="newMenu">＋ 新建 ▾</button><button id="settingsMenu" title="设置" aria-label="设置">⚙</button></nav></header>
@@ -34,7 +35,7 @@
 <input type="file" hidden multiple><input type="file" hidden multiple webkitdirectory>
 </section></template>
 <dialog id="tools" class="wide"><div class="bar"><h2></h2><button data-close>×</button></div><div id="toolBody"></div></dialog>
-<dialog id="approval"><h2></h2><pre></pre><div class="bar"><button id="deny">拒绝并取消任务</button><button id="later">稍后处理</button><button id="allow" class="primary">仅允许此次</button></div></dialog>
+<dialog id="approval"><h2></h2><pre></pre><div class="bar"><button id="deny">拒绝并取消任务</button><button id="later">稍后处理</button><button id="allowTask" hidden>本任务允许该员工使用此客户端</button><button id="allow" class="primary">仅允许此次</button></div></dialog>
 <dialog id="areaEditor"><form id="areaForm">
 <div class="bar"><h2>工作区</h2><button type="button" data-close>×</button></div>
 <label>名称<input id="areaName" required maxlength="40"></label>
@@ -54,9 +55,16 @@
 <label>员工指令<textarea id="memory" maxlength="1000" rows="4" placeholder="描述这名员工的职责与行为约束…"></textarea></label>
 <div class="roomCoreGrid">
 <label>回复策略<select id="policy"></select></label>
-<label>运行模式<select id="mode"><option value="chat">对话 · 禁用文件工具</option><option value="controlled">受控工作 · 按工作区授权</option><option value="native">原生 Codex · 独立目录，逐轮审批</option></select></label>
+<label>运行模式<select id="mode"><option value="chat">对话 · 禁用文件工具</option><option value="controlled">受控工作 · 按工作区授权</option><option value="native">原生 Codex · 独立目录，需授权</option></select></label>
 </div>
 </div>
+<details id="secTools" class="roomSec"><summary>工具与调用协议</summary>
+<div class="roomCoreGrid">
+<label>宿主工具方案<select id="toolPlan"><option value="auto">全部已授权工具</option><option value="chat">纯对话</option><option value="lookup">资料检索</option><option value="files">文件处理</option><option value="dev">编程开发</option><option value="manage">项目管理</option><option value="oit">OIT 联动</option><option value="custom">自定义</option></select></label>
+<label>API 工具协议<select id="toolProtocol"><option value="auto">自动兼容</option><option value="native">原生函数调用</option><option value="json">JSON 文本</option></select></label>
+</div>
+<div id="toolPick"></div><div id="mcpPick"></div>
+</details>
 <details id="secMemory" class="roomSec"><summary><span>记忆与自动更新</span><small id="badgeMemory" class="secBadge"></small></summary>
 <div class="memToggleRow">
 <button type="button" id="autoWorkMemory" class="toggleBtn" aria-pressed="false">工作记忆 · 完工4分钟自动更新：关</button>

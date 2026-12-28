@@ -47,7 +47,7 @@ async function dispatch(route) {
     );
     return route.fulfill({status: 200, contentType: 'text/html; charset=utf-8', body: raw});
   }
-  if (!['office.css','office.js','spaces.js','board.css','board.js','areas.js','reader.js','studio.js','resources.js','files.js','files.css','knowledge.js','advisor.js'].includes(file)) return route.abort();
+  if (!['task_center.js','office.css','office.js','spaces.js','board.css','board.js','areas.js','reader.js','studio.js','resources.js','files.js','files.css','knowledge.js','advisor.js'].includes(file)) return route.abort();
   return route.fulfill({path:'orchestra/'+file});
 }
 async function profileProbes(page) {
@@ -107,6 +107,12 @@ async function interactions(page) {
   await escape();
   await page.click('[data-id=one] .more');
   await click('员工属性');
+  await page.click('#secTools summary');
+  await page.selectOption('#toolPlan','custom');
+  await page.waitForSelector('#toolPick input');
+  await page.locator('#toolPick input').first().check();
+  assert.equal(await page.evaluate(()=>roomValues().tool_allow.length),1);
+  await page.click('#secTools summary');
   await page.selectOption('#mode','chat');
   await page.click('#secExec summary');
   assert.equal(await page.isVisible('#level'), false);
@@ -162,10 +168,17 @@ async function interactions(page) {
     return false
   });
   assert.equal(rejected,true);
-  await clear.click();
+  await page.click('.panel [data-act=ctx]');
+  await click('清空全员上下文');
+  assert.match(await page.innerText('.modalPrompt'),/1 个会话、[1-9]\d* 条聊天记录/);
   await page.locator('.modalPrompt').getByText('确认清空').click();
   await page.waitForFunction(()=>document.querySelector('.feed').textContent==='还没有消息。');
   assert.equal(await page.evaluate(async()=> (await api('list')).rows.length),0);
+  await page.evaluate(()=>api('context',{source:'main',target:'one',revision:board.revision,summary:'仅有上下文'}));
+  await clear.click();
+  await page.locator('.modalPrompt').getByText('确认清空').click();
+  await page.waitForFunction(()=>document.querySelector('.feed').textContent==='还没有消息。');
+  await page.waitForFunction(async()=> (await api('list')).rows.length===0);
   assert.equal(await page.evaluate(async()=> (await api('jobs')).length),1);
   await page.evaluate(()=>api('context',{source:'main',target:'one',revision:board.revision,summary:'仅有上下文'}));
   await page.click('.panel [data-act=close]');
@@ -177,6 +190,10 @@ async function interactions(page) {
   assert.equal(await page.evaluate(async()=> (await api('list')).rows.length),1);
   await escape();
   await page.click('#inbox');
+  await click('清空收件箱');
+  await page.locator('.modalPrompt').getByText('确认清空').click();
+  await page.getByText('暂无消息', {exact:true}).waitFor();
+  assert.equal(await page.evaluate(async()=> (await api('inbox')).length),0);
   await click('历史会话');
   await page.click('#clearCanvasHistory');
   await click('确认全部清空');
@@ -196,6 +213,12 @@ async function interactions(page) {
   await page.click('#jobRows summary');
   await page.click('#jobRows .taskTitle');
   await click('‹ 任务列表');
+  await click('清空已结束');
+  await page.locator('.modalPrompt').getByText('确认',{exact:true}).click();
+  await page.waitForSelector('#jobRows summary',{state:'detached'});
+  await page.click('#jobControls summary');
+  await page.locator('#jobControls button').filter({hasText:'恢复'}).first().click();
+  await page.waitForSelector('#jobRows summary');
   // 切换页面后才返回旧请求，确定性复现串页，避免依赖机器速度。
   await page.evaluate(() => {
     const real = api;

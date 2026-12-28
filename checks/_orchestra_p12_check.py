@@ -64,6 +64,8 @@ def check(root, args):
         graph = board.initial()
         graph["rooms"][1].update(profile="demo", policy="always")
         hub.request(dict(op="save_board", board=graph))
+        with hub.desk("default").tasks.open() as db:
+            db.execute("INSERT INTO inbox VALUES(?,?,?,?,?,?,0)", ("test", "", "one", "通知", "测试来信", 1))
         with subprocess.Popen(["node", str(Path(__file__).with_suffix(".js")),
                                str(args.cycles), str(args.seconds)], cwd=ROOT, env=env,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf8") as proc:

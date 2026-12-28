@@ -5,8 +5,8 @@ import json
 DESCRIPTIONS = {
     "follow_up":"向直属下属追加纠偏，不替换运行中的任务", "report_progress":"向直属上级报告阶段进度并继续工作",
     "broadcast_down":"向有委派权限的直属下属广播统一规范或背景",
-    "ask_user":"直接提问主管并挂起任务", "notify_user":"不等待答复，直接通知主管",
-    "escalate":"直接向主管报告阻塞并等待处理", "submit_final_result":"向主管交付最终成果，可选附带 artifact_id",
+    "ask_user":"请示缺失信息，由主管先行答复，必要时转交用户", "notify_user":"不等待答复，直接通知主管",
+    "escalate":"沿监督链上报阻塞与解决建议", "submit_final_result":"向主管交付最终成果，可选附带 artifact_id",
     "request_review":"委托具有审核关系的员工独立检查成果，可选附带 artifact_id",
     "create_artifact":"创建独立版本化成果对象，返回编号和版本号",
     "list_artifacts":"列出当前任务下的全部成果元数据",
@@ -22,7 +22,7 @@ DESCRIPTIONS = {
     "request_task":"向已连接的员工正式委托子任务并取得成果返回给你",
     "handoff_file":"向允许普通通信的员工交接工作区文件只读快照",
     "read_handoff":"读取本任务发给该员工的只读交接包",
-    "share_artifact":"携带 artifact_id 交接该员工成果，否则仅发送通知", "request_approval":"请用户作出决定",
+    "share_artifact":"携带 artifact_id 交接该员工成果，否则仅发送通知", "request_approval":"提交业务方案，优先由直属主管审议",
     "submit_result":"静默提交工作成果", "remember":"申请记录长期记忆（scope 可选 work 工作记忆 或 persona 个性记忆，默认 work）",
     "list_files":"列出目录", "read_file":"读取授权范围内的文本", "write_file":"写入授权范围内的文本",
     "run_program":"L5：直接运行本机程序，arguments 为独立字符串参数数组，cwd 为工作目录，不解析 shell 语法",
@@ -79,7 +79,7 @@ def schemas(tools):
                 props[key] = dict(type="string")
             if not optional:
                 req.append(key)
-        yield dict(name=name, description=DESCRIPTIONS[name] + "，参数：" + fields,
+        yield dict(name=name, description=DESCRIPTIONS.get(name,"外部 MCP 工具，arguments 为 JSON 对象字符串") + "，参数：" + fields,
                    inputSchema=dict(type="object", properties=props,
                                     required=req, additionalProperties=False))
 
