@@ -92,9 +92,22 @@ async function run() {
     await page.click('#rehearsal button:has-text("保存外观")');
     await page.waitForTimeout(150);
 
-    // 6. 点击开发部门房间并执行 AI 装修预览 + 应用
+    // 6. 点击开发部门房间，验证右侧面板可滚动且底部「房间设置」可见可点，再执行 AI 装修预览 + 应用
     await page.click('#rehearsal .rh-room:has-text("开发部门")');
     await page.waitForSelector('#rehearsal .rh-textarea');
+    const scrollInfo = await page.evaluate(() => {
+      const body = document.querySelector('#rehearsal .rh-panel-body');
+      const before = body.scrollTop;
+      const canScroll = body.scrollHeight > body.clientHeight;
+      body.scrollTop = body.scrollHeight;
+      return { canScroll, before, after: body.scrollTop, scrollHeight: body.scrollHeight, clientHeight: body.clientHeight };
+    });
+    assert.ok(scrollInfo.canScroll, `右侧房间面板应可滚动：${JSON.stringify(scrollInfo)}`);
+    assert.ok(scrollInfo.after > scrollInfo.before, `右侧房间面板 scrollTop 应增加：${JSON.stringify(scrollInfo)}`);
+    const roomSetSummary = page.locator('#rehearsal details.rh-sec > summary', { hasText: '房间设置' });
+    await roomSetSummary.click();
+    await page.locator('#rehearsal button:has-text("保存设置")').waitFor({ state: 'visible' });
+    await page.evaluate(() => { document.querySelector('#rehearsal .rh-panel-body').scrollTop = 0; });
     await page.fill('#rehearsal .rh-textarea', '科技蓝色风格，加一盆绿植');
     await page.click('#rehearsal button:has-text("生成 AI 装修预览")');
     await page.waitForSelector('#rehearsal .rh-preview-banner');
