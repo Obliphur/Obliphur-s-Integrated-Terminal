@@ -8,6 +8,7 @@ import threading
 import time
 from .board import require
 from .native import DESCRIPTIONS
+from . import devkit
 
 PLANS = {
     'auto': None, 'chat': set(),
@@ -19,8 +20,13 @@ PLANS = {
 }
 
 
+PLANS['lookup'].update(devkit.READ)
+PLANS['files'].update(devkit.READ|devkit.EDIT)
+PLANS['dev'].update(devkit.READ|devkit.EDIT|devkit.PROGRAM)
+
+
 def catalog():
-    return DESCRIPTIONS.copy()
+    return {**DESCRIPTIONS,**devkit.definitions()[1]}
 
 
 def validate(room):
@@ -30,7 +36,7 @@ def validate(room):
         values=room.get(key,[])
         require(isinstance(values,list) and len(values)<=64 and all(isinstance(v,str) and
                 re.fullmatch('[A-Za-z0-9_-]{1,48}',v) for v in values),'工具选择无效')
-    require(set(room.get('tool_allow',[]))<=DESCRIPTIONS.keys(),'未知工具')
+    require(set(room.get('tool_allow',[]))<=catalog().keys(),'未知工具')
 
 
 def select(room, tools):

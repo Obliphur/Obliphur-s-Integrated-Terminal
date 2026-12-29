@@ -257,6 +257,8 @@ class Hub:
             n['steps'].append('主管对「'+t['question']+'」的答复：'+text)
         if op=='retry':
             n.pop('recent_turns', None)
+            n.pop('loop_guard', None)
+            n.pop('loop_hint', None)
             n.pop('planning_only', None)
             n.pop('write_conflicts', None)
             n.pop('self_correct', None)
@@ -794,6 +796,17 @@ class Hub:
                 return {}
             if op in ('cancel','approve','respond','retry','resume_budget'):
                 return self.control(desk,req)
+            if op=='clear_tool_results':
+                from . import work_state
+                ident=req['id']
+                require(ident not in self.jobs and req.get('confirmed') is True,'请先等待当前运行结束并确认清理')
+                t=desk.tasks.load(ident)
+                require(t['rev']==req.get('rev'),'任务已更新，请刷新')
+                work_state.clear(desk.tasks,t)
+                desk.tasks.save(t)
+                if ident in desk.states:
+                    desk.states[ident]=tasks.public(t)
+                return {}
             if op=='task_detail':
                 detail = desk.tasks.details(req['id'])
                 live = self.jobs.get(req['id'])

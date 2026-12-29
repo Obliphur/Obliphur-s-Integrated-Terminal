@@ -364,7 +364,8 @@ class Store:
                     db.execute(f"ALTER TABLE turns ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
             ensure_p16_schema(db)
             from .experience import SCHEMA
-            db.executescript(SCHEMA)
+            from . import work_state
+            db.executescript(SCHEMA + work_state.SCHEMA)
 
     @contextmanager
     def open(self):
@@ -454,6 +455,7 @@ class Store:
         with self.open() as db:
             db.execute('INSERT OR IGNORE INTO task_archive SELECT id,? FROM tasks WHERE finished=1 AND updated<=?',
                        (time.time(), before))
+            db.execute('DELETE FROM tool_outputs WHERE task IN (SELECT id FROM task_archive)')
             return {k for k, in db.execute('SELECT id FROM task_archive')}
 
     def archived(self, query='', offset=0):
@@ -631,7 +633,8 @@ class Store:
         return dict(nodes=[{k:n[k] for k in fields if k in n} for n in tree['nodes']],
                     runs=rows,events=tree['events'],criterion=tree['criterion'],work_plan=tree.get('work_plan'),
                     requirements=tree.get('requirements'),completion_report=tree.get('completion_report'),
-                    state=public(tree), tree=metering.public(tree),
+                    state=public(tree), tree=metering.public(tree), diagnostics=tree.get('diagnostics',{}),
+                    cached_results=sum(len(n.get('work_index',())) for n in tree['nodes']),
                     artifacts=artifacts.list_for_task(self, ident),
                     timeline=self.timeline(task_id=ident),
                     file_revisions=self.file_revisions(ident),

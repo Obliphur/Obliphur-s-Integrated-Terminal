@@ -49,6 +49,8 @@ def tools(room, downstream, action=""):
                       run_program='program,arguments?,folder?,cwd?')
     elif level == 4:
         result.update(request_access="message")
+    from . import devkit
+    result.update(devkit.tools(level))
     return result
 
 
@@ -151,17 +153,12 @@ def preview(room, folder, path, *, max_bytes=400000):
     return result
 
 
-def _run_program(command, cwd):
-    require(cwd.is_dir(), '工作目录不存在')
-    try:
-        result = subprocess.run(command, cwd=cwd, stdin=subprocess.DEVNULL,
-                                capture_output=True, timeout=120, shell=False,
-                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-    except subprocess.TimeoutExpired as exc:
-        raise ValueError('程序运行超时（120 秒）') from exc
-    except OSError as exc:
-        raise ValueError(f'程序启动失败：{exc}') from exc
-    return f"退出码 {result.returncode}\n" + (result.stdout+result.stderr)[-6000:].decode("utf8", "replace")
+from .project_tools import ProgramNotStarted
+
+
+def _run_program(command, cwd, begin=None, **opts):
+    from . import project_tools
+    return project_tools.run(command, cwd, begin, **opts)
 
 
 def require_writable(room, path):
@@ -185,10 +182,22 @@ class WriteResult(str):
 
 
 def execute(room, name, args, approve, revision_store=None, revision_meta=None, *,
-            file_versions=None, begin_write=None, write_grant=None):
+            file_versions=None, begin_write=None, write_grant=None, cancel=None, progress=None, timeout=120):
     require(name in tools(room,False),"该员工未获此操作权限")
     alias = args.get("folder","")
     full = room.get('level') == FULL_ACCESS
+    from . import source_tools,edit_tools,project_tools
+    if name in source_tools.SIGNATURES:
+        result=source_tools.execute(room,name,args,file_versions)
+        if name=='read_file' and file_versions is not None and not result.complete:
+            path=resolve(room,args['path'],alias)
+            file_versions['partial:'+version_key(path)]=result.version
+        return result
+    if name in edit_tools.SIGNATURES:
+        return edit_tools.execute(room,name,args,approve,revision_store,revision_meta,
+                                  file_versions=file_versions,begin_write=begin_write,write_grant=write_grant)
+    if name in project_tools.SIGNATURES:
+        return project_tools.execute(room,name,args,approve,begin=begin_write,cancel=cancel,progress=progress)
     if full and name == 'run_program':
         program, args_list = args.get('program'), args.get('arguments', [])
         require(isinstance(program, str) and program.strip() and isinstance(args_list, list)
@@ -198,31 +207,12 @@ def execute(room, name, args, approve, revision_store=None, revision_meta=None, 
         if room.get('mounts') and not alias:
             alias = 'D1'
         cwd = resolve(room, workdir, alias) if workdir or alias else Path.home()
-        return _run_program([program, *args_list], cwd)
+        return _run_program([program, *args_list], cwd, begin_write, cancel=cancel,progress=progress,timeout=timeout)
     if name=="list_files" and not alias and not args.get("path") and len(room.get("mounts",[]))>1:
         return aliases(room)
     path = resolve(room, args.get("path", ""), alias)
     if name == "list_files":
         return "\n".join(p['name'] for p in list_tree(room, alias, args.get('path',''), limit=200)['entries'])
-    if name == "read_file":
-        require(path.is_file() and path.stat().st_size <= 160000, "文件不存在或超过 160 KB")
-        # 解码展示与版本必须来自同一份字节，不能在读取后再打开路径计算哈希。
-        with path.open('rb') as f:
-            data = f.read(160001)
-        require(len(data) <= 160000, '文件超过 160 KB')
-        text = data.decode('utf-8-sig').replace('\r\n', '\n').replace('\r', '\n')
-        if 'start_line' in args or 'end_line' in args:
-            lines = text.split('\n')
-            first, last = args.get('start_line', 1), args.get('end_line', len(lines))
-            require(type(first) is int and type(last) is int and 1 <= first <= last and first <= len(lines),
-                    '行号从 1 开始，结束行不能小于起始行，文件共 %d 行' % len(lines))
-            # 节选只用于定位，不刷新写入基线，避免部分读取掩盖文件冲突。
-            return '\n'.join(lines[first-1:last])
-        if file_versions is not None:
-            key = version_key(path)
-            file_versions[key] = hashlib.sha256(data).hexdigest()
-            file_versions.pop('reread:' + key, None)
-        return text
     if name == "write_file":
         text = args["content"]
         require(isinstance(text, str) and len(text) <= 60000 and path.parent.is_dir(), '请提供不超过 60000 字的文本和有效的父目录')
@@ -265,5 +255,5 @@ def execute(room, name, args, approve, revision_store=None, revision_meta=None, 
         test = args["name"]
         require(test in TESTS and root(room,alias) == ROOT, "只允许在 OIT 目录运行指定自检")
         require(full or approve("运行 OIT 自检", f"python checks/{test}\n将以当前用户权限运行本地项目代码。"), "用户拒绝执行")
-        return _run_program([sys.executable, str(ROOT / "checks" / test)], ROOT)
+        return _run_program([sys.executable, str(ROOT / 'checks' / test)], ROOT, begin_write if full else None, cancel=cancel,progress=progress,timeout=timeout)
     raise ValueError("不支持的操作")

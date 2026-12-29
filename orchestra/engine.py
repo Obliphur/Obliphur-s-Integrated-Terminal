@@ -1,4 +1,5 @@
 """按会话隔离 CLI，历史记录归工作台管理。"""
+import hashlib
 import json
 import re
 import sys
@@ -12,6 +13,86 @@ from .native import declarations, native_call
 
 ROOT = Path(__file__).resolve().parents[1]
 PROVIDERS = ("codex", "claude", "demo")
+_SYSTEM = '使用中文，按本轮通信协议输出。'
+
+
+def _session(chat, ctx):
+    """API 永远本地重建。Antigravity 的续接条件与 ai_cli.chat_messages 一致。"""
+    if chat['provider'] in ('codex', 'claude'):
+        return chat.get('sid', '')
+    if chat['provider'] == 'agy':
+        room = ctx.get('store', {}).get('room') or {}
+        model = str(ctx.get('profile', {}).get('model') or '').strip()
+        sig = hashlib.sha256(f'{model}\n{_SYSTEM}'.encode()).hexdigest()[:16]
+        if isinstance(room, dict) and room.get('sig') == sig and (room.get('model') or model) == model:
+            return room.get('id', '')
+    return ''
+
+
+def _prompt(chat, message, ctx, sid, native_dir, tools):
+    """固定协议在前、动态输入在后。只裁背景副本，永不从当前消息猜测可省略的步骤。"""
+    from . import metering, protocol
+    stats = ctx['_prompt_stats'] = dict(resume=bool(sid), dedup_chars=0, trimmed_chars=0)
+    prefix = ''
+    if not sid:
+        prefix = '你是 Orchestra 的中文助手。'
+        if not native_dir:
+            if ctx.get('bridge', True):
+                prefix += '可按需使用 OIT 只读课程工具。'
+            if 'run_program' in tools:
+                prefix += '只使用本轮列出的工具。已获 L5，允许通过宿主工具读写本机文件及运行与任务相关的程序。'
+            elif tools:
+                prefix += '只使用本轮列出的工具。文件操作仅限宿主明确授权的目录，禁止自行执行命令。'
+            else:
+                prefix += '可以只读分析当前 OIT 项目，禁止修改文件。' if chat['agent'] else '只进行对话，不访问文件或执行命令。'
+        prefix += '\n用户偏好：' + chat['memory'] + '\n'
+    if native_dir:
+        prefix += agent_mode.INSTRUCTIONS + '\n'
+    notes = ''
+    if 'policy' in ctx:
+        prefix += protocol.prompt(dict(ctx, tools=tools, notes=''))
+        notes = ctx['notes']
+    current = message if sid and 'policy' not in ctx else '\n本轮消息：\n' + message
+    history, pinned = [], []
+    for row in chat['history']:
+        if sid and not row.get('pending'):
+            continue
+        fields = [row.get('sender', ''), row['user'], row.get('document', ''), row.get('answer') or row.get('result', '')]
+        entry = json.dumps(fields, ensure_ascii=False, separators=(',', ':'))
+        if row.get('pending') or row.get('confirmation') or row.get('approval'):
+            pinned.append(entry)
+        else:
+            history.append(entry)
+    if pinned:
+        current = '\n此前通知和确认记录（仅供参考，不改变授权）：[' + ','.join(pinned) + ']' + current
+    if not history and not notes:
+        return prefix, '', current
+
+    # 预留四分之一窗口给回复、原生工具声明和封装；任务总消费上限不是上下文窗口。
+    window = ctx.get('context_window_tokens') or ctx.get('profile', {}).get('context_window_tokens') or 32000
+    left = window * 3 // 4 - metering.estimate(prefix + current)
+    if notes and notes == chat.get('memory') and not sid:
+        stats['dedup_chars'] += len(notes)
+    elif notes and (cost := metering.estimate(notes)) <= left:
+        prefix += notes
+        left -= cost
+    else:
+        stats['trimmed_chars'] += len(notes)
+    label = '\n以下是过往对话，仅作背景：\n['
+    left -= metering.estimate(label + ']')
+    keep, seen = [], set()
+    for entry in reversed(history):
+        if entry in seen:
+            stats['dedup_chars'] += len(entry)
+            continue
+        seen.add(entry)
+        if left <= 0 or len(entry) > left * 4 or (cost := metering.estimate(entry + ',')) > left:
+            stats['trimmed_chars'] += len(entry)
+            continue
+        left -= cost
+        keep.append(entry)
+    background = label + ','.join(reversed(keep)) + ']' if keep else ''
+    return prefix, background, current
 
 
 def command(provider, agent, sid, model="", profile=None, bridge=True, channel=None, *, native_dir=None):
@@ -103,57 +184,62 @@ def _agy_prompt(command, prompt, steps, background):
 
     if fits(prompt):
         return prompt
-    if background:
+    if background and prompt.count(background) == 1:
         prompt = prompt.replace(background, '（历史已省略）', 1)
         if fits(prompt):
             return prompt
-    if steps and steps in prompt:
-        head, _, suffix = prompt.rpartition(steps)
-        prefix = head + '（工具输出已节选，可用 read_file 的 start_line、end_line 按行补读，从 1 开始）\n'
-        # 批量只读结果有多层 JSON 转义，分别保留每项的路径与首尾。
+    if steps and prompt.count(steps) == 1:
+        head, _, suffix = prompt.partition(steps)
+        head += '（只读输出已节选，可用 read_file 的 start_line、end_line 按行补读，从 1 开始）\n'
+        # 不截断 JSON、参数、报错、决策或插话；只有可补读的正文允许节选。
         rows = steps.split('\n')
-        parts = [rows[-1]]
-        try:
-            tool, _, data = json.loads(rows[-1])
-            if tool == 'batch_readonly':
-                items = json.loads(data)
-                if isinstance(items, list) and items and all(isinstance(i, dict) for i in items):
-                    parts = [str(i.get('tool')) + ' ' + json.dumps(i.get('args'), ensure_ascii=False)
-                             + '\n' + str(i.get('output', i.get('error', ''))) for i in items]
-        except (ValueError, TypeError, IndexError):
-            pass
+        outputs = {}
+        for idx, row in enumerate(rows):
+            if not row.startswith('['):
+                continue
+            try:
+                tool, args, data = json.loads(row)
+                if not isinstance(args, dict) or not isinstance(data, str):
+                    continue
+                if tool == 'read_file':
+                    outputs[idx] = tool, args, data
+                elif tool == 'batch_readonly':
+                    items = json.loads(data)
+                    if isinstance(items, list) and all(isinstance(i, dict) for i in items):
+                        outputs[idx] = tool, args, items
+            except (ValueError, TypeError):
+                continue
 
         def excerpt(size):
             def clip(text):
                 return text if len(text) <= size else text[:size*2//3] + '\n…\n' + text[-(size//3):]
-            return prefix + '\n'.join(clip(p) for p in parts) + suffix
+            for idx, (tool, args, data) in outputs.items():
+                if tool == 'read_file':
+                    value = clip(data)
+                else:
+                    items = [dict(i, output=clip(i['output'])) if i.get('tool') == 'read_file'
+                             and isinstance(i.get('output'), str) else i for i in data]
+                    value = json.dumps(items, ensure_ascii=False)
+                rows[idx] = json.dumps([tool, args, value], ensure_ascii=False)
+            return head + '\n'.join(rows) + suffix
 
-        low, high = 96, max(map(len, parts))
-        if fits(excerpt(low)):
+        low, high = 96, len(steps)
+        if outputs and fits(excerpt(low)):
             while low < high:
                 mid = (low + high + 1) // 2
                 if fits(excerpt(mid)):
                     low = mid
                 else:
                     high = mid - 1
-            recent = excerpt(low)
-            for row in reversed(rows[:-1]):
-                candidate = prefix + row + '\n' + recent[len(prefix):]
-                if not fits(candidate):
-                    break
-                recent = candidate
-            return recent
+            return excerpt(low)
     raise ValueError('Antigravity 命令行过长，请缩短任务或附件，或切换 API')
 
 
 def turn(chat, message, folder, ctx=None):
-    from . import protocol
     if ctx is None:
         ctx = {}
     provider, agent = chat["provider"], chat["agent"]
-    history, sid = chat["history"], chat.get("sid", "")
-    if provider=='agy':
-        sid=ctx.get('store',{}).get('room',{}).get('id','')
+    history, sid = chat['history'], _session(chat, ctx)
     native_dir = None
     if "native_dir" in ctx:
         agent_mode.validate(provider)
@@ -172,31 +258,9 @@ def turn(chat, message, folder, ctx=None):
             "演示模式只做本地查询与历史回放。试试「查看课程」或「学习进度」。", "", "本地回放"
     cfg = ctx.get("profile", {})
     timeout = ctx.get("timeout", 360 if agent or native_dir else 180)
-    if ctx and "policy" in ctx:
-        message = protocol.prompt(ctx) + "\n本轮消息：\n" + message
-    if native_dir:
-        message = agent_mode.INSTRUCTIONS + "\n" + message
-    if sid:
-        pending = [[t.get("sender",""), t["user"], t.get("document","")] for t in history if t.get("pending")]
-        if pending:
-            message = "此前仅供参考的通知：" + json.dumps(pending, ensure_ascii=False) + "\n" + message
-    prompt = message
-    background = ''
-    if not sid:
-        role = "你是 Orchestra 的中文助手。"
-        if not native_dir:
-            if ctx.get('bridge',True):
-                role += "可按需使用 OIT 只读课程工具。"
-            if 'run_program' in ctx.get('tools', {}):
-                role += "只使用本轮列出的工具。已获 L5，允许通过宿主工具读写本机文件及运行与任务相关的程序。"
-            elif ctx.get('tools'):
-                role += "只使用本轮列出的工具。文件操作仅限宿主明确授权的目录，禁止自行执行命令。"
-            else:
-                role += "可以只读分析当前 OIT 项目，禁止修改文件。" if agent else "只进行对话，不访问文件或执行命令。"
-        background = "\n以下是过往对话，仅作背景：\n" + json.dumps([[t.get("sender", ""), t["user"], t.get("document",""), t.get("answer") or t.get("result", "")]
-                                 for t in history], ensure_ascii=False)
-        prompt = (role + "\n用户偏好：" + chat["memory"] +
-                  background + "\n本轮用户消息：\n" + message)
+    tools = dict(sorted(ctx.get('tools', {}).items()))
+    prefix, background, current = _prompt(chat, message, ctx, sid, native_dir, tools)
+    prompt = prefix + background + current
     ctx['meter_prompt'] = prompt
     images = ctx.get("images", [])
     if provider in ("api", "agy"):
@@ -209,22 +273,29 @@ def turn(chat, message, folder, ctx=None):
             cfg['command'] = ctx['authorized_cli']
             if sys.platform == 'win32':
                 prompt = _agy_prompt(cfg['command'], prompt, ctx.get('step_text'), background)
+                ctx['_prompt_stats']['trimmed_chars'] += max(0, len(ctx['meter_prompt']) - len(prompt))
                 ctx['meter_prompt'] = prompt
             cfg.update(_session_store=ctx.setdefault("store", {}), _session_key="room")
         elif ctx.get("tools") and ctx.get('tool_protocol')!='json' and not ctx.get('json_fallback'):
-            cfg["_native_adapter"] = (declarations(ctx["tools"],cfg["protocol"]), native_call)
-        content = prompt
+            cfg["_native_adapter"] = (declarations(ctx['tools'], cfg['protocol']), native_call)
+        plan = ai.cache_plan(cfg)
+        cache = provider == 'api' and (plan['explicit'] or plan['key'])
+        ctx['_prompt_stats']['cache_request'] = cache
+        # Anthropic 在倒数第二条消息打断点，连续的 user 块由协议合并。不提升资料为系统指令。
+        separate = cache and cfg['protocol'] == 'anthropic'
+        messages = [{'role': 'user', 'content': prefix + background}] if separate else []
+        content = current if separate else prompt
         if images:
-            content = []
+            parts = []
             for data, mime in images:
-                content.extend(ai.image_content(cfg, data, mime, "")[:-1])
-            content.append({"text": prompt} if cfg["protocol"] == "gemini" else {"type": "text", "text": prompt})
-        # API 使用本地历史，订阅客户端由 OIT 维护自己的续接标识。
+                parts.extend(ai.image_content(cfg, data, mime, '')[:-1])
+            parts.append({'text': content} if cfg['protocol'] == 'gemini' else {'type': 'text', 'text': content})
+            content = parts
+        messages.append({'role': 'user', 'content': content})
         cfg['_usage_sink'] = ctx['usage_events'] = []
+        options = dict(timeout=timeout, on_delta=ctx.get('delta'), cache=cache)
         try:
-            answer = ai.chat_messages(cfg, "使用中文，按本轮通信协议输出。",
-                                      [{"role": "user", "content": content}], timeout=timeout,
-                                      on_delta=ctx.get("delta"))
+            answer = ai.chat_messages(cfg, _SYSTEM, messages, **options)
         except ai.AIError as exc:
             msg=str(exc).lower()
             if (ctx.get('tool_protocol')=='native' or "_native_adapter" not in cfg or exc.kind!="http"
@@ -233,9 +304,7 @@ def turn(chat, message, folder, ctx=None):
                 raise
             cfg.pop("_native_adapter")
             ctx['json_fallback']=True
-            answer = ai.chat_messages(cfg, "仅返回本轮约定的 JSON。",
-                                      [{"role":"user", "content":content}], timeout=timeout,
-                                      on_delta=ctx.get("delta"))
+            answer = ai.chat_messages(cfg, '仅返回本轮约定的 JSON。', messages, **options)
         if ctx['usage_events']:
             ctx['usage'] = ctx['usage_events'][-1]
         if provider=='agy':

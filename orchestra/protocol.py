@@ -55,6 +55,11 @@ def prompt(ctx):
                     "人数不足或缺少权限时必须如实说明，绝不能代答。")
     elif any(k in tools for k in ("send_message", "request_task", "request_review")):
         dispatch = "\n调用 send_message / request_task / request_review 后，接收方回复会回到你的步骤中供你继续推进或汇总，不会自动替你结单。"
+    if 'search_code' in tools or 'edit_file' in tools:
+        from . import devkit
+        dispatch+='\n优先使用专用查询和局部编辑；仅新建或整体重写用 write_file。不要用脚本代替普通编辑。'
+        if ctx.get('tool_protocol')=='json' or ctx.get('json_fallback') or ctx.get('authorized_cli'):
+            dispatch+='\n'+'\n'.join(k+'：'+v for k,v in devkit.definitions()[1].items() if k in tools)
     return (RULES[ctx["policy"]] + dispatch +
             '\n只返回一个 JSON 对象。可用 {"tools":[...]} 合并至多 6 项只读查询或独立派发。命令、写入、计划更新分别单独调用，先看回执再继续。无话可说用 {"silent":true}，成果用 {"result":"内容"}，'
             '请求确认用 {"confirm":"问题和选项"}，直接回答用 {"reply":"内容"}。'

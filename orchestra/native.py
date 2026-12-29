@@ -1,4 +1,5 @@
 """同一份工具定义转换为各 API 与 MCP 的调用格式。"""
+from . import devkit
 import copy
 import json
 
@@ -91,13 +92,16 @@ def schemas(tools):
         for tok in tokens:
             optional = tok.endswith("?")
             key = tok[:-1] if optional else tok
-            if (name, key) in _PARAM_SPECS:
+            spec=devkit.param(name,key)
+            if spec:
+                props[key]=copy.deepcopy(spec)
+            elif (name, key) in _PARAM_SPECS:
                 props[key] = copy.deepcopy(_PARAM_SPECS[(name, key)])
             else:
                 props[key] = dict(type="string")
             if not optional:
                 req.append(key)
-        yield dict(name=name, description=DESCRIPTIONS.get(name,"外部 MCP 工具，arguments 为 JSON 对象字符串") + "，参数：" + fields,
+        yield dict(name=name, description=devkit.definitions()[1].get(name,DESCRIPTIONS.get(name,"外部 MCP 工具，arguments 为 JSON 对象字符串")) + "，参数：" + fields,
                    inputSchema=dict(type="object", properties=props,
                                     required=req, additionalProperties=False))
 

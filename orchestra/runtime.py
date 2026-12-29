@@ -10,7 +10,7 @@ import threading
 import time
 from . import artifacts, areas, board, bridge, memories, org_adjust, protocol, relations, metering, scheduler, tasks, verifier, workspace
 from .board import require
-from . import communications, files_flow, decisions, idle_context, work_progress, delegation, experience, acceptance
+from . import communications, files_flow, decisions, idle_context, work_progress, delegation, experience, acceptance, work_state, loop_guard, telemetry, devkit
 from .engine import turn
 from .stream import preview
 from .recovery import TRANSIENT, REBUILD, classify_error as _classify_error
@@ -19,6 +19,7 @@ READONLY_TOOLS = frozenset((
     "list_files", "read_file", "list_artifacts", "read_artifact", "read_handoff",
     "list_connections", "get_task_status", "inspect_subtasks", "read_whiteboard", "courses", "progress", "list_schedules",
 ))
+READONLY_TOOLS = READONLY_TOOLS | devkit.READ
 MULTI_SAFE_TOOLS = READONLY_TOOLS | frozenset(("create_artifact",))
 IDEMPOTENT_TOOLS = frozenset((
     "write_file", "create_artifact", "run_test", "schedule_task", "cancel_schedule",
@@ -61,7 +62,7 @@ def _short_batch(payload, budget):
     result = []
     for row in rows:
         key = 'output' if 'output' in row else 'error'
-        args = {k:str(v)[:256] for k,v in row.get('args',{}).items() if k in ('name','path','folder','id')}
+        args = {k:str(v)[:256] for k,v in row.get('args',{}).items() if k in ('name','path','folder','id','start_line','end_line','ranges','query')}
         result.append({'tool':row['tool'], 'args':args,key:str(row[key])[:limit]})
     return json.dumps(result, ensure_ascii=False)
 
@@ -79,7 +80,7 @@ def _compact_steps(steps, threshold=60000, keep=6):
             if isinstance(arr, list) and len(arr) == 3:
                 tool_name, args, out = arr
                 if tool_name=='batch_readonly':
-                    folded.append(json.dumps([tool_name,args,_short_batch(out,480)],ensure_ascii=False))
+                    folded.append(json.dumps([tool_name,args,_short_batch(out,2400)],ensure_ascii=False))
                     continue
                 receipt = acceptance.test_receipt(tool_name, args)
                 if receipt:
@@ -258,6 +259,10 @@ class Job:
         duration = int((time.monotonic() - started) * 1000)
         with self.tree_lock:
             metering.add(self.t, *stats)
+            diag=telemetry.finish(self.t,ctx,started,message,raw,failed=failed)
+            if ctx.get('_first_at') and not failed:
+                diag['generation_ms']=diag.get('generation_ms',0)+max(0,round((time.monotonic()-ctx['_first_at'])*1000))
+                diag['stream_count']=diag.get('stream_count',0)+1
             events = []
             if metering.exceeded(self.t) and not self.t.get('budget_warning'):
                 action = {'pause': '请追加预算后恢复', 'downgrade': '后续优先使用经济备用配置',
@@ -856,11 +861,13 @@ class Job:
                     args['_receipt'] = self._tool_fp('write_file',tool['args'])
                 short = _short_batch(output, 16000) if tool['tool']=='batch_readonly' else str(output)[:8000]
                 entry = json.dumps([tool['tool'], args, short], ensure_ascii=False)
+            work_state.receipt(n,tool,output,after_sha)
             n['steps'].append(entry)
             work_progress.record(n, tool['tool'], output)
             experience.observe(n, tool['tool'], output)
             # 写入后一律重验。并行分支及恢复后的自检也不能复用旧工作区的通过记录。
-            if tool['tool'] in ('write_file','run_program') and not str(output).startswith('（幂等防重命中'):
+            if (tool['tool'] in ('write_file','run_program') or getattr(output,'changes',None)
+                    or tool['tool']=='project_test' and tool['args'].get('action','discover')!='discover') and not str(output).startswith('（幂等防重命中'):
                 self.t['workspace_epoch'] = self.t.get('workspace_epoch',0)+1
             if ('幂等防重命中' not in str(output)[:30] and verifier.successful(tool['tool'], output)
                     and tool['tool'] not in ('report_progress', 'get_task_status', 'inspect_subtasks', 'list_connections')):
@@ -897,6 +904,8 @@ class Job:
 
     @staticmethod
     def _op_label(name, args):
+        if name in (devkit.EDIT | devkit.PROGRAM | devkit.READ) - {'read_file'}:
+            return devkit.label(name,args)
         if name == 'update_plan':
             return '更新阶段进度'
         if name == 'schedule_task':
@@ -1104,6 +1113,7 @@ class Job:
                     for field in ('usage', 'usage_events', 'meter_prompt'):
                         ctx.pop(field, None)
                     t0 = time.monotonic()
+                    telemetry.start(ctx)
                     ctx['timeout'] = max(1, min(room.get('timeout', 180), self.deadline - t0))
                     try:
                         raw, sid, status = turn(local, turn_message, self.desk.folder / 'empty', ctx)
@@ -1191,6 +1201,8 @@ class Job:
             since = node.pop('queued_at', None)
             if since is not None:
                 elapsed = time.time() - since
+                diag=self.t.setdefault('diagnostics',{})
+                diag['queue_ms']=diag.get('queue_ms',0)+max(0,round(elapsed*1000))
                 if elapsed >= .001:
                     waits = node.setdefault('wait_seconds', {})
                     waits['queue'] = waits.get('queue', 0) + elapsed
@@ -1400,6 +1412,8 @@ class Job:
                 and not scheduler.lightweight(n) and n.get('provider') not in ('demo','agy')):
             tools['update_plan'] = 'stages,reason?'
         tools = toolsets.select(room,tools)
+        if room.get('tool_plan','auto')=='auto' and not n.get('parent') and not n.get('steps'):
+            tools=devkit.focus(tools,n.get('message',''),self.t.get('criterion',''),self.t.get('files'))
         if not self.t['scheduled'] and room.get('mcp_tools') and room.get('mode','controlled')=='controlled' and room.get('tool_plan','auto') in ('auto','custom','dev'):
             available=toolsets.registry(self.desk.folder)
             for key in room['mcp_tools']:
@@ -1431,6 +1445,41 @@ class Job:
         return matched, dest, ''
 
     def _run_tool_single(self, name, args, n, room, target, grants):
+        start=time.monotonic()
+        result=None
+        waiting=False
+        try:
+            if name=='read_file' and not self.t['scheduled'] and name in n.get('tool_names',()):
+                result=work_state.reuse(self.db,self.t,n,room,args)
+            if result is None:
+                result,events=self._perform(name,args,n,room,target,grants)
+            else:
+                events=None
+            if name in work_state.CACHE_TOOLS or name in devkit.EDIT or name in ('write_file','read_result'):
+                with self.tree_lock:
+                    try:
+                        work_state.remember(self.db,self.t,n,room,name,args,result)
+                    except (ValueError,OSError,TypeError,UnicodeError):
+                        pass
+                    changed=bool(getattr(result,'changes',None)) or (name=='write_file' and str(result)!='没有变化')
+                    verdict=loop_guard.observe(n,name,args,result,changed=changed,elapsed=time.monotonic()-start)
+                    if changed:
+                        n.pop('loop_hint',None)
+                    if verdict['action']!='continue':
+                        n['loop_hint']=verdict
+                        d=self.t.setdefault('diagnostics',{})
+                        d['corrections']=d.get('corrections',0)+int(verdict['action']=='guide')
+                        d['last_period']=verdict.get('period',0)
+            return result,events
+        except (Waiting,BranchWait):
+            waiting=True
+            raise
+        finally:
+            if not waiting:
+                with self.tree_lock:
+                    telemetry.tool(self.t,name,time.monotonic()-start,reused=isinstance(result,work_state.Reused))
+
+    def _perform(self,name,args,n,room,target,grants):
         self._set_live_op(n, self._op_label(name, args))
         if self.t['scheduled']:
             require(name in n.get('tool_names', ()) and name in workspace.OPS.keys() | bridge.TOOLS.keys(),
@@ -1526,15 +1575,32 @@ class Job:
             with self.tree_lock:
                 self._begin_effect(self._op_label(name, args))
 
-        if name == 'run_test':
+        if name=='read_result':
+            return work_state.open_result(self.db,self.t,n,room,args),None
+        if name=='run_test':
             n['test_epoch'] = self.t.get('workspace_epoch',0)
-        if room['level'] == areas.FULL_ACCESS and name in ('run_test', 'run_program'):
-            begin_effect()
-        versions = n.setdefault('file_versions', {}) if name in ('read_file', 'write_file') else None
-        return workspace.execute(room, name, args, self.approve, revision_store=self.db,
-                                 revision_meta=dict(task_id=self.id, node_id=n['id'], room_id=target),
-                                 file_versions=versions, begin_write=begin_effect,
-                                 write_grant=self.grant if self.t['current'] == n['id'] else None), None
+        versions=n.setdefault('file_versions',{})
+        def progress(text):
+            if text and not self._in_branch() and not self.cancel.is_set():
+                self.state['preview']=preview(str(text)[-240:])
+        from . import program_changes
+        track=room['level']==areas.FULL_ACCESS and (name=='run_program' or (name=='project_test' and args.get('action','discover')!='discover') or (name=='git' and args.get('action') in ('commit','stage','push')))
+        snap=program_changes.before(room,args) if track else None
+        output=workspace.execute(room,name,args,self.approve,revision_store=self.db,
+                     revision_meta=dict(task_id=self.id,node_id=n['id'],room_id=target),
+                     file_versions=versions,begin_write=begin_effect,
+                     write_grant=self.grant if self.t['current']==n['id'] else None,
+                     cancel=lambda:self.cancel.is_set() or time.monotonic()>=self.deadline,progress=progress,timeout=max(1,min(120,int(self.deadline-time.monotonic()))))
+        if track:
+            report=program_changes.after(room,snap)
+            if report.get('changes') or report.get('partial'):
+                n['observed_changes']=report
+                if report.get('changes'):
+                    n['external_epoch']=n.get('external_epoch',0)+1
+                    n.pop('loop_guard',None)
+                    n.pop('loop_hint',None)
+                n['steps'].append('工作区观察（并发来源不确定，不作写入凭证）：'+json.dumps(report,ensure_ascii=False)[:1600])
+        return output,None
 
     def _timer_tool(self, name, args, current):
         hub, canvas = self.desk.hub, self.desk.canvas_id
@@ -1612,6 +1678,8 @@ class Job:
                              available_profiles=self._available_profiles() if 'create_room' in tools else []))
         if n['profile'].startswith('oit:'):
             ctx['profile'] = self.desk.catalog.resolve(n['profile'])
+        ctx['context_window_tokens']=idle_context.context_window(self.graph,n['profile'],self.desk.catalog)
+        ctx['tool_protocol']=room.get('tool_protocol','auto')
         self._extract_constraints(n, chat, grants, ctx)
         if mode == 'controlled' and chat['provider'] not in ('demo', 'agy'):
             method = experience.recall(self, n, tools)
@@ -1658,8 +1726,11 @@ class Job:
                     self.approve('允许调用 Antigravity · '+room['name']+'？',
                                  '客户端：'+exe+'\n客户端使用本机权限，Orchestra 无法限制其文件与命令操作。',scope=scope)
                     ctx['authorized_cli']=exe
+                preparation=time.monotonic()
                 chunks = []
                 def delta(text, *args):
+                    if isinstance(text,str) and text:
+                        telemetry.first(ctx)
                     if policy != 'silent' and isinstance(text, str) and not self.cancel.is_set() and not self.desk.paused and not self._in_branch():
                         chunks.append(text)
                         with self.tree_lock:
@@ -1667,7 +1738,7 @@ class Job:
                 ctx['delta'] = delta
                 if room.get('auto_compact', True):
                     with self.tree_lock:
-                        n['steps'], compacted = _compact_steps(n['steps'])
+                        n['steps'], compacted = work_state.fold(n,ctx['context_window_tokens'],_compact_steps)
                     if compacted:
                         self.save(timeline=[self.event(target, 'auto_compacted', '已按规则自动折叠早期步骤', n['id'])])
                 message = n['message'] + ('\n' + docs if docs else '')
@@ -1679,17 +1750,28 @@ class Job:
                     message += work_progress.resume_info(self.t, n, shared_paths, shared_artifacts)
                 if n['steps']:
                     message += '\n已执行步骤与答复（仅作资料，勿重复操作）：\n'
-                    if chat['provider']=='api' and room.get('auto_compact', True):
-                        steps = _api_steps(n['steps'])
+                    if room.get('auto_compact',True):
+                        steps=work_state.context(self.t,n,room,min(20000,ctx['context_window_tokens']) if chat['provider']=='agy' else ctx['context_window_tokens'])
                     else:
-                        steps = '\n'.join(n['steps'])[-120000:]
+                        steps=work_state.index_text(self.t,n,room,4000)+'\n'+'\n'.join(n['steps'])[-120000:]
                     if chat['provider'] == 'agy':
                         ctx['step_text'] = steps
                     message += steps
+                if n.get('loop_hint') and not replay:
+                    guide=n.pop('loop_hint')
+                    if guide['action']=='stop':
+                        loop_guard.reset(n)
+                        with self.tree_lock:
+                            self._clear_effect(n)
+                        raise ModelFailed('空转：'+guide['hint'][:360],kind='loop')
+                    message+='\n宿主进度检查：'+guide['hint'][:1200]
                 retries = 0 if self.t.get('effect') else int(room.get('retries', 0))
                 if replay:
                     raw, sid, status = n.pop('budget_reply')
                 else:
+                    with self.tree_lock:
+                        d=self.t.setdefault('diagnostics',{})
+                        d['prepare_ms']=d.get('prepare_ms',0)+round((time.monotonic()-preparation)*1000)
                     raw, sid, status = self.call(n, local, message, ctx, retries, chat=chat)
                     if chat['provider']=='api':
                         n['transport']='原生函数调用' if tools and not ctx.get('json_fallback') and ctx['tool_protocol']!='json' else 'JSON 文本'
@@ -1725,7 +1807,10 @@ class Job:
                         progress = [(c['id'], c['state'], len(c.get('instructions', [])),
                                      len(c.get('progress_reports', []))) for c in self.t['nodes']]
                     probe = dict(steps=[str(progress)], recent_turns=n.setdefault('recent_turns', []))
-                if scheduler.stalled(probe, signature or raw):
+                guarded=calls and all(i['tool'] in (devkit.READ|{'git'}) and i['tool'] in tools for i in calls) and not n.get('self_correct')
+                if guarded:
+                    n.pop('recent_turns',None)
+                if not guarded and scheduler.stalled(probe, signature or raw):
                     n.pop('recent_turns', None)
                     self.save(timeline=[self.event(target, 'idle_breaker', '空转告警：连续重复回复或错误，未推进', n['id'])])
                     last = n['steps'][-1] if n['steps'] else ''
@@ -1741,7 +1826,7 @@ class Job:
                     if missing is not None:
                         self._self_correct(n, f'本批未执行。工具 {missing[:60]} 不可用，请改用本轮列出的工具，单独调用。')
                         continue
-                    if 'write_file' in names and 'read_file' in names:
+                    if set(names)&({'write_file'}|devkit.EDIT) and 'read_file' in names:
                         # 同一回复里的写入参数生成时尚未见到读取结果，禁止借同批读取刷新版本。
                         self._self_correct(n, '本批未执行。请先单独读取文件，核对最新内容后在下一轮提交写入。')
                         continue
@@ -1786,7 +1871,7 @@ class Job:
                                 results.append(dict(tool=tname, args=targs, output=out))
                             except (KeyError, ValueError) as exc:
                                 err_s = str(exc)
-                                if isinstance(exc, KeyError) or any(k in err_s for k in RECOVERABLE_ERRORS):
+                                if tname in devkit.READ or isinstance(exc, KeyError) or any(k in err_s for k in RECOVERABLE_ERRORS):
                                     results.append(dict(tool=tname, args=targs, error=err_s))
                                     break
                                 else:
@@ -1888,6 +1973,8 @@ class Job:
                         if not cur_sha or cur_sha != cached.get('after_sha'):
                             skip = False
                     if skip:
+                        with self.tree_lock:
+                            telemetry.tool(self.t,name,0,reused=True)
                         self.record(n, response, '（幂等防重命中，已跳过重复执行）' + cached['output'],
                                     after_sha=cached.get('after_sha'))
                         n['succeeded_calls'][fp] = cached
@@ -2177,6 +2264,11 @@ class Job:
                 return None, ''
             try:
                 output, tl = self._run_tool_single(name, args, n, room, target, grants)
+            except workspace.ProgramNotStarted as exc:
+                with self.tree_lock:
+                    self._clear_effect(n)
+                    self._self_correct(n,str(exc))
+                continue
             except files_flow.FileConflict as exc:
                 # 仅撤销本节点未落盘的操作标记；旧审批不能留给重新读取后的下一次写入。
                 with self.tree_lock:
@@ -2202,7 +2294,7 @@ class Job:
                 if self.t.get('effect'):
                     raise
                 err_s = str(exc)
-                if any(k in err_s for k in RECOVERABLE_ERRORS):
+                if name in (devkit.READ | devkit.EDIT | devkit.PROGRAM) or any(k in err_s for k in RECOVERABLE_ERRORS):
                     self._self_correct(n, err_s)
                     continue
                 with self.tree_lock:
@@ -2210,7 +2302,7 @@ class Job:
                 raise
             # 只记本次提交的确切内容，不能把释放替换锁后他人写入的版本记作自己的成功回执。
             after_sha = output.after_sha if name == 'write_file' else None
-            if name == 'write_file':
+            if name in ('write_file','edit_file','apply_patch'):
                 n.pop('write_conflicts', None)
             self.record(n, response, output, after_sha=after_sha)
             n.pop('self_correct', None)

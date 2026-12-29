@@ -165,10 +165,10 @@ def _check_versions(tree, graph, writes):
         node = nodes.get(call.get('node'), {})
         room = rooms.get(node.get('target'))
         args = call['args']
-        if not room or not node.get('file_versions') or not args.get('path'):
+        if not room or not args.get('path') or (not node.get('file_versions') and 'evidence' not in node):
             continue
         fp = args.get('_receipt') or hashlib.sha256(json.dumps(['write_file', args], sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:20]
-        sha = node.get('succeeded_calls', {}).get(fp, {}).get('after_sha')
+        sha = (args.get('after_sha') if 'evidence' in node else None) or node.get('succeeded_calls', {}).get(fp, {}).get('after_sha')
         if not sha:
             continue  # 老快照、折叠参数、人工确认均不能猜测摘要
         try:
@@ -176,7 +176,8 @@ def _check_versions(tree, graph, writes):
             if scope['level'] < 1:
                 return '当前无权核验文件写入凭证'
             path = workspace.resolve(scope, args['path'], args.get('folder', ''))
-            if workspace.version_key(path) not in node['file_versions']:
+            key=workspace.version_key(path)
+            if not any(tag+key in node.get('file_versions',{}) for tag in ('','reread:','partial:')):
                 return '文件写入凭证与当前授权目录不符'
             expected.setdefault(path, {})[node['id']] = sha
         except (KeyError, OSError, ValueError, RuntimeError):

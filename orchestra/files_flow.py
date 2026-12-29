@@ -25,11 +25,17 @@ def version(data):
     return 'MISSING' if data is None else hashlib.sha256(data).hexdigest()
 
 
+MAX_SNAPSHOT = 2 * 1024 * 1024
+
+
 def snapshot(path):
     if not path.exists():
         return None
-    require(path.is_file() and path.stat().st_size <= 240000 and path.stat().st_nlink == 1, '目标不是普通文件、过大或为硬链接')
-    return path.read_bytes()
+    require(path.is_file() and path.stat().st_size <= MAX_SNAPSHOT and path.stat().st_nlink == 1, '目标不是普通文件、过大或为硬链接')
+    with path.open("rb") as stream:
+        data=stream.read(MAX_SNAPSHOT+1)
+    require(len(data)<=MAX_SNAPSHOT,"文件读取期间超出历史容量")
+    return data
 
 
 def difference(rel, before, after):
@@ -39,7 +45,7 @@ def difference(rel, before, after):
                                         tofile=rel if after is not None else '/dev/null')) or '空文件变更'
 
 
-def change(store, meta, scope, alias, path, before, after, approve=None, *, merged=False):
+def change(store, meta, scope, alias, path, before, after, approve=None, *, merged=False, exclusive=False):
     folder, rel = workspace.location(scope, alias, path)
 
     def verify():
@@ -77,6 +83,13 @@ def change(store, meta, scope, alias, path, before, after, approve=None, *, merg
             verify()
             if after is None:
                 path.unlink()
+            elif exclusive and before is None:
+                # 复制、移动和恢复要求目标空缺；即使末次核对后有人抢建也不能覆盖。
+                if os.name == 'nt':
+                    os.rename(tmp, path)
+                    tmp = None
+                else:
+                    os.link(tmp, path)  # 同目录临时链接由 finally 清除
             else:
                 os.replace(tmp, path)
                 tmp = None
@@ -136,7 +149,8 @@ def handoff(store, graph, task, source, dest, args, artifact=False):
     else:
         scope = room_scope(graph, source)
         label = args['path']
-        content = workspace.execute(scope, 'read_file', args, None)
+        content = workspace.execute(scope, 'read_file', {k:args[k] for k in ('path','folder') if k in args}, None)
+        require(getattr(content,'complete',True),'文件过大，不能把节选作为完整文件交接')
     ident = tasks.uid()
     with store.open() as db:
         require(db.execute('SELECT 1 FROM tasks WHERE id=? AND finished=0',(task,)).fetchone(), '任务已结束')

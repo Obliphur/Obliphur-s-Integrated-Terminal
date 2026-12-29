@@ -28,7 +28,7 @@ def _content(rev, side):
     text = rev[side + '_content']
     sha = rev[side + '_sha']
     data = None if sha == 'MISSING' and text == '' else text.encode()
-    require(files_flow.version(data) == sha and len(data or b'') <= 240000, '文件历史内容校验失败')
+    require(files_flow.version(data) == sha and len(data or b'') <= files_flow.MAX_SNAPSHOT, '文件历史内容校验失败')
     return data
 
 

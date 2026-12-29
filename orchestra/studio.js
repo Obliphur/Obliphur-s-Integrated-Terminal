@@ -1321,7 +1321,7 @@ function detailState(j){return j.done||j.finished?[j.status,j.rev,j.approval?.id
 async function taskDetail(id){
  try{
   const body=dialog('任务详情'),bar=el('div','','bar');
-  const {nodes,runs,events,criterion,requirements,completion_report,work_plan,state,artifacts=[],timeline=[],file_revisions=[],branches=[]}=await api('task_detail',{id});
+  const {nodes,runs,events,criterion,requirements,completion_report,work_plan,state,diagnostics:diag,cached_results,artifacts=[],timeline=[],file_revisions=[],branches=[]}=await api('task_detail',{id});
   if(!currentPage(body))return;
   Object.assign(body.dataset,{task:id,state:detailState(state),rev:String(state.rev)});
   $('tools').querySelector('h2').textContent='任务 · '+(state.task||id.slice(0,8));
@@ -1334,6 +1334,26 @@ async function taskDetail(id){
   addTaskActions(bar,state);body.append(bar,el('h3',state.title||state.task||'任务'),options);
   if(state.done)options.append(el('div',(state.calls||0)+' 次调用','planMeta'));
   taskUsage(state.status==='预算挂起'||state.budget_warning?body:options,state);
+  if(diag?.calls||cached_results){
+   const detail=el('details','','job'),seconds=ms=>((ms||0)/1000).toFixed(2)+' 秒';
+   detail.append(el('summary','执行诊断'));
+   if(diag?.calls){
+    detail.append(el('div',`模型 ${diag.calls} 次 · 累计 ${seconds(diag.model_ms)} · 失败 ${diag.failures||0} 次`));
+    if(diag.first_count)detail.append(el('div',`平均首字 ${seconds(diag.first_ms/diag.first_count)}（${diag.first_count} 次流式观测）`));
+    if(diag.stream_count)detail.append(el('div',`首字后平均耗时 ${seconds(diag.generation_ms/diag.stream_count)}`));
+    detail.append(el('div',`排队 ${seconds(diag.queue_ms)} · 请求准备 ${seconds(diag.prepare_ms)} · 工具 ${seconds(diag.tool_ms)}`),
+      el('div',`工具 ${diag.tool_calls||0} 次 · 复用 ${diag.tool_reuses||0} 次 · 纠偏 ${diag.corrections||0} 次`),
+      el('div',`输入 ${diag.prompt_chars||0} 字符 · 背景去重 ${diag.dedup_chars||0} 字符 · 节选省略 ${diag.trimmed_chars||0} 字符`));
+    if(diag.last_period)detail.append(el('div',`最近检测到 ${diag.last_period} 步重复`));
+    for(const [name,row] of Object.entries(diag.tools||{}))detail.append(el('div',name+' · '+row.calls+' 次 · '+seconds(row.ms)))
+   }
+   if(state.done&&cached_results)detail.append(button('清理工具缓存',async()=>{
+    if(!await uiConfirm('删除本任务可分页取回的历史工具结果和定位索引？保留任务、执行凭证和文件历史。',{title:'清理工具缓存',ok:'清理',danger:true}))return;
+    if(!currentPage(body))return;
+    await api('clear_tool_results',{id,rev:state.rev,confirmed:true});if(currentPage(body))taskDetail(id)
+   }));
+   body.append(detail)
+  }
   for(const text of state.schedule_warnings||[])body.append(el('div',text,'planWarn'));
   if(work_plan?.stages?.length){
    const plan=el('details','','job'),stages=work_plan.stages,done=stages.filter(s=>s.status==='已完成').length;

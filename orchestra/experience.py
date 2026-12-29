@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS experience_state(key TEXT PRIMARY KEY, value INTEGER)
 INSERT OR IGNORE INTO experience_state VALUES('revision',0);
 '''
 # 白名单是可作参考的操作，不是自动执行的指令。只用成功、非缓存回执。
-STEPS = {'list_files':'定位工作区文件', 'read_file':'核对最新内容和版本', 'write_file':'只写入必要改动',
+STEPS = {'search_code':'按命中行定位','search_files':'查找目标路径','edit_file':'精确替换并复核差异','apply_patch':'按版本预检并批量编辑','list_files':'定位工作区文件', 'read_file':'核对最新内容和版本', 'write_file':'只写入必要改动',
          'run_test':'运行自检并核对退出码', 'create_artifact':'创建可追溯成果', 'read_artifact':'核对成果版本',
          'request_review':'提请授权员工复核', 'review_artifact':'提交审核意见', 'request_task':'委派给有权限的员工',
          'dispatch_plan':'按依赖安排分工', 'dispatch_parallel':'拆分独立工作并行处理', 'read_handoff':'核对交接资料'}
@@ -68,7 +68,7 @@ def _method(n, tree):
     seq = n.get('method_steps', [])
     if not seq or n.get('method_truncated') or any(k not in STEPS for k in seq):
         return ''
-    if not any(k in seq for k in ('write_file','run_test','create_artifact','request_review','review_artifact',
+    if not any(k in seq for k in ('edit_file','apply_patch','write_file','run_test','create_artifact','request_review','review_artifact',
                                    'request_task','dispatch_parallel','dispatch_plan')):
         return ''
     if any(k in seq for k in ('request_task','dispatch_parallel','dispatch_plan','request_review')):

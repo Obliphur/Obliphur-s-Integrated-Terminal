@@ -188,8 +188,9 @@ def build_ledger(tree, store=None, rooms=None):
                 distinct_workers.setdefault(rid, entry)
             elif st in ("失败", "已中断", "已取消"):
                 failed_children.append(dict(id=nid, target=rid, room=rname, state=st, error=nd.get("error", "")))
-        for raw in nd.get("steps") or []:
-            parsed = _parse_step_entry(raw)
+        evidence=nd.get('evidence')
+        for raw in evidence if evidence is not None else nd.get('steps') or []:
+            parsed = raw if evidence is not None else _parse_step_entry(raw)
             if not parsed:
                 continue
             tname, args, out, ok = parsed
