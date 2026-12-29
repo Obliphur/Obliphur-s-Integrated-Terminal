@@ -122,9 +122,79 @@ def check_full_office_replay(root):
         hub.close()
 
 
+def check_01efcddb_regressions():
+    # 回归 1：旧 [已折叠] 行命中关键词时，绝不允许挤掉最近一批 6 条未折叠工具结果
+    stage = '为员工接入只读历史任务查询'
+    old_folded = [
+        f'[已折叠] read_file({{"path": "old_{i}.py"}}) → 只读历史任务查询 tasks.Store runtime capabilities 接入点'
+        for i in range(40)
+    ]
+    fresh = [
+        json.dumps(['read_result', {'id': f'RNEW{i}'}, f'FRESH_FILE_{i}_' + ('代码内容\n' * 120)], ensure_ascii=False)
+        for i in range(5)
+    ]
+    node = {'id': 'n1', 'message': stage, 'steps': old_folded + fresh, 'tool_names': ['read_file', 'read_result'], 'work_index': []}
+    tree = {'id': 't1', 'nodes': [node], 'workspace_epoch': 0, 'calls': 10, 'scheduled': False}
+    room = {'id': 'one', 'level': 5, 'mounts': ['x'], 'mode': 'controlled'}
+    ctx_text, _ = work_state.context_with_stats(tree, node, room, 32000, stage=stage, query_terms=(stage,), char_budget=18000)
+    for i in range(5):
+        assert f'FRESH_FILE_{i}_' in ctx_text, f'最新第 {i} 条未折叠结果被旧折叠行挤掉了'
+
+    # 回归 2：_has_code_steps 须识别 read_result、无引号折叠行以及 work_index/file_versions
+    assert context_assembler._has_code_steps(['[已折叠] read_file({"path": "a.py"}) → ...'])
+    assert context_assembler._has_code_steps([json.dumps(['read_result', {'id': 'R1'}, 'ok'])])
+    assert context_assembler._has_code_steps([], {'work_index': [{'id': 'R1'}]})
+    b_after_fold = context_assembler.allocate_budgets(
+        32000,
+        has_subtasks=False,
+        has_code_steps=context_assembler._has_code_steps(['[已折叠] read_file({"path": "a.py"}) → ...']),
+    )
+    assert b_after_fold['L3'] > b_after_fold['L5'] * 3, b_after_fold
+
+    # 回归 3：fold() 只统计未折叠原始步骤，100 条旧折叠行 + 3 条小新步骤绝不反复触发 auto_compacted
+    many_folded = ['（已按规则自动折叠 100 条早期步骤，保留最近 4 步详情）'] + [
+        f'[已折叠] read_file({{"path": "m{i}.py"}}) → ' + ('摘要' * 120) for i in range(100)
+    ]
+    small_fresh = [json.dumps(['read_file', {'path': f'f{i}.py'}, 'short'], ensure_ascii=False) for i in range(3)]
+    n_fold = {'steps': many_folded + small_fresh}
+    _, did_fold = work_state.fold(n_fold, 32000, runtime._compact_steps)
+    assert not did_fold, '旧折叠行不应反复触发 auto_compacted'
+
+    # 回归 4：_compact_steps 将折叠摘要上限收敛到 48 条
+    huge_steps = [json.dumps(['read_file', {'path': f'h{i}.py'}, '正文' * 200], ensure_ascii=False) for i in range(80)]
+    compacted, changed = runtime._compact_steps(huge_steps, threshold=0, keep=4)
+    assert changed
+    assert len([s for s in compacted if s.startswith('[已折叠] ')]) <= 48
+    assert '仅保留最近 48 条折叠摘要' in compacted[0]
+
+    # 回归 5：loop_guard.observe() 在 guide/stop 时返回具体工具名与重复计数
+    lg_node = {'calls': 0}
+    verdict = None
+    for step in range(1, 15):
+        lg_node['calls'] = step
+        v = loop_guard.observe(lg_node, 'read_result', {'id': 'R123'}, '相同内容')
+        if v['action'] == 'stop':
+            verdict = v
+            break
+    assert verdict and verdict['tool'] == 'read_result' and verdict['count'] >= 10, verdict
+    assert lg_node['loop_history'][-1]['tool'] == 'read_result'
+
+    # 回归 6：engine.turn() 记录系统提示 + 原生工具声明开销 _overhead_tokens，防止 token_scale 虚高
+    import ai_assist as ai
+    from orchestra import engine
+    ctx_eng = dict(profile=dict(protocol='openai', family='chatgpt'), tools={'read_file': 'path', 'search_code': 'query'},
+                   policy='auto', info={}, notes='', context_window_tokens=32000)
+    chat_eng = dict(provider='api', agent=False, memory='偏好', history=[], sid='')
+    with patch.object(ai, 'check_profile'), patch.object(ai, 'chat_messages', return_value='ok'):
+        engine.turn(chat_eng, '检查代码', ROOT, ctx_eng)
+    assert ctx_eng['_overhead_tokens'] > metering.estimate(engine._SYSTEM)
+    assert runtime.TOKEN_SCALE_VERSION == 2
+
+
 if __name__ == '__main__':
     check_diagnostics_and_privacy()
     check_stress_and_normal_paging()
+    check_01efcddb_regressions()
     root = Path(tempstore.mkdtemp('misc', prefix='orchestra-p50-'))
     try:
         check_full_office_replay(root)

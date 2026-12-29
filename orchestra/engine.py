@@ -305,13 +305,16 @@ def turn(chat, message, folder, ctx=None):
     prefix, background, current = _prompt(chat, message, ctx, sid, native_dir, tools)
     prompt = prefix + background + current
     ctx['meter_prompt'] = prompt
+    ctx['_overhead_tokens'] = 0
     images = ctx.get("images", [])
     if provider in ("api", "agy"):
         import ai_assist as ai
+        from . import metering
         if provider == "agy" and (agent or images):
             raise ValueError("Antigravity 当前仅接入文字对话")
         ai.check_profile(cfg)
         cfg = dict(cfg)
+        overhead = metering.estimate(_SYSTEM)
         if provider == "agy":
             cfg['command'] = ctx['authorized_cli']
             if sys.platform == 'win32':
@@ -320,7 +323,10 @@ def turn(chat, message, folder, ctx=None):
                 ctx['meter_prompt'] = prompt
             cfg.update(_session_store=ctx.setdefault("store", {}), _session_key="room")
         elif ctx.get("tools") and ctx.get('tool_protocol')!='json' and not ctx.get('json_fallback'):
-            cfg["_native_adapter"] = (declarations(ctx['tools'], cfg['protocol']), native_call)
+            decls = declarations(ctx['tools'], cfg['protocol'])
+            overhead += metering.estimate(json.dumps(decls, ensure_ascii=False, separators=(',', ':')))
+            cfg["_native_adapter"] = (decls, native_call)
+        ctx['_overhead_tokens'] = overhead
         plan = ai.cache_plan(cfg)
         cache = provider == 'api' and (plan['explicit'] or plan['key'])
         ctx['_prompt_stats']['cache_request'] = cache
@@ -347,6 +353,7 @@ def turn(chat, message, folder, ctx=None):
                 raise
             cfg.pop("_native_adapter")
             ctx['json_fallback']=True
+            ctx['_overhead_tokens'] = metering.estimate('仅返回本轮约定的 JSON。')
             answer = ai.chat_messages(cfg, '仅返回本轮约定的 JSON。', messages, **options)
         if ctx['usage_events']:
             ctx['usage'] = ctx['usage_events'][-1]

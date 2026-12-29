@@ -41,9 +41,16 @@ def _tokens_to_chars(tokens, scale=1.0):
     return max(200, int(tokens * 1.45 / factor))
 
 
-def _has_code_steps(steps):
-    code_markers = ('"read_file"', '"search_code"', '"search_files"', '"file_diff"', '"edit_file"', '"apply_patch"', '"run_program"', '"git"', '"project_test"')
-    return any(any(m in s[:80] for m in code_markers) for s in (steps or ()))
+def _has_code_steps(steps, node=None):
+    if isinstance(node, dict) and (node.get('work_index') or node.get('file_versions')):
+        return True
+    code_names = ('read_file', 'read_result', 'search_code', 'search_files', 'file_diff',
+                  'edit_file', 'apply_patch', 'run_program', 'git', 'project_test')
+    for s in (steps or ()):
+        head = s[:80]
+        if any(f'"{name}"' in head or f'[已折叠] {name}(' in head for name in code_names):
+            return True
+    return False
 
 
 def _active_stage(tree):
@@ -64,7 +71,7 @@ def assemble(tree, node, room, *, window, docs='', shared_paths=(), shared_artif
     steps = node.get('steps') or ()
     children = subtask_results.descendants(tree, node.get('id'), direct_only=True)
     has_subtasks = bool(children) and not tree.get('scheduled')
-    has_code = _has_code_steps(steps)
+    has_code = _has_code_steps(steps, node)
     budgets = allocate_budgets(window, has_subtasks=has_subtasks, has_code_steps=has_code,
                                protocol_tokens=protocol_tokens, compact_ratio=compact_ratio)
     # 若 agy 在 Windows 走命令行长度受限，额外收紧工作资料预算上限。

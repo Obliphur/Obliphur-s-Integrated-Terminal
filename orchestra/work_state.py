@@ -314,8 +314,12 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
         k=_step_repeat_key(raw)
         keys.append(k)
         counts[k]=counts.get(k,0)+1
-    # 给每条唯一且最近出现的步骤计算优先级：最近 2 条、失败/报错、当前阶段相关步骤优先保留。
+    # 给每条唯一且最近出现的步骤分层排序：
+    # tier=2：最近 6 条未折叠唯一步骤（绝不被旧折叠行或关键词得分挤掉）
+    # tier=1：其余未折叠唯一步骤（按重要性与阶段相关性排序）
+    # tier=0：[已折叠] 历史摘要行（仅在剩余预算充足时补充）
     unique_items=[]
+    unfolded_seen=0
     for idx_rev, (raw, k) in enumerate(zip(reversed(steps), reversed(keys))):
         if k is None:
             continue
@@ -323,12 +327,21 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
             dedup_chars+=len(raw)+1
             continue
         seen.add(k)
-        recency = 3 if idx_rev < 2 else 1 if idx_rev < 6 else 0
+        is_folded = raw.startswith('[已折叠] ')
+        if is_folded:
+            tier = 0
+        else:
+            unfolded_seen += 1
+            tier = 2 if unfolded_seen <= 6 else 1
         important = 2 if re.search(r'Error|Exception|Traceback|退出码 [1-9]|失败|受阻|冲突|read_subtask_result|dispatch_|request_task', raw) else 0
         rel = _relevance_score(raw[:400], terms)
-        unique_items.append((idx_rev, recency + important + rel, raw, counts.get(k, 1)))
+        # tier=2 内优先保持最新一批完整顺位；tier=1/0 内按重要性+相关性排序再看新旧。
+        sub_score = 0 if tier == 2 else (important + rel)
+        unique_items.append((idx_rev, tier, sub_score, raw, counts.get(k, 1)))
     chosen=[]
-    for idx_rev, _, raw, cnt in sorted(unique_items, key=lambda x: (-x[1], x[0])):
+    tier2_total = sum(1 for item in unique_items if item[1] == 2)
+    tier2_done = 0
+    for idx_rev, tier, _, raw, cnt in sorted(unique_items, key=lambda x: (-x[1], -x[2], x[0])):
         note=''
         if cnt>1:
             repeated_ops+=cnt-1
@@ -336,7 +349,18 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
         if left<128:
             trimmed_chars+=len(raw)+1
             continue
-        max_len=min(left-1-len(note),max(320,left*2//3) if chosen else max(1500,left*4//5))
+        avail = left - 1 - len(note)
+        if tier == 2:
+            tier2_done += 1
+            # 尽量让最近一批（如并行 read_file/read_result）完整保留，避免被过紧单条上限反复截断。
+            if len(raw) <= avail:
+                max_len = avail
+            elif tier2_done >= tier2_total:
+                max_len = avail
+            else:
+                max_len = min(avail, max(2400, left * 4 // 5))
+        else:
+            max_len = min(avail, max(320, left * 2 // 3) if chosen else max(1500, left * 4 // 5))
         if max_len<128:
             trimmed_chars+=len(raw)+1
             continue
@@ -465,15 +489,24 @@ def receipt(node, tool, output, after_sha=None, *, ok=None, write_epoch=None):
 
 
 def fold(node,window,compact):
-    """折叠只影响快照内的展示记录，按与上下文层一致的 Token 门槛保留近期正文。"""
+    """折叠只影响快照内的展示记录，仅统计未折叠的原始步骤 Token，避免旧折叠行引发高频抖动。"""
     from . import metering
     steps=node['steps']
     hot_tokens=max(4000,min(60000,int(window)*3//2))
-    total_tokens=sum(metering.estimate(s) for s in steps)
-    if total_tokens<=hot_tokens:
+    raw_tokens=sum(metering.estimate(s) for s in steps
+                   if not s.startswith('（已按规则自动折叠 ') and not s.startswith('[已折叠] '))
+    if raw_tokens<=hot_tokens:
         return steps,False
     tail=0;tok=0
     for row in reversed(steps):
-        if tail and tok+metering.estimate(row)>hot_tokens//2:break
-        tail+=1;tok+=metering.estimate(row)
-    return compact(steps,threshold=0,keep=max(1,tail))
+        if row.startswith('（已按规则自动折叠 '):
+            break
+        cost=0 if row.startswith('[已折叠] ') else metering.estimate(row)
+        if tail and tok+cost>hot_tokens//2:
+            break
+        tail+=1;tok+=cost
+    keep=max(1,tail)
+    # 若待折叠区没有任何未折叠步骤，不产生无意义的重复折叠事件。
+    if not any(not s.startswith('（已按规则自动折叠 ') and not s.startswith('[已折叠] ') for s in steps[:-keep]):
+        return steps,False
+    return compact(steps,threshold=0,keep=keep)

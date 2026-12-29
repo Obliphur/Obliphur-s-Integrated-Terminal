@@ -473,6 +473,6 @@ def observe(node, name, args, output, *, changed=False, elapsed=0.0, tree=None):
     state.update(strikes=level, next_at=state['count'] + max(period, 3), last_call=call)
     action = 'stop' if level == 3 else 'guide'
     history = node.setdefault('loop_history', [])
-    history.append(dict(action=action, reason=reason, period=period, focus=focus, level=level, step=state['count']))
+    history.append(dict(action=action, reason=reason, period=period, focus=focus, level=level, step=state['count'], tool=name))
     del history[:-_HISTORY]
-    return dict(action=action, hint=_hint(reason, period, focus, level), period=period)
+    return dict(action=action, hint=_hint(reason, period, focus, level), period=period, tool=name, count=state['count'])

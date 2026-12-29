@@ -33,6 +33,7 @@ RECOVERABLE_ERRORS = (
     "找不到目标员工", "缺少必填参数", "定时任务", "无法在同轮", "步骤", "依赖", "并行派发须",
 )
 MAX_SELF_CORRECT = 3
+TOKEN_SCALE_VERSION = 2
 SHARE = {'request_task':'delegate','send_message':'send','share_artifact':'notice','request_review':'review'}
 
 
@@ -135,7 +136,12 @@ def _compact_steps(steps, threshold=60000, keep=6):
         except (ValueError, TypeError, KeyError, AttributeError):
             pass
         folded.append(raw if str(raw).startswith("[已折叠] ") else "[已折叠] " + _fold_excerpt(raw, 300))
-    header = f"（已按规则自动折叠 {len(folded)} 条早期步骤，保留最近 {keep} 步详情）"
+    extra_folded = max(0, len(folded) - 48)
+    if extra_folded:
+        folded = folded[-48:]
+    header = (f"（已按规则自动折叠 {len(folded) + extra_folded} 条早期步骤"
+              + (f"，仅保留最近 {len(folded)} 条折叠摘要" if extra_folded else "")
+              + f"，保留最近 {keep} 步详情）")
     result = [header] + folded + list(steps[-keep:])
     return result, result != steps
 
@@ -330,10 +336,10 @@ class Job:
         rates = self.graph.get('profile_limits', {}).get(ref, {})
         stats = metering.measure(ctx, message, raw, rates, failed)
         duration = int((time.monotonic() - started) * 1000)
-        # 若供应商返回真实 input_tokens，平滑校正本节点/配置的估算倍率。
+        # 若供应商返回真实 input_tokens，计入系统提示与原生工具声明开销后再平滑校正估算倍率。
         if not failed and not stats[4] and stats[0] > 0 and ctx.get('meter_prompt'):
-            est_in = metering.estimate(ctx['meter_prompt'])
-            if est_in > 0:
+            est_in = metering.estimate(ctx['meter_prompt']) + int(ctx.get('_overhead_tokens') or 0)
+            if est_in >= 200:
                 old_scale = ctx.get('token_scale', 1.0)
                 ctx['token_scale'] = metering.update_scale(old_scale, est_in, stats[0])
         with self.tree_lock:
@@ -1364,6 +1370,7 @@ class Job:
                     if ctx.get('token_scale') and n.get('profile'):
                         chat['token_scale'] = ctx['token_scale']
                         chat['token_scale_profile'] = n['profile']
+                        chat['token_scale_v'] = TOKEN_SCALE_VERSION
                 # Bug 12 修复：正常成功后清除上下文重建与会话重建标记，保证长任务多次超限仍可自动恢复。
                 if n.get('compacted_retry') or n.get('rebuilt') or n.get('context_retry_count'):
                     with self.tree_lock:
@@ -2071,18 +2078,21 @@ class Job:
                 guide = n.pop('loop_hint', None) if not replay else None
                 if guide and guide['action']=='stop':
                     # 保留 loop_history 与 stall_report，便于排查和续办防循环
+                    tool_name = guide.get('tool') or '重复操作'
                     if not n.get('stall_report'):
-                        n['stall_report'] = dict(tool=guide.get('tool', '重复操作'), count=guide.get('count', 0),
+                        n['stall_report'] = dict(tool=tool_name, count=int(guide.get('count') or 0),
                                                  reason=guide['hint'][:360], level=4, preserved_subtasks=[])
                     with self.tree_lock:
                         self._clear_effect(n)
-                    raise ModelFailed('空转：'+guide['hint'][:360],kind='loop')
+                    raise ModelFailed(f'空转（{tool_name}）：'+guide['hint'][:360],kind='loop')
                 def _assemble_message(compact_max_chars=None, compact_ratio=1.0):
                     win = ctx['context_window_tokens']
                     if compact_max_chars is not None and compact_ratio >= 0.99:
                         compact_ratio = max(0.25, min(0.95, compact_max_chars / max(1, win * 2)))
                     recovery_note = n.pop('recovery_guidance', '') if compact_max_chars is None else ''
-                    scale = float(chat.get('token_scale') or 1.0) if chat.get('token_scale_profile') == n['profile'] else 1.0
+                    scale = (float(chat.get('token_scale') or 1.0)
+                             if chat.get('token_scale_v') == TOKEN_SCALE_VERSION
+                             and chat.get('token_scale_profile') == n['profile'] else 1.0)
                     ctx['token_scale'] = scale
                     with self.tree_lock:
                         assembled = context_assembler.assemble(
