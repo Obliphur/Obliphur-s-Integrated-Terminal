@@ -351,7 +351,10 @@ async function manage(){
   const latest=await api('catalog',{force:true});
   catalog=latest;if(latest.available)available=latest.available;
   editProfile(($('room').open&&profile(value('binding'))?.id)||catalog.rows[0]?.id||'');
-  $('autoApprove').checked=(await api('auto_approve')).enabled;
+  const box=$('autoApprove');
+  box.disabled=typeof latest.auto_approve!=='boolean';
+  box.checked=latest.auto_approve===true;
+  $('approvalLabel').textContent=box.disabled?'自动审批需从托盘退出 Orchestra 后重新启动':'自动同意所有申请（全部画布）';
   $('profiles').showModal()
  }catch(e){fail(e)}
 }
@@ -1113,6 +1116,18 @@ function navMenu(id,entries){
 $('newMenu').onclick=()=>navMenu('newMenu',[
  ['新建员工',()=>create()],[drawing?'取消绘制':'绘制工作区',toggleDrawing]]);
 $('boards').onclick=()=>canvasPage();
+function openOfficeWindow(){
+ if(desktop){
+  window.chrome.webview.postMessage({key:desktopKey,openOffice:{canvas:canvasId}})
+ }else{
+  storage.orchestraCanvas=canvasId;
+  window.name='orchestra_workflow';
+  const office=window.open('/office#'+token,'orchestra_office');
+  if(!office){notify('请允许弹出办公室窗口');return}
+  office.focus()
+ }
+ $('tools').close()
+}
 async function canvasPage(tab='list'){
  if(!board)return;
  const body=dialog('画布'),tabs=el('div','','tabBar');
@@ -1132,6 +1147,7 @@ async function canvasPage(tab='list'){
  if(tab==='more'){
   const saveRow=el('div','','bar');
   saveRow.append(button('导入画布',()=>openNewCanvas('import')),button('导出画布',()=>download('orchestra.json',board)));
+  saveRow.append(button('打开办公室',openOfficeWindow));
   body.append(saveRow);
   if(canvasId!=='default')saveRow.append(button('删除此画布',async()=>{
    if(!await uiConfirm('删除画布“'+cur.name+'”？将同时移除对端画布的外交官。',{title:'删除画布',ok:'删除',danger:true}))return;
@@ -1246,7 +1262,7 @@ document.onkeydown=e=>{
   if(drawing||areaDrag){endAreaDraw();return}
   if(!menu.hidden)menu.hidden=true;
   else if(link){link='';draw()}
-  else if(selection.size||multiSelect)endSelection()
+  else if(selection.size)endSelection()
   else {const w=[...windows.values()].filter(v=>!v.node.hidden).sort((a,b)=>+b.node.style.zIndex- +a.node.style.zIndex)[0];w?.close()}
   return
  }

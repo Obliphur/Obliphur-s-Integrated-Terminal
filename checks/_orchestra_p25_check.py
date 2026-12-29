@@ -43,6 +43,27 @@ def check_tools(root):
             raise AssertionError('后台未授权客户端不应运行')
 
 
+def check_bound_cli(root):
+    desk=Desk(root/'bound')
+    graph=board.initial()
+    graph['rooms'][1].update(profile='oit:local',level=0,deny_files=True)
+    graph=board.update(desk.folder,graph)
+    hub=Hub(desk)
+    try:
+        def reply(chat,message,folder,ctx):
+            assert chat['provider']=='agy' and ctx['authorized_cli']=='agy.exe'
+            assert 'run_program' not in ctx['tools']
+            return '{"result":"完成"}','session','模拟'
+        with patch.object(hub.pool,'submit',side_effect=lambda f,*a:f(*a)), \
+                patch.object(desk.catalog,'resolve',return_value=dict(preset='antigravity',command='agy.exe')), \
+                patch.object(engine,'command_path',return_value='agy.exe'), \
+                patch('orchestra.runtime.turn',side_effect=reply) as mocked:
+            tid=hub.request(dict(op='queue',source='main',target='one',message='测试',revision=graph['revision']))['id']
+            assert mocked.called and desk.states[tid]['status']=='已完成',desk.states[tid]
+    finally:
+        hub.close()
+
+
 def check_tasks(root):
     desk=Desk(root/'desk')
     graph=board.initial()
@@ -58,14 +79,12 @@ def check_tasks(root):
         with patch.object(hub.pool,'submit',side_effect=lambda f,*a:f(*a)), \
                 patch.object(engine,'command_path',return_value='codex.exe'), \
                 patch('orchestra.runtime.turn',side_effect=[('{"tool":"get_task_status","args":{}}','abc','模拟'),
-                                                            ('{"result":"结束"}','abc','模拟')]) as mocked:
+                                                            ('{"result":"结束"}','abc','模拟'),
+                                                            ('{"tool":"remember","args":{"scope":"work","message":"记录"}}','abc','模拟')]) as mocked:
             a=queue()
-            approval=desk.states[a]['approval']
-            assert approval['scope'] and not mocked.called
-            api('approve',id=a,approval=approval['id'],accept=True,task_scope=True)
             assert desk.states[a]['finished'] and mocked.call_count==2,desk.states[a]
             b=queue()
-            assert desk.states[b]['approval'] and mocked.call_count==2
+            assert '工作记忆' in desk.states[b]['approval']['title'] and mocked.call_count==3
             summary=api('jobs',view='summary')
             assert all('events' not in j for j in summary['jobs'])
             delta=api('jobs',view='updates',known={a:desk.states[a]['rev']})
@@ -99,7 +118,8 @@ def check_tasks(root):
             done=desk.states[queue()]
             assert done['status']=='已完成' and mocked.call_count==3,done
             assert not api('auto_approve',enabled=False)['enabled']
-            assert desk.states[queue()]['approval']
+            mocked.side_effect=[('{"tool":"remember","args":{"scope":"work","message":"手动审批"}}','abc','模拟')]
+            assert '工作记忆' in desk.states[queue()]['approval']['title']
     finally:
         hub.close()
 
@@ -108,6 +128,7 @@ if __name__=='__main__':
     root=Path(tempstore.mkdtemp('misc',prefix='orchestra-p25-'))
     try:
         check_tools(root)
+        check_bound_cli(root)
         check_tasks(root)
         print('Orchestra P21–25 OK')
     finally:

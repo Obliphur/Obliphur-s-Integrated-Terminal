@@ -67,6 +67,7 @@ def check_approval(folder):
     hub = Hub(desk)
 
     def client(args, provider, cwd, prompt, timeout, ctx):
+        expected = agent_mode.directory(desk.folder, next(iter(hub.jobs)), "one")
         assert provider == "codex" and cwd == expected and str(cwd) == ctx["native_dir"]
         assert args[args.index("--cd") + 1] == str(cwd)
         assert args[args.index("--sandbox") + 1] == "workspace-write"
@@ -90,26 +91,16 @@ def check_approval(folder):
         return subprocess.CompletedProcess(args, 0, "\n".join(map(json.dumps, events)), "")
 
     try:
-        # 同步运行队列，确认拒绝和未审批时均不会启动客户端。
+        # 绑定的客户端无需逐轮审批，续接仍须使用同一任务的独立目录。
         with patch.object(hub.pool, "submit", side_effect=lambda f, *args: f(*args)), \
                 patch.object(engine, "command_path", return_value="codex.exe"), \
                 patch.object(engine, "_run_cli", side_effect=AssertionError), \
                 patch.object(stream, "run", side_effect=client) as mock:
-            for accept in (False, True):
-                ident = hub.request(dict(op="queue", source="main", target="one", message="任务",
-                                         revision=graph["revision"]))["id"]
-                state = desk.states[ident]
-                assert state["approval"] and not mock.called, state
-                expected = agent_mode.directory(desk.folder, ident, "one")
-                assert str(expected) in state["approval"]["detail"]
-                hub.request(dict(op="approve", id=ident, approval=state["approval"]["id"], accept=accept))
-                state = desk.states[ident]
-                if accept:
-                    assert state["approval"] and mock.call_count == 1, state
-                    hub.request(dict(op="approve", id=ident, approval=state["approval"]["id"], accept=True))
-                    state = desk.states[ident]
-                assert state["status"] == ("已完成" if accept else "已取消"), state
-                assert mock.call_count == (2 if accept else 0)
+            ident = hub.request(dict(op="queue", source="main", target="one", message="任务",
+                                     revision=graph["revision"]))["id"]
+            state = desk.states[ident]
+            assert state["status"] == "已完成" and not state.get("approval"), state
+            assert mock.call_count == 2
     finally:
         hub.close()
 

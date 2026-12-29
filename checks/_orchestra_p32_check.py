@@ -52,12 +52,19 @@ def shell(folder):
         ui.DestroyWindow(hwnd)
     assert not tray.visible
     desktop = Desktop.__new__(Desktop)
+    desktop.hub = SimpleNamespace(workflow_open=True)
+    desktop.office_win = None
     desktop.window,desktop.tray,desktop.send,desktop._quit = Mock(),Mock(),Mock(),Mock()
     desktop._on_main_close()
     desktop.window.withdraw.assert_called_once()
+    assert not desktop.hub.workflow_open
     desktop._quit.assert_not_called()
     desktop._restore()
     desktop.tray.hide.assert_called_once()
+    assert desktop.hub.workflow_open
+    desktop.window.post_callback.side_effect = lambda fn: fn()
+    desktop.open_workflow({"target_canvas": "other"})
+    desktop.send.assert_called_once_with({"selectCanvas": "other"})
     desktop.tray.show.return_value = False
     desktop._on_main_close()
     desktop._quit.assert_called_once()

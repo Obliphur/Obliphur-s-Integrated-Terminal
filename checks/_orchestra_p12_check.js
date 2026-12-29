@@ -60,6 +60,18 @@ async function profileProbes(page) {
   };
   await page.route('**/api',mock);
   try {
+    const legacy=async route=>{
+      const req=route.request().postDataJSON();
+      if(req.op==='auto_approve')return route.fulfill({status:400,json:{error:'未知操作'}});
+      if(req.op==='catalog'&&req.force)return route.fulfill({json:await page.evaluate(()=>({...catalog,auto_approve:undefined}))});
+      return route.fallback()
+    };
+    await page.route('**/api',legacy);
+    await page.click('#settingsMenu');
+    await page.waitForSelector('#profiles[open]');
+    assert.ok(await page.isDisabled('#autoApprove'));
+    await page.keyboard.press('Escape');
+    await page.unroute('**/api',legacy);
     await page.click('#settingsMenu');
     await page.waitForSelector('#profiles[open]');
     assert.equal(await page.isChecked('#autoApprove'),false);
@@ -153,13 +165,15 @@ async function autoPolicies(page){
   await page.selectOption('#roomAuto [data-field=compact_percent]','inherit');await save();
   assert.deepEqual(await get(),[defaults,{},{auto_compact:false,auto_work_memory:false},{auto_work_memory:false}]);
   await page.keyboard.press('Escape');
-  await page.click('[data-id=one] .more');await click('多选员工');
-  assert.ok(await page.isDisabled('#selectionBar .primary'));
-  await page.click('.node[data-id=two]');
+  await page.click('[data-id=one] .more');
+  assert.doesNotMatch(await page.innerText('#menu'),/连接管理|多选员工/);
+  await page.keyboard.press('Escape');
+  for(const id of ['one','two'])await page.click('.node[data-id='+id+']',{modifiers:['Shift']});
   await open(true);await page.selectOption('#batchLevel','inherit');await click('全部恢复继承');await save();
   assert.ok(await page.evaluate(()=>board.rooms.every(r=>!r.deny_files)));
+  await page.keyboard.press('Escape');
   assert.equal(await page.isVisible('#selectionBar'),false);
-  assert.deepEqual(await get(),[defaults,{},{},{}]);await page.keyboard.press('Escape');
+  assert.deepEqual(await get(),[defaults,{},{},{}]);
   await canvas();await click('恢复系统默认');await profile();
   for(const bad of ['3999','4000.5','2000001']){
     await windowSize.fill(bad);assert.equal(await windowSize.evaluate(c=>c.checkValidity()),false);

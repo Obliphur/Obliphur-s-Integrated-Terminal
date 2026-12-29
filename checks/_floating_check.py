@@ -4,6 +4,7 @@
 import os
 import sys
 import tempfile
+from unittest.mock import patch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
@@ -28,6 +29,7 @@ def main():
     # 1. 工具注册表检查与白名单域名提取（内置小工具不进入域名白名单）
     assert any(t.id == "timer" and t.kind == "builtin" for t in FLOATING_TOOLS), "计时器小工具未注册"
     assert any(t.url == "https://zh.punctuator.org/" for t in FLOATING_TOOLS), "zh.punctuator.org 未注册"
+    assert any(t.id == "orchestra" and t.kind == "builtin" for t in FLOATING_TOOLS)
     domains = floating_tools.floating_tool_domains()
     assert "zh.punctuator.org" in domains, f"悬浮窗域名未提取: {domains}"
     assert "" not in domains, "空域名不应进入白名单"
@@ -69,6 +71,12 @@ def main():
     tmp_dir = tempfile.mkdtemp()
     sm = SettingsManager(os.path.join(tmp_dir, "settings.json"), delay_hours=48)
     assert sm.value("FLOATING_HOTKEY") == "Ctrl+X+C"
+    manager = floating_tools.FloatingToolManager(None, sm)
+    with patch("subprocess.Popen") as launch:
+        manager.open_tool("orchestra")
+        launch.assert_called_once()
+        assert launch.call_args.args[0][1] == os.path.join(ROOT, "Orchestra.pyw")
+        assert "orchestra" not in manager._windows
     assert sm.value("FLOATING_WIDTH") == 480
     assert sm.value("FLOATING_HEIGHT") == 680
     assert int(sm.value("FLOATING_TIMER_AUTOSTART") or 0) == 0

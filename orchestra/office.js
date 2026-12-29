@@ -14,7 +14,7 @@ let navTargetKey = '';
 let moveAnim = 0;
 let flushTimer = 0;
 let pollTimer = 0;
-let wfPopup = null;
+let wfPopup = !desktop && window.opener?.name === 'orchestra_workflow' ? window.opener : null;
 let wfWatchTimer = 0;
 const activeKeys = new Set();
 const wfChannel = !desktop && typeof window !== 'undefined' && typeof window.BroadcastChannel === 'function'
@@ -27,7 +27,7 @@ const SPAWN = [0.352, 0.55];
 const WALK_SPEED = 0.21;
 
 const appState = {
-  canvas: 'default',
+  canvas: (desktop ? desktopView.orchestraCanvas : localStorage.orchestraCanvas) || 'default',
   canvasName: '主画布',
   canvases: [],
   rooms: [],
@@ -36,7 +36,7 @@ const appState = {
   tasksActive: 0,
   tasksTotal: 0,
   attention: 0,
-  workflowOpen: false,
+  workflowOpen: Boolean(wfPopup),
   nearItem: null,
   hoverItem: null,
   lastPersistedXy: [...SPAWN],
@@ -93,6 +93,7 @@ if (desktop) {
       return;
     }
     if (data.officeRefresh) {
+      if (data.canvas) appState.canvas = data.canvas;
       refreshOffice(false);
       return;
     }

@@ -491,6 +491,26 @@ class Store:
                 tool_dispatch.recover(tree)
                 if tool_dispatch.read_checkpoint(tree):
                     tree['safe_checkpoint']=True
+            # 旧版将找不到可执行文件误报为有副作用；只处理可确认未启动的本节点。
+            if tree['status'] == '失败' and tree.get('effect_node') == tree['current']:
+                node = current(tree)
+                pending = node.get('pending') or {}
+                error = node.get('error') or tree.get('error', '')
+                if (pending.get('tool') == 'run_program' and tree.get('effect', '').startswith('运行 · ')
+                        and error.startswith('程序启动失败：[WinError 2]')):
+                    program = pending['args']['program']
+                    tree['error'] = f'未找到程序 {program}，未执行。可重试并改用其他工具。'
+                    node['steps'].append('工具调用提示：' + tree['error'] + '搜索代码可用 git grep 或 Python。')
+                    node.pop('pending', None)
+                    node.pop('error', None)
+                    for field in ('effect', 'effect_node', 'effect_fp'):
+                        tree.pop(field, None)
+                    self.save(tree, timeline=[(node['target'], 'system', 'not_started', tree['error'], node['id'])])
+            if tree['status'] == '等待授权' and (tree.get('approval') or {}).get('scope') and not tree.get('effect'):
+                tree.update(status='已中断', approval=None, error='已配置的客户端无需审批，请继续任务。')
+                current(tree).pop('pending_wait', None)
+                current(tree)['state'] = '已中断'
+                self.save(tree)
             if restartable(tree):
                 tree.update(status='冷却重试中', resume_at=time.time(), restart_pending=True,
                             restarts=tree.get('restarts', 0) + 1)

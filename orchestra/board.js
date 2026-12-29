@@ -241,12 +241,11 @@ function applyCanvasTheme(){
   else canvas.style.backgroundColor=''
  }
 }
-let multiSelect=false;
-function endSelection(){multiSelect=false;selection.clear();draw()}
+function endSelection(){selection.clear();draw()}
 function selectionBar(){
  const bar=$('selectionBar');
  const batch=board.rooms.filter(v=>selection.has(v.id)&&v.id!=='main'&&!v.portal);
- bar.hidden=!multiSelect&&batch.length<2;
+ bar.hidden=batch.length<2;
  bar.replaceChildren();
  if(bar.hidden)return;
  const edit=button('批量自动策略',()=>properties(batch[0],batch),'primary');
@@ -366,8 +365,7 @@ canvas.onpointerdown=e=>{
  if(!board||drag||areaDrag||e.button!==0||e.target.closest('button,#inspector'))return;
  const node=e.target.closest('.node'),id=node?.dataset.id;
  if(id&&locked())return;
- if(multiSelect&&id&&(id==='main'||room(id).portal))return;
- if(e.shiftKey||(multiSelect&&id)){
+ if(e.shiftKey){
   if(id){if(selection.has(id))selection.delete(id);else selection.add(id);draw();return}
   const box=el('div','','marquee');canvas.append(box);
   drag={box,x:e.clientX,y:e.clientY};canvas.setPointerCapture(e.pointerId);return
@@ -432,13 +430,10 @@ function popup(e,items){
 document.addEventListener('pointerdown',e=>{if(!menu.contains(e.target))menu.hidden=true});
 function context(r,e){
  if(locked())return;link='';draw();
- const connections=()=>popup(e,[['连接到…',()=>{link=r.id;draw();notify('点击目标员工，Esc 取消')}],
-  ...neighbors(r.id).map(dest=>[dest.name+' ›',()=>popup(e,[['连接权限',()=>editRelation(r,dest)],['断开 · '+dest.name,()=>disconnect(r.id,dest.id),'danger']])])]);
- const items=[['打开消息窗',()=>openPanel(r.id)],['运行记录',()=>activity(r)],['连接管理 ›',connections]];
+ const items=[['打开消息窗',()=>openPanel(r.id)],['运行记录',()=>activity(r)]];
  if(r.id==='main')items.push(['共享记忆',openKnowledge]);
  if(r.portal)items.unshift(['前往对方画布',()=>switchTo(r.portal)],['管理跨画布连接',()=>canvasPage('links')]);
  if(r.id!=='main'&&!r.portal){
-  if(!multiSelect)items.push(['多选员工',()=>{multiSelect=true;selection.add(r.id);draw()}]);
   const remove=async()=>{
    if(await uiConfirm('删除“'+r.name+'”及连线？历史仍会保留。',{title:'删除员工',ok:'删除',danger:true}))commit(g=>{g.rooms=g.rooms.filter(v=>v.id!==r.id);g.edges=g.edges.filter(v=>!v.includes(r.id))})
   };
@@ -474,7 +469,7 @@ $('roomForm').onsubmit=async e=>{
  const id=editing,ids=batchRooms,editor=roomAutoEditor;
  if(!editor.valid())return;
  if(ids){
-  if(await commit(g=>{for(const r of g.rooms)if(ids.has(r.id))editor.apply(r)})){ $('room').close();if(multiSelect)endSelection() }
+  if(await commit(g=>{for(const r of g.rooms)if(ids.has(r.id))editor.apply(r)})){ $('room').close() }
   return
  }
  if(editor.notesBusy)return notify('请等待记忆操作完成');

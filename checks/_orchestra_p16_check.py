@@ -127,6 +127,8 @@ def check_versions(root):
         return sum('重新读取' in step and 'read_file' in step for step in tasks.current(tree)['steps'])
 
     done = dict(result='核对完毕')
+    recovered = run('two', dict(tool='run_program',args=dict(program='missing-rg-orchestra-test.exe')), read, done)
+    assert any('未找到程序' in step for step in tasks.current(recovered)['steps'])
     pending = run('one', read, write('stale'))
     key = workspace.version_key(path.resolve())
     assert pending['approval'] and tasks.current(pending)['file_versions'][key] == files_flow.version(old)

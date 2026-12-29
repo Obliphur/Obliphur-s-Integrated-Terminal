@@ -41,6 +41,13 @@ FLOATING_TOOLS: list[FloatingTool] = [
         badge="小工具",
     ),
     FloatingTool(
+        id="orchestra",
+        name="Orchestra",
+        desc="打开工作流画布",
+        kind="builtin",
+        badge="小工具",
+    ),
+    FloatingTool(
         id="punctuator",
         name="中文标点与错别字检查",
         url="https://zh.punctuator.org/",
@@ -667,6 +674,21 @@ class FloatingToolManager:
         tool = next((t for t in self.tools if t.id == tool_id), None)
         if tool is None:
             return None
+        if tool.id == "orchestra" and tool.kind == "builtin":
+            # 独立进程负责单实例唤回与托盘生命周期，不作为网页浮窗管理。
+            import subprocess
+            from pathlib import Path
+            from registration import pythonw_of
+            home = Path(__file__).resolve().parent
+            entry = home / "Orchestra.pyw"
+            try:
+                if not entry.is_file():
+                    raise FileNotFoundError(str(entry))
+                return subprocess.Popen([pythonw_of(sys.executable), str(entry)], cwd=home)
+            except OSError as exc:
+                from win32_dialogs import msg_error
+                msg_error(f"无法启动 Orchestra：{exc}", "Orchestra", parent=self.root)
+                return None
         if tool.id == "timer" and tool.kind == "builtin":
             from floating_timer import FloatingTimerWindow
             win = FloatingTimerWindow(

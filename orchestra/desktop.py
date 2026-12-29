@@ -23,7 +23,7 @@ class Listener(ctypes.Structure):
 
 
 def office_document(token, view):
-    """生成主窗口加载的都市办公室首屏文档。"""
+    """按需生成独立办公室窗口的文档。"""
     from . import office_scene
     def read(file):
         return Path(__file__).with_name(file).read_text("utf8")
@@ -77,10 +77,10 @@ class Desktop:
         self.connected = False
         self.fallback = False
         self.view = hub.read("view", {})
-        self._wf_lock = threading.Lock()
-        self.workflow_win = None
-        self.window = Win32WebViewWindow(title="Orchestra", width=1300, height=860, min_width=760,
-                         min_height=520, bg_hex="#0d1520", allow_context_menu=True, on_ready=self.ready,
+        self.office_win = None
+        self._office_opening = False
+        self.window = Win32WebViewWindow(title="Orchestra · 工作流画布", width=1300, height=860, min_width=760,
+                         min_height=520, bg_hex="#f6f8f5", allow_context_menu=True, on_ready=self.ready,
                          user_data_dir=str(hub.main.folder / "WebView2"))
         self.window.protocol("WM_DELETE_WINDOW", self._on_main_close)
         hub.window = self.window
@@ -131,60 +131,52 @@ class Desktop:
 
         threading.Thread(target=run, daemon=True, name="OrchestraReader").start()
 
-    def open_workflow(self, msg=None):
-        target_canvas = (msg or {}).get("target_canvas") or (msg or {}).get("canvas") if isinstance(msg, dict) else ""
-        if target_canvas:
-            self.view = dict(self.view or {}, orchestraCanvas=str(target_canvas))
-        with self._wf_lock:
-            existing = self.workflow_win
-            if existing is not None:
-                def focus_existing():
-                    try:
-                        existing.deiconify()
-                        existing.restore()
-                        existing.lift()
-                        existing.focus_force()
-                        if target_canvas:
-                            self.send({"selectCanvas": str(target_canvas)}, existing)
-                    except Exception:
-                        pass
-                try:
-                    existing.post_callback(focus_existing)
-                    self.hub.workflow_open = True
-                    self.window.post_callback(lambda: self.send({"workflowState": {"open": True}}))
-                    return
-                except Exception:
-                    self.workflow_win = None
-            self.hub.workflow_open = True
+    def open_workflow(self, msg):
+        # 办公室位于独立的 UI 线程；切换画布仍交给主窗口处理。
+        target = msg.get("target_canvas") or msg.get("canvas")
+        def focus():
+            self._restore()
+            if target:
+                self.send({"selectCanvas": str(target)})
+        self.window.post_callback(focus)
 
-        def run_wf():
-            wf = None
+    def open_office(self, canvas):
+        # 仅在主线程处理打开请求，避免连续点击创建多个办公室。
+        existing = self.office_win
+        if existing is not None:
+            def focus():
+                existing.deiconify()
+                existing.restore()
+                existing.lift()
+                existing.focus_force()
+                self.send({"officeRefresh": True, "canvas": canvas}, existing)
+            existing.post_callback(focus)
+            return
+        if self._office_opening:
+            return
+        self._office_opening = True
+
+        def run_office():
             try:
-                wf = Win32WebViewWindow(
-                    title="Orchestra · 工作流画布", width=1300, height=860,
-                    min_width=760, min_height=520, bg_hex="#f6f8f5", allow_context_menu=True,
+                win = Win32WebViewWindow(
+                    title="Orchestra · 办公室", width=1300, height=860,
+                    min_width=760, min_height=520, bg_hex="#0d1520", allow_context_menu=True,
                     user_data_dir=str(self.hub.main.folder / "WebView2"),
-                    on_ready=lambda win: self._ready_window(win, is_workflow=True),
+                    on_ready=lambda w: self._ready_window(w, is_workflow=False, canvas=canvas),
                 )
-                with self._wf_lock:
-                    self.workflow_win = wf
-                wf.run()
+                self.office_win = win
+                win.run()
             finally:
-                with self._wf_lock:
-                    if self.workflow_win is wf:
-                        self.workflow_win = None
-                        self.hub.workflow_open = False
-                try:
-                    self.window.post_callback(lambda: self.send({"workflowState": {"open": False}}))
-                except Exception:
-                    pass
+                self.office_win = None
+                self._office_opening = False
 
-        threading.Thread(target=run_wf, daemon=True, name="OrchestraWorkflow").start()
+        threading.Thread(target=run_office, daemon=True, name="OrchestraOffice").start()
 
     def _on_main_close(self):
         # 通知区不可用时不隐藏到无法找回的后台。
         if self.tray and self.tray.show():
-            self.send({'officeHidden': True})
+            self.hub.workflow_open = False
+            self._notify_office(False)
             self.window.withdraw()
             return
         self._quit()
@@ -196,7 +188,13 @@ class Desktop:
         self.window.focus_force()
         if self.tray:
             self.tray.hide()
-        self.send({'officeHidden': False})
+        self.hub.workflow_open = True
+        self._notify_office(True)
+
+    def _notify_office(self, opened):
+        win = self.office_win
+        if win is not None:
+            win.post_callback(lambda: self.send({"workflowState": {"open": opened}}, win))
 
     def _quit(self):
         with self.hub.lock:
@@ -207,15 +205,6 @@ class Desktop:
             from win32_dialogs import msg_confirm
             if not msg_confirm("仍有任务在后台运行，确定关闭 Orchestra 吗？", "Orchestra", parent=self.window):
                 return
-        with self._wf_lock:
-            wf = self.workflow_win
-            self.workflow_win = None
-            self.hub.workflow_open = False
-        if wf is not None:
-            try:
-                wf.post_callback(wf.destroy)
-            except Exception:
-                pass
         self.window.destroy()
 
     def _receive_from(self, target_win, is_workflow, this, sender, args):
@@ -227,15 +216,16 @@ class Desktop:
             msg = json.loads(ctypes.wstring_at(text))
             if not isinstance(msg, dict) or msg.get("key") != self.token:
                 return 0
-            if isinstance(msg.get("openWorkflow"), dict):
+            if is_workflow and isinstance(msg.get("openOffice"), dict):
+                self.open_office(str(msg["openOffice"].get("canvas") or "default"))
+            elif not is_workflow and isinstance(msg.get("openWorkflow"), dict):
                 self.open_workflow(msg["openWorkflow"])
             elif isinstance(msg.get("reader"), dict):
                 self.open_reader(msg["reader"], target_win)
-            elif "view" in msg:
+            elif is_workflow and "view" in msg:
                 self.view = msg["view"]
                 if msg.get("reload"):
-                    html_fn = document if is_workflow else office_document
-                    target_win.post_callback(lambda: target_win.navigate_html(html_fn(self.token, self.view)))
+                    target_win.post_callback(lambda: target_win.navigate_html(document(self.token, self.view)))
             elif "request" in msg:
                 self.connected = True
                 self.pool.submit(self.dispatch, msg["id"], msg["request"], target_win)
@@ -247,12 +237,12 @@ class Desktop:
     def check_ready(self):
         if not self.connected:
             from win32_dialogs import msg_confirm
-            self.fallback = msg_confirm("WebView2 未能加载办公室画面。改用本机浏览器打开？",
+            self.fallback = msg_confirm("WebView2 未能加载工作流画布。改用本机浏览器打开？",
                                         "Orchestra", parent=self.window)
             if self.fallback:
                 self.window.destroy()
 
-    def _ready_window(self, win, *, is_workflow=False):
+    def _ready_window(self, win, *, is_workflow, canvas="default"):
         def query(this, iid, ppv):
             ppv[0] = this
             return 0
@@ -267,13 +257,13 @@ class Desktop:
         # ICoreWebView2::add_WebMessageReceived
         hr = _vcall(win._wv_ptr, 34, HR, PTR, ctypes.POINTER(ctypes.c_int64))(
             win._wv_ptr, ctypes.byref(listener), ctypes.byref(cookie))
-        if not is_workflow:
+        if is_workflow:
             win.after(15000, self.check_ready)
         if hr:
             win.navigate_html("<h2>Orchestra · 无法初始化窗口消息通道</h2>")
             return
-        html_fn = document if is_workflow else office_document
-        win.navigate_html(html_fn(self.token, self.view))
+        win.navigate_html(document(self.token, self.view) if is_workflow else
+                          office_document(self.token, {"orchestraCanvas": canvas}))
 
     def ready(self, win):
         from .background import Tray
@@ -283,7 +273,8 @@ class Desktop:
             self.tray = None
         if self.instance:
             self.instance.watch(lambda: win.post_callback(self._restore))
-        self._ready_window(win, is_workflow=False)
+        self.hub.workflow_open = True
+        self._ready_window(win, is_workflow=True)
 
     def run(self):
         if not is_webview2_available():
@@ -292,14 +283,9 @@ class Desktop:
             self.window.run()
             return self.fallback
         finally:
-            with self._wf_lock:
-                wf = self.workflow_win
-                self.workflow_win = None
-                self.hub.workflow_open = False
-            if wf is not None:
-                try:
-                    wf.post_callback(wf.destroy)
-                except Exception:
-                    pass
+            self.hub.workflow_open = False
+            office = self.office_win
+            if office is not None:
+                office.post_callback(office.destroy)
             self.pool.shutdown(wait=False, cancel_futures=True)
             self.hub.store("view", self.view)

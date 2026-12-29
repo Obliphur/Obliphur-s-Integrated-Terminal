@@ -217,7 +217,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         from . import office_scene
         files = {
-            "/": ("office.html", "text/html"),
+            "/": ("index.html", "text/html"),
+            "/office": ("office.html", "text/html"),
             "/office.css": ("office.css", "text/css"),
             "/spaces.js": ("spaces.js", "text/javascript"),
             "/task_center.js": ("task_center.js", "text/javascript"),
@@ -246,14 +247,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(404, {})
         name, mime = files[self.path]
         raw = Path(__file__).with_name(name).read_bytes()
-        if self.path == "/":
+        if name == "office.html":
             text = raw.decode("utf-8").replace(
                 '<link rel="stylesheet" href="/office.css">',
                 '<link rel="stylesheet" href="/office.css"><link rel="stylesheet" href="/urban_scene.css">'
                 '<script defer src="/urban_scene.js"></script><script defer src="/reader.js"></script>',
             )
             raw = text.encode("utf-8")
-        elif self.path == "/workflow":
+        elif name == "index.html":
             text = raw.decode("utf-8").replace(
                 '<link rel="stylesheet" href="/board.css">',
                 '<link rel="stylesheet" href="/board.css"><link rel="stylesheet" href="/office_scene.css"><script defer src="/office_scene.js"></script>',

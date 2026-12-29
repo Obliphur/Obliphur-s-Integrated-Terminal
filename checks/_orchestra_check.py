@@ -417,6 +417,8 @@ def check_http(folder):
         with patch.object(Handler, "log_message"):
             Handler(connection, ("127.0.0.1", 1), server)
         assert response.getvalue().startswith(f"HTTP/1.0 {status} ".encode())
+        if method == "GET":
+            assert b'/board.js' in response.getvalue() and b'/office.js' not in response.getvalue()
 
 
 def check_encrypted_shared_config(folder):

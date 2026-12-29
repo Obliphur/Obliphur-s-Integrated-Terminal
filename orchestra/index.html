@@ -56,7 +56,7 @@
 <label>员工指令<textarea id="memory" maxlength="1000" rows="4" placeholder="描述这名员工的职责与行为约束…"></textarea></label>
 <div class="roomCoreGrid">
 <label>回复策略<select id="policy"></select></label>
-<label>运行模式<select id="mode"><option value="chat">对话 · 禁用文件工具</option><option value="controlled">受控工作 · 按工作区授权</option><option value="native">原生 Codex · 独立目录，需授权</option></select></label>
+<label>运行模式<select id="mode"><option value="chat">对话 · 禁用文件工具</option><option value="controlled">受控工作 · 按工作区授权</option><option value="native">原生 Codex · 独立目录</option></select></label>
 </div>
 </div>
 <details id="secMemory" class="roomSec"><summary><span>自动策略与记忆</span><small id="badgeMemory" class="secBadge"></small></summary>
@@ -113,7 +113,7 @@
 </form></dialog>
 <dialog id="profiles" class="wide">
 <div class="bar"><h2>配置管理</h2><div><button type="button" id="syncProfiles">同步 OIT 配置</button><button data-close>×</button></div></div>
-<label class="bar"><input type="checkbox" id="autoApprove">自动同意所有申请（全部画布）</label>
+<label class="bar"><input type="checkbox" id="autoApprove"><span id="approvalLabel">自动同意所有申请（全部画布）</span></label>
 <div class="split"><div><button id="addProfile">＋ 新建配置</button><div id="profileList"></div></div>
 <form id="profileForm">
 <label>配置名称<input id="profileName" required maxlength="40"></label>

@@ -315,7 +315,7 @@ class Job:
     def _begin_effect(self, title):
         # 全树共用一个待核实槽位。不能让兄弟分支的正常回执清掉它。
         # 自动审批下兄弟分支可能同时获得授权，等前一操作落账后再启动。
-        while (self.t.get('effect') and self._in_branch() and self._auto_approve()
+        while (self.t.get('effect') and self._in_branch()
                and self.t.get('effect_node') != self.local.node_id):
             owner = self._node(self.t['effect_node'])
             if owner['state'] in ('失败', '受阻', '已中断', '已取消', '已完成') or owner.get('pending_wait'):
@@ -339,7 +339,7 @@ class Job:
     def _auto_approve(self):
         return getattr(getattr(self.desk, 'hub', None), 'auto_approve', False) is True
 
-    def approve(self, title, detail, *, scope='', readonly=False):
+    def approve(self, title, detail, *, readonly=False):
         self.check()
         with self.tree_lock:
             owner = self._node(self.local.node_id)
@@ -351,20 +351,12 @@ class Job:
                     self._begin_effect(title)
                 self.log('自动同意 · ' + title)
                 return True
-            if scope and scope in self.t.get('cli_grants',[]):
-                self._begin_effect(title)
-                return True
-            if (self.grant and self.grant.get('owner',owner['id']) == owner['id'] and self.grant.get('call',key) == key and self.grant['title'] == title and self.grant['detail'] == detail
-                    and self.grant.get('scope','')==scope):
-                if scope and self.grant.get('task_scope'):
-                    self.t.setdefault('cli_grants',[]).append(scope)
+            if self.grant and self.grant.get('owner',owner['id']) == owner['id'] and self.grant.get('call',key) == key and self.grant['title'] == title and self.grant['detail'] == detail:
                 self.grant = None
                 if not readonly:
                     self._begin_effect(title)
                 return True
         approval = dict(id=tasks.uid(), title=title, detail=detail, owner=owner['id'], call=key)
-        if scope:
-            approval['scope']=scope
         if self._in_branch():
             raise BranchWait('等待授权', approval=approval)
         with self.tree_lock:
@@ -793,6 +785,13 @@ class Job:
                 tree.update(run=tasks.uid(), runs=tree['runs'] + 1, status='执行中', error='')
                 tree.pop('resume_at', None)
                 cur = tasks.current(tree)
+                # 旧任务中尚未执行的并行申请回到调度队列，执行前仍会重新校验。
+                for child in tree['nodes']:
+                    request = (child.get('pending_wait') or {}).get('approval')
+                    if (request and child['state'] == '等待授权' and
+                            (request.get('scope') or self._auto_approve())):
+                        child.pop('pending_wait', None)
+                        child['state'] = '待处理'
                 self.save(start=True, timeline=[self.event(cur['target'], 'run_started', f"第 {tree['runs']} 次运行开始", tree['id'])])
             while True:
                 self.check()
@@ -1779,19 +1778,18 @@ class Job:
                         agent_mode.validate(chat['provider'])
                     from .engine import preflight
                     exe = preflight(chat['provider'],ctx.get('profile',{}),ctx.get('images'))
-                    scope = hashlib.sha256(json.dumps([self.id,target,n['profile'],chat['provider'],exe,mode]).encode()).hexdigest()
                 if not replay and mode == 'native':
                     require(not self.t['scheduled'], '定时任务禁止原生模式')
                     ctx['profile']=dict(ctx.get('profile',{}), command=exe)
                     path = agent_mode.directory(self.desk.folder, self.id, target)
                     n['directory'] = ctx['native_dir'] = str(path)
-                    self.approve('允许原生 Agent · ' + room['name'] + '？',
-                                 '客户端：' + exe + '\n独立工作目录：' + str(path) + '\n允许客户端在其自身权限内运行命令和读写文件。独立目录不等于系统沙箱，操作无法自动撤销。', scope=scope)
                 elif not replay and chat['provider'] == 'agy':
                     require(not self.t['scheduled'], '禁止定时调用 Antigravity')
-                    self.approve('允许调用 Antigravity · '+room['name']+'？',
-                                 '客户端：'+exe+'\n客户端使用本机权限，Orchestra 无法限制其文件与命令操作。',scope=scope)
-                    ctx['authorized_cli']=exe
+                    ctx['authorized_cli'] = exe
+                if not replay and (mode == 'native' or chat['provider'] == 'agy'):
+                    # 路由已绑定员工配置，启动路径只取自预检；保留中断后的核实机制。
+                    with self.tree_lock:
+                        self._begin_effect('调用已配置客户端 · ' + room['name'])
                 preparation=time.monotonic()
                 chunks = []
                 def delta(text, *args):

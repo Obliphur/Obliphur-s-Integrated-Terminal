@@ -733,7 +733,7 @@ class Hub:
                     avail = self.main.refresh_available()
                     for d in self.desks.values():
                         d.available = list(avail)
-                    return dict(catalog.sync(), available=avail)
+                    return dict(catalog.sync(), available=avail, auto_approve=self.auto_approve)
                 if req.get("version")==catalog.stamp():
                     return {"unchanged":True}
                 return catalog.view()
