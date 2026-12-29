@@ -331,35 +331,47 @@ CLI_DEFAULT_MODELS: dict[str, list[str]] = {
 }
 
 
-def _read_codex_cached_models() -> list[str]:
-    """从 Codex CLI 本地缓存 ~/.codex/models_cache.json 读取真实可用模型（仅取 visibility=list 或未隐藏项）。"""
+def _read_codex_cached_entries() -> tuple[list[str], dict[str, int]]:
+    """从 Codex CLI 本地缓存 ~/.codex/models_cache.json 读取真实可用模型与上下文窗口。"""
+    from .ai_http import _extract_context_window
     codex_home = os.environ.get("CODEX_HOME") or os.path.join(os.path.expanduser("~"), ".codex")
     path = os.path.join(codex_home, "models_cache.json")
     if not os.path.isfile(path):
-        return []
+        return [], {}
     try:
         with open(path, "r", encoding="utf-8") as fh:
             data = json.load(fh)
     except Exception:
-        return []
+        return [], {}
     rows = data.get("models") if isinstance(data, dict) else (data if isinstance(data, list) else [])
     out: list[str] = []
+    windows: dict[str, int] = {}
     for row in rows or []:
         if not isinstance(row, dict):
             continue
         if str(row.get("visibility") or "list").lower() == "hide":
             continue
         slug = str(row.get("slug") or row.get("id") or row.get("model") or "").strip()
-        if slug and slug not in out:
-            out.append(slug)
-    return out
+        if slug:
+            if slug not in out:
+                out.append(slug)
+            win = _extract_context_window(row)
+            if win is not None:
+                windows[slug] = win
+    return out, windows
 
 
-def _read_claude_cached_models() -> list[str]:
-    """从 Claude Code 本地缓存 ~/.claude/cache/model-catalog/*.json 读取最新一份可用模型列表。"""
+def _read_codex_cached_models() -> list[str]:
+    """从 Codex CLI 本地缓存 ~/.codex/models_cache.json 读取真实可用模型（仅取 visibility=list 或未隐藏项）。"""
+    return _read_codex_cached_entries()[0]
+
+
+def _read_claude_cached_entries() -> tuple[list[str], dict[str, int]]:
+    """从 Claude Code 本地缓存 ~/.claude/cache/model-catalog/*.json 读取最新一份可用模型与上下文窗口。"""
+    from .ai_http import _extract_context_window
     claude_dir = os.path.join(os.path.expanduser("~"), ".claude", "cache", "model-catalog")
     if not os.path.isdir(claude_dir):
-        return []
+        return [], {}
     try:
         candidates = [
             os.path.join(claude_dir, name)
@@ -368,7 +380,7 @@ def _read_claude_cached_models() -> list[str]:
         ]
         candidates.sort(key=os.path.getmtime, reverse=True)
     except OSError:
-        return []
+        return [], {}
     for path in candidates[:3]:
         try:
             with open(path, "r", encoding="utf-8") as fh:
@@ -379,15 +391,35 @@ def _read_claude_cached_models() -> list[str]:
         if not isinstance(rows, list):
             continue
         out: list[str] = []
+        windows: dict[str, int] = {}
         for row in rows:
             if not isinstance(row, dict):
                 continue
             mid = str(row.get("id") or "").strip()
-            if mid and mid not in out:
-                out.append(mid)
+            if mid:
+                if mid not in out:
+                    out.append(mid)
+                win = _extract_context_window(row)
+                if win is not None:
+                    windows[mid] = win
         if out:
-            return out
-    return []
+            return out, windows
+    return [], {}
+
+
+def _read_claude_cached_models() -> list[str]:
+    """从 Claude Code 本地缓存 ~/.claude/cache/model-catalog/*.json 读取最新一份可用模型列表。"""
+    return _read_claude_cached_entries()[0]
+
+
+def read_model_windows(profile: dict) -> dict[str, int]:
+    """读取本机 CLI 模型缓存中的上下文窗口映射；未获取到时返回空字典。"""
+    label = _label(profile)
+    if label == "Codex":
+        return _read_codex_cached_entries()[1]
+    if label == "Claude Code":
+        return _read_claude_cached_entries()[1]
+    return {}
 
 
 def list_models(profile: dict, timeout: float = 15.0) -> list[str]:

@@ -163,6 +163,19 @@ def check_studio(folder):
         assert context_window({}, new['ref'], hub.main.catalog) == 64000
         assert context_window({'profile_limits': {new['ref']: {'context_window_tokens': 48000}}},
                               new['ref'], hub.main.catalog) == 48000
+        from ai_assist import ai_http
+        probe_prof = dict(preset="custom", provider="custom", protocol="openai",
+                          base_url="https://example.org/v1", api_key="k-probe", model="probe-m")
+        probe_ck = ai_http._model_cache_key(probe_prof)
+        with ai_http._STATE_LOCK:
+            ai_http.MODEL_WINDOW_CACHE[probe_ck] = {"probe-m": 131072}
+        try:
+            with patch("ai_assist.list_models", return_value=["probe-m"]):
+                res_m = hub.main.catalog.probe(dict(op="models"), profile=probe_prof)
+            assert res_m["windows"] == {"probe-m": 131072} and res_m["default_window"] == 150000, res_m
+        finally:
+            with ai_http._STATE_LOCK:
+                ai_http.MODEL_WINDOW_CACHE.pop(probe_ck, None)
         assert new["ref"] in {p["id"] for p in call("catalog")["rows"]}
         check_profile_probe(hub, new)
         try:

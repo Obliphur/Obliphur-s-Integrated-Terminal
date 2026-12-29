@@ -119,6 +119,12 @@ class AIConfig:
                 window = prof.get('context_window_tokens')
                 if type(window) is int and 4000 <= window <= 2000000:
                     out['context_window_tokens'] = window
+                det_win = prof.get('detected_context_window')
+                if type(det_win) is int and 4000 <= det_win <= 2000000:
+                    out['detected_context_window'] = det_win
+                    det_model = prof.get('detected_context_window_model')
+                    if isinstance(det_model, str) and det_model.strip():
+                        out['detected_context_window_model'] = det_model.strip()
                 if isinstance(prof.get("supports_vision"), bool):
                     out["supports_vision"] = prof["supports_vision"]
                 if isinstance(prof.get("max_image_bytes"), (int, float)) and not isinstance(prof.get("max_image_bytes"), bool):
@@ -479,12 +485,18 @@ class AIConfig:
         prof = self.profiles.get(cid)
         if prof is None:
             return
+        old_model = str(prof.get("model") or "").strip()
         for k, v in fields.items():
-            if k == 'context_window_tokens':
+            if k in ("context_window_tokens", "detected_context_window"):
                 if v is None:
                     prof.pop(k, None)
                 elif type(v) is int and 4000 <= v <= 2000000:
                     prof[k] = v
+            elif k == "detected_context_window_model":
+                if not v:
+                    prof.pop(k, None)
+                elif isinstance(v, str):
+                    prof[k] = v.strip()
             elif k in prof and isinstance(v, str):
                 prof[k] = v.strip()
             elif k == "supports_vision":
@@ -509,6 +521,12 @@ class AIConfig:
                         prof[k] = scores
                     else:
                         prof.pop(k, None)
+        new_model = str(prof.get("model") or "").strip()
+        if "model" in fields and new_model != old_model and "detected_context_window" not in fields:
+            saved_model = str(prof.get("detected_context_window_model") or "").strip()
+            if saved_model != new_model:
+                prof.pop("detected_context_window", None)
+                prof.pop("detected_context_window_model", None)
         if fields.get("preset") in PROVIDERS:
             prof["preset"] = fields["preset"]
         preset = prof.get("preset") or "custom"

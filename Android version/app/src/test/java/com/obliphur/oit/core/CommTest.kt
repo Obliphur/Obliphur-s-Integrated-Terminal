@@ -3623,7 +3623,7 @@ class CommTest {
                     seen.add(path to req)
                     val out = it.getOutputStream()
                     when {
-                        method == "GET" && path == "/v1/models" -> reply(out, 200, """{"data":[{"id":"gemini-test"}]}""")
+                        method == "GET" && path == "/v1/models" -> reply(out, 200, """{"data":[{"id":"gemini-test","context_length":262144}]}""")
                         method == "GET" -> reply(out, 200, bing)
                         path.startsWith("/nosearch") -> reply(out, 400, """{"error":{"message":"unknown tool"}}""")
                         path.startsWith("/legacy") -> reply(out, 200, """{"choices":[{"message":{"content":"完整 JSON"}}]}""")
@@ -3705,6 +3705,9 @@ class CommTest {
             val relay = pf.copy(baseUrl = base, family = "gemini")
             assertEquals(listOf("gemini-test"), Ai.listModels(relay))
             assertEquals("/v1/models", seen.last().first)
+            assertEquals(262144, Ai.modelContextWindow(relay, "gemini-test"))
+            assertEquals(262144, Ai.resolveContextWindow(relay.copy(model = "gemini-test")))
+            assertEquals(150_000, Ai.resolveContextWindow(Profile("custom", base, "openai", "totally-unknown-model", "k")))
             assertEquals("答案 F", Ai.chatMessages(relay, "SYS", m1, cache = true, think = true))
             assertEquals("/v1/chat/completions", seen.last().first)
             val rb = JSONObject(seen.last().second)

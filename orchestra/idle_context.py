@@ -105,63 +105,19 @@ def observe(chat, ctx, raw):
     chat['last_context_tokens'] = stats[0] + stats[1]
 
 
-DEFAULT_CONTEXT_WINDOW = 200000
+from ai_assist import ai_http
 
-_WINDOW_1M_RE = re.compile(
-    r'(?:gemini(?![-.]1\.0)(?!.*pro-vision)|helium|neon|carbon|hydrogen|gpt-4\.1|qwen-long)'
-)
-_WINDOW_200K_RE = re.compile(
-    r'(?:claude|sonnet|opus|haiku|gpt-5|gpt-6|astra|codex|(?:^|[-_.])(?:sol|o1|o3|o4)(?:$|[-_.]))'
-)
-_WINDOW_128K_RE = re.compile(
-    r'(?:gpt-4o|gpt-4-turbo|deepseek|qwen|glm-4|kimi|moonshot|llama-3\.[123]|llama-4|mistral|grok)'
-)
+DEFAULT_CONTEXT_WINDOW = ai_http.DEFAULT_CONTEXT_WINDOW
 
 
 def infer_context_window(model, *, provider='', protocol=''):
     """按模型名与家族推断上下文窗口 Token 数；无法识别时返回 None。"""
-    raw = str(model or '').strip().lower()
-    if not raw:
-        return None
-    for prefix in ('models/', 'openai/', 'anthropic/', 'google/'):
-        if raw.startswith(prefix):
-            raw = raw[len(prefix):]
-    if '/' in raw:
-        raw = raw.rsplit('/', 1)[-1]
-    if 'gpt-4-32k' in raw:
-        return 32768
-    if 'gpt-3.5' in raw:
-        return 16385
-    if _WINDOW_1M_RE.search(raw):
-        return 1000000
-    if _WINDOW_200K_RE.search(raw):
-        return 200000
-    if _WINDOW_128K_RE.search(raw):
-        return 128000
-    return None
+    return ai_http.infer_context_window(model, provider=provider, protocol=protocol)
 
 
 def resolve_context_window(profile, *, fallback=DEFAULT_CONTEXT_WINDOW):
-    """按 手动设置 > /models 探测缓存 > 模型名推断 > 默认 200K 解析窗口。"""
-    if isinstance(profile, dict):
-        manual = profile.get('context_window_tokens')
-        if type(manual) is int and 4000 <= manual <= 2000000:
-            return manual
-        try:
-            from ai_assist import ai_http
-            detected = ai_http.model_context_window(profile)
-            if type(detected) is int and 4000 <= detected <= 2000000:
-                return detected
-        except Exception:
-            pass
-        inferred = infer_context_window(
-            profile.get('model'),
-            provider=profile.get('preset', ''),
-            protocol=profile.get('protocol', ''),
-        )
-        if inferred is not None:
-            return inferred
-    return fallback
+    """按 手动设置 > 内存探测缓存 > 持久化探测值 > 模型名推断 > 默认 150K 解析窗口。"""
+    return ai_http.resolve_context_window(profile, fallback=fallback)
 
 
 def context_window(graph, ref, catalog=None):

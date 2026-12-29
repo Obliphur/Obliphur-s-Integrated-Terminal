@@ -391,6 +391,7 @@ function showPreset(v){
  $('model').disabled=!oit&&v.provider==='demo';
  $('sharedWindow').parentElement.hidden=!oit;$('sharedWindow').disabled=!oit;
  $('sharedWindow').value=oit?v.context_window_tokens??'':'';
+ $('sharedWindow').placeholder=v.detected_context_window?'自动：'+v.detected_context_window:'自动：150000';
  $('protocol').disabled=v.preset!=='custom';
  $('profileAdvanced').open=false;
  for(const [k,f] of Object.entries({baseURL:'base_url',protocol:'protocol',model:'model',command:'command',quality:'image_quality',effort:'effort'}))$(k).value=v[f]||'';
@@ -514,27 +515,32 @@ $('removeProfile').onclick=async()=>{
  if(profile(profileId)?.preset){saveConfig(true).catch(fail);return}
  if(await commit(g=>g.profiles=g.profiles.filter(p=>p.id!==profileId)))editProfile('')
 };
-let probeVersion=0;
+let probeVersion=0,discoveredWindows={};
+function updateSharedWindowPlaceholder(model){
+ const m=String(model||'').trim(),short=m.includes('/')?m.slice(m.lastIndexOf('/')+1):m;
+ const hit=discoveredWindows[m]||discoveredWindows[short];
+ $('sharedWindow').placeholder=hit?'自动：'+hit:'自动识别（默认 150000）';
+}
 function probeStatus(text='',state=''){
  $('probeStatus').textContent=text;$('probeStatus').dataset.state=state;
  $('discover').disabled=$('probe').disabled=state==='busy'
 }
 function resetProbe(clearModels=true){
  probeVersion++;probeStatus();
- if(clearModels){$('models').hidden=true;$('models').replaceChildren()}
+ if(clearModels){discoveredWindows={};$('models').hidden=true;$('models').replaceChildren()}
 }
 $('profileForm').addEventListener('input',e=>{
  const id=e.target.id;
  if(id==='apiKey'&&value(id))$('clearKey').checked=false;
  if(id==='clearKey'&&$('clearKey').checked)$('apiKey').value='';
  if(id==='sharedWindow')return;
- if(id==='model'){$('models').value=value(id);$('sharedWindow').value=''}
+ if(id==='model'){$('models').value=value(id);$('sharedWindow').value='';updateSharedWindowPlaceholder(value(id))}
  if(id!=='profileName'&&id!=='models')resetProbe(!['model','effort','quality'].includes(id))
 });
 $('models').onchange=()=>{
  if(!$('models').value)return;
  if(value('model')!==$('models').value)$('sharedWindow').value='';
- $('model').value=$('models').value;resetProbe(false)
+ $('model').value=$('models').value;updateSharedWindowPlaceholder($('models').value);resetProbe(false)
 };
 async function probeForm(op){
  const discover=op==='models',version=++probeVersion;
@@ -549,8 +555,10 @@ async function probeForm(op){
   if(discover){
    const list=$('models'),models=result.models;
    if(!models?.length)throw Error('服务商没有给出模型列表，可手动输入模型名');
+   discoveredWindows=result.windows||{};
    list.replaceChildren(new Option('选择模型…',''),...models.map(m=>new Option(m,m)));
    if(models.includes(value('model')))list.value=value('model');
+   updateSharedWindowPlaceholder(value('model'));
    list.hidden=false;list.focus();
    probeStatus('已获取 '+models.length+' 个模型','ok')
   }else{

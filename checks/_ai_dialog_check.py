@@ -39,8 +39,31 @@ def fake_open(title, html_provider, get_state, handle_action, **_kw):
 with patch.object(web_modal, "open_custom_window", side_effect=fake_open):
     ai_dialogs.open_model_settings(None, cfg)
 assert "Base URL" in captured["html"] or True
-assert "f_model_pick" in captured["model_html"] and "fetchStatus" in captured["model_html"]
+assert "f_model_pick" in captured["model_html"] and "fetchStatus" in captured["model_html"] and "f_window" in captured["model_html"]
 assert "usage_course" in captured and "视图：课程" in captured["usage_course"]
+
+# 验证上下文窗口自动识别默认值 150000、CLI 缓存窗口提取与换模型清理逻辑
+assert ai_assist.DEFAULT_CONTEXT_WINDOW == 150000
+assert ai_assist.resolve_context_window({"model": "totally-unknown-model"}) == 150000
+win_cfg = ai_assist.AIConfig(os.path.join(tempfile.mkdtemp(), "ai_win.json"))
+win_cid = win_cfg.add_config("窗口测试")
+win_cfg.set_profile(win_cid, preset="custom", base_url="https://example.test/v1", model="model-a", api_key="k",
+                    detected_context_window=131072, detected_context_window_model="model-a")
+assert ai_assist.resolve_context_window(win_cfg.profile(win_cid)) == 131072
+assert win_cfg.save()
+reopened_win = ai_assist.AIConfig(win_cfg.path)
+assert ai_assist.resolve_context_window(reopened_win.profile(win_cid)) == 131072
+reopened_win.set_profile(win_cid, model="model-b")
+assert "detected_context_window" not in reopened_win.profile(win_cid)
+assert ai_assist.resolve_context_window(reopened_win.profile(win_cid)) == 150000
+
+with tempfile.TemporaryDirectory() as fake_codex:
+    with open(os.path.join(fake_codex, "models_cache.json"), "w", encoding="utf-8") as fh:
+        import json as _json
+        _json.dump({"models": [{"slug": "codex-custom", "visibility": "list", "context_window": 272000}]}, fh)
+    with patch.dict(os.environ, {"CODEX_HOME": fake_codex}):
+        from ai_assist import ai_cli
+        assert ai_cli.read_model_windows({"preset": "codex", "provider": "codex"}) == {"codex-custom": 272000}
 
 # 验证任务模型选择窗高度充足，不会压扁下拉框，并验证获取模型列表状态回传
 task_kw = {}

@@ -1377,6 +1377,86 @@ object Ai {
 
     /** 取到过的模型 id (只在内存里): "服务商|Base URL" → 列表. */
     val MODEL_CACHE = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
+    /** 取到过的模型上下文窗口 (只在内存里): "服务商|Base URL|keyHash" → {模型 id: Token 数}. */
+    val MODEL_WINDOW_CACHE = java.util.concurrent.ConcurrentHashMap<String, Map<String, Int>>()
+    const val DEFAULT_CONTEXT_WINDOW = 150_000
+
+    private val WINDOW_KEYS = listOf(
+        "inputTokenLimit", "input_token_limit", "context_window_tokens", "context_window",
+        "context_length", "max_context_length", "max_model_len", "max_input_tokens",
+        "max_prompt_tokens", "context_size", "n_ctx",
+    )
+    private val WINDOW_NESTED_PATHS = listOf(
+        "top_provider" to "context_length",
+        "limits" to "context",
+        "architecture" to "context_length",
+    )
+    private val WINDOW_1M_RE = Regex("(?:gemini(?![-.]1\\.0)(?!.*pro-vision)|helium|neon|carbon|hydrogen|gpt-4\\.1|qwen-long)")
+    private val WINDOW_200K_RE = Regex("(?:claude|sonnet|opus|haiku|gpt-5|gpt-6|astra|codex|(?:^|[-_.])(?:sol|o1|o3|o4)(?:$|[-_.]))")
+    private val WINDOW_128K_RE = Regex("(?:gpt-4o|gpt-4-turbo|deepseek|qwen|glm-4|kimi|moonshot|llama-3\\.[123]|llama-4|mistral|grok)")
+
+    private fun modelCacheKey(p: Profile): String {
+        val key = p.apiKey.trim()
+        val kh = if (key.isEmpty()) "" else java.security.MessageDigest.getInstance("SHA-256")
+            .digest(key.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }.take(12)
+        return "${p.provider}|${p.baseUrl.trim().trimEnd('/')}|$kh"
+    }
+
+    private fun coerceWindow(v: Any?): Int? {
+        val iv = when (v) {
+            is Boolean, null -> return null
+            is Int -> v
+            is Long -> if (v in Int.MIN_VALUE..Int.MAX_VALUE) v.toInt() else return null
+            is Double -> if (v % 1.0 == 0.0) v.toInt() else return null
+            is String -> v.trim().toIntOrNull() ?: return null
+            else -> return null
+        }
+        return if (iv in 4000..2_000_000) iv else null
+    }
+
+    fun extractContextWindow(item: JSONObject): Int? {
+        for (k in WINDOW_KEYS) {
+            if (item.has(k)) coerceWindow(item.opt(k))?.let { return it }
+        }
+        for ((outer, inner) in WINDOW_NESTED_PATHS) {
+            val sub = item.optJSONObject(outer) ?: continue
+            if (sub.has(inner)) coerceWindow(sub.opt(inner))?.let { return it }
+        }
+        return null
+    }
+
+    fun modelContextWindow(p: Profile, model: String = p.model): Int? {
+        val target = model.trim()
+        if (target.isEmpty()) return null
+        val windows = MODEL_WINDOW_CACHE[modelCacheKey(p)] ?: return null
+        return windows[target] ?: windows[target.substringAfterLast('/')]
+    }
+
+    fun inferContextWindow(model: String): Int? {
+        var raw = model.trim().lowercase()
+        if (raw.isEmpty()) return null
+        for (prefix in listOf("models/", "openai/", "anthropic/", "google/")) {
+            if (raw.startsWith(prefix)) raw = raw.removePrefix(prefix)
+        }
+        raw = raw.substringAfterLast('/')
+        if ("gpt-4-32k" in raw) return 32768
+        if ("gpt-3.5" in raw) return 16385
+        if (WINDOW_1M_RE.containsMatchIn(raw)) return 1_000_000
+        if (WINDOW_200K_RE.containsMatchIn(raw)) return 200_000
+        if (WINDOW_128K_RE.containsMatchIn(raw)) return 128_000
+        return null
+    }
+
+    fun resolveContextWindow(p: Profile, fallback: Int = DEFAULT_CONTEXT_WINDOW): Int {
+        p.contextWindowTokens?.takeIf { it in 4000..2_000_000 }?.let { return it }
+        modelContextWindow(p)?.let { return it }
+        val curModel = p.model.trim()
+        if (curModel.isNotEmpty() && p.detectedContextWindowModel.trim() == curModel) {
+            p.detectedContextWindow?.takeIf { it in 4000..2_000_000 }?.let { return it }
+        }
+        return inferContextWindow(curModel) ?: fallback
+    }
 
     private fun modelsUrl(p: Profile): String {
         val base = p.baseUrl.trim().trimEnd('/')
@@ -1415,6 +1495,7 @@ object Ai {
         if (code in 300..399) throw AiError("http", "服务商要求跳转到别的地址($code),为保护 API Key 已拒绝.请检查 Base URL 是否填对.")
         if (code == 401 || code == 403) throw AiError("auth", "API Key 无效或没有权限:" + redact(errorText(text), key))
         if (code !in 200..299) throw AiError("http", "服务商返回 $code:" + redact(errorText(text), key))
+        val windows = LinkedHashMap<String, Int>()
         val ids = try {
             val obj = JSONObject(text)
             if (p.protocol == "gemini") {                      // {"models":[{"name":"models/...","supportedGenerationMethods":[...]}]}
@@ -1425,17 +1506,27 @@ object Ai {
                     val methods = m.optJSONArray("supportedGenerationMethods")
                     if (name.isEmpty()) null
                     else if (methods != null && methods.length() > 0 && (0 until methods.length()).none { methods.optString(it) == "generateContent" }) null
-                    else name
+                    else {
+                        extractContextWindow(m)?.let { windows[name] = it }
+                        name
+                    }
                 }
             } else {
                 val arr = obj.getJSONArray("data")
-                (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.optString("id")?.takeIf { s -> s.isNotEmpty() } }
+                (0 until arr.length()).mapNotNull { i ->
+                    val m = arr.optJSONObject(i) ?: return@mapNotNull null
+                    val id = m.optString("id").takeIf { s -> s.isNotEmpty() } ?: return@mapNotNull null
+                    extractContextWindow(m)?.let { windows[id] = it }
+                    id
+                }
             }
         } catch (e: Exception) {
             throw AiError("format", "服务商返回了无法识别的内容")
         }.distinct().sorted()
         if (ids.isEmpty()) throw AiError("format", "服务商没有给出模型列表")
-        MODEL_CACHE["${p.provider}|${p.baseUrl.trim()}"] = ids
+        val legacyKey = "${p.provider}|${p.baseUrl.trim()}"
+        MODEL_CACHE[legacyKey] = ids
+        if (windows.isNotEmpty()) MODEL_WINDOW_CACHE[modelCacheKey(p)] = windows
         return ids
     }
 
@@ -1624,7 +1715,9 @@ object Ai {
 data class Profile(val provider: String, val baseUrl: String, val protocol: String, val model: String, val apiKey: String,
                    val family: String = "", val preset: String = "", val kind: String = "api",
                    val effort: String = "auto", val imageQuality: String = "auto", val taskEffort: String = "",
-                   val task: String = "", val strictCourse: Boolean = false, val proof: Boolean = false) {
+                   val task: String = "", val strictCourse: Boolean = false, val proof: Boolean = false,
+                   val contextWindowTokens: Int? = null, val detectedContextWindow: Int? = null,
+                   val detectedContextWindowModel: String = "") {
     val course get() = taskEffort.isNotEmpty() && (task.isEmpty() || task.startsWith("刷题") || task.endsWith("检验"))
     val requestEffort get() = if (effort == "auto") taskEffort else effort
     val quality get() = if (imageQuality != "auto") imageQuality else if (course) "original" else "standard"
@@ -1684,10 +1777,14 @@ class AiConfig(private val file: File) {
                     base.contains("deepseek.com") -> "deepseek"
                     else -> "other"
                 }
+                val ctxWin = o.opt("context_window_tokens").let { if (it is Int && it in 4000..2_000_000) it else null }
+                val detWin = o.opt("detected_context_window").let { if (it is Int && it in 4000..2_000_000) it else null }
+                val detModel = if (detWin != null) o.optString("detected_context_window_model", "").trim() else ""
                 profiles[k] = Profile(preset, base, if (preset == "custom") o.optString("protocol").takeIf { it in listOf("openai", "anthropic", "gemini") } ?: Ai.FAMILY_PROTOCOL[fam]!! else Ai.FAMILY_PROTOCOL[fam]!!,
                     o.optString("model", def.model), Ai.decryptKey(o.optString("api_key", "")), fam, preset,
                     o.optString("kind", "api"), o.optString("effort", "auto"), o.optString("image_quality", "auto"),
-                    strictCourse = o.optString("strict_course") == "on")
+                    strictCourse = o.optString("strict_course") == "on",
+                    contextWindowTokens = ctxWin, detectedContextWindow = detWin, detectedContextWindowModel = detModel)
             }
         }
         if (profiles.isEmpty()) { defaults(); return }
@@ -1828,17 +1925,40 @@ class AiConfig(private val file: File) {
             .takeIf { it in Ai.FAMILY_PROTOCOL } ?: "other"
         var base = p.baseUrl.trim()
         if (preset != "custom" && base.isEmpty()) base = Ai.PROVIDERS[preset]!!.baseUrl
+        val model = p.model.trim()
+        val old = profiles[id]
+        val cachedWin = if (model.isNotEmpty()) Ai.modelContextWindow(p.copy(provider = preset, baseUrl = base, model = model), model) else null
+        val detWin: Int?
+        val detModel: String
+        if (cachedWin != null) {
+            detWin = cachedWin; detModel = model
+        } else if (old != null && old.model != model && p.detectedContextWindowModel.trim() != model) {
+            detWin = null; detModel = ""
+        } else {
+            detWin = p.detectedContextWindow?.takeIf { it in 4000..2_000_000 }
+            detModel = if (detWin != null) p.detectedContextWindowModel.trim() else ""
+        }
+        val manualWin = p.contextWindowTokens?.takeIf { it in 4000..2_000_000 }
         profiles[id] = p.copy(provider = preset, preset = preset, family = fam,
-            protocol = if (preset == "custom") p.protocol.takeIf { it in listOf("openai", "anthropic", "gemini") } ?: Ai.FAMILY_PROTOCOL[fam]!! else Ai.FAMILY_PROTOCOL[fam]!!, baseUrl = base, model = p.model.trim(),
-            apiKey = p.apiKey.trim())
+            protocol = if (preset == "custom") p.protocol.takeIf { it in listOf("openai", "anthropic", "gemini") } ?: Ai.FAMILY_PROTOCOL[fam]!! else Ai.FAMILY_PROTOCOL[fam]!!, baseUrl = base, model = model,
+            apiKey = p.apiKey.trim(), contextWindowTokens = manualWin,
+            detectedContextWindow = detWin, detectedContextWindowModel = detModel)
     }
 
     fun save(): Boolean {
         val ps = JSONObject()
-        for ((k, p) in profiles) ps.put(k, JSONObject().put("base_url", p.baseUrl).put("protocol", p.protocol)
-            .put("model", p.model).put("family", p.family).put("preset", p.preset)
-            .put("kind", p.kind).put("effort", p.effort).put("image_quality", p.imageQuality).put("strict_course", if (p.strictCourse) "on" else "off")
-            .put("api_key", runCatching { Ai.encryptKey(p.apiKey) }.getOrDefault("")))
+        for ((k, p) in profiles) {
+            val obj = JSONObject().put("base_url", p.baseUrl).put("protocol", p.protocol)
+                .put("model", p.model).put("family", p.family).put("preset", p.preset)
+                .put("kind", p.kind).put("effort", p.effort).put("image_quality", p.imageQuality).put("strict_course", if (p.strictCourse) "on" else "off")
+                .put("api_key", runCatching { Ai.encryptKey(p.apiKey) }.getOrDefault(""))
+            p.contextWindowTokens?.takeIf { it in 4000..2_000_000 }?.let { obj.put("context_window_tokens", it) }
+            p.detectedContextWindow?.takeIf { it in 4000..2_000_000 }?.let {
+                obj.put("detected_context_window", it)
+                if (p.detectedContextWindowModel.isNotBlank()) obj.put("detected_context_window_model", p.detectedContextWindowModel.trim())
+            }
+            ps.put(k, obj)
+        }
         val ord = JSONArray()
         order.forEach { ord.put(it) }
         return Store.write(file, JSONObject().put("provider", provider).put("order", ord)

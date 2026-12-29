@@ -26,7 +26,7 @@ function resourceFields(source, scope='task'){
  if(scope==='canvas'||scope==='profile')field('max_concurrency','并发上限',2);
  if(scope==='canvas')field('economy_route','轻量任务优先用备用配置',false);
  if(scope==='profile'){
-  field('context_window_tokens','画布上下文窗口（Token）',200000);
+  field('context_window_tokens','画布上下文窗口（Token）',150000);
   field('input_price','输入单价',1);field('output_price','输出单价',3);field('cached_price','缓存单价',0.25)
  }
  function value(){
@@ -74,7 +74,7 @@ function canvasResources(){
   const row=profile(selected);
   // 只预览并发默认值，画布预算留到保存时再校验。
   const max=concurrency.validity.valid?concurrency.valueAsNumber:board.max_concurrency??2;
-  const values={max_concurrency:max,context_window_tokens:row?.context_window_tokens??row?.detected_context_window??200000,...original};
+  const values={max_concurrency:max,context_window_tokens:row?.context_window_tokens??row?.detected_context_window??150000,...original};
   editor=resourceFields(values,'profile');
   rates.append(el('h4','配置限额与单价（美元 / 百万 Token）'),editor.panel,button('跟随默认',()=>{
    delete limits[selected];selected=choice.value='';editor=null;rates.replaceChildren();refreshChoices()

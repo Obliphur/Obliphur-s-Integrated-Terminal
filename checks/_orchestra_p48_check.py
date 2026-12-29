@@ -34,9 +34,26 @@ def check_budgets_and_scale():
     assert idle_context.infer_context_window('gpt-6.3-astra') == 200000
     assert idle_context.infer_context_window('gpt-4o') == 128000
     assert idle_context.infer_context_window('unknown-custom-model') is None
-    assert idle_context.resolve_context_window({'model': 'unknown-custom-model'}) == 200000
+    assert idle_context.DEFAULT_CONTEXT_WINDOW == 150000
+    assert idle_context.resolve_context_window({'model': 'unknown-custom-model'}) == 150000
+    assert idle_context.resolve_context_window({'model': 'unknown-custom-model', 'detected_context_window': 96000, 'detected_context_window_model': 'unknown-custom-model'}) == 96000
+    assert idle_context.resolve_context_window({'model': 'other-custom-model', 'detected_context_window': 96000, 'detected_context_window_model': 'unknown-custom-model'}) == 150000
     assert idle_context.resolve_context_window({'model': 'gemini-helium-high', 'context_window_tokens': 64000}) == 64000
     from ai_assist import ai_http
+    assert ai_http._extract_context_window({'top_provider': {'context_length': 131072}}) == 131072
+    assert ai_http._extract_context_window({'limits': {'context': '262144'}}) == 262144
+    assert ai_http._extract_context_window({'architecture': {'context_length': 163840.0}}) == 163840
+    assert ai_http._extract_context_window({'max_tokens': 8192}) is None
+    cli_prof = {'kind': 'cli', 'protocol': 'cli', 'provider': 'codex', 'model': 'my-codex-model'}
+    cli_ck = ('codex', 'cli')
+    with ai_http._STATE_LOCK:
+        ai_http.MODEL_WINDOW_CACHE[cli_ck] = {'my-codex-model': 272000}
+    try:
+        assert ai_http.model_context_window(cli_prof) == 272000
+        assert idle_context.resolve_context_window(cli_prof) == 272000
+    finally:
+        with ai_http._STATE_LOCK:
+            ai_http.MODEL_WINDOW_CACHE.pop(cli_ck, None)
     fake_prof = {'protocol': 'openai', 'base_url': 'https://example.test/v1', 'api_key': 'sk-test', 'model': 'gpt-4o'}
     ck = ai_http._model_cache_key(fake_prof)
     with ai_http._STATE_LOCK:
@@ -52,7 +69,7 @@ def check_budgets_and_scale():
             return {'model': 'gemini-helium-high'}
     assert idle_context.context_window({}, 'oit:test', _FakeCatalog()) == 1000000
     assert idle_context.context_window({'profile_limits': {'oit:test': {'context_window_tokens': 80000}}}, 'oit:test', _FakeCatalog()) == 80000
-    assert idle_context.context_window({}, 'unknown') == 200000
+    assert idle_context.context_window({}, 'unknown') == 150000
 
     # 200K 大窗口固定预留 16384，L3 不再被 54000 字符硬截断
     b_200k = context_assembler.allocate_budgets(200000, has_subtasks=False, has_code_steps=True)

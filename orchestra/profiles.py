@@ -78,7 +78,11 @@ class Catalog:
             fields = {k: p.get(k, "") for k in FIELDS}
             if 'context_window_tokens' in p:
                 fields['context_window_tokens'] = p['context_window_tokens']
-            fields['detected_context_window'] = idle_context.resolve_context_window(p)
+            auto_prof = dict(p)
+            auto_prof.pop('context_window_tokens', None)
+            det_win, det_src = ai.describe_context_window(auto_prof)
+            fields['detected_context_window'] = det_win
+            fields['detected_context_window_source'] = det_src
             provider = CLI.get(p["preset"], "api")
             rows.append(dict(fields, id="oit:"+c["id"], name=c["name"], provider=provider,
                              preset=p["preset"], hasKey=bool(p.get("api_key")), instruction="",
@@ -115,6 +119,12 @@ class Catalog:
                     '共享上下文窗口须为 4000 至 2000000 Token')
             params['context_window_tokens'] = window
         cfg.set_profile(cid, preset=preset, api_key=key, **params)
+        prof = cfg.profile(cid)
+        model_name = str(prof.get('model') or '').strip()
+        if model_name:
+            detected = ai.model_context_window(prof, model_name)
+            if detected is not None:
+                cfg.set_profile(cid, detected_context_window=detected, detected_context_window_model=model_name)
         return cfg.profile(cid)
 
     def modify(self, req, bound):
@@ -203,6 +213,6 @@ class Catalog:
             raise ValueError("连接失败，请检查客户端、接口和模型配置") from exc
         if op == "models":
             require(models, "未获取到模型，可手动输入模型名")
-            return dict(models=models)
+            return dict(models=models, windows=ai.cached_model_windows(profile), default_window=ai.DEFAULT_CONTEXT_WINDOW)
         require(reply and reply.strip(), "模型返回了空内容，请检查模型和协议")
         return dict(ok=True)

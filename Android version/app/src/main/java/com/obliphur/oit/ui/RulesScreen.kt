@@ -482,17 +482,27 @@ fun AiSettingsDialog(onDismiss: () -> Unit) {
     var sel by remember { mutableStateOf(cfg.configFor("").ifEmpty { cfg.order.firstOrNull() ?: "" }) }
     var name by remember { mutableStateOf(cfg.configName(sel)) }
     var p by remember { mutableStateOf(cfg.profile(sel)) }
+    var windowText by remember { mutableStateOf(p.contextWindowTokens?.toString() ?: "") }
     var pickOpen by remember { mutableStateOf(false) }
-    fun store() {
+    fun store(): Boolean {
+        val trimmedWin = windowText.trim()
+        val parsedWin = if (trimmedWin.isEmpty()) null else trimmedWin.toIntOrNull()
+        if (trimmedWin.isNotEmpty() && (parsedWin == null || parsedWin !in 4000..2_000_000)) {
+            core.toast(tr("上下文窗口须为 4000 至 2000000 之间的整数（留空为自动识别）。"), "warn")
+            return false
+        }
+        p = p.copy(contextWindowTokens = parsedWin)
         if (sel in cfg.profiles) {
             cfg.putProfile(sel, p)
             if (name.trim().isNotEmpty()) cfg.names[sel] = name.trim()
         }
+        return true
     }
     fun load(id: String) {
-        store()
+        if (!store()) return
         sel = id
         p = cfg.profile(id)
+        windowText = p.contextWindowTokens?.toString() ?: ""
         name = cfg.configName(id)
     }
     AlertDialog(onDismissRequest = onDismiss, containerColor = o.bg,
@@ -513,7 +523,7 @@ fun AiSettingsDialog(onDismiss: () -> Unit) {
                         }
                     }
                     PlainButton(tr("新建")) {
-                        store()
+                        if (!store()) return@PlainButton
                         val id = cfg.addConfig(tr("配置 {n}", "n" to (cfg.order.size + 1)))
                         if (id.isEmpty()) core.toast(tr("最多只能有 {n} 个配置.", "n" to Ai.MAX_CONFIGS), "warn")
                         else { cfg.save(); load(id) }
@@ -526,6 +536,7 @@ fun AiSettingsDialog(onDismiss: () -> Unit) {
                             val nid = cfg.order.firstOrNull() ?: ""
                             sel = nid
                             p = cfg.profile(nid)
+                            windowText = p.contextWindowTokens?.toString() ?: ""
                             name = cfg.configName(nid)
                         } else core.toast(tr("至少要留一个配置."), "warn")
                     }
@@ -535,6 +546,7 @@ fun AiSettingsDialog(onDismiss: () -> Unit) {
                 Text(tr("预设"), color = o.dim, fontSize = 12.sp)
                 Segmented(Ai.PROVIDERS.map { it.key to tr(it.value.label) }, p.preset.ifEmpty { p.provider }) { k ->
                     val def = Ai.PROVIDERS[k]!!
+                    windowText = ""
                     p = Profile(k, def.baseUrl, def.protocol, def.model, p.apiKey,
                         if (k in Ai.FAMILY_PROTOCOL) k else "other", k)
                 }
@@ -551,8 +563,28 @@ fun AiSettingsDialog(onDismiss: () -> Unit) {
                         p = p.copy(protocol = proto)
                     }
                 }
-                OutlinedTextField(p.model, { p = p.copy(model = it) }, label = { Text(tr("模型")) }, singleLine = true,
+                OutlinedTextField(p.model, {
+                    val nextModel = it
+                    val changed = nextModel.trim() != p.model.trim()
+                    if (changed) windowText = ""
+                    p = p.copy(
+                        model = nextModel,
+                        contextWindowTokens = if (changed) null else p.contextWindowTokens,
+                        detectedContextWindow = if (changed) null else p.detectedContextWindow,
+                        detectedContextWindowModel = if (changed) "" else p.detectedContextWindowModel,
+                    )
+                }, label = { Text(tr("模型")) }, singleLine = true,
                     modifier = Modifier.fillMaxWidth())
+                val autoWin = Ai.resolveContextWindow(p.copy(contextWindowTokens = null))
+                OutlinedTextField(
+                    windowText,
+                    { s -> windowText = s.filter { ch -> ch.isDigit() } },
+                    label = { Text(tr("上下文窗口（Token，留空自动识别）")) },
+                    placeholder = { Text(tr("自动：{w}", "w" to autoWin)) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 Text(tr("推理强度"), color = o.dim)
                 Segmented(listOf("auto" to "自动", "default" to "默认", "minimal" to "极低", "low" to "低",
                     "medium" to "中", "high" to "高", "xhigh" to "极高", "max" to "最高"), p.effort) { p = p.copy(effort = it) }
@@ -607,7 +639,16 @@ fun AiSettingsDialog(onDismiss: () -> Unit) {
                 Text(tr("图片质量"), color = o.dim)
                 Segmented(listOf("auto" to "自动", "economy" to "节省", "standard" to "标准", "high" to "高清",
                     "original" to "原图"), p.imageQuality) { p = p.copy(imageQuality = it) }
-                ModelPicker({ p.copy(provider = p.preset.ifEmpty { p.provider }) }) { p = p.copy(model = it) }
+                ModelPicker({ p.copy(provider = p.preset.ifEmpty { p.provider }) }) { picked ->
+                    val detected = Ai.modelContextWindow(p.copy(provider = p.preset.ifEmpty { p.provider }), picked)
+                    windowText = ""
+                    p = p.copy(
+                        model = picked,
+                        contextWindowTokens = null,
+                        detectedContextWindow = detected,
+                        detectedContextWindowModel = if (detected != null) picked else "",
+                    )
+                }
                 OutlinedTextField(p.apiKey, { p = p.copy(apiKey = it.trim()) }, label = { Text("API Key") }, singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), modifier = Modifier.fillMaxWidth())
@@ -615,7 +656,7 @@ fun AiSettingsDialog(onDismiss: () -> Unit) {
         },
         confirmButton = {
             TextButton({
-                store()
+                if (!store()) return@TextButton
                 if (name.trim().isEmpty()) {
                     core.toast(tr("名称不能为空."), "warn")
                     return@TextButton

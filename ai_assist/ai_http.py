@@ -68,8 +68,9 @@ _THINK_CLOSE_RE = re.compile(r"</" + _THINK_TAGS + r"\s*>", re.I)
 _THINK_OPEN_RE = re.compile(r"<" + _THINK_TAGS + r"\b[^>]*>", re.I)
 
 
-MODEL_CACHE = {}                # (服务商, Base URL) -> 取到过的模型 id 列表 (只在内存里)
-MODEL_WINDOW_CACHE = {}         # (服务商, Base URL, keyhash) -> {模型 id: 上下文窗口 Token}
+DEFAULT_CONTEXT_WINDOW = 150000
+MODEL_CACHE = {}                # (服务商, Base URL, keyhash) -> 取到过的模型 id 列表 (只在内存里)
+MODEL_WINDOW_CACHE = {}         # (服务商, Base URL, keyhash) / (服务商, "cli") -> {模型 id: 上下文窗口 Token}
 
 # 有的 Gemini 中转把无标签的分析混进 text, 用明确边界提取正文, 不猜测语言或段落。
 _GEMINI_FINAL_RULE = ("\n输出格式:将本次唯一的正式回复(包括所需控制标记、JSON等)完整放在"
@@ -1430,45 +1431,161 @@ def _model_cache_key(profile: dict) -> tuple:
 
 _WINDOW_KEYS = (
     "inputTokenLimit",
+    "input_token_limit",
     "context_window_tokens",
     "context_window",
     "context_length",
     "max_context_length",
     "max_model_len",
     "max_input_tokens",
+    "max_prompt_tokens",
+    "context_size",
+    "n_ctx",
 )
+
+_WINDOW_NESTED_PATHS = (
+    ("top_provider", "context_length"),
+    ("limits", "context"),
+    ("architecture", "context_length"),
+)
+
+_WINDOW_1M_RE = re.compile(
+    r"(?:gemini(?![-.]1\.0)(?!.*pro-vision)|helium|neon|carbon|hydrogen|gpt-4\.1|qwen-long)"
+)
+_WINDOW_200K_RE = re.compile(
+    r"(?:claude|sonnet|opus|haiku|gpt-5|gpt-6|astra|codex|(?:^|[-_.])(?:sol|o1|o3|o4)(?:$|[-_.]))"
+)
+_WINDOW_128K_RE = re.compile(
+    r"(?:gpt-4o|gpt-4-turbo|deepseek|qwen|glm-4|kimi|moonshot|llama-3\.[123]|llama-4|mistral|grok)"
+)
+
+
+def _coerce_window(val) -> int | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    if isinstance(val, int):
+        iv = val
+    elif isinstance(val, float):
+        if not val.is_integer():
+            return None
+        iv = int(val)
+    elif isinstance(val, str):
+        s = val.strip()
+        if not s.isdigit():
+            return None
+        iv = int(s)
+    else:
+        return None
+    return iv if 4000 <= iv <= 2000000 else None
 
 
 def _extract_context_window(item: dict) -> int | None:
     if not isinstance(item, dict):
         return None
     for key in _WINDOW_KEYS:
-        val = item.get(key)
-        if type(val) is int and 4000 <= val <= 2000000:
-            return val
+        iv = _coerce_window(item.get(key))
+        if iv is not None:
+            return iv
+    for outer_key, inner_key in _WINDOW_NESTED_PATHS:
+        sub = item.get(outer_key)
+        if isinstance(sub, dict):
+            iv = _coerce_window(sub.get(inner_key))
+            if iv is not None:
+                return iv
     return None
 
 
+def _window_cache_key(profile: dict):
+    if str(profile.get("kind") or "") == "cli" or str(profile.get("protocol") or "") == "cli":
+        return (profile.get("provider") or "", "cli")
+    return _model_cache_key(profile)
+
+
+def cached_model_windows(profile: dict) -> dict[str, int]:
+    """返回当前配置在内存缓存中已探测到的 {模型 id: 上下文窗口 Token} 浅拷贝。"""
+    if not isinstance(profile, dict):
+        return {}
+    with _STATE_LOCK:
+        windows = MODEL_WINDOW_CACHE.get(_window_cache_key(profile)) or {}
+        return dict(windows)
+
+
 def model_context_window(profile: dict, model: str = "") -> int | None:
-    """查询 /models 缓存中记录的模型上下文窗口 Token 数；未探测到返回 None。"""
+    """查询 /models 或 CLI 本地缓存中记录的模型上下文窗口 Token 数；未探测到返回 None。"""
     target = str(model or (profile or {}).get("model") or "").strip()
     if not target or not isinstance(profile, dict):
         return None
     with _STATE_LOCK:
-        windows = MODEL_WINDOW_CACHE.get(_model_cache_key(profile)) or {}
+        windows = MODEL_WINDOW_CACHE.get(_window_cache_key(profile)) or {}
         if target in windows:
             return windows[target]
         short = target.rsplit("/", 1)[-1]
         return windows.get(short)
 
 
+def infer_context_window(model, *, provider="", protocol="") -> int | None:
+    """按模型名与家族推断上下文窗口 Token 数；无法识别时返回 None。"""
+    raw = str(model or "").strip().lower()
+    if not raw:
+        return None
+    for prefix in ("models/", "openai/", "anthropic/", "google/"):
+        if raw.startswith(prefix):
+            raw = raw[len(prefix):]
+    if "/" in raw:
+        raw = raw.rsplit("/", 1)[-1]
+    if "gpt-4-32k" in raw:
+        return 32768
+    if "gpt-3.5" in raw:
+        return 16385
+    if _WINDOW_1M_RE.search(raw):
+        return 1000000
+    if _WINDOW_200K_RE.search(raw):
+        return 200000
+    if _WINDOW_128K_RE.search(raw):
+        return 128000
+    return None
+
+
+def describe_context_window(profile: dict, *, fallback: int = DEFAULT_CONTEXT_WINDOW) -> tuple[int, str]:
+    """按 手动设置 > 内存探测缓存 > 持久化探测值 > 模型名推断 > 默认 150K 返回 (窗口, 来源)。"""
+    if isinstance(profile, dict):
+        manual = _coerce_window(profile.get("context_window_tokens"))
+        if manual is not None:
+            return manual, "manual"
+        detected = model_context_window(profile)
+        if detected is not None:
+            return detected, "api"
+        cur_model = str(profile.get("model") or "").strip()
+        saved_win = _coerce_window(profile.get("detected_context_window"))
+        saved_model = str(profile.get("detected_context_window_model") or "").strip()
+        if saved_win is not None and cur_model and saved_model == cur_model:
+            return saved_win, "detected"
+        inferred = infer_context_window(
+            cur_model,
+            provider=str(profile.get("preset") or profile.get("provider") or ""),
+            protocol=str(profile.get("protocol") or ""),
+        )
+        if inferred is not None:
+            return inferred, "inferred"
+    return fallback, "default"
+
+
+def resolve_context_window(profile: dict, *, fallback: int = DEFAULT_CONTEXT_WINDOW) -> int:
+    """按 手动设置 > 内存探测缓存 > 持久化探测值 > 模型名推断 > 默认 150K 解析窗口。"""
+    return describe_context_window(profile, fallback=fallback)[0]
+
+
 def list_models(profile: dict, timeout: float = 20.0, opener=None) -> list:
     """向服务商取可用的模型 id (GET /models, 各协议都有；CLI 走本地 CLI 模型列表). 失败抛 AIError. 取到的记进 MODEL_CACHE."""
     if str(profile.get("kind") or "") == "cli" or str(profile.get("protocol") or "") == "cli":
-        from .ai_cli import list_models as cli_list_models
+        from .ai_cli import list_models as cli_list_models, read_model_windows
         ids = cli_list_models(profile, timeout=timeout)
+        windows = read_model_windows(profile)
+        cache_key = (profile.get("provider") or "", "cli")
         with _STATE_LOCK:
-            MODEL_CACHE[(profile.get("provider") or "", "cli")] = ids
+            MODEL_CACHE[cache_key] = ids
+            if windows:
+                MODEL_WINDOW_CACHE[cache_key] = windows
         return ids
     check_profile(dict(profile, model=profile.get("model") or "-"))
     key = (profile.get("api_key") or "").strip()

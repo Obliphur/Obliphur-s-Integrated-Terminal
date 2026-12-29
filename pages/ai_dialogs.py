@@ -104,6 +104,10 @@ _MODEL_HTML = r"""<!doctype html>
       <div><label class="lbl">推理强度</label><select id="f_effort"></select></div>
       <div><label class="lbl">图片质量</label><select id="f_quality"></select></div>
     </div>
+    <div>
+      <label class="lbl">上下文窗口（Token，留空自动识别）</label>
+      <input id="f_window" type="number" min="4000" max="2000000" step="1" placeholder="自动：150000（默认 150K）" />
+    </div>
     <label style="display:flex;gap:8px;align-items:center"><input id="f_strict" type="checkbox" style="width:auto" /> 课程严格模式（禁止推理降级）</label>
     <div id="keyWrap">
       <label class="lbl">API Key</label>
@@ -124,7 +128,35 @@ _MODEL_HTML = r"""<!doctype html>
   </div>
 <script>
 const TOKEN = __TOKEN__;
-let curCid = '', loadedOnce = false, fetchPoll = null;
+let curCid = '', loadedOnce = false, fetchPoll = null, curModelWindows = {}, curWindowHint = '';
+const SOURCE_LABELS = { api: '接口探测', detected: '已探测', inferred: '模型识别', default: '默认 150K' };
+function inferClientWindow(model) {
+  const raw = String(model || '').trim().toLowerCase().replace(/^(?:models|openai|anthropic|google)\//, '');
+  const m = raw.includes('/') ? raw.slice(raw.lastIndexOf('/') + 1) : raw;
+  if (!m) return null;
+  if (m.includes('gpt-4-32k')) return 32768;
+  if (m.includes('gpt-3.5')) return 16385;
+  if (/(?:gemini(?![-.]1\.0)(?!.*pro-vision)|helium|neon|carbon|hydrogen|gpt-4\.1|qwen-long)/.test(m)) return 1000000;
+  if (/(?:claude|sonnet|opus|haiku|gpt-5|gpt-6|astra|codex|(?:^|[-_.])(?:sol|o1|o3|o4)(?:$|[-_.]))/.test(m)) return 200000;
+  if (/(?:gpt-4o|gpt-4-turbo|deepseek|qwen|glm-4|kimi|moonshot|llama-3\.[123]|llama-4|mistral|grok)/.test(m)) return 128000;
+  return null;
+}
+function updateWindowPlaceholder(model) {
+  const el = document.getElementById('f_window');
+  const m = String(model || '').trim();
+  const short = m.includes('/') ? m.slice(m.lastIndexOf('/') + 1) : m;
+  const cached = curModelWindows[m] || curModelWindows[short];
+  if (cached) {
+    el.placeholder = `自动：${cached}（接口探测）`;
+    return;
+  }
+  const inf = inferClientWindow(m);
+  if (inf) {
+    el.placeholder = `自动：${inf}（模型识别）`;
+    return;
+  }
+  el.placeholder = curWindowHint || '自动：150000（默认 150K）';
+}
 async function post(body) {
   const r = await fetch('/api/action?token=' + encodeURIComponent(TOKEN), {
     method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
@@ -150,6 +182,7 @@ function formVals() {
     model: document.getElementById('f_model').value,
     effort: document.getElementById('f_effort').value,
     image_quality: document.getElementById('f_quality').value,
+    context_window_tokens: document.getElementById('f_window').value.trim(),
     strict_course: document.getElementById('f_strict').checked ? 'on' : 'off',
     api_key: document.getElementById('f_key').value,
   };
@@ -166,6 +199,9 @@ function render(s, forceForm) {
     list.appendChild(d);
   });
   const p = s.profile || {};
+  curModelWindows = s.model_windows || {};
+  const srcLabel = SOURCE_LABELS[s.detected_source] || '默认 150K';
+  curWindowHint = s.detected_window ? `自动：${s.detected_window}（${srcLabel}）` : '自动：150000（默认 150K）';
   if (!loadedOnce || forceForm) {
     loadedOnce = true;
     document.getElementById('f_name').value = s.name || '';
@@ -176,9 +212,11 @@ function render(s, forceForm) {
     fillSelect(document.getElementById('f_quality'), s.qualities, p.image_quality || 'auto');
     document.getElementById('f_url').value = p.base_url || '';
     document.getElementById('f_model').value = p.model || '';
+    document.getElementById('f_window').value = p.context_window_tokens || '';
     document.getElementById('f_strict').checked = p.strict_course === 'on';
     document.getElementById('f_key').value = p.api_key || '';
   }
+  updateWindowPlaceholder(document.getElementById('f_model').value);
   const dl = document.getElementById('modelList'); dl.replaceChildren();
   const picker = document.getElementById('f_model_pick');
   const allMs = s.models || [];
@@ -242,8 +280,16 @@ document.getElementById('f_family').onchange = async () => {
 };
 document.getElementById('addBtn').onclick = async () => { await post({ type: 'add', form: formVals() }); fetchState(true); };
 document.getElementById('delBtn').onclick = async () => { await post({ type: 'remove' }); fetchState(true); };
+document.getElementById('f_model').addEventListener('input', (e) => {
+  document.getElementById('f_window').value = '';
+  updateWindowPlaceholder(e.target.value);
+});
 document.getElementById('f_model_pick').onchange = (e) => {
-  if (e.target.value) document.getElementById('f_model').value = e.target.value;
+  if (e.target.value) {
+    document.getElementById('f_model').value = e.target.value;
+    document.getElementById('f_window').value = '';
+    updateWindowPlaceholder(e.target.value);
+  }
 };
 document.getElementById('fetchBtn').onclick = async () => {
   const fBtn = document.getElementById('fetchBtn');
@@ -419,21 +465,34 @@ def open_model_settings(_parent, cfg: "ai_assist.AIConfig") -> bool:
         "last_name": cfg.config_name(cur_cid) if cur_cid else "",
     }
 
-    def _store(form: dict):
+    def _parse_window(raw) -> tuple[bool, int | None]:
+        if raw is None:
+            return True, None
+        s = str(raw).strip()
+        if not s:
+            return True, None
+        if not s.isdigit():
+            return False, None
+        val = int(s)
+        if 4000 <= val <= 2000000:
+            return True, val
+        return False, None
+
+    def _store(form: dict) -> bool:
         cid = st["cid"]
         if not cid or not isinstance(form, dict):
-            return
+            return True
         name = str(form.get("name") or "").strip()
         if name:
             st["last_name"] = name
             if name != cfg.config_name(cid):
                 cfg.rename_config(cid, name)
         preset = str(form.get("preset") or "custom")
-        cfg.set_profile(
-            cid,
+        model = str(form.get("model") or "").strip()
+        fields = dict(
             preset=preset,
             base_url=str(form.get("base_url") or ""),
-            model=str(form.get("model") or ""),
+            model=model,
             api_key=str(form.get("api_key") or ""),
             family=str(form.get("family") or "other"),
             protocol=str(form.get("protocol") or ""),
@@ -441,6 +500,18 @@ def open_model_settings(_parent, cfg: "ai_assist.AIConfig") -> bool:
             effort=str(form.get("effort") or "auto"),
             image_quality=str(form.get("image_quality") or "auto"),
         )
+        ok_win, win_val = True, None
+        if "context_window_tokens" in form:
+            ok_win, win_val = _parse_window(form.get("context_window_tokens"))
+            if ok_win:
+                fields["context_window_tokens"] = win_val
+        cfg.set_profile(cid, **fields)
+        if model:
+            prof_now = cfg.profile(cid)
+            detected = ai_assist.model_context_window(prof_now, model)
+            if detected is not None:
+                cfg.set_profile(cid, detected_context_window=detected, detected_context_window_model=model)
+        return ok_win
 
     def _state() -> dict:
         ids = [c["id"] for c in cfg.configs()]
@@ -457,6 +528,9 @@ def open_model_settings(_parent, cfg: "ai_assist.AIConfig") -> bool:
                   + tr("API Key 加密保存在本机，只会发给上面填的 Base URL。"))
         )
         models = list(dict.fromkeys(list(st["models"]) + list(ai_assist.models_for(prof))))
+        auto_prof = dict(prof)
+        auto_prof.pop("context_window_tokens", None)
+        det_win, det_src = ai_assist.describe_context_window(auto_prof)
         return {
             "cid": st["cid"],
             "name": cfg.config_name(st["cid"]),
@@ -466,6 +540,9 @@ def open_model_settings(_parent, cfg: "ai_assist.AIConfig") -> bool:
                 for cid in ids
             ],
             "profile": prof,
+            "detected_window": det_win,
+            "detected_source": det_src,
+            "model_windows": ai_assist.cached_model_windows(prof),
             "presets": [(k, _provider_label(k)) for k in preset_keys],
             "families": [(f, tr(ai_assist.FAMILY_LABELS[f])) for f in ai_assist.FAMILIES],
             "protocols": [(p, p) for p in ai_assist.PROTOCOLS],
@@ -502,6 +579,7 @@ def open_model_settings(_parent, cfg: "ai_assist.AIConfig") -> bool:
                 protocol="cli" if preset in ai_assist.CLI_PROVIDERS else ai_assist.FAMILY_PROTOCOL[dp["family"]],
                 strict_course=dp.get("strict_course", "off"), effort=dp.get("effort", "auto"),
                 image_quality=dp.get("image_quality", "auto"),
+                context_window_tokens=None, detected_context_window=None, detected_context_window_model="",
             )
             st["models"] = []
             st["fetch_msg"] = ""
@@ -547,6 +625,9 @@ def open_model_settings(_parent, cfg: "ai_assist.AIConfig") -> bool:
                     ms = ai_assist.list_models(prof)
                     st["models"] = list(ms or [])
                     cur_m = str(prof.get("model") or "").strip()
+                    det_win = ai_assist.model_context_window(prof, cur_m) if cur_m else None
+                    if det_win is not None:
+                        cfg.set_profile(st["cid"], detected_context_window=det_win, detected_context_window_model=cur_m)
                     if cur_m and st["models"] and cur_m not in st["models"]:
                         st["fetch_err"] = True
                         st["fetch_msg"] = tr(
@@ -554,7 +635,8 @@ def open_model_settings(_parent, cfg: "ai_assist.AIConfig") -> bool:
                         ).format(n=len(st["models"]), cur=cur_m)
                     else:
                         st["fetch_err"] = False
-                        st["fetch_msg"] = tr("已获取 {n} 个模型，可从下方下拉框直接选择。").format(n=len(st["models"]))
+                        win_tip = tr("（当前模型上下文窗口：{w}）").format(w=det_win) if det_win is not None else ""
+                        st["fetch_msg"] = tr("已获取 {n} 个模型，可从下方下拉框直接选择。").format(n=len(st["models"])) + win_tip
                 except ai_assist.AIError as e:
                     st["fetch_err"] = True
                     st["fetch_msg"] = tr(e.message)
@@ -579,7 +661,9 @@ def open_model_settings(_parent, cfg: "ai_assist.AIConfig") -> bool:
             _open_diagnostics()
             return {"ok": True}
         if t == "save":
-            _store(form)
+            if not _store(form):
+                toast.warn(tr("上下文窗口须为 4000 至 2000000 之间的整数（留空为自动识别）。"))
+                return {"ok": True}
             name = str(form.get("name") or "").strip()
             if not name:
                 toast.warn(tr("名称不能为空。"))

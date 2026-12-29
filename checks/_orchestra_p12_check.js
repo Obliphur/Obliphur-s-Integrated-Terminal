@@ -118,7 +118,7 @@ async function autoPolicies(page){
   const budget=page.locator('.resourceBox [name=budget_tokens]'),choice=page.getByLabel('单独设置配置');
   await budget.fill('');await choice.focus();await choice.selectOption('demo');
   assert.ok(await choice.evaluate(el=>document.activeElement===el),'预览配置不应触发主预算校验');
-  assert.equal(await windowSize.inputValue(),'200000');await budget.fill('0');
+  assert.equal(await windowSize.inputValue(),'150000');await budget.fill('0');
   await saveCanvas();
   const defaults={compact_percent:40,auto_work_memory:true};
   assert.deepEqual(await get(),[defaults,{},{},{}]);
