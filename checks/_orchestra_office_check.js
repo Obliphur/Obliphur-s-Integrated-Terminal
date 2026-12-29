@@ -124,7 +124,8 @@ async function stress(page) {
       assert.equal(await page.locator('.rh-actor').count(),100);
     }
     if(size===10){
-      // 五人房间缩略展示两行。选中末位员工仍需保留，退出后恢复优先顺序。
+      // 开启简卡后，五人房间缩略展示两行。选中末位员工仍需保留，退出后恢复优先顺序。
+      await page.click('#rhCoverToggle');
       await page.fill('.rh-search','员工4');
       await page.press('.rh-search','Enter');
       await page.evaluate(()=>{
@@ -259,7 +260,11 @@ async function run() {
     await page.click('#rehearsal button:has-text("应用此方案")');
     await page.waitForFunction(() => !document.querySelector('#rehearsal .rh-preview-banner'));
 
-    // 7. 验证三级缩放 LOD（far / mid / near）
+    // 7. 默认关闭简卡时始终为 full 模式且不应用阶段比例；开启简卡后按三级缩放 LOD 切换（far / mid / near）
+    assert.equal(await page.getAttribute('#rhCoverToggle', 'aria-pressed'), 'false');
+    assert.equal(await page.getAttribute('#rehearsal', 'data-lod'), 'full');
+    await page.click('#rhCoverToggle');
+    assert.equal(await page.getAttribute('#rhCoverToggle', 'aria-pressed'), 'true');
     await page.evaluate(() => {
       const st = RehearsalOffice._debugState();
       st.scale = 0.55;
@@ -367,13 +372,41 @@ async function run() {
     assert.ok(cover > 0 && cover < 1);
     for (let i = 0; i < 4 && await page.getAttribute('#rehearsal', 'data-lod') !== 'map'; i++) await minus.click();
     assert.equal(await page.getAttribute('#rehearsal', 'data-lod'), 'map');
-    // 10b. 右下角远景简卡遮盖开关
+    // 10b. 右下角远景简卡遮盖开关与 30% 最小缩放（未开简卡不应用阶段比例，完整播放小人动画）
     await page.click('#rhCoverToggle');
     assert.equal(await page.getAttribute('#rhCoverToggle', 'aria-pressed'), 'false');
-    assert.ok(await page.locator('#rehearsal').evaluate(el => el.classList.contains('cover-off') && +el.style.getPropertyValue('--cover') === 0 && !el.classList.contains('map-active')));
+    for (let i = 0; i < 6; i++) await minus.click();
+    assert.equal(await page.evaluate(() => RehearsalOffice._debugState().scale), 0.3);
+    assert.equal((await page.textContent('.rh-zoom-lod')).trim(), '30%');
+    const stageState = await page.locator('#rehearsal .rh-room[data-room="director"] .rh-room-stage').evaluate(el => {
+      const cs = getComputedStyle(el);
+      const root = document.getElementById('rehearsal');
+      const actor = document.querySelector('#rehearsal .rh-actor');
+      const svg = actor?.querySelector('svg');
+      const anims = actor ? [...actor.querySelectorAll('.rh-part-body,.rh-eyes,.rh-arm-front,.rh-arm-back,.rh-hand,.rh-page,.rh-part-badge')]
+        .map(n => [n.getAttribute('class'), getComputedStyle(n).animationName])
+        .filter(([, name]) => name && name !== 'none') : [];
+      return {
+        lod: root.dataset.lod,
+        coverOff: root.classList.contains('cover-off'),
+        coverVar: +root.style.getPropertyValue('--cover'),
+        mapActive: root.classList.contains('map-active'),
+        visibility: cs.visibility,
+        contentVisibility: cs.contentVisibility,
+        opacity: cs.opacity,
+        pose: svg?.getAttribute('class') || '',
+        anims,
+      };
+    });
+    assert.equal(stageState.lod, 'full', JSON.stringify(stageState));
+    assert.ok(stageState.coverOff && stageState.coverVar === 0 && !stageState.mapActive, JSON.stringify(stageState));
+    assert.equal(stageState.visibility, 'visible', JSON.stringify(stageState));
+    assert.notEqual(stageState.contentVisibility, 'hidden', JSON.stringify(stageState));
+    assert.equal(stageState.opacity, '1', JSON.stringify(stageState));
+    assert.ok(stageState.anims.length > 0, JSON.stringify(stageState));
     await page.click('#rhCoverToggle');
     assert.equal(await page.getAttribute('#rhCoverToggle', 'aria-pressed'), 'true');
-    assert.ok(await page.locator('#rehearsal').evaluate(el => !el.classList.contains('cover-off') && el.classList.contains('map-active')));
+    assert.ok(await page.locator('#rehearsal').evaluate(el => !el.classList.contains('cover-off') && el.classList.contains('map-active') && el.dataset.lod === 'map'));
     const label = page.locator('.rh-room[data-room="' + firstRoomVal + '"] .rh-map-person').first();
     const emp = await page.evaluate(id => RehearsalOffice._debugState().live.employees.find(e => e.room_id === id), firstRoomVal);
     assert.ok((await label.innerText()).includes(emp.name));

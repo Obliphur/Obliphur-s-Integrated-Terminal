@@ -17,7 +17,7 @@ window.RehearsalOffice = (() => {
     live: null,
     editMode: false,
     viewMode: 'daily', // daily | work | cost | alert
-    mapCover: (() => { try { return localStorage.getItem('office.mapCover') !== 'off'; } catch { return true; } })(),
+    mapCover: (() => { try { return localStorage.getItem('office.mapCover') === 'on'; } catch { return false; } })(),
     selected: null, // { type: 'emp'|'room', id: string }
     drawerOpen: false,
     preview: null, // { room_id, room, summary, token }
@@ -182,7 +182,7 @@ window.RehearsalOffice = (() => {
 
   function zoomBy(factor) {
     stopFollowing();
-    const next = Math.max(.42, Math.min(2.2, state.scale * factor));
+    const next = Math.max(.3, Math.min(2.2, state.scale * factor));
     const ratio = next / state.scale;
     state.ox = availableWidth() / 2 * (1 - ratio) + state.ox * ratio;
     state.oy = viewport.clientHeight / 2 * (1 - ratio) + state.oy * ratio;
@@ -195,10 +195,10 @@ window.RehearsalOffice = (() => {
   }
 
   function reveal(id, emp) {
-    if (emp && state.scale > .6) id = onStage(emp).room_id;
+    if (emp && (!state.mapCover || state.scale > .6)) id = onStage(emp).room_id;
     const room = buildingEl.querySelector(`[data-room="${CSS.escape(id)}"]`);
     if (!room) return;
-    const target = emp && state.scale > .6 ? room.querySelector(`.rh-actor[data-emp="${CSS.escape(emp.id)}"]`) : room;
+    const target = emp && (!state.mapCover || state.scale > .6) ? room.querySelector(`.rh-actor[data-emp="${CSS.escape(emp.id)}"]`) : room;
     const b = (target || room).getBoundingClientRect(), v = viewport.getBoundingClientRect();
     const w = availableWidth();
     if (w < 80) return;
@@ -285,15 +285,15 @@ window.RehearsalOffice = (() => {
   function applyTransform() {
     if (!world || !root) return;
     world.getAnimations().forEach(a => a.cancel());
-    state.scale = Math.max(0.42, Math.min(2.2, state.scale));
+    state.scale = Math.max(0.3, Math.min(2.2, state.scale));
     world.style.transform = `translate(${state.ox}px, ${state.oy}px) scale(${state.scale})`;
     const sc = state.scale;
-    const lod = sc <= .45 ? 'map' : sc < .75 ? 'far' : sc < 1.1 ? 'mid' : 'near';
+    const lod = state.mapCover ? (sc <= .45 ? 'map' : sc < .75 ? 'far' : sc < 1.1 ? 'mid' : 'near') : 'full';
     if (root.dataset.mode !== state.viewMode) root.dataset.mode = state.viewMode;
     if (lastScale === sc && lastEditing === state.editMode) return;
     lastEditing = state.editMode;
     if (root.dataset.lod !== lod) root.dataset.lod = lod;
-    const fade = (state.editMode || !state.mapCover) ? 0 : Math.min(1, Math.max(0, (.75 - sc) / .30));
+    const fade = (!state.mapCover || state.editMode) ? 0 : Math.min(1, Math.max(0, (.75 - sc) / .30));
     root.style.setProperty('--cover', fade);
     const active = fade >= .5;
     root.classList.toggle('cover-off', !state.mapCover);
@@ -301,8 +301,10 @@ window.RehearsalOffice = (() => {
     if (active) { stopWalks(); hideHoverTip(); }
     if (lastScale !== sc) hideHoverTip();
     const lbl = zoomEl?.querySelector('.rh-zoom-lod');
-    const lodText = (!state.mapCover && lod === 'map') ? '远景' : ({ map: '管理', far: '远景', mid: '日常', near: '近景' })[lod];
-    if (lbl) lbl.textContent = `${lodText} ${Math.round(sc * 100)}%`;
+    const lodText = state.mapCover
+      ? `${({ map: '管理', far: '远景', mid: '日常', near: '近景' })[lod]} ${Math.round(sc * 100)}%`
+      : `${Math.round(sc * 100)}%`;
+    if (lbl) lbl.textContent = lodText;
     if (fade || lastScale < .75 || !state.mapCover) for (const card of roomCards.values()) applyRoomZoom(card, fade, active);
     if (lastScale !== sc && state.viewMode === 'alert' && state.live) renderCausalLinks();
     lastScale = sc;
@@ -327,7 +329,7 @@ window.RehearsalOffice = (() => {
     const bh = Math.max(buildingEl.offsetHeight + 128, 300);
     if (!vw || !vh) return;
     // 以实际楼体留白计算，窄窗口优先保留可读的管理视图。
-    state.scale = Math.max(.42, Math.min(1.25, (vw - 40) / buildingEl.offsetWidth,
+    state.scale = Math.max(.3, Math.min(1.25, (vw - 40) / buildingEl.offsetWidth,
       (vh - 104) / buildingEl.offsetHeight));
     state.ox = Math.round((vw - bw * state.scale) / 2);
     state.oy = Math.round((vh - bh * state.scale) / 2);
@@ -335,7 +337,7 @@ window.RehearsalOffice = (() => {
   }
 
   function focusRoom(roomId, zoomTarget = 1.08, emp = null) {
-    if (emp && Math.max(state.scale, zoomTarget) > .6) roomId = onStage(emp).room_id;
+    if (emp && (!state.mapCover || Math.max(state.scale, zoomTarget) > .6)) roomId = onStage(emp).room_id;
     const node = buildingEl?.querySelector(`.rh-room[data-room="${CSS.escape(roomId)}"]`);
     if (!node || !viewport) return;
     const actor = emp && node.querySelector(`.rh-actor[data-emp="${CSS.escape(emp.id)}"]`);
@@ -1097,7 +1099,7 @@ window.RehearsalOffice = (() => {
       const wx = (mx - state.ox) / state.scale;
       const wy = (my - state.oy) / state.scale;
       const factor = ev.deltaY < 0 ? 1.12 : 0.89;
-      const next = Math.max(0.42, Math.min(2.2, state.scale * factor));
+      const next = Math.max(0.3, Math.min(2.2, state.scale * factor));
       state.scale = next;
       state.ox = mx - wx * next;
       state.oy = my - wy * next;
@@ -1121,7 +1123,7 @@ window.RehearsalOffice = (() => {
       btn('−', () => zoomBy(.82)),
       btn('适合窗口', fitView),
       coverBtn,
-      h('span', '中景 100%', 'rh-zoom-lod'),
+      h('span', '100%', 'rh-zoom-lod'),
       btn('＋', () => zoomBy(1.22)),
     );
     viewport.append(zoomEl);
@@ -1280,7 +1282,7 @@ window.RehearsalOffice = (() => {
   }
 
   function highlightSelection() {
-    if (!state.editMode && state.scale < .75) {
+    if (state.mapCover && !state.editMode && state.scale < .75) {
       for (const card of roomCards.values()) {
         if (card.mapArgs?.[1].length > 4) renderMap(card, ...card.mapArgs);
       }
@@ -1323,7 +1325,7 @@ window.RehearsalOffice = (() => {
         stopFollowing();
         const rect = row.getBoundingClientRect(), wr = world.getBoundingClientRect();
         const x = (rect.left - wr.left) / state.scale, y = (rect.top - wr.top) / state.scale;
-        state.scale = Math.max(.42, Math.min(1.65, (availableWidth() - 24) / row.offsetWidth));
+        state.scale = Math.max(.3, Math.min(1.65, (availableWidth() - 24) / row.offsetWidth));
         state.ox = (availableWidth() - row.offsetWidth * state.scale) / 2 - x * state.scale;
         state.oy = viewport.clientHeight / 2 - (y + row.offsetHeight / 2) * state.scale;
         applyTransform();
@@ -1448,12 +1450,12 @@ window.RehearsalOffice = (() => {
           activate(ev, () => selectRoom(rawRoom.id), () => focusRoom(rawRoom.id, 1.38));
         });
         const map = h('div', '', 'rh-map');
-        map.inert = state.editMode || state.scale > .6;
+        map.inert = !state.mapCover || state.editMode || state.scale > .6;
         card.append(head, stage, map);
         roomsWrap.append(card);
         roomCards.set(rawRoom.id, card);
         visibility.observe(card);
-        if (!state.editMode && state.scale < .75) applyRoomZoom(card, Number(root.style.getPropertyValue('--cover')),state.scale <= .6);
+        if (state.mapCover && !state.editMode && state.scale < .75) applyRoomZoom(card, Number(root.style.getPropertyValue('--cover')),state.scale <= .6);
       }
 
       if (state.editMode) {
@@ -1486,7 +1488,7 @@ window.RehearsalOffice = (() => {
   }
   function capturePositions(next) {
     departures.clear();
-    if (root.classList.contains('economy') || state.editMode || !state.open || state.scale < .61 || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    if (root.classList.contains('economy') || state.editMode || !state.open || (state.mapCover && state.scale < .61) || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     const changed = next && new Set(next.employees.filter(e=>{
       const prev = onStage(getEmp(e.id)), dest = onStage(e);
       return prev && (dest.room_id !== prev.room_id || dest.slot_x !== prev.slot_x);
@@ -1517,7 +1519,7 @@ window.RehearsalOffice = (() => {
     if (node.walk?.dest === x && node.walk.ghost.isConnected) return;
     stopWalk(node);
     if (!old || (!old.moving && old.room === emp.room_id && before === x)) {
-      if (Number.isFinite(before) && wasSeated !== seated && !state.editMode && state.scale > .6 &&
+      if (Number.isFinite(before) && wasSeated !== seated && !state.editMode && (!state.mapCover || state.scale > .6) &&
           !root.classList.contains('economy') && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
         art.getAnimations().forEach(a => a.cancel());
         art.animate([{translate:seated?'0 -5px':'0 5px'},{translate:'0 0'}],{duration:220,easing:'ease-out'});
@@ -1621,7 +1623,7 @@ window.RehearsalOffice = (() => {
         }
 
         card.classList.toggle('blocked', residents.some(e => e.waiting_on?.length || e.stall_reason));
-        if (!state.editMode && state.scale < .75) renderMap(card, ...card.mapArgs);
+        if (state.mapCover && !state.editMode && state.scale < .75) renderMap(card, ...card.mapArgs);
         card.title = residents.map(e => [e.name, e.task_title || e.attention_label || e.work_label].join(' · ')).join('\n');
         const activeFacs = new Set(actors.filter(e => e.busy && e.active_facility).map(e => e.active_facility));
         const sceneHolder = card.querySelector('.rh-scene-holder');

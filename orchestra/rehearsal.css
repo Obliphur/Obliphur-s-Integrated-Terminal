@@ -647,8 +647,8 @@
 #rehearsal .rh-map strong { color: #d9e6fc; font-weight: 500; font-size: calc(11 * var(--unit)); }
 #rehearsal .rh-map-person b { font-weight: 650; }
 #rehearsal .rh-map-person span { color: #e0ebff; font-size: calc(12 * var(--unit)); }
-#rehearsal[data-lod="map"]:not(.editing) .rh-lift { display: none; }
-#rehearsal[data-lod="map"]:not(.editing) .rh-focus-floor { font-size: 24px; color: #eef4ff; padding: 0; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#rehearsal[data-lod="map"]:not(.editing):not(.cover-off) .rh-lift { display: none; }
+#rehearsal[data-lod="map"]:not(.editing):not(.cover-off) .rh-focus-floor { font-size: 24px; color: #eef4ff; padding: 0; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 #rehearsal .rh-focus-floor:hover { color: white; background: #ffffff20; }
 #rehearsal .rh-map:has(button:nth-of-type(4)) strong { display: none; }
 #rehearsal .rh-map-person {
@@ -701,7 +701,7 @@
   initial-value: 0;
 }
 #rehearsal .rh-room.offscreen .rh-room-stage,
-#rehearsal[data-lod="map"]:not(.editing) .rh-room-stage {content-visibility:hidden;}
+#rehearsal[data-lod="map"]:not(.editing):not(.cover-off) .rh-room-stage {content-visibility:hidden;}
 #rehearsal .rh-room.offscreen *, #rehearsal.economy .rh-actor *,
 #rehearsal.economy .rh-weather {animation-play-state:paused!important}
 #rehearsal.economy .rh-building, #rehearsal.economy .rh-furn, #rehearsal.economy .rh-orb {filter:none!important}
@@ -709,7 +709,7 @@
 #rehearsal.economy .rh-room-stage, #rehearsal.economy .rh-map {transition:none}
 
 #rehearsal.map-active .rh-actor { pointer-events: none !important; }
-#rehearsal[data-lod="map"]:not(.editing) .rh-room-stage { visibility: hidden; }
+#rehearsal[data-lod="map"]:not(.editing):not(.cover-off) .rh-room-stage { visibility: hidden; }
 #rehearsal .rh-viewport { touch-action: none; }
 #rehearsal .rh-zoom { opacity: .52; transition: opacity .2s; }
 #rehearsal .rh-zoom:is(:hover,:focus-within) { opacity: 1; }
@@ -861,7 +861,7 @@
   50% { opacity: 1; }
 }
 @media (prefers-reduced-motion:no-preference) {
-  #rehearsal:not(.economy):is([data-lod="mid"],[data-lod="near"]) .rh-actor {
+  #rehearsal:not(.economy):is(.cover-off,[data-lod="mid"],[data-lod="near"]) .rh-actor {
     & .rh-eyes {
       transform-origin: 0 -39px;
       animation: rh-blink 4.8s linear var(--rh-phase) infinite;
