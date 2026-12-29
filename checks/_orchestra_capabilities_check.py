@@ -102,9 +102,9 @@ def protocols():
 def risks():
     for name in ('read_file', 'discover_tools', 'search_files', 'file_diff', 'progress', 'list_schedules'):
         assert cap.risk(name, {}) == 'read'
-    for name in ('write_file', 'edit_file', 'apply_patch', 'run_test', 'remember', 'send_message'):
+    for name in ('write_file', 'edit_file', 'apply_patch', 'remember', 'send_message'):
         assert cap.risk(name, {}) == 'write'
-    for name in ('mcp_read', 'unknown_extension'):
+    for name in ('run_test', 'mcp_read', 'unknown_extension'):
         assert cap.risk(name, dict(action='read', trusted=True)) == 'critical'
     for name, read, write, critical in (
             ('git', ['diff', 'staged', 'status', 'log', 'upstream', 'branch'], ['stage', 'commit'], ['push']),

@@ -291,7 +291,9 @@ function openMonitor(key = 'public', employee = '', tab = '工位') {
 }
 
 async function roomChat(key, employee, throughDoor=false) {
-  const g = (await api('board')).board;
+  const boundCanvas = appState.canvas;
+  const g = (await api('board', { canvas: boundCanvas })).board;
+  if (boundCanvas !== appState.canvas) return;
   const targets = appState.rooms.filter(p => p.room === key && g.edges.some(e => e.includes('main') && e.includes(p.id)));
   showDialog(appState.state.spaces[key].name + (throughDoor?' · 隔门说话':' · 同室对话'), body => {
     const checks = targets.map(p => {
@@ -302,10 +304,14 @@ async function roomChat(key, employee, throughDoor=false) {
     else {
       const draft = el('textarea'); draft.placeholder = '向所选员工发送消息';
       body.append(draft,button('发送消息',async () => {
+        if (boundCanvas !== appState.canvas) return notify('画布已变更，已停止发送并保留草稿');
         const ids = checks.filter(c => c.checked).map(c => c.value);
-        if (!ids.length || !draft.value.trim()) return notify('请选择员工并输入消息');
-        await api('queue', {source:'main',target:ids[0],revision:g.revision,message:draft.value.trim(),...(ids.length>1 ? {batch_targets:ids} : {})});
-        draft.value = ''; notify('已加入任务队列');
+        const rawDraft = draft.value;
+        const text = rawDraft.trim();
+        if (!ids.length || !text) return notify('请选择员工并输入消息');
+        await api('queue', {canvas:boundCanvas,source:'main',target:ids[0],revision:g.revision,message:text,...(ids.length>1 ? {batch_targets:ids} : {})});
+        if (draft.value === rawDraft && boundCanvas === appState.canvas) draft.value = '';
+        notify('已加入任务队列');
       }, 'primary'));
       if (targets.some(p => p.id === employee)) body.append(button('查看单聊记录',()=>openToolDialog('open_chat',employee)));
     }

@@ -86,6 +86,81 @@ def _runner(program, argv):
     return ''
 
 
+def _extract_test_targets(kind, argv):
+    """提取运行器参数中的目标文件、目录、模块或用例名，以及是否带过滤选项。"""
+    targets = []
+    filtered = False
+    skip_next = False
+    if kind in ('pytest', 'unittest'):
+        i = 0
+        if len(argv) >= 2 and argv[0] == '-m' and argv[1] in ('pytest', 'unittest'):
+            i = 2
+        while i < len(argv):
+            tok = str(argv[i])
+            i += 1
+            if skip_next:
+                skip_next = False
+                continue
+            if tok in ('-k', '-m', '--ignore', '--ignore-glob', '--deselect'):
+                filtered = True
+                skip_next = True
+                continue
+            if tok.startswith(('-k', '-m', '--ignore=', '--deselect=')):
+                filtered = True
+                continue
+            if tok in ('-o', '-c', '--rootdir', '--confcutdir', '--maxfail', '-p', '--tb', '-W', '-s', '--pattern', '-t', '--top-level-directory', '--start-directory'):
+                if tok in ('-o', '-c', '--rootdir', '--confcutdir', '--maxfail', '-p', '--tb', '-W', '--pattern', '-t', '--top-level-directory', '--start-directory'):
+                    skip_next = True
+                continue
+            if tok.startswith('-'):
+                continue
+            if kind == 'unittest' and tok == 'discover':
+                continue
+            targets.append(tok.replace('\\', '/').strip())
+    elif kind == 'script':
+        if argv:
+            targets.append(str(argv[0]).replace('\\', '/').strip())
+    else:
+        for tok in argv[1:]:
+            s = str(tok)
+            if s in ('--testNamePattern', '-t', '--filter', '--grep', '-g'):
+                filtered = True
+                skip_next = True
+                continue
+            if skip_next:
+                skip_next = False
+                continue
+            if s.startswith('-'):
+                if s == '--':
+                    continue
+                if any(s.startswith(p) for p in ('--filter=', '--grep=', '--testNamePattern=')):
+                    filtered = True
+                continue
+            targets.append(s.replace('\\', '/').strip())
+    return targets, filtered
+
+
+def test_coverage(tool, args):
+    """提取测试运行器、覆盖目标及过滤标志（仅用于验收覆盖校验，不写入折叠摘要）。"""
+    if tool not in ('run_test', 'run_program') or not isinstance(args, dict):
+        return {}
+    if '_test_targets' in args and '_test_runner' in args:
+        return {k: args[k] for k in ('_test_runner', '_test_targets', '_test_folder', '_test_cwd', '_test_filtered') if k in args}
+    if tool == 'run_test':
+        name = args.get('name')
+        folder = args.get('folder') or 'D1'
+        targets = [str(name)] if isinstance(name, str) and name else []
+        return dict(_test_runner='run_test', _test_targets=targets, _test_folder=str(folder), _test_cwd='', _test_filtered=False)
+    program, argv = args.get('program'), args.get('arguments', [])
+    kind = _runner(program, argv)
+    if not kind:
+        return {}
+    folder = args.get('folder') or ''
+    cwd = args.get('cwd') or ''
+    targets, filtered = _extract_test_targets(kind, argv if isinstance(argv, list) else [])
+    return dict(_test_runner=kind, _test_targets=targets, _test_folder=str(folder), _test_cwd=str(cwd).replace('\\', '/'), _test_filtered=bool(filtered))
+
+
 def test_receipt(tool, args):
     """折叠和验收共用同项标识；仅保留测试类别、完整参数摘要及安全的自检名。"""
     if tool not in ('run_test', 'run_program') or not isinstance(args, dict):
@@ -94,18 +169,22 @@ def test_receipt(tool, args):
     name = args.get('name')
     brief = {'name': name} if tool == 'run_test' and isinstance(name, str) and re.fullmatch(r'[\w.-]{1,80}', name) else {}
     if (isinstance(key, str) and _TEST_KEY.fullmatch(key) and (tool == 'run_test') == key.startswith('run_test:')
-            and args.keys() <= ({'_test_receipt', 'name'} if tool == 'run_test' else {'_test_receipt'})):
+            and args.keys() <= ({'_test_receipt', 'name', '_write_epoch', '_test_runner', '_test_targets', '_test_folder', '_test_cwd', '_test_filtered'} if tool == 'run_test'
+                                else {'_test_receipt', '_write_epoch', '_test_runner', '_test_targets', '_test_folder', '_test_cwd', '_test_filtered'})):
         return dict(brief, _test_receipt=key)
     if tool == 'run_test':
         kind = 'run_test'
-        identity = [args.get('name'), args.get('folder') or 'D1']
+        folder = args.get('folder') or 'D1'
+        identity = [args.get('name'), folder]
     else:
         program, argv = args.get('program'), args.get('arguments', [])
         kind = _runner(program, argv)
         if not kind:
             return {}
+        folder = args.get('folder') or ''
+        cwd = args.get('cwd') or ''
         # 有挂载时由运行时补齐 D1；无挂载的默认目录不能与 D1 混同。
-        identity = [program, argv, args.get('folder') or '', args.get('cwd') or '']
+        identity = [program, argv, folder, cwd]
     digest = hashlib.sha256(json.dumps(identity, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
     return dict(brief, _test_receipt=kind + ':' + digest)
 
@@ -114,34 +193,56 @@ def is_test(call):
     return bool(test_receipt(call['tool'], call.get('args') or {}))
 
 
-def check_runs(calls):
-    """步骤仅在节点内有序；不同用例、另一分支或防重缓存不能洗掉失败。"""
+def _is_real_write(call):
+    if call.get('tool') not in ('write_file', 'edit_file', 'apply_patch') or not call.get('ok'):
+        return False
+    output = str(call.get('output') or '')
+    return output != '没有变化' and not output.startswith(_CACHED)
+
+
+def check_runs(calls, tree=None):
+    """步骤按共享工作区版本及节点内顺序校验；任意扩展名写入均使旧测试失效。"""
     results = {}
     writes = {}
+    max_write_epoch = int((tree or {}).get('write_epoch') or 0)
     for i, call in enumerate(calls):
         node = call.get('node')
-        output = call.get('output', '')
+        output = str(call.get('output') or '')
         args = call.get('args') or {}
-        if call['tool'] == 'write_file' and call.get('ok') and output != '没有变化' and not output.startswith(_CACHED):
-            path = str(args.get('path', ''))
-            if not path or re.search(r'\.(?:py|js|ts|kt|java|go|rs|cpp|c|cs|sh|html|css|json)$', path, re.I):
-                writes[node] = i
+        if _is_real_write(call):
+            writes[node] = i
+            if isinstance(args.get('_write_epoch'), int) and args['_write_epoch'] > max_write_epoch:
+                max_write_epoch = args['_write_epoch']
         receipt = test_receipt(call['tool'], args)
         if not receipt:
             continue
         key = (node, call['tool'], receipt['_test_receipt'], receipt.get('name', ''))
+        epoch = args.get('_write_epoch') if isinstance(args.get('_write_epoch'), int) else None
         if output.startswith(_CACHED):
-            results.setdefault(key, (i, 'cached'))
+            results.setdefault(key, (i, 'cached', epoch))
         elif call.get('ok'):
-            results[key] = (i, 'pass')
+            results[key] = (i, 'pass', epoch)
         elif re.match(r'^退出码 -?[1-9]\d*(?:\r?\n|$)', output):
-            results[key] = (i, 'fail')
+            results[key] = (i, 'fail', epoch)
         else:
-            results.setdefault(key, (i, 'unknown'))
-    failed = [key for key, (_, value) in results.items() if value == 'fail']
-    stale = any(value == 'cached' or (value == 'pass' and i < writes.get(key[0], -1))
-                for key, (i, value) in results.items())
-    return failed, stale, any(value == 'pass' for _, value in results.values())
+            results.setdefault(key, (i, 'unknown', epoch))
+    failed = [key for key, (_, value, _) in results.items() if value == 'fail']
+    stale = False
+    has_shared_write = any(isinstance((c.get('args') or {}).get('_write_epoch'), int) for c in calls if _is_real_write(c))
+    for key, (i, value, epoch) in results.items():
+        if value == 'cached':
+            stale = True
+            break
+        if value == 'pass':
+            if epoch is not None and (max_write_epoch > epoch):
+                stale = True
+                break
+            if i < writes.get(key[0], -1):
+                stale = True
+                break
+            if not has_shared_write and epoch is None and max_write_epoch == 0:
+                pass
+    return failed, stale, any(value == 'pass' for _, value, _ in results.values())
 
 
 def current_artifacts(rows):
@@ -156,15 +257,55 @@ def current_artifacts(rows):
     return list(latest.values())
 
 
-def _check_versions(tree, graph, writes):
-    """仅在原有授权和真实写回执同时存在时比对，路径、哈希及文件内容不进入报告。"""
+def _resolve_active_writes(tree, graph, calls):
+    """先解析实际规范路径，再按执行顺序应用写入与删除/重命名，得出最终承诺在盘的文件。"""
+    nodes = {n.get('id'): n for n in tree.get('nodes', ())}
+    rooms = {r['id']: r for r in graph.get('rooms', ())}
+    active = {}
+    fallback_keys = {}
+    history_paths = []
+    for call in calls:
+        tool = call.get('tool')
+        if tool not in ('write_file', 'delete_file') or not call.get('ok'):
+            continue
+        args = call.get('args') or {}
+        rel = str(args.get('path') or '')
+        if not rel:
+            continue
+        folder = str(args.get('folder') or '')
+        node = nodes.get(call.get('node'), {})
+        room = rooms.get(node.get('target'))
+        resolved_path = None
+        norm_key = None
+        if room:
+            try:
+                scope = areas.effective(graph, room)
+                if scope['level'] >= 1:
+                    resolved_path = workspace.resolve(scope, rel, folder)
+                    norm_key = workspace.version_key(resolved_path)
+            except (KeyError, OSError, ValueError, RuntimeError):
+                pass
+        if norm_key is None:
+            norm_key = f"raw:{folder.upper() or 'D1'}:{PurePosixPath(rel.replace(chr(92), '/')).as_posix().casefold()}"
+        if tool == 'delete_file':
+            active.pop(norm_key, None)
+            fallback_keys.pop(norm_key, None)
+            continue
+        history_paths.append(rel)
+        active[norm_key] = (resolved_path, call, node)
+        fallback_keys[norm_key] = rel
+    return active, fallback_keys, history_paths
+
+
+def _check_versions(tree, graph, active_writes):
+    """仅在原有授权和真实写回执同时存在时比对最终承诺在盘的路径与最新写入版本。"""
     nodes = {n.get('id'): n for n in tree.get('nodes', ())}
     rooms = {r['id']: r for r in graph.get('rooms', ())}
     expected = {}
-    for call in writes:
-        node = nodes.get(call.get('node'), {})
+    for norm_key, (resolved_path, call, node) in active_writes.items():
+        node = node or nodes.get(call.get('node'), {})
         room = rooms.get(node.get('target'))
-        args = call['args']
+        args = call.get('args') or {}
         if not room or not args.get('path') or (not node.get('file_versions') and 'evidence' not in node):
             continue
         fp = args.get('_receipt') or hashlib.sha256(json.dumps(['write_file', args], sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:20]
@@ -175,16 +316,17 @@ def _check_versions(tree, graph, writes):
             scope = areas.effective(graph, room)
             if scope['level'] < 1:
                 return '当前无权核验文件写入凭证'
-            path = workspace.resolve(scope, args['path'], args.get('folder', ''))
-            key=workspace.version_key(path)
-            if not any(tag+key in node.get('file_versions',{}) for tag in ('','reread:','partial:')):
+            path = resolved_path or workspace.resolve(scope, args['path'], args.get('folder', ''))
+            key = workspace.version_key(path)
+            if not any(tag + key in node.get('file_versions', {}) for tag in ('', 'reread:', 'partial:')):
                 return '文件写入凭证与当前授权目录不符'
-            expected.setdefault(path, {})[node['id']] = sha
+            # 同路径按执行顺序覆盖为最新一版
+            expected[path] = sha
         except (KeyError, OSError, ValueError, RuntimeError):
             return '文件写入凭证暂时无法核验'
     try:
-        for path, versions in expected.items():
-            if files_flow.version(files_flow.snapshot(path)) not in versions.values():
+        for path, sha in expected.items():
+            if files_flow.version(files_flow.snapshot(path)) != sha:
                 return '文件已变化或不存在，原写入凭证失效；请先重读核对，勿覆盖他人修改'
     except (OSError, ValueError):
         return '文件写入凭证暂时无法核验'
@@ -192,8 +334,270 @@ def _check_versions(tree, graph, writes):
 
 
 WRITE_PATH = re.compile(r'''(?:写入|保存(?:为|到)?|新建|创建|生成|修改|修复|修正|\bfix\b)(?:文件)?[ \t]*[「“`"']?([\w./\\-]+\.[a-zA-Z0-9_]+)''', re.I)
+READ_PATH = re.compile(r'''(?:读取|查看|打开|阅读|核对|检查)(?:工作区(?:内的?)?)?(?:文件)?[ \t]*[「“`"']?([\w./\\-]+\.[a-zA-Z0-9_]+)''', re.I)
+_LINE_RANGE = re.compile(r'(?:第\s*(\d+)\s*[-~～至到]\s*(\d+)\s*行|\blines?\s+(\d+)\s*[-–to]+\s*(\d+)\b)', re.I)
+_TEST_FILE_REQ = re.compile(r'''(?:运行|执行|跑(?:一下|通)?|通过|必须通过|测试|\brun\b)[ \t]*[「“`"']?((?:[\w./\\-]+/)?(?:test_[\w-]+|[\w-]+_test|[\w-]+_check)\.py(?:::[A-Za-z0-9_\[\]-]+)?|[\w]+(?:\.[\w]+)*\.test_[\w-]+)''', re.I)
+_JSON_FILE_REQ = re.compile(r'(?:合法|有效|标准|纯)\s*JSON|JSON\s*格式', re.I)
 _LINK = re.compile(r'https?://[^\s)）]+', re.I)
 _ACK = re.compile(r'(?:已(?:经)?|全部)?(?:完成|处理完毕|搞定|翻译完毕|修复完毕|交付|完成翻译|完成调研|完成任务|翻译完成|修复|翻译|整理好)[。！!]*')
+
+
+def _norm_test_target(target):
+    s = str(target or '').replace('\\', '/').strip()
+    if s.startswith('./'):
+        s = s[2:]
+    return s.rstrip('/')
+
+
+def _requested_tests(text):
+    reqs = []
+    seen = set()
+    for match in _TEST_FILE_REQ.finditer(text):
+        raw = match[0]
+        tgt = _norm_test_target(match[1])
+        key = tgt.casefold()
+        if key not in seen:
+            seen.add(key)
+            reqs.append(dict(raw=raw, runner='', target=tgt))
+    for match in TEST_COMMAND.finditer(text):
+        cmd_runner = match[1].split()[0].lower().replace('py.test', 'pytest')
+        tail = (text[match.end():match.end() + 160].splitlines() or [''])[0]
+        m_tgt = re.match(r'[ \t]+([\w./\\:-]+(?:\.py(?:::[A-Za-z0-9_\[\]-]+)?|(?:\.test_[\w-]+)?))', tail)
+        tgt = _norm_test_target(m_tgt[1]) if (m_tgt and not m_tgt[1].startswith('-') and ('.' in m_tgt[1] or '/' in m_tgt[1] or '::' in m_tgt[1])) else ''
+        key = (cmd_runner, tgt.casefold())
+        if key not in seen:
+            seen.add(key)
+            reqs.append(dict(raw=(match[0] + (' ' + tgt if tgt else '')).strip(), runner=cmd_runner, target=tgt))
+    return reqs
+
+
+def _target_covers(actual, wanted):
+    """核对测试目标覆盖关系：目录覆盖子文件，文件覆盖用例，用例不覆盖整文件。"""
+    a = _norm_test_target(actual)
+    w = _norm_test_target(wanted)
+    if not a or not w:
+        return False
+    a_file, a_sep, a_case = a.partition('::')
+    w_file, w_sep, w_case = w.partition('::')
+    a_low = a_file.casefold()
+    w_low = w_file.casefold()
+    # unittest 模块点分名归一化为路径形式
+    if '.' in a_low and not a_low.endswith('.py') and '/' not in a_low:
+        a_low = a_low.replace('.', '/') + '.py'
+    if '.' in w_low and not w_low.endswith('.py') and '/' not in w_low:
+        w_low = w_low.replace('.', '/') + '.py'
+    if a_sep and (not w_sep or a_case != w_case):
+        return False
+    if a_low == w_low:
+        return True
+    # 如果 wanted 仅写了文件名（如 test_bad.py），要求文件名精确相等或作为路径末尾段
+    if '/' not in w_low and a_low.endswith('/' + w_low):
+        return True
+    # 如果 actual 是目录（不含扩展名或结尾无 .py），允许覆盖该目录下的目标
+    if not a_low.endswith('.py') and (w_low.startswith(a_low + '/') or a_low in ('.', 'tests', 'checks')):
+        return True
+    return False
+
+
+def _test_covers(req, call):
+    args = call.get('args') or {}
+    rec = test_receipt(call['tool'], args)
+    if not rec:
+        return False
+    cov = test_coverage(call['tool'], args)
+    runner = cov.get('_test_runner') or rec['_test_receipt'].split(':', 1)[0]
+    req_runner = req.get('runner') or ''
+    if req_runner and req_runner != runner:
+        return False
+    req_target = req.get('target') or ''
+    if not req_target:
+        return True
+    targets = cov.get('_test_targets')
+    if targets is None:
+        return False
+    filtered = bool(cov.get('_test_filtered'))
+    if not targets:
+        return not filtered
+    return any(_target_covers(t, req_target) for t in targets)
+
+
+def _match_path(candidate, wanted):
+    c = str(candidate or '').replace('\\', '/').lstrip('./')
+    w = str(wanted or '').replace('\\', '/').lstrip('./')
+    if not c or not w:
+        return False
+    if c.casefold() == w.casefold():
+        return True
+    try:
+        return PurePosixPath(c.casefold()).match(w.casefold())
+    except ValueError:
+        return False
+
+
+def _ranges_cover(spans, req_start, req_end):
+    if not spans:
+        return False
+    merged = []
+    for s, e in sorted((int(a), int(b)) for a, b in spans if isinstance(a, int) and isinstance(b, int)):
+        if not merged or s > merged[-1][1] + 1:
+            merged.append([s, e])
+        elif e > merged[-1][1]:
+            merged[-1][1] = e
+    return any(s <= req_start and e >= req_end for s, e in merged)
+
+
+def _check_reads(tree, graph, text, calls, succeeded=()):
+    targets = list(dict.fromkeys(READ_PATH.findall(text)))
+    if not targets:
+        if re.search(r'(?:读取|查看|打开)(?:工作区(?:内的?)?)?文件|read_file', text):
+            has_batch_read = 'read_file' in succeeded or 'read_handoff' in succeeded
+            if not has_batch_read and not any(c.get('ok') and c.get('tool') in ('read_file', 'read_handoff', 'read_result') for c in calls):
+                return ['未见要求的文件读取回执']
+        return []
+    nodes = {n.get('id'): n for n in tree.get('nodes', ())}
+    rooms = {r['id']: r for r in graph.get('rooms', ())}
+    read_records = []
+    for call in calls:
+        if not call.get('ok') or call.get('tool') not in ('read_file', 'read_handoff', 'read_result'):
+            continue
+        args = call.get('args') or {}
+        rel = str(args.get('path') or '')
+        if not rel:
+            continue
+        folder = str(args.get('folder') or '')
+        node = nodes.get(call.get('node'), {})
+        room = rooms.get(node.get('target'))
+        resolved = None
+        if room:
+            try:
+                scope = areas.effective(graph, room)
+                if scope['level'] >= 1:
+                    resolved = workspace.resolve(scope, rel, folder)
+            except (KeyError, OSError, ValueError, RuntimeError):
+                pass
+        read_records.append((rel, folder, resolved, args, call))
+    gaps = []
+    # 如果指令同时给出单个行区间，核对对应目标是否被有效覆盖
+    range_match = _LINE_RANGE.search(text)
+    req_span = None
+    if range_match:
+        a = int(range_match[1] or range_match[3])
+        b = int(range_match[2] or range_match[4])
+        req_span = (min(a, b), max(a, b))
+    for target in targets:
+        matched = []
+        for rel, folder, resolved, args, call in read_records:
+            if _match_path(rel, target) or (resolved and _match_path(resolved.as_posix(), target)):
+                matched.append((rel, folder, resolved, args, call))
+        if not matched:
+            gaps.append('缺少指定文件的读取回执：' + target[:120])
+            continue
+        # 若文件在读后未被本任务改写且磁盘可核验，确保读取版本仍与当前在盘版本一致
+        written_same = any(
+            c.get('ok') and c.get('tool') == 'write_file' and _match_path((c.get('args') or {}).get('path', ''), target)
+            for c in calls
+        )
+        valid_version_records = []
+        for rec in matched:
+            _, _, resolved, args, _ = rec
+            ver = args.get('version')
+            if resolved and ver and not written_same:
+                try:
+                    if files_flow.version(files_flow.snapshot(resolved)) != ver:
+                        continue
+                except (OSError, ValueError):
+                    pass
+            valid_version_records.append(rec)
+        if not valid_version_records:
+            gaps.append('读取的文件版本已过期，请重新读取：' + target[:120])
+            continue
+        if req_span and len(targets) == 1:
+            is_complete = any(args.get('complete') is True for _, _, _, args, _ in valid_version_records)
+            if not is_complete:
+                spans = []
+                for _, _, _, args, _ in valid_version_records:
+                    actual_r = args.get('actual_ranges')
+                    if isinstance(actual_r, list):
+                        spans.extend(actual_r)
+                    elif isinstance(args.get('start_line'), int) and isinstance(args.get('end_line'), int):
+                        spans.append([args['start_line'], args['end_line']])
+                if spans and not _ranges_cover(spans, req_span[0], req_span[1]):
+                    gaps.append(f'读取区间未覆盖要求范围（第 {req_span[0]}-{req_span[1]} 行）：{target[:120]}')
+    return gaps
+
+
+def _check_deliverable_content(tree, graph, text, active_writes, artifacts, report):
+    """对明确指定的最终交付文件核验真实内容（如合法 JSON 和必需字段）。"""
+    needs_json = bool(
+        re.search(r'(?:仅|只|严格)(?:以|用)?(?:输出|返回|给出)(?:合法|有效|纯)?\s*JSON\b', text, re.I)
+        or _JSON_FILE_REQ.search(text)
+    )
+    fields = list(dict.fromkeys(re.findall(r'(?:须|要求|需要)(?:包含|保留)(?:字段|标题)?[“「`"]([^”」`"\n]{1,64})[”」`"]', text)))
+    if not needs_json and not fields:
+        return []
+    gaps = []
+    targets = list(WRITE_PATH.findall(text))
+    candidate_paths = []
+    for norm_key, (resolved_path, call, node) in active_writes.items():
+        rel = str((call.get('args') or {}).get('path') or '')
+        if not targets or any(_match_path(rel, t) for t in targets):
+            candidate_paths.append((resolved_path, rel))
+    checked_any = False
+    for resolved_path, rel in candidate_paths:
+        if resolved_path is None:
+            report['evidence_unverified'] = True
+            gaps.append('无法核验交付文件内容：' + rel[:120])
+            continue
+        try:
+            data = resolved_path.read_bytes()
+            if len(data) > 2 * 1024 * 1024:
+                report['evidence_unverified'] = True
+                gaps.append('交付文件超出内容核验上限：' + rel[:120])
+                continue
+            body = data.decode('utf-8-sig')
+        except (OSError, UnicodeDecodeError):
+            report['evidence_unverified'] = True
+            gaps.append('无法读取交付文件以核验格式：' + rel[:120])
+            continue
+        checked_any = True
+        parsed_json = None
+        if needs_json:
+            try:
+                parsed_json = json.loads(body)
+            except (ValueError, RecursionError):
+                report['evidence_failed'] = True
+                gaps.append(f'交付文件 {rel[:120]} 不是合法 JSON')
+        for field in fields:
+            if parsed_json is not None and isinstance(parsed_json, dict):
+                if field not in parsed_json:
+                    report['evidence_failed'] = True
+                    gaps.append(f'交付文件 {rel[:120]} 缺少指定字段：{field}')
+            elif field not in body:
+                report['evidence_failed'] = True
+                gaps.append(f'交付文件 {rel[:120]} 缺少指定内容：{field}')
+    # 无文件写入但存在最新成果正文时同样校验
+    if not checked_any and not candidate_paths and artifacts:
+        for art in artifacts:
+            body = art.get('content')
+            if body is None:
+                continue
+            checked_any = True
+            parsed_json = None
+            if needs_json:
+                try:
+                    parsed_json = json.loads(body)
+                except (ValueError, RecursionError):
+                    report['evidence_failed'] = True
+                    gaps.append(f'成果 {art.get("name", "")[:80]} 不是合法 JSON')
+            for field in fields:
+                if parsed_json is not None and isinstance(parsed_json, dict):
+                    if field not in parsed_json:
+                        report['evidence_failed'] = True
+                        gaps.append(f'成果 {art.get("name", "")[:80]} 缺少指定字段：{field}')
+                elif field not in body:
+                    report['evidence_failed'] = True
+                    gaps.append(f'成果 {art.get("name", "")[:80]} 缺少指定内容：{field}')
+    return gaps
 
 
 def _content_gaps(kind, text, output):
@@ -209,7 +613,7 @@ def _content_gaps(kind, text, output):
         elif re.search(r'(?:注明|附上|列出|标注|给出|提供|标明|包含|带)(?:参考|数据|信息)?(?:来源|出处|文献)', text):
             if not _LINK.search(output) and not re.search(r'来源|出处|参考|《.+》|\[\d+\]|doi:', output, re.I):
                 yield '请标明要求的资料来源或出处'
-    if re.search(r'(?:仅|只|严格)(?:以|用)?(?:输出|返回|给出)(?:合法|有效|纯)?\s*JSON\b', text, re.I):
+    if re.search(r'(?:仅|只|严格)(?:以|用)?(?:输出|返回|给出)(?:合法|有效|纯)?\s*JSON\b', text, re.I) or _JSON_FILE_REQ.search(text):
         try:
             json.loads(output)
         except (ValueError, RecursionError):
@@ -225,7 +629,7 @@ def inspect(tree, graph, text, output, ledger, report, required_ops):
     calls = ledger.get('tool_calls', [])
     artifacts = current_artifacts(ledger.get('artifacts', []))
     succeeded = set(ledger.get('succeeded_tools', ()))
-    failed, stale, passed = check_runs(calls)
+    failed, stale, passed = check_runs(calls, tree=tree)
     if failed:
         tests = '、'.join(name for _, _, _, name in failed if name)
         gaps.append('自检失败，尚无同项成功复测；请仅修复失败项并复测' + ('：' + tests if tests else ''))
@@ -236,13 +640,19 @@ def inspect(tree, graph, text, output, ledger, report, required_ops):
     if passed and not failed and not stale:
         kept.append('自检已通过')
     if 'run_test' in required_ops and 'run_test' in succeeded:
-        # 指定了命令时，其他自检的成功回执不能替代。
-        passed_kinds = {receipt['_test_receipt'].split(':', 1)[0] for c in calls if c.get('ok')
-                        if (receipt := test_receipt(c['tool'], c.get('args') or {}))}
-        for command in TEST_COMMAND.finditer(text):
-            kind = command[1].split()[0].lower().replace('py.test', 'pytest')
-            if kind not in passed_kinds:
-                gaps.append('缺少指定测试命令的成功回执：' + command[0][:100])
+        # 指定了命令、目录、文件或用例时，其他测试的成功回执不能替代。
+        passed_calls = [c for c in calls if c.get('ok') and is_test(c) and not str(c.get('output') or '').startswith(_CACHED)]
+        req_tests = _requested_tests(text)
+        for req_t in req_tests:
+            if not any(_test_covers(req_t, c) for c in passed_calls):
+                gaps.append('缺少指定测试目标的成功回执：' + req_t['raw'][:100])
+        if not req_tests:
+            passed_kinds = {receipt['_test_receipt'].split(':', 1)[0] for c in passed_calls
+                            if (receipt := test_receipt(c['tool'], c.get('args') or {}))}
+            for command in TEST_COMMAND.finditer(text):
+                kind = command[1].split()[0].lower().replace('py.test', 'pytest')
+                if kind not in passed_kinds:
+                    gaps.append('缺少指定测试命令的成功回执：' + command[0][:100])
     # 成果库优先；离线快照无成果行时只认实际审核回执，不把送审请求当作审核结果。
     reviews = {}
     if not artifacts:
@@ -254,44 +664,45 @@ def inspect(tree, graph, text, output, ledger, report, required_ops):
                     continue
                 if isinstance(row, dict) and row.get('id') and row.get('status') in ('已通过', '已驳回'):
                     reviews[str(row['id'])] = row['status']
-    if '已驳回' in reviews.values() or any(a.get('status') == '已驳回' for a in artifacts):
+    if '已驳回' in reviews.values() or any(a.get('review_verdict') == 'reject' or a.get('status') == '已驳回' for a in artifacts):
         gaps.append('当前成果已驳回，请按审核意见仅修订被驳回的成果并复审')
         report['evidence_failed'] = True
         for a in artifacts:
-            if a.get('status')=='已驳回' and a.get('node'):
+            if (a.get('review_verdict') == 'reject' or a.get('status') == '已驳回') and a.get('node'):
                 report.setdefault('failed_nodes', []).append(a['node'])
     if any(a.get('size') == 0 for a in artifacts):
         gaps.append('成果内容为空，请补齐正文')
-    if any(a.get('status') in ('已通过', '已交付') for a in artifacts):
+    def _is_art_approved(a):
+        return a.get('review_verdict') == 'approve' or a.get('status') == '已通过' or (a.get('status') == '已交付' and bool(a.get('reviewer')))
+    if any(_is_art_approved(a) for a in artifacts):
         kept.append('已有审核通过或已交付的成果')
     if 'review_artifact' in required_ops and artifacts and not any(
-            a.get('status') in ('已通过', '已交付', '已驳回') for a in artifacts):
+            _is_art_approved(a) or a.get('review_verdict') == 'reject' or a.get('status') == '已驳回' for a in artifacts):
         gaps.append('当前版本尚无成果审核结论')
 
-    writes = {}
-    for call in calls:
-        if call['tool'] == 'write_file' and call.get('ok'):
-            args = call.get('args') or {}
-            writes[(call.get('node'), args.get('folder', ''), args.get('path', ''))] = call
-    # 只对实际交付目标复核在盘版本，核对/试验过程中的中间写入不是承诺交付的文件。
+    active_writes, fallback_keys, history_paths = _resolve_active_writes(tree, graph, calls)
+    # 只对最终承诺交付的路径复核在盘版本；已合法移动/重命名/删除的临时路径不再要求存在。
     relies_on_write = 'write_file' in required_ops or re.search(r'已(?:经)?(?:实际|成功)?写入|文件已(?:保存|写入|更新)', output)
-    issue = _check_versions(tree, graph, writes.values()) if relies_on_write else ''
+    issue = _check_versions(tree, graph, active_writes) if relies_on_write else ''
     if issue:
         gaps.append(issue)
-    elif writes:
+    elif active_writes or history_paths:
         kept.append('已有文件写入回执')
     for target in WRITE_PATH.findall(text):
         name = target.replace('\\', '/')
-        if writes and not any(p and PurePosixPath(str(p).replace('\\', '/')).match(name) for _, _, p in writes):
+        if (active_writes or history_paths) and not any(_match_path(p, name) for p in fallback_keys.values()):
             gaps.append('缺少指定文件的写入回执：' + target[:120])
     if relies_on_write and not re.search('清空|空文件|留空|置空', text) and any(
-            'content' in (c.get('args') or {}) and not str(c['args']['content']).strip() and '合并' not in c.get('output', '')
-            for c in writes.values()):
+            'content' in (c.get('args') or {}) and not str(c['args']['content']).strip() and '合并' not in str(c.get('output', ''))
+            for c in [*(x[1] for x in active_writes.values()), *(c for c in calls if c.get('tool') == 'write_file' and c.get('ok') and not (c.get('args') or {}).get('path'))]):
         gaps.append('写入文件内容为空，请核对指定交付')
 
-    if re.search(r'(?:读取|查看|打开)(?:工作区(?:内的?)?)?(?:文件|[\w./\\-]+\.[a-zA-Z0-9_]+)|read_file', text):
-        if 'read_file' not in succeeded and 'read_handoff' not in succeeded:
-            gaps.append('未见要求的文件读取回执')
+    gaps.extend(_check_reads(tree, graph, text, calls, succeeded))
+
+    file_content_gaps = _check_deliverable_content(tree, graph, text, active_writes, artifacts, report)
+    if file_content_gaps:
+        gaps.extend(file_content_gaps)
+
     if not output:
         gaps.append('交付为空，请补全实际结果')
     elif not (artifacts or 'write_file' in succeeded):

@@ -159,9 +159,17 @@ def handoff(store, graph, task, source, dest, args, artifact=False):
     return ident
 
 
+class HandoffResult(str):
+    def __new__(cls, text, rel_path='', folder=''):
+        obj = super().__new__(cls, text)
+        obj.rel_path = str(rel_path or '')
+        obj.folder = str(folder or '')
+        return obj
+
+
 def read_handoff(store, graph, task, dest, ident):
     with store.open() as db:
-        row = db.execute('''SELECT h.source_room,h.bundle FROM task_handoffs h JOIN tasks t ON h.task_id=t.id
+        row = db.execute('''SELECT h.source_room,h.bundle,h.rel_path FROM task_handoffs h JOIN tasks t ON h.task_id=t.id
                             WHERE h.id=? AND t.id=? AND t.finished=0 AND h.target_room=?''',(ident,task,dest)).fetchone()
     require(row and relations.allowed(graph,row[0],dest,'send'), '交接包已失效或未授权')
-    return row[1]
+    return HandoffResult(row[1], rel_path=row[2] or '')

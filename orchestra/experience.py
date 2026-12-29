@@ -48,10 +48,11 @@ def project(graph, room):
     return hashlib.sha256(json.dumps(paths).encode()).hexdigest()
 
 
-def observe(n, name, output):
+def observe(n, name, output, *, ok=None):
     if name not in STEPS or str(output).startswith('（幂等防重命中') or output == '用户已核实操作完成，跳过重复执行':
         return
-    if not verifier.successful(name, output):
+    passed = bool(ok) if ok is not None else verifier.successful(name, output)
+    if not passed:
         if name == 'run_test':
             n['test_failed'] = True
         return
@@ -89,6 +90,8 @@ def _bump(db):
 def _learn(db, tree, graph, now):
     report = tree.get('completion_report') or {}
     passed = tree['status'] == '已完成' and report.get('ok') is True
+    if passed and (report.get('evidence_failed') or report.get('evidence_unverified')):
+        return
     if not passed and not (tree['status'] == '部分完成' and report.get('evidence_failed')):
         return
     rooms = board.effective_rooms(graph)

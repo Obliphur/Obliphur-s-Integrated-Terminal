@@ -36,6 +36,7 @@ class Hub:
         self.active_lanes = set()
         self.index = self.read("index", {"default":"主画布"})
         self.timers = self.read("timers", [])
+        self.pending_dispatches = self.read("timer_dispatches", [])
         desk.paused = self.read('paused', False) is True
         self.meeting_cancels = {}
         self.memory_running = set()
@@ -49,6 +50,7 @@ class Hub:
         self.idle_ready = set()
         self.idle_faults = {}
         self.idle_until = {}
+        self.clear_blocked = {}
 
     def active_canvas(self, requested=""):
         req_id = str(requested or "").strip()
@@ -206,6 +208,28 @@ class Hub:
             self.active_lanes.add(lane)
             self.pool.submit(self._run_job, lane, job)
 
+    @staticmethod
+    def _put_finished_state(desk, ident, state, limit=80):
+        # 保持按最新终结顺序裁剪内存缓存；SQLite 持久历史不受影响。
+        desk.states.pop(ident, None)
+        desk.states[ident] = state
+        old = [k for k, v in desk.states.items() if v['finished']]
+        for k in old[:-limit]:
+            desk.states.pop(k, None)
+
+    def _wake_canvas(self, cid=None, room_id=None):
+        if cid is None:
+            self.clear_blocked.clear()
+            self.idle_until.clear()
+        else:
+            if room_id is None:
+                for key in [k for k in self.clear_blocked if k[0] == cid]:
+                    self.clear_blocked.pop(key, None)
+            else:
+                self.clear_blocked.pop((cid, room_id), None)
+            self.idle_until.pop(cid, None)
+        self.wake_idle.set()
+
     def _run_job(self, lane, job):
         desk = job.desk
         try:
@@ -214,16 +238,12 @@ class Hub:
             with self.lock:
                 if self.jobs.get(job.id) is job:
                     if job.id in desk.states:
-                        desk.states[job.id] = job.state
+                        self._put_finished_state(desk, job.id, job.state)
                     del self.jobs[job.id]
                 self.active_lanes.discard(lane)
-                old = [k for k, v in desk.states.items() if v['finished']]
-                for k in old[:-80]:
-                    del desk.states[k]
                 if not self.stop.is_set():
                     self._dispatch_jobs()
-                    self.idle_until.pop(desk.canvas_id, None)
-                    self.wake_idle.set()
+                    self._wake_canvas(desk.canvas_id)
 
     def control(self, desk, req):
         ident,op=req['id'],req['op']
@@ -270,9 +290,10 @@ class Hub:
             from . import tool_dispatch
             for c in t['nodes']:
                 c.pop('budget_reply', None)
+                c.pop('pending_wait', None)
                 if c.get('tool_queue') and t.get('effect_node')!=c['id']:
                     tool_dispatch.abandon(c,'已取消，后续操作不再执行。')
-                if c['state'] not in ('已完成','已接收'):
+                if c['state'] not in ('已完成','已接收','已改派','已接管'):
                     c['state']='已取消'
             t.update(status='已取消',finished=True,approval=None,question='',files=[])
             t.pop('resume_at', None)
@@ -280,9 +301,8 @@ class Hub:
             if job:
                 self.waiting_jobs[:] = [pair for pair in self.waiting_jobs if pair[1] is not job]
                 self.jobs.pop(ident, None)
-            desk.states[ident]=tasks.public(t)
-            self.idle_until.pop(desk.canvas_id, None)
-            self.wake_idle.set()
+            self._put_finished_state(desk, ident, tasks.public(t))
+            self._wake_canvas(desk.canvas_id)
             return {}
         if op=='respond':
             require(req.get('rev')==t['rev'],'答复版本失效，请刷新')
@@ -319,6 +339,7 @@ class Hub:
                     require(tool_recovery.verify(scope,n['pending'])!='confirmed',
                             '当前文件已符合目标，不能直接重复写入。请核对后选择已生效。')
                 t.pop('effect')
+                t.pop('effect_detail',None)
                 if not req.get('applied'):
                     t.pop('effect_node',None)
                     t.pop('effect_fp',None)
@@ -333,17 +354,62 @@ class Hub:
                 n.pop('budget_reply',None)
                 n.pop('return_result',None)
                 t.pop('business_decisions',None)
-            # 兼容旧版本把受阻子任务留在等待列表中的快照。保留成功分支和已落账步骤。
-            batch=set(n.get('waiting_batch',[]))
-            for child in t['nodes']:
-                if child['id'] not in batch or child['state'] not in ('受阻','失败','已中断'):
+            # 沿 waiting_batch 和串行 parent 恢复真正中断的叶节点，保留已完成兄弟分支。
+            by_id = {item['id']: item for item in t['nodes']}
+            children_of = {}
+            for item in t['nodes']:
+                if item.get('parent'):
+                    children_of.setdefault(item['parent'], []).append(item['id'])
+            queue = list(n.get('waiting_batch', []))
+            # 若当前节点本身处于嵌套串行/并行分支中，也检查其后代。
+            if n['state'] in ('受阻', '失败', '已中断', '等待子任务', '等待并行子任务'):
+                queue.extend(children_of.get(n['id'], []))
+            visited = set()
+            while queue:
+                cid = queue.pop(0)
+                if cid in visited or cid not in by_id:
                     continue
-                batch.update(child.get('waiting_batch',[]))
-                child.update(state='待处理',output='')
-                for field in ('blocked','error','finished_at','recent_turns','pending_wait','planning_only','write_conflicts','self_correct'):
-                    child.pop(field,None)
-                if req.get('rebuild'):
-                    child.update(rebuild=True,images_sent=False)
+                visited.add(cid)
+                child = by_id[cid]
+                if child.get('state') in ('已完成', '已接收', '已取消', '已改派', '已接管'):
+                    continue
+                queue.extend(child.get('waiting_batch', []))
+                queue.extend(children_of.get(cid, []))
+                if child['state'] in ('受阻', '失败', '已中断'):
+                    child.update(state='待处理', output='')
+                    for field in ('blocked','error','finished_at','recent_turns','pending_wait','planning_only','write_conflicts','self_correct'):
+                        child.pop(field, None)
+                    if req.get('rebuild'):
+                        child.update(rebuild=True, images_sent=False)
+            # 若当前节点在某个并行/串行父分支内且已中断，让运行回到最近的等待批节点统一推进。
+            if n.get('parent') and any(p.get('waiting_batch') and p.get('state') in ('等待并行子任务', '等待子任务')
+                                       for p in t['nodes']):
+                anc = by_id.get(n['parent'])
+                batch_root = None
+                while anc is not None:
+                    if anc.get('waiting_batch') and not anc.get('parent'):
+                        batch_root = anc
+                        break
+                    if anc.get('waiting_batch'):
+                        batch_root = anc
+                    anc = by_id.get(anc.get('parent'))
+                if batch_root is not None:
+                    if n['state'] in ('受阻', '失败', '已中断'):
+                        n.update(state='待处理', output='')
+                        for field in ('blocked','error','finished_at','recent_turns','pending_wait','planning_only','write_conflicts','self_correct'):
+                            n.pop(field, None)
+                    # 把嵌套等待路径上的父节点保持在等待态，由 run_batch/drive_branch 逐级恢复到叶节点。
+                    cur_up = by_id.get(n.get('parent'))
+                    while cur_up is not None:
+                        if cur_up.get('waiting_batch'):
+                            cur_up['state'] = '等待并行子任务'
+                        elif cur_up['state'] in ('失败', '已中断', '受阻'):
+                            cur_up['state'] = '等待子任务'
+                        if cur_up['id'] == batch_root['id']:
+                            break
+                        cur_up = by_id.get(cur_up.get('parent'))
+                    t['current'] = batch_root['id']
+                    n = batch_root
             if req.get('backup'):
                 require(not n.get('pending'),'请先处理未完成的工具操作')
                 room=next(r for r in board.load(desk.folder)['rooms'] if r['id']==n['target'])
@@ -839,10 +905,7 @@ class Hub:
                 with desk.tasks.open() as db:
                     require(db.execute('DELETE FROM task_archive WHERE id=?',(ident,)).rowcount, '归档记录已变更')
                     db.execute('UPDATE tasks SET updated=? WHERE id=?',(time.time(),ident))
-                desk.states[ident] = tasks.public(desk.tasks.load(ident))
-                finished=[k for k,v in desk.states.items() if v['finished']]
-                for old in finished[:-80]:
-                    desk.states.pop(old,None)
+                self._put_finished_state(desk, ident, tasks.public(desk.tasks.load(ident)))
                 return {}
             if op == 'archive_tasks':
                 before = min(float(req['before']),time.time())
@@ -865,7 +928,7 @@ class Hub:
                         if op=='discard_failed':
                             if state['status'] not in ('失败','已中断') or state.get('uncertain'):
                                 continue
-                        elif not tasks.can_cancel_active(state) or (job and (job.cancel.is_set() or job.t['rev']!=rev)):
+                        elif not tasks.can_cancel_active(state) or (job and (job.cancel.is_set() or job.finished or job.t['finished'] or job.t['rev']!=rev or job.t['status'] not in ('执行中','排队中'))):
                             continue
                         self.control(desk,dict(op='cancel',id=ident,rev=rev))
                         changed.append(ident)
@@ -901,8 +964,8 @@ class Hub:
                     d.paused = paused
                 if not paused:
                     self._dispatch_jobs()
-                    self.idle_until.clear()
-                    self.wake_idle.set()
+                    scheduler.wake()
+                    self._wake_canvas()
                 return {}
             if op in ('cancel','approve','respond','retry','resume_budget'):
                 return self.control(desk,req)
@@ -918,7 +981,8 @@ class Hub:
                     desk.states[ident]=tasks.public(t)
                 return {}
             if op=='task_detail':
-                detail = desk.tasks.details(req['id'])
+                g = board.load(desk.folder)
+                detail = desk.tasks.details(req['id'], graph=g)
                 live = self._job_state(desk, req['id'])
                 if live and live.get('status')=='已暂停' and not detail['state']['done']:
                     detail['state']['status']='已暂停'
@@ -1381,6 +1445,62 @@ class Hub:
         self.store('timers', timers)
         self.timers = timers
 
+    def _save_pending_dispatches(self, entries):
+        self.store('timer_dispatches', entries)
+        self.pending_dispatches = entries
+
+    def _remove_pending_dispatch(self, trigger_id):
+        if any(item.get('trigger_id') == trigger_id for item in self.pending_dispatches):
+            self._save_pending_dispatches([item for item in self.pending_dispatches if item.get('trigger_id') != trigger_id])
+
+    def _dispatch_pending_timer(self, entry):
+        trigger_id = entry['trigger_id']
+        desk = self.desk(entry['canvas'])
+        existing = desk.tasks.dispatched_task(trigger_id)
+        if existing:
+            self._remove_pending_dispatch(trigger_id)
+            return existing
+        if self.main.paused or desk.paused:
+            return None
+        graph = board.load(desk.folder)
+        scope = self.schedule_scope(desk, graph, entry['target'])
+        if entry.get('scope') and entry.get('scope') != scope:
+            require(entry.get('scope') == self.schedule_scope(desk, graph, entry['target'], legacy=True),
+                    '接收配置已变更，请重新创建计划')
+        if any(r.get('paused') and r['id'] == entry['target'] for r in graph['rooms']):
+            return None
+        try:
+            res = self.start(desk, dict(
+                source='main', target=entry['target'], message=entry['message'],
+                scheduled=True, revision=graph['revision'],
+                trigger_id=trigger_id, timer_id=entry.get('timer_id', ''),
+            ))
+        except tasks.DuplicateTrigger as dup:
+            self._remove_pending_dispatch(trigger_id)
+            return dup.task_id
+        self._remove_pending_dispatch(trigger_id)
+        return res.get('id')
+
+    def _reconcile_timer_dispatches(self):
+        for entry in list(self.pending_dispatches):
+            try:
+                if entry.get('once') and entry.get('timer_id'):
+                    remaining = [item for item in self.timers if item.get('id') != entry['timer_id']]
+                    if len(remaining) != len(self.timers):
+                        self._save_timers(remaining)
+                self._dispatch_pending_timer(entry)
+            except Exception as exc:
+                entry['error'] = str(exc)[:300]
+                if '已变更' in entry['error'] or '不存在' in entry['error']:
+                    self._remove_pending_dispatch(entry['trigger_id'])
+                    if entry.get('timer_id'):
+                        timer = next((t for t in self.timers if t.get('id') == entry['timer_id']), None)
+                        if timer:
+                            timer['error'] = entry['error']
+                            self.store('timers', self.timers)
+                else:
+                    logging.getLogger(__name__).warning('定时派发对账待重试：%s', type(exc).__name__)
+
     @staticmethod
     def timer_args(req):
         raw, message, once = req.get('minutes'), req.get('message'), req.get('once', False)
@@ -1422,6 +1542,7 @@ class Hub:
         with self.lock:
             if self.main.paused:
                 return
+            self._guard('timer', 'reconcile', self._reconcile_timer_dispatches)
             for i, timer in enumerate(list(self.timers)):
                 self._guard('timer', i, self._tick_timer, timer)
             for cid in list(self.index):
@@ -1461,15 +1582,22 @@ class Hub:
             clears = db.execute("SELECT room,run_at FROM clear_jobs WHERE pending=''").fetchall()
         if memory is not None:
             due.append(memory)
-        # 长期受阻不能让已到期的旧清理不断唤醒画布。完工、取消时主动唤醒。
-        due.extend(at for rid, at in clears if at > now or not self._context_in_use(desk, rid))
+        # 长期受阻不能让已到期的旧清理不断唤醒画布。完工、取消、状态变化时主动唤醒。
+        cid = getattr(desk, 'canvas_id', '')
+        due.extend(at for rid, at in clears if at > now or (
+            (cid, rid) not in self.clear_blocked and not self._context_in_use(desk, rid)
+            and (cid, rid) not in self.memory_running))
         return max(now + 1, min(due))
 
     def _tick_timer(self, s):
         if s.get('error') or s['next'] > time.time() or self.main.paused:
             return
+        if s.get('once') and any(item.get('timer_id') == s.get('id') for item in self.pending_dispatches):
+            return
         desk = self.desk(s['canvas'])
         graph = board.load(desk.folder)  # 配置文件暂时不可读时保留未执行的定时任务。
+        entry = None
+        committed = False
         try:
             scope = self.schedule_scope(desk, graph, s['target'])
             if s.get('scope') != scope:
@@ -1478,17 +1606,37 @@ class Hub:
                 s['scope'] = scope
             if any(r.get("paused") and r["id"]==s["target"] for r in graph["rooms"]):
                 return
+            trigger_id = f"{s.get('id', 'timer')}:{s['next']:.6f}:{secrets.token_hex(6)}"
+            entry = dict(
+                trigger_id=trigger_id,
+                timer_id=s.get('id', ''),
+                canvas=s['canvas'],
+                target=s['target'],
+                message=s['message'],
+                once=bool(s.get('once')),
+                scope=scope,
+                created=time.time(),
+            )
+            # 先持久化待派发记录，再更新或删除计划，最后按 trigger_id 幂等建任务。
+            self._save_pending_dispatches([*self.pending_dispatches, entry])
             if s.get('once'):
                 self._save_timers([item for item in self.timers if item is not s])
             else:
                 s["next"]=time.time()+60*s["minutes"]
                 self.store("timers",self.timers)
-            self.start(desk,dict(s,source="main",scheduled=True,revision=graph["revision"]))
+            committed = True
+            self._dispatch_pending_timer(entry)
         except Exception as exc:
-            s["error"]=str(exc)
-            if s not in self.timers:
-                self.timers.append(s)
-            self.store("timers",self.timers)
+            if not committed:
+                if entry is not None:
+                    self._remove_pending_dispatch(entry['trigger_id'])
+                s["error"]=str(exc)
+                if s not in self.timers:
+                    self.timers.append(s)
+                self.store("timers",self.timers)
+            else:
+                # 计划已删除/推进，保留 pending_dispatches 供重启对账幂等补派。
+                logging.getLogger(__name__).warning('定时任务已进入待派发队列，等待对账重试：%s', type(exc).__name__)
 
     @staticmethod
     def _network_ready(desk):
@@ -1556,8 +1704,7 @@ class Hub:
         finally:
             with self.lock:
                 self.memory_running.discard((cid, room_id))
-                self.idle_until.pop(cid, None)
-                self.wake_idle.set()
+                self._wake_canvas(cid, room_id)
 
     @staticmethod
     def _idle_settings(graph):
@@ -1568,6 +1715,8 @@ class Hub:
 
     def _refresh_idle(self, cid, desk, graph):
         self.idle_ready.discard(cid)
+        for k in [key for key in self.clear_blocked if key[0] == cid]:
+            self.clear_blocked.pop(k, None)
         self.idle_until.pop(cid, None)
         memories.reconcile(desk, graph)
         idle_context.rescan(desk)
@@ -1590,22 +1739,48 @@ class Hub:
             due = db.execute("SELECT room,task FROM clear_jobs WHERE pending='' AND run_at<=?", (time.time(),)).fetchall()
             if not due:
                 return
-            rooms = board.effective_rooms(board.load(desk.folder), desk)
+            epoch = getattr(desk, 'history_epoch', 0)
+            candidates = []
             for rid, task in due:
+                blocked = self.clear_blocked.get((cid, rid))
+                if blocked and blocked[1] == epoch:
+                    # 已知受阻且会话状态未变化时不再重复扫描目录；状态变更时由 _wake_canvas 唤醒。
+                    if blocked[0] in ('paused', 'pending'):
+                        continue
+                    if blocked[0] == 'memory' and (cid, rid) in self.memory_running:
+                        continue
+                    if blocked[0] == 'busy' and self._context_in_use(desk, rid):
+                        continue
+                candidates.append((rid, task))
+            if not candidates:
+                return
+            rooms = board.effective_rooms(board.load(desk.folder), desk)
+            for rid, task in candidates:
                 room = rooms.get(rid, {})
                 if not room.get('auto_clear') or room.get('portal') or rid == 'main':
+                    self.clear_blocked.pop((cid, rid), None)
                     db.execute('DELETE FROM clear_jobs WHERE room=?', (rid,))
                     continue
-                if room.get('paused') or (cid, rid) in self.memory_running or self._context_in_use(desk, rid):
+                if room.get('paused'):
+                    self.clear_blocked[(cid, rid)] = ('paused', epoch)
+                    continue
+                if (cid, rid) in self.memory_running:
+                    self.clear_blocked[(cid, rid)] = ('memory', epoch)
+                    continue
+                if self._context_in_use(desk, rid):
+                    self.clear_blocked[(cid, rid)] = ('busy', epoch)
                     continue
                 try:
                     info = self._clear_sessions(desk, cid, {'op': 'auto_clear'}, room_id=rid)
                 except OSError:
                     continue  # 删除失败时保留排程，稍后重试。
-                if info is not None:
-                    db.execute('DELETE FROM clear_jobs WHERE room=?', (rid,))
-                    memories._add_timeline(db, task, rid, 'system', 'auto_clear',
-                                           f"已自动清空 {info['sessions']} 个会话的上下文与聊天记录", rid, time.time())
+                if info is None:
+                    self.clear_blocked[(cid, rid)] = ('pending', epoch)
+                    continue
+                self.clear_blocked.pop((cid, rid), None)
+                db.execute('DELETE FROM clear_jobs WHERE room=?', (rid,))
+                memories._add_timeline(db, task, rid, 'system', 'auto_clear',
+                                       f"已自动清空 {info['sessions']} 个会话的上下文与聊天记录", rid, time.time())
 
     def loop(self):
         while not self.stop.is_set():

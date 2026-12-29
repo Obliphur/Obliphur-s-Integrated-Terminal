@@ -50,10 +50,22 @@ def _step(name, args, output):
     params = {k: v for k, v in args.items() if k not in _NOISE and v not in (None, '')}
     kind = 'other'
     first = last = 0
-    if name in ('read_file', 'list_files', 'read_artifact', 'read_handoff'):
+    if name in ('read_file', 'list_files', 'read_artifact', 'read_handoff', 'read_result'):
         kind = 'read'
         if name in ('read_file', 'list_files'):
             params = {'folder': _path(args.get('folder')), 'path': _path(args.get('path'))}
+        if name == 'read_result':
+            params = {'id': str(args.get('id') or '')}
+            # 优先从输出头解析实际覆盖字符区间，回退到请求参数 offset/limit。
+            m = re.search(r'字符\s*(\d+):(\d+)/(\d+)', str(output or ''))
+            if m:
+                start, end = int(m[1]), int(m[2])
+            else:
+                off = args.get('offset', 0)
+                lim = args.get('limit', 6000)
+                start = off if type(off) is int and off >= 0 else 0
+                end = start + (lim if type(lim) is int and lim > 0 else 6000)
+            first, last = start + 1, max(start + 1, end)
         if name == 'read_file':
             params['encoding'] = args.get('encoding') or 'utf-8'
             ranges = args.get('ranges') or []
@@ -63,6 +75,8 @@ def _step(name, args, output):
                 params['ranges'] = ranges
             elif 'start_line' in args or 'end_line' in args or 'head' in args:
                 first, last = args.get('start_line', 1), args.get('end_line', args.get('head', 0))
+            elif getattr(output, 'ranges', None) and len(output.ranges) == 1 and len(output.ranges[0]) == 2:
+                first, last = output.ranges[0]
             if 'tail' in args:
                 params['tail'] = args['tail']
             if type(first) is not int or type(last) is not int:

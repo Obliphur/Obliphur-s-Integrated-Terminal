@@ -10,6 +10,7 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -362,8 +363,14 @@ def _project(room, cwd, args, begin, cancel, progress):
         if not cli or not cli.is_file():
             raise ProgramNotStarted('未找到 Node 同目录下的 npm-cli.js')
         cmd = [node, str(cli), *cmd[1:]]
-    code, streams = _capture(cmd, cwd, begin, cancel=cancel, progress=progress,
-                             env=dict(os.environ, PYTHONUTF8='1', PYTHONUNBUFFERED='1'))
+    env = dict(os.environ, PYTHONUTF8='1', PYTHONUNBUFFERED='1')
+    # 独立临时字节码缓存避免 Python 同秒等长改动命中旧 .pyc，不清理用户工作区缓存。
+    if kind in ('run', 'syntax'):
+        with tempfile.TemporaryDirectory(prefix='oit_pycache_') as cache_dir:
+            env['PYTHONPYCACHEPREFIX'] = cache_dir
+            code, streams = _capture(cmd, cwd, begin, cancel=cancel, progress=progress, env=env)
+    else:
+        code, streams = _capture(cmd, cwd, begin, cancel=cancel, progress=progress, env=env)
     note = '命令：' + json.dumps(cmd, ensure_ascii=False) + '\n'
     stats = {}
     if kind == 'run':

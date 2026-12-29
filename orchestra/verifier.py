@@ -119,8 +119,17 @@ def enrich_requirements(reqs, data, names):
 
 
 def successful(tool, output):
+    # 结构化工具返回对象（ReadResult/Reused/WriteResult/edit_tools.Result）不从文件正文推断成败。
+    if hasattr(output, 'version') and hasattr(output, 'total_lines'):
+        return True
+    if hasattr(output, 'after_sha'):
+        return True
+    if hasattr(output, 'changes') and isinstance(getattr(output, 'changes'), list):
+        return True
+    if hasattr(output, 'rel_path') and tool == 'read_handoff':
+        return True
     text = str(output).removeprefix("（幂等防重命中，已跳过重复执行）")
-    if tool in ('git', 'project_test'):
+    if tool in ('git', 'project_test', 'run_test', 'run_program'):
         meta = getattr(output, 'metadata', {})
         code = meta.get('returncode', meta.get('exit_code'))
         if type(code) is int:
@@ -284,21 +293,199 @@ def _available_downstream(graph, source_id):
     return out
 
 
-def verify_completion(tree, root_node, candidate_output, ledger, graph, *, llm_check=None):
-    """完工前完整性校验，区分 已完成 / 部分完成 与可自动补办情形。"""
+def _revoke_clause_ops(clause):
+    """从显式撤销/取消分句中识别被撤销的操作与格式约束。"""
+    revoked = set()
+    for op, pat in _OP_PATTERNS:
+        if pat.search(clause):
+            revoked.add(op)
+    if re.search(r'(?:测试|自检|单测|单元测试|pytest|unittest)', clause, re.I):
+        revoked.add('run_test')
+    revoked_json = bool(re.search(r'\bjson\b', clause, re.I))
+    revoked_indep = bool(re.search(r'独立(?:复核|审核|审查|评审|验收|复审)|交叉复核|independent review', clause, re.I))
+    revoked_fields = set(re.findall(r'(?:包含|保留)(?:字段|标题)?[“「`"]([^”」`"\n]{1,64})[”」`"]', clause))
+    return revoked, revoked_json, revoked_indep, revoked_fields
+
+
+_REVOKE_HINT = re.compile(
+    r'(?:取消|撤销|不用(?:再)?|无需(?:再)?|不需要(?:再)?|不必(?:再)?|不再(?:需要|要求)?|移除|去掉|省略|跳过|免去|不要(?:再)?|禁止|不得|改为(?:普通文本|自然语言|纯文本|非\s*JSON))',
+    re.I,
+)
+_JSON_REQ = re.compile(r'(?:仅|只|严格)(?:以|用)?(?:输出|返回|给出)(?:合法|有效|纯)?\s*JSON\b|(?:合法|有效|标准|纯)\s*JSON|JSON\s*格式', re.I)
+_PLAIN_REQ = re.compile(r'(?:仅|只|严格)(?:以|用)?(?:输出|返回|给出)(?:普通|纯)?文本|自然语言(?:格式|输出|回复)?', re.I)
+
+
+def effective_requirements(tree, root_node, connected_names=()):
+    """按时间顺序合并原指令、验收标准与补充指示，得出带版本的有效要求。明确撤销优先，冲突时标记 conflict。"""
+    import hashlib
     message = str(root_node.get('message') or '')
     criterion = str(tree.get('criterion') or '')
-    reqs = tree.get('requirements') or extract_requirements(message, criterion)
-    text, _ = _action_text(_instructions(message) + '\n' + criterion)
-    # 旧快照可能缓存了遗漏文件或命令的规则结果；合并硬约束，不覆盖指定员工或模型补充项。
-    if tree.get('requirements'):
-        ops = list(reqs.get('required_ops') or ())
-        ops.extend(op for op, pat in _OP_PATTERNS if op not in ops and pat.search(text))
-        reqs = dict(reqs, required_ops=ops)
+    instructions = [
+        item for item in (root_node.get('instructions') or ())
+        if isinstance(item, dict) and item.get('source', 'main') == 'main' and str(item.get('message') or '').strip()
+    ]
+    base_text, base_excluded = _action_text(_instructions(message) + '\n' + criterion)
+    base_reqs = tree.get('requirements')
+    if isinstance(base_reqs, dict) and base_reqs.get('source'):
+        req_ops = list(base_reqs.get('required_ops') or ())
+        req_ops.extend(op for op, pat in _OP_PATTERNS if op not in req_ops and pat.search(base_text))
+        reqs = dict(base_reqs, required_ops=req_ops)
+    else:
+        reqs = extract_requirements(message, criterion, connected_names)
+
+    effective_ops = list(reqs.get('required_ops') or ())
+    revoked_ops = set()
+    revoked_json = False
+    require_json = bool(_JSON_REQ.search(base_text))
+    require_plain = bool(_PLAIN_REQ.search(base_text))
+    revoked_indep = False
+    require_indep = bool(acceptance._INDEPENDENT.search(base_text) or tree.get('independent_review') is True)
+    revoked_fields = set()
+    extra_lines = []
+    conflict = False
+    conflict_reason = ''
+
+    # 同一原始文本内无显式改口词却自相矛盾
+    if require_json and require_plain and not _REVOKE_HINT.search(base_text):
+        conflict = True
+        conflict_reason = '要求同时包含纯 JSON 与纯文本格式冲突'
+
+    for item in instructions:
+        raw_ins = str(item.get('message') or '').strip()
+        parts = [p.strip() for p in re.split(r'[，,。；;！!?？\n]|但是|而是|但要', raw_ins) if p.strip()]
+        for part in parts:
+            if _REVOKE_HINT.search(part):
+                r_ops, r_json, r_indep, r_fields = _revoke_clause_ops(part)
+                if r_ops:
+                    revoked_ops.update(r_ops)
+                    effective_ops = [op for op in effective_ops if op not in r_ops]
+                    if 'run_test' in r_ops:
+                        extra_lines = [
+                            l for l in extra_lines
+                            if not re.search(r'(?:测试|自检|单测|单元测试|pytest|unittest|run_test)', l, re.I)
+                        ]
+                if r_json:
+                    revoked_json = True
+                    require_json = False
+                    extra_lines = [l for l in extra_lines if not _JSON_REQ.search(l)]
+                if r_indep:
+                    revoked_indep = True
+                    require_indep = False
+                    extra_lines = [l for l in extra_lines if not acceptance._INDEPENDENT.search(l)]
+                if r_fields:
+                    revoked_fields.update(r_fields)
+                    extra_lines = [
+                        l for l in extra_lines
+                        if not any(rf in l for rf in r_fields)
+                    ]
+            else:
+                for op, pat in _OP_PATTERNS:
+                    if pat.search(part):
+                        revoked_ops.discard(op)
+                        if op not in effective_ops:
+                            effective_ops.append(op)
+                if _JSON_REQ.search(part):
+                    revoked_json = False
+                    require_json = True
+                    require_plain = False
+                elif _PLAIN_REQ.search(part):
+                    if require_json and not revoked_json:
+                        # 未显式撤销 JSON 却又要求纯文本 -> 视为冲突
+                        conflict = True
+                        conflict_reason = '最新指示要求纯文本，但此前要求合法 JSON 且未明确撤销'
+                    else:
+                        require_plain = True
+                if acceptance._INDEPENDENT.search(part):
+                    revoked_indep = False
+                    require_indep = True
+                for f in re.findall(r'(?:须|要求|需要)(?:包含|保留)(?:字段|标题)?[“「`"]([^”」`"\n]{1,64})[”」`"]', part):
+                    revoked_fields.discard(f)
+                extra_lines.append(part)
+
+    # 从原始文本中剔除已被后续插话明确撤销的约束（测试/JSON/字段/独立复核）
+    kept_base_lines = []
+    for line in base_text.splitlines():
+        l = line
+        if 'run_test' in revoked_ops:
+            l = re.sub(r'(?:(?:运行|执行|跑(?:一下|通)?|必须通过|必须|并)[ \t]*(?:单元测试|测试|自检)|run_test|\brun (?:the )?tests?\b)|' + acceptance.TEST_COMMAND.pattern, '', l, flags=re.I)
+            l = re.sub(r'(?:运行|执行|跑(?:一下|通)?|通过|必须通过|测试|\brun\b)[ \t]*[「“`"\']?(?:[\w./\\-]+/)?(?:test_[\w-]+|[\w-]+_test|[\w-]+_check)\.py(?:::[A-Za-z0-9_\[\]-]+)?', '', l, flags=re.I)
+        if revoked_json:
+            l = re.sub(r'(?:仅|只|严格)(?:以|用)?(?:输出|返回|给出)(?:合法|有效|纯)?\s*JSON\b|(?:合法|有效|标准|纯)\s*JSON|JSON\s*格式', '', l, flags=re.I)
+        if revoked_indep:
+            l = acceptance._INDEPENDENT.sub('', l)
+        for rf in revoked_fields:
+            l = re.sub(r'(?:须|要求|需要)(?:包含|保留)(?:字段|标题)?[“「`"]' + re.escape(rf) + r'[”」`"]', '', l)
+        if l.strip():
+            kept_base_lines.append(l.strip())
+
+    # 拼出有效验收文本（保留未撤销的基础要求 + 后续正向补充要求）
+    combined_parts = list(kept_base_lines) + extra_lines
+    if require_json and not revoked_json and not any(_JSON_REQ.search(s) for s in combined_parts):
+        combined_parts.append('要求输出合法 JSON')
+    effective_text = '\n'.join(combined_parts)
+    version_src = json.dumps(
+        dict(m=message, c=criterion, s=[i.get('id') or i.get('message') for i in instructions]),
+        ensure_ascii=False, sort_keys=True,
+    )
+    version = f"v{len(instructions)}:{hashlib.sha256(version_src.encode()).hexdigest()[:8]}"
+    supplements = [str(i.get('message') or '').strip() for i in instructions]
+    updated_reqs = dict(
+        reqs,
+        version=version,
+        required_ops=effective_ops,
+        revoked_ops=sorted(revoked_ops),
+        revoked_json=revoked_json,
+        revoked_fields=sorted(revoked_fields),
+        revoked_independent=revoked_indep,
+        supplements=supplements,
+        conflict=conflict,
+        conflict_reason=conflict_reason,
+    )
+    return dict(
+        reqs=updated_reqs,
+        text=effective_text,
+        version=version,
+        revoked_ops=sorted(revoked_ops),
+        revoked_json=revoked_json,
+        revoked_fields=sorted(revoked_fields),
+        revoked_independent=revoked_indep,
+        require_independent=require_indep,
+        supplements=supplements,
+        conflict=conflict,
+        conflict_reason=conflict_reason,
+    )
+
+
+def sync_requirements(tree, root_node, graph=None):
+    names = []
+    if graph:
+        tgt = root_node.get('target', '')
+        linked = {other for edge in graph.get('edges', []) if tgt in edge for other in edge if other not in ('main', tgt)}
+        names = [r['name'] for r in graph.get('rooms', []) if r['id'] in linked]
+    eff = effective_requirements(tree, root_node, names)
+    tree['requirements'] = eff['reqs']
+    return eff
+
+
+def verify_completion(tree, root_node, candidate_output, ledger, graph, *, llm_check=None):
+    """完工前完整性校验，区分 已完成 / 部分完成 与可自动补办情形。"""
+    tgt = root_node.get('target', '')
+    linked = {other for edge in (graph or {}).get('edges', []) if tgt in edge for other in edge if other not in ('main', tgt)}
+    names = [r['name'] for r in (graph or {}).get('rooms', []) if r['id'] in linked]
+    eff = effective_requirements(tree, root_node, names)
+    reqs = eff['reqs']
+    text = eff['text']
     report, independent = acceptance.classify(text, reqs, tree, ledger)
+    if eff['revoked_independent']:
+        independent = False
+    elif eff['require_independent']:
+        independent = True
     gaps = []
     missing_items = []
     completed_items = []
+    if eff['conflict']:
+        gaps.append('要求存在冲突，请主管明确最终要求：' + eff['conflict_reason'])
+        missing_items.append('要求存在冲突：' + eff['conflict_reason'])
 
     for stage in (tree.get('work_plan') or {}).get('stages', []):
         if stage['status'] != '已完成':
@@ -388,7 +575,7 @@ def verify_completion(tree, root_node, candidate_output, ledger, graph, *, llm_c
             has_room_capacity = False
 
     can_repair = (
-        not unavailable and attempts < MAX_VERIFY_REPAIRS
+        not unavailable and not eff['conflict'] and attempts < MAX_VERIFY_REPAIRS
         and root_node.get("provider") != "demo"
         and has_room_capacity and not root_node.get('coordinator')
     )

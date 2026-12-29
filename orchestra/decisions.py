@@ -74,7 +74,7 @@ def _consult(job,parent,node,req):
     detail=detail.strip()[:2000]
     if action not in LABEL or (not detail and action not in ('approve','takeover','escalate','user')):
         return 'escalate','未收到明确的主管决定'
-    if action=='answer_all' and (req['kind'] not in ('ask_user','confirm') or node.get('batch')!=parent['id']):
+    if action=='answer_all' and (req['kind'] not in ('ask_user','confirm') or node.get('batch')!=parent['id'] or not node.get('batch_id')):
         action='answer'
     if req['kind']=='request_access' and action not in ('revise','deny','escalate','user'):
         return 'escalate','需要用户核实权限，当前授权保持不变'
@@ -104,9 +104,10 @@ def resolve(job,node):
                     return None
                 cache=job.t.setdefault('business_decisions',{})
                 common=None
-                if (node.get('batch')==parent['id'] and req['kind'] in ('ask_user','confirm')
+                batch_id=node.get('batch_id')
+                if (node.get('batch')==parent['id'] and batch_id and req['kind'] in ('ask_user','confirm')
                         and not node.get('instructions') and not req['trail']):
-                    common=hashlib.sha256(json.dumps([parent['id'],parent.get('instructions'),req['question']]).encode()).hexdigest()
+                    common=hashlib.sha256(json.dumps([parent['id'],batch_id,parent.get('instructions'),req['question']],ensure_ascii=False).encode()).hexdigest()
                 cached=cache.get(key) or cache.get(common)
                 repeated=node.get('last_consult')==key
                 limit=job.t.get('limit',0)

@@ -68,6 +68,13 @@ def clear(store,tree):
             node.pop(key,None)
 
 
+def _open_result_meta(store, tree, node, room, ident):
+    row = next((x for x in node.get('work_index', ()) if x['id'] == ident), None)
+    if row and row['name'] == 'read_file' and _scope(room) == node.get('work_scope'):
+        return row
+    return None
+
+
 def open_result(store,tree,node,room,args):
     ident=args.get('id')
     row=next((x for x in node.get('work_index',()) if x['id']==ident),None)
@@ -90,7 +97,15 @@ def open_result(store,tree,node,room,args):
     offset,limit=args.get('offset',0),args.get('limit',6000)
     require(type(offset) is type(limit) is int and 0<=offset<=len(text) and 1<=limit<=24000,'请指定有效字符偏移和页长（1～24000）')
     end=min(len(text),offset+limit)
-    return f'历史资料 {ident}，字符 {offset}:{end}/{len(text)}（不代表当前版本或新执行）\n'+text[offset:end]
+    out = Reused(f'历史资料 {ident}，字符 {offset}:{end}/{len(text)}（不代表当前版本或新执行）\n'+text[offset:end])
+    out.ref = ident
+    if row['name'] == 'read_file':
+        out.version = row.get('version', '')
+        out.rel_path = row.get('path', '')
+        out.folder = row.get('folder', '')
+        out.actual_ranges = row.get('actual_ranges')
+        out.complete = bool(row.get('complete'))
+    return out
 
 
 class Reused(str):
@@ -102,15 +117,26 @@ def reuse(store,tree,node,room,args):
     if node.get('work_scope')!=_scope(room) or args.get('fresh'):
         return None
     from . import workspace
+    is_full = not any(k in args for k in ('start_line', 'end_line', 'ranges', 'head', 'tail'))
+    versions = node.get('file_versions') or {}
     for row in reversed(node.get('work_index',())):
         if row['name']!='read_file' or row.get('arguments')!=args or not row.get('stamp') or row.get('partial'):
             continue
         try:
             path=workspace.resolve(room,row['path'],row['folder'])
-            if not _current(room,row) or node.get('file_versions',{}).get('reread:'+workspace.version_key(path)):
+            key=workspace.version_key(path)
+            if not _current(room,row) or versions.get('reread:'+key):
                 return None
             if not row.get('version') or path.stat().st_size>16777216:
                 return None
+            # 基线与缓存版本不一致时（如 A->B->A 恢复）必须回落真实读取以刷新编辑基线；
+            # 节选缓存绝不能取得全文编辑资格。
+            if is_full:
+                if versions.get(key) != row['version']:
+                    return None
+            else:
+                if versions.get('partial:' + key) != row['version'] and versions.get(key) != row['version']:
+                    return None
             h=hashlib.sha256()
             with path.open('rb') as f:
                 for chunk in iter(lambda:f.read(131072),b''):
@@ -121,6 +147,9 @@ def reuse(store,tree,node,room,args):
             if text is not None and _current(room,row):
                 result=Reused(text)
                 result.ref=row['id']; result.version=row['version']
+                result.total_lines=row.get('total_lines')
+                result.ranges=row.get('actual_ranges')
+                result.complete=bool(row.get('complete'))
                 return result
         except (ValueError,OSError,sqlite3.Error,zlib.error):
             return None
@@ -154,7 +183,12 @@ def remember(store,tree,node,room,name,args,result):
              key=_digest(json.dumps([name,args],ensure_ascii=False,sort_keys=True)),call=node.get('calls',0))
     if name=='read_file':
         row['arguments']={k:v for k,v in args.items() if k in ('folder','path','start_line','end_line','ranges','head','tail','offset','limit','encoding')}
-        row['ranges']=str(getattr(result,'ranges','') or [args.get('start_line',1),args.get('end_line','末行')])[:160]
+        raw_ranges = getattr(result,'ranges','')
+        row['ranges']=str(raw_ranges or [args.get('start_line',1),args.get('end_line','末行')])[:160]
+        if isinstance(raw_ranges, list):
+            row['actual_ranges'] = raw_ranges
+        row['total_lines'] = getattr(result, 'total_lines', None)
+        row['complete'] = bool(getattr(result, 'complete', False))
         row['version']=getattr(result,'version','')
         try:
             path=workspace.resolve(room,row['path'],row['folder'])
@@ -213,7 +247,7 @@ def context(tree,node,room,window):
     return index+'\n'+'\n'.join(reversed(kept))
 
 
-def receipt(node, tool, output, after_sha=None):
+def receipt(node, tool, output, after_sha=None, *, ok=None, write_epoch=None):
     """与快照一起提交。旧节点首次迁移从其可解析记录恢复，后续验收不再解析展示历史。"""
     from . import acceptance, verifier
     if 'evidence' not in node:
@@ -226,34 +260,84 @@ def receipt(node, tool, output, after_sha=None):
     name,args=tool['tool'],tool['args']
     text=str(output)
     evidence=node['evidence']
+    status_ok = bool(ok) if ok is not None else verifier.successful(name, output)
     if name=='batch_readonly':
         for op in verifier._batch_tools(text):
             evidence.append([op,{},'批次成功',True])
         return
     if name in ('edit_file','apply_patch','file_manage'):
         for change in getattr(output,'changes',()):
-            if change['after_sha'] in ('MISSING','DIRECTORY'):continue
-            fields={k:change[k] for k in ('path','folder','after_sha')}
+            if change['after_sha']=='DIRECTORY':continue
+            if change['after_sha']=='MISSING':
+                fields={k:change[k] for k in ('path','folder','before_sha','after_sha') if k in change}
+                evidence.append(['delete_file',fields,'已移除',True])
+                continue
+            fields={k:change[k] for k in ('path','folder','after_sha') if k in change}
+            if isinstance(write_epoch, int):
+                fields['_write_epoch'] = write_epoch
             evidence.append(['write_file',fields,'已写入',True])
     if name=='project_test':
         meta=getattr(output,'metadata',{})
         if meta.get('action') in ('run','rerun'):
             runner=meta.get('runner','')
             kind=runner if runner in ('pytest','unittest','npm','go','cargo','dotnet','yarn','pnpm') else 'script'
-            ident=[runner,args.get('target',''),args.get('folder') or 'D1',args.get('cwd') or '']
-            fields={'_test_receipt':kind+':'+_digest(json.dumps(ident,ensure_ascii=False))}
-            evidence.append(['run_program',fields,text.splitlines()[0],meta.get('exit_code')==0])
+            target = str(args.get('target') or '')
+            folder = str(args.get('folder') or 'D1')
+            cwd = str(args.get('cwd') or '')
+            ident=[runner,target,folder,cwd]
+            fields={
+                '_test_receipt':kind+':'+_digest(json.dumps(ident,ensure_ascii=False)),
+                '_test_runner':kind,
+                '_test_targets':[target] if target else [],
+                '_test_folder':folder,
+                '_test_cwd':cwd,
+                '_test_filtered':False,
+            }
+            if isinstance(write_epoch, int):
+                fields['_write_epoch'] = write_epoch
+            evidence.append(['run_program',fields,text.splitlines()[0] if text else '',meta.get('exit_code')==0])
     if name=='write_file':
         fp=_digest(json.dumps([name,args],sort_keys=True,ensure_ascii=False))[:20]
         fields={k:args[k] for k in ('path','folder') if k in args}
         fields['_receipt']=args.get('_receipt') or fp
         if after_sha:fields['after_sha']=after_sha
+        if isinstance(write_epoch, int):
+            fields['_write_epoch'] = write_epoch
         if 'content' in args and not str(args['content']).strip():fields['content']=''
     elif name in ('run_test','run_program'):
         fields=acceptance.test_receipt(name,args)
+        cov=acceptance.test_coverage(name,args)
+        if cov and fields:
+            fields.update(cov)
+        if isinstance(write_epoch, int) and fields:
+            fields['_write_epoch'] = write_epoch
+    elif name=='read_file':
+        fields={k:args[k] for k in ('path','folder','start_line','end_line','ranges','head','tail') if k in args}
+        if getattr(output,'version',''):
+            fields['version'] = output.version
+        if getattr(output,'ranges',None) is not None and isinstance(output.ranges, list):
+            fields['actual_ranges'] = output.ranges
+        if getattr(output,'complete',False):
+            fields['complete'] = True
+    elif name=='read_handoff':
+        fields={k:args[k] for k in ('id','folder') if k in args}
+        if getattr(output,'rel_path',''):
+            fields['path'] = output.rel_path
+        if getattr(output,'folder',''):
+            fields['folder'] = output.folder
+    elif name=='read_result':
+        fields={k:args[k] for k in ('id',) if k in args}
+        if getattr(output,'rel_path',''):
+            fields['path'] = output.rel_path
+            fields['folder'] = getattr(output,'folder','')
+            fields['version'] = getattr(output,'version','')
+            if getattr(output,'complete',False):
+                fields['complete'] = True
+            if isinstance(getattr(output,'actual_ranges',None), list):
+                fields['actual_ranges'] = output.actual_ranges
     else:
         fields={k:args[k] for k in ('path','folder','target','id','start_line','end_line') if k in args}
-    evidence.append([name,fields,text[:1200] if name in ('review_artifact','create_artifact') else text[:120] if name in ('run_test','run_program','write_file') else '',verifier.successful(name,output)])
+    evidence.append([name,fields,text[:1200] if name in ('review_artifact','create_artifact') else text[:120] if name in ('run_test','run_program','write_file') else '',status_ok])
 
 
 def fold(node,window,compact):

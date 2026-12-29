@@ -386,7 +386,7 @@ $('autoApprove').onchange=async e=>{
  const box=e.target,enabled=box.checked;
  box.disabled=true;
  try{
-  if(enabled&&!await uiConfirm('全部画布的常规申请将不再逐次询问，包括写入文件、更新记忆和部分程序操作。文件可能被覆盖，程序可能使用本机权限。不会扩大员工权限，高风险操作仍需确认或会被拦截。重启后仍生效，可在此关闭；关闭不会撤销已执行的操作。',{title:'对全部画布开启自动同意？',ok:'开启',danger:true})){
+  if(enabled&&!await uiConfirm('全部画布的常规申请将不再逐次询问，包括写入文件、更新记忆和部分程序操作。文件可能被覆盖，程序可能使用本机权限。不会扩大员工权限，高风险操作（含指定 OIT 自检、删除文件、外部 MCP 与远端推送）仍需确认或会被拦截。重启后仍生效，可在此关闭；关闭不会撤销已执行的操作。',{title:'对全部画布开启自动同意？',ok:'开启',danger:true})){
    box.checked=false;return
   }
   box.checked=(await api('auto_approve',{enabled})).enabled;
@@ -1468,10 +1468,12 @@ async function removeMany(){
  if(!await uiConfirm('删除所选 '+ids.size+' 名普通员工？',{title:'删除员工',ok:'删除',danger:true}))return;
  if(await commit(g=>{g.rooms=g.rooms.filter(r=>!ids.has(r.id));g.edges=g.edges.filter(e=>!e.some(id=>ids.has(id)))})){selection.clear();draw()}
 }
-async function switchTo(id){
+async function switchTo(id,opts={}){
  if(jobs.some(j=>!j.done)){notify('请等待任务完成或先取消');return}
  if(switchingCanvas||id===canvasId)return;
- if(document.querySelector('.modalPrompt[open]')){notify('请先完成当前确认');return}
+ if($('room')?.open||$('profiles')?.open||$('area')?.open||document.querySelector('.modalPrompt[open]')||(opts.fromOffice&&document.querySelector('dialog[open]'))){
+  notify('当前有未保存的编辑弹窗，已阻止切换画布');return
+ }
  const w=windows.get('main');
  try{
   const draft=w?.snapshot();
@@ -1508,6 +1510,7 @@ function navMenu(id,entries){
 $('newMenu').onclick=()=>navMenu('newMenu',[
  ['新建员工',()=>create()],[drawing?'取消绘制':'绘制工作区',toggleDrawing]]);
 $('boards').onclick=()=>canvasPage();
+const windowId='wf_'+Math.random().toString(36).slice(2)+Date.now().toString(36);
 function openOfficeWindow(){
  if(desktop){
   window.chrome.webview.postMessage({key:desktopKey,openOffice:{canvas:canvasId}})
@@ -1516,7 +1519,9 @@ function openOfficeWindow(){
   window.name='orchestra_workflow';
   const office=window.open('/office#'+token,'orchestra_office');
   if(!office){notify('请允许弹出办公室窗口');return}
-  office.focus()
+  office.focus();
+  const bind=()=>{try{office.postMessage({type:'bind_workflow',windowId,canvas:canvasId},location.origin)}catch{}};
+  bind();setTimeout(bind,250)
  }
  $('tools').close()
 }
@@ -1670,17 +1675,31 @@ window.onresize=()=>{
  viewWidth=width;viewHeight=height;
  for(const {node} of windows.values())if(!node.hidden)place(node,node.offsetLeft,node.offsetTop)
 };
+if(!desktop){
+ window.addEventListener('message',ev=>{
+  if(ev.origin!==location.origin)return;
+  const m=ev.data||{};
+  if(m.type==='select_canvas'&&m.canvas&&m.canvas!==canvasId&&(!m.targetWindow||m.targetWindow===windowId)&&typeof switchTo==='function'){
+   switchTo(m.canvas,{fromOffice:true})
+  }
+ });
+}
 if(wfChannel){
  wfChannel.onmessage=ev=>{
   const m=ev.data||{};
-  if(m.type==='select_canvas'&&m.canvas&&m.canvas!==canvasId&&typeof switchTo==='function'){switchTo(m.canvas)}
+  if(m.type==='select_canvas'&&m.canvas&&m.canvas!==canvasId&&m.targetWindow===windowId&&typeof switchTo==='function'){
+   switchTo(m.canvas,{fromOffice:true})
+  }
  };
- wfChannel.postMessage({type:'workflow_opened',canvas:canvasId});
- window.addEventListener('pagehide',()=>wfChannel.postMessage({type:'workflow_closed'}));
- window.addEventListener('beforeunload',()=>wfChannel.postMessage({type:'workflow_closed'}));
+ wfChannel.postMessage({type:'workflow_opened',canvas:canvasId,windowId});
+ window.addEventListener('pagehide',()=>wfChannel.postMessage({type:'workflow_closed',windowId}));
+ window.addEventListener('beforeunload',()=>wfChannel.postMessage({type:'workflow_closed',windowId}));
 }
 api('board',{resume_draft:draftClient}).then(data=>{
  ({board,available,catalog,paused}=data);systemDefaults=data.system_defaults||{};
+ if(!desktop&&window.opener){
+  try{window.opener.postMessage({type:'workflow_ready',windowId,canvas:canvasId},location.origin)}catch{}
+ }
   // 旧版剖面图的视口偏移不适用于平面坐标，首次打开时重新居中。
   const legacyMode=storage['viewMode-'+canvasId];delete storage['viewMode-'+canvasId];
   let v;if(legacyMode!=='iso')try{v=JSON.parse(storage['view-'+canvasId]||'null')}catch{}
@@ -1737,11 +1756,26 @@ function acceptsInstructions(target,source){
 function canInterject(n){
  return !n.coordinator&&['执行中','等待子任务','等待并行子任务'].includes(n.state)&&n.action!=='notice'&&acceptsInstructions(n.target,n.source)
 }
+function recoveryText(j){
+ const r=j?.recovery;
+ if(!r)return '';
+ const lines=[];
+ if(r.operation)lines.push('操作：'+r.operation);
+ for(const t of r.targets||[]){
+  const alias=t.folder||'D1';
+  const loc=t.path?`${alias}/${t.path}`:alias;
+  const sha=t.expected_sha?`（预期摘要 ${t.expected_sha}）`:'';
+  lines.push(`目标：${loc}${sha}`);
+ }
+ if(r.verification_label)lines.push('核对状态：'+r.verification_label);
+ return lines.join('\n')
+}
 async function retryTask(j,{backup=false,rebuild=false,message}={}){
  let applied=false;
  if(j.uncertain){
   const warning='上次操作可能已执行，请先核实文件和外部操作。确认已核实？';
-  if(!await uiConfirm([warning,j.error].filter(Boolean).join('\n'),{title:'核实操作状态',ok:'已核实'}))return;
+  const detail=recoveryText(j);
+  if(!await uiConfirm([warning,detail,j.error].filter(Boolean).join('\n'),{title:'核实操作状态',ok:'已核实'}))return;
   const decision=message?'“已执行”将记录为已完成，“未执行”则按补充指示重新处理。':'选择“已执行”则跳过，“未执行”则重新申请。';
   applied=await uiConfirm('上次操作是否已完成？'+decision,{title:'确认操作结果',ok:'已执行',cancel:'未执行',dismiss:'取消'});
   if(typeof applied!=='boolean')return
@@ -1858,7 +1892,11 @@ async function taskDetail(id){
   if(file_revisions.length)tools.append(button('文件历史',()=>showFileHistory(id,file_revisions),'chosen'));
   if(state.approval)body.append(el('div',state.approval.title,'planWarn'));
   if(state.question&&state.question!==state.budget_warning)body.append(el('pre',state.question,'job taskQuestion'));
-  if(TaskCenter.retryable(state)||state.uncertain||(state.error&&state.status!=='已取消'))body.append(el('div',TaskCenter.problem(state).hint,'planWarn'));
+  if(TaskCenter.retryable(state)||state.uncertain||(state.error&&state.status!=='已取消')){
+   const hint=TaskCenter.problem(state).hint;
+   const rec=state.uncertain?recoveryText(state):'';
+   body.append(el('div',rec?hint+'\n'+rec:hint,'planWarn'))
+  }
   if(state.error){
    const raw=TaskCenter.technical(state.error);raw.dataset.fold='error';options.append(raw)
   }

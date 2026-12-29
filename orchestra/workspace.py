@@ -264,8 +264,11 @@ def execute(room, name, args, approve, revision_store=None, revision_meta=None, 
                 result += '（已三方合并，继续修改前请用 read_file 重新读取）'
         return WriteResult(result, sha)
     if name == "run_test":
+        import tempfile
         test = args["name"]
         require(test in TESTS and root(room,alias) == ROOT, "只允许在 OIT 目录运行指定自检")
         require(full or approve("运行 OIT 自检", f"python checks/{test}\n将以当前用户权限运行本地项目代码。"), "用户拒绝执行")
-        return _run_program([sys.executable, str(ROOT / 'checks' / test)], ROOT, begin_write if full else None, cancel=cancel,progress=progress,timeout=timeout)
+        with tempfile.TemporaryDirectory(prefix='oit_pycache_') as cache_dir:
+            env = dict(os.environ, PYTHONPYCACHEPREFIX=cache_dir)
+            return _run_program([sys.executable, str(ROOT / 'checks' / test)], ROOT, begin_write if full else None, cancel=cancel, progress=progress, timeout=timeout, env=env)
     raise ValueError("不支持的操作")

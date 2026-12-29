@@ -93,7 +93,9 @@ if (desktop) {
       return;
     }
     if (data.officeRefresh) {
+      const prevCanvas = appState.canvas;
       if (data.canvas) appState.canvas = data.canvas;
+      if (data.canvas && data.canvas !== prevCanvas) activeChatGuard?.();
       refreshOffice(false);
       return;
     }
@@ -113,6 +115,26 @@ if (wfChannel) {
     else if (m.type === 'workflow_opened') onWorkflowStateChanged(true, m.canvas);
     else if (m.type === 'board_updated') refreshOffice(false);
   };
+}
+
+let boundWorkflowId = '';
+if (!desktop && typeof window !== 'undefined') {
+  window.addEventListener('message', ev => {
+    if (ev.origin !== location.origin) return;
+    const m = ev.data || {};
+    if ((m.type === 'bind_workflow' || m.type === 'workflow_ready') && ev.source) {
+      wfPopup = ev.source;
+      if (typeof m.windowId === 'string' && m.windowId) boundWorkflowId = m.windowId;
+      onWorkflowStateChanged(true, m.canvas);
+      if (m.type === 'workflow_ready' && pendingWorkflowSelect && pendingWorkflowSelect.target === ev.source) {
+        const msg = pendingWorkflowSelect;
+        pendingWorkflowSelect = null;
+        try {
+          ev.source.postMessage({ type: 'select_canvas', canvas: msg.canvas, targetWindow: boundWorkflowId, ...msg.extra }, location.origin);
+        } catch {}
+      }
+    }
+  });
 }
 
 async function api(op, fields = {}) {
@@ -207,12 +229,15 @@ function renderScene(preserveView = true) {
 
 function applyPayload(data) {
   const oldMode = currentPerspective();
+  const prevCanvas = appState.canvas;
+  const prevRev = appState.boardRevision;
   appState.canvas = data.canvas || 'default';
   appState.canvasName = data.canvas_name || '主画布';
   appState.canvases = data.canvases || [];
   appState.rooms = data.rooms || [];
   appState.furniture = data.furniture;
   appState.boardRevision = data.board_revision;
+  if (prevCanvas !== appState.canvas || prevRev !== appState.boardRevision) activeChatGuard?.();
   if (appState.state?.current !== data.state.current) {
     appState.hoverItem = appState.nearItem = null;
     appState.viewBox = null;
@@ -454,6 +479,7 @@ async function standUpIfSeated() {
   await persistActor(true);
 }
 
+let pendingWorkflowSelect = null;
 function openWorkflowWindow(extra = {}) {
   appState.workflowOpen = true;
   if (desktop) {
@@ -463,19 +489,32 @@ function openWorkflowWindow(extra = {}) {
   try { localStorage.orchestraCanvas = appState.canvas; } catch {}
   if (wfPopup && !wfPopup.closed) {
     try { wfPopup.focus(); } catch {}
-    wfChannel?.postMessage({ type: 'select_canvas', canvas: appState.canvas, ...extra });
+    try {
+      wfPopup.postMessage({ type: 'select_canvas', canvas: appState.canvas, targetWindow: boundWorkflowId, ...extra }, location.origin);
+    } catch {}
     return;
   }
   const url = '/workflow#' + token;
   wfPopup = window.open(url, 'orchestra_workflow');
   if (wfPopup) {
-    setTimeout(() => wfChannel?.postMessage({ type: 'select_canvas', canvas: appState.canvas, ...extra }), 250);
+    const targetWin = wfPopup;
+    const targetCanvas = appState.canvas;
+    pendingWorkflowSelect = { target: targetWin, canvas: targetCanvas, extra };
+    setTimeout(() => {
+      if (targetWin && !targetWin.closed) {
+        try {
+          targetWin.postMessage({ type: 'select_canvas', canvas: targetCanvas, targetWindow: boundWorkflowId, ...extra }, location.origin);
+        } catch {}
+      }
+    }, 250);
     clearInterval(wfWatchTimer);
     wfWatchTimer = setInterval(() => {
       if (!wfPopup || wfPopup.closed) {
         clearInterval(wfWatchTimer);
         wfWatchTimer = 0;
         wfPopup = null;
+        boundWorkflowId = '';
+        pendingWorkflowSelect = null;
         onWorkflowStateChanged(false);
       }
     }, 450);
@@ -641,8 +680,10 @@ function showContextMenu(it, ev) {
 }
 
 let historyWatch=null;
+let activeChatGuard=null;
 function showDialog(title, buildFn) {
   historyWatch=null;
+  activeChatGuard=null;
   const d = $('officeDialog');
   d.classList.remove('monitor');
   document.body.append($('notice'));
@@ -702,12 +743,16 @@ async function openToolDialog(actionKey, focus) {
   if (actionKey === 'select_office' || actionKey === 'to_door') return;
 
   if (actionKey === 'open_chat') {
-    const res = await api('board');
+    const boundCanvas = appState.canvas;
+    const res = await api('board', { canvas: boundCanvas });
+    if (boundCanvas !== appState.canvas) return;
     const g = res.board;
+    const boundRevision = g.revision;
     const targets = g.edges
       .filter(e => e.includes('main'))
       .map(e => g.rooms.find(r => r.id === (e[0] === 'main' ? e[1] : e[0])))
       .filter(Boolean);
+    const boundNames = new Map(targets.map(t => [t.id, t.name]));
     showDialog('主管直连对话（main）', (body, dlg) => {
       if (!targets.length) {
         body.append(el('div', '尚未与任何员工连线，请先打开工作台建立协作关系。', 'empty-state'));
@@ -722,19 +767,38 @@ async function openToolDialog(actionKey, focus) {
         sel.append(opt);
       }
       if (targets.some(t => t.id === focus)) sel.value = focus;
+      const staleWarn = el('div', '', 'planWarn');
+      staleWarn.hidden = true;
+      const isStale = targetId => (
+        appState.canvas !== boundCanvas ||
+        (appState.boardRevision != null && appState.boardRevision !== boundRevision) ||
+        Boolean(targetId && appState.canvas === boundCanvas && appState.rooms.length &&
+          appState.rooms.find(r => r.id === targetId)?.name !== boundNames.get(targetId))
+      );
+      const markStaleIfNeeded = () => {
+        if (!isStale(sel.value)) return false;
+        staleWarn.textContent = '画布、员工或版本已变更，已停止发送并保留原稿，请关闭后重新选择对话对象。';
+        staleWarn.hidden = false;
+        return true;
+      };
+      activeChatGuard = markStaleIfNeeded;
       const histBox = el('div', '', 'dlg-card');
       let historySeq = 0;
       const loadHist = async () => {
         const seq = ++historySeq;
+        if (markStaleIfNeeded()) {
+          histBox.replaceChildren(el('span', '画布或员工已变更，请重新选择对话对象'));
+          return;
+        }
         histBox.replaceChildren(el('span', '正在读取记录…'));
         let rows;
         try {
-          rows = await api('history', { source: 'main', target: sel.value, revision: g.revision });
+          rows = await api('history', { canvas: boundCanvas, source: 'main', target: sel.value, revision: boundRevision });
         } catch (err) {
           if (seq === historySeq) histBox.replaceChildren(el('span', err.message || '读取失败'));
           return;
         }
-        if (seq !== historySeq) return;
+        if (seq !== historySeq || markStaleIfNeeded()) return;
         histBox.replaceChildren();
         if (!rows.length) histBox.append(el('span', '暂无历史对话'));
         for (const row of rows.slice(-6)) {
@@ -749,14 +813,18 @@ async function openToolDialog(actionKey, focus) {
         const text = input.value.trim();
         if (!text) return;
         const target = sel.value;
+        if (markStaleIfNeeded()) {
+          notify('画布或员工已变更，已停止发送并保留草稿，请重新选择');
+          return;
+        }
         const draft = input.value;
-        await api('queue', { source: 'main', target, message: text, revision: g.revision });
-        if (target === sel.value && input.value === draft) input.value = '';
+        await api('queue', { canvas: boundCanvas, source: 'main', target, message: text, revision: boundRevision });
+        if (target === sel.value && input.value === draft && !isStale(target)) input.value = '';
         notify('已发送至任务队列');
         await refreshOffice(true);
       }, 'primary'));
-      historyWatch={epoch:res.history_epoch,refresh:loadHist};
-      body.append(sel, histBox, input, bar);
+      historyWatch={canvas:boundCanvas,epoch:res.history_epoch,refresh:loadHist};
+      body.append(staleWarn, sel, histBox, input, bar);
       loadHist();
     });
     return;
@@ -1283,6 +1351,8 @@ document.addEventListener('click', ev => {
   if (!ev.composedPath().includes($('contextMenu')) && !ev.target.closest('#spaceDoor,.uo-furn')) hideContextMenu();
 });
 $('officeDialog').addEventListener('close', () => {
+  historyWatch = null;
+  activeChatGuard = null;
   updateActionHint();
   $('officeStage').focus();
 });
@@ -1313,8 +1383,10 @@ pollTimer = setInterval(() => {
     if (!moveAnim && !activeKeys.size) refreshOffice(true);
   } else if (historyWatch) {
     const watch=historyWatch;
-    api('history_epoch').then(epoch=>{
+    if (watch.canvas && watch.canvas !== appState.canvas) return;
+    api('history_epoch', watch.canvas ? { canvas: watch.canvas } : {}).then(epoch=>{
       if(watch!==historyWatch||!$('officeDialog').open||epoch===watch.epoch)return;
+      if (watch.canvas && watch.canvas !== appState.canvas) return;
       watch.epoch=epoch;
       return watch.refresh();
     }).catch(e=>notify(e.message));

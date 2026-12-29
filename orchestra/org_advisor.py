@@ -58,13 +58,18 @@ def diagnose(store, graph, catalog_view, limit=20):
     with store.open() as db:
         trees = [json.loads(row[0]) for row in db.execute(
             'SELECT snapshot FROM tasks ORDER BY updated DESC LIMIT ?', (limit,))]
-        ledger = metrics.task_ledger(db, trees)
-        reviews = db.execute('''SELECT room, status FROM artifacts WHERE task IN
+        ledger = metrics.room_turn_ledger(db, trees)
+        real_turn_rooms = {
+            r[0] for r in db.execute("SELECT DISTINCT room_id FROM turns WHERE room_id<>''").fetchall()
+        }
+        reviews = db.execute('''SELECT room, reviewer, status FROM artifacts WHERE task IN
             (SELECT id FROM tasks ORDER BY updated DESC LIMIT ?)''', (limit,)).fetchall()
-    for rid, status in reviews:
+    for rid, reviewer_id, status in reviews:
         if rid in stats and status in ('已通过', '已交付', '已驳回'):
             stats[rid]['reviewed'] += 1
             stats[rid]['rejected'] += int(status == '已驳回')
+        if reviewer_id in stats and status in ('已通过', '已交付', '已驳回'):
+            stats[reviewer_id]['review_actions'] += 1
     premature, reviewers = set(), set()
     for t in trees:
         seen = set()
@@ -73,18 +78,29 @@ def diagnose(store, graph, catalog_view, limit=20):
                 stats[rid]['present'] += 1
         for n in t['nodes']:
             rid = n['target']
+            if rid in stats:
+                s = stats[rid]
+                s['tasks'] += int(rid not in seen)
+                seen.add(rid)
+                s['nodes'] += 1
+                s['failed'] += int(n['state'] in ('失败', '已中断', '超时'))
+                s['repaired'] += int(not n.get('parent') and bool(t.get('verify_attempts')))
+                s['roots'] += int(not n.get('parent'))
+                s['duration'] += n.get('phase_seconds', 0)
+                s.update(n.get('wait_seconds', {}))
+            rows = ledger.get(n['id'])
+            if rows:
+                for row in rows:
+                    actual_rid = row['room_id'] or rid
+                    if actual_rid not in stats:
+                        continue
+                    target_s = stats[actual_rid]
+                    for field in ('calls', 'duration_ms', 'in_tokens', 'out_tokens', 'cost_est', 'estimated_turns'):
+                        target_s[field] += row[field]
+            elif rid in stats:
+                stats[rid]['calls'] += int(n.get('calls', 0))
             if rid not in stats:
                 continue
-            s = stats[rid]
-            s['tasks'] += int(rid not in seen)
-            seen.add(rid)
-            s['nodes'] += 1
-            s.update(ledger.get(n['id'], {'calls': n.get('calls', 0)}))
-            s['failed'] += int(n['state'] in ('失败', '已中断', '超时'))
-            s['repaired'] += int(not n.get('parent') and bool(t.get('verify_attempts')))
-            s['roots'] += int(not n.get('parent'))
-            s['duration'] += n.get('phase_seconds', 0)
-            s.update(n.get('wait_seconds', {}))
             if n.get('action') == 'review':
                 reviewers.add((n.get('source'), rid))
             if n.get('action') == 'send' and n.get('source') in rooms and (
@@ -105,7 +121,7 @@ def diagnose(store, graph, catalog_view, limit=20):
         fit.append(dict(**meta, calls=count, profile=rooms[rid]['profile'], rejection_rate=reject,
                         repair_rate=repair, avg_ms=round(s['duration_ms']/count) if count else None,
                         avg_cost=round(unit, 8), signal='匹配偏弱' if weak else '均费偏高' if costly else ''))
-        if s['present'] >= 5 and not s['nodes'] and not s['reviewed']:
+        if s['present'] >= 5 and not s['nodes'] and not s['reviewed'] and not s['review_actions'] and not s['calls'] and rid not in real_turn_rooms:
             idle.append(dict(**meta, reason='长期零调用', archive=True))
         elif s['present'] >= 5 and count <= max(1, total_calls * .05):
             idle.append(dict(**meta, reason='利用率偏低', archive=False))

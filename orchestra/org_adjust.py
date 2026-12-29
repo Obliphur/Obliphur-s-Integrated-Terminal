@@ -1,7 +1,7 @@
 """P7 动态组织调整：任务组织快照、作用域差异诊断、人工重绑定/转派与零提权动态增派。"""
 import copy
 import secrets
-from . import areas, board, relations, tasks, work_progress
+from . import areas, board, relations, tasks, toolsets, work_progress
 from .board import require
 
 
@@ -10,17 +10,25 @@ def snapshot(graph):
     rooms = {}
     for r in graph["rooms"]:
         scope = areas.effective(graph, r)
+        mode = r.get("mode", "controlled")
+        bridge_on = bool(r.get("bridge", True))
+        oit_tools = sorted(toolsets.select(r, {'courses': '', 'progress': ''})) if (mode == "controlled" and bridge_on) else []
         rooms[r["id"]] = dict(
             name=r["name"],
             profile=r.get("profile", ""),
             backup=r.get("backup", ""),
-            mode=r.get("mode", "controlled"),
+            mode=mode,
             level=scope['level'],
             mounts=scope['mounts'],
             delegate=bool(r.get("delegate", False)),
             accept=bool(r.get("accept", True)),
             paused=bool(r.get("paused", False)),
             portal=r.get("portal", ""),
+            bridge=bridge_on,
+            tool_plan=r.get("tool_plan", "auto"),
+            tool_allow=sorted(r.get("tool_allow", [])),
+            mcp_tools=sorted(r.get("mcp_tools", [])),
+            oit_tools=oit_tools,
         )
     edges = sorted([sorted(e) for e in graph.get("edges", [])])
     rels = sorted(
@@ -98,8 +106,40 @@ def diff_scope(tree, graph, version):
             esc = True
         if nr["mode"] == "native" and or_["mode"] != "native":
             esc = True
-        if or_["mode"] == "chat" and nr["mode"] == "controlled" and nr["mounts"]:
+        if or_.get("mode") == "chat" and nr["mode"] == "controlled" and nr["mounts"]:
             esc = True
+        if "oit_tools" not in or_ or "bridge" not in or_:
+            changes.append("旧记录未包含查询与工具能力明细，无法比对能力变更，请人工核对")
+        else:
+            if or_.get("bridge") != nr.get("bridge"):
+                changes.append(f"OIT 查询开关：{'开启' if or_.get('bridge') else '关闭'} → {'开启' if nr.get('bridge') else '关闭'}")
+                if nr.get("bridge") and not or_.get("bridge"):
+                    esc = True
+            added_oit = sorted(set(nr.get("oit_tools", [])) - set(or_.get("oit_tools", [])))
+            removed_oit = sorted(set(or_.get("oit_tools", [])) - set(nr.get("oit_tools", [])))
+            if added_oit:
+                changes.append("新增 OIT 查询能力：" + "、".join(added_oit))
+                esc = True
+            if removed_oit:
+                changes.append("移除 OIT 查询能力：" + "、".join(removed_oit))
+            if or_.get("tool_plan") != nr.get("tool_plan"):
+                changes.append(f"工具方案：{or_.get('tool_plan')} → {nr.get('tool_plan')}")
+                if nr.get("tool_plan") in ("auto", "dev", "files", "custom") and or_.get("tool_plan") in ("chat", "lookup"):
+                    esc = True
+            added_allow = sorted(set(nr.get("tool_allow", [])) - set(or_.get("tool_allow", [])))
+            removed_allow = sorted(set(or_.get("tool_allow", [])) - set(nr.get("tool_allow", [])))
+            if added_allow:
+                changes.append("新增工具授权：" + "、".join(added_allow))
+                esc = True
+            if removed_allow:
+                changes.append("移除工具授权：" + "、".join(removed_allow))
+            added_mcp = sorted(set(nr.get("mcp_tools", [])) - set(or_.get("mcp_tools", [])))
+            removed_mcp = sorted(set(or_.get("mcp_tools", [])) - set(nr.get("mcp_tools", [])))
+            if added_mcp:
+                changes.append("新增外部 MCP：" + "、".join(added_mcp))
+                esc = True
+            if removed_mcp:
+                changes.append("移除外部 MCP：" + "、".join(removed_mcp))
         if changes:
             result["modified_rooms"].append(dict(id=rid, name=nr["name"], changes=changes, escalated=esc))
             if esc:
@@ -121,6 +161,8 @@ def diff_scope(tree, graph, version):
                 result["escalated"] = True
     if result["edge_changes"]:
         result["summary"].extend(result["edge_changes"][:8])
+    if scope_changed and not result["summary"]:
+        result["summary"].append("配置或能力指纹已变化，请核对员工权限与查询能力后再继续")
     return result
 
 
@@ -149,9 +191,11 @@ def rebind(tree, graph, version, *, reassign_to="", reason=""):
     require(tree["status"] not in ("排队中", "执行中"), "任务正在运行，请先等待暂停或取消")
     diff = diff_scope(tree, graph, version)
     # 无论是否变更，重绑定一律作废旧授权令牌，防止绕过审批
-    had_approval = bool(tree.pop("approval", None))
+    old_approval = tree.pop("approval", None)
+    had_approval = bool(old_approval)
     had_approval = bool(tree.pop("cli_grants", None)) or had_approval
     tree.pop('business_decisions',None)
+    approval_owner = old_approval.get('owner') if isinstance(old_approval, dict) else None
     for node in tree['nodes']:
         if tree.get('effect_node') != node['id'] and (diff['changed'] or reassign_to):
             # 审批前生成的参数不能自动应用在新的目录、员工或扩大的权限范围内。
@@ -164,6 +208,13 @@ def rebind(tree, graph, version, *, reassign_to="", reason=""):
             node.pop('pending_wait',None)
             if node.get('state')=='等待授权':
                 node['state']='待处理'
+                if node.get('live_op')=='等待授权':
+                    node.pop('live_op',None)
+        if (had_approval or tree['status']=='等待授权') and node.get('state')=='等待授权' and (
+                node['id']==approval_owner or node['id']==tree.get('current')):
+            node['state']='已中断'
+            if node.get('live_op')=='等待授权':
+                node.pop('live_op',None)
         node.pop('last_consult',None)
         node.pop('reused_consult',None)
         request=node.pop('consult',None)
@@ -177,6 +228,10 @@ def rebind(tree, graph, version, *, reassign_to="", reason=""):
         notes.append("旧授权已作废")
         if tree['status']=='等待授权':
             tree.update(status='已中断',error='审批已过期，请核对新范围后继续。')
+            if cur.get('state')=='等待授权':
+                cur['state']='已中断'
+                if cur.get('live_op')=='等待授权':
+                    cur.pop('live_op',None)
     reassign_to = str(reassign_to or "").strip()
     if reassign_to:
         require(not tree.get("effect"), "存在未核实的外部操作，禁止直接转派；请先核实")
@@ -197,6 +252,8 @@ def rebind(tree, graph, version, *, reassign_to="", reason=""):
             parent = next((n for n in tree["nodes"] if n["id"] == cur["parent"]), None)
             if parent and parent.get("waiting_batch") and cur["id"] in parent["waiting_batch"]:
                 replacement["batch"] = parent["id"]
+                if cur.get("batch_id"):
+                    replacement["batch_id"] = cur["batch_id"]
                 idx = parent["waiting_batch"].index(cur["id"])
                 parent["waiting_batch"][idx] = replacement["id"]
         tree["current"] = replacement["id"]

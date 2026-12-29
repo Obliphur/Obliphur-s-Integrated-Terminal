@@ -10,9 +10,15 @@ from difflib import SequenceMatcher
 _COND = threading.Condition()
 _ACTIVE = {}
 _WAITING = {}
+_PAUSED = set()
 _COOLDOWN = {}
 _NEXT = itertools.count()
 RANK = {'high': 0, 'normal': 1, 'background': 2}
+
+
+def wake():
+    with _COND:
+        _COND.notify_all()
 
 
 def identity(ref, provider, cfg):
@@ -42,8 +48,9 @@ def cooling(key):
 
 
 @contextmanager
-def acquire(key, limit=2, cancel=None, timeout=60, priority='normal', on_wait=None, cooldown_seconds=60):
-    end = time.monotonic() + timeout
+def acquire(key, limit=2, cancel=None, timeout=60, priority='normal', on_wait=None, cooldown_seconds=60, paused=None):
+    remaining = float(timeout)
+    last = time.monotonic()
     ticket = (RANK[priority], next(_NEXT), limit)
     notified = False
     with _COND:
@@ -53,21 +60,36 @@ def acquire(key, limit=2, cancel=None, timeout=60, priority='normal', on_wait=No
             while True:
                 if cancel is not None and cancel.is_set():
                     raise RuntimeError('已取消')
-                remain = end - time.monotonic()
-                if remain <= 0:
+                now = time.monotonic()
+                is_paused = bool(paused and paused())
+                if is_paused:
+                    # 暂停期间冻结排队计时，并避免暂停任务取得或占用配置槽位。
+                    _PAUSED.add(ticket)
+                    last = now
+                    if not notified and on_wait:
+                        on_wait('已暂停，排队计时冻结')
+                        notified = True
+                    _COND.wait(0.15)
+                    continue
+                _PAUSED.discard(ticket)
+                remaining -= max(0.0, now - last)
+                last = now
+                if remaining <= 0:
                     raise RuntimeError('等待配置空闲超时')
                 active = _ACTIVE.get(key, [])
                 delay = cooling(key)
-                capacity = min(x[2] for x in active + waiting)
-                if (not delay and min(waiting) == ticket and len(active) < capacity
+                eligible = [t for t in waiting if t not in _PAUSED]
+                capacity = min(x[2] for x in active + eligible) if (active or eligible) else limit
+                if (not delay and eligible and min(eligible) == ticket and len(active) < capacity
                         and (priority != 'background' or not active)):
                     _ACTIVE.setdefault(key, []).append(ticket)
                     break
                 if not notified and on_wait:
                     on_wait('配置冷却排队' if delay else '等待配置空闲')
                     notified = True
-                _COND.wait(min(.15, remain, delay or .15))
+                _COND.wait(min(.15, remaining, delay or .15))
         finally:
+            _PAUSED.discard(ticket)
             waiting.remove(ticket)
             if not waiting:
                 del _WAITING[key]

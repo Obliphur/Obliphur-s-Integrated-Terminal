@@ -131,9 +131,13 @@ def summarize(store, graph, catalog_view):
             overview['total_calls'] += 1
             ps['calls'] += 1
             rs['calls'] += 1
-        elif pid and pid != fallback_p and node_id in node_owner:
-            get_p(fallback_p)['calls'] -= 1
-            ps['calls'] += 1
+        elif node_id in node_owner:
+            if pid and pid != fallback_p:
+                get_p(fallback_p)['calls'] -= 1
+                ps['calls'] += 1
+            if rid and rid != fallback_r:
+                get_r(fallback_r)['calls'] -= 1
+                rs['calls'] += 1
         for stats in (ps, rs, overview, task_stats.get(tid)):
             if stats is not None:
                 metering.add(stats, *usage)
@@ -180,6 +184,23 @@ def task_ledger(db, trees):
             FROM turns WHERE node IN ({marks}) GROUP BY node''', part):
             result[nid] = dict(calls=cnt, duration_ms=ms, in_tokens=it, out_tokens=ot,
                                cost_est=cost, estimated_turns=est)
+    return result
+
+
+def room_turn_ledger(db, trees):
+    """按 (节点, 实际执行员工) 汇总真实调用，避免独立复核等调用误记在主管名下。"""
+    nodes = [n['id'] for t in trees for n in t['nodes']]
+    result = {}
+    for i in range(0, len(nodes), 400):
+        part = nodes[i:i+400]
+        marks = ','.join('?' for _ in part)
+        for nid, rid, cnt, ms, it, ot, cost, est in db.execute(f'''
+            SELECT node,room_id,count(*),sum(duration_ms),sum(in_tokens),sum(out_tokens),sum(cost_est),sum(estimated)
+            FROM turns WHERE node IN ({marks}) GROUP BY node,room_id''', part):
+            result.setdefault(nid, []).append(dict(
+                room_id=rid or '', calls=cnt, duration_ms=ms or 0,
+                in_tokens=it or 0, out_tokens=ot or 0, cost_est=cost or 0, estimated_turns=est or 0,
+            ))
     return result
 
 

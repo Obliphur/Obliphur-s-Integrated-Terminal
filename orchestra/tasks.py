@@ -11,6 +11,12 @@ from .board import AUTO_DEFAULTS, require
 from . import metering
 
 
+class DuplicateTrigger(Exception):
+    def __init__(self, task_id):
+        super().__init__('定时触发已派发')
+        self.task_id = task_id
+
+
 def uid():
     return secrets.token_hex(12)
 
@@ -94,12 +100,13 @@ def create_batch(req, graph, version):
     tree = create(dict(req, target='main'), graph, version)
     root = current(tree)
     root.pop('communication')
+    batch_id = uid()
     root.update(coordinator=True, state='等待并行子任务', waiting={'tool': 'batch_send', 'args': {'targets': targets}})
     tree.update(batch_targets=targets, required_rooms=list(dict.fromkeys(required)))
     tree['requirements']['required_rooms'] = tree['required_rooms']
     for target in targets:
         child = node('main', target, root['message'], root['kind'], root['id'], root['action'])
-        child.update(batch=root['id'], recipient=True, lightweight=req.get('lightweight') is True)
+        child.update(batch=root['id'], batch_id=batch_id, recipient=True, lightweight=req.get('lightweight') is True)
         tree['nodes'].append(child)
     root['waiting_batch'] = [child['id'] for child in tree['nodes'][1:]]
     return tree
@@ -134,7 +141,7 @@ def create(req, graph, version):
         first['pending'] = dict(tool='request_task',args=dict(target=rooms[relay]['name'],message=first['message']))
     criterion = req.get('criterion', '')[:2000]
     reqs = _requirements(graph, first, criterion)
-    return dict(id=first['id'], rev=0, version=version, graph=graph['revision'], scope=scope(graph),
+    tree = dict(id=first['id'], rev=0, version=version, graph=graph['revision'], scope=scope(graph),
                 org_version=graph.get('org_version', 0), org_snapshot=org_adjust.snapshot(graph),
                 nodes=[first], current=first['id'], events=[], calls=0, runs=0,
                 limit=0, seconds=graph.get('seconds',600),
@@ -145,6 +152,11 @@ def create(req, graph, version):
                 criterion=criterion, requirements=reqs, verify_attempts=0, completion_report=None,
                 error='', finished=False, budget_warning='', task_injections={}, pair_turns={},
                 portal_hops=int(req.get('portal_hops', 0) or 0))
+    if req.get('trigger_id'):
+        tree['trigger_id'] = str(req['trigger_id'])[:160]
+    if req.get('timer_id'):
+        tree['timer_id'] = str(req['timer_id'])[:120]
+    return tree
 
 
 def current(tree):
@@ -252,12 +264,69 @@ def can_cancel_active(state):
 
 
 def brief(state):
-    fields = 'id rev target source active status task title created done finished error question approval uncertain needs_renew batch_targets schedule_warnings simple_chat'
+    fields = 'id rev target source active status task title created done finished error question approval uncertain needs_renew batch_targets schedule_warnings simple_chat recovery'
     row={k: state.get(k) for k in fields.split()}
     if row['approval']:
         row['approval']={'id':row['approval']['id'],'title':row['approval']['title']}
     row['question']=bool(row['question'])
+    if not row['uncertain']:
+        row.pop('recovery', None)
     return row
+
+
+def recovery_info(tree, graph=None):
+    if not tree.get('effect'):
+        return None
+    owner_id = tree.get('effect_node') or tree.get('current')
+    owner = next((n for n in tree.get('nodes', ()) if n['id'] == owner_id), None)
+    detail = tree.get('effect_detail') or {}
+    targets = []
+    for item in detail.get('targets') or ():
+        targets.append({
+            'folder': str(item.get('folder') or ''),
+            'path': str(item.get('path') or ''),
+            'expected_sha': str(item.get('expected_sha') or '')[:16],
+        })
+    pending = owner.get('pending') if owner else None
+    if not targets and isinstance(pending, dict):
+        args = pending.get('args') if isinstance(pending.get('args'), dict) else {}
+        if args.get('path'):
+            targets.append({
+                'folder': str(args.get('folder') or ''),
+                'path': str(args.get('path') or ''),
+                'expected_sha': '',
+            })
+        elif isinstance(args.get('files'), list):
+            for entry in args['files'][:8]:
+                if isinstance(entry, dict) and entry.get('path'):
+                    targets.append({
+                        'folder': str(entry.get('folder') or args.get('folder') or ''),
+                        'path': str(entry.get('path') or ''),
+                        'expected_sha': '',
+                    })
+    verification = 'unknown'
+    label = '未能自动核验，请人工核对目标文件'
+    if graph and owner and pending:
+        try:
+            from . import tool_recovery
+            room = next((r for r in graph.get('rooms', ()) if r['id'] == owner.get('target')), None)
+            if room:
+                scope_room = areas.effective(graph, room)
+                status = tool_recovery.verify(scope_room, pending)
+                if status == 'confirmed':
+                    verification, label = 'confirmed', '当前文件已符合预期结果'
+                elif status == 'not_applied':
+                    verification, label = 'not_applied', '当前文件尚未反映本次修改'
+                elif status == 'changed':
+                    verification, label = 'changed', '目标文件与预期基线不一致，请人工核对'
+        except Exception:
+            pass
+    return {
+        'operation': str(detail.get('operation') or tree.get('effect') or '')[:120],
+        'targets': targets,
+        'verification': verification,
+        'verification_label': label,
+    }
 
 
 def poll_row(state):
@@ -268,7 +337,7 @@ def poll_row(state):
     return dict(brief(state), **{k:state.get(k) for k in fields.split()})
 
 
-def public(tree, rooms_by_id=None):
+def public(tree, rooms_by_id=None, graph=None):
     n = current(tree)
     first = next((node for node in reversed(tree['nodes']) if not node.get('parent')), tree['nodes'][0])
     active_rooms = []
@@ -278,6 +347,7 @@ def public(tree, rooms_by_id=None):
     if not active_rooms:
         active_rooms = [n['target']]
     room_states, active_edges = compute_room_states(tree, rooms_by_id)
+    rec = recovery_info(tree, graph) if tree.get('effect') else None
     return dict(id=tree['id'], rev=tree['rev'], target=first['target'], source=first['source'], active=n['target'],
                 active_rooms=active_rooms, simple_chat=_simple_chat(tree, first), resume_at=tree.get('resume_at', 0),
                 offline_wait=tree['status']=='冷却重试中' and bool(n.get('offline_wait')),
@@ -296,7 +366,7 @@ def public(tree, rooms_by_id=None):
                 preview='', required_rooms=list(tree.get('required_rooms') or []),
                 batch_targets=tree.get('batch_targets', []), receipts=communications.receipts(tree),
                 needs_renew=tree['seconds']<=0 or bool(tree['limit'] and tree['calls']>=tree['limit']),
-                uncertain=bool(tree.get('effect')), backup=bool(n.get('backup')), result=first['output'][:4000],
+                uncertain=bool(tree.get('effect')), recovery=rec, backup=bool(n.get('backup')), result=first['output'][:4000],
                 org_version=tree.get('org_version', 0),
                 branch_of=tree.get('branch_of',''), branch_label=tree.get('branch_label',''))
 
@@ -364,7 +434,10 @@ class Store:
             CREATE TABLE IF NOT EXISTS memory_jobs(room TEXT PRIMARY KEY, task TEXT NOT NULL, summary TEXT NOT NULL, run_at REAL NOT NULL, status TEXT NOT NULL, error TEXT NOT NULL, updated REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS clear_jobs(room TEXT PRIMARY KEY, task TEXT NOT NULL, run_at REAL NOT NULL, pending TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS org_versions(version INTEGER PRIMARY KEY, stamp REAL NOT NULL, reason TEXT NOT NULL, snapshot TEXT NOT NULL, after_snapshot TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS schedule_dispatches(trigger_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, timer_id TEXT NOT NULL, stamp REAL NOT NULL);
             CREATE INDEX IF NOT EXISTS task_time ON tasks(finished,updated);
+            CREATE INDEX IF NOT EXISTS inbox_unread ON inbox(seen,kind,room);
+            CREATE INDEX IF NOT EXISTS inbox_room_stamp ON inbox(kind,room,seen,stamp DESC);
             CREATE INDEX IF NOT EXISTS turns_node ON turns(node);
             CREATE INDEX IF NOT EXISTS artifact_task ON artifacts(task,stamp);
             CREATE INDEX IF NOT EXISTS timeline_task ON timeline(task,stamp);
@@ -391,6 +464,15 @@ class Store:
                 if col not in cols:
                     db.execute(f"ALTER TABLE turns ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
             ensure_p16_schema(db)
+            art_cols = {r[1] for r in db.execute('PRAGMA table_info(artifacts)').fetchall()}
+            if 'review_verdict' not in art_cols:
+                db.execute("ALTER TABLE artifacts ADD COLUMN review_verdict TEXT NOT NULL DEFAULT ''")
+                db.execute("UPDATE artifacts SET review_verdict='approve' WHERE status='已通过'")
+                db.execute("UPDATE artifacts SET review_verdict='reject' WHERE status='已驳回'")
+                db.execute("UPDATE artifacts SET review_verdict='approve' WHERE status='已交付' AND reviewer<>''")
+            if 'delivered' not in art_cols:
+                db.execute("ALTER TABLE artifacts ADD COLUMN delivered INTEGER NOT NULL DEFAULT 0")
+                db.execute("UPDATE artifacts SET delivered=1 WHERE status='已交付'")
             from .experience import SCHEMA
             from . import work_state
             db.executescript(SCHEMA + work_state.SCHEMA)
@@ -434,6 +516,14 @@ class Store:
         data = json.dumps(dict(tree,rev=rev), ensure_ascii=False, separators=(',',':'))
         with self.open() as db:
             if rev==1:
+                if tree.get('trigger_id'):
+                    db.execute('BEGIN IMMEDIATE')
+                    existing = db.execute('SELECT task_id FROM schedule_dispatches WHERE trigger_id=?',
+                                          (tree['trigger_id'],)).fetchone()
+                    if existing:
+                        raise DuplicateTrigger(existing[0])
+                    db.execute('INSERT INTO schedule_dispatches VALUES(?,?,?,?)',
+                               (tree['trigger_id'], ident, str(tree.get('timer_id') or ''), now))
                 db.execute('INSERT INTO tasks VALUES(?,?,?,?,?)',(ident,rev,tree['finished'],now,data))
             else:
                 updated = db.execute('UPDATE tasks SET rev=?,finished=?,updated=?,snapshot=? WHERE id=? AND rev=?',
@@ -676,17 +766,24 @@ class Store:
         require(row is not None and (task_id is None or row['task_id'] == str(task_id)), '未找到文件历史')
         return dict(row)
 
-    def details(self, ident):
+    def dispatched_task(self, trigger_id):
+        if not trigger_id:
+            return None
+        with self.open() as db:
+            row = db.execute('SELECT task_id FROM schedule_dispatches WHERE trigger_id=?', (str(trigger_id),)).fetchone()
+            return row[0] if row else None
+
+    def details(self, ident, graph=None):
         from . import artifacts, tool_dispatch
         tree = self.load(ident)
         with self.open() as db:
             rows=db.execute('''SELECT r.started,r.status,count(t.run) FROM runs r LEFT JOIN turns t ON t.run=r.id
                             WHERE r.task=? GROUP BY r.id ORDER BY r.started''',(ident,)).fetchall()
-        fields=('id','parent','target','source','message','state','output','calls','action','directory','profile','tool_names','transport','supervisor','batch','waiting_batch','depends_on','alias','live_op','recent_ops','error','communication','call_chain','pair_turn','progress_reports','coordinator','recipient','instructions','blocked')
+        fields=('id','parent','target','source','message','state','output','calls','action','directory','profile','tool_names','transport','supervisor','batch','batch_id','waiting_batch','depends_on','alias','live_op','recent_ops','error','communication','call_chain','pair_turn','progress_reports','coordinator','recipient','instructions','blocked')
         return dict(nodes=[{k:n[k] for k in fields if k in n} for n in tree['nodes']],
                     runs=rows,events=tree['events'],criterion=tree['criterion'],work_plan=tree.get('work_plan'),
                     requirements=tree.get('requirements'),completion_report=tree.get('completion_report'),
-                    state=public(tree), tree=metering.public(tree), diagnostics=tree.get('diagnostics',{}),
+                    state=public(tree, graph=graph), tree=metering.public(tree), diagnostics=tree.get('diagnostics',{}),
                     tool_queue=tool_dispatch.counts(tree),
                     cached_results=sum(len(n.get('work_index',())) for n in tree['nodes']),
                     artifacts=artifacts.list_for_task(self, ident),

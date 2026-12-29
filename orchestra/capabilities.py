@@ -189,6 +189,9 @@ def risk(name, args):
         if isinstance(action, str) and action in _GIT_READ:
             return 'read'
         return 'write' if action in ('stage', 'commit') else 'critical'
+    if name == 'run_test':
+        # 与界面高风险标签保持一致，避免自动同意放行本地自检脚本。
+        return 'critical'
     if name == 'project_test':
         if args.get('action', 'discover') == 'discover':
             return 'read'

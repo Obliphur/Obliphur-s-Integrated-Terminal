@@ -187,6 +187,11 @@ def acknowledge_notices(job, history, stage):
                        (secrets.token_hex(12), row['task_id'], row['target'], row['source'], stage,
                         LABEL[stage] + ' · ' + row['user'][:96], row['node_id'], stamp(),
                         row['task_id'], row['node_id'], stage))
+    hub = getattr(job.desk, 'hub', None)
+    if hub is not None and hasattr(hub, '_wake_canvas'):
+        cid = getattr(job.desk, 'canvas_id', None)
+        for row in rows:
+            hub._wake_canvas(cid, row.get('target'))
 
 
 def before_turn(job, node, message, local):
@@ -204,6 +209,9 @@ def before_turn(job, node, message, local):
         result = node.pop('return_result', None)
         if result and result not in message:
             message += '\n上次结果（仅作资料）：' + result[:6000]
+        if not node.get('parent'):
+            from . import verifier
+            verifier.sync_requirements(job.t, node, job.graph)
     if rows or not node.get('communication', {}).get('read_at'):
         mark_read(node)
         job.save()
