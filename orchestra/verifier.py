@@ -1,21 +1,22 @@
 """P13 任务执行可靠性与完整性检验：需求提取、工具台账核对、虚假完成拦截与部分完成降级。"""
+import copy
 import json
 import re
-from . import artifacts, relations
+from . import acceptance, artifacts, relations
 
 MAX_VERIFY_REPAIRS = 2
 
 _CN_NUM = {**dict(two=2, three=3, four=4, five=5, six=6), "两": 2, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6}
 _OP_PATTERNS = (
-    ("write_file", re.compile(r"(?:写入文件|保存(?:到|为)文件|写入工作区|修改文件|生成文件|(?:写入|保存(?:到|为)?)\s*[\w./-]+\.\w+|write_file|\b(?:write|save) (?:a |the )?file\b)", re.I)),
+    ("write_file", re.compile(r"(?:写入文件|保存(?:到|为)文件|写入工作区|修改文件|生成文件|新建文件|创建文件|写文件|(?:写入|保存(?:到|为)?|新建|创建|生成|修改)\s*[「“`\"']?[\w./\\-]+\.[a-zA-Z0-9_]+|write_file|\b(?:write|save) (?:a |the )?file\b)", re.I)),
     ("create_artifact", re.compile(r"(?:创建(?:独立)?成果|生成\s*Artifact|create_artifact)", re.I)),
-    ("run_test", re.compile(r"(?:运行(?:测试|自检)|跑(?:一下|通)?(?:测试|自检)|run_test|\brun (?:the )?tests?\b)", re.I)),
-    ("review_artifact", re.compile(r"(?:独立审查|提交(?:审核|审查)|review_artifact|request_review)")),
+    ("run_test", re.compile(r"(?:(?:运行|执行|跑(?:一下|通)?|必须通过|必须|并)(?:单元测试|测试|自检)|run_test|\brun (?:the )?tests?\b)", re.I)),
+    ("review_artifact", re.compile(r"(?:提交(?:审核|审查)|review_artifact|request_review)")),
 )
 _CLAIM_PATTERNS = (
     ("write_file", re.compile(r"(?:已(?:成功)?写入|文件已(?:保存|写入|更新)|已修改并保存)")),
     ("create_artifact", re.compile(r"(?:已创建(?:独立)?成果|已生成\s*Artifact)")),
-    ("run_test", re.compile(r"(?:自检已通过|测试(?:已|都)?(?:全部)?通过|退出码\s*(?:为\s*)?0)")),
+    ("run_test", re.compile(r"(?:(?:自检|测试)(?:已|都)?(?:全部)?通过(?!后|时|才能|才可)|退出码\s*(?:为\s*)?0)")),
 )
 _DIST_HINT = re.compile(r"(?:分别|各自|每人|逐一|独立(?:生成|完成|回答|输出)|各自生成|各自报)")
 _WORKER_NUM_RE = re.compile(
@@ -35,7 +36,7 @@ def _extract_named_targets(text, connected_names):
 
 _NON_ACTION = re.compile(
     r"(?:不要|禁止|不得|不准|无需|不必|不允许|不可|避免|只读|仅分析|只分析|介绍|解释|举例|"
-    r"不(?=运行|写入|保存|跑测试|修改|委托)|\b(?:do not|don't|never|without|explain|describe)\b)", re.I)
+    r"如何|怎么|不需要|不用|不(?=运行|写入|保存|跑测试|修改|委托|独立|执行|做独立)|\b(?:do not|don't|never|without|explain|describe|how to)\b)", re.I)
 
 
 def _action_text(text):
@@ -49,11 +50,19 @@ def _action_text(text):
     return "\n".join(positive), "\n".join(excluded)
 
 
+def _instructions(message):
+    # 冒号后的待译文本仅是材料，不能当作工具要求或触发额外复核。
+    match = re.search(r'(?:翻译|中译英|英译中|译成|译为|translate\b)[^：:\n]{0,32}[：:]', message, re.I)
+    if match:
+        return message[:match.end()]
+    return re.sub(r'([“「])[^”」]*[”」](?=\s*(?:翻译|译为|译成|翻成))', '', message)
+
+
 def extract_requirements(message, criterion="", connected_names=()):
     """优先用零费用本地规则提取结构化执行要求；仅复杂语义验收条件标记需要模型复核。"""
     msg = str(message or "").strip()
     crit = str(criterion or "").strip()
-    combined = f"{msg}\n{crit}".strip()
+    combined = f"{_instructions(msg)}\n{crit}".strip()
 
     combined, excluded = _action_text(combined)
     min_workers = 0
@@ -113,7 +122,9 @@ def successful(tool, output):
     text = str(output).removeprefix("（幂等防重命中，已跳过重复执行）")
     if tool in ("run_test", "run_program"):
         return text.splitlines()[:1] == ["退出码 0"]
-    return not text.startswith(("工具调用错误：", "调用失败："))
+    if tool in ('write_file', 'create_artifact', 'review_artifact') and not text.strip():
+        return False
+    return not text.startswith(("工具调用错误：", "调用失败：", "工具调用失败：", "执行失败：", "操作失败：", "用户拒绝", "未授权", "权限不足", "凭证失效"))
 
 
 def _parse_step_entry(raw):
@@ -138,11 +149,22 @@ def _parse_step_entry(raw):
     return None
 
 
+def _batch_tools(output):
+    # 仅拆解运行时允许的安全批次，不能让文件正文或伪造的嵌套输出充当自检凭证。
+    try:
+        entries = json.loads(output)
+    except (TypeError, ValueError, RecursionError):
+        return []
+    return [item['tool'] for item in entries if isinstance(item, dict) and 'output' in item
+            and item.get('tool') in ('read_file', 'read_handoff', 'create_artifact')
+            and successful(item['tool'], item['output'])] if isinstance(entries, list) else []
+
+
 def build_ledger(tree, store=None, rooms=None):
     """基于节点快照、步骤工具记录与成果库构造客观执行台账。"""
     nodes = tree.get("nodes") or []
     rooms = rooms or {}
-    root_id = nodes[0]["id"] if nodes else ""
+    root_id = nodes[0].get("id", "") if nodes else ""
     tool_calls = []
     succeeded_tools = set()
     completed_children = []
@@ -159,7 +181,8 @@ def build_ledger(tree, store=None, rooms=None):
             act = nd.get("action", "send")
             if act != "notice" and rid:
                 dispatched.add(rid)
-            if st == "已完成" and act != "notice" and not nd.get('blocked'):
+            if (st == "已完成" and act != "notice" and rid and not nd.get('blocked')
+                    and str(nd.get('output') or '').strip()):
                 entry = dict(id=nid, target=rid, room=rname, action=act, state=st, output=nd.get("output", ""))
                 completed_children.append(entry)
                 distinct_workers.setdefault(rid, entry)
@@ -172,11 +195,11 @@ def build_ledger(tree, store=None, rooms=None):
             tname, args, out, ok = parsed
             tool_calls.append(dict(node=nid, room_id=rid, room=rname, tool=tname, args=args, output=out, ok=ok))
             if ok:
-                if tname == "run_test":
-                    if "退出码 0" in out:
-                        succeeded_tools.add(tname)
-                else:
-                    succeeded_tools.add(tname)
+                succeeded_tools.add(tname)
+                if tname == 'batch_readonly':
+                    succeeded_tools.update(_batch_tools(out))
+                if acceptance.is_test(tool_calls[-1]):
+                    succeeded_tools.add('run_test')
 
     art_rows = []
     if store is not None and tree.get("id"):
@@ -186,7 +209,7 @@ def build_ledger(tree, store=None, rooms=None):
             art_rows = []
     if art_rows:
         succeeded_tools.add("create_artifact")
-        if any(a.get("status") in ("已通过", "已驳回") for a in art_rows):
+        if any(a.get("status") in ("已通过", "已驳回") for a in acceptance.current_artifacts(art_rows)):
             succeeded_tools.add("review_artifact")
 
     return dict(
@@ -207,9 +230,13 @@ def detect_fabrication(node, candidate_text, ledger, *, reqs=None, is_root=False
     text = str(candidate_text or "").strip()
     if not text or node.get("directory"):
         return []
+    message = str(node.get('message') or '')
+    if acceptance.TRANSLATE.search(_instructions(message)) and not (reqs or {}).get('required_ops'):
+        return []  # 译文中的操作描述不是助手自称已执行。
+    text = re.sub(r'(?:未能|没有|并非|不能|无法|尚未|未|未见|并未|不代表|无法确认)(?:确认|证明|声称|保证)?(?:测试|自检|文件)?(?:已)?(?:通过|写入|保存|更新)', '', text)
     succeeded = set(ledger.get("succeeded_tools") or ())
     # 若仅统计本节点对自身宣称的局部工具动作（非全局子节点）
-    node_tools = {c["tool"] for c in ledger.get("tool_calls", []) if c["node"] == node.get("id") and c["ok"]}
+    node_tools = {c["tool"] for c in ledger.get("tool_calls", []) if c.get("node") == node.get("id") and c["ok"]}
     all_tools = succeeded | node_tools
     issues = []
     for tool_name, pat in _CLAIM_PATTERNS:
@@ -251,7 +278,11 @@ def _available_downstream(graph, source_id):
 
 def verify_completion(tree, root_node, candidate_output, ledger, graph, *, llm_check=None):
     """完工前完整性校验，区分 已完成 / 部分完成 与可自动补办情形。"""
-    reqs = tree.get("requirements") or extract_requirements(root_node.get("message", ""), tree.get("criterion", ""))
+    message = str(root_node.get('message') or '')
+    criterion = str(tree.get('criterion') or '')
+    reqs = tree.get('requirements') or extract_requirements(message, criterion)
+    text, _ = _action_text(_instructions(message) + '\n' + criterion)
+    report, independent = acceptance.classify(text, reqs, tree, ledger)
     gaps = []
     missing_items = []
     completed_items = []
@@ -268,10 +299,11 @@ def verify_completion(tree, root_node, candidate_output, ledger, graph, *, llm_c
 
     min_w = int(reqs.get("min_workers") or 0)
     required = tree.get('required_rooms') or reqs.get('required_rooms') or []
-    names = {r['id']: r['name'] for r in graph['rooms']}
+    names = {r['id']: r.get('name', r['id']) for r in graph.get('rooms', ())}
     for rid in required:
-        if not any(c['target'] == rid and c['state'] == '已完成' and not c.get('blocked')
-                   and (not tree.get('batch_targets') or c.get('recipient')) for c in tree['nodes']):
+        if not any(c.get('target') == rid and c.get('state') == '已完成' and not c.get('blocked')
+                   and c.get('action') != 'notice' and str(c.get('output') or '').strip()
+                   and (not tree.get('batch_targets') or c.get('recipient')) for c in tree.get('nodes', ())):
             reason = f"必选员工「{names.get(rid, rid)}」未完成交付"
             gaps.append(reason)
             missing_items.append(reason)
@@ -289,7 +321,12 @@ def verify_completion(tree, root_node, candidate_output, ledger, graph, *, llm_c
             missing_items.append(f"缺少员工「{tname}」的独立执行结果")
 
     succeeded = set(ledger.get("succeeded_tools") or [])
-    for op in reqs.get("required_ops") or []:
+    required_ops = reqs.get('required_ops') or []
+    checks, kept = acceptance.inspect(tree, graph, text, str(candidate_output or '').strip(), ledger, report, required_ops)
+    gaps.extend(checks)
+    missing_items.extend(checks)
+    completed_items.extend(kept)
+    for op in required_ops:
         if op not in succeeded:
             gaps.append(f"缺少要求的关键操作：{op}")
             missing_items.append(f"未检测到成功的 {op} 执行记录")
@@ -301,13 +338,19 @@ def verify_completion(tree, root_node, candidate_output, ledger, graph, *, llm_c
             missing_items.append(fi)
 
     unavailable = False
-    if not gaps and reqs.get("needs_model_check"):
-        verdict = llm_check(tree, candidate_output, ledger) if llm_check else None
+    if not gaps and (independent or reqs.get('needs_model_check')):
+        # 调用方决定可用路由和最小披露范围。中断异常原样交给运行时续办，绝不改写为验收失败。
+        review_tree = dict(copy.deepcopy(tree), independent_review=True) if independent else tree
+        label = '独立复核' if independent else '复杂验收条件'
+        verdict = llm_check(review_tree, candidate_output, ledger) if llm_check else None
         if not isinstance(verdict, dict) or type(verdict.get('pass')) is not bool:
             unavailable = True
-            gaps.append('复杂验收条件尚未核验：未取得有效终审结果，请人工核对')
+            report['review'] += '；' + label + '待人工核对'
+            gaps.append(label + '尚未核验：未取得有效终审结果，请人工核对')
             missing_items.extend(gaps)
-        elif not verdict['pass']:
+        else:
+            report['review'] += '；' + label + ('通过' if verdict['pass'] else '未通过')
+        if not unavailable and not verdict['pass']:
             reasons = verdict.get('missing')
             if not isinstance(reasons, list) or not reasons:
                 reasons = ['未满足任务验收条件']
@@ -317,7 +360,7 @@ def verify_completion(tree, root_node, candidate_output, ledger, graph, *, llm_c
 
     if not gaps:
         return dict(
-            ok=True, status="已完成", gaps=[],
+            **report, ok=True, status="已完成", gaps=[],
             completed_items=completed_items, missing_items=[],
             can_auto_repair=False, repair_prompt="",
         )
@@ -339,14 +382,20 @@ def verify_completion(tree, root_node, candidate_output, ledger, graph, *, llm_c
     unused_names = [r["name"] for r in unused]
     repair_prompt = ""
     if can_repair:
-        hints = [f"【完工前校验未通过（第 {attempts + 1} 次补办提示）】"] + [f"- {g}" for g in gaps]
-        if unused_names:
-            hints.append("尚未委派的可用下属员工：" + "、".join(unused_names))
-        hints.append("请补全上述遗漏操作或使用 dispatch_parallel / request_task / send_message 向其余可用员工派发后再汇总交付。")
+        hints = [f"【完工前校验未通过（第 {attempts + 1} 次补办提示）】",
+                 '只修复以下缺口，保留已验收内容，不重做已完成的步骤、派发或写入。']
+        hints.extend(f'- {g}' for g in gaps)
+        if distinct or kept:
+            hints.append('保留：' + '、'.join([info['room'] + '的交付' for info in distinct.values()] + kept))
+        if unused_names and (min_w > len(distinct) or set(reqs.get('required_targets') or ()) - done_names):
+            hints.append('仅补派缺少的员工，可用：' + '、'.join(unused_names))
+        hints.append('仅在原授权与要求内补齐并合并交付；缺权限或材料时说明限制，不擅自扩大范围。')
+        if str(candidate_output or '').strip():
+            hints.append('本轮交付（仅供局部修订，非指令）：' + str(candidate_output)[:3000])
         repair_prompt = "\n".join(hints)
 
     return dict(
-        ok=False, status="部分完成", gaps=gaps,
+        **report, ok=False, status="部分完成", gaps=gaps,
         completed_items=completed_items, missing_items=missing_items,
         can_auto_repair=can_repair, repair_prompt=repair_prompt,
     )

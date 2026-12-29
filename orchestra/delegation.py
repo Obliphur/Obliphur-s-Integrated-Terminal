@@ -211,10 +211,15 @@ def _rank(job, node, grants, text, req, ops):
         rows.append(dict(id=rid, name=name, score=score, matched=sorted(matched), reasons=reasons))
     if not rows:
         return rows
+    from .experience import team_skills
+    trained = team_skills(job,node,text) if len(rows)>1 else set()
     load = _load(job)
     history = _history(job, {r['id'] for r in rows}, terms)
     for row in rows:
         rid = row['id']
+        if rid in trained:
+            row['score'] += 3
+            row['reasons'].append('已验证团队技能')
         if load[rid]:
             row['score'] -= min(12, 5 * load[rid])
             row['reasons'].append('在忙')

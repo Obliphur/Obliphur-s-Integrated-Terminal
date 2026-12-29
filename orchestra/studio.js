@@ -1282,6 +1282,9 @@ async function taskDetail(id){
    for(const s of stages)plan.append(el('div',s.status+' · '+s.title+(s.note?'：'+s.note:''),s.status==='受阻'?'planWarn':''));
    body.append(plan)
   }
+  if(completion_report?.review&&(completion_report.risk!=='低'||!completion_report.ok)){
+   body.append(el('div',[completion_report.type,completion_report.risk+'风险',completion_report.review].filter(Boolean).join(' · '),'planMeta'))
+  }
   if(completion_report&&!completion_report.ok){
    const box=el('div','','planWarn');
    box.append(el('b','完工核对：'+completion_report.status));

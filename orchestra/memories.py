@@ -63,6 +63,9 @@ def format_for_prompt(desk, room, query='', *, graph=None, task_id='', budget_to
 def manage(desk, graph, req):
     """工作台仅可直接维护画布项目条目；员工仍通过原属性面板编辑。"""
     scope = req.get('scope', '')
+    if scope == "experience":
+        from . import experience
+        return experience.manage(desk.tasks, graph, req)
     if req.get('set') is True:
         require(scope == 'project', '仅可在此记录项目记忆')
         return upsert_entry(desk.tasks, 'project', 'canvas', req.get('summary'), tags=req.get('tags', []))
@@ -371,7 +374,7 @@ def recent_summary(desk, room_id, limit=4):
             except Exception:
                 continue
             for t in c.get("history", []):
-                if t.get("target", c.get("target")) == room_id:
+                if not t.get("local_management") and t.get("target", c.get("target")) == room_id:
                     user = str(t.get("user", "") or "").strip()
                     out = str(t.get("answer") or t.get("result") or "").strip()
                     if user or out:

@@ -130,9 +130,12 @@ def validate(board):
 
 def load(folder):
     path = folder / "canvas" / "board.json"
-    if not path.exists():
-        return initial()
-    graph = json.loads(path.read_text("utf-8"))
+    # Windows 上短暂的读取句柄也可能阻止原子替换，读写共用同一把可重入锁。
+    with _write_lock:
+        if not path.exists():
+            return initial()
+        raw = path.read_text("utf-8")
+    graph = json.loads(raw)
     # 原有的节点办公室预设已废弃；共享空间独立保存在画布的空间状态中。
     for node in graph["rooms"]:
         node.pop("office", None)

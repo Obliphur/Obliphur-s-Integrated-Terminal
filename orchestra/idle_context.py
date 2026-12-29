@@ -8,9 +8,9 @@ def visible_history(chat):
     """切分点只隐藏已交付历史；旧版被错误折叠的通知也要交付一次。"""
     rows = chat['history']
     cut = len(rows) if chat.get('context') == 'none' else max(0, int(chat.get('cut') or 0))
-    if not cut:
-        return rows
-    return [row for row in rows[:cut] if row.get('pending')] + rows[cut:]
+    if cut:
+        rows = [row for row in rows[:cut] if row.get('pending')] + rows[cut:]
+    return [r for r in rows if not r.get('local_management')]
 
 
 def _tokens(row):
@@ -158,7 +158,7 @@ def compress(chat, room, graph, *, force=False, catalog=None):
     cap = min(8000, budget - tail)
     if cap < 10:
         return False
-    summary = _summary(visible[:fold], prev, cap)
+    summary = _summary([r for r in visible[:fold] if not r.get('local_management')], prev, cap)
     after = metering.estimate(summary) + tail + overhead
     if not summary or after >= before or (not force and fixed + after >= threshold):
         return False

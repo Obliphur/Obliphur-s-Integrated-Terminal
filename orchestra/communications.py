@@ -135,6 +135,7 @@ def interject(job, req):
                    and n['kind'] != 'notice']
         require(len(matches) == 1, '请选择一个正在执行或等待子任务的节点')
         node = matches[0]
+        require(not node.get('local_management'),'经验管理操作不能插话，请直接发送新消息')
         item = enqueue(job.t, node['id'], req.get('message'))
         job.save(timeline=[job.event(node['target'], 'interject_queued', '插话排队：' + item['message'][:100], node['id'], 'main')])
         return dict(id=item['id'], node=node['id'], status='delivered')

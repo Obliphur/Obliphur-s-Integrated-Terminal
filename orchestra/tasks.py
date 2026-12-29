@@ -362,6 +362,8 @@ class Store:
                 if col not in cols:
                     db.execute(f"ALTER TABLE turns ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
             ensure_p16_schema(db)
+            from .experience import SCHEMA
+            db.executescript(SCHEMA)
 
     @contextmanager
     def open(self):
@@ -386,7 +388,7 @@ class Store:
                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
                    (run, node_id, provider, stamp, profile, room, *values))
 
-    def save(self, tree, *, start=False, end=False, turn='', turn_node=None, turn_stats=None, turn_profile='', turn_room='', mail=None, clear=False, timeline=None):
+    def save(self, tree, *, start=False, end=False, turn='', turn_node=None, turn_stats=None, turn_profile='', turn_room='', mail=None, clear=False, timeline=None, learning_graph=None):
         now = time.time()
         from .org_advisor import record_phases
         record_phases(tree, now)
@@ -415,6 +417,9 @@ class Store:
             if tree['finished']:
                 from .knowledge import finish_task
                 finish_task(db, ident)
+                if end and learning_graph and not db.execute("SELECT 1 FROM timeline WHERE task=? AND kind IN ('completed','partial_completed') LIMIT 1", (ident,)).fetchone():
+                    from .experience import finish
+                    finish(db, tree, learning_graph, now)
             if end:
                 db.execute('UPDATE runs SET ended=?, status=? WHERE task=? AND ended IS NULL',(now,tree['status'],ident))
             if clear:
