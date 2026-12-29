@@ -442,6 +442,23 @@ def _relabel_floors(building):
             fl["label"] = f"{total - idx}F"
 
 
+def _insert_room(fl, room, req, *, after_id=None):
+    pos = req.get("position")
+    if pos == "left":
+        fl["rooms"].insert(0, room)
+    elif pos == "adjacent" and after_id:
+        idx = next((i for i, r in enumerate(fl["rooms"]) if r["id"] == after_id), -1)
+        if idx >= 0:
+            fl["rooms"].insert(idx + 1, room)
+        else:
+            fl["rooms"].append(room)
+    elif type(req.get("index")) is int:
+        idx = max(0, min(len(fl["rooms"]), req["index"]))
+        fl["rooms"].insert(idx, room)
+    else:
+        fl["rooms"].append(room)
+
+
 def _room_name_exists(building, name, *, exclude_id=None):
     return any(rm["name"] == name and rm["id"] != exclude_id for _, rm in all_rooms(building))
 
@@ -549,7 +566,13 @@ def apply_edit(folder, req, valid_emp_ids, draft=None):
         require(len(building["floors"]) > 1, "至少保留 1 个楼层")
         idx, fl = find_floor(building, req.get("floor_id"))
         require(fl is not None, "楼层不存在")
-        require(not fl["rooms"], "请先移除或迁移该楼层的所有房间")
+        require(not any(r.get("locked") for r in fl["rooms"]), "含主管办公室的楼层不可删除")
+        if fl["rooms"]:
+            require(req.get("force_demolish") is True, "请先移除或迁移该楼层的所有房间")
+            removed_ids = {r["id"] for r in fl["rooms"]}
+            building["assignments"] = {
+                eid: a for eid, a in building["assignments"].items() if a["room"] not in removed_ids
+            }
         building["floors"].pop(idx)
         _relabel_floors(building)
 
@@ -595,7 +618,7 @@ def apply_edit(folder, req, valid_emp_ids, draft=None):
             clone.update(id="r_" + secrets.token_hex(4), name=name, locked=False)
             for item in clone["items"]:
                 item["id"] = "i_" + secrets.token_hex(4)
-            fl["rooms"].append(clone)
+            _insert_room(fl, clone, req, after_id=source["id"] if action == "copy_room" else None)
 
     elif action == "add_room":
         total_rooms = sum(len(f["rooms"]) for f in building["floors"])
@@ -614,7 +637,7 @@ def apply_edit(folder, req, valid_emp_ids, draft=None):
         tpl = str(req.get("template") or "office")
         require(tpl in ROOM_TEMPLATES, "无效房型模板")
         rid = "r_" + secrets.token_hex(4)
-        fl["rooms"].append(_template_room(tpl, rid, name, slots=slots, accent=accent))
+        _insert_room(fl, _template_room(tpl, rid, name, slots=slots, accent=accent), req)
 
     elif action == "update_room":
         _, rm = find_room(building, req.get("room_id"))
@@ -1057,11 +1080,14 @@ def _pose_for(emp, seated):
     return "sit_idle" if seated else "stand_idle"
 
 
-def _place_in_building(building, employees):
+def _place_in_building(building, employees, *, now=None, paused=False, participants=()):
     assignments = building["assignments"]
     unassigned_ids = []
     by_room = {}
     for emp in employees:
+        emp.pop("visit", None)
+        emp.pop("break_label", None)
+        emp["active_facility"] = ""
         a = assignments.get(emp["id"])
         if not a:
             emp["room_id"] = ""
@@ -1076,7 +1102,7 @@ def _place_in_building(building, employees):
             by_room.setdefault(a["room"], []).append(emp)
 
     room_summaries = {}
-    tick = int(time.time())
+    tick = int(time.time() if now is None else now)
     for _, rm in all_rooms(building):
         rid = rm["id"]
         residents = by_room.get(rid, [])
@@ -1096,19 +1122,31 @@ def _place_in_building(building, employees):
             offset = 0.39 if item["kind"] in ("workstation", "exec_desk") else 0.5
             return item["slot"] + item["span"] * (1 - offset if item["flip"] else offset)
 
+        reserved_x = [anchor(work_items[fid]) for fid in reserved]
         ordered = sorted(residents, key=lambda e: (not bool(e["facility_id"]), not e["busy"], e["id"]))
         for emp in ordered:
             seed = int.from_bytes(emp["id"].encode("utf8"), "little") % 65521
-            active = emp["busy"] or emp["needs_attention"] or bool(emp.get("task_id"))
-            chosen = work_items.get(emp["facility_id"])
+            active = (emp["busy"] or emp["needs_attention"] or emp.get("task_id")
+                      or emp.get("attention_kind") or emp["id"] in participants)
+            desk = work_items.get(emp["facility_id"])
+            chosen = desk
             if not chosen and active:
                 chosen = next((it for fid, it in work_items.items()
                                if fid not in taken and fid not in reserved and free(anchor(it))), None)
-            if not active and not chosen and leisure_items:
-                # 每人有独立节奏，不发生整屋同时换位。
-                start = ((tick + seed) // (75 + seed % 65) + seed) % len(leisure_items)
+            # 仅用当前时间和人员编号推算休息窗口，多个客户端看到相同站位。
+            cycle, phase = divmod(tick + seed * 73, 240 + seed % 121)
+            rest = (not active and not paused and not emp.get("paused")
+                    and emp.get("work_state") == "idle" and leisure_items)
+            if rest and (not desk or phase < 30):
+                start = (cycle if desk else (tick + seed) // (75 + seed % 65)) + seed
+                start %= len(leisure_items)
                 chosen = next((it for it in leisure_items[start:] + leisure_items[:start]
-                               if it["id"] not in taken and free(anchor(it))), None)
+                               if it["id"] not in taken and free(anchor(it))
+                               and all(abs(anchor(it) - x) >= .82 for x in reserved_x)), desk)
+                if chosen and desk and chosen is not desk:
+                    emp["break_label"] = {"sofa": "小憩", "coffee_bar": "喝咖啡", "bookshelf": "阅读",
+                                          "whiteboard": "整理思路", "water_cooler": "取水",
+                                          "window": "看窗外", "plant": "休息"}[chosen["kind"]]
             if chosen:
                 taken.add(chosen["id"])
                 x = anchor(chosen)
@@ -1198,14 +1236,43 @@ def office_replay(desk, task_id):
         return events
 
 
+def _seat_meetings(building, employees, meetings):
+    """只投影参会位置。工位、部门汇总与群发名单始终按常驻关系计算。"""
+    people = {e["id"]: e for e in employees if e["room_id"]}
+    halls = [(rm, it) for _, rm in all_rooms(building) for it in rm["items"]
+             if it["kind"] == "meeting_table" and not it.get("work")]
+    occupied = {}
+    for emp in people.values():
+        occupied.setdefault(emp["room_id"], []).append(emp["slot_x"])
+    for meeting, (room, table) in zip(meetings, halls):
+        rid = room["id"]
+        meeting["room_id"] = rid
+        used = occupied.setdefault(rid, [])
+        middle = table["slot"] + table["span"] / 2
+        # 从桌子两端向外排，满座或同时参加其他会议的成员留在原位。
+        seats = [middle + sign * (.9 + n) for n in range(2) for sign in (-1, 1)]
+        for ident in meeting["participants"]:
+            emp = people.get(ident)
+            if (not emp or "visit" in emp or emp["needs_attention"] or emp.get("paused")
+                    or emp["busy"] or emp.get("task_id") or emp.get("attention_kind")):
+                continue
+            x = next((x for x in seats if .45 <= x <= room["slots"] - .45
+                      and all(abs(x - other) >= .82 for other in used)), None)
+            if x is None:
+                break
+            used.append(x)
+            emp["visit"] = dict(room_id=rid, slot_x=x, flip=x > middle, pose="stand_talk",
+                                active_facility=table["id"])
+
+
 def _collaboration(desk):
     with desk.tasks.open() as db:
         events = db.execute("SELECT rowid,room,kind,ref,actor FROM timeline ORDER BY rowid DESC LIMIT 24").fetchall()
-        meetings = db.execute("SELECT topic,host,participants FROM meetings WHERE status='执行中' "
-                              "ORDER BY updated DESC LIMIT 8").fetchall()
+        meetings = db.execute("SELECT id,topic,host,participants FROM meetings WHERE status='执行中' "
+                              "ORDER BY created,id LIMIT 8").fetchall()
     return dict(events=[dict(seq=i, room=r, kind=k, ref=ref, sender=a if k == "delivered" else "")
                         for i,r,k,ref,a in reversed(events)],
-                meetings=[dict(topic=t[:60], host=h, participants=json.loads(p)) for t,h,p in meetings])
+                meetings=[dict(id=i, topic=t[:60], host=h, participants=json.loads(p)) for i,t,h,p in meetings])
 
 
 def live_snapshot(hub, key="default", building=None):
@@ -1215,7 +1282,13 @@ def live_snapshot(hub, key="default", building=None):
     building = building or load(desk.folder)
     employees, attention_items = _collect_employee_states(hub, desk, graph)
     # 只遍历在职人员并写入本轮人员快照，离职人员的旧分配自然跳过。
-    room_summaries, unassigned_ids = _place_in_building(building, employees)
+    collaboration = _collaboration(desk)
+    meetings = collaboration["meetings"]
+    participants = {ident for m in meetings for ident in m["participants"]}
+    room_summaries, unassigned_ids = _place_in_building(
+        building, employees, paused=desk.paused, participants=participants)
+    if meetings and not desk.paused:
+        _seat_meetings(building, employees, meetings)
     unread = desk.tasks.unread(graph)
     return {
         "canvas": key,
@@ -1224,7 +1297,7 @@ def live_snapshot(hub, key="default", building=None):
         "employees": employees,
         "unassigned_ids": unassigned_ids,
         "room_summaries": room_summaries,
-        "collaboration": _collaboration(desk),
+        "collaboration": collaboration,
         "attention_items": attention_items,
         "attention_count": len(attention_items),
         "unread": unread,

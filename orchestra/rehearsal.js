@@ -17,6 +17,7 @@ window.RehearsalOffice = (() => {
     live: null,
     editMode: false,
     viewMode: 'daily', // daily | work | cost | alert
+    mapCover: (() => { try { return localStorage.getItem('office.mapCover') !== 'off'; } catch { return true; } })(),
     selected: null, // { type: 'emp'|'room', id: string }
     drawerOpen: false,
     preview: null, // { room_id, room, summary, token }
@@ -36,6 +37,7 @@ window.RehearsalOffice = (() => {
   };
 
   let root, bar, viewport, world, buildingEl, linksSvg, panelEl, drawerEl, zoomEl, searchResults;
+  let headerTools, searchInput, modeBtn, modeMenu, moreBtn, moreMenu, coverBtn, hoverTip;
 
   const drafts = new Map(), sending = new Set(), views = new Map();
   let epoch = 0, request = 0, lastFetch = 0, pendingClick, stale, followBtn;
@@ -98,8 +100,21 @@ window.RehearsalOffice = (() => {
     await mutate('office_draft', { action: save ? 'commit' : 'cancel' });
   }
 
+  function closePopovers() {
+    if (modeMenu) modeMenu.hidden = true;
+    if (moreMenu) moreMenu.hidden = true;
+    modeBtn?.setAttribute('aria-expanded', 'false');
+    moreBtn?.setAttribute('aria-expanded', 'false');
+  }
+
+  function hideHoverTip() {
+    if (hoverTip) hoverTip.hidden = true;
+  }
+
   function setEditing(on) {
     clearTimeout(pendingClick);
+    closePopovers();
+    hideHoverTip();
     state.editMode = on;
     syncHistory();
     state.drawerOpen = false;
@@ -111,6 +126,7 @@ window.RehearsalOffice = (() => {
     edit.classList.toggle('active', on);
     edit.textContent = on ? '完成编辑' : '编辑布局';
     root.classList.toggle('editing', on);
+    document.body.classList.toggle('rehearsal-editing', on);
     if (state.live) collaboration();
     applyTransform();
     renderToolbarCounts();
@@ -179,6 +195,7 @@ window.RehearsalOffice = (() => {
   }
 
   function reveal(id, emp) {
+    if (emp && state.scale > .6) id = onStage(emp).room_id;
     const room = buildingEl.querySelector(`[data-room="${CSS.escape(id)}"]`);
     if (!room) return;
     const target = emp && state.scale > .6 ? room.querySelector(`.rh-actor[data-emp="${CSS.escape(emp.id)}"]`) : room;
@@ -191,6 +208,26 @@ window.RehearsalOffice = (() => {
     applyTransform();
   }
 
+  // 缩略图与部门操作按常驻关系，近景和跟随按实际位置。
+  function onStage(emp) {
+    return !state.editMode && emp?.visit ? {...emp, ...emp.visit} : emp;
+  }
+
+  function presence(emp) {
+    if (emp.attention_label || emp.stall_reason || state.editMode) return emp.attention_label || emp.work_label;
+    return emp.visit ? '参会中' : emp.break_label || emp.work_label;
+  }
+
+  function meetingRoom(m) {
+    return m.room_id || getEmp(m.host)?.room_id || 'director';
+  }
+
+  function meetingLabel(group) {
+    if (!group.length) return '';
+    const count = new Set(group.flatMap(m => m.participants)).size;
+    return (group.length > 1 ? group.length+' 场会议' : '会议中') + ' · '+count+' 人';
+  }
+
   function renderMap(card, rm, residents, sum) {
     const map = card.querySelector('.rh-map');
     const width = rm.slots * SLOT_W * state.scale;
@@ -198,16 +235,17 @@ window.RehearsalOffice = (() => {
     const rows = residents.length > 4 ? 2 : residents.length;
     const pinned = residents.length > rows && state.selected?.type === 'emp' &&
       residents.find(e => e.id === state.selected.id);
-    const sig = JSON.stringify([compact, pinned?.id, rm.name, sum.attention, sum.working, state.viewMode,
-      residents.map(e => [e.id, e.name, e.work_label, e.attention_label, e.task_title, e.attention_kind,
+    const meeting = card.meetingLabel;
+    const sig = JSON.stringify([compact, pinned?.id, rm.name, meeting, sum.attention, sum.working, state.viewMode,
+      residents.map(e => [e.id, e.name, presence(e), e.attention_label, e.task_title, e.attention_kind,
         e.busy, e.needs_attention, e.stall_reason, !compact && state.viewMode === 'cost' && e.tokens_total,
         !compact && rows === 1 && e.busy && state.viewMode !== 'cost' && e.elapsed_sec])]);
     if (map.dataset.sig === sig) return;
     map.dataset.sig = sig;
     const focused = map.contains(document.activeElement) && document.activeElement.dataset.emp;
     map.replaceChildren();
-    const title = h('strong', residents.length ? rm.name : rm.name + ' · 空置');
-    if (residents.length > 4) title.textContent += ' · ' + sum.working + '/' + residents.length + ' 工作中';
+    const title = h('strong', meeting ? rm.name + ' · ' + meeting : residents.length ? rm.name : rm.name + ' · 空置');
+    if (!meeting && residents.length > 4) title.textContent += ' · ' + sum.working + '/' + residents.length + ' 工作中';
     if (sum.attention) title.textContent = '待处理 ' + sum.attention + ' · ' + title.textContent;
     map.append(title);
     const priority = e => e.attention_kind === 'error' ? 3 : e.needs_attention || e.stall_reason ? 2 : e.busy ? 1 : 0;
@@ -222,8 +260,9 @@ window.RehearsalOffice = (() => {
       row.dataset.priority = priority(emp);
       row.classList.toggle('selected', state.selected?.type === 'emp' && state.selected.id === emp.id);
       row.classList.toggle('stalled', !!emp.stall_reason);
-      row.title = [emp.name, emp.task_title, emp.attention_label || emp.work_label, emp.stall_reason].filter(Boolean).join(' · ');
-      const status = emp.attention_label || (emp.stall_reason ? '重复操作' : emp.work_label);
+      row.classList.toggle('in-meeting', !!emp.visit);
+      row.title = [emp.name, emp.task_title, presence(emp), emp.stall_reason].filter(Boolean).join(' · ');
+      const status = emp.attention_label || (emp.stall_reason ? '重复操作' : presence(emp));
       row.append(h('b', emp.name), h('span', status));
       if (!compact && state.viewMode === 'cost') row.append(h('small', fmtTokens(emp.tokens_total) + ' tok'));
       else if (!compact && rows === 1 && emp.busy) row.append(h('small', fmtElapsed(emp.elapsed_sec)));
@@ -254,14 +293,17 @@ window.RehearsalOffice = (() => {
     if (lastScale === sc && lastEditing === state.editMode) return;
     lastEditing = state.editMode;
     if (root.dataset.lod !== lod) root.dataset.lod = lod;
-    const fade = state.editMode ? 0 : Math.min(1, Math.max(0, (.75 - sc) / .30));
+    const fade = (state.editMode || !state.mapCover) ? 0 : Math.min(1, Math.max(0, (.75 - sc) / .30));
     root.style.setProperty('--cover', fade);
     const active = fade >= .5;
+    root.classList.toggle('cover-off', !state.mapCover);
     root.classList.toggle('map-active', active);
-    if (active) stopWalks();
+    if (active) { stopWalks(); hideHoverTip(); }
+    if (lastScale !== sc) hideHoverTip();
     const lbl = zoomEl?.querySelector('.rh-zoom-lod');
-    if (lbl) lbl.textContent = `${({ map: '管理', far: '远景', mid: '日常', near: '近景' })[lod]} ${Math.round(sc * 100)}%`;
-    if (fade || lastScale < .75) for (const card of roomCards.values()) applyRoomZoom(card, fade, active);
+    const lodText = (!state.mapCover && lod === 'map') ? '远景' : ({ map: '管理', far: '远景', mid: '日常', near: '近景' })[lod];
+    if (lbl) lbl.textContent = `${lodText} ${Math.round(sc * 100)}%`;
+    if (fade || lastScale < .75 || !state.mapCover) for (const card of roomCards.values()) applyRoomZoom(card, fade, active);
     if (lastScale !== sc && state.viewMode === 'alert' && state.live) renderCausalLinks();
     lastScale = sc;
   }
@@ -293,6 +335,7 @@ window.RehearsalOffice = (() => {
   }
 
   function focusRoom(roomId, zoomTarget = 1.08, emp = null) {
+    if (emp && Math.max(state.scale, zoomTarget) > .6) roomId = onStage(emp).room_id;
     const node = buildingEl?.querySelector(`.rh-room[data-room="${CSS.escape(roomId)}"]`);
     if (!node || !viewport) return;
     const actor = emp && node.querySelector(`.rh-actor[data-emp="${CSS.escape(emp.id)}"]`);
@@ -331,7 +374,7 @@ window.RehearsalOffice = (() => {
     const previous = employeesById;
     for (const emp of live.employees) {
       const old = previous.get(emp.id);
-      if (!emp.task_id && emp.completed_task?.id && old?.task_id === emp.completed_task.id) {
+      if (!emp.visit && !emp.task_id && emp.completed_task?.id && old?.task_id === emp.completed_task.id) {
         emp.pose = 'celebrate';
         emp.work_label = '已完成';
         emp.activity = 'done';
@@ -440,7 +483,7 @@ window.RehearsalOffice = (() => {
     return mutate('office_edit', { action, ...fields });
   }
 
-  const atmosphere = { light:'auto', weather:'clear', effects:'on', quality:'auto' };
+  const atmosphere = { light:'auto', weather:'clear', effects:'on', quality:'auto', facade:'glass' };
   try { Object.assign(atmosphere, JSON.parse(localStorage.getItem('office.atmosphere'))); } catch {}
   let replay = null, lastSeq = null, routes = new Map();
 
@@ -451,6 +494,8 @@ window.RehearsalOffice = (() => {
     if (root.dataset.time !== mode) root.dataset.time = mode;
     if (root.dataset.weather !== atmosphere.weather) root.dataset.weather = atmosphere.weather;
     if (root.dataset.effects !== atmosphere.effects) root.dataset.effects = atmosphere.effects;
+    const facade = atmosphere.facade === 'terrace' ? 'terrace' : 'glass';
+    if (root.dataset.facade !== facade) root.dataset.facade = facade;
     const economy = atmosphere.quality === 'low' || (atmosphere.quality !== 'full' &&
       (state.live?.employees?.length >= 100 || matchMedia('(prefers-reduced-motion: reduce)').matches));
     root.classList.toggle('economy', economy);
@@ -462,6 +507,7 @@ window.RehearsalOffice = (() => {
     for (const [key,label,choices] of [
       ['light','光线',{auto:'跟随本机时间',day:'白昼',dusk:'暮色',night:'夜晚'}],
       ['weather','窗外效果',{clear:'晴朗',rain:'细雨',snow:'飘雪'}],
+      ['facade','空区外立面',{glass:'玻璃幕墙',terrace:'观景露台'}],
       ['quality','渲染质量',{auto:'自动',full:'完整',low:'轻量'}],
       ['effects','协作动画',{on:'开启',off:'关闭'}],
     ]) {
@@ -486,7 +532,7 @@ window.RehearsalOffice = (() => {
 
   function endpoint(id) {
     const emp = getEmp(id);
-    const rid = emp?.room_id || (id === 'main' ? 'director' : '');
+    const rid = (root.classList.contains('map-active') ? emp : onStage(emp))?.room_id || (id === 'main' ? 'director' : '');
     if (!rid) return null;
     const card = buildingEl.querySelector(`.rh-room[data-room="${CSS.escape(rid)}"]`);
     const who = root.classList.contains('map-active') ? '.rh-map-person' : '.rh-actor';
@@ -531,22 +577,43 @@ window.RehearsalOffice = (() => {
       else if (event.kind === 'delegated' && !pair && !deliveries.has(event.ref)) signal(event.room,'','派发');
       else if (event.kind === 'artifact_reviewed') signal(event.room,'','审核');
       else if (event.kind === 'artifact_created') signal(event.room,'','成果');
-      else if (event.kind === 'meeting_turn') signal(event.room,'','发言');
+      else if (event.kind === 'meeting_turn') {
+        signal(event.room,'','发言');
+        const speaker = endpoint(event.room);
+        if (!state.editMode && atmosphere.effects === 'on' && !root.classList.contains('economy') &&
+            !matchMedia('(prefers-reduced-motion: reduce)').matches && speaker?.classList.contains('visiting')) {
+          speaker.querySelector('.rh-hand')?.animate(
+            [{rotate:'0deg'},{rotate:'-48deg'},{rotate:'-28deg'},{rotate:'-48deg'},{rotate:'0deg'}],
+            {duration:1250, easing:'ease-in-out'});
+        }
+      }
     }
     routes = next;
     lastSeq = events.at(-1)?.seq || 0;
-    buildingEl.querySelectorAll('.rh-meeting').forEach(n=>n.remove());
-    buildingEl.querySelectorAll('.in-meeting').forEach(n=>n.classList.remove('in-meeting'));
-    if (state.editMode) return;
-    const halls = state.building.floors.flatMap(f=>f.rooms).filter(r=>r.items.some(i=>i.kind==='meeting_table'));
-    meetings.forEach((m,i)=>{
-      for (const id of m.participants) endpoint(id)?.classList.add('in-meeting');
-      const hall = halls[i] && buildingEl.querySelector(`[data-room="${CSS.escape(halls[i].id)}"]`);
-      const card = hall || endpoint(m.host)?.closest('.rh-room') || buildingEl.querySelector('[data-room="director"]');
-      const tag = h('span', '会议中 · '+m.participants.length+' 人','rh-meeting');
-      tag.title = m.topic + ' · ' + m.participants.map(id=>getEmp(id)?.name || id).join('、');
-      card?.append(tag);
-    });
+    // 保留未变化的会议标记，避免每次轮询重建和闪烁。
+    if (!meetings.length && !buildingEl.querySelector('.in-meeting, .rh-meeting')) return;
+    const members = new Set(), badges = new Map();
+    if (!state.editMode) for (const m of meetings) {
+      for (const id of m.participants) members.add(id);
+      const card = roomCards.get(meetingRoom(m));
+      if (!card) continue;
+      if (!badges.has(card)) badges.set(card, []);
+      badges.get(card).push(m);
+    }
+    for (const el of buildingEl.querySelectorAll('.rh-actor, .rh-map-person')) {
+      el.classList.toggle('in-meeting', members.has(el.dataset.emp));
+    }
+    for (const tag of buildingEl.querySelectorAll('.rh-meeting')) {
+      if (!badges.has(tag.parentElement)) tag.remove();
+    }
+    for (const [card, group] of badges) {
+      const tag = card.querySelector('.rh-meeting') || h('span','','rh-meeting');
+      const label = meetingLabel(group);
+      const title = group.map(m=>m.topic+' · '+m.participants.map(id=>getEmp(id)?.name || id).join('、')).join('\n');
+      if (tag.textContent !== label) tag.textContent = label;
+      if (tag.title !== title) tag.title = title;
+      if (!tag.parentElement) card.append(tag);
+    }
   }
 
   function stopReplay(sync = true) {
@@ -555,6 +622,7 @@ window.RehearsalOffice = (() => {
     replay.box.remove();
     replay = null;
     root.classList.remove('replaying');
+    document.body.classList.remove('rehearsal-replaying');
     world.querySelectorAll('.rh-cue').forEach(el=>el.classList.remove('rh-cue'));
     clearSignals();
     buildingEl.inert = false;
@@ -570,7 +638,10 @@ window.RehearsalOffice = (() => {
     clearSignals();
     drawerEl.hidden = true;
     state.drawerOpen = false;
+    closePopovers();
+    hideHoverTip();
     root.classList.add('replaying');
+    document.body.classList.add('rehearsal-replaying');
     buildingEl.inert = true;
     const box = h('section','','rh-replay'), controls = h('div','','rh-controls');
     const speed = h('select'), seek = h('input'), readout = h('div','','rh-caption');
@@ -652,35 +723,143 @@ window.RehearsalOffice = (() => {
     },'rh-result'));
   }
 
+  const MODE_LABELS = { daily: '日常', work: '工作', cost: '消耗', alert: '异常' };
+
+  function setViewMode(key) {
+    state.viewMode = key;
+    if (modeBtn) modeBtn.textContent = (MODE_LABELS[key] || '日常') + ' ▾';
+    modeMenu?.querySelectorAll('button[data-mode]').forEach(x => x.setAttribute('aria-pressed', String(x.dataset.mode === key)));
+    closePopovers();
+    applyTransform();
+    renderLiveLayer();
+  }
+
+  function handleKeyDown(ev) {
+    if (ev.isComposing || ev.keyCode === 229 || !state.open || document.querySelector('dialog[open], body > .panel:not([hidden])')) return false;
+    const typing = !!ev.target.closest?.('input, textarea, select, [contenteditable]');
+    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'f') {
+      ev.preventDefault();
+      searchInput?.focus();
+      searchInput?.select();
+      return true;
+    }
+    if (state.editMode && (ev.ctrlKey || ev.metaKey)) {
+      const k = ev.key.toLowerCase();
+      if (k === 'z' && !ev.shiftKey) {
+        ev.preventDefault();
+        if (draftId) mutate('office_draft', { action: 'undo' }).catch(err => notify(err.message));
+        return true;
+      }
+      if (k === 'y' || (k === 'z' && ev.shiftKey)) {
+        ev.preventDefault();
+        if (draftId) mutate('office_draft', { action: 'redo' }).catch(err => notify(err.message));
+        return true;
+      }
+    }
+    if (!typing && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      if (ev.key === '/') {
+        ev.preventDefault();
+        searchInput?.focus();
+        searchInput?.select();
+        return true;
+      }
+      if (ev.key === '0') {
+        ev.preventDefault();
+        fitView();
+        return true;
+      }
+      if (ev.key === 'e' || ev.key === 'E') {
+        ev.preventDefault();
+        (state.editMode ? finishEdit(true) : setEditing(true))?.catch?.(err => notify(err.message));
+        return true;
+      }
+    }
+    if (ev.key !== 'Escape') return false;
+    ev.stopPropagation();
+    ev.preventDefault();
+    clearTimeout(pendingClick);
+    if (replay) { stopReplay(); return true; }
+    if (modeMenu && !modeMenu.hidden || moreMenu && !moreMenu.hidden) { closePopovers(); return true; }
+    if (drag) endDrag(false);
+    else if (!searchResults.hidden) {
+      searchInput.focus({ preventScroll: true });
+      searchResults.hidden = true;
+    }
+    else if (state.selected) closePanel();
+    else if (state.drawerOpen) {
+      state.drawerOpen = false;
+      drawerEl.hidden = true;
+      renderToolbarCounts();
+    } else if (state.editMode && !draftId) setEditing(false);
+    else if (draftId) notify('请完成或取消编辑');
+    return true;
+  }
+
+  function showHoverTip(actorEl) {
+    if (!hoverTip || state.editMode || replay || root.classList.contains('map-active')) return hideHoverTip();
+    const emp = getEmp(actorEl.dataset.emp);
+    if (!emp) return hideHoverTip();
+    const parts = [emp.name, emp.attention_label || presence(emp)];
+    if (emp.stall_reason) parts.push(emp.stall_reason);
+    else if (emp.task_title) parts.push(emp.task_title.slice(0, 22) + (emp.busy && emp.elapsed_sec ? ' · ' + fmtElapsed(emp.elapsed_sec) : ''));
+    else if (emp.busy && emp.elapsed_sec) parts.push(fmtElapsed(emp.elapsed_sec));
+    if (state.viewMode === 'cost') parts.push(fmtTokens(emp.tokens_total) + ' tok');
+    hoverTip.textContent = parts.join(' · ');
+    const r = actorEl.getBoundingClientRect();
+    hoverTip.hidden = false;
+    const tw = hoverTip.offsetWidth || 120;
+    const left = Math.max(8, Math.min(window.innerWidth - tw - 8, r.left + r.width / 2 - tw / 2));
+    const top = Math.max(8, r.top - (hoverTip.offsetHeight || 26) - 6);
+    hoverTip.style.left = Math.round(left) + 'px';
+    hoverTip.style.top = Math.round(top) + 'px';
+  }
+
   function initDOM() {
     root = document.getElementById('rehearsal');
     if (!root) return;
     root.replaceChildren();
 
-    bar = h('div', '', 'rh-bar');
-    bar.append(h('span', '排练楼', 'rh-title'));
-
-    const modeSeg = h('div', '', 'rh-seg');
-    modeSeg.setAttribute('role', 'group');
-    modeSeg.setAttribute('aria-label', '观察模式');
-    const modes = [['daily', '日常'], ['work', '工作'], ['cost', '消耗'], ['alert', '异常']];
-    for (const [key, label] of modes) {
-      const b = btn(label, () => {
-        state.viewMode = key;
-        modeSeg.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', String(x.dataset.mode === key)));
-        applyTransform();
-        renderLiveLayer();
-      });
-      b.dataset.mode = key;
-      b.setAttribute('aria-pressed', String(state.viewMode === key));
-      modeSeg.append(b);
+    headerTools = document.getElementById('rhHeaderTools');
+    if (!headerTools) {
+      headerTools = h('div', '', 'rh-header-tools');
+      headerTools.id = 'rhHeaderTools';
+      const header = document.querySelector('header');
+      const nav = header?.querySelector('nav');
+      if (header) header.insertBefore(headerTools, nav || null);
     }
-    bar.append(modeSeg);
+    headerTools.replaceChildren();
+    headerTools.hidden = !state.open;
+
+    bar = h('div', '', 'rh-toolbar');
+
+    const modeWrap = h('div', '', 'rh-pop-wrap rh-mode-wrap');
+    modeBtn = btn((MODE_LABELS[state.viewMode] || '日常') + ' ▾', ev => {
+      ev.stopPropagation();
+      const willOpen = modeMenu.hidden;
+      closePopovers();
+      modeMenu.hidden = !willOpen;
+      modeBtn.setAttribute('aria-expanded', String(willOpen));
+    }, 'rh-btn');
+    modeBtn.id = 'rhModeBtn';
+    modeBtn.setAttribute('aria-haspopup', 'menu');
+    modeBtn.setAttribute('aria-expanded', 'false');
+    modeMenu = h('div', '', 'rh-popover rh-seg');
+    modeMenu.id = 'rhModeMenu';
+    modeMenu.hidden = true;
+    modeMenu.setAttribute('role', 'menu');
+    for (const [key, label] of Object.entries(MODE_LABELS)) {
+      const b = btn(label, () => setViewMode(key));
+      b.dataset.mode = key;
+      b.setAttribute('role', 'menuitem');
+      b.setAttribute('aria-pressed', String(state.viewMode === key));
+      modeMenu.append(b);
+    }
+    modeWrap.append(modeBtn, modeMenu);
 
     const searchWrap = h('div', '', 'rh-search-wrap');
-    const searchInput = h('input', '', 'rh-search');
+    searchInput = h('input', '', 'rh-search');
     searchInput.type = 'search';
-    searchInput.placeholder = '搜索员工或房间…';
+    searchInput.placeholder = '搜索员工或房间… (/)';
     searchInput.setAttribute('aria-label', '搜索员工或房间');
     searchResults = h('div', '', 'rh-search-results');
     searchResults.hidden = true;
@@ -710,17 +889,14 @@ window.RehearsalOffice = (() => {
     searchWrap.addEventListener('focusout', ev => {
       if (!searchWrap.contains(ev.relatedTarget)) searchResults.hidden = true;
     });
-    document.addEventListener('click', ev => {
-      if (!searchWrap.contains(ev.target)) searchResults.hidden = true;
-    });
     searchWrap.append(searchInput, searchResults);
-    bar.append(searchWrap);
 
     const actions = h('div', '', 'rh-actions');
     const attnBtn = btn('待处理 0', jumpNextAttention, 'rh-btn warn');
     attnBtn.id = 'rhAttnBtn';
     attnBtn.hidden = true;
     const unBtn = btn('未入驻 0', () => {
+      closePopovers();
       state.drawerOpen = !state.drawerOpen;
       drawerEl.hidden = !state.drawerOpen;
       if (state.drawerOpen) renderDrawer();
@@ -728,17 +904,47 @@ window.RehearsalOffice = (() => {
     unBtn.id = 'rhUnassignedBtn';
     historyBar = h('div', '', 'rh-history');
     historyBar.hidden = true;
-    historyBar.append(btn('撤销', () => mutate('office_draft', {action:'undo'}), 'rh-btn'),
-      btn('重做', () => mutate('office_draft', {action:'redo'}), 'rh-btn'),
-      btn('取消编辑', () => finishEdit(false), 'rh-btn'));
+    historyBar.append(
+      btn('撤销', () => mutate('office_draft', { action: 'undo' }), 'rh-btn'),
+      btn('重做', () => mutate('office_draft', { action: 'redo' }), 'rh-btn'),
+      btn('取消编辑', () => finishEdit(false), 'rh-btn'),
+    );
     const editBtn = btn('编辑布局', () => state.editMode ? finishEdit(true) : setEditing(true), 'rh-btn');
     stale = btn('同步中断 · 重试', () => refresh(true, true), 'rh-btn warn');
     stale.hidden = true;
     editBtn.id = 'rhEditBtn';
-    const backBtn = btn('返回画布', () => setOpen(false), 'rh-btn');
-    actions.append(stale, attnBtn, unBtn, btn('环境',settings,'rh-btn rh-ambient'),
-      btn('回放',replayMenu,'rh-btn rh-history-open'), historyBar, editBtn, backBtn);
-    bar.append(actions);
+
+    const moreWrap = h('div', '', 'rh-pop-wrap rh-more-wrap');
+    moreBtn = btn('⋯', ev => {
+      ev.stopPropagation();
+      const willOpen = moreMenu.hidden;
+      closePopovers();
+      moreMenu.hidden = !willOpen;
+      moreBtn.setAttribute('aria-expanded', String(willOpen));
+    }, 'rh-btn');
+    moreBtn.id = 'rhMoreBtn';
+    moreBtn.title = '更多选项';
+    moreBtn.setAttribute('aria-label', '更多选项');
+    moreBtn.setAttribute('aria-haspopup', 'menu');
+    moreBtn.setAttribute('aria-expanded', 'false');
+    moreMenu = h('div', '', 'rh-popover');
+    moreMenu.id = 'rhMoreMenu';
+    moreMenu.hidden = true;
+    moreMenu.setAttribute('role', 'menu');
+    moreMenu.append(
+      btn('环境', () => { closePopovers(); settings(); }, 'rh-btn rh-ambient'),
+      btn('回放', () => { closePopovers(); replayMenu(); }, 'rh-btn rh-history-open'),
+    );
+    moreWrap.append(moreBtn, moreMenu);
+
+    document.addEventListener('click', ev => {
+      if (!searchWrap.contains(ev.target)) searchResults.hidden = true;
+      if (!modeWrap.contains(ev.target) && !moreWrap.contains(ev.target)) closePopovers();
+    });
+
+    actions.append(stale, attnBtn, unBtn, historyBar, editBtn, moreWrap);
+    bar.append(searchWrap, modeWrap, actions);
+    headerTools.append(bar);
 
     const body = h('div', '', 'rh-body');
     viewport = h('div', '', 'rh-viewport');
@@ -748,12 +954,24 @@ window.RehearsalOffice = (() => {
     linksSvg.setAttribute('class', 'rh-links-svg');
     world.append(buildingEl, linksSvg);
     lightCity();
-    visibility = new IntersectionObserver(entries=>{
-      for (const {target,isIntersecting} of entries) {
+    visibility = new IntersectionObserver(entries => {
+      for (const { target, isIntersecting } of entries) {
         if (target.isConnected) target.classList.toggle('offscreen', !isIntersecting);
       }
-    }, {root:viewport,rootMargin:'80px'});
-    viewport.append(RehearsalArt.cityscape(), h('div','','rh-weather'), world);
+    }, { root: viewport, rootMargin: '80px' });
+    hoverTip = h('div', '', 'rh-hover-tip');
+    hoverTip.hidden = true;
+    viewport.append(RehearsalArt.cityscape(), h('div', '', 'rh-weather'), world);
+    root.append(hoverTip);
+
+    viewport.addEventListener('pointerover', ev => {
+      const actor = ev.target.closest?.('.rh-actor');
+      if (actor && viewport.contains(actor)) showHoverTip(actor);
+    });
+    viewport.addEventListener('pointerout', ev => {
+      const actor = ev.target.closest?.('.rh-actor');
+      if (actor && !actor.contains(ev.relatedTarget)) hideHoverTip();
+    });
 
     // 拖拽平移与滚轮缩放
     let pan = null, suppress = false, drag;
@@ -819,25 +1037,7 @@ window.RehearsalOffice = (() => {
       renderToolbarCounts();
       if (ev.detail === 2) fitView();
     }, true);
-    document.addEventListener('keydown', ev => {
-      if (ev.isComposing || ev.keyCode === 229 || !state.open || ev.key !== 'Escape' || document.querySelector('dialog[open], body > .panel:not([hidden])')) return;
-      ev.stopPropagation();
-      ev.preventDefault();
-      clearTimeout(pendingClick);
-      if (replay) return stopReplay();
-      if (drag) endDrag(false);
-      else if (!searchResults.hidden) {
-        searchInput.focus({preventScroll:true});
-        searchResults.hidden = true;
-      }
-      else if (state.selected) closePanel();
-      else if (state.drawerOpen) {
-        state.drawerOpen = false;
-        drawerEl.hidden = true;
-        renderToolbarCounts();
-      } else if (state.editMode && !draftId) setEditing(false);
-      else if (draftId) notify("请完成或取消编辑");
-    }, true);
+    document.addEventListener('keydown', handleKeyDown, true);
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) rememberView();
       else refresh(false, true);
@@ -905,9 +1105,22 @@ window.RehearsalOffice = (() => {
     }, { passive: false });
 
     zoomEl = h('div', '', 'rh-zoom');
+    coverBtn = btn('简卡', () => {
+      state.mapCover = !state.mapCover;
+      coverBtn.setAttribute('aria-pressed', String(state.mapCover));
+      coverBtn.title = state.mapCover ? '关闭远景简卡遮盖' : '开启远景简卡遮盖';
+      try { localStorage.setItem('office.mapCover', state.mapCover ? 'on' : 'off'); } catch {}
+      lastScale = undefined;
+      applyTransform();
+      renderLiveLayer();
+    }, 'rh-cover-toggle');
+    coverBtn.id = 'rhCoverToggle';
+    coverBtn.setAttribute('aria-pressed', String(state.mapCover));
+    coverBtn.title = state.mapCover ? '关闭远景简卡遮盖' : '开启远景简卡遮盖';
     zoomEl.append(
       btn('−', () => zoomBy(.82)),
       btn('适合窗口', fitView),
+      coverBtn,
       h('span', '中景 100%', 'rh-zoom-lod'),
       btn('＋', () => zoomBy(1.22)),
     );
@@ -921,7 +1134,7 @@ window.RehearsalOffice = (() => {
     panelEl.hidden = true;
     body.append(viewport, panelEl);
 
-    root.append(bar, body);
+    root.append(body);
     let lastWidth = 0, lastHeight = 0;
     new ResizeObserver(() => {
       if (!state.open || !viewport.clientHeight) return;
@@ -977,10 +1190,10 @@ window.RehearsalOffice = (() => {
     }
     for (const emp of state.live?.employees || []) {
       if (emp.name.toLowerCase().includes(q) || (emp.task_title || '').toLowerCase().includes(q)) {
-        const rmInfo = emp.room_id ? getRoom(emp.room_id)?.room.name : '未入驻';
+        const rmInfo = emp.room_id ? getRoom(onStage(emp).room_id)?.room.name : '未入驻';
         hits.push({
           key: 'emp-' + emp.id, label: emp.name, room: emp.room_id,
-          meta: rmInfo + ' · ' + (emp.attention_label || emp.work_label),
+          meta: rmInfo + ' · ' + presence(emp),
           action: () => {
             selectEmp(emp.id);
             if (emp.room_id) focusRoom(emp.room_id, 1.25, getEmp(emp.id));
@@ -1123,12 +1336,33 @@ window.RehearsalOffice = (() => {
         }
         tag.append(btn('复制', () => editBuilding('copy_floor', {floor_id: fl.id}), 'rh-floor-del'));
       }
-      if (state.editMode && !fl.rooms.length && state.building.floors.length > 1) {
-        tag.append(btn('删', () => editBuilding('remove_floor', { floor_id: fl.id }), 'rh-floor-del'));
+      if (state.editMode && fl.rooms.length < 32 && state.building.floors.length > 1 && !fl.rooms.some(r => r.locked)) {
+        tag.append(btn('删', async () => {
+          if (fl.rooms.length) {
+            const count = (state.live?.employees || []).filter(e => fl.rooms.some(r => r.id === e.room_id)).length;
+            const ok = await uiConfirm(
+              `删除「${fl.label}」及其 ${fl.rooms.length} 个房间` + (count ? `（${count} 名员工将退回未入驻）` : '') + '？',
+              { title: '删除楼层', ok: '删除', danger: true },
+            );
+            if (!ok) return;
+          }
+          await editBuilding('remove_floor', { floor_id: fl.id, force_demolish: fl.rooms.length > 0 });
+        }, 'rh-floor-del'));
       }
       const roomsWrap = h('div', '', 'rh-floor-rooms');
+      if (state.editMode) {
+        row.addEventListener('click', ev => {
+          if (ev.target === row || ev.target === roomsWrap) openAddRoomDialog(fl.id, 'right');
+        });
+      }
       if (!fl.rooms.length && !state.editMode) {
         roomsWrap.append(h('div', '空楼层（进入编辑布局添加房间）', 'rh-room-empty-hint'));
+      }
+      if (state.editMode && fl.rooms.length > 0) {
+        const leftAdd = btn('＋', ev => { ev.stopPropagation(); openAddRoomDialog(fl.id, 'left'); }, 'rh-add-room-slot left');
+        leftAdd.title = '在左侧添加房间';
+        leftAdd.setAttribute('aria-label', '在左侧添加房间');
+        roomsWrap.append(leftAdd);
       }
       for (let idx = 0; idx < fl.rooms.length; idx++) {
         const rawRoom = fl.rooms[idx];
@@ -1155,6 +1389,30 @@ window.RehearsalOffice = (() => {
           const editBar = h('div', '', 'rh-room-edit-bar');
           if (idx > 0) editBar.append(btn('←', ev => { ev.stopPropagation(); return editBuilding('move_room', { room_id: rawRoom.id, target_floor_id: fl.id, target_index: idx - 1 }); }));
           if (idx < fl.rooms.length - 1) editBar.append(btn('→', ev => { ev.stopPropagation(); return editBuilding('move_room', { room_id: rawRoom.id, target_floor_id: fl.id, target_index: idx + 1 }); }));
+          const cloneBtn = btn('复制', ev => {
+            ev.stopPropagation();
+            return editBuilding('copy_room', { floor_id: fl.id, room_id: rawRoom.id, position: 'adjacent' });
+          }, 'rh-room-clone');
+          cloneBtn.title = '复制此房间';
+          editBar.append(cloneBtn);
+          if (!rawRoom.locked) {
+            const delBtn = btn('×', async ev => {
+              ev.stopPropagation();
+              const residents = (state.live?.employees || []).filter(e => e.room_id === rawRoom.id);
+              if (residents.length) {
+                const ok = await uiConfirm(
+                  `拆除「${rawRoom.name}」并将 ${residents.map(e => e.name).join('、')} 退回未入驻列表？`,
+                  { title: '拆除房间', ok: '拆除', danger: true },
+                );
+                if (!ok) return;
+              }
+              await editBuilding('demolish_room', { room_id: rawRoom.id, force_unassign: residents.length > 0 });
+              if (state.selected?.type === 'room' && state.selected.id === rawRoom.id) closePanel();
+            }, 'rh-room-del');
+            delBtn.title = '拆除此房间';
+            delBtn.setAttribute('aria-label', '拆除 ' + rawRoom.name);
+            editBar.append(delBtn);
+          }
           stage.append(editBar);
         }
 
@@ -1199,7 +1457,7 @@ window.RehearsalOffice = (() => {
       }
 
       if (state.editMode) {
-        roomsWrap.append(btn('＋ 添加房间', () => openAddRoomDialog(fl.id), 'rh-add-room-slot'));
+        roomsWrap.append(btn('＋ 添加房间', ev => { ev.stopPropagation(); openAddRoomDialog(fl.id, 'right'); }, 'rh-add-room-slot right'));
       }
       row.append(tag, roomsWrap);
       buildingEl.append(row);
@@ -1230,8 +1488,8 @@ window.RehearsalOffice = (() => {
     departures.clear();
     if (root.classList.contains('economy') || state.editMode || !state.open || state.scale < .61 || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     const changed = next && new Set(next.employees.filter(e=>{
-      const prev = getEmp(e.id);
-      return prev && (e.room_id !== prev.room_id || e.slot_x !== prev.slot_x);
+      const prev = onStage(getEmp(e.id)), dest = onStage(e);
+      return prev && (dest.room_id !== prev.room_id || dest.slot_x !== prev.slot_x);
     }).map(e=>e.id));
     if (changed && !changed.size) return;
     const wr = world.getBoundingClientRect();
@@ -1304,11 +1562,14 @@ window.RehearsalOffice = (() => {
   function renderLiveLayer() {
     if (!buildingEl || !state.building || !state.live) return;
     const summaries = state.live.room_summaries || {};
-    const empsByRoom = new Map();
+    const empsByRoom = new Map(), actorsByRoom = new Map();
     for (const emp of state.live.employees || []) {
       if (!emp.room_id) continue;
       if (!empsByRoom.has(emp.room_id)) empsByRoom.set(emp.room_id, []);
       empsByRoom.get(emp.room_id).push(emp);
+      const actor = onStage(emp);
+      if (!actorsByRoom.has(actor.room_id)) actorsByRoom.set(actor.room_id, []);
+      actorsByRoom.get(actor.room_id).push(actor);
     }
     const appearances = state.building.appearances || {};
 
@@ -1320,12 +1581,17 @@ window.RehearsalOffice = (() => {
         const rm = previewing && !state.preview.original ? state.preview.room : rawRoom;
         const sum = summaries[rawRoom.id] || { count: 0, working: 0, attention: 0, errors: 0, tokens: 0, cost: 0, lit: false, alert: false };
         const residents = empsByRoom.get(rawRoom.id) || [];
+        const actors = actorsByRoom.get(rawRoom.id) || [];
+        card.meetingLabel = meetingLabel((state.live.collaboration?.meetings || []).filter(m=>meetingRoom(m) === rm.id));
         card.mapArgs = [rm, residents, sum];
         // 只比较可见字段，任务日志、历史计费和诊断变化不触发整屋重绘。
         const sig = JSON.stringify([state.viewMode, sum.count, sum.working, sum.errors, sum.attention, sum.alert, sum.lit,
           state.viewMode === 'cost' && [sum.tokens,sum.cost],
-          residents.map(e=>[e.id,e.name,e.pose,e.flip,e.color,e.is_main,e.slot_x,e.active_facility,e.activity,
-            e.work_state,e.work_label,e.operation,e.task_title,e.attention_kind,e.attention_label,e.needs_attention,
+          card.meetingLabel,
+          residents.filter(e=>e.visit).map(e=>[e.id,e.name,presence(e),e.task_title,e.attention_kind,e.busy,e.stall_reason,
+            state.viewMode === 'cost' && e.tokens_total,e.busy && e.elapsed_sec]),
+          actors.map(e=>[e.id,e.name,e.pose,e.flip,e.color,e.is_main,e.slot_x,e.active_facility,e.activity,
+            !!e.visit,e.work_state,presence(e),e.operation,e.task_title,e.attention_kind,e.attention_label,e.needs_attention,
             e.busy,e.stall_reason,e.waiting_on?.length,(e.busy || e.attention_label) && e.elapsed_sec,
             state.viewMode === 'cost' && [e.tokens_total,e.cost_est]])]);
         if (card.renderKey === sig) continue;
@@ -1333,9 +1599,11 @@ window.RehearsalOffice = (() => {
         card.classList.toggle('lit', !!sum.lit);
         card.classList.toggle('alert', !!sum.alert);
         card.classList.toggle('has-attn', sum.attention > 0);
+        card.classList.toggle('rh-room-idle', !sum.working && !sum.errors && !sum.attention);
 
         const statsEl = card.querySelector('.rh-room-stats');
-        const statsKey = JSON.stringify([!!previewing, state.viewMode, sum.count, sum.working, sum.errors,
+        const visiting = actors.some(e=>e.visit) || residents.some(e=>e.visit);
+        const statsKey = JSON.stringify([!!previewing, visiting, state.viewMode, sum.count, sum.working, sum.errors,
           sum.attention, state.viewMode === 'cost' && [sum.tokens, sum.cost]]);
         if (statsEl && card.statsKey !== statsKey) {
           card.statsKey = statsKey;
@@ -1345,7 +1613,7 @@ window.RehearsalOffice = (() => {
             statsEl.append(h('span', fmtTokens(sum.tokens) + ' tok', 'rh-pill'));
             if (sum.cost > 0) statsEl.append(h('span', '¥' + sum.cost.toFixed(2), 'rh-pill'));
           } else {
-            statsEl.append(h('span', sum.count + ' 人', 'rh-pill'));
+            statsEl.append(h('span', (visiting ? '常驻 ' : '') + sum.count + ' 人', 'rh-pill'));
             if (sum.working) statsEl.append(h('span', '执行 ' + sum.working, 'rh-pill work'));
             if (sum.errors) statsEl.append(h('span', '异常 ' + sum.errors, 'rh-pill err'));
             else if (sum.attention) statsEl.append(h('span', '待处 ' + sum.attention, 'rh-pill attn'));
@@ -1355,7 +1623,7 @@ window.RehearsalOffice = (() => {
         card.classList.toggle('blocked', residents.some(e => e.waiting_on?.length || e.stall_reason));
         if (!state.editMode && state.scale < .75) renderMap(card, ...card.mapArgs);
         card.title = residents.map(e => [e.name, e.task_title || e.attention_label || e.work_label].join(' · ')).join('\n');
-        const activeFacs = new Set(residents.filter(e => e.busy && e.active_facility).map(e => e.active_facility));
+        const activeFacs = new Set(actors.filter(e => e.busy && e.active_facility).map(e => e.active_facility));
         const sceneHolder = card.querySelector('.rh-scene-holder');
         const sceneSig = JSON.stringify([rm.items, rm.style?.lighting, [...activeFacs].sort()]);
         if (sceneHolder && sceneHolder.dataset.sig !== sceneSig) {
@@ -1366,21 +1634,21 @@ window.RehearsalOffice = (() => {
         const actorsHolder = card.querySelector('.rh-actors-holder');
         if (!actorsHolder) continue;
         const crowded = new Set();
-        const ordered = [...residents].sort((a, b) => a.slot_x - b.slot_x);
+        const ordered = [...actors].sort((a, b) => a.slot_x - b.slot_x);
         for (let i = 1; i < ordered.length; i++) {
           if ((ordered[i].slot_x - ordered[i - 1].slot_x) * SLOT_W < 110) {
             crowded.add(ordered[i].id);
             crowded.add(ordered[i - 1].id);
           }
         }
-        const aliveIds = new Set(residents.map(e => e.id));
+        const aliveIds = new Set(actors.map(e => e.id));
         for (const existing of [...actorsHolder.querySelectorAll('.rh-actor')]) {
           if (!aliveIds.has(existing.dataset.emp)) {
             stopWalk(existing);
             existing.remove();
           }
         }
-        for (const emp of residents) {
+        for (const emp of actors) {
           let node = actorsHolder.querySelector(`.rh-actor[data-emp="${CSS.escape(emp.id)}"]`);
           const ap = appearances[emp.id];
           const charSig = JSON.stringify([emp.pose, emp.flip, ap || null, emp.color, emp.is_main]);
@@ -1403,9 +1671,10 @@ window.RehearsalOffice = (() => {
           const space = Math.round(Math.min(emp.slot_x, rm.slots - emp.slot_x) * SLOT_W * 2 - 6) + 'px';
           if (node.style.getPropertyValue('--label-space') !== space) node.style.setProperty('--label-space', space);
           node.classList.toggle('crowded', crowded.has(emp.id));
+          node.classList.toggle('visiting', !!emp.visit && !state.editMode);
           if (node.dataset.activity !== (emp.activity || emp.work_state)) node.dataset.activity = emp.activity || emp.work_state;
           node.classList.toggle('stalled', !!emp.stall_reason);
-          const title = [emp.name, emp.attention_label || emp.work_label, emp.operation, emp.stall_reason].filter(Boolean).join(' · ');
+          const title = [emp.name, presence(emp), emp.operation, emp.stall_reason].filter(Boolean).join(' · ');
           if (node.title !== title) node.title = title;
           node.classList.toggle('attn', emp.attention_kind === 'approval' || emp.attention_kind === 'reply');
           node.classList.toggle('err', emp.attention_kind === 'error');
@@ -1420,10 +1689,12 @@ window.RehearsalOffice = (() => {
             metaText = fmtTokens(emp.tokens_total) + (emp.cost_est > 0 ? ' · ¥' + emp.cost_est.toFixed(2) : '');
           } else if (emp.attention_label) {
             metaText = emp.attention_label + (emp.elapsed_sec ? ' ' + fmtElapsed(emp.elapsed_sec) : '');
+          } else if (emp.visit && !state.editMode) {
+            metaText = '参会中';
           } else if (emp.busy) {
             metaText = (emp.operation || emp.task_title || emp.work_label).slice(0, 10) + ' ' + fmtElapsed(emp.elapsed_sec);
           } else {
-            metaText = emp.work_label;
+            metaText = presence(emp);
           }
           if (metaEl.textContent !== metaText) metaEl.textContent = metaText;
           metaEl.className = 'rh-actor-meta' + (emp.attention_kind === 'error' ? ' err' : emp.needs_attention ? ' attn' : '');
@@ -1456,12 +1727,15 @@ window.RehearsalOffice = (() => {
     arrow.append(tip);
     linksSvg.append(arrow);
     const centerOf = empId => {
+      if (root.classList.contains('map-active')) {
+        const target = endpoint(empId);
+        if (!target) return null;
+        const rect = target.getBoundingClientRect();
+        return [(rect.left + rect.width/2 - wr.left)/state.scale, (rect.top + rect.height/2 - wr.top)/state.scale];
+      }
       const el = buildingEl.querySelector(`.rh-actor[data-emp="${CSS.escape(empId)}"]`);
       if (!el) return null;
-      const card = el.closest('.rh-room');
-      const point = root.classList.contains('map-active') ?
-        card.querySelector(`.rh-map-person[data-emp="${CSS.escape(empId)}"]`) || card : el;
-      const r = point.getBoundingClientRect();
+      const r = el.getBoundingClientRect();
       return [(r.left + r.width / 2 - wr.left) / state.scale, (r.top + r.height * 0.45 - wr.top) / state.scale];
     };
     for (const emp of state.live.employees || []) {
@@ -1515,7 +1789,7 @@ window.RehearsalOffice = (() => {
         row.dataset.emp = eid;
         const info = h('div', '');
         info.style.minWidth = '0';
-        info.append(h('div', emp.name), h('small', emp.attention_label || emp.work_label, 'rh-muted'));
+        info.append(h('div', emp.name), h('small', presence(emp), 'rh-muted'));
         const sel = h('select', '', 'rh-select');
         sel.style.width = '112px';
         sel.add(new Option('入驻到…', ''));
@@ -1679,7 +1953,7 @@ window.RehearsalOffice = (() => {
   function renderEmpPanel(empId, force) {
     const emp = getEmp(empId);
     if (!emp) { closePanel(); return; }
-    const rmWrap = emp.room_id ? getRoom(emp.room_id) : null;
+    const rmWrap = emp.room_id ? getRoom(onStage(emp).room_id) : null;
     const ap = state.building.appearances?.[empId] || null;
     const sig = JSON.stringify([state.live.board_revision, state.live.paused, state.editMode ? [emp.id, emp.name, emp.room_id, emp.facility_id] : emp,
       ap, state.building.edit_revision], (k, v) => k === 'elapsed_sec' || k === 'wait_seconds' || k === 'slot_x' ? undefined : v);
@@ -1689,7 +1963,7 @@ window.RehearsalOffice = (() => {
       const timer = panelEl.querySelector('.rh-live-elapsed');
       if (timer) timer.textContent = fmtElapsed(emp.elapsed_sec);
       const status = panelEl.querySelector('.rh-live-status');
-      if (status) status.textContent = (rmWrap ? rmWrap.room.name : '未入驻') + ' · ' + (emp.attention_label || emp.work_label);
+      if (status) status.textContent = (rmWrap ? rmWrap.room.name : '未入驻') + ' · ' + presence(emp);
       return;
     }
     state.panelSig = sig;
@@ -1702,7 +1976,7 @@ window.RehearsalOffice = (() => {
     titleBox.style.minWidth = '0';
     titleBox.append(
       h('h3', emp.name),
-      h('div', (rmWrap ? rmWrap.room.name : '未入驻') + ' · ' + (emp.attention_label || emp.work_label), 'rh-panel-sub rh-live-status'),
+      h('div', (rmWrap ? rmWrap.room.name : '未入驻') + ' · ' + presence(emp), 'rh-panel-sub rh-live-status'),
     );
     head.append(av, titleBox, btn('×', closePanel, 'rh-panel-close'));
 
@@ -1936,10 +2210,11 @@ window.RehearsalOffice = (() => {
     const { floor, room } = wrap;
     const sum = state.live.room_summaries?.[roomId] || { count: 0, working: 0, attention: 0, errors: 0 };
     const residents = state.live.employees.filter(e => e.room_id === roomId);
-    const sig = JSON.stringify(['room', roomId, state.live.board_revision, state.building.edit_revision, state.preview?.token, sum.count, sum.working, sum.errors,
+    const meetings = state.editMode ? [] : (state.live.collaboration?.meetings || []).filter(m=>meetingRoom(m) === roomId);
+    const sig = JSON.stringify(['room', roomId, meetings, state.live.board_revision, state.building.edit_revision, state.preview?.token, sum.count, sum.working, sum.errors,
       !state.editMode && roomId === 'director' && [state.live.paused, state.live.attention_items],
       (!state.editMode && roomId === 'director' ? state.live.employees : residents).map(e =>
-        [e.id, e.name, e.work_label, e.attention_label, e.task_title, e.busy, e.active_tasks?.map(t => [t.id, t.title, t.status])])]);
+        [e.id, e.name, presence(e), e.attention_label, e.task_title, e.busy, e.active_tasks?.map(t => [t.id, t.title, t.status])])]);
     if (!force && sig === state.panelSig) return;
     state.panelSig = sig;
     const editing = !force && state.editMode && panelEl.querySelector('.rh-textarea') &&
@@ -1966,7 +2241,7 @@ window.RehearsalOffice = (() => {
       const item = h('div', '', 'rh-list-item');
       item.style.cursor = 'pointer';
       const info = h('div', '');
-      info.append(h('div', emp.name), h('small', emp.attention_label || emp.work_label, 'rh-muted'));
+      info.append(h('div', emp.name), h('small', presence(emp), 'rh-muted'));
       item.append(info);
       if (emp.task_title) item.title = emp.task_title;
       if (!state.editMode && emp.task_id) item.append(btn('任务', ev => {
@@ -1981,6 +2256,17 @@ window.RehearsalOffice = (() => {
       resCard.append(item);
     }
     if (!state.editMode) {
+      for (const meeting of meetings) {
+        const section = h('div', '', 'rh-card rh-attendees');
+        section.append(h('strong', '会议中 · ' + meeting.topic));
+        const list = h('div', '', 'rh-btn-row');
+        for (const id of meeting.participants) {
+          const member = getEmp(id);
+          if (member) list.append(btn(member.name, () => locateEmployee(id), 'rh-btn sm'));
+        }
+        section.append(list);
+        body.append(section);
+      }
       roomActions(body, room, residents);
       if (room.id !== 'director' || residents.length) body.append(resCard);
       panelEl.append(head, body);
@@ -2165,7 +2451,7 @@ window.RehearsalOffice = (() => {
     panelEl.append(head, body);
   }
 
-  function openAddRoomDialog(floorId) {
+  function openAddRoomDialog(floorId, position = 'right') {
     const dlgBody = dialog('添加新房间');
     const nameIn = h('input', ''); nameIn.maxLength = 30; nameIn.placeholder = '例如：开发部门';
     const tplSel = h('select', '');
@@ -2206,12 +2492,12 @@ window.RehearsalOffice = (() => {
         const name = nameIn.value.trim();
         if (!name) throw Error('请填写房间名称');
         if (tplSel.value.startsWith('saved:')) {
-          await editBuilding('use_template', {floor_id:floorId, template:tplSel.value.slice(6), name});
+          await editBuilding('use_template', { floor_id: floorId, template: tplSel.value.slice(6), name, position });
         } else if (tplSel.value.startsWith('copy:')) {
-          await editBuilding('copy_room', {floor_id:floorId, room_id:tplSel.value.slice(5), name});
+          await editBuilding('copy_room', { floor_id: floorId, room_id: tplSel.value.slice(5), name, position });
         } else await editBuilding('add_room', {
           floor_id: floorId, name, template: tplSel.value,
-          slots: Number(slotsIn.value), accent: accIn.value,
+          slots: Number(slotsIn.value), accent: accIn.value, position,
         });
         $('tools').close();
         notify('已创建房间「' + name + '」');
@@ -2228,6 +2514,12 @@ window.RehearsalOffice = (() => {
     if (!flag && (draftId || editingBusy)) return notify("请先完成或取消编辑");
     state.open = !!flag;
     document.body.classList.toggle('rehearsal-open', state.open);
+    if (headerTools) headerTools.hidden = !state.open;
+    if (!state.open) {
+      closePopovers();
+      hideHoverTip();
+      document.body.classList.remove('rehearsal-editing', 'rehearsal-replaying');
+    }
     root.hidden = !state.open;
     const canvasEl = document.getElementById('canvas');
     if (canvasEl) canvasEl.hidden = state.open;
@@ -2272,6 +2564,7 @@ window.RehearsalOffice = (() => {
     isOpen: () => state.open,
     sync: () => refresh(),
     onBoardChanged: () => refresh(false, true),
+    handleKeyDown,
     _debugState: () => state,
   };
 })();

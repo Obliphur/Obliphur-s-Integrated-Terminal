@@ -1626,6 +1626,7 @@ $('newMenu').onclick=()=>navMenu('newMenu',[
  }]]);
 $('boards').onclick=()=>canvasPage();
 if($('office'))$('office').onclick=()=>{if(drawing||areaDrag)endAreaDraw();window.RehearsalOffice?.toggle?.()};
+document.querySelector('header .brand')?.addEventListener('click',()=>{if(window.RehearsalOffice?.isOpen?.())window.RehearsalOffice.close()});
 const windowId='wf_'+Math.random().toString(36).slice(2)+Date.now().toString(36);
 async function canvasPage(tab='list'){
  if(!board)return;
@@ -1755,6 +1756,7 @@ function openNewCanvas(tab='manual',savedForm=null){
  nameInput.focus()
 }
 document.onkeydown=e=>{
+ if(window.RehearsalOffice?.handleKeyDown?.(e))return;
  if(e.defaultPrevented||e.isComposing||document.querySelector('dialog[open]'))return;
  const panel=e.target.closest('.chatPanel:not([hidden])');
  if(e.key==='Escape'){

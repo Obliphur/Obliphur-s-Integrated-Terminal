@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from orchestra import artifacts, board, office_design, rehearsal, tasks
+from orchestra import artifacts, board, meetings, office_design, rehearsal, tasks
 from orchestra.__main__ import Desk
 from orchestra.hub import Hub
 
@@ -190,6 +190,45 @@ def check_backend(tmp: Path):
             "edit_revision": applied["building"]["edit_revision"],
         })
         assert "one" in res["live"]["unassigned_ids"]
+
+        # 7b. 双向新增房间、相邻复制、非空楼层删除保护与 force_demolish
+        b2 = res["building"]
+        top_fid = b2["floors"][0]["id"]
+        r_right = hub.request({
+            "op": "office_edit", "action": "add_room", "floor_id": top_fid,
+            "name": "右侧房", "template": "empty", "position": "right", "edit_revision": b2["edit_revision"],
+        })["building"]
+        r_left = hub.request({
+            "op": "office_edit", "action": "add_room", "floor_id": top_fid,
+            "name": "左侧房", "template": "empty", "position": "left", "edit_revision": r_right["edit_revision"],
+        })["building"]
+        assert [r["name"] for r in r_left["floors"][0]["rooms"]] == ["左侧房", "右侧房"]
+        left_id = r_left["floors"][0]["rooms"][0]["id"]
+        r_adj = hub.request({
+            "op": "office_edit", "action": "copy_room", "floor_id": top_fid,
+            "room_id": left_id, "position": "adjacent", "name": "相邻副本", "edit_revision": r_left["edit_revision"],
+        })["building"]
+        assert [r["name"] for r in r_adj["floors"][0]["rooms"]] == ["左侧房", "相邻副本", "右侧房"]
+        r_emp = hub.request({
+            "op": "office_edit", "action": "assign_employee",
+            "employee_id": "one", "room_id": left_id, "edit_revision": r_adj["edit_revision"],
+        })["building"]
+        expect_error(
+            lambda: hub.request({"op": "office_edit", "action": "remove_floor", "floor_id": top_fid, "edit_revision": r_emp["edit_revision"]}),
+            "所有房间",
+        )
+        director_fid = next(f["id"] for f in r_emp["floors"] if any(r.get("locked") for r in f["rooms"]))
+        expect_error(
+            lambda: hub.request({"op": "office_edit", "action": "remove_floor", "floor_id": director_fid, "force_demolish": True, "edit_revision": r_emp["edit_revision"]}),
+            "主管办公室",
+        )
+        res = hub.request({
+            "op": "office_edit", "action": "remove_floor", "floor_id": top_fid,
+            "force_demolish": True, "edit_revision": r_emp["edit_revision"],
+        })
+        assert len(res["building"]["floors"]) == 1 and "one" in res["live"]["unassigned_ids"]
+        # 重建空 2F 供后续草稿测试保持预期结构
+        res = hub.request({"op": "office_edit", "action": "add_floor", "position": "top", "edit_revision": res["building"]["edit_revision"]})
         # 两个窗口并发编辑，落后草稿不得覆盖新版本。
         rev = res["building"]["edit_revision"]
         def stage(action, previous=None, **fields):
@@ -239,6 +278,44 @@ def check_backend(tmp: Path):
             working = dict(visitor, busy=True, work_state="working")
             rehearsal._place_in_building(layout, [working])
             assert not working["active_facility"] and working["pose"] == "stand_think"
+        # 专属工位可短暂离开，任务、暂停和参会优先。固定时间便于跨客户端复现。
+        worker = dict(visitor, id="one", paused=False)
+        seat = dict(id="desk", kind="workstation", work=True, span=2, slot=0, flip=False)
+        water = dict(id="tap", kind="water_cooler", work=False, span=1, slot=4, flip=False)
+        office = dict(id="director", slots=6, items=[seat, water])
+        hall = rehearsal._template_room("meeting", "hall", "会议室")
+        layout = dict(floors=[dict(rooms=[office, hall])],
+                      assignments={"one": dict(room="director", facility="desk")})
+        original = json.dumps(layout)
+        seed = int.from_bytes(b"one", "little") % 65521
+        start = (-seed * 73) % (240 + seed % 121)
+        rehearsal._place_in_building(layout, [worker], now=start)
+        assert worker["break_label"] == "取水" and worker["active_facility"] == "tap"
+        assert worker["facility_id"] == "desk"
+        for kwargs in (dict(now=start+30), dict(now=start, paused=True), dict(now=start, participants={"one"})):
+            rehearsal._place_in_building(layout, [worker], **kwargs)
+            assert worker["active_facility"] == "desk" and "break_label" not in worker
+        worker.update(busy=True, work_state="working")
+        rehearsal._place_in_building(layout, [worker], now=start)
+        assert worker["active_facility"] == "desk" and worker["pose"] == "sit_type"
+        worker.update(busy=False, work_state="idle")
+        guests = [worker] + [dict(worker, id=f"guest{i}") for i in range(5)]
+        attendees = [g["id"] for g in guests]
+        group = dict(participants=attendees)
+        rehearsal._seat_meetings(layout, guests, [group])
+        positions = [g["visit"]["slot_x"] for g in guests if "visit" in g]
+        assert len(positions) == len(set(positions)) == 4 and group["room_id"] == "hall"
+        assert worker["room_id"] == "director" and worker["visit"]["room_id"] == "hall"
+        rehearsal._seat_meetings(dict(floors=[dict(rooms=[dict(hall,id="other")])]), guests, [group])
+        assert worker["visit"]["room_id"] == "hall"
+        assert json.dumps(layout) == original
+        rehearsal._place_in_building(layout, [worker], now=start+31)
+        assert "visit" not in worker and worker["active_facility"] == "desk"
+        record = meetings.create_record(desk.tasks, topic="位置验收", task_id="", artifact_id="",
+                                        host_id="one", participants=[dict(id="one", name="甲")], rounds=1)
+        assert any(m["id"] == record["id"] for m in rehearsal._collaboration(desk)["meetings"])
+        meetings.update_record(desk.tasks, record["id"], status="已结束")
+        assert not any(m["id"] == record["id"] for m in rehearsal._collaboration(desk)["meetings"])
         # 高密度站位和离职残留分配不得修改原始布局。
         crowd = [dict(people[0], id=f"test{i}", busy=True) for i in range(100)]
         saved["assignments"].update({e["id"]: dict(room="director", facility="") for e in crowd})

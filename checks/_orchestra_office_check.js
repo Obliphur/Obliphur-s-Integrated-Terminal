@@ -164,9 +164,12 @@ async function run() {
     const navIds = await page.evaluate(() => [...document.querySelectorAll('header nav button')].map(b => b.id));
     assert.deepEqual(navIds.slice(0, 3), ['boards', 'office', 'tasks']);
 
-    // 2. 点击「办公室」进入排练楼，确认默认只有主管办公室
+    // 2. 点击「办公室」进入排练楼，确认单行顶栏合并、无第二行 .rh-bar、#newMenu 隐藏、默认只有主管办公室
     await page.click('#office');
     await page.waitForSelector('#rehearsal:not([hidden]) .rh-room[data-room="director"]');
+    assert.equal(await page.locator('#rehearsal .rh-bar').count(), 0);
+    assert.equal(await page.locator('#rhHeaderTools:visible').count(), 1);
+    assert.equal(await page.locator('#newMenu:visible').count(), 0);
     if (process.env.OFFICE_CYCLES) {
       await stress(page);
       assert.deepEqual(errors,[]);
@@ -177,7 +180,7 @@ async function run() {
     const unText = await page.textContent('#rhUnassignedBtn');
     assert.ok(unText.includes('未入驻'), `应显示未入驻按钮：${unText}`);
 
-    // 3. 进入编辑模式：添加楼层、添加开发部门房间
+    // 3. 进入编辑模式：添加楼层、添加开发部门房间，验证双向加房与单间复制/快捷删除
     await page.click('#rhEditBtn');
     await page.waitForSelector('.rh-add-floor-btn');
     await page.click('.rh-add-floor-btn >> nth=0');
@@ -194,6 +197,21 @@ async function run() {
     await page.waitForFunction(() => document.querySelectorAll('.rh-room').length === 1);
     await page.click('.rh-history button:has-text("重做")');
     await page.waitForFunction(() => document.querySelectorAll('.rh-room').length === 2);
+
+    // 双向加房（左侧）、单间复制与快捷删除
+    assert.equal(await page.locator('.rh-floor-row >> nth=0 >> .rh-add-room-slot').count(), 2, '有房间楼层应左右双向各有一个加房槽位');
+    await page.click('.rh-floor-row >> nth=0 >> .rh-add-room-slot.left');
+    await page.waitForSelector('#tools[open]');
+    await page.fill('#tools input[placeholder*="开发部门"]', '左侧测试房');
+    await page.click('#tools button.primary');
+    await page.waitForFunction(() => document.querySelectorAll('#rehearsal .rh-room').length === 3);
+    assert.equal(await page.locator('.rh-floor-row >> nth=0 >> .rh-room').first().locator('.rh-room-name').textContent(), '左侧测试房');
+    await page.click('.rh-room:has-text("左侧测试房") .rh-room-clone');
+    await page.waitForFunction(() => document.querySelectorAll('#rehearsal .rh-room').length === 4);
+    await page.click('.rh-room:has-text("左侧测试房 2") .rh-room-del');
+    await page.waitForFunction(() => document.querySelectorAll('#rehearsal .rh-room').length === 3);
+    await page.click('.rh-room:has-text("左侧测试房") .rh-room-del');
+    await page.waitForFunction(() => document.querySelectorAll('#rehearsal .rh-room').length === 2);
 
     // 4. 打开未入驻抽屉并安排员工入驻开发部门
     await page.click('#rhUnassignedBtn');
@@ -266,11 +284,21 @@ async function run() {
     const foot = () => page.locator('.rh-actor-art').first().evaluate(el =>
       el.getBoundingClientRect().bottom - el.closest('.rh-room-stage').getBoundingClientRect().bottom);
     const baseline = await foot();
-    // 8. 切换四种观察模式
+    // 8. 切换四种观察模式（通过顶栏下拉菜单）
     for (const label of ['工作', '消耗', '异常', '日常']) {
-      await page.click(`#rehearsal .rh-seg button:has-text("${label}")`);
+      await page.click('#rhModeBtn');
+      await page.click(`#rhModeMenu button:has-text("${label}")`);
       assert.ok(Math.abs(await foot() - baseline) < 1);
     }
+
+    // 8b. 快捷键 `/` 聚焦搜索、`0` 适合窗口；悬停员工小人出现共享微气泡
+    await page.keyboard.press('/');
+    assert.ok(await page.evaluate(() => document.activeElement === document.querySelector('.rh-search')));
+    await page.evaluate(() => document.activeElement.blur());
+    await page.keyboard.press('0');
+    await page.locator('#rehearsal .rh-actor').first().hover();
+    await page.waitForSelector('#rehearsal .rh-hover-tip:not([hidden])');
+    await page.mouse.move(10, 120);
 
     // 空搜索不能复用旧结果，中文输入法确认候选时不应跳转。
     const search = page.locator('.rh-search');
@@ -339,6 +367,13 @@ async function run() {
     assert.ok(cover > 0 && cover < 1);
     for (let i = 0; i < 4 && await page.getAttribute('#rehearsal', 'data-lod') !== 'map'; i++) await minus.click();
     assert.equal(await page.getAttribute('#rehearsal', 'data-lod'), 'map');
+    // 10b. 右下角远景简卡遮盖开关
+    await page.click('#rhCoverToggle');
+    assert.equal(await page.getAttribute('#rhCoverToggle', 'aria-pressed'), 'false');
+    assert.ok(await page.locator('#rehearsal').evaluate(el => el.classList.contains('cover-off') && +el.style.getPropertyValue('--cover') === 0 && !el.classList.contains('map-active')));
+    await page.click('#rhCoverToggle');
+    assert.equal(await page.getAttribute('#rhCoverToggle', 'aria-pressed'), 'true');
+    assert.ok(await page.locator('#rehearsal').evaluate(el => !el.classList.contains('cover-off') && el.classList.contains('map-active')));
     const label = page.locator('.rh-room[data-room="' + firstRoomVal + '"] .rh-map-person').first();
     const emp = await page.evaluate(id => RehearsalOffice._debugState().live.employees.find(e => e.room_id === id), firstRoomVal);
     assert.ok((await label.innerText()).includes(emp.name));
@@ -384,6 +419,12 @@ async function run() {
       if (phase === 'offline') return route.fulfill({ status: 503, json: { error: '测试断线' } });
       const {data} = await callPy(req);
       const e = data.employees.find(e => e.name === names[0]);
+      if (phase === 'meeting') {
+        e.visit = {room_id:'director', slot_x:2.1, flip:false, pose:'stand_talk', active_facility:'table'};
+        data.collaboration.meetings.push({id:'daily',topic:'日报',host:e.id,room_id:'director',participants:[e.id]});
+        data.collaboration.events.push({seq:110,kind:'meeting_turn',room:e.id,ref:'daily'});
+        return route.fulfill({json:data});
+      }
       if (phase === 'busy') {
         destination ??= e.slot_x > 5 ? 1 : 9;
         e.slot_x = destination;
@@ -452,6 +493,39 @@ async function run() {
     await page.click('#office');
     assert.equal(await view(), saved);
 
+    // 近景只绘制一次临时访客，管理视图和编辑模式保留常驻部门。
+    phase = 'meeting';
+    await refresh();
+    const visitor = page.locator('.rh-room[data-room="director"] .rh-actor.visiting');
+    await visitor.waitFor({state:'attached'});
+    assert.equal(await page.locator('.rh-actor[data-emp="one"]').count(),1);
+    assert.equal(await visitor.getAttribute('data-emp'),'one');
+    assert.equal(await page.locator('.rh-meeting').count(),1);
+    await page.evaluate(()=>{window.meetingBadge=document.querySelector('.rh-meeting')});
+    await refresh();
+    assert.ok(await page.evaluate(()=>window.meetingBadge === document.querySelector('.rh-meeting')));
+    await page.evaluate(()=>{
+      for (let i=0;i<12;i++) document.querySelector('.rh-zoom button').click();
+    });
+    assert.match(await label.innerText(),/参会中/);
+    assert.match(await page.locator('.rh-room[data-room="director"] .rh-map strong').innerText(),/会议中/);
+    await page.locator('.rh-room[data-room="director"] .rh-map strong').click();
+    await page.waitForSelector('.rh-attendees');
+    assert.equal(await page.locator('.rh-attendees button').innerText(), names[0]);
+    await page.keyboard.press('Escape');
+    await page.click('#rhEditBtn');
+    assert.equal(await page.locator('.rh-actor.visiting,.rh-meeting').count(),0);
+    const resident = page.locator('.rh-room[data-room="'+firstRoomVal+'"] .rh-actor[data-emp="one"]');
+    assert.equal(await resident.count(),1);
+    await page.click('#rhEditBtn');
+    await page.click('.rh-zoom button:nth-child(2)');
+    await visitor.waitFor({state:'attached'});
+    phase = 'done';
+    await refresh();
+    await resident.waitFor({state:'attached'});
+    assert.equal(await page.locator('.rh-actor.visiting,.rh-meeting').count(),0);
+    await page.waitForSelector('.rh-walker',{state:'detached'});
+
     // 草稿取消后恢复原布局。
     await page.click('.rh-zoom button:nth-child(2)');
     await page.click('#rhEditBtn');
@@ -473,13 +547,17 @@ async function run() {
     await page.waitForFunction(() => document.querySelectorAll('.rh-floor-row').length === 2);
     assert.equal((await callPy({op:'office_building'})).data.building.edit_revision, 1);
 
-    // 环境切换、真实时间线读取和只读回放。
+    // 环境切换（含空区外立面）、真实时间线读取和只读回放。
+    await page.click('#rhMoreBtn');
     await page.click('.rh-ambient');
     await page.selectOption('.rh-pref:nth-child(1) select','night');
     await page.selectOption('.rh-pref:nth-child(2) select','snow');
+    await page.selectOption('.rh-pref:nth-child(3) select','terrace');
     assert.equal(await page.getAttribute('#rehearsal','data-weather'),'snow');
     assert.equal(await page.getAttribute('#rehearsal','data-time'),'night');
+    assert.equal(await page.getAttribute('#rehearsal','data-facade'),'terrace');
     await page.keyboard.press('Escape');
+    await page.click('#rhMoreBtn');
     await page.click('.rh-history-open');
     await page.click('#toolBody .rh-result:has-text("office-dem")');
     await page.click('.rh-replay button:has-text("暂停")');
@@ -491,9 +569,10 @@ async function run() {
     assert.equal(await page.locator('.rh-replay').count(),0);
     assert.equal((await callPy({op:'office_replay',task:'office-demo'})).data.length,2);
 
-    // 12. 返回画布
-    await page.click('#rehearsal button:has-text("返回画布")');
+    // 12. 再点顶栏高亮的「办公室」返回画布
+    await page.click('#office');
     await page.waitForSelector('#canvas:not([hidden])');
+    assert.equal(await page.locator('#rhHeaderTools:visible').count(), 0);
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();
