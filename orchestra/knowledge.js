@@ -7,7 +7,7 @@ async function openKnowledge(){
  const audiences={personal:'个人',project:'当前项目',team:'团队',general:'通用'};
  const bar=row(),q=el('input',''),scope=el('select',''),owner=el('select',''),history=el('input','');
  const label=el('label',''),record=button('记录项目',edit,'primary'),list=el('div',''),form=el('div','');
- let version=0;
+ let version=0,roster;
  const alive=()=>currentPage(body)&&canvasId===canvas;
  function row(){
   const line=el('div','','bar');line.style.flexWrap='wrap';return line
@@ -15,7 +15,16 @@ async function openKnowledge(){
  q.type='search';q.placeholder='搜索记忆或标签';q.style.flex='1 1 150px';q.style.minWidth='0';
  scope.append(...options({'':'全部',...names,experience:'经验与技能'},''));scope.setAttribute('aria-label','记忆类型');
  owner.setAttribute('aria-label','员工');owner.hidden=true;
- for(const r of board.rooms)if(r.id!=='main'&&!r.portal)owner.add(new Option(r.name,r.id));
+ function refreshOwners(expected=owner.value){
+  const source=roster&&roster.revision>=board.revision?roster:board;
+  const id=owner.value,staff=source.rooms.filter(r=>r.id!=='main'&&!r.portal);
+  if(staff.length!==owner.length||staff.some((r,i)=>owner[i].value!==r.id||owner[i].text!==r.name)){
+   owner.replaceChildren(...staff.map(r=>new Option(r.name,r.id)));
+   if(staff.some(r=>r.id===id))owner.value=id
+  }
+  owner.disabled=!staff.length;
+  return owner.value===expected
+ }
  for(const node of [scope,owner,q]){node.style.width='auto';node.style.maxWidth='100%';node.style.margin='0'}
  history.type='checkbox';label.append(history,'含归档');label.style.margin='0';
  const searchButton=button('搜索',()=>{load()});
@@ -44,19 +53,30 @@ async function openKnowledge(){
   },'primary'));
   form.replaceChildren(summary,buttons);summary.focus()
  }
- async function load(change){
+ async function load(change,refresh=false){
   if(!alive())return;
   const request=++version,current=()=>request===version&&alive();
   const search=q.value.trim(),experience=scope.value==='experience';
-  if(experience&&!owner.value){list.replaceChildren(el('p','暂无员工'));return}
   list.replaceChildren(el('p',change?'正在保存…':'正在加载…','planMeta'));
-  const fields=experience?{scope:'experience',owner:owner.value,search,action:'list',...change}:
-   {scope:scope.value,search,include_archived:history.checked};
   try{
+   if(experience){
+    // 弹窗打开时画布轮询不会替换本地画布，员工被其他窗口删除时只刷新本页名单。
+    if(refresh){
+     const latest=await api('board');if(!current())return;
+     roster=latest.board
+    }
+    if(!refreshOwners(change?.owner))change=null; // 不把原员工的写操作转给新选中的员工。
+    if(!owner.value){list.replaceChildren(el('p','暂无员工'),button('重新加载',()=>load(null,true)));return}
+   }
+   const fields=experience?{scope:'experience',owner:owner.value,search,action:'list',...change}:
+    {scope:scope.value,search,include_archived:history.checked};
    const data=await api('knowledge',fields);
    if(!current())return;
    list.replaceChildren();
-   if(experience){showExperience(data,current,fields.owner);return}
+   if(experience){
+    if(!refreshOwners(fields.owner))return load();
+    showExperience(data,current,fields.owner);return
+   }
    const {entries}=data;
    if(!entries.length)list.append(el('p','暂无匹配记忆'));
    for(const item of entries){
@@ -73,14 +93,19 @@ async function openKnowledge(){
     if(item.scope==='project'&&item.tags.length)card.append(el('div',item.tags.join(' · '),'planMeta'));
     list.append(card)
    }
-  }catch(e){if(current())list.replaceChildren(el('p',e.message),button('重新加载',()=>load()))}
+  }catch(e){
+   if(!current())return;
+   if(experience&&!refreshOwners())return load();
+   if(experience&&!refresh&&['请选择当前画布的员工','员工不存在'].includes(e.message))return load(null,true);
+   list.replaceChildren(el('p',e.message),button('重新加载',()=>load()))
+  }
  }
  function showExperience({entries,revision,auto,share,project},current,id){
-  const name=room(id).name,controls=row();controls.style.marginTop='12px';
+  const name=owner.selectedOptions[0].text,controls=row();controls.style.marginTop='12px';
   // 确认框和写操作都绑定本次列表；版本冲突时只允许重新读取，不自动重试写入。
   async function change(fields,message,danger=false){
    if(!current()||!await uiConfirm(message,{danger})||!current())return;
-   await load({...fields,revision})
+   await load({...fields,revision,owner:id})
   }
   function toggle(title,on,settings){
    const action=on?'关闭':'开启';

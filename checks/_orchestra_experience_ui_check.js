@@ -8,7 +8,7 @@ async function setup(page){
  const rooms=['main','one','two','portal'].map((id,i)=>({id,name:['main','开发','测试','外交官'][i],
   x:i*260,y:0,profile:'',color:'jade',portal:i===3?'other':''}));
  const responses={board:{board:{revision:1,rooms,areas:[],profiles:[],edges:[]},catalog:{rows:[],version:1},available:[],paused:false},
-  jobs:{jobs:[],paused:false},catalog:{unchanged:true},unread:0,knowledge:{entries:[]}};
+  jobs:{jobs:[],paused:false},catalog:{unchanged:true},unread:0,timers:[],knowledge:{entries:[]}};
  await page.route('**/*',route=>{
   const req=route.request(),url=new URL(req.url());
   if(url.origin!=='http://localhost')return route.abort();
@@ -30,9 +30,11 @@ async function setup(page){
    two:{auto:false,share:true,entries:[entry('c','复测','project','task-two'),entry('d','回归','personal')]}};
   const mock=window.mock={staff,revision:17,project:true,calls:[],errors:[]};
   api=async(op,f={})=>{
+   if(op==='board'&&mock.remote)return {board:mock.remote};
    if(op!=='knowledge')return base(op,f);
    if(f.scope!=='experience')return {entries:[]};
    mock.calls.push(f);
+   if(mock.remote&&!mock.remote.rooms.some(r=>r.id===f.owner))throw Error('请选择当前画布的员工');
    const user=staff[f.owner],item=user?.entries.find(x=>x.id===f.id);
    if(!user||typeof f.search!=='string'||(f.action!=='list'&&f.revision!==mock.revision)){
     mock.errors.push(f);throw Error('参数或列表版本错误')
@@ -82,7 +84,7 @@ async function check(page){
   if(cancel)assert.deepEqual(await calls(),before)
  }
  async function open(){
-  await page.click('#main .more');await click('共享记忆',page.locator('#menu'));
+  await page.click('#tasks');await click('共享记忆',dlg);
   await visible('记录项目');await scope.selectOption({label:'经验与技能'})
  }
  await open();await visible('审阅 <img src=x>');
@@ -139,6 +141,26 @@ async function check(page){
  assert.deepEqual(await page.evaluate(()=>mock.staff.two.entries.map(x=>x.id)),['c']);
  await confirm('清空当前项目',/当前项目所有员工/);await visible('暂无匹配的经验与技能');
  assert.deepEqual(await page.evaluate(()=>mock.staff.one.entries),[]);
+ // 列表返回前员工离开，自动切回可用员工，不能套用旧列表的开关。
+ await hold();await click('搜索');await page.evaluate(()=>{
+  mock.staff.one.auto=true;mock.original=structuredClone(board);
+  board.rooms=board.rooms.filter(r=>r.id!=='two');mock.release()
+ });
+ await visible('自动积累：开');assert.deepEqual(await owner.locator('option').allTextContents(),['开发']);
+ assert.equal((await calls()).at(-1).owner,'one');
+ // 确认期间删掉最后一人：取消写入，排除主房间和外交官，名单恢复后允许重新读取。
+ const before=await calls();await click('清空个人');await prompt.waitFor();
+ await page.evaluate(()=>{board.rooms=board.rooms.filter(r=>r.id!=='one')});
+ await click('确定',prompt);await visible('暂无员工');assert.deepEqual(await calls(),before);
+ assert.equal(await owner.locator('option').count(),0);
+ await page.evaluate(()=>{mock.remote={...mock.original,revision:2}});
+ await click('重新加载');await visible('自动积累：开');
+ // 其他窗口删人导致接口拒绝时只重读名单和列表，不能向下一人重试写操作。
+ await page.evaluate(()=>{mock.remote={...mock.remote,revision:3,rooms:mock.remote.rooms.filter(r=>r.id!=='one')}});
+ const count=(await calls()).length;
+ await confirm('清空个人',/开发.*个人/);await visible('自动积累：关');
+ assert.deepEqual(await owner.locator('option').allTextContents(),['测试']);
+ assert.deepEqual((await calls()).slice(count).map(f=>[f.action,f.owner]),[['reset','one'],['list','two']]);
  assert.deepEqual(await page.evaluate(()=>mock.errors),[])
 }
 
@@ -150,8 +172,8 @@ async function check(page){
   await setup(page);await check(page);assert.deepEqual(errors,[]);
   if(process.argv[2]){
    const live=await browser.newPage();live.setDefaultTimeout(15000);
-   await live.goto(process.argv[2]);await live.locator('#main .more').click();
-   await live.locator('#menu').getByText('共享记忆',{exact:true}).click();
+   await live.goto(process.argv[2]);await live.waitForSelector('#main');await live.click('#tasks');
+   await live.locator('#tools').getByText('共享记忆',{exact:true}).click();
    const dialog=live.locator('#tools'),click=name=>dialog.getByText(name,{exact:true}).click();
    await dialog.getByLabel('记忆类型').selectOption('experience');await click('编辑');
    await dialog.getByLabel('内容').fill('联调修订');await click('保存');

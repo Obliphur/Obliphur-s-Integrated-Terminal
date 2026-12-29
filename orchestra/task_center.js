@@ -34,7 +34,7 @@ const TaskCenter = (() => {
  function problemCause(j){
   const text=j.error||'';
   if(j.status==='已中断'&&text.includes('无需审批'))return {title:'客户端已无需审批',hint:'选择“重试”继续原任务。'};
-  if(/空转|未推进|通信循环|重复操作|重复查询|重复执行/.test(text)||j.stall_report)return {title:j.stall_report?.reason||'任务空转，反复尝试仍无进展',hint:'已保留全部成果。可继续任务、更换模型，或查看详情核对重复原因。',guide:true,loop:true};
+  if(/空转|未推进|通信循环|重复操作|重复查询|重复执行/.test(text)||j.stall_report)return {title:j.stall_report?.reason||'任务空转，反复尝试仍无进展',hint:'已保留已有成果，可补充指示纠正重复操作后继续。',guide:true,loop:true};
   if(/文件.*冲突|版本冲突|写入冲突|文件版本已变化/.test(text))return {title:'文件版本与写入依据不一致',hint:'请让员工重新读取最新文件，合并其他修改后再写入，避免覆盖他人的内容。',guide:true};
   if(/并行任务受阻/.test(text))return {title:'部分子任务无法继续',hint:'请查看受阻原因，补充缺失的条件后重试原任务。',guide:true};
   if(/未找到程序|程序启动失败|程序未启动|工具暂不可用/.test(text))return {title:'工具无法启动或暂不可用',hint:'请核对程序是否已安装、路径是否正确，或指定其他可用工具。',guide:true};
@@ -147,13 +147,12 @@ const TaskCenter = (() => {
   }
   host.after(section)
  }
- function controls(host, rows, before, refresh, confirmAction, canvas, rooms, paused=false){
-  const bar=el('div','','bar');
+ function management(bar,manage,rows,before,refresh,confirmAction,canvas,paused){
+  bar.replaceChildren();manage.replaceChildren();bar.hidden=!paused;
   if(paused)bar.append(button('恢复全部画布任务',async()=>{
    if(!await confirmAction('恢复全部画布的任务和后台调度？'))return;
    await api('pause',{value:false});await refresh()
   },'primary'));
-  const manage=el('div','','bar');
   manage.append(button('清空全员上下文',()=>clearContext(canvas,confirmAction),'danger'));
   const run=async(op,msg,data)=>{
    if(!await confirmAction(msg))return;
@@ -167,9 +166,13 @@ const TaskCenter = (() => {
   if(rows.some(j=>j.finished))manage.append(button('归档已结束',()=>run('archive_tasks','归档当前画布已结束的任务和历史聊天？成果和会话会保留。',{before})));
   batch('discard_failed','清理失败任务',rows.filter(j=>!j.finished&&!j.uncertain&&['失败','已中断'].includes(j.status)),'放弃续办并归档失败及中断任务？');
   batch('cancel_active','取消运行任务',rows.filter(canCancelActive),'取消当前画布运行、排队和冷却中的任务？已执行的操作不会撤销。');
+ }
+ function controls(host,refresh,confirmAction,canvas,rooms){
+  // 列表的进度和管理操作分别更新；查询、定时任务及展开状态属于当前页面。
+  const bar=el('div','','bar'),manage=el('div','','bar');
   const archive=el('details',''),query=el('input',''),list=el('div','');
   query.placeholder='搜索归档任务';query.maxLength=100;
-  let seq=0;
+  let seq=0,signature='';
   async function load(offset=0){
    const current=++seq;
    try{
@@ -179,7 +182,10 @@ const TaskCenter = (() => {
     if(!res.rows.length)list.append(el('div','暂无匹配记录'));
     for(const j of res.rows){
      const line=el('div','','bar');
-     line.append(el('span',j.title+' · '+j.status),button('恢复',async()=>{await api('restore_task',{canvas,id:j.id});await refresh()}));
+     line.append(el('span',j.title+' · '+j.status),button('恢复',async()=>{
+      await api('restore_task',{canvas,id:j.id});await poll();
+      if(archive.isConnected&&current===seq)await load(res.rows.length===1&&offset?offset-50:offset)
+     }));
      list.append(line)
     }
     if(offset)list.append(button('上一页',()=>load(offset-50)));
@@ -187,10 +193,15 @@ const TaskCenter = (() => {
    }catch(e){notify(e.message)}
   }
   archive.append(el('summary','批量管理与归档'),manage,query,button('搜索',()=>load()),list);
+  query.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();load()}};
   archive.ontoggle=()=>{if(archive.open)load()};
-  if(bar.childElementCount)host.append(bar);
-  host.append(archive);
-  pendingTimers(archive,canvas,confirmAction,rooms).catch(e=>{if(host.isConnected)notify(e.message)})
+  host.append(bar,archive);
+  pendingTimers(archive,canvas,confirmAction,rooms).catch(e=>{if(host.isConnected)notify(e.message)});
+  return (rows,before,paused)=>{
+   const next=JSON.stringify([paused,rows.map(j=>[j.id,j.rev,j.finished,j.status,j.uncertain,canCancelActive(j)])]);
+   if(next===signature)return;
+   signature=next;management(bar,manage,rows,before,refresh,confirmAction,canvas,paused)
+  }
  }
  return {group,status,progress,controls,running,retryable,problem,technical,diagnostics}
 })();

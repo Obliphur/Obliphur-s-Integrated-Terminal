@@ -46,28 +46,38 @@ function resourceFields(source, scope='task'){
 function canvasResources(){
  const details=el('details','','resourceBox'),base=resourceFields(board,'canvas');
  details.append(el('summary','模型窗口、预算与调度'),base.panel);
- const choice=el('select'),rates=el('div'),limits={...board.profile_limits};
- choice.setAttribute('aria-label','单独设置配置');choice.add(new Option('单独设置配置…',''));
- for(const row of profiles())choice.add(new Option(row.name,row.id));
+ const choice=el('select'),rates=el('div'),limits={__proto__:null,...board.profile_limits};
+ const concurrency=base.panel.querySelector('[name=max_concurrency]');
+ choice.setAttribute('aria-label','单独设置配置');
+ function refreshChoices(){
+  const current=choice.value;
+  choice.replaceChildren(new Option('单独设置配置…',''));
+  for(const {name,id} of profiles()){
+   const custom=Object.keys(limits[id]||{}).length>0;
+   choice.add(new Option(name+(custom?' · 已自定义':''),id))
+  }
+  choice.value=current
+ }
+ refreshChoices();
  let selected='',editor,original;
  function save(){
   if(!editor)return true;
   const data=editor.value();if(!data)return false;
   if(original||Object.keys(data).length)limits[selected]={...original,...data};
   else delete limits[selected];
-  return true
+  refreshChoices();return true
  }
  choice.onchange=()=>{
   if(!save()){choice.value=selected;return}
   selected=choice.value;editor=null;rates.replaceChildren();if(!selected)return;
   original=limits[selected];
-  const row=profiles().find(p=>p.id===selected);
-  const shared=row?.context_window_tokens;
-  const detected=row?.detected_context_window;
-  const values={max_concurrency:base.value()?.max_concurrency||2,context_window_tokens:shared??detected??200000,...original};
+  const row=profile(selected);
+  // 只预览并发默认值，画布预算留到保存时再校验。
+  const max=concurrency.validity.valid?concurrency.valueAsNumber:board.max_concurrency??2;
+  const values={max_concurrency:max,context_window_tokens:row?.context_window_tokens??row?.detected_context_window??200000,...original};
   editor=resourceFields(values,'profile');
   rates.append(el('h4','配置限额与单价（美元 / 百万 Token）'),editor.panel,button('跟随默认',()=>{
-   delete limits[selected];selected=choice.value='';editor=null;rates.replaceChildren()
+   delete limits[selected];selected=choice.value='';editor=null;rates.replaceChildren();refreshChoices()
   }))
  };
  details.append(choice,rates);

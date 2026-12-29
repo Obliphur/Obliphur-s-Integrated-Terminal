@@ -141,8 +141,8 @@ def check_ui(root, hub):
         page.on('pageerror',e=>console.error(e.message));
         await page.goto(process.argv[1]);
         await page.waitForFunction(()=>typeof openKnowledge==='function'&&!!board);
-        await page.locator('#main .more').click();
-        await page.getByText('共享记忆',{exact:true}).click();
+        await page.locator('#tasks').click();
+        await page.locator('#tools').getByText('共享记忆',{exact:true}).click();
         const dlg=page.locator('#tools');
         await dlg.getByText('记录项目',{exact:true}).click();
         await dlg.locator('textarea').fill('验收 <i>安全显示</i>');

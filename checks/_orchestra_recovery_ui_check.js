@@ -11,10 +11,12 @@ const {chromium}=require('playwright');
  try{
   await page.goto(process.argv[2]);await page.click('#main');await send('核对当前分工');
   await page.click('#tasks');await tools.locator('.taskTitle').click();
-  await tools.getByText('重试',{exact:true}).waitFor();
-  assert.match(await tools.innerText(),/空转/);
+  await tools.getByText('继续任务',{exact:true}).waitFor();
+  assert.match(await tools.innerText(),/重复执行/);
+  assert.equal(await tools.locator('.taskActions .primary').innerText(),'补充指示并继续');
+  assert.equal(await tools.getByText('查看详情',{exact:true}).count(),0);
   console.log('执行中保持详情打开，自动转到失败并提供续办 OK');
-  await press(tools,'重试');await page.locator('.feed').getByText('原任务已续办').waitFor();
+  await press(tools,'继续任务');await page.locator('.feed').getByText('原任务已续办').waitFor();
   await send('写入 demo.txt');await page.waitForSelector('#approval[open]');
   assert.ok(await page.locator('#approval h2').evaluate(h=>h.innerText.endsWith('demo.txt')&&h.scrollWidth<=h.clientWidth+1));
   assert.equal(await page.isVisible('#approvalDetail'),false);

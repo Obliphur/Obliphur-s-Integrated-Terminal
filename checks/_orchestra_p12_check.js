@@ -114,7 +114,11 @@ async function autoPolicies(page){
   await canvas();
   assert.equal(await page.inputValue('#canvasCompactPercent'),'25');
   await page.fill('#canvasCompactPercent','40');await page.click('#canvasAutoWorkMemory');
-  await profile();assert.equal(await windowSize.inputValue(),'32000');
+  await page.click('.resourceBox summary');
+  const budget=page.locator('.resourceBox [name=budget_tokens]'),choice=page.getByLabel('单独设置配置');
+  await budget.fill('');await choice.focus();await choice.selectOption('demo');
+  assert.ok(await choice.evaluate(el=>document.activeElement===el),'预览配置不应触发主预算校验');
+  assert.equal(await windowSize.inputValue(),'200000');await budget.fill('0');
   await saveCanvas();
   const defaults={compact_percent:40,auto_work_memory:true};
   assert.deepEqual(await get(),[defaults,{},{},{}]);
@@ -161,6 +165,8 @@ async function autoPolicies(page){
   await windowSize.fill('64000');await saveCanvas();
   assert.deepEqual(await get(),[{},{},{},{}]);
   assert.deepEqual(await page.evaluate(()=>board.profile_limits.demo),{context_window_tokens:64000});
+  await canvas();await profile();assert.match(await choice.locator('option:checked').innerText(),/已自定义/);
+  await page.keyboard.press('Escape');
   await open();assert.ok(await page.isChecked('#autoCompact'));assert.equal(await page.inputValue('#compactPercent'),'25');
   await page.keyboard.press('Escape');
 }
@@ -198,7 +204,13 @@ async function memoryAndRetry(page){
   await click('保存属性');await page.waitForFunction(()=>$('notice').textContent.includes('记忆未保存'));
   assert.equal((await notes()).persona,'另一窗口同步更新');
   assert.equal(await page.inputValue('#personaMemory'),'本地不同意覆盖');
-  await page.keyboard.press('Escape');
+  const revision=await page.evaluate(()=>board.revision);
+  await page.click('#reloadNotes');await click('保留改动');
+  await page.waitForFunction(()=>!roomAutoEditor.needsReload);
+  assert.equal(await page.inputValue('#personaMemory'),'本地不同意覆盖');
+  await page.fill('#personaMemory','合并修订');await save();
+  assert.equal(await page.evaluate(()=>board.revision),revision);
+  assert.equal((await notes()).persona,'合并修订');
 
   // 核实操作结果时关闭不等于“未执行”；只有明确选择才可发出重试。
   await page.evaluate(()=>{
@@ -233,7 +245,7 @@ async function interactions(page) {
   await click('绘制工作区');
   await page.waitForSelector('#canvas.drawing');
   await escape();
-  await page.click('#main .more');
+  await page.click('#tasks');
   await click('共享记忆');
   await escape();
   await page.click('[data-id=one] .more');
@@ -376,12 +388,17 @@ async function interactions(page) {
   await page.locator('.modalPrompt').getByText('确认清空').click();
   await page.getByText('暂无来信', {exact:true}).waitFor();
   assert.equal(await page.evaluate(async()=> (await api('inbox')).length),0);
-  await click('历史会话');
+  await escape();await page.click('#tasks');await click('历史会话');
   await page.waitForSelector('#records[open]');
   assert.ok(!(await page.innerText('#records')).includes('清空所有'));
-  await escape();
-  await escape();
-  await page.click('#tasks');
+  assert.equal(await page.locator('dialog[open]').count(),1);
+  await page.fill('#archiveSearch','肯定没有匹配的会话');await page.waitForSelector('#archiveEmpty');
+  await page.fill('#archiveSearch','');await page.locator('.archiveOpen').first().click();await page.waitForSelector('.archiveHead');
+  assert.equal(await page.evaluate(async()=>{
+    const selected=archiveSelected,head=$('log').firstChild;
+    await openArchive(true);return selected&&archiveSelected===selected&&head===$('log').firstChild
+  }),true);
+  await page.click('#backTasks');
   await page.click('#jobControls summary');await click('清空全员上下文');
   await page.locator('.modalPrompt').getByText('确认',{exact:true}).click();
   await page.waitForFunction(async()=> (await api('list')).rows.length===0);

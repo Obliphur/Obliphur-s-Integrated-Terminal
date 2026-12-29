@@ -9,7 +9,7 @@ async function check(page){
  const board={revision:1,rooms,edges:[['main','one']],areas:[],profiles:[{id:'demo',provider:'demo',name:'演示'}]};
  const base={id:'original',source:'main',target:'one',active:'one',done:true,finished:false,created:10,title:'原始任务',task:'',rev:0};
  let state={...base,status:'执行中',done:false},saved=[],nodes=[],detail={},changed=false;
- const actions=[],errors=[];
+ const actions=[],errors=[],queued=[];let timers=0;
  page.on('pageerror',err=>errors.push(err.message));
  await page.route('**/*',route=>{
   const req=route.request(),url=new URL(req.url());
@@ -25,7 +25,10 @@ async function check(page){
    case 'jobs':return send({jobs:[state],paused:false});
    case 'unread':return send(0);
    case 'catalog':return send({unchanged:true});
-   case 'timers':return send([]);
+   case 'timers':timers++;return send([]);
+   case 'queue':queued.push(data);return send({id:'msg'+queued.length});
+   case 'room_dialog':return send({rows:[{user:'只读消息',task_id:state.id,source:'main',target:'one'}]});
+   case 'save_board':return send({...data.board,revision:data.board.revision+1});
    case 'history':return send(saved);
    case 'org_diff':return send({changed,escalated:changed,uncertain:state.uncertain,rev:state.rev});
    case 'task_detail':return send({state,nodes,runs:[],events:[],...detail});
@@ -94,11 +97,15 @@ async function check(page){
  await page.keyboard.press('Escape');await sent(4);
  const raw='空转：重复操作 <img src=x> 原始细节';
  await update('失败',{error:raw});changed=true;
+ await page.evaluate(()=>board.profiles.push({id:'other',provider:'demo',name:'可用备用'},{id:'missing',provider:'invalid',name:'已失效'}));
  nodes=[{id:'direct',target:'one',state:'失败',error:raw,message:base.title,calls:1,directory:'D:/原始目录'}];
  detail={diagnostics:{calls:1,model_ms:1000,tools:{list_files:{calls:1,ms:128}}},tool_queue:{pending:1,running:2,success:3,failed:4,skipped:5}};
  await page.click('#tasks');assert.equal(await page.locator('#jobRows .taskRow button').count(),1);
  await tools.locator('.taskTitle').click();await btn(tools,'核对并调整').waitFor();
  assert.equal(await tools.getByText('组织调整',{exact:true}).count(),0);
+ await press(tools,'更换模型');await prompt.locator('select').waitFor();
+ assert.deepEqual(await prompt.locator('option').allTextContents(),['可用备用（备用）']);
+ await press(prompt,'取消');await sent(4);
  assert.match(await tools.innerText(),/任务空转/);assert.match(await tools.innerText(),/权限扩大/);
  assert.doesNotMatch(await tools.innerText(),/原始细节|原始目录|工具队列/);
  assert.equal(await tools.locator('img').count(),0);
@@ -116,7 +123,57 @@ async function check(page){
  await feed.locator('button.readDoc').click();await btn(tools,'立即重试').waitFor();assert.match(await tools.innerText(),/自动重试/);
  await press(tools,'切换备用');await press(prompt,'切换');assert.equal((await sent(6)).backup,true);
  await update('已完成',{finished:true});assert.equal(await feed.getByRole('button').count(),0);
+ await page.evaluate(()=>{$('tools').close();windows.get('main').applyDraft({message:'验收任务',criterion:'附上依据'})});
+ const send=async()=>{await page.click('.panel [data-act=send]');await page.waitForFunction(()=>!windows.get('main').input.value&&!polling)};
+ await send();await page.fill('.panel textarea','普通消息');await send();
+ assert.deepEqual(queued.map(q=>q.criterion),['附上依据','']);
+ assert.ok(await page.evaluate(()=>windows.get('main').snapshot()===null));
+ assert.deepEqual(await page.evaluate(()=>{
+  const node=el('div','');rich(node,'预估 $0.50 / 上限 $1.00 和 $x^2$\n\x60\x60\x60python\nprint(1)\n\x60\x60\x60');
+  return [node.firstChild.textContent,node.querySelector('sup').textContent,node.querySelector('pre').textContent]
+ }),['预估 $0.50 / 上限 $1.00 和 ','2','print(1)\n']);
+ await update('执行中',{done:false,preview:'流式预览'});
+ assert.equal(await feed.locator('.chatProgress > span.preview').textContent(),'流式预览');
+ await page.evaluate(()=>{windows.get('main').close();openPanel('one')});
+ await page.locator('.chatPanel:visible .chatProgress').waitFor();
+ assert.equal(await page.locator('.chatPanel:visible .chatGuide').count(),0);
+ await page.evaluate(()=>{windows.get('one').close();openNewCanvas('import')});
+ assert.equal(await tools.locator('.tabBar .chosen').innerText(),'手动新建');
+ await page.evaluate(()=>newCanvas(board,false,'仍在运行'));
+ assert.match(await page.innerText('#notice'),/请等待任务完成/);
+ await page.keyboard.press('Escape');
+ const before=timers;await page.click('#tasks');await page.waitForSelector('#jobControls summary');
+ await update('执行中',{done:false,calls:2});await update('执行中',{done:false,calls:3});
+ assert.equal(timers,before+1);
+ await page.keyboard.press('Escape');await update('已完成',{finished:true});
+ await canvasGuards(page);
  assert.deepEqual(errors,[])
+}
+async function canvasGuards(page){
+ await page.evaluate(()=>{
+  board.areas=[{...freshArea(),x:40,y:150,w:350,h:160}];draw();
+  jobs=[{id:'sample',target:'one',active:'one',message:'指令'.repeat(1600),status:'执行中'}];
+  openInspector('one');$('inspector').querySelector('.instruction').open=true
+ });
+ const inspector=page.locator('#inspector');
+ assert.deepEqual(await inspector.evaluate(box=>{
+  const before=scale;
+  const event=type=>box.dispatchEvent(new Event(type,{bubbles:true,cancelable:true}));
+  return [event('wheel'),event('contextmenu'),getComputedStyle(box).userSelect,before===scale]
+ }),[true,true,'text',true]);
+ await page.keyboard.press('Escape');assert.ok(await inspector.isHidden());
+ await page.locator('.zoneHead b').dblclick();await page.locator('.grip').dblclick();
+ await page.evaluate(()=>toggleDrawing());await page.mouse.dblclick(120,180);
+ assert.deepEqual(await page.evaluate(()=>[board.rooms.length,!!document.querySelector('dialog[open]')]),[2,false]);
+ await page.mouse.dblclick(120,180);await page.waitForFunction(()=>board.rooms.length===3&&!saving);
+ await page.evaluate(()=>{selection.add('one');canvas.hidden=true});
+ const keys=async()=>{await page.keyboard.press('Control+z');await page.keyboard.press('Delete')};
+ await keys();assert.deepEqual(await page.evaluate(()=>[undo.length,saving,!!document.querySelector('.modalPrompt')]),[1,false,false]);
+ await page.evaluate(()=>{canvas.hidden=false;openPanel('main')});
+ await page.locator('.feed').click();await keys();
+ assert.deepEqual(await page.evaluate(()=>[undo.length,saving,!!document.querySelector('.modalPrompt')]),[1,false,false]);
+ await page.click('[data-act=close]');await page.keyboard.press('Control+z');await page.waitForFunction(()=>board.rooms.length===2&&!saving);
+ await page.keyboard.press('Control+Shift+z');await page.waitForFunction(()=>board.rooms.length===3&&!saving)
 }
 (async()=>{
  const browser=await chromium.launch({channel:process.env.ORCHESTRA_BROWSER||(process.platform==='win32'?'msedge':'chromium')});

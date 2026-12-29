@@ -265,7 +265,7 @@ def _layout_and_area(graph, ws_ids, directories):
     graph["areas"] = [area]
 
 
-def compile_plan(raw, req, candidates):
+def compile_plan(raw, req, candidates, local_profiles=()):
     """零信任校验并编译规划方案为合法 Orchestra 画布与风险摘要。"""
     norm_req = _normalize_req(req)
     data = _extract_json(raw)
@@ -364,8 +364,14 @@ def compile_plan(raw, req, candidates):
     for (src, dst), acts in rel_map.items():
         if src != "main" and dst != "main" and "delegate" in acts:
             room_by_id[src]["delegate"] = True
+    # 预览可改绑尚未使用的候选。只从原画布复制已授权的本地配置，共享配置仍按 ID 引用。
+    profiles = [
+        dict(id=p["id"], name=p["name"], provider=p["provider"],
+             model=p.get("model", ""), instruction=p.get("instruction", ""))
+        for p in local_profiles or () if p["id"] in allowed_ids and not p["id"].startswith("oit:")
+    ]
     graph = dict(revision=0, areas=[], rooms=rooms, edges=edges, relations=rel_list,
-                 profiles=[], rounds=rounds, seconds=seconds)
+                 profiles=profiles, rounds=rounds, seconds=seconds)
     # 校验监督无环
     relations.validate(graph)
     # 从 main 沿有效有向路径检查全图可达性
@@ -447,18 +453,10 @@ def compile_plan(raw, req, candidates):
                 initial_task=initial_task, access_summary=access_summary, warnings=warnings)
 
 
-def generate(req, catalog_view, local_profiles, planner_profile, folder, *, llm_call=None):
-    """生成并校验一份组织设计方案。llm_call 仅供离线测试注入。"""
-    norm_req = _normalize_req(req)
-    candidates = _candidates(norm_req, catalog_view, local_profiles)
-    planner_ref = norm_req["planner"]
-    if planner_ref == "demo":
-        raw = demo_plan(norm_req, candidates)
-        return compile_plan(raw, norm_req, candidates)
-    system, user = prompt_payload(norm_req, candidates)
+def _model_plan(req, candidates, planner_profile, folder, llm_call):
+    system, user = prompt_payload(req, candidates)
     if llm_call is not None:
-        raw = llm_call(system, user, planner_profile)
-        return compile_plan(raw, norm_req, candidates)
+        return llm_call(system, user, planner_profile)
     require(planner_profile is not None, "请先选择有效的规划师配置")
     provider = CLI.get(planner_profile.get("preset", ""), "api")
     if provider in ("api", "agy"):
@@ -467,13 +465,23 @@ def generate(req, catalog_view, local_profiles, planner_profile, folder, *, llm_
         cfg = dict(planner_profile)
         if provider == "agy":
             raise ValueError('自动规划无法隔离 Antigravity 工具，请选用受控客户端或 API')
-        raw = ai.chat_messages(cfg, system, [{"role": "user", "content": user}], timeout=120)
+        return ai.chat_messages(cfg, system, [{"role": "user", "content": user}], timeout=120)
+    from .engine import turn
+    model = planner_profile.get("model", "")
+    if model == "订阅模型":
+        model = ""
+    chat = dict(provider=provider, model=model, agent=False, history=[], memory=system)
+    ctx = dict(bridge=False, tools={}, profile=planner_profile, policy="always", notes="", info={})
+    raw, _, _ = turn(chat, user, Path(folder) / "empty", ctx)
+    return raw
+
+
+def generate(req, catalog_view, local_profiles, planner_profile, folder, *, llm_call=None):
+    """生成并校验一份组织设计方案。llm_call 仅供离线测试注入。"""
+    norm_req = _normalize_req(req)
+    candidates = _candidates(norm_req, catalog_view, local_profiles)
+    if norm_req["planner"] == "demo":
+        raw = demo_plan(norm_req, candidates)
     else:
-        from .engine import turn
-        model = planner_profile.get("model", "")
-        if model == "订阅模型":
-            model = ""
-        chat = dict(provider=provider, model=model, agent=False, history=[], memory=system)
-        ctx = dict(bridge=False, tools={}, profile=planner_profile, policy="always", notes="", info={})
-        raw, _, _ = turn(chat, user, Path(folder) / "empty", ctx)
-    return compile_plan(raw, norm_req, candidates)
+        raw = _model_plan(norm_req, candidates, planner_profile, folder, llm_call)
+    return compile_plan(raw, norm_req, candidates, local_profiles)

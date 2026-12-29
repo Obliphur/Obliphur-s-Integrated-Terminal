@@ -8,7 +8,7 @@
       for(const value of values)tr.append(el(i?'td':'th',String(value??'—')));
       grid.append(tr)
     }
-    parent.append(grid)
+    const scroll=el('div','','metricScroll');scroll.append(grid);parent.append(scroll)
   }
   function approve(item){
     return new Promise(resolve=>{
@@ -28,7 +28,9 @@
     const active=()=>currentPage(body)&&canvas===canvasId;
     const bar=el('div','','bar'), size=el('select',''), out=el('div','');
     for(const n of [20,50,100])size.append(new Option('近 '+n+' 项任务',n));
-    bar.append(size,button('重新体检',load));body.append(bar,out);
+    size.setAttribute('aria-label','体检范围');size.style.width='auto';size.style.margin='0';
+    bar.style.flexWrap='wrap';
+    bar.append(button('返回评价',()=>openMetrics()),size,button('重新体检',load));body.append(bar,out);
     size.onchange=load;
     let generation=0;
     async function load(){
@@ -38,6 +40,7 @@
         const [data,versions]=await Promise.all([api('org_advisor',{limit}),api('org_versions',{limit:8})]);
         if(!active()||ticket!==generation)return;
         const plan=data.proposal, name=id=>data.org_snapshot.rooms[id]?.name||id;
+        const profileName=id=>id?profile(id)?.name||'配置已失效':'未配置';
         const valid=()=>active()&&ticket===generation;
         const pct=v=>v==null?'—':v+'%';
         out.replaceChildren(el('h3','v'+plan.org_version+' · '+data.totals.tasks+' 项任务 · '+data.totals.calls+' 次调用'));
@@ -45,14 +48,14 @@
           data.bottlenecks.map(x=>[x.room,x.kinds.review,x.kinds.queue,x.kinds.sub,x.avg_seconds,pct(x.wait_share)]));
         const details=el('details','');details.append(el('summary','模型与岗位'));
         table(details,['岗位','配置','调用','驳回','补办','均耗 / ms','均费','诊断'],data.model_fit.map(x=>[
-          x.room,profile(x.profile)?.name||x.profile||'—',x.calls,pct(x.rejection_rate),pct(x.repair_rate),x.avg_ms,x.avg_cost,x.signal||'—']));
+          x.room,profileName(x.profile),x.calls,pct(x.rejection_rate),pct(x.repair_rate),x.avg_ms,x.avg_cost,x.signal||'—']));
         out.append(details);
         for(const x of data.idle)out.append(el('p',x.room+' · '+x.reason));
         for(const x of data.overlap)out.append(el('p',name(x.left)+' 与 '+name(x.right)+' · 职责相似度 '+x.similarity+'%'));
         out.append(el('h3','优化提案'));
         if(!plan.actions.length)out.append(el('p','暂无提案'));
         for(const item of plan.actions){
-          const line=el('div','','bar');
+          const line=el('div','','bar proposalRow');
           line.append(el('strong',item.title),el('span',item.reason),button(item.dangerous?'审批':'应用',async()=>{
             if(!valid()||locked())return;
             if(item.dangerous&&!await approve(item))return;
@@ -71,7 +74,8 @@
           for(const v of versions){
             const row=el('details','');row.append(el('summary','v'+v.snapshot.org_version+' → v'+v.org_version+' · '+v.reason+' · '+new Date(v.stamp*1000).toLocaleString()));
             const snap=v.snapshot;
-            table(row,['变更前岗位','配置','职责','策略'],Object.values(snap.rooms).map(x=>[x.name,x.profile||'—',x.memory||'—',x.policy]));
+            table(row,['变更前岗位','配置','职责','策略'],Object.values(snap.rooms).map(x=>[
+              x.name,profileName(x.profile),x.memory||'—',policies[x.policy||'silent']||'未知策略']));
             history.append(row)
           }
           out.append(history)

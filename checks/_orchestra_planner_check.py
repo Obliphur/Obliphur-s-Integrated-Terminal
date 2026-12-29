@@ -185,11 +185,55 @@ def check_run_overrides(root):
     assert rooms["rev"]["timeout"] == 70 and "cooldown_cycles" not in rooms["rev"]
 
 
+def check_local_profiles(hub, root):
+    source = hub.request(dict(op="board"))["board"]
+    demo = source["profiles"][0]
+    demo["instruction"] = "PRIVATE-DEMO"
+    alt = dict(id="alt", name="候选助理", provider="codex", model="local-model", instruction="PRIVATE-ALT")
+    hidden = dict(id="hidden", name="未勾选", provider="claude", model="", instruction="PRIVATE-HIDDEN")
+    source["profiles"].extend([alt, hidden])
+    hub.request(dict(op="save_board", board=source))
+
+    # 单员工离线方案先绑定 demo，再模拟预览切换到已勾选但未使用的配置。
+    req = dict(op="plan_workflow", planner="demo", goal="本地规划", max_rooms=1, independent_review=False,
+               allowed_profiles=["demo", "alt"], local_profiles=[dict(alt, instruction="伪造指令")])
+    graph = hub.request(req)["graph"]
+    assert graph["rooms"][1]["profile"] == "demo" and graph["profiles"] == [demo, alt]
+    graph["rooms"][1]["profile"] = "alt"
+    created = hub.request(dict(op="apply_plan", target="new_canvas", name="预览改绑", graph=graph))
+    loaded = hub.request(dict(op="board", canvas=created["id"]))["board"]
+    assert loaded["rooms"][1]["profile"] == "alt" and loaded["profiles"] == [demo, alt]
+    assert hub.request(dict(op="board"))["board"]["profiles"] == [demo, alt, hidden]
+
+    # 模型只见脱敏候选；返回的配置定义不能覆盖原画布或夹带未授权配置。
+    raw = valid_4_rooms(str(root))
+    raw["rooms"][0]["backup"] = "demo"
+    raw["rooms"][1]["profile"] = "alt"
+    raw["profiles"] = [dict(alt, instruction="模型伪造"), hidden]
+    online = dict(goal="混合绑定", planner="oit:p1", allowed_profiles=["oit:p1", "oit:p2", "demo", "alt"])
+
+    def mock_llm(system, user, profile):
+        candidates = json.loads(user)["candidates"]
+        assert {c["id"] for c in candidates} == set(online["allowed_profiles"])
+        assert all(set(c) == set(planner.SAFE_FIELDS) for c in candidates)
+        assert not any(s in system + user for s in ("instruction", "PRIVATE-", "SECRET-KEY", "hidden"))
+        return json.dumps(raw)
+
+    args = (online, sample_catalog(), source["profiles"], None, root)
+    graph = planner.generate(*args, llm_call=mock_llm)["graph"]
+    assert graph["profiles"] == [demo, alt] and graph["profiles"][1] is not alt
+    assert graph["rooms"][1]["profile"] == "oit:p1" and graph["rooms"][1]["backup"] == "demo"
+    assert graph["rooms"][2]["profile"] == "alt"
+    raw["rooms"][0]["backup"] = "hidden"
+    rejected(planner.generate, *args, llm_call=mock_llm)
+
+
 def check_hub_and_demo(root):
     hub = Hub(Desk(root / "Orchestra"))
     try:
         system = dict(timeout=222, retries=6, cooldown_reset=False, compact_percent=77)
         hub.request(dict(op="system_defaults", previous={}, values=system))
+        check_local_profiles(hub, root)
         # demo 离线生成 + max_rooms=1 / max_rooms=4
         p1 = hub.request(dict(op="plan_workflow", planner="demo", goal="写一篇技术综述", max_rooms=1,
                               strategy="economy", automation="chat", independent_review=False, allowed_profiles=[]))
@@ -200,6 +244,7 @@ def check_hub_and_demo(root):
         assert len(p4["graph"]["rooms"]) == 5 and p4["graph"]["rounds"] == 16
         assert p4["access_summary"]
         for plan in (p1, p4):
+            assert not plan["graph"]["profiles"]
             assert all(not board.SYSTEM_KEYS.intersection(r) for r in plan["graph"]["rooms"])
             assert not plan["graph"].get("auto_defaults")
 

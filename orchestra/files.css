@@ -4,6 +4,6 @@
 .workspaceDrawer details>div{padding-left:12px;border-left:1px solid var(--theme-line)}
 .workspaceDrawer .bar{display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--theme-line);padding:5px 0}
 .workspaceDrawer .bar button:first-child{text-align:left;flex:1;min-width:0;overflow-wrap:anywhere;white-space:normal}
-.workspaceDrawer .bar span{font:12px Consolas,monospace;color:var(--theme-main)}
+.workspaceDrawer .bar span{font:12px Consolas,monospace;color:var(--theme-main);white-space:nowrap}
 .fileHistory summary{cursor:pointer;overflow-wrap:anywhere}
 .fileHistory pre{max-height:50vh;overflow:auto;white-space:pre;tab-size:4;font:14px/1.5 Consolas,monospace}

@@ -1,6 +1,57 @@
 'use strict';
 const assert=require('node:assert/strict');
 const {chromium}=require('playwright');
+async function checkTree(p){
+ const summary=p.locator('.workspaceDrawer>details>summary');
+ // 暂扣首次响应，收起重开后先返回新内容，再放行旧响应。
+ await p.evaluate(()=>{
+  const call=api;
+  api=(op,ref)=>{
+   if(op!=='workspace_tree')return call(op,ref);
+   api=call;
+   return new Promise(resolve=>{window.finishTree=()=>resolve({entries:[{name:'过期.txt',path:'过期.txt',kind:'file',size:1}]})})
+  }
+ });
+ await summary.click();await p.waitForFunction(()=>window.finishTree!==undefined);
+ await summary.click();await summary.click();
+ await p.getByRole('button',{name:'demo.py'}).waitFor();await p.evaluate(()=>window.finishTree());
+ assert.equal(await p.locator('.workspaceDrawer .bar').count(),4);
+ await summary.click();await summary.click();await p.getByRole('button',{name:'demo.py'}).waitFor();
+ assert.equal(await p.locator('.workspaceDrawer .bar').count(),4)
+}
+async function checkReader(p){
+ const result=await p.evaluate(()=>{
+  const doc=document.implementation.createHTMLDocument();
+  renderReader(doc,'示例.md','*斜体* _强调_ 保留 a_b_c **粗体** `*代码*`\n> 连续\n> 引用\n- 一级\n  3. 二级\n     - 三级\n  4. 同级\n- 返回\n<img src="错误"><script>错误</script>');
+  const all=selector=>Array.from(doc.querySelectorAll(selector),n=>n.textContent);
+  return {em:all('em'),strong:all('strong'),quote:all('blockquote'),code:all('code'),html:all('img,script'),
+   root:all('main>ul>li').length,nested:all('li>ol[start="3"]>li>ul>li'),siblings:all('li>ol>li').length}
+ });
+ assert.deepEqual(result,{em:['斜体','强调'],strong:['粗体'],quote:['连续\n引用'],code:['*代码*'],html:[],root:2,nested:['三级'],siblings:2});
+ const cells=await p.evaluate(()=>{
+  const doc=document.implementation.createHTMLDocument();
+  renderReader(doc,'表.csv','名称,值\r\n甲,"一\r\n二"\r\n乙,2\r');
+  return Array.from(doc.querySelectorAll('tbody td'),n=>n.textContent)
+ });
+ assert.deepEqual(cells,['甲','一\r\n二','乙','2'])
+}
+async function checkDesktopImages(browser,src){
+ const page=await browser.newPage();
+ await page.setContent('<dialog id="tools"></dialog>');
+ for(const path of ['orchestra/reader.js','orchestra/files.js'])await page.addScriptTag({path});
+ const result=await page.evaluate(async src=>{
+  const messages=[],file={name:'小图.png',type:'image/png',data:src.split(',')[1]};
+  Object.assign(window,{desktop:true,desktopKey:'test',canvasId:'default',board:{revision:1},$:id=>document.getElementById(id),
+   el:(tag,text,cls)=>Object.assign(document.createElement(tag),{textContent:text,className:cls}),button:()=>document.createElement('button'),
+   api:async()=>({...file,kind:'image',mime:file.type})});
+  window.chrome.webview={postMessage:m=>messages.push(m.reader.text)};
+  await openWorkspaceFile({path:file.name});openAttachment(file);
+  const small=document.querySelectorAll('.readerFallback').length;
+  openAttachment({...file,data:'A'.repeat(700000)});
+  return {small,large:document.querySelectorAll('.readerFallback[open]').length,sources:messages.map(text=>text===src)}
+ },src);
+ assert.deepEqual(result,{small:0,large:1,sources:[true,true]});await page.close()
+}
 async function check(){
  const browser=await chromium.launch({channel:process.env.ORCHESTRA_BROWSER||(process.platform==='win32'?'msedge':'chromium'),headless:true});
  try{
@@ -23,7 +74,8 @@ async function check(){
   await p.waitForFunction(()=>fileAccess(board,room('one')).level===5&&!$('room').open);
   await p.reload();await p.waitForSelector('.node[data-id="one"]');
   assert.equal(await p.evaluate(()=>fileAccess(board,room('one')).level),5);
-  await p.locator('.zoneHead').getByText('文件',{exact:true}).first().click();await p.locator('.workspaceDrawer summary').click();
+  await checkReader(p);
+  await p.locator('.zoneHead').getByText('文件',{exact:true}).first().click();await checkTree(p);
   async function preview(name){
    const button=p.getByRole('button',{name,exact:true});await button.waitFor();
    const [w]=await Promise.all([p.waitForEvent('popup',{timeout:12000}),button.click()]);
@@ -31,12 +83,14 @@ async function check(){
   }
   const csv=await preview('sample.csv');
   assert.equal(await csv.locator('tbody td').first().textContent(),'一,二');
+  assert.ok(await csv.locator('th input').first().evaluate(n=>n.offsetWidth<=150&&n.offsetWidth<=n.parentElement.clientWidth));
   await csv.locator('th button').last().click();assert.equal(await csv.locator('tbody td').first().textContent(),'乙');
   await csv.locator('th input').first().fill('二');assert.equal(await csv.locator('tbody tr').count(),1);await csv.close();
   const json=await preview('sample.json');await json.getByText(/列表/).first().waitFor();await json.close();
   const code=await preview('demo.py');assert.equal(await code.locator('pre b').first().textContent(),'def');await code.close();
   const image=await preview('pixel.png');await image.waitForFunction(()=>document.querySelector('img')?.naturalWidth===1);
-  await image.getByText('放大').click();assert.equal(await image.locator('img').evaluate(i=>i.style.width),'125%');await image.close();
+  await image.getByText('放大').click();assert.equal(await image.locator('img').evaluate(i=>i.style.width),'125%');
+  await checkDesktopImages(browser,await image.locator('img').getAttribute('src'));await image.close();
   await p.locator('.workspaceDrawer .bar').filter({hasText:'demo.py'}).getByText('历史').click();
   await p.locator('#toolBody summary').first().click();await p.getByText('回退此修改').click();await p.locator('.modalPrompt').getByText('取消').click();
   await p.evaluate(id=>taskDetail(id),process.argv[3]);await p.locator('.taskMore>summary').click();await p.getByText('文件历史',{exact:true}).click();await p.locator('#toolBody summary').first().waitFor();
@@ -44,13 +98,21 @@ async function check(){
   assert.equal(await p.locator('.testChips button').count(),2);
   await p.locator('.testChips').evaluate(d=>d.style.cssText='position:fixed;top:80px;left:10px;z-index:99999');
   const chat=await preview('D1/demo.py');await chat.locator('pre b').first().waitFor();await chat.close();
+  const choose=route=>{
+   const req=route.request().postDataJSON();
+   if(req.op==='workspace_preview'&&!req.folder)return route.fulfill({json:{choices:{D1:'测试工作区',D2:'备用'}}});
+   return route.fallback()
+  };
+  await p.route('**/api',choose);await p.getByRole('button',{name:'sample.json',exact:true}).click();
+  const chosen=await preview('D1 · 测试工作区');await chosen.close();await p.unroute('**/api',choose);
+  assert.equal(await p.locator('#tools').evaluate(d=>d.open),false);
   await p.evaluate(()=>{const dt=new DataTransfer();dt.items.add(new File(['ok'],'拖入.txt',{type:'text/plain'}));const n=document.querySelector('.node[data-id="one"]');n.dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:dt}))});
   await p.locator('.files .fileChip').filter({hasText:'拖入.txt'}).waitFor();
   await p.locator('.files [title="移除附件"]').click();
   await p.evaluate(()=>{const dt=new DataTransfer();dt.items.add(new File(['ok'],'转交.txt',{type:'text/plain'}));document.querySelector('.node[data-id="two"]').dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:dt}))});
   await p.locator('.modalPrompt .primary').click();await p.locator('.files .fileChip').filter({hasText:'下游'}).waitFor();
   assert.deepEqual(errors,[]);
-  console.log('P16 工作流文件树、CSV 筛选排序、JSON、代码、图片缩放、历史入口、路径芯片和拖放 OK')
+  console.log('P16 文件树重开竞态、目录选择、Markdown、CSV 换行筛选排序、JSON、代码、图片缩放与桌面大小回退、历史入口、路径芯片和拖放 OK')
  }finally{await browser.close()}
 }
 check().catch(e=>{console.error(e);process.exitCode=1});

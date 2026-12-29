@@ -21,18 +21,19 @@
 <main id="canvas" aria-label="员工画布"><div id="world"><div id="areas"></div><svg id="edges" width="1" height="1"></svg><div id="nodes"></div></div>
 <aside id="inspector" hidden aria-live="polite"></aside></main>
 <section id="rehearsal" hidden aria-label="排练楼办公室"></section>
-<div id="zoom"><button id="minus" aria-label="缩小">−</button><button id="fit" title="适应画布">100%</button><button id="plus" aria-label="放大">＋</button></div>
-<div id="guide">Shift 框选　·　拖动圆点连线　·　右键设置</div>
+<div id="zoom"><button id="undo" disabled title="撤销 (Ctrl+Z)" aria-label="撤销">↶</button><button id="redo" disabled title="重做 (Ctrl+Y / Ctrl+Shift+Z)" aria-label="重做">↷</button><button id="arrange">自动排列</button><button id="minus" aria-label="缩小">−</button><button id="fit" title="适应画布">100%</button><button id="plus" aria-label="放大">＋</button></div>
+<div id="guide">双击新建 · Shift 框选 · 拖动圆点连线 · 右键设置<span> · Delete 删除 · Ctrl+Z/Y 撤销/重做</span></div>
 <div id="selectionBar" class="bar" hidden></div>
 <div id="menu" hidden></div>
 <template id="window">
-<section class="panel chatPanel" role="dialog">
+<section class="panel chatPanel" role="dialog" tabindex="-1">
 <div class="bar handle"><h2></h2><button data-act="ctx" aria-label="会话菜单" title="会话菜单" aria-haspopup="true">⋯</button><button data-act="pin" title="置顶">◇</button><button data-act="min" title="最小化">−</button><button data-act="close" title="关闭">×</button></div>
 <div class="targets"><b>发送给</b><div class="recipients"></div>
 <label data-act="batch" hidden><input type="checkbox" data-act="required">必须全部完成</label>
 <button data-act="read" title="在新窗口阅读本地 Markdown 文件">打开 MD</button>
 <button data-act="clear" class="danger" hidden>清空记录</button></div>
-<div class="feed" aria-live="polite"></div>
+<div class="feed" aria-live="polite" tabindex="0"></div>
+<span class="preview" data-act="stream"></span>
 <div class="compose"><div class="files"></div>
 <div class="chatOptions"><select data-act="kind" aria-label="发言方式" hidden><option value="normal">按策略</option><option value="ask">要求回复</option><option value="notice">仅通知</option></select><span data-act="settings"></span></div>
 <div class="chatLink" hidden><span aria-live="polite"></span><button data-act="unlink" title="取消关联，恢复原草稿" aria-label="取消关联">×</button></div>
@@ -69,6 +70,7 @@
 <div class="roomCore">
 <label>姓名<input id="roomName" required maxlength="40"></label>
 <label>模型<select id="binding"></select></label>
+<label hidden><input type="checkbox" id="resumeEmployee">保存后恢复运行</label>
 <label>职责<textarea id="memory" maxlength="1000" rows="4" placeholder="描述这名员工的职责与行为约束…"></textarea></label>
 <div id="roomHighlights" aria-label="单独设置" hidden></div>
 </div>
@@ -91,7 +93,7 @@
 <div id="memoryNotes">
 <div class="memActionRow">
 <span id="memoryJobHint" class="planMeta"></span>
-<div><button type="button" id="cancelMemoryJob" hidden>取消排程</button><button type="button" id="updateMemoryNow">立即整理更新</button></div>
+<div><button type="button" id="reloadNotes" hidden>重新加载记忆</button><button type="button" id="cancelMemoryJob" hidden>取消排程</button><button type="button" id="updateMemoryNow">立即整理更新</button></div>
 </div>
 <div class="memHead"><span>工作记忆</span><button type="button" id="clearWorkMemory">清空</button></div>
 <textarea id="workMemory" maxlength="8000" rows="4" placeholder="记录工作规范、项目事实、分工与避坑经验…"></textarea>
@@ -163,6 +165,6 @@
 <div id="used"></div>
 <div class="bar"><button type="button" class="danger" id="removeProfile">删除配置</button><button class="primary">保存配置</button></div>
 </form></div></dialog>
-<dialog id="records" class="wide"><div class="bar"><h2>历史会话</h2><button data-close>×</button></div><div class="split"><div id="threads"></div><div id="log"></div></div></dialog>
+<dialog id="records" class="wide"><div class="bar"><h2>历史会话</h2><button data-close>×</button></div><button id="backTasks">‹ 任务中心</button><div class="split"><div id="threads"><input id="archiveSearch" class="archiveSearch" type="search" placeholder="搜索员工或标题…"><div id="archiveItems"></div><div id="archiveEmpty" class="planMeta" hidden></div></div><div id="log"></div></div></dialog>
 <div id="notice" role="status" hidden></div>
 </html>

@@ -56,7 +56,8 @@ def browser(hub,g,root):
         if req['op']=='task_detail' and not result['state']['done']:
             opened.set()
         return result
-    seq=iter([reply(tool='list_connections',args={})]*3+[reply(result='原任务已续办'),
+    # 连续无进展，跨过自动纠偏和重建阶段，实际走到 L4 后再由用户续办。
+    seq=iter([reply(tool='list_connections',args={})]*6+[reply(result='原任务已续办'),
               reply(tool='write_file',args=dict(path='demo.txt',content='仅写一次')),reply(result='已写入 demo.txt')])
     def model(*args):
         assert opened.wait(20)

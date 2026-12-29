@@ -13,40 +13,48 @@ function renderReader(doc,title,source){
  main{max-width:820px;margin:auto;padding:28px 6% 75px}
  h1,h2,h3,h4,h5,h6{line-height:1.45;margin:1.4em 0 .5em;color:#163c32}
  main>:first-child{margin-top:0}p{margin:.8em 0;white-space:pre-line}
- blockquote{border-left:3px solid #619884;background:#edf4f0;margin:14px 0;padding:8px 16px}
+ blockquote{border-left:3px solid #619884;background:#edf4f0;margin:14px 0;padding:8px 16px;white-space:pre-line}
  pre,code{background:#eaf0ed;border-radius:5px;font: .92em/1.6 Consolas,monospace}
  code{padding:2px 5px}pre{padding:16px;overflow:auto}pre.raw{padding:0;background:none;white-space:pre-wrap}
  section{overflow:auto}table{border-collapse:collapse;width:100%;font-size:.94em}th,td{border:1px solid #dbe4df;padding:7px 12px;text-align:left}th{background:#eaf0ed}
+ th input{display:block;width:10em;max-width:100%;min-width:0}
  hr{border:0;border-top:1px solid #dbe4df;margin:24px 0}
  `));
  const bar=make('header'),body=make('main'),preview=make('button','阅读'),raw=make('button','原文');
  bar.append(make('b',title),preview,raw);doc.body.replaceChildren(bar,body);
  function inline(tag,text){
   const n=make(tag);
-  for(const part of text.split(/(\x60[^\x60\n]+\x60|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\[[^\]\n]+\]\([^) \n]+\))/)){
-   if(/^\x60[^\x60]+\x60$/.test(part))n.append(make('code',part.slice(1,-1)));
-   else if(/^\*\*.+\*\*$/.test(part))n.append(make('strong',part.slice(2,-2)));
-   else if(/^~~.+~~$/.test(part))n.append(make('del',part.slice(2,-2)));
-   else n.append(part.replace(/^\[([^\]]+)\]\(([^)]+)\)$/,'$1（$2）'))
-  }
+  const parts=text.split(/(\x60[^\x60\n]+\x60|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\[[^\]\n]+\]\([^) \n]+\)|\*(?!\s)[^*\n]+(?<!\s)\*|(?<!\w)_(?!\s)[^_\n]+(?<!\s)_(?!\w))/);
+  parts.forEach((part,i)=>{
+   if(i%2===0)n.append(part);
+   else if(part.startsWith('\x60'))n.append(make('code',part.slice(1,-1)));
+   else if(part.startsWith('**'))n.append(make('strong',part.slice(2,-2)));
+   else if(part.startsWith('~~'))n.append(make('del',part.slice(2,-2)));
+   else if(part.startsWith('['))n.append(part.replace(/^\[([^\]]+)\]\(([^)]+)\)$/,'$1（$2）'));
+   else n.append(make('em',part.slice(1,-1)))
+  });
   return n
  }
  const cells=line=>line.trim().replace(/^\||\|$/g,'').split('|').map(s=>s.trim());
  function parse(){
   const lines=source.replace(/\r\n?/g,'\n').split('\n');
-  let paragraph=[],list=null;
+  const lists=[];let paragraph=[];
   const flush=()=>{if(paragraph.length)body.append(inline('p',paragraph.join('\n')));paragraph=[]};
   for(let i=0;i<lines.length;i++){
    const line=lines[i],s=line.trim(),item=s.match(/^([-*+]|\d+[.)])\s+(.+)/);
    if(item){
     flush();
-    const tag=/^\d/.test(item[1])?'ol':'ul';
-    if(!list||list.localName!==tag){
-     list=make(tag);if(tag==='ol')list.start=parseInt(item[1],10);body.append(list)
+    const tag=/^\d/.test(item[1])?'ol':'ul',indent=line.match(/^\s*/)[0].replace(/\t/g,'    ').length;
+    while(lists.at(-1)?.indent>indent)lists.pop();
+    if(lists.at(-1)?.indent===indent&&lists.at(-1).node.localName!==tag)lists.pop();
+    if(lists.at(-1)?.indent!==indent){
+     const node=make(tag),parent=lists.at(-1)?.node.lastElementChild||body;
+     if(tag==='ol')node.start=parseInt(item[1],10);
+     parent.append(node);lists.push({indent,node})
     }
-    list.append(inline('li',item[2]));continue
+    lists.at(-1).node.append(inline('li',item[2]));continue
    }
-   list=null;
+   lists.length=0;
    const heading=s.match(/^(#{1,6})\s+(.+)/),fence=s.match(/^(\x60{3,}|~{3,})/);
    if(fence){
     flush();const code=[];
@@ -55,7 +63,11 @@ function renderReader(doc,title,source){
    }else if(!s)flush();
    else if(heading){flush();body.append(inline('h'+heading[1].length,heading[2]))}
    else if(/^(-{3,}|\*{3,}|_{3,})$/.test(s)){flush();body.append(make('hr'))}
-   else if(s.startsWith('>')){flush();body.append(inline('blockquote',s.slice(1).trim()))}
+   else if(s.startsWith('>')){
+    flush();const quote=[s.slice(1).trim()];
+    while(lines[i+1]?.trimStart().startsWith('>'))quote.push(lines[++i].trim().slice(1).trim());
+    body.append(inline('blockquote',quote.join('\n')))
+   }
    else if(s.includes('|')&&lines[i+1]?.includes('|')&&cells(lines[i+1]).every(c=>/^:?-{3,}:?$/.test(c))){
     flush();const section=make('section'),table=make('table');
     const row=(text,tag)=>{const tr=make('tr');for(const c of cells(text))tr.append(inline(tag,c));table.append(tr)};
@@ -91,7 +103,10 @@ function renderReader(doc,title,source){
    for(let i=0;i<source.length;i++){
     const c=source[i];if(c==='"'){if(quoted&&source[i+1]==='"'){cell+='"';i++}else quoted=!quoted}
     else if(!quoted&&c===sep){row.push(cell);cell=''}
-    else if(!quoted&&c==='\n'){row.push(cell.replace(/\r$/,''));rows.push(row);row=[];cell=''}else cell+=c
+    else if(!quoted&&(c==='\n'||c==='\r')){
+     if(c==='\r'&&source[i+1]==='\n')i++;
+     row.push(cell);rows.push(row);row=[];cell=''
+    }else cell+=c
    }
    if(cell||row.length)rows.push([...row,cell]);
    const head=rows.shift()||[],table=make('table'),section=make('section'),tr=make('tr'),data=make('tbody'),filters=[];
@@ -117,7 +132,7 @@ function renderReader(doc,title,source){
 }
 
 function openAttachment(file){
- if(['image/png','image/jpeg','image/webp'].includes(file.type))openReader(file.name,'data:'+file.type+';base64,'+file.data,true);
+ if(['image/png','image/jpeg','image/webp'].includes(file.type))openReader(file.name,'data:'+file.type+';base64,'+file.data);
  else openReader(file.name,new TextDecoder().decode(Uint8Array.from(atob(file.data),c=>c.charCodeAt(0))))
 }
 function openReader(title,source,fallback=false){

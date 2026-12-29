@@ -987,7 +987,7 @@ const rehearsal = fs.readFileSync('orchestra/rehearsal.js', 'utf8');
 
 // 静态行为契约检查：旧版独立办公室窗口已移除，排练楼与工作台共享当前 canvasId。
 assert(studio.includes('m.targetWindow===windowId'), '18: 工作台应按 targetWindow 过滤');
-assert(studio.includes("$('room')?.open||$('profiles')?.open||$('area')?.open"), '18: switchTo 应保护未保存编辑弹窗');
+assert(studio.includes("$('room')?.open||$('profiles')?.open||$('areaEditor')?.open"), '18: switchTo 应保护未保存编辑弹窗');
 assert(studio.includes('recoveryText(j)'), '26: 恢复弹窗应展示工作区别名/路径/摘要');
 assert(rehearsal.includes('canvas: canvasId'), '01: 排练楼请求应绑定当前主画布');
 console.log('FRONTEND_STATIC_OK');
@@ -1070,6 +1070,10 @@ const server = http.createServer((req, res) => {
     }));
     assert.strictEqual(w2After.open, true, '18: W2 编辑弹窗不应被关闭');
     assert.strictEqual(w2After.name, '未保存的新姓名', '18: W2 未保存员工姓名不得丢失');
+    assert.strictEqual(await page.evaluate(async()=>{
+      $('room').close();$('areaEditor').showModal();await switchTo('B');
+      return $('areaEditor').open && !switchingCanvas && $('notice').textContent.includes('阻止切换');
+    }),true,'18: 工作区编辑期间直接切换也应被拦截');
     console.log('PLAYWRIGHT_01_18_27_OK');
   } finally {
     await browser.close();

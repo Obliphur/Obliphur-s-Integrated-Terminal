@@ -150,6 +150,11 @@ summary{cursor:pointer;font-weight:600}
 .node.running{outline:3px solid var(--theme-accent)}
 #selectionBar{position:fixed;top:74px;left:50%;transform:translateX(-50%);z-index:4;padding:5px 8px;border:1px solid var(--theme-line);background:white;border-radius:12px;box-shadow:0 4px 15px #0001;white-space:nowrap;font-size:13px}
 #selectionBar button{padding:9px 10px}
+#zoom #arrange{font-size:13px;border-right:1px solid var(--theme-line);border-radius:8px 0 0 8px}
+#guide.drawing{font-size:0}
+#guide.drawing::before{content:'拖出矩形 · 按 Esc 取消';font-size:13px}
+@media(max-width:880px){#guide span{display:none}}
+@media(max-width:540px){#selectionBar{width:max-content;max-width:94vw;flex-wrap:wrap;gap:2px}#zoom button{padding:7px 10px}}
 .node.selected{outline:3px solid #ebba56}
 .node.state-thinking{border-color:var(--theme-main);animation:orchThink 2.2s ease-in-out infinite}
 .node.state-thinking .badge{background:var(--theme-soft);color:var(--theme-deep)}
@@ -175,6 +180,7 @@ path.flow.flow-review{stroke:#7c4dff}
 .personaBadge{width:36px;height:36px;object-fit:cover;image-rendering:pixelated;border-radius:50%;pointer-events:none}
 .node .badge{max-width:94%;overflow:hidden;text-overflow:ellipsis}
 #inspector{position:fixed;top:128px;right:24px;z-index:6;width:min(340px,90vw);max-height:calc(100dvh - 196px);overflow:auto;padding:14px 16px;background:rgba(255,255,255,.97);border:1px solid var(--theme-line);border-radius:16px;box-shadow:0 16px 48px color-mix(in srgb,var(--theme-deep) 16%,transparent);backdrop-filter:blur(10px)}
+#inspector{user-select:text;cursor:auto;overscroll-behavior:contain}
 #inspector h3{margin:0;font-size:15px;color:var(--theme-deep)}
 #inspector .bar{flex-wrap:wrap;gap:4px}
 .inspSec{overflow-wrap:anywhere;margin-top:10px;padding-top:8px;border-top:1px dashed var(--theme-line);font-size:13px}
@@ -251,7 +257,15 @@ button[data-pending]{opacity:.65;cursor:progress}
 .metricCard{padding:10px 12px;border:1px solid var(--theme-line);border-radius:10px;background:color-mix(in srgb,var(--theme-soft) 28%,white)}
 .metricCard small{display:block;color:var(--theme-muted);font-size:12px}
 .metricCard strong{font-size:20px;color:var(--theme-deep)}
+.metricScroll{overflow-x:auto;max-width:100%}
 .metricTable{width:100%;border-collapse:collapse;font-size:13px;margin:6px 0 14px}
+.metricScroll .metricTable{min-width:540px}
+.metricScroll .metricTable th{white-space:nowrap}
+.metricScroll .metricTable td{min-width:5em;max-width:20em}
+.bar.proposalRow{flex-wrap:wrap;margin:12px 0}
+.proposalRow span{flex:1 1 240px;overflow-wrap:anywhere}
+.proposalRow strong{overflow-wrap:anywhere}
+.proposalRow button{flex:none;white-space:nowrap}
 .metricTable th,.metricTable td{padding:7px 8px;border-bottom:1px solid var(--theme-line);text-align:left;overflow-wrap:anywhere}
 .metricTable th{color:var(--theme-ink);font-weight:600;background:color-mix(in srgb,var(--theme-soft) 40%,white)}
 .modalPrompt{width:min(410px,92vw);padding:20px 22px}
@@ -431,7 +445,8 @@ button[data-pending]{opacity:.65;cursor:progress}
 /* 消息窗内的输入区和原任务进度，不影响历史或任务详情。 */
 .chatPanel .chatReceipt{font-size:12px;margin-left:8px;letter-spacing:-2px;color:var(--theme-muted);cursor:help}
 .chatPanel .compose .bar{flex-wrap:nowrap;gap:8px}
-.chatPanel .compose textarea{flex:1;min-width:0;padding:6px 8px;max-height:120px}
+.chatPanel .compose textarea{flex:1;min-width:0;padding:6px 8px;max-height:120px;overflow-y:auto}
+.chatPanel .feed:focus:not(:focus-visible),.chatPanel:focus:not(:focus-visible){outline:none}
 .chatPanel .compose [data-act=plus]{font-size:21px;line-height:1;border-radius:50%;width:34px;height:34px;padding:0;color:var(--theme-main);background:var(--theme-soft)}
 .chatPanel .chatOptions,.chatPanel .chatLink{display:flex;gap:8px;align-items:center;color:var(--theme-muted);font-size:13px}
 .chatPanel .chatOptions span:empty{display:none}

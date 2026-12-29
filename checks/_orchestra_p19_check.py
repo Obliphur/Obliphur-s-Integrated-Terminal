@@ -185,7 +185,11 @@ def check_budget(root):
                     assert sum(row[k] for row in metrics[dimension]) == metrics['overview'][k]
         with patch('orchestra.runtime.turn', return_value=(tool, '', 'mock')):
             stuck = wait(hub, queue(hub, g, '空转', budget_tokens=0), '失败')
-            assert stuck['calls'] == 3 and '空转' in stuck['error'], stuck
+            # P47 按轮次逐级纠偏，预算不限时仍须在 L4 停止，并计入两次自动恢复。
+            stall = stuck['stall_report']
+            assert stall['level'] == 4 and stall['tool'] == 'list_connections' and stall['count'] == 5, stuck
+            assert stuck['calls'] == stuck['estimated_turns'] == 6 and stuck['auto_recoveries'] == 2, stuck
+            assert stuck['error'] == stall['reason'] and not stuck['finished'], stuck
         assert any(e['kind'] == 'idle_breaker' for e in hub.request(dict(op='timeline', task=stuck['id'])))
         print('P19: downgrade and idle breaker OK')
         check_parallel(hub, g)

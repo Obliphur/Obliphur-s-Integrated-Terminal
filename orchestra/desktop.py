@@ -46,7 +46,7 @@ def reader_document(title, text):
     script = Path(__file__).with_name("reader.js").read_text("utf8")
     args = json.dumps([title, text], ensure_ascii=False).replace("<", "\\u003c")
     return (f'<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" '
-            f'content="default-src \'none\'; style-src \'unsafe-inline\'; script-src \'nonce-{nonce}\'">'
+            f'content="default-src \'none\'; img-src data:; style-src \'unsafe-inline\'; script-src \'nonce-{nonce}\'">'
             f'<body><script nonce="{nonce}">{script}\nrenderReader(document,...{args})</script></body>')
 
 

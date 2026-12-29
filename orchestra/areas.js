@@ -94,12 +94,12 @@ function freshArea(){
 function setDrawing(on){
  $('newMenu').textContent=on?'绘制中 ▾':'＋ 新建 ▾';
  drawing=on;canvas.classList.toggle('drawing',on);
- $('guide').textContent=on?'拖出矩形　·　按 Esc 取消':'Shift 框选　·　拖动圆点连线　·　右键设置'
+ $('guide').classList.toggle('drawing',on)
 }
 function endAreaDraw(){areaDrag=null;setDrawing(false);drawAreas();previewMounts()}
 function toggleDrawing(){if(!locked()){link='';setDrawing(!drawing)}};
 canvas.addEventListener('pointerdown',e=>{
- if(e.button!==0||!board||drag||areaDrag)return;
+ if(e.button!==0||!board||drag||areaDrag||e.target.closest('#inspector'))return;
  const handle=e.target.closest('.zoneHead,.grip');
  if(!drawing&&(!handle||e.target.closest('button')))return;
  e.stopImmediatePropagation();e.preventDefault();
