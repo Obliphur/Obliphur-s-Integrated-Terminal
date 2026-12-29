@@ -55,10 +55,11 @@ def chats(hub, g):
     for extra in [dict(steps=['读取文件']),dict(tool_receipts=[{}]),dict(message='修改文件'),dict(notified_user=True)]:
         assert not tasks.public(dict(tree,nodes=[dict(tree['nodes'][0],**extra)]))['simple_chat']
     assert not hub.request(dict(op='inbox'))
+    from orchestra import rehearsal
     for status, human in [('冷却重试中', False), ('等待授权', True), ('已中断', True)]:
         hub.main.states['demo'] = dict(status=status, active='one',room_states={'one':dict(kind='error')})
-        employee = next(p for p in hub._employees(hub.main,g) if p['id']=='one')
-        assert employee['needs_attention'] == human
+        employee = next(p for p in rehearsal.live_snapshot(hub)['employees'] if p['id']=='one')
+        assert employee['needs_attention'] == human, (status, employee)
     del hub.main.states['demo']
     print('普通问候可追溯，不隐藏审批、附件、失败、协作和实际工具工作 OK')
 

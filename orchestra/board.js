@@ -122,7 +122,8 @@ function view(){
  canvas.style.backgroundPosition=ox+'px '+oy+'px'
 }
 function fit(){
- if(!board)return;
+ if(!board||!canvas.clientWidth||!canvas.clientHeight){window.__canvasNeedsFit=true;return}
+ window.__canvasNeedsFit=false;
  const xs=board.rooms.map(r=>r.x),ys=board.rooms.map(r=>r.y);
  for(const a of board.areas||[]){
   xs.push(a.x+112,a.x+a.w-112);ys.push(a.y+46,a.y+a.h-46)
@@ -295,9 +296,6 @@ function draw(){
   }
   const more=button('•••',e=>context(r,e),'more');more.title='员工菜单';more.setAttribute('aria-label',r.name+'的菜单');
   const icon=el('span',portal?'⇄':Array.from(r.name)[0],'icon');if(main)icon.replaceChildren(document.querySelector('.brand svg').cloneNode(true));
-  if(!main&&!portal&&r.persona&&window.OrchestraOffice){
-   const avatar=el('img','','personaBadge');avatar.src=OrchestraOffice.avatar(r);avatar.alt=r.persona;avatar.title=r.persona;avatar.draggable=false;icon.replaceChildren(avatar)
-  }
   n.append(icon,box,more,el('span','','port top'),el('span','','port bottom'));
   n.oncontextmenu=e=>{e.preventDefault();e.stopPropagation();context(r,e)};
   n.onkeydown=e=>{

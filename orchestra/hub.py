@@ -8,8 +8,8 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
-from . import artifacts, board, areas, tasks, relations, planner, meetings, metrics, org_adjust, org_advisor, memories, office_spaces, office_state
-from . import office_wardrobe, office_design
+from . import artifacts, board, areas, tasks, relations, planner, meetings, metrics, org_adjust, org_advisor, memories
+from . import rehearsal, office_design
 from . import communications, files_flow
 from .board import require
 from .runtime import Job
@@ -44,7 +44,6 @@ class Hub:
         self.chat_drafts = {}
         self.workflow_open = False
         self.office_previews = {}
-        self.office_knocks = {}
         self.stop = threading.Event()
         self.wake_idle = threading.Event()
         self.idle_ready = set()
@@ -67,75 +66,6 @@ class Hub:
         if desk.paused and state and state.get('status') == '执行中':
             return dict(state, status='已暂停')
         return state
-
-    def _employees(self, desk, g):
-        active = {}
-        for ident in desk.states:
-            state = self._job_state(desk, ident)
-            if state.get('finished'):
-                continue
-            signals = dict(state.get('room_states') or {})
-            focus = state.get('active') or state.get('target')
-            if focus and state.get('status') in ('待确认', '等待授权', '预算挂起', '已中断', '失败'):
-                signals[focus] = dict(kind='waiting_user', op=state['status'])
-            for rid, signal in signals.items():
-                kind = signal['kind']
-                if state.get('status') == '已暂停' or (state.get('status') in ('排队中', '冷却重试中') and kind in ('error', 'thinking')):
-                    kind = 'waiting'
-                if kind != 'idle' and (rid not in active or tasks._room_state_priority(kind) >
-                                        tasks._room_state_priority(active[rid][0])):
-                    active[rid] = (kind, {'waiting_user': '需要处理', 'waiting': '等待中', 'thinking': '思考中',
-                                         'review': '审核中', 'dispatching': '安排分工', 'waiting_sub': '等待交付',
-                                         'error': '需要处理'}.get(kind, '工作中'))
-        people = []
-        for r in g['rooms']:
-            if r['id'] == 'main' or r.get('portal'):
-                continue
-            kind, op = active.get(r['id'], ('idle', ''))
-            busy = kind not in ('idle', 'error', 'waiting_user') or self._room_busy(desk, r['id'])
-            people.append(dict(id=r['id'], name=r['name'], color=r.get('color', 'jade'), persona=r.get('persona', ''),
-                               busy=busy, activity=op if busy else '', work_state=kind,
-                               needs_attention=kind in ('error', 'waiting_user')))
-        return people
-
-    def _office_payload(self, key, fallback=False):
-        desk = self.desk(key)
-        state = office_state.load(desk.folder)
-        g = board.load(desk.folder)
-        unread = desk.tasks.unread(g)
-        with desk.tasks.open() as db:
-            done_count = db.execute("SELECT count(*) FROM tasks WHERE finished=1 AND id NOT IN (SELECT id FROM task_archive)").fetchone()[0]
-            art_count = db.execute("SELECT count(*) FROM artifacts").fetchone()[0]
-        jobs = [dict(self._job_state(desk, k)) for k in desk.states]
-        active_jobs = [j for j in jobs if not j.get("finished")]
-        need_confirm = sum(1 for j in active_jobs if j.get("status") in ("待确认", "等待授权", "预算挂起", "失败", "已中断"))
-        failed_jobs = sum(1 for j in jobs[-12:] if j.get("status") in ("失败", "已中断", "超时"))
-        rooms = office_spaces.place(state, self._employees(desk, g))
-        for person in rooms:
-            if not person['busy'] and self.office_knocks.get((key,person['room']),0)>time.monotonic():
-                person['activity'] = '听见敲门声'
-        canvases = [dict(id=cid, name=cname, theme=board.load(self.desk(cid).folder).get("theme", "jade"))
-                    for cid, cname in self.index.items()]
-        return {
-            "canvas": key,
-            "canvas_name": self.index.get(key, "主画布"),
-            "fallback": fallback,
-            "state": state,
-            "wardrobe_stamp": office_wardrobe.stamp(self.main.folder.parent),
-            "board_revision": g.get("revision", 0),
-            "canvases": canvases,
-            "rooms": rooms,
-            "furniture": office_spaces.catalog(),
-            "unread": unread,
-            "tasks_active": len(active_jobs),
-            "tasks_done": done_count,
-            "tasks_total": max(len(jobs), done_count + len(active_jobs)),
-            "attention": need_confirm,
-            "failed": failed_jobs,
-            "artifacts_count": art_count,
-            "workflow_open": bool(getattr(self, "workflow_open", False)),
-            "available_providers": list(self.main.available),
-        }
 
     def read(self, name, default):
         path = self.folder / (name+".json")
@@ -694,22 +624,12 @@ class Hub:
                     self.wake_idle.set()
         with self.lock:
             op = req["op"]
-            if op == "office_get":
-                key, fb = self.active_canvas(req.get("canvas"))
-                return self._office_payload(key, fb)
-            if op in ('office_wardrobe', 'office_outfit'):
-                apply = op == 'office_outfit'
-                selected = req.get('id') if apply else self.read('office_outfit', {}).get('id', '')
-                result = office_wardrobe.wardrobe(self.main.folder.parent, selected, apply=apply,
-                                                    bodies=req.get('bodies'), previews=req.get('previews'))
-                if apply:
-                    self.store('office_outfit', {'id': result['selected']})
-                return result
-            if op == "office_select_canvas":
-                target = str(req.get("target_canvas") or req.get("canvas") or "").strip()
-                require(target in self.index, "目标画布不存在")
-                self.store("office_global", {"canvas": target})
-                return self._office_payload(target, False)
+            if op == "office_building":
+                key = req.get("canvas", "default")
+                return rehearsal.building_payload(self, key)
+            if op == "office_live":
+                key = req.get("canvas", "default")
+                return rehearsal.live_snapshot(self, key)
             key = req.get("canvas","default")
             desk = self.desk(key)
             catalog = self.main.catalog
@@ -1308,61 +1228,11 @@ class Hub:
                     if parked:
                         result['draft'] = json.loads(parked)
                 return result
-            if op == 'office_knock':
-                st = office_state.load(desk.folder)
-                room, current = req.get('room'), st['current']
-                spaces = st['spaces']
-                require(room in spaces and (spaces[room]['parent']==current or spaces[current]['parent']==room), '请在相邻房间敲门')
-                people = office_spaces.place(st, self._employees(desk,board.load(desk.folder)))
-                count = sum(p['room']==room for p in people)
-                self.office_knocks[(key,room)] = time.monotonic()+10
-                return dict(message=f'已敲门 · 房内有 {count} 人' if count else '敲了敲门，门内无人')
-            if op in ('office_edit', 'office_move_item'):
-                staff = self._employees(desk, board.load(desk.folder))
-                if op == 'office_move_item':
-                    return dict(state=office_spaces.change(desk.folder, dict(req, action='move'), staff))
-                office_spaces.change(desk.folder, req, staff)
-                return self._office_payload(key)
-            if op=="office_move":
-                patch = req.get("actor") if isinstance(req.get("actor"), dict) else req
-                if patch.get('posture') == 'sit':
-                    state = office_state.load(desk.folder)
-                    people = office_spaces.place(state, self._employees(desk, board.load(desk.folder)))
-                    require(not any(p['room']==state['current'] and p['seat_id']==patch.get('seat_id') for p in people), '工位已有人使用')
-                return dict(state=office_state.update_actor(desk.folder, patch))
-            if op=="office_plan":
-                st = office_state.load(desk.folder)
-                staff = office_spaces.place(st, self._employees(desk, board.load(desk.folder)))
-                layout = dict(st["layout"], occupied=[p['xy'] for p in staff if p['room']==st['current'] and p['posture']=='stand'])
-                start = req.get("start")
-                require(isinstance(start, (list, tuple)) and len(start) == 2, "无效起点")
-                sx, sy = float(start[0]), float(start[1])
-                if req.get("item_id"):
-                    item = next((i for i in layout["items"] if i["id"] == req["item_id"]), None)
-                    require(item is not None, "目标家具不存在")
-                    cands = office_state.approaches(layout, item)
-                    best_path, best_cand = [], None
-                    for cand in sorted(cands, key=lambda p:(p[0]-sx)**2+(p[1]-sy)**2):
-                        p = office_state.route(layout, (sx, sy), (cand[0], cand[1]))
-                        if p and (not best_path or len(p) < len(best_path)):
-                            best_path, best_cand = p, cand
-                            break
-                    return dict(path=best_path, approach=best_cand)
-                goal = req.get("goal")
-                require(isinstance(goal, (list, tuple)) and len(goal) == 2, "无效终点")
-                return dict(path=office_state.route(layout, (sx, sy), (float(goal[0]), float(goal[1]))))
-            if op=="office_prefs":
-                return dict(state=office_state.update_prefs(desk.folder, req))
-            if op=="office_reset":
-                return dict(state=office_state.reset_default(desk.folder))
-            if op=="office_docs":
-                with desk.tasks.open() as db:
-                    rows = db.execute(
-                        "SELECT id,task,room,name,kind,version,status,content,stamp FROM artifacts ORDER BY stamp DESC LIMIT 40"
-                    ).fetchall()
-                docs = [dict(id=r[0], task=r[1], room=r[2], name=r[3], kind=r[4], version=r[5],
-                             status=r[6], content=r[7][:400000], stamp=r[8]) for r in rows]
-                return dict(docs=docs)
+            if op == 'office_edit':
+                g = board.load(desk.folder)
+                valid_ids = {r['id'] for r in g['rooms'] if not r.get('portal')}
+                rehearsal.apply_edit(desk.folder, req, valid_ids)
+                return rehearsal.building_payload(self, key)
             if op=="copy_room":
                 graph = board.load(desk.folder)
                 require(req["revision"]==graph["revision"],"请刷新画布")

@@ -982,27 +982,20 @@ def check_frontend_01_18_27(tmp: Path):
     script = r'''
 const fs = require('fs');
 const assert = require('assert');
-const office = fs.readFileSync('orchestra/office.js', 'utf8');
 const studio = fs.readFileSync('orchestra/studio.js', 'utf8');
-const spaces = fs.readFileSync('orchestra/spaces.js', 'utf8');
+const rehearsal = fs.readFileSync('orchestra/rehearsal.js', 'utf8');
 
-// 静态行为契约检查 + 关键逻辑断言
-assert(office.includes('const boundCanvas = appState.canvas'), '01: open_chat 未绑定原画布');
-assert(office.includes('const boundRevision = g.revision'), '01: open_chat 未绑定原版本');
-assert(office.includes('activeChatGuard = markStaleIfNeeded'), '01: 缺切换即时停发守卫');
-assert(office.includes('canvas: boundCanvas, source: \'main\', target, message: text, revision: boundRevision'), '01: 发送未显式绑定原画布');
-assert(!office.includes("wfChannel?.postMessage({ type: 'select_canvas'"), '18: 不应再广播 select_canvas');
-assert(office.includes('wfPopup.postMessage({ type: \'select_canvas\''), '18: 应定向 postMessage 给原工作台');
+// 静态行为契约检查：旧版独立办公室窗口已移除，排练楼与工作台共享当前 canvasId。
 assert(studio.includes('m.targetWindow===windowId'), '18: 工作台应按 targetWindow 过滤');
 assert(studio.includes("$('room')?.open||$('profiles')?.open||$('area')?.open"), '18: switchTo 应保护未保存编辑弹窗');
 assert(studio.includes('recoveryText(j)'), '26: 恢复弹窗应展示工作区别名/路径/摘要');
-assert(spaces.includes('const rawDraft = draft.value') && spaces.includes('draft.value === rawDraft'), '27: 发送成功仅清理未变更草稿');
+assert(rehearsal.includes('canvas: canvasId'), '01: 排练楼请求应绑定当前主画布');
 console.log('FRONTEND_STATIC_OK');
 '''
     proc = subprocess.run([node, '-e', script], cwd=ROOT, capture_output=True, text=True)
     assert proc.returncode == 0 and 'FRONTEND_STATIC_OK' in proc.stdout, proc.stderr + proc.stdout
 
-    # 尝试跑真实 Playwright 交互探针（01、18、27），复用本机 Edge/Chromium 与 NODE_PATH
+    # 尝试跑真实 Playwright 交互探针（18），复用本机 Edge/Chromium 与 NODE_PATH
     env = dict(os.environ)
     modules = Path.home() / '.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules'
     if modules.is_dir():
@@ -1021,7 +1014,7 @@ const root = process.argv[2];
 const mime = { '.html':'text/html; charset=utf-8', '.js':'application/javascript; charset=utf-8', '.css':'text/css; charset=utf-8' };
 const server = http.createServer((req, res) => {
   const url = (req.url || '/').split('?')[0];
-  const file = url === '/' || url === '/office' ? 'office.html' : url === '/workflow' ? 'index.html' : url.slice(1);
+  const file = (url === '/' || url === '/office' || url === '/workflow') ? 'index.html' : url.slice(1);
   const full = path.join(root, 'orchestra', file);
   if (fs.existsSync(full)) {
     res.setHeader('Content-Type', mime[path.extname(full)] || 'application/octet-stream');
@@ -1043,22 +1036,10 @@ const server = http.createServer((req, res) => {
   try {
     const ctx = await browser.newContext();
     const page = await ctx.newPage();
-    const sent = [];
-    let delayQueue = false;
-    let releaseQueue = null;
-    let queueStarted = null;
     await page.route('**/api', async route => {
       const body = JSON.parse(route.request().postData() || '{}');
       const op = body.op;
       const canvas = body.canvas || 'A';
-      if (op === 'office_get') {
-        return route.fulfill({ json: {
-          canvas, canvas_name: canvas, board_revision: 1, canvases: [{id:'A',name:'画布A'},{id:'B',name:'画布B'}],
-          rooms: [{id:'emp',name: canvas==='A'?'甲':'乙',room:'public',busy:false}],
-          state: { current:'public', spaces:{public:{name:'公共区'}}, actor:{xy:[0.4,0.5],facing:[0,1],posture:'stand',seat_id:'',pose_mode:'idle'}, layout:{room_w_m:10,room_d_m:8,items:[]} },
-          unread:0, tasks_active:0, tasks_total:0, attention:0, workflow_open:false,
-        }});
-      }
       if (op === 'board') {
         return route.fulfill({ json: { history_epoch: 1, available: ['demo'], catalog: { rows: [], presets: {}, version: 'v1' }, paused: false, system_defaults: {}, board: {
           revision: 1, rooms:[{id:'main',name:'main',x:0,y:-100,profile:'',agent:false,color:'jade',memory:''},{id:'emp',name:canvas==='A'?'甲':'乙',x:0,y:80,profile:'demo',agent:false,color:'jade',memory:''}], edges:[['main','emp']], profiles:[{id:'demo',name:'demo',provider:'demo',model:'',instruction:''}], relations:[], areas:[]
@@ -1067,50 +1048,13 @@ const server = http.createServer((req, res) => {
       if (op === 'jobs') return route.fulfill({ json: { ids: [], jobs: [], system_defaults: {}, history_epoch: 1, paused: false, before: Date.now()/1000 } });
       if (op === 'history') return route.fulfill({ json: [] });
       if (op === 'history_epoch') return route.fulfill({ json: 1 });
-      if (op === 'queue') {
-        sent.push(body);
-        if (delayQueue) {
-          queueStarted?.();
-          await new Promise(r => { releaseQueue = r; });
-        }
-        return route.fulfill({ json: { id: 'j1' } });
-      }
       return route.fulfill({ json: {} });
     });
 
-    await page.goto(base + '/office#tok');
+    // 18: 双工作台窗口 W2（正在编辑员工姓名），广播切画布不影响 W2
+    await page.goto(base + '/workflow#tok');
     await page.waitForTimeout(300);
-    // 01: 打开 A 直聊，切到 B，点发送必须停发且保留草稿
-    await page.evaluate(() => openToolDialog('open_chat', 'emp'));
-    await page.waitForSelector('dialog[open] textarea');
-    await page.fill('dialog[open] textarea', '给甲的私信');
-    await page.evaluate(() => { appState.canvas = 'B'; appState.rooms = [{id:'emp',name:'乙',room:'public'}]; activeChatGuard?.(); });
-    await page.click('dialog[open] button.primary');
-    await page.waitForTimeout(150);
-    assert.strictEqual(sent.length, 0, '01: 切到画布 B 后不应发送 A 的消息');
-    assert.strictEqual(await page.inputValue('dialog[open] textarea'), '给甲的私信', '01: 草稿必须保留');
-
-    // 27: 同室对话延迟回包期间输入 second，first 成功后 second 必须保留
-    await page.evaluate(() => { document.querySelector('dialog[open]').close(); appState.canvas = 'A'; appState.rooms = [{id:'emp',name:'甲',room:'public'}]; });
-    delayQueue = true;
-    const startedPromise = new Promise(r => { queueStarted = r; });
-    await page.evaluate(() => roomChat('public', 'emp', false));
-    await page.waitForSelector('dialog[open] textarea');
-    await page.fill('dialog[open] textarea', 'first');
-    await page.click('dialog[open] button.primary');
-    await startedPromise;
-    await page.fill('dialog[open] textarea', 'second');
-    releaseQueue?.();
-    await page.waitForTimeout(150);
-    assert.strictEqual(sent.length, 1);
-    assert.strictEqual(sent[0].message, 'first');
-    assert.strictEqual(await page.inputValue('dialog[open] textarea'), 'second', '27: 新输入 second 不得被清空');
-
-    // 18: 双工作台窗口 W1（绑定）与 W2（无关且正在编辑员工姓名），广播/定向切画布不影响 W2
-    const w2 = await ctx.newPage();
-    await w2.goto(base + '/workflow#tok');
-    await w2.waitForTimeout(300);
-    const w2Origin = await w2.evaluate(() => {
+    await page.evaluate(() => {
       const dlg = document.getElementById('room');
       const nameInput = document.getElementById('roomName');
       nameInput.value = '未保存的新姓名';
@@ -1118,17 +1062,14 @@ const server = http.createServer((req, res) => {
       const ch = new BroadcastChannel('orchestra_workflow');
       ch.postMessage({ type: 'select_canvas', canvas: 'B' });
       ch.close();
-      return { name: nameInput.value, open: dlg.open };
     });
-    await w2.waitForTimeout(200);
-    const w2After = await w2.evaluate(() => ({
+    await page.waitForTimeout(200);
+    const w2After = await page.evaluate(() => ({
       name: document.getElementById('roomName').value,
       open: document.getElementById('room').open,
-      canvas: typeof canvasId !== 'undefined' ? canvasId : '',
     }));
     assert.strictEqual(w2After.open, true, '18: W2 编辑弹窗不应被关闭');
     assert.strictEqual(w2After.name, '未保存的新姓名', '18: W2 未保存员工姓名不得丢失');
-    await w2.close();
     console.log('PLAYWRIGHT_01_18_27_OK');
   } finally {
     await browser.close();

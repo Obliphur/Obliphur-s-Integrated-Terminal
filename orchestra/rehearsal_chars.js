@@ -1,0 +1,439 @@
+'use strict';
+// 排练楼分件式二维角色与横版家具渲染器（纯 SVG DOM 构建，无内联事件与 Emoji）
+window.RehearsalArt = (() => {
+  const NS = 'http://www.w3.org/2000/svg';
+  const OUTLINE = '#171c26';
+
+  const DEFAULT_OPTIONS = {
+    hair_style: ['short', 'bob', 'long', 'ponytail', 'curly'],
+    hair_color: ['#2b303a', '#4a3728', '#6d4c41', '#3a4f7a', '#8d5b4c', '#c9ccd6', '#7a5195', '#2e4038'],
+    skin_tone: ['#f5dcc4', '#efd0b1', '#e5be9b', '#d3a683'],
+    top_style: ['shirt', 'hoodie', 'blazer', 'sweater', 'vest'],
+    top_color: ['#4a6b8a', '#3d7a68', '#7c6ae6', '#a85c6b', '#b5893d', '#4f5d6b', '#d9dee8', '#2d3b4e'],
+    bottom_color: ['#28303d', '#363b47', '#48423d', '#2e3d4f', '#3d3345'],
+    accessory: ['none', 'round_glasses', 'square_glasses', 'headphones', 'star_clip', 'badge'],
+    eye_style: ['bright', 'focused', 'gentle'],
+  };
+
+  const COLOR_MAP = {
+    jade: '#3d7a68',
+    blue: '#4a6b8a',
+    gold: '#b5893d',
+    rose: '#a85c6b',
+    violet: '#7c6ae6',
+    slate: '#4f5d6b',
+  };
+
+  function s(tag, attrs = {}, parent = null) {
+    const node = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v !== undefined && v !== null) node.setAttribute(k, String(v));
+    }
+    if (parent) parent.appendChild(node);
+    return node;
+  }
+
+  function hashStr(str) {
+    let h = 2166136261;
+    const text = String(str || 'emp');
+    for (let i = 0; i < text.length; i++) {
+      h ^= text.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return h >>> 0;
+  }
+
+  function resolveAppearance(emp, custom) {
+    const h = hashStr(emp?.id || emp?.name || 'emp');
+    const isMain = !!emp?.is_main;
+    const base = {
+      hair_style: isMain ? 'bob' : DEFAULT_OPTIONS.hair_style[h % DEFAULT_OPTIONS.hair_style.length],
+      hair_color: isMain ? '#c9ccd6' : DEFAULT_OPTIONS.hair_color[(h >> 3) % DEFAULT_OPTIONS.hair_color.length],
+      skin_tone: DEFAULT_OPTIONS.skin_tone[(h >> 6) % DEFAULT_OPTIONS.skin_tone.length],
+      top_style: isMain ? 'blazer' : DEFAULT_OPTIONS.top_style[(h >> 8) % DEFAULT_OPTIONS.top_style.length],
+      top_color: isMain ? '#2d3b4e' : (COLOR_MAP[emp?.color] || DEFAULT_OPTIONS.top_color[(h >> 11) % DEFAULT_OPTIONS.top_color.length]),
+      bottom_color: DEFAULT_OPTIONS.bottom_color[(h >> 14) % DEFAULT_OPTIONS.bottom_color.length],
+      accessory: isMain ? 'star_clip' : DEFAULT_OPTIONS.accessory[(h >> 17) % DEFAULT_OPTIONS.accessory.length],
+      eye_style: DEFAULT_OPTIONS.eye_style[(h >> 20) % DEFAULT_OPTIONS.eye_style.length],
+    };
+    return custom ? { ...base, ...custom } : base;
+  }
+
+  function drawBackHair(g, ap) {
+    const c = ap.hair_color;
+    if (ap.hair_style === 'long') {
+      s('path', {
+        d: 'M-14,-46 Q-18,-26 -14,-12 L14,-12 Q18,-26 14,-46 Z',
+        fill: c, stroke: OUTLINE, 'stroke-width': 1.8, 'stroke-linejoin': 'round',
+      }, g);
+    } else if (ap.hair_style === 'bob') {
+      s('path', {
+        d: 'M-15,-45 Q-17,-31 -12,-27 L12,-27 Q17,-31 15,-45 Z',
+        fill: c, stroke: OUTLINE, 'stroke-width': 1.7, 'stroke-linejoin': 'round',
+      }, g);
+    } else if (ap.hair_style === 'ponytail') {
+      s('path', {
+        d: 'M-12,-48 Q-24,-42 -21,-26 Q-16,-30 -11,-38 Z',
+        fill: c, stroke: OUTLINE, 'stroke-width': 1.7, 'stroke-linejoin': 'round',
+      }, g);
+    } else if (ap.hair_style === 'curly') {
+      s('circle', { cx: -12, cy: -38, r: 7, fill: c, stroke: OUTLINE, 'stroke-width': 1.6 }, g);
+      s('circle', { cx: 12, cy: -38, r: 7, fill: c, stroke: OUTLINE, 'stroke-width': 1.6 }, g);
+    }
+  }
+
+  function drawFrontHair(g, ap) {
+    const c = ap.hair_color;
+    // 顶部发冠与斜刘海，留出五官清晰可见
+    s('path', {
+      d: 'M-14.5,-44 C-15.5,-59 15.5,-59 14.5,-44 C12,-49 7,-50 3,-44 C-1,-49 -7,-49 -14.5,-44 Z',
+      fill: c, stroke: OUTLINE, 'stroke-width': 1.8, 'stroke-linejoin': 'round',
+    }, g);
+    if (ap.hair_style === 'short') {
+      s('path', { d: 'M-13,-48 L-15,-41 L-10,-44 Z', fill: c, stroke: OUTLINE, 'stroke-width': 1.2 }, g);
+    }
+  }
+
+  function drawAccessory(g, ap) {
+    if (ap.accessory === 'round_glasses') {
+      s('circle', { cx: -5, cy: -39, r: 4.2, fill: 'rgba(180,220,255,0.14)', stroke: '#c7d3e6', 'stroke-width': 1.2 }, g);
+      s('circle', { cx: 5.5, cy: -39, r: 4.2, fill: 'rgba(180,220,255,0.14)', stroke: '#c7d3e6', 'stroke-width': 1.2 }, g);
+      s('line', { x1: -0.8, y1: -39, x2: 1.3, y2: -39, stroke: '#c7d3e6', 'stroke-width': 1.1 }, g);
+    } else if (ap.accessory === 'square_glasses') {
+      s('rect', { x: -9.5, y: -42.5, width: 8.5, height: 6.5, rx: 1.4, fill: 'rgba(180,220,255,0.14)', stroke: '#d2dceb', 'stroke-width': 1.2 }, g);
+      s('rect', { x: 1.5, y: -42.5, width: 8.5, height: 6.5, rx: 1.4, fill: 'rgba(180,220,255,0.14)', stroke: '#d2dceb', 'stroke-width': 1.2 }, g);
+      s('line', { x1: -1, y1: -39.5, x2: 1.5, y2: -39.5, stroke: '#d2dceb', 'stroke-width': 1.1 }, g);
+    } else if (ap.accessory === 'headphones') {
+      s('path', { d: 'M-15,-42 C-15,-59 15,-59 15,-42', fill: 'none', stroke: '#4d5d75', 'stroke-width': 3 }, g);
+      s('rect', { x: -17.5, y: -44, width: 4.5, height: 9, rx: 2, fill: '#79a8f2', stroke: OUTLINE, 'stroke-width': 1.2 }, g);
+      s('rect', { x: 13, y: -44, width: 4.5, height: 9, rx: 2, fill: '#79a8f2', stroke: OUTLINE, 'stroke-width': 1.2 }, g);
+    } else if (ap.accessory === 'star_clip') {
+      s('path', {
+        d: 'M7.5,-50.5 L8.8,-47.5 L11.8,-46.3 L8.8,-45.1 L7.5,-42.1 L6.2,-45.1 L3.2,-46.3 L6.2,-47.5 Z',
+        fill: '#d9e7ff', stroke: OUTLINE, 'stroke-width': 1,
+      }, g);
+    } else if (ap.accessory === 'badge') {
+      s('line', { x1: -3, y1: -26, x2: 2, y2: -17, stroke: '#8ba4cc', 'stroke-width': 1.2 }, g);
+      s('rect', { x: -0.5, y: -17.5, width: 5.5, height: 7, rx: 1, fill: '#eef4ff', stroke: OUTLINE, 'stroke-width': 1 }, g);
+    }
+  }
+
+  function drawEyesAndMouth(g, ap, pose) {
+    const eyeY = -39;
+    const isAlert = pose === 'alert';
+    const isCelebrate = pose === 'celebrate';
+    const isFocused = pose === 'sit_type' || pose === 'sit_tool' || pose === 'sit_review';
+    if (isCelebrate) {
+      s('path', { d: 'M-7,-39 Q-4.5,-42 -2,-39', fill: 'none', stroke: OUTLINE, 'stroke-width': 1.7, 'stroke-linecap': 'round' }, g);
+      s('path', { d: 'M3,-39 Q5.5,-42 8,-39', fill: 'none', stroke: OUTLINE, 'stroke-width': 1.7, 'stroke-linecap': 'round' }, g);
+      s('path', { d: 'M-2,-33.5 Q1,-30.5 4,-33.5', fill: 'none', stroke: OUTLINE, 'stroke-width': 1.4, 'stroke-linecap': 'round' }, g);
+      return;
+    }
+    const r = ap.eye_style === 'bright' ? 2.1 : 1.7;
+    s('ellipse', { cx: -4.6, cy: eyeY, rx: r, ry: isFocused ? r * 0.72 : r * 1.05, fill: '#1a2232' }, g);
+    s('ellipse', { cx: 5.6, cy: eyeY, rx: r, ry: isFocused ? r * 0.72 : r * 1.05, fill: '#1a2232' }, g);
+    if (!isFocused && !isAlert) {
+      s('circle', { cx: -5.2, cy: eyeY - 0.8, r: 0.7, fill: '#fff' }, g);
+      s('circle', { cx: 5, cy: eyeY - 0.8, r: 0.7, fill: '#fff' }, g);
+    }
+    if (isAlert) {
+      s('circle', { cx: 1, cy: -32.8, r: 2, fill: '#2a222b' }, g);
+    } else if (pose === 'ask' || pose === 'raise_hand') {
+      s('path', { d: 'M-1.5,-33.2 Q1,-31.8 3.5,-33.2', fill: 'none', stroke: OUTLINE, 'stroke-width': 1.3, 'stroke-linecap': 'round' }, g);
+    } else {
+      s('path', { d: 'M-1.5,-33.2 L3.5,-33.2', fill: 'none', stroke: OUTLINE, 'stroke-width': 1.2, 'stroke-linecap': 'round' }, g);
+    }
+    // 淡淡腮红
+    s('ellipse', { cx: -8, cy: -35.5, rx: 2, ry: 1.1, fill: 'rgba(230,130,130,0.28)' }, g);
+    s('ellipse', { cx: 9, cy: -35.5, rx: 2, ry: 1.1, fill: 'rgba(230,130,130,0.28)' }, g);
+  }
+
+  function drawStateBadge(g, pose) {
+    const bg = s('g', { class: 'rh-part-badge', transform: 'translate(0,-66)' }, g);
+    if (pose === 'raise_hand') {
+      // 琥珀审批盾牌
+      s('path', {
+        d: 'M0,-8 L8,-5 L8,2 C8,6 0,10 0,10 C0,10 -8,6 -8,2 L-8,-5 Z',
+        fill: '#d99b38', stroke: '#fff2cc', 'stroke-width': 1.4,
+      }, bg);
+      s('path', { d: 'M-3,1 L-0.5,3.5 L4,-2', fill: 'none', stroke: '#1b160c', 'stroke-width': 1.8, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }, bg);
+    } else if (pose === 'ask') {
+      // 暖蓝回复气泡
+      s('rect', { x: -9, y: -8, width: 18, height: 14, rx: 5, fill: '#4a9eff', stroke: '#e6f2ff', 'stroke-width': 1.3 }, bg);
+      s('text', { x: 0, y: 3, 'text-anchor': 'middle', fill: '#0b192e', 'font-size': 11, 'font-weight': 700 }, bg).textContent = '?';
+    } else if (pose === 'alert') {
+      // 红警三角
+      s('path', { d: 'M0,-9 L9.5,8 L-9.5,8 Z', fill: '#e05248', stroke: '#ffd6d2', 'stroke-width': 1.4, 'stroke-linejoin': 'round' }, bg);
+      s('line', { x1: 0, y1: -3, x2: 0, y2: 3, stroke: '#fff', 'stroke-width': 2, 'stroke-linecap': 'round' }, bg);
+      s('circle', { cx: 0, cy: 5.5, r: 1.1, fill: '#fff' }, bg);
+    } else if (pose === 'celebrate') {
+      s('path', {
+        d: 'M0,-7 L2.1,-2.1 L7,0 L2.1,2.1 L0,7 L-2.1,2.1 L-7,0 L-2.1,-2.1 Z',
+        fill: '#5ad6a8', stroke: '#e8fff6', 'stroke-width': 1,
+      }, bg);
+    } else if (pose === 'stand_wait') {
+      s('circle', { cx: 0, cy: 0, r: 7.5, fill: '#6c7a94', stroke: '#d6e0f0', 'stroke-width': 1.2 }, bg);
+      s('path', { d: 'M0,-4 L0,0 L3,2', fill: 'none', stroke: '#fff', 'stroke-width': 1.5, 'stroke-linecap': 'round' }, bg);
+    }
+  }
+
+  function renderCharacterSVG(emp, customAppearance, pose = 'stand_idle', opts = {}) {
+    const ap = resolveAppearance(emp, customAppearance);
+    const seated = pose.startsWith('sit_');
+    const flip = !!opts.flip;
+    const svg = s('svg', {
+      viewBox: '-26 -78 52 84',
+      class: 'rh-actor-svg rh-pose-' + pose,
+      'aria-hidden': 'true',
+    });
+    const root = s('g', flip ? { transform: 'scale(-1,1)' } : {}, svg);
+    // 脚下接地柔影
+    s('ellipse', { cx: 0, cy: seated ? -2 : 1, rx: 14, ry: 4.5, fill: 'rgba(0,0,0,0.28)' }, root);
+
+    // 1. 后发
+    const body = s('g', { class: 'rh-part-body' }, root);
+    drawBackHair(body, ap);
+
+    // 2. 远侧手臂（后手）
+    const backArmD = (pose === 'raise_hand')
+      ? 'M-9,-22 L-16,-39'
+      : 'M-8,-23 L-13,-12';
+    s('path', {
+      class: 'rh-arm-back',
+      d: backArmD, fill: 'none', stroke: OUTLINE, 'stroke-width': 6.6, 'stroke-linecap': 'round',
+    }, body);
+    s('path', {
+      class: 'rh-arm-back',
+      d: backArmD, fill: 'none', stroke: ap.top_color, 'stroke-width': 3.6, 'stroke-linecap': 'round',
+    }, body);
+
+    // 3. 腿部与鞋
+    if (seated) {
+      s('rect', { x: -8, y: -11, width: 16, height: 6, rx: 2.5, fill: ap.bottom_color, stroke: OUTLINE, 'stroke-width': 1.5 }, body);
+      s('rect', { x: 4, y: -8, width: 6, height: 7, rx: 2, fill: ap.bottom_color, stroke: OUTLINE, 'stroke-width': 1.5 }, body);
+      s('ellipse', { cx: 8, cy: -1, rx: 4, ry: 2.2, fill: '#1c222d' }, body);
+    } else {
+      s('rect', { x: -6.5, y: -11, width: 5, height: 11, rx: 2, fill: ap.bottom_color, stroke: OUTLINE, 'stroke-width': 1.5 }, body);
+      s('rect', { x: 1.5, y: -11, width: 5, height: 11, rx: 2, fill: ap.bottom_color, stroke: OUTLINE, 'stroke-width': 1.5 }, body);
+      s('ellipse', { cx: -4, cy: 0.2, rx: 3.8, ry: 2, fill: '#1c222d' }, body);
+      s('ellipse', { cx: 4, cy: 0.2, rx: 3.8, ry: 2, fill: '#1c222d' }, body);
+    }
+
+    // 4. 躯干与上衣
+    s('path', {
+      d: 'M-9.5,-25 Q0,-28 9.5,-25 L10.5,-9 L-10.5,-9 Z',
+      fill: ap.top_color, stroke: OUTLINE, 'stroke-width': 1.8, 'stroke-linejoin': 'round',
+    }, body);
+    if (ap.top_style === 'blazer') {
+      s('path', { d: 'M-4,-25 L0,-16 L4,-25', fill: '#edf2fa', stroke: OUTLINE, 'stroke-width': 1 }, body);
+    } else if (ap.top_style === 'shirt') {
+      s('path', { d: 'M-4,-25 L0,-21 L4,-25', fill: '#eef3fa', stroke: OUTLINE, 'stroke-width': 1 }, body);
+    } else if (ap.top_style === 'hoodie') {
+      s('line', { x1: -2.5, y1: -24, x2: -2.5, y2: -17, stroke: 'rgba(255,255,255,0.65)', 'stroke-width': 1.1 }, body);
+      s('line', { x1: 2.5, y1: -24, x2: 2.5, y2: -17, stroke: 'rgba(255,255,255,0.65)', 'stroke-width': 1.1 }, body);
+    } else if (ap.top_style === 'vest') {
+      s('path', { d: 'M-3,-25 L0,-14 L3,-25', fill: 'rgba(255,255,255,0.85)' }, body);
+    }
+
+    // 5. 头部与五官
+    s('circle', { cx: 0, cy: -40, r: 14.5, fill: ap.skin_tone, stroke: OUTLINE, 'stroke-width': 1.9 }, body);
+    drawEyesAndMouth(body, ap, pose);
+
+    // 6. 前发与饰品
+    drawFrontHair(body, ap);
+    drawAccessory(body, ap);
+
+    // 7. 手持道具
+    if (pose === 'sit_review' || pose === 'stand_think') {
+      s('rect', { x: 7, y: -23, width: 10, height: 12, rx: 1.5, fill: '#f0f4ff', stroke: '#6c8cd8', 'stroke-width': 1.4, transform: 'rotate(-8 12 -17)' }, body);
+      s('line', { x1: 9, y1: -19, x2: 14, y2: -19, stroke: '#7c93bd', 'stroke-width': 1.2 }, body);
+      s('line', { x1: 9, y1: -16, x2: 14, y2: -16, stroke: '#7c93bd', 'stroke-width': 1.2 }, body);
+    } else if (pose === 'sit_tool') {
+      s('rect', { x: 8, y: -20, width: 10, height: 7, rx: 1, fill: '#1a2d3d', stroke: '#4ee0b8', 'stroke-width': 1.2 }, body);
+    }
+
+    // 8. 近侧手臂（前手）
+    let frontArmD = 'M8,-23 L13,-12';
+    if (pose === 'sit_type' || pose === 'sit_tool') frontArmD = 'M8,-22 L15,-16';
+    else if (pose === 'raise_hand') frontArmD = 'M9,-23 L16,-44';
+    else if (pose === 'celebrate') frontArmD = 'M9,-23 L17,-41';
+    else if (pose === 'stand_think') frontArmD = 'M8,-22 L9,-31';
+    s('path', {
+      class: 'rh-arm-front',
+      d: frontArmD, fill: 'none', stroke: OUTLINE, 'stroke-width': 6.8, 'stroke-linecap': 'round',
+    }, body);
+    s('path', {
+      class: 'rh-arm-front',
+      d: frontArmD, fill: 'none', stroke: ap.top_color, 'stroke-width': 3.8, 'stroke-linecap': 'round',
+    }, body);
+
+    // 9. 头顶状态徽标
+    drawStateBadge(root, pose);
+    return svg;
+  }
+
+  function renderPortraitSVG(emp, customAppearance) {
+    const ap = resolveAppearance(emp, customAppearance);
+    const svg = s('svg', { viewBox: '-22 -58 44 44', width: '100%', height: '100%', 'aria-hidden': 'true' });
+    s('rect', { x: -22, y: -58, width: 44, height: 44, fill: '#1e283a' }, svg);
+    drawBackHair(svg, ap);
+    s('path', { d: 'M-12,-14 Q0,-28 12,-14 Z', fill: ap.top_color, stroke: OUTLINE, 'stroke-width': 1.5 }, svg);
+    s('circle', { cx: 0, cy: -38, r: 14.5, fill: ap.skin_tone, stroke: OUTLINE, 'stroke-width': 1.8 }, svg);
+    drawEyesAndMouth(svg, ap, 'idle');
+    drawFrontHair(svg, ap);
+    drawAccessory(svg, ap);
+    return svg;
+  }
+
+  function drawFurniture(layer, item, x, w, h, lighting, active) {
+    const g = s('g', {
+      transform: item.flip ? `translate(${x + w},0) scale(-1,1)` : `translate(${x},0)`,
+      class: 'rh-furn rh-furn-' + item.kind,
+    }, layer);
+    const floorY = h - 22;
+    const stroke = OUTLINE;
+    const wood = '#755c48';
+    const metal = '#435166';
+    const screenGlow = active ? '#5fa8ff' : '#263447';
+
+    switch (item.kind) {
+      case 'window': {
+        const sky = lighting === 'cool' ? '#3d5878' : lighting === 'dim' ? '#1e273a' : '#2b3e5c';
+        s('rect', { x: 8, y: 24, width: w - 16, height: 88, rx: 3, fill: sky, stroke: '#5a6d8a', 'stroke-width': 3 }, g);
+        s('rect', { x: 20, y: 54, width: 22, height: 56, fill: 'rgba(14,20,32,0.55)' }, g);
+        s('rect', { x: 52, y: 40, width: 26, height: 70, fill: 'rgba(14,20,32,0.62)' }, g);
+        s('rect', { x: 92, y: 60, width: 32, height: 50, fill: 'rgba(14,20,32,0.5)' }, g);
+        s('line', { x1: w / 2, y1: 24, x2: w / 2, y2: 112, stroke: '#5a6d8a', 'stroke-width': 2.5 }, g);
+        break;
+      }
+      case 'whiteboard': {
+        s('rect', { x: 10, y: 34, width: w - 20, height: 64, rx: 3, fill: '#d6deea', stroke: '#4d5d75', 'stroke-width': 3 }, g);
+        s('rect', { x: 18, y: 44, width: (w - 40) * 0.48, height: 5, rx: 2, fill: '#6c8cd8' }, g);
+        s('rect', { x: 18, y: 56, width: (w - 40) * 0.72, height: 4, rx: 2, fill: '#94a7c2' }, g);
+        s('rect', { x: 18, y: 66, width: (w - 40) * 0.56, height: 4, rx: 2, fill: '#94a7c2' }, g);
+        s('circle', { cx: w - 34, cy: 76, r: 9, fill: 'none', stroke: '#3d997d', 'stroke-width': 2.5 }, g);
+        break;
+      }
+      case 'bookshelf': {
+        s('rect', { x: 8, y: 28, width: w - 16, height: floorY - 28, rx: 2, fill: '#3f352e', stroke, 'stroke-width': 2 }, g);
+        for (let row = 0; row < 3; row++) {
+          const sy = 56 + row * 28;
+          s('line', { x1: 10, y1: sy, x2: w - 10, y2: sy, stroke: '#5a4a3f', 'stroke-width': 3 }, g);
+          const colors = ['#5d7aa8', '#a8656b', '#4f8f7a', '#b8944f', '#7a68a8'];
+          for (let b = 0; b < 5; b++) {
+            s('rect', { x: 16 + b * ((w - 38) / 5), y: sy - 20 + (b % 2) * 4, width: 11, height: 20 - (b % 2) * 4, rx: 1, fill: colors[(b + row) % colors.length] }, g);
+          }
+        }
+        break;
+      }
+      case 'file_cabinet': {
+        s('rect', { x: 12, y: floorY - 76, width: w - 24, height: 76, rx: 2, fill: '#47566b', stroke, 'stroke-width': 2 }, g);
+        for (let d = 0; d < 3; d++) {
+          s('rect', { x: 16, y: floorY - 70 + d * 24, width: w - 32, height: 19, rx: 1, fill: '#546680', stroke: '#2c3747', 'stroke-width': 1 }, g);
+          s('rect', { x: w / 2 - 7, y: floorY - 62 + d * 24, width: 14, height: 3, rx: 1, fill: '#b9c7db' }, g);
+        }
+        break;
+      }
+      case 'server_rack': {
+        s('rect', { x: 12, y: floorY - 94, width: w - 24, height: 94, rx: 2, fill: '#1e2634', stroke: '#3c4a62', 'stroke-width': 2 }, g);
+        for (let r = 0; r < 6; r++) {
+          const ry = floorY - 86 + r * 14;
+          s('rect', { x: 17, y: ry, width: w - 34, height: 9, rx: 1, fill: '#2a3548' }, g);
+          s('circle', { cx: 23, cy: ry + 4.5, r: 1.8, fill: r % 2 === 0 ? '#50d1a0' : '#58a6ff' }, g);
+        }
+        break;
+      }
+      case 'art_frame': {
+        s('rect', { x: 12, y: 38, width: w - 24, height: 50, rx: 2, fill: '#2c3548', stroke: '#8c7d6b', 'stroke-width': 3 }, g);
+        s('circle', { cx: w * 0.42, cy: 56, r: 9, fill: '#d9b57e' }, g);
+        s('path', { d: `M15,85 L${w * 0.45},62 L${w * 0.72},78 L${w - 15},56 L${w - 15},85 Z`, fill: '#4e6c8f' }, g);
+        break;
+      }
+      case 'workstation':
+      case 'exec_desk': {
+        const isExec = item.kind === 'exec_desk';
+        // 办公椅（略靠左，与右侧显示器错开以不挡角色脸部）
+        s('rect', { x: w * 0.28, y: floorY - 46, width: 22, height: 28, rx: 5, fill: '#2f3848', stroke, 'stroke-width': 1.6 }, g);
+        s('rect', { x: w * 0.27, y: floorY - 22, width: 24, height: 6, rx: 2, fill: '#3a4659', stroke, 'stroke-width': 1.3 }, g);
+        s('line', { x1: w * 0.39, y1: floorY - 16, x2: w * 0.39, y2: floorY, stroke: metal, 'stroke-width': 3 }, g);
+        // 桌面与桌腿
+        s('rect', { x: 10, y: floorY - 30, width: w - 20, height: 7, rx: 1.5, fill: isExec ? '#6e4f3a' : wood, stroke, 'stroke-width': 1.8 }, g);
+        s('rect', { x: 16, y: floorY - 23, width: 5, height: 23, fill: metal, stroke, 'stroke-width': 1.2 }, g);
+        s('rect', { x: w - 21, y: floorY - 23, width: 5, height: 23, fill: metal, stroke, 'stroke-width': 1.2 }, g);
+        // 错位斜置显示器（靠右放置，绝不遮挡人物五官）
+        s('rect', { x: w - 42, y: floorY - 56, width: 26, height: 20, rx: 2, fill: screenGlow, stroke: '#212a38', 'stroke-width': 2.2 }, g);
+        if (active) {
+          s('rect', { x: w - 39, y: floorY - 52, width: 14, height: 2.5, rx: 1, fill: '#dcebff' }, g);
+          s('rect', { x: w - 39, y: floorY - 47, width: 18, height: 2.5, rx: 1, fill: '#a9d0ff' }, g);
+        }
+        s('rect', { x: w - 31, y: floorY - 36, width: 4, height: 6, fill: metal }, g);
+        if (isExec) {
+          // 成果托盘
+          s('rect', { x: 18, y: floorY - 35, width: 16, height: 5, rx: 1, fill: '#d6a44e', stroke, 'stroke-width': 1 }, g);
+        }
+        break;
+      }
+      case 'meeting_table': {
+        s('rect', { x: 16, y: floorY - 28, width: w - 32, height: 8, rx: 2, fill: '#6c5442', stroke, 'stroke-width': 1.8 }, g);
+        s('rect', { x: 32, y: floorY - 20, width: 8, height: 20, fill: metal, stroke, 'stroke-width': 1.2 }, g);
+        s('rect', { x: w - 40, y: floorY - 20, width: 8, height: 20, fill: metal, stroke, 'stroke-width': 1.2 }, g);
+        break;
+      }
+      case 'sofa': {
+        s('rect', { x: 12, y: floorY - 38, width: w - 24, height: 22, rx: 6, fill: '#4e5d75', stroke, 'stroke-width': 1.8 }, g);
+        s('rect', { x: 8, y: floorY - 24, width: w - 16, height: 18, rx: 4, fill: '#5f708d', stroke, 'stroke-width': 1.8 }, g);
+        s('rect', { x: 14, y: floorY - 6, width: 6, height: 6, fill: '#2c3545' }, g);
+        s('rect', { x: w - 20, y: floorY - 6, width: 6, height: 6, fill: '#2c3545' }, g);
+        break;
+      }
+      case 'coffee_bar': {
+        s('rect', { x: 10, y: floorY - 36, width: w - 20, height: 36, rx: 2, fill: '#59473c', stroke, 'stroke-width': 1.8 }, g);
+        s('rect', { x: 8, y: floorY - 40, width: w - 16, height: 5, rx: 1, fill: '#8e7767', stroke, 'stroke-width': 1.2 }, g);
+        s('rect', { x: 20, y: floorY - 62, width: 22, height: 22, rx: 2, fill: '#2b3445', stroke, 'stroke-width': 1.5 }, g);
+        s('circle', { cx: 31, cy: floorY - 52, r: 3, fill: '#d99b38' }, g);
+        s('rect', { x: w - 34, y: floorY - 50, width: 10, height: 10, rx: 2, fill: '#eef2f7', stroke, 'stroke-width': 1 }, g);
+        break;
+      }
+      case 'water_cooler': {
+        s('rect', { x: w / 2 - 11, y: floorY - 44, width: 22, height: 44, rx: 2, fill: '#cfd8e6', stroke, 'stroke-width': 1.5 }, g);
+        s('rect', { x: w / 2 - 9, y: floorY - 64, width: 18, height: 21, rx: 5, fill: 'rgba(110,180,245,0.6)', stroke: '#7fa8d4', 'stroke-width': 1.4 }, g);
+        break;
+      }
+      case 'plant': {
+        s('path', { d: `M${w / 2 - 11},${floorY - 22} L${w / 2 + 11},${floorY - 22} L${w / 2 + 8},${floorY} L${w / 2 - 8},${floorY} Z`, fill: '#8a624c', stroke, 'stroke-width': 1.5 }, g);
+        s('ellipse', { cx: w / 2, cy: floorY - 36, rx: 13, ry: 11, fill: '#3d7d63', stroke, 'stroke-width': 1.5 }, g);
+        s('ellipse', { cx: w / 2 - 8, cy: floorY - 44, rx: 8, ry: 10, fill: '#4c9678', stroke, 'stroke-width': 1.3 }, g);
+        s('ellipse', { cx: w / 2 + 7, cy: floorY - 46, rx: 8, ry: 11, fill: '#4a8f72', stroke, 'stroke-width': 1.3 }, g);
+        break;
+      }
+      case 'floor_lamp': {
+        s('line', { x1: w / 2, y1: floorY, x2: w / 2, y2: floorY - 76, stroke: '#5d6b80', 'stroke-width': 3 }, g);
+        s('ellipse', { cx: w / 2, cy: floorY - 1, rx: 10, ry: 3, fill: '#364152' }, g);
+        s('path', { d: `M${w / 2 - 13},${floorY - 72} L${w / 2 + 13},${floorY - 72} L${w / 2 + 8},${floorY - 88} L${w / 2 - 8},${floorY - 88} Z`, fill: '#f2d99b', stroke, 'stroke-width': 1.5 }, g);
+        break;
+      }
+    }
+  }
+
+  function renderRoomSceneSVG(room, slotW, height, activeFacilities) {
+    const width = room.slots * slotW;
+    const svg = s('svg', { viewBox: `0 0 ${width} ${height}`, class: 'rh-scene-svg', 'aria-hidden': 'true' });
+    const back = s('g', { class: 'rh-lane-back' }, svg);
+    const main = s('g', { class: 'rh-lane-main' }, svg);
+    const lighting = room.style?.lighting || 'warm';
+    const act = activeFacilities instanceof Set ? activeFacilities : new Set();
+    for (const it of room.items || []) {
+      const target = it.lane === 'back' ? back : main;
+      drawFurniture(target, it, it.slot * slotW, it.span * slotW, height, lighting, act.has(it.id));
+    }
+    return svg;
+  }
+
+  return {
+    DEFAULT_OPTIONS,
+    resolveAppearance,
+    renderCharacterSVG,
+    renderPortraitSVG,
+    renderRoomSceneSVG,
+  };
+})();

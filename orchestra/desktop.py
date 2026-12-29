@@ -22,37 +22,19 @@ class Listener(ctypes.Structure):
     _fields_ = [("table", ctypes.POINTER(Table))]
 
 
-def office_document(token, view):
-    """按需生成独立办公室窗口的文档。"""
-    from . import office_scene
-    def read(file):
-        return Path(__file__).with_name(file).read_text("utf8")
-    page = read("office.html")
-    css = read("office.css") + "\n" + office_scene.urban_css_bundle()
-    csp = f"default-src 'none'; script-src 'nonce-{token}'; style-src 'unsafe-inline'; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'"
-    page = page.replace('<link rel="stylesheet" href="/office.css">',
-                        f'<meta http-equiv="Content-Security-Policy" content="{csp}"><style>{css}</style>')
-    state = json.dumps(view).replace("<", "\\u003c")
-    scripts = [f'const desktopKey="{token}",desktopView={state};', office_scene.urban_js_bundle()]
-    for file in ("reader.js", "task_center.js", "office.js", "spaces.js"):
-        page = page.replace(f'<script defer src="/{file}"></script>', "")
-        scripts.append(read(file))
-    return page.replace("</html>", "\n".join(f'<script nonce="{token}">{code}</script>' for code in scripts) + "</html>")
-
-
 def document(token, view):
-    from . import office_scene
     def read(file):
         return Path(__file__).with_name(file).read_text("utf8")
     page = read("index.html")
     page = page.replace('<link rel="stylesheet" href="/files.css">', '')
-    css = "\n".join((read("board.css"), read("files.css"), office_scene.css_bundle()))
+    page = page.replace('<link rel="stylesheet" href="/rehearsal.css">', '')
+    css = "\n".join((read("board.css"), read("files.css"), read("rehearsal.css")))
     csp = f"default-src 'none'; script-src 'nonce-{token}'; style-src 'unsafe-inline'; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'"
     page = page.replace('<link rel="stylesheet" href="/board.css">',
                         f'<meta http-equiv="Content-Security-Policy" content="{csp}"><style>{css}</style>')
     state = json.dumps(view).replace("<", "\\u003c")
-    scripts = [f'const desktopKey="{token}",desktopView={state};', office_scene.js_bundle()]
-    for file in ("board.js", "areas.js", "reader.js", "resources.js", "files.js", "knowledge.js", "advisor.js", "task_center.js", "studio.js"):
+    scripts = [f'const desktopKey="{token}",desktopView={state};']
+    for file in ("board.js", "areas.js", "reader.js", "resources.js", "files.js", "knowledge.js", "advisor.js", "task_center.js", "studio.js", "rehearsal_chars.js", "rehearsal.js"):
         page = page.replace(f'<script defer src="/{file}"></script>', "")
         scripts.append(read(file))
     return page.replace("</html>", "\n".join(f'<script nonce="{token}">{code}</script>' for code in scripts)+"</html>")
@@ -77,8 +59,6 @@ class Desktop:
         self.connected = False
         self.fallback = False
         self.view = hub.read("view", {})
-        self.office_win = None
-        self._office_opening = False
         self.window = Win32WebViewWindow(title="Orchestra · 工作流画布", width=1300, height=860, min_width=760,
                          min_height=520, bg_hex="#f6f8f5", allow_context_menu=True, on_ready=self.ready,
                          user_data_dir=str(hub.main.folder / "WebView2"))
@@ -131,52 +111,10 @@ class Desktop:
 
         threading.Thread(target=run, daemon=True, name="OrchestraReader").start()
 
-    def open_workflow(self, msg):
-        # 办公室位于独立的 UI 线程；切换画布仍交给主窗口处理。
-        target = msg.get("target_canvas") or msg.get("canvas")
-        def focus():
-            self._restore()
-            if target:
-                self.send({"selectCanvas": str(target)})
-        self.window.post_callback(focus)
-
-    def open_office(self, canvas):
-        # 仅在主线程处理打开请求，避免连续点击创建多个办公室。
-        existing = self.office_win
-        if existing is not None:
-            def focus():
-                existing.deiconify()
-                existing.restore()
-                existing.lift()
-                existing.focus_force()
-                self.send({"officeRefresh": True, "canvas": canvas}, existing)
-            existing.post_callback(focus)
-            return
-        if self._office_opening:
-            return
-        self._office_opening = True
-
-        def run_office():
-            try:
-                win = Win32WebViewWindow(
-                    title="Orchestra · 办公室", width=1300, height=860,
-                    min_width=760, min_height=520, bg_hex="#0d1520", allow_context_menu=True,
-                    user_data_dir=str(self.hub.main.folder / "WebView2"),
-                    on_ready=lambda w: self._ready_window(w, is_workflow=False, canvas=canvas),
-                )
-                self.office_win = win
-                win.run()
-            finally:
-                self.office_win = None
-                self._office_opening = False
-
-        threading.Thread(target=run_office, daemon=True, name="OrchestraOffice").start()
-
     def _on_main_close(self):
         # 通知区不可用时不隐藏到无法找回的后台。
         if self.tray and self.tray.show():
             self.hub.workflow_open = False
-            self._notify_office(False)
             self.window.withdraw()
             return
         self._quit()
@@ -189,12 +127,6 @@ class Desktop:
         if self.tray:
             self.tray.hide()
         self.hub.workflow_open = True
-        self._notify_office(True)
-
-    def _notify_office(self, opened):
-        win = self.office_win
-        if win is not None:
-            win.post_callback(lambda: self.send({"workflowState": {"open": opened}}, win))
 
     def _quit(self):
         with self.hub.lock:
@@ -216,11 +148,7 @@ class Desktop:
             msg = json.loads(ctypes.wstring_at(text))
             if not isinstance(msg, dict) or msg.get("key") != self.token:
                 return 0
-            if is_workflow and isinstance(msg.get("openOffice"), dict):
-                self.open_office(str(msg["openOffice"].get("canvas") or "default"))
-            elif not is_workflow and isinstance(msg.get("openWorkflow"), dict):
-                self.open_workflow(msg["openWorkflow"])
-            elif isinstance(msg.get("reader"), dict):
+            if isinstance(msg.get("reader"), dict):
                 self.open_reader(msg["reader"], target_win)
             elif is_workflow and "view" in msg:
                 self.view = msg["view"]
@@ -262,8 +190,7 @@ class Desktop:
         if hr:
             win.navigate_html("<h2>Orchestra · 无法初始化窗口消息通道</h2>")
             return
-        win.navigate_html(document(self.token, self.view) if is_workflow else
-                          office_document(self.token, {"orchestraCanvas": canvas}))
+        win.navigate_html(document(self.token, self.view))
 
     def ready(self, win):
         from .background import Tray
@@ -284,8 +211,5 @@ class Desktop:
             return self.fallback
         finally:
             self.hub.workflow_open = False
-            office = self.office_win
-            if office is not None:
-                office.post_callback(office.destroy)
             self.pool.shutdown(wait=False, cancel_futures=True)
             self.hub.store("view", self.view)

@@ -1201,7 +1201,8 @@ function adoptBoard(next){
  board=next;undo.length=redo.length=0;
  for(const id of selection)if(!room(id))selection.delete(id);
  if(link&&!room(link))link='';
- menu.hidden=true;draw();refreshPanels()
+ menu.hidden=true;draw();refreshPanels();
+ window.RehearsalOffice?.onBoardChanged?.()
 }
 // 只打断需要人工处理的任务；审批本身已有对话框，不再重复弹提示。
 function intervention(j){
@@ -1371,7 +1372,7 @@ async function poll(){
   $('tasks').textContent='任务'+(decisions?' '+decisions:'');
   $('tasks').title=decisions?decisions+' 项需要处理':'查看工作进度与历史';
   const unread=await api('unread');$('inbox').textContent='收件箱'+(unread?' '+unread:'');
-  paintJobs();if(jobView&&$('tools').open)jobRows();
+  paintJobs();window.RehearsalOffice?.sync?.();if(jobView&&$('tools').open)jobRows();
   const page=$('toolBody').firstElementChild;
   if(page?.dataset.task&&currentPage(page)){
    const job=jobs.find(j=>j.id===page.dataset.task);
@@ -1510,21 +1511,8 @@ function navMenu(id,entries){
 $('newMenu').onclick=()=>navMenu('newMenu',[
  ['新建员工',()=>create()],[drawing?'取消绘制':'绘制工作区',toggleDrawing]]);
 $('boards').onclick=()=>canvasPage();
+if($('office'))$('office').onclick=()=>window.RehearsalOffice?.toggle?.();
 const windowId='wf_'+Math.random().toString(36).slice(2)+Date.now().toString(36);
-function openOfficeWindow(){
- if(desktop){
-  window.chrome.webview.postMessage({key:desktopKey,openOffice:{canvas:canvasId}})
- }else{
-  storage.orchestraCanvas=canvasId;
-  window.name='orchestra_workflow';
-  const office=window.open('/office#'+token,'orchestra_office');
-  if(!office){notify('请允许弹出办公室窗口');return}
-  office.focus();
-  const bind=()=>{try{office.postMessage({type:'bind_workflow',windowId,canvas:canvasId},location.origin)}catch{}};
-  bind();setTimeout(bind,250)
- }
- $('tools').close()
-}
 async function canvasPage(tab='list'){
  if(!board)return;
  const body=dialog('画布'),tabs=el('div','','tabBar');
@@ -1544,7 +1532,6 @@ async function canvasPage(tab='list'){
  if(tab==='more'){
   const saveRow=el('div','','bar');
   saveRow.append(button('导入画布',()=>openNewCanvas('import')),button('导出画布',()=>download('orchestra.json',board)));
-  saveRow.append(button('打开办公室',openOfficeWindow));
   body.append(saveRow);
   if(canvasId!=='default')saveRow.append(button('删除此画布',async()=>{
    if(!await uiConfirm('删除画布“'+cur.name+'”？将同时移除对端画布的外交官。',{title:'删除画布',ok:'删除',danger:true}))return;

@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT))
 import tempstore
 from orchestra.__main__ import Desk
 from orchestra.hub import Hub
-from orchestra import board, office_scene
+from orchestra import board
 
 
 def check_clear_all(hub):
@@ -75,12 +75,7 @@ def check(root, args):
                 for line in proc.stdout:
                     seq, req = json.loads(line)
                     if req.get("op") == "__asset__":
-                        name = req["name"]
-                        body = (office_scene.urban_css_bundle() if name == "urban_css"
-                                else office_scene.urban_js_bundle() if name == "urban_js"
-                                else office_scene.css_bundle() if name == "office_css"
-                                else office_scene.js_bundle())
-                        result = dict(id=seq, data=dict(body=body))
+                        result = dict(id=seq, data=dict(body=""))
                     else:
                         try:
                             result = dict(id=seq, data=hub.request(req))

@@ -26,28 +26,8 @@ async function dispatch(route) {
     const result = await callPy(req.postDataJSON());
     return route.fulfill({status:result.error ? 400 : 200,json:result.error ? result : result.data});
   }
-  const file = target.pathname === '/' ? 'office.html' : target.pathname === '/workflow' ? 'index.html' : target.pathname.slice(1);
-  if (file === 'urban_scene.css' || file === 'urban_scene.js' || file === 'office_scene.css' || file === 'office_scene.js') {
-    const map = {'urban_scene.css': 'urban_css', 'urban_scene.js': 'urban_js', 'office_scene.css': 'office_css', 'office_scene.js': 'office_js'};
-    const res = await callPy({op: '__asset__', name: map[file]});
-    const ct = file.endsWith('.css') ? 'text/css; charset=utf-8' : 'application/javascript; charset=utf-8';
-    return route.fulfill({status: 200, contentType: ct, body: res.data.body});
-  }
-  if (file === 'office.html') {
-    const raw = fs.readFileSync('orchestra/office.html', 'utf8').replace(
-      '<link rel="stylesheet" href="/office.css">',
-      '<link rel="stylesheet" href="/office.css"><link rel="stylesheet" href="/urban_scene.css"><script defer src="/urban_scene.js"></script><script defer src="/reader.js"></script>'
-    );
-    return route.fulfill({status: 200, contentType: 'text/html; charset=utf-8', body: raw});
-  }
-  if (file === 'index.html') {
-    const raw = fs.readFileSync('orchestra/index.html', 'utf8').replace(
-      '<link rel="stylesheet" href="/board.css">',
-      '<link rel="stylesheet" href="/board.css"><link rel="stylesheet" href="/office_scene.css"><script defer src="/office_scene.js"></script>'
-    );
-    return route.fulfill({status: 200, contentType: 'text/html; charset=utf-8', body: raw});
-  }
-  if (!['task_center.js','office.css','office.js','spaces.js','board.css','board.js','areas.js','reader.js','studio.js','resources.js','files.js','files.css','knowledge.js','advisor.js'].includes(file)) return route.abort();
+  const file = (target.pathname === '/' || target.pathname === '/workflow' || target.pathname === '/office') ? 'index.html' : target.pathname.slice(1);
+  if (!['index.html','task_center.js','board.css','board.js','areas.js','reader.js','studio.js','resources.js','files.js','files.css','knowledge.js','advisor.js','rehearsal.css','rehearsal_chars.js','rehearsal.js'].includes(file)) return route.abort();
   return route.fulfill({path:'orchestra/'+file});
 }
 async function profileProbes(page) {
@@ -243,7 +223,7 @@ async function interactions(page) {
   await page.waitForSelector('#main');
   await page.waitForFunction(() => polledOnce && !polling);
   await profileProbes(page);
-  assert.equal(await page.locator('nav > button').count(),5);
+  assert.equal(await page.locator('nav > button').count(),6);
   assert.equal(await page.locator('#pause,#secTools,#clearCanvasHistory,#syncRoom').count(),0);
   await page.click('#boards');
   for (const text of ['画布属性', '跨画布连接', '更多', '导入画布']) await click(text);
@@ -568,11 +548,12 @@ async function run() {
     };
     attach(home);
     await home.goto(url.href);
-    await home.waitForSelector('svg.urban-svg .uo-actor');
-    const popupPromise = home.waitForEvent('popup');
-    await home.click('[data-furniture="main_workstation"]');
-    const page = await popupPromise;
-    attach(page);
+    await home.waitForSelector('#office');
+    await home.click('#office');
+    await home.waitForSelector('#rehearsal:not([hidden]) .rh-room[data-room="director"]');
+    await home.click('#office');
+    await home.waitForSelector('#canvas:not([hidden])');
+    const page = home;
     await page.setViewportSize({width:1100,height:760});
     await interactions(page);
     await page.waitForFunction(() => {window.stress=true;return !polling});
@@ -598,8 +579,6 @@ async function run() {
       assert.ok(polls-before >= Math.floor(seconds/2));
       assert.equal(await page.evaluate(() => jobs.length===1 && windows.size===1 && !$('approval').open),true);
     }
-    await page.close();
-    assert.equal(await home.evaluate(() => !!document.querySelector('svg.urban-svg')), true);
     assert.deepEqual(errors,[]);
   } finally { await browser.close() }
 }
