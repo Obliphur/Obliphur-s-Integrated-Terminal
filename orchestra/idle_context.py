@@ -116,7 +116,7 @@ def infer_context_window(model, *, provider='', protocol=''):
 
 
 def resolve_context_window(profile, *, fallback=DEFAULT_CONTEXT_WINDOW):
-    """按 手动设置 > 内存探测缓存 > 持久化探测值 > 模型名推断 > 默认 150K 解析窗口。"""
+    """按 手动设置 > 内存探测缓存 > 持久化探测值 > 模型名推断 > 默认 1M 解析窗口。"""
     return ai_http.resolve_context_window(profile, fallback=fallback)
 
 
@@ -143,7 +143,7 @@ def compress(chat, room, graph, *, force=False, catalog=None):
         return False
     ref = chat.get('context_profile') or room.get('profile')
     window = context_window(graph, ref, catalog)
-    threshold = window * room.get('compact_percent', 25) // 100
+    threshold = window * room.get('compact_percent', 20) // 100
     fixed = metering.estimate(chat.get('memory', ''))
     prev = chat.get('summary', '')
     costs = [_tokens(row) for row in visible]

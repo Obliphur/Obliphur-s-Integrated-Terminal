@@ -3707,7 +3707,7 @@ class CommTest {
             assertEquals("/v1/models", seen.last().first)
             assertEquals(262144, Ai.modelContextWindow(relay, "gemini-test"))
             assertEquals(262144, Ai.resolveContextWindow(relay.copy(model = "gemini-test")))
-            assertEquals(150_000, Ai.resolveContextWindow(Profile("custom", base, "openai", "totally-unknown-model", "k")))
+            assertEquals(1_000_000, Ai.resolveContextWindow(Profile("custom", base, "openai", "totally-unknown-model", "k")))
             assertEquals("答案 F", Ai.chatMessages(relay, "SYS", m1, cache = true, think = true))
             assertEquals("/v1/chat/completions", seen.last().first)
             val rb = JSONObject(seen.last().second)

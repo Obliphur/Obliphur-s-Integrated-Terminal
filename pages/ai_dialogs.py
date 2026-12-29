@@ -106,7 +106,7 @@ _MODEL_HTML = r"""<!doctype html>
     </div>
     <div>
       <label class="lbl">上下文窗口（Token，留空自动识别）</label>
-      <input id="f_window" type="number" min="4000" max="2000000" step="1" placeholder="自动：150000（默认 150K）" />
+      <input id="f_window" type="number" min="4000" max="2000000" step="1" placeholder="自动：1000000（默认 1M）" />
     </div>
     <label style="display:flex;gap:8px;align-items:center"><input id="f_strict" type="checkbox" style="width:auto" /> 课程严格模式（禁止推理降级）</label>
     <div id="keyWrap">
@@ -129,7 +129,7 @@ _MODEL_HTML = r"""<!doctype html>
 <script>
 const TOKEN = __TOKEN__;
 let curCid = '', loadedOnce = false, fetchPoll = null, curModelWindows = {}, curWindowHint = '';
-const SOURCE_LABELS = { api: '接口探测', detected: '已探测', inferred: '模型识别', default: '默认 150K' };
+const SOURCE_LABELS = { api: '接口探测', detected: '已探测', inferred: '模型识别', default: '默认 1M' };
 function inferClientWindow(model) {
   const raw = String(model || '').trim().toLowerCase().replace(/^(?:models|openai|anthropic|google)\//, '');
   const m = raw.includes('/') ? raw.slice(raw.lastIndexOf('/') + 1) : raw;
@@ -155,7 +155,7 @@ function updateWindowPlaceholder(model) {
     el.placeholder = `自动：${inf}（模型识别）`;
     return;
   }
-  el.placeholder = curWindowHint || '自动：150000（默认 150K）';
+  el.placeholder = curWindowHint || '自动：1000000（默认 1M）';
 }
 async function post(body) {
   const r = await fetch('/api/action?token=' + encodeURIComponent(TOKEN), {
@@ -200,8 +200,8 @@ function render(s, forceForm) {
   });
   const p = s.profile || {};
   curModelWindows = s.model_windows || {};
-  const srcLabel = SOURCE_LABELS[s.detected_source] || '默认 150K';
-  curWindowHint = s.detected_window ? `自动：${s.detected_window}（${srcLabel}）` : '自动：150000（默认 150K）';
+  const srcLabel = SOURCE_LABELS[s.detected_source] || '默认 1M';
+  curWindowHint = s.detected_window ? `自动：${s.detected_window}（${srcLabel}）` : '自动：1000000（默认 1M）';
   if (!loadedOnce || forceForm) {
     loadedOnce = true;
     document.getElementById('f_name').value = s.name || '';

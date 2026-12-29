@@ -1379,7 +1379,7 @@ object Ai {
     val MODEL_CACHE = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
     /** 取到过的模型上下文窗口 (只在内存里): "服务商|Base URL|keyHash" → {模型 id: Token 数}. */
     val MODEL_WINDOW_CACHE = java.util.concurrent.ConcurrentHashMap<String, Map<String, Int>>()
-    const val DEFAULT_CONTEXT_WINDOW = 150_000
+    const val DEFAULT_CONTEXT_WINDOW = 1_000_000
 
     private val WINDOW_KEYS = listOf(
         "inputTokenLimit", "input_token_limit", "context_window_tokens", "context_window",

@@ -34,10 +34,10 @@ def check_budgets_and_scale():
     assert idle_context.infer_context_window('gpt-6.3-astra') == 200000
     assert idle_context.infer_context_window('gpt-4o') == 128000
     assert idle_context.infer_context_window('unknown-custom-model') is None
-    assert idle_context.DEFAULT_CONTEXT_WINDOW == 150000
-    assert idle_context.resolve_context_window({'model': 'unknown-custom-model'}) == 150000
+    assert idle_context.DEFAULT_CONTEXT_WINDOW == 1000000
+    assert idle_context.resolve_context_window({'model': 'unknown-custom-model'}) == 1000000
     assert idle_context.resolve_context_window({'model': 'unknown-custom-model', 'detected_context_window': 96000, 'detected_context_window_model': 'unknown-custom-model'}) == 96000
-    assert idle_context.resolve_context_window({'model': 'other-custom-model', 'detected_context_window': 96000, 'detected_context_window_model': 'unknown-custom-model'}) == 150000
+    assert idle_context.resolve_context_window({'model': 'other-custom-model', 'detected_context_window': 96000, 'detected_context_window_model': 'unknown-custom-model'}) == 1000000
     assert idle_context.resolve_context_window({'model': 'gemini-helium-high', 'context_window_tokens': 64000}) == 64000
     from ai_assist import ai_http
     assert ai_http._extract_context_window({'top_provider': {'context_length': 131072}}) == 131072
@@ -69,7 +69,7 @@ def check_budgets_and_scale():
             return {'model': 'gemini-helium-high'}
     assert idle_context.context_window({}, 'oit:test', _FakeCatalog()) == 1000000
     assert idle_context.context_window({'profile_limits': {'oit:test': {'context_window_tokens': 80000}}}, 'oit:test', _FakeCatalog()) == 80000
-    assert idle_context.context_window({}, 'unknown') == 150000
+    assert idle_context.context_window({}, 'unknown') == 1000000
 
     # 200K 大窗口固定预留 16384，L3 不再被 54000 字符硬截断
     b_200k = context_assembler.allocate_budgets(200000, has_subtasks=False, has_code_steps=True)

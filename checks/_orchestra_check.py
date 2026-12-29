@@ -172,7 +172,7 @@ def check_studio(folder):
         try:
             with patch("ai_assist.list_models", return_value=["probe-m"]):
                 res_m = hub.main.catalog.probe(dict(op="models"), profile=probe_prof)
-            assert res_m["windows"] == {"probe-m": 131072} and res_m["default_window"] == 150000, res_m
+            assert res_m["windows"] == {"probe-m": 131072} and res_m["default_window"] == 1000000, res_m
         finally:
             with ai_http._STATE_LOCK:
                 ai_http.MODEL_WINDOW_CACHE.pop(probe_ck, None)

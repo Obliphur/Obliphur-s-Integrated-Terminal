@@ -165,7 +165,7 @@ function renderTeacherView(main, scopedCourse) {
       '<div class="gk-ctrl-group">' +
         '<label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="ctxAutoCompress" ' + (ctx.auto_compress !== false ? 'checked' : '') + ' /> 自动压缩</label>' +
         '<span class="dim">触发线</span>' +
-        '<input class="input" id="ctxRatioPct" type="number" min="20" max="95" value="' + (ctx.compress_ratio_pct || 75) + '" style="width:72px" />' +
+        '<input class="input" id="ctxRatioPct" type="number" min="20" max="95" value="' + (ctx.compress_ratio_pct || 20) + '" style="width:72px" />' +
         '<span class="dim">%</span>' +
         '<button class="btn btn-sm" id="btnSaveCtxCfg">保存</button>' +
         '<button class="btn btn-sm btn-primary" id="btnManualCompress">手动压缩</button>' +
@@ -284,7 +284,7 @@ function renderTeacherView(main, scopedCourse) {
     const r = await postAction({
       type: 'ai_save_context_settings',
       auto_compress: $('ctxAutoCompress').checked,
-      compress_ratio_pct: Number($('ctxRatioPct').value || 75),
+      compress_ratio_pct: Number($('ctxRatioPct').value || 20),
     });
     if (r && r.ok) { teacherStatus = '上下文设置已保存。'; await fetchState(); }
     else { teacherError = (r && r.error) || '保存失败'; renderMain(); }

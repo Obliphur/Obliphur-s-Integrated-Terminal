@@ -68,7 +68,7 @@ _THINK_CLOSE_RE = re.compile(r"</" + _THINK_TAGS + r"\s*>", re.I)
 _THINK_OPEN_RE = re.compile(r"<" + _THINK_TAGS + r"\b[^>]*>", re.I)
 
 
-DEFAULT_CONTEXT_WINDOW = 150000
+DEFAULT_CONTEXT_WINDOW = 1000000
 MODEL_CACHE = {}                # (服务商, Base URL, keyhash) -> 取到过的模型 id 列表 (只在内存里)
 MODEL_WINDOW_CACHE = {}         # (服务商, Base URL, keyhash) / (服务商, "cli") -> {模型 id: 上下文窗口 Token}
 
@@ -1547,7 +1547,7 @@ def infer_context_window(model, *, provider="", protocol="") -> int | None:
 
 
 def describe_context_window(profile: dict, *, fallback: int = DEFAULT_CONTEXT_WINDOW) -> tuple[int, str]:
-    """按 手动设置 > 内存探测缓存 > 持久化探测值 > 模型名推断 > 默认 150K 返回 (窗口, 来源)。"""
+    """按 手动设置 > 内存探测缓存 > 持久化探测值 > 模型名推断 > 默认 1M 返回 (窗口, 来源)。"""
     if isinstance(profile, dict):
         manual = _coerce_window(profile.get("context_window_tokens"))
         if manual is not None:
@@ -1571,7 +1571,7 @@ def describe_context_window(profile: dict, *, fallback: int = DEFAULT_CONTEXT_WI
 
 
 def resolve_context_window(profile: dict, *, fallback: int = DEFAULT_CONTEXT_WINDOW) -> int:
-    """按 手动设置 > 内存探测缓存 > 持久化探测值 > 模型名推断 > 默认 150K 解析窗口。"""
+    """按 手动设置 > 内存探测缓存 > 持久化探测值 > 模型名推断 > 默认 1M 解析窗口。"""
     return describe_context_window(profile, fallback=fallback)[0]
 
 

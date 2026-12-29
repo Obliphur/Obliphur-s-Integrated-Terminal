@@ -800,9 +800,9 @@ def _default_ai_state() -> dict[str, Any]:
         "teacher_notes": [],
         "context": {
             "auto_compress": True,
-            "compress_ratio_pct": 75,
+            "compress_ratio_pct": 20,
             "context_window_tokens": 32000,
-            "estimated_token_threshold": 24000,
+            "estimated_token_threshold": 6400,
             "summary": "",
             "summary_through_id": 0,
             "summary_updated_at": "",
@@ -1160,7 +1160,7 @@ class CourseAIStore:
         if isinstance(ctx, dict):
             st["context"]["auto_compress"] = bool(ctx.get("auto_compress", True))
             pct = ctx.get("compress_ratio_pct")
-            st["context"]["compress_ratio_pct"] = max(20, min(95, int(pct))) if isinstance(pct, (int, float)) else 75
+            st["context"]["compress_ratio_pct"] = max(20, min(95, int(pct))) if isinstance(pct, (int, float)) else 20
             win = ctx.get("context_window_tokens")
             st["context"]["context_window_tokens"] = max(4000, min(2_000_000, int(win))) if isinstance(win, int) else 32000
             thr = ctx.get("estimated_token_threshold")
@@ -1887,7 +1887,7 @@ class CourseAIStore:
                 if e.get("id", 0) > through_id
             )
             win = max(4000, int(ctx.get("context_window_tokens") or 32000))
-            pct = max(20, min(95, int(ctx.get("compress_ratio_pct") or 75)))
+            pct = max(20, min(95, int(ctx.get("compress_ratio_pct") or 20)))
             usage_pct = min(100, round(est_tokens * 100.0 / win, 1))
             return {
                 "auto_compress": ctx["auto_compress"],
@@ -1935,7 +1935,7 @@ class CourseAIStore:
         with self._lock:
             ctx = self._state["context"]
             win = max(4000, int(ctx.get("context_window_tokens") or 32000))
-            new_pct = int(ctx.get("compress_ratio_pct") or 75)
+            new_pct = int(ctx.get("compress_ratio_pct") or 20)
             new_thr = int(ctx.get("estimated_token_threshold") or int(win * new_pct / 100))
             if compress_ratio_pct is not None:
                 pct = int(compress_ratio_pct)

@@ -391,7 +391,7 @@ function showPreset(v){
  $('model').disabled=!oit&&v.provider==='demo';
  $('sharedWindow').parentElement.hidden=!oit;$('sharedWindow').disabled=!oit;
  $('sharedWindow').value=oit?v.context_window_tokens??'':'';
- $('sharedWindow').placeholder=v.detected_context_window?'自动：'+v.detected_context_window:'自动：150000';
+ $('sharedWindow').placeholder=v.detected_context_window?'自动：'+v.detected_context_window:'自动：1000000';
  $('protocol').disabled=v.preset!=='custom';
  $('profileAdvanced').open=false;
  for(const [k,f] of Object.entries({baseURL:'base_url',protocol:'protocol',model:'model',command:'command',quality:'image_quality',effort:'effort'}))$(k).value=v[f]||'';
@@ -519,7 +519,7 @@ let probeVersion=0,discoveredWindows={};
 function updateSharedWindowPlaceholder(model){
  const m=String(model||'').trim(),short=m.includes('/')?m.slice(m.lastIndexOf('/')+1):m;
  const hit=discoveredWindows[m]||discoveredWindows[short];
- $('sharedWindow').placeholder=hit?'自动：'+hit:'自动识别（默认 150000）';
+ $('sharedWindow').placeholder=hit?'自动：'+hit:'自动识别（默认 1000000）';
 }
 function probeStatus(text='',state=''){
  $('probeStatus').textContent=text;$('probeStatus').dataset.state=state;

@@ -75,7 +75,7 @@ def resume(folder):
 def idle(folder):
     desk, graph = setup(folder)
     rooms = board.effective_rooms(graph)
-    assert rooms['one']['compact_percent'] == 25 and not rooms['two']['auto_compact']
+    assert rooms['one']['compact_percent'] == 20 and not rooms['two']['auto_compact']
     assert 'compact_percent' not in graph['rooms'][1]
     for bad in (dict(compact_percent=True), dict(compact_percent=0), dict(compact_percent=101), dict(level=5)):
         try:
@@ -88,7 +88,7 @@ def idle(folder):
         return dict(board.route(graph, route), history=[dict(user='甲'*1100, answer='答', **fields)],
                     store={'room': {'id':'old'}}, sid='old')
     small = chat()
-    small['history'][0]['user'] = '甲'*950
+    small['history'][0]['user'] = '甲'*750
     assert not idle_context.compress(small, rooms['one'], graph)
     assert not idle_context.compress(chat(pending=True), rooms['one'], graph)
     assert not idle_context.compress(chat(), dict(rooms['one'], compact_percent=50), graph)
@@ -256,7 +256,7 @@ def safety(folder):
                 hub.tick(background=True)
             assert reads.call_count == 0
             chat = dict(board.route(graph, dict(source='main', target='one', revision=graph['revision'])),
-                        history=[dict(user='甲'*900, answer='已完成')])
+                        history=[dict(user='甲'*700, answer='已完成')])
             desk.save(chat)
             hub.tick(background=True)
             assert reads.call_count == 1 and reads.call_args.args[0] == desk.folder

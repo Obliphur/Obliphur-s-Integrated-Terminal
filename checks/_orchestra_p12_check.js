@@ -112,13 +112,13 @@ async function autoPolicies(page){
   const profile=async()=>{await page.click('.resourceBox summary');await page.selectOption('[aria-label="单独设置配置"]','demo')};
   const windowSize=page.locator('[name=context_window_tokens]');
   await canvas();
-  assert.equal(await page.inputValue('#canvasCompactPercent'),'25');
+  assert.equal(await page.inputValue('#canvasCompactPercent'),'20');
   await page.fill('#canvasCompactPercent','40');await page.click('#canvasAutoWorkMemory');
   await page.click('.resourceBox summary');
   const budget=page.locator('.resourceBox [name=budget_tokens]'),choice=page.getByLabel('单独设置配置');
   await budget.fill('');await choice.focus();await choice.selectOption('demo');
   assert.ok(await choice.evaluate(el=>document.activeElement===el),'预览配置不应触发主预算校验');
-  assert.equal(await windowSize.inputValue(),'150000');await budget.fill('0');
+  assert.equal(await windowSize.inputValue(),'1000000');await budget.fill('0');
   await saveCanvas();
   const defaults={compact_percent:40,auto_work_memory:true};
   assert.deepEqual(await get(),[defaults,{},{},{}]);
@@ -167,7 +167,7 @@ async function autoPolicies(page){
   assert.deepEqual(await page.evaluate(()=>board.profile_limits.demo),{context_window_tokens:64000});
   await canvas();await profile();assert.match(await choice.locator('option:checked').innerText(),/已自定义/);
   await page.keyboard.press('Escape');
-  await open();assert.ok(await page.isChecked('#autoCompact'));assert.equal(await page.inputValue('#compactPercent'),'25');
+  await open();assert.ok(await page.isChecked('#autoCompact'));assert.equal(await page.inputValue('#compactPercent'),'20');
   await page.keyboard.press('Escape');
 }
 async function memoryAndRetry(page){
