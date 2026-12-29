@@ -232,7 +232,8 @@ class Job:
     def log(self, text, node=None, op=None):
         with self.tree_lock:
             self.t['events'].append(text[:400])
-            self.state.update(status=text, events=self.t['events'][-50:])
+            # 进度只写事件和节点操作，不能覆盖运行、暂停或等待状态。
+            self.state['events'] = self.t['events'][-50:]
             target_node = node
             if target_node is None:
                 try:
@@ -308,7 +309,11 @@ class Job:
             if kwargs.get('end') and self.t.get('finished'):
                 kwargs['learning_graph'] = self.graph
             self.db.save(self.t, timeline=timeline, **kwargs)
-            self.state.update(receipts=communications.receipts(self.t), rev=self.t['rev'])
+            # 退出运行时由 run 的 finally 整体发布新快照，不能把新版本配给旧的“执行中”。
+            if kwargs.get('end'):
+                return
+            status = '已暂停' if self.pause_started is not None else self.t['status']
+            self.state.update(status=status, receipts=communications.receipts(self.t), rev=self.t['rev'])
             if not self.finished:
                 self._sync_room_states()
 
@@ -2045,7 +2050,7 @@ class Job:
                     f"主配置：{new_r['profile'] or '未绑定'}　备用：{new_r['backup'] or '无'}\n"
                     f"上下文：{new_r['context']}　策略：{new_r['policy']}　超时：{new_r['timeout']}s\n"
                     f"重试：{new_r['retries']} 次　间歇重置：{'开启' if new_r['cooldown_reset'] else '关闭'}（{new_r['cooldown_minutes']} 分钟 / {new_r['cooldown_cycles']} 轮）\n"
-                    f"自动压缩：{'开启' if new_r['auto_compact'] else '关闭'}\n"
+                    f"自动压缩：{'开启' if new_r['auto_compact'] else '关闭'}（阈值 {new_r['compact_percent']}%）\n"
                     f"文件权限：L0（禁用文件访问，零提权）\n"
                     f"职责：{new_r['memory']}"
                 )

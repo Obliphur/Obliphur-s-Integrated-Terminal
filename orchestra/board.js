@@ -387,17 +387,18 @@ canvas.ondragover=e=>{if(e.dataTransfer.types.includes('Files'))e.preventDefault
 canvas.ondrop=async e=>{
  e.preventDefault();const target=e.target.closest('.node')?.dataset.id,list=[...e.dataTransfer.files];
  if(!target||!list.length||locked())return;
+ if(target!=='main'&&(!usable(room(target))||room(target).portal)){notify('接收方不可用');return}
  let dest=target;
  if(target!=='main'&&!relationAllowed('main',target,'send')){
+  const current=canvasId,revision=board.revision;
   const manager=neighbors('main').find(r=>usable(r)&&relationAllowed(r.id,target,'delegate'));
   if(!manager){notify('没有可转交的主管');return}
   if(!await uiConfirm('经 '+manager.name+' 转交给 '+room(target).name+'？',{title:'转交任务附件'}))return;
+  if(current!==canvasId||revision!==board.revision||locked()){notify('画布已变化，请重新拖入');return}
   dest=manager.id
  }
- if(target!=='main'&&(!usable(room(target))||room(target).portal)){notify('接收方不可用');return}
- openPanel('main');const w=windows.get('main');
- if(dest!=='main'&&!w.applyDraft({target:dest,drop:true}))return;
- await w.addFiles(list,dest!==target?{via:dest,to:target}:null)
+ openPanel('main');
+ await windows.get('main').addFiles(list,dest!==target?{via:dest,to:target}:null,dest==='main'?'':dest)
 };
 canvas.onpointerdown=e=>{
  if(!board||drag||areaDrag||e.button!==0||e.target.closest('button,#inspector'))return;

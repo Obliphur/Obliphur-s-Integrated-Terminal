@@ -244,6 +244,13 @@ def _simple_chat(tree, node):
     return not devkit.focus({'chat': ''}, node.get('message'), '', False) or node.get('plain_dialog') is True
 
 
+def can_cancel_active(state):
+    """批量取消不替用户处理暂停、问询、审批和预算决定。"""
+    if state['finished'] or state.get('question') or state.get('approval') or state.get('confirmation'):
+        return False
+    return state['status'] == '冷却重试中' or (not state['done'] and state['status'] in ('执行中', '排队中'))
+
+
 def brief(state):
     fields = 'id rev target source active status task title created done finished error question approval uncertain needs_renew batch_targets schedule_warnings simple_chat'
     row={k: state.get(k) for k in fields.split()}

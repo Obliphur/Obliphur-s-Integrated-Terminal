@@ -233,7 +233,7 @@ def check_runtime_mechanisms(root):
         ai_seq = [
             tool("create_room", name="调研助手", memory="负责检索资料", profile="mock",
                  context="task", policy="silent", retries=4, cooldown_reset=True,
-                 cooldown_minutes=3, cooldown_cycles=2, auto_compact=True, actions=["send", "delegate"]),
+                 timeout=321, cooldown_minutes=3, auto_compact=True, compact_percent=55, actions=["send", "delegate"]),
             tool("request_task", target="调研助手", message="查资料"),
             dict(result="调研完毕"),
             dict(result="主管交付完成"),
@@ -248,13 +248,15 @@ def check_runtime_mechanisms(root):
             arid = hub.request(dict(op="queue", source="main", target="pm", message="自主建房", revision=g["revision"]))["id"]
             jap = wait_task(hub, arid, "等待授权")
             assert "允许 AI 创建新员工" in jap["approval"]["title"]
-            assert "重试：4 次" in jap["approval"]["detail"]
+            detail = jap["approval"]["detail"]
+            assert "重试：4 次" in detail and "超时：321s" in detail and "阈值 55%" in detail
             hub.request(dict(op="approve", id=arid, approval=jap["approval"]["id"], accept=True))
             ja_done = wait_task(hub, arid, "已完成")
             assert ja_done["result"] == "主管交付完成"
         g_after = hub.request(dict(op="board"))["board"]
         assert areas.access(g_after) == before_access
         nr = next(r for r in g_after["rooms"] if r["name"] == "调研助手")
+        assert nr["timeout"] == 321 and nr["compact_percent"] == 55 and "cooldown_cycles" not in nr
         assert nr["retries"] == 4 and nr["context"] == "task" and nr["cooldown_minutes"] == 3 and nr["deny_files"]
         assert any(e["kind"] == "ai_room_created" for e in hub.request(dict(op="timeline", task=arid)))
         # 验证 metrics 返回 avg_ms 且 active_rooms 字段存在
@@ -268,7 +270,9 @@ def check_runtime_mechanisms(root):
             planner._normalize_req(dict(goal="测试", max_rooms=2, strategy="quality")), []
         ), dict(goal="测试", max_rooms=2, strategy="quality"), [])
         r1 = p["graph"]["rooms"][1]
-        assert r1["retries"] == 3 and r1["cooldown_reset"] is True and r1.get("auto_compact", True) is True
+        assert not board.SYSTEM_KEYS.intersection(r1)
+        effective = board.effective_rooms(p["graph"], hub.main)[r1["id"]]
+        assert effective["retries"] == 0 and effective["cooldown_reset"] and effective["auto_compact"]
         g_wide = hub.request(dict(op="board"))["board"]
         g_wide["seconds"] = 7200
         g_wide = hub.request(dict(op="save_board", board=g_wide))

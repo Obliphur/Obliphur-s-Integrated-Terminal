@@ -8,11 +8,19 @@ const TaskCenter = (() => {
   if(!j.finished||j.done===false)return j.done&&j.status!=='冷却重试中'?0:1;
   return j.simple_chat===true&&j.status==='已完成'?3:2
  }
- // 运行中 status 可能是逐步工具日志；只在详情中展开，不改写待处理或终态。
+ // 兼容旧快照中的逐步日志；显示文案不能用于授权操作。
  function status(j){
   if(j.schedule_warnings?.length)return j.status+' · 排程异常';
-  if(!j.done&&!j.finished&&!j.approval&&!j.question&&!j.error&&!['排队中','已暂停'].includes(j.status))return '执行中';
+  if(!j.done&&!j.finished&&!j.approval&&!j.question&&!j.confirmation&&!j.error&&
+     !['排队中','已暂停','等待中','待确认','等待授权','预算挂起','冷却重试中'].includes(j.status))return '执行中';
   return j.status
+ }
+ function running(j){
+  return j.status==='执行中'&&!j.done&&!j.finished&&!j.approval&&!j.question&&!j.confirmation
+ }
+ function canCancelActive(j){
+  if(j.finished||j.approval||j.question||j.confirmation)return false;
+  return j.status==='冷却重试中'||(!j.done&&['执行中','排队中'].includes(j.status))
  }
  function retryable(j){return !j.finished&&j.done!==false&&!j.approval&&['失败','已中断','冷却重试中'].includes(j.status)}
  // 分类只用于展示和排列操作；不能据错误文字推断授权、是否已执行或可否续办。
@@ -57,7 +65,7 @@ const TaskCenter = (() => {
   if(j.schedule_warnings?.length&&!retryable(j)&&!j.uncertain)return status(j);
   if(j.status==='预算挂起')return '等待调整预算';
   if(j.status==='排队中'){
-   const busy=rows.some(other=>other.id!==j.id&&other.status==='执行中'&&(other.active||other.target)===(j.active||j.target));
+   const busy=rows.some(other=>other.id!==j.id&&running(other)&&(other.active||other.target)===(j.active||j.target));
    return busy?'排队中 · 等待员工空闲':'排队中'
   }
   if(retryable(j)||j.uncertain||(j.error&&j.status!=='已取消'))return status(j)+' · '+problem(j).title;
@@ -150,7 +158,7 @@ const TaskCenter = (() => {
   };
   if(rows.some(j=>j.finished))manage.append(button('归档已结束',()=>run('archive_tasks','归档当前画布已结束的任务和历史聊天？成果和会话会保留。',{before})));
   batch('discard_failed','清理失败任务',rows.filter(j=>!j.finished&&!j.uncertain&&['失败','已中断'].includes(j.status)),'放弃续办并归档失败及中断任务？');
-  batch('cancel_active','取消运行任务',rows.filter(j=>!j.finished&&['执行中','排队中','冷却重试中'].includes(j.status)),'取消当前画布运行、排队和冷却中的任务？已执行的操作不会撤销。');
+  batch('cancel_active','取消运行任务',rows.filter(canCancelActive),'取消当前画布运行、排队和冷却中的任务？已执行的操作不会撤销。');
   const archive=el('details',''),query=el('input',''),list=el('div','');
   query.placeholder='搜索归档任务';query.maxLength=100;
   let seq=0;
@@ -176,5 +184,5 @@ const TaskCenter = (() => {
   host.append(archive);
   pendingTimers(archive,canvas,confirmAction,rooms).catch(e=>{if(host.isConnected)notify(e.message)})
  }
- return {group,status,progress,controls,retryable,problem,technical,diagnostics}
+ return {group,status,progress,controls,running,retryable,problem,technical,diagnostics}
 })();

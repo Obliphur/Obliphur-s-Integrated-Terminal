@@ -106,6 +106,7 @@ h2{font-size:18px;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:no
 .recipients{flex-wrap:wrap;gap:6px}
 .recipients button{padding:4px 11px;border:1px solid var(--theme-line);border-radius:18px;overflow-wrap:anywhere}
 .recipients .chosen{border-color:var(--theme-main)}
+.panel .recipients .chosen.danger{border-color:currentColor;background:#fff0eb;color:#932d1c;white-space:normal}
 .feed,#log{overflow:auto;flex:1;padding:16px 20px;background:color-mix(in srgb,var(--theme-soft) 28%,white);overflow-wrap:anywhere}
 article{white-space:pre-wrap;margin-bottom:18px}
 article b{display:block;font-size:12px;color:var(--theme-main);margin-bottom:5px}

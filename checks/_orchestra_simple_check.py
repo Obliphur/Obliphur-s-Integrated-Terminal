@@ -63,18 +63,21 @@ def chats(hub, g):
     print('普通问候可追溯，不隐藏审批、附件、失败、协作和实际工具工作 OK')
 
 
-def browser(hub, root):
+def browser(hub, root, script=Path(__file__).with_suffix('.js')):
+    class Server(ThreadingHTTPServer):
+        request_queue_size = 32
+
     class Quiet(Handler):
         def log_message(self, *args):
             pass
     env = dict(os.environ, TEMP=str(root), TMP=str(root), TMPDIR=str(root))
     modules = Path.home()/'.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules'
     env['NODE_PATH'] = os.pathsep.join(filter(None, [env.get('NODE_PATH'), str(modules)]))
-    with ThreadingHTTPServer(('127.0.0.1',0),Quiet) as server:
+    with Server(('127.0.0.1',0),Quiet) as server:
         server.desk, server.host, server.token = hub, '127.0.0.1:'+str(server.server_port), secrets.token_urlsafe()
         threading.Thread(target=server.serve_forever,daemon=True).start()
         try:
-            subprocess.run(['node', str(Path(__file__).with_suffix('.js')), 'http://'+server.host+'/workflow#'+server.token],
+            subprocess.run(['node', str(script), 'http://'+server.host+'/workflow#'+server.token],
                            env=env, check=True, timeout=80)
         finally:
             server.shutdown()
@@ -92,6 +95,10 @@ if __name__=='__main__':
         try:
             assert hub.system_defaults['timeout'] == 135
             browser(hub, root)
+            with patch('orchestra.runtime.turn', return_value=reply(result='仅处理测试消息')):
+                browser(hub, root, Path(__file__).with_name('_orchestra_draft_check.js'))
+            assert not hub.chat_drafts
+            print('跨画布草稿：窗口隔离、恢复、清空和发送后不回填 OK')
         finally:
             hub.close()
     finally:

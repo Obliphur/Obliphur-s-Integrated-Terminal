@@ -247,26 +247,29 @@ def _find_safe_pos(graph, parent_room):
     return int(max_x + 280), int(py)
 
 
-def _parse_bool(val, default):
-    if isinstance(val, bool):
-        return val
-    if isinstance(val, str):
-        low = val.strip().lower()
-        if low in ("true", "1", "yes", "on"):
-            return True
-        if low in ("false", "0", "no", "off"):
-            return False
-    return default
-
-
-def _parse_int(val, default, lo, hi):
-    if val is None or val == "":
-        return default
-    try:
-        num = int(val)
-    except (TypeError, ValueError):
-        return default
-    return max(lo, min(hi, num))
+def run_overrides(values, *, legacy=False):
+    """仅收录明确有效的执行与压缩设置；动态增派兼容旧接口的字符串参数。"""
+    overrides = {}
+    for key in board.SYSTEM_KEYS & values.keys():
+        value = values[key]
+        if legacy and isinstance(value, str):
+            if key in ("cooldown_reset", "auto_compact"):
+                value = value.strip().lower()
+                if value in ("true", "1", "yes", "on"):
+                    value = True
+                elif value in ("false", "0", "no", "off"):
+                    value = False
+            else:
+                try:
+                    value = int(value)
+                except ValueError:
+                    continue
+        try:
+            board.validate_defaults({key: value}, system=True)
+        except ValueError:
+            continue
+        overrides[key] = value
+    return overrides
 
 
 def add_room_to_graph(graph, req, *, allowed_profiles=None, room_id=""):
@@ -313,19 +316,9 @@ def add_room_to_graph(graph, req, *, allowed_profiles=None, room_id=""):
         mode="controlled", agent=False, level=0, deny_files=True,
         policy=req.get("policy", "silent") if req.get("policy") in board.POLICIES else "silent",
         context=context, accept=True, delegate=False, bridge=False, paused=False,
-        timeout=_parse_int(req.get("timeout"), 180, 10, 1800),
-        retries=_parse_int(req.get("retries"), 2, 0, 10),
-        cooldown_reset=_parse_bool(req.get("cooldown_reset"), True),
-        cooldown_minutes=_parse_int(req.get("cooldown_minutes"), 5, 1, 120),
-        cooldown_cycles=_parse_int(req.get("cooldown_cycles"), 2, 0, 10),
+        **run_overrides(req, legacy=True),
         memory=memory, color=color, notes="", workspace="", group="",
     )
-    # 未指定的运行参数跟随画布/全局，不把生成器的兜底值当成员工覆盖。
-    for key in board.RUN_DEFAULTS:
-        if key not in req:
-            new_room.pop(key, None)
-    if "auto_compact" in req:
-        new_room["auto_compact"] = _parse_bool(req["auto_compact"], True)
     next_g["rooms"].append(new_room)
     next_g["edges"].append([parent_id, rid])
     next_g.setdefault("relations", [])

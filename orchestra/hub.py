@@ -7,6 +7,7 @@ import secrets
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from . import artifacts, board, areas, tasks, relations, planner, meetings, metrics, org_adjust, org_advisor, memories, office_spaces, office_state
 from . import office_wardrobe, office_design
 from . import communications, files_flow
@@ -38,6 +39,8 @@ class Hub:
         desk.paused = self.read('paused', False) is True
         self.meeting_cancels = {}
         self.memory_running = set()
+        # 仅在切换画布时为同一工作流窗口中转一次，不进入视图配置、任务库或模型上下文。
+        self.chat_drafts = {}
         self.workflow_open = False
         self.office_previews = {}
         self.office_knocks = {}
@@ -55,10 +58,18 @@ class Hub:
         resolved = saved if saved in self.index else "default"
         return resolved, bool(req_id and req_id != resolved)
 
+    def _job_state(self, desk, ident):
+        # 模型调用未返回时，工作线程还没走到下一个暂停检查点。
+        job = self.jobs.get(ident)
+        state = job.state if job and job.desk is desk else desk.states.get(ident)
+        if desk.paused and state and state.get('status') == '执行中':
+            return dict(state, status='已暂停')
+        return state
+
     def _employees(self, desk, g):
         active = {}
-        for ident, saved in desk.states.items():
-            state = self.jobs[ident].state if ident in self.jobs else saved
+        for ident in desk.states:
+            state = self._job_state(desk, ident)
             if state.get('finished'):
                 continue
             signals = dict(state.get('room_states') or {})
@@ -67,7 +78,7 @@ class Hub:
                 signals[focus] = dict(kind='waiting_user', op=state['status'])
             for rid, signal in signals.items():
                 kind = signal['kind']
-                if state.get('status') in ('排队中', '冷却重试中') and kind in ('error', 'thinking'):
+                if state.get('status') == '已暂停' or (state.get('status') in ('排队中', '冷却重试中') and kind in ('error', 'thinking')):
                     kind = 'waiting'
                 if kind != 'idle' and (rid not in active or tasks._room_state_priority(kind) >
                                         tasks._room_state_priority(active[rid][0])):
@@ -93,7 +104,7 @@ class Hub:
         with desk.tasks.open() as db:
             done_count = db.execute("SELECT count(*) FROM tasks WHERE finished=1 AND id NOT IN (SELECT id FROM task_archive)").fetchone()[0]
             art_count = db.execute("SELECT count(*) FROM artifacts").fetchone()[0]
-        jobs = [dict(self.jobs[k].state if k in self.jobs else v) for k, v in desk.states.items()]
+        jobs = [dict(self._job_state(desk, k)) for k in desk.states]
         active_jobs = [j for j in jobs if not j.get("finished")]
         need_confirm = sum(1 for j in active_jobs if j.get("status") in ("待确认", "等待授权", "预算挂起", "失败", "已中断"))
         failed_jobs = sum(1 for j in jobs[-12:] if j.get("status") in ("失败", "已中断", "超时"))
@@ -221,7 +232,11 @@ class Hub:
             require(job.desk is desk and op=='cancel','任务正在运行')
             pending = next((pair for pair in self.waiting_jobs if pair[1] is job), None)
             if pending is None:
-                job.cancel.set()
+                with job.tree_lock:
+                    require(not job.finished and not job.t['finished'] and job.t['status'] in ('执行中', '排队中'), '运行已结束，请刷新')
+                    if 'rev' in req:
+                        require(job.t['rev']==req['rev'], '任务已更新，请刷新')
+                    job.cancel.set()
                 return {}
         t=desk.tasks.load(ident)
         require(not t['finished'],'任务已结束')
@@ -518,6 +533,29 @@ class Hub:
         info['history_epoch'] = desk.history_epoch
         return info
 
+    def _park_draft(self, key, req):
+        client, draft = req.get('client'), req.get('draft')
+        require(isinstance(client, str) and 0 < len(client) <= 64, '请在原工作流窗口暂存草稿')
+        require(isinstance(draft, dict) and draft.get('canvas') == key and draft.get('source') == 'main',
+                '草稿所属会话不匹配')
+        targets, files, budget = (draft.get(k) for k in ('targets', 'files', 'budget'))
+        require(isinstance(targets, list) and len(targets) <= 150 and all(isinstance(t, str) for t in targets)
+                and len(set(targets)) == len(targets) and draft.get('kind') in ('normal', 'notice', 'ask')
+                and all(type(draft.get(k)) is bool for k in ('reset', 'hidden', 'required'))
+                and all(isinstance(draft.get(k), str) for k in ('task', 'criterion', 'text'))
+                and isinstance(files, list) and len(files) <= 12 and all(isinstance(f, dict) for f in files)
+                and isinstance(budget, dict) and budget.keys() <= metering.DEFAULTS.keys() | {'lightweight'},
+                '草稿格式异常，已保留在原窗口')
+        metering.settings(budget, {})
+        # 以序列化字节数限制总量，不静默淘汰其他画布的草稿。
+        data = json.dumps(draft, ensure_ascii=False, separators=(',', ':')).encode('utf8')
+        address = (client, key)
+        used = sum(len(v) for k, v in self.chat_drafts.items() if k != address)
+        require(len(data) <= 17_000_000 and used + len(data) <= 64_000_000,
+                '未切换画布，请先移除较大的草稿附件或清空不用的草稿')
+        self.chat_drafts[address] = data
+        return {}
+
     def request(self, req):
         if req["op"] == "pick_directory":
             from win32_dialogs import pick_directory
@@ -596,6 +634,8 @@ class Hub:
             key = req.get("canvas","default")
             desk = self.desk(key)
             catalog = self.main.catalog
+            if op == 'park_draft':
+                return self._park_draft(key, req)
             if op == 'system_defaults':
                 values = req.get('values')
                 if values is not None:
@@ -682,6 +722,9 @@ class Hub:
                 if saved_global.get("canvas") == key:
                     self.store("office_global", {"canvas": "default"})
                 self.desks.pop(key, None)
+                for address in list(self.chat_drafts):
+                    if address[1] == key:
+                        del self.chat_drafts[address]
                 target_dir = self.folder / key
                 if target_dir.exists():
                     shutil.rmtree(target_dir, ignore_errors=True)
@@ -784,6 +827,7 @@ class Hub:
             if op=="interject":
                 job = self.jobs.get(req.get('id'))
                 require(job and job.desk is desk, '当前画布没有该运行任务')
+                require(not desk.paused and job.state['status'] == '执行中', '任务当前不能插话')
                 return communications.interject(job, req)
             if op in ('workspace_tree','workspace_preview','file_revisions','file_revision','file_rollback',
                       'task_file_preview','task_file_rollback'):
@@ -810,16 +854,21 @@ class Hub:
                 require(req.get('confirmed') is True,'请确认批量操作')
                 changed = []
                 for ident, rev in req['versions'].items():
-                    state = desk.states.get(ident)
-                    if not state or state['finished'] or state['rev']!=rev:
+                    # Hub 锁只保护队列；运行线程可以同时写快照。复核版本和发出取消须在同一把任务锁内。
+                    job = self.jobs.get(ident)
+                    if job and job.desk is not desk:
                         continue
-                    if op=='discard_failed':
-                        if state['status'] not in ('失败','已中断') or state.get('uncertain'):
+                    with job.tree_lock if job else nullcontext():
+                        state = self._job_state(desk, ident)
+                        if not state or state['finished'] or state['rev']!=rev:
                             continue
-                    elif state['status'] not in ('执行中','排队中','冷却重试中'):
-                        continue
-                    self.control(desk,dict(op='cancel',id=ident,rev=rev))
-                    changed.append(ident)
+                        if op=='discard_failed':
+                            if state['status'] not in ('失败','已中断') or state.get('uncertain'):
+                                continue
+                        elif not tasks.can_cancel_active(state) or (job and (job.cancel.is_set() or job.t['rev']!=rev)):
+                            continue
+                        self.control(desk,dict(op='cancel',id=ident,rev=rev))
+                        changed.append(ident)
                 if op=='discard_failed':
                     with desk.tasks.open() as db:
                         db.executemany('INSERT OR IGNORE INTO task_archive SELECT id,? FROM tasks WHERE id=? AND finished=1',
@@ -828,7 +877,7 @@ class Hub:
                         desk.states.pop(ident,None)
                 return dict(count=len(changed))
             if op=="jobs":
-                rows = [dict(self.jobs[k].state if k in self.jobs else v) for k,v in desk.states.items()]
+                rows = [dict(self._job_state(desk, k)) for k in desk.states]
                 if req.get('view')=='summary':
                     return dict(jobs=[tasks.brief(j) for j in rows], before=time.time(), paused=self.main.paused)
                 if req.get('view')=='updates':
@@ -870,8 +919,8 @@ class Hub:
                 return {}
             if op=='task_detail':
                 detail = desk.tasks.details(req['id'])
-                live = self.jobs.get(req['id'])
-                if live and live.desk is desk and live.state.get('status')=='已暂停' and not detail['state']['done']:
+                live = self._job_state(desk, req['id'])
+                if live and live.get('status')=='已暂停' and not detail['state']['done']:
                     detail['state']['status']='已暂停'
                 return detail
             if op=='timeline':
@@ -1175,7 +1224,13 @@ class Hub:
                 data['history_epoch']=getattr(desk,'history_epoch',0)
                 if op=='list':
                     return data
-                return dict(data, catalog=catalog.view(), paused=desk.paused, system_defaults=self.system_defaults.copy())
+                result = dict(data, catalog=catalog.view(), paused=desk.paused, system_defaults=self.system_defaults.copy())
+                client = req.get('resume_draft')
+                if isinstance(client, str) and client:
+                    parked = self.chat_drafts.pop((client, key), None)
+                    if parked:
+                        result['draft'] = json.loads(parked)
+                return result
             if op == 'office_knock':
                 st = office_state.load(desk.folder)
                 room, current = req.get('room'), st['current']
@@ -1562,6 +1617,7 @@ class Hub:
         self.stop.set()
         self.wake_idle.set()
         with self.lock:
+            self.chat_drafts.clear()
             for ev in list(self.meeting_cancels.values()):
                 ev.set()
             for job in list(self.jobs.values()):

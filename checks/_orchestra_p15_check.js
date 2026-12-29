@@ -391,6 +391,18 @@ async function run() {
         await wvPage.click('[data-furniture="main_workstation"]');
         await wvPage.waitForFunction(() => true);
         assert.ok(posted.some(m => m?.openWorkflow?.canvas), '点击电脑须发出 openWorkflow 消息');
+      } else {
+        // WebView2 的 about:blank 没有可用的浏览器持久存储。切换时只经本机内存中转。
+        await wvPage.click('#main');await wvPage.fill('.panel textarea','工作台未发消息');
+        const id=await wvPage.evaluate(async()=>{
+          const {id}=await api('new_canvas',{name:'草稿检查',graph:structuredClone(board)});
+          await switchTo(id);return id
+        });
+        assert.ok(posted.some(m=>m.reload&&m.view.orchestraCanvas===id));
+        assert.ok(!posted.some(m=>m.view&&JSON.stringify(m.view).includes('工作台未发消息')));
+        const parked=await callPy({op:'board',canvas:'default',resume_draft:'workflow'});
+        assert.equal(parked.data.draft.text,'工作台未发消息');
+        assert.ok(!(await callPy({op:'board',canvas:'default',resume_draft:'workflow'})).data.draft);
       }
       await wvPage.close();
     }

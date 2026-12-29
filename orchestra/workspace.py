@@ -19,7 +19,7 @@ OPS = {"list_connections": "", "get_task_status": "", "inspect_subtasks": "targe
        "create_artifact": "name,content,kind?,parent?", "list_artifacts": "", "read_artifact": "id"}
 OPS.update(ask_user="message",notify_user="message",escalate="message",submit_final_result="message,artifact_id?")
 SHARE = {"request_review":"target,message,artifact_id?", "send_message": "target,message", "request_task": "target,message", "share_artifact": "target,message,artifact_id?", "dispatch_parallel": "items", "dispatch_plan": "steps"}
-CREATE_ROOM_OP = {"create_room": "name,memory,profile?,backup?,context?,policy?,retries?,cooldown_reset?,cooldown_minutes?,cooldown_cycles?,auto_compact?,actions?,color?"}
+CREATE_ROOM_OP = {"create_room": "name,memory,profile?,backup?,context?,policy?,timeout?,retries?,cooldown_reset?,cooldown_minutes?,cooldown_cycles?,auto_compact?,compact_percent?,actions?,color?"}
 REVIEW_OPS = {"review_artifact": "id,verdict,notes?"}
 
 

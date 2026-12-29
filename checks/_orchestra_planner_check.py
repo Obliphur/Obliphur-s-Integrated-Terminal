@@ -77,6 +77,7 @@ def check_prompt_redaction():
     req = planner._normalize_req(dict(goal="测试脱敏", max_rooms=4, allowed_profiles=["oit:p1", "oit:p2"]))
     cands = planner._candidates(req, sample_catalog(), [])
     system, user = planner.prompt_payload(req, cands)
+    assert "继承" in system and all(f'"{key}":' not in system for key in board.SYSTEM_KEYS)
     combined = system + user
     for secret in ("SECRET-KEY-NEVER-LEAK", "SECRET-KEY-2", "SECRET-KEY-3",
                    "secret.example.invalid", "secret2.example.invalid", "C:/secret/codex.exe",
@@ -164,9 +165,31 @@ def check_compile_and_layout(root):
     rejected(planner.compile_plan, bad_rev2, req, cands)
 
 
+def check_run_overrides(root):
+    raw = valid_4_rooms(str(root))
+    exact = dict(timeout=180, retries=0, cooldown_reset=False, cooldown_minutes=8,
+                 cooldown_cycles=0, auto_compact=False, compact_percent=40)
+    raw["rooms"][1].update(exact, auto_clear=True, auto_work_memory=True)
+    raw["rooms"][2].update(timeout=None, retries=False, cooldown_reset="false", cooldown_minutes=0,
+                           cooldown_cycles=11, auto_compact=1, compact_percent=101)
+    raw["rooms"][3].update(timeout=70, retries=4, cooldown_reset=True)
+    plan = planner.generate(dict(goal="策略继承", planner="oit:p1"), sample_catalog(), [], None, root,
+                            llm_call=lambda *_: json.dumps(raw))
+    g = plan["graph"]
+    rooms = {r["id"]: r for r in g["rooms"]}
+    for rid in ("pm", "design"):
+        assert not board.SYSTEM_KEYS.intersection(rooms[rid])
+    assert not (board.AUTO_DEFAULTS.keys() - board.SYSTEM_KEYS).intersection(rooms["dev"])
+    assert {k: rooms["dev"][k] for k in exact} == exact
+    assert rooms["rev"]["retries"] == 4 and rooms["rev"]["cooldown_reset"] is True
+    assert rooms["rev"]["timeout"] == 70 and "cooldown_cycles" not in rooms["rev"]
+
+
 def check_hub_and_demo(root):
     hub = Hub(Desk(root / "Orchestra"))
     try:
+        system = dict(timeout=222, retries=6, cooldown_reset=False, compact_percent=77)
+        hub.request(dict(op="system_defaults", previous={}, values=system))
         # demo 离线生成 + max_rooms=1 / max_rooms=4
         p1 = hub.request(dict(op="plan_workflow", planner="demo", goal="写一篇技术综述", max_rooms=1,
                               strategy="economy", automation="chat", independent_review=False, allowed_profiles=[]))
@@ -176,6 +199,9 @@ def check_hub_and_demo(root):
                               directories=[str(root)], allowed_profiles=[]))
         assert len(p4["graph"]["rooms"]) == 5 and p4["graph"]["rounds"] == 16
         assert p4["access_summary"]
+        for plan in (p1, p4):
+            assert all(not board.SYSTEM_KEYS.intersection(r) for r in plan["graph"]["rooms"])
+            assert not plan["graph"].get("auto_defaults")
 
         # apply_plan 拒绝原生或高于 L1 的篡改请求
         bad_g = copy.deepcopy(p4["graph"])
@@ -191,6 +217,30 @@ def check_hub_and_demo(root):
         assert new_id in hub.request(dict(op="canvases"))
         loaded = hub.request(dict(op="board", canvas=new_id))["board"]
         assert len(loaded["rooms"]) == 5 and loaded["areas"]
+
+        # 新画布与增派员工只持久化覆盖，清除后逐层回退。
+        desk = hub.desk(new_id)
+        assert board.effective_rooms(loaded, desk)["pm"]["retries"] == 6
+        loaded["auto_defaults"] = dict(timeout=111, retries=5, cooldown_reset=True)
+        hub.request(dict(op="save_board", canvas=new_id, board=loaded))
+        adj = hub.request(dict(op="adjust_org", canvas=new_id, name="临时助手", timeout=None, retries="0",
+                               cooldown_reset="off", cooldown_cycles="", auto_compact=False, compact_percent=60))
+        g, rid = adj["board"], adj["room_id"]
+        extra = next(r for r in g["rooms"] if r["id"] == rid)
+        assert {k: extra[k] for k in board.SYSTEM_KEYS & extra.keys()} == dict(
+            retries=0, cooldown_reset=False, auto_compact=False, compact_percent=60)
+        assert extra["level"] == 0 and extra["deny_files"]
+        assert board.effective_rooms(g, desk)[rid]["timeout"] == 111
+        for key in board.SYSTEM_KEYS:
+            extra.pop(key, None)
+        g = hub.request(dict(op="save_board", canvas=new_id, board=g))
+        inherited = board.effective_rooms(g, desk)[rid]
+        assert inherited["retries"] == 5 and inherited["cooldown_reset"] and inherited["compact_percent"] == 77
+        g.pop("auto_defaults")
+        g = hub.request(dict(op="save_board", canvas=new_id, board=g))
+        for r in board.effective_rooms(g, desk).values():
+            assert {k: r[k] for k in system} == system
+        assert all(not board.SYSTEM_KEYS.intersection(r) for r in g["rooms"])
 
         # apply_plan replace_current
         cur = hub.request(dict(op="board", canvas=new_id))["board"]
@@ -268,6 +318,7 @@ if __name__ == "__main__":
     try:
         check_prompt_redaction()
         check_compile_and_layout(root)
+        check_run_overrides(root)
         check_hub_and_demo(root)
         check_js_syntax_and_edges()
         print("Orchestra planner OK")

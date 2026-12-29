@@ -5,7 +5,7 @@ import json
 import re
 from pathlib import Path
 
-from . import areas, board, relations
+from . import areas, board, org_adjust, relations
 from .board import require
 from .profiles import CLI
 
@@ -88,7 +88,6 @@ def prompt_payload(req, candidates):
         '{"canvas_name":"1-40字画布名","summary":"简要说明分工与流转","rounds":12,"seconds":600,'
         '"rooms":[{"id":"pm","name":"项目经理","profile":"配置id或空字符串","backup":"可选备用id或空",'
         '"memory":"职责说明","policy":"silent|auto|always|receive","context":"separate|shared|task|none",'
-        '"retries":2,"cooldown_reset":true,"cooldown_minutes":5,"cooldown_cycles":2,"timeout":180,'
         '"color":"jade|blue|gold|rose|violet|slate","needs_workspace":false}],'
         '"links":[{"source":"main或员工 ID","target":"员工 ID或main","actions":["send","delegate","notice","review","supervise"]}],'
         '"initial_task":{"target":"与main直连的员工 ID","message":"首条任务指令","criterion":"验收条件"}}\n'
@@ -98,7 +97,10 @@ def prompt_payload(req, candidates):
         "3. 所有员工必须从 main 沿有效连线可达；supervise/delegate/review 关系均不得成环。\n"
         "4. 若 independent_review 为 true，必须设置独立的审查员，并建立指向它的 review 关系，审查员不得反向 delegate 回被审方。\n"
         "5. 不要请求 native 模式或写入权限；needs_workspace=true 仅表示需要只读访问用户提供的目录。\n"
-        "6. main 只能作为普通通信/通知的接收方（target=main 时 actions 仅限 send/notice），且 source=main 不含 supervise。"
+        "6. main 只能作为普通通信/通知的接收方（target=main 时 actions 仅限 send/notice），且 source=main 不含 supervise。\n"
+        "7. 员工运行策略默认继承。只有用户明确指定时，才在对应员工中填写指定的字段："
+        "timeout（秒）、retries、cooldown_minutes、cooldown_cycles、compact_percent 为整数，"
+        "cooldown_reset、auto_compact 为布尔值。其余字段省略，不要按规划风格填入默认值。"
     )
     user = json.dumps(dict(
         goal=req["goal"],
@@ -318,29 +320,16 @@ def compile_plan(raw, req, candidates):
         color = item.get("color", COLORS[idx % len(COLORS)])
         if color not in COLORS:
             color = COLORS[idx % len(COLORS)]
-        default_retries = 1 if norm_req["strategy"] == "economy" else 3 if norm_req["strategy"] == "quality" else 2
-        retries = item.get("retries", default_retries)
-        retries = max(0, min(10, retries)) if type(retries) is int else default_retries
-        timeout = item.get("timeout", 180)
-        timeout = max(10, min(1800, timeout)) if type(timeout) is int else 180
-        cooldown_reset = bool(item.get("cooldown_reset", True))
-        cm = item.get("cooldown_minutes", 5)
-        cooldown_minutes = max(1, min(120, cm)) if type(cm) is int else 5
-        cc = item.get("cooldown_cycles", 2)
-        cooldown_cycles = max(0, min(10, cc)) if type(cc) is int else 2
         rooms.append(dict(
             id=rid, name=name, x=0, y=0,
             profile=profile, backup=backup,
             mode=mode, agent=level > 0, level=level, deny_files=deny_files,
             policy=policy, context=context,
-            timeout=timeout, retries=retries,
-            cooldown_reset=cooldown_reset, cooldown_minutes=cooldown_minutes, cooldown_cycles=cooldown_cycles,
             accept=True, delegate=False, bridge=False, paused=False,
             memory=str(item.get("memory", "") or "").strip()[:1000],
             color=color, notes="", workspace="", group="",
+            **org_adjust.run_overrides(item),
         ))
-        if type(item.get("auto_compact")) is bool:
-            rooms[-1]["auto_compact"] = item["auto_compact"]
     # 整理有向连线与无向边
     edges_map = {}
     rel_map = {}
