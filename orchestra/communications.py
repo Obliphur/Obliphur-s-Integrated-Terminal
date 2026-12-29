@@ -374,7 +374,7 @@ def send_update(job, n, name, args, *, active_only=False):
         _enqueue(job.t, child, text, n['target'], name)
     if children:
         job.t['nodes'].extend(children)
-        n.update(state='等待并行子任务', waiting=n.pop('pending'), waiting_batch=[c['id'] for c in children])
+        n.update(state='等待并行子任务', waiting_since=time.time(), waiting=n.pop('pending'), waiting_batch=[c['id'] for c in children])
     job.save(timeline=[job.event(n['target'], name, ('追加要求' if name == 'follow_up' else '向下广播') + '：' + text, n['id'])])
     return bool(children)
 

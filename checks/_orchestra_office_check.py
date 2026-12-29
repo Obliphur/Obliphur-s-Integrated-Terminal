@@ -6,12 +6,13 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from orchestra import board, office_design, rehearsal
+from orchestra import artifacts, board, office_design, rehearsal, tasks
 from orchestra.__main__ import Desk
 from orchestra.hub import Hub
 
@@ -120,6 +121,41 @@ def check_backend(tmp: Path):
         assert emp_map["one"]["attention_kind"] == "error"
         assert any(a["employee_id"] == "two" and a["kind"] == "approval" for a in live["attention_items"]), "未入驻员工的异常必须穿透到全局待处理"
 
+        desk.states["t_approval"].update(finished=True, status="已完成")
+        done = next(e for e in hub.request({"op": "office_live"})["employees"] if e["id"] == "two")
+        assert not done["approval_id"] and not done["task_id"] and done["completed_task"]["id"] == "t_approval"
+        desk.states["t_approval"]["status"] = "已取消"
+        assert not next(e for e in hub.request({"op": "office_live"})["employees"] if e["id"] == "two")["completed_task"]
+
+        # 等待只关联真实子节点，不能把同一员工的其他任务当作阻塞项。
+        nodes = [
+            dict(id="p", source="main", target="one", message="汇总", state="等待并行子任务",
+                 waiting_batch=["a", "b"], waiting_since=time.time() - 40,
+                 stall_state=dict(level=2, repeats=2, reason="重复查询已完成子任务")),
+            dict(id="a", target="main", parent="p", state="已完成"),
+            dict(id="b", target="two", parent="p", state="执行中", live_op="读取 · 提纲", recent_ops=["搜索代码"]),
+        ]
+        signals, _ = tasks.compute_room_states(dict(id="j", nodes=nodes, status="执行中"))
+        desk.states.clear()
+        desk.states["j"] = dict(id="j", target="one", active="two", status="执行中", title="汇总",
+                                created=time.time() - 200, room_states=signals)
+        employees = {e["id"]: e for e in hub.request({"op": "office_live"})["employees"]}
+        boss = employees["one"]
+        assert boss["waiting_on"] == ["two"] and boss["waiting_targets"][0]["settled"]
+        assert 39 <= boss["wait_seconds"] < 60 and boss["stall_count"] == 3
+        assert employees["two"]["activity"] == "read" and employees["two"]["recent_ops"] == ["搜索代码"]
+        signals["one"]["waiting_targets"][1]["state"] = "已完成"
+        fresh = next(e for e in hub.request({"op": "office_live"})["employees"] if e["id"] == "one")
+        assert fresh["waiting_on"] == [] and fresh["wait_seconds"] is None
+        assert fresh["work_label"] == "等待汇总"
+        desk.states.clear()
+        for rid in ("one", "two"):
+            artifacts.create(desk.tasks, task_id="j", node_id=rid, room_id=rid, name="成果" + rid, content="正文")
+        res = hub.request(dict(op="office_artifacts", room_id=dev_room["id"]))
+        assert [r["room"] for r in res["rows"]] == ["one"] and "content" not in res["rows"][0]
+        assert len(hub.request(dict(op="office_artifacts", room_id="director"))["rows"]) == 2
+        expect_error(lambda: hub.request(dict(op="office_artifacts", room_id="missing")), "房间不存在")
+
         # 6. AI 装修离线演示：预览不落盘 → 应用落盘且保护已绑定工位
         before_room = copy_room = next(r for r in b["floors"][0]["rooms"] if r["id"] == dev_room["id"])
         pv = hub.request({
@@ -154,6 +190,64 @@ def check_backend(tmp: Path):
             "edit_revision": applied["building"]["edit_revision"],
         })
         assert "one" in res["live"]["unassigned_ids"]
+        # 两个窗口并发编辑，落后草稿不得覆盖新版本。
+        rev = res["building"]["edit_revision"]
+        def stage(action, previous=None, **fields):
+            return hub.request(dict(op="office_edit", action=action, draft=True,
+                                    draft_id=previous["draft_id"] if previous else "",
+                                    edit_revision=previous["building"]["edit_revision"] if previous else rev, **fields))
+
+        def finish(view, action):
+            return hub.request(dict(op="office_draft", draft_id=view["draft_id"], action=action,
+                                    edit_revision=view["building"]["edit_revision"]))
+
+        other = stage("add_floor")
+        draft = stage("save_template", room_id="director", name="主管样板")
+        draft = stage("use_template", draft, floor_id="f1", template="主管样板", name="新办公室")
+        clone = draft["building"]["floors"][-1]["rooms"][-1]
+        assert not clone["locked"] and clone["name"] == "新办公室"
+        item = clone["items"][0]
+        draft = stage("update_item", draft, room_id=clone["id"], item_id=item["id"], fixed=True)
+        expect_error(lambda: stage("remove_item", draft, room_id=clone["id"], item_id=item["id"]), "解锁")
+        assert hub.request(dict(op="office_building"))["building"]["edit_revision"] == rev
+        finish(draft, "commit")
+        expect_error(lambda: finish(other, "commit"), "其他窗口")
+        saved = finish(other, "cancel")["building"]
+        assert "主管样板" in saved["saved_rooms"]
+        assert rehearsal.find_room(saved, clone["id"])[1]["items"][0]["fixed"]
+        people = res["live"]["employees"]
+        saved["assignments"] = {e["id"]:dict(room="director", facility="") for e in people}
+        rehearsal._place_in_building(saved, people)
+        used = [e["active_facility"] for e in people if e["active_facility"]]
+        assert len(used) == len(set(used))
+        assert len({e["slot_x"] for e in people}) == len(people)
+        for tpl in ("engineering", "library", "design", "archive"):
+            layout = rehearsal._template_room(tpl, "sample", tpl)
+            for it in layout["items"]:
+                rehearsal.check_item_fit(layout, it, exclude_id=it["id"])
+        # 休闲动作取决于当前家具，开始工作后不能继续使用休闲点。
+        visitor = dict(people[0], busy=False, work_state="idle", activity="", task_id="",
+                       needs_attention=False, attention_kind="")
+        for kind, pose in (("coffee_bar", "stand_coffee"), ("water_cooler", "stand_water"),
+                           ("bookshelf", "stand_read"), ("whiteboard", "stand_write"),
+                           ("window", "back"), ("sofa", "sit_idle")):
+            point = dict(kind=kind, id="spot", slot=1, span=2, flip=True, work=False)
+            room = dict(id="director", items=[point], slots=6)
+            layout = dict(floors=[dict(rooms=[room])], assignments=saved["assignments"])
+            rehearsal._place_in_building(layout, [visitor])
+            assert visitor["pose"] == pose and visitor["active_facility"] == "spot" and visitor["flip"]
+            working = dict(visitor, busy=True, work_state="working")
+            rehearsal._place_in_building(layout, [working])
+            assert not working["active_facility"] and working["pose"] == "stand_think"
+        # 高密度站位和离职残留分配不得修改原始布局。
+        crowd = [dict(people[0], id=f"test{i}", busy=True) for i in range(100)]
+        saved["assignments"].update({e["id"]: dict(room="director", facility="") for e in crowd})
+        original = json.dumps(saved)
+        summary, missing = rehearsal._place_in_building(saved, crowd)
+        assert summary["director"]["count"] == 100 and not missing
+        positions = [e["slot_x"] for e in crowd]
+        rehearsal._place_in_building(saved, crowd)
+        assert positions == [e["slot_x"] for e in crowd] and json.dumps(saved) == original
         print("OFFICE BACKEND OK")
     finally:
         hub.close()
@@ -174,12 +268,28 @@ def check_frontend(tmp: Path):
 
     hub = Hub(Desk(tmp / "OrchestraUI"))
     try:
+        graph = board.initial()
+        for employee in graph["rooms"][1:]:
+            employee.update(profile="demo", policy="always")
+        hub.request(dict(op="save_board", board=graph))
+        # 时间线夹具不启动工作线程，派发和交付必须沿相反方向。
+        desk = hub.desk("default")
+        snapshot = json.dumps(dict(nodes=[dict(id="child", source="main", target="one")]))
+        with desk.tasks.open() as db:
+            db.execute("INSERT INTO tasks VALUES(?,?,?,?,?)", ("office-demo",1,1,100,snapshot))
+            for i,(room,actor,kind) in enumerate([("one","main","delivered"),("one","员工 01","subtask_done")]):
+                db.execute("INSERT INTO timeline VALUES(?,?,?,?,?,?,?,?)",
+                           (str(i),"office-demo",room,actor,kind,"测试事件"+str(i),"child",100+i*30))
+        events = hub.request(dict(op="office_replay",task="office-demo"))
+        assert [(e["room"],e["target"]) for e in events] == [("main","one"),("one","main")]
         with subprocess.Popen(
             ["node", str(Path(__file__).with_suffix(".js"))],
             cwd=ROOT, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             text=True, encoding="utf-8",
         ) as proc:
-            timer = threading.Timer(90, proc.kill)
+            cycles = int(env.get("OFFICE_CYCLES") or 0)
+            soak = int(env.get("OFFICE_SOAK_SECONDS") or 0) if cycles else 0
+            timer = threading.Timer(90 + soak + cycles // 100, proc.kill)
             timer.start()
             try:
                 for line in proc.stdout:

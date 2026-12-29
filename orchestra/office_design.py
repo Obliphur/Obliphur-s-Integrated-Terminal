@@ -29,7 +29,7 @@ def _protected_items(building, room):
         for a in building["assignments"].values()
         if a["room"] == room["id"] and a.get("facility")
     }
-    return locked_ids
+    return locked_ids | {it["id"] for it in room["items"] if it.get("fixed")}
 
 
 def _suggest(profile, ref, graph, stop, folder, description, room, locked_ids):
@@ -183,7 +183,7 @@ def preview(hub, req):
     require(isinstance(ref, str) and (ref == "demo" or ref.startswith("oit:")), "请选择装修模型")
     with hub.lock:
         desk = hub.desk(key)
-        building = rehearsal.load(desk.folder)
+        building = rehearsal.draft_view(hub, key, req)
         require(type(revision) is int and revision == building["edit_revision"], "排练楼已更新，请重新生成方案")
         _, room = rehearsal.find_room(building, room_id)
         require(room is not None, "装修房间不存在")
@@ -198,14 +198,14 @@ def preview(hub, req):
     next_room, summary = _compile(original, plan, locked_ids)
     token = secrets.token_urlsafe(24)
     with hub.lock:
-        latest = rehearsal.load(hub.desk(key).folder)
+        latest = rehearsal.draft_view(hub, key, req)
         require(latest["edit_revision"] == revision, "排练楼已更新，请重新生成方案")
         _, latest_room = rehearsal.find_room(latest, room_id)
         require(latest_room == original, "房间已更新，请重新生成方案")
         cache = hub.office_previews
         while len(cache) >= 16:
             cache.pop(next(iter(cache)))
-        cache[token] = (key, room_id, revision, time.monotonic() + 600, original, next_room)
+        cache[token] = (key, room_id, revision, time.monotonic() + 600, original, next_room, req.get("draft_id"))
     return {"room": next_room, "summary": summary, "token": token}
 
 
@@ -216,20 +216,24 @@ def apply(hub, req):
     token = req.get("token")
     with hub.lock:
         entry = hub.office_previews.get(token) if isinstance(token, str) else None
-        require(entry and entry[:3] == (key, room_id, revision) and entry[3] > time.monotonic(),
+        require(entry and entry[6] == req.get("draft_id") and entry[:3] == (key, room_id, revision) and entry[3] > time.monotonic(),
                 "装修预览无效或已过期，请重新生成")
         original, next_room = entry[4], entry[5]
         desk = hub.desk(key)
-        building = rehearsal.load(desk.folder)
+        building = rehearsal.draft_view(hub, key, req)
         require(building["edit_revision"] == revision, "排练楼已更新，请重新生成方案")
         _, cur_room = rehearsal.find_room(building, room_id)
         require(cur_room == original, "房间布局已变更，请重新生成方案")
         locked_ids = _protected_items(building, cur_room)
-        cur_ids = {it["id"] for it in next_room["items"] if it.get("work")}
+        cur_ids = {it["id"] for it in next_room["items"] if it.get("work") or it.get("fixed")}
         require(locked_ids <= cur_ids, "已绑定的工位受到保护，无法应用此方案")
         cur_room["style"] = next_room["style"]
         cur_room["items"] = next_room["items"]
         building["edit_revision"] += 1
+        if req.get("draft") or req.get("draft_id"):
+            data = rehearsal.stage(hub, key, req, building)
+            del hub.office_previews[token]
+            return data
         rehearsal.save(desk.folder, building)
         del hub.office_previews[token]
         return rehearsal.building_payload(hub, key)

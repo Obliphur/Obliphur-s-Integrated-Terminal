@@ -47,14 +47,15 @@ window.RehearsalArt = (() => {
     const h = hashStr(emp?.id || emp?.name || 'emp');
     const isMain = !!emp?.is_main;
     const base = {
+      build: 'regular',
       hair_style: isMain ? 'bob' : DEFAULT_OPTIONS.hair_style[h % DEFAULT_OPTIONS.hair_style.length],
-      hair_color: isMain ? '#c9ccd6' : DEFAULT_OPTIONS.hair_color[(h >> 3) % DEFAULT_OPTIONS.hair_color.length],
-      skin_tone: DEFAULT_OPTIONS.skin_tone[(h >> 6) % DEFAULT_OPTIONS.skin_tone.length],
-      top_style: isMain ? 'blazer' : DEFAULT_OPTIONS.top_style[(h >> 8) % DEFAULT_OPTIONS.top_style.length],
-      top_color: isMain ? '#2d3b4e' : (COLOR_MAP[emp?.color] || DEFAULT_OPTIONS.top_color[(h >> 11) % DEFAULT_OPTIONS.top_color.length]),
-      bottom_color: DEFAULT_OPTIONS.bottom_color[(h >> 14) % DEFAULT_OPTIONS.bottom_color.length],
-      accessory: isMain ? 'star_clip' : DEFAULT_OPTIONS.accessory[(h >> 17) % DEFAULT_OPTIONS.accessory.length],
-      eye_style: DEFAULT_OPTIONS.eye_style[(h >> 20) % DEFAULT_OPTIONS.eye_style.length],
+      hair_color: isMain ? '#c9ccd6' : DEFAULT_OPTIONS.hair_color[(h >>> 3) % DEFAULT_OPTIONS.hair_color.length],
+      skin_tone: DEFAULT_OPTIONS.skin_tone[(h >>> 6) % DEFAULT_OPTIONS.skin_tone.length],
+      top_style: isMain ? 'blazer' : DEFAULT_OPTIONS.top_style[(h >>> 8) % DEFAULT_OPTIONS.top_style.length],
+      top_color: isMain ? '#2d3b4e' : (COLOR_MAP[emp?.color] || DEFAULT_OPTIONS.top_color[(h >>> 11) % DEFAULT_OPTIONS.top_color.length]),
+      bottom_color: DEFAULT_OPTIONS.bottom_color[(h >>> 14) % DEFAULT_OPTIONS.bottom_color.length],
+      accessory: isMain ? 'star_clip' : DEFAULT_OPTIONS.accessory[(h >>> 17) % DEFAULT_OPTIONS.accessory.length],
+      eye_style: DEFAULT_OPTIONS.eye_style[(h >>> 20) % DEFAULT_OPTIONS.eye_style.length],
     };
     return custom ? { ...base, ...custom } : base;
   }
@@ -129,12 +130,13 @@ window.RehearsalArt = (() => {
       s('path', { d: 'M-2,-33.5 Q1,-30.5 4,-33.5', fill: 'none', stroke: OUTLINE, 'stroke-width': 1.4, 'stroke-linecap': 'round' }, g);
       return;
     }
+    const eyes = s('g', {class:'rh-eyes'}, g);
     const r = ap.eye_style === 'bright' ? 2.1 : 1.7;
-    s('ellipse', { cx: -4.6, cy: eyeY, rx: r, ry: isFocused ? r * 0.72 : r * 1.05, fill: '#1a2232' }, g);
-    s('ellipse', { cx: 5.6, cy: eyeY, rx: r, ry: isFocused ? r * 0.72 : r * 1.05, fill: '#1a2232' }, g);
+    s('ellipse', { cx: -4.6, cy: eyeY, rx: r, ry: isFocused ? r * 0.72 : r * 1.05, fill: '#1a2232' }, eyes);
+    s('ellipse', { cx: 5.6, cy: eyeY, rx: r, ry: isFocused ? r * 0.72 : r * 1.05, fill: '#1a2232' }, eyes);
     if (!isFocused && !isAlert) {
-      s('circle', { cx: -5.2, cy: eyeY - 0.8, r: 0.7, fill: '#fff' }, g);
-      s('circle', { cx: 5, cy: eyeY - 0.8, r: 0.7, fill: '#fff' }, g);
+      s('circle', { cx: -5.2, cy: eyeY - 0.8, r: 0.7, fill: '#fff' }, eyes);
+      s('circle', { cx: 5, cy: eyeY - 0.8, r: 0.7, fill: '#fff' }, eyes);
     }
     if (isAlert) {
       s('circle', { cx: 1, cy: -32.8, r: 2, fill: '#2a222b' }, g);
@@ -186,7 +188,9 @@ window.RehearsalArt = (() => {
       class: 'rh-actor-svg rh-pose-' + pose,
       'aria-hidden': 'true',
     });
-    const root = s('g', flip ? { transform: 'scale(-1,1)' } : {}, svg);
+    const shape = ap.build === 'slim' ? [.91, 1.03] : ap.build === 'broad' ? [1.12, .97] : [1,1];
+    const direction = s('g', flip ? { transform: 'scale(-1,1)' } : {}, svg);
+    const root = s('g', { transform: `scale(${shape.join(',')})` }, direction);
     // 脚下接地柔影
     s('ellipse', { cx: 0, cy: seated ? -2 : 1, rx: 14, ry: 4.5, fill: 'rgba(0,0,0,0.28)' }, root);
 
@@ -213,10 +217,11 @@ window.RehearsalArt = (() => {
       s('rect', { x: 4, y: -8, width: 6, height: 7, rx: 2, fill: ap.bottom_color, stroke: OUTLINE, 'stroke-width': 1.5 }, body);
       s('ellipse', { cx: 8, cy: -1, rx: 4, ry: 2.2, fill: '#1c222d' }, body);
     } else {
-      s('rect', { x: -6.5, y: -11, width: 5, height: 11, rx: 2, fill: ap.bottom_color, stroke: OUTLINE, 'stroke-width': 1.5 }, body);
-      s('rect', { x: 1.5, y: -11, width: 5, height: 11, rx: 2, fill: ap.bottom_color, stroke: OUTLINE, 'stroke-width': 1.5 }, body);
-      s('ellipse', { cx: -4, cy: 0.2, rx: 3.8, ry: 2, fill: '#1c222d' }, body);
-      s('ellipse', { cx: 4, cy: 0.2, rx: 3.8, ry: 2, fill: '#1c222d' }, body);
+      const legs = s('g', { class: 'rh-legs' }, body);
+      s('rect', { x: -6.5, y: -11, width: 5, height: 11, rx: 2, fill: ap.bottom_color, stroke: OUTLINE, 'stroke-width': 1.5 }, legs);
+      s('rect', { x: 1.5, y: -11, width: 5, height: 11, rx: 2, fill: ap.bottom_color, stroke: OUTLINE, 'stroke-width': 1.5 }, legs);
+      s('ellipse', { cx: -4, cy: 0.2, rx: 3.8, ry: 2, fill: '#1c222d' }, legs);
+      s('ellipse', { cx: 4, cy: 0.2, rx: 3.8, ry: 2, fill: '#1c222d' }, legs);
     }
 
     // 4. 躯干与上衣
@@ -224,6 +229,9 @@ window.RehearsalArt = (() => {
       d: 'M-9.5,-25 Q0,-28 9.5,-25 L10.5,-9 L-10.5,-9 Z',
       fill: ap.top_color, stroke: OUTLINE, 'stroke-width': 1.8, 'stroke-linejoin': 'round',
     }, body);
+    if (ap.top_style === 'sweater') {
+      for (const y of [-21,-17,-13]) s('path',{d:`M-8 ${y}h16`,stroke:'#fff4','stroke-width':1.5},body);
+    }
     if (ap.top_style === 'blazer') {
       s('path', { d: 'M-4,-25 L0,-16 L4,-25', fill: '#edf2fa', stroke: OUTLINE, 'stroke-width': 1 }, body);
     } else if (ap.top_style === 'shirt') {
@@ -237,14 +245,30 @@ window.RehearsalArt = (() => {
 
     // 5. 头部与五官
     s('circle', { cx: 0, cy: -40, r: 14.5, fill: ap.skin_tone, stroke: OUTLINE, 'stroke-width': 1.9 }, body);
-    drawEyesAndMouth(body, ap, pose);
-
-    // 6. 前发与饰品
-    drawFrontHair(body, ap);
-    drawAccessory(body, ap);
+    if (pose === 'back' || pose === 'stand_write') {
+      s('path',{d:'M-15 -41 Q-15 -56 0 -56 Q16 -55 15 -40 L12 -30 Q4 -25 -12 -30 Z',
+        fill:ap.hair_color,stroke:OUTLINE,'stroke-width':1.6},body);
+      s('path',{d:'M-9 -47 Q-5 -53 5 -51 M-11 -39 Q-8 -36 -9 -33',stroke:'#ffffff40',fill:'none'},body);
+      if (ap.hair_style === 'ponytail') s('path',{d:'M-4 -38 Q-10 -21 0 -18 Q8 -23 4 -38 Z',fill:ap.hair_color,stroke:OUTLINE},body);
+    } else if (pose === 'walk') {
+      s('path',{d:'M-14 -36 Q-19 -54 0 -56 Q12 -56 15 -46 L3 -45 L-1 -34 Z',fill:ap.hair_color,stroke:OUTLINE},body);
+      s('ellipse',{cx:8,cy:-40,rx:1.6,ry:2.3,fill:OUTLINE},body);
+      s('path',{d:'M8 -34 q3 2 5 0',stroke:OUTLINE,fill:'none'},body);
+    } else {
+      drawEyesAndMouth(body, ap, pose);
+      drawFrontHair(body, ap);
+      drawAccessory(body, ap);
+    }
 
     // 7. 手持道具
-    if (pose === 'sit_review' || pose === 'stand_think') {
+    if (pose === 'stand_read') {
+      const book = s('g',{class:'rh-book'},body);
+      s('path',{d:'M-11 -23 Q-5 -24 0 -21 Q5 -24 11 -23 V-12 Q5 -13 0 -10 Q-5 -13 -11 -12 Z',
+        fill:'#fff5dc',stroke:'#794f3e','stroke-width':1.5},book);
+      s('path',{d:'M0 -21 V-10 M-9 -20 l6 1 m-6 2 l5 1 M3 -19 l6 -1 m-6 4 l5 -1',
+        fill:'none',stroke:'#b4957f'},book);
+      s('path',{class:'rh-page',d:'M0 -21 Q5 -24 10 -23 V-13 L0 -10 Z',fill:'#fbebcf'},book);
+    } else if (pose === 'sit_review' || pose === 'stand_think') {
       s('rect', { x: 7, y: -23, width: 10, height: 12, rx: 1.5, fill: '#f0f4ff', stroke: '#6c8cd8', 'stroke-width': 1.4, transform: 'rotate(-8 12 -17)' }, body);
       s('line', { x1: 9, y1: -19, x2: 14, y2: -19, stroke: '#7c93bd', 'stroke-width': 1.2 }, body);
       s('line', { x1: 9, y1: -16, x2: 14, y2: -16, stroke: '#7c93bd', 'stroke-width': 1.2 }, body);
@@ -258,17 +282,30 @@ window.RehearsalArt = (() => {
     else if (pose === 'raise_hand') frontArmD = 'M9,-23 L16,-44';
     else if (pose === 'celebrate') frontArmD = 'M9,-23 L17,-41';
     else if (pose === 'stand_think') frontArmD = 'M8,-22 L9,-31';
+    else if (pose === 'stand_read') frontArmD = 'M10 -22 L13 -14 L9 -14';
+    else if (pose === 'stand_write') frontArmD = 'M9 -22 L18 -27 L20 -38';
+    const drink = pose === 'stand_coffee' || pose === 'stand_water';
+    if (drink) frontArmD = 'M8 -22 L14 -15 L16 -23';
+    const hand = s('g',{class:'rh-hand'},body);
     s('path', {
       class: 'rh-arm-front',
       d: frontArmD, fill: 'none', stroke: OUTLINE, 'stroke-width': 6.8, 'stroke-linecap': 'round',
-    }, body);
+    }, hand);
     s('path', {
       class: 'rh-arm-front',
       d: frontArmD, fill: 'none', stroke: ap.top_color, 'stroke-width': 3.8, 'stroke-linecap': 'round',
-    }, body);
+    }, hand);
 
+    if (drink) {
+      const coffee = pose === 'stand_coffee';
+      if (coffee) s('path',{d:'M20 -28 q7 0 0 5',stroke:'#e3c4a0',fill:'none','stroke-width':2},hand);
+      s('path',{d:'M12 -30 H21 L20 -22 H13 Z',fill:coffee?'#fff3db':'#b4e7fc',stroke:OUTLINE},hand);
+      s('ellipse',{cx:16.5,cy:-29.5,rx:4,ry:1.2,fill:coffee?'#855236':'#59b6e0'},hand);
+    } else if (pose === 'stand_write') {
+      s('path',{d:'M19 -36 L22 -43',stroke:'#8bd4ff','stroke-width':2.4,'stroke-linecap':'round'},hand);
+    }
     // 9. 头顶状态徽标
-    drawStateBadge(root, pose);
+    if (['raise_hand','ask','alert','celebrate','stand_wait'].includes(pose)) drawStateBadge(root, pose);
     return svg;
   }
 
@@ -289,6 +326,7 @@ window.RehearsalArt = (() => {
     const g = s('g', {
       transform: item.flip ? `translate(${x + w},0) scale(-1,1)` : `translate(${x},0)`,
       class: 'rh-furn rh-furn-' + item.kind,
+      'data-furniture': item.id, 'data-fixed': String(!!item.fixed),
     }, layer);
     const floorY = h - 22;
     const stroke = OUTLINE;
@@ -298,11 +336,13 @@ window.RehearsalArt = (() => {
 
     switch (item.kind) {
       case 'window': {
-        const sky = lighting === 'cool' ? '#3d5878' : lighting === 'dim' ? '#1e273a' : '#2b3e5c';
-        s('rect', { x: 8, y: 24, width: w - 16, height: 88, rx: 3, fill: sky, stroke: '#5a6d8a', 'stroke-width': 3 }, g);
-        s('rect', { x: 20, y: 54, width: 22, height: 56, fill: 'rgba(14,20,32,0.55)' }, g);
-        s('rect', { x: 52, y: 40, width: 26, height: 70, fill: 'rgba(14,20,32,0.62)' }, g);
-        s('rect', { x: 92, y: 60, width: 32, height: 50, fill: 'rgba(14,20,32,0.5)' }, g);
+        s('rect', { x: 8, y: 24, width: w-16, height: 88, rx: 3, fill: 'var(--sky-end)', stroke: '#687d9a', 'stroke-width': 3 }, g);
+        for (let i=0; i<8; i++) {
+          const x = 10+i*23, y=42+((i*31)%46);
+          s('rect',{x,y,width:21,height:110-y,fill:i%2?'#21344a':'#30445e'},g);
+          for (let k=y+5; k<106; k+=9) s('path',{d:`M${x+4} ${k}h13`, stroke:'var(--windows)', 'stroke-dasharray':'4 3','stroke-width':3},g);
+        }
+        s('path',{d:'M46 26 L88 26 48 110 10 110 Z M100 26 L112 26 72 110 60 110 Z',fill:'#ffffff17'},g);
         s('line', { x1: w / 2, y1: 24, x2: w / 2, y2: 112, stroke: '#5a6d8a', 'stroke-width': 2.5 }, g);
         break;
       }
@@ -351,6 +391,7 @@ window.RehearsalArt = (() => {
       }
       case 'workstation':
       case 'exec_desk': {
+        g.setAttribute('data-desk', item.id);
         const isExec = item.kind === 'exec_desk';
         // 办公椅（略靠左，与右侧显示器错开以不挡角色脸部）
         s('rect', { x: w * 0.28, y: floorY - 46, width: 22, height: 28, rx: 5, fill: '#2f3848', stroke, 'stroke-width': 1.6 }, g);
@@ -360,6 +401,11 @@ window.RehearsalArt = (() => {
         s('rect', { x: 10, y: floorY - 30, width: w - 20, height: 7, rx: 1.5, fill: isExec ? '#6e4f3a' : wood, stroke, 'stroke-width': 1.8 }, g);
         s('rect', { x: 16, y: floorY - 23, width: 5, height: 23, fill: metal, stroke, 'stroke-width': 1.2 }, g);
         s('rect', { x: w - 21, y: floorY - 23, width: 5, height: 23, fill: metal, stroke, 'stroke-width': 1.2 }, g);
+        if (!isExec) {
+          s('path',{d:`M15 ${floorY-61} l29 5 v20 l-29 -3 Z`,fill:screenGlow,stroke:'#101b2a','stroke-width':2.6},g);
+          s('path',{d:`M29 ${floorY-37}v7`,stroke:metal,'stroke-width':4},g);
+          if (active) s('path',{d:`M19 ${floorY-54}l14 2m-14 3l19 3m-19 2l10 2`,stroke:'#a5eee8','stroke-width':1.8},g);
+        }
         // 错位斜置显示器（靠右放置，绝不遮挡人物五官）
         s('rect', { x: w - 42, y: floorY - 56, width: 26, height: 20, rx: 2, fill: screenGlow, stroke: '#212a38', 'stroke-width': 2.2 }, g);
         if (active) {
@@ -418,8 +464,20 @@ window.RehearsalArt = (() => {
   function renderRoomSceneSVG(room, slotW, height, activeFacilities) {
     const width = room.slots * slotW;
     const svg = s('svg', { viewBox: `0 0 ${width} ${height}`, class: 'rh-scene-svg', 'aria-hidden': 'true' });
+    const shadows = s('g', { fill: '#080e1d55' }, svg);
+    for (const it of room.items.filter(i => i.lane === 'main')) {
+      s('ellipse',{cx:(it.slot+it.span*.5)*slotW,cy:height-21,rx:it.span*slotW*.48,ry:5},shadows);
+    }
     const back = s('g', { class: 'rh-lane-back' }, svg);
     const main = s('g', { class: 'rh-lane-main' }, svg);
+    if (room.items.some(i=>i.kind==='meeting_table')) {
+      const pane=s('g',{'pointer-events':'none'},main);
+      s('rect',{x:3,y:4,width:width-6,height:height-27,fill:'#83cbe411',stroke:'#98bed344'},pane);
+      for(let x=slotW;x<width;x+=slotW*2) {
+        s('path',{d:`M${x} 4v${height-27}`,stroke:'#90a9bf66','stroke-width':3},pane);
+        s('path',{d:`M${x+14} 5l-42 115`,stroke:'#edfaff13','stroke-width':13},pane);
+      }
+    }
     const lighting = room.style?.lighting || 'warm';
     const act = activeFacilities instanceof Set ? activeFacilities : new Set();
     for (const it of room.items || []) {
@@ -429,7 +487,36 @@ window.RehearsalArt = (() => {
     return svg;
   }
 
+  function cityscape() {
+    const sky = s('svg',{class:'rh-sky',viewBox:'0 0 1600 900', preserveAspectRatio:'xMidYMax slice','aria-hidden':true});
+    const defs = s('defs',{},sky);
+    const glass = s('pattern',{id:'rh-glass',width:39,height:44,patternUnits:'userSpaceOnUse'},defs);
+    s('path',{d:'M3 3h6m6 0h6m7 0h6M3 15h6m19 0h6M15 27h6M3 39h6m12 0h6',
+      stroke:'var(--windows)','stroke-width':4},glass);
+    for(let i=0;i<84;i++) s('circle',{cx:(i*1513)%1600,cy:(i*i*53)%530,r:i%4===0?1.6:.8,fill:'#fffa',class:'rh-star'},sky);
+    s('circle',{cx:1300,cy:161,r:43,fill:'var(--orb)',class:'rh-orb'},sky);
+    for(let layer=0;layer<3;layer++){
+      const skyline=s('g',{opacity:[.37,.66,1][layer]},sky);
+      let x=-50;
+      for(let i=0;x<1600;i++){
+        const seed=hashStr(layer+'-'+i), w=44+seed%87, h=110+(seed>>>8)%(500-layer*140);
+        const y=900-h, fill=['#364e69','#1e314c','#101e33'][layer];
+        if(i%3===0) {
+          s('rect',{x:x+11,y:y-18,width:w-24,height:22,fill},skyline);
+          s('path',{d:`M${x+w/2} ${y}v-57`,stroke:fill,'stroke-width':3},skyline);
+          s('circle',{cx:x+w/2,cy:y-58,r:2,fill:'#ffc398'},skyline);
+        }
+        s('rect',{x,y,width:w,height:h,fill},skyline);
+        s('rect',{x:x+5,y:y+9,width:w-11,height:h-10,fill:'url(#rh-glass)',opacity:.36+seed%5*.09},skyline);
+        s('rect',{x,y,width:w*.16,height:h,fill:'#050f2338'},skyline);
+        x+=w+3;
+      }
+    }
+    return sky;
+  }
+
   return {
+    cityscape,
     DEFAULT_OPTIONS,
     resolveAppearance,
     renderCharacterSVG,

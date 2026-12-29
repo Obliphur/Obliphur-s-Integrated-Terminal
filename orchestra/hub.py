@@ -44,6 +44,7 @@ class Hub:
         self.chat_drafts = {}
         self.workflow_open = False
         self.office_previews = {}
+        self.office_drafts = {}
         self.stop = threading.Event()
         self.wake_idle = threading.Event()
         self.idle_ready = set()
@@ -627,9 +628,16 @@ class Hub:
             if op == "office_building":
                 key = req.get("canvas", "default")
                 return rehearsal.building_payload(self, key)
+            if op == "office_replay":
+                return rehearsal.office_replay(self.desk(req.get("canvas", "default")), req.get("task"))
+            if op == "office_artifacts":
+                return rehearsal.office_artifacts(self.desk(req.get("canvas", "default")),
+                                                  req.get("room_id"), req.get("offset", 0))
+            if op == "office_draft":
+                return rehearsal.draft_action(self, req.get("canvas", "default"), req)
             if op == "office_live":
                 key = req.get("canvas", "default")
-                return rehearsal.live_snapshot(self, key)
+                return rehearsal.live_snapshot(self, key, rehearsal.draft_view(self, key, req))
             key = req.get("canvas","default")
             desk = self.desk(key)
             catalog = self.main.catalog
@@ -1231,6 +1239,10 @@ class Hub:
             if op == 'office_edit':
                 g = board.load(desk.folder)
                 valid_ids = {r['id'] for r in g['rooms'] if not r.get('portal')}
+                if req.get("draft") or req.get("draft_id"):
+                    view = rehearsal.draft_view(self, key, req)
+                    rehearsal.apply_edit(desk.folder, req, valid_ids, view)
+                    return rehearsal.stage(self, key, req, view)
                 rehearsal.apply_edit(desk.folder, req, valid_ids)
                 return rehearsal.building_payload(self, key)
             if op=="copy_room":

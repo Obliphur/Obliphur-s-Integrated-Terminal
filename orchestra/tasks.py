@@ -191,6 +191,11 @@ def compute_room_states(tree, rooms_by_id=None):
         if cur and _room_state_priority(cur['kind']) > _room_state_priority(kind):
             return
         row = dict(kind=kind, task_id=tree.get('id', ''), task_title=title, **extra)
+        node = by_id.get(row.get('node_id'), {})
+        stall = node.get('stall_state') or {}
+        if stall.get('level') and stall.get('reason'):
+            row['stall'] = dict(level=stall['level'], reason=str(stall['reason'])[:240],
+                                count=int(stall.get('repeats') or 0) + 1)
         states[rid] = row
 
     for n in nodes:
@@ -207,6 +212,9 @@ def compute_room_states(tree, rooms_by_id=None):
                 waiting_for=[tree.get('question') or (tree.get('approval') or {}).get('title') or st])
         elif st in ('等待并行子任务', '等待子任务'):
             kids = [by_id[cid] for cid in (n.get('waiting_batch') or []) if cid in by_id] or children_of.get(n['id'], [])
+            # 串行委派只等待本轮子节点，不能把过往轮次累计进进度。
+            if st == '等待子任务' and not n.get('waiting_batch'):
+                kids = kids[-1:]
             done_cnt = sum(1 for c in kids if c.get('state') in ('已完成', '已接收', '已取消', '已改派', '已接管'))
             total_cnt = len(kids)
             wlist = [dict(id=c['id'], room_id=c['target'], name=rnames.get(c['target'], c['target']),
@@ -214,7 +222,8 @@ def compute_room_states(tree, rooms_by_id=None):
             progress = f"{done_cnt}/{total_cnt}" if total_cnt else ''
             put(rid, 'waiting_sub', node_id=n['id'], op=op or (f"等待下属 {progress}" if progress else '等待下属'),
                 progress=progress, done_count=done_cnt, total_count=total_cnt,
-                waiting_targets=wlist, recent_ops=recent)
+                waiting_targets=wlist, recent_ops=recent,
+                waiting_since=n.get('waiting_since') or 0)
             for c in kids:
                 if c.get('state') in ('待处理', '排队中', '执行中'):
                     edges.append(dict(source=rid, target=c['target'], kind='review' if c.get('action') == 'review' else 'dispatch'))
@@ -363,6 +372,9 @@ def public(tree, rooms_by_id=None, graph=None):
                 missing_items=(tree.get('completion_report') or {}).get('missing_items', []),
                 **metering.public(tree),
                 room_states=room_states, active_edges=active_edges,
+                batch_wait=([dict(id=c['id'], room_id=c['target'], state=c['state'], op=c.get('live_op', ''))
+                             for c in tree['nodes'] if c.get('parent') == first['id']]
+                            if first.get('coordinator') and first.get('state') == '等待并行子任务' else []),
                 preview='', required_rooms=list(tree.get('required_rooms') or []),
                 batch_targets=tree.get('batch_targets', []), receipts=communications.receipts(tree),
                 needs_renew=tree['seconds']<=0 or bool(tree['limit'] and tree['calls']>=tree['limit']),

@@ -31,6 +31,117 @@ async function dispatch(route) {
   return route.fulfill({ path: 'orchestra/' + file });
 }
 
+// 在隔离页面复用真实刷新和缩放路径，固定楼层与工位密度，便于前后对照。
+async function stress(page) {
+  const cdp = await page.context().newCDPSession(page);
+  const heap = async () => {
+    await cdp.send('HeapProfiler.collectGarbage');
+    return (await cdp.send('Runtime.getHeapUsage')).usedSize;
+  };
+  await page.evaluate(() => {
+    const st = RehearsalOffice._debugState();
+    clearInterval(st.liveTimer);
+    window.realApi = api;
+    window.sampleRoom = structuredClone(st.building.floors[0].rooms[0]);
+    window.sampleEmp = structuredClone(st.live.employees[0]);
+  });
+  for (const size of [10,50,100]) {
+    await page.evaluate(async size=>{
+      const st=RehearsalOffice._debugState();
+      const floors=[], employees=[], room_summaries={};
+      for(let i=0;i<size;i++){
+        if(i%15===0) floors.push({id:'f'+i,label:(floors.length+1)+'F',rooms:[]});
+        const id='room'+Math.floor(i/5);
+        if(i%5===0){
+          floors.at(-1).rooms.push({...sampleRoom,id,name:id});
+          room_summaries[id]={count:5,working:0,attention:0,errors:0,tokens:0};
+        }
+        employees.push({...sampleEmp,id:'e'+i,name:'员工'+i,is_main:false,room_id:id,slot_x:.8+1.55*(i%5),pose:'stand_idle'});
+      }
+      const building={...st.building,floors,edit_revision:size};
+      const live={...st.live,employees,room_summaries,edit_revision:size,unassigned_ids:[],collaboration:{events:[],meetings:[]}};
+      api=async(op,args)=>op==='office_live'?live:op==='office_building'?{canvas:st.canvas,building,live}:realApi(op,args);
+      await RehearsalOffice.onBoardChanged();
+      document.querySelector('.rh-zoom button:nth-child(2)').click();
+      window.liveFixture=live;
+    },size);
+    const measure = async (cycles,change) => page.evaluate(async ([cycles,change])=>{
+      const el=document.querySelector('#rehearsal'), times=[];
+      let mutations=0;
+      const obs=new MutationObserver(rows=>{mutations+=rows.length;});
+      obs.observe(el,{subtree:true,attributes:true,childList:true,characterData:true});
+      for(let i=0;i<cycles;i++){
+        if(change){
+          const emp=liveFixture.employees[i%liveFixture.employees.length];
+          emp.pose=emp.pose==='stand_idle'?'stand_think':'stand_idle';
+          emp.busy=!emp.busy;
+        }
+        const t=performance.now();
+        await RehearsalOffice.onBoardChanged();
+        el.querySelector('.rh-building').getBoundingClientRect();
+        times.push(performance.now()-t);
+      }
+      obs.disconnect();
+      times.sort((a,b)=>a-b);
+      return {cycles,median:times[Math.floor(cycles*.5)],p95:times[Math.floor(cycles*.95)],mutations};
+    },[cycles,change]);
+    const idle=await measure(25,false);
+    assert.equal(idle.mutations,0);
+    const busy=await measure(30,true);
+    assert.ok(busy.mutations>0);
+    const zoom=await page.evaluate(async()=>{
+      const z=document.querySelector('.rh-zoom'), times=[];
+      for(let i=0;i<16;i++){
+        await new Promise(requestAnimationFrame);
+        const t=performance.now();
+        z.querySelector(i%8<4?'button:last-child':'button:first-child').click();
+        document.querySelector('.rh-world').getBoundingClientRect();
+        times.push(performance.now()-t);
+      }
+      return times.sort((a,b)=>a-b)[8];
+    });
+    const nodes=await page.locator('#rehearsal *').count();
+    if(size===100){
+      const n=Number(process.env.OFFICE_CYCLES||100);
+      await measure(100,true);
+      const start=await heap(), run=await measure(n,true), end=await heap();
+      console.error(JSON.stringify({run,heapDelta:end-start}));
+      assert.ok(end-start<8*1024*1024);
+      const seconds=Number(process.env.OFFICE_SOAK_SECONDS||0);
+      if(seconds>0){
+        const initial=await heap(), deadline=Date.now()+seconds*1000;
+        let ticks=0;
+        while(Date.now()<deadline){
+          await page.waitForTimeout(Math.min(2500,Math.max(0,deadline-Date.now())));
+          await measure(1,true);
+          ticks++;
+        }
+        const delta=(await heap())-initial;
+        console.error(JSON.stringify({seconds,ticks,heapDelta:delta}));
+        assert.ok(delta<8*1024*1024);
+      }
+      assert.equal(await page.locator('.rh-room').count(),20);
+      assert.equal(await page.locator('.rh-actor').count(),100);
+    }
+    if(size===10){
+      // 五人房间缩略展示两行。选中末位员工仍需保留，退出后恢复优先顺序。
+      await page.fill('.rh-search','员工4');
+      await page.press('.rh-search','Enter');
+      await page.evaluate(()=>{
+        for(let i=0;i<12;i++) document.querySelector('.rh-zoom button').click();
+      });
+      const rows=page.locator('.rh-room[data-room="room0"] .rh-map-person');
+      assert.equal(await rows.count(),2);
+      assert.equal(await rows.last().getAttribute('data-emp'),'e4');
+      assert.ok(await rows.last().evaluate(el=>el.classList.contains('selected')));
+      await page.keyboard.press('Escape');
+      assert.equal(await rows.last().getAttribute('data-emp'),'e1');
+      await page.fill('.rh-search','');
+    }
+    console.error(JSON.stringify({size,idle,busy,zoom,nodes}));
+  }
+}
+
 async function run() {
   let browser;
   for (const ch of ['msedge', 'chromium', undefined]) {
@@ -56,6 +167,11 @@ async function run() {
     // 2. 点击「办公室」进入排练楼，确认默认只有主管办公室
     await page.click('#office');
     await page.waitForSelector('#rehearsal:not([hidden]) .rh-room[data-room="director"]');
+    if (process.env.OFFICE_CYCLES) {
+      await stress(page);
+      assert.deepEqual(errors,[]);
+      return;
+    }
     const roomCount = await page.locator('#rehearsal .rh-room').count();
     assert.equal(roomCount, 1);
     const unText = await page.textContent('#rhUnassignedBtn');
@@ -72,14 +188,21 @@ async function run() {
     await page.click('#tools button.primary');
     await page.waitForFunction(() => document.querySelectorAll('#rehearsal .rh-room').length === 2);
 
-    // 4. 打开未入驻抽屉并安排员工入驻主管办公室
+    // 草稿不覆盖正式楼层，支持撤销和重做。
+    assert.equal((await callPy({op:'office_building'})).data.building.floors.length, 1);
+    await page.click('.rh-history button:has-text("撤销")');
+    await page.waitForFunction(() => document.querySelectorAll('.rh-room').length === 1);
+    await page.click('.rh-history button:has-text("重做")');
+    await page.waitForFunction(() => document.querySelectorAll('.rh-room').length === 2);
+
+    // 4. 打开未入驻抽屉并安排员工入驻开发部门
     await page.click('#rhUnassignedBtn');
     await page.waitForSelector('.rh-drawer:not([hidden]) select');
     const firstRoomVal = await page.evaluate(() => {
       const sel = document.querySelector('.rh-drawer select');
       return [...sel.options].find(o => o.text.includes('开发部门')).value;
     });
-    await page.selectOption('.rh-drawer select >> nth=0', firstRoomVal);
+    await page.selectOption('.rh-drawer select >> nth=1', firstRoomVal);
     await page.waitForFunction(() => document.querySelectorAll('#rehearsal .rh-actor').length === 1);
 
     // 5. 点击员工小人弹出右侧详情并保存外观
@@ -89,6 +212,8 @@ async function run() {
       const sec = [...document.querySelectorAll('#rehearsal details.rh-sec')].find(d => d.querySelector('summary').textContent.includes('外观'));
       sec.open = true;
     });
+    await page.selectOption('.rh-panel .rh-sec:has(.rh-fitting) select >> nth=0','broad');
+    assert.equal(await page.locator('.rh-fitting .rh-actor-svg').count(),4);
     await page.click('#rehearsal button:has-text("保存外观")');
     await page.waitForTimeout(150);
 
@@ -111,6 +236,8 @@ async function run() {
     await page.fill('#rehearsal .rh-textarea', '科技蓝色风格，加一盆绿植');
     await page.click('#rehearsal button:has-text("生成 AI 装修预览")');
     await page.waitForSelector('#rehearsal .rh-preview-banner');
+    await page.click('#rehearsal button:has-text("查看原貌")');
+    await page.click('#rehearsal button:has-text("查看方案")');
     await page.click('#rehearsal button:has-text("应用此方案")');
     await page.waitForFunction(() => !document.querySelector('#rehearsal .rh-preview-banner'));
 
@@ -128,12 +255,243 @@ async function run() {
     });
     assert.equal(await page.getAttribute('#rehearsal', 'data-lod'), 'near');
 
+    page.setDefaultTimeout(6000);
+    // 9. 浏览模式不暴露管理操作，搜索与远景分别走同一套选择逻辑。
+    await page.click('#rhEditBtn');
+    await page.waitForSelector('#rhEditBtn:not(.active)');
+    assert.equal(await page.locator('.rh-panel:visible').count(), 0);
+    // 切换状态文字时人物脚底不应随之移动。
+    await page.click('.rh-zoom button:nth-child(2)');
+    await page.click('.rh-zoom button:first-child');
+    const foot = () => page.locator('.rh-actor-art').first().evaluate(el =>
+      el.getBoundingClientRect().bottom - el.closest('.rh-room-stage').getBoundingClientRect().bottom);
+    const baseline = await foot();
     // 8. 切换四种观察模式
     for (const label of ['工作', '消耗', '异常', '日常']) {
       await page.click(`#rehearsal .rh-seg button:has-text("${label}")`);
+      assert.ok(Math.abs(await foot() - baseline) < 1);
     }
 
-    // 9. 返回画布
+    // 空搜索不能复用旧结果，中文输入法确认候选时不应跳转。
+    const search = page.locator('.rh-search');
+    await search.fill('开发部门');
+    await search.fill('');
+    await search.press('Enter');
+    assert.equal(await page.locator('.rh-panel:visible').count(), 0);
+    await search.fill('员工');
+    await search.dispatchEvent('keydown', {key:'Enter', isComposing:true});
+    assert.equal(await page.locator('.rh-panel:visible').count(), 0);
+    await search.press('ArrowDown');
+    await page.keyboard.press('ArrowDown');
+    const option = page.locator('.rh-search-item').nth(1);
+    assert.ok(await option.evaluate(el => el === document.activeElement));
+    await page.evaluate(() => RehearsalOffice.onBoardChanged());
+    assert.ok(await option.evaluate(el => el === document.activeElement));
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('.rh-search-item:visible').count(), 0);
+    await search.press('Enter');
+    assert.equal(await page.locator('.rh-panel:visible').count(), 0);
+    await page.fill('.rh-search', '开发部门');
+    await page.press('.rh-search', 'Enter');
+    await page.waitForSelector('.rh-panel.overview:visible');
+    assert.equal(await page.locator('.rh-panel textarea, .rh-panel select').count(), 0);
+    await page.click('.rh-office-actions button:has-text("部门群发")');
+    const targets = page.locator('.chatPanel:visible .recipients button[aria-pressed="true"]');
+    assert.equal(await targets.count(), 1);
+    assert.match(await targets.innerText(), /员工 01/);
+    await page.click('.chatPanel:visible [data-act="close"]');
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.rh-panel', {state: 'hidden'});
+    await page.click('.rh-zoom button:nth-child(2)');
+    const room = page.locator('.rh-room[data-room="director"]');
+    await room.locator('.rh-room-head').dblclick();
+    assert.equal(await page.locator('.rh-panel:visible').count(), 0);
+    await page.click('.rh-zoom button:nth-child(2)');
+    const point = await room.locator('.rh-room-head').boundingBox();
+    await page.mouse.move(point.x + 25, point.y + 10);
+    await page.mouse.down();
+    await page.mouse.move(point.x + 60, point.y + 10, {steps: 5});
+    await page.mouse.up();
+    await page.waitForTimeout(300);
+    assert.equal(await page.locator('.rh-panel:visible').count(), 0);
+    await room.locator('.rh-room-head').click();
+    await page.waitForSelector('.rh-panel.overview:visible');
+    await page.click('.rh-office-actions button:has-text("全部成果")');
+    await page.waitForSelector('#toolBody:has-text("暂无成果")');
+    await page.keyboard.press('Escape');
+    await page.click('.rh-office-actions button:has-text("批量派发")');
+    const chat = page.locator('.chatPanel:visible').last();
+    await chat.waitFor();
+    const recipients = chat.locator('.recipients button[aria-pressed="true"]');
+    assert.equal(await recipients.count(), 2);
+    await chat.locator('textarea').fill('保留草稿');
+    await page.evaluate(() => officeCompose(['one']));
+    assert.equal(await recipients.count(), 2);
+    assert.equal(await chat.locator('textarea').inputValue(), '保留草稿');
+    await chat.locator('textarea').fill('');
+    await chat.locator('[data-act="close"]').click();
+    await page.keyboard.press('Escape');
+
+    // 10. 连续覆盖、可读字号及姓名点击。
+    const minus = page.locator('.rh-zoom button').first();
+    for (let i = 0; i < 10 && await page.getAttribute('#rehearsal', 'data-lod') !== 'far'; i++) await minus.click();
+    const cover = await page.locator('#rehearsal').evaluate(el => +el.style.getPropertyValue('--cover'));
+    assert.ok(cover > 0 && cover < 1);
+    for (let i = 0; i < 4 && await page.getAttribute('#rehearsal', 'data-lod') !== 'map'; i++) await minus.click();
+    assert.equal(await page.getAttribute('#rehearsal', 'data-lod'), 'map');
+    const label = page.locator('.rh-room[data-room="' + firstRoomVal + '"] .rh-map-person').first();
+    const emp = await page.evaluate(id => RehearsalOffice._debugState().live.employees.find(e => e.room_id === id), firstRoomVal);
+    assert.ok((await label.innerText()).includes(emp.name));
+    assert.ok((await label.innerText()).includes(emp.work_label));
+    assert.ok(await label.evaluate(el => el.getBoundingClientRect().height >= 12));
+    assert.match(await page.locator('.rh-room[data-room="director"] .rh-map strong').innerText(), /空置/);
+    await label.click();
+    await page.waitForSelector('.rh-panel:not(.overview):visible');
+    assert.ok(await label.evaluate(el => el.classList.contains('selected')));
+    await page.setViewportSize({width:780,height:570});
+    await page.waitForFunction(()=>{
+      const box = sel => document.querySelector(sel).getBoundingClientRect();
+      const v=box('.rh-viewport'), b=box('.rh-building'), p=box('.rh-panel');
+      return b.left>=v.left-1 && b.right<=p.left+1 && b.top>=v.top-1 && b.bottom<=v.bottom+1;
+    });
+    await page.setViewportSize({width:1280,height:820});
+    assert.equal(await page.locator('.rh-panel select').count(), 0);
+    await page.keyboard.press('Escape');
+
+    // 11. 不同员工使用独立草稿，轮询期间保持输入。
+    await page.click('#rhUnassignedBtn');
+    assert.equal(await page.locator('.rh-drawer select').count(), 0);
+    const names = await page.evaluate(() => RehearsalOffice._debugState().live.employees.filter(e => !e.is_main).map(e => e.name));
+    const choose = async name => {
+      await page.fill('.rh-search', name);
+      await page.press('.rh-search', 'Enter');
+      await page.waitForSelector('.rh-dispatch');
+    };
+    await choose(names[0]);
+    await page.fill('.rh-dispatch', '只给第一人');
+    await choose(names[1]);
+    assert.equal(await page.inputValue('.rh-dispatch'), '');
+    await choose(names[0]);
+    assert.equal(await page.inputValue('.rh-dispatch'), '只给第一人');
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    // 模拟后台任务开始、断线、重连并完成，确认旧按钮消失且草稿仍在。
+    await choose(names[0]);
+    let phase = 'busy', busyPose = 'stand_think', destination;
+    await page.route('**/api', async route => {
+      const req = route.request().postDataJSON();
+      if (req.op !== 'office_live') return route.fallback();
+      if (phase === 'offline') return route.fulfill({ status: 503, json: { error: '测试断线' } });
+      const {data} = await callPy(req);
+      const e = data.employees.find(e => e.name === names[0]);
+      if (phase === 'busy') {
+        destination ??= e.slot_x > 5 ? 1 : 9;
+        e.slot_x = destination;
+        e.pose = busyPose;
+        data.collaboration.events.push({seq:100, kind:'delivered', sender:'main', room:e.id, ref:'trial'});
+        data.collaboration.meetings.push({topic:'核对任务', host:'main', participants:['main',e.id]});
+      }
+      if (phase === 'busy') Object.assign(e, { task_id: 'test', task_title: '正在验收', busy: true, work_label: '等待交付', task_status: '执行中',
+        operation: '已结束 1/2', wait_seconds: 61, recent_ops: ['读取资料'], stall_reason: '重复轮询', stall_count: 3,
+        waiting_targets: [{room_id:'two', state:'执行中'}, {room_id:'main', state:'已完成', settled:true}] });
+      else e.completed_task = {id: 'test', title: '验收完毕'};
+      return route.fulfill({json: data});
+    });
+    const refresh = () => page.evaluate(() => RehearsalOffice.onBoardChanged());
+    await refresh();
+    await page.waitForSelector('.rh-panel strong:has-text("正在验收")');
+    await page.waitForSelector('.rh-walker .rh-legs');
+    // 暂停在半路，仅改变目标姿态。不得重新起步或瞬移。
+    await page.evaluate(() => {
+      const motion = document.querySelector('.rh-actor.travelling').walk.anim;
+      motion.pause();
+      motion.currentTime = motion.effect.getTiming().duration / 2;
+      window.midWalk = motion;
+    });
+    busyPose = 'sit_type';
+    assert.equal(await page.locator('.rh-actor.travelling').count(), 1);
+    assert.equal(await page.locator('.rh-meeting').count(),1);
+    assert.equal(await page.locator('.rh-signal').count(),1);
+    await refresh();
+    assert.equal(await page.locator('.rh-signal').count(),1);
+    assert.ok(await page.evaluate(() => {
+      const actor = document.querySelector('.rh-actor.travelling');
+      if (actor?.walk.anim !== window.midWalk || !actor.querySelector('.rh-pose-sit_type')) return false;
+      window.midWalk.finish();
+      delete window.midWalk;
+      return true;
+    }));
+    await page.waitForSelector('.rh-walker', {state:'detached'});
+    assert.equal(await page.locator('.rh-actor.travelling').count(), 0);
+    const arm = page.locator('.rh-actor .rh-pose-sit_type .rh-arm-front').first();
+    assert.equal(await arm.evaluate(el=>getComputedStyle(el).animationName),'rh-type');
+    await page.emulateMedia({reducedMotion:'reduce'});
+    assert.equal(await arm.evaluate(el=>getComputedStyle(el).animationName),'none');
+    await page.emulateMedia({reducedMotion:'no-preference'});
+    assert.equal(await page.locator('.rh-dispatch').count(), 0);
+    assert.equal(await page.locator('.rh-dependency').count(), 2);
+    assert.equal(await page.locator('.rh-dependency.settled').count(), 1);
+    assert.ok((await page.innerText('.rh-wait-time')).includes('01:01'));
+    assert.ok((await page.innerText('.rh-problem')).includes('重复轮询'));
+    await page.waitForSelector('.rh-panel button:has-text("插话")');
+    phase = 'offline';
+    await refresh();
+    await page.waitForSelector('button:has-text("同步中断"):visible');
+    phase = 'done';
+    await refresh();
+    await page.waitForSelector('.rh-panel button:has-text("查看成果")');
+    assert.equal(await page.inputValue('.rh-dispatch'), '只给第一人');
+    assert.equal(await page.locator('button:has-text("同步中断"):visible').count(), 0);
+    await page.waitForSelector('.rh-walker', {state:'detached'});
+    assert.equal(await page.locator('.rh-meeting').count(),0);
+    assert.equal(await page.locator('.rh-dependency, .rh-panel button:has-text("插话")').count(), 0);
+    await page.keyboard.press('Escape');
+    const view = () => page.locator('.rh-world').evaluate(el => el.style.transform);
+    const saved = await view();
+    await page.click('#office');
+    await page.click('#office');
+    assert.equal(await view(), saved);
+
+    // 草稿取消后恢复原布局。
+    await page.click('.rh-zoom button:nth-child(2)');
+    await page.click('#rhEditBtn');
+    await page.click('.rh-add-floor-btn >> nth=0');
+    await page.waitForFunction(() => document.querySelectorAll('.rh-floor-row').length === 3);
+    await page.click('.rh-zoom button:nth-child(2)');
+    const pot = await room.locator('[data-furniture="dir_plant"] path').boundingBox();
+    const stage = await room.locator('.rh-room-stage').boundingBox();
+    await page.mouse.move(pot.x + pot.width / 2, pot.y + pot.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(pot.x + pot.width / 2 - stage.width / 8, pot.y + pot.height / 2, {steps: 5});
+    await page.mouse.up();
+    await page.waitForFunction(() => RehearsalOffice._debugState().building.floors.flatMap(f=>f.rooms)
+      .find(r=>r.id==='director').items.find(i=>i.id==='dir_plant').slot === 6);
+    const actor = page.locator('.rh-actor[data-emp="one"]');
+    await actor.dragTo(room.locator('.rh-room-head'));
+    await page.waitForSelector('.rh-room[data-room="director"] .rh-actor[data-emp="one"]');
+    await page.click('.rh-history button:has-text("取消编辑")');
+    await page.waitForFunction(() => document.querySelectorAll('.rh-floor-row').length === 2);
+    assert.equal((await callPy({op:'office_building'})).data.building.edit_revision, 1);
+
+    // 环境切换、真实时间线读取和只读回放。
+    await page.click('.rh-ambient');
+    await page.selectOption('.rh-pref:nth-child(1) select','night');
+    await page.selectOption('.rh-pref:nth-child(2) select','snow');
+    assert.equal(await page.getAttribute('#rehearsal','data-weather'),'snow');
+    assert.equal(await page.getAttribute('#rehearsal','data-time'),'night');
+    await page.keyboard.press('Escape');
+    await page.click('.rh-history-open');
+    await page.click('#toolBody .rh-result:has-text("office-dem")');
+    await page.click('.rh-replay button:has-text("暂停")');
+    assert.match(await page.innerText('.rh-caption'),/测试事件0/);
+    await page.selectOption('.rh-replay select','10');
+    await page.click('.rh-replay button:has-text("下一步")');
+    assert.match(await page.innerText('.rh-caption'),/测试事件1/);
+    await page.click('.rh-replay button:has-text("返回实时")');
+    assert.equal(await page.locator('.rh-replay').count(),0);
+    assert.equal((await callPy({op:'office_replay',task:'office-demo'})).data.length,2);
+
+    // 12. 返回画布
     await page.click('#rehearsal button:has-text("返回画布")');
     await page.waitForSelector('#canvas:not([hidden])');
     assert.deepEqual(errors, []);

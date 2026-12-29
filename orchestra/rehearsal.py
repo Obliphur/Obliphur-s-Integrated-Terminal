@@ -85,6 +85,7 @@ CATALOG = {
 LEISURE_KINDS = ("sofa", "coffee_bar", "bookshelf", "whiteboard", "water_cooler", "window", "plant")
 
 APPEARANCE_OPTIONS = {
+    "build": ["regular", "slim", "broad"],
     "hair_style": ["short", "bob", "long", "ponytail", "curly"],
     "hair_color": ["#2b303a", "#4a3728", "#6d4c41", "#3a4f7a", "#8d5b4c", "#c9ccd6", "#7a5195", "#2e4038"],
     "skin_tone": ["#f5dcc4", "#efd0b1", "#e5be9b", "#d3a683"],
@@ -132,7 +133,7 @@ def _make_item(kind, slot, *, item_id=None, flip=False, label=None, work=None):
 
 
 def _template_room(template, room_id, name, slots=None, accent=None, locked=False):
-    tpl = template if template in ("empty", "office", "meeting", "lounge") else "empty"
+    tpl = template
     if tpl == "office":
         w = max(8, min(MAX_SLOTS, int(slots or 10)))
         items = [
@@ -146,6 +147,20 @@ def _template_room(template, room_id, name, slots=None, accent=None, locked=Fals
         if w >= 8:
             items.append(_make_item("plant", w - 1, item_id="i_pl_" + secrets.token_hex(2)))
         style = {"wall": "#222936", "floor": "#3e3732", "accent": accent or "#4a9eff", "lighting": "cool"}
+    elif tpl in ("engineering", "library", "design", "archive"):
+        w = max(9, min(MAX_SLOTS, int(slots or 10)))
+        wall, floor, color, lighting, layout = {
+            "engineering": ("#192b40", "#334053", "#5faeff", "cool",
+                [("server_rack",0), ("window",2), ("whiteboard",6), ("workstation",1), ("workstation",4), ("workstation",7)]),
+            "library": ("#283c3a", "#574433", "#69bd99", "warm",
+                [("bookshelf",0), ("whiteboard",3), ("bookshelf",6), ("workstation",2), ("sofa",5), ("floor_lamp",8)]),
+            "design": ("#3a3049", "#554352", "#ce94ec", "warm",
+                [("art_frame",0), ("window",2), ("art_frame",6), ("art_frame",7), ("workstation",1), ("workstation",5), ("plant",8)]),
+            "archive": ("#303744", "#473c36", "#ddaf73", "dim",
+                [("file_cabinet",0), ("file_cabinet",1), ("bookshelf",2), ("bookshelf",5), ("file_cabinet",8), ("workstation",4), ("floor_lamp",7)]),
+        }[tpl]
+        items = [_make_item(kind, slot) for kind, slot in layout]
+        style = dict(wall=wall, floor=floor, accent=accent or color, lighting=lighting)
     elif tpl == "meeting":
         w = max(7, min(MAX_SLOTS, int(slots or 8)))
         items = [
@@ -182,6 +197,10 @@ def _template_room(template, room_id, name, slots=None, accent=None, locked=Fals
 ROOM_TEMPLATES = {
     "empty": {"label": "空房间", "default_slots": 8},
     "office": {"label": "办公部门", "default_slots": 10},
+    "engineering": {"label": "开发部", "accent":"#5faeff", "default_slots": 10},
+    "library": {"label": "研究室", "accent":"#69bd99", "default_slots": 10},
+    "design": {"label": "设计部", "accent":"#ce94ec", "default_slots": 10},
+    "archive": {"label": "档案室", "accent":"#ddaf73", "default_slots": 10},
     "meeting": {"label": "会议室", "default_slots": 8},
     "lounge": {"label": "休息室", "default_slots": 8},
 }
@@ -260,6 +279,7 @@ def _clean_item(raw, slots):
         "span": span,
         "flip": bool(raw.get("flip", False)),
         "work": bool(raw.get("work", spec["work"])),
+        **({"fixed": True} if raw.get("fixed") else {}),
     }
 
 
@@ -381,6 +401,7 @@ def load(folder):
         "floors": floors,
         "assignments": assignments,
         "appearances": appearances,
+        "saved_rooms": raw.get("saved_rooms", {}) if isinstance(raw.get("saved_rooms"), dict) else {},
     }
 
 
@@ -433,9 +454,73 @@ def _bound_employees(building, room_id, facility_id=None):
     return out
 
 
-def apply_edit(folder, req, valid_emp_ids):
+def draft_view(hub, key, req):
+    token = req.get("draft_id")
+    if not token:
+        return load(hub.desk(key).folder)
+    entry = hub.office_drafts.get(token)
+    require(entry and entry["canvas"] == key, "布局草稿已过期，请取消后重新编辑")
+    return copy.deepcopy(entry["current"])
+
+
+def stage(hub, key, req, building):
+    """只接收后端通过校验的布局快照，历史和版本均按编辑会话隔离。"""
+    token = req.get("draft_id")
+    if not token:
+        token = secrets.token_urlsafe(24)
+        base = load(hub.desk(key).folder)
+        require(base["edit_revision"] == req["edit_revision"], "布局已更新，请重新编辑")
+        while len(hub.office_drafts) >= 12:
+            hub.office_drafts.pop(next(iter(hub.office_drafts)))
+        hub.office_drafts[token] = dict(canvas=key, base=base["edit_revision"], current=base, undo=[], redo=[])
+    entry = hub.office_drafts[token]
+    entry["undo"] = (entry["undo"] + [entry["current"]])[-40:]
+    entry["redo"].clear()
+    entry["current"] = building
+    return draft_payload(hub, key, token)
+
+
+def draft_payload(hub, key, token):
+    entry = hub.office_drafts[token]
+    return dict(building_payload(hub, key, copy.deepcopy(entry["current"])), draft_id=token,
+                can_undo=bool(entry["undo"]), can_redo=bool(entry["redo"]))
+
+
+def draft_action(hub, key, req):
+    token = req.get("draft_id")
+    action = req.get("action")
+    entry = hub.office_drafts.get(token)
+    if action == "resume":
+        if entry and entry["canvas"] == key:
+            return draft_payload(hub, key, token)
+        return building_payload(hub, key)
+    if action == "cancel":
+        if entry and entry["canvas"] == key:
+            del hub.office_drafts[token]
+        return building_payload(hub, key)
+    current = draft_view(hub, key, req)
+    require(entry and current["edit_revision"] == req.get("edit_revision"), "草稿已变化")
+    if action in ("undo", "redo"):
+        require(entry[action], "没有可恢复的步骤")
+        entry["redo" if action == "undo" else "undo"].append(current)
+        restored = entry[action].pop()
+        restored["edit_revision"] = current["edit_revision"] + 1
+        entry["current"] = restored
+        return draft_payload(hub, key, token)
+    require(action == "commit", "无效草稿操作")
+    folder = hub.desk(key).folder
+    require(load(folder)["edit_revision"] == entry["base"], "其他窗口已更新布局，未覆盖。请取消草稿后重新编辑")
+    valid = {r["id"] for r in board.load(folder)["rooms"] if not r.get("portal")}
+    current["assignments"] = {k:v for k,v in current["assignments"].items() if k in valid}
+    current["edit_revision"] = entry["base"] + 1
+    save(folder, current)
+    del hub.office_drafts[token]
+    return building_payload(hub, key)
+
+
+def apply_edit(folder, req, valid_emp_ids, draft=None):
     """校验乐观锁并执行排练楼编辑操作，原子写盘。"""
-    building = load(folder)
+    building = draft if draft is not None else load(folder)
     rev = req.get("edit_revision")
     require(type(rev) is int and rev == building["edit_revision"], "排练楼布局已更新，请刷新后重试")
     action = req.get("action")
@@ -467,6 +552,50 @@ def apply_edit(folder, req, valid_emp_ids):
         require(not fl["rooms"], "请先移除或迁移该楼层的所有房间")
         building["floors"].pop(idx)
         _relabel_floors(building)
+
+    elif action == "move_floor":
+        idx, fl = find_floor(building, req.get("floor_id"))
+        pos = req.get("target_index")
+        require(fl and type(pos) is int and 0 <= pos < len(building["floors"]), "无效楼层位置")
+        building["floors"].insert(pos, building["floors"].pop(idx))
+        _relabel_floors(building)
+
+    elif action in ("save_template", "delete_template"):
+        templates = building.setdefault("saved_rooms", {})
+        name = str(req.get("name") or "").strip()[:30]
+        require(name, "请填写模板名称")
+        if action == "delete_template":
+            require(name in templates, "模板不存在")
+            del templates[name]
+        else:
+            _, room = find_room(building, req.get("room_id"))
+            require(room is not None, "房间不存在")
+            require(name not in templates, "模板名称已存在")
+            require(len(templates) < 32, "最多保存 32 个模板")
+            templates[name] = copy.deepcopy(room)
+
+    elif action in ("copy_room", "copy_floor", "use_template"):
+        _, fl = find_floor(building, req.get("floor_id"))
+        require(fl is not None, "楼层不存在")
+        rooms = fl["rooms"] if action == "copy_floor" else [find_room(building, req.get("room_id"))[1]]
+        if action == "use_template":
+            rooms = [building.get("saved_rooms", {}).get(req.get("template"))]
+        require(len(list(all_rooms(building))) + len(rooms) <= MAX_ROOMS, "房间数量已达上限")
+        if action == "copy_floor":
+            require(len(building["floors"]) < MAX_FLOORS, "楼层数量已达上限")
+            fl = dict(id="f_" + secrets.token_hex(4), rooms=[], label="1F")
+            building["floors"].insert(0, fl)
+            _relabel_floors(building)
+        for source in rooms:
+            require(source is not None, "房间不存在")
+            clone = copy.deepcopy(source)
+            name = str(req.get("name") or source["name"]).strip()[:26]
+            if _room_name_exists(building, name):
+                name = next(f"{name} {i}" for i in range(2, MAX_ROOMS+3) if not _room_name_exists(building, f"{name} {i}"))
+            clone.update(id="r_" + secrets.token_hex(4), name=name, locked=False)
+            for item in clone["items"]:
+                item["id"] = "i_" + secrets.token_hex(4)
+            fl["rooms"].append(clone)
 
     elif action == "add_room":
         total_rooms = sum(len(f["rooms"]) for f in building["floors"])
@@ -556,6 +685,7 @@ def apply_edit(folder, req, valid_emp_ids):
         require(rm is not None, "房间不存在")
         it = next((i for i in rm["items"] if i["id"] == req.get("item_id")), None)
         require(it is not None, "家具不存在")
+        require(not it.get("fixed"), "请先解锁家具")
         slot = req.get("slot", it["slot"])
         require(type(slot) is int, "无效槽位编号")
         candidate = dict(it, slot=slot, flip=bool(req.get("flip", it["flip"])))
@@ -568,6 +698,10 @@ def apply_edit(folder, req, valid_emp_ids):
         require(rm is not None, "房间不存在")
         it = next((i for i in rm["items"] if i["id"] == req.get("item_id")), None)
         require(it is not None, "家具不存在")
+        if it.get("fixed"):
+            require(req.get("fixed") is False and not any(k in req for k in ("label","flip","work")), "请先解锁家具")
+        if "fixed" in req:
+            it["fixed"] = req["fixed"] is True
         if "label" in req:
             it["label"] = str(req["label"] or "").strip()[:24] or it["label"]
         if "flip" in req:
@@ -584,6 +718,7 @@ def apply_edit(folder, req, valid_emp_ids):
         require(rm is not None, "房间不存在")
         it = next((i for i in rm["items"] if i["id"] == req.get("item_id")), None)
         require(it is not None, "家具不存在")
+        require(not it.get("fixed"), "请先解锁家具")
         bound = _bound_employees(building, rm["id"], it["id"])
         require(not bound, "该工位已绑定员工，请先解绑")
         rm["items"].remove(it)
@@ -622,7 +757,7 @@ def apply_edit(folder, req, valid_emp_ids):
         raise ValueError(f"未知排练楼操作：{action}")
 
     building["edit_revision"] += 1
-    return save(folder, building)
+    return building if draft is not None else save(folder, building)
 
 
 def _usage_by_room(desk, graph):
@@ -661,26 +796,83 @@ def _profile_labels(desk, graph):
     return labels
 
 
+_SETTLED = {"已完成", "已接收", "已取消", "已改派", "已接管"}
+
+
+def _office_progress(st, sig, ws, attn, focused, now):
+    """进度和等待对象严格取自同一个任务节点，只有明确的等待时间才展示计时。"""
+    op = str(sig.get("op") or "")[:120]
+    recent = [str(x)[:120] for x in (sig.get("recent_ops") or [])[-6:]]
+    label = WORK_STATE_LABELS.get(ws, "工作中")
+    activity = ws
+    deps = []
+    if ws == "waiting_sub":
+        for child in sig.get("waiting_targets") or []:
+            if not child.get("room_id"):
+                continue
+            deps.append(dict(node=child.get("id", ""), room_id=child["room_id"], state=child.get("state", ""),
+                             op=str(child.get("op") or "")[:100], settled=child.get("state") in _SETTLED))
+        if deps:
+            left = sum(not c["settled"] for c in deps)
+            label = f"等待 {left} 项" if left else "等待汇总"
+            op = f"已结束 {len(deps) - left}/{len(deps)}"
+    elif ws in ("working", "tool", "thinking"):
+        if "级自动压缩重建" in op:
+            activity, label = "compact", "整理上下文"
+        for prefix, kind, text in (
+            (("处理中", "思考中"), "thinking", "思考中"),
+            (("读取", "查阅", "搜索文件", "查找文件", "搜索代码", "列目录"), "read", "查阅资料"),
+            (("运行测试", "项目测试", "执行测试", "测试项目", "项目检查"), "test", "执行测试"),
+            (("自动压缩", "上下文压缩", "压缩上下文", "折叠上下文"), "compact", "整理上下文"),
+            (("重试连接", "自动重试"), "retry", "重试中"),
+        ):
+            if op.startswith(prefix):
+                activity, label = kind, text
+                break
+    if attn == "cooldown":
+        label = str(st.get("status") or "冷却重试中")
+        activity = "retry" if label == "冷却重试中" else "paused"
+    stall = sig.get("stall") or (st.get("stall_report") if focused else None) or {}
+    since = sig.get("waiting_since") if deps and any(not c["settled"] for c in deps) else None
+    return dict(work_label=label, activity=activity, operation=op, recent_ops=recent,
+                waiting_targets=deps, wait_seconds=max(0, int(now - since)) if since else None,
+                waiting_on=list(dict.fromkeys(c["room_id"] for c in deps if not c["settled"])),
+                issue=str(sig.get("error") or (st.get("error") if focused else "") or "")[:300],
+                stall_reason=str(stall.get("reason") or "")[:240], stall_count=stall.get("count") or 0,
+                recoveries=int(st.get("auto_recoveries") or 0), node_id=sig.get("node_id", ""),
+                task_rev=st.get("rev"))
+
+
 def _collect_employee_states(hub, desk, graph):
     """从实时任务态推导每个非 portal 成员（含 main）的精细工作态与因果等待链。"""
     now = time.time()
     usage = _usage_by_room(desk, graph)
     profile_map = _profile_labels(desk, graph)
     children = {}
-    for src, dst in graph.get("edges", []):
-        children.setdefault(src, []).append(dst)
     for rel in graph.get("relations", []):
-        if isinstance(rel, dict) and rel.get("kind") in ("supervise", "delegate"):
-            children.setdefault(rel.get("from", ""), []).append(rel.get("to", ""))
+        if "supervise" in rel.get("actions", []):
+            children.setdefault(rel["source"], []).append(rel["target"])
 
     # 为每个员工收集活跃任务状态
     by_emp = {}
+    completed = {}
     attention_items = []
     seen_attention = set()
 
     for ident in list(desk.states):
         st = hub._job_state(desk, ident)
-        if not st or st.get("finished"):
+        if not st:
+            continue
+        if st.get("finished"):
+            # 仅记录已明确交付的任务，按发起时间选取，不把取消或失败当作完成。
+            target = st.get("target")
+            if target and st.get("status") in ("已完成", "已接收"):
+                created = float(st.get("created") or 0)
+                if target not in completed or created > completed[target]["created"]:
+                    completed[target] = {
+                        "id": ident, "created": created,
+                        "title": str(st.get("title") or st.get("task") or ident[:8])[:60],
+                    }
             continue
         status = str(st.get("status") or "")
         title = str(st.get("title") or st.get("task") or st.get("message") or ident[:8]).strip()[:60]
@@ -689,7 +881,9 @@ def _collect_employee_states(hub, desk, graph):
         approval = st.get("approval") if isinstance(st.get("approval"), dict) else None
         focus = str(st.get("active") or st.get("target") or "")
         signals = dict(st.get("room_states") or {})
-        active_rooms = list(st.get("active_rooms") or ([] if not focus else [focus]))
+        if st.get("batch_wait"):
+            signals["main"] = dict(kind="waiting_sub", waiting_targets=st["batch_wait"],
+                                   waiting_since=st.get("created"))
 
         # 确定该任务的精细待处理类型
         job_attn = ""
@@ -724,18 +918,12 @@ def _collect_employee_states(hub, desk, graph):
                 signals[focus] = {"kind": "error", "op": status}
             elif job_attn in ("approval", "reply"):
                 signals[focus] = {"kind": "waiting_user", "op": status}
+            elif job_attn == "cooldown":
+                signals[focus] = {"kind": "working", "op": status}
             elif status == "执行中":
                 signals[focus] = {"kind": "working", "op": "执行中"}
             elif status == "已完成":
                 signals[focus] = {"kind": "done", "op": "已完成"}
-
-        # 计算该任务下的等待关系（因果连线）
-        blockers = [
-            rid for rid, sig in signals.items()
-            if sig.get("kind") in ("error", "waiting_user", "working", "thinking", "tool", "review")
-        ]
-        if focus and focus not in blockers and job_attn in ("approval", "reply", "error"):
-            blockers.append(focus)
 
         for rid, sig in signals.items():
             raw_kind = str(sig.get("kind") or "idle")
@@ -760,34 +948,29 @@ def _collect_employee_states(hub, desk, graph):
             else:
                 ws = "working"
 
-            waiting_on = []
-            if ws == "waiting_sub" or (rid == "main" and active_rooms and rid not in active_rooms):
-                waiting_on = [b for b in blockers if b != rid]
-                if not waiting_on and focus and focus != rid:
-                    waiting_on = [focus]
-
+            progress = _office_progress(st, sig, ws, attn, rid == focus, now)
             prio = tasks._room_state_priority(raw_kind)
-            if attn == "approval":
+            if attn == "cooldown":
+                prio = -1
+            elif attn == "approval":
                 prio = max(prio, 95)
             elif attn == "error":
                 prio = max(prio, 92)
             elif attn == "reply":
                 prio = max(prio, 90)
 
-            bucket = by_emp.setdefault(rid, {"tasks": [], "best": None, "waiting_on": []})
+            bucket = by_emp.setdefault(rid, {"tasks": [], "best": None})
             bucket["tasks"].append({
                 "id": ident, "title": title, "status": status,
                 "elapsed_sec": elapsed, "attention_kind": attn,
                 "approval_id": approval.get("id", "") if approval and rid == focus else "",
             })
-            for w in waiting_on:
-                if w not in bucket["waiting_on"]:
-                    bucket["waiting_on"].append(w)
             if bucket["best"] is None or prio > bucket["best"][0]:
+                bucket["progress"] = progress
                 bucket["best"] = (prio, ws, attn, ident, title, status, elapsed,
                                   approval.get("id", "") if approval and rid == focus else "")
 
-    # 对活跃任务中的下游阻塞节点补充 main 等待链
+    # 详情和因果线使用同一条最高优先级任务，避免跨任务串线。
     employees = []
     for r in graph["rooms"]:
         if r.get("portal"):
@@ -798,18 +981,12 @@ def _collect_employee_states(hub, desk, graph):
         info = by_emp.get(rid)
         if info and info["best"]:
             _, ws, attn, tid, ttitle, tstatus, elapsed, app_id = info["best"]
-            waiting_on = list(info["waiting_on"])
+            progress = info["progress"]
             emp_tasks = info["tasks"]
         else:
             ws, attn, tid, ttitle, tstatus, elapsed, app_id = "idle", "", "", "", "", 0, ""
-            waiting_on = []
+            progress = _office_progress({}, {}, ws, attn, False, now)
             emp_tasks = []
-        # 如果某个普通/主管员工正在等待且自身没记录 waiting_on，而其下属正在异常/审批，则关联因果弧线
-        if not waiting_on and is_supervisor and ws in ("idle", "waiting_sub", "review"):
-            for child_id in children.get(rid, []):
-                c_info = by_emp.get(child_id)
-                if c_info and c_info["best"] and c_info["best"][2] in ("approval", "reply", "error"):
-                    waiting_on.append(child_id)
         if attn in ("approval", "reply", "error") and not any(
             x["employee_id"] == rid and x["task_id"] == tid for x in attention_items
         ):
@@ -829,18 +1006,19 @@ def _collect_employee_states(hub, desk, graph):
             "profile_name": "主管中枢" if is_main else (prof[0] or "未配置"),
             "model_name": "" if is_main else prof[1],
             "work_state": ws,
-            "work_label": WORK_STATE_LABELS.get(ws, "工作中"),
+            **progress,
             "attention_kind": attn,
-            "attention_label": ATTENTION_LABELS.get(attn, ""),
+            "attention_label": progress["work_label"] if attn == "cooldown" else ATTENTION_LABELS.get(attn, ""),
             "needs_attention": attn in ("approval", "reply", "error"),
-            "busy": ws in ("thinking", "working", "tool", "review", "dispatching", "waiting_sub") and attn not in ("error", "approval", "reply"),
+            "busy": ws in ("thinking", "working", "tool", "review", "dispatching", "waiting_sub") and not attn,
             "task_id": tid,
             "task_title": ttitle,
             "task_status": tstatus,
             "elapsed_sec": elapsed,
             "approval_id": app_id,
             "active_tasks": emp_tasks,
-            "waiting_on": waiting_on,
+            "completed_task": completed.get(rid),
+            "supervisors": [src for src, targets in children.items() if rid in targets and src != rid],
             "calls_count": u["calls"],
             "tokens_total": u["tokens"],
             "cost_est": u["cost"],
@@ -860,6 +1038,12 @@ def _pose_for(emp, seated):
         return "ask"
     if attn == "cooldown":
         return "stand_wait" if not seated else "sit_idle"
+    if emp.get("activity") == "thinking":
+        return "sit_review" if seated else "stand_think"
+    if emp.get("activity") in ("read", "compact"):
+        return "sit_review" if seated else "stand_think"
+    if emp.get("activity") in ("test", "retry"):
+        return "sit_idle" if seated else "stand_wait"
     if ws in ("working", "tool"):
         return "sit_tool" if (seated and ws == "tool") else ("sit_type" if seated else "stand_think")
     if ws in ("thinking", "review"):
@@ -874,7 +1058,6 @@ def _pose_for(emp, seated):
 
 
 def _place_in_building(building, employees):
-    emp_map = {e["id"]: e for e in employees}
     assignments = building["assignments"]
     unassigned_ids = []
     by_room = {}
@@ -903,44 +1086,55 @@ def _place_in_building(building, employees):
         taken = set()
         leisure_items = [it for kind in LEISURE_KINDS for it in items if it["kind"] == kind and not it.get("work")]
 
-        # 先安排固定工位与忙碌员工，再安排空闲员工
-        ordered = sorted(residents, key=lambda e: (not e["busy"], not bool(e["facility_id"]), e["id"]))
-        for idx, emp in enumerate(ordered):
-            seated = False
-            slot_x = rm["slots"] * (0.2 + 0.6 * ((idx + 0.5) / max(1, len(ordered))))
-            flip = False
-            used_fac = ""
+        # 先占用专属工位，再分配共享工位和休闲点；跨轨家具也不能共用同一站位。
+        occupied = []
+        gaps = {}
+        def free(x):
+            return all(abs(x - other) >= 0.82 for other in occupied)
 
-            if emp["facility_id"] in work_items and emp["facility_id"] not in taken:
-                it = work_items[emp["facility_id"]]
-                slot_x = it["slot"] + it["span"] * 0.5
-                flip = bool(it["flip"])
-                seated = True
-                used_fac = it["id"]
-                taken.add(it["id"])
-            elif emp["busy"] or emp["needs_attention"]:
-                for fid, it in work_items.items():
-                    if fid in taken or reserved.get(fid, emp["id"]) != emp["id"]:
-                        continue
-                    slot_x = it["slot"] + it["span"] * 0.5
-                    flip = bool(it["flip"])
-                    seated = True
-                    used_fac = fid
-                    taken.add(fid)
-                    break
+        def anchor(item):
+            offset = 0.39 if item["kind"] in ("workstation", "exec_desk") else 0.5
+            return item["slot"] + item["span"] * (1 - offset if item["flip"] else offset)
 
-            if not used_fac and leisure_items and not emp["needs_attention"]:
-                pick = leisure_items[(tick // 45 + idx) % len(leisure_items)]
-                slot_x = pick["slot"] + pick["span"] * 0.5
-                flip = bool(pick["flip"])
-                if pick["kind"] == "sofa":
-                    seated = True
-                used_fac = pick["id"]
-
-            emp["slot_x"] = round(float(slot_x), 2)
-            emp["flip"] = flip
-            emp["active_facility"] = used_fac
+        ordered = sorted(residents, key=lambda e: (not bool(e["facility_id"]), not e["busy"], e["id"]))
+        for emp in ordered:
+            seed = int.from_bytes(emp["id"].encode("utf8"), "little") % 65521
+            active = emp["busy"] or emp["needs_attention"] or bool(emp.get("task_id"))
+            chosen = work_items.get(emp["facility_id"])
+            if not chosen and active:
+                chosen = next((it for fid, it in work_items.items()
+                               if fid not in taken and fid not in reserved and free(anchor(it))), None)
+            if not active and not chosen and leisure_items:
+                # 每人有独立节奏，不发生整屋同时换位。
+                start = ((tick + seed) // (75 + seed % 65) + seed) % len(leisure_items)
+                chosen = next((it for it in leisure_items[start:] + leisure_items[:start]
+                               if it["id"] not in taken and free(anchor(it))), None)
+            if chosen:
+                taken.add(chosen["id"])
+                x = anchor(chosen)
+            else:
+                points = [i + 0.5 for i in range(rm["slots"])]
+                preferred = points[seed % len(points)]
+                x = min(points, key=lambda p: abs(p - preferred) if free(p) else 1000)
+                if not free(x):
+                    # 拥挤时缓存每个候选点的最近距离，后续只需计入新站位。
+                    if not gaps:
+                        gaps = {i / 10: min(abs(i / 10 - q) for q in occupied)
+                                for i in range(4, rm["slots"] * 10 - 3)}
+                    x = max(gaps, key=gaps.get)
+            for point, distance in gaps.items():
+                gaps[point] = min(distance, abs(point - x))
+            occupied.append(x)
+            seated = bool(chosen and (chosen["work"] or chosen["kind"] == "sofa"))
+            emp["slot_x"] = round(x, 2)
+            emp["flip"] = bool(chosen and chosen["flip"])
+            emp["active_facility"] = chosen["id"] if chosen else ""
             emp["pose"] = _pose_for(emp, seated)
+            if chosen and not active and not chosen["work"] and emp["pose"] == "stand_idle":
+                emp["pose"] = {
+                    "window": "back", "whiteboard": "stand_write", "bookshelf": "stand_read",
+                    "coffee_bar": "stand_coffee", "water_cooler": "stand_water",
+                }.get(chosen["kind"], emp["pose"])
 
         working_cnt = sum(1 for e in residents if e["busy"])
         attn_cnt = sum(1 for e in residents if e["needs_attention"])
@@ -961,17 +1155,67 @@ def _place_in_building(building, employees):
     return room_summaries, unassigned_ids
 
 
-def live_snapshot(hub, key="default"):
+def office_artifacts(desk, room_id, offset=0):
+    """按当前入驻人员查询成果目录，内容仍经原任务详情读取。"""
+    require(type(offset) is int and offset >= 0, "无效的成果页码")
+    building = load(desk.folder)
+    require(find_room(building, room_id)[1] is not None, "房间不存在")
+    members = [r["id"] for r in board.load(desk.folder)["rooms"] if not r.get("portal") and
+               (room_id == "director" or building["assignments"].get(r["id"], {}).get("room") == room_id)]
+    if not members:
+        return dict(rows=[], more=False)
+    with desk.tasks.open() as db:
+        rows = db.execute(
+            "SELECT task,room,name,version,status FROM artifacts WHERE room IN ("
+            + ",".join("?" for _ in members) + ") ORDER BY stamp DESC,rowid DESC LIMIT 21 OFFSET ?",
+            [*members, offset]).fetchall()
+    return dict(rows=[dict(zip(("task", "room", "name", "version", "status"), row))
+                      for row in rows[:20]], more=len(rows) > 20)
+
+
+def office_replay(desk, task_id):
+    """回放只读取时间线和节点关系，不调度、续办或写入任务。"""
+    with desk.tasks.open() as db:
+        if not task_id:
+            rows = db.execute("SELECT id FROM tasks WHERE EXISTS "
+                              "(SELECT 1 FROM timeline WHERE task=tasks.id) ORDER BY updated DESC LIMIT 100").fetchall()
+            return [dict(id=k, title=str((desk.states.get(k) or {}).get("title") or k[:10])[:72]) for k, in rows]
+        snapshot = db.execute("SELECT snapshot FROM tasks WHERE id=?", (task_id,)).fetchone()
+        require(snapshot, "任务不存在或已归档")
+        nodes = {n["id"]: n for n in json.loads(snapshot[0])["nodes"]}
+        events = []
+        for room, actor, kind, summary, ref, stamp in db.execute(
+                "SELECT room,actor,kind,summary,ref,stamp FROM timeline WHERE task=? ORDER BY stamp,rowid", (task_id,)):
+            node = nodes.get(ref, {})
+            target = ""
+            if kind == "delivered" and actor:
+                room, target = actor, room
+            elif kind in ("subtask_done", "branch_done"):
+                target = node.get("source", "")
+            elif kind in ("delegated", "dispatched", "batch_dispatched"):
+                target = node.get("target", "")
+            events.append(dict(room=room, actor=actor, kind=kind, summary=summary[:240], stamp=stamp, target=target))
+        return events
+
+
+def _collaboration(desk):
+    with desk.tasks.open() as db:
+        events = db.execute("SELECT rowid,room,kind,ref,actor FROM timeline ORDER BY rowid DESC LIMIT 24").fetchall()
+        meetings = db.execute("SELECT topic,host,participants FROM meetings WHERE status='执行中' "
+                              "ORDER BY updated DESC LIMIT 8").fetchall()
+    return dict(events=[dict(seq=i, room=r, kind=k, ref=ref, sender=a if k == "delivered" else "")
+                        for i,r,k,ref,a in reversed(events)],
+                meetings=[dict(topic=t[:60], host=h, participants=json.loads(p)) for t,h,p in meetings])
+
+
+def live_snapshot(hub, key="default", building=None):
     """轻量高频实时状态快照，不含静态家具拓扑。"""
     desk = hub.desk(key)
     graph = board.load(desk.folder)
-    building = load(desk.folder)
+    building = building or load(desk.folder)
     employees, attention_items = _collect_employee_states(hub, desk, graph)
-    # 清理内存中已离职的临时投影（不写盘）
-    valid_ids = {e["id"] for e in employees}
-    building_view = copy.deepcopy(building)
-    building_view["assignments"] = {k: v for k, v in building_view["assignments"].items() if k in valid_ids}
-    room_summaries, unassigned_ids = _place_in_building(building_view, employees)
+    # 只遍历在职人员并写入本轮人员快照，离职人员的旧分配自然跳过。
+    room_summaries, unassigned_ids = _place_in_building(building, employees)
     unread = desk.tasks.unread(graph)
     return {
         "canvas": key,
@@ -980,6 +1224,7 @@ def live_snapshot(hub, key="default"):
         "employees": employees,
         "unassigned_ids": unassigned_ids,
         "room_summaries": room_summaries,
+        "collaboration": _collaboration(desk),
         "attention_items": attention_items,
         "attention_count": len(attention_items),
         "unread": unread,
@@ -987,11 +1232,11 @@ def live_snapshot(hub, key="default"):
     }
 
 
-def building_payload(hub, key="default"):
+def building_payload(hub, key="default", building=None):
     """完整排练楼数据（静态结构 + 目录 + 实时快照）。"""
     desk = hub.desk(key)
-    building = load(desk.folder)
-    live = live_snapshot(hub, key)
+    building = building or load(desk.folder)
+    live = live_snapshot(hub, key, building)
     # 剔除已不存在的员工绑定（仅在返回视图中保持一致）
     valid_ids = {e["id"] for e in live["employees"]}
     building["assignments"] = {k: v for k, v in building["assignments"].items() if k in valid_ids}

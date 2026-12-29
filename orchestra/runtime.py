@@ -2479,7 +2479,7 @@ class Job:
                     if not err_hint:
                         communications.admit(self, n, children)
                         self.t['nodes'].extend(children)
-                        n.update(state='等待并行子任务', waiting=n.pop('pending'),
+                        n.update(state='等待并行子任务', waiting_since=time.time(), waiting=n.pop('pending'),
                                  waiting_batch=[c['id'] for c in children], batch_dag=True)
                         self._set_live_op(n, f"编排 {len(children)} 步子任务")
                         self.save(timeline=[self.event(target, 'plan_dispatched',
@@ -2549,7 +2549,7 @@ class Job:
                         if review_aids:
                             artifacts.mark_batch_pending(self.db, review_aids, self.id)
                         self.t['nodes'].extend(children)
-                        n.update(state='等待并行子任务', waiting=n.pop('pending'), waiting_batch=[c['id'] for c in children])
+                        n.update(state='等待并行子任务', waiting_since=time.time(), waiting=n.pop('pending'), waiting_batch=[c['id'] for c in children])
                         self._set_live_op(n, f"等待下属 0/{len(children)}")
                         self.save(timeline=[self.event(target, 'parallel_dispatch',
                                                        f"并行派发 {len(children)} 个子任务：" + '、'.join(self._room_name(c['target']) for c in children),
@@ -2598,7 +2598,7 @@ class Job:
                     if bundle:
                         child['handoff_id'] = hid
                     child['lightweight'] = args.get('lightweight') is True
-                    n.update(state='等待子任务', waiting=n.pop('pending'))
+                    n.update(state='等待子任务', waiting_since=time.time(), waiting=n.pop('pending'))
                     self._set_live_op(n, f"派发 → {matched}")
                     self.t['nodes'].append(child)
                     if self._in_branch():

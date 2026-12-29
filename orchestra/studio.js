@@ -659,6 +659,10 @@ function draftWindow(){
 }
 const draftClient=draftWindow();
 let switchingCanvas=false;
+function officeCompose(ids){
+ openPanel('main');
+ windows.get('main')?.officeRecipients(ids)
+}
 function openPanel(id,resume=null){
  if(windows.has(id)){const w=windows.get(id);w.node.hidden=false;w.minimize(false);w.raise();w.refresh();if(id==='main')w.input.focus();return}
  const node=$('window').content.firstElementChild.cloneNode(true);
@@ -1065,6 +1069,15 @@ function openPanel(id,resume=null){
   if(e.key==='Escape'&&linked){e.stopPropagation();e.preventDefault();unlink()}
   if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();if(!e.repeat)send.click()}
  };
+ // 办公室只预选收件人，发送仍经过原有通信、附件与批次校验。
+ function officeRecipients(ids){
+  if(readonly||linked||linking||sending||loading||input.value||task||!ordinary()||act('required').checked){
+   notify('主对话已有草稿或发送设置，已保留原收件人');return
+  }
+  const valid=ids.filter(key=>key!=='main'&&!recipientIssue(key));
+  chosen=new Set(valid);first=false;selecting=true;refresh();input.focus();
+  if(valid.length!==ids.length)notify('已选 '+valid.length+' 人，另有 '+(ids.length-valid.length)+' 人未直连、暂停或配置不可用')
+ }
  const applyDraft=draft=>{
   if(readonly||linked||linking||sending||loading){notify('请先完成当前操作或取消关联');return false}
   if(draft.target&&recipientIssue(draft.target)){notify('该员工暂不可接收消息');return false}
@@ -1114,7 +1127,7 @@ function openPanel(id,resume=null){
   feed.replaceChildren();
   if(!node.hidden)history()
  }
- windows.set(id,{node,refresh,history,input,raise,applyDraft,watch,readonly,close,clearLocalHistory,addFiles,snapshot,minimize,updateStreams});refresh();if(!readonly&&!node.hidden)input.focus()
+ windows.set(id,{node,refresh,history,input,raise,applyDraft,officeRecipients,watch,readonly,close,clearLocalHistory,addFiles,snapshot,minimize,updateStreams});refresh();if(!readonly&&!node.hidden)input.focus()
 }
 
 const STATE_PRIORITY={idle:0,thinking:1,tool:2,dispatching:3,waiting_sub:4,review:5,waiting_user:6,error:7};
