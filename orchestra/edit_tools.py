@@ -344,7 +344,11 @@ def execute(room, name, args, approve, revision_store=None, revision_meta=None, 
     if not any(item.before != item.after for item in plan):
         return Result('没有变化')
     detail = '\n'.join(item.detail() for item in plan)
-    _authorize(room, approve, begin_write, title, detail)
+    # 删除无需额外授权等级，但即使是 L5 也要让用户确认一次准确的文件版本和差异。
+    if room['level'] == areas.FULL_ACCESS and name == 'file_manage' and args.get('action') == 'delete':
+        require(approve and approve(title, detail), '用户拒绝删除文件')
+    else:
+        _authorize(room, approve, begin_write, title, detail)
     done = _commit(room, revision_store, revision_meta, plan)
     changes = []
     for item in done:

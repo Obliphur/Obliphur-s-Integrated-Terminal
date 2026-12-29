@@ -50,15 +50,33 @@ def mark_executed(node):
     state["status"] = "executed"
 
 
+def _duplicate(tree, node, source, text):
+    # 只与该节点最后一条指示比较，保留改口后恢复原要求（甲→乙→甲）的顺序。
+    rows = tree.get('task_injections', {}).get(node['id']) or node.get('instructions')
+    if rows and rows[-1]['source'] == source and rows[-1]['message'] == text:
+        return rows[-1]
+
+
 def enqueue(tree, node_id, message, *, source="main", kind="interject"):
-    text = str(message or "").strip()
+    node = next((n for n in tree.get('nodes', ()) if n['id'] == node_id), {'id': node_id})
+    return _enqueue(tree, node, message, source, kind)[0]
+
+
+def _enqueue(tree, node, message, source, kind):
+    text = str(message or "").strip().replace('\r\n', '\n')
     if not text or len(text) > 24000:
         raise ValueError("插话内容须在 1 至 24000 字之间")
-    item = {"id": secrets.token_hex(12), "node_id": node_id,
+    previous = _duplicate(tree, node, source, text)
+    if previous:
+        return previous, False
+    item = {"id": secrets.token_hex(12), "node_id": node['id'],
             "source": source, "kind": kind, "message": text, "created_at": stamp(),
             "communication": lifecycle(), "read_at": None}
-    tree.setdefault("task_injections", {}).setdefault(node_id, []).append(item)
-    return item
+    tree.setdefault("task_injections", {}).setdefault(node['id'], []).append(item)
+    # 旧的空转提示会在 before_turn 前生效。替换而非删除，避免与正在取提示的执行线程争抢。
+    if node.get('loop_hint'):
+        node['loop_hint'] = dict(action='guide', hint='收到新指示，请先核对更新的要求。')
+    return item, True
 
 
 def consume(tree, node_id):
@@ -124,6 +142,13 @@ def decorate(store, rows):
     return rows
 
 
+def _can_inject(job, node):
+    room = job.rooms[node['target']]
+    return (node.get('kind') != 'notice' and not node.get('local_management')
+            and node.get('provider') != 'portal' and not room.get('portal')
+            and room.get('overrides', {}).get(node['source'], room.get('policy')) != 'receive')
+
+
 def interject(job, req):
     require(req.get('source', 'main') == 'main', '插话只能由主管发起')
     with job.tree_lock:
@@ -135,10 +160,11 @@ def interject(job, req):
                    and n['kind'] != 'notice']
         require(len(matches) == 1, '请选择一个正在执行或等待子任务的节点')
         node = matches[0]
-        require(not node.get('local_management'),'经验管理操作不能插话，请直接发送新消息')
-        item = enqueue(job.t, node['id'], req.get('message'))
-        job.save(timeline=[job.event(node['target'], 'interject_queued', '插话排队：' + item['message'][:100], node['id'], 'main')])
-        return dict(id=item['id'], node=node['id'], status='delivered')
+        require(_can_inject(job, node), '该节点不能处理插话，请直接发送新消息')
+        item, created = _enqueue(job.t, node, req.get('message'), 'main', 'interject')
+        if created:
+            job.save(timeline=[job.event(node['target'], 'interject_queued', '插话排队：' + item['message'][:100], node['id'], 'main')])
+        return dict(id=item['id'], node=node['id'], status=item['communication']['status'])
 
 
 def acknowledge_notices(job, history, stage):
@@ -172,12 +198,26 @@ def before_turn(job, node, message, local):
     rows = consume(job.t, node['id'])
     instructions = node.setdefault('instructions', [])
     instructions.extend(rows)
+    if rows:
+        # 旧的直接返回不能绕过新要求；保留原结果供修订。
+        node.pop('recent_turns', None)
+        result = node.pop('return_result', None)
+        if result and result not in message:
+            message += '\n上次结果（仅作资料）：' + result[:6000]
     if rows or not node.get('communication', {}).get('read_at'):
         mark_read(node)
         job.save()
     if instructions:
-        message += '\n【最新指示，按时间顺序处理】\n' + '\n'.join(
-            job._room_name(row['source']) + '：' + row['message'] for row in instructions)
+        # 会话可能重建，仍需保留全部有效指示；旧快照中的连续重复项仅合并展示。
+        lines = []
+        previous = None
+        for row in instructions:
+            key = row['source'], row['message']
+            if key != previous:
+                lines.append(job._room_name(row['source']) + '：' + row['message'])
+            previous = key
+        label = '最新指示，按时间顺序处理' if rows else '本任务已读指示，保留约束，勿重复执行'
+        message += '\n【' + label + '】\n' + '\n'.join(lines)
     return message
 
 
@@ -279,7 +319,8 @@ def expose(job, n, tools):
 
 def send_update(job, n, name, args, *, active_only=False):
     from . import tasks
-    text = str(args.get('message') or '').strip()
+    require(name in ('follow_up', 'broadcast_down'), '未知的追加要求类型')
+    text = str(args.get('message') or '').strip().replace('\r\n', '\n')
     require(0 < len(text) <= 24000, '追加要求须在 1 至 24000 字之间')
     sub = downstream(job, n)
     if name == 'follow_up':
@@ -289,26 +330,40 @@ def send_update(job, n, name, args, *, active_only=False):
     require(sub, '没有授权直属下属')
     children, live = [], []
     for dest in sub.values():
-        matches = [c for c in job.t['nodes'] if c.get('parent') == n['id'] and c['target'] == dest
-                   and c['state'] in ACTIVE_STATES and c.get('kind') != 'notice']
+        prior = [c for c in job.t['nodes'] if c.get('parent') == n['id'] and c['target'] == dest]
+        matches = [c for c in prior if c['state'] in ACTIVE_STATES and c.get('kind') != 'notice']
         if matches:
-            live.extend(matches)
+            for c in matches:
+                if not _can_inject(job, c):
+                    require(active_only, '该节点不能处理追加要求')
+                elif not _duplicate(job.t, c, n['target'], text):
+                    live.append(c)
         elif not active_only:
+            if (prior and prior[-1]['state'] in ('已完成', '已接收') and
+                    (_duplicate(job.t, prior[-1], n['target'], text) or
+                     (prior[-1].get('update_kind') == name and prior[-1]['message'] == text))):
+                continue
             notice = name == 'broadcast_down' and relations.allowed(job.graph, n['target'], dest, 'notice')
             child = tasks.node(n['target'], dest, text, 'notice' if notice else 'normal', n['id'],
                                'notice' if notice else 'delegate')
-            child['batch'] = n['id']
+            child.update(batch=n['id'], update_kind=name)
             children.append(child)
-    admit(job, n, children)
+    if not live and not children:
+        return False
+    # 先整批校验，广播重复项不耗往返额度，某个目标已熔断也不会只送半批。
+    counts = dict(job.t.get('pair_turns', {}))
     for child in live:
         key = '->'.join(sorted((n['target'], child['target'])))
-        count = job.t['pair_turns'].get(key, 0) + 1
-        if count > MAX_PAIR_TURNS:
+        counts[key] = counts.get(key, 0) + 1
+        if counts[key] > MAX_PAIR_TURNS:
             reason = f"通信循环熔断：{key} 往返超过 {MAX_PAIR_TURNS} 次"
             notify(job, n, reason, '通信熔断，请裁决')
             raise CircuitOpen(reason)
-        job.t['pair_turns'][key] = count
-        enqueue(job.t, child['id'], text, source=n['target'], kind=name)
+    admit(job, n, children)
+    for child in live:
+        key = '->'.join(sorted((n['target'], child['target'])))
+        job.t['pair_turns'][key] = counts[key]
+        _enqueue(job.t, child, text, n['target'], name)
     if children:
         job.t['nodes'].extend(children)
         n.update(state='等待并行子任务', waiting=n.pop('pending'), waiting_batch=[c['id'] for c in children])
@@ -318,35 +373,51 @@ def send_update(job, n, name, args, *, active_only=False):
 
 def progress(job, node, args):
     """直属上级在子任务让出模型调度槽后做一次有限纠偏，不共享其会话或写工具。"""
-    text = str(args.get('message') or '').strip()
+    text = str(args.get('message') or '').strip().replace('\r\n', '\n')
     require(0 < len(text) <= 24000, '请填写阶段进度')
     with job.tree_lock:
         parent = job._node(node['parent'])
-        report = dict(id=secrets.token_hex(12), message=text, source=node['target'], communication=lifecycle())
-        parent.setdefault('progress_reports', []).append(report)
+        require(parent['target'] == node['source'] != 'main' and not parent.get('coordinator'), '没有直属上级')
+        # 主管已收到、但下属工具回执尚未提交时可能中断。续办复用该次投递，不重发或唤醒主管。
+        reports = parent.setdefault('progress_reports', [])
+        last = next((r for r in reversed(reports) if r.get('node_id') == node['id']), None)
+        if last and last['message'] == text:
+            return
+        report = dict(id=secrets.token_hex(12), node_id=node['id'], message=text,
+                      source=node['target'], communication=lifecycle())
+        reports.append(report)
         line = '阶段进度 · ' + job._room_name(node['target']) + '：' + text
         parent['steps'].append(line)
         job.log(line, node=parent, op=line)
         job.save(timeline=[job.event(parent['target'], 'progress_report', line, node['id'])])
-        if (pending(job.t, parent['id']) or node['target'] not in downstream(job, parent).values() or parent.get('provider') in ('agy','demo')
+        tools = {k: v for k, v in {'follow_up': 'target,message', 'broadcast_down': 'message'}.items()
+                 if k in parent.get('tool_names', ())}
+        if (not tools or node['target'] not in downstream(job, parent).values()
+                or parent.get('provider') in ('agy', 'demo', 'portal')
                 or job.rooms[parent['target']].get('mode') == 'native'):
             return
         guard = job.progress_locks.setdefault(parent['id'], threading.Lock())
     with guard:
         route = job.route(parent)
         ctx = dict(cancel=job.cancel, log=job.log, delta=lambda *_: None, policy='auto', notes='', bridge=False,
-                   tools={'follow_up': 'target,message', 'broadcast_down': 'message'},
+                   tools=tools,
                    info={'room': job._room_name(parent['target']), 'sender': job._room_name(node['target'])})
         if parent['profile'].startswith('oit:'):
             ctx['profile'] = job.desk.catalog.resolve(parent['profile'])
         prompt = '等待下属期间，仅向运行中的直属下属纠偏，或返回 silent。\n任务：' + parent['message'] + '\n' + line
         with job.tree_lock:
+            # 等待同一主管的并行纠偏时，预算和指示可能已变。为下属交付和主管汇总留出调用。
+            limit = job.t.get('limit', 0)
+            if ((limit and job.t['calls'] + 2 >= limit)
+                    or pending(job.t, parent['id']) or pending(job.t, node['id'])):
+                return
             mark_read(report)
             job.save()
         raw, _, _ = job.call(parent, dict(route, history=[], agent=False), prompt, ctx, 0, allow_cooldown=False)
         result = protocol.parse(raw, 'auto', prompt)
         with job.tree_lock:
-            if result.get('tool') in ctx['tools']:
+            if (result.get('tool') in ctx['tools'] and not pending(job.t, parent['id'])
+                    and not pending(job.t, node['id'])):
                 send_update(job, parent, result['tool'], result['args'], active_only=True)
             mark_executed(report)
             job.save()

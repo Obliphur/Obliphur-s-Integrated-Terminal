@@ -145,6 +145,7 @@ class Hub:
             require((tree.get('scope') == tasks.scope(graph) or tree.get('scope') == tasks.scope(graph, legacy=True))
                     and desk.catalog.stamp()==tree['version'],
                     '配置或授权已变化，不能续办；请恢复原设置或新建任务')
+            require(not tree.get('effect'),'请先在原任务中核实上次操作是否已生效')
             tree.pop('restart_pending', None)
             active=tasks.current(tree)
             if active['state'] in ('失败','已中断','等待授权','待确认','冷却重试中'):
@@ -230,8 +231,11 @@ class Hub:
             if req.get('accept') is not True:
                 op='cancel'
         if op=='cancel':
+            from . import tool_dispatch
             for c in t['nodes']:
                 c.pop('budget_reply', None)
+                if c.get('tool_queue') and t.get('effect_node')!=c['id']:
+                    tool_dispatch.abandon(c,'已取消，后续操作不再执行。')
                 if c['state'] not in ('已完成','已接收'):
                     c['state']='已取消'
             t.update(status='已取消',finished=True,approval=None,question='',files=[])
@@ -264,12 +268,35 @@ class Hub:
             n.pop('self_correct', None)
             require(t['status'] in ('失败','已中断','冷却重试中'),'当前无需重试')
             t.pop('resume_at',None)
+            from . import tool_dispatch, tool_recovery
             if t.get('effect'):
-                require(req.get('verified') is True,'先核实上一次操作是否已生效')
+                require(req.get('verified') is True and type(req.get('applied')) is bool,'先核实上一次操作是否已生效')
+                require(t.get('effect_node',n['id'])==n['id'],'请在原操作的节点核实')
                 if req.get('applied'):
+                    if n.get('pending'):
+                        tool_dispatch.settle(n,n['pending'],'用户已核实操作完成',reused=True)
                     n.pop('pending',None)
                     n['steps'].append('用户已核实操作完成，禁止重复：'+t['effect'])
+                elif n.get('pending') and t.get('scope')==tasks.scope(board.load(desk.folder)):
+                    graph=board.load(desk.folder)
+                    scope=areas.effective(graph,board.effective_rooms(graph)[n['target']])
+                    require(tool_recovery.verify(scope,n['pending'])!='confirmed',
+                            '当前文件已符合目标，不能直接重复写入。请核对后选择已生效。')
                 t.pop('effect')
+                if not req.get('applied'):
+                    t.pop('effect_node',None)
+                    t.pop('effect_fp',None)
+            tool_dispatch.recover(t)
+            note=req.get('message','')
+            if note:
+                require(isinstance(note,str) and req.get('rev')==t['rev'] and not n.get('coordinator')
+                        and n.get('provider')!='portal' and n.get('kind')!='notice','无法为当前节点补充指示')
+                communications.enqueue(t,n['id'],note)
+                if n.get('pending') or n.get('tool_queue'):
+                    tool_dispatch.abandon(n,'用户补充指示，旧请求剩余项不再执行。')
+                n.pop('budget_reply',None)
+                n.pop('return_result',None)
+                t.pop('business_decisions',None)
             # 兼容旧版本把受阻子任务留在等待列表中的快照。保留成功分支和已落账步骤。
             batch=set(n.get('waiting_batch',[]))
             for child in t['nodes']:

@@ -51,6 +51,11 @@ def tools(room, downstream, action=""):
         result.update(request_access="message")
     from . import devkit
     result.update(devkit.tools(level))
+    if len(room.get('mounts', ())) == 1:
+        # 只有唯一挂载时，运行层本就允许省略 D1。协议与实际校验保持一致。
+        for name in ('list_files', 'write_file', 'run_test', 'handoff_file'):
+            if result.get(name, '').startswith('folder,'):
+                result[name] = 'folder?,' + result[name][7:]
     return result
 
 
@@ -207,7 +212,14 @@ def execute(room, name, args, approve, revision_store=None, revision_meta=None, 
         if room.get('mounts') and not alias:
             alias = 'D1'
         cwd = resolve(room, workdir, alias) if workdir or alias else Path.home()
-        return _run_program([program, *args_list], cwd, begin_write, cancel=cancel,progress=progress,timeout=timeout)
+        from . import capabilities
+        begin = begin_write
+        if capabilities.risk(name, args) == 'critical':
+            import json
+            def begin():
+                detail = str(cwd) + '\n' + json.dumps([program, *args_list], ensure_ascii=False)
+                require(approve and approve('确认高风险程序操作', detail), '用户拒绝执行')
+        return _run_program([program, *args_list], cwd, begin, cancel=cancel,progress=progress,timeout=timeout)
     if name=="list_files" and not alias and not args.get("path") and len(room.get("mounts",[]))>1:
         return aliases(room)
     path = resolve(room, args.get("path", ""), alias)

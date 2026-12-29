@@ -1,5 +1,6 @@
 """独立成果对象（Artifact）持久化、版本追踪、审核流转与差异对比。"""
 import difflib
+import hashlib
 import secrets
 import sqlite3
 import time
@@ -18,7 +19,7 @@ def _row_to_dict(row, include_content=True):
     return d
 
 
-def create(store, *, task_id, node_id, room_id, name, content, kind="text", parent="", status="草稿"):
+def create(store, *, task_id, node_id, room_id, name, content, kind="text", parent="", status="草稿", operation=None):
     name = str(name or "").strip()
     require(0 < len(name) <= 100, "成果名称须在 1 至 100 字之间")
     content = str(content if content is not None else "")
@@ -27,10 +28,19 @@ def create(store, *, task_id, node_id, room_id, name, content, kind="text", pare
     require(kind in KINDS, f"不支持的成果类型：{kind}")
     require(status in STATUSES, f"无效的成果状态：{status}")
     parent = str(parent or "").strip()
-    ident = secrets.token_hex(12)
+    ident = (hashlib.sha256(f'{task_id}:{node_id}:{operation}'.encode()).hexdigest()[:24]
+             if operation else secrets.token_hex(12))
     now = time.time()
     with store.open() as db:
         db.row_factory = sqlite3.Row
+        if operation:
+            # 成果和任务快照分开提交。崩溃恰好落在两者之间时重新取得同一版本，不能创建副本。
+            db.execute('BEGIN IMMEDIATE')
+            old = db.execute('SELECT * FROM artifacts WHERE id=?', (ident,)).fetchone()
+            if old:
+                expected = dict(task=task_id, node=node_id, name=name, content=content, kind=kind, parent=parent)
+                require(all(old[k] == v for k, v in expected.items()), '成果操作与历史不一致，请核对')
+                return _row_to_dict(old)
         if parent:
             prow = db.execute("SELECT task, version FROM artifacts WHERE id=?", (parent,)).fetchone()
             require(prow and prow["task"] == task_id, "父版本成果不存在或不属于当前任务")

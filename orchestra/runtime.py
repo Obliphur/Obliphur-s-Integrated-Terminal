@@ -11,6 +11,7 @@ import time
 from . import artifacts, areas, board, bridge, memories, org_adjust, protocol, relations, metering, scheduler, tasks, verifier, workspace
 from .board import require
 from . import communications, files_flow, decisions, idle_context, work_progress, delegation, experience, acceptance, work_state, loop_guard, telemetry, devkit
+from . import tool_registry, tool_dispatch, tool_queue, tool_recovery, capabilities, team_flow
 from .engine import turn
 from .stream import preview
 from .recovery import TRANSIENT, REBUILD, classify_error as _classify_error
@@ -20,9 +21,8 @@ READONLY_TOOLS = frozenset((
     "list_connections", "get_task_status", "inspect_subtasks", "read_whiteboard", "courses", "progress", "list_schedules",
 ))
 READONLY_TOOLS = READONLY_TOOLS | devkit.READ
-MULTI_SAFE_TOOLS = READONLY_TOOLS | frozenset(("create_artifact",))
 IDEMPOTENT_TOOLS = frozenset((
-    "write_file", "create_artifact", "run_test", "schedule_task", "cancel_schedule",
+    "write_file", "edit_file", "apply_patch", "create_artifact", "run_test", "schedule_task", "cancel_schedule",
     "request_task", "send_message", "request_review", "share_artifact", "handoff_file",
     "dispatch_parallel", "dispatch_plan",
 ))
@@ -191,6 +191,7 @@ class Job:
         self.finished = False
         self.grant = approval
         self.started = None
+        self.deadline = time.monotonic() + self.t['seconds']
         self.tree_lock = threading.RLock()
         self.effect_ready = threading.Condition(self.tree_lock)
         self.pause_started = None
@@ -341,7 +342,11 @@ class Job:
     def approve(self, title, detail, *, scope='', readonly=False):
         self.check()
         with self.tree_lock:
-            if self._auto_approve():
+            owner = self._node(self.local.node_id)
+            call = owner.get('pending')
+            key = self._tool_fp(call['tool'], call['args']) if call else ''
+            critical = call and capabilities.risk(call['tool'], call['args']) == 'critical'
+            if self._auto_approve() and not critical:
                 if not readonly:
                     self._begin_effect(title)
                 self.log('自动同意 · ' + title)
@@ -349,7 +354,7 @@ class Job:
             if scope and scope in self.t.get('cli_grants',[]):
                 self._begin_effect(title)
                 return True
-            if (self.grant and self.grant['title'] == title and self.grant['detail'] == detail
+            if (self.grant and self.grant.get('owner',owner['id']) == owner['id'] and self.grant.get('call',key) == key and self.grant['title'] == title and self.grant['detail'] == detail
                     and self.grant.get('scope','')==scope):
                 if scope and self.grant.get('task_scope'):
                     self.t.setdefault('cli_grants',[]).append(scope)
@@ -357,7 +362,7 @@ class Job:
                 if not readonly:
                     self._begin_effect(title)
                 return True
-        approval = dict(id=tasks.uid(), title=title, detail=detail)
+        approval = dict(id=tasks.uid(), title=title, detail=detail, owner=owner['id'], call=key)
         if scope:
             approval['scope']=scope
         if self._in_branch():
@@ -598,6 +603,7 @@ class Job:
                       timeline=[ev])
             return True
         parent = self._node(n['parent'])
+        team_flow.notify(self.t, n)
         if parent.get('waiting_batch') and n['id'] in parent['waiting_batch']:
             if not self._in_branch():
                 self.t['current'] = parent['id']
@@ -836,6 +842,8 @@ class Job:
                 if tree['finished']:
                     tree['files'] = []
                     for child in tree['nodes']:
+                        if child.get('tool_queue') and tree.get('effect_node')!=child['id']:
+                            tool_dispatch.abandon(child,'任务已取消，批次剩余项不再执行。')
                         if child['state'] in ('待处理', '执行中', '等待子任务', '等待并行子任务', '冷却重试中'):
                             child['state'] = status
                 if tree.get('effect') and tree.get('effect_node'):
@@ -850,7 +858,7 @@ class Job:
                 self.state = tasks.public(tree, self.rooms)
                 self.finished = True
 
-    def record(self, n, tool, output, *, after_sha=None):
+    def record(self, n, tool, output, *, after_sha=None, index=None):
         with self.tree_lock:
             entry = json.dumps([tool['tool'], tool['args'], output], ensure_ascii=False, sort_keys=True)
             if len(entry) > 80000:
@@ -861,7 +869,10 @@ class Job:
                     args['_receipt'] = self._tool_fp('write_file',tool['args'])
                 short = _short_batch(output, 16000) if tool['tool']=='batch_readonly' else str(output)[:8000]
                 entry = json.dumps([tool['tool'], args, short], ensure_ascii=False)
-            work_state.receipt(n,tool,output,after_sha)
+            reused = isinstance(output,work_state.Reused) or str(output).startswith('（幂等防重命中')
+            tool_dispatch.settle(n, tool, output, index=index, reused=reused)
+            if not str(output).startswith('用户已核实操作完成'):
+                work_state.receipt(n,tool,output,after_sha)
             n['steps'].append(entry)
             work_progress.record(n, tool['tool'], output)
             experience.observe(n, tool['tool'], output)
@@ -881,6 +892,11 @@ class Job:
                     'output': str(output)[:1000],
                     'after_sha': after_sha or '',
                 }
+                cached = n['succeeded_calls'][fp]
+                if tool['tool'] in ('write_file','edit_file','apply_patch','run_test'):
+                    cached['environment'] = n.get('tool_environment','')
+                    if getattr(output,'changes',None):
+                        cached['changes'] = output.changes
                 if tool['tool']=='run_test':
                     n['succeeded_calls'][fp]['epoch'] = n.pop('test_epoch', -1)
                     n['succeeded_calls'][fp]['run'] = self.t.get('run')
@@ -1352,7 +1368,13 @@ class Job:
 
     def _self_correct(self, n, msg):
         with self.tree_lock:
+            if n.get('pending'):
+                tool_dispatch.settle(n, n['pending'], error=msg)
             n.pop('pending', None)
+            if n.get('tool_queue'):
+                n['steps'].append('批次工具未成功：'+msg[:400])
+                self.save()
+                return
             cnt = int(n.get('self_correct', 0)) + 1
             n['self_correct'] = cnt
             require(cnt <= MAX_SELF_CORRECT, msg)
@@ -1415,9 +1437,15 @@ class Job:
         if room.get('tool_plan','auto')=='auto' and not n.get('parent') and not n.get('steps'):
             tools=devkit.focus(tools,n.get('message',''),self.t.get('criterion',''),self.t.get('files'))
         if not self.t['scheduled'] and room.get('mcp_tools') and room.get('mode','controlled')=='controlled' and room.get('tool_plan','auto') in ('auto','custom','dev'):
-            available=toolsets.registry(self.desk.folder)
+            try:
+                available=toolsets.registry(self.desk.folder)
+            except (ValueError,OSError):
+                available={}
+                n['last_tool_error']=dict(tool='MCP',code='unavailable',hint='扩展工具配置无效，本轮只使用其它已授权工具。',uncertain=False)
+            n['mcp_bindings']={}
             for key in room['mcp_tools']:
                 if key in available:
+                    n['mcp_bindings'][key]=self._tool_fp('mcp_'+key,available[key])
                     tools['mcp_'+key]='arguments: '+available[key]['description']
         n['tool_names']=sorted(tools)
         return connected, grants, tools
@@ -1444,46 +1472,67 @@ class Job:
             raise ValueError('无效或未授权的委托')
         return matched, dest, ''
 
-    def _run_tool_single(self, name, args, n, room, target, grants):
+    def _observe_tool(self,n,room,name,args,result,elapsed):
+        if name not in work_state.CACHE_TOOLS | devkit.EDIT | {'write_file','read_result'}:
+            return
+        with self.tree_lock:
+            try:
+                work_state.remember(self.db,self.t,n,room,name,args,result)
+            except (ValueError,OSError,TypeError,UnicodeError):
+                pass
+            changed=bool(getattr(result,'changes',None)) or (name=='write_file' and str(result)!='没有变化')
+            verdict=loop_guard.observe(n,name,args,result,changed=changed,elapsed=elapsed)
+            if changed:
+                n.pop('loop_hint',None)
+            if verdict['action']!='continue':
+                n['loop_hint']=verdict
+                d=self.t.setdefault('diagnostics',{})
+                d['corrections']=d.get('corrections',0)+int(verdict['action']=='guide')
+                d['last_period']=verdict.get('period',0)
+
+    def _run_tool_single(self, name, args, n, room, target, grants, *, versions=None, defer=False):
         start=time.monotonic()
         result=None
         waiting=False
+        call=dict(tool=name,args=args)
         try:
-            if name=='read_file' and not self.t['scheduled'] and name in n.get('tool_names',()):
-                result=work_state.reuse(self.db,self.t,n,room,args)
-            if result is None:
-                result,events=self._perform(name,args,n,room,target,grants)
-            else:
-                events=None
-            if name in work_state.CACHE_TOOLS or name in devkit.EDIT or name in ('write_file','read_result'):
-                with self.tree_lock:
-                    try:
-                        work_state.remember(self.db,self.t,n,room,name,args,result)
-                    except (ValueError,OSError,TypeError,UnicodeError):
-                        pass
-                    changed=bool(getattr(result,'changes',None)) or (name=='write_file' and str(result)!='没有变化')
-                    verdict=loop_guard.observe(n,name,args,result,changed=changed,elapsed=time.monotonic()-start)
-                    if changed:
-                        n.pop('loop_hint',None)
-                    if verdict['action']!='continue':
-                        n['loop_hint']=verdict
-                        d=self.t.setdefault('diagnostics',{})
-                        d['corrections']=d.get('corrections',0)+int(verdict['action']=='guide')
-                        d['last_period']=verdict.get('period',0)
+            with self.tree_lock:
+                require(not tool_recovery.blocked(n,name), '工具暂不可用，请使用其他已授权工具或稍后再试')
+            if self.t['scheduled']:
+                require(name in n.get('tool_names',()) and name in workspace.OPS.keys() | bridge.TOOLS.keys(),'未授权的后台工具')
+            with tool_queue.hold(room,call,self.check):
+                self.check()
+                if name not in READONLY_TOOLS:
+                    require(not communications.pending(self.t,n['id']),'已有补充指示，请先核对再执行')
+                    require(not n.get('pending_stamp') or not n.get('tool_queue') or n['pending_stamp']==n['tool_queue']['stamp'],'队列授权已变化')
+                if name=='read_file' and not self.t['scheduled'] and name in n.get('tool_names',()):
+                    result=work_state.reuse(self.db,self.t,n,room,args)
+                if result is None:
+                    result,events=self._perform(name,args,n,room,target,grants,versions=versions)
+                else:
+                    events=None
+            if not defer:
+                self._observe_tool(n,room,name,args,result,time.monotonic()-start)
+            with self.tree_lock:
+                tool_recovery.succeeded(n,name)
             return result,events
         except (Waiting,BranchWait):
             waiting=True
+            raise
+        except Exception as exc:
+            with self.tree_lock:
+                detail=tool_recovery.classify(exc,started=self.t.get('effect_node')==n['id'])
+                n['last_tool_error']=dict(tool=name,**detail)
+                tool_recovery.failed(n,name,exc)
             raise
         finally:
             if not waiting:
                 with self.tree_lock:
                     telemetry.tool(self.t,name,time.monotonic()-start,reused=isinstance(result,work_state.Reused))
 
-    def _perform(self,name,args,n,room,target,grants):
-        self._set_live_op(n, self._op_label(name, args))
-        if self.t['scheduled']:
-            require(name in n.get('tool_names', ()) and name in workspace.OPS.keys() | bridge.TOOLS.keys(),
-                    '未授权的后台工具')
+    def _perform(self,name,args,n,room,target,grants,*,versions=None):
+        with self.tree_lock:
+            self._set_live_op(n, self._op_label(name, args))
         if name in ('schedule_task', 'list_schedules', 'cancel_schedule'):
             require(n.get('source') == 'main' and not n.get('parent') and n['target'] == target
                     and name in n.get('tool_names', ()), '未授权的定时任务管理操作')
@@ -1520,6 +1569,7 @@ class Job:
                 return json.dumps(dict(subtasks=children, artifacts=arts), ensure_ascii=False), None
         if name == 'create_artifact':
             art = artifacts.create(self.db, task_id=self.id, node_id=n['id'], room_id=target,
+                                 operation=self._tool_fp(name,args),
                                  name=args['name'], content=args['content'],
                                  kind=args.get('kind', 'text'), parent=args.get('parent', ''))
             return (json.dumps({k: art[k] for k in ('id', 'name', 'version', 'status', 'kind')}, ensure_ascii=False),
@@ -1560,7 +1610,8 @@ class Job:
             from . import toolsets
             key=name[4:]
             require(key in room.get('mcp_tools',[]) and not self.t['scheduled'],'未授权 MCP 工具')
-            spec=toolsets.registry(self.desk.folder)[key]
+            spec=toolsets.registry(self.desk.folder).get(key)
+            require(spec and self._tool_fp(name, spec)==n.get('mcp_bindings',{}).get(key),'MCP 配置已改变，请重新确认')
             payload=json.loads(args.get('arguments','{}'))
             require(isinstance(payload,dict),'MCP 参数须为 JSON 对象')
             detail=toolsets.describe(spec,payload)
@@ -1579,7 +1630,8 @@ class Job:
             return work_state.open_result(self.db,self.t,n,room,args),None
         if name=='run_test':
             n['test_epoch'] = self.t.get('workspace_epoch',0)
-        versions=n.setdefault('file_versions',{})
+        if versions is None:
+            versions=n.setdefault('file_versions',{})
         def progress(text):
             if text and not self._in_branch() and not self.cancel.is_set():
                 self.state['preview']=preview(str(text)[-240:])
@@ -1637,6 +1689,7 @@ class Job:
         with self.tree_lock:
             try:
                 if n.get('planning_only', 0) >= 5:
+                    tool_dispatch.settle(n,n['pending'],error='反复调整计划')
                     n.pop('pending', None)
                     raise ModelFailed('连续调整计划未执行，请核对目标或提供必要资料', kind='loop')
                 before = sum(r['status']=='已完成' for r in self.t.get('work_plan', {}).get('stages', ()))
@@ -1651,6 +1704,8 @@ class Job:
             except (ValueError, TypeError) as exc:
                 self._self_correct(n, str(exc))
                 return False
+            team_flow.remember(n,'update_plan',args)
+            tool_dispatch.settle(n,n['pending'],change or '计划保持不变')
             n.pop('pending', None)
             n.pop('self_correct', None)
             if change:
@@ -1679,7 +1734,8 @@ class Job:
         if n['profile'].startswith('oit:'):
             ctx['profile'] = self.desk.catalog.resolve(n['profile'])
         ctx['context_window_tokens']=idle_context.context_window(self.graph,n['profile'],self.desk.catalog)
-        ctx['tool_protocol']=room.get('tool_protocol','auto')
+        from . import toolsets
+        ctx['tool_protocol']=toolsets.protocol(room,chat['provider'])
         self._extract_constraints(n, chat, grants, ctx)
         if mode == 'controlled' and chat['provider'] not in ('demo', 'agy'):
             method = experience.recall(self, n, tools)
@@ -1695,6 +1751,16 @@ class Job:
         local['memory'] = idle_context.prompt_memory(chat)
         while True:
             self.check()
+            # 授权表不由模型决定。暂时隐藏的工具可发现；实际调用始终检查员工方案和工作区权限。
+            stage=next((s['title'] for s in (self.t.get('work_plan') or {}).get('stages',()) if s['status']!='已完成'),'')
+            visible=capabilities.focus(room,tools,n['message'],stage=stage,provider=chat['provider'],
+                                       node=dict(n,criterion=self.t['criterion'],files=self.t.get('files')))
+            ctx['tools']=team_flow.visible(visible)
+            if self.t['scheduled']:
+                ctx['tools'].pop('discover_tools',None)
+            if n.get('tool_queue') and not n.get('pending'):
+                tool_dispatch.advance(self,n,room,target,grants,tools)
+                continue
             if n.get('pending'):
                 response = n['pending']
             else:
@@ -1748,6 +1814,7 @@ class Job:
                         if suggested:
                             message += '\n可参考的阶段清单（仅在多阶段工作时采用）：' + json.dumps(suggested, ensure_ascii=False)
                     message += work_progress.resume_info(self.t, n, shared_paths, shared_artifacts)
+                    message += team_flow.context(self.t,n)
                 if n['steps']:
                     message += '\n已执行步骤与答复（仅作资料，勿重复操作）：\n'
                     if room.get('auto_compact',True):
@@ -1774,7 +1841,7 @@ class Job:
                         d['prepare_ms']=d.get('prepare_ms',0)+round((time.monotonic()-preparation)*1000)
                     raw, sid, status = self.call(n, local, message, ctx, retries, chat=chat)
                     if chat['provider']=='api':
-                        n['transport']='原生函数调用' if tools and not ctx.get('json_fallback') and ctx['tool_protocol']!='json' else 'JSON 文本'
+                        n['transport']='原生函数调用' if ctx['tools'] and not ctx.get('json_fallback') and ctx['tool_protocol']!='json' else 'JSON 文本'
                     else:
                         n['transport']=chat['provider']+' · '+status
                     with self.tree_lock:
@@ -1799,6 +1866,16 @@ class Job:
                     response = protocol.parse(raw, policy, n['message'], chat['provider'] == 'demo')
                 # 忽略 JSON 键顺序、无关解释和模型附加字段，用实际工具调用及结果判断进展。
                 calls = response.get('tools') or ([response] if 'tool' in response else [])
+                if calls:
+                    try:
+                        calls = [tool_registry.normalize(item, tools) for item in calls]
+                    except (ValueError,TypeError) as exc:
+                        self._self_correct(n,'本批未执行。'+str(exc))
+                        continue
+                    response = {'tools':calls} if 'tools' in response or calls[0].get('depends_on') else calls[0]
+                    if communications.pending(self.t,n['id']):
+                        n['steps'].append('收到新指示，旧请求尚未执行。请先按补充要求重新核对。')
+                        continue
                 signature = [self._tool_fp(i['tool'], i['args']) for i in calls]
                 probe = n
                 if calls and all(it['tool'] == 'get_task_status' for it in calls):
@@ -1821,107 +1898,26 @@ class Job:
                     continue
                 if 'tools' in response:
                     batch = response['tools']
-                    names = [it['tool'] for it in batch]
-                    missing = next((k for k in names if k not in tools), None)
-                    if missing is not None:
-                        self._self_correct(n, f'本批未执行。工具 {missing[:60]} 不可用，请改用本轮列出的工具，单独调用。')
-                        continue
-                    if set(names)&({'write_file'}|devkit.EDIT) and 'read_file' in names:
-                        # 同一回复里的写入参数生成时尚未见到读取结果，禁止借同批读取刷新版本。
-                        self._self_correct(n, '本批未执行。请先单独读取文件，核对最新内容后在下一轮提交写入。')
-                        continue
-                    # 原生函数调用经常同时返回计划、查询和动作。只拆独立的前缀；
-                    # 不将第二个动作排入后台，防止重启或审批后在过期条件下自动执行。
-                    if len(batch)>6 or (len(batch)>1 and not all(k in MULTI_SAFE_TOOLS for k in names)
-                                       and not all(k in SHARE for k in names)):
-                        limit = next((i for i,k in enumerate(names) if k not in READONLY_TOOLS and k!='update_plan'), len(batch))
-                        take = min(6, limit+1)
-                        if take < len(batch):
-                            if not limit and not all(k=='run_program' for k in names):
-                                self._self_correct(n, f'本批未执行。请只提交第一个操作 {names[0]}，得到回执后再提交下一项。')
-                                continue
-                            if names[take-1]=='run_program':
-                                fp=self._tool_fp('run_program',batch[take-1]['args'])
-                                if n.get('split_program')==fp:
-                                    self._self_correct(n, '本批未执行。上一批的首个程序已请求过，请检查回执，单独提交下一项。')
-                                    continue
-                                n['split_program']=fp
-                            n['steps'].append(f'已拆分请求：仅尝试前 {take} 项，余下 {len(batch)-take} 项未执行。请根据实际回执逐项继续，不要重发整批。')
-                            batch = batch[:take]
-                    if all(it['tool'] in MULTI_SAFE_TOOLS for it in batch):
-                        results = []
-                        tl_events = []
-                        for it in batch:
-                            self.check()
-                            tname, targs = it['tool'], it['args']
-                            try:
-                                if tname in IDEMPOTENT_TOOLS:
-                                    fp = self._tool_fp(tname, targs)
-                                    cached = (n.get('succeeded_calls') or {}).get(fp)
-                                    if cached:
-                                        results.append(dict(tool=tname, args=targs, output='（幂等防重命中，已跳过重复执行）' + cached['output']))
-                                        continue
-                                out, tl = self._run_tool_single(tname, targs, n, room, target, grants)
-                                experience.observe(n, tname, out)
-                                if tname in IDEMPOTENT_TOOLS:
-                                    fp = self._tool_fp(tname, targs)
-                                    n.setdefault('succeeded_calls', {})[fp] = {'output': str(out)[:1000], 'after_sha': ''}
-                                if tl:
-                                    tl_events.extend(tl)
-                                results.append(dict(tool=tname, args=targs, output=out))
-                            except (KeyError, ValueError) as exc:
-                                err_s = str(exc)
-                                if tname in devkit.READ or isinstance(exc, KeyError) or any(k in err_s for k in RECOVERABLE_ERRORS):
-                                    results.append(dict(tool=tname, args=targs, error=err_s))
-                                    break
-                                else:
-                                    raise
-                        self.log(room['name'] + f' · 批量操作 ×{len(batch)}', node=n, op=f'批量操作 ×{len(batch)}')
-                        self.record(n, {'tool': 'batch_readonly', 'args': {'count': len(batch)}},
-                                    json.dumps(results, ensure_ascii=False, sort_keys=True))
-                        n.pop('self_correct', None)
-                        self.save(timeline=tl_events or None)
-                        continue
-                    if len(batch) == 1:
-                        response = batch[0]
-                    elif (2 <= len(batch) <= 6 and 'dispatch_parallel' in tools and
-                          all(it['tool'] in SHARE and it['tool'] in tools and not (it['tool']=='share_artifact' and it['args'].get('artifact_id')) for it in batch)):
-                        # 兼容模型一次返回多条独立发送/委派/审核调用。保留每项原始权限，统一走批次校验与汇总。
+                    if (2 <= len(batch) <= 6 and 'dispatch_parallel' in tools and
+                            all(it['tool'] in SHARE and it['tool'] in tools and not it.get('depends_on') and
+                                not (it['tool']=='share_artifact' and it['args'].get('artifact_id')) for it in batch)):
                         items = [dict(target=it['args'].get('target') or '',
                                       message=it['args'].get('message') or '', action=SHARE[it['tool']],
-                                      artifact_id=it['args'].get('artifact_id', ''))
-                                 for it in batch]
-                        response = {'tool': 'dispatch_parallel', 'args': {'items': items}}
-                    elif (2 <= len(batch) <= 6 and batch[-1].get('tool') in tools and
-                          all(it['tool'] in READONLY_TOOLS or it['tool']=='update_plan' for it in batch[:-1])):
-                        # 前置计划与只读工具先行落账，最后一个动作仍通过原有权限、审批与防重路径。
-                        goto_single = False
-                        for it in batch[:-1]:
-                            self.check()
-                            if it['tool']=='update_plan':
-                                if not self._update_plan(n,it['args'],target):
-                                    break
-                                continue
-                            try:
-                                out, _ = self._run_tool_single(it['tool'], it['args'], n, room, target, grants)
-                                self.record(n, it, out)
-                            except (KeyError, ValueError) as exc:
-                                self._self_correct(n, f"{it['tool']} 错误：{exc}")
-                                break
-                        else:
-                            response = batch[-1]
+                                      artifact_id=it['args'].get('artifact_id', '')) for it in batch]
+                        response = {'tool':'dispatch_parallel', 'args':{'items':items}}
+                    else:
+                        try:
+                            response=tool_dispatch.prepare(batch,room,READONLY_TOOLS,tools,n)
+                        except (ValueError,TypeError,KeyError) as exc:
+                            self._self_correct(n, '本批未执行。'+str(exc))
+                            continue
+                        if 'items' in response:
                             with self.tree_lock:
-                                n['pending'] = response
+                                n['tool_queue']=dict(response,stamp=tool_dispatch.stamp(room,tools,n,grants))
                                 with self.desk.lock:
                                     self.desk.save(chat)
-                                self._clear_effect(n)
                                 self.save()
-                            goto_single = True
-                        if not goto_single:
                             continue
-                    else:
-                        self._self_correct(n, f'本批未执行。请只提交第一个操作 {names[0]}，收到回执后再继续。')
-                        continue
                 if 'tool' not in response:
                     if chat['provider'] != 'demo' and ('result' in response or 'reply' in response):
                         cand = response.get('result') or response.get('reply')
@@ -1940,18 +1936,38 @@ class Job:
                 if 'pending' not in n or n['pending'] is not response:
                     with self.tree_lock:
                         n['pending'] = response
+                        n['pending_stamp'] = tool_dispatch.stamp(room,tools,n,grants)
                         with self.desk.lock:
                             desk_save = self.desk.save
                             desk_save(chat)
                         self._clear_effect(n)
                         self.save()
             name, args = response['tool'], response['args']
+            if (n.get('pending_stamp') and n['pending_stamp'] != tool_dispatch.stamp(room,tools,n,grants)
+                    or communications.pending(self.t,n['id'])):
+                with self.tree_lock:
+                    tool_dispatch.abandon(n,'指示、权限或环境已改变，旧请求未执行。请核对后重新提交。')
+                    self.grant=None
+                    self.save()
+                continue
+            if name == 'discover_tools' and name in ctx['tools'] and not self.t['scheduled']:
+                try:
+                    found=capabilities.discover(n,tools,args)
+                except ValueError as exc:
+                    self._self_correct(n,str(exc))
+                    continue
+                self.record(n,response,found)
+                n.pop('self_correct',None)
+                self.save()
+                continue
             if name in ('run_test','run_program'):
                 args.pop('_test_receipt',None)
                 if name=='run_program' and room.get('mounts') and not args.get('folder'):
                     args['folder']='D1'
             if name == 'write_file':
                 args.pop('_receipt',None)
+            if name in ('write_file','edit_file','apply_patch','run_test'):
+                n['tool_environment']=tool_recovery.fingerprint(room,name,args)
             if name not in tools:
                 with self.tree_lock:
                     n.pop('pending', None)
@@ -1968,6 +1984,10 @@ class Job:
                 if cached:
                     skip = name != 'run_test' or (cached.get('epoch') == self.t.get('workspace_epoch',0)
                                                   and cached.get('run') == self.t.get('run'))
+                    if name in ('write_file','edit_file','apply_patch','run_test') and cached.get('environment')!=n.get('tool_environment'):
+                        skip=False
+                    if name in ('edit_file','apply_patch'):
+                        skip=bool(skip and cached.get('changes') and tool_recovery.verify(room,response,cached['changes'])=='confirmed')
                     if name == 'write_file':
                         cur_sha = self._workspace_file_sha(room, args, n.get('file_versions', {}))
                         if not cur_sha or cur_sha != cached.get('after_sha'):
@@ -1981,6 +2001,12 @@ class Job:
                         n.pop('self_correct', None)
                         self.save()
                         continue
+            if name in ('update_plan','report_progress') and team_flow.redundant(n,name,args):
+                with self.tree_lock:
+                    tool_dispatch.settle(n,response,'已记录，未重复发送',reused=True)
+                    n.pop('pending',None)
+                    self.save()
+                continue
             if name == 'update_plan':
                 self._update_plan(n, args, target)
                 continue
@@ -1995,6 +2021,8 @@ class Job:
                 except ValueError as exc:
                     self._self_correct(n, str(exc))
                     continue
+                if name=='report_progress':
+                    team_flow.remember(n,name,args)
                 self.record(n, response, '已送达直属上级' if name == 'report_progress' else '已送达下属')
                 self.save()
                 continue
@@ -2267,7 +2295,15 @@ class Job:
             except workspace.ProgramNotStarted as exc:
                 with self.tree_lock:
                     self._clear_effect(n)
-                    self._self_correct(n,str(exc))
+                    alternative=tool_recovery.alternative(name,args,tools,exc)
+                    if alternative and alternative['tool'] in tools:
+                        n['pending']=alternative
+                        n['steps'].append(f"{name} 未启动。改用已授权的 {alternative['tool']}，以下只记录实际执行结果。")
+                        if n.get('tool_queue'):
+                            n['tool_queue']['items'][n['tool_active']]['call']=alternative
+                        self.save()
+                    else:
+                        self._self_correct(n,str(exc))
                 continue
             except files_flow.FileConflict as exc:
                 # 仅撤销本节点未落盘的操作标记；旧审批不能留给重新读取后的下一次写入。
@@ -2275,6 +2311,7 @@ class Job:
                     self._clear_effect(n)
                     if self.t['current'] == n['id']:
                         self.grant = None
+                    tool_dispatch.settle(n,response,error=str(exc))
                     n.pop('pending', None)
                     count = n.get('write_conflicts', 0) + 1
                     n['write_conflicts'] = count
@@ -2285,16 +2322,23 @@ class Job:
                     require(count <= 4, '文件持续冲突，已停止写入，请协调后重试')
                     self._self_correct(n, str(exc))
                 continue
+            except OSError as exc:
+                if self.t.get('effect_node')==n['id'] or (name not in READONLY_TOOLS and not n.get('tool_queue')):
+                    raise
+                self.check()
+                self._self_correct(n, tool_recovery.classify(exc)['hint']+'：'+str(exc)[:240])
+                continue
             except (KeyError, json.JSONDecodeError) as exc:
-                if self.t.get('effect'):
+                if self.t.get('effect_node')==n['id']:
                     raise
                 self._self_correct(n, f"{name} 参数错误：{exc}")
                 continue
             except ValueError as exc:
-                if self.t.get('effect'):
+                if self.t.get('effect_node')==n['id']:
                     raise
                 err_s = str(exc)
-                if name in (devkit.READ | devkit.EDIT | devkit.PROGRAM) or any(k in err_s for k in RECOVERABLE_ERRORS):
+                self.check()
+                if n.get('tool_queue') or name in (READONLY_TOOLS | devkit.EDIT | devkit.PROGRAM) or name.startswith('mcp_') or '工具暂不可用' in err_s or any(k in err_s for k in RECOVERABLE_ERRORS):
                     self._self_correct(n, err_s)
                     continue
                 with self.tree_lock:

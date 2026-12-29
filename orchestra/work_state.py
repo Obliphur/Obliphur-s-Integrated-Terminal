@@ -75,7 +75,14 @@ def open_result(store,tree,node,room,args):
             '该结果已过期或无权访问，请在当前工作区重新查询')
     if row['name']=='read_file':
         try:
-            require(_current(room,row),'原文件已变化，请重新读取')
+            from . import workspace
+            require(_current(room,row) and row.get('version'),'原文件已变化，请重新读取')
+            path=workspace.resolve(room,row['path'],row['folder'])
+            digest=hashlib.sha256()
+            with path.open('rb') as f:
+                for block in iter(lambda:f.read(131072),b''):
+                    digest.update(block)
+            require(digest.hexdigest()==row['version'] and _current(room,row),'原文件已变化，请重新读取')
         except OSError as exc:
             raise ValueError('原文件已不可用，请重新查询') from exc
     text=_load(store,tree,node,ident)
@@ -146,7 +153,7 @@ def remember(store,tree,node,room,name,args,result):
              partial=partial,size=len(text),epoch=tree.get('workspace_epoch',0),summary=_finding(str(result)),
              key=_digest(json.dumps([name,args],ensure_ascii=False,sort_keys=True)),call=node.get('calls',0))
     if name=='read_file':
-        row['arguments']={k:v for k,v in args.items() if k in ('folder','path','start_line','end_line','ranges','head','tail','offset','limit')}
+        row['arguments']={k:v for k,v in args.items() if k in ('folder','path','start_line','end_line','ranges','head','tail','offset','limit','encoding')}
         row['ranges']=str(getattr(result,'ranges','') or [args.get('start_line',1),args.get('end_line','末行')])[:160]
         row['version']=getattr(result,'version','')
         try:

@@ -486,6 +486,11 @@ class Store:
     def restore(self):
         states = {}
         for tree in self.recent():
+            if tree['status'] in ('排队中','执行中'):
+                from . import tool_dispatch
+                tool_dispatch.recover(tree)
+                if tool_dispatch.read_checkpoint(tree):
+                    tree['safe_checkpoint']=True
             if restartable(tree):
                 tree.update(status='冷却重试中', resume_at=time.time(), restart_pending=True,
                             restarts=tree.get('restarts', 0) + 1)
@@ -624,7 +629,7 @@ class Store:
         return dict(row)
 
     def details(self, ident):
-        from . import artifacts
+        from . import artifacts, tool_dispatch
         tree = self.load(ident)
         with self.open() as db:
             rows=db.execute('''SELECT r.started,r.status,count(t.run) FROM runs r LEFT JOIN turns t ON t.run=r.id
@@ -634,6 +639,7 @@ class Store:
                     runs=rows,events=tree['events'],criterion=tree['criterion'],work_plan=tree.get('work_plan'),
                     requirements=tree.get('requirements'),completion_report=tree.get('completion_report'),
                     state=public(tree), tree=metering.public(tree), diagnostics=tree.get('diagnostics',{}),
+                    tool_queue=tool_dispatch.counts(tree),
                     cached_results=sum(len(n.get('work_index',())) for n in tree['nodes']),
                     artifacts=artifacts.list_for_task(self, ident),
                     timeline=self.timeline(task_id=ident),

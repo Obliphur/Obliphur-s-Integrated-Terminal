@@ -1,0 +1,207 @@
+"""工具可见性、调用风险与授权变更检测。这里不签发权限，也不执行工具。"""
+import re
+
+from . import devkit, tool_recovery, toolsets
+
+
+# 仅收起用途明确的工具组。沟通、审批、交付和当前节点的交接/审查入口始终保留。
+_FILES = devkit.READ | {'list_files'}
+_EDIT = devkit.EDIT | {'write_file'}
+_PROGRAM = devkit.PROGRAM | {'run_program', 'run_test'}
+_GROUPS = (
+    (r'课程|学习进度|oit|course', {'courses', 'progress'}),
+    (r'定时|提醒|闹钟|计划任务|周期任务|查看计划|每[天周月日]|schedule|timer',
+     {'schedule_task', 'list_schedules', 'cancel_schedule'}),
+    (r'记忆|记住|记下|偏好|习惯|remember', {'remember'}),
+    (r'建房|招聘|新员工|招募|(?:新建|创建).{0,12}员工|create_room', {'create_room'}),
+    (r'查找|读取|查看文件|文件|目录|代码|源码|搜索|工作区|定位|file|search|read', _FILES),
+    (r'修改|写入|写文件|写一个|改写|编辑|修复|修正|开发|实现|重构|补丁|删除|重命名|移动|复制|恢复|新建|创建文件|edit|patch|write', _EDIT),
+    (r'运行|程序|命令|编译|构建|测试|自检|复测|回归|脚本|终端|test|build|run_program', _PROGRAM),
+    (r'版本控制|分支|暂存|提交代码|推送|git', {'git'}),
+)
+_OPTIONAL = set().union(*(names for _, names in _GROUPS))
+_DISCOVERY = 'discover_tools'
+_MAX_HITS = 8
+_MAX_PINS = 12
+
+
+def _related(text):
+    return {name for pattern, names in _GROUPS if re.search(pattern, text) for name in names}
+
+
+def _pins(node, tools):
+    # 旧快照、同名重配和已经撤销的工具都不能提供签名。
+    names = node.get('discovered_tools', [])
+    if not isinstance(names, list):
+        return []
+    return [k for k in names[:_MAX_PINS] if isinstance(k, str) and k in tools and k != _DISCOVERY]
+
+
+def focus(room, tools, message, *, stage='', provider='', node=None):
+    """从当前完整授权表生成独立视图；绝不把此视图当下一轮授权表。"""
+    node = node or {}
+    plan = room.get('tool_plan', 'auto')
+    if plan == 'chat' or not tools:
+        return {}
+    if plan == 'auto' and not (stage or node.get('parent') or node.get('steps')):
+        if not devkit.focus(tools, message, node.get('criterion'), node.get('files') or node.get('attachments')):
+            return {}
+
+    text = f'{stage} {message}'.casefold()
+    keep = set(_pins(node, tools))
+    hidden = set()
+    if plan == 'auto':
+        related = _related(text)
+        # 不明需求保留通用读写；明确查询时按阶段逐步展开编辑和程序工具。
+        hidden.update(_OPTIONAL)
+        keep.update(related)
+        if not related:
+            keep.update(_FILES | _EDIT | _PROGRAM)
+        if related & (_EDIT | _PROGRAM):
+            keep.update(_FILES)
+        if related & _EDIT:
+            keep.update(_PROGRAM)
+        if provider == 'demo':
+            keep.update(('courses', 'progress'))
+
+    # agy 在 Windows 通过命令行接收完整文本，先少带一些最长可达 800 字的扩展说明。
+    extensions = [k for k in tools if k.startswith('mcp_')]
+    limit = 3 if provider == 'agy' else _MAX_HITS
+    if plan == 'auto' or len(extensions) > limit:
+        hidden.update(extensions)
+        if re.search(r'mcp|扩展|第三方|外部工具', text):
+            keep.update(extensions[:limit])
+    explicit = set(re.findall(r'[a-z0-9_-]+', text))
+    keep.update(k for k in tools if k.casefold() in explicit)
+    visible = {k: v for k, v in tools.items() if k != _DISCOVERY and (k not in hidden or k in keep)}
+    if hidden.intersection(tools).difference(visible):
+        visible[_DISCOVERY] = 'query?'
+    return visible
+
+
+def discover(node, tools, args):
+    """有界、节点内的工具检索。只记录名字，下次展示仍使用当时的授权和签名。"""
+    query = args.get('query', '') if isinstance(args, dict) else None
+    if not isinstance(query, str) or len(query) > 120 or args.keys() - {'query'}:
+        raise ValueError('query 请使用不超过 120 字的工具名或用途关键词')
+    query = query.strip().casefold()
+    catalog = toolsets.catalog()
+    # 指定工具名时只匹配该名，避免把未授权的 write_file 模糊匹配到 read_file。
+    exact = query in catalog or query in tools or query.startswith('mcp_') and query != 'mcp_'
+    related = _related(query)
+    if query in ('文件', 'file', 'files'):
+        related.update(_EDIT)
+    previous = _pins(node, tools)
+    matches = []
+    for name, fields in tools.items():
+        if name == _DISCOVERY:
+            continue
+        key = name.casefold()
+        description = catalog.get(name, '')
+        if not query:
+            rank = int(name in previous)
+        elif query == key:
+            rank = 0
+        elif exact:
+            continue
+        elif query in key:
+            rank = 1
+        elif name in related:
+            rank = 2
+        elif query in description.casefold() or (name.startswith('mcp_') and query in fields.casefold()):
+            rank = 3
+        else:
+            continue
+        matches.append((rank, name))
+    if not matches:
+        return '本节点没有匹配的已授权工具。可换用工具名或更短的用途关键词。'
+    matches.sort()
+    hits = [k for _, k in matches[:_MAX_HITS]]
+    node['discovered_tools'] = list(dict.fromkeys(hits + previous))[:_MAX_PINS]
+    rows = ['以下工具下一轮可用，仍须按原权限审批。']
+    for name in hits:
+        signature = tools[name].partition(':')[0]
+        label = catalog.get(name, '外部扩展，须单独确认' if name.startswith('mcp_') else '')
+        rows.append(f'{name}({signature[:180]}) {label[:120]}')
+    if len(matches) > len(hits):
+        rows.append(f'共 {len(matches)} 项，请按名称细查：' + '、'.join(k for _, k in matches[len(hits):])[:1000])
+    return '\n'.join(rows)
+
+
+_READ = devkit.READ | {_DISCOVERY, 'list_files', 'list_artifacts', 'read_artifact', 'read_handoff',
+                       'list_connections', 'get_task_status', 'inspect_subtasks', 'read_whiteboard',
+                       'courses', 'progress', 'list_schedules'}
+_GIT_READ = {'status', 'diff', 'staged', 'branch', 'log', 'upstream'}
+
+# 程序参数是独立字符串，不把路径、提交说明或搜索词一概解释为 shell。
+_DANGEROUS = re.compile(
+    r'\b(?:rm|rmdir|unlink|shred|del|erase|rd|remove-item|clear-content|(?<!\.)format|diskpart|mkfs|dd|'
+    r'curl|wget|scp|sftp|ftp|rsync|ssh|rclone|send-mailmessage|invoke-webrequest|invoke-restmethod|iwr|irm|'
+    r'publish|upload|git\s+(?:push|clean|rm)|git\s+reset\s+--hard)\b'
+    r'|\.(?:remove|unlink|rmdir|rmtree|rmSync|unlinkSync|delete|post|put|sendmail|urlopen)\s*\('
+    r'|\b(?:https?|ftp)://|(?:^|\s)[-/]enc(?:odedcommand)?\b', re.I)
+_INTERPRETERS = {'cmd', 'pwsh', 'powershell', 'bash', 'sh', 'zsh', 'wsl', 'env', 'node', 'py', 'ruby', 'perl', 'xargs'}
+_PACKAGES = re.compile(r'\b(?:pip[\d.]*|npm|yarn|pnpm|cargo|twine|docker|dotnet|winget|choco)\s+'
+                       r'(?:install|add|publish|upload|push|uninstall)\b')
+
+
+def _program_risk(args):
+    program, argv = args.get('program'), args.get('arguments', [])
+    if not isinstance(program, str) or not isinstance(argv, list) or not all(isinstance(s, str) for s in argv):
+        return 'critical'
+    exe = re.split(r'[/\\]', program.strip())[-1].casefold().removesuffix('.exe').removesuffix('.com')
+    command = ' '.join(argv).casefold()
+    if not exe or _DANGEROUS.fullmatch(exe):
+        return 'critical'
+    if exe == 'git':
+        # 匹配子命令而不是任意参数（例如 git grep push）。
+        words = iter(argv)
+        for word in words:
+            if word in ('-C', '-c', '--git-dir', '--work-tree'):
+                next(words, None)
+            elif not word.startswith('-'):
+                if word.casefold() in ('push', 'clean', 'rm', 'send-email', 'commit', 'add') or (
+                        word == 'reset' and '--hard' in argv):
+                    return 'critical'
+                break
+    if exe in _INTERPRETERS or exe.startswith('python'):
+        if _DANGEROUS.search(command) or _PACKAGES.search(command):
+            return 'critical'
+    if ((exe == 'find' and '-delete' in argv) or exe in ('npx', 'pipx') or
+            _PACKAGES.match(exe + ' ' + command)):
+        return 'critical'
+    # L5 已单独授权程序执行。一般程序不降为只读，也不强制每次重批。
+    return 'write'
+
+
+def risk(name, args):
+    """只加严审批，不绕过原有工具的授权、版本校验、预览与逐项审批。"""
+    if not isinstance(name, str) or not isinstance(args, dict) or name.startswith('mcp_'):
+        return 'critical'
+    if name in _READ:
+        return 'read'
+    action = args.get('action')
+    if name == 'file_manage':
+        if action == 'stat':
+            return 'read'
+        return 'write' if action in ('copy', 'mkdir', 'move', 'rename', 'restore') else 'critical'
+    if name == 'git':
+        if isinstance(action, str) and action in _GIT_READ:
+            return 'read'
+        return 'write' if action in ('stage', 'commit') else 'critical'
+    if name == 'project_test':
+        if args.get('action', 'discover') == 'discover':
+            return 'read'
+        return 'write' if action in ('run', 'rerun', 'syntax', 'build') else 'critical'
+    if name == 'run_program':
+        return _program_risk(args)
+    return 'write' if name in toolsets.catalog() else 'critical'
+
+
+def stamp(room, tools):
+    """绑定有效员工、授权环境和完整签名，不绑定裁剪结果、消息或界面状态。"""
+    fields = ('profile', 'backup', 'portal', 'agent', 'workspace', 'bridge', 'delegate',
+              'accept', 'tool_protocol', 'mcp_bindings', 'extensions', 'grants')
+    scope = {k: room.get(k) for k in fields}
+    # 复用有序 D1/D2、真实根目录身份、等级、模式、方案、扩展名单与进程环境的核验。
+    return tool_recovery.fingerprint(room, 'capabilities', dict(scope=scope, tools=tools))

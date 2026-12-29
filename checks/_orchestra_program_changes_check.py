@@ -30,7 +30,15 @@ def command(base):
     args = dict(cwd=str(src), program=sys.executable, arguments=['-B', '-c', code])
     state = changes.before(room, args)
     versions = {}
-    out = workspace.execute(room, 'run_program', args, None, file_versions=versions)
+    # 此脚本删除临时文件；L5 也必须绑定审批，拒绝时不得启动。
+    try:
+        workspace.execute(room, 'run_program', args, None, file_versions=versions)
+        raise AssertionError('未审批就启动了删除操作')
+    except ValueError as exc:
+        assert '拒绝执行' in str(exc) and (src / '旧.txt').exists()
+    def approve(title, detail):
+        return '高风险' in title and 'unlink' in detail and '旧.txt' in detail
+    out = workspace.execute(room, 'run_program', args, approve, file_versions=versions)
     assert '退出码 7' in out
     result = changes.after(room, state)
     assert result['observed_only'] and not result['partial'] and not versions

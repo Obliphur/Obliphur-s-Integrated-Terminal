@@ -7,7 +7,7 @@ import subprocess
 import threading
 import time
 from .board import require
-from .native import DESCRIPTIONS
+from .tool_registry import DESCRIPTIONS
 from . import devkit
 
 PLANS = {
@@ -15,7 +15,7 @@ PLANS = {
     'lookup': set('list_files read_file read_handoff list_artifacts read_artifact courses progress read_whiteboard'.split()),
     'files': set('update_plan list_files read_file write_file handoff_file read_handoff create_artifact list_artifacts read_artifact'.split()),
     'dev': set('update_plan list_files read_file write_file run_test run_program handoff_file read_handoff create_artifact list_artifacts read_artifact'.split()),
-    'manage': set(DESCRIPTIONS)-set('run_program run_test write_file read_file list_files handoff_file courses progress'.split()),
+    'manage': set(DESCRIPTIONS)-set('discover_tools run_program run_test write_file read_file list_files handoff_file courses progress'.split()),
     'oit': {'courses','progress'}, 'custom': set()
 }
 
@@ -26,7 +26,15 @@ PLANS['dev'].update(devkit.READ|devkit.EDIT|devkit.PROGRAM)
 
 
 def catalog():
-    return {**DESCRIPTIONS,**devkit.definitions()[1]}
+    # discover_tools 是宿主的动态查询入口，不是可单独签发的员工权限。
+    labels = {**DESCRIPTIONS, **devkit.definitions()[1]}
+    labels.pop('discover_tools', None)
+    return labels
+
+
+def protocol(room, provider):
+    """API 沿用原生调用及自动回退；CLI 仍由 engine 使用通道或文本协议。"""
+    return room.get('tool_protocol', 'auto') if provider == 'api' else 'json'
 
 
 def validate(room):
@@ -42,7 +50,7 @@ def validate(room):
 def select(room, tools):
     plan=room.get('tool_plan','auto')
     allowed=set(room.get('tool_allow',[])) if plan=='custom' else PLANS[plan]
-    return tools if allowed is None else {k:v for k,v in tools.items() if k in allowed}
+    return {k: v for k, v in tools.items() if k != 'discover_tools' and (allowed is None or k in allowed)}
 
 
 def registry(folder):

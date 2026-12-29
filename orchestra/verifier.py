@@ -120,6 +120,13 @@ def enrich_requirements(reqs, data, names):
 
 def successful(tool, output):
     text = str(output).removeprefix("（幂等防重命中，已跳过重复执行）")
+    if tool in ('git', 'project_test'):
+        meta = getattr(output, 'metadata', {})
+        code = meta.get('returncode', meta.get('exit_code'))
+        if type(code) is int:
+            return code == 0
+        if text.startswith('退出码 '):
+            return text.splitlines()[:1] == ['退出码 0']
     if tool in ("run_test", "run_program"):
         return text.splitlines()[:1] == ["退出码 0"]
     if tool in ('write_file', 'create_artifact', 'review_artifact') and not text.strip():

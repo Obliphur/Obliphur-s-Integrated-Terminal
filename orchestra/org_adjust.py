@@ -153,6 +153,17 @@ def rebind(tree, graph, version, *, reassign_to="", reason=""):
     had_approval = bool(tree.pop("cli_grants", None)) or had_approval
     tree.pop('business_decisions',None)
     for node in tree['nodes']:
+        if tree.get('effect_node') != node['id'] and (diff['changed'] or reassign_to):
+            # 审批前生成的参数不能自动应用在新的目录、员工或扩大的权限范围内。
+            from . import tool_dispatch
+            if node.get('pending') or node.get('tool_queue'):
+                tool_dispatch.abandon(node, '组织或授权已变，未执行的请求已撤回，须按新范围重新判断。')
+            for field in ('budget_reply','mcp_bindings','discovered_tools','file_versions','work_index','work_scope'):
+                node.pop(field,None)
+        if (node.get('pending_wait') or {}).get('approval'):
+            node.pop('pending_wait',None)
+            if node.get('state')=='等待授权':
+                node['state']='待处理'
         node.pop('last_consult',None)
         node.pop('reused_consult',None)
         request=node.pop('consult',None)
@@ -164,6 +175,8 @@ def rebind(tree, graph, version, *, reassign_to="", reason=""):
     notes = []
     if had_approval:
         notes.append("旧授权已作废")
+        if tree['status']=='等待授权':
+            tree.update(status='已中断',error='审批已过期，请核对新范围后继续。')
     reassign_to = str(reassign_to or "").strip()
     if reassign_to:
         require(not tree.get("effect"), "存在未核实的外部操作，禁止直接转派；请先核实")

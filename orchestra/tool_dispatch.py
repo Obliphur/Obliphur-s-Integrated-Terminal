@@ -1,0 +1,198 @@
+"""工具批次接入层。快照只保留在途参数，已完成项只存短回执；不另开任务。"""
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import json
+from . import capabilities, communications, devkit, tool_queue, tool_registry, tool_recovery
+from .board import require
+
+
+# 并行工作线程只执行无审批、无对话切换的工作区读取。其余操作沿用 Job 的授权和单步回执。
+PARALLEL = frozenset(('list_files', 'read_file', 'search_code', 'search_files'))
+LOCAL = PARALLEL | devkit.READ | devkit.EDIT | devkit.PROGRAM | {
+    'write_file', 'create_artifact', 'run_test', 'run_program', 'update_plan'}
+TERMINAL = frozenset(('success', 'failed', 'skipped'))
+
+
+def prepare(calls, room, readonly, tools, node):
+    names = [c['tool'] for c in calls]
+    require(all(k in tools for k in names), '本批未执行。存在未授权工具，请按当前工具清单调整。')
+    require(len(calls) <= 16 and len(json.dumps(calls, ensure_ascii=False)) <= 1_000_000,
+            '本批未执行。请减小批次大小，最多 16 项。')
+    # 同一回复的改动并非基于刚读到的内容，绝不能借同批读取签发写入基线。
+    require(not ('read_file' in names and set(names) & (devkit.EDIT | {'write_file'})),
+            '本批未执行。请先读取，核对内容后在下一轮提交写入。')
+    if len(calls) == 1 and not calls[0].get('depends_on') and names[0] not in LOCAL | readonly:
+        return calls[0]
+    safe = readonly | {'create_artifact', 'update_plan', 'write_file', 'edit_file', 'apply_patch'}
+    # 任意程序、对话/组织切换、不可预测的外部效果均为批次边界，不串行盲跑第二项。
+    boundary = next((i for i, name in enumerate(names) if name not in safe), None)
+    if boundary is not None:
+        if boundary + 1 < len(calls):
+            require(not any(c.get('depends_on') for c in calls), '本批未执行。外部操作后请先核对回执，再提交依赖项。')
+            require(boundary or all(k == 'run_program' for k in names),
+                    '本批未执行。请先单独提交首项，核对回执后再继续。')
+            if names[boundary] == 'run_program':
+                fp = hashlib.sha256(json.dumps(calls[boundary]['args'], sort_keys=True).encode()).hexdigest()
+                require(node.get('split_program') != fp, '本批未执行。已请求过同一程序，请先检查回执。')
+                node['split_program'] = fp
+            node['steps'].append(f'已拆分请求：仅尝试前 {boundary+1} 项，余下 {len(calls)-boundary-1} 项未执行。请逐项继续。')
+            calls = calls[:boundary+1]
+        # 有对话控制流的最后一项，仅在全部前置步骤成功后交还原有 Job 处理。
+        if names[boundary] not in LOCAL | readonly:
+            require(not any(c.get('depends_on') for c in calls), '本批未执行。请单独提交交互或委派。')
+            if not boundary:
+                return calls[0]
+            queue = tool_queue.build(calls[:-1], room, readonly)
+            queue['continuation'] = calls[-1]
+            return queue
+    return tool_queue.build(calls, room, readonly)
+
+
+def stamp(room, tools, node, grants):
+    return capabilities.stamp(dict(room, grants=grants, mcp_bindings=node.get('mcp_bindings',{})), tools)
+
+
+def counts(tree):
+    total = dict.fromkeys(('pending','running','success','failed','skipped'), 0)
+    for n in tree['nodes']:
+        for key, value in n.get('tool_totals', {}).items():
+            if key in total:
+                total[key] += value
+        for row in n.get('tool_queue', {}).get('items', ()):
+            total[row['state']] += 1
+    return total
+
+
+def _archive(node):
+    queue = node.pop('tool_queue')
+    stats = node.setdefault('tool_totals', {})
+    for row in queue['items']:
+        key = row['state'] if row['state'] in TERMINAL else 'skipped'
+        stats[key] = stats.get(key, 0) + 1
+    node.pop('tool_active', None)
+    return queue
+
+
+def abandon(node, reason):
+    """撤回尚未开始的批次；已启动的外部效果由上层单独拦截。"""
+    if node.get('tool_queue'):
+        _archive(node)
+    if node.pop('pending', None) or reason:
+        node['steps'].append(reason)
+    node.pop('pending_stamp', None)
+
+
+def settle(node, call, output=None, *, error='', index=None, reused=False):
+    """在与原始工具输出、证据和 effect 清除相同的保存边界提交。"""
+    result = tool_registry.outcome(call['tool'], output, error=error, reused=reused)
+    # 普通文件的第一行也可能是“未授权”等字样，不能按正文猜测执行状态。
+    if call['tool'] in ('run_test','run_program') and result.get('returncode') is None and not reused:
+        result['status'] = 'failed'
+    queue = node.get('tool_queue')
+    if index is None:
+        index = node.pop('tool_active', None)
+        node.pop('pending_stamp', None)
+    if queue and index is not None:
+        tool_queue.finish(queue, index, result)
+    elif not queue:
+        stats = node.setdefault('tool_totals', {})
+        key = result['status']
+        stats[key] = stats.get(key, 0) + 1
+    log = node.setdefault('tool_receipts', [])
+    log.append(dict(tool=call['tool'], result=result, turn=node.get('calls',0), index=index))
+    del log[:-64]
+    return result
+
+
+def _parallel(job, n, room, target, grants, indices):
+    queue = n['tool_queue']
+    # 不能让线程共享可变写入基线。每项只回传自己的增删，主线程按原请求顺序合并。
+    base = dict(n.get('file_versions', {}))
+    def run(i):
+        item = queue['items'][i]['call']
+        job.local.node_id = n['id']
+        versions = dict(base)
+        try:
+            result, _ = job._run_tool_single(item['tool'], item['args'], n, room, target, grants,
+                                              versions=versions, defer=True)
+            return result, versions, None
+        except (KeyError, ValueError, OSError) as exc:
+            return None, {}, exc
+    with job.tree_lock:
+        for i in indices:
+            tool_queue.start(queue, i)
+        job.save()
+    with ThreadPoolExecutor(max_workers=len(indices), thread_name_prefix='Orchestra-read') as pool:
+        for i, (output, versions, error) in zip(indices, pool.map(run, indices)):
+            job.check()
+            call = queue['items'][i]['call']
+            with job.tree_lock:
+                if error is not None:
+                    detail = tool_recovery.classify(error)
+                    msg = str(error)[:240] + ' · ' + detail['hint'][:200]
+                    settle(n, call, error=msg, index=i)
+                    n['steps'].append(f"第 {i+1} 项 {call['tool']} 失败：{msg}")
+                else:
+                    current = n.setdefault('file_versions', {})
+                    for key in base.keys() - versions.keys():
+                        current.pop(key, None)
+                    current.update({k:v for k,v in versions.items() if base.get(k) != v})
+                    job._observe_tool(n, room, call['tool'], call['args'], output, 0)
+                    job.record(n, call, output, index=i)
+                job.save()
+
+
+def advance(job, n, room, target, grants, tools):
+    """选取下一项；读并发、写串行，遇到审批和等待由 Job 退出并保存同一节点。"""
+    queue = n['tool_queue']
+    if queue['stamp'] != stamp(room,tools,n,grants) or communications.pending(job.t, n['id']):
+        with job.tree_lock:
+            abandon(n, '指示或工具权限变化，原批次剩余项未执行。请根据已有回执重新评估。')
+            job.grant = None
+            job.save()
+        return
+    with job.tree_lock:
+        indices = tool_queue.ready(queue, limit=min(4, job.graph.get('max_concurrency', 2)))
+        if not indices:
+            require(all(row['state'] in TERMINAL for row in queue['items']), '队列仍有待核实的操作')
+            _archive(n)
+            failed = [i+1 for i,r in enumerate(queue['items']) if r['state']=='failed']
+            skipped = [i+1 for i,r in enumerate(queue['items']) if r['state']=='skipped']
+            if failed or skipped:
+                note = ('批次失败项：' + str(failed) + '；依赖未执行项：' + str(skipped) + '。不要重做成功项。')
+                if queue.get('continuation'):
+                    note += '后续交互未执行。'
+                n['steps'].append(note)
+            elif queue.get('continuation'):
+                n.update(pending=queue['continuation'], pending_stamp=queue['stamp'])
+            job.save()
+            return
+        if len(indices) == 1 or any(queue['items'][i]['call']['tool'] not in PARALLEL for i in indices):
+            i = indices[0]
+            tool_queue.start(queue, i)
+            n.update(pending=queue['items'][i]['call'], tool_active=i, pending_stamp=queue['stamp'])
+            job.save()
+            return
+    _parallel(job, n, room, target, grants, indices)
+
+
+def recover(tree):
+    """恢复时不猜测不确定的写入；只在已知的只读边界允许自动续办。"""
+    for n in tree['nodes']:
+        queue = n.get('tool_queue')
+        if not queue or tree.get('effect_node') == n['id'] or n.get('pending_wait'):
+            continue
+        if 'tool_active' in n:
+            row = queue['items'][n['tool_active']]
+            if row['call']['tool'] not in PARALLEL:
+                # 保留原 pending，续办必须走 Job 的授权检查。
+                continue
+            n.pop('pending', None)
+            n.pop('tool_active')
+        tool_queue.recover(queue)
+
+
+def read_checkpoint(tree):
+    queue = next((n.get('tool_queue') for n in tree['nodes'] if n['id']==tree['current']), None)
+    return bool(queue and not queue.get('continuation') and not any(n.get('batch') for n in tree['nodes'])
+                and all(i['call']['tool'] in PARALLEL for i in queue['items']))

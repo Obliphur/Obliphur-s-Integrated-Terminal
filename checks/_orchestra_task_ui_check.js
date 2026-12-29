@@ -1,0 +1,125 @@
+'use strict';
+const assert=require('node:assert/strict');
+const path=require('node:path');
+const {chromium}=require('playwright');
+
+// 只读取本地静态资源；拦截全部接口，连轮询也只返回测试快照。
+async function check(page){
+ const rooms=['main','one'].map((id,i)=>({id,name:i?'开发':'主管',profile:i?'demo':'',backup:'other',color:'jade',x:i*260,y:0}));
+ const board={revision:1,rooms,edges:[['main','one']],areas:[],profiles:[{id:'demo',provider:'demo',name:'演示'}]};
+ const base={id:'original',source:'main',target:'one',active:'one',done:true,finished:false,created:10,title:'原始任务',task:'',rev:0};
+ let state={...base,status:'执行中',done:false},saved=[],nodes=[],detail={},changed=false;
+ const actions=[],errors=[];
+ page.on('pageerror',err=>errors.push(err.message));
+ await page.route('**/*',route=>{
+  const req=route.request(),url=new URL(req.url());
+  if(url.origin!=='http://localhost')return route.abort();
+  if(url.pathname!=='/api'){
+   const file=url.pathname==='/workflow'?'index.html':url.pathname.slice(1);
+   if(!/^[\w-]+\.(js|css|html)$/.test(file))return route.abort();
+   return route.fulfill({path:path.join(__dirname,'../orchestra',file)})
+  }
+  const data=req.postDataJSON(),send=json=>route.fulfill({json});
+  switch(data.op){
+   case 'board':return send({board,catalog:{rows:[],version:1},available:['demo'],paused:false});
+   case 'jobs':return send({jobs:[state],paused:false});
+   case 'unread':return send(0);
+   case 'catalog':return send({unchanged:true});
+   case 'timers':return send([]);
+   case 'history':return send(saved);
+   case 'org_diff':return send({changed,escalated:changed,uncertain:state.uncertain,rev:state.rev});
+   case 'task_detail':return send({state,nodes,runs:[],events:[],...detail});
+   case 'respond':case 'retry':case 'interject':
+    actions.push(data);return send({id:state.id});
+   default:errors.push(data.op);return route.abort()
+  }
+ });
+ await page.goto('http://localhost/workflow#isolated');
+ await page.waitForFunction(()=>polledOnce&&!polling);
+ const feed=page.locator('.feed'),tools=page.locator('#tools'),prompt=page.locator('.modalPrompt');
+ const btn=(root,name)=>root.getByRole('button',{name,exact:true});
+ const press=(root,name)=>btn(root,name).click();
+ const update=async(status,fields={})=>{
+  state={...base,rev:state.rev+1,status,...fields};
+  await page.waitForFunction(()=>!polling);
+  await page.evaluate(async()=>{await poll();await windows.get('main').history()});
+  await page.waitForFunction(rev=>jobs[0].rev===rev,state.rev)
+ };
+ const write=async(label,message)=>{
+  await press(feed,label);await prompt.locator('textarea').fill(message);await prompt.locator('.primary').click()
+ };
+ const sent=async count=>{
+  await page.waitForFunction(()=>!polling&&!document.querySelector('.modalPrompt,button[data-pending]'));
+  assert.equal(actions.length,count);return actions.at(-1)
+ };
+ nodes=[{id:'direct',source:'main',target:'one',state:'执行中',message:base.title},
+        {id:'child',source:'another',target:'one',state:'执行中',message:'下级节点'}];
+ saved=[1,2].map(timestamp=>({timestamp,task_id:state.id,user:'消息'+timestamp,answer:'记录',status:'已答复'}));
+ await page.click('#main');await page.fill('.panel textarea','未发送的草稿');
+ await btn(feed,'补充指示').waitFor();
+ assert.equal(await feed.locator(':scope > button.readDoc').count(),1);
+ await write('补充指示','  接着检查  ');
+ assert.deepEqual(await sent(1),{op:'interject',canvas:'default',id:base.id,node:'direct',target:'one',message:'接着检查'});
+ nodes.push({...nodes[0],id:'other'});
+ await press(feed,'补充指示');await sent(1);
+ assert.match(await page.innerText('#notice'),/无法直接插话/);
+ saved=[];nodes=[];
+ await update('待确认',{question:'需要选哪个文件？',confirmation:true});
+ await write('答复','第一个');
+ assert.deepEqual(await sent(2),{op:'respond',canvas:'default',id:base.id,rev:state.rev,message:'第一个'});
+ await update('已中断',{uncertain:true,error:'写入文件 · 原始细节',needs_renew:true});
+ assert.match(await feed.innerText(),/待核实/);
+ assert.doesNotMatch(await feed.innerText(),/原始细节/);
+ await feed.getByText('技术信息',{exact:true}).click();assert.match(await feed.innerText(),/原始细节/);
+ await write('补充指示并继续','   ');await sent(2);
+ for(const decision of ['取消','已执行','未执行']){
+  await write('补充指示并继续','先核对现有结果');
+  await press(prompt,'已核实');await press(prompt,decision);
+  if(decision==='取消'){await sent(2);continue}
+  await press(prompt,'延长并继续');
+  const a=await sent(decision==='已执行'?3:4);
+  assert.deepEqual([a.op,a.id,a.rev,a.message,a.verified,a.applied,a.renew],['retry',base.id,state.rev,'先核对现有结果',true,decision==='已执行',true])
+ }
+ assert.equal(await page.inputValue('.panel textarea'),'未发送的草稿');
+ await update('预算挂起',{question:'预算不足'});
+ assert.equal(await feed.getByRole('button').count(),1);
+ await feed.locator('button.readDoc').click();await btn(tools,'更新预算并继续').waitFor();
+ assert.equal(await btn(tools,'答复').count(),0);await page.keyboard.press('Escape');
+ await update('等待授权',{approval:{id:'auth',title:'写入文件',detail:'待写入内容'}});
+ assert.match(await page.innerText('#approval'),/待写入内容/);
+ await page.click('#later');assert.equal(await feed.getByRole('button').count(),1);
+ await feed.locator('button.readDoc').click();await press(tools,'查看授权');await page.click('#later');
+ await page.keyboard.press('Escape');await sent(4);
+ const raw='空转：重复操作 <img src=x> 原始细节';
+ await update('失败',{error:raw});changed=true;
+ nodes=[{id:'direct',target:'one',state:'失败',error:raw,message:base.title,calls:1,directory:'D:/原始目录'}];
+ detail={diagnostics:{calls:1,model_ms:1000,tools:{list_files:{calls:1,ms:128}}},tool_queue:{pending:1,running:2,success:3,failed:4,skipped:5}};
+ await page.click('#tasks');assert.equal(await page.locator('#jobRows .taskRow button').count(),1);
+ await tools.locator('.taskTitle').click();await btn(tools,'核对并调整').waitFor();
+ assert.equal(await tools.getByText('组织调整',{exact:true}).count(),0);
+ assert.match(await tools.innerText(),/任务空转/);assert.match(await tools.innerText(),/权限扩大/);
+ assert.doesNotMatch(await tools.innerText(),/原始细节|原始目录|工具队列/);
+ assert.equal(await tools.locator('img').count(),0);
+ await tools.getByText('技术信息',{exact:true}).click();assert.ok((await tools.innerText()).includes(raw));
+ assert.equal(await tools.getByText(/list_files/).count(),0);
+ const diag=tools.getByText('任务诊断',{exact:true});await diag.click();await tools.getByText(/list_files/).waitFor();
+ assert.match(await tools.innerText(),/待执行 1 · 执行中 2 · 成功 3 · 失败 4 · 跳过 5/);
+ await diag.click();await diag.click();assert.equal(await tools.getByText(/list_files/).count(),1);
+ assert.equal(await btn(tools,'重建上下文').count(),0);assert.equal(await btn(tools,'切换备用').count(),0);
+ changed=false;nodes=[];detail={diagnostics:{calls:1}};
+ await update('失败',{error:'上下文超出模型上限'});await btn(tools,'重建上下文').waitFor();
+ await diag.click();await tools.getByText(/模型 1 次/).waitFor();assert.doesNotMatch(await tools.innerText(),/工具队列/);
+ await press(tools,'重建上下文');assert.equal((await sent(5)).rebuild,true);
+ await update('冷却重试中',{error:'上游限流（429）',resume_at:Date.now()/1000+120});
+ await feed.locator('button.readDoc').click();await btn(tools,'立即重试').waitFor();assert.match(await tools.innerText(),/自动重试/);
+ await press(tools,'切换备用');await press(prompt,'切换');assert.equal((await sent(6)).backup,true);
+ await update('已完成',{finished:true});assert.equal(await feed.getByRole('button').count(),0);
+ assert.deepEqual(errors,[])
+}
+(async()=>{
+ const browser=await chromium.launch({channel:process.env.ORCHESTRA_BROWSER||(process.platform==='win32'?'msedge':'chromium')});
+ const page=await browser.newPage();page.setDefaultTimeout(7000);
+ try{await check(page)}
+ catch(e){console.error((await page.locator('body').innerText()).slice(-900));throw e}
+ finally{await browser.close()}
+})().catch(err=>{console.error(err);process.exitCode=1});
