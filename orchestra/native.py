@@ -35,6 +35,8 @@ DESCRIPTIONS = {
 }
 
 _PARAM_SPECS = {
+    ("read_file", "start_line"): dict(type="integer", minimum=1, description="起始行，从 1 开始"),
+    ("read_file", "end_line"): dict(type="integer", minimum=1, description="结束行，含本行"),
     ("update_plan", "stages"): dict(type="array", minItems=1, maxItems=24, items=dict(
         type="object", required=["title", "status"], properties=dict(
             title=dict(type="string"), status=dict(type="string", enum=["待办","进行中","已完成","受阻"]),

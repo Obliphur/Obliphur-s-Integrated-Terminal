@@ -94,7 +94,23 @@ function editRoomAuto(rows){
  $('room').querySelector('h2').textContent=batch?'批量自动策略 · '+rows.length+' 名员工':'员工属性';
  $('secMemory').querySelector('summary span').textContent=batch?'自动策略':'自动策略与记忆';
  $('secMemory').open=batch;
- if(batch)$('badgeMemory').textContent='仅应用改动项'
+ if(batch){
+  $('badgeMemory').textContent='仅应用改动项';
+  const label=el('label','员工等级 · 文件权限'),select=el('select');
+  select.id='batchLevel';
+  select.add(new Option('保持各自等级','keep'));
+  for(const opt of $('level').options)select.add(new Option(opt.value==='inherit'?'跟随工作区':opt.text,opt.value));
+  const count=rows.filter(r=>r.mode==='native').length;
+  if(count)label.append('（跳过 '+count+' 名原生员工）');
+  select.disabled=count===rows.length;
+  label.append(select);roomAutoEditor.panel.prepend(label);
+  const apply=roomAutoEditor.apply;
+  roomAutoEditor.apply=r=>{
+   apply(r);
+   if(select.value!=='keep'&&r.mode!=='native')applyLevel(r,select.value);
+   return r
+  }
+ }
 }
 function renderMemoryJob(job){
  const hint=$('memoryJobHint'),cancelBtn=$('cancelMemoryJob');
@@ -246,8 +262,11 @@ function roomValues(attrs={}){
  roomAutoEditor.apply(attrs);
  for(const k of ['delegate','accept','bridge'])attrs[k]=$(k).checked;
  for(const s of $('overrides').querySelectorAll('select'))if(s.value)attrs.overrides[s.dataset.source]=s.value;
- const level=Number(value('level'))||0;
- return Object.assign(attrs,{level,deny_files:value('level')==='0',agent:level>0})
+ return applyLevel(attrs,value('level'))
+}
+function applyLevel(attrs,choice){
+ const level=Number(choice)||0;
+ return Object.assign(attrs,{level,deny_files:choice==='0',agent:level>0})
 }
 async function activity(r){
  const body=dialog(r.name+' · 运行记录');
@@ -314,12 +333,25 @@ function editProfile(id){
  showPreset(p||catalog.presets.custom)
 }
 $('provider').onchange=()=>showPreset(profileId?{provider:value('provider')}:catalog.presets[value('provider')]);
+$('autoApprove').onchange=async e=>{
+ const box=e.target,enabled=box.checked;
+ box.disabled=true;
+ try{
+  if(enabled&&!await uiConfirm('全部画布后续申请将自动通过，包括工作记忆、文件写入、运行程序、外部工具和可使用本机权限的客户端。重启后仍生效。',{title:'自动同意所有申请？',ok:'开启',danger:true})){
+   box.checked=false;return
+  }
+  box.checked=(await api('auto_approve',{enabled})).enabled;
+  notify(box.checked?'已开启自动同意':'已恢复手动审批')
+ }catch(err){box.checked=!enabled;fail(err)}
+ finally{box.disabled=false}
+};
 async function manage(){
  if(locked())return;
  try{
   const latest=await api('catalog',{force:true});
   catalog=latest;if(latest.available)available=latest.available;
   editProfile(($('room').open&&profile(value('binding'))?.id)||catalog.rows[0]?.id||'');
+  $('autoApprove').checked=(await api('auto_approve')).enabled;
   $('profiles').showModal()
  }catch(e){fail(e)}
 }

@@ -22,6 +22,8 @@ def classify_error(exc, provider):
 
     if kind == 'blocked' or has('内容安全', '被拦截', 'content_filter', 'safety policy'):
         return 'blocked', '请求被安全策略拦截'
+    if provider == 'agy' and has('命令行过长', 'winerror 206'):
+        return 'config', 'Antigravity 命令行过长，请缩短任务或附件，或切换 API'
     if kind == 'config' or isinstance(exc, (FileNotFoundError, PermissionError)) or has(
             '未找到客户端', '请使用原生', '命令行过长', '不支持图片', 'unknown option',
             'unexpected argument', 'unknown flag', 'winerror 193'):

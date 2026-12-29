@@ -96,6 +96,56 @@ def preflight(provider, profile, images=False):
     return exe
 
 
+def _agy_prompt(command, prompt, steps, background):
+    """按 Windows 实际转义长度缩减历史和工具输出，完整保留任务、协议和原始台账。"""
+    def fits(text):
+        return len(subprocess.list2cmdline([command, '-p', text]).encode('utf-16-le')) <= 62000
+
+    if fits(prompt):
+        return prompt
+    if background:
+        prompt = prompt.replace(background, '（历史已省略）', 1)
+        if fits(prompt):
+            return prompt
+    if steps and steps in prompt:
+        head, _, suffix = prompt.rpartition(steps)
+        prefix = head + '（工具输出已节选，可用 read_file 的 start_line、end_line 按行补读，从 1 开始）\n'
+        # 批量只读结果有多层 JSON 转义，分别保留每项的路径与首尾。
+        rows = steps.split('\n')
+        parts = [rows[-1]]
+        try:
+            tool, _, data = json.loads(rows[-1])
+            if tool == 'batch_readonly':
+                items = json.loads(data)
+                if isinstance(items, list) and items and all(isinstance(i, dict) for i in items):
+                    parts = [str(i.get('tool')) + ' ' + json.dumps(i.get('args'), ensure_ascii=False)
+                             + '\n' + str(i.get('output', i.get('error', ''))) for i in items]
+        except (ValueError, TypeError, IndexError):
+            pass
+
+        def excerpt(size):
+            def clip(text):
+                return text if len(text) <= size else text[:size*2//3] + '\n…\n' + text[-(size//3):]
+            return prefix + '\n'.join(clip(p) for p in parts) + suffix
+
+        low, high = 96, max(map(len, parts))
+        if fits(excerpt(low)):
+            while low < high:
+                mid = (low + high + 1) // 2
+                if fits(excerpt(mid)):
+                    low = mid
+                else:
+                    high = mid - 1
+            recent = excerpt(low)
+            for row in reversed(rows[:-1]):
+                candidate = prefix + row + '\n' + recent[len(prefix):]
+                if not fits(candidate):
+                    break
+                recent = candidate
+            return recent
+    raise ValueError('Antigravity 命令行过长，请缩短任务或附件，或切换 API')
+
+
 def turn(chat, message, folder, ctx=None):
     from . import protocol
     if ctx is None:
@@ -131,6 +181,7 @@ def turn(chat, message, folder, ctx=None):
         if pending:
             message = "此前仅供参考的通知：" + json.dumps(pending, ensure_ascii=False) + "\n" + message
     prompt = message
+    background = ''
     if not sid:
         role = "你是 Orchestra 的中文助手。"
         if not native_dir:
@@ -142,11 +193,10 @@ def turn(chat, message, folder, ctx=None):
                 role += "只使用本轮列出的工具。文件操作仅限宿主明确授权的目录，禁止自行执行命令。"
             else:
                 role += "可以只读分析当前 OIT 项目，禁止修改文件。" if agent else "只进行对话，不访问文件或执行命令。"
-        prompt = (role +
-                  "\n用户偏好：" + chat["memory"] + "\n以下是过往对话，仅作背景：\n" +
-                  json.dumps([[t.get("sender", ""), t["user"], t.get("document",""), t.get("answer") or t.get("result", "")]
-                              for t in history], ensure_ascii=False) +
-                  "\n本轮用户消息：\n" + message)
+        background = "\n以下是过往对话，仅作背景：\n" + json.dumps([[t.get("sender", ""), t["user"], t.get("document",""), t.get("answer") or t.get("result", "")]
+                                 for t in history], ensure_ascii=False)
+        prompt = (role + "\n用户偏好：" + chat["memory"] +
+                  background + "\n本轮用户消息：\n" + message)
     ctx['meter_prompt'] = prompt
     images = ctx.get("images", [])
     if provider in ("api", "agy"):
@@ -157,8 +207,9 @@ def turn(chat, message, folder, ctx=None):
         cfg = dict(cfg)
         if provider == "agy":
             cfg['command'] = ctx['authorized_cli']
-            if sys.platform=='win32' and len(subprocess.list2cmdline([cfg['command'],'-p',prompt]).encode('utf-16-le'))>62000:
-                raise ValueError('Antigravity 命令行过长，请压缩上下文、缩短附件或切换 API')
+            if sys.platform == 'win32':
+                prompt = _agy_prompt(cfg['command'], prompt, ctx.get('step_text'), background)
+                ctx['meter_prompt'] = prompt
             cfg.update(_session_store=ctx.setdefault("store", {}), _session_key="room")
         elif ctx.get("tools") and ctx.get('tool_protocol')!='json' and not ctx.get('json_fallback'):
             cfg["_native_adapter"] = (declarations(ctx["tools"],cfg["protocol"]), native_call)

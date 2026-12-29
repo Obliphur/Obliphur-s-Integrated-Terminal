@@ -15,6 +15,15 @@ from orchestra.hub import Hub
 
 
 def client():
+    from orchestra.engine import _agy_prompt
+    from orchestra.recovery import classify_error
+    batch = [dict(tool='read_file', args={'path':f'{i}.py'},output='内容起点'+'📝"\\'*6000+'结尾') for i in range(3)]
+    steps = json.dumps(['batch_readonly',{},json.dumps(batch,ensure_ascii=False)],ensure_ascii=False)
+    prompt = _agy_prompt('agy.exe', '任务正文'+steps+'最新指示',steps,'')
+    assert prompt.startswith('任务正文') and prompt.endswith('最新指示')
+    assert prompt.count('内容起点')==prompt.count('结尾')==3
+    assert len(subprocess.list2cmdline(['agy.exe','-p',prompt]).encode('utf-16-le'))<=62000
+    assert '命令行过长' in classify_error(ValueError('命令行过长'),'agy')[1]
     result=dict(conversation_id='session',status='SUCCESS',response='Hi')
     event=dict(event='result',result=result)
     samples=[json.dumps(result),json.dumps([event]),'"Hi"',json.dumps([result]),
@@ -40,7 +49,7 @@ def client():
             assert store['default']['id']=='session'
 
 
-def run(folder,dag=False,both=False):
+def run(folder,dag=False,both=False,auto=False):
     hub=Hub(Desk(folder))
     def api(op,**kw):
         return hub.request(dict(op=op,**kw))
@@ -50,6 +59,10 @@ def run(folder,dag=False,both=False):
     g['rooms'][2].update(name='员工甲',profile='cli')
     g['rooms'].append(dict(g['rooms'][2],name='员工乙',id='three'))
     g['edges']=[['main','one'],['one','two'],['one','three']]
+    if auto:
+        api('auto_approve',enabled=True)
+        for room in g['rooms'][2:]:
+            room['mode']='native'
     g=api('save_board',board=g)
     calls=[]
     def mock(chat,msg,folder,ctx):
@@ -64,6 +77,10 @@ def run(folder,dag=False,both=False):
             else:
                 assert 'Hi' in msg
                 data=dict(result='汇总完毕')
+        elif auto:
+            import time
+            time.sleep(0.1)
+            data=dict(result='Hi')
         elif (name=='员工甲' or both) and calls.count(name)==1:
             raise AIError('format','Antigravity 标准输出为空')
         else:
@@ -72,10 +89,13 @@ def run(folder,dag=False,both=False):
             data=dict(result='Hi')
         return json.dumps(data),'session','模拟'
     try:
-        with patch('orchestra.runtime.turn',side_effect=mock):
+        with patch('orchestra.runtime.turn',side_effect=mock), patch('orchestra.engine.command_path',return_value='codex.exe'):
             with patch.object(hub.pool,'submit',side_effect=lambda f,*a:f(*a)):
                 tid=api('queue',source='main',target='one',message='通信测试',revision=g['revision'])['id']
             state=hub.main.states[tid]
+            if auto:
+                assert state['status']=='已完成' and calls.count('员工甲')==calls.count('员工乙')==1,state
+                return
             assert state['status']=='失败' and '员工甲' in state['error'] and '标准输出为空' in state['error'],state
             if both:
                 assert '员工乙' in state['error'] and state['calls']==3
@@ -113,6 +133,7 @@ if __name__=='__main__':
     root=Path(tempstore.mkdtemp('misc',prefix='orchestra-p27-'))
     try:
         client()
+        run(root/'auto',auto=True)
         run(root/'both',both=True)
         run(root/'parallel')
         run(root/'dag',True)

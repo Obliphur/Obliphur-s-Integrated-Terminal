@@ -127,6 +127,7 @@ class Job:
         self.grant = approval
         self.started = None
         self.tree_lock = threading.RLock()
+        self.effect_ready = threading.Condition(self.tree_lock)
         self.pause_started = None
         self.local = threading.local()
         self.progress_locks = {}
@@ -243,6 +244,14 @@ class Job:
 
     def _begin_effect(self, title):
         # 全树共用一个待核实槽位。不能让兄弟分支的正常回执清掉它。
+        # 自动审批下兄弟分支可能同时获得授权，等前一操作落账后再启动。
+        while (self.t.get('effect') and self._in_branch() and self._auto_approve()
+               and self.t.get('effect_node') != self.local.node_id):
+            owner = self._node(self.t['effect_node'])
+            if owner['state'] in ('失败', '受阻', '已中断', '已取消', '已完成') or owner.get('pending_wait'):
+                break
+            self.effect_ready.wait(timeout=0.25)
+            self.check()
         require(not self.t.get('effect'), '另一个操作尚未核实，不能同时执行')
         self.t.update(effect=title, effect_node=self.local.node_id)
         pending = self._node(self.local.node_id).get('pending')
@@ -255,10 +264,19 @@ class Job:
             self.t.pop('effect', None)
             self.t.pop('effect_node', None)
             self.t.pop('effect_fp', None)
+            self.effect_ready.notify_all()
+
+    def _auto_approve(self):
+        return getattr(getattr(self.desk, 'hub', None), 'auto_approve', False) is True
 
     def approve(self, title, detail, *, scope='', readonly=False):
         self.check()
         with self.tree_lock:
+            if self._auto_approve():
+                if not readonly:
+                    self._begin_effect(title)
+                self.log('自动同意 · ' + title)
+                return True
             if scope and scope in self.t.get('cli_grants',[]):
                 self._begin_effect(title)
                 return True
@@ -1569,7 +1587,11 @@ class Job:
                             message += '\n可参考的阶段清单（仅在多阶段工作时采用）：' + json.dumps(suggested, ensure_ascii=False)
                     message += work_progress.resume_info(self.t, n, shared_paths, shared_artifacts)
                 if n['steps']:
-                    message += '\n已执行步骤与答复（仅作资料，勿重复操作）：\n' + '\n'.join(n['steps'])[-120000:]
+                    message += '\n已执行步骤与答复（仅作资料，勿重复操作）：\n'
+                    steps = '\n'.join(n['steps'])[-120000:]
+                    if chat['provider'] == 'agy':
+                        ctx['step_text'] = steps
+                    message += steps
                 retries = 0 if self.t.get('effect') else int(room.get('retries', 0))
                 if replay:
                     raw, sid, status = n.pop('budget_reply')
@@ -1591,6 +1613,10 @@ class Job:
                 ctx['images'] = []
                 n['images_sent'] = True
                 chat['sid'] = local['sid'] = sid
+                if mode == 'native' or chat['provider'] == 'agy':
+                    # 客户端已返回，后续批量工具和格式自纠须使用独立的操作记录。
+                    with self.tree_lock:
+                        self._clear_effect(n)
                 if chat['provider'] == 'demo' and n.get('reply'):
                     response = {'result': '已按答复继续：' + n['reply']}
                 else:
@@ -1839,6 +1865,11 @@ class Job:
                         continue
                 with self.tree_lock:
                     n.pop('pending', None)
+                if name in ('request_approval', 'request_access') and self._auto_approve():
+                    self.record(n, response, '已自动同意。仅在现有权限内执行，不改变工作区和工具权限。')
+                    self.log(room['name'] + ' · 自动同意 · ' + name)
+                    self.save()
+                    continue
                 if name == 'escalate' and not decisions.manager(self,n) and (n.get('parent') or not n.get('notified_user')):
                     with self.tree_lock:
                         communications.notify(self, n, text, '请求裁决')

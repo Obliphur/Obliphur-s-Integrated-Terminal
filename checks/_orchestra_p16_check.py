@@ -75,6 +75,10 @@ def check_levels(root, hub):
         return workspace.execute(scope, name, args, unexpected, db, meta)
     run('write_file', path=str(outside), content='测试')
     assert run('read_file', path='../outside.ini') == '测试'
+    sample = root/'lines.txt'
+    sample.write_bytes(b'one\r\ntwo\r\nthree')
+    assert run('read_file', path=str(sample), start_line=2, end_line=2) == 'two'
+    denied(run, 'read_file', path=str(sample), start_line=0)
     assert outside.name in run('list_files', path=str(root))
     row, = db.file_revisions(meta['task_id'])
     req = dict(op='file_rollback', id=row['id'], confirm=True)

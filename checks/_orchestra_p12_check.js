@@ -62,6 +62,14 @@ async function profileProbes(page) {
   try {
     await page.click('#settingsMenu');
     await page.waitForSelector('#profiles[open]');
+    assert.equal(await page.isChecked('#autoApprove'),false);
+    await page.check('#autoApprove');
+    await page.getByRole('button',{name:'开启',exact:true}).click();
+    await page.waitForFunction(()=>!$('autoApprove').disabled);
+    assert.equal(await page.evaluate(async()=>(await api('auto_approve')).enabled),true);
+    await page.uncheck('#autoApprove');
+    await page.waitForFunction(()=>!$('autoApprove').disabled);
+    assert.equal(await page.evaluate(async()=>(await api('auto_approve')).enabled),false);
     await page.evaluate(()=>editProfile('demo'));
     assert.equal(await page.isVisible('#sharedWindow'),false);
     await page.click('#addProfile');
@@ -135,7 +143,10 @@ async function autoPolicies(page){
   assert.deepEqual(await get(),[defaults,{},{auto_compact:false},{}]);
   for(const id of ['main','one','two'])await page.click('.node[data-id='+id+']',{modifiers:['Shift']});
   await open(true);assert.ok(await page.evaluate(()=>$('autoCompact').indeterminate));
+  assert.equal(await page.inputValue('#batchLevel'),'keep');
+  await page.selectOption('#batchLevel','0');
   await page.fill('#compactPercent','100');await page.click('#autoWorkMemory');await save();
+  assert.ok(await page.evaluate(()=>board.rooms.filter(r=>r.id!=='main').every(r=>r.deny_files&&r.level===0&&!r.agent)));
   const changes={compact_percent:100,auto_work_memory:false};
   assert.deepEqual(await get(),[defaults,{},{...changes,auto_compact:false},changes]);
   await open(true);
@@ -145,7 +156,8 @@ async function autoPolicies(page){
   await page.click('[data-id=one] .more');await click('多选员工');
   assert.ok(await page.isDisabled('#selectionBar .primary'));
   await page.click('.node[data-id=two]');
-  await open(true);await click('全部恢复继承');await save();
+  await open(true);await page.selectOption('#batchLevel','inherit');await click('全部恢复继承');await save();
+  assert.ok(await page.evaluate(()=>board.rooms.every(r=>!r.deny_files)));
   assert.equal(await page.isVisible('#selectionBar'),false);
   assert.deepEqual(await get(),[defaults,{},{},{}]);await page.keyboard.press('Escape');
   await canvas();await click('恢复系统默认');await profile();

@@ -20,6 +20,7 @@ class Hub:
         self.main = desk
         self.folder = desk.folder / "canvas"
         self.folder.mkdir(exist_ok=True)
+        self.auto_approve = self.read("auto_approve", False) is True
         desk.hub = self
         desk.canvas_id = "default"
         self.desks = {"default":desk}
@@ -541,6 +542,12 @@ class Hub:
             key = req.get("canvas","default")
             desk = self.desk(key)
             catalog = self.main.catalog
+            if op == "auto_approve":
+                if "enabled" in req:
+                    require(type(req["enabled"]) is bool, "审批设置无效")
+                    self.store("auto_approve", req["enabled"])
+                    self.auto_approve = req["enabled"]
+                return {"enabled": self.auto_approve}
             if op=='tool_catalog':
                 from . import toolsets
                 options=toolsets.registry(desk.folder)

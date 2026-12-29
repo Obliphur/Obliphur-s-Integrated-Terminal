@@ -81,6 +81,8 @@ def check_tasks(root):
                 assert not api('discard_failed',confirmed=True,versions={failed:rev-1})['count']
                 assert api('discard_failed',confirmed=True,versions={failed:rev})['count']==1
                 assert failed not in desk.states
+        assert not api('auto_approve')['enabled']
+        assert api('auto_approve',enabled=True)['enabled']
         hub.close()
         desk=Desk(root/'desk')
         hub=Hub(desk)
@@ -88,6 +90,16 @@ def check_tasks(root):
         assert {j['id'] for j in api('archived_tasks',query='测试')['rows']}=={a,failed}
         api('restore_task',id=a)
         assert set(desk.states)=={a,b} and api('archived_tasks')['rows'][0]['id']==failed
+        assert api('auto_approve')['enabled']
+        with patch.object(hub.pool,'submit',side_effect=lambda f,*a:f(*a)), \
+                patch.object(engine,'command_path',return_value='codex.exe'), \
+                patch('orchestra.runtime.turn',side_effect=[('{"tool":"request_approval","args":{"message":"方案"}}','abc','模拟'),
+                    ('{"tool":"remember","args":{"scope":"work","message":"测试记忆"}}','abc','模拟'),
+                    ('{"result":"结束"}','abc','模拟')]) as mocked:
+            done=desk.states[queue()]
+            assert done['status']=='已完成' and mocked.call_count==3,done
+            assert not api('auto_approve',enabled=False)['enabled']
+            assert desk.states[queue()]['approval']
     finally:
         hub.close()
 

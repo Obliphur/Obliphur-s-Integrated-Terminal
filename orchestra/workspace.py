@@ -39,13 +39,13 @@ def tools(room, downstream, action=""):
     if room.get("bridge", True):
         result.update(courses="", progress="")
     if level >= 1:
-        result.update(list_files="folder,path", read_file="folder,path")
+        result.update(list_files="folder,path", read_file="folder,path,start_line?,end_line?")
     if level >= 2:
         result.update(write_file="folder,path,content")
     if level >= 3 and any(Path(p)==ROOT for p in room.get("mounts",[])):
         result.update(run_test="folder,name: " + ", ".join(TESTS))
     if level == FULL_ACCESS:
-        result.update(list_files='folder?,path?', read_file='folder?,path', write_file='folder?,path,content',
+        result.update(list_files='folder?,path?', read_file='folder?,path,start_line?,end_line?', write_file='folder?,path,content',
                       run_program='program,arguments?,folder?,cwd?')
     elif level == 4:
         result.update(request_access="message")
@@ -211,6 +211,13 @@ def execute(room, name, args, approve, revision_store=None, revision_meta=None, 
             data = f.read(160001)
         require(len(data) <= 160000, '文件超过 160 KB')
         text = data.decode('utf-8-sig').replace('\r\n', '\n').replace('\r', '\n')
+        if 'start_line' in args or 'end_line' in args:
+            lines = text.split('\n')
+            first, last = args.get('start_line', 1), args.get('end_line', len(lines))
+            require(type(first) is int and type(last) is int and 1 <= first <= last and first <= len(lines),
+                    '行号从 1 开始，结束行不能小于起始行，文件共 %d 行' % len(lines))
+            # 节选只用于定位，不刷新写入基线，避免部分读取掩盖文件冲突。
+            return '\n'.join(lines[first-1:last])
         if file_versions is not None:
             key = version_key(path)
             file_versions[key] = hashlib.sha256(data).hexdigest()
