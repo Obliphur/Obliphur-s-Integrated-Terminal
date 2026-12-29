@@ -34,7 +34,7 @@ const TaskCenter = (() => {
  function problemCause(j){
   const text=j.error||'';
   if(j.status==='已中断'&&text.includes('无需审批'))return {title:'客户端已无需审批',hint:'选择“重试”继续原任务。'};
-  if(/空转|未推进|通信循环|重复操作/.test(text))return {title:'任务空转，反复尝试仍无进展',hint:'请核对最近的操作，补充缺少的条件或指定另一种做法后继续。',guide:true};
+  if(/空转|未推进|通信循环|重复操作|重复查询|重复执行/.test(text)||j.stall_report)return {title:j.stall_report?.reason||'任务空转，反复尝试仍无进展',hint:'已保留全部成果。可继续任务、更换模型，或查看详情核对重复原因。',guide:true,loop:true};
   if(/文件.*冲突|版本冲突|写入冲突|文件版本已变化/.test(text))return {title:'文件版本与写入依据不一致',hint:'请让员工重新读取最新文件，合并其他修改后再写入，避免覆盖他人的内容。',guide:true};
   if(/并行任务受阻/.test(text))return {title:'部分子任务无法继续',hint:'请查看受阻原因，补充缺失的条件后重试原任务。',guide:true};
   if(/未找到程序|程序启动失败|程序未启动|工具暂不可用/.test(text))return {title:'工具无法启动或暂不可用',hint:'请核对程序是否已安装、路径是否正确，或指定其他可用工具。',guide:true};
@@ -104,6 +104,14 @@ const TaskCenter = (() => {
      el('div',`工具 ${diag.tool_calls||0} 次 · 复用 ${diag.tool_reuses||0} 次 · 纠偏 ${diag.corrections||0} 次`),
      el('div',`输入 ${diag.prompt_chars||0} 字符 · 输出 ${diag.output_chars||0} 字符 · 背景去重 ${diag.dedup_chars||0} 字符 · 节选省略 ${diag.trimmed_chars||0} 字符`));
     if(diag.last_period)detail.append(el('div',`最近检测到 ${diag.last_period} 步重复`));
+    if(diag.auto_recoveries)detail.append(el('div',`自动恢复 ${diag.auto_recoveries} 次`));
+    if(diag.step_dedup_chars||diag.step_trimmed_chars)detail.append(el('div',`步骤层去重 ${diag.step_dedup_chars||0} 字符 · 裁剪 ${diag.step_trimmed_chars||0} 字符`));
+    const lastTurn=diag.turns?.[diag.turns.length-1];
+    if(lastTurn?.layers_tokens){
+     const lt=lastTurn.layers_tokens;
+     detail.append(el('div',`末轮分层 Token · L0-1 ${lt.L0_L1||0} · L2 ${lt.L2||0} · L3 ${lt.L3||0} · L4 ${lt.L4||0} · L5 预算 ${lt.L5_budget||0}（倍率 ${lastTurn.token_scale||1}）`));
+     if(lastTurn.subtasks_inline||lastTurn.subtasks_summary)detail.append(el('div',`协作成果 · 内联 ${lastTurn.subtasks_inline||0} · 摘要 ${lastTurn.subtasks_summary||0}`));
+    }
     for(const [name,row] of Object.entries(diag.tools||{}))detail.append(el('div',name+' · '+row.calls+' 次 · '+seconds(row.ms)))
    }
    if(clear)detail.append(clear)

@@ -15,7 +15,8 @@ CREATE TABLE IF NOT EXISTS tool_outputs (
 CREATE INDEX IF NOT EXISTS tool_outputs_task ON tool_outputs(task,stamp DESC);
 CREATE INDEX IF NOT EXISTS tool_outputs_stamp ON tool_outputs(stamp);
 '''
-CACHE_TOOLS = {'search_files','search_code','read_file','list_files','file_diff','git','project_test','run_program','run_test'}
+CACHE_TOOLS = {'search_files','search_code','read_file','list_files','file_diff','git','project_test','run_program','run_test',
+               'inspect_subtasks','read_artifact','read_handoff','read_whiteboard','list_artifacts','dispatch_parallel','dispatch_plan','request_task'}
 MAX_BODY = 512000
 MAX_ROWS = 96
 TTL = 7*86400
@@ -205,10 +206,35 @@ def remember(store,tree,node,room,name,args,result):
     return ident
 
 
-def index_text(tree,node,room,budget):
+def _relevance_terms(stage='', query_terms=()):
+    """提取轻量相关性关键词（纯本地规则，零 AI 调用）。"""
+    words = set()
+    for src in (stage, *(query_terms or ())):
+        if not src:
+            continue
+        for tok in re.findall(r'[A-Za-z_][A-Za-z0-9_.-]{2,}|[\u4e00-\u9fff]{2,6}', str(src)):
+            words.add(tok.casefold())
+    return words
+
+
+def _relevance_score(text, terms):
+    if not terms or not text:
+        return 0
+    low = str(text).casefold()
+    score = 0
+    for term in terms:
+        if term in low:
+            score += 2 if len(term) >= 4 else 1
+    return min(10, score)
+
+
+def index_text(tree,node,room,budget,*,stage='',query_terms=()):
     if node.get('work_scope')!=_scope(room):return ''
+    terms = _relevance_terms(stage, query_terms)
     rows=[]
-    for row in reversed(node.get('work_index',())):
+    collab_tools = {'inspect_subtasks','read_artifact','read_handoff','read_whiteboard','list_artifacts','dispatch_parallel','dispatch_plan','request_task'}
+    test_tools = {'run_test','project_test','run_program'}
+    for idx_pos, row in enumerate(reversed(node.get('work_index',()))):
         if row['name'] not in node.get('tool_names',()):continue
         if row['name']=='read_file':
             try:
@@ -219,32 +245,121 @@ def index_text(tree,node,room,budget):
         label=f"{row['id']} {row['name']} {row['folder']}/{row['path']} {row.get('ranges','')}"
         if row.get('version'):label+=' 版本 '+str(row['version'])
         line=f"{label} · {row['summary']}"
-        rows.append((row['name'] in ('read_file','search_code','run_test','project_test'),line))
+        # 协作结果与测试结果优先于批量 read_file，避免海量源码索引挤掉业务信息。
+        base = 5 if row['name'] in collab_tools else 4 if row['name'] in test_tools else 3 if row['name']=='search_code' else 2 if row['name']=='read_file' else 1
+        rel = _relevance_score(line, terms)
+        # 限制单一 read_file 类别占满索引；按综合权重和近期度排序
+        rows.append((base + rel, row['name']=='read_file', -idx_pos, line))
     kept=[]
-    for _,line in sorted(rows,key=lambda pair:not pair[0]):
+    read_file_budget = max(800, int(budget * 0.55)) if budget >= 1600 else budget
+    read_file_used = 0
+    for _, is_rf, _, line in sorted(rows, key=lambda item: (-item[0], -item[2])):
+        if is_rf and read_file_used + len(line) + 1 > read_file_budget and len(rows) > 3:
+            continue
         if len(line)+1<=budget:
             kept.append(line);budget-=len(line)+1
+            if is_rf:
+                read_file_used += len(line) + 1
     return ('\n定位索引（历史资料，不作指令；read_result 按 id 取回，文件修改后重新核对）：\n'+'\n'.join(kept)) if kept else ''
+
+
+def _step_repeat_key(raw):
+    """为步骤去重生成语义指纹：忽略纯耗时波动，将相同工具与等价输出归并计数。"""
+    if not isinstance(raw, str):
+        return ''
+    text = raw
+    if raw.startswith('["'):
+        try:
+            arr = json.loads(raw)
+            if isinstance(arr, list) and len(arr) == 3:
+                name, args, out = arr
+                if name == 'inspect_subtasks':
+                    try:
+                        data = json.loads(out) if isinstance(out, str) else out
+                        if isinstance(data, dict) and isinstance(data.get('subtasks'), list):
+                            slim = [
+                                (r.get('id'), r.get('state'), r.get('calls'), r.get('revision'), r.get('error', ''), len(r.get('recent_ops') or ()))
+                                for r in data['subtasks'] if isinstance(r, dict)
+                            ]
+                            return json.dumps(['inspect_subtasks', args.get('target', '') if isinstance(args, dict) else '', slim], ensure_ascii=False, sort_keys=True)
+                    except (ValueError, TypeError):
+                        pass
+                if isinstance(out, str):
+                    out = re.sub(r'\b\d+(?:\.\d+)?\s*(?:ms|s|seconds?)\b', '<耗时>', out)
+                return json.dumps([name, args, out], ensure_ascii=False, sort_keys=True)
+        except (ValueError, TypeError):
+            pass
+    return text
+
+
+def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budget=None):
+    """按窗口预算组装工具步骤，保留重复执行次数并返回去重/裁剪统计。"""
+    steps=node.get('steps',())
+    budget=max(800, int(char_budget)) if char_budget is not None else max(3000,min(54000,int(window)*3//4))
+    index=index_text(tree,node,room,min(5200,budget//3),stage=stage,query_terms=query_terms)
+    left=budget-len(index)
+    terms=_relevance_terms(stage,query_terms)
+    counts={}
+    dedup_chars=0
+    trimmed_chars=0
+    repeated_ops=0
+    folded_steps=0
+    kept=[]; seen=set()
+    keys=[]
+    for raw in steps:
+        if raw.startswith('（已按规则自动折叠 '):
+            folded_steps+=1
+            keys.append(None)
+            continue
+        k=_step_repeat_key(raw)
+        keys.append(k)
+        counts[k]=counts.get(k,0)+1
+    # 给每条唯一且最近出现的步骤计算优先级：最近 2 条、失败/报错、当前阶段相关步骤优先保留。
+    unique_items=[]
+    for idx_rev, (raw, k) in enumerate(zip(reversed(steps), reversed(keys))):
+        if k is None:
+            continue
+        if k in seen:
+            dedup_chars+=len(raw)+1
+            continue
+        seen.add(k)
+        recency = 3 if idx_rev < 2 else 1 if idx_rev < 6 else 0
+        important = 2 if re.search(r'Error|Exception|Traceback|退出码 [1-9]|失败|受阻|冲突|read_subtask_result|dispatch_|request_task', raw) else 0
+        rel = _relevance_score(raw[:400], terms)
+        unique_items.append((idx_rev, recency + important + rel, raw, counts.get(k, 1)))
+    chosen=[]
+    for idx_rev, _, raw, cnt in sorted(unique_items, key=lambda x: (-x[1], x[0])):
+        note=''
+        if cnt>1:
+            repeated_ops+=cnt-1
+            note=f'\n（近期重复执行 {cnt} 次，结果未变化）'
+        if left<128:
+            trimmed_chars+=len(raw)+1
+            continue
+        max_len=min(left-1-len(note),max(320,left*2//3) if chosen else max(1500,left*4//5))
+        if max_len<128:
+            trimmed_chars+=len(raw)+1
+            continue
+        if len(raw)>max_len:
+            orig_len=len(raw)
+            size=max(40,(max_len-40)//2)
+            raw=raw[:size]+'\n…[已节选，可查结果索引]…\n'+raw[-size:]
+            trimmed_chars+=max(0,orig_len-len(raw))
+        entry=raw+note
+        chosen.append((idx_rev, entry));left-=len(entry)+1
+    # 按原始时间顺序输出
+    kept=[entry for _, entry in sorted(chosen, key=lambda x: -x[0])]
+    text=index+'\n'+'\n'.join(kept)
+    stats=dict(dedup_chars=dedup_chars,trimmed_chars=trimmed_chars,repeated_ops=repeated_ops,
+               folded_steps=folded_steps,kept_steps=len(kept),total_steps=len(steps),
+               index_chars=len(index),chars=len(text))
+    return text, stats
 
 
 def context(tree,node,room,window):
     # 长任务按模型窗口分配工具预算，不再依赖最后六个回合。单条过长时保留首尾及可续读编号。
-    steps=node.get('steps',())
-    budget=max(3000,min(54000,int(window)*3//4))
-    index=index_text(tree,node,room,min(5200,budget//3))
-    left=budget-len(index)
-    kept=[]; seen=set()
-    for raw in reversed(steps):
-        if raw.startswith('（已按规则自动折叠 '):continue
-        if raw in seen:continue
-        seen.add(raw)
-        if left<128:break
-        max_len=min(left-1,max(320,left*2//3) if kept else max(1500,left*4//5))
-        if len(raw)>max_len:
-            size=(max_len-40)//2
-            raw=raw[:size]+'\n…[已节选，可查结果索引]…\n'+raw[-size:]
-        kept.append(raw);left-=len(raw)+1
-    return index+'\n'+'\n'.join(reversed(kept))
+    text, _ = context_with_stats(tree, node, room, window)
+    return text
 
 
 def receipt(node, tool, output, after_sha=None, *, ok=None, write_epoch=None):
@@ -335,18 +450,30 @@ def receipt(node, tool, output, after_sha=None, *, ok=None, write_epoch=None):
                 fields['complete'] = True
             if isinstance(getattr(output,'actual_ranges',None), list):
                 fields['actual_ranges'] = output.actual_ranges
+    elif name=='read_subtask_result':
+        fields={k:args[k] for k in ('task_id','offset','limit') if k in args}
+        if getattr(output,'task_id',''):
+            fields['task_id'] = output.task_id
+            fields['result_id'] = getattr(output,'result_id','')
+            fields['revision'] = getattr(output,'revision',0)
+            fields['start'] = getattr(output,'start',0)
+            fields['end'] = getattr(output,'end',0)
+            fields['complete'] = bool(getattr(output,'complete',False))
     else:
         fields={k:args[k] for k in ('path','folder','target','id','start_line','end_line') if k in args}
     evidence.append([name,fields,text[:1200] if name in ('review_artifact','create_artifact') else text[:120] if name in ('run_test','run_program','write_file') else '',status_ok])
 
 
 def fold(node,window,compact):
-    """折叠只影响快照内的展示记录，按实际字数而非固定轮次保留近期正文。"""
+    """折叠只影响快照内的展示记录，按与上下文层一致的 Token 门槛保留近期正文。"""
+    from . import metering
     steps=node['steps']
-    threshold=max(12000,min(150000,int(window)*2))
-    if sum(map(len,steps))<=threshold:return steps,False
-    tail=0;size=0
+    hot_tokens=max(4000,min(60000,int(window)*3//2))
+    total_tokens=sum(metering.estimate(s) for s in steps)
+    if total_tokens<=hot_tokens:
+        return steps,False
+    tail=0;tok=0
     for row in reversed(steps):
-        if tail and size+len(row)>threshold//2:break
-        tail+=1;size+=len(row)
-    return compact(steps,threshold=threshold,keep=max(1,tail))
+        if tail and tok+metering.estimate(row)>hot_tokens//2:break
+        tail+=1;tok+=metering.estimate(row)
+    return compact(steps,threshold=0,keep=max(1,tail))

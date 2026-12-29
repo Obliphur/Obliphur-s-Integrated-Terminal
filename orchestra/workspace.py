@@ -13,6 +13,7 @@ from .areas import FULL_ACCESS, aliases
 
 TESTS = ("_orchestra_check.py", "_ai_dialog_check.py", "_ai_assist_check.py", "_comm_tools_check.py")
 OPS = {"list_connections": "", "get_task_status": "", "inspect_subtasks": "target?,include_steps?",
+       "read_subtask_result": "task_id,offset?,limit?",
        "request_approval": "message", "submit_result": "message", "remember": "message,scope?",
        "write_whiteboard": "message", "read_whiteboard": "query?",
        "schedule_task": "target?,minutes,message,once?", "list_schedules": "target?", "cancel_schedule": "id,target?",

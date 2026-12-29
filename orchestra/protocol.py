@@ -48,6 +48,8 @@ def _examples(tools):
         hints.append('用 follow_up(target,message) 向直属下属追加纠偏，用 broadcast_down(message) 统一更新直属下属的规范。')
     if "inspect_subtasks" in tools:
         hints.append('检查下属示例：{"tool":"inspect_subtasks","args":{"include_steps":true}}')
+    if "read_subtask_result" in tools:
+        hints.append('长下属成果用 read_subtask_result(task_id, offset?, limit?) 分页读取全文，未读完会提示下一 offset。')
     return ("\n" + "\n".join(hints)) if hints else ""
 
 

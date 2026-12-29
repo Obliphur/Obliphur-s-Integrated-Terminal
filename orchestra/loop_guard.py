@@ -15,6 +15,8 @@ _ADVICE = {
     'search': '整理已命中的路径，选一个相关定义核对调用关系；无命中时改查上游符号，不要只改搜索范围。',
     'diff': '复用已有文件或 Git 差异，按验收条件核对变更点，选择一项尚未验证的行为做针对性检查。',
     'command': '核对已有退出码和首个错误，先定位失败条件；输入或环境没有变化时不要重跑同一命令。',
+    'status': '不要反复查询状态；已完成请直接读取未读成果或推进下一阶段，仍在执行请等待完成事件。',
+    'plan': '阶段计划没有实质变化，不要只改写措辞或理由；请直接推进当前阶段并产出证据。',
     'other': '列出已取得的证据，选一项未满足的验收条件，只执行能验证它的下一步。',
 }
 
@@ -30,7 +32,35 @@ def _digest(value):
     return hashlib.sha256(value.encode('utf-8', 'surrogatepass')).hexdigest()[:20]
 
 
-def _context(node):
+def _normalize_status_output(name, args, output):
+    """剥离 inspect_subtasks 中的动态耗时字段，仅保留实质状态用于等价比较。"""
+    if name == 'inspect_subtasks':
+        try:
+            data = json.loads(output) if isinstance(output, str) else output
+            if isinstance(data, dict) and isinstance(data.get('subtasks'), list):
+                rows = []
+                for r in data['subtasks']:
+                    if not isinstance(r, dict):
+                        continue
+                    rows.append([
+                        r.get('id', ''),
+                        r.get('state', ''),
+                        r.get('calls', 0),
+                        r.get('revision', 0),
+                        r.get('error', ''),
+                        len(r.get('recent_ops') or ()),
+                    ])
+                rows.sort()
+                return json.dumps(rows, ensure_ascii=False, separators=(',', ':'))
+        except (ValueError, TypeError):
+            pass
+    if name == 'get_task_status' and isinstance(output, (list, str)):
+        text = json.dumps(output, ensure_ascii=False) if isinstance(output, list) else output
+        return re.sub(r'\b\d+(?:\.\d+)?\s*(?:ms|s|seconds?)\b', '<耗时>', text)
+    return output
+
+
+def _context(node, tree=None):
     # 只看新指示、答复、下级回报；通信已读标志、步骤折叠、模型自述不算进展。
     signals = [node.get('message'), node.get('reply'), node.get('work_decisions')]
     for key in ('instructions', 'progress_reports'):
@@ -39,6 +69,15 @@ def _context(node):
         if isinstance(last, dict):
             last = [last.get('id'), last.get('message')]
         signals.append([len(rows), last])
+    if isinstance(tree, dict) and node.get('id'):
+        pid = node['id']
+        kids = []
+        for c in tree.get('nodes') or ():
+            if c.get('parent') == pid:
+                kids.append([c.get('id', ''), c.get('state', ''), int(c.get('output_revision') or (1 if c.get('output') else 0)),
+                             len(c.get('progress_reports') or ()), len(c.get('instructions') or ())])
+        if kids:
+            signals.append(kids)
     return _digest(signals)
 
 
@@ -50,6 +89,41 @@ def _step(name, args, output):
     params = {k: v for k, v in args.items() if k not in _NOISE and v not in (None, '')}
     kind = 'other'
     first = last = 0
+    if name in ('inspect_subtasks', 'get_task_status'):
+        kind = 'status'
+        filt = str(args.get('target') or '').strip().casefold()
+        params = {'scope': 'subtask_status', 'target': filt}
+        output = _normalize_status_output(name, args, output)
+        return dict(kind=kind, target=_digest(['status', params]), result=_digest(output), first=0, last=0)
+    if name == 'read_subtask_result':
+        kind = 'read'
+        params = {'task_id': str(args.get('task_id') or '').strip()}
+        m = re.search(r'字符\s*(\d+):(\d+)/(\d+)', str(output or ''))
+        if m:
+            start, end = int(m[1]), int(m[2])
+        else:
+            off = args.get('offset', 0)
+            lim = args.get('limit', 6000)
+            start = off if type(off) is int and off >= 0 else 0
+            end = start + (lim if type(lim) is int and lim > 0 else 6000)
+        first, last = start + 1, max(start + 1, end)
+        row = dict(kind=kind, target=_digest([name, params]), result=_digest(output), first=first, last=last)
+        rev = getattr(output, 'revision', None)
+        if rev:
+            row['version'] = _digest(str(rev))
+        return row
+    if name == 'update_plan':
+        kind = 'plan'
+        stages = args.get('stages')
+        if isinstance(stages, str):
+            try:
+                stages = json.loads(stages)
+            except (ValueError, TypeError):
+                stages = []
+        if isinstance(stages, list):
+            params = [[str(s.get('title') or '').strip(), str(s.get('status') or '')]
+                      for s in stages if isinstance(s, dict)]
+        return dict(kind=kind, target=_digest([name, params]), result=_digest(params), first=0, last=0)
     if name in ('read_file', 'list_files', 'read_artifact', 'read_handoff', 'read_result'):
         kind = 'read'
         if name in ('read_file', 'list_files'):
@@ -147,7 +221,7 @@ def _detect(state):
     period = _period(rows)
     if period:
         kinds = {r['kind'] for r in rows[-period:]}
-        focus = next(k for k in ('diff', 'read', 'search', 'command', 'other') if k in kinds)
+        focus = next((k for k in ('diff', 'read', 'search', 'command', 'status', 'plan', 'other') if k in kinds), 'other')
         return 'cycle', period, focus
     # 夹杂不定长的杂项操作时，仍能发现重复碰同一目标的读、搜、命令。
     if current['kind'] != 'other':
@@ -190,14 +264,175 @@ def _fresh(current, rows):
         return not any(_same(current, r) for r in rows)
     if current['kind'] in ('search', 'command', 'diff'):
         return not any(r['result'] == current['result'] for r in rows)
+    if current['kind'] == 'status':
+        return not any(_same(current, r) for r in rows)
     return False
 
 
-def observe(node, name, args, output, *, changed=False, elapsed=0.0):
+def _stall_status_summary(node, tree, rooms):
+    """结合子任务状态生成精准纠偏指引与是否可事件等待。"""
+    from . import subtask_results
+    children = subtask_results.descendants(tree, node.get('id'), direct_only=True) if isinstance(tree, dict) else []
+    done = [c for c in children if subtask_results._is_done(c)]
+    active = [c for c in children if subtask_results._is_active(c)]
+    unread = []
+    for c in done:
+        rs = subtask_results.read_state(node, c)
+        if not rs['already_read'] and len(str(c.get('output') or '')) > 0:
+            off = subtask_results.first_unread_offset(node, c)
+            name = subtask_results._employee_name(c.get('target', ''), rooms)
+            unread.append(f'{name}(task_id="{c["id"]}", offset={off}, 未读 {rs["unread_chars"]} 字)')
+    return children, done, active, unread
+
+
+def _record_history(node, entry):
+    history = node.setdefault('loop_history', [])
+    history.append(entry)
+    del history[:-_HISTORY]
+
+
+def evaluate_turn(node, tree, rooms=None, *, raw='', calls=None, step_changed=False):
+    """统一 L0–L4 轮次级空转控制器（覆盖新旧工具、等价轮询、重复回复与分级恢复）。
+    不删除 loop_history；L4 时保留完整 stall_report 供断点诊断与恢复防循环。"""
+    from difflib import SequenceMatcher
+    quiet = dict(action='continue', level=0, hint='', tool='', count=0, reason='', suppress=())
+    calls = calls or []
+    call_names = [c.get('tool', '') for c in calls if isinstance(c, dict)]
+    status_tools = {'inspect_subtasks', 'get_task_status'}
+    is_status_poll = bool(call_names) and all(t in status_tools for t in call_names)
+    is_read_only_dev = bool(call_names) and all(
+        t in ('read_file', 'search_files', 'search_code', 'file_diff', 'list_files', 'read_result', 'read_subtask_result', 'git')
+        for t in call_names
+    ) and not node.get('self_correct')
+
+    ctx_sig = _context(node, tree)
+    last_step = node['steps'][-1] if node.get('steps') else ''
+    step_sig = _digest(last_step)
+    if calls:
+        turn_sig = _digest(['status_poll' if is_status_poll else 'calls',
+                            sorted('status' if c.get('tool') in status_tools else c.get('tool', '') for c in calls),
+                            [] if is_status_poll else [sorted((k, str(v)[:120]) for k, v in (c.get('args') or {}).items() if k not in _NOISE)
+                                                       for c in calls]])
+        reply_norm = ''
+    else:
+        reply_norm = ''.join(str(raw).split())[:1600]
+        turn_sig = _digest(['reply', reply_norm])
+
+    state = node.get('stall_state') or {}
+    if step_changed or state.get('context') != ctx_sig:
+        node['stall_state'] = dict(context=ctx_sig, sig=turn_sig, reply=reply_norm, step_sig=step_sig,
+                                   repeats=0, level=0, tool='', reason='', active_waits=0)
+        node.pop('suppressed_tools', None)
+        return quiet
+
+    if is_read_only_dev:
+        node['stall_state'] = dict(context=ctx_sig, sig=turn_sig, reply=reply_norm, step_sig=step_sig,
+                                   repeats=0, level=0, tool='', reason='', active_waits=0)
+        return quiet
+
+    same_reply = False
+    if not calls and state.get('reply') and reply_norm:
+        same_reply = (reply_norm == state['reply'] or SequenceMatcher(None, reply_norm, state['reply']).ratio() >= 0.94)
+    same_turn = (is_status_poll and state.get('sig') == turn_sig) or (
+        state.get('sig') == turn_sig and state.get('step_sig') == step_sig
+    ) or (same_reply and state.get('step_sig') == step_sig)
+    error_loop = (not calls and last_step.startswith('工具调用提示') and state.get('step_sig') == step_sig)
+    if not same_turn and not error_loop:
+        node['stall_state'] = dict(context=ctx_sig, sig=turn_sig, reply=reply_norm, step_sig=step_sig,
+                                   repeats=0, level=0, tool='', reason='', active_waits=0)
+        return quiet
+
+    repeats = int(state.get('repeats') or 0) + 1
+    prev_level = int(state.get('level') or 0)
+    tool_label = ' / '.join(dict.fromkeys(call_names)) if call_names else ('工具调用错误' if error_loop else '重复回复')
+
+    if is_status_poll:
+        children, done, active, unread = _stall_status_summary(node, tree, rooms)
+        if active:
+            waits = int(state.get('active_waits') or 0) + 1
+            state.update(repeats=repeats, level=1, tool=tool_label, reason='下属仍在执行，已转入事件等待',
+                         step_sig=step_sig, active_waits=waits)
+            node['stall_state'] = state
+            return dict(action='wait_subtasks', level=1, hint='下属仍在执行中，等待完成事件唤醒。',
+                        tool=tool_label, count=repeats, reason='下属仍在执行', suppress=())
+        if repeats == 1:
+            level = 1
+            hint = f'你已重复查询下属状态（{tool_label} ×{repeats + 1}），结果未变化。'
+            action = 'continue'
+            suppress = ()
+            reason = '重复查询已完成子任务，结果无变化'
+        elif prev_level < 2:
+            level = 2
+            detail = ('尚未完整读取：' + '；'.join(unread[:4])) if unread else '全部已交付成果已就绪'
+            hint = (f'已连续 {repeats + 1} 次查询下属状态，结果没有新变化。'
+                    f'已派发的 {len(done)}/{len(children)} 名下属均已完成。{detail}。'
+                    '请勿再次查询状态，直接基于成果推进或调用 read_subtask_result 读取未读正文。')
+            action = 'guide'
+            suppress = ()
+            reason = '重复查询已完成子任务，已注入纠偏指引'
+        elif prev_level < 3:
+            level = 3
+            detail = ('请调用 read_subtask_result 读取：' + '；'.join(unread[:4])) if unread else '请直接整合已就绪成果并推进或交付'
+            hint = (f'纠偏后仍重复查询下属状态（{tool_label} ×{repeats + 1}）。已暂时收起状态查询工具并重建当前阶段上下文。'
+                    f'{detail}。')
+            action = 'rebuild'
+            suppress = tuple(sorted(status_tools))
+            reason = '纠偏后仍重复查询已完成子任务，已隐藏无效工具并重建上下文'
+        else:
+            level = 4
+            reason = f'主管重复查询已完成的子任务（{tool_label} ×{repeats + 1}，结果无变化），自动调整未能恢复。已保留全部成果。'
+            hint = reason
+            action = 'pause'
+            suppress = tuple(sorted(status_tools))
+    else:
+        if repeats == 1:
+            level = 1
+            hint = f'检测到连续重复操作（{tool_label} ×2），结果未变化。'
+            action = 'continue'
+            suppress = ()
+            reason = '连续重复操作，结果无变化'
+        elif prev_level < 2:
+            level = 2
+            hint = f'检测到连续 {repeats + 1} 次无进展重复（{tool_label}）。请换一种有效方法，或直接基于已有成果汇总交付。'
+            action = 'guide'
+            suppress = ()
+            reason = '连续重复操作，已注入纠偏指引'
+        elif prev_level < 3:
+            level = 3
+            hint = f'纠偏后仍出现重复（{tool_label} ×{repeats + 1}）。已重建当前阶段上下文，请避免重复上一步并推进当前阶段。'
+            action = 'rebuild'
+            suppress = ()
+            reason = '纠偏后仍无进展，已重建上下文'
+        else:
+            level = 4
+            reason = f'连续重复执行 {tool_label}（×{repeats + 1}，无实质进展），自动调整未能恢复。已保留全部成果。'
+            hint = reason
+            action = 'pause'
+            suppress = ()
+
+    state.update(repeats=repeats, level=level, tool=tool_label, reason=reason, step_sig=step_sig)
+    node['stall_state'] = state
+    if level >= 2:
+        _record_history(node, dict(action=action, reason=reason, tool=tool_label, count=repeats + 1, level=level, step=node.get('calls', 0)))
+    if action == 'rebuild' and suppress:
+        node['suppressed_tools'] = list(dict.fromkeys(list(node.get('suppressed_tools') or ()) + list(suppress)))
+    if action == 'pause':
+        preserved = []
+        if isinstance(tree, dict):
+            from . import subtask_results
+            for c in subtask_results.descendants(tree, node.get('id'), direct_only=True):
+                preserved.append(dict(id=c.get('id', ''), target=c.get('target', ''), state=c.get('state', ''),
+                                      length=len(str(c.get('output') or '')), revision=subtask_results.revision(c)))
+        node['stall_report'] = dict(tool=tool_label, count=repeats + 1, reason=reason, level=4,
+                                    preserved_subtasks=preserved)
+    return dict(action=action, level=level, hint=hint, tool=tool_label, count=repeats + 1, reason=reason, suppress=suppress)
+
+
+def observe(node, name, args, output, *, changed=False, elapsed=0.0, tree=None):
     """每个工具落账后调用。changed 表示确认的实际进展，elapsed 是本次耗时（秒）。"""
     quiet = dict(action='continue', hint='', period=0)
     state = node.get('loop_guard') or {}
-    context = _context(node)
+    context = _context(node, tree)
     versions = node.get('file_versions') or {}
     version_stamp = _digest(versions)
     # 初次整读会向版本表新增一项，只在已有版本更新或清除时废弃整段序列。

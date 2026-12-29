@@ -316,12 +316,17 @@ class Hub:
             n['reply']=text
             n['steps'].append('主管对「'+t['question']+'」的答复：'+text)
         if op=='retry':
+            prev_stall = n.get('stall_report')
             n.pop('recent_turns', None)
             n.pop('loop_guard', None)
             n.pop('loop_hint', None)
+            n.pop('stall_state', None)
+            n.pop('suppressed_tools', None)
             n.pop('planning_only', None)
             n.pop('write_conflicts', None)
             n.pop('self_correct', None)
+            if isinstance(prev_stall, dict) and prev_stall.get('reason'):
+                n['recovery_guidance'] = f"上次中断原因：{prev_stall['reason']}。请勿重复同一无效操作（{prev_stall.get('tool', '')}），优先读取已有成果或换一种有效方案推进。"
             require(t['status'] in ('失败','已中断','冷却重试中'),'当前无需重试')
             t.pop('resume_at',None)
             from . import tool_dispatch, tool_recovery
@@ -415,6 +420,14 @@ class Hub:
                 room=next(r for r in board.load(desk.folder)['rooms'] if r['id']==n['target'])
                 require(room.get('backup') and room['backup']!=room['profile'],'无可用备用配置')
                 n.update(backup=True,images_sent=False)
+            if req.get('profile'):
+                require(not n.get('pending'),'请先处理未完成的工具操作')
+                pid=str(req['profile']).strip()
+                g=board.load(desk.folder)
+                valid={p['id'] for p in g.get('profiles',[])} | {r['id'] for r in desk.catalog.view().get('rows',[]) if r.get('ready')}
+                require(pid in valid,'指定的模型配置不存在或不可用')
+                n.update(override_profile=pid,images_sent=False,rebuild=True)
+                n.pop('backup',None)
             if req.get('rebuild'):
                 n.update(rebuild=True,images_sent=False)
             if req.get('renew') is True:

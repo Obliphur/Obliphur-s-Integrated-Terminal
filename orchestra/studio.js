@@ -1770,7 +1770,7 @@ function recoveryText(j){
  if(r.verification_label)lines.push('核对状态：'+r.verification_label);
  return lines.join('\n')
 }
-async function retryTask(j,{backup=false,rebuild=false,message}={}){
+async function retryTask(j,{backup=false,rebuild=false,profile='',message}={}){
  let applied=false;
  if(j.uncertain){
   const warning='上次操作可能已执行，请先核实文件和外部操作。确认已核实？';
@@ -1783,7 +1783,7 @@ async function retryTask(j,{backup=false,rebuild=false,message}={}){
  const renew=j.needs_renew??Boolean(j.error?.includes('任务超时'));
  if(renew&&!await uiConfirm('按画布设置延长任务时长或调用上限？',{title:'延长时长',ok:'延长并继续'}))return;
  if(backup&&!await uiConfirm('将当前子任务及其资料交给备用配置处理？',{title:'切换备用配置',ok:'切换'}))return;
- return taskAction(j,'retry',{backup,rebuild,verified:j.uncertain,applied,renew,message})
+ return taskAction(j,'retry',{backup,rebuild,profile:profile||undefined,verified:j.uncertain,applied,renew,message})
 }
 // 在原任务上操作，既不借用发送框草稿，也不回退到新建任务。待处理项始终使用看到的版本。
 function instructionButton(j,target,node){
@@ -1818,11 +1818,23 @@ function addTaskActions(line,j,manage=line){
   const issue=TaskCenter.problem(j),cooling=j.status==='冷却重试中',r=room(j.active),guide=instructionButton(j);
   if(cooling&&j.resume_at)line.append(el('span','将于 '+new Date(j.resume_at*1000).toLocaleTimeString()+' 自动重试','planMeta'));
   const preferred=guide&&issue.guide;
-  const retry=button(cooling?'立即重试':j.needs_renew?'延长并继续':'重试',()=>retryTask(j),issue.rebuild||preferred?'':'primary');
+  const retry=button(cooling?'立即重试':j.needs_renew?'延长并继续':issue.loop?'继续任务':'重试',()=>retryTask(j),issue.rebuild||preferred?'':'primary');
   if(issue.rebuild)line.append(button('重建上下文',()=>retryTask(j,{rebuild:true}),'primary'));
   line.append(retry);
-  if(guide){if(preferred)guide.classList.add('primary');line.append(guide)}
-  if(issue.backup&&r?.backup&&r.backup!==r.profile&&!j.backup)line.append(button('切换备用',()=>retryTask(j,{backup:true})))
+  if(issue.loop){
+   const opts=profiles();
+   if(r?.backup&&r.backup!==r.profile&&!j.backup)line.append(button('更换模型',()=>retryTask(j,{backup:true})));
+   else if(opts.length>1)line.append(button('更换模型',async()=>{
+    const names=opts.map((p,i)=>`${i+1}. ${p.name}`).join('\n');
+    const picked=await uiPrompt('输入要切换的模型编号：\n'+names,'',{title:'更换模型并继续',ok:'切换并继续'});
+    const idx=Number(picked)-1;
+    if(!Number.isInteger(idx)||idx<0||idx>=opts.length)return;
+    return retryTask(j,{profile:opts[idx].id})
+   }));
+   line.append(button('查看详情',()=>taskDetail(j.id)))
+  }
+  if(guide&&!issue.loop){if(preferred)guide.classList.add('primary');line.append(guide)}
+  if(!issue.loop&&issue.backup&&r?.backup&&r.backup!==r.profile&&!j.backup)line.append(button('切换备用',()=>retryTask(j,{backup:true})))
  }else if(j.question){
   const reply=instructionButton(j);if(reply)line.append(reply)
  }

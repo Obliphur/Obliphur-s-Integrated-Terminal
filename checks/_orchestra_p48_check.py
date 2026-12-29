@@ -1,0 +1,96 @@
+"""P48 离线检查：六层上下文架构、动态 Token 预算、估算自校正、分段 notes 与统一最终预算检查。"""
+import json
+from pathlib import Path
+import sys
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+import ai_assist as ai
+from orchestra import context_assembler, engine, metering, subtask_results, tasks, work_state
+
+
+def check_budgets_and_scale():
+    # 动态重分配：单人编程 → L3 显著大于 L2；多人讨论 → L2 显著大于 L3
+    b_code = context_assembler.allocate_budgets(32000, has_subtasks=False, has_code_steps=True)
+    b_disc = context_assembler.allocate_budgets(32000, has_subtasks=True, has_code_steps=False)
+    b_both = context_assembler.allocate_budgets(32000, has_subtasks=True, has_code_steps=True)
+    assert b_code['L3'] > b_code['L2'] * 5, b_code
+    assert b_disc['L2'] > b_disc['L3'] * 2, b_disc
+    assert b_both['L2'] > 0 and b_both['L3'] > 0 and b_both['reserve'] >= 512
+
+    # 供应商用量自校正 EMA 平滑收敛 & 钳位
+    s = 1.0
+    for _ in range(10):
+        s = metering.update_scale(s, 1000, 1800)
+    assert 1.7 <= s <= 1.85, s
+    assert metering.update_scale(1.0, 1000, 99999) <= 2.5
+    assert metering.update_scale(1.0, 1000, 1) >= 0.5
+    assert metering.calibrated_estimate('a' * 400, 1.5) == 150
+
+
+def check_relevance_and_layers():
+    boss = tasks.node('main', 'boss', '整合办公室横向剖面与管理逻辑方案')
+    c1 = tasks.node('boss', 'emp1', '横向剖面', parent=boss['id'], action='delegate')
+    c2 = tasks.node('boss', 'emp2', '管理逻辑', parent=boss['id'], action='delegate')
+    c1['state'] = c2['state'] = '已完成'
+    subtask_results.record_output(c1, '横向剖面长方案：\n' + '空间互动细节。' * 250)
+    subtask_results.record_output(c2, '管理逻辑短方案：权限清晰、成本可控。')
+    boss['tool_names'] = ['read_file', 'search_code', 'inspect_subtasks', 'run_test', 'read_subtask_result']
+    boss['work_scope'] = work_state._scope({'id': 'boss', 'level': 1, 'mounts': ['x'], 'mode': 'controlled'})
+    # 塞入 25 条 read_file 索引 + 1 条协作索引 + 1 条测试失败索引
+    boss['work_index'] = [
+        dict(id=f'R{i:03d}', name='read_file', folder='D1', path=f'src/mod_{i}.py', ranges='1-100',
+             epoch=0, summary=f'def fn_{i}(): pass', key=f'k{i}', version='v1', stamp=[1, 1, 1, 1])
+        for i in range(25)
+    ] + [
+        dict(id='RSUB', name='inspect_subtasks', folder='', path='', epoch=0,
+             summary='横向剖面已完成', key='ksub'),
+        dict(id='RTST', name='run_test', folder='', path='', epoch=0,
+             summary='退出码 1 失败：办公室布局断言未过', key='ktst'),
+    ]
+    tree = dict(id=boss['id'], nodes=[boss, c1, c2], scheduled=False, workspace_epoch=0, calls=5,
+                work_plan=dict(stages=[dict(title='整合横向剖面与管理逻辑', status='进行中', note='结合员工反馈')]))
+    room = {'id': 'boss', 'level': 1, 'mounts': ['x'], 'mode': 'controlled'}
+    with patch('orchestra.work_state._current', return_value=True):
+        idx = work_state.index_text(tree, boss, room, 1800, stage='横向剖面', query_terms=('办公室',))
+    # 协作结果与测试结果优先保留，不会被 25 条 read_file 挤掉（Bug 09/10/11）
+    assert 'RSUB' in idx and 'RTST' in idx, idx
+
+    # 六层组装输出完整结构化报告且无正文泄露
+    boss['steps'] = [json.dumps(['read_file', {'path': f'f{i}.py'}, 'x' * 3000]) for i in range(15)]
+    res = context_assembler.assemble(tree, boss, room, window=16000, scale=1.2,
+                                     rooms={'emp1': {'name': '员工-1'}, 'emp2': {'name': '员工-2'}})
+    rep = res['report']
+    assert '员工-2' in res['message'] and '管理逻辑短方案' in res['message']
+    assert 'read_subtask_result' in res['message']
+    assert rep['window'] == 16000 and rep['token_scale'] == 1.2
+    assert 'L0_L1' in rep['layers_tokens'] and 'L2' in rep['layers_tokens'] and 'L3' in rep['layers_tokens']
+    assert '管理逻辑短方案' not in json.dumps(rep, ensure_ascii=False)
+
+
+def check_notes_and_final_budget():
+    # Bug 13：notes 超过剩余预算时按行逐段保留，而非整体丢弃
+    notes = '\n'.join(f'重要经验第 {i} 条：保持结构清晰并核对验收标准。' for i in range(120))
+    chat = dict(provider='api', agent=False, memory='偏好', history=[], sid='')
+    ctx = dict(profile=dict(protocol='openai', family='chatgpt'), tools={}, policy='auto',
+               info={}, notes=notes, context_window_tokens=1200)
+    prefix, bg, current = engine._prompt(chat, '请整理方案', ctx, '', None, {})
+    assert '重要经验第 0 条' in prefix, prefix[:300]
+    assert ctx['_prompt_stats']['trimmed_chars'] > 0
+    assert metering.estimate(prefix + bg + current) <= 900
+
+    # Bug 14：大窗口下固定内容+当前消息仍超限时触发统一最终预算安全节选
+    huge_msg = '原始任务头部要求\n' + ('冗长正文内容。' * 2500) + '\n结尾验收标准'
+    ctx2 = dict(profile=dict(protocol='openai', family='chatgpt'), tools={}, policy='auto',
+                info={}, notes='短偏好', context_window_tokens=2000)
+    p2, bg2, c2 = engine._prompt(chat, huge_msg, ctx2, '', None, {})
+    assert '安全节选' in c2 and '原始任务头部要求' in c2 and '结尾验收标准' in c2
+    assert metering.estimate(p2 + bg2 + c2) <= 1650
+
+
+if __name__ == '__main__':
+    check_budgets_and_scale()
+    check_relevance_and_layers()
+    check_notes_and_final_budget()
+    print('Orchestra P48 OK')

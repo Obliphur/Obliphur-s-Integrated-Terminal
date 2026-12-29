@@ -85,8 +85,12 @@ def notify(tree, child):
     return True
 
 
-def context(tree, node):
-    """不覆盖 return_result、排队指示或交付内容；正文仅由原步骤回传。"""
+def context(tree, node, rooms=None, *, include_results=False, token_budget=None, steps_text=''):
+    """不覆盖 return_result、排队指示或交付内容；include_results=True 时输出独立协作成果区块。"""
+    if include_results:
+        from . import subtask_results
+        text, _ = subtask_results.format_section(tree, node, rooms, token_budget=token_budget, mark_inline=True, steps_text=steps_text)
+        return ('\n' + text) if text else ''
     done = set(node.get('team_done', ()))
     if not done or tree.get('scheduled'):
         return ''

@@ -367,6 +367,8 @@ def public(tree, rooms_by_id=None, graph=None):
                 batch_targets=tree.get('batch_targets', []), receipts=communications.receipts(tree),
                 needs_renew=tree['seconds']<=0 or bool(tree['limit'] and tree['calls']>=tree['limit']),
                 uncertain=bool(tree.get('effect')), recovery=rec, backup=bool(n.get('backup')), result=first['output'][:4000],
+                stall_report=n.get('stall_report'),
+                auto_recoveries=int((tree.get('diagnostics') or {}).get('auto_recoveries', 0)),
                 org_version=tree.get('org_version', 0),
                 branch_of=tree.get('branch_of',''), branch_label=tree.get('branch_label',''))
 

@@ -11,14 +11,15 @@ import time
 from . import artifacts, areas, board, bridge, memories, org_adjust, protocol, relations, metering, scheduler, tasks, verifier, workspace
 from .board import require
 from . import communications, files_flow, decisions, idle_context, work_progress, delegation, experience, acceptance, work_state, loop_guard, telemetry, devkit
-from . import tool_registry, tool_dispatch, tool_queue, tool_recovery, capabilities, team_flow
+from . import tool_registry, tool_dispatch, tool_queue, tool_recovery, capabilities, team_flow, subtask_results, context_assembler
 from .engine import turn
 from .stream import preview
 from .recovery import TRANSIENT, REBUILD, classify_error as _classify_error
 
 READONLY_TOOLS = frozenset((
     "list_files", "read_file", "list_artifacts", "read_artifact", "read_handoff",
-    "list_connections", "get_task_status", "inspect_subtasks", "read_whiteboard", "courses", "progress", "list_schedules",
+    "list_connections", "get_task_status", "inspect_subtasks", "read_subtask_result",
+    "read_whiteboard", "courses", "progress", "list_schedules",
 ))
 READONLY_TOOLS = READONLY_TOOLS | devkit.READ
 IDEMPOTENT_TOOLS = frozenset((
@@ -67,8 +68,29 @@ def _short_batch(payload, budget):
     return json.dumps(result, ensure_ascii=False)
 
 
+def _fold_excerpt(out, max_len=300):
+    """Bug 08 修复：折叠长工具输出时保留头部、关键报错/结论行与尾部，避免丢失末尾结果。"""
+    text = str(out or '')
+    if len(text) <= max_len:
+        return text
+    import re as _re
+    head = text[:100].rstrip()
+    tail = text[-120:].lstrip()
+    middle = text[100:len(text) - 120]
+    key_lines = [
+        ln.strip() for ln in middle.splitlines()
+        if ln.strip() and _re.search(r'Error|Exception|Traceback|FAIL|AssertionError|退出码|结论|汇总|已完成|受阻|冲突|建议|风险', ln)
+    ]
+    key_part = ''
+    if key_lines:
+        budget = max(40, max_len - len(head) - len(tail) - 16)
+        joined = ' | '.join(key_lines[:3])
+        key_part = ' … ' + joined[:budget]
+    return f'{head}{key_part} … {tail}'
+
+
 def _compact_steps(steps, threshold=60000, keep=6):
-    """零费用规则折叠早期步骤输出，保留最近 keep 步全文。"""
+    """零费用规则折叠早期步骤输出，保留最近 keep 步全文；普通长输出保留首尾与关键结论/报错。"""
     if len(steps) <= keep or sum(len(s) for s in steps) <= threshold:
         return steps, False
     folded = []
@@ -84,7 +106,7 @@ def _compact_steps(steps, threshold=60000, keep=6):
                     continue
                 receipt = acceptance.test_receipt(tool_name, args)
                 if receipt:
-                    folded.append(json.dumps([tool_name, receipt, str(out)[:240]],ensure_ascii=False))
+                    folded.append(json.dumps([tool_name, receipt, _fold_excerpt(out, 300)],ensure_ascii=False))
                     continue
                 # 长正文排在 path 之前时，截断 JSON 会同时丢掉路径和验收指纹。
                 if tool_name == 'write_file' and isinstance(args, dict):
@@ -92,15 +114,27 @@ def _compact_steps(steps, threshold=60000, keep=6):
                     brief['_receipt'] = args.get('_receipt') or Job._tool_fp(tool_name,args)
                     if 'content' in args and not str(args['content']).strip():
                         brief['content'] = ''
-                    folded.append(json.dumps([tool_name, brief, str(out)[:240]],ensure_ascii=False))
+                    folded.append(json.dumps([tool_name, brief, _fold_excerpt(out, 260)],ensure_ascii=False))
+                    continue
+                if tool_name in ('request_task', 'dispatch_parallel', 'dispatch_plan'):
+                    out_text = str(out or '')
+                    refs = ''
+                    try:
+                        parsed = json.loads(out_text)
+                        if isinstance(parsed, list):
+                            refs = '；'.join(f"{r.get('room') or r.get('target')}(id={r.get('id','')},{r.get('state','')})" for r in parsed[:6] if isinstance(r, dict))
+                    except (ValueError, TypeError):
+                        pass
+                    arg_brief = json.dumps(args, ensure_ascii=False)[:100]
+                    folded.append(f"[已折叠] {tool_name}({arg_brief}) → {refs or _fold_excerpt(out_text, 280)}")
                     continue
                 arg_brief = json.dumps(args, ensure_ascii=False)[:100]
-                out_brief = str(out)[:240]
+                out_brief = _fold_excerpt(out, 300)
                 folded.append(f"[已折叠] {tool_name}({arg_brief}) → {out_brief}")
                 continue
         except (ValueError, TypeError, KeyError, AttributeError):
             pass
-        folded.append(raw if str(raw).startswith("[已折叠] ") else "[已折叠] " + str(raw)[:240])
+        folded.append(raw if str(raw).startswith("[已折叠] ") else "[已折叠] " + _fold_excerpt(raw, 300))
     header = f"（已按规则自动折叠 {len(folded)} 条早期步骤，保留最近 {keep} 步详情）"
     result = [header] + folded + list(steps[-keep:])
     return result, result != steps
@@ -296,6 +330,12 @@ class Job:
         rates = self.graph.get('profile_limits', {}).get(ref, {})
         stats = metering.measure(ctx, message, raw, rates, failed)
         duration = int((time.monotonic() - started) * 1000)
+        # 若供应商返回真实 input_tokens，平滑校正本节点/配置的估算倍率。
+        if not failed and not stats[4] and stats[0] > 0 and ctx.get('meter_prompt'):
+            est_in = metering.estimate(ctx['meter_prompt'])
+            if est_in > 0:
+                old_scale = ctx.get('token_scale', 1.0)
+                ctx['token_scale'] = metering.update_scale(old_scale, est_in, stats[0])
         with self.tree_lock:
             metering.add(self.t, *stats)
             diag=telemetry.finish(self.t,ctx,started,message,raw,failed=failed)
@@ -650,7 +690,8 @@ class Job:
             if communications.superseded(self, n, row):
                 return 'repair'
             communications.complete(n)
-            n.update(state='部分完成', output=final_text)
+            n.update(state='部分完成')
+            subtask_results.record_output(n, final_text)
             n.pop('live_op', None)
             n.pop('pending_wait', None)
             self.t.update(status='部分完成', finished=True, completion_report=report, files=[], silent=row['silent'])
@@ -665,7 +706,8 @@ class Job:
     def _finish_node_to_parent(self, n, row):
         if not row.get('blocked'):
             communications.complete(n)
-        n.update(finished_at=time.time(), state='已接收' if row['pending'] else '已完成', output=row['answer'] or row['result'])
+        n.update(finished_at=time.time(), state='已接收' if row['pending'] else '已完成')
+        subtask_results.record_output(n, row['answer'] or row['result'])
         if hasattr(self.desk, 'hub') and hasattr(self.desk.hub, '_wake_canvas'):
             self.desk.hub._wake_canvas(getattr(self.desk, 'canvas_id', None), n.get('target'))
         elif hasattr(self.desk, 'hub'):
@@ -1110,6 +1152,8 @@ class Job:
             return '提交审核结论'
         if name == 'inspect_subtasks':
             return '检查下属进展'
+        if name == 'read_subtask_result':
+            return '读取下属成果'
         if name in ('dispatch_parallel', 'dispatch_plan'):
             return '派发子任务'
         if name in SHARE:
@@ -1236,11 +1280,14 @@ class Job:
 
     def route(self, n):
         graph = self.graph
-        if n.get('backup'):
+        if n.get('override_profile') or n.get('backup'):
             graph = copy.deepcopy(graph)
             r = next(r for r in graph['rooms'] if r['id'] == n['target'])
-            require(r.get('backup'), '没有备用配置')
-            r['profile'] = r['backup']
+            if n.get('override_profile'):
+                r['profile'] = n['override_profile']
+            else:
+                require(r.get('backup'), '没有备用配置')
+                r['profile'] = r['backup']
         return board.route(graph, dict(source=n['source'], target=n['target'], revision=graph['revision'],
                                        native_task=self.id, task=self.t['task']), self.desk.catalog)
 
@@ -1314,6 +1361,15 @@ class Job:
                                  reply=[raw, sid, status] if chat is not None else None)
                 if chat is not None:
                     idle_context.observe(chat, ctx, raw)
+                    if ctx.get('token_scale') and n.get('profile'):
+                        chat['token_scale'] = ctx['token_scale']
+                        chat['token_scale_profile'] = n['profile']
+                # Bug 12 修复：正常成功后清除上下文重建与会话重建标记，保证长任务多次超限仍可自动恢复。
+                if n.get('compacted_retry') or n.get('rebuilt') or n.get('context_retry_count'):
+                    with self.tree_lock:
+                        n.pop('compacted_retry', None)
+                        n.pop('rebuilt', None)
+                        n.pop('context_retry_count', None)
                 return raw, sid, status
             except ModelFailed as failure:
                 self.check()
@@ -1328,11 +1384,15 @@ class Job:
                     ctx.get('store',{}).clear()
                     self.log('原会话失效 · 从历史重建')
                     return self.call(n, local, message, ctx, 0, chat=chat, allow_cooldown=allow_cooldown)
+                retry_cnt = int(n.get('context_retry_count') or 0)
                 if (err_kind == 'context_limit' and chat is not None and room.get('auto_compact', True)
-                        and not n.get('compacted_retry') and _under_limit(tree)):
+                        and retry_cnt < 2 and _under_limit(tree)):
+                    ratio = 0.6 if retry_cnt == 0 else 0.3
+                    keep_n = 3 if retry_cnt == 0 else 1
                     with self.tree_lock:
                         n['compacted_retry'] = True
-                        n['steps'], _ = _compact_steps(n['steps'], threshold=0, keep=3)
+                        n['context_retry_count'] = retry_cnt + 1
+                        n['steps'], _ = _compact_steps(n['steps'], threshold=0, keep=keep_n)
                     idle_context.compress(chat, room, self.graph, force=True, catalog=self.desk.catalog)
                     chat.pop('sid', None)
                     ctx.get('store',{}).clear()
@@ -1340,12 +1400,16 @@ class Job:
                     local['history'] = idle_context.visible_history(chat)
                     local['memory'] = idle_context.prompt_memory(chat)
                     if callable(rebuild):
-                        rebuilt = rebuild(len(message))
+                        try:
+                            rebuilt = rebuild(len(message), ratio)
+                        except TypeError:
+                            rebuilt = rebuild(len(message))
                         if isinstance(rebuilt, str) and rebuilt:
                             message = rebuilt
-                    self.log('上下文超长 · 自动压缩重建')
-                    self.save(timeline=[self.event(n['target'], 'auto_compacted', '命中上下文上限，已自动压缩历史并重建会话', n['id'])])
-                    return self.call(n, local, message, ctx, 0, chat=chat, allow_cooldown=allow_cooldown, rebuild=None)
+                    self.log(f'上下文超长 · 第 {retry_cnt + 1} 级自动压缩重建')
+                    self.save(timeline=[self.event(n['target'], 'auto_compacted', f'命中上下文上限，已完成第 {retry_cnt + 1} 级自动压缩并重建会话', n['id'])])
+                    return self.call(n, local, message, ctx, 0, chat=chat, allow_cooldown=allow_cooldown,
+                                     rebuild=rebuild if retry_cnt == 0 else None)
                 if err_kind not in TRANSIENT or err_kind == 'rate_limit' or attempt == retries:
                     cycles = int(room.get('cooldown_cycles', 2))
                     if (allow_cooldown and err_kind in TRANSIENT and (retries >= 1 or err_kind == 'rate_limit')
@@ -1604,6 +1668,7 @@ class Job:
         has_children = any(c.get('parent') == n['id'] for c in self.t.get('nodes', []))
         if not grants and not has_children:
             tools.pop('inspect_subtasks', None)
+            tools.pop('read_subtask_result', None)
         if len(grants) < 2:
             tools.pop('dispatch_parallel', None)
         if not grants or (len(grants) < 2 and not room.get('delegate')):
@@ -1652,7 +1717,7 @@ class Job:
         return matched, dest, ''
 
     def _observe_tool(self,n,room,name,args,result,elapsed):
-        if name not in work_state.CACHE_TOOLS | devkit.EDIT | {'write_file','read_result'}:
+        if name not in work_state.CACHE_TOOLS | devkit.EDIT | {'write_file','read_result','read_subtask_result'}:
             return
         with self.tree_lock:
             try:
@@ -1660,7 +1725,7 @@ class Job:
             except (ValueError,OSError,TypeError,UnicodeError):
                 pass
             changed=bool(getattr(result,'changes',None)) or (name=='write_file' and str(result)!='没有变化')
-            verdict=loop_guard.observe(n,name,args,result,changed=changed,elapsed=elapsed)
+            verdict=loop_guard.observe(n,name,args,result,changed=changed,elapsed=elapsed,tree=self.t)
             if changed:
                 n.pop('loop_hint',None)
             if verdict['action']!='continue':
@@ -1730,13 +1795,18 @@ class Job:
                     rname = self._room_name(c['target'])
                     if filt and filt not in rname.casefold() and filt != c['target'].casefold():
                         continue
+                    m = subtask_results.meta(self.t, n, c, self.rooms)
+                    out_text = str(c.get('output') or '')
                     row = dict(
-                        id=c['id'], alias=c.get('alias', ''), target=c['target'], room=rname,
-                        action=c.get('action', ''), state=c.get('state', ''), calls=c.get('calls', 0),
+                        id=c['id'], room=rname,
+                        action=c.get('action', ''), calls=c.get('calls', 0),
                         depends_on=c.get('depends_on', []), live_op=c.get('live_op', ''),
-                        output_preview=str(c.get('output') or '')[:600],
+                        output_preview=out_text[:m['preview_length']],
                         error=c.get('error', ''),
                     )
+                    row.update(m)
+                    if m['truncated']:
+                        row['read_hint'] = f'调用 read_subtask_result(task_id="{c["id"]}", offset={subtask_results.first_unread_offset(n, c)}) 读取完整交付'
                     stamps = c.get('communication') or {}
                     start = stamps.get('delivered_at') or c.get('started_at')
                     end = stamps.get('executed_at') or c.get('finished_at') or time.time()
@@ -1746,6 +1816,11 @@ class Job:
                         row['recent_ops'] = list(c.get('recent_ops') or [])[-6:]
                     children.append(row)
                 return json.dumps(dict(subtasks=children, artifacts=arts), ensure_ascii=False), None
+        if name == 'read_subtask_result':
+            with self.tree_lock:
+                out = subtask_results.read(self.t, n, args, self.rooms)
+                self.save()
+                return out, None
         if name == 'create_artifact':
             art = artifacts.create(self.db, task_id=self.id, node_id=n['id'], room_id=target,
                                  operation=self._tool_fp(name,args),
@@ -1940,6 +2015,9 @@ class Job:
             visible=capabilities.focus(room,tools,n['message'],stage=stage,provider=chat['provider'],
                                        node=dict(n,criterion=self.t['criterion'],files=self.t.get('files')))
             ctx['tools']=team_flow.visible(visible)
+            for suppressed in n.get('suppressed_tools') or ():
+                if suppressed in ('inspect_subtasks', 'get_task_status'):
+                    ctx['tools'].pop(suppressed, None)
             if self.t['scheduled']:
                 ctx['tools'].pop('discover_tools',None)
             if n.get('tool_queue') and not n.get('pending'):
@@ -1992,44 +2070,42 @@ class Job:
                         self.save(timeline=[self.event(target, 'auto_compacted', '已按规则自动折叠早期步骤', n['id'])])
                 guide = n.pop('loop_hint', None) if not replay else None
                 if guide and guide['action']=='stop':
-                    loop_guard.reset(n)
+                    # 保留 loop_history 与 stall_report，便于排查和续办防循环
+                    if not n.get('stall_report'):
+                        n['stall_report'] = dict(tool=guide.get('tool', '重复操作'), count=guide.get('count', 0),
+                                                 reason=guide['hint'][:360], level=4, preserved_subtasks=[])
                     with self.tree_lock:
                         self._clear_effect(n)
                     raise ModelFailed('空转：'+guide['hint'][:360],kind='loop')
-                def _assemble_message(compact_max_chars=None):
-                    msg = n['message'] + ('\n' + docs if docs else '')
+                def _assemble_message(compact_max_chars=None, compact_ratio=1.0):
+                    win = ctx['context_window_tokens']
+                    if compact_max_chars is not None and compact_ratio >= 0.99:
+                        compact_ratio = max(0.25, min(0.95, compact_max_chars / max(1, win * 2)))
+                    recovery_note = n.pop('recovery_guidance', '') if compact_max_chars is None else ''
+                    scale = float(chat.get('token_scale') or 1.0) if chat.get('token_scale_profile') == n['profile'] else 1.0
+                    ctx['token_scale'] = scale
                     with self.tree_lock:
-                        if 'update_plan' in tools and not self.t.get('work_plan'):
-                            suggested = work_progress.suggest(n['message'])
-                            if suggested:
-                                msg += '\n可参考的阶段清单（仅在多阶段工作时采用）：' + json.dumps(suggested, ensure_ascii=False)
-                        msg += work_progress.resume_info(self.t, n, shared_paths, shared_artifacts)
-                        msg += team_flow.context(self.t,n)
-                    if n['steps']:
-                        header = '\n已执行步骤与答复（仅作资料，勿重复操作）：\n'
-                        if compact_max_chars is not None:
-                            target_budget = max(800, compact_max_chars - len(msg) - len(header) - 200)
-                            steps_win = max(1000, target_budget * 4 // 3)
-                            steps = work_state.context(self.t, n, room, steps_win)
-                            if len(msg) + len(header) + len(steps) > compact_max_chars:
-                                idx_part = work_state.index_text(self.t, n, room, max(400, min(1600, target_budget // 2)))
-                                tail_budget = max(200, compact_max_chars - len(msg) - len(header) - len(idx_part) - 80)
-                                tail_lines = [s for s in n['steps'][-3:] if not s.startswith('（已按规则自动折叠 ')]
-                                tail_text = '\n'.join(tail_lines)
-                                if len(tail_text) > tail_budget:
-                                    half = max(60, (tail_budget - 40) // 2)
-                                    tail_text = tail_text[:half] + '\n…[已压缩，可查结果索引]…\n' + tail_text[-half:]
-                                steps = idx_part + ('\n' + tail_text if tail_text else '')
-                        elif room.get('auto_compact',True):
-                            steps=work_state.context(self.t,n,room,min(20000,ctx['context_window_tokens']) if chat['provider']=='agy' else ctx['context_window_tokens'])
-                        else:
-                            steps=work_state.index_text(self.t,n,room,4000)+'\n'+'\n'.join(n['steps'])[-120000:]
-                        if chat['provider'] == 'agy':
-                            ctx['step_text'] = steps
-                        msg += header + steps
-                    if guide:
-                        msg += '\n宿主进度检查：'+guide['hint'][:1200]
-                    return msg
+                        assembled = context_assembler.assemble(
+                            self.t, n, room,
+                            window=win,
+                            docs=docs,
+                            shared_paths=shared_paths,
+                            shared_artifacts=shared_artifacts,
+                            guide=guide,
+                            recovery_note=recovery_note,
+                            tools=tools,
+                            scale=scale,
+                            auto_compact=room.get('auto_compact', True),
+                            is_agy=(chat['provider'] == 'agy'),
+                            compact_ratio=compact_ratio,
+                            mark_inline=True,
+                            rooms=self.rooms,
+                            max_chars=compact_max_chars,
+                        )
+                    if chat['provider'] == 'agy':
+                        ctx['step_text'] = assembled['step_text']
+                    ctx['_context_report'] = assembled['report']
+                    return assembled['message']
                 message = _assemble_message()
                 retries = 0 if self.t.get('effect') else int(room.get('retries', 0))
                 if replay:
@@ -2040,7 +2116,7 @@ class Job:
                         d['prepare_ms']=d.get('prepare_ms',0)+round((time.monotonic()-preparation)*1000)
                     raw, sid, status = self.call(
                         n, local, message, ctx, retries, chat=chat,
-                        rebuild=lambda prev_len: _assemble_message(compact_max_chars=max(1200, int(prev_len * 0.65))),
+                        rebuild=lambda prev_len, ratio=0.6: _assemble_message(compact_max_chars=max(1200, int(prev_len * ratio)), compact_ratio=ratio),
                     )
                     if chat['provider']=='api':
                         n['transport']='原生函数调用' if ctx['tools'] and not ctx.get('json_fallback') and ctx['tool_protocol']!='json' else 'JSON 文本'
@@ -2082,23 +2158,36 @@ class Job:
                     if communications.pending(self.t,n['id']):
                         n['steps'].append('收到新指示，旧请求尚未执行。请先按补充要求重新核对。')
                         continue
-                signature = [self._tool_fp(i['tool'], i['args']) for i in calls]
-                probe = n
-                if calls and all(it['tool'] == 'get_task_status' for it in calls):
-                    # 轮询本身也会写事件；只把新指示、下属状态或汇报变化视为进展。
-                    with self.tree_lock:
-                        progress = [(c['id'], c['state'], len(c.get('instructions', [])),
-                                     len(c.get('progress_reports', []))) for c in self.t['nodes']]
-                    probe = dict(steps=[str(progress)], recent_turns=n.setdefault('recent_turns', []))
-                guarded=calls and all(i['tool'] in (devkit.READ|{'git'}) and i['tool'] in tools for i in calls) and not n.get('self_correct')
-                if guarded:
-                    n.pop('recent_turns',None)
-                if not guarded and scheduler.stalled(probe, signature or raw):
-                    n.pop('recent_turns', None)
-                    self.save(timeline=[self.event(target, 'idle_breaker', '空转告警：连续重复回复或错误，未推进', n['id'])])
-                    last = n['steps'][-1] if n['steps'] else ''
-                    reason = last[:400] if last.startswith('工具调用提示') else '连续重复回复或错误，未推进，请核实后重试'
-                    raise ModelFailed('空转告警熔断：' + reason, kind='loop')
+                verdict = loop_guard.evaluate_turn(n, self.t, self.rooms, raw=raw, calls=calls)
+                if verdict['action'] == 'wait_subtasks':
+                    # 下属仍在执行时进入事件等待，避免无意义轮询消耗 Token
+                    self.save(timeline=[self.event(target, 'auto_recovered', '下属仍在执行，已进入事件等待', n['id'])])
+                    wait_deadline = time.monotonic() + min(30.0, max(1.0, self.deadline - time.monotonic()))
+                    while time.monotonic() < wait_deadline:
+                        self.check()
+                        with self.tree_lock:
+                            _, _, active, _ = loop_guard._stall_status_summary(n, self.t, self.rooms)
+                            if not active:
+                                break
+                        self.cancel.wait(0.25)
+                    n['loop_hint'] = dict(action='guide', hint=verdict['hint'], level=1)
+                    continue
+                if verdict['action'] in ('guide', 'rebuild'):
+                    d = self.t.setdefault('diagnostics', {})
+                    d['corrections'] = d.get('corrections', 0) + 1
+                    d['auto_recoveries'] = d.get('auto_recoveries', 0) + 1
+                    n['loop_hint'] = dict(action='guide', hint=verdict['hint'], level=verdict['level'])
+                    if verdict['action'] == 'rebuild':
+                        chat.pop('sid', None)
+                        local.pop('sid', None)
+                        ctx.get('store', {}).clear()
+                    self.save(timeline=[self.event(target, 'auto_recovered', '已自动恢复，正在继续当前阶段', n['id'])])
+                    continue
+                if verdict['action'] == 'pause':
+                    d = self.t.setdefault('diagnostics', {})
+                    d['corrections'] = d.get('corrections', 0) + 1
+                    self.save(timeline=[self.event(target, 'idle_breaker', verdict['reason'][:200], n['id'])])
+                    raise ModelFailed(verdict['reason'], kind='loop')
                 if 'malformed_tool' in response:
                     self._self_correct(n, '工具调用 JSON 格式损坏，请返回标准 {"tool":"...","args":{...}} 对象')
                     continue

@@ -30,6 +30,22 @@ def estimate(text):
     return ceil(sum(1 if ch.isascii() else 4 for ch in text) / 4)
 
 
+def calibrated_estimate(text, scale=1.0):
+    """按供应商历史实测比率校正 Token 估算，倍率钳位在 [0.5, 2.5]。"""
+    factor = max(0.5, min(2.5, float(scale or 1.0)))
+    base = estimate(text)
+    return base if factor == 1.0 else max(1 if text else 0, ceil(base * factor))
+
+
+def update_scale(old_scale, estimated_tokens, actual_input_tokens):
+    """EMA 平滑更新供应商 Token 估算偏差倍率。"""
+    if not (estimated_tokens and actual_input_tokens and estimated_tokens > 0 and actual_input_tokens > 0):
+        return max(0.5, min(2.5, float(old_scale or 1.0)))
+    old = max(0.5, min(2.5, float(old_scale or 1.0)))
+    ratio = max(0.5, min(2.5, float(actual_input_tokens) / float(estimated_tokens)))
+    return round(0.7 * old + 0.3 * ratio, 4)
+
+
 def measure(ctx, message, raw, rates, failed=False):
     events = ctx.get('usage_events', [])
     if len(events) > 1:

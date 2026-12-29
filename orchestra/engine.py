@@ -70,28 +70,71 @@ def _prompt(chat, message, ctx, sid, native_dir, tools):
 
     # 预留四分之一窗口给回复、原生工具声明和封装；任务总消费上限不是上下文窗口。
     window = ctx.get('context_window_tokens') or ctx.get('profile', {}).get('context_window_tokens') or 32000
-    left = window * 3 // 4 - metering.estimate(prefix + current)
+    scale = max(0.5, min(2.5, float(ctx.get('token_scale') or 1.0)))
+    est = (lambda t: metering.estimate(t)) if scale == 1.0 else (lambda t: metering.calibrated_estimate(t, scale))
+    cap = window * 3 // 4
+    left = cap - est(prefix + current)
     if notes and notes == chat.get('memory') and not sid:
         stats['dedup_chars'] += len(notes)
-    elif notes and (cost := metering.estimate(notes)) <= left:
+    elif notes and (cost := est(notes)) <= left:
         prefix += notes
         left -= cost
-    else:
-        stats['trimmed_chars'] += len(notes)
+    elif notes:
+        # Bug 13 修复：背景备注超出剩余空间时按行逐段保留，而非整体舍弃。
+        kept_notes = []
+        note_trimmed = 0
+        for line in notes.splitlines():
+            if not line.strip():
+                continue
+            line_cost = est(line + '\n')
+            if line_cost <= left:
+                kept_notes.append(line)
+                left -= line_cost
+            else:
+                note_trimmed += len(line) + 1
+        if kept_notes:
+            prefix += '\n'.join(kept_notes)
+        stats['trimmed_chars'] += max(note_trimmed, len(notes) - len('\n'.join(kept_notes)))
     label = '\n以下是过往对话，仅作背景：\n['
-    left -= metering.estimate(label + ']')
+    left -= est(label + ']')
     keep, seen = [], set()
     for entry in reversed(history):
         if entry in seen:
             stats['dedup_chars'] += len(entry)
             continue
         seen.add(entry)
-        if left <= 0 or len(entry) > left * 4 or (cost := metering.estimate(entry + ',')) > left:
+        if left <= 0 or len(entry) > left * 4 or (cost := est(entry + ',')) > left:
             stats['trimmed_chars'] += len(entry)
             continue
         left -= cost
         keep.append(entry)
     background = label + ','.join(reversed(keep)) + ']' if keep else ''
+    # Bug 14 修复：真实大窗口下对固定前缀与当前消息做统一最终预算兜底检查，绝不静默超限。
+    if window >= 512 and est(prefix + background + current) > cap:
+        if background:
+            stats['trimmed_chars'] += len(background)
+            background = ''
+        if est(prefix + current) > cap and len(current) > 800:
+            # 保留首部要求/通知与尾部最新提示，按真实字符密度节选以确保不超 cap。
+            budget_tok = max(120, cap - est(prefix) - 32)
+            cur_tok = max(1, est(current))
+            max_chars = max(240, int(len(current) * budget_tok / cur_tok))
+            while max_chars > 240:
+                head = current[:max_chars * 2 // 3]
+                tail = current[-(max_chars // 3):]
+                dropped = len(current) - len(head) - len(tail)
+                cand = head + f'\n…[已按窗口预算安全节选 {dropped} 字符]…\n' + tail
+                if est(prefix + cand) <= cap:
+                    current = cand
+                    stats['trimmed_chars'] += dropped
+                    break
+                max_chars = int(max_chars * 0.8)
+            else:
+                head = current[:160]
+                tail = current[-80:]
+                dropped = len(current) - len(head) - len(tail)
+                current = head + f'\n…[已按窗口预算安全节选 {dropped} 字符]…\n' + tail
+                stats['trimmed_chars'] += dropped
     return prefix, background, current
 
 

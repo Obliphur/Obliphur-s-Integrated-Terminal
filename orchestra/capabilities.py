@@ -129,7 +129,7 @@ def discover(node, tools, args):
 
 
 _READ = devkit.READ | {_DISCOVERY, 'list_files', 'list_artifacts', 'read_artifact', 'read_handoff',
-                       'list_connections', 'get_task_status', 'inspect_subtasks', 'read_whiteboard',
+                       'list_connections', 'get_task_status', 'inspect_subtasks', 'read_subtask_result', 'read_whiteboard',
                        'courses', 'progress', 'list_schedules'}
 _GIT_READ = {'status', 'diff', 'staged', 'branch', 'log', 'upstream'}
 

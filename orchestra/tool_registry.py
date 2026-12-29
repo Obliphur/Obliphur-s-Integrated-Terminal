@@ -23,6 +23,7 @@ DESCRIPTIONS = {
     "write_whiteboard":"记录本任务跨员工共享的阶段结论或约束变化", "read_whiteboard":"查询本任务共享白板",
     "list_connections":"查询允许通信的员工", "get_task_status":"查询任务进展事件流",
     "inspect_subtasks":"主动检查下属与子任务的最新状态、耗时、工具操作与交付预览",
+    "read_subtask_result":"按子任务编号分页读取直属或后代下属的完整交付正文",
     "send_message":"向已连接员工发送单向消息或指示；对方回复会返回给你继续决策（不会直接结束整个任务）",
     "request_task":"向已连接的员工正式委托子任务并取得成果返回给你",
     "handoff_file":"向允许普通通信的员工交接工作区文件只读快照",
@@ -73,6 +74,9 @@ _PARAM_SPECS = {
     ("create_artifact", "kind"): dict(type="string", enum=["text", "code", "design", "report", "file_manifest", "other"], description="成果类型"),
     ("inspect_subtasks", "target"): dict(type="string", description="可选，按员工名称或编号过滤"),
     ("inspect_subtasks", "include_steps"): dict(type="boolean", description="是否附带下属近期工具足迹"),
+    ("read_subtask_result", "task_id"): dict(type="string", description="子任务编号、alias 或 result_id"),
+    ("read_subtask_result", "offset"): dict(type="integer", minimum=0, description="字符偏移，从 0 开始"),
+    ("read_subtask_result", "limit"): dict(type="integer", minimum=1, maximum=24000, description="单页读取字符数，默认 6000"),
     ("dispatch_parallel", "items"): dict(
         type="array", minItems=2, maxItems=6,
         description="2 至 6 个独立子任务；示例：[{\"target\":\"员工名\",\"message\":\"完整指令\"}]",

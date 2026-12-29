@@ -21,15 +21,38 @@ def _add(row, **counts):
 
 
 def finish(tree, ctx, started, message, raw, failed=False):
-    """各耗时均为累计毫秒；首字平均值的分母是 first_count 而不是 calls。"""
+    """各耗时均为累计毫秒；首字平均值的分母是 first_count 而不是 calls。
+    合并步骤层去重/裁剪统计并保留最近 24 轮纯数值上下文摘要（严禁写入任何正文）。"""
     end = time.monotonic()
     row = tree.setdefault('diagnostics', {})
     stats = ctx.get('_prompt_stats', {})
+    crep = ctx.get('_context_report') or {}
+    step_dedup = int(crep.get('step_dedup_chars') or 0)
+    step_trimmed = int(crep.get('step_trimmed_chars') or 0)
     _add(row, calls=1, failures=int(failed), model_ms=round((end - started) * 1000),
          prompt_chars=len(ctx.get('meter_prompt', message)), output_chars=len(raw or ''),
          session_reuses=int(not failed and stats.get('resume', False)),
          cache_requests=int(stats.get('cache_request', False)),
-         dedup_chars=stats.get('dedup_chars', 0), trimmed_chars=stats.get('trimmed_chars', 0))
+         dedup_chars=stats.get('dedup_chars', 0) + step_dedup,
+         trimmed_chars=stats.get('trimmed_chars', 0) + step_trimmed,
+         step_dedup_chars=step_dedup,
+         step_trimmed_chars=step_trimmed)
+    if crep:
+        layers = crep.get('layers_tokens') or {}
+        turns = row.setdefault('turns', [])
+        turns.append(dict(
+            turn=row['calls'],
+            window=int(crep.get('window') or 0),
+            token_scale=float(crep.get('token_scale') or 1.0),
+            layers_tokens={k: int(v or 0) for k, v in layers.items()},
+            step_dedup_chars=step_dedup,
+            step_trimmed_chars=step_trimmed,
+            repeated_ops=int(crep.get('repeated_ops') or 0),
+            folded_steps=int(crep.get('folded_steps') or 0),
+            subtasks_inline=int(crep.get('subtasks_inline') or 0),
+            subtasks_summary=int(crep.get('subtasks_summary') or 0),
+        ))
+        del turns[:-24]
     stamp = ctx.get('_first_at')
     if stamp is not None and started <= stamp <= end:
         _add(row, first_count=1, first_ms=round((stamp - started) * 1000))
