@@ -224,7 +224,7 @@ def compute_room_states(tree, rooms_by_id=None):
 
 
 def brief(state):
-    fields = 'id rev target source active status task title created done finished error question approval uncertain batch_targets schedule_warnings'
+    fields = 'id rev target source active status task title created done finished error question approval uncertain needs_renew batch_targets schedule_warnings'
     row={k: state.get(k) for k in fields.split()}
     if row['approval']:
         row['approval']={'id':row['approval']['id'],'title':row['approval']['title']}
@@ -267,6 +267,7 @@ def public(tree, rooms_by_id=None):
                 room_states=room_states, active_edges=active_edges,
                 preview='', required_rooms=list(tree.get('required_rooms') or []),
                 batch_targets=tree.get('batch_targets', []), receipts=communications.receipts(tree),
+                needs_renew=tree['seconds']<=0 or bool(tree['limit'] and tree['calls']>=tree['limit']),
                 uncertain=bool(tree.get('effect')), backup=bool(n.get('backup')), result=first['output'][:4000],
                 org_version=tree.get('org_version', 0),
                 branch_of=tree.get('branch_of',''), branch_label=tree.get('branch_label',''))

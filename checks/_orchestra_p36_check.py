@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import tempstore
-from orchestra import files_flow, verifier, workspace
+from orchestra import acceptance, files_flow, verifier, workspace
 from orchestra.runtime import Job
 
 
@@ -85,6 +85,60 @@ def evidence():
     print('P36 自检时序、缓存、程序识别、文件目标、审核版本与负面证据 OK')
 
 
+def explicit_fix():
+    msg = '请直接修复 app.py 的空值错误并运行 pytest'
+    assert verifier.extract_requirements(msg)['required_ops'] == ['write_file', 'run_test']
+    root = dict(id='r', message=msg)
+    old = dict(nodes=[root], requirements=dict(required_ops=[]))
+    report = verifier.verify_completion(old, root, '未执行', verifier.build_ledger(old), dict(rooms=[]))
+    assert not report['ok'] and not old['requirements']['required_ops']
+    write = step('write_file', '已写入 app.py', path='app.py', content='x = x or 0')
+    test = step('run_program', '退出码 0', program='python', arguments=['-m', 'pytest'])
+    other = step('write_file', '已写入 other.py', path='other.py', content='x = 0')
+    wrong = step('run_program', '退出码 0', program='npm', arguments=['test'])
+    for steps in ([], [write], [test], [other, test], [write, wrong], [test, write]):
+        report = verify(msg, '未执行', steps)
+        assert not report['ok'] and not report['evidence_failed'], report
+    assert verify(msg, '已修正空值处理', [write, test])['ok']
+    assert verify('修复 `app.py`，不要运行 pytest', '已处理', [write])['ok']
+    for text in ('不要修复 app.py，也不要运行 pytest', '仅解释如何修复 app.py 并运行 pytest',
+                 '不修复 app.py，不跑 pytest', '只说明如何执行 python -m pytest'):
+        req = verifier.extract_requirements(text)
+        assert not req['required_ops'], req
+        assert verify(text, '这是说明')['ok']
+    for cmd in ('执行 `python -m pytest -q`', '运行 py.test', '跑一下 npm test', 'run pytest'):
+        assert verifier.extract_requirements(cmd)['required_ops'] == ['run_test'], cmd
+    assert not verifier.extract_requirements('介绍 pytest；运行 pytest_helper')['required_ops']
+    print('P36 明确修复目标和测试命令、缺失操作、否定及解释保护 OK')
+
+
+def compact_tests():
+    from orchestra.runtime import _compact_steps
+    args = dict(arguments=['-m', 'pytest', 'tests/' + 'x' * 400 + '.py'], program='python', folder='D1')
+    brief = acceptance.test_receipt('run_program', args)
+    assert set(brief) == {'_test_receipt'} and len(str(brief)) < 120
+    assert acceptance.test_receipt('run_program', brief) == brief
+    assert not acceptance.test_receipt('run_program', dict(program='echo', arguments=['pytest']))
+    def run(code, **changes):
+        return step('run_program', '退出码 ' + str(code), **dict(args, **changes))
+    def compact(s):
+        folded, changed = _compact_steps([s] + ['后续'] * 7, threshold=0)
+        assert changed and len(folded[1]) < 300
+        return folded[1]
+    fail, success = compact(run(1)), compact(run(0))
+    assert verify('运行 pytest', '通过', [success])['ok']
+    assert verify('运行 pytest', '通过', [fail, run(0, cwd='')])['ok']
+    assert verify('运行 pytest', '通过', [run(1), compact(success)])['ok']
+    for other in (run(0, arguments=args['arguments'] + ['-x']), run(0, cwd='src'), run(0, folder='D2'), run(0, folder='')):
+        report = verify('运行 pytest', '通过', [fail, compact(other)])
+        assert not report['ok'] and report['evidence_failed'], report
+    named = compact(step('run_test', '退出码 1', name='alpha', folder='D1'))
+    assert verify('运行测试', '通过', [named, step('run_test', '退出码 0', name='alpha')])['ok']
+    old = '[已折叠] run_program({"program":"pytest"}) → 退出码 1'
+    assert verify('运行 pytest', '通过', [old, step('run_program', '退出码 0', program='pytest', arguments=[])])['ok']
+    print('P36 长测试参数反复折叠、同项复测与旧记录兼容 OK')
+
+
 def versions():
     folder = Path(tempstore.mkdtemp('misc', prefix='p36-'))
     path = folder / 'doc.md'
@@ -159,6 +213,8 @@ def routing():
 if __name__ == '__main__':
     content()
     evidence()
+    explicit_fix()
+    compact_tests()
     versions()
     repair()
     routing()

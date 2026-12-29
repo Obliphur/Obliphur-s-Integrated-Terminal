@@ -120,7 +120,9 @@ def stalled(n, raw):
     if len(recent) < 3:
         return False
     previous = recent[:-1]
-    repeated = all(r == reply or SequenceMatcher(None, r, reply).ratio() >= .94 for r, _ in previous)
-    error = step.startswith('工具调用提示') or '"error":' in step
+    # 工具签名是指纹列表，不能做文本相似度比较。新参数或正常答复应先获得一次执行机会。
+    tool = isinstance(raw, list)
+    repeated = all(r == reply or (not tool and SequenceMatcher(None, r, reply).ratio() >= .94) for r, _ in previous)
+    error = not tool and step.startswith('工具调用提示') and not any(r.startswith('[') for r,_ in previous)
     return ((repeated and previous[-1][1] == progress) or
             (error and all(p == progress for _, p in previous)))

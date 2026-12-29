@@ -99,6 +99,7 @@ path.hit{stroke:transparent;stroke-width:18;fill:none;cursor:pointer;pointer-eve
 .panel{position:fixed;z-index:3;display:flex;flex-direction:column;top:15%;left:calc(50% - min(265px,46vw));width:min(530px,92vw);height:min(610px,77dvh);border-radius:20px;box-shadow:0 20px 80px color-mix(in srgb,var(--theme-deep) 18%,transparent);overflow:hidden}
 .handle{padding:12px 20px;cursor:move;touch-action:none;background:var(--theme-deep);color:white;user-select:none}
 h2{font-size:18px;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#approval h2{white-space:normal;overflow-wrap:anywhere;overflow:visible}
 .handle button,[data-close]{font-size:22px;padding:0 7px}
 .targets{padding:13px 18px;border-bottom:1px solid var(--theme-line);align-items:baseline;max-height:27%;overflow:auto}
 .targets b{flex:none;font-weight:500;color:var(--theme-muted)}

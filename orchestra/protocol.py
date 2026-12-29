@@ -56,7 +56,7 @@ def prompt(ctx):
     elif any(k in tools for k in ("send_message", "request_task", "request_review")):
         dispatch = "\n调用 send_message / request_task / request_review 后，接收方回复会回到你的步骤中供你继续推进或汇总，不会自动替你结单。"
     return (RULES[ctx["policy"]] + dispatch +
-            '\n只返回一个 JSON 对象（或多只读/发送批量调用 {"tools":[...]}）。无话可说用 {"silent":true}，成果用 {"result":"内容"}，'
+            '\n只返回一个 JSON 对象。可用 {"tools":[...]} 合并至多 6 项只读查询或独立派发。命令、写入、计划更新分别单独调用，先看回执再继续。无话可说用 {"silent":true}，成果用 {"result":"内容"}，'
             '请求确认用 {"confirm":"问题和选项"}，直接回答用 {"reply":"内容"}。'
             '\n调用工具格式：{"tool":"工具名","args":{...}}。未实际调用成功工具前，严禁声称已完成写文件、跑测试、创建成果或多人派发。可用工具和参数：' +
             json.dumps(tools, ensure_ascii=False) + _examples(tools) +
@@ -91,6 +91,8 @@ def parse(raw, policy, message, demo=False):
                 if policy == "always":
                     raise ValueError("当前要求回复，客户端却返回静默")
                 return {"silent": True}
+            if 'tools' in data and (not isinstance(data['tools'], list) or not data['tools']):
+                return {'malformed_tool': stripped[:400]}
             if isinstance(data.get("tools"), list) and data["tools"]:
                 items = [t for t in data["tools"] if isinstance(t, dict) and isinstance(t.get("tool"), str) and isinstance(t.get("args"), dict)]
                 if len(items) == len(data["tools"]):

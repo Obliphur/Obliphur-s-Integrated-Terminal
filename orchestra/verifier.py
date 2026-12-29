@@ -8,9 +8,9 @@ MAX_VERIFY_REPAIRS = 2
 
 _CN_NUM = {**dict(two=2, three=3, four=4, five=5, six=6), "两": 2, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6}
 _OP_PATTERNS = (
-    ("write_file", re.compile(r"(?:写入文件|保存(?:到|为)文件|写入工作区|修改文件|生成文件|新建文件|创建文件|写文件|(?:写入|保存(?:到|为)?|新建|创建|生成|修改)\s*[「“`\"']?[\w./\\-]+\.[a-zA-Z0-9_]+|write_file|\b(?:write|save) (?:a |the )?file\b)", re.I)),
+    ("write_file", re.compile(r"(?:写入文件|保存(?:到|为)文件|写入工作区|修改文件|生成文件|新建文件|创建文件|写文件|write_file|\b(?:write|save) (?:a |the )?file\b)|" + acceptance.WRITE_PATH.pattern, re.I)),
     ("create_artifact", re.compile(r"(?:创建(?:独立)?成果|生成\s*Artifact|create_artifact)", re.I)),
-    ("run_test", re.compile(r"(?:(?:运行|执行|跑(?:一下|通)?|必须通过|必须|并)(?:单元测试|测试|自检)|run_test|\brun (?:the )?tests?\b)", re.I)),
+    ("run_test", re.compile(r"(?:(?:运行|执行|跑(?:一下|通)?|必须通过|必须|并)[ \t]*(?:单元测试|测试|自检)|run_test|\brun (?:the )?tests?\b)|" + acceptance.TEST_COMMAND.pattern, re.I)),
     ("review_artifact", re.compile(r"(?:提交(?:审核|审查)|review_artifact|request_review)")),
 )
 _CLAIM_PATTERNS = (
@@ -35,8 +35,8 @@ def _extract_named_targets(text, connected_names):
 
 
 _NON_ACTION = re.compile(
-    r"(?:不要|禁止|不得|不准|无需|不必|不允许|不可|避免|只读|仅分析|只分析|介绍|解释|举例|"
-    r"如何|怎么|不需要|不用|不(?=运行|写入|保存|跑测试|修改|委托|独立|执行|做独立)|\b(?:do not|don't|never|without|explain|describe|how to)\b)", re.I)
+    r"(?:不要|请勿|禁止|不得|不准|无需|不必|不允许|不可|避免|只读|仅分析|只分析|介绍|解释|举例|"
+    r"如何|怎么|仅说明|只说明|不需要|不用|不(?=运行|写入|保存|跑|修改|修复|修正|委托|独立|执行|做独立)|\b(?:do not|don't|never|without|explain|describe|how to)\b)", re.I)
 
 
 def _action_text(text):
@@ -282,6 +282,11 @@ def verify_completion(tree, root_node, candidate_output, ledger, graph, *, llm_c
     criterion = str(tree.get('criterion') or '')
     reqs = tree.get('requirements') or extract_requirements(message, criterion)
     text, _ = _action_text(_instructions(message) + '\n' + criterion)
+    # 旧快照可能缓存了遗漏文件或命令的规则结果；合并硬约束，不覆盖指定员工或模型补充项。
+    if tree.get('requirements'):
+        ops = list(reqs.get('required_ops') or ())
+        ops.extend(op for op, pat in _OP_PATTERNS if op not in ops and pat.search(text))
+        reqs = dict(reqs, required_ops=ops)
     report, independent = acceptance.classify(text, reqs, tree, ledger)
     gaps = []
     missing_items = []

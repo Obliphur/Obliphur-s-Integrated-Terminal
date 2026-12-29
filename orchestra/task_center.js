@@ -6,7 +6,7 @@ const TaskCenter = (() => {
  // 运行中 status 可能是逐步工具日志；只在详情中展开，不改写待处理或终态。
  function status(j){
   if(j.schedule_warnings?.length)return j.status+' · 排程异常';
-  if(!j.done&&!j.finished&&!j.approval&&!j.question&&!j.error&&j.status!=='排队中')return '执行中';
+  if(!j.done&&!j.finished&&!j.approval&&!j.question&&!j.error&&!['排队中','已暂停'].includes(j.status))return '执行中';
   return j.status
  }
  async function clearContext(canvas,confirmAction){
@@ -38,8 +38,12 @@ const TaskCenter = (() => {
   }
   host.after(section)
  }
- function controls(host, rows, before, refresh, confirmAction, canvas, rooms){
+ function controls(host, rows, before, refresh, confirmAction, canvas, rooms, paused=false){
   const bar=el('div','','bar');
+  if(paused)bar.append(button('恢复全部画布任务',async()=>{
+   if(!await confirmAction('恢复全部画布的任务和后台调度？'))return;
+   await api('pause',{value:false});await refresh()
+  },'primary'));
   bar.append(button('清空全员上下文',()=>clearContext(canvas,confirmAction)));
   const run=async(op,msg,data)=>{
    if(!await confirmAction(msg))return;

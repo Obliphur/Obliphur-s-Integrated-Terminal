@@ -62,21 +62,56 @@ def classify(text, reqs, tree, ledger):
 
 _CACHED = '（幂等防重命中，已跳过重复执行）'
 _TEST_SCRIPT = re.compile(r'(?:^|[/\\])(?:\w+_check|test_\w+|\w+_test)\.py$', re.I)
+_RUNNERS = 'npm|pnpm|yarn|cargo|go|dotnet'
+TEST_COMMAND = re.compile(
+    r'''(?:运行|执行|跑(?:一下|通)?|\brun\b)[ \t]*[「“`"']?'''
+    rf'(?:py(?:thon[\d.]*)?(?:\.exe)?[ \t]+-m[ \t]+)?(pytest|py\.test|unittest|(?:{_RUNNERS})[ \t]+test)'
+    r'(?![a-z0-9_-]|\.[a-z0-9_])', re.I)
+_TEST_KEY = re.compile(rf'(?:run_test|pytest|unittest|script|{_RUNNERS}):[0-9a-f]{{64}}')
+
+
+def _runner(program, argv):
+    program = str(program).replace('\\', '/').rsplit('/', 1)[-1].lower().removesuffix('.exe')
+    if not isinstance(argv, list):
+        return ''
+    if program in ('pytest', 'py.test'):
+        return 'pytest'
+    if re.fullmatch(r'py(?:thon[\d.]*)?', program):
+        if argv[:2] in (['-m', 'pytest'], ['-m', 'unittest']):
+            return argv[1]
+        if argv and _TEST_SCRIPT.search(str(argv[0])):
+            return 'script'
+    if re.fullmatch(_RUNNERS, program) and argv[:1] == ['test']:
+        return program
+    return ''
+
+
+def test_receipt(tool, args):
+    """折叠和验收共用同项标识；仅保留测试类别、完整参数摘要及安全的自检名。"""
+    if tool not in ('run_test', 'run_program') or not isinstance(args, dict):
+        return {}
+    key = args.get('_test_receipt')
+    name = args.get('name')
+    brief = {'name': name} if tool == 'run_test' and isinstance(name, str) and re.fullmatch(r'[\w.-]{1,80}', name) else {}
+    if (isinstance(key, str) and _TEST_KEY.fullmatch(key) and (tool == 'run_test') == key.startswith('run_test:')
+            and args.keys() <= ({'_test_receipt', 'name'} if tool == 'run_test' else {'_test_receipt'})):
+        return dict(brief, _test_receipt=key)
+    if tool == 'run_test':
+        kind = 'run_test'
+        identity = [args.get('name'), args.get('folder') or 'D1']
+    else:
+        program, argv = args.get('program'), args.get('arguments', [])
+        kind = _runner(program, argv)
+        if not kind:
+            return {}
+        # 有挂载时由运行时补齐 D1；无挂载的默认目录不能与 D1 混同。
+        identity = [program, argv, args.get('folder') or '', args.get('cwd') or '']
+    digest = hashlib.sha256(json.dumps(identity, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+    return dict(brief, _test_receipt=kind + ':' + digest)
 
 
 def is_test(call):
-    if call['tool'] == 'run_test':
-        return True
-    if call['tool'] != 'run_program':
-        return False
-    args = call.get('args') or {}
-    program = str(args.get('program', '')).replace('\\', '/').rsplit('/', 1)[-1].lower().removesuffix('.exe')
-    argv = args.get('arguments') or []
-    if program in ('pytest', 'py.test'):
-        return True
-    if re.fullmatch(r'py(?:thon[\d.]*)?', program):
-        return argv[:2] in (['-m', 'pytest'], ['-m', 'unittest']) or bool(argv and _TEST_SCRIPT.search(str(argv[0])))
-    return program in ('npm', 'pnpm', 'yarn', 'cargo', 'go', 'dotnet') and argv[:1] == ['test']
+    return bool(test_receipt(call['tool'], call.get('args') or {}))
 
 
 def check_runs(calls):
@@ -91,10 +126,10 @@ def check_runs(calls):
             path = str(args.get('path', ''))
             if not path or re.search(r'\.(?:py|js|ts|kt|java|go|rs|cpp|c|cs|sh|html|css|json)$', path, re.I):
                 writes[node] = i
-        if not is_test(call):
+        receipt = test_receipt(call['tool'], args)
+        if not receipt:
             continue
-        identity = (args.get('name'), args.get('folder') or 'D1') if call['tool'] == 'run_test' else args
-        key = (node, call['tool'], json.dumps(identity, sort_keys=True, ensure_ascii=False))
+        key = (node, call['tool'], receipt['_test_receipt'], receipt.get('name', ''))
         if output.startswith(_CACHED):
             results.setdefault(key, (i, 'cached'))
         elif call.get('ok'):
@@ -155,7 +190,7 @@ def _check_versions(tree, graph, writes):
     return ''
 
 
-_PATH = re.compile(r'(?:写入|保存(?:为|到)?|新建|创建|生成|修改)(?:文件)?\s*[「“`\"\']?([\w./\\-]+\.[a-zA-Z0-9_]+)', re.I)
+WRITE_PATH = re.compile(r'''(?:写入|保存(?:为|到)?|新建|创建|生成|修改|修复|修正|\bfix\b)(?:文件)?[ \t]*[「“`"']?([\w./\\-]+\.[a-zA-Z0-9_]+)''', re.I)
 _LINK = re.compile(r'https?://[^\s)）]+', re.I)
 _ACK = re.compile(r'(?:已(?:经)?|全部)?(?:完成|处理完毕|搞定|翻译完毕|修复完毕|交付|完成翻译|完成调研|完成任务|翻译完成|修复|翻译|整理好)[。！!]*')
 
@@ -191,15 +226,22 @@ def inspect(tree, graph, text, output, ledger, report, required_ops):
     succeeded = set(ledger.get('succeeded_tools', ()))
     failed, stale, passed = check_runs(calls)
     if failed:
-        names = [json.loads(key)[0] for _, tool, key in failed if tool == 'run_test']
-        tests = '、'.join(n for n in names if isinstance(n, str) and re.fullmatch(r'[\w.-]{1,80}', n))
+        tests = '、'.join(name for _, _, _, name in failed if name)
         gaps.append('自检失败，尚无同项成功复测；请仅修复失败项并复测' + ('：' + tests if tests else ''))
         report['evidence_failed'] = True
-        report['failed_nodes'] = list(dict.fromkeys(node for node, _, _ in failed if node))
+        report['failed_nodes'] = list(dict.fromkeys(node for node, *_ in failed if node))
     if stale:
         gaps.append('原自检凭证失效或仅有缓存，请对当前版本重新自检')
     if passed and not failed and not stale:
         kept.append('自检已通过')
+    if 'run_test' in required_ops and 'run_test' in succeeded:
+        # 指定了命令时，其他自检的成功回执不能替代。
+        passed_kinds = {receipt['_test_receipt'].split(':', 1)[0] for c in calls if c.get('ok')
+                        if (receipt := test_receipt(c['tool'], c.get('args') or {}))}
+        for command in TEST_COMMAND.finditer(text):
+            kind = command[1].split()[0].lower().replace('py.test', 'pytest')
+            if kind not in passed_kinds:
+                gaps.append('缺少指定测试命令的成功回执：' + command[0][:100])
     # 成果库优先；离线快照无成果行时只认实际审核回执，不把送审请求当作审核结果。
     reviews = {}
     if not artifacts:
@@ -237,10 +279,9 @@ def inspect(tree, graph, text, output, ledger, report, required_ops):
         gaps.append(issue)
     elif writes:
         kept.append('已有文件写入回执')
-    for target in _PATH.findall(text):
+    for target in WRITE_PATH.findall(text):
         name = target.replace('\\', '/')
-        if writes and all(p for _, _, p in writes) and not any(
-                PurePosixPath(str(p).replace('\\', '/')).match(name) for _, _, p in writes):
+        if writes and not any(p and PurePosixPath(str(p).replace('\\', '/')).match(name) for _, _, p in writes):
             gaps.append('缺少指定文件的写入回执：' + target[:120])
     if relies_on_write and not re.search('清空|空文件|留空|置空', text) and any(
             'content' in (c.get('args') or {}) and not str(c['args']['content']).strip() and '合并' not in c.get('output', '')

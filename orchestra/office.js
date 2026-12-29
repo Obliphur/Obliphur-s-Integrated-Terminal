@@ -755,7 +755,7 @@ async function openToolDialog(actionKey, focus) {
 
   if (actionKey === 'open_tasks') {
     const canvas=appState.canvas;
-    const {jobs:rows,before}=await api('jobs',{view:'summary'});
+    const {jobs:rows,before,paused}=await api('jobs',{view:'summary'});
     if(canvas!==appState.canvas)return;
     const refresh=async()=>{
       if(canvas!==appState.canvas)return;
@@ -784,7 +784,10 @@ async function openToolDialog(actionKey, focus) {
           body.append(el('p',j.question),input,button('答复并继续',()=>act('respond',{message:input.value.trim()}),'primary'))
         }
         if(['失败','已中断','冷却重试中'].includes(j.status)&&!j.uncertain){
-          body.append(button('重试',()=>act('retry'),'primary'))
+          body.append(button('重试',async()=>{
+            if(j.needs_renew&&!await confirmAction('按画布设置延长任务时长或调用上限？'))return;
+            return act('retry',{renew:!!j.needs_renew})
+          },'primary'))
         }
         if(j.status==='预算挂起'){
           const tokens=el('input',''),cost=el('input','');
@@ -796,6 +799,7 @@ async function openToolDialog(actionKey, focus) {
               if(await confirmAction('按新预算继续此任务？'))await act('resume_budget',{budget_tokens:Number(tokens.value),budget_cost:Number(cost.value)})
             },'primary'))
         }
+        if(j.uncertain&&j.done&&!j.finished)body.append(el('div','上次操作可能已执行，请到工作台核实后续办。','planWarn'));
         if(j.error||j.result)body.append(el('pre',j.error||j.result));
         for(const text of j.schedule_warnings||[])body.append(el('div',text,'planWarn'));
         if(!j.finished&&!j.approval)body.append(button('取消任务',async()=>{if(await confirmAction('取消整个任务？'))await act('cancel')},'danger'));
@@ -807,7 +811,7 @@ async function openToolDialog(actionKey, focus) {
       bar.append(button('表现评价',()=>openToolDialog('open_metrics')),
         button('刷新',refresh),button('打开工作台管理',()=>{dlg.close();openWorkflowWindow()},'primary'));
       body.append(bar);
-      TaskCenter.controls(body,rows,before,refresh,confirmAction,canvas,appState.rooms);
+      TaskCenter.controls(body,rows,before,refresh,confirmAction,canvas,appState.rooms,paused);
       if(!rows.length)body.append(el('div','当前画布暂无任务记录','empty-state'));
       ['待处理','运行中','已结束'].forEach((title,i)=>{
         const group=rows.filter(j=>TaskCenter.group(j)===i).sort((a,b)=>b.created-a.created);

@@ -10,7 +10,7 @@ import threading
 import time
 from . import artifacts, areas, board, bridge, memories, org_adjust, protocol, relations, metering, scheduler, tasks, verifier, workspace
 from .board import require
-from . import communications, files_flow, decisions, idle_context, work_progress, delegation, experience
+from . import communications, files_flow, decisions, idle_context, work_progress, delegation, experience, acceptance
 from .engine import turn
 from .stream import preview
 from .recovery import TRANSIENT, REBUILD, classify_error as _classify_error
@@ -54,16 +54,37 @@ def attachments(files):
     return images, "\n".join(parts)
 
 
+def _short_batch(payload, budget):
+    # 先逐项限长再编码，避免截断外层 JSON，丢失整批回执。
+    rows = json.loads(payload)
+    limit = budget // max(1,len(rows))
+    result = []
+    for row in rows:
+        key = 'output' if 'output' in row else 'error'
+        args = {k:str(v)[:256] for k,v in row.get('args',{}).items() if k in ('name','path','folder','id')}
+        result.append({'tool':row['tool'], 'args':args,key:str(row[key])[:limit]})
+    return json.dumps(result, ensure_ascii=False)
+
+
 def _compact_steps(steps, threshold=60000, keep=6):
     """零费用规则折叠早期步骤输出，保留最近 keep 步全文。"""
     if len(steps) <= keep or sum(len(s) for s in steps) <= threshold:
         return steps, False
     folded = []
     for raw in steps[:-keep]:
+        if raw.startswith("（已按规则自动折叠 "):
+            continue
         try:
             arr = json.loads(raw)
             if isinstance(arr, list) and len(arr) == 3:
                 tool_name, args, out = arr
+                if tool_name=='batch_readonly':
+                    folded.append(json.dumps([tool_name,args,_short_batch(out,480)],ensure_ascii=False))
+                    continue
+                receipt = acceptance.test_receipt(tool_name, args)
+                if receipt:
+                    folded.append(json.dumps([tool_name, receipt, str(out)[:240]],ensure_ascii=False))
+                    continue
                 # 长正文排在 path 之前时，截断 JSON 会同时丢掉路径和验收指纹。
                 if tool_name == 'write_file' and isinstance(args, dict):
                     brief = {k:args[k] for k in ('path','folder') if k in args}
@@ -76,7 +97,7 @@ def _compact_steps(steps, threshold=60000, keep=6):
                 out_brief = str(out)[:240]
                 folded.append(f"[已折叠] {tool_name}({arg_brief}) → {out_brief}")
                 continue
-        except ValueError:
+        except (ValueError, TypeError, KeyError, AttributeError):
             pass
         folded.append(raw if str(raw).startswith("[已折叠] ") else "[已折叠] " + str(raw)[:240])
     header = f"（已按规则自动折叠 {len(folded)} 条早期步骤，保留最近 {keep} 步详情）"
@@ -787,9 +808,11 @@ class Job:
             if len(entry) > 80000:
                 # 先缩减数据再序列化，保留操作类型、路径和结果首行等可核验证据。
                 args = {k: str(v)[:1024] for k, v in tool['args'].items() if k in ('path', 'folder', 'name', 'id', 'target')}
+                args = acceptance.test_receipt(tool['tool'], tool['args']) or args
                 if tool['tool']=='write_file':
                     args['_receipt'] = self._tool_fp('write_file',tool['args'])
-                entry = json.dumps([tool['tool'], args, str(output)[:8000]], ensure_ascii=False)
+                short = _short_batch(output, 16000) if tool['tool']=='batch_readonly' else str(output)[:8000]
+                entry = json.dumps([tool['tool'], args, short], ensure_ascii=False)
             n['steps'].append(entry)
             work_progress.record(n, tool['tool'], output)
             experience.observe(n, tool['tool'], output)
@@ -1501,6 +1524,31 @@ class Job:
         result = hub.request(dict(op='schedule', canvas=canvas, target=dest, message=message, minutes=minutes, once=once))
         return json.dumps(result, ensure_ascii=False)
 
+    def _update_plan(self, n, args, target):
+        with self.tree_lock:
+            try:
+                if n.get('planning_only', 0) >= 5:
+                    n.pop('pending', None)
+                    raise ModelFailed('连续调整计划未执行，请核对目标或提供必要资料', kind='loop')
+                before = sum(r['status']=='已完成' for r in self.t.get('work_plan', {}).get('stages', ()))
+                change = work_progress.update(self.t, n, args)
+                done = sum(r['status']=='已完成' for r in self.t['work_plan']['stages'])
+                if done > max(before, n.get('best_done', 0)):
+                    n.update(best_done=done, planning_only=0)
+                else:
+                    n['planning_only'] = n.get('planning_only', 0)+1
+                if n['planning_only'] == 3:
+                    n['steps'].append('停止反复改计划，先落实当前工作；如有阻塞请明确请示。')
+            except (ValueError, TypeError) as exc:
+                self._self_correct(n, str(exc))
+                return False
+            n.pop('pending', None)
+            n.pop('self_correct', None)
+            if change:
+                n['steps'].append(change)
+            self.save(timeline=[self.event(target, 'work_checkpoint', change, n['id'])] if change else [])
+        return True
+
     def execute(self, n, room, chat, policy, images, docs):
         if 'return_result' in n and not communications.pending(self.t, n['id']):
             return {'result': n.pop('return_result')}, '下级已交付'
@@ -1642,15 +1690,38 @@ class Job:
                     continue
                 if 'tools' in response:
                     batch = response['tools']
-                    if (batch and batch[-1].get('tool') == 'write_file'
-                            and any(it.get('tool') == 'read_file' for it in batch[:-1])):
+                    names = [it['tool'] for it in batch]
+                    missing = next((k for k in names if k not in tools), None)
+                    if missing is not None:
+                        self._self_correct(n, f'本批未执行。工具 {missing[:60]} 不可用，请改用本轮列出的工具，单独调用。')
+                        continue
+                    if 'write_file' in names and 'read_file' in names:
                         # 同一回复里的写入参数生成时尚未见到读取结果，禁止借同批读取刷新版本。
                         self._self_correct(n, '本批未执行。请先单独读取文件，核对最新内容后在下一轮提交写入。')
                         continue
-                    if (1 <= len(batch) <= 6 and all(isinstance(it, dict) and it.get('tool') in MULTI_SAFE_TOOLS and it.get('tool') in tools for it in batch)):
+                    # 原生函数调用经常同时返回计划、查询和动作。只拆独立的前缀；
+                    # 不将第二个动作排入后台，防止重启或审批后在过期条件下自动执行。
+                    if len(batch)>6 or (len(batch)>1 and not all(k in MULTI_SAFE_TOOLS for k in names)
+                                       and not all(k in SHARE for k in names)):
+                        limit = next((i for i,k in enumerate(names) if k not in READONLY_TOOLS and k!='update_plan'), len(batch))
+                        take = min(6, limit+1)
+                        if take < len(batch):
+                            if not limit and not all(k=='run_program' for k in names):
+                                self._self_correct(n, f'本批未执行。请只提交第一个操作 {names[0]}，得到回执后再提交下一项。')
+                                continue
+                            if names[take-1]=='run_program':
+                                fp=self._tool_fp('run_program',batch[take-1]['args'])
+                                if n.get('split_program')==fp:
+                                    self._self_correct(n, '本批未执行。上一批的首个程序已请求过，请检查回执，单独提交下一项。')
+                                    continue
+                                n['split_program']=fp
+                            n['steps'].append(f'已拆分请求：仅尝试前 {take} 项，余下 {len(batch)-take} 项未执行。请根据实际回执逐项继续，不要重发整批。')
+                            batch = batch[:take]
+                    if all(it['tool'] in MULTI_SAFE_TOOLS for it in batch):
                         results = []
                         tl_events = []
                         for it in batch:
+                            self.check()
                             tname, targs = it['tool'], it['args']
                             try:
                                 if tname in IDEMPOTENT_TOOLS:
@@ -1691,10 +1762,15 @@ class Job:
                                  for it in batch]
                         response = {'tool': 'dispatch_parallel', 'args': {'items': items}}
                     elif (2 <= len(batch) <= 6 and batch[-1].get('tool') in tools and
-                          all(it.get('tool') in READONLY_TOOLS and it.get('tool') in tools for it in batch[:-1])):
-                        # 前置只读工具先行落账，最后一个动作工具继续在本轮执行。
+                          all(it['tool'] in READONLY_TOOLS or it['tool']=='update_plan' for it in batch[:-1])):
+                        # 前置计划与只读工具先行落账，最后一个动作仍通过原有权限、审批与防重路径。
                         goto_single = False
                         for it in batch[:-1]:
+                            self.check()
+                            if it['tool']=='update_plan':
+                                if not self._update_plan(n,it['args'],target):
+                                    break
+                                continue
                             try:
                                 out, _ = self._run_tool_single(it['tool'], it['args'], n, room, target, grants)
                                 self.record(n, it, out)
@@ -1713,7 +1789,7 @@ class Job:
                         if not goto_single:
                             continue
                     else:
-                        self._self_correct(n, '这批工具尚未执行。仅支持最多 6 个安全操作/只读前置+单个写/派发调用，或 2 至 6 个发送/委托调用，其余请逐个调用。')
+                        self._self_correct(n, f'本批未执行。请只提交第一个操作 {names[0]}，收到回执后再继续。')
                         continue
                 if 'tool' not in response:
                     if chat['provider'] != 'demo' and ('result' in response or 'reply' in response):
@@ -1739,6 +1815,10 @@ class Job:
                         self._clear_effect(n)
                         self.save()
             name, args = response['tool'], response['args']
+            if name in ('run_test','run_program'):
+                args.pop('_test_receipt',None)
+                if name=='run_program' and room.get('mounts') and not args.get('folder'):
+                    args['folder']='D1'
             if name == 'write_file':
                 args.pop('_receipt',None)
             if name not in tools:
@@ -1769,28 +1849,7 @@ class Job:
                         self.save()
                         continue
             if name == 'update_plan':
-                with self.tree_lock:
-                    try:
-                        if n.get('planning_only', 0) >= 5:
-                            n.pop('pending', None)
-                            raise ModelFailed('连续调整计划未执行，请核对目标或提供必要资料', kind='loop')
-                        before = sum(r['status']=='已完成' for r in self.t.get('work_plan', {}).get('stages', ()))
-                        change = work_progress.update(self.t, n, args)
-                        done = sum(r['status']=='已完成' for r in self.t['work_plan']['stages'])
-                        if done > max(before, n.get('best_done', 0)):
-                            n.update(best_done=done, planning_only=0)
-                        else:
-                            n['planning_only'] = n.get('planning_only', 0)+1
-                        if n['planning_only'] == 3:
-                            n['steps'].append('停止反复改计划，先落实当前工作；如有阻塞请明确请示。')
-                    except ValueError as exc:
-                        self._self_correct(n, str(exc))
-                        continue
-                    n.pop('pending', None)
-                    n.pop('self_correct', None)
-                    if change:
-                        n['steps'].append(change)
-                    self.save(timeline=[self.event(target, 'work_checkpoint', change, n['id'])] if change else [])
+                self._update_plan(n, args, target)
                 continue
             if name in communications.TOOLS:
                 try:

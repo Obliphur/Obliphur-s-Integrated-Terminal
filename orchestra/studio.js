@@ -834,7 +834,7 @@ function renderInspector(){
  }
  const foot=el('div','','bar');foot.style.marginTop='10px';
  foot.append(button('打开对话',()=>openPanel(r.id)));
- if(st.task_id)foot.append(button('任务详情',()=>taskDetail(st.task_id),'primary'));
+ if(st.task_id)foot.append(button(st.kind==='error'?'处理任务':'任务详情',()=>taskDetail(st.task_id),'primary'));
  if(st.kind==='waiting_user'&&(job?.approval||job?.question))addTaskActions(foot,job);
  body.push(foot);
  box.dataset.room=r.id;box.replaceChildren(...body)
@@ -922,12 +922,21 @@ async function poll(){
    const d=$('approval');approvalKey=pending.approval.id;
    d.querySelector('h2').textContent=pending.approval.title;d.querySelector('pre').textContent=pending.approval.detail;
    const key=approvalKey;
+   d.querySelector('.planWarn')?.remove();
    let submitting=false;
    const decide=async (accept,task_scope=false)=>{
     if(submitting)return;
     submitting=true;
-    try{await api('approve',{id:pending.id,approval:key,accept,task_scope})}catch(e){fail(e)}
-    finally{if(approvalKey===key){d.close();approvalKey=''}}
+    try{
+     await api('approve',{id:pending.id,rev:pending.rev,approval:key,accept,task_scope});
+     if(approvalKey===key){d.close();approvalKey=''}
+    }catch(e){
+     submitting=false;
+     if(approvalKey!==key)return;
+     d.querySelector('.planWarn')?.remove();
+     d.querySelector('pre').after(el('div',e.message,'planWarn'));
+     poll()
+    }
    };
    const later=()=>{deferred.add(pending.approval.id);approvalKey='';d.close()};
    $('allowTask').hidden=!pending.approval.scope;
@@ -938,7 +947,12 @@ async function poll(){
   const open=jobs.filter(j=>!j.finished).length;
   $('tasks').textContent='任务'+(open?' '+open:'');
   const unread=await api('unread');$('inbox').textContent='收件箱'+(unread?' '+unread:'');
-  paintJobs();if(jobView&&$('tools').open)jobRows()
+  paintJobs();if(jobView&&$('tools').open)jobRows();
+  const page=$('toolBody').firstElementChild;
+  if(page?.dataset.task&&currentPage(page)){
+   const job=jobs.find(j=>j.id===page.dataset.task);
+   if(job&&job.rev>=Number(page.dataset.rev)&&page.dataset.state!==detailState(job))taskDetail(job.id)
+  }
  }catch(e){$('tasks').textContent='连接中断'}finally{polling=false}
 }
 function dialog(title){
@@ -954,7 +968,7 @@ function jobRows(){
  for(const j of [...jobs].reverse()){
   groups[TaskCenter.group(j)].push(j)
  }
- const signature=JSON.stringify(groups.map(group=>group.map(j=>[j.id,j.rev,j.status,j.active,j.approval?.id,j.title])));
+ const signature=String(paused)+JSON.stringify(groups.map(group=>group.map(j=>[j.id,j.rev,j.status,j.active,j.approval?.id,j.title])));
  if(list.dataset.signature===signature)return;
  list.dataset.signature=signature;
  const expanded=list.querySelector('details')?.open,scroll=list.scrollTop;
@@ -964,7 +978,7 @@ function jobRows(){
  if(controls&&!controls.querySelector('details[open]')){
   controls.replaceChildren();
   TaskCenter.controls(controls,jobs,jobBefore,async()=>{await poll();$('tasks').click()},
-   msg=>uiConfirm(msg,{title:'管理任务',ok:'确认',danger:true}),canvasId,board.rooms);
+   msg=>uiConfirm(msg,{title:'管理任务',ok:'确认',danger:true}),canvasId,board.rooms,paused);
   controls.querySelector('details').addEventListener('toggle',e=>{
     if(!e.target.open&&controls.isConnected){delete list.dataset.signature;jobRows()}
   })
@@ -1279,8 +1293,8 @@ function addTaskActions(line,j){
     applied=await uiConfirm('上次操作是否已完成？选择“已执行”则跳过，“未执行”则重新申请。',{title:'确认操作结果',ok:'已执行',cancel:'未执行',dismiss:'取消'});
     if(applied===null)return
    }
-   const renew=Boolean(j.error?.includes('超时'));
-   if(renew&&!await uiConfirm('按画布设置延长任务总时长？',{title:'延长时长',ok:'延长并继续'}))return;
+   const renew=j.needs_renew??Boolean(j.error?.includes('超时'));
+   if(renew&&!await uiConfirm('按画布设置延长任务时长或调用上限？',{title:'延长时长',ok:'延长并继续'}))return;
    if(backup&&!await uiConfirm('将当前子任务及其资料交给备用配置处理？',{title:'切换备用配置',ok:'切换'}))return;
    return taskAction(j,'retry',{backup,rebuild,verified:j.uncertain,applied,renew})
   };
@@ -1294,11 +1308,13 @@ function addTaskActions(line,j){
 }
 const artStatusClass={'草稿':'draft','待审':'pending','已驳回':'rejected','已通过':'approved','已交付':'delivered'};
 function showFileHistory(taskId,rows){return fileHistoryPage(taskId,rows)}
+function detailState(j){return j.done||j.finished?[j.status,j.rev,j.approval?.id].join(':'):TaskCenter.status(j)}
 async function taskDetail(id){
  try{
   const body=dialog('任务详情'),bar=el('div','','bar');
   const {nodes,runs,events,criterion,requirements,completion_report,work_plan,state,artifacts=[],timeline=[],file_revisions=[],branches=[]}=await api('task_detail',{id});
   if(!currentPage(body))return;
+  Object.assign(body.dataset,{task:id,state:detailState(state),rev:String(state.rev)});
   $('tools').querySelector('h2').textContent='任务 · '+(state.task||id.slice(0,8));
   bar.append(button('‹ 任务列表',()=>$('tasks').click()),el('b',TaskCenter.status(state)));
   if(!state.finished&&state.done)bar.append(button('组织调整',()=>openOrgAdjust(id,state)));

@@ -146,6 +146,10 @@ class Hub:
                     and desk.catalog.stamp()==tree['version'],
                     '配置或授权已变化，不能续办；请恢复原设置或新建任务')
             tree.pop('restart_pending', None)
+            active=tasks.current(tree)
+            if active['state'] in ('失败','已中断','等待授权','待确认','冷却重试中'):
+                active.update(state='待处理', live_op='排队中')
+                active.pop('error',None)
             tree.update(status='排队中',error='',question='',graph=graph['revision'],scope=tasks.scope(graph))
             tree.pop('approval',None)
         job=Job(desk,req,graph,tree=tree,approval=grant)
@@ -271,7 +275,7 @@ class Hub:
                     continue
                 batch.update(child.get('waiting_batch',[]))
                 child.update(state='待处理',output='')
-                for field in ('blocked','error','finished_at','recent_turns','pending_wait'):
+                for field in ('blocked','error','finished_at','recent_turns','pending_wait','planning_only','write_conflicts','self_correct'):
                     child.pop(field,None)
                 if req.get('rebuild'):
                     child.update(rebuild=True,images_sent=False)
@@ -763,7 +767,7 @@ class Hub:
             if op=="jobs":
                 rows = [dict(self.jobs[k].state if k in self.jobs else v) for k,v in desk.states.items()]
                 if req.get('view')=='summary':
-                    return dict(jobs=[tasks.brief(j) for j in rows], before=time.time())
+                    return dict(jobs=[tasks.brief(j) for j in rows], before=time.time(), paused=self.main.paused)
                 if req.get('view')=='updates':
                     known = req.get('known',{})
                     ids = [j['id'] for j in rows]
@@ -791,7 +795,11 @@ class Hub:
             if op in ('cancel','approve','respond','retry','resume_budget'):
                 return self.control(desk,req)
             if op=='task_detail':
-                return desk.tasks.details(req['id'])
+                detail = desk.tasks.details(req['id'])
+                live = self.jobs.get(req['id'])
+                if live and live.desk is desk and live.state.get('status')=='已暂停' and not detail['state']['done']:
+                    detail['state']['status']='已暂停'
+                return detail
             if op=='timeline':
                 return desk.tasks.timeline(task_id=req.get('task'),room_id=req.get('target'),limit=req.get('limit',200))
             if op=='artifact_diff':
