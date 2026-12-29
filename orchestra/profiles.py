@@ -7,6 +7,7 @@ import securefile
 from pathlib import Path
 import ai_assist as ai
 from ai_assist.ai_common import PROVIDERS, CLI_PROVIDERS
+from . import idle_context
 from .board import require
 
 FIELDS = ("model", "protocol", "base_url", "command", "effort", "image_quality", "family")
@@ -77,6 +78,7 @@ class Catalog:
             fields = {k: p.get(k, "") for k in FIELDS}
             if 'context_window_tokens' in p:
                 fields['context_window_tokens'] = p['context_window_tokens']
+            fields['detected_context_window'] = idle_context.resolve_context_window(p)
             provider = CLI.get(p["preset"], "api")
             rows.append(dict(fields, id="oit:"+c["id"], name=c["name"], provider=provider,
                              preset=p["preset"], hasKey=bool(p.get("api_key")), instruction="",

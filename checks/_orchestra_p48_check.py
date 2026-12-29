@@ -7,7 +7,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import ai_assist as ai
-from orchestra import context_assembler, engine, metering, subtask_results, tasks, work_state
+from orchestra import context_assembler, engine, idle_context, metering, subtask_results, tasks, work_state
 
 
 def check_budgets_and_scale():
@@ -27,6 +27,41 @@ def check_budgets_and_scale():
     assert metering.update_scale(1.0, 1000, 99999) <= 2.5
     assert metering.update_scale(1.0, 1000, 1) >= 0.5
     assert metering.calibrated_estimate('a' * 400, 1.5) == 150
+
+    # 自动识别与固定预留上限
+    assert idle_context.infer_context_window('gemini-helium-high') == 1000000
+    assert idle_context.infer_context_window('claude-sonnet-5-6') == 200000
+    assert idle_context.infer_context_window('gpt-6.3-astra') == 200000
+    assert idle_context.infer_context_window('gpt-4o') == 128000
+    assert idle_context.infer_context_window('unknown-custom-model') is None
+    assert idle_context.resolve_context_window({'model': 'unknown-custom-model'}) == 200000
+    assert idle_context.resolve_context_window({'model': 'gemini-helium-high', 'context_window_tokens': 64000}) == 64000
+    from ai_assist import ai_http
+    fake_prof = {'protocol': 'openai', 'base_url': 'https://example.test/v1', 'api_key': 'sk-test', 'model': 'gpt-4o'}
+    ck = ai_http._model_cache_key(fake_prof)
+    with ai_http._STATE_LOCK:
+        ai_http.MODEL_WINDOW_CACHE[ck] = {'gpt-4o': 256000}
+    try:
+        assert idle_context.resolve_context_window(fake_prof) == 256000
+        assert idle_context.resolve_context_window(dict(fake_prof, context_window_tokens=100000)) == 100000
+    finally:
+        with ai_http._STATE_LOCK:
+            ai_http.MODEL_WINDOW_CACHE.pop(ck, None)
+    class _FakeCatalog:
+        def resolve(self, ref):
+            return {'model': 'gemini-helium-high'}
+    assert idle_context.context_window({}, 'oit:test', _FakeCatalog()) == 1000000
+    assert idle_context.context_window({'profile_limits': {'oit:test': {'context_window_tokens': 80000}}}, 'oit:test', _FakeCatalog()) == 80000
+    assert idle_context.context_window({}, 'unknown') == 200000
+
+    # 200K 大窗口固定预留 16384，L3 不再被 54000 字符硬截断
+    b_200k = context_assembler.allocate_budgets(200000, has_subtasks=False, has_code_steps=True)
+    assert b_200k['reserve'] == 16384, b_200k
+    big_node = tasks.node('main', 'boss', '大窗口源码核查')
+    big_node['steps'] = [json.dumps(['read_file', {'path': f'mod_{i}.py'}, 'z' * 8000]) for i in range(12)]
+    big_tree = dict(id=big_node['id'], nodes=[big_node], scheduled=False, workspace_epoch=0, calls=1)
+    big_res = context_assembler.assemble(big_tree, big_node, {'id': 'boss', 'level': 1}, window=200000, scale=1.0)
+    assert len(big_res['step_text']) > 54000, len(big_res['step_text'])
 
 
 def check_relevance_and_layers():

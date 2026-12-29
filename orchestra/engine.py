@@ -68,11 +68,13 @@ def _prompt(chat, message, ctx, sid, native_dir, tools):
     if not history and not notes:
         return prefix, '', current
 
-    # 预留四分之一窗口给回复、原生工具声明和封装；任务总消费上限不是上下文窗口。
-    window = ctx.get('context_window_tokens') or ctx.get('profile', {}).get('context_window_tokens') or 32000
+    # 大窗口固定预留 16384 Token，避免按比例浪费空间；小窗口保留四分之一预留。
+    from . import idle_context
+    window = ctx.get('context_window_tokens') or idle_context.resolve_context_window(ctx.get('profile') or {})
     scale = max(0.5, min(2.5, float(ctx.get('token_scale') or 1.0)))
     est = (lambda t: metering.estimate(t)) if scale == 1.0 else (lambda t: metering.calibrated_estimate(t, scale))
-    cap = window * 3 // 4
+    reserve = min(16384, max(256, window // 4))
+    cap = max(256, window - reserve)
     left = cap - est(prefix + current)
     if notes and notes == chat.get('memory') and not sid:
         stats['dedup_chars'] += len(notes)

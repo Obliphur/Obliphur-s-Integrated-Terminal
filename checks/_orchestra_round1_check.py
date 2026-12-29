@@ -8,6 +8,7 @@ from orchestra import areas, work_state, workspace, verifier, tasks, board, nati
 def trial(root,hub,g):
     data=root/'project';data.mkdir()
     g['rooms'][1].update(level=5,tool_plan='dev',policy='always')
+    g.setdefault('profile_limits', {})[g['rooms'][1]['profile']] = {'context_window_tokens': 32000}
     g['areas']=[dict(id='a',name='开发',color='jade',x=-260,y=0,w=200,h=200,folders=[str(data)])]
     g=hub.request(dict(op='save_board',board=g))
     room=areas.effective(g,board.effective_rooms(g)["one"])

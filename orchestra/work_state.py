@@ -295,7 +295,7 @@ def _step_repeat_key(raw):
 def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budget=None):
     """按窗口预算组装工具步骤，保留重复执行次数并返回去重/裁剪统计。"""
     steps=node.get('steps',())
-    budget=max(800, int(char_budget)) if char_budget is not None else max(3000,min(54000,int(window)*3//4))
+    budget=max(800, int(char_budget)) if char_budget is not None else max(3000,min(600000,int(window)*3//4))
     index=index_text(tree,node,room,min(5200,budget//3),stage=stage,query_terms=query_terms)
     left=budget-len(index)
     terms=_relevance_terms(stage,query_terms)
@@ -492,7 +492,7 @@ def fold(node,window,compact):
     """折叠只影响快照内的展示记录，仅统计未折叠的原始步骤 Token，避免旧折叠行引发高频抖动。"""
     from . import metering
     steps=node['steps']
-    hot_tokens=max(4000,min(60000,int(window)*3//2))
+    hot_tokens=max(4000,min(240000,int(window)*3//4))
     raw_tokens=sum(metering.estimate(s) for s in steps
                    if not s.startswith('（已按规则自动折叠 ') and not s.startswith('[已折叠] '))
     if raw_tokens<=hot_tokens:

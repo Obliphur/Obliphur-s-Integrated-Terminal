@@ -69,6 +69,7 @@ _THINK_OPEN_RE = re.compile(r"<" + _THINK_TAGS + r"\b[^>]*>", re.I)
 
 
 MODEL_CACHE = {}                # (服务商, Base URL) -> 取到过的模型 id 列表 (只在内存里)
+MODEL_WINDOW_CACHE = {}         # (服务商, Base URL, keyhash) -> {模型 id: 上下文窗口 Token}
 
 # 有的 Gemini 中转把无标签的分析混进 text, 用明确边界提取正文, 不猜测语言或段落。
 _GEMINI_FINAL_RULE = ("\n输出格式:将本次唯一的正式回复(包括所需控制标记、JSON等)完整放在"
@@ -1427,6 +1428,40 @@ def _model_cache_key(profile: dict) -> tuple:
     return (prov, base, kh)
 
 
+_WINDOW_KEYS = (
+    "inputTokenLimit",
+    "context_window_tokens",
+    "context_window",
+    "context_length",
+    "max_context_length",
+    "max_model_len",
+    "max_input_tokens",
+)
+
+
+def _extract_context_window(item: dict) -> int | None:
+    if not isinstance(item, dict):
+        return None
+    for key in _WINDOW_KEYS:
+        val = item.get(key)
+        if type(val) is int and 4000 <= val <= 2000000:
+            return val
+    return None
+
+
+def model_context_window(profile: dict, model: str = "") -> int | None:
+    """查询 /models 缓存中记录的模型上下文窗口 Token 数；未探测到返回 None。"""
+    target = str(model or (profile or {}).get("model") or "").strip()
+    if not target or not isinstance(profile, dict):
+        return None
+    with _STATE_LOCK:
+        windows = MODEL_WINDOW_CACHE.get(_model_cache_key(profile)) or {}
+        if target in windows:
+            return windows[target]
+        short = target.rsplit("/", 1)[-1]
+        return windows.get(short)
+
+
 def list_models(profile: dict, timeout: float = 20.0, opener=None) -> list:
     """向服务商取可用的模型 id (GET /models, 各协议都有；CLI 走本地 CLI 模型列表). 失败抛 AIError. 取到的记进 MODEL_CACHE."""
     if str(profile.get("kind") or "") == "cli" or str(profile.get("protocol") or "") == "cli":
@@ -1463,19 +1498,36 @@ def list_models(profile: dict, timeout: float = 20.0, opener=None) -> list:
         raise AIError("network", redact(f"连接失败:{getattr(e, 'reason', e)}", key))
     try:
         data = json.loads(raw.decode("utf-8", "replace"))
+        windows = {}
         if profile["protocol"] == "gemini":                  # 原生 Gemini: {"models":[{"name":"models/...","supportedGenerationMethods":[...]}]}
-            ids = [str(m["name"]).split("/")[-1] for m in data["models"]
-                   if isinstance(m, dict) and m.get("name")
-                   and (not m.get("supportedGenerationMethods") or "generateContent" in m["supportedGenerationMethods"])]
+            ids = []
+            for m in data["models"]:
+                if (isinstance(m, dict) and m.get("name")
+                        and (not m.get("supportedGenerationMethods") or "generateContent" in m["supportedGenerationMethods"])):
+                    mid = str(m["name"]).split("/")[-1]
+                    ids.append(mid)
+                    win = _extract_context_window(m)
+                    if win is not None:
+                        windows[mid] = win
         else:
-            ids = [str(m["id"]) for m in data["data"] if isinstance(m, dict) and m.get("id")]
+            ids = []
+            for m in data["data"]:
+                if isinstance(m, dict) and m.get("id"):
+                    mid = str(m["id"])
+                    ids.append(mid)
+                    win = _extract_context_window(m)
+                    if win is not None:
+                        windows[mid] = win
     except (ValueError, KeyError, TypeError):
         raise AIError("format", "服务商返回了无法识别的内容")
     ids = sorted(dict.fromkeys(ids))
     if not ids:
         raise AIError("format", "服务商没有给出模型列表")
+    cache_key = _model_cache_key(profile)
     with _STATE_LOCK:
-        MODEL_CACHE[_model_cache_key(profile)] = ids
+        MODEL_CACHE[cache_key] = ids
+        if windows:
+            MODEL_WINDOW_CACHE[cache_key] = windows
     return ids
 
 

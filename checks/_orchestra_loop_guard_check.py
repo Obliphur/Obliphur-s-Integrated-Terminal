@@ -133,6 +133,14 @@ def negative():
             quiet(node, READ)
         assert loop_guard.observe(node, *READ)['action'] == 'guide'
         assert [h['level'] for h in node['loop_history']] == [1, 2, 1]
+    # 连续 8 次 read_result（即便不同 id/limit）不得洗白 strikes。
+    node = {}
+    for _ in range(4):
+        loop_guard.observe(node, *READ)
+    assert node['loop_guard']['strikes'] == 1
+    for i in range(8):
+        loop_guard.observe(node, 'read_result', {'id': f'R{i:04d}', 'limit': 1000 + i}, f'内容{i}')
+    assert node['loop_guard']['strikes'] >= 1, node['loop_guard']
     node = {'steps': ['同一状态']}
     for expected in (False, False, True):
         quiet(node, ('get_task_status', {}, []))

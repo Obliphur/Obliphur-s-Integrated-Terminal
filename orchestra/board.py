@@ -87,7 +87,7 @@ def validate(board):
     for key, row in limits.items():
         require(isinstance(key, str) and isinstance(row, dict), '配置限额无效')
         require(type(row.get('max_concurrency', 2)) is int and 1 <= row.get('max_concurrency', 2) <= 32, '配置并发数无效')
-        window = row.get('context_window_tokens', 32000)
+        window = row.get('context_window_tokens', 200000)
         require(type(window) is int and 4000 <= window <= 2000000, '上下文窗口须为 4000 至 2000000 Token')
         for field in ('input_price', 'cached_price', 'output_price'):
             rate = row.get(field, 0)

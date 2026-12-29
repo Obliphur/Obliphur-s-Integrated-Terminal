@@ -136,7 +136,7 @@ def _model(job, ref):
             return None
         provider, window = profile['provider'], None
     if type(window) is not int or job.graph.get('profile_limits', {}).get(ref, {}).get('context_window_tokens'):
-        window = idle_context.context_window(job.graph, ref)
+        window = idle_context.context_window(job.graph, ref, job.desk.catalog)
     return provider, window
 
 

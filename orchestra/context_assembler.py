@@ -2,18 +2,21 @@
 纯本地规则组装，零额外 AI 摘要调用。"""
 import json
 
-from . import metering, subtask_results, work_progress, work_state
+from . import idle_context, metering, subtask_results, work_progress, work_state
 
 
 def allocate_budgets(window, *, has_subtasks=False, has_code_steps=False, protocol_tokens=0, compact_ratio=1.0):
-    """按模型 Token 窗口动态分配六层预算；32K 默认比例为参考，单人/讨论形态自动流转额度。"""
-    win = max(2048, int(window or 32000))
-    reserve = max(512, int(win * 0.22))
-    proto = min(int(win * 0.20), max(0, int(protocol_tokens or int(win * 0.125))))
+    """按模型 Token 窗口动态分配六层预算；大窗口采用固定预留上限，避免按比例浪费空间。"""
+    win = max(2048, int(window or idle_context.DEFAULT_CONTEXT_WINDOW))
+    reserve = min(16384, max(512, int(win * 0.22)))
+    if protocol_tokens and int(protocol_tokens) > 0:
+        proto = min(24000, int(win * 0.25), int(protocol_tokens))
+    else:
+        proto = min(4000, int(win * 0.125))
     avail = max(800, int((win - reserve - proto) * max(0.25, min(1.0, float(compact_ratio or 1.0)))))
 
-    # 固定保障 L0+L1（原始要求与工作状态），剩余按任务形态分配给 L2/L3/L4/L5
-    l0_l1 = max(300, int(avail * 0.15))
+    # 固定保障 L0+L1（原始要求与工作状态），大窗口设上限避免挤占 L2/L3
+    l0_l1 = min(16000, max(300, int(avail * 0.15)))
     if has_subtasks and has_code_steps:
         w_l2, w_l3, w_l4, w_l5 = 0.25, 0.42, 0.095, 0.095
     elif has_subtasks and not has_code_steps:
@@ -105,7 +108,7 @@ def assemble(tree, node, room, *, window, docs='', shared_paths=(), shared_artif
     step_stats = dict(dedup_chars=0, trimmed_chars=0, repeated_ops=0, folded_steps=0, kept_steps=0, total_steps=len(steps), index_chars=0, chars=0)
     if steps:
         if auto_compact or compact_ratio < 0.99 or max_chars is not None:
-            l3_chars = min(54000, _tokens_to_chars(budgets['L3'], scale))
+            l3_chars = min(600000, _tokens_to_chars(budgets['L3'], scale))
             if is_agy:
                 l3_chars = min(l3_chars, 20000)
             if max_chars is not None:

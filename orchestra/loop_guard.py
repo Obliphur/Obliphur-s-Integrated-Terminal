@@ -107,7 +107,7 @@ def _step(name, args, output):
             start = off if type(off) is int and off >= 0 else 0
             end = start + (lim if type(lim) is int and lim > 0 else 6000)
         first, last = start + 1, max(start + 1, end)
-        row = dict(kind=kind, target=_digest([name, params]), result=_digest(output), first=first, last=last)
+        row = dict(kind=kind, target=_digest([name, params]), result=_digest(output), first=first, last=last, reused=(name == 'read_result'))
         rev = getattr(output, 'revision', None)
         if rev:
             row['version'] = _digest(str(rev))
@@ -183,7 +183,7 @@ def _step(name, args, output):
             params.pop('context', None)
             if not args.get('regex') and not args.get('case_sensitive'):
                 params['query'] = str(params.get('query') or '').casefold()
-    row = dict(kind=kind, target=_digest([name, params]), result=_digest(output), first=first, last=last)
+    row = dict(kind=kind, target=_digest([name, params]), result=_digest(output), first=first, last=last, reused=(name == 'read_result'))
     # source_tools 的节选不更新 file_versions，但回执仍带有全文件版本。
     if name == 'read_file' and getattr(output, 'version', None):
         row['version'] = _digest(output.version)
@@ -459,7 +459,7 @@ def observe(node, name, args, output, *, changed=False, elapsed=0.0, tree=None):
     state['count'] += 1
     state['seconds'] = min(120.0, state['seconds'] + max(0.0, elapsed))
     # 纠偏后连续取得一批新证据，后续独立的循环从头提示。
-    if state['strikes'] and len(rows) >= 8 and all(r['fresh'] for r in rows[-8:]):
+    if state['strikes'] and len(rows) >= 8 and all(r['fresh'] and not r.get('reused') for r in rows[-8:]):
         state.update(strikes=0, next_at=0, seconds=0.0)
     # 同一次模型返回的工具批次不能耗尽两次纠偏机会。
     call = node.get('calls', 0)
