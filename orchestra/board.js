@@ -510,6 +510,7 @@ function entries(container,rows,opts={}){
     if(match&&t.attachments.includes(match[1]))container.append(button(match[1]+' ↗',()=>openReader(match[1],part.slice(match[0].length)),'readDoc attachedDoc'))
    }
   }
+  const job=opts.activeJobs?.get(t.task_id);
   const replyIsMe=!!viewer&&!!t.target&&t.target===viewer;
   if(t.answer){
    const cls=replyIsMe?(t.confirmation?'me confirm':'me'):(t.confirmation?'confirm':'peer');
@@ -522,8 +523,12 @@ function entries(container,rows,opts={}){
    const a=el('article','',replyIsMe?'me confirm':'confirm');a.append(el('b',t.name+' · 等待授权'));rich(a,t.approval);container.append(a)
   }else if(t.error){
    const a=el('article','',replyIsMe?'me confirm':'confirm');a.append(el('b',t.name+' · '+(t.status||'失败')));rich(a,t.error);container.append(a)
-  }else if(!t.result&&t.inFlight){
+  }else if(!job&&!t.result&&t.inFlight){
    container.append(el('div',t.name+' · '+(t.preview||t.status||'处理中'),replyIsMe?'planMeta rightNote':'planMeta'))
+  }
+  if(job){
+   const label=job.done?'处理任务 · '+TaskCenter.status(job):TaskCenter.progress(job,jobs);
+   container.append(button(t.name+' · '+label+' ›',()=>taskDetail(job.id),'readDoc'))
   }
   if(t.result){
    const d=el('details','','resultCard'+(replyIsMe?' meResult':''));

@@ -9,6 +9,15 @@ const TaskCenter = (() => {
   if(!j.done&&!j.finished&&!j.approval&&!j.question&&!j.error&&!['排队中','已暂停'].includes(j.status))return '执行中';
   return j.status
  }
+ function progress(j,rows){
+  if(j.status==='排队中'){
+   const busy=rows.some(other=>other.id!==j.id&&other.status==='执行中'&&(other.active||other.target)===(j.active||j.target));
+   return busy?'排队中 · 等待员工空闲':'排队中'
+  }
+  if(j.status!=='执行中'||j.schedule_warnings?.length)return status(j);
+  const op=j.room_states?.[j.active||j.target]?.op;
+  return (op&&op!=='排队中'?op:'执行中')+' · '+(j.calls||0)+' 次调用'
+ }
  async function clearContext(canvas,confirmAction){
   const info=await api('clear_canvas_context',{canvas});
   if(!info.sessions)return notify(info.skipped?'有无法识别的会话，已跳过':'当前画布没有可清空的上下文');
@@ -44,6 +53,7 @@ const TaskCenter = (() => {
    if(!await confirmAction('恢复全部画布的任务和后台调度？'))return;
    await api('pause',{value:false});await refresh()
   },'primary'));
+  const manage=el('div','','bar');
   bar.append(button('清空全员上下文',()=>clearContext(canvas,confirmAction)));
   const run=async(op,msg,data)=>{
    if(!await confirmAction(msg))return;
@@ -52,9 +62,9 @@ const TaskCenter = (() => {
    await refresh()
   };
   const batch=(op,label,items,msg)=>{
-   if(items.length)bar.append(button(label,()=>run(op,msg+'（'+items.length+' 项）',{versions:Object.fromEntries(items.map(j=>[j.id,j.rev]))}),'danger'))
+   if(items.length)manage.append(button(label,()=>run(op,msg+'（'+items.length+' 项）',{versions:Object.fromEntries(items.map(j=>[j.id,j.rev]))}),'danger'))
   };
-  if(rows.some(j=>j.finished))bar.append(button('清空已结束',()=>run('archive_tasks','归档当前画布已结束的任务？成果和会话会保留。',{before})));
+  if(rows.some(j=>j.finished))manage.append(button('清空已结束',()=>run('archive_tasks','归档当前画布已结束的任务？成果和会话会保留。',{before})));
   batch('discard_failed','清理失败任务',rows.filter(j=>!j.finished&&!j.uncertain&&['失败','已中断'].includes(j.status)),'放弃续办并归档失败及中断任务？');
   batch('cancel_active','取消运行任务',rows.filter(j=>!j.finished&&['执行中','排队中','冷却重试中'].includes(j.status)),'取消当前画布运行、排队和冷却中的任务？已执行的操作不会撤销。');
   const archive=el('details',''),query=el('input',''),list=el('div','');
@@ -76,10 +86,10 @@ const TaskCenter = (() => {
     if(res.more)list.append(button('下一页',()=>load(offset+50)))
    }catch(e){notify(e.message)}
   }
-  archive.append(el('summary','归档'),query,button('搜索',()=>load()),list);
+  archive.append(el('summary','批量管理与归档'),manage,query,button('搜索',()=>load()),list);
   archive.ontoggle=()=>{if(archive.open)load()};
   host.append(bar,archive);
   pendingTimers(archive,canvas,confirmAction,rooms).catch(e=>{if(host.isConnected)notify(e.message)})
  }
- return {group,status,controls}
+ return {group,status,progress,controls}
 })();

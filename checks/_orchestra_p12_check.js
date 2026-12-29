@@ -321,8 +321,13 @@ async function interactions(page) {
   await ctx.click();await click('清空上下文');await page.click('.modalPrompt .dangerBtn');
   await page.waitForFunction(()=>$('notice').textContent==='上下文已清空');
   assert.equal((await read()).summary,'');
-  const clear=page.locator('.panel [data-act=clear]');
-  await clear.click();
+  assert.equal(await page.locator('.panel [data-act=clear]').isVisible(),false);
+  assert.deepEqual(await page.evaluate(()=>{
+    const busy={status:'执行中',active:'one',id:'1',room_states:{one:{op:'读取文件'}},calls:9};
+    const queued={status:'排队中',active:'one',id:'2'};
+    return [TaskCenter.progress(busy,[busy]),TaskCenter.progress(queued,[busy,queued])]
+  }),['读取文件 · 9 次调用','排队中 · 等待员工空闲']);
+  await ctx.click();await click('清空记录');
   await page.locator('.modalPrompt').getByText('取消').click();
   await page.waitForSelector('.feed article');
   const rejected=await page.evaluate(async()=>{
@@ -340,7 +345,7 @@ async function interactions(page) {
   await page.waitForFunction(()=>document.querySelector('.feed').textContent==='还没有消息。');
   assert.equal(await page.evaluate(async()=> (await api('list')).rows.length),0);
   await page.evaluate(()=>api('context',{source:'main',target:'one',revision:board.revision,summary:'仅有上下文'}));
-  await clear.click();
+  await ctx.click();await click('清空记录');
   await page.locator('.modalPrompt').getByText('确认清空').click();
   await page.waitForFunction(()=>document.querySelector('.feed').textContent==='还没有消息。');
   await page.waitForFunction(async()=> (await api('list')).rows.length===0);
@@ -405,6 +410,7 @@ async function interactions(page) {
   await page.waitForSelector('.runLog summary');
   assert.equal(await page.locator('.runLog').evaluate(d=>d.open),false);
   await click('‹ 任务列表');
+  await page.click('#jobControls summary');
   await click('清空已结束');
   await page.locator('.modalPrompt').getByText('确认',{exact:true}).click();
   await page.waitForSelector('#jobRows summary',{state:'detached'});

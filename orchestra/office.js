@@ -821,7 +821,7 @@ async function openToolDialog(actionKey, focus) {
         for(const j of group){
           const line=el('div','','dlg-row'),target=j.active||j.target;
           line.append(el('span',(appState.rooms.find(r=>r.id===target)?.name||target)+' · '+j.title),
-            button(TaskCenter.status(j),()=>details(j.id),i===0?'primary':''));
+            button(TaskCenter.progress(j,rows),()=>details(j.id),i===0?'primary':''));
           section.append(line)
         }
         body.append(section)

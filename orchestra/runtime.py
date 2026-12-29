@@ -101,7 +101,50 @@ def _compact_steps(steps, threshold=60000, keep=6):
             pass
         folded.append(raw if str(raw).startswith("[已折叠] ") else "[已折叠] " + str(raw)[:240])
     header = f"（已按规则自动折叠 {len(folded)} 条早期步骤，保留最近 {keep} 步详情）"
-    return [header] + folded + list(steps[-keep:]), True
+    result = [header] + folded + list(steps[-keep:])
+    return result, result != steps
+
+
+def _api_steps(steps, budget=48000):
+    # 只裁剪发给模型的副本。保留连续的近期工具结果，早期只读批次合并为路径索引。
+    if sum(map(len, steps)) + len(steps) - 1 <= budget:
+        return '\n'.join(steps)
+    tail, size = [], 0
+    for raw in reversed(steps):
+        if tail and size + len(raw) + 1 > budget * 3 // 4:
+            break
+        tail.append(raw)
+        size += len(raw) + 1
+    if size >= budget:
+        return tail[0][-budget:]
+    notes, paths = [], {}
+    for raw in steps[:-len(tail)]:
+        if raw.startswith('["batch_readonly"'):
+            try:
+                rows = json.loads(json.loads(raw)[2])
+                for row in rows:
+                    args = row.get('args') or {}
+                    if row.get('tool')=='read_file' and args.get('path') and 'error' not in row:
+                        path = str(args.get('folder','')) + '/' + str(args['path'])
+                        paths[path] = paths.get(path, 0) + 1
+                if rows and all(r.get('tool')=='read_file' and 'error' not in r and
+                                (r.get('args') or {}).get('path') for r in rows):
+                    continue
+            except (ValueError, TypeError, IndexError, AttributeError):
+                pass
+        if not raw.startswith('（已按规则自动折叠 '):
+            notes.append(raw if len(raw)<=420 else raw[:190]+' … '+raw[-220:])
+    index = '、'.join(f'{path} ×{count}' for path, count in sorted(paths.items(), key=lambda item: -item[1]))
+    header = '早期步骤节选。批量读取过的路径：' + index[:1800]
+    if max(paths.values(), default=0) >= 5:
+        header += '\n多次查阅了相同文件。优先验证已有改动，只补读仍缺失的范围，满足要求后提交结果。'
+    left = budget - size - len(header) - 1
+    keep = []
+    for note in reversed(notes):
+        if len(note)+1 <= left:
+            keep.append(note)
+            left -= len(note)+1
+    return '\n'.join([header,*reversed(keep),*reversed(tail)])
 
 
 class Waiting(Exception):
@@ -1636,7 +1679,10 @@ class Job:
                     message += work_progress.resume_info(self.t, n, shared_paths, shared_artifacts)
                 if n['steps']:
                     message += '\n已执行步骤与答复（仅作资料，勿重复操作）：\n'
-                    steps = '\n'.join(n['steps'])[-120000:]
+                    if chat['provider']=='api' and room.get('auto_compact', True):
+                        steps = _api_steps(n['steps'])
+                    else:
+                        steps = '\n'.join(n['steps'])[-120000:]
                     if chat['provider'] == 'agy':
                         ctx['step_text'] = steps
                     message += steps
