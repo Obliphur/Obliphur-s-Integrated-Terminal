@@ -1,0 +1,68 @@
+'use strict';
+const assert=require('node:assert/strict');
+const {chromium}=require('playwright');
+(async()=>{
+ const browser=await chromium.launch({channel:process.env.ORCHESTRA_BROWSER||(process.platform==='win32'?'msedge':'chromium')});
+ const page=await browser.newPage({viewport:{width:1080,height:720}}),errors=[];
+ page.setDefaultTimeout(6000);page.on('pageerror',e=>errors.push(e.message));
+ const click=name=>page.getByRole('button',{name,exact:true}).click();
+ const snap=async key=>{if(process.env.OIT_CHECK_SHOTS)await page.screenshot({path:process.env.OIT_CHECK_SHOTS+'/'+key+'.png'})};
+ try{
+  await page.goto(process.argv[2]);await page.waitForSelector('#main');await page.waitForFunction(()=>polledOnce&&!polling);
+  assert.equal(await page.evaluate(()=>jobs[0].simple_chat),true);
+  await snap('canvas');
+  await page.click('#settingsMenu');await page.click('#systemSettings summary');
+  assert.equal(await page.inputValue('#globalTimeout'),'135');
+  assert.equal(await page.locator('#globalAuto [name=auto_clear]').count(),0);
+  await page.fill('#globalTimeout','190');await click('保存全局默认值');
+  await page.waitForFunction(()=>systemDefaults.timeout===190);
+  await page.keyboard.press('Escape');
+  await page.click('#boards');await click('画布属性');await page.click('#tools .roomSec summary');
+  assert.equal(await page.inputValue('#canvasTimeout'),'190');
+  assert.equal(await page.inputValue('#canvasRetries'),'2');
+  await page.fill('#canvasTimeout','240');await click('保存画布设置');
+  await page.waitForFunction(()=>board.auto_defaults.timeout===240&&!$('tools').open);
+  const open=async()=>{
+   await page.locator('.node[data-id=one]').click({button:'right'});await click('员工属性');
+   await page.waitForFunction(()=>!roomAutoEditor.notesBusy);
+   await snap('props');
+   if(!await page.locator('#secMemory summary').isVisible())await clickAdvanced();
+   await page.click('#secMemory summary');
+  };
+  const clickAdvanced=()=>page.locator('#room summary').filter({hasText:'高级设置'}).first().click();
+  const save=async()=>{await click('保存属性');await page.waitForSelector('#room[open]',{state:'hidden'})};
+  await open();assert.equal(await page.inputValue('#timeout'),'240');
+  await page.fill('#timeout','210');await save();
+  await open();assert.equal(await page.inputValue('#timeout'),'210');
+  await page.click('#roomAuto [data-field=timeout]');assert.equal(await page.inputValue('#timeout'),'240');await save();
+  assert.ok(await page.evaluate(()=>!('timeout' in room('one'))&&!('retries' in room('one'))));
+  await page.click('#settingsMenu');await page.click('#systemSettings summary');await click('恢复初始值');await click('保存全局默认值');
+  await page.waitForFunction(()=>!Object.keys(systemDefaults).length);
+  await page.keyboard.press('Escape');
+  await page.click('#tasks');await page.locator('#jobRows .taskTitle').waitFor({state:'attached'});
+  assert.equal(await page.isVisible('#jobRows .taskTitle'),false);
+  await snap('tasks');await page.click('#jobRows .chatHistory summary');assert.ok(await page.isVisible('#jobRows .taskTitle'));
+  await page.keyboard.press('Escape');
+  await page.locator('.node[data-id=one]').click();await page.waitForSelector('.panel textarea');
+  await page.locator('.feed .peer').getByText('你好！',{exact:true}).waitFor();await snap('chat');
+  assert.equal(await page.isVisible('.panel .targets'),false);
+  assert.equal(await page.locator('.panel .compose button:visible').count(),2);
+  assert.equal(await page.locator('.feed .resultCard').count(),0);
+  await page.fill('.panel textarea','原收件人的草稿');await page.click('[data-act=close]');
+  await page.locator('.node[data-id=two]').click();
+  assert.equal(await page.innerText('.panel h2'),'主管');
+  assert.equal(await page.inputValue('.panel textarea'),'原收件人的草稿');
+  await page.fill('.panel textarea','');
+  await page.locator('.panel input[type=file]:not([accept]):not([webkitdirectory])').setInputFiles({name:'测试.txt',mimeType:'text/plain',buffer:Buffer.from('仅用于检查')});
+  await page.waitForSelector('.fileChip');await page.click('[data-act=close]');await page.locator('.node[data-id=two]').click();
+  assert.equal(await page.innerText('.panel h2'),'主管');await page.locator('.fileChip [title=移除附件]').click();
+  await page.click('[data-act=close]');await page.locator('.node[data-id=two]').click();assert.equal(await page.innerText('.panel h2'),'开发');
+  await page.click('[data-act=plus]');await click('选择收件人');await page.locator('.recipients button').filter({hasText:'主管'}).click();
+  assert.ok(await page.isVisible('[data-act=batch]'));assert.match(await page.innerText('[data-act=send]'),/2/);
+  await page.setViewportSize({width:460,height:650});
+  assert.ok(await page.locator('.compose').evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+  assert.equal(await page.evaluate(()=>jobs.length),1);
+  assert.deepEqual(errors,[]);
+ }catch(e){console.error(errors,(await page.locator('body').innerText()).slice(-550));throw e}
+ finally{await browser.close()}
+})().catch(e=>{console.error(e);process.exitCode=1});

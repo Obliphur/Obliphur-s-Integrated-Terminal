@@ -132,8 +132,11 @@ async function run() {
     await home.getByText('任务总数').waitFor();
     await home.keyboard.press('Escape');
     assert.ok(initCheck.skyLayers >= 3, initCheck);
-    await home.click('#attentionBtn');
-    await home.locator('#officeDialog').getByRole('button',{name:'清空全员上下文',exact:true}).waitFor();
+    assert.equal(await home.isVisible('#attentionBtn'),false);
+    assert.equal(await home.isVisible('#inboxBtn'),false);
+    await home.evaluate(async()=>applyPayload({...await api('office_get',{canvas:appState.canvas}),attention:1}));
+    await home.click('#attentionBtn');await home.locator('#officeDialog').waitFor();
+    assert.equal(await home.locator('#officeDialog').getByRole('button',{name:'清空全员上下文',exact:true}).count(),0);
     await home.keyboard.press('Escape');
 
     // 2. 最小窗口 760x520 自适应不溢出
@@ -286,7 +289,7 @@ async function run() {
       reviewFlowCount: document.querySelectorAll('.wire.flow-review').length,
     }));
     assert.equal(wfStates.oneWait, true);
-    assert.equal(wfStates.oneBadge, '2/5');
+    assert.equal(wfStates.oneBadge, '等待');assert.equal(await wfPage.evaluate(()=>getRoomLiveState('one').badge),'2/5');
     assert.equal(wfStates.twoRev, true);
     assert.equal(wfStates.flowCount, 2);
     assert.equal(wfStates.reviewFlowCount, 1);
@@ -302,7 +305,7 @@ async function run() {
       for(const kind of ['thinking','tool','dispatching','waiting_user','error','idle']){
         jobs[0].room_states.one={kind,op:kind==='tool'?'读取 · a.js':''};paintJobs();
         if(STATE_CLASS[kind]&&!node.classList.contains(STATE_CLASS[kind]))throw Error(kind);
-        if(kind==='tool'&&node.querySelector('.badge').textContent!=='读取 · a.js')throw Error('工具标签');
+        if(kind==='tool'&&(node.querySelector('.badge').textContent!=='工作中'||getRoomLiveState('one').op!=='读取 · a.js'))throw Error('工具标签');
         if(kind==='idle'&&node.classList.contains('running'))throw Error('未恢复空闲');
       }
       jobs[0].room_states.one=state;paintJobs();

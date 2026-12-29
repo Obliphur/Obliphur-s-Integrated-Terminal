@@ -22,25 +22,37 @@
 <div id="selectionBar" class="bar" hidden></div>
 <div id="menu" hidden></div>
 <template id="window">
-<section class="panel" role="dialog">
-<div class="bar handle"><h2></h2><button data-act="pin" title="置顶">◇</button><button data-act="min">−</button><button data-act="close">×</button></div>
+<section class="panel chatPanel" role="dialog">
+<div class="bar handle"><h2></h2><button data-act="ctx" aria-label="会话菜单" title="会话菜单" aria-haspopup="true">⋯</button><button data-act="pin" title="置顶">◇</button><button data-act="min" title="最小化">−</button><button data-act="close" title="关闭">×</button></div>
 <div class="targets"><b>发送给</b><div class="recipients"></div>
 <label data-act="batch" hidden><input type="checkbox" data-act="required">必须全部完成</label>
 <button data-act="read" title="在新窗口阅读本地 Markdown 文件">打开 MD</button>
-<button data-act="clear" class="danger">清空记录</button></div>
+<button data-act="clear" class="danger" hidden>清空记录</button></div>
 <div class="feed" aria-live="polite"></div>
-<div class="compose"><div class="files"></div><textarea rows="2" maxlength="24000" placeholder="输入消息，Shift + Enter 换行"></textarea>
-<div class="bar"><button data-act="attach" title="附加文件">＋ 文件</button><button data-act="folder">目录</button>
-<select data-act="kind" aria-label="发言方式"><option value="normal">按策略</option><option value="ask">要求回复</option><option value="notice">仅通知</option></select>
-<button data-act="ctx">更多 ▾</button><button class="primary" data-act="send">发送 ↑</button></div></div>
+<div class="compose"><div class="files"></div>
+<div class="chatOptions"><select data-act="kind" aria-label="发言方式" hidden><option value="normal">按策略</option><option value="ask">要求回复</option><option value="notice">仅通知</option></select><span data-act="settings"></span></div>
+<div class="chatLink" hidden><span aria-live="polite"></span><button data-act="unlink" title="取消关联，恢复原草稿" aria-label="取消关联">×</button></div>
+<div class="bar"><button data-act="plus" title="添加附件或切换发言方式" aria-label="添加" aria-haspopup="true">＋</button>
+<textarea rows="2" maxlength="24000" aria-label="消息" placeholder="输入消息，Shift + Enter 换行"></textarea>
+<button class="primary" data-act="send">发送 ↑</button></div>
+<button data-act="attach" hidden>添加文件</button><button data-act="folder" hidden>添加目录</button></div>
 <input type="file" hidden multiple><input type="file" hidden multiple webkitdirectory>
 </section></template>
 <dialog id="tools" class="wide"><div class="bar"><h2></h2><button data-close>×</button></div><div id="toolBody"></div></dialog>
-<dialog id="approval"><h2></h2><pre></pre><div class="bar"><button id="deny">拒绝并取消任务</button><button id="later">稍后处理</button><button id="allowTask" hidden>本任务允许该员工使用此客户端</button><button id="allow" class="primary">仅允许此次</button></div></dialog>
+<dialog id="approval" aria-labelledby="approvalTitle" aria-describedby="approvalWho approvalImpact">
+<div id="approvalWho"></div>
+<h2 id="approvalTitle"></h2>
+<div id="approvalTarget"></div>
+<div id="approvalImpact"><strong id="approvalRisk"></strong><div id="approvalEffect"></div></div>
+<button id="approvalToggle" aria-controls="approvalDetail" aria-expanded="false" hidden>展开完整差异</button>
+<pre id="approvalDetail" tabindex="0"></pre>
+<div id="approvalScope">“仅允许此次”只批准当前请求。拒绝会取消整个任务，不会撤销已执行的操作。</div>
+<div class="bar"><button id="deny" class="danger">拒绝并取消任务</button><button id="later" autofocus>稍后处理</button><button id="allowTask" hidden>本任务允许该员工使用此客户端</button><button id="allow" class="primary">仅允许此次</button></div>
+</dialog>
 <dialog id="areaEditor"><form id="areaForm">
 <div class="bar"><h2>工作区</h2><button type="button" data-close>×</button></div>
 <label>名称<input id="areaName" required maxlength="40"></label>
-<label>工作区权限<select id="areaLevel"><option value="0">L0 · 禁用文件访问</option><option value="1">L1 · 读取工作区</option><option value="2">L2 · 审批后写入</option><option value="3">L3 · 审批后运行自检</option><option value="4">L4 · 申请额外权限</option><option value="5">L5 · 全机读写及运行程序（无需审批）</option></select></label>
+<label>工作区权限<select id="areaLevel"><option value="0">不访问文件</option><option value="1">只读工作区文件</option><option value="2">审批后可写入工作区</option><option value="3">审批后还可运行项目自检</option><option value="4">还可申请额外权限</option><option value="5">全机读写和运行程序，高风险仍需审批</option></select></label>
 <div id="swatches"></div>
 <div class="bar"><b>共享目录</b><button type="button" id="folderPick">＋ 选择文件夹</button></div>
 <div id="folderList"></div>
@@ -49,18 +61,21 @@
 <div class="bar"><button type="button" id="areaDelete" class="danger">删除工作区</button><button class="primary">保存工作区</button></div>
 </form></dialog>
 <dialog id="room"><form id="roomForm">
-<div class="bar"><h2>员工属性</h2><button type="button" data-close>×</button></div>
+<div class="bar"><h2>员工属性</h2><button type="button" data-close aria-label="关闭">×</button></div>
 <div class="roomCore">
-<label>员工名称<input id="roomName" required maxlength="40"></label>
-<label>配置<select id="binding"></select></label>
-<label>员工指令<textarea id="memory" maxlength="1000" rows="4" placeholder="描述这名员工的职责与行为约束…"></textarea></label>
-<div class="roomCoreGrid">
-<label>回复策略<select id="policy"></select></label>
-<label>运行模式<select id="mode"><option value="chat">对话 · 禁用文件工具</option><option value="controlled">受控工作 · 按工作区授权</option><option value="native">原生 Codex · 独立目录</option></select></label>
+<label>姓名<input id="roomName" required maxlength="40"></label>
+<label>模型<select id="binding"></select></label>
+<label>职责<textarea id="memory" maxlength="1000" rows="4" placeholder="描述这名员工的职责与行为约束…"></textarea></label>
+<div id="roomHighlights" aria-label="单独设置" hidden></div>
 </div>
-</div>
-<details id="secMemory" class="roomSec"><summary><span>自动策略与记忆</span><small id="badgeMemory" class="secBadge"></small></summary>
+<details id="roomAdvanced"><summary>高级设置</summary>
+<details id="secMemory" class="roomSec"><summary><span>执行策略与记忆</span><small id="badgeMemory" class="secBadge"></small></summary>
 <div id="roomAuto" class="autoFields">
+<div><label>超时（秒）<input type="number" min="10" max="1800" id="timeout" name="timeout" value="180"></label></div>
+<div><label>重试次数<input type="number" min="0" max="10" id="retries" name="retries" value="0"></label></div>
+<div><label><input type="checkbox" id="cooldownReset" name="cooldown_reset" checked>间隔后再试</label></div>
+<div><label>等待（分钟）<input type="number" min="1" max="120" id="cooldownMinutes" name="cooldown_minutes" value="5"></label></div>
+<div><label>重试轮数<input type="number" min="0" max="10" id="cooldownCycles" name="cooldown_cycles" value="2"></label></div>
 <div><label><input type="checkbox" id="autoCompact" name="auto_compact" checked>空闲时立即自动压缩</label></div>
 <div><label>上下文占用阈值（%）<input id="compactPercent" name="compact_percent" type="number" min="1" max="100" required value="25"></label></div>
 <div><button type="button" id="autoWorkMemory" name="auto_work_memory" class="toggleBtn">自动更新工作记忆</button></div>
@@ -80,7 +95,8 @@
 <textarea id="personaMemory" maxlength="8000" rows="4" placeholder="记录表达风格、互动偏好、性格习惯与相处印象…"></textarea>
 </div>
 </details>
-<details id="secCollab" class="roomSec"><summary><span>协作与上下文</span><small id="badgeCollab" class="secBadge"></small></summary>
+<details id="secCollab" class="roomSec"><summary><span>回复与协作</span><small id="badgeCollab" class="secBadge"></small></summary>
+<label>回复策略<select id="policy"></select></label>
 <label>上下文<select id="context"><option value="separate">按发送方隔离</option><option value="shared">员工共享</option><option value="task">按任务编号共享</option><option value="none">无记忆</option></select></label>
 <div class="roomChecks">
 <label><input type="checkbox" id="delegate">允许自主委托和发送资料</label>
@@ -88,44 +104,52 @@
 </div>
 <div id="overrides"></div>
 </details>
-<details id="secExec" class="roomSec"><summary><span>工作区与执行</span><small id="badgeExec" class="secBadge"></small></summary>
-<label>文件权限<select id="level"><option value="inherit">跟随工作区</option><option value="0">L0 · 禁用文件访问</option><option value="1">L1 · 读取工作区</option><option value="2">L2 · 审批后写入</option><option value="3">L3 · 审批后运行自检</option><option value="4">L4 · 申请额外权限</option><option value="5">L5 · 全机读写及运行程序（无需审批）</option></select></label>
+<details id="secExec" class="roomSec"><summary><span>工作模式与权限</span><small id="badgeExec" class="secBadge"></small></summary>
+<label>工作模式<select id="mode"><option value="chat">仅对话，不使用文件工具</option><option value="controlled">受控工作，按权限使用文件</option><option value="native">原生 Codex，使用独立任务目录</option></select></label>
+<label>文件权限<select id="level">
+<option value="inherit">跟随工作区</option>
+<option value="0">不访问文件</option>
+<option value="1">只读工作区文件</option>
+<option value="2">审批后可写入工作区</option>
+<option value="3">审批后还可运行项目自检</option>
+<option value="4">还可申请额外权限</option>
+<option value="5">全机读写和运行程序，高风险仍需审批</option>
+</select></label>
 <div id="roomMounts"></div>
-<div class="roomPairGrid">
-<label>超时（秒）<input type="number" min="10" max="1800" id="timeout"></label>
-<label>重试次数<input type="number" min="0" max="10" id="retries"></label>
-</div>
-<label><input type="checkbox" id="cooldownReset" checked>启用间歇重置（连续重试失败后间隔再试）</label>
-<div class="roomPairGrid">
-<label>间歇等待（分钟）<input type="number" min="1" max="120" id="cooldownMinutes"></label>
-<label>间歇重置轮数<input type="number" min="0" max="10" id="cooldownCycles"></label>
-</div>
+<label><input type="checkbox" id="bridge">允许查询 OIT 课程和进度</label>
 </details>
-<details id="secMisc" class="roomSec roomMisc"><summary><span>其他与杂项</span><small id="badgeMisc" class="secBadge"></small></summary>
-<label>备用配置<select id="backup"></select></label>
+<details id="secRuntime" class="roomSec"><summary><span>备用模型</span><small id="badgeRuntime" class="secBadge"></small></summary>
+<label>备用模型<select id="backup"></select></label>
+</details>
+<details id="secMisc" class="roomSec"><summary><span>标识与人设</span><small id="badgeMisc" class="secBadge"></small></summary>
 <div class="roomPairGrid">
 <label>标识颜色<select id="color"><option value="jade">松绿</option><option value="blue">海蓝</option><option value="gold">琥珀</option><option value="rose">玫瑰</option><option value="violet">紫藤</option><option value="slate">石青</option></select></label>
 <label>角色人设标识<input id="persona" maxlength="60" placeholder="可选"></label>
 </div>
-<label><input type="checkbox" id="bridge">允许查询 OIT 课程和进度</label>
+</details>
+<details id="secProtocol" class="roomSec"><summary><span>技术协议</span></summary>
+<label>API 工具调用协议<select id="toolProtocol"><option value="auto">自动选择</option><option value="native">原生函数调用</option><option value="json">JSON 文本</option></select></label>
+</details>
 </details>
 <div class="bar roomFoot"><button type="button" data-close>取消</button><button class="primary">保存属性</button></div>
 </form></dialog>
 <dialog id="profiles" class="wide">
 <div class="bar"><h2>配置管理</h2><div><button type="button" id="syncProfiles">同步 OIT 配置</button><button data-close>×</button></div></div>
-<label class="bar"><input type="checkbox" id="autoApprove"><span id="approvalLabel">自动同意所有申请（全部画布）</span></label>
+<label class="bar"><input type="checkbox" id="autoApprove"><span id="approvalLabel">自动同意常规申请（全部画布，重启后仍生效）</span></label>
+<details id="systemSettings" class="roomSec" hidden></details>
 <div class="split"><div><button id="addProfile">＋ 新建配置</button><div id="profileList"></div></div>
 <form id="profileForm">
 <label>配置名称<input id="profileName" required maxlength="40"></label>
 <label>客户端<select id="provider"></select></label>
 <div id="oitFields">
 <label>接口地址<input id="baseURL" autocomplete="off"></label>
-<label>协议<select id="protocol"><option>openai</option><option>anthropic</option><option>gemini</option><option hidden disabled>cli</option></select></label>
 <label>密钥<input type="password" id="apiKey" autocomplete="new-password"></label>
 <label><input type="checkbox" id="clearKey">清除已存密钥</label>
 <label>客户端路径<input id="command"></label>
+<details id="profileAdvanced"><summary>高级连接选项</summary>
+<label>协议<select id="protocol"><option>openai</option><option>anthropic</option><option>gemini</option><option hidden disabled>cli</option></select></label>
 <label>推理强度<select id="effort"><option>auto</option><option>default</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option></select></label>
-<label>图片质量<select id="quality"><option>auto</option><option>economy</option><option>standard</option><option>high</option><option>original</option></select></label></div>
+<label>图片质量<select id="quality"><option>auto</option><option>economy</option><option>standard</option><option>high</option><option>original</option></select></label></details></div>
 <label>模型<input id="model" maxlength="120" placeholder="输入模型名或从列表选择"></label>
 <label>共享上下文窗口（Token）<input type="number" id="sharedWindow" placeholder="跟随默认" min="4000" max="2000000" step="1"></label>
 <div id="probes"><button type="button" id="discover">获取模型</button><button type="button" id="probe">测试连接</button><button type="button" id="copyProfile">复制</button>

@@ -96,11 +96,12 @@ def css_bundle():
   --gold: #b07e2f;
   --danger: #dc2626;
 }
+[data-work] .rs-actor-labels, [data-work] .rs-mode-chip { display: none; }
 """
     return bridge_css + "\n" + SCENE_CSS
 
 
-_OFFICE_TIME_JS = r"""
+_OFFICE_SHARED_JS = r"""
 function officeDaylight(now=new Date()) {
   const h = now.getHours();
   if (h >= 5 && h <= 7) return 'dawn';
@@ -108,23 +109,50 @@ function officeDaylight(now=new Date()) {
   if (h >= 17 && h <= 19) return 'dusk';
   return 'night';
 }
+
+const OFFICE_ACTIVITIES = {
+  idle: '空闲',
+  thinking: '思考中',
+  tool: '操作中',
+  dispatching: '分派中',
+  waiting_sub: '等待协作',
+  review: '审核中',
+  waiting_user: '等你确认',
+  error: '异常',
+  waiting: '等待中',
+};
+
+// 两套投影共用同一组无文字图形。等待与异常比普通工作醒目。
+function officeSignal(parent, kind, x, y, urgent = kind === 'waiting_user' || kind === 'error') {
+  const marks = {
+    thinking: ['#386479','M-5 0h.1 M0 0h.1 M5 0h.1'],
+    tool: ['#206565','M-5 -3h10v6h-10z M-2 0h4'],
+    dispatching: ['#23658e','M-5 -4l5 4-5 4 M1 -4l5 4-5 4'],
+    review: ['#7051a4','M-5 0l3 3 7-7'],
+    waiting_sub: ['#37677b','M-4 -5h8l-8 10h8z'],
+    waiting_user: ['#b55604','M-3 -3a3.2 3.2 0 1 1 5 3L0 2 M0 5h.1'],
+    error: ['#b82d44','M0 -5v6 M0 5h.1'],
+    waiting: ['#53657a','M0 -5v5l4 2'],
+  };
+  const mark = marks[kind];
+  if (!mark) return;
+  const add = (tag, attrs) => {
+    const node = document.createElementNS(parent.namespaceURI,tag);
+    for (const [key,value] of Object.entries(attrs)) node.setAttribute(key,value);
+    parent.append(node);
+    return node;
+  };
+  add('circle',{cx:x,cy:y,r:urgent?13:9,fill:urgent && kind!=='error'?'#ae5008':mark[0],stroke:urgent?'#fff1b2':'#e1ecf5','stroke-width':urgent?2.5:1});
+  add('path',{d:mark[1],transform:'translate('+x+' '+y+') scale('+(urgent?1.4:1)+')',fill:'none',
+    stroke:'white','stroke-width':2,'stroke-linecap':'round','stroke-linejoin':'round'});
+}
 """
 
 _OFFICE_ADAPTER_JS = r"""
 window.OrchestraOffice = (() => {
   const GENERIC_LAYOUT = __GENERIC_LAYOUT__;
   const PALETTES = __THEME_PALETTES__;
-  const STATE_LABELS = {
-    idle: '空闲',
-    thinking: '思考中',
-    tool: '执行工具',
-    dispatching: '下发任务',
-    waiting_sub: '等待下属',
-    review: '审核中',
-    waiting_user: '等待用户',
-    error: '异常',
-  };
-
+  const STATE_LABELS = OFFICE_ACTIVITIES;
   function personaModel(room) {
     const id = String(room?.persona || '').trim().toLowerCase();
     return ['claudia','charlotte','gemina'].includes(id) ? id : 'user';
@@ -147,7 +175,7 @@ window.OrchestraOffice = (() => {
 
   function actorAnchorForState(kind, isMain) {
     if (isMain) return { x: 0.54, y: 0.61, z: 4 };
-    if (kind === 'dispatching' || kind === 'waiting_user' || kind === 'waiting_sub') {
+    if (kind === 'dispatching' || kind === 'waiting_user' || kind === 'waiting_sub' || kind === 'waiting') {
       return { x: 0.16, y: 0.78, z: 4 };
     }
     if (kind === 'thinking' || kind === 'tool' || kind === 'review' || kind === 'error') {
@@ -157,7 +185,7 @@ window.OrchestraOffice = (() => {
   }
 
   function buildState(roomObj, roomState, themeKey, layoutOverride = null) {
-    const kind = roomState?.kind || 'idle';
+    const kind = roomState?.work_state || roomState?.kind || 'idle';
     const isMain = roomObj?.id === 'main';
     const basePal = PALETTES[themeKey] || PALETTES.jade;
     const stateAccent = {
@@ -167,17 +195,17 @@ window.OrchestraOffice = (() => {
     const pal = stateAccent ? { ...basePal, accent: stateAccent } : basePal;
     const layout = layoutOverride || GENERIC_LAYOUT;
     const active = kind !== 'idle';
-    const opLabel = roomState?.op || STATE_LABELS[kind] || '';
+    const opLabel = STATE_LABELS[kind] || '';
     const waitBadge = roomState?.progress || '';
-    const actorName = roomObj?.persona ? `${roomObj.name} · ${roomObj.persona}` : (roomObj?.name || '工位');
+    const actorName = roomObj?.name || '工位';
     const deskItems = active || (roomState?.artifacts_count > 0) ? [{ id: 'task_doc', name: roomState?.task_title || '在办工作' }] : [];
     const occ = {
       id: roomObj?.id || 'worker',
       name: actorName,
       is_me: isMain,
       anchor: actorAnchorForState(kind, isMain),
-      position: opLabel,
-      activity: active ? (waitBadge ? `${opLabel} (${waitBadge})` : opLabel) : '',
+      position: roomState?.task_title || '',
+      activity: !active ? '' : waitBadge ? opLabel + ' · ' + waitBadge : opLabel,
     };
     const hasMem = !!(roomObj?.memory || roomObj?.auto_work_memory || roomObj?.auto_persona_memory);
     return {
@@ -208,8 +236,8 @@ window.OrchestraOffice = (() => {
     const light = options.light || officeDaylight();
     const themeKey = options.theme || 'jade';
     const state = buildState(roomObj, roomState, themeKey, options.layout || null);
-    const actor = state.occupants[0], model = personaModel(roomObj), kind = roomState?.kind || 'idle';
-    const working = ['thinking','tool','review','error'].includes(kind);
+    const actor = state.occupants[0], model = personaModel(roomObj), kind = roomState?.work_state || roomState?.kind || 'idle';
+    const working = ['thinking','tool','review'].includes(kind);
     const dir = working ? 'ne' : (actor.anchor.x < 0.3 ? 'sw' : 's');
     if (mode === 'iso') {
       const frame = RoomPixel.frame(dir,'idle',0,model,{});
@@ -229,19 +257,20 @@ window.OrchestraOffice = (() => {
     if (previous !== container.dataset.rsSig || container.dataset.work !== kind) {
       container.dataset.work = kind;
       const svg = container.querySelector('svg.scene-svg');
+      container.querySelector('.rs-hover-pill')?.classList.remove('visible');
       svg?.querySelector('.officeSignal')?.remove();
       if (svg && mode === 'iso' && kind !== 'idle') {
         const sprite = svg.querySelector('.rs-standee-img');
         if (sprite) RoomPixel.play(sprite,dir,false,model);
-        drawSignal(svg,state,roomState);
+        drawSignal(svg,state,kind);
       }
     }
     return true;
   }
 
   // 信号与原小屋共用家具坐标；不绑定设施、移动或存档事件。
-  function drawSignal(svg,state,work) {
-    const kind = work.kind, color = state.colors.accent;
+  function drawSignal(svg,state,kind) {
+    const color = state.colors.accent;
     const add = (parent,tag,attrs) => {
       const node = document.createElementNS(svg.namespaceURI,tag);
       for (const [key,value] of Object.entries(attrs)) node.setAttribute(key,value);
@@ -260,20 +289,15 @@ window.OrchestraOffice = (() => {
     } else if (kind === 'tool' || kind === 'waiting_sub') {
       const wait = kind === 'waiting_sub';
       at(item(wait?'board':'desk'),wait?80:46);
-      const raw = (wait ? work.progress : work.op) || STATE_LABELS[kind];
-      const label = raw.length > 18 ? raw.slice(0,17)+'…' : raw;
-      const width = Math.max(62,label.length*16+22);
-      add(layer,'rect',{x:-width/2,y:-16,width,height:32,rx:12,fill:color});
-      add(layer,'text',{y:6,'text-anchor':'middle','font-size':17,fill:'white'}).textContent = label;
+      officeSignal(layer,kind,0,0);
     } else if (kind === 'review') {
       at(item('desk'),43);
       add(layer,'ellipse',{cx:0,cy:0,rx:54,ry:32,fill:color,opacity:.24,class:'rs-lamp-glow'});
       add(layer,'path',{d:'M-25 0L-3 -12L26 2L4 14Z',fill:'white',stroke:color});
       add(layer,'path',{d:'M-8 -2L-2 4L10 -5',stroke:'#dc2626','stroke-width':3,fill:'none'});
-    } else if (kind === 'error') {
-      at(item('desk'),77);
-      add(layer,'circle',{r:19,fill:color,stroke:'white','stroke-width':3});
-      add(layer,'text',{y:9,'text-anchor':'middle','font-size':26,'font-weight':700,fill:'white'}).textContent='!';
+    } else if (kind === 'error' || kind === 'waiting_user' || kind === 'waiting') {
+      at(state.occupants[0].anchor,98);
+      officeSignal(layer,kind,0,0);
     } else {
       at(item('door'),54);
       add(layer,'circle',{r:16,fill:'none',stroke:color,'stroke-width':3,class:'rs-wave'});
@@ -292,7 +316,7 @@ def js_bundle():
         .replace("__GENERIC_LAYOUT__", json.dumps(GENERIC_OFFICE_LAYOUT, ensure_ascii=False))
         .replace("__THEME_PALETTES__", json.dumps(THEME_PALETTES, ensure_ascii=False))
     )
-    return SCENE_JS + _OFFICE_TIME_JS + adapter
+    return SCENE_JS + _OFFICE_SHARED_JS + adapter
 
 
 def urban_css_bundle():
@@ -330,10 +354,25 @@ def urban_css_bundle():
   font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
 }
 .uo-staff { cursor: pointer; outline: none; }
-.uo-staff:hover .uo-badge, .uo-staff:focus-visible .uo-badge {
-  stroke: #fff;
+.uo-staff:hover .uo-hit, .uo-staff:focus-visible .uo-hit {
+  stroke: #e1f7ff;
   stroke-width: 1.6;
-  filter: drop-shadow(0 1px 3px #153d5d);
+}
+.uo-staff-tip {
+  position: absolute;
+  pointer-events: none;
+  z-index: 16;
+  max-width: min(320px, 90%);
+  padding: 8px 12px;
+  border-radius: 9px;
+  background: #0b2033f5;
+  border: 1px solid #7297ad;
+  box-shadow: 0 3px 12px #00101d55;
+  color: #f2f9ff;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+  font-size: 14px;
 }
 .uo-furn {
   cursor: pointer;
@@ -1326,8 +1365,14 @@ window.UrbanOfficeScene = (() => {
     return ag;
   }
 
+  function typingAtDesk(person) {
+    return person.pose_mode === 'computer' && !person.needs_attention &&
+      (!person.work_state || person.work_state === 'tool' || person.work_state === 'dispatching');
+  }
+
   function screenMode(it, state) {
-    if (it.seat && state.staff?.some(person => person.busy && person.seat_id === it.seat)) return "active";
+    const employee = it.seat && state.staff?.find(p => p.busy && p.seat_id === it.seat);
+    if (employee) return typingAtDesk(employee) ? 'active' : 'standby';
     if (!state.hideActor && it.seat && it.seat === state.actor?.seat_id) {
       return state.actor.pose_mode === "computer" ? "active" : state.computer_mode || "standby";
     }
@@ -1348,6 +1393,7 @@ window.UrbanOfficeScene = (() => {
   function drawFigure(parent, p, seat) {
     const [x,y] = iso(...p.xy), color = accents[p.color] || accents.jade;
     const [fx,fy] = p.facing || [1,0], dir = Math.sign(fx-fy) || 1;
+    const typing = typingAtDesk(p) && seat;
     const rise = seat ? (Number(seat.surface)||.46)*ISO.pixelsPerMetre : 25;
     const body = el('g',{class:'uo-actor uo-figure','data-pose':seat?'sit':'stand',
       transform:'translate('+x+' '+(y-rise)+') scale('+dir+' 1)'},parent);
@@ -1365,10 +1411,10 @@ window.UrbanOfficeScene = (() => {
     el('rect',{x:-9,y:-26,width:19,height:23,rx:7,fill:color},body);
     if (fx+fy>=0) el('rect',{x:3,y:-19,width:5,height:7,rx:1,fill:'#edf7ff'},body);
     for(const sign of [1,-1]) {
-      const x = p.busy || seat ? 16+sign*5 : sign*13, y = p.busy ? -17-sign*3 : -5;
+      const x = seat ? 16+sign*5 : sign*13, y = typing ? -17-sign*3 : -5;
       limb([[sign*8,-18],[sign*12,-9],[x,y]],mid,6);
       const hand = bead(x,y,3.7,'#e6f6ff');
-      if (p.busy) { hand.setAttribute('class','uo-tap'); hand.style.animationDelay=sign>0?'-.25s':'0s'; }
+      if (typing) { hand.setAttribute('class','uo-tap'); hand.style.animationDelay=sign>0?'-.25s':'0s'; }
     }
     bead(0,-38,14.5,edge);
     bead(0,-39,13.4,mix(color,'#ffffff',.4));
@@ -1380,32 +1426,48 @@ window.UrbanOfficeScene = (() => {
   }
 
   function staffBadge(parent, person, x, y, plan, geometric) {
-    const activity = person.busy ? '工作中' : person.activity || '空闲';
-    const title = (person.name || person.id) + ' · ' + activity;
+    const kind = person.work_state || (person.busy ? '' : 'idle');
+    const urgent = person.needs_attention ?? (kind === 'waiting_user' || kind === 'error');
+    const label = OFFICE_ACTIVITIES[kind] || (person.busy ? '工作中' : '空闲');
+    const details = person.activity && person.activity !== label ? Array.from(person.activity).slice(0,80).join('') : '';
+    const title = [(person.name || person.id) + ' · ' + label, details].filter(Boolean).join('\n');
     const color = accents[person.color] || accents.jade;
     const g = el('g', {class:'uo-staff', 'data-staff':person.id, 'data-busy':String(!!person.busy),
-      transform:'translate('+x+','+(y+(plan ? 0 : geometric ? 8 : -10))+')', role:'button', 'aria-label':title, tabindex:0},parent);
-    el('title',{},g).textContent = title;
+      'data-work-state':kind, 'data-needs-attention':String(urgent), transform:'translate('+x+','+(y+(plan ? 0 : geometric ? 8 : -10))+')',
+      role:'button', 'aria-label':title, tabindex:0},parent);
     if (plan) {
-      el('circle',{r:11,fill:color,stroke:'#152b42','stroke-width':2},g);
+      el('circle',{class:'uo-hit',r:11,fill:color,stroke:'#152b42','stroke-width':2},g);
     } else {
       // 只命中身体附近，不让 192px 透明画布挡住相邻电脑。
-      el('rect',{x:-14,y:-84,width:28,height:geometric?74:94,rx:11,fill:'transparent'},g);
+      el('rect',{class:'uo-hit',x:-14,y:-84,width:28,height:geometric?74:94,rx:11,fill:'transparent'},g);
     }
-    const chars = Array.from(person.name || person.id), name = chars.length > 7 ? chars.slice(0,6).join('')+'…' : chars.join('');
-    const text = el('text', {x:4,y:plan?-18:-93,fill:'#f1f8ff','text-anchor':'middle','font-size':10,'font-weight':600},g);
-    text.textContent = name;
-    if (!person.busy && person.activity) {
-      const label = Array.from(person.activity);
-      el('tspan',{fill:'#b5e5ed','font-weight':400},text).textContent=' · '+label.slice(0,5).join('')+(label.length>5?'…':'');
-    }
-    const width = Math.max(34,Math.ceil(text.getComputedTextLength() || text.textContent.length*10)+22);
-    const badge = el('rect',{class:'uo-badge',x:-width/2,y:plan?-31:-106,width,height:18,rx:7,
-      fill:'#0c1e30','fill-opacity':.94,stroke:color,'stroke-width':.85},g);
-    g.insertBefore(badge,text);
-    el('circle',{cx:-width/2+7,cy:plan?-22:-97,r:2.6,fill:person.busy?'#56f4c5':'#8296a8'},g);
+    officeSignal(g,urgent && kind!=='error' ? 'waiting_user' : kind,plan?11:15,plan?-15:-88,urgent);
+    const stage = parent.ownerSVGElement.parentElement;
+    // 提示使用屏幕像素，缩放和监控小窗中仍可读，也不会遮挡旁边工位的点击。
+    const show = () => {
+      stage.querySelector('.uo-staff-tip')?.remove();
+      const tip = document.createElement('div');
+      tip.className = 'uo-staff-tip';
+      tip.dataset.for = person.id;
+      tip.setAttribute('aria-hidden','true');
+      tip.textContent = title;
+      stage.append(tip);
+      const a = g.getBoundingClientRect(), b = stage.getBoundingClientRect();
+      tip.style.left = Math.max(0,Math.min(b.width-tip.offsetWidth,a.left-b.left+(a.width-tip.offsetWidth)/2))+'px';
+      const above = a.top-b.top-tip.offsetHeight-8;
+      tip.style.top = Math.max(0,above>=0 ? above : Math.min(a.bottom-b.top+8,b.height-tip.offsetHeight))+'px';
+    };
+    const hide = () => {
+      const tip = stage.querySelector('.uo-staff-tip');
+      if (tip?.dataset.for === person.id) tip.remove();
+    };
+    g.addEventListener('mouseenter',show);
+    g.addEventListener('mouseleave',hide);
+    g.addEventListener('focus',show);
+    g.addEventListener('blur',hide);
     const open = ev => {
       ev.stopPropagation();
+      hide();
       const cache = g.ownerSVGElement._uoCache;
       cache.onStaffClick?.(cache.people.get(person.id));
     };
@@ -1423,6 +1485,8 @@ window.UrbanOfficeScene = (() => {
     const sig = JSON.stringify([!!click, people]);
     if (sig === cache.peopleSig) return;
     cache.peopleSig = sig;
+    svg.parentElement.querySelector('.uo-staff-tip')?.remove();
+    const focused = svg.contains(document.activeElement) && document.activeElement.dataset.staff;
     for (const layer of cache.staffLayers || []) layer.remove();
     const badges = el('g', {class:'uo-staff-labels','pointer-events':click?'auto':'none'},svg);
     cache.staffLayers = [badges];
@@ -1433,13 +1497,14 @@ window.UrbanOfficeScene = (() => {
         const layer = el('g', {class:'uo-staff-body','pointer-events':'none'},svg);
         cache.staffLayers.push(layer);
         if (geometric) drawFigure(layer,p,p.posture==='sit' && state.layout.items.find(i=>i.id===p.seat_id));
-        else drawActor(layer,{...p,model:persona},state.layout,cache.depthBoxes);
+        else drawActor(layer,{...p,model:persona,pose_mode:typingAtDesk(p)?'computer':'standby'},state.layout,cache.depthBoxes);
         if (p.posture !== 'sit') placeStanding(cache,layer,...p.xy);
       }
       const badge = staffBadge(badges,p,...(plan ? pl(...p.xy) : iso(...p.xy)),plan,geometric);
       if (!click) badge.removeAttribute('tabindex');
     }
     svg.append(badges);
+    if (focused && click) badges.querySelector('[data-staff="'+CSS.escape(focused)+'"]')?.focus({preventScroll:true});
   }
 
   function drawPlanView(svg, state) {
@@ -1667,5 +1732,5 @@ window.UrbanOfficeScene = (() => {
 
 def urban_js_bundle():
     """都市办公室专用前端引擎（仅复用 RoomPixel 与 RoomView，保留住宅版不受修改）。"""
-    return PIXEL_JS + "\n" + VIEW_JS + _OFFICE_TIME_JS + _URBAN_OFFICE_JS
+    return PIXEL_JS + "\n" + VIEW_JS + _OFFICE_SHARED_JS + _URBAN_OFFICE_JS
 

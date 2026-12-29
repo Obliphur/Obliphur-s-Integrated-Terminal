@@ -179,7 +179,7 @@ class Job:
         self.db = desk.tasks
         self.t = tree or tasks.create(req, graph, desk.catalog.stamp())
         self.id = self.t['id']
-        self.rooms = board.effective_rooms(graph)
+        self.rooms = board.effective_rooms(graph, self.desk)
         if not self.t.get('effect') and self.t.get('effect_node'):
             # Hub 核实已执行后会移除 pending；不能只靠提示词要求模型不重发。
             owner = self._node(self.t.pop('effect_node'))
@@ -386,7 +386,7 @@ class Job:
                 time.sleep(delay)
             try:
                 graph = board.load(self.desk.folder)
-                room = board.effective_rooms(graph).get(target)
+                room = board.effective_rooms(graph, self.desk).get(target)
                 if not room or room.get('portal'):
                     return
                 if not (memories.auto_scopes(room) or room.get('auto_clear')):
@@ -1736,6 +1736,7 @@ class Job:
         from . import toolsets
         ctx['tool_protocol']=toolsets.protocol(room,chat['provider'])
         self._extract_constraints(n, chat, grants, ctx)
+        n['plain_dialog'] = mode == 'chat' and chat['provider'] not in ('agy', 'codex', 'claude')
         if mode == 'controlled' and chat['provider'] not in ('demo', 'agy'):
             method = experience.recall(self, n, tools)
             if method:
@@ -2037,7 +2038,7 @@ class Job:
                     with self.tree_lock:
                         n.pop('pending', None)
                     raise
-                new_r = board.effective_rooms(next_g)[rid]
+                new_r = board.effective_rooms(next_g, self.desk)[rid]
                 detail = (
                     f"员工名称：{new_r['name']}（ID：{rid}）\n"
                     f"接入上级：{room['name']}\n"
@@ -2052,7 +2053,7 @@ class Job:
                 updated = board.update(self.desk.folder, dict(next_g, _preserveAccess=True))
                 with self.tree_lock:
                     self.graph = updated
-                    self.rooms = board.effective_rooms(updated)
+                    self.rooms = board.effective_rooms(updated, self.desk)
                     self.t['graph'] = updated['revision']
                     self.t['scope'] = tasks.scope(updated)
                     self.t['org_snapshot'] = org_adjust.snapshot(updated)

@@ -122,7 +122,7 @@ async function autoPolicies(page){
   const saveCanvas=async()=>{await click('保存画布设置');await page.waitForSelector('#tools[open]',{state:'hidden'})};
   const open=async(batch=false)=>{
     if(!batch)await page.click('[data-id=one] .more');await click(batch?'批量自动策略':'员工属性');
-    if(!batch)await page.click('#secMemory summary');
+    if(!batch){await page.click('#roomAdvanced>summary');await page.click('#secMemory summary')}
   };
   const save=async()=>{await click('保存属性');await page.waitForSelector('#room[open]',{state:'hidden'})};
   const get=()=>page.evaluate(async()=>{
@@ -187,7 +187,7 @@ async function autoPolicies(page){
 async function memoryAndRetry(page){
   const click=text=>page.getByRole('button',{name:text,exact:true}).click();
   const open=async()=>{
-    await page.click('[data-id=one] .more');await click('员工属性');await page.click('#secMemory summary');
+    await page.click('[data-id=one] .more');await click('员工属性');await page.click('#roomAdvanced>summary');await page.click('#secMemory summary');
     await page.waitForSelector('#workMemory:enabled');
   };
   const save=async()=>{await click('保存属性');await page.waitForSelector('#room[open]',{state:'hidden'})};
@@ -257,7 +257,7 @@ async function interactions(page) {
   await click('共享记忆');
   await escape();
   await page.click('[data-id=one] .more');
-  await click('员工属性');
+  await click('员工属性');await page.click('#roomAdvanced>summary');
   await page.click('#secMemory summary');
   assert.equal(await page.inputValue('#autoMemoryMinutes'),'4');
   assert.equal(await page.getAttribute('#autoClear','aria-pressed'),'false');
@@ -269,11 +269,11 @@ async function interactions(page) {
   assert.deepEqual([attrs.auto_clear,attrs.auto_clear_minutes,attrs.auto_memory_minutes],[true,2,7]);
   await page.click('#secMemory summary');
   assert.ok(!['tool_protocol','tool_plan','tool_allow','mcp_tools'].some(k=>k in attrs));
-  await page.selectOption('#mode','chat');
-  await page.click('#secExec summary');
+  await page.click('#secExec summary');await page.selectOption('#mode','chat');
   assert.equal(await page.isVisible('#level'), false);
   await page.selectOption('#mode','controlled');
   await page.waitForSelector('#level');
+  await page.click('#secMemory summary');
   await page.uncheck('#cooldownReset');
   assert.equal(await page.isVisible('#cooldownMinutes'), false);
   await escape();
@@ -340,7 +340,7 @@ async function interactions(page) {
     const busy={status:'执行中',active:'one',id:'1',room_states:{one:{op:'读取文件'}},calls:9};
     const queued={status:'排队中',active:'one',id:'2'};
     return [TaskCenter.progress(busy,[busy]),TaskCenter.progress(queued,[busy,queued])]
-  }),['读取文件 · 9 次调用','排队中 · 等待员工空闲']);
+  }),['读取文件','排队中 · 等待员工空闲']);
   await ctx.click();await click('清空记录');
   await page.locator('.modalPrompt').getByText('取消').click();
   await page.waitForSelector('.feed article');
@@ -352,7 +352,7 @@ async function interactions(page) {
   assert.equal(rejected,true);
   await page.click('#tasks');
   assert.deepEqual(await page.locator('#tools .tabBar button').allTextContents(),['任务','评价']);
-  await click('清空全员上下文');
+  await page.click('#jobControls summary');await click('清空全员上下文');
   assert.match(await page.innerText('.modalPrompt'),/1 个会话、[1-9]\d* 条聊天记录/);
   await page.locator('.modalPrompt').getByText('确认',{exact:true}).click();
   await escape();
@@ -375,7 +375,8 @@ async function interactions(page) {
       await taskDetail(job.id)
     }finally{api=original}
   });
-  await page.locator('#tools summary').filter({hasText:'阶段进度 1/2 · 受阻：复核'}).click();
+  assert.match(await page.innerText('#tools'),/受阻：复核/);
+  await page.click('.taskWork>summary');assert.match(await page.innerText('.taskWork'),/阶段进度 1\/2/);
   assert.match(await page.innerText('#tools'),/等待文件/);
   await escape();
   await page.evaluate(()=>api('context',{source:'main',target:'one',revision:board.revision,summary:'仅有上下文'}));
@@ -385,15 +386,15 @@ async function interactions(page) {
   assert.ok(!(await page.innerText('#tools')).includes('清空'));
   await escape();
   await page.click('#tasks');
-  await click('清空全员上下文');
+  await page.click('#jobControls summary');await click('清空全员上下文');
   assert.match(await page.innerText('.modalPrompt'),/1 个会话、0 条/);
   await page.locator('.modalPrompt').getByText('取消').click();
   assert.equal(await page.evaluate(async()=> (await api('list')).rows.length),1);
   await escape();
   await page.click('#inbox');
-  await click('清空收件箱');
+  await page.locator('#tools .mailManage summary').click();await click('清空收件箱');
   await page.locator('.modalPrompt').getByText('确认清空').click();
-  await page.getByText('暂无消息', {exact:true}).waitFor();
+  await page.getByText('暂无来信', {exact:true}).waitFor();
   assert.equal(await page.evaluate(async()=> (await api('inbox')).length),0);
   await click('历史会话');
   await page.waitForSelector('#records[open]');
@@ -401,7 +402,7 @@ async function interactions(page) {
   await escape();
   await escape();
   await page.click('#tasks');
-  await click('清空全员上下文');
+  await page.click('#jobControls summary');await click('清空全员上下文');
   await page.locator('.modalPrompt').getByText('确认',{exact:true}).click();
   await page.waitForFunction(async()=> (await api('list')).rows.length===0);
   await escape();
@@ -413,24 +414,23 @@ async function interactions(page) {
   await page.click('.panel [data-act=close]');
   await page.evaluate(()=>api('schedule',{target:'one',minutes:10,message:'离线取消测试'}));
   await page.click('#tasks');
-  await page.waitForSelector('#jobRows summary');
+  await page.waitForSelector('#jobRows .taskTitle');
   await page.locator('#jobControls summary').filter({hasText:'定时任务'}).click();
   await click('取消定时');
   await page.locator('.modalPrompt').getByText('确认',{exact:true}).click();
   await page.waitForFunction(async()=>!(await api('timers')).length);
-  assert.equal(await page.isVisible('#jobRows .taskRow'),false);
-  await page.click('#jobRows summary');
+  assert.equal(await page.isVisible('#jobRows .taskRow'),true);
   await page.click('#jobRows .taskTitle');
-  await page.waitForSelector('.runLog summary');
-  assert.equal(await page.locator('.runLog').evaluate(d=>d.open),false);
+  await page.waitForSelector('.taskWork>summary');
+  assert.equal(await page.locator('.taskWork').evaluate(d=>d.open),false);
   await click('‹ 任务列表');
   await page.click('#jobControls summary');
-  await click('清空已结束');
+  await click('归档已结束');
   await page.locator('.modalPrompt').getByText('确认',{exact:true}).click();
-  await page.waitForSelector('#jobRows summary',{state:'detached'});
+  await page.waitForSelector('#jobRows .taskTitle',{state:'detached'});
   await page.click('#jobControls summary');
   await page.locator('#jobControls button').filter({hasText:'恢复'}).first().click();
-  await page.waitForSelector('#jobRows summary');
+  await page.waitForSelector('#jobRows .taskTitle');
   // 切换页面后才返回旧请求，确定性复现串页，避免依赖机器速度。
   await page.evaluate(() => {
     const real = api;

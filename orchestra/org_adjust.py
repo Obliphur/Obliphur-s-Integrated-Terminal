@@ -320,6 +320,10 @@ def add_room_to_graph(graph, req, *, allowed_profiles=None, room_id=""):
         cooldown_cycles=_parse_int(req.get("cooldown_cycles"), 2, 0, 10),
         memory=memory, color=color, notes="", workspace="", group="",
     )
+    # 未指定的运行参数跟随画布/全局，不把生成器的兜底值当成员工覆盖。
+    for key in board.RUN_DEFAULTS:
+        if key not in req:
+            new_room.pop(key, None)
     if "auto_compact" in req:
         new_room["auto_compact"] = _parse_bool(req["auto_compact"], True)
     next_g["rooms"].append(new_room)

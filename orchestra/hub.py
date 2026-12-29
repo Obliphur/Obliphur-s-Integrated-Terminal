@@ -21,6 +21,8 @@ class Hub:
         self.folder = desk.folder / "canvas"
         self.folder.mkdir(exist_ok=True)
         self.auto_approve = self.read("auto_approve", False) is True
+        self.system_defaults = self.read('system_defaults', {})
+        board.validate_defaults(self.system_defaults, system=True)
         desk.hub = self
         desk.canvas_id = "default"
         self.desks = {"default":desk}
@@ -55,14 +57,33 @@ class Hub:
 
     def _employees(self, desk, g):
         active = {}
-        for job in self.jobs.values():
-            if job.desk is desk and not job.finished:
-                for rid, signal in job.state.get('room_states', {}).items():
-                    if signal['kind'] not in ('idle', 'error'):
-                        active[rid] = signal.get('op') or '工作中'
-        return [dict(id=r['id'], name=r['name'], color=r.get('color', 'jade'), persona=r.get('persona',''),
-                     busy=r['id'] in active or self._room_busy(desk, r['id']), activity=active.get(r['id'],''))
-                for r in g['rooms'] if r['id'] != 'main' and not r.get('portal')]
+        for ident, saved in desk.states.items():
+            state = self.jobs[ident].state if ident in self.jobs else saved
+            if state.get('finished'):
+                continue
+            signals = dict(state.get('room_states') or {})
+            focus = state.get('active') or state.get('target')
+            if focus and state.get('status') in ('待确认', '等待授权', '预算挂起', '已中断', '失败'):
+                signals[focus] = dict(kind='waiting_user', op=state['status'])
+            for rid, signal in signals.items():
+                kind = signal['kind']
+                if state.get('status') in ('排队中', '冷却重试中') and kind in ('error', 'thinking'):
+                    kind = 'waiting'
+                if kind != 'idle' and (rid not in active or tasks._room_state_priority(kind) >
+                                        tasks._room_state_priority(active[rid][0])):
+                    active[rid] = (kind, {'waiting_user': '需要处理', 'waiting': '等待中', 'thinking': '思考中',
+                                         'review': '审核中', 'dispatching': '安排分工', 'waiting_sub': '等待交付',
+                                         'error': '需要处理'}.get(kind, '工作中'))
+        people = []
+        for r in g['rooms']:
+            if r['id'] == 'main' or r.get('portal'):
+                continue
+            kind, op = active.get(r['id'], ('idle', ''))
+            busy = kind not in ('idle', 'error', 'waiting_user') or self._room_busy(desk, r['id'])
+            people.append(dict(id=r['id'], name=r['name'], color=r.get('color', 'jade'), persona=r.get('persona', ''),
+                               busy=busy, activity=op if busy else '', work_state=kind,
+                               needs_attention=kind in ('error', 'waiting_user')))
+        return people
 
     def _office_payload(self, key, fallback=False):
         desk = self.desk(key)
@@ -279,7 +300,7 @@ class Hub:
                     n['steps'].append('用户已核实操作完成，禁止重复：'+t['effect'])
                 elif n.get('pending') and t.get('scope')==tasks.scope(board.load(desk.folder)):
                     graph=board.load(desk.folder)
-                    scope=areas.effective(graph,board.effective_rooms(graph)[n['target']])
+                    scope=areas.effective(graph,board.effective_rooms(graph, desk)[n['target']])
                     require(tool_recovery.verify(scope,n['pending'])!='confirmed',
                             '当前文件已符合目标，不能直接重复写入。请核对后选择已生效。')
                 t.pop('effect')
@@ -575,6 +596,19 @@ class Hub:
             key = req.get("canvas","default")
             desk = self.desk(key)
             catalog = self.main.catalog
+            if op == 'system_defaults':
+                values = req.get('values')
+                if values is not None:
+                    board.validate_defaults(values, system=True)
+                    require(req.get('previous') == self.system_defaults, '全局策略已更新，请重新打开设置')
+                    require(not self.memory_running and not any(not j.finished for j in self.jobs.values())
+                            and not any(d.busy for d in self.desks.values()), '请在任务结束后修改全局策略')
+                    self.store('system_defaults', values)
+                    self.system_defaults = values.copy()
+                    self.idle_ready.clear()
+                    self.idle_until.clear()
+                    self.wake_idle.set()
+                return self.system_defaults.copy()
             if op == "auto_approve":
                 if "enabled" in req:
                     require(type(req["enabled"]) is bool, "审批设置无效")
@@ -733,7 +767,7 @@ class Hub:
                     avail = self.main.refresh_available()
                     for d in self.desks.values():
                         d.available = list(avail)
-                    return dict(catalog.sync(), available=avail, auto_approve=self.auto_approve)
+                    return dict(catalog.sync(), available=avail, auto_approve=self.auto_approve, system_defaults=self.system_defaults.copy())
                 if req.get("version")==catalog.stamp():
                     return {"unchanged":True}
                 return catalog.view()
@@ -803,7 +837,7 @@ class Hub:
                     rows = [tasks.poll_row(j) for j in rows
                             if not j['done'] or known.get(j['id'])!=j['rev']]
                     graph = board.load(desk.folder)
-                    return dict(ids=ids,jobs=rows,history_epoch=getattr(desk,'history_epoch',0),paused=self.main.paused,before=time.time(),
+                    return dict(ids=ids,jobs=rows,system_defaults=self.system_defaults.copy(),history_epoch=getattr(desk,'history_epoch',0),paused=self.main.paused,before=time.time(),
                                 auto_cleared=getattr(desk,'auto_cleared',False),
                                 board=graph if graph['revision']!=req.get('revision') else None)
                 if "revision" not in req:
@@ -1097,7 +1131,7 @@ class Hub:
                         c = desk.load(route['id']) if path.exists() else {}
                         changed = False
                         if c and req.get('compact') is True:
-                            room = board.effective_rooms(graph)[route['target']]
+                            room = board.effective_rooms(graph, desk)[route['target']]
                             changed = idle_context.compress(c, room, graph, force=True, catalog=desk.catalog)
                             if changed:
                                 desk.save(c)
@@ -1141,7 +1175,7 @@ class Hub:
                 data['history_epoch']=getattr(desk,'history_epoch',0)
                 if op=='list':
                     return data
-                return dict(data, catalog=catalog.view(), paused=desk.paused)
+                return dict(data, catalog=catalog.view(), paused=desk.paused, system_defaults=self.system_defaults.copy())
             if op == 'office_knock':
                 st = office_state.load(desk.folder)
                 room, current = req.get('room'), st['current']
@@ -1350,7 +1384,7 @@ class Hub:
                     self._guard(cid, '初始化', self._refresh_idle, cid, desk, graph)
                     if cid not in self.idle_ready:
                         continue  # 未协调旧排程前禁止自动清空
-                rooms = self._guard(cid, '读取策略', board.effective_rooms, graph)
+                rooms = self._guard(cid, '读取策略', board.effective_rooms, graph, desk)
                 if rooms is None:
                     continue
                 if desk.context_dirty or getattr(desk, 'context_held', None):
@@ -1501,7 +1535,7 @@ class Hub:
             due = db.execute("SELECT room,task FROM clear_jobs WHERE pending='' AND run_at<=?", (time.time(),)).fetchall()
             if not due:
                 return
-            rooms = board.effective_rooms(board.load(desk.folder))
+            rooms = board.effective_rooms(board.load(desk.folder), desk)
             for rid, task in due:
                 room = rooms.get(rid, {})
                 if not room.get('auto_clear') or room.get('portal') or rid == 'main':

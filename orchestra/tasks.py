@@ -223,8 +223,29 @@ def compute_room_states(tree, rooms_by_id=None):
     return states, edges
 
 
+def _simple_chat(tree, node):
+    # 按完工事实分组，不推断用户意图。无历史证据、带审批或产生交付的任务宁可多列出。
+    if (not tree.get('finished') or tree.get('status') != '已完成' or len(tree['nodes']) != 1
+            or node.get('source') != 'main' or node.get('kind') != 'normal' or node.get('action') != 'send'
+            or tree.get('calls') != 1 or tree.get('runs') != 1 or not node.get('output')
+            or node.get('native_dir') or node.get('provider') == 'agy' or len(node['output']) > 2000):
+        return False
+    if any(tree.get(k) for k in ('error', 'question', 'effect', 'approval', 'schedule_warnings', 'scheduled',
+                                'files', 'had_attachments', 'criterion', 'work_plan', 'branch_of', 'batch_targets',
+                                'task', 'budget_warning', 'required_rooms', 'task_injections', 'verify_attempts')):
+        return False
+    if any(node.get(k) for k in ('steps', 'tool_queue', 'tool_totals', 'tool_receipts', 'blocked', 'error',
+                                'notified_user', 'pending', 'backup', 'cooldown_used', 'coordinator')):
+        return False
+    report = tree.get('completion_report') or {}
+    if report and (not report.get('ok') or report.get('missing_items') or report.get('risk', '低') != '低'):
+        return False
+    from . import devkit
+    return not devkit.focus({'chat': ''}, node.get('message'), '', False) or node.get('plain_dialog') is True
+
+
 def brief(state):
-    fields = 'id rev target source active status task title created done finished error question approval uncertain needs_renew batch_targets schedule_warnings'
+    fields = 'id rev target source active status task title created done finished error question approval uncertain needs_renew batch_targets schedule_warnings simple_chat'
     row={k: state.get(k) for k in fields.split()}
     if row['approval']:
         row['approval']={'id':row['approval']['id'],'title':row['approval']['title']}
@@ -251,7 +272,7 @@ def public(tree, rooms_by_id=None):
         active_rooms = [n['target']]
     room_states, active_edges = compute_room_states(tree, rooms_by_id)
     return dict(id=tree['id'], rev=tree['rev'], target=first['target'], source=first['source'], active=n['target'],
-                active_rooms=active_rooms, resume_at=tree.get('resume_at', 0),
+                active_rooms=active_rooms, simple_chat=_simple_chat(tree, first), resume_at=tree.get('resume_at', 0),
                 offline_wait=tree['status']=='冷却重试中' and bool(n.get('offline_wait')),
                 context_rooms=[] if tree['finished'] else sorted({node['target'] for node in tree['nodes']}),
                 status=tree['status'], task=tree['task'], title=first['message'][:100], message=first['message'][:4000], created=tree['created'], events=tree['events'][-50:],

@@ -32,13 +32,24 @@ AUTO_DEFAULTS = dict(auto_compact=True, compact_percent=25, auto_work_memory=Fal
                      auto_persona_memory=False, auto_memory_minutes=4, auto_clear=False, auto_clear_minutes=10)
 
 
-def effective_rooms(graph):
+# 只允许不会授予权限或清除本地记录的策略跨画布生效。
+RUN_DEFAULTS = dict(timeout=180, retries=0, cooldown_reset=True, cooldown_minutes=5, cooldown_cycles=2)
+SYSTEM_KEYS = RUN_DEFAULTS.keys() | {'auto_compact', 'compact_percent'}
+
+
+def effective_rooms(graph, desk=None):
     # 只在使用时合并，不将继承值写回员工或改变任务授权指纹。
-    defaults = {**AUTO_DEFAULTS, **graph.get('auto_defaults', {})}
+    global_defaults = getattr(getattr(desk, 'hub', None), 'system_defaults', {})
+    defaults = {**AUTO_DEFAULTS, **RUN_DEFAULTS, **global_defaults, **graph.get('auto_defaults', {})}
     return {r['id']: {**defaults, **r} for r in graph['rooms']}
 
 
 def _validate_auto(values):
+    for key, (lower, upper) in {'timeout': (10, 1800), 'retries': (0, 10),
+                               'cooldown_minutes': (1, 120), 'cooldown_cycles': (0, 10)}.items():
+        if key in values:
+            require(type(values[key]) is int and lower <= values[key] <= upper, '超时或重试设置超出范围')
+    require(type(values.get('cooldown_reset', True)) is bool, '间歇重置开关无效')
     for key, default in AUTO_DEFAULTS.items():
         value = values.get(key, default)
         if type(default) is bool:
@@ -49,10 +60,15 @@ def _validate_auto(values):
             require(type(value) is int and 1 <= value <= 10080, '空闲延时须为 1 至 10080 分钟的整数')
 
 
+def validate_defaults(values, *, system=False):
+    allowed = SYSTEM_KEYS if system else AUTO_DEFAULTS.keys() | RUN_DEFAULTS.keys()
+    require(isinstance(values, dict) and values.keys() <= allowed, '自动策略无效')
+    _validate_auto(values)
+
+
 def validate(board):
     defaults = board.get('auto_defaults', {})
-    require(isinstance(defaults, dict) and defaults.keys() <= AUTO_DEFAULTS.keys(), '画布自动策略无效')
-    _validate_auto(defaults)
+    validate_defaults(defaults)
     areas.validate(board.get("areas", []))
     theme = board.get("theme", "jade")
     require(theme in THEMES, "画布主题无效")
@@ -95,13 +111,7 @@ def validate(board):
         require(r.get("policy", "silent") in POLICIES)
         require(r.get("context", "separate") in ("separate", "shared", "task", "none"))
         require(areas.valid_level(r.get("level", 0)) and len(r.get("notes", "")) <= 8000)
-        require(10 <= r.get("timeout", 180) <= 1800 and r.get("retries", 0) in range(11))
         _validate_auto(r)
-        require(isinstance(r.get("cooldown_reset", True), bool), "间歇重置开关无效")
-        cm = r.get("cooldown_minutes", 5)
-        cc = r.get("cooldown_cycles", 2)
-        require(type(cm) is int and 1 <= cm <= 120, "间歇等待分钟数须在 1 至 120 之间")
-        require(type(cc) is int and 0 <= cc <= 10, "间歇重置轮数须在 0 至 10 之间")
         require(all(v in POLICIES for v in r.get("overrides", {}).values()))
         from . import toolsets
         toolsets.validate(r)

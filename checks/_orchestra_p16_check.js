@@ -15,10 +15,10 @@ async function check(){
   await p.waitForFunction(()=>board.areas[0].level===5);
   assert.equal(await p.evaluate(()=>fileAccess(board,room('one')).level),2);
   await p.evaluate(()=>properties(room('one')));
-  await p.locator('#room').evaluate(d=>{d.querySelector('#level').closest('details').open=true});
+  await p.locator('#level').evaluate(field=>revealRoomField(field));
   await p.selectOption('#level','inherit');
   await p.locator('#roomForm').evaluate(form=>form.requestSubmit());
-  await p.getByText(/L5 可读写工作区内外/).waitFor();
+  await p.getByText(/可读写工作区内外的文件.*高风险操作仍可能需要确认/).waitFor();
   await p.getByRole('button',{name:'确认变更'}).click();
   await p.waitForFunction(()=>fileAccess(board,room('one')).level===5&&!$('room').open);
   await p.reload();await p.waitForSelector('.node[data-id="one"]');
@@ -39,7 +39,7 @@ async function check(){
   await image.getByText('放大').click();assert.equal(await image.locator('img').evaluate(i=>i.style.width),'125%');await image.close();
   await p.locator('.workspaceDrawer .bar').filter({hasText:'demo.py'}).getByText('历史').click();
   await p.locator('#toolBody summary').first().click();await p.getByText('回退此修改').click();await p.locator('.modalPrompt').getByText('取消').click();
-  await p.evaluate(id=>taskDetail(id),process.argv[3]);await p.getByText('文件历史',{exact:true}).click();await p.locator('#toolBody summary').first().waitFor();
+  await p.evaluate(id=>taskDetail(id),process.argv[3]);await p.locator('.taskMore>summary').click();await p.getByText('文件历史',{exact:true}).click();await p.locator('#toolBody summary').first().waitFor();
   await p.evaluate(()=>{document.querySelector('#tools').close();const d=el('div','','testChips');document.body.append(d);rich(d,'查看 D1/demo.py \x60sample.json\x60','one')});
   assert.equal(await p.locator('.testChips button').count(),2);
   await p.locator('.testChips').evaluate(d=>d.style.cssText='position:fixed;top:80px;left:10px;z-index:99999');

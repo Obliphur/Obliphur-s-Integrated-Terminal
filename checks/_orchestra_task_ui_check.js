@@ -46,10 +46,12 @@ async function check(page){
   await page.waitForFunction(rev=>jobs[0].rev===rev,state.rev)
  };
  const write=async(label,message)=>{
-  await press(feed,label);await prompt.locator('textarea').fill(message);await prompt.locator('.primary').click()
+  if(!await page.isVisible('.chatLink'))await press(feed,label);
+  await page.waitForSelector('.chatLink');await page.fill('.panel textarea',message);await page.click('.panel [data-act=send]');
+  await page.waitForFunction(()=>!document.querySelector('.panel textarea').readOnly||!!document.querySelector('.modalPrompt'))
  };
  const sent=async count=>{
-  await page.waitForFunction(()=>!polling&&!document.querySelector('.modalPrompt,button[data-pending]'));
+  await page.waitForFunction(()=>!polling&&!document.querySelector('.panel textarea').readOnly&&!document.querySelector('.modalPrompt,button[data-pending]'));
   assert.equal(actions.length,count);return actions.at(-1)
  };
  nodes=[{id:'direct',source:'main',target:'one',state:'执行中',message:base.title},
@@ -100,7 +102,7 @@ async function check(page){
  assert.match(await tools.innerText(),/任务空转/);assert.match(await tools.innerText(),/权限扩大/);
  assert.doesNotMatch(await tools.innerText(),/原始细节|原始目录|工具队列/);
  assert.equal(await tools.locator('img').count(),0);
- await tools.getByText('技术信息',{exact:true}).click();assert.ok((await tools.innerText()).includes(raw));
+ await tools.locator('.taskMore>summary').click();await tools.getByText('技术信息',{exact:true}).click();assert.ok((await tools.innerText()).includes(raw));
  assert.equal(await tools.getByText(/list_files/).count(),0);
  const diag=tools.getByText('任务诊断',{exact:true});await diag.click();await tools.getByText(/list_files/).waitFor();
  assert.match(await tools.innerText(),/待执行 1 · 执行中 2 · 成功 3 · 失败 4 · 跳过 5/);
@@ -108,7 +110,7 @@ async function check(page){
  assert.equal(await btn(tools,'重建上下文').count(),0);assert.equal(await btn(tools,'切换备用').count(),0);
  changed=false;nodes=[];detail={diagnostics:{calls:1}};
  await update('失败',{error:'上下文超出模型上限'});await btn(tools,'重建上下文').waitFor();
- await diag.click();await tools.getByText(/模型 1 次/).waitFor();assert.doesNotMatch(await tools.innerText(),/工具队列/);
+ await tools.getByText(/模型 1 次/).waitFor();assert.doesNotMatch(await tools.innerText(),/工具队列/);
  await press(tools,'重建上下文');assert.equal((await sent(5)).rebuild,true);
  await update('冷却重试中',{error:'上游限流（429）',resume_at:Date.now()/1000+120});
  await feed.locator('button.readDoc').click();await btn(tools,'立即重试').waitFor();assert.match(await tools.innerText(),/自动重试/);

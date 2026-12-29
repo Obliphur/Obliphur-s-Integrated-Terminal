@@ -19,7 +19,7 @@ async function check(){
   assert.match(await body.innerText(),/删除新建文件/);
   await click('回退 2 个文件');await p.locator('.modalPrompt').getByText('取消').click();
   await click('回退 2 个文件');await p.locator('.modalPrompt').getByText('确认回退').click();
-  await click('文件历史');await click('预览整个任务的回退');
+  await p.locator('.taskMore>summary').click();await click('文件历史');await click('预览整个任务的回退');
   await body.getByText('共 2 个文件，回退 0 个').waitFor();assert.deepEqual(errors,[]);
   console.log('P33.3 工作区至任务文件历史、预览、取消与确认回退页面 OK');
  }finally{await browser.close()}

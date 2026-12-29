@@ -197,7 +197,7 @@ def schedule(store, room_id, task_id, snippet, *, delay_seconds=AUTO_DELAY_SECON
 
 def reconcile(desk, graph):
     """保存画布或恢复任务后按完工时间重算已有排程；绝不从历史任务新建清空排程。"""
-    rooms = effective_rooms(graph)
+    rooms = effective_rooms(graph, desk)
     profiles = {p['id']: p for p in graph.get('profiles', [])}
     fields = ('profile', 'name', 'memory', 'notes', 'paused', 'portal', 'auto_work_memory',
               'auto_persona_memory', 'auto_memory_minutes', 'auto_clear', 'auto_clear_minutes')
@@ -490,7 +490,7 @@ def _build_prompt(room, cur, summary, scopes):
 
 def run_update(desk, store, graph, catalog, room_id, *, force_scopes=None, llm_turn=None, manual=False, claimed=False):
     """执行一次员工记忆整理与写盘（调用方不得持有 Hub.lock）。"""
-    room = effective_rooms(graph).get(room_id)
+    room = effective_rooms(graph, desk).get(room_id)
     with desk.lock:
         job = get_job(store, room_id)
         if not hasattr(desk, 'memory_epochs'):

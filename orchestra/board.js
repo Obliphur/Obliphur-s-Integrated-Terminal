@@ -115,7 +115,9 @@ async function commit(change,record=true,{preserveAccess=false}={}){
 }
 function view(){
  storage['view-'+canvasId]=JSON.stringify([scale,ox,oy]);saveView();
- $('world').style.transform='translate('+ox+'px,'+oy+'px) scale('+scale+')';
+ const world=$('world');
+ world.style.transform='translate('+ox+'px,'+oy+'px) scale('+scale+')';
+ world.dataset.zoom=scale<.72?'far':scale>=1.25?'near':'normal';
  $('fit').textContent=Math.round(scale*100)+'%';
  canvas.style.backgroundPosition=ox+'px '+oy+'px'
 }
@@ -199,10 +201,23 @@ function wire(a,b,preview=false){
   const p=svgEl('path',{d,class:wCls});
   if(!preview){p.dataset.from=a.id;p.dataset.to=b.id}
   if(cls==='hit'){
-   if(meta.title)p.append(Object.assign(svgEl('title'),{textContent:meta.title}));
-   p.oncontextmenu=e=>{e.preventDefault();e.stopPropagation();popup(e,[['连接权限',()=>editRelation(a,b)],['断开连接',()=>disconnect(a.id,b.id)]])}
+   const title=meta.title||a.name+' ↔ '+b.name+' · 默认连接';
+   p.append(Object.assign(svgEl('title'),{textContent:title}));
+   p.setAttribute('role','button');p.setAttribute('tabindex','0');p.setAttribute('aria-label',title);
+   const edit=()=>{
+    editRelation(a,b);
+    if($('tools').open){p.classList.add('editing');$('tools').addEventListener('close',()=>p.classList.remove('editing'),{once:true})}
+   };
+   const actions=[['连接权限',edit],['断开连接',()=>disconnect(a.id,b.id)]];
+   p.oncontextmenu=e=>{e.preventDefault();e.stopPropagation();popup(e,actions)};
+   p.onkeydown=e=>{
+    if(e.key==='Enter'||e.key===' '){
+     e.preventDefault();const rect=p.getBoundingClientRect();
+     popup({clientX:rect.left+rect.width/2,clientY:rect.top+rect.height/2},actions)
+    }
+   }
   }else{
-   if(isPortal&&gradId)p.setAttribute('stroke','url(#'+gradId+')');
+   if(isPortal&&gradId)p.style.stroke='url(#'+gradId+')';
    if(meta.configured){
     const curTheme=board?.theme||'jade';
     const endKey=isPortal?'t-'+(b.portal?(b.color||curTheme):curTheme):meta.kind;
@@ -213,20 +228,29 @@ function wire(a,b,preview=false){
   }
   $('edges').append(p)
  }
- if(!preview&&meta.label){
+ if(!preview){
+  const label=meta.label||(isPortal?'跨画布':'默认连接');
   const mx=(a.x+b.x)/2,my=(y+z)/2;
-  const w=Math.max(32,meta.label.length*12+12),h=18;
+  const w=Math.max(32,label.length*12+12),h=18;
   const g=svgEl('g',{class:'edgeTag rel-'+meta.kind});
   g.append(svgEl('rect',{x:mx-w/2,y:my-h/2,width:w,height:h,rx:9}));
-  const t=svgEl('text',{x:mx,y:my+4,'text-anchor':'middle'});t.textContent=meta.label;
+  const t=svgEl('text',{x:mx,y:my+4,'text-anchor':'middle'});t.textContent=label;
   g.append(t);$('edges').append(g)
+ }
+}
+function highlightWires(){
+ const current=new Set(selection);
+ for(const id of [link,drag?.id,$('nodes').querySelector('.node:hover')?.dataset.id,document.activeElement?.closest('.node')?.dataset.id])if(id)current.add(id);
+ for(const path of $('edges').querySelectorAll('.hit')){
+  path.classList.toggle('related',current.has(path.dataset.from)||current.has(path.dataset.to))
  }
 }
 function lines(){
  portalGradSeq=0;
  const svg=$('edges');svg.replaceChildren();addMarkers(svg);
  for(const [a,b] of board.edges)wire(room(a),room(b));
- if(link&&drag?.point)wire(room(link),drag.point,true)
+ if(link&&drag?.point)wire(room(link),drag.point,true);
+ highlightWires()
 }
 function position(n,r){if(!n)return;n.style.left=r.x+'px';n.style.top=r.y+'px'}
 function representative(r){
@@ -261,17 +285,28 @@ function draw(){
   const main=r.id==='main',portal=!!r.portal,n=el('div','','node'+(main?' main':'')+(portal?' portal':'')+(link===r.id?' active':''));
   n.dataset.id=r.id;if(main)n.id="main";n.classList.toggle('selected',selection.has(r.id));n.dataset.color=r.color;n.tabIndex=0;n.setAttribute('role','button');position(n,r);
   const box=el('div','','nodeHead'),p=profile(r.profile);
-  box.append(el('strong',r.group?r.group+' / '+r.name:r.name));
-  if(!main)box.append(el('small',portal?'跨画布外交官':(p?p.name+(r.mode==='native'?' · 原生':r.mode==='chat'?' · 对话':r.agent?' · 受控':''):r.profile?'配置已失效':'未配置')));
-  const more=button('•••',e=>context(r,e),'more');more.title='员工菜单';
-  const icon=el('span',portal?'⇄':'◇','icon');if(main)icon.replaceChildren(document.querySelector('.brand svg').cloneNode(true));
+  const grouped=r.group&&board.collapsed?.includes(r.group);
+  box.append(el('strong',grouped?r.group+' / '+r.name:r.name),el('span','','badge'));
+  if(!main){
+   const missing=!portal&&!p,config=portal?'跨画布外交官':p?p.name:r.profile?'配置已失效':'未配置';
+   const details=[r.paused&&'已暂停',!grouped&&r.group,config,p&&!portal&&(r.mode==='native'?'原生':r.mode==='chat'?'对话':r.agent?'受控':'')].filter(Boolean);
+   const info=el('small',missing?config:details.join(' · '),missing?'nodeMissing':'nodeInfo');
+   info.title=details.join(' · ');box.append(info)
+  }
+  const more=button('•••',e=>context(r,e),'more');more.title='员工菜单';more.setAttribute('aria-label',r.name+'的菜单');
+  const icon=el('span',portal?'⇄':Array.from(r.name)[0],'icon');if(main)icon.replaceChildren(document.querySelector('.brand svg').cloneNode(true));
   if(!main&&!portal&&r.persona&&window.OrchestraOffice){
    const avatar=el('img','','personaBadge');avatar.src=OrchestraOffice.avatar(r);avatar.alt=r.persona;avatar.title=r.persona;avatar.draggable=false;icon.replaceChildren(avatar)
   }
   n.append(icon,box,more,el('span','','port top'),el('span','','port bottom'));
   n.oncontextmenu=e=>{e.preventDefault();e.stopPropagation();context(r,e)};
-  n.onkeydown=e=>{if(e.target===n&&e.key==='Enter')activate(r.id)};
-  decorateMounts(n,r);n.append(el('span','','badge'));$('nodes').append(n)
+  n.onkeydown=e=>{
+   if(e.target!==n)return;
+   if(e.key==='Enter'||e.key===' '){e.preventDefault();activate(r.id)}
+  };
+  n.onpointerenter=n.onpointerleave=highlightWires;
+  n.addEventListener('focusin',highlightWires);n.addEventListener('focusout',highlightWires);
+  decorateMounts(n,r);$('nodes').append(n)
  }
  selectionBar();lines();paintJobs()
 }
@@ -281,7 +316,7 @@ function create(at){
  const pos=at||boardPoint((canvas.clientWidth/2-ox)/scale,(canvas.clientHeight/2-oy)/scale);
  while(board.rooms.some(r=>Math.abs(r.x-pos.x)<244&&Math.abs(r.y-pos.y)<112))pos.y+=142;
  const id=uid();
- commit(b=>b.rooms.push({...pos,id,name,profile:'',memory:'',color:'jade',agent:false,delegate:true,retries:2,cooldown_reset:true,cooldown_minutes:5,cooldown_cycles:2})).then(ok=>{if(ok)fit()})
+ commit(b=>b.rooms.push({...pos,id,name,profile:'',memory:'',color:'jade',agent:false,delegate:true})).then(ok=>{if(ok)fit()})
 }
 function connect(a,b){
  link='';if(a===b||neighbors(a).some(r=>r.id===b)){draw();notify('请选择一名尚未连接的员工');return}
@@ -342,6 +377,9 @@ function activate(id){
  if(link){connect(link,id);return}
  const st=typeof getRoomLiveState==='function'?getRoomLiveState(id):null;
  if(id!=='main'&&st&&st.kind&&st.kind!=='idle'&&typeof openInspector==='function'){openInspector(id);return}
+ if(id!=='main'&&usable(room(id))&&relationAllowed('main',id,'send')){
+  openPanel('main');windows.get('main').applyDraft({target:id});return
+ }
  if(id==='main'||room(id)?.portal||neighbors(id).some(r=>r.id!=='main'))openPanel(id);
  else properties(room(id))
 }
@@ -358,7 +396,7 @@ canvas.ondrop=async e=>{
  }
  if(target!=='main'&&(!usable(room(target))||room(target).portal)){notify('接收方不可用');return}
  openPanel('main');const w=windows.get('main');
- if(dest!=='main')w.applyDraft({target:dest,drop:true});
+ if(dest!=='main'&&!w.applyDraft({target:dest,drop:true}))return;
  await w.addFiles(list,dest!==target?{via:dest,to:target}:null)
 };
 canvas.onpointerdown=e=>{
@@ -371,10 +409,10 @@ canvas.onpointerdown=e=>{
   drag={box,x:e.clientX,y:e.clientY};canvas.setPointerCapture(e.pointerId);return
  }
  if(id&&room(id).group&&board.collapsed?.includes(room(id).group)){selection.clear();for(const v of board.rooms)if(v.group===room(id).group)selection.add(v.id)}
- if(id&&!selection.has(id)){selection.clear();for(const v of document.querySelectorAll('.selected'))v.classList.remove('selected');selectionBar()}
+ if(id&&!selection.has(id)){selection.clear();for(const v of document.querySelectorAll('.selected'))v.classList.remove('selected');selectionBar();highlightWires()}
  if(!id&&link){link='';draw();return}
  const r=id&&room(id);
- drag={group:board.rooms.filter(v=>selection.has(v.id)).map(v=>({...v})),id,x:e.clientX,y:e.clientY,ox,oy,rx:r?.x,ry:r?.y,port:e.target.classList.contains('port')};
+ drag={group:board.rooms.filter(v=>selection.has(v.id)).map(v=>({...v})),id,x:e.clientX,y:e.clientY,ox,oy,rx:r?.x,ry:r?.y,edge:e.target.closest('.hit'),port:e.target.classList.contains('port')};
  if(drag.port){link=id;draw()}
  canvas.setPointerCapture(e.pointerId)
 };
@@ -402,7 +440,7 @@ function finish(e,cancel=false){
   }
   d.box.remove();draw();return
  }
- if(!d.id)return;
+ if(!d.id){if(d.edge&&!cancel&&!d.moved)d.edge.oncontextmenu(e);return}
  const r=room(d.id),x=r.x,y=r.y;r.x=d.rx;r.y=d.ry;
  for(const v of d.group)Object.assign(room(v.id),{x:v.x,y:v.y});
  if(cancel){link='';draw();return}
@@ -425,25 +463,30 @@ function place(node,x,y){
 function popup(e,items){
  menu.replaceChildren();
  for(const [label,action,cls] of items)menu.append(label?button(label,()=>{menu.hidden=true;action()},cls):el('hr',''));
- menu.hidden=false;place(menu,e.clientX,e.clientY)
+ menu.hidden=false;place(menu,e.clientX,e.clientY);
+ menu.querySelector('button')?.focus({preventScroll:true})
 }
 document.addEventListener('pointerdown',e=>{if(!menu.contains(e.target))menu.hidden=true});
 function context(r,e){
- if(locked())return;link='';draw();
- const items=[['打开消息窗',()=>openPanel(r.id)],['运行记录',()=>activity(r)]];
+ if(locked())return;
+ if(!e.clientX&&!e.clientY&&e.currentTarget){
+  const rect=e.currentTarget.getBoundingClientRect();e={clientX:rect.right,clientY:rect.bottom}
+ }
+ link='';draw();
+ const items=[[r.id==='main'?'打开消息窗':'查看员工对话',()=>openPanel(r.id)],['运行记录',()=>activity(r)],['连接员工',()=>{
+  link=r.id;draw();$('nodes').querySelector('.active')?.focus({preventScroll:true});notify('选择另一名员工完成连接')
+ }]];
  if(r.id==='main')items.push(['共享记忆',openKnowledge]);
  if(r.portal)items.unshift(['前往对方画布',()=>switchTo(r.portal)],['管理跨画布连接',()=>canvasPage('links')]);
  if(r.id!=='main'&&!r.portal){
   const remove=async()=>{
    if(await uiConfirm('删除“'+r.name+'”及连线？历史仍会保留。',{title:'删除员工',ok:'删除',danger:true}))commit(g=>{g.rooms=g.rooms.filter(v=>v.id!==r.id);g.edges=g.edges.filter(v=>!v.includes(r.id))})
   };
-  items.push(['配置 ›',()=>popup(e,[['解除绑定',()=>bind(r.id,'')],...profiles().map(p=>[(r.profile===p.id?'✓ ':'')+p.name,()=>bind(r.id,p.id)])])],
-   [r.paused?'恢复运行':'暂停员工',()=>commit(g=>g.rooms.find(v=>v.id===r.id).paused=!r.paused)],
+  items.push([r.paused?'恢复运行':'暂停员工',()=>commit(g=>g.rooms.find(v=>v.id===r.id).paused=!r.paused)],
    ['员工属性',()=>properties(r)],['更多 ›',()=>popup(e,[['复制员工',()=>duplicate(r)],['删除员工',remove,'danger']])])
  }
  popup(e,items)
 }
-function bind(id,value){commit(g=>g.rooms.find(r=>r.id===id).profile=value)}
 
 function bindings(value){
  $('binding').replaceChildren(new Option('未配置',''),...profiles().map(p=>new Option(p.name,p.id)));
@@ -461,7 +504,8 @@ function properties(r,rows=[r]){
  editRoomAuto(rows);
  if(batchRooms){$('room').showModal();return}
  $('roomName').value=r.name;bindings(r.profile);
- roomSettings(r);$('memory').value=r.memory;$('color').value=r.color;
+ $('memory').value=r.memory;$('color').value=r.color;
+ roomSettings(r);
  $('room').showModal()
 }
 $('roomForm').onsubmit=async e=>{
@@ -488,16 +532,27 @@ function entries(container,rows,opts={}){
  const previous=container.scrollTop,follow=container.scrollHeight-container.clientHeight-previous<48;
  const expanded=new Set(Array.from(container.querySelectorAll('.resultCard[open]'),d=>d.dataset.key));
  container.replaceChildren();
- const viewer=opts.viewer||'';
+ const viewer=opts.viewer||'',chat=!!opts.chat;
  for(const t of rows){
+  const solo=opts.peer&&(!t.source||t.source===viewer||t.source===opts.peer)&&(!t.target||t.target===viewer||t.target===opts.peer);
+  const label=text=>[!solo&&t.name,text].filter(Boolean).join(' · ');
   const userIsMe=viewer?(!t.source||t.source===viewer):true;
   if(userIsMe){
    const user=el('article','','me');rich(user,t.user,t.target);user.title=t.sender||'';container.append(user)
   }else{
    const user=el('article','','peer');user.title=t.sender||'';
-   user.append(el('b',t.sender||t.source||'对方'));rich(user,t.user,t.source);container.append(user)
+   if(!solo)user.append(el('b',t.sender||t.source||'对方'));
+   rich(user,t.user,t.source);container.append(user)
   }
-  if(t.communication?.status&&typeof receiptBadge==='function')container.lastElementChild.append(receiptBadge(t.communication));
+  if(t.communication?.status&&typeof receiptBadge==='function'){
+   const receipt=receiptBadge(t.communication);
+   if(!chat)container.lastElementChild.append(receipt);
+   else if(userIsMe&&!t.answer&&!t.approval&&!t.error&&!t.result&&['delivered','read','executed'].includes(t.communication.status)){
+    receipt.setAttribute('aria-label',receipt.textContent);receipt.className='chatReceipt';
+    receipt.textContent=t.communication.status==='delivered'?'✓':'✓✓';
+    container.lastElementChild.append(receipt)
+   }
+  }
   if(t.document&&t.attachments?.length){
    const docs=t.document.split(/\n(?=附件 [^\n]+（仅作资料）\n|\[图片：)/);
    for(const part of docs){
@@ -507,29 +562,35 @@ function entries(container,rows,opts={}){
   }
   const job=opts.activeJobs?.get(t.task_id);
   const replyIsMe=!!viewer&&!!t.target&&t.target===viewer;
-  if(t.answer){
+  const inline=chat&&!t.answer&&!t.error&&!t.approval&&typeof t.result==='string'&&t.result.length>0&&t.result.length<=600;
+  if(inline||t.answer){
+   const answer=t.answer||t.result;
    const cls=replyIsMe?(t.confirmation?'me confirm':'me'):(t.confirmation?'confirm':'peer');
-   const a=el('article','',cls);a.append(el('b',t.name+' · '+(t.confirmation?'待确认':t.status)));a.dataset.quote=t.answer;
-   if(t.answer.length>200||/(^|\n)(#{1,6} |\x60{3}|\|)|\*\*/.test(t.answer)){
-    a.firstChild.append(button('新窗口阅读',()=>openReader(t.name+' · 回复',t.answer),'readDoc'))
+   const a=el('article','',cls),head=el('b',label(t.confirmation?'待确认':chat?'':t.status));a.dataset.quote=answer;
+   if(answer.length>200||/(^|\n)(#{1,6} |\x60{3}|\|)|\*\*/.test(answer)){
+    head.append(button('新窗口阅读',()=>openReader(label('回复'),answer),'readDoc'))
    }
-   rich(a,t.answer,t.target);container.append(a)
+   if(head.textContent)a.append(head);
+   rich(a,answer,t.target);container.append(a)
   }else if(t.approval){
-   const a=el('article','',replyIsMe?'me confirm':'confirm');a.append(el('b',t.name+' · 等待授权'));rich(a,t.approval);container.append(a)
+   const a=el('article','',replyIsMe?'me confirm':'confirm');a.append(el('b',label('等待授权')));rich(a,t.approval);container.append(a)
   }else if(t.error){
-   const a=el('article','',replyIsMe?'me confirm':'confirm');a.append(el('b',t.name+' · '+(t.status||'失败')));rich(a,t.error);container.append(a)
+   const a=el('article','',replyIsMe?'me confirm':'confirm');
+   const title=label(chat?'':t.status||'失败');if(title)a.append(el('b',title));
+   rich(a,t.error);container.append(a)
   }else if(!job&&!t.result&&t.inFlight){
-   container.append(el('div',t.name+' · '+(t.preview||t.status||'处理中'),replyIsMe?'planMeta rightNote':'planMeta'))
+   container.append(el('div',label(t.preview||(chat?'发送中':t.status||'处理中')),replyIsMe?'planMeta rightNote':'planMeta'))
   }
-  if(job){
+  if(job&&opts.onJob)opts.onJob(job,t);
+  else if(job){
    const label=job.done?'处理任务 · '+TaskCenter.status(job):TaskCenter.progress(job,jobs);
    container.append(button(t.name+' · '+label+' ›',()=>taskDetail(job.id),'readDoc'))
   }
-  if(t.result){
+  if(!inline&&t.result&&(!chat||t.result.trim()!==t.answer?.trim())){
    const d=el('details','','resultCard'+(replyIsMe?' meResult':''));
-   const summary=el('summary',''),label=el('span',t.name+' · 工作成果');
-   const read=button('新窗口阅读 ↗',e=>{e.preventDefault();openReader(label.textContent,t.result)},'readDoc');
-   summary.append(label,read);d.dataset.key=[t.task_id,t.timestamp,t.source,t.target].join('/');
+   const summary=el('summary',''),title=el('span',label('工作成果'));
+   const read=button('新窗口阅读 ↗',e=>{e.preventDefault();openReader(title.textContent,t.result)},'readDoc');
+   summary.append(title,read);d.dataset.key=[t.task_id,t.timestamp,t.source,t.target].join('/');
    d.open=expanded.has(d.dataset.key);d.append(summary);rich(d,t.result,t.target);container.append(d)
   }
   if(t.pending&&(container.id==='log'||opts.showPending))container.append(el('small','已接收 · 待下次调用读取',replyIsMe?'rightNote':''))

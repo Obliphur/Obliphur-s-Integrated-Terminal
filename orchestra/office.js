@@ -182,7 +182,10 @@ function renderScene(preserveView = true) {
       mode,
       light,
       preserveView,
-      onStaffClick: person => openMonitor(person.room, person.id),
+      onStaffClick: person => {
+        if (person.needs_attention) openToolDialog('open_tasks', person).catch(err => notify(err.message));
+        else openMonitor(person.room, person.id, '互动');
+      },
       callbacks: {
         onHover: it => { appState.hoverItem = it; updateActionHint(); },
         onClickItem: (it, ev) => onFurnitureClick(it, ev),
@@ -226,7 +229,12 @@ function applyPayload(data) {
   }
 
   $('canvasTitle').textContent = appState.canvasName;
-  $('attentionBtn').textContent = appState.attention ? '待处理 ' + appState.attention : '任务';
+  const attention = $('attentionBtn');
+  const needsAttention = appState.rooms.some(p => p.needs_attention);
+  attention.hidden = !appState.attention && !needsAttention;
+  const label = appState.attention ? '待处理 ' + appState.attention : '待处理';
+  if (attention.textContent !== label) attention.textContent = label;
+  $('inboxBtn').hidden = !appState.unread;
   const badge = $('inboxBadge');
   badge.textContent = String(appState.unread);
   badge.hidden = appState.unread <= 0;
@@ -756,7 +764,7 @@ async function openToolDialog(actionKey, focus) {
 
   if (actionKey === 'open_tasks') {
     const canvas=appState.canvas;
-    const {jobs:rows,before,paused}=await api('jobs',{view:'summary'});
+    const {jobs:rows}=await api('jobs',{view:'summary'});
     if(canvas!==appState.canvas)return;
     const refresh=async()=>{
       if(canvas!==appState.canvas)return;
@@ -804,21 +812,24 @@ async function openToolDialog(actionKey, focus) {
         if(j.error||j.result)body.append(el('pre',j.error||j.result));
         for(const text of j.schedule_warnings||[])body.append(el('div',text,'planWarn'));
         if(!j.finished&&!j.approval)body.append(button('取消任务',async()=>{if(await confirmAction('取消整个任务？'))await act('cancel')},'danger'));
-        body.append(button('打开工作台管理',()=>{dlg.close();openWorkflowWindow()}))
+        if(j.uncertain) body.append(button('到工作台核实',()=>{dlg.close();openWorkflowWindow()}))
       })
     }
-    showDialog('任务中心',(body,dlg)=>{
+    // 点击需处理的人时，仅在待处理任务能唯一对应到本人时直达详情。
+    if (focus?.needs_attention) {
+      const pending = rows.filter(j => TaskCenter.group(j)===0 && (j.active||j.target)===focus.id);
+      if (pending.length===1) return details(pending[0].id);
+    }
+    showDialog('任务中心',body=>{
       const bar=el('div','','bar');
-      bar.append(button('表现评价',()=>openToolDialog('open_metrics')),
-        button('刷新',refresh),button('打开工作台管理',()=>{dlg.close();openWorkflowWindow()},'primary'));
+      bar.append(button('刷新',refresh),button('表现评价',()=>openToolDialog('open_metrics')));
       body.append(bar);
-      TaskCenter.controls(body,rows,before,refresh,confirmAction,canvas,appState.rooms,paused);
       if(!rows.length)body.append(el('div','当前画布暂无任务记录','empty-state'));
-      ['待处理','运行中','已结束'].forEach((title,i)=>{
+      ['需处理','正在工作','历史任务','历史聊天'].forEach((title,i)=>{
         const group=rows.filter(j=>TaskCenter.group(j)===i).sort((a,b)=>b.created-a.created);
         if(!group.length)return;
-        const section=el(i===2?'details':'section','');
-        section.append(el(i===2?'summary':'h3',title+' · '+group.length));
+        const section=el(i>=2?'details':'section','');
+        section.append(el(i>=2?'summary':'h3',title+' · '+group.length));
         for(const j of group){
           const line=el('div','','dlg-row'),target=j.active||j.target;
           line.append(el('span',(appState.rooms.find(r=>r.id===target)?.name||target)+' · '+j.title),
@@ -1038,10 +1049,6 @@ function openSettingsDialog() {
     if (appState.outfit) rowOutfit.append(el('span', appState.outfit.name, 'outfit-name'));
     rowOutfit.append(closet);
     body.append(rowOutfit);
-
-    const rowWf = el('div', '', 'dlg-row');
-    rowWf.append(el('span', '工作流编排画布'), button('直接进入工作台', () => { dlg.close(); openWorkflowWindow(); }, 'primary'));
-    body.append(rowWf);
 
     const rowPos = el('div', '', 'dlg-row');
     rowPos.append(el('span', '角色出生点与视角'), button('重置位置', async () => {
