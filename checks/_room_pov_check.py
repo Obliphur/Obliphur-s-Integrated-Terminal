@@ -152,6 +152,19 @@ def interaction_room(page, clock):
     return server.start()
 
 
+def check_browser(env, *args):
+    from pages.room_pixel import PIXEL_JS
+    from comm.comm_wardrobe import default_items, default_outfit
+    from comm.room_appearance import appearance
+    looks = []
+    for actor in ('user', 'Claudia.txt', 'Charlotte.txt', 'Gemina.txt'):
+        items = {item['id']: item for item in default_items(actor)}
+        looks.append(appearance(actor, default_outfit(actor, items)))
+    subprocess.run(['node', str(Path(__file__).with_suffix('.js')), *args],
+                   cwd=ROOT, env=env, timeout=120, check=True,
+                   input=json.dumps(dict(script=PIXEL_JS, looks=looks)).encode())
+
+
 def run():
     root = tempstore.mkdtemp('misc', prefix='room-pov-')
     try:
@@ -164,6 +177,9 @@ def run():
         modules = Path.home() / '.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules'
         if modules.is_dir():
             env['NODE_PATH'] = os.pathsep.join(filter(None, [env.get('NODE_PATH'), str(modules)]))
+        if sys.argv[1:] == ['--frames-only']:
+            check_browser(env, '--frames-only')
+            return
         page = RoomPage(None, None, os.path.join(root, 'web'))
         shell = UnifiedWebShellServer(nav_modes={'room': 'wide'})
         interaction = RoomPage(None, None, os.path.join(root, 'interactions'))
@@ -215,16 +231,7 @@ def run():
             shell.register_page('room', '小屋', url=url)
             with patch('comm.comm_visuals.infer_room_light', return_value='day') as clock:
                 second = interaction_room(interaction, clock)
-                from pages.room_pixel import PIXEL_JS
-                from comm.comm_wardrobe import default_items, default_outfit
-                from comm.room_appearance import appearance
-                looks = []
-                for actor in ('user', 'Claudia.txt', 'Charlotte.txt', 'Gemina.txt'):
-                    items = {item['id']: item for item in default_items(actor)}
-                    looks.append(appearance(actor, default_outfit(actor, items)))
-                subprocess.run(['node', str(Path(__file__).with_suffix('.js')), url, shell.start(), second, closet._web_server.start()],
-                               cwd=ROOT, env=env, timeout=120, check=True,
-                               input=json.dumps(dict(script=PIXEL_JS, looks=looks)).encode())
+                check_browser(env, url, shell.start(), second, closet._web_server.start())
             assert shell.get_state()['nav_modes'] == {'room': 'wide'}
         finally:
             closet.destroy()
