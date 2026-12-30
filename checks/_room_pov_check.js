@@ -67,6 +67,19 @@ async function run() {
         for (const f of frames) {
           const {width, height} = f.canvas;
           if (width !== 288 || height !== 384) throw Error('常服未使用高清画布');
+          if (f.dir === 'e' || f.dir === 'w') {
+            const bare = RoomPixel.frame(f.dir, 'idle', 0, look.model, {
+              ...look, layers: look.layers.filter(k => k !== 'bag' && k !== 'forest_bag')
+            });
+            if (bare.url === f.url || render(f.dir, 3).url === f.url)
+              throw Error(look.model + f.dir + ' 侧面背包或眨眼无变化');
+            const ctx = f.canvas.getContext('2d');
+            for (let y = 42; y <= 52; y++) {
+              const row = ctx.getImageData(45*f.scale, y*f.scale, 9*f.scale, 1).data;
+              if (!row.some((v,i) => i%4===3 && v>128))
+                throw Error(look.model + f.dir + ' 侧面颈肩断开');
+            }
+          }
           const poses = new Set();
           for (let i = 0; i < 8; i++) {
             const step = RoomPixel.frame(f.dir, 'walk', i, look.model, look);

@@ -109,7 +109,7 @@ const RoomPixel = (() => {
     if(smooth){
       const art=illustration(ctx,wear);
       // 头部和背发共用偏移，发饰锚点也随之移动。
-      const shift=walk?0:rig.side||({user:-1,gemina:1}[model]||0);
+      const shift=walk||rig.profile?0:rig.side||({user:-1,gemina:1}[model]||0);
       const headY=16+bob-(walk?0:1);
       rig.head[0]+=shift;rig.head[1]+=headY-16-bob;
       ctx.save();ctx.translate(48+shift,headY);
@@ -132,7 +132,7 @@ const RoomPixel = (() => {
       if(!daily)drawClothes(rig,wear,pen);
       ctx.save();ctx.translate(48+shift,headY);
       if(back)art.fall(rig);
-      art.headphones(rig.side,back);
+      art.headphones(rig.side,back,rig.profile);
       flower=art.head(model,dir,!walk&&i===3);
       if(flower){flower[0]+=shift;flower[1]+=headY-16-bob;}
       ctx.restore();
@@ -393,7 +393,7 @@ const RoomPixel = (() => {
       if(typeof Path2D==='function'&&!has('hat')){
         ctx.save();ctx.translate(head[0],head[1]-14);ctx.scale(.9,.9);
         const art=illustration(ctx,wear);
-        art.headphones(Math.sign(dirs[headDir][0]-dirs[headDir][1]),headDir.startsWith('n'));
+        art.headphones(Math.sign(dirs[headDir][0]-dirs[headDir][1]),headDir.startsWith('n'),headDir==='e'||headDir==='w');
         art.head(model,headDir,lift==='blink');
         ctx.restore();return;
       }
