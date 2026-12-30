@@ -1407,7 +1407,7 @@ function intervention(j){
  return ['失败','已中断','超时'].includes(j.status)?TaskCenter.problem(j).title+' · 请查看任务详情':''
 }
 // 仅识别 files_flow.change 和 edit_tools._File 的单个普通文本差异。
-// 新格式、混合操作、删除、脚本及无法对齐的路径一律原样展开；分类不参与授权。
+// 仅新建源码可去掉差异头展示全文。未知格式、混合操作、删除和路径不符一律原样展开。
 function plainApproval(a){
  const {title,detail}=a;
  if(typeof title!=='string'||typeof detail!=='string'||detail.length>65536||!detail.endsWith('\n')||
@@ -1425,9 +1425,9 @@ function plainApproval(a){
      Object.keys(info).some(k=>!['folder','path','before_sha','after_sha','target'].includes(k)))return;
   ({target,before_sha:before,after_sha:after}=info)
  }else return;
- const create=before==='MISSING';
+ const create=before==='MISSING',source=create&&/\.(?:js|mjs|ts|tsx|jsx|html?|css|py|kt|java|rs|go|cpp|c|h)$/i.test(file);
  if(typeof target!=='string'||!file||typeof before!=='string'||typeof after!=='string'||(!create&&!sha.test(before))||!sha.test(after)||before===after||
-    from!=='--- '+(create?'/dev/null':file)||!/(?:\.txt|\.md|\.rst|\.csv|\.tsv)$/i.test(file)||
+    from!=='--- '+(create?'/dev/null':file)||(!source&&!/(?:\.txt|\.md|\.rst|\.csv|\.tsv)$/i.test(file))||
     !/^(?:[a-z]:[\\\/]|\/(?!\/))/i.test(target)||/[\x00-\x1f\u202a-\u202e\u2066-\u2069]/.test(target)||
     /[\\/]\.|secret|password|credential|token|private[_-]?key|api[_-]?key|id_rsa|密码|口令|凭据|密钥|令牌/i.test(target)||
     !('/'+target.replaceAll('\\','/')).endsWith('/'+file.replaceAll('\\','/')))return;
@@ -1444,7 +1444,8 @@ function plainApproval(a){
   if(oldLeft<0||newLeft<0)return
  }
  if(oldLeft||newLeft||!added||create&&removed)return;
- return {target,create,summary:`新增 ${added} 行，移除 ${removed} 行`}
+ const preview=lines.filter(line=>line.startsWith('+')||!create&&line.startsWith('-')).map(line=>create?line.slice(1):line).join('\n');
+ return {target,file,create,source,preview,summary:`新增 ${added} 行，移除 ${removed} 行`}
 }
 // 只压缩已知格式；无法确认目标时保留原请求。授权始终由后端按原始操作核对。
 function approvalProgram(line){
@@ -1456,7 +1457,7 @@ function approvalProgram(line){
 function approvalImpact(a,plain){
  const title=String(a.title||''),detail=String(a.detail||''),[first,second,third,fourth]=detail.split('\n',4);
  const long=detail.length>240||detail.split('\n',7).length>6;
- if(plain)return [plain.create?'新建文件':'修改文件',plain.summary+'。'+(plain.create?'将创建新文件。':'将改写现有内容，请核对差异。'),plain.target];
+ if(plain)return [plain.create?'新建文件':'修改文件',plain.summary+'。'+(plain.source?'新建源码，请核对全文。':plain.create?'将创建新文件。':'将改写现有内容，请核对差异。'),plain.target];
  if(a.scope&&!a.scope_label)return ['本机权限','客户端可能读写文件或运行程序，请核对客户端及权限范围。'];
  if(title==='确认高风险程序操作'){
   const program=approvalProgram(second);
@@ -1495,14 +1496,17 @@ function showApproval(j){
  const applicant=j.done===false&&a.applicant||room(j.active||j.target)?.name||a.applicant;
  $('approvalWho').textContent='申请员工：'+(applicant||'未识别');
  const title=String(a.title||'未标明'),inline=title.startsWith('写入文件 ')&&target&&title.endsWith(target);
- $('approvalTitle').textContent=inline?'操作：写入文件 · 目标：'+target:'操作：'+title;
+ $('approvalTitle').textContent=inline?'操作：写入文件 · 目标：'+(plain?.create?plain.file:target):'操作：'+title;
  $('approvalTarget').textContent=inline?'':target?'目标：'+target:'目标及参数：请核对下方完整请求';
- $('approvalImpact').classList.toggle('plain',!!plain);
+ $('approvalImpact').classList.toggle('plain',!!plain?.create&&!plain.source);
  $('approvalRisk').textContent=risk;$('approvalEffect').textContent=effect;
  if(a.reason)$('approvalEffect').prepend(el('div','风险原因：'+a.reason));
- const pre=$('approvalDetail'),toggle=$('approvalToggle'),label=plain?'完整差异':fold;
- pre.textContent=a.detail||'未提供完整请求，请先核实。';pre.scrollTop=0;
+ const pre=$('approvalDetail'),toggle=$('approvalToggle'),label=plain?'完整差异与技术详情':fold;
+ const preview=$('approvalPreview');
+ preview.textContent=plain?.preview||'';preview.scrollTop=0;
+ pre.textContent=(plain?.create?'目标：'+target+'\n':'')+(a.detail||'未提供完整请求，请先核实。');pre.scrollTop=0;
  const expand=open=>{
+  preview.hidden=open||!plain;
   pre.hidden=!open;toggle.setAttribute('aria-expanded',String(open));
   toggle.textContent=label?(open?'收起':'展开')+label:''
  };
@@ -2042,7 +2046,7 @@ async function retryTask(j,{backup=false,rebuild=false,profile='',message}={}){
  return taskAction(j,'retry',{backup,rebuild,profile:profile||undefined,verified:j.uncertain,applied,renew,message})
 }
 // 在原任务上操作，既不借用发送框草稿，也不回退到新建任务。待处理项始终使用看到的版本。
-function instructionButton(j,target,node){
+function instructionButton(j,target,node,targets=[]){
  if(j.finished||j.approval||['等待授权','预算挂起'].includes(j.status))return;
  const retry=TaskCenter.retryable(j),reply=!retry&&!!j.question;
  const who=reply||retry?j.active||j.target:target;
@@ -2060,7 +2064,18 @@ function instructionButton(j,target,node){
    current=matches[0]
   }
   const prompt=reply?j.question:[j.title||j.task,retry?'按新指示续办，不再执行原请求中尚未开始的工具操作。':'',j.uncertain?TaskCenter.problem(j).hint:''].filter(Boolean).join('\n');
-  const message=(await uiPrompt(prompt,'',{title:label+' · '+(room(who)?.name||who),multiline:true,maxLength:24000,ok:reply?'答复并继续':retry?'补充并继续':'发送'}))?.trim();
+  let field;
+  if(targets.length>1){
+   field=el('select','');field.setAttribute('aria-label','接收人');
+   for(const n of targets){
+    const name=room(n.target)?.name||n.target;
+    const suffix=targets.some(t=>t!==n&&t.target===n.target)?' · '+(TaskCenter.publicText(n.message)||'任务').slice(0,36):'';
+    field.add(new Option(name+suffix,n.id))
+   }
+   field.value=current.id
+  }
+  const message=(await uiPrompt(prompt,'',{title:field?label:label+' · '+(room(who)?.name||who),field,multiline:true,maxLength:24000,ok:reply?'答复并继续':retry?'补充并继续':'发送'}))?.trim();
+  if(field){current=targets.find(n=>n.id===field.value);target=current.target}
   if(!message)return;
   if(reply)return taskAction(j,'respond',{message});
   if(retry)return retryTask(j,{message});
@@ -2110,22 +2125,20 @@ function detailState(j){return [j.rev,TaskCenter.status(j),j.approval?.id].join(
 function taskFold(key,label,cls=''){
  const d=el('details','',cls);d.dataset.fold=key;d.append(el('summary',label));return d
 }
-function taskNodes(records,actions,state,nodes,message,answer){
+function taskNodes(records,actions,state,nodes,message,answer,process){
  const depth=new Map();
- const targets=TaskCenter.running(state)?nodes.filter(canInterject):[];
+ const targets=TaskCenter.running(state)&&!state.question?nodes.filter(canInterject):[];
+ if(targets.length){
+  const preferred=targets.find(n=>!n.parent)||targets[0];
+  const instruction=instructionButton(state,preferred.target,preferred,targets);
+  if(instruction)actions.append(instruction)
+ }
  for(const n of nodes){
   const d=el('div','','job'),level=(depth.get(n.parent)??-1)+1;depth.set(n.id,level);
   d.style.marginLeft=Math.min(6,level)*14+'px';
   const head=el('div','','bar'),who=room(n.target)?.name||n.target;
   head.append(el('b',who+' · '+n.state));
   if(n.communication)head.append(receiptBadge(n.communication));
-  if(targets.includes(n)){
-   const instruction=instructionButton(state,n.target,n);
-   if(instruction){
-    if(targets.length>1)instruction.textContent+=' · '+who+' '+(n.alias||targets.indexOf(n)+1);
-    actions.append(instruction)
-   }
-  }
   if(n.coordinator)head.append(el('span','协同批次 ×'+(state.batch_targets?.length||0),'tag draft'));
   if(n.recipient&&state.required_rooms?.includes(n.target))head.append(el('span','必选','tag pending'));
   if(n.alias)head.append(el('span','步骤 '+n.alias,'tag draft'));
@@ -2134,7 +2147,12 @@ function taskNodes(records,actions,state,nodes,message,answer){
   else if(n.batch)head.append(el('span','并行子任务','tag draft'));
   d.append(head);
   if(n.message&&(level||n.message!==message))d.append(el('pre',n.message));
-  if(n.output&&![answer,n.error,state.error,state.question].includes(n.output))d.append(el('pre',n.output,n.blocked?'planWarn':''));
+  if(n.output&&![answer,n.error,state.error,state.question].includes(n.output)){
+   if(n.parent&&n.state==='已完成'){
+    const reply=taskFold('delivery:'+n.id,who+' · 原始交付');
+    reply.append(el('pre',n.output));process.append(reply)
+   }else d.append(el('pre',n.output,n.blocked?'planWarn':''))
+  }
   function info(key,raw,label){
    const detail=TaskCenter.technical(raw,label);detail.dataset.fold=key+':'+n.id;d.append(detail)
   }
@@ -2183,7 +2201,7 @@ async function taskDetail(id,background=false){
  if(background&&(!same||prev.refreshing||readingTask(prev)))return;
  const page=same?prev:dialog('任务详情'),token=page.refreshing={};
  try{
-  const {nodes=[],runs=[],events=[],criterion,completion_report,work_plan,state,diagnostics:diag,tool_queue,cached_results,artifacts=[],timeline=[],file_revisions=[],branches=[]}=await api('task_detail',{id});
+  const {nodes=[],runs=[],events=[],criterion,completion_report,work_plan,state,ended,diagnostics:diag,tool_queue,cached_results,artifacts=[],timeline=[],file_revisions=[],branches=[]}=await api('task_detail',{id});
   if(page.refreshing!==token||!currentPage(page)||same&&state.rev<Number(prev.dataset.rev))return;
   if(background&&readingTask(page))return;
   const body=same?el('div',''):page,bar=el('div','','bar');
@@ -2195,6 +2213,11 @@ async function taskDetail(id,background=false){
   const live=jobs.find(j=>j.id===id&&j.rev===state.rev&&!j.done);
   bar.append(button('‹ 任务列表',()=>$('tasks').click()),el('b',TaskCenter.progress(live||state,jobs),'taskLive'));
   if(who)bar.append(el('span',who,'planMeta'));
+  const until=state.finished?ended:Date.now()/1000;
+  if(state.created&&until>=state.created){
+   const seconds=Math.floor(until-state.created);
+   bar.append(el('span','用时 '+(seconds>=60?Math.floor(seconds/60)+'分':'')+seconds%60+'秒','planMeta'))
+  }
   body.append(bar);
   const process=taskFold('work','工作过程','taskWork'),options=taskFold('more','更多操作','taskMore');
   const actions=el('div','','bar taskActions'),tools=el('div','','bar');
@@ -2268,7 +2291,8 @@ async function taskDetail(id,background=false){
    }
    (report.risk==='低'&&report.ok?process:body).append(el('div',[report.type,risk,review||'请在更多操作中查看完整复核意见'].filter(Boolean).join(' · '),report.risk==='高'?'planWarn':'planMeta'))
   }
-  if(report&&!report.ok){
+  const listed=state.partial&&report?.missing_items?.length&&report.missing_items.every(m=>root?.output?.includes('- '+m));
+  if(report&&!report.ok&&!listed){
    const box=el('div','','planWarn');box.append(el('b','完工核对：'+(report.status||'待核对')));
    for(const m of new Set([...(report.missing_items||[]),...(report.gaps||[])]))box.append(el('div','· '+m));
    body.append(box)
@@ -2278,11 +2302,15 @@ async function taskDetail(id,background=false){
   const answer=result&&![state.error,root?.error,state.question].includes(result)?result:'';
   if(nodes.length){
    const records=taskFold('nodes','节点记录');
-   taskNodes(records,actions,state,nodes,message,answer);options.append(records)
+   taskNodes(records,actions,state,nodes,message,answer,process);options.append(records)
   }
   if(actions.childElementCount)body.append(actions);
   if(answer){
    const out=el('div','','taskAnswer');rich(out,answer,root?.target);body.append(out)
+  }
+  if(state.finished&&file_revisions.length){
+   const paths=[...new Set(file_revisions.map(r=>r.rel_path).filter(Boolean))];
+   if(paths.length)body.append(el('div','变更文件 · '+paths.slice(0,4).join('、')+(paths.length>4?' 等 '+paths.length+' 项':''),'planMeta'))
   }
   if(state.branch_of||state.branch_label||branches.length){
    const line=el('div','','bar');
@@ -2469,16 +2497,21 @@ async function openMetrics(){
   const data=await api('metrics'),ov=data.overview;
   const pct=v=>v===null||v===undefined?'—':v+'%';
   const fmtMs=v=>v===null||v===undefined?'—':(v/1000).toFixed(1)+'s';
-  const cards=el('div','','metricCards');
+  const cards=el('div','','metricCards'),extra=taskFold('metrics','更多统计');
   for(const [k,v,always] of [
    ['总任务',ov.tasks_total,true],['已完成',ov.tasks_completed],['部分完成',ov.tasks_partial||0],['失败 / 中断',ov.tasks_failed],
    ['已结算调用',ov.total_calls,true],['调用中',ov.inflight_calls],['平均调用 / 任务',ov.avg_calls_per_task],['并行汇总批',ov.parallel_batches],
    ['独立成果',ov.artifacts_total],['通过 / 驳回',(ov.artifacts_approved||ov.artifacts_rejected)&&ov.artifacts_approved+' / '+ov.artifacts_rejected],['会议次数',ov.meetings_total]
   ]){
    if(!always&&!v)continue;
+   if(!always&&!['已完成','部分完成','失败 / 中断','调用中'].includes(k)){
+    extra.append(el('div',k+' · '+v));continue
+   }
    const c=el('div','','metricCard');c.append(el('small',k),el('strong',String(v)));cards.append(c)
   }
-  body.append(cards,usageLedger(data),button('组织诊断',()=>openAdvisor()),el('h3','配置表现评价'));
+  body.append(cards,usageLedger(data));
+  if(extra.childElementCount>1)body.append(extra);
+  body.append(button('组织诊断',()=>openAdvisor()));
   const pt=el('table','','metricTable'),ph=el('tr','');
   for(const h of ['配置','调用','节点','均耗','成功率','通过率','监督','提示'])ph.append(el('th',h));
   pt.append(ph);
@@ -2488,7 +2521,7 @@ async function openMetrics(){
    pt.append(tr)
   }
   const profileScroll=el('div','','metricScroll');profileScroll.append(pt);
-  body.append(profileScroll,el('h3','员工表现'));
+  if(data.profiles.length)body.append(el('h3','配置表现评价'),profileScroll);
   const rt=el('table','','metricTable'),rh=el('tr','');
   for(const h of ['员工','当前配置','调用','节点','均耗','成功率','成果','参会'])rh.append(el('th',h));
   rt.append(rh);
@@ -2497,7 +2530,7 @@ async function openMetrics(){
    for(const v of [r.name,r.profile_name,r.calls,r.nodes,fmtMs(r.avg_ms),pct(r.success_rate),r.artifacts,r.meetings])tr.append(el('td',String(v)));
    rt.append(tr)
   }
-  const roomScroll=el('div','','metricScroll');roomScroll.append(rt);body.append(roomScroll)
+  const roomScroll=el('div','','metricScroll');roomScroll.append(rt);if(data.rooms.length)body.append(el('h3','员工表现'),roomScroll)
  }catch(e){fail(e)}
 }
 $('inbox').onclick=async()=>{

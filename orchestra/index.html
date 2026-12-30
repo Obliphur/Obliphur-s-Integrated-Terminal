@@ -23,7 +23,7 @@
 <aside id="inspector" hidden aria-live="polite"></aside></main>
 <section id="rehearsal" hidden aria-label="排练楼办公室"></section>
 <div id="zoom"><button id="undo" disabled title="撤销 (Ctrl+Z)" aria-label="撤销">↶</button><button id="redo" disabled title="重做 (Ctrl+Y / Ctrl+Shift+Z)" aria-label="重做">↷</button><button id="arrange">自动排列</button><button id="minus" aria-label="缩小">−</button><button id="fit" title="适应画布">100%</button><button id="plus" aria-label="放大">＋</button></div>
-<div id="guide">双击新建 · Shift 框选 · 拖动圆点连线 · 右键设置<span> · Delete 删除 · Ctrl+Z/Y 撤销/重做</span></div>
+<div id="guide" tabindex="0">画布操作<span>双击新建 · Shift 框选 · 拖动圆点连线 · 右键设置<br>Delete 删除 · Ctrl+Z/Y 撤销/重做</span></div>
 <div id="selectionBar" class="bar" hidden></div>
 <div id="menu" hidden></div>
 <template id="window">
@@ -50,6 +50,7 @@
 <h2 id="approvalTitle"></h2>
 <div id="approvalTarget"></div>
 <div id="approvalImpact"><strong id="approvalRisk"></strong><div id="approvalEffect"></div></div>
+<pre id="approvalPreview" tabindex="0" hidden></pre>
 <button id="approvalToggle" aria-controls="approvalDetail" aria-expanded="false" hidden>展开完整差异</button>
 <pre id="approvalDetail" tabindex="0"></pre>
 <div id="approvalScope">“仅允许此次”只批准当前请求。拒绝会取消整个任务，不会撤销已执行的操作。</div>

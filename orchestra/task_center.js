@@ -134,6 +134,12 @@ const TaskCenter = (() => {
     detail.append(el('div',`模型 ${diag.calls||0} 次 · 累计 ${seconds(diag.model_ms)} · 失败 ${diag.failures||0} 次`));
     if(diag.first_count)detail.append(el('div',`平均首字 ${seconds(diag.first_ms/diag.first_count)}（${diag.first_count} 次流式观测）`));
     if(diag.stream_count)detail.append(el('div',`首字后平均耗时 ${seconds(diag.generation_ms/diag.stream_count)}`));
+    const cli=diag.turns?.findLast(t=>t.cli)?.cli;
+    if(cli){
+     const wait=cli.spawn_ms==null?'启动及等待 ':'启动 '+seconds(cli.spawn_ms)+' · 等待响应 ';
+     detail.append(el('div',`最近 CLI · 准备 ${seconds(cli.prepare_ms)} · 能力检测 ${seconds(cli.probe_ms)} · ${wait}${seconds(cli.wait_ms)} · 结果处理 ${seconds(cli.parse_ms)}`),
+      el('div',`推理强度 · 请求 ${cli.requested} · 传参 ${cli.actual}`))
+    }
     const extra=[];
     if(diag.cache_read_tokens>0)extra.push(`独立缓存读取 ${diag.cache_read_tokens} Token`);
     if(diag.reasoning_tokens>0)extra.push(`推理 ${diag.reasoning_tokens} Token`);

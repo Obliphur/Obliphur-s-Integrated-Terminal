@@ -25,7 +25,7 @@ def visibility():
     assert {'read_file', 'edit_file', 'write_file', 'project_test', 'run_program'} <= edit.keys()
     single = '仅由主管本人修改 README.md，在末尾增加一行。不要委派，不运行命令。只读 README.md 一次并局部编辑。'
     minimal = {'read_file', 'edit_file', 'discover_tools'}
-    for text in (single, '修改 文档.md，追加一行', 'edit notes.v2.txt'):
+    for text in (single, single.replace('不要委派','不委派'), '只改当前工作区 index.html 一处，局部编辑，不委派，不运行命令。', '修改 文档.md，追加一行', 'edit notes.v2.txt'):
         for node in ({}, {'steps': ['已读']}):
             assert cap.focus(room, tools, text, node=node).keys() == minimal
     pins = {}

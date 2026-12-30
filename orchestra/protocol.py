@@ -17,6 +17,8 @@ def _examples(tools):
         hints.append('只在本轮已授权清单中发现工具，例如 {"tool":"discover_tools","args":{"query":"文件"}}，query 可省略。')
     if "update_plan" in tools:
         hints.append('简单任务直接做。复杂任务将 update_plan 放在同轮 tools 首项，后接实际操作，不为复述进度单开一轮。stages 为完整数组，含 title、status（待办/进行中/已完成/受阻），完成或受阻填 note，删改阶段填 reason。单一动作阶段用 on_success 绑定 write:D1/相对路径（写入或编辑）、test:自检名 或 dispatch（整批交付），宿主按顺序自动推进。复核等复合目标须核实后再标完成，不得遗漏原要求。')
+        if 'submit_final_result' in tools:
+            hints.append('证据齐全后，如只剩阶段结算和交付，同一 tools 依次提交 update_plan、submit_final_result(message)，无需另轮复述。仍需核实的工作不得提前结单。')
     if "schedule_task" in tools:
         hints.append('仅按用户明确要求用 schedule_task 定时执行，minutes 为整数分钟（周期至少 5，once=true 仅一次至少 1），target 默认自己。'
                      '后台不能读写文件、委托或调用外部工具。list_schedules 查询，cancel_schedule 按编号取消。工具成功前不得声称已设置或取消。')

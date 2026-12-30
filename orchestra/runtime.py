@@ -561,7 +561,7 @@ class Job:
         names = list(grants)
         prompt = ('你是任务要求提取器。仅提取明确要求，不执行任务、不猜测。返回 JSON：'
                   '{"min_workers":0,"required_targets":[],"required_ops":[]}。'
-                  '操作只选 write_file、run_test、create_artifact、review_artifact。'
+                  'min_workers 只计明确要求派工的下属，不计主管或全员限制中的人数。操作只选 write_file、run_test、create_artifact、review_artifact。'
                   f'下属员工：{names}。任务：{n["message"][:4000]}\n验收：{self.t["criterion"]}')
         local = dict(chat, history=[], memory='', agent=False)
         for key in ('store', 'sid', 'summary'):
@@ -687,7 +687,7 @@ class Job:
                                                 llm_check=final_review)
         except (ModelFailed, Waiting, ValueError):
             with self.tree_lock:
-                saved = {k: row[k] for k in ('answer','result','silent','pending','confirmation')}
+                saved = {k: row[k] for k in ('answer','result','silent','pending','confirmation','timestamp','history_key') if k in row}
                 if row.get('delivery_artifact_id'):
                     saved['delivery_artifact_id'] = row['delivery_artifact_id']
                 n['awaiting_review'] = saved
@@ -723,14 +723,15 @@ class Job:
             return 'repair'
         # 无法在现有授权/预算内补办 -> 落为「部分完成」状态
         parts = [candidate] if candidate else []
-        if report['completed_items']:
+        if not candidate and report['completed_items']:
             parts.append('【已完成部分】\n' + '\n'.join('- ' + x for x in report['completed_items']))
         if report['missing_items']:
             parts.append('【未完成/受限原因】\n' + '\n'.join('- ' + x for x in report['missing_items']))
-        final_text = '\n\n'.join(parts).strip() or '；'.join(report['missing_items'])
+        final_text = '【部分完成】\n' + ('\n\n'.join(parts).strip() or '；'.join(report['missing_items']))
         with self.tree_lock:
             if communications.superseded(self, n, row):
                 return 'repair'
+            self._sync_partial_history(n, row, final_text)
             communications.complete(n)
             n.update(state='部分完成')
             subtask_results.record_output(n, final_text)
@@ -744,6 +745,26 @@ class Job:
                 timeline=[self.event(n['target'], 'partial_completed', '部分完成：' + '；'.join(report['missing_items'][:2]), self.id)],
             )
         return 'partial'
+
+    def _sync_partial_history(self, n, row, text):
+        # 只更正本次候选交付，不碰同一会话中的确认、其他任务或已清空的记录。
+        key = row.get('history_key')
+        if not key:
+            return
+        with self.desk.lock:
+            if not (self.desk.folder / (key + '.json')).exists():
+                return
+            chat = self.desk.load(key)
+            for item in reversed(chat['history']):
+                if (item.get('task_id') == self.id and item.get('node_id') == n['id']
+                        and item.get('timestamp') == row['timestamp'] and not item.get('confirmation')):
+                    item['answer' if item.get('answer') else 'result'] = text
+                    item['status'] = '部分完成'
+                    # 旧客户端会话只收到过候选答案，下一轮须从更正后的记录重建。
+                    chat.pop('sid', None)
+                    chat.pop('store', None)
+                    self.desk.save(chat)
+                    break
 
     def _finish_node_to_parent(self, n, row):
         if not row.get('blocked'):
@@ -1768,6 +1789,8 @@ class Job:
             self.check()
             with desk.lock:
                 desk.save(chat)
+            if not n.get('parent'):
+                row = dict(row, history_key=key)
             if delivery_aid:
                 row = dict(row, delivery_artifact_id=delivery_aid)
             return row

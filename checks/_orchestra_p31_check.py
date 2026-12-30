@@ -83,7 +83,12 @@ def check_batch(folder, *, separate=False):
         assignments = [tool('request_task', target=who, message='检查'+who) for who in ('开发', '设计')]
         first = dict(tools=[tool('update_plan', stages=stages), *(assignments if separate else [dispatch])])
         write = tool('write_file', folder='D1', path='brief.md', content='甲乙')
-        replies = iter([first, write, dict(result='汇总于 brief.md')])
+        final = dict(result='汇总于 brief.md')
+        if separate:
+            stages.append(dict(title='核对双方结论', status='待办'))
+            closed = [dict(title=r['title'], status='已完成', note=note) for r, note in zip(stages, ('已派发','已写入','双方一致'))]
+            final = dict(tools=[tool('update_plan', stages=closed), tool('submit_final_result', message='汇总于 brief.md')])
+        replies = iter([first, write, final])
         def model(chat, *args):
             payload = next(replies) if chat['room_name']=='主管' else dict(result=chat['room_name']+'的结论')
             return json.dumps(payload, ensure_ascii=False), 'mock', 'mock'
@@ -98,13 +103,13 @@ def check_batch(folder, *, separate=False):
                 time.sleep(.02)
             before = hub.main.tasks.load(tid)
             assert job.get('approval') and not (data/'brief.md').exists(), (job, before['events'][-5:])
-            assert [r['status'] for r in before['work_plan']['stages']] == ['已完成', '进行中'], before['work_plan']
+            assert [r['status'] for r in before['work_plan']['stages']] == ['已完成', '进行中'] + (['待办'] if separate else []), before['work_plan']
             hub.request(dict(op='approve', id=tid, approval=job['approval']['id'], accept=True))
             tree = wait(hub, tid, '已完成')
-        assert tree['calls'] == 5 and tree['work_plan']['revision'] == 3, tree['work_plan']
+        assert tree['calls'] == 5 and tree['work_plan']['revision'] == 3 + int(separate), tree['work_plan']
         assert all(s['status']=='已完成' for s in tree['work_plan']['stages'])
         assert (data/'brief.md').read_text(encoding='utf-8') == '甲乙' and len(hub.main.tasks.file_revisions(tid)) == 1
-        assert sum(e['kind']=='work_checkpoint' for e in hub.main.tasks.timeline(task_id=tid)) == 3
+        assert sum(e['kind']=='work_checkpoint' for e in hub.main.tasks.timeline(task_id=tid)) == 3 + int(separate)
     finally:
         hub.close()
 

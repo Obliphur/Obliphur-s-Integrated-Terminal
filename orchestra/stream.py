@@ -42,8 +42,10 @@ def run(args, provider, cwd, prompt, timeout, ctx):
             raise
         if native:
             raise ValueError("原生 Agent 无法直接启动 Codex，不能切换到不支持取消的执行方式。") from exc
-        return _run_cli(original, cwd=str(cwd), capture_output=True, text=True, encoding="utf8",
+        return _run_cli(original, cwd=str(cwd), _cli_timing=ctx.get('_cli_timing'), capture_output=True, text=True, encoding="utf8",
                         errors="replace", timeout=timeout, input=prompt, creationflags=flags)
+    if '_cli_timing' in ctx:
+        ctx['_cli_timing']['spawned'] = time.monotonic()
     out, err = [], []
     def write():
         try:

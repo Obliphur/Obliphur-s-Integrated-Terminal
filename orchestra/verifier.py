@@ -36,7 +36,7 @@ def _extract_named_targets(text, connected_names):
 
 _NON_ACTION = re.compile(
     r"(?:不要|请勿|禁止|不得|不准|无需|不必|不允许|不可|避免|只读|仅分析|只分析|介绍|解释|举例|"
-    r"如何|怎么|仅说明|只说明|不需要|不用|不(?=运行|写入|保存|跑|修改|修复|修正|委托|独立|执行|做独立)|\b(?:do not|don't|never|without|explain|describe|how to)\b)", re.I)
+    r"如何|怎么|仅说明|只说明|不需要|不用|不(?=运行|写入|保存|跑|修改|修复|修正|委托|委派|派发|分派|分工|协作|测试|独立|执行|做独立)|\b(?:do not|don't|never|without|explain|describe|how to)\b)", re.I)
 
 
 def _action_text(text):
@@ -66,10 +66,23 @@ def extract_requirements(message, criterion="", connected_names=()):
 
     combined, excluded = _action_text(combined)
     min_workers = 0
-    m = _WORKER_NUM_RE.search(combined)
-    if m:
+    # 台账只计下属。“三人都限本目录”不是新增派工，只有明示含主管的总数才扣除主管。
+    team_counts = []
+    for m in _WORKER_NUM_RE.finditer(combined):
         tok = m.group(1).lower()
-        min_workers = _CN_NUM.get(tok) or int(tok)
+        count = _CN_NUM.get(tok) or int(tok)
+        before = combined[max(0, m.start()-30):m.start()].rstrip()
+        after = combined[m.end():m.end()+30].lstrip(' \t')
+        if m[0].endswith(('人', '成员')):
+            if (re.search(r'(?:含|包括|加上|连同|算上)(?:你|主管|负责人)(?:本人)?(?:在内)?[）)]?(?:共|总共|一共)?$', before)
+                    or re.match(r'(?:[（(]?(?:含|包括|算上)(?:你|主管|负责人)|[（(]?(?:你|主管|负责人)在内)', after)):
+                team_counts.append(count)
+                count -= 1
+            elif (not re.search(r'(?:委派|安排|分派|派发给?|交给|让|要求|派出|指定|找|请)(?:至少|另)?$', before)
+                  and re.match(r'(?:都|均|一律|全部)?(?:限|只|不得|禁止|不能|不许|遵守|须遵守)', after)):
+                team_counts.append(count)
+                continue
+        min_workers = max(min_workers, count)
 
     named = _extract_named_targets(combined, connected_names)
     distinct_hint = bool(_DIST_HINT.search(combined))
@@ -91,6 +104,7 @@ def extract_requirements(message, criterion="", connected_names=()):
     return dict(
         source="rules",
         min_workers=min_workers,
+        team_counts=team_counts,
         distinct_workers=bool(distinct_hint or min_workers >= 2),
         required_targets=required_targets,
         required_ops=required_ops,
@@ -107,7 +121,8 @@ def enrich_requirements(reqs, data, names):
     if not isinstance(data, dict):
         return
     count = data.get("min_workers")
-    if not reqs.get('excluded_count') and type(count) is int and 0 <= count <= 99:
+    if (not reqs.get('excluded_count') and type(count) is int and 0 <= count <= 99
+            and count not in reqs.get('team_counts', ())):
         reqs["min_workers"] = max(reqs["min_workers"], count)
         reqs["distinct_workers"] |= count >= 2
     for key, allowed in (("required_targets", names), ("required_ops", [op for op, _ in _OP_PATTERNS])):

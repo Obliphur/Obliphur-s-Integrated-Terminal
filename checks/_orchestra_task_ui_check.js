@@ -144,7 +144,9 @@ async function check(page){
   const detail=diff.replace('password.txt',name);
   await request({id:name,title:'写入文件 C:\\'+name,detail});
   assert.match(await approval.innerText(),/新建文件/);assert.doesNotMatch(await approval.innerText(),/覆盖/);
-  assert.equal(await full.textContent(),detail);assert.ok(await full.isVisible());assert.ok(await toggle.isHidden());
+  assert.ok(await full.isHidden());assert.equal(await page.innerText('#approvalPreview'),'完整差异内容');
+  assert.doesNotMatch(await approval.innerText(),/MISSING|dev\/null|aaaaaaa/);
+  await toggle.click();assert.ok((await full.textContent()).endsWith(detail));assert.ok(await full.isVisible());
   assert.ok(await page.isHidden('#allowTask'));await page.click('#later')
  }
  await request({id:'replace',title:'写入文件 C:\\core.js',detail:diff.replace('MISSING','b'.repeat(64)).replace('/dev/null','core.js').replace('password.txt','core.js')});
@@ -220,7 +222,7 @@ async function check(page){
  nodes[1]={...nodes[1],target:'algorithm',state:'执行中',error:''};
  detail.timeline.push({kind:'parallel_started',actor:'开发',stamp:11,summary:'本轮新汇报'});
  detail.diagnostics={tool_calls:21,rejected_batches:2,cache_read_tokens:41365,reasoning_tokens:3630,tools:{list_files:{calls:21,ms:180}},
-  settled_tools:{list_files:21,update_plan:4,dispatch_plan:1},turns:[{native:{calls:3,output_tokens:5418,reasoning_tokens:836,text_chars:15,args_chars:327,parsed_chars:399}},{native:{calls:0}}]};
+  settled_tools:{list_files:21,update_plan:4,dispatch_plan:1},turns:[{cli:{prepare_ms:100,probe_ms:2200,spawn_ms:40,wait_ms:3000,parse_ms:100,requested:'high',actual:'默认'},native:{calls:3,output_tokens:5418,reasoning_tokens:836,text_chars:15,args_chars:327,parsed_chars:399}},{native:{calls:0}}]};
  detail.tool_queue={success:26};
  const active={done:false,calls:7,total_tokens:25420,scoped_approvals:2,room_states:{one:{kind:'waiting_sub',progress:'0/2'}}};
  await update('执行中',active);await tools.locator(`.taskDetail[data-rev="${state.rev}"]`).waitFor();
@@ -234,14 +236,29 @@ async function check(page){
  assert.match(await more.innerText(),/纠偏 0 次 · 入队前拒绝 2 批/);
  assert.match(await more.innerText(),/独立缓存读取 41365 Token · 推理 3630 Token/);
  assert.match(await more.innerText(),/调用 3 次 · 上报输出 5418 Token · 其中推理 836 Token · 同附文本 15 字符 · 参数 327 字符 · 解析后 399 字符/);
+ assert.match(await more.innerText(),/能力检测 2.20 秒 · 启动 0.04 秒/);
+ assert.match(await more.innerText(),/请求 high · 传参 默认/);
+ assert.equal(await tools.locator('.taskActions button').count(),1);
+ await press(tools,'补充指示');
+ const recipient=prompt.getByLabel('接收人');assert.equal(await recipient.inputValue(),'root');
+ await recipient.selectOption('design');await prompt.locator('textarea').fill('核对页面');
+ const delivered=page.waitForResponse(r=>r.url().endsWith('/api')&&r.request().postDataJSON()?.op==='interject');
+ await press(prompt,'发送');await delivered;
+ assert.deepEqual(actions.at(-1),{op:'interject',canvas:'default',id:state.id,target:'design',node:'design',message:'核对页面'});
  const fetched=details;await page.evaluate(()=>poll());assert.equal(details,fetched);
  assert.equal(await page.textContent('#inbox'),'收件箱 2');assert.equal(unreads,0);assert.equal(catalogs,0);
  console.log('并行详情同状态刷新、展开焦点与滚动、原生诊断、合并轮询 OK');
  const rev=state.rev;await press(more,'撤销本任务授权');await tools.locator(`.taskDetail[data-rev="${rev+1}"]`).waitFor();
  assert.deepEqual(grants.at(-1),{op:'revoke_approvals',canvas:'default',id:state.id,rev});
  assert.equal(await btn(tools,'撤销本任务授权').count(),0);assert.match(await more.innerText(),/旧汇报/);
+ nodes[0]={...nodes[0],state:'已完成',output:'统一结论'};
+ nodes[1]={...nodes[1],state:'已完成',output:'原始员工结果'};
+ detail.ended=300;detail.file_revisions=[{rel_path:'core.js'}];
  await update('已完成',{finished:true,scoped_approvals:1});await tools.locator(`.taskDetail[data-rev="${state.rev}"]`).waitFor();
  assert.equal(await tools.getByText('撤销本任务授权',{exact:true}).count(),0);
+ assert.match(await tools.innerText(),/用时 4分50秒/);assert.match(await tools.innerText(),/变更文件 · core.js/);
+ assert.doesNotMatch(await tools.innerText(),/原始员工结果/);
+ await work.getByText(/原始交付/).click();assert.match(await work.innerText(),/原始员工结果/);
  await page.keyboard.press('Escape');nodes=[];detail={};
  for(const preview of ['{"tool":"run_program","args":{}','工具 · read_file','python -c "print(0)"']){
   await update('执行中',{done:false,preview});assert.equal(await stream.textContent(),'')

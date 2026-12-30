@@ -29,6 +29,13 @@ def check_metrics():
     assert tree['total_tokens'] == 42 and tree['cached_tokens'] == 12 and '私有' not in str(d)
     blank = telemetry.finish({}, {}, time.monotonic(), '', '非流式')
     assert 'first_ms' not in blank
+    ctx['_cli_timing'] = dict(launch=3, spawned=3.2, returned=7.5, probe=.8, requested='high', actual='high')
+    with patch('orchestra.telemetry.time.monotonic', return_value=8):
+        info = telemetry.finish({}, ctx, 1, '', '')['turns'][0]['cli']
+    assert info == dict(prepare_ms=1200, probe_ms=800, spawn_ms=200, wait_ms=4300, parse_ms=500,
+                        requested='high', actual='high'), info
+    telemetry.start(ctx)
+    assert '_cli_timing' not in ctx
 
 
 def check_agy_usage():

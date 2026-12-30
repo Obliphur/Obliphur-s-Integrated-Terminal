@@ -55,6 +55,13 @@ def check_requirements_rules():
     r2 = verifier.extract_requirements("让员工甲和员工乙分别写一首诗并写入文件", "必须包含押韵评价与逻辑一致性分析", ["员工甲", "员工乙"])
     assert r2["min_workers"] == 2 and "write_file" in r2["required_ops"]
     assert set(r2["required_targets"]) == {"员工甲", "员工乙"} and r2["needs_model_check"], r2
+    group = verifier.extract_requirements('算法和页面分别开发，三人都限本目录这三个文件', '', ['算法','页面'])
+    for count in (2, 3):
+        verifier.enrich_requirements(group, {'min_workers':count}, ['算法','页面'])
+        assert group['min_workers'] == 2, group
+    assert verifier.extract_requirements('含主管共三人分别执行')['min_workers'] == 2
+    assert verifier.extract_requirements('委派三人都限本目录')['min_workers'] == 3
+    assert verifier.extract_requirements('三人都限本目录，另委派三名员工')['min_workers'] == 3
     negative = verifier.extract_requirements('请不要运行测试，也不要写入 out.txt')
     verifier.enrich_requirements(negative, {'required_ops':['run_test','write_file']}, [])
     assert not negative['required_ops']
@@ -154,10 +161,22 @@ def check_partial_completion(root):
             assert j["status"] == "部分完成" and j["partial"] and j["finished"], j
             assert j["completion_report"]["missing_items"]
             assert "47" in j["result"] and "未完成" in j["result"]
+            desk = hub.desk('default')
+            rows = [row for path in desk.folder.glob('?' * 24 + '.json') for row in desk.load(path.stem)['history']
+                    if row.get('task_id') == tid and row.get('target') == 'one']
+            assert rows[-1]['status'] == '部分完成' and (rows[-1]['answer'] or rows[-1]['result']) == j['result']
             mails = hub.request(dict(op="inbox"))
             assert not any(m["kind"] == "部分完成" for m in mails), mails
             ov = hub.request(dict(op="metrics"))["overview"]
             assert ov["tasks_partial"] == 1 and ov["tasks_completed"] == 0, ov
+            inherited = {}
+            def follow(chat, *args):
+                inherited.update(chat)
+                return '{"result":"已核对"}', 'new', 'mock'
+            with patch('orchestra.runtime.turn', side_effect=follow):
+                later = hub.request(dict(op='queue', source='main', target='one', message='上次还缺什么', revision=g['revision']))
+                assert wait_task(hub, later['id'])['status'] == '已完成'
+                assert not inherited.get('sid') and inherited['history'][-1]['result'] == j['result'], inherited['history']
         print("P13: partial completion state & metrics OK")
     finally:
         hub.close()

@@ -3,6 +3,7 @@ import hashlib
 import json
 import re
 import sys
+import time
 import subprocess
 from pathlib import Path
 
@@ -321,6 +322,7 @@ def turn(chat, message, folder, ctx=None):
         cfg = dict(cfg)
         overhead = metering.estimate(_SYSTEM)
         if provider == "agy":
+            cfg['_cli_timing'] = ctx['_cli_timing'] = {}
             cfg['command'] = ctx['authorized_cli']
             if sys.platform == 'win32':
                 prompt = _agy_prompt(cfg['command'], prompt, ctx.get('step_text'), background)
@@ -391,13 +393,17 @@ def turn(chat, message, folder, ctx=None):
                 path = temp / (str(i) + "." + mime.split("/")[-1])
                 path.write_bytes(data)
                 args[-1:-1] = ["-i", str(path)]
+        level = cfg.get('effort') or 'auto'
+        sent = '--effort' in args or any(a.startswith('model_reasoning_effort=') for a in args)
+        timing = ctx['_cli_timing'] = dict(requested=level, actual=level if sent else '默认', launch=time.monotonic())
         if ctx.get("cancel") is not None:
             from .stream import run
             proc = run(args, provider, cwd, prompt, timeout, ctx)
         else:
-            proc = _run_cli(args, cwd=str(cwd), input=prompt, text=True,
+            proc = _run_cli(args, cwd=str(cwd), input=prompt, text=True, _cli_timing=timing,
                             capture_output=True, encoding="utf-8", errors="replace", timeout=timeout,
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        timing['returned'] = time.monotonic()
         requested = (channel/"action.json").read_text("utf8") if channel and (channel/"action.json").exists() else ""
     if provider == "codex":
         _, texts, new_id, ctx['usage'], error = _parse_codex_events(proc.stdout)

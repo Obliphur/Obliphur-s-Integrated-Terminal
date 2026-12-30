@@ -116,7 +116,19 @@ def check_finished_read(root):
     assert out.version in ctx['step_text'] and 'index.html' in ctx['step_text'] and 'read_file' in ctx['step_text']
     assert json.dumps(node, ensure_ascii=False) == saved
     assert node['steps'][0] in assemble(auto_compact=False)['step_text']
-    stages[1].update(on_success='write:D1/index.html')
+    args2 = dict(id=node['work_index'][0]['id'], offset=300, limit=11000)
+    recalled = work_state.open_result(store, tree, node, room, args2)
+    work_state.remember(store, tree, node, room, 'read_result', args2, recalled)
+    node['steps'].append(json.dumps(['read_result', args2, recalled], ensure_ascii=False))
+    assert node['steps'][-1] in assemble()['step_text']
+    stages[1].update(status='已完成', note='已核实')
+    assert node['steps'][-1] in assemble()['step_text']
+    tree['calls'] = node['calls'] = 3
+    ctx = assemble()
+    assert ctx['report']['condensed_reads'] == 2 and '复核阶段已完成' in ctx['step_text']
+    assert node['steps'][-1] not in ctx['step_text'] and work_state.open_result(store, tree, node, room, args2) == recalled
+    stages[1].update(status='进行中', on_success='write:D1/index.html')
+    assert node['steps'][-1] in assemble()['step_text']
     assert node['steps'][0] in assemble()['step_text']
     stages[1].pop('on_success')
     stages[0].update(status='进行中')

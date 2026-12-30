@@ -184,17 +184,24 @@ def _finding(text):
 
 
 def remember(store,tree,node,room,name,args,result):
-    if name not in CACHE_TOOLS or not isinstance(result,str):
+    recalled = name == 'read_result' and isinstance(result, Reused)
+    if (name not in CACHE_TOOLS and not recalled) or not isinstance(result,str):
         return ''
     # 只记宿主当时的进行中阶段；不从文件正文、模型理由或展示步骤解析进度。
     full_read = name == 'read_file' and getattr(result, 'complete', False)
     stage = ''
-    if full_read and not node.get('parent'):
+    if (full_read or recalled) and not node.get('parent'):
         active = [s['title'] for s in (tree.get('work_plan') or {}).get('stages', ()) if s['status'] == '进行中']
         if len(active) == 1:
             stage = active[0]
     if isinstance(result,Reused):
-        if full_read:
+        if recalled:
+            # 回查按原始编号、版本和最近一次使用阶段独立计时，不覆盖初读阶段或验收范围。
+            for row in node.get('work_index', ()):
+                if row['id'] == result.ref and row['name'] in _FILE_BODIES:
+                    row.update(recall_stage=stage, recall_call=node.get('calls', 0))
+                    break
+        elif full_read:
             # 同版全文重读命中缓存也必须重新展开；不改变写入基线和缓存版本。
             for row in node.get('work_index', ()):
                 if row['id'] == result.ref:
@@ -463,12 +470,16 @@ def _finished_reads(tree, node, room):
     active = ' '.join(f"{s['title']} {s.get('note', '')} {s.get('on_success', '')}" for s in current).casefold()
     files = {}
     for row in node.get('work_index', ()):
-        if (row.get('stage') not in done or row.get('name') != 'read_file' or not row.get('complete')
-                or row.get('call', 0) >= node.get('calls', 0) or row.get('size', 0) < 2048):
+        if row.get('name') not in _FILE_BODIES or not row.get('version') or row.get('size', 0) < 2048:
             continue
         if row['path'].replace('\\', '/').rsplit('/', 1)[-1].casefold() in active:
             continue
-        files[row['key'], row['version']] = row
+        if (row.get('recall_stage') in done and row.get('recall_call', 0) < node.get('calls', 0)
+                and 'read_result' in node.get('tool_names', ())):
+            files[row['id']] = row
+        if (row.get('stage') in done and row['name'] == 'read_file' and row.get('complete')
+                and row.get('call', 0) < node.get('calls', 0)):
+            files[row['key'], row['version']] = row
     return files
 
 
@@ -556,6 +567,13 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
             row = finished.get((signature, meta['version']))
             if row:
                 note = f"【阶段已完成，历史版本 {meta['version']}；需要正文请用 read_file 重新核对】{row['summary']}"
+                brief = json.dumps([parts[0], parts[1], note], ensure_ascii=False)
+        elif finished and parts[0] == 'read_result' and isinstance(parts[2], str) and len(parts[2]) > 480:
+            ident = str(parts[1].get('id', ''))
+            row = finished.get(ident)
+            if row and parts[2].startswith(f'历史资料 {ident}，字符 '):
+                note = (parts[2].split('\n', 1)[0] + f"【复核阶段已完成，{row['path']} 历史版本 {row['version']}；"
+                        f"可按原编号回查】{row['summary']}")
                 brief = json.dumps([parts[0], parts[1], note], ensure_ascii=False)
         if brief == raw and pressure and tier == 1 and (parts[0] in _SOURCE_READS or parts[0] == 'batch_readonly'):
             brief = _condense_read(raw, parts, origins)

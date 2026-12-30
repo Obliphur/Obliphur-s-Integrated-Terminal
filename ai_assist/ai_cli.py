@@ -222,7 +222,25 @@ def _run_cli(args: list[str], **run_kwargs):
     if os.name == "nt":
         run_kwargs = dict(run_kwargs)
         run_kwargs.setdefault("creationflags", getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    timing = run_kwargs.pop('_cli_timing', None)
     try:
+        if timing is not None:
+            # 仅对需要分段诊断的捕获式调用拆开启动与等待，异常时仍终止并回收进程。
+            options = dict(run_kwargs)
+            timeout = options.pop('timeout')
+            data = options.pop('input', None)
+            if data is not None:
+                options['stdin'] = subprocess.PIPE
+            options.pop('capture_output')
+            with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **options) as proc:
+                timing['spawned'] = time.monotonic()
+                try:
+                    stdout, stderr = proc.communicate(data, timeout=timeout)
+                except BaseException:
+                    proc.kill()
+                    proc.communicate()
+                    raise
+                return subprocess.CompletedProcess(args, proc.returncode, stdout, stderr)
         return subprocess.run(args, **run_kwargs)
     except OSError as exc:
         if os.name != "nt" or getattr(exc, "winerror", None) != 649:
@@ -742,7 +760,11 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
         if not prompt:
             raise AIError("format", "没有要发送的消息")
         stdin_text = None
+        timing = profile.get('_cli_timing')
+        probe = time.monotonic()
         caps = capabilities(profile)
+        if timing is not None:
+            timing['probe'] = time.monotonic() - probe
         from .quality import effort
         requested_effort = effort(profile)
         if requested_effort == "minimal":
@@ -805,7 +827,12 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
             if profile.get("_course") and profile.get("strict_course") == "on" and actual == "默认" and effort(profile) != "default":
                 record(profile, started, "未发出", "CLI", f"{len(image_paths)}图", "严格模式拒绝降级")
                 raise AIError("config", "当前 CLI 不支持指定推理强度。")
+            if timing is not None:
+                timing.update(requested=effort(profile) or 'auto', actual=actual, launch=time.monotonic())
+                run_kwargs['_cli_timing'] = timing
             proc = _run_cli(args, **run_kwargs)
+            if timing is not None:
+                timing['returned'] = time.monotonic()
             cli_outcome = "失败" if proc.returncode else "成功" if actual != "默认" or effort(profile) == "default" else "降级至默认"
             record(profile, started, actual, "CLI", f"{len(image_paths)}图", cli_outcome, write_log=False)
         except FileNotFoundError:

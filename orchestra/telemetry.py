@@ -6,7 +6,7 @@ from ai_assist.usage_log import parse_usage
 
 def start(ctx):
     """同一个 ctx 可跨工具轮和重试复用，每次只保留本轮的观测。"""
-    for key in ('_first_at', '_prompt_stats', '_native_stats', 'meter_prompt', 'usage', 'usage_events'):
+    for key in ('_first_at', '_cli_timing', '_prompt_stats', '_native_stats', 'meter_prompt', 'usage', 'usage_events'):
         ctx.pop(key, None)
     return time.monotonic()
 
@@ -44,7 +44,8 @@ def finish(tree, ctx, started, message, raw, failed=False):
     _add(row, cache_read_tokens=sum(u.get('cache_read_tokens', 0) for u in usage),
          reasoning_tokens=sum(u['reasoning_tokens'] for u in usage))
     native = ctx.get('_native_stats')
-    if crep or native:
+    cli = ctx.get('_cli_timing')
+    if crep or native or cli is not None:
         layers = crep.get('layers_tokens') or {}
         turns = row.setdefault('turns', [])
         turns.append(dict(
@@ -60,6 +61,19 @@ def finish(tree, ctx, started, message, raw, failed=False):
             subtasks_inline=int(crep.get('subtasks_inline') or 0),
             subtasks_summary=int(crep.get('subtasks_summary') or 0),
         ))
+        if cli is not None:
+            launch = cli.get('launch', end)
+            spawned = cli.get('spawned', launch)
+            returned = cli.get('returned', end)
+            probe = cli.get('probe', 0)
+            # 只记录枚举和时间；没有进程句柄时不能将启动时间伪记为零。
+            levels = ('auto', 'default', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', '默认')
+            info = {k: cli[k] if cli.get(k) in levels else '未知' for k in ('requested', 'actual')}
+            info.update(prepare_ms=max(0, round((launch-started-probe)*1000)), probe_ms=round(probe*1000),
+                        wait_ms=max(0, round((returned-spawned)*1000)), parse_ms=max(0, round((end-returned)*1000)))
+            if 'spawned' in cli:
+                info['spawn_ms'] = round((spawned-launch)*1000)
+            turns[-1]['cli'] = info
         if native:
             turns[-1]['native'] = dict(calls=native['calls'], text_chars=native['text_chars'],
                                        args_chars=native['args_chars'], parsed_chars=len(raw or ''),

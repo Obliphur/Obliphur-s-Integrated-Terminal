@@ -62,10 +62,11 @@ function uiConfirm(message,{title='请确认',ok='确定',cancel='取消',danger
   d.showModal();(back||(danger&&cancel?cancelBtn:okBtn)).focus()
  })
 }
-function uiPrompt(message,defaultValue='',{title='请输入',placeholder='',ok='确定',cancel='取消',maxLength=2000,multiline=false}={}){
+function uiPrompt(message,defaultValue='',{title='请输入',placeholder='',ok='确定',cancel='取消',maxLength=2000,multiline=false,field=null}={}){
  return new Promise(resolve=>{
   const d=el('dialog','','modalPrompt'),form=el('form','');
   form.append(el('h2',title));
+  if(field)form.append(field);
   if(message)form.append(el('p',String(message),'promptMsg'));
   const input=el(multiline?'textarea':'input','');if(multiline)input.rows=9;input.value=defaultValue??'';input.placeholder=placeholder;input.maxLength=maxLength;
   const bar=el('div','','bar');

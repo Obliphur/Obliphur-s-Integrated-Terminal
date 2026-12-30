@@ -843,6 +843,8 @@ class Store:
         from . import artifacts, tool_dispatch
         tree = self.load(ident)
         with self.open() as db:
+            # 墙钟时间包含排队和等待决策，不累加并行员工的调用耗时。
+            ended = db.execute('SELECT MAX(ended) FROM runs WHERE task=?', (ident,)).fetchone()[0] if tree['finished'] else None
             rows=db.execute('''SELECT r.started,r.status,count(t.run) FROM runs r LEFT JOIN turns t ON t.run=r.id
                             WHERE r.task=? GROUP BY r.id ORDER BY r.started''',(ident,)).fetchall()
         fields=('id','parent','target','source','message','state','output','calls','action','directory','profile','tool_names','transport','supervisor','batch','batch_id','waiting_batch','depends_on','alias','live_op','recent_ops','error','communication','call_chain','pair_turn','progress_reports','coordinator','recipient','instructions','blocked')
@@ -858,7 +860,7 @@ class Store:
         if settled and sum(settled.values()) == queue['success'] + queue['failed']:
             diag['settled_tools'] = settled
         return dict(nodes=[{k:n[k] for k in fields if k in n} for n in tree['nodes']],
-                    runs=rows,events=tree['events'],criterion=tree['criterion'],work_plan=tree.get('work_plan'),
+                    ended=ended, runs=rows,events=tree['events'],criterion=tree['criterion'],work_plan=tree.get('work_plan'),
                     requirements=tree.get('requirements'),completion_report=tree.get('completion_report'),
                     state=public(tree, graph=graph), tree=metering.public(tree), diagnostics=diag,
                     tool_queue=queue,

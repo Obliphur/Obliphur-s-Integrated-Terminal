@@ -56,7 +56,7 @@ def check_cli_usage(root):
     from orchestra import engine, metering, telemetry
     path = str(root / 'usage.jsonl')
     samples = [(17439, 3455, 0, 2879), (23923, 3641, 17440, 3024), (27908, 4513, 41365, 3630)]
-    ctx = dict(profile=dict(kind='cli', protocol='cli', provider='antigravity', model='mock', _metrics={}),
+    ctx = dict(profile=dict(kind='cli', protocol='cli', provider='antigravity', model='mock', effort='high', _metrics={}),
                authorized_cli='agy.exe', store={})
     chat = dict(provider='agy', agent=False, memory='', history=[])
     tree = {}
@@ -70,6 +70,10 @@ def check_cli_usage(root):
             start = telemetry.start(ctx)
             answer, _, _ = engine.turn(chat, '私有提问', root, ctx)
             telemetry.finish(tree, ctx, start, '私有提问', answer)
+            timing = tree['diagnostics']['turns'][-1]['cli']
+            assert timing['requested'] == 'high' and timing['actual'] == '默认'
+            assert all(timing[k] >= 0 for k in ('prepare_ms','probe_ms','wait_ms','parse_ms'))
+            assert '私有' not in str(tree['diagnostics'])
             assert len(ctx['usage_events']) == 1 and ctx['usage_events'][0] == ctx['usage']
             stats = usage_log.parse_usage(ctx['usage'])
             assert tuple(stats[k] for k in ('input_tokens','output_tokens','cache_read_tokens','reasoning_tokens')) == expected
