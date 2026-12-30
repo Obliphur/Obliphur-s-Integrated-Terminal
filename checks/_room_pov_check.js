@@ -44,12 +44,6 @@ async function checkMotionScale(page) {
 }
 
 async function run() {
-  const url = new URL(process.argv[2]), shell = new URL(process.argv[3]);
-  assert.equal(url.hostname, '127.0.0.1');
-  assert.equal(shell.hostname, url.hostname);
-  const second = new URL(process.argv[4]), closet = new URL(process.argv[5]);
-  assert.equal(closet.hostname, url.hostname);
-  assert.equal(second.hostname, url.hostname);
   let browser;
   for (const channel of ['msedge', 'chromium', undefined]) {
     try {
@@ -73,8 +67,43 @@ async function run() {
         for (const f of frames) {
           const {width, height} = f.canvas;
           if (width !== 288 || height !== 384) throw Error('常服未使用高清画布');
+          if (f.dir === 'e' || f.dir === 'w') {
+            const bare = RoomPixel.frame(f.dir, 'idle', 0, look.model, {
+              ...look, layers: look.layers.filter(k => k !== 'bag' && k !== 'forest_bag')
+            });
+            if (bare.url === f.url || render(f.dir, 3).url === f.url)
+              throw Error(look.model + f.dir + ' 侧面背包或眨眼无变化');
+            const ctx = f.canvas.getContext('2d');
+            for (let y = 42; y <= 52; y++) {
+              const row = ctx.getImageData(45*f.scale, y*f.scale, 9*f.scale, 1).data;
+              if (!row.some((v,i) => i%4===3 && v>128))
+                throw Error(look.model + f.dir + ' 侧面颈肩断开');
+            }
+          }
+          const poses = new Set();
+          for (let i = 0; i < 8; i++) {
+            const step = RoomPixel.frame(f.dir, 'walk', i, look.model, look);
+            poses.add(step.url);
+            const ctx = step.canvas.getContext('2d');
+            const rgba = ctx.getImageData(0, 0, width, height).data;
+            const alpha = (x, y) => rgba[4 * (y * width + x) + 3];
+            const label = [look.model, f.dir, i].join('/');
+            for (let x = 0; x < width; x++)
+              if (alpha(x, 0) || alpha(x, height - 1)) throw Error(label + ' 纵向裁切');
+            for (let y = 0; y < height; y++)
+              if (alpha(0, y) || alpha(width - 1, y)) throw Error(label + ' 横向裁切');
+            for (const [x, y] of step.feet)
+              if (!alpha(x * step.scale, (y - 2) * step.scale)) throw Error(label + ' 鞋底偏离脚点');
+          }
+          if (poses.size !== 8) throw Error(look.model + f.dir + ' 步相重复');
           const prop = {kind:'book', hands:['left','right']};
           const held = RoomPixel.withProps(f, [prop], look.model, look);
+          if (look.model === 'user' && ['s','se','sw'].includes(f.dir)) {
+            const free = RoomPixel.frame(f.dir, 'holding', 0, look.model, look);
+            if (!f.grip || f.palms[f.grip][1] >= free.palms[f.grip][1] ||
+                held !== RoomPixel.withProps(free, [prop], look.model, look))
+              throw Error('持物时没有松开包带');
+          }
           const bend = RoomPixel.bend(f.dir, look.model, look, [prop], .5);
           for (const src of [held, bend]) {
             const img = new Image();
@@ -91,6 +120,13 @@ async function run() {
       }
     }, looks);
     console.log('小屋四套常服与八方向高清帧 OK');
+    if (process.argv[2] === '--frames-only') return;
+    const url = new URL(process.argv[2]), shell = new URL(process.argv[3]);
+    assert.equal(url.hostname, '127.0.0.1');
+    assert.equal(shell.hostname, url.hostname);
+    const second = new URL(process.argv[4]), closet = new URL(process.argv[5]);
+    assert.equal(closet.hostname, url.hostname);
+    assert.equal(second.hostname, url.hostname);
     const errors = [], actions = [], knownMaterials = [], walks = [], plans = [];
     let offline = false, rejectWalk = false;
     page.on('pageerror', e => errors.push(e.message));

@@ -108,21 +108,36 @@ const RoomPixel = (() => {
     let flower;
     if(smooth){
       const art=illustration(ctx,wear);
-      ctx.save();ctx.translate(48,16+bob);
+      // 头部和背发共用偏移，发饰锚点也随之移动。
+      const shift=rig.profile?-rig.side:rig.spine[0]+(walk?0:rig.side*.6);
+      const headY=16+bob;
+      rig.head[0]+=shift;
+      ctx.save();ctx.translate(48+shift,headY);
       if(!back)art.fall(rig);
       ctx.restore();
       // 自定义裁片仍按原样采样，保留纹理、开襟和多层穿搭。
       const daily=!wear.parts.size&&(model==='user'?
         wear.has('forest_pants')&&!look.layers?.some(k=>/^(nav|knight)_/.test(k)):
         wear.has('skirt')&&(wear.has('cardigan')||wear.has('shirt')||wear.has('tee')));
+      // 正面空手时轻扶斜挎带，持物和交接仍沿用放下的掌心。
+      if(daily&&action==='idle'&&model==='user'&&wear.has('bag')&&!back&&!rig.profile){
+        const arm=limbs[dir==='se'?-1:1];
+        rig.grip=arm.hand;
+        arm.shoulder[1]-=1;
+        arm.elbow=[dir==='s'?13:dir==='se'?-12:11,48+bob];
+        // 掌心直接取自斜挎带的二次曲线，随躯干一起倾斜。
+        const t=dir==='se' ? .35:.58,y=33+26*t-4*t*t;
+        arm.palm=[-8+20*t+rig.spine[0]*(55-y)/18,y+bob];
+      }
       ctx.save();ctx.translate(48,16);
       if(daily)art.clothes(rig,model);
       ctx.restore();
       if(!daily)drawClothes(rig,wear,pen);
-      ctx.save();ctx.translate(48,16+bob);
+      ctx.save();ctx.translate(48+shift,headY);
       if(back)art.fall(rig);
-      art.headphones(rig.side,back);
+      art.headphones(rig.side,back,rig.profile);
       flower=art.head(model,dir,!walk&&i===3);
+      if(flower)flower[0]+=shift;
       ctx.restore();
     }else{
       const facePen=pixelPen(ctx,48,16+bob,wear);
@@ -138,7 +153,7 @@ const RoomPixel = (() => {
       for(const k of ['shoulder','elbow','palm','hip','knee','ankle','toe'])joints[hand+'_'+k]=point(limb[k]);
       palms[hand]=joints[hand+'_palm'];feet.push(point([limb.toe[0],limb.toe[1]+3]));
     }
-    const result={canvas,scale,dir,url:canvas.toDataURL(),rect:[0,0,96,128],duration:walk?100:[1150,390,1420,110][i],
+    const result={canvas,scale,dir,grip:rig.grip,index:i,url:canvas.toDataURL(),rect:[0,0,96,128],duration:walk?100:[1150,390,1420,110][i],
       root:[48,111],feet,palms,joints,head:point(rig.head),pelvis:point(rig.pelvis),spine:point(rig.spine),
       flower:flower?point([flower[0],flower[1]+bob]):null,facing:dirs[dir]};
     remember(key,result);
@@ -381,7 +396,7 @@ const RoomPixel = (() => {
       if(typeof Path2D==='function'&&!has('hat')){
         ctx.save();ctx.translate(head[0],head[1]-14);ctx.scale(.9,.9);
         const art=illustration(ctx,wear);
-        art.headphones(Math.sign(dirs[headDir][0]-dirs[headDir][1]),headDir.startsWith('n'));
+        art.headphones(Math.sign(dirs[headDir][0]-dirs[headDir][1]),headDir.startsWith('n'),headDir==='e'||headDir==='w');
         art.head(model,headDir,lift==='blink');
         ctx.restore();return;
       }
@@ -511,6 +526,7 @@ const RoomPixel = (() => {
   }
   function withProps(f,props,model,look,extended=null){
     if(!props.length&&!extended)return f.url;
+    if(f.grip)f=frame(f.dir,'holding',f.index,model,look);
     const key=JSON.stringify([extended?.hands,props.map(p=>[p.kind,p.opened,p.hands])]);
     if(f.held?.key!==key){
       const [layer,ctx]=surface(f.scale);
@@ -526,7 +542,7 @@ const RoomPixel = (() => {
   }
   // 站坐中间格：以足底为原点，膝盖向前、骨盆下降、上身微倾。手持物随同一行移动。
   function bend(dir,model,look,props,level,seatGrip=null){
-    const f=frame(dir,'idle',0,model,look);
+    const f=frame(dir,'holding',0,model,look);
     const [canvas,ctx]=surface(f.scale);
     const [vx,vy]=dirs[dir],side=Math.sign(vx-vy);
     const drop=Math.round(level*14),hip=68+drop;
@@ -584,7 +600,7 @@ const RoomPixel = (() => {
     const still=matchMedia('(prefers-reduced-motion: reduce)').matches;
     function paint(){
       const elapsed=Math.max(0,performance.now()-start);
-      const f=frame(dir,walking?'walk':'idle',walking&&!still?Math.floor(elapsed/100):step++,model,look);
+      const f=frame(dir,walking?'walk':props.length?'holding':'idle',walking&&!still?Math.floor(elapsed/100):step++,model,look);
       const url=withProps(f,props,model,look);
       node.setAttribute(node.tagName.toLowerCase()==='image'?'href':'src',url);
       if(!still)timer=setTimeout(()=>{
@@ -600,7 +616,7 @@ const RoomPixel = (() => {
   }
   // 亮度分档，跨档只刷新显示滤镜，保留原帧与调色阶梯。
   function lighting(time,lamp,lights,x,y){
-    let value={dawn:94,day:100,dusk:86,night:62}[time]??100;
+    let value={dawn:94,day:100,dusk:86,night:76}[time]??100;
     if(time==='night'&&lamp==='ceiling')value=98;
     let boost=0;
     for(const p of lights){
@@ -609,7 +625,8 @@ const RoomPixel = (() => {
       boost=Math.max(boost,Math.round(t*(p.level??2)*2)*6);
     }
     const warm=Math.min(30,(time==='dusk'?18:time==='dawn'?9:0)+boost);
-    return 'brightness('+Math.min(118,value+boost)+'%) sepia('+warm+'%)';
+    const ambient=time==='night'&&value+boost<90?' contrast(94%)':'';
+    return 'brightness('+Math.min(118,value+boost)+'%) sepia('+warm+'%)'+ambient;
   }
   const naturalColor=model=>(baseStyle(model,{}).shades||chestnut)[3];
   return {naturalColor,naturalCut:model=>naturalHair[model],directions,canRender,frame,direction,play,travel,bend,withProps,gripPoint,reachArm,propAt,

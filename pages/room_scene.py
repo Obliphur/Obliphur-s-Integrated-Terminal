@@ -1689,7 +1689,7 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
         if(!prop)return;
         let grip;
         if(pose.posture==='stand'){
-          const f=RoomPixel.frame(pose.dir,'idle',0,pose.model,pose.look);
+          const f=RoomPixel.frame(pose.dir,'holding',0,pose.model,pose.look);
           grip=RoomPixel.gripPoint(f,prop);
         }else{
           const first=pose.palms[row.hands[0]],other=pose.palms[row.hands[1]];
@@ -1740,7 +1740,7 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
     for(const end of [a,b]){
       const p=end.node?.poseState;if(!p||p.posture!=='stand'||!p.dir.startsWith('n'))continue;
       const [u,v]=iso(p.x,p.y,p.z*ISO.pixelsPerMetre);
-      masks.push([end,RoomPixel.frame(p.dir,'idle',0,p.model,p.look).canvas,Math.round(u-ox),Math.round(v-oy)]);
+      masks.push([end,RoomPixel.frame(p.dir,'holding',0,p.model,p.look).canvas,Math.round(u-ox),Math.round(v-oy)]);
     }
     let raf,last=-1;
     function finish(){
@@ -2095,12 +2095,20 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
         const [u,v]=iso(a.anchor.x,a.anchor.y,0);
         foot.setAttribute('transform','translate('+u+' '+v+')');
       }
-      el("ellipse", { cx: 0, cy: 3, rx: !a.pixelDir && a.standee_url ? 20 : 13.5, ry: !a.pixelDir && a.standee_url ? 8 : 6, fill: pal.shadow }, foot);
+      const standing=a.pixelDir&&mode!=='plan'&&a.pixelPose?.posture==='stand';
+      if(standing){
+        // 阴影贴近鞋底，避免脚下出现悬空的深色圆盘。
+        el('ellipse',{cx:0,cy:-1,rx:15,ry:5,fill:pal.shadow,opacity:.42},foot);
+        el('ellipse',{cx:0,cy:-1.5,rx:10,ry:3,fill:pal.shadow,opacity:.64},foot);
+      }else{
+        const wide=!a.pixelDir&&a.standee_url;
+        el('ellipse',{cx:0,cy:3,rx:wide?20:13.5,ry:wide?8:6,fill:pal.shadow},foot);
+      }
       if (a.bound) {
         el("ellipse", { cx: 0, cy: 2, rx: 17, ry: 8, fill: "none", stroke: pal.danger, "stroke-width": 1.6, "stroke-dasharray": "4 2" }, foot);
       }
       if (a.is_me) {
-        el("ellipse", { cx: 0, cy: 2, rx: 16.5, ry: 7.8, fill: "none", stroke: pal.accent, "stroke-width": 1.4, opacity: 0.78 }, foot);
+        el("ellipse", { cx: 0, cy: standing?-1:2, rx: 16.5, ry: standing?6:7.8, fill: "none", stroke: pal.accent, "stroke-width": 1.4, opacity: standing ? .48:.78 }, foot);
       }
 
       if (!a.pixelDir && a.handheld?.length && (!a.standee_url || mode === "plan")) {
@@ -2122,7 +2130,7 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
         ag.withoutProp=prop=>{
           const rest=props.filter(item=>item!==prop);
           if(pose.posture==='stand')return RoomPixel.withProps(
-            RoomPixel.frame(ag.poseState.dir,'idle',0,a.pixelModel,look),rest,a.pixelModel,look,prop);
+            RoomPixel.frame(ag.poseState.dir,'holding',0,a.pixelModel,look),rest,a.pixelModel,look,prop);
           const pixelPose={...pose,contacts:{...pose.contacts,props:rest}};
           return RoomPixel.supported({...a,pixelPose},depthBoxes,iso,ISO,furnitureDepth);
         };
