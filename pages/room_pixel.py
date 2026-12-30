@@ -782,10 +782,11 @@ const RoomPixel = (() => {
     return sign*7;
   }
   function seatedGrip(actor,iso,projection,prop=null,floor=false){
-    const p=actor.pixelPose,dir=actor.pixelDir,col=bodyOrder.indexOf(dir),props=p.contacts?.props;
-    if(p.posture!=='sit'||!prop||p.work?.kind==='piano'||p.map_kind==='piano'||
-       !bodyArt(actor.pixelModel,dir,p.appearance||{},'sit'))return null;
-    const [x,y,z]=p.contacts.points.pelvis,[u,v]=iso(x,y,z*projection.pixelsPerMetre);
+    const p=actor.pixelPose,dir=actor.pixelDir,col=bodyOrder.indexOf(dir),props=p.contacts?.props||[];
+    if(p.posture!=='sit'||!prop||p.work?.kind==='piano'||p.map_kind==='piano'||col<0)return null;
+    const pelvis=p.contacts?.points?.pelvis;
+    if(!Array.isArray(pelvis)||pelvis.length!==3||!pelvis.every(Number.isFinite))return null;
+    const [x,y,z]=pelvis,[u,v]=iso(x,y,z*projection.pixelsPerMetre);
     // 站坐过渡图的原点是地面；落座后的道具与整身原画都以座面为原点。
     const [fx,fy]=iso(p.anchor[0],p.anchor[1],floor?0:p.anchor[2]*projection.pixelsPerMetre);
     return [Math.round(u-fx)+seatOffset[col]+seatPalm[col]+(floor?0:lapOffset(dir,props,prop)),108+Math.round(v-fy)];

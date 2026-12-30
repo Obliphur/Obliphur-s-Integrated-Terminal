@@ -1642,8 +1642,10 @@ for(const dir of RoomPixel.directions){
  assert(RoomPixel.withProps(f,[box],'claudia',dailyLook));
  const props=[{kind:'bag',hands:['left']},{kind:'consumable',hands:['right']}];
  const seat={pixelDir:dir,pixelModel:'claudia',pixelPose:{posture:'sit',anchor:[.2,.3,.45],
-   appearance:dailyLook,contacts:{props,points:{pelvis:[.2,.3,.5]}}}};
+   appearance:{...dailyLook,artKey:'custom-mix',visuals:[{v:1,slot:'shoe_style',color:'#ab2233'}]},
+   contacts:{props,points:{pelvis:[.2,.3,.5]}}}};
  const [l,r]=props.map(prop=>RoomPixel.seatedGrip(seat,iso,ISO,prop));
+ assert(l&&r,'混搭坐姿在没有专属坐姿图时仍须提供接触点握持位置');
  assert.equal(Math.abs(l[0]-r[0]),14);
  assert.equal(l[1],108+Math.round(-.05*ISO.pixelsPerMetre));
  assert(RoomPixel.seatedGrip(seat,iso,ISO,props[0],true)[1]<l[1]);
