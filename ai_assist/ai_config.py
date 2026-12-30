@@ -479,6 +479,7 @@ class AIConfig:
 
     def task_profile(self, role: str, fallback: str = None) -> dict:
         """返回识字、评判或解题专用配置；未指定时沿用聊天当前配置。"""
+        self.refresh_shared()
         cid = self.task_assign.get(role) or fallback or self._visible_default()
         if cid not in self.profiles or not self._visible(cid):
             cid = self._visible_default()

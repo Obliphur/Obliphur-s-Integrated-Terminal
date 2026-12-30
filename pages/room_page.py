@@ -337,11 +337,15 @@ class RoomPage(WebHostBase):
 
     def _at_wardrobe(self):
         from comm.comm_visuals import _bounds
+        from comm.room_navigation import approaches
+        from comm.room_perspective import furniture_direction
+        from comm.room_space import room_side
         from math import hypot
         room = self.store.current_room()
         pose = self.store.actor_poses.get("user")
         if "user" in self.store.seats:
             return False
+        side = room_side(room.get("layout"))
         for item in room["layout"]["items"]:
             if item.get("kind") != "wardrobe" and item.get("action") != "wardrobe":
                 continue
@@ -349,9 +353,14 @@ class RoomPage(WebHostBase):
                 continue
             if not pose:
                 return True
+            if pose["room_id"] != room["id"]:
+                continue
             x, y = pose["xy"]
             l, r, t, b = _bounds(item)
-            if pose["room_id"] == room["id"] and hypot(max(l-x, 0, x-r), max(t-y, 0, y-b)) <= .10:
+            if hypot(max(l-x, 0, x-r), max(t-y, 0, y-b)) <= .10:
+                return True
+            spec = dict(bounds=(l, r, t, b), kind=item["kind"], facing=furniture_direction(item))
+            if any(hypot(x-px, y-py) < 1e-5 for px, py in approaches(spec, side)):
                 return True
         return False
 

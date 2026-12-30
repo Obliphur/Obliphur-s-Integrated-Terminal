@@ -92,13 +92,14 @@ const roomControls=(()=>{
     if(!standing)standing=doAction({type:"object_action",action:"stand"}).finally(()=>{standing=null;});
     return standing;
   }
+  const focused=()=>document.activeElement===stage||stage.contains(document.activeElement);
   async function readyToWalk(){
     if(committing)return null;
     const pending=seated()?rise():settle();
     const ticket=++intent;
     const result=await pending;
     if(ticket!==intent||result?.ok===false||!xy||!controlled()||
-       document.activeElement!==stage||blocked())return null;
+       !focused()||blocked())return null;
     return ticket;
   }
   async function walkFromSeat(code){
@@ -116,7 +117,7 @@ const roomControls=(()=>{
   const finish=async token=>{
     await new Promise(resolve=>setTimeout(resolve,140));
     if(token!==contact)return;
-    if(blocked()||!controlled()||document.activeElement!==stage)return stop();
+    if(blocked()||!controlled()||!focused())return stop();
     contact=null;
     committing=doAction({type:"seat_contact",claim:token});
     try{
@@ -173,7 +174,7 @@ const roomControls=(()=>{
       else if(payload.stop&&!dirty){
         syncing=Promise.resolve(fetchState()).then(()=>{
           if(callback&&gen===epoch&&ticket===intent&&room===STATE.room.id&&
-             document.activeElement===stage&&!blocked()){
+             focused()&&!blocked()){
             if(payload.arrived?STATE.objects?.furniture?.some(f=>f.id===payload.arrived&&f.near):
                STATE.objects?.position==="房间中央")callback();
             else showToast("位置已变化，请重新选择家具",true);
@@ -209,7 +210,7 @@ const roomControls=(()=>{
     const reply=await doAction({type:"plan_floor",room_id:room,version:1,goal,furniture_id:fid,slot_id,posture,near_actor});
     clearTimeout(waiting);
     if(token===intent)planning=false;
-    if(!reply.ok||token!==intent||!xy||blocked()||!controlled()||document.activeElement!==stage){
+    if(!reply.ok||token!==intent||!xy||blocked()||!controlled()||!focused()){
       release(reply.claim);
       if(!reply.ok&&token===intent&&slot_id)fetchState();
       return;
@@ -222,7 +223,7 @@ const roomControls=(()=>{
   }
   function tick(t){
     raf=0;
-    if((!keys.size&&!path.length)||!xy||!controlled()||blocked()||document.activeElement!==stage)return stop();
+    if((!keys.size&&!path.length)||!xy||!controlled()||blocked()||!focused())return stop();
     acc+=last?Math.min(80,t-last):1000/60;last=t;
     let moved=false,stepped=false;
     while(acc>=1000/60){
@@ -387,8 +388,15 @@ const roomControls=(()=>{
   });
   window.addEventListener("keyup",e=>{keysDown.delete(e.code);if(keys.delete(e.code)&&!keys.size)stop()});
   function interrupt(){cancelClick();keysDown.clear();clearGesture();stop()}
-  for(const target of [stage,window])target.addEventListener("blur",interrupt);
+  stage.addEventListener("blur",e=>{if(!e.relatedTarget||!stage.contains(e.relatedTarget))interrupt();});
+  window.addEventListener("blur",interrupt);
   document.addEventListener("visibilitychange",interrupt);
+  stage.addEventListener("mousedown",e=>{
+    if(mode==="iso"&&e.button===0&&e.target?.closest?.(".rs-item")){
+      e.preventDefault();
+      stage.focus({preventScroll:true});
+    }
+  });
   stage.addEventListener("wheel",e=>{
     if(mode!=="iso"||!svg()||e.ctrlKey||e.metaKey)return;
     e.preventDefault();const p=point(e),old=zoom;follow=false;
@@ -505,7 +513,7 @@ const roomControls=(()=>{
     const timer=setTimeout(()=>{
       seatClick=null;
       const latest=hotspot(fid);
-      if(latest&&!blocked()&&document.activeElement===stage)handleFacilityClick(latest,e);
+      if(latest&&!blocked()&&focused())handleFacilityClick(latest,e);
     },260);
     seatClick={fid,sid:seat.id,timer};
   }

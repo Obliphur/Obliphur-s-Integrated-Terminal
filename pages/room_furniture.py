@@ -167,6 +167,66 @@ def _strip(pixels, row):
     return (b'\x89PNG\r\n\x1a\n' + _chunk(b'IHDR',header) + _chunk(b'IDAT',zlib.compress(lines)) + _chunk(b'IEND',b''))
 
 
+_IMAGE_MODEL_HINTS = (
+    'image', 'imagen', 'dall-e', 'flux', 'seedream',
+    'kolors', 'cogview', 'ideogram', 'recraft', 'midjourney',
+)
+
+
+def _is_image_model(profile):
+    if not isinstance(profile, dict):
+        return False
+    if profile.get('kind') == 'cli' or profile.get('protocol') in ('cli', 'anthropic', 'device'):
+        return False
+    model = str(profile.get('model') or '').lower()
+    base_url = str(profile.get('base_url') or '').lower()
+    return any(k in model for k in _IMAGE_MODEL_HINTS) or '/images/' in base_url
+
+
+def _resolve_image_profile(page):
+    """按优先级解析可用生图模型：沟通生图槽位 -> 默认生图模型 -> 课程生图配置。"""
+    import ai_assist
+    ai = getattr(getattr(page, 'comm', None), 'ai', None)
+    if ai is not None and hasattr(ai, 'refresh_shared'):
+        ai.refresh_shared()
+    assigned = getattr(ai, 'task_assign', None) or {} if ai is not None else {}
+    if ai is not None and assigned.get('image'):
+        cid = assigned['image']
+        profile = ai.task_profile('image')
+        if (not isinstance(profile, dict) or profile.get('config_id') != cid
+                or profile.get('kind') == 'cli'
+                or profile.get('protocol') in ('cli', 'anthropic', 'device')):
+            return None, '请检查生图模型配置'
+        try:
+            ai_assist.check_profile(profile)
+        except ai_assist.AIError as exc:
+            return None, f'生图模型配置有误：{exc}'
+        return profile, ''
+    if ai is not None:
+        profile = ai.task_profile('image')
+        if _is_image_model(profile):
+            try:
+                ai_assist.check_profile(profile)
+            except ai_assist.AIError as exc:
+                return None, f'生图模型配置有误：{exc}'
+            return profile, ''
+    data_dir = getattr(page, 'data_dir', None)
+    if data_dir:
+        course_state = Path(data_dir) / 'course' / 'course_ai_state.json'
+        if course_state.is_file():
+            try:
+                from course.course_ai import CourseAIStore
+                profile = CourseAIStore(str(data_dir)).resolve_role_profile('image_generator')
+                if (isinstance(profile, dict) and profile
+                        and profile.get('kind') != 'cli'
+                        and profile.get('protocol') not in ('cli', 'anthropic', 'device')):
+                    ai_assist.check_profile(profile)
+                    return profile, ''
+            except Exception:
+                pass
+    return None, '请先在模型设置中指定生图模型，再到物品与家具补生成'
+
+
 def start(page, room, before=None, *, ticket=None, limit=10):
     """只由勾选后的提交路径调用。锁内重查缺项，停止于首个坏批次，不自动重试付费请求。"""
     import ai_assist
@@ -183,39 +243,59 @@ def start(page, room, before=None, *, ticket=None, limit=10):
             return ''
         if type(limit) is not int or len(missing) > limit*_BATCH:
             return '家具数量已变化，请重新确认生图张数'
-        ai = getattr(page.comm, 'ai', None)
-        if not ai or not ai.task_assign.get('image'):
-            return '请先在模型设置中指定生图模型，再到物品与家具补生成'
-        profile = ai.task_profile('image')
-        if (profile.get('config_id') != ai.task_assign['image'] or profile.get('kind') == 'cli'
-                or profile.get('protocol') in ('cli', 'anthropic')):
-            return '请检查生图模型配置'
+        profile, err = _resolve_image_profile(page)
+        if profile is None:
+            return err
 
-        ai_assist.check_profile(profile)
+        comm_log = getattr(getattr(page, 'comm', None), 'log', None)
 
         def work():
             try:
                 entries = list(missing.items())
-                for n in range(0,len(entries),_BATCH):
+                for n in range(0, len(entries), _BATCH):
                     if page._destroyed:
                         break
                     batch = dict(entries[n:n+_BATCH])
+                    if callable(comm_log):
+                        try:
+                            comm_log(f"FURNITURE_ART start model={profile.get('model')} batch={n//_BATCH+1} count={len(batch)}")
+                        except Exception:
+                            pass
                     raw, mime = ai_assist.generate_image(profile, _prompt(batch), aspect_ratio='1:1',
                                                          image_size='1K', timeout=300.)
-                    if len(raw)>16777216 or mime not in ('image/png','image/jpeg'):
-                        raise ValueError()
+                    mime = str(mime or ai_assist.image_mime(raw) or '').split(';', 1)[0].strip().lower()
+                    if len(raw) > 16777216 or mime not in ('image/png', 'image/jpeg'):
+                        raise ValueError('生图返回格式无效')
                     pixels = _pixels(raw)
                     failed = False
-                    for row,key in enumerate(batch):
-                        strip = _strip(pixels,row)
+                    for row, key in enumerate(batch):
+                        strip = _strip(pixels, row)
                         if strip:
-                            durable_write(str(_path(page,key)),strip)
+                            durable_write(str(_path(page, key)), strip)
                         else:
                             failed = True
                     if failed:
-                        raise ValueError()
-            except Exception:
-                page._schedule_ui(lambda: toast.warn('家具动画未全部生成，已停止调用。可在物品与家具中补齐，重试会消耗额度。'))
+                        raise ValueError('合图切分校验未通过')
+                else:
+                    if not page._destroyed:
+                        if callable(comm_log):
+                            try:
+                                comm_log(f"FURNITURE_ART ok model={profile.get('model')} count={len(entries)}")
+                            except Exception:
+                                pass
+                        page._schedule_ui(lambda: toast.success('家具动画已生成'))
+            except Exception as exc:
+                msg = str(exc).strip()[:80]
+                if callable(comm_log):
+                    try:
+                        comm_log(f"FURNITURE_ART err model={profile.get('model')}: {exc}")
+                    except Exception:
+                        pass
+                warn_text = (
+                    f'家具动画未全部生成（{msg}），已停止调用。可在物品与家具中补齐，重试会消耗额度。'
+                    if msg else '家具动画未全部生成，已停止调用。可在物品与家具中补齐，重试会消耗额度。'
+                )
+                page._schedule_ui(lambda text=warn_text: toast.warn(text))
             finally:
                 _LOCK.release()
                 page._schedule_ui(page.refresh)
@@ -237,26 +317,34 @@ def manage(page, body):
         info = state(page, room)
         if not info:
             return dict(ok=False,toast='动画目录不可用',warn=True)
+        profile, model_error = _resolve_image_profile(page)
         return dict(ok=True,room_id=room['id'],ticket=info['ticket'],count=info['count'],
-                    saved=len(info['ready']),busy=info['busy'])
+                    saved=len(info['ready']),busy=info['busy'],
+                    model=str(profile.get('model') or '') if profile else '',
+                    model_error=model_error)
     if (body.get('confirmed') is not True or not body.get('ticket') or body.get('room_id') != room['id']
             or op not in ('fill','clear')):
         return dict(ok=False,toast='请重新确认家具动画操作',warn=True)
     if op == 'fill':
         error = start(page, room, ticket=body['ticket'], limit=body.get('count'))
+        notice = '' if error else '已开始生成家具动画…'
     elif not _LOCK.acquire(False):
         error = '生成中，请稍后清除'
+        notice = ''
     else:
         try:
             current = state(page,room)
             if body['ticket'] != current.get('ticket'):
                 error = '家具已变化，请重新确认'
+                notice = ''
             else:
                 for name in set(current['ready'].values()):
                     _path(page, Path(name).stem).unlink(missing_ok=True)
                 error = ''
+                notice = '已恢复基础动画'
         except (OSError, ValueError, RuntimeError):
             error = '未能清除全部动画'
+            notice = ''
         finally:
             _LOCK.release()
-    return dict(ok=not error,toast=error,warn=bool(error),state=page._build_web_state())
+    return dict(ok=not error,toast=error or notice,warn=bool(error),state=page._build_web_state())

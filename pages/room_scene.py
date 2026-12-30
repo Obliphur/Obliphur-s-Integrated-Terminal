@@ -1852,7 +1852,7 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
     if(sitting.posture!=='sit'||standing.posture!=='stand'||!sitting.slot||
        Math.hypot(sitting.x-standing.x,sitting.y-standing.y)>.24)return;
     const sprite=node.querySelector('.rs-pixel,.rs-supported');
-    const layer=el('g',{'class':'rs-seat-change','pointer-events':'visiblePainted'},node);
+    const layer=el('g',{'class':'rs-seat-change','pointer-events':'none'},node);
     const clip=el('clipPath',{id:'rs-bend-'+uidCounter++,clipPathUnits:'userSpaceOnUse'},layer);
     const cut=el('path',{},clip);
     const temp=el('image',{x:-48,y:-111,width:96,height:128,'clip-path':'url(#'+clip.id+')',
@@ -2148,7 +2148,19 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
           ag.turnLeaf=leaf=>RoomPixel.stillFrame(a,depthBoxes,iso,ISO,furnitureDepth,leaf);
         }
         const seated=el("image",{href:url,x:-96,y:-96,width:192,height:192,class:"rs-supported",
-          style:"image-rendering:pixelated","pointer-events":"visiblePainted"},ag);
+          style:"image-rendering:pixelated","pointer-events":"none"},ag);
+        let hx, hy, hw, hh;
+        if(a.pixelPose.posture==='lie' && a.pixelPose.contacts?.points){
+          const jpts=Object.values(a.pixelPose.contacts.points).map(([x,y,z])=>iso(x,y,z*ISO.pixelsPerMetre));
+          const xs=jpts.map(t=>t[0]), ys=jpts.map(t=>t[1]);
+          const x0=Math.min(...xs)-14, x1=Math.max(...xs)+14, y0=Math.min(...ys)-14, y1=Math.max(...ys)+14;
+          hx=x0-sp[0]; hy=y0-sp[1]; hw=Math.max(28,x1-x0); hh=Math.max(28,y1-y0);
+        }else{
+          const bb=bodyBounds.get(a.id);
+          hx=bb[0]-sp[0]; hy=bb[1]-sp[1]; hw=Math.max(28,bb[2]-bb[0]); hh=Math.max(28,bb[3]-bb[1]);
+        }
+        el("rect",{class:"rs-actor-hit",x:hx.toFixed(1),y:hy.toFixed(1),width:hw.toFixed(1),height:hh.toFixed(1),
+          fill:"transparent","pointer-events":"all"},ag);
         illuminate(seated,a.anchor.x,a.anchor.y);
         if(RoomPixel.resting(a)&&!matchMedia('(prefers-reduced-motion: reduce)').matches){
           const inhale=RoomPixel.stillFrame(a,depthBoxes,iso,ISO,furnitureDepth,0,'inhale');
@@ -2183,7 +2195,9 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
       } else if (a.pixelDir && mode !== "plan") {
         labelTopOffset=-114;
         const sprite=el("image",{class:"rs-pixel",x:-48,y:-111,width:96,height:128,
-          style:"image-rendering:pixelated", "pointer-events":"visiblePainted"},ag);
+          style:"image-rendering:pixelated", "pointer-events":"none"},ag);
+        el("rect",{class:"rs-actor-hit",x:-16,y:-101,width:32,height:104,
+          fill:"transparent","pointer-events":"all"},ag);
         const id='rs-pixel-'+uidCounter++;
         const clip=el("clipPath",{id,clipPathUnits:'userSpaceOnUse'},defsNode);
         let outline=pixelClip(depthBoxes,a.anchor.x,a.anchor.y);

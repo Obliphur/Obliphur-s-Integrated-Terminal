@@ -109,8 +109,8 @@ window.RoomPov = (() => {
     function rest(){
       idleTimer=0;
       if(lastMotion===null)return;
-      const wait=200-(performance.now()-lastMotion);
-      if(wait>0||moving){idleTimer=setTimeout(rest,Math.max(16,wait));return;}
+      const wait=(drag?600:200)-(performance.now()-lastMotion);
+      if(wait>0||moving||raf){idleTimer=setTimeout(rest,Math.max(16,wait));return;}
       resetMotion();
       if(reduced)schedule();
     }
@@ -359,6 +359,10 @@ window.RoomPov = (() => {
       if(e?.type!=='pointerup'||Math.hypot(e.clientX-drag.x,e.clientY-drag.y)>=4)swallow=true;
       const id=drag.id;drag=null;canvas.style.cursor='grab';
       if(canvas.hasPointerCapture(id))canvas.releasePointerCapture(id);
+      if(lastMotion!==null){
+        if(idleTimer)clearTimeout(idleTimer);
+        idleTimer=setTimeout(rest,Math.max(16,200-(performance.now()-lastMotion)));
+      }
     }
     function dispose(){
       if(disposed)return;

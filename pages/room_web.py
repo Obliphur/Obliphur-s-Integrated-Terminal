@@ -89,6 +89,10 @@ class RoomWebServer:
                 self._send_bytes(code, raw, "application/json; charset=utf-8")
 
             def do_GET(self):
+                parsed = urllib.parse.urlparse(self.path)
+                if parsed.path == "/favicon.ico":
+                    self._send_bytes(204, b"", "image/x-icon", cache="public, max-age=86400")
+                    return
                 ok, parsed = self._check_token()
                 if not ok:
                     self._send_json(403, {"ok": False, "error": "forbidden"})
@@ -1993,11 +1997,19 @@ function populateMenuContainer(container, items, level) {
     }
     const d = document.createElement("div");
     const hasSub = Array.isArray(it.children) && it.children.length > 0;
-    d.className = "menu-item" + (hasSub ? " has-sub" : "");
+    d.className = "menu-item" + (hasSub ? " has-sub" : "") + (it.disabled ? " disabled" : "");
+    if (it.disabled) {
+      d.style.opacity = "0.55";
+      d.style.pointerEvents = "none";
+    }
     const lbl = document.createElement("span");
     lbl.className = "menu-item-label";
     lbl.textContent = it.label;
     d.appendChild(lbl);
+    if (it.disabled) {
+      container.appendChild(d);
+      continue;
+    }
     if (hasSub) {
       const arrow = document.createElement("span");
       arrow.className = "menu-item-arrow";
@@ -2735,14 +2747,14 @@ async function openObjects() {
   const data = STATE.objects;
   const revision = STATE.wardrobe.revision;
   let pending=false;
-  const run = async (action, fields = {}, arrived=false) => {
+  const run = async (action, fields = {}, arrived=false, reopen=false) => {
     if(pending)return;
     pending=true;
     const body=document.getElementById("modalBody"),original=body.firstChild;
     const slow=setTimeout(()=>showToast("正在处理家具互动…"),300);
     try{
       const r=await doAction({type:"object_action",action,expected_revision:arrived?STATE.wardrobe.revision:revision,...fields});
-      if(r.state&&(arrived||body.firstChild===original&&document.getElementById("modalMask").classList.contains("open")))openObjects();
+      if(r.state&&(arrived||(reopen&&r.ok)||body.firstChild===original&&document.getElementById("modalMask").classList.contains("open")))openObjects();
     }finally{pending=false;clearTimeout(slow);}
   };
   const row = (body, text) => {
@@ -2767,6 +2779,12 @@ async function openObjects() {
         const manage=(op,message)=>confirmModal('家具动画',message,()=>doAction({
           type:'furniture_art',op,room_id:art.room_id,confirmed:true,ticket:art.ticket,count:art.count}));
         openModal('家具动画',target=>{
+          if(art.model){
+            row(target,'生图模型 · '+art.model);
+          }else{
+            const mLine=row(target,'生图模型 · 未配置');
+            button(mLine,'模型设置',()=>{closeModal();doAction({type:'open_settings'});});
+          }
           if(art.busy){row(target,'正在生成…');return;}
           if(art.count)button(row(target,'全部房间 · 缺少的款式'),'补生成 · '+art.count+' 张',()=>manage('fill',
             `向生图模型发送互动效果描述和自定义家具名称，消耗 ${art.count} 张生图额度。已生成的同款不会重复调用。`));
@@ -2815,7 +2833,7 @@ async function openObjects() {
         if (slot.type === "hang") {
           const hook = row(body, slot.id + (slot.full ? " · 已满" : ""));
           const clothes = data.clothes || [];
-          const wear = (action, c) => run(action, {...args, type:"clothing_action", item_id:c.id});
+          const wear = (action, c) => run(action, {...args, type:"clothing_action", item_id:c.id}, false, true);
           for (const c of clothes.filter(c => c.state === "hung" && c.furniture_id === f.id && c.slot_id === slot.id)) {
             button(hook, "取回 · " + c.name, () => wear("unhang", c));
           }
@@ -2846,14 +2864,14 @@ async function openObjects() {
         if (item.opened) button(line, "合书", () => run("close_book", id));
         else button(line, item.page ? "续读" : "打开书", () => run("read", {...id, page:item.page || 1}));
         button(line, "翻页", () => promptModal(item.name, item.pages ? "页码（1–" + item.pages + "）" : "页码",
-          String(Math.min(item.page + 1, item.pages || 99999)), page => run("read", {...id, page})));
+          String(Math.min(item.page + 1, item.pages || 99999)), page => run("read", {...id, page}, false, true)));
       }
       if ((isBook || item.template === "consumable") && !data.plan) {
         const seats = data.furniture.flatMap(f => f.slots.filter(s => s.type === "seat" && !s.busy).map(s => [f,s]));
         if (seats.length) button(line, item.state === "in_hand" ? "选座" : isBook ? "取书入座" : "取用入座", () => {
           openModal("选择座位 · " + item.name, body => {
             for (const [f, slot] of seats) button(row(body, f.label + " · " + slot.id), "选择",
-              () => run("take_seat", {...id, furniture_id:f.id, slot_id:slot.id}));
+              () => run("take_seat", {...id, furniture_id:f.id, slot_id:slot.id}, false, true));
           }, [{label:"返回", onClick:openObjects}]);
         });
       }
@@ -2863,7 +2881,7 @@ async function openObjects() {
       if (item.template === "consumable" && item.mine) {
         button(line, "使用一份", () => confirmModal("使用「" + item.name + "」",
           item.remaining === 1 ? "用完最后一份后将移除这件物品。" : "使用后剩余 " + (item.remaining - 1) + " 份。",
-          () => run("consume", id)));
+          () => run("consume", id, false, true)));
       }
       const choices = [{ label: "放在这里", onClick: () => run("drop", id) }];
       if (isBook) for (const f of data.furniture.filter(f => f.kind === "bookshelf")) {
@@ -2888,7 +2906,7 @@ async function openObjects() {
         choices.push({label:"递给" + person.name, onClick: () => run("give", {...id, target_id:person.id})});
         if (item.giftable && !gift_id) choices.push({label:"赠送给" + person.name, onClick: () =>
           confirmModal("赠送「" + item.name + "」", person.name + " 接受后，这件物品将归对方所有。",
-            () => run("gift", {...id, target_id:person.id}))});
+            () => run("gift", {...id, target_id:person.id}, false, true))});
       }
       const options = document.createElement("div");
       options.hidden = true;
@@ -2899,9 +2917,9 @@ async function openObjects() {
     const line = row(body, "添置随身物品");
     for (const [template, label] of [["book", "书籍"], ["box", "箱子"], ["bag", "背包"], ["item", "小物件"], ["consumable", "消耗品"]]) {
       button(line, "＋" + label, () => promptModal("添置" + label, "名称", "", name => {
-        if (template === "book") return promptModal(name, "总页数", "100", pages => run("create", {template, name, pages}));
-        if (template === "consumable") return promptModal(name, "份数", "1", uses => run("create", {template, name, uses}));
-        return run("create", {template, name});
+        if (template === "book") return promptModal(name, "总页数", "100", pages => run("create", {template, name, pages}, false, true));
+        if (template === "consumable") return promptModal(name, "份数", "1", uses => run("create", {template, name, uses}, false, true));
+        return run("create", {template, name}, false, true);
       }));
     }
     if (data.gifts.length) button(line, "礼物记录", () => openModal("礼物记录", body => {
@@ -3879,29 +3897,6 @@ for (const [bId, mId] of [["btnRoomManage", "roomManageMenu"], ["btnLogMore", "l
   }
 }
 document.addEventListener("click", closeRoomMenus);
-function confirmModal(title, message, onConfirm) {
-  openModal(title, (body) => {
-    const p = document.createElement("div");
-    p.style.cssText = "font-size:13px;line-height:1.55;color:var(--text);padding:4px 0;";
-    p.textContent = message;
-    body.appendChild(p);
-  }, [
-    { label: "取消", onClick: closeModal },
-    { label: "确定", accent: true, onClick: async () => { closeModal(); if (typeof onConfirm === "function") await onConfirm(); } },
-  ]);
-}
-function promptModal(title, labelText, initial, onOk) {
-  let inp = null;
-  openModal(title, (body) => {
-    const l = document.createElement("div"); l.className = "field-label"; l.textContent = labelText;
-    inp = document.createElement("input"); inp.className = "input"; inp.value = initial || "";
-    body.append(l, inp);
-    setTimeout(() => inp.focus(), 30);
-  }, [
-    { label: "取消", onClick: closeModal },
-    { label: "确定", accent: true, onClick: async () => { const v = inp ? inp.value.trim() : ""; closeModal(); if (v && typeof onOk === "function") await onOk(v); } },
-  ]);
-}
 
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeRoomMenus(); });
 document.getElementById("btnBack").addEventListener("click", () => doAction({ type: "back" }));

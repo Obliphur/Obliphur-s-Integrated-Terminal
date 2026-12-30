@@ -309,6 +309,7 @@ async function run() {
     await svg('iso');
     await choose('pov'); await ready();
     await interactions(page, {actions, plans, walks, requests, direction, choose, svg, ready, near});
+    await checkIsoInteractions(page, choose, svg);
     // 真实统一外壳 + 跨端口小屋，强制展开的侧栏也必须让位，退出后原样恢复。
     await page.goto(shell.href);
     const room = page.frameLocator('iframe.page-frame.active');
@@ -435,6 +436,56 @@ async function checkFurniture(page) {
   await page.locator('#modalBody button').filter({hasText:'补生成'}).click();
   await page.locator('#modalFtr button').filter({hasText:'取消'}).click();
   console.log('ROOM FURNITURE OK');
+}
+
+async function checkIsoInteractions(page, choose, svg) {
+  await choose('iso');
+  await svg('iso');
+  await page.evaluate(async () => {
+    if (STATE.room.id !== 'my_home') await doAction({ type: 'switch_room', room_id: 'my_home' });
+    if (STATE.objects.seated) await doAction({ type: 'object_action', action: 'stand' });
+  });
+  await page.waitForFunction(() => STATE.room.id === 'my_home' && !STATE.objects.seated);
+
+  // 单击可坐家具必须弹出菜单（不能因 SVG 子元素抢焦点而失灵）
+  for (const tok of ['[椅子]', '[床]', '[钢琴]']) {
+    await page.locator(`#sceneStage svg.scene-svg g.rs-item[data-token="${tok}"]`).click();
+    await page.waitForSelector('#ctxMenu.open');
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(40);
+  }
+
+  // 双击椅子必须走过去并坐下
+  await page.locator('#sceneStage svg.scene-svg g.rs-item[data-token="[椅子]"]').dblclick();
+  await page.waitForFunction(() => STATE.objects.seated && STATE.objects.position === '椅子', null, { timeout: 6000 });
+  await page.evaluate(async () => {
+    await doAction({ type: 'object_action', action: 'stand' });
+    const cab = STATE.objects.furniture.find(f => f.kind === 'cabinet');
+    document.getElementById('sceneStage').focus();
+    await roomControls.approach(cab.label, () => {}, null, cab.id);
+  });
+  await page.waitForFunction(() => !roomControls.inTransit() && STATE.objects.position === '储物柜', null, { timeout: 6000 });
+
+  // 站在储物柜旁时，像素人物透明边框不得挡住书桌点击
+  await page.locator('#sceneStage svg.scene-svg g.rs-item[data-token="[书桌]"]').click({ timeout: 2000 });
+  await page.waitForSelector('#ctxMenu.open');
+  await page.keyboard.press('Escape');
+
+  // 走到衣柜旁，在「物品与家具」->「挂衣物」挂好后必须回到「物品与家具」
+  await page.evaluate(async () => {
+    const w = STATE.objects.furniture.find(f => f.kind === 'wardrobe');
+    document.getElementById('sceneStage').focus();
+    await roomControls.approach(w.label, () => {}, null, w.id);
+  });
+  await page.waitForFunction(() => !roomControls.inTransit() && STATE.objects.position === '衣柜', null, { timeout: 6000 });
+  await page.evaluate(() => openObjects());
+  await page.waitForSelector('#modalMask.open');
+  await page.locator('#modalBody button', { hasText: '挂衣物' }).click();
+  await page.locator('#modalTitle', { hasText: '挂到「衣柜」' }).waitFor();
+  await page.locator('#modalBody button', { hasText: /挂好/ }).first().click();
+  await page.locator('#modalTitle', { hasText: '物品与家具 · 衣柜' }).waitFor();
+  await page.click('#modalClose');
+  console.log('ROOM ISO INTERACTIONS OK');
 }
 
 // 在真实剖面的副本上绘制，不改变衣柜、房间或生产画布的缓存。

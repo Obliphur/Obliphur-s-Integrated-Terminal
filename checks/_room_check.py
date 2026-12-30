@@ -940,9 +940,76 @@ def check_furniture_art():
                 page._finish_generate_room(dict(room,id='with_fx'),False,'',animate=True)
             jobs.pop()()
             assert call.call_count==9 and fx.state(page,room)['count']==0
+
+            # 2) 默认模型为生图模型时可直接连接，文本默认模型仍拒绝；manage inspect 返回模型名且 fill 返回提示
+            img_default_ai = SimpleNamespace(
+                task_assign={},
+                task_profile=lambda _: dict(config_id='d', protocol='gemini',
+                                            base_url='https://generativelanguage.googleapis.com',
+                                            model='gemini-2.5-flash-image', api_key='k'),
+            )
+            page.comm = SimpleNamespace(ai=img_default_ai)
+            fx._path(page, next(iter(fx._effects(room)))[1]).unlink(missing_ok=True)
+            info_img = inspect()
+            assert info_img['model'] == 'gemini-2.5-flash-image' and info_img['model_error'] == ''
+            fill_res = page._handle_web_action(dict(info_img, type='furniture_art', op='fill', confirmed=True))
+            assert fill_res['ok'] and fill_res['toast']
+            jobs.pop()()
+            clear_res = page._handle_web_action(dict(inspect(), type='furniture_art', op='clear', confirmed=True))
+            assert clear_res['ok'] and clear_res['toast']
+
+            # 3) 沟通未配置生图模型时，自动回退课程 course_ai_state.json 的 image_generator
+            from course.course_ai import CourseAIStore
+            page.comm = SimpleNamespace(ai=SimpleNamespace(
+                task_assign={},
+                task_profile=lambda _: dict(config_id='m', protocol='openai',
+                                            base_url='http://localhost', model='mock'),
+            ))
+            cstore = CourseAIStore(root)
+            cstore._state['models']['profiles'].append(dict(
+                id='c_img', name='课程生图', protocol='openai',
+                base_url='http://localhost:9000/v1', model='gpt-image-1', api_key='k',
+            ))
+            cstore._state['models']['roles']['image_generator'] = 'c_img'
+            cstore._save()
+            c_info = inspect()
+            assert c_info['model'] == 'gpt-image-1' and c_info['model_error'] == ''
+            assert submit(c_info)
+            jobs.pop()()
+
+            # 4) _at_wardrobe() 对 approaches(wardrobe) 枚举的所有接近点均返回 True
+            from comm.comm_visuals import _bounds
+            from comm.room_navigation import approaches
+            from comm.room_perspective import furniture_direction
+            from comm.room_space import room_side
+            page.store.enter_room('user', 'my_home', '我')
+            w_room = page.store.current_room()
+            w_item = next(it for it in w_room['layout']['items'] if it['kind'] == 'wardrobe')
+            w_spec = dict(bounds=_bounds(w_item), kind=w_item['kind'], facing=furniture_direction(w_item))
+            page.store.positions['user'] = w_item['label']
+            for px, py in approaches(w_spec, room_side(w_room.get('layout'))):
+                page.store.actor_poses['user'] = dict(room_id=w_room['id'], label=w_item['label'],
+                                                      xy=[px, py], facing=[0, 1])
+                assert page._at_wardrobe(), f'wardrobe approach rejected: {(px, py)}'
         finally:
             page.comm=None
             page.destroy()
+
+    # 1) AIConfig.task_profile() 必须先刷新共享配置，读取其他进程写入的新任务分配
+    import ai_assist
+    with tempfile.TemporaryDirectory() as cfg_root:
+        cfg_path = os.path.join(cfg_root, 'ai_config.json')
+        cfg_a = ai_assist.shared_config(cfg_path)
+        cfg_a.profiles['gen_img'] = dict(ai_assist.default_profile('custom'),
+                                         base_url='http://localhost:8000/v1',
+                                         model='gemini-2.5-flash-image', api_key='k')
+        cfg_a.order.append('gen_img')
+        cfg_a.names['gen_img'] = '生图'
+        assert cfg_a.save()
+        cfg_b = ai_assist.AIConfig(cfg_path)
+        cfg_b.assign_task('image', 'gen_img')
+        assert cfg_b.save()
+        assert cfg_a.task_profile('image')['config_id'] == 'gen_img'
 
 
 def check_room_renovation():
