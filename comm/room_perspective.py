@@ -135,6 +135,13 @@ def _chunk(kind, data):
     return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind+data))
 
 
+def texture_scale(material):
+    """每米的纹样采样数；零表示该表面只使用光照颜色。"""
+    if material in ("", "viewer", "light", "sky"):
+        return 0
+    return {"rug":185, "fabric":245, "wood":130, "plank":90}.get(material, 110)
+
+
 @lru_cache(maxsize=12)
 def _tile(material):
     """按物理尺寸重复的明暗纹样，避免重绘或改变灯光时纹理跳动。"""
@@ -174,9 +181,9 @@ def _texture_rows(camera, parts, pixels, depth, colors, width, height):
             continue
         part = parts[code//6]
         mat = part.material
-        if mat in ("", "viewer","light","sky"):
+        scale = texture_scale(mat)
+        if not scale:
             continue
-        scale = {"rug":185,"fabric":245,"wood":130,"plank":90}.get(mat,110)
         shades = [bytes(min(255,round(ch*(.68+i*.01))) for ch in colors[code]) for i in range(81)]
         styles[code] = (_tile(mat),scale,shades,code%6//2)
     behind = (_raster(camera, parts, width, height, skip_glass=True)
@@ -208,12 +215,8 @@ def _texture_rows(camera, parts, pixels, depth, colors, width, height):
     return b"".join(rows)
 
 
-def render_perspective(view, phase, lamp):
-    """在生图工作线程内生成无标记、无额外元数据的 RGB 布局图。"""
-    camera, parts = view
-    height = round(864/max(1, camera.aspect))
-    width = round(864*min(1, camera.aspect))
-    pixels, depth = _raster(camera, parts, width, height, with_depth=True)
+def part_colors(parts, phase, lamp):
+    """按部件依次给出六个面的 RGB 字节，静态简图和实时视图共用相同的光照。"""
     sky = {"day": 0xBDE3FA, "dawn": 0xFFD6AE, "dusk": 0xEA9C83}.get(phase, 0x273F68)
     tint = {"day": (1., 1., 1.), "dawn": (1., .9, .81), "dusk": (.97, .77, .69)}.get(
         phase, (1., .91, .8) if lamp == "ceiling" else (.39, .47, .64))
@@ -223,7 +226,6 @@ def render_perspective(view, phase, lamp):
     if lamp == "lamp" and not bulbs:
         # 画外光源只贡献环境光，不能为展示灯具而改变取景。
         tint = (.63, .55, .54)
-    palette = []
     for part in parts:
         x0,x1,y0,y1,_,_ = part.bounds
         color = sky if part.material == "sky" else part.color
@@ -236,9 +238,18 @@ def render_perspective(view, phase, lamp):
             light = (tint[0]+glow, tint[1]+glow*.6, tint[2]+glow*.16)
             if part.material == "local_light" or (part.material == "light" and lamp == "lamp"):
                 color, light = 0xFFE4A4, (1.2, 1.2, 1.2)
-        for factor in (.78, .88, .81, .95, .64, 1.05):
-            palette.append(bytes(min(255, round(((color >> shift) & 255)*scale*factor))
-                                 for shift, scale in zip((16,8,0), light)))
+        yield tuple(bytes(min(255, round(((color >> shift) & 255)*scale*factor))
+                          for shift, scale in zip((16,8,0), light))
+                    for factor in (.78, .88, .81, .95, .64, 1.05))
+
+
+def render_perspective(view, phase, lamp):
+    """在生图工作线程内生成无标记、无额外元数据的 RGB 布局图。"""
+    camera, parts = view
+    height = round(864/max(1, camera.aspect))
+    width = round(864*min(1, camera.aspect))
+    pixels, depth = _raster(camera, parts, width, height, with_depth=True)
+    palette = [rgb for faces in part_colors(parts, phase, lamp) for rgb in faces]
     palette.append(b"\x80\x80\x80")
     scanlines = _texture_rows(camera, parts, pixels, depth, palette, width, height)
     header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)

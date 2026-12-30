@@ -228,6 +228,9 @@ class RoomWebServer:
                             res = dict(ok=False, toast='合图生成失败，请检查生图配置', warn=True)
                         finally:
                             srv_ref._sheet_lock.release()
+                    if body.get("type") == "live_pov" and isinstance(res, dict) and res.get("scene"):
+                        scene = res["scene"]
+                        scene["patterns"] = scene_tiles(scene["parts"], body.get("materials"))
                     if body.get("type") == "local_pov" and isinstance(res, dict) and "_camera" in res:
                         import base64
                         from comm.room_perspective import render_perspective
@@ -316,6 +319,7 @@ class RoomWebServer:
 from themes.serene_web import CSS as SERENE_CSS
 from .room_scene import SCENE_CSS, SCENE_JS
 from .room_controls import CONTROLS_JS
+from .room_pov import POV_JS, scene_tiles
 from .room_closet import CLOSET_JS, wardrobe_sheet
 from .room_atlas import ATLAS_JS
 from .room_outfit_art import OUTFIT_JS
@@ -537,7 +541,21 @@ _ROOM_HTML = r"""<!DOCTYPE html>
     gap: 8px;
   }
 
-  /* 左侧空间画布 */
+  /* 放大保留原画布、镜头和输入焦点，弹窗与菜单仍在其上层。 */
+  .scene-viewport { display:flex; position:relative; flex:1; min-height:0; }
+  #btnExpandView {
+    position:absolute; top:9px; left:10px; z-index:7;
+    display:grid; place-items:center; width:32px; height:32px; padding:0;
+    color:var(--text); background:color-mix(in srgb, var(--bg-card) 84%, transparent);
+    border:1px solid var(--border); border-radius:9px; cursor:pointer;
+  }
+  #btnExpandView:is(:hover,:focus-visible) { color:var(--accent); background:var(--bg-card); }
+  #btnExpandView .shrink, .scene-expanded #btnExpandView .expand { display:none; }
+  .scene-expanded #btnExpandView .shrink { display:block; }
+  .scene-expanded .hdr, .scene-expanded .main > :not(.room-panel),
+  .scene-expanded .room-panel > :not(.scene-viewport) { display:none !important; }
+  .scene-expanded .scene-viewport { position:fixed; inset:0; z-index:50; background:var(--bg); }
+  .scene-expanded #sceneStage { border:none; border-radius:0; outline:none; }
   .ambience {
     font-size: 12.5px; color: var(--text-dim); line-height: 1.45;
     padding: 0 2px;
@@ -585,8 +603,8 @@ _ROOM_HTML = r"""<!DOCTYPE html>
     display: none; flex-direction: column; gap: 3px;
   }
   #roomManageMenu { max-width:min(84vw,320px); }
-  #roomSelect { width:100%; min-width:0; }
-  #roomSelect[hidden] { display:none; }
+  #roomSelect, #btnViewMode { width:100%; min-width:0; }
+  #roomManageMenu [hidden] { display:none; }
   .hdr-popover.open { display: flex; }
   .hdr-popover .btn { width: 100%; text-align: left; justify-content: flex-start; border-color: transparent; background: transparent; }
   .hdr-popover .btn:hover:not(:disabled) { border-color: var(--accent); background: rgba(255,255,255,0.06); }
@@ -1079,9 +1097,12 @@ html[data-theme-name^="serene"] .log-title { display: inline-flex; align-items: 
         <button class="btn" id="btnRoomManage" type="button">房间管理 ▾</button>
         <div class="hdr-popover" id="roomManageMenu">
           <select class="select" id="roomSelect" aria-label="切换房间"></select>
-          <button class="btn" id="btnViewMode" type="button">视角：等距剖面</button>
+          <select class="select" id="btnViewMode" aria-label="视角">
+            <option value="iso">视角：等距剖面</option>
+            <option value="plan">视角：平面蓝图</option>
+            <option value="pov">视角：三维视图</option>
+          </select>
           <button class="btn" id="btnRotate" type="button">转向观察 · 0°</button>
-          <button class="btn" id="btnLocalPov" type="button">第一人称预览</button>
           <button class="btn" id="btnCamera" type="button">跟随 / 全屋</button>
           <button class="btn" id="btnPixel" type="button">人物样式</button>
           <button class="btn" id="btnRoomPerf" type="button">性能采样 · 60 秒</button>
@@ -1126,7 +1147,15 @@ html[data-theme-name^="serene"] .log-title { display: inline-flex; align-items: 
         <div class="ambience" id="ambience"></div>
         <button class="btn" id="perfStatus" type="button" hidden style="white-space:nowrap;font-variant-numeric:tabular-nums"></button>
       </div>
-      <div class="scene-stage" id="sceneStage"></div>
+      <div class="scene-viewport">
+        <div class="scene-stage" id="sceneStage"></div>
+        <button id="btnExpandView" type="button" title="放大视图" aria-label="放大视图" aria-controls="sceneStage" aria-pressed="false">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path class="expand" d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/>
+            <path class="shrink" d="M4 9h5V4m6 0v5h5m0 6h-5v5m-6 0v-5H4"/>
+          </svg>
+        </button>
+      </div>
       <div class="hover-tip" id="hoverTip">悬停查看家具与人物；点击家具互动或移动，点击人物交流或换装。</div>
       <div class="snap-panel" id="snapPanel">
         <span style="color:var(--accent);font-weight:600;">生成场景</span>
@@ -1153,6 +1182,7 @@ html[data-theme-name^="serene"] .log-title { display: inline-flex; align-items: 
           <input id="snapIgnoreHist" type="checkbox" /> 忽略历史图
         </label>
         <input id="snapNote" type="text" placeholder="可选补充细节（留空 OIT 会自动补全）…" style="flex:1;min-width:130px;" />
+        <button class="btn" id="btnLocalPov" type="button">预览构图</button>
         <button class="btn btn-accent" id="btnSnapShoot" type="button">立即生成</button>
         <button class="btn" id="btnSnapCancel" type="button">取消</button>
       </div>
@@ -1222,12 +1252,22 @@ html[data-theme-name^="serene"] .log-title { display: inline-flex; align-items: 
 const TOKEN = __TOKEN__;
 const DEFAULT_HOVER = "悬停查看家具与人物；点击家具互动或移动，点击人物交流或换装。";
 let viewMode = (function () {
-  try { return localStorage.getItem("oitRoomViewMode") === "plan" ? "plan" : "iso"; }
-  catch (e) { return "iso"; }
+  try {
+    const saved = localStorage.getItem("oitRoomViewMode");
+    if (saved === "plan" || saved === "pov") return saved;
+  } catch (_) {}
+  return "iso";
 })();
 function syncViewModeBtn() {
-  const b = document.getElementById("btnViewMode");
-  if (b) b.textContent = viewMode === "plan" ? "视角：平面蓝图" : "视角：等距剖面";
+  document.getElementById("btnViewMode").value = viewMode;
+  for (const id of ["btnRotate", "btnCamera", "btnPixel", "btnRoomPerf", "btnGenStandee"]) {
+    document.getElementById(id).hidden = viewMode === "pov";
+  }
+}
+function rememberViewMode(mode) {
+  viewMode = mode;
+  try { localStorage.setItem("oitRoomViewMode", mode); } catch (_) {}
+  syncViewModeBtn();
 }
 
 let STATE = null;
@@ -1625,8 +1665,14 @@ function drawRoomScene(st) {
   currentHotspots = (st && st.hotspots) || [];
   const stage = document.getElementById("sceneStage");
   if (!stage || !window.RoomScene) return;
+  stage.style.touchAction=viewMode==="plan"?"auto":"none";
+  if (viewMode === "pov") {
+    roomControls.sync(st);
+    liveView.show(st);
+    return;
+  }
+  liveView.close();
   const quarter=viewMode==="iso"?cameraQuarter:0;
-  stage.style.touchAction=viewMode==="iso"?"none":"auto";
   document.getElementById("btnRotate").disabled=viewMode!=="iso";
   document.getElementById("btnRotate").textContent="转向观察 · "+quarter*90+"°";
   const sleeper=st.world?.actors?.user;
@@ -1908,7 +1954,7 @@ function renderLogs(roomId, entries) {
   if (!list.length) {
     const empty = document.createElement("div");
     empty.className = "log-sys";
-    empty.textContent = "你环顾四周，房间里安静而温暖。点击左侧场景中的家具或人物即可开始互动。";
+    empty.textContent = "你环顾四周，房间里安静而温暖。";
     box.appendChild(empty);
   } else {
     const frag = document.createDocumentFragment();
@@ -4041,13 +4087,40 @@ document.getElementById("roomSelect").addEventListener("change", (e) => {
   closeRoomMenus();
   doAction({ type: "switch_room", room_id: e.target.value });
 });
-document.getElementById("btnViewMode").addEventListener("click", async () => {
-  await roomControls.settle();
-  viewMode = viewMode === "plan" ? "iso" : "plan";
-  try { localStorage.setItem("oitRoomViewMode", viewMode); } catch (e) {}
-  syncViewModeBtn();
-  if (STATE) renderScene(STATE);
+// 只铺满 OIT 客户区。复用外壳的临时沉浸模式，不请求系统全屏或改写导航设置。
+const expandView = document.getElementById("btnExpandView");
+function setExpanded(expanded) {
+  if (document.body.classList.contains("scene-expanded") === expanded) return;
+  document.body.classList.toggle("scene-expanded", expanded);
+  expandView.setAttribute("aria-pressed", String(expanded));
+  expandView.title = expanded ? "还原视图 (Esc)" : "放大视图";
+  expandView.setAttribute("aria-label", expandView.title);
+  if (parent !== window) parent.postMessage({type:"room_focus", active:expanded}, "*");
+  document.getElementById("sceneStage").focus({preventScroll:true});
+}
+expandView.onclick = () => setExpanded(!document.body.classList.contains("scene-expanded"));
+document.addEventListener("keydown", e => {
+  if (e.key !== "Escape" || e.isComposing || !document.body.classList.contains("scene-expanded")) return;
+  if (document.querySelector("#modalMask.open,#ctxMenu.open,.hdr-popover.open")) return;
+  e.preventDefault();
+  e.stopPropagation();
+  setExpanded(false);
+}, true);
+window.addEventListener("message", e => {
+  if (e.source === parent && e.data?.type === "room_restore") setExpanded(false);
 });
+window.addEventListener("pagehide", () => setExpanded(false));
+
+async function chooseViewMode(mode) {
+  closeRoomMenus();
+  await roomControls.settle();
+  if (mode !== "iso") roomMeter.cancel();
+  rememberViewMode(mode);
+  if (STATE) renderScene(STATE);
+  document.getElementById("sceneStage").focus({preventScroll:true});
+}
+document.getElementById("btnViewMode").addEventListener("click", e => e.stopPropagation());
+document.getElementById("btnViewMode").addEventListener("change", e => chooseViewMode(e.target.value));
 // 镜头按钮不抢画布焦点；否则按下鼠标时 blur 会提前取消正在执行的路线。
 for(const id of ['btnRotate','btnCamera'])document.getElementById(id).addEventListener('pointerdown',e=>{
   if(e.button===0 && document.activeElement===document.getElementById('sceneStage'))e.preventDefault();
@@ -4066,8 +4139,8 @@ document.getElementById("btnLocalPov").onclick=async()=>{
   const rid=STATE.room.id;
   const pane=document.createElement("div");
   pane.textContent="正在绘制…";
-  openModal("第一人称预览",pane,[{label:"返回",onClick:closeModal}]);
-  const data=await doAction({type:"local_pov",room_id:rid});
+  openModal("预览构图",pane,[{label:"返回",onClick:closeModal}]);
+  const data=await doAction({type:"local_pov",room_id:rid,...snapshotFraming()});
   if(!pane.isConnected)return;
   if(!data.ok||!data.png||STATE?.room?.id!==data.room_id){
     pane.textContent="当前视角暂不可用";return;
@@ -4112,7 +4185,7 @@ document.getElementById("btnPixel").addEventListener("click",()=>{
     pixelTrial=!pixelTrial;
     try{localStorage.setItem('oitRoomActorStyle',pixelTrial?'pixel':'standee');}catch{}
     closeModal();
-    if(pixelTrial && viewMode==="plan")document.getElementById("btnViewMode").click();
+    if(pixelTrial && viewMode==="plan")chooseViewMode("iso");
     else if(STATE)renderScene(STATE);
   }}]);
 });
@@ -4432,9 +4505,15 @@ document.getElementById("snapSize").addEventListener("change", (event) => {
   const select = document.getElementById("snapAspect");
   fillSnapshotFormats(select, event.target.value, select.value);
 });
+function snapshotFraming() {
+  return {
+    aspect_ratio: document.getElementById("snapAspect").value,
+    image_size: document.getElementById("snapSize").value,
+    view_mode: (document.getElementById("snapPose").value || "auto") + ":" + document.getElementById("snapView").value,
+  };
+}
 document.getElementById("btnSnapShoot").addEventListener("click", async () => {
-  const aspect_ratio = document.getElementById("snapAspect").value;
-  const image_size = document.getElementById("snapSize").value;
+  const framing = snapshotFraming();
   const noteEl = document.getElementById("snapNote");
   const igEl = document.getElementById("snapIgnoreHist");
   const extra_note = (noteEl.value || "").trim();
@@ -4443,7 +4522,7 @@ document.getElementById("btnSnapShoot").addEventListener("click", async () => {
   const draft = roomDraft(STATE.room.id);
   const draft_id = crypto.randomUUID();
   Object.assign(draft, {pending: draft_id, sent: noteEl.value, sentIgnore: ignore_history});
-  await doAction({ type: "take_snapshot", draft_id, view_mode: (document.getElementById("snapPose").value || "auto") + ":" + document.getElementById("snapView").value, aspect_ratio, image_size, extra_note, ignore_history });
+  await doAction({ type: "take_snapshot", draft_id, ...framing, extra_note, ignore_history });
 });
 document.getElementById("leftHand").addEventListener("click", () => {
   if (STATE && STATE.hands && ["holding", "held"].includes(STATE.hands.left.state)) {
@@ -4494,7 +4573,86 @@ document.getElementById("entry").addEventListener("keydown", (e) => {
   }
 });
 
-"""+ CLOSET_JS + ATLAS_JS + OUTFIT_JS + CONTROLS_JS + r"""
+"""+ CLOSET_JS + ATLAS_JS + OUTFIT_JS + CONTROLS_JS + POV_JS + r"""
+// 三维是同一画布的另一种投影。仅当可见环境或本人眼点改变时才索取完整部件。
+const liveView = (() => {
+  const stage = document.getElementById("sceneStage");
+  const defaultLabel = stage.getAttribute("aria-label");
+  let active = null;
+  function close() {
+    if (!active) return;
+    const old = active;
+    active = null;
+    old.pending?.abort();
+    old.renderer?.dispose();
+    stage.replaceChildren();
+    stage.dataset.rsSig = "";
+    stage.setAttribute("aria-label", defaultLabel);
+  }
+  function fallback(session, error) {
+    if (active !== session || viewMode !== "pov") return;
+    console.warn("三维视图不可用", error);
+    close();
+    rememberViewMode("iso");
+    renderScene(STATE);
+    if (viewMode === "iso") showToast("三维视图不可用，已切回等距剖面", true);
+  }
+  async function load(session, request) {
+    const timer = setTimeout(() => request.abort(), 8000);
+    try {
+      // 只读请求不经过 doAction，不能因为环境同步而停止移动或刷新整页状态。
+      const response = await fetch(apiUrl("/api/action"), {
+        method:"POST", headers:{"Content-Type":"application/json"}, signal:request.signal,
+        body:JSON.stringify({type:"live_pov", room_id:session.room, materials:RoomPov.materials()}),
+      });
+      const data = await response.json();
+      if (active !== session || session.pending !== request) return;
+      if (data.room_id && data.room_id !== session.room) {
+        session.key = null;
+        await fetchState();
+        if (active !== session || session.pending !== request) return;
+      }
+      if (!response.ok || !data.ok || !data.scene || data.room_id !== session.room) throw Error("房间状态不可用");
+      session.renderer ??= RoomPov.create(stage, error => fallback(session, error));
+      session.renderer.update(data.scene);
+    } catch (error) {
+      if (session.pending === request) fallback(session, error);
+    } finally {
+      clearTimeout(timer);
+      if (session.pending === request) session.pending = null;
+    }
+  }
+  function show(st) {
+    if (active && active.room !== st.room.id) close();
+    if (!active) {
+      stage.replaceChildren();
+      stage.dataset.rsSig = "";
+      stage.setAttribute("aria-label", "三维视图，拖动环顾，Home 回正");
+      active = {room:st.room.id};
+    }
+    if (document.hidden) return;
+    const me = st.world?.actors?.user;
+    const key = JSON.stringify([st.layout, st.room.phase, st.lamp_mode, st.local_lights,
+      st.dropped_clothing, !!st.desk_items?.length, me?.location, me?.map_kind, me?.anchor, me?.facing, me?.posture]);
+    if (active.key === key) return;
+    active.pending?.abort();
+    active.key = key;
+    active.pending = new AbortController();
+    load(active, active.pending);
+  }
+  stage.addEventListener("keydown", e => {
+    if (active && e.key === "Home" && !e.isComposing && !document.querySelector("#modalMask.open,#ctxMenu.open,.hdr-popover.open")) {
+      e.preventDefault();
+      active.renderer?.reset();
+    }
+  });
+  window.addEventListener("pagehide", close);
+  window.addEventListener("pageshow", e => {
+    if (e.persisted && STATE && viewMode === "pov") show(STATE);
+  });
+  return {show, close};
+})();
+
 /* 启动 SSE + 首屏拉取 */
 fetchState();
 const es = new EventSource(apiUrl("/api/events"));

@@ -44,7 +44,7 @@ OIT (Obliphur's Integrated Terminal)：Windows 10/11 + Python 3.10+ (`tkinter`�
 - `_english_player_check.py` (英语分句/播放/偏好，需 Bun), `_english_tts_backend_check.py` (英语音色/合成缓存与并发，模拟合成)
 - `_coread_check.py` (共读桥接), `_course_check.py` (长期课程), `_devsync_check.py` (设备同步加密与工具), `_knowledge_graph_check.py` (跨章节知识依赖图), `_model_compare_check.py` (模型对照，默认离线，--live 使用当前配置), `_daily_ui_check.py` (日常设置页), `_external_software_check.py` (外部软件/Process Lasso), `_floating_check.py` (悬浮窗工具箱), `_focus_check.py` (焦点设备/确认窗), `_hold_check.py` (合约前置拦截), `_joint_invite_check.py` (联合行动邀请)
 - `_joint_valence_check.py` (联合行动效价), `_midi_input_check.py` (实时MIDI录制/评判), `_music_humanize_check.py` (演奏MIDI拟人化), `_music_library_check.py` (内置曲库/门禁), `_music_tools_check.py` (音乐工具/渲染), `_net_guard_check.py` (联网守护与双端规则向量), `_pause_check.py` (专注暂停/倒退)
-- `_prestart_check.py` (提前启动), `_question_image_check.py` (课程生图模型/配图透传), `_room_check.py` (情景房间/衣柜/包裹), `_routine_reward_check.py` (日程奖励), `_sound_check.py` (音效设置), `_stats_ui_check.py` (统计页), `_temp_check.py` (临时目录清理), `_ui_check.py` (合约底栏), `_vision_routing_check.py` (视觉阅卷路由/离线评测), `_voice_check.py` (AI语音/音色)
+- `_prestart_check.py` (提前启动), `_question_image_check.py` (课程生图模型/配图透传), `_room_check.py` (情景房间/衣柜/包裹), `_room_pov_check.py`（小屋三维简模、环顾与回退，需 Node、Playwright、Edge 或 Chromium）， `_routine_reward_check.py` (日程奖励), `_sound_check.py` (音效设置), `_stats_ui_check.py` (统计页), `_temp_check.py` (临时目录清理), `_ui_check.py` (合约底栏), `_vision_routing_check.py` (视觉阅卷路由/离线评测), `_voice_check.py` (AI语音/音色)
 
 ## 架构与硬性约定
 

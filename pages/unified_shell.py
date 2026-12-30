@@ -483,7 +483,8 @@ function renderModal(modal) {
 
 const shell = document.querySelector('.app-shell');
 const navMode = document.getElementById('navMode');
-let courseImmersed = false;
+// 仅在当前页面临时隐藏侧栏，不覆盖各页已保存的展开、紧凑或隐藏偏好。
+const immersedPages = new Set(['prescript']);
 function setNavMode(mode) {
   const key = state.current;
   if (!key) return;
@@ -494,24 +495,39 @@ function setNavMode(mode) {
 navMode.onchange = () => setNavMode(navMode.value);
 document.getElementById('navRestore').onclick = () => setNavMode(innerWidth < 950 ? 'rail' : 'wide');
 window.addEventListener('message', e => {
-  const frame = mountedFrames.get('course');
+  const key = e.data?.type === 'room_focus' ? 'room' : 'course';
+  const frame = mountedFrames.get(key);
   if (!frame || e.source !== frame.contentWindow || e.origin !== new URL(frame.src).origin) return;
-  if (e.data?.type === 'course_focus') {
-    courseImmersed = !!e.data.active;
+  if (e.data?.type === key + '_focus') {
+    if (e.data.active) immersedPages.add(key);
+    else immersedPages.delete(key);
     renderNav();
   } else if (e.data?.type === 'course_nav' && state.current === 'course') {
     setNavMode(shell.dataset.nav === 'hide' ? (innerWidth < 950 ? 'rail' : 'wide') : 'hide');
   }
 });
 window.addEventListener('resize', () => { if (state.current) renderNav(); });
+function restoreRoomView() {
+  if (!immersedPages.delete('room')) return;
+  const frame = mountedFrames.get('room');
+  frame.contentWindow.postMessage({type:'room_restore'}, new URL(frame.src).origin);
+}
+// 外壳弹窗消失后，焦点可能还在父窗口。
+window.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !e.isComposing && immersedPages.has('room') && !state.modal && !state.sleep?.visible) {
+    restoreRoomView();
+    renderNav();
+  }
+});
 function renderNav() {
   const key = state.current;
-  const immersed = key === 'course' && courseImmersed;
-  shell.classList.toggle('immersed', immersed || key === 'prescript');
+  if (key !== 'room') restoreRoomView();
+  const immersed = immersedPages.has(key);
+  shell.classList.toggle('immersed', immersed);
   navMode.value = state.nav_modes?.[key] || 'auto';
   const auto = state.fullscreen ? 'hide' :
     innerWidth < 650 ? 'hide' : innerWidth < 950 || ['stats','comm'].includes(key) ? 'rail' : 'wide';
-  shell.dataset.nav = immersed || key === 'prescript' ? 'hide' :
+  shell.dataset.nav = immersed ? 'hide' :
     (navMode.value && navMode.value !== 'auto' ? navMode.value : auto);
   const box = document.getElementById('navList');
   box.innerHTML = '';

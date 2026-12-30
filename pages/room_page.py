@@ -828,15 +828,37 @@ class RoomPage(WebHostBase):
                 return dict(ok=False, toast="请先配置生图模型")
             names = [str(allowed[k]["name"])[:120] for k in ids]
             return dict(ok=True, _sheet=(profile, names))
+        if atype == "live_pov":
+            from comm.comm_visuals import infer_room_light, live_room_scene
+            from comm.room_world import snapshot
+            # 仅在请求环境时组装整屋，不让聊天和人物动作反复携带三维部件。
+            with self.store._lock:
+                rid = self.store.current_room_id()
+                if body.get("room_id") != rid:
+                    return dict(ok=False, room_id=rid)
+                room = visual_room(self.store, self.store.current_room())
+                # 不传生图的 modes：拍照选择的姿势不改变实际眼点。
+                user = snapshot(self.store, room)["actors"].get("user")
+                if not user or user["location"]["kind"] == "legacy":
+                    return dict(ok=False, room_id=rid)
+                scene = live_room_scene(room, user, self.store.dropped_clothes_at(rid),
+                                        infer_room_light(), room.get("lamp_mode", "off"))
+            return dict(ok=True, room_id=rid, scene=scene)
         if atype == "local_pov":
-            from comm.comm_snapshot import build_snapshot_plan
+            from comm.comm_snapshot import ASPECT_RATIOS, IMAGE_SIZES, build_snapshot_plan
             rid = self.store.current_room()["id"]
             if body.get("room_id") != rid:
                 return dict(ok=False, toast="房间已切换")
             previous = getattr(self, "_snapshot_view", None)
             view = previous[2] if previous and previous[:2] == (rid, self.store.position_of("user")) else "auto"
-            plan = build_snapshot_plan(self.store, self._persona_names(), aspect_ratio="16:9",
-                                       schedule_map=self._schedule_status_map(), view_mode=view)
+            aspect = body.get("aspect_ratio")
+            size = body.get("image_size")
+            profile = self.comm.ai.task_profile("image") if self.comm else None
+            plan = build_snapshot_plan(self.store, self._persona_names(), profile=profile,
+                                       aspect_ratio=aspect if aspect in ASPECT_RATIOS else "16:9",
+                                       image_size=size if size in IMAGE_SIZES else "1K",
+                                       schedule_map=self._schedule_status_map(),
+                                       view_mode=str(body.get("view_mode") or view)[:140])
             # 只在界面线程冻结场景，光栅化交给请求线程。
             return dict(ok=True, room_id=rid, _camera=(plan["perspective"], plan["phase"], plan["lamp"]))
         if atype == 'call_near':
