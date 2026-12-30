@@ -154,25 +154,41 @@
 <details id="systemSettings" class="roomSec" hidden></details>
 <div class="split"><div><button id="addProfile">＋ 新建配置</button><div id="profileList"></div></div>
 <form id="profileForm">
+<div class="profilePair">
 <label>配置名称<input id="profileName" required maxlength="40"></label>
 <label>客户端<select id="provider"></select></label>
+</div>
 <div id="oitFields">
 <label>接口地址<input id="baseURL" autocomplete="off"></label>
 <label>密钥<input type="password" id="apiKey" autocomplete="new-password"></label>
-<label><input type="checkbox" id="clearKey">清除已存密钥</label>
+<label class="inlineCheck"><input type="checkbox" id="clearKey">清除已存密钥</label>
+</div>
+<div id="modelField">
+<label for="model">模型</label>
+<div class="modelRow">
+<input id="model" list="profileModelList" maxlength="120" placeholder="输入模型名或从列表选择">
+<datalist id="profileModelList"></datalist>
+<button type="button" id="discover">获取模型</button>
+</div>
+<select id="models" aria-label="可用模型" hidden></select>
+<div id="probeStatus" role="status" aria-live="polite"></div>
+</div>
+<details id="profileAdvanced"><summary>高级选项</summary>
+<div class="profileAdvGrid">
 <label>客户端路径<input id="command"></label>
-<details id="profileAdvanced"><summary>高级连接选项</summary>
+<label>共享上下文窗口（Token）<input type="number" id="sharedWindow" placeholder="自动识别" min="4000" max="2000000" step="1"></label>
 <label>协议<select id="protocol"><option>openai</option><option>anthropic</option><option>gemini</option><option hidden disabled>cli</option></select></label>
 <label>推理强度<select id="effort"><option>auto</option><option>default</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option></select></label>
-<label>图片质量<select id="quality"><option>auto</option><option>economy</option><option>standard</option><option>high</option><option>original</option></select></label></details></div>
-<label>模型<input id="model" maxlength="120" placeholder="输入模型名或从列表选择"></label>
-<label>共享上下文窗口（Token）<input type="number" id="sharedWindow" placeholder="跟随默认" min="4000" max="2000000" step="1"></label>
-<div id="probes"><button type="button" id="discover">获取模型</button><button type="button" id="probe">测试连接</button><button type="button" id="copyProfile">复制</button>
-<div id="probeStatus" role="status" aria-live="polite"></div>
-<select id="models" aria-label="可用模型" hidden></select></div>
+<label>图片质量<select id="quality"><option>auto</option><option>economy</option><option>standard</option><option>high</option><option>original</option></select></label>
+</div>
+</details>
 <label>公共指令<textarea id="instruction" maxlength="1000" rows="4"></textarea></label>
 <div id="used"></div>
-<div class="bar"><button type="button" class="danger" id="removeProfile">删除配置</button><button class="primary">保存配置</button></div>
+<div class="bar profileFoot">
+<button type="button" class="danger" id="removeProfile">删除配置</button>
+<div id="probes"><button type="button" id="probe">测试连接</button><button type="button" id="copyProfile">复制</button></div>
+<button class="primary">保存配置</button>
+</div>
 </form></div></dialog>
 <dialog id="records" class="wide"><div class="bar"><h2>历史会话</h2><button data-close>×</button></div><button id="backTasks">‹ 任务中心</button><div class="split"><div id="threads"><input id="archiveSearch" class="archiveSearch" type="search" placeholder="搜索员工或标题…"><div id="archiveItems"></div><div id="archiveEmpty" class="planMeta" hidden></div></div><div id="log"></div></div></dialog>
 <div id="notice" role="status" hidden></div>

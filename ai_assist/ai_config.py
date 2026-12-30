@@ -38,6 +38,17 @@ _ADAPTIVE_NAME_RE = re.compile(r"claude[-_ ]?(fable|mythos)", re.I)
 _OPENAI_REASONING_RE = re.compile(r"^(?:openai/)?(?:o[134]|gpt-[5-9])(?:$|[-_.])", re.I)
 
 
+def _cli_command_for(preset: str, current: str) -> str:
+    """确保 CLI 预设的 command 与预设匹配，保留指向同一客户端的自定义路径。"""
+    if preset not in CLI_PROVIDERS:
+        return ""
+    default_cmd = str(PROVIDERS[preset].get("command") or "").strip()
+    cur = str(current or "").strip()
+    if cur and os.path.splitext(os.path.basename(cur))[0].lower() == default_cmd.lower():
+        return cur
+    return default_cmd
+
+
 def default_profile(provider: str = "custom") -> dict:
     p = PROVIDERS.get(provider, PROVIDERS["custom"])
     fam = p.get("family") or (provider if provider in FAMILY_PROTOCOL else "other")
@@ -151,9 +162,10 @@ class AIConfig:
                     out["kind"], out["protocol"] = "cli", "cli"
                     out["base_url"], out["api_key"] = "", ""
                     out["family"] = PROVIDERS[preset].get("family") or "other"
-                    out["command"] = out.get("command") or PROVIDERS[preset].get("command", "")
+                    out["command"] = _cli_command_for(preset, out.get("command", ""))
                 else:
                     out["kind"] = "api"
+                    out["command"] = ""
                     out["protocol"] = (out.get("protocol") if preset == "custom" and out.get("protocol") in PROTOCOLS and out.get("protocol") != "cli"
                                        else FAMILY_PROTOCOL[fam])
                 self.profiles[k] = out
@@ -537,9 +549,10 @@ class AIConfig:
             prof["protocol"] = "cli"
             prof["base_url"] = ""
             prof["api_key"] = ""
-            prof["command"] = prof.get("command") or PROVIDERS[preset].get("command", "")
+            prof["command"] = _cli_command_for(preset, prof.get("command", ""))
             return
         prof["kind"] = "api"
+        prof["command"] = ""
         if preset in FAMILY_PROTOCOL:
             fam = preset
         else:

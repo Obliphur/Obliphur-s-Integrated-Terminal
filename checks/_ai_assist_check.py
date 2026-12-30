@@ -201,4 +201,29 @@ with tempfile.TemporaryDirectory() as td:
             assert c3.call_count == 3 and r_auto3["review_meta"]["calls"] == 3
             assert r_auto3["review_meta"]["arbitrated"] and "符号有误" in r_auto3["exchange"]["reply"]
 
+    # CLI 预设切换与 Codex 参数位置回归：切换后自动修正残留 command，且 _label 优先认 provider
+    cfg_cli = ai_assist.AIConfig(os.path.join(td, "cli_cfg.json"))
+    cid_cli = cfg_cli.add_config("codex-switch")
+    cfg_cli.set_profile(cid_cli, preset="antigravity", command="agy")
+    assert cfg_cli.profile(cid_cli)["command"] == "agy"
+    cfg_cli.set_profile(cid_cli, preset="codex")
+    assert cfg_cli.profile(cid_cli)["command"] == "codex", cfg_cli.profile(cid_cli)
+    cfg_cli.set_profile(cid_cli, preset="custom")
+    assert cfg_cli.profile(cid_cli)["command"] == ""
+    assert ai_cli._label({"provider": "codex", "preset": "codex", "command": "agy"}) == "Codex"
+    assert ai_cli._effective_command({"provider": "codex", "preset": "codex", "command": "agy"}) == "codex"
+    with patch.object(ai_cli, "command_path", return_value="codex.exe"), \
+            patch.object(ai_cli, "capabilities", return_value={"effort": True, "model": True}), \
+            patch.object(ai_cli, "_run_cli", return_value=subprocess.CompletedProcess([], 0, events)) as run_codex:
+        assert ai_cli.chat_messages(
+            {"provider": "codex", "preset": "codex", "command": "agy", "model": "gpt-6.2-sol", "effort": "low"},
+            "sys", [{"role": "user", "content": "hi"}],
+        ) == "ok"
+        argv = run_codex.call_args.args[0]
+        exec_idx = argv.index("exec")
+        assert argv.index("--ignore-user-config") > exec_idx
+        assert argv.index("--model") > exec_idx
+        assert argv.index("--ephemeral") > exec_idx
+        assert "-c" in argv[exec_idx:]
+
 print("ai_assist check OK")

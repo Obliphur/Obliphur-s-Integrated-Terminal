@@ -413,23 +413,36 @@ async function duplicate(r){
   undo.push(old);redo.length=0;draw();for(const w of windows.values())w.refresh()
  }catch(e){fail(e)}
 }
+function fillModelDatalist(list){
+ const dl=$('profileModelList');
+ if(!dl)return;
+ dl.replaceChildren(...(list||[]).map(m=>{const o=document.createElement('option');o.value=m;return o}));
+}
 function showPreset(v){
  const cli=v.protocol==='cli',oit=!!v.preset||!profileId;
- $('oitFields').hidden=!oit;$('instruction').parentElement.hidden=oit;
- $('probes').hidden=!oit;$('copyProfile').hidden=!profileId;
- $('model').placeholder=cli||!oit?'使用客户端默认模型':'输入模型名或从列表选择';
- for(const k of ['baseURL','protocol','apiKey','clearKey'])$(k).parentElement.hidden=cli;
+ $('oitFields').hidden=!oit||cli;$('instruction').parentElement.hidden=oit;
+ $('profileAdvanced').hidden=!oit;
+ $('probes').hidden=!oit;$('discover').hidden=!oit;$('copyProfile').hidden=!profileId;
+ $('model').placeholder=cli?'留作「订阅模型」则沿用客户端默认':(!oit?'使用客户端默认模型':'输入模型名或从列表选择');
+ for(const k of ['baseURL','apiKey','clearKey'])$(k).parentElement.hidden=cli;
+ $('protocol').parentElement.hidden=cli||v.preset!=='custom';
  $('command').parentElement.hidden=!cli;
  $('apiKey').value='';$('apiKey').placeholder=v.hasKey?'已保存，留空保留':'输入 API Key';$('clearKey').checked=false;
  $('model').disabled=!oit&&v.provider==='demo';
  $('sharedWindow').parentElement.hidden=!oit;$('sharedWindow').disabled=!oit;
  $('sharedWindow').value=oit?v.context_window_tokens??'':'';
- $('sharedWindow').placeholder=v.detected_context_window?'自动：'+v.detected_context_window:'自动：1000000';
  $('protocol').disabled=v.preset!=='custom';
  $('profileAdvanced').open=false;
  for(const [k,f] of Object.entries({baseURL:'base_url',protocol:'protocol',model:'model',command:'command',quality:'image_quality',effort:'effort'}))$(k).value=v[f]||'';
  for(const id of ['effort','quality'])if(!$(id).value)$(id).value='auto';
- resetProbe()
+ resetProbe();
+ discoveredWindows={...(v.model_windows||{})};
+ currentDetectedModel=String(v.model||'').trim();
+ currentDetectedSource=v.detected_context_window_source||'';
+ currentDetectedWindow=v.detected_context_window||0;
+ currentProfileWindowHint=v.detected_context_window?'自动：'+v.detected_context_window+'（'+(SOURCE_LABELS[currentDetectedSource]||'默认 1M')+'）':'自动：1000000（默认 1M）';
+ fillModelDatalist(v.models||[]);
+ updateSharedWindowPlaceholder(value('model'))
 }
 let profileBaseline='',profileSaving=false;
 function profileDraft(){
@@ -548,11 +561,36 @@ $('removeProfile').onclick=async()=>{
  if(profile(profileId)?.preset){saveConfig(true).catch(fail);return}
  if(await commit(g=>g.profiles=g.profiles.filter(p=>p.id!==profileId)))editProfile('')
 };
-let probeVersion=0,discoveredWindows={};
+let probeVersion=0,discoveredWindows={},currentProfileWindowHint='',currentDetectedModel='',currentDetectedSource='',currentDetectedWindow=0;
+const SOURCE_LABELS={api:'接口探测',detected:'已探测',inferred:'模型识别',default:'默认 1M'};
+function inferClientWindow(model){
+ const raw=String(model||'').trim().toLowerCase().replace(/^(?:models|openai|anthropic|google)\//,'');
+ const m=raw.includes('/')?raw.slice(raw.lastIndexOf('/')+1):raw;
+ if(!m)return null;
+ if(m.includes('gpt-3.5'))return 16385;
+ if(m.includes('gpt-4-32k')||m.includes('moonshot-v1-32k'))return 32768;
+ if(m.includes('moonshot-v1-8k'))return 8192;
+ if(/(?:gemini(?![-.]1\.0)(?!.*pro-vision)|helium|neon|carbon|hydrogen|gpt-4\.1|gpt-5\.4|qwen-long|llama-4|claude[-_ ]?(?:opus|sonnet|haiku)[-_ ]?(?:4[-_.][6-9]|[5-9])|claude[-_ ]?(?:fable|mythos))/.test(m))return 1000000;
+ if(/gpt-6\.[1-9][-.]?(?:sol|terra)/.test(m))return 500000;
+ if(/(?:(?:gpt-6(?:\.\d+)?|gpt-5\.6)[-.]?(?:astra|luna|sol)|gpt-reserve|codex-auto-review)/.test(m))return 272000;
+ if(/gpt-5(?:\.[1-3])?(?:$|[-_.](?!.*(?:astra|luna|sol|codex)))/.test(m))return 400000;
+ if(/(?:kimi[-_.]?k2|qwen[-_.]?3)/.test(m))return 262144;
+ if(/grok[-_.]?4/.test(m))return 256000;
+ if(/(?:claude|sonnet|opus|haiku|(?:^|[-_.])(?:o1|o3|o4)(?:$|[-_.]))/.test(m))return 200000;
+ if(/(?:gpt-4o|gpt-4-turbo|deepseek|qwen|glm-4|moonshot|llama-3\.[123]|mistral|grok)/.test(m))return 128000;
+ if(/(?:^|[-_.])gpt-4(?:$|[-_.](?!o|\d|turbo))/.test(m))return 8192;
+ return null;
+}
 function updateSharedWindowPlaceholder(model){
  const m=String(model||'').trim(),short=m.includes('/')?m.slice(m.lastIndexOf('/')+1):m;
  const hit=discoveredWindows[m]||discoveredWindows[short];
- $('sharedWindow').placeholder=hit?'自动：'+hit:'自动识别（默认 1000000）';
+ if(hit){$('sharedWindow').placeholder='自动：'+hit+'（接口探测）';return}
+ if(m&&m===currentDetectedModel&&(currentDetectedSource==='api'||currentDetectedSource==='detected')&&currentDetectedWindow){
+  $('sharedWindow').placeholder='自动：'+currentDetectedWindow+'（'+(SOURCE_LABELS[currentDetectedSource]||'已探测')+'）';return
+ }
+ const inf=inferClientWindow(m);
+ if(inf){$('sharedWindow').placeholder='自动：'+inf+'（模型识别）';return}
+ $('sharedWindow').placeholder=currentProfileWindowHint||'自动：1000000（默认 1M）'
 }
 function probeStatus(text='',state=''){
  $('probeStatus').textContent=text;$('probeStatus').dataset.state=state;
@@ -589,11 +627,18 @@ async function probeForm(op){
    const list=$('models'),models=result.models;
    if(!models?.length)throw Error('服务商没有给出模型列表，可手动输入模型名');
    discoveredWindows=result.windows||{};
-   list.replaceChildren(new Option('选择模型…',''),...models.map(m=>new Option(m,m)));
-   if(models.includes(value('model')))list.value=value('model');
-   updateSharedWindowPlaceholder(value('model'));
+   fillModelDatalist(models);
+   list.replaceChildren(new Option('选择模型（共 '+models.length+' 个）…',''),...models.map(m=>new Option(m,m)));
+   const cur=value('model').trim();
+   if(cur&&models.includes(cur))list.value=cur;
+   updateSharedWindowPlaceholder(cur);
    list.hidden=false;list.focus();
-   probeStatus('已获取 '+models.length+' 个模型','ok')
+   const detWin=result.detected_window;
+   if(cur&&!models.includes(cur)){
+    probeStatus('已获取 '+models.length+' 个模型；当前「'+cur+'」不在列表中，请从下方切换','error')
+   }else{
+    probeStatus('已获取 '+models.length+' 个模型'+(detWin?' · 上下文 '+detWin:''),'ok')
+   }
   }else{
    if(!result.ok)throw Error('未收到有效响应');
    probeStatus('连接成功 · '+Math.round(performance.now()-start)+' ms'+(result.detail?' · '+result.detail:''),'ok')

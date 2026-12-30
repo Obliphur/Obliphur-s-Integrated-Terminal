@@ -87,6 +87,8 @@ class Catalog:
             provider = CLI.get(p["preset"], "api")
             rows.append(dict(fields, id="oit:"+c["id"], name=c["name"], provider=provider,
                              preset=p["preset"], hasKey=bool(p.get("api_key")), instruction="",
+                             models=ai.models_for(p),
+                             model_windows=ai.cached_model_windows(p),
                              ready=ai.cli_installed(p) if provider != "api" else bool(p.get("base_url"))))
         return dict(version=self.version, active="oit:"+cfg._visible_default(), rows=rows,
                     presets={k: dict(ai.default_profile(k), label=v["label"]) for k, v in PROVIDERS.items()
@@ -103,6 +105,9 @@ class Catalog:
             cfg.profiles[cid] = ai.default_profile(preset)
         if preset in CLI_PROVIDERS:
             command = params.get("command") or PROVIDERS[preset]["command"]
+            if preset != old.get("preset") and Path(command).stem.lower() != CLI[preset]:
+                command = PROVIDERS[preset]["command"]
+            params["command"] = command
             require(Path(command).stem.lower() == CLI[preset] and
                     (command == CLI[preset] or Path(command).is_absolute()), "请填写对应客户端的绝对路径")
         else:
@@ -183,20 +188,25 @@ class Catalog:
                     import tempstore
                     import shutil
                     provider=CLI[profile['preset']]
-                    exe=preflight(provider,profile)
-                    model=profile.get('model','')
+                    probe_prof=dict(profile)
+                    if provider=='codex':
+                        probe_prof['effort']='low'
+                    exe=preflight(provider,probe_prof)
+                    model=probe_prof.get('model','')
                     chat=dict(provider=provider,model='' if model in ('订阅模型','auto','subscription') else model,
                               agent=False,history=[],memory='')
                     folder=Path(tempstore.mkdtemp('misc',prefix='orchestra-probe-'))
                     try:
                         reply,_,_=turn(chat,'仅回复 OK，不调用工具。',folder,
-                                       dict(profile=profile,bridge=False,timeout=40,authorized_cli=exe))
+                                       dict(profile=probe_prof,bridge=False,timeout=90,authorized_cli=exe,ephemeral=True))
                     finally:
                         shutil.rmtree(folder,ignore_errors=True)
                     require(reply.strip(),'客户端返回空内容')
                     return dict(ok=True,detail=exe+' · '+('文字对话' if provider=='agy' else 'MCP 可配置'+(' · 支持图片' if provider=='codex' else '')))
                 reply = ai.chat(profile, "仅回复 OK。", "连接测试", timeout=40)
         except ai.AIError as exc:
+            if profile.get('preset') in CLI or profile.get('protocol') == 'cli':
+                raise ValueError(str(exc) or "客户端调用失败，请检查登录状态和模型配置") from exc
             # 上游报错正文可能含密钥或其它私密字段，不回传网页。
             detail = {"config": str(exc), "auth": "密钥无效或没有权限，请检查密钥与模型权限",
                       "network": "网络连接失败或超时，请检查地址和代理",
@@ -214,6 +224,9 @@ class Catalog:
             raise ValueError("连接失败，请检查客户端、接口和模型配置") from exc
         if op == "models":
             require(models, "未获取到模型，可手动输入模型名")
-            return dict(models=models, windows=ai.cached_model_windows(profile), default_window=ai.DEFAULT_CONTEXT_WINDOW)
+            cur_m = str(profile.get("model") or "").strip()
+            return dict(models=models, windows=ai.cached_model_windows(profile),
+                        detected_window=ai.model_context_window(profile, cur_m) if cur_m else None,
+                        default_window=ai.DEFAULT_CONTEXT_WINDOW)
         require(reply and reply.strip(), "模型返回了空内容，请检查模型和协议")
         return dict(ok=True)

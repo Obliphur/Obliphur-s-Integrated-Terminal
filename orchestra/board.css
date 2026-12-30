@@ -199,15 +199,31 @@ button[data-pending]{opacity:.65;cursor:progress}
 .job{margin-top:9px;padding:10px;background:color-mix(in srgb,var(--theme-soft) 45%,white);border-radius:12px;overflow-wrap:anywhere}
 #profileList b{display:block;padding:9px;color:var(--theme-muted)}
 #profileForm,#models{min-width:0}
-#probeStatus:not(:empty){margin:9px 0;padding:7px 10px;border-radius:8px;background:var(--theme-soft);color:var(--theme-deep);overflow-wrap:anywhere}
+#modelField{margin-top:8px}
+#modelField>label{display:block;margin-bottom:4px;font-weight:600}
+.modelRow{display:flex;gap:8px;align-items:center}
+.modelRow input{flex:1;min-width:0;margin:0}
+.modelRow button{white-space:nowrap;flex-shrink:0}
+.profilePair,.profileAdvGrid{display:grid;grid-template-columns:1fr;gap:0 14px}
+#profileAdvanced{margin:10px 0;padding:8px 10px;border:1px solid var(--theme-line);border-radius:10px;background:color-mix(in srgb,var(--theme-soft) 22%,white)}
+#profileAdvanced>summary{cursor:pointer;font-weight:600;color:var(--theme-deep)}
+.profileFoot{flex-wrap:wrap;gap:8px}
+#probes{display:flex;gap:6px;margin-right:auto}
+#probes[hidden]{display:none}
+.inlineCheck{display:flex;align-items:center;gap:6px}
+.inlineCheck input[type=checkbox]{width:auto;margin:0}
+#probeStatus:not(:empty){margin:7px 0 0;padding:7px 10px;border-radius:8px;background:var(--theme-soft);color:var(--theme-deep);overflow-wrap:anywhere}
 #probeStatus[data-state=error]{color:#a43b35;background:#fff1ee}
 #toolBody{overflow-wrap:anywhere}
 @media(max-width:800px){header{flex-wrap:wrap;gap:2px}nav{flex-wrap:wrap}.brand{font-size:18px}nav button{padding:5px;font-size:12px}.compose button{padding:4px}.compose select{padding:4px}}
 @media(min-width:720px){
+ .profilePair,.profileAdvGrid{grid-template-columns:1fr 1fr}
  #oitFields{display:grid;grid-template-columns:1fr 1fr;gap:0 14px}
- #oitFields label{margin-top:4px;min-width:0}
- #oitFields label:has(#clearKey){align-self:center}
+ #oitFields[hidden]{display:none}
+ #oitFields label,#profileAdvanced label{margin-top:4px;min-width:0}
+ #oitFields label:has(#clearKey){align-self:center;grid-column:1 / -1}
  #profiles input,#profiles select{margin:3px 0 5px;padding:7px}
+ .modelRow input{margin:0}
  #profileForm>.bar{position:sticky;bottom:0;background:white;padding:9px 0}
 }
 .panel button{white-space:nowrap}

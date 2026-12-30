@@ -591,6 +591,7 @@ def open_model_settings(_parent, cfg: "ai_assist.AIConfig") -> bool:
             cfg.set_profile(
                 st["cid"], preset=preset, base_url=dp["base_url"], model=dp["model"],
                 api_key=form.get("api_key") or "", family=dp["family"],
+                command=dp.get("command", ""),
                 protocol="cli" if preset in ai_assist.CLI_PROVIDERS else ai_assist.FAMILY_PROTOCOL[dp["family"]],
                 strict_course=dp.get("strict_course", "off"), effort=dp.get("effort", "auto"),
                 image_quality=dp.get("image_quality", "auto"),

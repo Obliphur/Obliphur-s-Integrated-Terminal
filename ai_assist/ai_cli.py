@@ -16,7 +16,7 @@ import time
 import threading
 
 import tempstore
-from .ai_common import AIError
+from .ai_common import AIError, CLI_PROVIDERS, PROVIDERS
 
 _MIME_EXT = {
     "image/png": ".png",
@@ -247,9 +247,54 @@ def _run_cli(args: list[str], **run_kwargs):
         )
 
 
+def _profile_cli_key(profile: dict) -> str:
+    """返回配置显式声明的 CLI 预设键（antigravity / codex / claude_code），未声明时返回空串。"""
+    for field in ("provider", "preset"):
+        val = str((profile or {}).get(field) or "").strip().lower()
+        if val in CLI_PROVIDERS:
+            return val
+    return ""
+
+
+def _effective_command(profile: dict) -> str:
+    """返回与预设一致的 CLI 命令名或自定义路径，自动修正切换预设后残留的旧客户端命令。"""
+    profile = profile or {}
+    command = str(profile.get("command") or "").strip()
+    cli_key = _profile_cli_key(profile)
+    if cli_key:
+        expected = str(PROVIDERS[cli_key].get("command") or "").strip()
+        if not command:
+            return expected
+        stem = os.path.splitext(os.path.basename(command))[0].lower()
+        other_cmds = {
+            str(PROVIDERS[k].get("command") or "").strip().lower()
+            for k in CLI_PROVIDERS
+            if k != cli_key
+        }
+        if stem in other_cmds:
+            return expected
+    return command or "claude"
+
+
+def resolve_codex_argv(exe: str) -> list[str]:
+    """将 Codex .cmd/.bat 包装脚本展开为 [node.exe, codex.js]，避免经 cmd.exe 启动引发超时或截断。"""
+    ext = os.path.splitext(exe)[1].lower()
+    if ext == ".ps1":
+        raise AIError("config", "请使用原生 Codex 客户端或 .cmd 入口。")
+    if ext in (".bat", ".cmd"):
+        base = os.path.dirname(exe)
+        entry = os.path.join(base, "node_modules", "@openai", "codex", "bin", "codex.js")
+        node = os.path.join(base, "node.exe")
+        if not os.path.isfile(node):
+            node = command_path({"command": "node.exe"})
+        if os.path.isfile(entry) and node and os.path.isfile(node):
+            return [node, entry]
+    return [exe]
+
+
 def command_path(profile: dict) -> str:
     """返回可执行文件路径；配置里的 command 只允许是命令名或绝对路径。"""
-    command = str(profile.get("command") or "claude").strip()
+    command = _effective_command(profile)
     if not command or any(ch in command for ch in "\r\n\"'"):
         return ""
     is_abs = os.path.isabs(command)
@@ -287,21 +332,23 @@ def installed(profile: dict = None) -> bool:
 
 def capabilities(profile: dict = None) -> dict:
     """读取本机 CLI 的公开帮助，只判断参数是否存在，不探测账户额度或隐藏模型。"""
-    path = command_path(profile or {"command": "claude"})
+    profile = profile or {"command": "claude"}
+    path = command_path(profile)
     if not path:
         return {}
     with _HELP_LOCK:
         if path in _HELP:
             return dict(_HELP[path])
         try:
-            p = _run_cli([path, "--help"], capture_output=True, text=True,
+            argv = resolve_codex_argv(path) if _is_codex(profile) else [path]
+            p = _run_cli([*argv, "--help"], capture_output=True, text=True,
                          encoding="utf-8", errors="replace", timeout=12,
                          stdin=subprocess.DEVNULL,
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             text = (p.stdout or "") + "\n" + (p.stderr or "")
-        except (OSError, subprocess.TimeoutExpired):
+        except (AIError, OSError, subprocess.TimeoutExpired):
             text = ""
-        flags = {"effort": "--effort" in text or "model_reasoning_effort" in text or _is_codex(profile or {}),
+        flags = {"effort": "--effort" in text or "model_reasoning_effort" in text or _is_codex(profile),
                  "model": "--model" in text,
                  "add_dir": "--add-dir" in text,
                  "disable_slash": "--disable-slash-commands" in text}
@@ -310,11 +357,17 @@ def capabilities(profile: dict = None) -> dict:
 
 
 def _label(profile: dict) -> str:
-    provider = str(profile.get("provider") or "")
-    stem = os.path.splitext(os.path.basename(str(profile.get("command") or "")))[0].lower()
-    if provider == "antigravity" or stem == "agy":
+    cli_key = _profile_cli_key(profile)
+    if cli_key == "antigravity":
         return "Antigravity"
-    if provider == "codex" or stem == "codex":
+    if cli_key == "codex":
+        return "Codex"
+    if cli_key == "claude_code":
+        return "Claude Code"
+    stem = os.path.splitext(os.path.basename(str((profile or {}).get("command") or "")))[0].lower()
+    if stem == "agy":
+        return "Antigravity"
+    if stem == "codex":
         return "Codex"
     return "Claude Code"
 
@@ -689,17 +742,6 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
         if not prompt:
             raise AIError("format", "没有要发送的消息")
         stdin_text = None
-        if is_codex:
-            args = [path, "exec"]
-            if sid:
-                args += ["resume", sid]
-            for img_path in image_paths:
-                args += ["-i", img_path]
-            # Windows 下 .cmd 包装脚本会在首个换行处截断命令行参数，改用 stdin ("-") 传入完整 prompt。
-            args += ["--json", "--skip-git-repo-check", "-"]
-            stdin_text = prompt
-        else:
-            args = [path, "-p", prompt, "--output-format", "json"]
         caps = capabilities(profile)
         from .quality import effort
         requested_effort = effort(profile)
@@ -709,23 +751,40 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
             requested_effort = "xhigh"
         if requested_effort not in ("low", "medium", "high", "xhigh", "max"):
             requested_effort = "medium" if _kwargs.get("think") else "low"
-        if caps.get("effort") and effort(profile) != "default":
-            if is_codex:
-                args[1:1] = ["-c", f'model_reasoning_effort="{requested_effort}"']
-            else:
-                args[1:1] = ["--effort", requested_effort]
         model = str(profile.get("model") or "").strip()
-        if caps.get("model") and model and model not in ("订阅模型", "subscription", "auto"):
-            args[1:1] = ["--model", model]
-        if caps.get("add_dir") and not is_codex:
-            for directory in image_dir_holder:
-                args[1:1] = ["--add-dir", directory]
-        if is_antigravity and caps.get("disable_slash"):
-            args[1:1] = ["--disable-slash-commands"]
-        if sid and not is_codex:
-            args[1:1] = (["--conversation", sid] if is_antigravity else ["--resume", sid])
-        if system and not sid and not is_antigravity and not is_codex:
-            args[1:1] = ["--system-prompt", system]
+        if is_codex:
+            args = resolve_codex_argv(path) + ["exec", "--ignore-user-config", "--skip-git-repo-check"]
+            if not sid:
+                args += ["--sandbox", "read-only"]
+            args += ["--disable", "shell_tool", "--disable", "unified_exec"]
+            if not has_store:
+                args += ["--ephemeral"]
+            if caps.get("effort") and effort(profile) != "default":
+                args += ["-c", f'model_reasoning_effort="{requested_effort}"']
+            if caps.get("model") and model and model not in ("订阅模型", "subscription", "auto"):
+                args += ["--model", model]
+            if sid:
+                args += ["resume", sid]
+            for img_path in image_paths:
+                args += ["-i", img_path]
+            # Windows 下 .cmd 包装脚本会在首个换行处截断命令行参数，改用 stdin ("-") 传入完整 prompt。
+            args += ["--json", "-"]
+            stdin_text = prompt
+        else:
+            args = [path, "-p", prompt, "--output-format", "json"]
+            if caps.get("effort") and effort(profile) != "default":
+                args[1:1] = ["--effort", requested_effort]
+            if caps.get("model") and model and model not in ("订阅模型", "subscription", "auto"):
+                args[1:1] = ["--model", model]
+            if caps.get("add_dir"):
+                for directory in image_dir_holder:
+                    args[1:1] = ["--add-dir", directory]
+            if is_antigravity and caps.get("disable_slash"):
+                args[1:1] = ["--disable-slash-commands"]
+            if sid:
+                args[1:1] = (["--conversation", sid] if is_antigravity else ["--resume", sid])
+            if system and not sid and not is_antigravity:
+                args[1:1] = ["--system-prompt", system]
         run_kwargs = {
             "capture_output": True,
             "text": True,

@@ -140,7 +140,7 @@ def _prompt(chat, message, ctx, sid, native_dir, tools):
     return prefix, background, current
 
 
-def command(provider, agent, sid, model="", profile=None, bridge=True, channel=None, *, native_dir=None):
+def command(provider, agent, sid, model="", profile=None, bridge=True, channel=None, *, native_dir=None, ephemeral=False):
     if native_dir is not None:
         agent_mode.validate(provider)
     profile = profile or {}
@@ -175,9 +175,12 @@ def command(provider, agent, sid, model="", profile=None, bridge=True, channel=N
                 raise ValueError("原生 Agent 的 Codex 客户端或参数无效")
             args += agent_mode.codex_options(native_dir)
         else:
-            args += ["--sandbox", "read-only"]
+            if not sid:
+                args += ["--sandbox", "read-only"]
             if not agent:
                 args += ["--disable", "shell_tool", "--disable", "unified_exec"]
+            if ephemeral and not sid:
+                args += ["--ephemeral"]
         for key, value in (server.items() if bridge or channel else []):
             args += ["-c", f"mcp_servers.oit.{key}={json.dumps(value, ensure_ascii=False)}"]
         if profile.get("effort") in ("low", "medium", "high", "xhigh"):
@@ -378,7 +381,7 @@ def turn(chat, message, folder, ctx=None):
             cleanup.callback(shutil.rmtree, channel, ignore_errors=True)
             (channel/"context.json").write_text(json.dumps(dict(tools=ctx["tools"], info=ctx["info"])), "utf8")
         args = command(provider, agent, sid, chat.get("model", ""), cfg, ctx.get("bridge", True), channel,
-                       native_dir=native_dir)
+                       native_dir=native_dir, ephemeral=bool(ctx.get("ephemeral")))
         if images:
             if provider != "codex":
                 raise ValueError("该客户端暂不支持图片，请使用 Codex 或视觉 API")

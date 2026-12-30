@@ -133,6 +133,35 @@ def check_profile_probe(hub, new):
             raise AssertionError("不应忽略鉴权失败")
         except ValueError as exc:
             assert "密钥" in str(exc) and "stored-secret" not in str(exc)
+    # 共享视图带 models/model_windows，CLI 切换归一化 command 且错误保留原文
+    import config
+    prev_cli = getattr(config, "CLI_SUBSCRIPTION_ENABLED", 0)
+    config.CLI_SUBSCRIPTION_ENABLED = 1
+    try:
+        view = catalog.view()
+        assert all("models" in row and "model_windows" in row for row in view["rows"])
+        cli_prof = dict(preset="codex", provider="codex", protocol="cli", command="agy", model="gpt-6.2-sol")
+        with patch.object(ai, "list_models", return_value=["订阅模型", "gpt-6.2-sol"]), \
+                patch.object(ai, "cached_model_windows", return_value={"gpt-6.2-sol": 500000}), \
+                patch.object(ai, "model_context_window", return_value=500000):
+            res_cli = catalog.probe(dict(op="models"), profile=cli_prof)
+            assert res_cli["models"] == ["订阅模型", "gpt-6.2-sol"]
+            assert res_cli["windows"] == {"gpt-6.2-sol": 500000}
+            assert res_cli["detected_window"] == 500000
+        with patch.object(ai, "list_models", side_effect=ai.AIError("network", "Codex 拉取模型列表超时.")):
+            try:
+                catalog.probe(dict(op="models"), profile=cli_prof)
+                raise AssertionError("不应吞掉 CLI 错误")
+            except ValueError as exc:
+                assert str(exc) == "Codex 拉取模型列表超时." and "密钥" not in str(exc)
+        draft_cfg = catalog.reload()
+        from copy import copy as _copy
+        tmp_cfg = _copy(draft_cfg)
+        tmp_cfg.profiles = {"c1": dict(ai.default_profile("antigravity"), command="agy")}
+        applied = catalog._apply(tmp_cfg, "c1", dict(preset="codex", command="agy", model="订阅模型"))
+        assert applied["command"] == "codex", applied
+    finally:
+        config.CLI_SUBSCRIPTION_ENABLED = prev_cli
 
 
 def check_studio(folder):
