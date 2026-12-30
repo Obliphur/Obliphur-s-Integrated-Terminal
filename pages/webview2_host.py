@@ -364,7 +364,7 @@ class WebHostBase:
                 pass
 
 
-def call_on_ui(owner, widget, fn, timeout=5.0, on_late_done=None):
+def call_on_ui(owner, widget, fn, timeout=5.0, on_late_done=None, *, post=None):
     """请求到达时才唤醒主线程。已过期的排队操作不能在窗口恢复后补执行。"""
     from concurrent.futures import Future, TimeoutError
 
@@ -393,7 +393,10 @@ def call_on_ui(owner, widget, fn, timeout=5.0, on_late_done=None):
                     pass
 
     try:
-        widget.after(0, run)
+        if post is None:
+            widget.after(0, run)
+        else:
+            post(run)
     except Exception:
         return {"ok": False, "error": "closed"}
     try:

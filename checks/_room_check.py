@@ -1614,6 +1614,15 @@ const mixLook={layers:dailyLook.layers.slice(1),artKey:'mixed'};
 assert(hasArt(dailyLook)&&!hasArt(mixLook)&&!hasArt(mixLook,'sit'));
 RoomPixel.outfit('mixed','stand',Array(8).fill({width:96,height:112}));
 assert(hasArt(mixLook)&&!hasArt(mixLook,'sit')&&!hasArt({...mixLook,artKey:'other'}));
+const exact={...mixLook,match:{key:'mixed',pose:'stand',revision:'one'}};
+assert(!hasArt(exact));
+RoomPixel.outfit('mixed','stand',Array(8).fill({width:96,height:112}),'one');
+assert(hasArt(exact));
+for(const change of [{key:'old'},{pose:'sit'},{revision:'two'}]){
+  assert(!hasArt({...exact,match:{...exact.match,...change}}));
+}
+assert(!hasArt({...exact,match:null}));
+assert(!hasArt({...dailyLook,builtin:false}));
 RoomPixel.outfit('mixed','stand',null);assert(!hasArt(mixLook));
 for(const dir of RoomPixel.directions){
  const last=strips;
@@ -2070,6 +2079,9 @@ RoomPixel.clearOutfits();still();assert.equal(renders,7);
 const mixedCreate=document.createElement;
 for(const posture of ['sit','lean','recline','lie']){
  const mixed={...asleep,pixelPose:{...pose,posture,appearance:{layers:layers.slice(1)}}};
+ const actor={...mixed,anchor:{x:.5,y:.5}};
+ assert(RoomPixel.canRender(actor));
+ assert(!RoomPixel.canRender({...actor,pixelPose:{...actor.pixelPose,contacts:{points:{},props:[]}}}));
  const raw=JSON.stringify(mixed),pixels=[];
  document.createElement=()=>{const c=mixedCreate(),g=c.getContext();
   g.drawImage=(_src,...args)=>{if(args.length===8)pixels.push(args.slice(-4))};
@@ -2995,6 +3007,21 @@ if(process.env.OIT_ISO_REPORT)console.log('iso [depth conflicts, door width, rug
 
 
 def check_room_camera():
+    import queue
+    from concurrent.futures import ThreadPoolExecutor
+    from pages.room_page import RoomPage
+    from pages.webview2_host import call_on_ui
+    # 模拟宿主即时投递和过期回调，不启动轮询或真实窗口。
+    callbacks = queue.Queue()
+    page = SimpleNamespace(_destroyed=False, _use_webview=True, after_idle=callbacks.put)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        task = worker.submit(RoomPage._call_on_ui, page, lambda: 'ok')
+        callbacks.get(timeout=2)()
+        assert task.result(timeout=2) == 'ok'
+        task = worker.submit(call_on_ui, page, page, lambda: callbacks.put('late'), timeout=.02, post=callbacks.put)
+        assert task.result(timeout=2)['error'] == 'timeout'
+        callbacks.get(timeout=2)()
+        assert callbacks.empty()
     import json
     import shutil
     import subprocess
@@ -3038,6 +3065,7 @@ assert.deepEqual(exchanges(snap([bag,{...bag,id:'b'}]),snap([hand,{...hand,id:'b
     script = _ROOM_HTML.split('<script>')[1].split('</script>')[0]
     subprocess.run(['node','--check'], input=(SCENE_JS+'\n'+script).encode(), check=True)
     meter = script[script.index("const roomMeter="):script.index("function drawRoomScene(")]
+    quality = script[script.index("function motionQuality()"):script.index("function create(stage,onFailure")]
     playback = r"""
 const assert=require('node:assert/strict');
 const events={},button={},stage={clientWidth:900,clientHeight:660,dataset:{},
@@ -3049,9 +3077,12 @@ const window={RoomScene:{}},RoomPixel={stats:()=>({hits:now/100,misses:1,size:8}
 const requestAnimationFrame=f=>{callback=f;return 1},cancelAnimationFrame=()=>callback=null;
 const openModal=(title,body)=>report=body.textContent,closeRoomMenus=()=>{},closeModal=()=>{},showToast=()=>{};
 const syncViewModeBtn=()=>{};
+let timer=null;
+const setTimeout=fn=>{timer=fn;return 2},clearTimeout=()=>{timer=null};
+const liveView={renderer:()=>true};
 function drawRoomScene(){if(viewMode==="iso")throw Error("simulated failure");}
 """
-    playback += meter + r"""
+    playback += quality + meter + r"""
 button.onclick();callback(0);
 now=10;events.keydown({});roomMeter.walk({saved:true});
 for(now=20;now<=60000;now+=20)callback(now);
@@ -3063,6 +3094,25 @@ const restart=document.getElementById("perfStatus");
 assert.equal(restart.textContent,"查看采样结果");
 console.warn=()=>{};renderScene(STATE);
 assert.equal(viewMode,"plan");assert(!pixelTrial&&!recoveringScene);
+// 三维采样只用倒计时，不能把静止的 60 秒当作 3600 个画面帧。
+viewMode="pov";button.onclick();assert.equal(callback,null);
+now+=60000;timer();assert(!timer&&!report);
+button.onclick();assert(timer&&!callback);
+roomMeter.frame(now,20,900,660);
+events.pointermove({type:'pointermove',buttons:1});
+now+=20;roomMeter.frame(now,20,900,660);
+now+=4000;roomMeter.frame(now,0,900,660);
+now+=40;roomMeter.frame(now,40,900,660);
+roomMeter.walk({saved:true});now+=56000;timer();assert(!timer);
+button.onclick();assert(report.includes('33.3 FPS')&&report.includes('50.00%')&&report.includes('40.00 ms'));
+assert(report.includes('输入至绘制 P95  20.00 ms')&&report.includes('位置保存 1')&&!report.includes('像素人物'));
+report=null;roomMeter.cancel();button.onclick();roomMeter.pause();assert(!timer&&!callback&&!report);
+const q=motionQuality();
+const sample=(n,ms)=>{while(n--)q.sample(ms);return q.sample(0)};
+assert.equal(q.sample(120),1);assert.equal(sample(59,16.7),1);
+assert.equal(sample(60,38),.85);assert.equal(sample(120,39),.7);
+assert.equal(sample(239,16),.7);assert.equal(q.sample(16),.85);
+q.reset();assert.equal(q.sample(0),1);
 """
     subprocess.run(['node'],input=playback.encode(),check=True)
     js = 'global.window={};const layout='+json.dumps(layout)+';'+SCENE_JS+r"""
@@ -3272,33 +3322,40 @@ def check_room_feedback():
             saved = handle(write)
             assert saved['ok'] and not handle(write)['ok'] and handle(art)['tiles']==[rgba]*8
             assert not handle(dict(art,pose='sit'))['tiles']
-            from pages.room_outfit_art import art_index, match_art
-            index = art_index(root)
-            assert index[key, 'stand'][0] == 'user' and index[key, 'stand'][1]
+            from pages.room_outfit_art import match_art, builtin_keys
+            from copy import deepcopy
+            from comm.comm_wardrobe import formal_preset
+            # 必须同人、同姿势、同一组可见层；不允许用共用打底或高重合率替代。
+            assert match_art('user', key, root, 'stand') == dict(key=key, pose='stand', revision=saved['revision'])
+            assert match_art('user', key, root, 'sit') is None
+            assert match_art('Gemina.txt', key, root, 'stand') is None
             assert handle(dict(art,matched=key))['tiles'] == [rgba]*8
             assert not handle(dict(art,matched=keys[1]))['ok']
-            # 2/3 优于 3/5；多穿与重复 ID 不扣分，不跨人或跨姿势取图。
-            catalog = {('A','stand'): ('user', set('abcde'), '一'),
-                       ('B','stand'): ('user', set('abd'), '二'),
-                       ('C','stand'): ('Gemina.txt', set('abc'), '三'),
-                       ('D','sit'): ('user', set('abc'), '四')}
-            def pick(ids, pose='stand', current='other'):
-                return match_art('user', {'body':[dict(id=i) for i in ids]}, current, [], catalog, pose)
-            best = pick('abcaxx')
-            assert best['key']=='B' and (best['hits'],best['total'])==(2,3) and best['borrowed']
-            assert pick('abc','sit')['key']=='D' and not pick('xyz') and not pick('')
-            assert pick('abdx')['borrowed'] and not pick('abd',current='B')['borrowed']
-            catalog['E','stand'] = ('user',set('acx'),'五')
-            assert pick('abc')['key']==pick('cba')['key']=='E'
-            # 旧素材无件数记录时，使用同角色的配装表定位；没有图的预设不参与。
-            outfit = outfits[2]['outfit']
-            partial = {part: [i for i in row if i['id']!='user_nav_glasses'] for part,row in outfit.items()}
-            old = {(keys[2],'stand'):(None,frozenset(),'')}
-            borrowed = match_art('user', partial, outfit_key('user',partial), outfits, old, 'stand')
-            assert borrowed['name']=='地面信标' and borrowed['layers'] is None and borrowed['borrowed']
-            assert (borrowed['hits'],borrowed['total'])==(12,13)
+            assert set(keys) == builtin_keys('user')
+            for actor in ('Claudia.txt', 'Charlotte.txt', 'Gemina.txt'):
+                daily, fantasy = preset_outfits(actor)
+                assert builtin_keys(actor) == {outfit_key(actor, daily['outfit'])}
+                for suit in (fantasy, formal_preset(actor)):
+                    candidate = outfit_key(actor, suit['outfit'])
+                    assert candidate not in builtin_keys(actor) and match_art(actor, candidate, root, 'stand') is None
+            # 保留旧版无 owner、无 items 的确切图集；摘眼镜、换鞋或敞开外套立即分件。
+            atlas = Path(root)/'room_visuals'/'outfits'/(keys[2]+'-stand.atlas')
+            old = dict(format=1, key=keys[2], pose='stand', revision='old', tiles=[rgba]*8)
+            atlas.write_text(json.dumps(old))
+            assert match_art('user', keys[2], root, 'stand')['revision']=='old'
+            for change in ('remove','swap','open','add','dye'):
+                suit = deepcopy(outfits[2 if change not in ('add','open') else 1]['outfit'])
+                if change=='remove': suit['face']=[]
+                if change=='swap': suit['feet'][-1]=outfits[0]['outfit']['feet'][-1]
+                if change=='open': suit['body'][-1]['closure']='open'
+                if change=='add': suit['face']=outfits[2]['outfit']['face']
+                if change=='dye': suit['feet'][-1]['visual_spec']=dict(slot='shoe_style',color='#654321')
+                changed=outfit_key('user',suit)
+                assert changed not in builtin_keys('user') and match_art('user',changed,root,'stand') is None
+            atlas.write_text('[]')
+            assert match_art('user',keys[2],root,'stand') is None
             assert handle(dict(art,op='reset',confirmed=True,revision=saved['revision']))['ok']
-            assert (key,'stand') not in art_index(root)
+            assert match_art('user',key,root,'stand') is None
             assert handle(art)['tiles'] is None and not handle(write)['ok']
             load = dict(type='pixel_atlas', op='load', room_id=rid, model='claudia')
             def cache(**params):

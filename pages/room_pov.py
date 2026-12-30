@@ -69,7 +69,28 @@ window.RoomPov = (() => {
     return hit&&{part:hit,depth};
   }
 
-  function create(stage,onFailure,onDrag){
+  // 只在连续移动或环顾期间评估压力，偶发卡顿不改变清晰度。
+  function motionQuality(){
+    let level=0,frames=0,late=0,stable=0,span=0;
+    function reset(){level=frames=late=stable=span=0;}
+    function sample(dt){
+      if(dt>0){
+        frames++;span+=dt;
+        if(dt>33.3)late++;
+        if(frames===60){
+          if(late>3&&span>1120){level=Math.min(2,level+1);stable=0;}
+          else if(late<=1&&span<1060){
+            if(++stable>=4){level=Math.max(0,level-1);stable=0;}
+          }else stable=0;
+          frames=late=span=0;
+        }
+      }
+      return [1,.85,.7][level];
+    }
+    return {sample,reset};
+  }
+
+  function create(stage,onFailure,onDrag,onFrame){
     const canvas = document.createElement('canvas');
     canvas.style.cssText='position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;user-select:none;cursor:grab';
     const gl = canvas.getContext('webgl',{alpha:false,depth:true,antialias:true});
@@ -81,6 +102,22 @@ window.RoomPov = (() => {
     const listen=(node,type,fn)=>node.addEventListener(type,fn,{signal:events.signal});
     let observer, camera, batches=[], yaw=0, pitch=0, drag=null, swallow=false, raf=0, disposed=false;
     let drawnWidth=0,drawnHeight=0,transition=null;
+    const quality=motionQuality();
+    let moving=false,lastMotion=null,idleTimer=0,reduced=false;
+    let bound=null,projectionDirty=true;
+    // 一段活动只用一个静止检测器。结束后至多补一张清晰帧，不维持空转绘制。
+    function rest(){
+      idleTimer=0;
+      if(lastMotion===null)return;
+      const wait=200-(performance.now()-lastMotion);
+      if(wait>0||moving){idleTimer=setTimeout(rest,Math.max(16,wait));return;}
+      resetMotion();
+      if(reduced)schedule();
+    }
+    function resetMotion(){
+      if(idleTimer)clearTimeout(idleTimer);
+      idleTimer=0;moving=false;lastMotion=null;quality.reset();
+    }
 
     function init(){
       for(const [type,source] of [[gl.VERTEX_SHADER,vertex],[gl.FRAGMENT_SHADER,fragment]]){
@@ -188,19 +225,34 @@ window.RoomPov = (() => {
         const w=stage.clientWidth,h=stage.clientHeight;
         if(!w||!h)return;
         interpolate(now);
-        drawnWidth=w;drawnHeight=h;
-        const scale=Math.min(window.devicePixelRatio||1,2,Math.sqrt(2073600/(w*h)));
-        const width=Math.max(1,Math.round(w*scale)),height=Math.max(1,Math.round(h*scale));
-        if(canvas.width!==width||canvas.height!==height){canvas.width=width;canvas.height=height;}
-        gl.viewport(0,0,width,height);
+        const active=moving;
+        moving=false;
+        const stamp=performance.now();
+        const dt=active&&lastMotion!==null?stamp-lastMotion:0;
+        const resized=w!==drawnWidth||h!==drawnHeight;
+        if(resized)quality.reset();
+        if(active){
+          lastMotion=stamp;
+          if(!idleTimer)idleTimer=setTimeout(rest,210);
+        }
+        const native=Math.min(window.devicePixelRatio||1,2,Math.sqrt(2073600/(w*h)));
+        // 保留原始画幅和拾取坐标，低于约 40 万像素的窗口不再降采样。
+        const factor=lastMotion===null?1:Math.min(1,Math.max(quality.sample(dt),Math.sqrt(400000/(w*h))/native));
+        reduced=factor<1;
+        const width=Math.max(1,Math.round(w*native*factor)),height=Math.max(1,Math.round(h*native*factor));
+        if(projectionDirty||resized||canvas.width!==width||canvas.height!==height){
+          if(canvas.width!==width)canvas.width=width;
+          if(canvas.height!==height)canvas.height=height;
+          gl.viewport(0,0,width,height);
+          gl.uniform2f(loc.zoom,camera.focal*h/w,camera.focal);
+          projectionDirty=false;drawnWidth=w;drawnHeight=h;
+        }
         gl.uniform3fv(loc.eye,camera.eye);
         gl.uniform2f(loc.forward,Math.cos(yaw),Math.sin(yaw));
         gl.uniform2f(loc.tilt,Math.cos(pitch),Math.sin(pitch));
-        gl.uniform2f(loc.zoom,camera.focal*h/w,camera.focal);
         gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
-        let current;
         for(const {layer,start,count,tex,glass} of batches){
-          if(layer!==current){bind(layer);current=layer;}
+          if(layer!==bound){bind(layer);bound=layer;}
           gl.bindTexture(gl.TEXTURE_2D,tex);
           if(glass){
             gl.colorMask(false,false,false,false);
@@ -211,8 +263,10 @@ window.RoomPov = (() => {
           gl.drawArrays(gl.TRIANGLES,start,count);
           if(glass){gl.disable(gl.BLEND);gl.depthFunc(gl.LESS);}
         }
+        if(active)onFrame?.(stamp,dt,width,height);
       }catch(error){fail(error);}
     }
+    function motion(){moving=true;schedule();}
     function schedule(){
       if(!raf&&camera&&!disposed&&!document.hidden)raf=requestAnimationFrame(draw);
     }
@@ -240,6 +294,7 @@ window.RoomPov = (() => {
       batches=[...fixed.batches,...objects.batches].sort((a,b)=>a.glass-b.glass);
       if(gl.getError()!==gl.NO_ERROR)throw Error('三维简模上传失败');
       gl.uniform1f(loc.nearPlane,near);
+      projectionDirty=true;
       const first=!camera;
       camera??={eye:[]};
       Object.assign(camera,{parts:fixed.parts.concat(objects.parts),geometry:scene.stamps?.geometry,
@@ -248,7 +303,7 @@ window.RoomPov = (() => {
       schedule();
     }
     function direction(){return [Math.cos(yaw),Math.sin(yaw)];}
-    function place(xy,z,forward,down,preserveLook){
+    function place(xy,z,forward,down,preserveLook,walking=false){
       const goal=[xy[0]*camera.room,xy[1]*camera.room,z];
       const home=Math.atan2(forward[1],forward[0]),tilt=down*radians;
       const moved=goal.some((v,i)=>camera.goal?.[i]!==v);
@@ -260,7 +315,7 @@ window.RoomPov = (() => {
         const arc=Math.atan2(Math.sin(home-yaw),Math.cos(home-yaw));
         transition={start:performance.now(),eye:camera.eye,yaw,pitch,arc,turn:!drag};
       }else if(!transition)camera.eye=goal;
-      if(moved||transition)schedule();
+      if(moved||transition){if(walking)motion();else schedule();}
     }
     function setCamera({eye,forward,pitch:down},preserveLook=true){
       if(!camera||disposed)return;
@@ -272,7 +327,7 @@ window.RoomPov = (() => {
       // 行走只换站立眼点与回正方向。侧移、倒退、转弯均不接管当前视线。
       if(!camera||disposed)return;
       if(transition)transition.turn=false;
-      place(xy,camera.goal[2],facing,6,true);
+      place(xy,camera.goal[2],facing,6,true,true);
     }
     function pick(clientX,clientY){
       if(!camera||disposed||!drawnWidth||!drawnHeight)return null;
@@ -307,7 +362,7 @@ window.RoomPov = (() => {
     }
     function dispose(){
       if(disposed)return;
-      disposed=true;events.abort();observer?.disconnect();endDrag();
+      disposed=true;events.abort();observer?.disconnect();endDrag();resetMotion();
       cancelAnimationFrame(raf);canvas.remove();
       for(const tex of textures.values())gl.deleteTexture(tex);
       for(const layer of [fixed,objects]){gl.deleteBuffer(layer.mesh);gl.deleteBuffer(layer.rgb);}
@@ -340,7 +395,7 @@ window.RoomPov = (() => {
         swallow=true;
         yaw=(drag.yaw+dx*drag.step)%(2*Math.PI);
         pitch=Math.max(-85*radians,Math.min(85*radians,drag.pitch+dy*drag.step));
-        schedule();
+        motion();
       });
       // 避免快速甩动启动浏览器的惯性滚动手势，吞掉紧随其后的独立轻点。
       listen(canvas,'touchmove',e=>{if(swallow&&e.cancelable)e.preventDefault();});
@@ -348,11 +403,13 @@ window.RoomPov = (() => {
       listen(canvas,'click',e=>{if(swallow){e.preventDefault();e.stopPropagation();swallow=false;}});
       listen(window,'blur',()=>endDrag());
       listen(document,'visibilitychange',()=>{
-        if(document.hidden){endDrag();cancelAnimationFrame(raf);raf=0;}else schedule();
+        if(document.hidden){endDrag();resetMotion();cancelAnimationFrame(raf);raf=0;}else schedule();
       });
       listen(window,'resize',schedule);
       observer=new ResizeObserver(()=>{
-        if(stage.clientWidth!==drawnWidth||stage.clientHeight!==drawnHeight)schedule();
+        if(!stage.clientWidth||!stage.clientHeight){
+          endDrag();resetMotion();cancelAnimationFrame(raf);raf=0;drawnWidth=drawnHeight=0;
+        }else if(stage.clientWidth!==drawnWidth||stage.clientHeight!==drawnHeight)schedule();
       });
       observer.observe(stage);
       stage.appendChild(canvas);

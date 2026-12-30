@@ -5,7 +5,6 @@ import copy
 import hashlib
 import json
 import os
-import queue
 import random
 import sys
 import threading
@@ -45,7 +44,7 @@ from i18n import tr
 from .room_web import RoomWebServer
 from .room_closet import SHEET_LIMIT
 from .room_preview import capture_room_preview
-from .webview2_host import WebHostBase
+from .webview2_host import WebHostBase, call_on_ui
 
 
 def _scene_objects(store, rid, world):
@@ -162,8 +161,6 @@ class RoomPage(WebHostBase):
         self._room_ids: list[str] = []
 
         self._web_server: RoomWebServer | None = None
-        self._ui_queue: queue.SimpleQueue = queue.SimpleQueue()
-        self._ui_poll_job = None
 
         self._sync_persona_rooms()
         self._build_webview()
@@ -229,7 +226,6 @@ class RoomPage(WebHostBase):
             avatar_dir=os.path.join(self.data_dir, "avatars"),
             ref_dir=os.path.join(self.data_dir, "room_refs"),
         )
-        self._schedule_ui_poll()
 
     def _avatar_filename_for(self, actor_id: str, actor_name: str = "") -> str:
         """解析角色在 avatars/ 下的小头像文件名（与设置页完全一致）。"""
@@ -309,7 +305,7 @@ class RoomPage(WebHostBase):
         if hasattr(self,'_plans'):
             for actor in list(self._plans.tasks):
                 self._plans.cancel(actor)
-        for attr in ("_auto_job", "_ui_poll_job", "_plan_job"):
+        for attr in ("_auto_job", "_plan_job"):
             job = getattr(self, attr, None)
             if job:
                 try:
@@ -323,46 +319,9 @@ class RoomPage(WebHostBase):
             except Exception:
                 pass
 
-    def _schedule_ui_poll(self):
-        if self._destroyed:
-            return
-        self._drain_ui_queue()
-        try:
-            delay = 50 if getattr(self, "_visible", False) else 300
-            self._ui_poll_job = self.after(delay, self._schedule_ui_poll)
-        except Exception:
-            self._ui_poll_job = None
-
-    def _drain_ui_queue(self):
-        while not self._destroyed:
-            try:
-                fn, done, box = self._ui_queue.get_nowait()
-            except queue.Empty:
-                break
-            try:
-                box["val"] = fn()
-            except Exception as exc:
-                box["err"] = exc
-            finally:
-                done.set()
-
     def _call_on_ui(self, fn):
-        if self._destroyed:
-            return {"ok": False, "error": "closed"}
-        if threading.current_thread() is threading.main_thread():
-            return fn()
-        done = threading.Event()
-        box: dict = {}
-        self._ui_queue.put((fn, done, box))
-        try:
-            self.after(0, self._drain_ui_queue)
-        except Exception:
-            pass
-        if not done.wait(timeout=5.0):
-            return {"ok": False, "error": "timeout"}
-        if "err" in box:
-            raise box["err"]
-        return box.get("val")
+        # 复用宿主消息队列立即投递；空闲时不轮询，已超时的排队操作不能事后补走。
+        return call_on_ui(self, self, fn, post=self.after_idle)
 
     def _diagram_key(self, room, layout_sig, light_key):
         """立牌截图必须对应请求时的布局、灯光、桌面和人物落点。"""
@@ -438,8 +397,7 @@ class RoomPage(WebHostBase):
 
         from comm.room_world import snapshot
         from comm.room_appearance import appearance
-        from .room_outfit_art import outfit_key, art_index, match_art
-        art = art_index(self.data_dir)
+        from .room_outfit_art import outfit_key, builtin_keys, match_art
         view = getattr(self, "_snapshot_view", None)
         activities = {aid: self.store.activity_label(aid, schedule_kind=sched.get(aid, ""))
                       for aid in occ_ids if aid != "user"}
@@ -506,9 +464,9 @@ class RoomPage(WebHostBase):
             if actor['appearance']:
                 look = actor['appearance']
                 look['artKey'] = outfit_key(aid, outfit)
-                entries = (room.get('wardrobe') or {}).get('outfits', {}).get(aid, [])
+                look['builtin'] = look['artKey'] in builtin_keys(aid)
                 pose = 'keys' if (actor.get('work') or {}).get('kind') == 'piano' else actor['posture']
-                look['match'] = match_art(aid, outfit, look['artKey'], entries, art, pose)
+                look['match'] = match_art(aid, look['artKey'], self.data_dir, pose)
             if act_tag in ('抬头倾听','交谈中') and 'user' in world['actors']:
                 target = world['actors']['user']
                 if actor['posture']=='stand':

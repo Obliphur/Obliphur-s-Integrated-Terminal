@@ -760,8 +760,6 @@ _ROOM_HTML = r"""<!DOCTYPE html>
   .hand-pill.held:hover { border-color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, transparent); }
   .hand-pill.bound { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 55%, transparent); }
   .dim-tip { font-size: 11.5px; color: var(--text-dim); opacity: 0.78; }
-  .outfit-match { padding: 8px 10px; border-left: 3px solid var(--accent); background: var(--bg-card);
-    font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
 
   .pending-list {
     display: flex; flex-direction: column; gap: 4px; max-height: 84px; overflow-y: auto;
@@ -1267,11 +1265,13 @@ let viewMode = (function () {
 })();
 function syncViewModeBtn() {
   document.getElementById("btnViewMode").value = viewMode;
-  for (const id of ["btnRotate", "btnCamera", "btnPixel", "btnRoomPerf", "btnGenStandee"]) {
+  document.getElementById("btnRoomPerf").hidden = viewMode === "plan";
+  for (const id of ["btnRotate", "btnCamera", "btnPixel", "btnGenStandee"]) {
     document.getElementById(id).hidden = viewMode === "pov";
   }
 }
 function rememberViewMode(mode) {
+  if(mode!==viewMode)roomMeter.cancel();
   viewMode = mode;
   try { localStorage.setItem("oitRoomViewMode", mode); } catch (_) {}
   syncViewModeBtn();
@@ -1405,7 +1405,7 @@ function applyState(st) {
   if (!st || !st.room) return;
   if(st.wardrobe?.revision<STATE?.wardrobe?.revision||st.walk_seq<acceptedWalk)return;
   const changed = STATE?.room && STATE.room.id !== st.room.id;
-  if(changed)closeMenu();
+  if(changed){closeMenu();roomMeter.cancel();}
   const relight = changed || STATE?.room?.phase !== st.room.phase || STATE?.room?.ambience !== st.room.ambience ||
     STATE?.colors?.name !== st.colors?.name || !STATE;
   const giftChanged = STATE?.gift_id !== st.gift_id;
@@ -1581,71 +1581,99 @@ const roomMeter=(()=>{
     status.textContent=text;
   }
   const percentile=a=>a.length?a.slice().sort((x,y)=>x-y)[Math.ceil(.95*a.length)-1].toFixed(2)+" ms":"无样本";
+  const sum=a=>a.reduce((x,y)=>x+y,0);
   function input(e){
-    if(run&&run.pending===null&&!e.repeat)run.pending=performance.now();
+    if(!run||e.repeat)return;
+    if(run.pov){
+      if(e.type==='pointermove' ? !(e.buttons&1) : e.type!=='keydown'||!(/^(?:Key[WASD]|Arrow(?:Up|Down|Left|Right))$/).test(e.code))return;
+    }else if(e.type==='pointermove')return;
+    run.pending??=performance.now();
   }
   function cancel(){
-    if(!run)return;
-    cancelAnimationFrame(run.id);
-    run=null;button.textContent="性能采样 · 60 秒";display("");
+    if(run?.pov)clearTimeout(run.id);
+    else if(run)cancelAnimationFrame(run.id);
+    run=null;report="";button.textContent="性能采样 · 60 秒";display("");
+  }
+  // 三维只记录已提交到 WebGL 的移动与环顾帧。静止后重新活动的第一帧不跨段计时。
+  function frame(t,dt,w,h){
+    const s=run;
+    if(!s?.pov)return;
+    if(s.frames++ && dt>0)s.times.push(dt);
+    if(s.pending!==null){
+      if(t>=s.pending&&(dt>0||t-s.pending<200))s.inputs.push(t-s.pending);
+      s.pending=null;
+    }
+    s.size=w+" × "+h;
+    s.last=t;
   }
   function tick(t){
     const s=run;
     if(!s)return;
-    if(document.hidden||STATE?.room?.id!==s.room||viewMode!=="iso"){finish("视图已切换");return;}
+    if(document.hidden||STATE?.room?.id!==s.room||viewMode!==s.mode){finish("已提前结束");return;}
     if(cameraQuarter!==s.q||pixelTrial!==s.trial||STATE.occupants.length!==s.people||
        devicePixelRatio!==s.dpr||stage.clientWidth!==s.w||stage.clientHeight!==s.h)s.changed=true;
-    if(s.pending!==null){s.inputs.push(performance.now()-s.pending);s.pending=null;}
-    if(s.begin===null)s.begin=t;
-    else s.times.push(t-s.prev);
+    if(!s.pov){
+      if(s.pending!==null){s.inputs.push(performance.now()-s.pending);s.pending=null;}
+      if(s.begin===null)s.begin=t;
+      else s.times.push(t-s.prev);
+    }
     s.prev=t;
-    const seconds=Math.ceil((60000-t+s.begin)/1000);
+    const remaining=60000-t+s.begin,seconds=Math.ceil(remaining/1000);
+    if(remaining<=0){finish("已完成");return;}
     if(seconds!==s.seconds){
       s.seconds=seconds;
       const recent=s.times.slice(-60);
-      const fps=recent.length?Math.round(1000*recent.length/recent.reduce((a,b)=>a+b,0)):0;
-      display("采样 "+Math.max(0,seconds)+"s"+(fps?" · "+fps+" FPS":""));
+      const fps=recent.length&&(!s.pov||t-s.last<200)?Math.round(1000*recent.length/sum(recent)):0;
+      display("采样 "+seconds+"s"+(fps?" · "+fps+" FPS":""));
     }
-    if(t-s.begin<60000){s.id=requestAnimationFrame(tick);return;}
-    finish("已完成");
+    // 三维倒计时不申请绘制帧，避免静止画布因采样本身持续运行。
+    s.id=s.pov?setTimeout(()=>tick(performance.now()),Math.min(1000,remaining)):requestAnimationFrame(tick);
   }
   function finish(reason){
     const s=run;
     if(!s)return;
-    const elapsed=s.prev-s.begin;
-    if(!s.times.length||elapsed<=0){cancel();showToast("采样时间过短");return;}
-    const c=RoomPixel.stats();
+    cancel();
+    const elapsed=sum(s.times);
+    if(elapsed<=0){showToast(s.pov?"未采集到连续走动或环顾":"采样时间过短");return;}
+    const c=s.pov?null:RoomPixel.stats();
+    const ratio=s.pov?100*s.times.filter(dt=>dt<=33.3).length/s.times.length:0;
+    const size=s.w+" × "+s.h+" · DPR "+s.dpr;
     report=[
       reason+(s.changed?" · 视图或人数有变化，以下为起始配置":""),
-      s.w+" × "+s.h+" · DPR "+s.dpr+" · "+s.people+" 人 · "+s.pixels+" 个像素人物",
-      (elapsed/1000).toFixed(1)+" 秒 · "+(1000*s.times.length/elapsed).toFixed(1)+" FPS",
+      s.pov?size+" · 末帧渲染 "+s.size:size+" · "+s.people+" 人 · "+s.pixels+" 个像素人物",
+      (s.pov?"活动 ":"")+(elapsed/1000).toFixed(1)+" 秒 · "+(1000*s.times.length/elapsed).toFixed(1)+" FPS",
       "帧间隔 P95  "+percentile(s.times),
-      "输入至帧回调 P95  "+percentile(s.inputs)+"（"+s.inputs.length+" 次）",
-      "帧缓存命中 "+(c.hits-s.cache.hits)+" · 未命中 "+(c.misses-s.cache.misses)+" · 当前 "+c.size,
+      (s.pov?"输入至绘制":"输入至帧回调")+" P95  "+percentile(s.inputs)+"（"+s.inputs.length+" 次）",
+      s.pov?"帧间隔 ≤ 33.3 ms  "+ratio.toFixed(2)+"%（"+s.times.length+" 个间隔）":
+        "帧缓存命中 "+(c.hits-s.cache.hits)+" · 未命中 "+(c.misses-s.cache.misses)+" · 当前 "+c.size,
       "移动请求 "+s.requests+" · 位置保存 "+s.saves
     ].join("\n");
-    cancel();button.textContent="查看采样结果";display("查看采样结果");showToast("性能采样"+reason);
+    button.textContent="查看采样结果";display("查看采样结果");showToast("性能采样"+reason);
   }
   function start(){
-    if(viewMode!=="iso"||!STATE||!window.RoomScene){showToast("请先进入等距剖面");return;}
+    const pov=viewMode==="pov";
+    if(!STATE||!window.RoomScene||viewMode==="plan")return;
+    if(pov&&!liveView.renderer()){showToast("三维视图尚未就绪");return;}
     closeRoomMenus();stage.focus({preventScroll:true});report="";
     display("采样 60s");
-    run={room:STATE.room.id,q:cameraQuarter,trial:pixelTrial,dpr:devicePixelRatio,w:stage.clientWidth,h:stage.clientHeight,
-      people:STATE.occupants.length,pixels:stage.querySelectorAll(".rs-pixel,.rs-supported").length,
-      inputs:[],times:[],cache:RoomPixel.stats(),requests:0,saves:0,pending:null,begin:null};
-    button.textContent="停止采样";run.id=requestAnimationFrame(tick);
-    showToast("开始采样，请在剖面内走动 60 秒");
+    run={room:STATE.room.id,mode:viewMode,pov,q:cameraQuarter,trial:pixelTrial,dpr:devicePixelRatio,w:stage.clientWidth,h:stage.clientHeight,
+      people:STATE.occupants.length,pixels:pov?0:stage.querySelectorAll(".rs-pixel,.rs-supported").length,
+      inputs:[],times:[],cache:pov?null:RoomPixel.stats(),requests:0,saves:0,pending:null,frames:0,begin:pov?performance.now():null};
+    button.textContent="停止采样";
+    if(pov)tick(run.begin);else run.id=requestAnimationFrame(tick);
+    showToast(pov?"开始采样，请走动或环顾 60 秒":"开始采样，请在剖面内走动 60 秒");
   }
-  for(const type of ["keydown","pointerdown","wheel"])stage.addEventListener(type,input,{passive:true});
-  document.addEventListener("visibilitychange",()=>{if(document.hidden)finish("已暂停并结算")});
+  for(const type of ["keydown","pointerdown","pointermove","wheel"])stage.addEventListener(type,input,{passive:true});
+  const pause=()=>finish("已暂停并结算");
+  document.addEventListener("visibilitychange",()=>{if(document.hidden)pause()});
   status.onclick=button.onclick=()=>{
     if(run){finish("已提前结束");if(!report)return;}
     if(!report){start();return;}
     const body=document.createElement("div");body.style.whiteSpace="pre-line";body.textContent=report;
-    openModal("剖面性能",body,[{label:"关闭",onClick:()=>{display("");closeModal();}},
+    openModal(viewMode==="pov"?"三维视图性能":"剖面性能",body,[{label:"关闭",onClick:()=>{cancel();closeModal();}},
       {label:"重新采样",onClick:()=>{closeModal();start()}}]);
   };
-  return {cancel,walk(result){if(run){run.requests++;if(result.saved)run.saves++;}}};
+  return {cancel,pause,frame,walk(result){if(run){run.requests++;if(result.saved)run.saves++;}}};
 })();
 
 function renderScene(st) {
@@ -2408,11 +2436,6 @@ function visitFurniture(f,after){
   closeMenu();closeModal();
   return roomControls.approach(f.label,()=>doAction({type:"move_position",label:f.label}),after,f.id);
 }
-function outfitNotice(node,actorId){
-  const pick=STATE?.world?.actors?.[actorId]?.appearance?.match;
-  node.className='outfit-match';node.hidden=!pick?.borrowed;
-  node.textContent=pick?.borrowed?`当前穿着借用「${pick.name}」模型 · 匹配 ${pick.hits}/${pick.total} 件（${+(100*pick.hits/pick.total).toFixed(1)}%）。外观可能与实际穿着不一致。`:'';
-}
 function openWardrobeModal(previousActor,previousPart="body",draft=new Map()) {
   if(!STATE?.wardrobe?.near){showToast("请先走到衣柜旁",true);return;}
   if (!STATE || !STATE.wardrobe || !(STATE.wardrobe.destinations || []).length) {
@@ -2424,7 +2447,6 @@ function openWardrobeModal(previousActor,previousPart="body",draft=new Map()) {
   let actorId = (data.actors || []).find(x => x.id === "user")?.id || (data.actors || [])[0]?.id || "user";
   if(data.actors.some(a=>a.id===previousActor))actorId=previousActor;
   let partId = previousPart;
-  const notice=document.createElement('div');
   let fitting;
   function showFitting(){
     fitting.replaceChildren();
@@ -2477,7 +2499,6 @@ function openWardrobeModal(previousActor,previousPart="body",draft=new Map()) {
   const renderItems = () => {
     itemBox.innerHTML = "";
     showFitting();
-    outfitNotice(notice,actorId);
     const actor = (STATE.wardrobe.actors || []).find(x => x.id === actorId);
     if (!actor) return;
     const worn = (actor.outfit || {})[partId] || [];
@@ -2558,7 +2579,7 @@ function openWardrobeModal(previousActor,previousPart="body",draft=new Map()) {
     actorSelect.addEventListener("change", () => { actorId = actorSelect.value; draft.clear();renderItems(); });
     const art=document.createElement('button');art.className='btn';art.textContent='生成当前穿着美术';
     art.onclick=()=>OutfitArt.open(actorId,null,()=>openWardrobeModal(actorId,partId,draft));
-    body.append(actorLabel, actorSelect,art,notice);
+    body.append(actorLabel, actorSelect,art);
 
     const transferLabel = document.createElement("div");
     transferLabel.className = "field-label";
@@ -2648,7 +2669,6 @@ function openOutfitModal(previousActor="user") {
   const actor = () => (((STATE && STATE.wardrobe && STATE.wardrobe.actors) || data.actors || []).find(x => x.id === actorId) || {});
   const render = () => {
     listBox.innerHTML = "";
-    const notice=document.createElement('div');outfitNotice(notice,actorId);listBox.appendChild(notice);
     const entries = actor().outfits || [];
     if (!entries.length) {
       const empty = document.createElement("div"); empty.className = "dim-tip";
@@ -4133,7 +4153,6 @@ window.addEventListener("pagehide", () => setExpanded(false));
 async function chooseViewMode(mode) {
   closeRoomMenus();
   await roomControls.settle();
-  if (mode !== "iso") roomMeter.cancel();
   rememberViewMode(mode);
   if (STATE) renderScene(STATE);
   document.getElementById("sceneStage").focus({preventScroll:true});
@@ -4636,7 +4655,7 @@ const liveView = (() => {
         if (active !== session || session.pending !== request) return;
       }
       if (!response.ok || !data.ok || !data.scene || data.room_id !== session.room) throw Error("房间状态不可用");
-      session.renderer ??= RoomPov.create(stage, error => fallback(session, error), roomControls.cancelClick);
+      session.renderer ??= RoomPov.create(stage, error => fallback(session, error), roomControls.cancelClick, roomMeter.frame);
       // 环境请求可能慢于走动和换姿。以当前回执与未提交步点为准，不倒退到发请求时的位置。
       session.renderer.update({...data.scene, ...session.camera}, true);
       session.stamps=data.scene.stamps;
@@ -4686,7 +4705,7 @@ const liveView = (() => {
   let suspended=false;
   function suspend(){
     if(!active)return;
-    roomControls.interrupt();closeMenu();
+    roomMeter.pause();roomControls.interrupt();closeMenu();
     if(active.pending){
       active.pending.abort();active.pending=null;active.key=null;
     }
@@ -4699,7 +4718,7 @@ const liveView = (() => {
     if(hidden)suspend();
     else if(active&&!document.hidden)refreshRoomTime();
   }).observe(stage);
-  window.addEventListener("pagehide", close);
+  window.addEventListener("pagehide", ()=>{roomMeter.pause();close();});
   window.addEventListener("pageshow", e => {
     if (e.persisted && STATE && viewMode === "pov") show(STATE);
   });

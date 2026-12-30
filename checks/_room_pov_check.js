@@ -2,6 +2,47 @@
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
 
+// 慢速输入模拟有压力的连续帧；只用真实画布和原有采样入口，不改业务状态。
+async function checkMotionScale(page) {
+  const canvas = page.locator('#sceneStage canvas');
+  await page.click('#btnRoomManage');
+  await page.click('#btnRoomPerf');
+  await page.click('#btnExpandView');
+  await page.waitForFunction(() => document.querySelector('#sceneStage canvas').width === innerWidth);
+  const {width, height} = await canvas.boundingBox();
+  const x = width / 2, y = height * .2;
+  const ground = () => page.evaluate(() => liveView.renderer().floorPoint(innerWidth / 2, innerHeight / 2));
+  const render = async dx => {
+    await page.mouse.move(x + dx, y + width * .28);
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(done)));
+  };
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await render(0);
+  const before = await ground();
+  assert(before, '没有找到眼前地面');
+  for (let i = 0; i < 64; i++) {
+    await page.waitForTimeout(38);
+    await render(i % 2 ? 0 : 12);
+  }
+  assert(await canvas.evaluate(c => c.width < c.clientWidth && c.height < c.clientHeight), '连续慢帧未降采样');
+  assert.deepEqual(await ground(), before, '分辨率变化不应改变拾取坐标');
+  await page.mouse.up();
+  await page.waitForFunction(() => document.querySelector('#sceneStage canvas').width === innerWidth);
+  assert.deepEqual(await ground(), before);
+  const draws = await page.evaluate(() => eyes.length);
+  await page.waitForTimeout(320);
+  assert.equal(await page.evaluate(() => eyes.length), draws, '静止时采样不应发起额外绘制');
+  await page.keyboard.press('Escape');
+  await page.click('#perfStatus');
+  const report = await page.innerText('#modalBody');
+  assert(report.includes('33.3 ms') && report.includes('移动请求 0') && !report.includes('像素人物'), report);
+  await page.locator('#modalFtr button', {hasText:'关闭'}).click();
+  assert(await page.locator('#perfStatus').isHidden());
+  await page.focus('#sceneStage');
+  await page.keyboard.press('Home');
+}
+
 async function run() {
   const url = new URL(process.argv[2]), shell = new URL(process.argv[3]);
   assert.equal(url.hostname, '127.0.0.1');
@@ -80,6 +121,8 @@ async function run() {
     const ready = () => page.waitForFunction(() => !!window.frame());
     const requests = () => actions.filter(t => t === 'live_pov').length;
     await svg('iso');
+    await checkMixedLayers(page);
+    assert(!actions.includes('outfit_art'));
     assert.equal(requests(), 0);
     await choose('pov');
     await ready();
@@ -89,6 +132,9 @@ async function run() {
       assert(await page.locator('#' + id).evaluate(b => b.hidden), id);
     }
 
+    await checkMotionScale(page);
+    await page.waitForFunction(f => window.frame() === f, initial);
+    assert.equal(requests(), 1, '采样和降分辨率不应重新请求简模');
     // 横向转头、俯仰与复位都只重绘本地画面，普通状态刷新不能抢回视线。
     const box = await page.locator('#sceneStage canvas').boundingBox();
     const drag = async (dx, dy) => {
@@ -282,11 +328,44 @@ async function run() {
       assert.equal(await room.locator('#btnViewMode').inputValue(), mode);
     }
     assert.deepEqual(errors, []);
-    console.log('小屋三维：环顾、按视线移动、地面寻路、碰撞、回执纠偏、迟到回包、图形回退、放大还原 OK');
+    console.log('小屋三维：慢帧降采样与恢复、环顾、按视线移动、地面寻路、碰撞、回执纠偏、迟到回包、图形回退、放大还原 OK');
   } finally {
     await browser.close();
   }
 }
+// 在真实剖面的副本上绘制，不改变衣柜、房间或生产画布的缓存。
+async function checkMixedLayers(page) {
+  const result = await page.evaluate(() => {
+    const user = STATE.world.actors.user, subject = STATE.occupants.find(x => x.id === 'user');
+    const look = user.appearance;
+    const host = document.createElement('div');
+    const mixed = {...look, builtin:false, artKey:'mix', layers:look.layers.filter(k => k!=='forest_bag'),
+      match:{borrowed:true, layers:look.layers, key:'old'}};
+    function draw(appearance, quarter) {
+      const actor = {...subject, pixelDir:RoomPixel.direction(user.facing), pixelModel:'user',
+        pixelPose:{...user, appearance}};
+      RoomScene.render(host, {...STATE, occupants:[actor]}, {mode:'iso', quarter});
+      const node = host.querySelector('.rs-actor');
+      if (!node.querySelector('.rs-pixel') || node.poseState.look.layers.includes('forest_bag'))
+        throw Error('混搭误用棋子或借用旧衣层');
+      return node.querySelector('.rs-pixel').getAttribute('href');
+    }
+    const turns = [0,1,2,3].map(q => draw(mixed,q));
+    const dye = color => ({...mixed,match:null,missing:true,visuals:[{v:1,slot:'shoe_style',color}]});
+    const red = dye('#fa0317'), blue = dye('#0217fb');
+    const distinct = draw(red,0)!==draw(blue,0);
+    let frames=0;
+    for (const dir of RoomPixel.directions) for(let j=0;j<8;j++) {
+      const a=RoomPixel.frame(dir,'walk',j,'user',red), b=RoomPixel.frame(dir,'walk',j,'user',blue);
+      if(a.url===b.url || a.palms.left.join()!==b.palms.left.join()) throw Error('步态、主色或缓存错误');
+      frames++;
+    }
+    return {turns:new Set(turns).size,distinct,frames};
+  });
+  assert.deepEqual(result, {turns:4,distinct:true,frames:64});
+  console.log('ROOM MIXED LAYERS OK');
+}
+
 async function interactions(page, {actions, plans, walks, requests, direction, choose, svg, ready, near}) {
   const scenes = requests();
   const stage = page.locator('#sceneStage');
