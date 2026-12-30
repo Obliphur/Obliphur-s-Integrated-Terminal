@@ -215,8 +215,16 @@ def run():
             shell.register_page('room', '小屋', url=url)
             with patch('comm.comm_visuals.infer_room_light', return_value='day') as clock:
                 second = interaction_room(interaction, clock)
+                from pages.room_pixel import PIXEL_JS
+                from comm.comm_wardrobe import default_items, default_outfit
+                from comm.room_appearance import appearance
+                looks = []
+                for actor in ('user', 'Claudia.txt', 'Charlotte.txt', 'Gemina.txt'):
+                    items = {item['id']: item for item in default_items(actor)}
+                    looks.append(appearance(actor, default_outfit(actor, items)))
                 subprocess.run(['node', str(Path(__file__).with_suffix('.js')), url, shell.start(), second, closet._web_server.start()],
-                               cwd=ROOT, env=env, timeout=120, check=True)
+                               cwd=ROOT, env=env, timeout=120, check=True,
+                               input=json.dumps(dict(script=PIXEL_JS, looks=looks)).encode())
             assert shell.get_state()['nav_modes'] == {'room': 'wide'}
         finally:
             closet.destroy()

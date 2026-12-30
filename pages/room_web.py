@@ -1007,7 +1007,7 @@ html[data-theme-name^="serene"] .scene-mark {
 .closet-focus:empty, #modalBody .btn[hidden] { display:none; }
 .closet-focus:not(:empty) { padding:10px; border:1px solid var(--border); border-radius:12px; background:var(--bg-card); }
 .fit-view { display:flex; align-items:center; justify-content:center; gap:8px; flex-wrap:wrap; }
-.fit-view img { width: min(23%,110px); height:auto; image-rendering:pixelated; }
+.fit-view img { width: min(23%,110px); height:auto; image-rendering:auto; }
 .fit-view .fit-names { flex:1 1 112px; line-height:1.6; overflow-wrap:anywhere; }
 .closet-focus .closet-bar { margin-top:6px; }
 .closet-bar [hidden], .closet-grid[hidden] { display:none !important; }
@@ -1017,7 +1017,7 @@ html[data-theme-name^="serene"] .scene-mark {
 .hair-cuts { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:5px; margin:12px 0; }
 .modal:has(.hair-preview) .modal-ftr { display:none; }
 .hair-cuts .btn { display:flex; flex-direction:column; align-items:center; padding:4px 0 7px; gap:4px; height:auto; }
-.hair-cuts img { width:min(100%,78px); aspect-ratio:1.14; object-fit:cover; object-position:center top; image-rendering:pixelated; }
+.hair-cuts img { width:min(100%,78px); aspect-ratio:1.14; object-fit:cover; object-position:center top; image-rendering:auto; }
 @media(max-width:440px){ .hair-cuts .btn { font-size:12px; min-width:0; } }
 .hair-cuts [aria-pressed=true], .hair-colors [aria-pressed=true] { border-color:var(--accent); color:var(--accent);
   background:color-mix(in srgb,var(--accent) 9%,var(--bg-card)); }
@@ -3989,7 +3989,7 @@ document.getElementById("btnPixel").addEventListener("click",()=>{
       row.replaceChildren();
       for(const dir of RoomPixel.directions){
         const img=document.createElement("img");
-        img.style.cssText="width:100%;max-width:116px;justify-self:center;image-rendering:pixelated";
+        img.style.cssText="width:100%;max-width:116px;justify-self:center;image-rendering:auto";
         img.alt=dir;
         row.append(img);
         RoomPixel.play(img,dir,walking,who.value,[],{expression:face.value});
