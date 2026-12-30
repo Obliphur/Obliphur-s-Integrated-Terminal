@@ -31,6 +31,41 @@ def check_metrics():
     assert 'first_ms' not in blank
 
 
+def check_agy_usage():
+    # 模拟 CLI 终态事件与跨轮重建的会话字典；无外部模型调用。
+    import subprocess
+    from ai_assist import ai_cli
+    chat = dict(provider='agy', agent=False, memory='', history=[])
+    ctx = dict(profile=dict(kind='cli', protocol='cli', provider='antigravity', model='mock'),
+               authorized_cli='agy.exe', store={})
+    with patch.object(ai, 'check_profile'), patch.object(ai_cli, 'command_path', return_value='agy.exe'), \
+            patch.object(ai_cli, 'capabilities', return_value={}), patch.object(ai_cli, '_run_cli') as run, \
+            patch('ai_assist.usage_log.record_entry'):
+        for sid, i, o, expected in [('a', 16000, 600, (16000, 600)), ('a', 19000, 1150, (3000, 550)),
+                                     ('a', 30000, 1700, (11000, 550)), ('b', 40000, 2000, (40000, 2000)),
+                                     ('b', 100, 15, (100, 15)), ('b', 104, 17, (4, 2))]:
+            result = dict(conversation_id=sid, status='SUCCESS', response='ok', usage=dict(input_tokens=i, output_tokens=o))
+            run.return_value = subprocess.CompletedProcess([], 0, json.dumps(result), '')
+            telemetry.start(ctx)
+            answer, _, _ = engine.turn(chat, '检查', ROOT, ctx)
+            assert metering.measure(ctx, '', answer, {})[:2] == expected
+            assert ctx['usage_events'] == [ctx['usage']]
+            ctx['store'] = json.loads(json.dumps(ctx['store']))
+    # 缓存属于输入；多条事件或缺项不推断差分，更不能沿用更早的累计值。
+    old = dict(id='a', agy_totals=[1000, 200, 300])
+    current = dict(id='a')
+    raw = dict(input_tokens=1600, output_tokens=280, input_tokens_details=dict(cached_tokens=700))
+    events = [raw]
+    metering.reconcile_agy_usage(old, current, events)
+    assert metering.measure(dict(usage_events=events), '', '', {})[:3] == (600, 80, 400)
+    assert raw['input_tokens'] == 1600 and current['agy_totals'] == [1600, 280, 700]
+    for events in ([raw, raw], [dict(output_tokens=290)], []):
+        untouched = list(events)
+        dest = dict(current)
+        metering.reconcile_agy_usage(current, dest, events)
+        assert events == untouched and 'agy_totals' not in dest
+
+
 def check_context():
     old = dict(user='旧记录', answer='保留一次')
     history = [old] * 5000 + [dict(user='长' * 6000), dict(user='通知', pending=True),
@@ -67,5 +102,6 @@ def check_context():
 
 if __name__ == '__main__':
     check_metrics()
+    check_agy_usage()
     check_context()
     print('Orchestra telemetry OK')

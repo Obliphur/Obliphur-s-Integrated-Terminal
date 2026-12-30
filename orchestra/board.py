@@ -128,6 +128,17 @@ def validate(board):
         require(r["color"] in THEMES)
         require(isinstance(r["agent"], bool) and len(r["memory"]) <= 1000)
         require(all(type(r[k]) is int and abs(r[k]) <= 50000 for k in ("x", "y")))
+        visible = r.get('visible', True)
+        temporary = r.get('temporary', False)
+        lifecycle = 'active' if temporary else 'permanent'
+        require(type(visible) is bool and type(temporary) is bool and visible != temporary, '员工可见性与临时标记不一致')
+        require(r.get('lifecycle', lifecycle) == lifecycle, '员工生命周期无效')
+        parent_id = r.get('parent_id', r.get('parent_room', ''))
+        require(isinstance(parent_id, str) and r.get('parent_room', parent_id) == parent_id and
+                (not parent_id or parent_id in ids and parent_id != r['id']), '直属上级无效')
+        if not visible:
+            require(parent_id and parent_id != 'main' and r.get('deny_files') and not r.get('portal')
+                    and r.get('mode') == 'controlled' and not r.get('mcp_tools'), '临时员工权限无效')
     seen = set()
     for edge in edges:
         require(isinstance(edge, (list, tuple)) and len(edge) == 2 and all(isinstance(k, str) for k in edge), "连线格式无效")
@@ -189,6 +200,7 @@ def _update(folder, data, change_portals, advance_org=False):
     if advance_org or previous.get('org_version'):
         data['org_version'] = previous.get('org_version', 0) + int(advance_org)
     validate(data)
+    require(all(r.get('visible', True) for r in data['rooms']), '临时子代理仅属于当前任务，不能保存到画布')
     for node in data["rooms"]:
         node.pop("office", None)
     if not change_portals:

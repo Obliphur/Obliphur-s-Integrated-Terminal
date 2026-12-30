@@ -10,11 +10,14 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import tempstore
 from orchestra import board, communications, delegation, tasks, toolsets, workspace
+from orchestra.profiles import Catalog
 
 
 def fixture(store, message='分析库存周转风险并提出长短期优化策略'):
     graph = board.initial()
     graph['profiles'].append(dict(id='cli', name='离线测试', provider='codex', model='', instruction=''))
+    # 离线基准固定为中等窗口，不受系统默认窗口变化影响；下方分别比较 128k 和 8k。
+    graph['profile_limits'] = {'cli': {'context_window_tokens': 32768}}
     source, a = graph['rooms'][1:]
     source.update(profile='cli', delegate=True, name='主管', tool_plan='manage')
     a.update(profile='cli', name='甲组')
@@ -24,7 +27,7 @@ def fixture(store, message='分析库存周转风险并提出长短期优化策�
     graph['relations'] = [dict(source='one', target=k, actions=['delegate']) for k in ('two', 'worker')]
     board.validate(graph)
     tree = tasks.create(dict(source='main', target='one', message=message), graph, 0)
-    desk = SimpleNamespace(folder=store.db.parent, hub=SimpleNamespace(jobs={}))
+    desk = SimpleNamespace(folder=store.db.parent, catalog=Catalog(store.db.parent), hub=SimpleNamespace(jobs={}))
     job = SimpleNamespace(t=tree, desk=desk, db=store, graph=graph, rooms=board.effective_rooms(graph))
     grants = {'甲组': ['delegate'], '乙组': ['delegate']}
     n = tasks.current(tree)
@@ -103,13 +106,16 @@ def capabilities(store):
     with patch.dict(b, memory='专长库存周转，私密占位'):
         result = rows('分析库存周转')
         assert result[0]['id'] == 'worker' and '私密占位' not in str(result)
-    with patch.dict(b, profile='oit:long'), patch.object(job.desk, 'catalog', create=True) as catalog:
+    with patch.dict(b, profile='oit:long'), patch.object(job.desk, 'catalog') as catalog:
         catalog.resolve.return_value = dict(preset='codex', context_window_tokens=128000)
-        assert rows('研读完整资料')[0]['id'] == 'worker'
-        with patch.dict(job.graph, profile_limits={'oit:long': {'context_window_tokens': 8000}}):
-            assert rows('研读完整资料')[0]['id'] == 'two'
+        long, baseline = rows('研读完整资料')
+        assert long['id'] == 'worker' and '长上下文' in long['reasons'] and long['score'] > baseline['score']
+        with patch.dict(job.graph['profile_limits'], {'oit:long': {'context_window_tokens': 8000}}):
+            normal, short = rows('研读完整资料')
+            assert normal == baseline and normal['id'] == 'two' and normal['score'] > short['score']
+            assert short['id'] == 'worker' and '长上下文' not in short['reasons']
         catalog.resolve.side_effect = ValueError('配置失效')
-        assert len(rows('研读完整资料')) == 1
+        assert rows('研读完整资料') == [baseline]
 
 
 def history(store):

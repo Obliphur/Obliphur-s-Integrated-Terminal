@@ -13,6 +13,12 @@ def validate(graph):
     edges = {frozenset(e) for e in graph["edges"]}
     seen = set()
     managers = TopologicalSorter()
+    for room in graph.get('rooms', ()):
+        parent = room.get('parent_id') or room.get('parent_room')
+        if parent:
+            if room['id'] == 'main' or frozenset((room['id'], parent)) not in edges:
+                raise ValueError('直属上级必须直接连接到该员工')
+            managers.add(room['id'], parent)
     for row in rows:
         if not isinstance(row, dict) or row.keys() != {"source", "target", "actions"}:
             raise ValueError("连线权限格式无效")

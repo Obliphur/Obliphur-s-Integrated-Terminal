@@ -47,6 +47,7 @@ def finish(tree, ctx, started, message, raw, failed=False):
             layers_tokens={k: int(v or 0) for k, v in layers.items()},
             step_dedup_chars=step_dedup,
             step_trimmed_chars=step_trimmed,
+            condensed_reads=int(crep.get('condensed_reads') or 0),
             repeated_ops=int(crep.get('repeated_ops') or 0),
             folded_steps=int(crep.get('folded_steps') or 0),
             subtasks_inline=int(crep.get('subtasks_inline') or 0),

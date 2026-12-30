@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 import threading
 import time
-from . import artifacts, areas, board, bridge, memories, org_adjust, protocol, relations, metering, scheduler, tasks, verifier, workspace
+from . import approvals, artifacts, areas, board, bridge, memories, org_adjust, protocol, relations, metering, scheduler, tasks, verifier, workspace
 from .board import require
 from . import communications, files_flow, decisions, idle_context, work_progress, delegation, experience, acceptance, work_state, loop_guard, telemetry, devkit
 from . import tool_registry, tool_dispatch, tool_queue, tool_recovery, capabilities, team_flow, subtask_results, context_assembler
@@ -219,7 +219,8 @@ class Job:
         self.db = desk.tasks
         self.t = tree or tasks.create(req, graph, desk.catalog.stamp())
         self.id = self.t['id']
-        self.rooms = board.effective_rooms(graph, self.desk)
+        self.graph = org_adjust.with_temporary(graph, self.t)
+        self.rooms = board.effective_rooms(self.graph, self.desk)
         if not self.t.get('effect') and self.t.get('effect_node'):
             # Hub 核实已执行后会移除 pending；不能只靠提示词要求模型不重发。
             owner = self._node(self.t.pop('effect_node'))
@@ -367,7 +368,9 @@ class Job:
         require(not self.cancel.is_set(), '已取消')
         require((self.pause_started or time.monotonic()) < self.deadline, '任务超时')
         require(self.desk.catalog.stamp() == self.t['version'], '配置已变化，请核对后重新开始')
-        require(self.t['graph'] == board.load(self.desk.folder)['revision'], '画布已改变，请核对后重新开始')
+        # 同任务的并行增员须完成画布替换和本任务版本更新后再判断。
+        with self.tree_lock:
+            require(self.t['graph'] == board.load(self.desk.folder)['revision'], '画布已改变，请核对后重新开始')
         if self.desk.paused:
             with self.tree_lock:
                 if self.pause_started is None:
@@ -396,7 +399,8 @@ class Job:
             if kwargs.get('end'):
                 return
             status = '已暂停' if self.pause_started is not None else self.t['status']
-            self.state.update(status=status, receipts=communications.receipts(self.t), rev=self.t['rev'])
+            self.state.update(status=status, receipts=communications.receipts(self.t), rev=self.t['rev'],
+                              scoped_approvals=len(self.t.get('host_grants', ())))
             if not self.finished:
                 self._sync_room_states()
 
@@ -453,12 +457,27 @@ class Job:
                     self._begin_effect(title)
                 self.log('自动同意 · ' + title)
                 return True
-            if self.grant and self.grant.get('owner',owner['id']) == owner['id'] and self.grant.get('call',key) == key and self.grant['title'] == title and self.grant['detail'] == detail:
+            room = areas.effective(self.graph, self.rooms[owner['target']])
+            extra = approvals.scope(self.t, owner, room, call, title, detail) if not readonly else {}
+            scope = extra.get('scope')
+            if scope and scope in self.t.get('host_grants', ()):
+                self._begin_effect(title)
+                return True
+            grant = self.grant
+            if (grant and grant.get('owner',owner['id']) == owner['id'] and grant.get('call',key) == key
+                    and grant['title'] == title and grant['detail'] == detail and grant.get('scope') == scope):
                 self.grant = None
+                if scope and grant.get('task_scope') is True:
+                    grants = self.t.setdefault('host_grants', [])
+                    grants.append(scope)
+                    del grants[:-64]
                 if not readonly:
                     self._begin_effect(title)
                 return True
-        approval = dict(id=tasks.uid(), title=title, detail=detail, owner=owner['id'], call=key)
+            if call and call['tool'] == 'run_program' and critical:
+                extra['reason'] = capabilities.program_reason(call['args'])
+            extra['applicant'] = self._room_name(owner['target'])
+        approval = dict(id=tasks.uid(), title=title, detail=detail, owner=owner['id'], call=key, **extra)
         if self._in_branch():
             raise BranchWait('等待授权', approval=approval)
         with self.tree_lock:
@@ -985,7 +1004,7 @@ class Job:
                 for child in tree['nodes']:
                     request = (child.get('pending_wait') or {}).get('approval')
                     if (request and child['state'] == '等待授权' and
-                            (request.get('scope') or self._auto_approve())):
+                            (request.get('scope') and not request.get('scope_label') or self._auto_approve())):
                         child.pop('pending_wait', None)
                         child['state'] = '待处理'
                 self.save(start=True, timeline=[self.event(cur['target'], 'run_started', f"第 {tree['runs']} 次运行开始", tree['id'])])
@@ -1088,6 +1107,9 @@ class Job:
             if not str(output).startswith('用户已核实操作完成'):
                 work_state.receipt(n, tool, output, after_sha, ok=ok, write_epoch=epoch_for_receipt)
             n['steps'].append(entry)
+            if ok and n.get('failed_program') and tool['tool'] in ('read_file', 'read_result', 'search_code', 'file_diff'):
+                n['failed_program']['checked'] = True
+            approvals.observe_failure(self.t, n, tool, output, outcome)
             work_progress.record(n, tool['tool'], output)
             experience.observe(n, tool['tool'], output, ok=ok)
             # 写入后一律重验。并行分支及恢复后的自检也不能复用旧工作区的通过记录。
@@ -1644,6 +1666,126 @@ class Job:
                 rows.append({k: p.get(k, '') for k in ('id', 'name', 'provider', 'model')})
         return rows
 
+    def _connection_info(self, target, grants, tools):
+        """展示资料与委派权限分开；不将配置正文、地址、私有记忆送入协议。"""
+        if self.t['scheduled'] or not (grants or 'create_room' in tools or 'list_connections' in tools):
+            return dict(connections=[], actions=grants, available_profiles=[])
+        profiles = {p['id']: p for p in self._available_profiles()}
+        sender = self.rooms[target]
+        available = []
+        if 'create_room' in tools:
+            allowed = org_adjust.area_profiles(self.graph, sender)
+            available = [dict(p, model_note=org_adjust.model_note(self.graph, sender, ref))
+                         for ref, p in profiles.items() if ref in allowed]
+        active = {node['target'] for node in self.t['nodes'] if not node.get('finished_at') and
+                  node.get('state') not in ('已完成', '已改派', '已接收', '已接管', '已取消')}
+        for state in list(getattr(self.desk, 'states', {}).values()):
+            if not state.get('finished') and state.get('id') != self.id:
+                active.update(state.get('active_rooms', ()))
+                active.update(state.get('room_states', {}))
+        peers = []
+        for edge in self.graph['edges']:
+            if target not in edge:
+                continue
+            rid = edge[1] if edge[0] == target else edge[0]
+            if rid == 'main':
+                continue
+            peer = self.rooms[rid]
+            name, ref = peer['name'], peer['profile']
+            actions = grants.get(name, [])
+            direct = (peer.get('parent_id') or peer.get('parent_room')) == target
+            if not actions and not direct:
+                continue
+            p = profiles.get(ref, {})
+            note = org_adjust.model_note(self.graph, peer, ref) or org_adjust.model_note(self.graph, sender, ref)
+            peers.append(dict(id=rid, name=name, actions=actions, profile=ref, profile_name=p.get('name', ''),
+                              model=p.get('model') or p.get('name') or ref, model_note=note, busy=rid in active,
+                              accepting=bool(peer.get('accept', True) and not peer.get('paused') and (p or peer.get('portal'))),
+                              paused=bool(peer.get('paused')), temporary=bool(peer.get('temporary')),
+                              visible=peer.get('visible', True), direct=direct))
+        return dict(connections=peers, actions=grants, available_profiles=available)
+
+    def _archive_record(self, room, lifecycle):
+        self.t.setdefault('archived_rooms', []).append(dict(
+            id=room['id'], name=room['name'], parent_id=room.get('parent_id') or room.get('parent_room'),
+            profile=room['profile'], temporary=bool(room.get('temporary')), lifecycle=lifecycle))
+
+    def _check_archive(self, rid):
+        terminal = {'已完成', '已接收', '已改派', '已接管', '已取消'}
+        require(not any(n['target'] == rid and n['state'] not in terminal for n in self.t['nodes']),
+                '该员工仍有未结束的子任务')
+        with self.db.open() as db:
+            pending = db.execute("SELECT 1 FROM artifacts WHERE room=? AND delivered=0 AND status!='已交付' LIMIT 1",
+                                 (rid,)).fetchone()
+            require(not pending, '该员工仍有未交接成果')
+            for snap, in db.execute('SELECT snapshot FROM tasks WHERE finished=0 AND id!=?', (self.id,)):
+                require(not any(rid in (n['target'], n['source']) for n in json.loads(snap)['nodes']),
+                        '该员工仍在其他未结束任务中')
+        hub = getattr(self.desk, 'hub', None)
+        cid = getattr(self.desk, 'canvas_id', '')
+        require((cid, rid) not in getattr(hub, 'memory_running', ()), '该员工正在整理记忆')
+        require(not any(t.get('canvas') == cid and t.get('target') == rid for t in getattr(hub, 'timers', ())),
+                '该员工仍有定时任务')
+
+    def _change_staff(self, n, name, args):
+        """持有任务锁；组织变动仅由实际执行节点发起，不能委托参数指定上级。"""
+        target = n['target']
+        require(name in workspace.CREATE_ROOM_OP and not self.t['scheduled'] and
+                self.rooms[target].get('delegate') is True and self.rooms[target].get('mode', 'controlled') == 'controlled',
+                '当前员工无权管理直属下级')
+        self.check()
+        baseline = self.graph
+        if name == 'create_room':
+            rid = 'dyn_' + self._tool_fp('create_room', [self.id, target, args['name'].strip()])
+            require(not any(r['id'] == rid for r in self.t.get('archived_rooms', ())), '该员工已归档，请更换名称')
+            new_graph, rid = org_adjust.add_room_to_graph(
+                self.graph, args, creator_id=target, room_id=rid,
+                allowed_profiles={p['id'] for p in self._available_profiles()})
+            peer = next(r for r in new_graph['rooms'] if r['id'] == rid)
+            changed = new_graph is not self.graph
+            kind, verb = 'ai_room_created', '创建'
+        else:
+            key = args['target'].strip()
+            matches = [r for r in self.rooms.values() if key in (r['name'], r['id'])]
+            previous = [r for r in self.t.get('archived_rooms', ()) if r['parent_id'] == target and key in (r['name'], r['id'])]
+            if not matches and previous:
+                return previous[-1], []
+            require(len(matches) == 1 and not previous, '找不到唯一直属下级，请使用员工 ID')
+            peer = matches[0]
+            rid = peer['id']
+            new_graph, changed = org_adjust.remove_room_from_graph(self.graph, target, rid)
+            self._check_archive(rid)
+            kind, verb = 'ai_room_archived', '归档'
+        events = []
+        if changed:
+            public, private = org_adjust.split_temporary(new_graph)
+            if not peer.get('temporary'):
+                # 仅固定员工改变公共画布版本；任务续办仍按公共画布指纹核对。
+                self._begin_effect(verb + '直属员工 · ' + peer['name'])
+                try:
+                    require(self.graph is baseline, '组织已更新，请核对后重试')
+                    self.check()
+                    public = board.update(self.desk.folder, dict(public, _preserveAccess=True))
+                except ValueError:
+                    # 版本或授权校验失败，board.update 未替换文件，无需人工核实。
+                    self._clear_effect(n)
+                    raise
+                new_graph['revision'] = public['revision']
+                self.t.update(graph=public['revision'], scope=tasks.scope(public), org_snapshot=org_adjust.snapshot(public))
+            if name == 'archive_room':
+                self._archive_record(peer, 'archived')
+            if private['rooms']:
+                self.t['temporary_org'] = private
+            else:
+                self.t.pop('temporary_org', None)
+            self.graph = new_graph
+            self.rooms = board.effective_rooms(new_graph, self.desk)
+            events.append(self.event(target, kind, verb + '直属员工：' + peer['name'], rid))
+        if name == 'archive_room':
+            return self.t['archived_rooms'][-1], events
+        return {k: self.rooms[rid][k] for k in ('id', 'name', 'parent_id', 'profile', 'backup', 'context',
+                                               'retries', 'visible', 'temporary', 'lifecycle')}, events
+
     def _refresh_links(self, target, n, room):
         connected = {self.rooms[r]['name']: r for edge in self.graph['edges'] if target in edge for r in edge
                      if r not in ('main', target) and (self.rooms[r]['profile'] or self.rooms[r].get('portal')) and self.rooms[r].get('accept', True)}
@@ -1665,8 +1807,9 @@ class Job:
             tools.pop('schedule_task', None)
             tools.pop('list_schedules', None)
             tools.pop('cancel_schedule', None)
-        if self.t['scheduled']:
-            tools.pop('create_room', None)
+        if self.t['scheduled'] or room.get('mode', 'controlled') != 'controlled':
+            for op in workspace.CREATE_ROOM_OP:
+                tools.pop(op, None)
         for key, action in SHARE.items():
             if not any(action in v for v in grants.values()):
                 tools.pop(key, None)
@@ -1848,7 +1991,7 @@ class Job:
             return (json.dumps({k: art[k] for k in ('id', 'name', 'version', 'status', 'review_notes')}, ensure_ascii=False),
                     [self.event(target, 'artifact_reviewed', f"审核{art['status']}：{art['name']} v{art['version']}", art['id'])])
         if name == 'list_connections':
-            return grants, None
+            return self._connection_info(target, grants, {'list_connections'})['connections'], None
         if name == 'get_task_status':
             with self.tree_lock:
                 return list(self.t['events'][-30:]), None
@@ -1916,7 +2059,9 @@ class Job:
                     n['external_epoch']=n.get('external_epoch',0)+1
                     n.pop('loop_guard',None)
                     n.pop('loop_hint',None)
-                n['steps'].append('工作区观察（并发来源不确定，不作写入凭证）：'+json.dumps(report,ensure_ascii=False)[:1600])
+                summary = program_changes.task_summary(room, report, versions)
+                if summary:
+                    n['steps'].append(summary)
         return output,None
 
     def _timer_tool(self, name, args, current):
@@ -1994,8 +2139,7 @@ class Job:
                    tools=tools, store=chat.setdefault('store', {}),
                    info=dict(folders=areas.aliases(room), room=room['name'], sender=self._room_name(n['source']),
                              action=n['action'], task=self.t['task'] or self.id, criterion=self.t['criterion'],
-                             connections=list(grants), actions=grants,
-                             available_profiles=self._available_profiles() if 'create_room' in tools else []))
+                             **self._connection_info(target, grants, tools)))
         if n['profile'].startswith('oit:'):
             ctx['profile'] = self.desk.catalog.resolve(n['profile'])
         ctx['context_window_tokens']=idle_context.context_window(self.graph,n['profile'],self.desk.catalog)
@@ -2331,46 +2475,21 @@ class Job:
                 self.record(n, response, '已送达直属上级' if name == 'report_progress' else '已送达下属')
                 self.save()
                 continue
-            if name == 'create_room':
-                valid_ids = {p['id'] for p in self._available_profiles()}
-                req_args = dict(args, parent_room=target)
-                stable_rid = 'dyn_' + hashlib.sha256(f"{self.id}:{n['id']}:{str(args.get('name','')).strip()}".encode()).hexdigest()[:8]
-                try:
-                    next_g, rid = org_adjust.add_room_to_graph(self.graph, req_args, allowed_profiles=valid_ids, room_id=stable_rid)
-                except ValueError as exc:
-                    if any(k in str(exc) for k in RECOVERABLE_ERRORS):
+            if name in workspace.CREATE_ROOM_OP:
+                with self.tree_lock:
+                    try:
+                        result, events = self._change_staff(n, name, args)
+                    except ValueError as exc:
+                        if self.t.get('effect_node') == n['id']:
+                            raise
                         self._self_correct(n, str(exc))
                         continue
-                    with self.tree_lock:
-                        n.pop('pending', None)
-                    raise
-                new_r = board.effective_rooms(next_g, self.desk)[rid]
-                detail = (
-                    f"员工名称：{new_r['name']}（ID：{rid}）\n"
-                    f"接入上级：{room['name']}\n"
-                    f"主配置：{new_r['profile'] or '未绑定'}　备用：{new_r['backup'] or '无'}\n"
-                    f"上下文：{new_r['context']}　策略：{new_r['policy']}　超时：{new_r['timeout']}s\n"
-                    f"重试：{new_r['retries']} 次　间歇重置：{'开启' if new_r['cooldown_reset'] else '关闭'}（{new_r['cooldown_minutes']} 分钟 / {new_r['cooldown_cycles']} 轮）\n"
-                    f"自动压缩：{'开启' if new_r['auto_compact'] else '关闭'}（阈值 {new_r['compact_percent']}%）\n"
-                    f"文件权限：L0（禁用文件访问，零提权）\n"
-                    f"职责：{new_r['memory']}"
-                )
-                self.approve('允许 AI 创建新员工 · ' + new_r['name'] + '？', detail)
-                updated = board.update(self.desk.folder, dict(next_g, _preserveAccess=True))
-                with self.tree_lock:
-                    self.graph = updated
-                    self.rooms = board.effective_rooms(updated, self.desk)
-                    self.t['graph'] = updated['revision']
-                    self.t['scope'] = tasks.scope(updated)
-                    self.t['org_snapshot'] = org_adjust.snapshot(updated)
+                    self.record(n, response, json.dumps(result, ensure_ascii=False))
+                    n.pop('self_correct', None)
+                    self.save(timeline=events)
                     connected, grants, tools = self._refresh_links(target, n, room)
                     ctx['tools'] = tools
-                    ctx['info'].update(connections=list(grants), actions=grants)
-                output = json.dumps(dict(id=rid, name=new_r['name'], profile=new_r['profile'],
-                                         context=new_r['context'], retries=new_r['retries']), ensure_ascii=False)
-                self.record(n, response, output)
-                n.pop('self_correct', None)
-                self.save(timeline=[self.event(target, 'ai_room_created', f"AI 创建新员工：{new_r['name']}", rid)])
+                    ctx['info'].update(self._connection_info(target, grants, tools))
                 continue
             if name in ('request_approval', 'request_access', 'ask_user', 'escalate', 'submit_result', 'submit_final_result', 'notify_user'):
                 try:
@@ -2390,7 +2509,7 @@ class Job:
                         continue
                 with self.tree_lock:
                     n.pop('pending', None)
-                if name in ('request_approval', 'request_access') and self._auto_approve():
+                if name == 'request_approval' and self._auto_approve() and not decisions.manager(self, n):
                     self.record(n, response, '已自动同意。仅在现有权限内执行，不改变工作区和工具权限。')
                     self.log(room['name'] + ' · 自动同意 · ' + name)
                     self.save()
@@ -2608,6 +2727,12 @@ class Job:
                     tl.append(self.event(target, 'delegated', f"{action} → {matched}：{msg[:80]}", child['id']))
                     self.save(timeline=tl)
                 return None, ''
+            with self.tree_lock:
+                if approvals.needs_correction(self.t, n, response):
+                    self._self_correct(n, '上次程序失败，未重复运行。请先读取报错位置或完整回执、修正后复测，无法处理时回报主管。')
+                    continue
+                if approvals.review(self, n, response):
+                    return None, ''
             try:
                 output, tl = self._run_tool_single(name, args, n, room, target, grants)
             except workspace.ProgramNotStarted as exc:

@@ -226,6 +226,27 @@ button[data-pending]{opacity:.65;cursor:progress}
 #swatches{display:flex;gap:14px;margin:16px 0}#swatches button{border-radius:50%;width:29px;height:29px;color:white;padding:0}
 #folderList{max-height:26vh;overflow:auto;overflow-wrap:anywhere}
 #folderPath{margin:0}#folderAdd{white-space:nowrap}
+#areaEditor{width:min(480px,95vw)}
+#areaModelsBox{margin:12px 0;padding:8px 10px;border:1px solid var(--theme-line);border-radius:10px;background:color-mix(in srgb,var(--theme-soft) 28%,white)}
+#areaModelsBox>summary{display:flex;align-items:center;justify-content:space-between;gap:8px;list-style:none}
+#areaModelsBox>summary::-webkit-details-marker{display:none}
+#areaModelsBox>summary>span:before{content:'▸';display:inline-block;width:1.2em;color:var(--theme-main)}
+#areaModelsBox[open]>summary>span:before{content:'▾'}
+#areaModelsBox .secBadge{color:var(--theme-muted);font-weight:400;font-size:12px;text-align:right;overflow-wrap:anywhere}
+#areaModelsBox .secBadge.warn{color:#925609;font-weight:600}
+.areaModelMode{display:flex;flex-wrap:wrap;gap:8px 14px;margin:10px 0 6px}
+.areaModelMode label{display:inline-flex;align-items:center;gap:6px;margin:0;cursor:pointer}
+.areaModelMode input[type=radio]{width:auto;margin:0}
+#areaModelList{max-height:30vh;overflow:auto;margin-top:8px;display:flex;flex-direction:column;gap:8px}
+.areaModelGroup{font-size:12px;font-weight:600;color:var(--theme-muted);margin-top:4px}
+.areaModelRow{padding:8px 10px;border:1px solid var(--theme-line);border-radius:8px;background:#fff}
+.areaModelRow.missing{border-color:#e2b1a6;background:#fff8f6}
+.areaModelHead{display:flex;align-items:center;gap:6px;margin:0;cursor:pointer}
+.areaModelHead input[type=checkbox]{flex:none}
+.areaModelName{font-weight:600;overflow-wrap:anywhere}
+.areaModelMeta{font-size:12px;color:var(--theme-muted);overflow-wrap:anywhere}
+.areaModelRow .tag{margin-left:auto;flex:none}
+.areaModelNote{margin:6px 0 0;padding:6px 8px;font-size:13px}
 #areaMembers{margin:16px 0;overflow-wrap:anywhere;color:var(--theme-muted)}
 .folderItem{border-left:4px solid var(--theme-wire);padding:8px 10px;margin:9px 0;background:color-mix(in srgb,var(--theme-soft) 35%,white);border-radius:4px;overflow-wrap:anywhere;white-space:pre-wrap}
 #roomMounts{margin-bottom:14px}

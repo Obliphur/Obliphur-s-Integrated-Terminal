@@ -141,6 +141,16 @@ def resolve(job,node):
                 node.pop('live_op',None)
                 node['supervisor']=parent['target']
                 question=req['question']
+                if req.get('host_review'):
+                    # 转交的是待核对的原始操作，不另弹业务确认。任何肯定意见都不是宿主授权。
+                    if action in ('deny', 'revise'):
+                        from . import tool_dispatch
+                        tool_dispatch.abandon(node, '拟执行的命令未运行，主管要求：' + line)
+                        node.pop('host_reviewed', None)
+                    else:
+                        node['host_reviewed'] = req['host_review']
+                    job.save(timeline=[event])
+                    return None
                 if action in ('user','escalate'):
                     text=job._room_name(node['target'])+' 请示：'+question+'\n'+'\n'.join(req['trail'])
                     job.save(timeline=[event])

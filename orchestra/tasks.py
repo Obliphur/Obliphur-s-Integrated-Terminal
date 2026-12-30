@@ -67,12 +67,37 @@ def scope(graph, *, legacy=False):
                 record.pop(k)
         access = areas.effective(graph, room)
         record['mounts'] = access['mounts']
+        if room.get('delegate'):
+            # 移动画布或编辑白名单改变实际增员范围时，挂起的旧请求必须重验。
+            limit = areas.model_limit(graph, room)
+            if limit is not None:
+                record['model_whitelist'] = sorted(limit)
         # 旧工作区缺省 L1，不改变其任务指纹；显式授权与继承变化都须重新核对。
         if not room.get('level') and access['level'] and (access['level'] > 1 or not access['mounts']):
             record['inherited_level'] = access['level']
         rooms.append(record)
     data=[rooms,graph['profiles'],graph['edges'],graph.get('relations',[]),graph.get('rounds',8),graph.get('seconds',600)]
     return hashlib.sha256(json.dumps(data,sort_keys=True).encode()).hexdigest()
+
+
+def close_transient(tree):
+    """正常交付、运行中取消、等待时取消共用终态清理；不抹除待核实操作的凭证。"""
+    tree.pop('host_grants', None)
+    for room in tree.pop('temporary_org', {}).get('rooms', ()):
+        tree.setdefault('archived_rooms', []).append(dict(
+            id=room['id'], name=room['name'], parent_id=room.get('parent_id'),
+            profile=room['profile'], temporary=True, lifecycle='expired'))
+    if tree.get('status') == '已取消':
+        tree.update(approval=None, question='')
+        for node in tree['nodes']:
+            node.pop('pending_wait', None)
+            node.pop('consult', None)
+            if node['state'] not in ('已完成', '已接收', '已改派', '已接管'):
+                node['state'] = '已取消'
+                node.pop('live_op', None)
+                if node['id'] != tree.get('effect_node'):
+                    node.pop('pending', None)
+                    node.pop('pending_stamp', None)
 
 
 def restartable(tree):
@@ -364,7 +389,8 @@ def public(tree, rooms_by_id=None, graph=None):
                 status=tree['status'], task=tree['task'], title=first['message'][:100], message=first['message'][:4000], created=tree['created'], events=tree['events'][-50:],
                 schedule_warnings=tree.get('schedule_warnings', []),
                 error=tree['error'], confirmation=bool(tree['question']), question=tree['question'],
-                approval=tree.get('approval'), calls=tree['calls'], runs=tree['runs'], limit=tree['limit'],
+                approval=tree.get('approval'), scoped_approvals=len(tree.get('host_grants', ())),
+                calls=tree['calls'], runs=tree['runs'], limit=tree['limit'],
                 # done 仅表示当次运行已退出；finished 表示任务已终结。
                 done=tree['status'] not in ('排队中','执行中'), finished=tree['finished'],
                 partial=tree['status'] == '部分完成',
@@ -517,6 +543,8 @@ class Store:
     def save(self, tree, *, start=False, end=False, turn='', turn_node=None, turn_stats=None, turn_profile='', turn_room='', mail=None, clear=False, timeline=None, learning_graph=None):
         now = time.time()
         from .org_advisor import record_phases
+        if tree.get('finished'):
+            close_transient(tree)
         record_phases(tree, now)
         timeline = communications.events(tree) + list(timeline or [])
         # 每次快照都使上个标记失效，避免复用调用前或工具提交前的旧检查点。
@@ -574,6 +602,8 @@ class Store:
             row = db.execute('SELECT snapshot FROM tasks WHERE id=?',(ident,)).fetchone()
         require(row,'未找到任务')
         tree = json.loads(row[0])
+        if tree.get('finished') and tree.get('status') == '已取消':
+            close_transient(tree)
         notices = [dict(node_id=n['id'], communication=n['communication']) for n in tree['nodes']
                    if n.get('state') == '已接收' and n.get('communication')]
         if notices:
@@ -618,6 +648,8 @@ class Store:
     def restore(self):
         states = {}
         for tree in self.recent():
+            if tree.get('finished') and tree.get('status') == '已取消':
+                close_transient(tree)
             if tree['status'] in ('排队中','执行中'):
                 from . import tool_dispatch
                 tool_dispatch.recover(tree)
@@ -638,7 +670,8 @@ class Store:
                     for field in ('effect', 'effect_node', 'effect_fp'):
                         tree.pop(field, None)
                     self.save(tree, timeline=[(node['target'], 'system', 'not_started', tree['error'], node['id'])])
-            if tree['status'] == '等待授权' and (tree.get('approval') or {}).get('scope') and not tree.get('effect'):
+            if (tree['status'] == '等待授权' and (tree.get('approval') or {}).get('scope')
+                    and not tree['approval'].get('scope_label') and not tree.get('effect')):
                 tree.update(status='已中断', approval=None, error='已配置的客户端无需审批，请继续任务。')
                 current(tree).pop('pending_wait', None)
                 current(tree)['state'] = '已中断'

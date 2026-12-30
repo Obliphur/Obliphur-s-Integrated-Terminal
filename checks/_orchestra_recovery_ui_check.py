@@ -57,8 +57,10 @@ def browser(hub,g,root):
             opened.set()
         return result
     # 连续无进展，跨过自动纠偏和重建阶段，实际走到 L4 后再由用户续办。
+    names=['首份.txt','复用.txt','变更.md','重新确认.txt','密码.txt']
     seq=iter([reply(tool='list_connections',args={})]*6+[reply(result='原任务已续办'),
-              reply(tool='write_file',args=dict(path='demo.txt',content='仅写一次')),reply(result='已写入 demo.txt')])
+              reply(tool='write_file',args=dict(path='demo.txt',content='仅写一次')),reply(result='已写入 demo.txt'),
+              reply(tools=[tool('write_file',path=name,content='仅测试\n') for name in names]),reply(result='分组整理完毕')])
     def model(*args):
         assert opened.wait(20)
         return next(seq)
@@ -73,10 +75,13 @@ def browser(hub,g,root):
         finally:
             opened.set();server.shutdown()
     assert (data/'demo.txt').read_text('utf8')=='仅写一次'
-    first,second=sorted(hub.main.tasks.recent(),key=lambda t:t['created'])
+    first,second,third=sorted(hub.main.tasks.recent(),key=lambda t:t['created'])
     assert first['runs']==second['runs']==2 and first['status']==second['status']=='已完成'
     assert len(hub.main.tasks.file_revisions(second['id']))==1
     print('浏览器实发、原任务重试、暂停恢复、真实审批单次落盘 OK')
+    assert third['status']=='已完成' and len(hub.main.tasks.file_revisions(third['id']))==len(names)
+    assert all((data/name).read_text('utf8')=='仅测试\n' for name in names)
+    print('浏览器实发、同任务受限复用、撤销后重新确认和敏感文件完整查看 OK')
 
 
 if __name__=='__main__':

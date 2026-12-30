@@ -63,6 +63,14 @@
 <div class="bar"><b>共享目录</b><button type="button" id="folderPick">＋ 选择文件夹</button></div>
 <div id="folderList"></div>
 <div class="bar"><input id="folderPath" placeholder="输入本机绝对路径"><button type="button" id="folderAdd">添加</button></div>
+<details id="areaModelsBox" class="areaSec">
+<summary><span>模型白名单</span><small id="areaModelsBadge" class="secBadge"></small></summary>
+<div id="areaModelMode" class="areaModelMode" role="radiogroup" aria-label="模型白名单模式">
+<label><input type="radio" name="areaModelMode" id="areaModeInherit" value="inherit">沿用上级主备模型</label>
+<label><input type="radio" name="areaModelMode" id="areaModeExplicit" value="explicit">指定可用模型</label>
+</div>
+<div id="areaModelList"></div>
+</details>
 <div id="areaMembers"></div>
 <div class="bar"><button type="button" id="areaDelete" class="danger">删除工作区</button><button class="primary">保存工作区</button></div>
 </form></dialog>

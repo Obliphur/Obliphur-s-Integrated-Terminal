@@ -9,7 +9,7 @@ async function check(page){
  const board={revision:1,rooms,edges:[['main','one']],areas:[],profiles:[{id:'demo',provider:'demo',name:'演示'}]};
  const base={id:'original',source:'main',target:'one',active:'one',done:true,finished:false,created:10,title:'原始任务',task:'',rev:0};
  let state={...base,status:'执行中',done:false},saved=[],nodes=[],detail={},changed=false;
- const actions=[],errors=[],queued=[];let timers=0;
+ const actions=[],errors=[],queued=[],grants=[];let timers=0;
  page.on('pageerror',err=>errors.push(err.message));
  await page.route('**/*',route=>{
   const req=route.request(),url=new URL(req.url());
@@ -32,6 +32,9 @@ async function check(page){
    case 'history':return send(saved);
    case 'org_diff':return send({changed,escalated:changed,uncertain:state.uncertain,rev:state.rev});
    case 'task_detail':return send({state,nodes,runs:[],events:[],...detail});
+   case 'approve':grants.push(data);return send({id:state.id});
+   case 'revoke_approvals':
+    grants.push(data);state={...state,rev:state.rev+1,scoped_approvals:0};return send({id:state.id});
    case 'respond':case 'retry':case 'interject':
     actions.push(data);return send({id:state.id});
    default:errors.push(data.op);return route.abort()
@@ -95,6 +98,40 @@ async function check(page){
  await page.click('#later');assert.equal(await feed.getByRole('button').count(),1);
  await feed.locator('button.readDoc').click();await press(tools,'查看授权');await page.click('#later');
  await page.keyboard.press('Escape');await sent(4);
+ const approval=page.locator('#approval'),full=page.locator('#approvalDetail'),toggle=page.locator('#approvalToggle');
+ const approve=async(a,task_scope=false)=>{
+  await press(approval,task_scope?'本任务内允许':'仅允许此次');await approval.waitFor({state:'hidden'});
+  assert.deepEqual(grants.at(-1),{op:'approve',canvas:'default',id:state.id,rev:state.rev,accept:true,task_scope,approval:a.id})
+ };
+ const request=async(a,active='one')=>{await update('等待授权',{approval:a,active});await approval.waitFor()};
+ const command={id:'program',title:'确认高风险程序操作',reason:'命令涉及删除或清理文件，请核对实际目标。',detail:'C:\\项目 甲\n'+JSON.stringify(['python.exe','-c','原始参数'.repeat(140)])};
+ await request(command);
+ assert.match(await approval.innerText(),/高风险/);assert.match(await approval.innerText(),/删除或清理文件/);
+ assert.match(await page.innerText('#approvalTarget'),/python\.exe.*\n.*项目 甲/);
+ assert.doesNotMatch(await approval.innerText(),/原始参数/);assert.ok(await page.isHidden('#allowTask'));
+ assert.equal(await toggle.getAttribute('aria-expanded'),'false');await toggle.click();
+ assert.equal(await full.textContent(),command.detail);await page.evaluate(()=>poll());assert.ok(await full.isVisible());
+ await toggle.click();assert.ok(await full.isHidden());await page.click('#later');
+ await request({...command,id:'unknown',detail:'未知格式\n请核对全部参数'});
+ assert.ok(await full.isVisible());assert.ok(await toggle.isHidden());await page.click('#later');
+ const mem={id:'once',title:'存入 开发 的工作记忆？',detail:'新的记忆内容'.repeat(100)};
+ await request(mem);assert.ok(await full.isHidden());assert.ok(await page.isHidden('#allowTask'));
+ assert.doesNotMatch(await approval.innerText(),/删除或清理文件/);await approve(mem);
+ const scoped={id:'repeat',title:'运行 OIT 自检',detail:'python checks/demo.py\n将以当前用户权限运行本地项目代码。',scope:'entry',scope_label:'仅该员工复测 demo.py',applicant:'临时员工'};
+ await request(scoped,'temporary');assert.match(await approval.innerText(),/仅该员工复测 demo.py/);
+ assert.equal(await page.innerText('#approvalWho'),'申请员工：临时员工');
+ assert.match(await page.innerText('#approvalRisk'),/高风险.*项目代码/);assert.doesNotMatch(await approval.innerText(),/客户端/);
+ await approve(scoped,true);
+ const once={...scoped,id:'repeat-once'};await request(once);assert.equal(await page.innerText('#approvalWho'),'申请员工：开发');await approve(once);
+ await request({id:'client',title:'客户端申请',detail:'原客户端参数',scope:'client'});
+ assert.ok(await full.isVisible());assert.match(await approval.innerText(),/本机权限/);
+ assert.ok(await page.isHidden('#allowTask'));await page.evaluate(()=>$('allowTask').click());assert.ok(await approval.isVisible());
+ assert.doesNotMatch(await approval.innerText(),/仅该员工复测/);await page.click('#later');
+ const diff='MISSING → '+'a'.repeat(64)+'\n--- /dev/null\n+++ password.txt\n@@ -0,0 +1 @@\n+完整差异内容\n';
+ for(const [id,title,detail] of [['sensitive','写入文件 C:\\password.txt',diff],['patch','批量应用补丁',diff+diff],['merged','写入文件 C:\\demo.txt','三方合并\n'+diff.replace('password','demo')]]){
+  await request({id,title,detail,applicant:'开发'});assert.ok(await full.isVisible());assert.equal(await full.textContent(),detail);assert.ok(await page.isHidden('#allowTask'));await page.click('#later')
+ }
+ console.log('授权目标、风险、完整命令与复用范围，单次及本任务授权请求、旧客户端兼容 OK');
  const raw='空转：重复操作 <img src=x> 原始细节';
  await update('失败',{error:raw});changed=true;
  await page.evaluate(()=>board.profiles.push({id:'other',provider:'demo',name:'可用备用'},{id:'missing',provider:'invalid',name:'已失效'}));
@@ -132,8 +169,42 @@ async function check(page){
   const node=el('div','');rich(node,'预估 $0.50 / 上限 $1.00 和 $x^2$\n\x60\x60\x60python\nprint(1)\n\x60\x60\x60');
   return [node.firstChild.textContent,node.querySelector('sup').textContent,node.querySelector('pre').textContent]
  }),['预估 $0.50 / 上限 $1.00 和 ','2','print(1)\n']);
- await update('执行中',{done:false,preview:'流式预览'});
- assert.equal(await feed.locator('.chatProgress > span.preview').textContent(),'流式预览');
+ const stage={title:'整理结果',status:'进行中',note:'准备复核'};
+ nodes=[{id:'root',source:'main',target:'one',state:'执行中',message:'用户完整要求',tool_names:['run_program'],live_op:'执行命令 · 参数甲',recent_ops:['python old.py']},
+        {id:'child',parent:'root',target:'one',state:'受阻',message:'内部指令',output:'内部输出',error:'未找到程序 · 错误原文'}];
+ detail={work_plan:{stages:[stage,{title:'验证',status:'已完成',note:'python verify.py'}]},runs:[[10,'执行历史']],events:['命令流水'],
+         timeline:[{kind:'progress_report',actor:'开发',stamp:10,summary:'旧汇报'}],criterion:'原始条件'};
+ await update('执行中',{done:false,preview:'仅工具输出',title:'run_program 原始命令',message:'用户完整要求',scoped_approvals:2,room_states:{one:{kind:'tool',op:'运行 · 命令原文'}}});
+ const stream=feed.locator('.chatProgress > span.preview');
+ assert.equal(await stream.textContent(),'');assert.doesNotMatch(await feed.innerText(),/命令原文|仅工具输出/);
+ await feed.locator('button.chatProgress').click();await tools.locator('.taskWork>summary').click();
+ const work=tools.locator('.taskWork'),more=tools.locator('.taskMore');
+ assert.match(await work.innerText(),/工作摘要/);assert.match(await work.innerText(),/阶段进度 1\/2/);
+ assert.match(await work.innerText(),/准备复核/);assert.match(await work.innerText(),/受阻.*工具无法启动/);
+ assert.doesNotMatch(await tools.innerText(),/原始条件|用户完整要求|run_program|命令|内部|旧汇报|执行历史|错误原文|python|撤销本任务授权/);
+ assert.ok(await btn(tools,'补充指示').isVisible());await more.locator(':scope > summary').click();
+ await more.getByText('原始任务',{exact:true}).click();assert.match(await more.innerText(),/用户完整要求/);
+ await more.getByText('完整阶段记录',{exact:true}).click();assert.match(await more.innerText(),/python verify.py/);
+ await more.getByText('节点记录',{exact:true}).click();assert.match(await more.innerText(),/内部指令/);assert.match(await more.innerText(),/参数甲/);
+ await more.getByText('最近操作',{exact:true}).click();assert.match(await more.innerText(),/python old.py/);
+ await more.getByText('工具 · 1 项',{exact:true}).click();assert.match(await more.innerText(),/run_program/);
+ await more.getByText('历史记录',{exact:true}).click();for(const text of ['执行历史','命令流水','旧汇报'])assert.ok((await more.innerText()).includes(text));
+ const rev=state.rev;await press(more,'撤销本任务授权');await tools.locator(`.taskDetail[data-rev="${rev+1}"]`).waitFor();
+ assert.deepEqual(grants.at(-1),{op:'revoke_approvals',canvas:'default',id:state.id,rev});
+ assert.equal(await btn(tools,'撤销本任务授权').count(),0);assert.match(await more.innerText(),/旧汇报/);
+ await update('已完成',{finished:true,scoped_approvals:1});await tools.locator(`.taskDetail[data-rev="${state.rev}"]`).waitFor();
+ assert.equal(await tools.getByText('撤销本任务授权',{exact:true}).count(),0);
+ await page.keyboard.press('Escape');nodes=[];detail={};
+ for(const preview of ['{"tool":"run_program","args":{}','工具 · read_file','python -c "print(0)"']){
+  await update('执行中',{done:false,preview});assert.equal(await stream.textContent(),'')
+ }
+ await update('执行中',{done:false,preview:'流式预览',room_states:{one:{kind:'tool',op:'处理中'}}});
+ assert.equal(await stream.textContent(),'流式预览');
+ await update('执行中',{done:false,batch_targets:['one'],preview:'命令：git status'});
+ assert.equal(await page.textContent('.chatPanel [data-act=stream]'),'');
+ await update('执行中',{done:false,batch_targets:['one'],preview:'公开回复'});
+ assert.equal(await page.textContent('.chatPanel [data-act=stream]'),'公开回复');
+ console.log('工作阶段与摘要、节点和历史折叠、任务授权撤销、单聊与群发预览 OK');
  await page.evaluate(()=>{windows.get('main').close();openPanel('one')});
  await page.locator('.chatPanel:visible .chatProgress').waitFor();
  assert.equal(await page.locator('.chatPanel:visible .chatGuide').count(),0);

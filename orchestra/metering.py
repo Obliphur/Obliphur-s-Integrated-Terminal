@@ -27,7 +27,10 @@ def exceeded(t):
 
 
 def estimate(text):
-    return ceil(sum(1 if ch.isascii() else 4 for ch in text) / 4)
+    # 计量口径不变：ASCII 每四字符一个，其余每字符一个。长源码不要在每轮逐字符跑 Python。
+    size = len(text)
+    ascii_size = size if text.isascii() else len(text.encode('ascii', 'ignore'))
+    return size - ascii_size + (ascii_size + 3) // 4
 
 
 def calibrated_estimate(text, scale=1.0):
@@ -44,6 +47,31 @@ def update_scale(old_scale, estimated_tokens, actual_input_tokens):
     old = max(0.5, min(2.5, float(old_scale or 1.0)))
     ratio = max(0.5, min(2.5, float(actual_input_tokens) / float(estimated_tokens)))
     return round(0.7 * old + 0.3 * ratio, 4)
+
+
+def reconcile_agy_usage(previous, current, events):
+    """Antigravity 的单条终态 usage 是会话累计值。只在同一会话的完整计数间取差。
+    ai_cli 每轮重建会话字典；基线随会话保存，仅保存数值，不改变供应商原始回执。"""
+    baseline = previous.get('agy_totals') if previous else None
+    current.pop('agy_totals', None)
+    if not current.get('id') or len(events) != 1 or not isinstance(events[0], dict):
+        return
+    usage = events[0]
+    if not (any(type(usage.get(k)) is int and usage[k] >= 0 for k in ('input_tokens', 'prompt_tokens', 'promptTokenCount'))
+            and any(type(usage.get(k)) is int and usage[k] >= 0 for k in ('output_tokens', 'completion_tokens', 'candidatesTokenCount'))):
+        return
+    parsed = parse_usage(usage)
+    cached = parsed['cached_tokens'] or usage.get('cached_tokens') or usage.get('cached_input_tokens') or 0
+    totals = [parsed['input_tokens'], parsed['output_tokens'], cached if type(cached) is int else 0]
+    current['agy_totals'] = totals
+    if (not previous or current['id'] != previous.get('id') or not isinstance(baseline, list)
+            or len(baseline) != 3 or any(type(n) is not int or n < 0 for n in baseline)):
+        return
+    # 计数回退表示重置；不能用旧会话的某一项去扣新会话的另一项。
+    if any(now < last for now, last in zip(totals, baseline)):
+        return
+    i, o, c = (now - last for now, last in zip(totals, baseline))
+    events[0] = dict(input_tokens=i, output_tokens=o, cached_tokens=c)
 
 
 def measure(ctx, message, raw, rates, failed=False):

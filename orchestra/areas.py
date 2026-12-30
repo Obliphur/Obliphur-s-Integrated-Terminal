@@ -5,10 +5,17 @@ from pathlib import Path
 
 COLORS = ("jade", "blue", "gold", "rose", "violet", "cyan")
 FULL_ACCESS = 5
+MAX_WHITELIST = 200
+MAX_NOTE_LEN = 240
 
 
 def valid_level(value):
     return type(value) is int and 0 <= value <= FULL_ACCESS
+
+
+def _valid_profile_id(value):
+    return (isinstance(value, str) and 0 < len(value) <= 96 and value == value.strip()
+            and not any(ch.isspace() or ord(ch) < 32 for ch in value))
 
 
 def validate(areas):
@@ -30,6 +37,40 @@ def validate(areas):
         for raw in a["folders"]:
             if not isinstance(raw,str) or len(raw)>1024 or not Path(raw).is_absolute() or raw.startswith(("\\\\","//")) or "\0" in raw:
                 raise ValueError("请使用本机绝对目录路径")
+        if "model_whitelist" in a:
+            wl = a["model_whitelist"]
+            if not isinstance(wl, list) or len(wl) > MAX_WHITELIST:
+                raise ValueError("工作区模型白名单格式无效")
+            if not all(_valid_profile_id(pid) for pid in wl) or len(set(wl)) != len(wl):
+                raise ValueError("工作区模型白名单配置编号无效或重复")
+        if "model_notes" in a:
+            notes = a["model_notes"]
+            if not isinstance(notes, dict) or len(notes) > MAX_WHITELIST:
+                raise ValueError("工作区模型备注格式无效")
+            for pid, note in notes.items():
+                if not _valid_profile_id(pid):
+                    raise ValueError("工作区模型备注配置编号无效")
+                if not isinstance(note, str) or len(note) > MAX_NOTE_LEN:
+                    raise ValueError("工作区模型备注须为不超过 240 字的文本")
+
+
+def groups_for(graph, room):
+    """返回包含该员工坐标的工作区列表。"""
+    if not isinstance(graph, dict) or not isinstance(room, dict):
+        return []
+    areas = graph.get('areas')
+    if not isinstance(areas, list):
+        return []
+    x, y = room.get('x'), room.get('y')
+    if type(x) not in (int, float) or type(y) not in (int, float):
+        return []
+    return [a for a in areas if a['x'] <= x <= a['x'] + a['w'] and a['y'] <= y <= a['y'] + a['h']]
+
+
+def model_limit(graph, room):
+    """重叠工作区取显式名单交集；None 沿用主备，空集禁止增员。"""
+    limits = [set(a['model_whitelist']) for a in groups_for(graph, room) if 'model_whitelist' in a]
+    return set.intersection(*limits) if limits else None
 
 
 def effective(graph, room):
@@ -41,8 +82,7 @@ def effective(graph, room):
     explicit = room.get('level', 0) or int(bool(room.get('agent')))
     groups = []
     if 'areas' in graph:
-        groups = [a for a in graph['areas'] if a['x'] <= room['x'] <= a['x'] + a['w']
-                  and a['y'] <= room['y'] <= a['y'] + a['h']]
+        groups = groups_for(graph, room)
         levels = [a.get('level', 1) for a in groups]
         if not all(map(valid_level, levels)):
             return denied

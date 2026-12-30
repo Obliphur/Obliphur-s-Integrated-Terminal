@@ -227,7 +227,7 @@ def check_runtime_mechanisms(root):
         assert job_p.deadline >= before_dl + 0.3
         print("Stability: cooldown retry persist, restart, auto-resume, refill & pause-safe deadline OK")
 
-        # 6. AI 自主创建房间 create_room（审批 -> 零提权落盘 -> 热重绑定 -> 紧接着委派）
+        # 6. AI 自主建房：无需审批，继承主管策略、零文件权限落盘，热重绑定后立即委派。
         g = hub.request(dict(op="board"))["board"]
         before_access = areas.access(g)
         ai_seq = [
@@ -238,32 +238,29 @@ def check_runtime_mechanisms(root):
             dict(result="调研完毕"),
             dict(result="主管交付完成"),
         ]
+        actors = []
         def ai_room_mock(chat, msg, folder, ctx):
-            if chat["room_name"] == "主管" and not ai_seq[0].get("tool"):
-                pass
+            actors.append(chat["room_name"])
             item = ai_seq.pop(0)
             return json.dumps(item, ensure_ascii=False), "s", "mock"
 
         with patch("orchestra.runtime.turn", side_effect=ai_room_mock):
             arid = hub.request(dict(op="queue", source="main", target="pm", message="自主建房", revision=g["revision"]))["id"]
-            jap = wait_task(hub, arid, "等待授权")
-            assert "允许 AI 创建新员工" in jap["approval"]["title"]
-            detail = jap["approval"]["detail"]
-            assert "重试：4 次" in detail and "超时：321s" in detail and "阈值 55%" in detail
-            hub.request(dict(op="approve", id=arid, approval=jap["approval"]["id"], accept=True))
             ja_done = wait_task(hub, arid, "已完成")
-            assert ja_done["result"] == "主管交付完成"
+            assert ja_done["result"] == "主管交付完成" and not ja_done["approval"]
+            assert actors == ["主管", "主管", "调研助手", "主管"], actors
         g_after = hub.request(dict(op="board"))["board"]
         assert areas.access(g_after) == before_access
         nr = next(r for r in g_after["rooms"] if r["name"] == "调研助手")
-        assert nr["timeout"] == 321 and nr["compact_percent"] == 55 and "cooldown_cycles" not in nr
+        assert nr["visible"] and nr["parent_id"] == "pm" and nr["delegate"] and nr["cooldown_cycles"] == 1
+        assert nr["timeout"] == 321 and nr["compact_percent"] == 55 and nr["auto_compact"] and nr["cooldown_reset"]
         assert nr["retries"] == 4 and nr["context"] == "task" and nr["cooldown_minutes"] == 3 and nr["deny_files"]
         assert any(e["kind"] == "ai_room_created" for e in hub.request(dict(op="timeline", task=arid)))
         # 验证 metrics 返回 avg_ms 且 active_rooms 字段存在
         rep = hub.request(dict(op="metrics"))
         assert "avg_ms" in rep["profiles"][0] and "avg_ms" in rep["rooms"][0]
         assert "active_rooms" in ja_done
-        print("Stability: AI create_room, approve, hot-rebind, delegate, metrics avg_ms OK")
+        print("Stability: autonomous create_room, inheritance, hot-rebind, delegate, metrics avg_ms OK")
 
         # 7. P4 planner 校验新房间配置字段 + 去调用次数上限与分钟级总时长
         p = planner.compile_plan(planner.demo_plan(
@@ -319,7 +316,9 @@ def check_dialog_links_and_archive(root):
         assert set(connected.keys()) == {"员工甲", "员工乙"}, connected
         assert "send" in grants["员工甲"] and "notice" in grants["员工甲"], grants
         assert "send_message" in tools and "dispatch_parallel" in tools and "request_task" not in tools, tools
-        hint = protocol.prompt(dict(policy="silent", tools=tools, info=dict(connections=list(grants)), notes=""))
+        info = job._connection_info("one", grants, tools)
+        assert {p["name"] for p in info["connections"]} == set(grants) and not info["available_profiles"]
+        hint = protocol.prompt(dict(policy="silent", tools=tools, info=info, notes=""))
         assert "notify_user" in hint and "ask_user" in hint
 
         # 3. 省略 action 的 dispatch_parallel 自动走已授权的 send，显式传未授权 action="delegate" 仍拦截
@@ -429,7 +428,10 @@ def check_dialog_links_and_archive(root):
         sjs = (ROOT / "orchestra" / "studio.js").read_text("utf-8")
         assert "#threads button" not in css, "board.css 仍包含覆盖删除按钮的 #threads button"
         assert ".peer{" in css and ".roTag{" in css and "#threads .archiveDel{" in css
-        assert "const rawQ=$('archiveSearch')?.value||''" in bjs
+        # 搜索框常驻，重绘仅清空条目容器，并按当前搜索值重新过滤。
+        assert "$('archiveSearch').oninput=filterArchive" in bjs and "$('archiveSearch').value.trim()" in bjs
+        render = bjs.split("function renderArchiveList()", 1)[1].split("function selectArchive(", 1)[0]
+        assert "list=$('archiveItems')" in render and "list.replaceChildren()" in render and "filterArchive()" in render
         assert "opts.viewer" in bjs or "const viewer=opts.viewer" in bjs
         assert "const readonly=id!=='main'" in sjs and "room_dialog" in sjs
         assert "polledOnce" in sjs and "pendingMsgs" in sjs

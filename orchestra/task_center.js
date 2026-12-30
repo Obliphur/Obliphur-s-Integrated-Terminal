@@ -34,7 +34,7 @@ const TaskCenter = (() => {
  function problemCause(j){
   const text=j.error||'';
   if(j.status==='已中断'&&text.includes('无需审批'))return {title:'客户端已无需审批',hint:'选择“重试”继续原任务。'};
-  if(/空转|未推进|通信循环|重复操作|重复查询|重复执行/.test(text)||j.stall_report)return {title:j.stall_report?.reason||'任务空转，反复尝试仍无进展',hint:'已保留已有成果，可补充指示纠正重复操作后继续。',guide:true,loop:true};
+  if(/空转|未推进|通信循环|重复操作|重复查询|重复执行/.test(text)||j.stall_report)return {title:'任务空转，重复执行仍无进展',hint:'已保留已有成果，可补充指示纠正重复操作后继续。',guide:true,loop:true};
   if(/文件.*冲突|版本冲突|写入冲突|文件版本已变化/.test(text))return {title:'文件版本与写入依据不一致',hint:'请让员工重新读取最新文件，合并其他修改后再写入，避免覆盖他人的内容。',guide:true};
   if(/并行任务受阻/.test(text))return {title:'部分子任务无法继续',hint:'请查看受阻原因，补充缺失的条件后重试原任务。',guide:true};
   if(/未找到程序|程序启动失败|程序未启动|工具暂不可用/.test(text))return {title:'工具无法启动或暂不可用',hint:'请核对程序是否已安装、路径是否正确，或指定其他可用工具。',guide:true};
@@ -60,6 +60,28 @@ const TaskCenter = (() => {
   const detail=el('details','','technical'),pre=el('pre',raw);
   pre.tabIndex=0;detail.append(el('summary',label),pre);return detail
  }
+ // 流式预览也可能来自程序标准输出。优先看运行阶段，旧快照再过滤工具协议和命令行。
+ function publicText(text){
+  if(typeof text!=='string'||!text.trim())return '';
+  if(/```|^\s*(?:[\[{]|<\/?(?:tool|function|invoke)|(?:工具(?:调用)?|原生|命令|程序输出|执行命令|运行程序)\s*[：:·]|(?:tool|command|arguments|args|tool_calls?)\s*[:=]|\$ |PS [^>\n]*>|[a-z]:\\[^>\n]*>)/im.test(text))return '';
+  if(/\b(?:run_program|run_command|project_test|read_file|write_file|list_files|edit_file|apply_patch|tool_call|command_execution|mcp_\w+)\b|["'](?:tool|commands?|arguments|args|tool_calls?)["']\s*:/i.test(text))return '';
+  if(/(?:^|[\s`：:;|&])(?:powershell|pwsh|cmd|bash|sh|python[\d.]*|node|npm|git|curl|wget|rm|del|remove-item)(?:\.exe)?\s+[-/\w.'"\\]/i.test(text))return '';
+  return text
+ }
+ function preview(j){
+  if(!j||j.done||j.finished)return '';
+  const signal=j.room_states?.[j.active||j.target];
+  // 现有快照把模型的“处理中”也标作 tool；仅放行已知的模型状态。
+  if(signal?.kind&&!['thinking','review'].includes(signal.kind)&&!(signal.kind==='tool'&&['处理中','思考中'].includes(signal.op)))return '';
+  if(/^(?:工具|原生|运行|执行命令|读取|写入|列目录)/.test(signal?.op||j.status))return '';
+  return publicText(j.preview)
+ }
+ function title(j,fallback){
+  const text=publicText(j.title)||publicText(j.task);
+  if(!text)return fallback;
+  const line=text.trim().split(/\r?\n/,1)[0];
+  return line.slice(0,36)+(line.length>36||line!==text.trim()?'…':'')
+ }
  function progress(j,rows=[]){
   if(j.approval)return '等待授权';
   if(j.schedule_warnings?.length&&!retryable(j)&&!j.uncertain)return status(j);
@@ -74,7 +96,7 @@ const TaskCenter = (() => {
   if(label!=='执行中')return label;
   const signal=j.room_states?.[j.active||j.target],op=signal?.op||'';
   // 不把原始工具名、参数、逐步日志和调用量带到列表与对话入口。
-  if(signal?.kind==='waiting_sub')return '等待协作'+(signal.progress?' · '+signal.progress:'');
+  if(signal?.kind==='waiting_sub')return '等待协作'+(/^\d+\/\d+$/.test(signal.progress)?' · '+signal.progress:'');
   if(signal?.kind==='review')return '审核中';
   if(signal?.kind==='dispatching')return '安排分工';
   if(/^读取/.test(op))return '读取文件';
@@ -84,6 +106,18 @@ const TaskCenter = (() => {
   if(/^创建成果/.test(op))return '整理成果';
   if(/^更新阶段进度/.test(op))return '更新进度';
   return label
+ }
+ // 工作摘要只统计参与、交付与状态，不截取节点消息、程序输出或时间线当作进度。
+ function summary(state,nodes,artifacts){
+  const participants=nodes.filter(n=>!n.coordinator),people=new Set(participants.map(n=>n.target).filter(Boolean));
+  const completed=participants.filter(n=>['已完成','已接收','已接管'].includes(n.state)).length;
+  const issues=participants.filter(n=>['受阻','失败','已中断','超时'].includes(n.state));
+  const parts=[status(state)];
+  if(people.size)parts.push(people.size+' 名员工参与');
+  if(participants.length>1)parts.push('已处理 '+completed+'/'+participants.length+' 项工作');
+  if(artifacts.length)parts.push(artifacts.length+' 项成果');
+  if(issues.length)parts.push(issues.length+' 项异常');
+  return {text:parts.join(' · '),issues}
  }
  // 详情已带诊断快照，不在轮询或收起时构造工具明细。
  function diagnostics(diag={},queue,clear){
@@ -203,5 +237,5 @@ const TaskCenter = (() => {
    signature=next;management(bar,manage,rows,before,refresh,confirmAction,canvas,paused)
   }
  }
- return {group,status,progress,controls,running,retryable,problem,technical,diagnostics}
+ return {group,status,progress,publicText,preview,title,summary,controls,running,retryable,problem,technical,diagnostics}
 })();

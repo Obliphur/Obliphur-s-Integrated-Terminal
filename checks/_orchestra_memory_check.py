@@ -428,6 +428,109 @@ def check_retries_and_reconcile(root):
     assert not run(remove) and not clear() and not job() and not desk.memories('one')['work']
 
 
+def check_memory_preflight(root):
+    from ai_assist import AIError
+
+    folder = root / 'Preflight'
+    desk = Desk(folder)
+    graph = board.initial()
+    room = graph['rooms'][1]
+    room.update(profile='oit:bound', auto_clear=True, auto_clear_minutes=1,
+                auto_work_memory=True, auto_persona_memory=True)
+    now = time.time() - 3600
+
+    def schedule(tid):
+        return memories.schedule(desk.tasks, 'one', tid, tid, room=room, now=now)
+
+    def run(**kw):
+        return memories.run_update(desk, desk.tasks, graph, desk.catalog, 'one', **kw)
+
+    def job():
+        return memories.get_job(desk.tasks, 'one')
+
+    def pending():
+        with desk.tasks.open() as db:
+            row = db.execute("SELECT pending FROM clear_jobs WHERE room='one'").fetchone()
+            return row[0] if row else None
+
+    desk.save_memories('one', work='原有记忆')
+    agy = dict(preset='antigravity', command='agy.exe', model='订阅模型')
+    first = schedule('旧摘要')
+    assert memories.claim_job(desk.tasks, 'one', expected=first['updated'])
+    with patch.object(desk.catalog, 'resolve', return_value=agy), patch('orchestra.scheduler.room_turn') as turn:
+        assert not run(claimed=True)
+        failed = job()
+        assert failed['status'] == '失败' and 'Antigravity' in failed['error'] and '前台授权' in failed['error']
+        assert failed['attempts'] == failed['retry_at'] == 0 and failed['run_at'] == first['run_at']
+        assert not memories.due_jobs(desk.tasks, now + 100000) and not memories.claim_job(desk.tasks, 'one')
+        assert any(e['kind'] == 'memory_failed' and 'Antigravity' in e['summary']
+                   for e in desk.tasks.timeline(room_id='one', limit=10))
+        try:
+            run(manual=True, llm_turn=turn)
+            raise AssertionError('手动整理也不能绕过前台授权')
+        except ValueError as exc:
+            assert 'Antigravity' in str(exc)
+        turn.assert_not_called()
+    assert pending() == 'work,persona' and desk.memories('one')['work'] == '原有记忆'
+
+    # 重新启动、调整延时和合并新任务均不能绕过停用；同一共享配置改为受控客户端后可恢复。
+    desk = Desk(folder)
+    with patch.object(desk.catalog, 'resolve', return_value=agy) as resolve:
+        memories.reconcile(desk, graph)
+        room.update(name='改名', auto_memory_minutes=9)
+        memories.reconcile(desk, graph)
+        assert job()['error'] == failed['error'] and job()['status'] == '失败'
+        merged = schedule('新摘要')
+        assert merged['status'] == '失败' and merged['error'] == failed['error'] and pending() == 'work,persona'
+        assert '旧摘要' in merged['summary'] and '新摘要' in merged['summary']
+        resolve.return_value = dict(preset='codex', command='codex.exe')
+        memories.reconcile(desk, graph)
+        assert job()['status'] == '等待中' and not job()['error'] and job()['run_at'] == now + 540
+        assert not memories.claim_job(desk.tasks, 'one', expected=merged['updated'])
+        with patch('orchestra.scheduler.room_turn', side_effect=TimeoutError('连接超时')):
+            assert not run()
+        retry = job()
+        assert retry['attempts'] == 1 and retry['status'] == '等待中' and retry['retry_at'] > time.time()
+        with patch('orchestra.scheduler.room_turn', side_effect=AIError('auth', '鉴权失败')):
+            assert not run()
+        assert job()['status'] == '失败' and job()['attempts'] == 1 and '鉴权' in job()['error']
+        assert pending() == 'work,persona' and job()['retry_at'] == retry['retry_at']
+        memories.reconcile(desk, graph)
+        assert job()['status'] == '失败'
+        assert run(manual=True, force_scopes=['work'], llm_turn=lambda *_: '{"work":"手动恢复"}')
+        assert job()['status'] == '等待中' and not job()['error'] and job()['run_at'] == retry['retry_at']
+        assert pending() == 'persona'
+        assert run(llm_turn=lambda *_: '{"persona":"已整理"}')
+        assert job()['status'] == '已完成' and pending() == '' and job()['attempts'] == 0
+
+    # API 配置本地校验先于模型与计量；同一配置修好后，旧的永久错误回调也不能覆盖新任务。
+    schedule('未填写地址')
+    with patch.object(desk.catalog, 'resolve', return_value=dict(preset='custom', model='local')) as resolve, \
+            patch('orchestra.scheduler.room_turn') as turn:
+        assert not run() and 'Base URL' in job()['error'] and job()['attempts'] == 0
+        turn.assert_not_called()
+        resolve.return_value = dict(preset='custom', base_url='http://localhost', model='local')
+        memories.reconcile(desk, graph)
+        assert job()['status'] == '等待中' and not job()['error']
+        def stale(*_):
+            schedule('新的完工记录')
+            raise AIError('config', '旧配置失效')
+        assert not run(llm_turn=stale)
+        assert job()['task'] == '新的完工记录' and job()['status'] == '等待中' and not job()['error']
+        assert pending() == 'work,persona'
+
+    # 未绑定停用，关闭记忆不能误放行已经到期的清空；改绑兼容配置后继续整理，不追溯清空。
+    room['profile'] = ''
+    schedule('缺失配置')
+    assert not run() and '未绑定' in job()['error'] and job()['attempts'] == 0
+    room.update(auto_work_memory=False, auto_persona_memory=False)
+    memories.reconcile(desk, graph)
+    assert pending() is None and job()['status'] == '已停用'
+    room.update(profile='demo', auto_work_memory=True)
+    memories.reconcile(desk, graph)
+    assert run() and job()['status'] == '已完成' and pending() is None
+
+
 def check_isolation(root):
     desk = Desk(root / 'Independent')
     hub = Hub(desk)
@@ -507,6 +610,7 @@ def main():
         check_demo_and_manual_update(root)
         check_auto_clear(root)
         check_retries_and_reconcile(root)
+        check_memory_preflight(root)
         check_isolation(root)
         check_frontend()
         print("Orchestra memory OK")

@@ -1,6 +1,6 @@
 'use strict';
 const palette={jade:['松绿','#329974'],blue:['湖蓝','#4484d6'],gold:['杏黄','#ca8a26'],rose:['蔷薇','#d46281'],violet:['紫藤','#9569cb'],cyan:['青碧','#269baa']};
-let drawing=false,areaDrag=null,areaDraft=null;
+let drawing=false,areaDrag=null,areaDraft=null,areaModelState=null;
 const zones=()=>board?.areas||[];
 const inside=(a,r)=>r.x>=a.x&&r.x<=a.x+a.w&&r.y>=a.y&&r.y<=a.y+a.h;
 const zoneRooms=a=>board.rooms.filter(r=>r.id!=='main'&&inside(a,r));
@@ -143,15 +143,78 @@ function renderDraft(){
  const members=zoneRooms(a).map(r=>r.name+' · '+accessNames[fileAccess(graph,r).level]);
  $('areaMembers').textContent='区内员工（跟随工作区时取最严格权限）：'+(members.join('；')||'无')
 }
+function areaModelItems(){
+ const boardRows=(board?.profiles||[]).map(p=>({id:p.id,name:p.name,model:p.model||'',group:'本画布模型',tag:'本画布',missing:false}));
+ const oitRows=(typeof catalog!=='undefined'&&Array.isArray(catalog?.rows)?catalog.rows:[]).map(p=>({id:p.id,name:p.name,model:p.model||'',group:'OIT 模型',tag:'OIT',missing:false}));
+ const known=new Set([...boardRows,...oitRows].map(p=>p.id));
+ const missingIds=[...new Set([...areaModelState.whitelist,...Object.keys(areaModelState.notes)].filter(id=>id&&!known.has(id)))];
+ const missingRows=missingIds.map(id=>({id,name:id,model:'原配置已删除或当前不可见',group:'已失效配置',tag:'已失效',missing:true}));
+ return {groups:[['本画布模型',boardRows],['OIT 模型',oitRows],['已失效配置',missingRows]],known};
+}
+function updateAreaModelSummary(known){
+ const badge=$('areaModelsBadge'),count=areaModelState.whitelist.size;
+ const missing=[...areaModelState.whitelist].filter(id=>!known.has(id)).length;
+ const limited=areaModelState.explicit;
+ badge.textContent=!limited?'沿用主备模型':!count?'禁止增员':'已选 '+count+' 项'+(missing?' · '+missing+' 项失效':'');
+ badge.classList.toggle('warn',limited&&(!count||missing>0));
+}
+function renderAreaModels(){
+ if(!areaModelState)return;
+ $('areaModeInherit').checked=!areaModelState.explicit;
+ $('areaModeExplicit').checked=areaModelState.explicit;
+ const {groups,known}=areaModelItems();
+ updateAreaModelSummary(known);
+ const list=$('areaModelList');list.replaceChildren();
+ let total=0;
+ for(const [title,rows] of groups){
+  if(!rows.length)continue;
+  total+=rows.length;
+  list.append(el('div',title,'areaModelGroup'));
+  for(const item of rows){
+   const row=el('div','','areaModelRow'+(item.missing?' missing':''));
+   row.dataset.profileId=item.id;
+   const head=el('label','','areaModelHead');
+   const cb=document.createElement('input');cb.type='checkbox';
+   cb.checked=areaModelState.explicit&&areaModelState.whitelist.has(item.id);
+   cb.disabled=!areaModelState.explicit||item.missing&&!cb.checked;
+   cb.onchange=()=>{
+    if(cb.checked)areaModelState.whitelist.add(item.id);else areaModelState.whitelist.delete(item.id);
+    if(item.missing&&!cb.checked)cb.disabled=true;
+    updateAreaModelSummary(known);
+   };
+   const titleWrap=el('span','');
+   titleWrap.append(el('span',item.name,'areaModelName'));
+   if(item.model)titleWrap.append(document.createTextNode(' '),el('span',item.model,'areaModelMeta'));
+   const tag=el('span',item.tag,'tag'+(item.missing?' rejected':''));
+   head.append(cb,titleWrap,tag);
+   const note=document.createElement('input');note.type='text';note.className='areaModelNote';
+   note.maxLength=240;note.placeholder='适合的工作（可选）';note.setAttribute('aria-label',item.name+' 用途备注');
+   note.value=areaModelState.notes[item.id]||'';
+   note.oninput=()=>{areaModelState.notes[item.id]=note.value};
+   row.append(head,note);
+   list.append(row);
+  }
+ }
+ if(!total)list.append(el('div','暂无可用模型配置','planMeta'));
+}
+$('areaModeInherit').onchange=()=>{if(areaModelState&&$('areaModeInherit').checked){areaModelState.explicit=false;renderAreaModels()}};
+$('areaModeExplicit').onchange=()=>{if(areaModelState&&$('areaModeExplicit').checked){areaModelState.explicit=true;renderAreaModels()}};
 function editArea(a){
  if(locked())return;
  areaDraft=structuredClone(a);$('areaName').value=a.name;$('folderPath').value='';
+ const hasWl=Array.isArray(a.model_whitelist);
+ const notes=Object.create(null);
+ if(a.model_notes&&typeof a.model_notes==='object'&&!Array.isArray(a.model_notes)){
+  for(const [k,v] of Object.entries(a.model_notes))if(typeof v==='string')notes[k]=v;
+ }
+ areaModelState={explicit:hasWl,whitelist:new Set(hasWl?a.model_whitelist.filter(v=>typeof v==='string'&&v.trim()):[]),notes};
+ $('areaModelsBox').open=false;
  for(const option of $('areaLevel').options)option.textContent=accessNames[option.value];
  $('areaLevel').value=String(a.level??1);
  $('areaLevel').onchange=()=>{areaDraft.level=Number($('areaLevel').value);renderDraft()};
- $('areaDelete').hidden=!zones().some(v=>v.id===a.id);renderDraft();$('areaEditor').showModal()
+ $('areaDelete').hidden=!zones().some(v=>v.id===a.id);renderDraft();renderAreaModels();$('areaEditor').showModal()
 }
-$('areaEditor').onclose=()=>{areaDraft=null;drawAreas();previewMounts()};
+$('areaEditor').onclose=()=>{areaDraft=null;areaModelState=null;drawAreas();previewMounts()};
 function addFolder(p){
  if(!p)return;
  if(!areaDraft.folders.some(f=>f.toLowerCase()===p.toLowerCase()))areaDraft.folders.push(p);
@@ -167,6 +230,20 @@ $('areaForm').onsubmit=async e=>{
  e.preventDefault();$('folderAdd').click();
  const a=areaDraft;a.name=$('areaName').value.trim();
  if(!a.name||zones().some(v=>v.id!==a.id&&v.name===a.name)){notify('请填写唯一的工作区名称');return}
+ if(areaModelState){
+  if(areaModelState.explicit)a.model_whitelist=[...areaModelState.whitelist];
+  else delete a.model_whitelist;
+  const cleanedNotes=Object.create(null);
+  for(const [k,v] of Object.entries(areaModelState.notes)){
+   const t=String(v??'').trim();
+   if(t){
+    if(t.length>240){notify('工作区模型备注最多 240 字');return}
+    cleanedNotes[k]=t;
+   }
+  }
+  if(Object.keys(cleanedNotes).length)a.model_notes=cleanedNotes;
+  else delete a.model_notes;
+ }
  if(await commit(g=>{
   g.areas??=[];
   const i=g.areas.findIndex(v=>v.id===a.id);

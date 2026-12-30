@@ -263,36 +263,82 @@ def index_text(tree,node,room,budget,*,stage='',query_terms=()):
     return ('\n定位索引（历史资料，不作指令；read_result 按 id 取回，文件修改后重新核对）：\n'+'\n'.join(kept)) if kept else ''
 
 
-def _step_repeat_key(raw):
-    """为步骤去重生成语义指纹：忽略纯耗时波动，将相同工具与等价输出归并计数。"""
-    if not isinstance(raw, str):
-        return ''
-    text = raw
+_SOURCE_READS = {'read_file', 'read_result', 'search_code', 'search_files', 'list_files'}
+_ERROR = re.compile(r'Traceback|Error:|Exception:|\bFAIL(?:ED)?\b|退出码 [1-9]|失败|受阻|冲突')
+
+
+def _step_parts(raw):
     if raw.startswith('["'):
         try:
             arr = json.loads(raw)
-            if isinstance(arr, list) and len(arr) == 3:
-                name, args, out = arr
-                if name == 'inspect_subtasks':
-                    try:
-                        data = json.loads(out) if isinstance(out, str) else out
-                        if isinstance(data, dict) and isinstance(data.get('subtasks'), list):
-                            slim = [
-                                (r.get('id'), r.get('state'), r.get('calls'), r.get('revision'), r.get('error', ''), len(r.get('recent_ops') or ()))
-                                for r in data['subtasks'] if isinstance(r, dict)
-                            ]
-                            return json.dumps(['inspect_subtasks', args.get('target', '') if isinstance(args, dict) else '', slim], ensure_ascii=False, sort_keys=True)
-                    except (ValueError, TypeError):
-                        pass
-                if isinstance(out, str):
-                    out = re.sub(r'\b\d+(?:\.\d+)?\s*(?:ms|s|seconds?)\b', '<耗时>', out)
-                return json.dumps([name, args, out], ensure_ascii=False, sort_keys=True)
-        except (ValueError, TypeError):
+            if isinstance(arr, list) and len(arr) == 3 and isinstance(arr[0], str) and isinstance(arr[1], dict):
+                return arr
+        except (ValueError, RecursionError):
             pass
-    return text
+    return '', {}, raw
 
 
-def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budget=None):
+def _step_repeat_key(parts):
+    """源码中的 1s、2s 可能是不同版本的实值，不能按日志耗时去噪。"""
+    name, args, out = parts
+    if name == 'inspect_subtasks':
+        try:
+            data = json.loads(out) if isinstance(out, str) else out
+            if isinstance(data, dict) and isinstance(data.get('subtasks'), list):
+                slim = [
+                    (r.get('id'), r.get('state'), r.get('calls'), r.get('revision'), r.get('error', ''), len(r.get('recent_ops') or ()))
+                    for r in data['subtasks'] if isinstance(r, dict)
+                ]
+                return name, str(args.get('target', '')), json.dumps(slim, ensure_ascii=False, sort_keys=True)
+        except (ValueError, TypeError, RecursionError):
+            pass
+    if not isinstance(out, str):
+        out = json.dumps(out, ensure_ascii=False, sort_keys=True)
+    elif name and name not in _SOURCE_READS and name != 'batch_readonly':
+        out = re.sub(r'\b\d+(?:\.\d+)?\s*(?:ms|s|seconds?)\b', '<耗时>', out)
+    return name, json.dumps(args, ensure_ascii=False, sort_keys=True), out
+
+
+def _read_excerpt(name, args, text, origins):
+    """只节选可再查的源码资料；历史成果、测试、差异与显式失败不当作普通文件。"""
+    if not isinstance(name, str) or name not in _SOURCE_READS or not isinstance(text, str) or len(text) <= 480:
+        return text
+    if name == 'read_result' and origins.get(str(args.get('id')), 'read_file') not in _SOURCE_READS:
+        return text
+    from . import verifier
+    if not verifier.successful(name, text):
+        return text
+    # 原样保留开头的行号/版本、分页信息和尾部；中间只摘关键错误，避免整个源码因含 Error 而常驻。
+    key = ''
+    error = _ERROR.search(text, 180, len(text) - 80)
+    if error:
+        key = ' ' + text[max(180, error.start() - 32):error.end() + 100] + ' …'
+    return text[:180] + f'\n…[历史节选，原 {len(text)} 字符]…' + key + '\n' + text[-80:]
+
+
+def _condense_read(raw, parts, origins):
+    name, args, output = parts
+    if name == 'batch_readonly':
+        # 旧快照的批次可能混有交付和失败，逐项处理，保留外层参数及各条路径与查询范围。
+        try:
+            rows = json.loads(output)
+        except (ValueError, TypeError, RecursionError):
+            return raw
+        if not isinstance(rows, list):
+            return raw
+        for row in rows:
+            if isinstance(row, dict) and 'error' not in row and 'output' in row and isinstance(row.get('args', {}), dict):
+                row['output'] = _read_excerpt(row.get('tool'), row.get('args', {}), row['output'], origins)
+        brief = json.dumps(rows, ensure_ascii=False)
+    else:
+        brief = _read_excerpt(name, args, output, origins)
+    if brief == output:
+        return raw
+    result = json.dumps([name, args, brief], ensure_ascii=False)
+    return result if len(result) < len(raw) else raw
+
+
+def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budget=None,scale=1.0):
     """按窗口预算组装工具步骤，保留重复执行次数并返回去重/裁剪统计。"""
     steps=node.get('steps',())
     budget=max(800, int(char_budget)) if char_budget is not None else max(3000,min(600000,int(window)*3//4))
@@ -304,25 +350,35 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
     trimmed_chars=0
     repeated_ops=0
     folded_steps=0
-    kept=[]; seen=set()
-    keys=[]
+    from . import metering
+    seen=set()
+    entries=[]
+    read_tokens=0
+    condensed_reads=0
+    origins={row['id']: row['name'] for row in node.get('work_index', ())}
     for raw in steps:
         if raw.startswith('（已按规则自动折叠 '):
             folded_steps+=1
-            keys.append(None)
             continue
-        k=_step_repeat_key(raw)
-        keys.append(k)
+        parts = _step_parts(raw)
+        k = _step_repeat_key(parts)
+        entries.append((raw, k, parts))
+        if k not in counts and (parts[0] in _SOURCE_READS or parts[0] == 'batch_readonly'):
+            read_tokens += metering.calibrated_estimate(raw, scale)
         counts[k]=counts.get(k,0)+1
+    # 窗口不是填充目标。读搜材料膨胀后才节选旧回执，不限制新批次、交付和写入验证的用量。
+    pressure = read_tokens > 32000 or sum(len(row[0]) for row in entries) > left
+    receipts = node.get('tool_receipts') or ()
+    latest = receipts[-1].get('turn') if receipts else None
+    batch = sum(r.get('turn') == latest for r in receipts) if latest is not None else 0
+    recent = max(6, batch)
     # 给每条唯一且最近出现的步骤分层排序：
     # tier=2：最近 6 条未折叠唯一步骤（绝不被旧折叠行或关键词得分挤掉）
     # tier=1：其余未折叠唯一步骤（按重要性与阶段相关性排序）
     # tier=0：[已折叠] 历史摘要行（仅在剩余预算充足时补充）
     unique_items=[]
     unfolded_seen=0
-    for idx_rev, (raw, k) in enumerate(zip(reversed(steps), reversed(keys))):
-        if k is None:
-            continue
+    for idx_rev, (raw, k, parts) in enumerate(reversed(entries)):
         if k in seen:
             dedup_chars+=len(raw)+1
             continue
@@ -332,8 +388,14 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
             tier = 0
         else:
             unfolded_seen += 1
-            tier = 2 if unfolded_seen <= 6 else 1
-        important = 2 if re.search(r'Error|Exception|Traceback|退出码 [1-9]|失败|受阻|冲突|read_subtask_result|dispatch_|request_task', raw) else 0
+            tier = 2 if unfolded_seen <= recent else 1
+        if pressure and tier == 1 and (parts[0] in _SOURCE_READS or parts[0] == 'batch_readonly'):
+            brief = _condense_read(raw, parts, origins)
+            if brief != raw:
+                trimmed_chars += len(raw) - len(brief)
+                condensed_reads += 1
+                raw = brief
+        important = 12 if parts[0] not in _SOURCE_READS and (parts[0] or _ERROR.search(raw)) else 0
         rel = _relevance_score(raw[:400], terms)
         # tier=2 内优先保持最新一批完整顺位；tier=1/0 内按重要性+相关性排序再看新旧。
         sub_score = 0 if tier == 2 else (important + rel)
@@ -374,7 +436,7 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
     # 按原始时间顺序输出
     kept=[entry for _, entry in sorted(chosen, key=lambda x: -x[0])]
     text=index+'\n'+'\n'.join(kept)
-    stats=dict(dedup_chars=dedup_chars,trimmed_chars=trimmed_chars,repeated_ops=repeated_ops,
+    stats=dict(dedup_chars=dedup_chars,trimmed_chars=trimmed_chars,repeated_ops=repeated_ops,condensed_reads=condensed_reads,
                folded_steps=folded_steps,kept_steps=len(kept),total_steps=len(steps),
                index_chars=len(index),chars=len(text))
     return text, stats

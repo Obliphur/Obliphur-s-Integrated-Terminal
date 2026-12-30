@@ -47,7 +47,7 @@ def _tokens_to_chars(tokens, scale=1.0):
 def _has_code_steps(steps, node=None):
     if isinstance(node, dict) and (node.get('work_index') or node.get('file_versions')):
         return True
-    code_names = ('read_file', 'read_result', 'search_code', 'search_files', 'file_diff',
+    code_names = ('read_file', 'read_result', 'search_code', 'search_files', 'list_files', 'batch_readonly', 'file_diff',
                   'edit_file', 'apply_patch', 'run_program', 'git', 'project_test')
     for s in (steps or ()):
         head = s[:80]
@@ -107,7 +107,7 @@ def assemble(tree, node, room, *, window, docs='', shared_paths=(), shared_artif
     step_text = ''
     step_stats = dict(dedup_chars=0, trimmed_chars=0, repeated_ops=0, folded_steps=0, kept_steps=0, total_steps=len(steps), index_chars=0, chars=0)
     if steps:
-        if auto_compact or compact_ratio < 0.99 or max_chars is not None:
+        if auto_compact:
             l3_chars = min(600000, _tokens_to_chars(budgets['L3'], scale))
             if is_agy:
                 l3_chars = min(l3_chars, 20000)
@@ -117,15 +117,12 @@ def assemble(tree, node, room, *, window, docs='', shared_paths=(), shared_artif
             step_text, step_stats = work_state.context_with_stats(
                 tree, node, room, window,
                 stage=stage_text, query_terms=(node.get('message', '')[:240],),
-                char_budget=l3_chars,
+                char_budget=l3_chars, scale=scale,
             )
         else:
+            # 关闭自动压缩时不按任意字符数截断或去重；真实模型窗口、命令行限制由发送层处理。
             idx = work_state.index_text(tree, node, room, 4000, stage=stage_text, query_terms=(node.get('message', '')[:240],))
-            joined = '\n'.join(steps)
-            if len(joined) > 120000:
-                step_stats['trimmed_chars'] = len(joined) - 120000
-                joined = joined[-120000:]
-            step_text = idx + '\n' + joined
+            step_text = idx + '\n' + '\n'.join(steps)
             step_stats['kept_steps'] = len(steps)
             step_stats['index_chars'] = len(idx)
             step_stats['chars'] = len(step_text)
@@ -189,6 +186,7 @@ def assemble(tree, node, room, *, window, docs='', shared_paths=(), shared_artif
         budgets=dict(L0_L1=budgets['L0_L1'], L2=budgets['L2'], L3=budgets['L3'], L4=budgets['L4'], L5=budgets['L5'], reserve=budgets['reserve']),
         step_dedup_chars=step_stats['dedup_chars'],
         step_trimmed_chars=step_stats['trimmed_chars'],
+        condensed_reads=step_stats.get('condensed_reads', 0),
         repeated_ops=step_stats['repeated_ops'],
         folded_steps=step_stats['folded_steps'],
         kept_steps=step_stats['kept_steps'],

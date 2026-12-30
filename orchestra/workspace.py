@@ -20,7 +20,10 @@ OPS = {"list_connections": "", "get_task_status": "", "inspect_subtasks": "targe
        "create_artifact": "name,content,kind?,parent?", "list_artifacts": "", "read_artifact": "id"}
 OPS.update(ask_user="message",notify_user="message",escalate="message",submit_final_result="message,artifact_id?")
 SHARE = {"request_review":"target,message,artifact_id?", "send_message": "target,message", "request_task": "target,message", "share_artifact": "target,message,artifact_id?", "dispatch_parallel": "items", "dispatch_plan": "steps"}
-CREATE_ROOM_OP = {"create_room": "name,memory,profile?,backup?,context?,policy?,timeout?,retries?,cooldown_reset?,cooldown_minutes?,cooldown_cycles?,auto_compact?,compact_percent?,actions?,color?"}
+CREATE_ROOM_OP = {
+    'create_room': 'name,memory?,profile?,backup?,context?,policy?,timeout?,retries?,cooldown_reset?,cooldown_minutes?,cooldown_cycles?,auto_compact?,compact_percent?,actions?,color?,visible?,delegate?',
+    'archive_room': 'target',
+}
 REVIEW_OPS = {"review_artifact": "id,verdict,notes?"}
 
 
@@ -268,8 +271,8 @@ def execute(room, name, args, approve, revision_store=None, revision_meta=None, 
         import tempfile
         test = args["name"]
         require(test in TESTS and root(room,alias) == ROOT, "只允许在 OIT 目录运行指定自检")
-        require(full or approve("运行 OIT 自检", f"python checks/{test}\n将以当前用户权限运行本地项目代码。"), "用户拒绝执行")
+        require(approve and approve("运行 OIT 自检", f"python checks/{test}\n将以当前用户权限运行本地项目代码。"), "用户拒绝执行")
         with tempfile.TemporaryDirectory(prefix='oit_pycache_') as cache_dir:
             env = dict(os.environ, PYTHONPYCACHEPREFIX=cache_dir)
-            return _run_program([sys.executable, str(ROOT / 'checks' / test)], ROOT, begin_write if full else None, cancel=cancel, progress=progress, timeout=timeout, env=env)
+            return _run_program([sys.executable, str(ROOT / 'checks' / test)], ROOT, cancel=cancel, progress=progress, timeout=timeout, env=env)
     raise ValueError("不支持的操作")

@@ -246,6 +246,24 @@ def before(room, args):
     return None
 
 
+def task_summary(room, report, versions):
+    """完整观察供复核；模型只接收当前节点已建立读写基线的文件名，不发送其他人的路径和哈希。"""
+    relevant = []
+    for change in report['changes']:
+        try:
+            path = workspace.resolve(room, change['path'], change['folder'])
+        except _ERRORS:
+            continue
+        key = workspace.version_key(path)
+        if any(prefix + key in versions for prefix in ('', 'partial:', 'reread:')):
+            relevant.append([change['folder'], change['path'], change['kind']])
+    if not relevant:
+        return ''
+    import json
+    suffix = '（仅部分）' if report['partial'] or len(relevant) > 8 else ''
+    return '工作区观察（来源不确定，不作写入凭证，请复核）' + suffix + '：' + json.dumps(relevant[:8], ensure_ascii=False)[:800]
+
+
 def after(room, state):
     """差异沿用工作区路径和完整 SHA-256，缺失侧为 MISSING；不参与写入防重。"""
     result = dict(changes=[], partial=True, observed_only=True)

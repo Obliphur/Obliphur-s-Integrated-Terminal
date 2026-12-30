@@ -13,7 +13,7 @@ _GROUPS = (
     (r'定时|提醒|闹钟|计划任务|周期任务|查看计划|每[天周月日]|schedule|timer',
      {'schedule_task', 'list_schedules', 'cancel_schedule'}),
     (r'记忆|记住|记下|偏好|习惯|remember', {'remember'}),
-    (r'建房|招聘|新员工|招募|(?:新建|创建).{0,12}员工|create_room', {'create_room'}),
+    (r'建房|招聘|新员工|招募|增员|减员|下级|子代理|(?:新建|增加|创建|删除|移除|归档).{0,12}员工|create_room|archive_room', {'create_room', 'archive_room'}),
     (r'查找|读取|查看文件|文件|目录|代码|源码|搜索|工作区|定位|file|search|read', _FILES),
     (r'修改|写入|写文件|写一个|改写|编辑|修复|修正|开发|实现|重构|补丁|删除|重命名|移动|复制|恢复|新建|创建文件|edit|patch|write', _EDIT),
     (r'运行|程序|命令|编译|构建|测试|自检|复测|回归|脚本|终端|test|build|run_program', _PROGRAM),
@@ -172,6 +172,19 @@ def _program_risk(args):
         return 'critical'
     # L5 已单独授权程序执行。一般程序不降为只读，也不强制每次重批。
     return 'write'
+
+
+def program_reason(args):
+    """只描述触发审批的信号，不把字符串命中误报成已经发生的操作。"""
+    command = ' '.join([args.get('program', ''), *args.get('arguments', [])]).lower()
+    reasons = []
+    if _PACKAGES.search(command):
+        reasons.append('安装、卸载或发布')
+    if re.search(r'\b(?:https?|ftp)://|\b(?:curl|wget|scp|ssh|upload|push)\b|\.(?:post|put|urlopen)\s*\(', command):
+        reasons.append('网络地址或数据传输')
+    if re.search(r'\b(?:rm|rmdir|rmtree|unlink|del|delete|remove|remove-item|erase|shred|diskpart|mkfs)\b', command):
+        reasons.append('删除或清理文件')
+    return '命令涉及' + '、'.join(reasons or ['需单独核实的本机操作']) + '，请核对实际目标。'
 
 
 def risk(name, args):

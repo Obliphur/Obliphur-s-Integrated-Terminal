@@ -216,8 +216,8 @@ def _capture(command, cwd, begin=None, *, cancel=None, progress=None, timeout=12
                 reader.join(.3)
 
 
-def run(command, cwd, begin=None, *, cancel=None, progress=None, timeout=120):
-    return _result(*_capture(command, Path(cwd), begin, cancel=cancel, progress=progress, timeout=timeout))
+def run(command, cwd, begin=None, *, cancel=None, progress=None, timeout=120, env=None):
+    return _result(*_capture(command, Path(cwd), begin, cancel=cancel, progress=progress, timeout=timeout, env=env))
 
 
 def _read(path):

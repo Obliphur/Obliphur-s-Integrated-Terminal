@@ -49,6 +49,12 @@ def command(base):
     assert rows['result.py']['kind'] == 'created' and rows['result.py']['before_sha'] == 'MISSING'
     assert rows['result.py']['after_sha'] == hashlib.sha256(b'print(4)').hexdigest()
     assert 'print(4)' not in json.dumps(result) and 'print(4)' not in repr(state)
+    assert not changes.task_summary(room, result, {})
+    baseline = {'partial:' + workspace.version_key((src / 'same.txt').resolve()): rows['same.txt']['before_sha']}
+    summary = changes.task_summary(room, result, baseline)
+    assert 'same.txt' in summary and '不作写入凭证' in summary
+    assert all(s not in summary for s in ('旧.txt', 'result.py', rows['same.txt']['after_sha']))
+    assert len(result['changes']) == 3 and result['observed_only']
     print('P37.12 无挂载 L5、真实非零退出、增删改 SHA 与写入凭证隔离 OK')
 
 

@@ -213,7 +213,9 @@ class Hub:
         if op=='approve':
             grant=t.get('approval')
             require(grant and grant['id']==req.get('approval'),'授权已失效')
-            if grant.get('scope') and req.get('task_scope') is True:
+            if req.get('task_scope') is True:
+                require(grant.get('scope_label') and grant.get('scope') and req.get('rev') == t['rev'],
+                        '当前操作不支持任务授权或授权已过期')
                 grant=dict(grant,task_scope=True)
             if req.get('accept') is not True:
                 op='cancel'
@@ -270,7 +272,7 @@ class Hub:
                     n.pop('pending',None)
                     n['steps'].append('用户已核实操作完成，禁止重复：'+t['effect'])
                 elif n.get('pending') and t.get('scope')==tasks.scope(board.load(desk.folder)):
-                    graph=board.load(desk.folder)
+                    graph=org_adjust.with_temporary(board.load(desk.folder), t)
                     scope=areas.effective(graph,board.effective_rooms(graph, desk)[n['target']])
                     require(tool_recovery.verify(scope,n['pending'])!='confirmed',
                             '当前文件已符合目标，不能直接重复写入。请核对后选择已生效。')
@@ -348,7 +350,8 @@ class Hub:
                     n = batch_root
             if req.get('backup'):
                 require(not n.get('pending'),'请先处理未完成的工具操作')
-                room=next(r for r in board.load(desk.folder)['rooms'] if r['id']==n['target'])
+                graph = org_adjust.with_temporary(board.load(desk.folder), t)
+                room=next(r for r in graph['rooms'] if r['id']==n['target'])
                 require(room.get('backup') and room['backup']!=room['profile'],'无可用备用配置')
                 n.update(backup=True,images_sent=False)
             if req.get('profile'):
@@ -370,11 +373,12 @@ class Hub:
             require((not t.get('limit') or t['calls']<t['limit']) and t['seconds']>0,'剩余时长不足')
         tl=None
         if op=='respond':
-            tl=[(n['target'],'main','user_responded','主管答复：'+req['message'].strip()[:120],n['id'])]
+            tl=[(n['target'],'main','user_responded','用户答复：'+req['message'].strip()[:120],n['id'])]
         elif op=='approve':
-            tl=[(n['target'],'main','user_approved','主管批准授权：'+grant['title'][:120],n['id'])]
+            action = '用户批准任务内复用：' if grant.get('task_scope') else '用户批准单次操作：'
+            tl=[(n['target'],'main','user_approved',action+grant['title'][:120],n['id'])]
         elif op=='retry':
-            tl=[(n['target'],'main','user_retried','主管发起重试'+('（切换备用）' if req.get('backup') else ''),n['id'])]
+            tl=[(n['target'],'main','user_retried','用户发起重试'+('（切换备用）' if req.get('backup') else ''),n['id'])]
         return self.start(desk,{},t,grant,timeline=tl)
 
     def _portal_id(self, peer_id):
@@ -917,6 +921,21 @@ class Hub:
                 return {}
             if op in ('cancel','approve','respond','retry','resume_budget'):
                 return self.control(desk,req)
+            if op=='revoke_approvals':
+                ident = req['id']
+                job = self.jobs.get(ident)
+                require(not job or job.desk is desk, '任务不属于该画布')
+                with job.tree_lock if job else nullcontext():
+                    tree = job.t if job else desk.tasks.load(ident)
+                    require(not tree['finished'] and tree['rev'] == req.get('rev'), '任务已更新，请刷新')
+                    require(tree.pop('host_grants', None), '没有可撤销的任务授权')
+                    events = [(tasks.current(tree)['target'], 'main', 'grants_revoked', '用户已撤销本任务的后续授权', ident)]
+                    if job:
+                        job.save(timeline=events)
+                    else:
+                        desk.tasks.save(tree, timeline=events)
+                        desk.states[ident] = tasks.public(tree)
+                    return {}
             if op=='clear_tool_results':
                 from . import work_state
                 ident=req['id']
@@ -999,7 +1018,7 @@ class Hub:
                 t=desk.tasks.load(req['id'])
                 g=board.load(desk.folder)
                 d=org_adjust.diff_scope(t,g,catalog.stamp())
-                d['reassign_candidates']=org_adjust.reassign_candidates(t,g)
+                d['reassign_candidates']=org_adjust.reassign_candidates(t,org_adjust.with_temporary(g,t))
                 d['rev']=t['rev']
                 d['uncertain']=bool(t.get('effect'))
                 return d
@@ -1265,6 +1284,9 @@ class Hub:
                 require(not source.get("portal"), "不能复制外交官")
                 uid=secrets.token_hex(10)
                 new=dict(source,id=uid,name=req["name"].strip(),x=source["x"]+44,y=source["y"]+110,deny_files=True,mode="controlled")
+                # 复制员工不复制管理权；直属关系必须通过新的直接授权重新建立。
+                new.pop("parent_id", None)
+                new.pop("parent_room", None)
                 graph["rooms"].append(new)
                 incoming = [a if b==source["id"] else b for a,b in graph["edges"] if source["id"] in (a,b)]
                 copies={}

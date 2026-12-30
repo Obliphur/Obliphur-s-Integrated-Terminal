@@ -334,7 +334,11 @@ function pruneRelations(g){
  const ids=new Set(g.rooms.map(r=>r.id)),edges=new Set();
  for(const [a,b] of g.edges)if(ids.has(a)&&ids.has(b)){edges.add(a+':'+b);edges.add(b+':'+a)}
  if(g.relations)g.relations=g.relations.filter(r=>edges.has(r.source+':'+r.target));
- for(const r of g.rooms)if(r.overrides)for(const id of Object.keys(r.overrides))if(!edges.has(id+':'+r.id))delete r.overrides[id]
+ for(const r of g.rooms){
+  const parent=r.parent_id||r.parent_room;
+  if(parent&&!edges.has(parent+':'+r.id)){delete r.parent_id;delete r.parent_room}
+  if(r.overrides)for(const id of Object.keys(r.overrides))if(!edges.has(id+':'+r.id))delete r.overrides[id]
+ }
 }
 const relationNames={send:'普通通信',delegate:'委派任务',notice:'仅通知',review:'请求审核',supervise:'监督管理'};
 function relationActions(g,source,target){

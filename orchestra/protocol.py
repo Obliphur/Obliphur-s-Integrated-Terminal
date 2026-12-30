@@ -24,6 +24,13 @@ def _examples(tools):
         hints.append('并行示例：{"tool":"dispatch_parallel","args":{"items":[{"target":"员工A","message":"指令1"},{"target":"员工B","message":"指令2"}]}}')
     if "dispatch_plan" in tools:
         hints.append('依赖编排示例：{"tool":"dispatch_plan","args":{"steps":[{"id":"s1","target":"开发","message":"实现"},{"id":"s2","target":"审查","message":"检查","depends_on":["s1"]}]}}')
+    if 'read_file' in tools:
+        hint = '独立读搜合并到同轮 tools，先定位再按行批量阅读，只补读缺失范围，不反复整读。'
+        if 'ranges' in str(tools['read_file']):
+            hint += '同文件多段用一次 read_file，如 ranges:[[10,30],[80,95]]。'
+        if 'read_result' in tools:
+            hint += '有索引时用 read_result(id,offset,limit) 取回历史片段，不代替写后验证。'
+        hints.append(hint)
     if "write_file" in tools:
         hints.append('修改已有文件前先 read_file，有冲突须重读并保留他人修改。写文件示例：{"tool":"write_file","args":{"folder":"D1","path":"note.md","content":"正文"}}')
     if "run_program" in tools:

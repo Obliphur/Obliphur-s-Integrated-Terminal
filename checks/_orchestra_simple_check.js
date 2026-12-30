@@ -11,6 +11,29 @@ const {chromium}=require('playwright');
   await page.goto(process.argv[2]);await page.waitForSelector('#main');await page.waitForFunction(()=>polledOnce&&!polling);
   assert.equal(await page.evaluate(()=>jobs[0].simple_chat),true);
   await snap('canvas');
+  const openZone=async()=>{
+   await page.evaluate(()=>editArea(zones().find(a=>a.id==='modelZone')||{...freshArea(),id:'modelZone',x:1600,y:800,w:220,h:160}));
+   await page.click('#areaModelsBox summary')
+  };
+  const saveZone=async()=>{await click('保存工作区');await page.waitForFunction(()=>!$('areaEditor').open&&!areaModelState)};
+  const model=page.locator('.areaModelRow[data-profile-id="demo"]');
+  await openZone();assert.ok(await model.locator('[type=checkbox]').isDisabled());
+  await model.locator('.areaModelNote').fill('本地复核');await saveZone();
+  await openZone();assert.ok(await page.isChecked('#areaModeInherit'));
+  assert.equal(await model.locator('.areaModelNote').inputValue(),'本地复核');
+  await page.check('#areaModeExplicit');assert.match(await page.innerText('#areaModelsBadge'),/禁止增员/);await saveZone();
+  await openZone();assert.ok(await page.isChecked('#areaModeExplicit'));await model.locator('[type=checkbox]').check();await saveZone();
+  assert.deepEqual(await page.evaluate(()=>zones().find(a=>a.id==='modelZone').model_whitelist),['demo']);
+  await openZone();await page.check('#areaModeInherit');await model.locator('.areaModelNote').fill('');await saveZone();
+  assert.ok(await page.evaluate(()=>{
+   const a=zones().find(a=>a.id==='modelZone'),g=structuredClone(board);
+   g.rooms[1].parent_id=g.rooms[1].parent_room='main';pruneRelations(g);
+   if(g.rooms[1].parent_id!=='main')return false;
+   g.edges=g.edges.filter(e=>!e.includes('one'));pruneRelations(g);
+   return !('model_whitelist' in a||'model_notes' in a||'parent_id' in g.rooms[1]||'parent_room' in g.rooms[1])
+  }));
+  assert.ok(await page.evaluate(()=>commit(g=>g.areas=g.areas.filter(a=>a.id!=='modelZone'))));
+  console.log('工作区备注、空名单、指定模型、恢复继承及断连解除直属关系 OK');
   await page.click('#settingsMenu');await page.click('#systemSettings summary');
   assert.equal(await page.inputValue('#globalTimeout'),'135');
   assert.equal(await page.locator('#globalAuto [name=auto_clear]').count(),0);
@@ -65,11 +88,16 @@ const {chromium}=require('playwright');
   await page.click('#settingsMenu');await page.click('#systemSettings summary');await click('恢复初始值');await click('保存全局默认值');
   await page.waitForFunction(()=>!Object.keys(systemDefaults).length);
   await page.keyboard.press('Escape');
-  assert.equal((await preview())[0],'超时 180 秒 · 重试 0 次 · 间歇 5 分钟 × 2 轮 · 自动压缩 25%');
+  assert.equal((await preview())[0],'超时 180 秒 · 重试 0 次 · 间歇 5 分钟 × 2 轮 · 自动压缩 20%');
   await page.keyboard.press('Escape');
   await page.click('#tasks');await page.locator('#jobRows .taskTitle').waitFor({state:'attached'});
   assert.equal(await page.isVisible('#jobRows .taskTitle'),false);
   await snap('tasks');await page.click('#jobRows .chatHistory summary');assert.ok(await page.isVisible('#jobRows .taskTitle'));
+  await page.click('#jobRows .taskTitle');await page.waitForSelector('.taskAnswer');
+  assert.equal(await page.innerText('.taskAnswer'),'你好！');
+  assert.equal(await page.locator('.taskDetail>details:not([open])').count(),2);
+  await page.click('.taskWork>summary');assert.match(await page.innerText('.taskWork'),/工作摘要/);
+  assert.doesNotMatch(await page.innerText('.taskWork'),/任务诊断|工具|节点记录|运行日志/);
   await page.keyboard.press('Escape');
   await page.locator('.node[data-id=one]').click();await page.waitForSelector('.panel textarea');
   await page.locator('.feed .peer').getByText('你好！',{exact:true}).waitFor();await snap('chat');

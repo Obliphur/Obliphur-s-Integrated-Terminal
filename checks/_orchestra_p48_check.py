@@ -89,6 +89,33 @@ def check_budgets_and_scale():
     assert len(big_res['step_text']) > 54000, len(big_res['step_text'])
 
 
+def check_large_read_context():
+    node = tasks.node('main', 'boss', '核对工作区改动')
+    tree = dict(nodes=[node], scheduled=False, workspace_epoch=0, calls=40)
+    room = dict(id='boss', level=1)
+    rows = [dict(tool='read_file', args=dict(path='legacy.py', ranges=[[1, 20], [90, 99]]), output='z' * 8000),
+            dict(tool='search_files', args=dict(query='missing'), error='旧批次失败：路径错误')]
+    steps = [json.dumps(['batch_readonly', {}, json.dumps(rows, ensure_ascii=False)], ensure_ascii=False)]
+    for i in range(100):
+        name = 'read_file' if i % 2 else 'search_code'
+        args = dict(path=f'src/m{i}.py', start_line=50) if i % 2 else dict(query=f'sym_{i}', offset=i)
+        steps.append(json.dumps([name, args, 'x' * 4000 + f'MIDDLE_{i}!' + 'y' * 4000]))
+    protected = [json.dumps([name, dict(path='result.py'), 'a' * 600 + name + 'b' * 600])
+                 for name in ('write_file', 'project_test', 'read_subtask_result', 'file_diff')]
+    protected.append('第 1 项 read_file 失败：请核对模块路径')
+    steps[92:92] = protected
+    node.update(steps=list(steps), tool_receipts=[dict(turn=40)] * 8)
+    out = context_assembler.assemble(tree, node, room, window=1000000, scale=1.05)
+    text = out['step_text']
+    assert node['steps'] == steps and all(s in text for s in protected + steps[-8:])
+    assert 'legacy.py' in text and '旧批次失败' in text and 'src/m1.py' in text and 'sym_0' in text
+    assert 'MIDDLE_1!' not in text and out['report']['condensed_reads'] > 80
+    assert out['report']['layers_tokens']['L3'] < 45000
+    full = context_assembler.assemble(tree, node, room, window=1000000, auto_compact=False)
+    assert '\n'.join(steps) in full['step_text'] and full['report']['step_trimmed_chars'] == 0
+    assert full['report']['layers_tokens']['L3'] > 150000
+
+
 def check_relevance_and_layers():
     boss = tasks.node('main', 'boss', '整合办公室横向剖面与管理逻辑方案')
     c1 = tasks.node('boss', 'emp1', '横向剖面', parent=boss['id'], action='delegate')
@@ -151,6 +178,7 @@ def check_notes_and_final_budget():
 
 if __name__ == '__main__':
     check_budgets_and_scale()
+    check_large_read_context()
     check_relevance_and_layers()
     check_notes_and_final_budget()
     print('Orchestra P48 OK')

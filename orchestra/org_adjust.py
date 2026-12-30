@@ -21,6 +21,7 @@ def snapshot(graph):
             level=scope['level'],
             mounts=scope['mounts'],
             delegate=bool(r.get("delegate", False)),
+            staff_profiles=sorted(area_profiles(graph, r)) if r.get('delegate') else [],
             accept=bool(r.get("accept", True)),
             paused=bool(r.get("paused", False)),
             portal=r.get("portal", ""),
@@ -95,6 +96,14 @@ def diff_scope(tree, graph, version):
         ):
             if or_.get(field) != nr.get(field):
                 changes.append(f"{label}：{or_.get(field)} → {nr.get(field)}")
+        if 'staff_profiles' in or_ and nr['staff_profiles'] != or_['staff_profiles']:
+            added = set(nr['staff_profiles']) - set(or_['staff_profiles'])
+            removed = set(or_['staff_profiles']) - set(nr['staff_profiles'])
+            if added:
+                changes.append('新增可用于增员的模型：' + '、'.join(sorted(added)))
+                esc = True
+            if removed:
+                changes.append('撤销可用于增员的模型：' + '、'.join(sorted(removed)))
         added_mounts = sorted(set(nr["mounts"]) - set(or_["mounts"]))
         removed_mounts = sorted(set(or_["mounts"]) - set(nr["mounts"]))
         if added_mounts:
@@ -194,6 +203,8 @@ def rebind(tree, graph, version, *, reassign_to="", reason=""):
     old_approval = tree.pop("approval", None)
     had_approval = bool(old_approval)
     had_approval = bool(tree.pop("cli_grants", None)) or had_approval
+    had_approval = bool(tree.pop('host_grants', None)) or had_approval
+    current_graph = with_temporary(graph, tree)
     tree.pop('business_decisions',None)
     approval_owner = old_approval.get('owner') if isinstance(old_approval, dict) else None
     for node in tree['nodes']:
@@ -215,6 +226,7 @@ def rebind(tree, graph, version, *, reassign_to="", reason=""):
             node['state']='已中断'
             if node.get('live_op')=='等待授权':
                 node.pop('live_op',None)
+        node.pop('host_reviewed', None)
         node.pop('last_consult',None)
         node.pop('reused_consult',None)
         request=node.pop('consult',None)
@@ -235,7 +247,7 @@ def rebind(tree, graph, version, *, reassign_to="", reason=""):
     reassign_to = str(reassign_to or "").strip()
     if reassign_to:
         require(not tree.get("effect"), "存在未核实的外部操作，禁止直接转派；请先核实")
-        cands = {c["id"]: c["name"] for c in reassign_candidates(tree, graph)}
+        cands = {c["id"]: c["name"] for c in reassign_candidates(tree, current_graph)}
         require(reassign_to in cands, "目标员工不可用或未获该方向授权")
         target_name = cands[reassign_to]
         old_target = cur["target"]
@@ -267,7 +279,7 @@ def rebind(tree, graph, version, *, reassign_to="", reason=""):
                    replacement["id"]))
     else:
         # 若原员工已被删除且未转派，禁止静默留下悬空目标
-        require(any(r["id"] == cur["target"] for r in graph["rooms"]),
+        require(any(r["id"] == cur["target"] for r in current_graph["rooms"]),
                 "当前节点所属员工已从画布删除，请选择转派目标员工")
         tl.append((cur["target"], "main", "org_adjusted",
                    "用户确认并重绑定组织变更" + (f"：{reason[:80]}" if reason else ""),
@@ -329,27 +341,83 @@ def run_overrides(values, *, legacy=False):
     return overrides
 
 
-def add_room_to_graph(graph, req, *, allowed_profiles=None, room_id=""):
-    """向画布动态增派新员工（默认 zero-privilege：controlled、deny_files=True、level=0）。"""
+def direct_parent(graph, room_id):
+    """只有明示的直属关系才授予归档权，旧画布的普通连线不推断为上下级。"""
+    room = next((r for r in graph['rooms'] if r['id'] == room_id), None)
+    if not room or room_id == 'main':
+        return ''
+    return room.get('parent_id') or room.get('parent_room', '')
+
+
+def area_profiles(graph, parent_room):
+    """工作区白名单按创建者覆盖的全部工作区求交集；旧字段缺失时仅继承主/备配置。"""
+    explicit = areas.model_limit(graph, parent_room)
+    if explicit is not None:
+        return explicit
+    return {v for v in (parent_room.get('profile'), parent_room.get('backup')) if v}
+
+
+def model_note(graph, room, ref):
+    notes = [a.get('model_notes', {}).get(ref, '').strip() for a in areas.groups_for(graph, room)]
+    return '；'.join(dict.fromkeys(filter(None, notes)))[:areas.MAX_NOTE_LEN]
+
+
+def split_temporary(graph):
+    """任务私有成员及其连接只进入任务快照，不能污染画布或改变其他任务的权限指纹。"""
+    hidden = {r['id'] for r in graph['rooms'] if r.get('temporary')}
+    def part(temporary):
+        return dict(rooms=[r for r in graph['rooms'] if (r['id'] in hidden) == temporary],
+                    edges=[e for e in graph['edges'] if bool(hidden.intersection(e)) == temporary],
+                    relations=[r for r in graph.get('relations', [])
+                               if (r['source'] in hidden or r['target'] in hidden) == temporary])
+    return dict(graph, **part(False)), part(True)
+
+
+def with_temporary(graph, tree):
+    temporary = tree.get('temporary_org')
+    if not temporary or tree.get('finished'):
+        return graph
+    merged = dict(graph)
+    for key in ('rooms', 'edges', 'relations'):
+        merged[key] = [*graph.get(key, []), *temporary[key]]
+    board.validate(merged)
+    return merged
+
+
+def add_room_to_graph(graph, req, *, allowed_profiles=None, room_id="", creator_id=""):
+    """创建直属员工；复制安全运行属性，文件权限保持零提权。"""
     before_access = areas.access(graph)
     next_g = copy.deepcopy(graph)
     name = str(req.get("name", "")).strip()
     require(0 < len(name) <= 40, "新员工名称须在 1 至 40 字之间")
-    require(all(r["name"].strip().casefold() != name.casefold() for r in next_g["rooms"]), "员工名称已存在")
-    parent_id = str(req.get("parent_room", "main") or "main").strip()
-    parent_room = next((r for r in next_g["rooms"] if r["id"] == parent_id), None)
-    require(parent_room is not None, "接入上级员工不存在")
-    profile = str(req.get("profile", "") or "").strip()
-    backup = str(req.get("backup", "") or "").strip()
-    if allowed_profiles is not None:
-        for ref in (profile, backup):
-            if ref:
-                require(ref in allowed_profiles, f"配置不存在或未授权：{ref}")
-    memory = str(req.get("memory", "") or "").strip()[:1000]
-    color = str(req.get("color", "blue") or "blue")
+    parent_id = str(req.get('parent_id', req.get('parent_room', creator_id or 'main')) or 'main').strip()
+    require(req.get('parent_room', parent_id) == parent_id, '直属上级不一致')
+    parent_room = next((r for r in next_g['rooms'] if r['id'] == parent_id), None)
+    require(parent_room and not parent_room.get('portal'), '接入上级员工不存在')
+    visible = req.get('visible', not parent_room.get('temporary'))
+    require(type(visible) is bool, 'visible 须为布尔值')
+    require(not (visible and parent_room.get('temporary')), '临时员工只能创建临时下级')
+    require(visible or creator_id, '临时员工只能在具体任务内创建')
+    # 主管手动增派仍可创建未绑定的员工；工具调用必须绑定真实调用者与可用目录。
+    defaults = parent_room if creator_id else {}
+    profile = str(req.get('profile', defaults.get('profile', '')) or '').strip()
+    backup = str(req.get('backup', defaults.get('backup', '')) or '').strip()
+    if creator_id:
+        require(creator_id == parent_id and parent_id != 'main' and parent_room.get('delegate') is True,
+                '只能创建自己的直属下级')
+        available = allowed_profiles if allowed_profiles is not None else {p['id'] for p in graph['profiles']}
+        eligible = area_profiles(graph, parent_room).intersection(available)
+        require(eligible, '当前工作区模型白名单中没有可用配置，禁止增员')
+        if 'backup' not in req and backup not in eligible:
+            backup = ''
+        require(profile in eligible and (not backup or backup in eligible), '配置不存在或未授权，请从可用白名单选择主备配置')
+    elif allowed_profiles is not None:
+        require(all(not ref or ref in allowed_profiles for ref in (profile, backup)), '配置不存在或未授权')
+    memory = str(req.get('memory', defaults.get('memory', '')) or '').strip()[:1000]
+    color = str(req.get('color', defaults.get('color', 'blue')) or 'blue')
     if color not in board.THEMES:
         color = "blue"
-    context = str(req.get("context", "separate") or "separate").strip()
+    context = str(req.get('context', defaults.get('context', 'separate')) or 'separate').strip()
     if context not in ("separate", "shared", "task", "none"):
         context = "separate"
     raw_actions = req.get("actions")
@@ -366,16 +434,30 @@ def add_room_to_graph(graph, req, *, allowed_profiles=None, room_id=""):
         if act not in cleaned:
             cleaned.append(act)
     rid = str(room_id or "").strip() or ("dyn_" + secrets.token_hex(4))
-    require(all(r["id"] != rid for r in next_g["rooms"]), "员工 ID 已存在")
+    if creator_id and 'supervise' not in cleaned:
+        cleaned.append('supervise')
     x, y = _find_safe_pos(next_g, parent_room)
+    inherited = {k: defaults[k] for k in (board.SYSTEM_KEYS | board.AUTO_DEFAULTS.keys() |
+                 {'tool_plan', 'tool_protocol', 'tool_allow'}) if k in defaults}
+    inherited.update(run_overrides(req, legacy=True))
+    policy = req.get('policy', defaults.get('policy', 'silent'))
     new_room = dict(
-        id=rid, name=name, x=x, y=y, profile=profile, backup=backup,
+        id=rid, parent_id=parent_id, name=name, x=x, y=y, profile=profile, backup=backup,
         mode="controlled", agent=False, level=0, deny_files=True,
-        policy=req.get("policy", "silent") if req.get("policy") in board.POLICIES else "silent",
-        context=context, accept=True, delegate=False, bridge=False, paused=False,
-        **run_overrides(req, legacy=True),
-        memory=memory, color=color, notes="", workspace="", group="",
+        policy=policy if policy in board.POLICIES else 'silent',
+        context=context, accept=defaults.get('accept', True),
+        delegate=req.get('delegate', defaults.get('delegate', False)),
+        bridge=defaults.get('bridge', bool(creator_id)), paused=False,
+        **inherited, memory=memory, color=color, notes="", workspace="", group="",
+        visible=visible, temporary=not visible, lifecycle="active" if not visible else "permanent",
     )
+    existing = next((r for r in next_g['rooms'] if r['id'] == rid), None)
+    if existing is not None:
+        existing_link = next((r for r in next_g.get('relations', ()) if r['source'] == parent_id and r['target'] == rid), {})
+        require(creator_id and existing_link.get('actions') == cleaned and
+                all(existing.get(k) == v for k, v in new_room.items() if k not in ('x', 'y')), '员工 ID 已存在')
+        return graph, rid
+    require(all(r['name'].strip().casefold() != name.casefold() for r in next_g['rooms']), '员工名称已存在')
     next_g["rooms"].append(new_room)
     next_g["edges"].append([parent_id, rid])
     next_g.setdefault("relations", [])
@@ -386,3 +468,26 @@ def add_room_to_graph(graph, req, *, allowed_profiles=None, room_id=""):
     board.validate(next_g)
     require(areas.access(next_g) == before_access, "动态增派不得扩大现有文件目录授权")
     return next_g, rid
+
+
+def remove_room_from_graph(graph, parent_id, room_id):
+    """归档直属下级；调用方须先验证运行任务与未交付成果。重复归档成功。"""
+    next_g = copy.deepcopy(graph)
+    room = next((r for r in next_g["rooms"] if r["id"] == room_id), None)
+    if room is None:
+        return next_g, False
+    owner = next((r for r in next_g['rooms'] if r['id'] == parent_id), None)
+    require(owner and owner.get('delegate') and parent_id != 'main' and not room.get('portal') and
+            direct_parent(next_g, room_id) == parent_id and any({room_id, parent_id} == set(e) for e in next_g['edges']),
+            '只能归档自己的直属下级')
+    require(not any((r.get('parent_id') or r.get('parent_room')) == room_id for r in next_g['rooms']) and
+            not any(r['source'] == room_id and 'supervise' in r['actions'] for r in next_g.get('relations', ())),
+            '该员工仍有直属下级，不能归档')
+    require(not any(room_id in e and parent_id not in e for e in next_g['edges']), '该员工仍连接其他单位，须先交接')
+    next_g['rooms'].remove(room)
+    for r in next_g['rooms']:
+        r.get('overrides', {}).pop(room_id, None)
+    next_g["edges"] = [e for e in next_g["edges"] if room_id not in e]
+    next_g["relations"] = [r for r in next_g.get("relations", []) if room_id not in (r["source"], r["target"])]
+    board.validate(next_g)
+    return next_g, True
