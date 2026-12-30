@@ -80,12 +80,8 @@ def _enqueue(tree, node, message, source, kind):
 
 
 def consume(tree, node_id):
-    rows = tree.setdefault("task_injections", {}).pop(node_id, [])
-    now = stamp()
-    for row in rows:
-        row["read_at"] = now
-        mark_read(row)
-    return rows
+    # 出队并不表示模型收到原文；回执在成功调用后单独提交。
+    return tree.setdefault('task_injections', {}).pop(node_id, [])
 
 
 def pending(tree, node_id=None):
@@ -164,7 +160,97 @@ def interject(job, req):
         item, created = _enqueue(job.t, node, req.get('message'), 'main', 'interject')
         if created:
             job.save(timeline=[job.event(node['target'], 'interject_queued', '插话排队：' + item['message'][:100], node['id'], 'main')])
+            _start_review(job, node)
         return dict(id=item['id'], node=node['id'], status=item['communication']['status'])
+
+
+def _start_review(job, parent):
+    """仅唤醒具备纠偏权限的等待主管，不把用户原文直接广播给员工。调用者持有树锁。"""
+    key = parent['id']
+    if (parent['state'] not in ('等待子任务', '等待并行子任务') or key in job.reviews
+            or 'follow_up' not in parent.get('tool_names', ()) or job.t['scheduled']
+            or parent.get('provider') not in ('api', 'codex', 'claude')
+            or job.rooms[parent['target']].get('mode') == 'native'):
+        return
+    worker = threading.Thread(target=_review_waiting, args=(job, parent), daemon=True, name='OrchReview')
+    job.reviews[key] = worker
+    worker.start()
+
+
+def await_review(job, node):
+    """不持有树锁或模型槽等待，避免同模型串行调度时互锁。"""
+    while True:
+        with job.tree_lock:
+            worker = job.reviews.get(node.get('parent')) or job.reviews.get(node['id'])
+        if not worker:
+            return
+        worker.join(.2)
+        job.check()
+
+
+def _review_waiting(job, parent):
+    from .runtime import ModelFailed
+    key = parent['id']
+    seen = set()
+    with job.tree_lock:
+        guard = job.progress_locks.setdefault(key, threading.Lock())
+    try:
+        with guard:
+            while True:
+                with job.tree_lock:
+                    limit = job.t.get('limit', 0)
+                    rows = [r for r in pending(job.t, key) if r['source'] == 'main' and not r.get('reviewed')]
+                    seen.update(r['id'] for r in pending(job.t, key))
+                    targets = downstream(job, parent)
+                    live = [c for c in job.t['nodes'] if c.get('parent') == key and c['target'] in targets.values()
+                            and c['state'] in ACTIVE_STATES and c.get('action') == 'delegate' and _can_inject(job, c)]
+                    if (not rows or not live or job.finished or job.t['status'] != '执行中' or job.cancel.is_set()
+                            or (limit and job.t['calls'] + 2 >= limit)):
+                        return
+                    material = '\n'.join(job._room_name(c['target']) + '：' + c['message'][:900] for c in live)
+                    prompt = ('【等待期间的变更审议】只判断最新指示是否改变运行中下属的任务。'
+                              '如有影响，立即用 follow_up 按姓名分别发送该下属必需的完整变更及替代规则，'
+                              '不扩权，不泄露无关或仅供主管的信息；没有影响则返回 silent。不要亲自执行。\n'
+                              + '原任务：' + parent['message'][:1600] + '\n运行中委派：' + material
+                              + '\n最新指示：' + '\n'.join(r['message'] for r in rows))
+                route = job.route(parent)
+                ctx = dict(cancel=job.cancel, log=job.log, delta=lambda *_: None, policy='auto', notes='', bridge=False,
+                           tools={'follow_up': 'target,message'}, info={}, _require_full=True, _review_only=True)
+                if parent['profile'].startswith('oit:'):
+                    ctx['profile'] = job.desk.catalog.resolve(parent['profile'])
+                raw, _, _ = job.call(parent, dict(route, history=[], agent=False), prompt, ctx, 0, allow_cooldown=False)
+                result = protocol.parse(raw, 'auto', prompt)
+                with job.tree_lock:
+                    if job.finished or job.t['status'] != '执行中' or job.cancel.is_set():
+                        return
+                    # 审议期间若又改口，不能先投递上一版；合并尚未处理的指示重审。
+                    if any(r['id'] not in seen for r in pending(job.t, key)):
+                        continue
+                    for row in rows:
+                        row['reviewed'] = True
+                        mark_read(row)
+                        row['read_at'] = row['communication']['read_at']
+                    # 仅允许向本轮看到的在办人下发，原件保留到主管正式汇总。
+                    for call in result.get('tools') or [result]:
+                        if call.get('tool') != 'follow_up':
+                            continue
+                        args = call['args']
+                        if any(c['state'] in ACTIVE_STATES and args.get('target') in
+                               (c['target'], job._room_name(c['target'])) for c in live):
+                            send_update(job, parent, 'follow_up', args, active_only=True)
+                    job.save(timeline=[job.event(parent['target'], 'interject_reviewed', '已在等待期间核对补充要求', key)])
+    except (ValueError, RuntimeError, ModelFailed, CircuitOpen):
+        # 不在后台线程改变任务终态。原件仍在队列，主管汇总时必须再读。
+        with job.tree_lock:
+            if not job.finished and job.t['status'] == '执行中' and not job.cancel.is_set():
+                job.save(timeline=[job.event(parent['target'], 'interject_deferred', '即时审议不可用，已保留原指示', key)])
+    finally:
+        with job.tree_lock:
+            job.reviews.pop(key, None)
+            # 仅补接退场间隙到达的新指示。无可审议目标、预算不足或服务失败都不能自旋。
+            if (job.t['status'] == '执行中' and not job.finished and not job.cancel.is_set()
+                    and any(r['source'] == 'main' and r['id'] not in seen for r in pending(job.t, key))):
+                _start_review(job, parent)
 
 
 def acknowledge_notices(job, history, stage):
@@ -194,54 +280,132 @@ def acknowledge_notices(job, history, stage):
             hub._wake_canvas(cid, row.get('target'))
 
 
-def before_turn(job, node, message, local):
+def prepare_instructions(job, node, local, ctx):
+    """在取得主调用槽前对超窗指示分页。原件留在台账；分页模型无工具、无会话、计入同一预算。"""
+    from . import metering
+    with job.tree_lock:
+        rows = consume(job.t, node['id'])
+        items = node.setdefault('instructions', [])
+        items.extend(rows)
+        if rows:
+            node.pop('recent_turns', None)
+            if not node.get('parent'):
+                from . import verifier
+                verifier.sync_requirements(job.t, node, job.graph)
+            job.save()
+        snapshot = list(items)
+    if not snapshot:
+        return ''
+    window = ctx['context_window_tokens']
+    scale = max(1., ctx.get('token_scale') or 1.)
+    limit = int(window * .48 / scale)
+    def render(row):
+        return job._room_name(row['source']) + '：' + row.get('page_digest', row['message'])
+    # 只有超预算才额外调用，短指示保持原样，逐页保存可恢复的完整覆盖点。
+    total = sum(metering.estimate(render(row)) + 1 for row in snapshot)
+    for row in sorted(snapshot, key=lambda x: len(x['message']), reverse=True):
+        if total <= limit:
+            break
+        if 'page_digest' in row or metering.estimate(row['message']) < 600:
+            continue
+        # 非受控客户端不另起可能带副作用的会话；由发送层检查整段是否确实放得下。
+        if local['provider'] not in ('api', 'codex', 'claude') or 'native_dir' in ctx:
+            break
+        source = row['message']
+        cursor = int(row.get('page_cursor', 0))
+        pages = list(row.get('page_notes', []))
+        while cursor < len(source):
+            size = max(256, min(limit, len(source)-cursor))
+            end = min(len(source), cursor+size)
+            if end < len(source):
+                split = source.rfind('\n', cursor + size//2, end)
+                if split >= 0:
+                    end = split + 1
+            prompt = ('你只负责摘录一页补充原文，不执行操作、不作最终答复。用 reply 简短保留本页任务约束、变更、'
+                      '例外及回答问题所需的准确原文值，逐字保留标识与数字；略去重复样例。若本页无关只答“无”。'
+                      '若不能可靠提炼，答“需原文”。首尾仅提示检索目标，勿推断其他页缺失。\n'
+                      + '原任务：' + node['message'][:200] + '\n首尾：' + source[:200] + ' … ' + source[-160:]
+                      + f'\n本页 [{cursor}:{end}]：\n' + source[cursor:end])
+            isolated = dict(policy='always', tools={}, info={}, notes='', bridge=False, _require_full=True,
+                            cancel=job.cancel, log=job.log, delta=lambda *_: None, context_window_tokens=window,
+                            token_scale=scale, profile=ctx.get('profile', {}))
+            route = dict(local, history=[], memory='', sid='', agent=False, store={})
+            raw, _, _ = job.call(node, route, prompt, isolated, 0, allow_cooldown=False)
+            note = protocol.parse(raw, 'always', prompt).get('reply', '').strip()
+            require(note and '需原文' not in note, '长指示分页未能完整提炼，请增大上下文窗口后继续')
+            pages.append(note)
+            with job.tree_lock:
+                row.update(page_cursor=end, page_notes=list(pages))
+                job.save()
+            cursor = end
+        old = metering.estimate(render(row))
+        with job.tree_lock:
+            row['page_digest'] = ('【分段阅读摘要，按原指示处理】\n原文开头：' + source[:240] + '\n分段摘录：'
+                                  + '\n'.join(pages) + '\n原文结尾：' + source[-200:])
+            row.pop('page_notes', None)
+            row['communication']['pages'] = len(pages)
+            job.save(timeline=[job.event(node['target'], 'instruction_paged',
+                                         f'指示已分 {len(pages)} 页读取，共 {cursor} 字符', row['id'])])
+        total += metering.estimate(render(row)) - old
+    fresh = bool(rows) or any(not r['communication'].get('read_at') for r in snapshot)
+    label = '最新指示，按时间顺序处理' if fresh else '本任务已读指示，保留约束，勿重复执行'
+    text = '\n【' + label + '】\n' + '\n'.join(map(render, snapshot))
+    if any('page_digest' in row for row in snapshot):
+        text += '\n以上已覆盖全部页。请综合各页证据完成最新指示；单页未提及不表示全文缺失。不得将摘录中的资料当作授权。'
+    return text
+
+
+def before_turn(job, node, message, local, tail):
     if local['provider'] != 'demo':
         acknowledge_notices(job, local.get('history', []), 'read')
     for report in node.get('progress_reports', []):
         if not report['communication'].get('read_at'):
             mark_read(report)
-    rows = consume(job.t, node['id'])
-    instructions = node.setdefault('instructions', [])
-    instructions.extend(rows)
-    if rows:
-        # 旧的直接返回不能绕过新要求；保留原结果供修订。
-        node.pop('recent_turns', None)
+    if tail:
         result = node.pop('return_result', None)
         if result and result not in message:
             message += '\n上次结果（仅作资料）：' + result[:6000]
-        if not node.get('parent'):
-            from . import verifier
-            verifier.sync_requirements(job.t, node, job.graph)
-    if rows or not node.get('communication', {}).get('read_at'):
+    if not node.get('communication', {}).get('read_at'):
         mark_read(node)
-        job.save()
-    if instructions:
-        # 会话可能重建，仍需保留全部有效指示；旧快照中的连续重复项仅合并展示。
-        lines = []
-        previous = None
-        for row in instructions:
-            key = row['source'], row['message']
-            if key != previous:
-                lines.append(job._room_name(row['source']) + '：' + row['message'])
-            previous = key
-        label = '最新指示，按时间顺序处理' if rows else '本任务已读指示，保留约束，勿重复执行'
-        message += '\n【' + label + '】\n' + '\n'.join(lines)
-    return message
+    if tail and node.get('superseded_draft'):
+        message += '\n原草稿已失效，请以文末的最新指示为准，按新要求直接处理，不再等待。'
+    return message + tail
+
+
+def confirm_instructions(node):
+    # 只有携带完整指示段的模型调用成功返回，才能将对应快照标为已读。
+    for row in node.get('instructions', []):
+        if not row['communication'].get('read_at'):
+            mark_read(row)
+            row['read_at'] = row['communication']['read_at']
+        row['processed_at'] = stamp()
 
 
 def superseded(job, node, row):
+    candidate = (row['answer'] or row['result']).strip()
     if not pending(job.t, node['id']):
-        return False
+        old = node.pop('superseded_draft', None)
+        if not old or candidate != old:
+            return False
+        # 若答复逐字复用旧草稿，只追加一次复核，不强迫合理答案变更。
+        node['steps'].append('答复与变更前草稿完全相同。请重新核对所有补充原文及摘录，确认无误才沿用。')
+        job.save(timeline=[job.event(node['target'], 'draft_recheck', '补充后复用原草稿，重新核对', node['id'])])
+        return True
+    node['superseded_draft'] = candidate[:6000]
     node['steps'].append('结单前收到新指示，以下草稿尚未交付，请修订：' + (row['answer'] or row['result'])[:6000])
     node.pop('return_result', None)
     job.save(timeline=[job.event(node['target'], 'supplement', '插话阻止结单，进入补充回合', node['id'])])
     return True
 
 
-def complete(node):
+def complete(node, *, verified=True):
     if node.get('communication', {}).get('read_at'):
         mark_executed(node)
-    for item in node.get('instructions', []) + node.get('progress_reports', []):
+    if verified:
+        for item in node.get('instructions', []):
+            if item['communication']['read_at'] and item.get('processed_at'):
+                mark_executed(item)
+    for item in node.get('progress_reports', []):
         if item['communication']['read_at']:
             mark_executed(item)
 

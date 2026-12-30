@@ -17,6 +17,11 @@ class DuplicateTrigger(Exception):
         self.task_id = task_id
 
 
+# 崩溃恢复同时受全局次数和连续无进展次数限制；安全只读进展只重置后者。
+MAX_RESTARTS = 8
+MAX_NO_PROGRESS_RESTARTS = 2
+
+
 def uid():
     return secrets.token_hex(12)
 
@@ -104,13 +109,36 @@ def restartable(tree):
     # 仅认明确、已落盘的安全边界；不从「没有错误」推断外部操作未执行。
     if (tree.get('effect') or tree.get('approval') or tree.get('question') or tree['finished']
             or tree['seconds'] <= 0 or (tree['limit'] and tree['calls'] >= tree['limit'])
-            or tree.get('restarts', 0) >= 2):
+            or tree.get('restarts', 0) >= MAX_RESTARTS
+            or tree.get('no_progress_restarts', tree.get('restarts', 0)) >= MAX_NO_PROGRESS_RESTARTS):
         return False
     if any(n.get('turn_inflight') or n.get('pending_wait') or n.get('pending') or n.get('budget_reply')
            or n.get('consult') or n.get('provider') == 'portal' for n in tree['nodes']):
         return False
     return ((tree['status'] == '排队中' and not tree['runs'] and not tree['calls'])
             or (tree['status'] == '执行中' and tree.get('safe_checkpoint') is True))
+
+
+def _safe_read_progress(tree):
+    """返回已持久化安全读批次的成功项指纹；未知或有副作用批次一律不计进展。"""
+    from . import tool_dispatch
+    if any(n.get('batch') for n in tree.get('nodes', ())):
+        return ''
+    queue_node = next((n for n in tree.get('nodes', ()) if n.get('id') == tree.get('current')), None)
+    queue = queue_node.get('tool_queue') if queue_node else None
+    if not queue or queue.get('continuation') or not tool_dispatch.read_checkpoint(tree):
+        return ''
+    completed = []
+    for index, item in enumerate(queue.get('items', ())):
+        if item.get('state') != 'success':
+            continue
+        call = item.get('call') or {}
+        completed.append((index, call.get('tool', ''), call.get('args') or {}))
+    if not completed:
+        return ''
+    payload = [queue_node.get('id', ''), completed]
+    return hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True,
+                                     separators=(',', ':')).encode()).hexdigest()
 
 
 def create_batch(req, graph, version):
@@ -671,6 +699,15 @@ class Store:
                 close_transient(tree)
             if tree['status'] in ('排队中','执行中'):
                 from . import tool_dispatch
+                safe_read_progress = _safe_read_progress(tree)
+                previous_progress = tree.get('safe_read_progress_seen', '')
+                if safe_read_progress and safe_read_progress != previous_progress:
+                    # 兼容没有新字段的旧快照：当前已落盘的安全读也算一次新进展。
+                    tree['safe_read_progress_seen'] = safe_read_progress
+                    tree['no_progress_restarts'] = 0
+                else:
+                    tree['no_progress_restarts'] = int(
+                        tree.get('no_progress_restarts', tree.get('restarts', 0)) or 0) + 1
                 tool_dispatch.recover(tree)
                 if tool_dispatch.read_checkpoint(tree):
                     tree['safe_checkpoint']=True

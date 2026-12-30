@@ -482,6 +482,47 @@ def sync_requirements(tree, root_node, graph=None):
     return eff
 
 
+def _delivery_order(tree, calls):
+    """按共享写入序号合并各节点记录，写入后的测试随同移动，避免颠倒节点内的先后关系。"""
+    writers = {c['node'] for c in calls if c['ok'] and c['tool'] in ('write_file', 'delete_file')}
+    if len(writers) < 2:
+        return calls
+    # 旧快照缺少序号时按完成时间回退；两者均缺失则保持台账顺序。
+    finished = {n.get('id'): n.get('finished_at') for n in tree.get('nodes', ())}
+    if all(isinstance(finished.get(nid), (int, float)) for nid in writers):
+        calls = sorted(calls, key=lambda c: finished[c['node']] if c['node'] in writers else 0)
+    epochs, slots = {}, []
+    for i, call in enumerate(calls):
+        nid = call['node']
+        if call['ok'] and call['tool'] in ('write_file', 'delete_file'):
+            epoch = (call.get('args') or {}).get('_write_epoch')
+            if isinstance(epoch, int):
+                epochs[nid] = epoch
+        if nid in epochs:
+            slots.append((i, epochs[nid]))
+    result = list(calls)
+    for (dest, _), (src, _) in zip(slots, sorted(slots, key=lambda item: item[1])):
+        result[dest] = calls[src]
+    return result
+
+
+def _current_deliveries(tree, graph, ledger):
+    """按交付目标而非员工筛选；任一目标仍有效就保留该节点，无版本依据的文本不互相覆盖。"""
+    children = ledger.get('completed_children', ())
+    if not children:
+        return []
+    rows = ledger.get('artifacts') or []
+    versioned = {a['node'] for a in rows if a.get('node')}
+    current = {a.get('node') for a in acceptance.current_artifacts(rows)}
+    writes = [c for c in ledger.get('tool_calls', ()) if c['ok'] and c['tool'] in ('write_file', 'delete_file')
+              and (c.get('args') or {}).get('path')]
+    if writes:
+        versioned.update(c['node'] for c in writes if c['tool'] == 'write_file')
+        active, _, _ = acceptance._resolve_active_writes(tree, graph or {}, writes)
+        current.update(call['node'] for _, call, _ in active.values())
+    return [c for c in children if c['id'] not in versioned or c['id'] in current]
+
+
 def verify_completion(tree, root_node, candidate_output, ledger, graph, *, llm_check=None):
     """完工前完整性校验，区分 已完成 / 部分完成 与可自动补办情形。"""
     tgt = root_node.get('target', '')
@@ -509,7 +550,9 @@ def verify_completion(tree, root_node, candidate_output, ledger, graph, *, llm_c
             missing_items.append(reason)
 
     distinct = ledger.get("distinct_worker_targets") or {}
-    for rid, info in distinct.items():
+    # 摘要与文件版本核验使用相同的写入顺序，不改动原始台账。
+    ordered_ledger = dict(ledger, tool_calls=_delivery_order(tree, ledger.get('tool_calls', ())))
+    for info in _current_deliveries(tree, graph, ordered_ledger):
         completed_items.append(f"{info['room']}：{str(info.get('output') or '已完成')[:120]}")
 
     min_w = int(reqs.get("min_workers") or 0)
@@ -537,7 +580,7 @@ def verify_completion(tree, root_node, candidate_output, ledger, graph, *, llm_c
 
     succeeded = set(ledger.get("succeeded_tools") or [])
     required_ops = reqs.get('required_ops') or []
-    checks, kept = acceptance.inspect(tree, graph, text, str(candidate_output or '').strip(), ledger, report, required_ops)
+    checks, kept = acceptance.inspect(tree, graph, text, str(candidate_output or '').strip(), ordered_ledger, report, required_ops)
     gaps.extend(checks)
     missing_items.extend(checks)
     completed_items.extend(kept)

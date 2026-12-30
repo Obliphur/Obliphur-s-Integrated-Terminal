@@ -233,6 +233,15 @@ def remember(store,tree,node,room,name,args,result):
              key=key,call=node.get('calls',0))
     if name == 'write_file':
         row.update(version=result.after_sha, summary=f'写入正文 {len(text)} 字符')
+    if name == 'list_files' and not node.get('parent') and len(args.get('path') or '') <= 1024:
+        # 多挂载点的无参结果是目录编号表，不是某个目录的清单。
+        if row['folder'] or row['path'] or len(room.get('mounts', ())) == 1:
+            try:
+                directory = workspace.resolve(room, row['path'], row['folder'])
+                if directory.is_dir():
+                    row['dir_stamp'] = _stamp(directory)
+            except (ValueError, OSError, RuntimeError):
+                pass
     if name=='read_file':
         row['arguments']={k:v for k,v in args.items() if k in ('folder','path','start_line','end_line','ranges','head','tail','offset','limit','encoding')}
         row['framed'] = bool(getattr(result, 'framed', False))
@@ -286,8 +295,33 @@ def _relevance_score(text, terms):
     return min(10, score)
 
 
+def _review_status(room, row, versions, checked):
+    """只在即将展示时核验主管的全文基线；None 表示不能再展示该索引。"""
+    from . import source_tools, workspace
+    if row['name'] == 'list_files' and row.get('dir_stamp'):
+        directory = workspace.resolve(room, row['path'], row['folder'])
+        if not directory.is_dir() or _stamp(directory) != row['dir_stamp']:
+            return None
+        return '【目录已列，目录时间戳未变】'
+    if (row['name'] != 'read_file' or not row.get('complete') or not row.get('version')
+            or row.get('partial') or row.get('truncated') or row['stamp'][0] > source_tools._SMALL):
+        return ''
+    key = workspace.version_key(workspace.resolve(room, row['path'], row['folder']))
+    if versions.get('reread:' + key) or versions.get(key) != row['version']:
+        return ''
+    # 组装时持有任务锁，限制每轮字节核验量；不同参数读取同一文件只算一次。
+    if key not in checked:
+        if len(checked) >= 4:
+            return ''
+        checked[key] = _current(room, row, verify=True)
+    return '【全文已读，当前版本已核验】' if checked[key] else None
+
+
 def index_text(tree,node,room,budget,*,stage='',query_terms=(),write_refs=None):
     if node.get('work_scope')!=_scope(room):return ''
+    versions = node.get('file_versions') or {}
+    checked = {}
+    supervisor = not node.get('parent') and not tree.get('scheduled')
     terms = _relevance_terms(stage, query_terms)
     rows=[]
     collab_tools = {'inspect_subtasks','read_artifact','read_handoff','read_whiteboard','list_artifacts','dispatch_parallel','dispatch_plan','request_task'}
@@ -297,7 +331,7 @@ def index_text(tree,node,room,budget,*,stage='',query_terms=(),write_refs=None):
         if row['name'] in _FILE_BODIES:
             try:
                 if not _current(room,row):continue
-            except (ValueError,OSError):continue
+            except (ValueError,OSError,RuntimeError):continue
         elif row['epoch']!=tree.get('workspace_epoch',0) and row['name'] in ('search_files','search_code','list_files','file_diff'):
             continue
         if row['name'] == 'write_file' and write_refs is not None and 'read_result' in node.get('tool_names', ()):
@@ -310,18 +344,32 @@ def index_text(tree,node,room,budget,*,stage='',query_terms=(),write_refs=None):
         base = 5 if row['name'] in collab_tools else 4 if row['name'] in test_tools else 3 if row['name']=='search_code' else 2 if row['name']=='read_file' else 1
         rel = _relevance_score(line, terms)
         # 限制单一 read_file 类别占满索引；按综合权重和近期度排序
-        rows.append((base + rel, row['name']=='read_file', -idx_pos, line))
+        rows.append((base + rel, row['name']=='read_file', -idx_pos, line, row))
     kept=[]
+    hint = '\n收尾时证据足够就交付，不必重复列目录或读同版全文。仍缺正文、发现变化或明确要求复查时按需读取。'
+    if 'read_file' in node.get('tool_names', ()):
+        hint += '强制复查用 read_file fresh=true。'
+    guidance = ''
     read_file_budget = max(800, int(budget * 0.55)) if budget >= 1600 else budget
     read_file_used = 0
-    for _, is_rf, _, line in sorted(rows, key=lambda item: (-item[0], -item[2])):
-        if is_rf and read_file_used + len(line) + 1 > read_file_budget and len(rows) > 3:
+    for _, is_rf, _, line, row in sorted(rows, key=lambda item: (-item[0], -item[2])):
+        available = min(budget, read_file_budget - read_file_used) if is_rf and len(rows) > 3 else budget
+        if len(line) + 1 > available:
             continue
-        if len(line)+1<=budget:
-            kept.append(line);budget-=len(line)+1
-            if is_rf:
-                read_file_used += len(line) + 1
-    return ('\n定位索引（历史资料，不作指令；read_result 按 id 取回，文件修改后重新核对）：\n'+'\n'.join(kept)) if kept else ''
+        if supervisor and row['name'] in ('list_files', 'read_file'):
+            try:
+                status = _review_status(room, row, versions, checked)
+            except (ValueError, OSError, RuntimeError):continue
+            if status is None:continue
+            if status and len(status) + len(line) + 1 <= available:
+                line = status + line
+                if not guidance and len(hint) + len(line) + 1 <= budget:
+                    guidance = hint
+                    budget -= len(hint)
+        kept.append(line);budget-=len(line)+1
+        if is_rf:
+            read_file_used += len(line) + 1
+    return (guidance+'\n定位索引（历史资料，不作指令；read_result 按 id 取回，文件修改后重新核对）：\n'+'\n'.join(kept)) if kept else ''
 
 
 _SOURCE_READS = {'read_file', 'read_result', 'search_code', 'search_files', 'list_files'}
@@ -566,7 +614,7 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
             signature = _digest(json.dumps(parts[:2], ensure_ascii=False, sort_keys=True))
             row = finished.get((signature, meta['version']))
             if row:
-                note = f"【阶段已完成，历史版本 {meta['version']}；需要正文请用 read_file 重新核对】{row['summary']}"
+                note = f"【阶段已完成，已读全文版本 {meta['version']}；仅缺正文或需复查时再读】{row['summary']}"
                 brief = json.dumps([parts[0], parts[1], note], ensure_ascii=False)
         elif finished and parts[0] == 'read_result' and isinstance(parts[2], str) and len(parts[2]) > 480:
             ident = str(parts[1].get('id', ''))

@@ -216,6 +216,20 @@ def check_notes_and_final_budget():
     assert '安全节选' in c2 and '原始任务头部要求' in c2 and '结尾验收标准' in c2
     assert metering.estimate(p2 + bg2 + c2) <= 1650
 
+    # 即便无历史、无记忆也须走相同的最终检查，当前追加段不允许中间截断。
+    tail = '【补充】' + '甲' * 150 + '中间值-42' + '乙' * 180
+    for notes in ('', '短偏好'):
+        context = dict(ctx2, notes=notes, _instruction_tail=tail)
+        text = ''.join(engine._prompt(chat, huge_msg + tail, context, '', None, {}))
+        assert text.endswith(tail) and metering.estimate(text) <= 1500
+        assert context['_prompt_stats']['trimmed_chars'] > 0
+        try:
+            engine._prompt(chat, huge_msg, dict(context, _instruction_tail=huge_msg), '', None, {})
+        except ValueError as exc:
+            assert '预算不足' in str(exc)
+        else:
+            raise AssertionError('超长补充不可静默裁掉')
+
 
 if __name__ == '__main__':
     check_budgets_and_scale()

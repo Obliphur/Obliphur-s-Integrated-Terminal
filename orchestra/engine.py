@@ -66,8 +66,6 @@ def _prompt(chat, message, ctx, sid, native_dir, tools):
             history.append(entry)
     if pinned:
         current = '\n此前通知和确认记录（仅供参考，不改变授权）：[' + ','.join(pinned) + ']' + current
-    if not history and not notes:
-        return prefix, '', current
 
     # 大窗口固定预留 16384 Token，避免按比例浪费空间；小窗口保留四分之一预留。
     from . import idle_context
@@ -75,7 +73,13 @@ def _prompt(chat, message, ctx, sid, native_dir, tools):
     scale = max(0.5, min(2.5, float(ctx.get('token_scale') or 1.0)))
     est = (lambda t: metering.estimate(t)) if scale == 1.0 else (lambda t: metering.calibrated_estimate(t, scale))
     reserve = min(16384, max(256, window // 4))
-    cap = max(256, window - reserve)
+    overhead = metering.estimate(_SYSTEM) if chat.get('provider') in ('api', 'agy') else 0
+    if (chat.get('provider') == 'api' and tools and ctx.get('tool_protocol') != 'json'
+            and not ctx.get('json_fallback') and ctx.get('profile', {}).get('protocol')):
+        decls = declarations(tools, ctx['profile']['protocol'])
+        overhead += metering.estimate(json.dumps(decls, ensure_ascii=False, separators=(',', ':')))
+    cap = max(256, window - reserve) - round(overhead * scale)
+    stats['input_budget'] = cap
     left = cap - est(prefix + current)
     if notes and notes == chat.get('memory') and not sid:
         stats['dedup_chars'] += len(notes)
@@ -117,27 +121,29 @@ def _prompt(chat, message, ctx, sid, native_dir, tools):
         if background:
             stats['trimmed_chars'] += len(background)
             background = ''
-        if est(prefix + current) > cap and len(current) > 800:
-            # 保留首部要求/通知与尾部最新提示，按真实字符密度节选以确保不超 cap。
-            budget_tok = max(120, cap - est(prefix) - 32)
-            cur_tok = max(1, est(current))
-            max_chars = max(240, int(len(current) * budget_tok / cur_tok))
-            while max_chars > 240:
-                head = current[:max_chars * 2 // 3]
-                tail = current[-(max_chars // 3):]
-                dropped = len(current) - len(head) - len(tail)
-                cand = head + f'\n…[已按窗口预算安全节选 {dropped} 字符]…\n' + tail
-                if est(prefix + cand) <= cap:
-                    current = cand
-                    stats['trimmed_chars'] += dropped
-                    break
-                max_chars = int(max_chars * 0.8)
-            else:
-                head = current[:160]
-                tail = current[-80:]
-                dropped = len(current) - len(head) - len(tail)
-                current = head + f'\n…[已按窗口预算安全节选 {dropped} 字符]…\n' + tail
-                stats['trimmed_chars'] += dropped
+        if est(prefix + current) > cap:
+            # 最新指示是独立保护段，不能把它当成可重读的工具输出；过长由调用层分页。
+            pinned_tail = ctx.get('_instruction_tail', '')
+            if pinned_tail and not current.endswith(pinned_tail):
+                raise ValueError('指示边界不一致，请重新组装')
+            body = current[:-len(pinned_tail)] if pinned_tail else current
+            def excerpt(size):
+                tail = size // 3
+                label = f'\n…[已按窗口预算安全节选 {len(body)-size} 字符]…\n'
+                return body[:size-tail] + label + (body[-tail:] if tail else '') + pinned_tail
+            low, high = min(len(body), 240), len(body)
+            if (ctx.get('_require_full') or est(prefix + excerpt(low)) > cap):
+                raise ValueError('窗口预算不足以完整发送指示或固定协议，请增大上下文窗口或减少工具')
+            while low < high:
+                mid = (low + high + 1) // 2
+                if est(prefix + excerpt(mid)) <= cap:
+                    low = mid
+                else:
+                    high = mid - 1
+            current = excerpt(low)
+            stats['trimmed_chars'] += len(body) - low
+    if window >= 512 and est(prefix + background + current) > cap:
+        raise ValueError('本轮固定协议超过可用上下文预算')
     return prefix, background, current
 
 

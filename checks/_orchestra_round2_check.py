@@ -137,6 +137,52 @@ def trial(root, hub, graph):
     assert len(artifacts.list_for_task(store,tree['id']))==1
     print('P42 重启只恢复未完成的安全读，成果写后断电防重 OK')
 
+    # 每次崩溃前都有一个新的安全只读回执时，连续无进展计数必须重置；旧字段缺失也要兼容。
+    progress_tree = tasks.create(dict(source='main', target='one', message='连续读取'), graph,
+                                 hub.main.catalog.stamp())
+    progress_node = tasks.current(progress_tree)
+    progress_queue = tool_queue.build([tool('read_file', path=f'{name}.txt') for name in ('a', 'b', 'c', 'd')],
+                                      room, runtime.READONLY_TOOLS)
+    progress_node['tool_queue'] = dict(progress_queue, stamp='readonly-progress')
+    progress_tree.update(status='执行中', run=tasks.uid(), runs=1)
+    # 故意不写新字段，模拟旧快照首次恢复。
+    def crash_after_read(tree, index):
+        node = tasks.current(tree)
+        queue = node['tool_queue']
+        tool_queue.start(queue, index)
+        tool_queue.finish(queue, index, dict(status='success'))
+        next_index = next((i for i, item in enumerate(queue['items']) if item['state'] == 'pending'), None)
+        if next_index is not None:
+            tool_queue.start(queue, next_index)
+        tree['status'] = '执行中'
+        store.save(tree, timeline=[(node['target'], 'system', 'work_checkpoint', '安全只读已落盘', node['id'])])
+
+    crash_after_read(progress_tree, 0)
+    store.save(progress_tree, start=True)
+    for expected_restarts, index in ((1, 1), (2, 2), (3, 3)):
+        store.restore()
+        progress_tree = store.load(progress_tree['id'])
+        assert progress_tree['status'] == '冷却重试中'
+        assert progress_tree['restarts'] == expected_restarts
+        node = tasks.current(progress_tree)
+        node['state'] = '待处理'
+        crash_after_read(progress_tree, index)
+    store.restore()
+    progress_tree = store.load(progress_tree['id'])
+    assert progress_tree['status'] == '冷却重试中' and progress_tree['restarts'] == 4
+    assert progress_tree['no_progress_restarts'] == 0, progress_tree
+
+    # 没有新增安全只读成果时仍受连续无进展上限约束，且风险写入不进入自动恢复边界。
+    for _ in range(tasks.MAX_NO_PROGRESS_RESTARTS):
+        progress_tree['status'] = '执行中'
+        store.save(progress_tree, timeline=[(node['target'], 'system', 'work_checkpoint', '无新增进展', node['id'])])
+        store.restore()
+        progress_tree = store.load(progress_tree['id'])
+    assert progress_tree['status'] == '已中断' and progress_tree['no_progress_restarts'] == tasks.MAX_NO_PROGRESS_RESTARTS
+    risky = dict(progress_tree, status='执行中', finished=False, effect='写入文件 · 未核实', effect_node=progress_tree['current'])
+    assert not tasks.restartable(risky)
+    print('P42 连续崩溃的新安全只读进展重置无进展计数；无进展上限、旧状态兼容和风险写入防护 OK')
+
     missing=workspace.ProgramNotStarted('未找到程序 rg')
     with patch('orchestra.workspace._run_program',side_effect=missing) as cmd,patch('orchestra.runtime.turn',side_effect=[
             reply(tool='run_program',args=dict(program='rg',arguments=['-F','old'],folder='D1')),reply(result='已核对')]):

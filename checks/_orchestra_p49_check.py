@@ -113,6 +113,8 @@ def check_finished_read(root):
     ctx = assemble()
     assert ctx['report']['condensed_reads'] == 1 and ctx['report']['step_trimmed_chars'] > 10000
     assert '完整正文末端' not in ctx['message'] and '接口一致' in ctx['message']
+    assert '全文已读，当前版本已核验' in ctx['message'] and '仅缺正文或需复查时再读' in ctx['message']
+    assert '全文已读，当前版本已核验' in assemble(auto_compact=False)['message']
     assert out.version in ctx['step_text'] and 'index.html' in ctx['step_text'] and 'read_file' in ctx['step_text']
     assert json.dumps(node, ensure_ascii=False) == saved
     assert node['steps'][0] in assemble(auto_compact=False)['step_text']

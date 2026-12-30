@@ -18,6 +18,44 @@ def reject(fn, **kwargs):
     raise AssertionError('错误请求未被拦截')
 
 
+def check_instruction_pages():
+    from types import SimpleNamespace
+    tree = dict(nodes=[dict(id='a', parent='boss', target='dev', steps=[])])
+    node = tree['nodes'][0]
+    node['message'] = '整理资料'
+    text = '普通记录。\n' * 800 + '唯一区别：中段原文\n' + '普通记录。\n' * 800
+    item = communications.enqueue(tree, 'a', text)
+    chunks = []
+    def page(node, route, prompt, ctx, retries, **kwargs):
+        assert not ctx['tools'] and ctx['_require_full'] and not route['history']
+        part = prompt.split(']：\n', 1)[1]
+        if len(chunks) == 1 and not getattr(job, 'restarted', False):
+            job.restarted = True
+            raise RuntimeError('分页中断')
+        chunks.append(part)
+        return json.dumps(dict(reply='中段原文' if '唯一区别' in part else '无')), '', ''
+    job = SimpleNamespace(tree_lock=threading.RLock(), t=tree, save=lambda **k: None, event=lambda *a: None,
+                          _room_name=str, call=page, cancel=threading.Event(), log=lambda *a: None)
+    args = job, node, dict(provider='api'), dict(context_window_tokens=8000)
+    try:
+        communications.prepare_instructions(*args)
+    except RuntimeError as exc:
+        assert str(exc) == '分页中断'
+    assert item['communication']['status'] == 'delivered' and item['page_cursor'] == len(chunks[0])
+    tail = communications.prepare_instructions(*args)
+    assert ''.join(chunks) == text.strip() and '中段原文' in tail
+    assert item['communication']['status'] == 'delivered'
+    communications.confirm_instructions(node)
+    communications.complete(node, verified=False)
+    assert item['communication']['status'] == 'read'
+    communications.complete(node)
+    assert item['communication']['status'] == 'executed'
+    node['superseded_draft'] = '旧草稿'
+    draft = dict(answer='旧草稿', result='')
+    assert communications.superseded(job, node, draft) and not communications.superseded(job, node, draft)
+    print('P17: 插话逐页续读、回执与旧草稿复核 OK')
+
+
 def check(root):
     hub, graph = setup_org(root)
     def api(op, **kwargs):
@@ -102,6 +140,42 @@ def check(root):
         assert api('task_detail',id=tid)['nodes'][0]['instructions'][0]['communication']['status']=='executed'
         print('P17: interjection at completion boundary OK')
 
+        # 下属仍被阻塞时主管应完成独立审议；只转交必要信息，过期请求不可先写后改。
+        entered.clear()
+        release.clear()
+        reviewed = threading.Event()
+        child_messages = []
+        def supervise(chat, msg, folder, ctx):
+            if '【等待期间的变更审议】' in msg:
+                assert '主管私有内容' in msg and set(ctx['tools']) == {'follow_up'}
+                reviewed.set()
+                res = tool('follow_up', target='开发', message='仅采用新版规则')
+            elif chat['target'] == 'two':
+                child_messages.append(msg)
+                if len(child_messages) == 1:
+                    entered.set()
+                    assert release.wait(5)
+                    res = dict(result='旧版草稿')
+                else:
+                    res = dict(result='新版交付')
+            elif not child_messages:
+                res = tool('request_task', target='开发', message='处理原版规则')
+            else:
+                res = dict(result='核对完成')
+            return json.dumps(res), 's', 'mock'
+        with patch('orchestra.runtime.turn', side_effect=supervise):
+            tid = queue()
+            assert entered.wait(5)
+            try:
+                api('interject',id=tid,target='one',message='要求采用新版规则；主管私有内容')
+                assert reviewed.wait(5)
+            finally:
+                release.set()
+            assert wait_task(hub,tid)['result'] == '核对完成'
+        assert len(child_messages) == 2 and '仅采用新版规则' in child_messages[-1]
+        assert all('主管私有内容' not in msg for msg in child_messages)
+        assert any(e['kind']=='interject_reviewed' for e in api('task_detail',id=tid)['timeline'])
+
         state, detail, calls = run([tool('request_task', target='开发', message='初版'),
                                     tool('report_progress', message='已拟定轮廓'),
                                     tool('follow_up', target='开发', message='更换配色'),
@@ -164,6 +238,7 @@ def check(root):
 
 
 if __name__ == '__main__':
+    check_instruction_pages()
     temp = Path(tempstore.mkdtemp('misc',prefix='orchestra-p17-'))
     try:
         check(temp)

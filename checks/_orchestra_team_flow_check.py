@@ -112,13 +112,17 @@ def integration(root):
             if len(turns) == 3:
                 hub.request(dict(op='interject', id=next(iter(hub.jobs)), target=who, message='不要改配色'))
                 return tool('follow_up', target='开发', message='改配色')
+            if '【等待期间的变更审议】' in msg:
+                assert who == 'one' and '不要改配色' in msg
+                return dict(silent=True)
             if who == 'two':
                 assert '改配色' not in msg
                 return dict(result='仅核对文字')
             assert '不要改配色' in msg and '仅核对文字' in msg
             return dict(result='确认')
         tree, events = run(correction)
-        assert len(turns) == 5 and not any(e['kind'] == 'follow_up' for e in events)
+        assert len(turns) == 6 and not any(e['kind'] == 'follow_up' for e in events)
+        assert sum(e['kind'] == 'interject_reviewed' for e in events) == 1
 
         receipts = []
         def interrupt(who, msg, ctx):
@@ -133,7 +137,10 @@ def integration(root):
             return dict(result='已调整')
         tree, events = run(interrupt)
         assert tree['calls'] == 2 and len({r['id'] for r in receipts}) == 1
-        assert [r['status'] for r in receipts] == ['delivered', 'delivered', 'read']
+        # 在模型返回前重复提交原指示，不能预先声称已读；成功回复后读、执行各入账一次。
+        assert [r['status'] for r in receipts] == ['delivered'] * 3
+        assert [e['kind'] for e in events if e['ref'] == receipts[0]['id'] and e['kind'] in communications.LABEL].count('read') == 1
+        assert tree['nodes'][0]['instructions'][0]['communication']['status'] == 'executed'
         assert len(tree['nodes'][0]['instructions']) == 1 and not tree['task_injections']
         assert sum(e['kind'] == 'interject_queued' for e in events) == 1
         assert not hub.request(dict(op='inbox'))

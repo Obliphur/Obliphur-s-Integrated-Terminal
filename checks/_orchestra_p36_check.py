@@ -167,6 +167,56 @@ def versions():
     print('P36 在盘回执比对、并发外改、撤权保护 OK')
 
 
+def worker_deliveries():
+    def child(ident, text, *writes):
+        return dict(id=ident, target='A', parent='r', state='已完成', output=text,
+                    evidence=[['write_file', dict(path=path, folder=folder, _write_epoch=epoch), '已写入', True]
+                              for path, folder, epoch in writes])
+
+    old = child('old', '旧稿', ('doc.md', '', 1))
+    new = child('new', '修订稿', ('./doc.md', 'D1', 3))
+    other = child('other', '附录', ('doc.md', 'D2', 2))
+    index = child('index', '目录', ('index.md', '', 4))
+    texts = [child('a', '建议甲'), child('b', '建议乙')]
+    for pair in ([old, new], [new, old]):
+        report = verify('让两位员工分别交付', '只有一人交付', children=[*pair, other, index, *texts])
+        assert any('当前仅 1 名交付' in x for x in report['missing_items']), report
+        assert [x for x in report['completed_items'] if x.startswith('A：')] == [
+            'A：修订稿', 'A：附录', 'A：目录', 'A：建议甲', 'A：建议乙'], report
+
+    legacy = [dict(n, finished_at=t, evidence=[['write_file', dict(path='doc.md'), '已写入', True]])
+              for n, t in [(new, 20), (old, 10)]]
+    report = verify('交付文件', '说明', children=legacy)
+    assert 'A：修订稿' in report['completed_items'] and 'A：旧稿' not in report['completed_items'], report
+
+    # 同一路径按写入序号，而不是节点列表或员工结束顺序核对在盘版本。
+    folder = Path(tempstore.mkdtemp('misc', prefix='p36-'))
+    path = folder / 'doc.md'
+    path.write_bytes(b'new')
+    room = dict(id='A', name='甲', level=2, workspace=str(folder))
+    root = dict(id='r', target='lead', message='写入 doc.md')
+    for node, content, stamp in [(old, b'old', 20), (new, b'new', 10)]:
+        sha = files_flow.version(content)
+        node.update(finished_at=stamp, file_versions={workspace.version_key(path.resolve()): sha})
+        node['evidence'][0][1]['after_sha'] = sha
+    new['evidence'].append(['run_test', dict(name='alpha', _write_epoch=3), '退出码 0', True])
+    tree = dict(nodes=[root, new, old])
+    ledger = verifier.build_ledger(tree, rooms={'A': room})
+    def run():
+        return verifier.verify_completion(tree, root, '已写入', ledger, dict(rooms=[room]))
+    report = run()
+    assert report['ok'] and report['completed_items'][0] == '甲：修订稿', report
+    assert '自检已通过' in report['completed_items'], report
+    assert [c['node'] for c in ledger['tool_calls']] == ['new', 'new', 'old']
+    path.write_bytes(b'old')
+    assert not run()['ok']
+
+    rows = [dict(id='v2', node='b', name='说明', version=2), dict(id='v1', node='a', name='说明', version=1)]
+    report = verify('交付成果', '说明', children=texts, artifacts=rows)
+    assert report['completed_items'] == ['A：建议乙'], report
+    print('P36 同员工多次交付按文件和成果版本筛选，保留独立文本且人数不重复 OK')
+
+
 def repair():
     child = dict(id='c', target='A', parent='r', state='已完成', output='甲的译稿')
     empty = dict(child, target='B', id='b', output=' ')
@@ -216,6 +266,7 @@ if __name__ == '__main__':
     explicit_fix()
     compact_tests()
     versions()
+    worker_deliveries()
     repair()
     routing()
     print('Orchestra P36 本地验收与局部返工 OK')

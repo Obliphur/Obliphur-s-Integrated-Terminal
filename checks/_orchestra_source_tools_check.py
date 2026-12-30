@@ -27,12 +27,20 @@ def check_cache(root):
     store = tasks.Store(root)
     node = dict(id='one', file_versions={}, steps=[], tool_names=list(tools))
     tree = dict(id='cache', nodes=[node])
+
+    def index():
+        return work_state.index_text(tree, node, room, 2400)
+
     item = folder / 'old.txt'
     item.write_text('old', 'utf8')
     listing = workspace.execute(room, 'list_files', {}, None)
     old_id = work_state.remember(store, tree, node, room, 'list_files', {}, listing)
-    assert old_id
+    assert old_id and '目录已列' in index() and '不必重复列目录' in index()
+    tree['workspace_epoch'] = 1
+    assert old_id not in index()
+    tree['workspace_epoch'] = 0
     item.unlink()
+    assert old_id not in index()
     empty = workspace.execute(room, 'list_files', {}, None)
     assert '可见 0 项' in empty and not work_state.remember(store, tree, node, room, 'list_files', {}, empty)
     assert not node.get('work_index')
@@ -54,8 +62,13 @@ def check_cache(root):
         return work_state.reuse(store, tree, node, room, dict(args, **kwargs))
 
     part, _ = read(start_line=2, end_line=2)
+    assert '全文已读' not in index()
     assert hit() is None and key not in node['file_versions']
     whole, ident = read()
+    assert '全文已读，当前版本已核验' in index() and 'fresh=true' in index()
+    node['parent'] = 'boss'
+    assert '当前版本已核验' not in index()
+    node.pop('parent')
     assert hit() == whole and hit(fresh=True) is None and hit(encoding='gbk') is None
     sub = hit(start_line=2, end_line=3)
     assert sub == 'second\nthird' and sub.ranges == [[2, 3]] and not sub.complete
@@ -64,15 +77,22 @@ def check_cache(root):
     assert not work_state.open_result(store, tree, node, room, dict(id=ident, limit=1)).complete
     assert work_state.open_result(store, tree, node, room, dict(id=ident)).complete
     node['file_versions']['reread:' + key] = True
+    assert '当前版本已核验' not in index()
     assert hit() is None and hit(start_line=3) is None
     read(fresh=True)
     assert 'reread:' + key not in node['file_versions']
+    with patch.object(work_state, '_current', wraps=work_state._current) as current:
+        assert not work_state.index_text(tree, node, room, 10)
+        assert not any(c.kwargs.get('verify') for c in current.call_args_list)
+        assert index().count('当前版本已核验') == 2
+        assert sum(bool(c.kwargs.get('verify')) for c in current.call_args_list) == 1
     node['tool_names'].remove('read_file')
-    assert hit() is None
+    assert hit() is None and '当前版本已核验' not in index()
     node['tool_names'].append('read_file')
     path.write_bytes(b'other\nsecond\nthird\n')
     for row in node['work_index']:
         row['stamp'] = work_state._stamp(path)
+    assert '当前版本已核验' not in index() and ident not in index()
     assert hit() is None and hit(start_line=2, end_line=2) is None
     denied(work_state.open_result, store, tree, node, room, dict(id=ident))
     denied(read, fresh='yes')

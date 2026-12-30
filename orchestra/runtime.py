@@ -243,6 +243,7 @@ class Job:
         self.pause_started = None
         self.local = threading.local()
         self.progress_locks = {}
+        self.reviews = {}
         self.state = tasks.public(self.t, self.rooms)
 
     def _in_branch(self):
@@ -349,6 +350,8 @@ class Job:
                 old_scale = ctx.get('token_scale', 1.0)
                 ctx['token_scale'] = metering.update_scale(old_scale, est_in, stats[0])
         with self.tree_lock:
+            if reply and ctx.get('_instruction_tail'):
+                communications.confirm_instructions(n)
             metering.add(self.t, *stats)
             diag=telemetry.finish(self.t,ctx,started,message,raw,failed=failed)
             if ctx.get('_first_at') and not failed:
@@ -420,6 +423,10 @@ class Job:
             self.effect_ready.wait(timeout=0.25)
             self.check()
         require(not self.t.get('effect'), '另一个操作尚未核实，不能同时执行')
+        owner = self._node(self.local.node_id)
+        if owner.get('pending'):
+            require(not communications.pending(self.t, owner['id']) and owner.get('parent') not in self.reviews,
+                    '已有补充指示，请先核对再执行')
         self.t.update(effect=title, effect_node=self.local.node_id)
         pending = self._node(self.local.node_id).get('pending')
         if pending:
@@ -732,7 +739,7 @@ class Job:
             if communications.superseded(self, n, row):
                 return 'repair'
             self._sync_partial_history(n, row, final_text)
-            communications.complete(n)
+            communications.complete(n, verified=False)
             n.update(state='部分完成')
             subtask_results.record_output(n, final_text)
             n.pop('live_op', None)
@@ -768,7 +775,7 @@ class Job:
 
     def _finish_node_to_parent(self, n, row):
         if not row.get('blocked'):
-            communications.complete(n)
+            communications.complete(n, verified=bool(row.get('answer') or row.get('result') or n.get('succeeded_calls')))
         n.update(finished_at=time.time(), state='已接收' if row['pending'] else '已完成')
         subtask_results.record_output(n, row['answer'] or row['result'])
         if hasattr(self.desk, 'hub') and hasattr(self.desk.hub, '_wake_canvas'):
@@ -1224,6 +1231,10 @@ class Job:
                           timeline=[self.event(cur['target'], 'failed', f"{status}：{tree['error'][:120]}", cur['id'])])
         finally:
             with self.tree_lock:
+                workers = list(self.reviews.values())
+            for worker in workers:
+                worker.join()
+            with self.tree_lock:
                 self.state = tasks.public(tree, self.rooms)
                 self.finished = True
 
@@ -1508,6 +1519,16 @@ class Job:
         room = self.rooms.get(ctx.get('review_room', n['target']), {})
         ref = ctx.get('review_profile') or n.get('profile', '')
         key = scheduler.identity(ref, local['provider'], ctx.get('profile', {}))
+        if 'context_window_tokens' not in ctx:
+            ctx['context_window_tokens'] = idle_context.context_window(self.graph, ref, self.desk.catalog)
+        if chat is not None:
+            tail = communications.prepare_instructions(self, n, local, ctx)
+            ctx['_instruction_tail'] = tail
+            report = ctx.get('_context_report') or {}
+            if tail and report:
+                layers = report['layers_tokens']
+                base = report.setdefault('_base_l0', layers['L0_L1'])
+                layers['L0_L1'] = base + metering.calibrated_estimate(tail, ctx.get('token_scale') or 1.)
         for attempt in range(retries + 1):
             self.check()
             if attempt and tree.get('effect'):
@@ -1522,9 +1543,12 @@ class Job:
                     self._finish_queue(n)
                     self.check()
                     with self.tree_lock:
-                        self._budget_gate()
+                        if ctx.get('_review_only'):
+                            require(tree['status'] == '执行中' and not self.finished and not metering.exceeded(tree), '本轮无需审议')
+                        else:
+                            self._budget_gate()
                         require(_under_limit(tree), '达到任务调用次数上限')
-                        turn_message = communications.before_turn(self, n, message, local) if chat is not None else message
+                        turn_message = communications.before_turn(self, n, message, local, tail) if chat is not None else message
                         tree['calls'] += 1
                         n['calls'] += 1
                         self.state['calls'] = tree['calls']
@@ -2293,6 +2317,7 @@ class Job:
         return True
 
     def execute(self, n, room, chat, policy, images, docs):
+        communications.await_review(self, n)
         if 'return_result' in n and not communications.pending(self.t, n['id']):
             return {'result': n.pop('return_result')}, '下级已交付'
         target = n['target']
@@ -2469,6 +2494,7 @@ class Job:
                     # 客户端已返回，后续批量工具和格式自纠须使用独立的操作记录。
                     with self.tree_lock:
                         self._clear_effect(n)
+                communications.await_review(self, n)
                 if chat['provider'] == 'demo' and n.get('reply'):
                     response = {'result': '已按答复继续：' + n['reply']}
                 else:
@@ -2573,6 +2599,7 @@ class Job:
                         self._clear_effect(n)
                         self.save()
             name, args = response['tool'], response['args']
+            communications.await_review(self, n)
             if (n.get('pending_stamp') and n['pending_stamp'] != tool_dispatch.stamp(room,tools,n,grants)
                     or communications.pending(self.t,n['id'])):
                 with self.tree_lock:
