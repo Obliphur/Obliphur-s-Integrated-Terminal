@@ -1,4 +1,5 @@
 """排练楼办公室初版回归检查：后端拓扑/AI 装修/实时状态 + 前端 Playwright 交互验收。"""
+import base64
 import json
 import os
 import shutil
@@ -201,6 +202,69 @@ def check_daily_outfits(tmp: Path):
         step(edit('one', 1, {}), 'commit')
         assert 'rotation' not in rehearsal.load(desk.folder)['wardrobe']['people']['one']
         print('OFFICE DAILY OUTFITS OK')
+    finally:
+        hub.close()
+
+
+def check_design_batch(tmp: Path):
+    hub = Hub(Desk(tmp / 'DesignBatch'))
+    try:
+        slots = list(office_design.SAMPLES)
+        rows = [dict(slot=k, design=office_design.SAMPLES[k]) for k in slots]
+        ref = dict(mime='image/png', data='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=')
+        spec = dict(op='office_outfit', profile='oit:vision', slots=slots, images=[ref, ref])
+        baseline = hub.request(dict(op='office_building'))['building']
+        with patch.object(hub.main.catalog, 'resolve', return_value={'model':'mock'}) as resolve, \
+                patch.object(office_design.engine, 'turn') as turn:
+            turn.return_value = (json.dumps(dict(garments=rows[::-1])), None, None)
+            result = hub.request(spec)
+            turn.assert_called_once()
+            chat, prompt, _, ctx = turn.call_args.args
+            assert not chat['agent'] and not ctx['tools'] and ctx['profile']['_strict_vision']
+            assert ctx['images'] == [(base64.b64decode(ref['data']), 'image/png')]*2
+            assert ref['data'] not in prompt and json.loads(prompt)['requested_slots'] == slots
+            batch = result['garments']
+            assert [r['slot'] for r in batch] == slots
+            designs = {r['clothes'][r['slot']]:r['design'] for r in batch}
+            assert len(designs) == len(slots) == 6
+            for row in batch:
+                color = rehearsal.DESIGN_COLORS[row['slot']]
+                assert set(row['clothes']) == {row['slot'], color} and row['clothes'][color] == row['design']['color']
+            # 单件与现有搭配使用相同的图像通道，不能将图片内容混进请求文字。
+            single = dict(op='office_outfit', profile='oit:vision', images=[ref], description='参考图')
+            turn.return_value = (json.dumps(office_design.SAMPLE_TOP), None, None)
+            assert hub.request(dict(single, original=True))['design'] == office_design.SAMPLE_TOP
+            assert len(turn.call_args.args[3]['images']) == 1
+            turn.return_value = ('{"top_style":"shirt","hair_style":"bob"}', None, None)
+            assert hub.request(single)['clothes'] == dict(top_style='shirt')
+            assert len(turn.call_args.args[3]['images']) == 1
+            for broken, label in [(rows[:-1], '不完整'), (rows[:-1]+[rows[0]], '重复'),
+                                  (rows[:-1]+[dict(slot='hair_style')], '额外'),
+                                  (rows[:-1]+[dict(rows[-1], design=dict(rows[-1]['design'], rim=8))], '图案坐标')]:
+                turn.return_value = (json.dumps(dict(garments=broken)), None, None)
+                expect_error(lambda: hub.request(spec), label)
+            turn.reset_mock()
+            for invalid in ([], ['hair_style'], ['top_style']*2, [{}], 'top_style'):
+                expect_error(lambda: hub.request(dict(spec, slots=invalid)), '原创部位')
+            for images in ([ref]*4, [dict(ref, data='!!')], [dict(ref, mime='image/jpeg')], [dict(ref, data='YQ==')]):
+                expect_error(lambda: hub.request(dict(spec, images=images)), '参考图')
+            expect_error(lambda: hub.request(dict(spec, profile='demo')), '离线')
+            for config in ({'preset':'claude_code'}, {'supports_vision':False}):
+                resolve.return_value = config
+                expect_error(lambda: hub.request(spec), '不支持参考图')
+            turn.assert_not_called()
+        assert hub.request(dict(op='office_building'))['building'] == baseline
+        patch_all = {k:v for row in batch for k,v in row['clothes'].items()}
+        draft = hub.request(dict(op='office_edit', draft=True, action='set_appearance', employee_id='one',
+                                 edit_revision=baseline['edit_revision'], appearance=patch_all,
+                                 wardrobe=dict(suits=[], prefs={}, designs=designs)))
+        assert draft['building']['wardrobe']['designs'] == designs
+        assert ref['data'] not in json.dumps(draft)
+        undone = hub.request(dict(op='office_draft', action='undo', draft_id=draft['draft_id'],
+                                  edit_revision=draft['building']['edit_revision']))
+        assert not undone['building']['wardrobe']['designs']
+        assert not undone['building']['appearances']
+        print('OFFICE DESIGN BATCH OK')
     finally:
         hub.close()
 
@@ -706,6 +770,7 @@ def main():
         tmp = Path(td)
         check_team_wardrobe(tmp)
         check_daily_outfits(tmp)
+        check_design_batch(tmp)
         check_backend(tmp)
         check_frontend(tmp)
     print("ORCHESTRA OFFICE OK")

@@ -1635,7 +1635,7 @@ body.rehearsal-open .panel {
 #rehearsal .rh-roof {position:relative}
 #tools .rh-result[hidden] {display:none}
 
-/* Employee wardrobe sits in the top layer, outside the zoomable office. */
+/* 衣柜独立于楼层缩放。 */
 dialog.rh-closet {
   width:min(790px,94vw);max-height:92dvh;overflow:auto;padding:0;margin:auto;
   border:1px solid #415064;border-radius:19px;background:#141d2c;color:#ecf2ff;
@@ -1669,7 +1669,13 @@ dialog.rh-closet {
 .rh-closet .wc-color {width:23px;height:23px;border-radius:50%;padding:0;border:1px solid #ffffff30}
 .rh-closet .wc-color[aria-pressed=true] {outline:2px solid #84e0c8;outline-offset:2px}
 .rh-closet input[type=color] {cursor:pointer;width:32px;height:26px;padding:0;border:0;background:none}
-.rh-closet .wc-tools {border-top:1px solid #2a394e;padding-top:12px}
+.rh-closet header strong {flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rh-closet .wc-more {position:relative;margin:0;padding:0;background:transparent}
+.rh-closet .wc-more summary {cursor:pointer;list-style:none;padding:6px 10px;letter-spacing:2px;color:#bed2e7;border-radius:8px;background:#202c40}
+.rh-closet .wc-more summary:hover,.rh-closet .wc-more[open] summary {background:#29394d}
+.rh-closet .wc-tools {position:absolute;z-index:3;top:calc(100% + 6px);right:0;display:grid;gap:2px;min-width:118px;padding:5px;border:1px solid #3c516b;border-radius:12px;background:#1a293e;box-shadow:0 12px 24px #02061066}
+.rh-closet .wc-tools button {text-align:left;background:transparent}
+.rh-closet .wc-tools button:hover {background:#31475b}
 @media(max-width:700px){
   .rh-closet .wc-main {grid-template-columns:1fr}
   .rh-closet .wc-model svg {height:150px}
@@ -1684,6 +1690,12 @@ dialog.rh-closet {
 .rh-closet .wc-pages {display:flex;flex-wrap:wrap;gap:4px;border-bottom:1px solid #32435a;padding-bottom:9px}
 .rh-closet .wc-pages button {background:transparent;padding:6px 9px}
 .rh-closet .wc-pages button[aria-pressed=true] {background:#214146;color:#98ebda}
+.rh-closet .wc-items>.wc-pages {flex-wrap:nowrap;gap:2px}
+.rh-closet .wc-items>.wc-pages button {padding:6px 2px;flex:auto;white-space:nowrap}
+.rh-closet .wc-items>.wc-pages button[aria-pressed=true] {border-color:transparent;background:#233e44;color:#9ce7d7}
+.rh-closet .wc-views {background:#0d19296b;border-radius:11px;padding:3px;align-self:center}
+.rh-closet .wc-views button {background:transparent;border-color:transparent}
+.rh-closet .wc-views button[aria-pressed=true] {background:#354a60;color:white;border-color:transparent}
 .rh-closet .wc-grid {max-height:clamp(230px,42vh,440px);overflow:auto;grid-template-columns:repeat(3,minmax(0,1fr))}
 .rh-closet .wc-grid>small {grid-column:1/-1;padding:20px 6px;line-height:1.8}
 .rh-closet .wc-tile {display:flex;flex-wrap:wrap;align-content:start;border-radius:10px;background:#192537;overflow:hidden}
@@ -1694,7 +1706,40 @@ dialog.rh-closet {
 .rh-closet .wc-extra :is(input,textarea,select) {background:#111e30;border:1px solid #3d506b;border-radius:8px;color:#deebf8;font:inherit;padding:9px;min-width:0;box-sizing:border-box}
 .rh-closet .wc-extra input {flex:1}
 .rh-closet .wc-extra :is(textarea,select) {width:100%}
-.rh-closet .wc-extra textarea {min-height:115px;resize:vertical}
+.rh-closet .wc-design :is(select,textarea) {margin:0}
+.rh-closet footer {position:sticky;bottom:0;background:#141d2c;z-index:2}
+.rh-closet .wc-design-setup {display:grid;grid-template-columns:minmax(0,.75fr) minmax(0,1.25fr);gap:8px;width:100%}
+.rh-closet .wc-design-setup select {width:100%;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.rh-closet .wc-composer {width:100%;border:1px solid #3d506b;border-radius:12px;overflow:hidden;background:#101b2c}
+.rh-closet .wc-composer:focus-within {border-color:#75b5ac}
+.rh-closet .wc-composer textarea {display:block;min-height:110px;border:0;background:transparent;outline:0;resize:vertical;padding:12px}
+.rh-closet .wc-composer textarea::placeholder {color:#879ab3}
+.rh-closet .wc-design-actions {display:flex;align-items:center;gap:6px;width:100%;flex-wrap:wrap}
+.rh-closet .wc-design-actions .wc-apply {order:1;margin-left:auto}
+.rh-closet .wc-design-actions button {padding-inline:10px}
+.rh-closet button:focus-visible,.rh-closet summary:focus-visible {outline:2px solid #8cdfcc;outline-offset:1px}
+.rh-closet .wc-extra .wc-design-parts {display:flex;gap:5px;width:100%;padding:0;border:0}
+.rh-closet .wc-extra .wc-design-parts button {flex:1;min-width:0;padding:5px 4px}
+.rh-closet .wc-reference {display:flex;align-items:center;gap:8px;min-width:0;padding:0 10px 10px}
+.rh-closet .wc-reference-list:empty {display:none}
+.rh-closet .wc-reference-add {flex:none;padding:6px 8px;color:#b9d1e6;background:#1c2b40}
+.rh-closet .wc-reference-list {display:flex;gap:7px;overflow-x:auto;min-width:0}
+.rh-closet .wc-reference-item {position:relative;flex:none;width:52px;height:52px;border-radius:8px;overflow:hidden;background:#202c40}
+.rh-closet .wc-reference-item img {width:100%;height:100%;object-fit:cover}
+.rh-closet .wc-reference-remove {position:absolute;right:1px;top:1px;width:22px;height:22px;padding:0;border-radius:50%;background:#101827dd;color:white}
+@media(max-width:540px){
+  .rh-closet :is(header,footer) {padding:10px 12px}
+  .rh-closet .wc-design-setup {grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+  .rh-closet .wc-extra .wc-design-parts {gap:3px;flex-wrap:wrap}
+  .rh-closet .wc-extra .wc-design-parts button {font-size:12px;padding:6px 1px;min-width:36px}
+  .rh-closet .wc-items>.wc-pages button {font-size:12px}
+  .rh-closet .wc-extra .wc-composer textarea {min-height:72px;padding:8px}
+  .rh-closet .wc-model svg {height:clamp(105px,18dvh,145px)}
+  .rh-closet .wc-items,.rh-closet .wc-extra {gap:8px}
+  .rh-closet .wc-stage {gap:3px;padding-block:6px}
+  .rh-closet .wc-reference-item {width:42px;height:42px}
+  .rh-closet .wc-design-actions button {font-size:12px;padding-inline:7px}
+}
 .rh-closet .wc-scenes {width:100%;padding:0;border:0}
 .rh-closet .wc-scenes button {flex:1;white-space:nowrap;padding-inline:4px}
 .rh-closet .wc-grid .wc-archived {display:block;margin:3px auto 0;color:#d4ae78}

@@ -76,6 +76,7 @@ class Catalog:
         for c in cfg.configs():
             p = cfg.profile(c["id"])
             fields = {k: p.get(k, "") for k in FIELDS}
+            fields['supports_vision'] = p.get('supports_vision') if isinstance(p.get('supports_vision'), bool) else None
             if 'context_window_tokens' in p:
                 fields['context_window_tokens'] = p['context_window_tokens']
             auto_prof = dict(p)

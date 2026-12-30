@@ -290,7 +290,81 @@ async function run() {
     const dress = () => page.click('.rh-panel button:has-text("更换装扮")');
     const closet = page.locator('dialog.rh-closet');
     const pick = name => closet.getByRole('button',{name,exact:true}).click();
+    // 图片只进生成请求；模拟视觉模型回包沿用真实离线版型，不使用本机模型配置。
+    const requests=[];
+    const visionRoute=async route=>{
+      const req=route.request().postDataJSON();
+      if (req.op!=='office_outfit') return route.fallback();
+      requests.push(req);
+      const result=await callPy({...req,images:[],description:'配套短裙',profile:'demo'});
+      await route.fulfill({json:result.data});
+    };
+    await page.route('**/api',visionRoute);
+    await page.evaluate(()=>{RehearsalOffice._debugState().profileCache={rows:[
+      {provider:'api',name:'视觉测试',id:'oit:mock',ready:true},
+      {provider:'api',name:'纯文字',id:'oit:text',ready:true,supports_vision:false}]};});
     await dress();
+    await closet.locator('.wc-more summary').click();
+    assert.ok(await closet.getByRole('button',{name:'恢复默认'}).isVisible());
+    await page.keyboard.press('Escape');
+    assert.ok(await closet.isVisible());
+    await pick('AI 设计');
+    const range=closet.getByLabel('设计范围'), designer=closet.getByLabel('服装设计模型');
+    const file=closet.locator('input[type=file]');
+    const png=Buffer.from(await page.evaluate(()=>{
+      const c=document.createElement('canvas'); c.width=2048; c.height=1536;
+      const ctx=c.getContext('2d');
+      ['#264b65','#438795','#f6e2b9','#d49c60'].forEach((color,i)=>{
+        ctx.fillStyle=color; ctx.fillRect(i*512,0,512,1536);
+      });
+      return c.toDataURL().split(',')[1];
+    }),'base64');
+    const image={name:'仅供预览.png',mimeType:'image/png',buffer:png};
+    await range.selectOption('multi');
+    assert.equal(await closet.locator('.wc-design-parts [aria-pressed=true]').count(),3);
+    for (const part of ['头饰','眼镜','胸饰']) await pick(part);
+    await file.setInputFiles({...image,buffer:Buffer.from('损坏')});
+    await closet.getByText('参考图无法读取',{exact:false}).waitFor({timeout:4000});
+    await file.setInputFiles([image,image,image,image]);
+    await closet.getByText('最多添加 3 张参考图').waitFor({timeout:4000});
+    await file.setInputFiles([image,image,image]);
+    await closet.getByAltText('参考图 3').waitFor({timeout:4000});
+    assert.equal(await designer.inputValue(),'demo');
+    await pick('生成并试穿');
+    assert.match(await closet.getByRole('status').innerText(),/视觉 API/);
+    await designer.selectOption('oit:text');
+    await pick('生成并试穿');
+    assert.equal(requests.length,0);
+    await pick('移除参考图 2');
+    await designer.selectOption('oit:mock');
+    await page.setViewportSize({width:390,height:740});
+    assert.ok(await closet.evaluate(el=>el.scrollWidth===el.clientWidth &&
+      el.querySelector('footer').getBoundingClientRect().bottom<=innerHeight &&
+      el.querySelector('.wc-design-actions').getBoundingClientRect().bottom<=el.querySelector('footer').getBoundingClientRect().top+1));
+    assert.equal(await closet.getByAltText('参考图 1').evaluate(img=>img.naturalWidth),1600);
+    await page.setViewportSize({width:1280,height:820});
+    await pick('生成并试穿');
+    await closet.getByText('已试穿 6 件原创服装').waitFor({timeout:5000});
+    assert.equal(requests.length,1);
+    assert.equal(requests[0].slots.length,6);
+    assert.equal(requests[0].images.length,2);
+    assert.ok(requests[0].images.every(r=>r.mime==='image/jpeg' && r.data.startsWith('/9j/') && !r.name));
+    const batchModel=closet.locator('.wc-model');
+    for (const part of ['top','outer','bottom','headwear','accessory','neckwear'])
+      assert.ok(await batchModel.locator('.rh-original-'+part).count(),part);
+    await pick('收入衣柜');
+    await pick('撤销');
+    assert.equal(await batchModel.locator('[class*="rh-original-"]').count(),0);
+    await pick('单品');
+    await pick('暮蓝飞鸟');
+    await pick('取消');
+    await closet.waitFor({state:'detached'});
+    await page.unroute('**/api',visionRoute);
+    await page.evaluate(()=>{RehearsalOffice._debugState().profileCache=null;});
+    await dress();
+    await pick('AI 设计');
+    assert.equal(await closet.locator('.wc-reference-list img').count(),0);
+    await pick('单品');
     await pick('外套');
     await pick('束腰风衣');
     await pick('取消');
@@ -316,7 +390,7 @@ async function run() {
     await pick('生成并试穿');
     await closet.getByText('已试穿',{exact:false}).waitFor({timeout:5000});
     await pick('撤销');
-    await pick('原创上装');
+    await closet.getByLabel('设计范围').selectOption('top_style');
     await closet.locator('textarea').fill('飞鸟上装');
     await pick('生成并试穿');
     const original = closet.locator('.wc-model .rh-original-top');
@@ -371,7 +445,8 @@ async function run() {
     await pick('AI 设计');
     const model = closet.locator('.wc-model');
     const design = async (slot,desc,name) => {
-      await pick('原创'+slot);
+      const map={上装:'top_style',外套:'outer_style',下装:'bottom_style',头饰:'headwear',眼镜:'accessory',胸饰:'neckwear'};
+      await closet.getByLabel('设计范围').selectOption(map[slot] || slot);
       await closet.locator('textarea').fill(desc);
       await pick('生成并试穿');
       await closet.getByText('已试穿「'+name+'」',{exact:true}).waitFor({timeout:5000});

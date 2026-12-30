@@ -2441,7 +2441,15 @@ window.RehearsalOffice = (() => {
       message.textContent='已添加，加入草稿并完成编辑后由同画布员工共享';
     });
     const brief = h('textarea'), profile = h('select');
-    const mode=h('div','','wc-pages');
+    const mode=h('select'), parts=h('div','','wc-design-parts');
+    mode.setAttribute('aria-label','设计范围');
+    parts.setAttribute('aria-label','原创部位');
+    const referenceInput=h('input'), referenceBar=h('div','','wc-reference');
+    const referenceList=h('div','','wc-reference-list');
+    referenceInput.type='file';
+    referenceInput.accept='image/png,image/jpeg,image/webp';
+    referenceInput.multiple=true;
+    referenceInput.hidden=true;
     const examples = {
       top_style: ['暮蓝飞鸟','深蓝收腰短衫，金色飞鸟纹样，背面用几何色块呼应'],
       outer_style: ['银扣夜航','深灰色的都市风双排扣西装外套，配银色纽扣'],
@@ -2450,21 +2458,93 @@ window.RehearsalOffice = (() => {
       accessory: ['琥珀眉框','琥珀色的圆角眼镜，眉框有一条金线'],
       neckwear: ['金羽胸针','一枚小巧的羽毛胸针，金色羽轴和浅色羽尖'],
     };
-    let target='', isolate=false;
+    let target='', multi=false, multiTargets=new Set(['top_style','outer_style','bottom_style']), isolate=false;
+    let references=[], reading=false;
+    // 在本地解码再缩放，不透传文件名、原图或 EXIF。
+    async function referenceData(file) {
+      if (!['image/png','image/jpeg','image/webp'].includes(file.type)) throw Error('仅支持 PNG、JPG 或 WebP 参考图');
+      if (file.size>12_000_000) throw Error('单张参考图不能超过 12 MB');
+      const image=new Image(), url=URL.createObjectURL(file);
+      try {
+        image.src=url;
+        try { await image.decode(); } catch { throw Error('参考图无法读取，请换一张图片'); }
+        const scale=Math.min(1,1600/Math.max(image.naturalWidth,image.naturalHeight));
+        const canvas=document.createElement('canvas');
+        canvas.width=Math.max(1,Math.round(image.naturalWidth*scale));
+        canvas.height=Math.max(1,Math.round(image.naturalHeight*scale));
+        const ctx=canvas.getContext('2d');
+        ctx.fillStyle='#fff'; ctx.fillRect(0,0,canvas.width,canvas.height);
+        ctx.drawImage(image,0,0,canvas.width,canvas.height);
+        const data=canvas.toDataURL('image/jpeg',.86).split(',')[1];
+        if (!data || data.length>3_200_000) throw Error('压缩后图片仍过大，请换一张图');
+        return {mime:'image/jpeg',data};
+      } finally { URL.revokeObjectURL(url); }
+    }
+    function paintReferences() {
+      referenceList.replaceChildren();
+      addReference.hidden=references.length>=3;
+      references.forEach((ref,index)=>{
+        const item=h('div','','wc-reference-item');
+        const image=h('img'); image.src='data:'+ref.mime+';base64,'+ref.data; image.alt='参考图 '+(index+1);
+        const remove=btn('×',()=>{references.splice(index,1);message.textContent='';paintReferences();},'wc-reference-remove');
+        remove.setAttribute('aria-label','移除参考图 '+(index+1));
+        item.append(image,remove); referenceList.append(item);
+      });
+    }
+    const addReference=btn('＋ 参考图',()=>referenceInput.click(),'wc-reference-add');
+    addReference.title='添加参考图（最多 3 张）';
+    addReference.setAttribute('aria-label','添加参考图');
+    async function addImages(files) {
+      if (!files.length || reading || generate.disabled || saving) return;
+      reading=generate.disabled=addReference.disabled=true;
+      try {
+        if (references.length+files.length>3) throw Error('最多添加 3 张参考图');
+        const ready=[];
+        for (const file of files) ready.push(await referenceData(file));
+        if (!modal.open || session!==epoch || saving) return;
+        if ([...references,...ready].reduce((n,r)=>n+r.data.length,0)>5_333_332) throw Error('压缩后合计超过 4 MB，请减少图片');
+        references.push(...ready);
+        paintReferences();
+        if (page==='AI 设计') message.textContent=visionIssue();
+      } catch (err) { if (page==='AI 设计') message.textContent=err.message; }
+      finally { reading=generate.disabled=addReference.disabled=false; }
+    }
+    referenceInput.onchange=()=>{addImages([...referenceInput.files]); referenceInput.value='';};
+    modal.addEventListener('paste',ev=>{
+      if (page!=='AI 设计' || !ev.clipboardData?.files.length) return;
+      ev.preventDefault(); ev.stopPropagation(); addImages([...ev.clipboardData.files]);
+    });
+    referenceBar.append(referenceList,addReference);
+    function visionIssue() {
+      return references.length && (profile.value==='demo' || profile.selectedOptions[0]?.dataset.vision==='false') ?
+        '参考图需要视觉 API 或 Codex，请更换模型' : '';
+    }
+    profile.onchange=()=>{message.textContent=visionIssue();};
     function switchMode(part) {
-      target=part;
+      multi=part==='multi';
+      target=multi?'':part;
       isolate=false;
-      for (const b of mode.children) b.setAttribute('aria-pressed',String(b.dataset.part===target));
-      const [sample,hint]=examples[target] || ['通勤 / 休闲 / 裙装','深灰风衣搭配白衬衫和短靴，保留眼镜'];
-      profile.options[0].text='离线示例 · '+sample;
+      mode.value=part;
+      parts.hidden=!multi;
+      for (const b of parts.children) b.setAttribute('aria-pressed',String(multiTargets.has(b.dataset.slot)));
+      const [sample,hint]=multi?['多部位原创','雾蓝短外套、米白内搭与深色阔腿裤，用银色扣子呼应']:examples[target] || ['通勤 / 休闲 / 裙装','深灰风衣搭配白衬衫和短靴，保留眼镜'];
+      profile.options[0].text='离线示例';
+      profile.options[0].title=sample;
       brief.placeholder='例如：'+hint;
     }
-    for (const part of ['',...Object.keys(examples)]) {
-      const choice=btn(part?'原创'+slots[part][0]:'搭配现有单品',()=>{switchMode(part);message.textContent='';paint();});
-      choice.dataset.part=part;
-      mode.append(choice);
+    mode.add(new Option('搭配现有单品',''));
+    mode.add(new Option('多部位原创','multi'));
+    for (const part of Object.keys(examples)) {
+      mode.add(new Option('原创'+slots[part][0],part));
+      const choice=btn(slots[part][0],()=>{
+        if (multiTargets.has(part)) multiTargets.delete(part); else multiTargets.add(part);
+        switchMode('multi'); message.textContent=''; paint();
+      });
+      choice.dataset.slot=part; parts.append(choice);
     }
+    mode.onchange=()=>{switchMode(mode.value);message.textContent='';paint();};
     brief.maxLength=600;
+    brief.setAttribute('aria-label','服装需求');
     profile.add(new Option('','demo'));
     switchMode('');
     profile.setAttribute('aria-label','服装设计模型');
@@ -2475,48 +2555,67 @@ window.RehearsalOffice = (() => {
       try {
         const catalog = state.profileCache || await api('catalog');
         for (const p of catalog.rows || []) {
-          if (p.ready && ['api','codex','claude'].includes(p.provider))
-            profile.add(new Option(p.name+' · '+(p.model||p.provider),p.id));
+          if (!p.ready || !['api','codex','claude'].includes(p.provider)) continue;
+          const option=new Option(p.name+' · '+(p.model||p.provider),p.id);
+          option.dataset.vision=String(p.provider!=='claude' && p.supports_vision!==false);
+          profile.add(option);
         }
-        if ([...profile.options].some(o=>o.value===state.designProfile)) profile.value=state.designProfile;
+        if (!references.length && [...profile.options].some(o=>o.value===state.designProfile)) profile.value=state.designProfile;
       } catch {
         loaded=false;
         if (page==='AI 设计') message.textContent='模型列表加载失败，可先用离线示例';
       }
     }
+    function registerDesign(row, part) {
+      const key=row.clothes[part], base=row.design.name;
+      const names=new Set([...Object.values(slots[part][2]),...Object.values(designs).map(d=>d.name)]);
+      let name=base;
+      for (let i=2;names.has(name);i++) name=base.slice(0,19)+' · '+i;
+      designs[key]={...row.design,name};
+      return name;
+    }
     const generate = btn('生成并试穿',async()=>{
       const description=brief.value.trim();
-      if (!description) { brief.focus(); message.textContent='请先描述想要的服装'; return; }
+      if (reading) return;
+      if (!description && !references.length) { brief.focus(); message.textContent='请填写需求或添加参考图'; return; }
       const data=look || art.resolveAppearance(emp);
+      const selected=multi?[...multiTargets]:target?[target]:[];
+      if (multi && !selected.length) {message.textContent='请选择至少一个原创部位';return;}
+      const replacement={...data,...Object.fromEntries(selected.map(part=>[part,null]))};
       const stored = Object.keys(wardrobe.designs || {}).length - removed.size;
-      if (target && stored+Object.keys(newDesigns({...data,[target]:null})).length>=48) {
-        message.textContent='原创单品已满，请到归档移除闲置款。未调用模型';
+      if (selected.length && stored+Object.keys(newDesigns(replacement)).length+selected.length>48) {
+        message.textContent='原创单品空间不足，请先移除闲置款。未调用模型';
         return;
       }
+      if (visionIssue()) { message.textContent=visionIssue(); profile.focus(); return; }
       const id=++requestId;
-      mode.inert=generate.disabled=brief.disabled=profile.disabled=true;
+      mode.disabled=parts.inert=referenceBar.inert=generate.disabled=brief.disabled=profile.disabled=true;
       generate.textContent='设计中…';
       try {
-        const result=await api('office_outfit',{canvas:canvasId,description,original:!!target,slot:target,profile:profile.value,current:clothes(data)});
+        const result=await api('office_outfit',{canvas:canvasId,description,original:!!target,slot:target,
+          ...(multi?{slots:selected}:{}),profile:profile.value,current:clothes(data),images:references});
         if (!modal.open || session!==epoch || saving || id!==requestId) return;
+        if (result.garments) {
+          const patch={};
+          for (const row of result.garments) {registerDesign(row,row.slot); Object.assign(patch,row.clothes);}
+          isolate=false;
+          change({...data,...patch});
+          message.textContent='已试穿 '+result.garments.length+' 件原创服装';
+          return;
+        }
         if (result.design) {
-          const key=result.clothes[target];
-          const base=result.design.name;
-          const names=new Set([...Object.values(slots[target][2]),...Object.values(designs).map(d=>d.name)]);
-          let name=base;
-          for (let i=2;names.has(name);i++) name=base.slice(0,19)+' · '+i;
-          designs[key]={...result.design,name};
+          const name=registerDesign(result,target);
           isolate=target==='top_style' && (data.outer_style!=='none' || data.neckwear!=='none');
           change({...data,...result.clothes});
           message.textContent='已试穿「'+name+'」'+(isolate?'，仅预览时隐藏外套和胸饰':'');
           return;
         }
         change({...data,...result.clothes});
-        message.textContent='已试穿，可撤销或到公共套装中保存';
+        message.textContent='已试穿';
       } catch(err) {
         if (id===requestId) message.textContent=err.message;
       } finally {
-        mode.inert=generate.disabled=brief.disabled=profile.disabled=false;
+        mode.disabled=parts.inert=referenceBar.inert=generate.disabled=brief.disabled=profile.disabled=false;
         generate.textContent='生成并试穿';
       }
     },'wc-apply');
@@ -2626,22 +2725,35 @@ window.RehearsalOffice = (() => {
       tabs.hidden = dye.hidden = page!=='单品';
       extra.hidden = !['公共套装','AI 设计'].includes(page);
       grid.hidden = page==='AI 设计';
-      for (const tool of tools.children) tool.hidden=!!scene && tool!==undo;
+      tools.hidden=!!scene;
+      tools.open=false;
+      extra.classList.toggle('wc-design',page==='AI 设计');
       extra.replaceChildren();
       grid.replaceChildren();
       dye.replaceChildren();
       if (page==='AI 设计') {
-        extra.append(mode,profile,brief,generate);
+        const setup=h('div','','wc-design-setup');
+        setup.append(mode,profile);
+        const composer=h('div','','wc-composer'), actions=h('div','','wc-design-actions');
+        composer.append(brief,referenceBar);
+        actions.append(generate);
+        extra.append(setup,parts,composer,actions);
+        const pending=(multi?[...multiTargets]:target?[target]:[]).map(part=>data[part]).filter(key=>
+          designs[key] && !slots[designSlot(key)][2][key]);
+        if (multi && pending.length) actions.append(btn('收入衣柜',()=>{
+          for (const key of pending) {added.add(key);listDesign(key);}
+          paint(); message.textContent='已收纳 '+pending.length+' 件原创服装';
+        }));
         const key=data[target];
         if (target && designs[key]) {
           if (['top_style','outer_style','bottom_style'].includes(target)) {
-            extra.append(btn(isolate?'查看整套':'单看'+slots[target][0],()=>{
+            actions.append(btn(isolate?'查看整套':'单看'+slots[target][0],()=>{
               isolate=!isolate;
               message.textContent='';
               paint();
             }));
           }
-          if (!slots[target][2][key]) extra.append(btn('收入衣柜',()=>keepDesign(key)));
+          if (!slots[target][2][key]) actions.append(btn('收入衣柜',()=>keepDesign(key)));
         }
         loadProfiles();
         return;
@@ -2709,7 +2821,13 @@ window.RehearsalOffice = (() => {
     }
     function close() { if (!saving) modal.close(); }
     const undo = btn('撤销',()=>{ history.pop()?.(); message.textContent=''; paint(); });
-    heading.append(h('strong','员工衣柜 · '+emp.name),btn('关闭',close));
+    const tools=h('details','','wc-more'), more=h('summary','•••');
+    more.setAttribute('aria-label','更多装扮操作'); more.title='更多装扮操作';
+    tools.append(more);
+    tools.addEventListener('click',e=>{if(e.target.closest('button')) tools.open=false;});
+    modal.addEventListener('pointerdown',e=>{if(!tools.contains(e.target)) tools.open=false;});
+    modal.addEventListener('cancel',e=>{if(tools.open){ e.preventDefault(); tools.open=false; }});
+    heading.append(h('strong','员工衣柜 · '+emp.name),undo,tools);
     poses.forEach(([name],i)=>views.append(btn(name,()=>{view=i;preview();})));
     left.append(model,views);
     for (const [key,[name]] of Object.entries(slots)) {
@@ -2717,8 +2835,9 @@ window.RehearsalOffice = (() => {
       tab.dataset.slot=key;
       tabs.append(tab);
     }
-    const tools = h('div','','wc-tools');
-    tools.append(undo,btn('恢复默认',()=>change(null)),btn('存为预设',()=>{
+    const optionsMenu=h('div','','wc-tools');
+    tools.append(optionsMenu);
+    optionsMenu.append(btn('恢复默认',()=>change(null)),btn('存为预设',()=>{
       try {
         localStorage.setItem('office.look',JSON.stringify(look || art.resolveAppearance(emp)));
         message.textContent='已保存本机预设';
@@ -2736,7 +2855,7 @@ window.RehearsalOffice = (() => {
         change(art.resolveAppearance(emp,valid));
       } catch { message.textContent='无法读取预设'; }
     }));
-    right.append(pages,tabs,extra,grid,dye,tools);
+    right.append(pages,tabs,extra,grid,dye);
     main.append(left,right);
     const session=epoch;
     footer.append(message,btn('取消',close),btn('加入草稿',async()=>{
@@ -2754,9 +2873,9 @@ window.RehearsalOffice = (() => {
       } catch (err) { message.textContent=err.message; }
       finally { saving=false; main.inert=heading.inert=footer.inert=false; }
     },'wc-apply'));
-    modal.append(heading,main,footer);
+    modal.append(heading,main,footer,referenceInput);
     modal.oncancel=e=>{if(saving)e.preventDefault();};
-    modal.onclose=()=>modal.remove();
+    modal.onclose=()=>{references=[];referenceList.replaceChildren();modal.remove();};
     paint();
     document.body.append(modal);
     modal.showModal();
