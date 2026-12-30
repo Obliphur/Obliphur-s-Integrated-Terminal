@@ -4,7 +4,7 @@ import re
 from . import devkit, tool_recovery, toolsets
 
 
-# 仅收起用途明确的工具组。沟通、审批、交付和当前节点的交接/审查入口始终保留。
+# 常规任务保留沟通、审批、交付入口；明确的单文件操作可以按需发现其余授权工具。
 _FILES = devkit.READ | {'list_files'}
 _EDIT = devkit.EDIT | {'write_file'}
 _PROGRAM = devkit.PROGRAM | {'run_program', 'run_test'}
@@ -37,6 +37,27 @@ def _pins(node, tools):
     return [k for k in names[:_MAX_PINS] if isinstance(k, str) and k in tools and k != _DISCOVERY]
 
 
+# 只对指向一个已有文件的短编辑请求启用。不能靠扩展名白名单判断文件类型。
+_FILE_TARGET = re.compile(r'(?:[\w-]+[/\\])*(?:[\w-]+\.)+[a-z][a-z0-9_-]{0,15}(?![a-z0-9_.])')
+
+
+def _single_edit(text, node):
+    if (len(text) > 640 or node.get('parent') or node.get('files') or node.get('attachments')
+            or node.get('handoff_id') or node.get('self_correct') or node.get('last_tool_error')):
+        return False
+    from . import verifier
+    # 和验收共用否定范围，不因“不要委派、不运行命令”加载执行和协作工具。
+    intent, _ = verifier._action_text(text)
+    if not re.search(r'修改|改写|编辑|追加|替换|增加一行|补一行|改成|改为|\b(?:edit|append|replace)\b', intent):
+        return False
+    targets = {name.replace('\\', '/') for name in _FILE_TARGET.findall(text)}
+    if len(targets) != 1:
+        return False
+    return not re.search(r'多[个份]|批量|全局|跨文件|重构|重写|重命名|新建|创建|复制|移动|删除文件|搜索|目录|查找|'
+                         r'委派|派发|委托|分工|协作|评审|验收|测试|运行|命令|脚本|执行|编译|构建|提交|推送|'
+                         r'\b(?:git|test|run|build|create|dispatch|mcp)\b', intent)
+
+
 def focus(room, tools, message, *, stage='', provider='', node=None):
     """从当前完整授权表生成独立视图；绝不把此视图当下一轮授权表。"""
     node = node or {}
@@ -50,7 +71,20 @@ def focus(room, tools, message, *, stage='', provider='', node=None):
     text = f'{stage} {message}'.casefold()
     keep = set(_pins(node, tools))
     hidden = set()
-    if plan == 'auto':
+    compact = (plan == 'auto' and {'read_file', 'edit_file'} <= tools.keys()
+               and _single_edit(f"{text} {node.get('criterion') or ''}".casefold(), node))
+    # 仅对显式绑定写入回执的主管阶段收窄，不根据标题猜测可跳过验收或审批。
+    bound_write = (plan == 'auto' and node.get('stage_write') and not node.get('parent')
+                   and 'read_file' in tools and ('write_file' in tools or 'edit_file' in tools)
+                   and not node.get('self_correct') and not node.get('last_tool_error'))
+    if compact or bound_write:
+        hidden.update(tools)
+        keep.update(('read_file', 'edit_file'))
+        if bound_write:
+            keep.update(('list_files', 'write_file', 'read_result'))
+        if stage or bound_write:
+            keep.add('update_plan')
+    elif plan == 'auto':
         related = _related(text)
         # 不明需求保留通用读写；明确查询时按阶段逐步展开编辑和程序工具。
         hidden.update(_OPTIONAL)
@@ -71,9 +105,13 @@ def focus(room, tools, message, *, stage='', provider='', node=None):
         hidden.update(extensions)
         if re.search(r'mcp|扩展|第三方|外部工具', text):
             keep.update(extensions[:limit])
-    explicit = set(re.findall(r'[a-z0-9_-]+', text))
+    explicit = set(re.findall(r'[a-z0-9_-]+', stage.casefold() if bound_write else text))
     keep.update(k for k in tools if k.casefold() in explicit)
     visible = {k: v for k, v in tools.items() if k != _DISCOVERY and (k not in hidden or k in keep)}
+    if plan == 'auto' and node.get('retry_reads_only'):
+        # 读写冲突后的下一轮只展示读取侧，原授权表与之后的写入校验不变。
+        for name in _EDIT:
+            visible.pop(name, None)
     if hidden.intersection(tools).difference(visible):
         visible[_DISCOVERY] = 'query?'
     return visible

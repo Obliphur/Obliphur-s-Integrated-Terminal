@@ -2470,11 +2470,12 @@ async function openMetrics(){
   const pct=v=>v===null||v===undefined?'—':v+'%';
   const fmtMs=v=>v===null||v===undefined?'—':(v/1000).toFixed(1)+'s';
   const cards=el('div','','metricCards');
-  for(const [k,v] of [
-   ['总任务',ov.tasks_total],['已完成',ov.tasks_completed],['部分完成',ov.tasks_partial||0],['失败 / 中断',ov.tasks_failed],
-   ['总调用',ov.total_calls],['平均调用 / 任务',ov.avg_calls_per_task],['并行汇总批',ov.parallel_batches],
-   ['独立成果',ov.artifacts_total],['通过 / 驳回',ov.artifacts_approved+' / '+ov.artifacts_rejected],['会议次数',ov.meetings_total]
+  for(const [k,v,always] of [
+   ['总任务',ov.tasks_total,true],['已完成',ov.tasks_completed],['部分完成',ov.tasks_partial||0],['失败 / 中断',ov.tasks_failed],
+   ['已结算调用',ov.total_calls,true],['调用中',ov.inflight_calls],['平均调用 / 任务',ov.avg_calls_per_task],['并行汇总批',ov.parallel_batches],
+   ['独立成果',ov.artifacts_total],['通过 / 驳回',(ov.artifacts_approved||ov.artifacts_rejected)&&ov.artifacts_approved+' / '+ov.artifacts_rejected],['会议次数',ov.meetings_total]
   ]){
+   if(!always&&!v)continue;
    const c=el('div','','metricCard');c.append(el('small',k),el('strong',String(v)));cards.append(c)
   }
   body.append(cards,usageLedger(data),button('组织诊断',()=>openAdvisor()),el('h3','配置表现评价'));

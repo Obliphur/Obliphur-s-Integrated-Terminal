@@ -22,6 +22,41 @@ def trial(root, hub, graph):
         return hub.request(dict(op='queue',source='main',target='one',message='核对项目内容',revision=graph['revision']))['id']
     def approve(tree):
         hub.request(dict(op='approve',id=tree['id'],rev=tree['rev'],approval=tree['approval']['id'],accept=True))
+    graph['rooms'][1]['tool_plan']='auto'
+    graph=hub.request(dict(op='save_board',board=graph))
+    read = tool('read_file',path='a.txt')
+    stat = tool('file_manage',action='stat',path='b.txt')
+    steps = [tool('update_plan',stages=[dict(title='核对文件',status='进行中')]),
+             tool('discover_tools',query='edit_file'),tool('list_files',path=''),read,stat,stat]
+    finish = tool('update_plan',stages=[dict(title='核对文件',status='已完成',note='已核对文件属性')])
+    with patch('orchestra.runtime.turn',side_effect=[reply(tools=steps),reply(**finish),reply(result='已核对')]):
+        tree=wait(hub,begin(),'已完成')
+    node=tasks.current(tree)
+    assert [r['tool'] for r in node['tool_receipts']]==[s['tool'] for s in [*steps,finish]],node['steps']
+    assert all(r['result']['status']=='success' for r in node['tool_receipts'])
+    assert 'discover_tools' not in node['tool_names'] and 'edit_file' in node['discovered_tools']
+    assert not tree.get('write_epoch') and not node.get('acted') and not store.file_revisions(tree['id'])
+    print('发现与读取同批成功；连续查属性不增写入版本、不触发写入回执 OK')
+
+    views=[]
+    responses=iter([reply(tools=[read,stat,tool('file_manage',action='delete',path='a.txt')]),
+                    reply(**read),reply(result='只读核对')])
+    def inspect(chat,msg,folder,ctx):
+        views.append(set(ctx['tools']))
+        return next(responses)
+    with patch('orchestra.runtime.turn',side_effect=inspect):
+        tree=wait(hub,begin(),'已完成')
+    node=tasks.current(tree)
+    assert tree['diagnostics']['rejected_batches']==1 and len(node['tool_receipts'])==1
+    assert node['steps'][0].count('本批未执行')==1 and '第 3 项 file_manage' in node['steps'][0]
+    assert 'edit_file' in views[0] and 'edit_file' not in views[1] and 'edit_file' in views[2],views
+    assert (project/'a.txt').read_text('utf8')=='old a'
+    graph['rooms'][1]['tool_plan']='files'
+    graph=hub.request(dict(op='save_board',board=graph))
+    with patch('orchestra.runtime.turn',side_effect=[reply(tools=steps),reply(result='已停止')]):
+        tree=wait(hub,begin(),'已完成')
+    assert not tasks.current(tree).get('tool_receipts') and tree['diagnostics']['rejected_batches']==1
+    print('真实写操作整批拦截并仅下一轮收窄，未开放的工具发现不放行 OK')
     barrier=threading.Barrier(2)
     original=workspace.execute
     calls=[]

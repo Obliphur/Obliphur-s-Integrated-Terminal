@@ -186,7 +186,20 @@ def _finding(text):
 def remember(store,tree,node,room,name,args,result):
     if name not in CACHE_TOOLS or not isinstance(result,str):
         return ''
+    # 只记宿主当时的进行中阶段；不从文件正文、模型理由或展示步骤解析进度。
+    full_read = name == 'read_file' and getattr(result, 'complete', False)
+    stage = ''
+    if full_read and not node.get('parent'):
+        active = [s['title'] for s in (tree.get('work_plan') or {}).get('stages', ()) if s['status'] == '进行中']
+        if len(active) == 1:
+            stage = active[0]
     if isinstance(result,Reused):
+        if full_read:
+            # 同版全文重读命中缓存也必须重新展开；不改变写入基线和缓存版本。
+            for row in node.get('work_index', ()):
+                if row['id'] == result.ref:
+                    row.update(stage=stage, call=node.get('calls', 0))
+                    break
         return result.ref
     from . import tasks,workspace
     scope=_scope(room)
@@ -223,6 +236,8 @@ def remember(store,tree,node,room,name,args,result):
             row['actual_ranges'] = raw_ranges
         row['total_lines'] = getattr(result, 'total_lines', None)
         row['complete'] = bool(getattr(result, 'complete', False))
+        if stage:
+            row['stage'] = stage
         row['version']=getattr(result,'version','')
     if name in _FILE_BODIES:
         if len(args.get('path', '')) > 1024:
@@ -435,6 +450,28 @@ def _condense_read(raw, parts, origins):
     return result if len(result) < len(raw) else raw
 
 
+def _finished_reads(tree, node, room):
+    """只收起已完成阶段的长全文，保留最近一轮和当前阶段仍明确需要的文件。"""
+    stages = (tree.get('work_plan') or {}).get('stages', ())
+    if (not stages or node.get('parent') or 'read_file' not in node.get('tool_names', ())
+            or node.get('work_scope') != _scope(room) or any(s['status'] == '受阻' for s in stages)):
+        return {}
+    done = {s['title'] for s in stages if s['status'] == '已完成'}
+    if not done:
+        return {}
+    current = [s for s in stages if s['status'] == '进行中'] or [s for s in stages if s['status'] == '待办'][:1]
+    active = ' '.join(f"{s['title']} {s.get('note', '')} {s.get('on_success', '')}" for s in current).casefold()
+    files = {}
+    for row in node.get('work_index', ()):
+        if (row.get('stage') not in done or row.get('name') != 'read_file' or not row.get('complete')
+                or row.get('call', 0) >= node.get('calls', 0) or row.get('size', 0) < 2048):
+            continue
+        if row['path'].replace('\\', '/').rsplit('/', 1)[-1].casefold() in active:
+            continue
+        files[row['key'], row['version']] = row
+    return files
+
+
 def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budget=None,scale=1.0):
     """按窗口预算组装工具步骤，保留重复执行次数并返回去重/裁剪统计。"""
     steps=node.get('steps',())
@@ -454,6 +491,7 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
     read_tokens=0
     condensed_reads=0
     origins={row['id']: row['name'] for row in node.get('work_index', ())}
+    finished = _finished_reads(tree, node, room)
     writes, reads = {}, {}
     for name, fields, _, ok in node.get('evidence', ()):
         if not ok:
@@ -511,13 +549,21 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
         else:
             unfolded_seen += 1
             tier = 2 if unfolded_seen <= recent else 1
-        if pressure and tier == 1 and (parts[0] in _SOURCE_READS or parts[0] == 'batch_readonly'):
+        # 只替换本轮组装文本，原始证据、版本和步骤不动；摘要不参与同版行覆盖。
+        brief = raw
+        if finished and meta and meta.get('complete') and not parts[1].get('fresh'):
+            signature = _digest(json.dumps(parts[:2], ensure_ascii=False, sort_keys=True))
+            row = finished.get((signature, meta['version']))
+            if row:
+                note = f"【阶段已完成，历史版本 {meta['version']}；需要正文请用 read_file 重新核对】{row['summary']}"
+                brief = json.dumps([parts[0], parts[1], note], ensure_ascii=False)
+        if brief == raw and pressure and tier == 1 and (parts[0] in _SOURCE_READS or parts[0] == 'batch_readonly'):
             brief = _condense_read(raw, parts, origins)
-            if brief != raw:
-                trimmed_chars += len(raw) - len(brief)
-                condensed_reads += 1
-                meta = None
-                raw = brief
+        if len(brief) < len(raw):
+            trimmed_chars += len(raw) - len(brief)
+            condensed_reads += 1
+            meta = None
+            raw = brief
         important = 12 if parts[0] not in _SOURCE_READS and (parts[0] or _ERROR.search(raw)) else 0
         rel = _relevance_score(raw[:400], terms)
         # tier=2 内优先保持最新一批完整顺位；tier=1/0 内按重要性+相关性排序再看新旧。

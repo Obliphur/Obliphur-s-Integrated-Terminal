@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import threading
 
-from . import workspace
+from . import devkit, workspace
 from .board import require
 
 
@@ -99,7 +99,7 @@ def build(calls, room, readonly):
     graph = TopologicalSorter()
     for i, call in enumerate(deepcopy(calls)):
         name = call['tool']
-        read = name in readonly and name not in _WRITE
+        read = (name in readonly and name not in _WRITE) or devkit.is_stat(call)
         local = name in _READ | _WRITE
         targets = _paths(room, call, planning=True)
         deps = {ids[d] for d in call.get('depends_on', [])}
@@ -209,7 +209,7 @@ def _available(token):
 def hold(room, call, check):
     """同进程任务共享。仅包围一次实际工具执行，不跨审批、子任务或下一轮排队。"""
     token = threading.get_ident()
-    read = call['tool'] in _READ
+    read = call['tool'] in _READ or devkit.is_stat(call)
     with _condition:
         require(token not in _requests, '不能在工具锁内再次排队')
     try:

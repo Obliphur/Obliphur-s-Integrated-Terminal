@@ -965,12 +965,12 @@ def _usage_by_room(desk, graph):
         with desk.tasks.open() as db:
             for room_id, calls, in_tok, out_tok, cost in db.execute(
                 "SELECT room_id, count(*), coalesce(sum(in_tokens),0), coalesce(sum(out_tokens),0), "
-                "coalesce(sum(cost_est),0.0) FROM turns WHERE room_id != '' GROUP BY room_id"
+                "coalesce(sum(cost_est),0.0) FROM turns GROUP BY room_id"
             ).fetchall():
                 stats[room_id] = {
                     "calls": int(calls or 0),
                     "tokens": int((in_tok or 0) + (out_tok or 0)),
-                    "cost": round(float(cost or 0.0), 4),
+                    "cost": float(cost or 0.0),
                     "artifacts": 0,
                 }
             for room_id, cnt in db.execute("SELECT room, count(*) FROM artifacts GROUP BY room").fetchall():
@@ -1222,7 +1222,12 @@ def _collect_employee_states(hub, desk, graph):
             "cost_est": u["cost"],
             "artifacts_count": u["artifacts"],
         })
-    return employees, attention_items
+    # 旧账未标员工、或员工已离开画布，保留其消耗而不虚构在职员工。
+    active_ids = {emp["id"] for emp in employees}
+    other = [u for key, u in usage.items() if key not in active_ids and u["calls"]]
+    return employees, attention_items, dict(calls_count=sum(u["calls"] for u in other),
+                                            tokens_total=sum(u["tokens"] for u in other),
+                                            cost_est=sum(u["cost"] for u in other))
 
 
 def _pose_for(emp, seated):
@@ -1354,7 +1359,7 @@ def _place_in_building(building, employees, *, now=None, paused=False, participa
         attn_cnt = sum(1 for e in residents if e["needs_attention"])
         error_cnt = sum(1 for e in residents if e["attention_kind"] == "error")
         tokens_sum = sum(e["tokens_total"] for e in residents)
-        cost_sum = round(sum(e["cost_est"] for e in residents), 4)
+        cost_sum = sum(e["cost_est"] for e in residents)
         room_summaries[rid] = {
             "count": len(residents),
             "working": working_cnt,
@@ -1553,7 +1558,7 @@ def live_snapshot(hub, key="default", building=None):
     desk = hub.desk(key)
     graph = board.load(desk.folder)
     building = building or load(desk.folder)
-    employees, attention_items = _collect_employee_states(hub, desk, graph)
+    employees, attention_items, other_usage = _collect_employee_states(hub, desk, graph)
     # 只遍历在职人员并写入本轮人员快照，离职人员的旧分配自然跳过。
     collaboration = _collaboration(desk)
     meetings = collaboration["meetings"]
@@ -1572,6 +1577,7 @@ def live_snapshot(hub, key="default", building=None):
         "edit_revision": building["edit_revision"],
         "board_revision": graph.get("revision", 0),
         "employees": employees,
+        "other_usage": other_usage,
         "unassigned_ids": unassigned_ids,
         "room_summaries": room_summaries,
         "collaboration": collaboration,

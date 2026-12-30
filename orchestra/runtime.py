@@ -1223,7 +1223,7 @@ class Job:
             # 共享工作区写版本号：不按员工或扩展名区分，任何实际变更都会使旧测试失效。
             is_real_change = (
                 (tool['tool'] in ('write_file', 'edit_file', 'apply_patch', 'file_manage')
-                 and ok and str(output) != '没有变化' and not reused)
+                 and not devkit.is_stat(tool) and ok and str(output) != '没有变化' and not reused)
                 or bool(getattr(output, 'changes', None))
             )
             if is_real_change:
@@ -1256,7 +1256,8 @@ class Job:
             if ('幂等防重命中' not in str(output)[:30] and verifier.successful(tool['tool'], output)
                     and tool['tool'] not in ('report_progress', 'get_task_status', 'inspect_subtasks', 'list_connections')):
                 n.pop('planning_only', None)
-            if tool['tool'] not in READONLY_TOOLS and tool['tool'] != 'batch_readonly':
+            if (tool['tool'] not in READONLY_TOOLS and tool['tool'] not in ('batch_readonly', 'discover_tools')
+                    and not devkit.is_stat(tool)):
                 n['acted'] = True
             if (tool.get('tool') in IDEMPOTENT_TOOLS and isinstance(tool.get('args'), dict)
                     and verifier.successful(tool['tool'], output)):
@@ -1774,6 +1775,14 @@ class Job:
             with desk.busy_cond:
                 desk.busy.discard(key)
                 desk.busy_cond.notify_all()
+
+    def _reject_batch(self, n, exc):
+        with self.tree_lock:
+            diag = self.t.setdefault('diagnostics', {})
+            diag['rejected_batches'] = diag.get('rejected_batches', 0) + 1
+            if isinstance(exc, tool_dispatch.ReadWriteConflict):
+                n['retry_reads_only'] = True
+        self._self_correct(n, '本批未执行。' + str(exc))
 
     def _self_correct(self, n, msg):
         with self.tree_lock:
@@ -2304,7 +2313,8 @@ class Job:
             if not n.get('parent') and focus.get('on_success'):
                 stage += ' ' + focus['on_success'].partition(':')[0]
             visible=capabilities.focus(room,tools,n['message'],stage=stage,provider=chat['provider'],
-                                       node=dict(n,criterion=self.t['criterion'],files=self.t.get('files')))
+                                       node=dict(n,criterion=self.t['criterion'],files=self.t.get('files'),
+                                                 stage_write=focus.get('on_success', '').startswith('write:')))
             ctx['tools']=team_flow.visible(visible)
             for suppressed in n.get('suppressed_tools') or ():
                 if suppressed in ('inspect_subtasks', 'get_task_status'):
@@ -2387,7 +2397,7 @@ class Job:
                             shared_artifacts=shared_artifacts,
                             guide=guide,
                             recovery_note=recovery_note,
-                            tools=tools,
+                            tools=ctx['tools'],
                             scale=scale,
                             auto_compact=room.get('auto_compact', True),
                             is_agy=(chat['provider'] == 'agy'),
@@ -2441,12 +2451,17 @@ class Job:
                 else:
                     response = protocol.parse(raw, policy, n['message'], chat['provider'] == 'demo')
                 # 忽略 JSON 键顺序、无关解释和模型附加字段，用实际工具调用及结果判断进展。
+                n.pop('retry_reads_only', None)
                 calls = response.get('tools') or ([response] if 'tool' in response else [])
                 if calls:
+                    # 动态入口只参与本轮签名和批次检查，不改授权表、节点工具列表和审批指纹。
+                    callable_tools = tools
+                    if 'discover_tools' in ctx['tools'] and not self.t['scheduled']:
+                        callable_tools = dict(tools, discover_tools=ctx['tools']['discover_tools'])
                     try:
-                        calls = [tool_registry.normalize(item, tools) for item in calls]
+                        calls = [tool_registry.normalize(item, callable_tools) for item in calls]
                     except (ValueError,TypeError) as exc:
-                        self._self_correct(n,'本批未执行。'+str(exc))
+                        self._reject_batch(n, exc)
                         continue
                     response = {'tools':calls} if 'tools' in response or calls[0].get('depends_on') else calls[0]
                     if communications.pending(self.t,n['id']):
@@ -2499,9 +2514,9 @@ class Job:
                                       artifact_id=it['args'].get('artifact_id', '')) for it in dispatches]
                         batch = batch[:start] + [dict(tool='dispatch_parallel', args=dict(items=items))]
                     try:
-                        response=tool_dispatch.prepare(batch,room,READONLY_TOOLS,tools,n)
+                        response=tool_dispatch.prepare(batch,room,READONLY_TOOLS,callable_tools,n)
                     except (ValueError,TypeError,KeyError) as exc:
-                        self._self_correct(n, '本批未执行。'+str(exc))
+                        self._reject_batch(n, exc)
                         continue
                     if 'items' in response:
                         with self.tree_lock:
@@ -2542,8 +2557,9 @@ class Job:
                     self.grant=None
                     self.save()
                 continue
-            if name == 'discover_tools' and name in ctx['tools'] and not self.t['scheduled']:
+            if name == 'discover_tools':
                 try:
+                    require(name in ctx['tools'] and not self.t['scheduled'], '本轮未开放工具发现，请使用当前工具清单。')
                     found=capabilities.discover(n,tools,args)
                 except ValueError as exc:
                     self._self_correct(n,str(exc))

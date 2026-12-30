@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT))
 import tempstore
 from orchestra.__main__ import Desk
 from orchestra.hub import Hub
-from orchestra import engine, memories, metering, scheduler
+from orchestra import engine, memories, metering, rehearsal, scheduler
 
 
 def wait(hub, ident, status='已完成'):
@@ -126,9 +126,12 @@ def check_budget(root):
     db.close()
     hub = Hub(Desk(folder))
     calls = []
+    entered, release = threading.Event(), threading.Event()
     def actual(chat, message, folder, ctx):
         calls.append(chat['model'])
-        ctx['usage'] = dict(input_tokens=80, output_tokens=20, cached_tokens=30)
+        entered.set()
+        assert release.wait(6)
+        ctx['usage'] = dict(input_tokens=80, output_tokens=20, cached_tokens=30, cache_read_tokens=123)
         return json.dumps(dict(reply='ok')), '', 'mock'
     try:
         g = setup(hub)
@@ -136,6 +139,14 @@ def check_budget(root):
             reject(queue, hub=hub, g=g, message='异常值', **invalid)
         with patch('orchestra.runtime.turn', actual):
             tid = queue(hub, g, '预算测试')
+            try:
+                assert entered.wait(5)
+                metrics = hub.request(dict(op='metrics'))
+                assert metrics['overview']['inflight_calls'] == 1 and metrics['overview']['total_calls'] == 0
+                assert all(not x['calls'] for k in ('rooms', 'profiles', 'tasks') for x in metrics[k])
+                assert not rehearsal._usage_by_room(hub.main, g)
+            finally:
+                release.set()
             state = wait(hub, tid, '预算挂起')
             assert state['priority'] == 'high' and state['calls'] == 1 and state['budget_warning']
             assert 'budget_reply' not in str(hub.request(dict(op='task_detail', id=tid)))
@@ -150,6 +161,9 @@ def check_budget(root):
             assert done['calls'] == 1 and done['runs'] == 2 and calls == ['large'] and done['result'] == 'ok'
             assert not done['budget_warning']
             metrics = hub.request(dict(op='metrics'))
+            assert metrics['overview']['inflight_calls'] == 0 and metrics['overview']['total_calls'] == 1
+            assert metrics['overview']['cache_read_tokens'] == metrics['tasks'][0]['cache_read_tokens'] == 123
+            assert rehearsal._usage_by_room(hub.main, g)['one'] == dict(calls=1, tokens=100, cost=.000195, artifacts=0)
             for item in [metrics['overview'], metrics['profiles'][0], metrics['rooms'][0], metrics['tasks'][0]]:
                 assert item['total_tokens'] == 100 and item['cached_tokens'] == 30 and item['cost_est'] == .000195
             assert hub.request(dict(op='task_detail', id=tid))['state']['total_tokens'] == 100
@@ -276,6 +290,14 @@ def check_background(hub, g):
     with desk.tasks.open() as db:
         stats = db.execute("SELECT in_tokens,out_tokens,estimated FROM turns WHERE node='memory' AND room_id='one'").fetchone()
         assert stats and stats[0] > 0 and stats[1] > 0 and stats[2] == 1, stats
+    # 即便旧账没有可用员工，办公室也不能漏掉历史调用。后台消耗不应抬高每任务均值。
+    before = hub.request(dict(op='metrics'))['overview']
+    desk.tasks.record_background('memory', 'former', 'full', 'codex', (1, 0, 0, 4, 2, 0, .000015, 0))
+    summary = hub.request(dict(op='metrics'))['overview']
+    office = rehearsal.live_snapshot(hub)
+    assert office['other_usage'] == dict(calls_count=1, tokens_total=6, cost_est=.000015)
+    assert summary['avg_calls_per_task'] == before['avg_calls_per_task']
+    assert summary['total_calls'] == sum(x['calls_count'] for x in office['employees']) + 1
     print('P19: memory only when idle, independent metering OK')
 
 

@@ -161,6 +161,7 @@ def run(folder,dag=False,both=False,auto=False):
                 assert state['status']=='已完成' and calls.count('员工甲')==calls.count('员工乙')==1,state
                 return
             assert state['status']=='失败' and '员工甲' in state['error'] and '标准输出为空' in state['error'],state
+            assert api('metrics')['overview']['parallel_batches']==0
             if both:
                 assert '员工乙' in state['error'] and state['calls']==3
             assert calls.count('员工乙')==(0 if dag else 1)
@@ -188,6 +189,7 @@ def run(folder,dag=False,both=False,auto=False):
             with patch.object(hub.pool,'submit',side_effect=lambda f,*a:f(*a)):
                 api('retry',id=tid,rev=state['rev'])
             assert hub.main.states[tid]['status']=='已完成',hub.main.states[tid]
+            assert api('metrics')['overview']['parallel_batches']==1
             assert calls.count('员工乙')==(2 if both else 1) and calls.count('员工甲')==2
     finally:
         hub.close()

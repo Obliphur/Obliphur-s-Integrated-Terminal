@@ -78,6 +78,60 @@ def check_write_reference(root):
     print('P49 写入正文按版本回查、跨重启折叠、三方合并和撤权保护、清缓存保留验收证据 OK')
 
 
+def check_finished_read(root):
+    folder = root / 'review'
+    folder.mkdir()
+    room = dict(id='boss', mounts=[str(folder)], level=2)
+    store = tasks.Store(root)
+    node = tasks.node('main', 'boss', '核对页面，再写文档')
+    node.update(tool_names=list(workspace.tools(room, False)), file_versions={}, calls=1)
+    stages = [dict(title='核对接口', status='进行中'), dict(title='写文档', status='待办')]
+    tree = dict(id='review', nodes=[node], work_plan=dict(stages=stages), scheduled=False, calls=1)
+    body = '<!doctype html>\n' + '<div>静态页面</div>\n' * 800 + '完整正文末端'
+    (folder / 'index.html').write_text(body, 'utf8')
+    args = dict(folder='D1', path='index.html')
+
+    def record(out):
+        work_state.remember(store, tree, node, room, 'read_file', args, out)
+        work_state.receipt(node, dict(tool='read_file', args=args), out, ok=True)
+        node['steps'].append(json.dumps(['read_file', args, out], ensure_ascii=False))
+
+    def assemble(**options):
+        return context_assembler.assemble(tree, node, room, window=1000000, **options)
+
+    out = workspace.execute(room, 'read_file', args, lambda *a: True, file_versions=node['file_versions'])
+    record(out)
+    node['steps'].append('阶段进度 1/2 · 仅展示文字不代表阶段完成')
+    assert node['steps'][0] in assemble()['step_text']
+    stages[0].update(status='已完成', note='接口一致')
+    stages[1].update(status='进行中')
+    assert node['steps'][0] in assemble()['step_text']  # 同批读取尚未经模型核对
+    tree = json.loads(json.dumps(tree))
+    node, stages = tree['nodes'][0], tree['work_plan']['stages']
+    tree['calls'] = node['calls'] = 2
+    saved = json.dumps(node, ensure_ascii=False)
+    ctx = assemble()
+    assert ctx['report']['condensed_reads'] == 1 and ctx['report']['step_trimmed_chars'] > 10000
+    assert '完整正文末端' not in ctx['message'] and '接口一致' in ctx['message']
+    assert out.version in ctx['step_text'] and 'index.html' in ctx['step_text'] and 'read_file' in ctx['step_text']
+    assert json.dumps(node, ensure_ascii=False) == saved
+    assert node['steps'][0] in assemble(auto_compact=False)['step_text']
+    stages[1].update(on_success='write:D1/index.html')
+    assert node['steps'][0] in assemble()['step_text']
+    stages[1].pop('on_success')
+    stages[0].update(status='进行中')
+    assert node['steps'][0] in assemble()['step_text']
+    stages[0].update(status='已完成')
+    again = work_state.reuse(store, tree, node, room, args)
+    assert again == body and again.version == out.version
+    record(again)
+    tree['calls'] = node['calls'] = 3
+    assert node['steps'][0] in assemble()['step_text']
+    (folder / 'index.html').write_text('外部修改', 'utf8')
+    assert work_state.reuse(store, tree, node, room, args) is None
+    print('P49 完成阶段按版本收起长全文，当前批次、回退、写入目标、同版复读与外改保护 OK')
+
+
 def check_multi_overflow_and_handoff(root):
     hub, graph = setup_org(root)
     call_idx = 0
@@ -132,6 +186,7 @@ if __name__ == '__main__':
     root = Path(tempstore.mkdtemp('misc', prefix='orchestra-p49-'))
     try:
         check_write_reference(root)
+        check_finished_read(root)
         check_multi_overflow_and_handoff(root)
         print('Orchestra P49 OK')
     finally:

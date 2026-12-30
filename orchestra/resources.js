@@ -90,11 +90,11 @@ function editTaskResources(initial,apply){
   const data=form.value();if(data){apply(data);$('tools').close()}
  },'primary'))
 }
+function usdCost(n){return '$'+Number(n||0).toFixed(6)}
 function taskUsage(body,state){
- const dollars=n=>Number(n||0).toFixed(6);
  if(state.total_tokens||state.budget_cost||state.budget_tokens){
   body.append(el('div',[(state.estimated?'估算 ':'')+(state.total_tokens||0)+(state.budget_tokens?' / '+state.budget_tokens:'')+' Token',
-   '缓存 '+(state.cached_tokens||0),'预估 $'+dollars(state.cost_est)+(state.budget_cost?' / $'+state.budget_cost:'')].join(' · '),'planMeta'))
+   '输入内缓存 '+(state.cached_tokens||0),'预估 '+usdCost(state.cost_est)+(state.budget_cost?' / $'+state.budget_cost:'')].join(' · '),'planMeta'))
  }
  if(state.budget_warning)body.append(el('div',state.budget_warning,'planWarn'));
  if(state.status==='预算挂起'){
@@ -105,13 +105,15 @@ function taskUsage(body,state){
 }
 function usageLedger(data){
  const box=el('details','','resourceBox'),view=el('div','','usageScroll'),tabs=el('div','','tabBar');
- box.append(el('summary','用量与费用 · '+(data.overview.total_tokens||0)+' Token · 预估 $'+Number(data.overview.cost_est||0).toFixed(6)),tabs,view);
+ const ov=data.overview,cache=ov.cache_read_tokens>0?` · 任务独立缓存读取 ${ov.cache_read_tokens} Token`:'';
+ box.append(el('summary',`用量与费用 · ${ov.total_tokens||0} Token · 预估 ${usdCost(ov.cost_est)}${cache}`),tabs,view);
  function draw(key){
   const table=el('table','','metricTable'),head=table.insertRow();
-  for(const label of ['名称','输入','输出','缓存','合计','预估费用（美元）','计量'])head.append(el('th',label));
+  const separate=key==='tasks'&&ov.cache_read_tokens>0;
+  for(const label of ['名称','输入','输出','输入内缓存','合计','预估费用',...(separate?['独立缓存读取']:[]),'计量'])head.append(el('th',label));
   for(const x of data[key]||[]){
    const row=table.insertRow();row.append(el('td',x.name||x.id));
-   for(const v of [x.in_tokens,x.out_tokens,x.cached_tokens,x.total_tokens,Number(x.cost_est||0).toFixed(6),x.estimated?'含估算':x.total_tokens?'已上报':'—'])row.append(el('td',String(v??0)))
+   for(const v of [x.in_tokens,x.out_tokens,x.cached_tokens,x.total_tokens,usdCost(x.cost_est),...(separate?[x.cache_read_tokens]:[]),x.estimated?'含估算':x.total_tokens?'已上报':'—'])row.append(el('td',String(v??0)))
   }
   for(const b of tabs.children)b.classList.toggle('chosen',b.dataset.key===key);
   view.replaceChildren(table)
@@ -119,5 +121,9 @@ function usageLedger(data){
  for(const [k,v] of Object.entries({rooms:'员工',profiles:'配置',tasks:'任务'})){
   const b=button(v,()=>draw(k));b.dataset.key=k;tabs.append(b)
  }
- box.ontoggle=()=>{if(box.open&&!view.firstChild)draw('rooms')};return box
+ box.ontoggle=()=>{
+  if(!box.open)return;
+  if(!view.firstChild)draw('rooms');
+  box.scrollIntoView({block:'nearest'})
+ };return box
 }

@@ -580,11 +580,11 @@ window.RehearsalOffice = (() => {
       const tr = h('tr');
       const sum = key => group.reduce((n,e)=>n+Number(e[key]||0),0);
       for (const value of [label, sum('calls_count').toLocaleString(), sum('tokens_total').toLocaleString(),
-          '¥'+sum('cost_est').toFixed(4)]) tr.append(h('td',value));
+          usdCost(sum('cost_est'))]) tr.append(h('td',value));
       parent.append(tr);
     };
     const head = table.createTHead().insertRow();
-    for (const label of ['常驻房间','调用','Token','预估费用']) head.append(h('th',label));
+    for (const label of ['常驻房间','已结算调用','Token','预估费用']) head.append(h('th',label));
     const groups = new Map();
     for (const emp of people) {
       if (!groups.has(emp.room_id)) groups.set(emp.room_id,[]);
@@ -592,7 +592,9 @@ window.RehearsalOffice = (() => {
     }
     const list = table.createTBody();
     for (const [id,group] of groups) row(list,getRoom(id)?.room.name || '未入驻',group);
-    row(table.createTFoot(),'合计',people);
+    const other = state.live.other_usage;
+    if (other?.calls_count) row(list,'历史及未归属',[other]);
+    row(table.createTFoot(),'合计',other?.calls_count ? [...people,other] : people);
     body.append(table);
   }
 
@@ -3019,7 +3021,7 @@ window.RehearsalOffice = (() => {
       const db = h('div', '', 'rh-sec-body');
       db.append(
         h('div', `配置：${emp.profile_name}${emp.model_name ? ' · ' + emp.model_name : ''}`, 'rh-muted'),
-        h('div', `调用 ${emp.calls_count} 次 · ${fmtTokens(emp.tokens_total)} tok · 费用 ¥${Number(emp.cost_est || 0).toFixed(4)} · 成果 ${emp.artifacts_count}`),
+        h('div', `调用 ${emp.calls_count} 次 · ${fmtTokens(emp.tokens_total)} tok · 预估 ${usdCost(emp.cost_est)} · 成果 ${emp.artifacts_count}`),
       );
       if (typeof openMetrics === 'function') db.append(btn('打开完整评价报表', () => openMetrics(), 'rh-btn sm'));
       secData.append(db);

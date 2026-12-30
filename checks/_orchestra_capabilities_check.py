@@ -23,6 +23,25 @@ def visibility():
     assert not {'edit_file', 'run_program', 'courses', 'schedule_task'} & read.keys()
     edit = cap.focus(room, tools, '查找代码', stage='修改并运行测试')
     assert {'read_file', 'edit_file', 'write_file', 'project_test', 'run_program'} <= edit.keys()
+    single = '仅由主管本人修改 README.md，在末尾增加一行。不要委派，不运行命令。只读 README.md 一次并局部编辑。'
+    minimal = {'read_file', 'edit_file', 'discover_tools'}
+    for text in (single, '修改 文档.md，追加一行', 'edit notes.v2.txt'):
+        for node in ({}, {'steps': ['已读']}):
+            assert cap.focus(room, tools, text, node=node).keys() == minimal
+    pins = {}
+    cap.discover(pins, tools, {'query':'search_code'})
+    assert cap.focus(room, tools, single, node=pins).keys() == minimal | {'search_code'}
+    assert 'search_code' not in cap.focus(room, {k:v for k,v in tools.items() if k!='search_code'}, single, node=pins)
+    for text in ('修改 a.txt 和 b.txt', '修改 src/a.txt 和 doc/a.txt', '修改 a.py 并运行测试', '委派修改 x.md'):
+        assert 'request_task' in cap.focus(room, tools, text)
+    assert 'run_program' in cap.focus(room, tools, single, stage='执行测试')
+    assert 'request_task' in cap.focus(room, tools, single, node={'parent':'p'})
+    assert 'request_task' in cap.focus(room, tools, '不要修改 README.md')
+    broad = '先委派开发并运行测试，然后自己写入说明，最后复核'
+    focused = cap.focus(room, dict(tools,update_plan='stages'), broad, stage='整理文档 write', node={'stage_write':True})
+    assert {'write_file','read_file','edit_file','update_plan','discover_tools'} <= focused.keys()
+    assert not {'request_task','run_program'} & focused.keys()
+    assert 'request_task' in cap.focus(room, tools, broad, stage='复核')
     assert 'schedule_task' in cap.focus(room, tools, '每天提醒我')
     assert 'courses' in cap.focus(room, tools, '查询课程', provider='demo')
     assert 'git' in cap.focus(room, tools, '用 git 看一下')

@@ -655,7 +655,7 @@ async function run() {
     assert.deepEqual(await page.locator('#rhModeMenu button').allTextContents(),['日常','工作']);
     await page.click('#rhMoreBtn');
     await page.click('.rh-usage-open');
-    assert.match(await page.innerText('#tools .rh-usage tfoot'),/合计/);
+    assert.match(await page.innerText('#tools .rh-usage tfoot'),/合计.*\$\d+\.\d{6}/s);
     await page.keyboard.press('Escape');
     for (const label of ['工作','日常']) {
       await page.click('#rhModeBtn');

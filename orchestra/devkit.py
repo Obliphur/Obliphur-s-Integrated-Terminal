@@ -6,6 +6,10 @@ EDIT = {'edit_file','apply_patch','file_manage'}
 PROGRAM = {'git','project_test'}
 
 
+def is_stat(call):
+    return call['tool'] == 'file_manage' and call['args'].get('action') == 'stat'
+
+
 @lru_cache(maxsize=1)
 def definitions():
     from . import source_tools, edit_tools, project_tools

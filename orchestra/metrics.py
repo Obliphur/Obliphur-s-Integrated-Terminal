@@ -16,11 +16,13 @@ def summarize(store, graph, catalog_view):
     room_meta = {r["id"]: r for r in graph.get("rooms", [])}
 
     with store.open() as db:
+        # 防止任务快照和已入账调用来自不同时间点。
+        db.execute("BEGIN")
         task_rows = db.execute("SELECT snapshot FROM tasks").fetchall()
         art_rows = db.execute("SELECT room, status, reviewer FROM artifacts").fetchall()
         meet_rows = db.execute("SELECT participants FROM meetings").fetchall()
         parallel_batches = db.execute(
-            "SELECT count(*) FROM timeline WHERE kind='parallel_dispatch'"
+            "SELECT count(*) FROM timeline WHERE kind='parallel_joined'"
         ).fetchone()[0]
         turn_rows = db.execute('''SELECT t.node,t.duration_ms,t.profile_id,t.room_id,r.task,
                                t.in_tokens,t.out_tokens,t.cached_tokens,t.cost_est,t.estimated
@@ -28,7 +30,7 @@ def summarize(store, graph, catalog_view):
 
     overview = dict(
         tasks_total=0, tasks_completed=0, tasks_partial=0, tasks_failed=0, tasks_cancelled=0, tasks_active=0,
-        total_calls=0, avg_calls_per_task=0.0, parallel_batches=int(parallel_batches),
+        total_calls=len(turn_rows), inflight_calls=0, avg_calls_per_task=0.0, parallel_batches=int(parallel_batches),
         artifacts_total=len(art_rows), artifacts_approved=0, artifacts_rejected=0,
         meetings_total=len(meet_rows),
     )
@@ -54,15 +56,17 @@ def summarize(store, graph, catalog_view):
                                 **metering.EMPTY, _dur_sum=0, _dur_cnt=0)
         return r_stats[rid]
 
-    overview.update(metering.EMPTY)
+    overview.update(metering.EMPTY, cache_read_tokens=0)
     task_stats = {}
     node_owner = {}
     for (snap,) in task_rows:
         t = json.loads(snap)
         title = t.get('task') or t['nodes'][0]['message'][:100]
-        task_stats[t['id']] = dict(metering.EMPTY, id=t['id'], name=title, calls=t.get('calls', 0))
+        # 独立缓存仅在任务诊断中上报，不推算员工/配置归属，也不叠加到输入或费用。
+        cache_read = (t.get('diagnostics') or {}).get('cache_read_tokens', 0)
+        task_stats[t['id']] = dict(metering.EMPTY, id=t['id'], name=title, calls=0, cache_read_tokens=cache_read)
+        overview['cache_read_tokens'] += cache_read
         overview["tasks_total"] += 1
-        overview["total_calls"] += int(t.get("calls", 0))
         st = t.get("status", "")
         if st in ("已完成", "已接收"):
             overview["tasks_completed"] += 1
@@ -80,12 +84,10 @@ def summarize(store, graph, catalog_view):
             node_owner[n.get("id", "")] = (pid, rid)
             ps = get_p(pid)
             rs = get_r(rid)
-            calls = int(n.get("calls", 0))
+            if st == "执行中" and n.get("turn_inflight"):
+                overview["inflight_calls"] += 1
             ps["nodes"] += 1
             rs["nodes"] += 1
-            # 有按次配置字段时优先按实际路由归属，旧任务沿用节点快照。
-            ps["calls"] += calls
-            rs["calls"] += calls
             nst = n.get("state", "")
             if nst in ("已完成", "已接收"):
                 ps["completed"] += 1
@@ -95,9 +97,6 @@ def summarize(store, graph, catalog_view):
                 rs["failed"] += 1
             if n.get("supervisor"):
                 ps["supervised"] += 1
-
-    if overview["tasks_total"]:
-        overview["avg_calls_per_task"] = round(overview["total_calls"] / overview["tasks_total"], 1)
 
     for room_id, status, _reviewer in art_rows:
         if status in ("已通过", "已交付"):
@@ -127,17 +126,11 @@ def summarize(store, graph, catalog_view):
     for node_id, dur, pid, rid, tid, *usage in turn_rows:
         fallback_p, fallback_r = node_owner.get(node_id, ('(未记录)', ''))
         ps, rs = get_p(pid or fallback_p), get_r(rid or fallback_r)
-        if tid is None:
-            overview['total_calls'] += 1
-            ps['calls'] += 1
-            rs['calls'] += 1
-        elif node_id in node_owner:
-            if pid and pid != fallback_p:
-                get_p(fallback_p)['calls'] -= 1
-                ps['calls'] += 1
-            if rid and rid != fallback_r:
-                get_r(fallback_r)['calls'] -= 1
-                rs['calls'] += 1
+        # 和办公室共用已落账的 turns。后台调用同样计入总数，不摊到任务均值。
+        ps['calls'] += 1
+        rs['calls'] += 1
+        if tid in task_stats:
+            task_stats[tid]['calls'] += 1
         for stats in (ps, rs, overview, task_stats.get(tid)):
             if stats is not None:
                 metering.add(stats, *usage)
@@ -145,6 +138,9 @@ def summarize(store, graph, catalog_view):
             if dur:
                 stats['_dur_sum'] += dur
                 stats['_dur_cnt'] += 1
+
+    if task_stats:
+        overview["avg_calls_per_task"] = round(sum(t["calls"] for t in task_stats.values()) / len(task_stats), 1)
 
     profiles_out = []
     for ps in p_stats.values():

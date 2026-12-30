@@ -26,6 +26,12 @@ async function check(page){
    case 'unread':unreads++;return send(0);
    case 'catalog':catalogs++;return send({unchanged:true});
    case 'timers':timers++;return send([]);
+   case 'metrics':{
+    const usage={in_tokens:198103,out_tokens:17071,total_tokens:215174,cached_tokens:0,cost_est:0.249316};
+    return send({overview:{...usage,tasks_total:2,tasks_completed:2,total_calls:22,avg_calls_per_task:11,
+     inflight_calls:1,parallel_batches:1,cache_read_tokens:16892},rooms:[{...usage,name:'主管'}],profiles:[],
+     tasks:[{...usage,name:'开发',cache_read_tokens:16892}]})
+   }
    case 'queue':queued.push(data);return send({id:'msg'+queued.length});
    case 'room_dialog':return send({rows:[{user:'只读消息',task_id:state.id,source:'main',target:'one'}]});
    case 'save_board':return send({...data.board,revision:data.board.revision+1});
@@ -213,7 +219,7 @@ async function check(page){
  nodes.push({...nodes[0],id:'design',parent:'root',target:'design',state:'执行中',live_op:'编写页面'});
  nodes[1]={...nodes[1],target:'algorithm',state:'执行中',error:''};
  detail.timeline.push({kind:'parallel_started',actor:'开发',stamp:11,summary:'本轮新汇报'});
- detail.diagnostics={tool_calls:21,cache_read_tokens:41365,reasoning_tokens:3630,tools:{list_files:{calls:21,ms:180}},
+ detail.diagnostics={tool_calls:21,rejected_batches:2,cache_read_tokens:41365,reasoning_tokens:3630,tools:{list_files:{calls:21,ms:180}},
   settled_tools:{list_files:21,update_plan:4,dispatch_plan:1},turns:[{native:{calls:3,output_tokens:5418,reasoning_tokens:836,text_chars:15,args_chars:327,parsed_chars:399}},{native:{calls:0}}]};
  detail.tool_queue={success:26};
  const active={done:false,calls:7,total_tokens:25420,scoped_approvals:2,room_states:{one:{kind:'waiting_sub',progress:'0/2'}}};
@@ -225,6 +231,7 @@ async function check(page){
  assert.match(await tools.innerText(),/等待协作 · 0\/2/);assert.match(await tools.innerText(),/编写页面/);
  await diag.click();await tools.getByText(/已结算工具 26 次 · 计时记录 21 次/).waitFor();
  assert.match(await more.innerText(),/update_plan · 已结算 4 次 · 未单独计时/);
+ assert.match(await more.innerText(),/纠偏 0 次 · 入队前拒绝 2 批/);
  assert.match(await more.innerText(),/独立缓存读取 41365 Token · 推理 3630 Token/);
  assert.match(await more.innerText(),/调用 3 次 · 上报输出 5418 Token · 其中推理 836 Token · 同附文本 15 字符 · 参数 327 字符 · 解析后 399 字符/);
  const fetched=details;await page.evaluate(()=>poll());assert.equal(details,fetched);
@@ -261,6 +268,21 @@ async function check(page){
  await page.evaluate(async()=>{for(let k=0;k<5;k++)await poll()});
  assert.equal(await page.evaluate(()=>pollDelay),6000);
  await canvasGuards(page);
+ await page.setViewportSize({width:850,height:610});
+ await page.evaluate(()=>openMetrics());
+ const ledger=tools.locator('.resourceBox');
+ assert.match(await ledger.innerText(),/215174 Token · 预估 \$0\.249316 · 任务独立缓存读取 16892 Token/);
+ const cards=await page.innerText('.metricCards');
+ assert.match(cards,/已结算调用\s*22/);assert.match(cards,/调用中\s*1/);assert.doesNotMatch(cards,/会议次数/);
+ await ledger.locator('summary').click();
+ await page.waitForFunction(()=>{
+  const row=document.querySelector('.usageScroll tr:nth-child(2)');
+  return row&&row.getBoundingClientRect().bottom<=$('tools').getBoundingClientRect().bottom;
+ });
+ assert.match(await ledger.innerText(),/输入内缓存/);
+ await press(ledger,'任务');
+ assert.match(await ledger.innerText(),/独立缓存读取[\s\S]*开发[\s\S]*16892/);
+ console.log('850×610 评价页可见明细、已结算和在途调用、两类缓存、美元估算 OK');
  assert.deepEqual(errors,[])
 }
 async function canvasGuards(page){

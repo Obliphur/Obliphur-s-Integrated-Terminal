@@ -140,9 +140,10 @@ const TaskCenter = (() => {
     if(extra.length)detail.append(el('div',extra.join(' · ')));
     const native=diag.turns?.findLast(t=>t.native?.calls>0)?.native;
     if(native)detail.append(el('div',`最近原生工具轮 · 调用 ${native.calls} 次 · 上报输出 ${native.output_tokens??'未知'} Token · 其中推理 ${native.reasoning_tokens??'未知'} Token · 同附文本 ${native.text_chars} 字符 · 参数 ${native.args_chars} 字符 · 解析后 ${native.parsed_chars} 字符`));
+    const rejected=diag.rejected_batches>0?` · 入队前拒绝 ${diag.rejected_batches} 批`:'';
     const settled=queue?`已结算工具 ${(queue.success||0)+(queue.failed||0)} 次 · `:'';
     detail.append(el('div',`排队 ${seconds(diag.queue_ms)} · 请求准备 ${seconds(diag.prepare_ms)} · 工具计时 ${seconds(diag.tool_ms)}`),
-     el('div',`${settled}计时记录 ${diag.tool_calls||0} 次 · 复用 ${diag.tool_reuses||0} 次 · 纠偏 ${diag.corrections||0} 次`),
+     el('div',`${settled}计时记录 ${diag.tool_calls||0} 次 · 复用 ${diag.tool_reuses||0} 次 · 纠偏 ${diag.corrections||0} 次${rejected}`),
      el('div',`输入 ${diag.prompt_chars||0} 字符 · 输出 ${diag.output_chars||0} 字符 · 背景去重 ${diag.dedup_chars||0} 字符 · 节选省略 ${diag.trimmed_chars||0} 字符`));
     if(diag.last_period)detail.append(el('div',`最近检测到 ${diag.last_period} 步重复`));
     if(diag.auto_recoveries)detail.append(el('div',`自动恢复 ${diag.auto_recoveries} 次`));

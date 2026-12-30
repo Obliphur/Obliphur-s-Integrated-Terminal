@@ -13,33 +13,42 @@ LOCAL = PARALLEL | devkit.READ | devkit.EDIT | devkit.PROGRAM | {
 TERMINAL = frozenset(('success', 'failed', 'skipped'))
 
 
+class ReadWriteConflict(ValueError):
+    """只用于入队前纠偏，不能将本次读取视作同批写入的基线。"""
+
+
 def prepare(calls, room, readonly, tools, node):
     names = [c['tool'] for c in calls]
-    require(all(k in tools for k in names), '本批未执行。存在未授权工具，请按当前工具清单调整。')
+    for i, name in enumerate(names, 1):
+        require(name in tools, f'第 {i} 项 {name[:64]} 未授权，请按当前工具清单调整。')
+    # 发现入口仅在本轮可见时由调用方加入；串行按序执行，不作为员工权限持久化。
+    if 'discover_tools' in tools:
+        readonly = readonly | {'discover_tools'}
     require(len(calls) <= 16 and len(json.dumps(calls, ensure_ascii=False)) <= 1_000_000,
-            '本批未执行。请减小批次大小，最多 16 项。')
-    # 同一回复的改动并非基于刚读到的内容，绝不能借同批读取签发写入基线。
-    require(not ('read_file' in names and set(names) & (devkit.EDIT | {'write_file'})),
-            '本批未执行。请先读取，核对内容后在下一轮提交写入。')
+            '请减小批次大小，最多 16 项。')
+    if 'read_file' in names:
+        for i, call in enumerate(calls, 1):
+            if call['tool'] in devkit.EDIT | {'write_file'} and not devkit.is_stat(call):
+                raise ReadWriteConflict(f"第 {i} 项 {call['tool']} 与 read_file 冲突。请先单独提交读取，核对回执后另轮写入。")
     if len(calls) == 1 and not calls[0].get('depends_on') and names[0] not in LOCAL | readonly:
         return calls[0]
     safe = readonly | {'create_artifact', 'update_plan', 'write_file', 'edit_file', 'apply_patch'}
     # 任意程序、对话/组织切换、不可预测的外部效果均为批次边界，不串行盲跑第二项。
-    boundary = next((i for i, name in enumerate(names) if name not in safe), None)
+    boundary = next((i for i, name in enumerate(names) if name not in safe and not devkit.is_stat(calls[i])), None)
     if boundary is not None:
         if boundary + 1 < len(calls):
-            require(not any(c.get('depends_on') for c in calls), '本批未执行。外部操作后请先核对回执，再提交依赖项。')
+            require(not any(c.get('depends_on') for c in calls), '外部操作后请先核对回执，再提交依赖项。')
             require(boundary or all(k == 'run_program' for k in names),
-                    '本批未执行。请先单独提交首项，核对回执后再继续。')
+                    '请先单独提交首项，核对回执后再继续。')
             if names[boundary] == 'run_program':
                 fp = hashlib.sha256(json.dumps(calls[boundary]['args'], sort_keys=True).encode()).hexdigest()
-                require(node.get('split_program') != fp, '本批未执行。已请求过同一程序，请先检查回执。')
+                require(node.get('split_program') != fp, '已请求过同一程序，请先检查回执。')
                 node['split_program'] = fp
             node['steps'].append(f'已拆分请求：仅尝试前 {boundary+1} 项，余下 {len(calls)-boundary-1} 项未执行。请逐项继续。')
             calls = calls[:boundary+1]
         # 有对话控制流的最后一项，仅在全部前置步骤成功后交还原有 Job 处理。
         if names[boundary] not in LOCAL | readonly:
-            require(not any(c.get('depends_on') for c in calls), '本批未执行。请单独提交交互或委派。')
+            require(not any(c.get('depends_on') for c in calls), '请单独提交交互或委派。')
             if not boundary:
                 return calls[0]
             queue = tool_queue.build(calls[:-1], room, readonly)

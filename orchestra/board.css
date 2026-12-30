@@ -9,6 +9,8 @@
 .resourceForm input,.resourceForm select{min-width:0}
 .usageScroll{overflow:auto;max-height:48vh}
 .usageScroll th{position:sticky;top:0;background:var(--canvas-bg)}
+.usageScroll th,.usageScroll td:not(:first-child){white-space:nowrap;font-variant-numeric:tabular-nums}
+.usageScroll td:first-child{min-width:6em;max-width:14em}
 body{
   margin:0;height:100dvh;display:flex;flex-direction:column;
   background:var(--canvas-bg);color:var(--theme-ink);
@@ -292,7 +294,7 @@ button[data-pending]{opacity:.65;cursor:progress}
 .tabBar{display:flex;gap:6px;padding-bottom:10px;margin-bottom:12px;border-bottom:1px solid var(--theme-line)}
 .turnCard{margin:8px 0;padding:8px 10px;border-left:3px solid var(--theme-wire);background:color-mix(in srgb,var(--theme-soft) 35%,white);border-radius:6px}
 .turnCard pre{margin:4px 0 0;background:transparent;padding:0}
-.metricCards{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:8px 0 12px}
+.metricCards{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin:8px 0 12px}
 .metricCard{padding:10px 12px;border:1px solid var(--theme-line);border-radius:10px;background:color-mix(in srgb,var(--theme-soft) 28%,white)}
 .metricCard small{display:block;color:var(--theme-muted);font-size:12px}
 .metricCard strong{font-size:20px;color:var(--theme-deep)}
