@@ -209,6 +209,38 @@ async function run() {
     const unText = await page.textContent('#rhUnassignedBtn');
     assert.ok(unText.includes('未入驻'), `应显示未入驻按钮：${unText}`);
 
+    // 公共衣柜是可点击的家具，不占顶栏；从名单打开原有个人试衣窗，返回后保留筛选。
+    const cabinet = page.locator('.rh-room[data-room=director] .rh-furn-wardrobe');
+    const team = page.getByRole('dialog',{name:'公共衣柜',exact:true});
+    const groupPick = name => team.getByRole('button',{name,exact:true}).click({timeout:5000});
+    const roster = team.getByLabel('换装范围');
+    const selected = team.locator('.wc-member[aria-pressed=true]');
+    await cabinet.click({timeout:5000});
+    await team.waitFor({timeout:5000});
+    assert.equal(await team.locator('.wc-member').count(),3);
+    await roster.selectOption({value:''});
+    await groupPick('员工 01');
+    const personal = page.getByRole('dialog',{name:'员工衣柜',exact:true});
+    await personal.getByRole('button',{name:'取消',exact:true}).click();
+    await personal.waitFor({state:'detached'});
+    assert.equal(await roster.inputValue(),'');
+    await groupPick('智能搭配');
+    await selected.first().waitFor({timeout:5000});
+    assert.equal(await selected.count(),3);
+    await groupPick('全不选');
+    assert.ok(await team.getByRole('button',{name:'加入草稿'}).isDisabled());
+    await groupPick('全选');
+    await groupPick('同风格搭配');
+    await selected.first().waitFor({timeout:5000});
+    const oldLooks = await selected.first().innerHTML();
+    await groupPick('换一组');
+    await selected.first().waitFor({timeout:5000});
+    assert.notEqual(await selected.first().innerHTML(),oldLooks);
+    await groupPick('取消');
+    await team.waitFor({state:'detached'});
+    assert.equal(await page.locator('#rhEditBtn.active').count(),0);
+    assert.deepEqual((await callPy({op:'office_building'})).data.building.appearances,{});
+
     // 3. 进入编辑模式：添加楼层、添加开发部门房间，验证双向加房与单间复制/快捷删除
     await page.click('#rhEditBtn');
     await page.waitForSelector('.rh-add-floor-btn');
@@ -423,6 +455,38 @@ async function run() {
     assert.equal(await page.locator('.rh-panel .rh-avatar-lg .rh-original-headwear').count(),1);
     assert.equal(await page.locator('.rh-actor .rh-original-outer').count(),1);
     assert.deepEqual((await callPy({op:'office_building'})).data.building.wardrobe.designs,{});
+
+    // 公共套装来自尚未提交的草稿；单间不含访客，全员可取消个别成员，撤销一次恢复整批。
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('0');
+    await cabinet.click({timeout:5000});
+    await roster.selectOption(firstRoomVal);
+    await groupPick('部门制服');
+    await selected.first().waitFor({timeout:5000});
+    assert.equal(await selected.count(),1);
+    assert.equal(await selected.first().getAttribute('data-member'),'one');
+    await roster.selectOption('*');
+    await selected.first().waitFor({timeout:5000});
+    assert.equal(await selected.locator('.rh-original-outer').count(),3);
+    await groupPick('main');
+    assert.equal(await selected.count(),2);
+    await team.getByLabel('搭配方案').selectOption({label:'套装 · 晚班'});
+    await selected.first().waitFor({timeout:5000});
+    assert.equal(await selected.count(),2);
+    assert.equal(await selected.locator('.rh-original-outer').count(),0);
+    assert.equal(await page.locator('.rh-actor .rh-original-outer').count(),1);
+    await groupPick('加入草稿');
+    await team.waitFor({state:'detached',timeout:5000});
+    const looks = () => page.evaluate(()=>RehearsalOffice._debugState().building.appearances);
+    const staged = await looks();
+    assert.equal(staged.one.outer_style,'jacket');
+    assert.equal(staged.two.outer_color,'#334455');
+    assert.equal(staged.main,undefined);
+    assert.equal(staged.two.build,undefined);
+    await page.click('.rh-history button:has-text("撤销")');
+    await page.waitForFunction(()=>!RehearsalOffice._debugState().building.appearances.two);
+    assert.match((await looks()).one.outer_style,/^art_/);
+    assert.deepEqual((await callPy({op:'office_building'})).data.building.appearances,{});
 
     // 6. 点击开发部门房间，验证右侧面板可滚动且底部「房间设置」可见可点，再执行 AI 装修预览 + 应用
     await page.click('#rehearsal .rh-room:has-text("开发部门")');

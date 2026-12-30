@@ -9,7 +9,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from . import artifacts, board, areas, tasks, relations, planner, meetings, metrics, org_adjust, org_advisor, memories
-from . import rehearsal, office_design
+from . import rehearsal, office_design, office_outfits
 from . import communications, files_flow
 from .board import require
 from .runtime import Job
@@ -640,6 +640,11 @@ class Hub:
             if op == "office_live":
                 key = req.get("canvas", "default")
                 return rehearsal.live_snapshot(self, key, rehearsal.draft_view(self, key, req))
+            if op == "office_outfits":
+                key = req.get("canvas", "default")
+                desk = self.desk(key)
+                view = rehearsal.draft_view(self, key, req)
+                return office_outfits.preview(desk, board.load(desk.folder), view, req)
             key = req.get("canvas","default")
             desk = self.desk(key)
             catalog = self.main.catalog
@@ -1243,6 +1248,11 @@ class Hub:
                 valid_ids = {r['id'] for r in g['rooms'] if not r.get('portal')}
                 if req.get("draft") or req.get("draft_id"):
                     view = rehearsal.draft_view(self, key, req)
+                    if req.get('action') == 'set_outfits':
+                        expected = office_outfits.preview(desk, g, view, req)
+                        selected = req.get('outfits')
+                        require(isinstance(selected, dict) and selected and selected.keys() <= expected.keys()
+                                and all(expected[k] == v for k, v in selected.items()), '试穿方案已变化，请重新预览')
                     rehearsal.apply_edit(desk.folder, req, valid_ids, view)
                     return rehearsal.stage(self, key, req, view)
                 rehearsal.apply_edit(desk.folder, req, valid_ids)

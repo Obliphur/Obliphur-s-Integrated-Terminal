@@ -824,6 +824,11 @@ window.RehearsalOffice = (() => {
 
   function handleKeyDown(ev) {
     if (ev.isComposing || ev.keyCode === 229 || !state.open || document.querySelector('dialog[open], body > .panel:not([hidden])')) return false;
+    if (ev.target.closest?.('.rh-furn-wardrobe') && ['Enter',' '].includes(ev.key)) {
+      ev.preventDefault();
+      if (!ev.repeat && !root.classList.contains('map-active')) openTeamWardrobe();
+      return true;
+    }
     const typing = !!ev.target.closest?.('input, textarea, select, [contenteditable]');
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'f') {
       ev.preventDefault();
@@ -1516,6 +1521,11 @@ window.RehearsalOffice = (() => {
 
         card.addEventListener('click', ev => {
           if (ev.target.closest('.rh-actor, .rh-room-edit-bar, .rh-map-person')) return;
+          if (ev.target.closest('.rh-furn-wardrobe')) {
+            clearTimeout(pendingClick);
+            openTeamWardrobe();
+            return;
+          }
           const desk = ev.target.closest('[data-desk]');
           if (desk && state.editMode) {
             activate(ev, () => {
@@ -2044,6 +2054,171 @@ window.RehearsalOffice = (() => {
     body.append(section);
   }
 
+  function openTeamWardrobe() {
+    if (!state.open || replay || editingBusy || document.querySelector('dialog[open]')) return;
+    if (state.preview) return notify('请先应用或取消装修预览');
+    const session=epoch, canvas=canvasId;
+    const modal=h('dialog','','rh-closet wc-team');
+    modal.setAttribute('aria-label','公共衣柜');
+    const heading=h('header'), body=h('div','','wc-items'), footer=h('footer');
+    const pages=h('div','','wc-pages'), toolbar=h('div','','wc-extra'), grid=h('div','','wc-grid');
+    const scope=h('select'), theme=h('select'), message=h('small');
+    scope.setAttribute('aria-label','换装范围');
+    theme.setAttribute('aria-label','搭配方案');
+    message.setAttribute('role','status');
+    let mode='people', variant=0, seq=0, preview=null, saving=false;
+    let revision, boardRevision, people;
+    const excluded=new Set();
+    const modes={people:'员工',uniform:'部门制服',coordinate:'同风格搭配',smart:'智能搭配'};
+    const close=()=>{if (!saving) modal.close();};
+    const valid=()=>session===epoch && canvas===canvasId && state.open && !state.preview &&
+      revision===state.building.edit_revision && boardRevision===state.live.board_revision;
+    const refreshRoster=()=>{
+      revision=state.building.edit_revision;
+      boardRevision=state.live.board_revision;
+      people=state.live.employees;
+      const previous=scope.options.length ? scope.value : '*';
+      scope.replaceChildren(new Option('全体员工 · '+people.length,'*'));
+      const counts=new Map();
+      for (const emp of people) counts.set(emp.room_id,(counts.get(emp.room_id)||0)+1);
+      for (const floor of state.building.floors) for (const room of floor.rooms) {
+        if (counts.has(room.id)) scope.add(new Option(room.name+' · '+counts.get(room.id),room.id));
+      }
+      if (counts.has('')) scope.add(new Option('未入驻 · '+counts.get(''),''));
+      if ([...scope.options].some(o=>o.value===previous)) scope.value=previous;
+    };
+    const chooseAll=btn('全选',()=>{
+      const ids=Object.keys(preview.outfits);
+      if (ids.some(id=>excluded.has(id))) excluded.clear();
+      else for (const id of ids) excluded.add(id);
+      draw();
+    });
+    const another=btn('换一组',()=>{variant=(variant+1)%10000; plan();});
+    const apply=btn('加入草稿',async()=>{
+      if (!preview || saving) return;
+      const outfits=Object.fromEntries(Object.entries(preview.outfits).filter(([id])=>!excluded.has(id)));
+      if (!Object.keys(outfits).length) return;
+      saving=heading.inert=body.inert=footer.inert=true;
+      try {
+        if (!valid()) throw Error('办公室或员工已变化，请重新打开衣柜');
+        if (!state.editMode) setEditing(true);
+        await editBuilding('set_outfits',{...preview.params,outfits});
+        modal.close();
+        notify(Object.keys(outfits).length+' 人的装扮已加入草稿，点击「完成编辑」保存');
+      } catch (err) { message.textContent=err.message; }
+      finally { saving=heading.inert=body.inert=footer.inert=false; }
+    },'wc-apply');
+    function updateCount() {
+      const total=Object.keys(preview.outfits).length;
+      const count=Object.keys(preview.outfits).filter(id=>!excluded.has(id)).length;
+      apply.disabled=!count;
+      chooseAll.disabled=!total;
+      chooseAll.textContent=count===total && total?'全不选':'全选';
+      message.textContent=total?'已选 '+count+' / '+total+' 人':'没有可搭配的单品';
+    }
+    function individual(emp) {
+      if (!valid()) return void (message.textContent='办公室或员工已变化，请重新打开衣柜');
+      const fitting=openWardrobe(emp,state.building.appearances[emp.id]);
+      fitting.addEventListener('close',()=>{
+        if (session!==epoch || !state.open || canvas!==canvasId) return close();
+        refreshRoster();
+        plan();
+      },{once:true});
+    }
+    function draw() {
+      const scroll=grid.scrollTop;
+      grid.replaceChildren();
+      for (const emp of people) {
+        if (scope.value!=='*' && scope.value!==emp.room_id) continue;
+        const patch=preview?.outfits[emp.id];
+        const current=state.building.appearances[emp.id];
+        const card=btn('',()=>{
+          if (mode==='people') return individual(emp);
+          if (excluded.has(emp.id)) excluded.delete(emp.id); else excluded.add(emp.id);
+          paintCard();
+          updateCount();
+        },'wc-member');
+        card.setAttribute('aria-label',emp.name);
+        card.dataset.member=emp.id;
+        const portrait=h('div','','wc-portrait');
+        const name=h('span',emp.name);
+        const dept=h('small',getRoom(emp.room_id)?.room.name || '未入驻');
+        card.append(portrait,name,dept);
+        function paintCard() {
+          const selected=!!patch && !excluded.has(emp.id);
+          if (mode!=='people') {
+            card.disabled=!patch;
+            card.setAttribute('aria-pressed',String(selected));
+          }
+          const look=selected?{...current,...patch}:current;
+          const svg=RehearsalArt.renderCharacterSVG(emp,look,'stand_idle',{designs:state.building.wardrobe.designs});
+          svg.setAttribute('viewBox','-25 -64 50 72');
+          portrait.replaceChildren(svg);
+        }
+        paintCard();
+        grid.append(card);
+      }
+      grid.scrollTop=scroll;
+      if (preview) updateCount();
+    }
+    async function plan() {
+      const id=++seq;
+      preview=null;
+      apply.disabled=chooseAll.disabled=true;
+      message.textContent='';
+      if (!valid()) {
+        grid.replaceChildren();
+        message.textContent='办公室或员工已变化，请重新打开衣柜';
+        return;
+      }
+      if (mode==='people') return draw();
+      const params={mode,scope:scope.value,theme:theme.value,variant,board_revision:boardRevision};
+      grid.replaceChildren();
+      try {
+        const outfits=await api('office_outfits',{canvas,draft_id:draftId,edit_revision:revision,...params});
+        if (!modal.open || id!==seq) return;
+        if (!valid()) throw Error('办公室或员工已变化，请重新打开衣柜');
+        preview={params,outfits};
+        draw();
+      } catch (err) {if (id===seq) message.textContent=err.message;}
+    }
+    function setMode(next) {
+      mode=next;
+      variant=0;
+      for (const b of pages.children) b.setAttribute('aria-pressed',String(b.dataset.mode===mode));
+      const roster=mode==='people';
+      if (roster) excluded.clear();
+      toolbar.hidden=roster;
+      chooseAll.hidden=apply.hidden=roster;
+      another.hidden=roster || mode==='uniform';
+      theme.hidden=roster || mode==='smart';
+      theme.replaceChildren();
+      if (mode==='uniform') state.building.wardrobe.suits.forEach((s,i)=>theme.add(new Option('套装 · '+s.name,'suit:'+i)));
+      for (const [key,label] of Object.entries({business:'都市通勤',creative:'文艺复古',casual:'轻松休闲'})) {
+        theme.add(new Option(label,key));
+      }
+      plan();
+    }
+    for (const [key,label] of Object.entries(modes)) {
+      const b=btn(label,()=>setMode(key));
+      b.dataset.mode=key;
+      pages.append(b);
+    }
+    scope.onchange=()=>{excluded.clear();variant=0;plan();};
+    theme.onchange=()=>{variant=0;plan();};
+    heading.append(h('strong','公共衣柜'),scope);
+    toolbar.append(theme,another,chooseAll);
+    body.append(pages,toolbar,grid);
+    footer.append(message,btn('取消',close),apply);
+    modal.append(heading,body,footer);
+    modal.oncancel=e=>{if(saving)e.preventDefault();};
+    modal.onclose=()=>modal.remove();
+    document.body.append(modal);
+    modal.showModal();
+    refreshRoster();
+    setMode('people');
+  }
+
   function openWardrobe(emp, ap) {
     const art = RehearsalArt;
     const initial = art.resolveAppearance(emp, ap);
@@ -2425,6 +2600,7 @@ window.RehearsalOffice = (() => {
     paint();
     document.body.append(modal);
     modal.showModal();
+    return modal;
   }
 
   function renderEmpPanel(empId, force) {

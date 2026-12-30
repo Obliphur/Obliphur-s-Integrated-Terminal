@@ -219,6 +219,7 @@ def _demo(description, room):
         ("白板|黑板", "whiteboard"),
         ("书架|资料", "bookshelf"),
         ("文件柜|档案", "file_cabinet"),
+        ("衣柜|衣橱|更衣柜", "wardrobe"),
         ("窗|采光", "window"),
         ("机柜|服务器", "server_rack"),
         ("画|装饰", "art_frame"),

@@ -694,7 +694,10 @@
 #rehearsal .rh-room.has-attn:not(.alert) { border-color: #f1b85b; }
 #rehearsal.map-active .rh-map { pointer-events: auto; }
 #rehearsal:not(.map-active) .rh-map-person { pointer-events: none; }
-#rehearsal:not(.map-active) [data-desk] { pointer-events: visiblePainted; }
+#rehearsal:not(.map-active) :is([data-desk],.rh-furn-wardrobe) { pointer-events: visiblePainted; }
+#rehearsal .rh-furn-wardrobe {cursor:pointer}
+#rehearsal .rh-furn-wardrobe:is(:hover,:focus-visible) > rect:first-of-type {stroke:#99f2d6;stroke-width:3}
+#rehearsal.map-active .rh-furn-wardrobe {visibility:hidden}
 @property --cover {
   syntax: "<number>";
   inherits: false;
@@ -1690,3 +1693,19 @@ dialog.rh-closet {
 .rh-closet .wc-extra input {flex:1}
 .rh-closet .wc-extra :is(textarea,select) {width:100%}
 .rh-closet .wc-extra textarea {min-height:115px;resize:vertical}
+
+/* 团队衣柜沿用个人衣柜的试穿卡片与配色，名单在窗内滚动。 */
+.wc-team header select {max-width:62%}
+.wc-team header select,.wc-team .wc-extra select {color:#e1e9f4;background:#19273b;border:1px solid #3c516b;padding:7px 10px;border-radius:8px;font:inherit}
+.wc-team .wc-items {border-block:1px solid #2a394e}
+.wc-team .wc-extra select {width:auto;flex:1;min-width:120px}
+.wc-team .wc-grid {grid-template-columns:repeat(auto-fill,minmax(min(126px,100%),1fr));min-height:min(230px,34dvh);max-height:49dvh;flex:auto}
+.wc-team .wc-member {display:flex;align-items:center;flex-direction:column;gap:3px;min-width:0;background:#1a293e}
+.wc-team .wc-member :is(span,small) {margin:0;max-width:95%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.wc-team .wc-portrait {width:100%;background:radial-gradient(ellipse at 50% 62%,#8cbae32b,transparent 70%)}
+.wc-team .wc-grid svg {height:clamp(84px,16vh,138px);margin:0}
+.wc-team .wc-member[aria-pressed=true] small {color:#a7d8d0}
+@media (max-width:540px) {
+  .wc-team .wc-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .wc-team .wc-pages button {padding:5px;font-size:12px}
+}

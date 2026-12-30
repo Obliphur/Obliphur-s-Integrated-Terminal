@@ -27,6 +27,92 @@ def expect_error(fn, substr):
     raise AssertionError(f"期望抛出包含「{substr}」的 ValueError")
 
 
+def check_team_wardrobe(tmp: Path):
+    desk = Desk(tmp / 'TeamWardrobe')
+    hub = Hub(desk)
+    try:
+        building = rehearsal.default_building()
+        director = building['floors'][0]['rooms'][0]
+        closet = next(i for i in director['items'] if i['kind'] == 'wardrobe')
+        assert closet['lane'] == 'back' and not closet['work']
+        director['items'].remove(closet)
+        building['version'] = 1
+        rehearsal.save(desk.folder, building)
+        migrated = rehearsal.load(desk.folder)
+        assert migrated['floors'][0]['rooms'][0]['items'][-1] == closet
+        expect_error(lambda: hub.request(dict(op='office_edit', action='update_item', room_id='director',
+                                              item_id=closet['id'], edit_revision=0, work=True)), '工位')
+        rehearsal.save(desk.folder, dict(building, version=2))
+        assert rehearsal.load(desk.folder)['floors'][0]['rooms'][0]['items'] == director['items']
+        assert office_design._demo('摆一座衣柜', director)['actions'][0]['kind'] == 'wardrobe'
+        graph = board.initial()
+        graph['rooms'][1]['memory'] = '开发工程师'
+        hub.request(dict(op='save_board', board=graph))
+        desk.save_memories('two', persona='性格活泼，喜欢艺术')
+        old = dict(build='slim', hair_style='ponytail', hair_color='#874b62', skin_tone='#efd0b1',
+                   eye_style='gentle', headwear='star_clip', accessory='square_glasses')
+        migrated['appearances']['one'] = old
+        migrated['assignments'] = {key:dict(room='director', facility='') for key in ('one', 'two')}
+        key = 'art_' + 'a'*16
+        wardrobe = migrated['wardrobe']
+        wardrobe['designs'][key] = rehearsal.clean_design(office_design.SAMPLES['outer_style'], 'outer_style')
+        wardrobe['suits'] = [dict(name='银扣制服', clothes=dict(outer_style=key, outer_color='#accdda'))]
+        wardrobe['people']['one'] = dict(hidden=['top_style:hoodie'], stars=['outer_style:'+key, 'top_style:hoodie'])
+        rehearsal.save(desk.folder, migrated)
+        base = hub.request(dict(op='office_building'))
+        spec = dict(scope='director', board_revision=base['live']['board_revision'], edit_revision=0,
+                    mode='uniform', theme='suit:0')
+        def preview(**fields):
+            return hub.request(dict(spec, op='office_outfits', **fields))
+        uniform = preview()
+        assert uniform == {i:wardrobe['suits'][0]['clothes'] for i in ('one', 'two')}
+        assert set(preview(scope='')) == {'main'} and len(preview(scope='*')) == 3
+        assert preview(theme='business')['one'] == preview(theme='business')['two']
+        styled = preview(mode='coordinate', theme='casual')
+        assert styled['one'] != styled['two'] and styled['one']['top_style'] != 'hoodie'
+        assert not styled['one'].keys() & old.keys()
+        assert styled != preview(mode='coordinate', theme='casual', variant=1)
+        with patch.object(desk, 'persona_snapshot', wraps=desk.persona_snapshot) as read:
+            smart = preview(mode='smart')
+            assert set(read.call_args.args[0]) == {'one', 'two'} and read.call_count == 1
+        with patch.object(desk, '_read_memory_map', side_effect=OSError('忙')):
+            assert set(preview(mode='smart')) == {'one', 'two'}
+        assert smart == preview(mode='smart') and smart['one']['outer_style'] == key
+        assert smart['one']['top_style'] != 'hoodie' and '性格' not in str(smart)
+        assert smart['one']['top_color'] != smart['two']['top_color']
+        desk.save_memories('two', persona='沉稳，严谨')
+        assert preview(mode='smart')['two']['top_color'] != smart['two']['top_color']
+        assert rehearsal.load(desk.folder)['appearances'] == {'one':old}
+        change = dict(spec, op='office_edit', action='set_outfits', draft=True, outfits=uniform)
+        for bad in (dict(one=uniform['one'], main=uniform['two']), dict(one=uniform['one'], two=dict(build='broad')),
+                    dict(one=dict(top_style=key)), {}, smart):
+            expect_error(lambda: hub.request(dict(change, outfits=bad)), '试穿方案')
+        expect_error(lambda: hub.request(dict(change, draft=False)), '草稿')
+        expect_error(lambda: hub.request(dict(change, board_revision=-1)), '变化')
+        expect_error(lambda: hub.request(dict(change, mode='smart', outfits=smart)), '试穿方案')
+        assert not hub.office_drafts
+        draft = hub.request(change)
+        assert draft['building']['appearances']['one'] == {**old, **uniform['one']}
+        assert set(draft['building']['appearances']) == {'one', 'two'}
+        def finish(action, view):
+            return hub.request(dict(op='office_draft', action=action, draft_id=view['draft_id'],
+                                    edit_revision=view['building']['edit_revision']))
+        undone = finish('undo', draft)
+        assert undone['building']['appearances'] == {'one':old}
+        redone = finish('redo', undone)
+        assert redone['building']['appearances'] == draft['building']['appearances']
+        assert finish('cancel', redone)['building']['appearances'] == {'one':old}
+        selected = hub.request(dict(change, outfits={'one':uniform['one']}))
+        finish('commit', selected)
+        restored = rehearsal.load(desk.folder)
+        assert restored['appearances'] == {'one':{**old, **uniform['one']}}
+        assert restored['wardrobe'] == wardrobe
+        expect_error(lambda: hub.request(change), '变化')
+        print('OFFICE TEAM WARDROBE OK')
+    finally:
+        hub.close()
+
+
 def check_backend(tmp: Path):
     hub = Hub(Desk(tmp / "Orchestra"))
     try:
@@ -526,6 +612,7 @@ def check_frontend(tmp: Path):
 def main():
     with tempfile.TemporaryDirectory(prefix="rh_check_") as td:
         tmp = Path(td)
+        check_team_wardrobe(tmp)
         check_backend(tmp)
         check_frontend(tmp)
     print("ORCHESTRA OFFICE OK")

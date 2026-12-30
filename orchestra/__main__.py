@@ -66,6 +66,12 @@ class Desk:
             entry = self._unpack_memory(self._read_memory_map().get(target))
             return {"work": entry["work"], "persona": entry["persona"], "migrated": entry["migrated"]}
 
+    def persona_snapshot(self, targets):
+        """一次只读快照，仅提取指定员工的个性，不读取工作内容作为搭配依据。"""
+        with self.lock:
+            entries = self._read_memory_map()
+            return {key: self._unpack_memory(entries.get(key))["persona"] for key in targets}
+
     def save_memories(self, target, *, work=None, persona=None, migrated=None):
         """原子更新员工的双轨记忆并限制单类长度不超过 8000 字。"""
         with self.lock:

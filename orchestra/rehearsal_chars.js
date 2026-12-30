@@ -532,6 +532,22 @@ window.RehearsalArt = (() => {
         }
         break;
       }
+      case 'wardrobe': {
+        // 暖木双门与透光挂衣区，衣架在远处也能辨认。
+        g.setAttribute('role','button');
+        g.setAttribute('aria-label','打开公共衣柜');
+        g.setAttribute('tabindex','0');
+        s('title',{},g).textContent='公共衣柜';
+        s('rect',{x:5,y:19,width:w-10,height:floorY-19,rx:4,fill:'#85614d',stroke,'stroke-width':2},g);
+        s('rect',{x:10,y:25,width:w-20,height:84,rx:2,fill:'#243348',stroke:'#c89a6a'},g);
+        s('path',{d:'M14 35 H54 M32 35 q0 -5 4 -3 q4 2 -2 6 v4 l-14 8 h28 l-14 -8',fill:'none',stroke:'#edcc95','stroke-width':2},g);
+        s('path',{d:'M27 47 L34 51 L41 47 L50 53 L46 78 L42 76 L43 97 H25 L26 76 L22 78 L18 53Z',fill:'#638b95',stroke,'stroke-width':1.5},g);
+        s('path',{d:'M27 47 L34 64 L41 47 L34 50Z M34 64 V96',fill:'#f7e6cc',stroke:'#344156','stroke-width':1.4},g);
+        s('path',{d:'M12 27 H28 L12 64Z M56 68 V106 H41Z',fill:'#ffffff15'},g);
+        s('path',{d:'M10 114 H58 V134 H10Z M34 114 V134',fill:'#624639',stroke:'#452f27','stroke-width':1.5},g);
+        s('path',{d:'M22 120 h7 M39 120 h7',stroke:'#f1cf94','stroke-width':2.5,'stroke-linecap':'round'},g);
+        break;
+      }
       case 'file_cabinet': {
         s('rect', { x: 12, y: floorY - 76, width: w - 24, height: 76, rx: 2, fill: '#47566b', stroke, 'stroke-width': 2 }, g);
         for (let d = 0; d < 3; d++) {
@@ -629,7 +645,8 @@ window.RehearsalArt = (() => {
 
   function renderRoomSceneSVG(room, slotW, height, activeFacilities) {
     const width = room.slots * slotW;
-    const svg = s('svg', { viewBox: `0 0 ${width} ${height}`, class: 'rh-scene-svg', 'aria-hidden': 'true' });
+    const interactive = room.items.some(i=>i.kind==='wardrobe');
+    const svg = s('svg', { viewBox: `0 0 ${width} ${height}`, class: 'rh-scene-svg', 'aria-hidden': interactive ? null : 'true' });
     const shadows = s('g', { fill: '#080e1d55' }, svg);
     for (const it of room.items.filter(i => i.lane === 'main')) {
       s('ellipse',{cx:(it.slot+it.span*.5)*slotW,cy:height-21,rx:it.span*slotW*.48,ry:5},shadows);

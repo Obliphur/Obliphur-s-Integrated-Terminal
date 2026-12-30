@@ -68,6 +68,10 @@ CATALOG = {
         "label": "书架资料架", "lane": "back", "span": 2, "work": False,
         "actions": ["查阅资料"],
     },
+    "wardrobe": {
+        "label": "公共衣柜", "lane": "back", "span": 1, "work": False,
+        "actions": ["试衣", "统一着装"],
+    },
     "file_cabinet": {
         "label": "文件柜", "lane": "back", "span": 1, "work": False,
         "actions": ["取资料", "归档"],
@@ -231,13 +235,14 @@ def default_building():
         },
         "items": [
             _make_item("file_cabinet", 0, item_id="dir_cabinet"),
+            _make_item("wardrobe", 1, item_id="dir_wardrobe"),
             _make_item("whiteboard", 5, item_id="dir_board"),
             _make_item("exec_desk", 2, item_id="dir_desk"),
             _make_item("plant", 7, item_id="dir_plant"),
         ],
     }
     return {
-        "version": 1,
+        "version": 2,
         "edit_revision": 0,
         "floors": [{"id": "f1", "label": "1F", "rooms": [director]}],
         "assignments": {},
@@ -289,7 +294,7 @@ def _clean_item(raw, slots):
         "slot": slot,
         "span": span,
         "flip": bool(raw.get("flip", False)),
-        "work": bool(raw.get("work", spec["work"])),
+        "work": kind != "wardrobe" and bool(raw.get("work", spec["work"])),
         **({"fixed": True} if raw.get("fixed") else {}),
     }
 
@@ -530,6 +535,15 @@ def load(folder):
     if not floors or not has_director:
         return default_building()
     room_map = {r["id"]: r for f in floors for r in f["rooms"]}
+    # 旧布局仅利用主管室的空位，绝不搬动原家具；保存新版后主动移除的衣柜不会再生。
+    if raw.get("version", 1) == 1 and not any(it["kind"] == "wardrobe" for r in room_map.values() for it in r["items"]):
+        room = room_map["director"]
+        items = room["items"]
+        if len(items) < MAX_ITEMS_PER_ROOM and not any(i["id"] == "dir_wardrobe" for i in items):
+            for i in range(room["slots"]):
+                if not any(lane_overlap(items, lane, i, 1) for lane in ("main", "back")):
+                    items.append(_make_item("wardrobe", i, item_id="dir_wardrobe"))
+                    break
     assignments = {}
     for emp_id, entry in (raw.get("assignments") or {}).items():
         if not isinstance(entry, dict):
@@ -548,7 +562,7 @@ def load(folder):
         if cleaned:
             appearances[str(emp_id)] = cleaned
     return {
-        "version": 1,
+        "version": 2,
         "edit_revision": int(raw.get("edit_revision", 0)),
         "floors": floors,
         "assignments": assignments,
@@ -884,6 +898,7 @@ def apply_edit(folder, req, valid_emp_ids, draft=None):
             it["flip"] = bool(req["flip"])
         if "work" in req:
             is_work = req["work"] is True
+            require(not is_work or it["kind"] != "wardrobe", "衣柜不能设为工位")
             if not is_work:
                 bound = _bound_employees(building, rm["id"], it["id"])
                 require(not bound, "该工位已绑定员工，请先解绑")
@@ -917,6 +932,18 @@ def apply_edit(folder, req, valid_emp_ids, draft=None):
     elif action == "unassign_employee":
         emp_id = str(req.get("employee_id") or "")
         building["assignments"].pop(emp_id, None)
+
+    elif action == "set_outfits":
+        # 与单人衣柜共享草稿历史；整批先校验，再一次合并，不接收身形等个人外观字段。
+        require(draft is not None, "批量换装请先加入草稿")
+        patches = req.get("outfits")
+        require(isinstance(patches, dict) and patches and patches.keys() <= valid, "请选择在职员工")
+        outfits = {}
+        for eid, patch in patches.items():
+            clothes = clean_outfit(patch, building["wardrobe"]["designs"])
+            require(clothes and clothes == patch, "批量装扮含无效单品或非服装字段")
+            outfits[eid] = {**building["appearances"].get(eid, {}), **clothes}
+        building["appearances"].update(outfits)
 
     elif action == "set_appearance":
         emp_id = str(req.get("employee_id") or "")
