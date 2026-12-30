@@ -6,6 +6,8 @@ async function run() {
   const url = new URL(process.argv[2]), shell = new URL(process.argv[3]);
   assert.equal(url.hostname, '127.0.0.1');
   assert.equal(shell.hostname, url.hostname);
+  const second = new URL(process.argv[4]);
+  assert.equal(second.hostname, url.hostname);
   let browser;
   for (const channel of ['msedge', 'chromium', undefined]) {
     try {
@@ -22,7 +24,7 @@ async function run() {
     page.on('pageerror', e => errors.push(e.message));
     await page.route('**/*', route => {
       const req = route.request(), target = new URL(req.url());
-      if (target.origin !== url.origin && target.origin !== shell.origin) return route.abort();
+      if (![url.origin, shell.origin, second.origin].includes(target.origin)) return route.abort();
       if (target.pathname === '/api/action') {
         const { type, materials } = req.postDataJSON();
         actions.push(type);
@@ -46,6 +48,12 @@ async function run() {
           options = { ...options, preserveDrawingBuffer: true };
         }
         return get.call(this, type, options);
+      };
+      window.eyes = [];
+      const upload = WebGLRenderingContext.prototype.uniform3fv;
+      WebGLRenderingContext.prototype.uniform3fv = function (loc, eye) {
+        window.eyes.push([...eye]);
+        return upload.call(this, loc, eye);
       };
       window.frame = () => {
         const source = document.querySelector('#sceneStage canvas');
@@ -109,6 +117,14 @@ async function run() {
     await page.waitForFunction(f => window.frame() === f, initial);
     assert.equal(requests(), 1);
     assert(!actions.some(t => ['local_pov', 'take_snapshot', 'walk_floor', 'plan_floor'].includes(t)));
+    // 让同室者横穿眼前，既不显形也不触发重新上传或改变镜头。
+    await page.evaluate(()=>{
+      const moves={'guest.txt':{xy:[.5,.4],facing:[1,0]}};
+      roomControls.motion({room_id:STATE.room.id,seq:STATE.motion_seq+1,moves});
+    });
+    await page.evaluate(()=>new Promise(done=>requestAnimationFrame(done)));
+    assert.equal(await page.evaluate(()=>window.frame()),initial);
+    await page.evaluate(()=>fetchState());
 
     // 真正按下按键和点击，不模拟脚点；以服务端最终状态核对视线、步距及接续位置。
     const direction = () => page.evaluate(() => liveView.renderer().direction());
@@ -124,6 +140,10 @@ async function run() {
     const maxStep = 1.5 / side / 60;
     const click = (u, v) => page.mouse.click(box.x + box.width*u, box.y + box.height*v);
     await click(.5, .5); // 初始画面中心是家具，不能透过它寻路。
+    await page.waitForSelector('#ctxMenu.open');
+    await page.keyboard.press('w');
+    assert.equal(walks.length, 0, '菜单内不应触发行走');
+    await page.keyboard.press('Escape');
     await drag(box.width / 2, box.width * .20);
     assert.equal(plans.length, 0, '家具或环顾拖动触发了地面行走');
     const east = await direction();
@@ -235,6 +255,10 @@ async function run() {
     assert.equal(await page.locator('#sceneStage canvas').count(), 1);
     await page.locator('#sceneStage canvas').dispatchEvent('webglcontextlost');
     await svg('iso');
+    await page.goto(second.href);
+    await svg('iso');
+    await choose('pov'); await ready();
+    await interactions(page, {actions, plans, walks, requests, direction, choose, svg, ready, near});
     // 真实统一外壳 + 跨端口小屋，强制展开的侧栏也必须让位，退出后原样恢复。
     await page.goto(shell.href);
     const room = page.frameLocator('iframe.page-frame.active');
@@ -262,5 +286,170 @@ async function run() {
   } finally {
     await browser.close();
   }
+}
+async function interactions(page, {actions, plans, walks, requests, direction, choose, svg, ready, near}) {
+  const scenes = requests();
+  const stage = page.locator('#sceneStage');
+  const box = await stage.locator('canvas').boundingBox();
+  const key = async code => { await stage.focus(); await page.keyboard.press(code); };
+  const menu = text => page.locator('#ctxMenu.open .menu-item').filter({hasText:text}).click();
+  const act = async payload => {
+    const reply = await page.evaluate(p => doAction(p).then(({ok, toast, error})=>({ok, toast, error})), payload);
+    assert(reply.ok, JSON.stringify({payload,reply}));
+  };
+  const pose = async (posture, z, slot) => {
+    await page.waitForFunction(([posture,z,slot]) => {
+      const u=STATE.world.actors.user, cam=STATE.live_camera;
+      return u.posture===posture && (!slot||u.location.slot_id===slot) && !roomControls.inTransit() &&
+        Math.abs(cam.eye[2]-z)<1e-6 && cam.eye.every((n,i)=>Math.abs(n*(i<2?STATE.world.room_m:1)-eyes.at(-1)[i])<1e-6);
+    }, [posture,z,slot]);
+  };
+  // 只通过实际拖动改变视线，取可见区域中确实命中目标的点。
+  const look = async (id, z) => {
+    await key('Home');
+    const [dx,dy] = await page.evaluate(([id,z])=>{
+      const {eye:[x,y,h],forward:[fx,fy],pitch}=STATE.live_camera;
+      const obj=STATE.layout.items.find(it=>it.id===id)||STATE.dropped_clothing.find(it=>it.id===id).anchor;
+      const a=obj.x-x,b=obj.y-y;
+      return [Math.atan2(b*fx-a*fy,a*fx+b*fy)/Math.PI, Math.atan2(h-z,Math.hypot(a,b)*STATE.world.room_m)/Math.PI-pitch/180];
+    },[id,z]);
+    const w=box.width;
+    for(let i=0;i<2;i++){
+      const x=box.x+w/2-dx*w/4,y=box.y+box.height/2-dy*w/4;
+      await page.mouse.move(x,y); await page.mouse.down();
+      await page.mouse.move(x+dx*w/2,y+dy*w/2,{steps:5}); await page.mouse.up();
+    }
+    await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  };
+  const hit = async (kind,id,twice=false) => {
+    const point=await page.evaluate(([kind,id])=>{
+      const b=document.querySelector('#sceneStage canvas').getBoundingClientRect();
+      for(let d=0;d<=12;d++)for(let u=-d;u<=d;u++)for(let v=-d;v<=d;v++){
+        if(Math.max(Math.abs(u),Math.abs(v))!==d)continue;
+        const x=Math.floor(b.x+b.width*(.5+u/26)),y=Math.floor(b.y+b.height*(.5+v/26));
+        const p=liveView.pick(x,y);
+        if(p?.kind===kind&&p.id===id)return [x,y];
+      }
+    },[kind,id]);
+    assert(point, `找不到可见目标 ${kind}/${id}`);
+    await page.mouse.click(...point,{clickCount:twice?2:1});
+    return point;
+  };
+  const chair='fac_椅子',desk='fac_书桌',bed='fac_床';
+  await look(chair,.72);
+  const cancel=page.waitForRequest(r=>r.postData()?.includes('cancel_contact'));
+  await hit('furniture',chair,true);
+  await page.waitForFunction(()=>!!roomControls.prediction());
+  await page.keyboard.press('Escape');await cancel;
+  await page.waitForFunction(()=>!roomControls.inTransit() && STATE.walk_seq>=acceptedWalk);
+  assert.equal(actions.filter(t=>t==='seat_contact').length,0);
+  await pose('stand',1.6);
+  await look(chair,.72);
+  await hit('furniture',chair);
+  await menu('走到「椅子」旁');
+  await page.waitForFunction(()=>STATE.objects.position==='椅子'&&!roomControls.inTransit());
+  await pose('stand',1.6);
+  assert(!plans.at(-1).slot_id && walks.at(-1).arrived===chair);
+  // 在站位已经保存、接触动画还未开始的间隙取消，站位和事务版本也必须同步。
+  await page.evaluate(()=>{
+    const original=window.setTimeout;
+    window.setTimeout=(fn,ms,...args)=>{
+      if(ms!==140)return original(fn,ms,...args);
+      window.setTimeout=original;window.resumeSeat=fn;return 0;
+    };
+  });
+  await key('f');await page.waitForFunction(()=>!!window.resumeSeat);
+  await page.keyboard.press('Escape');
+  await page.evaluate(()=>window.resumeSeat());
+  await page.waitForFunction(()=>STATE.walk_seq===acceptedWalk&&!roomControls.inTransit());
+  assert.equal(actions.filter(t=>t==='seat_contact').length,0);
+  // 将一次预占置为过期，未收到接触成功时始终保持站姿。
+  await page.evaluate(()=>{window.eyes=[];});
+  await page.route('**/api/action*', async route=>{
+    const p=route.request().postDataJSON();
+    if(p.type!=='seat_contact')return route.fallback();
+    await route.fallback({postData:JSON.stringify({...p,expire:true})});
+  });
+  await key('f');
+  await page.getByText('座位已变化，请重新选择',{exact:true}).waitFor();
+  await page.unroute('**/api/action*');
+  assert(await page.evaluate(()=>eyes.every(p=>p[2]===1.6)&&!STATE.objects.seated));
+  await look(chair,.65);
+  const n=actions.length;
+  await hit('furniture',chair,true);
+  await pose('sit',1.15,'seat');
+  assert.deepEqual(actions.slice(n).filter(t=>['plan_floor','walk_floor','seat_contact'].includes(t)),
+    ['plan_floor','walk_floor','seat_contact']);
+  assert(await page.evaluate(()=>eyes.some(p=>p[2]>1.15&&p[2]<1.6)), '站坐镜头未过渡');
+  assert.equal(await page.evaluate(()=>STATE.live_camera.pitch),21);
+  await key('e'); await menu('起身'); await pose('stand',1.6);
+  assert(await stage.evaluate(s=>s===document.activeElement));
+  await key('f'); await pose('sit',1.15);
+  await key('f'); await pose('stand',1.6);
+  await look(bed,.49);
+  await hit('furniture',bed);await menu('坐下 · 床 · 左');await pose('sit',1.17,'左');
+  await key('e');await menu('坐下 · 床 · 右');await pose('sit',1.17,'右');
+  assert.equal(plans.at(-1).slot_id,'右');
+  await key('e'); await menu(/^斜靠$/);
+  await page.waitForFunction(()=>STATE.world.actors.user.posture==='recline');
+  const recline=await page.evaluate(()=>STATE.live_camera.eye);
+  await key('e'); await menu(/^躺下$/); await pose('lie',.97,'右');
+  const lying=await page.evaluate(()=>STATE.live_camera.eye);
+  assert(lying[1]<recline[1] && lying[0]===recline[0] && lying[0]>.84);
+  assert.equal(requests(),scenes,'换姿重建环境');
+  await choose('iso');await svg('iso');
+  assert.equal(await page.evaluate(()=>STATE.world.actors.user.posture),'lie');
+  await choose('pov');await ready();await pose('lie',.97,'右');
+  await key('f');await pose('stand',1.6);
+  await look(desk,.9);
+  await hit('lamp',desk);
+  await menu('开大灯');
+  await page.waitForFunction(()=>STATE.lamp_mode==='ceiling');
+  const facing=await direction();
+  const relight=async payload=>{
+    const before=await page.evaluate(()=>window.frame());
+    await act(payload);
+    await page.waitForFunction(f=>!!window.frame()&&window.frame()!==f,before);
+    near(await direction(),facing);
+  };
+  const prior=requests();
+  const day=await page.evaluate(()=>window.frame());
+  await stage.evaluate(s=>s.style.display='none');
+  await page.waitForFunction(()=>!liveView.renderer());
+  await act({type:'test_phase',phase:'dusk'});
+  await page.waitForFunction(()=>STATE.room.phase==='dusk');
+  assert.equal(requests(),prior);
+  await stage.evaluate(s=>s.style.display='');
+  await page.waitForFunction(f=>liveView.renderer()&&window.frame()&&window.frame()!==f,day);
+  await page.waitForFunction(()=>{
+    const b=document.querySelector('#sceneStage canvas').getBoundingClientRect();
+    return !!liveView.pick(b.x+b.width/2,b.y+b.height/2);
+  });
+  near(await direction(),facing);
+  await relight({type:'test_phase',phase:'night'});
+  await relight({type:'set_lamp_mode',mode:'lamp'});
+  await relight({type:'test_renovate'});
+  await hit('furniture',desk);await menu('移动到「书桌」');
+  await page.waitForFunction(()=>STATE.objects.position==='书桌'&&!roomControls.inTransit());
+  const object = (action,fields={})=>act({type:'object_action',action,...fields});
+  const lamp={furniture_id:desk,slot_id:'台灯'};
+  await object('switch',lamp);
+  await page.waitForFunction(()=>STATE.local_lights.length===1);
+  await object('create',{template:'bag',name:'临时背包'});
+  const item_id=await page.evaluate(()=>STATE.objects.items.find(it=>it.name==='临时背包').id);
+  const put=()=>object('put',{item_id,furniture_id:desk,slot_id:'support'});
+  await put();await look(item_id,.82);
+  const spot=await hit('drop',item_id);await menu('拾起「临时背包」');
+  await page.waitForFunction(()=>!STATE.dropped_clothing.length&&STATE.objects.items.some(it=>it.state==='in_hand'));
+  await page.waitForFunction(([x,y])=>liveView.pick(x,y)?.kind==='furniture',spot);
+  await put();await look(item_id,.82);await hit('drop',item_id);
+  await page.waitForSelector('#ctxMenu.open');await key('Escape');
+  await page.evaluate(()=>{window.oldRoomState=STATE;});
+  await act({type:'switch_room',room_id:'lounge'});await ready();
+  await page.evaluate(()=>applyState(window.oldRoomState));
+  await pose('stand',1.6);
+  assert.equal(await page.evaluate(()=>STATE.room.id),'lounge');
+  assert.equal(await stage.locator('canvas').count(),1);
+  console.log('小屋三维：走近、取消与失效预占、双击入座、F/E、换床位和姿势、灯光、跨时段、后台恢复、装修、拾放与切房 OK');
 }
 run().catch(e => { console.error(e); process.exitCode = 1; });

@@ -363,7 +363,8 @@ def visual_room(store, room):
             item = items.get(loc['furniture_id'])
             if not item or not (xy := point(item, loc['slot_id'])):
                 continue
-            row.update(position=item['label'], xy=xy, elevation=surface(item))
+            row.update(position=item['label'], xy=xy, elevation=surface(item),
+                       furniture_id=item['id'], slot_id=loc['slot_id'])
         placed.append(row)
     # 挂放按挂钩定位。连体衣仅绘制一次；不把衣柜里的衣物画在外面。
     seen = set()

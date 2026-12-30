@@ -57,6 +57,13 @@ class RoomWebServer:
             def log_message(self, _fmt, *_args):
                 return
 
+            def handle(self):
+                try:
+                    super().handle()
+                except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+                    # 退出画布或取消过时请求时，WebView2 会主动关闭复用连接。
+                    self.close_connection = True
+
             def _check_token(self) -> tuple[bool, urllib.parse.ParseResult]:
                 parsed = urllib.parse.urlparse(self.path)
                 qs = urllib.parse.parse_qs(parsed.query)
@@ -827,7 +834,7 @@ _ROOM_HTML = r"""<!DOCTYPE html>
     border: 1px solid color-mix(in srgb, var(--text) 12%, var(--border));
     border-radius: 12px; padding: 5px;
     box-shadow: 0 16px 36px -10px rgba(0,0,0,0.38), 0 2px 8px rgba(0,0,0,0.12);
-    display: none;
+    display: none; max-height:calc(100vh - 20px); overflow-y:auto;
   }
   .menu.open { display: block; animation: fadeIn .12s ease-out; }
   .menu-item {
@@ -1396,9 +1403,9 @@ document.addEventListener("visibilitychange", refreshRoomTime);
 let sceneFade;
 function applyState(st) {
   if (!st || !st.room) return;
-  if(STATE?.room?.id===st.room.id&&
-     (st.wardrobe?.revision<STATE.wardrobe?.revision||st.walk_seq<acceptedWalk))return;
+  if(st.wardrobe?.revision<STATE?.wardrobe?.revision||st.walk_seq<acceptedWalk)return;
   const changed = STATE?.room && STATE.room.id !== st.room.id;
+  if(changed)closeMenu();
   const relight = changed || STATE?.room?.phase !== st.room.phase || STATE?.room?.ambience !== st.room.ambience ||
     STATE?.colors?.name !== st.colors?.name || !STATE;
   const giftChanged = STATE?.gift_id !== st.gift_id;
@@ -1559,8 +1566,8 @@ function openLampMenu(ev, desk) {
     row("off", "关灯"),
     row("lamp", "开台灯（局部暖光）"),
     row("ceiling", "开大灯（全屋柔和照明）"),
-    ...(desk ? [{label:"移动到「" + desk.label + "」", onClick:()=>roomControls.approach(desk.label,()=>doAction({type:"move_position",label:desk.label}))},
-      {label:"调节桌灯亮度", onClick:()=>visitFurniture(STATE.objects.furniture.find(f=>f.id===desk.id||f.label===desk.label),openObjects)}] : []),
+    ...(desk ? [{label:"移动到「" + desk.label + "」", onClick:()=>roomControls.approach(desk.label,()=>doAction({type:"move_position",label:desk.label}),null,desk.id)},
+      {label:"调节桌灯亮度", onClick:()=>visitFurniture(STATE.objects.furniture.find(f=>f.id===desk.id),openObjects)}] : []),
   ]);
 }
 
@@ -1705,12 +1712,7 @@ function drawRoomScene(st) {
       if (actor.is_me || actor.id === "user") openSelfClothingModal();
       else openActorModal(actor.id, actor.name);
     },
-    onClickDropped: (item, ev) => {
-      const original=st.dropped_clothing.find(x=>x.id===item.id)||item;
-      openMenu(ev.clientX, ev.clientY, [
-        {label:`${item.hung?"取下":"拾起"}「${item.name||item.id}」`,onClick:()=>collectDrop(original)},
-      ]);
-    },
+    onClickDropped: openDropMenu,
   });
   roomControls.sync(st);
 }
@@ -2034,6 +2036,7 @@ function populateMenuContainer(container, items, level) {
       d.addEventListener("click", (ev) => {
         ev.stopPropagation();
         closeMenu();
+        if(viewMode==='pov')document.getElementById('sceneStage').focus({preventScroll:true});
         if (typeof it.onClick === "function") it.onClick();
       });
     }
@@ -2365,6 +2368,21 @@ function openDeskItemsModal() {
   openModal("书桌上的物件", (body) => body.appendChild(root), [{ label: "关闭", onClick: closeModal }]);
 }
 
+function openDropMenu(hit, ev){
+  const item=STATE.dropped_clothing.find(x=>x.id===hit.id&&(x.object_type??null)===(hit.object_type??null));
+  if(!item)return;
+  openMenu(ev.clientX,ev.clientY,[
+    {label:`${item.hung?"取下":"拾起"}「${item.name||item.id}」`,onClick:()=>collectDrop(item)},
+  ]);
+}
+function handleSceneTarget(hit,e){
+  if(hit.kind==="drop")return openDropMenu(hit,e);
+  const f=STATE.objects.furniture.find(x=>x.id===hit.id);
+  if(hit.kind==="lamp")return openLampMenu(e,f);
+  if(hit.kind==="switch"&&f?.slots.some(s=>s.id===hit.slot_id&&s.type==="switch"&&s.on)){
+    visitFurniture(f,openObjects);
+  }
+}
 function collectDrop(item){
   const pos=item.position||"房间中央";
   const collect=()=>{
@@ -2378,7 +2396,7 @@ function collectDrop(item){
     if(p&&Math.hypot(item.anchor.x-p[0],item.anchor.y-p[1])>.13)return roomControls.collect(item.anchor,collect);
   }
   if(STATE.objects.position===pos&&!roomControls.inTransit())return collect();
-  const f=STATE.objects.furniture.find(x=>x.id===item.furniture_id||x.label===pos);
+  const f=STATE.objects.furniture.find(x=>item.furniture_id?x.id===item.furniture_id:x.label===pos);
   if(f)return visitFurniture(f,collect);
   if(viewMode==="plan")return doAction({type:"move_position",label:pos}).then(r=>{if(r.ok)collect()});
   if(pos==="房间中央"&&item.anchor)return roomControls.collect(item.anchor,collect);
@@ -3116,9 +3134,9 @@ function handleFacilityClick(hs, e, original = false) {
   const myOcc = STATE && STATE.occupants ? STATE.occupants.find(o => o.is_me) : null;
   const moveOpt = {
     label: `🚶 移动到「${hs.label}」`,
-    onClick: () => roomControls.approach(hs.label,()=>doAction({ type: "move_position", label: hs.label, hs })),
+    onClick: () => roomControls.approach(hs.label,()=>doAction({ type: "move_position", label: hs.label, hs }),null,hs.furniture_id),
   };
-  const interactive = STATE?.objects?.furniture?.find(x => x.token === (hs.token || hs.id) || x.id === hs.id);
+  const interactive = STATE?.objects?.furniture?.find(x => hs.furniture_id ? x.id === hs.furniture_id : x.token === (hs.token || hs.id) || x.id === hs.id);
   if (act === "wardrobe" || act === "cabinet") {
     const closet = act === "wardrobe";
     const fixture=interactive||STATE.objects?.furniture?.find(f=>f.label===hs.label);
@@ -3147,7 +3165,7 @@ function handleFacilityClick(hs, e, original = false) {
     }
     if (seats.length) {
       moveOpt.label = "走到「" + interactive.label + "」旁";
-      moveOpt.onClick = () => roomControls.approach(interactive.label,()=>doAction({type:"move_position", label:interactive.label, beside:interactive.id}));
+      moveOpt.onClick = () => roomControls.approach(interactive.label,()=>doAction({type:"move_position", label:interactive.label, beside:interactive.id}),null,interactive.id);
       if (interactive.near && STATE.objects.seated) entries.unshift({label:"起身", onClick:() =>
         doAction({type:"object_action",action:"stand"})});
     }
@@ -3213,7 +3231,7 @@ function handleFacilityClick(hs, e, original = false) {
     const doorPos = hs.label === "门" ? "门边" : hs.label;
     const items = [{
       label: `🚶 移动到「${doorPos}」`,
-      onClick: () => roomControls.approach(hs.label,()=>doAction({ type: "move_position", label: doorPos, hs })),
+      onClick: () => roomControls.approach(hs.label,()=>doAction({ type: "move_position", label: doorPos, hs }),null,hs.furniture_id),
     }];
     const doors = (STATE && Array.isArray(STATE.doors)) ? STATE.doors : [];
     if (doors.length) {
@@ -4584,6 +4602,7 @@ const liveView = (() => {
     if (!active) return;
     const old = active;
     active = null;
+    roomControls.cancelClick();
     old.pending?.abort();
     old.renderer?.dispose();
     stage.replaceChildren();
@@ -4607,7 +4626,7 @@ const liveView = (() => {
       // 只读请求不经过 doAction，不能因为环境同步而停止移动或刷新整页状态。
       const response = await fetch(apiUrl("/api/action"), {
         method:"POST", headers:{"Content-Type":"application/json"}, signal:request.signal,
-        body:JSON.stringify({type:"live_pov", room_id:session.room, materials:RoomPov.materials()}),
+        body:JSON.stringify({type:"live_pov", room_id:session.room, materials:RoomPov.materials(), stamps:session.stamps}),
       });
       const data = await response.json();
       if (active !== session || session.failed || session.pending !== request) return;
@@ -4617,9 +4636,10 @@ const liveView = (() => {
         if (active !== session || session.pending !== request) return;
       }
       if (!response.ok || !data.ok || !data.scene || data.room_id !== session.room) throw Error("房间状态不可用");
-      session.renderer ??= RoomPov.create(stage, error => fallback(session, error));
+      session.renderer ??= RoomPov.create(stage, error => fallback(session, error), roomControls.cancelClick);
       // 环境请求可能慢于走动和换姿。以当前回执与未提交步点为准，不倒退到发请求时的位置。
       session.renderer.update({...data.scene, ...session.camera}, true);
+      session.stamps=data.scene.stamps;
       const predicted = roomControls.prediction();
       if (predicted) session.renderer.move(predicted.xy, predicted.facing);
     } catch (error) {
@@ -4634,10 +4654,10 @@ const liveView = (() => {
     if (!active) {
       stage.replaceChildren();
       stage.dataset.rsSig = "";
-      stage.setAttribute("aria-label", "三维视图，拖动环顾，WASD 或方向键行走，点击地面寻路，Home 回正");
+      stage.setAttribute("aria-label", "三维视图，拖动环顾，WASD 或方向键行走，点击地面寻路，双击座位入座，F 入座或起身，E 互动，Home 回正");
       active = {room:st.room.id};
     }
-    if (document.hidden || active.failed) return;
+    if (document.hidden || suspended || active.failed) return;
     if (!st.live_camera) return fallback(active, Error("无法确定当前视点"));
     const support = JSON.stringify(st.live_camera.support);
     const sameSupport = support === active.support;
@@ -4646,9 +4666,11 @@ const liveView = (() => {
     if (active.renderer && (!sameSupport || !roomControls.prediction())) {
       active.renderer.setCamera(active.camera, sameSupport);
     }
-    const key = JSON.stringify([st.layout, st.room.phase, st.lamp_mode, st.local_lights,
-      st.dropped_clothing, !!st.desk_items?.length]);
+    const key = JSON.stringify([st.layout, st.room.phase, st.room.phase==='night' && st.lamp_mode,
+      st.local_lights, st.dropped_clothing, !!st.desk_items?.length]);
     if (active.key === key) return;
+    if(active.key)closeMenu();
+    roomControls.cancelClick();
     active.pending?.abort();
     active.key = key;
     active.pending = new AbortController();
@@ -4660,11 +4682,29 @@ const liveView = (() => {
       active.renderer?.reset();
     }
   });
+  // 统一外壳以 display:none 切换 iframe，并不一定触发文档 visibilitychange。
+  let suspended=false;
+  function suspend(){
+    if(!active)return;
+    roomControls.interrupt();closeMenu();
+    if(active.pending){
+      active.pending.abort();active.pending=null;active.key=null;
+    }
+  }
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)suspend();});
+  new ResizeObserver(()=>{
+    const hidden=!stage.clientWidth||!stage.clientHeight;
+    if(hidden===suspended)return;
+    suspended=hidden;
+    if(hidden)suspend();
+    else if(active&&!document.hidden)refreshRoomTime();
+  }).observe(stage);
   window.addEventListener("pagehide", close);
   window.addEventListener("pageshow", e => {
     if (e.persisted && STATE && viewMode === "pov") show(STATE);
   });
-  return {show, close, renderer:()=>active?.failed ? null : active?.renderer};
+  const renderer=()=>active&&!active.failed&&!suspended&&!document.hidden?active.renderer:null;
+  return {show, close, renderer, pick:(x,y)=>!active?.pending?renderer()?.pick(x,y):null};
 })();
 
 /* 启动 SSE + 首屏拉取 */

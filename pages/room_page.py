@@ -152,6 +152,7 @@ class RoomPage(WebHostBase):
         self._generating_map = False
         self._map_status_text: str = ""
         self._snapshot_view = None
+        self._live_cache = {}
         self._snapshot_result = None
         self._snapshot_busy = False
         self._standee_busy = False
@@ -301,6 +302,7 @@ class RoomPage(WebHostBase):
         if self._destroyed:
             return
         self._destroyed = True
+        self._live_cache.clear()
         self._visible = False
         if self.comm is not None:
             self.comm.on_room_changed = None
@@ -397,6 +399,8 @@ class RoomPage(WebHostBase):
     def _build_web_state(self) -> dict:
         room = visual_room(self.store, self.store.current_room())
         rid = room["id"]
+        if getattr(self, '_live_cache', None) and self._live_cache['room'] != rid:
+            self._live_cache.clear()
         names = self._persona_names()
 
         lock_reason = room.get("locked_reason") or ""
@@ -854,7 +858,8 @@ class RoomPage(WebHostBase):
                 if not user or user["location"]["kind"] == "legacy":
                     return dict(ok=False, room_id=rid)
                 scene = live_room_scene(room, user, self.store.dropped_clothes_at(rid),
-                                        infer_room_light(), room.get("lamp_mode", "off"))
+                                        infer_room_light(), room.get("lamp_mode", "off"),
+                                        cache=self._live_cache, known=body.get('stamps'))
             return dict(ok=True, room_id=rid, scene=scene)
         if atype == "local_pov":
             from comm.comm_snapshot import ASPECT_RATIOS, IMAGE_SIZES, build_snapshot_plan

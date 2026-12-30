@@ -69,16 +69,18 @@ window.RoomPov = (() => {
     return hit&&{part:hit,depth};
   }
 
-  function create(stage,onFailure){
+  function create(stage,onFailure,onDrag){
     const canvas = document.createElement('canvas');
     canvas.style.cssText='position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;user-select:none;cursor:grab';
     const gl = canvas.getContext('webgl',{alpha:false,depth:true,antialias:true});
     if(!gl)throw Error('无法创建三维绘图上下文');
-    const program=gl.createProgram(), buffer=gl.createBuffer(), textures=new Map(), loc={};
+    const program=gl.createProgram(), textures=new Map(), loc={};
+    const layer=()=>({mesh:gl.createBuffer(),rgb:gl.createBuffer(),parts:[],order:[],batches:[]});
+    const fixed=layer(),objects=layer();
     const events=new AbortController();
     const listen=(node,type,fn)=>node.addEventListener(type,fn,{signal:events.signal});
     let observer, camera, batches=[], yaw=0, pitch=0, drag=null, swallow=false, raf=0, disposed=false;
-    let drawnWidth=0,drawnHeight=0;
+    let drawnWidth=0,drawnHeight=0,transition=null;
 
     function init(){
       for(const [type,source] of [[gl.VERTEX_SHADER,vertex],[gl.FRAGMENT_SHADER,fragment]]){
@@ -92,11 +94,9 @@ window.RoomPov = (() => {
       if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program)||'三维着色器不可用');
       gl.useProgram(program);
       for(const name of ['eye','forward','tilt','zoom','nearPlane'])loc[name]=gl.getUniformLocation(program,name);
-      gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
-      for(const [name,size,offset] of [['point',3,0],['rgb',3,12],['uv',2,24]]){
-        const attr=gl.getAttribLocation(program,name);
-        gl.enableVertexAttribArray(attr);
-        gl.vertexAttribPointer(attr,size,gl.FLOAT,false,32,offset);
+      for(const name of ['point','rgb','uv']){
+        loc[name]=gl.getAttribLocation(program,name);
+        gl.enableVertexAttribArray(loc[name]);
       }
       gl.pixelStorei(gl.UNPACK_ALIGNMENT,1);
       gl.enable(gl.DEPTH_TEST);
@@ -116,50 +116,78 @@ window.RoomPov = (() => {
       }
       return textures.get(mat);
     }
-    function upload(parts){
+    function bind(layer){
+      gl.bindBuffer(gl.ARRAY_BUFFER,layer.mesh);
+      gl.vertexAttribPointer(loc.point,3,gl.FLOAT,false,20,0);
+      gl.vertexAttribPointer(loc.uv,2,gl.FLOAT,false,20,12);
+      gl.bindBuffer(gl.ARRAY_BUFFER,layer.rgb);
+      gl.vertexAttribPointer(loc.rgb,3,gl.UNSIGNED_BYTE,true,0,0);
+    }
+    function relight(layer,colors){
+      const rgb=new Uint8Array(layer.parts.length*36*3);
+      let n=0;
+      for(const index of layer.order){
+        const row=colors[index];
+        if(row?.length!==6||!row.every(Number.isInteger))throw Error('三维光色无效');
+        for(const c of row)for(let k=0;k<6;k++){
+          rgb[n++]=c>>16;rgb[n++]=c>>8;rgb[n++]=c;
+        }
+      }
+      gl.bindBuffer(gl.ARRAY_BUFFER,layer.rgb);
+      gl.bufferData(gl.ARRAY_BUFFER,rgb,gl.DYNAMIC_DRAW);
+    }
+    function upload(layer,parts){
       const groups=new Map();
-      for(const part of parts){
+      layer.parts=parts;layer.order=[];layer.batches=[];
+      if(!parts.length)return;
+      for(const [index,part] of parts.entries()){
         const mat=tiles.has(part.material)?part.material:'';
         if(!groups.has(mat))groups.set(mat,[]);
-        groups.get(mat).push(part);
+        groups.get(mat).push(index);
       }
-      // 玻璃放在不透明物体之后，深度预写只让最近一层参与混色。
-      if(groups.has('glass')){
-        const glass=groups.get('glass');
-        groups.delete('glass');
-        groups.set('glass',glass);
-      }
-      const data=new Float32Array(parts.length*36*8);
+      const data=new Float32Array(parts.length*36*5);
       let n=0;
-      batches=[];
-      for(const [mat,items] of groups){
-        const start=n/8;
-        for(const {bounds:b,colors} of items){
-          if(b?.length!==6||!b.every(Number.isFinite)||colors?.length!==6||!colors.every(Number.isInteger)){
-            throw Error('三维部件无效');
-          }
-          const scale=mat?tiles.get(mat).scale/128:0;
+      for(const [mat,indices] of groups){
+        const start=n/5,scale=mat?tiles.get(mat).scale/128:0;
+        for(const index of indices){
+          const b=parts[index].bounds;
+          if(b?.length!==6||!b.every(Number.isFinite))throw Error('三维部件无效');
+          layer.order.push(index);
           for(let i=0;i<6;i++){
-            const rgb=colors[i], face=faces[i];
+            const face=faces[i];
             for(const j of [0,1,2,0,2,3]){
               const k=face[j], x=b[k&1], y=b[2+((k>>1)&1)], z=b[4+(k>>2)];
-              data[n++]=x; data[n++]=y; data[n++]=z;
-              data[n++]=(rgb>>16&255)/255; data[n++]=(rgb>>8&255)/255; data[n++]=(rgb&255)/255;
-              data[n++]=(i<2?y:x)*scale; data[n++]=(i>=4?y:z)*scale;
+              data[n++]=x;data[n++]=y;data[n++]=z;
+              data[n++]=(i<2?y:x)*scale;data[n++]=(i>=4?y:z)*scale;
             }
           }
         }
-        batches.push({start,count:n/8-start,tex:texture(mat),glass:mat==='glass'});
+        layer.batches.push({layer,start,count:n/5-start,tex:texture(mat),glass:mat==='glass'});
       }
+      gl.bindBuffer(gl.ARRAY_BUFFER,layer.mesh);
       gl.bufferData(gl.ARRAY_BUFFER,data,gl.STATIC_DRAW);
-      if(gl.getError()!==gl.NO_ERROR)throw Error('三维简模上传失败');
+      relight(layer,parts.map(p=>p.colors));
     }
-    function draw(){
+    // 仅确认支撑关系变化时插值。几何更新和重复回执都不重启过渡。
+    function interpolate(now){
+      const t=transition;
+      if(!t)return;
+      const p=Math.max(0,Math.min(1,(now-t.start)/320)),s=p*p*(3-2*p);
+      camera.eye=t.eye.map((v,i)=>v+(camera.goal[i]-v)*s);
+      if(t.turn){
+        yaw=t.yaw+t.arc*s;
+        pitch=t.pitch+(camera.pitch-t.pitch)*s;
+      }
+      if(p<1)schedule();
+      else {camera.eye=camera.goal;transition=null;}
+    }
+    function draw(now){
       raf=0;
       if(disposed||document.hidden||!camera)return;
       try{
         const w=stage.clientWidth,h=stage.clientHeight;
         if(!w||!h)return;
+        interpolate(now);
         drawnWidth=w;drawnHeight=h;
         const scale=Math.min(window.devicePixelRatio||1,2,Math.sqrt(2073600/(w*h)));
         const width=Math.max(1,Math.round(w*scale)),height=Math.max(1,Math.round(h*scale));
@@ -170,7 +198,9 @@ window.RoomPov = (() => {
         gl.uniform2f(loc.tilt,Math.cos(pitch),Math.sin(pitch));
         gl.uniform2f(loc.zoom,camera.focal*h/w,camera.focal);
         gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
-        for(const {start,count,tex,glass} of batches){
+        let current;
+        for(const {layer,start,count,tex,glass} of batches){
+          if(layer!==current){bind(layer);current=layer;}
           gl.bindTexture(gl.TEXTURE_2D,tex);
           if(glass){
             gl.colorMask(false,false,false,false);
@@ -189,30 +219,48 @@ window.RoomPov = (() => {
     function update(scene,preserveLook=false){
       if(disposed)return;
       const {parts,room_m,half_fov,near,patterns}=scene;
-      if(!parts?.length||![room_m,half_fov,near].every(Number.isFinite)||
+      if(!Array.isArray(parts)||![room_m,half_fov,near].every(Number.isFinite)||
          room_m<=0||half_fov<=0||half_fov>=90||near<=0)throw Error('三维场景无效');
       for(const [mat,pattern] of Object.entries(patterns)){
         const data=Uint8Array.from(atob(pattern.data), ch=>ch.charCodeAt(0));
         if(data.length!==128*128)throw Error('三维纹样无效');
         tiles.set(mat,{scale:pattern.scale,data});
       }
-      upload(parts);
+      const count=scene.fixed_count??parts.length;
+      if(scene.reuse){
+        if(!camera||!scene.stamps||camera.geometry!==scene.stamps.geometry||fixed.parts.length!==count)
+          throw Error('三维缓存已失效');
+        if(scene.relight)relight(fixed,scene.relight);
+      }else{
+        if(!Number.isInteger(count)||count<=0||count>parts.length)throw Error('三维场景不完整');
+        upload(fixed,parts.slice(0,count));
+      }
+      upload(objects,scene.reuse?parts:parts.slice(count));
+      // 玻璃最后绘制，深度预写只让最近一层参与混色。
+      batches=[...fixed.batches,...objects.batches].sort((a,b)=>a.glass-b.glass);
+      if(gl.getError()!==gl.NO_ERROR)throw Error('三维简模上传失败');
       gl.uniform1f(loc.nearPlane,near);
       const first=!camera;
       camera??={eye:[]};
-      Object.assign(camera,{parts,near,room:room_m,focal:1/Math.tan(half_fov*radians)});
+      Object.assign(camera,{parts:fixed.parts.concat(objects.parts),geometry:scene.stamps?.geometry,
+        targets:scene.targets,near,room:room_m,focal:1/Math.tan(half_fov*radians)});
       setCamera(scene,!first&&preserveLook);
       schedule();
     }
     function direction(){return [Math.cos(yaw),Math.sin(yaw)];}
     function place(xy,z,forward,down,preserveLook){
-      const x=xy[0]*camera.room,y=xy[1]*camera.room,eye=camera.eye;
+      const goal=[xy[0]*camera.room,xy[1]*camera.room,z];
       const home=Math.atan2(forward[1],forward[0]),tilt=down*radians;
-      const moved=eye[0]!==x||eye[1]!==y||eye[2]!==z;
+      const moved=goal.some((v,i)=>camera.goal?.[i]!==v);
       if(!moved&&camera.yaw===home&&camera.pitch===tilt)return;
-      eye[0]=x;eye[1]=y;eye[2]=z;
-      camera.yaw=home;camera.pitch=tilt;
-      if(!preserveLook)reset();else if(moved)schedule();
+      camera.goal=goal;camera.yaw=home;camera.pitch=tilt;
+      if(!preserveLook){
+        if(!camera.eye.length||document.hidden||matchMedia('(prefers-reduced-motion: reduce)').matches)return reset();
+        // 从上一帧实际显示的角度沿短弧转向；连续换姿不跳回上一目标。
+        const arc=Math.atan2(Math.sin(home-yaw),Math.cos(home-yaw));
+        transition={start:performance.now(),eye:camera.eye,yaw,pitch,arc,turn:!drag};
+      }else if(!transition)camera.eye=goal;
+      if(moved||transition)schedule();
     }
     function setCamera({eye,forward,pitch:down},preserveLook=true){
       if(!camera||disposed)return;
@@ -222,9 +270,11 @@ window.RoomPov = (() => {
     }
     function move(xy,facing){
       // 行走只换站立眼点与回正方向。侧移、倒退、转弯均不接管当前视线。
-      if(camera&&!disposed)place(xy,camera.eye[2],facing,6,true);
+      if(!camera||disposed)return;
+      if(transition)transition.turn=false;
+      place(xy,camera.goal[2],facing,6,true);
     }
-    function floorPoint(clientX,clientY){
+    function pick(clientX,clientY){
       if(!camera||disposed||!drawnWidth||!drawnHeight)return null;
       const rect=canvas.getBoundingClientRect();
       const u=(clientX-rect.left)/rect.width,v=(clientY-rect.top)/rect.height;
@@ -235,12 +285,19 @@ window.RoomPov = (() => {
       const c=Math.cos(pitch),s=Math.sin(pitch),along=c+s*up;
       const ray=[fx*along-fy*right,fy*along+fx*right,c*up-s];
       const hit=firstSurface(parts,eye,ray,near);
-      if(!hit||!(hit.part.key==='floor'||hit.part.key==='rug'))return null;
-      return [(eye[0]+hit.depth*ray[0])/room,(eye[1]+hit.depth*ray[1])/room];
+      if(!hit)return null;
+      const key=hit.part.key;
+      const target=key==='floor'||key==='rug'?{kind:'floor'}:camera.targets?.[key];
+      if(!target)return null;
+      return {...target,xy:[(eye[0]+hit.depth*ray[0])/room,(eye[1]+hit.depth*ray[1])/room]};
+    }
+    function floorPoint(clientX,clientY){
+      const hit=pick(clientX,clientY);
+      return hit?.kind==='floor'?hit.xy:null;
     }
     function reset(){
       if(!camera||disposed)return;
-      endDrag();yaw=camera.yaw;pitch=camera.pitch;schedule();
+      endDrag();transition=null;camera.eye=camera.goal;yaw=camera.yaw;pitch=camera.pitch;schedule();
     }
     function endDrag(e){
       if(!drag||(e&&e.pointerId!==drag.id))return;
@@ -253,7 +310,8 @@ window.RoomPov = (() => {
       disposed=true;events.abort();observer?.disconnect();endDrag();
       cancelAnimationFrame(raf);canvas.remove();
       for(const tex of textures.values())gl.deleteTexture(tex);
-      gl.deleteBuffer(buffer);gl.deleteProgram(program);
+      for(const layer of [fixed,objects]){gl.deleteBuffer(layer.mesh);gl.deleteBuffer(layer.rgb);}
+      gl.deleteProgram(program);
       if(!gl.isContextLost())gl.getExtension('WEBGL_lose_context')?.loseContext();
     }
     function fail(error){
@@ -274,6 +332,11 @@ window.RoomPov = (() => {
         if(drag?.id!==e.pointerId)return;
         const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
         if(!swallow&&Math.hypot(dx,dy)<4)return;
+        if(!swallow){
+          onDrag?.();
+          if(transition)transition.turn=false;
+          drag.yaw=yaw;drag.pitch=pitch;
+        }
         swallow=true;
         yaw=(drag.yaw+dx*drag.step)%(2*Math.PI);
         pitch=Math.max(-85*radians,Math.min(85*radians,drag.pitch+dy*drag.step));
@@ -294,7 +357,7 @@ window.RoomPov = (() => {
       observer.observe(stage);
       stage.appendChild(canvas);
     }catch(error){dispose();throw error;}
-    return {update,setCamera,direction,move,floorPoint,reset,dispose};
+    return {update,setCamera,direction,move,pick,floorPoint,reset,dispose};
   }
   return {create, materials:()=>Array.from(tiles.keys())};
 })();

@@ -2211,11 +2211,11 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
 
   function findHotspotForItem(it, state) {
     const hsList = (state && Array.isArray(state.hotspots)) ? state.hotspots : [];
-    const hit = hsList.find(h => h.id === it.token || h.label === it.label);
-    if (hit) return hit;
+    const hit = hsList.find(h => h.id === it.token);
+    if (hit) return {...hit, furniture_id:it.id};
     return {
       kind: "facility",
-      id: it.token,
+      id: it.token, furniture_id:it.id,
       label: it.label,
       action: it.action || "custom",
       desc: it.desc || "",
@@ -2347,7 +2347,7 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
 
   let uidCounter = 1;
   return {
-    iso, viewport,
+    iso, viewport, findHotspotForItem,
     floorPoint(sx,sy){
       const u=(sx-ISO.ox)/ISO.hw,v=(sy-ISO.oy)/ISO.hh;
       return [(u+v)/2,(v-u)/2];

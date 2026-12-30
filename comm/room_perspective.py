@@ -267,7 +267,7 @@ def furniture_direction(item):
     return {0: (0, 1), 90: (-1, 0), 180: (0, -1), 270: (1, 0)}.get(rot, (0, 1))
 
 
-def build_parts(boxes, items, layout, desk_items, actor_seats, *, dropped=()):
+def build_parts(boxes, items, layout, desk_items, actor_seats, *, dropped=(), include_shell=True):
     """将可交互物件拆成简模部件。坐标换算后统一使用米。"""
     parts = []
     colors = room_palette(layout)
@@ -279,25 +279,26 @@ def build_parts(boxes, items, layout, desk_items, actor_seats, *, dropped=()):
     def add(bounds, color, material=""):
         parts.append(Part(key, bounds, color, material))
 
-    key = "floor"
-    add((0,m,0,m,-.04,0), int(colors["floor"][1:],16), "plank" if floor_mat == "wood" else floor_mat)
-    key = "shell"
-    add((0,m,0,m,2.75,2.8), 0xF9F6F0)
-    wall = int(colors["wall"][1:],16)
-    for a,b in ((-.05,0), (m,m+.05)):
-        key = "wall"
-        add((a,b,0,m,0,2.75), wall, "paint")
-        add((0,m,a,b,0,2.75), wall, "paint")
-        inner = 0 if a < 0 else m-.018
+    if include_shell:
+        key = "floor"
+        add((0,m,0,m,-.04,0), int(colors["floor"][1:],16), "plank" if floor_mat == "wood" else floor_mat)
         key = "shell"
-        add((inner,inner+.018,0,m,0,.095), edge, "wood")
-        add((0,m,inner,inner+.018,0,.095), edge, "wood")
-    key = "rug"
-    rug = (.24,.72,.45,.81) if layout.get("style") == "lounge" else (.23,.67,.39,.77)
-    pile = int(colors["rug"][1:],16)
-    for inset, z, color in ((0,.009,pile), (.024,.010,0x93A1B3), (.030,.011,pile)):
-        x0,x1,y0,y1 = rug
-        add(((x0+inset)*m,(x1-inset)*m,(y0+inset)*m,(y1-inset)*m,0,z), color, "rug")
+        add((0,m,0,m,2.75,2.8), 0xF9F6F0)
+        wall = int(colors["wall"][1:],16)
+        for a,b in ((-.05,0), (m,m+.05)):
+            key = "wall"
+            add((a,b,0,m,0,2.75), wall, "paint")
+            add((0,m,a,b,0,2.75), wall, "paint")
+            inner = 0 if a < 0 else m-.018
+            key = "shell"
+            add((inner,inner+.018,0,m,0,.095), edge, "wood")
+            add((0,m,inner,inner+.018,0,.095), edge, "wood")
+        key = "rug"
+        rug = (.24,.72,.45,.81) if layout.get("style") == "lounge" else (.23,.67,.39,.77)
+        pile = int(colors["rug"][1:],16)
+        for inset, z, color in ((0,.009,pile), (.024,.010,0x93A1B3), (.030,.011,pile)):
+            x0,x1,y0,y1 = rug
+            add(((x0+inset)*m,(x1-inset)*m,(y0+inset)*m,(y1-inset)*m,0,z), color, "rug")
     for key, bounds, base, top in boxes:
         l,r,t,b = (v*m for v in bounds)
         it = items[int(key[1:])] if key.startswith("i") else {}

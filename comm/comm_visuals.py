@@ -394,16 +394,18 @@ def _viewer_eye(items, anchor, ux, uy, kind, pose, *, keep_slot=False):
     height += lift
     if pose in ("lean", "recline"):
         height -= .09 if pose == "lean" else .18
-    if pose == "lie":
+    if pose == "lie" or (keep_slot and kind == 'bed' and pose == 'recline'):
         bx, by = furniture_direction(anchor)
         l, r, t, b = _bounds(anchor)
         length = abs(bx)*(r-l) + abs(by)*(b-t)
         # 生图沿用居中构图；实际床位仅沿纵轴移到枕头，保留多人床上的横向偏移。
+        shift = (.34 if pose == 'lie' else .20)*length
         if not keep_slot or bx:
-            ux = (l+r)/2 - bx*.34*length
+            ux = (l+r)/2 - bx*shift
         if not keep_slot or by:
-            uy = (t+b)/2 - by*.34*length
-        height = .97 + lift
+            uy = (t+b)/2 - by*shift
+        if pose == 'lie':
+            height = .97 + lift
     # 异常布局中的实体若占据眼点，先移到相邻空地，避免镜头从柜内向外看。
     if any(it is not anchor and blocks_floor(it) and furniture_height(it) >= height
            and l < ux < r and t < uy < b for it in items for l,r,t,b in [_bounds(it)]):
@@ -464,14 +466,20 @@ def _scene_parts(room, items, dropped, *, skip=None, actors=None, actor_seats=No
     for aid, (x, y, k) in (actors or {}).items():
         top = {"bed": 1.1, "chair": 1.3, "sofa": 1.2, "piano": 1.3}.get(k, 1.72)
         boxes.append(("a"+aid, (x-.04,x+.04,y-.04,y+.04), .45, top))
+    boxes.extend(_object_boxes(room, dropped))
+    return build_parts(boxes, items, room.get("layout") or {}, bool(room.get("desk_items")), actor_seats or {},
+                       dropped=dropped)
+
+
+def _object_boxes(room, dropped):
+    boxes = []
     for i, obj in enumerate(dropped):
         x, y, size, z = obj["anchor"]["x"], obj["anchor"]["y"], obj["radius"], obj["base"]
         boxes.append((f"d{i}", (x-size,x+size,y-size,y+size), z, z+(.30 if obj.get('hung') else .09)))
     for i, light in enumerate(room.get('_visual', {}).get('switches', [])):
         x, y, z = light['x'], light['y'], light['z']
         boxes.append((f"bulb{i}:{light.get('level', 2)}", (x-.017, x+.017, y-.017, y+.017), z, z+.29))
-    return build_parts(boxes, items, room.get("layout") or {}, bool(room.get("desk_items")), actor_seats or {},
-                       dropped=dropped)
+    return boxes
 
 
 def live_room_camera(room: dict, user: dict, *, items=None) -> dict:
@@ -499,22 +507,74 @@ def live_room_camera(room: dict, user: dict, *, items=None) -> dict:
     forward, pitch, _, _, _ = _natural_view(items, anchor, eye[0], eye[1], kind, pose == 'lie')
     if kind == 'standing':
         forward = user['facing']
+    elif pose in ('lean', 'recline'):
+        forward, pitch = furniture_direction(anchor), (9. if pose == 'recline' else 1.)
     if (user.get('work') or {}).get('kind') == 'piano':
         forward, pitch = user['facing'], 25.
     return dict(eye=eye, forward=forward, pitch=pitch)
 
 
-def live_room_scene(room: dict, user: dict, drops, phase: str, lamp: str) -> dict:
-    """从只读空间快照提取无人场景；只传环境几何、六面光色和自然眼点，不裁掉身后物件。"""
+def live_room_scene(room: dict, user: dict, drops, phase: str, lamp: str, *, cache=None, known=None) -> dict:
+    """只保留当前房间的固定简模；新画布总取全量，之后拾放只传活动部件，换光补传面色。"""
     items = _items(room)
     camera = live_room_camera(room, user, items=items)
-    parts = _scene_parts(room, items, placed_geometry(room, drops))
-    colors = part_colors(parts, phase, effective_lamp_mode(phase, lamp))
+    dropped = placed_geometry(room, drops)
+    layout = room.get('layout') or {}
+    desk = bool(room.get('desk_items'))
+    lights = room.get('_visual', {}).get('switches', [])
+    lamp = effective_lamp_mode(phase, lamp)
+
+    def stamp(*values):
+        return hashlib.sha256(json.dumps(values, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:24]
+
+    # 不能复用生图的近似布局签名：这里须区分精确坐标、排列顺序与设施 ID。
+    geometry = stamp(room.get('id'), layout, desk)
+    lighting = stamp(geometry, phase, lamp, lights)
+    if cache is None:
+        cache = {}
+    if cache.get('geometry') != geometry:
+        cache.clear()
+        cache.update(room=room.get('id'), geometry=geometry,
+                     fixed=build_parts(furniture_boxes(items), items, layout, desk, {}))
+    fixed = cache['fixed']
+    moving = build_parts(_object_boxes(room, dropped), items, layout, False, {}, dropped=dropped, include_shell=False)
+    def face_rgb(stream, parts):
+        return [[int.from_bytes(c, 'big') for c in next(stream)] for _ in parts]
+
+    if cache.get('lighting') != lighting:
+        colors = part_colors(fixed + moving, phase, lamp)
+        cache.update(lighting=lighting, colors=face_rgb(colors, fixed))
+    else:
+        # 只有灯罩贡献局部光源；物品改变时不必为固定部件再算一次光照。
+        sources = tuple(p for p in fixed if p.material == 'light')
+        colors = part_colors(moving + sources, phase, lamp)
+    dynamic_colors = face_rgb(colors, moving)
+    reuse = isinstance(known, dict) and known.get('geometry') == geometry
+    parts = moving if reuse else fixed + moving
+    face_colors = dynamic_colors if reuse else cache['colors'] + dynamic_colors
+    # 部件索引仅在本次建模内有效。共享同一目标的桌腿、抽屉等只发送一次交互标识。
+    targets = {}
+    for index, item in enumerate(items):
+        if not item.get('id') or item['kind'] == 'wall':
+            continue
+        target = dict(kind='furniture', id=item['id'])
+        targets[f'i{index}'] = target
+        if item['kind'] == 'desk':
+            targets[f'book{index}'] = target
+            targets[f'lamp{index}'] = dict(kind='lamp', id=item['id'])
+    for index, light in enumerate(lights):
+        if light.get('id') and light.get('slot'):
+            targets[f"bulb{index}:{light.get('level', 2)}"] = dict(
+                kind='switch', id=light['id'], slot_id=light['slot'])
+    for index, item in enumerate(dropped):
+        if item.get('id'):
+            targets[f'd{index}'] = dict(kind='drop', id=item['id'], object_type=item.get('object_type'))
     return dict(room_m=room_side(room.get('layout')), **camera,
-                half_fov=HALF_FOV, near=NEAR,
-                parts=[dict(key=p.key, bounds=p.bounds, color=p.color, material=p.material,
-                            colors=[int.from_bytes(rgb, 'big') for rgb in faces])
-                       for p, faces in zip(parts, colors)])
+                half_fov=HALF_FOV, near=NEAR, targets=targets, fixed_count=len(fixed), reuse=reuse,
+                stamps=dict(geometry=geometry, lighting=lighting),
+                relight=cache['colors'] if reuse and known.get('lighting') != lighting else None,
+                parts=[dict(key=p.key, bounds=p.bounds, color=p.color, material=p.material, colors=faces)
+                       for p, faces in zip(parts, face_colors)])
 
 
 def compute_viewer_pov(room: dict, user_pos: str, occupants: list[dict] | None = None,

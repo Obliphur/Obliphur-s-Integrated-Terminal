@@ -79,7 +79,7 @@ const roomControls=(()=>{
     if(follow)camera();
   }
   let path=[],target=null,intent=0,dirty=false,flush=false,arrival=null;
-  let claim=null,contact=null,standing=null,seatClick=0;
+  let claim=null,contact=null,standing=null,seatClick=null,planning=false,committing=null;
   let onArrival=null,completion=null;
   const release=token=>{if(token)doAction({type:"cancel_contact",claim:token})};
   const seated=()=>world?.actors?.user?.location?.kind==="support";
@@ -93,6 +93,7 @@ const roomControls=(()=>{
     return standing;
   }
   async function readyToWalk(){
+    if(committing)return null;
     const pending=seated()?rise():settle();
     const ticket=++intent;
     const result=await pending;
@@ -115,8 +116,13 @@ const roomControls=(()=>{
   const finish=async token=>{
     await new Promise(resolve=>setTimeout(resolve,140));
     if(token!==contact)return;
+    if(blocked()||!controlled()||document.activeElement!==stage)return stop();
     contact=null;
-    await doAction({type:"seat_contact",claim:token});
+    committing=doAction({type:"seat_contact",claim:token});
+    try{
+      const result=await committing;
+      if(!result.state)await fetchState();
+    }finally{committing=null;}
   };
   function trace(){
     const root=svg();
@@ -136,8 +142,11 @@ const roomControls=(()=>{
     root.insertBefore(layer,root.querySelector(".rs-actors"));
   }
   function cancelRoute(){
+    // 到达已保存、接触尚未提交时取消，仍需取回座旁站位和最新事务版本。
+    const arrived=contact&&!sending&&!flush;
     release(claim);release(contact);claim=contact=null;
-    intent++;path=[];target=null;onArrival=completion=null;trace();
+    if(arrived)syncing=fetchState();
+    intent++;planning=false;path=[];target=null;onArrival=completion=null;trace();
   }
   function send(){
     if(sending||(!queue.length&&!flush))return;
@@ -188,16 +197,23 @@ const roomControls=(()=>{
     stop();
     while(sending)await sending;
     if(syncing)await syncing;
+    if(committing)await committing;
   }
   async function go(goal,fid,slot_id,posture,near_actor,after){
     if(!canMove()){showToast("请先切回操控模式或等待位置同步");return;}
     stage.focus({preventScroll:true});
     const token=await readyToWalk();
     if(token!==intent)return;
+    planning=true;
     const waiting=setTimeout(()=>{if(token===intent)showToast("正在规划路线…")},250);
     const reply=await doAction({type:"plan_floor",room_id:room,version:1,goal,furniture_id:fid,slot_id,posture,near_actor});
     clearTimeout(waiting);
-    if(!reply.ok||token!==intent||!xy||blocked()||!controlled()||document.activeElement!==stage){release(reply.claim);return;}
+    if(token===intent)planning=false;
+    if(!reply.ok||token!==intent||!xy||blocked()||!controlled()||document.activeElement!==stage){
+      release(reply.claim);
+      if(!reply.ok&&token===intent&&slot_id)fetchState();
+      return;
+    }
     if(Math.hypot(reply.start[0]-xy[0],reply.start[1]-xy[1])>1e-6){release(reply.claim);fetchState();return;}
     onArrival=after;
     claim=reply.claim;
@@ -281,7 +297,7 @@ const roomControls=(()=>{
     serial=Math.max(serial,st.motion_seq||0);
     const w=st.world,a=w?.actors?.user;
     if(room!==st.room.id||mode!==viewMode||world?.room_m!==w?.room_m){
-      stop();epoch++;queue=[];sending=syncing=null;flush=dirty=false;arrival=null;
+      cancelClick();stop();epoch++;queue=[];sending=syncing=null;flush=dirty=false;arrival=null;
       keysDown.clear();clearGesture();swallow=false;room=st.room.id;mode=viewMode;world=w;reset();
     }
     world=w;
@@ -295,13 +311,23 @@ const roomControls=(()=>{
     camera();
   }
   stage.addEventListener("click",e=>{
-    if(!canMove()||blocked()||e.defaultPrevented||e.button!==0)return;
+    if(blocked()||e.defaultPrevented||e.button!==0||committing)return;
     if(mode==="pov"){
-      const goal=liveView.renderer().floorPoint(e.clientX,e.clientY);
-      if(goal)go(goal);
+      const hit=liveView.pick(e.clientX,e.clientY);
+      if(!hit){cancelClick();return;}
+      e.stopPropagation();
+      if(hit.kind==="floor"){cancelClick();go(hit.xy);return;}
+      stop();
+      if(hit.kind==="furniture"){
+        const hs=hotspot(hit.id);
+        if(hs)facility(hs,e,hit.xy);
+      }else{
+        cancelClick();
+        handleSceneTarget(hit,e);
+      }
       return;
     }
-    if(!svg()||e.target.closest(".rs-item,.rs-actor,.rs-actor-label,.rs-drop,[data-rs-lamp]"))return;
+    if(!canMove()||!svg()||e.target.closest(".rs-item,.rs-actor,.rs-actor-label,.rs-drop,[data-rs-lamp]"))return;
     const p=point(e);
     go(RoomView.turn(-quarter(),projection().floorPoint(p.x,p.y)));
   });
@@ -310,7 +336,9 @@ const roomControls=(()=>{
   stage.addEventListener("keydown",e=>{
     if(mode==="plan"||blocked()||e.target!==stage||e.isComposing||e.keyCode===229||
       e.ctrlKey||e.metaKey||e.altKey||e.shiftKey)return;
+    cancelClick();
     if(e.code==="Escape"){stop();return;}
+    if(committing)return;
     if(mode==="iso"){
       if(e.code==="Home"){e.preventDefault();reset();return;}
       if(e.code==="Tab"){e.preventDefault();stop();control=!control;showToast(control?"操控":"观察");return;}
@@ -319,15 +347,28 @@ const roomControls=(()=>{
     if(e.code==="KeyF"||e.code==="KeyE"){
       e.preventDefault();
       if(e.repeat)return;
-      if(seated()&&e.code==="KeyF"){rise();return;}
-      if(!xy)return;
-      const dist=it=>{const [l,r,t,b]=it.bounds;return Math.hypot(Math.max(l-xy[0],0,xy[0]-r),Math.max(t-xy[1],0,xy[1]-b));};
-      const near=Object.entries(world.furniture).filter(([,it])=>dist(it)<.2).sort((a,b)=>dist(a[1])-dist(b[1]))[0];
-      if(!near){showToast("附近没有可交互的家具");return;}
-      const [fid,it]=near, slot=Object.keys(it.slots).find(k=>it.slots[k].type==="seat");
-      if(e.code==="KeyF"&&slot){go(null,fid,slot,it.poses.includes("sit")?"sit":it.poses[0]);return;}
-      const hs=STATE.hotspots.find(h=>h.label===it.label);
-      if(hs)handleFacilityClick(hs,{clientX:stage.getBoundingClientRect().left+60,clientY:stage.getBoundingClientRect().top+60});
+      const quick=e.code==="KeyF";
+      if(seated()&&quick){rise();return;}
+      if(!canMove())return;
+      stop();
+      let fid=world.actors.user.location?.furniture_id;
+      if(!seated()){
+        const dist=it=>{const [l,r,t,b]=it.bounds;return Math.hypot(Math.max(l-xy[0],0,xy[0]-r),Math.max(t-xy[1],0,xy[1]-b));};
+        const near=Object.keys(world.furniture).filter(id=>dist(world.furniture[id])<.2)
+          .sort((a,b)=>dist(world.furniture[a])-dist(world.furniture[b]));
+        if(quick){
+          for(const id of near){
+            const seat=freeSeat(id,xy);
+            if(seat)return sit(id,seat.id);
+          }
+          showToast("附近没有空座位");return;
+        }
+        fid=near[0];
+      }
+      const hs=hotspot(fid);
+      if(!hs){showToast("附近没有可交互的家具");return;}
+      const rect=stage.getBoundingClientRect();
+      handleFacilityClick(hs,{clientX:rect.left+60,clientY:rect.top+60});
       return;
     }
     if(!inputs[e.code])return;
@@ -345,7 +386,7 @@ const roomControls=(()=>{
     else if(!raf)raf=requestAnimationFrame(tick);
   });
   window.addEventListener("keyup",e=>{keysDown.delete(e.code);if(keys.delete(e.code)&&!keys.size)stop()});
-  function interrupt(){keysDown.clear();clearGesture();stop()}
+  function interrupt(){cancelClick();keysDown.clear();clearGesture();stop()}
   for(const target of [stage,window])target.addEventListener("blur",interrupt);
   document.addEventListener("visibilitychange",interrupt);
   stage.addEventListener("wheel",e=>{
@@ -432,21 +473,44 @@ const roomControls=(()=>{
     if(!fid||!world?.furniture?.[fid]){showToast("没有找到可达的交互点",true);return;}
     return go(null,fid,null,null,null,after);
   }
-  function sit(fid,sid,posture="sit"){
+  function sit(fid,sid,posture){
+    const poses=world.furniture[fid]?.poses||[];
+    posture??=poses.includes("sit")?"sit":poses[0];
     if(mode==="plan")return doAction({type:"object_action",action:"walk_sit",furniture_id:fid,slot_id:sid,posture});
     return go(null,fid,sid,posture);
   }
-  function facility(hs,e){
-    clearTimeout(seatClick);
-    const f=STATE.objects?.furniture?.find(x=>x.label===hs.label);
-    const seat=f?.slots.find(s=>s.type==="seat"&&!s.busy);
-    if(!canMove()||!seat||!e.detail)return handleFacilityClick(hs,e);
-    if(e.detail>=2)return sit(f.id,seat.id,world.furniture[f.id].poses.includes("sit")?"sit":world.furniture[f.id].poses[0]);
-    const rid=room;
-    seatClick=setTimeout(()=>{if(room===rid&&mode==="iso")handleFacilityClick(hs,e)},260);
+  function hotspot(fid){
+    const item=STATE.layout.items.find(it=>it.id===fid);
+    return item&&RoomScene.findHotspotForItem(item,STATE);
   }
-  return {sync,stop,settle,rotate,approach,sit,facility,motion,
-    inTransit:()=>!!(standing||predicting()||raf),
+  function freeSeat(fid,point,exact=false){
+    const slots=world.furniture[fid]?.slots;
+    const f=STATE.objects.furniture.find(x=>x.id===fid);
+    const seats=f?.slots.filter(s=>s.type==="seat"&&slots?.[s.id])||[];
+    if(point){
+      const distance=s=>Math.hypot(slots[s.id].xy[0]-point[0],slots[s.id].xy[1]-point[1]);
+      seats.sort((a,b)=>distance(a)-distance(b));
+    }
+    // 直接点到已占用的席位时展示菜单，不替用户选另一席。快捷键则找最近空位。
+    return exact&&seats[0]?.busy?null:seats.find(s=>!s.busy);
+  }
+  function cancelClick(){clearTimeout(seatClick?.timer);seatClick=null;}
+  function facility(hs,e,point){
+    const fid=hs.furniture_id,seat=freeSeat(fid,point,!!point);
+    const twice=e.detail===2&&seatClick?.fid===fid&&seatClick?.sid===seat?.id;
+    cancelClick();
+    if(!canMove()||!seat||!e.detail)return handleFacilityClick(hs,e);
+    if(twice)return sit(fid,seat.id);
+    // 双击窗口内切房、失焦、换视角或继续拖动均不再打开旧菜单。
+    const timer=setTimeout(()=>{
+      seatClick=null;
+      const latest=hotspot(fid);
+      if(latest&&!blocked()&&document.activeElement===stage)handleFacilityClick(latest,e);
+    },260);
+    seatClick={fid,sid:seat.id,timer};
+  }
+  return {sync,stop,settle,rotate,approach,sit,facility,motion,cancelClick,interrupt,
+    inTransit:()=>!!(standing||planning||contact||committing||predicting()||raf),
     prediction:()=>xy&&predicting()?{xy,facing}:null,
     collect:({x,y},after)=>go([x,y],null,null,null,null,after),near:id=>go(null,null,null,null,id)};
 })();
