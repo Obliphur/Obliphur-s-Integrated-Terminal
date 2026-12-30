@@ -85,6 +85,12 @@ async function run() {
           if (poses.size !== 8) throw Error(look.model + f.dir + ' 步相重复');
           const prop = {kind:'book', hands:['left','right']};
           const held = RoomPixel.withProps(f, [prop], look.model, look);
+          if (look.model === 'user' && ['s','se','sw'].includes(f.dir)) {
+            const free = RoomPixel.frame(f.dir, 'holding', 0, look.model, look);
+            if (!f.grip || f.palms[f.grip][1] >= free.palms[f.grip][1] ||
+                held !== RoomPixel.withProps(free, [prop], look.model, look))
+              throw Error('持物时没有松开包带');
+          }
           const bend = RoomPixel.bend(f.dir, look.model, look, [prop], .5);
           for (const src of [held, bend]) {
             const img = new Image();
