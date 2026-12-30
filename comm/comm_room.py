@@ -1242,6 +1242,7 @@ class RoomStore(PackageMixin):
         self.pending: dict[str, list[dict]] = {}    # actor_id -> 待发动作（下一句话一起发出的手部/目光动作）
         self.moods: dict[str, dict] = {}            # actor_id -> {label, until, reason}（被打扰等短暂情绪）
         self.impressions: dict[str, dict[str, str]] = {}  # observer_id -> target_id -> lasting impression
+        self.hair: dict[str, dict[str, str]] = {}  # 仅保存角色对默认发型、发色的覆盖
         self.outfits: dict[str, dict[str, list[dict]]] = {}
         self.persona_wardrobes: dict[str, dict] = {}
         self.seeded_presets: list[str] = []
@@ -1529,9 +1530,10 @@ class RoomStore(PackageMixin):
         self._normalize_clothing_locations()
         if self.clothing_locations != before_locations:
             changed = True
-        for aid in self.outfits.keys() - active_ids - {"user"}:
-            del self.outfits[aid]
-            changed = True
+        for records in (self.outfits, self.hair):
+            for aid in records.keys() - active_ids - {"user"}:
+                del records[aid]
+                changed = True
         if changed:
             self.save()
         if map_changed:
@@ -1597,6 +1599,7 @@ class RoomStore(PackageMixin):
         self.auto_turns = {}
         self.moods = {}
         self.impressions = {}
+        self.hair = {}
         self.outfits = {}
         self.clothing_modifiers = {}
         self.clothing_locations = {}
@@ -1797,6 +1800,14 @@ class RoomStore(PackageMixin):
                             }
                             if clean:
                                 self.impressions[observer] = clean
+                    hair = data.get("hair")
+                    if isinstance(hair, dict):
+                        from .room_appearance import clean_hair
+                        for aid, row in hair.items():
+                            if aid and isinstance(row, dict):
+                                clean = clean_hair(row.get("hair_style"), row.get("hair_color"))
+                                if clean:
+                                    self.hair[aid] = clean
                     outfits = data.get("outfits") or {}
                     if isinstance(outfits, dict):
                         self.outfits = {str(actor): value for actor, value in outfits.items()
@@ -1939,6 +1950,7 @@ class RoomStore(PackageMixin):
                 "auto_turns": self.auto_turns,
                 "moods": self.moods,
                 "impressions": self.impressions,
+                **({"hair": self.hair} if self.hair else {}),
                 "outfits": self.outfits,
                 "clothing_modifiers": self.clothing_modifiers,
                 "clothing_locations": self.clothing_locations,

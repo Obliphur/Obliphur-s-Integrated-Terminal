@@ -1,4 +1,6 @@
 """只读外观投影。常服按实物 ID 匹配，手持物单独由接触点提供。"""
+import re
+
 from clothing_design import clean_visual_spec
 from .room_body import _tone
 from .room_layers import visible
@@ -60,10 +62,20 @@ def _legacy_visual(item, part):
     return None
 
 
-def appearance(actor, outfit, activity='', mood=''):
-    user = actor == 'user'
-    model = 'user' if user else _MODELS.get(actor)
-    if not model:
+def clean_hair(style, color):
+    """写入和读档共用；None 表示非法，空字典表示恢复默认。"""
+    if not isinstance(style, str) or style not in ('', 'short', 'bob', 'long', 'pony', 'twin'):
+        return None
+    if not isinstance(color, str) or (color and not re.fullmatch(r'#[0-9a-fA-F]{6}', color)):
+        return None
+    return dict(hair_style=style, hair_color=color.lower()) if style or color else {}
+
+
+def appearance(actor, outfit, activity='', mood='', *, hair=None, preview=False):
+    # 自定义角色只在试穿或指定发型发色时借用通用像素骨架，默认场景仍使用原头像。
+    model = _MODELS.get(actor, 'user')
+    user = model == 'user'
+    if user and actor != 'user' and not (preview or hair):
         return None
     prefix = 'user_' if user else model + '_daily_'
     known = _USER if user else _LAYERS
@@ -115,7 +127,9 @@ def appearance(actor, outfit, activity='', mood=''):
         expression = 'focus'
     elif any(k in activity for k in ('聊天', '交谈', '微笑')):
         expression = 'smile'
-    look = dict(model=model, layers=sorted(layers), expression=expression, missing=missing)
+    hair = hair or {}
+    look = dict(model=model, layers=sorted(layers), expression=expression, missing=missing,
+                hair_style=hair.get('hair_style', ''), hair_color=hair.get('hair_color', ''))
     if visuals:
         look['visuals'] = visuals
     return look

@@ -111,7 +111,7 @@ def _preview(page, rid, text, slots, actor):
         with page.store._lock:
             if not _at(page, rid) or actor not in page.store.occupants_in(rid):
                 return _error('已离开原衣柜，请重新设计')
-            look = try_on(actor, page._menu_outfit(actor), items)
+            look = try_on(actor, page._menu_outfit(actor), items, hair=page.store.hair.get(actor))
             tickets = _tickets(page)
             if len(tickets) >= 8:
                 del tickets[next(iter(tickets))]

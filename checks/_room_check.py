@@ -2810,6 +2810,62 @@ def check_idle_reading():
             assert RoomStore(tmp).objects['text']['location']['holder']==a
 
 
+def check_room_hair():
+    """发型按角色独立保存，衣柜、原创试穿与场景共用；空值恢复默认。"""
+    import clothing_design
+    with tempfile.TemporaryDirectory() as root:
+        page = RoomPage(None, None, root)
+        try:
+            s = page.store
+            rid = s.current_room_id()
+            names = ['Claudia.txt', 'Charlotte.txt', 'Gemina.txt', 'custom.txt']
+            s.sync_personas([(aid, aid[:-4]) for aid in names])
+            for aid in names:
+                assert s.join_room(aid, rid, force=True)
+            request = dict(type='wardrobe_fit', room_id=rid, actor_id='user')
+            set_hair = dict(request, op='hair', hair_style='short', hair_color='#Ab12Ef')
+            send = page._handle_web_action
+            assert not send(set_hair)['ok']
+            s.positions['user'] = '衣柜'
+            assert send(dict(request, ids=[], actor_id='custom.txt'))['look']['model'] == 'user'
+            rev = s.action_revision
+            for invalid in (dict(hair_style=[]), dict(hair_style='bob '), dict(hair_color=None),
+                            dict(hair_color='#abcdef\n'), dict(hair_color='#123'), dict(hair_color='#xxxxxx'),
+                            dict(room_id='other'), dict(actor_id='other')):
+                assert not send(dict(set_hair, **invalid))['ok']
+            assert not send(dict(request, op='hair', hair_style=''))['ok']
+            assert s.action_revision == rev and not s.hair
+            outfit = s.outfit_of('user')
+            for aid, style in zip(['user', *names], ('short', 'bob', 'long', 'pony', 'twin')):
+                reply = send(dict(set_hair, actor_id=aid, hair_style=style))
+                look = reply['state']['world']['actors'][aid]['appearance']
+                assert reply['ok'] and reply['look'] == look and look['hair_style'] == style
+                assert look['hair_color'] == '#ab12ef'
+            assert outfit == s.outfit_of('user') and len(s.hair) == 5
+            assert not s.apply_wardrobe_outfit(rid, 'user', 'preset_knight_daily')
+            assert RoomStore(root).hair == s.hair
+            for args in (dict(ids=[]), dict(preset_id='preset_knight_daily')):
+                look = send(dict(request, **args))['look']
+                assert (look['hair_style'], look['hair_color']) == ('short', '#ab12ef')
+            page._call_on_ui = lambda fn: fn()
+            mock = SimpleNamespace(main_profile=lambda: dict(base_url='http://localhost', model='mock'),
+                                   chat_fn=lambda *a, **kw: json.dumps(clothing_design.SAMPLE_TOP))
+            with patch.object(page, 'comm', mock):
+                job = send(dict(request, type='garment', op='preview', slots=['top_style'], prompt='测试'))
+                assert job['_garment_job']()['look']['hair_style'] == 'short'
+            reset = dict(set_hair, hair_style='', hair_color='')
+            with patch.object(RoomStore, 'save', side_effect=OSError):
+                assert not send(reset)['ok'] and 'user' in s.hair
+            assert send(dict(reset, hair_style='bob'))['look']['hair_color'] == ''
+            assert send(dict(reset, hair_color='#abcdef'))['look']['hair_style'] == ''
+            assert send(reset)['look']['hair_color'] == '' and 'user' not in s.hair
+            reply = send(dict(reset, actor_id='custom.txt'))
+            assert reply['look']['model'] == 'user' and not reply['state']['world']['actors']['custom.txt']['appearance']
+            assert len(s.hair) == 3 and RoomStore(root).hair == s.hair
+        finally:
+            page.destroy()
+
+
 def check_daily_appearance():
     from comm.comm_room import RoomStore
     from comm.room_appearance import appearance
@@ -3303,6 +3359,7 @@ def main():
     check_room_feedback()
     check_room_camera()
     check_daily_appearance()
+    check_room_hair()
     check_local_plans()
     check_room_calls()
     check_room_life()

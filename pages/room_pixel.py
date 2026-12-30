@@ -67,9 +67,9 @@ const RoomPixel = (() => {
     const silver=model==='charlotte', twin=model==='gemina';
     const layers=look.layers??(samples[model]||'').split(' ');
     const has=k=>layers.includes(k), coat=has('cardigan');
-    const shades=silver?['#625b85','#8984ac','#b1aed2','#dcdaef','#fafaff']:
-      twin?['#343068','#474995','#5b5bbb','#8185ef','#adaaff']:
-      ['#703436','#aa4932','#d76537','#ec8247','#ffa965'];
+    const shades=silver?['#75648e','#a296c0','#c6bee5','#ebe6fc','#fffaff','#ffffff']:
+      twin?['#443368','#5b4d9b','#786ace','#9593f6','#c0c3ff','#fff3fc']:
+      ['#723347','#ae4946','#d6644b','#ef8661','#ffb579','#ffe2bc'];
     const knit=!coat?(has('tee')||has('shirt')?['#bdab9c','#ede2d8','#fffaf1']:['#495264','#687890','#94acc1']):
       silver?['#77628c','#ae97bf','#dbc4e3']:twin?['#5968ab','#88ade9','#badcfa']:
       ['#b48365','#eaca9e','#fff1d7'];
@@ -87,7 +87,7 @@ const RoomPixel = (() => {
   }
   function frame(dir, action='idle', index=0, model='claudia',look={}) {
     const walk=action==='walk', i=index%(walk?8:4);
-    const key=JSON.stringify([model,dir,action,i,look.layers,look.visuals,look.expression]);
+    const key=JSON.stringify([model,dir,action,i,look.layers,look.visuals,look.expression,look.hair_style,look.hair_color]);
     if(cache.has(key)){hits++;return cache.get(key);}
     misses++;
     const canvas=document.createElement('canvas');
@@ -97,9 +97,9 @@ const RoomPixel = (() => {
     const {back,bob,limbs}=rig;
     const pen=pixelPen(ctx,48,16,wear);
     const facePen=pixelPen(ctx,48,16+bob,wear);
-    if(model!=='user'&&!back)longHair(rig,wear,facePen);
+    if(!back)hairFall(rig,wear,facePen);
     drawClothes(rig,wear,pen);
-    if(model!=='user'&&back)longHair(rig,wear,facePen);
+    if(back)hairFall(rig,wear,facePen);
     const flower=drawFeatures(model,dir,wear,facePen,!walk&&i===3);
     const point=([x,y])=>[48+x,16+y];
     const palms={},feet=[],joints={};
@@ -185,7 +185,7 @@ const RoomPixel = (() => {
     const pose=actor.pixelPose, model=actor.pixelModel, dark='#342638';
     const look=pose.appearance||{};
     const wear=style(model,look);
-    const {has,knit,shades,skirt,sock,shoe,twin,sleeve,watch,bag,glove,tie,bottom,parts}=wear;
+    const {has,knit,skirt,sock,shoe,sleeve,watch,bag,glove,tie,bottom,parts}=wear;
     const size=192,o=size/2,base=iso(...pose.anchor.slice(0,2),pose.anchor[2]*projection.pixelsPerMetre);
     const env=depth(boxes,base[0]-projection.ox-o,base[1]-projection.oy-o,size,size,1);
     const canvas=document.createElement('canvas');canvas.width=canvas.height=size;
@@ -252,12 +252,15 @@ const RoomPixel = (() => {
     // 平躺时头部向坐骨收拢，深度也须同步投影，否则枕面会切过脸部。
     if(lying)head[2]=hip[2]+(head[2]-hip[2])*.68;
     function hair(){
-      if(model==='user')return;
-      for(const s of [-1,1]){
-        const tip=[hip[0]+s*13,hip[1]+2,hip[2]];
-        tube([head[0]+s*9,head[1],head[2]],tip,6,shades[2]);
-        tube([head[0]+s*8,head[1],head[2]],tip,3,twin?'#c38be3':shades[3]);
-      }
+      // 坐卧复用站姿的发束与染色；随姿势沿肩背铺开，逐行按家具深度遮挡。
+      const side=Math.sign(dirs[headDir][0]-dirs[headDir][1]);
+      const box=(c,x,y)=>{
+        const t=Math.max(0,(y-14)/48),z=head[2]+(hip[2]-head[2])*t;
+        const dx=lying?-sign*t*17:(hip[0]-head[0])*t*.65;
+        const u=head[0]+Math.round(.9*x+dx),v=head[1]+Math.round((y-14)*(lying ? .58:.9));
+        if(env[v*size+u]<=z+7){ctx.fillStyle=c;ctx.fillRect(u,v,1,1);}
+      };
+      hairFall({flow:0,back:rear,side,profile:['e','w'].includes(headDir)},wear,{box});
     }
     if(!rear)hair();
     // 裤片按两段肢骨弯折，裙摆在双膝之间展开；采样点保持各自家具深度。
@@ -344,7 +347,7 @@ const RoomPixel = (() => {
       }
       ctx.clip();draw();ctx.restore();
     }
-    visiblePatch(head,52,54,-26,-24,12,()=>{
+    visiblePatch(head,58,70,-29,-29,12,()=>{
       const pen=pixelPen(ctx,head[0],head[1]-14,wear,.9);
       drawFeatures(model,headDir,wear,pen,lift==='blink');
     });
@@ -571,7 +574,8 @@ const RoomPixel = (() => {
     const warm=Math.min(30,(time==='dusk'?18:time==='dawn'?9:0)+boost);
     return 'brightness('+Math.min(118,value+boost)+'%) sepia('+warm+'%)';
   }
-  return {directions,canRender,frame,direction,play,travel,bend,withProps,gripPoint,reachArm,propAt,
+  const naturalColor=model=>(baseStyle(model,{}).shades||chestnut)[3];
+  return {naturalColor,naturalCut:model=>naturalHair[model],directions,canRender,frame,direction,play,travel,bend,withProps,gripPoint,reachArm,propAt,
     seatedGrip,supported,stillFrame,resting,lighting,stats:()=>({hits,misses,size:cache.size})};
 })();
 """

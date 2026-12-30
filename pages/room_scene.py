@@ -2110,7 +2110,7 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
       if(a.pixelDir&&mode!=='plan'){
         const pose=a.pixelPose,look=pose.appearance||{},props=pose.contacts?.props||[];
         // 交接只比较可见穿搭，站坐切换还要确认手持物未变。
-        const costume=[a.pixelModel,look.layers,look.visuals];
+        const costume=[a.pixelModel,look.layers,look.visuals,look.hair_style,look.hair_color];
         ag.poseState={x:a.anchor.x,y:a.anchor.y,z:pose.anchor[2],posture:pose.posture,dir:a.pixelDir,
           slot:pose.location?.furniture_id,model:a.pixelModel,look,props,boxes:depthBoxes,
           palms:{},grip:RoomPixel.seatedGrip(a,iso,ISO),

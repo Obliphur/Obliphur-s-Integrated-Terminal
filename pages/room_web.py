@@ -1006,6 +1006,26 @@ html[data-theme-name^="serene"] .scene-mark {
 .fit-view img { width: min(23%,110px); height:auto; image-rendering:pixelated; }
 .fit-view .fit-names { flex:1 1 112px; line-height:1.6; overflow-wrap:anywhere; }
 .closet-focus .closet-bar { margin-top:6px; }
+.closet-bar [hidden], .closet-grid[hidden] { display:none !important; }
+.hair-preview { gap:0; padding-block:8px; border-radius:10px;
+  background:linear-gradient(160deg,color-mix(in srgb,var(--accent) 5%,var(--bg-card)),color-mix(in srgb,var(--accent) 13%,var(--bg-card))); }
+.hair-preview img { width:min(33%,144px); }
+.hair-cuts { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:5px; margin:12px 0; }
+.modal:has(.hair-preview) .modal-ftr { display:none; }
+.hair-cuts .btn { display:flex; flex-direction:column; align-items:center; padding:4px 0 7px; gap:4px; height:auto; }
+.hair-cuts img { width:min(100%,78px); aspect-ratio:1.14; object-fit:cover; object-position:center top; image-rendering:pixelated; }
+@media(max-width:440px){ .hair-cuts .btn { font-size:12px; min-width:0; } }
+.hair-cuts [aria-pressed=true], .hair-colors [aria-pressed=true] { border-color:var(--accent); color:var(--accent);
+  background:color-mix(in srgb,var(--accent) 9%,var(--bg-card)); }
+.hair-colors,.hair-custom { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.hair-colors { padding:4px 0 12px; border-bottom:1px solid var(--border); }
+.hair-colors .btn:not([value=""]), .hair-pick { width:28px; min-width:28px; min-height:28px; height:28px; padding:0;
+  background:var(--dye); border-radius:50%; border:2px solid var(--bg-card); box-shadow:0 0 0 1px var(--border); cursor:pointer; }
+.hair-colors .btn[aria-pressed=true]:not([value=""]) { box-shadow:0 0 0 2px var(--accent); }
+.hair-custom { cursor:pointer; font-size:13px; }
+.hair-pick::-webkit-color-swatch-wrapper { padding:0; }
+.hair-pick::-webkit-color-swatch { border-radius:50%; border:0; }
+.hair-colors + .closet-bar { justify-content:space-between; margin-top:12px; }
 .closet-grid:empty::before { content:"暂无衣物"; color:var(--text-dim); }
 .modal:has(.closet-bar) .modal-ftr { flex-wrap:wrap; }
 html[data-theme-name^="serene"] :is(.card-box, .sel-summary, .toast) {

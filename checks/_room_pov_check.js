@@ -367,7 +367,27 @@ async function checkCloset(page) {
   await body.locator('.card-box button').first().click();
   await body.locator('.fit-view img[alt="正面"]').waitFor();
   assert.equal(await rev(),before+2);
-  console.log('ROOM CLOSET OK');
+  await click(foot,'返回换装');
+  await click(body,'发型与发色');
+  const side=body.locator('.hair-preview img[alt="侧面"]');
+  const normal=await side.getAttribute('src');
+  await click(body,'高马尾');
+  const pony=await side.getAttribute('src');
+  assert.notEqual(pony,normal);
+  await click(body,'栗棕');
+  const tinted=await side.getAttribute('src');
+  assert.notEqual(tinted,pony);
+  assert.equal(await rev(),before+2,'试发型不写档');
+  await click(body,'应用');
+  await page.waitForFunction(()=>STATE.world.actors.user.appearance.hair_style==='pony');
+  await grid.locator('button').first().click();
+  assert.equal(await body.locator('.fit-view img[alt="侧面"]').getAttribute('src'),tinted);
+  await click(body,'发型与发色');
+  await click(body,'恢复默认');
+  assert.equal(await side.getAttribute('src'),normal);
+  await click(body,'应用');
+  await page.waitForFunction(()=>!STATE.world.actors.user.appearance.hair_color);
+  console.log('ROOM CLOSET + HAIR OK');
 }
 
 async function checkFurniture(page) {
@@ -455,7 +475,23 @@ async function checkMixedLayers(page) {
       return Uint32Array.from({length:96*128},(_,i)=>p[4*i+3]?p[4*i]*65536+p[4*i+1]*256+p[4*i+2]:0);
     };
     for(const model of ['user','claudia','charlotte','gemina']){
+      // 左右侧身时，头、颈、躯干到腰部必须连续。允许发梢和摆臂之间保留自然负空间。
+      for(const d of ['e','w'])for(const k of [0,2,4,6]){
+        const looks=new Set();
+        for(const hair_style of ['short','bob','long','pony','twin']){
+          const f=RoomPixel.frame(d,'walk',k,model,{hair_style,hair_color:'#427fc1'});
+          const p=pixels(f);looks.add(f.url);
+          if(!p.includes(0x427fc1))throw Error(model+' 发色未投影');
+          for(let y=13;y<=68;y++)for(let x=45;x<=51;x++)if(!p[y*96+x])
+            throw Error(`${model} ${hair_style} ${d} ${k} 身体空洞 ${x},${y}`);
+        }
+        if(looks.size!==5)throw Error(model+' 发型缓存串用');
+      }
       const render=(visuals,d='s',i=0)=>RoomPixel.frame(d,'walk',i,model,{layers:[],visuals});
+      for(const d of ['s','w','e']){
+        const lining=pixels(render([{...shirt,closure:'open'},pants],d,2));
+        for(let y=52;y<=66;y++)for(let x=43;x<=53;x++)if(!lining[y*96+x])throw Error(model+' 单层开襟露底');
+      }
       const set=[shirt,vest,coat,pants], opened=render(set), closed=render([shirt,vest,{...coat,closure:'closed'},pants]);
       const a=pixels(opened),b=pixels(closed);
       if(!a.includes(0x399673)||!a.includes(0xf3bf08)||b.includes(0x399673)||b.includes(0xf3bf08))

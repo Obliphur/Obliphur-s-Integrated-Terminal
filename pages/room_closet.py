@@ -1,17 +1,18 @@
-"""衣柜的只读试穿与本地换装界面。试搭不获得、转移或修改物品。"""
+"""衣柜的只读试穿、角色发型设置与本地换装界面。试搭不获得、转移或修改物品。"""
 import json
 
 from clothing_design import DESIGN_BRIEFS
-from comm.room_appearance import appearance
+from comm.room_actions import run
+from comm.room_appearance import appearance, clean_hair
 from comm.room_layers import replace_slots
 
 
-def try_on(actor, outfit, items):
+def try_on(actor, outfit, items, hair=None):
     draft = {part: list(layers) for part, layers in outfit.items()}
     for item in items:
         draft.setdefault(item['part'], []).append(item)
         draft = replace_slots(draft, {item['id']})
-    return appearance(actor, draft)
+    return appearance(actor, draft, hair=hair, preview=True)
 
 
 def fitting(page, body):
@@ -19,10 +20,31 @@ def fitting(page, body):
     rid, actor = store.current_room_id(), body.get('actor_id')
     if rid != body.get('room_id') or actor not in store.occupants_in(rid):
         return dict(ok=False, toast='房间或角色已变化')
+    if body.get('op') == 'hair':
+        hair = clean_hair(body.get('hair_style'), body.get('hair_color'))
+        if hair is None:
+            return dict(ok=False, toast='发型或发色无效')
+
+        def plan(draft, user, room, intent, management):
+            if draft.hair.get(actor, {}) == hair:
+                return {}
+            if hair:
+                draft.hair[actor] = hair
+            else:
+                draft.hair.pop(actor, None)
+            return dict(actor_id=actor)
+
+        result = run(store, 'user', rid, {}, plan)
+        if not result['ok']:
+            return dict(ok=False, toast=result['message'])
+        state = page._build_web_state()
+        look = state['world']['actors'][actor]['appearance'] or try_on(actor, page._menu_outfit(actor), [])
+        return dict(ok=True, state=state, look=look)
+    hair = store.hair.get(actor)
     if 'preset_id' in body:
         for preset in store.wardrobe_outfits(rid, actor):
             if preset['id'] == body['preset_id']:
-                return dict(ok=True, look=appearance(actor, preset['outfit']))
+                return dict(ok=True, look=appearance(actor, preset['outfit'], hair=hair, preview=True))
         return dict(ok=False, toast='配装已变化')
     ids = body.get('ids')
     if not isinstance(ids, list) or len(ids) > 32 or not all(isinstance(k, str) for k in ids):
@@ -40,7 +62,7 @@ def fitting(page, body):
             if piece['id'] not in seen:
                 entries.append(piece)
                 seen.add(piece['id'])
-    return dict(ok=True, look=try_on(actor, page._menu_outfit(actor), entries))
+    return dict(ok=True, look=try_on(actor, page._menu_outfit(actor), entries, hair))
 
 
 CLOSET_JS = r"""
@@ -86,12 +108,12 @@ const Closet=(()=>{
   function show(view,look,items){
     view.replaceChildren();
     if(look){
-      for(const dir of ['s','se','n']){
-        const image=new Image();image.alt=({s:'正面',se:'侧前',n:'背面'})[dir];
+      for(const dir of ['s','e','n']){
+        const image=new Image();image.alt=({s:'正面',e:'侧面',n:'背面'})[dir];
         image.src=RoomPixel.frame(dir,'idle',0,look.model,look).url;view.append(image);
       }
     }else for(const item of items)view.append(tile(item));
-    view.append(el('div','fit-names',[...new Set(items.map(x=>x.name))].join('、')));
+    if(items.length)view.append(el('div','fit-names',[...new Set(items.map(x=>x.name))].join('、')));
   }
   function open(previousActor,previousPart='body'){
     const data=STATE.wardrobe, room_id=STATE.room.id;
@@ -104,14 +126,77 @@ const Closet=(()=>{
     for(const p of data.parts)part.add(new Option(p.label,p.id));
     part.value=previousPart;
     const bar=el('div','closet-bar'),grid=el('div','closet-grid'),focus=el('div','closet-focus');
-    const draft=new Map();let pending=false;
+    const draft=new Map();let pending=false,styling=false,previewId=0;
+    const hair=button('发型与发色',()=>{if(!pending){styling=!styling;render()}});
+    function salon(look){
+      const actor_id=actor.value,view=el('div','fit-view hair-preview'),choices=el('div','hair-cuts');
+      const colors=el('div','hair-colors'),custom=el('input','hair-pick'),actions=el('div','closet-bar');
+      const natural=RoomPixel.naturalCut(look.model);
+      let hair_style=look.hair_style||'',hair_color=look.hair_color||'';
+      const changed=()=>hair_style!==(look.hair_style||'')||hair_color!==(look.hair_color||'');
+      const restore=button('恢复默认',()=>{hair_style=hair_color='';refresh()});
+      const save=button('应用',async()=>{
+        if(pending||!current()||!changed())return;
+        pending=true;
+        for(const b of focus.querySelectorAll('button,input'))b.disabled=true;
+        hair.disabled=actor.disabled=true;
+        const result=await doAction({type:'wardrobe_fit',op:'hair',room_id,actor_id,hair_style,hair_color});
+        pending=false;hair.disabled=actor.disabled=false;
+        if(!view.isConnected)return;
+        if(result.ok){styling=false;render();return;}
+        for(const b of focus.querySelectorAll('button,input'))b.disabled=false;
+        refresh();
+      },true);
+      function refresh(){
+        show(view,{...look,hair_style,hair_color},[]);
+        for(const b of choices.children){
+          b.setAttribute('aria-pressed',String(b.value===(hair_style||natural)));
+          const f=RoomPixel.frame('e','idle',0,look.model,{...look,hair_style:b.value,hair_color});
+          b.querySelector('img').src=f.url;
+        }
+        for(const b of colors.querySelectorAll('button'))b.setAttribute('aria-pressed',String(b.value===hair_color));
+        custom.value=hair_color||RoomPixel.naturalColor(look.model);
+        restore.disabled=!hair_style&&!hair_color;save.disabled=!changed();
+      }
+      for(const [key,title] of Object.entries({short:'短碎发',bob:'齐肩发',long:'长卷发',pony:'高马尾',twin:'双马尾'})){
+        const b=button(title,()=>{hair_style=key===natural?'':key;refresh()});b.value=key;
+        if(key===natural)b.title='原发型';
+        const pic=new Image();pic.alt='';b.prepend(pic);choices.append(b);
+      }
+      for(const [name,value] of [['原发色',''],['墨黑','#303044'],['栗棕','#865045'],['焦糖','#c27b50'],['蜜金','#efbf78'],
+        ['银白','#dcdced'],['蔷薇','#c7798b'],['藤紫','#9883ce'],['雾蓝','#5375a1'],['松绿','#467367']]){
+        const b=button(value?'':name,()=>{hair_color=value;refresh()});b.value=value;b.title=name;b.setAttribute('aria-label',name);
+        if(value)b.style.setProperty('--dye',value);colors.append(b);
+      }
+      custom.type='color';custom.title='自定义发色';custom.setAttribute('aria-label',custom.title);
+      let redraw=0;
+      custom.oninput=()=>{
+        hair_color=custom.value;
+        if(!redraw)redraw=requestAnimationFrame(()=>{redraw=0;if(view.isConnected&&!pending)refresh()});
+      };
+      const picker=el('label','hair-custom','自定义');picker.prepend(custom);colors.append(picker);
+      actions.append(restore,save);focus.append(view,choices,colors,actions);refresh();
+    }
     const current=()=>room_id===STATE.room.id&&STATE.wardrobe.near;
     const back=()=>openWardrobeModal(actor.value,part.value);
     const slot=x=>x.pair||x.wear_spec?.slot||x.id;
-    function render(active=''){
+    async function render(active=''){
+      const id=++previewId;
       focus.replaceChildren();grid.replaceChildren();
       const a=STATE.wardrobe.actors.find(x=>x.id===actor.value);
       if(!a||!current()){closeModal();return;}
+      hair.textContent=styling?'返回衣物':'发型与发色';
+      part.hidden=search.hidden=grid.hidden=styling;
+      if(styling){
+        let look=STATE.world?.actors?.[a.id]?.appearance;
+        if(!look||draft.size){
+          const r=await doAction({type:'wardrobe_fit',room_id,actor_id:a.id,ids:[...draft.values()].map(x=>x.id)});
+          if(id!==previewId||!focus.isConnected)return;
+          if(!r.ok||!r.look){styling=false;return render();}
+          look=r.look;
+        }
+        salon(look);return;
+      }
       const worn=Object.values(a.outfit).flat(), on=new Set(worn.map(x=>x.id));
       const items=[...worn,...STATE.wardrobe.items];
       const query=search.value.trim().toLowerCase();
@@ -170,7 +255,7 @@ const Closet=(()=>{
     }
     actor.onchange=()=>{draft.clear();render()};part.onchange=()=>{search.value='';render()};
     search.oninput=()=>render();
-    if(data.actors.length>1)bar.append(actor);bar.append(part,search);
+    if(data.actors.length>1)bar.append(actor);bar.append(part,search,hair);
     openModal('衣柜',body=>{body.append(bar,focus,grid);render()},[
       {label:'配装',onClick:()=>openOutfitModal(actor.value)},
       {label:'包裹',onClick:openPackageModal},

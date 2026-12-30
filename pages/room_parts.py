@@ -14,27 +14,37 @@ PARTS_JS = r"""
     const stride=walk?[0,4,6,4,0,-4,-6,-4][i]:0;
     const swing=walk?[0,1,2,1,0,-1,-2,-1][i]:0;
     const bob=walk?[0,1,1,1,0,1,1,1][i]:i===2?1:0;
+    const flow=walk?[0,1,2,3,1,-1,-2,-2][i]:[0,1,0,0][i];
     const limbs={};
     for(const s of [-1,1]){
       const step=side*stride*s,z=side*s*(back?1:-1);
       const lift=walk?Math.max(0,s*[4,2,0,0,-4,-2,0,0][i]):0;
-      const x=(profile?2:5)*s+step,y=91+z-(walk?0:Math.abs(z))-lift+
+      const x=(profile?2:5)*s+Math.round(step*(profile?1.25:.48)),y=91+z-(walk?0:Math.abs(z))-lift+
         Math.round((back?-1:1)*s*stride/(straight?2:3));
       const palm=[(profile?4:side?13:15)*s-Math.round(step*(profile?1:.48)),
         build.palm+bob-side*s-Math.round(s*stride*(profile?0:.32))];
-      const shoulder=[(profile?5:build.shoulder)*s,33+bob];
+      const shoulder=[(profile?3:build.shoulder)*s,33+bob];
       limbs[s]={s,hand:(back?-s:s)>0?'left':'right',shoulder,palm,
         elbow:[Math.round((shoulder[0]+palm[0])/2)+s,Math.round((shoulder[1]+palm[1])/2)],
         hip:[(profile?3:5)*s,55+bob],knee:[Math.round((x+5*s)/2+side*lift*.6),Math.round((y+50+bob)/2)],
         ankle:[x,y-4],toe:[x+side,y]};
     }
-    return {build,profile,straight,side,back,swing,bob,limbs,far:side||1,
+    return {build,profile,straight,side,back,swing,flow,bob,limbs,far:side||1,
       head:[0,16+bob],spine:[0,37+bob],pelvis:[0,49+bob]};
   }
   const lerp=(a,b,t)=>a.map((v,i)=>v+(b[i]-v)*t);
   const along=(a,b,c,t)=>t<.5?lerp(a,b,2*t):lerp(b,c,2*t-1);
   const bounded=(n,lo,hi,fallback)=>Number.isFinite(n)&&n>=lo&&n<=hi?n:fallback;
   const shapeOf=item=>item?.design?.cut||item?.template;
+  const naturalHair={user:'short',claudia:'long',charlotte:'long',gemina:'twin'};
+  const chestnut=['#281e2c','#352939','#49394b','#614e5a','#92757a','#c7a195'];
+  // 保留选中的主色，暗部略偏冷，发丝反光略偏暖。极深、极浅的染色也保留层次。
+  function hairPalette(hex){
+    const mix=(target,t)=>'#'+target.map((v,i)=>Math.round(v*t+parseInt(hex.slice(1+2*i,3+2*i),16)*(1-t))
+      .toString(16).padStart(2,'0')).join('');
+    const cold=[13,5,27],warm=[255,244,229];
+    return [mix([7,3,15],.84),mix(cold,.63),mix(cold,.34),hex,mix(warm,.34),mix([255,253,250],.72)];
+  }
   // 从内向外保留每件上衣，不能用同槽位最后一件的颜色覆盖整个身体。
   function style(model,look={}){
     const base=baseStyle(model,look),native=base.has,flags=new Map(),parts=new Map(),upper=[];
@@ -78,6 +88,8 @@ PARTS_JS = r"""
       add(item,ramp(item.color),kind,(item.closure??(kind==='cardigan'?'open':'closed'))==='open');
     }
     if(!inserted)legacyLayers();
+    // 单件可开襟上衣也需要内衬。正侧面开口偏向身体外缘，不能直接露出场景。
+    if(layers[0].open)layers.unshift({item:null,palette:shirt,kind:'tee',open:false});
     // 多件同时敞开时逐层留出滚边；显式指定的裁片开口仍然优先。
     let opening=4;
     for(const layer of layers)if(layer.open){
@@ -91,7 +103,9 @@ PARTS_JS = r"""
     const length=bounded(bottom?.length,0,1,null),grid=bounded(bottom?.design?.length,7,11,null);
     const skirtLength=grid!=null?14+(grid-7)*6:length!=null?Math.round(15+25*length):builds[model].hem;
     const pantsLength=length??(grid!=null ? .5+(grid-7)/8 : shapeOf(bottom)==='shorts' ? .44 : 1);
-    return {...base,has,layers,parts,bottom,skirt,skirtLength,pantsLength,knit:top.palette,
+    const cut=look.hair_style||naturalHair[model],dyed=/^#[0-9a-f]{6}$/i.test(look.hair_color);
+    const shades=dyed?hairPalette(look.hair_color):base.shades||chestnut;
+    return {...base,cut,shades,dyed,has,layers,parts,bottom,skirt,skirtLength,pantsLength,knit:top.palette,
       sleeve:cuff?ramp(cuff.color):arm.palette,sleevePart,sleeveLength,
       shoe:color('shoe_style')||base.shoe,sock:color('socks')||base.sock,
       bag:color('bag')||base.bag,watch:color('wristwear')||base.watch,glove:color('gloves'),
@@ -128,7 +142,7 @@ PARTS_JS = r"""
       kind==='long_coat'?38:coat?27:vest?19:outer?23:21;
     const waist=bounded(d?.waist,8,12,build.waist+(outer?1:0))-(profile?2:0);
     const hem=bounded(d?.hem,9,13,build.waist+(outer?3:1))-(profile?2:0);
-    const mid=side*(profile?6:3),trim=item?.trim_color||palette[2];
+    const mid=side*(profile?7:3),trim=item?.trim_color||palette[2];
     function extent(t){
       return Math.round(t<.6?waist+(1-t/.6)*(outer?2:1):waist+(t-.6)*2.5*(hem-waist));
     }
@@ -144,15 +158,19 @@ PARTS_JS = r"""
       if(!back&&outer&&row>17&&row<20&&a>=5&&a<=8)return palette[0];
       if(!back&&kind!=='tee'&&row>4&&row%5===2&&
         (item?.pattern==='double_breasted'?a===Math.max(gap+1,3):x===mid+(gap?gap+1:1)))return palette[0];
-      const shade=x>w-3||row<3?0:x===2-w?2:1;
+      if(row===length-3&&outer&&Math.abs(x)%2===1)return palette[0];
+      if(!back&&outer&&gap&&row>8&&row%6===3&&x===mid+gap+2)return '#efbf83';
+      const crease=row===length-5+Math.floor(Math.abs(x)/3)&&a>4;
+      const shade=x>w-3||row<3||crease?0:x===2-w||row===4&&a>3?2:1;
       return fabric(item,back,(x+w)/(2*w),t,palette[shade],trim);
     }
     return {length,extent,sample};
   }
   function drawClothes(rig,wear,pen){
-    const {build,profile,side,back,swing,bob,limbs,far}=rig;
+    const {build,profile,side,back,swing,flow,bob,limbs,far}=rig;
     const {has,layers,skirt,skirtLength,bottom,pantsLength,sock,shoe,bag,watch,sleeve,glove,tie,parts}=wear;
     const {box,line,oval,ink,skin,white,gold,black}=pen;
+    const leather=ramp(shoe),stock=ramp(sock),sole=has('sneakers')||has('shoes');
     const mid=side*(profile?6:3),shoePart=parts.get('shoe_style'),boot=shapeOf(shoePart)==='boots';
     function leg({s,hip,knee,ankle,toe:[x,y]}){
       const cut=has('skirt')?0:Math.max(.25,pantsLength),hem=bounded(bottom?.design?.hem,6,11,8);
@@ -160,35 +178,46 @@ PARTS_JS = r"""
       for(let j=0;j<=rows+2;j++){
         const t=j/rows,cx=Math.round(along(hip,knee,ankle,Math.min(t,1))[0]),py=hip[1]+j;
         const pants=t<=cut,stocking=has('tights')||has('socks')&&t>1-(parts.get('socks')?.length??.28);
-        const w=pants?Math.round(5+(hem/2-5)*t):3;
+        const w=pants?Math.round(5+(hem/2-5)*t):t<.42||t>.5&&t<.74||boot?4:3;
         box(ink,cx-w,py,w*2+1);
         for(let col=1-w;col<w;col++){
           const u=((col+w)/(2*w)+(s>0?1:0))/2;
-          let c=stocking?sock:skin;
+          let c=stocking?stock[col===1-w||t<.49?0:col===-1&&t<.78?2:1]:
+            col===1-w||t<.42?'#e6a188':skin;
           if(pants)c=t>=cut-1/rows?bottom?.trim_color||skirt[0]:fabric(bottom,back,u,t/cut,
             skirt[col===1-w?2:col===w-1?0:1],skirt[2]);
-          if(boot&&t>1-(shoePart.length??.35))c=shoe;
+          if(boot&&t>1-(shoePart.length??.35))c=leather[col===-2?2:col>=w-2?0:1];
           box(c,cx+col,py);
         }
         if(boot&&j===Math.floor(rows*(1-(shoePart.length??.35)))+1)box(shoePart.trim_color||ink,cx-w,py,2*w+1);
       }
-      oval(ink,x,y,5,3);oval(has('shoes')||has('sneakers')?shoe:sock,x,y,4,2);
+
+      if(profile){
+        oval(ink,x+side*2,y,7,3);oval(sole?shoe:sock,x+side*2,y,6,2);
+        box(ink,x+(side>0?-4:-8),y+2,13);box(leather[2],x+side*6,y-1,2);
+      }else{oval(ink,x,y,5,3);oval(sole?shoe:sock,x,y,4,2);}
+      box(sole?leather[0]:stock[0],x-4,y+1,9);box(ink,x-4,y+2,9);
       if(has('sneakers')){box(shoePart?.trim_color||white,x-4,y+1,9,2);box(white,x-2,y-2,5);}
-      if(has('shoes')){box(shoePart?.trim_color||'#b87a50',x-3,y-2,6);box(white,x-2,y-2,2);}
+      if(has('shoes')){
+        box(leather[2],x-3,y-1,3);box('#efc494',x-2,y-1);
+        box(shoePart?.trim_color||leather[0],x-3,y-3,7);box(gold,x+s*3,y-3);
+      }
     }
     function arm({shoulder,elbow,palm:[x,y],hand}){
       const n=y-shoulder[1]-3,cut=wear.sleeveLength;
       for(let j=0;j<=n;j++){
         const t=j/n,px=Math.round(along(shoulder,elbow,[x,y],t)[0]),py=shoulder[1]+j;
-        const w=t<=cut?4:3;
+        const w=t>cut?3:t<.12||t>.87?4:5;
         box(ink,px-w,py,w*2+1);
         for(let a=1-w;a<w;a++){
           const c=t>cut?skin:j===Math.floor(n*cut)?wear.sleevePart?.trim_color||sleeve[0]:
-            fabric(wear.sleevePart,back,(a+w)/(2*w),t/(cut||1),sleeve[a===-2?2:a>1?0:1],sleeve[2]);
+            fabric(wear.sleevePart,back,(a+w)/(2*w),t/(cut||1),sleeve[a===2-w&&j%9!==6?2:a>1||j===n-2||j%10===8&&a<-1?0:1],sleeve[2]);
           box(c,px+a,py);
         }
       }
       oval(ink,x,y,3,4);oval(glove||skin,x,y,2,3);
+      if(!glove){box('#e6a28e',x+1,y,1,3);box(white,x-1,y-1);}
+      if(cut===1){box(ink,x-4,y-5,9,3);box(wear.sleevePart?.trim_color||sleeve[2],x-3,y-5,7,2);box(sleeve[0],x+1,y-5,2,2);}
       if(hand==='left'){
         if(has('watch')){box(black,x-4,y-5,9,3);box(watch,x-2,y-6,5,5);box(white,x-1,y-5,2);}
         if(has('bracelet')){box(watch,x-3,y-5,7,2);box(white,x,y-5,2);}
@@ -201,36 +230,51 @@ PARTS_JS = r"""
       }
       const hem=bounded(bottom?.design?.hem,6,11,9);
       for(let k=0;k<skirtLength;k++){
-        const t=k/skirtLength,w=10+Math.floor((hem-1)*t),y=47+k+bob;
+        const t=k/skirtLength,w=10+Math.round((hem+1)*(profile ? .75 : 1)*t),y=47+k+bob;
         for(let a=-w;a<=w;a++){
-          const u=Math.round(12*a/w),v=k-Math.round(2*(a/w)**2),band=(u+18)%6,row=v%7;
-          let c=skirt[band===0?0:band===2?2:1];
+          const u=Math.round(15*a/w),fold=(u+32)%6;
+          const curve=Math.round(t*(3*(a/w)**2+(fold<2 ? .8 : 0)+swing*a/w*.52));
+          const row=(k+curve)%8;
+          let c=skirt[fold<2||t<.25?0:fold===2?2:1];
           if(!wear.silver&&!wear.twin&&!bottom){
-            c=band<2?'#875038':band===2?'#b77a4f':'#cc9058';
-            if(row===1||row===2)c=band<2?'#5a3332':'#99613e';
-            if(row===4||band===4)c=band<2?'#b77b52':'#ecbc80';
+            c=fold<2?'#714148':fold===2?'#de9b74':'#ae6756';
+            if(row===1||row===2)c=fold<2?'#563645':'#8b4c4a';
+            if(row===5||fold===4)c=fold<2?'#ae6959':'#efb384';
           }
           c=fabric(bottom,back,(a+w)/(2*w),t,c,skirt[2]);
-          if(k===skirtLength-2&&bottom?.trim_color)c=bottom.trim_color;
+          if(k===skirtLength-3)c=bottom?.trim_color||skirt[2];
+          if(k===skirtLength-2)c=skirt[0];
           if(Math.abs(a)===w||k===skirtLength-1)c=ink;
-          box(c,a+Math.round(swing*t),y+v-k);
+          // 曲面落在同一列的相邻行上，避免走动时褶裥间出现透明针孔。
+          box(c,a+Math.round(flow*t*t),y-curve,1,k===skirtLength-1?1:2);
         }
       }
     }
     function collar(){
       if(back)return;
-      const neck=parts.get('neckwear'),c=tie||'#584155';
+      const neck=parts.get('neckwear'),c=tie||(wear.silver?'#5e4974':wear.twin?'#424480':'#662f3c');
+      if(layers[0].kind==='shirt')for(const s of [-1,1]){
+        line('#ba8585',mid+s*6,33+bob,mid+s*3,38+bob,2);
+        line('#fff7ed',mid+s*5-1,32+bob,mid+s*3-1,36+bob,3);
+      }
       if(has('tie')){
         line(c,mid-1,34+bob,mid-1,47+bob,3);box(ink,mid-2,34+bob,5,3);box(c,mid-1,34+bob,3,2);
       }else if(has('bow')){
-        for(const s of [-1,1]){line(c,mid-1,36+bob,mid+s*3-1,42+bob,2);oval(c,mid+s*3,36+bob,2,2);}
-        box(gold,mid-1,35+bob,2,2);
+        const ribbon=ramp(c);
+        for(const s of [-1,1]){
+          line(ribbon[0],mid-1,36+bob,mid+s*3-1,43+bob,2);
+          oval(ribbon[0],mid+s*3,36+bob,3,3);oval(c,mid+s*3,36+bob,2,2);
+          box(ribbon[2],mid+s*3-1,34+bob,2);
+        }
+        oval(ink,mid,36+bob,2,2);oval(gold,mid,36+bob,1,1);box(white,mid,35+bob);
       }
       if(neck?.design)for(let y=0;y<9;y++)for(let x=-5;x<=5;x++){
         const dye=fabric(neck,false,(x+5)/11,y/9,null,gold);if(dye)box(dye,mid+x,34+y+bob);
       }
     }
     leg(limbs[far]);leg(limbs[-far]);lower();arm(limbs[far]);
+    oval(ink,0,36+bob,profile?8:11,5);oval(layers.at(-1).palette[0],0,36+bob,profile?7:10,4);
+    box(ink,-6,27+bob,13,8);box('#dc8e79',-3,28+bob,7,6);box(skin,-2,31+bob,5,3);
     let dressed=false;
     for(const layer of layers){
       if(!dressed&&(layer.item?.slot==='outer_style'||['coat','long_coat','cardigan','vest'].includes(layer.kind))){
@@ -247,9 +291,11 @@ PARTS_JS = r"""
     if(!dressed)collar();
     if(!back&&has('clip')){box('#cedde8',mid+5,38+bob,2,7);box(white,mid+3,40+bob,6,2);}
     if(has('bag')){
-      const b=back?-1:1,trim=parts.get('bag')?.trim_color||'#835839';
+      const b=profile?-side:back?-1:1,trim=parts.get('bag')?.trim_color||'#835839';
       line(ink,-b*9-1,33+bob,b*12-1,55+bob,4);line(bag,-b*9,33+bob,b*12,55+bob,2);
-      box(ink,b*13-8,54+bob,17,14);box(bag,b*13-7,55+bob,15,12);
+      box(ink,b*13-8,55+bob,17,11);box(ink,b*13-7,54+bob,15,13);box(ink,b*13-6,67+bob,13);
+      box(bag,b*13-7,55+bob,15,12);box(trim,b*13-6,62+bob,13,4);
+      box(ramp(bag)[2],b*13-6,56+bob,12);
       box(trim,b*13-7,60+bob,15,2);box(gold,b*13-1,59+bob,3,4);
     }
     arm(limbs[-far]);
@@ -273,91 +319,226 @@ PARTS_JS = r"""
     }
     return {box,oval,line,ink,gold:'#ffda91',skin:'#ffdec2',black:'#302434',white:'#fffafa'};
   }
-  function longHair({swing,back},{shades,twin},{oval,box,ink}){
-    const [dark,shadow,red,hair,glow]=shades;
-    function curl(s,x,y,n,shift,lit) {
-      for(let k=0;k<n;k++){
-        const t=k/n, tip=Math.max(0,(t-.76)*4);
-        const u=x+s*(Math.round(shift*t+2*Math.sin(9*t)*t+3*Math.sin(t*3))-Math.round(3*tip*tip));
-        const w=Math.max(1,Math.round(5-4*tip));
-        box(ink,u-w,y+k,2*w+1);
-        box(dark,u-w+1,y+k,2*w-1);
-        if(w>1)box(twin&&k>22?(k>34?'#af58af':'#8363c1'):lit?red:shadow,u-w+1,y+k,2*w-2);
-        if(w>2)box(twin&&k>22?(k>34?'#ee9edd':'#bd93ee'):lit?hair:red,u-w+2,y+k,w);
-        if(w>3 && (k%19)<6)box(lit?glow:hair,u-w+2,y+k,2);
+  // 发束的左右轮廓用少量关键行描述。弧面高光在同一个光带上断开，避免平行的梳齿线。
+  function lock(pen,tones,rows,flip=1,shine=4){
+    const [,shade,mid,base,light,glint]=tones,{box}=pen;
+    for(let j=1;j<rows.length;j++){
+      const [a,l,r]=rows[j-1],[b,u,v]=rows[j];
+      for(let y=a;y<b;y++){
+        const t=(y-a)/(b-a),x=Math.round(l+t*(u-l)),w=Math.max(1,Math.round(r+t*(v-r))-x+1);
+        const stroke=(c,dx,n=1)=>box(c,flip>0?x+dx:1-x-dx-n,y,n);
+        stroke(shade,0,w);
+        if(w<3)continue;
+        stroke(mid,1,w-2);
+        if(w<5)continue;
+        const tip=rows.at(-1)[0]-y,k=Math.abs(x+w/2),d=y-shine-Math.floor(k*k/95);
+        const bright=Math.max(1,w-3-(tip<5?1:0));
+        stroke(base,1,bright);
+        if(d===0||d===1)stroke(light,2,Math.max(1,bright-2));
+        if(d===0&&w>=7)stroke(glint,2,2);
+        if(d===-2||d===2&&w>=7)stroke(light,2);
+        if(tip<7&&w>5)stroke(light,1);
       }
     }
-    oval(ink,0,32,17,27); oval(dark,0,32,16,26);
-    for(const s of [-1,1]){
-      curl(s,13*s,16,46+s,swing*s+7,true);
-      curl(s,9*s,16,49-s,swing*s+4,true);
+  }
+  // 发束沿同一片连续底色分区着色。轮廓逐行相接，明暗边界随弧度波动，避免发间漏出背景。
+  function hairFall({flow,back,side,profile},{shades,cut,silver,twin,dyed},{box}){
+    if(cut==='short')return;
+    const [edge,shade,mid,base,light,glint]=shades;
+    const tails=cut==='twin',bob=cut==='bob',pony=cut==='pony';
+    const sections=tails&&!profile?[-1,1]:[0];
+    const n=pony?59:tails?55:bob?29:silver?55:51,root=pony?0:tails?6:10;
+    const grad=twin&&!dyed&&tails;
+    for(const s of sections){
+      const offset=pony?-side*(profile?17:11):tails?(profile?-side*16:s*17-side*4):0;
+      for(let j=0;j<n;j++){
+        const t=j/(n-1),y=j+root,arc=Math.sin(Math.PI*t),tip=Math.max(0,(t-.77)/.23);
+        const drift=side*(profile?(tails?8:12):5),sway=flow*t*t;
+        const cx=Math.round(offset+(tails?s*6*arc:0)-drift*t+sway+
+          (pony||tails?(s||-side||1)*(3*Math.sin(7*t)+2*Math.sin(10*t)):0));
+        const wave=Math.sin(t*9-.9)*1.6;
+        const size=pony?8+3*arc:tails?7+3*arc:bob?18+2*arc:18+6*arc+2*t-wave;
+        const w=Math.round(size*(profile&&!pony&&!tails ? .86:1)*(1-(bob ? .29:.73)*tip**2));
+        const pitch=bob?7:tails||pony?5:8;
+        const underside=!back&&!pony&&!tails,fade=grad&&t>.69;
+        const body=fade?'#bb81d9':grad&&t>.44?'#9982df':base;
+        const half=fade?'#905cb9':grad&&t>.44?'#715cb7':mid;
+        const shine=fade?'#e6b2fb':light;
+        for(let x=-w;x<=w;x++){
+          const u=x/w, bend=Math.sin(t*7+u*2)*(silver?2.4:1.6);
+          const strand=(x+pitch*6-u*arc*3+bend+tip*1.6)%pitch;
+          const end=(bob?2:4)*(.5+.5*Math.cos((x+bend)*6.28/pitch));
+          if(j>n-1-end)continue;
+          const rim=Math.abs(x)===w||j+1>n-1-end;
+          const d=Math.abs(y-(bob?26:34)-Math.round(u*4+bend*2));
+          let c=underside&&Math.abs(u)<.67?shade:u>.74||strand<1.4||t>.88?half:body;
+          if(strand<.85&&(t>.54||u>.64||underside))c=shade;
+          if(strand>2&&strand<4.5&&t>.24&&t<.83&&Math.abs(u)>.44)c=body;
+          if(u<-.76&&u>-.94||strand>pitch-1.3&&t>.6)c=body;
+          if((d<2&&strand>2&&strand<pitch-1||d<5&&strand>2&&strand<3||u<-.86&&t>.38&&t<.65)&&c===body)
+            c=d===0&&strand<3?glint:shine;
+          box(rim?edge:c,cx+x,y);
+        }
+      }
     }
-    if(back)for(let s=-1;s<=1;s++)curl(s||1,s*6,15,45-Math.abs(s)*3,swing*(s||1)-1,true);
+  }
+  const irises={
+    claudia:['#622c41','#a34737','#e67b37','#ffd57b'],
+    charlotte:['#42325f','#735396','#b190e1','#edd6ff'],
+    gemina:['#732865','#b63a85','#fb75b0','#ffcba3'],
+    amber:['#743446','#bb553d','#ff9d48','#fff7a9'],
+    user:['#342839','#624450','#986877','#edb38d']
+  };
+  function eyesAndCheeks(model,pen,wear,face,side,profile,blink){
+    const {box,line,ink,white}=pen,{has,expression,rim}=wear;
+    const short=model==='user',sleep=expression==='sleep',smile=expression==='smile';
+    const focus=expression==='focus',frown=expression==='frown';
+    const lash=short?'#302538':wear.silver?'#473151':'#472134';
+    for(const s of profile?[-side]:[-1,1]){
+      const far=s===side,x=profile?side*12:face+s*(far?6:7),w=far||profile?3:4;
+      const top=(short?17:16)+(focus?2:0);
+      const [deep,iris,tint,spark]=irises[wear.twin&&s>0?'amber':model];
+      box('#ffccbf',x-3,25,7,2);box('#f4a49f',x-2,26,4);box('#ffebe1',x-2,25,2);
+      line(frown?lash:'#bc7072',x-s*3,top-(frown?1:3),x+s*2,top-(frown?4:3));
+      if(sleep||blink){
+        box(lash,x-w+1,21,2*w-1);box(lash,x+s*w,20);box(lash,x+s*(w+1),19);
+      }else{
+        const h=24-top;
+        box('#e6b2b4',x-w+1,top,2*w,h);box(white,x-w+1,top+2,2*w,h-2);
+        box(lash,x-w+1,top,2*w-1,2);box(lash,x+s*w,top,1,3);
+        box(lash,x-w+2,top-1,2*w-3);
+        if(!far&&!profile)box(lash,x+s*(w+1),top-1);
+        const u=x+(profile?0:side),q=w-1;
+        box(deep,u-q,top+1,2*q+1,h-1);box(deep,u-q+1,24,2*q-1);
+        box(iris,u-q+1,top+3,2*q-1,h-3);box(tint,u-q+1,22,2*q-1,2);
+        box(lash,u-1,top+1,2,h-3);box(spark,u-1,23,2);
+        box(white,u-q+1,top+1,2,2);box(white,u+q-1,22);
+        box(lash,x+s*(w-1),top-1,1,3);box('#f7ae9f',x-s*w,top,1,2);
+        box('#ffe6d2',x-s*(w-1),23);box('#ffe6d2',x+s*w,23);
+      }
+      if(has('glasses')){
+        const c=rim||'#71536a',r=w+1;
+        box(c,x-r+1,15,2*r-1);box(c,x-r+2,25,2*r-3);
+        for(const e of [-1,1]){box(c,x+e*r,16,1,8);box(c,x+e*(r-1),24);}
+        box(white,x-r+1,17,1,2);if(!profile)box(c,face-2,19,5);
+      }
+    }
+    if(!profile)box('#efa797',face+side,25,2);
+    const mouth=face+side*(profile?6:1),lip='#b26168';
+    if(smile){box(lip,mouth-2,27,5,2);box('#f39187',mouth-1,28,3,2);box(white,mouth-1,27,3);}
+    else {box(lip,mouth-1,28,profile?2:3);if(frown)for(const s of [-1,1])box(lip,mouth+s*2,29);}
   }
   function drawFeatures(model,dir,wear,pen,blink){
-    const {has,silver,twin,expression,rim,pinColor,parts}=wear;
-    const {oval,line,box,ink,gold,white,black,skin}=pen;
-    const short=model==='user',back=dir.startsWith('n'),profile=dir==='e'||dir==='w';
+    const {has,silver,twin,rim,pinColor,parts}=wear;
+    const {oval,line,box,ink,gold,white,black}=pen;
+    const short=wear.cut==='short',bob=wear.cut==='bob',tied=wear.cut==='pony'||wear.cut==='twin';
+    const back=dir.startsWith('n'),profile=dir==='e'||dir==='w';
     const side=dir==='n'||dir==='s'?0:dir.endsWith('e')?1:-1;
     const face=side*(profile?8:4),eyes=profile?[-side]:[-1,1];
-    const [dark,shadow,red,hair,glow]=wear.shades||['#282535','#353143','#463f55','#585165','#817486'];
-    const r=short?15:16;
-    oval(ink,0,14,r+1,18);oval(dark,0,14,r,17);
-    oval(red,0,12,r,15);oval(hair,-2,9,r-3,11);
-    if(!back){
-      const rw=profile?8:11;
-      oval(dark,face,20,rw+1,12);oval('#ed9979',face,20,rw,11);oval(skin,face,21,rw,10);
-      for(const s of eyes){
-        const x=profile?side*11:face+s*5,w=s===side?4:5;
-        box('#f4a893',x-2,26,4);
-        const closed=expression==='sleep'||blink,top=closed?23:expression==='focus'?21:19;
-        box(ink,x-2,top,w+1,closed?1:2);
-        if(expression==='frown')line(ink,x-3*s,18,x+2*s,16);
-        if(!closed){
-          const pink=twin&&s===-1;
-          box(ink,x-2,top+1,w,25-top);
-          box(pink?'#9a347c':silver?'#685393':short?'#524860':'#9f4820',x-1,top+2,w-2,24-top);
-          box(pink?'#ed6dc0':silver?'#b099d9':short?'#9383a3':'#f29b3e',x-1,24,w-2,2);
-          box(white,x-1,top+1);box(ink,x,top+2,1,2);
-        }
-        if(has('glasses')){
-          const c=rim||'#766579';
-          box(c,x-4,19,9);box(c,x-4,26,9);
-          for(const edge of [-4,4])box(c,x+edge,19,1,7);
-          box(white,x-3,20,2);if(!profile)box(c,face-1,21,3);
+    const tones=wear.shades;
+    const [dark,shadow,red,hair,glow,glint]=tones,r=short?18:19;
+    oval(dark,0,11,r,20);oval(red,0,11,r-1,19);oval(hair,-1,8,r-3,16);
+    if(back||profile){
+      oval(dark,-side*3,22,13,10);oval(shadow,-side*3,22,12,9);
+    }
+    // 头顶保留整块亮面，亮带从发旋两侧沿弧线向耳后收束。
+    for(let x=2-r;x<r-1;x++){
+      const y=3+Math.floor(x*x/62);
+      if((x+20)%7<5)box(glow,x,y,1,2);
+      if((x+20)%9<2)box(glint,x,y);
+    }
+    if(back){
+      for(const s of [-1,1]){
+        const bend=side*s*3;
+        lock(pen,tones,[[-6,3,5],[2,2,15],[14,5,18],[22,9+bend,16+bend],[short||tied?30:37,11+bend,11+bend]],s);
+        lock(pen,tones,[[-8,0,4],[2,-2,9],[12,-1,11],[23,-2+bend,9+bend],[short||tied?33:bob?37:43,3+bend,3+bend]],s);
+      }
+    }else{
+      // 额头、鼻尖、唇下和下颌分别收放，不把侧脸拉成平板。
+      for(let y=8;y<=32;y++){
+        const v=Math.max(0,(y-22)/10),rx=profile?10:short?14:15;
+        const w=Math.round(rx-(rx-3)*v*v);
+        const x=face+Math.round(side*(profile?2:1)*v);
+        const nose=profile&&y>=21&&y<=23?1:0;
+        const left=x-w-(side<0?nose:0),span=2*w+1+nose;
+        box(y===32?ink:'#965466',left,y,span);
+        if(y<32){
+          box('#ed9f8f',left+1,y,span-2);
+          box(y<15?'#ffcbaf':'#ffe6d2',left+2,y,span-4);
+          if(y>15&&y<27)box('#ffeedf',x-2,y,4);
         }
       }
-      const mouth=face+side*(profile?5:1);
-      box('#ae5751',mouth-1,28,3);
-      if(expression==='smile')for(const s of [-1,1])box('#ae5751',mouth+s*2,27);
-    }
-    // 从发旋沿侧脸收束。侧向时远侧鬓发藏在脸后面，短发在耳后结束。
-    for(let a=-3;a<=3;a++){
-      const edge=Math.abs(a)===3,s=Math.sign(a)||1;
-      if(profile&&s===side&&Math.abs(a)>=2)continue;
-      const root=a*3-side*2,tip=back?a*4+side*2:edge?s*(profile?6:13)+side*2:face+a*5;
-      const fringe=short?[18,17,21]:silver?[16,18,20]:twin?[18,15,21]:[19,15,18];
-      const n=back?(short?34-Math.abs(a):38+[6,1,4,0][Math.abs(a)]):
-        edge?(short?26:37):fringe[Math.abs(a)]+(a<0?1:0);
-      for(let k=0;k<n;k++){
-        const t=k/n,x=Math.round(root+(tip-root)*t+s*Math.sin(t*3.5)*(edge?4:2)+(short?2:1)*Math.sin(k*.34+a));
-        const w=Math.min(4,Math.ceil((n-k)*.45)),y=k-2+Math.abs(a);
-        box(shadow,x-w,y,2*w+1);box(a===2?red:hair,x-w+1,y,2*w-1);
-        if(w>2){box(red,x+w-1,y);if(k===8||k===9&&a%2===0)box(glow,x-w+2,y,w);}
+      eyesAndCheeks(model,pen,wear,face,side,profile,blink);
+      // 前发通过额角左右宽度区分斜侧与正面，发梢避开瞳孔与嘴角。
+      for(const s of [-1,1]){
+        const far=s===side,shift=side*s*(profile?7:4),a=13+shift;
+        if(profile&&far)continue;
+        if(profile){
+          lock(pen,tones,[[-6,0,5],[3,1,15],[16,-3,16],[23,-2,14],[29,-1,6]],s);
+          oval(shadow,side*4,21,3,4);oval('#ffcfb7',side*4,21,2,3);box('#e99585',side*4,21);
+        }
+        lock(pen,tones,[[-5,6,10],[3,8,17],[13,a-1,19],[22,a,18],[short?28:35,a+2,a+2]],s);
+        if(!short&&!tied&&!profile)lock(pen,tones,[[4,14,16],[18,a+2,19],[28,a,18],[34,a+1,18],
+          [bob?38:43,bob?12:15,bob?12:15]],s,26);
+      }
+      const flip=side||1,shift=Math.abs(face),part=short?-6:bob?0:silver?1:twin?3:-3;
+      const fringe=(rows)=>lock(pen,tones,rows.map(([y,l,r])=>{
+        const k=Math.round(Math.min(1,Math.max(0,(y+5)/18))*shift);
+        return [y,Math.min(l+k,19),Math.min(r+k,19)];
+      }),flip);
+      fringe([[-6,part,part+4],[2,part+2,14],[10,9,18],[short?19:16,14,14]]);
+      fringe([[-7,part-3,part],[1,-14,part],[11,-15,-9],[short?21:18,-13,-13]]);
+      if(short){
+        fringe([[-8,-7,-3],[0,-4,8],[9,2,13],[16,11,11]]);
+        fringe([[-6,-8,-5],[1,-11,1],[10,-10,-4],[17,-10,-10]]);
+        fringe([[-6,-6,-3],[3,-6,5],[12,-1,5],[19,1,1]]);
+      }else if(bob){
+        fringe([[-7,0,5],[1,0,12],[10,5,14],[14,8,12],[16,12,12]]);
+        fringe([[-7,-6,0],[3,-12,1],[12,-12,-4],[15,-11,-8]]);
+        fringe([[-8,-3,1],[3,-6,6],[13,-5,5],[15,-3,4],[17,1,1]]);
+      }else if(silver){
+        fringe([[-8,0,5],[2,2,11],[10,6,13],[15,13,13]]);
+        fringe([[-7,-4,0],[1,-11,1],[10,-13,-5],[16,-14,-14]]);
+        fringe([[-8,-1,2],[3,-5,5],[12,-3,3],[20,-1,-1]]);
+      }else if(twin){
+        fringe([[-7,0,5],[2,-7,6],[11,-11,-3],[14,-13,-13]]);
+        fringe([[-7,1,4],[4,1,10],[14,11,11]]);
+        fringe([[-6,0,3],[4,-5,3],[13,-2,3],[17,2,2]]);
+      }else{
+        fringe([[-7,-4,0],[2,-3,10],[10,5,13],[15,12,12]]);
+        fringe([[-6,-6,-3],[4,-12,-3],[11,-12,-8],[16,-13,-13]]);
+        fringe([[-8,-4,-1],[1,-7,4],[9,-4,6],[15,-2,2],[19,1,1]]);
       }
     }
-    if(silver||twin){line(shadow,-2,1,-3,-5,3);line(hair,-2,-4,3,-6,3);box(glow,3,-6,3,3);}
-    if(twin)for(const s of [-1,1]){
-      const x=s*17,y=10+s*side;
-      oval(ink,x,y,7,8);oval(shadow,x,y,6,7);oval(hair,x,y-1,5,5);
-      oval(red,x,y,3,3);box(glow,x-3,y-5,4,2);box(hair,x,y,2,2);
+    // 细碎的弧形反光放在最外层，保留根部暗面。
+    for(const x of [-14,-12,-9,-8,4,5,10,13]){
+      const y=2+Math.floor(x*x/55);
+      box(glow,x,y,2);if(x===-12||x===5)box(glint,x,y-1);
     }
-    if(short&&pinColor&&has('hairpin')&&(!profile||side<0)){
+    if(silver||twin||short){
+      line(shadow,-2,-7,-5,-11);box(shadow,-8,-11,4);line(hair,-2,-8,3,-12);box(glow,4,-12,3);
+    }
+    if(wear.cut==='pony'&&(back||side)){
+      const x=-side*(profile?17:11),y=back?8:2;
+      oval(ink,x,y,6,4);oval(red,x,y-2,6,5);oval(hair,x-1,y-3,4,3);
+      box(glow,x-3,y-5,4);box(gold,x-2,y+3,5);
+    }
+    if(wear.cut==='twin')for(const s of [-1,1]){
+      if(profile&&s===side)continue;
+      const x=s*18-side*3,y=5+s*side;
+      oval(dark,x,y,7,7);oval(red,x,y,6,6);oval(hair,x-1,y-1,5,5);
+      line(shadow,x-3,y+2,x+2,y-3);line(red,x-1,y+4,x+4,y-1);
+      box(glow,x-4,y-3,4,2);box(glint,x-2,y-3,2);
+    }
+    if(model==='user'&&pinColor&&has('hairpin')&&(!profile||side<0)){
       const x=back?-10:10;oval(ink,x,11,4,3);oval(pinColor,x,11,3,2);
     }
     // 花饰固定于本人左侧。远侧只露出外缘，发带与花瓣分别处理。
-    const near=side!==1, f=(back?-1:1)*(profile?6:near?12:16), fy=near?13:10;
-    if(has('earrings')&&!back)for(const s of eyes)box(rim||gold,s*11,29,2,3);
+    const near=side!==1, f=(back?-1:1)*(profile?9:near?16:19), fy=near?7:6;
+    if(has('earrings')&&!back)for(const s of eyes){
+      const x=profile?side*4:face+s*14;
+      box(shadow,x,profile?24:26,1,3);box(rim||gold,x-1,profile?26:28,2,2);
+    }
     const pin=model!=='user'&&has('hairpin')&&!(profile&&!near);
     if(pin&&(silver||twin)){
       if(silver){
@@ -373,13 +554,14 @@ PARTS_JS = r"""
       }
     }else if(pin){
       if(near){
-        line(ink,f-1,fy+4,f+2,fy+18,4);line(black,f,fy+4,f-4,fy+16,3);
+        line(ink,f-1,fy+4,f+2,fy+18,3);line(black,f,fy+4,f-3,fy+16,2);
+        line('#7c4850',f,fy+6,f+3,fy+17);
         box('#fff1d7',f+2,fy+16,3,5);box('#eaca9e',f+1,fy+20,4,2);
         for(let s of [-1,1])oval(black,f+s*3,fy+5,3,3);
       }
       for(const [a,b] of [[0,-3],[3,0],[0,3],[-3,0]]){
         if(!near && a===(back?3:-3))continue;
-        oval(dark,f+a,fy+b,2,2);oval('#ff932e',f+a,fy+b,1,1);
+        oval(dark,f+a,fy+b,2,2);oval('#ec8545',f+a,fy+b,1,1);box('#ffd593',f+a-1,fy+b-1);
       }
       box(gold,f-1,fy-1,3,3); box(white,f-1,fy-1);
     }
@@ -390,12 +572,12 @@ PARTS_JS = r"""
       for(let y=0;y<=11;y++){
         const w=y===11?20:Math.round(14+Math.min(y,4));
         for(let x=-w;x<=w;x++)box(Math.abs(x)===w||!y?ink:y===9?trim:
-          fabric(hat,back,(x+w)/(2*w),y/12,hat.color,trim),x,-6+y);
+          fabric(hat,back,(x+w)/(2*w),y/12,hat.color,trim),x,-12+y);
       }
     }
     if(has('headphones'))for(const s of [-1,1]){
       if(profile&&s===side)continue;
-      const x=s*(profile?6:15);oval(ink,x,23,4,6);oval(pinColor||'#989dc3',x,23,3,5);box(white,x-2,21,2,4);
+      const x=profile?side*4:s*19;oval(ink,x,23,4,6);oval(pinColor||'#989dc3',x,23,3,5);box(white,x-2,21,2,4);
     }
     return pin&&!silver&&!twin?[f,fy]:null;
   }

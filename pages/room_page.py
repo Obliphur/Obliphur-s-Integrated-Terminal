@@ -459,7 +459,8 @@ class RoomPage(WebHostBase):
                 matching_standee = True
             matched_std = vstore.match_standee(rid, aid, pk, ok, light_key, layout_sig=layout_sig, position=pos_tag) if vstore else None
             outfit = self.store.outfit_of(aid)
-            actor["appearance"] = appearance(aid, outfit, act_tag, self.store.mood_of(aid).get("label"))
+            actor["appearance"] = appearance(aid, outfit, act_tag, self.store.mood_of(aid).get("label"),
+                                             hair=self.store.hair.get(aid))
             if act_tag in ('抬头倾听','交谈中') and 'user' in world['actors']:
                 target = world['actors']['user']
                 if actor['posture']=='stand':
