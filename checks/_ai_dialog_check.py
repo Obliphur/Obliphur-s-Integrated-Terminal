@@ -60,10 +60,42 @@ assert ai_assist.resolve_context_window(reopened_win.profile(win_cid)) == 100000
 with tempfile.TemporaryDirectory() as fake_codex:
     with open(os.path.join(fake_codex, "models_cache.json"), "w", encoding="utf-8") as fh:
         import json as _json
-        _json.dump({"models": [{"slug": "codex-custom", "visibility": "list", "context_window": 272000}]}, fh)
+        _json.dump({"models": [
+            {"slug": "codex-custom", "visibility": "list", "context_window": 272000},
+            {"slug": "codex-hidden", "visibility": "hide", "context_window": 500000},
+        ]}, fh)
     with patch.dict(os.environ, {"CODEX_HOME": fake_codex}):
+        from ai_assist import ai_cli, ai_http
+        assert ai_cli.read_model_windows({"preset": "codex", "provider": "codex"}) == {
+            "codex-custom": 272000,
+            "codex-hidden": 500000,
+        }
+        with ai_http._STATE_LOCK:
+            had = ai_http.MODEL_WINDOW_CACHE.pop(("codex", "cli"), None)
+        try:
+            assert ai_http.model_context_window({"kind": "cli", "protocol": "cli", "provider": "codex", "model": "codex-custom"}) == 272000
+        finally:
+            with ai_http._STATE_LOCK:
+                if had is not None:
+                    ai_http.MODEL_WINDOW_CACHE[("codex", "cli")] = had
+                else:
+                    ai_http.MODEL_WINDOW_CACHE.pop(("codex", "cli"), None)
+
+with tempfile.TemporaryDirectory() as fake_home:
+    cat_dir = os.path.join(fake_home, ".claude", "cache", "model-catalog")
+    os.makedirs(cat_dir, exist_ok=True)
+    with open(os.path.join(cat_dir, "catalog.json"), "w", encoding="utf-8") as fh:
+        import json as _json
+        _json.dump({"catalog": {"config": {"models": [
+            {"id": "claude-opus-5-5", "runtime": {"max_input_tokens": 1000000}},
+            {"id": "claude-haiku-4-5-20251001", "runtime": {"max_input_tokens": 200000}},
+        ]}}}, fh)
+    with patch("os.path.expanduser", return_value=fake_home):
         from ai_assist import ai_cli
-        assert ai_cli.read_model_windows({"preset": "codex", "provider": "codex"}) == {"codex-custom": 272000}
+        assert ai_cli.read_model_windows({"preset": "claude_code", "provider": "claude_code"}) == {
+            "claude-opus-5-5": 1000000,
+            "claude-haiku-4-5-20251001": 200000,
+        }
 
 # 验证任务模型选择窗高度充足，不会压扁下拉框，并验证获取模型列表状态回传
 task_kw = {}

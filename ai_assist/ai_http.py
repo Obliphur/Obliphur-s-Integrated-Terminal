@@ -1434,33 +1434,62 @@ _WINDOW_KEYS = (
     "input_token_limit",
     "context_window_tokens",
     "context_window",
+    "context_window_size",
     "context_length",
     "max_context_length",
+    "max_context_tokens",
     "max_model_len",
     "max_input_tokens",
     "max_prompt_tokens",
+    "max_sequence_length",
+    "max_seq_len",
+    "token_limit",
+    "context_tokens",
     "context_size",
     "n_ctx",
 )
 
 _WINDOW_NESTED_PATHS = (
-    ("top_provider", "context_length"),
+    ("runtime", "max_input_tokens"),
+    ("runtime", "context_window"),
     ("limits", "context"),
+    ("limits", "max_input_tokens"),
+    ("top_provider", "context_length"),
     ("architecture", "context_length"),
+    ("metadata", "context_length"),
 )
 
 _WINDOW_1M_RE = re.compile(
-    r"(?:gemini(?![-.]1\.0)(?!.*pro-vision)|helium|neon|carbon|hydrogen|gpt-4\.1|qwen-long)"
+    r"(?:gemini(?![-.]1\.0)(?!.*pro-vision)|helium|neon|carbon|hydrogen|gpt-4\.1|gpt-5\.4|qwen-long|llama-4|"
+    r"claude[-_ ]?(?:opus|sonnet|haiku)[-_ ]?(?:4[-_.][6-9]|[5-9])|claude[-_ ]?(?:fable|mythos))"
+)
+_WINDOW_500K_RE = re.compile(
+    r"gpt-6\.[1-9][-.]?(?:sol|terra)"
+)
+_WINDOW_400K_RE = re.compile(
+    r"gpt-5(?:\.[1-3])?(?:$|[-_.](?!.*(?:astra|luna|sol|codex)))"
+)
+_WINDOW_272K_RE = re.compile(
+    r"(?:(?:gpt-6(?:\.\d+)?|gpt-5\.6)[-.]?(?:astra|luna|sol)|gpt-reserve|codex-auto-review)"
+)
+_WINDOW_262K_RE = re.compile(
+    r"(?:kimi[-_.]?k2|qwen[-_.]?3)"
+)
+_WINDOW_256K_RE = re.compile(
+    r"grok[-_.]?4"
 )
 _WINDOW_200K_RE = re.compile(
-    r"(?:claude|sonnet|opus|haiku|gpt-5|gpt-6|astra|codex|(?:^|[-_.])(?:sol|o1|o3|o4)(?:$|[-_.]))"
+    r"(?:claude|sonnet|opus|haiku|(?:^|[-_.])(?:o1|o3|o4)(?:$|[-_.]))"
 )
 _WINDOW_128K_RE = re.compile(
-    r"(?:gpt-4o|gpt-4-turbo|deepseek|qwen|glm-4|kimi|moonshot|llama-3\.[123]|llama-4|mistral|grok)"
+    r"(?:gpt-4o|gpt-4-turbo|deepseek|qwen|glm-4|moonshot|llama-3\.[123]|mistral|grok)"
+)
+_WINDOW_GPT4_8K_RE = re.compile(
+    r"(?:^|[-_.])gpt-4(?:$|[-_.](?!o|\d|turbo))"
 )
 
 
-def _coerce_window(val) -> int | None:
+def _coerce_window(val, *, clamp_upper: bool = False) -> int | None:
     if isinstance(val, bool) or val is None:
         return None
     if isinstance(val, int):
@@ -1476,35 +1505,61 @@ def _coerce_window(val) -> int | None:
         iv = int(s)
     else:
         return None
-    return iv if 4000 <= iv <= 2000000 else None
+    if 4000 <= iv <= 2000000:
+        return iv
+    if clamp_upper and 2000000 < iv <= 16000000:
+        return 2000000
+    return None
 
 
 def _extract_context_window(item: dict) -> int | None:
     if not isinstance(item, dict):
         return None
     for key in _WINDOW_KEYS:
-        iv = _coerce_window(item.get(key))
+        iv = _coerce_window(item.get(key), clamp_upper=True)
         if iv is not None:
             return iv
     for outer_key, inner_key in _WINDOW_NESTED_PATHS:
         sub = item.get(outer_key)
         if isinstance(sub, dict):
-            iv = _coerce_window(sub.get(inner_key))
+            iv = _coerce_window(sub.get(inner_key), clamp_upper=True)
             if iv is not None:
                 return iv
     return None
 
 
+def _is_cli_profile(profile: dict) -> bool:
+    return str(profile.get("kind") or "") == "cli" or str(profile.get("protocol") or "") == "cli"
+
+
 def _window_cache_key(profile: dict):
-    if str(profile.get("kind") or "") == "cli" or str(profile.get("protocol") or "") == "cli":
+    if _is_cli_profile(profile):
         return (profile.get("provider") or "", "cli")
     return _model_cache_key(profile)
+
+
+def _ensure_cli_window_cache(profile: dict):
+    if not isinstance(profile, dict) or not _is_cli_profile(profile):
+        return
+    ck = _window_cache_key(profile)
+    with _STATE_LOCK:
+        if ck in MODEL_WINDOW_CACHE:
+            return
+    try:
+        from .ai_cli import read_model_windows
+        windows = read_model_windows(profile)
+    except Exception:
+        windows = {}
+    if windows:
+        with _STATE_LOCK:
+            MODEL_WINDOW_CACHE.setdefault(ck, windows)
 
 
 def cached_model_windows(profile: dict) -> dict[str, int]:
     """返回当前配置在内存缓存中已探测到的 {模型 id: 上下文窗口 Token} 浅拷贝。"""
     if not isinstance(profile, dict):
         return {}
+    _ensure_cli_window_cache(profile)
     with _STATE_LOCK:
         windows = MODEL_WINDOW_CACHE.get(_window_cache_key(profile)) or {}
         return dict(windows)
@@ -1515,6 +1570,7 @@ def model_context_window(profile: dict, model: str = "") -> int | None:
     target = str(model or (profile or {}).get("model") or "").strip()
     if not target or not isinstance(profile, dict):
         return None
+    _ensure_cli_window_cache(profile)
     with _STATE_LOCK:
         windows = MODEL_WINDOW_CACHE.get(_window_cache_key(profile)) or {}
         if target in windows:
@@ -1533,16 +1589,30 @@ def infer_context_window(model, *, provider="", protocol="") -> int | None:
             raw = raw[len(prefix):]
     if "/" in raw:
         raw = raw.rsplit("/", 1)[-1]
-    if "gpt-4-32k" in raw:
-        return 32768
     if "gpt-3.5" in raw:
         return 16385
+    if "gpt-4-32k" in raw or "moonshot-v1-32k" in raw:
+        return 32768
+    if "moonshot-v1-8k" in raw:
+        return 8192
     if _WINDOW_1M_RE.search(raw):
         return 1000000
+    if _WINDOW_500K_RE.search(raw):
+        return 500000
+    if _WINDOW_272K_RE.search(raw):
+        return 272000
+    if _WINDOW_400K_RE.search(raw):
+        return 400000
+    if _WINDOW_262K_RE.search(raw):
+        return 262144
+    if _WINDOW_256K_RE.search(raw):
+        return 256000
     if _WINDOW_200K_RE.search(raw):
         return 200000
     if _WINDOW_128K_RE.search(raw):
         return 128000
+    if _WINDOW_GPT4_8K_RE.search(raw):
+        return 8192
     return None
 
 

@@ -129,16 +129,24 @@ _MODEL_HTML = r"""<!doctype html>
 <script>
 const TOKEN = __TOKEN__;
 let curCid = '', loadedOnce = false, fetchPoll = null, curModelWindows = {}, curWindowHint = '';
+let curDetectedModel = '', curDetectedSource = '', curDetectedWindow = 0;
 const SOURCE_LABELS = { api: '接口探测', detected: '已探测', inferred: '模型识别', default: '默认 1M' };
 function inferClientWindow(model) {
   const raw = String(model || '').trim().toLowerCase().replace(/^(?:models|openai|anthropic|google)\//, '');
   const m = raw.includes('/') ? raw.slice(raw.lastIndexOf('/') + 1) : raw;
   if (!m) return null;
-  if (m.includes('gpt-4-32k')) return 32768;
   if (m.includes('gpt-3.5')) return 16385;
-  if (/(?:gemini(?![-.]1\.0)(?!.*pro-vision)|helium|neon|carbon|hydrogen|gpt-4\.1|qwen-long)/.test(m)) return 1000000;
-  if (/(?:claude|sonnet|opus|haiku|gpt-5|gpt-6|astra|codex|(?:^|[-_.])(?:sol|o1|o3|o4)(?:$|[-_.]))/.test(m)) return 200000;
-  if (/(?:gpt-4o|gpt-4-turbo|deepseek|qwen|glm-4|kimi|moonshot|llama-3\.[123]|llama-4|mistral|grok)/.test(m)) return 128000;
+  if (m.includes('gpt-4-32k') || m.includes('moonshot-v1-32k')) return 32768;
+  if (m.includes('moonshot-v1-8k')) return 8192;
+  if (/(?:gemini(?![-.]1\.0)(?!.*pro-vision)|helium|neon|carbon|hydrogen|gpt-4\.1|gpt-5\.4|qwen-long|llama-4|claude[-_ ]?(?:opus|sonnet|haiku)[-_ ]?(?:4[-_.][6-9]|[5-9])|claude[-_ ]?(?:fable|mythos))/.test(m)) return 1000000;
+  if (/gpt-6\.[1-9][-.]?(?:sol|terra)/.test(m)) return 500000;
+  if (/(?:(?:gpt-6(?:\.\d+)?|gpt-5\.6)[-.]?(?:astra|luna|sol)|gpt-reserve|codex-auto-review)/.test(m)) return 272000;
+  if (/gpt-5(?:\.[1-3])?(?:$|[-_.](?!.*(?:astra|luna|sol|codex)))/.test(m)) return 400000;
+  if (/(?:kimi[-_.]?k2|qwen[-_.]?3)/.test(m)) return 262144;
+  if (/grok[-_.]?4/.test(m)) return 256000;
+  if (/(?:claude|sonnet|opus|haiku|(?:^|[-_.])(?:o1|o3|o4)(?:$|[-_.]))/.test(m)) return 200000;
+  if (/(?:gpt-4o|gpt-4-turbo|deepseek|qwen|glm-4|moonshot|llama-3\.[123]|mistral|grok)/.test(m)) return 128000;
+  if (/(?:^|[-_.])gpt-4(?:$|[-_.](?!o|\d|turbo))/.test(m)) return 8192;
   return null;
 }
 function updateWindowPlaceholder(model) {
@@ -148,6 +156,10 @@ function updateWindowPlaceholder(model) {
   const cached = curModelWindows[m] || curModelWindows[short];
   if (cached) {
     el.placeholder = `自动：${cached}（接口探测）`;
+    return;
+  }
+  if (m && m === curDetectedModel && (curDetectedSource === 'api' || curDetectedSource === 'detected') && curDetectedWindow) {
+    el.placeholder = `自动：${curDetectedWindow}（${SOURCE_LABELS[curDetectedSource] || '已探测'}）`;
     return;
   }
   const inf = inferClientWindow(m);
@@ -200,6 +212,9 @@ function render(s, forceForm) {
   });
   const p = s.profile || {};
   curModelWindows = s.model_windows || {};
+  curDetectedModel = String(p.model || '').trim();
+  curDetectedSource = s.detected_source || '';
+  curDetectedWindow = s.detected_window || 0;
   const srcLabel = SOURCE_LABELS[s.detected_source] || '默认 1M';
   curWindowHint = s.detected_window ? `自动：${s.detected_window}（${srcLabel}）` : '自动：1000000（默认 1M）';
   if (!loadedOnce || forceForm) {

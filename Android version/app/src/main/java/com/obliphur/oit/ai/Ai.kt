@@ -1383,17 +1383,28 @@ object Ai {
 
     private val WINDOW_KEYS = listOf(
         "inputTokenLimit", "input_token_limit", "context_window_tokens", "context_window",
-        "context_length", "max_context_length", "max_model_len", "max_input_tokens",
-        "max_prompt_tokens", "context_size", "n_ctx",
+        "context_window_size", "context_length", "max_context_length", "max_context_tokens",
+        "max_model_len", "max_input_tokens", "max_prompt_tokens", "max_sequence_length",
+        "max_seq_len", "token_limit", "context_tokens", "context_size", "n_ctx",
     )
     private val WINDOW_NESTED_PATHS = listOf(
-        "top_provider" to "context_length",
+        "runtime" to "max_input_tokens",
+        "runtime" to "context_window",
         "limits" to "context",
+        "limits" to "max_input_tokens",
+        "top_provider" to "context_length",
         "architecture" to "context_length",
+        "metadata" to "context_length",
     )
-    private val WINDOW_1M_RE = Regex("(?:gemini(?![-.]1\\.0)(?!.*pro-vision)|helium|neon|carbon|hydrogen|gpt-4\\.1|qwen-long)")
-    private val WINDOW_200K_RE = Regex("(?:claude|sonnet|opus|haiku|gpt-5|gpt-6|astra|codex|(?:^|[-_.])(?:sol|o1|o3|o4)(?:$|[-_.]))")
-    private val WINDOW_128K_RE = Regex("(?:gpt-4o|gpt-4-turbo|deepseek|qwen|glm-4|kimi|moonshot|llama-3\\.[123]|llama-4|mistral|grok)")
+    private val WINDOW_1M_RE = Regex("(?:gemini(?![-.]1\\.0)(?!.*pro-vision)|helium|neon|carbon|hydrogen|gpt-4\\.1|gpt-5\\.4|qwen-long|llama-4|claude[-_ ]?(?:opus|sonnet|haiku)[-_ ]?(?:4[-_.][6-9]|[5-9])|claude[-_ ]?(?:fable|mythos))")
+    private val WINDOW_500K_RE = Regex("gpt-6\\.[1-9][-.]?(?:sol|terra)")
+    private val WINDOW_400K_RE = Regex("gpt-5(?:\\.[1-3])?(?:$|[-_.](?!.*(?:astra|luna|sol|codex)))")
+    private val WINDOW_272K_RE = Regex("(?:(?:gpt-6(?:\\.\\d+)?|gpt-5\\.6)[-.]?(?:astra|luna|sol)|gpt-reserve|codex-auto-review)")
+    private val WINDOW_262K_RE = Regex("(?:kimi[-_.]?k2|qwen[-_.]?3)")
+    private val WINDOW_256K_RE = Regex("grok[-_.]?4")
+    private val WINDOW_200K_RE = Regex("(?:claude|sonnet|opus|haiku|(?:^|[-_.])(?:o1|o3|o4)(?:$|[-_.]))")
+    private val WINDOW_128K_RE = Regex("(?:gpt-4o|gpt-4-turbo|deepseek|qwen|glm-4|moonshot|llama-3\\.[123]|mistral|grok)")
+    private val WINDOW_GPT4_8K_RE = Regex("(?:^|[-_.])gpt-4(?:$|[-_.](?!o|\\d|turbo))")
 
     private fun modelCacheKey(p: Profile): String {
         val key = p.apiKey.trim()
@@ -1403,7 +1414,7 @@ object Ai {
         return "${p.provider}|${p.baseUrl.trim().trimEnd('/')}|$kh"
     }
 
-    private fun coerceWindow(v: Any?): Int? {
+    private fun coerceWindow(v: Any?, clampUpper: Boolean = false): Int? {
         val iv = when (v) {
             is Boolean, null -> return null
             is Int -> v
@@ -1412,16 +1423,20 @@ object Ai {
             is String -> v.trim().toIntOrNull() ?: return null
             else -> return null
         }
-        return if (iv in 4000..2_000_000) iv else null
+        return when {
+            iv in 4000..2_000_000 -> iv
+            clampUpper && iv in 2_000_001..16_000_000 -> 2_000_000
+            else -> null
+        }
     }
 
     fun extractContextWindow(item: JSONObject): Int? {
         for (k in WINDOW_KEYS) {
-            if (item.has(k)) coerceWindow(item.opt(k))?.let { return it }
+            if (item.has(k)) coerceWindow(item.opt(k), clampUpper = true)?.let { return it }
         }
         for ((outer, inner) in WINDOW_NESTED_PATHS) {
             val sub = item.optJSONObject(outer) ?: continue
-            if (sub.has(inner)) coerceWindow(sub.opt(inner))?.let { return it }
+            if (sub.has(inner)) coerceWindow(sub.opt(inner), clampUpper = true)?.let { return it }
         }
         return null
     }
@@ -1440,11 +1455,18 @@ object Ai {
             if (raw.startsWith(prefix)) raw = raw.removePrefix(prefix)
         }
         raw = raw.substringAfterLast('/')
-        if ("gpt-4-32k" in raw) return 32768
         if ("gpt-3.5" in raw) return 16385
+        if ("gpt-4-32k" in raw || "moonshot-v1-32k" in raw) return 32768
+        if ("moonshot-v1-8k" in raw) return 8192
         if (WINDOW_1M_RE.containsMatchIn(raw)) return 1_000_000
+        if (WINDOW_500K_RE.containsMatchIn(raw)) return 500_000
+        if (WINDOW_272K_RE.containsMatchIn(raw)) return 272_000
+        if (WINDOW_400K_RE.containsMatchIn(raw)) return 400_000
+        if (WINDOW_262K_RE.containsMatchIn(raw)) return 262_144
+        if (WINDOW_256K_RE.containsMatchIn(raw)) return 256_000
         if (WINDOW_200K_RE.containsMatchIn(raw)) return 200_000
         if (WINDOW_128K_RE.containsMatchIn(raw)) return 128_000
+        if (WINDOW_GPT4_8K_RE.containsMatchIn(raw)) return 8192
         return null
     }
 

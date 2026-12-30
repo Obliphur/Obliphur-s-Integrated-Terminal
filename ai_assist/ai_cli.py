@@ -349,15 +349,16 @@ def _read_codex_cached_entries() -> tuple[list[str], dict[str, int]]:
     for row in rows or []:
         if not isinstance(row, dict):
             continue
+        slug = str(row.get("slug") or row.get("id") or row.get("model") or "").strip()
+        if not slug:
+            continue
+        win = _extract_context_window(row)
+        if win is not None:
+            windows[slug] = win
         if str(row.get("visibility") or "list").lower() == "hide":
             continue
-        slug = str(row.get("slug") or row.get("id") or row.get("model") or "").strip()
-        if slug:
-            if slug not in out:
-                out.append(slug)
-            win = _extract_context_window(row)
-            if win is not None:
-                windows[slug] = win
+        if slug not in out:
+            out.append(slug)
     return out, windows
 
 

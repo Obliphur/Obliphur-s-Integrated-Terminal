@@ -30,8 +30,14 @@ def check_budgets_and_scale():
 
     # 自动识别与固定预留上限
     assert idle_context.infer_context_window('gemini-helium-high') == 1000000
-    assert idle_context.infer_context_window('claude-sonnet-5-6') == 200000
-    assert idle_context.infer_context_window('gpt-6.3-astra') == 200000
+    assert idle_context.infer_context_window('claude-sonnet-5-6') == 1000000
+    assert idle_context.infer_context_window('claude-opus-4-6') == 1000000
+    assert idle_context.infer_context_window('claude-fable-5-1') == 1000000
+    assert idle_context.infer_context_window('claude-haiku-4-5-20251001') == 200000
+    assert idle_context.infer_context_window('gpt-6.3-astra') == 272000
+    assert idle_context.infer_context_window('gpt-6.2-sol') == 500000
+    assert idle_context.infer_context_window('gpt-5.2') == 400000
+    assert idle_context.infer_context_window('gpt-5.4') == 1000000
     assert idle_context.infer_context_window('gpt-4o') == 128000
     assert idle_context.infer_context_window('unknown-custom-model') is None
     assert idle_context.DEFAULT_CONTEXT_WINDOW == 1000000
@@ -41,8 +47,10 @@ def check_budgets_and_scale():
     assert idle_context.resolve_context_window({'model': 'gemini-helium-high', 'context_window_tokens': 64000}) == 64000
     from ai_assist import ai_http
     assert ai_http._extract_context_window({'top_provider': {'context_length': 131072}}) == 131072
+    assert ai_http._extract_context_window({'runtime': {'max_input_tokens': 1000000}}) == 1000000
     assert ai_http._extract_context_window({'limits': {'context': '262144'}}) == 262144
     assert ai_http._extract_context_window({'architecture': {'context_length': 163840.0}}) == 163840
+    assert ai_http._extract_context_window({'context_length': 2097152}) == 2000000
     assert ai_http._extract_context_window({'max_tokens': 8192}) is None
     cli_prof = {'kind': 'cli', 'protocol': 'cli', 'provider': 'codex', 'model': 'my-codex-model'}
     cli_ck = ('codex', 'cli')
