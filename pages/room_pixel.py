@@ -1,5 +1,6 @@
-"""剖面像素试装。按角色局部坐标逐层落格，浏览器离线生成透明帧。"""
+"""剖面人物试装。按角色局部坐标分层绘制，浏览器离线生成透明帧。"""
 
+from .room_illustration import ILLUSTRATION_JS
 from .room_parts import PARTS_JS
 
 PIXEL_JS = r"""
@@ -28,9 +29,9 @@ const RoomPixel = (() => {
     return directions[Math.round(Math.atan2(x+y,x-y)*4/Math.PI)&7];
   }
   const samples={
-    claudia:'hairpin earrings shirt cardigan bow skirt tights shoes watch',
-    charlotte:'hairpin glasses shirt cardigan tie skirt tights shoes',
-    gemina:'hairpin headphones tee cardigan skirt socks sneakers bracelet'
+    claudia:'hairpin earrings shirt cardigan bow skirt tights shoes watch bag',
+    charlotte:'hairpin glasses shirt cardigan tie skirt tights shoes bag',
+    gemina:'hairpin headphones tee cardigan skirt socks sneakers bracelet bag'
   };
   const basic=['#344054','#50627a','#647d91'];
   function userStyle(look){
@@ -61,7 +62,7 @@ const RoomPixel = (() => {
       .toString(16).padStart(2,'0')).join('');
     return [mix(0,.27),color,mix(255,.28)];
   }
-""" + PARTS_JS + r"""
+""" + PARTS_JS + ILLUSTRATION_JS + r"""
   function baseStyle(model,look){
     if(model==='user')return userStyle(look);
     const silver=model==='charlotte', twin=model==='gemina';
@@ -85,22 +86,51 @@ const RoomPixel = (() => {
     if(cache.size>=192)cache.delete(cache.keys().next().value);
     cache.set(key,f);
   }
+  // 逻辑坐标维持原大小，高清缓冲只用于绘制与合成。
+  function surface(scale){
+    const canvas=document.createElement('canvas');
+    canvas.width=96*scale;canvas.height=128*scale;
+    const ctx=canvas.getContext('2d');
+    if(scale!==1)ctx.scale(scale,scale);
+    return [canvas,ctx];
+  }
   function frame(dir, action='idle', index=0, model='claudia',look={}) {
     const walk=action==='walk', i=index%(walk?8:4);
     const key=JSON.stringify([model,dir,action,i,look.layers,look.visuals,look.expression,look.hair_style,look.hair_color]);
     if(cache.has(key)){hits++;return cache.get(key);}
     misses++;
-    const canvas=document.createElement('canvas');
-    canvas.width=96; canvas.height=128;
-    const ctx=canvas.getContext('2d');
     const rig=skeleton(model,dir,walk,i),wear=style(model,look);
     const {back,bob,limbs}=rig;
+    const smooth=typeof Path2D==='function'&&!wear.has('hat');
+    const scale=smooth?3:1;
+    const [canvas,ctx]=surface(scale);
     const pen=pixelPen(ctx,48,16,wear);
-    const facePen=pixelPen(ctx,48,16+bob,wear);
-    if(!back)hairFall(rig,wear,facePen);
-    drawClothes(rig,wear,pen);
-    if(back)hairFall(rig,wear,facePen);
-    const flower=drawFeatures(model,dir,wear,facePen,!walk&&i===3);
+    let flower;
+    if(smooth){
+      const art=illustration(ctx,wear);
+      ctx.save();ctx.translate(48,16+bob);
+      if(!back)art.fall(rig);
+      ctx.restore();
+      // 自定义裁片仍按原样采样，保留纹理、开襟和多层穿搭。
+      const daily=!wear.parts.size&&(model==='user'?
+        wear.has('forest_pants')&&!look.layers?.some(k=>/^(nav|knight)_/.test(k)):
+        wear.has('skirt')&&(wear.has('cardigan')||wear.has('shirt')||wear.has('tee')));
+      ctx.save();ctx.translate(48,16);
+      if(daily)art.clothes(rig,model);
+      ctx.restore();
+      if(!daily)drawClothes(rig,wear,pen);
+      ctx.save();ctx.translate(48,16+bob);
+      if(back)art.fall(rig);
+      art.headphones(rig.side,back);
+      flower=art.head(model,dir,!walk&&i===3);
+      ctx.restore();
+    }else{
+      const facePen=pixelPen(ctx,48,16+bob,wear);
+      if(!back)hairFall(rig,wear,facePen);
+      drawClothes(rig,wear,pen);
+      if(back)hairFall(rig,wear,facePen);
+      flower=drawFeatures(model,dir,wear,facePen,!walk&&i===3);
+    }
     const point=([x,y])=>[48+x,16+y];
     const palms={},feet=[],joints={};
     for(const s of [-1,1]){
@@ -108,7 +138,7 @@ const RoomPixel = (() => {
       for(const k of ['shoulder','elbow','palm','hip','knee','ankle','toe'])joints[hand+'_'+k]=point(limb[k]);
       palms[hand]=joints[hand+'_palm'];feet.push(point([limb.toe[0],limb.toe[1]+3]));
     }
-    const result={canvas,dir,url:canvas.toDataURL(),rect:[0,0,96,128],duration:walk?100:[1150,390,1420,110][i],
+    const result={canvas,scale,dir,url:canvas.toDataURL(),rect:[0,0,96,128],duration:walk?100:[1150,390,1420,110][i],
       root:[48,111],feet,palms,joints,head:point(rig.head),pelvis:point(rig.pelvis),spine:point(rig.spine),
       flower:flower?point([flower[0],flower[1]+bob]):null,facing:dirs[dir]};
     remember(key,result);
@@ -348,6 +378,13 @@ const RoomPixel = (() => {
       ctx.clip();draw();ctx.restore();
     }
     visiblePatch(head,58,70,-29,-29,12,()=>{
+      if(typeof Path2D==='function'&&!has('hat')){
+        ctx.save();ctx.translate(head[0],head[1]-14);ctx.scale(.9,.9);
+        const art=illustration(ctx,wear);
+        art.headphones(Math.sign(dirs[headDir][0]-dirs[headDir][1]),headDir.startsWith('n'));
+        art.head(model,headDir,lift==='blink');
+        ctx.restore();return;
+      }
       const pen=pixelPen(ctx,head[0],head[1]-14,wear,.9);
       drawFeatures(model,headDir,wear,pen,lift==='blink');
     });
@@ -447,10 +484,12 @@ const RoomPixel = (() => {
     if(!ctx.getImageData||!f.dir)return;
     for(const side of prop.hands){
       const palm=f.palms[side];if(!palm)continue;
-      const x=Math.round(palm[0])-5,y=Math.round(palm[1])-10;
-      const patch=ctx.getImageData(x,y,11,16),d=patch.data;
-      for(let j=7;j<16;j++)for(let i=0;i<11;i++){
-        const n=(j*11+i)*4,src=(4*11+i)*4;
+      // 图像读写绕过画布变换，袖口取样须使用物理像素。
+      const scale=f.scale||1,w=11*scale;
+      const x=(Math.round(palm[0])-5)*scale,y=(Math.round(palm[1])-10)*scale;
+      const patch=ctx.getImageData(x,y,w,16*scale),d=patch.data;
+      for(let j=7*scale;j<16*scale;j++)for(let i=0;i<w;i++){
+        const n=(j*w+i)*4,src=(4*scale*w+i)*4;
         if(d[n+3]>128&&d[n]>185&&d[n+1]>125&&d[n]>d[n+2]+18&&d[src+3]>128)
           d.copyWithin(n,src,src+3);
       }
@@ -474,11 +513,10 @@ const RoomPixel = (() => {
     if(!props.length&&!extended)return f.url;
     const key=JSON.stringify([extended?.hands,props.map(p=>[p.kind,p.opened,p.hands])]);
     if(f.held?.key!==key){
-      const layer=document.createElement("canvas");layer.width=96;layer.height=128;
-      const ctx=layer.getContext("2d");
+      const [layer,ctx]=surface(f.scale);
       const behind=prop=>f.dir==='n'||f.dir==='nw'||f.dir==='ne';
       for(const prop of props)if(behind(prop))drawHeld(ctx,f,prop,model,look);
-      ctx.drawImage(f.canvas,0,0);
+      ctx.drawImage(f.canvas,0,0,96,128);
       if(extended)cuff(ctx,f,extended);
       for(const prop of props)if(prop.hands.length===2)cuff(ctx,f,prop);
       for(const prop of props)if(!behind(prop))drawHeld(ctx,f,prop,model,look);
@@ -489,15 +527,14 @@ const RoomPixel = (() => {
   // 站坐中间格：以足底为原点，膝盖向前、骨盆下降、上身微倾。手持物随同一行移动。
   function bend(dir,model,look,props,level,seatGrip=null){
     const f=frame(dir,'idle',0,model,look);
-    const canvas=document.createElement('canvas');canvas.width=96;canvas.height=128;
-    const ctx=canvas.getContext('2d');ctx.imageSmoothingEnabled=false;
+    const [canvas,ctx]=surface(f.scale);
     const [vx,vy]=dirs[dir],side=Math.sign(vx-vy);
     const drop=Math.round(level*14),hip=68+drop;
     const lean=y=>Math.round(side*level*(y<hip?5*Math.min(1,(hip-y)/38):
       7*Math.sin(Math.PI*Math.min(1,(y-hip)/(111-hip)))));
     for(let y=drop;y<111;y++){
       const source=y<hip?y-drop:68+Math.floor(43*(y-hip)/(111-hip));
-      ctx.drawImage(f.canvas,0,source,96,1,lean(y),y,96,1);
+      ctx.drawImage(f.canvas,0,source*f.scale,96*f.scale,f.scale,lean(y),y,96,1);
     }
     for(const prop of props){
       const grip=gripPoint(f,prop);

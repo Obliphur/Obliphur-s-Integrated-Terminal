@@ -61,6 +61,36 @@ async function run() {
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 820 } });
     page.setDefaultTimeout(8000);
+    // 在空白页单独验证真实画布，避免模拟像素笔掩盖高清帧的裁剪和缩放问题。
+    const {script, looks} = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+    await page.addScriptTag({content: script});
+    await page.evaluate(async outfits => {
+      for (const look of outfits) {
+        const render = (dir, i = 0) => RoomPixel.frame(dir, 'idle', i, look.model, look);
+        const frames = RoomPixel.directions.map(dir => render(dir));
+        if (new Set(frames.map(f => f.url)).size !== 8 || render('s', 3).url === render('s').url)
+          throw Error(look.model + ' 方向或眨眼帧重复');
+        for (const f of frames) {
+          const {width, height} = f.canvas;
+          if (width !== 288 || height !== 384) throw Error('常服未使用高清画布');
+          const prop = {kind:'book', hands:['left','right']};
+          const held = RoomPixel.withProps(f, [prop], look.model, look);
+          const bend = RoomPixel.bend(f.dir, look.model, look, [prop], .5);
+          for (const src of [held, bend]) {
+            const img = new Image();
+            img.src = src;
+            await img.decode();
+            const canvas = document.createElement('canvas');
+            canvas.width = 96; canvas.height = 128;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(img, 0, 0, 96, 128);
+            const occupied = y => ctx.getImageData(0, y, 96, 10).data.some((v,i) => i%4===3 && v>128);
+            if (!occupied(25) || !occupied(100)) throw Error(look.model + ' 头部或足部被裁切');
+          }
+        }
+      }
+    }, looks);
+    console.log('小屋四套常服与八方向高清帧 OK');
     const errors = [], actions = [], knownMaterials = [], walks = [], plans = [];
     let offline = false, rejectWalk = false;
     page.on('pageerror', e => errors.push(e.message));

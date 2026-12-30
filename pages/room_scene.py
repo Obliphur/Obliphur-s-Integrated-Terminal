@@ -1715,7 +1715,7 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
     const ctx=canvas.getContext('2d');ctx.imageSmoothingEnabled=false;
     const env=furnitureDepth(boxes,ox-ISO.ox,oy-ISO.oy,184,184,1);
     const layer=el('image',{class:'rs-exchange',x:ox,y:oy,width:184,height:184,
-      style:'image-rendering:pixelated','pointer-events':'none'},svg);
+      style:'image-rendering:auto','pointer-events':'none'},svg);
     svg.insertBefore(layer,svg.querySelector('.rs-actor-labels'));
     const restore=[];
     // 站姿从脚底微微前倾，不移动脚点。另一手照常持物，交接物只画一份。
@@ -1783,7 +1783,7 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
         if(!(t===0&&a.stored||t===1&&b.stored))RoomPixel.propAt(ctx,prop,[x,y]);
         ctx.globalCompositeOperation='destination-out';
         for(const [end,image,u,v] of masks){
-          ctx.save();ctx.translate(u,v);ctx.transform(...end.matrix);ctx.drawImage(image,-48,-111);ctx.restore();
+          ctx.save();ctx.translate(u,v);ctx.transform(...end.matrix);ctx.drawImage(image,-48,-111,96,128);ctx.restore();
         }
         ctx.globalCompositeOperation='source-over';
         const pixels=ctx.getImageData(0,0,184,184);
@@ -1815,7 +1815,7 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
     const sprite=node.querySelector('.rs-supported,.rs-pixel');
     const [u,v]=iso(old.x,old.y,old.z*ISO.pixelsPerMetre),[x,y]=iso(next.x,next.y,next.z*ISO.pixelsPerMetre);
     const ghost=el('image',{x:u-x-96,y:v-y-96,width:192,height:192,class:'rs-support-change',
-      style:'image-rendering:pixelated','pointer-events':'none'},node);
+      style:'image-rendering:auto','pointer-events':'none'},node);
     ghost.style.filter=sprite.style.filter;
     const open=before&&!after,close=after&&!before,change=old.posture!==next.posture;
     const quilt=open?previous.cover:close?node.cover:null;
@@ -1856,7 +1856,7 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
     const clip=el('clipPath',{id:'rs-bend-'+uidCounter++,clipPathUnits:'userSpaceOnUse'},layer);
     const cut=el('path',{},clip);
     const temp=el('image',{x:-48,y:-111,width:96,height:128,'clip-path':'url(#'+clip.id+')',
-      style:'image-rendering:pixelated'},layer);
+      style:'image-rendering:auto'},layer);
     temp.style.filter=sprite.style.filter;
     const base=iso(next.x,next.y,next.z*ISO.pixelsPerMetre),start=performance.now();
     const levels=[0,.15,.37,.64,.88,1];
@@ -2148,7 +2148,7 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
           ag.turnLeaf=leaf=>RoomPixel.stillFrame(a,depthBoxes,iso,ISO,furnitureDepth,leaf);
         }
         const seated=el("image",{href:url,x:-96,y:-96,width:192,height:192,class:"rs-supported",
-          style:"image-rendering:pixelated","pointer-events":"none"},ag);
+          style:"image-rendering:auto","pointer-events":"none"},ag);
         let hx, hy, hw, hh;
         if(a.pixelPose.posture==='lie' && a.pixelPose.contacts?.points){
           const jpts=Object.values(a.pixelPose.contacts.points).map(([x,y,z])=>iso(x,y,z*ISO.pixelsPerMetre));
@@ -2195,7 +2195,7 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
       } else if (a.pixelDir && mode !== "plan") {
         labelTopOffset=-114;
         const sprite=el("image",{class:"rs-pixel",x:-48,y:-111,width:96,height:128,
-          style:"image-rendering:pixelated", "pointer-events":"none"},ag);
+          style:"image-rendering:auto", "pointer-events":"none"},ag);
         el("rect",{class:"rs-actor-hit",x:-16,y:-101,width:32,height:104,
           fill:"transparent","pointer-events":"all"},ag);
         const id='rs-pixel-'+uidCounter++;
