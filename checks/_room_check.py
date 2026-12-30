@@ -1552,30 +1552,28 @@ for(const layer of ['forest_watch','forest_bag','nav_clip','nav_glasses','knight
                     'forest_pants','nav_pants','knight_pants','white_socks','forest_shoes','nav_shoes']){
   assert.notEqual(sample('user',[layer]).url,sample('user',[]).url,layer);
 }
-// 合图识别成功时，各表情必须保留同一人头部；空白或透明区域不得被误判为眼睛。
-function tile(centers,opacity=255){
-  const data=new Uint8ClampedArray(52*41*4).fill(255);
-  for(const x of centers)for(let dx=-2;dx<=2;dx++)data.set([32,32,32,opacity],4*(22*52+x+dx));
-  return {width:52,height:41,marker:123,getContext:()=>({getImageData:()=>({data})})};
+// 分件帧直接按关节绘制，衣服不能改变头部的像素和锚点。
+const item=(slot,template,color='#135779')=>({v:1,id:'same',slot,template,color});
+const part=(...visuals)=>RoomPixel.frame('s','idle',0,'user',{layers:[],visuals});
+for(const [slot,a,b] of [['top_style','tee','shirt'],['outer_style','coat','long_coat'],
+  ['bottom_style','shorts','pants'],['bottom_style','pants','skirt'],['shoe_style','boots','sneakers'],
+  ['headwear','hat','headphones'],['wristwear','watch','bracelet'],['accessory','earrings','glasses']]){
+ const first=part(item(slot,a)),second=part(item(slot,b));
+ assert.notEqual(first.url,second.url,slot);assert.deepEqual(first.joints,second.joints);
 }
+for(const m of ['claudia','user','charlotte','gemina']){
+ const face=visuals=>RoomPixel.frame('s','idle',0,m,{layers:[],visuals}).url.split(',').slice(0,96*48);
+ assert.deepEqual(face([]),face([item('top_style','shirt'),item('outer_style','coat'),item('bag','bag')]));
+ for(const expression of ['focus','frown','smile','sleep'])assert.notEqual(sample(m,[],expression).url,sample(m,[]).url);
+}
+const coat=item('outer_style','coat');
+for(const change of [{length:.94},{material:'leather'},{pattern:'stripes'},{trim_color:'#77ff99'},{closure:'open'}])
+ assert.notEqual(part(coat).url,part({...coat,...change}).url,JSON.stringify(change));
+assert.notEqual(part(item('sleeve_style','short')).url,part(item('sleeve_style','long')).url);
 const normal=RoomPixel.frame('s','idle',0,'gemina');
-const head=tile([21,31]);
-const preview=RoomPixel.frame('s','idle',0,'gemina',{},head);
-assert.equal(RoomPixel.frame('s','idle',0,'gemina'),normal);
-RoomPixel.install('gemina',['s','w','n','e'],[head,tile([17]),tile([]),tile([35])]);
-const at=(f,x,y)=>Number(f.url.split(',')[y*96+x]);
-for(const dir of ['s','w','n','e'])for(const expression of ['neutral','focus','sleep','smile','frown']){
- const f=RoomPixel.frame(dir,'idle',0,'gemina',{expression});
- assert.equal(at(f,22,8),123);
-}
-assert.equal(at(preview,42,31),0xfffafa);
-assert.equal(at(preview,44,31),0xd45aa6);
-assert.equal(at(preview,54,31),0xbf602b);
-assert.notEqual(RoomPixel.frame('s','idle',3,'gemina').url,preview.url);
-assert.notEqual(at(RoomPixel.frame('s','idle',0,'gemina',{expression:'sleep'},tile([21,31],0)),22,8),123);
-RoomPixel.resetHeads('gemina');
-assert.equal(RoomPixel.frame('s','idle',0,'gemina').url,normal.url);
-// 内置图集：个人素材只覆盖对应方向；恢复后使用内置图而不是清空所有头像。
+assert.notEqual(RoomPixel.frame('s','idle',3,'gemina').url,normal.url);
+assert(!RoomPixel.install&&!RoomPixel.resetHeads);
+// 旧图集只取底行的四张书本道具，不读人物图块。
 const create=document.createElement, source={naturalWidth:416,naturalHeight:139};
 let cells=[];
 function loadSheet(input){
@@ -1588,16 +1586,9 @@ function loadSheet(input){
 }
 assert.throws(()=>loadSheet({...source,naturalHeight:123}));
 loadSheet(source);
-assert.equal(cells.length,28);
-assert.deepEqual(cells.slice(-4),[0,1,2,3].map(i=>[i*22,123,22,16]));
-const builtin=(d,m='gemina')=>at(RoomPixel.frame(d,'idle',0,m),22,8);
-for(const [y,m] of ['claudia','charlotte','gemina'].entries())
- for(const [x,d] of ['s','w','n','e','sw','nw','ne','se'].entries())assert.equal(builtin(d,m),1000+x*52+y*41);
-RoomPixel.install('gemina',['s','w','n','e'],[head,head,head,head]);
-assert.equal(builtin('s'),123);assert.equal(builtin('sw'),1290);
-assert.equal(builtin('s','claudia'),1000);
-RoomPixel.resetHeads('gemina');assert.equal(builtin('s'),1082);
-// 常服使用同一张整身原画，衣层变化或个人头像必须切回分层渲染。
+assert.deepEqual(cells,[0,1,2,3].map(i=>[i*22,123,22,16]));
+assert.equal(RoomPixel.frame('s','idle',0,'gemina').url,normal.url);
+// 常服保留精确匹配的整身原画，衣层变化切回关节绘制。
 const full={naturalWidth:768,naturalHeight:672};
 assert.throws(()=>RoomPixel.loadBodies({...full,naturalHeight:0}));
 RoomPixel.loadBodies(full);
@@ -1644,6 +1635,15 @@ for(const dir of RoomPixel.directions){
  const seat={pixelDir:dir,pixelModel:'claudia',pixelPose:{posture:'sit',anchor:[.2,.3,.45],
    appearance:{...dailyLook,artKey:'custom-mix',visuals:[{v:1,slot:'shoe_style',color:'#ab2233'}]},
    contacts:{props,points:{pelvis:[.2,.3,.5]}}}};
+ const hands={left_palm:[.22,.28,.62],right_palm:[.24,.27,.6]};
+ const held={...seat,pixelPose:{...seat.pixelPose,contacts:{props,points:{...seat.pixelPose.contacts.points,...hands}}}};
+ const ends=RoomPixel.seatedGrip(held,iso,ISO,props[0],true);
+ assert(ends instanceof Map);assert.equal(ends.size,2);
+ for(const prop of props){
+   const [x,y,z]=hands[prop.hands[0]+'_palm'],origin=iso(.2,.3,0),target=iso(x,y,z*ISO.pixelsPerMetre);
+   assert.deepEqual(ends.get(prop),[48+Math.round(target[0]-origin[0]),111+Math.round(target[1]-origin[1])]);
+ }
+ assert(RoomPixel.bend(dir,'claudia',seat.pixelPose.appearance,props,1,ends));
  const [l,r]=props.map(prop=>RoomPixel.seatedGrip(seat,iso,ISO,prop));
  assert(l&&r,'混搭坐姿在没有专属坐姿图时仍须提供接触点握持位置');
  assert.equal(Math.abs(l[0]-r[0]),14);
@@ -1659,10 +1659,12 @@ for(const removed of ['bag','hairpin','cardigan','skirt','tights','watch'])
  RoomPixel.frame('s','idle',0,'claudia',{layers:dailyLook.layers.filter(k=>k!==removed)});
 RoomPixel.frame('s','idle',0,'claudia',{...dailyLook,missing:true});
 RoomPixel.frame('s','idle',0,'claudia',{layers:[...dailyLook.layers,'closed']});
-RoomPixel.install('claudia',['s','w','n','e'],[head,head,head,head]);
-assert.equal(at(RoomPixel.frame('s','idle',0,'claudia',dailyLook),22,8),123);
-assert.equal(strips,count);RoomPixel.resetHeads('claudia');
+assert.equal(strips,count);
+RoomPixel.loadBodies(full);
 RoomPixel.frame('s','idle',0,'claudia',dailyLook);assert(strips>count);
+RoomPixel.loadBodies(full,true);
+const beforeMix=strips,userMix=RoomPixel.frame('s','idle',0,'user',mixLook);
+assert(userMix.joints);assert.equal(strips,beforeMix);
 document.createElement=originalCreate;
 const clock={now:()=>time};let time=0,delay=0;
 Object.defineProperty(global,'performance',{value:clock});
@@ -2053,8 +2055,6 @@ for(const kind of ['stand','sit']){
  RoomPixel.outfit('look',kind,Array(8).fill({width:96,height:112}));
  assert(!RoomPixel.resting(asleep));RoomPixel.clearOutfits();
 }
-RoomPixel.install('claudia',['se','sw','ne','nw'],Array(4).fill({width:52,height:41}));
-assert(!RoomPixel.resting(asleep));RoomPixel.resetHeads('claudia');
 const project=(x,y,z)=>[410+(x-y)*320,164+(x+y)*168-z];
 const relax={naturalWidth:768,naturalHeight:2304};
 assert.throws(()=>RoomPixel.loadRelax(rest));RoomPixel.loadRelax(relax);
@@ -2087,16 +2087,21 @@ for(const posture of ['sit','lean','recline','lie']){
  assert(RoomPixel.canRender(actor));
  assert(!RoomPixel.canRender({...actor,pixelPose:{...actor.pixelPose,contacts:{points:{},props:[]}}}));
  const raw=JSON.stringify(mixed),pixels=[];
- document.createElement=()=>{const c=mixedCreate(),g=c.getContext();
-  g.drawImage=(_src,...args)=>{if(args.length===8)pixels.push(args.slice(-4))};
+ document.createElement=()=>{const c=mixedCreate(),g=c.getContext(),fill=g.fillRect;
+  g.drawImage=()=>assert.fail('混搭坐卧不得裁切站姿或拼接头像');
+  g.fillRect=function(...args){fill(...args);if(this.fillStyle==='#402334')pixels.push(args)};
   c.getContext=()=>g;return c};
  RoomPixel.supported(mixed,[],project,ISO,furnitureDepth);
- assert.equal(JSON.stringify(mixed),raw);assert.equal(pixels.length,1);
- const [x,y,w,h]=pixels[0];assert(w>0&&h>0);
+ assert.equal(JSON.stringify(mixed),raw);assert(pixels.length>30);
  const [px,py,pz]=pose.contacts.points.pelvis,base=project(...pose.anchor.slice(0,2),pose.anchor[2]*ISO.pixelsPerMetre);
  const [u,v]=project(px,py,pz*ISO.pixelsPerMetre);
+ const x=Math.min(...pixels.map(p=>p[0])),y=Math.min(...pixels.map(p=>p[1]));
  if(posture==='lie')assert(Math.abs(Math.round(96+u-base[0])-x-52)<=1);
  else assert.equal(Math.round(96+v-base[1])-y,posture==='recline'?54:60);
+ const first=pixels.splice(0);
+ RoomPixel.supported({...mixed,pixelPose:{...mixed.pixelPose,appearance:{...mixed.pixelPose.appearance,
+   visuals:[{slot:'headwear',v:1,template:'hat',color:'#6688aa'}]}}},[],project,ISO,furnitureDepth);
+ assert.deepEqual(pixels.slice(0,first.length),first,'戴帽不能移动头颈');
 }
 document.createElement=mixedCreate;
 const prevClips=clips,prevCount=count;
@@ -2875,8 +2880,9 @@ def check_iso_cutaway(layout):
     """直接重放 SVG；统计同件家具内部和相邻家具间较近面被覆盖的采样点。"""
     import subprocess
     from pages.room_scene import SCENE_JS
-    # 仅在测试副本中暴露深度查询，读取实际绘制顺序，不使用真实房间文件。
-    script = SCENE_JS.replace('iso, viewport,', 'iso, viewport, furnitureDepth,')
+    # 仅在测试副本中暴露深度查询和交接端点，不使用真实房间文件。
+    script = SCENE_JS.replace('iso, viewport,', 'iso, viewport, furnitureDepth, animateExchange, seatChange, ISO,')
+    script = script.replace('    const prop=b.prop||a.prop;', '    return [a,b];')
     start = script.index('    function labelY(')
     script += script[start:script.index('\n    if (mode !== "plan")',start)]
     js = 'global.window={};const layout='+json.dumps(layout)+';'+script+r"""
@@ -2890,7 +2896,8 @@ function node(ns,tag){
   return {tag:tag||ns,attrs:{},children:[],dataset:{},style:{},events:{},
     classList:{add(){},remove(){}},querySelector(){return null},querySelectorAll(){return []},
     appendChild(n){this.children.push(n);this.lastChild=n},append(...args){args.forEach(n=>this.appendChild(n))},
-    setAttribute(k,v){assert(!/NaN|Infinity/.test(v));this.attrs[k]=v},addEventListener(k,f){this.events[k]=f}};
+    getAttribute(k){return this.attrs[k]},setAttribute(k,v){assert(!/NaN|Infinity/.test(v));this.attrs[k]=v},
+    addEventListener(k,f){this.events[k]=f}};
 }
 global.document={createElement:node,createElementNS:node};
 function points(n){return n.attrs.points.split(' ').map(p=>p.split(',').map(Number))}
@@ -3004,6 +3011,77 @@ for(let q=0;q<4;q++){
   });
   for(const [i,r] of rects.entries())for(const t of rects.slice(i+1))
     assert(r[2]<=t[0]||t[2]<=r[0]||r[3]<=t[1]||t[3]<=r[1],JSON.stringify(rects));
+}
+// 只替代画布输出，重放真实场景分支、换装签名和交接起止点。
+global.matchMedia=()=>({matches:true});
+RoomPixel.play=()=>()=>{};RoomPixel.stillFrame=()=>'seat';
+const {animateExchange,ISO}=window.RoomScene;
+const look={layers:['shirt'],artKey:'mix',visuals:[{v:1,slot:'shoe_style',color:'#234567'}],
+  match:{key:'mix',pose:'sit',revision:'one'}};
+const standing={id:'ok',pixelModel:'claudia',pixelDir:'se',anchor:{x:.2,y:.3},
+  pixelPose:{anchor:[.2,.3,0],posture:'stand',facing:[1,0],appearance:{layers:[]},contacts:null}};
+const joints={pelvis:[.5,.5,.5],chest:[.5,.5,.8],head:[.5,.5,1],hair:[.5,.5,1.1]};
+for(const side of ['left','right'])for(const joint of ['shoulder','palm','knee','ankle','toe'])
+  joints[side+'_'+joint]=[.53,side==='left'?.47:.53,.64];
+const seated={...standing,id:'seat',anchor:{x:.5,y:.5},standee_url:'old.png',avatar_url:'pin.png',
+  pixelPose:{anchor:[.5,.5,.45],posture:'sit',facing:[1,0],location:{furniture_id:'chair'},
+    appearance:look,contacts:{points:joints,props:[]}}};
+function draw(occupants,quarter=0){
+  const stage=node();
+  window.RoomScene.render(stage,{...state,occupants},{mode:'iso',quarter});
+  return stage.children[0].children.find(n=>n.attrs.class==='rs-actors').children;
+}
+for(let q=0;q<4;q++){
+  const bad=[{anchor:[.5,.3]},{anchor:[.5,NaN,.5]},{facing:{}},{contacts:null},
+    ...[null,{},[.2,.5],[.2,.5,Infinity]].map(left_palm=>({contacts:{points:{...joints,left_palm},props:[]}}))]
+    .map(change=>({...seated,pixelPose:{...seated.pixelPose,...change}}));
+  bad.push({...seated,pixelPose:null},{...seated,anchor:{x:'?',y:.5}},{...seated,anchor:{x:.5,y:.5,z:Infinity}});
+  const occupants=[standing,seated,...bad.map((a,i)=>({...a,id:'bad'+i}))],raw=structuredClone(occupants);
+  const [ok,sit,...pins]=RoomView.scene({...state,occupants},q).occupants;
+  assert(ok.pixelDir&&sit.pixelDir&&!ok.pixelPose.contacts);
+  const unladen={...standing,pixelPose:{...standing.pixelPose,contacts:{points:{},props:[]}}};
+  assert(RoomView.scene({...state,occupants:[unladen]},q).occupants[0].pixelDir);
+  assert(pins.every(a=>!a.pixelDir&&!a.pixelPose&&!a.standee_url&&a.avatar_url==='pin.png'));
+  assert(pins[0].anchor&&!pins.at(-2).anchor&&!pins.at(-1).anchor);
+  const actors=draw(occupants,q);
+  assert.deepEqual(actors.filter(n=>n.poseState).map(n=>n.poseState.posture).sort(),['sit','stand']);
+  assert.equal(actors.filter(n=>n.children.some(c=>c.attrs.href==='pin.png')).length,bad.length);
+  assert.deepEqual(occupants,raw);
+}
+const seatNode=(props,appearance=look,pts=joints)=>draw([{...seated,pixelPose:{...seated.pixelPose,
+  appearance,contacts:{points:pts,props}}}])[0];
+const empty=seatNode([],look,{...joints,left_palm:[.47,.55,.6],right_palm:[.48,.55,.6]});
+const changed=seatNode([],{...look,visuals:[{...look.visuals[0],color:'#654321'}]});
+for(const key of ['identity','costume'])assert.notEqual(empty.poseState[key],changed.poseState[key]);
+const revised=seatNode([],{...look,match:{...look.match,revision:'two'}});
+assert.notEqual(empty.poseState.costume,revised.poseState.costume);
+// 站坐快照的图集版本和道具引用均不同，两个方向都应能用坐姿帧道具找到地面握点。
+const carried=seatNode([{kind:'book',hands:['left']}]);
+const upright=draw([{...standing,anchor:seated.anchor,pixelPose:{...standing.pixelPose,anchor:[.5,.5,0],
+  contacts:{points:joints,props:structuredClone(carried.poseState.props)},
+  appearance:{...look,match:{...look.match,pose:'stand',revision:'three'}}}}])[0];
+assert.equal(carried.poseState.identity,upright.poseState.identity);
+let bends=0;
+global.matchMedia=()=>({matches:false});global.requestAnimationFrame=()=>1;
+RoomPixel.bend=(dir,model,look,props,level,grip)=>{
+  assert(grip.get(props[0]).every(Number.isFinite));bends++;return 'bend';
+};
+for(const [old,current] of [[upright,carried],[carried,upright]]){
+  current.isConnected=true;current.querySelector=()=>node();
+  window.RoomScene.seatChange(current,{pose:old.poseState});
+}
+assert.equal(bends,2);
+global.matchMedia=()=>({matches:true});
+for(const hands of [['left'],['left','right']]){
+  const hand={actor:'seat',kind:'book',hands},bag={...hand,hands:[]};
+  const held=seatNode([{kind:'book',hands}]);
+  assert.equal(held.poseState.costume,empty.poseState.costume);
+  assert.notEqual(held.poseState.identity,empty.poseState.identity);
+  const ends=(old,current,from,to)=>animateExchange({querySelectorAll:()=>[current]},state,
+    new Map([['seat',{pose:old.poseState}]]),from,to);
+  const [source]=ends(held,empty,hand,bag),[,dest]=ends(empty,held,bag,hand);
+  const [x,y]=iso(.53,hands.length===1?.47:.5,.64*ISO.pixelsPerMetre);
+  for(const end of [source,dest])assert(Math.hypot(end.x-x,end.y-y)<1e-6);
 }
 if(process.env.OIT_ISO_REPORT)console.log('iso [depth conflicts, door width, rug aligned]',samples);
 """
@@ -3128,8 +3206,9 @@ function element(){
  setAttribute(k,v){assert(!/NaN|Infinity/.test(v));if(k==='points')marks.push(v)},addEventListener(){}};
 }
 global.document={createElement:element,createElementNS:element};
-const p={anchor:[.25,.5,.3],facing:[1,0],contacts:{points:{left_palm:[.2,.4,.7]}}};
-const a={id:'user',anchor:{x:.25,y:.5},pixelDir:'se',pixelPose:p,standee_url:'sample.png'};
+const p={anchor:[.25,.5,.3],facing:[1,0],posture:'stand',appearance:{layers:[]},
+  contacts:{props:[],points:{left_palm:[.2,.4,.7]}}};
+const a={id:'user',anchor:{x:.25,y:.5},pixelModel:'user',pixelDir:'se',pixelPose:p,standee_url:'sample.png'};
 const state={room:{id:'a'},layout,occupants:[a],local_lights:[{x:.1,y:.2,z:.6}]};
 const original=JSON.stringify(state),views=new Set();
 for(let q=0;q<4;q++){
@@ -3245,7 +3324,6 @@ def check_room_feedback():
                 assert grid[0]+grid[1] == [v['name'][:120] for v in clothes[:n]]+['空白']*(2*cols-n)
                 assert result[0]['image'].startswith('data:image/png;') and '_sheet' not in result[0]
             from pathlib import Path
-            from pages.room_atlas import HEAD_SETS
             refs = page.comm.snapshot_refs
             refs.dir = root
             refs.list_refs.return_value = [dict(id='sample',tag='Claudia',outfit_preset='preset_default'),
@@ -3269,26 +3347,11 @@ def check_room_feedback():
                     else:
                         raise AssertionError('断连不应成功')
                     opening.assert_called_once()
-            head = dict(type='pixel_head_sheet',room_id=rid,model='claudia',group='axes')
-            for bad in (dict(group='all'),dict(room_id='no'),dict(model='user'),dict(model='gemina')):
-                assert not page._handle_web_action(dict(head,**bad))['ok']
-            for group, dirs in HEAD_SETS.items():
-                raw = json.dumps(dict(head,group=group)).encode()
-                handler.headers = {'Content-Length':str(len(raw))}
-                handler.rfile = io.BytesIO(raw)
-                result.clear()
-                with patch('ai_assist.generate_image',return_value=(original,'image/png')) as generate:
-                    handler.do_POST()
-                    generate.assert_called_once()
-                assert generate.call_args.kwargs['reference_images'] == [(original,'Claudia · 常服三视图')]
-                assert generate.call_args.kwargs['aspect_ratio']=='1:1'
-                assert result[0]['directions']==list(dirs) and '_head_sheet' not in result[0]
-                with server._sheet_lock, patch('ai_assist.generate_image') as generate:
-                    handler.rfile = io.BytesIO(raw)
-                    handler.do_POST()
-                    assert not result[-1]['ok'] and '_head_sheet' not in result[-1]
-                    generate.assert_not_called()
-            # 只给已确认的四个方向写入独立素材文件。旧页面、旧房间或损坏图块不覆盖当前组。
+            # 旧页面请求不应加载个人图块、触发生图或写入缓存。
+            with patch('ai_assist.generate_image') as generate:
+                for old in ('pixel_head_sheet','pixel_atlas'):
+                    assert not page._handle_web_action(dict(type=old,room_id=rid,model='claudia',group='axes',op='load'))['ok']
+                generate.assert_not_called()
             import base64
             page.data_dir = root
             from pages.room_outfit_art import outfit_key,ORDER
@@ -3361,30 +3424,6 @@ def check_room_feedback():
             assert handle(dict(art,op='reset',confirmed=True,revision=saved['revision']))['ok']
             assert match_art('user',key,root,'stand') is None
             assert handle(art)['tiles'] is None and not handle(write)['ok']
-            load = dict(type='pixel_atlas', op='load', room_id=rid, model='claudia')
-            def cache(**params):
-                return page._handle_web_action(dict(load, **params))
-            assert cache()['groups'] == {}
-            tile = base64.b64encode((bytes(4) + b'\xff' * 200 + bytes(4)) * 41).decode()
-            save = dict(op='save', group='axes', directions=list(HEAD_SETS['axes']),
-                        revision='', tiles=[tile] * 4, confirmed=True)
-            for invalid in (dict(confirmed=False), dict(tiles=[tile] * 3), dict(tiles=['?'] * 4),
-                            dict(model='../bad'), dict(room_id='away'), dict(directions=['s'] * 4)):
-                assert not cache(**dict(save, **invalid))['ok']
-            first = cache(**save)
-            assert first['ok'] and not cache(**save)['ok']
-            assert cache()['groups'] == {'axes': [tile] * 4}
-            assert not cache(model='gemina')['groups']
-            other = dict(save, revision=first['revision'], group='diagonal', directions=list(HEAD_SETS['diagonal']))
-            second = cache(**other)
-            assert second['ok'] and set(cache()['groups']) == set(HEAD_SETS)
-            with patch('continuity.durable_write', side_effect=OSError):
-                assert not cache(op='reset', revision=second['revision'])['ok']
-            assert cache()['revision'] == second['revision']
-            assert cache(op='reset', revision=second['revision'])['ok']
-            assert not cache()['groups'] and not cache(**save)['ok']
-            (Path(root)/'room_visuals/pixel/claudia.atlas').write_bytes(b'{')
-            assert not cache()['ok'] and cache(model='charlotte')['ok']
             assert before == s.action_revision
         finally:
             server.stop()
@@ -3393,12 +3432,7 @@ def check_room_feedback():
         js = CLOSET_JS + ATLAS_JS + r"""
 const assert=require('node:assert/strict');
 assert.equal(RoomSheet.limit,6);
-assert.equal(new Set(Object.values(atlasGroups).flat()).size,8);
-const blank=new Uint8ClampedArray(64*64*4).fill(255);
-assert.throws(()=>RoomAtlas.isolate(blank.slice(),64,64));
-for(let i=12;i<52;i++)for(const [x,y] of [[i,12],[i,51],[12,i],[51,i]])blank[(y*64+x)*4]=40;
-assert.deepEqual(RoomAtlas.isolate(blank,64,64),[12,12,40,40]);
-assert.equal(blank[3],0);assert.equal(blank[(32*64+32)*4+3],255);
+assert.deepEqual(Object.keys(RoomAtlas),['enter']);
 for(const count of [0,7,1.5])assert.equal(RoomSheet.grid(count),null);
 (async()=>{
 for(const cols of [2,3]){

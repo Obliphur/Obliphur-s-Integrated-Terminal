@@ -360,10 +360,46 @@ async function checkMixedLayers(page) {
       if(a.url===b.url || a.palms.left.join()!==b.palms.left.join()) throw Error('步态、主色或缓存错误');
       frames++;
     }
+    // 真画布比较：骨架不随衣服变形，同槽位上衣必须保留内搭，裁片不得脱离裤腿。
+    const spec=(slot,template,color)=>({v:1,slot,template,color,id:template});
+    const shirt=spec('top_style','shirt','#f3bf08'), vest=spec('top_style','vest','#399673');
+    const coat={...spec('outer_style','coat','#285abb'),closure:'open'};
+    const band=c=>[[c,0,8,20,8,20,11,0,11]];
+    const pants={...spec('bottom_style','pants','#683455'),design:{cut:'pants',length:11,hem:8,
+      front:band('#fc2711'),back:band('#16effa')}};
+    const pixels=f=>{
+      const g=f.canvas.getContext('2d'),p=g.getImageData(0,0,96,128).data;
+      return Uint32Array.from({length:96*128},(_,i)=>p[4*i+3]?p[4*i]*65536+p[4*i+1]*256+p[4*i+2]:0);
+    };
+    for(const model of ['user','claudia','charlotte','gemina']){
+      const render=(visuals,d='s',i=0)=>RoomPixel.frame(d,'walk',i,model,{layers:[],visuals});
+      const set=[shirt,vest,coat,pants], opened=render(set), closed=render([shirt,vest,{...coat,closure:'closed'},pants]);
+      const a=pixels(opened),b=pixels(closed);
+      if(!a.includes(0x399673)||!a.includes(0xf3bf08)||b.includes(0x399673)||b.includes(0xf3bf08))
+        throw Error(model+' 开襟遮挡不正确');
+      const cardigan={...coat,id:'knit',template:'cardigan',color:'#c226a6',partial:true};
+      const layered=pixels(render([shirt,cardigan,coat,pants]));
+      if(![0xc226a6,0x285abb,0xf3bf08].every(v=>layered.includes(v)))throw Error(model+' 双层开襟覆盖');
+      const over=pixels(render([shirt,{...coat,closure:'closed'},vest,pants]));
+      if(!over.includes(0x399673)||over.includes(0xf3bf08))throw Error(model+' 衣层按类别错误重排');
+      const boot=spec('shoe_style','boots','#225599');
+      const darker=pixels(render([...set,boot]));
+      if(!darker.includes(0x225599)||a.slice(0,80*96).some((v,k)=>v!==darker[k]))throw Error(model+' 换靴改变上半身');
+      for(const d of RoomPixel.directions)for(const k of [0,2,4,6]){
+        const f=render(set,d,k),g=render([...set,boot],d,k),p=pixels(f);
+        if(JSON.stringify(f.joints)!==JSON.stringify(g.joints)||!Object.values(f.joints).flat().every(Number.isFinite))
+          throw Error(model+' 换鞋后关节漂移');
+        const rear=d.startsWith('n'),color=rear?0x16effa:0xfc2711;
+        if(!p.includes(color)||p.includes(rear?0xfc2711:0x16effa))throw Error(model+'/'+d+' 裁片正背面错误');
+        const {left_knee:l,right_knee:r}=f.joints;
+        for(let j=0;j<p.length;j++)if(p[j]===color&&![l,r].some(([x,y])=>Math.abs(j%96-x)<=8&&Math.abs((j/96|0)-y)<=10))
+          throw Error(model+'/'+d+' 裤片脱离膝盖');
+      }
+    }
     return {turns:new Set(turns).size,distinct,frames};
   });
   assert.deepEqual(result, {turns:4,distinct:true,frames:64});
-  console.log('ROOM MIXED LAYERS OK');
+  console.log('ROOM MIXED LAYERS + PARTS OK');
 }
 
 async function interactions(page, {actions, plans, walks, requests, direction, choose, svg, ready, near}) {

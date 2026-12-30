@@ -255,27 +255,34 @@ const RoomView=(()=>{
     }
   }
   function scene(state,q){
-    if(!q)return state;
     const point=p=>{
-      if(!p)return p;
+      if(!q||!p)return p;
       const [x,y]=turn(q,[p.x,p.y]);
       return {...p,x,y};
     };
+    // 先逐人校验原始坐标，再解构旋转；损坏的地图锚点也不能传给回退棋子。
+    const occupants=(state.occupants||[]).map(a=>{
+      const at=a.anchor;
+      const anchor=Number.isFinite(at?.x)&&Number.isFinite(at.y)&&
+        (at.z===undefined||Number.isFinite(at.z))?point(at):null;
+      if(!a.pixelDir)return {...a,anchor};
+      if(!anchor||!RoomPixel.canRender(a)){
+        const avatar_url=a.is_me||a.id==='user'||state.show_pin_avatar===false?'':a.avatar_url;
+        return {...a,anchor,pixelDir:null,pixelPose:null,standee_url:'',standee_offset:null,avatar_url};
+      }
+      if(!q)return a;
+      const p=a.pixelPose,facing=turn(q,p.facing,true);
+      const contacts=p.contacts&&{...p.contacts,points:Object.fromEntries(
+        Object.entries(p.contacts.points).map(([key,v])=>[key,turn(q,v)]))};
+      return {...a,anchor,pixelDir:RoomPixel.direction(facing),
+        pixelPose:{...p,anchor:turn(q,p.anchor),facing,contacts}};
+    });
+    if(!q)return {...state,occupants};
     const walls=['north','east','south','west'];
     const items=(state.layout?.items||[]).map(it=>{
       const wall=walls.indexOf(it.wall);
       return {...point(it),w:q%2?it.h:it.w,h:q%2?it.w:it.h,
         wall:wall<0?it.wall:walls[(wall+q)%4],sourceItem:it};
-    });
-    const occupants=(state.occupants||[]).map(a=>{
-      const p=a.pixelPose;
-      const row={...a,anchor:point(a.anchor)};
-      if(!a.pixelDir||!p)return row;
-      const facing=turn(q,p.facing,true);
-      const contacts=p.contacts&&{...p.contacts,points:Object.fromEntries(
-        Object.entries(p.contacts.points).map(([key,v])=>[key,turn(q,v)]))};
-      return {...row,pixelDir:RoomPixel.direction(facing),
-        pixelPose:{...p,anchor:turn(q,p.anchor),facing,contacts}};
     });
     return {...state,quarter:q,layout:{...state.layout,items},occupants,
       local_lights:(state.local_lights||[]).map(point),
@@ -1550,21 +1557,23 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
     const boxes=group[0].poseState.boxes;
     function endpoint(row,source){
       if(row.actor){
-        const node=nodes.get(row.actor),p=node.poseState;
-        const pose=source?prevActors.get(row.actor).pose:p;
-        const [u,v]=iso(p.x,p.y,p.z*ISO.pixelsPerMetre);
-        const z=(p.x+p.y)*ISO.hw;
-        if(!row.hands.length)return {x:u,y:v-(p.posture==='sit'?9:42),z,stored:true};
+        const node=nodes.get(row.actor);
+        // 交出物品后手掌可能已经收回，源端坐标和握点必须同取上一帧。
+        const pose=source?prevActors.get(row.actor).pose:node.poseState;
+        const [u,v]=iso(pose.x,pose.y,pose.z*ISO.pixelsPerMetre);
+        const z=(pose.x+pose.y)*ISO.hw;
+        if(!row.hands.length)return {x:u,y:v-(pose.posture==='sit'?9:42),z,stored:true};
         const prop=pose.props.find(a=>a.kind===row.kind&&a.hands.join()===row.hands.join());
         if(!prop)return;
-        if(p.posture==='stand'){
-          const f=RoomPixel.frame(p.dir,'idle',0,p.model,p.look),grip=RoomPixel.gripPoint(f,prop);
-          if(grip)return {x:u-48+grip[0],y:v-111+grip[1],z,node,prop};
-        }else{
-          const first=p.palms[row.hands[0]],other=p.palms[row.hands[1]];
-          const grip=pose.grips.get(prop)||(other?first.map((v,i)=>(v+other[i])/2):first);
-          if(grip)return {x:u-48+grip[0],y:v-111+grip[1],z,node,prop};
+        let grip=pose.grips.get(prop);
+        if(pose.posture==='stand'){
+          const f=RoomPixel.frame(pose.dir,'idle',0,pose.model,pose.look);
+          grip=RoomPixel.gripPoint(f,prop);
+        }else if(!grip){
+          const first=pose.palms[row.hands[0]],other=pose.palms[row.hands[1]];
+          grip=other?first.map((v,i)=>(v+other[i])/2):first;
         }
+        if(grip)return {x:u-48+grip[0],y:v-111+grip[1],z,node,prop};
         return;
       }
       if(row.anchor){
@@ -1743,7 +1752,8 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
       const k=Math.min(5,Math.floor(t*6));
       if(k!==last){
         const dir=k===0?standing.dir:sitting.dir;
-        temp.setAttribute('href',RoomPixel.bend(dir,next.model,next.look,next.props,levels[k],sitting.grip));last=k;
+        // 握点以坐姿快照的道具对象为键，起身时不能改用新站姿的同名副本。
+        temp.setAttribute('href',RoomPixel.bend(dir,next.model,next.look,sitting.props,levels[k],sitting.grip));last=k;
       }
       const w=t*t*(3-2*t),x=standing.x+(sitting.x-standing.x)*w,y=standing.y+(sitting.y-standing.y)*w;
       const [u,v]=iso(x,y,0);
@@ -1977,12 +1987,15 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
       }
       if(a.pixelDir&&mode!=='plan'){
         const pose=a.pixelPose,look=pose.appearance||{},props=pose.contacts?.props||[];
+        // 原画的膝上握点不适用于分件坐姿；混搭物品按当帧的真实掌心投影。
+        const artSeat=pose.posture==='sit'&&RoomPixel.hasArtwork(a);
+        // 站坐图集各自有版本；同姿交接须匹配图集，跨姿过渡只比较穿搭和持物。
+        const costume=[a.pixelModel,look.artKey,look.layers,look.missing,look.visuals,look.builtin];
         ag.poseState={x:a.anchor.x,y:a.anchor.y,z:pose.anchor[2],posture:pose.posture,dir:a.pixelDir,
           slot:pose.location?.furniture_id,model:a.pixelModel,look,props,boxes:depthBoxes,
-          palms:{},grips:new Map(props.map(prop=>[prop,RoomPixel.seatedGrip(a,iso,ISO,prop)])),
+          palms:{},grips:new Map(artSeat?props.map(prop=>[prop,RoomPixel.seatedGrip(a,iso,ISO,prop)]):[]),
           grip:RoomPixel.seatedGrip(a,iso,ISO,props[0],true),
-          costume:JSON.stringify([a.pixelModel,look.artKey,look.layers,look.missing]),
-          identity:JSON.stringify([a.pixelModel,look.artKey,look.layers,props])};
+          costume:JSON.stringify([...costume,look.match]),identity:JSON.stringify([...costume,props])};
         if(pose.posture==='sit')for(const side of ['left','right']){
           const [x,y,z]=pose.contacts.points[side+'_palm'],[u,v]=iso(x,y,z*ISO.pixelsPerMetre);
           ag.poseState.palms[side]=[48+u-sp[0],111+v-sp[1]];
@@ -2133,10 +2146,7 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
           preserveAspectRatio: "xMidYMid slice",
           "clip-path": `url(#${clipId})`,
         }, ag);
-        avatar.addEventListener('error',()=>{
-          const fallback=RoomPixel.pinAvatar(a.pixelModel);
-          if(fallback&&fallback!==a.avatar_url)avatar.setAttribute('href',fallback);
-        },{once:true});
+        avatar.addEventListener('error',()=>avatar.remove(),{once:true});
         labelTopOffset = -64;
         if (a.activity) {
           el("circle", { cx: 13.5, cy: -41, r: 3.8, fill: pal.gold, stroke: pal.card, "stroke-width": 1.2 }, ag);
@@ -2384,13 +2394,6 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
       const mode = opts.mode === "plan" ? "plan" : "iso";
       const light = opts.light || "day";
       const q=mode==="iso"?(opts.quarter&3):0;
-      // 图片只是精细化资源。骨架和衣层完整时直接渲染；仅无法定位的人物退回棋子。
-      if(mode==='iso'&&state.occupants)state={...state,occupants:state.occupants.map(a=>{
-        if(!a.pixelDir||RoomPixel.canRender(a))return a;
-        const avatar_url=a.is_me||a.id==='user'||state.show_pin_avatar===false?'':
-          a.avatar_url||RoomPixel.pinAvatar(a.pixelModel);
-        return {...a,pixelDir:null,pixelPose:null,standee_url:'',standee_offset:null,avatar_url};
-      })};
       state=RoomView.scene(state,q);
       const callbacks = {
         onClickFacility: opts.onClickFacility,

@@ -9,7 +9,10 @@ sys.path.insert(0, str(ROOT))
 import clothing_design as protocol
 from clothing_design import clean_visual_spec
 from comm.comm_clothing_design import parse_relationship_clothing
-from comm.comm_wardrobe import default_items, formal_items, normalize_items, normalize_outfit
+from comm.comm_wardrobe import (default_items, formal_items, formal_preset, normalize_items,
+                                normalize_outfit, preset_outfits)
+from comm.room_appearance import appearance
+from comm.room_layers import visible
 from orchestra import office_design, rehearsal
 
 
@@ -78,11 +81,83 @@ def check_gift():
     assert normalize_outfit(outfit, catalog) == outfit
 
 
+def check_legacy_wardrobe():
+    from pages.room_outfit_art import builtin_keys, outfit_key
+
+    # 原图常服仍只使用图集分层；把同件实物换成礼物 ID 后才按名称推断。
+    for actor in ("user", "Claudia.txt", "Charlotte.txt", "Gemina.txt"):
+        suits = preset_outfits(actor)
+        for suit in suits if actor == "user" else suits[:1]:
+            outfit = suit["outfit"]
+            key = outfit_key(actor, outfit)
+            look = appearance(actor, outfit)
+            assert not look["missing"] and "visuals" not in look
+            assert key in builtin_keys(actor) and outfit_key(actor, outfit) == key
+
+    daily = preset_outfits("Gemina.txt")[0]["outfit"]
+    copied = {part: [dict(i, id="gift_" + i["id"]) for i in items] for part, items in daily.items()}
+    look = appearance("user", copied)
+    assert look["missing"] and not look["layers"]
+    assert [v["template"] for v in look["visuals"]] == [
+        "hairpin", "tee", "cardigan", "headphones", "bag", "bracelet", "skirt", "socks", "sneakers"]
+
+    expected = {
+        "morning_andante": ["hat", "glasses", "shirt", "tie", "coat", "bag", "pants"],
+        "silver_oath": ["shirt", "coat", "long_coat", "bow", "pants", "boots"],
+        "dawn_dusk": ["glasses", "shirt", "tie", "vest", "long_coat", "gloves", "pants", "shoes"],
+        "silver_ink": ["shirt", "tie", "vest", "long_coat", "gloves", "pants", "boots"],
+        "deep_space_nav": ["glasses", "shirt", "vest", "long_coat", "sleeves", "gloves", "pants", "boots"],
+        "stellar_coord": ["glasses", "shirt", "tie", "vest", "long_coat", "gloves", "pants", "shoes"],
+    }
+    for event, templates in expected.items():
+        data = json.loads((ROOT / "defaults/clothing_events" / (event + ".json")).read_text("utf-8"))
+        catalog = {i["id"]: i for i in default_items("user") + data["items"]}
+        outfit = normalize_outfit(data["outfit"], catalog)
+        look = appearance("user", outfit)
+        assert look["missing"] and all(v["fallback"] for v in look["visuals"])
+        assert [v["template"] for v in look["visuals"]] == templates, event
+        if event == "morning_andante":
+            shorts = appearance("user", dict(lower_body=[catalog["user_tan_shorts"]]))
+            assert shorts["visuals"][0]["template"] == "shorts"
+
+
+def check_layer_order():
+    # 两件同槽外衣：敞开时同时可见，外套扣好后连内搭裁片也不能泄露。
+    regions = ["torso", "arm"]
+    shirt = dict(id="shirt", name="短袖衬衫", coverage="C", wear_spec=dict(layer=5, regions=regions))
+    knit = dict(id="knit", name="开衫", coverage="N", closure="open",
+                visual_spec=dict(slot="outer_style", template="cardigan", color="#aaffcc"),
+                wear_spec=dict(layer=10, regions=regions, closure=["open", "closed"], occludes={"open": ["arm"]}))
+    coat = dict(id="coat", name="灰色大衣（黑色内衬）", coverage="N",
+                wear_spec=dict(layer=20, regions=regions, closure=["open", "closed"], default_closure="open",
+                               occludes={"open": ["arm"], "closed": regions}))
+    outfit = dict(body=[shirt, knit, coat])
+    before = json.dumps(outfit)
+    rows = appearance("user", outfit)["visuals"]
+    assert [v["id"] for v in rows] == [i["id"] for i in visible(outfit)["body"]] == ["shirt", "knit", "coat"]
+    assert [(v["template"], v.get("closure"), v.get("partial")) for v in rows] == [
+        ("shirt", None, True), ("cardigan", "open", True), ("long_coat", "open", None)]
+    assert rows[2]["color"] == "#90959e" and "fallback" not in rows[1]
+    assert json.dumps(outfit) == before
+    knit["closure"] = "closed"
+    middle, outer = appearance("user", outfit)["visuals"]
+    assert middle == dict(rows[1], closure="closed") and outer == rows[2]
+    coat["closure"] = "closed"
+    outer, = appearance("user", outfit)["visuals"]
+    assert outer == dict(rows[2], closure="closed")
+
+    # 误带裁片的配对占位和手持物不能冒充新衣层或使完整常服缺件。
+    suit = preset_outfits("user")[0]["outfit"]
+    before = appearance("user", suit)
+    for part, iid in (("feet", "user_forest_pants_feet"), ("external", "user_forest_score_folder")):
+        next(i for i in suit[part] if i["id"] == iid)["visual_spec"] = office_design.SAMPLE_TOP
+    suit["external"].append(dict(id="prop", name="手持蓝色书包", coverage="N"))
+    assert appearance("user", suit) == before
+
+
 def check_room_projection():
     from tempfile import TemporaryDirectory
     from comm.comm_room import RoomStore
-    from comm.comm_wardrobe import formal_preset, preset_outfits
-    from comm.room_appearance import appearance
     from pages.room_page import RoomPage
     from pages.room_outfit_art import outfit_key
 
@@ -90,8 +165,9 @@ def check_room_projection():
         for suit in (preset_outfits(actor)[1], formal_preset(actor)):
             items = appearance(actor, suit["outfit"])["visuals"]
             assert all(i["fallback"] for i in items)
-            assert {"bottom_style", "shoe_style"} <= {i["slot"] for i in items}
+            assert {"top_style", "bottom_style", "shoe_style"} <= {i["slot"] for i in items}
             assert not any(i["part"] == "external" for i in items)
+            assert not any(i["id"].endswith(("_feet", "_train", "_gloves_arms")) for i in items)
     with TemporaryDirectory() as root:
         page = RoomPage(None, None, root)
         try:
@@ -130,5 +206,7 @@ if __name__ == "__main__":
     check_designs()
     check_visuals()
     check_gift()
+    check_legacy_wardrobe()
+    check_layer_order()
     check_room_projection()
     print("clothing design OK")

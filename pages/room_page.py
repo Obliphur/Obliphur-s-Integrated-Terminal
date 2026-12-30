@@ -770,21 +770,6 @@ class RoomPage(WebHostBase):
         if atype == 'outfit_art':
             from .room_outfit_art import outfit_action
             return outfit_action(self,body)
-        if atype == 'pixel_atlas':
-            if body.get('room_id') != self.store.current_room_id():
-                return dict(ok=False, toast='房间已切换，未更新头像')
-            from .room_atlas import atlas_cache
-            return atlas_cache(self.data_dir, body)
-        if atype == 'pixel_head_sheet':
-            from .room_atlas import head_sheet
-            if body.get('room_id') != self.store.current_room_id():
-                return dict(ok=False, toast='房间已切换，请重新确认')
-            try:
-                return head_sheet(self.comm, body.get('model'), body.get('group'))
-            except ValueError as exc:
-                return dict(ok=False, toast=str(exc), warn=True)
-            except OSError:
-                return dict(ok=False, toast='无法读取常服三视图', warn=True)
         if atype == "wardrobe_sheet":
             rid = self.store.current_room_id()
             ids = body.get("ids")

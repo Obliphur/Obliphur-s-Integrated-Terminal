@@ -209,19 +209,18 @@ class RoomWebServer:
                     return
                 try:
                     res = srv_ref._handle_action(body)
-                    if isinstance(res, dict) and any(k in res for k in ('_sheet','_head_sheet','_outfit_sheet')):
+                    if isinstance(res, dict) and any(k in res for k in ('_sheet','_outfit_sheet')):
                         import base64
                         import ai_assist
                         outfit = res.pop('_outfit_sheet', None)
-                        head = res.pop('_head_sheet', None)
                         clothing = res.pop('_sheet', None)
                         if not srv_ref._sheet_lock.acquire(blocking=False):
                             self._send_json(200, dict(ok=False, toast='已有合图在生成，请稍后再试', warn=True))
                             return
                         try:
-                            if head or outfit:
-                                profile, prompt, refs = head or outfit
-                                ratio = '3:2' if outfit else '1:1'
+                            if outfit:
+                                profile, prompt, refs = outfit
+                                ratio = '3:2'
                             else:
                                 profile, names = clothing
                                 prompt, ratio = wardrobe_sheet(names)
@@ -1332,7 +1331,7 @@ async function fetchState() {
 
 async function doAction(payload) {
   try {
-    if(!["walk_floor","plan_floor","cancel_contact","seat_contact","pixel_atlas","outfit_art"].includes(payload.type))await roomControls.settle();
+    if(!["walk_floor","plan_floor","cancel_contact","seat_contact","outfit_art"].includes(payload.type))await roomControls.settle();
     if (["object_action", "clothing_action", "wardrobe_outfit_apply", "wardrobe_toggle"].includes(payload.type)) {
       payload.request_id ??= crypto.randomUUID();
       payload.expected_revision ??= STATE?.wardrobe?.revision;
@@ -4217,7 +4216,6 @@ document.getElementById("btnPixel").addEventListener("click",()=>{
     }
     toggle.onclick=()=>{walking=!walking;draw()};
     body.append(row,who,face,toggle);
-    RoomAtlas.controls(body,who);
     draw();
   },[{label:"关闭",onClick:closeModal},{label:pixelTrial?"切换为原立牌":"切换为像素人物",accent:true,onClick:()=>{
     pixelTrial=!pixelTrial;
