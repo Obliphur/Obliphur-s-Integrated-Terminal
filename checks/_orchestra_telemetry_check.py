@@ -66,6 +66,51 @@ def check_agy_usage():
         assert events == untouched and 'agy_totals' not in dest
 
 
+def check_native_diagnostics():
+    from orchestra import native
+    tree, ctx = {}, {}
+    secret, args = '私有', dict(path='私有路径')
+    wire = dict(openai=dict(choices=[dict(message=dict(content=secret, tool_calls=[
+        dict(function=dict(name='read_file', arguments=json.dumps(args, ensure_ascii=False))) for _ in range(3)]))]),
+        gemini=dict(candidates=[dict(content=dict(parts=[dict(thought=True, text='不计入'), dict(text=secret)] +
+            [dict(functionCall=dict(name='read_file', args=args)) for _ in range(3)]))]),
+        anthropic=dict(content=[dict(type='text', text=secret), dict(type='thinking', thinking='不计入')] +
+            [dict(type='tool_use', name='read_file', input=args) for _ in range(3)]))
+    for proto, data in wire.items():
+        started = telemetry.start(ctx)
+        assert '_native_stats' not in ctx
+        result = native.native_call(data, proto, diagnostics=ctx)
+        raw = json.dumps(result, ensure_ascii=False)
+        ctx['usage_events'] = [dict(prompt_tokens=222, completion_tokens=5418,
+                                     completion_tokens_details=dict(reasoning_tokens=836))]
+        d = telemetry.finish(tree, ctx, started, secret, raw)
+        info = d['turns'][-1]['native']
+        assert info['calls'] == len(result['tools']) == 3 and info['text_chars'] == 2
+        assert 0 < info['args_chars'] < info['parsed_chars'] == len(raw)
+        assert (info['output_tokens'], info['reasoning_tokens']) == (5418, 836)
+        assert secret not in json.dumps(d, ensure_ascii=False)
+    started = telemetry.start(ctx)
+    ctx['usage'] = dict(input_tokens=100, output_tokens=60, cache_read_tokens=190, thinking_tokens=45)
+    telemetry.finish(tree, ctx, started, '', '')
+    assert d['cache_read_tokens'] == 190 and d['reasoning_tokens'] == 836 * 3 + 45
+    assert len(d['turns']) == 3 and '_native_stats' not in ctx
+    # 使用真正的 HTTP 适配与工具解析入口，只有传输替换成本地回包。
+    data = wire['openai']
+    data['choices'][0]['finish_reason'] = 'tool_calls'
+    data['usage'] = dict(prompt_tokens=222, completion_tokens=5418, completion_tokens_details=dict(reasoning_tokens=836))
+    ctx = dict(profile=dict(preset='custom', protocol='openai', model='offline', api_key='',
+                            base_url='http://localhost:11434/v1'), tools={'read_file':'path'},
+               policy='auto', info={}, notes='')
+    chat = dict(provider='api', history=[], agent=False, memory='')
+    with patch('ai_assist.ai_http._send', return_value=data), patch('ai_assist.request_policy.record'):
+        started = telemetry.start(ctx)
+        raw, _, _ = engine.turn(chat, '检查', ROOT, ctx)
+    info = telemetry.finish({}, ctx, started, '', raw)['turns'][-1]['native']
+    assert info['calls'] == 3 and info['output_tokens'] == 5418 and info['reasoning_tokens'] == 836
+    assert info['text_chars'] == 2 and info['parsed_chars'] == len(raw)
+    assert len(json.loads(raw)['tools']) == 3 and metering.measure(ctx, '', raw, {})[:2] == (222, 5418)
+
+
 def check_context():
     old = dict(user='旧记录', answer='保留一次')
     history = [old] * 5000 + [dict(user='长' * 6000), dict(user='通知', pending=True),
@@ -102,6 +147,7 @@ def check_context():
 
 if __name__ == '__main__':
     check_metrics()
+    check_native_diagnostics()
     check_agy_usage()
     check_context()
     print('Orchestra telemetry OK')

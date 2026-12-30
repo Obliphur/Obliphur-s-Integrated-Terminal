@@ -1,10 +1,12 @@
 """任务级通信诊断。调用方持有任务锁；只累计数值，不留正文，不重复计费。"""
 import time
 
+from ai_assist.usage_log import parse_usage
+
 
 def start(ctx):
     """同一个 ctx 可跨工具轮和重试复用，每次只保留本轮的观测。"""
-    for key in ('_first_at', '_prompt_stats', 'meter_prompt', 'usage', 'usage_events'):
+    for key in ('_first_at', '_prompt_stats', '_native_stats', 'meter_prompt', 'usage', 'usage_events'):
         ctx.pop(key, None)
     return time.monotonic()
 
@@ -37,7 +39,12 @@ def finish(tree, ctx, started, message, raw, failed=False):
          trimmed_chars=stats.get('trimmed_chars', 0) + step_trimmed,
          step_dedup_chars=step_dedup,
          step_trimmed_chars=step_trimmed)
-    if crep:
+    # 与预算同一组用量事件，独立读缓存及推理不再加到总 Token。
+    usage = [parse_usage(u) for u in (ctx.get('usage_events') or [ctx.get('usage')])]
+    _add(row, cache_read_tokens=sum(u.get('cache_read_tokens', 0) for u in usage),
+         reasoning_tokens=sum(u['reasoning_tokens'] for u in usage))
+    native = ctx.get('_native_stats')
+    if crep or native:
         layers = crep.get('layers_tokens') or {}
         turns = row.setdefault('turns', [])
         turns.append(dict(
@@ -53,6 +60,11 @@ def finish(tree, ctx, started, message, raw, failed=False):
             subtasks_inline=int(crep.get('subtasks_inline') or 0),
             subtasks_summary=int(crep.get('subtasks_summary') or 0),
         ))
+        if native:
+            turns[-1]['native'] = dict(calls=native['calls'], text_chars=native['text_chars'],
+                                       args_chars=native['args_chars'], parsed_chars=len(raw or ''),
+                                       output_tokens=usage[-1]['output_tokens'],
+                                       reasoning_tokens=usage[-1]['reasoning_tokens'])
         del turns[:-24]
     stamp = ctx.get('_first_at')
     if stamp is not None and started <= stamp <= end:

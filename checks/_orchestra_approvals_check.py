@@ -1,5 +1,8 @@
 """临时画布：主管先选方案、本机权限单独确认、复用边界和失败纠偏。"""
 import sys
+import threading
+import time
+from collections import Counter
 from _orchestra_p35_check import setup_org, Path, tempstore, shutil, patch, reply, wait
 from orchestra import workspace
 
@@ -50,6 +53,117 @@ def check_documents(hub, graph, project):
         assert not tree.get('host_grants') and len(store.file_revisions(tid)) == 6
         assert all('用户批准' in r['summary'] for r in store.timeline(task_id=tid) if r['kind'] == 'user_approved')
     print('仅同目录同后缀新文档复用、单次授权、撤销、敏感文件隔离和结束失效 OK')
+    return graph
+
+
+def check_parallel(hub, graph, project):
+    graph['rooms'][1].update(level=0, tool_plan='auto')
+    for r in graph['rooms'][2:4]:
+        r.update(level=2, tool_plan='files')
+    graph = hub.request(dict(op='save_board', board=graph))
+    store = hub.main.tasks
+    def request(tid, *, target='two', name='开发'):
+        end = time.monotonic() + 5
+        while time.monotonic() < end:
+            rows = hub.request(dict(op='jobs', view='updates'))['jobs']
+            j = next(j for j in rows if j['id'] == tid)
+            if j.get('approval'):
+                assert not j['done'] and j['active'] == target and j['approval']['applicant'] == name, j
+                return j
+            time.sleep(.01)
+        raise AssertionError(store.load(tid)['events'][-8:])
+    for mode in ('allow', 'deny', 'changed'):
+        barrier, release, written = threading.Barrier(2, timeout=6), threading.Event(), threading.Event()
+        count = Counter()
+        path = project / ('branch-' + mode + '.txt')
+        def turn(chat, *args):
+            name = chat['room_name']
+            count[name] += 1
+            if name == '主管' and count[name] == 1:
+                return reply(tool='dispatch_plan', args=dict(steps=[dict(id='a', target='开发', message='整理甲'),
+                                                                  dict(id='b', target='设计', message='整理乙')]))
+            if name == '设计':
+                barrier.wait()
+                assert release.wait(12)
+            if name == '开发':
+                if count[name] == 1:
+                    barrier.wait()
+                    return reply(tool='write_file', args=dict(path=path.name, content='甲'))
+                written.set()
+            return reply(result='资料已整理')
+        with patch('orchestra.runtime.turn', side_effect=turn):
+            tid = begin(hub, graph)
+            try:
+                first = request(tid)
+                assert not path.exists()
+                if mode == 'changed':
+                    path.write_text('后来创建', encoding='utf8')
+                if mode == 'deny':
+                    hub.request(dict(op='approve', id=tid, rev=first['rev'], approval=first['approval']['id'], accept=False))
+                else:
+                    allow(hub, first)
+                try:
+                    hub.request(dict(op='approve', id=tid, approval=first['approval']['id'], accept=True))
+                    raise AssertionError('旧审批不可重放')
+                except ValueError:
+                    pass
+                if mode == 'changed':
+                    changed = request(tid)
+                    assert first['approval']['id'] != changed['approval']['id'] and not changed['approval'].get('scope')
+                    assert path.read_text(encoding='utf8') == '后来创建'
+                    allow(hub, changed)
+                if mode != 'deny':
+                    assert written.wait(4), store.load(tid)['events'][-8:]
+                    assert path.read_text(encoding='utf8') == '甲'
+                    assert len(store.file_revisions(tid)) == 1
+            finally:
+                release.set()
+            tree = wait(hub, tid, '已取消' if mode == 'deny' else '已完成')
+            assert tree['runs'] == 1 and not tree.get('approval') and not tree.get('effect')
+            if mode == 'deny':
+                assert not path.exists() and not store.file_revisions(tid)
+            else:
+                assert count == Counter(主管=2, 开发=2, 设计=1), count
+    print('并行审批不等兄弟，同次运行按原分支恢复、拒绝、重复提交与新建变更重审 OK')
+
+    # 整批均挂起后退出；重启时首个分支还未交付，第二项也应当能独立确认、落盘。
+    count = Counter()
+    writing, release, other_done = threading.Event(), threading.Event(), threading.Event()
+    def both(chat, *args):
+        name = chat['room_name']
+        count[name] += 1
+        if count[name] == 1:
+            if name == '主管':
+                return reply(tool='dispatch_parallel', args=dict(items=[dict(target='开发', message='整理甲'),
+                                                                     dict(target='设计', message='整理乙')]))
+            return reply(tool='write_file', args=dict(path=name + '.txt', content=name))
+        if name == '开发':
+            writing.set()
+            assert release.wait(12)
+        if name == '设计':
+            other_done.set()
+        return reply(result='各自整理完毕')
+    with patch('orchestra.runtime.turn', side_effect=both):
+        tid = begin(hub, graph)
+        suspended = wait(hub, tid, '等待授权')
+        assert len([n for n in suspended['nodes'] if n.get('pending_wait')]) == 2
+        assert store.restore()[tid]['approval']['id'] == suspended['approval']['id']
+        try:
+            allow(hub, suspended, scope=True)
+            assert writing.wait(5), store.load(tid)['events'][-8:]
+            second = request(tid, target='design', name='设计')
+            assert not (project/'设计.txt').exists()
+            hub.request(dict(op='revoke_approvals', id=tid, rev=second['rev']))
+            with_revoked = request(tid, target='design', name='设计')
+            assert not store.load(tid).get('host_grants')
+            allow(hub, with_revoked)
+            assert other_done.wait(5), store.load(tid)['events'][-8:]
+        finally:
+            release.set()
+        tree = wait(hub, tid, '已完成')
+        assert len(store.file_revisions(tid)) == 2 and tree['runs'] == 2
+        assert count == Counter(主管=2, 开发=2, 设计=2), count
+    print('双项挂起后恢复，首位员工仍工作时可撤销复用并独立批准第二项，交付不重算 OK')
     return graph
 
 
@@ -131,6 +245,7 @@ if __name__ == '__main__':
         project.mkdir()
         graph['areas'] = [dict(id='docs', name='资料', color='jade', x=-280, y=0, w=720, h=200, folders=[str(project)])]
         graph = check_documents(hub, graph, project)
+        graph = check_parallel(hub, graph, project)
         graph = check_review(hub, graph, project)
         graph = check_failures(hub, graph)
         check_self_test(hub, graph, project)

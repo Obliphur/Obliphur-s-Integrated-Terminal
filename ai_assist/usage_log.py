@@ -160,11 +160,68 @@ def _num(value: Any) -> int:
     return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0 else 0
 
 
+def agy_usage(previous: dict | None, current: dict, usage: dict | None) -> dict | None:
+    """仅在同一会话的完整终态间取差；旧版会话仍沿用三项基线，独立缓存读取不抵扣输入。"""
+    baseline = previous.get('agy_totals') if previous else None
+    extras = previous.get('agy_extra') if previous else None
+    if isinstance(usage, dict) and '_agy_cumulative' in usage:
+        return usage
+    current.pop('agy_totals', None)
+    current.pop('agy_extra', None)
+    if not current.get('id') or not isinstance(usage, dict):
+        return usage
+
+    def valid(n):
+        return type(n) is int and n >= 0
+
+    if not (any(valid(usage.get(k)) for k in ('input_tokens', 'prompt_tokens', 'promptTokenCount'))
+            and any(valid(usage.get(k)) for k in ('output_tokens', 'completion_tokens', 'candidatesTokenCount'))):
+        return usage
+    parsed = parse_usage(usage)
+    cached = parsed['cached_tokens'] or usage.get('cached_tokens') or usage.get('cached_input_tokens') or 0
+    totals = [parsed['input_tokens'], parsed['output_tokens'], cached if valid(cached) else 0]
+    current['agy_totals'] = totals
+    extra = {k: usage[k] for k in ('cache_read_tokens', 'thinking_tokens') if valid(usage.get(k))}
+    if 'thinking_tokens' not in extra and parsed['reasoning_tokens']:
+        extra['thinking_tokens'] = parsed['reasoning_tokens']
+    # 输入或输出回退代表会话计数重置；可选明细缺失或单项回退不能误清主计数。
+    same = (previous and current['id'] == previous.get('id') and isinstance(baseline, list)
+            and len(baseline) == 3 and all(map(valid, baseline))
+            and totals[0] >= baseline[0] and totals[1] >= baseline[1])
+    if not same:
+        baseline = [0, 0, 0]
+    if not same or not isinstance(extras, dict):
+        extras = {}
+    # 某轮不返回明细时不补零；下次出现再与最后一次已上报的数值相比。
+    if extra or extras:
+        current['agy_extra'] = {**extras, **extra}
+    keys = ('input_tokens', 'output_tokens', 'cached_tokens')
+    cumulative = dict(zip(keys, totals), **extra)
+    prior = dict(zip(keys, baseline))
+    for k in extra:
+        prior[k] = extras.get(k)
+    delta = {k: n - prior[k] if valid(prior[k]) and n >= prior[k] else n for k, n in cumulative.items()}
+    delta['total_tokens'] = delta['input_tokens'] + delta['output_tokens']
+    delta['_agy_cumulative'] = cumulative
+    return delta
+
+
 def parse_usage(usage: dict | None) -> dict[str, int]:
     """统一提取输入 / 缓存命中 / 缓存写入 / 输出 / 推理 token。"""
     if not isinstance(usage, dict):
         return {"input_tokens": 0, "cached_tokens": 0, "cache_write_tokens": 0,
                 "output_tokens": 0, "reasoning_tokens": 0}
+    # Antigravity 的缓存读取独立于总输入；思考已含在输出内，二者都不另加到总量。
+    if ("_agy_cumulative" in usage or (("cache_read_tokens" in usage or "thinking_tokens" in usage)
+            and ("input_tokens" in usage or "output_tokens" in usage))):
+        return {
+            "input_tokens": _num(usage.get("input_tokens")),
+            "cached_tokens": _num(usage.get("cached_tokens")),
+            "cache_read_tokens": _num(usage.get("cache_read_tokens")),
+            "cache_write_tokens": 0,
+            "output_tokens": _num(usage.get("output_tokens")),
+            "reasoning_tokens": _num(usage.get("thinking_tokens")),
+        }
     # 原生 Gemini usageMetadata
     if "promptTokenCount" in usage or "candidatesTokenCount" in usage or "thoughtsTokenCount" in usage:
         return {
@@ -330,6 +387,11 @@ def record_entry(
         "is_retry": retry_flag,
         **stats,
     }
+    if protocol == 'cli' and isinstance(usage, dict) and isinstance(usage.get('_agy_cumulative'), dict):
+        # 仅留原始计数用于对账，不保存会话编号、原始消息或未知扩展字段。
+        raw = usage['_agy_cumulative']
+        row['agy_cumulative'] = {k: _num(raw[k]) for k in ('input_tokens', 'output_tokens', 'cached_tokens',
+                                                           'cache_read_tokens', 'thinking_tokens') if k in raw}
     if context_reason:
         row["context_reason"] = str(context_reason)[:40]
     return _append_row(row, path=path)
@@ -501,6 +563,7 @@ def _empty_bucket() -> dict[str, int]:
         "ok": 0,
         "input_tokens": 0,
         "cached_tokens": 0,
+        "cache_read_tokens": 0,
         "cache_write_tokens": 0,
         "output_tokens": 0,
         "reasoning_tokens": 0,
@@ -512,7 +575,7 @@ def _add_bucket(bucket: dict[str, int], row: dict[str, Any]) -> None:
     bucket["calls"] += 1
     if _is_ok_outcome(str(row.get("outcome") or "")):
         bucket["ok"] += 1
-    for k in ("input_tokens", "cached_tokens", "cache_write_tokens", "output_tokens", "reasoning_tokens", "elapsed_ms"):
+    for k in ("input_tokens", "cached_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens", "reasoning_tokens", "elapsed_ms"):
         bucket[k] += _num(row.get(k))
 
 
@@ -702,11 +765,16 @@ def _pct(num: int, den: int) -> str:
     return f"{(num * 100.0 / den):.1f}%" if den > 0 else "0.0%"
 
 
+def _extra_reads(b: dict[str, int]) -> str:
+    n = _num(b.get('cache_read_tokens'))
+    return f"独立缓存读取 {n:,}  " if n else ""
+
+
 def _fmt_bucket(b: dict[str, int]) -> str:
     return (
         f"调用 {b['calls']}（成功 {b['ok']}）  "
         f"输入 {b['input_tokens']:,}（缓存命中 {b['cached_tokens']:,} / {_pct(b['cached_tokens'], b['input_tokens'])}，"
-        f"写缓存 {b['cache_write_tokens']:,}）  "
+        f"写缓存 {b['cache_write_tokens']:,}）  {_extra_reads(b)}"
         f"输出 {b['output_tokens']:,}（推理 {b['reasoning_tokens']:,} / {_pct(b['reasoning_tokens'], b['output_tokens'])}）"
     )
 
@@ -805,7 +873,7 @@ def format_report(
         cr_s = f" [{CONTEXT_REASON_LABELS.get(cr, cr)}]" if cr else ""
         lines.append(
             f"  {ts}  {row.get('task')} · {row.get('model')} ({row.get('effort')}){img_s}{cr_s}  "
-            f"入 {inp:,}/缓 {cac:,}  出 {out:,}/推 {rea:,}  {ms / 1000.0:.2f}s  {row.get('outcome')}"
+            f"入 {inp:,}/缓 {cac:,}  {_extra_reads(row)}出 {out:,}/推 {rea:,}  {ms / 1000.0:.2f}s  {row.get('outcome')}"
         )
     return "\n".join(lines)
 

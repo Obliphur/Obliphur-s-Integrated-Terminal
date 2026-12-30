@@ -107,7 +107,10 @@ def build(calls, room, readonly):
         for j, prev in enumerate(items):
             # 流程工具是前后屏障；所有写操作按模型给出的顺序逐项执行。
             # 同目标的读取、补丁和后续写入都不能假定失败的修改已生效。
-            if not prev['readonly'] and targets and paths[j] and _overlap(paths[j], targets):
+            # 明确放在首项的计划校验失败时，不按未获确认的计划继续同轮操作。
+            if j == 0 and prev['call']['tool'] == 'update_plan':
+                deps.add(j)
+            elif not prev['readonly'] and targets and paths[j] and _overlap(paths[j], targets):
                 deps.add(j)
             elif not local or not prev['local'] or (not read and not prev['readonly']):
                 after.append(j)

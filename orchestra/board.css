@@ -213,7 +213,9 @@ button[data-pending]{opacity:.65;cursor:progress}
 .panel button{white-space:nowrap}
 .panel .handle button{padding:2px 8px}
 @media(max-width:480px){.panel{left:2vw;max-width:96vw}.panel .compose{padding:8px}.compose .bar{gap:2px}.compose .bar button{font-size:12px}}
-#areas{position:absolute;z-index:0}
+/* 背景留在线和员工下方，不在容器上创建层叠上下文；只让操作控件置顶。 */
+#areas{position:absolute}
+.zoneHead,.grip{z-index:3}
 #edges{z-index:1}#nodes{position:absolute;z-index:2}
 .zone{position:absolute;background:color-mix(in srgb,var(--tone) 14%,transparent);border:2px solid color-mix(in srgb,var(--tone) 69%,transparent);border-radius:18px;pointer-events:none}
 .zoneHead{pointer-events:auto;display:flex;align-items:center;gap:10px;position:absolute;top:8px;left:10px;max-width:calc(100% - 20px);background:color-mix(in srgb,var(--tone) 12%,white);color:color-mix(in srgb,var(--tone) 65%,black);padding:4px 7px 4px 12px;border-radius:11px;cursor:move;white-space:nowrap}
@@ -438,8 +440,8 @@ button[data-pending]{opacity:.65;cursor:progress}
 #world[data-zoom=far] .badge:not(:empty)::before{width:14px;height:14px}
 #world[data-zoom=far] .nodeMissing{font-size:16px}
 #world .zone{background:color-mix(in srgb,var(--tone) 7%,transparent);border-color:color-mix(in srgb,var(--tone) 45%,transparent)}
-#world .zoneHead{gap:6px;max-width:max(260px,100% - 20px);padding:3px 6px 3px 10px;flex-wrap:wrap;width:max-content}
-#world .zoneHead button{min-height:30px}
+#world .zoneHead{gap:6px;max-width:max(290px,100% - 20px);padding:3px 6px 3px 10px;flex-wrap:wrap;width:max-content}
+#world .zoneHead button{min-height:30px;min-width:36px;border-radius:6px}
 #world .zoneHead b{max-width:170px}
 #world .zoneHead:not(:hover,:focus-within) span{display:none}
 #world[data-zoom=near] .zoneHead span{display:inline}

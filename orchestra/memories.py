@@ -154,7 +154,7 @@ def interrupt(desk, room_id):
 
 
 def schedule(store, room_id, task_id, snippet, *, delay_seconds=AUTO_DELAY_SECONDS, now=None,
-             actor="system", record_timeline=True, room=None):
+             actor="system", record_timeline=True, room=None, graph=None, catalog=None):
     """同一完工时刻起算两个延时；清空还须等待本轮开启的全部记忆落盘。"""
     text = str(snippet or '').strip()
     if not text:
@@ -163,6 +163,8 @@ def schedule(store, room_id, task_id, snippet, *, delay_seconds=AUTO_DELAY_SECON
     scopes = auto_scopes(room) if room is not None else None
     if room is not None:
         delay_seconds = room.get('auto_memory_minutes', 4) * 60
+    # 完工时预检实际绑定，不改继承值，也不把不支持的整理当成只清空的排程。
+    cfg, unavailable = _preflight(graph, catalog, room) if scopes and graph else (None, '')
     with store.open() as db:
         _begin(db)
         existing = db.execute('SELECT * FROM memory_jobs WHERE room=?', (room_id,)).fetchone()
@@ -188,12 +190,15 @@ def schedule(store, room_id, task_id, snippet, *, delay_seconds=AUTO_DELAY_SECON
             return None
         # 新任务可重置瞬态故障的重试额度，但同一配置的永久错误不能随完工反复触发。
         blocked = existing['blocked_profile'] if merge else None
-        if blocked and room and json.loads(blocked)[0] != room.get('profile', ''):
+        if blocked and room and (json.loads(blocked)[0] != room.get('profile', '') or
+                                 (cfg and blocked != _profile_key(room, cfg))):
             blocked = None
         status = '已暂停' if room and room.get('paused') else '等待中'
         error = ''
-        if blocked:
-            status, error = '失败', existing['error']
+        if unavailable:
+            status, error, blocked = '已暂停', unavailable, _profile_key(room, None)
+        elif blocked:
+            status, error = ('已暂停' if existing['status'] == '已暂停' else '失败'), existing['error']
         db.execute('INSERT OR REPLACE INTO memory_jobs(room,task,summary,run_at,status,error,updated,finished_at,completed,blocked_profile) '
                    'VALUES(?,?,?,?,?,?,?,?,?,?)', (room_id, str(task_id or ''), text, ts + max(0, int(delay_seconds)),
                                                   status, error, stamp, ts, '', blocked))
@@ -227,17 +232,14 @@ def reconcile(desk, graph):
             job, clear = jobs.get(rid), clears.get(rid)
             scopes = auto_scopes(room)
             blocked = job['blocked_profile'] if job else None
-            recovered = False
-            if blocked and scopes and job['status'] in _UNFINISHED:
-                # 共享配置可原地换模型，只有通过预检的新绑定才解锁。目录暂不可读时保留原排程。
-                try:
-                    cfg = _resolve_room_engine(graph, desk.catalog, room)
-                except Exception:
-                    pass
-                else:
-                    recovered = blocked != _profile_key(room, cfg)
+            # 共享配置可原地换模型。预检失败不主动尝试备用配置，也不动清空门闩。
+            active = scopes and (clear or (job and job['status'] in _UNFINISHED))
+            cfg, unavailable = _preflight(graph, desk.catalog, room) if active else (None, '')
+            recovered = blocked and cfg and blocked != _profile_key(room, cfg)
+            suspend = unavailable and (not blocked or blocked != _profile_key(room, None) or
+                                       (job['status'] == '已暂停' and unavailable != job['error']))
             # 无关修改不使在途的手动重试失效；仅清空的排程仍要补齐新开启的记忆门闩。
-            if changed is not None and rid not in changed and not recovered and not (
+            if changed is not None and rid not in changed and not recovered and not suspend and not (
                     clear and clear['summary'] and scopes):
                 continue
             delay = room['auto_memory_minutes'] * 60
@@ -280,8 +282,9 @@ def reconcile(desk, graph):
                 # 旧版仅有清空门闩，没有单独存储已完成的轨道。
                 done = _pending(scopes, clear['pending'].split(',')) if clear else ''
             pending = _pending(scopes, done.split(','))
-            if clear and blocked and any(s and s not in scopes for s in clear['pending'].split(',')):
-                # 关闭失败轨道不等于整理成功，撤销旧清空而不是放行。
+            unsafe = blocked or unavailable or job['attempts'] or status in ('失败', '更新中')
+            if clear and unsafe and any(s and s not in scopes for s in clear['pending'].split(',')):
+                # 关闭失败或仍在整理的轨道不等于成功，撤销旧清空而不是放行。
                 db.execute('DELETE FROM clear_jobs WHERE room=?', (rid,))
             elif clear:
                 db.execute('UPDATE clear_jobs SET finished_at=?,run_at=?,pending=? WHERE room=?',
@@ -293,6 +296,8 @@ def reconcile(desk, graph):
                 status = '已停用' if status != '已完成' else status
             elif not pending:
                 status = '已完成'
+            elif unavailable and (not blocked or suspend or status != '失败'):
+                status, error, blocked = '已暂停', unavailable, _profile_key(room, None)
             elif blocked or job['attempts'] > len(RETRY_SECONDS):
                 status = '失败'
             else:
@@ -459,6 +464,30 @@ def _resolve_room_engine(graph, catalog, room):
     return dict(id=room["id"], name=room["name"], provider=provider, model=model, memory=memory, cfg=cfg)
 
 
+def _preflight(graph, catalog, room):
+    """只做本地能力检查；临时读取异常沿用执行阶段的退避，不能永久封住排程。"""
+    try:
+        return _resolve_room_engine(graph, catalog, room), ''
+    except Exception as exc:
+        if getattr(exc, 'kind', '') == 'config' or (isinstance(exc, ValueError) and not isinstance(exc, json.JSONDecodeError)):
+            return None, str(exc)[:500]
+        return None, ''
+
+
+def status_view(desk, graph, room, unavailable=None):
+    """在原有员工属性中同时呈现实际能力与未释放的清空门闩，不返回模型配置。"""
+    if unavailable is None:
+        _, unavailable = _preflight(graph, desk.catalog, room)
+    with desk.tasks.open() as db:
+        clear = db.execute('SELECT pending,run_at FROM clear_jobs WHERE room=?', (room['id'],)).fetchone()
+    job = get_job(desk.tasks, room['id'])
+    if job:
+        # 弹窗只要状态，不把摘要或内部绑定指纹随每次刷新传到前端。
+        job = {k: job[k] for k in ('status', 'error', 'run_at', 'updated')}
+    return dict(job=job, memory_unavailable=unavailable, clear_pending=clear[0] if clear else '',
+                clear_overdue=bool(clear and clear[0] and clear[1] <= time.time()))
+
+
 def _parse_update_json(raw, scopes):
     text = str(raw or "").strip()
     if not text:
@@ -540,6 +569,10 @@ def _build_prompt(room, cur, summary, scopes):
     return "\n\n".join(blocks)
 
 
+class MemoryUnavailable(ValueError):
+    """绑定不支持整理，前端只需刷新能力状态，不应提示一次模型调用失败。"""
+
+
 def run_update(desk, store, graph, catalog, room_id, *, force_scopes=None, llm_turn=None, manual=False, claimed=False):
     """执行一次员工记忆整理与写盘（调用方不得持有 Hub.lock）。"""
     room = effective_rooms(graph, desk).get(room_id)
@@ -575,6 +608,12 @@ def run_update(desk, store, graph, catalog, room_id, *, force_scopes=None, llm_t
             if not scopes:
                 _set_job_status(store, room_id, '已停用', job=job)
                 return None
+        # 手动按钮不是前台客户端授权。不可用时跳过摘要读取，不触发模型、不覆盖旧排程。
+        engine_cfg = None
+        if manual:
+            engine_cfg, unavailable = _preflight(graph, catalog, room)
+            if unavailable:
+                raise MemoryUnavailable(unavailable)
         summary = (job['summary'] if job else '').strip()
         task_id = job['task'] if job else ''
         if not summary and manual:
@@ -584,10 +623,10 @@ def run_update(desk, store, graph, catalog, room_id, *, force_scopes=None, llm_t
                 raise ValueError('该员工暂无近期工作记录，完成一次任务后再试')
             cancel_job(store, room_id)
             return None
-    engine_cfg = None
     calling = False
     try:
-        engine_cfg = _resolve_room_engine(graph, catalog, room)
+        if engine_cfg is None:
+            engine_cfg = _resolve_room_engine(graph, catalog, room)
         cur = sync_room(desk, room)
         prompt = _build_prompt(room, cur, summary, scopes)
         calling = True
@@ -638,7 +677,7 @@ def run_update(desk, store, graph, catalog, room_id, *, force_scopes=None, llm_t
             _set_job_status(store, room_id, '已完成', job=job, completed=parsed, room=room, manual=manual,
                             timeline=(task_id, room['name'], 'memory_updated', f'{mode_txt}已更新：{labels}'))
             return {'work': updated['work'], 'persona': updated['persona'],
-                    'text': desk.notes(room_id), 'job': get_job(store, room_id)}
+                    'text': desk.notes(room_id), **status_view(desk, graph, room, unavailable='')}
     except Exception as exc:
         err = str(exc)[:500]
         # 只分类配置解析和模型调用；存储故障、坏 JSON 等仍按原计划重试。

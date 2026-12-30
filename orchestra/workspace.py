@@ -181,6 +181,10 @@ def version_key(path):
     return hashlib.sha256(os.path.normcase(path).encode()).hexdigest()
 
 
+class EmptyListing(str):
+    """已成功枚举但没有可见条目，不能当作可分页的文件名正文。"""
+
+
 class WriteResult(str):
     """工具输出仍是文本；回执使用本次实际提交的字节，不再打开文件。"""
 
@@ -228,7 +232,10 @@ def execute(room, name, args, approve, revision_store=None, revision_meta=None, 
         return aliases(room)
     path = resolve(room, args.get("path", ""), alias)
     if name == "list_files":
-        return "\n".join(p['name'] for p in list_tree(room, alias, args.get('path',''), limit=200)['entries'])
+        page = list_tree(room, alias, args.get('path',''), limit=200)
+        if not page['entries']:
+            return EmptyListing('列出目录成功：本页可见 0 项' if page['more'] is not None else '列出目录成功：可见 0 项')
+        return "\n".join(p['name'] for p in page['entries'])
     if name == "write_file":
         text = args["content"]
         require(isinstance(text, str) and len(text) <= 60000 and path.parent.is_dir(), '请提供不超过 60000 字的文本和有效的父目录')

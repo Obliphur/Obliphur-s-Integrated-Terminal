@@ -7,7 +7,7 @@ from . import devkit, relations
 
 DESCRIPTIONS = {
     "discover_tools":"在本轮已授权清单中按关键词发现可用工具及其参数；省略 query 查看清单，不会授予新权限",
-    "update_plan":"多阶段工作时保存完整阶段清单，重要进展或调整后更新。计划不替代验收或授权",
+    "update_plan":"仅复杂任务维护阶段清单，优先与下一项实际操作同轮。可绑定成功回执自动推进，不替代验收或授权",
     "follow_up":"向直属下属追加纠偏，不替换运行中的任务", "report_progress":"向直属上级报告阶段进度并继续工作",
     "broadcast_down":"向有委派权限的直属下属广播统一规范或背景",
     "ask_user":"请示缺失信息，由主管先行答复，必要时转交用户", "notify_user":"不等待答复，直接通知主管",
@@ -63,7 +63,8 @@ _PARAM_SPECS = {
     ("update_plan", "stages"): dict(type="array", minItems=1, maxItems=24, items=dict(
         type="object", required=["title", "status"], additionalProperties=False, properties=dict(
             title=dict(type="string"), status=dict(type="string", enum=["待办","进行中","已完成","受阻"]),
-            note=dict(type="string", description="结果或恢复条件")))),
+            note=dict(type="string", description="结果或恢复条件"),
+            on_success=dict(type="string", maxLength=300, description="单一回执自动推进：write:D1/相对路径、test:自检名或 dispatch")))),
     ("update_plan", "reason"): dict(type="string", description="调整或合并阶段的理由"),
     ("run_program", "arguments"): dict(type="array", items=dict(type="string"), description="每个参数单独一项"),
     ("review_artifact", "verdict"): dict(type="string", enum=["approve", "reject"], description="审核结论"),

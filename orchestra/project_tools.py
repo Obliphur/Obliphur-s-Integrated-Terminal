@@ -52,21 +52,53 @@ class _Capture:
         self.head = bytearray()
         self.tail = bytearray()
         self.total = 0
+        self.encoding = None
+        self.pending = b''
+        self.tail_prefix = None
+
+    def _part(self, data, final=False):
+        decoder = codecs.getincrementaldecoder(self.encoding or 'utf8')('replace')
+        return decoder.decode(data, final), decoder.getstate()[0]
+
+    def _decode(self, block):
+        # 每路单独判别。先输出 ASCII，跨块的半个字符留待下块，不能直接当成 GBK。
+        data = self.pending + block
+        if self.encoding is None:
+            try:
+                text, used = codecs.utf_8_decode(data, 'strict', not block)
+            except UnicodeDecodeError:
+                self.encoding = 'gb18030'
+            else:
+                self.pending = data[used:]
+                if not text.isascii():
+                    self.encoding = 'utf8'
+                return text
+        text, self.pending = self._part(data, not block)
+        return text
 
     def add(self, data):
+        text = self._decode(data)
         self.total += len(data)
         n = _FULL // 2 - len(self.head)
         self.head.extend(data[:n])
         self.tail.extend(data[n:])
         if len(self.tail) > _FULL // 2:
+            # 只保留截断处的半个字符，用来判定尾部首字是否完整。
+            start = self.head if self.tail_prefix is None else self.tail_prefix
+            self.tail_prefix = self._part(start + self.tail[:-(_FULL // 2)])[1]
             del self.tail[:-(_FULL // 2)]
+        return text
 
     def text(self, size):
         data = self.head + self.tail
         if self.total <= size:
-            return data.decode('utf8', 'replace')
-        return (data[:size // 2].decode('utf8', 'replace') + f'\n…[已截断 {self.total-size} 字节]…\n'
-                + data[-(size // 2):].decode('utf8', 'replace'))
+            return self._part(data, True)[0]
+        half = size // 2
+        head = self._part(data[:half])[0]
+        before = data[:-half] if self.tail_prefix is None else self.tail_prefix + self.tail[:-half]
+        pending = self._part(before)[1]
+        tail = self._part(pending + data[-half:], True)[0]
+        return head + f'\n…[已截断 {self.total-size} 字节]…\n' + tail[bool(pending):]
 
 
 def _result(code, streams, note='', **info):
@@ -150,6 +182,9 @@ def _capture(command, cwd, begin=None, *, cancel=None, progress=None, timeout=12
     require(type(timeout) in (int, float) and math.isfinite(timeout) and timeout > 0, '超时秒数必须为正数')
     cwd = cwd.absolute()
     command = _command(command, cwd)
+    if re.fullmatch(r'(?:py|pythonw?(?:\d+(?:\.\d+)?t?)?)(?:\.exe)?', Path(command[0]).name, re.I):
+        # 仅为直接启动的解释器指定管道编码，不修改宿主或调用方传入的环境。
+        env = dict(os.environ if env is None else env, PYTHONIOENCODING='utf-8')
     if begin:
         begin()
     _check(cancel)
@@ -163,7 +198,6 @@ def _capture(command, cwd, begin=None, *, cancel=None, progress=None, timeout=12
     events = queue.Queue(maxsize=32)
     done = threading.Event()
     streams = {name: _Capture() for name in ('stdout', 'stderr')}
-    decoders = {name: codecs.getincrementaldecoder('utf8')('replace') for name in streams}
 
     def send(key, data):
         while not done.is_set():
@@ -202,8 +236,8 @@ def _capture(command, cwd, begin=None, *, cancel=None, progress=None, timeout=12
                 raise ValueError(f'读取 {key} 失败：{block}') from block
             if not block:
                 active -= 1
-            streams[key].add(block)
-            if progress and (text := decoders[key].decode(block, final=not block)):
+            text = streams[key].add(block)
+            if progress and text:
                 progress(text)
         return proc.returncode, streams
     except BaseException:

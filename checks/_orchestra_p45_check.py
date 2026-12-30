@@ -866,6 +866,11 @@ def check_26_recovery_detail(tmp: Path):
     j = Job(desk, {}, g, tree=t)
     j.local.node_id = n['id']
     j._begin_effect('写入 · same.txt')
+    live = desk.tasks.details(t['id'], graph=g)['state']
+    assert not live['uncertain'] and live['recovery'] is None
+    # 宿主真正中断后，重启恢复才允许核验目标文件，不在写入过程中预判结果。
+    restored = desk.tasks.restore()[t['id']]
+    assert restored['status'] == '已中断' and restored['uncertain']
     detail = desk.tasks.details(t['id'], graph=g)
     rec = detail['state']['recovery']
     assert rec and rec['targets'][0]['folder'] == 'D2' and rec['targets'][0]['path'] == 'same.txt'

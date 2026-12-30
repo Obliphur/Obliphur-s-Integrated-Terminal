@@ -52,14 +52,46 @@ async function checkDesktopImages(browser,src){
  },src);
  assert.deepEqual(result,{small:0,large:1,sources:[true,true]});await page.close()
 }
+async function checkAreaOverlap(p){
+ const zone=p.locator('.zone[data-zone="a_old"]'),manage=zone.getByRole('button',{name:'管理工作区：旧工作区'});
+ const hits=locator=>locator.evaluate(n=>{
+  const r=n.getBoundingClientRect();let count=0;
+  for(let x=1;x<=9;x++)for(let y=1;y<=9;y++){
+   const hit=document.elementFromPoint(r.left+r.width*x/10,r.top+r.height*y/10);
+   if(n.contains(hit))count++
+  }
+  return count
+ });
+ await p.locator('#fit').click();
+ for(const zoom of ['fit','plus','minus','minus','minus','plus']){
+  if(zoom!=='fit')await p.locator('#'+zoom).click();
+  assert.equal(await hits(manage),81);
+  assert.equal(await hits(p.locator('.node[data-id="two"] strong')),81);
+  await manage.click();await p.locator('#areaEditor[open]').waitFor();
+  assert.equal(await p.inputValue('#areaName'),'旧工作区');
+  await p.locator('#areaEditor [data-close]').click();await p.waitForFunction(()=>areaDraft===null)
+ }
+ const move=async target=>{
+  await target.hover();
+  const {x,y,width,height}=await target.boundingBox(),sx=x+width/2,sy=y+height/2;
+  const rev=await p.evaluate(()=>board.revision);
+  await p.mouse.move(sx,sy);await p.mouse.down();await p.mouse.move(sx+16,sy+8,{steps:4});await p.mouse.up();
+  await p.waitForFunction(rev=>!saving&&board.revision>rev,rev)
+ };
+ await move(zone.locator('.zoneHead b'));await move(zone.locator('.grip'));
+ assert.deepEqual(await p.evaluate(()=>{const {x,y,w,h}=board.areas.find(a=>a.id==='a_old');return [x,y,w,h]}),[60,50,280,190]);
+ await p.locator('#fit').click();
+ console.log('P16 1180×780 员工重叠工作区：管理按钮与员工名称均 81/81 可点，缩放、移动及调整尺寸 OK')
+}
 async function check(){
  const browser=await chromium.launch({channel:process.env.ORCHESTRA_BROWSER||(process.platform==='win32'?'msedge':'chromium'),headless:true});
  try{
-  const p=await browser.newPage(),errors=[],url=new URL(process.argv[2]);
+  const p=await browser.newPage({viewport:{width:1180,height:780}}),errors=[],url=new URL(process.argv[2]);
   p.on('pageerror',e=>{console.error(e);errors.push(e.message)});p.setDefaultTimeout(12000);
   await p.context().route('**/*',r=>new URL(r.request().url()).origin===url.origin?r.continue():r.abort());
   await p.goto(url.href);await p.waitForSelector('.node[data-id="one"]');
-  await p.evaluate(()=>editArea(board.areas[0]));
+  await checkAreaOverlap(p);
+  await p.locator('.zone[data-zone="a"]').getByRole('button',{name:'管理工作区：测试工作区'}).click();
   assert.equal(await p.inputValue('#areaLevel'),'1');
   await p.selectOption('#areaLevel','5');
   await p.locator('#areaForm .primary').click();
@@ -92,8 +124,8 @@ async function check(){
   await image.getByText('放大').click();assert.equal(await image.locator('img').evaluate(i=>i.style.width),'125%');
   await checkDesktopImages(browser,await image.locator('img').getAttribute('src'));await image.close();
   await p.locator('.workspaceDrawer .bar').filter({hasText:'demo.py'}).getByText('历史').click();
-  await p.locator('#toolBody summary').first().click();await p.getByText('回退此修改').click();await p.locator('.modalPrompt').getByText('取消').click();
-  await p.evaluate(id=>taskDetail(id),process.argv[3]);await p.locator('.taskMore>summary').click();await p.getByText('文件历史',{exact:true}).click();await p.locator('#toolBody summary').first().waitFor();
+  await p.locator('#toolBody .fileHistory summary').first().click();await p.getByText('回退此修改').click();await p.locator('.modalPrompt').getByText('取消').click();
+  await p.evaluate(id=>taskDetail(id),process.argv[3]);await p.locator('.taskMore>summary').click();await p.getByText('文件历史',{exact:true}).click();await p.locator('#toolBody .fileHistory summary').first().waitFor();
   await p.evaluate(()=>{document.querySelector('#tools').close();const d=el('div','','testChips');document.body.append(d);rich(d,'查看 D1/demo.py \x60sample.json\x60','one')});
   assert.equal(await p.locator('.testChips button').count(),2);
   await p.locator('.testChips').evaluate(d=>d.style.cssText='position:fixed;top:80px;left:10px;z-index:99999');

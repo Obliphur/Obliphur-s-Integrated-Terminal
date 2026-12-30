@@ -134,8 +134,15 @@ const TaskCenter = (() => {
     detail.append(el('div',`模型 ${diag.calls||0} 次 · 累计 ${seconds(diag.model_ms)} · 失败 ${diag.failures||0} 次`));
     if(diag.first_count)detail.append(el('div',`平均首字 ${seconds(diag.first_ms/diag.first_count)}（${diag.first_count} 次流式观测）`));
     if(diag.stream_count)detail.append(el('div',`首字后平均耗时 ${seconds(diag.generation_ms/diag.stream_count)}`));
-    detail.append(el('div',`排队 ${seconds(diag.queue_ms)} · 请求准备 ${seconds(diag.prepare_ms)} · 工具 ${seconds(diag.tool_ms)}`),
-     el('div',`工具 ${diag.tool_calls||0} 次 · 复用 ${diag.tool_reuses||0} 次 · 纠偏 ${diag.corrections||0} 次`),
+    const extra=[];
+    if(diag.cache_read_tokens>0)extra.push(`独立缓存读取 ${diag.cache_read_tokens} Token`);
+    if(diag.reasoning_tokens>0)extra.push(`推理 ${diag.reasoning_tokens} Token`);
+    if(extra.length)detail.append(el('div',extra.join(' · ')));
+    const native=diag.turns?.findLast(t=>t.native?.calls>0)?.native;
+    if(native)detail.append(el('div',`最近原生工具轮 · 调用 ${native.calls} 次 · 上报输出 ${native.output_tokens??'未知'} Token · 其中推理 ${native.reasoning_tokens??'未知'} Token · 同附文本 ${native.text_chars} 字符 · 参数 ${native.args_chars} 字符 · 解析后 ${native.parsed_chars} 字符`));
+    const settled=queue?`已结算工具 ${(queue.success||0)+(queue.failed||0)} 次 · `:'';
+    detail.append(el('div',`排队 ${seconds(diag.queue_ms)} · 请求准备 ${seconds(diag.prepare_ms)} · 工具计时 ${seconds(diag.tool_ms)}`),
+     el('div',`${settled}计时记录 ${diag.tool_calls||0} 次 · 复用 ${diag.tool_reuses||0} 次 · 纠偏 ${diag.corrections||0} 次`),
      el('div',`输入 ${diag.prompt_chars||0} 字符 · 输出 ${diag.output_chars||0} 字符 · 背景去重 ${diag.dedup_chars||0} 字符 · 节选省略 ${diag.trimmed_chars||0} 字符`));
     if(diag.last_period)detail.append(el('div',`最近检测到 ${diag.last_period} 步重复`));
     if(diag.auto_recoveries)detail.append(el('div',`自动恢复 ${diag.auto_recoveries} 次`));
@@ -146,7 +153,17 @@ const TaskCenter = (() => {
      detail.append(el('div',`末轮分层 Token · L0-1 ${lt.L0_L1||0} · L2 ${lt.L2||0} · L3 ${lt.L3||0} · L4 ${lt.L4||0} · L5 预算 ${lt.L5_budget||0}（倍率 ${lastTurn.token_scale||1}）`));
      if(lastTurn.subtasks_inline||lastTurn.subtasks_summary)detail.append(el('div',`协作成果 · 内联 ${lastTurn.subtasks_inline||0} · 摘要 ${lastTurn.subtasks_summary||0}`));
     }
-    for(const [name,row] of Object.entries(diag.tools||{}))detail.append(el('div',name+' · '+row.calls+' 次 · '+seconds(row.ms)))
+    for(const name of new Set([...Object.keys(diag.settled_tools||{}),...Object.keys(diag.tools||{})])){
+     const row=diag.tools?.[name],count=diag.settled_tools?.[name];
+     const items=[name];
+     if(count)items.push(`已结算 ${count} 次`);
+     if(!row)items.push('未单独计时');
+     else{
+      if(row.calls!==count)items.push(`计时 ${row.calls} 次`);
+      items.push(seconds(row.ms))
+     }
+     detail.append(el('div',items.join(' · ')))
+    }
    }
    if(clear)detail.append(clear)
   };

@@ -69,6 +69,45 @@ def check_stress_and_normal_paging():
     assert metering.estimate(res['message']) <= 32000
 
 
+def check_file_replay(root):
+    # 真实调度器与临时工作区：空目录、新建、同轮重叠窗口、写后强制复核。
+    folder = root / 'project'
+    folder.mkdir()
+    hub, graph = setup_org(root / 'replay')
+    graph['rooms'][1].update(level=5, tool_plan='dev', policy='always')
+    graph['areas'] = [dict(id='a', name='开发', color='jade', x=-260, y=0, w=200, h=200, folders=[str(folder)])]
+    body = '\n'.join(f'LINE_{i:03d}__' + 'x' * 90 for i in range(1, 201))
+    prompts = []
+    replies = [tool('list_files', path=''), tool('write_file', path='page.txt', content=body),
+               dict(tools=[tool('read_file', path='page.txt', head=150),
+                           tool('read_file', path='page.txt', start_line=50, end_line=180)]),
+               tool('read_file', path='page.txt', start_line=80, end_line=120, fresh=True),
+               dict(result='已按要求写入并核对 page.txt')]
+
+    def model(chat, msg, folder, ctx):
+        prompts.append(msg)
+        return json.dumps(replies[len(prompts) - 1], ensure_ascii=False), 'mock', 'mock'
+
+    try:
+        graph = hub.request(dict(op='save_board', board=graph))
+        req = dict(op='queue', source='main', target='one', revision=graph['revision'], message='请写入文件 page.txt 并核对文本')
+        with patch('orchestra.runtime.turn', side_effect=model):
+            tid = hub.request(req)['id']
+            wait_task(hub, tid)
+        tree = hub.main.tasks.load(tid)
+        assert (folder / 'page.txt').read_text('utf8') == body
+        assert len(prompts) == 5 and '可见 0 项' in prompts[1] and 'read_result' not in prompts[1]
+        assert '正文回查' in prompts[2] and 'LINE_080__' not in prompts[2]
+        assert prompts[-1].count('LINE_100__') == 1 and 'LINE_180__' in prompts[-1]
+        assert 'LINE_199__' not in prompts[-1] and len(prompts[-1]) < 24000
+        assert tree['diagnostics']['step_dedup_chars'] > 8000
+        assert tree['diagnostics']['step_trimmed_chars'] > len(body) - 400
+        assert sum(row[0] == 'read_file' for row in tree['nodes'][0]['evidence']) == 3
+        print(f'P50 真实工作区空目录与写后重叠读取回放：末轮 {len(prompts[-1])} 字符 OK')
+    finally:
+        hub.close()
+
+
 def check_full_office_replay(root):
     # 验收 1、2、3、4、9、10：办公室讨论真实数据回放 + 零额外 AI 摘要调用 + 写入幂等防重
     hub, graph = setup_org(root)
@@ -197,6 +236,7 @@ if __name__ == '__main__':
     check_01efcddb_regressions()
     root = Path(tempstore.mkdtemp('misc', prefix='orchestra-p50-'))
     try:
+        check_file_replay(root)
         check_full_office_replay(root)
         print('Orchestra P50 OK')
     finally:

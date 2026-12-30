@@ -49,6 +49,70 @@ def client():
             assert store['default']['id']=='session'
 
 
+def check_cli_usage(root):
+    """回放三条真实计数，不调用 CLI，不读取实际会话。"""
+    import ai_assist as ai
+    from ai_assist import usage_log
+    from orchestra import engine, metering, telemetry
+    path = str(root / 'usage.jsonl')
+    samples = [(17439, 3455, 0, 2879), (23923, 3641, 17440, 3024), (27908, 4513, 41365, 3630)]
+    ctx = dict(profile=dict(kind='cli', protocol='cli', provider='antigravity', model='mock', _metrics={}),
+               authorized_cli='agy.exe', store={})
+    chat = dict(provider='agy', agent=False, memory='', history=[])
+    tree = {}
+    with patch.object(ai, 'check_profile'), patch.object(ai_cli, 'command_path', return_value='agy.exe'), \
+            patch.object(ai_cli, 'capabilities', return_value={}), patch.object(ai_cli, '_run_cli') as cli, \
+            patch.object(usage_log, '_override_path', path), patch('ai_assist.request_policy.record'):
+        for (i, o, c, t), expected in zip(samples, [(17439, 3455, 0, 2879), (6484, 186, 17440, 145), (3985, 872, 23925, 606)]):
+            raw = dict(input_tokens=i, output_tokens=o, total_tokens=i+o, cache_read_tokens=c, thinking_tokens=t)
+            event = dict(conversation_id='会话编号', status='SUCCESS', response='私有答复', usage=raw)
+            cli.return_value = subprocess.CompletedProcess([], 0, json.dumps(event), '')
+            start = telemetry.start(ctx)
+            answer, _, _ = engine.turn(chat, '私有提问', root, ctx)
+            telemetry.finish(tree, ctx, start, '私有提问', answer)
+            assert len(ctx['usage_events']) == 1 and ctx['usage_events'][0] == ctx['usage']
+            stats = usage_log.parse_usage(ctx['usage'])
+            assert tuple(stats[k] for k in ('input_tokens','output_tokens','cache_read_tokens','reasoning_tokens')) == expected
+            cost = (expected[0] + expected[1]*3) / 1e6
+            assert metering.measure(ctx, '', answer, {}) == (*expected[:2], 0, cost, False)
+            ctx['store'] = json.loads(json.dumps(ctx['store']))
+        assert ctx['profile']['_metrics']['tokens'] == 32421
+        rows = usage_log.read_entries(path=path)
+        assert [r['input_tokens'] + r['output_tokens'] for r in rows] == [20894, 6670, 4857]
+        assert [r['agy_cumulative']['input_tokens'] for r in rows] == [s[0] for s in samples]
+        assert '会话编号' not in str(rows) and '私有' not in str(rows)
+        total = usage_log.summary(path=path)['total']
+        assert total['cache_read_tokens'] == tree['diagnostics']['cache_read_tokens'] == 41365
+        assert total['reasoning_tokens'] == tree['diagnostics']['reasoning_tokens'] == 3630
+        assert total['cached_tokens'] == 0
+        assert '独立缓存读取 41,365' in usage_log.format_report(path=path)
+        # 非 Orchestra 调用：同会话失败也要记增量；切换系统提示后不可扣旧基线。
+        profile = dict(ctx['profile'], command='agy.exe', _usage_sink=[])
+        store = {}
+        for i, status, system in [(100,'SUCCESS','甲'), (130,'ERROR','甲'), (150,'SUCCESS','甲'), (180,'SUCCESS','乙')]:
+            event.update(status=status, usage=dict(input_tokens=i, output_tokens=10, cache_read_tokens=2*i))
+            cli.return_value = subprocess.CompletedProcess([], 0, json.dumps(event), '')
+            try:
+                ai_cli.chat_messages(profile, system, [dict(role='user', content='测试')], session_store=store)
+                assert status == 'SUCCESS'
+            except AIError:
+                assert status == 'ERROR'
+        assert [e['input_tokens'] for e in profile['_usage_sink']] == [100,30,20,180]
+        assert [e['input_tokens'] for e in usage_log.read_entries(path=path)[-4:]] == [100,30,20,180]
+    # 可选计数缺报、回退不能让主计数重复收费；主计数回退则整体重新起算。
+    prev = dict(id='a', agy_totals=[100,50,0], agy_extra=dict(cache_read_tokens=200, thinking_tokens=8))
+    for i, o, extra, expected in [(110, 52, {}, (10,2,0,0)),
+                                  (120, 54, dict(cache_read_tokens=240, thinking_tokens=10), (10,2,40,2)),
+                                  (130, 56, dict(cache_read_tokens=2, thinking_tokens=1), (10,2,2,1)),
+                                  (15, 8, dict(cache_read_tokens=8, thinking_tokens=4), (15,8,8,4))]:
+        current = dict(id='a')
+        data = usage_log.agy_usage(prev, current, dict(input_tokens=i, output_tokens=o, **extra))
+        stats = usage_log.parse_usage(data)
+        assert tuple(stats[k] for k in ('input_tokens','output_tokens','cache_read_tokens','reasoning_tokens')) == expected
+        prev = current
+    print('Antigravity 三次共 32,421，独立缓存读取 41,365，思考 3,630；CLI 与任务回执一致 OK')
+
+
 def run(folder,dag=False,both=False,auto=False):
     hub=Hub(Desk(folder))
     def api(op,**kw):
@@ -133,6 +197,7 @@ if __name__=='__main__':
     root=Path(tempstore.mkdtemp('misc',prefix='orchestra-p27-'))
     try:
         client()
+        check_cli_usage(root)
         run(root/'auto',auto=True)
         run(root/'both',both=True)
         run(root/'parallel')

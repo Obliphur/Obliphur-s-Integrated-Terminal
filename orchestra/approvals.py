@@ -85,6 +85,12 @@ def observe_failure(tree, node, call, output, outcome):
     hint = '同类错误再次发生，请先读取失败位置或完整回执，修正后再复测。' if repeated else '请先核对失败原因，修正后只复测失败项，不要原样重跑。'
     if 'provider' in text and ('PROVIDERS' in text or '配置' in text):
         hint += '优先核对测试配置中的 provider 和允许值。'
+    args = call['args']
+    argv = args.get('arguments') or []
+    if (name == 'run_program' and Path(args.get('program', '')).name.lower() in ('node', 'node.exe')
+            and len(argv) >= 2 and argv[0] in ('-e', '--eval') and 'undefined' in text
+            and any(int(i) > len(argv) - 2 for i in re.findall(r'process\.argv\[([0-9]{1,6})\]', argv[1]))):
+        hint += '检查 Node -e 参数下标：脚本后的首个实参是 process.argv[1]，不同于运行脚本文件。'
     node['steps'].append(hint)
 
 

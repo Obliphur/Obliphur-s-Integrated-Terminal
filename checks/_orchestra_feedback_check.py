@@ -74,18 +74,27 @@ def feedback(hub,g,root):
     g['areas']=[dict(id='project',name='测试',color='jade',x=-400,y=0,w=700,h=300,level=3,folders=[str(workspace.ROOT)])]
     g=hub.request(dict(op='save_board',board=g))
     check=reply(tool='run_test',args=dict(folder='D1',name=workspace.TESTS[0]))
+    def approved_test(count, status):
+        tid = hub.request(dict(req, revision=g['revision'], message='修改文件后运行自检'))['id']
+        seen = set()
+        for _ in range(count):
+            state = wait(hub, tid, '等待授权')
+            approval = state['approval']
+            assert approval['title'] == '运行 OIT 自检' and approval['id'] not in seen
+            seen.add(approval['id'])
+            hub.request(dict(op='approve', id=tid, approval=approval['id'], accept=True))
+        return wait(hub, tid, status)
     seq=[check,reply(tool='read_file',args=dict(path=str(path))),
          reply(tool='write_file',args=dict(path=str(path),content='修订')),check,reply(result='更新并通过自检')]
     with patch('orchestra.runtime.turn',side_effect=seq), patch('orchestra.workspace._run_program',return_value='退出码 0') as runner:
-        wait(hub,hub.request(dict(req,revision=g['revision'],message='修改文件后运行自检'))['id'],'已完成')
+        approved_test(2, '已完成')
         assert runner.call_count == 2
     print('P36.3 写入后重验不会误用修改前的自检缓存 OK')
-    revision=g['revision']
     for i in range(2):
         seq=[reply(tool='read_file',args=dict(path=str(path))),
              reply(tool='write_file',args=dict(path=str(path),content=f'未通过{i}')),check]+[reply(result=f'本轮未通过，缺少证据{j}') for j in range(5)]
         with patch('orchestra.runtime.turn',side_effect=seq), patch('orchestra.workspace._run_program',return_value='退出码 1'):
-            partial=wait(hub,hub.request(dict(req,revision=revision,message='修改文件后运行自检'))['id'],'部分完成')
+            partial=approved_test(1, '部分完成')
             assert partial['completion_report']['evidence_failed']
     rejected=[r for r in records(hub.main.tasks) if r['failures']]
     assert len(rejected)==1 and not rejected[0]['enabled'] and rejected[0]['failures']==2

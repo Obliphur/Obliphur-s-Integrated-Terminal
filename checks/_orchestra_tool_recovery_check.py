@@ -60,6 +60,16 @@ def failures():
         assert not tr.blocked(node, name) and node == backup
 
 
+def argument_hint():
+    from orchestra import approvals
+    for flag, idx, expected in (('-e', 2, True), ('--eval', 2, True), ('-e', 1, False), ('script.js', 2, False)):
+        node = dict(steps=[])
+        call = dict(tool='run_program', args=dict(program='node', arguments=[flag, f'page.goto(process.argv[{idx}])', 'local']))
+        approvals.observe_failure({}, node, call, 'page.goto: url: expected string, got undefined', dict(returncode=1))
+        assert ('process.argv[1]' in node['steps'][-1]) == expected
+        assert approvals.needs_correction({}, node, call)
+
+
 def alternatives(root):
     allowed = {'run_program', 'git', 'search_code'}
     for program in ('git', 'rg'):
@@ -175,6 +185,7 @@ if __name__ == '__main__':
     with tempfile.TemporaryDirectory(dir=tempstore.path('misc'), prefix='p42-recovery-') as directory:
         with patch.object(subprocess, 'Popen', side_effect=AssertionError('不得启动外部程序')):
             failures()
+            argument_hint()
             alternatives(Path(directory))
             files(Path(directory).resolve())
     print('P42 工具分类、安全替代、环境防重、文件核实与节点冷却 OK')

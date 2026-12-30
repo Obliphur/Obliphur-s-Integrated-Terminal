@@ -61,6 +61,42 @@ sys.exit(7)'''], root)
     print('run: bounded stdout/stderr, literal arguments, progress, preflight, cancel & timeout OK')
 
 
+def encodings(root):
+    py = [sys.executable, '-B', '-c']
+    progress = []
+    parent = os.environ.get('PYTHONIOENCODING')
+    env = dict(os.environ, PYTHONIOENCODING='gbk')
+    result = pt.run([*py, "print('完成😀');raise ValueError('画布数据无效')"],
+                    root, progress=progress.append, env=env)
+    assert env['PYTHONIOENCODING'] == 'gbk' and os.environ.get('PYTHONIOENCODING') == parent
+    assert result.metadata['exit_code'] == 1
+    for output in (''.join(progress), result, result.full_text):
+        assert '完成😀' in output and 'ValueError: 画布数据无效' in output and '�' not in output, output
+    # 原生工具可能各自选择输出编码；两个管道必须分别判别，不能依赖父进程语言或换行。
+    progress.clear()
+    result = pt.run([*py, '''import sys, time
+for pipe, encoding, text in [(sys.stdout,'utf8','正常😀'), (sys.stderr,'gbk','错误：画布数据无效')]:
+    for b in text.encode(encoding):
+        pipe.buffer.write(bytes([b])); pipe.buffer.flush(); time.sleep(.01)'''], root, progress=progress.append)
+    for output in (''.join(progress), result, result.full_text):
+        assert '正常😀' in output and '错误：画布数据无效' in output and '�' not in output, output
+    # 确定性覆盖逐字节拆开、跨长短预览边界截断，以及无进度订阅时的相同解码。
+    for codec, word in [('utf8', '中😀文'), ('gbk', '画布数据无效')]:
+        capture = pt._Capture()
+        line = 'prefix:' + word
+        chunks = [capture.add(bytes([byte])) for byte in line.encode(codec)]
+        assert ''.join(chunks) + capture.add(b'') == line == capture.text(pt._BRIEF)
+        stream = pt._Capture()
+        content = ('a' + word * (pt._FULL // 4) + 'b').encode(codec)
+        for start in range(0, len(content), 16381):
+            stream.add(content[start:start+16381])
+        stream.add(b'')
+        for limit in (pt._FULL, pt._BRIEF):
+            text = stream.text(limit)
+            assert text.startswith('a' + word) and text.endswith(word + 'b') and '�' not in text
+    print('命令输出：解释器隔离、双管道分块解码及截断 OK')
+
+
 def project(root):
     tests = root / 'tests'
     tests.mkdir()
@@ -192,6 +228,7 @@ if __name__ == '__main__':
     with tempfile.TemporaryDirectory(dir=tempstore.path('misc'), prefix='orchestra-project-') as tmp:
         root = Path(tmp).resolve()
         program(root)
+        encodings(root)
         project(root)
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith('GIT_')}
         env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull, GIT_ALLOW_PROTOCOL='file')

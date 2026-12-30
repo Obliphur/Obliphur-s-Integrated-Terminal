@@ -15,7 +15,8 @@ CREATE TABLE IF NOT EXISTS tool_outputs (
 CREATE INDEX IF NOT EXISTS tool_outputs_task ON tool_outputs(task,stamp DESC);
 CREATE INDEX IF NOT EXISTS tool_outputs_stamp ON tool_outputs(stamp);
 '''
-CACHE_TOOLS = {'search_files','search_code','read_file','list_files','file_diff','git','project_test','run_program','run_test',
+_FILE_BODIES = {'read_file', 'write_file'}
+CACHE_TOOLS = {'search_files','search_code','read_file','write_file','list_files','file_diff','git','project_test','run_program','run_test',
                'inspect_subtasks','read_artifact','read_handoff','read_whiteboard','list_artifacts','dispatch_parallel','dispatch_plan','request_task'}
 MAX_BODY = 512000
 MAX_ROWS = 96
@@ -36,10 +37,24 @@ def _stamp(path):
     return [st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino]
 
 
-def _current(room,row):
+def _current(room, row, *, verify=False):
     from . import workspace
-    path = workspace.resolve(room,row['path'],row['folder'])
-    return _stamp(path)==row.get('stamp')
+    path = workspace.resolve(room, row['path'], row['folder'])
+    if not path.is_file() or path.stat().st_nlink != 1 or _stamp(path) != row.get('stamp'):
+        return False
+    if not verify:
+        return True
+    # 时间戳仅供索引快速筛选。任何实际返回的历史正文均重新核对字节版本。
+    digest = hashlib.sha256()
+    with path.open('rb') as stream:
+        for chunk in iter(lambda: stream.read(131072), b''):
+            digest.update(chunk)
+    return digest.hexdigest() == row.get('version') and _current(room, row)
+
+
+def _authorized(node, row):
+    tools = node.get('tool_names', ())
+    return row['name'] in tools and (row['name'] != 'write_file' or 'read_file' in tools)
 
 
 def _load(store,tree,node,ident):
@@ -69,28 +84,15 @@ def clear(store,tree):
             node.pop(key,None)
 
 
-def _open_result_meta(store, tree, node, room, ident):
-    row = next((x for x in node.get('work_index', ()) if x['id'] == ident), None)
-    if row and row['name'] == 'read_file' and _scope(room) == node.get('work_scope'):
-        return row
-    return None
-
-
 def open_result(store,tree,node,room,args):
     ident=args.get('id')
     row=next((x for x in node.get('work_index',()) if x['id']==ident),None)
-    require(row and row['name'] in node.get('tool_names',()) and _scope(room)==node.get('work_scope'),
+    require(row and 'read_result' in node.get('tool_names', ()) and _authorized(node, row)
+            and _scope(room)==node.get('work_scope'),
             '该结果已过期或无权访问，请在当前工作区重新查询')
-    if row['name']=='read_file':
+    if row['name'] in _FILE_BODIES:
         try:
-            from . import workspace
-            require(_current(room,row) and row.get('version'),'原文件已变化，请重新读取')
-            path=workspace.resolve(room,row['path'],row['folder'])
-            digest=hashlib.sha256()
-            with path.open('rb') as f:
-                for block in iter(lambda:f.read(131072),b''):
-                    digest.update(block)
-            require(digest.hexdigest()==row['version'] and _current(room,row),'原文件已变化，请重新读取')
+            require(_current(room, row, verify=True), '原文件已变化，请重新读取')
         except OSError as exc:
             raise ValueError('原文件已不可用，请重新查询') from exc
     text=_load(store,tree,node,ident)
@@ -104,8 +106,10 @@ def open_result(store,tree,node,room,args):
         out.version = row.get('version', '')
         out.rel_path = row.get('path', '')
         out.folder = row.get('folder', '')
-        out.actual_ranges = row.get('actual_ranges')
-        out.complete = bool(row.get('complete'))
+        # 分页只证明取回这一页，不能把几字符冒充整份原始回执。
+        whole = offset == 0 and end == len(text) and not row.get('partial')
+        out.actual_ranges = row.get('actual_ranges') if whole else []
+        out.complete = bool(whole and row.get('complete'))
     return out
 
 
@@ -115,18 +119,31 @@ class Reused(str):
 
 def reuse(store,tree,node,room,args):
     # 重新取得授权路径与快照；历史命中不刷新写权限或部分读取的全文基线。
-    if node.get('work_scope')!=_scope(room) or args.get('fresh'):
+    if node.get('work_scope') != _scope(room) or args.get('fresh', False) is not False:
         return None
-    from . import workspace
-    is_full = not any(k in args for k in ('start_line', 'end_line', 'ranges', 'head', 'tail'))
+    from . import source_tools, workspace
+    query = {k: v for k, v in args.items() if k != 'fresh'}
+    signature = json.dumps(query, sort_keys=True)
+    is_full = not any(k in query for k in ('start_line', 'end_line', 'ranges', 'head', 'tail'))
     versions = node.get('file_versions') or {}
-    for row in reversed(node.get('work_index',())):
-        if row['name']!='read_file' or row.get('arguments')!=args or not row.get('stamp') or row.get('partial'):
+    for row in reversed(tuple(node.get('work_index', ()))):
+        if (row['name'] != 'read_file' or not _authorized(node, row) or not row.get('stamp')
+                or row.get('partial') or row.get('truncated')):
+            continue
+        original = row.get('arguments')
+        if not original:
+            continue
+        # 精确参数或同一份全文中的行区间。绝不从若干节选合成全文编辑资格。
+        subset = not is_full and row.get('complete') and query.keys() <= {'path', 'folder', 'encoding', 'start_line', 'end_line'}
+        if subset:
+            if any(query.get(k) != original.get(k) for k in ('path', 'folder', 'encoding')):
+                continue
+        elif query != original or signature != json.dumps(original, sort_keys=True):
             continue
         try:
             path=workspace.resolve(room,row['path'],row['folder'])
             key=workspace.version_key(path)
-            if not _current(room,row) or versions.get('reread:'+key):
+            if versions.get('reread:'+key):
                 return None
             if not row.get('version') or path.stat().st_size>16777216:
                 return None
@@ -138,19 +155,21 @@ def reuse(store,tree,node,room,args):
             else:
                 if versions.get('partial:' + key) != row['version'] and versions.get(key) != row['version']:
                     return None
-            h=hashlib.sha256()
-            with path.open('rb') as f:
-                for chunk in iter(lambda:f.read(131072),b''):
-                    h.update(chunk)
-            if h.hexdigest()!=row['version']:
+            if not _current(room, row, verify=True):
                 return None
             text=_load(store,tree,node,row['id'])
             if text is not None and _current(room,row):
+                ranges = row.get('actual_ranges')
+                if subset:
+                    _, spans, _ = source_tools._selection(query)
+                    text = source_tools._slice_text(text, row['version'], row['total_lines'], *spans[0])
+                    ranges = text.ranges
                 result=Reused(text)
                 result.ref=row['id']; result.version=row['version']
                 result.total_lines=row.get('total_lines')
-                result.ranges=row.get('actual_ranges')
-                result.complete=bool(row.get('complete'))
+                result.ranges=ranges
+                result.complete=bool(row.get('complete') and not subset)
+                result.framed = bool(row.get('framed'))
                 return result
         except (ValueError,OSError,sqlite3.Error,zlib.error):
             return None
@@ -174,16 +193,30 @@ def remember(store,tree,node,room,name,args,result):
     if node.get('work_scope')!=scope:
         node.update(work_scope=scope,work_index=[])
     index=node['work_index']
+    key = _digest(json.dumps([name, args], ensure_ascii=False, sort_keys=True))
+    if isinstance(result, workspace.EmptyListing):
+        # 外部删除也可能把已有目录清空，不能继续提示取回该目录上次非空的清单。
+        index[:] = [x for x in index if x.get('key') != key]
+        return ''
     ident='R'+tasks.uid()[:14]
     text=getattr(result,'full_text',None) or str(result)
+    if name == 'write_file':
+        # 只可取回已成功提交的精确正文。三方合并后不能用员工草稿冒充最终文件。
+        text = args.get('content')
+        if not isinstance(text, str) or _digest(text) != getattr(result, 'after_sha', ''):
+            return ''
     if not isinstance(text,str):text=str(result)
     partial=len(text)>MAX_BODY
     if partial:text=text[:MAX_BODY-80]+'\n[超出结果存储上限，未保留余下内容]'
     row=dict(id=ident,name=name,folder=str(args.get('folder') or '')[:8],path=str(args.get('path') or '')[:1024],
              partial=partial,size=len(text),epoch=tree.get('workspace_epoch',0),summary=_finding(str(result)),
-             key=_digest(json.dumps([name,args],ensure_ascii=False,sort_keys=True)),call=node.get('calls',0))
+             key=key,call=node.get('calls',0))
+    if name == 'write_file':
+        row.update(version=result.after_sha, summary=f'写入正文 {len(text)} 字符')
     if name=='read_file':
         row['arguments']={k:v for k,v in args.items() if k in ('folder','path','start_line','end_line','ranges','head','tail','offset','limit','encoding')}
+        row['framed'] = bool(getattr(result, 'framed', False))
+        row['truncated'] = bool(getattr(result, 'truncated', False))
         raw_ranges = getattr(result,'ranges','')
         row['ranges']=str(raw_ranges or [args.get('start_line',1),args.get('end_line','末行')])[:160]
         if isinstance(raw_ranges, list):
@@ -191,6 +224,9 @@ def remember(store,tree,node,room,name,args,result):
         row['total_lines'] = getattr(result, 'total_lines', None)
         row['complete'] = bool(getattr(result, 'complete', False))
         row['version']=getattr(result,'version','')
+    if name in _FILE_BODIES:
+        if len(args.get('path', '')) > 1024:
+            return ''
         try:
             path=workspace.resolve(room,row['path'],row['folder'])
             row['stamp']=_stamp(path)
@@ -228,20 +264,23 @@ def _relevance_score(text, terms):
     return min(10, score)
 
 
-def index_text(tree,node,room,budget,*,stage='',query_terms=()):
+def index_text(tree,node,room,budget,*,stage='',query_terms=(),write_refs=None):
     if node.get('work_scope')!=_scope(room):return ''
     terms = _relevance_terms(stage, query_terms)
     rows=[]
     collab_tools = {'inspect_subtasks','read_artifact','read_handoff','read_whiteboard','list_artifacts','dispatch_parallel','dispatch_plan','request_task'}
     test_tools = {'run_test','project_test','run_program'}
     for idx_pos, row in enumerate(reversed(node.get('work_index',()))):
-        if row['name'] not in node.get('tool_names',()):continue
-        if row['name']=='read_file':
+        if not _authorized(node, row):continue
+        if row['name'] in _FILE_BODIES:
             try:
                 if not _current(room,row):continue
             except (ValueError,OSError):continue
         elif row['epoch']!=tree.get('workspace_epoch',0) and row['name'] in ('search_files','search_code','list_files','file_diff'):
             continue
+        if row['name'] == 'write_file' and write_refs is not None and 'read_result' in node.get('tool_names', ()):
+            # 引用跟随写入步骤，不因定位索引预算不足而消失。
+            write_refs[(row['key'][:20], row['version'])] = row['id']
         label=f"{row['id']} {row['name']} {row['folder']}/{row['path']} {row.get('ranges','')}"
         if row.get('version'):label+=' 版本 '+str(row['version'])
         line=f"{label} · {row['summary']}"
@@ -276,6 +315,64 @@ def _step_parts(raw):
         except (ValueError, RecursionError):
             pass
     return '', {}, raw
+
+
+def _step_id(args, text):
+    return _digest(json.dumps(args, sort_keys=True, ensure_ascii=False) + '\n' + text)
+
+
+def _write_reference(parts, writes, refs):
+    name, args, output = parts
+    key = args.get('_receipt') or _digest(json.dumps([name, args], sort_keys=True, ensure_ascii=False))[:20]
+    version = writes.get(key)
+    if not version or ('content' in args and len(str(args['content'])) < 256):
+        return None
+    brief = {k: args[k] for k in ('folder', 'path') if k in args}
+    brief['version'] = version
+    if (key, version) in refs:
+        brief['正文回查'] = 'read_result ' + refs[key, version]
+    else:
+        brief['正文回查'] = 'read_file 核对当前版本'
+    return json.dumps([name, brief, output], ensure_ascii=False)
+
+
+def _read_delta(parts, meta, covered):
+    """只对有完整宿主元数据的同版行去重，旧快照、截断和格式不符时保留原文。"""
+    name, args, text = parts
+    ranges = meta['actual_ranges']
+    if not any(a <= end and b >= start for a, b in covered for start, end in ranges):
+        return None
+    covered = sorted(covered)
+    framed = bool(meta.get('_framed'))
+    lines = text.split('\n')
+    start = int(framed)
+    chunks = []
+    for first, last in ranges:
+        start += int(framed and len(ranges) > 1)
+        end = start + last - first + 1
+        if end > len(lines):
+            return None
+        # 标题和正文均按宿主记录的位置分隔，不解析源码中的伪行号或版本。
+        cursor = first
+        for a, b in covered:
+            if b < cursor:
+                continue
+            if a > last:
+                break
+            if cursor < a:
+                chunks.append((cursor, a - 1, lines[start + cursor - first:start + a - first]))
+            cursor = max(cursor, b + 1)
+        if cursor <= last:
+            chunks.append((cursor, last, lines[start + cursor - first:end]))
+        start = end
+    if start != len(lines) and not (not framed and start + 1 == len(lines) and not lines[-1]):
+        return None
+    if len(chunks) > 32:
+        return None
+    note = f'【同版 {meta["version"][:12]}，重叠行见其他回执】'
+    for a, b, rows in chunks:
+        note += f'\n【第 {a}-{b} 行】\n' + '\n'.join(rows)
+    return json.dumps([name, args, note], ensure_ascii=False)
 
 
 def _step_repeat_key(parts):
@@ -342,7 +439,8 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
     """按窗口预算组装工具步骤，保留重复执行次数并返回去重/裁剪统计。"""
     steps=node.get('steps',())
     budget=max(800, int(char_budget)) if char_budget is not None else max(3000,min(600000,int(window)*3//4))
-    index=index_text(tree,node,room,min(5200,budget//3),stage=stage,query_terms=query_terms)
+    refs = {}
+    index=index_text(tree,node,room,min(5200,budget//3),stage=stage,query_terms=query_terms,write_refs=refs)
     left=budget-len(index)
     terms=_relevance_terms(stage,query_terms)
     counts={}
@@ -356,13 +454,37 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
     read_tokens=0
     condensed_reads=0
     origins={row['id']: row['name'] for row in node.get('work_index', ())}
-    for raw in steps:
+    writes, reads = {}, {}
+    for name, fields, _, ok in node.get('evidence', ()):
+        if not ok:
+            continue
+        if name == 'write_file' and fields.get('_receipt') and fields.get('after_sha'):
+            key = fields['_receipt']
+            if writes.setdefault(key, fields['after_sha']) != fields['after_sha']:
+                # 两次同样的请求可能因三方合并得到不同落盘版本，不能用末次结果替换前次。
+                writes[key] = None
+        if (name == 'read_file' and fields.get('_step') and fields.get('actual_ranges')
+                and fields.get('_scope') == node.get('work_scope')):
+            reads.setdefault(fields['_step'], []).append(fields)
+    # 折叠只替换早期步骤；从最新记录逆向配对，避免把相同节选绑定到旧版本。
+    for raw in reversed(steps):
         if raw.startswith('（已按规则自动折叠 '):
             folded_steps+=1
             continue
         parts = _step_parts(raw)
         k = _step_repeat_key(parts)
-        entries.append((raw, k, parts))
+        meta = None
+        if parts[0] == 'write_file' and writes:
+            brief = _write_reference(parts, writes, refs)
+            if brief and (len(brief) < len(raw) or '_receipt' in parts[1]):
+                trimmed_chars += max(0, len(raw) - len(brief))
+                raw = brief
+        elif parts[0] == 'read_file' and reads and isinstance(parts[2], str):
+            matches = reads.get(_step_id(parts[1], parts[2]))
+            if matches:
+                meta = matches.pop()
+                k += (meta['version'],)
+        entries.append((raw, k, parts, meta))
         if k not in counts and (parts[0] in _SOURCE_READS or parts[0] == 'batch_readonly'):
             read_tokens += metering.calibrated_estimate(raw, scale)
         counts[k]=counts.get(k,0)+1
@@ -378,7 +500,7 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
     # tier=0：[已折叠] 历史摘要行（仅在剩余预算充足时补充）
     unique_items=[]
     unfolded_seen=0
-    for idx_rev, (raw, k, parts) in enumerate(reversed(entries)):
+    for idx_rev, (raw, k, parts, meta) in enumerate(entries):
         if k in seen:
             dedup_chars+=len(raw)+1
             continue
@@ -394,16 +516,18 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
             if brief != raw:
                 trimmed_chars += len(raw) - len(brief)
                 condensed_reads += 1
+                meta = None
                 raw = brief
         important = 12 if parts[0] not in _SOURCE_READS and (parts[0] or _ERROR.search(raw)) else 0
         rel = _relevance_score(raw[:400], terms)
         # tier=2 内优先保持最新一批完整顺位；tier=1/0 内按重要性+相关性排序再看新旧。
         sub_score = 0 if tier == 2 else (important + rel)
-        unique_items.append((idx_rev, tier, sub_score, raw, counts.get(k, 1)))
+        unique_items.append((idx_rev, tier, sub_score, raw, counts.get(k, 1), parts, meta))
     chosen=[]
     tier2_total = sum(1 for item in unique_items if item[1] == 2)
     tier2_done = 0
-    for idx_rev, tier, _, raw, cnt in sorted(unique_items, key=lambda x: (-x[1], -x[2], x[0])):
+    covered = {}
+    for idx_rev, tier, _, raw, cnt, parts, meta in sorted(unique_items, key=lambda x: (-x[1], -x[2], x[0])):
         note=''
         if cnt>1:
             repeated_ops+=cnt-1
@@ -411,6 +535,17 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
         if left<128:
             trimmed_chars+=len(raw)+1
             continue
+        saved = 0
+        if meta:
+            args = parts[1]
+            group = (args.get('folder') or 'D1', args['path'].replace('\\', '/'),
+                     args.get('encoding') or 'utf-8', meta['version'])
+            previous = covered.setdefault(group, [])
+            if previous and not args.get('fresh'):
+                brief = _read_delta(parts, meta, previous)
+                if brief is not None and len(brief) < len(raw):
+                    saved = len(raw) - len(brief)
+                    raw = brief
         avail = left - 1 - len(note)
         if tier == 2:
             tier2_done += 1
@@ -426,11 +561,17 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
         if max_len<128:
             trimmed_chars+=len(raw)+1
             continue
+        if saved:
+            dedup_chars += saved
+            condensed_reads += 1
         if len(raw)>max_len:
             orig_len=len(raw)
             size=max(40,(max_len-40)//2)
             raw=raw[:size]+'\n…[已节选，可查结果索引]…\n'+raw[-size:]
             trimmed_chars+=max(0,orig_len-len(raw))
+        elif meta:
+            # 跳过、旧摘要和被预算截断的步骤不得遮掉其他回执中仍可用的行。
+            previous.extend(meta['actual_ranges'])
         entry=raw+note
         chosen.append((idx_rev, entry));left-=len(entry)+1
     # 按原始时间顺序输出
@@ -516,6 +657,11 @@ def receipt(node, tool, output, after_sha=None, *, ok=None, write_epoch=None):
         fields={k:args[k] for k in ('path','folder','start_line','end_line','ranges','head','tail') if k in args}
         if getattr(output,'version',''):
             fields['version'] = output.version
+            if status_ok and not getattr(output, 'truncated', False):
+                # 以原始参数和正文绑定宿主回执，折叠、重启后也不按位置或文件内容猜测版本。
+                fields['_step'] = _step_id(args, text)
+                fields['_scope'] = node.get('work_scope')
+                fields['_framed'] = bool(getattr(output, 'framed', False))
         if getattr(output,'ranges',None) is not None and isinstance(output.ranges, list):
             fields['actual_ranges'] = output.ranges
         if getattr(output,'complete',False):

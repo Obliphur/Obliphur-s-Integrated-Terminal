@@ -531,6 +531,84 @@ def check_memory_preflight(root):
     assert run() and job()['status'] == '已完成' and pending() is None
 
 
+def check_blocked_clear(root):
+    """复现共享前台客户端继承双轨更新、到期清空未释放，使用隔离画布与虚拟回包。"""
+    from orchestra.runtime import Job
+    desk = Desk(root / 'BlockedClear')
+    hub = Hub(desk)
+    try:
+        graph = board.initial()
+        graph['auto_defaults'] = dict(auto_work_memory=True, auto_persona_memory=True,
+                                      auto_clear=True, auto_clear_minutes=1)
+        graph['rooms'][1].update(profile='oit:bound', backup='demo')
+        graph = hub.request(dict(op='save_board', board=graph))
+        desk.save_memories('one', work='原有工作', persona='原有个性')
+        ident = 'c' * 24
+        desk.save(dict(id=ident, target='one', source='main', history=[dict(user='保留会话', answer='原文')]))
+        def finish(text):
+            job = Job(desk, dict(source='main', target='one', message=text), graph)
+            job._schedule_after_completion(dict(target='one', state='已完成', message=text,
+                                                output='成果', finished_at=time.time()-1200))
+            assert not job.t.get('schedule_warnings')
+        def view(**kw):
+            return hub.request(dict(op='notes', target='one', **kw))
+        def job():
+            return memories.get_job(desk.tasks, 'one')
+        agy = dict(preset='antigravity', kind='cli', model='订阅模型')
+        with patch.object(desk.catalog, 'resolve', return_value=agy) as resolve, \
+                patch('orchestra.scheduler.room_turn') as turn:
+            finish('第一轮')
+            finish('第二轮')
+            before = job()
+            assert before['status'] == '已暂停' and before['attempts'] == 0 and before['blocked_profile']
+            assert '第一轮' in before['summary'] and '第二轮' in before['summary']
+            assert 'auto_work_memory' not in board.load(desk.folder)['rooms'][1]
+            for _ in range(2):
+                hub.tick()
+                state = view()
+                assert state['clear_pending'] == 'work,persona' and state['clear_overdue']
+                assert 'Antigravity' in state['memory_unavailable'] and 'API' in state['memory_unavailable']
+                assert 'summary' not in state['job'] and 'blocked_profile' not in state['job']
+                result = hub.request(dict(op='update_memory_now', target='one'))
+                assert result['updated'] is False and result['work'] == '原有工作'
+                assert job() == before and not memories.due_jobs(desk.tasks)
+            turn.assert_not_called()
+            assert not any(e['kind'] == 'memory_failed' for e in desk.tasks.timeline(room_id='one'))
+            assert desk.load(ident)['history'] and desk.memories('one')['persona'] == '原有个性'
+            # 在原共享配置上明确改用兼容模型，既不改原先的完工时间，也不改用备用配置。
+            resolve.return_value = dict(preset='codex', command='codex.exe')
+            with patch.object(desk.catalog, 'view', return_value=dict(rows=[])):
+                hub.request(dict(op='catalog', version='已过期'))
+            assert job()['status'] == '等待中' and job()['run_at'] == before['run_at']
+            assert not view()['memory_unavailable'] and view()['clear_pending'] == 'work,persona'
+            turn.return_value = '{"work":"工作已整理"}'
+            hub.request(dict(op='update_memory_now', target='one', scopes=['work']))
+            assert view()['clear_pending'] == 'persona' and desk.load(ident)['history']
+            turn.return_value = '{"persona":"个性已整理"}'
+            hub.tick()
+            assert wait_memory_done(desk, 'one')['status'] == '已完成'
+            assert turn.call_count == 2 and all(call.args[3] == 'oit:bound' for call in turn.call_args_list)
+            assert desk.memories('one')['work'] == '工作已整理' and desk.memories('one')['persona'] == '个性已整理'
+            hub.tick()
+            assert not view()['clear_pending'] and not (desk.folder / (ident+'.json')).exists()
+            # 重新绑定时旧弹窗不得把内容发送到另一个配置；取消排程也必须同步撤销清空。
+            resolve.return_value = agy
+            finish('第三轮')
+            assert view(cancel_job=True)['job']['status'] == '已取消' and not view()['clear_pending']
+            finish('第四轮')
+            graph['rooms'][1].update(profile='demo', backup='')
+            hub.request(dict(op='save_board', board=graph))
+            assert job()['status'] == '等待中' and not view()['memory_unavailable']
+            try:
+                hub.request(dict(op='update_memory_now', target='one', expected_profile='oit:bound'))
+                raise AssertionError('旧弹窗不能沿用已更换的绑定')
+            except ValueError as exc:
+                assert '绑定已变化' in str(exc)
+            assert view()['clear_pending'] == 'work,persona' and turn.call_count == 2
+    finally:
+        hub.close()
+
+
 def check_isolation(root):
     desk = Desk(root / 'Independent')
     hub = Hub(desk)
@@ -611,6 +689,7 @@ def main():
         check_auto_clear(root)
         check_retries_and_reconcile(root)
         check_memory_preflight(root)
+        check_blocked_clear(root)
         check_isolation(root)
         check_frontend()
         print("Orchestra memory OK")

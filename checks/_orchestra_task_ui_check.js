@@ -9,7 +9,7 @@ async function check(page){
  const board={revision:1,rooms,edges:[['main','one']],areas:[],profiles:[{id:'demo',provider:'demo',name:'演示'}]};
  const base={id:'original',source:'main',target:'one',active:'one',done:true,finished:false,created:10,title:'原始任务',task:'',rev:0};
  let state={...base,status:'执行中',done:false},saved=[],nodes=[],detail={},changed=false;
- const actions=[],errors=[],queued=[],grants=[];let timers=0;
+ const actions=[],errors=[],queued=[],grants=[];let timers=0,details=0,unreads=0,catalogs=0;
  page.on('pageerror',err=>errors.push(err.message));
  await page.route('**/*',route=>{
   const req=route.request(),url=new URL(req.url());
@@ -22,16 +22,16 @@ async function check(page){
   const data=req.postDataJSON(),send=json=>route.fulfill({json});
   switch(data.op){
    case 'board':return send({board,catalog:{rows:[],version:1},available:['demo'],paused:false});
-   case 'jobs':return send({jobs:[state],paused:false});
-   case 'unread':return send(0);
-   case 'catalog':return send({unchanged:true});
+   case 'jobs':return send({jobs:[state],paused:false,unread:2,catalog_changed:false});
+   case 'unread':unreads++;return send(0);
+   case 'catalog':catalogs++;return send({unchanged:true});
    case 'timers':timers++;return send([]);
    case 'queue':queued.push(data);return send({id:'msg'+queued.length});
    case 'room_dialog':return send({rows:[{user:'只读消息',task_id:state.id,source:'main',target:'one'}]});
    case 'save_board':return send({...data.board,revision:data.board.revision+1});
    case 'history':return send(saved);
    case 'org_diff':return send({changed,escalated:changed,uncertain:state.uncertain,rev:state.rev});
-   case 'task_detail':return send({state,nodes,runs:[],events:[],...detail});
+   case 'task_detail':details++;return send({state,nodes,runs:[],events:[],...detail});
    case 'approve':grants.push(data);return send({id:state.id});
    case 'revoke_approvals':
     grants.push(data);state={...state,rev:state.rev+1,scoped_approvals:0};return send({id:state.id});
@@ -112,6 +112,12 @@ async function check(page){
  assert.equal(await toggle.getAttribute('aria-expanded'),'false');await toggle.click();
  assert.equal(await full.textContent(),command.detail);await page.evaluate(()=>poll());assert.ok(await full.isVisible());
  await toggle.click();assert.ok(await full.isHidden());await page.click('#later');
+ const parallel={...command,id:'branch',owner:'child',applicant:'并行算法员工'};
+ await update('执行中',{done:false,approval:parallel});await approval.waitFor();
+ assert.equal(await page.innerText('#approvalWho'),'申请员工：并行算法员工');
+ await toggle.click();await update('执行中',{done:false,approval:parallel,calls:7});
+ assert.ok(await full.isVisible());assert.equal(await full.textContent(),parallel.detail);
+ await approve(parallel);
  await request({...command,id:'unknown',detail:'未知格式\n请核对全部参数'});
  assert.ok(await full.isVisible());assert.ok(await toggle.isHidden());await page.click('#later');
  const mem={id:'once',title:'存入 开发 的工作记忆？',detail:'新的记忆内容'.repeat(100)};
@@ -128,6 +134,15 @@ async function check(page){
  assert.ok(await page.isHidden('#allowTask'));await page.evaluate(()=>$('allowTask').click());assert.ok(await approval.isVisible());
  assert.doesNotMatch(await approval.innerText(),/仅该员工复测/);await page.click('#later');
  const diff='MISSING → '+'a'.repeat(64)+'\n--- /dev/null\n+++ password.txt\n@@ -0,0 +1 @@\n+完整差异内容\n';
+ for(const name of ['core.js','index.html']){
+  const detail=diff.replace('password.txt',name);
+  await request({id:name,title:'写入文件 C:\\'+name,detail});
+  assert.match(await approval.innerText(),/新建文件/);assert.doesNotMatch(await approval.innerText(),/覆盖/);
+  assert.equal(await full.textContent(),detail);assert.ok(await full.isVisible());assert.ok(await toggle.isHidden());
+  assert.ok(await page.isHidden('#allowTask'));await page.click('#later')
+ }
+ await request({id:'replace',title:'写入文件 C:\\core.js',detail:diff.replace('MISSING','b'.repeat(64)).replace('/dev/null','core.js').replace('password.txt','core.js')});
+ assert.match(await approval.innerText(),/覆盖/);assert.ok(await full.isVisible());await page.click('#later');
  for(const [id,title,detail] of [['sensitive','写入文件 C:\\password.txt',diff],['patch','批量应用补丁',diff+diff],['merged','写入文件 C:\\demo.txt','三方合并\n'+diff.replace('password','demo')]]){
   await request({id,title,detail,applicant:'开发'});assert.ok(await full.isVisible());assert.equal(await full.textContent(),detail);assert.ok(await page.isHidden('#allowTask'));await page.click('#later')
  }
@@ -174,7 +189,7 @@ async function check(page){
         {id:'child',parent:'root',target:'one',state:'受阻',message:'内部指令',output:'内部输出',error:'未找到程序 · 错误原文'}];
  detail={work_plan:{stages:[stage,{title:'验证',status:'已完成',note:'python verify.py'}]},runs:[[10,'执行历史']],events:['命令流水'],
          timeline:[{kind:'progress_report',actor:'开发',stamp:10,summary:'旧汇报'}],criterion:'原始条件'};
- await update('执行中',{done:false,preview:'仅工具输出',title:'run_program 原始命令',message:'用户完整要求',scoped_approvals:2,room_states:{one:{kind:'tool',op:'运行 · 命令原文'}}});
+ await update('执行中',{done:false,calls:3,total_tokens:6480,preview:'仅工具输出',title:'run_program 原始命令',message:'用户完整要求',scoped_approvals:2,room_states:{one:{kind:'tool',op:'运行 · 命令原文'}}});
  const stream=feed.locator('.chatProgress > span.preview');
  assert.equal(await stream.textContent(),'');assert.doesNotMatch(await feed.innerText(),/命令原文|仅工具输出/);
  await feed.locator('button.chatProgress').click();await tools.locator('.taskWork>summary').click();
@@ -183,12 +198,38 @@ async function check(page){
  assert.match(await work.innerText(),/准备复核/);assert.match(await work.innerText(),/受阻.*工具无法启动/);
  assert.doesNotMatch(await tools.innerText(),/原始条件|用户完整要求|run_program|命令|内部|旧汇报|执行历史|错误原文|python|撤销本任务授权/);
  assert.ok(await btn(tools,'补充指示').isVisible());await more.locator(':scope > summary').click();
+ assert.match(await work.innerText(),/1 名员工参与/);assert.match(await more.innerText(),/3 次调用/);assert.match(await more.innerText(),/6480 Token/);
  await more.getByText('原始任务',{exact:true}).click();assert.match(await more.innerText(),/用户完整要求/);
  await more.getByText('完整阶段记录',{exact:true}).click();assert.match(await more.innerText(),/python verify.py/);
  await more.getByText('节点记录',{exact:true}).click();assert.match(await more.innerText(),/内部指令/);assert.match(await more.innerText(),/参数甲/);
  await more.getByText('最近操作',{exact:true}).click();assert.match(await more.innerText(),/python old.py/);
  await more.getByText('工具 · 1 项',{exact:true}).click();assert.match(await more.innerText(),/run_program/);
  await more.getByText('历史记录',{exact:true}).click();for(const text of ['执行历史','命令流水','旧汇报'])assert.ok((await more.innerText()).includes(text));
+ // 与实测相同：状态仍是执行中，但新增并行成员、调用、用量和时间线。不能靠重开详情刷新。
+ const scroll=await tools.evaluate(d=>{
+  d.querySelector('[data-fold="nodes"] summary').focus({preventScroll:true});d.scrollTop=85;return d.scrollTop
+ });
+ assert.ok(scroll>0);
+ nodes.push({...nodes[0],id:'design',parent:'root',target:'design',state:'执行中',live_op:'编写页面'});
+ nodes[1]={...nodes[1],target:'algorithm',state:'执行中',error:''};
+ detail.timeline.push({kind:'parallel_started',actor:'开发',stamp:11,summary:'本轮新汇报'});
+ detail.diagnostics={tool_calls:21,cache_read_tokens:41365,reasoning_tokens:3630,tools:{list_files:{calls:21,ms:180}},
+  settled_tools:{list_files:21,update_plan:4,dispatch_plan:1},turns:[{native:{calls:3,output_tokens:5418,reasoning_tokens:836,text_chars:15,args_chars:327,parsed_chars:399}},{native:{calls:0}}]};
+ detail.tool_queue={success:26};
+ const active={done:false,calls:7,total_tokens:25420,scoped_approvals:2,room_states:{one:{kind:'waiting_sub',progress:'0/2'}}};
+ await update('执行中',active);await tools.locator(`.taskDetail[data-rev="${state.rev}"]`).waitFor();
+ assert.equal(await tools.evaluate(d=>d.scrollTop),scroll);
+ assert.ok(await page.evaluate(()=>document.activeElement.matches('[data-fold="nodes"] summary')));
+ assert.match(await work.innerText(),/3 名员工参与/);assert.match(await more.innerText(),/7 次调用/);
+ assert.match(await more.innerText(),/25420 Token/);assert.match(await more.innerText(),/本轮新汇报/);
+ assert.match(await tools.innerText(),/等待协作 · 0\/2/);assert.match(await tools.innerText(),/编写页面/);
+ await diag.click();await tools.getByText(/已结算工具 26 次 · 计时记录 21 次/).waitFor();
+ assert.match(await more.innerText(),/update_plan · 已结算 4 次 · 未单独计时/);
+ assert.match(await more.innerText(),/独立缓存读取 41365 Token · 推理 3630 Token/);
+ assert.match(await more.innerText(),/调用 3 次 · 上报输出 5418 Token · 其中推理 836 Token · 同附文本 15 字符 · 参数 327 字符 · 解析后 399 字符/);
+ const fetched=details;await page.evaluate(()=>poll());assert.equal(details,fetched);
+ assert.equal(await page.textContent('#inbox'),'收件箱 2');assert.equal(unreads,0);assert.equal(catalogs,0);
+ console.log('并行详情同状态刷新、展开焦点与滚动、原生诊断、合并轮询 OK');
  const rev=state.rev;await press(more,'撤销本任务授权');await tools.locator(`.taskDetail[data-rev="${rev+1}"]`).waitFor();
  assert.deepEqual(grants.at(-1),{op:'revoke_approvals',canvas:'default',id:state.id,rev});
  assert.equal(await btn(tools,'撤销本任务授权').count(),0);assert.match(await more.innerText(),/旧汇报/);
@@ -217,6 +258,8 @@ async function check(page){
  await update('执行中',{done:false,calls:2});await update('执行中',{done:false,calls:3});
  assert.equal(timers,before+1);
  await page.keyboard.press('Escape');await update('已完成',{finished:true});
+ await page.evaluate(async()=>{for(let k=0;k<5;k++)await poll()});
+ assert.equal(await page.evaluate(()=>pollDelay),6000);
  await canvasGuards(page);
  assert.deepEqual(errors,[])
 }

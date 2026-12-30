@@ -184,7 +184,29 @@ async function memoryAndRetry(page){
     const data=req.postDataJSON();if(data.op==='notes'&&data.set)writes.push(data);
   };
   page.on('request',capture);
-  await open();await notes({set:true,work:'另一窗口的新记忆'});
+  // 模拟已过期但双轨都未保存的排程，不向前台客户端发起后台整理。
+  const blocked=async route=>{
+    const req=route.request().postDataJSON();
+    if(req.op!=='notes'||req.target!=='one')return route.fallback();
+    return route.fulfill({json:{work:'保留工作',persona:'保留个性',memory_unavailable:'Antigravity 不支持后台记忆整理，请切换受控客户端或 API',
+      job:{status:'已暂停'},clear_pending:'work,persona',clear_overdue:true}})
+  };
+  await page.route('**/api',blocked);
+  try{
+    await open();
+    assert.ok(await page.isDisabled('#updateMemoryNow'));
+    assert.ok(await page.isVisible('#cancelMemoryJob'));
+    assert.match(await page.innerText('#memoryJobHint'),/Antigravity.+自动清空已到期.+工作、个性记忆保存/);
+    assert.match(await page.innerText('#roomHighlights'),/自动清空等待记忆保存/);
+    await page.fill('#workMemory','人工编辑仍可用');
+    await page.selectOption('#binding','');
+    assert.ok(await page.isDisabled('#updateMemoryNow'));
+    assert.match(await page.innerText('#memoryJobHint'),/请先保存模型设置/);
+    assert.equal(await page.inputValue('#workMemory'),'人工编辑仍可用');
+    await page.keyboard.press('Escape')
+  }finally{await page.unroute('**/api',blocked)}
+  await open();assert.ok(await page.isEnabled('#updateMemoryNow'));
+  await notes({set:true,work:'另一窗口的新记忆'});
   await page.fill('#compactPercent','35');await save();
   assert.equal((await notes()).work,'另一窗口的新记忆');assert.equal(writes.length,0);
   await open();await notes({set:true,work:'后台刚整理的记忆'});

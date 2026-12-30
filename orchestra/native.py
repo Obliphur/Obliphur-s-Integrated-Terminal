@@ -43,20 +43,47 @@ def _call(block, key, envelope=None):
     return call
 
 
-def native_call(data, protocol):
+def _text_chars(value):
+    if isinstance(value, str):
+        return len(value)
+    if isinstance(value, list):
+        return sum(len(p['text']) for p in value if isinstance(p, dict) and isinstance(p.get('text'), str))
+    return 0
+
+
+def native_call(data, protocol, *, diagnostics=None):
+    """按原协议提取工具，诊断只记同一候选中可见的文本和参数长度，不保留报文。"""
     calls = []
+    text_chars = args_chars = 0
+
+    def add(block, key, envelope=None):
+        nonlocal args_chars
+        call = _call(block, key, envelope)
+        calls.append(call)
+        if diagnostics is not None:
+            value = block.get(key, {})
+            # 流式组装或原生对象已没有原始字节，用紧凑 JSON 计字符。
+            args_chars += len(value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, separators=(',', ':')))
     if protocol == 'anthropic':
         for block in data.get('content', []):
             if block.get('type') == 'tool_use':
-                calls.append(_call(block, 'input'))
+                add(block, 'input')
+            elif block.get('type') == 'text':
+                text_chars += _text_chars(block.get('text'))
     elif protocol == 'gemini':
         for part in (data.get('candidates') or [{}])[0].get('content', {}).get('parts', []):
-            if 'functionCall' in part and not part.get('thought'):
-                calls.append(_call(part['functionCall'], 'args', part))
+            if part.get('thought'):
+                continue
+            if 'functionCall' in part:
+                add(part['functionCall'], 'args', part)
+            text_chars += _text_chars(part.get('text'))
     else:
         message = (data.get('choices') or [{}])[0].get('message', {})
+        text_chars = _text_chars(message.get('content'))
         for item in message.get('tool_calls') or []:
-            calls.append(_call(item['function'], 'arguments', item))
+            add(item['function'], 'arguments', item)
     if not calls:
         return None
+    if diagnostics is not None:
+        diagnostics['_native_stats'] = dict(calls=len(calls), text_chars=text_chars, args_chars=args_chars)
     return calls[0] if len(calls) == 1 else dict(tools=calls)

@@ -71,6 +71,10 @@ function box(n,a){
 }
 function drawAreas(){
  $('areas').replaceChildren();
+ if(!zones().length)return;
+ // 按画布坐标避开卡片、端口和已放好的标题，不移动工作区或员工（坐标决定目录权限）。
+ const occupied=board.rooms.filter(r=>representative(r)===r).map(r=>({left:r.x-112,right:r.x+112,top:r.y-60,bottom:r.y+60}));
+ const width=290,height=42; // 标题首行含触屏按钮，不依赖缩放和悬停状态。
  for(const a of zones()){
   const n=el('section','','zone');n.dataset.zone=a.id;box(n,a);
   const head=el('div','','zoneHead'),name=el('b',a.name),more=button('•••',()=>editArea(a));
@@ -80,6 +84,15 @@ function drawAreas(){
   head.append(name);
   if(a.folders.length)head.append(button('文件',()=>openWorkspace(a.id)));
   head.append(more,details);
+  const left=a.x+12,right=left+width;
+  let top=a.y+10;
+  for(const obstacle of occupied.filter(b=>b.left<right&&b.right>left).sort((a,b)=>a.top-b.top)){
+   if(top+height<=obstacle.top)break;
+   top=Math.max(top,obstacle.bottom+4)
+  }
+  if(top+height>a.y+a.h-(right>a.x+a.w-27?27:6))top=a.y+10;
+  head.style.top=(top-a.y-2)+'px';
+  occupied.push({left,right,top,bottom:top+height});
   n.append(head,el('div','','grip'));n.querySelector('.grip').title='拖动调整尺寸';
   n.oncontextmenu=e=>{e.stopPropagation();e.preventDefault();editArea(a)};
   $('areas').append(n)

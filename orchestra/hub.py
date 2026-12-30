@@ -180,13 +180,18 @@ class Hub:
         ident,op=req['id'],req['op']
         job=self.jobs.get(ident)
         if job and not job.state['done']:
-            require(job.desk is desk and op=='cancel','任务正在运行')
+            require(job.desk is desk and op in ('cancel', 'approve'), '任务正在运行')
             pending = next((pair for pair in self.waiting_jobs if pair[1] is job), None)
+            require(not pending or op == 'cancel', '任务仍在排队')
             if pending is None:
                 with job.tree_lock:
                     require(not job.finished and not job.t['finished'] and job.t['status'] in ('执行中', '排队中'), '运行已结束，请刷新')
                     if 'rev' in req:
                         require(job.t['rev']==req['rev'], '任务已更新，请刷新')
+                    if op == 'approve':
+                        require(not self.stop.is_set(), '工作台正在退出')
+                        job.decide_branch(req)
+                        return {'id': ident}
                     job.cancel.set()
                 return {}
         t=desk.tasks.load(ident)
@@ -618,12 +623,18 @@ class Hub:
                 graph = board.load(desk.folder)
                 room = next((r for r in graph["rooms"] if r["id"] == req.get("target")), None)
                 require(room is not None, "员工不存在")
+                require(req.get('expected_profile', room['profile']) == room['profile'], '员工绑定已变化，请重新打开员工属性')
                 run_key = (cid, room["id"])
                 require(run_key not in self.memory_running, "该员工正在整理记忆，请稍候")
                 self.memory_running.add(run_key)
             try:
                 return memories.run_update(desk, desk.tasks, graph, catalog, room["id"],
                                            force_scopes=req.get("scopes"), manual=True)
+            except memories.MemoryUnavailable as exc:
+                # 旧前端或弹窗打开后绑定失效：返回当前状态，不触发失败重试或清空记忆。
+                with desk.lock:
+                    return dict(updated=False, **memories.effective(desk, room),
+                                **memories.status_view(desk, graph, room, str(exc)))
             finally:
                 with self.lock:
                     self.memory_running.discard(run_key)
@@ -828,13 +839,18 @@ class Hub:
                     avail = self.main.refresh_available()
                     for d in self.desks.values():
                         d.available = list(avail)
-                    return dict(catalog.sync(), available=avail, auto_approve=self.auto_approve, system_defaults=self.system_defaults.copy())
+                    updated = catalog.sync()
+                    self._refresh_memory_profiles()
+                    return dict(updated, available=avail, auto_approve=self.auto_approve, system_defaults=self.system_defaults.copy())
                 if req.get("version")==catalog.stamp():
                     return {"unchanged":True}
-                return catalog.view()
+                updated = catalog.view()
+                self._refresh_memory_profiles()
+                return updated
             if op=="config_save":
                 bound = {r.get(k) for cid in self.index for r in board.load(self.desk(cid).folder)["rooms"] for k in ("profile","backup")}
                 updated = catalog.modify(req,bound)
+                self._refresh_memory_profiles()
                 for existing in self.desks.values():
                     idle_context.rescan(existing)
                 self.wake_idle.set()
@@ -898,10 +914,17 @@ class Hub:
                 if req.get('view')=='updates':
                     known = req.get('known',{})
                     ids = [j['id'] for j in rows]
-                    rows = [tasks.poll_row(j) for j in rows
-                            if not j['done'] or known.get(j['id'])!=j['rev']]
+                    rows = tasks.poll_updates(rows, known)
                     graph = board.load(desk.folder)
-                    return dict(ids=ids,jobs=rows,system_defaults=self.system_defaults.copy(),history_epoch=getattr(desk,'history_epoch',0),paused=self.main.paused,before=time.time(),
+                    # 未读数复用同一张画布快照；只在前端轮到检查共享配置时比较版本。
+                    extra = dict(unread=desk.tasks.unread(graph))
+                    if 'catalog_version' in req:
+                        try:
+                            extra['catalog_changed'] = catalog.stamp() != req['catalog_version']
+                        except Exception:
+                            # 配置读取错误交由独立同步处理，不能阻断审批与任务进度。
+                            extra['catalog_changed'] = True
+                    return dict(ids=ids,jobs=rows,**extra,system_defaults=self.system_defaults.copy(),history_epoch=getattr(desk,'history_epoch',0),paused=self.main.paused,before=time.time(),
                                 auto_cleared=getattr(desk,'auto_cleared',False),
                                 board=graph if graph['revision']!=req.get('revision') else None)
                 if "revision" not in req:
@@ -950,9 +973,14 @@ class Hub:
             if op=='task_detail':
                 g = board.load(desk.folder)
                 detail = desk.tasks.details(req['id'], graph=g)
-                live = self._job_state(desk, req['id'])
-                if live and live.get('status')=='已暂停' and not detail['state']['done']:
-                    detail['state']['status']='已暂停'
+                live = dict(self._job_state(desk, req['id']) or {})
+                state = detail['state']
+                if live and not state['done']:
+                    if live.get('status') == '已暂停':
+                        state['status'] = '已暂停'
+                    # 并行分支只在运行状态投影审批。不得为旧快照绑定新版本的操作。
+                    if not live['done'] and live['rev'] == state['rev'] and live.get('approval'):
+                        state.update(active=live['active'], approval=live['approval'])
                 return detail
             if op=='timeline':
                 return desk.tasks.timeline(task_id=req.get('task'),room_id=req.get('target'),limit=req.get('limit',200))
@@ -1365,7 +1393,7 @@ class Hub:
                         desk.save_memories(target, **kwargs)
                     eff = memories.sync_room(desk, room)
                     return {"text": desk.notes(target), "work": eff["work"], "persona": eff["persona"],
-                            "job": memories.get_job(desk.tasks, target)}
+                            **memories.status_view(desk, graph, room)}
         require(op in ("history","get","list","delete"),"未知操作")
         data = desk.request(req)
         return communications.decorate(desk.tasks, data) if op == 'history' else data
@@ -1651,6 +1679,16 @@ class Hub:
         idle_context.rescan(desk)
         self.idle_ready.add(cid)
         self.wake_idle.set()
+
+    def _refresh_memory_profiles(self):
+        # OIT 共享配置可原地更换模型而不改变画布版本；仅在配置同步时重审已有排程。
+        for cid, desk in self.desks.items():
+            if cid not in self.idle_ready:
+                continue
+            self._guard(cid, '记忆配置', lambda: memories.reconcile(desk, board.load(desk.folder)))
+            if (cid, '记忆配置') in self.idle_faults:
+                self.idle_ready.discard(cid)
+            self._wake_canvas(cid)
 
     def _tick_memories(self, cid, desk, rooms):
         for job in memories.due_jobs(desk.tasks):

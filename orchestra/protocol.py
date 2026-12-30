@@ -16,7 +16,7 @@ def _examples(tools):
     if "discover_tools" in tools:
         hints.append('只在本轮已授权清单中发现工具，例如 {"tool":"discover_tools","args":{"query":"文件"}}，query 可省略。')
     if "update_plan" in tools:
-        hints.append('复杂工作先用 update_plan 拆分，阶段变化再更新，简单工作直接做。stages 提交完整数组，每项 title、status（待办/进行中/已完成/受阻），已完成或受阻用 note 写明结果或恢复条件。合并、改名、删项须填 reason。先落实再标完成，不得遗漏原要求。')
+        hints.append('简单任务直接做。复杂任务将 update_plan 放在同轮 tools 首项，后接实际操作，不为复述进度单开一轮。stages 为完整数组，含 title、status（待办/进行中/已完成/受阻），完成或受阻填 note，删改阶段填 reason。单一动作阶段用 on_success 绑定 write:D1/相对路径（写入或编辑）、test:自检名 或 dispatch（整批交付），宿主按顺序自动推进。复核等复合目标须核实后再标完成，不得遗漏原要求。')
     if "schedule_task" in tools:
         hints.append('仅按用户明确要求用 schedule_task 定时执行，minutes 为整数分钟（周期至少 5，once=true 仅一次至少 1），target 默认自己。'
                      '后台不能读写文件、委托或调用外部工具。list_schedules 查询，cancel_schedule 按编号取消。工具成功前不得声称已设置或取消。')
@@ -29,7 +29,9 @@ def _examples(tools):
         if 'ranges' in str(tools['read_file']):
             hint += '同文件多段用一次 read_file，如 ranges:[[10,30],[80,95]]。'
         if 'read_result' in tools:
-            hint += '有索引时用 read_result(id,offset,limit) 取回历史片段，不代替写后验证。'
+            hint += '用 read_result(id,offset,limit) 回查历史片段或写入正文，不代替写后验证。'
+        if 'fresh' in str(tools['read_file']):
+            hint += '同版已读行会合并；仅强制复查时用 fresh=true。目录可见 0 项表示列举成功，不必回查。'
         hints.append(hint)
     if "write_file" in tools:
         hints.append('修改已有文件前先 read_file，有冲突须重读并保留他人修改。写文件示例：{"tool":"write_file","args":{"folder":"D1","path":"note.md","content":"正文"}}')
@@ -74,7 +76,7 @@ def prompt(ctx):
     catalog = tools if ctx.get('tool_protocol') == 'native' and not (
         ctx.get('json_fallback') or ctx.get('authorized_cli')) else tool_registry.hints(tools)
     return (RULES[ctx["policy"]] + dispatch +
-            '\n只返回一个 JSON 对象。可用 {"tools":[...]} 合并只读查询或至多 6 项独立派发。批内查询可在各项 args 外用 id（字符串）与 depends_on（前置调用 id 数组）标明依赖。命令、写入、计划更新分别单独调用，先看回执再继续。无话可说用 {"silent":true}，成果用 {"result":"内容"}，'
+            '\n只返回一个 JSON 对象。可用 {"tools":[...]} 合并只读查询或至多 6 项独立派发。批内查询可在各项 args 外用 id（字符串）与 depends_on（前置调用 id 数组）标明依赖。命令或写入前可同轮更新计划；读后改写及依赖命令结果的操作必须看回执后另轮提交。无话可说用 {"silent":true}，成果用 {"result":"内容"}，'
             '请求确认用 {"confirm":"问题和选项"}，直接回答用 {"reply":"内容"}。'
             '\n调用工具格式：{"tool":"工具名","args":{...}}。未实际调用成功工具前，严禁声称已完成写文件、跑测试、创建成果或多人派发。可用工具和参数：' +
             json.dumps(catalog, ensure_ascii=False, separators=(',', ':')) +

@@ -8,7 +8,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import tempstore
-from orchestra import context_assembler, runtime, subtask_results, tasks, work_state
+from orchestra import context_assembler, runtime, subtask_results, tasks, work_state, workspace
 from _orchestra_p14_check import setup_org, tool, wait_task
 
 
@@ -29,6 +29,53 @@ def check_folding():
     node = {'steps': [json.dumps(['read_file', {'path': f'{i}.py'}, '中' * 1000]) for i in range(10)]}
     out_steps, did = work_state.fold(node, 4000, runtime._compact_steps)
     assert did and any(s.startswith('（已按规则自动折叠 ') for s in out_steps)
+
+
+def check_write_reference(root):
+    folder = root / 'write'
+    folder.mkdir()
+    room = dict(id='boss', mounts=[str(folder)], level=2)
+    store = tasks.Store(root)
+    node = tasks.node('main', 'boss', '写入并核对页面')
+    node.update(tool_names=list(workspace.tools(room, False)), file_versions={})
+    tree = dict(id='test', nodes=[node], workspace_epoch=0, scheduled=False)
+    body = '<html>' + '单行长文' * 2500 + '完整尾页</html>'
+    call = tool('write_file', path='index.html', content=body)
+    args = call['args']
+    meta = dict(task_id='test', node_id=node['id'], room_id='boss')
+    output = workspace.execute(room, 'write_file', args, lambda *a: True, store, meta, file_versions=node['file_versions'])
+    ident = work_state.remember(store, tree, node, room, 'write_file', args, output)
+    work_state.receipt(node, call, output, after_sha=output.after_sha, ok=True, write_epoch=1)
+    node['steps'].append(json.dumps(['write_file', args, output], ensure_ascii=False))
+    ctx = context_assembler.assemble(tree, node, room, window=272000)
+    assert ident and body not in ctx['message'] and 'read_result ' + ident in ctx['message']
+    assert 'index.html' in ctx['message'] and output.after_sha in ctx['message'] and str(output) in ctx['message']
+    assert ctx['report']['step_trimmed_chars'] > 9000 and body in node['steps'][0]
+    assert node['evidence'][0][1]['after_sha'] == output.after_sha
+    # 重新载入、历史折叠后回查正文；不是重新读取文件，不得替代读后写校验。
+    tree = json.loads(json.dumps(tree))
+    node = tree['nodes'][0]
+    node['steps'], _ = runtime._compact_steps(node['steps'] + ['后续工作'], threshold=0, keep=1)
+    assert 'read_result ' + ident in work_state.context(tree, node, room, 32000)
+    page = work_state.open_result(store, tree, node, room, dict(id=ident, offset=9800))
+    assert page.endswith(body[9800:]) and not hasattr(page, 'complete')
+    assert not work_state.remember(store, tree, node, room, 'write_file', dict(args, content='合并前草稿'), output)
+    for revoked in (True, False):
+        if revoked:
+            node['tool_names'].remove('read_file')
+        else:
+            node['tool_names'].append('read_file')
+            (folder / 'index.html').write_text('新版本', 'utf8')
+        try:
+            work_state.open_result(store, tree, node, room, dict(id=ident))
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('撤权或外改后仍可读取历史正文')
+        assert ident not in work_state.context(tree, node, room, 32000)
+    work_state.clear(store, tree)
+    assert node['evidence'][0][1]['after_sha'] == output.after_sha
+    print('P49 写入正文按版本回查、跨重启折叠、三方合并和撤权保护、清缓存保留验收证据 OK')
 
 
 def check_multi_overflow_and_handoff(root):
@@ -84,6 +131,7 @@ if __name__ == '__main__':
     check_folding()
     root = Path(tempstore.mkdtemp('misc', prefix='orchestra-p49-'))
     try:
+        check_write_reference(root)
         check_multi_overflow_and_handoff(root)
         print('Orchestra P49 OK')
     finally:

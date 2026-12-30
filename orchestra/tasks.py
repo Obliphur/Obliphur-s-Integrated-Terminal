@@ -371,6 +371,23 @@ def poll_row(state):
     return dict(brief(state), **{k:state.get(k) for k in fields.split()})
 
 
+def poll_updates(rows, known):
+    """执行中预览、暂停与分支进展可独立于持久化版本变化，单独比对展示快照。"""
+    updates = []
+    for state in rows:
+        seen = known.get(state['id'])
+        if state['done'] and seen == state['rev']:
+            continue
+        row = poll_row(state)
+        if not state['done']:
+            payload = json.dumps(row, ensure_ascii=False, separators=(',', ':')).encode('utf8')
+            row['live_stamp'] = hashlib.blake2s(payload, digest_size=12).hexdigest()
+            if seen == row['live_stamp']:
+                continue
+        updates.append(row)
+    return updates
+
+
 def public(tree, rooms_by_id=None, graph=None):
     n = current(tree)
     first = next((node for node in reversed(tree['nodes']) if not node.get('parent')), tree['nodes'][0])
@@ -381,7 +398,9 @@ def public(tree, rooms_by_id=None, graph=None):
     if not active_rooms:
         active_rooms = [n['target']]
     room_states, active_edges = compute_room_states(tree, rooms_by_id)
-    rec = recovery_info(tree, graph) if tree.get('effect') else None
+    # effect 是外部操作开始前的防重标记。运行期间既不提示恢复，也不提前核验正在写入的文件。
+    done = tree['status'] not in ('排队中', '执行中', '已暂停')
+    rec = recovery_info(tree, graph) if done and tree.get('effect') else None
     return dict(id=tree['id'], rev=tree['rev'], target=first['target'], source=first['source'], active=n['target'],
                 active_rooms=active_rooms, simple_chat=_simple_chat(tree, first), resume_at=tree.get('resume_at', 0),
                 offline_wait=tree['status']=='冷却重试中' and bool(n.get('offline_wait')),
@@ -392,7 +411,7 @@ def public(tree, rooms_by_id=None, graph=None):
                 approval=tree.get('approval'), scoped_approvals=len(tree.get('host_grants', ())),
                 calls=tree['calls'], runs=tree['runs'], limit=tree['limit'],
                 # done 仅表示当次运行已退出；finished 表示任务已终结。
-                done=tree['status'] not in ('排队中','执行中'), finished=tree['finished'],
+                done=done, finished=tree['finished'],
                 partial=tree['status'] == '部分完成',
                 completion_report=tree.get('completion_report'),
                 missing_items=(tree.get('completion_report') or {}).get('missing_items', []),
@@ -404,7 +423,7 @@ def public(tree, rooms_by_id=None, graph=None):
                 preview='', required_rooms=list(tree.get('required_rooms') or []),
                 batch_targets=tree.get('batch_targets', []), receipts=communications.receipts(tree),
                 needs_renew=tree['seconds']<=0 or bool(tree['limit'] and tree['calls']>=tree['limit']),
-                uncertain=bool(tree.get('effect')), recovery=rec, backup=bool(n.get('backup')), result=first['output'][:4000],
+                uncertain=rec is not None, recovery=rec, backup=bool(n.get('backup')), result=first['output'][:4000],
                 stall_report=n.get('stall_report'),
                 auto_recoveries=int((tree.get('diagnostics') or {}).get('auto_recoveries', 0)),
                 org_version=tree.get('org_version', 0),
@@ -827,11 +846,22 @@ class Store:
             rows=db.execute('''SELECT r.started,r.status,count(t.run) FROM runs r LEFT JOIN turns t ON t.run=r.id
                             WHERE r.task=? GROUP BY r.id ORDER BY r.started''',(ident,)).fetchall()
         fields=('id','parent','target','source','message','state','output','calls','action','directory','profile','tool_names','transport','supervisor','batch','batch_id','waiting_batch','depends_on','alias','live_op','recent_ops','error','communication','call_chain','pair_turn','progress_reports','coordinator','recipient','instructions','blocked')
+        queue = tool_dispatch.counts(tree)
+        diag = dict(tree.get('diagnostics', {}))
+        # 回执按节点限长，只有覆盖所有已结算项时才给出分工具总数；计时数据不冒充结算量。
+        settled = {}
+        for node in tree['nodes']:
+            for receipt in node.get('tool_receipts', ()):
+                name = receipt.get('tool')
+                if name:
+                    settled[name] = settled.get(name, 0) + 1
+        if settled and sum(settled.values()) == queue['success'] + queue['failed']:
+            diag['settled_tools'] = settled
         return dict(nodes=[{k:n[k] for k in fields if k in n} for n in tree['nodes']],
                     runs=rows,events=tree['events'],criterion=tree['criterion'],work_plan=tree.get('work_plan'),
                     requirements=tree.get('requirements'),completion_report=tree.get('completion_report'),
-                    state=public(tree, graph=graph), tree=metering.public(tree), diagnostics=tree.get('diagnostics',{}),
-                    tool_queue=tool_dispatch.counts(tree),
+                    state=public(tree, graph=graph), tree=metering.public(tree), diagnostics=diag,
+                    tool_queue=queue,
                     cached_results=sum(len(n.get('work_index',())) for n in tree['nodes']),
                     artifacts=artifacts.list_for_task(self, ident),
                     timeline=self.timeline(task_id=ident),

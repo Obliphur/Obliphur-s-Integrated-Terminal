@@ -34,6 +34,14 @@ def check_levels(root, hub):
     data = root / 'level-test'
     data.mkdir()
     g = board.initial()
+    for kind in ('openai', 'api'):
+        invalid = dict(g['profiles'][0], provider=kind)
+        try:
+            board.validate(dict(g, profiles=[invalid]))
+        except ValueError as exc:
+            assert all(word in str(exc) for word in ('provider', 'codex', 'claude', 'demo', '共享配置')), exc
+        else:
+            raise AssertionError('不应将 API 协议作为本地 provider 保存')
     for r in g['rooms'][1:]:
         r.update(profile='demo', level=0, agent=False)
     employee = g['rooms'][1]
@@ -320,6 +328,7 @@ def check(root, hub):
         assert j['status']=='已完成' and forwarded[:2]==['下游','主管'], (j, forwarded)
     print('P16 主管转交任务附件 OK')
     g['rooms'][1]['profile'] = g['rooms'][2]['profile'] = 'demo'
+    g['areas'].append(dict(id='a_old', name='旧工作区', color='jade', x=40, y=40, w=260, h=180, folders=[str(data)]))
     call('save_board', board=g)
     browser(root,hub,tid)
 

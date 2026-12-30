@@ -69,6 +69,13 @@ class QueueTests(unittest.TestCase):
         self.assertRaises(ValueError, queue.finish, q, 2, dict(status='success'))
         self.assertRaises(ValueError, queue.finish, q, 3, dict(status='success'))
 
+    def test_invalid_leading_plan(self):
+        q = queue.build([call('update_plan', stages=[]), write('a'), call('run_test')], self.room, READ)
+        self.assertEqual(queue.ready(q), [0])
+        settle(q, 0, 'failed')
+        self.assertFalse(queue.ready(q))
+        self.assertEqual([r['state'] for r in q['items']], ['failed', 'skipped', 'skipped'])
+
     def test_order_and_footprints(self):
         patch_call = call('apply_patch', folder='D1', files=[dict(path='a'), dict(folder='D2', path='b')])
         calls = [patch_call, call('file_diff', folder='D2', path='x', other_path='sub/a'),

@@ -838,19 +838,29 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
     if not isinstance(data, dict):
         _log_cli("失败")
         raise AIError("format", f"{_label(profile)} 返回了无法识别的内容.")
-    if data.get("is_error") or data.get("error") or str(data.get("status") or "").upper() not in ("", "SUCCESS"):
-        _log_cli("失败", data.get("usage"))
-        raise _error(profile, str(data.get("error") or data.get("result") or data.get("response") or ""))
     from .request_policy import measure
-    measure(profile, data.get("usage"))
-    result = str(data.get("result") or data.get("response") or data.get("text")
-                 or data.get("message") or data.get("content") or "").strip()
-    if not result:
-        _log_cli("失败", data.get("usage"))
-        raise AIError("format", f"{_label(profile)} 没有返回内容.")
-    _log_cli(cli_outcome, data.get("usage"))
     new_id = str(data.get("session_id") or data.get("sessionId") or data.get("conversation_id") or data.get("conversationId")
                  or data.get("thread_id") or data.get("threadId") or sid or "")
+    current = {"id": new_id, "sig": sig, "model": model_name, "updated": int(time.time())}
+    usage = data.get("usage")
+    failed = data.get("is_error") or data.get("error") or str(data.get("status") or "").upper() not in ("", "SUCCESS")
+    result = str(data.get("result") or data.get("response") or data.get("text")
+                 or data.get("message") or data.get("content") or "").strip()
+    if is_antigravity:
+        from .usage_log import agy_usage
+        # 在日志、请求统计和 Orchestra 分流前只差分一次；错误回执也可能带有已发生的用量。
+        usage = agy_usage(state if sid else None, current, usage)
+        if (failed or not result) and sid and sid == new_id and 'agy_totals' in current:
+            store[key] = current
+    if not failed or is_antigravity:
+        measure(profile, usage)
+    if failed:
+        _log_cli("失败", usage)
+        raise _error(profile, str(data.get("error") or data.get("result") or data.get("response") or ""))
+    if not result:
+        _log_cli("失败", usage)
+        raise AIError("format", f"{_label(profile)} 没有返回内容.")
+    _log_cli(cli_outcome, usage)
     if has_store and new_id:
-        store[key] = {"id": new_id, "sig": sig, "model": model_name, "updated": int(time.time())}
+        store[key] = current
     return result

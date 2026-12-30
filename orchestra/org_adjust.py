@@ -284,6 +284,8 @@ def rebind(tree, graph, version, *, reassign_to="", reason=""):
         tl.append((cur["target"], "main", "org_adjusted",
                    "用户确认并重绑定组织变更" + (f"：{reason[:80]}" if reason else ""),
                    tree["id"]))
+    if diff['changed'] or reassign_to:
+        work_progress.unbind(tree)
     tree["scope"] = tasks.scope(graph)
     tree["version"] = version
     tree["graph"] = graph["revision"]

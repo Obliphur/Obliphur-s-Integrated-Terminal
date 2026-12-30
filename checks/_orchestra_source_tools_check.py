@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import tempstore
-from orchestra import source_tools as source, workspace
+from orchestra import source_tools as source, tasks, tool_registry, work_state, workspace
 
 
 def denied(fn, *args, **kwargs):
@@ -17,6 +17,66 @@ def denied(fn, *args, **kwargs):
     except ValueError:
         return
     raise AssertionError((args, kwargs))
+
+
+def check_cache(root):
+    folder = root / 'cache-case'
+    folder.mkdir()
+    room = dict(id='one', mounts=[str(folder)], level=2)
+    tools = workspace.tools(room, False)
+    store = tasks.Store(root)
+    node = dict(id='one', file_versions={}, steps=[], tool_names=list(tools))
+    tree = dict(id='cache', nodes=[node])
+    item = folder / 'old.txt'
+    item.write_text('old', 'utf8')
+    listing = workspace.execute(room, 'list_files', {}, None)
+    old_id = work_state.remember(store, tree, node, room, 'list_files', {}, listing)
+    assert old_id
+    item.unlink()
+    empty = workspace.execute(room, 'list_files', {}, None)
+    assert '可见 0 项' in empty and not work_state.remember(store, tree, node, room, 'list_files', {}, empty)
+    assert not node.get('work_index')
+    denied(work_state.open_result, store, tree, node, room, dict(id=old_id))
+    spec = next(t for t in tool_registry.schemas(tools) if t['name'] == 'read_file')
+    assert spec['inputSchema']['properties']['fresh']['type'] == 'boolean'
+    path = folder / 'file.txt'
+    path.write_bytes(b'first\nsecond\nthird\n')
+    args = dict(path=path.name)
+    key = workspace.version_key(path.resolve())
+
+    def read(**kwargs):
+        call = dict(args, **kwargs)
+        out = workspace.execute(room, 'read_file', call, None, file_versions=node['file_versions'])
+        ident = work_state.remember(store, tree, node, room, 'read_file', call, out)
+        return out, ident
+
+    def hit(**kwargs):
+        return work_state.reuse(store, tree, node, room, dict(args, **kwargs))
+
+    part, _ = read(start_line=2, end_line=2)
+    assert hit() is None and key not in node['file_versions']
+    whole, ident = read()
+    assert hit() == whole and hit(fresh=True) is None and hit(encoding='gbk') is None
+    sub = hit(start_line=2, end_line=3)
+    assert sub == 'second\nthird' and sub.ranges == [[2, 3]] and not sub.complete
+    assert sub.ref == ident and sub.version == part.version and hit(start_line=True) is None
+    assert hit(start_line=2) == 'second\nthird\n'
+    assert not work_state.open_result(store, tree, node, room, dict(id=ident, limit=1)).complete
+    assert work_state.open_result(store, tree, node, room, dict(id=ident)).complete
+    node['file_versions']['reread:' + key] = True
+    assert hit() is None and hit(start_line=3) is None
+    read(fresh=True)
+    assert 'reread:' + key not in node['file_versions']
+    node['tool_names'].remove('read_file')
+    assert hit() is None
+    node['tool_names'].append('read_file')
+    path.write_bytes(b'other\nsecond\nthird\n')
+    for row in node['work_index']:
+        row['stamp'] = work_state._stamp(path)
+    assert hit() is None and hit(start_line=2, end_line=2) is None
+    denied(work_state.open_result, store, tree, node, room, dict(id=ident))
+    denied(read, fresh='yes')
+    print('P37.4 空目录无虚假分页、区间复用、强制复查、基线隔离与同时间戳外改失效 OK')
 
 
 def check(root):
@@ -127,3 +187,4 @@ def check(root):
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory(dir=tempstore.path('misc'), prefix='p37-source-') as temp:
         check(Path(temp))
+        check_cache(Path(temp))

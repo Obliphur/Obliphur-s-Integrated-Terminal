@@ -7,7 +7,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import ai_assist as ai
-from orchestra import context_assembler, engine, idle_context, metering, subtask_results, tasks, work_state
+from orchestra import context_assembler, engine, idle_context, metering, source_tools, subtask_results, tasks, work_state
 
 
 def check_budgets_and_scale():
@@ -116,6 +116,47 @@ def check_large_read_context():
     assert full['report']['layers_tokens']['L3'] > 150000
 
 
+def check_versioned_ranges():
+    node = tasks.node('main', 'boss', '核对两个页段')
+    tree = dict(nodes=[node], scheduled=False, workspace_epoch=0, calls=4)
+    room = dict(id='boss', level=1)
+    node['work_scope'] = work_state._scope(room)
+    lines = [f'LINE_{i:03d}__' + 'x' * 150 for i in range(1, 101)]
+
+    def record(args, ranges, *, version='v1', framed=False, truncated=False):
+        text = ['【宿主头】'] if framed else []
+        for a, b in ranges:
+            if len(ranges) > 1:
+                text.append(f'【第 {a}-{b} 行】')
+            text.extend(lines[a-1:b])
+        out = source_tools.ReadResult('\n'.join(text), version, ranges, len(lines), framed=framed, truncated=truncated)
+        work_state.receipt(node, dict(tool='read_file', args=args), out)
+        node['steps'].append(json.dumps(['read_file', args, out], ensure_ascii=False))
+
+    record(dict(path='src/file.py', ranges=[[1, 40], [81, 100]]), [[1, 40], [81, 100]], framed=True)
+    record(dict(path='src/file.py', start_line=21, end_line=90), [[21, 90]])
+    record(dict(path='src/file.py', head=12), [[1, 12]], framed=True)
+    saved = json.dumps(node, ensure_ascii=False)
+    ctx = context_assembler.assemble(tree, node, room, window=272000)
+    text = ctx['step_text']
+    assert all(text.count(line) == 1 for line in lines)
+    assert '第 13-20 行' in text and '第 91-100 行' in text
+    assert ctx['report']['step_dedup_chars'] > 6000 and ctx['report']['condensed_reads'] == 1
+    assert json.dumps(node, ensure_ascii=False) == saved
+    full = context_assembler.assemble(tree, node, room, window=272000, auto_compact=False)
+    assert '\n'.join(node['steps']) in full['step_text']
+    # 路径、编码、版本、强制复查、截断任一不匹配时不能用旧覆盖替代。
+    record(dict(path='src/file.py', head=12), [[1, 12]], version='v2', framed=True)
+    record(dict(path='other.py', head=12), [[1, 12]], framed=True)
+    record(dict(path='src/file.py', head=12, encoding='gbk'), [[1, 12]], framed=True)
+    record(dict(path='src/file.py', head=12, fresh=True), [[1, 12]], framed=True)
+    record(dict(path='src/file.py', end_line=12), [[1, 12]], truncated=True)
+    text, _ = work_state.context_with_stats(tree, node, room, 272000)
+    assert text.count(lines[0]) == 5 and text.count(lines[-1]) == 1
+    assert node['steps'][-2] in text and node['steps'][-1] in text
+    print('P48 同版多段只保留未覆盖行，异版、异路径、异编码、新鲜读取、截断及禁用压缩隔离 OK')
+
+
 def check_relevance_and_layers():
     boss = tasks.node('main', 'boss', '整合办公室横向剖面与管理逻辑方案')
     c1 = tasks.node('boss', 'emp1', '横向剖面', parent=boss['id'], action='delegate')
@@ -179,6 +220,7 @@ def check_notes_and_final_budget():
 if __name__ == '__main__':
     check_budgets_and_scale()
     check_large_read_context()
+    check_versioned_ranges()
     check_relevance_and_layers()
     check_notes_and_final_budget()
     print('Orchestra P48 OK')

@@ -1,4 +1,5 @@
 """真实临时 Hub、工作流页面与阻塞的离线模型：运行中插话、排队和批量取消。"""
+from collections import Counter
 import threading
 import time
 from _orchestra_simple_check import Path, patch, setup_org, shutil, tempstore, reply, wait, browser
@@ -9,6 +10,15 @@ def check(root):
     hub, graph = setup_org(root)
     entered = threading.Event()
     messages = []
+    data = root / 'project'
+    data.mkdir()
+    graph['areas'] = [dict(id='a', name='开发区', color='jade', x=-500, y=-500, w=1000, h=1000, folders=[str(data)])]
+    for room in graph['rooms'][2:4]:
+        room.update(level=2, tool_plan='files')
+    graph = hub.request(dict(op='save_board', board=graph))
+    parallel = Counter()
+    started = threading.Barrier(2, timeout=10)
+    path = data / 'core.js'
 
     def api(op, **data):
         return hub.request(dict(op=op, **data))
@@ -17,6 +27,24 @@ def check(root):
         return api('queue', source='main', target='one', revision=graph['revision'], message=message)['id']
 
     def model(local, message, folder, ctx):
+        if len(messages) == 2:
+            who = local['room_name']
+            parallel[who] += 1
+            if parallel[who] == 1:
+                if who == '主管':
+                    return reply(tools=[dict(tool='update_plan', args=dict(stages=[
+                        dict(title='委派', status='进行中', on_success='dispatch')])),
+                        dict(tool='dispatch_plan', args=dict(steps=[dict(id='a', target='开发', message='写入 core.js'),
+                            dict(id='b', target='设计', message='确认页面')]))])
+                started.wait()
+                if who == '开发':
+                    return reply(tool='write_file', args=dict(folder='D1', path='core.js', content='// 已交付'))
+                # 第二位员工必须等真实页面批准第一位员工并落盘后才能返回，排除串行等待。
+                deadline = time.monotonic()+35
+                while not path.exists() and time.monotonic() < deadline and not ctx['cancel'].wait(.03):
+                    pass
+                assert path.exists(), '审批被兄弟任务阻塞'
+            return reply(result=who+'已交付')
         messages.append(message)
         if len(messages) == 1:
             entered.set()
@@ -59,6 +87,12 @@ def check(root):
             assert len(messages) == 2 and '改用蓝色' in messages[1]
             events = api('timeline', task=running)
             assert sum(e['kind'] == 'interject_queued' for e in events) == 1
+            tid = next(j['id'] for j in api('jobs') if j['id'] not in (running, queued))
+            tree = wait(hub, tid, '已完成')
+            assert tree['work_plan']['revision'] == 2 and tree['work_plan']['stages'][0]['status']=='已完成'
+            assert parallel == {'主管':2, '开发':2, '设计':1} and path.read_text('utf8')=='// 已交付', parallel
+            assert len(hub.main.tasks.file_revisions(tid)) == 1
+            print('并行员工等待同伴落盘，真实页面即时审批、单次写入和自动阶段推进 OK')
         finally:
             hub.close()
 

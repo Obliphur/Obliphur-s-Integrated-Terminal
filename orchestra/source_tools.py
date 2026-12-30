@@ -18,14 +18,15 @@ _FILTERS = 'glob?,extensions?,exclude_dirs?,case_sensitive?,offset?,limit?'
 SIGNATURES = {
     'search_files': 'folder?,path?,query?,' + _FILTERS,
     'search_code': 'folder?,path?,query,regex?,context?,encoding?,' + _FILTERS,
-    'read_file': 'folder?,path,start_line?,end_line?,ranges?,head?,tail?,encoding?',
+    'read_file': 'folder?,path,start_line?,end_line?,ranges?,head?,tail?,encoding?,fresh?',
 }
 DESCRIPTIONS = {
     'search_files': '递归查文件名，path 为目录，query 为片段或通配符，glob 如 *.py，extensions 如 py,js。默认忽略大小写，offset 从 0 开始',
     'search_code': '在目录或文件按行查 query，默认字面量、忽略大小写。regex=true 用正则，context 指前后行数，offset 按命中行分页；glob 如 *.py，extensions 如 py,js',
-    'read_file': '读取文本（默认 UTF-8），行号从 1 开始含两端。可选 start_line/end_line、ranges 如 [[1,3],[8,9]] 或 head/tail 行数。大文件和节选只读，不刷新全文写入版本',
+    'read_file': '读取文本（默认 UTF-8），行号从 1 开始含两端。可选 start_line/end_line、ranges 如 [[1,3],[8,9]] 或 head/tail 行数。同版本只补读缺失行，强制复查用 fresh=true。大文件和节选只读，不刷新全文写入版本',
 }
 PARAM_SPECS = {
+    ('read_file', 'fresh'): dict(type='boolean', description='需要强制重新核验时设为 true，不复用历史结果'),
     ('read_file', 'ranges'): dict(type='array', minItems=1, maxItems=16, items=dict(
         type='array', minItems=2, maxItems=2, items=dict(type='integer', minimum=1))),
     ('search_code', 'regex'): dict(type='boolean'),
@@ -54,10 +55,10 @@ _ENCODINGS = {'utf8': 'utf-8-sig', 'utf8sig': 'utf-8-sig', 'utf16': 'utf-16', 'u
 class ReadResult(str):
     """version 为同一字节流的 SHA-256；complete 专指可刷新全文基线的读取。"""
 
-    def __new__(cls, text, version, ranges, total_lines, complete=False, truncated=False):
+    def __new__(cls, text, version, ranges, total_lines, complete=False, truncated=False, *, framed=False):
         value = super().__new__(cls, text)
         value.version, value.ranges, value.total_lines = version, ranges, total_lines
-        value.complete, value.truncated = complete, truncated
+        value.complete, value.truncated, value.framed = complete, truncated, framed
         return value
 
 
@@ -236,7 +237,7 @@ def _read(path, args, file_versions):
         if len(actual) > 1:
             output.append(f'【第 {first}-{last} 行】')
         output.append('\n'.join(lines))
-    return ReadResult('\n'.join(output), version, actual, total, truncated=truncated)
+    return ReadResult('\n'.join(output), version, actual, total, truncated=truncated, framed=True)
 
 
 def _small_read(path, encoding, ranges, file_versions):
@@ -253,18 +254,21 @@ def _small_read(path, encoding, ranges, file_versions):
     version = hashlib.sha256(data).hexdigest()
     total = text.count('\n') + int(bool(text) and not text.endswith('\n'))
     if ranges:
-        lines = text.split('\n')
-        first, last = ranges[0]
-        if first > len(lines):
-            raise ValueError(f'起始行超出文件范围，文件共 {total} 行')
-        text = '\n'.join(lines[first - 1:last])
-        actual = [[first, min(total, last)]] if first <= total else []
-        return ReadResult(text, version, actual, total)
+        return _slice_text(text, version, total, *ranges[0])
     if file_versions is not None:
         key = workspace.version_key(path)
         file_versions[key] = version
         file_versions.pop('reread:' + key, None)
     return ReadResult(text, version, [[1, total]] if total else [], total, complete=True)
+
+
+def _slice_text(text, version, total, first, last):
+    """小文件原文与经核验的全文缓存使用同一行号和末尾空行约定。"""
+    lines = text.split('\n')
+    if first > len(lines):
+        raise ValueError(f'起始行超出文件范围，文件共 {total} 行')
+    actual = [[first, min(total, last)]] if first <= total else []
+    return ReadResult('\n'.join(lines[first - 1:last]), version, actual, total)
 
 
 def _names(args, key):
@@ -466,7 +470,7 @@ def execute(room, name, args, file_versions=None) -> str:
     allowed = {key.rstrip('?') for key in SIGNATURES[name].split(',')}
     if not isinstance(args, dict) or not args.keys() <= allowed:
         raise ValueError('无效参数，请按以下格式传入：' + SIGNATURES[name])
-    for key in ('case_sensitive', 'regex'):
+    for key in ('case_sensitive', 'regex', 'fresh'):
         if key in args and type(args[key]) is not bool:
             raise ValueError(f'{key} 须为布尔值')
     folder = _string(args.get('folder', ''), 'folder', 16)

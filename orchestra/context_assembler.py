@@ -48,7 +48,7 @@ def _has_code_steps(steps, node=None):
     if isinstance(node, dict) and (node.get('work_index') or node.get('file_versions')):
         return True
     code_names = ('read_file', 'read_result', 'search_code', 'search_files', 'list_files', 'batch_readonly', 'file_diff',
-                  'edit_file', 'apply_patch', 'run_program', 'git', 'project_test')
+                  'write_file', 'edit_file', 'apply_patch', 'run_program', 'git', 'project_test')
     for s in (steps or ()):
         head = s[:80]
         if any(f'"{name}"' in head or f'[已折叠] {name}(' in head for name in code_names):

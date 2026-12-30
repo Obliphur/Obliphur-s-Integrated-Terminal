@@ -235,6 +235,10 @@ class Job:
         self.deadline = time.monotonic() + self.t['seconds']
         self.tree_lock = threading.RLock()
         self.effect_ready = threading.Condition(self.tree_lock)
+        self.batch_changed = threading.Condition(self.tree_lock)
+        # 单次许可只在本次运行中有效；数据库仅持久化申请，不持久化可重放的许可。
+        self.branch_grants = {}
+        self.branch_requests = {}
         self.pause_started = None
         self.local = threading.local()
         self.progress_locks = {}
@@ -442,6 +446,13 @@ class Job:
             self.t.pop('effect_detail', None)
             self.effect_ready.notify_all()
 
+    def _write_grant(self, node):
+        # 仅让原新建请求在审批期间文件出现时重新生成差异；真正的写入仍须经 approve 精确匹配。
+        if not self._in_branch():
+            return self.grant if self.t['current'] == node['id'] else None
+        pending, grant = self.branch_grants.get(node['id'], (None, None))
+        return grant if pending is node.get('pending') else None
+
     def _auto_approve(self):
         return getattr(getattr(self.desk, 'hub', None), 'auto_approve', False) is True
 
@@ -463,10 +474,15 @@ class Job:
             if scope and scope in self.t.get('host_grants', ()):
                 self._begin_effect(title)
                 return True
-            grant = self.grant
+            if self._in_branch():
+                pending, grant = self.branch_grants.pop(owner['id'], (None, None))
+                if pending is not call:
+                    grant = None
+            else:
+                grant = self.grant
+                self.grant = None
             if (grant and grant.get('owner',owner['id']) == owner['id'] and grant.get('call',key) == key
                     and grant['title'] == title and grant['detail'] == detail and grant.get('scope') == scope):
-                self.grant = None
                 if scope and grant.get('task_scope') is True:
                     grants = self.t.setdefault('host_grants', [])
                     grants.append(scope)
@@ -526,7 +542,7 @@ class Job:
                 digest = f"任务指令：{str(n.get('message', ''))[:1200]}\n工作结果：{str(n.get('output', ''))[:2000]}"
                 with self.desk.lock:
                     memories.schedule(self.db, target, self.id, digest, actor=room.get('name') or 'system',
-                                      room=room, now=n['finished_at'])
+                                      room=room, now=n['finished_at'], graph=graph, catalog=self.desk.catalog)
                 return
             except Exception as exc:
                 reason = type(exc).__name__
@@ -778,6 +794,115 @@ class Job:
         self.save(timeline=[self.event(n['target'], 'subtask_done', f"子任务交付：{result[:100]}", n['id'])])
         return False
 
+    def _publish_branch_request(self):
+        # 只投影到运行中的公开状态。真正的 current 仍由批次协调者持有；重启走节点 pending_wait。
+        node = next((entry[0] for entry in self.branch_requests.values()), None)
+        if node is not None and not self.cancel.is_set():
+            self.state.update(active=node['target'], approval=node['pending_wait']['approval'])
+        elif self.state.get('approval'):
+            self.state.update(active=tasks.current(self.t)['target'], approval=None)
+
+    def decide_branch(self, req):
+        """在任务锁中只消费当前展示的一项，不重启整个 Job，也不借用兄弟的许可。"""
+        approval = self.state.get('approval')
+        require(approval and approval['id'] == req.get('approval') and not self.cancel.is_set(), '授权已失效')
+        owner = approval['owner']
+        require(owner in self.branch_requests, '授权已失效')
+        n, root, resume = self.branch_requests[owner]
+        require(n['state'] == '等待授权' and n['pending_wait']['approval'] == approval, '授权已失效')
+        if req.get('accept') is not True:
+            self.cancel.set()
+            self._publish_branch_request()
+            self.batch_changed.notify_all()
+            return
+        require(not self.desk.paused, '已暂停全部任务')
+        require(self.t['graph'] == board.load(self.desk.folder)['revision'] and
+                self.t['version'] == self.desk.catalog.stamp(), '配置或授权已变化，请核对后重新开始')
+        if req.get('task_scope') is True:
+            require(approval.get('scope_label') and approval.get('scope') and req.get('rev') == self.t['rev'],
+                    '当前操作不支持任务授权或授权已过期')
+            approval = dict(approval, task_scope=True)
+        action = '用户批准任务内复用：' if approval.get('task_scope') else '用户批准单次操作：'
+        n.pop('pending_wait')
+        n['state'] = '待处理'
+        self.save(timeline=[self.event(n['target'], 'user_approved', action + approval['title'][:120], owner, 'main')])
+        del self.branch_requests[owner]
+        self.branch_grants[owner] = (n.get('pending'), approval)
+        resume.append((root, owner))
+        self._publish_branch_request()
+        self.batch_changed.notify_all()
+
+    def _run_wave(self, groups, *, start=None, siblings=()):
+        """在同一线程池续办已批准的分支。所有工作都挂起时退出，沿用原持久化等待流程。"""
+        resume = []
+        def run_group(ids, start=None):
+            for root in ids:
+                self.drive_branch(root, resume, start)
+        def wake(_):
+            with self.batch_changed:
+                self.batch_changed.notify_all()
+        with ThreadPoolExecutor(max_workers=min(4, len(groups) + len(siblings)), thread_name_prefix='OrchBatch') as pool:
+            with self.batch_changed:
+                for node, root in siblings:
+                    self.branch_requests[node['id']] = (node, root, resume)
+                self._publish_branch_request()
+                running = {room: pool.submit(run_group, ids, start) for room, ids in groups.items()}
+                for future in running.values():
+                    future.add_done_callback(wake)
+                try:
+                    while running or resume:
+                        for room, future in list(running.items()):
+                            if future.done():
+                                future.result()
+                                del running[room]
+                        if self.cancel.is_set():
+                            resume.clear()
+                        for root, owner in list(resume):
+                            room = self._node(root)['target']
+                            if room not in running:
+                                resume.remove((root, owner))
+                                running[room] = pool.submit(run_group, [root], owner)
+                                running[room].add_done_callback(wake)
+                        if running:
+                            self.batch_changed.wait_for(lambda: any(f.done() for f in running.values()) or
+                                any(self._node(root)['target'] not in running for root, _ in resume))
+                finally:
+                    for owner, (_, _, queue) in list(self.branch_requests.items()):
+                        if queue is resume:
+                            del self.branch_requests[owner]
+                    self._publish_branch_request()
+
+    def _resume_approved_wave(self, node):
+        """全部分支曾退出运行时，首项获批后把同批余下申请也重新挂到活动调度器。"""
+        request = (node.get('pending_wait') or {}).get('approval')
+        if not self.grant or not request or request['id'] != self.grant['id']:
+            return
+        root = node
+        while root.get('parent'):
+            parent = self._node(root['parent'])
+            if root['id'] in (parent.get('waiting_batch') or ()):
+                break
+            root = parent
+        else:
+            return
+        siblings = []
+        for cid in parent['waiting_batch']:
+            if cid == root['id']:
+                continue
+            other = self._node(cid)
+            while other and other.get('state') == '等待子任务':
+                other = self._active_serial_child(other['id'])
+            if other and (other.get('pending_wait') or {}).get('approval'):
+                siblings.append((other, cid))
+        if not siblings:
+            return
+        with self.tree_lock:
+            self.t['current'] = parent['id']
+            node.pop('pending_wait')
+            self.branch_grants[node['id']] = (node.get('pending'), self.grant)
+            self.grant = None
+        self._run_wave({root['target']: [root['id']]}, start=node['id'], siblings=siblings)
+
     def run_batch(self, parent):
         batch_ids = list(parent.get('waiting_batch') or [])
         with self.tree_lock:
@@ -871,13 +996,7 @@ class Job:
                 groups = {}
                 for c in ready:
                     groups.setdefault(c['target'], []).append(c['id'])
-            def run_group(ids):
-                for cid in ids:
-                    self.drive_branch(cid)
-            with ThreadPoolExecutor(max_workers=min(4, len(groups)), thread_name_prefix='OrchBatch') as pool:
-                futs = [pool.submit(run_group, ids) for ids in groups.values()]
-                for fut in futs:
-                    fut.result()
+            self._run_wave(groups)
         with self.tree_lock:
             require(not self.cancel.is_set(), '已取消')
             nodes = [self._node(cid) for cid in parent.get('waiting_batch') or []]
@@ -915,17 +1034,18 @@ class Job:
             parent.pop('waiting_batch', None)
             parent.pop('batch_dag', None)
             parent['state'] = '执行中'
-            self.record(parent, tool, summary)
+            timeline = [self.event(parent['target'], 'parallel_joined',
+                                   f"已汇总 {len(nodes)} 个子任务成果", parent['id'])]
+            self.record(parent, tool, summary, deliveries=nodes, timeline=timeline)
             if not self._in_branch():
                 self.t['current'] = parent['id']
-            self.save(timeline=[self.event(parent['target'], 'parallel_joined',
-                                           f"已汇总 {len(nodes)} 个子任务成果", parent['id'])])
+            self.save(timeline=timeline)
 
-    def drive_branch(self, root_child_id):
+    def drive_branch(self, root_child_id, resume, start=None):
         """在独立线程中推进单个并行子分支；挂起或失败只落在该节点，不打断兄弟线程。"""
         self.local.in_branch = True
         self.local.next_child = None
-        cur_id = root_child_id
+        cur_id = start or root_child_id
         try:
             while True:
                 self.check()
@@ -979,6 +1099,9 @@ class Job:
                                          approval=bw.approval, resume_at=bw.resume_at)
                 label = (bw.approval or {}).get('title') or bw.question[:100] or bw.status
                 self.save(timeline=[self.event(n['target'], 'waiting', f"并行子任务{bw.status}：{label}", cur_id)])
+                if bw.approval:
+                    self.branch_requests[cur_id] = (n, root_child_id, resume)
+                    self._publish_branch_request()
         except Exception as exc:
             status = '已中断' if self.closing.is_set() else '已取消' if self.cancel.is_set() else '失败'
             with self.tree_lock:
@@ -1008,6 +1131,7 @@ class Job:
                         child.pop('pending_wait', None)
                         child['state'] = '待处理'
                 self.save(start=True, timeline=[self.event(cur['target'], 'run_started', f"第 {tree['runs']} 次运行开始", tree['id'])])
+            self._resume_approved_wave(cur)
             while True:
                 self.check()
                 with self.tree_lock:
@@ -1076,7 +1200,7 @@ class Job:
                 self.state = tasks.public(tree, self.rooms)
                 self.finished = True
 
-    def record(self, n, tool, output, *, after_sha=None, index=None):
+    def record(self, n, tool, output, *, after_sha=None, index=None, deliveries=(), timeline=None):
         with self.tree_lock:
             entry = json.dumps([tool['tool'], tool['args'], output], ensure_ascii=False, sort_keys=True)
             if len(entry) > 80000:
@@ -1104,9 +1228,16 @@ class Job:
                 else self.t.get('write_epoch', 0) if is_real_change
                 else None
             )
+            change = None
             if not str(output).startswith('用户已核实操作完成'):
                 work_state.receipt(n, tool, output, after_sha, ok=ok, write_epoch=epoch_for_receipt)
+                if tool['tool'] != 'run_test' or test_epoch == self.t.get('write_epoch', 0):
+                    change = work_progress.settle_stage(self.t, n, tool, outcome, deliveries=deliveries)
             n['steps'].append(entry)
+            if change:
+                n['steps'].append(change)
+                if timeline is not None:
+                    timeline.append(self.event(n['target'], 'work_checkpoint', change, n['id']))
             if ok and n.get('failed_program') and tool['tool'] in ('read_file', 'read_result', 'search_code', 'file_diff'):
                 n['failed_program']['checked'] = True
             approvals.observe_failure(self.t, n, tool, output, outcome)
@@ -2048,7 +2179,7 @@ class Job:
         output=workspace.execute(room,name,args,self.approve,revision_store=self.db,
                      revision_meta=dict(task_id=self.id,node_id=n['id'],room_id=target),
                      file_versions=versions,begin_write=begin_effect,
-                     write_grant=self.grant if self.t['current']==n['id'] else None,
+                     write_grant=self._write_grant(n),
                      cancel=lambda:self.cancel.is_set() or time.monotonic()>=self.deadline,progress=progress,timeout=max(1,min(120,int(self.deadline-time.monotonic()))))
         if track:
             report=program_changes.after(room,snap)
@@ -2162,7 +2293,10 @@ class Job:
         while True:
             self.check()
             # 授权表不由模型决定。暂时隐藏的工具可发现；实际调用始终检查员工方案和工作区权限。
-            stage=next((s['title'] for s in (self.t.get('work_plan') or {}).get('stages',()) if s['status']!='已完成'),'')
+            focus = work_progress.active_stage(self.t.get('work_plan') or {})
+            stage = focus.get('title', '')
+            if not n.get('parent') and focus.get('on_success'):
+                stage += ' ' + focus['on_success'].partition(':')[0]
             visible=capabilities.focus(room,tools,n['message'],stage=stage,provider=chat['provider'],
                                        node=dict(n,criterion=self.t['criterion'],files=self.t.get('files')))
             ctx['tools']=team_flow.visible(visible)
@@ -2347,26 +2481,29 @@ class Job:
                     continue
                 if 'tools' in response:
                     batch = response['tools']
-                    if (2 <= len(batch) <= 6 and 'dispatch_parallel' in tools and
-                            all(it['tool'] in SHARE and it['tool'] in tools and not it.get('depends_on') and
-                                not (it['tool']=='share_artifact' and it['args'].get('artifact_id')) for it in batch)):
+                    # 原生协议可同轮给出计划和多条独立委派，不能因首项是计划而仅派出第一人。
+                    start = 1 if batch[0]['tool'] == 'update_plan' else 0
+                    dispatches = batch[start:]
+                    if (2 <= len(dispatches) <= 6 and 'dispatch_parallel' in tools and
+                            not any(it.get('depends_on') for it in batch) and
+                            all(it['tool'] in SHARE and it['tool'] in tools and
+                                not (it['tool']=='share_artifact' and it['args'].get('artifact_id')) for it in dispatches)):
                         items = [dict(target=it['args'].get('target') or '',
                                       message=it['args'].get('message') or '', action=SHARE[it['tool']],
-                                      artifact_id=it['args'].get('artifact_id', '')) for it in batch]
-                        response = {'tool':'dispatch_parallel', 'args':{'items':items}}
-                    else:
-                        try:
-                            response=tool_dispatch.prepare(batch,room,READONLY_TOOLS,tools,n)
-                        except (ValueError,TypeError,KeyError) as exc:
-                            self._self_correct(n, '本批未执行。'+str(exc))
-                            continue
-                        if 'items' in response:
-                            with self.tree_lock:
-                                n['tool_queue']=dict(response,stamp=tool_dispatch.stamp(room,tools,n,grants))
-                                with self.desk.lock:
-                                    self.desk.save(chat)
-                                self.save()
-                            continue
+                                      artifact_id=it['args'].get('artifact_id', '')) for it in dispatches]
+                        batch = batch[:start] + [dict(tool='dispatch_parallel', args=dict(items=items))]
+                    try:
+                        response=tool_dispatch.prepare(batch,room,READONLY_TOOLS,tools,n)
+                    except (ValueError,TypeError,KeyError) as exc:
+                        self._self_correct(n, '本批未执行。'+str(exc))
+                        continue
+                    if 'items' in response:
+                        with self.tree_lock:
+                            n['tool_queue']=dict(response,stamp=tool_dispatch.stamp(room,tools,n,grants))
+                            with self.desk.lock:
+                                self.desk.save(chat)
+                            self.save()
+                        continue
                 if 'tool' not in response:
                     if chat['provider'] != 'demo' and ('result' in response or 'reply' in response):
                         cand = response.get('result') or response.get('reply')
@@ -2791,6 +2928,7 @@ class Job:
             after_sha = output.after_sha if name == 'write_file' else None
             if name in ('write_file','edit_file','apply_patch'):
                 n.pop('write_conflicts', None)
-            self.record(n, response, output, after_sha=after_sha)
+            tl = tl or []
+            self.record(n, response, output, after_sha=after_sha, timeline=tl)
             n.pop('self_correct', None)
             self.save(timeline=tl)

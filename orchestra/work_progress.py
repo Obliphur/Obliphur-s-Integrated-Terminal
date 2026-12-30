@@ -11,6 +11,21 @@ def suggest(message):
     return list(dict.fromkeys(s.strip() for s in lines if s.strip()))[:12] if len(lines) >= 2 else []
 
 
+def _binding(value):
+    """只接受可精确核对的宿主回执。这里只比较标识，不解析路径或签发工具授权。"""
+    require(isinstance(value, str) and 0 < len(value) <= 300, '阶段回执标识无效')
+    if value == 'dispatch':
+        return value
+    kind, _, target = value.partition(':')
+    if kind == 'write':
+        target = target.replace('\\', '/')
+        require(re.fullmatch(r'D[1-9]\d*/[^:\r\n]+', target) and
+                all(p not in ('', '.', '..') for p in target.split('/')), '写入回执须为 write:D1/相对路径')
+    else:
+        require(kind == 'test' and re.fullmatch(r'[\w.-]+', target), '自检回执须为 test:自检名，派发回执为 dispatch')
+    return kind + ':' + target
+
+
 def update(tree, node, args):
     require(not node.get('parent') and not tree.get('scheduled'), '只能维护自己负责的主任务')
     old = tree.get('work_plan', {})
@@ -28,7 +43,10 @@ def update(tree, node, args):
                 '状态须为待办、进行中、已完成或受阻，说明不超过 240 字')
         require(state not in ('已完成','受阻') or note.strip(), '已完成须说明结果，受阻须说明恢复条件')
         seen.add(title.strip())
-        rows.append(dict(title=title.strip(), status=state, note=note.strip()))
+        row = dict(title=title.strip(), status=state, note=note.strip())
+        if 'on_success' in item and state in ('待办', '进行中'):
+            row['on_success'] = _binding(item['on_success'])
+        rows.append(row)
     reason = args.get('reason', '')
     require(isinstance(reason, str) and len(reason) <= 240, '调整原因不超过 240 字')
     removed = [r['title'] for r in old.get('stages', ()) if r['title'] not in seen]
@@ -46,6 +64,62 @@ def update(tree, node, args):
         summary += ' · ' + next((r['title'] for r in rows if r['status']!='已完成'), '等待验收')
     tree['work_plan'] = plan
     return summary
+
+
+def settle_stage(tree, node, tool, outcome, *, deliveries=()):
+    """一个真实成功回执只推进当前显式绑定的一项，不代替完工核验和证据账本。"""
+    plan = tree.get('work_plan')
+    if (not plan or node.get('parent') or tree.get('scheduled') or outcome['status'] != 'success'
+            or outcome.get('reused')):
+        return
+    stages = plan['stages']
+    if any(s['status'] == '受阻' for s in stages):
+        return
+    row = active_stage(plan)
+    if not row.get('on_success'):
+        return
+    name, args = tool['tool'], tool['args']
+    if name in ('write_file', 'edit_file') and outcome.get('changed'):
+        path = (args.get('folder') or 'D1') + '/' + args['path'].replace('\\', '/')
+        if row['on_success'] != 'write:' + path:
+            return
+        note = '已写入 ' + path
+    elif name == 'run_test' and outcome.get('returncode') == 0:
+        if row['on_success'] != 'test:' + args['name']:
+            return
+        note = '自检通过：' + args['name']
+    elif name in ('dispatch_parallel', 'dispatch_plan') and row['on_success'] == 'dispatch':
+        if not deliveries or not all(c.get('state') == '已完成' and not c.get('blocked')
+                and c.get('action') in ('delegate', 'review', 'send') and (c.get('output') or '').strip()
+                for c in deliveries):
+            return
+        note = f'{len(deliveries)} 项子任务均已交付'
+    else:
+        return
+    row.update(status='已完成', note=note[:240])
+    row.pop('on_success')
+    if not any(s['status'] == '进行中' for s in stages):
+        following = next((s for s in stages if s['status'] == '待办'), None)
+        if following:
+            following['status'] = '进行中'
+    plan.update(revision=plan['revision'] + 1, updated=time.time())
+    # 不能再按自动推进前的旧计划摘要吞掉员工主动回退。
+    node.get('team_last', {}).pop('update_plan', None)
+    done = sum(s['status'] == '已完成' for s in stages)
+    node['best_done'] = max(done, node.get('best_done', 0))
+    return f'阶段进度 {done}/{len(stages)} · {note}'
+
+
+def unbind(tree):
+    """组织重绑后 D1 和派发对象可能已变，保留进度但不沿用旧回执条件。"""
+    plan = tree.get('work_plan')
+    if not plan or not any('on_success' in row for row in plan['stages']):
+        return
+    for row in plan['stages']:
+        row.pop('on_success', None)
+    plan.update(revision=plan['revision'] + 1, updated=time.time())
+    for node in tree['nodes']:
+        node.get('team_last', {}).pop('update_plan', None)
 
 
 def remember_decision(node, question, answer):
@@ -142,12 +216,16 @@ def shared_paths(store, tree, node, room):
     return paths[:12]
 
 
-def next_stage(plan):
+def active_stage(plan):
     for status in ('进行中', '待办'):
-        for row in plan['stages']:
+        for row in plan.get('stages', ()):
             if row['status'] == status:
-                return row['title']
-    return ''
+                return row
+    return {}
+
+
+def next_stage(plan):
+    return active_stage(plan).get('title', '')
 
 
 def advance(tree, node):

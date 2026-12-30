@@ -99,7 +99,8 @@ def validate(board):
             require(re.fullmatch(r"[a-zA-Z0-9_-]{1,48}", r["id"]))
             require(0 < len(r["name"].strip()) <= 40, "请输入 1 至 40 字的名称")
     for p in profiles:
-        require(p["provider"] in PROVIDERS)
+        require(p.get("provider") in PROVIDERS,
+                f'本地配置“{p["name"]}”的 provider 仅支持 {"、".join(PROVIDERS)}；API 请引用 OIT 共享配置')
         require(re.fullmatch(r"(?:[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,119})?", p["model"]), "模型名称格式不正确")
         require(len(p["instruction"]) <= 1000)
     ids = {r["id"] for r in rooms}

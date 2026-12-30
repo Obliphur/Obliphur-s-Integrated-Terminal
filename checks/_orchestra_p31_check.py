@@ -27,6 +27,88 @@ def plan(done=False):
         dict(title='整理结论',status='已完成' if done else '进行中',note='已核对' if done else '')]))
 
 
+def check_bindings():
+    tree, node = {}, {}
+    stages = [dict(title='编写说明', status='进行中', on_success='write:D1/README.md'),
+              dict(title='验证', status='待办', on_success='test:check.py'),
+              dict(title='人工复核', status='待办')]
+    work_progress.update(tree, node, dict(stages=stages))
+    assert work_progress.update(tree, node, dict(stages=stages)) is None
+    for bad in ('write:D1/../README.md', 'write:README.md', 'run_program', 'test:', 1):
+        try:
+            work_progress.update(tree, node, dict(stages=[dict(stages[0], on_success=bad), *stages[1:]]))
+        except ValueError:
+            continue
+        raise AssertionError(bad)
+    write = dict(tool='write_file', args=dict(path='README.md'))
+    success = dict(status='success', changed=True)
+    settle = work_progress.settle_stage
+    for outcome in (dict(success, status='failed'), dict(success, reused=True), dict(success, changed=False)):
+        assert not settle(tree, node, write, outcome)
+    assert not settle(tree, dict(parent='p'), write, success)
+    assert not settle(tree, node, dict(write, args=dict(folder='D2', path='README.md')), success)
+    assert settle(tree, node, write, success) and not settle(tree, node, write, success)
+    tree = json.loads(json.dumps(tree))
+    test = dict(tool='run_test', args=dict(name='check.py'))
+    assert not settle(tree, node, test, dict(success, returncode=1))
+    assert settle(tree, node, test, dict(success, returncode=0))
+    assert tree['work_plan']['revision'] == 3 and work_progress.next_stage(tree['work_plan']) == '人工复核'
+    assert not settle(tree, node, test, dict(success, returncode=0))
+    pending = dict(title='分工', status='进行中', on_success='dispatch')
+    work_progress.update(tree, node, dict(stages=[pending], reason='更换测试场景'))
+    child = dict(action='delegate', state='已完成', output='检查结果')
+    for bad in (dict(child, state='失败'), dict(child, blocked=True), dict(child, output=''), dict(child, action='notice')):
+        assert not settle(tree, node, dict(tool='dispatch_plan', args={}), success, deliveries=[child, bad])
+
+
+    tree['nodes'] = [node]
+    work_progress.unbind(tree)
+    assert not settle(tree, node, dict(tool='dispatch_plan', args={}), success, deliveries=[child])
+    assert tree['work_plan']['stages'] == [dict(title='分工', status='进行中', note='')]
+
+
+def check_batch(folder, *, separate=False):
+    from _orchestra_p14_check import setup_org, tool
+    hub, graph = setup_org(folder)
+    data = folder / 'data'
+    data.mkdir()
+    try:
+        graph['rooms'][1]['level'] = 2
+        graph['areas'] = [dict(id='a', name='开发区', color='jade', x=-260, y=0, w=200, h=200, folders=[str(data)])]
+        graph = hub.request(dict(op='save_board', board=graph))
+        stages = [dict(title='分工', status='进行中', on_success='dispatch'),
+                  dict(title='汇总', status='待办', on_success='write:D1/brief.md')]
+        dispatch = tool('dispatch_plan', steps=[dict(id='a', target='开发', message='检查甲'),
+                                                dict(id='b', target='设计', message='检查乙')])
+        assignments = [tool('request_task', target=who, message='检查'+who) for who in ('开发', '设计')]
+        first = dict(tools=[tool('update_plan', stages=stages), *(assignments if separate else [dispatch])])
+        write = tool('write_file', folder='D1', path='brief.md', content='甲乙')
+        replies = iter([first, write, dict(result='汇总于 brief.md')])
+        def model(chat, *args):
+            payload = next(replies) if chat['room_name']=='主管' else dict(result=chat['room_name']+'的结论')
+            return json.dumps(payload, ensure_ascii=False), 'mock', 'mock'
+        with patch('orchestra.runtime.turn', side_effect=model):
+            tid = hub.request(dict(op='queue', source='main', target='one', revision=graph['revision'],
+                                   message='并行汇总甲乙两份材料到 brief.md'))['id']
+            end = time.monotonic()+10
+            while time.monotonic() < end:
+                job = next(j for j in hub.request(dict(op='jobs')) if j['id']==tid)
+                if job.get('approval') or job['done']:
+                    break
+                time.sleep(.02)
+            before = hub.main.tasks.load(tid)
+            assert job.get('approval') and not (data/'brief.md').exists(), (job, before['events'][-5:])
+            assert [r['status'] for r in before['work_plan']['stages']] == ['已完成', '进行中'], before['work_plan']
+            hub.request(dict(op='approve', id=tid, approval=job['approval']['id'], accept=True))
+            tree = wait(hub, tid, '已完成')
+        assert tree['calls'] == 5 and tree['work_plan']['revision'] == 3, tree['work_plan']
+        assert all(s['status']=='已完成' for s in tree['work_plan']['stages'])
+        assert (data/'brief.md').read_text(encoding='utf-8') == '甲乙' and len(hub.main.tasks.file_revisions(tid)) == 1
+        assert sum(e['kind']=='work_checkpoint' for e in hub.main.tasks.timeline(task_id=tid)) == 3
+    finally:
+        hub.close()
+
+
 def checkpoint(folder):
     desk = Desk(folder)
     graph = board.initial()
@@ -149,6 +231,9 @@ def check(folder):
 if __name__=='__main__':
     root = Path(tempstore.mkdtemp('misc',prefix='orchestra-p31-'))
     try:
+        check_bindings()
+        check_batch(root/'batch')
+        check_batch(root/'parallel', separate=True)
         checkpoint(root/'snapshots')
         check(root/'desk')
         print('Orchestra P31 清空、重启、跨模型交接、阶段验收与简单任务 OK')

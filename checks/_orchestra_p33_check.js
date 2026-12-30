@@ -27,7 +27,7 @@ async function check(){
   await row('b.txt').scrollIntoViewIfNeeded();
   const scroll=await p.locator('#tools').evaluate(d=>d.scrollTop);assert.ok(scroll>0);
   async function rollbackB(size){
-   await row('b.txt').getByText('历史').click();await body.locator('summary').first().click();await click('回退此修改');
+   await row('b.txt').getByText('历史').click();await body.locator('.fileHistory summary').first().click();await click('回退此修改');
    await p.locator('.modalPrompt').getByText('回退',{exact:true}).click();
    await row('b.txt').getByText(size,{exact:true}).waitFor()
   }
@@ -36,7 +36,7 @@ async function check(){
   assert.equal(await body.locator('details[open]').count(),2);
   await rollbackB('7 B');await p.unroute('**/api',tree);
   await row('a.txt').getByText('历史').click();
-  await body.locator('summary').first().click();await click('查看所属任务的文件历史');
+  await body.locator('.fileHistory summary').first().click();await click('查看所属任务的文件历史');
   await click('预览整个任务的回退');
   await body.getByText('共 2 个文件，回退 2 个').waitFor();
   assert.equal(await body.locator('summary').count(),2);

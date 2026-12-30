@@ -324,11 +324,10 @@ def turn(chat, message, folder, ctx=None):
                 ctx['_prompt_stats']['trimmed_chars'] += max(0, len(ctx['meter_prompt']) - len(prompt))
                 ctx['meter_prompt'] = prompt
             cfg.update(_session_store=ctx.setdefault("store", {}), _session_key="room")
-            previous = dict(ctx['store']['room']) if sid else None
         elif ctx.get("tools") and ctx.get('tool_protocol')!='json' and not ctx.get('json_fallback'):
             decls = declarations(ctx['tools'], cfg['protocol'])
             overhead += metering.estimate(json.dumps(decls, ensure_ascii=False, separators=(',', ':')))
-            cfg["_native_adapter"] = (decls, native_call)
+            cfg["_native_adapter"] = (decls, lambda data, proto: native_call(data, proto, diagnostics=ctx))
         ctx['_overhead_tokens'] = overhead
         plan = ai.cache_plan(cfg)
         cache = provider == 'api' and (plan['explicit'] or plan['key'])
@@ -358,13 +357,11 @@ def turn(chat, message, folder, ctx=None):
             ctx['json_fallback']=True
             ctx['_overhead_tokens'] = metering.estimate('仅返回本轮约定的 JSON。')
             answer = ai.chat_messages(cfg, '仅返回本轮约定的 JSON。', messages, **options)
-        if provider == 'agy':
-            room = ctx['store'].get('room', {})
-            metering.reconcile_agy_usage(previous, room, ctx['usage_events'])
         if ctx['usage_events']:
             ctx['usage'] = ctx['usage_events'][-1]
         if provider == 'agy':
-            return answer, room.get('id', ''), 'Antigravity'
+            # ai_cli 已将通用日志和本轮回执统一为会话增量，不能在此再次差分。
+            return answer, ctx['store'].get('room', {}).get('id', ''), 'Antigravity'
         return answer, "", "API"
     if native_dir:
         cwd = native_dir
