@@ -581,6 +581,8 @@ class Hub:
                 catalog = self.main.catalog
                 profile = catalog.probe_profile(req)
             return catalog.probe(req, profile)
+        if req["op"] == "office_outfit":
+            return office_design.outfit(self, req)
         if req["op"] == "office_design":
             return office_design.preview(self, req)
         if req["op"] == "office_apply_design":

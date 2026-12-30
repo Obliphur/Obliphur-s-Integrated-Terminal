@@ -239,6 +239,7 @@ def default_building():
         "floors": [{"id": "f1", "label": "1F", "rooms": [director]}],
         "assignments": {},
         "appearances": {},
+        "wardrobe": _wardrobe(None),
     }
 
 
@@ -332,6 +333,37 @@ def _clean_appearance(raw):
     return out or None
 
 
+OUTFIT_OPTIONS = {k: v for k, v in APPEARANCE_OPTIONS.items()
+                  if k not in ("hair_style", "hair_color", "skin_tone", "eye_style", "build")}
+OUTFIT_OPTIONS["accessory"] = ["none", "round_glasses", "square_glasses"]
+ITEM_IDS = {f"{k}:{v}" for k, values in OUTFIT_OPTIONS.items()
+            if not k.endswith("_color") for v in values if v != "none"}
+
+
+def clean_outfit(raw):
+    return {k: v for k, v in (_clean_appearance(raw) or {}).items()
+            if k in OUTFIT_OPTIONS and (k.endswith("_color") or v in OUTFIT_OPTIONS[k])}
+
+
+def _wardrobe(raw):
+    raw = raw if isinstance(raw, dict) else {}
+    suits = []
+    for row in (raw.get("suits") or []) if isinstance(raw.get("suits"), list) else []:
+        if not isinstance(row, dict):
+            continue
+        name, clothes = row.get("name"), clean_outfit(row.get("clothes"))
+        if isinstance(name, str) and 0 < len(name.strip()) <= 32 and clothes and len(suits) < 48:
+            suits.append(dict(name=name.strip(), clothes=clothes))
+    prefs = {}
+    people = raw.get("people")
+    for employee, values in (people.items() if isinstance(people, dict) else ()):
+        if not isinstance(values, dict):
+            continue
+        prefs[employee] = {key: sorted({v for v in values[key] if isinstance(v, str) and v in ITEM_IDS})
+                           if isinstance(values.get(key), list) else [] for key in ("stars", "hidden")}
+    return dict(suits=suits, people=prefs)
+
+
 def load(folder):
     path = _path(folder)
     if not path.exists():
@@ -410,6 +442,7 @@ def load(folder):
         "floors": floors,
         "assignments": assignments,
         "appearances": appearances,
+        "wardrobe": _wardrobe(raw.get("wardrobe")),
         "saved_rooms": raw.get("saved_rooms", {}) if isinstance(raw.get("saved_rooms"), dict) else {},
     }
 
@@ -777,6 +810,15 @@ def apply_edit(folder, req, valid_emp_ids, draft=None):
     elif action == "set_appearance":
         emp_id = str(req.get("employee_id") or "")
         require(emp_id in valid, "员工不存在")
+        if "wardrobe" in req:
+            update = req["wardrobe"]
+            require(isinstance(update, dict) and isinstance(update.get("suits"), list)
+                    and len(update["suits"]) <= 48 and isinstance(update.get("prefs"), dict), "衣柜数据无效")
+            closet = _wardrobe(dict(suits=update["suits"], people={emp_id: update["prefs"]}))
+            require(len(closet["suits"]) == len(update["suits"]), "套装内容无效")
+            people = building.get("wardrobe", {}).get("people", {})
+            closet["people"].update({k: v for k, v in people.items() if k in valid and k != emp_id})
+            building["wardrobe"] = closet
         ap = req.get("appearance")
         if ap is None:
             building["appearances"].pop(emp_id, None)

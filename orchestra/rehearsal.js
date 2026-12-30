@@ -2067,6 +2067,105 @@ window.RehearsalOffice = (() => {
     const message = h('small'), footer = h('footer');
     message.setAttribute('role','status');
     let look = initial, slot = 'top_style', view = 0, saving = false;
+    const wardrobe = state.building.wardrobe || {};
+    const suits = [...(wardrobe.suits || [])];
+    const personal = wardrobe.people?.[emp.id];
+    const hidden = new Set(personal?.hidden), stars = new Set(personal?.stars);
+    const clothing = ['top_style','outer_style','bottom_style','shoe_style','accessory','headwear','neckwear'];
+    const fields = clothing.concat(clothing.map(key=>slots[key][1]).filter(Boolean));
+    const clothes = data => Object.fromEntries(fields.map(key=>[key,data[key]]));
+    const revision = state.building.edit_revision;
+    const pages = h('div','','wc-pages'), extra = h('div','','wc-extra');
+    let page = '单品', requestId = 0;
+    function go(name) {
+      page = name;
+      message.textContent = '';
+      paint();
+    }
+    for (const name of ['单品','收藏','归档','公共套装','AI 设计']) {
+      pages.append(btn(name,()=>go(name)));
+    }
+    const suitName = h('input');
+    suitName.placeholder = '给当前搭配取名';
+    suitName.maxLength = 32;
+    const saveSuit = btn('存为套装',()=>{
+      const name = suitName.value.trim();
+      if (!name) return void (message.textContent='请填写套装名称');
+      if (suits.some(row=>row.name===name)) return void (message.textContent='已有同名套装，请换一个名称');
+      if (suits.length>=48) return void (message.textContent='公共套装已满，请先移除一套');
+      suits.unshift({name,clothes:clothes(look || art.resolveAppearance(emp))});
+      suitName.value='';
+      paint();
+      message.textContent='已添加，加入草稿并完成编辑后由同画布员工共享';
+    });
+    const brief = h('textarea'), profile = h('select');
+    brief.maxLength=600;
+    brief.placeholder='例如：深灰风衣搭配白衬衫和短靴，保留眼镜';
+    profile.add(new Option('离线示例 · 通勤 / 休闲 / 裙装','demo'));
+    profile.setAttribute('aria-label','服装设计模型');
+    let loaded = false;
+    async function loadProfiles() {
+      if (loaded) return;
+      loaded = true;
+      try {
+        const catalog = state.profileCache || await api('catalog');
+        for (const p of catalog.rows || []) {
+          if (p.ready && ['api','codex','claude'].includes(p.provider))
+            profile.add(new Option(p.name+' · '+(p.model||p.provider),p.id));
+        }
+        if ([...profile.options].some(o=>o.value===state.designProfile)) profile.value=state.designProfile;
+      } catch {
+        loaded=false;
+        if (page==='AI 设计') message.textContent='模型列表加载失败，可先用离线示例';
+      }
+    }
+    const generate = btn('生成并试穿',async()=>{
+      const description=brief.value.trim();
+      if (!description) { brief.focus(); message.textContent='请先描述想要的服装'; return; }
+      const data=look || art.resolveAppearance(emp), id=++requestId;
+      generate.disabled=brief.disabled=profile.disabled=true;
+      generate.textContent='设计中…';
+      try {
+        const result=await api('office_outfit',{canvas:canvasId,description,profile:profile.value,current:clothes(data)});
+        if (!modal.open || session!==epoch || saving || id!==requestId) return;
+        change({...data,...result.clothes});
+        message.textContent='已试穿，可撤销或到公共套装中保存';
+      } catch(err) {
+        if (id===requestId) message.textContent=err.message;
+      } finally {
+        generate.disabled=brief.disabled=profile.disabled=false;
+        generate.textContent='生成并试穿';
+      }
+    },'wc-apply');
+    function tile(card, ...actions) {
+      const box=h('div','','wc-tile');
+      box.append(card,...actions);
+      grid.append(box);
+    }
+    function item(data,part,key,name) {
+      const id=part+':'+key;
+      const card = btn('',()=>change({...data,[part]:key}));
+      const sample = {...data,[part]:key};
+      if (part==='top_style' || part==='bottom_style') sample.outer_style='none';
+      if (part==='top_style' || part==='outer_style') sample.neckwear='none';
+      const svg = figure(sample,0);
+      const crop = {top_style:'-19 -30 38 26',outer_style:'-20 -31 40 30',bottom_style:'-16 -15 32 22',
+        shoe_style:'-13 -10 26 17',neckwear:'-15 -28 30 21',eye_style:'-16 -51 32 23'};
+      if (part!=='build') svg.setAttribute('viewBox',crop[part] || '-23 -61 46 39');
+      card.setAttribute('aria-label',name);
+      card.append(svg,h('span',name));
+      card.setAttribute('aria-pressed',String(data[part]===key));
+      if (key==='none' || !clothing.includes(part)) return tile(card);
+      function toggle(set,on,off,icon) {
+        const active=set.has(id), label=(active?off:on)+name;
+        const action=btn(icon,()=>{ if(active) set.delete(id); else set.add(id); paint(); });
+        action.title=label;
+        action.setAttribute('aria-label',label);
+        return action;
+      }
+      tile(card,toggle(stars,'收藏','取消收藏',stars.has(id)?'★':'☆'),
+           toggle(hidden,'归档','恢复',hidden.has(id)?'恢复':'归档'));
+    }
     const history = [];
     function change(next) {
       history.push(look);
@@ -2088,22 +2187,46 @@ window.RehearsalOffice = (() => {
       undo.disabled = !history.length;
       preview();
       for (const tab of tabs.children) tab.setAttribute('aria-pressed',String(tab.dataset.slot===slot));
-      const [label,color,items] = slots[slot];
+      requestId++;
+      for (const tab of pages.children) tab.setAttribute('aria-pressed',String(tab.textContent===page));
+      tabs.hidden = dye.hidden = page!=='单品';
+      extra.hidden = !['公共套装','AI 设计'].includes(page);
+      grid.hidden = page==='AI 设计';
+      extra.replaceChildren();
       grid.replaceChildren();
-      for (const [key,name] of Object.entries(items)) {
-        const card = btn('',()=>change({...data,[slot]:key}));
-        const sample = {...data,[slot]:key};
-        if (slot==='top_style' || slot==='bottom_style') sample.outer_style='none';
-        if (slot==='top_style' || slot==='outer_style') sample.neckwear='none';
-        const svg = figure(sample,0);
-        const crop = {top_style:'-19 -30 38 26',outer_style:'-20 -31 40 30',bottom_style:'-16 -15 32 22',
-          shoe_style:'-13 -10 26 17',neckwear:'-15 -28 30 21',eye_style:'-16 -51 32 23'};
-        if (slot!=='build') svg.setAttribute('viewBox',crop[slot] || '-23 -61 46 39');
-        card.append(svg,h('span',name));
-        card.setAttribute('aria-pressed',String(data[slot]===key));
-        grid.append(card);
-      }
       dye.replaceChildren();
+      if (page==='AI 设计') {
+        extra.append(h('small','按现有版型设计配色与搭配。选择已配置的模型可按描述生成。'),profile,brief,generate);
+        loadProfiles();
+        return;
+      }
+      if (page==='公共套装') {
+        extra.append(suitName,saveSuit);
+        suits.forEach((row,i)=>{
+          const next={...data,...row.clothes};
+          const card=btn('',()=>change(next));
+          card.setAttribute('aria-label',row.name);
+          card.append(figure(next,0),h('span',row.name));
+          const remove=btn('移除',()=>{
+            if (remove.textContent!=='确认移除') { remove.textContent='确认移除'; return; }
+            suits.splice(i,1);
+            paint();
+          });
+          tile(card,remove);
+        });
+        if (!suits.length) grid.append(h('small','暂无套装。保存当前衣着后，同画布员工都可试穿，发型和身形保持不变。'));
+        return;
+      }
+      const [label,color] = slots[slot];
+      for (const part of page==='单品'?[slot]:clothing) {
+        for (const [key,name] of Object.entries(slots[part][2])) {
+          const id=part+':'+key;
+          if (hidden.has(id)!==(page==='归档') || (page==='收藏' && !stars.has(id))) continue;
+          item(data,part,key,name);
+        }
+      }
+      if (!grid.children.length) grid.append(h('small',page==='归档'?'暂无归档单品':page==='收藏'?'点单品下方的 ☆ 收藏常用款式':'此类单品已全部归档，可到归档页恢复'));
+      if (page!=='单品') return;
       if (color && data[slot]!=='none') {
         dye.append(h('small',color==='skin_tone'?'肤色':label+'配色'));
         for (const hex of options[color]) {
@@ -2151,16 +2274,17 @@ window.RehearsalOffice = (() => {
         change(art.resolveAppearance(emp,valid));
       } catch { message.textContent='无法读取预设'; }
     }));
-    right.append(tabs,grid,dye,tools);
+    right.append(pages,tabs,extra,grid,dye,tools);
     main.append(left,right);
     const session=epoch;
     footer.append(message,btn('取消',close),btn('加入草稿',async()=>{
       saving=true;
       main.inert=heading.inert=footer.inert=true;
       try {
-        if (session!==epoch || state.preview || !getEmp(emp.id)) throw Error('办公室已变化或正在预览装修，请重新打开衣柜');
+        if (session!==epoch || revision!==state.building.edit_revision || state.preview || !getEmp(emp.id)) throw Error('办公室已变化或正在预览装修，请重新打开衣柜');
         if (!state.editMode) setEditing(true);
-        await editBuilding('set_appearance',{employee_id:emp.id,appearance:look});
+        await editBuilding('set_appearance',{employee_id:emp.id,appearance:look,
+          wardrobe:{suits,prefs:{hidden:[...hidden],stars:[...stars]}}});
         modal.close();
         notify('装扮已加入草稿，点击「完成编辑」保存');
       } catch (err) { message.textContent=err.message; }

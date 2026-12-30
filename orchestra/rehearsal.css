@@ -1673,3 +1673,20 @@ dialog.rh-closet {
   .rh-closet .wc-grid svg {height:42px}
   .rh-closet .wc-tools button {font-size:12px;padding:5px}
 }
+
+.rh-closet [hidden] {display:none!important}
+.rh-closet .wc-items {min-width:0;gap:12px}
+.rh-closet .wc-pages {display:flex;flex-wrap:wrap;gap:4px;border-bottom:1px solid #32435a;padding-bottom:9px}
+.rh-closet .wc-pages button {background:transparent;padding:6px 9px}
+.rh-closet .wc-pages button[aria-pressed=true] {background:#214146;color:#98ebda}
+.rh-closet .wc-grid {max-height:clamp(230px,42vh,440px);overflow:auto;grid-template-columns:repeat(3,minmax(0,1fr))}
+.rh-closet .wc-grid>small {grid-column:1/-1;padding:20px 6px;line-height:1.8}
+.rh-closet .wc-tile {display:flex;flex-wrap:wrap;align-content:start;border-radius:10px;background:#192537;overflow:hidden}
+.rh-closet .wc-tile button:first-child {width:100%;overflow-wrap:anywhere}
+.rh-closet .wc-tile button:not(:first-child) {flex:1;padding:3px;font-size:12px;color:#a5c8d6;background:transparent}
+.rh-closet .wc-tile button:not(:first-child):hover {background:#31475b;color:white}
+.rh-closet .wc-extra {display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.rh-closet .wc-extra :is(input,textarea,select) {background:#111e30;border:1px solid #3d506b;border-radius:8px;color:#deebf8;font:inherit;padding:9px;min-width:0;box-sizing:border-box}
+.rh-closet .wc-extra input {flex:1}
+.rh-closet .wc-extra :is(textarea,select) {width:100%}
+.rh-closet .wc-extra textarea {min-height:115px;resize:vertical}

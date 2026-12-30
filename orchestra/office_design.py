@@ -56,21 +56,56 @@ def _suggest(profile, ref, graph, stop, folder, description, room, locked_ids):
         "items": items,
         "catalog": catalog,
     }
+    return _generate(profile, ref, graph, stop, folder, provider, PROMPT, data, "装修")
+
+
+def _generate(profile, ref, graph, stop, folder, provider, prompt, data, kind):
     model = profile.get("model", "")
     chat = {"provider": provider, "model": "" if model == "订阅模型" else model,
-            "agent": False, "history": [], "memory": PROMPT}
+            "agent": False, "history": [], "memory": prompt}
     ctx = {"bridge": False, "tools": {}, "profile": profile, "timeout": 120}
     with scheduler.acquire(scheduler.identity(ref, provider, profile), scheduler.limit(graph, ref), stop, 120):
         try:
             raw, _, _ = engine.turn(chat, json.dumps(data, ensure_ascii=False), folder / "empty", ctx)
         except Exception as exc:
-            raise ValueError("装修模型调用失败，请在模型配置中测试连接") from exc
-    require(isinstance(raw, str) and 0 < len(raw) <= 16000, "装修模型回复为空或过长")
+            raise ValueError(f"{kind}模型调用失败，请在模型配置中测试连接") from exc
+    require(isinstance(raw, str) and 0 < len(raw) <= 16000, f"{kind}模型回复为空或过长")
     cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip(), flags=re.I)
     try:
         return json.loads(cleaned)
     except (ValueError, RecursionError) as exc:
-        raise ValueError("未获得有效装修方案，请重新生成") from exc
+        raise ValueError(f"未获得有效{kind}方案，请重新生成") from exc
+
+
+def outfit(hub, req):
+    """仅返回试穿参数，不修改办公室或员工。"""
+    text, ref = req.get("description"), req.get("profile")
+    require(isinstance(text, str) and 0 < len(text.strip()) <= 600, "请填写不超过 600 字的服装需求")
+    require(isinstance(ref, str) and (ref == "demo" or ref.startswith("oit:")), "请选择服装设计模型")
+    with hub.lock:
+        folder = hub.desk(req.get("canvas", "default")).folder
+        if ref != "demo":
+            profile = dict(hub.main.catalog.resolve(ref))
+            graph = board.load(folder)
+    if ref == "demo":
+        result = dict(top_style="shirt", top_color="#edeff4", outer_style="trench",
+                      outer_color="#455469", bottom_style="straight", shoe_style="boots", neckwear="tie")
+        if "休闲" in text or "运动" in text:
+            result.update(top_style="hoodie", outer_style="none", shoe_style="sneakers", neckwear="none")
+        if "裙" in text:
+            result["bottom_style"] = "pleated"
+    else:
+        provider = CLI.get(profile.get("preset"), "api")
+        require(provider in ("api", "codex", "claude"), "请选择支持的设计模型")
+        prompt = ("你是都市服装搭配师。只返回单层 JSON 对象，例如 "
+                  '{"outer_style":"trench","outer_color":"#35465d"}。只使用 options 中的字段和枚举，'
+                  "颜色可用任意 #RRGGBB。单件需求只改指定部位，整套需求协调配色和配饰。")
+        data = dict(description=text.strip(), current=rehearsal.clean_outfit(req.get("current")),
+                    options=rehearsal.OUTFIT_OPTIONS)
+        result = _generate(profile, ref, graph, hub.stop, folder, provider, prompt, data, "服装")
+    clothes = rehearsal.clean_outfit(result)
+    require(clothes, "没有可试穿的服装参数，请重新生成")
+    return {"clothes": clothes}
 
 
 def _demo(description, room):

@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -98,15 +99,34 @@ def check_backend(tmp: Path):
         assert rehearsal._clean_appearance(dict(outfit, hair_color="url(x)", top_style="bad")) == outfit
         assert rehearsal._clean_appearance({"skin_tone": "#FFFFFF", "top_color": "#fff"}) is None
 
+        assert rehearsal.clean_outfit(dict(outfit, build="broad", hair_style="short")) == outfit
+        assert not rehearsal.clean_outfit({"accessory": "badge", "top_color": "url(x)"})
+        demo = hub.request(dict(op="office_outfit", profile="demo", description="休闲裙装"))
+        assert demo["clothes"]["bottom_style"] == "pleated"
+        expect_error(lambda: hub.request(dict(op="office_outfit", profile="demo", description=" ")), "服装需求")
+
+        with patch.object(hub.main.catalog, "resolve", return_value={"model": "mock"}), patch.object(
+                office_design.engine, "turn", return_value=('{"top_color":"#ABCDEF","build":"slim"}', None, None)) as turn:
+            plan = hub.request(dict(op="office_outfit", profile="oit:test", description="换上装颜色",
+                                    current=dict(build="regular", top_style="shirt")))
+            assert plan == {"clothes": {"top_color": "#abcdef"}}
+            assert json.loads(turn.call_args.args[1])["current"] == {"top_style": "shirt"}
+
         # 4. 分件外观白名单校验与持久化
         data = hub.request({
             "op": "office_edit", "action": "set_appearance",
             "employee_id": "one",
+            "wardrobe": dict(suits=[dict(name="通勤", clothes=dict(outfit, build="slim"))],
+                             prefs=dict(hidden=["outer_style:jacket", "fake"], stars=["shoe_style:boots"])),
             "appearance": {"hair_style": "ponytail", "hair_color": "#3a4f7a", "accessory": "star_clip", "invalid_key": "x"},
             "edit_revision": b["edit_revision"],
         })
         b = data["building"]
         assert b["appearances"]["one"] == {"hair_style": "ponytail", "hair_color": "#3a4f7a", "accessory": "star_clip"}
+
+        stored = rehearsal.load(hub.desk("default").folder)["wardrobe"]
+        assert stored["suits"] == [dict(name="通勤", clothes=outfit)]
+        assert stored["people"] == {"one": dict(hidden=["outer_style:jacket"], stars=["shoe_style:boots"])}
 
         # 5. 实时状态细分 + 未入驻员工异常穿透
         desk = hub.desk("default")
