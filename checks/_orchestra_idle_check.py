@@ -107,6 +107,16 @@ def idle(folder):
         idle_context.observe(measured, ctx, '答')
         assert idle_context.compress(measured, rooms['one'], graph)
         assert not idle_context.compress(measured, rooms['one'], graph)
+    # 早期未读通知钉住原文，但不阻塞后续已读正文压缩；重复扫描不重复投递或写入摘要。
+    for force in (False, True):
+        mixed = chat()
+        notice = dict(user='仅待接收通知', pending=True)
+        mixed['history'].insert(0, notice)
+        assert idle_context.compress(mixed, rooms['one'], graph, force=force)
+        assert idle_context.visible_history(mixed) == [notice] and notice['user'] not in mixed['summary']
+        assert not idle_context.compress(mixed, rooms['one'], graph, force=force)
+        notice.pop('pending')
+        assert not idle_context.visible_history(mixed)
     original = chat()
     key = original['id']
     desk.save(original)

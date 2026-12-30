@@ -250,6 +250,14 @@ try:
         assert ai_cli.command_path({"command": "agy"}) == fake_agy
         assert E.CliInstallManager._installed("agy") is True
         assert where_mock.call_count == 1  # TTL 缓存命中
+    ai_cli.clear_command_cache()
+    timeout = subprocess.TimeoutExpired('where.exe', 3)
+    found = subprocess.CompletedProcess([], 0, fake_agy, '')
+    with (patch.object(ai_cli.os, 'name', 'nt'), patch.object(ai_cli.shutil, 'which', return_value=None),
+          patch.object(ai_cli.subprocess, 'run', side_effect=[timeout, timeout, timeout, found]) as probe):
+        assert not ai_cli.command_path({'command': 'agy'})
+        assert ai_cli.command_path({'command': 'agy'}) == fake_agy
+        assert ai_cli.command_path({'command': 'agy'}) == fake_agy and probe.call_count == 4
 finally:
     ai_cli.clear_command_cache()
 

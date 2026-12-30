@@ -62,18 +62,20 @@ def acquire(key, limit=2, cancel=None, timeout=60, priority='normal', on_wait=No
                     raise RuntimeError('已取消')
                 now = time.monotonic()
                 is_paused = bool(paused and paused())
+                # 上一段等待是否计时取决于等待开始时的状态，不能把恢复前最后
+                # 一次睡眠算作排队，也不能抹掉进入暂停前已等的时间。
+                if ticket not in _PAUSED:
+                    remaining -= max(0.0, now - last)
+                last = now
                 if is_paused:
                     # 暂停期间冻结排队计时，并避免暂停任务取得或占用配置槽位。
                     _PAUSED.add(ticket)
-                    last = now
                     if not notified and on_wait:
                         on_wait('已暂停，排队计时冻结')
                         notified = True
                     _COND.wait(0.15)
                     continue
                 _PAUSED.discard(ticket)
-                remaining -= max(0.0, now - last)
-                last = now
                 if remaining <= 0:
                     raise RuntimeError('等待配置空闲超时')
                 active = _ACTIVE.get(key, [])

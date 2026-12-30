@@ -1,4 +1,5 @@
 """离线验证客户端授权、工具选择和任务中心。"""
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -62,6 +63,59 @@ def check_bound_cli(root):
             assert mocked.called and desk.states[tid]['status']=='已完成',desk.states[tid]
     finally:
         hub.close()
+
+
+def check_cli_compaction(root):
+    from ai_assist import ai_cli
+    from orchestra import idle_context
+    chat = dict(provider='agy', sid='s', store={'room': dict(resumes=1)}, last_context_tokens=24000)
+    assert not idle_context.renew_session(chat, {}, 48000)
+    chat['store']['room']['resumes'] = 4
+    assert idle_context.renew_session(chat, {}, 48000)
+    assert not chat['store'] and 'sid' not in chat and 'last_context_tokens' not in chat
+    for enabled in (True, False):
+        desk = Desk(root / ('compact' if enabled else 'full'))
+        graph = board.initial()
+        graph['rooms'][1].update(profile='oit:local', level=0, auto_compact=enabled)
+        graph['profile_limits'] = {'oit:local': dict(context_window_tokens=48000)}
+        graph = board.update(desk.folder, graph)
+        hub = Hub(desk)
+        sessions = []
+
+        def respond(cfg, system, messages, **kw):
+            store = cfg['_session_store']
+            resumed = bool(store.get('room'))
+            sessions.append(resumed)
+            # 首轮隐藏开销已超过阈值。不能每轮冷启动，也不能把固定开销用于校正倍率。
+            store['room'] = dict(id='session', sig=hashlib.sha256(f'mock\n{system}'.encode()).hexdigest()[:16])
+            cfg['_usage_sink'].append(dict(input_tokens=1000 if resumed else 20000, output_tokens=20,
+                                           cache_read_tokens=36000 if resumed else 0))
+            if len(sessions) == 1:
+                return '{"tool":"get_task_status","args":{}}'
+            if len(sessions) == 2:
+                return '{"tool":"read_whiteboard","args":{}}'
+            assert 'get_task_status' in messages[-1]['content'] and 'read_whiteboard' in messages[-1]['content']
+            return '{"result":"已核对任务状态和白板"}'
+
+        try:
+            profile = dict(preset='antigravity', command='agy.exe', model='mock', protocol='cli')
+            with (patch.object(hub.pool, 'submit', side_effect=lambda f,*a:f(*a)),
+                  patch.object(desk.catalog, 'resolve', return_value=profile),
+                  patch.object(engine, 'command_path', return_value='agy.exe'), patch.object(ai, 'check_profile'),
+                  patch.object(ai_cli, 'capabilities', return_value={}) as caps,
+                  patch.object(ai, 'chat_messages', respond)):
+                req = dict(op='queue',source='main',target='one',message='核对状态及白板',revision=graph['revision'])
+                tid = hub.request(req)['id']
+                tree = desk.tasks.load(tid)
+                assert tree['status'] == '已完成', tree.get('error')
+                assert sessions == [False, True, not enabled], sessions
+                assert all(t['token_scale'] == 1 for t in tree['diagnostics']['turns'])
+                assert sum(e['kind']=='auto_compacted' for e in desk.tasks.timeline(task_id=tid)) == int(enabled)
+                caps.return_value = {'probe_failed': True}
+                failed = desk.tasks.load(hub.request(req)['id'])
+                assert not failed.get('effect') and '参数检测失败' in failed['error'] and len(sessions)==3, failed['error']
+        finally:
+            hub.close()
 
 
 def check_tasks(root):
@@ -129,6 +183,7 @@ if __name__=='__main__':
     try:
         check_tools(root)
         check_bound_cli(root)
+        check_cli_compaction(root)
         check_tasks(root)
         print('Orchestra P21–25 OK')
     finally:

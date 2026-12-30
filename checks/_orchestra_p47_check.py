@@ -96,6 +96,8 @@ def check_integration(root):
         if len(turns_b) == 1:
             return json.dumps(tool('request_task', target='开发', message='写方案B'), ensure_ascii=False), 'mock', 'mock'
         if '断点恢复提示' in msg:
+            if sum('断点恢复提示' in text for text, _ in turns_b) == 1:
+                raise RuntimeError('context_length_exceeded: maximum context window reached')
             return json.dumps(dict(result='恢复后顺利整合完成'), ensure_ascii=False), 'mock', 'mock'
         # 无视纠偏持续调用 inspect_subtasks，直至 L4（L3 会隐藏工具，用 get_task_status 模拟等价调用）
         if 'inspect_subtasks' in ctx['tools']:
@@ -127,6 +129,8 @@ def check_integration(root):
             wait_task(hub, tid_b)
         tree_b2 = hub.main.tasks.load(tid_b)
         assert tree_b2['status'] == '已完成'
+        assert sum('断点恢复提示' in text for text, _ in turns_b) == 2
+        assert 'recovery_guidance' not in tree_b2['nodes'][0]
         assert '恢复后顺利整合完成' in tree_b2['nodes'][0]['output']
     finally:
         hub.close()

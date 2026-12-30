@@ -176,6 +176,14 @@ def check_versioned_ranges():
     text, _ = work_state.context_with_stats(tree, node, room, 272000)
     assert text.count(lines[0]) == 5 and text.count(lines[-1]) == 1
     assert node['steps'][-2] in text and node['steps'][-1] in text
+    # 第一条被末条完全覆盖。预估去重后仍超 6000，不能再按原始长度扣一次而漏掉中间文件。
+    node.update(steps=[], evidence=[])
+    record(dict(path='a.py', head=80), [[1, 80]])
+    record(dict(path='b.py', head=80), [[1, 80]])
+    record(dict(path='a.py', head=81), [[1, 81]])
+    tight = context_assembler.assemble(tree, node, room, window=30000)
+    assert tight['report']['layers_tokens']['L3'] < 4200 and node['steps'][-1] in tight['step_text']
+    assert tight['step_text'].count(lines[40]) == 1
     print('P48 同版多段只保留未覆盖行，异版、异路径、异编码、新鲜读取、截断及禁用压缩隔离 OK')
 
 

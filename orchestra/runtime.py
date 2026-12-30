@@ -12,7 +12,7 @@ from . import approvals, artifacts, areas, board, bridge, memories, org_adjust, 
 from .board import require
 from . import communications, files_flow, decisions, idle_context, work_progress, delegation, experience, acceptance, work_state, loop_guard, telemetry, devkit
 from . import tool_registry, tool_dispatch, tool_queue, tool_recovery, capabilities, team_flow, subtask_results, context_assembler
-from .engine import turn
+from .engine import ClientProbeFailed, turn
 from .stream import preview
 from .recovery import TRANSIENT, REBUILD, classify_error as _classify_error
 
@@ -343,15 +343,19 @@ class Job:
         rates = self.graph.get('profile_limits', {}).get(ref, {})
         stats = metering.measure(ctx, message, raw, rates, failed)
         duration = int((time.monotonic() - started) * 1000)
-        # 若供应商返回真实 input_tokens，计入系统提示与原生工具声明开销后再平滑校正估算倍率。
-        if not failed and not stats[4] and stats[0] > 0 and ctx.get('meter_prompt'):
+        # 仅单次无状态请求与本地组装文本可比。CLI 含隐藏前缀和远端历史，
+        # 多次请求的合并账单也不能拿来校正一份提示的倍率。
+        if (provider == 'api' and not failed and not stats[4] and stats[0] > 0
+                and ctx.get('meter_prompt') and len(ctx.get('usage_events') or ()) <= 1):
             est_in = metering.estimate(ctx['meter_prompt']) + int(ctx.get('_overhead_tokens') or 0)
             if est_in >= 200:
                 old_scale = ctx.get('token_scale', 1.0)
                 ctx['token_scale'] = metering.update_scale(old_scale, est_in, stats[0])
         with self.tree_lock:
-            if reply and ctx.get('_instruction_tail'):
-                communications.confirm_instructions(n)
+            if reply:
+                n.pop('recovery_guidance', None)
+                if ctx.get('_instruction_tail'):
+                    communications.confirm_instructions(n)
             metering.add(self.t, *stats)
             diag=telemetry.finish(self.t,ctx,started,message,raw,failed=failed)
             guard = n.get('loop_guard')
@@ -403,7 +407,7 @@ class Job:
     def save(self, *, timeline=None, **kwargs):
         with self.tree_lock:
             if self.started is not None:
-                self.t['seconds'] = max(0, self.deadline - (self.pause_started or time.monotonic()))
+                self.t['seconds'] = max(0, self._remaining_seconds())
             if kwargs.get('end') and self.t.get('finished'):
                 kwargs['learning_graph'] = self.graph
             self.db.save(self.t, timeline=timeline, **kwargs)
@@ -773,6 +777,7 @@ class Job:
                     item['status'] = '部分完成'
                     # 旧客户端会话只收到过候选答案，下一轮须从更正后的记录重建。
                     chat.pop('sid', None)
+                    chat.pop('last_context_tokens', None)
                     chat.pop('store', None)
                     self.desk.save(chat)
                     break
@@ -1537,14 +1542,15 @@ class Job:
             self.check()
             if attempt and tree.get('effect'):
                 raise ModelFailed('有未核实的操作，不能自动重试', kind='blocked')
-            n['queued_at'] = time.time()
+            queued = self._remaining_seconds()
             try:
                 with scheduler.acquire(key, scheduler.limit(self.graph, ref), self.cancel,
-                                       self.deadline - time.monotonic(), tree.get('priority', 'normal'),
+                                       queued, tree.get('priority', 'normal'),
                                        lambda text: self.log(text, node=n, op='调度等待'),
                                        int(room.get('cooldown_minutes', 5)) * 60,
                                        paused=self._queue_paused):
-                    self._finish_queue(n)
+                    self._finish_queue(n, queued)
+                    queued = None
                     self.check()
                     with self.tree_lock:
                         if ctx.get('_review_only'):
@@ -1563,13 +1569,19 @@ class Job:
                         ctx.pop(field, None)
                     t0 = time.monotonic()
                     telemetry.start(ctx)
-                    ctx['timeout'] = max(1, min(room.get('timeout', 180), self.deadline - t0))
+                    ctx['timeout'] = min(room.get('timeout', 180), self.deadline - t0)
                     try:
+                        require(ctx['timeout'] > 0, '任务超时')
                         raw, sid, status = turn(local, turn_message, self.desk.folder / 'empty', ctx)
                         if not isinstance(raw, str) or not raw.strip():
                             raise ValueError('客户端返回空结果')
                     except Exception as exc:
+                        if isinstance(exc, ClientProbeFailed):
+                            with self.tree_lock:
+                                self._clear_effect(n)
                         self._charge(n, local['provider'], turn_message, '', ctx, t0, failed=True)
+                        if isinstance(exc, ClientProbeFailed):
+                            raise ModelFailed(str(exc), kind='config') from exc
                         kind, reason = _classify_error(exc, local['provider'])
                         raise ModelFailed(reason, kind=kind) from exc
                     self._charge(n, local['provider'], turn_message, raw, ctx, t0,
@@ -1611,6 +1623,7 @@ class Job:
                         n['steps'], _ = _compact_steps(n['steps'], threshold=0, keep=keep_n)
                     idle_context.compress(chat, room, self.graph, force=True, catalog=self.desk.catalog)
                     chat.pop('sid', None)
+                    chat.pop('last_context_tokens', None)
                     ctx.get('store',{}).clear()
                     local.pop('sid', None)
                     local['history'] = idle_context.visible_history(chat)
@@ -1648,35 +1661,50 @@ class Job:
                                                f'{safe_msg}，第 {attempt+1}/{retries} 次重试', n['id'])])
                 wait_sec = .35 * (2 ** attempt)
                 self.cancel.wait(min(wait_sec, 6.0))
+            finally:
+                if queued is not None:
+                    self._finish_queue(n, queued)
+
+    def _remaining_seconds(self):
+        """排队超时和等待统计共用任务剩余秒数，并行分支只补偿一次暂停。"""
+        with self.tree_lock:
+            return self.deadline - (self.pause_started if self.pause_started is not None else time.monotonic())
 
     def _acquire_session(self, desk, key, target_name, node):
-        """目标会话忙时进入可取消等待队列，防止多任务撞上同一执行员工直接失败。"""
-        wait_limit = min(60.0, max(0.5, self.deadline - time.monotonic()))
-        end = time.monotonic() + wait_limit
+        """目标会话忙时等候；暂停不占用会话，也不消耗等待上限。"""
+        start = self._remaining_seconds()
+        floor = max(0, start - 60)
         waited = False
-        with desk.busy_cond:
-            while key in desk.busy:
+        try:
+            while True:
                 require(not self.cancel.is_set(), '已取消')
-                remain = end - time.monotonic()
+                if self._queue_paused():
+                    self.cancel.wait(.15)
+                    continue
+                remain = self._remaining_seconds() - floor
                 require(remain > 0, '等待目标员工超时（可能存在循环等待）')
-                if not waited:
-                    waited = True
-                    node['queued_at'] = time.time()
-                    self.log('等待 ' + target_name + ' 空闲', node=node)
-                desk.busy_cond.wait(timeout=min(0.25, remain))
-            desk.busy.add(key)
-        self._finish_queue(node)
+                # 不在持有会话锁时取任务锁；其他分支可能正持任务锁保存会话。
+                with desk.busy_cond:
+                    if key not in desk.busy:
+                        desk.busy.add(key)
+                        return
+                    if waited:
+                        desk.busy_cond.wait(timeout=min(0.25, remain))
+                        continue
+                waited = True
+                self.log('等待 ' + target_name + ' 空闲', node=node)
+        finally:
+            if waited:
+                self._finish_queue(node, start)
 
-    def _finish_queue(self, node):
+    def _finish_queue(self, node, remaining_at_start):
         with self.tree_lock:
-            since = node.pop('queued_at', None)
-            if since is not None:
-                elapsed = time.time() - since
-                diag=self.t.setdefault('diagnostics',{})
-                diag['queue_ms']=diag.get('queue_ms',0)+max(0,round(elapsed*1000))
-                if elapsed >= .001:
-                    waits = node.setdefault('wait_seconds', {})
-                    waits['queue'] = waits.get('queue', 0) + elapsed
+            elapsed = max(0, remaining_at_start - self._remaining_seconds())
+            diag = self.t.setdefault('diagnostics', {})
+            diag['queue_ms'] = diag.get('queue_ms', 0) + round(elapsed * 1000)
+            if elapsed >= .001:
+                waits = node.setdefault('wait_seconds', {})
+                waits['queue'] = waits.get('queue', 0) + elapsed
 
     def process(self, n):
         self.local.node_id = n['id']
@@ -1770,6 +1798,7 @@ class Job:
             require(not (pending and images), '仅接收模式不保留图片，请改为普通发送')
             if n.pop('rebuild', False) or (self.t['reset'] and not n['calls']) or chat.get('memory') != route['memory'] or route['context'] == 'none':
                 chat.pop('sid', None)
+                chat.pop('last_context_tokens', None)
                 chat.pop('store', None)
             chat.update(route)
             response, status = {'silent': True}, '仅接收'
@@ -2417,6 +2446,9 @@ class Job:
                             self.state['preview'] = preview(''.join(chunks))
                 ctx['delta'] = delta
                 if room.get('auto_compact', True):
+                    if not replay and idle_context.renew_session(chat, room, ctx['context_window_tokens']):
+                        local.pop('sid', None)
+                        self.save(timeline=[self.event(target, 'auto_compacted', '续接上下文达到阈值，从本地记录重建会话', n['id'])])
                     with self.tree_lock:
                         n['steps'], compacted = work_state.fold(n,ctx['context_window_tokens'],_compact_steps,room=room)
                     if compacted:
@@ -2435,9 +2467,10 @@ class Job:
                     win = ctx['context_window_tokens']
                     if compact_max_chars is not None and compact_ratio >= 0.99:
                         compact_ratio = max(0.25, min(0.95, compact_max_chars / max(1, win * 2)))
-                    recovery_note = n.pop('recovery_guidance', '') if compact_max_chars is None else ''
+                    # 重建、切换备用配置仍需同一断点指引；收到有效回执后才随计量清除。
+                    recovery_note = n.get('recovery_guidance', '')
                     scale = (float(chat.get('token_scale') or 1.0)
-                             if chat.get('token_scale_v') == TOKEN_SCALE_VERSION
+                             if chat['provider'] == 'api' and chat.get('token_scale_v') == TOKEN_SCALE_VERSION
                              and chat.get('token_scale_profile') == n['profile'] else 1.0)
                     ctx['token_scale'] = scale
                     with self.tree_lock:
@@ -2541,6 +2574,7 @@ class Job:
                     n['loop_hint'] = dict(action='guide', hint=verdict['hint'], level=verdict['level'])
                     if verdict['action'] == 'rebuild':
                         chat.pop('sid', None)
+                        chat.pop('last_context_tokens', None)
                         local.pop('sid', None)
                         ctx.get('store', {}).clear()
                     self.save(timeline=[self.event(target, 'auto_recovered', '已自动恢复，正在继续当前阶段', n['id'])])

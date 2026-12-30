@@ -645,10 +645,11 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
     chars = sum(len(row[3]) + 1 for row in unique_items)
     fixed = fixed_tokens + index_cost
     unique_items.sort(key=lambda x: (-x[1], -x[2], x[0]))
+    projected = {}
     if reads and (used + fixed >= threshold or used > tokens or chars > left):
         # 预估同版行去重的收益；正式输出时只信任最终保留下来的完整回执。
         coverage = {}
-        for _, _, _, raw, _, parts, meta in unique_items:
+        for idx_rev, _, _, raw, _, parts, meta in unique_items:
             if not meta:
                 continue
             args = parts[1]
@@ -658,6 +659,7 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
             if previous and not args.get('fresh'):
                 brief = _read_delta(parts, meta, previous)
                 if brief is not None and len(brief) < len(raw):
+                    projected[idx_rev] = brief
                     used -= metering.calibrated_estimate(raw, scale) - metering.calibrated_estimate(brief, scale)
                     chars -= len(raw) - len(brief)
             previous.extend(meta['actual_ranges'])
@@ -672,8 +674,11 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
         brief = _condense_read(raw, parts, origins)
         if len(brief) >= len(raw):
             continue
-        used -= metering.calibrated_estimate(raw, scale) - metering.calibrated_estimate(brief, scale)
-        chars -= len(raw) - len(brief)
+        # 预估时已扣过重叠行，改成节选时只结算相对于预估的差值。若覆盖它的
+        # 更新回执随后也被节选，不能再假定原先的整段重叠仍可去重。
+        prior = projected.get(idx_rev, raw)
+        used -= metering.calibrated_estimate(prior, scale) - metering.calibrated_estimate(brief, scale)
+        chars -= len(prior) - len(brief)
         trimmed_chars += len(raw) - len(brief)
         condensed_reads += 1
         unique_items[i] = (idx_rev, tier, score, brief, cnt, parts, None)

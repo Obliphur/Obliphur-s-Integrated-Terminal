@@ -201,20 +201,21 @@ def _where_windows(command: str, search_path: str) -> str:
     else:
         args = ["where.exe", command]
         env = {**os.environ, "PATH": search_path} if search_path else None
-    try:
-        proc = subprocess.run(
-            args,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=3,
-            stdin=subprocess.DEVNULL,
-            env=env,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
+    # 商店版 Python 可能只能靠 where.exe 定位。一次超时不能等同于卸载，
+    # 只重试本地路径查询，不重放模型请求；明确未找到时仍直接返回。
+    for attempt in range(2):
+        try:
+            proc = subprocess.run(
+                args, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=3, stdin=subprocess.DEVNULL, env=env,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            break
+        except subprocess.TimeoutExpired:
+            if attempt:
+                raise
+        except OSError:
+            return ""
     if proc.returncode != 0:
         return ""
     return _pick_windows_candidate((proc.stdout or "").splitlines())
@@ -341,9 +342,12 @@ def command_path(profile: dict) -> str:
         cached = _CMD_CACHE.get(cache_key)
         if cached is not None and (now - cached[0]) < _CMD_CACHE_TTL:
             return cached[1]
-    found = _where_windows(command, search_path)
+    try:
+        found = _where_windows(command, search_path)
+    except subprocess.TimeoutExpired:
+        return ""  # 暂时不可用，不缓存成未安装。
     with _CMD_CACHE_LOCK:
-        _CMD_CACHE[cache_key] = (now, found)
+        _CMD_CACHE[cache_key] = (time.monotonic(), found)
     return found
 
 
@@ -833,7 +837,8 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
             "text": True,
             "encoding": "utf-8",
             "errors": "replace",
-            "timeout": max(10.0, float(timeout)),
+            # Orchestra 已预检并扣除耗时；临近任务截止时不能再把剩余时间抬到 10 秒。
+            "timeout": float(timeout) if is_antigravity and timing is not None else max(10.0, float(timeout)),
             "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0),
         }
         if stdin_text is not None:

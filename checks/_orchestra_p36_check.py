@@ -71,6 +71,12 @@ def evidence():
     assert not verify('写入 other.py', '完成', [write])['ok']
     assert not verify('写入文件', '完成', [step('write_file', '已写入', content='')])['ok']
     assert verify('创建空文件', '完成', [step('write_file', '已写入', content='')])['ok']
+    msg = '请逐一读取 D1 目录中的 A1.txt、A2.txt、A3.txt、A4.txt 四段代码，读完交付'
+    reads = [step('read_file', '资料', path=f'A{i}.txt') for i in range(1, 5)]
+    missing = verify(msg, '结论', reads[:3])
+    assert not missing['ok'] and 'A4.txt' in missing['repair_prompt'], missing
+    assert verify(msg, '结论', reads)['ok']
+    assert list(acceptance._read_targets('读取 `甲.py`、`乙.py` 和 c.py，另写到 d.py')) == ['甲.py', '乙.py', 'c.py']
     batch = step('batch_readonly', json.dumps([dict(tool='read_file', output='资料'),dict(tool='run_test',output='退出码 0')]))
     assert verify('读取文件', '资料', [batch])['ok'] and not verify('运行自检', '完成', [batch])['ok']
     for reason in ('权限不足', '模型中断', '预算不足'):

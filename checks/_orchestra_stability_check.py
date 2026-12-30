@@ -225,6 +225,41 @@ def check_runtime_mechanisms(root):
         before_dl = job_p.deadline
         job_p.check()
         assert job_p.deadline >= before_dl + 0.3
+        # 模拟等待会话 0.1 秒后暂停 70 秒，恢复时已经空闲。不能占槽、超时或把暂停计入排队。
+        key = 'pause-queue-test'
+        node = job_p.t['nodes'][0]
+        job_p.t['diagnostics'] = {}
+        node['wait_seconds'] = {}
+        job_p.deadline = 110
+        desk = hub.main
+        desk.busy.add(key)
+        def pause(*args, **kwargs):
+            clock.return_value = 100.1
+            desk.paused = True
+            desk.busy.remove(key)
+        def resume(_):
+            assert key not in desk.busy
+            clock.return_value = 170.1
+            desk.paused = False
+        with (patch.object(runtime, 'time') as timer, patch.object(job_p, 'log', side_effect=pause),
+              patch.object(job_p.cancel, 'wait', side_effect=resume)):
+            clock = timer.monotonic
+            clock.return_value = 100
+            job_p._acquire_session(desk, key, '测试', node)
+            assert key in desk.busy and job_p.deadline == 180
+            desk.busy.remove(key)
+            assert job_p.t['diagnostics']['queue_ms'] == 100 and round(node['wait_seconds']['queue'], 3) == .1
+            # 无论墙钟如何调整，取消时也结算暂停前的等待。
+            with patch.object(job_p.cancel, 'wait', side_effect=lambda _:job_p.cancel.set()):
+                clock.return_value = 100
+                desk.busy.add(key)
+                try:
+                    job_p._acquire_session(desk, key, '测试', node)
+                    raise AssertionError('应取消等待')
+                except ValueError as exc:
+                    assert '取消' in str(exc) and job_p.t['diagnostics']['queue_ms'] == 200
+                finally:
+                    desk.paused = False
         print("Stability: cooldown retry persist, restart, auto-resume, refill & pause-safe deadline OK")
 
         # 6. AI 自主建房：无需审批，继承主管策略、零文件权限落盘，热重绑定后立即委派。

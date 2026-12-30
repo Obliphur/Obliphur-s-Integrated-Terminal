@@ -102,7 +102,13 @@ def observe(chat, ctx, raw):
     if not last and not ctx.get('meter_prompt'):
         return
     stats = metering.measure(dict(usage=last, meter_prompt=ctx.get('meter_prompt', '')), '', raw, {})
-    chat['last_context_tokens'] = stats[0] + stats[1]
+    # Antigravity 的增量输入不含本轮独立缓存读取。只用于窗口估算，不加到账单，
+    # 普通 API 的缓存已包含在输入里；也不能把 CLI 的会话累计量当成窗口大小。
+    cached = 0
+    if chat.get('provider') == 'agy' and isinstance(last, dict):
+        from ai_assist.usage_log import parse_usage
+        cached = parse_usage(last).get('cache_read_tokens', 0)
+    chat['last_context_tokens'] = stats[0] + stats[1] + cached
 
 
 from ai_assist import ai_http
@@ -136,6 +142,25 @@ def compact_threshold(window, room):
     return max(1, int(window) * room.get('compact_percent', 20) // 100)
 
 
+def renew_session(chat, room, window):
+    """本地节选无法缩短已发到远端的历史。仅在下一次请求前轮换续接会话。"""
+    if chat.get('provider') != 'agy' or not room.get('auto_compact', True):
+        return False
+    store = chat.get('store') or {}
+    resumes = (store.get('room') or {}).get('resumes', 0)
+    used = chat.get('last_context_tokens', 0)
+    if not resumes or used < compact_threshold(window, room):
+        return False
+    # 低阈值可能小于客户端自身固定前缀。给短工具链连续处理资料的机会，
+    # 避免每隔一轮就冷启动并重读刚折叠的文件；接近窗口预留区则不等。
+    if resumes < 4 and used < window - min(16384, window // 4):
+        return False
+    store.pop('room')
+    chat.pop('sid', None)
+    chat.pop('last_context_tokens', None)
+    return True
+
+
 def compress(chat, room, graph, *, force=False, catalog=None):
     if ((not force and not room.get('auto_compact', True)) or room.get('portal') or room['id'] == 'main'
             or chat.get('context') == 'none' or chat.get('target') != room['id']):
@@ -150,9 +175,10 @@ def compress(chat, room, graph, *, force=False, catalog=None):
     threshold = compact_threshold(window, room)
     fixed = metering.estimate(chat.get('memory', ''))
     prev = chat.get('summary', '')
-    costs = [_tokens(row) for row in visible]
-    pending = sum(_tokens(row) for row in history[:cut] if row.get('pending'))
-    fixed += pending
+    # 未接收通知始终由 visible_history 从切分点两侧原样提取。只计一次固定开销，
+    # 不参与摘要或尾部保留预算，也不能让一条早期通知阻塞后面全部已读对话。
+    fixed += sum(_tokens(row) for row in history if row.get('pending'))
+    costs = [0 if row.get('pending') else _tokens(row) for row in visible]
     overhead = metering.estimate(_SUMMARY_HEADER)
     before = metering.estimate(prev) + sum(costs) + (overhead if prev else 0)
     observed = chat.get('last_context_tokens', 0)
@@ -170,14 +196,14 @@ def compress(chat, room, graph, *, force=False, catalog=None):
             break
         remaining -= cost
         keep += 1
-    fold = min(len(visible) - keep, next((i for i, row in enumerate(visible) if row.get('pending')), len(visible)))
+    fold = len(visible) - keep
     if not fold:
         return False
     tail = sum(costs[fold:])
     cap = min(8000, budget - tail)
     if cap < 10:
         return False
-    summary = _summary([r for r in visible[:fold] if not r.get('local_management')], prev, cap)
+    summary = _summary([r for r in visible[:fold] if not r.get('local_management') and not r.get('pending')], prev, cap)
     after = metering.estimate(summary) + tail + overhead
     if not summary or after >= before or (not force and fixed + after >= threshold):
         return False

@@ -68,11 +68,11 @@ def check_cli_usage(root):
     """回放三条真实计数，不调用 CLI，不读取实际会话。"""
     import ai_assist as ai
     from ai_assist import usage_log
-    from orchestra import engine, metering, telemetry
+    from orchestra import engine, idle_context, metering, telemetry
     path = str(root / 'usage.jsonl')
     samples = [(17439, 3455, 0, 2879), (23923, 3641, 17440, 3024), (27908, 4513, 41365, 3630)]
     ctx = dict(profile=dict(kind='cli', protocol='cli', provider='antigravity', model='mock', effort='high', _metrics={}),
-               authorized_cli='agy.exe', store={})
+               authorized_cli='agy.exe', store={}, timeout=3.0)
     chat = dict(provider='agy', agent=False, memory='', history=[])
     tree = {}
     with patch.object(ai, 'check_profile'), patch.object(ai_cli, 'command_path', return_value='agy.exe'), \
@@ -84,6 +84,10 @@ def check_cli_usage(root):
             cli.return_value = subprocess.CompletedProcess([], 0, json.dumps(event), '')
             start = telemetry.start(ctx)
             answer, _, _ = engine.turn(chat, '私有提问', root, ctx)
+            assert 0 < cli.call_args.kwargs['timeout'] <= 3.0
+            idle_context.observe(chat, ctx, answer)
+            assert chat['last_context_tokens'] == sum(expected[:3])
+            assert ctx['store']['room']['resumes'] == len(tree.get('diagnostics', {}).get('turns', []))
             telemetry.finish(tree, ctx, start, '私有提问', answer)
             timing = tree['diagnostics']['turns'][-1]['cli']
             assert timing['requested'] == 'high' and timing['actual'] == '默认'

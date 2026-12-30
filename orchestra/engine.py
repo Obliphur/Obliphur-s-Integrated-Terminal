@@ -17,6 +17,10 @@ PROVIDERS = ("codex", "claude", "demo")
 _SYSTEM = '使用中文，按本轮通信协议输出。'
 
 
+class ClientProbeFailed(Exception):
+    """仅由本地参数预检抛出，尚未把任务交给客户端。"""
+
+
 def _session(chat, ctx):
     """API 永远本地重建。Antigravity 的续接条件与 ai_cli.chat_messages 一致。"""
     if chat['provider'] in ('codex', 'claude'):
@@ -330,18 +334,23 @@ def turn(chat, message, folder, ctx=None):
         if provider == "agy":
             cfg['_cli_timing'] = ctx['_cli_timing'] = {}
             cfg['command'] = ctx['authorized_cli']
-            if sys.platform == 'win32' and len(subprocess.list2cmdline([prompt]).encode('utf-16-le')) > 56000:
-                from ai_assist import ai_cli
-                start = time.monotonic()
-                cfg['_agy_caps'] = ai_cli.capabilities(cfg)
-                cfg['_cli_timing']['probe'] = time.monotonic() - start
-                if cfg['_agy_caps'].get('probe_failed'):
-                    raise ai.AIError('network', 'Antigravity 参数检测暂时失败，请重试。')
-            if sys.platform == 'win32' and not cfg.get('_agy_caps', {}).get('stream_input'):
+            # 长短请求都在发送前完成同一预检，将结果沿用到 CLI 层。检测失败
+            # 不是模型已执行，也不是网络故障；不能据此要求用户核实外部操作。
+            from ai_assist import ai_cli
+            start = time.monotonic()
+            cfg['_agy_caps'] = ai_cli.capabilities(cfg)
+            probe = cfg['_cli_timing']['probe'] = time.monotonic() - start
+            if cfg['_agy_caps'].get('probe_failed'):
+                raise ClientProbeFailed('Antigravity 参数检测失败，任务未发送，请重试')
+            timeout -= probe
+            if timeout <= 0:
+                raise ClientProbeFailed('Antigravity 参数检测超时，任务未发送，请重试')
+            if sys.platform == 'win32' and not cfg['_agy_caps'].get('stream_input'):
                 prompt = _agy_prompt(cfg['command'], prompt, ctx.get('step_text'), background)
                 ctx['_prompt_stats']['trimmed_chars'] += max(0, len(ctx['meter_prompt']) - len(prompt))
                 ctx['meter_prompt'] = prompt
             cfg.update(_session_store=ctx.setdefault("store", {}), _session_key="room")
+            resumes = (ctx['store'].get('room') or {}).get('resumes', 0) if sid else 0
         elif ctx.get("tools") and ctx.get('tool_protocol')!='json' and not ctx.get('json_fallback'):
             decls = declarations(ctx['tools'], cfg['protocol'])
             overhead += metering.estimate(json.dumps(decls, ensure_ascii=False, separators=(',', ':')))
@@ -379,7 +388,10 @@ def turn(chat, message, folder, ctx=None):
             ctx['usage'] = ctx['usage_events'][-1]
         if provider == 'agy':
             # ai_cli 已将通用日志和本轮回执统一为会话增量，不能在此再次差分。
-            return answer, ctx['store'].get('room', {}).get('id', ''), 'Antigravity'
+            session = ctx['store'].get('room', {})
+            current_id = session.get('id', '')
+            session['resumes'] = resumes + 1 if sid and sid == current_id else 0
+            return answer, current_id, 'Antigravity'
         return answer, "", "API"
     if native_dir:
         cwd = native_dir

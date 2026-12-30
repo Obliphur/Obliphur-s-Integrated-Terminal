@@ -334,7 +334,20 @@ def _check_versions(tree, graph, active_writes):
 
 
 WRITE_PATH = re.compile(r'''(?:写入|保存(?:为|到)?|新建|创建|生成|修改|修复|修正|\bfix\b)(?:文件)?[ \t]*[「“`"']?([\w./\\-]+\.[a-zA-Z0-9_]+)''', re.I)
-READ_PATH = re.compile(r'''(?:读取|查看|打开|阅读|核对|检查)(?:工作区(?:内的?)?)?(?:文件)?[ \t]*[「“`"']?([\w./\\-]+\.[a-zA-Z0-9_]+)''', re.I)
+_READ_NAME = r"""[「“`"']?([\w./\\-]+\.[a-zA-Z0-9_]+)[」”`"']?"""
+READ_PATH = re.compile(r'(?:读取|查看|打开|阅读|核对|检查)[ \t]*(?:D\d+[ \t]*目录(?:中|内)?的?|工作区(?:内的?)?)?'
+                       r'(?:文件)?[ \t]*' + _READ_NAME, re.I)
+_NEXT_READ = re.compile(r'[ \t]*(?:、|以及|和|与|及)[ \t]*' + _READ_NAME)
+
+
+def _read_targets(text):
+    """只延伸紧邻读操作的文件枚举，不把下一分句的输出文件也列入必读项。"""
+    for item in READ_PATH.finditer(text):
+        yield item[1]
+        while (item := _NEXT_READ.match(text, item.end())):
+            yield item[1]
+
+
 _LINE_RANGE = re.compile(r'(?:第\s*(\d+)\s*[-~～至到]\s*(\d+)\s*行|\blines?\s+(\d+)\s*[-–to]+\s*(\d+)\b)', re.I)
 _TEST_FILE_REQ = re.compile(r'''(?:运行|执行|跑(?:一下|通)?|通过|必须通过|测试|\brun\b)[ \t]*[「“`"']?((?:[\w./\\-]+/)?(?:test_[\w-]+|[\w-]+_test|[\w-]+_check)\.py(?:::[A-Za-z0-9_\[\]-]+)?|[\w]+(?:\.[\w]+)*\.test_[\w-]+)''', re.I)
 _JSON_FILE_REQ = re.compile(r'(?:合法|有效|标准|纯)\s*JSON|JSON\s*格式', re.I)
@@ -447,7 +460,7 @@ def _ranges_cover(spans, req_start, req_end):
 
 
 def _check_reads(tree, graph, text, calls, succeeded=()):
-    targets = list(dict.fromkeys(READ_PATH.findall(text)))
+    targets = list(dict.fromkeys(_read_targets(text)))
     if not targets:
         if re.search(r'(?:读取|查看|打开)(?:工作区(?:内的?)?)?文件|read_file', text):
             has_batch_read = 'read_file' in succeeded or 'read_handoff' in succeeded
