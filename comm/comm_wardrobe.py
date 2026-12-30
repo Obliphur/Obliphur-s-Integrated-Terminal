@@ -4,6 +4,8 @@ import copy
 import re
 import zlib
 
+from clothing_design import clean_visual_spec
+
 PARTS = (("head", "头部"), ("face", "面部"), ("body", "身体"), ("arms", "手臂"),
          ("hands", "手部"), ("lower_body", "下半身"), ("feet", "脚部"), ("external", "外部装饰"))
 PART_LABELS = dict(PARTS)
@@ -571,6 +573,8 @@ def _clean_item(raw: dict) -> dict | None:
     if pair and not _ID.fullmatch(pair):
         return None
     item = {"id": item_id, "name": name, "part": part, "coverage": coverage, "pair": pair}
+    if visual := clean_visual_spec(raw.get("visual_spec")):
+        item["visual_spec"] = visual
     if isinstance(raw.get("wear_spec"), dict):
         item["wear_spec"] = copy.deepcopy(raw["wear_spec"])
     if raw.get("closure") in ("open", "closed"):

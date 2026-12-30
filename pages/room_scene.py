@@ -2161,8 +2161,7 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
       }
 
       // 姓名签统一绘制在顶层，并避开所有棋子本体与其他标签
-      const tagTxt = (a.name || (a.is_me ? "我" : "?")) +
-        (a.pixelDir&&a.pixelPose.appearance?.missing&&!a.pixelPose.appearance.match?" · 部分衣装暂缺":"");
+      const tagTxt = a.name || (a.is_me ? "我" : "?");
       const tw = Math.max(30, Math.round(textPixelWidth(tagTxt, 10) + 14));
       const th = 16;
       const cands = [
@@ -2385,21 +2384,14 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
       const mode = opts.mode === "plan" ? "plan" : "iso";
       const light = opts.light || "day";
       const q=mode==="iso"?(opts.quarter&3):0;
-      state=RoomView.scene(state,q);
-      // 在计算尺寸、遮挡和动画之前切回原有棋子。只改本次投影，换装或图集就绪后可直接恢复。
+      // 图片只是精细化资源。骨架和衣层完整时直接渲染；仅无法定位的人物退回棋子。
       if(mode==='iso'&&state.occupants)state={...state,occupants:state.occupants.map(a=>{
-        if(!a.pixelDir)return a;
-        const look=a.pixelPose.appearance,pick=look?.match;
-        // 实际穿着和素材编辑键保持不变；借用的图只参与当前姿势的渲染。
-        if(pick){
-          const appearance={...look,artKey:pick.layers?'':pick.key,layers:pick.layers||look.layers,missing:!pick.layers};
-          a={...a,pixelPose:{...a.pixelPose,appearance}};
-        }
-        if(pick!==null&&RoomPixel.hasArtwork(a))return a;
+        if(!a.pixelDir||RoomPixel.canRender(a))return a;
         const avatar_url=a.is_me||a.id==='user'||state.show_pin_avatar===false?'':
           a.avatar_url||RoomPixel.pinAvatar(a.pixelModel);
         return {...a,pixelDir:null,pixelPose:null,standee_url:'',standee_offset:null,avatar_url};
       })};
+      state=RoomView.scene(state,q);
       const callbacks = {
         onClickFacility: opts.onClickFacility,
         onClickActor: opts.onClickActor,

@@ -11,6 +11,8 @@ from datetime import date
 from pathlib import Path
 from zlib import crc32
 
+from clothing_design import DESIGN_COLORS, DESIGN_CUTS, DESIGN_RANGES, clean_design
+
 from . import board, metrics, tasks
 from .board import require
 
@@ -328,67 +330,6 @@ def check_item_fit(room, candidate, *, exclude_id=None):
             f"「{candidate['label']}」超出房间宽度（0–{slots - span}）")
     hit = lane_overlap(room["items"], candidate["lane"], slot, span, exclude_id=exclude_id)
     require(hit is None, f"与同轨家具「{hit['label']}」重叠" if hit else "")
-
-
-# 旧版原创上装没有 slot 字段。版型只允许在对应身体部位的安全范围内变化。
-DESIGN_COLORS = {"top_style": "top_color", "outer_style": "outer_color", "bottom_style": "bottom_color",
-                 "headwear": "headwear_color", "neckwear": "neckwear_color", "accessory": "accessory_color"}
-DESIGN_RANGES = {
-    "top_style": (("waist", 8, 11), ("hem", 9, 12), ("length", 15, 19)),
-    "outer_style": (("waist", 9, 12), ("hem", 10, 13), ("length", 16, 21), ("opening", 2, 5)),
-    "bottom_style": (("hem", 6, 11), ("length", 7, 11)),
-    "accessory": (("radius", 1, 4), ("rim", 1, 2)),
-}
-DESIGN_CUTS = {"bottom_style": ("pants", "skirt"), "headwear": ("hat", "clip"),
-               "neckwear": ("pin", "collar")}
-
-
-def clean_design(raw, slot=None):
-    """20×16 网格上的闭合色块，禁止模型提供 SVG、样式或链接。"""
-    if not isinstance(raw, dict):
-        return None
-    if slot is None:
-        slot = raw.get("slot", "top_style")
-    if not isinstance(slot, str) or slot not in DESIGN_COLORS or raw.get("slot", slot) != slot:
-        return None
-    name, color = raw.get("name"), raw.get("color")
-    if not isinstance(name, str) or not 1 <= len(name.strip()) <= 24:
-        return None
-    if not isinstance(color, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
-        return None
-    design = dict(name=name.strip(), color=color.lower())
-    if slot != "top_style":
-        design["slot"] = slot
-    if slot in DESIGN_CUTS:
-        if raw.get("cut") not in DESIGN_CUTS[slot]:
-            return None
-        design["cut"] = raw["cut"]
-    for key, lo, hi in DESIGN_RANGES.get(slot, ()):
-        value = raw.get(key)
-        if type(value) is not int or not lo <= value <= hi:
-            return None
-        design[key] = value
-    for side in (("front",) if slot in ("neckwear", "accessory") else ("front", "back")):
-        layers = raw.get(side)
-        if not isinstance(layers, list) or not 1 <= len(layers) <= 12:
-            return None
-        design[side] = []
-        for layer in layers:
-            if not isinstance(layer, list) or not 7 <= len(layer) <= 33 or len(layer) % 2 != 1:
-                return None
-            ink, *points = layer
-            if not isinstance(ink, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", ink):
-                return None
-            if any(type(v) is not int or not 0 <= v <= (16 if i % 2 else 20)
-                   for i, v in enumerate(points)):
-                return None
-            pairs = list(zip(points[::2], points[1::2]))
-            if not sum(x*b-y*a for (x,y),(a,b) in zip(pairs, pairs[1:]+pairs[:1])):
-                return None
-            design[side].append([ink.lower(), *points])
-        if slot in ("headwear", "neckwear") and design[side][0][0] != design["color"]:
-            return None
-    return design
 
 
 def _clean_appearance(raw, designs=None):

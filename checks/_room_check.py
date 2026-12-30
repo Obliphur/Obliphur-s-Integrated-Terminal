@@ -1498,7 +1498,7 @@ global.document={createElement:()=>{
   return {getContext:()=>({fillRect(x,y,w,h){
     assert(x>=0&&x+w<=96&&y>=0&&y+h<=128);
     for(let j=y;j<y+h;j++)pixels.fill(parseInt(this.fillStyle.slice(1),16),96*j+x,96*j+x+w);
-  },drawImage(head,x,y){pixels[y*96+x]=head.marker}}),toDataURL:()=>pixels.join(',')};
+  },drawImage(head,x,y){pixels[y*96+x]=head.marker},save(){},restore(){},translate(){},beginPath(){},moveTo(){},lineTo(){},closePath(){},clip(){},fill(){}}),toDataURL:()=>pixels.join(',')};
 }};
 assert.deepEqual(RoomPixel.directions,['e','se','s','sw','w','nw','n','ne']);
 for(const d of RoomPixel.directions){
@@ -1523,6 +1523,8 @@ for(const d of RoomPixel.directions){
   assert.notEqual(RoomPixel.frame(d,'idle',0,'user').url,RoomPixel.frame(d).url);
 }
 const sample=(model,layers,expression='neutral')=>RoomPixel.frame('sw','idle',0,model,{layers,expression});
+const patterned={layers:['shirt','shoes'],visuals:[{v:1,slot:'top_style',color:'#123456',design:{front:[['#ef3340',0,0,20,0,20,16,0,16]],back:[['#ef3340',0,0,20,0,20,16,0,16]]}}]};
+assert.notEqual(RoomPixel.frame('s','idle',0,'user',patterned).url,RoomPixel.frame('s','idle',0,'user',{layers:['shirt','shoes']}).url);
 for(const m of ['claudia','charlotte','gemina']){
   assert.equal(new Set(RoomPixel.directions.map(d=>RoomPixel.frame(d,'idle',0,m).url)).size,8);
   for(const d of RoomPixel.directions){

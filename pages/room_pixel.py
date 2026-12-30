@@ -85,9 +85,49 @@ const RoomPixel = (() => {
     const sock=has('forest_socks')?'#503431':has('nav_socks')?'#404451':has('white_socks')?'#fffafa':'#ffdec2';
     return {has,inner,middle,outer,knit,skirt,sock,sleeve:outer||(has('forest_cardigan')?middle:inner),
       shoe:has('nav_shoes')?'#9998a4':has('forest_shoes')?'#422729':'#754636',
-      bag:'#be9662',watch:has('nav_watch')?'#53606f':'#d6c7b2',expression:look.expression||'neutral'};
+      bag:'#be9662',watch:has('nav_watch')?'#53606f':'#d6c7b2',patterns:new Map(),expression:look.expression||'neutral'};
+  }
+  // 分件帧、坐卧投影和伸手动画共享同一套配色，不向存档反写推断的视觉信息。
+  function ramp(color){
+    const mix=(to,t)=>'#'+[1,3,5].map(i=>Math.round(parseInt(color.slice(i,i+2),16)*(1-t)+to*t)
+      .toString(16).padStart(2,'0')).join('');
+    return [mix(0,.27),color,mix(255,.28)];
   }
   function style(model,look={}){
+    const base=baseStyle(model,look);
+    if(!Array.isArray(look.visuals)||!look.visuals.length)return base;
+    const parts=new Map(),flags=new Map();
+    for(const item of look.visuals){
+      if(item?.v!==1||!/^#[0-9a-f]{6}$/i.test(item.color))continue;
+      parts.set(item.slot,item);
+      const shape=item.design?.cut||item.template;
+      switch(item.slot){
+        case 'top_style':flags.set('shirt',true);break;
+        case 'sleeve_style':flags.set('sleeves',true);break;
+        case 'outer_style':flags.set('cardigan',true);flags.set('closed',item.closure!=='open');break;
+        case 'bottom_style':flags.set('skirt',shape==='skirt'||shape==='dress');break;
+        case 'shoe_style':flags.set('sneakers',shape==='sneakers');flags.set('shoes',shape!=='sneakers');break;
+        case 'socks':flags.set('tights',shape==='tights');flags.set('socks',shape!=='tights');break;
+        case 'neckwear':flags.set(shape==='bow'?'bow':'tie',true);break;
+        case 'accessory':flags.set(shape==='earrings'?'earrings':'glasses',true);break;
+        case 'headwear':flags.set(shape==='headphones'?'headphones':'hairpin',true);break;
+        case 'wristwear':flags.set('watch',true);break;
+        case 'bag':flags.set('bag',true);break;
+      }
+    }
+    const has=k=>flags.get(k)??base.has(k), color=k=>parts.get(k)?.color;
+    const top=color('top_style'),coat=color('outer_style'),bottom=color('bottom_style'),cuff=color('sleeve_style');
+    const inner=top?ramp(top):base.inner||(coat?['#bdab9c','#ede2d8','#fffaf1']:null);
+    const outer=coat?ramp(coat):base.outer;
+    const knit=outer||(top&&!base.middle&&!base.has('cardigan')?inner:base.knit);
+    const sleeve=cuff?ramp(cuff):outer||(top&&!base.has('cardigan')&&!base.has('forest_cardigan')?inner:base.sleeve);
+    return {...base,has,inner,outer,knit,sleeve,
+      skirt:bottom?ramp(bottom):base.skirt,dyedSkirt:!!bottom,
+      shoe:color('shoe_style')||base.shoe,sock:color('socks')||base.sock,
+      bag:color('bag')||base.bag,watch:color('wristwear')||base.watch,
+      glove:color('gloves'),patterns:new Map([...parts].filter(([,v])=>v.design)),tie:color('neckwear'),rim:color('accessory'),pinColor:color('headwear')};
+  }
+  function baseStyle(model,look){
     if(model==='user')return userStyle(look);
     const silver=model==='charlotte', twin=model==='gemina';
     const layers=look.layers??(samples[model]||'').split(' ');
@@ -102,11 +142,45 @@ const RoomPixel = (() => {
       silver?['#544e6e','#817994','#a89fb6']:twin?['#1b2148','#303768','#535f96']:
       ['#805034','#b77c51','#e4ad73'];
     return {has,silver,twin,shades,knit,skirt,sleeve:knit,expression:look.expression||'neutral',
-      bag:twin?'#242949':silver?'#644578':'#6b3831',watch:twin?'#6047a5':'#efb870',
+      bag:twin?'#242949':silver?'#644578':'#6b3831',watch:twin?'#6047a5':'#efb870',patterns:new Map(),
       shoe:has('sneakers')?'#505db7':has('shoes')?'#623837':'#84788a',
       sock:has('tights')?(silver?'#ede8f3':'#523444'):has('socks')?'#ebeffd':'#ffdec2'};
   }
-  // 按头部图块和观察方向找睫毛下缘。只在下方有连续亮肤色且横向轮廓明确时使用。
+  // Orchestra 20×16 闭合裁片只含有界整数。以当前部位的轮廓映射到像素帧，
+  // 只画颜色多边形，剪裁和分件帧共用；不会解释 SVG、路径或可执行样式。
+  function drawPattern(ctx,item,zone,back,opened=false){
+    const rows=item?.design?.[back?'back':'front'];
+    if(!Array.isArray(rows)||!rows.length)return;
+    const {x,y,w,h,shape}=zone;
+    if(!Number.isFinite(x+y+w+h)||w<=0||h<=0)return;
+    ctx.save();ctx.translate(0,shape==='bottom'?y-63:y-48);ctx.beginPath();
+    if(shape==='outer'){
+      ctx.moveTo(34,48);ctx.lineTo(62,48);ctx.lineTo(67,59);ctx.lineTo(63,75);
+      ctx.lineTo(53,69);ctx.lineTo(43,69);ctx.lineTo(33,75);ctx.lineTo(29,59);ctx.closePath();
+      if(opened&&!back){const gap=Math.max(1,Math.min(6,item.design.opening||2));ctx.moveTo(48-gap,50);
+        ctx.lineTo(48+gap,50);ctx.lineTo(48+gap,75);ctx.lineTo(48-gap,75);ctx.closePath();}
+    }else if(shape==='top'){
+      ctx.moveTo(38,48);ctx.lineTo(58,48);ctx.lineTo(62,54);ctx.lineTo(60,69);
+      ctx.lineTo(36,69);ctx.lineTo(34,54);ctx.closePath();
+    }else if(item.design.cut==='skirt'||item.template==='skirt'||item.template==='dress'){
+      ctx.moveTo(40,63);ctx.lineTo(56,63);ctx.lineTo(63,103);ctx.lineTo(33,103);ctx.closePath();
+    }else{
+      ctx.rect(38,64,10,39);ctx.rect(50,64,10,39);
+    }
+    ctx.clip('evenodd');ctx.imageSmoothingEnabled=false;
+    for(const polygon of rows){
+      if(!Array.isArray(polygon)||polygon.length<7||polygon.length>33||polygon.length%2!==1||
+         typeof polygon[0]!=='string'||!/^#[a-f0-9]{6}$/i.test(polygon[0]))continue;
+      ctx.fillStyle=polygon[0];ctx.beginPath();
+      for(let i=1;i+1<polygon.length;i+=2){
+        const px=x+(polygon[i]/20)*w,py=(shape==='bottom'?63:48)+(polygon[i+1]/16)*h;
+        if(i===1)ctx.moveTo(px,py);else ctx.lineTo(px,py);
+      }
+      ctx.closePath();ctx.fill();
+    }
+    ctx.restore();
+  }
+  // 按头部图块找睫毛下缘，不使用裁片坐标预测表情或身体位置。
   const landmarks=new WeakMap();
   function eyeAnchors(head,dir){
     if(dir.startsWith('n'))return [];
@@ -155,11 +229,11 @@ const RoomPixel = (() => {
     'closed nav_clip nav_glasses nav_jacket nav_pants nav_shoes nav_watch'];
   const outfits=new Map();
   function clearOutfits(){outfits.clear();invalidate()}
-  function outfit(key,pose,tiles){
+  function outfit(key,pose,tiles,revision){
     if(!tiles)outfits.delete(key+pose);
     else{
       if(tiles.length!==8||!tiles.every(c=>c.width===96&&c.height===112))throw Error('无效配装图');
-      outfits.set(key+pose,[0,2,4,6,1,3,5,7].map(i=>tiles[i]));
+      outfits.set(key+pose,{revision,tiles:[0,2,4,6,1,3,5,7].map(i=>tiles[i])});
     }
     invalidate();
   }
@@ -195,18 +269,21 @@ const RoomPixel = (() => {
     const col=bodyOrder.indexOf(dir),user=model==='user';
     if(col<0)return null;
     const supportedPose=['lie','lean','recline','keys'].includes(pose);
-    const custom=!supportedPose&&look.artKey&&outfits.get(look.artKey+pose);
-    // 已匹配的整身图不拼接个人头像；头像仍可用于棋子和单独的头像试装。
-    if(!custom&&!look.match&&heads.get(model)?.has(dir))return null;
+    const entry=!supportedPose&&look.artKey&&outfits.get(look.artKey+pose);
+    // 快照必须同键、同姿势、同版本；删除或重做后不能显示仍驻留在内存里的旧图。
+    const pick=look.match;
+    const custom=entry&&(pick===undefined?entry.revision===undefined:
+      pick?.key===look.artKey&&pick.pose===pose&&pick.revision===entry.revision);
+    if(!custom&&(look.builtin===false||look.visuals?.length||heads.get(model)?.has(dir)))return null;
     const layers=look.layers?.slice().sort().join(' ');
     const row=user?(layers===undefined?0:userDaily.indexOf(layers)):['claudia','charlotte','gemina'].indexOf(model);
-    if(custom)return {image:custom[col],row:Math.max(0,row),sx:0,sy:0,user,custom:true};
+    if(custom)return {image:entry.tiles[col],row:Math.max(0,row),sx:0,sy:0,user,custom:true};
     const image=supportedPose?({lie:restArt,lean:relaxArt,recline:relaxArt,keys:keyArt})[pose]:(user?userBodies:bodies);
     if(!image||row<0||look.missing||(!user&&layers!==undefined&&layers!==daily[row]))return null;
     if(supportedPose){
       // 家具沿两条世界轴放置。个人形象、混搭或定制配装不能借用常服姿势。
       const view=['se','sw','ne','nw'].indexOf(dir);
-      if(view<0||!layers||look.artKey&&(outfits.has(look.artKey+'stand')||outfits.has(look.artKey+'sit')))return null;
+      if(view<0||!layers||pick===undefined&&look.artKey&&(outfits.has(look.artKey+'stand')||outfits.has(look.artKey+'sit')))return null;
       return {image,row,sx:view*192,sy:(row+(user?3:0)+(pose==='lean'?6:0))*192,user};
     }
     return {image,row,sx:col*96,sy:(row+(pose==='sit'?3:0))*112,user};
@@ -327,7 +404,8 @@ const RoomPixel = (() => {
   function frame(dir, action='idle', index=0, model='claudia',look={},previewHead=null,partsOnly=false) {
     const walk=action==='walk', i=index%(walk?8:4);
     const art=previewHead||partsOnly?null:bodyArt(model,dir,look,'stand');
-    const key=JSON.stringify([art?.row,look.artKey,model,dir,action,i,look.layers,look.expression,partsOnly]);
+    const key=JSON.stringify([art?.row,art?.custom,look.artKey,model,dir,action,i,look.layers,
+      look.visuals,look.expression,partsOnly]);
     if(!previewHead){
       if(cache.has(key)){hits++;return cache.get(key);}
       misses++;
@@ -346,7 +424,7 @@ const RoomPixel = (() => {
     const stride=walk?[0,4,6,4,0,-4,-6,-4][i]:0;
     const swing=walk?[0,1,2,1,0,-1,-2,-1][i]:0;
     const bob=walk?[0,1,1,1,0,1,1,1][i]:i===2?1:0;
-    const {has,silver,twin,shades,knit,skirt,expression,shoe,sock,inner,middle,outer,bag,watch,sleeve}=style(model,look);
+    const {has,silver,twin,shades,knit,skirt,expression,shoe,sock,inner,middle,outer,bag,watch,sleeve,dyedSkirt,glove,tie,rim,pinColor,patterns}=style(model,look);
     const [dark,shadow,red,hair,glow]=shades||[],[tan,cream,ivory]=knit;
     const ink=silver||twin?'#332945':'#402334',gold='#ffda91',skin='#ffdec2',
           peach='#ed9979',black='#302434',white='#fffafa';
@@ -426,6 +504,22 @@ const RoomPixel = (() => {
     if(!has('skirt')){
       oval(ink,0,57,11,8);oval(skirt[1],0,57,10,7);box(skirt[0],-10,55,21,3);
     }
+    if(model!=='user'&&!back)locks();
+    // 格裙的褶线随裙摆展开，不随人体翻转。
+    const length=has('skirt')?(silver?37:twin?20:25):0;
+    for(let k=0;k<length;k++){
+      const w=10+Math.floor(k*8/length), y=47+k;
+      for(let a=-w;a<=w;a++){
+        const u=Math.round(12*a/w), v=k-Math.round(2*(a/w)**2);
+        const band=(u+18)%6, row=v%7;
+        let c=band<2?'#875038':band===2?'#b77a4f':'#cc9058';
+        if(row===1||row===2)c=band<2?'#5a3332':'#99613e';
+        if(row===4||band===4)c=band<2?'#b77b52':'#ecbc80';
+        if(silver||twin||dyedSkirt)c=skirt[band===0?0:band===2?2:1];
+        if(Math.abs(a)===w||k===length-1)c=ink;
+        box(c,a+swing,y+v-k);
+      }
+    }
     if(model==='user'){
       const palms={};
       function userArm(s){
@@ -433,13 +527,14 @@ const RoomPixel = (() => {
         line(ink,9*s-4,34,a-4,49,9);line(sleeve[1],9*s-3,34,a-3,49,7);
         line(sleeve[2],9*s-2,34,a-2,49,3);box(sleeve[0],a-4,52,9,3);
         if(s===nearHand&&has('watch')){box(black,a-4,53,9,3);box(watch,a-2,52,5,5);box(white,a-1,53,2);}
-        oval(ink,a,58,3,4);oval(skin,a,58,2,3);
+        oval(ink,a,58,3,4);oval(glove||skin,a,58,2,3);
         palms[s===nearHand?'left':'right']=[48+a,74+dy];
       }
       userArm(farArm);
       oval(ink,0,44,12,16);box(ink,-11,40,23,19);
       oval(cream,0,44,11,15);box(cream,-10,40,21,17);
       box(tan,-10,55,21,3);box(ivory,-9,40,2,14);
+      drawPattern(ctx,patterns.get('top_style'),{x:34,y:48+dy,w:28,h:21,shape:'top'},back);
       const mid=side*(profile?5:2);
       if(!back){
         if(outer&&!has('closed'))box((middle||inner)[1],mid-4,33,9,22);
@@ -449,11 +544,13 @@ const RoomPixel = (() => {
             for(const s of [-1,1])box(middle[2],mid+s*w,33+j,2);
           }
         }
-        if(has('tie')){box('#645476',mid-1,34,3,middle?9:17);box('#ac99c0',mid-2,34,5,3);}
+        if(has('tie')||has('bow')){box(tie||'#645476',mid-1,34,3,middle?9:17);box('#ac99c0',mid-2,34,5,3);}
         if(!has('tie'))for(let k=39;k<55;k+=5)box(has('closed')?ivory:tan,mid,k,2,2);
         if(has('closed')){box(tan,mid-1,32,2,23);box(ivory,mid,34,2,4);}
         if(has('clip')){box('#cedde8',mid+5,38,2,7);box(white,mid+3,40,6,2);}
       }
+      drawPattern(ctx,patterns.get('outer_style'),{x:29,y:48+dy,w:38,h:27,shape:'outer'},back,!has('closed'));
+      drawPattern(ctx,patterns.get('bottom_style'),{x:33,y:63+dy,w:30,h:40,shape:'bottom'},back);
       if(has('bag')){
         const b=back?-1:1;
         line(ink,-b*9-1,33,b*12-1,55,4);line(bag,-b*9,33,b*12,55,2);
@@ -476,9 +573,9 @@ const RoomPixel = (() => {
           box(ink,ex-2,21,4,blink?1:5);
           if(!blink)box(white,ex-1,22);
           if(has('glasses')){
-            box('#697584',ex-4,20,9);box('#697584',ex-4,26,9);
-            for(const e of [-4,4])box('#697584',ex+e,20,1,7);
-            box(white,ex-3,21,2);if(!profile)box('#697584',face-1,22,3);
+            box(rim||'#697584',ex-4,20,9);box(rim||'#697584',ex-4,26,9);
+            for(const e of [-4,4])box(rim||'#697584',ex+e,20,1,7);
+            box(white,ex-3,21,2);if(!profile)box(rim||'#697584',face-1,22,3);
           }
         }
         box(tan,face+side*(profile?6:1)-1,28,2);
@@ -486,27 +583,14 @@ const RoomPixel = (() => {
       }
       box('#796076',-9,8,7,2);box('#796076',1,7,4);
       }
+      if(pinColor&&has('hairpin')&&(!profile||side<0)){
+        const x=back?-10:10;oval(ink,x,11,4,3);oval(pinColor,x,11,3,2);
+      }
       alignBody(palms);
       const user={canvas,dir,url:canvas.toDataURL(),rect:[0,0,96,128],duration:walk?100:[1150,390,1420,110][i],
         root:[48,111],feet,palms,head:[48,32+dy],pelvis:[48,65+dy],spine:[48,53+dy],facing:dirs[dir]};
       remember(key,user);
       return user;
-    }
-    if(!back)locks();
-    // 格裙的褶线随裙摆展开，不随人体翻转。
-    const length=has('skirt')?(silver?37:twin?20:25):0;
-    for(let k=0;k<length;k++){
-      const w=10+Math.floor(k*8/length), y=47+k;
-      for(let a=-w;a<=w;a++){
-        const u=Math.round(12*a/w), v=k-Math.round(2*(a/w)**2);
-        const band=(u+18)%6, row=v%7;
-        let c=band<2?'#875038':band===2?'#b77a4f':'#cc9058';
-        if(row===1||row===2)c=band<2?'#5a3332':'#99613e';
-        if(row===4||band===4)c=band<2?'#b77b52':'#ecbc80';
-        if(silver||twin)c=skirt[band===0?0:band===2?2:1];
-        if(Math.abs(a)===w||k===length-1)c=ink;
-        box(c,a+swing,y+v-k);
-      }
     }
     const palms={};
     function arm(s){
@@ -515,11 +599,11 @@ const RoomPixel = (() => {
       line(tan,s*9-4,33,x-4,y-9,8);
       line(cream,s*9-4,33,x-4,y-10,7);
       line(ivory,s*9-3,33,x-3,y-11,4);
-      oval(ink,x,y,3,4);oval(peach,x,y,2,3);box(skin,x-2,y-3,4,5);
+      oval(ink,x,y,3,4);oval(glove||peach,x,y,2,3);box(glove||skin,x-2,y-3,4,5);
       box(ink,x-5,y-7,10,5);box(cream,x-4,y-7,8,4);
       for(let a=-3;a<=3;a+=3)box(ivory,x+a,y-7,1,3);
       if(s===nearHand){
-        if(has('watch')){box(black,x-4,y-5,8,2);box(gold,x-1,y-6,3,3);}
+        if(has('watch')){box(black,x-4,y-5,8,2);box(watch,x-1,y-6,3,3);}
         if(has('bracelet')){box('#6047a5',x-3,y-4,7,2);box(glow,x,y-4,2,2);}
       }
       palms[s===nearHand?'left':'right']=[48+x,16+y+dy];
@@ -529,20 +613,23 @@ const RoomPixel = (() => {
     box(tan,-10,34,21,20);box(cream,-10,34,19,18);
     const mid=side*(profile?6:3);
     if(!back){
-      if(has('shirt')||has('tee'))box(white,mid-4,32,9,15);
+      if(has('shirt')||has('tee'))box(inner?.[1]||white,mid-4,32,9,15);
       box(skirt[0],mid-4,47,9,4);
       box(gold,mid-1,48,3,2);
       for(const s of [-1,1]){
         line(ivory,mid+s*5-1,33,mid+s*5-1,52,3);
         if(!has('bow')&&!has('tie'))continue;
-        line(silver?'#532d70':black,mid-1,35,mid+s*3-1,42,2);
-        oval(black,mid+s*3,35,2,2);
+        line(tie||(silver?'#532d70':black),mid-1,35,mid+s*3-1,42,2);
+        oval(tie||black,mid+s*3,35,2,2);
         box('#635065',mid+s*3-1,34,2);
       }
       if(has('bow')||has('tie'))box('#b38350',mid-1,35,2,2);
       if(has('tee'))for(const [x,y] of [[-2,39],[2,41],[-1,44]])box(hair,mid+x,y,2,2);
       if(has('closed'))box(cream,mid-6,34,12,18);
+      drawPattern(ctx,patterns.get('top_style'),{x:34,y:48+dy,w:28,h:21,shape:'top'},back);
+      drawPattern(ctx,patterns.get('bottom_style'),{x:33,y:63+dy,w:30,h:40,shape:'bottom'},back);
       if(has('cardigan'))for(let k=40;k<53;k+=5)box(tan,mid+(has('closed')?0:5),k,2,2);
+      drawPattern(ctx,patterns.get('outer_style'),{x:29,y:48+dy,w:38,h:27,shape:'outer'},back,!has('closed'));
       if(has('headphones'))for(const s of [-1,1]){
         oval(ink,mid+s*6,35,4,5);oval('#989dc3',mid+s*6,35,3,4);box(white,mid+s*6-2,33,2,4);
       }
@@ -579,10 +666,10 @@ const RoomPixel = (() => {
           }
         }
         if(has('glasses')){
-          box('#766579',x-4,y-1,9);box('#766579',x-4,y+5,9);
-          for(const edge of [-4,4])box('#766579',x+edge,y-1,1,7);
+          box(rim||'#766579',x-4,y-1,9);box(rim||'#766579',x-4,y+5,9);
+          for(const edge of [-4,4])box(rim||'#766579',x+edge,y-1,1,7);
           box(white,x-3,y,2);
-          if(index)line('#766579',points[0].x+4,points[0].y+1,x-4,y+1);
+          if(index)line(rim||'#766579',points[0].x+4,points[0].y+1,x-4,y+1);
         }
       }
       if(marks&&!back&&expression==='smile'){
@@ -613,10 +700,10 @@ const RoomPixel = (() => {
             box(white,x-1,top+1);box(ink,x,top+2,1,2);
           }
           if(has('glasses')){
-            const rim='#766579';
-            box(rim,x-4,20,9);box(rim,x-4,26,9);
-            for(const edge of [-4,4])box(rim,x+edge,20,1,7);
-            box(white,x-3,21,2);box(rim,face-1,22,3);
+            const frameColor=rim||'#766579';
+            box(frameColor,x-4,20,9);box(frameColor,x-4,26,9);
+            for(const edge of [-4,4])box(frameColor,x+edge,20,1,7);
+            box(white,x-3,21,2);box(frameColor,face-1,22,3);
           }
         }
         box('#ae5751',face+side*(profile?6:1)-1,28,3);
@@ -654,7 +741,7 @@ const RoomPixel = (() => {
     }
     // 花饰固定于本人左侧。远侧只露出外缘，发带与花瓣分别处理。
     const near=side!==1, f=(back?-1:1)*(profile?6:near?12:16), fy=near?13:10;
-    if(has('earrings')&&!back)for(const s of eyes)box(gold,s*11,29,2,3);
+    if(has('earrings')&&!back)for(const s of eyes)box(rim||gold,s*11,29,2,3);
     const pin=has('hairpin')&&!(profile&&!near);
     if(pin&&(silver||twin)){
       if(silver){
@@ -680,6 +767,7 @@ const RoomPixel = (() => {
       }
       box(gold,f-1,fy-1,3,3); box(white,f-1,fy-1);
     }
+    if(pin&&pinColor)box(pinColor,f-2,fy-2,5,5);
     alignBody(palms);
     const result={canvas,dir,url:canvas.toDataURL(),rect:[0,0,96,128],duration:walk?100:[1150,390,1420,110][i],
       root:[48,111],feet,palms,head:[48,32+dy],pelvis:[48,65+dy],spine:[48,53+dy],
@@ -723,6 +811,23 @@ const RoomPixel = (() => {
     const seated=pose.posture==='sit'&&(keyboard||(pose.work?.kind!=='piano'&&pose.map_kind!=='piano'));
     return {player,upright,flat,art:seated?art:null,keyboard};
   }
+  const supportPoints=['pelvis','chest','head',...['left','right'].flatMap(side=>
+    ['shoulder','palm','knee','ankle','toe'].map(j=>side+'_'+j))];
+  function canRender(actor){
+    const {pixelPose:p,pixelModel:model,pixelDir:dir,anchor}=actor;
+    const vector=(v,n)=>Array.isArray(v)&&v.length===n&&v.every(Number.isFinite);
+    if(!directions.includes(dir)||!(model==='user'||Object.hasOwn(samples,model))||
+       !Array.isArray(p?.appearance?.layers)||!vector(p.anchor,3)||!vector(p.facing,2)||
+       !Number.isFinite(anchor?.x)||!Number.isFinite(anchor.y))return false;
+    const c=p.contacts;
+    if(!c)return p.posture==='stand';
+    if(!Array.isArray(c.props)||!c.points||!Object.values(c.points).every(v=>vector(v,3))||
+       !c.props.every(prop=>Array.isArray(prop?.hands)&&prop.hands.length>0&&
+         prop.hands.every(side=>side==='left'||side==='right')))return false;
+    return p.posture==='stand'||(['sit','lie','lean','recline'].includes(p.posture)&&
+      supportPoints.every(k=>vector(c.points[k],3)));
+  }
+  // 仅判断是否有整身原画，不能用它决定能否显示分件人物。
   function hasArtwork(actor){
     const {pixelPose:p,pixelModel:model,pixelDir:dir}=actor,look=p?.appearance;
     if(!dir||!model||!Array.isArray(look?.layers))return false;
@@ -805,7 +910,7 @@ const RoomPixel = (() => {
   function supported(actor,boxes,iso,projection,depth,leaf=0,lift=''){
     const pose=actor.pixelPose, model=actor.pixelModel, dark='#342638';
     const look=pose.appearance||{};
-    const {has,knit,shades,skirt,sock,shoe,silver,twin,inner,middle,outer,sleeve,watch,bag}=style(model,look);
+    const {has,knit,shades,skirt,sock,shoe,silver,twin,inner,middle,outer,sleeve,watch,bag,glove,tie,patterns}=style(model,look);
     const [,cloth,light]=knit;
     const size=192,o=size/2,base=iso(...pose.anchor.slice(0,2),pose.anchor[2]*projection.pixelsPerMetre);
     const env=depth(boxes,base[0]-projection.ox-o,base[1]-projection.oy-o,size,size,1);
@@ -1065,9 +1170,9 @@ const RoomPixel = (() => {
     if(!rear){
       const inset=outer&&!has('closed')?(middle||inner)[1]:middle?inner[1]:light;
       tube(blend(hip,chest,middle ? .65 : .35),blend(chest,head,.36),3,
-        has('closed')?knit[0]:model==='user'?inset:'#fff3df');
+        has('closed')?knit[0]:model==='user'?inset:inner?.[1]||'#fff3df');
       if(has('clip'))dab(blend(chest,pts.right_shoulder,.6),2,'#dbe6f2');
-      if(has('bow')||has('tie'))dab(chest,3,model==='user'?'#9380a4':dark);
+      if(has('bow')||has('tie'))dab(chest,3,tie||(model==='user'?'#9380a4':dark));
     }
     if(has('bag')){
       tube(pts.right_shoulder,hip,2,dark);
@@ -1083,7 +1188,7 @@ const RoomPixel = (() => {
       elbow[1]+=6;
       tube(a,elbow,5,sleeve[1]);tube(elbow,b,4,sleeve[2]);
       if(s==='left'&&(has('watch')||has('bracelet')))dab(blend(b,elbow,.3),4,watch);
-      dab(b,3,dark);dab(b,2,'#ffdab8');
+      dab(b,3,dark);dab(b,2,glove||'#ffdab8');
     }
     if(rear)hair();
     // 头部与道具同样按接触点深度裁切；不能在身体遮挡完成后整张覆盖家具。
@@ -1163,7 +1268,7 @@ const RoomPixel = (() => {
   }
   // 让两手分别托住盒底，手掌跟随此帧的袖口，不改变手部占用。
   function reachArm(ctx,from,to,model,look){
-    const sleeve=style(model,look).sleeve;
+    const {sleeve,glove}=style(model,look);
     const dx=to[0]-from[0],dy=to[1]-from[1],n=Math.ceil(Math.hypot(dx,dy));
     if(n<3)return;
     for(let r=3;r>=1;r--){
@@ -1174,7 +1279,7 @@ const RoomPixel = (() => {
       }
     }
     ctx.fillStyle='#603e39';ctx.fillRect(to[0]-3,to[1]-3,6,5);
-    ctx.fillStyle='#ffd3af';ctx.fillRect(to[0]-2,to[1]-2,4,3);
+    ctx.fillStyle=glove||'#ffd3af';ctx.fillRect(to[0]-2,to[1]-2,4,3);
   }
   // 袖口延伸时，用原图同列袖色收起垂下的肤色指尖，不动其他手或整身图缓存。
   function cuff(ctx,f,prop){
@@ -1308,6 +1413,6 @@ const RoomPixel = (() => {
     const warm=Math.min(30,(time==='dusk'?18:time==='dawn'?9:0)+boost);
     return 'brightness('+Math.min(118,value+boost)+'%) sepia('+warm+'%)';
   }
-  return {directions,hasArtwork,pinAvatar,frame,direction,play,travel,bend,withProps,gripPoint,reachArm,propAt,seatedGrip,supported,stillFrame,resting,lighting,install,resetHeads,loadArt,loadBodies,loadRest,loadRelax,loadKeys,outfit,clearOutfits,stats:()=>({hits,misses,size:cache.size})};
+  return {directions,canRender,hasArtwork,pinAvatar,frame,direction,play,travel,bend,withProps,gripPoint,reachArm,propAt,seatedGrip,supported,stillFrame,resting,lighting,install,resetHeads,loadArt,loadBodies,loadRest,loadRelax,loadKeys,outfit,clearOutfits,stats:()=>({hits,misses,size:cache.size})};
 })();
 """

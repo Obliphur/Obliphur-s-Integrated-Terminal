@@ -67,7 +67,7 @@ const RoomSheet=(()=>{
 const ClosetPreview=(()=>{
   const {limit,grid,validate,split}=RoomSheet;
   const images=new Map();
-  const key=item=>JSON.stringify([item.id,item.name]);
+  const key=item=>JSON.stringify([item.id,item.name,item.visual_spec]);
   const unique=items=>[...new Map(items.map(x=>[x.pair||x.id,x])).values()];
   const palette=[[/奶油|米色|象牙/,"#f5e6cc"],[/黑|墨/,"#313044"],[/白|银/,"#eeeef6"],
     [/紫|薰衣草/,"#a897c8"],[/蓝|靛/,"#526ea2"],[/绿|青/,"#527a71"],[/棕|咖|焦糖/,"#a87250"],
@@ -89,7 +89,9 @@ const ClosetPreview=(()=>{
   function tile(item){
     const node=document.createElement("img");
     const cached=images.get(key(item));
-    const color=palette.find(([re])=>re.test(item.name))?.[1]||"#98a8be";
+    const ink=item.visual_spec?.color;
+    const color=typeof ink==='string'&&/^#[a-f0-9]{6}$/i.test(ink)?ink:
+      palette.find(([re])=>re.test(item.name))?.[1]||"#98a8be";
     node.alt=item.name||item.id;
     node.title=node.alt+(cached?" · 生成预览":" · 款式示意");
     node.style.cssText="width:72px;height:72px;object-fit:contain;border-radius:10px;background:#e5e8ef";
@@ -126,13 +128,14 @@ const ClosetPreview=(()=>{
       if(daily.length>1&&daily.length===list.length&&models.size===1){
         const layers=daily.map(x=>x.id.slice(model.length+7));
         if(list.some(x=>x.closure==="closed"&&x.id.endsWith("_cardigan")))layers.push("closed");
-        if(RoomPixel.hasArtwork({pixelDir:'s',pixelModel:model,pixelPose:{posture:'stand',appearance:{layers}}})){
+        const visuals=daily.filter(x=>x.visual_spec).map(x=>({...x.visual_spec,closure:x.closure}));
+        if(layers.includes('skirt')&&layers.some(k=>['shirt','tee','cardigan'].includes(k))){
           const row=document.createElement("div");
           row.style.cssText="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));justify-items:center;background:#23314a;border-radius:12px";
           for(const d of RoomPixel.directions){
             const img=new Image();img.alt="搭配示意";
             img.style.cssText="width:100%;max-width:116px;image-rendering:pixelated";
-            img.src=RoomPixel.frame(d,"idle",0,model,{layers}).url;
+            img.src=RoomPixel.frame(d,"idle",0,model,{layers,visuals}).url;
             row.append(img);
           }
           const heading=document.createElement("div");
