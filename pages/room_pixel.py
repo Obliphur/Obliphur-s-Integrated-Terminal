@@ -109,9 +109,9 @@ const RoomPixel = (() => {
     if(smooth){
       const art=illustration(ctx,wear);
       // 头部和背发共用偏移，发饰锚点也随之移动。
-      const shift=rig.profile?-rig.side:walk?0:rig.side||({user:-1,gemina:1}[model]||0);
+      const shift=rig.profile?-rig.side:rig.spine[0]+(walk?0:rig.side*.6);
       const headY=16+bob;
-      rig.head[0]+=shift;rig.head[1]+=headY-16-bob;
+      rig.head[0]+=shift;
       ctx.save();ctx.translate(48+shift,headY);
       if(!back)art.fall(rig);
       ctx.restore();
@@ -123,8 +123,11 @@ const RoomPixel = (() => {
       if(daily&&action==='idle'&&model==='user'&&wear.has('bag')&&!back&&!rig.profile){
         const arm=limbs[dir==='se'?-1:1];
         rig.grip=arm.hand;
-        arm.elbow=[dir==='s'?14:dir==='se'?-13:12,47+bob];
-        arm.palm=dir==='se'?[-2,40+bob]:[4,46+bob];
+        arm.shoulder[1]-=1;
+        arm.elbow=[dir==='s'?13:dir==='se'?-12:11,48+bob];
+        // 掌心直接取自斜挎带的二次曲线，随躯干一起倾斜。
+        const t=dir==='se' ? .35:.58,y=33+26*t-4*t*t;
+        arm.palm=[-8+20*t+rig.spine[0]*(55-y)/18,y+bob];
       }
       ctx.save();ctx.translate(48,16);
       if(daily)art.clothes(rig,model);
@@ -134,7 +137,7 @@ const RoomPixel = (() => {
       if(back)art.fall(rig);
       art.headphones(rig.side,back,rig.profile);
       flower=art.head(model,dir,!walk&&i===3);
-      if(flower){flower[0]+=shift;flower[1]+=headY-16-bob;}
+      if(flower)flower[0]+=shift;
       ctx.restore();
     }else{
       const facePen=pixelPen(ctx,48,16+bob,wear);

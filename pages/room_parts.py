@@ -22,7 +22,9 @@ PARTS_JS = r"""
     const [spread,depth,lead]=stance;
     const front=side?(back?side:-side):lead*(back?-1:1);
     // 空闲时骨盆偏向承重脚，胸廓微微回正，行走时交替换重。
-    const weight=walk?0:profile?-side:front;
+    const transfer=walk?[1,.7,0,-.7,-1,-.7,0,.7][i]:0;
+    const weight=walk?Math.round(transfer):profile?-side:front;
+    const lean=walk?(profile?side*.6:transfer*.85):profile?side*.45:front*.7;
     const limbs={};
     for(const s of [-1,1]){
       const step=side*stride*s,z=side*s*(back?1:-1);
@@ -40,6 +42,11 @@ PARTS_JS = r"""
         palm[0]=profile?side*(s===front?2:4):s*(side?11:14);
         palm[1]-=s===front?0:3;
       }
+      shoulder[0]+=Math.round(lean);
+      if(walk){
+        shoulder[1]+=Math.round(s*swing*.55);
+        palm[1]+=Math.round(s*swing*.55);
+      }
       const near=s===front;
       const hip=[(profile?2:5)*s+weight,55+bob+(walk?0:near?-1:1)];
       const kneeX=(hip[0]+x)/2+side*(lift*.6+(walk?0:profile?(near?1:2):near?0:1));
@@ -50,7 +57,7 @@ PARTS_JS = r"""
         ankle:[x,y-4],toe:[x+side,y]};
     }
     return {build,profile,straight,side,back,swing,flow,bob,limbs,far:walk?side||1:-front,walk,
-      head:[0,16+bob],spine:[0,37+bob],pelvis:[weight,49+bob]};
+      head:[0,16+bob],spine:[lean,37+bob],pelvis:[weight,49+bob]};
   }
   const lerp=(a,b,t)=>a.map((v,i)=>v+(b[i]-v)*t);
   const along=(a,b,c,t)=>t<.5?lerp(a,b,2*t):lerp(b,c,2*t-1);
