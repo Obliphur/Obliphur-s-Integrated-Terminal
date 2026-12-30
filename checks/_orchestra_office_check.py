@@ -113,6 +113,98 @@ def check_team_wardrobe(tmp: Path):
         hub.close()
 
 
+def check_daily_outfits(tmp: Path):
+    desk = Desk(tmp / 'DailyWardrobe')
+    hub = Hub(desk)
+    try:
+        b = rehearsal.default_building()
+        b['assignments'] = {eid: dict(room='director', facility='') for eid in ('one', 'two')}
+        manual = dict(hair_style='bob', top_style='shirt', build='slim')
+        b['appearances']['one'] = manual
+        suits = [dict(name=name, clothes=dict(top_style=part)) for name, part in
+                 [('蓝', 'hoodie'), ('白', 'sweater'), ('正装', 'blazer'), ('值班', 'vest')]]
+        b['wardrobe']['suits'] = suits
+        rehearsal.save(desk.folder, b)
+        rotation = dict(daily=['蓝', '白'], night=['白', '蓝'], meeting=['正装'], work=['值班'])
+        def live():
+            return {e['id']: e for e in hub.request(dict(op='office_live'))['employees']}
+        assert not any(e.get('outfit') for e in live().values())
+        def edit(eid, revision, choices, rows=suits, **kwargs):
+            return hub.request(dict(op='office_edit', action='set_appearance', draft=True, employee_id=eid,
+                                    edit_revision=revision, appearance=manual if eid=='one' else None,
+                                    wardrobe=dict(suits=rows, prefs=dict(rotation=choices)), **kwargs))
+        def step(view, action):
+            return hub.request(dict(op='office_draft', draft_id=view['draft_id'], action=action,
+                                    edit_revision=view['building']['edit_revision']))
+        for bad in (dict(daily=['不存在']), dict(daily=['蓝', '蓝']), dict(other=['白']), dict(night=[{}])):
+            expect_error(lambda: edit('one', 0, bad), '授权')
+        ready = edit('one', 0, rotation)
+        assert not live()['one'].get('outfit')
+        ready = step(ready, 'undo')
+        assert ready['building']['wardrobe']['people'] == {}
+        step(step(ready, 'redo'), 'commit')
+        building = rehearsal.load(desk.folder)
+        assert building['wardrobe']['people']['one']['rotation'] == rotation
+        assert building['appearances'] == {'one': manual}
+        assert 'outfit' not in live()['two']
+        saved = rehearsal._path(desk.folder).read_bytes()
+        def at(when, participants=(), **fields):
+            emp = dict({'id':'one', 'room_id':'director'}, **fields)
+            tick = time.mktime(time.strptime(when, '%Y-%m-%d %H:%M'))
+            rehearsal._daily_outfits(building, [emp], participants, tick)
+            return emp.get('outfit')
+        day, tomorrow = '2026-12-31 19:59', '2027-01-01 06:00'
+        assert at(day) == at(day) and at(day)['scene'] == at(tomorrow)['scene'] == 'daily'
+        assert {at(day)['suit'], at(tomorrow)['suit']} == {0, 1}
+        assert at('2026-12-31 20:00') == at('2027-01-01 05:59')
+        assert at('2026-12-31 23:59')['scene'] == 'night'
+        assert at(day, busy=True) == at(day, task_id='t') == dict(scene='work', suit=3)
+        assert at(day, {'one'}, busy=True) == dict(scene='meeting', suit=2)
+        for blocked in (dict(paused=True), dict(attention_kind='reply'), dict(needs_attention=True), dict(room_id='')):
+            assert not at(day, **blocked)
+        person = building['wardrobe']['people']['one']
+        person['hidden'] = ['top_style:hoodie']
+        assert at(day)['suit'] == at(tomorrow)['suit'] == 1
+        person['hidden'].append('top_style:sweater')
+        assert not at(day)
+        person['hidden'] = []
+        room = building['floors'][0]['rooms'][0]
+        room['items'] = [i for i in room['items'] if i['kind'] != 'wardrobe']
+        assert not at(day)
+        # 没有会议桌也要按真实参会人切换；会议结束恢复日常，不写入存档。
+        normal = live()['one']['outfit']
+        record = meetings.create_record(desk.tasks, topic='换装', task_id='', artifact_id='', host_id='one',
+                                        participants=[dict(id='one', name='甲')], rounds=1)
+        assert live()['one']['outfit'] == dict(scene='meeting', suit=2)
+        meetings.update_record(desk.tasks, record['id'], status='已结束')
+        assert live()['one']['outfit'] == normal
+        desk.paused = True
+        assert not live()['one'].get('outfit')
+        desk.paused = False
+        assert rehearsal._path(desk.folder).read_bytes() == saved
+        # 公共套装重排不影响授权，替换或移除时不能让别人的授权串到新衣服上。
+        shifted = edit('two', 1, {}, suits[::-1])
+        choice = next(e['outfit'] for e in shifted['live']['employees'] if e['id']=='one')
+        assert suits[::-1][choice['suit']] == suits[normal['suit']]
+        step(shifted, 'cancel')
+        replaced = edit('two', 1, {}, [dict(name='蓝', clothes=dict(top_style='shirt'))])
+        assert 'rotation' not in replaced['building']['wardrobe']['people']['one']
+        step(replaced, 'cancel')
+        spec = dict(mode='uniform', scope='director', theme='suit:2', edit_revision=1,
+                    board_revision=hub.request(dict(op='office_live'))['board_revision'])
+        batch = hub.request(dict(spec, op='office_edit', action='set_outfits', draft=True,
+                                 outfits={'one': suits[2]['clothes']}))
+        assert batch['building']['wardrobe']['people']['one']['rotation_paused']
+        assert not any(e.get('outfit') for e in batch['live']['employees'])
+        step(batch, 'cancel')
+        assert live()['one']['outfit'] == normal
+        step(edit('one', 1, {}), 'commit')
+        assert 'rotation' not in rehearsal.load(desk.folder)['wardrobe']['people']['one']
+        print('OFFICE DAILY OUTFITS OK')
+    finally:
+        hub.close()
+
+
 def check_backend(tmp: Path):
     hub = Hub(Desk(tmp / "Orchestra"))
     try:
@@ -613,6 +705,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="rh_check_") as td:
         tmp = Path(td)
         check_team_wardrobe(tmp)
+        check_daily_outfits(tmp)
         check_backend(tmp)
         check_frontend(tmp)
     print("ORCHESTRA OFFICE OK")

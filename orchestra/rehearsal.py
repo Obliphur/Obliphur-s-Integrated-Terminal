@@ -7,7 +7,9 @@ import json
 import re
 import secrets
 import time
+from datetime import date
 from pathlib import Path
+from zlib import crc32
 
 from . import board, metrics, tasks
 from .board import require
@@ -418,6 +420,23 @@ def clean_outfit(raw, designs=None):
             if k in OUTFIT_OPTIONS and (k != "accessory" or v in OUTFIT_OPTIONS[k] or v.startswith("art_"))}
 
 
+OUTFIT_SCENES = ('daily', 'work', 'meeting', 'night')
+
+
+def _rotation(values, names):
+    """按名称而非列表下标引用公共套装；缺失或重名时不猜测授权对象。"""
+    raw = values.get('rotation')
+    result = {}
+    if isinstance(raw, dict):
+        for scene in OUTFIT_SCENES:
+            rows = raw.get(scene)
+            if isinstance(rows, list):
+                chosen = list(dict.fromkeys(k for k in rows if isinstance(k, str) and k in names))
+                if chosen:
+                    result[scene] = chosen
+    return result
+
+
 def _wardrobe(raw):
     raw = raw if isinstance(raw, dict) else {}
     designs = {}
@@ -438,6 +457,8 @@ def _wardrobe(raw):
         name, clothes = row.get("name"), clean_outfit(row.get("clothes"), designs)
         if isinstance(name, str) and 0 < len(name.strip()) <= 32 and clothes and len(suits) < 48:
             suits.append(dict(name=name.strip(), clothes=clothes))
+    names = [row['name'] for row in suits]
+    unique = {name for name in names if names.count(name) == 1}
     prefs = {}
     people = raw.get("people")
     for employee, values in (people.items() if isinstance(people, dict) else ()):
@@ -445,6 +466,11 @@ def _wardrobe(raw):
             continue
         prefs[employee] = {key: sorted({v for v in values[key] if isinstance(v, str) and v in item_ids})
                            if isinstance(values.get(key), list) else [] for key in ("stars", "hidden")}
+        rotation = _rotation(values, unique)
+        if rotation:
+            prefs[employee]['rotation'] = rotation
+            if values.get('rotation_paused') is True:
+                prefs[employee]['rotation_paused'] = True
     return dict(suits=suits, people=prefs, designs=designs)
 
 
@@ -456,7 +482,12 @@ def _update_wardrobe(building, req, emp_id, valid):
     additions, removed = update.get("designs", {}), update.get("removed", [])
     require(isinstance(additions, dict) and isinstance(removed, list) and len(removed) <= 48, "原创单品格式无效")
     people = {k: v for k, v in current["people"].items() if k in valid}
-    people[emp_id] = update["prefs"]
+    prefs = dict(update['prefs'])
+    previous = people.get(emp_id, {})
+    if 'rotation' not in prefs and previous.get('rotation'):
+        # 旧版试衣间提交不应丢失授权，也不能覆盖刚刚手动选择的衣着。
+        prefs.update(rotation=previous['rotation'], rotation_paused=True)
+    people[emp_id] = prefs
     designs = {**additions, **current["designs"]}
     # 归档只影响本人；从公共衣柜移除前，按本次变更后的全员穿着、收藏和套装检查引用。
     if removed:
@@ -476,6 +507,19 @@ def _update_wardrobe(building, req, emp_id, valid):
     closet = _wardrobe(dict(suits=update["suits"], people=people, designs=designs))
     require(len(closet["designs"]) == len(designs), "原创单品未通过校验")
     require(len(closet["suits"]) == len(update["suits"]), "套装内容无效")
+    saved = closet['people'][emp_id]
+    if 'rotation' in update['prefs']:
+        require(saved.get('rotation', {}) == prefs['rotation'] and type(prefs.get('rotation_paused', False)) is bool,
+                '换装场景或授权套装无效')
+    # 删除后同名重建不是原套装。其他员工必须重新授权，不能继承旧引用。
+    unchanged = {row['name'] for row in closet['suits'] if row in current['suits']}
+    for eid, person in closet['people'].items():
+        if eid == emp_id or 'rotation' not in person:
+            continue
+        person['rotation'] = _rotation(person, unchanged)
+        if not person['rotation']:
+            del person['rotation']
+            person.pop('rotation_paused', None)
     return closet
 
 
@@ -944,12 +988,20 @@ def apply_edit(folder, req, valid_emp_ids, draft=None):
             require(clothes and clothes == patch, "批量装扮含无效单品或非服装字段")
             outfits[eid] = {**building["appearances"].get(eid, {}), **clothes}
         building["appearances"].update(outfits)
+        for eid in outfits:
+            person = building['wardrobe']['people'].get(eid, {})
+            if person.get('rotation'):
+                person['rotation_paused'] = True
 
     elif action == "set_appearance":
         emp_id = str(req.get("employee_id") or "")
         require(emp_id in valid, "员工不存在")
         if "wardrobe" in req:
             building["wardrobe"] = _update_wardrobe(building, req, emp_id, valid)
+        else:
+            person = building['wardrobe']['people'].get(emp_id, {})
+            if person.get('rotation'):
+                person['rotation_paused'] = True
         ap = req.get("appearance")
         if ap is None:
             building["appearances"].pop(emp_id, None)
@@ -1493,6 +1545,44 @@ def _daily_walks(building, employees, participants, now=None):
             break
 
 
+def _daily_outfits(building, employees, participants, now=None):
+    """实时快照只投影已获准的套装，不保存穿着、占用工位或触发写盘。"""
+    wardrobe = building['wardrobe']
+    if not wardrobe['suits'] or not any(p.get('rotation') for p in wardrobe['people'].values()):
+        return
+    if not any(it['kind'] == 'wardrobe' for _, room in all_rooms(building) for it in room['items']):
+        return
+    local = time.localtime(time.time() if now is None else now)
+    # 凌晨仍沿用前一晚，不在零点或跨年时换第二套。
+    day = date(*local[:3]).toordinal() - int(local.tm_hour < 6)
+    night = local.tm_hour < 6 or local.tm_hour >= 20
+    suits = {row['name']: (i, row['clothes']) for i, row in enumerate(wardrobe['suits'])}
+    for emp in employees:
+        eid = emp['id']
+        prefs = wardrobe['people'].get(eid, {})
+        rotation = prefs.get('rotation')
+        if (not rotation or prefs.get('rotation_paused') or not emp.get('room_id') or emp.get('paused')
+                or emp.get('attention_kind') or emp.get('needs_attention')):
+            continue
+        if eid in participants:
+            scene = 'meeting'
+        elif emp.get('busy') or emp.get('task_id'):
+            scene = 'work'
+        else:
+            scene = 'night' if night and rotation.get('night') else 'daily'
+        hidden = set(prefs['hidden'])
+        choices = []
+        for name in rotation.get(scene, []):
+            if name not in suits:
+                continue
+            idx, clothes = suits[name]
+            if not any(f'{part}:{key}' in hidden for part, key in clothes.items()):
+                choices.append(idx)
+        if choices:
+            pick = (day + crc32(eid.encode('utf-8'))) % len(choices)
+            emp['outfit'] = dict(scene=scene, suit=choices[pick])
+
+
 def _collaboration(desk):
     with desk.tasks.open() as db:
         events = db.execute("SELECT rowid,room,kind,ref,actor,task FROM timeline ORDER BY rowid DESC LIMIT 24").fetchall()
@@ -1527,12 +1617,14 @@ def live_snapshot(hub, key="default", building=None):
     collaboration = _collaboration(desk)
     meetings = collaboration["meetings"]
     participants = {ident for m in meetings for ident in m["participants"]}
+    now = time.time()
     room_summaries, unassigned_ids = _place_in_building(
-        building, employees, paused=desk.paused, participants=participants)
+        building, employees, now=now, paused=desk.paused, participants=participants)
     if meetings and not desk.paused:
         _seat_meetings(building, employees, meetings)
     if not desk.paused:
-        _daily_walks(building, employees, participants)
+        _daily_walks(building, employees, participants, now)
+        _daily_outfits(building, employees, participants, now)
     unread = desk.tasks.unread(graph)
     return {
         "canvas": key,

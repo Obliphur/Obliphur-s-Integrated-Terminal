@@ -215,6 +215,22 @@ window.RehearsalOffice = (() => {
     return position ? {...emp, ...position} : emp;
   }
 
+  function stageLook(emp) {
+    const base=state.building.appearances?.[emp.id];
+    const suit=!state.editMode && state.building.wardrobe?.suits?.[emp.outfit?.suit];
+    return suit ? {...RehearsalArt.resolveAppearance(emp,base),...suit.clothes} : base;
+  }
+
+  function sameLook(emp,a,b) {
+    const before=RehearsalArt.resolveAppearance(emp,a), after=RehearsalArt.resolveAppearance(emp,b);
+    return Object.keys(before).every(key=>{
+      if (before[key]===after[key]) return true;
+      if (!key.endsWith('_color')) return false;
+      const part=key.slice(0,-6);
+      return (before[part] ?? before[part+'_style'])==='none';
+    });
+  }
+
   function outing(emp) {
     return state.viewMode === 'daily' && !state.editMode && !replay && !emp.visit && !emp.busy &&
       !emp.task_id && !emp.attention_kind && !emp.paused && emp.work_state === 'idle' && emp.outing;
@@ -474,6 +490,17 @@ window.RehearsalOffice = (() => {
         if (!valid()) return;
         if (draftId && live.edit_revision !== state.building.edit_revision) throw Error('草稿已变化，请取消后重试');
         if (live.edit_revision === state.building.edit_revision) {
+          // 仅在同一布局内冻结穿着。还没到衣柜时暂停，保留身上那套而非终点预览。
+          if (!state.editMode) {
+            const trips=new Map([...walking].map(node=>[node.dataset.emp,node.walk]));
+            for (const emp of live.employees) {
+              if (!(live.paused || emp.paused || emp.attention_kind || emp.needs_attention)) continue;
+              const trip=trips.get(emp.id);
+              const worn=trip ? trip.outfit : getEmp(emp.id)?.outfit;
+              if (worn) emp.outfit=worn;
+              else delete emp.outfit;
+            }
+          }
           capturePositions(live);
           adoptLive(live);
           updateLive();
@@ -720,6 +747,7 @@ window.RehearsalOffice = (() => {
     state.drawerOpen = false;
     closePopovers();
     hideHoverTip();
+    stopWalks();
     root.classList.add('replaying');
     document.body.classList.add('rehearsal-replaying');
     buildingEl.inert = true;
@@ -1589,16 +1617,39 @@ window.RehearsalOffice = (() => {
     if (root.classList.contains('economy') || state.editMode || !state.open || (state.mapCover && state.scale < .61) || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     const changed = next && new Set(next.employees.filter(e=>{
       const prev = onStage(getEmp(e.id)), dest = onStage(e);
-      return prev && (dest.room_id !== prev.room_id || dest.slot_x !== prev.slot_x);
+      return prev && (dest.room_id !== prev.room_id || dest.slot_x !== prev.slot_x ||
+        dest.outfit?.suit !== prev.outfit?.suit);
     }).map(e=>e.id));
     if (changed && !changed.size) return;
     const wr = world.getBoundingClientRect();
     for (const node of buildingEl.querySelectorAll('.rh-actor')) {
       if ((changed && !changed.has(node.dataset.emp)) || node.closest('.offscreen')) continue;
       const r = (node.walk?.ghost || node.querySelector('.rh-actor-art')).getBoundingClientRect();
-      departures.set(node.dataset.emp, {moving: !!node.walk, seated: !node.walk && !!node.querySelector('[class*="rh-pose-sit_"]'), room: node.closest('.rh-room').dataset.room,
+      departures.set(node.dataset.emp, {moving: !!node.walk, seated: !node.walk && !!node.querySelector('[class*="rh-pose-sit_"]'),
+        room: node.closest('.rh-room').dataset.room, look:node.walk ? node.walk.wearing : node.look,
+        outfit:node.walk ? node.walk.outfit : node.outfit,
         x:(r.left + r.width/2 - wr.left)/state.scale, y:(r.bottom-wr.top)/state.scale});
     }
+  }
+
+  // 优先选择沿途的衣柜，跨层仍经由电梯；这里只移动行走替身，不改变参会和工位信息。
+  const liftX=112;
+  function changingPoint(old,dest,wr) {
+    const distance=(a,b)=>Math.abs(a.y-b.y)>120 ?
+      Math.abs(a.x-liftX)+Math.abs(b.x-liftX)+Math.abs(a.y-b.y) : Math.abs(a.x-b.x);
+    let best=null, cost=Infinity;
+    for (const floor of state.building.floors) for (const room of floor.rooms) {
+      for (const item of room.items) {
+        if (item.kind!=='wardrobe') continue;
+        const stage=roomCards.get(room.id)?.querySelector('.rh-room-stage').getBoundingClientRect();
+        if (!stage?.height) continue;
+        const point={x:(stage.left-wr.left)/state.scale+(item.slot+item.span/2)*SLOT_W,
+          y:(stage.bottom-wr.top)/state.scale-17};
+        const score=distance(old,point)+distance(point,dest);
+        if (score<cost) {best=point; cost=score;}
+      }
+    }
+    return best;
   }
 
   function moveActor(node, emp, ap, art, sig) {
@@ -1614,9 +1665,13 @@ window.RehearsalOffice = (() => {
       art.dataset.seated = String(seated);
       art.replaceChildren(RehearsalArt.renderCharacterSVG(emp, ap, emp.pose, { flip: emp.flip, designs:state.building.wardrobe?.designs }));
     }
-    if (node.walk?.dest === x && node.walk.ghost.isConnected) return;
+    node.look=ap;
+    node.outfit=state.editMode ? null : emp.outfit;
+    if (node.walk?.dest === x && node.walk.suit===emp.outfit?.suit && node.walk.ghost.isConnected) return;
     stopWalk(node);
-    if (!old || (!old.moving && old.room === emp.room_id && before === x)) {
+    const changing=old && (old.outfit || node.outfit) && !state.live.paused && !emp.paused &&
+      !emp.attention_kind && !emp.needs_attention && !state.editMode && !replay && !sameLook(emp,old.look,ap);
+    if (!old || (!changing && !old.moving && old.room === emp.room_id && before === x)) {
       if (Number.isFinite(before) && wasSeated !== seated && !state.editMode && (!state.mapCover || state.scale > .6) &&
           !root.classList.contains('economy') && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
         art.getAnimations().forEach(a => a.cancel());
@@ -1626,19 +1681,55 @@ window.RehearsalOffice = (() => {
     }
     const wr = world.getBoundingClientRect(), r = art.getBoundingClientRect();
     const dest = { x:(r.left+r.width/2-wr.left)/state.scale, y:(r.bottom-wr.top)/state.scale };
-    if (!r.height || Math.abs(dest.x-old.x)+Math.abs(dest.y-old.y)<3) return;
+    if (!r.height) return;
+    const point=changing && changingPoint(old,dest,wr);
+    if (!point && Math.abs(dest.x-old.x)+Math.abs(dest.y-old.y)<3) return;
     const ghost = h('div', '', 'rh-walker');
-    const cross = Math.abs(dest.y-old.y) > 120;
-    ghost.append(RehearsalArt.renderCharacterSVG(emp, ap, 'walk', {flip:!cross && old.x > dest.x, designs:state.building.wardrobe?.designs}));
     world.append(ghost);
     node.classList.add('travelling');
+    const trip=node.walk={ghost,dest:x,suit:emp.outfit?.suit,outfit:point?old.outfit:emp.outfit,wearing:point?old.look:ap};
+    walking.add(node);
+    function arrive() {
+      stopWalk(node);
+      if (art.querySelector('[class*="rh-pose-sit_"]')) art.animate([{translate:'0 -6px'},{translate:'0 0'}], {duration:220});
+    }
+    function run(anim,then) {
+      trip.anim=anim;
+      anim.onfinish=()=>{
+        if (node.walk!==trip || trip.anim!==anim) return;
+        anim.cancel();
+        then();
+      };
+    }
+    function leg(from,to,then) {
+      const flip=Math.abs(to.y-from.y)<=120 && from.x>to.x;
+      ghost.replaceChildren(RehearsalArt.renderCharacterSVG(emp,trip.wearing,'walk',{flip,designs:state.building.wardrobe?.designs}));
+      run(walkMotion(ghost,from,to),then);
+    }
+    if (!point) return leg(old,dest,arrive);
+    ghost.dataset.dressing='approach';
+    leg(old,point,()=>{
+      ghost.dataset.dressing='change';
+      ghost.replaceChildren(RehearsalArt.renderCharacterSVG(emp,trip.wearing,'back',{designs:state.building.wardrobe?.designs}));
+      const transform=`translate(${point.x-26}px,${point.y-82}px)`;
+      run(ghost.animate([{transform,opacity:1},{transform,opacity:1,offset:.45},{transform,opacity:0}],
+        {duration:540,fill:'both'}),()=>{
+        ghost.dataset.dressing='return';
+        trip.wearing=ap;
+        trip.outfit=emp.outfit;
+        leg(point,dest,arrive);
+      });
+    });
+  }
+
+  function walkMotion(ghost,old,dest) {
+    const cross = Math.abs(dest.y-old.y) > 120;
     // 各段按楼内距离计时，电梯淡隐与转身跟随同一时间线。
     const walkMs = distance => Math.abs(distance) * 1000 / 200;
-    const liftX = 112;
     const enter = walkMs(old.x - liftX);
     const ride = Math.abs(dest.y - old.y) * 1000 / 360;
     const duration = cross ? enter + ride + walkMs(dest.x - liftX)
-                           : walkMs(Math.hypot(dest.x-old.x, dest.y-old.y));
+                           : Math.max(1,walkMs(Math.hypot(dest.x-old.x, dest.y-old.y)));
     const at = (x, y, ms, face = 1, opacity = 1) => ({
       transform:`translate(${x-26}px,${y-82}px) scaleX(${face})`, offset:ms/duration, opacity
     });
@@ -1649,17 +1740,7 @@ window.RehearsalOffice = (() => {
       lift(1,1,1), at(dest.x,dest.y,duration)
     ] : [at(old.x,old.y,0), at(dest.x,dest.y,duration)];
     if (old.seated) ghost.firstChild.animate([{translate:'0 6px'}, {translate:'0 0'}], {duration:180});
-    const anim = ghost.animate(path, {duration, easing:'linear', fill:'both'});
-    node.walk = {anim, ghost, dest:x};
-    walking.add(node);
-    anim.onfinish = () => {
-      ghost.remove();
-      if (node.walk?.anim !== anim) return;
-      walking.delete(node);
-      node.walk = null;
-      node.classList.remove('travelling');
-      if (art.querySelector('[class*="rh-pose-sit_"]')) art.animate([{translate:'0 -6px'},{translate:'0 0'}], {duration:220});
-    };
+    return ghost.animate(path, {duration, easing:'linear', fill:'both'});
   }
 
   function renderLiveLayer() {
@@ -1674,8 +1755,6 @@ window.RehearsalOffice = (() => {
       if (!actorsByRoom.has(actor.room_id)) actorsByRoom.set(actor.room_id, []);
       actorsByRoom.get(actor.room_id).push(actor);
     }
-    const appearances = state.building.appearances || {};
-
     for (const fl of state.building.floors) {
       for (const rawRoom of fl.rooms) {
         const card = roomCards.get(rawRoom.id);
@@ -1694,7 +1773,7 @@ window.RehearsalOffice = (() => {
           card.meetingLabel,
           residents.filter(e=>e.visit || outing(e)).map(e=>[e.id,e.name,presence(e),e.task_title,e.attention_kind,e.busy,e.stall_reason,
             e.busy && e.elapsed_sec]),
-          actors.map(e=>[e.id,e.name,e.pose,e.flip,e.color,e.is_main,e.slot_x,e.active_facility,e.activity,
+          actors.map(e=>[e.id,e.name,e.pose,e.flip,e.color,e.is_main,e.slot_x,e.active_facility,e.activity,e.outfit?.suit,
             !!e.visit,e.work_state,presence(e),e.operation,e.task_title,e.attention_kind,e.attention_label,e.needs_attention,
             e.busy,e.stall_reason,e.waiting_on?.length,(e.busy || e.attention_label) && e.elapsed_sec])]);
         if (card.renderKey === sig) continue;
@@ -1756,7 +1835,7 @@ window.RehearsalOffice = (() => {
         }
         for (const emp of actors) {
           let node = actorsHolder.querySelector(`.rh-actor[data-emp="${CSS.escape(emp.id)}"]`);
-          const ap = appearances[emp.id];
+          const ap = stageLook(emp);
           const charSig = JSON.stringify([emp.pose, emp.flip, ap || null, emp.color, emp.is_main]);
           if (!node) {
             node = h('div', '', 'rh-actor');
@@ -2131,7 +2210,7 @@ window.RehearsalOffice = (() => {
       for (const emp of people) {
         if (scope.value!=='*' && scope.value!==emp.room_id) continue;
         const patch=preview?.outfits[emp.id];
-        const current=state.building.appearances[emp.id];
+        const current=stageLook(emp);
         const card=btn('',()=>{
           if (mode==='people') return individual(emp);
           if (excluded.has(emp.id)) excluded.delete(emp.id); else excluded.add(emp.id);
@@ -2150,7 +2229,7 @@ window.RehearsalOffice = (() => {
             card.disabled=!patch;
             card.setAttribute('aria-pressed',String(selected));
           }
-          const look=selected?{...current,...patch}:current;
+          const look=selected?{...state.building.appearances[emp.id],...patch}:current;
           const svg=RehearsalArt.renderCharacterSVG(emp,look,'stand_idle',{designs:state.building.wardrobe.designs});
           svg.setAttribute('viewBox','-25 -64 50 72');
           portrait.replaceChildren(svg);
@@ -2274,6 +2353,64 @@ window.RehearsalOffice = (() => {
     }
     const personal = wardrobe.people?.[emp.id];
     const hidden = new Set(personal?.hidden), stars = new Set(personal?.stars);
+    const scenes = {daily:'日常',work:'工作',meeting:'会议',night:'夜间'};
+    let rotation=structuredClone(personal?.rotation || {}), paused=!!personal?.rotation_paused;
+    let scene='', sample=null;
+    const configured=()=>Object.keys(rotation).length>0;
+    function rememberRotation(restore) {
+      const old=structuredClone(rotation), wasPaused=paused;
+      history.push(()=>{restore?.(); rotation=old; paused=wasPaused; sample=null;});
+    }
+    function forgetSuit(name) {
+      for (const key of Object.keys(rotation)) {
+        rotation[key]=rotation[key].filter(n=>n!==name);
+        if (!rotation[key].length) delete rotation[key];
+      }
+      if (!configured()) paused=false;
+    }
+    function editRotation() {
+      const nav=h('div','','wc-pages wc-scenes');
+      for (const [key,label] of Object.entries(scenes)) {
+        const count=rotation[key]?.length;
+        const tab=btn(label+(count?' · '+count:''),()=>{scene=key; sample=null; message.textContent=''; paint();});
+        tab.setAttribute('aria-label',label+'换装');
+        tab.setAttribute('aria-pressed',String(scene===key));
+        nav.append(tab);
+      }
+      extra.append(btn('返回套装',()=>go('公共套装')));
+      if (configured()) {
+        extra.append(btn(paused?'恢复自动换装':'暂停自动换装',()=>{
+          rememberRotation(); paused=!paused; sample=null; message.textContent=''; paint();
+        }),btn('清空授权',()=>{rememberRotation(); rotation={}; paused=false; sample=null; message.textContent=''; paint();}));
+      }
+      extra.append(nav);
+      suits.forEach(row=>{
+        const selected=rotation[scene]?.includes(row.name) || false;
+        const archived=Object.entries(row.clothes).some(([k,v])=>hidden.has(k+':'+v));
+        const card=btn('',()=>{
+          if (archived && !selected) {message.textContent='请先恢复套装中的归档单品'; return;}
+          rememberRotation();
+          if (selected) {
+            rotation[scene]=rotation[scene].filter(n=>n!==row.name);
+            if (!rotation[scene].length) delete rotation[scene];
+            if (!configured()) paused=false;
+            sample=null;
+          } else {
+            (rotation[scene]??=[]).push(row.name);
+            sample=row;
+          }
+          message.textContent=''; paint();
+        });
+        card.setAttribute('aria-label',row.name);
+        card.setAttribute('aria-pressed',String(selected));
+        card.append(figure({...(look || art.resolveAppearance(emp)),...row.clothes},0),h('span',row.name));
+        if (archived) card.append(h('small','含归档款','wc-archived'));
+        grid.append(card);
+      });
+      const count=rotation[scene]?.length || 0;
+      const label=scene==='night'?'夜间 20:00–06:00':scenes[scene];
+      message.textContent=label+' · 已选 '+count+' 套'+(paused?' · 已暂停':count>1?' · 按天轮换':'');
+    }
     const clothing = ['top_style','outer_style','bottom_style','shoe_style','accessory','headwear','neckwear'];
     const fields = clothing.concat(clothing.map(key=>slots[key][1]).filter(Boolean));
     const clothes = data => Object.fromEntries(fields.map(key=>[key,data[key]]));
@@ -2281,6 +2418,7 @@ window.RehearsalOffice = (() => {
     const pages = h('div','','wc-pages'), extra = h('div','','wc-extra');
     let page = '单品', requestId = 0;
     function go(name) {
+      scene=''; sample=null;
       page = name;
       message.textContent = '';
       paint();
@@ -2297,6 +2435,7 @@ window.RehearsalOffice = (() => {
       if (suits.some(row=>row.name===name)) return void (message.textContent='已有同名套装，请换一个名称');
       if (suits.length>=48) return void (message.textContent='公共套装已满，请先移除一套');
       suits.unshift({name,clothes:clothes(look || art.resolveAppearance(emp))});
+      history.push(()=>{suits.shift(); sample=null;});
       suitName.value='';
       paint();
       message.textContent='已添加，加入草稿并完成编辑后由同画布员工共享';
@@ -2457,10 +2596,12 @@ window.RehearsalOffice = (() => {
     }
     const history = [];
     function change(next) {
-      const previous=look;
-      history.push(()=>{look=previous;});
+      const previous=look, wasPaused=paused;
+      history.push(()=>{look=previous; paused=wasPaused;});
+      const manual=configured() && !paused && (!next || fields.some(k=>next[k]!==previous?.[k]));
+      if (manual) paused=true;
       look = next;
-      message.textContent = '';
+      message.textContent = manual?'已优先手动穿着，可在公共套装中恢复自动换装':'';
       paint();
     }
     function figure(data, index) {
@@ -2471,7 +2612,8 @@ window.RehearsalOffice = (() => {
     function preview() {
       const data=look || art.resolveAppearance(emp);
       const solo=page==='AI 设计' && isolate && designs[data[target]];
-      model.replaceChildren(figure(solo?isolated(data,target):data,view));
+      const show=sample?{...data,...sample.clothes}:data;
+      model.replaceChildren(figure(solo?isolated(data,target):show,view));
       Array.from(views.children).forEach((el,i)=>el.setAttribute('aria-pressed',String(i===view)));
     }
     function paint() {
@@ -2484,6 +2626,7 @@ window.RehearsalOffice = (() => {
       tabs.hidden = dye.hidden = page!=='单品';
       extra.hidden = !['公共套装','AI 设计'].includes(page);
       grid.hidden = page==='AI 设计';
+      for (const tool of tools.children) tool.hidden=!!scene && tool!==undo;
       extra.replaceChildren();
       grid.replaceChildren();
       dye.replaceChildren();
@@ -2504,15 +2647,30 @@ window.RehearsalOffice = (() => {
         return;
       }
       if (page==='公共套装') {
+        if (scene) return editRotation();
         extra.append(suitName,saveSuit);
+        if (suits.length) {
+          const auto=btn('自动换装'+(configured()?(paused?' · 暂停':' · 已启用'):''),()=>{
+            scene=Object.keys(rotation)[0] || 'daily'; message.textContent=''; paint();
+          });
+          auto.setAttribute('aria-label','自动换装');
+          extra.append(auto);
+        }
         suits.forEach((row,i)=>{
           const next={...data,...row.clothes};
           const card=btn('',()=>change(next));
           card.setAttribute('aria-label',row.name);
           card.append(figure(next,0),h('span',row.name));
           const remove=btn('移除',()=>{
-            if (remove.textContent!=='确认移除') { remove.textContent='确认移除'; return; }
+            if (remove.textContent!=='确认移除') {
+              remove.textContent='确认移除';
+              message.textContent='移除后所有员工将停止轮换「'+row.name+'」';
+              return;
+            }
+            rememberRotation(()=>suits.splice(i,0,row));
+            forgetSuit(row.name);
             suits.splice(i,1);
+            message.textContent='已移除，可撤销';
             paint();
           });
           tile(card,remove);
@@ -2587,8 +2745,10 @@ window.RehearsalOffice = (() => {
       try {
         if (session!==epoch || revision!==state.building.edit_revision || state.preview || !getEmp(emp.id)) throw Error('办公室已变化或正在预览装修，请重新打开衣柜');
         if (!state.editMode) setEditing(true);
-        await editBuilding('set_appearance',{employee_id:emp.id,appearance:look,
-          wardrobe:{suits,designs:newDesigns(),removed:[...removed],prefs:{hidden:[...hidden],stars:[...stars]}}});
+        // 仅授权或收纳时不把试穿图、自动穿着或默认值写成手动外观。
+        await editBuilding('set_appearance',{employee_id:emp.id,appearance:look===initial?(ap || null):look,
+          wardrobe:{suits,designs:newDesigns(),removed:[...removed],prefs:{hidden:[...hidden],stars:[...stars],
+            rotation,rotation_paused:paused}}});
         modal.close();
         notify('装扮已加入草稿，点击「完成编辑」保存');
       } catch (err) { message.textContent=err.message; }
@@ -2607,7 +2767,7 @@ window.RehearsalOffice = (() => {
     const emp = getEmp(empId);
     if (!emp) { closePanel(); return; }
     const rmWrap = emp.room_id ? getRoom(onStage(emp).room_id) : null;
-    const ap = state.building.appearances?.[empId] || null;
+    const ap = stageLook(emp) || null;
     const sig = JSON.stringify([state.viewMode, state.live.board_revision, state.live.paused, state.editMode ? [emp.id, emp.name, emp.room_id, emp.facility_id] : emp,
       ap, state.building.edit_revision], (k, v) => k === 'elapsed_sec' || k === 'wait_seconds' || k === 'slot_x' ? undefined : v);
     if (!force && sig === state.panelSig) {
@@ -2686,7 +2846,7 @@ window.RehearsalOffice = (() => {
         }, 'rh-btn');
         opRow.append(followBtn);
       }
-      opRow.append(btn('更换装扮',()=>openWardrobe(emp,ap),'rh-btn'));
+      opRow.append(btn('更换装扮',()=>openWardrobe(emp,state.building.appearances?.[empId]),'rh-btn'));
       taskCard.append(opRow);
 
       if (!emp.is_main && !emp.busy && !emp.needs_attention && !state.live.paused &&

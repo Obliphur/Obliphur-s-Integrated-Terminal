@@ -450,6 +450,36 @@ async function run() {
     assert.equal(await closet.getByText('落日格裙',{exact:true}).count(),0);
     await pick('撤销');
     await pick('恢复落日格裙');
+    // 授权只预览衣服，不能覆盖手动外观；切换场景、暂停、清空和撤销共用试衣历史。
+    await pick('公共套装');
+    await pick('自动换装');
+    await pick('日常换装');
+    await pick('晚班');
+    assert.equal(await coat.count(),0);
+    await pick('夜间换装');
+    assert.equal(await coat.count(),1);
+    await pick('航海家');
+    const rotationStatus=()=>closet.getByRole('status').innerText();
+    await pick('清空授权');
+    assert.equal(await closet.locator('.wc-grid [aria-pressed=true]').count(),0);
+    assert.match(await rotationStatus(),/夜间 .*已选 0 套/);
+    await pick('撤销');
+    assert.equal(await closet.locator('.wc-grid [aria-pressed=true]').textContent(),'航海家');
+    assert.match(await rotationStatus(),/夜间 .*已选 1 套/);
+    await pick('清空授权');
+    await pick('工作换装');
+    await pick('晚班');
+    await pick('会议换装');
+    await pick('晚班');
+    await pick('暂停自动换装');
+    assert.equal(await rotationStatus(),'会议 · 已选 1 套 · 已暂停');
+    await pick('恢复自动换装');
+    assert.equal(await rotationStatus(),'会议 · 已选 1 套');
+    await pick('返回套装');
+    assert.equal(await coat.count(),1);
+    await pick('晚班');
+    assert.match(await closet.getByRole('status').innerText(),/手动/);
+    await pick('撤销');
     await pick('加入草稿');
     await closet.waitFor({state:'detached'});
     assert.equal(await page.locator('.rh-panel .rh-avatar-lg .rh-original-headwear').count(),1);
@@ -541,6 +571,8 @@ async function run() {
     const committed = (await callPy({op:'office_building'})).data.building;
     assert.equal(Object.keys(committed.wardrobe.designs).length,7);
     assert.equal(committed.appearances.one.neckwear_color,'#ed9365');
+    assert.deepEqual(committed.wardrobe.people.one.rotation,{work:['晚班'],meeting:['晚班']});
+    assert.ok(!committed.wardrobe.people.one.rotation_paused);
     const foot = () => page.locator('.rh-actor-art').first().evaluate(el =>
       el.getBoundingClientRect().bottom - el.closest('.rh-room-stage').getBoundingClientRect().bottom);
     const baseline = await foot();
@@ -712,6 +744,17 @@ async function run() {
       if (phase === 'offline') return route.fulfill({ status: 503, json: { error: '测试断线' } });
       const {data} = await callPy(req);
       const e = data.employees.find(e => e.name === names[0]);
+      if (phase.startsWith('rotate-')) {
+        delete e.outing;
+        Object.assign(e,{slot_x:3.5,pose:'stand_idle',work_state:'idle'});
+        if (phase==='rotate-pause') data.paused=true;
+        if (phase==='rotate-same') e.outfit={scene:'daily',suit:committed.wardrobe.suits.findIndex(row=>row.name==='航海家')};
+        if (phase==='rotate-work') {
+          e.outfit={scene:'work',suit:committed.wardrobe.suits.findIndex(row=>row.name==='晚班')};
+          Object.assign(e,{busy:true,task_id:'shift',work_state:'working'});
+        }
+        return route.fulfill({json:data});
+      }
       if (phase === 'report') {
         data.collaboration.events.push({seq:105,kind:'progress_report',room:'main',sender:e.id,ref:'trial'},
           {seq:106,kind:'subtask_done',room:e.id,target:'main',ref:'trial'});
@@ -882,6 +925,61 @@ async function run() {
     await page.click('.rh-history button:has-text("取消编辑")');
     await page.waitForFunction(() => document.querySelectorAll('.rh-floor-row').length === 2);
     assert.equal((await callPy({op:'office_building'})).data.building.edit_revision, 1);
+
+    // 不换工位也应先去衣柜；刷新不重启行程，在衣柜换装后才穿新衣跨楼层返回。
+    phase='rotate-idle';
+    await refresh();
+    await page.click('.rh-zoom button:nth-child(2)');
+    await resident.evaluate(el=>el.walk?.anim.finish());
+    await page.waitForSelector('.rh-walker',{state:'detached'});
+    assert.equal(await resident.locator('.rh-original-outer').count(),1);
+    phase='rotate-same';
+    await refresh();
+    assert.equal(await page.locator('.rh-walker').count(),0);
+    phase='rotate-work';
+    await refresh();
+    const approach=page.locator('.rh-walker[data-dressing=approach]');
+    await approach.waitFor({state:'attached'});
+    assert.equal(await approach.locator('.rh-original-outer').count(),1);
+    await resident.evaluate(el=>{window.trip=el.walk.anim;window.trip.pause();});
+    await refresh();
+    assert.ok(await resident.evaluate(el=>el.walk.anim===window.trip));
+    await resident.evaluate(el=>el.walk.anim.finish());
+    const changing=page.locator('.rh-walker[data-dressing=change]');
+    await changing.waitFor({state:'attached'});
+    await resident.evaluate(el=>el.walk.anim.pause());
+    const atCabinet=await changing.boundingBox(), doors=await cabinet.boundingBox();
+    assert.ok(Math.abs(atCabinet.x+atCabinet.width/2-doors.x-doors.width/2)<4);
+    assert.ok(Math.abs(atCabinet.y+atCabinet.height-doors.y-doors.height)<12);
+    await resident.evaluate(el=>el.walk.anim.finish());
+    await page.waitForSelector('.rh-walker[data-dressing=return]',{state:'attached'});
+    assert.equal(await page.locator('.rh-walker .rh-original-outer').count(),0);
+    await resident.evaluate(el=>el.walk.anim.finish());
+    await page.waitForSelector('.rh-walker',{state:'detached'});
+    assert.equal(await resident.locator('.rh-original-outer').count(),0);
+    assert.deepEqual((await looks()).one,committed.appearances.one);
+    phase='rotate-pause';
+    await refresh();
+    assert.equal(await resident.locator('.rh-original-outer').count(),0);
+    assert.equal(await page.locator('.rh-walker').count(),0);
+    // 还没走到衣柜就收到新任务，沿用正在穿的衣服，不跑第二趟。
+    phase='rotate-idle';
+    await refresh();
+    await approach.waitFor({state:'attached'});
+    await resident.evaluate(el=>{el.walk.anim.pause();el.walk.anim.currentTime=380;});
+    phase='rotate-work';
+    await refresh();
+    assert.equal(await page.locator('.rh-walker[data-dressing]').count(),0);
+    await resident.evaluate(el=>el.walk?.anim.finish());
+    await page.waitForSelector('.rh-walker',{state:'detached'});
+    await page.emulateMedia({reducedMotion:'reduce'});
+    phase='rotate-idle';
+    await refresh();
+    assert.equal(await page.locator('.rh-walker').count(),0);
+    assert.equal(await resident.locator('.rh-original-outer').count(),1);
+    await page.emulateMedia({reducedMotion:'no-preference'});
+    phase='done';
+    await refresh();
 
     // 环境切换（含空区外立面）、真实时间线读取和只读回放。
     await page.click('#rhMoreBtn');

@@ -1536,6 +1536,8 @@ body.rehearsal-open .panel {
 #rehearsal .rh-walker .rh-arm-front {transform-origin:8px -23px;animation:rh-stride .22s ease-in-out infinite alternate-reverse}
 #rehearsal .rh-walker .rh-arm-back {transform-origin:-8px -23px;animation:rh-stride .22s ease-in-out infinite alternate}
 #rehearsal .rh-walker .rh-part-body {animation:rh-step .11s ease-in-out infinite alternate}
+#rehearsal .rh-walker[data-dressing=change] :is(.rh-legs > *,.rh-arm-front,.rh-arm-back,.rh-part-body) {animation:none}
+#rehearsal .rh-walker[data-dressing=change]::after {content:'✦';position:absolute;top:-5px;right:0;color:#ffe1a5;text-shadow:0 0 6px #ffbd6d}
 
 /* 日照、城市远景和窗外天气共用同一组色温。 */
 #rehearsal {
@@ -1693,6 +1695,9 @@ dialog.rh-closet {
 .rh-closet .wc-extra input {flex:1}
 .rh-closet .wc-extra :is(textarea,select) {width:100%}
 .rh-closet .wc-extra textarea {min-height:115px;resize:vertical}
+.rh-closet .wc-scenes {width:100%;padding:0;border:0}
+.rh-closet .wc-scenes button {flex:1;white-space:nowrap;padding-inline:4px}
+.rh-closet .wc-grid .wc-archived {display:block;margin:3px auto 0;color:#d4ae78}
 
 /* 团队衣柜沿用个人衣柜的试穿卡片与配色，名单在窗内滚动。 */
 .wc-team header select {max-width:62%}
