@@ -59,19 +59,24 @@ ILLUSTRATION_JS = r"""
         path('M-18 9 Q-21 18 -16 20 L-19 23 L-14 22 Q-13 27 -8 29 L-9 26 Q-5 30 0 28 L-1 23 Q-9 23 -6 12',grad(10,30,base,mid,deep),edge);
       }else if(short)path('M-17 12 Q-22 20 -16 25 L-17 23 Q-16 29 -9 31 L-10 28 Q0 35 12 29 L11 30 Q20 25 18 14',mid,edge);
       if(!back){
-        const face=profile?'M-4 9 Q9 -2 16.7 10 Q18 13 16.85 18.5 C16.55 20 18 20.95 18.65 21.85 Q19.05 22.6 17.35 23.12 Q16.9 23.6 17.15 24.7 Q17.5 25.4 16.7 25.92 Q17.05 26.85 16.22 27.3 C15.86 28.7 16 30.18 13.9 30.5 C10 30.6 6.3 28.6 2 25.2Z':
-          side?'M-12 10 Q0 -3 17 10 Q20 22 15 27 Q11 31 7 32 Q1 32 -9 25Z':
+        const face=profile?'M-4 9 Q9 -2 16 10 C17 14 15.6 17 16 19 Q16.2 20.6 17.6 22 Q18 22.6 16.5 23.2 L16 24.7 Q16.5 25.2 15.7 25.9 Q16 26.6 15.3 27.2 Q14.8 30.8 12.6 30.8 C9 30.6 6.5 28.4 2 25.2Z':
+          side?'M-12 10 Q0 -3 16 10 Q19.5 20.5 14.6 26.5 Q10.5 31.8 6.2 32.1 Q2 31.9 -8.8 24.8Z':
           'M-15 10 Q0 -4 15 10 Q17 23 11 26.5 Q3 32 0 32.3 Q-3 32 -11 26.5 Q-17 23 -15 10Z';
         path(face,grad(10,32,'#e59179','#ffdec6',skin,'#fff2e8'),'#a4564b',.48);
-        const ear=profile ? .6:turn-14;
+        // 耳根藏在鬓发下，耳垂接入下颌线。
+        const ear=profile ? .6:turn-13.2;
         if(side){
-          oval(ear,22,profile?2.5:2.9,profile?3:3.6,skin,'#be816b');
-          path(`M${ear-1.4} 22 q1 -3 2 0 l-1 1`,null,'#e5a08d');
-          if(has('earrings'))oval(ear,25,1,1,wear.rim||gold,ink);
+          c.save();c.translate(ear,22);
+          path('M1 2.9 Q-1.3 3.2 -2.2 -.5 C-3 -4 1 -3.6 1.4 -1.5',grad(-3,3,'#eeac97',skin),'#b88273',.42);
+          path('M-1.3 -.3 Q-1.3 -2 .1 -1.1 L-.5 .6',null,'#d78a78',.43);
+          if(has('earrings'))oval(.1,2.7,.92,.92,wear.rim||gold,ink);
+          c.restore();
         }
         for(const s of profile?[-1]:[-1,1]){
-          const far=side&&s===1,x=profile?12.25:turn+s*(far?6:6.6);
-          c.save();c.translate(x,profile?20.35:21);c.scale(s*(profile ? .8:far ? .81:1.05),expression==='focus' ? .8:model==='user' ? .97:1);
+          const far=side&&s===1,x=profile?11.55:turn+s*(far?5.65:6.4);
+          c.save();c.translate(x,profile?20.9:21.65-(far ? .45:0));
+          const eyeHeight=model==='user' ? .86:twin ? .96:.91;
+          c.scale(s*(profile ? .82:far ? .79:1.04),eyeHeight*(expression==='focus' ? .82:1));
           oval(.8,4.1,3.3,1.2,'#ff92853a');
           path('M1 4.5 l.5 -.75 M2 4.5 l.5 -.75',null,'#df806273',.29);
           const colors=irises[twin&&s*(side||1)>0?'amber':model];
@@ -89,8 +94,8 @@ ILLUSTRATION_JS = r"""
           }
           else{
             path('M-4 0 Q-1 -6.5 3.65 -2 Q4 3.8 0 3.6 Q-3.5 3.6 -4 0','#fffafa');
-            oval(0,.1,2.84,3.48,grad(-3,3.6,...colors),lash,.36);
-            oval(0,-.2,1.57,2.22,lash);
+            oval(s*turn*.083,.1,2.72,3.28,grad(-3,3.6,...colors),lash,.36);
+            oval(s*turn*.083,-.2,1.39,2.08,lash);
             path('M-2 1 Q0 3.9 2 1 Q1 3.5 0 3.2 Q-1 3.4 -2 1',spark);
             oval(-s*(side||1)*.94,-1.18,1.02,1.04,'#fffaf1');
             oval(1.4,1.52,.65,.49,spark);oval(.2,2.7,.65,.27,'white');
@@ -106,7 +111,7 @@ ILLUSTRATION_JS = r"""
           c.restore();
         }
         if(has('glasses'))path(profile?'M10 18 L1 19.5':`M${turn-2} 20 h4`,null,wear.rim||'#77667d',.6);
-        c.save();c.translate(profile?15.53:turn*1.45,profile?25.8:27);
+        c.save();c.translate(profile?14.65:turn*1.45,profile?25.8:27.5);
         if(profile)c.scale(.79,.83);
         path(expression==='smile'?'M-2 0 Q0 3 2 0':expression==='frown'?'M-1 1 Q0 -1 1 1':'M-1.35 0 Q0 .58 1.35 0',null,'#974e4a',.68);
         c.restore();
@@ -129,6 +134,10 @@ ILLUSTRATION_JS = r"""
           path(`M${spread} -7 Q${x+3} -1 ${x+2} 7`,null,light,.48);
         }
       });
+      if(side&&!back&&!profile){
+        path('M-15 8 Q-8 12 -9 22 Q-10 18 -13 18 L-12 20 Q-17 17 -15 8',hair,mid,.36);
+        path('M-11 13 Q-6 16 -7.8 24 Q-8 20 -11 18',hair,mid,.32);
+      }
       if(back&&cut==='long'){
         path('M-16 11 C-19 35 4 37 -5 58 C6 55 6 44 10 36 Q17 24 17 10',grad(10,57,base,mid,base,light,mid));
         for(const s of [-1,1])mirror(s,()=>{
@@ -256,7 +265,11 @@ ILLUSTRATION_JS = r"""
         c.save();c.translate(x,y);c.scale(side||s,1);
         const [dark,,lit]=ramp(wear.shoe),sport=has('sneakers');
         const upper=grad(-5,3,lit,wear.shoe,dark);
-        if(!back&&side)c.scale(profile?1.22:1.06,1);
+        // 足尖略朝下，鞋面在俯视时可见，鞋底仍贴合原来的足点。
+        if(!back){
+          c.translate(0,-.55);c.scale(profile?1.19:side?1.05:.93,profile?1.12:1.23);
+          c.rotate(profile ? .035:side ? .085:.11);
+        }
         path(profile?'M-4 -4.8 Q-1 -3.8 1 -5 Q2 -2 5 -1.8 Q7 -1.3 6 1.9 Q1 3 -4 2Z':'M-4 -4 Q-2 -5 2 -4 Q3 -2 5 -2 Q7 -1 6 2 Q2 3.6 -4 2Z',upper,ink,.56);
         stroke('M-3.6 1.6 Q1 2.9 5.9 1.3',sport?'#fffdf9':'#271e2b',sport?1.65:1);
         if(!back){
@@ -276,8 +289,13 @@ ILLUSTRATION_JS = r"""
         const [x,y]=palm,wrist=lerp(palm,elbow,Math.min(.48,3.6/Math.max(1,Math.hypot(x-elbow[0],y-elbow[1]))));
         const axis=Math.atan2(elbow[0]-x,y-elbow[1]);
         c.save();c.translate(x,y);c.rotate(axis);c.scale(s,1);
-        path('M-2 -4 L2 -4 Q3 1 1.7 2.5 Q.2 3.7 -1.6 2.2 Q-2.1 2 -2.1 .8 Q-3.4 .6 -2.6 -.7Z',grad(-3,3,'#e5a68c',skin,'#ffdcc8'),'#ad645b',.42);
-        path('M-2 .9 Q-.9 1 -1 -.5 M0 2.6 L-.2 1.5 M1 2.6 L.9 1.4',null,'#cf8e80',.33);
+        if(rig.grip===hand){
+          path('M-2.1 -4 L2 -4 Q3 -2 2.8 0 Q2.8 2 1.4 2.4 L-1.4 2 Q-3 1.8 -2.7 -.4 L-3 -1.8 Q-2.5 -2.6 -1 -1.2 L.3 -.3 Q.8 -1.6 -2.1 -4Z',grad(-3,2,skin,'#ffc7a2'),'#995849',.46);
+          path('M-2 -1 L-.5 .1 M-.9 1.8 L-.6 1 M.45 2 L.7 1',null,'#cd876e',.38);
+        }else{
+          path('M-2 -4 L2 -4 Q3 1 1.7 2.5 Q.2 3.7 -1.6 2.2 Q-2.1 2 -2.1 .8 Q-3.4 .6 -2.6 -.7Z',grad(-3,3,'#e5a68c',skin,'#ffdcc8'),'#ad645b',.42);
+          path('M-2 .9 Q-.9 1 -1 -.5 M0 2.6 L-.2 1.5 M1 2.6 L.9 1.4',null,'#cf8e80',.33);
+        }
         c.restore();
         if(rig.grip===hand){
           tapered(shoulder,elbow,4.4,3.9,knit,seam);
@@ -294,6 +312,13 @@ ILLUSTRATION_JS = r"""
           path('M-3.4 -7 Q-2 -5 2 -6 M-3 -10 L-.4 -8.6',null,glow,.56);
           path('M-3.68 -5.5 Q0 -4.6 3.68 -5.5 L3.2 -2 Q0 -1 -3.2 -2Z',knit,seam);
           for(let j=-2.5;j<3;j++)stroke(`M${j} -4.6 v2.4`,glow,.34);
+          c.restore();
+        }
+        // 让肩袖的亮面顺着肩线延伸，消除上臂顶端的圆形分界。
+        if(coat){
+          c.save();c.translate(...shoulder);
+          c.scale(profile?-side:s,1);
+          path('M-4 -2.1 Q-.6 -4.8 2.4 -2.5 L3.3 -.3 Q.6 -2.5 -3.8 .4Z',grad(-4,1,glow,cloth));
           c.restore();
         }
         if(hand==='left'&&(has('watch')||has('bracelet'))){
@@ -331,8 +356,20 @@ ILLUSTRATION_JS = r"""
         path(`M-20 50 H20 V${h} H-20Z`,grad(50,h,'#26132688','#271b3200','#ffe3c516'));
         stroke(`M${swing-flare} ${h-3} q${flare} 4 ${flare*2} 0`,ridge,.53);
         c.restore();
-      }else path(`M-${w} 49 H${w} L${w-1} 61 Q0 59 -${w-1} 61Z`,pleat,shade);
-      path(`M-${w} 35 Q0 25 ${w} 35 Q${w-1} 42 ${w+1} 50 L${w} 55 Q0 57 -${w} 55 L-${w+1} 50 Q-${w-1} 42 -${w} 35Z`,knit,seam,.62);
+      }else{
+        const offset=rig.pelvis[0];
+        path(`M-${w} 49 H${w} Q${w+offset+1} 55 ${w+offset-1} 60 L${offset} 59 L${offset-w+1} 60 Q${offset-w-1} 55 -${w} 49Z`,grad(49,60,shade,pleat));
+        if(!profile)stroke(`M${offset} 56 v3 l-1 2`,shade,.62);
+      }
+      // 侧面沿肩峰、背弧和髋部落笔，正面留出斜肩与收腰。
+      if(profile){
+        c.save();c.scale(side,1);
+        path('M-4 31 C-9 33 -9 39 -7.6 45 Q-7 47 -9.4 52 L-9 55 Q-1 57 7.8 54.5 C6 45 11 42 6 34 Q2 30 -4 31Z',knit,seam,.6);
+        path('M-7.7 36 Q-5.8 44 -8.6 52 Q-5 51 -4.6 45Z',seam+'66');
+        c.restore();
+      }else{
+        path(`M-${w+1} 35 Q-5 30 0 30 Q6 30 ${w+1} 35 C${w+2} 41 ${w-2} 45 ${w+1} 51 L${w} 55 Q0 58 -${w} 55 L-${w+1} 51 C-${w-2} 46 -${w+2} 40 -${w+1} 35Z`,knit,seam,.6);
+      }
       if(coat){
         for(const s of [-1,1])mirror(s,()=>{
           for(let j=0;j<5;j++){
@@ -347,10 +384,10 @@ ILLUSTRATION_JS = r"""
       }
       if(profile){
         c.save();c.scale(side,1);
-        path('M-4 25 Q-2 29 -4 33 Q0 36 5.6 34 L6.5 26Z',grad(26,34,'#ba7762',skin),'#a56851');
-        if(coat&&!has('closed'))path('M4 33 Q6 38 7 52 L8 54 L8 40 L6 34Z','#fff8ee',seam);
+        path('M-4 25 Q-2 29 -5 32 C-1 34 2 35 5 34 Q4 30 6 26Z',grad(26,34,'#ba7762',skin),'#a56851');
+        if(coat&&!has('closed'))path('M4 33 Q6 38 6.5 52 L7.4 54 Q7 47 8.1 40 L6 34Z','#fff8ee',seam);
         if(has(user?'forest_shirt':'shirt')){
-          path('M-4 30 Q1 33 6 32.6 L7.6 37 L4 35.6 L1 37 L-4 34Z','#fff8ee','#b69179',.42);
+          path('M-4 30 Q-1 32.1 5 31.7 L7.3 36.8 L4 35.6 L1 37 L-4 34Z','#fff8ee','#b69179',.42);
           if(coat)stroke('M-3 33 Q2 40 6 41 L7 53',glow,.86);
         }
         if(has('bow')||has('tie')){

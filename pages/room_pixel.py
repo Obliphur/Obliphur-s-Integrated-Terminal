@@ -109,8 +109,8 @@ const RoomPixel = (() => {
     if(smooth){
       const art=illustration(ctx,wear);
       // 头部和背发共用偏移，发饰锚点也随之移动。
-      const shift=walk||rig.profile?0:rig.side||({user:-1,gemina:1}[model]||0);
-      const headY=16+bob-(walk?0:1);
+      const shift=rig.profile?-rig.side:walk?0:rig.side||({user:-1,gemina:1}[model]||0);
+      const headY=16+bob;
       rig.head[0]+=shift;rig.head[1]+=headY-16-bob;
       ctx.save();ctx.translate(48+shift,headY);
       if(!back)art.fall(rig);
@@ -123,7 +123,7 @@ const RoomPixel = (() => {
       if(daily&&action==='idle'&&model==='user'&&wear.has('bag')&&!back&&!rig.profile){
         const arm=limbs[dir==='se'?-1:1];
         rig.grip=arm.hand;
-        arm.elbow=[dir==='s'?14:dir==='se'?-12:11,48+bob];
+        arm.elbow=[dir==='s'?14:dir==='se'?-13:12,47+bob];
         arm.palm=dir==='se'?[-2,40+bob]:[4,46+bob];
       }
       ctx.save();ctx.translate(48,16);
