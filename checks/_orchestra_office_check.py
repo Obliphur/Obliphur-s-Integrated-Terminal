@@ -92,6 +92,12 @@ def check_backend(tmp: Path):
             "常驻员工",
         )
 
+        outfit = dict(outer_style="trench", outer_color="#abcdef", shoe_style="boots",
+                      shoe_color="#121314", bottom_style="pleated", accessory="round_glasses",
+                      headwear="headphones", neckwear="badge")
+        assert rehearsal._clean_appearance(dict(outfit, hair_color="url(x)", top_style="bad")) == outfit
+        assert rehearsal._clean_appearance({"skin_tone": "#FFFFFF", "top_color": "#fff"}) is None
+
         # 4. 分件外观白名单校验与持久化
         data = hub.request({
             "op": "office_edit", "action": "set_appearance",

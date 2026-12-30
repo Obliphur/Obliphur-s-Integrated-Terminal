@@ -2041,6 +2041,139 @@ window.RehearsalOffice = (() => {
     body.append(section);
   }
 
+  function openWardrobe(emp, ap) {
+    const art = RehearsalArt;
+    const initial = art.resolveAppearance(emp, ap);
+    const options = { ...art.DEFAULT_OPTIONS, ...state.appearanceOptions };
+    const slots = {
+      top_style: ['上装', 'top_color', {shirt:'衬衫',hoodie:'卫衣',sweater:'条纹毛衣',vest:'马甲',blazer:'西装上衣'}],
+      outer_style: ['外套', 'outer_color', {none:'无外套',jacket:'短夹克',trench:'束腰风衣',cardigan:'针织开衫'}],
+      bottom_style: ['下装','bottom_color',{straight:'直筒裤',wide:'阔腿裤',pleated:'百褶裙'}],
+      shoe_style: ['鞋履','shoe_color',{loafers:'便鞋',sneakers:'运动鞋',boots:'短靴'}],
+      accessory: ['眼镜',null,{none:'不佩戴',round_glasses:'圆框眼镜',square_glasses:'方框眼镜'}],
+      headwear: ['头饰',null,{none:'不佩戴',headphones:'耳机',star_clip:'四芒星发卡'}],
+      neckwear: ['胸饰',null,{none:'不佩戴',badge:'工牌',tie:'领带',bow:'领结'}],
+      hair_style: ['发型','hair_color',{short:'短发',bob:'波波头',long:'长发',ponytail:'高马尾',curly:'微卷'}],
+      eye_style: ['眼神',null,{bright:'清亮',focused:'专注',gentle:'温和'}],
+      build: ['身形','skin_tone',{regular:'标准',slim:'修长',broad:'宽肩'}],
+    };
+    const poses = [['正面','stand_idle'],['右侧','walk'],['背面','back'],['左侧','walk'],['坐姿','sit_type']];
+    const modal = h('dialog','','rh-closet');
+    modal.setAttribute('aria-label','员工衣柜');
+    const heading = h('header');
+    const main = h('div','','wc-main'), left = h('div','','wc-stage'), right = h('div','','wc-items');
+    const model = h('div','','wc-model'), views = h('div','','wc-views');
+    const tabs = h('nav'), grid = h('div','','wc-grid'), dye = h('div','','wc-dye');
+    const message = h('small'), footer = h('footer');
+    message.setAttribute('role','status');
+    let look = initial, slot = 'top_style', view = 0, saving = false;
+    const history = [];
+    function change(next) {
+      history.push(look);
+      look = next;
+      message.textContent = '';
+      paint();
+    }
+    function figure(data, index) {
+      const svg = art.renderCharacterSVG(emp,data,poses[index][1],{flip:index===3});
+      svg.setAttribute('viewBox','-25 -64 50 72');
+      return svg;
+    }
+    function preview() {
+      model.replaceChildren(figure(look || art.resolveAppearance(emp),view));
+      Array.from(views.children).forEach((el,i)=>el.setAttribute('aria-pressed',String(i===view)));
+    }
+    function paint() {
+      const data = look || art.resolveAppearance(emp);
+      undo.disabled = !history.length;
+      preview();
+      for (const tab of tabs.children) tab.setAttribute('aria-pressed',String(tab.dataset.slot===slot));
+      const [label,color,items] = slots[slot];
+      grid.replaceChildren();
+      for (const [key,name] of Object.entries(items)) {
+        const card = btn('',()=>change({...data,[slot]:key}));
+        const sample = {...data,[slot]:key};
+        if (slot==='top_style' || slot==='bottom_style') sample.outer_style='none';
+        if (slot==='top_style' || slot==='outer_style') sample.neckwear='none';
+        const svg = figure(sample,0);
+        const crop = {top_style:'-19 -30 38 26',outer_style:'-20 -31 40 30',bottom_style:'-16 -15 32 22',
+          shoe_style:'-13 -10 26 17',neckwear:'-15 -28 30 21',eye_style:'-16 -51 32 23'};
+        if (slot!=='build') svg.setAttribute('viewBox',crop[slot] || '-23 -61 46 39');
+        card.append(svg,h('span',name));
+        card.setAttribute('aria-pressed',String(data[slot]===key));
+        grid.append(card);
+      }
+      dye.replaceChildren();
+      if (color && data[slot]!=='none') {
+        dye.append(h('small',color==='skin_tone'?'肤色':label+'配色'));
+        for (const hex of options[color]) {
+          const sw = btn('',()=>change({...data,[color]:hex}),'wc-color');
+          sw.style.backgroundColor = hex;
+          sw.setAttribute('aria-label',hex);
+          sw.setAttribute('aria-pressed',String(data[color]===hex));
+          dye.append(sw);
+        }
+        if (color!=='skin_tone') {
+          const picker = h('input');
+          picker.type='color';
+          picker.value=data[color];
+          picker.setAttribute('aria-label','自定义颜色');
+          picker.onchange=()=>change({...data,[color]:picker.value});
+          dye.append(picker);
+        }
+      }
+    }
+    function close() { if (!saving) modal.close(); }
+    const undo = btn('撤销',()=>{ look=history.pop(); message.textContent=''; paint(); });
+    heading.append(h('strong','员工衣柜 · '+emp.name),btn('关闭',close));
+    poses.forEach(([name],i)=>views.append(btn(name,()=>{view=i;preview();})));
+    left.append(model,views);
+    for (const [key,[name]] of Object.entries(slots)) {
+      const tab = btn(name,()=>{slot=key;paint();});
+      tab.dataset.slot=key;
+      tabs.append(tab);
+    }
+    const tools = h('div','','wc-tools');
+    tools.append(undo,btn('恢复默认',()=>change(null)),btn('存为预设',()=>{
+      try {
+        localStorage.setItem('office.look',JSON.stringify(look || art.resolveAppearance(emp)));
+        message.textContent='已保存本机预设';
+      } catch { message.textContent='无法保存预设'; }
+    }),btn('试穿预设',()=>{
+      try {
+        const saved=JSON.parse(localStorage.getItem('office.look'));
+        if (!saved) { message.textContent='尚无预设'; return; }
+        const valid={};
+        for (const [key,values] of Object.entries(options)) {
+          const value=saved[key];
+          if (values.includes(value) || (key.endsWith('_color') && /^#[a-f0-9]{6}$/i.test(value))) valid[key]=value;
+        }
+        change(art.resolveAppearance(emp,valid));
+      } catch { message.textContent='无法读取预设'; }
+    }));
+    right.append(tabs,grid,dye,tools);
+    main.append(left,right);
+    const session=epoch;
+    footer.append(message,btn('取消',close),btn('加入草稿',async()=>{
+      saving=true;
+      main.inert=heading.inert=footer.inert=true;
+      try {
+        if (session!==epoch || state.preview || !getEmp(emp.id)) throw Error('办公室已变化或正在预览装修，请重新打开衣柜');
+        if (!state.editMode) setEditing(true);
+        await editBuilding('set_appearance',{employee_id:emp.id,appearance:look});
+        modal.close();
+        notify('装扮已加入草稿，点击「完成编辑」保存');
+      } catch (err) { message.textContent=err.message; }
+      finally { saving=false; main.inert=heading.inert=footer.inert=false; }
+    },'wc-apply'));
+    modal.append(heading,main,footer);
+    modal.oncancel=e=>{if(saving)e.preventDefault();};
+    modal.onclose=()=>modal.remove();
+    paint();
+    document.body.append(modal);
+    modal.showModal();
+  }
+
   function renderEmpPanel(empId, force) {
     const emp = getEmp(empId);
     if (!emp) { closePanel(); return; }
@@ -2124,6 +2257,7 @@ window.RehearsalOffice = (() => {
         }, 'rh-btn');
         opRow.append(followBtn);
       }
+      opRow.append(btn('更换装扮',()=>openWardrobe(emp,ap),'rh-btn'));
       taskCard.append(opRow);
 
       if (!emp.is_main && !emp.busy && !emp.needs_attention && !state.live.paused &&
@@ -2187,71 +2321,7 @@ window.RehearsalOffice = (() => {
       return;
     }
 
-    // 外观与服装
-    const secLook = h('details', '', 'rh-sec');
-    secLook.append(h('summary', '外观与服装'));
-    const lb = h('div', '', 'rh-sec-body');
-    const resolved = RehearsalArt.resolveAppearance(emp, ap);
-    const draft = { ...resolved };
-    const opts = state.appearanceOptions;
-    const figure = h('div','','rh-fitting');
-    function previewLook() {
-      av.replaceChildren(RehearsalArt.renderPortraitSVG(emp,draft));
-      figure.replaceChildren(...['stand_idle','walk','back','sit_type'].map((pose,i)=>
-        RehearsalArt.renderCharacterSVG(emp,draft,pose,{flip:i===2})));
-    }
-    previewLook();
-    lb.append(figure);
-    const labelMap = {
-      build: ['身形', {regular:'标准',slim:'修长',broad:'宽肩'}],
-      hair_style: ['发型', { short: '短发', bob: '波波头', long: '长发', ponytail: '高马尾', curly: '微卷' }],
-      top_style: ['上衣', { shirt: '衬衫', hoodie: '卫衣', blazer: '西装外套', sweater: '毛衣', vest: '马甲' }],
-      accessory: ['配饰', { none: '无', round_glasses: '圆框眼镜', square_glasses: '方框眼镜', headphones: '耳机', star_clip: '四芒星发卡', badge: '工牌' }],
-      eye_style: ['眼神', { bright: '清亮', focused: '专注', gentle: '温和' }],
-    };
-    for (const [k, [lbl, map]] of Object.entries(labelMap)) {
-      const sel = h('select', '', 'rh-select');
-      for (const v of opts[k] || []) sel.add(new Option(map[v] || v, v));
-      sel.value = draft[k];
-      sel.addEventListener('change', () => { draft[k] = sel.value; previewLook(); });
-      const wrap = h('label', lbl, 'rh-label');
-      wrap.append(sel);
-      lb.append(wrap);
-    }
-    for (const [k, lbl] of [['hair_color', '发色'], ['top_color', '上衣颜色'], ['bottom_color', '下装颜色']]) {
-      const row = h('div', '', 'rh-palette-row');
-      for (const hex of opts[k] || []) {
-        const sw = h('button', '', 'rh-swatch' + (draft[k] === hex ? ' active' : ''));
-        sw.type = 'button';
-        sw.style.backgroundColor = hex;
-        sw.addEventListener('click', () => {
-          draft[k] = hex;
-          previewLook();
-          row.querySelectorAll('.rh-swatch').forEach(x => x.classList.remove('active'));
-          sw.classList.add('active');
-        });
-        row.append(sw);
-      }
-      const wrap = h('label', lbl, 'rh-label');
-      wrap.append(row);
-      lb.append(wrap);
-    }
-    const lookBtns = h('div', '', 'rh-btn-row');
-    lookBtns.append(btn('存为预设',()=>{
-      localStorage.setItem('office.look',JSON.stringify(draft));
-      notify('已保存本机外观预设');
-    },'rh-btn sm'),btn('套用预设',()=>{
-      const preset=JSON.parse(localStorage.getItem('office.look') || 'null');
-      if (!preset) return notify('尚未保存外观预设');
-      return editBuilding('set_appearance',{employee_id:emp.id,appearance:preset});
-    },'rh-btn sm'));
-    lookBtns.append(
-      btn('保存外观', () => editBuilding('set_appearance', { employee_id: emp.id, appearance: draft }).then(() => notify('外观已加入草稿')), 'rh-btn primary sm'),
-      btn('恢复默认', () => editBuilding('set_appearance', { employee_id: emp.id, appearance: null }).then(() => notify('已恢复默认外观')), 'rh-btn sm'),
-    );
-    lb.append(lookBtns);
-    secLook.append(lb);
-    body.append(secLook);
+    body.append(btn('更换装扮',()=>openWardrobe(emp, ap),'rh-btn'));
 
     // 员工设置与工位
     const secSet = h('details', '', 'rh-sec');

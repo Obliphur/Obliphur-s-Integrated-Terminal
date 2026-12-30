@@ -1586,7 +1586,6 @@ body.rehearsal-open .panel {
 @keyframes rh-rain {to {background-position:0 56px}}
 @keyframes rh-snow {to {background-position:67px 249px,-113px 298px}}
 @media (prefers-reduced-motion:reduce) {#rehearsal .rh-weather {animation:none!important}}
-#rehearsal .rh-fitting {display:flex;justify-content:space-around;background:#101929;border-radius:9px;padding:12px}
 #tools .rh-pref {display:flex;align-items:center;justify-content:space-between;gap:32px;padding:10px}
 #rehearsal .rh-signal, #rehearsal .rh-meeting {
   position:absolute;z-index:10;white-space:nowrap;line-height:1.5;
@@ -1630,3 +1629,47 @@ body.rehearsal-open .panel {
 }
 #rehearsal .rh-roof {position:relative}
 #tools .rh-result[hidden] {display:none}
+
+/* Employee wardrobe sits in the top layer, outside the zoomable office. */
+dialog.rh-closet {
+  width:min(790px,94vw);max-height:92dvh;overflow:auto;padding:0;margin:auto;
+  border:1px solid #415064;border-radius:19px;background:#141d2c;color:#ecf2ff;
+  box-shadow:0 24px 85px #02061088;font:14px/1.5 system-ui,"Microsoft YaHei",sans-serif;
+}
+.rh-closet::backdrop {background:#060d1bd4}
+.rh-closet :is(header,footer,.wc-tools,.wc-views,.wc-dye) {display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.rh-closet :is(header,footer) {padding:14px 20px;justify-content:space-between}
+.rh-closet strong {font-size:17px}
+.rh-closet small {color:#acbdd3;font-size:12px;margin-right:auto}
+.rh-closet footer small {flex:1}
+.rh-closet button {cursor:pointer;border:1px solid transparent;border-radius:9px;background:#202c40;color:#c5d1e1;font:inherit;font-size:13px;padding:7px 11px}
+.rh-closet button:hover {background:#2c3a50;color:white}
+.rh-closet button:disabled {opacity:.45;cursor:default}
+.rh-closet button[aria-pressed=true] {color:#e1fff8;border-color:#71d6c2;background:#214146}
+.rh-closet button.wc-apply {background:#84e0c8;color:#102b32;font-weight:bold;padding-inline:20px}
+.rh-closet .wc-main {display:grid;grid-template-columns:36% 1fr;border-block:1px solid #2a394e}
+.rh-closet .wc-stage {display:flex;flex-direction:column;justify-content:center;background:radial-gradient(ellipse at 50% 45%,#425676,#1a283d 73%);padding:18px 8px}
+.rh-closet .wc-model {display:grid;place-items:center;flex:1}
+.rh-closet .wc-model svg {width:100%;height:clamp(180px,37vh,310px);filter:drop-shadow(0 9px 6px #0b112744)}
+.rh-closet .wc-views {justify-content:center;gap:3px}
+.rh-closet .wc-views button {font-size:12px;padding:6px}
+.rh-closet .wc-items {padding:18px;display:flex;flex-direction:column;gap:16px}
+.rh-closet nav {display:grid;grid-template-columns:repeat(5,1fr);gap:5px}
+.rh-closet nav button {padding:6px 0}
+.rh-closet .wc-grid {display:grid;grid-template-columns:repeat(3,1fr);gap:9px;flex:1;align-content:start;min-height:220px}
+.rh-closet .wc-grid button {position:relative;padding:8px 0}
+.rh-closet .wc-grid button[aria-pressed=true]::after {content:'✓';position:absolute;right:7px;top:3px;color:#84e0c8}
+.rh-closet .wc-grid svg {display:block;width:100%;height:64px;margin-bottom:5px}
+.rh-closet .wc-dye {min-height:28px}
+.rh-closet .wc-color {width:23px;height:23px;border-radius:50%;padding:0;border:1px solid #ffffff30}
+.rh-closet .wc-color[aria-pressed=true] {outline:2px solid #84e0c8;outline-offset:2px}
+.rh-closet input[type=color] {cursor:pointer;width:32px;height:26px;padding:0;border:0;background:none}
+.rh-closet .wc-tools {border-top:1px solid #2a394e;padding-top:12px}
+@media(max-width:700px){
+  .rh-closet .wc-main {grid-template-columns:1fr}
+  .rh-closet .wc-model svg {height:150px}
+  .rh-closet .wc-stage,.rh-closet .wc-items {padding:10px;gap:8px}
+  .rh-closet .wc-grid {min-height:0}
+  .rh-closet .wc-grid svg {height:42px}
+  .rh-closet .wc-tools button {font-size:12px;padding:5px}
+}

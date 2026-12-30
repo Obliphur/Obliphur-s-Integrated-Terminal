@@ -255,14 +255,32 @@ async function run() {
     // 5. 点击员工小人弹出右侧详情并保存外观
     await page.click('#rehearsal .rh-actor >> nth=0');
     await page.waitForSelector('#rehearsal .rh-panel:not([hidden])');
-    await page.evaluate(() => {
-      const sec = [...document.querySelectorAll('#rehearsal details.rh-sec')].find(d => d.querySelector('summary').textContent.includes('外观'));
-      sec.open = true;
-    });
-    await page.selectOption('.rh-panel .rh-sec:has(.rh-fitting) select >> nth=0','broad');
-    assert.equal(await page.locator('.rh-fitting .rh-actor-svg').count(),4);
-    await page.click('#rehearsal button:has-text("保存外观")');
-    await page.waitForTimeout(150);
+    const dress = () => page.click('.rh-panel button:has-text("更换装扮")');
+    const closet = page.locator('dialog.rh-closet');
+    const pick = name => closet.getByRole('button',{name,exact:true}).click();
+    await dress();
+    await pick('外套');
+    await pick('束腰风衣');
+    await pick('取消');
+    await dress();
+    await pick('外套');
+    assert.equal(await closet.locator('.wc-grid [aria-pressed=true]').textContent(),'无外套');
+    await pick('短夹克');
+    await pick('撤销');
+    assert.equal(await closet.locator('.wc-grid [aria-pressed=true]').textContent(),'无外套');
+    await pick('短夹克');
+    await closet.locator('input[type=color]').fill('#334455');
+    await pick('身形');
+    await pick('宽肩');
+    await pick('左侧');
+    await pick('坐姿');
+    await pick('加入草稿');
+    await closet.waitFor({state:'detached'});
+    await dress();
+    await pick('外套');
+    assert.equal(await closet.locator('input[type=color]').inputValue(),'#334455');
+    await page.keyboard.press('Escape');
+    await closet.waitFor({state:'detached'});
 
     // 6. 点击开发部门房间，验证右侧面板可滚动且底部「房间设置」可见可点，再执行 AI 装修预览 + 应用
     await page.click('#rehearsal .rh-room:has-text("开发部门")');

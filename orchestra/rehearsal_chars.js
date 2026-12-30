@@ -5,6 +5,13 @@ window.RehearsalArt = (() => {
   const OUTLINE = '#171c26';
 
   const DEFAULT_OPTIONS = {
+    "outer_style": ["none", "jacket", "trench", "cardigan"],
+    "outer_color": ["#526887", "#bd9269", "#57786f", "#874b62", "#ddd5c4"],
+    "bottom_style": ["straight", "wide", "pleated"],
+    "shoe_style": ["loafers", "sneakers", "boots"],
+    "shoe_color": ["#1c222d", "#764c39", "#dddfe4", "#954451"],
+    "headwear": ["none", "headphones", "star_clip"],
+    "neckwear": ["none", "badge", "tie", "bow"],
     hair_style: ['short', 'bob', 'long', 'ponytail', 'curly'],
     hair_color: ['#2b303a', '#4a3728', '#6d4c41', '#3a4f7a', '#8d5b4c', '#c9ccd6', '#7a5195', '#2e4038'],
     skin_tone: ['#f5dcc4', '#efd0b1', '#e5be9b', '#d3a683'],
@@ -48,6 +55,8 @@ window.RehearsalArt = (() => {
     const isMain = !!emp?.is_main;
     const base = {
       build: 'regular',
+      outer_style: 'none', outer_color: '#526887', bottom_style: 'straight',
+      shoe_style: 'loafers', shoe_color: '#1c222d', headwear: 'none', neckwear: 'none',
       hair_style: isMain ? 'bob' : DEFAULT_OPTIONS.hair_style[h % DEFAULT_OPTIONS.hair_style.length],
       hair_color: isMain ? '#c9ccd6' : DEFAULT_OPTIONS.hair_color[(h >>> 3) % DEFAULT_OPTIONS.hair_color.length],
       skin_tone: DEFAULT_OPTIONS.skin_tone[(h >>> 6) % DEFAULT_OPTIONS.skin_tone.length],
@@ -57,7 +66,16 @@ window.RehearsalArt = (() => {
       accessory: isMain ? 'star_clip' : DEFAULT_OPTIONS.accessory[(h >>> 17) % DEFAULT_OPTIONS.accessory.length],
       eye_style: DEFAULT_OPTIONS.eye_style[(h >>> 20) % DEFAULT_OPTIONS.eye_style.length],
     };
-    return custom ? { ...base, ...custom } : base;
+    // Split legacy single-slot accessories without changing existing employees.
+    const look = { ...base, ...custom };
+    if (['star_clip','headphones'].includes(look.accessory)) {
+      look.headwear = custom?.headwear ?? look.accessory;
+      look.accessory = 'none';
+    } else if (look.accessory === 'badge') {
+      look.neckwear = custom?.neckwear ?? 'badge';
+      look.accessory = 'none';
+    }
+    return look;
   }
 
   function drawBackHair(g, ap) {
@@ -104,16 +122,43 @@ window.RehearsalArt = (() => {
       s('rect', { x: -9.5, y: -42.5, width: 8.5, height: 6.5, rx: 1.4, fill: 'rgba(180,220,255,0.14)', stroke: '#d2dceb', 'stroke-width': 1.2 }, g);
       s('rect', { x: 1.5, y: -42.5, width: 8.5, height: 6.5, rx: 1.4, fill: 'rgba(180,220,255,0.14)', stroke: '#d2dceb', 'stroke-width': 1.2 }, g);
       s('line', { x1: -1, y1: -39.5, x2: 1.5, y2: -39.5, stroke: '#d2dceb', 'stroke-width': 1.1 }, g);
-    } else if (ap.accessory === 'headphones') {
+    }
+    if (ap.headwear === 'headphones') {
       s('path', { d: 'M-15,-42 C-15,-59 15,-59 15,-42', fill: 'none', stroke: '#4d5d75', 'stroke-width': 3 }, g);
       s('rect', { x: -17.5, y: -44, width: 4.5, height: 9, rx: 2, fill: '#79a8f2', stroke: OUTLINE, 'stroke-width': 1.2 }, g);
       s('rect', { x: 13, y: -44, width: 4.5, height: 9, rx: 2, fill: '#79a8f2', stroke: OUTLINE, 'stroke-width': 1.2 }, g);
-    } else if (ap.accessory === 'star_clip') {
+    } else if (ap.headwear === 'star_clip') {
       s('path', {
         d: 'M7.5,-50.5 L8.8,-47.5 L11.8,-46.3 L8.8,-45.1 L7.5,-42.1 L6.2,-45.1 L3.2,-46.3 L6.2,-47.5 Z',
         fill: '#d9e7ff', stroke: OUTLINE, 'stroke-width': 1,
       }, g);
-    } else if (ap.accessory === 'badge') {
+    }
+  }
+
+  function drawLayers(body, ap, seated, back) {
+    const path = (d, fill, stroke = OUTLINE) => s('path', { d, fill, stroke, 'stroke-width': 1, 'stroke-linejoin': 'round' }, body);
+    if (ap.bottom_style === 'pleated') {
+      path(seated ? 'M-8 -11 H9 L12 -5 H-8Z' : 'M-8 -11 H8 L11 -4 Q0 -2 -11 -4Z', ap.bottom_color);
+      path('M-4 -9 l-1 5 M0 -9 v5 M4 -9 l1 5', 'none', '#ffffff60');
+    }
+    if (ap.outer_style !== 'none') {
+      const hem = ap.outer_style === 'trench' && !seated ? -5 : -9;
+      const open = ap.outer_style === 'cardigan' ? 5 : 3;
+      for (const sign of [-1,1]) {
+        const piece = path('M0 -26 L-10 -25 L-11 '+hem+' H'+(back ? 0 : -open)+' L'+(back ? 0 : -open)+' -17 Z', ap.outer_color);
+        piece.setAttribute('transform','scale('+sign+' 1)');
+        if (!back) {
+          const lapel = path(ap.outer_style === 'cardigan' ? 'M-3 -24 L-5 -17 V-10' : 'M-5 -25 L-8 -21 H-6 L-7 -19 L-3 -15', 'none', '#ffffff90');
+          lapel.setAttribute('transform','scale('+sign+' 1)');
+        }
+      }
+      if (ap.outer_style === 'trench') path('M-10 -13 H10','none','#161b2866');
+    }
+    if (back) return;
+    const g = body;
+    if (ap.neckwear === 'tie') path('M-2 -25 H2 L1 -22 L2 -14 L0 -12 L-2 -14 L-1 -22Z','#bc5360');
+    if (ap.neckwear === 'bow') path('M-5 -25 L0 -23 L5 -25 V-20 L0 -22 L-5 -20Z','#c55666');
+    if (ap.neckwear === 'badge') {
       s('line', { x1: -3, y1: -26, x2: 2, y2: -17, stroke: '#8ba4cc', 'stroke-width': 1.2 }, g);
       s('rect', { x: -0.5, y: -17.5, width: 5.5, height: 7, rx: 1, fill: '#eef4ff', stroke: OUTLINE, 'stroke-width': 1 }, g);
     }
@@ -131,6 +176,7 @@ window.RehearsalArt = (() => {
       return;
     }
     const eyes = s('g', {class:'rh-eyes'}, g);
+    if (ap.eye_style === 'focused') s('path',{d:'M-7 -43 l4 1 M8 -43 l-4 1',stroke:OUTLINE,'stroke-width':1.2},eyes);
     const r = ap.eye_style === 'bright' ? 2.1 : 1.7;
     s('ellipse', { cx: -4.6, cy: eyeY, rx: r, ry: isFocused ? r * 0.72 : r * 1.05, fill: '#1a2232' }, eyes);
     s('ellipse', { cx: 5.6, cy: eyeY, rx: r, ry: isFocused ? r * 0.72 : r * 1.05, fill: '#1a2232' }, eyes);
@@ -181,6 +227,8 @@ window.RehearsalArt = (() => {
 
   function renderCharacterSVG(emp, customAppearance, pose = 'stand_idle', opts = {}) {
     const ap = resolveAppearance(emp, customAppearance);
+    const back = pose === 'back' || pose === 'stand_write';
+    const sleeve = ap.outer_style === 'none' ? ap.top_color : ap.outer_color;
     const seated = pose.startsWith('sit_');
     const flip = !!opts.flip;
     const svg = s('svg', {
@@ -208,20 +256,24 @@ window.RehearsalArt = (() => {
     }, body);
     s('path', {
       class: 'rh-arm-back',
-      d: backArmD, fill: 'none', stroke: ap.top_color, 'stroke-width': 3.6, 'stroke-linecap': 'round',
+      d: backArmD, fill: 'none', stroke: sleeve, 'stroke-width': 3.6, 'stroke-linecap': 'round',
     }, body);
 
     // 3. 腿部与鞋
+    const legs = seated ? body : s('g', {class:'rh-legs'}, body);
     if (seated) {
       s('rect', { x: -8, y: -11, width: 16, height: 6, rx: 2.5, fill: ap.bottom_color, stroke: OUTLINE, 'stroke-width': 1.5 }, body);
       s('rect', { x: 4, y: -8, width: 6, height: 7, rx: 2, fill: ap.bottom_color, stroke: OUTLINE, 'stroke-width': 1.5 }, body);
-      s('ellipse', { cx: 8, cy: -1, rx: 4, ry: 2.2, fill: '#1c222d' }, body);
     } else {
-      const legs = s('g', { class: 'rh-legs' }, body);
-      s('rect', { x: -6.5, y: -11, width: 5, height: 11, rx: 2, fill: ap.bottom_color, stroke: OUTLINE, 'stroke-width': 1.5 }, legs);
-      s('rect', { x: 1.5, y: -11, width: 5, height: 11, rx: 2, fill: ap.bottom_color, stroke: OUTLINE, 'stroke-width': 1.5 }, legs);
-      s('ellipse', { cx: -4, cy: 0.2, rx: 3.8, ry: 2, fill: '#1c222d' }, legs);
-      s('ellipse', { cx: 4, cy: 0.2, rx: 3.8, ry: 2, fill: '#1c222d' }, legs);
+      const wide = ap.bottom_style === 'wide';
+      for (const cx of [-4,4]) s('rect', { x: cx-(wide?3.8:2.5), y:-11, width:wide?7.6:5, height:11, rx:wide?1:2, fill:ap.bottom_color, stroke:OUTLINE, 'stroke-width':1.5 }, legs);
+    }
+    for (const cx of seated ? [8] : [-4,4]) {
+      const step = s('g', {}, legs);
+      const foot = s('g',{transform:'translate('+cx+' '+(seated?-1:0)+')'},step);
+      if (ap.shoe_style === 'boots') s('rect',{x:-3,y:-5,width:6,height:6,rx:1,fill:ap.shoe_color,stroke:OUTLINE},foot);
+      s('ellipse',{cx:0,cy:0,rx:3.8,ry:2,fill:ap.shoe_color,stroke:OUTLINE,'stroke-width':.6},foot);
+      if (ap.shoe_style === 'sneakers') s('path',{d:'M-3 1 H3',stroke:'#fff','stroke-width':1.5},foot);
     }
 
     // 4. 躯干与上衣
@@ -232,7 +284,9 @@ window.RehearsalArt = (() => {
     if (ap.top_style === 'sweater') {
       for (const y of [-21,-17,-13]) s('path',{d:`M-8 ${y}h16`,stroke:'#fff4','stroke-width':1.5},body);
     }
-    if (ap.top_style === 'blazer') {
+    if (back) {
+      if (ap.top_style === 'hoodie') s('path',{d:'M-7 -25 Q0 -11 7 -25',fill:ap.top_color,stroke:OUTLINE},body);
+    } else if (ap.top_style === 'blazer') {
       s('path', { d: 'M-4,-25 L0,-16 L4,-25', fill: '#edf2fa', stroke: OUTLINE, 'stroke-width': 1 }, body);
     } else if (ap.top_style === 'shirt') {
       s('path', { d: 'M-4,-25 L0,-21 L4,-25', fill: '#eef3fa', stroke: OUTLINE, 'stroke-width': 1 }, body);
@@ -243,17 +297,25 @@ window.RehearsalArt = (() => {
       s('path', { d: 'M-3,-25 L0,-14 L3,-25', fill: 'rgba(255,255,255,0.85)' }, body);
     }
 
+    drawLayers(body, ap, seated, back);
+
     // 5. 头部与五官
     s('circle', { cx: 0, cy: -40, r: 14.5, fill: ap.skin_tone, stroke: OUTLINE, 'stroke-width': 1.9 }, body);
-    if (pose === 'back' || pose === 'stand_write') {
+    if (back) {
       s('path',{d:'M-15 -41 Q-15 -56 0 -56 Q16 -55 15 -40 L12 -30 Q4 -25 -12 -30 Z',
         fill:ap.hair_color,stroke:OUTLINE,'stroke-width':1.6},body);
       s('path',{d:'M-9 -47 Q-5 -53 5 -51 M-11 -39 Q-8 -36 -9 -33',stroke:'#ffffff40',fill:'none'},body);
       if (ap.hair_style === 'ponytail') s('path',{d:'M-4 -38 Q-10 -21 0 -18 Q8 -23 4 -38 Z',fill:ap.hair_color,stroke:OUTLINE},body);
+      if (ap.headwear === 'headphones') drawAccessory(body,{...ap,accessory:'none'});
     } else if (pose === 'walk') {
       s('path',{d:'M-14 -36 Q-19 -54 0 -56 Q12 -56 15 -46 L3 -45 L-1 -34 Z',fill:ap.hair_color,stroke:OUTLINE},body);
       s('ellipse',{cx:8,cy:-40,rx:1.6,ry:2.3,fill:OUTLINE},body);
       s('path',{d:'M8 -34 q3 2 5 0',stroke:OUTLINE,fill:'none'},body);
+      if (ap.accessory !== 'none') {
+        s('rect',{x:5,y:-44,width:8,height:8,rx:ap.accessory==='round_glasses'?4:1,fill:'none',stroke:'#cad9ef'},body);
+        s('path',{d:'M-3 -41 H5',stroke:'#cad9ef'},body);
+      }
+      drawAccessory(body,{...ap,accessory:'none'});
     } else {
       drawEyesAndMouth(body, ap, pose);
       drawFrontHair(body, ap);
@@ -293,7 +355,7 @@ window.RehearsalArt = (() => {
     }, hand);
     s('path', {
       class: 'rh-arm-front',
-      d: frontArmD, fill: 'none', stroke: ap.top_color, 'stroke-width': 3.8, 'stroke-linecap': 'round',
+      d: frontArmD, fill: 'none', stroke: sleeve, 'stroke-width': 3.8, 'stroke-linecap': 'round',
     }, hand);
 
     if (drink) {
@@ -314,7 +376,7 @@ window.RehearsalArt = (() => {
     const svg = s('svg', { viewBox: '-22 -58 44 44', width: '100%', height: '100%', 'aria-hidden': 'true' });
     s('rect', { x: -22, y: -58, width: 44, height: 44, fill: '#1e283a' }, svg);
     drawBackHair(svg, ap);
-    s('path', { d: 'M-12,-14 Q0,-28 12,-14 Z', fill: ap.top_color, stroke: OUTLINE, 'stroke-width': 1.5 }, svg);
+    s('path', { d: 'M-12,-14 Q0,-28 12,-14 Z', fill: ap.outer_style === 'none' ? ap.top_color : ap.outer_color, stroke: OUTLINE, 'stroke-width': 1.5 }, svg);
     s('circle', { cx: 0, cy: -38, r: 14.5, fill: ap.skin_tone, stroke: OUTLINE, 'stroke-width': 1.8 }, svg);
     drawEyesAndMouth(svg, ap, 'idle');
     drawFrontHair(svg, ap);

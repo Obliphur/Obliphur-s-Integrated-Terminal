@@ -85,6 +85,13 @@ CATALOG = {
 LEISURE_KINDS = ("sofa", "coffee_bar", "bookshelf", "whiteboard", "water_cooler", "window", "plant")
 
 APPEARANCE_OPTIONS = {
+    "outer_style": ["none", "jacket", "trench", "cardigan"],
+    "outer_color": ["#526887", "#bd9269", "#57786f", "#874b62", "#ddd5c4"],
+    "bottom_style": ["straight", "wide", "pleated"],
+    "shoe_style": ["loafers", "sneakers", "boots"],
+    "shoe_color": ["#1c222d", "#764c39", "#dddfe4", "#954451"],
+    "headwear": ["none", "headphones", "star_clip"],
+    "neckwear": ["none", "badge", "tie", "bow"],
     "build": ["regular", "slim", "broad"],
     "hair_style": ["short", "bob", "long", "ponytail", "curly"],
     "hair_color": ["#2b303a", "#4a3728", "#6d4c41", "#3a4f7a", "#8d5b4c", "#c9ccd6", "#7a5195", "#2e4038"],
@@ -318,7 +325,9 @@ def _clean_appearance(raw):
     out = {}
     for key, allowed in APPEARANCE_OPTIONS.items():
         val = raw.get(key)
-        if val in allowed:
+        if key.endswith("_color") and isinstance(val, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", val):
+            out[key] = val.lower()
+        elif val in allowed:
             out[key] = val
     return out or None
 
