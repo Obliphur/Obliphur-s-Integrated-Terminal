@@ -3213,7 +3213,10 @@ class Comm(
         saveCfg(); changed(); push()
         return true
     }
-    /** 收到对方主动发来的消息, 并且前 5 分钟没和对方聊过: 放柔和的提示音. Core 接上. */
+    /** 页面仍挂载不代表用户正在看；非焦点设备不能提前把同步消息标成已提醒。 */
+    var inForeground: () -> Boolean = { true }
+    fun isViewingNow(): Boolean = viewing && inForeground()
+    var shouldPing: () -> Boolean = { !isViewingNow() }
     var onProactive: () -> Unit = {}
     private val others = HashMap<String, ChatState>()
     // 写盘 (fsync) 放在后台线程 (要声明在 init 之前: 第一次运行就要写配置)
@@ -4253,7 +4256,7 @@ class Comm(
                         if (p !in retryPids) {
                             tc.st.retryAt = 0; tc.st.retryN = 0; tc.st.retryUpstream = false; tc.st.retrySentParts = emptyList(); tc.st.retrySentUid = ""
                         }
-                        if (!(viewing && p == pid) && !msg.hold) unread++
+                        if (!(isViewingNow() && p == pid) && !msg.hold) unread++
                     }
                 }
                 kind == "pro" && v is String -> {                       // 已经处理过的主动消息时间点: 两边合起来
@@ -4382,15 +4385,9 @@ class Comm(
         }
     }
 
-    /** 收到主动消息的提示音 (不能用沟通的时候, 例如已经开始专注了, 不响). */
-    /** 有新消息, 而用户不在沟通页面: 柔和的提示音 (在页面上看着 / 不能用沟通时不响). */
     private fun ping(): Boolean {
-        if (viewing) return false
-        if (blocked().isEmpty()) {
-            runCatching { onProactive() }
-            return true
-        }
-        return false
+        if (!shouldPing() || blocked().isNotEmpty()) return false
+        return runCatching { onProactive() }.isSuccess
     }
 
     /** 主动发消息的概率 (%): kind = "idle" 人设的空闲段前 / "rest" 人设的休息段前. 写在人设里, 没写用默认. */
@@ -7546,7 +7543,7 @@ class Comm(
         replyCancelActions(doomed)
         val doomedSet = doomed.toSet()
         val removed = messages.count { it in doomedSet }
-        val dec = messages.count { it in doomedSet && (it.unreadCounted ?: !viewing) }
+        val dec = messages.count { it in doomedSet && (it.unreadCounted ?: !isViewingNow()) }
         messages.removeAll(doomedSet)
         batch.messages.removeAll(doomedSet)
         if (dec > 0) unread = maxOf(0, unread - dec)
@@ -7719,12 +7716,11 @@ class Comm(
             it.due = 0L
             deliverInvites(it)
         }
-        held.forEach { it.unreadCounted = !viewing }
-        if (!viewing) {
-            unread += held.size
-            val unpinged = held.filter { !it.pinged }
-            if (unpinged.isNotEmpty() && ping()) unpinged.forEach { it.pinged = true }   // 不在沟通页面: 藏着的消息现在显示, 提示一声
-        }
+        val countUnread = !isViewingNow()
+        held.forEach { it.unreadCounted = countUnread }
+        if (countUnread) unread += held.size
+        val unpinged = held.filter { !it.pinged }
+        if (unpinged.isNotEmpty() && ping()) unpinged.forEach { it.pinged = true }
         saveChat(); changed(); push()
     }
 
@@ -7757,7 +7753,7 @@ class Comm(
         if (!on) { musicDiscourtesy(); stopMusic(); voice.stop() }
         if (viewing && !on) saveCfg()
         viewing = on
-        if (on && unread != 0) { unread = 0; changed() }
+        if (unread != 0 && isViewingNow()) { unread = 0; changed() }
     }
 
     // ---- 请求内容 ----
@@ -9170,7 +9166,7 @@ class Comm(
             if (coreadWait) coreadAnswer(coreadAns)
             if (waitMin > 0 && r.kind != "chase") m.wait = waitMin          // 追问的回复里再写 [waiting for reply] 不算: 一条消息最多追问一次
             val held = m.hold
-            if (!viewing && !held && m !in alreadyShown) unread++
+            if (!isViewingNow() && !held && m !in alreadyShown) unread++
             if (!held && m !in alreadyShown && !m.pinged && ping()) m.pinged = true     // 不在沟通页面: 任何新消息都提示一声 (在页面上看着就不响)
         }
         saveChat(); changed(); push()
@@ -9765,7 +9761,7 @@ class Comm(
         st.messages.add(sysm); st.messages.addAll(parts)
         val shown = parts.filter { !it.hold }
         if (shown.isNotEmpty()) {
-            if (!(viewing && r.pid == pid)) unread += shown.size
+            if (!(isViewingNow() && r.pid == pid)) unread += shown.size
             if (ping()) shown.forEach { it.pinged = true }       // 不在沟通页面: 新消息提示一声
         }
         storeState(r.pid, st)

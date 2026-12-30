@@ -85,7 +85,9 @@ class BreakTimerApp(CommMixin, SyncMixin, ContractMixin, ContractMediaMixin,
                     AchievementsMixin, PrescriptMixin, UpdateMixin, SettingsMixin,
                     WindowMixin, PagesMixin, GuardMixin, MiscMixin):
     def __init__(self, root):
+        from win32_notify import DesktopNotifications
         self.root = root
+        self.notifications = DesktopNotifications(root, "OIT")
         self.shutting_down = False
         self._rebuilding = False
 
@@ -335,6 +337,7 @@ class BreakTimerApp(CommMixin, SyncMixin, ContractMixin, ContractMediaMixin,
         self.comm.state_fn = self._comm_state
         self.comm.break_end_fn = self._comm_break_end
         self.comm.hard_block = lambda: self.contract.has("silent") and not config.dev_mode_enabled()
+        self.comm.in_foreground = self.notifications.foreground
         self.comm.on_proactive = self._comm_ping
         self.comm.on_joint_due = self._joint_due
         self.comm.contract_fn = lambda: self.contract.active       # 日程跟随: 合约期间自动关闭

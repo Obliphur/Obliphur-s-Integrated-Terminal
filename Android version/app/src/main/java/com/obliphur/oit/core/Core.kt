@@ -51,8 +51,8 @@ interface Host {
     fun pauseMedia() {}
     /** 完成一条指令的音效 (随机一个指令音效, res/raw/ticktock_type*.mp3). */
     fun playPrescriptSound() {}
-    /** 沟通收到对方主动发来的消息 (前 5 分钟没聊过) 的提示音: 柔和的两声钟. */
-    fun playCommSound() {}
+    /** 沟通消息送达，宿主按前后台状态显示提醒并播放原有音效。 */
+    fun commMessage() {}
     fun playOfflineSound() {}
     /** 休息只剩 1 分钟的提示音: 比沟通提示音更低更轻 (和电脑版 config.ensure_break_chime 同一个音). */
     fun playBreakSoon() {}
@@ -310,7 +310,9 @@ class Core(val dir: File, val host: Host, val mono: () -> Double) {
         comm.userObjectiveFn = { now -> objectiveConditionFacts(now) }
         comm.contractHistoryFn = { contract.history.toList() }
         comm.hardBlock = { contract.has("silent") && !settings.devMode }
-        comm.onProactive = { if (isLatestActive()) host.playCommSound() }
+        comm.inForeground = { uiForeground }
+        comm.shouldPing = { !comm.isViewingNow() && isLatestActive() }
+        comm.onProactive = { host.commMessage() }
         comm.onJointDue = { j -> jointDue(j) }
         comm.contractFn = { contract.active }                       // 日程跟随: 合约期间自动关闭
         comm.onSf = { kind, text -> sfAsk(kind, text) }

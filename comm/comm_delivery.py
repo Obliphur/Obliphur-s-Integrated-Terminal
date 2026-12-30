@@ -209,7 +209,7 @@ class DeliveryMixin:
         removed = [m for m in self.messages if id(m) in doomed]
         self.messages[:] = [m for m in self.messages if id(m) not in doomed]
         batch.messages[:] = [m for m in batch.messages if id(m) not in doomed]
-        counted = sum(1 for m in removed if m.pop("_unread_counted", not self.viewing))
+        counted = sum(1 for m in removed if m.pop("_unread_counted", not self._is_viewing()))
         if counted > 0:
             self.unread = max(0, self.unread - counted)
         return len(removed)

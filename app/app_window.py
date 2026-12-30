@@ -283,6 +283,7 @@ class WindowMixin(SidebarMixin):
                 pass
         shell_srv = UnifiedWebShellServer(
             order=list(self.sidebar_order),
+            on_notification=self.notifications.notify,
             on_select_page=lambda k: self.root.after(0, lambda key=k: self.show_page(key)),
             on_reorder=self.reorder_sidebar,
             nav_modes=_read_prefs(self._sidebar_prefs).get("nav_modes"),

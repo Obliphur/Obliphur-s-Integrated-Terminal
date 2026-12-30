@@ -510,6 +510,9 @@ class CommMixin:
             if service is not None and service.state == "ready":
                 self._sync_coread_link(service)
             self._joint_break_watch()
+            # 主窗口回到沟通页时读取后台期间累积的未读数；后台状态仍保留角标。
+            if self.comm.unread and self.comm.viewing and self.notifications.foreground():
+                self.comm.set_viewing(True)
             self.comm.tick()
             for text in self.comm.take_focus_notices():
                 toast.info(tr(text))

@@ -194,10 +194,12 @@ class Desktop:
 
     def ready(self, win):
         from .background import Tray
+        from win32_notify import DesktopNotifications
         try:
             self.tray = Tray(win, self._restore, self._quit)
         except (AttributeError, OSError):
             self.tray = None
+        self.hub.on_notification = DesktopNotifications(win, 'Orchestra', self.tray).notify
         if self.instance:
             self.instance.watch(lambda: win.post_callback(self._restore))
         self.hub.workflow_open = True
@@ -210,6 +212,7 @@ class Desktop:
             self.window.run()
             return self.fallback
         finally:
+            self.hub.on_notification = None
             self.hub.workflow_open = False
             self.pool.shutdown(wait=False, cancel_futures=True)
             self.hub.store("view", self.view)

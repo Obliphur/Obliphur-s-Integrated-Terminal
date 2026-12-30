@@ -894,7 +894,7 @@ class RtMixin:
                 msg = self._mk("ai", cached_pro)
                 self.messages.append(msg)
                 # 专注 / 睡眠 / 外出时 _mk 已把消息设为 hold：未读与提示音留到 _release_held 再计一次
-                if not self.viewing and not msg.get("hold"):
+                if not self._is_viewing() and not msg.get("hold"):
                     self.unread += 1
                 if not msg.get("hold") and self._ping():
                     msg["pinged"] = True

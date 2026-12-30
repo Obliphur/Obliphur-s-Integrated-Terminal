@@ -55,6 +55,8 @@ object Notifier {
     private const val ID_HOUR = 3
     private const val ID_VPN = 4
     const val ID_RECORD = 5
+    private const val CH_COMM = "comm"
+    private const val ID_COMM = 7  // 6 已用于闹钟的 PendingIntent
     private const val NOTICE_BASE = 1000
 
     private val posted = HashSet<Int>()
@@ -63,6 +65,11 @@ object Notifier {
         val nm = ctx.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CH_STATUS, tr("运行状态"), NotificationManager.IMPORTANCE_LOW))
         nm.createNotificationChannel(NotificationChannel(CH_EVENTS, tr("提示"), NotificationManager.IMPORTANCE_DEFAULT))
+        // 不叠加系统提示音，仍由沟通音效设置控制。多条消息合并，不覆盖其他事件。
+        nm.createNotificationChannel(NotificationChannel(CH_COMM, "沟通", NotificationManager.IMPORTANCE_HIGH).apply {
+            setSound(null, null)
+            enableVibration(false)
+        })
         nm.createNotificationChannel(NotificationChannel(CH_ALERTS, tr("需要手动关闭的提醒"), NotificationManager.IMPORTANCE_HIGH))
     }
 
@@ -107,6 +114,17 @@ object Notifier {
             .setContentText(tr("录像经过加密, 只能在 OIT 里查看 (设置 → 录像)."))
             .setOngoing(true).setOnlyAlertOnce(true).setShowWhen(false)
             .setContentIntent(openIntent(ctx, "settings", 5)).build()
+    }
+
+    fun comm(ctx: Context, fog: Boolean) {
+        ctx.getSystemService(NotificationManager::class.java).notify(ID_COMM,
+            builder(ctx, CH_COMM).setContentTitle("OIT · 沟通").setContentText(if (fog) "[???]" else "收到新消息")
+                .setCategory(Notification.CATEGORY_MESSAGE).setAutoCancel(true)
+                .setContentIntent(openIntent(ctx, "comm", ID_COMM)).build())
+    }
+
+    fun clearComm(ctx: Context) {
+        ctx.getSystemService(NotificationManager::class.java).cancel(ID_COMM)
     }
 
     fun event(ctx: Context, text: String) {

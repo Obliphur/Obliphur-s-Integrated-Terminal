@@ -126,6 +126,7 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
         self.version = 0              # 聊天记录 / 状态变了就加一, 页面据此重画
         self.unread = 0
         self.viewing = False
+        self.in_foreground = lambda: True
         self.room_viewing = False
         self.room_action_busy = False
         self.on_room_changed = None
@@ -1007,7 +1008,7 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
                 if m["role"] == "ai":
                     if pid not in retry_pids:
                         st["retry"] = {}
-                    if not (self.viewing and pid == self.pid) and not m.get("hold"):
+                    if not (self._is_viewing() and pid == self.pid) and not m.get("hold"):
                         self.unread += 1
             elif key == "idle" and isinstance(val, dict):
                 try:
@@ -2299,7 +2300,7 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
             if wait_min and kind != "chase":                    # 追问的回复里再写 [waiting for reply] 不算: 一条消息最多追问一次
                 m["wait"] = wait_min
             held = m.get("hold")
-            if not self.viewing and not held and id(m) not in already_shown:
+            if not self._is_viewing() and not held and id(m) not in already_shown:
                 self.unread += 1
             if not held and id(m) not in already_shown:
                 if not m.get("pinged") and self._ping():    # 不在沟通页面: 任何新消息都提示一声 (在页面上看着就不响)

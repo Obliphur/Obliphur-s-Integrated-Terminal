@@ -97,6 +97,94 @@ def test_comm_notices_follow_focus():
     assert phone.take_focus_notices() == []
 
 
+def test_background_messages():
+    """前台只弹应用内提示；后台保留遮罩、确认回执和焦点设备约束。"""
+    from types import SimpleNamespace
+    from unittest.mock import Mock, patch
+    from pathlib import Path
+    from app.app_pages import PagesMixin
+    from comm import Comm
+    from pages.unified_shell import UnifiedWebShellServer
+    import toast
+    import win32_notify as wn
+
+    tray, queued = Mock(), []
+    win = SimpleNamespace(hwnd=123, post_callback=queued.append)
+    alerts = wn.DesktopNotifications(win, 'OIT', tray)
+    shell = UnifiedWebShellServer(on_notification=alerts.notify)
+    shell.attach_toast_sink()
+    try:
+        with patch.object(wn, '_ui') as ui:
+            ui.GetForegroundWindow.return_value = win.hwnd
+            ui.IsIconic.return_value = ui.IsChild.return_value = False
+            toast.info('前台')
+            assert not queued and shell.get_state()['toasts'][0]['text'] == '前台'
+            ui.GetForegroundWindow.return_value = 456
+            toast.set_fog(lambda: True)
+            toast.info('不可见的正文')
+            toast.info('重复遮罩')
+            assert len(queued) == 1
+            queued.pop()()
+            tray.balloon.assert_called_once_with('OIT', toast.FOG_TEXT, 'info')
+            alerts.notify('', toast.FOG_TEXT)
+            queued.pop()()
+            assert tray.balloon.call_count == 1
+            toast.info('切回时不再弹', clear=True)
+            ui.GetForegroundWindow.return_value = win.hwnd
+            queued.pop()()
+            assert tray.balloon.call_count == 1
+            ui.IsIconic.return_value = True
+            import threading
+            win._thread_id = threading.get_native_id()
+            answer = Mock()
+            mid = shell.ask_modal('保密内容', on_reply=answer)
+            assert not queued
+            assert tray.balloon.call_count == 2 and '保密内容' not in str(tray.balloon.call_args)
+            answer.assert_not_called()
+            shell.handle_action(dict(type='modal_reply', id=mid, action='ok'))
+            answer.assert_called_once_with(True)
+            ui.IsIconic.return_value = False
+            ui.IsWindowVisible.return_value = False
+            assert not alerts.foreground()
+    finally:
+        toast.set_fog(None)
+        shell.stop()
+
+    folder = Path(tempstore.mkdtemp('focus-ping'))
+    chat = Comm(str(folder / 'chat'), str(folder / 'personas'))
+    app = Mock(shutting_down=False)
+    app.contract.fog.return_value = False
+    app.sync.is_latest_active.return_value = False
+    chat.on_proactive = lambda: PagesMixin._comm_ping(app)
+    chat.viewing = True
+    chat.in_foreground = lambda: False
+    assert not chat._ping()
+    app.sync.is_latest_active.return_value = True
+    chat.in_foreground = lambda: True
+    assert not chat._ping()
+    chat.in_foreground = lambda: False
+    chat.blocked = lambda: '专注'
+    chat.ai_free_at = lambda now: None
+    msg = chat._mk('ai', '不显示聊天正文')
+    chat.messages.append(msg)
+    chat._release_held()
+    app.notifications.notify.assert_not_called()
+    chat.blocked = lambda: ''
+    chat._release_held()
+    assert msg.get('pinged') and chat.unread == 1
+    chat._synced_ping([msg])
+    app.notifications.notify.assert_called_once_with('沟通', '收到新消息')
+    app._play_soft_chime.assert_called_once()
+    chat.set_viewing(True)
+    assert chat.unread == 1
+    chat.in_foreground = lambda: True
+    chat.set_viewing(True)
+    assert chat.unread == 0
+    chat.flush()
+    chat.voice.close()
+    print('后台消息、前台去重、黑雾、确认回执和焦点设备 OK')
+
+
 def test_break_notice_follows_focus():
     """剩余一分钟的声音和弹窗一并遵守焦点判断."""
     import types
@@ -223,6 +311,7 @@ test_system_idle()
 test_note_input()
 test_status_refreshes()
 test_comm_notices_follow_focus()
+test_background_messages()
 test_break_notice_follows_focus()
 test_schedule_follows_focus_instead_of_chat_leader()
 test_focus_check_follows_focus()

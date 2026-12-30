@@ -2116,6 +2116,41 @@ class CommTest {
         assertEquals(listOf("休息啦", "好呀", "顺便提醒你一下"), b.visible().map { it.text })
     }
 
+    @Test fun backgroundChatNotification() {
+        val td = Files.createTempDirectory("oit").toFile()
+        val c = comm(File(td, "d").also { it.mkdirs() }, File(td, "personas"))
+        importPersonaFixture(c, "小夏.txt", "你是小夏.\n")
+        c.set(persona = "小夏.txt")
+        var foreground = true
+        var focus = true
+        var pings = 0
+        c.inForeground = { foreground }
+        c.shouldPing = { !c.isViewingNow() && focus }
+        c.onProactive = { pings++ }
+        c.setViewing(true)
+        fun receive() {
+            script.add("收到")
+            assertEquals("", c.send("在吗"))
+            wait(c)
+        }
+        receive()
+        assertEquals(0, pings)
+        foreground = false
+        receive()
+        assertEquals(1, pings)
+        assertEquals(1, c.unread)
+        assertTrue(c.visible().last().pinged)
+        foreground = true
+        c.setViewing(true)
+        assertEquals(0, c.unread)
+        focus = false
+        foreground = false
+        receive()
+        assertEquals(1, pings)
+        assertEquals(1, c.unread)
+        assertFalse(c.visible().last().pinged)
+    }
+
     @Test
     fun proactive() {
         val td = Files.createTempDirectory("oit").toFile()

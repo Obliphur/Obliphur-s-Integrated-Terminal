@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import tempstore
 from orchestra import board, tasks
+from win32_notify import DesktopNotifications
 from orchestra.background import Instance, Tray
 from orchestra.desktop import Desktop
 from orchestra.__main__ import Desk
@@ -41,8 +42,29 @@ def shell(folder):
     assert hwnd
     try:
         actions = []
-        tray = Tray(SimpleNamespace(hwnd=hwnd.value,post_callback=lambda f:f()),lambda:actions.append('restore'),lambda:actions.append('quit'))
+        win = SimpleNamespace(hwnd=hwnd.value, post_callback=lambda f:f(), after=Mock(return_value=77), after_cancel=Mock())
+        tray = Tray(win,lambda:actions.append('restore'),lambda:actions.append('quit'))
         assert tray.attached
+        # 保留真实窗口回调，只拦截系统气泡，避免自检打扰用户。
+        notices = DesktopNotifications(win, 'Orchestra', tray)
+        sent = []
+        def capture(op, ptr):
+            data = ptr._obj
+            sent.append((op, data.flags, data.title, data.info, data.style))
+            return True
+        with patch.object(tray.shell, 'Shell_NotifyIconW', side_effect=capture):
+            notices.notify('员工' * 80, '消息😀' * 120, 'warn')
+            assert [row[0] for row in sent] == [0, 1] and sent[-1][1] == 0x10
+            assert len(sent[-1][2].encode('utf-16-le')) < 128 and len(sent[-1][3].encode('utf-16-le')) < 512
+            assert sent[-1][4] & 0x10 and tray.visible and not tray.pinned
+            assert tray.show() and tray.pinned
+            win.after_cancel.assert_called_once_with(77)
+            notices.notify('员工', '等待确认')
+            assert [row[0] for row in sent] == [0, 1, 1] and tray.timer is None
+            ui.SendMessageW(hwnd, tray.data.message, 1, 0x405)
+            assert actions.pop() == 'restore'
+            tray.hide()
+            assert sent[-1][0] == 2
         tray.show()
         ui.SendMessageW(hwnd,tray.data.message,1,0x202)
         with patch.object(tray,'menu',return_value=2):
@@ -109,6 +131,31 @@ def headless(folder):
         worker.join(2)
         assert not worker.is_alive()
     print('P32.1 后台调度无界面恢复安全任务，仅执行一次 OK')
+
+
+def background_alerts(folder):
+    hub, req = setup(folder)
+    alerts = []
+    hub.on_notification = lambda *args: alerts.append(args)
+    try:
+        with patch('orchestra.runtime.turn', return_value=reply(result='静默交付')):
+            wait(hub, hub.request(req)['id'], '已完成')
+            assert not alerts
+        with patch('orchestra.runtime.turn', return_value=reply(reply='私密消息')):
+            wait(hub, hub.request(dict(req, message='请回答这个问题？'))['id'], '已完成')
+            assert len(alerts) == 1 and '新回复' in alerts[-1][1] and '私密消息' not in str(alerts)
+        with patch('orchestra.runtime.turn', side_effect=[reply(tool='notify_user', args={'message':'私密通知'}), reply(result='结束')]):
+            wait(hub, hub.request(req)['id'], '已完成')
+            assert len(alerts) == 2 and '收件箱' in alerts[-1][1] and hub.request(dict(op='unread')) == 1
+        with patch('orchestra.runtime.turn', return_value=reply(confirm='私密问题')):
+            wait(hub, hub.request(req)['id'], '待确认')
+            assert len(alerts) == 3 and '答复' in alerts[-1][1] and '私密' not in str(alerts)
+        hub.request(dict(op='jobs'))
+        hub.request(dict(op='jobs'))
+        assert len(alerts) == 3
+        print('P32 后台收件、回复、待确认与静默交付，无轮询重放 OK')
+    finally:
+        hub.close()
 
 
 def stages(count):
@@ -207,6 +254,7 @@ if __name__=='__main__':
     try:
         shell(root)
         headless(root/'background')
+        background_alerts(root/'alerts')
         progression(root/'stages')
         guards(root/'guards')
         recovery(root/'network')

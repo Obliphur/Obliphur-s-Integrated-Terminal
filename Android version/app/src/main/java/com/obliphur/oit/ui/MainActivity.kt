@@ -529,6 +529,10 @@ class MainActivity : ComponentActivity() {
         app.foreground = true
         syncStatusBar()
         app.core.uiForeground = true
+        if (app.core.comm.viewing) {
+            app.core.comm.setViewing(true) // 回到沟通页面时清掉后台期间累积的未读数。
+            com.obliphur.oit.service.Notifier.clearComm(this)
+        }
         // 前台服务没在运行 (进程是在后台被拉起来的, 当时不允许启动): 趁界面在前台补上, 离开后 OIT 才不会被暂停
         com.obliphur.oit.service.CoreService.start(this)
         app.core.tick()

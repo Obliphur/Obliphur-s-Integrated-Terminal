@@ -205,7 +205,7 @@ class SchedMixin:
         st["messages"].extend([sysm, *parts])
         shown = [m for m in parts if not m.get("hold")]
         if shown:
-            if not (self.viewing and pid == self.pid):
+            if not (self._is_viewing() and pid == self.pid):
                 self.unread += len(shown)
             if self._ping():                                # 不在沟通页面: 新消息提示一声 (在页面上看着就不响)
                 for m in shown:

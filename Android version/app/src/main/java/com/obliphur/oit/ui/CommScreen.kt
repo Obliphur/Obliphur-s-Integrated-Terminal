@@ -182,7 +182,11 @@ fun CommScreen(go: (String) -> Unit) {
         comm.onCoreadOpen = { openCoread(true) }
         onDispose { comm.onCoreadOpen = null }
     }
-    DisposableEffect(Unit) { comm.setViewing(true); onDispose { comm.voice.stop(); comm.setViewing(false) } }
+    DisposableEffect(comm) {
+        comm.setViewing(true)
+        if (core.uiForeground) com.obliphur.oit.service.Notifier.clearComm(context)
+        onDispose { comm.voice.stop(); comm.setViewing(false) }
+    }
     var input by rememberSaveable { mutableStateOf("") }
     LaunchedEffect(OitApp.instance.commDraft) {
         if (OitApp.instance.commDraft.isNotEmpty()) {

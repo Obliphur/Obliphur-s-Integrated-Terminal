@@ -140,9 +140,12 @@ class PagesMixin:
             pass
 
     def _comm_ping(self):
-        """有新的聊天消息且用户不在沟通页时播放柔和提示音。"""
-        if self.sync.is_latest_active():
-            self._play_soft_chime()
+        """只在焦点设备提醒；不把聊天正文写入系统通知。"""
+        if self.shutting_down or not self.sync.is_latest_active():
+            return False
+        self.notifications.notify("沟通", toast.FOG_TEXT if self.contract.fog() else "收到新消息")
+        self._play_soft_chime()
+        return True
 
     def _play_soft_chime(self):
         if sys.platform != "win32" or self.shutting_down:

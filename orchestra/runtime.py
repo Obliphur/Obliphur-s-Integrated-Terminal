@@ -239,6 +239,7 @@ class Job:
         # 单次许可只在本次运行中有效；数据库仅持久化申请，不持久化可重放的许可。
         self.branch_grants = {}
         self.branch_requests = {}
+        self.notified_approvals = set()  # 同一申请转为整批挂起时不重复提醒。
         self.pause_started = None
         self.local = threading.local()
         self.progress_locks = {}
@@ -798,7 +799,12 @@ class Job:
         # 只投影到运行中的公开状态。真正的 current 仍由批次协调者持有；重启走节点 pending_wait。
         node = next((entry[0] for entry in self.branch_requests.values()), None)
         if node is not None and not self.cancel.is_set():
-            self.state.update(active=node['target'], approval=node['pending_wait']['approval'])
+            approval = node['pending_wait']['approval']
+            self.state.update(active=node['target'], approval=approval)
+            if approval['id'] not in self.notified_approvals and getattr(self.desk, 'hub', None):
+                self.notified_approvals.add(approval['id'])
+                self.desk.hub.notify_user(self.desk, self._room_name(node['target']),
+                                          '有并行任务等待授权，请在应用内核对请求', 'warn')
         elif self.state.get('approval'):
             self.state.update(active=tasks.current(self.t)['target'], approval=None)
 
@@ -2661,6 +2667,8 @@ class Job:
                     n['notified_user'] = True
                     self.record(n, response, '已通知用户')
                     self.save(mail=('通知', text, target), timeline=[self.event(target, 'notified', text[:120], n['id'])])
+                    if getattr(self.desk, 'hub', None):
+                        self.desk.hub.notify_user(self.desk, room['name'], '收到新通知，请查看收件箱')
                     continue
                 if name == 'submit_final_result':
                     aid = str(args.get('artifact_id', '') or '').strip()

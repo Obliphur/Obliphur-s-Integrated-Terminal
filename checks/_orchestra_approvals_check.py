@@ -72,7 +72,7 @@ def check_parallel(hub, graph, project):
                 return j
             time.sleep(.01)
         raise AssertionError(store.load(tid)['events'][-8:])
-    for mode in ('allow', 'deny', 'changed'):
+    for mode in ('allow', 'deny', 'changed', 'suspend'):
         barrier, release, written = threading.Barrier(2, timeout=6), threading.Event(), threading.Event()
         count = Counter()
         path = project / ('branch-' + mode + '.txt')
@@ -91,11 +91,17 @@ def check_parallel(hub, graph, project):
                     return reply(tool='write_file', args=dict(path=path.name, content='甲'))
                 written.set()
             return reply(result='资料已整理')
-        with patch('orchestra.runtime.turn', side_effect=turn):
+        with patch('orchestra.runtime.turn', side_effect=turn), patch.object(hub, 'on_notification') as alert:
             tid = begin(hub, graph)
             try:
                 first = request(tid)
                 assert not path.exists()
+                assert alert.call_count == 1 and '授权' in alert.call_args.args[1]
+                if mode == 'suspend':
+                    release.set()
+                    suspended = wait(hub, tid, '等待授权')
+                    assert suspended['approval']['id'] == first['approval']['id'] and alert.call_count == 1
+                    continue
                 if mode == 'changed':
                     path.write_text('后来创建', encoding='utf8')
                 if mode == 'deny':
@@ -109,6 +115,7 @@ def check_parallel(hub, graph, project):
                     pass
                 if mode == 'changed':
                     changed = request(tid)
+                    assert alert.call_count == 2
                     assert first['approval']['id'] != changed['approval']['id'] and not changed['approval'].get('scope')
                     assert path.read_text(encoding='utf8') == '后来创建'
                     allow(hub, changed)

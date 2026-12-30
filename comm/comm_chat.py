@@ -200,14 +200,16 @@ class ChatMixin:
                 m["at"] = datetime.fromtimestamp(due / 1000).isoformat(timespec="seconds")
             self._deliver_invites(m)
             self._music_deliver(m)
+        count_unread = not self._is_viewing()
         for m in held:
-            m["_unread_counted"] = not self.viewing
-        if not self.viewing:
+            m["_unread_counted"] = count_unread
+        if count_unread:
             self.unread += len(held)
-            unpinged = [m for m in held if not m.get("pinged")]
-            if unpinged and self._ping():
-                for m in unpinged:
-                    m["pinged"] = True
+        # 沟通页仍挂载但窗口已切到后台时，分条/延迟送达也要走同一个提醒判断。
+        unpinged = [m for m in held if not m.get("pinged")]
+        if unpinged and self._ping():
+            for m in unpinged:
+                m["pinged"] = True
         self.save_chat()
         self._changed()
         self._push()
@@ -252,7 +254,7 @@ class ChatMixin:
         if self.viewing and not on:
             self.save_cfg()
         self.viewing = bool(on)
-        if on and self.unread:
+        if on and self._is_viewing() and self.unread:
             self.unread = 0
             self._changed()
 

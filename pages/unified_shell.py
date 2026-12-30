@@ -651,7 +651,7 @@ class UnifiedWebShellServer:
     """统一 SPA 外壳的本地 HTTP + SSE 服务（零 Tkinter 依赖）。"""
 
     def __init__(self, *, order: list[str] | None = None, on_select_page=None, on_reorder=None, on_sleep_wake=None,
-                 nav_modes=None, on_nav_mode=None):
+                 nav_modes=None, on_nav_mode=None, on_notification=None):
         self._lock = threading.RLock()
         self._pages: dict[str, dict[str, Any]] = {}
         self._url_providers: dict[str, Callable[[], str]] = {}
@@ -664,6 +664,7 @@ class UnifiedWebShellServer:
         self._nav_modes = dict(nav_modes) if isinstance(nav_modes, dict) else {}
         self._on_nav_mode = on_nav_mode
         self._on_sleep_wake = on_sleep_wake
+        self._on_notification = on_notification
         self._theme: dict[str, Any] = {"dark": False, "name": "", "pixel": False}
         self._toasts: list[dict[str, Any]] = []
         self._next_id = 1
@@ -711,6 +712,15 @@ class UnifiedWebShellServer:
             self._sleep = {"visible": bool(visible), "info": str(info or ""), "icon": str(icon or ""), "button": str(button or "起床")}
         self.notify()
 
+    def _alert(self, title, text, kind="info"):
+        self.notify()
+        if self._on_notification:
+            try:
+                self._on_notification(title, text, kind)
+            except Exception:
+                # 通知区不可用也不能阻断原弹窗的回执。
+                pass
+
     def push_toast(self, text: str, kind: str = "info", timeout: int | None = None):
         default_ms = {"warn": 6500, "error": 9000}.get(kind, 4200)
         with self._lock:
@@ -726,7 +736,7 @@ class UnifiedWebShellServer:
             })
             if len(self._toasts) > 6:
                 del self._toasts[:-6]
-        self.notify()
+        self._alert({"warn": "提醒", "error": "错误"}.get(kind, ""), text, kind)
 
     def ask_modal(self, message: str, title: str = "提示", ok_text: str | None = None,
                   cancel_text: str | None = None, danger: bool = False, timeout: float = 120.0,
@@ -751,7 +761,7 @@ class UnifiedWebShellServer:
                 self._modal_events[mid] = (ev, result)
             else:
                 self._modal_callbacks[mid] = {"on_input": lambda action, _: on_reply(action == "ok")}
-        self.notify()
+        self._alert(title, "请返回应用确认", "warn")
         if on_reply is not None:
             return mid
         ev.wait(timeout=max(1.0, float(timeout)))
@@ -786,7 +796,7 @@ class UnifiedWebShellServer:
                 "buttons": btns,
             })
             self._modal_callbacks[mid] = {"cbs": cbs, "on_options": on_options}
-        self.notify()
+        self._alert(title, "有一条待处理的提醒，请返回应用查看", "warn")
         return mid
 
     def prompt_name_modal(self, title: str, message: str, on_done, limit: int = 24):
@@ -810,7 +820,7 @@ class UnifiedWebShellServer:
                 ],
             })
             self._modal_callbacks[mid] = {"on_input": _finish}
-        self.notify()
+        self._alert(title, "请返回应用填写")
         return mid
 
     def attach_toast_sink(self):

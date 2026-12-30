@@ -43,6 +43,7 @@ class Hub:
         # 仅在切换画布时为同一工作流窗口中转一次，不进入视图配置、任务库或模型上下文。
         self.chat_drafts = {}
         self.workflow_open = False
+        self.on_notification = None
         self.office_previews = {}
         self.office_drafts = {}
         self.stop = threading.Event()
@@ -161,6 +162,41 @@ class Hub:
             self.idle_until.pop(cid, None)
         self.wake_idle.set()
 
+    def notify_user(self, desk, sender, message, kind='info'):
+        # 不依赖当前画布、页面轮询或历史重放；桌面宿主只负责投递，不参与任务事务。
+        callback = self.on_notification
+        if callback and not self.stop.is_set():
+            try:
+                canvas = self.index.get(desk.canvas_id, '')
+                callback(' · '.join(filter(None, (canvas, sender))), message, kind)
+            except Exception:
+                logging.exception('Orchestra 桌面提醒失败')
+
+    def _notify_job(self, job):
+        state = job.state
+        status = state['status']
+        if not state['done'] or status in ('已取消', '已接收', '冷却重试中'):
+            return
+        kind = 'warn'
+        if state.get('approval'):
+            if state['approval']['id'] in job.notified_approvals:
+                return
+            text = '等待授权，请在应用内核对请求'
+        elif state.get('uncertain'):
+            text = '操作结果待核实，请查看任务详情'
+        elif status == '预算挂起':
+            text = '预算不足，请核对用量'
+        elif state.get('question') or status == '待确认':
+            text = '等待答复，请查看任务详情'
+        elif status in ('失败', '已中断', '超时', '部分完成'):
+            text = f'任务{status}，请查看任务详情'
+        elif (status == '已完成' and state.get('source') == 'main' and state.get('result')
+              and not job.t.get('silent') and not any(n.get('notified_user') for n in job.t['nodes'])):
+            text, kind = '收到新回复', 'info'
+        else:
+            return
+        self.notify_user(job.desk, job._room_name(state['active']), text, kind)
+
     def _run_job(self, lane, job):
         desk = job.desk
         try:
@@ -170,6 +206,12 @@ class Hub:
                 if self.jobs.get(job.id) is job:
                     if job.id in desk.states:
                         self._put_finished_state(desk, job.id, job.state)
+                        if self.on_notification:
+                            try:
+                                self._notify_job(job)
+                            except Exception:
+                                # 提醒失败不得占住调度槽位。
+                                logging.exception('Orchestra 任务提醒失败')
                     del self.jobs[job.id]
                 self.active_lanes.discard(lane)
                 if not self.stop.is_set():
@@ -471,6 +513,7 @@ class Hub:
                                (tasks.uid(), '', portal_id, '跨画布来信', text[:24000], now))
                     db.execute('INSERT INTO timeline VALUES(?,?,?,?,?,?,?,?)',
                                (tasks.uid(), '', portal_id, from_name, 'portal_received', f'收到跨画布来信：{message[:100]}', from_canvas, now))
+                self.notify_user(peer_desk, from_name, '收到跨画布来信，请查看收件箱')
                 return f'已送达画布「{peer_name}」主管收件箱。'
             candidates.sort(key=lambda r: (0 if r.get('delegate') else 1, r['name']))
             dest = candidates[0]

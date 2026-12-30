@@ -165,16 +165,23 @@ class StatusMixin:
         self._segments()
         return pro_pct(self._pro_cache, kind)
 
+    def _is_viewing(self) -> bool:
+        """沟通页面已挂载且主窗口正在前台显示。"""
+        try:
+            return bool(self.viewing and self.in_foreground())
+        except Exception:  # noqa: BLE001
+            return bool(self.viewing)
+
     def _ping(self) -> bool:
         """有新消息, 而用户不在沟通页面: 柔和的提示音 (在页面上看着就不用响; 不能用沟通的时候也不响)."""
-        if self.viewing:
+        if self._is_viewing():
             return False
         if self.on_proactive and not self.blocked():
             try:
-                self.on_proactive()
+                # 非焦点设备未提醒时，保留同步到焦点设备后提示的机会。
+                return self.on_proactive() is not False
             except Exception:       # noqa: BLE001
                 pass
-            return True
         return False
 
     def last_author(self) -> str:

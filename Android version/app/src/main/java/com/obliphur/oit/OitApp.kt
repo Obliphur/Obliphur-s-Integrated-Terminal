@@ -53,7 +53,7 @@ class OitApp : Application(), Host {
     val navRequests = MutableSharedFlow<String>(extraBufferCapacity = 8)
     var commDraft by mutableStateOf("")
     /** 界面在前台 (提示直接显示在界面上, 否则发通知). */
-    var foreground = false
+    @Volatile var foreground = false
     /** 需要用户 (重新) 授予 VPN 权限. */
     var vpnNeedsPermission by mutableStateOf(false)
 
@@ -310,7 +310,10 @@ class OitApp : Application(), Host {
 
     private fun playEffect(key: String) = com.obliphur.oit.service.EffectPlayer.play(this, key, core.settings.str(key)) {}
 
-    override fun playCommSound() = playEffect("COMM_SOUND")
+    override fun commMessage() {
+        if (!foreground) runCatching { Notifier.comm(this, core.contract.fog()) }
+        playEffect("COMM_SOUND")
+    }
     override fun playBreakSoon() = playEffect("BREAK_SOUND")
     override fun playAlarm() = playEffect("DAMAGE_SOUND")
     override fun playOfflineSound() = playEffect("OFFLINE_SOUND")
@@ -520,6 +523,7 @@ class OitApp : Application(), Host {
             keptToWrite?.let { com.obliphur.oit.sync.SyncService.writeState(oitDir, it) }
             BlockLog.clear()
             Notifier.syncNotices(this, emptyList())
+            Notifier.clearComm(this)
             core = Core(oitDir, this) { SystemClock.elapsedRealtime() / 1000.0 }
             core.comm.ensurePersonas()
             startSync()
