@@ -1086,6 +1086,7 @@ def _place_in_building(building, employees, *, now=None, paused=False, participa
     by_room = {}
     for emp in employees:
         emp.pop("visit", None)
+        emp.pop("outing", None)
         emp.pop("break_label", None)
         emp["active_facility"] = ""
         a = assignments.get(emp["id"])
@@ -1138,7 +1139,7 @@ def _place_in_building(building, employees, *, now=None, paused=False, participa
             rest = (not active and not paused and not emp.get("paused")
                     and emp.get("work_state") == "idle" and leisure_items)
             if rest and (not desk or phase < 30):
-                start = (cycle if desk else (tick + seed) // (75 + seed % 65)) + seed
+                start = (cycle if desk else (tick + seed) // (17 + seed % 7)) + seed
                 start %= len(leisure_items)
                 chosen = next((it for it in leisure_items[start:] + leisure_items[:start]
                                if it["id"] not in taken and free(anchor(it))
@@ -1228,6 +1229,8 @@ def office_replay(desk, task_id):
             target = ""
             if kind == "delivered" and actor:
                 room, target = actor, room
+            elif kind == "progress_report":
+                room, target = node.get("target") or room, room
             elif kind in ("subtask_done", "branch_done"):
                 target = node.get("source", "")
             elif kind in ("delegated", "dispatched", "batch_dispatched"):
@@ -1265,13 +1268,70 @@ def _seat_meetings(building, employees, meetings):
                                 active_facility=table["id"])
 
 
+def _daily_walks(building, employees, participants, now=None):
+    """日常视图使用独立的临时站位，工作视图与部门名单不受影响。"""
+    tick = int(time.time() if now is None else now)
+    rooms = {rm["id"]: rm for _, rm in all_rooms(building)}
+    destinations = [rid for rid, rm in rooms.items() if rid != "director"
+                    and rm.get("name") != "主管办公室" and not rm.get("locked")]
+    occupied = {rid: [] for rid in rooms}
+    for emp in employees:
+        emp.pop("outing", None)
+        if emp["room_id"] in rooms:
+            occupied[emp["room_id"]].append(emp["slot_x"])
+        if emp.get("visit"):
+            occupied[emp["visit"]["room_id"]].append(emp["visit"]["slot_x"])
+    for emp in sorted(employees, key=lambda e: e["id"]):
+        home = emp["room_id"]
+        if (home not in rooms or emp["id"] in participants or emp.get("visit") or emp.get("paused")
+                or emp["busy"] or emp.get("task_id") or emp.get("attention_kind") or emp["needs_attention"]
+                or emp["work_state"] != "idle" or emp.get("break_label")):
+            continue
+        seed = int.from_bytes(emp["id"].encode("utf8"), "little") % 65521
+        turn = (tick + seed * 13) // (14 + seed % 7)
+        # 回到本职位置后再出发。同一时间只占一个临时位置，避免往返时迎面重叠。
+        if turn % 2 == 0:
+            continue
+        others = [rid for rid in destinations if rid != home]
+        away = turn % 4 == 3 and others
+        if away:
+            start = (seed + turn // 4) % len(others)
+            others = others[start:] + others[:start]
+        for rid in (others if away else []) + [home]:
+            slots = rooms[rid]["slots"]
+            choices = [i + .5 for i in range(slots)]
+            offset = (seed + turn // 2) % slots
+            choices = choices[offset:] + choices[:offset]
+            x = next((p for p in choices if all(abs(p-q) >= .9 for q in occupied[rid])), None)
+            if x is None:
+                continue
+            occupied[rid].append(x)
+            emp["outing"] = dict(room_id=rid, slot_x=x, flip=x > slots / 2,
+                                 pose="stand_idle", active_facility="")
+            break
+
+
 def _collaboration(desk):
     with desk.tasks.open() as db:
-        events = db.execute("SELECT rowid,room,kind,ref,actor FROM timeline ORDER BY rowid DESC LIMIT 24").fetchall()
+        events = db.execute("SELECT rowid,room,kind,ref,actor,task FROM timeline ORDER BY rowid DESC LIMIT 24").fetchall()
         meetings = db.execute("SELECT id,topic,host,participants FROM meetings WHERE status='执行中' "
                               "ORDER BY created,id LIMIT 8").fetchall()
-    return dict(events=[dict(seq=i, room=r, kind=k, ref=ref, sender=a if k == "delivered" else "")
-                        for i,r,k,ref,a in reversed(events)],
+        # 使用任务和节点共同匹配送达回执，等待链移除后仍能确定交付方向。
+        signals = []
+        for seq, room, kind, ref, actor, task in reversed(events):
+            sender = actor if kind == "delivered" else ""
+            target = ""
+            if ref and kind in ("subtask_done", "branch_done", "progress_report", "delegated"):
+                receipt = db.execute("SELECT actor,room FROM timeline WHERE ref=? AND kind='delivered' "
+                                     "AND task=? ORDER BY rowid DESC LIMIT 1", (ref, task)).fetchone()
+                if receipt:
+                    source, dest = receipt
+                    if kind == "progress_report":
+                        sender, target = dest, room
+                    else:
+                        target = dest if kind == "delegated" else source
+            signals.append(dict(seq=seq, room=room, kind=kind, ref=ref, sender=sender, target=target, task=task))
+    return dict(events=signals,
                 meetings=[dict(id=i, topic=t[:60], host=h, participants=json.loads(p)) for i,t,h,p in meetings])
 
 
@@ -1289,6 +1349,8 @@ def live_snapshot(hub, key="default", building=None):
         building, employees, paused=desk.paused, participants=participants)
     if meetings and not desk.paused:
         _seat_meetings(building, employees, meetings)
+    if not desk.paused:
+        _daily_walks(building, employees, participants)
     unread = desk.tasks.unread(graph)
     return {
         "canvas": key,

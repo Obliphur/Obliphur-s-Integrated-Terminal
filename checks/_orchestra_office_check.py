@@ -316,6 +316,33 @@ def check_backend(tmp: Path):
         assert any(m["id"] == record["id"] for m in rehearsal._collaboration(desk)["meetings"])
         meetings.update_record(desk.tasks, record["id"], status="已结束")
         assert not any(m["id"] == record["id"] for m in rehearsal._collaboration(desk)["meetings"])
+        # 无家具、只有一个休闲点和有专属工位的员工都要能换位，主管办公室不接待闲逛。
+        empty = dict(id="empty", slots=6, items=[])
+        wander = dict(floors=[dict(rooms=[office, hall, empty])])
+        for home in ("empty", "hall"):
+            walker = dict(worker, room_id=home, slot_x=2.5)
+            locations = set()
+            for tick in range(160):
+                rehearsal._daily_walks(wander, [walker], set(), tick)
+                pos = walker.get("outing", walker)
+                locations.add((pos["room_id"], pos["slot_x"]))
+            assert {rid for rid, x in locations} == {"hall", "empty"} and len(locations) >= 4
+            for overrides in (dict(busy=True), dict(paused=True), dict(task_id="new"), dict(needs_attention=True)):
+                member = dict(walker, **overrides)
+                for tick in range(0, 100, 5):
+                    rehearsal._daily_walks(wander, [member], set(), tick)
+                    assert "outing" not in member
+        # 相同节点号在不同任务中的送达记录不能串线。
+        with desk.tasks.open() as db:
+            for task, room, sender, kind in (("alpha", "one", "main", "delivered"),
+                                             ("beta", "two", "three", "delivered"),
+                                             ("alpha", "main", "主管", "progress_report"),
+                                             ("alpha", "one", "员工", "subtask_done")):
+                db.execute("INSERT INTO timeline VALUES(?,?,?,?,?,?,?,?)",
+                           (task+kind, task, room, sender, kind, "", "shared", time.time()))
+        progress, delivery = rehearsal._collaboration(desk)["events"][-2:]
+        assert (progress["sender"], progress["target"]) == ("one", "main")
+        assert delivery["target"] == "main"
         # 高密度站位和离职残留分配不得修改原始布局。
         crowd = [dict(people[0], id=f"test{i}", busy=True) for i in range(100)]
         saved["assignments"].update({e["id"]: dict(room="director", facility="") for e in crowd})
@@ -357,6 +384,8 @@ def check_frontend(tmp: Path):
             for i,(room,actor,kind) in enumerate([("one","main","delivered"),("one","员工 01","subtask_done")]):
                 db.execute("INSERT INTO timeline VALUES(?,?,?,?,?,?,?,?)",
                            (str(i),"office-demo",room,actor,kind,"测试事件"+str(i),"child",100+i*30))
+        signals = rehearsal._collaboration(desk)["events"]
+        assert signals[-1]["target"] == "main" and signals[-1]["room"] == "one"
         events = hub.request(dict(op="office_replay",task="office-demo"))
         assert [(e["room"],e["target"]) for e in events] == [("main","one"),("one","main")]
         with subprocess.Popen(

@@ -124,6 +124,21 @@ async function stress(page) {
       assert.equal(await page.locator('.rh-actor').count(),100);
     }
     if(size===10){
+      // 仅日常展示跨房间闲逛，回到工作模式后恢复原房间。
+      await page.evaluate(async()=>{
+        for (const emp of liveFixture.employees) emp.busy=false;
+        Object.assign(liveFixture.employees[0], {work_state:'idle',outing:{
+          room_id:'room1',slot_x:2,pose:'stand_idle',active_facility:'',flip:false}});
+        await RehearsalOffice.onBoardChanged();
+      });
+      const actorRoom=()=>page.locator('.rh-actor[data-emp="e0"]').evaluate(el=>el.closest('.rh-room').dataset.room);
+      assert.equal(await actorRoom(),'room1');
+      await page.click('#rhModeBtn');
+      await page.click('#rhModeMenu [data-mode=work]');
+      assert.equal(await actorRoom(),'room0');
+      await page.click('#rhModeBtn');
+      await page.click('#rhModeMenu [data-mode=daily]');
+      assert.equal(await actorRoom(),'room1');
       // 开启简卡后，五人房间缩略展示两行。选中末位员工仍需保留，退出后恢复优先顺序。
       await page.click('#rhCoverToggle');
       await page.fill('.rh-search','员工4');
@@ -137,6 +152,19 @@ async function stress(page) {
       assert.ok(await rows.last().evaluate(el=>el.classList.contains('selected')));
       await page.keyboard.press('Escape');
       assert.equal(await rows.last().getAttribute('data-emp'),'e1');
+      await page.evaluate(async()=>{
+        Object.assign(liveFixture.employees[4], {attention_kind:'error',needs_attention:true,attention_label:'异常'});
+        Object.assign(liveFixture.employees[2], {attention_kind:'approval',needs_attention:true,attention_label:'待审批'});
+        await RehearsalOffice.onBoardChanged();
+      });
+      await page.click('#rhModeBtn');
+      await page.click('#rhModeMenu [data-mode=work]');
+      assert.match(await page.locator('[data-warning=error] .rh-map-warning').innerText(),/执行异常.*2 人/);
+      assert.equal(await rows.first().getAttribute('data-emp'),'e4');
+      assert.match(await rows.last().innerText(),/待审批/);
+      await page.click('#rhModeBtn');
+      await page.click('#rhModeMenu [data-mode=daily]');
+      assert.equal(await page.locator('[data-warning]').count(),0);
       await page.fill('.rh-search','');
     }
     console.error(JSON.stringify({size,idle,busy,zoom,nodes}));
@@ -289,8 +317,13 @@ async function run() {
     const foot = () => page.locator('.rh-actor-art').first().evaluate(el =>
       el.getBoundingClientRect().bottom - el.closest('.rh-room-stage').getBoundingClientRect().bottom);
     const baseline = await foot();
-    // 8. 切换四种观察模式（通过顶栏下拉菜单）
-    for (const label of ['工作', '消耗', '异常', '日常']) {
+    // 顶栏仅保留两个视图，消耗按常驻部门独立统计。
+    assert.deepEqual(await page.locator('#rhModeMenu button').allTextContents(),['日常','工作']);
+    await page.click('#rhMoreBtn');
+    await page.click('.rh-usage-open');
+    assert.match(await page.innerText('#tools .rh-usage tfoot'),/合计/);
+    await page.keyboard.press('Escape');
+    for (const label of ['工作','日常']) {
       await page.click('#rhModeBtn');
       await page.click(`#rhModeMenu button:has-text("${label}")`);
       assert.ok(Math.abs(await foot() - baseline) < 1);
@@ -410,7 +443,7 @@ async function run() {
     const label = page.locator('.rh-room[data-room="' + firstRoomVal + '"] .rh-map-person').first();
     const emp = await page.evaluate(id => RehearsalOffice._debugState().live.employees.find(e => e.room_id === id), firstRoomVal);
     assert.ok((await label.innerText()).includes(emp.name));
-    assert.ok((await label.innerText()).includes(emp.work_label));
+    assert.ok((await label.innerText()).includes(emp.outing ? '散步' : emp.work_label));
     assert.ok(await label.evaluate(el => el.getBoundingClientRect().height >= 12));
     assert.match(await page.locator('.rh-room[data-room="director"] .rh-map strong').innerText(), /空置/);
     await label.click();
@@ -452,6 +485,11 @@ async function run() {
       if (phase === 'offline') return route.fulfill({ status: 503, json: { error: '测试断线' } });
       const {data} = await callPy(req);
       const e = data.employees.find(e => e.name === names[0]);
+      if (phase === 'report') {
+        data.collaboration.events.push({seq:105,kind:'progress_report',room:'main',sender:e.id,ref:'trial'},
+          {seq:106,kind:'subtask_done',room:e.id,target:'main',ref:'trial'});
+        return route.fulfill({json:data});
+      }
       if (phase === 'meeting') {
         e.visit = {room_id:'director', slot_x:2.1, flip:false, pose:'stand_talk', active_facility:'table'};
         data.collaboration.meetings.push({id:'daily',topic:'日报',host:e.id,room_id:'director',participants:[e.id]});
@@ -476,12 +514,26 @@ async function run() {
     await page.waitForSelector('.rh-panel strong:has-text("正在验收")');
     await page.waitForSelector('.rh-walker .rh-legs');
     // 暂停在半路，仅改变目标姿态。不得重新起步或瞬移。
-    await page.evaluate(() => {
-      const motion = document.querySelector('.rh-actor.travelling').walk.anim;
+    const checkWalk = (actor, pause) => {
+
+      const motion = actor.walk.anim;
+      actor.classList.add('rh-cue');
+      if (getComputedStyle(actor).visibility !== 'hidden') throw Error('终点人物提前出现');
+      actor.classList.remove('rh-cue');
+      const frames = motion.effect.getKeyframes();
+      const {duration, easing} = motion.effect.getTiming();
+      if (easing !== 'linear') throw Error('行走变速');
+      for (let i=1; i<frames.length; i++) {
+        const a = frames[i-1], b = frames[i];
+        const dx = Math.abs(new DOMMatrix(b.transform).e - new DOMMatrix(a.transform).e);
+        if (dx && Math.abs(dx*5 - duration*(b.offset-a.offset)) > .1) throw Error('步速不一致');
+      }
+      if (!pause) return duration;
       motion.pause();
       motion.currentTime = motion.effect.getTiming().duration / 2;
       window.midWalk = motion;
-    });
+    };
+    await page.locator('.rh-actor.travelling').evaluate(checkWalk, true);
     busyPose = 'sit_type';
     assert.equal(await page.locator('.rh-actor.travelling').count(), 1);
     assert.equal(await page.locator('.rh-meeting').count(),1);
@@ -508,12 +560,25 @@ async function run() {
     assert.ok((await page.innerText('.rh-wait-time')).includes('01:01'));
     assert.ok((await page.innerText('.rh-problem')).includes('重复轮询'));
     await page.waitForSelector('.rh-panel button:has-text("插话")');
+    await page.click('#rhModeBtn');
+    await page.click('#rhModeMenu [data-mode=work]');
+    const warning = page.locator('.rh-room[data-warning=warn]');
+    assert.match(await warning.locator('.rh-warning').innerText(), /重复轮询/);
+    assert.notEqual(await warning.locator('.rh-room-stage').evaluate(el=>getComputedStyle(el,'::after').backgroundColor),'rgba(0, 0, 0, 0)');
+    await page.evaluate(()=>{
+      for(let i=0;i<12;i++) document.querySelector('.rh-zoom button').click();
+    });
+    assert.match(await warning.locator('.rh-map-warning').innerText(), /重复轮询/);
+    await page.click('.rh-zoom button:nth-child(2)');
     phase = 'offline';
     await refresh();
     await page.waitForSelector('button:has-text("同步中断"):visible');
     phase = 'done';
     await refresh();
     await page.waitForSelector('.rh-panel button:has-text("查看成果")');
+    assert.equal(await page.locator('.rh-room[data-warning]').count(),0);
+    await page.click('#rhModeBtn');
+    await page.click('#rhModeMenu [data-mode=daily]');
     assert.equal(await page.inputValue('.rh-dispatch'), '只给第一人');
     assert.equal(await page.locator('button:has-text("同步中断"):visible').count(), 0);
     await page.waitForSelector('.rh-walker', {state:'detached'});
@@ -526,6 +591,12 @@ async function run() {
     await page.click('#office');
     assert.equal(await view(), saved);
 
+    phase='report';
+    await refresh();
+    const sent=page.locator('.rh-signal[data-source="one"][data-target="main"]');
+    assert.deepEqual(await sent.allTextContents(),['汇报','交付']);
+    await refresh();
+    assert.equal(await sent.count(),2);
     // 近景只绘制一次临时访客，管理视图和编辑模式保留常驻部门。
     phase = 'meeting';
     await refresh();
@@ -557,7 +628,10 @@ async function run() {
     await refresh();
     await resident.waitFor({state:'attached'});
     assert.equal(await page.locator('.rh-actor.visiting,.rh-meeting').count(),0);
-    await page.waitForSelector('.rh-walker',{state:'detached'});
+    const returnMs = await resident.evaluate(checkWalk, false);
+    await page.waitForSelector('.rh-walker',{state:'detached', timeout:returnMs+2000});
+    assert.ok(await resident.isVisible());
+    assert.equal(await resident.count(),1);
 
     // 草稿取消后恢复原布局。
     await page.click('.rh-zoom button:nth-child(2)');
