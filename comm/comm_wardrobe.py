@@ -10,6 +10,7 @@ PARTS = (("head", "头部"), ("face", "面部"), ("body", "身体"), ("arms", "�
          ("hands", "手部"), ("lower_body", "下半身"), ("feet", "脚部"), ("external", "外部装饰"))
 PART_LABELS = dict(PARTS)
 _ID = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+ROOM_GARMENT_ID = re.compile(r"garment_[0-9a-f]{32}")
 
 
 def _item(item_id, name, part, coverage="N", pair=""):
@@ -575,6 +576,8 @@ def _clean_item(raw: dict) -> dict | None:
     item = {"id": item_id, "name": name, "part": part, "coverage": coverage, "pair": pair}
     if visual := clean_visual_spec(raw.get("visual_spec")):
         item["visual_spec"] = visual
+        if raw.get("origin") == "room_garment" and ROOM_GARMENT_ID.fullmatch(item_id) and "design" in visual:
+            item["origin"] = "room_garment"
     if isinstance(raw.get("wear_spec"), dict):
         item["wear_spec"] = copy.deepcopy(raw["wear_spec"])
     if raw.get("closure") in ("open", "closed"):

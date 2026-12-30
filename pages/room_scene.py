@@ -1687,11 +1687,11 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
         if(!row.hands.length)return {x:u,y:v-(pose.posture==='sit'?9:42),z,stored:true};
         const prop=pose.props.find(a=>a.kind===row.kind&&a.hands.join()===row.hands.join());
         if(!prop)return;
-        let grip=pose.grips.get(prop);
+        let grip;
         if(pose.posture==='stand'){
           const f=RoomPixel.frame(pose.dir,'idle',0,pose.model,pose.look);
           grip=RoomPixel.gripPoint(f,prop);
-        }else if(!grip){
+        }else{
           const first=pose.palms[row.hands[0]],other=pose.palms[row.hands[1]];
           grip=other?first.map((v,i)=>(v+other[i])/2):first;
         }
@@ -1765,7 +1765,7 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
           const use=group.length===2?Math.min(1,Math.max(0,(joining-.12)*3)):
             Math.min(1,3.5*(end===a?1-phase:phase));
           if(!use){end.matrix=[1,0,0,1,0,0];end.bare.removeAttribute('transform');continue;}
-          // 原画背向远手伸出发梢，前臂仍须从袖子而非物品中心出发。
+          // 背向时远手伸出发梢，前臂仍须从袖子而非物品中心出发。
           const offset=p.posture==='sit'?end.x-base[0]:Math.max(-13,Math.min(13,end.x-base[0]));
           const pt=[Math.round(base[0]+offset-ox),Math.round(end.y-oy)-3];
           const bend=p.posture==='stand'?Math.min(1,Math.max(0,(Math.hypot(x-pt[0],y-pt[1])-28)/32))*use:0;
@@ -2109,15 +2109,12 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
       }
       if(a.pixelDir&&mode!=='plan'){
         const pose=a.pixelPose,look=pose.appearance||{},props=pose.contacts?.props||[];
-        // 原画的膝上握点不适用于分件坐姿；混搭物品按当帧的真实掌心投影。
-        const artSeat=pose.posture==='sit'&&RoomPixel.hasArtwork(a);
-        // 站坐图集各自有版本；同姿交接须匹配图集，跨姿过渡只比较穿搭和持物。
-        const costume=[a.pixelModel,look.artKey,look.layers,look.missing,look.visuals,look.builtin];
+        // 交接只比较可见穿搭，站坐切换还要确认手持物未变。
+        const costume=[a.pixelModel,look.layers,look.visuals];
         ag.poseState={x:a.anchor.x,y:a.anchor.y,z:pose.anchor[2],posture:pose.posture,dir:a.pixelDir,
           slot:pose.location?.furniture_id,model:a.pixelModel,look,props,boxes:depthBoxes,
-          palms:{},grips:new Map(artSeat?props.map(prop=>[prop,RoomPixel.seatedGrip(a,iso,ISO,prop)]):[]),
-          grip:RoomPixel.seatedGrip(a,iso,ISO,props[0],true),
-          costume:JSON.stringify([...costume,look.match]),identity:JSON.stringify([...costume,props])};
+          palms:{},grip:RoomPixel.seatedGrip(a,iso,ISO),
+          costume:JSON.stringify(costume),identity:JSON.stringify([...costume,props])};
         if(pose.posture==='sit')for(const side of ['left','right']){
           const [x,y,z]=pose.contacts.points[side+'_palm'],[u,v]=iso(x,y,z*ISO.pixelsPerMetre);
           ag.poseState.palms[side]=[48+u-sp[0],111+v-sp[1]];

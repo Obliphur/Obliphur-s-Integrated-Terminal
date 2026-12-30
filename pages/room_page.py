@@ -42,7 +42,6 @@ from comm.comm_room import (
 from config import COLORS
 from i18n import tr
 from .room_web import RoomWebServer
-from .room_closet import SHEET_LIMIT
 from .room_preview import capture_room_preview
 from .webview2_host import WebHostBase, call_on_ui
 from . import room_furniture
@@ -398,7 +397,6 @@ class RoomPage(WebHostBase):
 
         from comm.room_world import snapshot
         from comm.room_appearance import appearance
-        from .room_outfit_art import outfit_key, builtin_keys, match_art
         view = getattr(self, "_snapshot_view", None)
         activities = {aid: self.store.activity_label(aid, schedule_kind=sched.get(aid, ""))
                       for aid in occ_ids if aid != "user"}
@@ -462,12 +460,6 @@ class RoomPage(WebHostBase):
             matched_std = vstore.match_standee(rid, aid, pk, ok, light_key, layout_sig=layout_sig, position=pos_tag) if vstore else None
             outfit = self.store.outfit_of(aid)
             actor["appearance"] = appearance(aid, outfit, act_tag, self.store.mood_of(aid).get("label"))
-            if actor['appearance']:
-                look = actor['appearance']
-                look['artKey'] = outfit_key(aid, outfit)
-                look['builtin'] = look['artKey'] in builtin_keys(aid)
-                pose = 'keys' if (actor.get('work') or {}).get('kind') == 'piano' else actor['posture']
-                look['match'] = match_art(aid, look['artKey'], self.data_dir, pose)
             if act_tag in ('抬头倾听','交谈中') and 'user' in world['actors']:
                 target = world['actors']['user']
                 if actor['posture']=='stand':
@@ -671,7 +663,7 @@ class RoomPage(WebHostBase):
                 "actors": [{"id": aid, "name": names.get(aid, aid),
                             "position": self.store.position_of(aid), "outfit": self._menu_outfit(aid),
                             "visible": self.store.visible_outfit(aid),
-                            "outfits": [dict(p,artKey=outfit_key(aid,p['outfit'])) for p in self.store.wardrobe_outfits(rid,aid)]
+                            "outfits": self.store.wardrobe_outfits(rid, aid)
                                        if at_closet else []} for aid in occ_ids],
                 "dropped": self.store.dropped_clothes_at(rid),
                 "labels": {
@@ -762,33 +754,19 @@ class RoomPage(WebHostBase):
         atype = str(body.get("type") or "")
         if self.store.migration_report["conflicts"] and atype not in ("back", "open_settings"):
             return {"ok": False, "toast": "小屋存档存在冲突，已暂停写入，原文件已保留。", "warn": True}
-        if atype.startswith("wardrobe_outfit_") or atype in ("wardrobe_toggle", "wardrobe_sheet") or (
+        if atype.startswith("wardrobe_outfit_") or atype in ("wardrobe_toggle", "wardrobe_fit") or (
                 atype == "clothing_action" and (body.get("action") in ("take", "store", "apply_outfit")
                 or body.get("return_to") == "wardrobe"
                 or (body.get("action") in ("wear", "toggle") and
                     self.store.clothing_locations.get(str(body.get("item_id")), {}).get("state") == "wardrobe"))):
             if not self._at_wardrobe() or body.get("wardrobe_room_id") not in (None, "", self.store.current_room_id()):
                 return dict(ok=False, toast="请先走到对应衣柜旁", warn=True)
-        if atype == 'outfit_art':
-            from .room_outfit_art import outfit_action
-            return outfit_action(self,body)
-        if atype == "wardrobe_sheet":
-            rid = self.store.current_room_id()
-            ids = body.get("ids")
-            if (body.get("room_id") != rid or not isinstance(ids, list) or not 1 <= len(ids) <= SHEET_LIMIT
-                    or not all(isinstance(k, str) for k in ids) or len(set(ids)) != len(ids)):
-                return dict(ok=False, toast=f"请在当前衣柜选择 1 至 {SHEET_LIMIT} 件不同衣物")
-            allowed = {x["id"]: x for x in self.store.clothing_items_at(rid, "user", self.store.position_of("user"))}
-            for actor in self.store.occupants_in(rid):
-                for layers in self._menu_outfit(actor).values():
-                    allowed.update((x["id"], x) for x in layers)
-            if not self.comm or any(k not in allowed for k in ids):
-                return dict(ok=False, toast="衣物不可用，请重新选择")
-            profile = self.comm.ai.task_profile("image")
-            if not profile:
-                return dict(ok=False, toast="请先配置生图模型")
-            names = [str(allowed[k]["name"])[:120] for k in ids]
-            return dict(ok=True, _sheet=(profile, names))
+        if atype == "garment":
+            from .room_garment import garment_action
+            return garment_action(self, body)
+        if atype == "wardrobe_fit":
+            from .room_closet import fitting
+            return fitting(self, body)
         if atype == "live_pov":
             from comm.comm_visuals import infer_room_light, live_room_scene
             from comm.room_world import snapshot

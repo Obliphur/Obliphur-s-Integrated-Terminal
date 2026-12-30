@@ -35,7 +35,6 @@ class RoomWebServer:
         self._thread: threading.Thread | None = None
         self._port: int = 0
         self._sse_lock = threading.Lock()
-        self._sheet_lock = threading.Lock()
         self._sse_clients: list[queue.Queue] = []
         self._stopped = False
 
@@ -122,16 +121,6 @@ class RoomWebServer:
                         pass
                     self._send_json(404, {"ok": False, "error": "font_not_found"})
                     return
-                if path in ("/assets/room_art.png", "/assets/room_bodies.png", "/assets/room_user.png",
-                            "/assets/room_rest.png", "/assets/room_relax.png", "/assets/room_keys.png"):
-                    from pathlib import Path
-                    try:
-                        data = Path(__file__).with_name(path.rsplit('/',1)[1]).read_bytes()
-                    except OSError:
-                        self._send_json(404, {"ok": False, "error": "art_not_found"})
-                        return
-                    self._send_bytes(200, data, "image/png")
-                    return
                 if path == "/assets/room_scene.css":
                     self._send_bytes(200, SCENE_CSS.encode("utf-8"), "text/css; charset=utf-8", cache="no-store")
                     return
@@ -217,31 +206,9 @@ class RoomWebServer:
                     return
                 try:
                     res = srv_ref._handle_action(body)
-                    if isinstance(res, dict) and any(k in res for k in ('_sheet','_outfit_sheet')):
-                        import base64
-                        import ai_assist
-                        outfit = res.pop('_outfit_sheet', None)
-                        clothing = res.pop('_sheet', None)
-                        if not srv_ref._sheet_lock.acquire(blocking=False):
-                            self._send_json(200, dict(ok=False, toast='已有合图在生成，请稍后再试', warn=True))
-                            return
-                        try:
-                            if outfit:
-                                profile, prompt, refs = outfit
-                                ratio = '3:2'
-                            else:
-                                profile, names = clothing
-                                prompt, ratio = wardrobe_sheet(names)
-                                refs = []
-                            raw, mime = ai_assist.generate_image(profile, prompt, reference_images=refs,
-                                                                 aspect_ratio=ratio, image_size='1K', timeout=300.0)
-                            if mime not in ('image/png', 'image/jpeg', 'image/webp') or len(raw)>16777216:
-                                raise ValueError()
-                            res['image'] = 'data:'+mime+';base64,'+base64.b64encode(raw).decode('ascii')
-                        except Exception:
-                            res = dict(ok=False, toast='合图生成失败，请检查生图配置', warn=True)
-                        finally:
-                            srv_ref._sheet_lock.release()
+                    if body.get('type') == 'garment' and isinstance(res, dict) and '_garment_job' in res:
+                        # 文本模型在 HTTP 工作线程运行，不阻塞界面；入柜仍须另行确认。
+                        res = res['_garment_job']()
                     if body.get("type") == "live_pov" and isinstance(res, dict) and res.get("scene"):
                         scene = res["scene"]
                         scene["patterns"] = scene_tiles(scene["parts"], body.get("materials"))
@@ -334,9 +301,7 @@ from themes.serene_web import CSS as SERENE_CSS
 from .room_scene import SCENE_CSS, SCENE_JS
 from .room_controls import CONTROLS_JS
 from .room_pov import POV_JS, scene_tiles
-from .room_closet import CLOSET_JS, wardrobe_sheet
-from .room_atlas import ATLAS_JS
-from .room_outfit_art import OUTFIT_JS
+from .room_closet import CLOSET_JS
 
 _ROOM_HTML = r"""<!DOCTYPE html>
 <html lang="zh-CN">
@@ -1007,9 +972,6 @@ _ROOM_HTML = r"""<!DOCTYPE html>
   .toast.warn { border-color: var(--warn); color: var(--text); }
   @keyframes fadeIn { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: translateY(0); } }
 """ + SERENE_CSS + r"""
-html[data-theme-name^="serene"] .wardrobe-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr)); gap:10px; }
-html[data-theme-name^="serene"] .wardrobe-grid .btn { min-height:60px; padding:12px; overflow-wrap:anywhere; }
-html:not([data-theme-name^="serene"]) .wardrobe-grid { display:flex; flex-direction:column; gap:6px; }
 html[data-theme-name^="serene"] .ambience {
   padding-inline:2px;
   line-height:1.65; max-height:5em; overflow:auto; flex-shrink:0;
@@ -1029,42 +991,23 @@ html[data-theme-name^="serene"] .scene-mark {
 @media(max-width:800px),(max-height:540px) {
   html[data-theme-name^="serene"] .scene-mark { display:none; }
 }
-html[data-theme-name^="serene"] .wardrobe-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 168px), 1fr));
-  gap: var(--sp-3);
-}
-html[data-theme-name^="serene"] .wardrobe-grid .btn {
-  display: flex; flex-direction: column; align-items: stretch; gap: var(--sp-2);
-  min-height: 112px; padding: var(--sp-2); border-radius: var(--r-md);
-  border-color: var(--hairline); background: var(--bg-card); overflow-wrap: anywhere;
-  transition: transform var(--dur-fast) var(--ease-calm), border-color var(--dur-fast) var(--ease-calm), box-shadow var(--dur-fast) var(--ease-calm);
-}
-html[data-theme-name^="serene"] .wardrobe-grid .btn:hover {
-  border-color: var(--edge); box-shadow: var(--lift); transform: translateY(-1px);
-}
-html[data-theme-name^="serene"] .wardrobe-grid .btn.btn-accent {
-  border-color: var(--accent); background: var(--wash-soft); color: var(--text-strong);
-  box-shadow: inset 0 2px 0 var(--accent);
-}
-html[data-theme-name^="serene"] .wardrobe-grid .btn.is-gift {
-  border-left: 3px solid var(--gold);
-  background: color-mix(in srgb, var(--gold) 6%, var(--bg-card));
-}
-.wardrobe-preview { display: none; }
-html[data-theme-name^="serene"] .wardrobe-preview {
-  display: flex; align-items: center; justify-content: center;
-  height: 54px; border-radius: var(--r-sm);
-  background: color-mix(in srgb, var(--border) 34%, var(--bg));
-  color: var(--text-dim);
-}
-html[data-theme-name^="serene"] .wardrobe-grid .btn.is-gift .wardrobe-preview {
-  background: color-mix(in srgb, var(--gold) 12%, var(--bg));
-  color: var(--gold);
-}
-html[data-theme-name^="serene"] .wardrobe-meta {
-  font-size: 12.5px; line-height: 1.45; text-align: left; padding: 0 var(--sp-1) var(--sp-1);
-}
+.closet-bar { display:flex; align-items:center; flex-wrap:wrap; gap:6px; }
+.closet-bar :is(.input,.select) { flex:1 1 115px; min-width:0; width:auto; }
+.closet-bar .btn, .closet-grid .btn { padding:6px 10px; min-height:32px; }
+.closet-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,146px),1fr)); gap:7px; }
+.closet-grid .btn { display:flex; align-items:center; justify-content:flex-start; gap:9px;
+  text-align:left; white-space:normal; line-height:1.4; overflow-wrap:anywhere; }
+.closet-grid img { flex:none; width:40px; height:40px; border-radius:8px; }
+.closet-grid [aria-pressed=true], .closet-bar [aria-pressed=true] { border-color:var(--accent);
+  background:color-mix(in srgb,var(--accent) 13%,var(--bg-card)); }
+.closet-focus:empty, #modalBody .btn[hidden] { display:none; }
+.closet-focus:not(:empty) { padding:10px; border:1px solid var(--border); border-radius:12px; background:var(--bg-card); }
+.fit-view { display:flex; align-items:center; justify-content:center; gap:8px; flex-wrap:wrap; }
+.fit-view img { width: min(23%,110px); height:auto; image-rendering:pixelated; }
+.fit-view .fit-names { flex:1 1 112px; line-height:1.6; overflow-wrap:anywhere; }
+.closet-focus .closet-bar { margin-top:6px; }
+.closet-grid:empty::before { content:"暂无衣物"; color:var(--text-dim); }
+.modal:has(.closet-bar) .modal-ftr { flex-wrap:wrap; }
 html[data-theme-name^="serene"] :is(.card-box, .sel-summary, .toast) {
   border-radius: var(--r-sm); border-color: var(--hairline);
 }
@@ -1339,7 +1282,7 @@ async function fetchState() {
 
 async function doAction(payload) {
   try {
-    if(!["walk_floor","plan_floor","cancel_contact","seat_contact","outfit_art"].includes(payload.type))await roomControls.settle();
+    if(!["walk_floor","plan_floor","cancel_contact","seat_contact","wardrobe_fit"].includes(payload.type))await roomControls.settle();
     if (["object_action", "clothing_action", "wardrobe_outfit_apply", "wardrobe_toggle"].includes(payload.type)) {
       payload.request_id ??= crypto.randomUUID();
       payload.expected_revision ??= STATE?.wardrobe?.revision;
@@ -1418,8 +1361,6 @@ function applyState(st) {
   const giftChanged = STATE?.gift_id !== st.gift_id || STATE?.furniture_art?.busy !== st.furniture_art?.busy;
   const newPreview = st.renovation && STATE?.renovation?.id !== st.renovation.id;
   STATE = st;
-  RoomAtlas.enter(st.room.id);
-  OutfitArt.enter(st);
   document.getElementById("btnRenovate").textContent = st.renovation ? "查看装修预览" : "装修房间";
   if (newPreview && !document.getElementById("modalMask").classList.contains("open")) showRenovationPreview(st.renovation);
   if (giftChanged && document.getElementById("modalMask").classList.contains("open") &&
@@ -2452,227 +2393,10 @@ function visitFurniture(f,after){
   closeMenu();closeModal();
   return roomControls.approach(f.label,()=>doAction({type:"move_position",label:f.label}),arrived,f.id);
 }
-function openWardrobeModal(previousActor,previousPart="body",draft=new Map()) {
+function openWardrobeModal(previousActor,previousPart) {
   if(!STATE?.wardrobe?.near){showToast("请先走到衣柜旁",true);return;}
-  if (!STATE || !STATE.wardrobe || !(STATE.wardrobe.destinations || []).length) {
-    showToast("当前没有可用衣柜。", true);
-    return;
-  }
-  const data = STATE.wardrobe;
-  const labels = data.labels || {};
-  let actorId = (data.actors || []).find(x => x.id === "user")?.id || (data.actors || [])[0]?.id || "user";
-  if(data.actors.some(a=>a.id===previousActor))actorId=previousActor;
-  let partId = previousPart;
-  let fitting;
-  function showFitting(){
-    fitting.replaceChildren();
-    if(!draft.size)return;
-    const bar=document.createElement("div");bar.className="row-between";
-    const inspect=document.createElement("button");inspect.className="btn";
-    inspect.textContent="预览搭配 · "+draft.size+" 件";
-    inspect.onclick=()=>ClosetPreview.preview([...draft.values()],"试搭预览",()=>openWardrobeModal(actorId,partId,draft));
-    const clear=document.createElement("button");clear.className="btn";clear.textContent="清空试搭";
-    clear.onclick=()=>{draft.clear();renderItems()};
-    bar.append(inspect,clear);fitting.append(bar,ClosetPreview.board([...draft.values()]));
-  }
-  let itemBox = null;
-  let visibleBox = null;
-  let destinationSelect = null;
-  let takeItemSelect = null;
-  let storeItemSelect = null;
-  const destinationItems = () => {
-    const destination = (STATE.wardrobe.destinations || []).find(x => x.room_id === destinationSelect?.value);
-    return destination ? (destination.items || []) : [];
-  };
-  const renderTransfer = () => {
-    if (!destinationSelect || !takeItemSelect || !storeItemSelect) return;
-    const currentDestinations = (STATE.wardrobe.destinations || []).filter(d=>d.room_id===STATE.room.id);
-    const selectedDestination = destinationSelect.value;
-    destinationSelect.innerHTML = "";
-    for (const destination of currentDestinations) {
-      const option = document.createElement("option");
-      option.value = destination.room_id;
-      option.textContent = destination.name;
-      destinationSelect.appendChild(option);
-    }
-    destinationSelect.value = currentDestinations.some(x => x.room_id === selectedDestination)
-      ? selectedDestination : (currentDestinations[0]?.room_id || "");
-    takeItemSelect.innerHTML = "";
-    for (const item of destinationItems()) {
-      const option = document.createElement("option");
-      option.value = item.id;
-      option.textContent = item.name;
-      takeItemSelect.appendChild(option);
-    }
-    storeItemSelect.innerHTML = "";
-    for (const item of (STATE.wardrobe.items || []).filter(x => x.state === "carried")) {
-      const option = document.createElement("option");
-      option.value = item.id;
-      option.textContent = item.name;
-      storeItemSelect.appendChild(option);
-    }
-  };
-  const renderItems = () => {
-    itemBox.innerHTML = "";
-    showFitting();
-    const actor = (STATE.wardrobe.actors || []).find(x => x.id === actorId);
-    if (!actor) return;
-    const worn = (actor.outfit || {})[partId] || [];
-    const byId = new Map();
-    for (const item of STATE.wardrobe.items || []) if (item.part === partId) byId.set(item.id, item);
-    for (const item of worn) byId.set(item.id, item);
-    if (!byId.size) {
-      const empty = document.createElement("div");
-      empty.className = "dim-tip";
-      empty.textContent = labels.empty || "该部位暂无衣物。";
-      itemBox.appendChild(empty);
-    }
-    for (const item of byId.values()) {
-      const isWorn = worn.some(current => current.id === item.id);
-      const button = document.createElement("button");
-      const isGift = /礼物|包裹|礼盒|纸箱|袋/.test(item.name || "");
-      button.className = "btn" + (isWorn ? " btn-accent" : "") + (isGift ? " is-gift" : "");
-      button.style.cssText = "width:100%;text-align:left;white-space:normal;";
-      const itemState = isWorn ? "worn" : item.state;
-      const stateLabel = itemState === "dropped" ? " · 掉落" : itemState === "carried" ? " · 随身" : "";
-      const preview = document.createElement("div");
-      preview.className = "wardrobe-preview";
-      preview.innerHTML = isGift
-        ? '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9H20V13H4Z M5.5 13V20H18.5V13 M12 9V20 M12 9C10 9 7.5 8 7.5 6C7.5 4.4 9.6 4.4 12 9 M12 9C14 9 16.5 8 16.5 6C16.5 4.4 14.4 4.4 12 9"/></svg>'
-        : '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 6A2 2 0 1 1 14 4 M12 6L4 12.5V14.5H20V12.5Z"/></svg>';
-      const meta = document.createElement("div");
-      meta.className = "wardrobe-meta";
-      meta.textContent = `${isWorn ? "✓ " : ""}${item.name} [${item.coverage === "C" ? (labels.c || "遮盖性 C") : (labels.n || "非遮盖性 N")}]${isWorn ? " · " + (labels.worn || "当前穿着") : stateLabel}`;
-      button.append(preview, meta);
-      button.addEventListener("click", async () => {
-        const action = itemState === "worn" ? "remove" : itemState === "dropped" ? "pickup" : "wear";
-        const result = await doAction({ type: "clothing_action", target_id: actorId, item_id: item.id, action,
-          return_to: actorId === "user" ? "wardrobe" : "carried" });
-        if (result.ok) { renderItems(); renderTransfer(); }
-      });
-      const card=document.createElement("div"),buttons=document.createElement("div");
-      buttons.style.cssText="display:flex;gap:6px;margin-top:4px;flex-wrap:wrap";
-      const thumb=ClosetPreview.tile(item);thumb.style.width=thumb.style.height="42px";
-      preview.replaceChildren(thumb);preview.style.display="flex";
-      const inspect=document.createElement("button"),tryOn=document.createElement("button");
-      inspect.className=tryOn.className="btn";
-      inspect.style.minHeight=tryOn.style.minHeight="30px";
-      inspect.textContent="单件预览";
-      inspect.onclick=()=>ClosetPreview.preview([item],"单件预览",()=>openWardrobeModal(actorId,partId,draft));
-      const slot=item.pair||item.id;
-      tryOn.textContent=draft.has(slot)?"移出试搭":"加入试搭";
-      tryOn.onclick=()=>{
-        if(draft.has(slot))draft.delete(slot);else draft.set(slot,item);
-        renderItems();
-      };
-      buttons.append(inspect,tryOn);card.append(button,buttons);itemBox.append(card);
-      if (isWorn && item.closure) {
-        const toggle = document.createElement("button");
-        toggle.className = "btn";
-        toggle.textContent = item.closure === "open" ? "扣好" : "敞开";
-        toggle.onclick = async () => {
-          const r = await doAction({type: "clothing_action", target_id: actorId, item_id: item.id,
-                                    action: item.closure === "open" ? "close" : "open"});
-          if (r.ok) renderItems();
-        };
-        buttons.appendChild(toggle);
-      }
-    }
-    visibleBox.textContent = (labels.visible || "观察者可见：") + actor.visible;
-  };
-  openModal(labels.title || "衣柜换装", (body) => {
-    const actorLabel = document.createElement("div");
-    actorLabel.className = "field-label";
-    actorLabel.textContent = labels.actor || "选择角色：";
-    const actorSelect = document.createElement("select");
-    actorSelect.className = "select";
-    for (const actor of data.actors || []) {
-      const option = document.createElement("option");
-      option.value = actor.id; option.textContent = actor.name;
-      actorSelect.appendChild(option);
-    }
-    actorSelect.value = actorId;
-    actorSelect.addEventListener("change", () => { actorId = actorSelect.value; draft.clear();renderItems(); });
-    const art=document.createElement('button');art.className='btn';art.textContent='生成当前穿着美术';
-    art.onclick=()=>OutfitArt.open(actorId,null,()=>openWardrobeModal(actorId,partId,draft));
-    body.append(actorLabel, actorSelect,art);
-
-    const transferLabel = document.createElement("div");
-    transferLabel.className = "field-label";
-    transferLabel.textContent = labels.wardrobe_room || "选择衣柜：";
-    destinationSelect = document.createElement("select");
-    destinationSelect.className = "select";
-    destinationSelect.addEventListener("change", renderTransfer);
-    body.append(transferLabel, destinationSelect);
-    const takeRow = document.createElement("div");
-    takeRow.style.cssText = "display:flex;gap:6px;align-items:center;flex-wrap:wrap;";
-    takeItemSelect = document.createElement("select");
-    takeItemSelect.className = "select";
-    const takeButton = document.createElement("button");
-    takeButton.className = "btn";
-    takeButton.textContent = labels.take || "从衣柜取出";
-    takeButton.addEventListener("click", async () => {
-      if (!takeItemSelect.value || !destinationSelect.value) return;
-      const result = await doAction({ type: "clothing_action", target_id: "user",
-        item_id: takeItemSelect.value, action: "take",
-        wardrobe_room_id: destinationSelect.value });
-      if (result.ok) { renderTransfer(); renderItems(); }
-    });
-    takeRow.append(takeItemSelect, takeButton);
-    body.appendChild(takeRow);
-    const storeRow = document.createElement("div");
-    storeRow.style.cssText = "display:flex;gap:6px;align-items:center;flex-wrap:wrap;";
-    storeItemSelect = document.createElement("select");
-    storeItemSelect.className = "select";
-    const storeButton = document.createElement("button");
-    storeButton.className = "btn";
-    storeButton.textContent = labels.store || "放入衣柜";
-    storeButton.addEventListener("click", async () => {
-      if (!storeItemSelect.value || !destinationSelect.value) return;
-      const result = await doAction({ type: "clothing_action", target_id: "user",
-        item_id: storeItemSelect.value, action: "store",
-        wardrobe_room_id: destinationSelect.value });
-      if (result.ok) { renderTransfer(); renderItems(); }
-    });
-    storeRow.append(storeItemSelect, storeButton);
-    body.appendChild(storeRow);
-    renderTransfer();
-    const partLabel = document.createElement("div");
-    partLabel.className = "field-label";
-    partLabel.textContent = labels.part || "选择部位：";
-    body.appendChild(partLabel);
-    const parts = document.createElement("div");
-    parts.className = "part-table";
-    for (const part of data.parts || []) {
-      const button = document.createElement("button");
-      button.className = "btn" + (part.id === partId ? " btn-accent" : "");
-      button.textContent = part.label;
-      button.addEventListener("click", () => {
-        partId = part.id;
-        parts.querySelectorAll("button").forEach(x => x.classList.remove("btn-accent"));
-        button.classList.add("btn-accent");
-        renderItems();
-      });
-      parts.appendChild(button);
-    }
-    body.appendChild(parts);
-    const order = document.createElement("div");
-    order.className = "dim-tip";
-    order.textContent = labels.order || "按顺序点击衣物；先点击的穿在里面。";
-    body.appendChild(order);
-    fitting=document.createElement("div");body.append(fitting);
-    itemBox = document.createElement("div");
-    itemBox.className = "wardrobe-grid";
-    body.appendChild(itemBox);
-    visibleBox = document.createElement("div");
-    visibleBox.className = "dim-tip";
-    body.appendChild(visibleBox);
-    renderItems();
-  }, [
-    { label: labels.outfits || "配装", onClick: () => { closeModal(); openOutfitModal(actorId); } },
-    { label: labels.packages || "包裹", onClick: () => { closeModal(); openPackageModal(); } },
-    { label: "关闭", onClick: closeModal },
-  ]);
+  if(!STATE.wardrobe.destinations?.length){showToast("当前没有可用衣柜。",true);return;}
+  Closet.open(previousActor,previousPart);
 }
 
 function openOutfitModal(previousActor="user") {
@@ -2680,7 +2404,6 @@ function openOutfitModal(previousActor="user") {
   const data = (STATE && STATE.wardrobe) || {};
   const labels = data.labels || {};
   let actorId = (data.actors || []).find(x => x.id === previousActor)?.id || "user";
-  let selectedId = "";
   let listBox = null;
   const actor = () => (((STATE && STATE.wardrobe && STATE.wardrobe.actors) || data.actors || []).find(x => x.id === actorId) || {});
   const render = () => {
@@ -2706,27 +2429,26 @@ function openOutfitModal(previousActor="user") {
       rename.onclick = () => {
         promptModal(labels.outfit_name || "配装名称", "输入新名称：", preset.name, async (name) => {
           const r = await doAction({ type: "wardrobe_outfit_rename", actor_id: actorId, preset_id: preset.id, name });
-          if (r && r.ok) openOutfitModal();
+          if (r && r.ok) openOutfitModal(actorId);
         });
       };
       const del = document.createElement("button"); del.className = "btn"; del.textContent = labels.delete_outfit || "删除";
       del.onclick = () => {
         confirmModal("删除配装", `确定删除「${preset.name}」这套配装？`, async () => {
           const r = await doAction({ type: "wardrobe_outfit_delete", actor_id: actorId, preset_id: preset.id });
-          if (r && r.ok) openOutfitModal();
+          if (r && r.ok) openOutfitModal(actorId);
         });
       };
-      const inspect=document.createElement("button");inspect.className="btn";inspect.textContent="搭配预览";
-      inspect.onclick=()=>ClosetPreview.preview(Object.values(preset.outfit||{}).flat(),"搭配 · "+preset.name,openOutfitModal);
-      const art=document.createElement('button');art.className='btn';art.textContent='生成配装美术';
-      art.disabled=!!preset.missing?.length;
-      art.onclick=()=>OutfitArt.open(actorId,preset,()=>openOutfitModal(actorId));
-      head.style.flexWrap='wrap';head.append(title,inspect,art,apply,rename,del);card.appendChild(head);
-      const details = document.createElement("div"); details.className = "dim-tip"; details.style.display = "none";
-      const rows = [];
-      for (const [part, items] of Object.entries(preset.outfit || {})) for (const item of items || []) rows.push(item.name || item.id);
-      details.textContent = (rows.length ? rows.join("、") : "空配装") + (usable ? "" : " · " + reason);
-      title.onclick = () => { details.style.display = details.style.display === "none" ? "" : "none"; };
+      head.style.flexWrap="wrap";head.append(title,apply,rename,del);card.appendChild(head);
+      const details = document.createElement("div"); details.hidden = true;
+      if(!usable){const note=document.createElement("div");note.textContent=reason;details.append(note);}
+      title.onclick = async () => {
+        details.hidden=!details.hidden;
+        if(details.hidden||details.querySelector(".fit-view"))return;
+        const view=document.createElement("div");view.className="fit-view";details.append(view);
+        const r=await doAction({type:"wardrobe_fit",actor_id:actorId,room_id:STATE.room.id,preset_id:preset.id});
+        Closet.show(view,r.look,Object.values(preset.outfit||{}).flat());
+      };
       card.appendChild(details); listBox.appendChild(card);
     }
   };
@@ -2742,7 +2464,7 @@ function openOutfitModal(previousActor="user") {
     saveButton.onclick = async () => { const name = nameInput.value.trim(); if (!name) { showToast("请填写配装名称", true); return; } const r = await doAction({ type: "wardrobe_outfit_save", actor_id: actorId, name }); if (r.ok) { nameInput.value = ""; render(); } };
     saveRow.append(nameInput, saveButton); body.appendChild(saveRow);
     listBox = document.createElement("div"); listBox.style.cssText = "display:flex;flex-direction:column;gap:8px;"; body.appendChild(listBox); render();
-  }, [{ label: "返回换装", onClick: () => { closeModal(); openWardrobeModal(); } },
+  }, [{ label: "返回换装", onClick: () => { closeModal(); openWardrobeModal(actorId); } },
       { label: labels.packages || "包裹", onClick: () => { closeModal(); openPackageModal(); } },
       { label: "关闭", onClick: closeModal }]);
 }
@@ -4653,7 +4375,7 @@ document.getElementById("entry").addEventListener("keydown", (e) => {
   }
 });
 
-"""+ CLOSET_JS + ATLAS_JS + OUTFIT_JS + CONTROLS_JS + POV_JS + r"""
+"""+ CLOSET_JS + CONTROLS_JS + POV_JS + r"""
 // 三维是同一画布的另一种投影。眼点独立同步，只有可见环境变化时才重取部件。
 const liveView = (() => {
   const stage = document.getElementById("sceneStage");

@@ -47,7 +47,8 @@ async function run() {
   const url = new URL(process.argv[2]), shell = new URL(process.argv[3]);
   assert.equal(url.hostname, '127.0.0.1');
   assert.equal(shell.hostname, url.hostname);
-  const second = new URL(process.argv[4]);
+  const second = new URL(process.argv[4]), closet = new URL(process.argv[5]);
+  assert.equal(closet.hostname, url.hostname);
   assert.equal(second.hostname, url.hostname);
   let browser;
   for (const channel of ['msedge', 'chromium', undefined]) {
@@ -65,7 +66,7 @@ async function run() {
     page.on('pageerror', e => errors.push(e.message));
     await page.route('**/*', route => {
       const req = route.request(), target = new URL(req.url());
-      if (![url.origin, shell.origin, second.origin].includes(target.origin)) return route.abort();
+      if (![url.origin, shell.origin, second.origin, closet.origin].includes(target.origin)) return route.abort();
       if (target.pathname === '/api/action') {
         const { type, materials } = req.postDataJSON();
         actions.push(type);
@@ -107,6 +108,8 @@ async function run() {
         return new Set(pixels).size > 8 ? canvas.toDataURL() : '';
       };
     });
+    await page.goto(closet.href);
+    await checkCloset(page);
     await page.goto(url.href);
     const select = page.locator('#btnViewMode');
     const choose = async mode => {
@@ -123,7 +126,7 @@ async function run() {
     await svg('iso');
     await checkFurniture(page);
     await checkMixedLayers(page);
-    assert(!actions.includes('outfit_art'));
+    assert(!actions.some(t=>['wardrobe_sheet','outfit_art'].includes(t)));
     assert.equal(requests(), 0);
     await choose('pov');
     await ready();
@@ -334,6 +337,39 @@ async function run() {
     await browser.close();
   }
 }
+async function checkCloset(page) {
+  await page.waitForFunction(()=>STATE?.wardrobe?.near);
+  await page.evaluate(()=>openWardrobeModal());
+  const body=page.locator('#modalBody'), foot=page.locator('#modalFtr');
+  const grid=body.locator('.closet-grid'), rev=()=>page.evaluate(()=>STATE.wardrobe.revision);
+  const click=(root,name)=>root.getByRole('button',{name,exact:true}).click();
+  const before=await rev();
+  assert.equal(await body.locator('select').count(),1);
+  assert.equal(await body.locator('.closet-focus button').count(),0);
+  await grid.locator('button').first().click();
+  await body.locator('.fit-view img[alt="正面"]').waitFor();
+  assert.equal(await rev(),before);
+  await click(foot,'设计衣物');
+  await body.locator('textarea').fill('暮色与飞鸟');
+  await click(foot,'生成试穿');
+  await body.locator('.fit-view img[alt="背面"]').waitFor();
+  assert.equal(await rev(),before);
+  await click(foot,'放入衣柜');
+  await grid.getByText('暮蓝飞鸟',{exact:true}).click();
+  assert.equal(await rev(),before+1);
+  await click(body,'加入试搭');
+  await click(body,'清空试搭');
+  await grid.getByText('暮蓝飞鸟',{exact:true}).click();
+  await click(body,'删除');await click(foot,'确定');
+  await grid.waitFor();assert.equal(await grid.getByText('暮蓝飞鸟').count(),0);
+  await click(foot,'配装');
+  assert(!/生成|美术|素材/.test(await body.innerText()));
+  await body.locator('.card-box button').first().click();
+  await body.locator('.fit-view img[alt="正面"]').waitFor();
+  assert.equal(await rev(),before+2);
+  console.log('ROOM CLOSET OK');
+}
+
 async function checkFurniture(page) {
   const result = await page.evaluate(async () => {
     openCreateRoomModal();
@@ -387,8 +423,7 @@ async function checkMixedLayers(page) {
     const user = STATE.world.actors.user, subject = STATE.occupants.find(x => x.id === 'user');
     const look = user.appearance;
     const host = document.createElement('div');
-    const mixed = {...look, builtin:false, artKey:'mix', layers:look.layers.filter(k => k!=='forest_bag'),
-      match:{borrowed:true, layers:look.layers, key:'old'}};
+    const mixed = {...look, layers:look.layers.filter(k => k!=='forest_bag')};
     function draw(appearance, quarter) {
       const actor = {...subject, pixelDir:RoomPixel.direction(user.facing), pixelModel:'user',
         pixelPose:{...user, appearance}};
@@ -399,7 +434,7 @@ async function checkMixedLayers(page) {
       return node.querySelector('.rs-pixel').getAttribute('href');
     }
     const turns = [0,1,2,3].map(q => draw(mixed,q));
-    const dye = color => ({...mixed,match:null,missing:true,visuals:[{v:1,slot:'shoe_style',color}]});
+    const dye = color => ({...mixed,missing:true,visuals:[{v:1,slot:'shoe_style',color}]});
     const red = dye('#fa0317'), blue = dye('#0217fb');
     const distinct = draw(red,0)!==draw(blue,0);
     let frames=0;

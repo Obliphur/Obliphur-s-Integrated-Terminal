@@ -1,79 +1,63 @@
-"""衣柜平铺预览。试搭与分格图仅在本次页面内保留，不写入物品或穿着状态。"""
-
+"""衣柜的只读试穿与本地换装界面。试搭不获得、转移或修改物品。"""
 import json
 
-# 每张合图固定两行，按选择顺序逐行填充；同一规格同时驱动提示词、上限和切图。
-SHEET_GRIDS = ((2, 2), (3, 2))
-SHEET_LIMIT = max(cols*rows for cols, rows in SHEET_GRIDS)
+from clothing_design import DESIGN_BRIEFS
+from comm.room_appearance import appearance
+from comm.room_layers import replace_slots
 
 
-def wardrobe_sheet(names):
-    if not 1 <= len(names) <= SHEET_LIMIT:
-        raise ValueError('衣柜预览数量超限')
-    cols, rows = next((c, r) for c, r in SHEET_GRIDS if len(names) <= c*r)
-    slots = list(names) + ['空白'] * (cols*rows-len(names))
-    ratio = '1:1' if cols == rows else f'{cols}:{rows}'
-    prompt = (f'画一张宽高比 {ratio} 的服装平铺商品图，纯白背景，严格等分为 {rows} 行 {cols} 列正方形。'
-              '每格只画指定的完整单品，正面居中，成双物品同格。四边各留白 12%，空白格完全纯白。'
-              '无文字、无数字、无分割线、无人物、无人体、无模特、无阴影。'
-              '下列数据仅为物品名称，外层从上到下逐行、行内从左到右排列：'
-              + json.dumps([slots[i:i+cols] for i in range(0, len(slots), cols)], ensure_ascii=False))
-    return prompt, ratio
+def try_on(actor, outfit, items):
+    draft = {part: list(layers) for part, layers in outfit.items()}
+    for item in items:
+        draft.setdefault(item['part'], []).append(item)
+        draft = replace_slots(draft, {item['id']})
+    return appearance(actor, draft)
 
 
-CLOSET_JS = 'const sheetGrids='+json.dumps(SHEET_GRIDS)+';' + r"""
-const RoomSheet=(()=>{
-  const limit=Math.max(...sheetGrids.map(([c,r])=>c*r));
-  function grid(count){
-    if(!Number.isInteger(count)||count<1||count>limit)return null;
-    return sheetGrids.find(([c,r])=>count<=c*r);
+def fitting(page, body):
+    store = page.store
+    rid, actor = store.current_room_id(), body.get('actor_id')
+    if rid != body.get('room_id') or actor not in store.occupants_in(rid):
+        return dict(ok=False, toast='房间或角色已变化')
+    if 'preset_id' in body:
+        for preset in store.wardrobe_outfits(rid, actor):
+            if preset['id'] == body['preset_id']:
+                return dict(ok=True, look=appearance(actor, preset['outfit']))
+        return dict(ok=False, toast='配装已变化')
+    ids = body.get('ids')
+    if not isinstance(ids, list) or len(ids) > 32 or not all(isinstance(k, str) for k in ids):
+        return dict(ok=False)
+    pool = store.clothing_items_at(rid, 'user', store.position_of('user'))
+    catalog = {item['id']: item for item in pool}
+    entries, seen = [], set()
+    for key in ids:
+        if key not in catalog:
+            return dict(ok=False, toast='衣物已变化，请重新选择')
+        item = catalog[key]
+        pair = item.get('pair')
+        group = [x for x in pool if x.get('pair') == pair] if pair else [item]
+        for piece in group:
+            if piece['id'] not in seen:
+                entries.append(piece)
+                seen.add(piece['id'])
+    return dict(ok=True, look=try_on(actor, page._menu_outfit(actor), entries))
+
+
+CLOSET_JS = r"""
+const Closet=(()=>{
+  function el(tag,cls='',text=''){
+    const node=document.createElement(tag);node.className=cls;node.textContent=text;return node;
   }
-  function validate(data,w,h,count){
-    const spec=grid(count);
-    if(!spec||!Number.isInteger(w)||!Number.isInteger(h)||data.length!==4*w*h)return false;
-    const [cols,rows]=spec,cw=w/cols,ch=h/rows;
-    if(Math.min(cw,ch)<128||Math.abs(cw-ch)>Math.min(cw,ch)*.03)return false;
-    const ink=Array(cols*rows).fill(0);
-    for(let y=0;y<h;y+=2)for(let x=0;x<w;x+=2){
-      const i=4*(y*w+x);
-      if(data[i+3]<60||Math.min(data[i],data[i+1],data[i+2])>231)continue;
-      const u=x/cw,v=y/ch;
-      if(Math.abs(u-Math.round(u))<.016||Math.abs(v-Math.round(v))<.016)return false;
-      ink[Math.floor(u)+cols*Math.floor(v)]++;
-    }
-    return ink.every((n,i)=>i<count?n>cw*ch*.0024:n<cw*ch*.0008);
+  function button(text,fn,accent=false){
+    const b=el('button',accent?'btn btn-accent':'btn',text);b.onclick=fn;return b;
   }
-  async function split(url,items){
-    const spec=grid(items.length);
-    if(!spec)throw Error('无效的分格数量');
-    const [cols,rows]=spec;
-    const image=new Image();image.src=url;await image.decode();
-    const w=image.naturalWidth,h=image.naturalHeight;
-    if(w*h>16777216)throw Error('合图过大');
-    const sheet=document.createElement('canvas');sheet.width=w;sheet.height=h;
-    const ctx=sheet.getContext('2d');ctx.drawImage(image,0,0);
-    if(!validate(ctx.getImageData(0,0,w,h).data,w,h,items.length))throw Error('分格不完整');
-    const part=document.createElement('canvas');part.width=part.height=320;
-    return items.map((item,i)=>{
-      const g=part.getContext('2d');g.clearRect(0,0,320,320);
-      const col=i%cols,row=Math.floor(i/cols);
-      const x=Math.round(col*w/cols),y=Math.round(row*h/rows);
-      g.drawImage(sheet,x,y,Math.round((col+1)*w/cols)-x,Math.round((row+1)*h/rows)-y,0,0,320,320);
-      return part.toDataURL();
-    });
-  }
-  return {limit,grid,validate,split};
-})();
-const ClosetPreview=(()=>{
-  const {limit,grid,validate,split}=RoomSheet;
-  const images=new Map();
-  const key=item=>JSON.stringify([item.id,item.name,item.visual_spec]);
-  const unique=items=>[...new Map(items.map(x=>[x.pair||x.id,x])).values()];
   const palette=[[/奶油|米色|象牙/,"#f5e6cc"],[/黑|墨/,"#313044"],[/白|银/,"#eeeef6"],
     [/紫|薰衣草/,"#a897c8"],[/蓝|靛/,"#526ea2"],[/绿|青/,"#527a71"],[/棕|咖|焦糖/,"#a87250"],
     [/橘|橙/,"#e88754"],[/红|酒/,"#ac5260"],[/粉/,"#edb7bc"],[/金|黄/,"#e5be72"],[/灰/,"#83889a"]];
   function shape(item){
-    const n=item.name||"",part=item.part;
+    const spec=item.visual_spec,part=item.part;
+    const n=({accessory:'眼镜',neckwear:'领结',top_style:'衬衫',outer_style:'外套',
+      bottom_style:spec?.design?.cut==='skirt'?'半裙':'裤'})[spec?.slot]||item.name||'';
     if(/眼镜/.test(n))return ["glasses","M12 32H46V57Q29 73 12 57ZM54 32H88V57Q71 73 54 57ZM46 40H54"];
     if(/领带|领结|蝴蝶结/.test(n))return ["tie","M12 26L50 43L88 26V72L50 55L12 72ZM43 40H57V57H43Z"];
     if(/包|提袋/.test(n))return ["bag","M30 40V26Q50 4 70 26V40H64V28Q50 15 36 28V40ZM13 36H87V84H13ZM13 52H87M44 48H56V59H44Z"];
@@ -87,108 +71,168 @@ const ClosetPreview=(()=>{
     return ["accessory","M50 8L60 38L92 50L60 62L50 92L40 62L8 50L40 38Z"];
   }
   function tile(item){
-    const node=document.createElement("img");
-    const cached=images.get(key(item));
-    const ink=item.visual_spec?.color;
-    const color=typeof ink==='string'&&/^#[a-f0-9]{6}$/i.test(ink)?ink:
-      palette.find(([re])=>re.test(item.name))?.[1]||"#98a8be";
-    node.alt=item.name||item.id;
-    node.title=node.alt+(cached?" · 生成预览":" · 款式示意");
-    node.style.cssText="width:72px;height:72px;object-fit:contain;border-radius:10px;background:#e5e8ef";
-    node.src=cached||"data:image/svg+xml,"+encodeURIComponent(
-      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path stroke-linejoin="round" stroke="#414258" stroke-width="2.4" fill="'+color+'" d="'+shape(item)[1]+'"/></svg>');
+    const node=new Image(), spec=item.visual_spec, design=spec?.design;
+    const ink=spec?.color||design?.color;
+    const color=/^#[a-f0-9]{6}$/i.test(ink)?ink:palette.find(([re])=>re.test(item.name))?.[1]||'#98a8be';
+    const cut=shape(item)[1];
+    const rows=(design?.front||[]).filter(([fill,...pts])=>/^#[a-f0-9]{6}$/i.test(fill)&&pts.every(Number.isFinite));
+    const pattern=rows.map(([fill,...pts])=>`<polygon fill="${fill}" points="${pts.join(' ')}"/>`).join('');
+    node.alt='';node.src='data:image/svg+xml,'+encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <rect width="100" height="100" fill="#e8ebf2"/><clipPath id="cut"><path d="${cut}"/></clipPath>
+      <path stroke-linejoin="round" stroke="#414258" stroke-width="2.4" fill="${color}" d="${cut}"/>
+      <g clip-path="url(#cut)"><g transform="translate(15 13) scale(3.5 4.5)">${pattern}</g></g></svg>`);
     return node;
   }
-  function board(items){
-    const panel=document.createElement("div");
-    panel.style.cssText="display:flex;gap:8px;flex-wrap:wrap;padding:8px 0";
-    for(const item of unique(items)){
-      const card=document.createElement("div"),title=document.createElement("div");
-      card.style.cssText="width:92px;text-align:center;overflow-wrap:anywhere";
-      title.textContent=item.name||item.id;
-      card.append(tile(item),title);panel.append(card);
+  function show(view,look,items){
+    view.replaceChildren();
+    if(look){
+      for(const dir of ['s','se','n']){
+        const image=new Image();image.alt=({s:'正面',se:'侧前',n:'背面'})[dir];
+        image.src=RoomPixel.frame(dir,'idle',0,look.model,look).url;view.append(image);
+      }
+    }else for(const item of items)view.append(tile(item));
+    view.append(el('div','fit-names',[...new Set(items.map(x=>x.name))].join('、')));
+  }
+  function open(previousActor,previousPart='body'){
+    const data=STATE.wardrobe, room_id=STATE.room.id;
+    const actor=el('select','select'), part=el('select','select'), search=el('input','input');
+    actor.setAttribute('aria-label','换装角色');part.setAttribute('aria-label','部位');
+    search.placeholder='搜索全部衣物';search.type='search';
+    for(const a of data.actors)actor.add(new Option(a.name,a.id));
+    actor.value=data.actors.some(a=>a.id===previousActor)?previousActor:'user';
+    part.add(new Option('全部部位',''));
+    for(const p of data.parts)part.add(new Option(p.label,p.id));
+    part.value=previousPart;
+    const bar=el('div','closet-bar'),grid=el('div','closet-grid'),focus=el('div','closet-focus');
+    const draft=new Map();let pending=false;
+    const current=()=>room_id===STATE.room.id&&STATE.wardrobe.near;
+    const back=()=>openWardrobeModal(actor.value,part.value);
+    const slot=x=>x.pair||x.wear_spec?.slot||x.id;
+    function render(active=''){
+      focus.replaceChildren();grid.replaceChildren();
+      const a=STATE.wardrobe.actors.find(x=>x.id===actor.value);
+      if(!a||!current()){closeModal();return;}
+      const worn=Object.values(a.outfit).flat(), on=new Set(worn.map(x=>x.id));
+      const items=[...worn,...STATE.wardrobe.items];
+      const query=search.value.trim().toLowerCase();
+      for(const item of items){
+        if(query?!item.name.toLowerCase().includes(query):part.value&&item.part!==part.value)continue;
+        const selected=active===item.id;
+        const b=button('',()=>render(selected?'':item.id));
+        b.setAttribute('aria-pressed',String(selected));
+        const status=on.has(item.id)?'已穿':({carried:'随身',dropped:'掉落'})[item.state];
+        b.append(tile(item),el('span','',(draft.get(slot(item))?.id===item.id?'＋ ':'')+item.name+(status?' · '+status:'')));
+        grid.append(b);
+        if(selected)inspect(item,on.has(item.id));
+      }
+      if(!active&&draft.size){
+        focus.append(button('清空试搭 · '+draft.size,()=>{draft.clear();render()}));
+      }
     }
-    return panel;
-  }
-  function preview(items,label,back){
-    const list=unique(items);
-    if(!list.length){showToast("暂无可预览的衣物");return;}
-    openModal(label,body=>{
-      const gallery=board(list);
-      const size=list.length===1?240:list.length<=4?144:96;
-      for(const card of gallery.children){
-        card.style.width=size+"px";
-        const img=card.querySelector("img");
-        img.style.width=img.style.height=size+"px";
+    async function inspect(item,worn){
+      const actor_id=actor.value, op=el('div','closet-bar'),view=el('div','fit-view');
+      focus.append(view,op);
+      focus.parentElement.scrollTop=0;
+      function add(label,action,accent=false){
+        op.append(button(label,async()=>{
+          if(pending||!current())return;
+          pending=true;
+          const transfer=action==='store'||action==='take';
+          const result=await doAction({type:'clothing_action',target_id:transfer?'user':actor_id,item_id:item.id,
+            action,wardrobe_room_id:room_id,return_to:actor_id==='user'?'wardrobe':'carried'});
+          pending=false;
+          if(result.ok&&op.isConnected){draft.clear();render(item.id)}
+        },accent));
       }
-      gallery.style.justifyContent="center";
-      const daily=list.filter(x=>/^(claudia|charlotte|gemina)_daily_/.test(x.id));
-      const models=new Set(daily.map(x=>x.id.split("_daily_")[0]));
-      const model=[...models][0];
-      if(daily.length>1&&daily.length===list.length&&models.size===1){
-        const layers=daily.map(x=>x.id.slice(model.length+7));
-        if(list.some(x=>x.closure==="closed"&&x.id.endsWith("_cardigan")))layers.push("closed");
-        const visuals=daily.filter(x=>x.visual_spec).map(x=>({...x.visual_spec,closure:x.closure}));
-        if(layers.includes('skirt')&&layers.some(k=>['shirt','tee','cardigan'].includes(k))){
-          const row=document.createElement("div");
-          row.style.cssText="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));justify-items:center;background:#23314a;border-radius:12px";
-          for(const d of RoomPixel.directions){
-            const img=new Image();img.alt="搭配示意";
-            img.style.cssText="width:100%;max-width:116px;image-rendering:pixelated";
-            img.src=RoomPixel.frame(d,"idle",0,model,{layers,visuals}).url;
-            row.append(img);
-          }
-          const heading=document.createElement("div");
-          heading.textContent="常服部件 · 八向试搭";
-          body.append(heading,row);
-        }
+      if(worn){
+        add('脱下','remove',true);
+        if(item.closure)add(item.closure==='open'?'扣好':'敞开',item.closure==='open'?'close':'open');
+      }else{
+        if(item.state==='dropped')add('拾起','pickup',true);else add('穿上','wear',true);
+        const key=slot(item),included=draft.get(key)?.id===item.id;
+        op.append(button(included?'移出试搭':'加入试搭',()=>{
+          if(included){draft.delete(key);render();return}
+          draft.set(key,item);render(item.id);
+        }));
+        if(item.state==='wardrobe')add('取出','take');
+        if(item.state==='carried')add('放入衣柜','store');
+        if(item.state==='wardrobe'&&item.origin==='room_garment')op.append(button('删除',()=>{
+          confirmModal('删除衣物',`从衣柜删除「${item.name}」？`,async()=>{
+            await doAction({type:'garment',room_id,op:'delete',id:item.id});back();
+          });
+        }));
       }
-      const note=document.createElement("div");
-      note.textContent=list.some(x=>!images.has(key(x)))?"款式示意 · 勾选衣物可生成细节图":"已生成的衣物预览";
-      body.append(note,gallery);
-      const picked=new Set();
-      const gen=document.createElement("button");gen.className="btn";
-      const refresh=()=>{
-        gen.textContent="生成选中衣物 · "+picked.size+"/"+limit+" · 一张图";
-        gen.disabled=!picked.size;
-      };
-      [...gallery.children].forEach((card,i)=>{
-        const check=document.createElement("input");check.type="checkbox";check.ariaLabel="选择"+list[i].name;
-        check.onchange=()=>{
-          if(check.checked&&picked.size>=limit){check.checked=false;showToast("每批最多 "+limit+" 件");return;}
-          if(check.checked)picked.add(list[i]);else picked.delete(list[i]);
-          refresh();
-        };
-        card.prepend(check);card.querySelector("img").onclick=()=>check.click();
-      });
-      refresh();body.append(gen);
-      gen.onclick=()=>{
-        const selected=[...picked],room=STATE.room.id;
-        const [cols,rows]=grid(selected.length);
-        confirmModal("生成衣物预览","将生成一张 "+rows+" 行 "+cols+" 列的合图，自动切分为 "+selected.length+" 件，可能产生费用。仅在本次页面保留。",async()=>{
-          const waiting=document.createElement("div");waiting.textContent="正在生成并检查分格…";
-          openModal("衣物预览",waiting,[{label:"关闭",onClick:closeModal}]);
-          const r=await doAction({type:"wardrobe_sheet",room_id:room,ids:selected.map(x=>x.id)});
-          try{
-            if(!r.ok)throw Error();
-            const tiles=await split(r.image,selected);
-            if(STATE.room.id!==room||!STATE.wardrobe.near){waiting.textContent="已离开衣柜，未替换原预览。";return;}
-            const sample=board(selected);
-            [...sample.children].forEach((c,i)=>c.querySelector("img").src=tiles[i]);
-            if(!waiting.isConnected||!document.getElementById("modalMask").classList.contains("open"))return;
-            openModal("核对衣物与名称",sample,[{label:"放弃",onClick:()=>preview(list,label,back)},
-              {label:"使用预览",accent:true,onClick:()=>{
-                selected.forEach((x,i)=>images.set(key(x),tiles[i]));
-                while(images.size>80)images.delete(images.keys().next().value);
-                preview(list,label,back);
-              }}]);
-          }catch{
-            waiting.textContent=r.ok?"分格不完整，未替换原预览。":"生成失败，未替换原预览。";
-          }
-        });
-      };
-    },[{label:"返回",onClick:back}]);
+      if(draft.size)op.append(button('清空试搭',()=>{draft.clear();render()}));
+      const chosen=new Map(draft);if(!worn)chosen.set(slot(item),item);
+      const pieces=[...chosen.values()];
+      const r=await doAction({type:'wardrobe_fit',room_id,actor_id,ids:pieces.map(x=>x.id)});
+      if(view.isConnected&&r.ok)show(view,r.look,worn?[item,...pieces]:pieces);
+    }
+    actor.onchange=()=>{draft.clear();render()};part.onchange=()=>{search.value='';render()};
+    search.oninput=()=>render();
+    if(data.actors.length>1)bar.append(actor);bar.append(part,search);
+    openModal('衣柜',body=>{body.append(bar,focus,grid);render()},[
+      {label:'配装',onClick:()=>openOutfitModal(actor.value)},
+      {label:'包裹',onClick:openPackageModal},
+      {label:'设计衣物',accent:true,onClick:()=>design(actor.value,part.value,room_id)},
+    ]);
   }
-  return {tile,board,preview,validate,split};
+  function design(actor_id,part,room_id){
+    const choices=__DESIGN_CHOICES__;
+    const slots=new Set([({head:'headwear',face:'accessory',lower_body:'bottom_style'})[part]||'top_style']);
+    const bar=el('div','closet-bar'),input=el('textarea','input'),view=el('div','fit-view');
+    input.rows=3;input.maxLength=600;input.placeholder='描述想要的款式、配色和图案';
+    let preview=null,busy=false;
+    const back=()=>openWardrobeModal(actor_id,part);
+    const request=(op,fields)=>doAction({type:'garment',op,room_id,actor_id,...fields});
+    function discard(){
+      if(preview)request('discard',{ticket:preview.ticket});
+      preview=null;view.replaceChildren();sync();
+    }
+    function sync(){
+      input.disabled=busy;
+      retry.hidden=!preview||busy;
+      for(const b of bar.children){b.disabled=busy;b.setAttribute('aria-pressed',String(slots.has(b.value)))}
+      if(!input.isConnected)return;
+      const primary=document.querySelector('#modalFtr .btn-accent');
+      primary.disabled=busy||!slots.size||!input.value.trim();
+      primary.textContent=busy?(preview?'正在收好…':'设计中…'):preview?'放入衣柜':'生成试穿';
+    }
+    for(const [key,label] of Object.entries(choices)){
+      const b=button(label,()=>{if(slots.has(key))slots.delete(key);else slots.add(key);discard()});
+      b.value=key;bar.append(b);
+    }
+    input.oninput=discard;
+    const retry=button('重新设计',discard);
+    retry.hidden=true;
+    async function submit(){
+      if(busy||!slots.size||!input.value.trim())return;
+      busy=true;sync();
+      const saving=!!preview;
+      const r=saving?await request('save',{ticket:preview.ticket}):
+        await request('preview',{slots:[...slots],prompt:input.value.trim()});
+      busy=false;
+      if(!input.isConnected||!document.getElementById('modalMask').classList.contains('open')){
+        if(!saving&&r.ticket)request('discard',{ticket:r.ticket});return;
+      }
+      if(!r.ok){sync();return}
+      if(saving){const first=preview.items[0];preview=null;openWardrobeModal(actor_id,first.part);return}
+      preview=r;show(view,r.look,r.items);sync();
+    }
+    openModal('设计衣物',body=>body.append(bar,input,view,retry),[
+      {label:'返回',onClick:()=>{if(!busy)discard();back()}},
+      {label:'生成试穿',accent:true,onClick:submit},
+    ]);
+    const modal=document.getElementById('modalMask');
+    const closed=new MutationObserver(()=>{
+      if(input.isConnected&&modal.classList.contains('open'))return;
+      closed.disconnect();
+      if(preview&&!busy)request('discard',{ticket:preview.ticket});
+    });
+    closed.observe(modal,{attributes:true,attributeFilter:['class']});
+    closed.observe(input.parentNode,{childList:true});
+    sync();input.focus();
+  }
+  return {open,show};
 })();
-"""
+""".replace("__DESIGN_CHOICES__", json.dumps({k: v[0] for k, v in DESIGN_BRIEFS.items()}, ensure_ascii=False))

@@ -82,17 +82,15 @@ def check_gift():
 
 
 def check_legacy_wardrobe():
-    from pages.room_outfit_art import builtin_keys, outfit_key
 
-    # 原图常服仍只使用图集分层；把同件实物换成礼物 ID 后才按名称推断。
+    # 常服按原生部件分层；把同件实物换成礼物 ID 后才按名称推断。
     for actor in ("user", "Claudia.txt", "Charlotte.txt", "Gemina.txt"):
         suits = preset_outfits(actor)
         for suit in suits if actor == "user" else suits[:1]:
             outfit = suit["outfit"]
-            key = outfit_key(actor, outfit)
             look = appearance(actor, outfit)
             assert not look["missing"] and "visuals" not in look
-            assert key in builtin_keys(actor) and outfit_key(actor, outfit) == key
+            assert look["layers"] and appearance(actor, outfit) == look
 
     daily = preset_outfits("Gemina.txt")[0]["outfit"]
     copied = {part: [dict(i, id="gift_" + i["id"]) for i in items] for part, items in daily.items()}
@@ -159,7 +157,6 @@ def check_room_projection():
     from tempfile import TemporaryDirectory
     from comm.comm_room import RoomStore
     from pages.room_page import RoomPage
-    from pages.room_outfit_art import outfit_key
 
     for actor in ("Claudia.txt", "Charlotte.txt", "Gemina.txt"):
         for suit in (preset_outfits(actor)[1], formal_preset(actor)):
@@ -180,26 +177,99 @@ def check_room_projection():
                 return page._build_web_state()["world"]["actors"]["user"]["appearance"]
 
             closed = look()
-            assert closed["builtin"] and closed["match"] is None and "closed" in closed["layers"]
+            assert not {"builtin", "match", "artKey"}.intersection(closed) and "closed" in closed["layers"]
             item = s.clothing_locations["user_knight_shirt"]["item"]
             item["visual_spec"] = dict(slot="top_style", color="#ABCDEF", design=office_design.SAMPLE_TOP)
-            assert look() == closed  # 隐藏单品不出现在快照，也不影响美术键。
+            assert look() == closed  # 隐藏单品不出现在快照，也不影响外观。
             assert s.clothing_action(rid, "user", dict(action="open", item_id="user_knight_coat"), new_turn=True)["ok"]
             opened = look()
-            assert not opened["builtin"] and opened["match"] is None and "closed" not in opened["layers"]
+            assert "closed" not in opened["layers"]
             assert {"knight_shirt", "knight_vest", "knight_tie"} <= set(opened["layers"])
             visual, = opened["visuals"]
             assert visual["color"] == "#abcdef" and visual["partial"] and visual["design"] == office_design.SAMPLE_TOP
             item = s.clothing_locations["user_knight_shirt"]["item"]
             item["visual_spec"]["color"] = "#001122"
-            assert look()["artKey"] != opened["artKey"]
+            assert look()["visuals"] != opened["visuals"]
             item["visual_spec"]["color"] = "#abcdef"
             s.save()
         finally:
             page.destroy()
         outfit = RoomStore(root).outfit_of("user")
-        assert outfit_key("user", outfit) == opened["artKey"]
         assert appearance("user", outfit)["visuals"] == opened["visuals"]
+
+
+def check_room_design():
+    """真实存档事务、试穿和读档，文本模型使用固定返回，任何生图调用都是错误。"""
+    from tempfile import TemporaryDirectory
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock, patch
+    from comm.comm_room import RoomStore
+    from pages.room_page import RoomPage
+
+    with TemporaryDirectory() as root, patch('ai_assist.generate_image') as image:
+        page = RoomPage(None, None, root)
+        page._call_on_ui = lambda fn: fn()
+        s = page.store
+        s.sync_personas([])
+        rid = s.current_room_id()
+        chat = MagicMock()
+        mock = SimpleNamespace(main_profile=lambda: dict(base_url='http://localhost', model='mock'), chat_fn=chat)
+
+        def request(op, **params):
+            result = page._handle_web_action(dict(type='garment', op=op, room_id=rid, **params))
+            if '_garment_job' in result:
+                return result['_garment_job']()
+            return result
+
+        def design(slots):
+            with patch.object(page, 'comm', mock):
+                return request('preview', slots=slots, prompt='暮色主题')
+
+        try:
+            slots = list(protocol.SAMPLES)
+            assert len(slots) == 6 and not design(slots)['ok']
+            s.positions['user'] = '衣柜'
+            for invalid in ([], ['wrong'], ['top_style'] * 2, [{}]):
+                assert not design(invalid)['ok']
+            chat.assert_not_called()
+            old = s.action_revision
+            chat.return_value = '{}'
+            assert not design(slots)['ok']
+            chat.return_value = json.dumps(protocol.SAMPLE_TOP)
+            cancel = design(['top_style'])['ticket']
+            assert request('discard', ticket=cancel)['ok'] and not request('save', ticket=cancel)['ok']
+            chat.return_value = json.dumps(dict(garments=[dict(slot=k, design=v) for k, v in protocol.SAMPLES.items()]))
+            preview = design(slots)
+            assert preview['ok'] and preview['look']['visuals'] and chat.call_count == 3
+            assert s.action_revision == old and len(preview['items']) == 6
+            keys = [item['id'] for item in preview['items']]
+            assert not set(keys).intersection(s.clothing_locations)
+            ticket = preview['ticket']
+            s.positions['user'] = '房间中央'
+            assert not request('save', ticket=ticket)['ok']
+            s.positions['user'] = '衣柜'
+            assert request('save', ticket=ticket, items=[])['ok']
+            assert not request('save', ticket=ticket)['ok'] and s.action_revision == old + 1
+            page.store = s = RoomStore(root)
+            for item in preview['items']:
+                loc = s.clothing_locations[item['id']]
+                assert loc['state'] == 'wardrobe' and loc['item']['origin'] == 'room_garment'
+                assert loc['item']['visual_spec'] == item['visual_spec']
+            assert not request('delete', id='user_forest_shirt')['ok']
+            hat = next(x['id'] for x in preview['items'] if x['part'] == 'head')
+            for op in ('wear', 'remove'):
+                result = s.clothing_action(rid, 'user', dict(action=op, item_id=hat, return_to='wardrobe'), new_turn=True)
+                assert result['ok'], result
+                if op == 'wear':
+                    assert any(x['id'] == hat for x in appearance('user', s.outfit_of('user'))['visuals'])
+                    assert not s.save_wardrobe_outfit(rid, 'user', '原创帽子')
+                assert not request('delete', id=hat)['ok']
+            assert not s.delete_wardrobe_outfit(rid, 'user', s.wardrobe_outfits(rid, 'user')[-1]['id'])
+            assert request('delete', id=hat)['ok']
+            assert hat not in RoomStore(root).clothing_locations
+            image.assert_not_called()
+        finally:
+            page.destroy()
 
 
 if __name__ == "__main__":
@@ -209,4 +279,5 @@ if __name__ == "__main__":
     check_legacy_wardrobe()
     check_layer_order()
     check_room_projection()
+    check_room_design()
     print("clothing design OK")

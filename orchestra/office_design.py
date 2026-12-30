@@ -10,6 +10,9 @@ import re
 import secrets
 import time
 
+from clothing_design import (DESIGN_BRIEFS, SAMPLES, SAMPLE_PANTS, SAMPLE_TOP, original_designs,
+                             parse_design_reply, valid_design_slots)
+
 from . import board, engine, rehearsal, scheduler
 from .board import require
 from .profiles import CLI
@@ -76,116 +79,23 @@ def _generate(profile, ref, graph, stop, folder, provider, prompt, data, kind, i
             raw, _, _ = engine.turn(chat, json.dumps(data, ensure_ascii=False), folder / "empty", ctx)
         except Exception as exc:
             raise ValueError(f"{kind}模型调用失败，请在模型配置中测试连接") from exc
-    require(isinstance(raw, str) and 0 < len(raw) <= max_reply, f"{kind}模型回复为空或过长")
-    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip(), flags=re.I)
-    try:
-        return json.loads(cleaned)
-    except (ValueError, RecursionError) as exc:
-        raise ValueError(f"未获得有效{kind}方案，请重新生成") from exc
-
-
-SAMPLE_TOP = {
-    "name": "暮蓝飞鸟", "color": "#243855", "waist": 8, "hem": 11, "length": 17,
-    "front": [["#508595", 0, 0, 20, 0, 20, 3, 10, 10, 0, 3],
-              ["#ffe1a1", 0, 3, 10, 9, 20, 3, 20, 4, 10, 11, 0, 4],
-              ["#faf3de", 5, 4, 10, 6, 15, 4, 10, 9],
-              ["#508595", 0, 14, 20, 14, 20, 16, 0, 16]],
-    "back": [["#508595", 0, 0, 20, 0, 20, 5, 0, 5],
-             ["#ffe1a1", 2, 5, 10, 8, 18, 5, 13, 10, 10, 13, 7, 10]],
-}
-
-
-# 仅传递数值、色块与版型；开襟、裤腿、镜片等需要留空的区域由渲染层保证。
-SAMPLES = {
-    "top_style": SAMPLE_TOP,
-    "outer_style": {
-        "name": "银扣夜航", "color": "#374152", "waist": 10, "hem": 12, "length": 19, "opening": 3,
-        "front": [["#65728a", 2, 0, 8, 0, 7, 10, 4, 5, 6, 4],
-                  ["#65728a", 18, 0, 12, 0, 13, 10, 16, 5, 14, 4],
-                  *[["#ede8d7", x, y, x+2, y, x+2, y+1, x, y+1] for x in (4, 14) for y in (9, 12)]],
-        "back": [["#526079", 0, 0, 20, 0, 20, 4, 10, 6, 0, 4],
-                 ["#a1aec4", 1, 10, 19, 10, 19, 11, 1, 11]],
-    },
-    "bottom_style": {
-        "name": "落日格裙", "color": "#8c4755", "cut": "skirt", "hem": 11, "length": 8,
-        "front": [["#572f48", 0, 0, 20, 0, 20, 5, 0, 5],
-                  ["#d58b7b", 4, 0, 6, 0, 6, 16, 4, 16], ["#eaca9b", 0, 11, 20, 11, 20, 13, 0, 13]],
-        "back": [["#572f48", 9, 0, 11, 0, 11, 16, 9, 16], ["#eaca9b", 0, 11, 20, 11, 20, 13, 0, 13]],
-    },
-    "headwear": {
-        "name": "海盐贝雷帽", "color": "#567e91", "cut": "hat",
-        "front": [["#567e91", 0, 9, 2, 5, 13, 0, 18, 3, 20, 9, 17, 15, 3, 15],
-                  ["#294663", 2, 12, 18, 12, 17, 16, 3, 16], ["#ffe1a1", 13, 6, 15, 9, 13, 12, 11, 9]],
-        "back": [["#567e91", 0, 9, 2, 4, 9, 0, 17, 3, 20, 9, 17, 15, 3, 15],
-                 ["#294663", 2, 12, 18, 12, 17, 16, 3, 16]],
-    },
-    "neckwear": {
-        "name": "金羽胸针", "color": "#edbd65", "cut": "pin",
-        "front": [["#edbd65", 1, 16, 4, 6, 10, 2, 19, 0, 16, 6, 10, 8, 14, 8, 9, 12, 4, 13],
-                  ["#fff4cd", 1, 16, 6, 8, 16, 3, 7, 10]],
-    },
-    "accessory": {
-        "name": "琥珀眉框", "color": "#73402c", "radius": 3, "rim": 1,
-        "front": [["#edaf54", 0, 0, 20, 0, 20, 5, 13, 3, 7, 3, 0, 5]],
-    },
-}
-SAMPLE_PANTS = {
-    "name": "极夜侧线裤", "color": "#273957", "cut": "pants", "hem": 8, "length": 11,
-    "front": [["#69b2bc", 1, 0, 5, 0, 5, 16, 1, 16], ["#e1e9db", 0, 12, 20, 12, 20, 14, 0, 14]],
-    "back": [["#69b2bc", 1, 0, 5, 0, 5, 16, 1, 16]],
-}
-DESIGN_BRIEFS = {
-    "top_style": ("上装", "waist 为腰半宽，hem 为下摆半宽，length 为衣长。"),
-    "outer_style": ("外套", "waist 为腰半宽，hem 为下摆半宽，length 为衣长，opening 为开襟半宽。"
-                    "前片中央 x=10 左右各 opening 格露出内搭，翻领、纽扣安排在两侧。"),
-    "bottom_style": ("下装", "cut 选 pants 裤装或 skirt 半裙，hem 为总半宽，length 为长度。"
-                     "裤装按单条裤腿设计，x=0 在外侧，另一腿镜像；裙装为整片。下半部更显眼。"),
-    "headwear": ("头饰", "cut 选 hat 帽子或 clip 发饰。首层多边形勾勒整个轮廓，填色必须与 color 一致。"),
-    "neckwear": ("胸饰", "cut 选 pin 胸针或 collar 领饰。首层多边形勾勒整个轮廓，填色必须与 color 一致。"),
-    "accessory": ("眼镜", "radius 为圆角，rim 为框宽。front 只画单个镜框的装饰，自动镜像、镂空镜片。"),
-}
+    return parse_design_reply(raw, kind, max_reply)
 
 
 def _original(hub, ref, profile, graph, folder, slots, text, images, *, batch):
     """单件和多部位共用一次请求、裁片校验和编号。保留原单件模型与前端协议。"""
-    first = slots[0]
-    if ref == 'demo':
-        results = {s: SAMPLE_PANTS if s == 'bottom_style' and '裤' in text else SAMPLES[s] for s in slots}
-    else:
+    def generate(prompt, data, kind, limit):
+        if ref == 'demo':
+            rows = [dict(slot=s, design=SAMPLE_PANTS if s == 'bottom_style' and '裤' in text else SAMPLES[s])
+                    for s in slots]
+            return dict(garments=rows) if batch else rows[0]['design']
         provider = CLI.get(profile.get('preset'), 'api')
         require(provider in ('api', 'codex', 'claude'), '请选择支持的设计模型')
-        rules = []
-        examples = []
-        for slot in slots:
-            label, brief = DESIGN_BRIEFS[slot]
-            ranges = '、'.join(f'{key} {lo}~{hi}' for key, lo, hi in rehearsal.DESIGN_RANGES.get(slot, ()))
-            rules.append(f'{slot}（{label}）：{brief}' + (f'版型参数取整数：{ranges}。' if ranges else ''))
-            examples.append(dict(slot=slot, design=SAMPLES[slot]))
-        prompt = ('为固定比例的都市小人原创服装，仅输出与 example 结构相同的 JSON。'
-                  '每件 name 为 1 至 24 字款名，color 为可染底色，所有颜色使用 #RRGGBB。'
-                  'front 正面，示例有 back 时必须绘制背面。每面画 1~12 层非零面积多边形，'
-                  '每层为 [颜色,x1,y1,x2,y2,...]，3~16 个顶点，左上角原点，整数 x 0~20、y 0~16。'
-                  '用大色块表现细节。不要照抄示例，不要生成 SVG、链接、人物或场景。' + '\n'.join(rules))
-        data = dict(description=text, example=SAMPLES[first])
-        if batch:
-            prompt += '统一整套配色和纹样，garments 中每个 requested_slots 部位给出一件，不得遗漏或重复。'
-            data.update(requested_slots=slots, example=dict(garments=examples))
-        raw = _generate(profile, ref, graph, hub.stop, folder, provider, prompt, data,
-                        '多部位原创服装' if batch else '原创' + DESIGN_BRIEFS[first][0], images,
-                        max_reply=min(64000, 16000 * len(slots)))
-        results = {first: raw}
-        if batch:
-            rows = raw.get('garments') if isinstance(raw, dict) else None
-            require(isinstance(rows, list) and len(rows) == len(slots), '多部位设计不完整，请重新生成')
-            results = {}
-            for row in rows:
-                require(isinstance(row, dict) and row.get('slot') in slots and row['slot'] not in results,
-                        '多部位结果含重复或额外的服装类别')
-                results[row['slot']] = row.get('design')
+        return _generate(profile, ref, graph, hub.stop, folder, provider, prompt, data, kind, images,
+                         max_reply=limit)
+
     garments = []
-    for slot in slots:
-        design = rehearsal.clean_design(results[slot], slot)
-        require(design, f'{DESIGN_BRIEFS[slot][0]}的版型、颜色或图案坐标无效，请重新生成')
+    for slot, design in original_designs(slots, text, generate, batch=batch).items():
         clothes = {slot: 'art_' + secrets.token_hex(8), rehearsal.DESIGN_COLORS[slot]: design['color']}
         if not batch:
             return dict(design=design, clothes=clothes)
@@ -230,9 +140,7 @@ def outfit(hub, req):
     require(not images or ref != "demo", "离线示例不识别参考图，请选择视觉 API 或 Codex")
     slots = req.get("slots")
     if slots is not None:
-        require(isinstance(slots, list) and 1 <= len(slots) <= len(DESIGN_BRIEFS)
-                and all(isinstance(slot, str) and slot in DESIGN_BRIEFS for slot in slots)
-                and len(slots) == len(set(slots)), "请选择 1～6 个不同的原创部位")
+        require(valid_design_slots(slots), "请选择 1～6 个不同的原创部位")
     profile = graph = None
     with hub.lock:
         folder = hub.desk(req.get("canvas", "default")).folder

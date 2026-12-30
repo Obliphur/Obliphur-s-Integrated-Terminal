@@ -167,6 +167,7 @@ def run():
         page = RoomPage(None, None, os.path.join(root, 'web'))
         shell = UnifiedWebShellServer(nav_modes={'room': 'wide'})
         interaction = RoomPage(None, None, os.path.join(root, 'interactions'))
+        closet = RoomPage(None, None, os.path.join(root, 'closet'))
         try:
             # 房间中央向右的直线路径上放一名同室者：画面看不到人，脚点和寻路仍必须绕开。
             store = page.store
@@ -195,14 +196,30 @@ def run():
             rgba = b''.join(bytes((68,153,204,255)) if 14<x%64<26+(x//64)*6 and 16<y<45 else bytes(4)
                             for y in range(64) for x in range(256))
             strip.write_bytes(fx._strip(rgba, 0))
+            # 单独的临时衣柜：模型只返回本地裁片样本，不影响移动用例的站位。
+            from types import SimpleNamespace
+            from clothing_design import SAMPLE_TOP
+            closet.store.sync_personas([])
+            closet.store.positions['user'] = '衣柜'
+            assert closet._at_wardrobe()
+            actual = closet._web_server._handle_action
+            def handle(body):
+                if body.get('type') == 'garment' and body.get('op') == 'preview':
+                    with patch.object(closet, 'comm', SimpleNamespace(
+                            main_profile=lambda: dict(base_url='http://localhost', model='mock'),
+                            chat_fn=lambda *_a, **_k: json.dumps(SAMPLE_TOP))):
+                        return actual(body)
+                return actual(body)
+            closet._web_server._handle_action = handle
             url = page._web_server.start()
             shell.register_page('room', '小屋', url=url)
             with patch('comm.comm_visuals.infer_room_light', return_value='day') as clock:
                 second = interaction_room(interaction, clock)
-                subprocess.run(['node', str(Path(__file__).with_suffix('.js')), url, shell.start(), second],
+                subprocess.run(['node', str(Path(__file__).with_suffix('.js')), url, shell.start(), second, closet._web_server.start()],
                                cwd=ROOT, env=env, timeout=120, check=True)
             assert shell.get_state()['nav_modes'] == {'room': 'wide'}
         finally:
+            closet.destroy()
             shell.stop()
             interaction.destroy()
             page.destroy()
