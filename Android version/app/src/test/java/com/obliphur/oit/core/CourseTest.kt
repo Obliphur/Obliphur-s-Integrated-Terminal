@@ -13,6 +13,53 @@ import java.nio.file.Files
 import java.time.LocalDate
 
 class CourseTest {
+    @Test fun concurrentCourseSnapshotsConvergeAfterReload() {
+        fun snapshot(answer: String, reviewed: Boolean): Map<String, JSONObject> {
+            val trial = JSONObject().put("answer", answer).put("updated_at", "2026-12-30T01:02:03Z")
+                .put("history", JSONArray().put(JSONObject().put("answer", "旧稿")
+                    .put("history", JSONArray().put(JSONObject().put("answer", "初稿")))))
+            val expression = JSONObject().put("id", answer).put("phrase", if (reviewed) "Take care" else "take care")
+            val wrong = JSONObject().put("id", "Q1").put("updated_at", if (reviewed) "2026-01-01T10:00:00" else "2026-01-01T10:01:00")
+            if (reviewed) {
+                expression.put("review_count", 1).put("srs_level", 1).put("next_review_day", "2026-12-31")
+                wrong.put("corrected_img_ref", JSONObject().put("id", "img")).put("correction_verified", true)
+            } else {
+                expression.put("note", "备注")
+                wrong.put("mastered", true)
+            }
+            return mapOf(
+                "stage0_trials" to JSONObject().put("english", JSONObject().put("en01-i1", trial)),
+                "prog:learning" to JSONObject().put("expression_bank", JSONArray().put(expression)),
+                "gaokao:chemistry" to JSONObject().put("wrong_book", JSONArray().put(wrong)),
+            )
+        }
+        for (reverse in listOf(false, true)) {
+            val dir = tmpDir()
+            try {
+                val store = CourseProgressStore(dir)
+                val docs = listOf(snapshot("A", true), snapshot("B", false))
+                for (doc in if (reverse) docs.reversed() else docs) store.applySyncDoc(doc)
+                val restored = CourseProgressStore(dir)
+                val trial = restored.stage0Attempts("english").getJSONObject("en01-i1")
+                assertEquals("B", trial.getString("answer"))
+                val history = trial.getJSONArray("history")
+                assertEquals(3, history.length())
+                for (i in 0 until history.length()) assertFalse(history.getJSONObject(i).has("history"))
+                val export = restored.syncDoc()
+                val bank = (export["prog:learning"] as JSONObject).getJSONArray("expression_bank")
+                assertEquals(1, bank.length())
+                assertEquals("备注", bank.getJSONObject(0).getString("note"))
+                assertEquals(1, bank.getJSONObject(0).getInt("review_count"))
+                val wrong = (export["gaokao:chemistry"] as JSONObject).getJSONArray("wrong_book").getJSONObject(0)
+                assertTrue(wrong.getBoolean("mastered") && wrong.getBoolean("correction_verified"))
+                restored.applySyncDoc(mapOf("gaokao:chemistry" to JSONObject().put("wrong_resets", JSONObject().put("Q1", "1"))))
+                restored.applySyncDoc(docs.first())
+                val after = CourseProgressStore(dir).syncDoc()["gaokao:chemistry"] as JSONObject
+                assertEquals(0, after.getJSONArray("wrong_book").length())
+            } finally { dir.deleteRecursively() }
+        }
+    }
+
     @Test fun resetAndNoteEditsSurviveOldSnapshots() {
         val a = tmpDir()
         val b = tmpDir()

@@ -168,6 +168,13 @@ object CourseCatalog {
     fun defaultEnabledCourses(): List<String> = courses().filter { it.defaultEnabled }.map { it.id }
 }
 
+/** 仅旧档没有阶段列表时，总通过标志才特指第 0 阶段。 */
+internal fun JSONObject.passedExamStages(): Set<Int> {
+    if (!has("exams_passed") && optBoolean("exam_passed")) return setOf(0)
+    return optJSONArray("exams_passed")?.strings().orEmpty().mapNotNull { it.toIntOrNull() }
+        .filter { it >= 0 }.toSet()
+}
+
 /** 安卓课程页的学习记录与桌面课程状态分开保存，避免把未评分的自学记录写成正式成绩。 */
 class CourseProgressStore(private val dataDir: File) {
     private val courseDir = File(dataDir, "course")
@@ -330,7 +337,7 @@ class CourseProgressStore(private val dataDir: File) {
     }
 
     fun stage0Attempts(courseId: String): JSONObject = synchronized(lessonLock) {
-        Store.readObjCached(desktopStateFile)?.optJSONObject("stage0_trials")?.optJSONObject(courseId) ?: JSONObject()
+        normalizedStage0Tasks(Store.readObjCached(desktopStateFile)?.optJSONObject("stage0_trials")?.optJSONObject(courseId))
     }
 
     fun stage0TrialExamReady(courseId: String): Boolean = synchronized(lessonLock) {
@@ -359,12 +366,89 @@ class CourseProgressStore(private val dataDir: File) {
             ?: runCatching { LocalDateTime.parse(text).atZone(ZoneId.systemDefault()).toInstant() }.getOrNull()
     }
 
+    private fun stage0FirstIndependent(row: JSONObject): Boolean {
+        if (row.has("first_independent")) return row.optBoolean("first_independent")
+        if (!row.optBoolean("reference_opened")) return true
+        // 旧界面只允许交稿后查看参考，同秒复盘也算独立提交。
+        val submitted = parseStage0Instant(row.optString("submitted_at").ifBlank { row.optString("updated_at") })
+        val opened = parseStage0Instant(row.optString("reference_opened_at"))
+        return submitted != null && opened != null && submitted <= opened
+    }
+
+    private val stage0VersionOrder = compareBy<JSONObject>(
+        { parseStage0Instant(it.optString("updated_at")) ?: Instant.MIN },
+        { it.optString("updated_at") }, { it.optString("answer") },
+    )
+
+    // 与桌面端按 UTF-16 码元比较，复盘状态和历史不参与同版本决胜。
+    private val stage0TaskOrder = stage0VersionOrder.thenComparator { a, b ->
+        for (field in listOf("content_version", "task_id", "unit_id", "task_kind", "material_family", "prompt")) {
+            val cmp = a.optString(field).compareTo(b.optString(field))
+            if (cmp != 0) return@thenComparator cmp
+        }
+        for (field in listOf("criteria", "skill_ids")) {
+            val left = a.optJSONArray(field)?.strings().orEmpty()
+            val right = b.optJSONArray(field)?.strings().orEmpty()
+            for (i in 0 until minOf(left.size, right.size)) {
+                val cmp = left[i].compareTo(right[i])
+                if (cmp != 0) return@thenComparator cmp
+            }
+            if (left.size != right.size) return@thenComparator left.size.compareTo(right.size)
+        }
+        0
+    }
+
+    /** 展开旧版嵌套历史，只投影修订三字段，不复制整棵历史树。 */
+    private fun stage0History(current: JSONObject, sources: List<JSONObject>): JSONArray {
+        val pending = sources.toMutableList()
+        val revisions = mutableMapOf<Pair<String, String>, JSONObject>()
+        val active = current.optString("updated_at") to current.optString("answer")
+        while (pending.isNotEmpty()) {
+            val row = pending.removeAt(pending.lastIndex)
+            row.optJSONArray("history")?.let { pending.addAll(it.objects()) }
+            val key = row.optString("updated_at") to row.optString("answer")
+            if (key.second.isEmpty() || key == active) continue
+            val item = revisions.getOrPut(key) {
+                JSONObject().put("answer", key.second).put("updated_at", key.first).put("reference_opened", false)
+            }
+            if (row.optBoolean("reference_opened")) item.put("reference_opened", true)
+        }
+        return JSONArray(revisions.values.sortedWith(stage0VersionOrder).takeLast(12))
+    }
+
+    private fun mergeStage0Trial(row: JSONObject, old: JSONObject? = null): JSONObject {
+        val rows = listOfNotNull(old, row)
+        val winner = rows.maxWithOrNull(stage0TaskOrder)!!
+        val merged = JSONObject()
+        winner.keys().forEach { if (it != "history") merged.put(it, winner.opt(it)) }
+        fun earliest(key: String) = rows.map { it.optString(key) }.filter { it.isNotEmpty() }
+            .minWithOrNull(compareBy<String>({ parseStage0Instant(it) ?: Instant.MAX }, { it })).orEmpty()
+        val submitted = earliest("submitted_at")
+        if (submitted.isNotEmpty()) merged.put("submitted_at", submitted)
+        merged.put("first_independent", rows.filter { submitted.isEmpty() || it.optString("submitted_at") == submitted }
+            .all(::stage0FirstIndependent))
+        val opened = rows.any { it.optBoolean("reference_opened") }
+        merged.put("reference_opened", opened).put("reference_opened_at", earliest("reference_opened_at"))
+        if (opened) merged.put("feedback_state", "reference_opened")
+        return merged.put("history", stage0History(winner, rows))
+    }
+
+    private fun normalizedStage0Tasks(tasks: JSONObject?): JSONObject {
+        val out = JSONObject()
+        if (tasks != null) tasks.keys().forEach { tid ->
+            tasks.optJSONObject(tid)?.let { out.put(tid, mergeStage0Trial(it)) }
+        }
+        return out
+    }
+
     fun markStage0Reference(courseId: String, taskId: String): Boolean = synchronized(lessonLock) {
         val root = Store.readObj(desktopStateFile) ?: return@synchronized false
-        val row = root.optJSONObject("stage0_trials")?.optJSONObject(courseId)?.optJSONObject(taskId) ?: return@synchronized false
+        val tasks = root.optJSONObject("stage0_trials")?.optJSONObject(courseId) ?: return@synchronized false
+        val row = mergeStage0Trial(tasks.optJSONObject(taskId) ?: return@synchronized false)
         if (!row.has("submitted_at") && !row.has("updated_at")) return@synchronized false
         row.put("reference_opened", true).put("feedback_state", "reference_opened")
-            .put("reference_opened_at", stage0NowIso())
+        if (row.optString("reference_opened_at").isBlank()) row.put("reference_opened_at", stage0NowIso())
+        tasks.put(taskId, row)
         Store.write(desktopStateFile, root)
     }
 
@@ -406,25 +490,23 @@ class CourseProgressStore(private val dataDir: File) {
             if (unitId == "0.exam" && !stage0TrialExamReady(courseId)) {
                 return "stage0_exam_requires_independent"
             }
-            val history = old?.optJSONArray("history")?.let { JSONArray(it.toString()) } ?: JSONArray()
-            if (old != null && old.optString("answer") != answer) {
-                history.put(JSONObject().put("answer", old.optString("answer")).put("updated_at", old.optString("updated_at"))
-                    .put("reference_opened", old.optBoolean("reference_opened", false)))
-                while (history.length() > 12) history.remove(0)
-            }
             val now = nowInstant.toString()
             val version = contentVersion.trim().ifBlank { "stage0-2026.2" }
             val prevRefOpened = old?.optBoolean("reference_opened", false) == true
             val prevRefAt = old?.optString("reference_opened_at").orEmpty()
-            course.put(taskId.take(100), JSONObject().put("task_id", taskId.take(100)).put("unit_id", unitId.take(20))
+            val row = JSONObject().put("task_id", taskId.take(100)).put("unit_id", unitId.take(20))
                 .put("task_kind", kind).put("material_family", materialFamily.take(120)).put("prompt", prompt.take(1000))
                 .put("criteria", JSONArray(criteria.take(12))).put("skill_ids", JSONArray(skillIds.take(12)))
                 .put("answer", answer.take(8000)).put("updated_at", now)
                 .put("submitted_at", old?.optString("submitted_at").orEmpty().ifBlank { now })
+                .put("first_independent", old?.let(::stage0FirstIndependent) ?: true)
                 .put("reference_opened", prevRefOpened)
                 .put("reference_opened_at", prevRefAt)
                 .put("feedback_state", if (prevRefOpened) "reference_opened" else "submitted")
-                .put("content_version", version).put("history", history))
+                .put("content_version", version)
+            val sources = if (old != null && old.optString("answer") != row.optString("answer")) listOf(old)
+                else old?.optJSONArray("history")?.objects().orEmpty()
+            course.put(taskId.take(100), row.put("history", stage0History(row, sources)))
             Store.submit(desktopStateFile, root)
         }
         return if (receipt?.await() == true) null else "save_failed"
@@ -575,7 +657,7 @@ class CourseProgressStore(private val dataDir: File) {
                 if (row != null && (row.has("submitted_at") || row.has("updated_at"))) {
                     indepDone++
                     unitTouched = true
-                    if (!row.optBoolean("reference_opened", false)) firstIndepClean++
+                    if (stage0FirstIndependent(row)) firstIndepClean++
                 }
             }
             if (unitTouched) estStudyMin += uObj.optInt("estimated_minutes", 35).coerceAtLeast(15)
@@ -1242,7 +1324,11 @@ class CourseProgressStore(private val dataDir: File) {
             .put("adaptive_teaching", adaptiveOn)
             .put("adaptive_teaching_updated_at", adaptiveTs)
         val courses = root?.optJSONObject("courses") ?: JSONObject()
-        root?.optJSONObject("stage0_trials")?.let { trials -> out["stage0_trials"] = JSONObject(trials.toString()) }
+        root?.optJSONObject("stage0_trials")?.let { trials ->
+            val normalized = JSONObject()
+            trials.keys().forEach { cid -> normalized.put(cid, normalizedStage0Tasks(trials.optJSONObject(cid))) }
+            out["stage0_trials"] = normalized
+        }
         root?.optJSONObject("unit_practice_logs")?.let { rawLogs ->
             val outLogs = JSONObject()
             rawLogs.keys().forEach { cid ->
@@ -1268,7 +1354,7 @@ class CourseProgressStore(private val dataDir: File) {
                 val ts = tracks.optJSONObject(tname) ?: return@forEach
                 tracksOut.put(tname, JSONObject()
                     .put("unlocked_units", ts.optJSONArray("unlocked_units") ?: JSONArray().put("0.1"))
-                    .put("exams_passed", ts.optJSONArray("exams_passed") ?: JSONArray())
+                    .put("exams_passed", JSONArray(ts.passedExamStages().sorted()))
                     .put("exam_passed", ts.optBoolean("exam_passed", false))
                     .put("unit_best_scores", ts.optJSONObject("unit_best_scores") ?: JSONObject())
                     .put("last_practiced_at", ts.optString("last_practiced_at")))
@@ -1352,6 +1438,7 @@ class CourseProgressStore(private val dataDir: File) {
                 .put("module_targets", gobj.optJSONObject("module_targets") ?: JSONObject())
                 .put("settings_mt", gobj.optJSONObject("settings_mt") ?: JSONObject())
                 .put("wrong_book", wbExport)
+                .put("wrong_resets", gobj.optJSONObject("wrong_resets") ?: JSONObject())
                 .put("lesson_progress", progress)
                 .put("lesson_catalog", gobj.optJSONObject("lesson_catalog") ?: JSONObject())
                 .apply {
@@ -1403,54 +1490,10 @@ class CourseProgressStore(private val dataDir: File) {
                         incoming.keys().forEach { taskId ->
                             val row = incoming.optJSONObject(taskId) ?: return@forEach
                             val old = local.optJSONObject(taskId)
-                            if (old == null) {
-                                local.put(taskId, JSONObject(row.toString()))
-                                changed = true
-                                return@forEach
-                            }
-                            val seen = mutableSetOf<Pair<String, String>>()
-                            val revisions = mutableListOf<JSONObject>()
-                            fun collect(obj: JSONObject?) {
-                                if (obj == null) return
-                                val ans = obj.optString("answer")
-                                if (ans.isBlank()) return
-                                val marker = obj.optString("updated_at") to ans
-                                if (seen.add(marker)) revisions.add(JSONObject(obj.toString()))
-                            }
-                            old.optJSONArray("history")?.objects()?.forEach(::collect)
-                            row.optJSONArray("history")?.objects()?.forEach(::collect)
-                            collect(old)
-                            collect(row)
-                            val rowInstant = parseStage0Instant(row.optString("updated_at"))
-                            val oldInstant = parseStage0Instant(old.optString("updated_at"))
-                            val winner = when {
-                                rowInstant != null && oldInstant != null -> if (rowInstant.isAfter(oldInstant)) row else old
-                                rowInstant != null -> row
-                                oldInstant != null -> old
-                                else -> if (row.optString("updated_at") > old.optString("updated_at")) row else old
-                            }
-                            val merged = JSONObject(winner.toString())
-                            // reference_opened 单调 OR 合并，保留最早的 reference_opened_at
-                            val refOpened = old.optBoolean("reference_opened", false) || row.optBoolean("reference_opened", false)
-                            val refTimes = listOf(old.optString("reference_opened_at"), row.optString("reference_opened_at"))
-                                .filter { it.isNotBlank() }
-                            merged.put("reference_opened", refOpened)
-                            if (refTimes.isNotEmpty()) {
-                                merged.put("reference_opened_at", refTimes.minByOrNull { parseStage0Instant(it) ?: Instant.MAX } ?: "")
-                            }
-                            if (refOpened) merged.put("feedback_state", "reference_opened")
-                            val subTimes = listOf(old.optString("submitted_at"), row.optString("submitted_at"))
-                                .filter { it.isNotBlank() }
-                            if (subTimes.isNotEmpty()) {
-                                merged.put("submitted_at", subTimes.minByOrNull { parseStage0Instant(it) ?: Instant.MAX } ?: "")
-                            }
-                            val winnerAnswer = merged.optString("answer")
-                            val mergedHistory = revisions
-                                .filter { it.optString("answer") != winnerAnswer }
-                                .sortedBy { parseStage0Instant(it.optString("updated_at")) ?: Instant.EPOCH }
-                                .takeLast(12)
-                            merged.put("history", JSONArray().apply { mergedHistory.forEach { put(it) } })
-                            if (merged.toString() != old.toString()) {
+                            val merged = mergeStage0Trial(row, old)
+                            // 旧档存在嵌套就直接替换，避免为比较再次序列化整棵历史树。
+                            if (old == null || old.optJSONArray("history")?.objects()?.any { it.has("history") } == true ||
+                                merged.toString() != old.toString()) {
                                 local.put(taskId, merged)
                                 changed = true
                             }
@@ -1566,12 +1609,10 @@ class CourseProgressStore(private val dataDir: File) {
                             if (u.isNotBlank() && u !in curU) { curU.add(u); changed = true }
                         }
                         lt.put("unlocked_units", JSONArray(curU))
-                        val curEp = mutableSetOf<Int>()
-                        lt.optJSONArray("exams_passed")?.let { a -> for (i in 0 until a.length()) curEp.add(a.optInt(i)) }
-                        val beforeSize = curEp.size
-                        rt.optJSONArray("exams_passed")?.let { a -> for (i in 0 until a.length()) curEp.add(a.optInt(i)) }
-                        if (curEp.size > beforeSize) changed = true
-                        lt.put("exams_passed", JSONArray(curEp.sorted()))
+                        val curEp = lt.passedExamStages()
+                        val mergedEp = curEp + rt.passedExamStages()
+                        if (mergedEp != curEp || (!lt.has("exams_passed") && curEp.isNotEmpty())) changed = true
+                        lt.put("exams_passed", JSONArray(mergedEp.sorted()))
                         if (rt.optBoolean("exam_passed", false) && !lt.optBoolean("exam_passed", false)) {
                             lt.put("exam_passed", true)
                             changed = true
@@ -1717,8 +1758,21 @@ class CourseProgressStore(private val dataDir: File) {
                             }
                         }
                     }
-                    value.optJSONArray("wrong_book")?.let { rwb ->
-                        val (mergedWb, wbChanged) = CourseSync.mergeWrongBook(gobj.optJSONArray("wrong_book"), rwb)
+                    val incomingResets = value.optJSONObject("wrong_resets")
+                    val rwb = value.optJSONArray("wrong_book")
+                    if (rwb != null || incomingResets != null) {
+                        val resets = gobj.optJSONObject("wrong_resets") ?: JSONObject()
+                        incomingResets?.keys()?.forEach { eid ->
+                            val rev = incomingResets.opt(eid) as? String ?: return@forEach
+                            if (eid.isNotEmpty() && rev > resets.optString(eid)) {
+                                resets.put(eid, rev)
+                                gobj.put("wrong_resets", resets)
+                                changed = true
+                            }
+                        }
+                        val (mergedWb, wbChanged) = CourseSync.mergeWrongBook(
+                            gobj.optJSONArray("wrong_book"), rwb ?: JSONArray(), resets = resets,
+                        )
                         if (wbChanged) {
                             gobj.put("wrong_book", mergedWb)
                             changed = true

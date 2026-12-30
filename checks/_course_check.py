@@ -374,6 +374,86 @@ def _check_shared_evidence():
         lesson['mastery'] = m
 
 
+def _check_expression_sync():
+    from unittest.mock import patch
+
+    def snapshot(store):
+        return {'prog:learning': store.sync_doc()['prog:learning']}
+
+    def exchange(left, right):
+        a, b = snapshot(left), snapshot(right)
+        left.apply_sync_doc(b)
+        right.apply_sync_doc(a)
+        assert snapshot(left) == snapshot(right)
+
+    with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+        left, right = CourseStore(a), CourseStore(b)
+        # 固定时钟，分别覆盖备注较新和复习较新的交叉更新。
+        with patch('course.course_sync.time.time_ns', return_value=1800000000000000000) as clock:
+            eid = left.add_expression('Take care', note='原注')['id']
+            right.apply_sync_doc(snapshot(left))
+            left.mark_expression_reviewed([eid], day='2026-12-31')
+            clock.return_value += 10000000
+            right.add_expression('take care', note='备注')
+            exchange(left, right)
+            left, right = CourseStore(a), CourseStore(b)
+            for store in (left, right):
+                assert not store.due_expressions(day='2026-12-31')
+                row, = store.due_expressions(day='2027-01-01')
+                assert (row['note'], row['review_count'], row['srs_level'], row['next_review_day']) == (
+                    '备注', 1, 1, '2027-01-01')
+            old = snapshot(left)
+            left.add_expression('TAKE CARE', note='新注')
+            clock.return_value += 10000000
+            right.mark_expression_reviewed([eid], hit=False, day='2027-01-01')
+            exchange(left, right)
+            for store in (left, right):
+                store.apply_sync_doc(old)
+                row, = store.due_expressions(day='2027-01-02')
+                assert (row['note'], row['review_count'], row['srs_level'], row['next_review_day']) == (
+                    '新注', 2, 0, '2027-01-02')
+
+    with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+        left, right = CourseStore(a), CourseStore(b)
+        ids = sorted([left.add_expression('Take care', note='保重')['id'],
+                      right.add_expression(' take　 CARE ', before='例句')['id']])
+        originals = [snapshot(left), snapshot(right)]
+        exchange(left, right)
+        left, right = CourseStore(a), CourseStore(b)
+        row, = left.due_expressions(day='2099-01-01')
+        assert (row['id'], row['note'], row['before']) == (ids[0], '保重', '例句')
+        assert left.mark_expression_reviewed([ids[1]], day='2026-12-31') == 1
+        assert right.remove_expression(ids[1])
+        originals.append(snapshot(left))
+        exchange(left, right)
+        for store in (CourseStore(a), CourseStore(b)):
+            for old in originals:
+                store.apply_sync_doc(old)
+            assert not store.due_expressions(day='2099-01-01')
+            assert snapshot(store)['prog:learning']['removed'] == ids
+        fresh = left.add_expression('take care')['id']
+        right.apply_sync_doc(snapshot(left))
+        right.apply_sync_doc(originals[-1])
+        row, = CourseStore(b).due_expressions(day='2099-01-01')
+        assert row['id'] == fresh and not row['note'] and row['review_count'] == 0
+
+    # 旧档无字段版本，旧端也可能只按原始 ID 删除一条。
+    with tempfile.TemporaryDirectory() as path:
+        store = CourseStore(path)
+        legacy = {'prog:learning': {'expression_bank': [
+            dict(id='ex_a', phrase='Take care', sync_rev='1', review_count=2, srs_level=2,
+                 next_review_day='2027-01-04'),
+            dict(id='ex_b', phrase='take care', sync_rev='2', note='旧注', review_count=0, srs_level=0),
+        ]}}
+        store.apply_sync_doc(legacy)
+        store = CourseStore(path)
+        row, = store.due_expressions(day='2027-01-04')
+        assert row['note'] == '旧注' and row['review_count'] == 2 and row['srs_level'] == 2
+        store.apply_sync_doc({'prog:learning': {'removed': ['ex_b']}})
+        store.apply_sync_doc(legacy)
+        assert snapshot(CourseStore(path)) == {'prog:learning': {'removed': ['ex_a', 'ex_b']}}
+
+
 def _check_learning_sync():
     from course import CourseStore, GaokaoChemistryStore
 
@@ -575,6 +655,7 @@ def _run_main_checks():
     _check_review_lifecycle()
     _check_mastery_replay()
     _check_learning_sync()
+    _check_expression_sync()
     _check_shared_evidence()
     _check_session_evidence()
     _check_training_chapter_switch()
@@ -2879,8 +2960,93 @@ console.log('URBAN_THEME_OK');
         _cs.mark_expression_reviewed([_ex_item["id"]], hit=True, day="2026-12-05")
         assert _cs.english_snapshot()["expression_bank"][0]["next_review_day"] == "2026-12-12"
 
+    _check_wrong_book_sync()
     _check_vision_first_six_subjects()
     print("_course_check OK")
+
+
+def _check_wrong_book_sync():
+    """异议撤销跨端持久化；订正图与验证独立于掌握进度同步。"""
+    from unittest.mock import patch
+    from course import GaokaoChemistryStore, GaokaoPhysicsStore
+    from course.course_sync import merge_wrong_book
+
+    for subject, mid in ((GaokaoChemistryStore, 'H06'), (GaokaoPhysicsStore, 'P03')):
+        key = 'gaokao:' + subject.course_id
+        with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+            left, right = CourseStore(a), CourseStore(b)
+            g = subject(a, course_store=left)
+            ex = dict(id='Q', module_id=mid)
+            g._state['exercises'][mid] = [ex] if subject is GaokaoChemistryStore else ex
+            g._state['wrong_book'] = [dict(ex, exercise_id='Q', wrong_count=4, corrected_img_ref={'id': 'old'},
+                                           correction_verified=True)]
+            g._save()
+            old = {key: left.sync_doc()[key]}
+            assert right.apply_sync_doc(old)
+            with patch.object(g, '_run_dispute_arbitration', return_value=({'verdict': 'NEEDS_WORK'}, 'ok', '')):
+                assert not g.dispute_exercise(mid, 'Q')['dispute_accepted']
+                assert left.sync_doc()[key] == old[key]
+            assert g.dispute_exercise(mid, 'Q')['dispute_accepted']
+            cleared = {key: left.sync_doc()[key]}
+            assert not cleared[key]['wrong_book']
+            assert right.apply_sync_doc(cleared)
+            for path in (a, b):
+                store = CourseStore(path)
+                subject(path, course_store=store)
+                store.apply_sync_doc(old)
+                assert not store.sync_doc()[key]['wrong_book']
+                assert not CourseStore(path).sync_doc()[key]['wrong_book']
+
+            # 撤销后再次答错，重放旧错题或撤销快照均不影响新一轮。
+            right = CourseStore(b)
+            other = subject(b, course_store=right)
+            other._record_wrong_book(mid, ex, False)
+            other._save()
+            fresh = {key: right.sync_doc()[key]}
+            assert left.apply_sync_doc(fresh)
+            for store in (left, right):
+                for doc in (old, cleared, fresh):
+                    store.apply_sync_doc(doc)
+                row, = store.sync_doc()[key]['wrong_book']
+                assert row['wrong_count'] == 1 and 'corrected_img_ref' not in row
+            assert g.dispute_exercise(mid, 'Q')['dispute_accepted']
+            assert right.apply_sync_doc({key: {'wrong_resets': left.sync_doc()[key]['wrong_resets']}})
+            right.apply_sync_doc(fresh)
+            assert not CourseStore(b).sync_doc()[key]['wrong_book']
+
+    key = 'gaokao:chemistry'
+    first = dict(id='Q', exercise_id='Q', wrong_count=1, updated_at='2026-01-01T10:00:00',
+                 corrected_img_ref={'id': 'img'}, correction_verified=True)
+    progress = dict(id='Q', exercise_id='Q', wrong_count=1, updated_at='2026-01-01T10:02:00', mastered=True)
+    with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+        left, right = CourseStore(a), CourseStore(b)
+        for store, row in ((left, first), (right, progress)):
+            assert store.apply_sync_doc({key: {'wrong_book': [row]}})
+        sa, sb = left.sync_doc(), right.sync_doc()
+        left.apply_sync_doc(sb)
+        right.apply_sync_doc(sa)
+        merged, = CourseStore(a).sync_doc()[key]['wrong_book']
+        assert [merged] == CourseStore(b).sync_doc()[key]['wrong_book']
+        assert merged['mastered'] and merged['correction_verified'] and merged['corrected_img_ref'] == {'id': 'img'}
+        legacy = CourseStore(a)
+        chem = GaokaoChemistryStore(a, course_store=legacy)
+        chem._state['wrong_book'] = [dict(first)]
+        assert chem.resolve_wrong_item('Q')
+        assert legacy.sync_doc()[key]['wrong_book'][0]['corrected_at'] == first['updated_at']
+
+    same_time = dict(progress, updated_at=first['updated_at'])
+    assert merge_wrong_book([first], [same_time])[0] == merge_wrong_book([same_time], [first])[0]
+
+    # 新图早于标掌握、晚于原图；同戳换图也必须双向一致，同图则继承验证。
+    for ts, image in (('2026-01-01T10:01:00', 'new'), (first['updated_at'], 'new'),
+                      ('2026-01-01T10:01:00', 'img')):
+        replacement = dict(first, updated_at=ts, corrected_img_ref={'sha256': image}, correction_verified=False)
+        rows, _ = merge_wrong_book([merged], [replacement])
+        assert rows == merge_wrong_book([replacement], [merged])[0]
+        assert rows[0]['corrected_img_ref'] == replacement['corrected_img_ref']
+        assert rows[0]['correction_verified'] is (image == 'img')
+        assert merge_wrong_book(rows, [first]) == (rows, False)
+        assert merge_wrong_book(rows, rows) == (rows, False)
 
 
 def _check_vision_first_six_subjects():

@@ -233,13 +233,18 @@ def _detect(state):
     # 时长只是辅助，单个慢工具不触发。持续读新页面、获取不同的有效证据不按步数熔断。
     span = 12 if state['seconds'] >= 120 else 24
     if len(rows) >= span and sum(r['fresh'] for r in rows[-span:]) < span // 3:
+        if current['fresh']:
+            return None
+        if sum(r.get('reused', False) for r in rows[-span:]) >= span * 2 // 3:
+            return 'recall', 0, 'read'
         return 'idle', 0, 'other'
     return None
 
 
 def _hint(reason, period, focus, level):
     problem = {'cycle': f'检测到约每 {period} 步重复操作', 'repeat': '反复访问同一目标且结果未推进',
-               'idle': '长时间未取得新的有效证据'}[reason]
+               'idle': '长时间未取得新的有效证据',
+               'recall': '近期回查的历史资料大多已读过，请先汇总现有证据，只补查未覆盖的区间'}[reason]
     if level == 1:
         return problem + '。' + _ADVICE[focus]
     if level == 2:
@@ -260,6 +265,17 @@ def _new_result(current, rows):
 
 
 def _fresh(current, rows):
+    if current.get('reused'):
+        # 同一历史编号指向不可变回执；按窗口内区间并集判定，正常翻页和小范围补读仍算进展。
+        cursor = current['first']
+        for first, last in sorted((r['first'], r['last']) for r in rows
+                                  if r.get('reused') and r['target'] == current['target']):
+            if first > cursor:
+                break
+            cursor = max(cursor, last + 1)
+            if cursor > current['last']:
+                return False
+        return True
     if current['kind'] == 'read':
         return not any(_same(current, r) for r in rows)
     if current['kind'] in ('search', 'command', 'diff'):

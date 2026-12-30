@@ -21,7 +21,7 @@ from .gaokao_rubric import (
     update_module_targets,
 )
 from .storage import CourseSubjectStore
-from .course_sync import stamp
+from .course_sync import preserve_correction_time, stamp
 from .lesson_mastery import advance, normalize_mastery, revision
 from .lesson_studio import normalize_studio, prerequisites, update_studio
 
@@ -846,6 +846,8 @@ class GaokaoSubjectStore(CourseSubjectStore):
             return
         now_s = _now_iso()
         existing = next((item for item in book if item.get("id") == ex_id), None)
+        if existing is not None:
+            preserve_correction_time(existing)
         refs_list = [dict(r) for r in (user_image_refs or ()) if isinstance(r, dict) and r.get("sha256")]
         q_refs_list = [dict(r) for r in (ex.get("question_image_refs") or ()) if isinstance(r, dict) and r.get("sha256")]
         if not is_correct:
@@ -903,6 +905,10 @@ class GaokaoSubjectStore(CourseSubjectStore):
                     "last_wrong_at": now_s,
                     "updated_at": now_s,
                 }
+                # 同题重新答错属于撤销后的新一轮，即使与异议发生在同一秒。
+                reset = (self._state.get("wrong_resets") or {}).get(ex_id)
+                if reset:
+                    entry["wrong_reset_rev"] = reset
                 if refs_list:
                     entry["first_image_refs"] = list(refs_list)
                     entry["user_image_refs"] = list(refs_list)
@@ -940,6 +946,7 @@ class GaokaoSubjectStore(CourseSubjectStore):
             existing["updated_at"] = now_s
             if is_retry and refs_list:
                 existing["corrected_img_ref"] = dict(refs_list[0])
+                existing["corrected_at"] = datetime.now().isoformat(timespec="microseconds")
                 existing["correction_verified"] = True
 
     def due_wrong_items(self, module_id: str | None = None, limit: int = 10) -> list[dict[str, Any]]:
@@ -964,6 +971,7 @@ class GaokaoSubjectStore(CourseSubjectStore):
             book = self._state.setdefault("wrong_book", [])
             for item in book:
                 if item.get("id") == target:
+                    preserve_correction_time(item)
                     item["mastered"] = True
                     item["srs_level"] = len(SRS_WRONG_INTERVALS) - 1
                     now_s = _now_iso()
@@ -1761,6 +1769,7 @@ class GaokaoSubjectStore(CourseSubjectStore):
                     h["disputed"] = True
             ex_id = str(ex.get("id") or "")
             if ex_id:
+                stamp(self._state.setdefault("wrong_resets", {}), ex_id)
                 self._state["wrong_book"] = [
                     w for w in (self._state.get("wrong_book") or [])
                     if str((w or {}).get("id") or (w or {}).get("exercise_id") or "") != ex_id
@@ -1997,6 +2006,8 @@ class GaokaoSingleSubjectStore(GaokaoSubjectStore):
     """单题槽位式高考学科基类（高考数学 / 高考物理 / 高考语文）。"""
 
     def _normalize_wrong_book(self, st: dict[str, Any], raw: dict[str, Any]) -> None:
+        if isinstance(raw.get("wrong_resets"), dict):
+            st["wrong_resets"] = dict(raw["wrong_resets"])
         wb = raw.get("wrong_book") if isinstance(raw, dict) else None
         st["wrong_book"] = copy.deepcopy(wb[-MAX_WRONG_BOOK:]) if isinstance(wb, list) else []
         for item in st["wrong_book"]:

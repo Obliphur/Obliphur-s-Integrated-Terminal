@@ -234,7 +234,7 @@ class CoursePractice(private val dir: File, val course: CourseDefinition, val tr
     fun readEnglishAiContext(unitId: String): JSONObject {
         val root = Store.readObj(stateFile) ?: return JSONObject()
         val eng = root.optJSONObject("courses")?.optJSONObject("english") ?: return JSONObject()
-        val expressions = eng.optJSONArray("expression_bank")?.objects().orEmpty()
+        val expressions = CourseSync.expressions(root)
             .mapNotNull { it.optString("phrase").trim().takeIf { p -> p.isNotEmpty() } }.take(8)
         val weakItems = eng.optJSONArray("weak_items")?.objects().orEmpty()
             .mapNotNull { it.optString("prompt").trim().takeIf { p -> p.isNotEmpty() } }.take(6)
@@ -377,18 +377,15 @@ class CoursePractice(private val dir: File, val course: CourseDefinition, val tr
         if (mode == "exam") {
             check(eligible(data))
             if (mark.grade != "fail") {
-                state.put("exam_passed", true)
-                val passed = state.rows("exams_passed")
-                if ((0 until passed.length()).none { passed.optInt(it) == stage }) passed.put(stage)
+                val passed = state.passedExamStages() + stage
+                state.put("exams_passed", JSONArray(passed.sorted())).put("exam_passed", true)
                 val canPromote = if (course.id == "music") {
                     track == "performance" || course.tracks.all { tn ->
-                        val arr = tracks.optJSONObject(tn)?.optJSONArray("exams_passed")
-                        arr != null && (0 until arr.length()).any { arr.optInt(it) == stage }
+                        tracks.optJSONObject(tn)?.passedExamStages()?.contains(stage) == true
                     }
                 } else {
                     course.tracks.all { tn ->
-                        val arr = tracks.optJSONObject(tn)?.optJSONArray("exams_passed")
-                        arr != null && (0 until arr.length()).any { arr.optInt(it) == stage }
+                        tracks.optJSONObject(tn)?.passedExamStages()?.contains(stage) == true
                     }
                 }
                 if (canPromote && stage < 4 && CourseCatalog.stageIsOpen(course.id, stage + 1)) {

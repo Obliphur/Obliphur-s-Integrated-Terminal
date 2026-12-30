@@ -66,18 +66,78 @@ def _order(row):
                                                or row.get('created_at') or ''), row['id'])
 
 
+def norm_expr_phrase(phrase):
+    return ' '.join(str(phrase or '').lower().split())
+
+
+def expression_ids(row):
+    aliases = row.get('aliases')
+    return {row['id']} | {k for k in (aliases if isinstance(aliases, list) else [])
+                          if isinstance(k, str) and 0 < len(k) <= 80}
+
+
+def _expr_rev(row, field):
+    # 旧档仅有整行版本；首次合并时固定各字段的版本，之后复习不再刷新备注版本。
+    return str(row.get(field + '_rev') or row.get('sync_rev') or ('0' + str(row.get('updated_at') or '')))
+
+
+def merge_expressions(rows, removed, limit):
+    valid = [(row, expression_ids(row)) for row in rows if isinstance(row, dict)
+             and isinstance(row.get('id'), str) and 0 < len(row['id']) <= 80 and norm_expr_phrase(row.get('phrase'))]
+    # 旧端可能只删除了一个别名。先沿已知编号传递删除，再按短语分组，避免误删重新收录的新编号。
+    while True:
+        size = len(removed)
+        for _, ids in valid:
+            if ids & removed:
+                removed.update(ids)
+        if len(removed) == size:
+            break
+    groups = {}
+    for row, ids in valid:
+        if not ids & removed:
+            groups.setdefault(norm_expr_phrase(row['phrase']), []).append(row)
+    result = []
+    for group in groups.values():
+        ids = sorted(set().union(*(expression_ids(r) for r in group)))
+        item = dict(max(group, key=_order))
+        item['id'] = ids[0]
+        if len(ids) > 1:
+            item['aliases'] = ids[1:]
+        else:
+            item.pop('aliases', None)
+        for field in ('note', 'before', 'after', 'unit'):
+            candidates = [r for r in group if r.get(field) or r.get(field + '_rev')]
+            if candidates:
+                source = max(candidates, key=lambda r: (_expr_rev(r, field), str(r.get(field) or '')))
+                item[field] = source.get(field) or ''
+                item[field + '_rev'] = _expr_rev(source, field)
+        # 次数单调增长，等级可以因答错而下降；三项必须来自同一次复习。
+        review = max(group, key=lambda r: (int(r.get('review_count') or 0), _expr_rev(r, 'review'),
+                                           str(r.get('next_review_day') or ''), int(r.get('srs_level') or 0)))
+        for field in ('review_count', 'srs_level', 'next_review_day'):
+            item[field] = review.get(field) or ('' if field == 'next_review_day' else 0)
+        item['review_rev'] = _expr_rev(review, 'review')
+        result.append(item)
+    return sorted(result, key=lambda r: (str(r.get('added_at') or ''), _order(r)), reverse=True)[:limit]
+
+
 def merge_learning(state, doc):
     removed = set(state.get('learning_removed', []))
     if isinstance(doc.get('removed'), list):
         removed.update(k for k in doc['removed'] if isinstance(k, str) and 0 < len(k) <= 80)
-    changed = sorted(removed) != state.get('learning_removed', [])
-    if changed:
-        state['learning_removed'] = sorted(removed)
+    changed = False
     for name, owner, key, limit in _buckets(state):
         old = owner.get(key) or []
         incoming = doc.get(name)
+        combined = old + (incoming if isinstance(incoming, list) else [])
+        if key == 'expression_bank':
+            rows = merge_expressions(combined, removed, limit)
+            if rows != old:
+                owner[key] = copy.deepcopy(rows)
+                changed = True
+            continue
         items = {}
-        for row in old + (incoming if isinstance(incoming, list) else []):
+        for row in combined:
             if not isinstance(row, dict):
                 continue
             rid = row.get('id')
@@ -88,11 +148,13 @@ def merge_learning(state, doc):
         if key == 'weak_items':
             rows = sorted(items.values(), key=lambda r: (int(r.get('wrong_count') or 0), _order(r)))[-limit:]
         else:
-            field = 'added_at' if key == 'expression_bank' else 'created_at'
-            rows = sorted(items.values(), key=lambda r: (str(r.get(field) or ''), _order(r)), reverse=True)[:limit]
+            rows = sorted(items.values(), key=lambda r: (str(r.get('created_at') or ''), _order(r)), reverse=True)[:limit]
         if rows != old:
             owner[key] = copy.deepcopy(rows)
             changed = True
+    if sorted(removed) != state.get('learning_removed', []):
+        state['learning_removed'] = sorted(removed)
+        changed = True
     return changed
 
 
@@ -373,32 +435,78 @@ def _merge_string_list(a, b, limit: int) -> list:
     return out
 
 
-def merge_wrong_book(local_list, remote_list, limit=240):
+def preserve_correction_time(row):
+    """旧档在首次更新复习进度前，先固定原订正图的版本。"""
+    if row.get('corrected_img_ref') and 'corrected_at' not in row:
+        row['corrected_at'] = _wrong_ts(row)
+
+
+def _merge_correction(merged, loc, rem):
+    """订正图独立于掌握进度；旧档首次合并时固定图的时间，验证仅在同图间共享。"""
+    def version(row):
+        ref = row.get('corrected_img_ref')
+        if not isinstance(ref, dict):
+            return '', ''
+        image = str(ref.get('sha256') or ref.get('id') or ref.get('hash') or '').strip().lower()
+        ts = str(row['corrected_at']) if 'corrected_at' in row else _wrong_ts(row)
+        return (ts, image) if image else ('', '')
+
+    left, right = version(loc), version(rem)
+    ts, image = max(left, right)
+    if not image:
+        merged.pop('correction_verified', None)
+        return
+    source = rem if right > left else loc
+    verified = ((left[1] == image and loc.get('correction_verified')) or
+                (right[1] == image and rem.get('correction_verified')))
+    merged['corrected_img_ref'] = source['corrected_img_ref']
+    merged['corrected_at'] = ts
+    if verified:
+        merged['correction_verified'] = True
+    elif 'correction_verified' in source:
+        merged['correction_verified'] = False
+    else:
+        merged.pop('correction_verified', None)
+
+
+def merge_wrong_resets(local, remote):
+    """按题号保留最近一次已接受异议的版本，不受错题导出窗口限制。"""
+    resets = dict(local) if isinstance(local, dict) else {}
+    if isinstance(remote, dict):
+        for eid, rev in remote.items():
+            if eid and isinstance(rev, str) and rev > resets.get(eid, ''):
+                resets[eid] = rev
+    return resets
+
+
+def merge_wrong_book(local_list, remote_list, limit=240, *, resets=None):
     """按 id/exercise_id 合并高考错题本（保留 SRS 进度与更晚时间戳），返回 (merged_list, changed)。"""
     if not isinstance(remote_list, list):
         return copy.deepcopy(local_list) if isinstance(local_list, list) else [], False
     by_id = {}
     order = []
-    local_orig = {}
+    resets = resets or {}
+    changed = False
     for raw in (local_list if isinstance(local_list, list) else []):
         if not isinstance(raw, dict):
             continue
         eid = str(raw.get('id') or raw.get('exercise_id') or '').strip()
         if not eid:
             continue
+        if resets.get(eid, '') > str(raw.get('wrong_reset_rev') or ''):
+            changed = True
+            continue
         item = copy.deepcopy(raw)
         item['id'] = eid
         item['exercise_id'] = eid
         by_id[eid] = item
-        local_orig[eid] = item
         order.append(eid)
 
-    changed = False
     for raw in remote_list:
         if not isinstance(raw, dict):
             continue
         eid = str(raw.get('id') or raw.get('exercise_id') or '').strip()
-        if not eid:
+        if not eid or resets.get(eid, '') > str(raw.get('wrong_reset_rev') or ''):
             continue
         rem = copy.deepcopy(raw)
         rem['id'] = eid
@@ -418,7 +526,7 @@ def merge_wrong_book(local_list, remote_list, limit=240):
             merged['wrong_count'] = max(l_wc, r_wc)
             # 若远端没有新补充的题干/解析/图片引用，保留本地已有内容
             for k in ('stem', 'expected_answer', 'solution', 'diagram_svg', 'module_id',
-                      'origin_img_ref', 'corrected_img_ref', 'submission_mode', 'recognized_answer',
+                      'origin_img_ref', 'submission_mode', 'recognized_answer',
                       'annotation_overlay', 'first_error_summary', 'image_count', 'transcription'):
                 if not merged.get(k) and loc.get(k):
                     merged[k] = loc[k]
@@ -431,27 +539,29 @@ def merge_wrong_book(local_list, remote_list, limit=240):
                 comb = _merge_image_refs(loc.get(rk), merged.get(rk))
                 if comb:
                     merged[rk] = comb
-            if loc.get('correction_verified') and not merged.get('correction_verified'):
-                merged['correction_verified'] = True
+            _merge_correction(merged, loc, rem)
             if merged != loc:
                 by_id[eid] = merged
                 changed = True
         else:
             # 本地更新或同戳：仅合并更大 wrong_count 与同戳 mastered=True
-            row_changed = False
+            before = loc.copy()
+            _merge_correction(loc, loc, rem)
+            row_changed = loc != before
             if r_wc > l_wc:
                 loc['wrong_count'] = r_wc
                 row_changed = True
             if r_ts == l_ts and bool(rem.get('mastered')) and not bool(loc.get('mastered')):
                 loc['mastered'] = True
-                loc['srs_level'] = max(int(loc.get('srs_level') or 0), int(rem.get('srs_level') or 0))
+                if 'srs_level' in loc or 'srs_level' in rem:
+                    loc['srs_level'] = max(int(loc.get('srs_level') or 0), int(rem.get('srs_level') or 0))
                 row_changed = True
             for rk in ('user_image_refs', 'first_image_refs', 'question_image_refs'):
                 comb = _merge_image_refs(loc.get(rk), rem.get(rk))
                 if comb and comb != (loc.get(rk) or []):
                     loc[rk] = comb
                     row_changed = True
-            for k in ('origin_img_ref', 'corrected_img_ref', 'submission_mode',
+            for k in ('origin_img_ref', 'submission_mode',
                       'annotation_overlay', 'first_error_summary', 'recognized_answer'):
                 if not loc.get(k) and rem.get(k):
                     loc[k] = copy.deepcopy(rem[k])

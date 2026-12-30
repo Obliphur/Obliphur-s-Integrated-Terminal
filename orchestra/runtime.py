@@ -354,6 +354,10 @@ class Job:
                 communications.confirm_instructions(n)
             metering.add(self.t, *stats)
             diag=telemetry.finish(self.t,ctx,started,message,raw,failed=failed)
+            guard = n.get('loop_guard')
+            if guard and not failed:
+                # 模型等待按轮计一次；工具耗时仍由 observe 单独落账。
+                guard['seconds'] = min(120.0, guard.get('seconds', 0.0) + max(0.0, time.monotonic() - started))
             if ctx.get('_first_at') and not failed:
                 diag['generation_ms']=diag.get('generation_ms',0)+max(0,round((time.monotonic()-ctx['_first_at'])*1000))
                 diag['stream_count']=diag.get('stream_count',0)+1
@@ -2414,7 +2418,7 @@ class Job:
                 ctx['delta'] = delta
                 if room.get('auto_compact', True):
                     with self.tree_lock:
-                        n['steps'], compacted = work_state.fold(n,ctx['context_window_tokens'],_compact_steps)
+                        n['steps'], compacted = work_state.fold(n,ctx['context_window_tokens'],_compact_steps,room=room)
                     if compacted:
                         self.save(timeline=[self.event(target, 'auto_compacted', '已按规则自动折叠早期步骤', n['id'])])
                 guide = n.pop('loop_hint', None) if not replay else None

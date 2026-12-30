@@ -60,49 +60,106 @@ internal object CourseSync {
     }
 
     fun export(root: JSONObject): JSONObject = JSONObject().apply {
+        val removed = removedIds(root)
         for (name in limits.keys) {
-            val list = rows(root, name)
+            val list = if (name == "expression_bank") expressions(root, removed) else rows(root, name)
             if (list.isNotEmpty()) put(name, JSONArray(list))
         }
-        root.optJSONArray("learning_removed")?.let { put("removed", it) }
+        if (removed.isNotEmpty()) put("removed", JSONArray(removed))
     }
 
     private val order = compareBy<JSONObject>({ it.optString("sync_rev") },
         { it.optString("updated_at", it.optString("last_ts", it.optString("created_at"))) }, { it.optString("id") })
 
+    private fun removedIds(root: JSONObject) = root.optJSONArray("learning_removed")?.strings().orEmpty().toSortedSet()
+
+    private fun expressionIds(row: JSONObject) = (row.optJSONArray("aliases")?.strings().orEmpty() + row.optString("id"))
+        .filter { it.length in 1..80 }.toSortedSet()
+
+    private val spaces = Regex("""[\s\p{Z}\u0085\u001c-\u001f]+""")
+    private fun phraseKey(row: JSONObject) = row.optString("phrase").lowercase().replace(spaces, " ").trim()
+
+    private fun exprRev(row: JSONObject, field: String) = row.optString("${field}_rev").ifEmpty {
+        row.optString("sync_rev").ifEmpty { "0" + row.optString("updated_at") }
+    }
+
+    /** 与桌面一致：先按旧编号传递删除，再归并短语，避免误删同名新收录。 */
+    fun expressions(root: JSONObject, removed: MutableSet<String> = removedIds(root),
+                    incoming: List<JSONObject> = emptyList()): List<JSONObject> {
+        val valid = (rows(root, "expression_bank") + incoming)
+            .filter { it.optString("id").length in 1..80 && phraseKey(it).isNotEmpty() }
+        val ids = valid.associateWith { expressionIds(it) }
+        do {
+            val size = removed.size
+            for (aliases in ids.values) if (aliases.any { it in removed }) removed.addAll(aliases)
+        } while (size != removed.size)
+        val groups = valid.filterNot { it.optString("id") in removed }.groupBy { phraseKey(it) }
+        return groups.values.map { group ->
+            val keys = group.flatMap { ids.getValue(it) }.toSortedSet()
+            val source = group.maxWith(order)
+            val item = JSONObject(source.toString()).put("id", keys.first())
+            if (keys.size > 1) item.put("aliases", JSONArray(keys.drop(1))) else item.remove("aliases")
+            for (field in listOf("note", "before", "after", "unit")) {
+                val best = group.filter { it.optString(field).isNotEmpty() || it.optString("${field}_rev").isNotEmpty() }
+                    .maxWithOrNull(compareBy<JSONObject>({ exprRev(it, field) }, { it.optString(field) })) ?: continue
+                item.put(field, best.optString(field)).put("${field}_rev", exprRev(best, field))
+            }
+            // 次数单调递增，等级和下次日期随同一次复习更新，允许答错降级。
+            val review = group.maxWith(compareBy<JSONObject>({ it.optInt("review_count") }, { exprRev(it, "review") },
+                { it.optString("next_review_day") }, { it.optInt("srs_level") }))
+            item.put("review_count", review.optInt("review_count")).put("srs_level", review.optInt("srs_level"))
+                .put("next_review_day", review.optString("next_review_day")).put("review_rev", exprRev(review, "review"))
+            if (item.toString() == source.toString()) source else item
+        }.sortedWith(compareBy<JSONObject> { it.optString("added_at") }.then(order).reversed())
+            .take(limits.getValue("expression_bank"))
+    }
+
     fun merge(root: JSONObject, doc: JSONObject): Boolean {
         val previous = root.optJSONArray("learning_removed")?.strings().orEmpty()
         val removed = (previous + doc.optJSONArray("removed")?.strings().orEmpty()).filter { it.length in 1..80 }.toSortedSet()
-        var changed = previous != removed.toList()
-        if (changed) root.put("learning_removed", JSONArray(removed))
+        var changed = false
         for ((name, limit) in limits) {
             val old = rows(root, name)
+            if (name == "expression_bank") {
+                val result = expressions(root, removed, doc.optJSONArray(name)?.objects().orEmpty())
+                if (result != old) {
+                    save(root, name, result)
+                    changed = true
+                }
+                continue
+            }
             val combined = (old + doc.optJSONArray(name)?.objects().orEmpty())
                 .filter { it.optString("id").length in 1..80 && it.optString("id") !in removed }
                 .groupBy { it.optString("id") }.values.map { it.maxWith(order) }
             val result = if (name.startsWith("weak:")) {
                 combined.sortedWith(compareBy<JSONObject> { it.optInt("wrong_count") }.then(order)).takeLast(limit)
             } else {
-                val field = if (name == "triggers") "created_at" else "added_at"
-                combined.sortedWith(compareBy<JSONObject> { it.optString(field) }.then(order).reversed()).take(limit)
+                combined.sortedWith(compareBy<JSONObject> { it.optString("created_at") }.then(order).reversed()).take(limit)
             }
             if (result != old) {
                 save(root, name, result)
                 changed = true
             }
         }
+        if (previous != removed.toList()) {
+            root.put("learning_removed", JSONArray(removed))
+            changed = true
+        }
         return changed
     }
 
     fun materials(root: JSONObject, course: String): List<JSONObject> = buildList {
-        if (course == "english") addAll(rows(root, "expression_bank"))
+        if (course == "english") addAll(expressions(root))
         addAll(rows(root, "weak:$course"))
         addAll(rows(root, "triggers").filter { it.optString("course") == course })
     }
 
     /** 与桌面间隔复习一致，连续三次命中后将薄弱项移出列表。 */
     fun review(root: JSONObject, course: String, id: String, rev: String, hit: Boolean, day: LocalDate): Boolean {
-        val entry = materials(root, course).firstOrNull { it.optString("id") == id } ?: return false
+        val tombstones = removedIds(root)
+        val bank = if (course == "english") expressions(root, tombstones) else emptyList()
+        val entry = bank.firstOrNull { id in expressionIds(it) }
+            ?: rows(root, "weak:$course").firstOrNull { it.optString("id") == id } ?: return false
         if (entry.optString("sync_rev") != rev || entry.optString("next_review_day") > day.toString()) return false
         val level = entry.optInt("srs_level")
         val now = LocalDateTime.now().withNano(0).toString()
@@ -132,6 +189,11 @@ internal object CourseSync {
         }
         entry.put("next_review_day", day.plusDays(days.toLong()).toString())
         stamp(entry)
+        if (entry.has("phrase")) {
+            entry.put("review_rev", entry.optString("sync_rev"))
+            save(root, "expression_bank", bank)
+            if (tombstones.isNotEmpty()) root.put("learning_removed", JSONArray(tombstones))
+        }
         return true
     }
 
@@ -207,16 +269,46 @@ internal object CourseSync {
         }
     }
 
-    /** 与桌面 course_sync.merge_wrong_book 一致：按 id/exercise_id 合并高考错题本并保留图片引用。 */
-    fun mergeWrongBook(localList: JSONArray?, remoteList: JSONArray?, limit: Int = 240): Pair<JSONArray, Boolean> {
+    /** 订正图单独排序；标掌握不能刷新旧图版本，验证只随同一张图传播。 */
+    private fun mergeCorrection(merged: JSONObject, loc: JSONObject, rem: JSONObject): Boolean {
+        fun version(row: JSONObject): Pair<String, String> {
+            val ref = row.optJSONObject("corrected_img_ref") ?: return "" to ""
+            val image = ref.optString("sha256").ifBlank { ref.optString("id") }
+                .ifBlank { ref.optString("hash") }.trim().lowercase()
+            return if (image.isEmpty()) "" to "" else row.optString("corrected_at", wrongTs(row)) to image
+        }
+        val left = version(loc)
+        val right = version(rem)
+        val useRemote = right.first > left.first || (right.first == left.first && right.second > left.second)
+        val (ts, image) = if (useRemote) right else left
+        if (image.isEmpty()) return merged.remove("correction_verified") != null
+        val source = if (useRemote) rem else loc
+        val verified = (left.second == image && loc.optBoolean("correction_verified")) ||
+            (right.second == image && rem.optBoolean("correction_verified"))
+        val ref = source.getJSONObject("corrected_img_ref")
+        val flag = if (verified || source.has("correction_verified")) verified else null
+        val changed = merged.optJSONObject("corrected_img_ref")?.toString() != ref.toString() ||
+            merged.opt("corrected_at") != ts || merged.opt("correction_verified") != flag
+        if (changed) merged.put("corrected_img_ref", ref).put("corrected_at", ts).put("correction_verified", flag)
+        return changed
+    }
+
+    /** 与桌面 course_sync.merge_wrong_book 一致：先排除被撤销的旧轮次，再合并进度与图片。 */
+    fun mergeWrongBook(localList: JSONArray?, remoteList: JSONArray?, limit: Int = 240,
+                       resets: JSONObject? = null): Pair<JSONArray, Boolean> {
         if (remoteList == null) return (localList ?: JSONArray()) to false
         val byId = linkedMapOf<String, JSONObject>()
         val order = mutableListOf<String>()
+        var changed = false
         if (localList != null) {
             for (i in 0 until localList.length()) {
                 val raw = localList.optJSONObject(i) ?: continue
                 val eid = raw.optString("id").ifBlank { raw.optString("exercise_id") }.trim()
                 if (eid.isEmpty()) continue
+                if (resets?.optString(eid).orEmpty() > raw.optString("wrong_reset_rev")) {
+                    changed = true
+                    continue
+                }
                 val copy = JSONObject(raw.toString()).put("id", eid).put("exercise_id", eid)
                 byId[eid] = copy
                 order.add(eid)
@@ -225,19 +317,18 @@ internal object CourseSync {
         val refKeys = listOf("user_image_refs", "first_image_refs", "question_image_refs")
         val keepKeys = listOf(
             "stem", "expected_answer", "solution", "diagram_svg", "module_id",
-            "origin_img_ref", "corrected_img_ref", "submission_mode", "recognized_answer",
+            "origin_img_ref", "submission_mode", "recognized_answer",
             "annotation_overlay", "first_error_summary", "sub_tags", "image_hashes",
             "image_count", "transcription",
         )
         val backfillLocalKeys = listOf(
-            "origin_img_ref", "corrected_img_ref", "submission_mode", "recognized_answer",
+            "origin_img_ref", "submission_mode", "recognized_answer",
             "annotation_overlay", "first_error_summary", "sub_tags", "image_hashes",
         )
-        var changed = false
         for (i in 0 until remoteList.length()) {
             val raw = remoteList.optJSONObject(i) ?: continue
             val eid = raw.optString("id").ifBlank { raw.optString("exercise_id") }.trim()
-            if (eid.isEmpty()) continue
+            if (eid.isEmpty() || resets?.optString(eid).orEmpty() > raw.optString("wrong_reset_rev")) continue
             val rem = JSONObject(raw.toString()).put("id", eid).put("exercise_id", eid)
             val loc = byId[eid]
             if (loc == null) {
@@ -263,19 +354,19 @@ internal object CourseSync {
                 if (mergedHashes.length() > 0) merged.put("image_hashes", mergedHashes)
                 val mergedTags = mergeStringArray(merged.optJSONArray("sub_tags"), loc.optJSONArray("sub_tags"), limit = 16)
                 if (mergedTags.length() > 0) merged.put("sub_tags", mergedTags)
-                if (loc.optBoolean("correction_verified") && !merged.optBoolean("correction_verified")) {
-                    merged.put("correction_verified", true)
-                }
+                mergeCorrection(merged, loc, rem)
                 if (merged.toString() != loc.toString()) {
                     byId[eid] = merged
                     changed = true
                 }
             } else {
-                var rowChanged = false
+                var rowChanged = mergeCorrection(loc, loc, rem)
                 if (rWc > lWc) { loc.put("wrong_count", rWc); rowChanged = true }
                 if (rTs == lTs && rem.optBoolean("mastered") && !loc.optBoolean("mastered")) {
                     loc.put("mastered", true)
-                    loc.put("srs_level", maxOf(loc.optInt("srs_level", 0), rem.optInt("srs_level", 0)))
+                    if (loc.has("srs_level") || rem.has("srs_level")) {
+                        loc.put("srs_level", maxOf(loc.optInt("srs_level", 0), rem.optInt("srs_level", 0)))
+                    }
                     rowChanged = true
                 }
                 for (rk in refKeys) {

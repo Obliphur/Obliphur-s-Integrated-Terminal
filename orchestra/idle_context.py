@@ -132,6 +132,10 @@ def context_window(graph, ref, catalog=None):
     return DEFAULT_CONTEXT_WINDOW
 
 
+def compact_threshold(window, room):
+    return max(1, int(window) * room.get('compact_percent', 20) // 100)
+
+
 def compress(chat, room, graph, *, force=False, catalog=None):
     if ((not force and not room.get('auto_compact', True)) or room.get('portal') or room['id'] == 'main'
             or chat.get('context') == 'none' or chat.get('target') != room['id']):
@@ -143,7 +147,7 @@ def compress(chat, room, graph, *, force=False, catalog=None):
         return False
     ref = chat.get('context_profile') or room.get('profile')
     window = context_window(graph, ref, catalog)
-    threshold = window * room.get('compact_percent', 20) // 100
+    threshold = compact_threshold(window, room)
     fixed = metering.estimate(chat.get('memory', ''))
     prev = chat.get('summary', '')
     costs = [_tokens(row) for row in visible]

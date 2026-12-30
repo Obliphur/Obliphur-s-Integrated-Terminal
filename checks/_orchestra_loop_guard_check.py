@@ -149,6 +149,30 @@ def negative():
     assert 'loop_guard' not in node and len(node['recent_turns']) == 3
 
 
+def recall_coverage():
+    node = {}
+    def read(i, start, end):
+        return loop_guard.observe(node, 'read_result', {'id': f'R{i}'},
+                                  f'历史资料 R{i}，字符 {start}:{end}/100000', elapsed=10)
+    for i in range(4):
+        read(i, 0, 1000)
+        read(i, 1000, 2000)
+    actions = []
+    for j in range(25):
+        node['calls'] = 1 + j // 5
+        result = read(j % 4, 30 * j, 1980 - 25 * j)
+        if result['action'] != 'continue':
+            actions.append(result['action'])
+            if result['action'] == 'stop':
+                break
+    assert actions == ['guide', 'guide', 'stop'], actions
+    assert node['loop_history'][0]['reason'] == 'recall'
+    loop_guard.reset(node)
+    for i in range(80):
+        assert read(0, i * 500, i * 500 + 1000)['action'] == 'continue'
+    assert all(row['fresh'] for row in node['loop_guard']['window'])
+
+
 def bounded():
     node = {}
     for call in range(1, 25):
@@ -171,5 +195,6 @@ def bounded():
 if __name__ == '__main__':
     positive()
     negative()
+    recall_coverage()
     bounded()
     print('Orchestra P39 节点内工具循环与纠偏 OK')

@@ -38,12 +38,6 @@ def allocate_budgets(window, *, has_subtasks=False, has_code_steps=False, protoc
     )
 
 
-def _tokens_to_chars(tokens, scale=1.0):
-    factor = max(0.5, min(2.5, float(scale or 1.0)))
-    # 保守将 Token 换算为可用字符预算，兼顾中英混排密度与供应商实测 scale，防止长期高估/低估。
-    return max(200, int(tokens * 1.45 / factor))
-
-
 def _has_code_steps(steps, node=None):
     if isinstance(node, dict) and (node.get('work_index') or node.get('file_versions')):
         return True
@@ -77,9 +71,6 @@ def assemble(tree, node, room, *, window, docs='', shared_paths=(), shared_artif
     has_code = _has_code_steps(steps, node)
     budgets = allocate_budgets(window, has_subtasks=has_subtasks, has_code_steps=has_code,
                                protocol_tokens=protocol_tokens, compact_ratio=compact_ratio)
-    # 若 agy 在 Windows 走命令行长度受限，额外收紧工作资料预算上限。
-    if is_agy:
-        budgets['L3'] = min(budgets['L3'], 6000)
 
     # L0: 原始要求 + 附件摘录 + 待处理补充指示
     l0_parts = [node.get('message', '')]
@@ -108,16 +99,15 @@ def assemble(tree, node, room, *, window, docs='', shared_paths=(), shared_artif
     step_stats = dict(dedup_chars=0, trimmed_chars=0, repeated_ops=0, folded_steps=0, kept_steps=0, total_steps=len(steps), index_chars=0, chars=0)
     if steps:
         if auto_compact:
-            l3_chars = min(600000, _tokens_to_chars(budgets['L3'], scale))
-            if is_agy:
-                l3_chars = min(l3_chars, 20000)
+            l3_chars = None
             if max_chars is not None:
                 fixed_est = len(l0_text) + len(l1_text) + (160 if has_subtasks else 0) + 120
-                l3_chars = min(l3_chars, max(240, int(max_chars) - fixed_est))
+                l3_chars = max(240, int(max_chars) - fixed_est)
             step_text, step_stats = work_state.context_with_stats(
                 tree, node, room, window,
                 stage=stage_text, query_terms=(node.get('message', '')[:240],),
-                char_budget=l3_chars, scale=scale,
+                char_budget=l3_chars, scale=scale, token_budget=budgets['L3'],
+                fixed_tokens=l0_l1_tokens,
             )
         else:
             # 关闭自动压缩时不按任意字符数截断或去重；真实模型窗口、命令行限制由发送层处理。

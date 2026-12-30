@@ -89,6 +89,7 @@ def _flatten_content(content, image_dir_holder: list, image_paths: list) -> str:
 
 
 _HELP = {}
+_HELP_PROBES = {}
 _HELP_LOCK = threading.Lock()
 _CMD_CACHE: dict[str, tuple[float, str]] = {}
 _CMD_CACHE_LOCK = threading.Lock()
@@ -118,6 +119,8 @@ def clear_command_cache() -> None:
     """清空 Windows 回退定位缓存，用于新安装或卸载 CLI 后立即重新检测。"""
     with _CMD_CACHE_LOCK:
         _CMD_CACHE.clear()
+    with _HELP_LOCK:
+        _HELP.clear()
 
 
 def _windows_search_path() -> str:
@@ -355,19 +358,28 @@ def capabilities(profile: dict = None) -> dict:
     if not path:
         return {}
     with _HELP_LOCK:
-        if path in _HELP:
-            return dict(_HELP[path])
-        try:
-            argv = resolve_codex_argv(path) if _is_codex(profile) else [path]
-            p = _run_cli([*argv, "--help"], capture_output=True, text=True,
-                         encoding="utf-8", errors="replace", timeout=12,
-                         stdin=subprocess.DEVNULL,
-                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            text = (p.stdout or "") + "\n" + (p.stderr or "")
-        except (AIError, OSError, subprocess.TimeoutExpired):
-            text = ""
+        lock = _HELP_PROBES.setdefault(path, threading.Lock())
+    with lock:
+        cached = _HELP.get(path)
+        if cached is not None:
+            return dict(cached)
+        for _ in range(2):
+            try:
+                argv = resolve_codex_argv(path) if _is_codex(profile) else [path]
+                p = _run_cli([*argv, "--help"], capture_output=True, text=True,
+                             encoding="utf-8", errors="replace", timeout=6,
+                             stdin=subprocess.DEVNULL,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                text = (p.stdout or "") + "\n" + (p.stderr or "")
+                if not p.returncode and '--' in text:
+                    break
+            except (AIError, OSError, subprocess.TimeoutExpired):
+                continue
+        else:
+            return {'probe_failed': True}
         flags = {"effort": "--effort" in text or "model_reasoning_effort" in text or _is_codex(profile),
                  "model": "--model" in text,
+                 "stream_input": "--input-format" in text and "stream-json" in text,
                  "add_dir": "--add-dir" in text,
                  "disable_slash": "--disable-slash-commands" in text}
         _HELP[path] = flags
@@ -762,9 +774,13 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
         stdin_text = None
         timing = profile.get('_cli_timing')
         probe = time.monotonic()
-        caps = capabilities(profile)
+        caps = profile.get('_agy_caps') if is_antigravity else None
+        if caps is None:
+            caps = capabilities(profile)
         if timing is not None:
-            timing['probe'] = time.monotonic() - probe
+            timing['probe'] = timing.get('probe', 0) + (time.monotonic() - probe)
+        if caps.get('probe_failed') and is_antigravity:
+            raise AIError('network', 'Antigravity 参数检测暂时失败，请重试。')
         from .quality import effort
         requested_effort = effort(profile)
         if requested_effort == "minimal":
@@ -793,7 +809,12 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
             args += ["--json", "-"]
             stdin_text = prompt
         else:
-            args = [path, "-p", prompt, "--output-format", "json"]
+            if (is_antigravity and caps.get('stream_input') and
+                    len(subprocess.list2cmdline([path, '-p', prompt]).encode('utf-16-le')) > 56000):
+                args = [path, '--input-format', 'stream-json', '--output-format', 'stream-json', '-p', '']
+                stdin_text = json.dumps(dict(event='user', message=dict(role='user', content=prompt)), ensure_ascii=False) + '\n'
+            else:
+                args = [path, "-p", prompt, "--output-format", "json"]
             if caps.get("effort") and effort(profile) != "default":
                 args[1:1] = ["--effort", requested_effort]
             if caps.get("model") and model and model not in ("订阅模型", "subscription", "auto"):

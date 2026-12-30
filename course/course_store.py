@@ -40,14 +40,17 @@ from .literature_grader import LIT_RUBRIC_DIMS, build_literature_ephemeral_conte
 from .storage import atomic_write_json, read_json
 from .trial_access import filter_track_state, stage_is_open, trial_only, unit_is_open
 from .course_sync import (
+    expression_ids,
     forget,
     learning_doc,
     merge_competency_evidence_map,
     merge_competency_framework,
     merge_competency_reports_map,
     merge_competency_sessions_map,
+    merge_expressions,
     merge_learning,
     merge_lesson,
+    norm_expr_phrase,
     recheck_reports_stale,
     stamp,
 )
@@ -86,6 +89,80 @@ def _today_str(day: str | None = None) -> str:
 
 def _now_iso() -> str:
     return datetime.now().isoformat(timespec="seconds")
+
+
+def _stage0_first_independent(row: dict) -> bool:
+    if "first_independent" in row:
+        return bool(row["first_independent"])
+    # 旧界面先提交才允许打开参考；同一秒内的复盘也不扣首次独立率。
+    if not row.get("reference_opened"):
+        return True
+    submitted = _parse_stage0_time(row.get("submitted_at") or row.get("updated_at"))
+    opened = _parse_stage0_time(row.get("reference_opened_at"))
+    return submitted is not None and opened is not None and submitted <= opened
+
+
+def _stage0_version_key(row: dict) -> tuple:
+    # 与 Kotlin String.compareTo 一致，非 BMP 字符也按 UTF-16 码元排序。
+    updated = str(row.get("updated_at") or "")
+    answer = str(row.get("answer") or "").encode("utf-16-be", "surrogatepass")
+    return _parse_stage0_time(updated) or datetime.min.replace(tzinfo=timezone.utc), updated, answer
+
+
+def _stage0_history(current: dict, *sources: dict) -> list[dict]:
+    """旧版会将整行递归写入历史；逐层取出所有修订，仅保留最近 12 个不同版本。"""
+    pending = list(sources)
+    revisions = {}
+    while pending:
+        row = pending.pop()
+        if not isinstance(row, dict):
+            continue
+        if isinstance(row.get("history"), list):
+            pending.extend(row["history"])
+        updated, answer = str(row.get("updated_at") or ""), str(row.get("answer") or "")
+        if not answer or (updated, answer) == (current.get("updated_at", ""), current.get("answer")):
+            continue
+        item = revisions.setdefault((updated, answer), {
+            "answer": answer, "updated_at": updated, "reference_opened": False,
+        })
+        item["reference_opened"] |= bool(row.get("reference_opened"))
+    return sorted(revisions.values(), key=_stage0_version_key)[-12:]
+
+
+def _merge_stage0_trial(*rows: dict) -> dict:
+    # 同秒同答案但题面版本不同也须稳定选取；复盘状态和历史不参与决胜。
+    def order(row: dict) -> tuple:
+        fields = ("content_version", "task_id", "unit_id", "task_kind", "material_family", "prompt")
+        text = tuple(str(row.get(k) or "").encode("utf-16-be", "surrogatepass") for k in fields)
+        lists = tuple(tuple(str(x).encode("utf-16-be", "surrogatepass") for x in row.get(k) or [])
+                      for k in ("criteria", "skill_ids"))
+        return _stage0_version_key(row), text, lists
+
+    def earliest(key: str) -> str:
+        return min((str(r[key]) for r in rows if r.get(key)), default="",
+                   key=lambda s: (_parse_stage0_time(s) or datetime.max.replace(tzinfo=timezone.utc), s))
+
+    winner = rows[0] if len(rows) == 1 else max(rows, key=order)
+    merged = copy.deepcopy({k: v for k, v in winner.items() if k != "history"})
+    merged["history"] = _stage0_history(winner, *rows)
+    submitted = earliest("submitted_at")
+    if submitted:
+        merged["submitted_at"] = submitted
+    # 首次事实跟随最早提交；同一时刻有明确的非独立记录时保守计分。
+    merged["first_independent"] = all(_stage0_first_independent(r) for r in rows
+                                      if not submitted or r.get("submitted_at") == submitted)
+    merged["reference_opened"] = any(r.get("reference_opened") for r in rows)
+    merged["reference_opened_at"] = earliest("reference_opened_at")
+    if merged["reference_opened"]:
+        merged["feedback_state"] = "reference_opened"
+    return merged
+
+
+def _passed_exam_stages(track: dict) -> set[int]:
+    # 仅旧档缺少阶段列表时，总通过标志才特指第 0 阶段。
+    if "exams_passed" not in track and track.get("exam_passed"):
+        return {0}
+    return {int(x) for x in (track.get("exams_passed") or []) if str(x).isdigit()}
 
 
 def _default_track_state() -> dict:
@@ -374,10 +451,6 @@ def _norm_book_title(title: str) -> str:
     return re.sub(r"[\s《》<>\"'·•\-_:：,，.。!！?？]", "", str(title or "")).lower()
 
 
-def _norm_expr_phrase(phrase: str) -> str:
-    return re.sub(r"\s+", " ", str(phrase or "").strip().lower())
-
-
 def _next_unit(unit_id: str) -> str | None:
     if "." not in str(unit_id):
         return None
@@ -420,10 +493,7 @@ class CourseStore:
             dt["unit_best_scores"] = copy.deepcopy(t["unit_best_scores"])
         dt["last_practiced_at"] = str(t.get("last_practiced_at") or "")
         dt["exam_passed"] = bool(t.get("exam_passed", False))
-        passed_list = [int(x) for x in (t.get("exams_passed") or []) if str(x).isdigit()]
-        if dt["exam_passed"] and 0 not in passed_list:
-            passed_list.append(0)
-        dt["exams_passed"] = sorted(set(passed_list))
+        dt["exams_passed"] = sorted(_passed_exam_stages(t))
         if isinstance(t.get("skill_mastery"), dict):
             dt["skill_mastery"] = copy.deepcopy(t["skill_mastery"])
         return dt
@@ -448,7 +518,10 @@ class CourseStore:
             state["triggers"] = copy.deepcopy(raw["triggers"][:120])
         state["competency"] = normalize_competency_state(raw.get("competency"))
         if isinstance(raw.get("stage0_trials"), dict):
-            state["stage0_trials"] = copy.deepcopy(raw["stage0_trials"])
+            state["stage0_trials"] = {
+                cid: {tid: _merge_stage0_trial(row) for tid, row in tasks.items() if isinstance(row, dict)}
+                for cid, tasks in raw["stage0_trials"].items() if isinstance(tasks, dict)
+            }
         if isinstance(raw.get("unit_practice_logs"), dict):
             state["unit_practice_logs"] = copy.deepcopy(raw["unit_practice_logs"])
         ac = _norm_course(raw.get("active_course"))
@@ -512,7 +585,10 @@ class CourseStore:
                         for tname in ("drill", "writing"):
                             ec["tracks"][tname] = CourseStore._normalize_track(tracks.get(tname))
                     if isinstance(cdata.get("expression_bank"), list):
-                        ec["expression_bank"] = copy.deepcopy(cdata["expression_bank"][:MAX_EXPRESSIONS])
+                        removed = set(state.get("learning_removed", []))
+                        ec["expression_bank"] = merge_expressions(cdata["expression_bank"], removed, MAX_EXPRESSIONS)
+                        if removed:
+                            state["learning_removed"] = sorted(removed)
                     di = cdata.get("done_items")
                     if isinstance(di, dict):
                         for tname in ("drill", "writing"):
@@ -691,31 +767,25 @@ class CourseStore:
         clean_phrase = str(phrase or "").strip()[:160]
         if not clean_phrase:
             raise ValueError("表达内容不能为空")
-        norm = _norm_expr_phrase(clean_phrase)
+        norm = norm_expr_phrase(clean_phrase)
+        fields = {"note": (note, 240), "before": (before, 200), "after": (after, 200), "unit": (unit, 20)}
         now_iso = _now_iso()
         with self._lock:
             ec = self._eng()
             for item in ec["expression_bank"]:
-                if _norm_expr_phrase(item.get("phrase", "")) == norm:
-                    if note:
-                        item["note"] = str(note).strip()[:240]
-                    if before:
-                        item["before"] = str(before).strip()[:200]
-                    if after:
-                        item["after"] = str(after).strip()[:200]
-                    if unit:
-                        item["unit"] = str(unit).strip()[:20]
+                if norm_expr_phrase(item.get("phrase", "")) == norm:
                     stamp(item)
+                    for key, (value, size) in fields.items():
+                        if value:
+                            item[key] = str(value).strip()[:size]
+                            item[key + "_rev"] = item["sync_rev"]
                     item["updated_at"] = now_iso
                     self._save()
                     return copy.deepcopy(item)
             entry = {
                 "id": f"ex_{uuid.uuid4().hex[:8]}",
                 "phrase": clean_phrase,
-                "note": str(note or "").strip()[:240],
-                "before": str(before or "").strip()[:200],
-                "after": str(after or "").strip()[:200],
-                "unit": str(unit or "").strip()[:20],
+                **{key: str(value or "").strip()[:size] for key, (value, size) in fields.items()},
                 "srs_level": 0,
                 "review_count": 0,
                 "next_review_day": _today_str(),
@@ -723,6 +793,10 @@ class CourseStore:
                 "updated_at": now_iso,
             }
             stamp(entry)
+            entry["review_rev"] = entry["sync_rev"]
+            for key in fields:
+                if entry[key]:
+                    entry[key + "_rev"] = entry["sync_rev"]
             ec["expression_bank"].insert(0, entry)
             ec["expression_bank"] = ec["expression_bank"][:MAX_EXPRESSIONS]
             self._save()
@@ -753,7 +827,7 @@ class CourseStore:
         with self._lock:
             ec = self._eng()
             for item in ec.get("expression_bank") or []:
-                if item.get("id") in id_set:
+                if expression_ids(item) & id_set:
                     rc = int(item.get("review_count") or 0)
                     lvl = int(item.get("srs_level") or 0)
                     if hit:
@@ -767,6 +841,7 @@ class CourseStore:
                     item["review_count"] = rc + 1
                     item["next_review_day"] = (today_dt + timedelta(days=days)).strftime("%Y-%m-%d")
                     stamp(item)
+                    item["review_rev"] = item["sync_rev"]
                     item["updated_at"] = _now_iso()
                     updated += 1
             if updated:
@@ -909,13 +984,14 @@ class CourseStore:
         eid = str(expr_id or "")
         with self._lock:
             ec = self._eng()
-            before = len(ec["expression_bank"])
-            ec["expression_bank"] = [x for x in ec["expression_bank"] if x.get("id") != eid]
-            changed = len(ec["expression_bank"]) != before
-            if changed:
-                forget(self._state, eid)
-                self._save()
-            return changed
+            for item in ec["expression_bank"]:
+                ids = expression_ids(item)
+                if eid in ids:
+                    ec["expression_bank"].remove(item)
+                    self._state["learning_removed"] = sorted(set(self._state.get("learning_removed", [])) | ids)
+                    self._save()
+                    return True
+            return False
 
     # ---- 文学书架与书目推荐持久化 ----
 
@@ -1263,7 +1339,7 @@ class CourseStore:
         ]
         first_indep_ok = [
             r for r in indep_submitted
-            if not bool(r.get("reference_opened", False))
+            if _stage0_first_independent(r)
         ]
         first_indep_rate = round(len(first_indep_ok) / len(indep_submitted), 3) if indep_submitted else None
 
@@ -1373,7 +1449,8 @@ class CourseStore:
                 return None
             row["reference_opened"] = True
             row["feedback_state"] = "reference_opened"
-            row["reference_opened_at"] = _stage0_now_iso()
+            if not row.get("reference_opened_at"):
+                row["reference_opened_at"] = _stage0_now_iso()
             self._save()
             return copy.deepcopy(row)
 
@@ -1414,13 +1491,6 @@ class CourseStore:
                 current = _parse_stage0_time(now)
                 if current is None or current < latest_dt + timedelta(hours=24):
                     raise ValueError("retest_not_due")
-            history = list(previous.get("history") or []) if previous else []
-            if previous and previous.get("answer") != response:
-                history.append({
-                    "answer": previous.get("answer", ""), "updated_at": previous.get("updated_at", ""),
-                    "reference_opened": bool(previous.get("reference_opened", False)),
-                })
-                history = history[-12:]
             from .stage0_content import CONTENT_VERSION as _STAGE0_CONTENT_VERSION
             row = {
                 "task_id": tid, "unit_id": uid, "task_kind": kind, "material_family": str(material_family or "")[:120],
@@ -1428,10 +1498,14 @@ class CourseStore:
                 "skill_ids": [str(x)[:120] for x in (skill_ids or [])[:12]], "answer": response, "updated_at": now,
                 "submitted_at": previous.get("submitted_at", now) if previous else now,
                 "content_version": _STAGE0_CONTENT_VERSION, "reference_opened": bool(reference_opened or (previous or {}).get("reference_opened")),
-                "reference_opened_at": (previous or {}).get("reference_opened_at", "") if not reference_opened else now,
+                "first_independent": _stage0_first_independent(previous) if previous else not reference_opened,
+                "reference_opened_at": (previous or {}).get("reference_opened_at") or (now if reference_opened else ""),
                 "feedback_state": "reference_opened" if (reference_opened or (previous or {}).get("reference_opened")) else "submitted",
-                "history": history,
+                "history": [],
             }
+            if previous:
+                sources = [previous] if previous.get("answer") != response else previous.get("history", [])
+                row["history"] = _stage0_history(row, *sources)
             rows[tid] = row
             self._save()
             return copy.deepcopy(row)
@@ -2577,6 +2651,7 @@ class CourseStore:
                     "module_targets": copy.deepcopy(gobj.get("module_targets") or {}),
                     "settings_mt": copy.deepcopy(gobj.get("settings_mt") or {}),
                     "wrong_book": copy.deepcopy((gobj.get("wrong_book") or [])[-120:]),
+                    "wrong_resets": dict(gobj.get("wrong_resets") or {}),
                     "lesson_progress": copy.deepcopy(gobj.get("lesson_progress") or {}),
                     "lesson_catalog": catalog,
                 }
@@ -2664,57 +2739,7 @@ class CourseStore:
                                 if not isinstance(row, dict):
                                     continue
                                 old = course_rows.get(task_id)
-                                if not isinstance(old, dict):
-                                    course_rows[str(task_id)] = copy.deepcopy(row)
-                                    changed = True
-                                    continue
-                                merged_history = []
-                                seen_revisions = set()
-                                revisions = [*(old.get("history") or []), *(row.get("history") or [])]
-                                revisions.extend((old, row))
-                                for revision in revisions:
-                                    if not isinstance(revision, dict) or not revision.get("answer"):
-                                        continue
-                                    marker = (str(revision.get("updated_at") or ""), str(revision.get("answer") or ""))
-                                    if marker in seen_revisions:
-                                        continue
-                                    seen_revisions.add(marker)
-                                    merged_history.append(copy.deepcopy(revision))
-                                row_dt = _parse_stage0_time(row.get("updated_at"))
-                                old_dt = _parse_stage0_time(old.get("updated_at"))
-                                if row_dt is not None and old_dt is not None:
-                                    winner = row if row_dt > old_dt else old
-                                elif row_dt is not None:
-                                    winner = row
-                                elif old_dt is not None:
-                                    winner = old
-                                else:
-                                    winner = row if str(row.get("updated_at") or "") > str(old.get("updated_at") or "") else old
-                                merged = copy.deepcopy(winner)
-                                # reference_opened 单调 OR 合并，保留最早的 reference_opened_at
-                                ref_opened = bool(old.get("reference_opened") or row.get("reference_opened"))
-                                ref_times = [
-                                    str(t) for t in (old.get("reference_opened_at"), row.get("reference_opened_at")) if t
-                                ]
-                                merged["reference_opened"] = ref_opened
-                                if ref_times:
-                                    merged["reference_opened_at"] = min(
-                                        ref_times,
-                                        key=lambda s: (_parse_stage0_time(s) or datetime.max.replace(tzinfo=timezone.utc)),
-                                    )
-                                if ref_opened:
-                                    merged["feedback_state"] = "reference_opened"
-                                # submitted_at 取较早者，确保修订/同步不重置 24h 冷却
-                                sub_times = [str(t) for t in (old.get("submitted_at"), row.get("submitted_at")) if t]
-                                if sub_times:
-                                    merged["submitted_at"] = min(
-                                        sub_times,
-                                        key=lambda s: (_parse_stage0_time(s) or datetime.max.replace(tzinfo=timezone.utc)),
-                                    )
-                                merged["history"] = sorted(
-                                    [revision for revision in merged_history if revision.get("answer") != merged.get("answer")],
-                                    key=lambda item: (_parse_stage0_time(item.get("updated_at")) or datetime.min.replace(tzinfo=timezone.utc)),
-                                )[-12:]
+                                merged = _merge_stage0_trial(old, row) if isinstance(old, dict) else _merge_stage0_trial(row)
                                 if merged != old:
                                     course_rows[str(task_id)] = merged
                                     changed = True
@@ -2795,8 +2820,8 @@ class CourseStore:
                                 cur_u.append(su)
                                 changed = True
                         lt["unlocked_units"] = cur_u
-                        cur_ep = set(int(x) for x in (lt.get("exams_passed") or []) if str(x).isdigit())
-                        rem_ep = set(int(x) for x in (rt.get("exams_passed") or []) if str(x).isdigit())
+                        cur_ep = _passed_exam_stages(lt)
+                        rem_ep = _passed_exam_stages(rt)
                         if rem_ep - cur_ep:
                             lt["exams_passed"] = sorted(cur_ep | rem_ep)
                             changed = True
@@ -2880,7 +2905,7 @@ class CourseStore:
                         if merged and merged != local:
                             gobj["classical"] = merged
                             changed = True
-                    from .course_sync import merge_wrong_book
+                    from .course_sync import merge_wrong_book, merge_wrong_resets
                     loc_mts = gobj.setdefault("settings_mt", {})
                     if not isinstance(loc_mts, dict):
                         loc_mts = {}
@@ -2945,8 +2970,15 @@ class CourseStore:
                                 if mt.get(sk) != norm_mv and _accept_setting(f"mt:{sk}", sk in mt):
                                     mt[sk] = norm_mv
                                     changed = True
-                    if isinstance(val.get("wrong_book"), list):
-                        merged_wb, wb_changed = merge_wrong_book(gobj.get("wrong_book"), val["wrong_book"])
+                    if isinstance(val.get("wrong_book"), list) or isinstance(val.get("wrong_resets"), dict):
+                        resets = merge_wrong_resets(gobj.get("wrong_resets"), val.get("wrong_resets"))
+                        if resets != gobj.get("wrong_resets", {}):
+                            gobj["wrong_resets"] = resets
+                            changed = True
+                        incoming = val.get("wrong_book")
+                        merged_wb, wb_changed = merge_wrong_book(
+                            gobj.get("wrong_book"), incoming if isinstance(incoming, list) else [], resets=resets,
+                        )
                         if wb_changed:
                             gobj["wrong_book"] = merged_wb
                             changed = True

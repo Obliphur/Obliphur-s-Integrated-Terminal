@@ -330,7 +330,14 @@ def turn(chat, message, folder, ctx=None):
         if provider == "agy":
             cfg['_cli_timing'] = ctx['_cli_timing'] = {}
             cfg['command'] = ctx['authorized_cli']
-            if sys.platform == 'win32':
+            if sys.platform == 'win32' and len(subprocess.list2cmdline([prompt]).encode('utf-16-le')) > 56000:
+                from ai_assist import ai_cli
+                start = time.monotonic()
+                cfg['_agy_caps'] = ai_cli.capabilities(cfg)
+                cfg['_cli_timing']['probe'] = time.monotonic() - start
+                if cfg['_agy_caps'].get('probe_failed'):
+                    raise ai.AIError('network', 'Antigravity 参数检测暂时失败，请重试。')
+            if sys.platform == 'win32' and not cfg.get('_agy_caps', {}).get('stream_input'):
                 prompt = _agy_prompt(cfg['command'], prompt, ctx.get('step_text'), background)
                 ctx['_prompt_stats']['trimmed_chars'] += max(0, len(ctx['meter_prompt']) - len(prompt))
                 ctx['meter_prompt'] = prompt

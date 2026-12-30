@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import tempfile
+from unittest.mock import patch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
@@ -33,6 +34,108 @@ def _set_submitted_at(store: CourseStore, course: str, task_id: str, iso: str) -
     store._save()
 
 
+def _check_trial_revisions(tmp: str) -> None:
+    cid, uid = "english", "0.1"
+    tid = STAGE0_CONTENT[cid]["units"][uid]["independent_tasks"][0]["id"]
+
+    def save(store, answer, second, **kwargs):
+        with patch("course.course_store._stage0_now_iso", return_value=f"2026-12-30T01:02:{second:02d}Z"):
+            return store.record_stage0_trial(cid, tid, answer, unit_id=uid, **kwargs)
+
+    def snapshot(store):
+        return {"stage0_trials": store.sync_doc()["stage0_trials"]}
+
+    def exchange(left, right):
+        a, b = snapshot(left), snapshot(right)
+        left.apply_sync_doc(b)
+        right.apply_sync_doc(a)
+        assert snapshot(left) == snapshot(right)
+        assert not left.apply_sync_doc(b) and not right.apply_sync_doc(a)
+        row = left.stage0_trial_task_state(cid, tid)
+        assert all(set(h) == {"answer", "updated_at", "reference_opened"} for h in row["history"])
+        return row
+
+    def rate(store):
+        return store.stage0_trial_metrics(cid)["first_independent_rate"]
+
+    # 两端同秒并发，包含 Python 码点顺序与 Kotlin 码元顺序相反的答案。
+    a, b = (CourseStore(os.path.join(tmp, name)) for name in ("a", "b"))
+    save(a, "😀", 1)
+    save(b, "\ue000", 1)
+    assert rate(a) == 1.0
+    with patch("course.course_store._stage0_now_iso", return_value="2026-12-30T01:02:01Z"):
+        assert a.mark_stage0_reference(cid, tid)
+    assert rate(a) == 1.0
+    tied = exchange(a, b)
+    assert tied["answer"] == "\ue000" and [h["answer"] for h in tied["history"]] == ["😀"]
+    assert tied["reference_opened"] and rate(b) == 1.0
+    save(b, "修订", 2, reference_opened=True)
+    exchange(a, b)
+    assert rate(CourseStore(a.data_dir)) == 1.0
+    save(a, "同稿", 3, prompt="题面 A")
+    save(b, "同稿", 3, prompt="题面 B")
+    same = exchange(a, b)
+    assert same["prompt"] == "题面 B" and all(h["answer"] != "同稿" for h in same["history"])
+
+    # 首稿已参考则不能靠修订或另一端较晚的独立提交变成独立稿。
+    assisted = CourseStore(os.path.join(tmp, "assisted"))
+    save(assisted, "参考稿", 0, reference_opened=True)
+    save(assisted, "改稿", 4)
+    assert rate(assisted) == 0.0
+    exchange(a, assisted)
+    assert rate(CourseStore(a.data_dir)) == 0.0
+
+    # 复现两端每轮各写一次，再互换提交前未同步的快照；检查 12 条上限与截断方向。
+    a, b = (CourseStore(os.path.join(tmp, name)) for name in ("left", "right"))
+    for i in range(0, 16, 2):
+        save(a, str(i), i)
+        save(b, str(i + 1), i + 1)
+        row = exchange(a, b)
+        assert row["answer"] == str(i + 1)
+        assert [h["answer"] for h in row["history"]] == [str(n) for n in range(max(0, i - 11), i + 1)]
+        assert CourseStore(a.data_dir).stage0_trial_task_state(cid, tid) == row
+
+    # 旧档深层独有修订、重复修订以及同答案不同时间的回改均须保留正确版本。
+    old = dict(tied)
+    del old["first_independent"]
+    deep = dict(answer=old["answer"], updated_at="2026-12-29T20:00:00Z", reference_opened=False)
+    old["history"] = [dict(answer="中间稿", updated_at="2026-12-29T21:00:00Z", history=[deep]),
+                      dict(deep, reference_opened=True)]
+    old["history"][0]["history"].append(dict(answer="深层稿", updated_at="2026-12-29T19:00:00Z"))
+    legacy = CourseStore(os.path.join(tmp, "legacy"))
+    legacy._state["stage0_trials"] = {cid: {tid: old}}
+    legacy._save()
+    legacy = CourseStore(legacy.data_dir)
+    fresh = CourseStore(os.path.join(tmp, "fresh"))
+    incoming = {"stage0_trials": {cid: {tid: old}}}
+    assert fresh.apply_sync_doc(incoming) and not fresh.apply_sync_doc(incoming)
+    flat = exchange(legacy, fresh)
+    assert [h["answer"] for h in flat["history"]] == ["深层稿", old["answer"], "中间稿"]
+    assert flat["history"][1]["reference_opened"] and rate(legacy) == 1.0
+
+
+def _check_exam_reload(tmp: str) -> None:
+    def stages(store):
+        return store.sync_doc()["prog:literature"]["tracks"]["reading"]["exams_passed"]
+
+    store = CourseStore(tmp)
+    store.record_session(track="reading", unit="1.exam", score=90, grade="pass", mode="exam", course="literature")
+    assert stages(store) == stages(CourseStore(tmp)) == [1]
+    peer = CourseStore(os.path.join(tmp, "peer"))
+    peer.apply_sync_doc({"prog:literature": store.sync_doc()["prog:literature"]})
+    assert stages(CourseStore(peer.data_dir)) == [1]
+    # 仅没有列表的旧布尔记录代表第 0 阶段，显式空列表也必须尊重。
+    track = store._state["courses"]["literature"]["tracks"]["reading"]
+    track["exams_passed"] = []
+    store._save()
+    assert stages(CourseStore(tmp)) == []
+    del track["exams_passed"]
+    store._save()
+    assert stages(CourseStore(tmp)) == [0]
+    peer.apply_sync_doc({"prog:literature": {"tracks": {"reading": {"exam_passed": True}}}})
+    assert stages(CourseStore(peer.data_dir)) == [0, 1]
+
+
 def main() -> None:
     old_flag = getattr(config, "COURSE_STAGE0_TRIAL_ONLY", True)
     config.COURSE_STAGE0_TRIAL_ONLY = True
@@ -49,6 +152,7 @@ def main() -> None:
         assert not unit_is_open("music", "1.invalid")
 
         with tempfile.TemporaryDirectory() as tmp:
+            _check_trial_revisions(os.path.join(tmp, "revisions"))
             store = CourseStore(tmp)
             handler = _TrialHandler(store)
             first = handler._handle_builtin_action("stage0_get_lesson", {
@@ -275,6 +379,7 @@ def main() -> None:
         # 1.6 非试用模式下：未作答就提交的英语题不得标记为 done_ids
         config.COURSE_STAGE0_TRIAL_ONLY = False
         with tempfile.TemporaryDirectory() as tmp3:
+            _check_exam_reload(os.path.join(tmp3, "exam"))
             s3 = CourseStore(tmp3)
             p3 = object.__new__(CoursePage)
             p3.store = s3

@@ -531,10 +531,22 @@ def _finished_reads(tree, node, room):
     return files
 
 
-def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budget=None,scale=1.0):
+def _latest_batch(node):
+    receipts = node.get('tool_receipts') or ()
+    latest = receipts[-1].get('turn') if receipts else None
+    batch = sum(r.get('turn') == latest for r in receipts) if latest is not None else 0
+    return max(1, batch)
+
+
+def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budget=None,scale=1.0,
+                       token_budget=None, fixed_tokens=0):
     """按窗口预算组装工具步骤，保留重复执行次数并返回去重/裁剪统计。"""
     steps=node.get('steps',())
-    budget=max(800, int(char_budget)) if char_budget is not None else max(3000,min(600000,int(window)*3//4))
+    from . import idle_context, metering
+    tokens = int(token_budget or max(800, int(window) * 3 // 4))
+    scale = max(0.5, min(2.5, float(scale or 1.0)))
+    # 字符仅用于传输上限；普通请求按实际中英文密度扣减 Token。
+    budget = max(240, int(char_budget)) if char_budget is not None else int(tokens * 4 / scale)
     refs = {}
     index=index_text(tree,node,room,min(5200,budget//3),stage=stage,query_terms=query_terms,write_refs=refs)
     left=budget-len(index)
@@ -544,10 +556,8 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
     trimmed_chars=0
     repeated_ops=0
     folded_steps=0
-    from . import metering
     seen=set()
     entries=[]
-    read_tokens=0
     condensed_reads=0
     origins={row['id']: row['name'] for row in node.get('work_index', ())}
     finished = _finished_reads(tree, node, room)
@@ -582,14 +592,8 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
                 meta = matches.pop()
                 k += (meta['version'],)
         entries.append((raw, k, parts, meta))
-        if k not in counts and (parts[0] in _SOURCE_READS or parts[0] == 'batch_readonly'):
-            read_tokens += metering.calibrated_estimate(raw, scale)
         counts[k]=counts.get(k,0)+1
-    # 窗口不是填充目标。读搜材料膨胀后才节选旧回执，不限制新批次、交付和写入验证的用量。
-    pressure = read_tokens > 32000 or sum(len(row[0]) for row in entries) > left
-    receipts = node.get('tool_receipts') or ()
-    latest = receipts[-1].get('turn') if receipts else None
-    batch = sum(r.get('turn') == latest for r in receipts) if latest is not None else 0
+    batch = _latest_batch(node)
     recent = max(6, batch)
     # 给每条唯一且最近出现的步骤分层排序：
     # tier=2：最近 6 条未折叠唯一步骤（绝不被旧折叠行或关键词得分挤掉）
@@ -623,8 +627,6 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
                 note = (parts[2].split('\n', 1)[0] + f"【复核阶段已完成，{row['path']} 历史版本 {row['version']}；"
                         f"可按原编号回查】{row['summary']}")
                 brief = json.dumps([parts[0], parts[1], note], ensure_ascii=False)
-        if brief == raw and pressure and tier == 1 and (parts[0] in _SOURCE_READS or parts[0] == 'batch_readonly'):
-            brief = _condense_read(raw, parts, origins)
         if len(brief) < len(raw):
             trimmed_chars += len(raw) - len(brief)
             condensed_reads += 1
@@ -635,16 +637,56 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
         # tier=2 内优先保持最新一批完整顺位；tier=1/0 内按重要性+相关性排序再看新旧。
         sub_score = 0 if tier == 2 else (important + rel)
         unique_items.append((idx_rev, tier, sub_score, raw, counts.get(k, 1), parts, meta))
+    # 先扣除重复与已完结资料，再从低相关、较早的读搜回执开始节选。
+    threshold = idle_context.compact_threshold(window, room)
+    index_cost = metering.calibrated_estimate(index, scale)
+    tokens -= index_cost
+    used = sum(metering.calibrated_estimate(row[3] + '\n', scale) for row in unique_items)
+    chars = sum(len(row[3]) + 1 for row in unique_items)
+    fixed = fixed_tokens + index_cost
+    unique_items.sort(key=lambda x: (-x[1], -x[2], x[0]))
+    if reads and (used + fixed >= threshold or used > tokens or chars > left):
+        # 预估同版行去重的收益；正式输出时只信任最终保留下来的完整回执。
+        coverage = {}
+        for _, _, _, raw, _, parts, meta in unique_items:
+            if not meta:
+                continue
+            args = parts[1]
+            key = (args.get('folder') or 'D1', args['path'].replace(chr(92), '/'),
+                   args.get('encoding') or 'utf-8', meta['version'])
+            previous = coverage.setdefault(key, [])
+            if previous and not args.get('fresh'):
+                brief = _read_delta(parts, meta, previous)
+                if brief is not None and len(brief) < len(raw):
+                    used -= metering.calibrated_estimate(raw, scale) - metering.calibrated_estimate(brief, scale)
+                    chars -= len(raw) - len(brief)
+            previous.extend(meta['actual_ranges'])
+    target = threshold * 7 // 10 - fixed if used + fixed >= threshold else tokens
+    target = min(tokens, max(0, target))
+    for i in reversed(range(len(unique_items))):
+        if used <= target and chars <= left:
+            break
+        idx_rev, tier, score, raw, cnt, parts, meta = unique_items[i]
+        if tier == 0 or idx_rev < batch or not (parts[0] in _SOURCE_READS or parts[0] == 'batch_readonly'):
+            continue
+        brief = _condense_read(raw, parts, origins)
+        if len(brief) >= len(raw):
+            continue
+        used -= metering.calibrated_estimate(raw, scale) - metering.calibrated_estimate(brief, scale)
+        chars -= len(raw) - len(brief)
+        trimmed_chars += len(raw) - len(brief)
+        condensed_reads += 1
+        unique_items[i] = (idx_rev, tier, score, brief, cnt, parts, None)
     chosen=[]
     tier2_total = sum(1 for item in unique_items if item[1] == 2)
     tier2_done = 0
     covered = {}
-    for idx_rev, tier, _, raw, cnt, parts, meta in sorted(unique_items, key=lambda x: (-x[1], -x[2], x[0])):
+    for idx_rev, tier, _, raw, cnt, parts, meta in unique_items:
         note=''
         if cnt>1:
             repeated_ops+=cnt-1
             note=f'\n（近期重复执行 {cnt} 次，结果未变化）'
-        if left<128:
+        if left <= 1 or tokens <= 0:
             trimmed_chars+=len(raw)+1
             continue
         saved = 0
@@ -659,6 +701,8 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
                     saved = len(raw) - len(brief)
                     raw = brief
         avail = left - 1 - len(note)
+        if metering.calibrated_estimate(raw + note + '\n', scale) > tokens:
+            avail = min(avail, int(tokens / scale) - 1 - len(note))
         if tier == 2:
             tier2_done += 1
             # 尽量让最近一批（如并行 read_file/read_result）完整保留，避免被过紧单条上限反复截断。
@@ -669,8 +713,8 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
             else:
                 max_len = min(avail, max(2400, left * 4 // 5))
         else:
-            max_len = min(avail, max(320, left * 2 // 3) if chosen else max(1500, left * 4 // 5))
-        if max_len<128:
+            max_len = avail
+        if max_len < min(128, len(raw)):
             trimmed_chars+=len(raw)+1
             continue
         if saved:
@@ -685,6 +729,7 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
             # 跳过、旧摘要和被预算截断的步骤不得遮掉其他回执中仍可用的行。
             previous.extend(meta['actual_ranges'])
         entry=raw+note
+        tokens -= metering.calibrated_estimate(entry + '\n', scale)
         chosen.append((idx_rev, entry));left-=len(entry)+1
     # 按原始时间顺序输出
     kept=[entry for _, entry in sorted(chosen, key=lambda x: -x[0])]
@@ -808,11 +853,12 @@ def receipt(node, tool, output, after_sha=None, *, ok=None, write_epoch=None):
     evidence.append([name,fields,text[:1200] if name in ('review_artifact','create_artifact') else text[:120] if name in ('run_test','run_program','write_file') else '',status_ok])
 
 
-def fold(node,window,compact):
+def fold(node,window,compact,*,room=None):
     """折叠只影响快照内的展示记录，仅统计未折叠的原始步骤 Token，避免旧折叠行引发高频抖动。"""
-    from . import metering
+    from . import idle_context, metering
     steps=node['steps']
-    hot_tokens=max(4000,min(240000,int(window)*3//4))
+    # 快照折叠是存储兜底，不应比工作资料阈值更早永久丢掉原文。
+    hot_tokens=max(4000, int(window)*3//4, idle_context.compact_threshold(window, room or {}))
     raw_tokens=sum(metering.estimate(s) for s in steps
                    if not s.startswith('（已按规则自动折叠 ') and not s.startswith('[已折叠] '))
     if raw_tokens<=hot_tokens:
@@ -825,7 +871,7 @@ def fold(node,window,compact):
         if tail and tok+cost>hot_tokens//2:
             break
         tail+=1;tok+=cost
-    keep=max(1,tail)
+    keep=max(_latest_batch(node),tail)
     # 若待折叠区没有任何未折叠步骤，不产生无意义的重复折叠事件。
     if not any(not s.startswith('（已按规则自动折叠 ') and not s.startswith('[已折叠] ') for s in steps[:-keep]):
         return steps,False

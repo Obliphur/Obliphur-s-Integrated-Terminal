@@ -26,6 +26,21 @@ def client():
     assert '命令行过长' in classify_error(ValueError('命令行过长'),'agy')[1]
     result=dict(conversation_id='session',status='SUCCESS',response='Hi')
     event=dict(event='result',result=result)
+    profile = dict(command='agy', provider='antigravity', model='mock', effort='high')
+    help_result = subprocess.CompletedProcess([], 0, '', '--model --effort --input-format stream-json')
+    with patch.object(ai_cli, '_HELP', {}), patch.object(ai_cli, 'command_path', return_value='agy.exe'), \
+            patch.object(ai_cli, '_run_cli') as run, patch('ai_assist.request_policy.record'):
+        run.side_effect = [subprocess.TimeoutExpired('agy', 6), subprocess.CompletedProcess([], 1, '', ''),
+                           help_result, subprocess.CompletedProcess([], 0, json.dumps(event), '')]
+        assert ai_cli.capabilities(profile)['probe_failed']
+        assert ai_cli.capabilities(profile)['stream_input']
+        text = '首\n' + '正文"\📝' * 8000 + '\n尾'
+        assert ai_cli.chat_messages(profile, '协议', [dict(role='user', content=text)]) == 'Hi'
+        args = run.call_args.args[0]
+        assert '--model' in args and '--effort' in args and '--input-format' in args and text not in args
+        data = run.call_args.kwargs['input']
+        assert len(data.splitlines()) == 1 and json.loads(data)['message']['content'].endswith(text)
+        assert run.call_count == 4
     samples=[json.dumps(result),json.dumps([event]),'"Hi"',json.dumps([result]),
              '{"event":"init"}\n'+json.dumps(event),'\ufeff'+json.dumps(result)]
     for raw in samples:
