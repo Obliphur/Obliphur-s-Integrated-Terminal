@@ -886,6 +886,11 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
     return {view,front:fx+fy>0};
   }
 
+  // 只标记参与运动的零件，不改深度盒、碰撞边界、热点或标签。
+  function movingParts(g,first,part){
+    const parts=g.motionParts??={};
+    (parts[part]??=[]).push(...Array.from(g.children||[]).slice(first));
+  }
   function drawAssembly(g,it,q,pal,wood,woodD,white,fabric){
     const {view,front}=localFrame(it,q), parts=[];
     const at=(u,v,z)=>iso(...view(u,v),z);
@@ -938,15 +943,20 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
         if(!front)return;
         el('polygon',{class:'rs-keys',points:pts([at(.04,.54,39.5),at(.96,.54,39.5),
           at(.96,.97,39.5),at(.04,.97,39.5)]),fill:'#f5f4ef',stroke:pal.stroke,'stroke-width':.55},g);
+        const first=g.children?.length;
         for(let k=1;k<15;k++){
           const u=.04+.92*k/15;
           line(at(u,.54,39.5),at(u,.97,39.5),'#b6b7c0',.45);
           if(k%7!==0&&k%7!==3)line(at(u,.54,39.5),at(u,.79,39.5),'#1f2430',1.8);
         }
+        movingParts(g,first,'keys');
       });
     }
     for(const {bounds:[x,a,y,b,lo,hi],fills,detail} of depthOrder(parts)){
+      const start=g.children?.length;
       drawIsoBox(g,x,y,a,b,lo,hi,fills,pal,{sw:.75});
+      if(it.kind==='bed'&&lo>=25 || it.kind==='chair'&&lo===20 || it.kind==='sofa'&&lo===18&&hi<30 ||
+         it.blocks?.length&&Math.abs(hi-it.space.surface*ISO.pixelsPerMetre)<.1)movingParts(g,start,'pad');
       detail?.();
     }
   }
@@ -974,15 +984,22 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
       for(const u of [.06,.5,.94])line(u,5,u,h-5,pal.woodDarkTop,.8);
       for(const z of [4,h-4])line(.04,z,.96,z,pal.woodTop,1.5);
     }else if(kind==='wardrobe'){
-      line(.5,5,.5,h-4,pal.woodDarkRight,1.4);
-      for(const u of [.42,.58])line(u,44,u,53,pal.gold,2.2);
+      panel(.03,.97,5,h-4,pal.woodDarkRight);
+      for(const u of [.42,.58]){
+        const first=g.children?.length;
+        panel(u<.5 ? .03 : .51,u<.5 ? .49 : .97,5,h-4,wood.left);
+        line(u,44,u,53,pal.gold,2.2);
+        movingParts(g,first,u<.5?'left':'right');
+      }
     }else if(kind==='cabinet'){
       const layers=state.cabinet?.layers;
       ['bottom','middle','top'].forEach((key,i)=>{
-        const z=16+i*14;
+        const z=16+i*14, first=g.children?.length;
+        if(i===2)panel(.06,.94,z-13,z,wood.left);
         line(.06,z,.94,z,pal.woodDarkRight);
         const [cx,cy]=at(.5,z-6);
         el('circle',{cx,cy,r:2,fill:pal.gold},g);
+        if(i===2)movingParts(g,first,'drawer');
         if(layers?.[key]?.length){
           const [x,y]=at(.85,z-6);
           el('circle',{cx:x,cy:y,r:2.4,fill:pal.accent},g);
@@ -995,8 +1012,9 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
         const z=11+s*25;
         line(.055,z,.945,z,pal.woodTop,2.3);
         for(let j=0;j<8;j++){
-          const u=.09+j*.104;
+          const u=.09+j*.104, first=g.children?.length;
           panel(u,u+.09,z+1,z+15+(s*3+j*5)%8,colors[(s*5+j)%colors.length]);
+          if(s===1&&j===4)movingParts(g,first,'book');
         }
       }
     }
@@ -1040,11 +1058,13 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
       };
       // 桌面
       drawIsoBox(g, b.x0, b.y0, b.x1, b.y1, 32, 38, wood, pal, { outline: true });
+      const first=g.children?.length;
       // 打开的本子
       el("polygon", {
         points: pts([top(.33,.29,39),top(.64,.29,39),top(.64,.77,39),top(.33,.77,39)]),
         fill: "#f7f3ea", stroke: pal.strokeSoft, "stroke-width": 0.7,
       }, g);
+      movingParts(g,first,'book');
       // 小台灯（夜晚点击可切换 关灯 / 台灯 / 大灯）
       const lp = top(.18,.30,39);
       const lampG = el("g", { class: "rs-lamp-hit", style: "cursor:pointer" }, g);
@@ -1079,9 +1099,10 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
       }
       drawIsoBox(g, b.x0, b.y0, b.x1, b.y1, 17, 22, wood, pal, { outline: true });
       // 茶壶与小茶杯
-      const tp = iso(b.cx - 0.02, b.cy, 24);
+      const tp = iso(b.cx - 0.02, b.cy, 24), first=g.children?.length;
       el("circle", { cx: tp[0], cy: tp[1] - 3, r: 4.5, fill: pal.whiteTop, stroke: pal.stroke, "stroke-width": 0.7 }, g);
       el("circle", { cx: tp[0] + 10, cy: tp[1] + 2, r: 2.3, fill: pal.gold, stroke: pal.stroke, "stroke-width": 0.5 }, g);
+      movingParts(g,first,'cup');
       labelPt = iso(b.cx, b.cy, 38);
     } else if (kind === "board") {
       if (it.wall === "west") {
@@ -1514,6 +1535,107 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
     }
     // 只遮去确实被挡住的区域。姓名签和交互点仍保留，绝不将人物推离座面。
     return total && hidden ? (path || 'M0 0Z') : '';
+  }
+
+  // 取已落地的交互，不把靠近、预占、待发动作或查看菜单当成使用。
+  function furnitureSnapshot(state){
+    const items=state.layout.items, rows=new Map(), actions=[];
+    const slots=new Map((state.objects?.furniture||[]).map(f=>[f.id,f.slots]));
+    for(const it of items){
+      const at=[];
+      for(const [id,p] of Object.entries(state.world?.actors||{})){
+        if(p.location?.furniture_id===it.id)at.push([id,p.location.slot_id,p.posture]);
+        if(p.work?.furniture_id===it.id&&p.appearance?.playing)at.push([id,'playing']);
+      }
+      const settings=(slots.get(it.id)||[]).map(s=>[s.id,s.open,s.on,s.level,s.rotation,s.full]);
+      const held=(state.scene_objects||[]).filter(o=>o.fixture===it.id).map(o=>[o.id,o.slot]);
+      for(const o of state.dropped_clothing||[]){
+        if(o.furniture_id===it.id||!o.furniture_id&&o.position===it.label)held.push([o.id,o.slot_id]);
+      }
+      const extra=it.kind==='desk'?[state.lamp_mode,state.desk_items?.length]:
+        it.kind==='door'?[state.room.locked_inside,state.listening_door?.room_id,state.speaking_door?.room_id]:
+        it.kind==='cabinet'?Object.values(state.cabinet?.layers||{}).map(list=>list.length):null;
+      rows.set(it.id,{kind:it.kind, data:JSON.stringify([at,settings,held.sort(),extra])});
+    }
+    for(const log of state.logs||[]){
+      if(log.room_id!==state.room.id)continue;
+      for(const a of log.actions||[]){
+        if(a.part!=='设施')continue;
+        const item=items.find(it=>it.token===a.target_id||it.id===a.target_id)||items.find(it=>it.label===a.target_name);
+        if(item)actions.push([log.id,item.id]);
+      }
+    }
+    const layout=JSON.stringify(items.map(it=>[it.id,it.kind,it.label,it.x,it.y,it.w,it.h]));
+    // 窗户没有槽位，只有导航完成时服务端才会把位置写为该窗的名称。
+    const position=state.objects?.position;
+    return {rows,actions,layout,position,revision:state.wardrobe?.revision,
+      sig:[[...rows],actions,position,state.furniture_art.ticket]};
+  }
+  function reactFurniture(svg,state,old,next){
+    if(next.layout!==old.layout)return;
+    if(next.revision<old.revision){svg.furnitureMotion=old;return;}
+    const changed=new Set();
+    for(const [id,row] of next.rows){
+      const before=old.rows.get(id);
+      if(before&&before.kind===row.kind&&before.data!==row.data)changed.add(id);
+    }
+    if(next.position!==old.position){
+      const windowItem=state.layout.items.find(it=>it.kind==='window'&&it.label===next.position);
+      if(windowItem)changed.add(windowItem.id);
+    }
+    const seen=new Set(old.actions.map(a=>a[0]));
+    for(const [event,id] of next.actions)if(!seen.has(event))changed.add(id);
+    for(const id of changed)playFurniture(svg,state,id);
+  }
+  function playFurniture(svg,state,id){
+    if(!svg.animate||matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+    const it=state.layout.items.find(t=>t.id===id);
+    if(!it||it.kind==='wall')return;
+    const g=Array.from(svg.querySelectorAll('g.rs-item')).find(n=>n.getAttribute('data-token')===it.token);
+    if(!g)return;
+    const {view}=localFrame(it.sourceItem||it,state.quarter||0);
+    const project=(u,v)=>iso(...view(u,v),0);
+    const [x0,y0]=project(0,0),[x1,y1]=project(1,0),[x2,y2]=project(0,1);
+    const parts=g.motionParts||{};
+    function shift(nodes,dx,dy,ms,delay=0){
+      for(const node of nodes||[])node.animate([
+        {transform:'translate(0,0)'},{transform:`translate(${dx}px,${dy}px)`,offset:.38},
+        {transform:`translate(${-dx*.12}px,${-dy*.12}px)`,offset:.8},{transform:'translate(0,0)'}
+      ],{duration:ms,delay,easing:'ease-in-out'});
+    }
+    shift(parts.pad,0,2.4,470,80);
+    shift(parts.cup,0,-4,510);
+    shift(parts.book,(x2-x0)*.09,-5,540);
+    shift(parts.drawer,(x2-x0)*.27,(y2-y0)*.27,630);
+    for(const d of [-1,1])shift(parts[d<0?'left':'right'],d*(x1-x0)*.15,d*(y1-y0)*.15,620);
+    if(parts.keys)for(const [i,node] of parts.keys.entries())shift([node],0,2.1,210,Math.floor(i/4)*68);
+    if(it.kind==='board')shift(g.querySelectorAll('polygon:not(.rs-outline)'),0,-2,430);
+    if(it.kind==='door')shift(g.querySelectorAll('circle'),0,2.5,370);
+    const light=g.querySelector('.rs-lamp-hit');
+    if(light)light.animate([{opacity:1},{opacity:.45},{opacity:1}],420);
+    const href=state.furnitureFrames?.[id];
+    if(it.kind==='window'){
+      const {mid,front,at}=opening(it), [x,y]=at(mid,0,front?16:76);
+      const wind=el('g',{class:'rs-breeze','pointer-events':'none'},g);
+      for(const d of [-1,1])el('path',{d:`M${x-16} ${y+d*4} q9 -6 19 0 t14 -3`,
+        fill:'none',stroke:'#b4e8ef','stroke-width':1.8,'stroke-linecap':'round'},wind);
+      const breeze=wind.animate([{opacity:0,transform:'translateX(-10px)'},{opacity:1},
+        {opacity:0,transform:'translateX(15px)'}],640);
+      breeze.onfinish=breeze.oncancel=()=>wind.remove();
+    }
+    if(!Object.keys(parts).length||it.kind==='custom'){
+      g.animate([{filter:'brightness(1)'},{filter:'brightness(1.22)'},{filter:'brightness(1)'}],480);
+    }
+    if(!href)return;
+    // 帧图只绘制局部动效。保留原家具朝向与遮挡，不覆盖人物或参与拾取。
+    g.querySelector('.rs-furniture-frames')?.remove();
+    const box=g.getBBox(),size=Math.max(27,Math.min(44,box.width*.56));
+    const clip=el('svg',{class:'rs-furniture-frames',x:box.x+box.width/2-size/2,y:Math.max(14,box.y-size*.16),
+      width:size,height:size,viewBox:'0 0 64 64',overflow:'hidden','pointer-events':'none'},g);
+    const strip=el('image',{href,width:256,height:64,style:'image-rendering:pixelated'},clip);
+    strip.animate([{transform:'translateX(0)'},{transform:'translateX(-256px)'}],{duration:720,easing:'steps(4,end)'});
+    const fade=clip.animate([{opacity:0},{opacity:1,offset:.12},{opacity:1,offset:.78},{opacity:0}],720);
+    fade.onfinish=fade.oncancel=()=>clip.remove();
   }
 
   // 只比较前后两次真实物品落点。没有唯一物品 ID、同名但不同物、跨房和换镜头不补动画。
@@ -2414,6 +2536,7 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
         },
       };
 
+      const motion=mode==='iso'&&state.furniture_art?furnitureSnapshot(state):null;
       const sig = JSON.stringify([
         mode, q, light, state.lamp_mode || "off", state.show_pin_avatar !== false, state.highlight_token || "",
         state.colors, state.room.id, state.room.locked_inside,
@@ -2424,7 +2547,7 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
           (state.cabinet.layers.middle || []).length,
           (state.cabinet.layers.bottom || []).length,
         ] : [],
-        state.dropped_clothing, state.local_lights, state.scene_objects,
+        state.dropped_clothing, state.local_lights, state.scene_objects, motion?.sig,
       ]);
       if (container.dataset.rsSig === sig) return;
       container.dataset.rsSig = sig;
@@ -2455,6 +2578,8 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
         chip.lastChild.textContent = `${mode === "plan" ? "平面蓝图" : "等距剖面"} · ${LIGHT_NAMES[light] || "白昼"}${lm}`;
       }
 
+      const previousMotion=svg.furnitureMotion;
+      svg.furnitureMotion=motion;
       const previousItems=svg.itemSnapshot;
       svg.itemSnapshot=mode==='iso'&&state.scene_objects?itemSnapshot(state):null;
       // 旧回执不能降低动画修订基线，否则同一次拿取会在下一帧重放。
@@ -2482,6 +2607,10 @@ SCENE_JS = PIXEL_JS + VIEW_JS + r"""
       if (mode === "plan") drawPlanScene(svg, state, pal, light, callbacks, idPrefix);
       else drawIsoScene(svg, state, pal, light, callbacks, idPrefix);
 
+      if(motion){
+        svg.playFurniture=id=>playFurniture(svg,state,id);
+        if(sameRoom && previousMotion)reactFurniture(svg,state,previousMotion,motion);
+      }else svg.playFurniture=null;
       if (sameRoom && prevActors.size > 0) {
         svg.querySelectorAll("g.rs-actor[data-actor-id]").forEach(node => {
           const aid = node.getAttribute("data-actor-id");

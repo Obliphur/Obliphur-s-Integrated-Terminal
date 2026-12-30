@@ -121,6 +121,7 @@ async function run() {
     const ready = () => page.waitForFunction(() => !!window.frame());
     const requests = () => actions.filter(t => t === 'live_pov').length;
     await svg('iso');
+    await checkFurniture(page);
     await checkMixedLayers(page);
     assert(!actions.includes('outfit_art'));
     assert.equal(requests(), 0);
@@ -333,6 +334,53 @@ async function run() {
     await browser.close();
   }
 }
+async function checkFurniture(page) {
+  const result = await page.evaluate(async () => {
+    openCreateRoomModal();
+    const option = [...document.querySelectorAll('#modalBody label')].find(n => n.textContent.includes('生成家具动画'));
+    const unchecked = option.querySelector('input').checked === false;
+    closeModal();
+    const host = document.createElement('div');
+    document.body.append(host);
+    try {
+      const state = structuredClone(STATE), chair = state.layout.items.find(i=>i.kind==='chair');
+      const url = apiUrl('/api/visual/furniture/'+state.furniture_art.ready[chair.id]);
+      const response = await fetch(url);
+      if (!response.ok || response.headers.get('Content-Type') !== 'image/png') throw Error('本地帧图不可读');
+      const bitmap = await createImageBitmap(await response.blob());
+      const size = [bitmap.width,bitmap.height];bitmap.close();
+      state.furnitureFrames = {[chair.id]:url};
+      const draw = (quarter=0) => RoomScene.render(host,state,{mode:'iso',quarter});
+      const count = () => host.querySelectorAll('.rs-furniture-frames').length;
+      const steps = [];
+      draw();steps.push(count());
+      state.pending_actions=[{part:'设施',target_id:chair.token}];draw();steps.push(count());
+      const user=state.world.actors.user;
+      user.location={kind:'support',furniture_id:chair.id,slot_id:'seat'};user.posture='sit';
+      draw();steps.push(count());
+      const clip=host.querySelector('.rs-furniture-frames');
+      const local=clip.parentNode.motionParts.pad.some(n=>n.getAnimations().length);
+      await clip.getAnimations()[0].finished;
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      draw();steps.push(count());
+      state.logs.push({id:'a',room_id:'elsewhere',actions:state.pending_actions});draw();steps.push(count());
+      state.logs.push({id:'b',room_id:state.room.id,actions:state.pending_actions});draw();steps.push(count());
+      draw(1);steps.push(count());
+      user.posture='lean';draw(1);steps.push(count());
+      state.objects.position=state.layout.items.find(i=>i.kind==='window').label;
+      draw(1);steps.push(host.querySelectorAll('.rs-breeze').length);
+      state.room.id='elsewhere';draw(1);steps.push(count());
+      return {unchecked,size,local,steps};
+    } finally { host.remove(); }
+  });
+  assert.deepEqual(result,{unchecked:true,size:[256,64],local:true,steps:[0,0,1,0,0,1,0,1,1,0]});
+  await page.evaluate(()=>openObjects());
+  await page.locator('#modalBody').getByText('管理',{exact:true}).click({timeout:2000});
+  await page.locator('#modalBody button').filter({hasText:'补生成'}).click();
+  await page.locator('#modalFtr button').filter({hasText:'取消'}).click();
+  console.log('ROOM FURNITURE OK');
+}
+
 // 在真实剖面的副本上绘制，不改变衣柜、房间或生产画布的缓存。
 async function checkMixedLayers(page) {
   const result = await page.evaluate(() => {

@@ -45,6 +45,7 @@ from .room_web import RoomWebServer
 from .room_closet import SHEET_LIMIT
 from .room_preview import capture_room_preview
 from .webview2_host import WebHostBase, call_on_ui
+from . import room_furniture
 
 
 def _scene_objects(store, rid, world):
@@ -625,6 +626,7 @@ class RoomPage(WebHostBase):
         return {
             "gift_id": offer.get("gift_id") if offer and time.monotonic() <= offer["deadline"] else None,
             "objects": menu(self.store, "user", rid, names),
+            "furniture_art": room_furniture.state(self, room),
             "snapshot": {
                 "view_mode": mode,
                 "poses": list(room_poses(room, user_pos)),
@@ -1229,7 +1231,11 @@ class RoomPage(WebHostBase):
                 "toast": tr("已把「{r}」的钥匙分给 {p}", r=rname, p=names.get(to_id, to_id)),
                 "state": st,
             }
+        if atype == 'furniture_art':
+            return room_furniture.manage(self, body)
         if atype == "create_room":
+            if self._generating_map:
+                return dict(ok=False, toast='正在生成房间')
             theme = str(body.get("theme") or "").strip()
             desc = str(body.get("desc") or "").strip()
             is_pub = bool(body.get("is_public", False))
@@ -1239,7 +1245,7 @@ class RoomPage(WebHostBase):
             side = body.get('room_m', ROOM_M)
             if side not in ROOM_SIDES:
                 return dict(ok=False, toast='房间尺寸无效', warn=True)
-            self._generate_room_async(theme, desc, is_pub, room_m=side)
+            self._generate_room_async(theme, desc, is_pub, room_m=side, animate=body.get('animate') is True)
             return {"ok": True, "state": self._build_web_state()}
         if atype in ('apply_renovation', 'discard_renovation'):
             from comm.room_renovation import apply_preview
@@ -1249,6 +1255,10 @@ class RoomPage(WebHostBase):
             self._renovation = None
             if atype == 'apply_renovation':
                 result = apply_preview(self.store, pending[0], pending[1])
+                if result['ok'] and body.get('animate') is True:
+                    error = room_furniture.start(self, pending[1], pending[0], limit=pending[2].get('sheets',0))
+                    if error:
+                        toast.warn(error)
                 self.refresh()
                 return dict(ok=result['ok'], toast=result['message'] or '已应用装修', warn=not result['ok'],
                             state=self._build_web_state())
@@ -1850,7 +1860,7 @@ class RoomPage(WebHostBase):
             toast.warn(tr(err))
         self.refresh()
 
-    def _generate_room_async(self, theme: str, desc: str, is_public: bool = False, *, room_m=None):
+    def _generate_room_async(self, theme: str, desc: str, is_public: bool = False, *, room_m=None, animate=False):
         if not self.comm:
             return
         try:
@@ -1877,13 +1887,13 @@ class RoomPage(WebHostBase):
                     room, review_note = self._review_and_refine_room(
                         room, profile, theme, desc, is_renovate=False, colors=preview_colors,
                     )
-                self._schedule_ui(lambda: self._finish_generate_room(room, is_public, "", review_note=review_note))
+                self._schedule_ui(lambda: self._finish_generate_room(room, is_public, "", review_note=review_note, animate=animate))
             except Exception as exc:
                 self._schedule_ui(lambda e=exc: self._finish_generate_room(None, is_public, str(e)))
 
         threading.Thread(target=work, daemon=True, name="oit-room-map-gen").start()
 
-    def _finish_generate_room(self, room: dict | None, is_public: bool, err: str, review_note: str = ""):
+    def _finish_generate_room(self, room: dict | None, is_public: bool, err: str, review_note: str = "", *, animate=False):
         self._generating_map = False
         self._map_status_text = ""
         if self._destroyed:
@@ -1894,6 +1904,10 @@ class RoomPage(WebHostBase):
             return
         saved = self.store.add_room(room, creator_id="user", is_public=is_public)
         self.store.enter_room("user", saved["id"], self._actor_name("user"))
+        if animate:
+            error = room_furniture.start(self, saved)
+            if error:
+                toast.warn(error)
         msg = tr("已创建并进入新房间「{name}」（门开在原来的房间）", name=saved["name"])
         if review_note:
             msg += f" · {review_note}"
@@ -1978,6 +1992,7 @@ class RoomPage(WebHostBase):
             if wardrobe and candidate['wardrobe'] != old['wardrobe']:
                 diff['库存变动'] = ['衣柜']
             view = dict(id=os.urandom(12).hex(), local=local, note=note, changes=diff,
+                        sheets=room_furniture.state(self,candidate,old).get('count',0),
                         layout=map_layout(candidate['layout']))
             self._renovation = old, candidate, view
         self._update_busy_label(self._persona_names())

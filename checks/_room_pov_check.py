@@ -187,6 +187,14 @@ def run():
             token = reserve(store, guest, plan['room_id'], chair['id'], 'seat')
             assert not page._handle_web_action(plan)['ok'] and page._build_web_state()['live_camera']['eye'][2] == 1.6
             release(store, guest, token)
+            # 安装一条测试帧带，浏览器检查本地素材路由和裁切，不调用生图服务。
+            from pages import room_furniture as fx
+            _, key, _ = next(x for x in fx._effects(store.current_room()) if x[0] == chair['id'])
+            strip = fx._path(page, key)
+            strip.parent.mkdir(parents=True, exist_ok=True)
+            rgba = b''.join(bytes((68,153,204,255)) if 14<x%64<26+(x//64)*6 and 16<y<45 else bytes(4)
+                            for y in range(64) for x in range(256))
+            strip.write_bytes(fx._strip(rgba, 0))
             url = page._web_server.start()
             shell.register_page('room', '小屋', url=url)
             with patch('comm.comm_visuals.infer_room_light', return_value='day') as clock:

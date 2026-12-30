@@ -868,6 +868,83 @@ def check_furniture_extensions():
         assert all(c['id'] != coat for c in offered['clothes'])
 
 
+def check_furniture_art():
+    """真实合图解码与缓存，付费边界用本地替身验证，绝不调用在线服务。"""
+    from copy import deepcopy
+    from make_icon import png
+    from comm.room_renovation import add_furniture
+    from pages import room_furniture as fx
+    pixels = b''.join(bytes((33,119,99,255)) if 24<x%128<48+(x//128)*12 and 32<y%128<96
+                      else bytes((255,0,255,255)) for y in range(512) for x in range(512))
+    image = (png(512,pixels), 'image/png')
+    assert not fx._strip(bytes(256*64*4),0)
+    with tempfile.TemporaryDirectory() as root, patch('ai_assist.generate_image',return_value=image) as call,             patch('toast.warn') as warn, patch('toast.info'), patch('pages.room_furniture.threading.Thread') as worker:
+        page = RoomPage(None,None,root)
+        page._build_web_state = lambda: {}
+        page._schedule_ui = lambda fn: fn()
+        page.refresh = MagicMock()
+        ai = SimpleNamespace(task_assign={}, task_profile=lambda _: dict(config_id='img',protocol='openai',
+                             base_url='http://localhost',model='mock'))
+        jobs = []
+        worker.side_effect = lambda target,**kw: SimpleNamespace(start=lambda: jobs.append(target))
+        def inspect():
+            return page._handle_web_action(dict(type='furniture_art',op='inspect'))
+        def submit(info,op='fill',**kw):
+            body = dict(info,type='furniture_art',op=op,confirmed=True)
+            body.update(kw)
+            return page._handle_web_action(body)['ok']
+        try:
+            room = deepcopy(page.store.current_room())
+            page._finish_generate_room(dict(room,id='without_fx'),False,'')
+            old = deepcopy(page.store.current_room())
+            candidate = add_furniture(old,'加一个琴凳')
+            assert fx.state(page,candidate,old)['count']==1
+            for action in ('discard_renovation','apply_renovation'):
+                page._renovation = old,candidate,dict(id='test',sheets=1)
+                assert page._handle_web_action(dict(type=action,id='test',animate=action=='discard_renovation'))['ok']
+                assert not page._handle_web_action(dict(type=action,id='test',animate=True))['ok']
+            assert not jobs and not call.called
+            page.store.rooms['lounge']['layout']['items'].append(dict(kind='table',id='tea'))
+            info=inspect()
+            assert info['count']==4 and not info['saved']
+            assert not submit(info,confirmed=False) and not submit(info,count=0) and not submit(info,ticket='expired')
+            page.comm=SimpleNamespace(ai=ai)
+            assert not submit(info) and not jobs
+            ai.task_assign['image']='img'
+            assert submit(info) and inspect()['busy'] and not submit(info) and not submit(info,'clear')
+            call.side_effect=[image,(b'bad','image/png')]
+            jobs.pop()()
+            assert call.call_count==2 and inspect()['saved']==4 and warn.called and not inspect()['busy']
+            assert not submit(info)
+            call.side_effect=None
+            assert submit(inspect())
+            jobs.pop()()
+            assert call.call_count==5 and inspect()['count']==0 and inspect()['saved']==13
+            assert not fx.start(page,room) and not jobs
+            path=next(fx._folder(page).glob('*.png'))
+            path.write_bytes(path.read_bytes()[:-2])
+            assert inspect()['count']==1 and submit(inspect(),'clear') and inspect()['saved']==0
+            # 同款移动/旋转不重生；确认装修只处理新增项。
+            assert not fx.start(page,room,room) and not jobs
+            page.comm=None
+            page._finish_generate_room(dict(room,id='another'),False,'')
+            base=deepcopy(page.store.current_room())
+            changed=add_furniture(base,'加一个琴凳')
+            page._renovation=base,changed,dict(id='confirmed',sheets=1)
+            page.comm=SimpleNamespace(ai=ai)
+            assert page._handle_web_action(dict(type='apply_renovation',id='confirmed',animate=True))['ok']
+            jobs.pop()()
+            assert call.call_count==6 and inspect()['saved']==1
+            assert set(fx.state(page,candidate,old)['ready'])=={candidate['layout']['items'][-1]['id']}
+            with patch.object(page,'_actor_name',return_value='我'):
+                page._finish_generate_room(dict(room,id='with_fx'),False,'',animate=True)
+            jobs.pop()()
+            assert call.call_count==9 and fx.state(page,room)['count']==0
+        finally:
+            page.comm=None
+            page.destroy()
+
+
 def check_room_renovation():
     """增量装修不得重排原设施；视觉复检无权越过预览、空间及占用检查。"""
     from copy import deepcopy
@@ -3493,6 +3570,7 @@ def main():
     check_room_interactions()
     check_furniture_extensions()
     check_room_renovation()
+    check_furniture_art()
     check_room_objects()
     check_room_migration()
     check_dressing_layers()

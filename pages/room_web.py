@@ -170,6 +170,14 @@ class RoomWebServer:
                         return
                     self._send_json(404, {"ok": False, "error": "visual_not_found"})
                     return
+                if path.startswith('/api/visual/furniture/') and srv_ref._visual_dir:
+                    import re
+                    name = path.removeprefix('/api/visual/furniture/')
+                    if re.fullmatch(r'[a-f0-9]{64}\.png', name) and _serve_local_image(
+                            os.path.join(srv_ref._visual_dir, 'furniture'), name):
+                        return
+                    self._send_json(404, {'ok': False, 'error': 'visual_not_found'})
+                    return
                 if path.startswith("/api/visual/standee/") and srv_ref._visual_dir:
                     if _serve_local_image(os.path.join(srv_ref._visual_dir, "standees"), path[len("/api/visual/standee/"):]):
                         return
@@ -1407,7 +1415,7 @@ function applyState(st) {
   if(changed){closeMenu();roomMeter.cancel();}
   const relight = changed || STATE?.room?.phase !== st.room.phase || STATE?.room?.ambience !== st.room.ambience ||
     STATE?.colors?.name !== st.colors?.name || !STATE;
-  const giftChanged = STATE?.gift_id !== st.gift_id;
+  const giftChanged = STATE?.gift_id !== st.gift_id || STATE?.furniture_art?.busy !== st.furniture_art?.busy;
   const newPreview = st.renovation && STATE?.renovation?.id !== st.renovation.id;
   STATE = st;
   RoomAtlas.enter(st.room.id);
@@ -1713,6 +1721,8 @@ function drawRoomScene(st) {
   const bedKey=JSON.stringify([st.room.id,sleeper?.location?.furniture_id,sleeper?.location?.slot_id]);
   if(!inBed(sleeper)||bedCover?.key!==bedKey)bedCover=inBed(sleeper)?{key:bedKey}:null;
   const enriched = Object.assign({}, st, {
+    furnitureFrames: Object.fromEntries(Object.entries(st.furniture_art?.ready||{}).map(([id,name])=>
+      [id,apiUrl('/api/visual/furniture/'+encodeURIComponent(name))])),
     lamp_mode: st.lamp_mode || "off",
     show_pin_avatar: st.show_pin_avatar !== false,
     occupants: (st.occupants || []).map(o => Object.assign({}, o, {
@@ -2431,9 +2441,16 @@ function collectDrop(item){
 }
 function visitFurniture(f,after){
   if(!f){showToast("家具位置已变化",true);return;}
-  if(f.near&&!roomControls.inTransit())return after();
+  const arrived=()=>{
+    const opened=after===openWardrobeModal ? STATE.wardrobe?.near&&STATE.wardrobe.destinations?.length :
+      after===openCabinetModal&&STATE.cabinet?.enabled;
+    if(viewMode==='iso'&&opened)
+      document.querySelector('#sceneStage svg.scene-svg')?.playFurniture?.(f.id);
+    return after();
+  };
+  if(f.near&&!roomControls.inTransit())return arrived();
   closeMenu();closeModal();
-  return roomControls.approach(f.label,()=>doAction({type:"move_position",label:f.label}),after,f.id);
+  return roomControls.approach(f.label,()=>doAction({type:"move_position",label:f.label}),arrived,f.id);
 }
 function openWardrobeModal(previousActor,previousPart="body",draft=new Map()) {
   if(!STATE?.wardrobe?.near){showToast("请先走到衣柜旁",true);return;}
@@ -3000,6 +3017,23 @@ async function openObjects() {
   const carried = data.items.filter(x => ["carried", "in_hand"].includes(x.state));
   const gift_id = STATE.gift_id;
   openModal("物品与家具 · " + data.position, body => {
+    if(STATE.furniture_art?.ticket){
+      const line=row(body,'家具动画');
+      button(line,STATE.furniture_art.busy?'生成中…':'管理',async()=>{
+        const art=await doAction({type:'furniture_art',op:'inspect'});
+        if(!art.ok||!line.isConnected||art.room_id!==STATE.room.id)return;
+        const manage=(op,message)=>confirmModal('家具动画',message,()=>doAction({
+          type:'furniture_art',op,room_id:art.room_id,confirmed:true,ticket:art.ticket,count:art.count}));
+        openModal('家具动画',target=>{
+          if(art.busy){row(target,'正在生成…');return;}
+          if(art.count)button(row(target,'全部房间 · 缺少的款式'),'补生成 · '+art.count+' 张',()=>manage('fill',
+            `向生图模型发送互动效果描述和自定义家具名称，消耗 ${art.count} 张生图额度。已生成的同款不会重复调用。`));
+          if(art.saved)button(row(target,'已生成 · '+art.saved+' 款'),'恢复基础动画',()=>manage('clear',
+            '清除全部房间当前所用的生成素材。再次生成将消耗生图额度。'));
+          if(!art.count&&!art.saved)row(target,'暂无可生成动画的家具');
+        },[{label:'返回',onClick:openObjects}]);
+      });
+    }
     if (gift_id) button(row(body, "礼物 · 等待对方确认"), "取消赠送", async () => {
       await doAction({type:"cancel_gift", gift_id});
       openObjects();
@@ -3023,7 +3057,7 @@ async function openObjects() {
         });
         continue;
       }
-      if(f.kind==="wardrobe")button(line,"打开衣柜",openWardrobeModal);
+      if(f.kind==="wardrobe")button(line,"打开衣柜",()=>visitFurniture(f,openWardrobeModal));
       for (const slot of f.slots) {
         const args = { furniture_id: f.id, slot_id: slot.id };
         if (slot.type === "switch") {
@@ -3951,10 +3985,17 @@ function openKeysModal() {
   }, [{ label: "关闭", onClick: closeModal }]);
 }
 
+function furnitureOption(box, cost){
+  const label=document.createElement('label');label.className='radio-opt';
+  box.type='checkbox';box.checked=false;
+  label.append(box,'生成家具动画（'+cost+'）');
+  return label;
+}
 function showRenovationPreview(preview) {
+  const animate=document.createElement('input');
   const decide = async type => {
     closeModal();
-    await doAction({type, id:preview.id});
+    await doAction({type, id:preview.id, animate:type==='apply_renovation' && animate.checked});
   };
   openModal(preview.local ? "添置预览 · 保留原有家具" : "整屋装修预览", body => {
     const diff = document.createElement("div");
@@ -3969,7 +4010,7 @@ function showRenovationPreview(preview) {
     controls.style.cssText = "display:flex;gap:8px";
     let before=false, mode="iso";
     const draw = () => {
-      const state = {...STATE, layout:before ? STATE.layout : preview.layout,
+      const state = {...STATE, furniture_art:null, layout:before ? STATE.layout : preview.layout,
         occupants:[], dropped_clothing:[], hotspots:[]};
       window.RoomScene.render(box, state, {mode, light:"day"});
     };
@@ -3980,6 +4021,7 @@ function showRenovationPreview(preview) {
       controls.append(btn);
     }
     body.append(diff,controls,box,note);
+    if(preview.sheets)body.append(furnitureOption(animate,`应用后消耗 ${preview.sheets} 张生图额度`));
     draw();
   }, [{label:"放弃方案",onClick:()=>decide("discard_renovation")},
       {label:"应用装修",accent:true,onClick:()=>decide("apply_renovation")}]);
@@ -4016,6 +4058,7 @@ function openCreateRoomModal() {
     return;
   }
   let inpTheme = null, txtDesc = null, chkPub = null;
+  const animate=document.createElement('input');
   const size = document.createElement('select');
   size.className = 'input';
   size.setAttribute('aria-label', '房间尺寸');
@@ -4051,7 +4094,7 @@ function openCreateRoomModal() {
     chkPub = document.createElement("input");
     chkPub.type = "checkbox";
     pubLbl.append(chkPub, document.createTextNode("设为公共空间（所有人无需钥匙皆可进入；否则默认归创建者持有钥匙）"));
-    body.appendChild(pubLbl);
+    body.append(pubLbl,furnitureOption(animate,'每 4 款合用 1 张生图额度，不足 4 款按 1 张计，最多 10 张，同款复用'));
     setTimeout(() => inpTheme.focus(), 30);
   }, [
     { label: "取消", onClick: closeModal },
@@ -4066,6 +4109,7 @@ function openCreateRoomModal() {
           room_m: Number(size.value),
           desc: txtDesc.value.trim(),
           is_public: !!chkPub.checked,
+          animate: animate.checked,
         });
         if (r.ok) closeModal();
       },

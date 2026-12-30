@@ -38,7 +38,7 @@ def frame(item, pose, point, items=(), *, room_m=ROOM_M):
         piano = obj['kind'] == 'piano'
         if piano and '琴凳' not in str(item.get('label','')) and kind != 'piano':
             continue
-        result['work'] = dict(kind=obj['kind'], reach=reach+.06, z=.79 if piano else surface(obj))
+        result['work'] = dict(kind=obj['kind'], furniture_id=obj.get('id'), reach=reach+.06, z=.79 if piano else surface(obj))
         break
     return result
 
