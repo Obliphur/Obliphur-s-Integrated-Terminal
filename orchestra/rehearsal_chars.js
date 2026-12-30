@@ -225,6 +225,25 @@ window.RehearsalArt = (() => {
     }
   }
 
+  // Project a 20×16 design onto the garment, shortening its hem when seated.
+  function drawOriginal(body, design, color, back, seated) {
+    const length = seated ? Math.min(16,design.length) : design.length;
+    const group = s('g', {class:'rh-original-top','data-side':back?'back':'front'},body);
+    function point(x,y) {
+      const width = y<=10 ? 10+(design.waist-10)*y/10 :
+        design.waist+(design.hem-design.waist)*(y-10)/6;
+      return [(x-10)*width/10,-25+length*y/16].join(',');
+    }
+    const outline = [point(0,0),point(20,0),point(20,10),point(20,16),point(0,16),point(0,10)].join(' ');
+    s('polygon',{points:outline,fill:color},group);
+    for (const [fill,...coords] of back ? design.back : design.front) {
+      const points=[];
+      for(let i=0;i<coords.length;i+=2) points.push(point(coords[i],coords[i+1]));
+      s('polygon',{points:points.join(' '),fill},group);
+    }
+    s('polygon',{points:outline,fill:'none',stroke:OUTLINE,'stroke-width':1.5,'stroke-linejoin':'round'},group);
+  }
+
   function renderCharacterSVG(emp, customAppearance, pose = 'stand_idle', opts = {}) {
     const ap = resolveAppearance(emp, customAppearance);
     const back = pose === 'back' || pose === 'stand_write';
@@ -277,26 +296,31 @@ window.RehearsalArt = (() => {
     }
 
     // 4. 躯干与上衣
-    s('path', {
-      d: 'M-9.5,-25 Q0,-28 9.5,-25 L10.5,-9 L-10.5,-9 Z',
-      fill: ap.top_color, stroke: OUTLINE, 'stroke-width': 1.8, 'stroke-linejoin': 'round',
-    }, body);
-    if (ap.top_style === 'sweater') {
-      for (const y of [-21,-17,-13]) s('path',{d:`M-8 ${y}h16`,stroke:'#fff4','stroke-width':1.5},body);
-    }
-    if (back) {
-      if (ap.top_style === 'hoodie') s('path',{d:'M-7 -25 Q0 -11 7 -25',fill:ap.top_color,stroke:OUTLINE},body);
-    } else if (ap.top_style === 'blazer') {
-      s('path', { d: 'M-4,-25 L0,-16 L4,-25', fill: '#edf2fa', stroke: OUTLINE, 'stroke-width': 1 }, body);
-    } else if (ap.top_style === 'shirt') {
-      s('path', { d: 'M-4,-25 L0,-21 L4,-25', fill: '#eef3fa', stroke: OUTLINE, 'stroke-width': 1 }, body);
-    } else if (ap.top_style === 'hoodie') {
-      s('line', { x1: -2.5, y1: -24, x2: -2.5, y2: -17, stroke: 'rgba(255,255,255,0.65)', 'stroke-width': 1.1 }, body);
-      s('line', { x1: 2.5, y1: -24, x2: 2.5, y2: -17, stroke: 'rgba(255,255,255,0.65)', 'stroke-width': 1.1 }, body);
-    } else if (ap.top_style === 'vest') {
-      s('path', { d: 'M-3,-25 L0,-14 L3,-25', fill: 'rgba(255,255,255,0.85)' }, body);
-    }
+    const original = opts.designs?.[ap.top_style];
+    if (original) {
+      drawOriginal(body,original,ap.top_color,back,seated);
+    } else {
+      s('path', {
+        d: 'M-9.5,-25 Q0,-28 9.5,-25 L10.5,-9 L-10.5,-9 Z',
+        fill: ap.top_color, stroke: OUTLINE, 'stroke-width': 1.8, 'stroke-linejoin': 'round',
+      }, body);
+      if (ap.top_style === 'sweater') {
+        for (const y of [-21,-17,-13]) s('path',{d:`M-8 ${y}h16`,stroke:'#fff4','stroke-width':1.5},body);
+      }
+      if (back) {
+        if (ap.top_style === 'hoodie') s('path',{d:'M-7 -25 Q0 -11 7 -25',fill:ap.top_color,stroke:OUTLINE},body);
+      } else if (ap.top_style === 'blazer') {
+        s('path', { d: 'M-4,-25 L0,-16 L4,-25', fill: '#edf2fa', stroke: OUTLINE, 'stroke-width': 1 }, body);
+      } else if (ap.top_style === 'shirt') {
+        s('path', { d: 'M-4,-25 L0,-21 L4,-25', fill: '#eef3fa', stroke: OUTLINE, 'stroke-width': 1 }, body);
+      } else if (ap.top_style === 'hoodie') {
+        s('line', { x1: -2.5, y1: -24, x2: -2.5, y2: -17, stroke: 'rgba(255,255,255,0.65)', 'stroke-width': 1.1 }, body);
+        s('line', { x1: 2.5, y1: -24, x2: 2.5, y2: -17, stroke: 'rgba(255,255,255,0.65)', 'stroke-width': 1.1 }, body);
+      } else if (ap.top_style === 'vest') {
+        s('path', { d: 'M-3,-25 L0,-14 L3,-25', fill: 'rgba(255,255,255,0.85)' }, body);
+      }
 
+    }
     drawLayers(body, ap, seated, back);
 
     // 5. 头部与五官

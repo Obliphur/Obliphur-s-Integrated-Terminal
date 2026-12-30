@@ -320,7 +320,43 @@ def check_item_fit(room, candidate, *, exclude_id=None):
     require(hit is None, f"与同轨家具「{hit['label']}」重叠" if hit else "")
 
 
-def _clean_appearance(raw):
+def clean_top(raw):
+    """20×16 网格上的闭合色块，禁止模型提供 SVG、样式或链接。"""
+    if not isinstance(raw, dict):
+        return None
+    name, color = raw.get("name"), raw.get("color")
+    if not isinstance(name, str) or not 1 <= len(name.strip()) <= 24:
+        return None
+    if not isinstance(color, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+        return None
+    top = dict(name=name.strip(), color=color.lower())
+    for key, lo, hi in (("waist", 8, 11), ("hem", 9, 12), ("length", 15, 19)):
+        value = raw.get(key)
+        if type(value) is not int or not lo <= value <= hi:
+            return None
+        top[key] = value
+    for side in ("front", "back"):
+        layers = raw.get(side)
+        if not isinstance(layers, list) or not 1 <= len(layers) <= 12:
+            return None
+        top[side] = []
+        for layer in layers:
+            if not isinstance(layer, list) or not 7 <= len(layer) <= 33 or len(layer) % 2 != 1:
+                return None
+            ink, *points = layer
+            if not isinstance(ink, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", ink):
+                return None
+            if any(type(v) is not int or not 0 <= v <= (16 if i % 2 else 20)
+                   for i, v in enumerate(points)):
+                return None
+            pairs = list(zip(points[::2], points[1::2]))
+            if not sum(x*b-y*a for (x,y),(a,b) in zip(pairs, pairs[1:]+pairs[:1])):
+                return None
+            top[side].append([ink.lower(), *points])
+    return top
+
+
+def _clean_appearance(raw, designs=None):
     if not isinstance(raw, dict):
         return None
     out = {}
@@ -330,6 +366,9 @@ def _clean_appearance(raw):
             out[key] = val.lower()
         elif val in allowed:
             out[key] = val
+    style = raw.get("top_style")
+    if isinstance(style, str) and designs and style in designs:
+        out["top_style"] = style
     return out or None
 
 
@@ -340,18 +379,30 @@ ITEM_IDS = {f"{k}:{v}" for k, values in OUTFIT_OPTIONS.items()
             if not k.endswith("_color") for v in values if v != "none"}
 
 
-def clean_outfit(raw):
-    return {k: v for k, v in (_clean_appearance(raw) or {}).items()
-            if k in OUTFIT_OPTIONS and (k.endswith("_color") or v in OUTFIT_OPTIONS[k])}
+def clean_outfit(raw, designs=None):
+    return {k: v for k, v in (_clean_appearance(raw, designs) or {}).items()
+            if k in OUTFIT_OPTIONS and (k.endswith("_color") or v in OUTFIT_OPTIONS[k]
+                                       or (k == "top_style" and designs and v in designs))}
 
 
 def _wardrobe(raw):
     raw = raw if isinstance(raw, dict) else {}
+    designs = {}
+    source = raw.get("designs")
+    if isinstance(source, dict):
+        for key, value in source.items():
+            if len(designs) >= 48:
+                break
+            if isinstance(key, str) and re.fullmatch(r"art_[a-f0-9]{16}", key):
+                top = clean_top(value)
+                if top:
+                    designs[key] = top
+    item_ids = ITEM_IDS | {"top_style:" + key for key in designs}
     suits = []
     for row in (raw.get("suits") or []) if isinstance(raw.get("suits"), list) else []:
         if not isinstance(row, dict):
             continue
-        name, clothes = row.get("name"), clean_outfit(row.get("clothes"))
+        name, clothes = row.get("name"), clean_outfit(row.get("clothes"), designs)
         if isinstance(name, str) and 0 < len(name.strip()) <= 32 and clothes and len(suits) < 48:
             suits.append(dict(name=name.strip(), clothes=clothes))
     prefs = {}
@@ -359,9 +410,9 @@ def _wardrobe(raw):
     for employee, values in (people.items() if isinstance(people, dict) else ()):
         if not isinstance(values, dict):
             continue
-        prefs[employee] = {key: sorted({v for v in values[key] if isinstance(v, str) and v in ITEM_IDS})
+        prefs[employee] = {key: sorted({v for v in values[key] if isinstance(v, str) and v in item_ids})
                            if isinstance(values.get(key), list) else [] for key in ("stars", "hidden")}
-    return dict(suits=suits, people=prefs)
+    return dict(suits=suits, people=prefs, designs=designs)
 
 
 def load(folder):
@@ -431,9 +482,10 @@ def load(folder):
         if fac and not any(it["id"] == fac and it.get("work") for it in room_map[rid]["items"]):
             fac = ""
         assignments[str(emp_id)] = {"room": rid, "facility": fac}
+    wardrobe = _wardrobe(raw.get("wardrobe"))
     appearances = {}
     for emp_id, ap in (raw.get("appearances") or {}).items():
-        cleaned = _clean_appearance(ap)
+        cleaned = _clean_appearance(ap, wardrobe["designs"])
         if cleaned:
             appearances[str(emp_id)] = cleaned
     return {
@@ -442,7 +494,7 @@ def load(folder):
         "floors": floors,
         "assignments": assignments,
         "appearances": appearances,
-        "wardrobe": _wardrobe(raw.get("wardrobe")),
+        "wardrobe": wardrobe,
         "saved_rooms": raw.get("saved_rooms", {}) if isinstance(raw.get("saved_rooms"), dict) else {},
     }
 
@@ -814,7 +866,13 @@ def apply_edit(folder, req, valid_emp_ids, draft=None):
             update = req["wardrobe"]
             require(isinstance(update, dict) and isinstance(update.get("suits"), list)
                     and len(update["suits"]) <= 48 and isinstance(update.get("prefs"), dict), "衣柜数据无效")
-            closet = _wardrobe(dict(suits=update["suits"], people={emp_id: update["prefs"]}))
+            existing = building.get("wardrobe", {}).get("designs", {})
+            additions = update.get("designs", {})
+            require(isinstance(additions, dict), "原创上装格式无效")
+            designs = {**additions, **existing}
+            require(len(designs) <= 48, "原创上装已达 48 件上限")
+            closet = _wardrobe(dict(suits=update["suits"], people={emp_id: update["prefs"]}, designs=designs))
+            require(len(closet["designs"]) == len(designs), "原创上装未通过校验")
             require(len(closet["suits"]) == len(update["suits"]), "套装内容无效")
             people = building.get("wardrobe", {}).get("people", {})
             closet["people"].update({k: v for k, v in people.items() if k in valid and k != emp_id})
@@ -823,7 +881,7 @@ def apply_edit(folder, req, valid_emp_ids, draft=None):
         if ap is None:
             building["appearances"].pop(emp_id, None)
         else:
-            cleaned = _clean_appearance(ap)
+            cleaned = _clean_appearance(ap, building.get("wardrobe", {}).get("designs"))
             require(cleaned is not None, "外观参数无效")
             building["appearances"][emp_id] = cleaned
 

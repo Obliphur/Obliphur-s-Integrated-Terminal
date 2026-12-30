@@ -112,6 +112,17 @@ def check_backend(tmp: Path):
             assert plan == {"clothes": {"top_color": "#abcdef"}}
             assert json.loads(turn.call_args.args[1])["current"] == {"top_style": "shirt"}
 
+            spec = dict(op="office_outfit", profile="oit:test", original=True, description="飞鸟上装")
+            for bad in (dict(color="url(x)"), dict(waist=True), dict(back=[]),
+                        dict(front=[["#112233", 0, 1, 2, 2, 21, 7]]),
+                        dict(front=[["#112233", 0, 0, 1, 1, 2, 2]])):
+                turn.return_value = (json.dumps(dict(office_design.SAMPLE_TOP, **bad)), None, None)
+                expect_error(lambda: hub.request(spec), "图案坐标")
+            turn.return_value = (json.dumps(office_design.SAMPLE_TOP), None, None)
+            generated = hub.request(spec)
+            key = generated["clothes"]["top_style"]
+            assert generated["design"] == office_design.SAMPLE_TOP
+
         # 4. 分件外观白名单校验与持久化
         data = hub.request({
             "op": "office_edit", "action": "set_appearance",
@@ -127,6 +138,17 @@ def check_backend(tmp: Path):
         stored = rehearsal.load(hub.desk("default").folder)["wardrobe"]
         assert stored["suits"] == [dict(name="通勤", clothes=outfit)]
         assert stored["people"] == {"one": dict(hidden=["outer_style:jacket"], stars=["shoe_style:boots"])}
+
+        custom = generated["clothes"]
+        prefs = dict(stars=["top_style:" + key], hidden=[])
+        saved = dict(designs={key: generated["design"]}, suits=[dict(name="飞鸟", clothes=custom)], prefs=prefs)
+        b = hub.request(dict(op="office_edit", action="set_appearance", employee_id="one",
+                             appearance=custom, wardrobe=saved, edit_revision=b["edit_revision"]))["building"]
+        restored = rehearsal.load(hub.desk("default").folder)
+        assert restored["appearances"]["one"] == custom
+        assert restored["wardrobe"]["people"]["one"] == prefs
+        assert restored["wardrobe"]["designs"] == saved["designs"]
+        assert restored["wardrobe"]["suits"] == saved["suits"]
 
         # 5. 实时状态细分 + 未入驻员工异常穿透
         desk = hub.desk("default")

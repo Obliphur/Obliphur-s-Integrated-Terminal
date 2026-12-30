@@ -77,6 +77,17 @@ def _generate(profile, ref, graph, stop, folder, provider, prompt, data, kind):
         raise ValueError(f"未获得有效{kind}方案，请重新生成") from exc
 
 
+SAMPLE_TOP = {
+    "name": "暮蓝飞鸟", "color": "#243855", "waist": 8, "hem": 11, "length": 17,
+    "front": [["#508595", 0, 0, 20, 0, 20, 3, 10, 10, 0, 3],
+              ["#ffe1a1", 0, 3, 10, 9, 20, 3, 20, 4, 10, 11, 0, 4],
+              ["#faf3de", 5, 4, 10, 6, 15, 4, 10, 9],
+              ["#508595", 0, 14, 20, 14, 20, 16, 0, 16]],
+    "back": [["#508595", 0, 0, 20, 0, 20, 5, 0, 5],
+             ["#ffe1a1", 2, 5, 10, 8, 18, 5, 13, 10, 10, 13, 7, 10]],
+}
+
+
 def outfit(hub, req):
     """仅返回试穿参数，不修改办公室或员工。"""
     text, ref = req.get("description"), req.get("profile")
@@ -87,6 +98,23 @@ def outfit(hub, req):
         if ref != "demo":
             profile = dict(hub.main.catalog.resolve(ref))
             graph = board.load(folder)
+    if req.get("original") is True:
+        if ref == "demo":
+            result = SAMPLE_TOP
+        else:
+            provider = CLI.get(profile.get("preset"), "api")
+            require(provider in ("api", "codex", "claude"), "请选择支持的设计模型")
+            prompt = ("为都市小人原创一件上装，仅输出与示例结构相同的 JSON。name 为 1 至 24 字款名，"
+                      "color 是底色。所有颜色必须为 #RRGGBB。腰半宽 waist 8~11、下摆半宽 hem 9~12、"
+                      "衣长 length 15~19，均为整数。front 和 back 分别设计正反面的 1~12 层多边形，"
+                      "每层为 [颜色,x1,y1,x2,y2,...]，3~16 个顶点，左上角原点，整数 x 0~20、y 0~16。"
+                      "用高对比大色块、领口和滚边表现设计。不要照抄示例。")
+            result = _generate(profile, ref, graph, hub.stop, folder, provider, prompt,
+                               dict(description=text.strip(), example=SAMPLE_TOP), "原创上装")
+        top = rehearsal.clean_top(result)
+        require(top, "上装的版型、颜色或图案坐标无效，请重新生成")
+        key = "art_" + secrets.token_hex(8)
+        return dict(design=top, clothes=dict(top_style=key, top_color=top["color"]))
     if ref == "demo":
         result = dict(top_style="shirt", top_color="#edeff4", outer_style="trench",
                       outer_color="#455469", bottom_style="straight", shoe_style="boots", neckwear="tie")
