@@ -12,6 +12,9 @@ window.RehearsalArt = (() => {
     "shoe_color": ["#1c222d", "#764c39", "#dddfe4", "#954451"],
     "headwear": ["none", "headphones", "star_clip"],
     "neckwear": ["none", "badge", "tie", "bow"],
+    headwear_color: ['#d9e7ff','#79a8f2','#93506a','#e4b46a','#34455e'],
+    neckwear_color: ['#bc5360','#eef4ff','#daa655','#41605c','#414c7d'],
+    accessory_color: ['#c7d3e6','#edd3a4','#253043','#80524e','#7b9489'],
     hair_style: ['short', 'bob', 'long', 'ponytail', 'curly'],
     hair_color: ['#2b303a', '#4a3728', '#6d4c41', '#3a4f7a', '#8d5b4c', '#c9ccd6', '#7a5195', '#2e4038'],
     skin_tone: ['#f5dcc4', '#efd0b1', '#e5be9b', '#d3a683'],
@@ -66,7 +69,7 @@ window.RehearsalArt = (() => {
       accessory: isMain ? 'star_clip' : DEFAULT_OPTIONS.accessory[(h >>> 17) % DEFAULT_OPTIONS.accessory.length],
       eye_style: DEFAULT_OPTIONS.eye_style[(h >>> 20) % DEFAULT_OPTIONS.eye_style.length],
     };
-    // Split legacy single-slot accessories without changing existing employees.
+    // 旧存档的配饰共用一个槽，拆分时保留原来的颜色。
     const look = { ...base, ...custom };
     if (['star_clip','headphones'].includes(look.accessory)) {
       look.headwear = custom?.headwear ?? look.accessory;
@@ -75,6 +78,9 @@ window.RehearsalArt = (() => {
       look.neckwear = custom?.neckwear ?? 'badge';
       look.accessory = 'none';
     }
+    look.accessory_color ??= look.accessory === 'square_glasses' ? '#d2dceb' : '#c7d3e6';
+    look.headwear_color ??= look.headwear === 'headphones' ? '#79a8f2' : '#d9e7ff';
+    look.neckwear_color ??= ({badge:'#eef4ff',bow:'#c55666'})[look.neckwear] || '#bc5360';
     return look;
   }
 
@@ -113,35 +119,45 @@ window.RehearsalArt = (() => {
     }
   }
 
-  function drawAccessory(g, ap) {
-    if (ap.accessory === 'round_glasses') {
-      s('circle', { cx: -5, cy: -39, r: 4.2, fill: 'rgba(180,220,255,0.14)', stroke: '#c7d3e6', 'stroke-width': 1.2 }, g);
-      s('circle', { cx: 5.5, cy: -39, r: 4.2, fill: 'rgba(180,220,255,0.14)', stroke: '#c7d3e6', 'stroke-width': 1.2 }, g);
-      s('line', { x1: -0.8, y1: -39, x2: 1.3, y2: -39, stroke: '#c7d3e6', 'stroke-width': 1.1 }, g);
-    } else if (ap.accessory === 'square_glasses') {
-      s('rect', { x: -9.5, y: -42.5, width: 8.5, height: 6.5, rx: 1.4, fill: 'rgba(180,220,255,0.14)', stroke: '#d2dceb', 'stroke-width': 1.2 }, g);
-      s('rect', { x: 1.5, y: -42.5, width: 8.5, height: 6.5, rx: 1.4, fill: 'rgba(180,220,255,0.14)', stroke: '#d2dceb', 'stroke-width': 1.2 }, g);
-      s('line', { x1: -1, y1: -39.5, x2: 1.5, y2: -39.5, stroke: '#d2dceb', 'stroke-width': 1.1 }, g);
+  function drawAccessory(g, ap, designs, back, side) {
+    const glasses = designs?.[ap.accessory], head = designs?.[ap.headwear];
+    if (!back && ap.accessory !== 'none') {
+      const color = ap.accessory_color;
+      if (glasses) drawGlasses(g,glasses,color,side);
+      else {
+        const round = ap.accessory === 'round_glasses';
+        for (const x of side ? [8.5] : [-5.2,5.2]) {
+          s('rect',{x:x-4.2,y:round?-43.2:-42.5,width:8.4,height:round?8.4:7,rx:round?4.2:1.4,
+            fill:'#b4dcff24',stroke:color,'stroke-width':1.2},g);
+        }
+        s('path',{d:side?'M-3 -41 H4.5':'M-1 -39 H1',stroke:color,'stroke-width':1.2},g);
+      }
     }
-    if (ap.headwear === 'headphones') {
+    if (head) {
+      const box = head.cut==='hat' ? [-16,-60,32,12] : [side?-4:5,-53,9,9];
+      drawDecoration(g,head,ap.headwear_color,back,box);
+    } else if (ap.headwear === 'headphones') {
       s('path', { d: 'M-15,-42 C-15,-59 15,-59 15,-42', fill: 'none', stroke: '#4d5d75', 'stroke-width': 3 }, g);
-      s('rect', { x: -17.5, y: -44, width: 4.5, height: 9, rx: 2, fill: '#79a8f2', stroke: OUTLINE, 'stroke-width': 1.2 }, g);
-      s('rect', { x: 13, y: -44, width: 4.5, height: 9, rx: 2, fill: '#79a8f2', stroke: OUTLINE, 'stroke-width': 1.2 }, g);
-    } else if (ap.headwear === 'star_clip') {
+      s('rect', { x: -17.5, y: -44, width: 4.5, height: 9, rx: 2, fill: ap.headwear_color, stroke: OUTLINE, 'stroke-width': 1.2 }, g);
+      s('rect', { x: 13, y: -44, width: 4.5, height: 9, rx: 2, fill: ap.headwear_color, stroke: OUTLINE, 'stroke-width': 1.2 }, g);
+    } else if (!back && ap.headwear === 'star_clip') {
       s('path', {
         d: 'M7.5,-50.5 L8.8,-47.5 L11.8,-46.3 L8.8,-45.1 L7.5,-42.1 L6.2,-45.1 L3.2,-46.3 L6.2,-47.5 Z',
-        fill: '#d9e7ff', stroke: OUTLINE, 'stroke-width': 1,
+        fill: ap.headwear_color, stroke: OUTLINE, 'stroke-width': 1,
       }, g);
     }
   }
 
-  function drawLayers(body, ap, seated, back) {
+  function drawLayers(body, ap, seated, back, designs) {
     const path = (d, fill, stroke = OUTLINE) => s('path', { d, fill, stroke, 'stroke-width': 1, 'stroke-linejoin': 'round' }, body);
     if (ap.bottom_style === 'pleated') {
       path(seated ? 'M-8 -11 H9 L12 -5 H-8Z' : 'M-8 -11 H8 L11 -4 Q0 -2 -11 -4Z', ap.bottom_color);
       path('M-4 -9 l-1 5 M0 -9 v5 M4 -9 l1 5', 'none', '#ffffff60');
     }
-    if (ap.outer_style !== 'none') {
+    const outer = designs?.[ap.outer_style], chest = designs?.[ap.neckwear];
+    if (outer) {
+      drawOriginal(body,outer,ap.outer_color,back,seated);
+    } else if (ap.outer_style !== 'none') {
       const hem = ap.outer_style === 'trench' && !seated ? -5 : -9;
       const open = ap.outer_style === 'cardigan' ? 5 : 3;
       for (const sign of [-1,1]) {
@@ -156,11 +172,12 @@ window.RehearsalArt = (() => {
     }
     if (back) return;
     const g = body;
-    if (ap.neckwear === 'tie') path('M-2 -25 H2 L1 -22 L2 -14 L0 -12 L-2 -14 L-1 -22Z','#bc5360');
-    if (ap.neckwear === 'bow') path('M-5 -25 L0 -23 L5 -25 V-20 L0 -22 L-5 -20Z','#c55666');
+    if (chest) drawDecoration(g,chest,ap.neckwear_color,false,chest.cut==='pin'?[-9,-22,6,6]:[-6,-25,12,12]);
+    if (ap.neckwear === 'tie') path('M-2 -25 H2 L1 -22 L2 -14 L0 -12 L-2 -14 L-1 -22Z',ap.neckwear_color);
+    if (ap.neckwear === 'bow') path('M-5 -25 L0 -23 L5 -25 V-20 L0 -22 L-5 -20Z',ap.neckwear_color);
     if (ap.neckwear === 'badge') {
       s('line', { x1: -3, y1: -26, x2: 2, y2: -17, stroke: '#8ba4cc', 'stroke-width': 1.2 }, g);
-      s('rect', { x: -0.5, y: -17.5, width: 5.5, height: 7, rx: 1, fill: '#eef4ff', stroke: OUTLINE, 'stroke-width': 1 }, g);
+      s('rect', { x: -0.5, y: -17.5, width: 5.5, height: 7, rx: 1, fill: ap.neckwear_color, stroke: OUTLINE, 'stroke-width': 1 }, g);
     }
   }
 
@@ -225,23 +242,109 @@ window.RehearsalArt = (() => {
     }
   }
 
-  // Project a 20×16 design onto the garment, shortening its hem when seated.
+  // 模型只提供闭合色块。所有裁片、镂空和遮挡都由身体坐标决定，缩略图与舞台共用。
+  let clipSeq = 0;
+  function pattern(group, layers, point, color, outline) {
+    const id = 'rh-cut-' + (++clipSeq);
+    const clip = s('clipPath',{id},group);
+    s('path',{d:outline,'clip-rule':'evenodd'},clip);
+    const piece = s('g',{'clip-path':'url(#'+id+')'},group);
+    s('path',{d:outline,fill:color,'fill-rule':'evenodd'},piece);
+    for (const [fill,...coords] of layers) {
+      const points=[];
+      for (let i=0;i<coords.length;i+=2) points.push(point(coords[i],coords[i+1]));
+      s('polygon',{points:points.join(' '),fill},piece);
+    }
+  }
+
+  function originalGroup(parent, type, back) {
+    return s('g',{class:'rh-original-'+type,'data-side':back?'back':'front'},parent);
+  }
+
   function drawOriginal(body, design, color, back, seated) {
+    const outer = design.slot==='outer_style';
     const length = seated ? Math.min(16,design.length) : design.length;
-    const group = s('g', {class:'rh-original-top','data-side':back?'back':'front'},body);
+    const group = originalGroup(body,outer?'outer':'top',back);
+    const shoulder = outer ? 11 : 10;
     function point(x,y) {
-      const width = y<=10 ? 10+(design.waist-10)*y/10 :
+      const width = y<=10 ? shoulder+(design.waist-shoulder)*y/10 :
         design.waist+(design.hem-design.waist)*(y-10)/6;
       return [(x-10)*width/10,-25+length*y/16].join(',');
     }
-    const outline = [point(0,0),point(20,0),point(20,10),point(20,16),point(0,16),point(0,10)].join(' ');
-    s('polygon',{points:outline,fill:color},group);
-    for (const [fill,...coords] of back ? design.back : design.front) {
-      const points=[];
-      for(let i=0;i<coords.length;i+=2) points.push(point(coords[i],coords[i+1]));
-      s('polygon',{points:points.join(' '),fill},group);
+    const edge = [point(0,0),point(20,0),point(20,10),point(20,16)];
+    if (outer && !back) {
+      // 从下摆向领口留出连续的开襟；跨过中线的图案也不会盖住内搭。
+      const gap = design.opening;
+      edge.push(point(10+gap,16),point(10+gap,7),point(11,0),point(9,0),point(10-gap,7),point(10-gap,16));
     }
-    s('polygon',{points:outline,fill:'none',stroke:OUTLINE,'stroke-width':1.5,'stroke-linejoin':'round'},group);
+    edge.push(point(0,16),point(0,10));
+    const outline = 'M'+edge.join(' L')+'Z';
+    pattern(group,back?design.back:design.front,point,color,outline);
+    s('path',{d:outline,fill:'none',stroke:OUTLINE,'stroke-width':1.2,'stroke-linejoin':'round'},group);
+  }
+
+  function drawDecoration(body, design, color, back, [left,top,width,height]) {
+    const group = originalGroup(body,design.slot,back);
+    const point = (x,y)=>[left+x*width/20,top+y*height/16].join(',');
+    const [[, ...coords], ...details] = back?design.back:design.front;
+    const edge = [];
+    for (let i=0;i<coords.length;i+=2) edge.push(point(coords[i],coords[i+1]));
+    const outline = 'M'+edge.join(' L')+'Z';
+    pattern(group,details,point,color,outline);
+    s('path',{d:outline,fill:'none',stroke:OUTLINE,'stroke-width':width>12?1.2:.55,'stroke-linejoin':'round'},group);
+  }
+
+  function drawGlasses(body, design, color, side) {
+    const group = originalGroup(body,'accessory',false);
+    const frame = (w,h,r)=>`M${r-w} ${-h} H${w-r} Q${w} ${-h} ${w} ${r-h}
+      V${h-r} Q${w} ${h} ${w-r} ${h} H${r-w} Q${-w} ${h} ${-w} ${h-r}
+      V${r-h} Q${-w} ${-h} ${r-w} ${-h}Z`;
+    const {radius,rim} = design;
+    const outline = frame(4.8,4.5,radius)+frame(4.8-rim,4.5-rim,Math.max(0,radius-rim));
+    s('path',{d:side?'M-4 -41 H5':'M-1 -39 H1',stroke:color,'stroke-width':rim},group);
+    for (const sign of side?[1]:[-1,1]) {
+      const lens = s('g',{transform:'scale('+sign+' 1) translate('+(side?'8 -40':'5 -39')+')'},group);
+      pattern(lens,design.front,(x,y)=>[(x-10)*.48,(y-8)*9/16].join(','),color,outline);
+    }
+  }
+
+  function drawBottom(parent, design, color, back, seated, sign) {
+    const group = originalGroup(parent,'bottom',back);
+    const skirt = design.cut==='skirt';
+    const length = seated ? Math.min(skirt?6:9,design.length) : design.length;
+    function point(x,y) {
+      const t = y/16;
+      const width = 8+(design.hem-8)*t;
+      if (skirt) return [(seated?2*t:0)+(x-10)*width/10,-11+length*t].join(',');
+      // 单腿从外侧向内侧投影，落座时膝盖前移，脚踝仍与鞋对齐。
+      const cx = seated ? 7 : sign*4;
+      return [cx+sign*(10-x)*Math.min(3.8,width/2)/10,-11+length*t].join(',');
+    }
+    const outline = 'M'+[point(0,0),point(20,0),point(20,16),point(0,16)].join(' L')+'Z';
+    pattern(group,back?design.back:design.front,point,color,outline);
+    s('path',{d:outline,fill:'none',stroke:OUTLINE,'stroke-width':1,'stroke-linejoin':'round'},group);
+  }
+
+  function drawLegs(body, ap, seated, back, design) {
+    const legs = seated ? body : s('g',{class:'rh-legs'},body);
+    const pants = design?.cut==='pants';
+    if (seated) {
+      s('rect',{x:-8,y:-11,width:17,height:6,rx:2.5,fill:ap.bottom_color,stroke:OUTLINE,'stroke-width':1.5},body);
+    }
+    for (const sign of seated?[1]:[-1,1]) {
+      // 一条腿一个动画节点，裤片、花纹和鞋随同一条腿迈步。
+      const step = s('g',{},legs);
+      const cx = seated ? 8 : sign*4;
+      const w = seated ? 6 : ap.bottom_style==='wide'?7.6:5;
+      s('rect',{x:seated?4:cx-w/2,y:seated?-8:-11,width:w,height:seated?7:11,rx:w>6?1:2,
+        fill:design?ap.skin_tone:ap.bottom_color,stroke:OUTLINE,'stroke-width':pants ? .7 : 1.5},step);
+      if (pants) drawBottom(step,design,ap.bottom_color,back,seated,sign);
+      const foot = s('g',{transform:'translate('+cx+' '+(seated?-1:0)+')'},step);
+      if (ap.shoe_style === 'boots') s('rect',{x:-3,y:-5,width:6,height:6,rx:1,fill:ap.shoe_color,stroke:OUTLINE},foot);
+      s('ellipse',{cx:0,cy:0,rx:3.8,ry:2,fill:ap.shoe_color,stroke:OUTLINE,'stroke-width':.6},foot);
+      if (ap.shoe_style === 'sneakers') s('path',{d:'M-3 1 H3',stroke:'#fff','stroke-width':1.5},foot);
+    }
+    if (design?.cut==='skirt') drawBottom(body,design,ap.bottom_color,back,seated);
   }
 
   function renderCharacterSVG(emp, customAppearance, pose = 'stand_idle', opts = {}) {
@@ -279,21 +382,7 @@ window.RehearsalArt = (() => {
     }, body);
 
     // 3. 腿部与鞋
-    const legs = seated ? body : s('g', {class:'rh-legs'}, body);
-    if (seated) {
-      s('rect', { x: -8, y: -11, width: 16, height: 6, rx: 2.5, fill: ap.bottom_color, stroke: OUTLINE, 'stroke-width': 1.5 }, body);
-      s('rect', { x: 4, y: -8, width: 6, height: 7, rx: 2, fill: ap.bottom_color, stroke: OUTLINE, 'stroke-width': 1.5 }, body);
-    } else {
-      const wide = ap.bottom_style === 'wide';
-      for (const cx of [-4,4]) s('rect', { x: cx-(wide?3.8:2.5), y:-11, width:wide?7.6:5, height:11, rx:wide?1:2, fill:ap.bottom_color, stroke:OUTLINE, 'stroke-width':1.5 }, legs);
-    }
-    for (const cx of seated ? [8] : [-4,4]) {
-      const step = s('g', {}, legs);
-      const foot = s('g',{transform:'translate('+cx+' '+(seated?-1:0)+')'},step);
-      if (ap.shoe_style === 'boots') s('rect',{x:-3,y:-5,width:6,height:6,rx:1,fill:ap.shoe_color,stroke:OUTLINE},foot);
-      s('ellipse',{cx:0,cy:0,rx:3.8,ry:2,fill:ap.shoe_color,stroke:OUTLINE,'stroke-width':.6},foot);
-      if (ap.shoe_style === 'sneakers') s('path',{d:'M-3 1 H3',stroke:'#fff','stroke-width':1.5},foot);
-    }
+    drawLegs(body,ap,seated,back,opts.designs?.[ap.bottom_style]);
 
     // 4. 躯干与上衣
     const original = opts.designs?.[ap.top_style];
@@ -321,7 +410,7 @@ window.RehearsalArt = (() => {
       }
 
     }
-    drawLayers(body, ap, seated, back);
+    drawLayers(body, ap, seated, back, opts.designs);
 
     // 5. 头部与五官
     s('circle', { cx: 0, cy: -40, r: 14.5, fill: ap.skin_tone, stroke: OUTLINE, 'stroke-width': 1.9 }, body);
@@ -330,21 +419,15 @@ window.RehearsalArt = (() => {
         fill:ap.hair_color,stroke:OUTLINE,'stroke-width':1.6},body);
       s('path',{d:'M-9 -47 Q-5 -53 5 -51 M-11 -39 Q-8 -36 -9 -33',stroke:'#ffffff40',fill:'none'},body);
       if (ap.hair_style === 'ponytail') s('path',{d:'M-4 -38 Q-10 -21 0 -18 Q8 -23 4 -38 Z',fill:ap.hair_color,stroke:OUTLINE},body);
-      if (ap.headwear === 'headphones') drawAccessory(body,{...ap,accessory:'none'});
     } else if (pose === 'walk') {
       s('path',{d:'M-14 -36 Q-19 -54 0 -56 Q12 -56 15 -46 L3 -45 L-1 -34 Z',fill:ap.hair_color,stroke:OUTLINE},body);
       s('ellipse',{cx:8,cy:-40,rx:1.6,ry:2.3,fill:OUTLINE},body);
       s('path',{d:'M8 -34 q3 2 5 0',stroke:OUTLINE,fill:'none'},body);
-      if (ap.accessory !== 'none') {
-        s('rect',{x:5,y:-44,width:8,height:8,rx:ap.accessory==='round_glasses'?4:1,fill:'none',stroke:'#cad9ef'},body);
-        s('path',{d:'M-3 -41 H5',stroke:'#cad9ef'},body);
-      }
-      drawAccessory(body,{...ap,accessory:'none'});
     } else {
       drawEyesAndMouth(body, ap, pose);
       drawFrontHair(body, ap);
-      drawAccessory(body, ap);
     }
+    drawAccessory(body,ap,opts.designs,back,pose==='walk');
 
     // 7. 手持道具
     if (pose === 'stand_read') {
@@ -395,16 +478,13 @@ window.RehearsalArt = (() => {
     return svg;
   }
 
-  function renderPortraitSVG(emp, customAppearance) {
-    const ap = resolveAppearance(emp, customAppearance);
-    const svg = s('svg', { viewBox: '-22 -58 44 44', width: '100%', height: '100%', 'aria-hidden': 'true' });
-    s('rect', { x: -22, y: -58, width: 44, height: 44, fill: '#1e283a' }, svg);
-    drawBackHair(svg, ap);
-    s('path', { d: 'M-12,-14 Q0,-28 12,-14 Z', fill: ap.outer_style === 'none' ? ap.top_color : ap.outer_color, stroke: OUTLINE, 'stroke-width': 1.5 }, svg);
-    s('circle', { cx: 0, cy: -38, r: 14.5, fill: ap.skin_tone, stroke: OUTLINE, 'stroke-width': 1.8 }, svg);
-    drawEyesAndMouth(svg, ap, 'idle');
-    drawFrontHair(svg, ap);
-    drawAccessory(svg, ap);
+  function renderPortraitSVG(emp, customAppearance, designs) {
+    const svg = renderCharacterSVG(emp,customAppearance,'stand_idle',{designs});
+    svg.removeAttribute('class');
+    svg.setAttribute('viewBox','-23 -63 46 46');
+    svg.setAttribute('width','100%');
+    svg.setAttribute('height','100%');
+    svg.prepend(s('rect',{x:-23,y:-63,width:46,height:46,fill:'#1e283a'}));
     return svg;
   }
 

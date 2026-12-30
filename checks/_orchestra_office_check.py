@@ -122,6 +122,27 @@ def check_backend(tmp: Path):
             generated = hub.request(spec)
             key = generated["clothes"]["top_style"]
             assert generated["design"] == office_design.SAMPLE_TOP
+            originals = {"top_style": generated}
+            for slot, sample in office_design.SAMPLES.items():
+                if slot == "top_style":
+                    continue
+                turn.return_value = (json.dumps(sample), None, None)
+                trial = hub.request(dict(spec, slot=slot))
+                assert trial["design"] == dict(sample, slot=slot)
+                assert trial["clothes"][rehearsal.DESIGN_COLORS[slot]] == sample["color"]
+                assert set(trial["clothes"]) == {slot, rehearsal.DESIGN_COLORS[slot]}
+                assert json.loads(turn.call_args.args[1])["example"] == sample
+                originals[slot] = trial
+            for slot, bad in [("outer_style", dict(opening=0)), ("outer_style", dict(slot="top_style")),
+                              ("bottom_style", dict(cut="coat")), ("bottom_style", dict(length=20)),
+                              ("accessory", dict(rim=True)), ("headwear", dict(back=[])),
+                              ("neckwear", dict(color="#112233")), ("neckwear", dict(front=[["url(x)",0,0,1,1,2,0]]))]:
+                turn.return_value = (json.dumps(dict(office_design.SAMPLES[slot], **bad)), None, None)
+                expect_error(lambda: hub.request(dict(spec, slot=slot)), "图案坐标")
+            turn.reset_mock()
+            expect_error(lambda: hub.request(dict(spec, slot="hair_style")), "类别")
+            turn.assert_not_called()
+            assert not rehearsal.load(hub.desk("default").folder)["wardrobe"]["designs"]
 
         # 4. 分件外观白名单校验与持久化
         data = hub.request({
@@ -149,6 +170,43 @@ def check_backend(tmp: Path):
         assert restored["wardrobe"]["people"]["one"] == prefs
         assert restored["wardrobe"]["designs"] == saved["designs"]
         assert restored["wardrobe"]["suits"] == saved["suits"]
+
+        # 无 slot 的旧上装与新裁片混搭，颜色、跨员工共享和个人收藏分别持久化。
+        designs = {row["clothes"][slot]: row["design"] for slot, row in originals.items()}
+        full = {k: v for row in originals.values() for k, v in row["clothes"].items()}
+        full.update(neckwear_color="#ccbbaa", headwear_color="#eeddcc", accessory_color="#ddeeff")
+        assert not rehearsal.clean_outfit({"outer_style": key, "accessory": full["headwear"],
+                                           "top_style": full["outer_style"]}, designs)
+        public = [dict(name="夜航", clothes=full)]
+        fav = sorted(slot+":"+full[slot] for slot in originals)
+        change = dict(op="office_edit", action="set_appearance", employee_id="two", appearance=full,
+                      edit_revision=b["edit_revision"])
+        broken = dict(designs={full["accessory"]: dict(originals["accessory"]["design"], radius=999)},
+                      suits=[], prefs={})
+        expect_error(lambda: hub.request(dict(change, wardrobe=broken)), "未通过校验")
+        edit = dict(designs=designs, suits=public, prefs=dict(hidden=["outer_style:"+key], stars=fav))
+        b = hub.request(dict(change, wardrobe=edit))["building"]
+        restored = rehearsal.load(hub.desk("default").folder)
+        assert restored["appearances"]["two"] == full and restored["appearances"]["one"] == custom
+        assert restored["wardrobe"] == dict(designs=designs, suits=public,
+                                             people=dict(one=prefs, two=dict(hidden=[], stars=fav)))
+
+        # 移除是在同一事务中释放名额，不能破坏他人穿着、收藏或公共套装。
+        remove = dict(op="office_edit", action="set_appearance", employee_id="one", appearance=custom,
+                      edit_revision=b["edit_revision"], wardrobe=dict(removed=[full["accessory"]], suits=[], prefs=prefs))
+        expect_error(lambda: hub.request(remove), "穿着")
+        remove.update(employee_id="two", appearance=None)
+        remove["wardrobe"]["suits"] = public
+        expect_error(lambda: hub.request(remove), "公共套装")
+        remove["wardrobe"].update(suits=[], prefs=dict(stars=fav))
+        expect_error(lambda: hub.request(remove), "收藏")
+        remove["wardrobe"]["prefs"] = dict(hidden=fav)
+        draft = hub.request(dict(remove, draft=True))
+        assert full["accessory"] not in draft["building"]["wardrobe"]["designs"]
+        assert "accessory:"+full["accessory"] not in draft["building"]["wardrobe"]["people"]["two"]["hidden"]
+        hub.request(dict(op="office_draft", action="cancel", draft_id=draft["draft_id"],
+                         edit_revision=draft["building"]["edit_revision"]))
+        assert rehearsal.load(hub.desk("default").folder)["wardrobe"]["designs"] == designs
 
         # 5. 实时状态细分 + 未入驻员工异常穿透
         desk = hub.desk("default")

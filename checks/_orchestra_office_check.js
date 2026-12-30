@@ -293,7 +293,8 @@ async function run() {
     await pick('背面');
     assert.equal(await original.getAttribute('data-side'),'back');
     await pick('坐姿');
-    assert.equal(await original.locator('polygon').count(),6);
+    assert.equal(await original.locator('polygon').count(),4);
+    assert.equal(await original.locator('[clip-path]').count(),1);
     await pick('查看整套');
     assert.ok(await closet.locator('.wc-model [fill="#334455"]').count()>0);
     await pick('收入衣柜');
@@ -331,6 +332,97 @@ async function run() {
     assert.equal(await closet.locator('.wc-grid [aria-pressed=true]').textContent(),'短夹克');
     await page.keyboard.press('Escape');
     await closet.waitFor({state:'detached'});
+
+    // 多部位试穿：只改目标裁片，收纳和穿着的单品随同一份草稿提交。
+    await dress();
+    await pick('暮蓝飞鸟');
+    await pick('AI 设计');
+    const model = closet.locator('.wc-model');
+    const design = async (slot,desc,name) => {
+      await pick('原创'+slot);
+      await closet.locator('textarea').fill(desc);
+      await pick('生成并试穿');
+      await closet.getByText('已试穿「'+name+'」',{exact:true}).waitFor({timeout:5000});
+    };
+    await design('外套','深灰双排扣西装','银扣夜航');
+    const coat = model.locator('.rh-original-outer');
+    const hem = () => coat.evaluate(el=>el.getBBox().height);
+    assert.equal(await hem(),19);
+    assert.equal(await original.count(),1);
+    // 开襟中央必须留空，背后则为整片，落座时衣摆缩短。
+    const closed = () => coat.locator('clipPath path').evaluate(p=>p.isPointInFill(new DOMPoint(0,-16)));
+    assert.equal(await closed(),false);
+    await pick('背面');
+    assert.equal(await closed(),true);
+    await pick('坐姿');
+    assert.equal(await hem(),16);
+    await pick('正面');
+    await pick('收入衣柜');
+    await design('下装','红色格裙','落日格裙');
+    await pick('单看下装');
+    assert.equal(await coat.count(),0);
+    await pick('查看整套');
+    assert.equal(await coat.count(),1);
+    await pick('收入衣柜');
+    await design('下装','侧线长裤','极夜侧线裤');
+    await design('头饰','贝雷帽','海盐贝雷帽');
+    await design('眼镜','圆角眼镜','琥珀眉框');
+    await design('胸饰','羽毛胸针','金羽胸针');
+    await pick('收入衣柜');
+    assert.equal(await model.locator('.rh-original-accessory clipPath').count(),2);
+    assert.equal(await model.locator('.rh-original-neckwear').count(),1);
+    await pick('背面');
+    assert.equal(await model.locator('.rh-original-neckwear,.rh-original-accessory').count(),0);
+    assert.equal(await model.locator('.rh-original-headwear[data-side=back]').count(),1);
+    for (const direction of ['左侧','右侧']) {
+      await pick(direction);
+      assert.equal(await model.locator('.rh-original-accessory clipPath').count(),1);
+      assert.equal(await model.locator('.rh-legs > g:has(.rh-original-bottom):has(ellipse)').count(),2);
+    }
+    await pick('坐姿');
+    assert.equal(await model.locator('.rh-original-bottom').count(),1);
+    await pick('正面');
+    await pick('单品');
+    await pick('胸饰');
+    await closet.locator('input[type=color]').fill('#ed9365');
+    await pick('收藏金羽胸针');
+    await pick('归档金羽胸针');
+    assert.equal(await model.locator('.rh-original-neckwear [fill="#ed9365"]').count(),1);
+    await pick('公共套装');
+    await closet.locator('.wc-extra input').fill('航海家');
+    await pick('存为套装');
+    await pick('晚班');
+    assert.equal(await coat.count(),0);
+    await pick('加入草稿');
+    await closet.waitFor({state:'detached'});
+    await dress();
+    await pick('归档');
+    await pick('恢复金羽胸针');
+    await pick('收藏');
+    await pick('金羽胸针');
+    await pick('公共套装');
+    await pick('航海家');
+    assert.equal(await model.locator('.rh-original-neckwear [fill="#ed9365"]').count(),1);
+    assert.equal(await model.locator('.rh-original-bottom').count(),2);
+    await pick('单品');
+    await pick('下装');
+    await pick('落日格裙');
+    assert.equal(await model.locator('.rh-original-bottom').count(),1);
+    await pick('归档落日格裙');
+    await pick('归档');
+    await pick('移除落日格裙');
+    assert.match(await closet.getByRole('status').innerText(),/穿着/);
+    await pick('撤销');
+    await pick('移除落日格裙');
+    await pick('确认移除落日格裙');
+    assert.equal(await closet.getByText('落日格裙',{exact:true}).count(),0);
+    await pick('撤销');
+    await pick('恢复落日格裙');
+    await pick('加入草稿');
+    await closet.waitFor({state:'detached'});
+    assert.equal(await page.locator('.rh-panel .rh-avatar-lg .rh-original-headwear').count(),1);
+    assert.equal(await page.locator('.rh-actor .rh-original-outer').count(),1);
+    assert.deepEqual((await callPy({op:'office_building'})).data.building.wardrobe.designs,{});
 
     // 6. 点击开发部门房间，验证右侧面板可滚动且底部「房间设置」可见可点，再执行 AI 装修预览 + 应用
     await page.click('#rehearsal .rh-room:has-text("开发部门")');
@@ -382,6 +474,9 @@ async function run() {
     // 切换状态文字时人物脚底不应随之移动。
     await page.click('.rh-zoom button:nth-child(2)');
     await page.click('.rh-zoom button:first-child');
+    const committed = (await callPy({op:'office_building'})).data.building;
+    assert.equal(Object.keys(committed.wardrobe.designs).length,7);
+    assert.equal(committed.appearances.one.neckwear_color,'#ed9365');
     const foot = () => page.locator('.rh-actor-art').first().evaluate(el =>
       el.getBoundingClientRect().bottom - el.closest('.rh-room-stage').getBoundingClientRect().bottom);
     const baseline = await foot();
@@ -659,6 +754,8 @@ async function run() {
     await page.click('#office');
     assert.equal(await view(), saved);
 
+    // 重开后先等待基准事件序列建立，避免把新事件误当作进入办公室前的历史。
+    await refresh();
     phase='report';
     await refresh();
     const sent=page.locator('.rh-signal[data-source="one"][data-target="main"]');
