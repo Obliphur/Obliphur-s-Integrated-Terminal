@@ -205,14 +205,19 @@ class MusicLibrary(private val dataDir: File, private val assets: AssetManager) 
     private fun scoreXml(file: File): InputStream {
         if (file.extension.lowercase() !in setOf("mscz", "mxl")) return FileInputStream(file)
         val zip = ZipInputStream(FileInputStream(file))
-        while (true) {
-            val entry = zip.nextEntry ?: break
-            val name = entry.name.lowercase()
-            if (!entry.isDirectory && name.endsWith(".xml", ignoreCase = true) && !name.startsWith("meta-inf/")) return zip
-            if (!entry.isDirectory && name.endsWith(".mscx")) return zip
-            zip.closeEntry()
+        try {
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                val name = entry.name.lowercase()
+                if (!entry.isDirectory && name.endsWith(".xml", ignoreCase = true) && !name.startsWith("meta-inf/")) return zip
+                if (!entry.isDirectory && name.endsWith(".mscx")) return zip
+                zip.closeEntry()
+            }
+        } catch (e: Exception) {
+            runCatching { zip.close() }
+            throw e
         }
-        zip.close()
+        runCatching { zip.close() }
         error("压缩包中没有可读取的乐谱")
     }
 }

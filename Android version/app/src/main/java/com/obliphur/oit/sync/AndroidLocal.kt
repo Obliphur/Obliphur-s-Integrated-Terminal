@@ -207,27 +207,31 @@ class AndroidLocal(private val app: OitApp) : SyncLocal {
 
     override fun takeRemotePhotoFromPeer(peerId: String, who: String, requestId: String, multi: Boolean): JSONObject {
         val reqId = requestId.ifBlank { java.util.UUID.randomUUID().toString() }
-        val returned = java.util.concurrent.atomic.AtomicBoolean(false)
-        val callbackFired = java.util.concurrent.atomic.AtomicBoolean(false)
+        val photoLock = Any()
+        var returned = false
+        var callbackFired = false
         if (peerId.isNotEmpty()) remotePhotoPeers[reqId] = peerId
         val latch = java.util.concurrent.CountDownLatch(1)
         var result: Pair<ByteArray?, String> = null to "等待手机拍照超时（请确保手机屏幕已点亮并打开 OIT）"
         val cb: (ByteArray?, String) -> Unit = { bytes, err ->
-            callbackFired.set(true)
-            if (returned.get()) {
-                val targetPeer = remotePhotoPeers.remove(reqId).orEmpty().ifEmpty { peerId }
-                if (bytes != null && bytes.isNotEmpty()) {
-                    pushDelayedRemotePhoto(targetPeer, reqId, bytes)
+            val delayedPeer = synchronized(photoLock) {
+                callbackFired = true
+                if (returned) {
+                    remotePhotoPeers.remove(reqId).orEmpty().ifEmpty { peerId }
+                } else {
+                    remotePhotoPeers.remove(reqId)
+                    result = bytes to err
+                    latch.countDown()
+                    ""
                 }
-            } else {
-                remotePhotoPeers.remove(reqId)
-                result = bytes to err
-                latch.countDown()
+            }
+            if (delayedPeer.isNotEmpty() && bytes != null && bytes.isNotEmpty()) {
+                pushDelayedRemotePhoto(delayedPeer, reqId, bytes)
             }
         }
         val state = com.obliphur.oit.ui.MainActivity.requestRemotePhoto(app, who, reqId, cb)
         if (state == "waiting_user_tap") {
-            returned.set(true)
+            synchronized(photoLock) { returned = true }
             return JSONObject()
                 .put("waiting_user_tap", true)
                 .put("status", "waiting_user_tap")
@@ -235,6 +239,7 @@ class AndroidLocal(private val app: OitApp) : SyncLocal {
                 .apply { if (multi) put("multi", true) }
         }
         if (state != "launched") {
+            synchronized(photoLock) { returned = true }
             remotePhotoPeers.remove(reqId)
             return JSONObject()
                 .put("request_id", reqId)
@@ -243,20 +248,22 @@ class AndroidLocal(private val app: OitApp) : SyncLocal {
         try {
             val got = latch.await(110, java.util.concurrent.TimeUnit.SECONDS)
             if (!got) {
-                returned.set(true)
-                // 如果恰好在 set(true) 之前回调刚完成，仍保留直接返回；否则保留 peer 映射等晚到照片静默推送
-                if (!callbackFired.get()) {
+                val timedOut = synchronized(photoLock) {
+                    returned = true
+                    !callbackFired
+                }
+                if (timedOut) {
                     return JSONObject().put("request_id", reqId).put("error", "等待手机拍照超时（请确保手机屏幕已点亮并打开 OIT）")
                 }
             }
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
-            returned.set(true)
+            synchronized(photoLock) { returned = true }
             remotePhotoPeers.remove(reqId)
             return JSONObject().put("request_id", reqId).put("error", "等待手机拍照被中断")
         }
         remotePhotoPeers.remove(reqId)
-        val (bytes, err) = result
+        val (bytes, err) = synchronized(photoLock) { result }
         return JSONObject().put("request_id", reqId).apply {
             if (multi) put("multi", true)
             if (bytes != null && bytes.isNotEmpty()) {

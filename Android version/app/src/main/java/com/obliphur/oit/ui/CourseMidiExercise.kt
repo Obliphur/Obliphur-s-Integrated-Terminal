@@ -94,7 +94,7 @@ private fun PianoRoom(input: MusicMidiInput, piece: JSONObject, busy: Boolean, e
     val width = LocalConfiguration.current.screenWidthDp
     val bars = if (score == null) 1 else minOf(score.measures, ((width - 80) / (score.meter * 46)).coerceIn(1, 4))
     var first by remember { mutableIntStateOf(0) }
-    val bpm = piece.optInt("target_bpm", 60) * speed / 100
+    val bpm = (piece.optInt("target_bpm", 60) * speed / 100).coerceAtLeast(20)
     val locked = recording || countdown > 0 || demo || busy
     val virtual = selected.isEmpty()
     var session by remember { mutableIntStateOf(0) }

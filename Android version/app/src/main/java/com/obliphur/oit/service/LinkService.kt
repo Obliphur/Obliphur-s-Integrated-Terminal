@@ -84,7 +84,7 @@ class LinkService : Service() {
         if (!l.serve()) { l.stop(); return }                 // 端口被占 = 已经有一个在运行
         link = l
         log("link started")
-        Thread({
+        probeThread = Thread({
             while (!dead) {
                 try {
                     l.selfCheck()
@@ -101,14 +101,18 @@ class LinkService : Service() {
                 }
                 try { Thread.sleep(LinkCore.PROBE_EVERY_MS) } catch (_: InterruptedException) { }
             }
-        }, "oit-link-probe").apply { isDaemon = true }.start()
+        }, "oit-link-probe").apply { isDaemon = true; start() }
     }
 
+    @Volatile private var probeThread: Thread? = null
+
     /** 绑定了其他设备时: 熄屏后 CPU 和 Wi-Fi 也不睡下去, 别的设备的联动程序随时能连进来 (同 CoreService.holdLocks). */
+    @Synchronized
     @Suppress("DEPRECATION")
     private fun holdLocks(want: Boolean) {
-        if (want == (wake != null)) return
-        if (!want) {
+        val active = want && !dead
+        if (active == (wake != null)) return
+        if (!active) {
             runCatching { wake?.release() }
             runCatching { wifi?.release() }
             wake = null; wifi = null
@@ -127,6 +131,7 @@ class LinkService : Service() {
 
     override fun onDestroy() {
         dead = true
+        probeThread?.interrupt()
         holdLocks(false)
         link?.stop()
         link = null

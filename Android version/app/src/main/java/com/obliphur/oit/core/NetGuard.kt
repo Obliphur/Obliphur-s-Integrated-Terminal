@@ -72,10 +72,12 @@ class NetGuard(
     private var sinceEnforce = 0.0
 
     init {
+        // 先读取关闭前的 live 状态，避免 load() 跨零点还款调用 save() 时将其覆盖成 offline。
+        val savedLive = Store.readObj(stateFile)?.optJSONObject("live")
         load()
         loadUsage()
         // 关闭前的联网状态: 申请还在等就接着等, 联网还没到时间就接着联网 (到原来的结束时刻为止)
-        Store.readObj(stateFile)?.optJSONObject("live")?.let { adopt(it, apply = false) }
+        savedLive?.let { adopt(it, apply = false) }
     }
 
     private fun day(offset: Long = 0): LocalDate =

@@ -45,6 +45,8 @@ class RecordService : Service() {
     @Volatile private var screen: ScreenJob? = null
     private var screenLock: android.os.PowerManager.WakeLock? = null
     private val stateLock = Any()
+    @Volatile private var destroyed = false
+    @Volatile private var lastStartId = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -92,14 +94,27 @@ class RecordService : Service() {
                     // 等上一段的摄像头真正关掉再开新的 (马上重开很多手机会报"摄像头被占用", 这一段就录不成)
                     var opened = false
                     val reopen = Runnable {
-                        if (!opened && cam == null && state["camera"] == "running") {
-                            opened = true
-                            cam = CamJob(c.mgr, c.id).also { it.start() }
+                        val shouldOpen = synchronized(stateLock) {
+                            if (!opened && !destroyed && cam == null && state["camera"] == "running") {
+                                opened = true
+                                true
+                            } else false
+                        }
+                        if (shouldOpen) {
+                            runCatching {
+                                val next = CamJob(c.mgr, c.id)
+                                next.start()
+                                synchronized(stateLock) {
+                                    if (destroyed) next.stop() else cam = next
+                                }
+                            }.onFailure {
+                                fail("camera", it as? Exception ?: Exception(it))
+                            }
                         }
                     }
                     c.onClosed = { h.post(reopen) }
+                    synchronized(stateLock) { cam = null }
                     c.stop()
-                    cam = null
                     h.postDelayed(reopen, 3000)              // 收不到"已关闭"的回调时也接着录
                 }
             }, 2000)
@@ -108,8 +123,8 @@ class RecordService : Service() {
 
     /** 录像时拿一个屏幕唤醒锁, 让屏幕不自动熄灭 (停录时放开). */
     @Suppress("DEPRECATION", "WakelockTimeout")
-    private fun keepScreen(on: Boolean) {
-        if (on && screenLock == null) {
+    private fun keepScreen(on: Boolean) = synchronized(stateLock) {
+        if (on && !destroyed && screenLock == null) {
             screenLock = runCatching {
                 (getSystemService(POWER_SERVICE) as android.os.PowerManager)
                     .newWakeLock(android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK, "oit:rec").apply { acquire() }
@@ -121,6 +136,7 @@ class RecordService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStartId = startId
         val action = intent?.action
         val (wantCam, wantScreen) = synchronized(stateLock) {
             (cam != null || camPending || action == ACT_CAMERA) to (screen != null || action == ACT_SCREEN)
@@ -129,7 +145,7 @@ class RecordService : Service() {
         if (!wantCam && !wantScreen) {
             keepScreen(false)
             runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
-            stopSelf()
+            stopSelfResult(startId)
             return START_NOT_STICKY
         }
         val fgOk = enterForeground(wantCam, wantScreen)
@@ -137,14 +153,22 @@ class RecordService : Service() {
             when (action) {
                 ACT_CAMERA -> if (fgOk && cam == null) startCamWhenOriented(0)
                 ACT_SCREEN -> if (fgOk && screen == null) startScreen(intent)
-                ACT_STOP_CAMERA -> synchronized(stateLock) { camPending = false; cam?.stop(); cam = null }
-                ACT_STOP_SCREEN -> synchronized(stateLock) { screen?.stop(); screen = null }
+                ACT_STOP_CAMERA -> {
+                    val old = synchronized(stateLock) { camPending = false; val c = cam; cam = null; c }
+                    old?.stop()
+                }
+                ACT_STOP_SCREEN -> {
+                    val old = synchronized(stateLock) { val s = screen; screen = null; s }
+                    old?.stop()
+                }
             }
             val (hasCam, hasPending, hasScreen) = synchronized(stateLock) { Triple(cam != null, camPending, screen != null) }
             if (!hasCam && !hasPending && !hasScreen) {
                 keepScreen(false)
-                runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
-                stopSelf()
+                if (startId == lastStartId) {
+                    runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+                    stopSelfResult(startId)
+                }
             } else {
                 if (enterForeground(hasCam || hasPending, hasScreen)) keepScreen(true)
             }
@@ -153,11 +177,21 @@ class RecordService : Service() {
     }
 
     override fun onDestroy() {
+        destroyed = true
         running = false
         runCatching { orient.disable() }
         keepScreen(false)
         runCatching { unregisterReceiver(screenOn) }
-        h.post { synchronized(stateLock) { camPending = false; cam?.stop(); screen?.stop(); cam = null; screen = null } }
+        h.post {
+            val (oldCam, oldScreen) = synchronized(stateLock) {
+                camPending = false
+                val pair = cam to screen
+                cam = null; screen = null
+                pair
+            }
+            oldCam?.stop()
+            oldScreen?.stop()
+        }
         h.postDelayed({ thread.quitSafely() }, 500)
         state.clear()
         super.onDestroy()
@@ -232,7 +266,7 @@ class RecordService : Service() {
         }
     }
 
-    private val recCid: String get() = OitApp.instance.core.contract.live.optString("id", "")
+    private val recCid: String get() = OitApp.instance.core.contract.activeContractId
     private val recDataDir: File get() = File(OitApp.instance.filesDir, "data")
 
     private fun seal(kind: String, part: File, fin: File) {
@@ -264,7 +298,12 @@ class RecordService : Service() {
             val id = mgr.cameraIdList.firstOrNull {
                 mgr.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == CameraMetadata.LENS_FACING_FRONT
             } ?: mgr.cameraIdList.firstOrNull() ?: run { fail("camera", Exception("no camera")); return }
-            cam = CamJob(mgr, id).also { it.start() }
+            val next = CamJob(mgr, id)
+            next.start()
+            synchronized(stateLock) {
+                if (destroyed) { next.stop(); return }
+                cam = next
+            }
             state["camera"] = "running"
         } catch (e: Exception) { fail("camera", e) }
     }
@@ -329,29 +368,39 @@ class RecordService : Service() {
                     val surface = r.surface
                     val meterSurface = m.surface
                     @Suppress("DEPRECATION")
-                    d.createCaptureSession(listOf(surface, meterSurface), object : CameraCaptureSession.StateCallback() {
-                        override fun onConfigured(s: CameraCaptureSession) {
-                            if (closed) return
-                            session = s
-                            val run = d.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply { addTarget(meterSurface) }
-                            s.setRepeatingRequest(run.build(), null, h)
-                            val shot = d.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply { addTarget(surface) }.build()
-                            runCatching { rec!!.start() }.onFailure { fail("camera", it as Exception); return }
-                            val tick = object : Runnable {
-                                override fun run() {
-                                    if (closed) return
-                                    runCatching { s.capture(shot, null, h) }
-                                    h.postDelayed(this, STILL_EVERY_MS)
+                    try {
+                        d.createCaptureSession(listOf(surface, meterSurface), object : CameraCaptureSession.StateCallback() {
+                            override fun onConfigured(s: CameraCaptureSession) {
+                                if (closed) return
+                                session = s
+                                try {
+                                    val run = d.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply { addTarget(meterSurface) }
+                                    s.setRepeatingRequest(run.build(), null, h)
+                                    val shot = d.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply { addTarget(surface) }.build()
+                                    rec!!.start()
+                                    val tick = object : Runnable {
+                                        override fun run() {
+                                            if (closed) return
+                                            runCatching { s.capture(shot, null, h) }
+                                            h.postDelayed(this, STILL_EVERY_MS)
+                                        }
+                                    }
+                                    h.postDelayed(tick, FIRST_SHOT_MS)       // 等一下再拍第一张 (自动曝光要几帧才稳)
+                                } catch (e: Exception) {
+                                    fail("camera", e)
+                                    stop()
                                 }
                             }
-                            h.postDelayed(tick, FIRST_SHOT_MS)       // 等一下再拍第一张 (自动曝光要几帧才稳)
-                        }
-                        override fun onConfigureFailed(s: CameraCaptureSession) = fail("camera", Exception("session"))
-                    }, h)
+                            override fun onConfigureFailed(s: CameraCaptureSession) { fail("camera", Exception("session")); stop() }
+                        }, h)
+                    } catch (e: Exception) {
+                        fail("camera", e)
+                        stop()
+                    }
                 }
                 override fun onClosed(d: CameraDevice) { onClosed?.invoke(); onClosed = null }
                 override fun onDisconnected(d: CameraDevice) { fail("camera", Exception("disconnected")); stop() }
-                override fun onError(d: CameraDevice, err: Int) { fail("camera", Exception("camera error $err")) }
+                override fun onError(d: CameraDevice, err: Int) { fail("camera", Exception("camera error $err")); stop() }
             }, h)
         }
 
@@ -377,8 +426,14 @@ class RecordService : Service() {
         try {
             val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             val proj = mpm.getMediaProjection(code, data) ?: run { fail("screen", Exception("projection")); return }
-            screen = ScreenJob(proj).also { it.start() }
-            state["screen"] = "running"
+            val job = ScreenJob(proj)
+            if (job.start()) {
+                synchronized(stateLock) {
+                    if (destroyed) { job.stop(); return }
+                    screen = job
+                }
+                state["screen"] = "running"
+            }
         } catch (e: Exception) { fail("screen", e) }
     }
 
@@ -398,32 +453,37 @@ class RecordService : Service() {
         }
         init { val (p, f) = newPart("screen"); part = p; fin = f }
 
-        fun start() {
-            val dm = DisplayMetrics()
-            @Suppress("DEPRECATION")
-            (getSystemService(WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealMetrics(dm)
-            w = dm.widthPixels; hgt = dm.heightPixels
-            val cap = 960
-            if (maxOf(w, hgt) > cap) { val s = cap.toDouble() / maxOf(w, hgt); w = even((w * s).toInt()); hgt = even((hgt * s).toInt()) }
-            else { w = even(w); hgt = even(hgt) }
-            rec = buildRecorder(part, w, hgt, STILL_BITRATE)
-            recSurface = rec!!.surface
-            // 投屏的画面先到 ImageReader (只留最近的一帧), 每 30 秒把它截下来画进 MediaRecorder 的 surface (= 一张截图)
-            reader = ImageReader.newInstance(w, hgt, PixelFormat.RGBA_8888, 3).apply {
-                setOnImageAvailableListener({ r ->
-                    val img = runCatching { r.acquireLatestImage() }.getOrNull() ?: return@setOnImageAvailableListener
-                    if (closed) { img.close(); return@setOnImageAvailableListener }
-                    latest?.close()
-                    latest = img
-                }, h)
-            }
-            proj.registerCallback(cb, h)
-            runCatching {
+        fun start(): Boolean {
+            try {
+                val dm = DisplayMetrics()
+                @Suppress("DEPRECATION")
+                (getSystemService(WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealMetrics(dm)
+                w = dm.widthPixels; hgt = dm.heightPixels
+                val cap = 960
+                if (maxOf(w, hgt) > cap) { val s = cap.toDouble() / maxOf(w, hgt); w = even((w * s).toInt()); hgt = even((hgt * s).toInt()) }
+                else { w = even(w); hgt = even(hgt) }
+                rec = buildRecorder(part, w, hgt, STILL_BITRATE)
+                recSurface = rec!!.surface
+                // 投屏的画面先到 ImageReader (只留最近的一帧), 每 30 秒把它截下来画进 MediaRecorder 的 surface (= 一张截图)
+                reader = ImageReader.newInstance(w, hgt, PixelFormat.RGBA_8888, 3).apply {
+                    setOnImageAvailableListener({ r ->
+                        val img = runCatching { r.acquireLatestImage() }.getOrNull() ?: return@setOnImageAvailableListener
+                        if (closed) { img.close(); return@setOnImageAvailableListener }
+                        latest?.close()
+                        latest = img
+                    }, h)
+                }
+                proj.registerCallback(cb, h)
                 vd = proj.createVirtualDisplay("oit-rec", w, hgt, dm.densityDpi,
                     android.hardware.display.DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader!!.surface, null, h)
                 rec!!.start()
                 h.postDelayed(shot, FIRST_SHOT_MS)
-            }.onFailure { fail("screen", it as Exception); stop() }
+                return true
+            } catch (e: Exception) {
+                fail("screen", e)
+                stop()
+                return false
+            }
         }
 
         /** 截一张图 (最近的一帧) 送进录像; 每 [STILL_EVERY_MS] 毫秒一次. */
@@ -513,6 +573,8 @@ class RecordService : Service() {
 
         /** kind → "running" / "failed:<原因>"; RecordManager 每秒读一次判断状态. */
         val state = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+        fun isRunning(): Boolean = running
 
         fun command(ctx: Context, action: String, projCode: Int = 0, projData: Intent? = null) {
             val isStop = action == ACT_STOP_CAMERA || action == ACT_STOP_SCREEN

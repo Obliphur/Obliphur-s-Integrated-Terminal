@@ -2,8 +2,6 @@ package com.obliphur.oit.ui
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
@@ -59,12 +57,8 @@ fun ModelPicker(profile: () -> Profile, onPick: (String) -> Unit) {
         Box {
             TextButton({ open = true }) { Text("▾  " + p.model.ifEmpty { "—" }, color = o.text, fontSize = 13.sp) }
             DropdownMenu(open, { open = false }) {
-                Box(androidx.compose.ui.Modifier.verticalScroll(rememberScrollState())) {
-                    androidx.compose.foundation.layout.Column {
-                        for (m in options) DropdownMenuItem(text = { Text(m, color = if (m == p.model) o.accent else o.text) },
-                            onClick = { open = false; onPick(m) })
-                    }
-                }
+                for (m in options) DropdownMenuItem(text = { Text(m, color = if (m == p.model) o.accent else o.text) },
+                    onClick = { open = false; onPick(m) })
             }
         }
         TextButton({

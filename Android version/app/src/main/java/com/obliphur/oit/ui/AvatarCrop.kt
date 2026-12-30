@@ -17,8 +17,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -52,11 +55,23 @@ private fun decode(ctx: android.content.Context, uri: Uri, maxSide: Int): Bitmap
 fun AvatarCropDialog(uri: Uri, onDone: (Bitmap?, Bitmap?) -> Unit) {
     val o = LocalOit.current
     val ctx = LocalContext.current
-    val src = remember(uri) { decode(ctx, uri, 2048) }
-    if (src == null) {
-        LaunchedEffect(uri) { OitAppToast(tr("打不开这张图片.")); onDone(null, null) }
+    var loaded by remember(uri) { mutableStateOf<Pair<Boolean, Bitmap?>>(false to null) }
+    LaunchedEffect(uri) {
+        val bmp = withContext(Dispatchers.IO) { decode(ctx, uri, 2048) }
+        loaded = true to bmp
+        if (bmp == null) {
+            OitAppToast(tr("打不开这张图片."))
+            onDone(null, null)
+        }
+    }
+    if (!loaded.first) {
+        AlertDialog(onDismissRequest = { onDone(null, null) }, containerColor = o.bg,
+            title = { Text(tr("截取头像")) },
+            text = { Text(tr("正在读取图片…"), color = o.dim) },
+            confirmButton = { TextButton({ onDone(null, null) }) { Text(tr("取消"), color = o.dim) } })
         return
     }
+    val src = loaded.second ?: return
     val box = 300.dp
     val boxPx = with(LocalDensity.current) { box.toPx() }
     val q = boxPx * 0.82f

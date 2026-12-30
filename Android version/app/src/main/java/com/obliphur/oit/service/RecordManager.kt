@@ -32,6 +32,7 @@ class RecordManager(private val app: OitApp) {
     private var flushAt = 0L
     private var purgeAt = 0L
     @Volatile private var flushing = false
+    private val outboxLock = Any()
     private val outboxFile get() = File(dataDir, "rec_outbox.json")
 
     /** 界面该做的事 (MainActivity 每次可见时看一眼): 要录屏授权 / 要摄像头权限. */
@@ -45,7 +46,7 @@ class RecordManager(private val app: OitApp) {
     fun tick() {
         val c = core.contract
         val me = core.myId()
-        val cid = if (c.active) c.live.optString("id", "") else ""
+        val cid = if (c.active) c.activeContractId else ""
         // 记下进行中合约的 主人 (结束后要用它来决定片段发给谁)
         if (c.active) { activeCid = cid; activeOwner = c.owner }
         else if (activeCid.isNotEmpty()) { afterContract(activeCid, activeOwner); activeCid = ""; activeOwner = "" }
@@ -65,6 +66,7 @@ class RecordManager(private val app: OitApp) {
         if (recording("camera") && camSince > 0 && now - camSince >= SEGMENT_MS) {
             stop("camera")
             camSince = 0L
+            retryAt["camera"] = now + 1500L
         }
         // 录像超过 3 天自动清除 (MECHANICS 18.8): 每小时一次
         if (now >= purgeAt) {
@@ -97,6 +99,8 @@ class RecordManager(private val app: OitApp) {
             if (now < (retryAt[kind] ?: 0)) continue
             // 摄像头要先有 CAMERA 权限才开始 (没有就等界面申请, needCamera 已置位), 否则会一开就失败
             if (kind == "camera" && !granted(android.Manifest.permission.CAMERA)) continue
+            // Android 14/15 后台拉起 camera FGS 会抛 SecurityException 进而触发 ForegroundServiceDidNotStartInTimeException
+            if (kind == "camera" && android.os.Build.VERSION.SDK_INT >= 34 && !app.foreground && !RecordService.isRunning()) continue
             start(kind)
         }
         // 换了合约: 清掉上一个合约的跳过记录
@@ -178,10 +182,13 @@ class RecordManager(private val app: OitApp) {
         }
         // 记进待发送的清单 (存在数据目录里, 重开 OIT 也还在), 由 tick 每 30 秒试一次:
         // 等这个合约的片段都封装 (加密) 完, 主人是在线的电脑时把各路片段全部发出去, 全部发成功才划掉
-        val box = readOutbox()
-        if ((0 until box.length()).none { box.optJSONObject(it)?.optString("cid") == cid }) {
-            box.put(JSONObject().put("cid", cid).put("owner", owner).put("at", System.currentTimeMillis()))
-            com.obliphur.oit.core.Store.write(outboxFile, JSONObject().put("items", box))
+        val box = synchronized(outboxLock) {
+            val cur = readOutbox()
+            if ((0 until cur.length()).none { cur.optJSONObject(it)?.optString("cid") == cid }) {
+                cur.put(JSONObject().put("cid", cid).put("owner", owner).put("at", System.currentTimeMillis()))
+                com.obliphur.oit.core.Store.write(outboxFile, JSONObject().put("items", cur))
+            }
+            cur
         }
         flushAt = 0L
     }
@@ -195,17 +202,31 @@ class RecordManager(private val app: OitApp) {
         flushing = true
         Thread {
             try {
-                val box = readOutbox()
-                val left = org.json.JSONArray()
-                val now = System.currentTimeMillis()
-                for (i in 0 until box.length()) {
-                    val e = box.optJSONObject(i) ?: continue
-                    val cid = e.optString("cid"); val owner = e.optString("owner")
-                    if (cid.isEmpty() || now - e.optLong("at") > OUTBOX_DAYS * 86_400_000L) continue   // 太久了: 放弃 (片段仍在本机)
-                    if (!sendAll(sync, cid, owner)) left.put(e)
+                val snapshot = synchronized(outboxLock) {
+                    val b = readOutbox()
+                    (0 until b.length()).mapNotNull { b.optJSONObject(it)?.let { o -> JSONObject(o.toString()) } }
                 }
-                if (left.length() == 0) outboxFile.delete()
-                else com.obliphur.oit.core.Store.write(outboxFile, JSONObject().put("items", left))
+                val doneCids = HashSet<String>()
+                val now = System.currentTimeMillis()
+                for (e in snapshot) {
+                    val cid = e.optString("cid"); val owner = e.optString("owner")
+                    if (cid.isEmpty() || now - e.optLong("at") > OUTBOX_DAYS * 86_400_000L) {
+                        if (cid.isNotEmpty()) doneCids.add(cid)
+                        continue   // 太久了: 放弃 (片段仍在本机)
+                    }
+                    if (sendAll(sync, cid, owner)) doneCids.add(cid)
+                }
+                synchronized(outboxLock) {
+                    val latest = readOutbox()
+                    val left = org.json.JSONArray()
+                    for (i in 0 until latest.length()) {
+                        val e = latest.optJSONObject(i) ?: continue
+                        val cid = e.optString("cid")
+                        if (cid.isNotEmpty() && cid !in doneCids) left.put(e)
+                    }
+                    if (left.length() == 0) com.obliphur.oit.core.Store.delete(outboxFile)
+                    else com.obliphur.oit.core.Store.write(outboxFile, JSONObject().put("items", left))
+                }
             } finally { flushing = false }
         }.apply { isDaemon = true }.start()
     }
@@ -215,7 +236,7 @@ class RecordManager(private val app: OitApp) {
     /** 这个合约的各路片段全部发给主人了吗 (还在写 / 封装的、主人不在线 / 不是电脑时返回 false, 等下次). */
     private fun sendAll(sync: com.obliphur.oit.sync.SyncService, cid: String, owner: String): Boolean {
         // 现在没在录: 缓存里留下的 mp4 (熄屏 / 被系统停掉时没封装的) 先封装起来, 不再当成"还在写"一直等
-        if (RecCrypto.KINDS.none { recording(it) }) runCatching { RecCrypto.sealLeftovers(dataDir, cacheDir) }
+        if (!RecordService.isRunning() && RecCrypto.KINDS.none { recording(it) }) runCatching { RecCrypto.sealLeftovers(dataDir, cacheDir) }
         if (RecCrypto.KINDS.any { k -> RecCrypto.filesOf(dataDir, k, cid, cacheDir).any { it.partial } }) return false
         val p = sync.peers()[owner] ?: return true                     // 已经解绑了: 不用再发
         val online = sync.deviceStates().any { it.id == owner && it.online }

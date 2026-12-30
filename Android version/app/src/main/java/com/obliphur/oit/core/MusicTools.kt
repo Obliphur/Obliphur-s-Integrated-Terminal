@@ -149,7 +149,17 @@ class MusicTools(private val ctx: Context, private val dir: File) {
                 progress = (blocks * 64 / 44100.0 / (duration + 2) * 100).toInt().coerceIn(0, 99)
             }
             fluid.delete_fluid_file_renderer(renderer); renderer = null
-            require(temp.length() > 44 && temp.inputStream().use { String(it.readNBytes(4), Charsets.US_ASCII) } == "RIFF") { "音乐渲染未生成有效音频" }
+            val header = temp.inputStream().use { ins ->
+                val buf = ByteArray(4)
+                var off = 0
+                while (off < buf.size) {
+                    val r = ins.read(buf, off, buf.size - off)
+                    if (r < 0) break
+                    off += r
+                }
+                String(buf, 0, off, Charsets.US_ASCII)
+            }
+            require(temp.length() > 44 && header == "RIFF") { "音乐渲染未生成有效音频" }
             check(temp.renameTo(target)) { "无法保存音乐文件" }
             target
         } finally {

@@ -74,11 +74,18 @@ class OitApp : Application(), Host {
         // 本地构建 (开发环境) 自动开发者模式, 同桌面版的 config.DEV_AUTO; 公开发布版没有 (子端之后跟着母端)
         if (com.obliphur.oit.BuildConfig.DEV_BUILD) core.setDevMode(true)
         wipedNotice()
+        // 上次没加密完的录像 (被强杀时留在缓存里的) 在启动 CoreService 之前补上加密，避免误删新开录的片段 (MECHANICS 18.8)
+        Thread {
+            runCatching {
+                if (!com.obliphur.oit.service.RecordService.isRunning()) {
+                    RecCrypto.sealLeftovers(oitDir, cacheDir)
+                }
+                RecCrypto.purgeOld(oitDir, cacheDir)
+            }
+        }.apply { isDaemon = true }.start()
         CoreService.start(this)
         com.obliphur.oit.service.LinkService.start(this)
         listenShutdown()
-        // 上次没加密完的录像 (被强杀时留在缓存里的) 开机时补上加密 (MECHANICS 18.8)
-        Thread { runCatching { RecCrypto.sealLeftovers(oitDir, cacheDir); RecCrypto.purgeOld(oitDir, cacheDir) } }.apply { isDaemon = true }.start()
     }
 
     /** 合约录像的调度 (MECHANICS 18.8): CoreService 每秒 tick 一次. */
@@ -235,7 +242,7 @@ class OitApp : Application(), Host {
     override fun applyNet(force: Boolean) {
         val plan = core.vpnPlan()
         if (plan == VpnPlan.None) {
-            OitVpnService.stop(this)
+            runCatching { OitVpnService.stop(this) }
             return
         }
         if (VpnService.prepare(this) != null) {
@@ -506,8 +513,8 @@ class OitApp : Application(), Host {
      *  wipeId / exclude / by: 是别的设备 (名字 by) 请本机清空的 —— 同一个请求转告给本机绑定的其他设备. */
     @Volatile private var resetting = false
 
-    fun resetAll(wipeId: String? = null, exclude: String? = null, by: String = "", uninstall: Boolean = false, leave: Boolean = false, unbound: String = "") {
-        if (resetting) return
+    fun resetAll(wipeId: String? = null, exclude: String? = null, by: String = "", uninstall: Boolean = false, leave: Boolean = false, unbound: String = "", onDone: (() -> Unit)? = null) {
+        if (resetting) { onDone?.invoke(); return }
         resetting = true
         com.obliphur.oit.service.OitAdmin.note(this, "resetAll start uninstall=$uninstall leave=$leave")
         val oldSync = sync
@@ -531,13 +538,19 @@ class OitApp : Application(), Host {
             noticesChanged()
             resetting = false
             wipedNotice()
+            onDone?.invoke()
         }
         if (oldSync != null && !leave) {
             val wid = wipeId ?: com.obliphur.oit.sync.SyncService.newWipeId()
             if (uninstall) {
-                // 卸载时 unpair=true 不会回写 sync_state.json，后台通知对端且不阻塞主线程
-                Thread { runCatching { oldSync.sendWipe(wid, exclude, true) } }.apply { isDaemon = true; start() }
-                finishReset(null)
+                // 卸载时先限时等待 sendWipe 完成再停 sync 删库，防止 save() 把旧状态写回新目录
+                Thread {
+                    try {
+                        runCatching { oldSync.sendWipe(wid, exclude, true) }
+                    } finally {
+                        main { finishReset(null) }
+                    }
+                }.apply { isDaemon = true; start() }
             } else {
                 // 非卸载重置时先在后台发 wipe 请求，完成后刷新并回写 kept（失败则回退到同步快照）
                 Thread {

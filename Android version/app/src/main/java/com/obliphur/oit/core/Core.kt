@@ -463,24 +463,39 @@ class Core(val dir: File, val host: Host, val mono: () -> Double) {
         }
     }
 
-    /** 当前 AI 服务商 Base URL 的主机 (聊天 / 名单建议要用): VPN 的 DNS 过滤不拦它. 5 秒缓存, 免得每个 DNS 包都读配置. */
+    /** 当前 AI 服务商 Base URL 的主机 (聊天 / 名单建议要用): VPN 的 DNS 过滤不拦它. 5 秒异步缓存，避免在 VPN 线程中同步读盘解密. */
     fun apiHosts(): Set<String> {
         val now = System.currentTimeMillis()
-        if (now - apiHostsAt < 5000) return apiHostsCache
-        val cfg = comm.aiConfig()
-        val profs = cfg.order.mapNotNull { cfg.profiles[it] }
-        val bases = profs.map { it.baseUrl } + if (comm.voice.enabled)
-            comm.voice.profiles().map { it.optString("url") } + Voice.MODEL_DOC else emptyList()
-        val hosts = bases.mapNotNull { runCatching { java.net.URI(it).host }.getOrNull()?.lowercase() }
-            .filter { it.isNotEmpty() }.toSet()
-        apiHostsAt = now
-        // 限时网络开着, 并且由 OIT 自己搜索 (DeepSeek 等): 搜索页的域名也放行
-        apiHostsCache = if (comm.netActive() && profs.any { com.obliphur.oit.ai.Ai.webLocal(it) })
-            hosts + com.obliphur.oit.ai.Ai.SEARCH_HOSTS else hosts
+        if (now - apiHostsAt >= 5000 && apiHostsRefreshing.compareAndSet(false, true)) {
+            val isMain = runCatching { android.os.Looper.myLooper() == android.os.Looper.getMainLooper() }.getOrDefault(false)
+            val isVpn = Thread.currentThread().name == "oit-vpn"
+            val refresh = {
+                try {
+                    val cfg = comm.aiConfig()
+                    val profs = cfg.order.mapNotNull { cfg.profiles[it] }
+                    val bases = profs.map { it.baseUrl } + if (comm.voice.enabled)
+                        comm.voice.profiles().map { it.optString("url") } + Voice.MODEL_DOC else emptyList()
+                    val hosts = bases.mapNotNull { runCatching { java.net.URI(it).host }.getOrNull()?.lowercase() }
+                        .filter { it.isNotEmpty() }.toSet()
+                    apiHostsCache = if (comm.netActive() && profs.any { com.obliphur.oit.ai.Ai.webLocal(it) })
+                        hosts + com.obliphur.oit.ai.Ai.SEARCH_HOSTS else hosts
+                    apiHostsAt = System.currentTimeMillis()
+                } catch (_: Exception) {
+                } finally {
+                    apiHostsRefreshing.set(false)
+                }
+            }
+            if ((isVpn || isMain) && apiHostsAt > 0L) {
+                Thread(refresh, "oit-api-hosts").apply { isDaemon = true; start() }
+            } else {
+                refresh()
+            }
+        }
         return apiHostsCache
     }
     @Volatile private var apiHostsCache: Set<String> = emptySet()
-    private var apiHostsAt = 0L
+    @Volatile private var apiHostsAt = 0L
+    private val apiHostsRefreshing = java.util.concurrent.atomic.AtomicBoolean(false)
 
     /** 确认保留人设修改或还原文件。 */
     private fun showPersonaChange(change: PersonaChange) {
@@ -1210,13 +1225,15 @@ class Core(val dir: File, val host: Host, val mono: () -> Double) {
     // ---- 用户名 (MECHANICS 1.1) ----
 
     private val profileFile get() = File(dir, "profile.json")
+    @Volatile private var cachedUsername: String? = null
 
     /** 第一次打开时填写的用户名; 还没填过时是空的. */
-    val username: String get() = Store.readObj(profileFile)?.optString("username")?.trim() ?: ""
+    val username: String get() = cachedUsername ?: (Store.readObj(profileFile)?.optString("username")?.trim() ?: "").also { cachedUsername = it }
 
     fun setUsername(name: String) {
         val n = name.trim().take(Cfg.USERNAME_MAX)
         if (n.isEmpty() || dm.resetting) return
+        cachedUsername = n
         Store.write(profileFile, JSONObject().put("username", n))
         logNotice("USERNAME set: $n")
         if (firstRun) showWelcome()
@@ -1888,6 +1905,7 @@ class Core(val dir: File, val host: Host, val mono: () -> Double) {
 
     /** 删除全部数据. 之后由 Host 新建一个 Core, 就像第一次安装. */
     fun eraseEverything() {
+        comm.stopWriter()
         comm.voice.close()
         timer.abandon()
         notices.clear()

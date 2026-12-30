@@ -329,21 +329,20 @@ class CourseProgressStore(private val dataDir: File) {
         return Store.write(androidProgressFile, root)
     }
 
-    @Synchronized
-    fun stage0Attempts(courseId: String): JSONObject = Store.readObjCached(desktopStateFile)
-        ?.optJSONObject("stage0_trials")?.optJSONObject(courseId) ?: JSONObject()
+    fun stage0Attempts(courseId: String): JSONObject = synchronized(lessonLock) {
+        Store.readObjCached(desktopStateFile)?.optJSONObject("stage0_trials")?.optJSONObject(courseId) ?: JSONObject()
+    }
 
-    @Synchronized
-    fun stage0TrialExamReady(courseId: String): Boolean {
-        val pack = runCatching { JSONObject(ToolProtocol.resource("course_stage0.json")).optJSONObject(courseId) }.getOrNull() ?: return false
-        val units = pack.optJSONObject("units") ?: return false
+    fun stage0TrialExamReady(courseId: String): Boolean = synchronized(lessonLock) {
+        val pack = stage0Pack.optJSONObject(courseId) ?: return@synchronized false
+        val units = pack.optJSONObject("units") ?: return@synchronized false
         val required = buildSet {
             units.keys().forEach { unitId ->
                 units.optJSONObject(unitId)?.optJSONArray("independent_tasks")?.objects()?.forEach { add(it.optString("id")) }
             }
         }.filter { it.isNotBlank() }.toSet()
         val attempts = stage0Attempts(courseId)
-        return required.isNotEmpty() && required.all { taskId ->
+        required.isNotEmpty() && required.all { taskId ->
             val row = attempts.optJSONObject(taskId)
             row != null && row.optString("task_kind", "independent") == "independent" &&
                 (row.has("submitted_at") || row.has("updated_at"))
@@ -360,14 +359,13 @@ class CourseProgressStore(private val dataDir: File) {
             ?: runCatching { LocalDateTime.parse(text).atZone(ZoneId.systemDefault()).toInstant() }.getOrNull()
     }
 
-    @Synchronized
-    fun markStage0Reference(courseId: String, taskId: String): Boolean {
-        val root = Store.readObj(desktopStateFile) ?: return false
-        val row = root.optJSONObject("stage0_trials")?.optJSONObject(courseId)?.optJSONObject(taskId) ?: return false
-        if (!row.has("submitted_at") && !row.has("updated_at")) return false
+    fun markStage0Reference(courseId: String, taskId: String): Boolean = synchronized(lessonLock) {
+        val root = Store.readObj(desktopStateFile) ?: return@synchronized false
+        val row = root.optJSONObject("stage0_trials")?.optJSONObject(courseId)?.optJSONObject(taskId) ?: return@synchronized false
+        if (!row.has("submitted_at") && !row.has("updated_at")) return@synchronized false
         row.put("reference_opened", true).put("feedback_state", "reference_opened")
             .put("reference_opened_at", stage0NowIso())
-        return Store.write(desktopStateFile, root)
+        Store.write(desktopStateFile, root)
     }
 
     /** 从 IO 线程调用。只在拼装和提交快照时持锁，等待磁盘期间允许 UI 继续读取。 */
@@ -381,7 +379,7 @@ class CourseProgressStore(private val dataDir: File) {
             return "invalid_trial_attempt"
         }
         val kind = taskKind.trim().lowercase().ifBlank { "independent" }
-        val receipt = synchronized(this) {
+        val receipt = synchronized(lessonLock) {
             val root = Store.readObj(desktopStateFile) ?: JSONObject()
             val trials = root.optJSONObject("stage0_trials") ?: JSONObject().also { root.put("stage0_trials", it) }
             val course = trials.optJSONObject(courseId) ?: JSONObject().also { trials.put(courseId, it) }
@@ -465,7 +463,6 @@ class CourseProgressStore(private val dataDir: File) {
     }
 
     /** 追加一条单元循环练习记录到 unit_practice_logs（绝不覆盖 stage0_trials 结业记录）。单课每单元最多保留最近 60 条。 */
-    @Synchronized
     fun appendUnitPracticeLog(
         courseId: String,
         unitId: String,
@@ -480,10 +477,10 @@ class CourseProgressStore(private val dataDir: File) {
         durationSec: Int = 0,
         skillIds: List<String> = emptyList(),
         doneIds: List<String> = emptyList(),
-    ): Boolean {
+    ): Boolean = synchronized(lessonLock) {
         val cid = courseId.trim().lowercase()
         val uid = unitId.trim().ifBlank { "0.1" }.take(24)
-        if (cid !in setOf("music", "literature", "english")) return false
+        if (cid !in setOf("music", "literature", "english")) return@synchronized false
         val root = Store.readObj(desktopStateFile) ?: JSONObject()
         val logsRoot = root.optJSONObject("unit_practice_logs") ?: JSONObject().also { root.put("unit_practice_logs", it) }
         val courseLogs = logsRoot.optJSONObject(cid) ?: JSONObject().also { logsRoot.put(cid, it) }
@@ -512,7 +509,7 @@ class CourseProgressStore(private val dataDir: File) {
         }
         arr.put(entry)
         while (arr.length() > 60) arr.remove(0)
-        return Store.write(desktopStateFile, root)
+        Store.write(desktopStateFile, root)
     }
 
     /** 读取指定课程（可选单元）的循环练习日志（按时间升序返回，兼容桌面字段）。 */
@@ -554,10 +551,9 @@ class CourseProgressStore(private val dataDir: File) {
     }
 
     /** 计算 Stage 0 四项试学指标轻量快照（独立进度/首次无参考率、延后复测完成与均字数、陌生练习次数、用时比）。 */
-    @Synchronized
-    fun stage0TrialMetrics(courseId: String): JSONObject {
-        val packRoot = runCatching { JSONObject(ToolProtocol.resource("course_stage0.json")) }.getOrNull()
-        val pack = packRoot?.optJSONObject(courseId) ?: JSONObject()
+    fun stage0TrialMetrics(courseId: String): JSONObject = synchronized(lessonLock) {
+        val packRoot = stage0Pack
+        val pack = packRoot.optJSONObject(courseId) ?: JSONObject()
         val units = pack.optJSONObject("units") ?: JSONObject()
         val attempts = stage0Attempts(courseId)
 
@@ -601,7 +597,7 @@ class CourseProgressStore(private val dataDir: File) {
         val retestAvgChars = if (retestDone > 0) (retestCharSum.toDouble() / retestDone.toDouble()) else 0.0
         val timeRatio = if (estStudyMin > 0) (totalPracticeMin / estStudyMin.toDouble()) else 0.0
 
-        return JSONObject()
+        JSONObject()
             .put("independent_done", indepDone)
             .put("independent_total", indepTotal)
             .put("first_independent_rate", Math.round(firstIndepRate).toInt())
@@ -1234,8 +1230,7 @@ class CourseProgressStore(private val dataDir: File) {
     }
 
     /** 导出与桌面端 CourseStore.sync_doc() 同构的跨设备同步文档。 */
-    @Synchronized
-    fun syncDoc(): Map<String, Any?> {
+    fun syncDoc(): Map<String, Any?> = synchronized(lessonLock) {
         val out = LinkedHashMap<String, Any?>()
         val root = Store.readObj(desktopStateFile)
         if (root != null) CourseSync.export(root).takeIf { it.length() > 0 }?.let { out["prog:learning"] = it }
@@ -1386,11 +1381,10 @@ class CourseProgressStore(private val dataDir: File) {
             emitCompMap("comp:ses", comp.getJSONObject("sessions"))
             emitCompMap("comp:rep", comp.getJSONObject("reports"))
         }
-        return out
+        out
     }
 
     /** 将远端同步来的 course 文档单调合并到本地 course_state.json。 */
-    @Synchronized
     fun applySyncDoc(changes: Map<String, Any?>): Boolean = synchronized(lessonLock) {
         if (changes.isEmpty()) return false
         val root = Store.readObj(desktopStateFile) ?: JSONObject()
@@ -1844,7 +1838,10 @@ class CourseProgressStore(private val dataDir: File) {
 
     companion object {
         // 自动同步和课程界面分别持有不同的存储实例。
-        private val lessonLock = Any()
+        internal val lessonLock = Any()
+        val stage0Pack: JSONObject by lazy {
+            runCatching { JSONObject(ToolProtocol.resource("course_stage0.json")) }.getOrNull() ?: JSONObject()
+        }
         const val PROGRESS_FILE = "course_android_progress.json"
         private const val MAX_SESSIONS = 500
         private const val MAX_REPORTS = 100

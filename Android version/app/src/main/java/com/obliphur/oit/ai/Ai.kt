@@ -747,7 +747,9 @@ object Ai {
     internal fun sendStream(p: Profile, body: JSONObject, timeoutMs: Int, onDelta: (String) -> Unit, url: String? = null): JSONObject {
         checkProfile(p)
         val key = p.apiKey.trim()
-        val requestBody = JSONObject(body.toString())
+        // 浅拷贝顶层键即可，避免对包含大体积 Base64 图片的请求体执行全量 stringify/parse 深拷贝。
+        val requestBody = JSONObject()
+        body.keys().forEach { k -> requestBody.put(k, body.get(k)) }
         var target = url ?: endpoint(p)
         when (p.protocol) {
             "anthropic" -> requestBody.put("stream", true)
@@ -776,12 +778,12 @@ object Ai {
             conn.setRequestProperty("anthropic-version", ANTHROPIC_VERSION)
         } else if (p.protocol == "gemini") conn.setRequestProperty("x-goog-api-key", key)
         else if (key.isNotEmpty()) conn.setRequestProperty("Authorization", "Bearer $key")
-        var plainRaw = ""
+        val plainRaw = StringBuilder()
         var plainSent = ""
         fun emitPlain(text: String) {
             // 普通文本先过滤思考及未收全的标签；Gemini 只预览正式回复块。
-            plainRaw += text
-            var visible = plainRaw
+            plainRaw.append(text)
+            var visible = plainRaw.toString()
             if (p.protocol == "gemini") {
                 if ("<oit_final>" !in visible) return
                 visible = visible.substringAfter("<oit_final>").substringBefore("</oit_final>")

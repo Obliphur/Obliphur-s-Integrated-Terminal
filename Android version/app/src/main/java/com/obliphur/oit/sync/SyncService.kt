@@ -308,6 +308,19 @@ class SyncService(
     private var server: ServerSocket? = null
     private var udp: DatagramSocket? = null
     private val pool = Executors.newCachedThreadPool()
+    private val courseMediaPool = Executors.newFixedThreadPool(2) { r ->
+        Thread(r, "oit-cmedia-tx").apply { isDaemon = true }
+    }
+    private val goneProbeResults = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val goneProbing = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    private fun submitPool(task: () -> Unit) {
+        if (dead || pool.isShutdown) return
+        try {
+            pool.execute(task)
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+        }
+    }
     private val wake = Object()
     @Volatile private var woken = false
     /** 正在和哪些设备同步 (同一台设备不同时跑两轮). */
@@ -417,6 +430,7 @@ class SyncService(
         runCatching { server?.close() }
         runCatching { udp?.close() }
         pool.shutdownNow()
+        courseMediaPool.shutdownNow()
     }
 
     // ---- 发现 ----
@@ -705,13 +719,18 @@ class SyncService(
             send.put("course_media", JSONObject().put("sha256", sha).put("kind", slot).put("mime", mime))
         }
         val env = SyncCrypto.seal(k, myId, JSONObject().put("send", send))
-        val (st, reply) = http(p.getString("addr"), p.getInt("port"), "POST", "/oit/v1/send", env, 10_000)
-        if (st == 404) return "old"
-        if (st == 401) throw IllegalStateException("unpaired")
-        if (st != 200) throw IllegalStateException(reply.optString("error", "HTTP $st"))
-        if (!reply.optBoolean("ok") && reply.optString("why") == "already") {
+        val (st, reply) = try {
+            http(p.getString("addr"), p.getInt("port"), "POST", "/oit/v1/send", env, 10_000)
+        } catch (e: Exception) {
             fileOffers.remove(token)
-            return "sent"
+            throw e
+        }
+        if (st == 404) { fileOffers.remove(token); return "old" }
+        if (st == 401) { fileOffers.remove(token); throw IllegalStateException("unpaired") }
+        if (st != 200) { fileOffers.remove(token); throw IllegalStateException(reply.optString("error", "HTTP $st")) }
+        if (!reply.optBoolean("ok")) {
+            fileOffers.remove(token)
+            return if (reply.optString("why") == "already") "sent" else reply.optString("why", "declined")
         }
         if (isQuiet && reply.optBoolean("ok")) {
             val waitSec = when {
@@ -725,9 +744,10 @@ class SyncService(
                 if (!fileOffers.containsKey(token)) { got = true; break }
                 Thread.sleep(100)
             }
+            if (!got) fileOffers.remove(token)
             if ((cid.isNotEmpty() || isCourseMedia) && !got) return "timeout"
         }
-        return if (reply.optBoolean("ok")) "sent" else reply.optString("why", "declined")
+        return "sent"
     }
 
     /** 删掉某个合约某一路合并好的录像时, 通知所有绑定设备也删 (MECHANICS 18.8). 后台线程里调用. */
@@ -1071,7 +1091,7 @@ class SyncService(
     fun startPairing(addr: String, port: Int, motherIsMe: Boolean) {
         val o = Outgoing(addr, port)
         outgoing = o
-        pool.execute { pairWorker(o, motherIsMe) }
+        submitPool { pairWorker(o, motherIsMe) }
     }
 
     fun cancelPairing() {
@@ -1174,7 +1194,7 @@ class SyncService(
         r.state = "accepted"
         // 本机是子端: 主动向母端要初始化的内容. 本机是母端: 等子端来要 —— 这时发起方 (子端) 可能还没
         // 查到"已接受", 马上同步过去只会得到 401 (以前会显示"同步失败: unpaired")
-        if (r.mother != myId) pool.execute { initAfterAccept(r.id) }
+        if (r.mother != myId) submitPool { initAfterAccept(r.id) }
         return true
     }
 
@@ -1206,7 +1226,7 @@ class SyncService(
         }
         save()
         local.changed()
-        if (p != null && notify) pool.execute {
+        if (p != null && notify) submitPool {
             runCatching {
                 val env = SyncCrypto.seal(SyncCrypto.unhex(p.getString("key")), myId, JSONObject().put("unpair", true))
                 http(p.getString("addr"), p.getInt("port"), "POST", "/oit/v1/unpair", env, 3000)
@@ -1498,7 +1518,7 @@ class SyncService(
     internal fun resetGoneTryForTest() = goneTry.clear()
 
     /** 每 5 秒: 绑定的设备连续 GONE_REFUSED_MS 都"拒绝连接" (同步端口和联动程序的端口都是) = 它被卸载了: 解除和它的绑定, 返回名字 (调用方清空本机, 和 checkUnbind 一样). */
-    fun checkGone(hold: Boolean = false, linkState: (String) -> String = { linkPortState(it) }): List<String> {
+    fun checkGone(hold: Boolean = false, linkState: ((String) -> String)? = null): List<String> {
         // 外出 (hold: 外出期间可以关掉 OIT, 联动程序也不启动它) / 对方关机 (收到关机指令 / 没电) 或断网 (换成了 Adapter) 的时候不算, 记录清掉, 回来后重新算 24 小时
         fun reset(id: String? = null) = lock.withLock {
             val ps = state.getJSONObject("peers")
@@ -1508,14 +1528,38 @@ class SyncService(
         val now = System.currentTimeMillis()
         val done = mutableListOf<String>()
         val states = deviceStates().associateBy { it.id }
+        val onMain = runCatching { android.os.Looper.myLooper() == android.os.Looper.getMainLooper() }.getOrDefault(false)
         for ((id, p) in peers()) {
             val dv = states[id]
             if (dv != null && (dv.off || dv.netOff)) { reset(id); continue }
             val since = p.optLong("refused_since"); val last = p.optLong("refused_last")
             if (since == 0L || now - last > GONE_GAP_MS || last - since < GONE_REFUSED_MS) continue
-            if (now - (goneTry[id] ?: 0L) < 60_000) continue
-            goneTry[id] = now
-            val st = linkState(p.optString("addr"))
+            val st = if (linkState != null) {
+                if (now - (goneTry[id] ?: 0L) < 60_000) continue
+                goneTry[id] = now
+                linkState(p.optString("addr"))
+            } else if (onMain) {
+                val cached = goneProbeResults.remove(id)
+                if (cached != null) {
+                    cached
+                } else {
+                    if (now - (goneTry[id] ?: 0L) < 60_000 || !goneProbing.add(id)) continue
+                    goneTry[id] = now
+                    val addr = p.optString("addr")
+                    submitPool {
+                        try {
+                            goneProbeResults[id] = linkPortState(addr)
+                        } finally {
+                            goneProbing.remove(id)
+                        }
+                    }
+                    continue
+                }
+            } else {
+                if (now - (goneTry[id] ?: 0L) < 60_000) continue
+                goneTry[id] = now
+                linkPortState(p.optString("addr"))
+            }
             if (st == "open") { lock.withLock { state.getJSONObject("peers").optJSONObject(id)?.also { it.remove("refused_since"); it.remove("refused_last") } }; continue }
             if (st != "refused") continue
             unpair(id, notify = false)
@@ -1537,7 +1581,7 @@ class SyncService(
             }
             if (now - (evictTry[id] ?: 0L) < EVICT_RETRY_MS) continue
             evictTry[id] = now
-            pool.execute {
+            submitPool {
                 val st = unpairTo(e, 4000)
                 if (st == 200 || st == 401) {        // 送到了 / 它已经不认识本机 (重置过, 或者自己解除了)
                     lock.withLock { state.getJSONObject("evict_out").remove(id) }
@@ -1724,15 +1768,17 @@ class SyncService(
         if (queued.isEmpty()) return 0
         for ((sha, kind) in queued) {
             val txKey = "$peerId:$sha:$kind"
-            Thread {
-                try {
-                    if (dead || !peers().containsKey(peerId)) return@Thread
-                    courseMediaSem.acquire()
+            if (dead || courseMediaPool.isShutdown) {
+                courseMediaSending.remove(txKey)
+                continue
+            }
+            try {
+                courseMediaPool.execute {
                     try {
-                        if (dead || !peers().containsKey(peerId)) return@Thread
-                        val dataPair = runCatching { local.courseMediaRead(sha, kind) }.getOrNull() ?: return@Thread
+                        if (dead || !peers().containsKey(peerId)) return@execute
+                        val dataPair = runCatching { local.courseMediaRead(sha, kind) }.getOrNull() ?: return@execute
                         val (bytes, mime) = dataPair
-                        if (bytes.isEmpty()) return@Thread
+                        if (bytes.isEmpty()) return@execute
                         val ext = when {
                             "jpeg" in mime || "jpg" in mime -> ".jpg"
                             "png" in mime -> ".png"
@@ -1756,12 +1802,12 @@ class SyncService(
                             courseMediaBackoff[txKey] = fails to (System.currentTimeMillis() + waitMs)
                         }
                     } finally {
-                        courseMediaSem.release()
+                        courseMediaSending.remove(txKey)
                     }
-                } finally {
-                    courseMediaSending.remove(txKey)
                 }
-            }.apply { isDaemon = true; name = "oit-cmedia-tx-$kind" }.start()
+            } catch (_: java.util.concurrent.RejectedExecutionException) {
+                courseMediaSending.remove(txKey)
+            }
         }
         return queued.size
     }

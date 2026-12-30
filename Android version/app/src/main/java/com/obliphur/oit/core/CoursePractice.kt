@@ -209,9 +209,9 @@ class CoursePractice(private val dir: File, val course: CourseDefinition, val tr
         return out
     }
 
-    fun markEnglishDoneIds(track: String, ids: Collection<String>) {
+    fun markEnglishDoneIds(track: String, ids: Collection<String>) = synchronized(CourseProgressStore.lessonLock) {
         val clean = ids.map { it.trim() }.filter { it.isNotEmpty() }
-        if (clean.isEmpty()) return
+        if (clean.isEmpty()) return@synchronized
         val root = Store.readObj(stateFile) ?: JSONObject()
         val eng = root.child("courses").child("english")
         val di = eng.child("done_items")
@@ -355,7 +355,7 @@ class CoursePractice(private val dir: File, val course: CourseDefinition, val tr
         }
     }
 
-    private fun record(batch: JSONObject, mark: CourseMark) {
+    private fun record(batch: JSONObject, mark: CourseMark) = synchronized(CourseProgressStore.lessonLock) {
         val root = Store.readObj(stateFile) ?: JSONObject().also { check(!stateFile.exists()) }
         val data = root.child("courses").child(course.id)
         val sessions = data.rows("sessions")

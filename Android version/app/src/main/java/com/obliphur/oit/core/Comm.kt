@@ -3679,7 +3679,10 @@ class Comm(
     // 写盘 (fsync) 放在后台线程: 发送 / 收到消息时界面线程不等磁盘, 不卡. 先在这里做好快照, 线程只管写.
 
     /** 等后台的写盘做完 (自检). */
-    fun flush() { writer.submit {}.get() }
+    fun flush() { runCatching { writer.submit {}.get() } }
+
+    /** 重置前停止后台写盘队列，避免删库后旧快照被重新写入新目录。 */
+    fun stopWriter() { runCatching { writer.shutdownNow(); writer.awaitTermination(1500, java.util.concurrent.TimeUnit.MILLISECONDS) } }
 
     private fun saveCfg() {
         val o = JSONObject().put("persona", persona)
@@ -6550,7 +6553,7 @@ class Comm(
         val task = JSONObject().put("now", now().toString()).put("persona_rules", selectedRules)
             .put("memory", memArr).put("history", histArr).toString()
         busy = true
-        busySince = nowMs()
+        busySince = System.currentTimeMillis()
         changed()
         Thread {
             Comm.cacheLocal.set(false)
@@ -6569,8 +6572,14 @@ class Comm(
     }
 
     private fun relationshipFinish(result: RelationshipResult) {
-        if (result.epoch != epoch) return
         busy = false
+        busySince = 0L
+        if (result.epoch != epoch) {
+            val resume = again; again = false
+            changed()
+            if (resume && unanswered() && leader() && aiProblem().isEmpty()) askUser()
+            return
+        }
         changed()
         if (!leader() || related() || aiProblem().isNotEmpty()) return
         val subject = result.subjective
@@ -9185,6 +9194,11 @@ class Comm(
     /** 大约每秒调用一次 (Core.tick). */
     @Synchronized
     fun tick() {
+        if (busy && busySince > 0L && System.currentTimeMillis() - busySince > 600_000L) {
+            busy = false
+            busySince = 0L
+            changed()
+        }
         if (retryUpstream && error.isEmpty()) { error = tr("服务商在流式响应中返回错误"); changed() }
         if (coreadAskPid.isNotEmpty() && (coreadAskPid != pid || nowMs() - coreadAskTs >= Cfg.COMM_COREAD_OFFER_SECONDS * 1000L))
             coreadAskEnd("{name} 没有回复, 共读室没有打开")

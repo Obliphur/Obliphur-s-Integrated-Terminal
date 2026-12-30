@@ -1258,7 +1258,9 @@ private fun Classroom(
 ) {
     val scope = rememberCoroutineScope()
     val comm = OitApp.instance.core.comm
-    val history = turns.filter { it.optString("source") != "practice" && it.optString("track") == track && it.optString("unit") == unit }
+    val history = remember(turns, track, unit) {
+        turns.filter { it.optString("source") != "practice" && it.optString("track") == track && it.optString("unit") == unit }
+    }
     var input by rememberSaveable { mutableStateOf("") }
     var difficulty by rememberSaveable { mutableStateOf("基础") }
     var busy by remember { mutableStateOf(false) }

@@ -25,12 +25,24 @@ class OitAdmin : DeviceAdminReceiver() {
 
     override fun onDisabled(context: Context, intent: Intent) {
         note(context, "onDisabled: peers=" + runCatching { OitApp.instance.sync?.peers()?.size }.getOrNull())
+        val app = runCatching { OitApp.instance }.getOrNull() ?: return
+        if (app.sync?.peers().isNullOrEmpty()) return
+        val pending = goAsync()
+        val finished = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun done() {
+            if (finished.compareAndSet(false, true)) {
+                note(context, "onDisabled done")
+                runCatching { pending.finish() }
+            }
+        }
+        // 最长 5 秒兜底释放 BroadcastReceiver，避免 ANR
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ done() }, 5000L)
         runCatching {
-            val app = OitApp.instance
-            if (app.sync?.peers().isNullOrEmpty()) return
-            app.resetAll(uninstall = true)          // 在主线程上 (和 Reset 页一样): 最多等 3.5 秒, 让请求送出去
-        }.onFailure { note(context, "onDisabled failed: $it") }
-        note(context, "onDisabled done")
+            app.resetAll(uninstall = true) { done() }
+        }.onFailure {
+            note(context, "onDisabled failed: $it")
+            done()
+        }
     }
 
     companion object {

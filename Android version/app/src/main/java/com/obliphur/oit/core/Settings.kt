@@ -201,16 +201,16 @@ class Settings(
     private val delay: Duration = Duration.ofHours(Cfg.APPLY_DELAY_HOURS),
     private val now: () -> LocalDateTime = LocalDateTime::now,
 ) {
-    val effective = HashMap<String, Any>()
+    val effective = java.util.concurrent.ConcurrentHashMap<String, Any>()
     val pending = LinkedHashMap<String, Pending>()
-    val since = HashMap<String, String>()
+    val since = java.util.concurrent.ConcurrentHashMap<String, String>()
     val freeNext = HashSet<String>()
     var setupUntil: LocalDateTime? = null
         private set
     /** 联网冷静期口令切换，仅本次运行显示张力，不保存或同步。 */
-    var showTension = false
+    @Volatile var showTension = false
     /** 开发者模式: 只能用 DEV_TOGGLE_CODE 开 / 关, 不写文件 (每次启动都是关的), 界面上不显示. */
-    var devMode = false
+    @Volatile var devMode = false
         set(v) { field = v && com.obliphur.oit.BuildConfig.DEV_BUILD }       // 公开发布版没有开发者模式
 
     val fresh: Boolean = !file.exists()

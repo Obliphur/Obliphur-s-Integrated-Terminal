@@ -50,6 +50,7 @@ private fun Canvas.clef(bass: Boolean, top: Float, p: Paint) {
 internal fun CourseStaff(score: CourseScore, first: Int, bars: Int, beat: Double,
                          description: String, modifier: Modifier) {
     Canvas(modifier.semantics { contentDescription = description }) {
+        if (size.width <= 0f || size.height <= 0f) return@Canvas
         val c = drawContext.canvas.nativeCanvas
         val grand = score.clef == "grand"
         val height = if (grand) 178f else 98f
@@ -184,6 +185,7 @@ internal fun CourseKeyboard(whites: List<Int>, held: Set<Int>, key: (Int, Boolea
         } finally { active.forEach { key(it, false) } }
     }) {
         val c = drawContext.canvas.nativeCanvas
+        if (whites.isEmpty() || size.width <= 0f || size.height <= 0f) return@Canvas
         val w = size.width / whites.size
         val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; textSize = minOf(w*.5f, size.height*.24f) }
         c.drawColor(0xff94a398.toInt())

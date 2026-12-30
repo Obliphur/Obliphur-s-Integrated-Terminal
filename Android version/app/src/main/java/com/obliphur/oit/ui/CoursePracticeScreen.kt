@@ -465,8 +465,10 @@ private fun recordPracticeEvidence(
     val row = batchAfter.optJSONArray("questions")?.optJSONObject(questionIndex) ?: return
     val batchId = batchAfter.optString("id").ifBlank { practice.unit }
     val qid = "${batchId}_q${questionIndex}"
-    val qids = session.optJSONArray("question_ids") ?: JSONArray().also { session.put("question_ids", it) }
-    if (qid !in qids.strings()) qids.put(qid)
+    synchronized(session) {
+        val qids = session.optJSONArray("question_ids") ?: JSONArray().also { session.put("question_ids", it) }
+        if (qid !in qids.strings()) qids.put(qid)
+    }
     val hintCount = row.optInt("hint_count", 0).coerceAtLeast(0)
     val usedStrategy = row.optString("teaching_strategy").trim()
     val nowMsLink = System.currentTimeMillis()
@@ -665,8 +667,12 @@ internal fun CoursePracticeScreen(
         if (start <= 0L) return
         spanStartMs = 0L
         val now = System.currentTimeMillis()
-        if (now > start && CompetencyEvidence.recordActiveSpan(trainingSession, start, now)) {
-            val snap = JSONObject(trainingSession.toString())
+        val snap = synchronized(trainingSession) {
+            if (now > start && CompetencyEvidence.recordActiveSpan(trainingSession, start, now)) {
+                JSONObject(trainingSession.toString())
+            } else null
+        }
+        if (snap != null) {
             scope.launch(Dispatchers.IO) { store.saveTrainingSession(snap) }
         }
     }
@@ -679,7 +685,8 @@ internal fun CoursePracticeScreen(
             onConsumeLaunch()
         }
     }
-    LaunchedEffect(trainingSession.optString("id"), current?.optString("id"), index, ready, complete) {
+    LaunchedEffect(trainingSession.optString("id"), current?.optString("id"), index, ready, complete, trainingSession.optInt("budget_minutes", 0)) {
+        if (trainingSession.optInt("budget_minutes", 0) <= 0) return@LaunchedEffect
         while (!complete) {
             budgetClock = System.currentTimeMillis()
             delay(1000)
@@ -994,6 +1001,7 @@ internal fun CoursePracticeScreen(
                     submit = { answer ->
                         val attached = attachments.toList()
                         val images = attached.map { it.bytes }
+                        val hadText = input.isNotBlank()
                         runTask {
                             val qBytes = loadQuestionImageBytes(row.optJSONArray("question_image_refs"))
                             val mark = withAnswerImages(qBytes + images) {
@@ -1007,7 +1015,7 @@ internal fun CoursePracticeScreen(
                                     val arr = JSONArray()
                                     refs.forEach { arr.put(it) }
                                     item.put("user_image_refs", arr)
-                                        .put("submission_mode", if (input.isNotBlank()) "mixed" else "photo")
+                                        .put("submission_mode", if (hadText) "mixed" else "photo")
                                 }
                                 practice.answer(withRefs, answer, mark)
                             } else practice.answer(current, answer, mark)

@@ -86,6 +86,7 @@ class MusicTranscribe(private val ctx: Context, private val model: File) {
                 } else if (index >= 0) {
                     val buffer = codec.getOutputBuffer(index)!!.order(ByteOrder.LITTLE_ENDIAN)
                     buffer.position(info.offset); buffer.limit(info.offset + info.size)
+                    require(channels > 0 && rate > 0) { "音频参数无效" }
                     val bytes = if (encoding == AudioFormat.ENCODING_PCM_FLOAT) 4 else 2
                     require(encoding in setOf(AudioFormat.ENCODING_PCM_FLOAT, AudioFormat.ENCODING_PCM_16BIT)) { "音频编码不受支持" }
                     val mono = FloatArray(info.size / bytes / channels) {
@@ -99,23 +100,44 @@ class MusicTranscribe(private val ctx: Context, private val model: File) {
                     codec.releaseOutputBuffer(index, false); lastOutput = System.nanoTime()
                 }
             }
-            val raw = FloatArray(sampleCount); var offset = 0
-            samples.forEach { it.copyInto(raw, offset); offset += it.size }; samples.clear()
-            require(raw.isNotEmpty()) { "录音为空" }
-            if (rate == 22050) return raw
+            require(sampleCount > 0) { "录音为空" }
+            if (rate == 22050) {
+                val raw = FloatArray(sampleCount); var offset = 0
+                for (i in samples.indices) {
+                    val chunk = samples[i]
+                    chunk.copyInto(raw, offset); offset += chunk.size
+                    samples[i] = FloatArray(0)
+                }
+                samples.clear()
+                return raw
+            }
+            // 按 chunk 索引定位原采样，避免先合并出一份完整 raw(115MB) 与 samples(115MB) 并存触发 OOM。
+            val starts = IntArray(samples.size)
+            var acc = 0
+            for (i in samples.indices) { starts[i] = acc; acc += samples[i].size }
+            fun sampleAt(idx: Int): Float {
+                var lo = 0; var hi = starts.size - 1
+                while (lo < hi) {
+                    val mid = (lo + hi + 1) ushr 1
+                    if (starts[mid] <= idx) lo = mid else hi = mid - 1
+                }
+                return samples[lo][idx - starts[lo]]
+            }
             // 低通窗化 sinc 重采样，避免直接抽样把高频混叠进模型输入。
             val length = (sampleCount.toLong() * 22050 / rate).toInt()
             val cutoff = min(1.0, 22050.0 / rate) * .95
-            return FloatArray(length) { i ->
+            val out = FloatArray(length) { i ->
                 val position = i * rate / 22050.0; val center = floor(position).toInt()
                 var value = 0.0; var weight = 0.0
-                for (j in center - 16..center + 16) if (j in raw.indices) {
+                for (j in center - 16..center + 16) if (j in 0 until sampleCount) {
                     val x = position - j; val a = PI * x * cutoff
                     val w = cutoff * (if (abs(a) < 1e-8) 1.0 else sin(a) / a) * (.5 + .5 * cos(PI * x / 17))
-                    value += raw[j] * w; weight += w
+                    value += sampleAt(j) * w; weight += w
                 }
                 (if (weight != 0.0) value / weight else 0.0).toFloat()
             }
+            samples.clear()
+            return out
         } finally { codec?.let { runCatching { it.stop() }; it.release() }; extractor.release() }
     }
 

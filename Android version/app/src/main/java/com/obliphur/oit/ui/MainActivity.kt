@@ -423,7 +423,7 @@ class MainActivity : ComponentActivity() {
             prevCb?.invoke(null, "被新的远程拍照请求覆盖")
 
             val act = current
-            if (act != null && !act.isFinishing && !act.isDestroyed) {
+            if (act != null && act.isResumedNow && !act.isFinishing && !act.isDestroyed) {
                 act.runOnUiThread {
                     if (pendingRemotePhotoReqId == reqId) {
                         OitApp.instance.core.toast("来自 $who 的拍照请求", "info")
@@ -524,8 +524,11 @@ class MainActivity : ComponentActivity() {
         if (hasFocus) syncStatusBar()
     }
 
+    @Volatile private var isResumedNow = false
+
     override fun onResume() {
         super.onResume()
+        isResumedNow = true
         app.foreground = true
         syncStatusBar()
         app.core.uiForeground = true
@@ -552,6 +555,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        isResumedNow = false
         app.foreground = false
         app.core.uiForeground = false
         runCatching { app.core.prescript.pageChanged() }     // 指令 V: 退到后台就作废

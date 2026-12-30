@@ -125,19 +125,29 @@ object Store {
         return snap
     }
 
-    private fun writeText(f: File, text: String): Boolean = try {
-        f.parentFile?.mkdirs()
+    private val appendLock = Any()
+
+    private fun writeText(f: File, text: String): Boolean {
         val tmp = File(f.path + ".tmp")
-        java.io.FileOutputStream(tmp).use { out ->
-            out.write(text.toByteArray(Charsets.UTF_8))
-            out.flush()
-            out.fd.sync()
+        return try {
+            f.parentFile?.mkdirs()
+            java.io.FileOutputStream(tmp).use { out ->
+                out.write(text.toByteArray(Charsets.UTF_8))
+                out.flush()
+                out.fd.sync()
+            }
+            // 失败时保留上一份完好的文件，不能为重试改名先删除它；不支持 ATOMIC_MOVE 时降级普通覆盖移动。
+            try {
+                Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+                Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+            true
+        } catch (e: Exception) {
+            // 只删普通临时文件，不误删外部/测试制造的同名障碍目录
+            if (tmp.isFile) runCatching { tmp.delete() }
+            false
         }
-        // 失败时保留上一份完好的文件，不能为重试改名先删除它。
-        Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-        true
-    } catch (e: Exception) {
-        false
     }
 
     /** 在后台执行。已取走的写入若还没拿到文件锁，拿到锁时也必须重新核对快照。 */
@@ -227,21 +237,26 @@ object Store {
         }
     }
 
-    /** 重置前取消旧写入和所有重试，等正在写的文件结束，失效待写快照的只读缓存。 */
-    fun discardPending() {
+    /** 重置前取消旧写入和所有重试，等正在写的文件结束（带超时防阻塞主线程），失效待写快照的只读缓存。 */
+    fun discardPending(timeoutMs: Long = 2_000) {
         if (!async) return
+        val deadline = System.nanoTime() + timeoutMs * 1_000_000L
         synchronized(queueLock) {
             pending.values.forEach { it.result = false }
             pending.clear()
             inFlight?.result = false
             queueLock.notifyAll()
-            while (inFlight != null) queueLock.wait()
+            while (inFlight != null) {
+                val left = deadline - System.nanoTime()
+                if (left <= 0L) break
+                queueLock.wait((left / 1_000_000L).coerceAtLeast(1L))
+            }
         }
         synchronized(cacheLock) { cache.clear() }
     }
 
     /** 只追加的流水 (net_requests.log, settings_changes.log …). */
-    fun append(f: File, text: String) {
+    fun append(f: File, text: String) = synchronized(appendLock) {
         try {
             f.parentFile?.mkdirs()
             f.appendText("${LocalDateTime.now().format(Fmt.TS)}  $text\n", Charsets.UTF_8)

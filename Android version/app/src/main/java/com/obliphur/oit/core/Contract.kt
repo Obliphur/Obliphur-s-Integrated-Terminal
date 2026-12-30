@@ -510,7 +510,12 @@ class Contract(private val file: File) {
         fun firstBreakRate(x: Double): Double = 1.0 - (1.0 - x.coerceIn(0.0, 1.0)) / 2.0
     }
 
-    var live: JSONObject = JSONObject().put("state", "none")
+    @Volatile var live: JSONObject = JSONObject().put("state", "none")
+        private set(value) {
+            field = value
+            activeContractId = if (value.optString("state") == "active") value.optString("id", "") else ""
+        }
+    @Volatile var activeContractId: String = ""
         private set
     val history = mutableListOf<JSONObject>()
     var draft: List<String> = emptyList()
@@ -525,6 +530,7 @@ class Contract(private val file: File) {
         val d = Store.readObj(file)
         if (d != null) {
             d.optJSONObject("live")?.let { if (it.optString("state") in setOf("active", "none")) live = it }
+            activeContractId = if (live.optString("state") == "active") live.optString("id", "") else ""
             if (active) live.put("terms", JSONArray(clean(live.optJSONArray("terms")?.strings() ?: emptyList())))
             d.optJSONArray("history")?.objects()?.filter { it.has("start") }?.let { history.addAll(it) }
             draft = clean(d.optJSONArray("draft")?.strings() ?: emptyList())

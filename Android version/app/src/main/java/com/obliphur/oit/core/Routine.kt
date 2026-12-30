@@ -34,9 +34,9 @@ class RoutineSpec {
     var diff = 20 to 30
     var skipTerms: List<String> = emptyList()
     var badTerms: List<String> = emptyList()
-    internal val plans = HashMap<String, List<RtSeg>>()
-    internal val contractRest = HashMap<Pair<LocalDate, String>, Pair<LocalDateTime, Long>?>()
-    internal val restPlans = HashMap<List<Any>, List<RtSeg>>()
+    internal val plans = java.util.concurrent.ConcurrentHashMap<String, List<RtSeg>>()
+    internal val contractRest = java.util.concurrent.ConcurrentHashMap<Pair<LocalDate, String>, java.util.Optional<Pair<LocalDateTime, Long>>>()
+    internal val restPlans = java.util.concurrent.ConcurrentHashMap<List<Any>, List<RtSeg>>()
     /** 起点平移 (1.0.402): (生效日期, 分钟) 按日期排, 从那一天起起点换成这个分钟数; 记在聊天状态里, 不改日程文件. */
     var shifts: List<Pair<LocalDate, Int>> = emptyList()
         private set
@@ -452,11 +452,13 @@ object Routine {
         var d = first.minusDays(1)
         while (d <= minOf(b, now).toLocalDate()) {
             val key = d to seed
-            if (key !in r.contractRest) {
+            if (!r.contractRest.containsKey(key)) {
                 if (r.contractRest.size > 64) r.contractRest.clear()
-                r.contractRest[key] = contractForDay(r, d, seed)?.let { LocalDateTime.parse(it.getString("end")) to it.getLong("reward") }
+                r.contractRest[key] = java.util.Optional.ofNullable(
+                    contractForDay(r, d, seed)?.let { LocalDateTime.parse(it.getString("end")) to it.getLong("reward") }
+                )
             }
-            r.contractRest[key]?.takeIf { !it.first.isAfter(now) }?.let { awards.add(it) }
+            r.contractRest[key]?.orElse(null)?.takeIf { !it.first.isAfter(now) }?.let { awards.add(it) }
             d = d.plusDays(1)
         }
         val key = listOf(first, b.toLocalDate(), seed, awards, continuations, windows)
@@ -615,6 +617,7 @@ class RoutineStore(val file: File, var r: RoutineSpec, val seed: String) {
         }.onFailure { upto = null; tl.clear(); cells.clear() }
     }
 
+    @Synchronized
     fun payload(): JSONObject {
         val c = JSONObject()
         for ((k, v) in cells) c.put(k, JSONArray().put(v.first).put(v.second))
@@ -626,6 +629,7 @@ class RoutineStore(val file: File, var r: RoutineSpec, val seed: String) {
     private fun iso(t: LocalDateTime): String = t.withNano(0).toString().let { if (it.length == 16) "$it:00" else it }
 
     /** 记一条真实完成的联合行动合约 (id 去重). 返回是不是新记的. */
+    @Synchronized
     fun addJoint(rec: JSONObject): Boolean {
         val id = rec.optString("id")
         if (id.isEmpty()) return false
@@ -642,8 +646,12 @@ class RoutineStore(val file: File, var r: RoutineSpec, val seed: String) {
     }
 
     /** 合约记录 (最近完成的 n 个, 从新到旧): 真的一起完成过的联合行动排在前面, 不够的用按日程生成的补. */
+    @Synchronized
     fun recentContracts(now: LocalDateTime, n: Int = 5): List<JSONObject> {
-        val real = joint.filter { it.optString("result") == "completed" && !LocalDateTime.parse(it.getString("end")).isAfter(now) }.sortedByDescending { it.getString("end") }
+        val real = joint.filter {
+            val end = runCatching { LocalDateTime.parse(it.getString("end")) }.getOrNull() ?: return@filter false
+            it.optString("result") == "completed" && !end.isAfter(now)
+        }.sortedByDescending { it.getString("end") }
         return (real + Routine.contractsBefore(r, now, seed)).take(n)
     }
 
@@ -655,6 +663,7 @@ class RoutineStore(val file: File, var r: RoutineSpec, val seed: String) {
 
     /** 把时间线补到 now (整分钟). segsFn(a, b): 现在生效的日程; override: (kind, label) = 这段时间对方在联合行动里. */
     /** override: (kind, label, since) = 对方在联合行动里, 从 since (null = 整段) 起的时间按这个记, since 之前的按日程补. */
+    @Synchronized
     fun fillTimeline(now0: LocalDateTime, segsFn: (LocalDateTime, LocalDateTime) -> List<RtSeg>, override: Triple<String, String, LocalDateTime?>? = null) {
         val now = now0.withSecond(0).withNano(0)
         if (upto == null) upto = now.toLocalDate().minusDays(Routine.BACKFILL_DAYS.toLong()).atStartOfDay()
@@ -684,25 +693,30 @@ class RoutineStore(val file: File, var r: RoutineSpec, val seed: String) {
     }
 
     /** [a, b) 里已经发生的时间线段 (截断到 [a, min(b, upto)]). */
+    @Synchronized
     fun segments(a: LocalDateTime, b0: LocalDateTime): List<RtSeg> {
         val up = upto ?: return emptyList()
         val b = minOf(b0, up)
         val out = ArrayList<RtSeg>()
         for (x in tl) {
-            val s = maxOf(a, LocalDateTime.parse(x[1]))
-            val e = minOf(b, LocalDateTime.parse(x[2]))
+            val xs = runCatching { LocalDateTime.parse(x[1]) }.getOrNull() ?: continue
+            val xe = runCatching { LocalDateTime.parse(x[2]) }.getOrNull() ?: continue
+            val s = maxOf(a, xs)
+            val e = minOf(b, xe)
             if (e.isAfter(s)) out.add(RtSeg(x[0], s, e, x[3]))
         }
         return out
     }
 
+    @Synchronized
     fun minutes(a: LocalDateTime, b: LocalDateTime, kinds: Set<String>? = null): Double =
         segments(a, b).filter { kinds == null || it.kind in kinds }.sumOf { ChronoUnit.SECONDS.between(it.start, it.end) / 60.0 }
 
     /** 把还没记的整点记录格子补上. fineFn(整点) 为真的小时分成两个半小时. msgsFn(a, b): 这个区间里用户发了几条消息. */
+    @Synchronized
     fun fillCells(now: LocalDateTime, msgsFn: (LocalDateTime, LocalDateTime) -> Int, fineFn: (LocalDateTime) -> Boolean = { false }) {
         val up = upto ?: return
-        val first = tl.firstOrNull()?.let { LocalDateTime.parse(it[1]) } ?: return
+        val first = tl.firstOrNull()?.let { runCatching { LocalDateTime.parse(it[1]) }.getOrNull() } ?: return
         val limit = minOf(now, up)
         var d = maxOf(first.toLocalDate(), limit.toLocalDate().minusDays(Routine.SYNC_MAX_DAYS.toLong()))
         while (!d.isAfter(limit.toLocalDate())) {
@@ -752,19 +766,21 @@ class RoutineStore(val file: File, var r: RoutineSpec, val seed: String) {
     }
 
     /** 今天已经结束的格子: ["09:00 英语", ...]. */
+    @Synchronized
     fun logLines(now: LocalDateTime): List<String> {
         val day = "%04d-%02d-%02d".format(now.year, now.monthValue, now.dayOfMonth)
         val out = ArrayList<String>()
         for (key in cells.keys.sorted()) {
-            val (ln, text) = cells.getValue(key)
+            val (ln, text) = cells[key] ?: continue
             if (!key.startsWith(day) || text.isEmpty()) continue
-            val st = LocalDateTime.parse(key + ":00")
+            val st = runCatching { LocalDateTime.parse(key + ":00") }.getOrNull() ?: continue
             if (st.plusMinutes(ln.toLong()).isAfter(now)) continue
             out.add("%02d:%02d %s".format(st.hour, st.minute, text))
         }
         return out
     }
 
+    @Synchronized
     fun dayMinutes(d: LocalDate, kinds: Set<String>): Double = minutes(d.atStartOfDay(), d.plusDays(1).atStartOfDay(), kinds)
     fun awakeFreeMinutes(d: LocalDate) = dayMinutes(d, setOf("rest", "idle"))
     fun monthDays(now: LocalDateTime): List<LocalDate> = (1..now.dayOfMonth).map { LocalDate.of(now.year, now.monthValue, it) }

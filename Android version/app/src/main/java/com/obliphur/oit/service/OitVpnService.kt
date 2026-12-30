@@ -22,8 +22,10 @@ import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.time.LocalDateTime
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /** 拦截记录: 本次运行的放行 / 拦截次数和最近的拦截 (MECHANICS 4.6). 只在内存里. */
 object BlockLog {
@@ -118,7 +120,9 @@ class OitVpnService : VpnService() {
         }
 
         fun stop(ctx: Context) {
-            if (instance != null) ctx.startService(Intent(ctx, OitVpnService::class.java).setAction(ACTION_STOP))
+            val cur = instance ?: return
+            runCatching { cur.teardown(); cur.stopSelf() }
+                .onFailure { runCatching { ctx.stopService(Intent(ctx, OitVpnService::class.java)) } }
         }
     }
 
@@ -140,8 +144,11 @@ class OitVpnService : VpnService() {
                 try {
                     pfds[0].revents = 0
                     if (Os.poll(pfds, 1000) <= 0) continue
+                    val rev = pfds[0].revents.toInt()
+                    if (rev and (OsConstants.POLLERR or OsConstants.POLLHUP or OsConstants.POLLNVAL) != 0) break
                     val n = input.read(buf)
-                    if (n <= 0) continue
+                    if (n < 0) break
+                    if (n == 0) { SystemClock.sleep(10); continue }
                     when (mode) {
                         Mode.DNS -> handle(buf, n, plan as VpnPlan.Dns)
                         Mode.FORWARD -> {
@@ -226,11 +233,14 @@ class OitVpnService : VpnService() {
         }
 
         private fun forward(p: UdpPacket) {
+            val deadline = SystemClock.elapsedRealtime() + 5000L
             for (server in upstream()) {
+                val left = deadline - SystemClock.elapsedRealtime()
+                if (left <= 100L) break
                 try {
                     DatagramSocket().use { s ->
                         protect(s)
-                        s.soTimeout = 5000
+                        s.soTimeout = minOf(2000L, left).toInt()
                         s.send(DatagramPacket(p.payload, p.payload.size, InetSocketAddress(server, 53)))
                         val rb = ByteArray(4096)
                         val r = DatagramPacket(rb, rb.size)
@@ -249,7 +259,11 @@ class OitVpnService : VpnService() {
         }
     }
 
-    private val pool = Executors.newFixedThreadPool(8)
+    private val pool = ThreadPoolExecutor(
+        4, 16, 30L, TimeUnit.SECONDS,
+        ArrayBlockingQueue(128),
+        ThreadPoolExecutor.DiscardOldestPolicy(),
+    )
     @Volatile private var session: Session? = null
     /** 全部流量进 VPN 时的转发 (Mode.FORWARD). 换接口时留着, 已经建立的连接不断. */
     private var forwarder: Forwarder? = null
@@ -294,7 +308,8 @@ class OitVpnService : VpnService() {
             cm.getLinkProperties(n)?.dnsServers?.let { found.addAll(it) }
         }
         found.addAll(listOf("223.5.5.5", "1.1.1.1", "8.8.8.8").map { InetAddress.getByName(it) })
-        val list = found.distinct()
+        // IPv4 优先，避免不可达 IPv6 DNS 排在前面导致整体查询超时。
+        val list = found.distinct().sortedBy { if (it is Inet4Address) 0 else 1 }
         upCache = now to list
         return list
     }
@@ -431,7 +446,8 @@ class OitVpnService : VpnService() {
         }
         lastError = null
         val old = session
-        if ((mode == Mode.FORWARD || mode == Mode.OIT) && forwarder == null) {
+        if ((mode == Mode.FORWARD || mode == Mode.OIT) && (forwarder == null || forwarder?.alive == false)) {
+            stopForwarder()
             forwarder = Forwarder(
                 this, { session?.write(it) },
                 { proto, src, dst ->
@@ -510,10 +526,17 @@ class OitVpnService : VpnService() {
     }
 }
 
+private val appLabelCache = ConcurrentHashMap<String, String>()
+
 /** 规则页显示用: 一个包名的应用名; 没装就原样返回. */
-fun appLabel(ctx: Context, pkg: String): String = try {
-    val pm = ctx.packageManager
-    pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
-} catch (e: Exception) {
-    pkg
+fun appLabel(ctx: Context, pkg: String): String {
+    appLabelCache[pkg]?.let { return it }
+    val label = try {
+        val pm = ctx.packageManager
+        pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+    } catch (e: Exception) {
+        pkg
+    }
+    if (label != pkg) appLabelCache[pkg] = label
+    return label
 }

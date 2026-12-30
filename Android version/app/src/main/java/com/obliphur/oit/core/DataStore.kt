@@ -581,6 +581,8 @@ class DataStore(val dir: File, private val fillWindow: () -> Double, private val
         val live = runCatching { sleepLive() }.getOrNull() ?: return false
         var changed = false
         var h = live.floorHour()
+        val floor = now.minusHours(72).floorHour()
+        if (h.isBefore(floor)) h = floor
         while (!h.isAfter(now)) {
             val ds = h.toLocalDate().key()
             if (hourText(ds, h.hour).isEmpty() && hourHalves[ds]?.get(h.hour.toString())?.getOrNull(1).isNullOrEmpty()) {
@@ -597,7 +599,8 @@ class DataStore(val dir: File, private val fillWindow: () -> Double, private val
     fun unfillShortSleep(start: LocalDateTime, end: LocalDateTime): Boolean {
         var changed = false
         var h = start.floorHour()
-        while (h.isBefore(end)) {
+        val cap = minOf(end, h.plusHours(72))
+        while (h.isBefore(cap)) {
             val ds = h.toLocalDate().key()
             val cur = hourDays[ds]?.get(h.hour.toString())
             if (!cur.isNullOrEmpty() && I18n.autoNamesIn(cur) == I18n.autoNamesIn(sleepText) && sleepSeconds(h, h.plusHours(1)) < 1800.0) {
@@ -631,7 +634,8 @@ class DataStore(val dir: File, private val fillWindow: () -> Double, private val
     fun relabelSleep(start: LocalDateTime, end: LocalDateTime): Boolean {
         var changed = false
         var h = start.floorHour()
-        while (h.isBefore(end)) {
+        val cap = minOf(end, h.plusHours(72))
+        while (h.isBefore(cap)) {
             val ds = h.toLocalDate().key()
             val cur = hourDays[ds]?.get(h.hour.toString())
             if (!cur.isNullOrEmpty() && cur == autoValue && sleepSeconds(h, h.plusHours(1)) >= 1800.0) {
@@ -663,12 +667,14 @@ class DataStore(val dir: File, private val fillWindow: () -> Double, private val
 
     /** i = 0 前半小时, 1 后半小时. 还没分开填过的小时: 前半显示整小时的内容. */
     fun halfText(date: String, hour: Int, i: Int): String {
+        if (i !in 0..1) return ""
         val pair = hourHalves[date]?.get(hour.toString())
-        if (pair != null) return pair[i]
+        if (pair != null) return pair.getOrNull(i) ?: ""
         return if (i == 0) hourText(date, hour) else ""
     }
 
     fun setHalfText(date: String, hour: Int, i: Int, text: String, save: Boolean = true) {
+        if (i !in 0..1) return
         val pair = arrayOf(halfText(date, hour, 0), halfText(date, hour, 1))
         pair[i] = text
         val day = hourHalves.getOrPut(date) { HashMap() }
@@ -684,7 +690,11 @@ class DataStore(val dir: File, private val fillWindow: () -> Double, private val
     fun unitText(key: String): String {
         val p = key.split("/")
         val h = p.getOrNull(1)?.toIntOrNull() ?: return ""
-        return if (p.size == 3) halfText(p[0], h, (p[2].toIntOrNull() ?: 1) - 1) else hourText(p[0], h)
+        if (p.size == 3) {
+            val i = (p[2].toIntOrNull() ?: return "") - 1
+            return if (i in 0..1) halfText(p[0], h, i) else ""
+        }
+        return hourText(p[0], h)
     }
 
     /** 细化规范的半小时过了补填时限还空着: 记为超时自动记录的内容. */
@@ -696,6 +706,7 @@ class DataStore(val dir: File, private val fillWindow: () -> Double, private val
             if (p.size != 3 || b.plusSec(halfFillSeconds).isAfter(now)) continue
             val h = p[1].toIntOrNull() ?: continue
             val i = (p[2].toIntOrNull() ?: continue) - 1
+            if (i !in 0..1) continue
             if (halfText(p[0], h, i).isEmpty()) {
                 val hour0 = runCatching { LocalDate.parse(p[0]).atStartOfDay().plusHours(h.toLong()) }.getOrNull()
                 setHalfText(p[0], h, i, hour0?.let { autoTextFor(it) } ?: autoValue, save = false)

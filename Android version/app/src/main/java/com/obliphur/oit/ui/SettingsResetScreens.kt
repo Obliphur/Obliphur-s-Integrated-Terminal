@@ -748,7 +748,10 @@ private fun ChimePicker(key: String) {
             com.obliphur.oit.service.EffectPlayer.play(ctx, key, value) {}
         }
     }
-    if (custom) Dim("🎵 " + audioName(ctx, value), size = 12, color = o.dim)
+    if (custom) {
+        val label = remember(value) { audioName(ctx, value) }
+        Dim("🎵 " + label, size = 12, color = o.dim)
+    }
 }
 
 /** 选好的音频文件的名字 (不含路径). */
@@ -912,13 +915,25 @@ private fun RecordingsCard(act: MainActivity) {
     val app = OitApp.instance
     val dataDir = java.io.File(ctx.filesDir, "data")
 
+    var decrypting by remember { mutableStateOf(false) }
+
     fun play(f: java.io.File) {
-        runCatching {
-            val mp4 = com.obliphur.oit.core.RecCrypto.decryptToCache(ctx.cacheDir, f)
-            val uri = androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", mp4)
-            ctx.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "video/mp4")
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
-        }.onFailure { app.core.toast(tr("打不开这个录像: {e}", "e" to (it.message ?: "?")), "warn") }
+        if (decrypting) return
+        decrypting = true
+        app.core.toast(tr("正在准备录像…"), "info")
+        Thread {
+            val res = runCatching { com.obliphur.oit.core.RecCrypto.decryptToCache(ctx.cacheDir, f) }
+            app.main {
+                decrypting = false
+                res.onSuccess { mp4 ->
+                    runCatching {
+                        val uri = androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", mp4)
+                        ctx.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "video/mp4")
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }.onFailure { app.core.toast(tr("打不开这个录像: {e}", "e" to (it.message ?: "?")), "warn") }
+                }.onFailure { app.core.toast(tr("打不开这个录像: {e}", "e" to (it.message ?: "?")), "warn") }
+            }
+        }.apply { isDaemon = true }.start()
     }
 
     SettingsCard {

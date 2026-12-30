@@ -14,22 +14,22 @@ class MusicPlayback(private val ctx: Context) {
     private val main = Handler(Looper.getMainLooper())
     private var player: MediaPlayer? = null
     private var focus: AudioFocusRequest? = null
-    private var generation = 0
+    private val generation = java.util.concurrent.atomic.AtomicInteger(0)
     @Volatile var playing = false; private set
     @Volatile var activeId = ""; private set
     @Volatile var error = ""; private set
     fun stop() {
-        playing = false; activeId = ""; val ticket = ++generation
-        main.post { if (ticket == generation) release() }
+        playing = false; activeId = ""; val ticket = generation.incrementAndGet()
+        main.post { if (ticket == generation.get()) release() }
     }
     private fun release() {
-        player?.let { runCatching { it.stop() }; it.release() }; player = null
+        player?.let { runCatching { it.stop() }; runCatching { it.release() } }; player = null
         focus?.let { (ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager).abandonAudioFocusRequest(it) }; focus = null
     }
     fun play(id: String, file: File, allowed: () -> Boolean) {
-        val ticket = ++generation
+        val ticket = generation.incrementAndGet()
         main.post {
-            if (ticket != generation) return@post
+            if (ticket != generation.get()) return@post
             release(); playing = false; activeId = ""
             if (!allowed() || !file.isFile) return@post
             try {
@@ -42,13 +42,18 @@ class MusicPlayback(private val ctx: Context) {
                 val mp = MediaPlayer(); player = mp
                 mp.setAudioAttributes(attributes); mp.setDataSource(file.absolutePath)
                 mp.setOnPreparedListener {
-                    if (ticket != generation || !allowed()) { stop() }
-                    else { mp.start(); activeId = id; playing = true }
+                    if (ticket != generation.get()) {
+                        runCatching { mp.release() }
+                    } else if (!allowed()) {
+                        stop()
+                    } else {
+                        mp.start(); activeId = id; playing = true
+                    }
                 }
-                mp.setOnCompletionListener { stop() }
-                mp.setOnErrorListener { _, _, _ -> error = "演奏播放失败"; stop(); true }
+                mp.setOnCompletionListener { if (ticket == generation.get()) stop() }
+                mp.setOnErrorListener { _, _, _ -> if (ticket == generation.get()) { error = "演奏播放失败"; stop() }; true }
                 mp.prepareAsync()
-            } catch (e: Exception) { error = e.message.orEmpty(); stop() }
+            } catch (e: Exception) { if (ticket == generation.get()) { error = e.message.orEmpty(); stop() } }
         }
     }
 }

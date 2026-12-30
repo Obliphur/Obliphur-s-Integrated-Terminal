@@ -173,6 +173,7 @@ object PersonaAuthor {
     internal fun save(comm: Comm, folder: File, title: String, draft: Draft): String {
         val clean = draft.checked()
         val (baseName, templatesName, profileName) = fileNames(comm, folder, title)
+        folder.mkdirs()
         val created = mutableListOf<File>()
         try {
             // 先写配套文件，最后让人设出现在选择列表。

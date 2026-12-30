@@ -208,14 +208,15 @@ private fun FitToScreen(minWidth: androidx.compose.ui.unit.Dp, content: @Composa
     SubcomposeLayout(Modifier.fillMaxSize()) { cs ->
         val w = cs.maxWidth
         val h = if (cs.hasBoundedHeight) cs.maxHeight else Constraints.Infinity
+        if (w <= 0 || h <= 0) return@SubcomposeLayout layout(0, 0) {}
         val w1 = maxOf(w, minWidth.roundToPx())
         val first = subcompose(1, content).map { it.measure(Constraints(minWidth = w1, maxWidth = w1)) }
         val h1 = maxOf(1, first.maxOfOrNull { it.height } ?: 0)
         if (w1 <= w && h1 <= h) return@SubcomposeLayout layout(w, h1) { first.forEach { it.placeRelative(0, 0) } }
         // 高度更不够: 放宽到缩小后正好填满宽度, 再量一次
-        val tall = h1.toLong() * w > h.toLong() * w1
+        val tall = h != Constraints.Infinity && h1.toLong() * w > h.toLong() * w1
         val pl = if (!tall) first
-            else subcompose(2, content).map { val wide = (w.toLong() * h1 / h).toInt()
+            else subcompose(2, content).map { val wide = (w.toLong() * h1 / h).toInt().coerceAtLeast(1)
                 it.measure(Constraints(minWidth = wide, maxWidth = wide)) }
         val w2 = maxOf(1, pl.maxOf { it.width })
         val h2 = maxOf(1, pl.maxOf { it.height })

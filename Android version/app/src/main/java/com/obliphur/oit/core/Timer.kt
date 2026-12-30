@@ -269,7 +269,7 @@ class TimerEngine(private val core: Core, dir: File, private val mono: () -> Dou
         "%d-W%02d".format(t.get(IsoFields.WEEK_BASED_YEAR), t.get(IsoFields.WEEK_OF_WEEK_BASED_YEAR))
 
     fun bonusLeftThisWeek(): Int {
-        val d = readState()
+        val d = Store.readObjCached(file) ?: JSONObject()
         val used = if (d.optString("bonus_week") == week()) d.optInt("bonus_used", 0) else 0
         return maxOf(0, Cfg.BONUS_BREAK_WEEKLY - used)
     }

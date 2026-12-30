@@ -36,6 +36,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.IconButton
 import com.obliphur.oit.core.Cfg
+import androidx.compose.runtime.collectAsState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
@@ -704,14 +705,17 @@ fun CommScreen(go: (String) -> Unit) {
             TextButton({
                 val url = comm.coreadUrl
                 val key = comm.coreadAccessKey
+                val sid = readingSessionId
                 Thread {
                     runCatching {
                         val connection = java.net.URL("${url.trimEnd('/')}/v1/oit-chat/end").openConnection() as java.net.HttpURLConnection
+                        connection.connectTimeout = 5_000
+                        connection.readTimeout = 5_000
                         connection.requestMethod = "POST"; connection.doOutput = true
                         connection.setRequestProperty("Content-Type", "application/json")
                         connection.setRequestProperty("x-coread-key", key)
                         connection.outputStream.use {
-                            it.write(org.json.JSONObject().put("session_id", readingSessionId).toString().toByteArray())
+                            it.write(org.json.JSONObject().put("session_id", sid).toString().toByteArray())
                         }
                         connection.inputStream.close(); connection.disconnect()
                     }
@@ -1125,7 +1129,7 @@ private fun Avatar(avatar: AvatarImage, mine: Boolean, fallback: String, size: I
 
 @Composable
 fun CommSettings(target: String? = null) {
-    LocalTick.current.value
+    OitApp.instance.version.collectAsState().value
     val o = LocalOit.current
     val ctx = LocalContext.current
     val core = OitApp.instance.core
@@ -1343,8 +1347,14 @@ fun CommSettings(target: String? = null) {
         AvatarCropDialog(u) { bmp, full ->
             cropUri = null
             if (bmp != null) {
-                if (!comm.saveAvatar(avatarWho, bmp, full)) core.toast(tr("保存头像失败."), "warn")
-                avatarRevision++
+                val who = avatarWho
+                Thread {
+                    val ok = comm.saveAvatar(who, bmp, full)
+                    OitApp.instance.main {
+                        if (!ok) core.toast(tr("保存头像失败."), "warn")
+                        avatarRevision++
+                    }
+                }.apply { isDaemon = true }.start()
             }
         }
     }
@@ -1389,8 +1399,13 @@ private fun MusicReviewDialog(comm: Comm, onDismiss: () -> Unit) {
                 if (c.moveToFirst()) c.getString(0)?.substringAfterLast('.', "") else ""
             }.orEmpty().ifBlank { ctx.contentResolver.getType(uri)?.substringAfter('/') ?: "mid" }
             val target = java.io.File(ctx.cacheDir, "music-review-reference.$ext")
-            try { ctx.contentResolver.openInputStream(uri)?.use { it.copyTo(target.outputStream()) }; reference = target; status = "" }
-            catch (e: Exception) { status = e.message.orEmpty() }
+            try {
+                ctx.contentResolver.openInputStream(uri)?.use { ins -> target.outputStream().use { out -> ins.copyTo(out) } }
+                OitApp.instance.main { reference = target; status = "" }
+            } catch (e: Exception) {
+                val msg = e.message.orEmpty()
+                OitApp.instance.main { status = msg }
+            }
         }.apply { isDaemon = true; start() }
     }
     val pickPerformance = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -1399,8 +1414,13 @@ private fun MusicReviewDialog(comm: Comm, onDismiss: () -> Unit) {
                 if (c.moveToFirst()) c.getString(0)?.substringAfterLast('.', "mid") else "mid"
             } ?: "mid"
             val target = java.io.File(ctx.cacheDir, "music-review-performance.$ext")
-            try { ctx.contentResolver.openInputStream(uri)?.use { it.copyTo(target.outputStream()) }; performance = target; recorded = null; status = "" }
-            catch (e: Exception) { status = e.message.orEmpty() }
+            try {
+                ctx.contentResolver.openInputStream(uri)?.use { ins -> target.outputStream().use { out -> ins.copyTo(out) } }
+                OitApp.instance.main { performance = target; recorded = null; status = "" }
+            } catch (e: Exception) {
+                val msg = e.message.orEmpty()
+                OitApp.instance.main { status = msg }
+            }
         }.apply { isDaemon = true; start() }
     }
     val requestBluetooth = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {

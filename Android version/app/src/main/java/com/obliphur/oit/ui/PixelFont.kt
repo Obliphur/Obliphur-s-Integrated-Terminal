@@ -27,12 +27,13 @@ object PixelFont {
 
     fun present(ctx: Context): Boolean = file(ctx).let { it.isFile && it.length() == SIZE }
 
-    private fun load(ctx: Context): Boolean {
+    private suspend fun load(ctx: Context): Boolean {
         if (family.value != null) return true
         val f = file(ctx)
         if (!present(ctx)) return false
         return try {
-            family.value = FontFamily(Font(f))
+            val loaded = FontFamily(Font(f))
+            withContext(Dispatchers.Main) { family.value = loaded }
             true
         } catch (e: Exception) {
             f.delete()

@@ -29,6 +29,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -100,7 +101,7 @@ private fun importAlarmFile(ctx: android.content.Context, uri: Uri): Pair<String
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AlarmSettings() {
-    LocalTick.current.value
+    OitApp.instance.version.collectAsState().value
     val o = LocalOit.current
     val ctx = LocalContext.current
     val core = OitApp.instance.core
@@ -217,9 +218,11 @@ fun AlarmSettings() {
             Segmented(AlarmStore.TONES.map { it.first to tr(it.second) }, a.tone) { a.set(tone = it) }
         }
         if (a.tone == "custom") {
-            val title = runCatching {
-                if (a.custom.isBlank()) null else RingtoneManager.getRingtone(ctx, Uri.parse(a.custom))?.getTitle(ctx)
-            }.getOrNull() ?: tr("系统默认闹钟铃声")
+            val title = remember(a.custom) {
+                runCatching {
+                    if (a.custom.isBlank()) null else RingtoneManager.getRingtone(ctx, Uri.parse(a.custom))?.getTitle(ctx)
+                }.getOrNull() ?: tr("系统默认闹钟铃声")
+            }
             Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Dim(title, size = 13, modifier = Modifier.weight(1f))
                 PlainButton(tr("选择铃声…")) {

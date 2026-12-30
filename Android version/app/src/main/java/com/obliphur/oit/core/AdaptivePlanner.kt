@@ -147,7 +147,7 @@ internal object AdaptivePlanner {
         val cid = course(courseId)
         val items = mutableListOf<JSONObject>()
         val progress = if (cid in stage0) {
-            val units = JSONObject(ToolProtocol.resource("course_stage0.json")).getJSONObject(cid).getJSONObject("units")
+            val units = CourseProgressStore.stage0Pack.getJSONObject(cid).getJSONObject("units")
             val attempts = store.stage0Attempts(cid)
             units.keys().asSequence().associateWith { mid ->
                 val unit = units.getJSONObject(mid)

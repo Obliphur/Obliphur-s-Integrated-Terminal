@@ -136,7 +136,7 @@ private sealed class DisplayHour {
 
 @Composable
 fun HourLogScreen(go: (String) -> Unit) {
-    LocalTick.current.value
+    OitApp.instance.version.collectAsState().value
     val o = LocalOit.current
     val core = OitApp.instance.core
     val dm = core.dm
@@ -618,7 +618,6 @@ private fun JournalBlock() {
 
 @Composable
 fun StatsScreen(initialTab: String = "overview", onTabChange: ((String) -> Unit)? = null) {
-    LocalTick.current.value
     val dataVersion by OitApp.instance.version.collectAsState()
     val o = LocalOit.current
     val core = OitApp.instance.core

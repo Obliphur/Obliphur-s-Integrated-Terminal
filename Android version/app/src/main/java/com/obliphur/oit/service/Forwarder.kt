@@ -130,7 +130,8 @@ class Forwarder(
         var lastActive = SystemClock.elapsedRealtime()
     }
 
-    @Volatile private var alive = true
+    @Volatile var alive = true
+        private set
     private val selector: Selector = Selector.open()
     private val inbox = ConcurrentLinkedQueue<ByteArray>()
     private val inboxSize = AtomicInteger()
@@ -188,6 +189,7 @@ class Forwarder(
             }
         } catch (_: Exception) {
         } finally {
+            alive = false
             for (c in tcp.values.toList()) runCatching { closeTcp(c, rst = true) }
             for (u in udp.values.toList()) runCatching { closeUdp(u) }
             runCatching { selector.close() }
@@ -577,12 +579,16 @@ class Forwarder(
             if (isDropped(key, UDP, ip, sport, dport)) return
             if (udp.size >= MAX_UDP) udp.values.minByOrNull { it.lastActive }?.let { closeUdp(it) }
             val ch = try {
-                DatagramChannel.open().apply {
-                    configureBlocking(false)
-                    vpn.protect(socket())
-                    connect(sockAddr(ip.dst, dport))
-                }
+                DatagramChannel.open()
             } catch (_: Exception) {
+                return
+            }
+            try {
+                ch.configureBlocking(false)
+                vpn.protect(ch.socket())
+                ch.connect(sockAddr(ip.dst, dport))
+            } catch (_: Exception) {
+                runCatching { ch.close() }
                 return
             }
             u = Udp(key, ip.v6, ip.src, sport, ip.dst, dport, ch)

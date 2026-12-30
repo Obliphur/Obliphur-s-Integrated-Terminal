@@ -67,12 +67,11 @@ internal fun enforceProtocolBytes(
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
     val origMax = maxOf(bounds.outWidth, bounds.outHeight)
+    val cappedOrig = if (origMax > 0) minOf(origMax, 4096) else 4096
     val candidates = buildList {
-        add(if (origMax > 0) origMax else 4096)
+        add(cappedOrig)
         for (edge in edgeSteps) {
-            if (origMax <= 0 || edge < origMax) {
-                if (edge !in this) add(edge)
-            }
+            if (edge < cappedOrig && edge !in this) add(edge)
         }
     }
     for (edge in candidates) {
@@ -122,13 +121,14 @@ internal fun rotate90(raw: ByteArray, quarters: Int = 1): ByteArray {
         flattenWhite(decoded).also { decoded.recycle() }
     } else decoded
     val matrix = Matrix().apply { postRotate((steps * 90).toFloat()) }
-    val dst = Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true)
+    var dst: Bitmap? = null
     try {
+        dst = Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true)
         val out = ByteArrayOutputStream()
         check(dst.compress(Bitmap.CompressFormat.JPEG, 92, out)) { "旋转保存失败" }
         return clearJpegExifOrientation(out.toByteArray())
     } finally {
-        if (dst !== src) dst.recycle()
+        if (dst != null && dst !== src) dst.recycle()
         src.recycle()
     }
 }
@@ -167,9 +167,9 @@ internal fun cropRect(raw: ByteArray, rect: Rect): ByteArray {
  */
 internal fun enhanceDocument(raw: ByteArray, mode: String): ByteArray {
     if (mode != "deshadow" && mode != "bw_high_contrast") return raw
-    val src = decodeSoftwareBitmap(raw, 3072)
+    val src = decodeSoftwareBitmap(raw, 2048)
     val mut = if (src.config == Bitmap.Config.ARGB_8888 && src.isMutable) src
-    else src.copy(Bitmap.Config.ARGB_8888, true).also { src.recycle() }
+    else try { src.copy(Bitmap.Config.ARGB_8888, true) } finally { src.recycle() }
     try {
         val w = mut.width
         val h = mut.height
@@ -265,13 +265,13 @@ private fun applyDeshadow(pixels: IntArray, w: Int, h: Int) {
 }
 
 private fun applyBwHighContrast(pixels: IntArray, w: Int, h: Int) {
-    val lum = IntArray(w * h)
+    // 原地将亮度写入像素值，避免额外分配整张 IntArray(w * h)
     for (i in pixels.indices) {
         val p = pixels[i]
         val r = (p ushr 16) and 0xFF
         val g = (p ushr 8) and 0xFF
         val b = p and 0xFF
-        lum[i] = (r * 299 + g * 587 + b * 114) / 1000
+        pixels[i] = (r * 299 + g * 587 + b * 114) / 1000
     }
     // 积分图做自适应局部均值对比增强（类似软二值化，保留细笔画防断裂）。
     val integral = LongArray((w + 1) * (h + 1))
@@ -282,7 +282,7 @@ private fun applyBwHighContrast(pixels: IntArray, w: Int, h: Int) {
         val dstOff = y * stride
         val prevOff = (y - 1) * stride
         for (x in 1..w) {
-            rowSum += lum[srcOff + x - 1]
+            rowSum += pixels[srcOff + x - 1]
             integral[dstOff + x] = integral[prevOff + x] + rowSum
         }
     }
@@ -298,7 +298,7 @@ private fun applyBwHighContrast(pixels: IntArray, w: Int, h: Int) {
             val sum = integral[y1 * stride + x1] - integral[y0 * stride + x1] -
                 integral[y1 * stride + x0] + integral[y0 * stride + x0]
             val mean = (sum / area).toInt()
-            val v = lum[row + x]
+            val v = pixels[row + x]
             val diff = v - mean
             val outV = when {
                 diff < -20 -> 15

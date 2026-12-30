@@ -158,9 +158,7 @@ private data class S0LearnSlide(val type: String, val title: String, val obj: JS
 internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> Unit) {
     val palette = LocalOit.current
     val scope = rememberCoroutineScope()
-    val packRoot = remember {
-        runCatching { JSONObject(ToolProtocol.resource("course_stage0.json")) }.getOrNull() ?: JSONObject()
-    }
+    val packRoot = remember { CourseProgressStore.stage0Pack }
     val pack = remember(courseId, packRoot) { packRoot.optJSONObject(courseId) ?: JSONObject() }
     val practiceModes = remember(packRoot) { Stage0Practice.modesFromPack(packRoot) }
     val units = pack.optJSONObject("units") ?: JSONObject()
@@ -240,7 +238,7 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
     val previewPiano = remember { CoursePiano() }
 
     if (showMusicTheoryDialog) {
-        LaunchedEffect(Unit) { previewPiano.play() }
+        LaunchedEffect(Unit) { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { previewPiano.play() } }
         LaunchedEffect(mtPlayTrigger) {
             if (mtPlayTrigger > 0 && mtPlaySeq.isNotEmpty()) {
                 mtPlaySeq.forEach { chord ->
@@ -1004,7 +1002,7 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
                         }
                         val guideShown = showGuideMap[taskId] == true
                         PlainButton(if (guideShown) tr("收起参考") else tr("参考要点"), enabled = submitted) {
-                            if (!guideShown) store.markStage0Reference(courseId, taskId)
+                            if (!guideShown) scope.launch(Dispatchers.IO) { store.markStage0Reference(courseId, taskId) }
                             showGuideMap[taskId] = !guideShown
                         }
                     }
@@ -1065,19 +1063,25 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
                     val prev = drafts[activeMidiTaskId] ?: attempts.optJSONObject(activeMidiTaskId)?.optString("answer").orEmpty()
                     drafts[activeMidiTaskId] = (if (prev.isBlank()) "" else "$prev\n") + "[实弹记录] $summary"
                 } else {
-                    store.appendUnitPracticeLog(
-                        courseId = "music",
-                        unitId = selectedUnit,
-                        mode = practiceMode,
-                        source = activeMidiSource,
-                        score = mark.score,
-                        assisted = false,
-                        novel = activeMidiSource != "repertoire",
-                        taskType = "sight_reading",
-                        materialRef = currentPiece.optString("title"),
-                        durationSec = durSec,
-                    )
-                    onRefresh()
+                    val pieceTitle = currentPiece.optString("title")
+                    val srcMode = activeMidiSource
+                    val unitSnap = selectedUnit
+                    val modeSnap = practiceMode
+                    scope.launch(Dispatchers.IO) {
+                        store.appendUnitPracticeLog(
+                            courseId = "music",
+                            unitId = unitSnap,
+                            mode = modeSnap,
+                            source = srcMode,
+                            score = mark.score,
+                            assisted = false,
+                            novel = srcMode != "repertoire",
+                            taskType = "sight_reading",
+                            materialRef = pieceTitle,
+                            durationSec = durSec,
+                        )
+                        withContext(Dispatchers.Main) { onRefresh() }
+                    }
                 }
                 designSeq++
                 designLoading = false
@@ -1128,20 +1132,25 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
                     val correct = mtQuestions.count { mtAnswers[it.id] == it.answerIndex }
                     val score = if (mtQuestions.isNotEmpty()) correct * 100.0 / mtQuestions.size else 0.0
                     val durSec = ((SystemClock.elapsedRealtime() - mtStartMs) / 1000L).toInt().coerceAtLeast(1)
-                    store.appendUnitPracticeLog(
-                        courseId = "music",
-                        unitId = selectedUnit,
-                        mode = practiceMode,
-                        source = "music_theory_loop",
-                        score = score,
-                        assisted = false,
-                        novel = true,
-                        weakTags = if (correct < mtQuestions.size) listOf("music:$selectedUnit:theory") else emptyList(),
-                        taskType = "theory_ear",
-                        materialRef = "unit_$selectedUnit",
-                        durationSec = durSec,
-                    )
-                    onRefresh()
+                    val unitSnap = selectedUnit
+                    val modeSnap = practiceMode
+                    val weakSnap = if (correct < mtQuestions.size) listOf("music:$unitSnap:theory") else emptyList()
+                    scope.launch(Dispatchers.IO) {
+                        store.appendUnitPracticeLog(
+                            courseId = "music",
+                            unitId = unitSnap,
+                            mode = modeSnap,
+                            source = "music_theory_loop",
+                            score = score,
+                            assisted = false,
+                            novel = true,
+                            weakTags = weakSnap,
+                            taskType = "theory_ear",
+                            materialRef = "unit_$unitSnap",
+                            durationSec = durSec,
+                        )
+                        withContext(Dispatchers.Main) { onRefresh() }
+                    }
                 } else AccentButton(tr("再练一组")) { openMusicTheoryLoop(selectedUnit) }
             },
             dismissButton = { PlainButton(tr("关闭")) { showMusicTheoryDialog = false } },
@@ -1213,23 +1222,29 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
                     }
                     val score = if (engDrillRows.isNotEmpty()) okCount * 100.0 / engDrillRows.size else 0.0
                     val durSec = ((SystemClock.elapsedRealtime() - engDrillStartMs) / 1000L).toInt().coerceAtLeast(1)
-                    store.appendUnitPracticeLog(
-                        courseId = "english",
-                        unitId = selectedUnit,
-                        mode = practiceMode,
-                        source = engDrillSource,
-                        score = score,
-                        assisted = false,
-                        novel = engDrillSource == "ai",
-                        weakTags = weak,
-                        taskType = "drill",
-                        materialRef = "unit_$selectedUnit",
-                        durationSec = durSec,
-                        doneIds = answeredIds.toList(),
-                    )
-                    seenEngIds.addAll(answeredIds - seenEngIds.toSet())
+                    val unitSnap = selectedUnit
+                    val modeSnap = practiceMode
+                    val srcSnap = engDrillSource
+                    val doneSnap = answeredIds.toList()
+                    seenEngIds.addAll(doneSnap - seenEngIds.toSet())
                     engDrillGraded = true
-                    onRefresh()
+                    scope.launch(Dispatchers.IO) {
+                        store.appendUnitPracticeLog(
+                            courseId = "english",
+                            unitId = unitSnap,
+                            mode = modeSnap,
+                            source = srcSnap,
+                            score = score,
+                            assisted = false,
+                            novel = srcSnap == "ai",
+                            weakTags = weak,
+                            taskType = "drill",
+                            materialRef = "unit_$unitSnap",
+                            durationSec = durSec,
+                            doneIds = doneSnap,
+                        )
+                        withContext(Dispatchers.Main) { onRefresh() }
+                    }
                 }
                 else AccentButton(tr("再练一轮")) { openEngLoop(selectedUnit, false) }
             },
@@ -1310,21 +1325,27 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
                     val score = (100.0 - (if (chk.wordCount < minW) 25.0 else 0.0) - chk.spacingIssues.size * 8.0 - chk.chinglishHits.size * 10.0)
                         .coerceIn(0.0, 100.0)
                     val durSec = ((SystemClock.elapsedRealtime() - engWriteStartMs) / 1000L).toInt().coerceAtLeast(1)
-                    store.appendUnitPracticeLog(
-                        courseId = "english",
-                        unitId = selectedUnit,
-                        mode = practiceMode,
-                        source = "ai_writing",
-                        score = score,
-                        assisted = engWriteShowNatural || engWriteShowAdvanced,
-                        novel = true,
-                        weakTags = weak,
-                        taskType = "writing",
-                        materialRef = task.optString("title"),
-                        durationSec = durSec,
-                    )
+                    val unitSnap = selectedUnit
+                    val modeSnap = practiceMode
+                    val assistedSnap = engWriteShowNatural || engWriteShowAdvanced
+                    val matSnap = task.optString("title")
                     engWriteSavedMsg = tr("已记录到加练日志（不影响结业记录）")
-                    onRefresh()
+                    scope.launch(Dispatchers.IO) {
+                        store.appendUnitPracticeLog(
+                            courseId = "english",
+                            unitId = unitSnap,
+                            mode = modeSnap,
+                            source = "ai_writing",
+                            score = score,
+                            assisted = assistedSnap,
+                            novel = true,
+                            weakTags = weak,
+                            taskType = "writing",
+                            materialRef = matSnap,
+                            durationSec = durSec,
+                        )
+                        withContext(Dispatchers.Main) { onRefresh() }
+                    }
                 }
             },
             dismissButton = {
@@ -1392,20 +1413,27 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
                     PlainButton(tr("生成题目"), enabled = !loopLoading) { generateLitLoop(selectedUnit, true) }
                     AccentButton(tr("提交记录"), litLoopAnswer.isNotBlank()) {
                         val durSec = ((SystemClock.elapsedRealtime() - litLoopStartMs) / 1000L).toInt().coerceAtLeast(1)
-                        store.appendUnitPracticeLog(
-                            courseId = "literature",
-                            unitId = selectedUnit,
-                            mode = practiceMode,
-                            source = if (litMaterialMode == "custom") "custom_excerpt" else "ai_new_excerpt",
-                            score = null,
-                            assisted = false,
-                            novel = true,
-                            taskType = litTaskType,
-                            materialRef = litLoopSource.ifBlank { litTaskLabel(litTaskType) },
-                            durationSec = durSec,
-                        )
+                        val unitSnap = selectedUnit
+                        val modeSnap = practiceMode
+                        val srcSnap = if (litMaterialMode == "custom") "custom_excerpt" else "ai_new_excerpt"
+                        val typeSnap = litTaskType
+                        val matSnap = litLoopSource.ifBlank { litTaskLabel(litTaskType) }
                         litLoopSavedMsg = tr("已记录到加练日志（不影响结业记录）")
-                        onRefresh()
+                        scope.launch(Dispatchers.IO) {
+                            store.appendUnitPracticeLog(
+                                courseId = "literature",
+                                unitId = unitSnap,
+                                mode = modeSnap,
+                                source = srcSnap,
+                                score = null,
+                                assisted = false,
+                                novel = true,
+                                taskType = typeSnap,
+                                materialRef = matSnap,
+                                durationSec = durSec,
+                            )
+                            withContext(Dispatchers.Main) { onRefresh() }
+                        }
                     }
                 }
             },

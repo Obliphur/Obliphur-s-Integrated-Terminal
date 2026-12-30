@@ -496,8 +496,9 @@ object Chime {
         val fin = { if (!finished) { finished = true; done() } }
         handler.postDelayed({ fin() }, 10_000)
         if (uri.isBlank()) { builtin(fin); return }
+        var mp: MediaPlayer? = null
         try {
-            val mp = MediaPlayer()
+            mp = MediaPlayer()
             mp.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT).build())
             mp.setDataSource(ctx, Uri.parse(uri))
             mp.setOnCompletionListener { it.release(); fin() }
@@ -505,6 +506,7 @@ object Chime {
             mp.setOnPreparedListener { it.start() }
             mp.prepareAsync()
         } catch (e: Exception) {
+            runCatching { mp?.release() }
             builtin(fin)
         }
     }
@@ -530,7 +532,10 @@ object AlarmSound {
             am.setStreamVolume(AudioManager.STREAM_ALARM, am.getStreamMaxVolume(AudioManager.STREAM_ALARM), 0)
         }
         val mp = MediaPlayer()
-        fun fallback() { if (tone != "classic") start(ctx, "classic", "", volume, seconds) }
+        fun fallback() {
+            if (tone != "classic") start(ctx, "classic", "", volume, seconds)
+            else restoreVol(ctx)
+        }
         try {
             mp.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
             when (tone) {
@@ -556,15 +561,19 @@ object AlarmSound {
         handler.postDelayed(r, seconds * 1000)
     }
 
+    private fun restoreVol(ctx: Context) {
+        if (savedVol >= 0) {
+            runCatching { ctx.getSystemService(AudioManager::class.java).setStreamVolume(AudioManager.STREAM_ALARM, savedVol, 0) }
+            savedVol = -1
+        }
+    }
+
     fun stop(ctx: Context) {
         stopper?.let { handler.removeCallbacks(it) }
         stopper = null
         player?.let { runCatching { it.stop() }; runCatching { it.release() } }
         player = null
-        if (savedVol >= 0) {
-            runCatching { ctx.getSystemService(AudioManager::class.java).setStreamVolume(AudioManager.STREAM_ALARM, savedVol, 0) }
-            savedVol = -1
-        }
+        restoreVol(ctx)
     }
 }
 
@@ -611,7 +620,8 @@ object AppUsage {
         if (lastResultAt > 0L && elapsed - lastResultAt < CACHE_MS) return lastResult
         val usm = ctx.getSystemService(UsageStatsManager::class.java)
         val now = System.currentTimeMillis()
-        val from = if (lastQuery == 0L) now - INITIAL_LOOKBACK_MS else lastQuery - 2000
+        val floor = now - INITIAL_LOOKBACK_MS
+        val from = if (lastQuery == 0L) floor else maxOf(lastQuery - 2000, floor)
         val ev = usm.queryEvents(from, now)
         val e = UsageEvents.Event()
         while (ev.hasNextEvent()) {

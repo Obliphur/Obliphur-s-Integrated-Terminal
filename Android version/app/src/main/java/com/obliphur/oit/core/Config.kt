@@ -220,14 +220,16 @@ fun parseSlot(text: String): Int? {
         val tail = t.substringAfter(":")
         if (head.isEmpty() || !head.all { it.isDigit() }) return null
         if (tail.isNotEmpty() && !tail.all { it.isDigit() }) return null
-        h = head.toInt()
-        m = if (tail.isEmpty()) 0 else tail.toInt()
+        h = head.toIntOrNull() ?: return null
+        m = if (tail.isEmpty()) 0 else (tail.toIntOrNull() ?: return null)
     } else {
         if (!t.all { it.isDigit() }) return null
         if (t.length <= 2) {
-            h = t.toInt(); m = 0
+            h = t.toIntOrNull() ?: return null
+            m = 0
         } else {
-            h = t.dropLast(2).toInt(); m = t.takeLast(2).toInt()
+            h = t.dropLast(2).toIntOrNull() ?: return null
+            m = t.takeLast(2).toIntOrNull() ?: return null
         }
     }
     if (h !in 0..23 || m !in 0..59) return null

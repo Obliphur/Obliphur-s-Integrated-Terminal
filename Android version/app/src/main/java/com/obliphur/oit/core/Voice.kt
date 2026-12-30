@@ -70,14 +70,16 @@ class Voice(private val dir: File, private val generate: ((JSONObject, String) -
     @Volatile var state = "idle"; private set
     @Volatile var error = ""
     var playAllowed: () -> Boolean = { true }
-    var data = JSONObject().put("ts", 0L).put("enabled", false).put("auto", false).put("gap", Cfg.AI_VOICE_GAP)
+    @Volatile var data = JSONObject().put("ts", 0L).put("enabled", false).put("auto", false).put("gap", Cfg.AI_VOICE_GAP)
         .put("profiles", JSONArray().put(profile(CLAUDIA, "Claudia"))).put("assign", JSONObject())
         private set
     init {
         Store.readObj(cfg)?.let { raw ->
-            raw.optJSONArray("profiles")?.let { ps -> for (i in 0 until ps.length()) ps.getJSONObject(i).let {
-                it.put("api_key", Ai.decryptKey(it.optString("api_key")))
-            } }
+            raw.optJSONArray("profiles")?.let { ps ->
+                for (i in 0 until ps.length()) ps.optJSONObject(i)?.let {
+                    it.put("api_key", Ai.decryptKey(it.optString("api_key")))
+                }
+            }
             data = raw
         }
         normalize()
@@ -85,7 +87,7 @@ class Voice(private val dir: File, private val generate: ((JSONObject, String) -
     val enabled get() = data.optBoolean("enabled")
     val auto get() = data.optBoolean("auto")
     val gap get() = data.optDouble("gap", Cfg.AI_VOICE_GAP).coerceIn(0.0, 60.0)
-    fun profiles(): List<JSONObject> = data.optJSONArray("profiles")?.let { a -> (0 until a.length()).map { a.getJSONObject(it) } } ?: emptyList()
+    fun profiles(): List<JSONObject> = data.optJSONArray("profiles")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) } } ?: emptyList()
     private fun normalize() {
         val ps = profiles().toMutableList()
         if (ps.none { it.optString("id") == CLAUDIA }) ps.add(0, profile(CLAUDIA, "Claudia"))
@@ -129,10 +131,23 @@ class Voice(private val dir: File, private val generate: ((JSONObject, String) -
             java.nio.file.Files.move(source.toPath(), file.toPath())
         }
     }
+    private fun writeAudioAtomic(f: File, bytes: ByteArray) {
+        f.parentFile?.mkdirs()
+        val tmp = File(f.parentFile, "${f.name}.${Thread.currentThread().id}.tmp")
+        try {
+            tmp.writeBytes(bytes)
+            if (!tmp.renameTo(f)) {
+                java.nio.file.Files.move(tmp.toPath(), f.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            }
+        } catch (e: Exception) {
+            runCatching { tmp.delete() }
+            throw e
+        }
+    }
+
     @Synchronized fun cacheAudio(name: String, m: ChatMsg, bytes: ByteArray) {
         check(!closed)
-        val f = audio(name, m)
-        f.parentFile?.mkdirs(); f.writeBytes(bytes)
+        writeAudioAtomic(audio(name, m), bytes)
     }
     fun autoplay(name: String, msgs: List<ChatMsg>) = msgs.filter { it.role == "ai" && it.api != "streaming" && !it.hold && !played(name, it) }.takeLast(Cfg.AI_VOICE_AUTO_COUNT)
 
@@ -148,7 +163,7 @@ class Voice(private val dir: File, private val generate: ((JSONObject, String) -
                 val bytes = generate?.invoke(p, m.text) ?: synthesize(p, m.text)
                 synchronized(this) {
                     if (closed || epoch != epochs[name]) return@submit null
-                    if (!f.exists()) { f.parentFile?.mkdirs(); f.writeBytes(bytes) }
+                    if (!f.exists()) writeAudioAtomic(f, bytes)
                 }
                 f
             } catch (e: Exception) {
@@ -182,7 +197,12 @@ class Voice(private val dir: File, private val generate: ((JSONObject, String) -
             }
             val hex = response.getJSONObject("data").getString("audio")
             require(hex.isNotEmpty() && hex.length % 2 == 0)
-            val bytes = ByteArray(hex.length / 2) { hex.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+            val bytes = ByteArray(hex.length / 2) { i ->
+                val hi = Character.digit(hex[i * 2], 16)
+                val lo = Character.digit(hex[i * 2 + 1], 16)
+                require(hi >= 0 && lo >= 0)
+                ((hi shl 4) or lo).toByte()
+            }
             require(bytes[0].toInt() and 255 == 255 || bytes.take(3).toByteArray().contentEquals("ID3".toByteArray()))
             return bytes
         } finally { conn.disconnect() }
@@ -218,11 +238,18 @@ class Voice(private val dir: File, private val generate: ((JSONObject, String) -
                             synchronized(this) {
                                 if (seq != token) return@setOnPreparedListener
                                 if (!playAllowed()) { stop(); return@setOnPreparedListener }
-                                mp.start(); File(file.path + ".played").writeText(""); state = "playing"
+                                mp.start()
+                                state = "playing"
                             }
+                            pool.execute { runCatching { File(file.path + ".played").writeText("") } }
                         }
-                        mp.setOnCompletionListener { if (seq == token) { state = "done"; player = null; it.release() } }
-                        mp.setOnErrorListener { _, _, _ -> if (seq == token) { state = "failed"; error = "语音播放失败."; player = null; mp.release() }; true }
+                        mp.setOnCompletionListener {
+                            synchronized(this) { if (seq == token) { state = "done"; player = null; runCatching { it.release() } } }
+                        }
+                        mp.setOnErrorListener { _, _, _ ->
+                            synchronized(this) { if (seq == token) { state = "failed"; error = "语音播放失败."; player = null; runCatching { mp.release() } } }
+                            true
+                        }
                         mp.prepareAsync()
                     }.onFailure { state = "failed"; error = "语音播放失败."; player?.release(); player = null }
                 }

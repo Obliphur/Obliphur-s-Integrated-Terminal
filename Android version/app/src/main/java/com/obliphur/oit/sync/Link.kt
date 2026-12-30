@@ -36,14 +36,22 @@ object LinkFiles {
             ?.opt("SYNC_RESTART_ENABLED")?.toString() !in setOf("0", "0.0", "false")
     } catch (_: Exception) { true }
 
+    @Volatile private var lastHoldKey: Pair<String, Long>? = null
+
     fun writeHold(dir: File, untilMs: Long) {
+        val key = dir.absolutePath to untilMs
+        if (lastHoldKey == key) return
         val f = File(dir, "link_state.json")
-        if (f.exists() && holdUntil(dir) == untilMs) return
+        if (f.exists() && holdUntil(dir) == untilMs) {
+            lastHoldKey = key
+            return
+        }
         try {
             dir.mkdirs()
             val tmp = File(dir, "link_state.json.tmp")
             tmp.writeText(JSONObject().put("hold_until", untilMs).put("ts", System.currentTimeMillis()).toString())
             if (!tmp.renameTo(f)) { f.delete(); tmp.renameTo(f) }
+            lastHoldKey = key
         } catch (_: Exception) {
         }
     }
@@ -223,7 +231,7 @@ class LinkCore(
                 val head = String(buf.toByteArray(), Charsets.UTF_8)
                 val first = head.substringBefore("\r\n").split(" ")
                 val len = Regex("(?i)content-length:\\s*(\\d+)").find(head)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-                val body = if (len in 1..100_000) String(input.readNBytes(len), Charsets.UTF_8) else ""
+                val body = if (len in 1..100_000) String(readExactBytes(input, len), Charsets.UTF_8) else ""
                 val obj = try { if (body.isEmpty()) JSONObject() else JSONObject(body) } catch (e: Exception) { JSONObject() }
                 val method = first.getOrNull(0) ?: ""
                 val path = first.getOrNull(1) ?: ""
@@ -245,4 +253,15 @@ class LinkCore(
         runCatching { server?.close() }
         pool.shutdownNow()
     }
+}
+
+private fun readExactBytes(input: java.io.InputStream, len: Int): ByteArray {
+    val buf = ByteArray(len)
+    var off = 0
+    while (off < len) {
+        val r = input.read(buf, off, len - off)
+        if (r < 0) return buf.copyOf(off)
+        off += r
+    }
+    return buf
 }

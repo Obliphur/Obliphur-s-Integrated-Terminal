@@ -25,6 +25,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -83,7 +84,7 @@ fun ruleToast(r: RuleResult, item: String) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RulesScreen(go: (String) -> Unit) {
-    LocalTick.current.value
+    OitApp.instance.version.collectAsState().value
     val o = LocalOit.current
     val core = OitApp.instance.core
     val mode = core.settings.str("FILTER_MODE")
@@ -438,11 +439,14 @@ private fun RulePanel(key: String) {
 fun AppPicker(onDismiss: () -> Unit, onPick: (String) -> Unit) {
     val o = LocalOit.current
     val ctx = LocalContext.current
-    val apps = remember {
-        val pm = ctx.packageManager
-        pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
-            .map { it.activityInfo.packageName to it.loadLabel(pm).toString() }
-            .distinctBy { it.first }.sortedBy { it.second.lowercase() }
+    var apps by remember { mutableStateOf<List<Pair<String, String>>?>(null) }
+    LaunchedEffect(ctx) {
+        apps = withContext(Dispatchers.IO) {
+            val pm = ctx.packageManager
+            pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+                .map { it.activityInfo.packageName to it.loadLabel(pm).toString() }
+                .distinctBy { it.first }.sortedBy { it.second.lowercase() }
+        }
     }
     var q by remember { mutableStateOf("") }
     AlertDialog(onDismissRequest = onDismiss, containerColor = o.bg,
@@ -450,11 +454,16 @@ fun AppPicker(onDismiss: () -> Unit, onPick: (String) -> Unit) {
         text = {
             Column {
                 OutlinedTextField(q, { q = it }, singleLine = true, placeholder = { Text(tr("搜索")) }, modifier = Modifier.fillMaxWidth())
-                LazyColumn(Modifier.heightIn(max = 400.dp)) {
-                    items(apps.filter { q.isBlank() || it.second.contains(q, true) || it.first.contains(q, true) }) { (pkg, label) ->
-                        Column(Modifier.fillMaxWidth().clickable { onPick(pkg); onDismiss() }.padding(vertical = 8.dp)) {
-                            Text(label, color = o.text)
-                            Text(pkg, color = o.dim, fontSize = 11.sp)
+                val loaded = apps
+                if (loaded == null) {
+                    Dim(tr("正在加载应用列表…"), Modifier.padding(top = 12.dp))
+                } else {
+                    LazyColumn(Modifier.heightIn(max = 400.dp)) {
+                        items(loaded.filter { q.isBlank() || it.second.contains(q, true) || it.first.contains(q, true) }) { (pkg, label) ->
+                            Column(Modifier.fillMaxWidth().clickable { onPick(pkg); onDismiss() }.padding(vertical = 8.dp)) {
+                                Text(label, color = o.text)
+                                Text(pkg, color = o.dim, fontSize = 11.sp)
+                            }
                         }
                     }
                 }
@@ -610,11 +619,14 @@ fun AiSettingsDialog(onDismiss: () -> Unit) {
                     }
                 }
                 if (usageOpen) {
-                    val log = remember(usageCategory, usageWindow, usageVersion) {
-                        when (usageWindow) {
-                            "cycle" -> com.obliphur.oit.ai.RequestPolicy.usageReport(category = usageCategory, cycle = true)
-                            "30d" -> com.obliphur.oit.ai.RequestPolicy.usageReport(30, category = usageCategory)
-                            else -> com.obliphur.oit.ai.RequestPolicy.usageReport(7, category = usageCategory)
+                    var log by remember(usageCategory, usageWindow, usageVersion) { mutableStateOf(tr("正在读取用量日志…")) }
+                    LaunchedEffect(usageCategory, usageWindow, usageVersion) {
+                        log = withContext(Dispatchers.IO) {
+                            when (usageWindow) {
+                                "cycle" -> com.obliphur.oit.ai.RequestPolicy.usageReport(category = usageCategory, cycle = true)
+                                "30d" -> com.obliphur.oit.ai.RequestPolicy.usageReport(30, category = usageCategory)
+                                else -> com.obliphur.oit.ai.RequestPolicy.usageReport(7, category = usageCategory)
+                            }
                         }
                     }
                     AlertDialog(onDismissRequest = { usageOpen = false }, title = { Text(tr("AI 用量日志")) },

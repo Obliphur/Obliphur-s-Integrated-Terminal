@@ -88,19 +88,26 @@ object RecCrypto {
         return if (i < 0) "" else stem.substring(i + 2)
     }
 
+    private val sealLock = Any()
+
     // ---------------------------------------------------------------- 加密 / 解密
 
-    /** src (mp4) → dst (.oitv): 先写到 dst.tmp, 写完再改名. 不删 src. */
+    /** src (mp4) → dst (.oitv): 先写到唯一临时文件, 写完再改名. 不删 src. */
     fun encryptFile(src: File, dst: File) {
         val nonce = ByteArray(8).also { rnd.nextBytes(it) }
-        val tmp = File(dst.parentFile, dst.name + ".tmp")
-        src.inputStream().use { fi ->
-            tmp.outputStream().use { raw ->
-                raw.write(MAGIC); raw.write(nonce)
-                CipherOutputStream(KeepOpen(raw), cipher(nonce)).use { fi.copyTo(it, BUF) }
+        val tmp = File(dst.parentFile, "${dst.name}.${Thread.currentThread().id}.${System.nanoTime()}.tmp")
+        try {
+            src.inputStream().use { fi ->
+                tmp.outputStream().use { raw ->
+                    raw.write(MAGIC); raw.write(nonce)
+                    CipherOutputStream(KeepOpen(raw), cipher(nonce)).use { fi.copyTo(it, BUF) }
+                }
             }
+            if (!tmp.renameTo(dst)) { tmp.copyTo(dst, overwrite = true); tmp.delete() }
+        } catch (e: Exception) {
+            tmp.delete()
+            throw e
         }
-        if (!tmp.renameTo(dst)) { tmp.copyTo(dst, overwrite = true); tmp.delete() }
     }
 
     /** src (.oitv) → dst (mp4). */
@@ -115,7 +122,7 @@ object RecCrypto {
     }
 
     /** 写完的 mp4 (src) → 数据目录里的 .oitv, 删掉 src. 返回新的路径. */
-    fun seal(dataDir: File, kind: String, src: File): File {
+    fun seal(dataDir: File, kind: String, src: File): File = synchronized(sealLock) {
         val d = folder(dataDir, kind).apply { mkdirs() }
         var name = src.name
         if (name.endsWith(".mp4", true)) name = name.dropLast(4)
@@ -125,11 +132,11 @@ object RecCrypto {
         while (dst.exists()) { dst = File(d, "$name-$n$EXT"); n++ }
         encryptFile(src, dst)
         src.delete()
-        return dst
+        dst
     }
 
     /** 开 OIT 时: 上次没加密完的 mp4 (被强杀时留在缓存里的) 都加密起来. busy: 正在写的, 跳过. 返回加密了几个. */
-    fun sealLeftovers(dataDir: File, cacheDir: File, busy: Set<String> = emptySet()): Int {
+    fun sealLeftovers(dataDir: File, cacheDir: File, busy: Set<String> = emptySet()): Int = synchronized(sealLock) {
         var n = 0
         for (kind in KINDS) {
             val files = workDir(cacheDir, kind).listFiles() ?: continue
@@ -138,7 +145,7 @@ object RecCrypto {
                 runCatching { seal(dataDir, kind, f); n++ }
             }
         }
-        return n
+        n
     }
 
     /** 录像超过这么多天自动清除 (MECHANICS 18.8). 没写完的 (.recording.oitv, 合并时不用) 只留 PARTIAL_AGE_DAYS 天. */
