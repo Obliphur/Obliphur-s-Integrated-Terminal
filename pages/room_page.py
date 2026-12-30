@@ -459,6 +459,17 @@ class RoomPage(WebHostBase):
                 else:
                     activities[aid] = '看书中' if t.reading.page else '准备阅读'
         world = snapshot(self.store, room, activities=activities, modes=modes)
+        # 镜头跟随真实脚点与支撑关系。只有存在生图姿势草稿时才需要另取未覆盖的用户姿势。
+        from comm.comm_visuals import live_room_camera
+        actor = (snapshot(self.store, room) if modes and modes['user'] != 'auto' else world)['actors'].get('user')
+        camera = None
+        if actor and actor['location']['kind'] != 'legacy':
+            try:
+                camera = live_room_camera(room, actor)
+                loc = actor['location']
+                camera['support'] = (actor['posture'], loc.get('furniture_id'), loc.get('slot_id'))
+            except ValueError:
+                pass  # 无效的旧座位由三维视图回退，不能影响其他视图。
         occ_list = []
         matching_standee = False
         for aid in occ_ids:
@@ -749,6 +760,7 @@ class RoomPage(WebHostBase):
             "scene_objects": _scene_objects(self.store, rid, world),
             "local_lights": room["_visual"]["switches"],
             "world": world,
+            "live_camera": camera,
             "motion_seq": getattr(getattr(self,'_plans',None),'serial',0),
             "walk_seq": getattr(self, "_walk_seq", -1),
             "moving_actors": list(getattr(getattr(self,'_plans',None),'tasks',{})),

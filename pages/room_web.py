@@ -2373,14 +2373,14 @@ function collectDrop(item){
     if(item.object_type)return doAction({type:"object_action",action:"take",item_id:item.id});
     return doAction({type:"clothing_action",action:"pickup",item_id:item.id,target_id:"user"});
   };
-  if(pos==="房间中央"&&item.anchor&&viewMode==="iso"){
+  if(pos==="房间中央"&&item.anchor&&viewMode!=="plan"){
     const p=STATE.world?.actors?.user?.anchor;
     if(p&&Math.hypot(item.anchor.x-p[0],item.anchor.y-p[1])>.13)return roomControls.collect(item.anchor,collect);
   }
   if(STATE.objects.position===pos&&!roomControls.inTransit())return collect();
   const f=STATE.objects.furniture.find(x=>x.id===item.furniture_id||x.label===pos);
   if(f)return visitFurniture(f,collect);
-  if(viewMode!=="iso")return doAction({type:"move_position",label:pos}).then(r=>{if(r.ok)collect()});
+  if(viewMode==="plan")return doAction({type:"move_position",label:pos}).then(r=>{if(r.ok)collect()});
   if(pos==="房间中央"&&item.anchor)return roomControls.collect(item.anchor,collect);
   showToast("请先走到物品旁",true);
 }
@@ -2971,7 +2971,7 @@ async function openObjects() {
       const p = data.plan, id = {item_id:p.item_id};
       const line = row(body, p.label ? "待入座 · " + p.label + " · " + p.slot_id : "待入座 · 原座位不可用");
       if (p.available) button(line, "继续入座", () => {
-        if(viewMode!=="iso")return run("finish_seat", id);
+        if(viewMode==="plan")return run("finish_seat", id);
         closeModal();return roomControls.sit(p.furniture_id,p.slot_id);
       });
       else if (p.label) line.firstChild.textContent += " · 暂不可用";
@@ -3015,7 +3015,7 @@ async function openObjects() {
           });
         }
         if (slot.type === "seat" && !slot.busy) button(line, "坐下 · " + slot.id, () => {
-          if(viewMode!=="iso")return run("sit",args);
+          if(viewMode==="plan")return run("sit",args);
           closeModal();return roomControls.sit(f.id,slot.id);
         });
         if (slot.type === "support") row(body, slot.id === "support" ? "台面" : "台面 · " + slot.id);
@@ -3317,7 +3317,7 @@ async function openActorModal(actorId, actorName) {
       bMove.textContent = `🚶 走到「${info.target_pos}」身旁`;
       bMove.addEventListener("click", async () => {
         closeModal();
-        if(viewMode==="iso")return roomControls.near(actorId);
+        if(viewMode!=="plan")return roomControls.near(actorId);
         await doAction({ type: "move_near", target_pos: info.target_pos });
         openActorModal(actorId, actorName);
       });
@@ -4096,6 +4096,7 @@ function setExpanded(expanded) {
   expandView.title = expanded ? "还原视图 (Esc)" : "放大视图";
   expandView.setAttribute("aria-label", expandView.title);
   if (parent !== window) parent.postMessage({type:"room_focus", active:expanded}, "*");
+  if (!expanded) roomControls.stop();
   document.getElementById("sceneStage").focus({preventScroll:true});
 }
 expandView.onclick = () => setExpanded(!document.body.classList.contains("scene-expanded"));
@@ -4574,7 +4575,7 @@ document.getElementById("entry").addEventListener("keydown", (e) => {
 });
 
 """+ CLOSET_JS + ATLAS_JS + OUTFIT_JS + CONTROLS_JS + POV_JS + r"""
-// 三维是同一画布的另一种投影。仅当可见环境或本人眼点改变时才索取完整部件。
+// 三维是同一画布的另一种投影。眼点独立同步，只有可见环境变化时才重取部件。
 const liveView = (() => {
   const stage = document.getElementById("sceneStage");
   const defaultLabel = stage.getAttribute("aria-label");
@@ -4589,9 +4590,12 @@ const liveView = (() => {
     stage.dataset.rsSig = "";
     stage.setAttribute("aria-label", defaultLabel);
   }
-  function fallback(session, error) {
-    if (active !== session || viewMode !== "pov") return;
+  async function fallback(session, error) {
+    if (active !== session || session.failed || viewMode !== "pov") return;
+    session.failed = true;
     console.warn("三维视图不可用", error);
+    await roomControls.settle();
+    if (active !== session || viewMode !== "pov") return;
     close();
     rememberViewMode("iso");
     renderScene(STATE);
@@ -4606,7 +4610,7 @@ const liveView = (() => {
         body:JSON.stringify({type:"live_pov", room_id:session.room, materials:RoomPov.materials()}),
       });
       const data = await response.json();
-      if (active !== session || session.pending !== request) return;
+      if (active !== session || session.failed || session.pending !== request) return;
       if (data.room_id && data.room_id !== session.room) {
         session.key = null;
         await fetchState();
@@ -4614,7 +4618,10 @@ const liveView = (() => {
       }
       if (!response.ok || !data.ok || !data.scene || data.room_id !== session.room) throw Error("房间状态不可用");
       session.renderer ??= RoomPov.create(stage, error => fallback(session, error));
-      session.renderer.update(data.scene);
+      // 环境请求可能慢于走动和换姿。以当前回执与未提交步点为准，不倒退到发请求时的位置。
+      session.renderer.update({...data.scene, ...session.camera}, true);
+      const predicted = roomControls.prediction();
+      if (predicted) session.renderer.move(predicted.xy, predicted.facing);
     } catch (error) {
       if (session.pending === request) fallback(session, error);
     } finally {
@@ -4627,13 +4634,20 @@ const liveView = (() => {
     if (!active) {
       stage.replaceChildren();
       stage.dataset.rsSig = "";
-      stage.setAttribute("aria-label", "三维视图，拖动环顾，Home 回正");
+      stage.setAttribute("aria-label", "三维视图，拖动环顾，WASD 或方向键行走，点击地面寻路，Home 回正");
       active = {room:st.room.id};
     }
-    if (document.hidden) return;
-    const me = st.world?.actors?.user;
+    if (document.hidden || active.failed) return;
+    if (!st.live_camera) return fallback(active, Error("无法确定当前视点"));
+    const support = JSON.stringify(st.live_camera.support);
+    const sameSupport = support === active.support;
+    active.support = support;
+    active.camera = st.live_camera;
+    if (active.renderer && (!sameSupport || !roomControls.prediction())) {
+      active.renderer.setCamera(active.camera, sameSupport);
+    }
     const key = JSON.stringify([st.layout, st.room.phase, st.lamp_mode, st.local_lights,
-      st.dropped_clothing, !!st.desk_items?.length, me?.location, me?.map_kind, me?.anchor, me?.facing, me?.posture]);
+      st.dropped_clothing, !!st.desk_items?.length]);
     if (active.key === key) return;
     active.pending?.abort();
     active.key = key;
@@ -4650,7 +4664,7 @@ const liveView = (() => {
   window.addEventListener("pageshow", e => {
     if (e.persisted && STATE && viewMode === "pov") show(STATE);
   });
-  return {show, close};
+  return {show, close, renderer:()=>active?.failed ? null : active?.renderer};
 })();
 
 /* 启动 SSE + 首屏拉取 */

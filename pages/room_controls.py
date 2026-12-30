@@ -1,4 +1,4 @@
-"""剖面输入、相机与移动预测。仅在画布获得焦点时接管方向键。"""
+"""剖面和三维视图共用的移动预测、寻路与回执。仅在画布获得焦点时接管方向键。"""
 
 CONTROLS_JS = r"""
 function floorFree(world,x,y){
@@ -19,7 +19,10 @@ function floorFree(world,x,y){
 }
 function floorStep(world,[x,y],[u,v],q=0){
   const vector=[u/320+v/168,v/168-u/320];
-  const [dx,dy]=q?RoomView.turn(-q,vector,true):vector,n=Math.hypot(dx,dy);
+  return groundStep(world,[x,y],q?RoomView.turn(-q,vector,true):vector);
+}
+function groundStep(world,[x,y],[dx,dy]){
+  const n=Math.hypot(dx,dy);
   if(!n)return null;
   const step=1.5/world.room_m/60;
   const a=dx/n*step,b=dy/n*step;
@@ -36,7 +39,7 @@ const roomControls=(()=>{
   const keys=new Set();
   let world,room,xy,start,facing,mode,drag,swallow=false,control=true;
   let zoom=1,cx=410,cy=270,follow=false;
-  let last=0,acc=0,raf=0,queue=[],sending=null,seq=Date.now()*100,epoch=0;
+  let last=0,acc=0,raf=0,queue=[],sending=null,syncing=null,seq=Date.now()*100,epoch=0;
   const blocked=()=>document.querySelector("#modalMask.open,#ctxMenu.open,.hdr-popover.open")||document.hidden;
   const quarter=()=>Number(stage.dataset.quarter||0);
   const projection=()=>RoomScene.forSize?.(world?.room_m) || RoomScene;
@@ -55,8 +58,21 @@ const roomControls=(()=>{
     follow=false;zoom=1;cx=x+w/2;cy=y+h/2;camera();
   }
   function point(e){return new DOMPoint(e.clientX,e.clientY).matrixTransform(svg().getScreenCTM().inverse());}
+  function step([u,v]){
+    if(mode!=="pov")return floorStep(world,xy,[u,v],quarter());
+    const forward=liveView.renderer()?.direction();
+    if(!forward)return null;
+    // 视线只投到水平面，右向为 (-fy,fx)。俯仰、对角键与房间大小不改变实际步速。
+    const [fx,fy]=forward;
+    return groundStep(world,xy,[-v*fx-u*fy,-v*fy+u*fx]);
+  }
   function paint(moving){
-    if(!xy||mode!=="iso")return;
+    if(!xy)return;
+    if(mode==="pov"){
+      if(moving||dirty)liveView.renderer()?.move(xy,facing);
+      return;
+    }
+    if(mode!=="iso")return;
     RoomScene.move(stage,...xy,facing,moving);
     for(const [aid,[dx,dy]] of Object.entries(world.companions||{}))
       RoomScene.move(stage,xy[0]+dx,xy[1]+dy,facing,moving,aid);
@@ -67,7 +83,9 @@ const roomControls=(()=>{
   let onArrival=null,completion=null;
   const release=token=>{if(token)doAction({type:"cancel_contact",claim:token})};
   const seated=()=>world?.actors?.user?.location?.kind==="support";
-  const canMove=()=>control&&mode==="iso"&&(!!xy||seated());
+  const controlled=()=>mode==="pov"?!!liveView.renderer():mode==="iso"&&control;
+  const canMove=()=>controlled()&&(!!xy||seated());
+  const predicting=()=>!!(dirty||sending||queue.length||flush);
   const keysDown=new Set();
   // 起身回执会同步新的站立脚点。连续输入共享一次起身，只续接最后的移动意图。
   function rise(){
@@ -78,7 +96,7 @@ const roomControls=(()=>{
     const pending=seated()?rise():settle();
     const ticket=++intent;
     const result=await pending;
-    if(ticket!==intent||result?.ok===false||!xy||!control||mode!=="iso"||
+    if(ticket!==intent||result?.ok===false||!xy||!controlled()||
        document.activeElement!==stage||blocked())return null;
     return ticket;
   }
@@ -88,9 +106,9 @@ const roomControls=(()=>{
     for(const held of keysDown)keys.add(held);
     if(!keys.size){
       // 短按在回执前已松开，也走一步；不要把它变成持续行走。
-      const step=floorStep(world,xy,inputs[code],quarter());
-      if(!step)return;
-      path=[step];
+      const point=step(inputs[code]);
+      if(!point)return;
+      path=[point];
     }
     if(!raf)raf=requestAnimationFrame(tick);
   }
@@ -135,14 +153,16 @@ const roomControls=(()=>{
       if(gen!==epoch)return;
       sending=null;
       if(!result.ok || result.seq!==payload.seq){
-        queue=[];dirty=flush=false;xy=null;stop();stage.dataset.rsSig="";fetchState();
+        // 回滚到这批之前的脚点。即使取状态暂时失败，也不能停留在未确认的预测位置。
+        if(mode==="pov"&&payload.start)liveView.renderer()?.move(payload.start,payload.facing);
+        queue=[];dirty=flush=false;xy=null;stop();stage.dataset.rsSig="";syncing=fetchState();
         if(!result.toast)showToast("移动中断，正在同步位置",true);
         return;
       }
       if(flush||queue.length>=8)send();
       else if(endToken&&endToken===contact)finish(endToken);
       else if(payload.stop&&!dirty){
-        Promise.resolve(fetchState()).then(()=>{
+        syncing=Promise.resolve(fetchState()).then(()=>{
           if(callback&&gen===epoch&&ticket===intent&&room===STATE.room.id&&
              document.activeElement===stage&&!blocked()){
             if(payload.arrived?STATE.objects?.furniture?.some(f=>f.id===payload.arrived&&f.near):
@@ -167,6 +187,7 @@ const roomControls=(()=>{
   async function settle(){
     stop();
     while(sending)await sending;
+    if(syncing)await syncing;
   }
   async function go(goal,fid,slot_id,posture,near_actor,after){
     if(!canMove()){showToast("请先切回操控模式或等待位置同步");return;}
@@ -176,7 +197,7 @@ const roomControls=(()=>{
     const waiting=setTimeout(()=>{if(token===intent)showToast("正在规划路线…")},250);
     const reply=await doAction({type:"plan_floor",room_id:room,version:1,goal,furniture_id:fid,slot_id,posture,near_actor});
     clearTimeout(waiting);
-    if(!reply.ok||token!==intent||!xy||document.activeElement!==stage){release(reply.claim);return;}
+    if(!reply.ok||token!==intent||!xy||blocked()||!controlled()||document.activeElement!==stage){release(reply.claim);return;}
     if(Math.hypot(reply.start[0]-xy[0],reply.start[1]-xy[1])>1e-6){release(reply.claim);fetchState();return;}
     onArrival=after;
     claim=reply.claim;
@@ -185,7 +206,7 @@ const roomControls=(()=>{
   }
   function tick(t){
     raf=0;
-    if((!keys.size&&!path.length)||!xy||blocked()||document.activeElement!==stage)return stop();
+    if((!keys.size&&!path.length)||!xy||!controlled()||blocked()||document.activeElement!==stage)return stop();
     acc+=last?Math.min(80,t-last):1000/60;last=t;
     let moved=false,stepped=false;
     while(acc>=1000/60){
@@ -200,7 +221,7 @@ const roomControls=(()=>{
       }else{
         let u=0,v=0;
         for(const code of keys){u+=inputs[code][0];v+=inputs[code][1];}
-        p=floorStep(world,xy,[u,v],quarter());
+        p=step([u,v]);
       }
       if(!p)break;
       const n=Math.hypot(p[0]-xy[0],p[1]-xy[1]);
@@ -260,13 +281,13 @@ const roomControls=(()=>{
     serial=Math.max(serial,st.motion_seq||0);
     const w=st.world,a=w?.actors?.user;
     if(room!==st.room.id||mode!==viewMode||world?.room_m!==w?.room_m){
-      stop();epoch++;queue=[];sending=null;flush=dirty=false;arrival=null;
-      clearGesture();room=st.room.id;mode=viewMode;world=w;reset();
+      stop();epoch++;queue=[];sending=syncing=null;flush=dirty=false;arrival=null;
+      keysDown.clear();clearGesture();swallow=false;room=st.room.id;mode=viewMode;world=w;reset();
     }
     world=w;
     camera();
-    if(mode!=="iso"||w?.version!==1||a?.posture!=="stand"||w.issues.length){
-      if(!standing||!seated()||w.issues.length)stop();
+    if(mode==="plan"||w?.version!==1||a?.posture!=="stand"||w.issues.length){
+      if(!standing||!seated()||w?.issues?.length)stop();
       xy=null;return;
     }
     if(!keys.size&&!path.length&&!sending&&!queue.length){xy=start=a.anchor.slice(0,2);facing=a.facing;}
@@ -274,20 +295,27 @@ const roomControls=(()=>{
     camera();
   }
   stage.addEventListener("click",e=>{
-    if(!canMove()||!svg()||blocked()||e.defaultPrevented||e.button!==0||
-       e.target.closest(".rs-item,.rs-actor,.rs-actor-label,.rs-drop,[data-rs-lamp]"))return;
+    if(!canMove()||blocked()||e.defaultPrevented||e.button!==0)return;
+    if(mode==="pov"){
+      const goal=liveView.renderer().floorPoint(e.clientX,e.clientY);
+      if(goal)go(goal);
+      return;
+    }
+    if(!svg()||e.target.closest(".rs-item,.rs-actor,.rs-actor-label,.rs-drop,[data-rs-lamp]"))return;
     const p=point(e);
     go(RoomView.turn(-quarter(),projection().floorPoint(p.x,p.y)));
   });
   stage.tabIndex=0;
   stage.setAttribute("aria-label","房间，方向键移动，Tab 切换观察，Shift+Tab 离开");
   stage.addEventListener("keydown",e=>{
-    if(mode!=="iso"||blocked()||e.target!==stage||e.isComposing||e.keyCode===229||
+    if(mode==="plan"||blocked()||e.target!==stage||e.isComposing||e.keyCode===229||
       e.ctrlKey||e.metaKey||e.altKey||e.shiftKey)return;
     if(e.code==="Escape"){stop();return;}
-    if(e.code==="Home"){e.preventDefault();reset();return;}
-    if(e.code==="Tab"){e.preventDefault();stop();control=!control;showToast(control?"操控":"观察");return;}
-    if(!control)return;
+    if(mode==="iso"){
+      if(e.code==="Home"){e.preventDefault();reset();return;}
+      if(e.code==="Tab"){e.preventDefault();stop();control=!control;showToast(control?"操控":"观察");return;}
+    }
+    if(!controlled())return;
     if(e.code==="KeyF"||e.code==="KeyE"){
       e.preventDefault();
       if(e.repeat)return;
@@ -309,13 +337,17 @@ const roomControls=(()=>{
       if(!e.repeat){keysDown.add(e.code);walkFromSeat(e.code);}
       return;
     }
-    if(e.repeat&&!keys.has(e.code))return;
-    e.preventDefault();cancelRoute();keys.add(e.code);
-    if(!raf)raf=requestAnimationFrame(tick);
+    e.preventDefault();
+    if(e.repeat)return;
+    cancelRoute();keys.add(e.code);
+    // 先走首步，避免两次绘制之间的短按被 keyup 吞掉。
+    if(!raf&&mode==="pov")tick(performance.now());
+    else if(!raf)raf=requestAnimationFrame(tick);
   });
   window.addEventListener("keyup",e=>{keysDown.delete(e.code);if(keys.delete(e.code)&&!keys.size)stop()});
-  for(const target of [stage,window])target.addEventListener("blur",()=>{keysDown.clear();clearGesture();stop()});
-  document.addEventListener("visibilitychange",()=>{clearGesture();stop()});
+  function interrupt(){keysDown.clear();clearGesture();stop()}
+  for(const target of [stage,window])target.addEventListener("blur",interrupt);
+  document.addEventListener("visibilitychange",interrupt);
   stage.addEventListener("wheel",e=>{
     if(mode!=="iso"||!svg()||e.ctrlKey||e.metaKey)return;
     e.preventDefault();const p=point(e),old=zoom;follow=false;
@@ -332,7 +364,7 @@ const roomControls=(()=>{
     if(touches.size)swallow=true;
     touches.clear();pinch=drag=null;
   }
-  window.addEventListener("pagehide",clearGesture);
+  window.addEventListener("pagehide",interrupt);
   stage.addEventListener("pointerdown",e=>{
     if(mode!=="iso"||!svg()||e.button>1)return;
     if(e.pointerType==="touch"){
@@ -391,7 +423,7 @@ const roomControls=(()=>{
     clearGesture();
   }
   async function approach(label,legacy,after,furnitureId){
-    if(mode!=="iso"){
+    if(mode==="plan"){
       const result=await legacy();
       if(result?.ok&&after)after();
       return result;
@@ -401,7 +433,7 @@ const roomControls=(()=>{
     return go(null,fid,null,null,null,after);
   }
   function sit(fid,sid,posture="sit"){
-    if(mode!=="iso")return doAction({type:"object_action",action:"walk_sit",furniture_id:fid,slot_id:sid,posture});
+    if(mode==="plan")return doAction({type:"object_action",action:"walk_sit",furniture_id:fid,slot_id:sid,posture});
     return go(null,fid,sid,posture);
   }
   function facility(hs,e){
@@ -414,7 +446,8 @@ const roomControls=(()=>{
     seatClick=setTimeout(()=>{if(room===rid&&mode==="iso")handleFacilityClick(hs,e)},260);
   }
   return {sync,stop,settle,rotate,approach,sit,facility,motion,
-    inTransit:()=>!!(standing||sending||flush||queue.length||dirty||raf),
+    inTransit:()=>!!(standing||predicting()||raf),
+    prediction:()=>xy&&predicting()?{xy,facing}:null,
     collect:({x,y},after)=>go([x,y],null,null,null,null,after),near:id=>go(null,null,null,null,id)};
 })();
 """

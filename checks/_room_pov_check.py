@@ -1,4 +1,4 @@
-"""三维视图：真实小屋服务与浏览器环顾，使用独立存档，不调用生图。"""
+"""三维视图：真实小屋服务与浏览器环顾、行走和寻路，使用独立存档，不调用生图。"""
 import json
 import math
 import os
@@ -71,9 +71,13 @@ def check_environment(page):
     page._snapshot_view = (rid, store.position_of('user'), 'lie:down')
     seated = page._handle_web_action(request)['scene']
     assert math.isclose(seated['eye'][2], 1.17)
+    with patch('comm.comm_visuals._scene_parts', side_effect=AssertionError('状态同步不应重建环境')):
+        camera = page._build_web_state()['live_camera']
+    assert camera['eye'] == seated['eye'] and camera['support'][0] == 'sit'
     assert store.object_action(rid, 'user', dict(action='posture', posture='lie'), management=True, new_turn=True)['ok']
     lying = page._handle_web_action(request)['scene']
     assert math.isclose(lying['eye'][2], .97) and lying['eye'][:2] != seated['eye'][:2]
+    assert page._build_web_state()['live_camera']['eye'] == lying['eye']
     assert [p['bounds'] for p in lying['parts']] == [p['bounds'] for p in seated['parts']]
     assert store.object_action(rid, 'user', dict(action='stand'), management=True, new_turn=True)['ok']
     assert not store.enter_room('user', 'lounge', '我')
@@ -98,6 +102,14 @@ def run():
         page = RoomPage(None, None, os.path.join(root, 'web'))
         shell = UnifiedWebShellServer(nav_modes={'room': 'wide'})
         try:
+            # 房间中央向右的直线路径上放一名同室者：画面看不到人，脚点和寻路仍必须绕开。
+            store = page.store
+            guest = 'guest.txt'
+            store.sync_personas([(guest, '临时同伴')])
+            store.occupants[guest] = store.current_room_id()
+            store.positions[guest] = '房间中央'
+            store.actor_poses[guest] = dict(xy=[.67, .56], facing=[1, 0], label='房间中央',
+                                           room_id=store.current_room_id())
             url = page._web_server.start()
             shell.register_page('room', '小屋', url=url)
             subprocess.run(['node', str(Path(__file__).with_suffix('.js')), url, shell.start()],

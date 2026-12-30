@@ -474,9 +474,10 @@ def _scene_parts(room, items, dropped, *, skip=None, actors=None, actor_seats=No
                        dropped=dropped)
 
 
-def live_room_scene(room: dict, user: dict, drops, phase: str, lamp: str) -> dict:
-    """从只读空间快照提取无人场景；只传环境几何、六面光色和自然眼点，不裁掉身后物件。"""
-    items = _items(room)
+def live_room_camera(room: dict, user: dict, *, items=None) -> dict:
+    """单独计算自然眼点，走动回执和换姿不必重新构建整间屋子。"""
+    if items is None:
+        items = _items(room)
     loc = user['location']
     ux, uy = user['anchor'][:2]
     pose = user['posture']
@@ -500,9 +501,16 @@ def live_room_scene(room: dict, user: dict, drops, phase: str, lamp: str) -> dic
         forward = user['facing']
     if (user.get('work') or {}).get('kind') == 'piano':
         forward, pitch = user['facing'], 25.
+    return dict(eye=eye, forward=forward, pitch=pitch)
+
+
+def live_room_scene(room: dict, user: dict, drops, phase: str, lamp: str) -> dict:
+    """从只读空间快照提取无人场景；只传环境几何、六面光色和自然眼点，不裁掉身后物件。"""
+    items = _items(room)
+    camera = live_room_camera(room, user, items=items)
     parts = _scene_parts(room, items, placed_geometry(room, drops))
     colors = part_colors(parts, phase, effective_lamp_mode(phase, lamp))
-    return dict(room_m=room_side(room.get('layout')), eye=eye, forward=forward, pitch=pitch,
+    return dict(room_m=room_side(room.get('layout')), **camera,
                 half_fov=HALF_FOV, near=NEAR,
                 parts=[dict(key=p.key, bounds=p.bounds, color=p.color, material=p.material,
                             colors=[int.from_bytes(rgb, 'big') for rgb in faces])

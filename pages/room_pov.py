@@ -48,6 +48,27 @@ window.RoomPov = (() => {
   // 角点低三位依次选择 x、y、z 的上下界。统一绕序，背面交给深度管线剔除。
   const faces = [[0,2,6,4],[1,5,7,3],[0,4,5,1],[2,3,7,6],[0,1,3,2],[4,6,7,5]];
   const radians = Math.PI/180;
+
+  // 射线参数就是着色器中的前向深度 d。仅取盒子的入射面，近面被裁掉后背面也不可见。
+  function firstSurface(parts,eye,ray,near){
+    let hit=null, depth=Infinity;
+    for(const part of parts){
+      let enter=-Infinity, exit=Infinity;
+      for(let i=0;i<3;i++){
+        const lo=part.bounds[2*i]-eye[i], hi=part.bounds[2*i+1]-eye[i], v=ray[i];
+        if(Math.abs(v)<1e-12){
+          if(lo>0||hi<0){exit=-Infinity;break;}
+          continue;
+        }
+        enter=Math.max(enter,(v>0?lo:hi)/v);
+        exit=Math.min(exit,(v>0?hi:lo)/v);
+        if(enter>exit)break;
+      }
+      if(enter>=near&&enter<=exit&&enter<depth){hit=part;depth=enter;}
+    }
+    return hit&&{part:hit,depth};
+  }
+
   function create(stage,onFailure){
     const canvas = document.createElement('canvas');
     canvas.style.cssText='position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;user-select:none;cursor:grab';
@@ -144,6 +165,7 @@ window.RoomPov = (() => {
         const width=Math.max(1,Math.round(w*scale)),height=Math.max(1,Math.round(h*scale));
         if(canvas.width!==width||canvas.height!==height){canvas.width=width;canvas.height=height;}
         gl.viewport(0,0,width,height);
+        gl.uniform3fv(loc.eye,camera.eye);
         gl.uniform2f(loc.forward,Math.cos(yaw),Math.sin(yaw));
         gl.uniform2f(loc.tilt,Math.cos(pitch),Math.sin(pitch));
         gl.uniform2f(loc.zoom,camera.focal*h/w,camera.focal);
@@ -164,22 +186,57 @@ window.RoomPov = (() => {
     function schedule(){
       if(!raf&&camera&&!disposed&&!document.hidden)raf=requestAnimationFrame(draw);
     }
-    function update({parts,eye,forward,room_m,pitch:down,half_fov,near,patterns}){
+    function update(scene,preserveLook=false){
       if(disposed)return;
-      if(!parts?.length||eye.length!==3||forward.length!==2||!Math.hypot(...forward)||
-         ![...eye,...forward,room_m,down,half_fov,near].every(Number.isFinite)||
+      const {parts,room_m,half_fov,near,patterns}=scene;
+      if(!parts?.length||![room_m,half_fov,near].every(Number.isFinite)||
          room_m<=0||half_fov<=0||half_fov>=90||near<=0)throw Error('三维场景无效');
-      const key=JSON.stringify([room_m,eye,forward]), moved=key!==camera?.key;
       for(const [mat,pattern] of Object.entries(patterns)){
         const data=Uint8Array.from(atob(pattern.data), ch=>ch.charCodeAt(0));
         if(data.length!==128*128)throw Error('三维纹样无效');
         tiles.set(mat,{scale:pattern.scale,data});
       }
       upload(parts);
-      gl.uniform3f(loc.eye,eye[0]*room_m,eye[1]*room_m,eye[2]);
       gl.uniform1f(loc.nearPlane,near);
-      camera={key,yaw:Math.atan2(forward[1],forward[0]),pitch:down*radians,focal:1/Math.tan(half_fov*radians)};
-      if(moved)reset();else schedule();
+      const first=!camera;
+      camera??={eye:[]};
+      Object.assign(camera,{parts,near,room:room_m,focal:1/Math.tan(half_fov*radians)});
+      setCamera(scene,!first&&preserveLook);
+      schedule();
+    }
+    function direction(){return [Math.cos(yaw),Math.sin(yaw)];}
+    function place(xy,z,forward,down,preserveLook){
+      const x=xy[0]*camera.room,y=xy[1]*camera.room,eye=camera.eye;
+      const home=Math.atan2(forward[1],forward[0]),tilt=down*radians;
+      const moved=eye[0]!==x||eye[1]!==y||eye[2]!==z;
+      if(!moved&&camera.yaw===home&&camera.pitch===tilt)return;
+      eye[0]=x;eye[1]=y;eye[2]=z;
+      camera.yaw=home;camera.pitch=tilt;
+      if(!preserveLook)reset();else if(moved)schedule();
+    }
+    function setCamera({eye,forward,pitch:down},preserveLook=true){
+      if(!camera||disposed)return;
+      if(eye.length!==3||forward.length!==2||!Math.hypot(...forward)||
+         ![...eye,...forward,down].every(Number.isFinite))throw Error('三维眼点无效');
+      place(eye,eye[2],forward,down,preserveLook);
+    }
+    function move(xy,facing){
+      // 行走只换站立眼点与回正方向。侧移、倒退、转弯均不接管当前视线。
+      if(camera&&!disposed)place(xy,camera.eye[2],facing,6,true);
+    }
+    function floorPoint(clientX,clientY){
+      if(!camera||disposed||!drawnWidth||!drawnHeight)return null;
+      const rect=canvas.getBoundingClientRect();
+      const u=(clientX-rect.left)/rect.width,v=(clientY-rect.top)/rect.height;
+      if(!(u>=0&&u<1&&v>=0&&v<1))return null;
+      // 反解顶点着色器在 d=1 的投影；不归一化，才能直接与 near 比较。
+      const {eye,parts,room,focal,near}=camera, [fx,fy]=direction();
+      const right=(2*u-1)*drawnWidth/drawnHeight/focal,up=(1-2*v)/focal;
+      const c=Math.cos(pitch),s=Math.sin(pitch),along=c+s*up;
+      const ray=[fx*along-fy*right,fy*along+fx*right,c*up-s];
+      const hit=firstSurface(parts,eye,ray,near);
+      if(!hit||!(hit.part.key==='floor'||hit.part.key==='rug'))return null;
+      return [(eye[0]+hit.depth*ray[0])/room,(eye[1]+hit.depth*ray[1])/room];
     }
     function reset(){
       if(!camera||disposed)return;
@@ -187,6 +244,7 @@ window.RoomPov = (() => {
     }
     function endDrag(e){
       if(!drag||(e&&e.pointerId!==drag.id))return;
+      if(e?.type!=='pointerup'||Math.hypot(e.clientX-drag.x,e.clientY-drag.y)>=4)swallow=true;
       const id=drag.id;drag=null;canvas.style.cursor='grab';
       if(canvas.hasPointerCapture(id))canvas.releasePointerCapture(id);
     }
@@ -221,6 +279,8 @@ window.RoomPov = (() => {
         pitch=Math.max(-85*radians,Math.min(85*radians,drag.pitch+dy*drag.step));
         schedule();
       });
+      // 避免快速甩动启动浏览器的惯性滚动手势，吞掉紧随其后的独立轻点。
+      listen(canvas,'touchmove',e=>{if(swallow&&e.cancelable)e.preventDefault();});
       for(const type of ['pointerup','pointercancel','lostpointercapture'])listen(canvas,type,endDrag);
       listen(canvas,'click',e=>{if(swallow){e.preventDefault();e.stopPropagation();swallow=false;}});
       listen(window,'blur',()=>endDrag());
@@ -234,7 +294,7 @@ window.RoomPov = (() => {
       observer.observe(stage);
       stage.appendChild(canvas);
     }catch(error){dispose();throw error;}
-    return {update,reset,dispose};
+    return {update,setCamera,direction,move,floorPoint,reset,dispose};
   }
   return {create, materials:()=>Array.from(tiles.keys())};
 })();
