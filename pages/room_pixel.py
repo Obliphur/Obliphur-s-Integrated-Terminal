@@ -94,6 +94,20 @@ const RoomPixel = (() => {
     if(scale!==1)ctx.scale(scale,scale);
     return [canvas,ctx];
   }
+  // 按发色和配饰预绘透明素材。眨眼、换装和动作切换时共享未变化的图层。
+  const portraits=new Map();
+  function portrait(key,width,height,wear,draw){
+    if(portraits.has(key))return portraits.get(key);
+    const canvas=document.createElement('canvas');
+    canvas.width=width*3;canvas.height=height*3;
+    const ctx=canvas.getContext('2d');
+    ctx.setTransform(3,0,0,3,canvas.width/2,48);
+    const pin=draw(illustration(ctx,wear));
+    const entry={canvas,pin};
+    if(portraits.size>=96)portraits.delete(portraits.keys().next().value);
+    portraits.set(key,entry);
+    return entry;
+  }
   function frame(dir, action='idle', index=0, model='claudia',look={}) {
     const walk=action==='walk', i=index%(walk?8:4);
     const key=JSON.stringify([model,dir,action,i,look.layers,look.visuals,look.expression,look.hair_style,look.hair_color]);
@@ -108,12 +122,24 @@ const RoomPixel = (() => {
     let flower;
     if(smooth){
       const art=illustration(ctx,wear);
+      const {cut,shades,dyed,expression,has,pinColor,rim}=wear;
+      const styleKey=JSON.stringify([model,dir,cut,shades,dyed]);
+      const blink=!walk&&i===3;
+      const faceKey=JSON.stringify([styleKey,expression,blink,pinColor,rim,
+        has('earrings'),has('hairpin'),has('glasses')]);
+      const face=portrait(faceKey,64,80,wear,a=>a.head(model,dir,blink));
+      function drape(){
+        if(cut==='short'||cut==='bob')return;
+        const hair=portrait(styleKey,96,84,wear,a=>a.fall({...rig,flow:0}));
+        ctx.save();ctx.transform(1,0,rig.flow*.024,1,0,0);
+        ctx.drawImage(hair.canvas,-48,-16,96,84);ctx.restore();
+      }
       // 头部和背发共用偏移，发饰锚点也随之移动。
       const shift=rig.profile?-rig.side:rig.spine[0]+(walk?0:rig.side*.6);
       const headY=16+bob;
       rig.head[0]+=shift;
       ctx.save();ctx.translate(48+shift,headY);
-      if(!back)art.fall(rig);
+      if(!back)drape();
       ctx.restore();
       // 自定义裁片仍按原样采样，保留纹理、开襟和多层穿搭。
       const daily=!wear.parts.size&&(model==='user'?
@@ -134,10 +160,10 @@ const RoomPixel = (() => {
       ctx.restore();
       if(!daily)drawClothes(rig,wear,pen);
       ctx.save();ctx.translate(48+shift,headY);
-      if(back)art.fall(rig);
+      if(back)drape();
       art.headphones(rig.side,back,rig.profile);
-      flower=art.head(model,dir,!walk&&i===3);
-      if(flower)flower[0]+=shift;
+      ctx.drawImage(face.canvas,-32,-16,64,80);
+      flower=face.pin&&[face.pin[0]+shift,face.pin[1]];
       ctx.restore();
     }else{
       const facePen=pixelPen(ctx,48,16+bob,wear);

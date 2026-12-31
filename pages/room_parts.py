@@ -23,8 +23,8 @@ PARTS_JS = r"""
     const front=side?(back?side:-side):lead*(back?-1:1);
     // 空闲时骨盆偏向承重脚，胸廓微微回正，行走时交替换重。
     const transfer=walk?[1,.7,0,-.7,-1,-.7,0,.7][i]:0;
-    const weight=walk?Math.round(transfer):profile?-side:front;
-    const lean=walk?(profile?side*.6:transfer*.85):profile?side*.7:front*1.1;
+    const weight=walk?Math.round(transfer*1.45):profile?-side:front*1.45;
+    const lean=walk?(profile?side*.88:transfer*.72+side*.55):profile?side*.7:front*.82;
     const limbs={};
     for(const s of [-1,1]){
       const step=side*stride*s,z=side*s*(back?1:-1);
@@ -33,7 +33,7 @@ PARTS_JS = r"""
         profile?side*(s===front?-2:4):s*(spread+(s===front?1:0));
       const y=walk?91+z-lift+
         Math.round((back?-1:1)*s*stride/(straight?2:3)):91-(s===front?0:depth);
-      const palm=[(profile?4:side?13:15)*s-Math.round(step*(profile?1:.48)),
+      const palm=[(profile?3:side?13:15)*s-Math.round(step*(profile?1.3:.75)),
         build.palm+bob-side*s-Math.round(s*stride*(profile?0:.32))];
       const shoulder=[(profile?3:build.shoulder+1)*s,33+bob];
       if(!walk){
@@ -44,12 +44,13 @@ PARTS_JS = r"""
       }
       shoulder[0]+=Math.round(lean);
       if(walk){
-        shoulder[1]+=Math.round(s*swing*.55);
-        palm[1]+=Math.round(s*swing*.55);
+        shoulder[1]+=1+Math.round(s*swing*.52);
+        palm[1]+=1-Math.abs(swing)*.65;
+        shoulder[0]-=step*.16;
       }
       const near=s===front;
       const hip=[(profile?2:5)*s+weight,55+bob+(walk?0:near?-1:1)];
-      const kneeX=(hip[0]+x)/2+side*(lift*.6+(walk?0:profile?(near ? .5:3):near?0:1.6));
+      const kneeX=(hip[0]+x)/2+side*(lift*.82+(walk?1.1:profile?(near ? .5:3):near?0:1.6));
       const kneeY=Math.round((y+50+bob)/2);
       limbs[s]={s,hand:(back?-s:s)>0?'left':'right',shoulder,palm,
         elbow:[Math.round((shoulder[0]+palm[0])/2)+s-(profile?side*2:0),Math.round((shoulder[1]+palm[1])/2)],

@@ -62,6 +62,24 @@ async function run() {
       for (const look of outfits) {
         const render = (dir, i = 0) => RoomPixel.frame(dir, 'idle', i, look.model, look);
         const frames = RoomPixel.directions.map(dir => render(dir));
+        // 强制整帧重画，验证缓存的脸部图层不会串色或累加发饰偏移。
+        const base = render('se');
+        const change = style => RoomPixel.frame('se', 'idle', 0, look.model, {...look, ...style});
+        if (change({hair_color:'#22bb77'}).url === base.url)
+          throw Error(look.model + ' 染发后仍复用旧图层');
+        if (look.model === 'charlotte' &&
+            change({layers:look.layers.filter(k=>k!=='glasses'), visuals:[]}).url === base.url)
+          throw Error('摘下眼镜后仍复用旧图层');
+        if (base.flower) {
+          for (let i=0;i<8;i++) {
+            const step=RoomPixel.frame('se','walk',i,look.model,look);
+            if (!step.flower || step.head.some((x,j)=>
+                Math.abs(step.flower[j]-x-base.flower[j]+base.head[j])>1e-6))
+              throw Error(look.model+' 发饰偏离头部');
+          }
+        }
+        if (change({layers:[...look.layers].reverse()}).url !== base.url)
+          throw Error(look.model+' 相同常服重新合成不一致');
         if (new Set(frames.map(f => f.url)).size !== 8 || render('s', 3).url === render('s').url)
           throw Error(look.model + ' 方向或眨眼帧重复');
         for (const f of frames) {
