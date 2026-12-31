@@ -140,7 +140,7 @@ def list_tree(room, folder="", path="", *, limit=400, offset=0):
                 entries=sorted(rows, key=lambda r:r['kind']), more=offset+limit if offset+limit<len(items) else None)
 
 
-def preview(room, folder, path, *, max_bytes=400000):
+def preview(room, folder, path, *, max_bytes=400000, thumbnail=False):
     """读取授权文件的只读预览数据；图片只返回 Base64，不执行文件内容。"""
     target = resolve(room, path, folder)
     mime = {'.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp'}.get(
@@ -155,6 +155,9 @@ def preview(room, folder, path, *, max_bytes=400000):
                   size=len(data), mime=mime, sha=sha)
     if mime.startswith("image/"):
         require(mime in ("image/png", "image/jpeg", "image/webp"), "仅支持 PNG/JPG/WebP 图片预览")
+        if thumbnail:
+            from .chat_images import thumbnail as shrink
+            data, result['mime'] = shrink(data, mime)
         result.update(kind="image", data=base64.b64encode(data).decode("ascii"))
     else:
         require(b'\0' not in data,'仅支持 UTF-8 文本和 PNG/JPG/WebP 图片')

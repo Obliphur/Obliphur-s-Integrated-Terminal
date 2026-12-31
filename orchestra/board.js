@@ -564,6 +564,41 @@ $('roomForm').onsubmit=async e=>{
  finally{if(roomAutoEditor===editor)$('roomForm').inert=false}
 };
 document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>b.closest('dialog').close());
+// 仅在图片进入可视区时请求；工作区图片沿用原有目录权限和画布版本。
+function pictureButton(name,fetchImage,open){
+ const canvas=canvasId,revision=board.revision;
+ const valid=()=>canvas===canvasId&&revision===board.revision&&b.isConnected;
+ const b=button(name,async()=>{
+  if(!valid())return;
+  if(open)return open();
+  const file=await fetchImage(false);
+  if(valid())openAttachment({...file,name})
+ },'fileChip chatPicture');
+ b.title=name;b.setAttribute('aria-label',name);
+ async function show(){
+  if(!valid())return;
+  try{
+   const file=await fetchImage(true);
+   if(!valid()||!file||!['image/png','image/jpeg','image/webp'].includes(file.type))return;
+   const img=el('img','');img.alt=name;img.decoding='async';
+   img.onerror=()=>{b.textContent=name};
+   const feed=b.closest('article')?.parentElement;
+   if(feed&&feed.scrollHeight-feed.clientHeight-feed.scrollTop<48){
+    const top=feed.scrollTop;
+    img.onload=()=>{if(valid()&&feed.scrollTop>=top)feed.scrollTop=feed.scrollHeight}
+   }
+   img.src='data:'+file.type+';base64,'+file.data;
+   b.replaceChildren(img)
+  }catch{b.title=name+' · 预览不可用'}
+ }
+ const observer=new IntersectionObserver(items=>{
+  if(!b.isConnected||items.some(x=>x.isIntersecting)){
+   observer.disconnect();if(b.isConnected)show()
+  }
+ });
+ observer.observe(b);
+ return b
+}
 function entries(container,rows,opts={}){
  const previous=container.scrollTop,follow=container.scrollHeight-container.clientHeight-previous<48;
  const expanded=new Set(Array.from(container.querySelectorAll('.resultCard[open]'),d=>d.dataset.key));
@@ -579,6 +614,15 @@ function entries(container,rows,opts={}){
    const user=el('article','','peer');user.title=t.sender||'';
    if(!solo)user.append(el('b',t.sender||t.source||'对方'));
    rich(user,t.user,t.source);container.append(user)
+  }
+  const bubble=container.lastElementChild;
+  for(const file of t.localPictures||[])bubble.append(pictureButton(file.name,()=>file,()=>openAttachment(file)));
+  for(const pic of t.pictures||[]){
+   if(pic.image)bubble.append(pictureButton(pic.name,small=>api('chat_image',{chat:pic.chat,image:pic.image,small})));
+   else bubble.append(el('span',pic.name+' · 图片不可用','fileChip'))
+  }
+  if(!t.pictures&&t.document){
+   for(const name of t.attachments||[])if(t.document.includes('[图片：'+name+']'))bubble.append(el('span',name+' · 原图未保存','fileChip'))
   }
   if(t.communication?.status&&typeof receiptBadge==='function'){
    const receipt=receiptBadge(t.communication);

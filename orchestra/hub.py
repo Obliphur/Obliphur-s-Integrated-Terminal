@@ -588,6 +588,9 @@ class Hub:
                 with path.open("xb") as restore:
                     restore.write(sessions[path])
             raise
+        from . import chat_images
+        for path in removed:
+            chat_images.clear(desk.folder, path.stem)
         if room_id is None:
             memories.history_cleared(desk)
         desk.history_epoch = getattr(desk, 'history_epoch', 0) + 1
@@ -1272,6 +1275,8 @@ class Hub:
                         return dict(count=count, stamp=stamp, context=route["context"])
                     require(req["stamp"] == stamp, "会话内容已更新，请重新确认")
                     path.unlink()
+                    from . import chat_images
+                    chat_images.clear(desk.folder, ident)
                     memories.history_cleared(desk, route['target'])
                     return dict(count=count)
             if op=="context":
@@ -1379,6 +1384,8 @@ class Hub:
                         if new_id in copies:
                             continue
                         c=desk.load(old)
+                        from . import chat_images
+                        chat_images.duplicate(desk.folder, old, new_id, c)
                         c.update(id=new_id,room_name=new["name"],target=uid)
                         for t in c["history"]:
                             t["target"]=uid
@@ -1440,7 +1447,7 @@ class Hub:
                     eff = memories.sync_room(desk, room)
                     return {"text": desk.notes(target), "work": eff["work"], "persona": eff["persona"],
                             **memories.status_view(desk, graph, room)}
-        require(op in ("history","get","list","delete"),"未知操作")
+        require(op in ("history","get","list","delete","chat_image"),"未知操作")
         data = desk.request(req)
         return communications.decorate(desk.tasks, data) if op == 'history' else data
 

@@ -88,7 +88,7 @@ const {chromium}=require('playwright');
   await page.click('#settingsMenu');await page.click('#systemSettings summary');await click('恢复初始值');await click('保存全局默认值');
   await page.waitForFunction(()=>!Object.keys(systemDefaults).length);
   await page.keyboard.press('Escape');
-  assert.equal((await preview())[0],'超时 180 秒 · 重试 0 次 · 间歇 5 分钟 × 2 轮 · 自动压缩 20%');
+  assert.equal((await preview())[0],'超时 180 秒 · 重试 0 次 · 间歇 5 分钟 × 2 轮 · 自动压缩 15%');
   await page.keyboard.press('Escape');
   await page.click('#tasks');await page.locator('#jobRows .taskTitle').waitFor({state:'attached'});
   assert.equal(await page.isVisible('#jobRows .taskTitle'),false);
@@ -210,5 +210,20 @@ async function checkRecipients(page,click){
  assert.equal(queued.length,2);assert.equal(queued[1].kind,'ask');assert.equal(queued[1].files[0].name,'要求回复.txt');
  assert.deepEqual(queued[1].batch_targets,['two','one']);assert.deepEqual(queued[1].required_rooms,['two','one']);
  await page.unroute('**/api',guard);
+ await selected.filter({hasText:'主管'}).click();
+ const original=await page.evaluate(()=>{
+  const c=document.createElement('canvas');c.width=18;c.height=14;
+  c.getContext('2d').fillRect(0,0,18,14);return c.toDataURL().split(',')[1]
+ });
+ await page.locator('.panel input[type=file]:not([accept]):not([webkitdirectory])').setInputFiles({name:'绿植.png',mimeType:'image/png',buffer:Buffer.from(original,'base64')});
+ await page.waitForSelector('.files .chatPicture img');await input.fill('展示绿植');await send.click();
+ await page.waitForFunction(()=>jobs.some(j=>j.title==='展示绿植'&&j.done));
+ await page.evaluate(()=>windows.get('main').history());
+ const picture=page.locator('.feed .me .chatPicture img[alt="绿植.png"]');
+ await picture.waitFor();assert.equal(await picture.evaluate(i=>i.naturalWidth),18);
+ const [reader]=await Promise.all([page.waitForEvent('popup'),picture.click()]);
+ await reader.waitForSelector('img');assert.equal(await reader.locator('img').getAttribute('src'),'data:image/png;base64,'+original);
+ await reader.close();
+ console.log('图片草稿、会话回读与原图查看 OK');
  console.log('临时画布收件人失效与恢复、显式移除、确认竞态、附件发言方式和必选群发 OK')
 }

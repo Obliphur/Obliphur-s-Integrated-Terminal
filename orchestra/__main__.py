@@ -4,7 +4,7 @@ import secrets
 import sys
 import threading
 import time
-from . import board, idle_context
+from . import board, idle_context, chat_images
 from .profiles import Catalog, ensure_secure
 from .hub import Hub
 
@@ -166,11 +166,14 @@ class Desk:
                 return {"rows": rows, "available": self.available}
             if op == "get":
                 return self.load(key)
+            if op == "chat_image":
+                return chat_images.read(self, req)
             if key in self.busy:
                 raise ValueError("这段对话正在运行。")
             if op == "delete":
                 self.load(key)
                 (self.folder / (key + ".json")).unlink()
+                chat_images.clear(self.folder, key)
                 return {}
             if op != "send" or req["provider"] not in self.available:
                 raise ValueError("客户端不可用")

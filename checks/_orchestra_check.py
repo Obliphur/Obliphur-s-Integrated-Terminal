@@ -224,6 +224,29 @@ def check_studio(folder):
             assert not result.get("error"), result
             return call("history", **route())[-1]
 
+        # 原图独立保存；跨画布不可读取，清空原会话不破坏独立副本。
+        png = ('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk'
+               '+A8AAQUBAScY42YAAAAASUVORK5CYII=')
+        row = run('查看图片', 'ask', files=[dict(name='样板.png', type='image/png', data=png)])
+        assert png not in json.dumps(row)
+        pic = row['pictures'][0]
+        def original(pic, **extra):
+            return call('chat_image', chat=pic['chat'], image=pic['image'], **extra)['data']
+        assert original(pic) == png
+        other_canvas = call('new_canvas', name='图片隔离', graph=g)['id']
+        for invalid, kwargs in [(pic, dict(canvas=other_canvas)), (dict(pic, image='../board.json'), {})]:
+            try:
+                original(invalid, **kwargs)
+                raise AssertionError('读取了不属于当前会话的图片')
+            except (ValueError, FileNotFoundError):
+                pass
+        g = call('copy_room', target='one', revision=g['revision'], name='图片副本', history=True)
+        duplicate = call('history', **route(g['rooms'][-1]['id']))[-1]['pictures'][0]
+        assert duplicate['chat'] != pic['chat']
+        call('clear_history', **route(), stamp=call('clear_history', **route())['stamp'])
+        assert not (hub.main.folder / 'chat_images' / pic['chat']).exists()
+        assert original(duplicate, small=True) == png
+        print('会话图片隔离、复制与清空 OK')
         assert run("静默执行")["silent"]
         assert run("请求确认：请选择")["confirmation"]
         assert run("收到","ask")["answer"]

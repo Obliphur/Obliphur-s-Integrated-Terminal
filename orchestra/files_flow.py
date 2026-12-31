@@ -131,7 +131,7 @@ def request(store, graph, req):
     if op == 'workspace_preview':
         if not alias and len(scope['mounts']) > 1 and not (scope.get('level') == areas.FULL_ACCESS and Path(path).is_absolute()):
             return dict(choices=areas.aliases(scope))
-        return workspace.preview(scope, alias, path)
+        return workspace.preview(scope, alias, path, thumbnail=req.get('thumbnail') is True)
     base, rel = workspace.location(scope, alias, workspace.resolve(scope, path, alias))
     return dict(rows=store.file_revisions('', area_folder=str(base or ''), rel_path=rel))
 

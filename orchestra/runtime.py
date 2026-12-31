@@ -1859,6 +1859,9 @@ class Job:
                     row.update(blocked=True, confirmation=False, answer='下属受阻，请上级决定：' + row['answer'])
             if docs:
                 row['document'] = docs
+            if images:
+                from . import chat_images
+                chat_images.persist(desk.folder, key, row, files)
             prior.append(row)
             self.check()
             with desk.lock:

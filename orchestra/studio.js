@@ -648,14 +648,25 @@ async function probeForm(op){
 }
 $('probe').onclick=()=>probeForm('probe');
 $('discover').onclick=()=>probeForm('models');
+function workspacePicture(ref,name){
+ return pictureButton(name,async()=>{
+  const data=await api('workspace_preview',{revision:board.revision,...ref,thumbnail:true});
+  if(data.kind==='image')return {type:data.mime,data:data.data}
+ },()=>openWorkspaceFile(ref))
+}
 function rich(parent,text,roomId=''){
  if(text instanceof HTMLDetailsElement){parent.append(text);return}
  const filePattern=/(^|[\s(（：，])((?:D\d+\/)?[\p{L}\d_-][\p{L}\d_./-]*\.(?:txt|md|csv|tsv|json|py|js|css|html|kt|log|yaml|toml|png|jpe?g|webp))(?![\w])/giu;
  for(const [i,part] of text.split(/[\x60]{3}/).entries()){
   if(i%2){parent.append(el('pre',part.replace(/^[ \t]*(?:[\w.+#-]+)?[ \t]*\r?\n/,'')));continue}
   // 公式的边界不能贴空白，右侧不能紧跟金额数字。
-  for(const token of part.split(/(\*\*[^*\n]+\*\*|\x60[^\x60]+\x60|(?<!\\)\$(?!\s)[^$\n]+(?<!\s)\$(?!\d))/)){
-   if(token.startsWith('**'))parent.append(el('strong',token.slice(2,-2)));
+  for(const token of part.split(/(!\[[^\]\n]*\]\([^)\n]+\)|\*\*[^*\n]+\*\*|\x60[^\x60]+\x60|(?<!\\)\$(?!\s)[^$\n]+(?<!\s)\$(?!\d))/)){
+   if(token.startsWith('![')){
+    // 只读取本画布授权目录，不自动访问消息中的外部图片地址。
+    const m=token.match(/^!\[([^\]]*)\]\((?:(D\d+)\/)?(?:\.\/)?([\p{L}\d_-][\p{L}\d_ ./-]*\.(?:png|jpe?g|webp))\)$/iu);
+    if(m&&roomId&&!m[3].includes('..'))parent.append(workspacePicture({room:roomId,folder:m[2]||'',path:m[3]},m[1]||m[3]));
+    else parent.append(token)
+   }else if(token.startsWith('**'))parent.append(el('strong',token.slice(2,-2)));
    else if(token.startsWith('\x60')){
     const inline=token.slice(1,-1),match=inline.match(filePattern);
     if(match?.[0]===inline)rich(parent,inline,roomId);else parent.append(el('code',inline))
@@ -674,7 +685,13 @@ function rich(parent,text,roomId=''){
      if(start>last)parent.append(document.createTextNode(token.slice(last,start)));
 
      const full=m[2],parts=full.match(/^(D\d+)\/(.+)$/);
-     if(roomId&&typeof openWorkspaceFile==='function')parent.append(button(full,()=>openWorkspaceFile({room:roomId,folder:parts?.[1]||'',path:parts?.[2]||full}),'fileChip'));
+     if(roomId&&typeof openWorkspaceFile==='function'){
+      const ref={room:roomId,folder:parts?.[1]||'',path:parts?.[2]||full};
+      const open=()=>openWorkspaceFile(ref);
+      if(/\.(png|jpe?g|webp)$/i.test(full)&&!ref.path.includes('..')){
+       parent.append(workspacePicture(ref,full))
+      }else parent.append(button(full,open,'fileChip'))
+     }
      else parent.append(full);
      last=start+full.length;
     }
@@ -920,7 +937,7 @@ function openPanel(id,resume=null){
  function contents(){
   find('.files').replaceChildren(...files.map((f,i)=>{
    const chip=el('span','','fileChip');
-   chip.append(button(f.name,()=>openAttachment(f)));
+   chip.append(f.type.startsWith('image/')?pictureButton(f.name,()=>f,()=>openAttachment(f)):button(f.name,()=>openAttachment(f)));
    if(f.relay)chip.append(el('span',' → '+(room(f.relay.to)?.name||'不可用')));
    const remove=button('×',()=>{if(!sending){files.splice(i,1);contents();composer()}});remove.title='移除附件';chip.append(remove);return chip
   }))
@@ -972,10 +989,6 @@ function openPanel(id,resume=null){
    if(seq!==sequence)return;
    const saved=rows.flat();
    const seenIds=new Set(saved.map(t=>t.task_id).filter(Boolean));
-   for(const [k,v] of pendingMsgs){
-    if(seenIds.has(v.task_id)||jobs.some(j=>j.id===v.task_id))pendingMsgs.delete(k);
-    else if(Date.now()-v.timestamp>60000)pendingMsgs.delete(k);
-   }
    const extras=[];
    for(const j of jobs){
     if(j.batch_targets?.length){
@@ -996,8 +1009,17 @@ function openPanel(id,resume=null){
      inFlight:!j.done,communication:j.receipts?.[j.target]
     });
    }
+   // 轮询已接管任务但尚未写入会话时，沿用本窗口刚发送的图片，不另存草稿。
    for(const [k,v] of pendingMsgs){
-    if(chosen.has(v.target)&&!seenIds.has(k))extras.push(v);
+    const job=v.task_id&&jobs.find(j=>j.id===v.task_id);
+    if(saved.some(t=>t.task_id===v.task_id&&t.target===v.target&&v.task_id)||job?.finished||
+       (!job&&Date.now()-v.timestamp>60000)){
+     pendingMsgs.delete(k);continue
+    }
+    if(!chosen.has(v.target)||task!==v.task)continue;
+    const row=job&&extras.find(t=>t.task_id===v.task_id&&t.target===v.target);
+    if(row)row.localPictures=v.localPictures;
+    else if(!job)extras.push(v);
    }
    chatEntries(feed,[...saved,...extras].sort((a,b)=>(a.timestamp||0)-(b.timestamp||0)),id,activeTasks(),task,peer(),associate);
    updateStreams();
@@ -1139,7 +1161,8 @@ function openPanel(id,resume=null){
   sending=send.disabled=true;
   const temps=ids.map(target=>{
    const key='tmp_'+uid();
-   pendingMsgs.set(key,{id:key,source:id,target,user:message,sender:room(id)?.name||id,name:room(target)?.name||target,timestamp:Date.now(),status:'排队中',inFlight:true});
+   pendingMsgs.set(key,{id:key,source:id,target,task,user:message,sender:room(id)?.name||id,name:room(target)?.name||target,
+    localPictures:attached.filter(f=>f.type.startsWith('image/')),timestamp:Date.now(),status:'排队中',inFlight:true});
    return key
   });
   history();

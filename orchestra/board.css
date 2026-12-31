@@ -542,3 +542,7 @@ button[data-pending]{opacity:.65;cursor:progress}
 #approval #allowTask{border:1px solid var(--theme-line)}
 #approval .bar button:disabled{opacity:.6;cursor:wait}
 @media(max-width:520px){#approval .bar button{flex:1 1 auto}#approval #allowTask{flex-basis:100%}}
+
+button.chatPicture:has(img){display:block;padding:3px;margin:5px 0;max-width:100%;height:auto;overflow:hidden;border-radius:10px;cursor:zoom-in}
+.chatPicture img{display:block;max-width:min(100%,300px);max-height:220px;object-fit:contain;border-radius:7px}
+.fileChip .chatPicture img{max-width:76px;max-height:54px}

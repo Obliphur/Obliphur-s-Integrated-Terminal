@@ -130,6 +130,11 @@ async function check(){
   assert.equal(await p.locator('.testChips button').count(),2);
   await p.locator('.testChips').evaluate(d=>d.style.cssText='position:fixed;top:80px;left:10px;z-index:99999');
   const chat=await preview('D1/demo.py');await chat.locator('pre b').first().waitFor();await chat.close();
+  await p.locator('.testChips').evaluate(d=>rich(d,'D1/pixel.png ![预览](D1/pixel.png) ![外链](https://example.invalid/a.png)','one'));
+  await p.waitForFunction(()=>document.querySelectorAll('.testChips .chatPicture img').length===2);
+  assert.deepEqual(await p.locator('.testChips img').evaluateAll(rows=>rows.map(i=>i.alt)),['D1/pixel.png','预览']);
+  await p.locator('.testChips .chatPicture').evaluateAll(rows=>rows.forEach(b=>b.remove()));
+  console.log('聊天工作区图片路径、Markdown 图片与外链隔离 OK');
   const choose=route=>{
    const req=route.request().postDataJSON();
    if(req.op==='workspace_preview'&&!req.folder)return route.fulfill({json:{choices:{D1:'测试工作区',D2:'备用'}}});
