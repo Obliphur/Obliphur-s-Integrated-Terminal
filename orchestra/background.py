@@ -48,8 +48,32 @@ class Tray(TrayIcon):
         super().__init__(window, restore, 'Orchestra · 左键打开，右键退出')
         self.restore = restore
         self.quit_app = quit_app
+        self.balloon_listener = None
         self.ui.CreatePopupMenu.restype = w.HMENU
         self.ui.AppendMenuW.argtypes = [w.HMENU, w.UINT, c.c_size_t, w.LPCWSTR]
+
+    def balloon_event(self, event):
+        if self.balloon_listener:
+            return self.balloon_listener(event)
+        return False
+
+    def expire_balloon(self):
+        # 缺少结束回调时不能假定系统已移除旧气泡。退役旧图标编号，让迟到的点击失效。
+        pinned = self.pinned
+        self.hide()
+        self.data.ident += 1
+        if pinned and not self.show():
+            self.window.post_callback(self.restore)
+
+    def set_pending(self, count, *, hidden):
+        tip = 'Orchestra · ' + (f'{count} 项待处理 · ' if count else '') + '左键打开，右键退出'
+        changed = self.data.tip != tip
+        self.data.tip = tip
+        if count or hidden:
+            if self.show() and changed:
+                self.shell.Shell_NotifyIconW(1, c.byref(self.data))
+        elif self.pinned:
+            self.hide()
 
     def right_click(self):
         selected = self.menu()

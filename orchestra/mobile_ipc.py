@@ -12,7 +12,7 @@ import secrets
 import threading
 
 import config
-from . import board, rehearsal, relations, tasks
+from . import board, forms, rehearsal, relations, tasks
 
 
 def ipc_meta_path(folder=None):
@@ -63,6 +63,44 @@ def _build_floors(hub, cid, rooms_by_id):
     return floors
 
 
+_PENDING = ('等待授权', '待确认', '预算挂起')
+
+
+def _form(job):
+    """只同步当前可答复的信息表，权限类请求没有移动端操作入口。"""
+    form = job.get('form')
+    if (job.get('status') == '待确认' and not job.get('finished') and not job.get('approval')
+            and not job.get('uncertain') and type(job.get('rev')) is int
+            and isinstance(form, dict) and form.get('id') and form.get('fields')):
+        return form
+    return None
+
+
+def _respond_form(hub, rid, req):
+    cid, tid, rev, fid, values, declined = (req.get(k) for k in ('canvas', 'id', 'rev', 'form_id', 'values', 'declined'))
+    result = dict(v=1, rid=rid, ok=False)
+    if (not all(isinstance(s, str) and s.strip() for s in (cid, tid, fid)) or type(rev) is not int
+            or not isinstance(values, dict) or type(declined) is not bool or (declined and values)):
+        return dict(result, error='信息表答复无效')
+    try:
+        with hub.lock:
+            if cid not in hub.index:
+                return dict(result, error='画布不存在')
+            jobs = hub.request(dict(op='jobs', canvas=cid))
+            job = next((j for j in jobs if j.get('id') == tid and j.get('rev') == rev), {})
+            form = _form(job)
+            if not form or form['id'] != fid:
+                return dict(result, error='信息表已变更或处理，请刷新')
+            if not values.keys() <= {f['id'] for f in form['fields']}:
+                return dict(result, error='信息表字段无效')
+            # 只转发原任务答复。归属、字段值、权限与版本由宿主在恢复时再次核对。
+            hub.request(dict(op='respond', canvas=cid, id=tid, rev=rev, form_id=fid,
+                             values=values, declined=declined))
+    except ValueError as exc:
+        return dict(result, error=str(exc)[:160])
+    return dict(result, ok=True)
+
+
 def _snapshot(hub, rid, req):
     cid, _ = hub.active_canvas(req.get("canvas", ""))
     desk = hub.desk(cid)
@@ -70,16 +108,13 @@ def _snapshot(hub, rid, req):
     canvas_name = str(hub.index.get(cid, cid))
     rooms_by_id = {r["id"]: r for r in graph.get("rooms", ()) if isinstance(r, dict) and "id" in r}
 
-    jobs_raw = []
-    try:
-        jobs_raw = list(hub.request(dict(op="jobs", canvas=cid)) or [])
-    except Exception:
-        jobs_raw = []
+    # 加载失败不伪造空列表，否则手机会把输入中的表单当成已处理并清空。
+    jobs_raw = list(hub.request(dict(op="jobs", canvas=cid)) or [])
 
     live_status = {}
     # 失败记录可重试但并未占用员工；同一人以正在运行的任务为准。
     for j in reversed(jobs_raw):
-        if isinstance(j, dict) and not j.get('finished') and (not j.get('done') or j.get('status') in ('等待授权','待确认','预算挂起')):
+        if isinstance(j, dict) and not j.get('finished') and (not j.get('done') or j.get('status') in _PENDING):
             for r_id, r_st in (j.get("room_states") or {}).items():
                 if isinstance(r_st, dict) and r_id not in live_status:
                     live_status[r_id] = str(r_st.get("op") or r_st.get("kind") or "执行中")
@@ -103,8 +138,13 @@ def _snapshot(hub, rid, req):
     tasks_out = []
     # 新回复优先；任务列表使用短预览，聊天只在预览不完整时读取原交付。
     remaining = 220_000
-    for j in reversed(jobs_raw[-30:]):
+    # 即使排在最近 30 条历史以外，仍保留未处理的决策；不挤占聊天历史。
+    form_bytes = 500_000
+    for index, j in enumerate(reversed(jobs_raw)):
         if not isinstance(j, dict):
+            continue
+        pending = not j.get('finished') and (j.get('status') in _PENDING or bool(j.get('uncertain')))
+        if index >= 30 and not pending:
             continue
         tid = str(j.get("id") or "")
         title = str(j.get("title") or j.get("message") or "任务")[:100]
@@ -114,13 +154,24 @@ def _snapshot(hub, rid, req):
         progress = f"{calls}/{limit}" if limit else str(calls)
         decision = str((j.get('approval') or {}).get('title') or j.get('question') or '')
         detail = str(decision or j.get('error') or j.get('stop_report') or j.get('result') or '')[:300]
-        tasks_out.append({
-            "id": tid,
-            "title": title,
-            "status": status,
-            "progress": progress,
-            "detail": detail,
-        })
+        row = dict(id=tid, title=title, status=status, progress=progress, detail=detail, pending=pending)
+        form = _form(j)
+        if form and form_bytes:
+            # 手机端直接调用系统浏览器；不把已撤权或已失效的链接留在新快照中。
+            try:
+                tree = desk.tasks.load(tid)
+                form = forms.authorize(tree, graph, form['id']) if tree['rev'] == j['rev'] else None
+            except ValueError:
+                form = None
+        if form and form_bytes:
+            size = len(json.dumps(form, ensure_ascii=False).encode('utf-8'))
+            if size <= form_bytes:
+                sender = j.get('active') or j.get('target')
+                row.update(rev=j['rev'], form=form, owner=rooms_by_id.get(sender, {}).get('name', ''))
+                form_bytes -= size
+        tasks_out.append(row)
+        if index >= 30:
+            continue
         target = str(j.get("target") or "")
         created = int(float(j.get("created") or 0) * 1000)
         msg_text = str(j.get("message") or "").strip()
@@ -158,7 +209,7 @@ def _snapshot(hub, rid, req):
         "paused": bool(desk.paused),
         "rooms": rooms,
         "messages": messages,
-        "tasks": tasks_out,
+        "tasks": sorted(tasks_out, key=lambda j: (not j['pending'], 'form' not in j)),
         "config": cfg_obj,
         "office": {"floors": floors},
     }
@@ -217,6 +268,8 @@ def handle(hub, req):
         return _snapshot(hub, rid, req)
     if op == "send":
         return _send(hub, rid, req)
+    if op == 'respond_form':
+        return _respond_form(hub, rid, req)
     if op == "config":
         return _config(hub, rid, req)
     return {"v": 1, "rid": rid, "ok": False, "error": "不支持的操作"}

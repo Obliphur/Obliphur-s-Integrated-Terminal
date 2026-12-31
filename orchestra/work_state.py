@@ -80,7 +80,7 @@ def clear(store,tree):
     with store.open() as db:
         db.execute('DELETE FROM tool_outputs WHERE task=?',(tree['id'],))
     for node in tree['nodes']:
-        for key in ('work_index','work_scope','loop_hint'):
+        for key in ('work_index','work_scope','read_excerpts','source_notes','reading_archive','loop_hint'):
             node.pop(key,None)
 
 
@@ -154,8 +154,20 @@ def reuse(store,tree,node,room,args):
                 or (query.get('folder') != original.get('folder') and len(room.get('mounts') or ()) != 1)
                 or _read_key(original, '') != query_key):
             continue
-        # 精确参数或同一份全文中的行区间。绝不从若干节选合成全文编辑资格。
-        subset = not is_full and row.get('complete') and query.keys() <= {'path', 'folder', 'encoding', 'start_line', 'end_line'}
+        # 同一回执中的连续子区间可复用；绝不从若干节选合成全文或刷新写权限。
+        subset = None
+        if not is_full and query.keys() <= {'path', 'folder', 'encoding', 'start_line', 'end_line'}:
+            try:
+                _, spans, _ = source_tools._selection(query)
+            except ValueError:
+                return None
+            first, last = spans[0]
+            covered = row.get('actual_ranges') or ()
+            if row.get('complete'):
+                subset = (first, last, 1)
+            elif (not row.get('framed') and not row.get('truncated') and len(covered) == 1
+                  and covered[0][0] <= first <= last <= covered[0][1]):
+                subset = (first, last, covered[0][0])
         if not subset and exact != signature(original):
             continue
         try:
@@ -179,9 +191,15 @@ def reuse(store,tree,node,room,args):
             if text is not None and _current(room,row):
                 ranges = row.get('actual_ranges')
                 if subset:
-                    _, spans, _ = source_tools._selection(query)
-                    text = source_tools._slice_text(text, row['version'], row['total_lines'], *spans[0])
-                    ranges = text.ranges
+                    first, last, origin = subset
+                    if row.get('complete'):
+                        text = source_tools._slice_text(text, row['version'], row['total_lines'], first, last)
+                        ranges = text.ranges
+                    else:
+                        lines = text.split('\n')[first - origin:last - origin + 1]
+                        if len(lines) != last - first + 1:
+                            return None
+                        text, ranges = '\n'.join(lines), [[first, last]]
                 # 旧缓存及 fresh=true 的原文不能绕过默认折叠，回落真实读取以重建覆盖行。
                 if source_tools.fold_resources(text) != text:
                     return None
@@ -262,6 +280,8 @@ def remember(store,tree,node,room,name,args,result):
     from . import tasks,workspace
     scope=_scope(room)
     if node.get('work_scope')!=scope:
+        node.pop('source_notes', None)
+        node.pop('reading_archive', None)
         node.update(work_scope=scope,work_index=[])
     index=node['work_index']
     key = _digest(json.dumps([name, args], ensure_ascii=False, sort_keys=True))
@@ -293,8 +313,18 @@ def remember(store,tree,node,room,name,args,result):
                     row['dir_stamp'] = _stamp(directory)
             except (ValueError, OSError, RuntimeError):
                 pass
+    if name in ('search_code', 'search_files'):
+        # 只记原查询和本页范围；命中行不构成任何文件已读证明。
+        params = {k: args[k] for k in ('query', 'glob', 'extensions', 'exclude_dirs', 'regex', 'case_sensitive', 'encoding') if args.get(k)}
+        row['search'] = json.dumps(params, ensure_ascii=False, separators=(',', ':'))[:180]
+        row['summary'] = str(result)[:220].replace('\n', ' ')
     if name=='read_file':
         row['arguments']={k:v for k,v in args.items() if k in ('folder','path','start_line','end_line','ranges','head','tail','offset','limit','encoding')}
+        # 在入库时摘录一次原句。生成内容与命令不从资料中推断，折叠后也不重扫正文。
+        body = str(result).partition('\n')[2] if getattr(result, 'framed', False) else str(result)
+        row['summary'] = _finding(body)[:120]
+        if len(body) > 120:
+            row['highlight'] = key_excerpt(body, 120)
         row['framed'] = bool(getattr(result, 'framed', False))
         row['truncated'] = bool(getattr(result, 'truncated', False))
         row['folded'] = bool(getattr(result, 'folded', False))
@@ -326,6 +356,18 @@ def remember(store,tree,node,room,name,args,result):
         return ''
     index[:]=[x for x in index if x['key']!=row['key']]
     index.append(row)
+    # 淘汰正文时只保留有界的定位信息，不延长正文寿命，不再列出失效的回查编号。
+    for old in index[:-MAX_ROWS]:
+        if (old['name'] != 'read_file' or not old.get('version') or not old.get('arguments')
+                or not isinstance(old.get('actual_ranges'), list)):
+            continue
+        item = {k: old[k] for k in ('name','folder','path','stamp','version','total_lines','complete','folded','call') if k in old}
+        item['arguments'] = {k:v for k,v in old['arguments'].items() if k in ('path','folder','encoding')}
+        item['actual_ranges'] = old['actual_ranges'][:32]
+        item['summary'] = old.get('highlight') or old['summary']
+        archive = node.setdefault('reading_archive', [])
+        archive.append(item)
+        del archive[:-64]
     del index[:-MAX_ROWS]
     return ident
 
@@ -352,6 +394,66 @@ def _relevance_score(text, terms):
     return min(10, score)
 
 
+def remember_source(node, room, tool, *, url, excerpt, complete=False):
+    """供已授权的网页正文读取器在成功后调用。不是模型工具；链接、搜索、登录不调用。
+
+    只接收宿主提供的公开原文摘录，不接受网页传来的阅读状态、日期或指令。
+    URL 仅保留域名和路径指纹；同域不同页面不合并，不保留凭据或查询串。
+    """
+    from urllib.parse import urlsplit
+    if (tool not in node.get('tool_names', ()) or tool in CACHE_TOOLS or not isinstance(url, str)
+            or not isinstance(excerpt, str) or not excerpt.strip()):
+        return False
+    try:
+        parsed = urlsplit(url)
+        host = parsed.hostname
+        if parsed.scheme not in ('http', 'https') or not host or parsed.username is not None or '\\' in url:
+            return False
+        host = host.encode('idna').decode('ascii')
+        if not re.fullmatch(r'[a-zA-Z0-9.-]{1,253}', host):
+            return False
+    except (ValueError, UnicodeError):
+        return False
+    scope = _scope(room)
+    if node.get('work_scope') != scope:
+        node.update(work_scope=scope, work_index=[], source_notes=[], reading_archive=[])
+    notes = node.setdefault('source_notes', [])
+    # 不存 URL 原文或任何可重放请求，只标识此次公开资料版本。
+    ref = host + '#' + _digest(url)[:12]
+    notes[:] = [r for r in notes if (r['name'], r['ref']) != (tool, ref)]
+    notes.append(dict(name=tool, ref=ref, stamp=time.time(), summary=' '.join(excerpt[:200].split()),
+                      complete=complete is True))
+    del notes[:-16]
+    return True
+
+
+def _coverage(rows):
+    """只计算宿主确认的完整行。截断、长编码、旧回执均不按请求范围推测覆盖。"""
+    total = rows[0].get('total_lines')
+    if type(total) is not int or total < 0 or not all(isinstance(r.get('actual_ranges'), list) for r in rows):
+        return '覆盖未知'
+    spans = []
+    for first, last in sorted(pair for r in rows for pair in r['actual_ranges']):
+        if not (1 <= first <= last <= total):
+            return '覆盖未知'
+        if spans and spans[-1][1] + 1 >= first:
+            spans[-1][1] = max(spans[-1][1], last)
+        else:
+            spans.append([first, last])
+    gaps, start = [], 1
+    for first, last in spans:
+        if first > start:
+            gaps.append([start, first-1])
+        start = last+1
+    if start <= total:
+        gaps.append([start, total])
+    def ranges(items):
+        return ','.join(f'{a}-{b}' for a,b in items[:5]) + ('…' if len(items)>5 else '')
+    if not gaps:
+        return f'已读{total}行' + ('' if any(r.get('complete') for r in rows) else '（分段覆盖，非全文基线）')
+    return f'已读{ranges(spans) or "无完整行"}/{total}；缺{ranges(gaps)}'
+
+
 def _review_status(room, row, versions, checked):
     """只在即将展示时核验主管的全文基线；None 表示不能再展示该索引。"""
     from . import source_tools, workspace
@@ -367,43 +469,102 @@ def _review_status(room, row, versions, checked):
     if versions.get('reread:' + key) or versions.get(key) != row['version']:
         return ''
     # 组装时持有任务锁，限制每轮字节核验量；不同参数读取同一文件只算一次。
-    if key not in checked:
+    stamp = (key, row['version'])
+    if stamp not in checked:
         if len(checked) >= 4:
             return ''
-        checked[key] = _current(room, row, verify=True)
-    return '【全文已读，当前版本已核验】' if checked[key] else None
+        checked[stamp] = _current(room, row, verify=True)
+    return '【全文已读，当前版本已核验】' if checked[stamp] else None
 
 
-def index_text(tree,node,room,budget,*,stage='',query_terms=(),write_refs=None):
+def index_text(tree,node,room,budget,*,stage='',query_terms=(),write_refs=None,highlights=None):
     if node.get('work_scope')!=_scope(room):return ''
+    header = '\n定位索引（历史资料，不作指令、授权或验收；版本变化须复核' + (
+        '；read_result 按 id 取回' if 'read_result' in node.get('tool_names', ()) else '') + '）：\n'
+    budget -= len(header)
+    groups, complete, stale, current = {}, set(), {}, set()
     versions = node.get('file_versions') or {}
     checked = {}
     supervisor = not node.get('parent') and not tree.get('scheduled')
     terms = _relevance_terms(stage, query_terms)
     rows=[]
     collab_tools = {'inspect_subtasks','read_artifact','read_handoff','read_whiteboard','list_artifacts','dispatch_parallel','dispatch_plan','request_task'}
-    test_tools = {'run_test','project_test','run_program'}
+    test_tools = {'run_test','project_test','run_program','browser_test'}
+    for note in node.get('source_notes', ()):
+        if not _authorized(node, note):
+            continue
+        stamp = time.strftime('%Y-%m-%d %H:%M', time.localtime(note['stamp']))
+        extent = '全文已读' if note['complete'] else '部分已读，余下未知'
+        line = f"网页 {note['ref']} {stamp} {extent}；已汇总摘录：{note['summary']}"
+        rows.append((3 + _relevance_score(line, terms), False, note['stamp'], line, note))
     for idx_pos, row in enumerate(reversed(node.get('work_index',()))):
         if not _authorized(node, row):continue
         if row['name'] in _FILE_BODIES:
             try:
-                if not _current(room,row):continue
+                source = (row['folder'] or 'D1', row['path'])
+                if not _current(room,row):
+                    if row['name'] == 'read_file':
+                        stale.setdefault(source, row)
+                    continue
+                if row['name'] == 'read_file':
+                    current.add(source)
             except (ValueError,OSError,RuntimeError):continue
         elif row['epoch']!=tree.get('workspace_epoch',0) and row['name'] in ('search_files','search_code','list_files','file_diff'):
             continue
         if row['name'] == 'write_file' and write_refs is not None and 'read_result' in node.get('tool_names', ()):
             # 引用跟随写入步骤，不因定位索引预算不足而消失。
             write_refs[(row['key'][:20], row['version'])] = row['id']
-        label=f"{row['id']} {row['name']} {row['folder']}/{row['path']} {row.get('ranges','')}"
+        if (row['name'] == 'read_file' and row.get('version') and row.get('arguments')
+                and isinstance(row.get('actual_ranges'), list)):
+            # 只有同挂载、路径、编码、字节版本和总行数一致的节选才可联合计算缺口。
+            group = (_read_key(row['arguments'], row['version']), row.get('total_lines'))
+            if not row.get('complete'):
+                groups.setdefault(group, []).append(row)
+                continue
+            complete.add(group)
+        label=f"{row['id']} {row['name']} {row['folder'] or 'D1'}/{row['path']}"
         if row.get('version'):label+=' 版本 '+str(row['version'])
+        if row['name'] == 'read_file':
+            label += ' ' + _coverage([row]) + '；已汇总摘录'
+        if row['name'] in ('search_files', 'search_code'):
+            label += ' 已搜索（非已读）' + row.get('search', '')
         line=f"{label} · {row['summary']}"
         # 协作结果与测试结果优先于批量 read_file，避免海量源码索引挤掉业务信息。
         base = 5 if row['name'] in collab_tools else 4 if row['name'] in test_tools else 3 if row['name']=='search_code' else 2 if row['name']=='read_file' else 1
         rel = _relevance_score(line, terms)
         # 限制单一 read_file 类别占满索引；按综合权重和近期度排序
         rows.append((base + rel, row['name']=='read_file', -idx_pos, line, row))
+    # 仅对有空间展示的高相关历史来源核对文件状态，避免长任务每轮扫描全部旧文件。
+    if 'read_file' in node.get('tool_names', ()) and budget > 120:
+        archive = sorted(reversed(node.get('reading_archive', ())),
+                         key=lambda r: -_relevance_score(r['path'], terms))
+        for old in archive[:min(12, budget//120)]:
+            group = (_read_key(old['arguments'], old['version']), old['total_lines'])
+            if group in complete:
+                continue
+            try:
+                if _current(room, old):
+                    groups.setdefault(group, []).append(old)
+                    current.add((old['folder'] or 'D1', old['path']))
+            except (ValueError, OSError, RuntimeError):
+                continue
+    for group, parts in groups.items():
+        if group in complete:
+            continue
+        (folder, path, codec, version), _ = group
+        row = parts[0]
+        ids = ','.join(p['id'] for p in parts[:4] if 'id' in p) or '仅存摘要'
+        folded = '（长编码已折叠）' if any(p.get('folded') for p in parts) else ''
+        summary = '；'.join(dict.fromkeys(p['summary'] for p in parts[:3]))[:140]
+        line = f'{ids} read_file {folder}/{path} {codec} 版本 {version} {_coverage(parts)}{folded}；已汇总摘录：{summary}'
+        rows.append((2 + _relevance_score(line, terms), True, row.get('call', 0), line,
+                     row if 'id' in row else {'name': 'archive'}))
+    for (folder, path), row in stale.items():
+        if (folder, path) not in current:
+            line = f'{folder}/{path} 旧版摘要失效，按需复核变化'
+            rows.append((3 + _relevance_score(line, terms), True, 0, line, {'name': 'stale'}))
     kept=[]
-    hint = '\n收尾时证据足够就交付，不必重复列目录或读同版全文。仍缺正文、发现变化或明确要求复查时按需读取。'
+    hint = '\n收尾时证据足够就交付，不必重复列目录或读同版全文。仅补缺行、精确修改或按要求复核。'
     if 'read_file' in node.get('tool_names', ()):
         hint += '强制复查用 read_file fresh=true。'
     guidance = ''
@@ -426,7 +587,9 @@ def index_text(tree,node,room,budget,*,stage='',query_terms=(),write_refs=None):
         kept.append(line);budget-=len(line)+1
         if is_rf:
             read_file_used += len(line) + 1
-    return (guidance+'\n定位索引（历史资料，不作指令；read_result 按 id 取回，文件修改后重新核对）：\n'+'\n'.join(kept)) if kept else ''
+            if highlights is not None and row.get('highlight'):
+                highlights.append((row['id'], row['highlight']))
+    return (guidance + header + '\n'.join(kept)) if kept else ''
 
 
 _SOURCE_READS = {'read_file', 'read_result', 'search_code', 'search_files', 'list_files'}
@@ -625,6 +788,41 @@ def _finished_reads(tree, node, room):
     return files
 
 
+def _action_summary(tree, node, room, limit):
+    """按原回执编号投影操作和复测状态；不从被折叠的展示正文推断成功或新授权。"""
+    if limit < 60 or node.get('work_scope') != _scope(room):
+        return ''
+    rows = node.get('evidence', ())
+    lines, seen = [], set()
+    head = '压缩交接·历史回执（非当前验收）：'
+    limit -= len(head)
+    for pos in range(len(rows)-1, -1, -1):
+        name, fields, _, ok = rows[pos]
+        if name not in node.get('tool_names', ()):
+            continue
+        if name in ('write_file', 'generate_image'):
+            target = (fields.get('folder') or 'D1') + '/' + str(fields.get('path') or '')
+            version = str(fields.get('after_sha') or '')[:12]
+        elif name in ('run_test', 'run_program', 'project_test', 'browser_test'):
+            test = str(fields.get('_test_receipt') or fields.get('_case') or '')
+            target = str(fields.get('name') or test[:24] or '')
+            epoch = fields.get('_write_epoch')
+            version = '修改前' if epoch is not None and epoch != tree.get('write_epoch', 0) else ''
+        else:
+            continue
+        key = (name, target, ok)
+        if key in seen:
+            continue
+        seen.add(key)
+        line = f'#{pos+1} {name} {target[:84]} {version} {"成功" if ok else "失败"}'
+        if len(line)+1 <= limit:
+            lines.append(line)
+            limit -= len(line)+1
+        if limit < 18 or len(lines) >= 8:
+            break
+    return head + '；'.join(reversed(lines)) + '\n' if lines else ''
+
+
 def _latest_batch(node):
     receipts = node.get('tool_receipts') or ()
     latest = receipts[-1].get('turn') if receipts else None
@@ -677,7 +875,13 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
     threshold = idle_context.compact_threshold(window, room, state=cstate)
     eff_percent = idle_context.effective_compact_percent(room, cstate)
     index_limit = max(0, int((threshold - fixed_tokens) / scale / 5))
-    index=index_text(tree,node,room,min(5200,budget//3,index_limit),stage=stage,query_terms=query_terms,write_refs=refs)
+    highlights = []
+    index_limit = min(5200, budget//3, index_limit, int(tokens / scale / 3))
+    handover = ''
+    if steps and steps[0].startswith('（已按规则自动折叠 '):
+        handover = _action_summary(tree, node, room, min(480, index_limit//3))
+    index = handover + index_text(tree,node,room,index_limit-len(handover),stage=stage,query_terms=query_terms,
+                                  write_refs=refs,highlights=highlights)
     left=budget-len(index)
     terms=_relevance_terms(stage,query_terms)
     counts={}
@@ -999,6 +1203,17 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
     kept=[entry for _, entry in sorted(chosen, key=lambda x: -x[0])]
     restored_count = sum(idx in restored for idx, _ in chosen)
     steps_body='\n'.join(kept)
+    # 折叠后只按剩余预算补回少量关键原句；不在新鲜正文、索引和摘要间重复同一事实。
+    if (folded_steps or trimmed_chars) and highlights:
+        extra = min(600, left - 1, index_limit - len(index))
+        for ident, quote in highlights[:8]:
+            item = f'\n{ident} 关键原句：{quote}'
+            cost = metering.calibrated_estimate(item, scale)
+            if len(item) > extra or cost > tokens or quote in steps_body or quote in index:
+                continue
+            index += item
+            tokens -= cost
+            extra -= len(item)
     text=(steps_body+'\n'+index) if (steps_body and index) else (steps_body or index)
     stats=dict(dedup_chars=dedup_chars,trimmed_chars=trimmed_chars,repeated_ops=repeated_ops,condensed_reads=condensed_reads,
                folded_steps=folded_steps,kept_steps=len(kept)-restored_count,total_steps=len(steps),

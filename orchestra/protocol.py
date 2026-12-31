@@ -38,7 +38,8 @@ def _examples(tools):
     if "write_file" in tools:
         hints.append('修改已有文件前先 read_file，有冲突须重读并保留他人修改。写文件示例：{"tool":"write_file","args":{"folder":"D1","path":"note.md","content":"正文"}}')
     if "run_program" in tools:
-        hints.append('已获 L5：文件可用本机绝对路径或目录编号加相对路径。写文件及运行程序无需逐次审批，限当前任务所需。'
+        hints.append('已获 L5：文件可用本机绝对路径或目录编号加相对路径。高风险操作仍需授权。Windows 只直接运行 exe/com，不能运行批处理。'
+                     '同批程序之后只可跟文件读取、搜索和目录核对，其他操作等回执。缺少环境则记录恢复条件，先完成独立工作。'
                      '运行示例：{"tool":"run_program","args":{"program":"python","arguments":["--version"],"folder":"D1"}}。')
     elif "list_files" in tools:
         hints.append('文件约定：文件路径始终使用 folder=D1/D2 与工作区相对 path；预览和历史由工作区面板完成。')
@@ -53,6 +54,9 @@ def _examples(tools):
     if "request_approval" in tools:
         hints.append('实施细节请先自行决定。确需决策时用 request_approval 提交方案、依据与影响，由监督链逐级处理。'
                      '已有授权直接使用，禁止重复请示。主管意见只涉及业务方案，不改变文件、客户端、预算或其他授权。')
+    if 'ask_user' in tools:
+        hints.append('先复用已有非敏感配置。确需用户输入时合并一次 ask_user(message,fields)，每项 id、label、type，默认必填。'
+                     '纯链接用 link，登录用 login+url，只给 HTTPS 官网入口，不含参数。不收集凭据、不代登录；用户自述不代表验证或授权。')
     if "report_progress" in tools:
         hints.append('阶段进度用 report_progress，向派工上级 send_message 也只投递进度，不等待回复。交付直接返回 result，需上级决策用 confirm，确需用户裁决才 escalate。')
     if "follow_up" in tools:

@@ -3,6 +3,8 @@ import ctypes
 import json
 import secrets
 import threading
+import logging
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -54,6 +56,9 @@ class Desktop:
     def __init__(self, hub, instance=None):
         self.instance = instance
         self.tray = None
+        self.pending = []
+        self.balloons = deque()
+        self.balloon = self.balloon_timer = None
         self.hub = hub
         self.token = secrets.token_urlsafe()
         self.connected = False
@@ -119,12 +124,82 @@ class Desktop:
             return
         self._quit()
 
+    def _pending(self, routes):
+        self.pending = routes
+        count = len(routes)
+        self.window.title_set((f'({count} 待处理) ' if count else '') + 'Orchestra · 工作流画布')
+        if self.tray:
+            self.tray.set_pending(count, hidden=not self.hub.workflow_open)
+
+    def _open_notice(self, route):
+        self._restore()
+        self.send(dict(openNotice=route))
+
+    def _tray_open(self):
+        if self.pending:
+            self._open_notice(self.pending[0])
+        else:
+            self._restore()
+
+    def _notify(self, title, message, kind, key):
+        self.window.post_callback(lambda: self._enqueue(title, message, kind, key))
+
+    def _enqueue(self, title, message, kind, key):
+        self.balloons.append((title, message, kind, key))
+        self._next_balloon()
+
+    def _next_balloon(self):
+        # 同一图标的系统回调只带图标号，故一次仅允许一个在途气泡，不能用最后发出的任务覆盖点击目标。
+        while self.balloons and self.balloon is None:
+            title, message, kind, key = self.balloons.popleft()
+            book = self.hub.deliveries
+            if not book.ready(key):
+                continue
+            try:
+                result = self.notices._show(title, message, kind, identity=key)
+                book.mark(key, result)
+                if result == 'submitted':
+                    self.balloon = key
+                    self.balloon_timer = self.window.after(30000, self._expire_balloon, key)
+            except Exception:
+                book.mark(key, 'failed')
+                logging.exception('Orchestra 系统提醒不可用')
+
+    def _expire_balloon(self, key):
+        if self.balloon != key:
+            return
+        self.hub.deliveries.mark(key, 'expired')
+        try:
+            if self.tray:
+                self.tray.expire_balloon()
+        finally:
+            self._release_balloon(key)
+
+    def _release_balloon(self, key):
+        if self.balloon == key:
+            self.window.after_cancel(self.balloon_timer)
+            self.balloon = self.balloon_timer = None
+            self._next_balloon()
+
+    def _balloon_event(self, event):
+        key = self.balloon
+        if not key:
+            return False
+        if event == 0x402:  # Windows 报告展示，不等于已阅读。
+            self.hub.deliveries.mark(key, 'shown')
+        else:
+            if event == 0x405:
+                self.hub.deliveries.mark(key, 'clicked')
+                self.window.post_callback(lambda: self._open_notice(dict(canvas=key[0], id=key[1])))
+            self.window.post_callback(lambda: self._release_balloon(key))
+        return True
+
     def _restore(self):
         self.window.deiconify()
         self.window.restore()
         self.window.lift()
         self.window.focus_force()
-        if self.tray:
+        if self.tray and not getattr(self, 'pending', None):
             self.tray.hide()
         self.hub.workflow_open = True
 
@@ -196,10 +271,14 @@ class Desktop:
         from .background import Tray
         from win32_notify import DesktopNotifications
         try:
-            self.tray = Tray(win, self._restore, self._quit)
+            self.tray = Tray(win, self._tray_open, self._quit)
+            self.tray.balloon_listener = self._balloon_event
         except (AttributeError, OSError):
             self.tray = None
-        self.hub.on_notification = DesktopNotifications(win, 'Orchestra', self.tray).notify
+        self.notices = DesktopNotifications(win, 'Orchestra', self.tray)
+        self.hub.on_delivery = self._notify
+        self.hub.on_pending = lambda routes: win.post_callback(lambda: self._pending(routes))
+        self.hub.wake_idle.set()
         if self.instance:
             self.instance.watch(lambda: win.post_callback(self._restore))
         self.hub.workflow_open = True
@@ -212,7 +291,10 @@ class Desktop:
             self.window.run()
             return self.fallback
         finally:
-            self.hub.on_notification = None
+            self.hub.on_delivery = None
+            self.hub.on_pending = None
             self.hub.workflow_open = False
             self.pool.shutdown(wait=False, cancel_futures=True)
+            # 一次性定位只在跨画布重载时中转，不能在下次启动时重放。
+            self.view.pop('openNotice', None)
             self.hub.store("view", self.view)

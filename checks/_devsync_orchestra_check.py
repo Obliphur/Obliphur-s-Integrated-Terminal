@@ -2,7 +2,7 @@
 """离线路由自检: POST /oit/v1/orchestra (白板 v1 契约), 不启动 Orchestra, 不连网络.
 
 覆盖: 未配对 401 / 篡改与非配对 403 / 字段不符 400 / 非法 op 400 /
-snapshot 同密钥回封 / send+config 转发与幂等去重 / 并发重复写 409 /
+snapshot 同密钥回封 / send+config+respond_form 转发与幂等去重 / 并发重复写 409 /
 forward 抛 OSError → 503 / 空闲转发超时 → 503 / 业务拒绝 ok:false 原样回封.
 """
 import json
@@ -130,6 +130,10 @@ def main():
     assert code == 200 and out["ok"] is True and out["config"] == {"timeout": 90, "retries": 0}, out
     assert calls[-1] == creq, calls[-1]
 
+    # 手机没有通用答复、审批、续办、打开电脑端网页或外部操作入口。
+    for op in ('respond', 'approve', 'form_open', 'resume_budget', 'retry'):
+        assert U.orchestra_dispatch(svc, env_for(dict(creq, op=op))) == (400, {'error': 'bad-request'})
+
     # 7) 业务拒绝原样回封
     code, pay = U.orchestra_dispatch(svc, env_for({"v": 1, "rid": "rid-0008", "op": "send", "canvas": "main",
                                                     "revision": 3, "target": "nobody", "message": "hi"}))
@@ -239,7 +243,91 @@ def main():
     except OSError:
         pass
 
+    root = Path(tempstore.mkdtemp('misc', prefix='orch-forms-ipc-'))
+    try:
+        form_roundtrip(root, svc)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
     print("devsync orchestra route check OK")
+
+
+def form_roundtrip(root, svc):
+    """加密路由 → 隔离回环 → 原任务，模拟模型与独立 PC 答复，不使用真实设备。"""
+    from unittest.mock import patch
+    from uuid import uuid4
+    from _orchestra_p14_check import setup_org, wait_task
+    from orchestra import mobile_ipc
+    hub, graph = setup_org(root)
+    stop = mobile_ipc.start(hub)
+    forward = mobile_ipc.forward
+
+    def send(req):
+        code, pay = U.orchestra_dispatch(svc, env_for(req))
+        assert code == 200, code
+        return decode(pay)['result']
+
+    def snapshot():
+        return send(dict(v=1, op='snapshot', rid=uuid4().hex))['tasks']
+
+    def ask():
+        task = hub.request(dict(op='queue', source='main', target='one', message='请填写信息', revision=graph['revision']))
+        wait_task(hub, task['id'], '待确认')
+        row = next(j for j in snapshot() if j['id'] == task['id'])
+        assert row['pending'] and row['owner'] == '主管' and row['form']['fields'][0]['id'] == 'name'
+        return dict(v=1, rid=uuid4().hex, op='respond_form', canvas='default', id=task['id'], rev=row['rev'],
+                    form_id=row['form']['id'], values={'name': '乙'}, declined=False)
+
+    def reply(**data):
+        return json.dumps(data, ensure_ascii=False), 's', '模拟'
+
+    question = reply(tool='ask_user', args=dict(message='请提供名称', fields=[dict(id='name', type='text', label='名称')]))
+    try:
+        with patch.object(mobile_ipc, 'forward', side_effect=lambda p, q: forward(p, q, folder=hub.main.folder)) as ipc, \
+                patch('orchestra.runtime.turn', side_effect=[question, reply(result='已收到')] * 3) as model:
+            req = ask()
+            for change in (dict(rev=req['rev']+1), dict(rev=True), dict(form_id='other'), dict(canvas='other'),
+                           dict(values={'accept': True}), dict(values={}), dict(declined='true')):
+                assert not send(dict(req, **change, rid=uuid4().hex))['ok']
+            assert model.call_count == 1
+            assert send(dict(req, message='不应转发', approval='x', accept=True, verified=True))['ok']
+            assert ipc.call_args.args[1] == req
+            calls = ipc.call_count
+            assert send(req)['ok'] and ipc.call_count == calls
+            wait_task(hub, req['id'])
+            assert not send(dict(req, rid=uuid4().hex))['ok']
+            assert not any(t.get('form') for t in snapshot())
+            req = ask()
+            # 模拟电脑端先答复；旧手机提交必须被拒绝，不能重复恢复模型。
+            hub.request(dict(op='respond', canvas='default', id=req['id'], rev=req['rev'], form_id=req['form_id'],
+                             values={}, declined=True))
+            wait_task(hub, req['id'])
+            assert not send(req)['ok'] and model.call_count == 4
+            req = ask()
+            assert not send(dict(req, declined=True, rid=uuid4().hex))['ok']  # 拒绝不夹带原答复
+            assert send(dict(req, declined=True, values={}))['ok']
+            wait_task(hub, req['id'])
+            assert model.call_count == 6 and not any(t['pending'] for t in snapshot())
+
+            # 超出最近 30 条仍可见；审批、核实状态绝不能投影为可答复的信息表。
+            model.side_effect = [question]
+            req = ask()
+            pending = next(j for j in hub.request(dict(op='jobs')) if j['id'] == req['id'])
+            other = [dict(id=f'old{i}', status='已完成', finished=True) for i in range(34)]
+            rows = [pending, dict(pending, id='auth', approval={'title': '待授权'}), dict(pending, id='effect', uncertain=True)]
+            with patch.object(hub, 'request', return_value=rows+other):
+                view = snapshot()
+                assert len(view) == 33 and [t['id'] for t in view if t.get('form')] == [req['id']]
+                for tid in ('auth', 'effect'):
+                    assert not send(dict(req, id=tid, rid=uuid4().hex))['ok']
+            graph['relations'].append(dict(source='one', target='main', actions=['notice']))
+            hub.request(dict(op='save_board', board=graph))
+            stale = next(t for t in snapshot() if t['id'] == req['id'])
+            assert stale['pending'] and 'form' not in stale and not send(req)['ok']
+            hub.request(dict(op='cancel', id=req['id'], rev=req['rev']))
+        print('手机端信息表、跨端版本、权限隔离及历史待办 OK')
+    finally:
+        stop()
+        hub.close()
 
 
 if __name__ == "__main__":

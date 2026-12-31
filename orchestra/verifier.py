@@ -25,6 +25,22 @@ _WORKER_NUM_RE = re.compile(
 )
 
 
+_ASSIGN_PREFIX = re.compile(
+    r'(?:委派|委托|安排|分配给?|分派给?|派发给?|交给|派出|指定|指派|派遣|调用|派给|找|让|由|请|要求|动用|组织|招募|派|'
+    r'\b(?:ask|assign|delegate to|use|dispatch))\s*(?:(?:至少|另|另外|共|不同的|各)\s*)*$', re.I)
+_ASSIGN_ACTION = re.compile(
+    r'^(?:分别|各自|逐一|并行|独立|协作|协同|分工|负责|汇总|执行|交付|参与|完成|处理|审核|审查|复核|开发|报数|回答|回复|撰写|调研|\bto\s+)', re.I)
+
+
+def _assigned(before, after):
+    """产品人数、场景房间和示例不是派工人数。仅在同一分句内找派工依据。"""
+    if re.search(r'(?:例如|比如|举例|示例|后续规划|远期规划|另排后续|以后再做|暂缓|暂不实施)', before + after):
+        return False
+    if re.match(r'(?:游戏|模式|联机|玩法|副本|对战|换装|角色|入住|场景|容量|上限|下限|YSM\b)', after, re.I):
+        return False
+    return bool(_ASSIGN_PREFIX.search(before) or _ASSIGN_ACTION.search(after))
+
+
 def _extract_named_targets(text, connected_names):
     if not text or not connected_names:
         return []
@@ -72,8 +88,13 @@ def extract_requirements(message, criterion="", connected_names=()):
     for m in _WORKER_NUM_RE.finditer(combined):
         tok = m.group(1).lower()
         count = _CN_NUM.get(tok) or int(tok)
-        before = combined[max(0, m.start()-30):m.start()].rstrip()
-        after = combined[m.end():m.end()+30].lstrip(' \t')
+        before = combined[max(0, m.start()-40):m.start()].rsplit('\n', 1)[-1].rstrip()
+        after = combined[m.end():m.end()+64].split('\n', 1)[0].strip()
+        if not _assigned(before, after) and not (
+                re.search(r'(?:含|包括|加上|连同|算上)(?:你|主管|负责人)(?:本人)?(?:在内)?[）)]?(?:共|总共|一共)?$', before)
+                or re.match(r'[（(]?(?:含|包括|算上)(?:你|主管|负责人)', after)):
+            team_counts.append(count)
+            continue
         if m[0].endswith(('人', '成员')):
             if (re.search(r'(?:含|包括|加上|连同|算上)(?:你|主管|负责人)(?:本人)?(?:在内)?[）)]?(?:共|总共|一共)?$', before)
                     or re.match(r'(?:[（(]?(?:含|包括|算上)(?:你|主管|负责人)|[（(]?(?:你|主管|负责人)在内)', after)):
@@ -112,6 +133,7 @@ def extract_requirements(message, criterion="", connected_names=()):
         excluded_ops=[op for op, pat in _OP_PATTERNS if pat.search(excluded) and op not in required_ops],
         excluded_targets=[name for name in connected_names if name in excluded and name not in combined],
         excluded_count=bool(_WORKER_NUM_RE.search(excluded)),
+        staff_request=bool(min_workers or re.search(r'委派|委托|分派|派工|派发|分工|下属|\bdelegate\b', combined, re.I)),
         needs_model_check=needs_model_check,
         needs_extraction=bool(crit or len(re.findall(r"[；;\n]|然后|最后|依赖|汇总后", msg)) >= 3),
     )
@@ -122,7 +144,7 @@ def enrich_requirements(reqs, data, names):
     if not isinstance(data, dict):
         return
     count = data.get("min_workers")
-    if (not reqs.get('excluded_count') and type(count) is int and 0 <= count <= 99
+    if (reqs.get('staff_request') and not reqs.get('excluded_count') and type(count) is int and 0 <= count <= 99
             and count not in reqs.get('team_counts', ())):
         reqs["min_workers"] = max(reqs["min_workers"], count)
         reqs["distinct_workers"] |= count >= 2
@@ -295,7 +317,7 @@ def detect_fabrication(node, candidate_text, ledger, *, reqs=None, is_root=False
         issues.append('没有携带参考图的生图成功回执，请更正交付说明，勿擅自重复付费生图')
     claimed = re.search(r"已(?:经)?(?:分别)?(?:安排|委托|派发给|分派给)\s*((?:[2-9两二三四五六])\s*(?:位|名|个)?(?:员工|房间|下属))", text)
     dispatched = ledger.get('dispatched_worker_targets', ledger.get('distinct_worker_targets')) or ()
-    if is_root and claimed and len(dispatched) < extract_requirements(claimed[1])["min_workers"]:
+    if is_root and claimed and len(dispatched) < extract_requirements('委派' + claimed[1])["min_workers"]:
         issues.append("回答声称已委派多名员工，但台账中的实际派发人数不足")
     if is_root and reqs and reqs.get("min_workers", 0) >= 2:
         actual = len(ledger.get("distinct_worker_targets") or {})
@@ -681,8 +703,14 @@ def verify_completion(tree, root_node, candidate_output, ledger, graph, *, llm_c
         repeated = previous == set(gaps)
         if repeated:
             report['review'] += '；补办后缺口未变，已停止重复补办'
+    stages = (tree.get('work_plan') or {}).get('stages') or []
+    # 不能把待用户、环境或外部依赖的阶段当作一次新的自主补办机会。
+    blocked_only = (any(s['status'] == '受阻' for s in stages)
+                    and all(s['status'] in ('已完成', '受阻') for s in stages))
+    if blocked_only:
+        report['review'] += '；剩余阶段均受阻，保留恢复条件'
     can_repair = (
-        not declared_partial and not unavailable and not repeated and not eff['conflict'] and attempts < MAX_VERIFY_REPAIRS
+        not blocked_only and not declared_partial and not unavailable and not repeated and not eff['conflict'] and attempts < MAX_VERIFY_REPAIRS
         and root_node.get("provider") != "demo"
         and has_room_capacity and not root_node.get('coordinator')
     )
@@ -691,7 +719,9 @@ def verify_completion(tree, root_node, candidate_output, ledger, graph, *, llm_c
     if can_repair:
         hints = [f"【完工前校验未通过（第 {attempts + 1} 次补办提示）】",
                  '只修复以下缺口，保留已验收内容，不重做已完成的步骤、派发或写入。']
-        hints.extend(f'- {g}' for g in gaps)
+        hints.extend(f'- {g}' for g in gaps if not g.startswith('阶段受阻：'))
+        if any(s['status'] == '受阻' for s in stages):
+            hints.append('仅处理不依赖阻塞条件的工作；条件未变不得重试受阻项，汇总恢复条件后交付。')
         if distinct or kept:
             hints.append('保留：' + '、'.join([info['room'] + '的交付' for info in distinct.values()] + kept))
         if unused_names and (min_w > len(distinct) or set(reqs.get('required_targets') or ()) - done_names):

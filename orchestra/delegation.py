@@ -276,13 +276,61 @@ def _label(row):
     return json.dumps(row['name'], ensure_ascii=False) + ('（' + '、'.join(tags) + '）' if tags else '')
 
 
+def refresh(job, node, grants, previous):
+    """同次执行仅在阶段、补充指示、交付或人选忙闲变化时重新排序，不逐轮查库。"""
+    if not any('delegate' in actions for actions in grants.values()):
+        return None, ''
+    tree = job.t
+    plan = {} if node.get('parent') else tree.get('work_plan', {})
+    instructions = node.get('instructions', []) + communications.pending(tree, node['id'])
+    busy = tuple(sorted(rid for rid in _load(job) if job.rooms.get(rid, {}).get('name') in grants))
+    key = (work_progress.next_stage(plan), bool(plan), len(tree['nodes']), len(instructions),
+           instructions[-1].get('id') if instructions else '', busy)
+    if key == previous:
+        return key, ''
+    return key, hint(job, node, grants)
+
+
+def _remaining(job, node, grants, channels, children, text, req):
+    """剩余工作不能重新套用初始派工人数，也不能用已完成的任务凑足人数。"""
+    if any(not c.get('finished_at') and c.get('state') not in ('已完成','受阻','已改派','已接管','已取消','已接收')
+           for c in children):
+        return ''
+    plan = {} if node.get('parent') else job.t.get('work_plan', {})
+    stage = work_progress.next_stage(plan)
+    instructions = node.get('instructions', []) + communications.pending(job.t, node['id'])
+    extra = instructions[-1]['message'] if instructions else ''
+    if (plan and not stage and not extra) or _NO_DELEGATE.search(stage):
+        return ''
+    if not (stage or extra or req.get('needs_extraction') or len(text) >= 100
+            or re.search(r'多阶段|跨模块|剩余|补办|继续实施', text)):
+        return ''
+    # 阶段名仅用来匹配能力，不把员工计划当成新增指令或授权。
+    focus = '\n'.join(filter(None, (stage, extra))) or text
+    current = verifier.extract_requirements(focus, connected_names=grants)
+    excluded = set(req.get('excluded_targets', ())) | set(current.get('excluded_targets', ()))
+    current['excluded_targets'] = sorted(excluded)
+    ops = _operations(focus, current)
+    if 'review_artifact' in ops or ops.intersection(req.get('excluded_ops', ())):
+        return ''
+    eligible = [r for r in _rank(job, node, grants, focus, current, ops)
+                if '在忙' not in r['reasons'] and ops.issubset(r['matched'])]
+    named = set(current.get('required_targets', ())) or set(req.get('required_targets', ()))
+    if named:
+        eligible = [r for r in eligible if r['name'] in named]
+    if not eligible or not channels.intersection(('request_task', 'dispatch_plan')):
+        return ''
+    labels = '、'.join(map(_label, eligible[:3]))
+    return (f'委派建议：先核验已有交付。仅对明确剩余、独立且分工更省的事项考虑空闲人选 {labels}；'
+            '优先由原员工补缺，不重派已完成项或无新条件的受阻项。只传必要范围、约束和证据编号，避免并写；否则自行收尾。')
+
+
 def hint(job, node, grants):
     """在刷新授权、提取约束后按节点调用；仅给出模型参考，不写入任务或记忆。"""
     tree = job.t
     if (not grants or tree.get('scheduled') or node.get('kind') == 'notice' or node.get('pending')
             or node.get('coordinator') or node.get('attachment_target') or scheduler.lightweight(node)
-            or (tree.get('limit') and tree['limit'] - tree.get('calls', 0) < 3)
-            or any(n.get('parent') == node['id'] for n in tree.get('nodes', ()))):
+            or metering.exceeded(tree) or (tree.get('limit') and tree['limit'] - tree.get('calls', 0) < 3)):
         return ''
     channels = _channels(job, node, grants)
     if not channels:
@@ -290,9 +338,14 @@ def hint(job, node, grants):
     text = node['message']
     if not node.get('parent'):
         text += '\n' + tree.get('criterion', '')
-    if _NO_DELEGATE.search(text) or (node.get('parent') and _NO_DELEGATE.search(tree['nodes'][0]['message'])):
+    if (_NO_DELEGATE.search(text) or (node.get('parent') and _NO_DELEGATE.search(tree['nodes'][0]['message']))
+            or any(_NO_DELEGATE.search(item['message']) for item in
+                   node.get('instructions', []) + communications.pending(tree, node['id']))):
         return ''
     req = _requirements(job, node, grants, None)
+    children = [n for n in tree.get('nodes', ()) if n.get('parent') == node['id']]
+    if children:
+        return _remaining(job, node, grants, channels, children, text, req)
     positive, _ = verifier._action_text(text)
     required = set(req.get('required_targets', ()))
     if _REQUEST.search(positive):

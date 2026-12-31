@@ -312,6 +312,18 @@ button[data-pending]{opacity:.65;cursor:progress}
 .metricTable th,.metricTable td{padding:7px 8px;border-bottom:1px solid var(--theme-line);text-align:left;overflow-wrap:anywhere}
 .metricTable th{color:var(--theme-ink);font-weight:600;background:color-mix(in srgb,var(--theme-soft) 40%,white)}
 .modalPrompt{width:min(410px,92vw);padding:20px 22px}
+.infoForm{width:min(520px,94vw);overflow-wrap:anywhere}
+.infoForm h2{margin:6px 0 14px}
+.infoField{margin:16px 0}
+.infoField label{margin:8px 0 5px}
+.infoField>label:first-child{font-weight:600}
+.infoOpen{display:flex;align-items:center;gap:8px;justify-content:space-between}
+.infoOpen bdi{font-weight:600;color:var(--theme-ink)}
+.infoOpen button{flex:none}
+.infoOpen input{margin:0;min-width:0}
+.infoForm .bar{position:sticky;bottom:-20px;background:white;border-top:1px solid var(--theme-line);padding:14px 0;justify-content:flex-end;flex-wrap:wrap}
+.infoForm .bar .danger{margin-right:auto}
+.infoForm :is(input,textarea,select){scroll-margin:12px 0 92px}
 .promptMsg{margin:10px 0 14px;color:var(--theme-ink);white-space:pre-wrap;overflow-wrap:anywhere}
 .dangerBtn{background:#ae4433;color:#fff}.dangerBtn:hover{background:#8f3526;color:#fff}
 .archiveSearch{margin:0 0 10px;padding:7px 10px;font-size:13px}

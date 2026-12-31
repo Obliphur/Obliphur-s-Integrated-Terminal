@@ -10,7 +10,7 @@ DESCRIPTIONS = {
     "update_plan":"仅复杂任务维护阶段清单，优先与下一项实际操作同轮。可绑定成功回执自动推进，不替代验收或授权",
     "follow_up":"向直属下属追加纠偏，不替换运行中的任务", "report_progress":"向直属上级报告阶段进度并继续工作",
     "broadcast_down":"向有委派权限的直属下属广播统一规范或背景",
-    "ask_user":"请示缺失信息，由主管先行答复，必要时转交用户", "notify_user":"不等待答复，直接通知主管",
+    "ask_user":"合并请示缺失信息，主管先答；可用 fields 提交信息表，link/login 仅限官网 HTTPS 入口，严禁索取凭据", "notify_user":"不等待答复，直接通知主管",
     "escalate":"沿监督链上报阻塞与解决建议", "submit_final_result":"向主管交付最终成果，可选附带 artifact_id",
     "request_review":"委托具有审核关系的员工独立检查成果，可选附带 artifact_id",
     "create_artifact":"创建独立版本化成果对象，返回编号和版本号",
@@ -128,6 +128,9 @@ def description(name):
 
 
 def _parameter(name, key, detail):
+    if (name, key) == ('ask_user', 'fields'):
+        from .forms import FIELD_SCHEMA
+        return FIELD_SCHEMA
     spec = dict(devkit.param(name, key) or {})
     spec.update(_PARAM_SPECS.get((name, key), {}))
     spec.setdefault('type', 'string')
@@ -317,7 +320,11 @@ def normalize(call, tools):
         result['depends_on'] = list(deps)
     if name in tools:
         spec = schema(name, tools[name])['inputSchema']
-        result['args'] = _coerce(_legacy(name, args), spec, name)
+        if name == 'ask_user':
+            from . import forms
+            result['args'] = forms.arguments(args)
+        else:
+            result['args'] = _coerce(_legacy(name, args), spec, name)
     return result
 
 

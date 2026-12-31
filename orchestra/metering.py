@@ -18,7 +18,7 @@ def settings(req, graph):
 
 
 def public(tree):
-    return {k: tree.get(k, v) for k, v in dict(DEFAULTS, **EMPTY, budget_warning='').items()}
+    return {k: tree.get(k, v) for k, v in dict(DEFAULTS, **EMPTY, budget_warning='', price_source='').items()}
 
 
 def exceeded(t):
@@ -47,6 +47,52 @@ def update_scale(old_scale, estimated_tokens, actual_input_tokens):
     old = max(0.5, min(2.5, float(old_scale or 1.0)))
     ratio = max(0.5, min(2.5, float(actual_input_tokens) / float(estimated_tokens)))
     return round(0.7 * old + 0.3 * ratio, 4)
+
+
+def price_source(rates):
+    """单价来源按实际调用时记录；绝不用当前配置倒推旧账。"""
+    count = len(PRICES.keys() & rates.keys())
+    return '默认单价' if not count else '配置单价' if count == len(PRICES) else '含默认单价'
+
+
+def projected(ctx, rates, output):
+    """整包校准估算。预检不假定缓存命中，重发须加回本轮已上报但未结算的用量。"""
+    scale = max(.5, min(2.5, float(ctx.get('token_scale') or 1.)))
+    tokens = ceil((estimate(ctx['meter_prompt']) + ctx.get('_overhead_tokens', 0)) * scale)
+    tokens += 64 + 4096 * len(ctx.get('images') or ())
+    if (ctx.get('_prompt_stats') or {}).get('resume'):
+        tokens += ctx.get('_prior_context', 0)
+    price = {**PRICES, **rates}
+    cost = (tokens * max(price['input_price'], price['cached_price']) + output * price['output_price']) / 1e6
+    prior = measure(ctx, '', '', rates, failed=True) if ctx.get('usage_events') else (0, 0, 0, 0.)
+    return tokens + output + prior[0] + prior[1], cost + prior[3]
+
+
+def shortage(tree, tokens, cost):
+    """只有预计超额才拦截，恰好用尽时仍按既有规则保存并重放付费回执。"""
+    bt, bc = tree.get('budget_tokens'), tree.get('budget_cost')
+    if bt and tree['total_tokens'] + tokens > bt:
+        return f"下一次请求预计需 {tokens} Token，剩余 {max(0, bt-tree['total_tokens'])} Token"
+    if bc and tree['cost_est'] + cost > bc + 1e-12:
+        return f"下一次请求预计需 ${cost:.8g}，剩余 ${max(0., bc-tree['cost_est']):.8g}（本地估价）"
+    return ''
+
+
+class BudgetBlocked(Exception):
+    """本次发送预算不足；同轮前序请求可能已有计量回执。"""
+
+
+def pressure(tree, node, stats, limit):
+    """只对连续高输入、低缓存且无实质推进的轮次降载，不改变用户压缩阈值。"""
+    if not limit or stats[0] < max(4096, min(64000, limit // 2)) or stats[2] * 4 >= stats[0]:
+        node.pop('cost_pressure', None)
+        return
+    mark = [tree.get('write_epoch', 0), node.get('best_done', 0), len(node.get('instructions') or ()),
+            len(node.get('work_decisions') or ()), len(node.get('succeeded_calls') or ()),
+            sum(1 for c in tree.get('nodes', ()) if c.get('parent') == node['id'] and c.get('output'))]
+    old = node.get('cost_pressure') or {}
+    streak = min(6, old['streak'] + 1) if old.get('mark') == mark else 1
+    node['cost_pressure'] = dict(mark=mark, streak=streak)
 
 
 def reconcile_agy_usage(previous, current, events):

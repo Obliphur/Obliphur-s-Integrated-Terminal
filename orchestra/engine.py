@@ -131,6 +131,15 @@ def _prompt(chat, message, ctx, sid, native_dir, tools):
         margin = 7 if ctx.get('_observed_limit') else 9
         cap = min(cap, limit * margin // 10 - overhead_budget)
         stats['compact_limit'] = limit
+        # 费用降载只收紧可裁剪的历史；固定内容较大时回到原阈值，不引入额外阻断。
+        if ctx.get('_reduce_context'):
+            span = ctx.get('_step_span')
+            base = est(prefix + current)
+            if span and not ctx.get('_require_full') and 0 <= span[0] < span[1] <= len(message):
+                start, end = span
+                offset = len(current) - len(message)
+                base = est(prefix + current[:offset+start] + current[offset+end:]) + 1024
+            cap = min(cap, max(base, cap // 2))
         if est(prefix + current) > cap:
             span = ctx.get('_step_span')
             blocked = f'强制压缩后仍超出 {limit} Token 阈值，原任务、指示或固定协议无法完整保留，本轮未发送'
@@ -416,6 +425,10 @@ def turn(chat, message, folder, ctx=None):
     ctx['meter_prompt'] = prompt
     ctx['_overhead_tokens'] = 0
     images = ctx.get("images", [])
+    reserve = ctx.get('_reserve_output')
+    if reserve and provider not in ('api', 'agy'):
+        # CLI 不提供可控输出上限，只能按本地预计量预留，结束时按回执结算。
+        reserve(None)
     if provider in ("api", "agy"):
         import ai_assist as ai
         from . import metering
@@ -466,6 +479,11 @@ def turn(chat, message, folder, ctx=None):
         messages.append({'role': 'user', 'content': content})
         cfg['_usage_sink'] = ctx['usage_events'] = []
         options = dict(timeout=timeout, on_delta=ctx.get('delta'), cache=cache)
+        if reserve:
+            if provider == 'api':
+                cfg['_reserve_output'] = reserve
+            else:
+                reserve(None)
         try:
             answer = ai.chat_messages(cfg, system_msg, messages, **options)
         except ai.AIError as exc:

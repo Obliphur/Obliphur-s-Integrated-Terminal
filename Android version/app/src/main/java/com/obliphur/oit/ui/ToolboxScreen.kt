@@ -122,7 +122,9 @@ internal fun ToolboxScreen(act: MainActivity, tab: String, drawerClosed: Boolean
             item {
                 StatusRow(data.name + if (data.paused) " · 已暂停" else " · 已连接", if (data.paused) o.warn else o.success)
                 Spacer(Modifier.height(8.dp))
-                Segmented(listOf("messages" to "消息", "tasks" to "任务", "config" to "配置", "office" to "排练楼"), session.section) {
+                val count = data.tasks.count { it.pending }
+                val tasks = if (count > 0) "任务 · $count" else "任务"
+                Segmented(listOf("messages" to "消息", "tasks" to tasks, "config" to "配置", "office" to "排练楼"), session.section) {
                     session.section = it
                 }
             }
@@ -147,13 +149,33 @@ internal fun ToolboxScreen(act: MainActivity, tab: String, drawerClosed: Boolean
                 }
                 "tasks" -> {
                     if (data.tasks.isEmpty()) item { Dim("暂无任务") }
-                    items(data.tasks) { task ->
+                    items(data.tasks, key = { it.id }) { task ->
                         val expanded = session.expanded == task.id
-                        OitCard(Modifier.clickable { session.expanded = if (expanded) null else task.id }) {
-                            Text(task.title, color = o.text, fontWeight = FontWeight.Bold)
-                            Dim(listOf(task.status, task.progress).filter { it.isNotBlank() }.joinToString(" · "), color = o.accent)
-                            if (expanded) Text(task.detail.ifBlank { "暂无详情" }, color = o.text)
-                            Dim(if (expanded) "收起 ▴" else "查看详情 ▾")
+                        val form = task.form
+                        OitCard {
+                            Column(Modifier.fillMaxWidth().clickable { session.expanded = if (expanded) null else task.id }) {
+                                Text(task.title, color = o.text, fontWeight = FontWeight.Bold)
+                                val state = when {
+                                    form != null -> "待填写"
+                                    task.pending -> "${task.status} · 请在电脑处理"
+                                    else -> task.status
+                                }
+                                Dim(listOf(state, task.owner, task.progress).filter { it.isNotBlank() }.joinToString(" · "),
+                                    color = if (task.pending) o.warn else o.accent)
+                                if (expanded && task.detail != form?.title) Text(task.detail.ifBlank { "暂无详情" }, color = o.text)
+                                Dim(if (expanded) "收起 ▴" else if (form != null) "填写信息表 ▾" else "查看详情 ▾")
+                            }
+                            if (expanded && form != null) key(task.rev, form.id) {
+                                val draft = session.formDrafts.getOrPut(task.formKey) { mutableStateMapOf() }
+                                OrchestraFormEditor(form, draft, session.busy, onLater = { session.expanded = null }) { declined ->
+                                    val values = draft.toMap()
+                                    session.submit(data, if (declined) "已拒绝" else "信息表已提交") { client ->
+                                        client.respond(data, task, values, declined)
+                                        session.formDrafts.remove(task.formKey)
+                                        session.expanded = null
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -267,6 +289,8 @@ private fun FloorPlan(floor: OfficeFloor, staff: Map<String, OrchestraRoom>, ope
     }
 }
 
+private val OrchestraTask.formKey get() = Triple(id, rev, form?.id)
+
 /** 仅前台持有单个请求循环。写入只交给当前循环，不跨生命周期排队或重发。 */
 private class MobileSession(private val sync: SyncService?, selected: String?) {
     var pc by mutableStateOf(selected)
@@ -282,6 +306,8 @@ private class MobileSession(private val sync: SyncService?, selected: String?) {
     var expanded by mutableStateOf<String?>(null)
     var config by mutableStateOf<ConfigDraft?>(null)
     val drafts = mutableStateMapOf<String, String>()
+    // 草稿只存在本次页面内存中，临时打开系统浏览器不丢失，任务失效后立即移除。
+    val formDrafts = mutableMapOf<Triple<String, Long?, String?>, MutableMap<String, Any>>()
     private var canvas: String? = null
     private class Action(val success: String, val write: (suspend (OrchestraClient) -> Unit)?)
     private var actions: Channel<Action>? = null
@@ -333,9 +359,10 @@ private class MobileSession(private val sync: SyncService?, selected: String?) {
                     }
                     val next = client.snapshot()
                     if (canvas != next.canvas) {
-                        drafts.clear(); config = null; target = "main"; expanded = null
+                        drafts.clear(); formDrafts.clear(); config = null; target = "main"; expanded = null
                         canvas = next.canvas
                     }
+                    formDrafts.keys.retainAll(next.tasks.mapTo(mutableSetOf()) { it.formKey })
                     data = next
                     error = null
                 } catch (e: CancellationException) {

@@ -37,9 +37,22 @@ def prepare(calls, room, readonly, tools, node):
     boundary = next((i for i, name in enumerate(names) if name not in safe and not devkit.is_stat(calls[i])), None)
     if boundary is not None:
         if boundary + 1 < len(calls):
+            # 仅允许一次程序边界之后的本地只读核对。前置失败不运行程序，
+            # 无真实成功回执不读后续项。沿用队列恢复、授权戳、工作区锁和副作用核实。
+            if (names[boundary] in ('run_program', 'run_test', 'project_test', 'git', 'browser_test')
+                    and all(k in PARALLEL for k in names[boundary+1:])):
+                queue = tool_queue.build(calls, room, readonly)
+                # build 已将程序前后顺序作为 after 校验过，只把已有顺序提升为成功依赖。
+                queue['verify_after'] = boundary
+                for i, row in enumerate(queue['items']):
+                    if i == boundary:
+                        row['deps'] = sorted(set(row['deps']).union(range(i)))
+                    elif i > boundary and boundary not in row['deps']:
+                        row['deps'].append(boundary)
+                return queue
             require(not any(c.get('depends_on') for c in calls), '外部操作后请先核对回执，再提交依赖项。')
             require(boundary or all(k == 'run_program' for k in names),
-                    '请先单独提交首项，核对回执后再继续。')
+                    f'请先单独提交首项 {names[0]}，核对回执后再继续；后续交互、写入或外部操作不能连跑。')
             if names[boundary] == 'run_program':
                 fp = hashlib.sha256(json.dumps(calls[boundary]['args'], sort_keys=True).encode()).hexdigest()
                 require(node.get('split_program') != fp, '已请求过同一程序，请先检查回执。')
@@ -103,6 +116,12 @@ def settle(node, call, output=None, *, error='', index=None, reused=False):
         node.pop('pending_stamp', None)
     if queue and index is not None:
         tool_queue.finish(queue, index, result)
+        if (queue.get('verify_after') == index and result['status'] == 'success'
+                and (result.get('reused') or result.get('returncode') != 0)):
+            # 防重命中、人工核实与命令发现均不等于本批已实际运行，不能凭它们自动续跑。
+            for row in queue['items'][index+1:]:
+                if row['state'] == 'pending':
+                    row.update(state='skipped', outcome=dict(status='skipped', error='缺少本次程序成功回执'))
     elif not queue:
         stats = node.setdefault('tool_totals', {})
         key = result['status']

@@ -11,7 +11,10 @@ import java.util.UUID
 internal data class OrchestraPc(val id: String, val name: String)
 internal data class OrchestraRoom(val id: String, val name: String, val status: String, val sendable: Boolean)
 internal data class OrchestraMessage(val room: String, val from: String, val text: String, val time: Long)
-internal data class OrchestraTask(val id: String, val title: String, val status: String, val progress: String, val detail: String)
+internal data class OrchestraTask(
+    val id: String, val title: String, val status: String, val progress: String, val detail: String,
+    val pending: Boolean, val rev: Long?, val form: OrchestraForm?, val owner: String,
+)
 internal data class OfficeRoom(val id: String, val name: String, val members: List<String>)
 internal data class OfficeFloor(val label: String, val rooms: List<OfficeRoom>)
 internal data class OrchestraConfig(val timeout: Int, val retries: Int) {
@@ -45,6 +48,14 @@ internal object OrchestraProtocol {
         require(message.isNotBlank() && message.codePointCount(0, message.length) <= MAX_MESSAGE)
         return JSONObject().put("op", "send").put("canvas", snapshot.canvas).put("revision", snapshot.revision)
             .put("target", target).put("message", message)
+    }
+
+    fun respond(snapshot: OrchestraSnapshot, task: OrchestraTask, draft: Map<String, Any>, declined: Boolean): JSONObject {
+        val form = requireNotNull(task.form)
+        require(task.rev != null && task.pending && task.status == "待确认" && snapshot.tasks.singleOrNull { it.id == task.id } == task)
+        val values = if (declined) JSONObject() else form.answers(draft).also { require(it.error == null) }.values
+        return JSONObject().put("op", "respond_form").put("canvas", snapshot.canvas).put("id", task.id).put("rev", task.rev)
+            .put("form_id", form.id).put("values", values).put("declined", declined)
     }
 
     fun config(snapshot: OrchestraSnapshot, values: OrchestraConfig): JSONObject = JSONObject()
@@ -86,7 +97,15 @@ internal object OrchestraProtocol {
                     if (stamp >= 100_000_000_000L) stamp / 1000 else stamp)
             },
             objects("tasks") {
-                OrchestraTask(it.string("id"), it.string("title"), it.string("status"), it.string("progress"), it.string("detail"))
+                val status = it.string("status")
+                val pending = it.optBoolean("pending", status in setOf("待确认", "等待授权", "预算挂起"))
+                // 不兼容的表单只展示待办，不阻断其余任务和聊天同步。
+                val rev = if (it.has("rev")) it.integer("rev") else null
+                val form = if (pending && status == "待确认" && rev != null) it.optJSONObject("form")?.let { source ->
+                    runCatching { OrchestraForm.parse(source) }.getOrNull()
+                } else null
+                OrchestraTask(it.string("id"), it.string("title"), status, it.string("progress"), it.string("detail"),
+                    pending, rev, form, it.optString("owner"))
             },
             getJSONObject("config").let {
                 OrchestraConfig(Math.toIntExact(it.integer("timeout")), Math.toIntExact(it.integer("retries")))
@@ -121,6 +140,8 @@ internal class OrchestraClient(private val sync: SyncService, private val pc: St
     }
     suspend fun send(snapshot: OrchestraSnapshot, target: String, message: String) =
         request(OrchestraProtocol.send(snapshot, target, message)) { Unit }
+    suspend fun respond(snapshot: OrchestraSnapshot, task: OrchestraTask, draft: Map<String, Any>, declined: Boolean) =
+        request(OrchestraProtocol.respond(snapshot, task, draft, declined)) { Unit }
     suspend fun configure(snapshot: OrchestraSnapshot, values: OrchestraConfig) =
         request(OrchestraProtocol.config(snapshot, values)) { Unit }
 

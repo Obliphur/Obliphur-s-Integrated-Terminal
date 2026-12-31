@@ -224,6 +224,10 @@ def dispatch(profile, body, send):
     while True:
         actual, limit = wire(body)
         route.append(str(actual))
+        # 仅让启用预算的宿主在每次真实发送（含协议回退、截断重试）前核对最终输出额度。
+        reserve = profile.get('_reserve_output')
+        if callable(reserve):
+            reserve(limit)
         try:
             result = send(body)
         except AIError as exc:

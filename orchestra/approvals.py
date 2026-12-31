@@ -69,17 +69,27 @@ def observe_failure(tree, node, call, output, outcome):
     name = call['tool']
     if name not in ('run_program', 'run_test', 'project_test', 'browser_test') or outcome.get('returncode') is None:
         return
+    if outcome.get('reused'):
+        return
+    fp = _program_key(call)
+    pending = node.setdefault('failed_programs', {})
+    if node.get('failed_program'):
+        old = node.pop('failed_program')
+        pending.setdefault(old['fp'], old)
     if outcome['returncode'] == 0:
-        node.pop('failed_program', None)
+        if pending.pop(fp, None):
+            diag = tree.setdefault('diagnostics', {})
+            diag['program_retests_passed'] = diag.get('program_retests_passed', 0) + 1
         return
     text = str(output)
     errors = re.findall(r'(?m)^\s*(?:\w*(?:Error|Exception)|FAILED|FAIL|ERROR)\b[^\n]{0,240}', text)
     failure = (errors[-1].strip() if errors else text[-240:])
     signature = hashlib.sha256(failure.encode()).hexdigest()[:20]
-    old = node.get('failed_program', {})
+    old = pending.pop(fp, {})
     repeated = old.get('signature') == signature and old.get('epoch') == tree.get('write_epoch', 0)
-    node['failed_program'] = dict(signature=signature, epoch=tree.get('write_epoch', 0),
-                                  fp=_program_key(call), repeated=repeated, checked=False)
+    pending[fp] = dict(signature=signature, epoch=tree.get('write_epoch', 0), checked=False)
+    if len(pending) > 32:
+        del pending[next(iter(pending))]
     diag = tree.setdefault('diagnostics', {})
     diag['program_failures'] = diag.get('program_failures', 0) + 1
     hint = '同类错误再次发生，请先读取失败位置或完整回执，修正后再复测。' if repeated else '请先核对失败原因，修正后只复测失败项，不要原样重跑。'
@@ -96,15 +106,19 @@ def observe_failure(tree, node, call, output, outcome):
 
 def _program_key(call):
     import json
-    return hashlib.sha256(json.dumps([call['tool'], call['args']], sort_keys=True).encode()).hexdigest()
+    args = call['args']
+    if call['tool'] == 'project_test' and args.get('action') == 'rerun':
+        args = dict(args, action='run')
+    return hashlib.sha256(json.dumps([call['tool'], args], sort_keys=True).encode()).hexdigest()
 
 
 def needs_correction(tree, node, call):
-    last = node.get('failed_program')
-    if not last or last['epoch'] != tree.get('write_epoch', 0) or last['checked']:
-        return False
     if call['tool'] not in ('run_program', 'run_test', 'project_test', 'browser_test'):
         return False
     if call['tool'] == 'project_test' and call['args'].get('action', 'discover') == 'discover':
         return False
-    return last['fp'] == _program_key(call) or last['repeated']
+    fp = _program_key(call)
+    last = node.get('failed_programs', {}).get(fp)
+    if not last and node.get('failed_program', {}).get('fp') == fp:
+        last = node['failed_program']
+    return bool(last and last['epoch'] == tree.get('write_epoch', 0) and not last['checked'])

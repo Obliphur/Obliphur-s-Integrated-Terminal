@@ -306,7 +306,7 @@ async function check(page){
  await page.setViewportSize({width:850,height:610});
  await page.evaluate(()=>openMetrics());
  const ledger=tools.locator('.resourceBox');
- assert.match(await ledger.innerText(),/215174 Token · 预估 \$0\.249316 · 任务独立缓存读取 16892 Token/);
+ assert.match(await ledger.innerText(),/215174 Token · 本地估算 \$0\.249316 · 任务独立缓存读取 16892 Token/);
  const cards=await page.innerText('.metricCards');
  assert.match(cards,/已结算调用\s*22/);assert.match(cards,/调用中\s*1/);assert.doesNotMatch(cards,/会议次数/);
  await ledger.locator('summary').click();

@@ -2,7 +2,7 @@
 import hashlib
 import json
 from . import areas
-from . import communications, relations
+from . import communications, forms, relations
 import secrets
 import sqlite3
 import time
@@ -91,6 +91,9 @@ def scope(graph, *, legacy=False):
 def close_transient(tree):
     """正常交付、运行中取消、等待时取消共用终态清理；不抹除待核实操作的凭证。"""
     tree.pop('host_grants', None)
+    for node in tree['nodes']:
+        node.pop('user_form', None)
+        node.pop('declined_forms', None)
     for room in tree.pop('temporary_org', {}).get('rooms', ()):
         tree.setdefault('archived_rooms', []).append(dict(
             id=room['id'], name=room['name'], parent_id=room.get('parent_id'),
@@ -460,7 +463,7 @@ def recovery_info(tree, graph=None):
 def poll_row(state):
     if state['finished']:
         return brief(state)
-    fields = ('message confirmation question approval calls active_rooms active_edges room_states '
+    fields = ('message confirmation question form approval calls active_rooms active_edges room_states '
               'preview receipts backup result resume_at stop_report')
     return dict(brief(state), **{k:state.get(k) for k in fields.split()})
 
@@ -520,7 +523,7 @@ def public(tree, rooms_by_id=None, graph=None):
                 status=tree['status'], task=tree['task'], title=first['message'][:100], message=first['message'][:4000], created=tree['created'], events=tree['events'][-50:],
                 schedule_warnings=tree.get('schedule_warnings', []),
                 stop_report=_stop_report(tree, first), ended=tree.get('run_ended', 0),
-                error=tree['error'], confirmation=bool(tree['question']), question=tree['question'],
+                error=tree['error'], confirmation=bool(tree['question']), question=tree['question'], form=forms.public(tree),
                 approval=tree.get('approval'), scoped_approvals=len(tree.get('host_grants', ())),
                 calls=tree['calls'], runs=tree['runs'], limit=tree['limit'],
                 # done 仅表示当次运行已退出；finished 表示任务已终结。

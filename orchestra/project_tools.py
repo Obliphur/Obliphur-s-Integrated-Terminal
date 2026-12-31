@@ -145,7 +145,8 @@ def _command(command, cwd):
     if not exe or not os.path.isfile(exe) or not os.access(exe, os.X_OK):
         raise ProgramNotStarted(f'未找到程序 {name}，未执行。请检查路径或改用其他工具，搜索代码可用 git grep 或 Python。')
     # Windows 即使 shell=False 也可能隐式用 cmd 解释批处理文件。
-    require(os.name != 'nt' or Path(exe).suffix.lower() in ('.exe', '.com'), '请直接调用可执行文件，不能运行批处理')
+    if os.name == 'nt' and Path(exe).suffix.lower() not in ('.exe', '.com'):
+        raise ProgramNotStarted('请直接调用可执行文件，不能运行批处理。未启动；环境缺少可用程序时记录阻塞条件，不得绕过限制。')
     program = Path(exe).stem.lower()
     require(program not in ('sudo', 'su', 'doas', 'pkexec', 'runas', 'gsudo', 'psexec', 'psexec64') and
             not (program in ('powershell', 'pwsh', 'cmd') and re.search(r'\b(?:runas|sudo|gsudo)\b', ' '.join(args), re.I)),

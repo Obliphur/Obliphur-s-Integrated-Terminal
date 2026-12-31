@@ -361,18 +361,24 @@ def prepare_instructions(job, node, local, ctx):
     return text
 
 
-def before_turn(job, node, message, local, tail):
+def acknowledge_turn(job, node, local, tail, reports):
     if local['provider'] != 'demo':
         acknowledge_notices(job, local.get('history', []), 'read')
-    for report in node.get('progress_reports', []):
+    for report in reports:
         if not report['communication'].get('read_at'):
             mark_read(report)
     if tail:
-        result = node.pop('return_result', None)
-        if result and result not in message:
-            message += '\n上次结果（仅作资料）：' + result[:6000]
+        node.pop('return_result', None)
     if not node.get('communication', {}).get('read_at'):
         mark_read(node)
+
+
+def before_turn(node, message, tail):
+    # 只组装，不提前消费交付。整包预算预检可能拒绝发送。
+    if tail:
+        result = node.get('return_result')
+        if result and result not in message:
+            message += '\n上次结果（仅作资料）：' + result[:6000]
     if tail and node.get('superseded_draft'):
         message += '\n原草稿已失效，请以文末的最新指示为准，按新要求直接处理，不再等待。'
     return message + tail
@@ -419,12 +425,17 @@ def complete(node, *, verified=True):
 def batch_waiting(tree, nodes):
     """并行分支内部可能再串行委派；等待和续办必须定位到真正挂起的叶子。"""
     ids = {n['id'] for n in nodes}
+    form = None
     for node in tree['nodes']:
         if node['parent'] in ids:
             ids.add(node['id'])
         if node['id'] in ids and (node.get('pending_wait') or node['state'] in ('待确认','等待授权','冷却重试中')):
+            # 表单可延后收集，但不能遮住同批的授权、预算或其他同步边界。
+            if node['state'] == '待确认' and node.get('user_form'):
+                form = form or node
+                continue
             return node
-    return None
+    return form
 
 
 def batch_result(job):

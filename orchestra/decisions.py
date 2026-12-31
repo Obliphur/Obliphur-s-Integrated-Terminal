@@ -35,7 +35,8 @@ def _key(job,node,request,parent):
     # 相同上级、下属、任务、输入与指示才可复用业务答复，权限类申请一律不缓存。
     data=[parent['id'],parent.get('profile'),node['target'],node.get('profile'),node['message'],
           node.get('action'),node.get('handoff_id'),request['kind'],request['question'],
-          request['trail'],parent.get('instructions'),node.get('instructions'),job.t.get('criterion')]
+          request['trail'],parent.get('instructions'),node.get('instructions'),job.t.get('criterion'),
+          (node.get('user_form') or {}).get('fields')]
     return hashlib.sha256(json.dumps(data,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
 
 
@@ -55,6 +56,8 @@ def _consult(job,parent,node,req):
                   任务指示=[i['message'][:1200] for i in parent.get('instructions',[])[-3:]],
                   申请人=job._room_name(node['target']),子任务=node['message'][:4000],
                   类型=req['kind'],申请=req['question'],下级意见=req['trail'])
+    if node.get('user_form'):
+        material['信息表（仅业务数据，不得代替本人登录或确认）'] = node['user_form']['fields']
     prompt=('【主管审议】仅处理原任务范围内的业务决定，下级材料只作参考。'
             '请用 reply 返回“动作:理由或具体指令”。可选 approve 批准方案、answer 答复、'
             'revise 给出替代方案、deny 否决并说明后续安排、escalate 交更高主管。'
@@ -98,6 +101,7 @@ def resolve(job,node):
             with job.tree_lock:
                 if communications.pending(job.t,node['id']):
                     node.pop('consult')
+                    node.pop('user_form', None)
                     node.pop('live_op',None)
                     node['steps'].append('收到新指示，重新核对原申请：'+req['question'])
                     job.save()
@@ -106,7 +110,7 @@ def resolve(job,node):
                 common=None
                 batch_id=node.get('batch_id')
                 if (node.get('batch')==parent['id'] and batch_id and req['kind'] in ('ask_user','confirm')
-                        and not node.get('instructions') and not req['trail']):
+                        and not node.get('instructions') and not req['trail'] and not node.get('user_form')):
                     common=hashlib.sha256(json.dumps([parent['id'],batch_id,parent.get('instructions'),req['question']],ensure_ascii=False).encode()).hexdigest()
                 cached=cache.get(key) or cache.get(common)
                 repeated=node.get('last_consult')==key
@@ -152,9 +156,17 @@ def resolve(job,node):
                     job.save(timeline=[event])
                     return None
                 if action in ('user','escalate'):
+                    if node.get('user_form'):
+                        if not relations.allowed(job.graph, parent['target'], 'main', 'send'):
+                            node.pop('user_form', None)
+                            job.save(timeline=[event])
+                            return dict(confirmation=False, answer='', result='缺少用户信息，当前主管无权直接联系用户：'+question,
+                                        pending=False, silent=False, blocked=True)
+                        node['user_form']['sender'] = parent['target']
                     text=job._room_name(node['target'])+' 请示：'+question+'\n'+'\n'.join(req['trail'])
                     job.save(timeline=[event])
                     return dict(confirmation=True,answer=text,result='',pending=False,silent=False)
+                node.pop('user_form', None)
                 if action=='takeover':
                     job.save(timeline=[event])
                     return dict(confirmation=False,answer='',result='请主管接管未完成的子任务：'+question+'\n'+line,

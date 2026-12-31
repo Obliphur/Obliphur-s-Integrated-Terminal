@@ -187,7 +187,7 @@ def test_receipt(tool, args):
     name = args.get('name')
     brief = {'name': name} if tool == 'run_test' and isinstance(name, str) and re.fullmatch(r'[\w.-]{1,80}', name) else {}
     if (isinstance(key, str) and _TEST_KEY.fullmatch(key) and (tool == 'run_test') == key.startswith('run_test:')
-            and args.keys() <= ({'_test_receipt', 'name', '_write_epoch', '_test_runner', '_test_targets', '_test_folder', '_test_cwd', '_test_filtered'} if tool == 'run_test'
+            and args.keys() - {'_retest'} <= ({'_test_receipt', 'name', '_write_epoch', '_test_runner', '_test_targets', '_test_folder', '_test_cwd', '_test_filtered'} if tool == 'run_test'
                                 else {'_test_receipt', '_write_epoch', '_test_runner', '_test_targets', '_test_folder', '_test_cwd', '_test_filtered'})):
         return dict(brief, _test_receipt=key)
     if tool == 'run_test':
@@ -218,6 +218,25 @@ def _is_real_write(call):
     return output != '没有变化' and not output.startswith(_CACHED)
 
 
+def mark_retest(tree, node, tool, outcome):
+    """仅给真实启动的测试回执附宿主序号，区分先后复测与同时运行。"""
+    scope = node.pop('test_scope', None)
+    start = node.pop('test_start', None)
+    if not scope or start is None or outcome.get('reused') or outcome.get('returncode') is None:
+        return
+    # project_test 另存一条等价测试回执，末条只是项目命令。
+    rows = node.get('evidence', ())
+    offset = 2 if tool['tool'] == 'project_test' else 1
+    if len(rows) < offset:
+        return
+    name, fields, _, _ = rows[-offset]
+    if (not test_receipt(name, fields) or '_write_epoch' not in fields or '_retest' in fields
+            or (offset == 2 and tool['args'].get('action') not in ('run', 'rerun'))):
+        return
+    tree['test_sequence'] = tree.get('test_sequence', 0) + 1
+    fields['_retest'] = [scope, start, tree['test_sequence']]
+
+
 def check_runs(calls, tree=None):
     """步骤按共享工作区版本及节点内顺序校验；任意扩展名写入均使旧测试失效。"""
     results = {}
@@ -244,9 +263,25 @@ def check_runs(calls, tree=None):
             results[key] = (i, 'fail', epoch)
         else:
             results.setdefault(key, (i, 'unknown', epoch))
+    # 台账按员工分组，不按实际完成时间。只允许同环境、同项、当前写版本且明确在旧回执后启动的复测替代旧证据。
+    def marker(i):
+        mark = (calls[i].get('args') or {}).get('_retest')
+        if (isinstance(mark, list) and len(mark) == 3 and isinstance(mark[0], str)
+                and type(mark[1]) is type(mark[2]) is int and 0 <= mark[1] < mark[2] <= (tree or {}).get('test_sequence', 0)):
+            return mark
+
+    verified = {}
+    for key, (i, value, epoch) in results.items():
+        mark = marker(i)
+        if mark and value == 'pass' and epoch == max_write_epoch:
+            group = (mark[0], *key[1:])
+            verified[group] = max(mark[1], verified.get(group, -1))
+    for key, (i, _, _) in list(results.items()):
+        mark = marker(i)
+        if mark and mark[2] <= verified.get((mark[0], *key[1:]), -1):
+            del results[key]
     failed = [key for key, (_, value, _) in results.items() if value == 'fail']
     stale = False
-    has_shared_write = any(isinstance((c.get('args') or {}).get('_write_epoch'), int) for c in calls if _is_real_write(c))
     for key, (i, value, epoch) in results.items():
         if value == 'cached':
             stale = True
@@ -258,8 +293,6 @@ def check_runs(calls, tree=None):
             if i < writes.get(key[0], -1):
                 stale = True
                 break
-            if not has_shared_write and epoch is None and max_write_epoch == 0:
-                pass
     return failed, stale, any(value == 'pass' for _, value, _ in results.values())
 
 

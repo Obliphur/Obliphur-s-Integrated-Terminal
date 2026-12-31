@@ -63,6 +63,14 @@ def update(tree, node, args):
     else:
         summary += ' · ' + next((r['title'] for r in rows if r['status']!='已完成'), '等待验收')
     tree['work_plan'] = plan
+    # 当前阶段的说明可多次修订，模型总能从检查点读到最新版。仅状态、绑定或
+    # 恢复条件有变化才追加历史节点，不能让反复润色说明产生虚假进展。
+    def signature(items):
+        return [(s['title'], s['status'], s.get('on_success'),
+                 s.get('note') if s['status'] in ('受阻', '已完成') else None) for s in items]
+    if signature(rows) == signature(old.get('stages', ())):
+        plan['revision'] = old.get('revision', 0)
+        return None
     return summary
 
 
@@ -73,9 +81,11 @@ def settle_stage(tree, node, tool, outcome, *, deliveries=()):
             or outcome.get('reused')):
         return
     stages = plan['stages']
-    if any(s['status'] == '受阻' for s in stages):
-        return
+    # 其他阶段受阻时，只认可员工显式选为进行中的独立阶段，不推定待办依赖已满足。
+    blocked = any(s['status'] == '受阻' for s in stages)
     row = active_stage(plan)
+    if blocked and row.get('status') != '进行中':
+        return
     if not row.get('on_success'):
         return
     name, args = tool['tool'], tool['args']
@@ -98,7 +108,7 @@ def settle_stage(tree, node, tool, outcome, *, deliveries=()):
         return
     row.update(status='已完成', note=note[:240])
     row.pop('on_success')
-    if not any(s['status'] == '进行中' for s in stages):
+    if not blocked and not any(s['status'] == '进行中' for s in stages):
         following = next((s for s in stages if s['status'] == '待办'), None)
         if following:
             following['status'] = '进行中'
@@ -250,6 +260,8 @@ def resume_info(tree, node, paths=(), artifacts=()):
         focus = next_stage(plan)
         if focus:
             info['下一步（先检查依赖、原要求及授权，不得绕过阻塞）'] = focus
+            if any(s['status'] == '受阻' for s in plan['stages']):
+                info['受阻处理'] = '只推进独立项，条件未变不重试；没有可执行工作时汇总缺口和恢复条件一次交付。'
         elif all(s['status']=='已完成' for s in plan['stages']):
             info['下一步'] = '核对原始要求并交付，禁止自行增加工作'
         else:

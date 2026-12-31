@@ -4,7 +4,7 @@ const options=(obj,value)=>Object.entries(obj).map(([k,v])=>new Option(v,k,false
 const opts=(id,obj,v)=>$(id).replaceChildren(...options(obj,v));
 const value=id=>$(id).value.trim();
 const fail=e=>notify(e.message);
-let jobs=[],front=5;
+let jobs=[],front=5,otherPending=[];
 const ctxNames={separate:'按发送方',shared:'员工共享',task:'按任务',none:'无记忆'};
 // 三种范围复用同一份控件。显示有效值与写入覆盖分开，混合选择只提交改动。
 const autoTemplate=$('roomAuto').cloneNode(true);
@@ -740,14 +740,14 @@ function chatEntries(feed,rows,viewer,activeJobs,task,peer,associate){
   // 群发和子任务不从当前输入框推断节点；仍可在详情中逐项处理。
   if(peer&&j.target===peer&&row.target===peer&&!j.batch_targets?.length&&who===peer){
    const mode=chatInstruction(j);
-   if(mode)feed.append(button(mode.label,()=>associate(j,mode),'chatGuide'))
+   if(mode)feed.append(button(mode.label,()=>mode.op==='form'?openInfoForm(j):associate(j,mode),'chatGuide'))
   }
  }
  entries(feed,messages,{viewer,peer,chat:true,activeJobs,showPending:!associate,onJob})
 }
 function chatInstruction(j){
  if(!j||j.finished||j.approval||j.batch_targets?.length||['等待授权','预算挂起'].includes(j.status))return;
- if(j.question&&j.status==='待确认'&&j.rev!=null)return {op:'respond',label:'答复'};
+ if((j.form||j.question)&&j.status==='待确认'&&j.rev!=null)return j.form?{op:'form',label:'填写信息表'}:{op:'respond',label:'答复'};
  if(!acceptsInstructions(j.target,j.source))return;
  if(TaskCenter.retryable(j)&&j.rev!=null)return {op:'retry',label:'补充指示并继续'};
  if(TaskCenter.running(j))return {op:'interject',label:'补充指示'}
@@ -1392,7 +1392,7 @@ function renderInspector(){
  const foot=el('div','','bar');foot.style.marginTop='10px';
  foot.append(button('打开对话',()=>openPanel(r.id)));
  if(st.task_id)foot.append(button(job&&TaskCenter.problem(job).loop?'查看详情':'任务详情',()=>taskDetail(st.task_id),job&&TaskCenter.retryable(job)?'':'primary'));
- if(job&&(job.approval||job.question||TaskCenter.retryable(job))){
+ if(job&&(job.approval||job.form||job.question||TaskCenter.retryable(job))){
   foot.style.flexWrap='wrap';addTaskActions(foot,job)
  }
  body.push(foot);
@@ -1576,11 +1576,31 @@ function sameApproval(old,j){
  const a=old.approval,b=j.approval;
  return Object.keys(a).length===Object.keys(b).length&&Object.keys(b).every(k=>a[k]===b[k]||JSON.stringify(a[k])===JSON.stringify(b[k]))
 }
-function syncApproval(){
+function noticeSeen(j){
+ if(!desktop||!j||document.hidden||!document.hasFocus())return;
+ api('notice_seen',{id:j.id,rev:j.rev,approval:j.approval?.id}).catch(()=>{})
+}
+function openNotice(route){
+ if(!route||!desktop)return;
+ if(!board){storage.openNotice=route;return}
+ if(document.querySelector('.modalPrompt[open],#room[open],#profiles[open],#areaEditor[open],#tools[open] [data-pending]')||saving||busy||drag){
+  notify('当前编辑未结束，请稍后从任务或收件箱查看');return
+ }
+ if(route.canvas!==canvasId){switchTo(route.canvas,{notice:route});return}
+ const job=jobs.find(j=>j.id===route.id);
+ if(job?.approval){
+  deferred.delete(job.approval.id);
+  syncApproval(job.id)
+ }else if(route.id)taskDetail(route.id);
+ else $('inbox').click()
+}
+function syncApproval(preferred=''){
  const approvals=jobs.filter(j=>!j.finished&&j.approval?.id);
  const live=new Set(approvals.map(j=>j.approval.id));
  for(const ids of [deferred,resolvedApprovals])for(const id of ids)if(!live.has(id))ids.delete(id);
- const pending=approvals.find(j=>!deferred.has(j.approval.id)&&!resolvedApprovals.has(j.approval.id));
+ const pending=approvals.find(j=>j.id===preferred&&!resolvedApprovals.has(j.approval.id))||
+   approvals.find(j=>j.approval.id===approvalKey&&!deferred.has(j.approval.id)&&!resolvedApprovals.has(j.approval.id))||
+   approvals.find(j=>!deferred.has(j.approval.id)&&!resolvedApprovals.has(j.approval.id));
  const d=$('approval');
  if(!pending){
   approvalKey='';approvalView=null;
@@ -1618,7 +1638,8 @@ function syncApproval(){
  $('allow').onclick=()=>decide(true);$('deny').onclick=()=>decide(false);$('later').onclick=later;
  d.oncancel=e=>{e.preventDefault();later()};
  if(!d.open)d.showModal();
- $('later').focus({preventScroll:true});d.scrollTop=0
+ $('later').focus({preventScroll:true});d.scrollTop=0;
+ noticeSeen(pending)
 }
 let pollTimer,pollAgain=false,pollDelay=1200,catalogDue=0;
 function resumePoll(){
@@ -1665,8 +1686,12 @@ async function poll(){
    if(message!==intervention(old)||j.question!==old?.question||j.active!==old?.active)alerts.push((sender||'任务')+' · '+message)
   }
   if(alerts.length)notify(alerts.length===1?alerts[0]:alerts.length+' 项任务需要处理，请查看任务列表');
-  syncApproval();
-  const decisions=jobs.filter(j=>!j.finished&&TaskCenter.group(j)===0).length;
+  otherPending=state.other_pending||[];
+  if(desktop&&storage.openNotice){
+   const route=storage.openNotice;delete storage.openNotice;
+   if(route.canvas===canvasId)openNotice(route)
+  }else syncApproval();
+  const decisions=jobs.filter(j=>!j.finished&&(j.approval||j.question||j.uncertain||['待确认','等待授权','预算挂起'].includes(j.status))).length+otherPending.length;
   $('tasks').textContent='任务'+(decisions?' '+decisions:'');
   $('tasks').title=decisions?decisions+' 项需要处理':'查看工作进度与历史';
   if(Number.isInteger(state.unread))$('inbox').textContent='收件箱'+(state.unread?' '+state.unread:'');
@@ -1732,7 +1757,12 @@ function jobRows(){
   }
   list.append(section)
  });
- if(!jobs.length)list.textContent='暂无任务';
+ if(otherPending.length){
+  const section=el('section','','taskGroup');section.append(el('h3','其他画布待处理 · '+otherPending.length));
+  for(const route of otherPending)section.append(button(route.name+' · '+route.id.slice(0,8)+' ›',()=>openNotice(route),'taskTitle'));
+  list.prepend(section)
+ }
+ if(!jobs.length&&!otherPending.length)list.textContent='暂无任务';
  if(focus)Array.from(list.querySelectorAll('.job')).find(n=>n.dataset.id===focus)?.querySelector('button')?.focus({preventScroll:true});
  list.scrollTop=scroll
 }
@@ -1780,7 +1810,7 @@ async function removeMany(){
 }
 async function switchTo(id,opts={}){
  if(switchingCanvas||id===canvasId)return;
- if(jobs.some(j=>!j.done)){notify('请等待任务完成或先取消');return}
+ if(!opts.notice&&jobs.some(j=>!j.done)){notify('请等待任务完成或先取消');return}
  if($('room')?.open||$('profiles')?.open||$('areaEditor')?.open||document.querySelector('.modalPrompt[open]')||(opts.fromOffice&&document.querySelector('dialog[open]'))){
   notify('当前有未保存的编辑弹窗，已阻止切换画布');return
  }
@@ -1799,6 +1829,7 @@ async function switchTo(id,opts={}){
    ({id}=await opts.create());
    if(opts.initial)storage['plannerDraft-'+id]=JSON.stringify(opts.initial)
   }
+  if(opts.notice)storage.openNotice={canvas:id,id:opts.notice.id};
   storage.orchestraCanvas=id;saveView(true)
  }catch(e){
   switchingCanvas=false;if(w)w.node.inert=false;
@@ -2056,8 +2087,10 @@ async function taskAction(j,op,fields={}){
  try{
   await api(op,{id:j.id,rev:j.rev,...fields});
   if(page&&currentPage(page))$('tools').close();
-  await poll();notify(op==='cancel'?'已请求取消':'已提交续办');return true
- }catch(e){fail(e);return false}
+  await poll();
+  if(!fields.form_id)notify(op==='cancel'?'已请求取消':'已提交续办');
+  return true
+ }catch(e){if(fields.form_id)throw e;fail(e);return false}
 }
 function receiptBadge(c){
  const names={delivered:'已送达',read:'已读取',executed:'已执行'};
@@ -2101,13 +2134,122 @@ async function retryTask(j,{backup=false,rebuild=false,profile='',message}={}){
  if(backup&&!await uiConfirm('将当前子任务及其资料交给备用配置处理？',{title:'切换备用配置',ok:'切换'}))return;
  return taskAction(j,'retry',{backup,rebuild,profile:profile||undefined,verified:j.uncertain,applied,renew,message})
 }
+// 信息表只在本次对话框中保留输入；选择路径不会读取文件，打开链接也不会自动勾选确认。
+function openInfoForm(j){
+ const spec=j.form,canvas=canvasId,who=j.active||j.target;
+ if(!spec?.id||j.rev==null||j.finished||j.approval||j.status!=='待确认')return notify('任务已变化，请重新选择');
+ const d=el('dialog','','modalPrompt infoForm'),body=el('div','','infoFields'),bar=el('div','','bar');
+ const status=el('div','','planWarn');status.setAttribute('role','alert');status.hidden=true;
+ const heading=el('h2',spec.title||'信息表');d.setAttribute('aria-label',heading.textContent);
+ d.append(el('div',[room(who)?.name||who,j.title||j.task].filter(Boolean).join(' · '),'planMeta'),heading);
+ if(typeof j.question==='string'&&j.question&&j.question!==spec.title)d.append(el('p',j.question,'promptMsg'));
+ d.append(body,status,bar);
+ const entries=new Map(),ref={id:j.id,rev:j.rev,form_id:spec.id};
+ let busy=false;
+ function warn(message){status.textContent=message;status.hidden=false;status.scrollIntoView({block:'nearest'})}
+ function refresh(){
+  // 条件只能依赖前面的可见字段，隐藏分支中的旧答案永不提交。
+  const values=Object.create(null);
+  for(const {field,box,read} of entries.values()){
+   const cond=field.when,v=cond&&values[cond.field];
+   box.hidden=!!cond&&!(Array.isArray(v)?v.includes(cond.value):v===cond.value);
+   if(box.hidden)continue;
+   const answer=read();
+   if(answer!==undefined&&answer!==''&&(!Array.isArray(answer)||answer.length))values[field.id]=answer
+  }
+  return values
+ }
+ function lock(active){busy=active;body.inert=active;for(const b of bar.children)b.disabled=active}
+ async function run(action){
+  if(busy)return;
+  status.hidden=true;
+  const live=jobs.find(x=>x.id===j.id);
+  if(canvasId!==canvas||live&&(live.rev!==j.rev||live.form?.id!==spec.id||live.finished))return warn('任务已变化，请关闭后重新选择');
+  lock(true);
+  try{await action()}catch(e){warn(e.message)}finally{lock(false)}
+ }
+ function add(field){
+  const {type,id,label,required,options=[],default:value}=field;
+  const secret=/密码|口令|验证码|动态码|密钥|令牌|私钥|助记词|恢复码|会话凭据|身份凭证|password|passwd|passphrase|passcode|cookie|secret|apikey|privatekey|verificationcode|token|otpcode|(?:^|[^a-z])(?:otp|pwd|pin|cvv)(?![a-z])/i;
+  if(!id||entries.has(id)||field.when&&!entries.has(field.when.field)||[id,label].some(s=>secret.test(s.normalize('NFKC').replace(/[\s_.-]/g,''))))throw Error('请勿提供登录凭据');
+  const box=el('div','','infoField'),caption=el('label',label+(required?' *':''));box.append(caption);
+  let input,read;
+  const check=(name,on=false)=>{
+   const label=el('label',''),c=el('input','');c.type='checkbox';c.checked=on;label.append(c,name);box.append(label);return c
+  };
+  const open=target=>run(async()=>{
+   const res=await api('form_open',{...ref,field:id});
+   if(target&&res?.value){target.value=res.value;refresh()}
+  });
+  if(type==='multi'){
+   const checks=options.map(name=>check(name,Array.isArray(value)&&value.includes(name)));
+   input=checks[0];read=()=>options.filter((_,i)=>checks[i].checked)
+  }else if(type==='login'||type==='link'){
+   const url=new URL(field.url);
+   if(url.protocol!=='https:'||url.username||url.password||url.hash||url.search)throw Error('无效的 HTTPS 地址');
+   const b=button((type==='login'?'前往登录':'打开网页')+' ↗',()=>open(),'chosen');
+   const line=el('div','','infoOpen'),domain=el('bdi',url.host);domain.dir='ltr';line.append(domain,b);box.append(line);
+   input=check(type==='login'?'我已完成登录':'我已查看网页');read=()=>input.checked||undefined
+  }else{
+   if(type==='select'||type==='boolean'){
+    input=el('select','');input.add(new Option('请选择',''));
+    if(type==='boolean')input.append(new Option('是','true'),new Option('否','false'));
+    else for(const name of options)input.add(new Option(name,name))
+   }else if(['text','textarea','number','date','time','file','directory'].includes(type)){
+    input=el(type==='textarea'?'textarea':'input','');
+    if(type==='textarea'){input.rows=3;input.maxLength=4000}
+    else if(type==='number'){
+     input.type=type;input.step='any';input.min=field.min??Number.MIN_SAFE_INTEGER;input.max=field.max??Number.MAX_SAFE_INTEGER
+    }else if(type==='date'||type==='time')input.type=type;
+    else input.maxLength=512;
+    input.autocomplete='off';input.spellcheck=false
+   }else throw Error('当前版本不支持此字段');
+   input.value=value??'';input.required=!!required;
+   if(type==='file'||type==='directory'){
+    const line=el('div','','infoOpen');line.append(input,button(type==='file'?'选择文件':'选择目录',()=>open(input),'chosen'));box.append(line)
+   }else box.append(input);
+   read=()=>!input.value?'':type==='boolean'?input.value==='true':type==='number'?input.valueAsNumber:input.value.trim()
+  }
+  if(!input)throw Error('缺少可用选项');
+  if(input.parentNode.tagName!=='LABEL'){input.id='info-'+uid();caption.htmlFor=input.id}
+  else{caption.id='info-'+uid();box.setAttribute('role','group');box.setAttribute('aria-labelledby',caption.id)}
+  entries.set(id,{field,box,input,read});body.append(box)
+ }
+ function send(declined){
+  const values=declined?{}:refresh();
+  if(!declined)for(const {box,field,input} of entries.values()){
+   if(box.hidden)continue;
+   const value=values[field.id];input.setCustomValidity('');
+   if(field.required&&value===undefined)input.setCustomValidity('请完成此项');
+   if(typeof value==='string'&&/(?:\bBearer\s+\S+|-----BEGIN [\w ]*PRIVATE KEY|\bsk-[\w-]{16,}|(?:password|passwd|api[_-]?key|cookie|token|secret|密码|验证码)\s*[:：=])/i.test(value))input.setCustomValidity('请勿提交登录凭据');
+   if(!input.reportValidity())return
+  }
+  return run(async()=>{
+   if(await taskAction(j,'respond',{form_id:spec.id,values,declined}))d.close(declined?'declined':'sent')
+  })
+ }
+ const submit=button('提交并继续',()=>send(false),'primary');
+ bar.append(button('拒绝',()=>send(true),'danger'),button('暂不处理',()=>d.close()),submit);
+ try{
+  for(const field of spec.fields)add(field);
+  if(!entries.size)throw Error('信息表为空');
+  body.oninput=body.onchange=refresh;refresh()
+ }catch{body.replaceChildren();submit.hidden=true;warn('信息表无效或涉及登录凭据，无法填写')}
+ d.oncancel=e=>{if(busy)e.preventDefault()};
+ d.onclose=()=>{
+  if(d.contains($('notice')))document.body.append($('notice'));
+  d.remove();if(d.returnValue)notify(d.returnValue==='declined'?'已拒绝信息请求':'已提交答复')
+ };
+ document.body.append(d);d.showModal()
+}
 // 在原任务上操作，既不借用发送框草稿，也不回退到新建任务。待处理项始终使用看到的版本。
 function instructionButton(j,target,node,targets=[]){
  if(j.finished||j.approval||['等待授权','预算挂起'].includes(j.status))return;
- const retry=TaskCenter.retryable(j),reply=!retry&&!!j.question;
+ const retry=TaskCenter.retryable(j),reply=!retry&&!!(j.form||j.question);
  const who=reply||retry?j.active||j.target:target;
  if(!reply&&!acceptsInstructions(who,node?.source||j.source))return;
  if(!reply&&!retry&&(!TaskCenter.running(j)||!target))return;
+ if(reply&&j.form)return button('填写信息表',()=>openInfoForm(j),'primary');
  const label=reply?'答复':retry?'补充指示并继续':'补充指示';
  return button(label,async()=>{
   if((reply||retry)&&j.rev==null){notify('缺少任务版本，请刷新后再试');return}
@@ -2170,7 +2312,7 @@ function addTaskActions(line,j,manage=line){
   if(issue.loop&&profiles().some(p=>profileAvailable(p)&&p.id!==(j.backup?r?.backup:r?.profile)))line.append(button('更换模型',()=>changeTaskModel(j)));
   if(guide){if(preferred)guide.classList.add('primary');line.append(guide)}
   if(!issue.loop&&issue.backup&&r?.backup&&r.backup!==r.profile&&!j.backup)line.append(button('切换备用',()=>retryTask(j,{backup:true})))
- }else if(j.question){
+ }else if(j.form||j.question){
   const reply=instructionButton(j);if(reply)line.append(reply)
  }
  manage.append(button('取消任务',async()=>{if(await uiConfirm('取消整个任务及未完成的子任务？已执行的操作不会撤销。',{title:'取消任务',ok:'取消任务',danger:true}))return taskAction(j,'cancel')},'danger'))
@@ -2257,7 +2399,7 @@ async function taskDetail(id,background=false){
  if(background&&(!same||prev.refreshing||readingTask(prev)))return;
  const page=same?prev:dialog('任务详情'),token=page.refreshing={};
  try{
-  const {nodes=[],runs=[],events=[],criterion,completion_report,work_plan,state,ended,diagnostics:diag,tool_queue,cached_results,artifacts=[],timeline=[],file_revisions=[],branches=[]}=await api('task_detail',{id});
+  const {nodes=[],runs=[],events=[],criterion,completion_report,work_plan,state,ended,diagnostics:diag,tool_queue,cached_results,artifacts=[],timeline=[],file_revisions=[],branches=[],delivery=[]}=await api('task_detail',{id});
   if(page.refreshing!==token||!currentPage(page)||same&&state.rev<Number(prev.dataset.rev))return;
   if(background&&readingTask(page))return;
   const body=same?el('div',''):page,bar=el('div','','bar');
@@ -2432,6 +2574,14 @@ async function taskDetail(id,background=false){
    }
   }
   const history=taskFold('history','历史记录');
+  if(delivery.length){
+   history.append(el('h3','本次启动后的提醒'));
+   const labels={created:'已生成',restored:'恢复待办',submitted:'已提交系统',shown:'系统报告展示',clicked:'点击提醒',foreground:'前台静默',fallback:'任务栏回退',expired:'系统回执超时',failed:'系统提醒失败',seen:'应用内查看',processed:'已处理或失效'};
+   for(const row of delivery){
+    const stages=Object.entries(row).sort((a,b)=>a[1]-b[1]);
+    history.append(el('div',new Date(stages[0][1]*1000).toLocaleTimeString()+' · '+stages.map(([k])=>labels[k]||k).join(' → ')))
+   }
+  }
   if(runs.length){
    history.append(el('h3','执行记录'));
    for(const [stamp,status] of runs)history.append(el('div',new Date(stamp*1000).toLocaleString()+' · '+status))
@@ -2456,7 +2606,8 @@ async function taskDetail(id,background=false){
   const diagnostics=TaskCenter.diagnostics(diag||{},tool_queue,clear);
   if(diagnostics){diagnostics.dataset.fold='diagnostics';options.append(diagnostics)}
   body.append(process,options);
-  if(same)replaceTaskDetail(prev,body)
+  if(same)replaceTaskDetail(prev,body);
+  if(!background&&delivery.length&&!$('approval').open)noticeSeen(state)
  }catch(e){if(!background&&currentPage(page))fail(e)}
  finally{if(page.refreshing===token)delete page.refreshing}
 }
@@ -2493,8 +2644,8 @@ async function openOrgAdjust(taskId,state){
   };
   const lTo=el('label','转派目标'),lReason=el('label','备注');lTo.append(toSel);lReason.append(reason);
   const barA=el('div','','bar');barA.append(button('仅重绑定',()=>doRebind(false)));
-  if(!diff.uncertain&&state.status!=='预算挂起')barA.append(button('重绑定并继续',()=>doRebind(true),'primary'));
-  body.append(lTo,lReason,state.status==='待确认'?replyInput:el('div',''),ackLabel,barA);
+  if(!diff.uncertain&&!state.form&&state.status!=='预算挂起')barA.append(button('重绑定并继续',()=>doRebind(true),'primary'));
+  body.append(lTo,lReason,state.status==='待确认'&&!state.form?replyInput:el('div',''),ackLabel,barA);
   body.append(el('h3','B. 动态增派新员工（默认 L0 禁用文件访问）'));
   const rName=el('input','');rName.maxLength=40;rName.placeholder='例如：补充审查 / 临时测试';
   const rProf=el('select','');rProf.append(new Option('暂不绑定',''),...profiles().map(p=>new Option(p.name,p.id)));

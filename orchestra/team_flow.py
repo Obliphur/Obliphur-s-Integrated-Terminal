@@ -1,6 +1,97 @@
 """任务树内的协作信号。调用方持有任务锁；不发信、不调模型、不改变执行授权。"""
 import hashlib
 import json
+import re
+
+
+# 仅处理明确的受托操作和员工自己的否定交付，不从上级总项目或依赖资料推断义务。
+_DELIVERY = (
+    ('write_file', r'修改[^，。；\n]{0,96}文件|修改代码|改写文件|编辑文件|新增.{0,16}文件|写文件|edit_file|apply_patch',
+     r'写入|改动|落盘|修改|编辑|写文件|write_file|edit_file|apply_patch', ('write_file','edit_file','apply_patch')),
+    ('run_test', r'运行测试|完成自检', r'测试|自检|复测|run_test|project_test', ('run_test','project_test')),
+    ('read_file', r'读取文件|阅读文件|read_file', r'读取|读文件|read_file', ('read_file',)),
+    ('run_program', r'运行程序|执行命令|run_program', r'命令|运行程序|run_program', ('run_program',)),
+    ('create_artifact', r'创建独立成果|create_artifact', r'成果|create_artifact', ('create_artifact',)),
+)
+_LACK = re.compile(r'(?:无(?:法使用)?|没有|缺少|找不到|未提供|未开放|未暴露|看不到|不可用)[^，。；\n]{0,22}(?:工具|tool|write_file|edit_file|apply_patch|run_test|read_file|run_program)|(?:工具|tool)[^，。；\n]{0,8}(?:不可用|未开放|不存在)', re.I)
+_BLOCK = re.compile(r'无权限|未授权|无权|拒绝|禁止|只读|已撤销|需(?:要)?(?:授权|审批)|缺少依赖|副作用|版本冲突|未核实|无需修改|无需改动')
+
+
+def delivery_gap(node, text, ledger):
+    """返回明确缺失的操作及候选工具。本人已有回执、解释示例和只读任务不返工。"""
+    from . import acceptance, verifier
+    if not node.get('parent') or node.get('action') != 'delegate' or node.get('kind') == 'notice':
+        return None
+    body = str(text or '')
+    prior = node.get('delivery_repair', {})
+    lack = _LACK.search(body)
+    if not prior and not lack and not re.search(r'尚未|未能|未完成|没有|未(?:修改|改动|写入|落盘|运行|执行|读取|创建)', body):
+        return None
+    message = node['message'].partition('【前置依赖步骤成果】')[0]
+    if acceptance.TRANSLATE.search(message) or re.search(r'只读|仅分析|仅审查|只给建议|仅提供方案', message):
+        return None
+    positive, excluded = verifier._action_text(message)
+    req = verifier.extract_requirements(message)
+    own = [c for c in ledger['tool_calls'] if c['node'] == node['id'] and c['ok']]
+    for name, action, claim, choices in _DELIVERY:
+        if name in req['excluded_ops'] or re.search(action, excluded):
+            continue
+        if name not in req['required_ops'] and not re.search(action, positive):
+            continue
+        if any(c['tool'] in choices or (name == 'run_test' and acceptance.is_test(c)) for c in own):
+            continue
+        if prior.get('operation') == name and not node.get('instructions'):
+            return name, choices
+        if (lack and (re.search(claim, lack[0], re.I) or re.search(r'(?:没有|无|缺少)(?:任何|可用的?)?工具', lack[0]))) or re.search(
+                r'(?:尚未|未能|未|没有)(?:实际|进行|完成|执行|运行|任何|做出){0,3}(?:' + claim + ')', body, re.I):
+            return name, choices
+    return None
+
+
+def check_delivery(job, node, text, ledger, tools, exposed, *, can_retry=True):
+    """只退回原节点一次。标记不足不等于发放授权；后续执行仍须通过完整宿主校验。"""
+    from . import capabilities, communications, metering, scheduler
+    gap = delivery_gap(node, text, ledger)
+    node.pop('delivery_gap', None)
+    if not gap:
+        return ''
+    name, choices = gap
+    node['delivery_gap'] = name
+    tree = job.t
+    last = node.get('last_tool_error') or {}
+    if (not can_retry or node.get('delivery_repair') or node.get('failed_program') or node.get('failed_programs')
+            or tree.get('effect') or tree.get('scheduled')
+            or scheduler.lightweight(node) or _BLOCK.search(text) or node.get('tool_queue')
+            or last.get('uncertain') or last.get('code') in ('approval','permission','conflict')
+            or metering.exceeded(tree) or (tree.get('limit') and tree['limit'] - tree['calls'] < 3)
+            or communications.pending(tree, node['id']) or node.get('instructions')
+            or any(r.get('tool') in choices and r['result'].get('status') == 'failed'
+                   for r in node.get('tool_receipts', ()))):
+        return ''
+    # 不能借旧 tool_names 或兄弟节点的工具记录补权限。只从本轮真实授权表发现被隐藏的签名。
+    available = [k for k in choices if k in tools and (k in exposed or 'discover_tools' in exposed)]
+    if not available:
+        return ''
+    key = next((k for k in available if k in exposed), available[0])
+    visible = key in exposed
+    if not visible:
+        capabilities.discover(node, tools, {'query':key})
+    node['delivery_repair'] = dict(operation=name, tool=key, visible=visible)
+    state = '已展示' if visible else '已通过发现入口调出'
+    return (f'交付核对：本节点缺少 {name} 成功回执，当前工具 {key} {state}。'
+            '仅在原指示、目录和授权范围内补齐未完成项；不得绕过审批、扩大范围或重做已有操作。'
+            '如不适用、有真实阻塞或不确定操作是否生效，明确说明依据后交回主管。')
+
+
+def handback(parent, child, room=None):
+    """只在主管有分页回查能力时缩短重复回执，完整成果留在原子节点。"""
+    from . import subtask_results
+    text = child.get('output') or child.get('error', '')
+    if (len(text) <= subtask_results.SHORT_INLINE_LIMIT or not child.get('output')
+            or not (room or {}).get('auto_compact', True)
+            or 'read_subtask_result' not in parent.get('tool_names', ()) or parent.get('provider') == 'demo'):
+        return text
+    return f"交付索引 task_id={child['id']}，版本 {subtask_results.revision(child)}，共 {len(text)} 字；结论见协作成果区，按需回查原文。"
 
 
 def visible(tools):

@@ -1,0 +1,150 @@
+"""P55 离线检查：阅读范围、回查、压缩交接和资料过期；无联网、模型与通知。"""
+import json
+from pathlib import Path
+import shutil
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+import tempstore
+from orchestra import context_assembler, idle_context, runtime, tasks, work_progress, work_state, workspace
+
+
+def check(root):
+    folder = root / 'project'
+    folder.mkdir()
+    room = dict(id='one', level=2, mounts=[str(folder)])
+    store = tasks.Store(root)
+    path = folder / 'demo.txt'
+    path.write_text('\n'.join(f'line{i}' for i in range(1, 13)) + '\n', 'utf8')
+    node = tasks.node('main', 'one', '核对资料并交接')
+    node.update(file_versions={}, tool_names=list(workspace.tools(room, False)) + ['future_reader', 'run_test'], calls=1)
+    tree = dict(id='reading', nodes=[node], calls=1, workspace_epoch=0)
+
+    def remember(name='read_file', **args):
+        result = workspace.execute(room, name, args, None, file_versions=node['file_versions'])
+        ref = work_state.remember(store, tree, node, room, name, args, result)
+        work_state.receipt(node, dict(tool=name, args=args), result, ok=True)
+        node['steps'].append(json.dumps([name, args, result], ensure_ascii=False))
+        return ref
+
+    def index(budget=4800):
+        text = work_state.index_text(tree, node, room, budget)
+        assert len(text) <= budget
+        return text
+
+    def hit(**args):
+        return work_state.reuse(store, tree, node, room, dict(path=path.name, **args))
+
+    ref = remember(path=path.name, start_line=2, end_line=6)
+    part = hit(start_line=3, end_line=5)
+    assert part == 'line3\nline4\nline5' and part.ref == ref and part.ranges == [[3, 5]]
+    assert not part.complete and hit() is None and hit(start_line=5, end_line=7) is None
+    assert hit(start_line=3, end_line=5, fresh=True) is None and hit(start_line=3, end_line=5, encoding='gbk') is None
+    assert hit(start_line=3, end_line=5, folder='D2') is None
+    remember(path=path.name, folder='D1', ranges=[[5, 8], [10, 12]])
+    remember(path=path.name, head=1, encoding='ascii')
+    assert '已读2-8,10-12/12；缺1-1,9-9' in index() and '全文已读' not in index()
+    remember(path=path.name, ranges=[[1, 1], [9, 9]])
+    assert '分段覆盖，非全文基线' in index() and hit() is None
+    assert workspace.version_key(path) not in node['file_versions']
+    assert not index(10)
+    print('P55 同版区间、缺口、编码隔离、增量取回和写入基线 OK')
+
+    remember('search_code', path=path.name, query='line', limit=1)
+    assert '已搜索（非已读）' in index() and '"query":"line"' in index() and '下页 offset=1' in index()
+    tree['workspace_epoch'] += 1
+    assert '已搜索' not in index()
+    path.write_text('已改版\n新资料\n', 'utf8')
+    assert '旧版摘要失效' in index() and ref not in index() and hit(start_line=3, end_line=5) is None
+    remember(path=path.name, head=1)
+    assert '已读1-1/2；缺2-2' in index() and '分段覆盖' not in index()
+    assert not work_state.index_text(tree, node, dict(room, level=1), 4800)
+    print('P55 搜索分页、工作区变化与版本过期 OK')
+
+    url = 'https://docs.example.invalid/topic?key=do_not_store#section'
+    assert not work_state.remember_source(node, room, 'future_reader', url=url, excerpt='')
+    assert not work_state.remember_source(node, room, 'search_code', url=url, excerpt='搜索命中')
+    assert not work_state.remember_source(node, room, 'future_reader', url='https://user:pw@docs.invalid/', excerpt='正文')
+    assert work_state.remember_source(node, room, 'future_reader', url=url, excerpt='本页第一段')
+    assert 'docs.example.invalid#' in index() and '部分已读' in index() and 'do_not_store' not in json.dumps(node)
+    assert work_state.remember_source(node, room, 'future_reader', url=url, excerpt='结论：依赖版本一', complete=True)
+    assert len(node['source_notes']) == 1 and '全文已读；已汇总摘录：结论' in index()
+    node['tool_names'].remove('future_reader')
+    assert 'docs.example.invalid' not in index()
+    print('P55 仅接受已授权读取器的资料摘录，不把搜索或空链接当已读 OK')
+
+    path.write_text('普通资料。' * 140 + '\n结论：编号 ALPHA 必须保留。\n' + '无关背景。'*150, 'utf8')
+    ref = remember(path=path.name)
+    work_progress.remember_decision(node, '选用哪个方案', '方案乙')
+    work_state.receipt(node, dict(tool='run_test', args=dict(name='smoke')), '退出码 1', ok=False, write_epoch=2)
+    work_state.receipt(node, dict(tool='run_test', args=dict(name='smoke')), '退出码 0', ok=True, write_epoch=3)
+    tree['write_epoch'] = 3
+    for _ in range(3):
+        node['steps'].extend(['后续无关步骤' + str(i) for i in range(60)])
+        node['steps'], changed = runtime._compact_steps(node['steps'], threshold=0, keep=1)
+        assert changed and len(node['steps']) <= 50
+    node = json.loads(json.dumps(node))
+    tree['nodes'] = [node]
+    saved = json.dumps(node)
+    ctx = context_assembler.assemble(tree, node, room, window=64000, store=store)
+    msg = ctx['message']
+    assert '编号 ALPHA 必须保留' in msg and msg.count('编号 ALPHA') == 1
+    assert '压缩交接' in msg and '搜索或链接不算已读' in msg and '方案乙' in msg
+    assert '修改前 失败' in msg and '成功' in msg and 'smoke' in msg
+    assert json.dumps(node) == saved and 'ALPHA' not in str(ctx['report'])
+    assert '搜索或链接不算已读' not in context_assembler.assemble(tree, node, room, window=64000, auto_compact=False)['message']
+    summary = idle_context._summary([dict(answer='a'*300 + '恢复条件：需重建索引。' + 'a'*300)], '', 300)
+    assert '恢复条件：需重建索引' in summary
+    print('P55 多轮压缩、业务答复、操作复测、资料原句及诊断隔离 OK')
+
+    for i in range(work_state.MAX_ROWS + 1):
+        remember('search_files', query=f'example{i}')
+    assert len(node['work_index']) == work_state.MAX_ROWS
+    assert ref not in index() and '仅存摘要' in index() and '编号 ALPHA' in index()
+    with store.open() as db:
+        assert db.execute('SELECT count(*) FROM tool_outputs WHERE task=?', (tree['id'],)).fetchone()[0] == work_state.MAX_ROWS
+    assert len(node['reading_archive']) <= 64
+    work_state.clear(store, tree)
+    assert not index() and not node.get('source_notes') and not node.get('reading_archive')
+    assert node['evidence'] and node['work_decisions']
+    print('P55 淘汰正文后无旧编号、清空保留验收与用户决定 OK')
+
+
+def long_replay():
+    """按长任务的实际轮数和百万窗口构造回执，离线检查最终请求而非只检查中间摘要。"""
+    from orchestra import engine
+    room = dict(id='one', compact_percent=15, level=1)
+    node = tasks.node('main', 'one', '保留验收要求' + '约束信息'*1900)
+    tree = dict(nodes=[node], scheduled=False, calls=0)
+    work_progress.remember_decision(node, '路径选择', '保留已有数据')
+    chat = dict(provider='api', agent=False, history=[dict(user='旧'*6000, answer='旧'*1200)], memory='固定记忆')
+    ctx = dict(profile=dict(protocol='openai'), policy='auto', tools={'read_file':'path'}, info={}, notes='',
+               context_window_tokens=1000000, token_scale=1.84)
+    sizes, limits, folds = [], [], 0
+    for i in range(353):
+        tree['calls'] = i
+        node['steps'].append(json.dumps(['run_program' if i%4 == 0 else 'read_file', dict(path=f'fake{i}.py'),
+                                         str(i)+'资料'*410+'z'*2700+f'结果{i}'], ensure_ascii=False))
+        node['steps'], hit = work_state.fold(node, 1000000, runtime._compact_steps, room=room, scale=1.84)
+        folds += hit
+        res = context_assembler.assemble(tree, node, room, window=1000000, scale=1.84, remember_excerpts=True)
+        limit = idle_context.compact_threshold(1000000, room, state=node.get('compact_state'))
+        limits.append(limit)
+        ctx.update(_compact_limit=limit, _step_span=res['step_span'])
+        msg = ''.join(engine._prompt(chat, res['message'], ctx, '', None, ctx['tools']))
+        sizes.append(ctx['_prompt_stats']['input_estimate'])
+        assert sizes[-1] < limit <= 250000 and node['message'] in msg and f'结果{i}' in msg and '保留已有数据' in msg
+        node['compact_state'], _ = idle_context.update_compact_state(
+            node.get('compact_state'), room, compacted=hit or res['report']['threshold_triggered'])
+    assert folds > 1
+    print('353 轮回放 OK：折叠次数、峰值估算、最高阈值、末轮估算', folds, max(sizes), max(limits), sizes[-1])
+
+
+if __name__ == '__main__':
+    long_replay()
+    root = Path(tempstore.mkdtemp('misc', prefix='orchestra-reading-'))
+    try:
+        check(root)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)

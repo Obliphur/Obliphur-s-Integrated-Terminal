@@ -53,6 +53,8 @@ class TrayIcon:
         @proc
         def handler(hwnd, msg, wp, lp, uid, ref):
             if msg == self.data.message and wp == self.data.ident:
+                if 0x402 <= lp <= 0x405 and self.balloon_event(lp):
+                    return 0
                 if lp in (0x202, 0x405):  # 左键或 NIN_BALLOONUSERCLICK
                     if not self.pinned:
                         self.hide()
@@ -72,6 +74,10 @@ class TrayIcon:
 
         self.handler = handler
         self.attached = bool(com.SetWindowSubclass(self.hwnd, handler, 1, 0))
+
+    def balloon_event(self, event):
+        # 默认保持原有点击恢复行为；有多任务的宿主可绑定具体回执。
+        return False
 
     def right_click(self):
         self.hide()
@@ -145,23 +151,24 @@ class DesktopNotifications:
         elif not self.foreground():
             self.window.post_callback(lambda: self._show(title, text, kind))
 
-    def _show(self, title, text, kind):
+    def _show(self, title, text, kind, *, identity=None):
         if self.foreground():
-            return
+            return 'foreground'
         title = _fit(f'{self.name} · {title}' if title else self.name, 64)
         text = _fit(text, 256)
         now = time.monotonic()
         self._recent = {k: stamp for k, stamp in self._recent.items() if now - stamp < 4}
-        key = title, text, kind
+        key = identity if identity is not None else (title, text, kind)
         if not text or key in self._recent:
-            return
+            return 'ignored'
         try:
             if self.tray is None:
                 self.tray = TrayIcon(self.window, self._restore, self.name)
-            if self.tray.balloon(*key):
+            if self.tray.balloon(title, text, kind):
                 self._recent[key] = now
-                return
+                return 'submitted'
         except (AttributeError, OSError, ValueError):
             pass
         # 通知区不可用时只闪烁任务栏，不抢焦点或阻塞任务。
         _ui.FlashWindow(w.HWND(self.window.hwnd), True)
+        return 'fallback'

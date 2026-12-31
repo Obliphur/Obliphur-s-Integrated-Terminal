@@ -14,7 +14,7 @@ from . import rehearsal, office_design, office_outfits
 from . import communications, files_flow
 from .board import require
 from .runtime import Job
-from . import metering, scheduler, idle_context
+from . import metering, scheduler, idle_context, delivery
 
 
 class Hub:
@@ -44,7 +44,10 @@ class Hub:
         # 仅在切换画布时为同一工作流窗口中转一次，不进入视图配置、任务库或模型上下文。
         self.chat_drafts = {}
         self.workflow_open = False
-        self.on_notification = None
+        self.on_notification = self.on_delivery = None
+        self.deliveries = delivery.Deliveries()
+        self.on_pending = None
+        self.pending_routes = []
         self.office_previews = {}
         self.office_drafts = {}
         self.stop = threading.Event()
@@ -169,15 +172,34 @@ class Hub:
             self.idle_until.pop(cid, None)
         self.wake_idle.set()
 
-    def notify_user(self, desk, sender, message, kind='info'):
-        # 不依赖当前画布、页面轮询或历史重放；桌面宿主只负责投递，不参与任务事务。
-        callback = self.on_notification
-        if callback and not self.stop.is_set():
-            try:
-                canvas = self.index.get(desk.canvas_id, '')
-                callback(' · '.join(filter(None, (canvas, sender))), message, kind)
-            except Exception:
-                logging.exception('Orchestra 桌面提醒失败')
+    def _refresh_pending(self):
+        routes = self.deliveries.refresh(self)
+        if routes != self.pending_routes:
+            if self.on_pending:
+                self.on_pending(routes)
+            self.pending_routes = routes
+
+    def notify_user(self, desk, sender, message, kind='info', *, state=None):
+        # 并行分支可能持有任务锁，此处仅登记事件，不反向获取 Hub 锁。
+        desktop = self.on_delivery
+        callback = desktop or self.on_notification
+        if not callback or self.stop.is_set():
+            return
+        cid = desk.canvas_id
+        key = (cid, '', 'inbox', tasks.uid()) if state is None else delivery.identity(cid, state)
+        if not self.deliveries.begin(key):
+            return
+        try:
+            canvas = self.index.get(cid, '')
+            title = ' · '.join(filter(None, (canvas, sender)))
+            if desktop:
+                desktop(title, message, kind, key)
+            else:
+                callback(title, message, kind)
+        except Exception:
+            self.deliveries.mark(key, 'failed')
+            logging.exception('Orchestra 桌面提醒失败')
+        self.wake_idle.set()
 
     def _notify_job(self, job):
         state = job.state
@@ -210,7 +232,7 @@ class Hub:
             text, kind = '收到新回复', 'info'
         else:
             return
-        self.notify_user(job.desk, sender, text, kind)
+        self.notify_user(job.desk, sender, text, kind, state=state)
 
     def _run_job(self, lane, job):
         desk = job.desk
@@ -221,7 +243,7 @@ class Hub:
                 if self.jobs.get(job.id) is job:
                     if job.id in desk.states:
                         self._put_finished_state(desk, job.id, job.state)
-                        if self.on_notification:
+                        if self.on_delivery or self.on_notification:
                             try:
                                 self._notify_job(job)
                             except Exception:
@@ -350,15 +372,21 @@ class Hub:
             return {}
         if op=='respond':
             require(req.get('rev')==t['rev'],'答复版本失效，请刷新')
-            text=req['message'].strip()
-            require(t['status']=='待确认' and 0<len(text)<=24000,'没有待答复问题或答复无效')
+            require(t['status']=='待确认','没有待答复问题')
             t.pop('business_decisions',None)
-            n.pop('last_consult',None)
-            n.pop('reused_consult',None)
-            from .work_progress import remember_decision
-            remember_decision(n, t['question'], text)
-            n['reply']=text
-            n['steps'].append('主管对「'+t['question']+'」的答复：'+text)
+            if n.get('user_form') or 'form_id' in req:
+                from . import forms
+                reply_event = forms.respond(t, board.load(desk.folder), req)
+            else:
+                text=str(req.get('message') or '').strip()
+                require(0<len(text)<=24000,'答复无效')
+                n.pop('last_consult',None)
+                n.pop('reused_consult',None)
+                from .work_progress import remember_decision
+                remember_decision(n, t['question'], text)
+                n['reply']=text
+                n['steps'].append('主管对「'+t['question']+'」的答复：'+text)
+                reply_event = '用户答复：'+text[:120]
         if op=='retry':
             prev_stall = n.get('stall_report')
             n.pop('recent_turns', None)
@@ -491,7 +519,7 @@ class Hub:
             require((not t.get('limit') or t['calls']<t['limit']) and t['seconds']>0,'剩余时长不足')
         tl=None
         if op=='respond':
-            tl=[(n['target'],'main','user_responded','用户答复：'+req['message'].strip()[:120],n['id'])]
+            tl=[(n['target'],'main','user_responded',reply_event,n['id'])]
         elif op=='approve':
             action = '用户批准任务内复用：' if grant.get('task_scope') else '用户批准单次操作：'
             tl=[(n['target'],'main','user_approved',action+grant['title'][:120],n['id'])]
@@ -692,7 +720,36 @@ class Hub:
         self.chat_drafts[address] = data
         return {}
 
+    def _form_open(self, req):
+        """只打开当前待办内登记的目标；不接受客户端传入的网址或路径。"""
+        from . import forms
+        with self.lock:
+            desk = self.desk(req.get('canvas', 'default'))
+            state = self._job_state(desk, req.get('id')) or {}
+            require(state.get('status') == '待确认' and state.get('form') and state.get('rev') == req.get('rev'),
+                    '信息表已更新，请刷新')
+            tree = desk.tasks.load(req['id'])
+            require(tree['rev'] == req['rev'], '信息表已更新，请刷新')
+            form = forms.authorize(tree, board.load(desk.folder), req.get('form_id'))
+            field = next((f for f in form['fields'] if f['id'] == req.get('field')), {})
+            kind = field.get('type')
+            require(kind in ('file', 'directory', 'link', 'login'), '请选择有效的信息项')
+        if kind in ('link', 'login'):
+            import webbrowser
+            url = forms.safe_url(field.get('url'))
+            require(webbrowser.open(url, new=2), '未能打开系统浏览器')
+            return {'value': ''}
+        from win32_dialogs import pick_directory, open_file
+        from pages.webview2_host import call_on_ui, WebHostBase
+        window = getattr(self, 'window', None)
+        require(window, '请在原生窗口中选取，或直接填写路径')
+        pick, title = (open_file, '选择文件') if kind == 'file' else (pick_directory, '选择目录')
+        path = call_on_ui(WebHostBase(window), window, lambda: pick(title=title, parent=window), timeout=300)
+        return {'value': path if isinstance(path, str) else ''}
+
     def request(self, req):
+        if req['op'] == 'form_open':
+            return self._form_open(req)
         if req["op"] == "pick_directory":
             from win32_dialogs import pick_directory
             from pages.webview2_host import call_on_ui, WebHostBase
@@ -1024,6 +1081,12 @@ class Hub:
                     for ident in changed:
                         desk.states.pop(ident,None)
                 return dict(count=len(changed))
+            if op=='notice_seen':
+                state = self._job_state(desk, req['id'])
+                if state and (state.get('rev') == req.get('rev') and
+                        (state.get('approval') or {}).get('id') == req.get('approval')):
+                    self.deliveries.mark(delivery.identity(key, state), 'seen')
+                return {}
             if op=="jobs":
                 rows = [dict(self._job_state(desk, k)) for k in desk.states]
                 if req.get('view')=='summary':
@@ -1035,6 +1098,8 @@ class Hub:
                     graph = board.load(desk.folder)
                     # 未读数复用同一张画布快照；只在前端轮到检查共享配置时比较版本。
                     extra = dict(unread=desk.tasks.unread(graph))
+                    if self.on_pending:
+                        extra['other_pending'] = [route for route in self.pending_routes if route['canvas'] != key]
                     if 'catalog_version' in req:
                         try:
                             extra['catalog_changed'] = catalog.stamp() != req['catalog_version']
@@ -1090,6 +1155,7 @@ class Hub:
             if op=='task_detail':
                 g = board.load(desk.folder)
                 detail = desk.tasks.details(req['id'], graph=g)
+                detail['delivery'] = self.deliveries.for_task(key, req['id'])
                 live = dict(self._job_state(desk, req['id']) or {})
                 state = detail['state']
                 if live and not state['done']:
@@ -1177,7 +1243,16 @@ class Hub:
                 g=board.load(desk.folder)
                 reassign_to=str(req.get('reassign_to','') or '').strip()
                 t,diff_info,tl=org_adjust.rebind(t,g,catalog.stamp(),reassign_to=reassign_to,reason=str(req.get('reason','') or ''))
+                if diff_info['changed'] or reassign_to:
+                    for node in t['nodes']:
+                        if node.pop('user_form', None) and node['state'] == '待确认':
+                            node.pop('pending_wait', None)
+                            node['state'] = '待处理'
+                            node['steps'].append('组织或权限已变化，原信息表失效，请重新判断。')
+                            if node['id'] == t['current']:
+                                t.update(status='已中断', question='', error='信息表已失效，请根据新范围继续。')
                 resume=req.get('resume') is True
+                require(not resume or not tasks.current(t).get('user_form'), '请通过原任务信息表提交答复')
                 if resume:
                     if t['status']=='待确认' and not reassign_to:
                         msg=str(req.get('message','') or '').strip()
@@ -1621,6 +1696,12 @@ class Hub:
 
     def tick(self, background=False):
         with self.lock:
+            if self.on_pending:
+                # 即使全局暂停，仍须在重启后恢复所有画布的待办标记。
+                for cid in list(self.index):
+                    if cid not in self.desks:
+                        self._guard(cid, '恢复待办', self.desk, cid)
+                self._guard('hub', '待办标记', self._refresh_pending)
             if self.main.paused:
                 return
             self._guard('timer', 'reconcile', self._reconcile_timer_dispatches)

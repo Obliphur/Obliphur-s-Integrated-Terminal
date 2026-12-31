@@ -68,8 +68,8 @@ if __name__ == '__main__':
         modules = Path.home() / '.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules'
         if modules.is_dir():
             env['NODE_PATH'] = os.pathsep.join(filter(None, [env.get('NODE_PATH'), str(modules)]))
-        subprocess.run(['node', str(Path(__file__).with_suffix('.js'))],
-                       cwd=ROOT, env=env, timeout=70, check=True)
+        for script in (Path(__file__).with_suffix('.js'), Path(__file__).with_name('_orchestra_form_ui_check.js')):
+            subprocess.run(['node', str(script)], cwd=ROOT, env=env, timeout=70, check=True)
     finally:
         shutil.rmtree(root, ignore_errors=True)
     print('任务界面：入口去重、原任务补充、异常恢复与按需诊断 OK')

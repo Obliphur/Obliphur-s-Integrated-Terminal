@@ -373,12 +373,12 @@ def http_call(addr: str, port: int, method: str, path: str, body=None, timeout: 
 
 # ═══════════════════════ Orchestra (白板 v1) ═══════════════════════
 
-_ORCH_OPS = ("snapshot", "send", "config")
+_ORCH_OPS = ("snapshot", "send", "config", "respond_form")
 ORCH_MAX_BODY = 300_000            # 明文上限 (控制消息, 不含快照画面)
 _ORCH_TIMEOUT = 8.5               # 后台转发限时 (客户端整次 9.5s)
 _orch_lock = threading.Lock()
 _orch_done = {}                   # rid -> (完成时刻, 结果或错误元组): 只缓存短时间, 防重复写
-_orch_write_inflight = set()      # 正在执行的 send/config rid: 同 rid 并发只跑一次
+_orch_write_inflight = set()      # 同一写入 rid 并发只跑一次
 
 
 def _orch_rid(v):
@@ -401,6 +401,10 @@ def _orch_projection(req: dict):
         out["revision"] = req.get("revision")
         out["target"] = req.get("target")
         out["message"] = req.get("message")
+    elif op == "respond_form":
+        # 仅允许有版本、表单 ID 的结构化答复，不暴露通用 respond、审批或操作续办。
+        for key in ("canvas", "id", "rev", "form_id", "values", "declined"):
+            out[key] = req.get(key)
     elif op == "config":
         out["canvas"] = req.get("canvas")
         out["previous"] = req.get("previous")
@@ -477,12 +481,12 @@ def orchestra_dispatch(svc, env: dict):
     req = _orch_projection(req)
     ck = (sender, rid)
     now = time.time()
-    write = op in ("send", "config")
+    write = op != "snapshot"
     with _orch_lock:
         for k, (t0, _v) in list(_orch_done.items()):
             if now - t0 > TS_SKEW:
                 del _orch_done[k]
-        hit = _orch_done.get(ck)
+        hit = _orch_done.get(ck) if write else None
         if hit is not None:
             val = hit[1]
             if isinstance(val, tuple):
@@ -500,8 +504,10 @@ def orchestra_dispatch(svc, env: dict):
                 with _orch_lock:
                     _orch_done[ck] = (time.time(), bad)
             return bad
-        with _orch_lock:
-            _orch_done[ck] = (time.time(), res)
+        # 快照不缓存，避免处理后的表单再次出现或长期保留填报材料。
+        if write:
+            with _orch_lock:
+                _orch_done[ck] = (time.time(), res)
         return 200, seal(key, svc.my_id, {"result": res})
     finally:
         if write:

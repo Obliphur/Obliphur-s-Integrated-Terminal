@@ -49,6 +49,69 @@ class OrchestraClientTest {
         assertThrows(IllegalArgumentException::class.java) { OrchestraConfig(10, 11) }
     }
 
+    private fun withForm(): JSONObject = snapshot().apply {
+        getJSONArray("tasks").getJSONObject(0).put("status", "待确认").put("pending", true).put("rev", 19)
+            .put("form", JSONObject("""{"id":"request-1","title":"配置","fields":[
+                {"id":"mode","type":"select","label":"计划","options":["普通","进阶"],"default":"普通"},
+                {"id":"size","type":"number","label":"数量","min":1,"max":8,"required":true,"when":{"field":"mode","value":"进阶"}},
+                {"id":"days","type":"multi","label":"日期","options":["今天","明天"]},
+                {"id":"save","type":"boolean","label":"保存","required":true,"when":{"field":"days","value":"明天"}},
+                {"id":"site","type":"login","label":"官网","url":"https://example.org/path","required":true,"default":true}
+            ]}"""))
+    }
+
+    @Test fun formProjectionAndGuardedAnswers() {
+        val data = OrchestraProtocol.snapshot(withForm())
+        val task = data.tasks.single()
+        val form = requireNotNull(task.form)
+        assertEquals("example.org", form.fields.last().link?.host)
+        assertNotNull(form.answers(emptyMap()).error) // 登录字段不能由默认值代确认
+        val draft = mapOf("site" to true, "size" to "9", "days" to listOf("明天"), "save" to false, "accept" to true)
+        val payload = OrchestraProtocol.respond(data, task, draft, false)
+        assertEquals("respond_form", payload.getString("op"))
+        assertFalse(payload.has("message"))
+        val values = payload.getJSONObject("values")
+        assertFalse(values.has("accept"))
+        assertFalse(values.has("size"))
+        assertFalse(values.getBoolean("save"))
+        assertEquals("普通", values.getString("mode"))
+        assertNotNull(form.answers(draft + ("mode" to "进阶")).error)
+        val active = form.answers(draft + mapOf("mode" to "进阶", "size" to "7"))
+        assertNull(active.error)
+        assertEquals(7, active.values.getInt("size"))
+        assertEquals(0, OrchestraProtocol.respond(data, task, draft, true).getJSONObject("values").length())
+        assertThrows(IllegalArgumentException::class.java) { OrchestraProtocol.respond(data, task.copy(rev = 18), draft, false) }
+        val approval = withForm().apply { getJSONArray("tasks").getJSONObject(0).put("status", "等待授权") }
+        assertNull(OrchestraProtocol.snapshot(approval).tasks.single().form)
+        for (url in listOf("file:///not-a-site", "http://example.org", "https://name@example.org",
+                           "https://example.org/?query=1", "https://example.org/#fragment", "https://127.0.0.1/",
+                           "https://server.local", "https://example.org/reset/code", "https://example.org/../path",
+                           "https://example.org:8443/", "https://example.org/%2f")) {
+            val bad = withForm()
+            bad.getJSONArray("tasks").getJSONObject(0).getJSONObject("form").getJSONArray("fields").getJSONObject(4).put("url", url)
+            assertNull(OrchestraProtocol.snapshot(bad).tasks.single().form)
+        }
+    }
+
+    @Test fun onlyTransmitPathsAndValidLocalDates() {
+        val form = OrchestraForm.parse(JSONObject("""{"id":"request","title":"设置","fields":[
+            {"id":"day","type":"date","label":"日期"}, {"id":"hour","type":"time","label":"时间"},
+            {"id":"folder","type":"directory","label":"电脑目录"}, {"id":"file","type":"file","label":"电脑文件"},
+            {"id":"notes","type":"textarea","label":"备注","required":false}
+        ]}"""))
+        val draft = mapOf("day" to "2028-02-29", "hour" to "00:15", "folder" to "D:/demo", "file" to "D:/demo/file")
+        val answers = form.answers(draft)
+        assertNull(answers.error)
+        assertEquals("D:/demo/file", answers.values.getString("file"))
+        assertFalse(answers.values.has("notes"))
+        assertNotNull(form.answers(draft + ("day" to "2027-02-29")).error)
+        assertNotNull(form.answers(draft + ("hour" to "24:00")).error)
+        assertNotNull(form.answers(draft + ("notes" to "a".repeat(4001))).error)
+        val invalid = form.answers(draft + ("notes" to "password=invalid"))
+        assertNotNull(invalid.error)
+        assertFalse(invalid.values.has("notes"))
+    }
+
     @Test fun rejectAmbiguousRoomsOrWrongSnapshotTypes() {
         val duplicate = snapshot()
         duplicate.getJSONArray("rooms").getJSONObject(1).put("id", "main")
@@ -160,6 +223,18 @@ class OrchestraClientTest {
                 }
                 client.configure(data, OrchestraConfig(10, 10))
                 save.await()
+                val pending = OrchestraProtocol.snapshot(withForm())
+                val respond = desktop("respond_form") {
+                    assertEquals("score", it.getString("canvas"))
+                    assertEquals("job", it.getString("id"))
+                    assertEquals(19, it.getInt("rev"))
+                    assertEquals("request-1", it.getString("form_id"))
+                    assertTrue(it.getJSONObject("values").getBoolean("site"))
+                    assertFalse(it.getBoolean("declined"))
+                    assertFalse(it.has("accept"))
+                }
+                client.respond(pending, pending.tasks.single(), mapOf("site" to true, "days" to listOf("今天")), false)
+                respond.await()
                 val offline = desktop("offline")
                 val failure = runCatching { client.snapshot() }.exceptionOrNull()
                 offline.await()

@@ -10,6 +10,7 @@ let callId=0,viewTimeout;
 const calls=new Map();
 if(desktop)window.chrome.webview.addEventListener('message',e=>{
  const data=e.data;if(data.readerFallback){openReader(data.readerFallback.title,data.readerFallback.text,true);return}
+ if(data.openNotice&&typeof openNotice==='function'){openNotice(data.openNotice);return}
  if(data.selectCanvas&&typeof switchTo==='function'&&data.selectCanvas!==canvasId){switchTo(data.selectCanvas);return}
  const c=calls.get(data.id);if(!c)return;
  calls.delete(data.id);clearTimeout(c.timer);

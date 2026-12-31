@@ -76,7 +76,8 @@ function canvasResources(){
   const max=concurrency.validity.valid?concurrency.valueAsNumber:board.max_concurrency??2;
   const values={max_concurrency:max,context_window_tokens:row?.context_window_tokens??row?.detected_context_window??1000000,...original};
   editor=resourceFields(values,'profile');
-  rates.append(el('h4','配置限额与单价（美元 / 百万 Token）'),editor.panel,button('跟随默认',()=>{
+  const prices=['input_price','output_price','cached_price'].filter(k=>Object.hasOwn(original||{},k)).length;
+  rates.append(el('h4',`配置限额与${prices===3?'配置单价':prices?'混合单价':'默认单价'}（美元 / 百万 Token）`),editor.panel,button('跟随默认',()=>{
    delete limits[selected];selected=choice.value='';editor=null;rates.replaceChildren();refreshChoices()
   }))
  };
@@ -94,7 +95,7 @@ function usdCost(n){return '$'+Number(n||0).toFixed(6)}
 function taskUsage(body,state){
  if(state.total_tokens||state.budget_cost||state.budget_tokens){
   body.append(el('div',[(state.estimated?'估算 ':'')+(state.total_tokens||0)+(state.budget_tokens?' / '+state.budget_tokens:'')+' Token',
-   '输入内缓存 '+(state.cached_tokens||0),'预估 '+usdCost(state.cost_est)+(state.budget_cost?' / $'+state.budget_cost:'')].join(' · '),'planMeta'))
+   '输入内缓存 '+(state.cached_tokens||0),(state.price_source||'本地')+'估算 '+usdCost(state.cost_est)+(state.budget_cost?' / $'+state.budget_cost:'')].join(' · '),'planMeta'))
  }
  if(state.budget_warning)body.append(el('div',state.budget_warning,'planWarn'));
  if(state.status==='预算挂起'){
@@ -106,14 +107,14 @@ function taskUsage(body,state){
 function usageLedger(data){
  const box=el('details','','resourceBox'),view=el('div','','usageScroll'),tabs=el('div','','tabBar');
  const ov=data.overview,cache=ov.cache_read_tokens>0?` · 任务独立缓存读取 ${ov.cache_read_tokens} Token`:'';
- box.append(el('summary',`用量与费用 · ${ov.total_tokens||0} Token · 预估 ${usdCost(ov.cost_est)}${cache}`),tabs,view);
+ box.append(el('summary',`用量与费用 · ${ov.total_tokens||0} Token · 本地估算 ${usdCost(ov.cost_est)}${cache}`),tabs,view);
  function draw(key){
   const table=el('table','','metricTable'),head=table.insertRow();
   const separate=key==='tasks'&&ov.cache_read_tokens>0;
-  for(const label of ['名称','输入','输出','输入内缓存','合计','预估费用',...(separate?['独立缓存读取']:[]),'计量'])head.append(el('th',label));
+  for(const label of ['名称','输入','输出','输入内缓存','合计','本地估算（美元）',...(separate?['独立缓存读取']:[]),'Token 计量'])head.append(el('th',label));
   for(const x of data[key]||[]){
    const row=table.insertRow();row.append(el('td',x.name||x.id));
-   for(const v of [x.in_tokens,x.out_tokens,x.cached_tokens,x.total_tokens,usdCost(x.cost_est),...(separate?[x.cache_read_tokens]:[]),x.estimated?'含估算':x.total_tokens?'已上报':'—'])row.append(el('td',String(v??0)))
+   for(const v of [x.in_tokens,x.out_tokens,x.cached_tokens,x.total_tokens,(x.price_source?x.price_source+' ':'')+usdCost(x.cost_est),...(separate?[x.cache_read_tokens]:[]),x.estimated?'含估算':x.total_tokens?'已上报':'—'])row.append(el('td',String(v??0)))
   }
   for(const b of tabs.children)b.classList.toggle('chosen',b.dataset.key===key);
   view.replaceChildren(table)
