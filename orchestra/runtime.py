@@ -1612,6 +1612,9 @@ class Job:
                     with self.tree_lock:
                         n['compacted_retry'] = True
                         n['context_retry_count'] = retry_cnt + 1
+                        new_cstate, _ = idle_context.update_compact_state(n.get('compact_state'), room, overflow=True)
+                        n['compact_state'] = new_cstate
+                        chat['compact_state'] = dict(new_cstate)
                         n['steps'], _ = _compact_steps(n['steps'], threshold=0, keep=keep_n)
                     idle_context.compress(chat, room, self.graph, force=True, catalog=self.desk.catalog)
                     chat.pop('sid', None)
@@ -2443,10 +2446,13 @@ class Job:
                         with self.tree_lock:
                             self.state['preview'] = preview(''.join(chunks))
                 ctx['delta'] = delta
+                compacted_fold = False
                 if room.get('auto_compact', True):
                     with self.tree_lock:
-                        n['steps'], compacted = work_state.fold(n,ctx['context_window_tokens'],_compact_steps,room=room)
-                    if compacted:
+                        if chat is not None and not n.get('compact_state') and chat.get('compact_state'):
+                            n['compact_state'] = dict(chat['compact_state'])
+                        n['steps'], compacted_fold = work_state.fold(n,ctx['context_window_tokens'],_compact_steps,room=room)
+                    if compacted_fold:
                         self.save(timeline=[self.event(target, 'auto_compacted', '已按规则自动折叠早期步骤', n['id'])])
                 guide = n.pop('loop_hint', None) if not replay else None
                 if guide and guide['action']=='stop':
@@ -2509,6 +2515,15 @@ class Job:
                         n, local, message, ctx, retries, chat=chat,
                         rebuild=lambda prev_len, ratio=0.6: _assemble_message(compact_max_chars=max(1200, int(prev_len * ratio)), compact_ratio=ratio),
                     )
+                    if room.get('auto_compact', True):
+                        compacted_turn = bool(compacted_fold or (ctx.get('_context_report') or {}).get('threshold_triggered'))
+                        with self.tree_lock:
+                            new_cstate, cinfo = idle_context.update_compact_state(n.get('compact_state'), room, compacted=compacted_turn)
+                            n['compact_state'] = new_cstate
+                            if chat is not None:
+                                chat['compact_state'] = dict(new_cstate)
+                        if cinfo['changed'] in ('raised', 'lowered'):
+                            self.save(timeline=[self.event(target, 'auto_compacted', f"动态压缩阈值调整为 {cinfo['after_percent']}%（基线 {cinfo['base_percent']}%）", n['id'])])
                     if chat['provider']=='api':
                         n['transport']='原生函数调用' if ctx['tools'] and not ctx.get('json_fallback') and ctx['tool_protocol']!='json' else 'JSON 文本'
                     else:

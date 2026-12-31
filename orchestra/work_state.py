@@ -691,7 +691,9 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
         sub_score = 0 if tier == 2 else (important + rel)
         unique_items.append((idx_rev, tier, sub_score, raw, counts.get(k, 1), parts, meta))
     # 先扣除重复与已完结资料，再从低相关、较早的读搜回执开始节选。
-    threshold = idle_context.compact_threshold(window, room)
+    cstate = node.get('compact_state')
+    threshold = idle_context.compact_threshold(window, room, state=cstate)
+    eff_percent = idle_context.effective_compact_percent(room, cstate)
     index_cost = metering.calibrated_estimate(index, scale)
     tokens -= index_cost
     used = sum(metering.calibrated_estimate(row[3] + '\n', scale) for row in unique_items)
@@ -758,7 +760,9 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
             chars += len(raw) + 1
     if active:
         unique_items.sort(key=lambda x: 0 if x[0] < batch else 1 if x[0] in active else 2)
-    target = threshold * 7 // 10 - fixed if used + fixed >= threshold else tokens
+    hit_threshold = bool(used + fixed >= threshold)
+    condensed_in_loop = 0
+    target = threshold * 7 // 10 - fixed if hit_threshold else tokens
     target = min(tokens, max(0, target))
     for i in reversed(range(len(unique_items))):
         if used <= target and chars <= left:
@@ -778,6 +782,7 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
         chars -= len(prior) - len(brief)
         trimmed_chars += len(raw) - len(brief)
         condensed_reads += 1
+        condensed_in_loop += 1
         unique_items[i] = (idx_rev, tier, score, brief, cnt, parts, None)
     chosen=[]
     tier2_total = sum(1 for item in unique_items if item[1] == 2)
@@ -839,7 +844,9 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
     text=index+'\n'+'\n'.join(kept)
     stats=dict(dedup_chars=dedup_chars,trimmed_chars=trimmed_chars,repeated_ops=repeated_ops,condensed_reads=condensed_reads,
                folded_steps=folded_steps,kept_steps=len(kept)-restored_count,total_steps=len(steps),
-               restored_reads=restored_count, index_chars=len(index),chars=len(text))
+               restored_reads=restored_count, index_chars=len(index),chars=len(text),
+               threshold_triggered=bool(hit_threshold and (condensed_in_loop > 0 or trimmed_chars > 0)),
+               compact_percent=eff_percent)
     return text, stats
 
 
@@ -961,7 +968,7 @@ def fold(node,window,compact,*,room=None):
     from . import idle_context, metering
     steps=node['steps']
     # 快照折叠是存储兜底，不应比工作资料阈值更早永久丢掉原文。
-    hot_tokens=max(4000, int(window)*3//4, idle_context.compact_threshold(window, room or {}))
+    hot_tokens=max(4000, int(window)*3//4, idle_context.compact_threshold(window, room or {}, state=node.get('compact_state')))
     raw_tokens=sum(metering.estimate(s) for s in steps
                    if not s.startswith('（已按规则自动折叠 ') and not s.startswith('[已折叠] '))
     if raw_tokens<=hot_tokens:

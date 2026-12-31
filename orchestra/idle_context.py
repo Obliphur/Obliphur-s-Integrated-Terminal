@@ -1,6 +1,7 @@
 """只收缩下次模型输入，不删聊天原文、任务步骤或长期记忆。"""
 import json
 import re
+import time
 from . import metering
 
 
@@ -142,8 +143,98 @@ def context_window(graph, ref, catalog=None):
     return DEFAULT_CONTEXT_WINDOW
 
 
-def compact_threshold(window, room):
-    return max(1, int(window) * room.get('compact_percent', 20) // 100)
+DEFAULT_COMPACT_PERCENT = 15
+COMPACT_STEP_PERCENT = 5
+COMPACT_MAX_PERCENT = 80
+COMPACT_FREQ_WINDOW = 4
+COMPACT_FREQ_COUNT = 3
+COMPACT_DECAY_CALM_TURNS = 6
+COMPACT_DECAY_SECONDS = 600.0
+
+
+def effective_compact_percent(room, state=None, *, now=None):
+    """计算当前生效的压缩百分比阈值（基线 + 动态抬升，带只读时间回落预览）。"""
+    base = max(1, min(100, int((room or {}).get('compact_percent', DEFAULT_COMPACT_PERCENT))))
+    cap = min(100, max(base, COMPACT_MAX_PERCENT))
+    if isinstance(state, dict) and int(state.get('base') or 0) == base:
+        offset = max(0, int(state.get('offset') or 0))
+        if offset > 0:
+            ts = time.time() if now is None else float(now)
+            anchor = float(state.get('last_decay_at') or state.get('last_compact_at') or state.get('last_bump_at') or 0.0)
+            if anchor > 0 and ts - anchor >= COMPACT_DECAY_SECONDS:
+                steps = int((ts - anchor) // COMPACT_DECAY_SECONDS)
+                offset = max(0, offset - steps * COMPACT_STEP_PERCENT)
+        return min(cap, base + offset)
+    return base
+
+
+def compact_threshold(window, room, *, state=None, now=None):
+    pct = effective_compact_percent(room, state, now=now)
+    return max(1, int(window) * pct // 100)
+
+
+def update_compact_state(state, room, *, compacted=False, overflow=False, now=None):
+    """按近期压缩频率动态抬升阈值，并在平稳轮次或间隔时间后逐步回落到基线。"""
+    ts = time.time() if now is None else float(now)
+    base = max(1, min(100, int((room or {}).get('compact_percent', DEFAULT_COMPACT_PERCENT))))
+    cap = min(100, max(base, COMPACT_MAX_PERCENT))
+    if isinstance(state, dict) and int(state.get('base') or 0) == base:
+        cur = dict(state)
+        cur['offset'] = max(0, int(cur.get('offset') or 0))
+        cur['recent'] = list(cur.get('recent') or [])
+        cur['calm_turns'] = int(cur.get('calm_turns') or 0)
+        cur['last_compact_at'] = float(cur.get('last_compact_at') or 0.0)
+        cur['last_bump_at'] = float(cur.get('last_bump_at') or 0.0)
+        cur['last_decay_at'] = float(cur.get('last_decay_at') or 0.0)
+    else:
+        cur = dict(base=base, offset=0, recent=[], calm_turns=0,
+                   last_compact_at=0.0, last_bump_at=0.0, last_decay_at=0.0)
+    before = min(cap, base + cur['offset'])
+    changed = ''
+    if overflow:
+        if cur['offset'] > 0:
+            cur['offset'] = max(0, cur['offset'] - COMPACT_STEP_PERCENT)
+            changed = 'reset_overflow'
+        cur['recent'] = []
+        cur['calm_turns'] = 0
+        cur['last_decay_at'] = ts
+    else:
+        if cur['offset'] > 0 and not compacted:
+            anchor = float(cur.get('last_decay_at') or cur.get('last_compact_at') or cur.get('last_bump_at') or 0.0)
+            if anchor > 0 and ts - anchor >= COMPACT_DECAY_SECONDS:
+                steps = int((ts - anchor) // COMPACT_DECAY_SECONDS)
+                new_offset = max(0, cur['offset'] - steps * COMPACT_STEP_PERCENT)
+                if new_offset < cur['offset']:
+                    cur['offset'] = new_offset
+                    cur['last_decay_at'] = ts
+                    cur['calm_turns'] = 0
+                    changed = 'lowered'
+        if compacted:
+            recent = list(cur.get('recent') or [])
+            recent.append(1)
+            recent = recent[-COMPACT_FREQ_WINDOW:]
+            cur['recent'] = recent
+            cur['calm_turns'] = 0
+            cur['last_compact_at'] = ts
+            if sum(recent) >= COMPACT_FREQ_COUNT and base + cur['offset'] < cap:
+                cur['offset'] = min(cap - base, cur['offset'] + COMPACT_STEP_PERCENT)
+                cur['recent'] = []
+                cur['last_bump_at'] = ts
+                cur['last_decay_at'] = ts
+                changed = 'raised'
+        else:
+            recent = list(cur.get('recent') or [])
+            recent.append(0)
+            recent = recent[-COMPACT_FREQ_WINDOW:]
+            cur['recent'] = recent
+            cur['calm_turns'] = int(cur.get('calm_turns') or 0) + 1
+            if cur['offset'] > 0 and cur['calm_turns'] >= COMPACT_DECAY_CALM_TURNS:
+                cur['offset'] = max(0, cur['offset'] - COMPACT_STEP_PERCENT)
+                cur['calm_turns'] = 0
+                cur['last_decay_at'] = ts
+                changed = 'lowered'
+    after = min(cap, base + cur['offset'])
+    return cur, dict(changed=changed, before_percent=before, after_percent=after, base_percent=base)
 
 
 def renew_session(chat, room, window, *, rebuild_tokens=0):
@@ -154,17 +245,19 @@ def renew_session(chat, room, window, *, rebuild_tokens=0):
     session = store.get('room') or {}
     resumes = session.get('resumes', 0)
     used = chat.get('last_context_tokens', 0)
-    if not resumes or used < compact_threshold(window, room):
+    threshold = compact_threshold(window, room, state=chat.get('compact_state'))
+    if not resumes or used < threshold:
         return False
     # 软门槛只针对可释放的历史，扣除冷启动固定开销及重建时仍要发送的资料。
     # 至少回收八分之一窗口或用户设置的阈值；临近硬上限时仍及时重建。
     if used < window - min(16384, window // 4):
         reclaim = used - session.get('cold_tokens', 0) - rebuild_tokens
-        if resumes < 4 or reclaim < max(window // 8, compact_threshold(window, room)):
+        if resumes < 4 or reclaim < max(window // 8, threshold):
             return False
     store.pop('room')
     chat.pop('sid', None)
     chat.pop('last_context_tokens', None)
+    chat['compact_state'], _ = update_compact_state(chat.get('compact_state'), room, compacted=True)
     return True
 
 
@@ -179,7 +272,7 @@ def compress(chat, room, graph, *, force=False, catalog=None):
         return False
     ref = chat.get('context_profile') or room.get('profile')
     window = context_window(graph, ref, catalog)
-    threshold = compact_threshold(window, room)
+    threshold = compact_threshold(window, room, state=chat.get('compact_state'))
     fixed = metering.estimate(chat.get('memory', ''))
     prev = chat.get('summary', '')
     # 未接收通知始终由 visible_history 从切分点两侧原样提取。只计一次固定开销，
@@ -220,6 +313,8 @@ def compress(chat, room, graph, *, force=False, catalog=None):
     chat.update(summary=summary, cut=cut + fold)
     for key in ('sid', 'store', 'last_context_tokens'):
         chat.pop(key, None)
+    if not force:
+        chat['compact_state'], _ = update_compact_state(chat.get('compact_state'), room, compacted=True)
     return True
 
 

@@ -75,8 +75,54 @@ def resume(folder):
 def idle(folder):
     desk, graph = setup(folder)
     rooms = board.effective_rooms(graph)
-    assert rooms['one']['compact_percent'] == 20 and not rooms['two']['auto_compact']
+    assert rooms['one']['compact_percent'] == 15 and not rooms['two']['auto_compact']
     assert 'compact_percent' not in graph['rooms'][1]
+    assert idle_context.compact_threshold(1000000, {}) == 150000
+    # 动态阈值：频繁压缩按 +5% 抬升至稳定（上限 80%），平稳轮次或时间流逝后回落至基线。
+    st, now = None, 1000.0
+    for _ in range(3):
+        st, info = idle_context.update_compact_state(st, {}, compacted=True, now=now)
+        now += 1.0
+    assert info['changed'] == 'raised' and info['after_percent'] == 20
+    assert idle_context.effective_compact_percent({}, st, now=now) == 20
+    assert idle_context.compact_threshold(1000000, {}, state=st, now=now) == 200000
+    for _ in range(3):
+        st, info = idle_context.update_compact_state(st, {}, compacted=True, now=now)
+        now += 1.0
+    assert info['changed'] == 'raised' and info['after_percent'] == 25
+    # 连续 6 个平稳轮次逐步回落 5%，且不低于基线
+    for _ in range(6):
+        st, info = idle_context.update_compact_state(st, {}, compacted=False, now=now)
+        now += 1.0
+    assert info['changed'] == 'lowered' and info['after_percent'] == 20
+    for _ in range(6):
+        st, info = idle_context.update_compact_state(st, {}, compacted=False, now=now)
+        now += 1.0
+    assert info['changed'] == 'lowered' and info['after_percent'] == 15
+    for _ in range(6):
+        st, info = idle_context.update_compact_state(st, {}, compacted=False, now=now)
+        now += 1.0
+    assert info['after_percent'] == 15
+    # 时间流逝回落：600s 降 5%，1200s 降 10%
+    st, _ = idle_context.update_compact_state(None, {}, compacted=True, now=1000.0)
+    st, _ = idle_context.update_compact_state(st, {}, compacted=True, now=1001.0)
+    st, _ = idle_context.update_compact_state(st, {}, compacted=True, now=1002.0)
+    assert idle_context.effective_compact_percent({}, st, now=1002.0) == 20
+    assert idle_context.effective_compact_percent({}, st, now=1603.0) == 15
+    st, _ = idle_context.update_compact_state(st, {}, compacted=True, now=1003.0)
+    st, _ = idle_context.update_compact_state(st, {}, compacted=True, now=1004.0)
+    st, _ = idle_context.update_compact_state(st, {}, compacted=True, now=1005.0)
+    assert idle_context.effective_compact_percent({}, st, now=1005.0) == 25
+    assert idle_context.effective_compact_percent({}, st, now=1606.0) == 20
+    assert idle_context.effective_compact_percent({}, st, now=2206.0) == 15
+    # 上限 80% 保护与超限回退
+    capped = dict(base=15, offset=65, recent=[1, 1], calm_turns=0, last_compact_at=1000.0, last_bump_at=1000.0, last_decay_at=1000.0)
+    capped, info = idle_context.update_compact_state(capped, {}, compacted=True, now=1001.0)
+    assert info['after_percent'] == 80
+    capped, info = idle_context.update_compact_state(capped, {}, overflow=True, now=1002.0)
+    assert info['changed'] == 'reset_overflow' and info['after_percent'] == 75
+    # 修改基线时重置抬升偏移
+    assert idle_context.effective_compact_percent(dict(compact_percent=30), st, now=1005.0) == 30
     for bad in (dict(compact_percent=True), dict(compact_percent=0), dict(compact_percent=101), dict(level=5)):
         try:
             board.validate(dict(graph, auto_defaults=bad))
@@ -88,7 +134,7 @@ def idle(folder):
         return dict(board.route(graph, route), history=[dict(user='甲'*1100, answer='答', **fields)],
                     store={'room': {'id':'old'}}, sid='old')
     small = chat()
-    small['history'][0]['user'] = '甲'*750
+    small['history'][0]['user'] = '甲'*550
     assert not idle_context.compress(small, rooms['one'], graph)
     assert not idle_context.compress(chat(pending=True), rooms['one'], graph)
     assert not idle_context.compress(chat(), dict(rooms['one'], compact_percent=50), graph)
@@ -266,7 +312,7 @@ def safety(folder):
                 hub.tick(background=True)
             assert reads.call_count == 0
             chat = dict(board.route(graph, dict(source='main', target='one', revision=graph['revision'])),
-                        history=[dict(user='甲'*700, answer='已完成')])
+                        history=[dict(user='甲'*500, answer='已完成')])
             desk.save(chat)
             hub.tick(background=True)
             assert reads.call_count == 1 and reads.call_args.args[0] == desk.folder

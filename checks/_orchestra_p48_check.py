@@ -105,12 +105,17 @@ def check_large_read_context():
     protected.append('第 1 项 read_file 失败：请核对模块路径')
     steps[92:92] = protected
     node.update(steps=list(steps), tool_receipts=[dict(turn=40)] * 8)
-    # 同样的工作资料，百万窗口默认达到 20 万才节选；较高阈值不应提前裁剪。
-    assert idle_context.compact_threshold(1000000, room) == 200000
+    # 同样的工作资料，百万窗口默认达到 15 万才节选；较高阈值不应提前裁剪。
+    assert idle_context.compact_threshold(1000000, room) == 150000
     normal = context_assembler.assemble(tree, node, room, window=1000000, scale=1.05)
-    assert 130000 < normal['report']['layers_tokens']['L3'] <= 140000
+    assert 95000 < normal['report']['layers_tokens']['L3'] <= 105000
+    assert normal['report']['compact_percent'] == 15 and normal['report']['threshold_triggered'] is True
     assert 'MIDDLE_1!' not in normal['step_text'] and 'MIDDLE_80!' in normal['step_text']
     assert all(s in normal['step_text'] for s in protected + steps[-8:])
+    raised_node = dict(node, compact_state=dict(base=15, offset=10, recent=[], calm_turns=0, last_compact_at=0.0, last_bump_at=0.0, last_decay_at=0.0))
+    raised = context_assembler.assemble(tree, raised_node, room, window=1000000, scale=1.05)
+    assert raised['report']['compact_percent'] == 25
+    assert raised['report']['layers_tokens']['L3'] > normal['report']['layers_tokens']['L3']
     high = context_assembler.assemble(tree, node, dict(room, compact_percent=80), window=1000000, scale=1.05)
     assert high['report']['step_trimmed_chars'] == 0 and '\n'.join(steps) in high['step_text']
     assert high['report']['layers_tokens']['L3'] > 200000
@@ -127,7 +132,7 @@ def check_large_read_context():
 
     # 60 万字符并不等价于 20 万 Token。重复执行也不能虚增压力。
     node['steps'] = steps[:85] * 2
-    below = context_assembler.assemble(tree, node, room, window=1000000, scale=1.05)
+    below = context_assembler.assemble(tree, node, dict(room, compact_percent=20), window=1000000, scale=1.05)
     assert 600000 < len(below['step_text']) < 800000
     assert below['report']['step_trimmed_chars'] == 0 and below['report']['step_dedup_chars'] > 600000
     assert all(s in below['step_text'] for s in steps[:85])
@@ -162,7 +167,7 @@ def check_versioned_ranges():
     assert '第 13-20 行' in text and '第 91-100 行' in text
     assert ctx['report']['step_dedup_chars'] > 6000 and ctx['report']['condensed_reads'] == 1
     # 原始 142 行约 5.8K，去重后 100 行约 4.2K，5K 门槛不应丢掉未覆盖行。
-    edge = context_assembler.assemble(tree, node, room, window=25000)
+    edge = context_assembler.assemble(tree, node, dict(room, compact_percent=20), window=25000)
     assert edge['report']['step_trimmed_chars'] == 0 and all(line in edge['step_text'] for line in lines)
     assert json.dumps(node, ensure_ascii=False) == saved
     full = context_assembler.assemble(tree, node, room, window=272000, auto_compact=False)

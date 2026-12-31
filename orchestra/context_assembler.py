@@ -166,6 +166,8 @@ def assemble(tree, node, room, *, window, docs='', shared_paths=(), shared_artif
         window=budgets['window'],
         token_scale=round(scale, 3),
         compact_ratio=round(compact_ratio, 2),
+        compact_percent=int(step_stats.get('compact_percent') or idle_context.effective_compact_percent(room, node.get('compact_state'))),
+        threshold_triggered=bool(step_stats.get('threshold_triggered')),
         layers_tokens=dict(
             L0_L1=l0_l1_tokens,
             L2=l2_tokens,

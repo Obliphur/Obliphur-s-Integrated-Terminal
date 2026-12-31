@@ -54,6 +54,7 @@ def finish(tree, ctx, started, message, raw, failed=False):
         turns.append(dict(
             turn=row['calls'],
             window=int(crep.get('window') or 0),
+            compact_percent=int(crep.get('compact_percent') or 0),
             token_scale=float(crep.get('token_scale') or 1.0),
             layers_tokens={k: int(v or 0) for k, v in layers.items()},
             step_dedup_chars=step_dedup,
