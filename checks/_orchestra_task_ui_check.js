@@ -48,6 +48,17 @@ async function check(page){
  });
  await page.goto('http://localhost/workflow#isolated');
  await page.waitForFunction(()=>polledOnce&&!polling);
+ assert.deepEqual(await page.evaluate(()=>{
+  const old=jobs;
+  try{
+   const failed={id:'prior',done:true,status:'失败',active:'one',target:'one',room_states:{one:{kind:'error'}}};
+   jobs=[failed];
+   const idle=getRoomLiveState('one').kind;
+   jobs.push({id:'new',status:'执行中',active:'one',room_states:{one:{kind:'tool'}}});
+   return [idle,getRoomLiveState('one').kind,!!intervention(failed),!!intervention({...failed,active:'indirect'}),
+           !!intervention({...failed,active:'indirect',uncertain:true})];
+  }finally{jobs=old}
+ }),['idle','tool',true,false,true]);
  const feed=page.locator('.feed'),tools=page.locator('#tools'),prompt=page.locator('.modalPrompt');
  const btn=(root,name)=>root.getByRole('button',{name,exact:true});
  const press=(root,name)=>btn(root,name).click();

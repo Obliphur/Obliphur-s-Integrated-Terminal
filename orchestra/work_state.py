@@ -664,7 +664,7 @@ def _active_sources(tree, node, room, stage, finished):
 
 
 def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budget=None,scale=1.0,
-                       token_budget=None, fixed_tokens=0, store=None):
+                       token_budget=None, fixed_tokens=0, store=None, remember_excerpts=False):
     """按窗口预算组装工具步骤，保留重复执行次数并返回去重/裁剪统计。"""
     steps=node.get('steps',())
     from . import idle_context, metering, source_tools
@@ -840,6 +840,28 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
             chars += len(raw) + 1
     if active:
         unique_items.sort(key=lambda x: 0 if x[0] < batch else 1 if x[0] in active else 2)
+    # 同一批旧资料只触发一次压缩。用回执摘要记住节选范围，不保存第二份正文；
+    # 新近重读、活跃资料、窗口或用户基线变化均可恢复原文。
+    scope = [window, room.get('compact_percent', idle_context.DEFAULT_COMPACT_PERCENT)]
+    previous_excerpts = node.get('read_excerpts') or {}
+    kept_keys = set(previous_excerpts.get('keys', ())) if previous_excerpts.get('scope') == scope else set()
+    excerpt_keys = []
+    if kept_keys:
+        for i, (idx, tier, score, raw, cnt, parts, meta) in enumerate(unique_items):
+            if idx < batch or idx in active or tier == 0 or len(raw) < 480:
+                continue
+            key = _digest(raw)[:32]
+            if key not in kept_keys:
+                continue
+            brief = _condense_read(raw, parts, origins, terms)
+            if len(brief) >= len(raw):
+                continue
+            excerpt_keys.append(key)
+            used -= metering.calibrated_estimate(raw, scale) - metering.calibrated_estimate(brief, scale)
+            chars -= len(raw) - len(brief)
+            trimmed_chars += len(raw) - len(brief)
+            condensed_reads += 1
+            unique_items[i] = (idx, tier, score, brief, cnt, parts, None)
     projected = {}
     if used + fixed >= threshold or used > tokens or chars > left:
         # 预估同版行去重的收益；正式输出时只信任最终保留下来的完整回执。
@@ -880,7 +902,13 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
         trimmed_chars += len(raw) - len(brief)
         condensed_reads += 1
         condensed_in_loop += 1
+        excerpt_keys.append(_digest(raw)[:32])
         unique_items[i] = (idx_rev, tier, score, brief, cnt, parts, None)
+    if remember_excerpts:
+        if excerpt_keys:
+            node['read_excerpts'] = dict(scope=scope, keys=excerpt_keys[:512])
+        else:
+            node.pop('read_excerpts', None)
     chosen=[]
     tier2_total = sum(1 for item in unique_items if item[1] == 2)
     tier2_done = 0
@@ -942,7 +970,7 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
     stats=dict(dedup_chars=dedup_chars,trimmed_chars=trimmed_chars,repeated_ops=repeated_ops,condensed_reads=condensed_reads,
                folded_steps=folded_steps,kept_steps=len(kept)-restored_count,total_steps=len(steps),
                restored_reads=restored_count, index_chars=len(index),chars=len(text),
-               threshold_triggered=bool(hit_threshold and (condensed_in_loop > 0 or trimmed_chars > 0)),
+               threshold_triggered=bool(hit_threshold and condensed_in_loop > 0),
                compact_percent=eff_percent)
     return text, stats
 

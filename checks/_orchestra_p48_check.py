@@ -124,6 +124,20 @@ def check_large_read_context():
     assert 95000 < normal['report']['layers_tokens']['L3'] <= 105000
     assert normal['report']['compact_percent'] == 15 and normal['report']['threshold_triggered'] is True
     assert 'MIDDLE_1!' not in normal['step_text'] and 'MIDDLE_80!' in normal['step_text']
+    # 连续多轮组装同一批回执，不得把旧节选计为新压缩，也不能因动态阈值抬升而回填。
+    ongoing = dict(node)
+    def assemble_turn(**kw):
+        return context_assembler.assemble(tree, ongoing, room, window=1000000, scale=1.05, remember_excerpts=True, **kw)
+    first = assemble_turn()
+    assert first['report']['threshold_triggered'] and ongoing['read_excerpts']['keys']
+    for _ in range(8):
+        current = assemble_turn()
+        assert not current['report']['threshold_triggered'] and current['step_text']==first['step_text']
+    ongoing['compact_state'] = dict(base=15,offset=10)
+    assert assemble_turn()['step_text']==first['step_text']
+    assert 'MIDDLE_1!' in assemble_turn(auto_compact=False)['step_text']
+    ongoing['steps'] = steps + [steps[2]]
+    assert 'MIDDLE_1!' in assemble_turn()['step_text'] and node['steps']==steps
     assert all(s in normal['step_text'] for s in protected + steps[-8:])
     raised_node = dict(node, compact_state=dict(base=15, offset=10, recent=[], calm_turns=0, last_compact_at=0.0, last_bump_at=0.0, last_decay_at=0.0))
     raised = context_assembler.assemble(tree, raised_node, room, window=1000000, scale=1.05)

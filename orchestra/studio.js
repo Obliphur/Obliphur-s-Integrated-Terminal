@@ -1291,7 +1291,8 @@ function getRoomLiveState(id){
   if(rank>priority){priority=rank;best={task_id:j.id,task_title:j.title||j.task,...cand,canvasState}}
  };
  for(const j of jobs){
-  if(j.finished)continue;
+  // 可续办不等于仍在执行。历史故障不占用员工，也不压过新任务。
+  if(j.finished||(['失败','已中断','超时'].includes(j.status)&&!j.uncertain&&!j.approval&&!j.question))continue;
   const rs=j.room_states?.[id];
   if(rs){
    let badge=rs.op||'';
@@ -1450,7 +1451,7 @@ function adoptBoard(next){
 function intervention(j){
  if(!j?.done||j.finished||j.approval)return '';
  if(j.uncertain)return TaskCenter.problem(j).title;
- if(j.status==='冷却重试中')return '';
+ if(j.status==='冷却重试中'||(!j.question&&!j.confirmation&&!relationAllowed('main',j.active||j.target,'send')))return '';
  if(j.status==='预算挂起')return '预算不足，请在任务详情中核对用量';
  if(j.confirmation||j.question)return '等待答复，请查看任务详情';
  return ['失败','已中断','超时'].includes(j.status)?TaskCenter.problem(j).title+' · 请查看任务详情':''
@@ -1659,7 +1660,9 @@ async function poll(){
   const alerts=[];
   for(const j of fresh){
    const message=intervention(j),old=prev.get(j.id);
-   if(message&&(message!==intervention(old)||j.question!==old?.question||j.active!==old?.active))alerts.push((room(j.active||j.target)?.name||'任务')+' · '+message)
+   if(!message||(!old&&['失败','已中断','超时'].includes(j.status)&&!j.uncertain))continue;
+   const sender=relationAllowed('main',j.active||j.target,'send')?room(j.active||j.target)?.name:'任务中心';
+   if(message!==intervention(old)||j.question!==old?.question||j.active!==old?.active)alerts.push((sender||'任务')+' · '+message)
   }
   if(alerts.length)notify(alerts.length===1?alerts[0]:alerts.length+' 项任务需要处理，请查看任务列表');
   syncApproval();

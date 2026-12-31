@@ -879,6 +879,9 @@ class Job:
         tool = parent.pop('waiting')
         result = n['output'] or '已送达'
         self.record(parent, tool, result)
+        if row.get('write_rejected') and n['state'] == '受阻':
+            parent['blocked_join'] = dict(children=[n['id']], nodes=len(self.t['nodes']),
+                                          writes=self.t.get('write_epoch', 0))
         # 修复 P14：非演示模式中，send_message / share_artifact 不再绕过主管直接提前结单
         if parent.get('provider') == 'demo':
             parent['return_result'] = result
@@ -897,7 +900,7 @@ class Job:
                 self.notified_approvals.update(entry[0]['pending_wait']['approval']['id']
                                                for entry in self.branch_requests.values())
                 if fresh:
-                    self.desk.hub.notify_user(self.desk, self._room_name(node['target']),
+                    self.desk.hub.notify_user(self.desk, '任务中心',
                                               '有并行任务等待授权，请在应用内逐项核对', 'warn')
         elif self.state.get('approval'):
             self.state.update(active=tasks.current(self.t)['target'], approval=None)
@@ -1818,7 +1821,10 @@ class Job:
         except SwitchProfile:
             return None
         except BranchBlocked as exc:
-            return communications.blocked_result(n, str(exc))
+            row = communications.blocked_result(n, exc)
+            if isinstance(exc.__cause__, workspace.InvalidWrite):
+                row['write_rejected'] = True
+            return row
         except communications.CircuitOpen as exc:
             if n['source'] == 'main':
                 with self.tree_lock:
@@ -1897,7 +1903,10 @@ class Job:
                         '当前配置不支持委派参考图，请选择视觉模型')
             require(len(docs) <= 120000, '附件文本总量过长')
             require(not (pending and images), '仅接收模式不保留图片，请改为普通发送')
-            if n.pop('rebuild', False) or (self.t['reset'] and not n['calls']) or chat.get('memory') != route['memory'] or route['context'] == 'none':
+            rebuild = n.pop('rebuild', False)
+            if rebuild:
+                n.pop('read_excerpts', None)
+            if rebuild or (self.t['reset'] and not n['calls']) or chat.get('memory') != route['memory'] or route['context'] == 'none':
                 chat.pop('sid', None)
                 chat.pop('last_context_tokens', None)
                 chat.pop('store', None)
@@ -2622,7 +2631,7 @@ class Job:
                             compact_ratio=compact_ratio,
                             mark_inline=True,
                             rooms=self.rooms,
-                            max_chars=compact_max_chars, store=self.db,
+                            max_chars=compact_max_chars, store=self.db, remember_excerpts=True,
                         )
                     if chat['provider'] == 'agy':
                         ctx['step_text'] = assembled['step_text']
@@ -3212,6 +3221,16 @@ class Job:
                     raise
                 err_s = str(exc)
                 self.check()
+                if isinstance(exc, workspace.InvalidWrite):
+                    # 仅限尚未进入审批或落盘的输入检查。连续修正无效则交还派工人。
+                    if (n.get('parent') and n['source'] != 'main' and not n.get('tool_queue')
+                            and n.get('self_correct', 0) >= MAX_SELF_CORRECT):
+                        with self.tree_lock:
+                            if n.get('pending'):
+                                tool_dispatch.settle(n, n.pop('pending'), error=err_s)
+                        raise BranchBlocked(err_s) from exc
+                    self._self_correct(n, err_s)
+                    continue
                 if name == 'generate_image' or n.get('tool_queue') or name in (READONLY_TOOLS | devkit.EDIT | devkit.PROGRAM) or name.startswith('mcp_') or '工具暂不可用' in err_s or any(k in err_s for k in RECOVERABLE_ERRORS):
                     self._self_correct(n, err_s)
                     continue

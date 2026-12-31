@@ -11,6 +11,11 @@ from .board import require
 from .engine import ROOT
 from .areas import FULL_ACCESS, aliases
 
+
+class InvalidWrite(ValueError):
+    """写入前已拒绝的内容或父目录参数；没有发生外部操作。"""
+
+
 TESTS = ("_orchestra_check.py", "_ai_dialog_check.py", "_ai_assist_check.py", "_comm_tools_check.py")
 OPS = {"list_connections": "", "get_task_status": "", "inspect_subtasks": "target?,include_steps?",
        "read_subtask_result": "task_id,offset?,limit?",
@@ -249,7 +254,12 @@ def execute(room, name, args, approve, revision_store=None, revision_meta=None, 
         return "\n".join(p['name'] for p in page['entries'])
     if name == "write_file":
         text = args["content"]
-        require(isinstance(text, str) and len(text) <= 60000 and path.parent.is_dir(), '请提供不超过 60000 字的文本和有效的父目录')
+        if not isinstance(text, str):
+            raise InvalidWrite('写入内容须为文本，未写入文件')
+        if len(text) > 60000:
+            raise InvalidWrite(f'写入内容为 {len(text)} 字，单次上限 60000 字，请缩小范围或改用局部编辑，未写入文件')
+        if not path.parent.is_dir():
+            raise InvalidWrite('写入目标的父目录不存在或不是目录，请核对工作区与相对路径，未写入文件')
         require_writable(room, path)
         from . import files_flow
         require((full or approve) and revision_store and revision_meta, '文件写入需要审批与任务历史')

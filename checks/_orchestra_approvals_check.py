@@ -97,6 +97,7 @@ def check_parallel(hub, graph, project):
                 first = request(tid)
                 assert not path.exists()
                 assert alert.call_count == 1 and '授权' in alert.call_args.args[1]
+                assert '任务中心' in alert.call_args.args[0] and '开发' not in alert.call_args.args[0]
                 if mode == 'suspend':
                     release.set()
                     suspended = wait(hub, tid, '等待授权')
@@ -172,6 +173,23 @@ def check_parallel(hub, graph, project):
         assert len(store.file_revisions(tid)) == 2 and tree['runs'] == 2
         assert count == Counter(主管=2, 开发=2, 设计=2), count
     print('双项挂起后恢复，首位员工仍工作时可撤销复用并独立批准第二项，交付不重算 OK')
+    calls = Counter()
+    def bad_path(chat, message, *args):
+        name = chat['room_name']
+        calls[name] += 1
+        if name == '主管':
+            if calls[name] == 1:
+                return reply(tool='request_task', args=dict(target='开发', message='整理资料'))
+            assert '父目录' in message and '下属受阻' in message
+            return reply(result='部分完成，资料尚未写入')
+        return reply(tool='write_file', args=dict(path=f'缺失目录/{calls[name]}.txt', content='资料'))
+    with patch('orchestra.runtime.turn', side_effect=bad_path), patch.object(hub,'on_notification') as alert:
+        tid = begin(hub, graph)
+        tree = wait(hub, tid, '部分完成')
+        assert calls == Counter(主管=2, 开发=4), calls
+        assert tree['nodes'][1]['state']=='受阻' and not tree.get('effect') and not store.file_revisions(tid)
+        assert all('开发' not in a.args[0] for a in alert.call_args_list)
+    print('下属写入参数纠错有界，无副作用时交主管，不越级提醒 OK')
     return graph
 
 

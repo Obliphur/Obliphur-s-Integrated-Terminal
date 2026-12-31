@@ -466,7 +466,10 @@ def check_backend(tmp: Path):
         live = hub.request({"op": "office_live"})
         emp_map = {e["id"]: e for e in live["employees"]}
         assert emp_map["two"]["attention_kind"] == "approval" and emp_map["two"]["room_id"] == ""
-        assert emp_map["one"]["attention_kind"] == "error"
+        assert not emp_map['one']['needs_attention'] and not emp_map['one']['task_id']
+        assert not any(a['task_id']=='t_err' for a in live['attention_items'])
+        desk.states['t_err']['uncertain'] = True
+        assert next(e for e in hub.request({'op':'office_live'})['employees'] if e['id']=='one')['attention_kind']=='error'
         assert any(a["employee_id"] == "two" and a["kind"] == "approval" for a in live["attention_items"]), "未入驻员工的异常必须穿透到全局待处理"
 
         desk.states["t_approval"].update(finished=True, status="已完成")

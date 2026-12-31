@@ -184,6 +184,10 @@ class Hub:
         status = state['status']
         if not state['done'] or status in ('已取消', '已接收', '冷却重试中'):
             return
+        # 业务请示留在主管链内；只有已到用户的答复、授权与核实才可跨层提醒。
+        active = state.get('active') or state.get('target')
+        direct = relations.allowed(job.graph, 'main', active, 'send')
+        sender = job._room_name(active) if direct else '任务中心'
         kind = 'warn'
         if state.get('approval'):
             if state['approval']['id'] in job.notified_approvals:
@@ -192,17 +196,21 @@ class Hub:
         elif state.get('uncertain'):
             text = '操作结果待核实，请查看任务详情'
         elif status == '预算挂起':
+            if not direct:
+                return
             text = '预算不足，请核对用量'
         elif state.get('question') or status == '待确认':
             text = '等待答复，请查看任务详情'
         elif status in ('失败', '已中断', '超时', '部分完成'):
+            if not direct:
+                return
             text = f'任务{status}，请查看任务详情'
         elif (status == '已完成' and state.get('source') == 'main' and state.get('result')
               and not job.t.get('silent') and not any(n.get('notified_user') for n in job.t['nodes'])):
             text, kind = '收到新回复', 'info'
         else:
             return
-        self.notify_user(job.desk, job._room_name(state['active']), text, kind)
+        self.notify_user(job.desk, sender, text, kind)
 
     def _run_job(self, lane, job):
         desk = job.desk

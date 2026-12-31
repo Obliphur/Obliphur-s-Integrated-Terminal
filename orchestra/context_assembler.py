@@ -62,7 +62,7 @@ def _active_stage(tree):
 def assemble(tree, node, room, *, window, docs='', shared_paths=(), shared_artifacts=(),
              guide=None, recovery_note='', tools=(), protocol_tokens=0, scale=1.0,
              auto_compact=True, is_agy=False, compact_ratio=1.0, mark_inline=True, rooms=None,
-             max_chars=None, store=None):
+             max_chars=None, store=None, remember_excerpts=False):
     """组装 L0–L5 工作消息并输出结构化诊断报告（不含任何正文）。"""
     scale = max(0.5, min(2.5, float(scale or 1.0)))
     steps = node.get('steps') or ()
@@ -108,7 +108,7 @@ def assemble(tree, node, room, *, window, docs='', shared_paths=(), shared_artif
                 tree, node, room, window,
                 stage=stage_text, query_terms=(node.get('message', '')[:240],),
                 char_budget=l3_chars, scale=scale, token_budget=budgets['L3'],
-                fixed_tokens=l0_l1_tokens, store=store,
+                fixed_tokens=l0_l1_tokens, store=store, remember_excerpts=remember_excerpts,
             )
         else:
             # 关闭自动压缩时不按任意字符数截断或去重；真实模型窗口、命令行限制由发送层处理。

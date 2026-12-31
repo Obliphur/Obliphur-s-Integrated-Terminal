@@ -1073,6 +1073,10 @@ def _collect_employee_states(hub, desk, graph):
                     }
             continue
         status = str(st.get("status") or "")
+        # 与工作流画布一致：历史失败仍可从任务中心重试，不把员工永久标成待处理。
+        if (status in ('失败', '已中断', '超时') and not st.get('uncertain')
+                and not st.get('approval') and not st.get('question')):
+            continue
         title = str(st.get("title") or st.get("task") or st.get("message") or ident[:8]).strip()[:60]
         created = float(st.get("created") or st.get("started_at") or now)
         elapsed = max(0, int(now - created))

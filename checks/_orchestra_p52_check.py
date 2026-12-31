@@ -86,9 +86,19 @@ def check(root):
         assert [c['state'] for c in nodes[1:]] == ['受阻','已完成','受阻','已完成','受阻']
         print('分支受阻逐层阻断依赖，独立后继完成，主管回报不冒充成功 OK')
 
-        with patch('orchestra.runtime.turn', side_effect=ValueError('HTTP 422')):
+        from types import SimpleNamespace
+        with patch('orchestra.runtime.turn', side_effect=ValueError('HTTP 422')), patch.object(hub,'on_notification') as alert:
             failed = send('核对第二批资料', task='第二批')
             state = wait(failed, '失败')
+            assert alert.call_count==1 and '主管' in alert.call_args.args[0]
+            job = SimpleNamespace(graph=g, desk=hub.main, state=dict(state, active='two'), _room_name=lambda rid:'开发')
+            for status in ('失败','超时','已中断','预算挂起','部分完成'):
+                job.state['status']=status
+                hub._notify_job(job)
+            assert alert.call_count==1
+            job.state.update(status='已中断', uncertain=True)
+            hub._notify_job(job)
+            assert alert.call_count==2 and '任务中心' in alert.call_args.args[0] and '核实' in alert.call_args.args[1]
         assert '系统回执' in state['stop_report']
         for _ in range(2):
             snapshot = snap()
