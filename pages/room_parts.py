@@ -3,10 +3,10 @@
 PARTS_JS = r"""
   // 身体坐标原点为 (48,16)。骨架不读衣服；鞋、袖、裤片及持物只消费同一帧关节。
   const builds={
-    user:     {shoulder:10,waist:10,palm:58,hem:27},
-    claudia:  {shoulder:9,waist:9,palm:55,hem:25},
-    charlotte:{shoulder:9,waist:9,palm:56,hem:37},
-    gemina:   {shoulder:9,waist:9,palm:54,hem:20}
+    user:     {shoulder:7.5,waist:7.5,palm:60,hem:25},
+    claudia:  {shoulder:6.8,waist:6.8,palm:58,hem:24},
+    charlotte:{shoulder:6.8,waist:6.8,palm:59,hem:35},
+    gemina:   {shoulder:6.8,waist:6.8,palm:57,hem:19}
   };
   function skeleton(model,dir,walk,i){
     const build=builds[model],profile=dir==='e'||dir==='w',straight=dir==='s'||dir==='n';
@@ -15,50 +15,49 @@ PARTS_JS = r"""
     const swing=walk?[0,1,2,1,0,-1,-2,-1][i]:0;
     const bob=walk?[0,1,1,1,0,1,1,1][i]:i===2?1:0;
     const flow=walk?[0,1,2,3,1,-1,-2,-2][i]:[0,1,0,0][i];
-    // 放松站立时一脚承重，另一脚稍前。朝向改变时远侧肩、胯和脚一起收进轮廓。
+    // 秀气并拢站姿，双脚几乎齐平落地；行走时轻柔换重。
     const stance={
-      user:[6,4,1],claudia:[4,4,-1],charlotte:[5,3,1],gemina:[6,5,-1]
+      user:[4,2,1],claudia:[3,1,-1],charlotte:[3,1,1],gemina:[4,2,-1]
     }[model];
     const [spread,depth,lead]=stance;
     const front=side?(back?side:-side):lead*(back?-1:1);
-    // 空闲时骨盆偏向承重脚，胸廓微微回正，行走时交替换重。
     const transfer=walk?[1,.7,0,-.7,-1,-.7,0,.7][i]:0;
-    const weight=walk?Math.round(transfer*1.45):profile?-side:front*1.45;
-    const lean=walk?(profile?side*.88:transfer*.72+side*.55):profile?side*.7:front*.82;
+    const weight=walk?Math.round(transfer*1.35):profile?-side*.7:front*.55;
+    const lean=walk?(profile?side*.82:transfer*.65+side*.48):profile?side*.55:front*.35;
     const limbs={};
     for(const s of [-1,1]){
       const step=side*stride*s,z=side*s*(back?1:-1);
       const lift=walk?Math.max(0,s*[4,2,0,0,-4,-2,0,0][i]):0;
-      const x=walk?(profile?2:5)*s+Math.round(step*(profile?1.25:.48)):
-        profile?side*(s===front?-2:4):s*(spread+(s===front?1:0));
+      const x=Math.round(walk?(profile?2:4)*s+Math.round(step*(profile?1.15:.44)):
+        profile?side*(s===front?-2:3):s*(spread+(s===front?1:0)));
       const y=walk?91+z-lift+
         Math.round((back?-1:1)*s*stride/(straight?2:3)):91-(s===front?0:depth);
-      const palm=[(profile?3:side?13:15)*s-Math.round(step*(profile?1.3:.75)),
-        build.palm+bob-side*s-Math.round(s*stride*(profile?0:.32))];
-      const shoulder=[(profile?3:build.shoulder+1)*s,33+bob];
+      const palm=[(profile?2.5:side?9.5:10.8)*s-Math.round(step*(profile?1.2:.7)),
+        build.palm+bob-side*s-Math.round(s*stride*(profile?0:.3))];
+      const shoulder=[(profile?2.5:build.shoulder+.5)*s,36+bob];
       if(!walk){
-        shoulder[0]=profile?s:s*(side?10.5:build.shoulder+1)-side;
-        shoulder[1]=34+(s===front?1:-1)+bob;
-        palm[0]=profile?side*(s===front?2:4):s*(side?12:15);
-        palm[1]-=s===front?0:3;
+        shoulder[0]=profile?s:s*(side?7.2:build.shoulder+.5)-side*.6;
+        shoulder[1]=37+(s===front?.5:-.5)+bob;
+        palm[0]=profile?side*(s===front?1.5:3):s*(side?9.2:10.5);
+        palm[1]-=s===front?0:1;
       }
       shoulder[0]+=Math.round(lean);
       if(walk){
-        shoulder[1]+=1+Math.round(s*swing*.52);
-        palm[1]+=1-Math.abs(swing)*.65;
-        shoulder[0]-=step*.16;
+        shoulder[1]+=1+Math.round(s*swing*.48);
+        palm[1]+=1-Math.abs(swing)*.58;
+        shoulder[0]-=step*.14;
       }
       const near=s===front;
-      const hip=[(profile?2:5)*s+weight,55+bob+(walk?0:near?-1:1)];
-      const kneeX=(hip[0]+x)/2+side*(lift*.82+(walk?1.1:profile?(near ? .5:3):near?0:1.6));
-      const kneeY=Math.round((y+50+bob)/2);
+      const hip=[(profile?1.5:3.6)*s+weight,58+bob+(walk?0:near?-.5:.5)];
+      const kneeX=(hip[0]+x)/2+side*(lift*.78+(walk?.9:profile?(near?.4:2.4):near?0:1.2));
+      const kneeY=Math.round((y+53+bob)/2);
       limbs[s]={s,hand:(back?-s:s)>0?'left':'right',shoulder,palm,
-        elbow:[Math.round((shoulder[0]+palm[0])/2)+s-(profile?side*2:0),Math.round((shoulder[1]+palm[1])/2)],
+        elbow:[Math.round((shoulder[0]+palm[0])/2)+s*.5-(profile?side*1.5:0),Math.round((shoulder[1]+palm[1])/2)],
         hip,knee:[Math.round(kneeX),kneeY],
         ankle:[x,y-4],toe:[x+side,y]};
     }
     return {build,profile,straight,side,back,swing,flow,bob,limbs,far:walk?side||1:-front,walk,
-      head:[0,16+bob],spine:[lean,37+bob],pelvis:[weight,49+bob]};
+      head:[0,16+bob],spine:[lean,40+bob],pelvis:[weight,52+bob]};
   }
   const lerp=(a,b,t)=>a.map((v,i)=>v+(b[i]-v)*t);
   const along=(a,b,c,t)=>t<.5?lerp(a,b,2*t):lerp(b,c,2*t-1);
@@ -168,8 +167,8 @@ PARTS_JS = r"""
     const grid=bounded(d?.length,15,21,null),ratio=bounded(item?.length,0,1,null);
     const length=grid!=null?grid+(coat?7:4):ratio!=null?Math.round(16+ratio*25):
       kind==='long_coat'?38:coat?27:vest?19:outer?23:21;
-    const waist=bounded(d?.waist,8,12,build.waist+(outer?1:0))-(profile?2:0);
-    const hem=bounded(d?.hem,9,13,build.waist+(outer?3:1))-(profile?2:0);
+    const waist=bounded(d?.waist,6,12,Math.round(build.waist)+(outer?1:0))-(profile?1:0);
+    const hem=bounded(d?.hem,7,13,Math.round(build.waist)+(outer?3:1))-(profile?1:0);
     const mid=side*(profile?7:3),trim=item?.trim_color||palette[2];
     function extent(t){
       return Math.round(t<.6?waist+(1-t/.6)*(outer?2:1):waist+(t-.6)*2.5*(hem-waist));

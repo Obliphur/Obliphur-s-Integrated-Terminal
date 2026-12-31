@@ -150,10 +150,10 @@ const RoomPixel = (() => {
         const arm=limbs[dir==='se'?-1:1];
         rig.grip=arm.hand;
         arm.shoulder[1]-=1;
-        arm.elbow=[dir==='s'?13:dir==='se'?-12:11,48+bob];
+        arm.elbow=[dir==='s'?9.5:dir==='se'?-9.5:8.5,51+bob];
         // 掌心直接取自斜挎带的二次曲线，随躯干一起倾斜。
-        const t=dir==='se' ? .35:.58,y=33+26*t-4*t*t;
-        arm.palm=[-8+20*t+rig.spine[0]*(55-y)/18,y+bob];
+        const t=dir==='se' ? .36:.58,y=36+22*t-3*t*t;
+        arm.palm=[-6+15*t+rig.spine[0]*(57-y)/18,y+bob];
       }
       ctx.save();ctx.translate(48,16);
       if(daily)art.clothes(rig,model);
