@@ -150,7 +150,7 @@ def check_parallel(hub, graph, project):
         if name == '设计':
             other_done.set()
         return reply(result='各自整理完毕')
-    with patch('orchestra.runtime.turn', side_effect=both):
+    with patch('orchestra.runtime.turn', side_effect=both), patch.object(hub, 'on_notification') as alert:
         tid = begin(hub, graph)
         suspended = wait(hub, tid, '等待授权')
         assert len([n for n in suspended['nodes'] if n.get('pending_wait')]) == 2
@@ -159,6 +159,7 @@ def check_parallel(hub, graph, project):
             allow(hub, suspended, scope=True)
             assert writing.wait(5), store.load(tid)['events'][-8:]
             second = request(tid, target='design', name='设计')
+            assert alert.call_count == 1, '同批两项独立授权只提醒一次'
             assert not (project/'设计.txt').exists()
             hub.request(dict(op='revoke_approvals', id=tid, rev=second['rev']))
             with_revoked = request(tid, target='design', name='设计')

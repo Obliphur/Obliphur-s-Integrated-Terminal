@@ -25,6 +25,7 @@ OIT (Obliphur's Integrated Terminal)：Windows 10/11 + Python 3.10+ (`tkinter`�
 - `_orchestra_image_tool_check.py`（原生生图、参考图外发审批、离线请求体与图片历史回退）
 - `_orchestra_approvals_check.py`（主管先审方案、宿主分项授权、受限复用与撤销、失败纠偏）、`_orchestra_staff_check.py`（直属增员与归档、临时员工续办、工作区白名单和派工模型备注）
 
+- `_orchestra_p52_check.py`（直属回报、并行隔离、重启续办、系统回执、通知去重和长任务书回环）
 - `_orchestra_p51_check.py`（前缀缓存稳定顺序与 system 迁移、并行假完成拦截、慢构建超时与非致命受阻、并行状态中文名投影、画布校验报错与 /favicon.ico 204）、`_orchestra_p50_check.py`（上下文诊断补全、每轮分层摘要、办公室讨论真实回放与 200 步压力验收）、`_orchestra_p49_check.py`（多次超限恢复、首尾与报错折叠、统一 Token 折叠门槛与跨模型接替）、`_orchestra_p48_check.py`（L0–L5 六层上下文组装、动态 Token 预算、估算自校正、分段 notes 与统一最终预算）、`_orchestra_p47_check.py`（统一空转检测、动态耗时去噪、新旧工具等价轮询、L0–L4 分级恢复与换模型续办）、`_orchestra_p46_check.py`（协作成果独立管理、`read_subtask_result` 分页读取、完成状态常驻与重复计数保留）
 - `_orchestra_p45_check.py`（P45 第一轮 30 项整改与 1 项环境风险回归，含前端跨画布与草稿检查）、`_orchestra_simple_check.py`（精简展示、群发与拖放、策略继承、跨画布草稿 `_orchestra_draft_check.js`），`_orchestra_live_check.py`（真实调度、插话与批量取消），需 Node、Playwright、Edge 或 Chromium
 - `_orchestra_registry_check.py`（工具注册、协议及结构化回执）、`_orchestra_queue_check.py`（批次依赖与资源并发）、`_orchestra_tool_recovery_check.py`（错误隔离、替代与操作核实）、`_orchestra_capabilities_check.py`（动态发现和风险审批）

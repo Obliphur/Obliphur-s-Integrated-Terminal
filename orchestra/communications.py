@@ -438,7 +438,7 @@ def blocked_result(node, failure):
     if not node.get('parent') or node['source'] == 'main':
         raise failure
     return dict(answer='', result='下属受阻，请上级决定：' + str(failure)[:500], pending=False,
-                confirmation=False, silent=False, blocked=True)
+                confirmation=False, silent=False, blocked=True, provider_failure=hasattr(failure, 'kind'))
 
 
 def notify(job, node, message, kind):
@@ -549,7 +549,7 @@ def send_update(job, n, name, args, *, active_only=False):
     return bool(children)
 
 
-def progress(job, node, args):
+def progress(job, node, args, *, review=True):
     """直属上级在子任务让出模型调度槽后做一次有限纠偏，不共享其会话或写工具。"""
     text = str(args.get('message') or '').strip().replace('\r\n', '\n')
     require(0 < len(text) <= 24000, '请填写阶段进度')
@@ -568,6 +568,9 @@ def progress(job, node, args):
         parent['steps'].append(line)
         job.log(line, node=parent, op=line)
         job.save(timeline=[job.event(parent['target'], 'progress_report', line, node['id'])])
+        if not review:
+            # 普通上行消息仅投递，不递归调用等待中的主管，也不强行占用模型槽。
+            return
         tools = {k: v for k, v in {'follow_up': 'target,message', 'broadcast_down': 'message'}.items()
                  if k in parent.get('tool_names', ())}
         if (not tools or node['target'] not in downstream(job, parent).values()

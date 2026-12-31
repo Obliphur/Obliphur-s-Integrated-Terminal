@@ -655,10 +655,11 @@ function entries(container,rows,opts={}){
    rich(a,answer,t.target);container.append(a)
   }else if(t.approval){
    const a=el('article','',replyIsMe?'me confirm':'confirm');a.append(el('b',label('等待授权')));rich(a,t.approval);container.append(a)
-  }else if(t.error){
+  }else if(t.error||t.stop_report){
    const a=el('article','',replyIsMe?'me confirm':'confirm');
    const title=label(chat?'':t.status||'失败');if(title)a.append(el('b',title));
-   rich(a,t.error);container.append(a)
+   if(t.stop_report)a.append(el('div',t.stop_report));
+   if(t.error)rich(a,t.error);container.append(a)
   }else if(!job&&!t.result&&t.inFlight){
    container.append(el('div',label(t.preview||(chat?'发送中':t.status||'处理中')),replyIsMe?'planMeta rightNote':'planMeta'))
   }

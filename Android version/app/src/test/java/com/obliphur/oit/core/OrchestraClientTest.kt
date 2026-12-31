@@ -27,9 +27,12 @@ class OrchestraClientTest {
     @Test fun v1SnapshotAndGuardedWrites() {
         val data = OrchestraProtocol.snapshot(snapshot())
         assertEquals(1700000000L, data.messages.single().time)
+        val current = snapshot()
+        current.getJSONArray("messages").getJSONObject(0).put("time", 1700000000900L)
+        assertEquals(1700000000L, OrchestraProtocol.snapshot(current).messages.single().time)
         assertEquals("第一步", data.tasks.single().detail)
         assertEquals("one", data.floors.single().rooms.single().members.single())
-        val text = "🎻".repeat(4000)
+        val text = "🎻".repeat(48_000)
         val send = OrchestraProtocol.send(data, "main", text)
         assertEquals("score", send.getString("canvas"))
         assertEquals(12345678901L, send.getLong("revision"))

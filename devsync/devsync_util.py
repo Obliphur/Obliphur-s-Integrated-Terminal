@@ -374,7 +374,7 @@ def http_call(addr: str, port: int, method: str, path: str, body=None, timeout: 
 # ═══════════════════════ Orchestra (白板 v1) ═══════════════════════
 
 _ORCH_OPS = ("snapshot", "send", "config")
-ORCH_MAX_BODY = 16_000            # 明文上限 (控制消息, 不含快照画面)
+ORCH_MAX_BODY = 300_000            # 明文上限 (控制消息, 不含快照画面)
 _ORCH_TIMEOUT = 8.5               # 后台转发限时 (客户端整次 9.5s)
 _orch_lock = threading.Lock()
 _orch_done = {}                   # rid -> (完成时刻, 结果或错误元组): 只缓存短时间, 防重复写

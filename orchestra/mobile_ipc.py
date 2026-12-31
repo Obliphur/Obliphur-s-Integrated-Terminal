@@ -12,7 +12,7 @@ import secrets
 import threading
 
 import config
-from . import board, rehearsal, relations
+from . import board, rehearsal, relations, tasks
 
 
 def ipc_meta_path(folder=None):
@@ -77,8 +77,9 @@ def _snapshot(hub, rid, req):
         jobs_raw = []
 
     live_status = {}
-    for j in jobs_raw:
-        if isinstance(j, dict) and not j.get("finished"):
+    # 失败记录可重试但并未占用员工；同一人以正在运行的任务为准。
+    for j in reversed(jobs_raw):
+        if isinstance(j, dict) and not j.get('finished') and (not j.get('done') or j.get('status') in ('等待授权','待确认','预算挂起')):
             for r_id, r_st in (j.get("room_states") or {}).items():
                 if isinstance(r_st, dict) and r_id not in live_status:
                     live_status[r_id] = str(r_st.get("op") or r_st.get("kind") or "执行中")
@@ -100,7 +101,9 @@ def _snapshot(hub, rid, req):
 
     messages = []
     tasks_out = []
-    for j in jobs_raw[:30]:
+    # 新回复优先；任务列表使用短预览，聊天只在预览不完整时读取原交付。
+    remaining = 220_000
+    for j in reversed(jobs_raw[-30:]):
         if not isinstance(j, dict):
             continue
         tid = str(j.get("id") or "")
@@ -109,7 +112,8 @@ def _snapshot(hub, rid, req):
         calls = int(j.get("calls") or 0)
         limit = int(j.get("limit") or 0)
         progress = f"{calls}/{limit}" if limit else str(calls)
-        detail = str(j.get("error") or j.get("result") or "")[:300]
+        decision = str((j.get('approval') or {}).get('title') or j.get('question') or '')
+        detail = str(decision or j.get('error') or j.get('stop_report') or j.get('result') or '')[:300]
         tasks_out.append({
             "id": tid,
             "title": title,
@@ -122,11 +126,22 @@ def _snapshot(hub, rid, req):
         msg_text = str(j.get("message") or "").strip()
         if msg_text:
             messages.append({"room": target, "from": "main", "text": msg_text[:1000], "time": created})
-        res_text = str(j.get("result") or "").strip()
+        stopped = j.get('stop_report')
+        res_text = str(stopped or decision or j.get('result') or '').strip()
         if res_text:
-            messages.append({"room": target, "from": rooms_by_id.get(target, {}).get("name", target), "text": res_text[:1000], "time": created + 1})
+            if j.get('finished') and len(j.get('result') or '') == 4000 and remaining > 4000:
+                tree = desk.tasks.load(tid)
+                if tree['rev'] == j.get('rev'):
+                    res_text = tree['nodes'][0]['output']
+            limit = max(1000, min(24000, remaining))
+            if len(res_text) > limit:
+                res_text = res_text[:limit-320] + '\n…完整内容见电脑端…\n' + res_text[-280:]
+            remaining -= len(res_text)
+            sender = '系统' if stopped else rooms_by_id.get(target, {}).get('name', target)
+            at = int(float(j.get('ended') or 0) * 1000)
+            messages.append({'room': target, 'from': sender, 'text': res_text, 'time': max(created + 1, at)})
 
-    messages = messages[-40:]
+    messages = sorted(messages, key=lambda row: row['time'])[-40:]
     eff = {**board.RUN_DEFAULTS, **hub.system_defaults}
     cfg_obj = {
         "timeout": max(10, min(1800, int(eff.get("timeout", 180)))),
@@ -156,8 +171,8 @@ def _send(hub, rid, req):
     revision = req.get("revision")
     if not cid or cid not in hub.index:
         return {"v": 1, "rid": rid, "ok": False, "error": "画布不存在"}
-    if not target or not isinstance(message, str) or not 0 < len(message.strip()) <= 4000:
-        return {"v": 1, "rid": rid, "ok": False, "error": "消息或目标无效"}
+    if not target or not isinstance(message, str) or not 0 < len(message.strip()) <= tasks.MAX_MESSAGE:
+        return {"v": 1, "rid": rid, "ok": False, "error": f"请选择收件人并输入 1 至 {tasks.MAX_MESSAGE} 字"}
     if type(revision) is not int:
         return {"v": 1, "rid": rid, "ok": False, "error": "画布版本无效"}
     try:
@@ -229,7 +244,7 @@ def start(hub):
                 return self._reply(403, {"error": "forbidden"})
             try:
                 size = int(self.headers.get("Content-Length") or 0)
-                if not 0 < size <= 32_000:
+                if not 0 < size <= 300_000:
                     return self._reply(400, {"error": "bad-size"})
                 req = json.loads(self.rfile.read(size).decode("utf-8"))
                 return self._reply(200, handle(hub, req))

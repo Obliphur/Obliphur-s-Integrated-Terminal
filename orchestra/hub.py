@@ -1,6 +1,7 @@
 """多画布入口。每个画布单独排队，统一限制同时运行的任务。"""
 import json
 import logging
+import re
 import shutil
 import hashlib
 import secrets
@@ -94,7 +95,13 @@ class Hub:
         require(not self.stop.is_set() and not desk.paused, '已暂停全部任务')
         require(sum(not j.finished for j in self.jobs.values())<60, '队列已满')
         if tree is None:
-            require(0<len(req['message'].strip())<=24000,'请填写消息')
+            size = len(req['message'].strip())
+            require(0 < size <= tasks.MAX_MESSAGE, f'请填写 1 至 {tasks.MAX_MESSAGE} 字的消息')
+            if size > 24000:
+                require(req.get('source')=='main' and not req.get('batch_targets') and not req.get('scheduled')
+                        and req.get('kind','normal')=='normal' and not req.get('attachment_target')
+                        and not any(r.get('portal') and r['id']==req['target'] for r in graph['rooms']),
+                        '超长任务书请单发给本画布的主管')
             if 'batch_targets' in req:
                 require(req.get('source') == 'main', '批次只能由主管发起')
                 tree = tasks.create_batch(req, graph, desk.catalog.stamp())
@@ -218,7 +225,44 @@ class Hub:
                     self._dispatch_jobs()
                     self._wake_canvas(desk.canvas_id)
 
-    def control(self, desk, req):
+    def _continue_message(self, desk, req):
+        """仅把单发的明确续办指令关联到同一画布、收件人和话题，绝不从正文猜测授权。"""
+        text = req.get('message', '').strip()
+        if (not text or len(text)>24000 or req.get('kind','normal') != 'normal' or
+                any(req.get(k) for k in ('reset','files','batch_targets','scheduled','criterion','reference_targets',
+                                         'attachment_target','budget_tokens','budget_cost','budget_policy'))):
+            return
+        ids = re.findall(r'(?<![a-zA-Z0-9])[0-9a-f]{24}(?![a-zA-Z0-9])', text)
+        command = re.match(r'^(?:请)?(?:继续|接续|续办|重试|恢复)(?:执行|办理|处理|推进)?'
+                           r'(?:刚才的?|上次的?|之前的?|原来?的?|上一[条个项])?(?:任务|工作|开发|计划)?(?:[，,：:。！!；;\s]|$)', text)
+        if ids:
+            # 编号也可能只是日志或引用，否定、询问和纯报告均不能触发重放。
+            if not command and not re.search(r'(?:^|[，,。；;：:\s])请(?:[^，,。？！；;\n]{0,32}判断能否|自行)?(?:接续|续办|继续|重试|恢复)', text):
+                return
+            require(len(set(ids)) == 1, '请只指定一个要续办的任务编号')
+        elif not command:
+            return
+        matches = [s for s in desk.states.values() if s.get('source')=='main' and s.get('target')==req['target']
+                   and (s.get('task') or '') == (req.get('task') or '') and not s.get('batch_targets')
+                   and (not ids or s['id']==ids[0])]
+        if not matches and not ids:
+            return
+        require(matches, '未找到当前对话中的原任务，请检查任务编号')
+        candidates = [s for s in matches if not s['finished'] or s['status']=='部分完成']
+        if not ids and not candidates:
+            return
+        require(len(candidates)==1, '请在原任务中继续，或在消息里指定要续办的任务编号')
+        state = candidates[0]
+        require(ids or state['id']==matches[-1]['id'], '最近一条任务已结束，请指定要续办的原任务编号')
+        graph = board.load(desk.folder)
+        board.route(graph, req, desk.catalog)
+        require(relations.allowed(graph, 'main', req['target'], 'send'), '该方向不允许发送消息')
+        require(state['status'] in ('失败','已中断','部分完成') and not state.get('approval') and not state.get('uncertain'),
+                '请在原任务中处理当前状态，未新建任务')
+        require(not state.get('needs_renew'), '原任务时长或调用额度已用尽，请在任务详情核对后延长')
+        return self.control(desk, dict(op='retry', id=state['id'], rev=state['rev'], message=text), from_chat=True)
+
+    def control(self, desk, req, *, from_chat=False):
         ident,op=req['id'],req['op']
         job=self.jobs.get(ident)
         if job and not job.state['done']:
@@ -237,6 +281,18 @@ class Hub:
                     job.cancel.set()
                 return {}
         t=desk.tasks.load(ident)
+        if from_chat:
+            root = t['nodes'][0]
+            require(not t.get('scheduled') and not t.get('portal_hops') and not t.get('effect')
+                    and not t.get('approval') and root['kind']=='normal' and root.get('provider')!='portal'
+                    and not any(c.get('pending_wait') for c in t['nodes']), '请先在原任务核对待办事项')
+            if t['status']=='部分完成':
+                require(not t.get('had_attachments') and not t.get('archived_rooms') and root is tasks.current(t),
+                        '原任务附件或临时员工已释放，不能直接续办')
+                root['steps'].append('上轮部分交付（仅供核对，保留已有成果）：' + root['output'][:3000])
+                root.update(state='待处理', output='', resuming_partial=True)
+                root.pop('finished_at', None)
+                t.update(status='已中断', finished=False, completion_report=None, verify_attempts=0)
         require(not t['finished'],'任务已结束')
         if 'rev' in req:
             require(t['rev']==req['rev'],'任务已更新，请刷新')
@@ -333,7 +389,9 @@ class Hub:
             if note:
                 require(isinstance(note,str) and req.get('rev')==t['rev'] and not n.get('coordinator')
                         and n.get('provider')!='portal' and n.get('kind')!='notice','无法为当前节点补充指示')
-                communications.enqueue(t,n['id'],note)
+                # 聊天中的续办指令只交给收件主管，不把原文泄露给失败的叶节点。
+                recipient = t['nodes'][0] if from_chat else n
+                communications.enqueue(t,recipient['id'],note)
                 if n.get('pending') or n.get('tool_queue'):
                     tool_dispatch.abandon(n,'用户补充指示，旧请求剩余项不再执行。')
                 n.pop('budget_reply',None)
@@ -361,8 +419,13 @@ class Hub:
                 queue.extend(child.get('waiting_batch', []))
                 queue.extend(children_of.get(cid, []))
                 if child['state'] in ('受阻', '失败', '已中断'):
+                    # 旧版回传熔断后交主管处理，不能把已做过的工作从头再派一次。
+                    if (from_chat and child['state']=='受阻' and child['id'] in n.get('waiting_batch', ())
+                            and child.get('output','').startswith('通信循环熔断')):
+                        continue
                     child.update(state='待处理', output='')
-                    for field in ('blocked','error','finished_at','recent_turns','pending_wait','planning_only','write_conflicts','self_correct'):
+                    for field in ('blocked','error','finished_at','recent_turns','pending_wait','planning_only','write_conflicts','self_correct',
+                                  'dependency_blocked','provider_failure'):
                         child.pop(field, None)
                     if req.get('rebuild'):
                         child.update(rebuild=True, images_sent=False)
@@ -903,7 +966,7 @@ class Hub:
                 return updated
             if op=="queue":
                 require(req.get("source")=="main","只能从主管发起消息，其他员工仅可查看对话")
-                return self.start(desk,req)
+                return self._continue_message(desk, req) or self.start(desk,req)
             if op=="interject":
                 job = self.jobs.get(req.get('id'))
                 require(job and job.desk is desk, '当前画布没有该运行任务')

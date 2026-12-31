@@ -198,11 +198,11 @@ private fun Composer(session: MobileSession, data: OrchestraSnapshot, room: Orch
         else {
             key(room.id) {
                 OutlinedTextField(draft, { session.drafts[room.id] = it }, Modifier.fillMaxWidth(), enabled = !session.writing,
-                    label = { Text(if (room.id == "main") "给主管留言" else "发给 ${room.name}") }, maxLines = 5, isError = length > 4000)
+                    label = { Text(if (room.id == "main") "给主管留言" else "发给 ${room.name}") }, maxLines = 5, isError = length > OrchestraProtocol.MAX_MESSAGE)
             }
             Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Dim("$length / 4000", Modifier.weight(1f))
-                AccentButton(if (session.writing) "提交中…" else "发送", !session.busy && draft.isNotBlank() && length <= 4000) {
+                Dim("$length / ${OrchestraProtocol.MAX_MESSAGE}", Modifier.weight(1f))
+                AccentButton(if (session.writing) "提交中…" else "发送", !session.busy && draft.isNotBlank() && length <= OrchestraProtocol.MAX_MESSAGE) {
                     session.submit(data, "已发送给 ${room.name}") { client ->
                         client.send(data, room.id, draft)
                         if (session.drafts[room.id] == draft) session.drafts.remove(room.id)

@@ -17,7 +17,7 @@ def visible(tools):
 def _key(name, args):
     if not isinstance(args, dict):
         return None
-    if name == 'report_progress':
+    if name in ('report_progress', 'notify_user'):
         text = args.get('message')
         if not isinstance(text, str) or not 0 < len(text.strip()) <= 24000:
             return None

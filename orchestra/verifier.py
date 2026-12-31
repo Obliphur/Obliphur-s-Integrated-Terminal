@@ -558,6 +558,22 @@ def verify_completion(tree, root_node, candidate_output, ledger, graph, *, llm_c
     gaps = []
     missing_items = []
     completed_items = []
+    # 仅回报受阻不是完成。主管接管写入或补派交付后仍按原始要求和证据验收。
+    join = root_node.get('blocked_join')
+    declared_partial = re.search(r'(?:^|[：:｜\n])\s*(?:【|\*\*)?(?:部分完成|尚未完成|未能完成|无法继续)(?=[，。；：:、】\s*]|$)',
+                                 str(candidate_output or '')[:240])
+    if join and tree.get('write_epoch', 0) == join['writes'] and not any(
+            c.get('parent') == root_node['id'] and c.get('state') == '已完成' and c.get('output')
+            and not c.get('blocked') and c.get('action') != 'notice' for c in tree['nodes'][join['nodes']:]):
+        for child in tree['nodes']:
+            if child['id'] in join['children'] and child.get('state') == '受阻':
+                reason = '待补办：' + str(child.get('alias') or child['target']) + ' · ' + str(child.get('error') or child.get('output') or '未交付')[:160]
+                gaps.append(reason)
+                missing_items.append(reason)
+    if declared_partial:
+        gaps.append('主管明确报告任务未全部完成')
+        if not missing_items:
+            missing_items.append(gaps[-1])
     if eff['conflict']:
         gaps.append('要求存在冲突，请主管明确最终要求：' + eff['conflict_reason'])
         missing_items.append('要求存在冲突：' + eff['conflict_reason'])
@@ -666,7 +682,7 @@ def verify_completion(tree, root_node, candidate_output, ledger, graph, *, llm_c
         if repeated:
             report['review'] += '；补办后缺口未变，已停止重复补办'
     can_repair = (
-        not unavailable and not repeated and not eff['conflict'] and attempts < MAX_VERIFY_REPAIRS
+        not declared_partial and not unavailable and not repeated and not eff['conflict'] and attempts < MAX_VERIFY_REPAIRS
         and root_node.get("provider") != "demo"
         and has_room_capacity and not root_node.get('coordinator')
     )

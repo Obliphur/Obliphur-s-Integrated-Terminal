@@ -20,6 +20,7 @@ class DuplicateTrigger(Exception):
 # 崩溃恢复同时受全局次数和连续无进展次数限制；安全只读进展只重置后者。
 MAX_RESTARTS = 8
 MAX_NO_PROGRESS_RESTARTS = 2
+MAX_MESSAGE = 48000
 
 
 def uid():
@@ -460,7 +461,7 @@ def poll_row(state):
     if state['finished']:
         return brief(state)
     fields = ('message confirmation question approval calls active_rooms active_edges room_states '
-              'preview receipts backup result resume_at')
+              'preview receipts backup result resume_at stop_report')
     return dict(brief(state), **{k:state.get(k) for k in fields.split()})
 
 
@@ -479,6 +480,22 @@ def poll_updates(rows, known):
                 continue
         updates.append(row)
     return updates
+
+
+def _stop_report(tree, first):
+    """无模型交付时给原会话一个系统回执，复用任务状态，不写进模型历史或再发一封信。"""
+    if first.get('source') != 'main' or tree['status'] not in ('失败', '已中断', '超时'):
+        return ''
+    workers = [c for c in tree['nodes'] if c.get('parent') == first['id']]
+    delivered = sum(c['state']=='已完成' and not c.get('blocked') and bool(c.get('output')) for c in workers)
+    summary = f'已保留 {delivered}/{len(workers)} 项直属交付。' if workers else ''
+    if tree.get('effect'):
+        hint = '有操作尚未核实，请先在任务详情核对。'
+    elif tree['seconds'] <= 0 or (tree['limit'] and tree['calls'] >= tree['limit']):
+        hint = '执行额度已用尽，请在任务详情核对后延长。'
+    else:
+        hint = '可在原任务中继续。'
+    return f"系统回执：任务{tree['status']}。{summary}{hint}"
 
 
 def public(tree, rooms_by_id=None, graph=None):
@@ -502,6 +519,7 @@ def public(tree, rooms_by_id=None, graph=None):
                 context_rooms=[] if tree['finished'] else sorted({node['target'] for node in tree['nodes']}),
                 status=tree['status'], task=tree['task'], title=first['message'][:100], message=first['message'][:4000], created=tree['created'], events=tree['events'][-50:],
                 schedule_warnings=tree.get('schedule_warnings', []),
+                stop_report=_stop_report(tree, first), ended=tree.get('run_ended', 0),
                 error=tree['error'], confirmation=bool(tree['question']), question=tree['question'],
                 approval=tree.get('approval'), scoped_approvals=len(tree.get('host_grants', ())),
                 calls=tree['calls'], runs=tree['runs'], limit=tree['limit'],
@@ -667,6 +685,10 @@ class Store:
                 any(event[2] in ('subtask_done', 'parallel_joined', 'work_checkpoint') for event in timeline)
                 and not any(n.get('batch') and not n.get('finished_at') for n in tree['nodes'])):
             tree['safe_checkpoint'] = True
+        if end:
+            tree['run_ended'] = now
+        elif clear or start:
+            tree.pop('run_ended', None)
         rev = tree['rev']+1
         ident = tree['id']
         data = json.dumps(dict(tree,rev=rev), ensure_ascii=False, separators=(',',':'))

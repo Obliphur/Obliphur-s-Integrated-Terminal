@@ -38,9 +38,11 @@ private fun <T> JSONObject.objects(key: String, parse: (JSONObject) -> T): List<
     getJSONArray(key).let { array -> List(array.length()) { parse(array.getJSONObject(it)) } }
 
 internal object OrchestraProtocol {
+    const val MAX_MESSAGE = 48_000
+
     fun send(snapshot: OrchestraSnapshot, target: String, message: String): JSONObject {
         require(target.isNotBlank() && snapshot.rooms.singleOrNull { it.id == target }?.sendable == true)
-        require(message.isNotBlank() && message.codePointCount(0, message.length) <= 4000)
+        require(message.isNotBlank() && message.codePointCount(0, message.length) <= MAX_MESSAGE)
         return JSONObject().put("op", "send").put("canvas", snapshot.canvas).put("revision", snapshot.revision)
             .put("target", target).put("message", message)
     }
@@ -78,7 +80,10 @@ internal object OrchestraProtocol {
                 require(rooms.all { it.id.isNotBlank() } && rooms.distinctBy { it.id }.size == rooms.size)
             },
             objects("messages") {
-                OrchestraMessage(it.string("room"), it.string("from"), it.string("text"), (it.get("time") as Number).toLong())
+                // 当前回环返回毫秒，早期快照为秒；展示统一使用秒。
+                val stamp = (it.get("time") as Number).toLong()
+                OrchestraMessage(it.string("room"), it.string("from"), it.string("text"),
+                    if (stamp >= 100_000_000_000L) stamp / 1000 else stamp)
             },
             objects("tasks") {
                 OrchestraTask(it.string("id"), it.string("title"), it.string("status"), it.string("progress"), it.string("detail"))

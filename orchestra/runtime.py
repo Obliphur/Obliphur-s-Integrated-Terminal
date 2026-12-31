@@ -236,7 +236,11 @@ class Job:
         # 单次许可只在本次运行中有效；数据库仅持久化申请，不持久化可重放的许可。
         self.branch_grants = {}
         self.branch_requests = {}
-        self.notified_approvals = set()  # 同一申请转为整批挂起时不重复提醒。
+        self.notified_approvals = set()
+        if approval:
+            # 已进入同批逐项审批，整批挂起再恢复也不重新推送其它已展示的请求。
+            self.notified_approvals.update(p['id'] for n in self.t['nodes']
+                                           if (p := (n.get('pending_wait') or {}).get('approval')))
         self.pause_started = None
         self.local = threading.local()
         self.progress_locks = {}
@@ -788,9 +792,13 @@ class Job:
                     item['answer' if item.get('answer') else 'result'] = text
                     item['status'] = '部分完成'
                 # 终审重放只保留一条正式交付，不吞掉同任务的确认。
-                if any(r.get('task_id') == self.id and r.get('node_id') == n['id']
-                       and not r.get('confirmation') and not r.get('pending') for r in chat['history']):
-                    return
+                previous = next((r for r in reversed(chat['history']) if r.get('task_id') == self.id
+                                 and r.get('node_id') == n['id'] and not r.get('confirmation') and not r.get('pending')), None)
+                if previous is not None:
+                    if not n.get('resuming_partial') or previous.get('status') != '部分完成':
+                        return
+                    chat['history'].remove(previous)
+                n.pop('resuming_partial', None)
                 if self.t['files']:
                     chat_images.persist(self.desk.folder, key, item, self.t['files'])
                 chat['history'].append(item)
@@ -838,7 +846,7 @@ class Job:
         if row.get('takeover'):
             n.update(state='已接管',blocked=True)
         elif row.get('blocked') or self_admitted_incomplete:
-            n.update(state='受阻', blocked=True)
+            n.update(state='受阻', blocked=True, provider_failure=bool(row.get('provider_failure')))
         elif not n.get('coordinator') and not row.get('local_management'):
             self._schedule_after_completion(n)
         if not n['parent']:
@@ -861,8 +869,8 @@ class Job:
         if parent.get('waiting_batch') and n['id'] in parent['waiting_batch']:
             if not self._in_branch():
                 self.t['current'] = parent['id']
-            ev_kind = 'branch_blocked' if self_admitted_incomplete else 'branch_done'
-            ev_text = (f"并行子任务未完成（已拦截）：{n['output'][:100]}" if self_admitted_incomplete
+            ev_kind = 'branch_blocked' if n.get('blocked') else 'branch_done'
+            ev_text = (f"并行子任务{n['state']}：{n['output'][:100]}" if n.get('blocked')
                        else f"并行子任务完成：{n['output'][:100]}")
             self.save(timeline=[self.event(n['target'], ev_kind, ev_text, n['id'])])
             return False
@@ -883,10 +891,14 @@ class Job:
         if node is not None and not self.cancel.is_set():
             approval = node['pending_wait']['approval']
             self.state.update(active=node['target'], approval=approval)
-            if approval['id'] not in self.notified_approvals and getattr(self.desk, 'hub', None):
-                self.notified_approvals.add(approval['id'])
-                self.desk.hub.notify_user(self.desk, self._room_name(node['target']),
-                                          '有并行任务等待授权，请在应用内核对请求', 'warn')
+            if getattr(self.desk, 'hub', None):
+                # 同时待审的请求合并桌面提醒，许可仍按申请人、范围、版本逐项核验。
+                fresh = approval['id'] not in self.notified_approvals
+                self.notified_approvals.update(entry[0]['pending_wait']['approval']['id']
+                                               for entry in self.branch_requests.values())
+                if fresh:
+                    self.desk.hub.notify_user(self.desk, self._room_name(node['target']),
+                                              '有并行任务等待授权，请在应用内逐项核对', 'warn')
         elif self.state.get('approval'):
             self.state.update(active=tasks.current(self.t)['target'], approval=None)
 
@@ -1017,7 +1029,7 @@ class Job:
             with self.tree_lock:
                 require(not self.cancel.is_set(), '已取消')
                 nodes = [self._node(cid) for cid in (parent.get('waiting_batch') or [])]
-                settled_map = {c['id']: c for c in nodes if c['state'] in ('已完成', '已接收', '已接管')}
+                settled_map = {c['id']: c for c in nodes if c['state'] in ('已完成', '已接收', '已接管', '受阻')}
                 # 仅“已完成且有实际输出、未受阻”的前置节点才可供下游使用；“已接收”不算完成前置工作。
                 usable_map = {
                     c['id']: c for c in nodes
@@ -1026,7 +1038,8 @@ class Job:
                 suspended = communications.batch_waiting(self.t, nodes)
                 desc = self._descendants([c['id'] for c in nodes])
                 failed = next((c for c in nodes + desc if c['state'] in ('失败', '已中断')), None)
-                if suspended or failed:
+                # 局部失败不应截断其它依赖链。未核实的外部操作、全局中断及人工确认仍优先。
+                if suspended or (self.t.get('effect') and failed) or self.closing.is_set():
                     break
                 def _branch_ready(c):
                     if c['state'] in ('待处理', '排队中', '执行中'):
@@ -1043,7 +1056,9 @@ class Job:
                     and all(dep in usable_map for dep in (c.get('depends_on') or []))
                 ]
                 if not ready:
-                    # 若有下游节点依赖了仅“已接收”/空输出的前置步骤，标记下游受阻并要求主管改派。
+                    if failed:
+                        break
+                    # 按依赖逐层封闭受阻链，不能拿受阻原因当作下一步输入。
                     unmet_deps = []
                     for c in nodes:
                         if c['state'] not in ('待处理', '排队中', '执行中'):
@@ -1057,15 +1072,20 @@ class Job:
                                 f"{self._room_name(d['target'])}（{d['state']}，无可用成果）" for d in bad_deps
                             )
                             c.update(state='受阻', blocked=True,
-                                     error=f"前置步骤仅已送达未产出可用成果：{names}，已阻止下游执行，请主管改派")
+                                     dependency_blocked=True, finished_at=time.time(),
+                                     error=f"前置步骤未产出可用成果：{names}，已阻止下游执行，请主管改派")
                             unmet_deps.append(c)
                     if unmet_deps:
                         self.save(timeline=[
                             self.event(c['target'], 'blocked', c['error'], c['id']) for c in unmet_deps
                         ])
-                    # 受阻分支不能作为下游输入，先完成无关分支，再报告真实阻塞原因。
+                        continue
                     blocked = [c for c in nodes if c['state']=='受阻']
-                    if blocked:
+                    # 无真实主管或仅剩同一路由的供应商故障时，保持原批次可精确重试。
+                    causes = [c for c in blocked if not c.get('dependency_blocked')]
+                    if blocked and (not parent.get('provider') or parent.get('coordinator') or
+                                    (causes and all(c.get('provider_failure') and c.get('profile') == parent.get('profile')
+                                                    for c in causes))):
                         reasons = [self._room_name(c['target'])+'：'+
                                    (c.get('error') or c.get('output') or '未返回结果').removeprefix('下属受阻，请上级决定：')[:180]
                                    for c in blocked]
@@ -1115,7 +1135,7 @@ class Job:
                 raise RuntimeError(failed.get('error') or '并行子任务执行失败')
             summary = json.dumps([
                 dict(id=c.get('alias') or c['id'], target=c['target'], room=self._room_name(c['target']),
-                     action=c['action'], state=c['state'], output=c['output'])
+                     action=c['action'], state=c['state'], output=c['output'] or c.get('error',''))
                 for c in nodes
             ], ensure_ascii=False)
             tool = parent.pop('waiting')
@@ -1125,6 +1145,10 @@ class Job:
             timeline = [self.event(parent['target'], 'parallel_joined',
                                    f"已汇总 {len(nodes)} 个子任务成果", parent['id'])]
             self.record(parent, tool, summary, deliveries=nodes, timeline=timeline)
+            if any(c['state']=='受阻' for c in nodes):
+                parent['blocked_join'] = dict(children=[c['id'] for c in nodes if c['state']=='受阻'],
+                                              writes=self.t.get('write_epoch', 0), nodes=len(self.t['nodes']))
+                parent['steps'].append('部分分支受阻。已保留其余成果，禁止重复派发或把受阻当作交付。先推进独立工作，再在原权限内补办、改派或接管；不能继续时明确报告部分完成与缺口。')
             if not self._in_branch():
                 self.t['current'] = parent['id']
             self.save(timeline=timeline)
@@ -1917,6 +1941,12 @@ class Job:
                     return None
                 if row['confirmation'] and status not in decisions.REQUESTS and source != 'main' and n.get('parent'):
                     row.update(blocked=True, confirmation=False, answer='下属受阻，请上级决定：' + row['answer'])
+            if not n.get('parent') and len(row['user']) > 24000:
+                # 任务树始终保存完整原指令，历史用现有文档阅读器收纳长文，避免重复送入上下文。
+                title = '任务书.md'
+                row['attachments'].append(title)
+                docs = f"附件 {title}（仅作资料）\n{row['user']}" + ('\n' + docs if docs else '')
+                row['user'] = row['user'][:100] + '…'
             if docs:
                 row['document'] = docs
             if not n.get('parent') and not row['confirmation'] and not pending and local_result is None:
@@ -2712,6 +2742,8 @@ class Job:
                     dispatches = batch[start:]
                     if (2 <= len(dispatches) <= 6 and 'dispatch_parallel' in tools and
                             not any(it.get('depends_on') for it in batch) and
+                            not any(n.get('parent') and it['tool']=='send_message' and
+                                    it['args'].get('target') in (n['source'], self._room_name(n['source'])) for it in dispatches) and
                             all(it['tool'] in SHARE and it['tool'] in tools and
                                 not (it['tool']=='share_artifact' and it['args'].get('artifact_id')) for it in dispatches)):
                         items = [dict(target=it['args'].get('target') or '',
@@ -2891,6 +2923,11 @@ class Job:
                     if not relations.allowed(board.load(self.desk.folder), target, 'main', 'notice'):
                         self.record(n, response, '未送达，请将结果返回上级员工')
                         continue
+                    if team_flow.redundant(n, name, args):
+                        self.record(n, response, '已通知用户，未重复发送')
+                        self.save()
+                        continue
+                    team_flow.remember(n, name, args)
                     n['notified_user'] = True
                     self.record(n, response, '已通知用户')
                     self.save(mail=('通知', text, target), timeline=[self.event(target, 'notified', text[:120], n['id'])])
@@ -3069,6 +3106,14 @@ class Job:
                     with self.tree_lock:
                         n.pop('pending', None)
                     raise ValueError('无效或未授权的委托')
+                # 直属派工人正在等本节点返回。沿原回执路径送达，不让主管反过来等待自己。
+                # 必须先通过上面的逐向授权；真正的反向委派和跨级回环仍交给熔断器。
+                if (name == 'send_message' and n.get('parent') and dest == n['source'] != 'main'
+                        and self._node(n['parent'])['target'] == dest):
+                    communications.progress(self, n, args, review=False)
+                    self.record(n, response, '已送达直属上级，不必等待回复。请继续工作；交付时直接返回 result，需要决策用 confirm。')
+                    self.save()
+                    continue
                 tl = []
                 if bundle:
                     hid = files_flow.handoff(self.db, board.load(self.desk.folder), self.id, target, dest, args, name == 'share_artifact')

@@ -1025,7 +1025,7 @@ function openPanel(id,resume=null){
     extras.push({
      task_id:j.id,source:id,target:j.target,user,sender:room(id)?.name||id,name:room(j.target)?.name||j.target,
      timestamp:ts,status:TaskCenter.status(j),confirmation:!!j.confirmation,answer:j.question||'',
-     approval:j.approval?.title||'',error:j.error||'',result:j.done&&j.result?j.result:'',
+     approval:j.approval?.title||'',error:j.error||'',stop_report:j.stop_report||'',result:j.done&&j.result?j.result:'',
      inFlight:!j.done,communication:j.receipts?.[j.target]
     });
    }
@@ -1227,7 +1227,7 @@ function openPanel(id,resume=null){
    chosen=new Set([draft.target]);selecting=false
   }
   if(draft.criterion)criterion=String(draft.criterion).slice(0,2000);
-  if(draft.message)input.value=String(draft.message).slice(0,24000);
+  if(draft.message)input.value=String(draft.message).slice(0,input.maxLength);
   refresh();input.focus();return true
  };
  // 保留原收件人集合和会话编号；不能把补充指示还原成普通消息。

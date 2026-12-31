@@ -115,6 +115,13 @@ def main():
     code, pay = U.orchestra_dispatch(svc, env_for(dict(sreq, ts=0)))
     assert code == 200 and decode(pay)["result"]["ok"] is True and len(calls) == n, "重复 rid 不应再转发"
 
+    # 长任务书按字符计数，最宽的 UTF-8 内容也能穿过设备同步层。
+    long_req = dict(sreq, rid='rid-long1', message='🎻' * 48000)
+    code, pay = U.orchestra_dispatch(svc, env_for(long_req))
+    assert code == 200 and decode(pay)['result']['ok'] and calls[-1]['message'] == long_req['message']
+    oversized = dict(long_req, rid='rid-long2', message='x' * (U.ORCH_MAX_BODY + 1))
+    assert U.orchestra_dispatch(svc, env_for(oversized)) == (400, {'error': 'bad-request'})
+
     # 6) config: 无 revision 字段
     creq = {"v": 1, "rid": "rid-0007", "op": "config", "canvas": "main",
             "previous": {"timeout": 60, "retries": 1}, "values": {"timeout": 90, "retries": 0}}

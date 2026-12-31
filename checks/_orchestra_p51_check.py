@@ -3,10 +3,12 @@ import http.client
 import json
 from pathlib import Path
 import shutil
+import sys
 import threading
 from http.server import ThreadingHTTPServer
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import tempstore
 from orchestra import board, context_assembler, engine, project_tools, tasks
 from orchestra.__main__ import Desk, Handler
