@@ -99,9 +99,16 @@ def _call(data):
     return {k: data[k] for k in ('tool', 'args', 'id', 'depends_on') if k in data}
 
 
+_INVISIBLE_EDGE = re.compile(r'^[\s\ufeff\u200b\u200c\u200d\u2060]+|[\s\ufeff\u200b\u200c\u200d\u2060]+$')
+
+
+def _clean_edge(raw):
+    return _INVISIBLE_EDGE.sub('', str(raw or ''))
+
+
 def parse(raw, policy, message, demo=False):
     """非结构化结果默认入档。异常由上层报告，不伪装成静默。"""
-    text = raw.strip()
+    text = _clean_edge(raw)
     if not text:
         raise ValueError("客户端返回空结果")
     direct = re.search(r"[?？]|请回答|请回复|请告诉|上轮|上一轮|查看|查询|为什么|怎么|多少|是什么|能否|是否|如何|哪[个些里]|解释一下|说说",message)
@@ -114,13 +121,22 @@ def parse(raw, policy, message, demo=False):
         if message.startswith("收到") or message in ("谢谢", "好的"):
             return {"reply": text} if policy == "always" else {"silent": True}
     else:
-        stripped = re.sub(r"^```(?:json)?\s*|\s*```$", "", text).strip()
+        stripped = _clean_edge(re.sub(r"^```(?:json)?\s*|\s*```$", "", text))
         try:
             data = json.loads(stripped)
         except ValueError:
-            if re.match(r'^\{\s*"tools?"\s*:', stripped):
-                return {"malformed_tool": stripped[:400]}
-            data = None
+            try:
+                data = json.loads(stripped, strict=False)
+            except ValueError:
+                if re.match(r'^\{\s*"tools?"\s*:', stripped):
+                    return {"malformed_tool": stripped[:400]}
+                m = re.match(r'^\{\s*"(result|reply)"\s*:\s*"(.*)"\s*\}$', stripped, re.S)
+                if m and m.group(2).strip():
+                    inner = (m.group(2).replace('\\n', '\n').replace('\\t', '\t')
+                             .replace('\\"', '"').replace('\\\\', '\\').strip())
+                    data = {m.group(1): inner} if inner else None
+                else:
+                    data = None
         if isinstance(data, dict):
             if data.get("silent") is True:
                 if policy == "always":

@@ -2630,6 +2630,11 @@ class Job:
                             self.save()
                         continue
                 if 'tool' not in response:
+                    if (chat['provider'] != 'demo' and response.get('silent') is True
+                            and n.get('parent') and n.get('action') in ('delegate', 'review')
+                            and policy != 'receive'):
+                        self._self_correct(n, '这是上级委派的任务，不能静默结束；请用 {"result":"..."} 交付实际结果或说明受阻原因。')
+                        continue
                     if chat['provider'] != 'demo' and ('result' in response or 'reply' in response):
                         cand = response.get('result') or response.get('reply')
                         with self.tree_lock:

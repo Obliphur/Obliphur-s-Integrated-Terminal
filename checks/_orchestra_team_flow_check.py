@@ -144,6 +144,22 @@ def integration(root):
         assert len(tree['nodes'][0]['instructions']) == 1 and not tree['task_injections']
         assert sum(e['kind'] == 'interject_queued' for e in events) == 1
         assert not hub.request(dict(op='inbox'))
+
+        # 委派子任务不能以 silent 静默结单，应触发自纠并在交付正文后完成。
+        silent_tries = []
+        def no_silent_delegate(who, msg, ctx):
+            if who == 'one':
+                if '已交付正文' in msg:
+                    return dict(result='汇总完成')
+                return tool('request_task', target='开发', message='请审计模块并汇报')
+            silent_tries.append(msg)
+            if len(silent_tries) == 1:
+                return dict(silent=True)
+            assert '不能静默结束' in msg, msg
+            return dict(result='已交付正文')
+        tree, _ = run(no_silent_delegate)
+        child = next(n for n in tree['nodes'] if n.get('parent'))
+        assert len(silent_tries) == 2 and child['state'] == '已完成' and child['output'] == '已交付正文', child
     finally:
         hub.close()
 

@@ -88,6 +88,19 @@ def check_budgets_and_scale():
     big_res = context_assembler.assemble(big_tree, big_node, {'id': 'boss', 'level': 1}, window=200000, scale=1.0)
     assert len(big_res['step_text']) > 54000, len(big_res['step_text'])
 
+    # 盈余流转只迁移不复制：同时含下属与代码步骤时，总预算绝不超出百万窗口。
+    boss = tasks.node('main', 'boss', '汇总审计结果')
+    boss['steps'] = [json.dumps(['read_file', {'path': 'a.py'}, 'x' * 1200])]
+    sub = tasks.node('boss', 'worker', '子审计', parent=boss['id'], action='delegate')
+    sub.update(state='已完成', output='子任务发现 1 个问题')
+    mix_tree = dict(id=boss['id'], nodes=[boss, sub], scheduled=False, workspace_epoch=0, calls=2)
+    mix_res = context_assembler.assemble(
+        mix_tree, boss, {'id': 'boss', 'level': 1}, window=1000000, scale=1.0,
+        rooms={'boss': {'name': '主管'}, 'worker': {'name': '员工'}},
+    )
+    mb = mix_res['report']['budgets']
+    assert sum(mb[k] for k in ('L0_L1', 'L2', 'L3', 'L4', 'L5')) <= mix_res['report']['window'], mb
+
 
 def check_large_read_context():
     node = tasks.node('main', 'boss', '核对工作区改动')

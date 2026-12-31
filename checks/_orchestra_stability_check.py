@@ -81,6 +81,13 @@ def check_no_console_and_protocol():
     # 损坏工具 JSON 被显式识别为 malformed_tool 而非吞成 result
     bad = protocol.parse('{"tool":"read_artifact","args":{"id":"abc"', "silent", "查一下")
     assert "malformed_tool" in bad
+    # 零宽前导字符不得绕过工具调用或损坏工具 JSON 解析，未转义换行/引号 result 外壳应自动拆开
+    zw_tool = protocol.parse('\u200b{"tools":[{"tool":"read_file","args":{"path":"a.py"}}]}', "silent", "审计")
+    assert zw_tool == {"tools": [{"tool": "read_file", "args": {"path": "a.py"}}]}, zw_tool
+    zw_bad = protocol.parse('\u200b{"tools":[', "silent", "审计")
+    assert "malformed_tool" in zw_bad, zw_bad
+    wrapped = protocol.parse('{"result":"第一行\n第二行含 \\"引号\\" 结束"}', "silent", "汇报")
+    assert wrapped == {"result": '第一行\n第二行含 "引号" 结束'}, wrapped
     # 错误分类脱敏
     k1, m1 = runtime._classify_error(RuntimeError("HTTP 429 rate limit https://secret.example/k=SK123"), "api")
     assert k1 == "rate_limit" and "SK123" not in m1 and "secret.example" not in m1

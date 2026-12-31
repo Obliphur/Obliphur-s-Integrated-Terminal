@@ -86,8 +86,9 @@ def assemble(tree, node, room, *, window, docs='', shared_paths=(), shared_artif
     l1_text = work_progress.resume_info(tree, node, shared_paths, shared_artifacts) or ''
     l0_l1_tokens = metering.calibrated_estimate(l0_text + l1_text, scale)
 
-    # 预算盈余动态流转：未用完的 L0/L1 或 L2 优先补给 L3（或反向补给 L2）
+    # 预算盈余动态流转：未用完的 L0/L1 先从源层扣减，再补给 L2/L3，避免总量超过窗口。
     l0_l1_surplus = max(0, budgets['L0_L1'] - l0_l1_tokens)
+    budgets['L0_L1'] -= l0_l1_surplus
     if has_subtasks and not has_code:
         budgets['L2'] += l0_l1_surplus
     else:
@@ -120,6 +121,7 @@ def assemble(tree, node, room, *, window, docs='', shared_paths=(), shared_artif
     l3_tokens = metering.calibrated_estimate(step_text, scale)
     l3_surplus = max(0, budgets['L3'] - l3_tokens)
     if has_subtasks:
+        budgets['L3'] -= l3_surplus
         budgets['L2'] += l3_surplus
 
     # L2: 协作成果与下属完成状态（独立常驻）
