@@ -506,11 +506,12 @@ class SyncService(
 
     // ---- HTTP (只实现用得到的那一点) ----
 
-    private fun readLine(i: InputStream): String {
+    private fun readLine(i: InputStream, maxLength: Int = Int.MAX_VALUE): String {
         val sb = StringBuilder()
         while (true) {
             val c = i.read()
             if (c < 0 || c == '\n'.code) break
+            check(sb.length < maxLength)
             if (c != '\r'.code) sb.append(c.toChar())
         }
         return sb.toString()
@@ -519,16 +520,22 @@ class SyncService(
     /** request=true: 读的是请求. 请求没有 Content-Length 时请求体长度是 0 —— 以前一律读到连接关闭,
      *  电脑发来的 GET (不带 Content-Length) 就卡到超时, 绑定时一直显示 timed out.
      *  响应没有 Content-Length 时才读到连接关闭. */
-    private fun readMessage(i: InputStream, request: Boolean = false): Triple<String, Map<String, String>, ByteArray> {
-        val first = readLine(i)
+    private fun readMessage(i: InputStream, request: Boolean = false, bounded: Boolean = false): Triple<String, Map<String, String>, ByteArray> {
+        val lineLimit = if (bounded) 8192 else Int.MAX_VALUE
+        val first = readLine(i, lineLimit)
+        // Orchestra 错误只看状态码，不依赖旧版 PC 是否携带 JSON 或 Content-Length。
+        if (bounded && first.split(' ').getOrNull(1) != "200") return Triple(first, emptyMap(), ByteArray(0))
         val headers = HashMap<String, String>()
+        var lines = 0
         while (true) {
-            val l = readLine(i)
+            if (bounded) check(++lines <= 64)
+            val l = readLine(i, lineLimit)
             if (l.isEmpty()) break
             val c = l.indexOf(':')
             if (c > 0) headers[l.substring(0, c).trim().lowercase()] = l.substring(c + 1).trim()
         }
         val n = headers["content-length"]?.toIntOrNull() ?: if (request) 0 else -1
+        if (bounded) check(n in 0..8_000_000)
         val body = if (n >= 0) {
             if (n > 8_000_000) throw IllegalStateException("too large")
             val b = ByteArray(n)
@@ -538,26 +545,41 @@ class SyncService(
                 if (r < 0) break
                 off += r
             }
+            if (bounded) check(off == n)
             b
         } else i.readBytes()
         return Triple(first, headers, body)
     }
 
     private fun http(addr: String, port: Int, method: String, path: String, body: JSONObject?, timeoutMs: Int = 6000,
-                     readTimeoutMs: Int = timeoutMs): Pair<Int, JSONObject> {
-        Socket().use { s ->
+                     readTimeoutMs: Int = timeoutMs, socket: Socket? = null): Pair<Int, JSONObject> {
+        (socket ?: Socket()).use { s ->
             s.connect(InetSocketAddress(addr, port), timeoutMs)
             s.soTimeout = readTimeoutMs
             val data = body?.toString()?.toByteArray(Charsets.UTF_8) ?: ByteArray(0)
             val head = "$method $path HTTP/1.1\r\nHost: $addr:$port\r\nContent-Type: application/json\r\n" +
                 "Content-Length: ${data.size}\r\nConnection: close\r\n\r\n"
             s.getOutputStream().apply { write(head.toByteArray()); write(data); flush() }
-            val (status, _, raw) = readMessage(BufferedInputStream(s.getInputStream()))
+            val (status, _, raw) = readMessage(BufferedInputStream(s.getInputStream()), bounded = socket != null)
             val code = status.split(" ").getOrNull(1)?.toIntOrNull() ?: 0
             val obj = try { if (raw.isEmpty()) JSONObject() else JSONObject(String(raw, Charsets.UTF_8)) } catch (e: Exception) { JSONObject() }
             return code to obj
         }
     }
+
+    /** 仅取已完成配对的 PC。断开、重置或重新绑定时不再接收旧连接上的回复。 */
+    internal fun orchestraPeer(id: String): JSONObject? = lock.withLock {
+        val peer = state.getJSONObject("peers").optJSONObject(id) ?: return null
+        if (dead || id.isBlank() || peer.opt("platform") != "windows" || peer.optBoolean("init") ||
+            state.optJSONObject("wipe_out")?.has(id) == true) return null
+        val key = peer.opt("key") as? String ?: return null
+        if (key.length != 64 || !key.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) return null
+        if ((peer.opt("addr") as? String).isNullOrBlank() || peer.optInt("port") !in 1..65535) return null
+        JSONObject(peer.toString())
+    }
+
+    internal fun orchestraPost(peer: JSONObject, envelope: JSONObject, socket: Socket) =
+        http(peer.getString("addr"), peer.getInt("port"), "POST", "/oit/v1/orchestra", envelope, 3000, 6000, socket)
 
     private fun acceptLoop(s: ServerSocket) {
         while (!dead) {

@@ -288,6 +288,8 @@ def _serve(folder, launch, instance):
         config.CLI_SUBSCRIPTION_ENABLED = int(settings["effective"].get("CLI_SUBSCRIPTION_ENABLED") in (True, 1, "1"))
     hub = Hub(Desk(folder))
     threading.Thread(target=hub.loop, daemon=True).start()
+    from . import mobile_ipc
+    stop_ipc = mobile_ipc.start(hub)
     try:
         browser = launch and "--browser" in sys.argv
         if launch and not browser:
@@ -311,6 +313,7 @@ def _serve(folder, launch, instance):
     except KeyboardInterrupt:
         pass
     finally:
+        stop_ipc()
         hub.close()
 
 

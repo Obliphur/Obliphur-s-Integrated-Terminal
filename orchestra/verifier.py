@@ -14,7 +14,7 @@ _OP_PATTERNS = (
     ("review_artifact", re.compile(r"(?:提交(?:审核|审查)|review_artifact|request_review)")),
 )
 _CLAIM_PATTERNS = (
-    ("write_file", re.compile(r"(?:已(?:成功)?写入|文件已(?:保存|写入|更新)|已修改并保存)")),
+    ("write_file", re.compile(r"(?:已(?:成功)?写入|文件已(?:保存|写入|更新)|已修改并保存|落盘修复|已确认并修复|已修复[^\n。；]{0,20}(?:缺陷|问题|Bug|漏洞)|已(?:修改|改动|更新|落盘)(?:并保存|了)?|新增(?:私有|辅助|文件|方法|函数|路由|接口|\s*helper))", re.I)),
     ("create_artifact", re.compile(r"(?:已创建(?:独立)?成果|已生成\s*Artifact)")),
     ("run_test", re.compile(r"(?:(?:自检|测试)(?:已|都)?(?:全部)?通过(?!后|时|才能|才可)|退出码\s*(?:为\s*)?0)")),
 )
@@ -265,7 +265,7 @@ def detect_fabrication(node, candidate_text, ledger, *, reqs=None, is_root=False
     message = str(node.get('message') or '')
     if acceptance.TRANSLATE.search(_instructions(message)) and not (reqs or {}).get('required_ops'):
         return []  # 译文中的操作描述不是助手自称已执行。
-    text = re.sub(r'(?:未能|没有|并非|不能|无法|尚未|未|未见|并未|不代表|无法确认)(?:确认|证明|声称|保证)?(?:测试|自检|文件)?(?:已)?(?:通过|写入|保存|更新)', '', text)
+    text = re.sub(r'(?:未能|没有|并非|不能|无法|尚未|未|未见|并未|不代表|无法确认)(?:确认|证明|声称|保证|完成|做|做任何)?(?:测试|自检|文件|任何|代码|生产代码)?(?:已)?(?:通过|写入|保存|更新|修复|修改|改动|落盘|新增)', '', text)
     succeeded = set(ledger.get("succeeded_tools") or ())
     # 若仅统计本节点对自身宣称的局部工具动作（非全局子节点）
     node_tools = {c["tool"] for c in ledger.get("tool_calls", []) if c.get("node") == node.get("id") and c["ok"]}
@@ -273,6 +273,8 @@ def detect_fabrication(node, candidate_text, ledger, *, reqs=None, is_root=False
     issues = []
     for tool_name, pat in _CLAIM_PATTERNS:
         if tool_name == 'run_test' and 'run_program' in all_tools and not re.search('测试|自检', text):
+            continue
+        if tool_name == 'write_file' and all_tools.intersection(('write_file', 'edit_file', 'apply_patch')):
             continue
         if pat.search(text) and tool_name not in all_tools:
             issues.append(f"回答声称已完成 {tool_name} 操作，但执行台账中无对应成功调用记录")

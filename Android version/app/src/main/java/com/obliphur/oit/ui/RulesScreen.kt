@@ -342,6 +342,8 @@ fun SyncCard() {
                         try {
                             val d = s.hello(host, port)
                             s.noteFound(d, host)
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
                         } catch (e: Exception) {
                             withContext(Dispatchers.Main) { core.toast(tr("连接失败: {e}", "e" to syncErrorText(e.message ?: e.toString())), "warn") }
                         }
@@ -761,6 +763,8 @@ fun AiSuggestDialog(mode: String, onDismiss: () -> Unit) {
                             ds.forEach { results.add(Triple(dk, it, true)) }
                             ap.forEach { results.add(Triple(ak, it, true)) }
                             step = "result"
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
                         } catch (e: AiError) {
                             error = tr(e.message ?: ""); step = "error"
                         } catch (e: Exception) {

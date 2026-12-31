@@ -71,6 +71,8 @@ fun ModelPicker(profile: () -> Profile, onPick: (String) -> Unit) {
                     version++
                     core.toast(tr("取到 {n} 个模型.", "n" to ids.size), "success")
                     open = true
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (e: AiError) {
                     core.toast(tr(e.message ?: ""), "warn")
                 } catch (e: Exception) {

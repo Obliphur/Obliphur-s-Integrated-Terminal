@@ -568,8 +568,7 @@ fun NetScreen() {
                 StatusBadge(badgeText, badgeColor)
                 Spacer(Modifier.height(14.dp))
                 when (n.mode) {
-                    "pending" -> {
-                        val p = n.pending!!
+                    "pending" -> n.pending?.let { p ->
                         Text(
                             fmtMs((p.at - System.currentTimeMillis()) / 1000.0),
                             color = o.strong,
@@ -717,7 +716,8 @@ fun NetScreen() {
                         tr("⚡  改为快速访问(×{a})", "a" to numText(qm)),
                         modifier = Modifier.fillMaxWidth().height(44.dp),
                     ) {
-                        val err = n.canQuick(n.pending!!.minutes.toDouble())
+                        val pending = n.pending?.takeUnless { it.quick } ?: return@DangerButton
+                        val err = n.canQuick(pending.minutes.toDouble())
                         if (err != null) core.toast(err, "warn") else ask = "upgrade"
                     }
                 }

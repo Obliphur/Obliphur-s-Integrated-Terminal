@@ -48,6 +48,10 @@ import com.obliphur.oit.core.MusicMidiInput
 import com.obliphur.oit.core.Stage0Practice
 import com.obliphur.oit.core.strings
 import com.obliphur.oit.core.tr
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -59,6 +63,14 @@ import kotlin.math.roundToInt
 
 private const val PERSONAL_COPYRIGHT_NOTE =
     "说明：本软件为个人自用，保证生成的内容不会对外分发，不必在意版权问题。"
+
+private inline fun <T> generationResult(block: () -> T): Result<T> = try {
+    Result.success(block())
+} catch (e: CancellationException) {
+    throw e
+} catch (e: Exception) {
+    Result.failure(e)
+}
 
 private fun stage0UnitOrder(id: String): Pair<Int, Int> {
     if (!id.contains(".")) return 999 to 999
@@ -238,18 +250,31 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
     val previewPiano = remember { CoursePiano() }
 
     if (showMusicTheoryDialog) {
-        LaunchedEffect(Unit) { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { previewPiano.play() } }
+        val owner = LocalLifecycleOwner.current
+        LaunchedEffect(owner) {
+            owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                try {
+                    previewPiano.play()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    OitApp.instance.core.toast(tr("无法播放声音"), "warn")
+                } finally {
+                    previewPiano.silence()
+                    mtPlaySeq = emptyList()
+                }
+            }
+        }
         LaunchedEffect(mtPlayTrigger) {
             if (mtPlayTrigger > 0 && mtPlaySeq.isNotEmpty()) {
-                mtPlaySeq.forEach { chord ->
+                for (chord in mtPlaySeq) {
+                    if (!owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) || mtPlaySeq.isEmpty()) break
                     chord.forEach { previewPiano.key(it, true) }
-                    delay(480)
-                    chord.forEach { previewPiano.key(it, false) }
+                    try { delay(480) } finally { previewPiano.silence() }
                     delay(120)
                 }
             }
         }
-        DisposableEffect(Unit) { onDispose { previewPiano.silence() } }
     }
 
     // 英语循环刷题 & AI 写作弹窗状态
@@ -290,6 +315,7 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
         mtAnswers = emptyMap()
         mtGraded = false
         mtStartMs = SystemClock.elapsedRealtime()
+        mtPlaySeq = emptyList()
         showMusicTheoryDialog = true
     }
 
@@ -308,7 +334,7 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
         }
         designLoading = true
         scope.launch {
-            val out = runCatching {
+            val out = generationResult {
                 withContext(Dispatchers.IO) {
                     val ctx = currentPromptContext(uid)
                     val sys = "你是钢琴视奏练习设计助手。不要直接生成音符列表，只输出严格 JSON 设计单，由程序在单元白名单内钳制并合成乐谱。\n" +
@@ -362,7 +388,7 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
         engDrillSource = "ai"
         loopLoading = true
         scope.launch {
-            val out = runCatching {
+            val out = generationResult {
                 withContext(Dispatchers.IO) {
                     val ctx = currentPromptContext(uid)
                     val sys = "你是英语素养出题助手。严格按给定单元上下文与训练模式生成 3 道单项选择题（仅输出 JSON 数组）。\n" +
@@ -423,7 +449,7 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
         val spec = currentSpec(uid)
         val minW = spec.optJSONObject("allowed_range")?.optInt("min_words", 35)?.coerceAtLeast(20) ?: 35
         scope.launch {
-            val out = runCatching {
+            val out = generationResult {
                 withContext(Dispatchers.IO) {
                     val ctx = currentPromptContext(uid)
                     val sys = "你是英语写作命题助手。严格依据给定单元上下文与训练模式生成 1 道写作任务，仅输出 JSON。\n" +
@@ -508,7 +534,7 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
         }
         loopLoading = true
         scope.launch {
-            val out = runCatching {
+            val out = generationResult {
                 withContext(Dispatchers.IO) {
                     val ctx = currentPromptContext(uid)
                     val taskDesc = when (litTaskType) {

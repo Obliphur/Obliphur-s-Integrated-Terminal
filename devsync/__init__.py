@@ -430,6 +430,11 @@ class SyncService(DiscoverMixin, PairMixin, WipeMixin, LinkMixin, DocSyncMixin, 
         except Exception as exc:  # noqa: BLE001
             return 500, {"error": str(exc) or type(exc).__name__}
 
+    # ---- Orchestra (白板 v1): 仅已配对设备, 仅 snapshot/send/config ----
+
+    def _on_orchestra(self, env: dict):
+        return orchestra_dispatch(self, env)
+
     # ---- 绑定: 发起方 ----
 
     # ---- 绑定: 被请求方 ----

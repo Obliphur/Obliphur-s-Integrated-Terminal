@@ -21,7 +21,7 @@ from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler
 
 import securefile
-from devsync.devsync_crypto import file_xor
+from devsync.devsync_crypto import file_xor, unseal, SealError, seal, TS_SKEW
 
 
 PROTO = 1
@@ -308,6 +308,8 @@ def _make_handler(svc):
                 return self._send(*svc._on_sync(body))
             if self.path == "/oit/v1/ai_request":
                 return self._send(*svc._on_ai_request(body))
+            if self.path == "/oit/v1/orchestra":
+                return self._send(*svc._on_orchestra(body))
             if self.path == "/oit/v1/unpair":
                 return self._send(*svc._on_unpair(body))
             if self.path == "/oit/v1/wipe":
@@ -369,6 +371,144 @@ def http_call(addr: str, port: int, method: str, path: str, body=None, timeout: 
         conn.close()
 
 
+# ═══════════════════════ Orchestra (白板 v1) ═══════════════════════
+
+_ORCH_OPS = ("snapshot", "send", "config")
+ORCH_MAX_BODY = 16_000            # 明文上限 (控制消息, 不含快照画面)
+_ORCH_TIMEOUT = 8.5               # 后台转发限时 (客户端整次 9.5s)
+_orch_lock = threading.Lock()
+_orch_done = {}                   # rid -> (完成时刻, 结果或错误元组): 只缓存短时间, 防重复写
+_orch_write_inflight = set()      # 正在执行的 send/config rid: 同 rid 并发只跑一次
+
+
+def _orch_rid(v):
+    if not isinstance(v, str):
+        return None
+    s = v.strip()
+    if not 8 <= len(s) <= 64:
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", s):
+        return None
+    return s
+
+
+def _orch_projection(req: dict):
+    """只保留白板契约字段, 传下去的是干净副本."""
+    op = req.get("op")
+    out = {"v": 1, "rid": req["rid"], "op": op}
+    if op == "send":
+        out["canvas"] = req.get("canvas")
+        out["revision"] = req.get("revision")
+        out["target"] = req.get("target")
+        out["message"] = req.get("message")
+    elif op == "config":
+        out["canvas"] = req.get("canvas")
+        out["previous"] = req.get("previous")
+        out["values"] = req.get("values")
+    return out
+
+
+def _orch_bad(text: str):
+    """业务拒绝: 内层 result, 不是 HTTP 错误."""
+    return None, text
+
+
+def _orch_fail(status: int, text: str):
+    return None, (status, {"error": text})
+
+
+def _orch_call(peer_id: str, rid: str, req: dict):
+    """调本机 IPC; 返回 (内层 result 字典, None) 或 (None, (status, payload))."""
+    try:
+        from orchestra.mobile_ipc import forward
+    except Exception:  # noqa: BLE001 —— 本机模块缺失 / 导入失败
+        return _orch_fail(503, "PC 端 Orchestra 未运行")
+    box = {}
+
+    def work():
+        try:
+            box["ok"] = forward(peer_id, req)
+        except OSError:
+            box["err"] = _orch_fail(503, "PC 端 Orchestra 未运行")
+        except Exception:  # noqa: BLE001
+            box["err"] = _orch_fail(503, "PC 端 Orchestra 未运行")
+
+    t = threading.Thread(target=work, name="orch-fwd", daemon=True)
+    t.start()
+    t.join(_ORCH_TIMEOUT)
+    if t.is_alive():
+        return _orch_fail(503, "PC 端 Orchestra 响应超时")
+    if "err" in box:
+        return box["err"]
+    res = box.get("ok")
+    if not isinstance(res, dict):
+        return _orch_fail(503, "PC 端 Orchestra 未运行")
+    if res.get("v") != 1 or res.get("rid") != rid or not isinstance(res.get("ok"), bool):
+        return _orch_fail(503, "PC 端 Orchestra 未运行")
+    if not res["ok"]:
+        err = res.get("error")
+        return {"v": 1, "rid": rid, "ok": False,
+                "error": err if isinstance(err, str) and err.strip() else "操作被拒绝"}, None
+    return res, None
+
+
+def orchestra_dispatch(svc, env: dict):
+    """POST /oit/v1/orchestra 的处理: 鉴权/解封/校验/去重/限时转发, 返回 (HTTP 状态, 载荷)."""
+    if not isinstance(env, dict):
+        return 403, {"error": "bad-signature"}
+    sender = str(env.get("from") or "")
+    peer = svc.peers().get(sender)
+    if not peer:
+        return 401, {"error": "unpaired"}
+    try:
+        key = bytes.fromhex(peer["key"])
+        body = unseal(key, env)
+    except (KeyError, TypeError, ValueError, SealError):
+        return 403, {"error": "bad-signature"}
+    req = body.get("orchestra") if isinstance(body, dict) else None
+    if not isinstance(req, dict) or req.get("v") != 1:
+        return 400, {"error": "bad-request"}
+    rid = _orch_rid(req.get("rid"))
+    op = req.get("op")
+    if rid is None or op not in _ORCH_OPS:
+        return 400, {"error": "bad-request"}
+    if len(json.dumps(req, ensure_ascii=False).encode("utf-8")) > ORCH_MAX_BODY:
+        return 400, {"error": "bad-request"}
+    req = _orch_projection(req)
+    ck = (sender, rid)
+    now = time.time()
+    write = op in ("send", "config")
+    with _orch_lock:
+        for k, (t0, _v) in list(_orch_done.items()):
+            if now - t0 > TS_SKEW:
+                del _orch_done[k]
+        hit = _orch_done.get(ck)
+        if hit is not None:
+            val = hit[1]
+            if isinstance(val, tuple):
+                return val
+            return 200, seal(key, svc.my_id, {"result": val})
+        if write and ck in _orch_write_inflight:
+            return 409, {"error": "duplicate-request"}
+        if write:
+            _orch_write_inflight.add(ck)
+        # 只读 snapshot 不去重, 但同 rid 仍会走 forward (幂等)
+    try:
+        res, bad = _orch_call(sender, rid, req)
+        if bad is not None:
+            if write:
+                with _orch_lock:
+                    _orch_done[ck] = (time.time(), bad)
+            return bad
+        with _orch_lock:
+            _orch_done[ck] = (time.time(), res)
+        return 200, seal(key, svc.my_id, {"result": res})
+    finally:
+        if write:
+            with _orch_lock:
+                _orch_write_inflight.discard(ck)
+
+
 __all__ = [
     "PROTO",
     "HTTP_PORT",
@@ -420,4 +560,7 @@ __all__ = [
     "peer_net",
     "_make_handler",
     "http_call",
+    "orchestra_dispatch",
+    "_orch_call",
+    "_orch_rid",
 ]

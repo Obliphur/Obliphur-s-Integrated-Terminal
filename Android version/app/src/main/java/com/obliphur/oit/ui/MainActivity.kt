@@ -590,6 +590,7 @@ fun Root(act: MainActivity, pageRequest: MutableStateFlow<String?>) {
     val pages = if (theme == "urban_will") listOf("prescript" to "📜  指令") + PAGES else PAGES
     var prescriptBack by rememberSaveable { mutableStateOf("timer") }
     var settingsTab by rememberSaveable { mutableStateOf("basic") }
+    val inToolbox = page == "settings" && (settingsTab == "toolbox" || settingsTab == "orchestra")
     var statsTab by rememberSaveable { mutableStateOf("overview") }
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
@@ -619,6 +620,8 @@ fun Root(act: MainActivity, pageRequest: MutableStateFlow<String?>) {
         }
         if (parts[0] == "prescript" && page != "prescript") prescriptBack = page
         if (core.jointPick && parts[0] != "contract") core.jointPickCancel()          // 联合行动选词条时去了别的页面: 取消
+        // 导航收集器长期存活，按当前子页判断，避免返回设置时误入上一次的远程会话。
+        if (settingsTab == "toolbox" || settingsTab == "orchestra") settingsTab = "basic"
         page = parts[0]
         if (parts.size > 1) {
             if (parts[0] == "settings") settingsTab = parts[1]
@@ -783,6 +786,11 @@ fun Root(act: MainActivity, pageRequest: MutableStateFlow<String?>) {
                                     "ach" -> tr("🏆  成就")
                                     "cal" -> tr("📅  日历")
                                     "reset" -> tr("🔄  重置")
+                                    "settings" -> when (settingsTab) {
+                                        "toolbox" -> "工具箱"
+                                        "orchestra" -> "Orchestra 手机端"
+                                        else -> navLabel(page, tr("⚙  设置"))
+                                    }
                                     else -> navLabel(page, tr(pages.firstOrNull { it.first == page }?.second ?: page))
                                 }
                                 Text(barTitle)
@@ -839,7 +847,7 @@ fun Root(act: MainActivity, pageRequest: MutableStateFlow<String?>) {
                         }
                         androidx.compose.runtime.key(page) {
                         val scroll = rememberScrollState()
-                        val scrollable = page != "course" && page != "log" && page != "stats" && page != "contract" && page != "comm"
+                        val scrollable = !inToolbox && page != "course" && page != "log" && page != "stats" && page != "contract" && page != "comm"
                         val showDock = shareUi.first && shareUi.second.isNotEmpty()
                         val shareAi = showDock && shareUi.second in Comm.SHARE_DATA_PAGES && core.comm.shareHasAi()
                         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -871,7 +879,7 @@ fun Root(act: MainActivity, pageRequest: MutableStateFlow<String?>) {
                                     androidx.activity.compose.BackHandler { go("stats:ach") }
                                     AchievementScreen { go("stats:ach") }
                                 }
-                                "settings" -> SettingsScreen(settingsTab, { settingsTab = it }, act)
+                                "settings" -> SettingsScreen(settingsTab, { settingsTab = it }, act, drawer.isClosed)
                                 "reset" -> {
                                     androidx.activity.compose.BackHandler { go("settings:basic") }
                                     ResetScreen { go("settings:basic") }

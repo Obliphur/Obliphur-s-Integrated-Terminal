@@ -17,6 +17,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,7 +51,8 @@ private val WHY = mapOf(
 /** 联网页的"📁 文件通道" (MECHANICS 15.6): 选一台绑定的设备和一个文件 / 图片发过去. */
 @Composable
 fun FileChannelButton() {
-    val ctx = LocalContext.current
+    val resolver = LocalContext.current.applicationContext.contentResolver
+    val scope = rememberCoroutineScope()
     val app = OitApp.instance
     var open by remember { mutableStateOf(false) }
     var target by remember { mutableStateOf("") }
@@ -54,24 +60,36 @@ fun FileChannelButton() {
     var busy by remember { mutableStateOf(false) }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        // 对方可能过一会儿才来取: 留住读取权限
-        runCatching { ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-        var name = "file"
-        var size = -1L
-        ctx.contentResolver.query(uri, null, null, null, null)?.use { c ->
-            if (c.moveToFirst()) {
-                c.getColumnIndex(OpenableColumns.DISPLAY_NAME).takeIf { it >= 0 }?.let { name = c.getString(it) ?: name }
-                c.getColumnIndex(OpenableColumns.SIZE).takeIf { it >= 0 && !c.isNull(it) }?.let { size = c.getLong(it) }
-            }
+        busy = true
+        file = null
+        scope.launch {
+            try {
+                file = withContext(Dispatchers.IO) {
+                    // 对方可能过一会儿才来取: 留住读取权限
+                    runCatching { resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                    var name = "file"
+                    var size = -1L
+                    resolver.query(uri, null, null, null, null)?.use { c ->
+                        if (c.moveToFirst()) {
+                            c.getColumnIndex(OpenableColumns.DISPLAY_NAME).takeIf { it >= 0 }?.let { name = c.getString(it) ?: name }
+                            c.getColumnIndex(OpenableColumns.SIZE).takeIf { it >= 0 && !c.isNull(it) }?.let { size = c.getLong(it) }
+                        }
+                    }
+                    Triple(uri, name, size)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                app.core.toast(tr("无法读取文件，请重新选择。"), "warn")
+            } finally { busy = false }
         }
-        file = Triple(uri, name, size)
     }
     PlainButton(tr("📁  文件通道")) {
-        val s = app.sync
-        if (s == null || s.deviceStates().isEmpty()) {
+        val devices = app.sync?.deviceStates().orEmpty()
+        if (devices.isEmpty()) {
             app.core.toast(tr("还没有绑定的设备 (设置 → 基本设置 → 设备同步)."), "info")
         } else {
-            target = target.ifEmpty { s.deviceStates().first().id }
+            if (devices.none { it.id == target }) target = devices.first().id
             open = true
         }
     }
@@ -89,7 +107,7 @@ fun FileChannelButton() {
                 }
                 Dim(tr("文件 / 图片"), size = 13, modifier = Modifier.padding(top = 10.dp))
                 Text(file?.let { "${it.second}  (${if (it.third >= 0) fmtSize(it.third) else "?"})" } ?: tr("还没有选择"))
-                PlainButton(tr("选择文件…"), modifier = Modifier.padding(top = 6.dp)) { pick.launch(arrayOf("*/*")) }
+                PlainButton(tr("选择文件…"), enabled = !busy, modifier = Modifier.padding(top = 6.dp)) { pick.launch(arrayOf("*/*")) }
             }
         },
         confirmButton = {
@@ -99,11 +117,14 @@ fun FileChannelButton() {
                 if (f == null || s == null) {       // 大小未知 (f.third < 0) 也能发: 真正大小按读到的字节算
                     app.core.toast(tr("先选择一个文件."), "warn"); return@TextButton
                 }
-                val who = devices.firstOrNull { it.id == target }?.name ?: "?"
+                val peerId = target
+                val who = devices.firstOrNull { it.id == peerId }?.name ?: "?"
                 busy = true
                 Thread {
                     val result = runCatching {
-                        s.sendFile(target, f.second, f.third) { ctx.contentResolver.openInputStream(f.first)!! }
+                        s.sendFile(peerId, f.second, f.third) {
+                            resolver.openInputStream(f.first) ?: throw java.io.IOException(tr("无法读取文件"))
+                        }
                     }
                     app.main {
                         busy = false

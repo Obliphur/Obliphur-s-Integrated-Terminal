@@ -189,9 +189,51 @@ def check_false_completion_intercept(root):
                    silent=False, answer='尚未完成：前序探索过多，当前没有改动任何文件，也未执行 py_compile 或测试。', result='')
         job._finish_node_to_parent(child, row)
         assert child['state'] == '受阻' and child.get('blocked') is True, child
+        for text in ('未完成实现，仓库未改动。', '本轮未完成全部审计，先交付已确认的缺陷。'):
+            c2 = dict(child, id='c2', state='执行中', output='', blocked=False)
+            job.t['nodes'].append(c2)
+            parent['waiting_batch'].append('c2')
+            job._finish_node_to_parent(c2, dict(row, answer=text))
+            assert c2['state'] == '受阻' and c2.get('blocked') is True, (text, c2)
         print('并行子任务自述尚未完成拦截 OK')
     finally:
         hub.close()
+
+
+def check_fabrication_and_active_rooms_and_telemetry():
+    from orchestra import telemetry, verifier
+    node = {'id': 'n1', 'message': '审计并修复 Bug'}
+    empty_ledger = {'succeeded_tools': [], 'tool_calls': []}
+    claim = '已完成本轮审计与落盘修复：\n1) AndroidLocal.kt 修复：新增私有 helper waitForRemotePhoto'
+    issues = verifier.detect_fabrication(node, claim, empty_ledger, is_root=False)
+    assert issues, '未拦截幻觉修复声明'
+    honest = '本轮未修改任何文件，也未修复任何生产代码。'
+    assert not verifier.detect_fabrication(node, honest, empty_ledger, is_root=False), '误拦诚实未修改声明'
+    edited_ledger = {'succeeded_tools': ['edit_file'], 'tool_calls': [{'node': 'n1', 'tool': 'edit_file', 'ok': True}]}
+    assert not verifier.detect_fabrication(node, claim, edited_ledger, is_root=False), '误拦真实 edit_file 修复声明'
+
+    # active_rooms 在 _sync_room_states 中实时更新
+    from orchestra.runtime import Job
+    fake = object.__new__(Job)
+    fake.rooms = {'one': {'name': '主管'}, 'dev': {'name': '开发'}}
+    fake.t = {
+        'id': 't1', 'current': 'n1', 'status': '执行中', 'finished': False, 'task': '测试',
+        'nodes': [
+            {'id': 'n1', 'parent': '', 'target': 'one', 'source': 'main', 'message': 'm', 'state': '等待并行子任务', 'waiting_batch': ['n2']},
+            {'id': 'n2', 'parent': 'n1', 'target': 'dev', 'source': 'one', 'message': 'c', 'state': '执行中', 'live_op': '读取'},
+        ],
+    }
+    fake.state = {'active_rooms': ['one']}
+    fake._sync_room_states()
+    assert fake.state['active_rooms'] == ['dev'], fake.state['active_rooms']
+
+    # telemetry 统计 OpenAI/DeepSeek cached_tokens
+    tree = {'diagnostics': {}}
+    telemetry.finish(tree, {'usage_events': [{'prompt_tokens': 1000, 'completion_tokens': 50,
+                                              'prompt_tokens_details': {'cached_tokens': 640}}]},
+                     0.0, 'hi', 'ok', failed=False)
+    assert tree['diagnostics']['cache_read_tokens'] == 640, tree['diagnostics']
+    print('幻觉修复拦截、active_rooms 实时刷新与 telemetry cached_tokens OK')
 
 
 if __name__ == '__main__':
@@ -199,6 +241,7 @@ if __name__ == '__main__':
     check_engine_system_prefix()
     check_board_validate_messages()
     check_slow_build_timeout()
+    check_fabrication_and_active_rooms_and_telemetry()
     root = Path(tempstore.mkdtemp('misc', prefix='orchestra-p51-'))
     try:
         check_tasks_public_and_hub_projection(root / 'a')

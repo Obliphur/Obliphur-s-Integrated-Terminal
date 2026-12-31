@@ -61,10 +61,21 @@ fun VoiceDesignDialog(profile: JSONObject, onUse: (String) -> Unit, onDismiss: (
     }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
-            selected = uri; fileId = ""
-            filename = ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-                if (it.moveToFirst()) it.getString(0) else ""
-            }.orEmpty()
+            selected = null; fileId = ""; filename = ""
+            busy = true
+            scope.launch {
+                try {
+                    filename = withContext(Dispatchers.IO) {
+                        ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                            if (it.moveToFirst()) it.getString(0) else null
+                        }.orEmpty().ifBlank { uri.lastPathSegment.orEmpty() }
+                    }
+                    if (filename.isNotBlank()) { selected = uri; status = "" }
+                    else status = tr("无法读取录音，请重新选择。")
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (_: Exception) { status = tr("无法读取录音，请重新选择。") }
+                finally { busy = false }
+            }
         }
     }
     fun create() {

@@ -259,6 +259,11 @@ class Job:
         rs, ae = tasks.compute_room_states(self.t, self.rooms)
         self.state['room_states'] = rs
         self.state['active_edges'] = ae
+        active_rooms = []
+        for node_item in self.t['nodes']:
+            if node_item.get('state') == '执行中' and node_item.get('target') not in active_rooms:
+                active_rooms.append(node_item['target'])
+        self.state['active_rooms'] = active_rooms or [tasks.current(self.t)['target']]
 
     def _set_live_op(self, n, op, *, record=True):
         if not n:
@@ -794,9 +799,9 @@ class Job:
         self_admitted_incomplete = False
         if (n.get('parent') and not row.get('takeover') and not row.get('blocked') and not row.get('pending')):
             out_text = (n.get('output') or '').strip()
-            if (re.match(r'^(?:尚未完成|未能完成|未完成[：:])', out_text)
-                    or (re.search(r'尚未完成|未能完成', out_text[:160])
-                        and re.search(r'没有改动任何文件|未改动任何文件|不能声称交付|未执行', out_text))):
+            if (re.match(r'^(?:本轮|当前)?(?:尚未|未能|未)完成', out_text)
+                    or (re.search(r'(?:尚未|未能|未)完成', out_text[:160])
+                        and re.search(r'没有改动任何文件|未改动任何文件|仓库未改动|不能声称交付|尚未写入', out_text))):
                 self_admitted_incomplete = True
         if row.get('takeover'):
             n.update(state='已接管',blocked=True)

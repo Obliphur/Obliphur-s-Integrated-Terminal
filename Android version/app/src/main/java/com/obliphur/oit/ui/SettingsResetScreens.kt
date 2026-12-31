@@ -98,6 +98,7 @@ private fun settingIndex(theme: String, setup: Boolean, sync: Boolean) = buildLi
     }
     add(SettingHit("timer", "focus.check", FOCUS_TITLE, "专注提醒 确认窗 超时 FOCUS_CHECK_EVERY FOCUS_CHECK_GRACE"))
     if (setup) add(SettingHit("basic", "setup", "结束配置期"))
+    add(SettingHit("basic", "toolbox", "工具箱", "Orchestra 手机端 办公室 排练楼"))
     if (sync) add(SettingHit("basic", "sync", "设备同步", "绑定 设备地址"))
     add(SettingHit("basic", "reset", "重置并清除数据", "重置 清空 卸载 RESET"))
     add(SettingHit("basic", "update", "更新", "版本"))
@@ -256,7 +257,7 @@ private fun Target(active: Boolean, content: @Composable () -> Unit) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SettingsScreen(tab: String, setTab: (String) -> Unit, act: MainActivity) {
+fun SettingsScreen(tab: String, setTab: (String) -> Unit, act: MainActivity, drawerClosed: Boolean = true) {
     val dataVersion by OitApp.instance.version.collectAsState()
     var minuteTick by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) { while (true) { kotlinx.coroutines.delay(60_000); minuteTick++ } }
@@ -269,6 +270,13 @@ fun SettingsScreen(tab: String, setTab: (String) -> Unit, act: MainActivity) {
     val edits = drafts[tab] ?: remember(tab) { mutableStateMapOf<String, String>() }
     var onlyChanged by rememberSaveable(tab) { mutableStateOf(false) }
     var destination by remember { mutableStateOf<SettingHit?>(null) }
+    if (tab == "toolbox" || tab == "orchestra") {
+        ToolboxScreen(act, tab, drawerClosed, setTab) {
+            destination = SettingHit("basic", "sync", "设备同步")
+            setTab("basic")
+        }
+        return
+    }
     val target = destination?.takeIf { it.page == tab }?.key
     var aiSettings by remember { mutableStateOf(false) }
     Column(
@@ -356,6 +364,17 @@ fun SettingsScreen(tab: String, setTab: (String) -> Unit, act: MainActivity) {
                     core.endSetupPeriod()
                 }
             } }
+            Target(target == "toolbox") {
+                SettingsCard(Modifier.clickable { setTab("toolbox") }) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("工具箱", fontWeight = FontWeight.Bold, color = o.text)
+                            Dim("Orchestra 手机端 · 需连接 PC", size = 13)
+                        }
+                        Text("进入 ›", color = o.accent)
+                    }
+                }
+            }
             if (OitApp.instance.sync != null) Target(target == "sync") { SyncCard() }
         }
 
@@ -749,7 +768,10 @@ private fun ChimePicker(key: String) {
         }
     }
     if (custom) {
-        val label = remember(value) { audioName(ctx, value) }
+        var label by remember(value) { mutableStateOf("") }
+        LaunchedEffect(value) {
+            label = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { audioName(ctx, value) }
+        }
         Dim("🎵 " + label, size = 12, color = o.dim)
     }
 }

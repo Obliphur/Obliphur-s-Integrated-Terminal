@@ -628,12 +628,17 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, onPra
                             statusIsError = true
                         } else {
                             val prompt = "请根据这份课程学习日报反馈实际学习情况，指出一项值得保持的做法和一项可执行的下一步。只依据记录，不推断未记录的成绩或完成情况。\n\n$summary"
-                            val error = try {
-                                withContext(Dispatchers.IO) { core.comm.setCourseReviewDraft(prompt); core.comm.send("") }
-                            } catch (failure: Exception) {
-                                failure.message ?: tr("消息发送失败")
+                            val (error, saved) = withContext(Dispatchers.IO) {
+                                val failureText = try {
+                                    core.comm.setCourseReviewDraft(prompt)
+                                    core.comm.send("")
+                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                    throw cancelled
+                                } catch (failure: Exception) {
+                                    failure.message?.takeIf { it.isNotBlank() } ?: tr("消息发送失败")
+                                }
+                                failureText to store.finishReport(course.id, reportId, failureText.isEmpty())
                             }
-                            val saved = withContext(Dispatchers.IO) { store.finishReport(course.id, reportId, error.isEmpty()) }
                             sending = false
                             if (error.isNotEmpty()) {
                                 status = error
@@ -1672,6 +1677,8 @@ private fun Classroom(
                         comm.send(prompt)
                     }
                     if (result.isEmpty()) go("comm") else error = result
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
                 } catch (failure: Exception) {
                     error = failure.message ?: tr("消息发送失败")
                 } finally {
