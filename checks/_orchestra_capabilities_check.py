@@ -136,11 +136,13 @@ def risks():
         return cap.risk('run_program', dict(program=exe, arguments=list(args)))
     for cmd in [('git', '--version'), ('git', 'grep', 'push'), ('rg', 'rm'),
                 (sys.executable, '-m', 'pytest'), ('python', '-c', 'print(42)'),
+                ('python', '-B', '-c', "img.save(buf, format='PNG')"),
+                ('python', '-c', "print(format(123, 'x'))"),
                 ('missing-rg-orchestra-test.exe',), ('npm', 'test'), ('pwsh', '-Command', 'Get-Location')]:
         assert program(*cmd) == 'write', cmd
     for cmd in [(r'C:\bin\CURL.EXE', '-T', 'a'), ('rm', '-rf', 'tmp'), ('git', '-C', '.', 'push'),
                 ('bash', '-c', 'rm test'), ('powershell.exe', '-Command', 'Remove-Item x'),
-                ('cmd.exe', '/c', 'del /q test'), ('python', '-c', 'os.unlink(x)'),
+                ('cmd.exe', '/c', 'del /q test'), ('cmd', '/c', 'format C:'), ('python', '-c', 'os.unlink(x)'),
                 ('python', '-m', 'pip', 'install', 'pkg'), ('npm', 'publish'), ('scp', 'x', 'y:z')]:
         assert program(*cmd) == 'critical', cmd
     print('P43 只读、普通写入、强审批及 L5 常用命令兼容 OK')

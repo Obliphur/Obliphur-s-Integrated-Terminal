@@ -192,9 +192,25 @@ def bounded():
     print('窗口及纠偏历史上限', len(node['loop_guard']['window']), len(node['loop_history']), '实测序列化长度', len(data))
 
 
+def post_edit_verify_nudge():
+    node = {'evidence': [['write_file', {'path': 'a.py'}, '已写入', True]], 'calls': 0}
+    last = None
+    for i in range(1, 7):
+        node['calls'] = i
+        last = loop_guard.observe(node, 'run_program', {'program': 'python', 'arguments': ['-c', f'print({i})']}, f'退出码 0\nok {i}')
+        if i < 6:
+            assert last['action'] == 'continue', (i, last)
+    assert last['action'] == 'guide' and '反复执行等价验证' in last['hint'], last
+    assert node['loop_guard']['strikes'] == 0
+    # 后续产生新改动（changed=True）时计数器清零，不会误报
+    reset_res = loop_guard.observe(node, 'edit_file', {'path': 'a.py'}, '已编辑', changed=True)
+    assert reset_res['action'] == 'continue' and node['loop_guard']['verify_pass'] == 0
+
+
 if __name__ == '__main__':
     positive()
     negative()
     recall_coverage()
     bounded()
+    post_edit_verify_nudge()
     print('Orchestra P39 节点内工具循环与纠偏 OK')

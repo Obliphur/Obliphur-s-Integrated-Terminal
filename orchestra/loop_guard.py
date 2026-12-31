@@ -444,6 +444,20 @@ def evaluate_turn(node, tree, rooms=None, *, raw='', calls=None, step_changed=Fa
     return dict(action=action, level=level, hint=hint, tool=tool_label, count=repeats + 1, reason=reason, suppress=suppress)
 
 
+def _passed_verify(name, output):
+    if name not in ('run_program', 'project_test', 'run_test'):
+        return False
+    meta = getattr(output, 'metadata', None)
+    if isinstance(meta, dict) and meta.get('exit_code') == 0:
+        return True
+    return str(output or '').lstrip().startswith('退出码 0')
+
+
+def _has_edits(node):
+    return any(isinstance(ev, (list, tuple)) and len(ev) >= 4 and ev[0] == 'write_file' and bool(ev[3])
+               for ev in (node.get('evidence') or ()))
+
+
 def observe(node, name, args, output, *, changed=False, elapsed=0.0, tree=None):
     """每个工具落账后调用。changed 表示确认的实际进展，elapsed 是本次耗时（秒）。"""
     quiet = dict(action='continue', hint='', period=0)
@@ -465,10 +479,13 @@ def observe(node, name, args, output, *, changed=False, elapsed=0.0, tree=None):
             or (current['kind'] in ('read', 'diff') and _new_result(current, rows))):
         rows = []
         state = node['loop_guard'] = dict(context=context, done=max(done, state.get('done', 0)),
-                                          write=write, window=rows, count=0, seconds=0.0, strikes=0, next_at=0)
+                                          write=write, window=rows, count=0, seconds=0.0, strikes=0, next_at=0,
+                                          verify_pass=0, verify_nudged=0)
     state.update(versions=version_stamp, files=len(versions))
     if changed:
         return quiet
+    if _has_edits(node) and _passed_verify(name, output):
+        state['verify_pass'] = int(state.get('verify_pass') or 0) + 1
     current['fresh'] = _fresh(current, rows)
     rows.append(current)
     del rows[:-_WINDOW]
@@ -483,6 +500,15 @@ def observe(node, name, args, output, *, changed=False, elapsed=0.0, tree=None):
         return quiet
     hit = _detect(state)
     if not hit:
+        vpass = int(state.get('verify_pass') or 0)
+        vnudged = int(state.get('verify_nudged') or 0)
+        if vpass >= 6 and vpass - vnudged >= 6:
+            state.update(verify_nudged=vpass, last_call=call)
+            hint = '文件修改后已连续多次通过命令/检查验证且代码未再变化；如覆盖已充分，请直接汇总并交付结果，避免反复执行等价验证。'
+            history = node.setdefault('loop_history', [])
+            history.append(dict(action='guide', reason='写后连续验证收敛提醒', period=0, focus='verify', level=1, step=state['count'], tool=name))
+            del history[:-_HISTORY]
+            return dict(action='guide', hint=hint, period=0, tool=name, count=state['count'])
         return quiet
     reason, period, focus = hit
     level = min(3, state['strikes'] + 1)

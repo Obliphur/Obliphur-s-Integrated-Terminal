@@ -173,7 +173,7 @@ _GIT_READ = {'status', 'diff', 'staged', 'branch', 'log', 'upstream'}
 
 # 程序参数是独立字符串，不把路径、提交说明或搜索词一概解释为 shell。
 _DANGEROUS = re.compile(
-    r'\b(?:rm|rmdir|unlink|shred|del|erase|rd|remove-item|clear-content|(?<!\.)format|diskpart|mkfs|dd|'
+    r'\b(?:rm|rmdir|unlink|shred|del|erase|rd|remove-item|clear-content|(?<!\.)format(?!\s*[=(])|diskpart|mkfs|dd|'
     r'curl|wget|scp|sftp|ftp|rsync|ssh|rclone|send-mailmessage|invoke-webrequest|invoke-restmethod|iwr|irm|'
     r'publish|upload|git\s+(?:push|clean|rm)|git\s+reset\s+--hard)\b'
     r'|\.(?:remove|unlink|rmdir|rmtree|rmSync|unlinkSync|delete|post|put|sendmail|urlopen)\s*\('
