@@ -223,7 +223,8 @@ def _default_call_model(
 
 
 def _norm_compare_text(s: str) -> str:
-    t = re.sub(r"\s+", "", str(s or "").lower())
+    # 基因型、化学式和变量名的大小写会改变含义。
+    t = re.sub(r"\s+", "", str(s or ""))
     t = t.replace("，", ",").replace("；", ";").replace("。", ".").replace("$", "")
     return t
 
@@ -347,7 +348,7 @@ def transcribe_dual(
     t0_txt = _norm_compare_text(p0.get("raw_markdown_latex") or "")
     t1_txt = _norm_compare_text(p1.get("raw_markdown_latex") or "")
     all_uncertain = list(dict.fromkeys([*(p0.get("uncertain_spans") or []), *(p1.get("uncertain_spans") or [])]))
-    agreed = (a0 == a1) and (bool(a0) or t0_txt == t1_txt) and not all_uncertain
+    agreed = (a0 == a1) and (t0_txt == t1_txt) and not all_uncertain
     return {
         **p0,
         "status": "consensus" if agreed else "needs_user_confirm",
@@ -682,6 +683,7 @@ def arbitrate_dispute(
         "expected_answer": str(exercise.get("expected_answer") or exercise.get("answer") or ""),
         "solution": str(exercise.get("solution") or "")[:2000],
         "user_answer": str(exercise.get("user_answer") or "")[:2000],
+        "user_process": str(exercise.get("user_process") or "")[:4000],
         "previous_feedback": str(exercise.get("process_feedback") or "")[:1500],
         "previous_verdict": "PASS" if exercise.get("is_correct") else "NEEDS_WORK",
         "student_dispute_reason": str(dispute_reason or "")[:500],

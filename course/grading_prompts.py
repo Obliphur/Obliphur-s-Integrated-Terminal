@@ -393,47 +393,37 @@ def parse_grading_result(raw_text: str, *, confirmed_transcription: bool = False
         return base
 
     if isinstance(obj, dict):
-        v_raw = str(obj.get("verdict") or "").strip().upper()
+        v_raw = " ".join(str(obj.get("verdict") or "").upper().split())
         p_raw = obj.get("passed")
-        verdict = ""
-        if v_raw in VERDICTS:
-            verdict = v_raw
-        elif "UNREADABLE" in v_raw:
-            verdict = "UNREADABLE"
-        elif "CONFLICT" in v_raw:
-            verdict = "CONFLICT"
-        elif "INVALID" in v_raw:
-            verdict = "QUESTION_INVALID"
-        elif "NEEDS_WORK" in v_raw or "FAIL" in v_raw:
+        # 只匹配完整结论；仅缺失结论时才允许用布尔 passed 补判。
+        if v_raw in ("NEEDS_WORK", "NEEDS WORK", "FAIL", "FAILED", "NOT PASS", "NOT PASSED",
+                     "NOT_PASS", "NOT_PASSED", "未通过", "不通过", "错误", "有误"):
             verdict = "NEEDS_WORK"
-        elif "PASS" in v_raw:
+        elif v_raw in ("PASS", "PASSED", "通过", "正确"):
             verdict = "PASS"
-
-        if not verdict:
-            if p_raw is True:
-                verdict = "PASS"
-            elif p_raw is False:
-                verdict = "NEEDS_WORK"
-            elif p_raw is None and ("passed" in obj):
-                verdict = "UNREADABLE"
+        elif v_raw in VERDICTS:
+            verdict = v_raw
+        elif v_raw == "INVALID":
+            verdict = "QUESTION_INVALID"
+        elif not v_raw and isinstance(p_raw, bool):
+            verdict = "PASS" if p_raw else "NEEDS_WORK"
+        else:
+            verdict = "UNREADABLE"
 
         t_conf = str(obj.get("transcription_confidence") or "high").strip().lower()
         if t_conf not in ("high", "medium", "low"):
             t_conf = "medium"
 
         passed: bool | None = None
-        if verdict == "PASS":
-            passed = True
-        elif verdict == "NEEDS_WORK":
-            passed = False
+        if verdict in ("PASS", "NEEDS_WORK"):
+            passed = verdict == "PASS"
+            if isinstance(p_raw, bool) and p_raw != passed:
+                verdict = "UNREADABLE"
+                passed = None
 
         # 若明确返回低置信度转录且尚未经过人工核对确认，强行拒判避免误入错题本
         if t_conf == "low" and not confirmed_transcription and verdict in ("PASS", "NEEDS_WORK"):
             verdict = "UNREADABLE"
-            passed = None
-
-        if verdict in ("UNREADABLE", "CONFLICT", "QUESTION_INVALID") or not verdict:
-            verdict = verdict or "UNREADABLE"
             passed = None
 
         regions = obj.get("unreadable_regions")

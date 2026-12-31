@@ -647,7 +647,8 @@ def prepare_grade_image(
     need_resize = bool(orig_w and orig_h and max(orig_w, orig_h) > max_side)
     fits = _fits_budget(len(data), eff_max_bytes, b64_limit)
 
-    # JPEG 先尝试无损剥离 GPS/APP1 等元数据（若无旋转需求且格式兼容）
+    # JPEG 先尝试无损剥离 GPS/APP1 等元数据（若无旋转需求且格式兼容）。
+    # 注意：Orientation!=1 时绝不能剥离 APP1，否则查看器失去方向信息。
     cur = data
     cur_mime = in_mime
     if fmt == "jpeg" and not rotated and fits and not need_resize:
@@ -725,8 +726,9 @@ def prepare_grade_image(
         )
         return best_bytes, best_mime, meta
 
-    # 极端兜底（非 win32 且无可用编码器）：JPEG 至少剥离元数据
-    if fmt == "jpeg":
+    # 极端兜底（非 win32 且无可用编码器）：只有在无需旋正时才可剥离元数据；
+    # Orientation=6 等未实际旋正时，必须保留 APP1 方向信息供查看器兜底。
+    if fmt == "jpeg" and not rotated:
         cur = strip_jpeg_metadata(data)
     meta["sent_bytes"] = len(cur)
     return cur, cur_mime, meta

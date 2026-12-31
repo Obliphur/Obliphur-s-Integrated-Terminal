@@ -320,45 +320,45 @@ def review_question_images(
         _build_image_user_content = None
 
     can_generate = bool(isinstance(image_gen_profile, dict) and image_gen_profile)
-    tools = available_diagram_tools(subject)
     sys_prompt = _review_system_prompt(subject, can_generate=can_generate)
     attempts = 0
     fixed_fields: list[str] = []
     last_reason = ""
     last_model = ""
     last_error = ""
-    status = "failed"
+    status = "failed_unverified"
     t0 = time.monotonic()
     for _round in range(max(1, int(max_rounds))):
-        active_prof = profiles[0]
-        urls, metas = _review_images_for_call(
-            out,
-            media_store,
-            protocol=str(active_prof.get("protocol") or "openai"),
-            model=str(active_prof.get("model") or ""),
-        )
-        if not urls:
-            status = "failed_unverified"
-            last_error = "未找到可送检的题目配图截图"
-            break
         review: dict[str, Any] | None = None
+        user_text = (
+            f"学科：{subject or '未指定'}\n"
+            f"题干：\n{str(out.get('stem') or '')[:12000]}\n\n"
+            "请核对以上题干与所附配图截图，按指定 JSON 返回结果。"
+        )
         for prof in profiles:
+            try:
+                if _build_image_user_content is None:
+                    raise RuntimeError("视觉消息构建器不可用")
+                urls, metas = _review_images_for_call(
+                    out, media_store,
+                    protocol=str(prof.get("protocol") or "openai"),
+                    model=str(prof.get("model") or ""),
+                )
+                if not urls:
+                    raise ValueError("未找到可送检的题目配图截图")
+                content = _build_image_user_content(
+                    prof, urls, user_text, image_metas=metas, label_pages=True, max_images=max(4, len(urls))
+                )
+                if not isinstance(content, list) or not any(
+                    isinstance(block, dict) and ("image" in str(block.get("type", "")) or "inlineData" in block)
+                    for block in content
+                ):
+                    raise ValueError("视觉消息缺少图片块")
+            except Exception as exc:
+                last_error = f"构建视觉送检消息失败: {exc}"[:300]
+                continue
             attempts += 1
             last_model = str(prof.get("model") or prof.get("label") or "")
-            user_text = (
-                f"学科：{subject or '未指定'}\n"
-                f"题干：\n{str(out.get('stem') or '')[:12000]}\n\n"
-                "请核对以上题干与所附配图截图，按指定 JSON 返回结果。"
-            )
-            try:
-                if _build_image_user_content is not None:
-                    content = _build_image_user_content(
-                        prof, urls, user_text, image_metas=metas, label_pages=True, max_images=max(4, len(urls))
-                    )
-                else:
-                    content = user_text
-            except Exception:
-                content = user_text
             try:
                 raw = call_fn(prof, sys_prompt, [{"role": "user", "content": content}], json_output=True)
                 parsed = raw if isinstance(raw, dict) else extract_json_object(str(raw or ""))
@@ -369,7 +369,9 @@ def review_question_images(
             except Exception as exc:
                 last_error = str(exc).strip()[:240]
         if review is None:
-            status = "error"
+            status = "failed_unverified"
+            if not last_error:
+                last_error = "所有视觉检验模型均未能完成配图核对"
             break
         last_reason = str(review.get("reason") or "").strip()[:600]
         if review.get("ok"):
@@ -387,11 +389,11 @@ def review_question_images(
                 image_generate_fn=image_generate_fn,
             )
         except Exception as exc:
-            status = "error"
+            status = "failed_unverified"
             last_error = str(exc)[:300]
             break
         if not fields:
-            status = "failed"
+            status = "failed_unverified"
             last_error = last_error or "配图检验未通过，且检验模型未给出可用的修正"
             break
         fixed_fields.extend(fields)

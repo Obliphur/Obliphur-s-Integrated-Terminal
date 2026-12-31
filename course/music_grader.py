@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import statistics
+from bisect import bisect_left
+from collections import deque
 
 from .grading import (
     EXCELLENCE_LINE,
@@ -213,6 +215,62 @@ def grade_melody_playback(expected_midis: list[int], played_midis: list[int]) ->
     }
 
 
+def _align_performance(beat_groups: list[list[tuple[int, dict]]], notes_on: list[dict], beat_ms: float) -> dict[int, int]:
+    """按拍做最长子序列对齐；返回谱面索引到唯一落键索引的映射。"""
+    pitches = [int(note["midi"]) for note in notes_on]
+    # best[j] 是前 j 个落键能取得的最大命中数及其回溯链。跳过整拍或任意落键都不消耗另一侧。
+    best = [(0, None)] * (len(pitches) + 1)
+    for group in beat_groups:
+        expected: dict[int, list[int]] = {}
+        for ei, note in group:
+            expected.setdefault(int(note["midi"]), []).append(ei)
+        recent = {m: deque(maxlen=len(indices)) for m, indices in expected.items()}
+        previous = best.copy()
+        for ri, midi in enumerate(pitches):
+            if best[ri][0] > best[ri + 1][0]:
+                best[ri + 1] = best[ri]
+            if midi not in expected:
+                continue
+            # 每种音高只需保留本拍所需数量的最近落键。取最后 k 个能为前面各拍留下最长前缀。
+            recent[midi].append(ri)
+            hits = sorted((r, e) for m, keys in recent.items() for r, e in zip(keys, expected[m]))
+            for k, (start, _) in enumerate(reversed(hits), 1):
+                count, path = previous[start]
+                if count + k > best[ri + 1][0]:
+                    best[ri + 1] = (count + k, (path, hits[-k:]))
+
+    matched: dict[int, int] = {}
+    path = best[-1][1]
+    while path is not None:
+        path, hits = path
+        for ri, ei in hits:
+            matched[ei] = ri
+
+    # 仅在相邻拍交界处补回轻微抢拍或迟落的音。只用原始对齐作锚，避免补配向多拍传播。
+    anchors = {matched[ei]: gi for gi, group in enumerate(beat_groups) for ei, _ in group if ei in matched}
+    keys = sorted(anchors)
+    tolerance_ms = min(120.0, beat_ms * 0.25)
+    for ri, midi in enumerate(pitches):
+        if ri in anchors:
+            continue
+        pos = bisect_left(keys, ri)
+        candidates = []
+        if pos < len(keys):
+            candidates.append((keys[pos], anchors[keys[pos]] + 1))
+        if pos:
+            candidates.append((keys[pos - 1], anchors[keys[pos - 1]] - 1))
+        for anchor, gi in candidates:
+            if not 0 <= gi < len(beat_groups):
+                continue
+            if abs(float(notes_on[ri]["ts_ms"]) - float(notes_on[anchor]["ts_ms"])) > tolerance_ms:
+                continue
+            ei = next((i for i, n in beat_groups[gi] if i not in matched and int(n["midi"]) == midi), None)
+            if ei is not None:
+                matched[ei] = ri
+                break
+    return matched
+
+
 def grade_performance_take(
     expected_notes: list[dict],
     recorded_events: list[dict],
@@ -260,9 +318,7 @@ def grade_performance_take(
     bpm_target = max(30.0, float(target_bpm or 60.0))
     bpm_measures = _beats_per_measure(time_sig)
 
-    # 1. 按拍分组匹配预期音符（允许同拍多音和弦内部任意逆序落键，不提前推进游标）
-    used_rec: set[int] = set()
-    matched_pairs: list[tuple[int, int]] = []  # (exp_idx, rec_idx)
+    # 1. 同拍和弦内部无序，拍与拍之间按演奏顺序对齐。
     note_results: list[dict] = []
     red_measures_set: set[int] = set()
 
@@ -274,33 +330,14 @@ def grade_performance_take(
         else:
             beat_groups.append([(ei, en)])
 
-    rec_cursor = 0
-    for grp in beat_groups:
-        gsize = len(grp)
-        win_start = max(0, rec_cursor - max(2, gsize))
-        win_end = min(len(notes_on), rec_cursor + max(5, gsize + 3))
-        group_max_ri = -1
-        for ei, en in grp:
-            target_midi = int(en["midi"])
-            found_ri = None
-            for ri in range(win_start, win_end):
-                if ri in used_rec:
-                    continue
-                if int(notes_on[ri]["midi"]) == target_midi:
-                    found_ri = ri
-                    break
-            if found_ri is not None:
-                used_rec.add(found_ri)
-                matched_pairs.append((ei, found_ri))
-                if found_ri > group_max_ri:
-                    group_max_ri = found_ri
-                note_results.append({"index": ei, "midi": target_midi, "beat": en["beat"], "ok": True})
-            else:
-                measure_no = int(float(en["beat"]) // bpm_measures) + 1
-                red_measures_set.add(measure_no)
-                note_results.append({"index": ei, "midi": target_midi, "beat": en["beat"], "ok": False})
-        if group_max_ri >= 0:
-            rec_cursor = max(rec_cursor, group_max_ri + 1)
+    target_beat_ms = 60000.0 / bpm_target
+    matched = _align_performance(beat_groups, notes_on, target_beat_ms)
+    matched_pairs = sorted(matched.items())
+    for ei, en in enumerate(exp_sorted):
+        ok = ei in matched
+        note_results.append({"index": ei, "midi": int(en["midi"]), "beat": en["beat"], "ok": ok})
+        if not ok:
+            red_measures_set.add(int(float(en["beat"]) // bpm_measures) + 1)
 
     extra_wrong = max(0, len(notes_on) - len(matched_pairs))
     matched_count = len(matched_pairs)
@@ -320,7 +357,6 @@ def grade_performance_take(
         if db > 0.1 and dt > 0:
             beat_ms_estimates.append(dt / db)
 
-    target_beat_ms = 60000.0 / bpm_target
     if beat_ms_estimates:
         est_beat_ms = statistics.median(beat_ms_estimates)
         achieved_bpm = round(60000.0 / max(150.0, est_beat_ms), 1)
