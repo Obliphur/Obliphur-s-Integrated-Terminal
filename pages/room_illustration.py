@@ -23,7 +23,7 @@ ILLUSTRATION_JS = r"""
     }
     function fall({side,flow,profile,back}){
       if(cut==='short'||cut==='bob')return;
-      c.save();c.translate(0,2);c.scale(1.05,1.04);
+      c.save();c.translate(0,2);c.scale(1.07,1.03);
       const tails=cut==='twin',pony=cut==='pony';
       const tint=twin&&!wear.dyed?'#d9a5ff':light;
       for(const s of [-1,1]){
@@ -90,34 +90,34 @@ ILLUSTRATION_JS = r"""
     // 每种脸型分别定义颊宽、下颌深度、眼距、眼高和外眼角倾角。
     function head(model,dir,blink){
       const [cheek,jaw,span,rise,tilt]={
-        user:[15.4,31.4,6.15,.95,-.02],claudia:[15.8,31.5,6.25,1.06,-.04],
-        charlotte:[15.2,31.7,6.1,1.0,.01],gemina:[16.0,31.3,6.35,1.1,-.02]
+        user:[16.0,30.6,7.05,.80,-.02],claudia:[16.4,30.7,7.20,.88,-.03],
+        charlotte:[15.8,30.9,7.00,.84,.01],gemina:[16.5,30.5,7.25,.90,-.02]
       }[model];
       const back=dir.startsWith('n'),profile=dir==='e'||dir==='w';
       const side=dir.endsWith('e')?1:dir.endsWith('w')?-1:0;
-      const short=cut==='short',turn=profile?9:side?3.85:0;
+      const short=cut==='short',turn=profile?9.5:side?5.0:0;
       // 斜面共用一条面中线，转向只影响轮廓和远眼宽度，不单独平移嘴和下巴。
       const hair=short?grad(-9,30,deep,base,mid,base,mid,deep):grad(-9,30,mid,light,base,mid,deep);
-      c.save();c.translate(0,1.5);c.scale(1.07,1.06);
+      c.save();c.translate(0,2.2);c.scale(1.13,1.00);
       c.save();if(side<0)c.scale(-1,1);
       if(profile){
-        path('M-18.8 11 C-19 -15 15 -16 17.6 7 Q18 12 14 17 L5 26 Q-3 28 -12 22 Q-19 18 -18.8 11Z',hair,edge,.62);
-      }else oval(0,10,18.9,19.2,hair,edge,.62);
+        path('M-20.5 11 C-21 -14 16 -14 18.2 7 Q18.5 12 14.5 17 L5.5 26.5 Q-3 28.5 -13.5 23 Q-20.5 18 -20.5 11Z',hair,edge,.62);
+      }else oval(0,10.5,19.6,18.5,hair,edge,.62);
       if(short&&!profile){
         path('M-17 11 Q-20 20 -15 26 L-15 22 Q-13 28 -9 28 L-9 25 Q0 32 9 26 L8 28 Q15 26 15 20 L17 23 Q20 18 17 11',deep,edge);
       }
       if(!back){
-        const face=profile?'M-3 9 Q6 0 14.7 10 C16 14 14 17.6 14.42 19.4 C14.65 20.7 16.1 21.68 15.85 22.12 Q15.69 22.65 14.35 22.94 C13.87 23.7 14.09 24.54 13.7 24.92 Q13.34 25.4 13.62 25.98 C13.14 28.14 12.22 30.47 10.16 30.4 C7.38 30.2 3.86 28.64 1.66 26.82 Q.46 25.8 -.16 23.74Z':
-          side?`M-12 10 Q1 -3 15.8 10 C17 17 17 22.8 13.9 26 C10.9 29.15 6.05 ${jaw} ${turn} ${jaw} C1.8 ${jaw} ${8-cheek} 28.88 -8.4 25.5 Q-12 21 -12 10Z`:
-          `M-15 10 Q0 -4 15 10 Q${cheek+1.5} 23 11 26.5 C7 30 2 ${jaw} 0 ${jaw} C-2 ${jaw} -7 30 -11 26.5 Q-${cheek+1.5} 23 -15 10Z`;
+        const face=profile?'M-3.5 9 Q6 0 15.0 10 C16.0 14.5 14.8 18.2 15.2 20.0 C15.5 21.1 16.8 21.9 16.4 22.5 Q16.0 23.0 14.8 23.2 C14.5 24.0 14.7 24.8 14.3 25.2 Q13.9 25.8 14.1 26.4 C13.5 28.4 12.2 30.4 9.8 30.4 C7.0 30.2 3.5 28.8 1.2 27.0 Q0 25.8 -.5 23.8Z':
+          side?`M-12.5 10 Q1.5 -2 16.4 10 C17.6 16.5 18.2 22.8 14.6 26.4 C11.4 29.4 7.0 ${jaw} ${turn} ${jaw} C1.6 ${jaw} ${7.5-cheek} 29.0 -9.0 25.6 Q-12.5 21 -12.5 10Z`:
+          `M-15.5 10 Q0 -2 15.5 10 Q${cheek+2.4} 23.5 11.2 27.5 C7.2 30.2 2.5 ${jaw} 0 ${jaw} C-2.5 ${jaw} -7.2 30.2 -11.2 27.5 Q-${cheek+2.4} 23.5 -15.5 10Z`;
         path(face,grad(10,32,'#e59179','#ffdec6',skin,'#fff2e8'),'#a4564b',.48);
         if(!profile){
           c.save();c.clip(new Path2D(face));
           for(const s of [-1,1]){
-            const x=turn+s*8;
-            const flush=c.createRadialGradient(x,24.6,0,x,24.6,4.6);
+            const x=turn+s*8.8;
+            const flush=c.createRadialGradient(x,25.6,0,x,25.6,4.8);
             flush.addColorStop(0,'#ff897b62');flush.addColorStop(1,'#ff897b00');
-            oval(x,24.6,5,3,flush);
+            oval(x,25.6,5.2,2.8,flush);
           }
           c.restore();
         }
@@ -147,53 +147,53 @@ ILLUSTRATION_JS = r"""
           c.restore();
         }
         for(const s of profile?[-1]:[-1,1]){
-          const far=side&&s===1,x=profile?10:turn+s*span*(far ? .88:1);
-          c.save();c.translate(x,profile?20.6:21.82);
+          const far=side&&s===1,x=profile?10.0:turn+s*span*(far ? .82:1);
+          c.save();c.translate(x,profile?21.6:22.6);
           c.rotate(s*tilt);
-          c.scale(s*(profile ? .76:far ? .78:1),rise*(expression==='focus' ? .82:1));
-          oval(.8,4.1,3.3,1.2,'#ff92853a');
-          path('M1 4.5 l.5 -.75 M2 4.5 l.5 -.75',null,'#df806273',.29);
+          c.scale(s*(profile ? .78:far ? .74:1),rise*(expression==='focus' ? .82:1));
+          oval(.6,3.9,3.5,1.1,'#ff92853a');
+          path('M1 4.2 l.5 -.65 M2 4.2 l.5 -.65',null,'#df806273',.28);
           const colors=irises[twin&&s*(side||1)>0?'amber':model];
           const [lash,,,spark]=colors;
-          path(expression==='frown'?'M-3 -4 Q0 -6 3 -6':'M-3 -5 Q0 -6.4 3 -5.3',null,deep,.44);
-          if(blink||expression==='sleep')path('M-3.2 .2 Q0 2.8 4 .2',null,ink,.95);
+          path(expression==='frown'?'M-3.2 -3.8 Q0 -5.6 3.2 -5.6':'M-3.2 -4.8 Q0 -6.1 3.2 -5.0',null,deep,.42);
+          if(blink||expression==='sleep')path('M-3.5 .2 Q0 2.6 4.2 .2',null,ink,.95);
           else if(profile){
-            // 侧眼在鼻梁后方收尖，瞳孔略偏向视线一侧。
-            path('M-3.8 .55 Q-2.9 -4.5 3.1 -2.8 L4.2 -.9 Q2.8 3.9 -2.7 3.0Z','#fff9f5');
-            oval(-.65,.05,2.5,3.4,grad(-3.2,3.45,...colors),lash,.3);
-            oval(-.95,-.1,1.3,2.25,lash);
-            path('M-2.5 1.55 Q-.7 3.8 1.1 1.25 Q.45 3.4 -.85 3.15 Q-2.1 3.05 -2.5 1.55',spark);
-            oval(-1.55,-1.25,.98,.98,'white');oval(.35,1.5,.55,.5,'white');
-            path('M-3.95 .5 Q-3.25 -4.65 2.65 -3.6 L5.1 -4.3 L3.95 -2.85 L5.05 -2.65 Q4.15 -1.85 3.35 -2.05 Q-2.4 -4.3 -3.95 .5',ink);
+            // 侧眼在鼻梁后方收尖，略加宽柔润。
+            path('M-4.0 .55 Q-2.9 -4.4 3.2 -2.7 L4.3 -.7 Q2.9 3.8 -2.9 3.0Z','#fff9f5');
+            oval(-.55,.08,2.75,3.3,grad(-3.1,3.35,...colors),lash,.28);
+            oval(-.85,-.1,1.42,2.15,lash);
+            path('M-2.6 1.5 Q-.6 3.7 1.2 1.2 Q.45 3.3 -.85 3.1 Q-2.2 3.0 -2.6 1.5',spark);
+            oval(-1.55,-1.25,.98,.98,'white');oval(.38,1.5,.55,.48,'white');
+            path('M-4.1 .5 Q-3.3 -4.5 2.75 -3.5 L5.15 -4.1 L4.0 -2.75 L5.1 -2.55 Q4.2 -1.8 3.35 -2.0 Q-2.4 -4.2 -4.1 .5',ink);
           }
           else{
-            path('M-4.15 .1 Q-1.1 -6.6 3.85 -2.05 Q4.2 4.1 0 3.9 Q-3.7 3.9 -4.15 .1','#fffafa');
-            // 虹膜、瞳孔和反光随视线整体转动。
-            c.save();c.translate(side?s*.48:0,0);
-            oval(0,.12,3.1,3.45,grad(-3.3,3.8,lash,lash,colors[1],colors[2],spark),lash,.3);
-            oval(0,-.25,1.62,2.24,lash);
-            path('M-2.1 1.15 L-1.45 1.45 M1.55 1.65 L2.3 1.15 M1.05 2.5 L1.25 2.05',null,spark,.28);
-            path('M-2.2 1.1 Q0 4.15 2.2 1.1 Q1.1 3.7 0 3.4 Q-1.1 3.6 -2.2 1.1',spark);
-            oval(-s*(side||1)*1.05,-1.35,.98,1.0,'#fffaf1');
-            oval(1.48,1.6,.7,.54,spark);oval(.2,2.85,.72,.3,'white');
+            path('M-4.6 .15 Q-1.2 -5.6 4.1 -1.9 Q4.5 3.8 0 3.7 Q-4.1 3.7 -4.6 .15','#fffafa');
+            // 横宽饱满虹膜撑满眼眶，瞳孔和反光随视线整体转动。
+            c.save();c.translate(side?s*.42:0,0);
+            oval(0,.15,3.55,3.35,grad(-3.2,3.6,lash,lash,colors[1],colors[2],spark),lash,.28);
+            oval(0,-.2,1.8,2.15,lash);
+            path('M-2.3 1.15 L-1.6 1.45 M1.7 1.65 L2.5 1.15 M1.1 2.45 L1.3 2.0',null,spark,.26);
+            path('M-2.5 1.05 Q0 4.0 2.5 1.05 Q1.25 3.55 0 3.25 Q-1.25 3.5 -2.5 1.05',spark);
+            oval(-s*(side||1)*1.15,-1.3,1.02,.96,'#fffaf1');
+            oval(1.65,1.55,.72,.52,spark);oval(.2,2.75,.75,.28,'white');
             c.restore();
-            path('M-4.2 .38 Q-2.6 -5.15 3.05 -3.55 L4.65 -3.85 Q3.8 -3.0 3.78 -2.5 L4.55 -2.7 Q3.6 -1.8 3.48 -.65 Q2.75 -5.2 -4.2 .38',ink);
-            path('M-2.2 -3.9 Q0 -4.85 2.4 -4.0',null,'#9c645c55',.32);
+            path('M-4.7 .4 Q-2.8 -4.9 3.4 -3.6 L5.2 -3.7 Q4.1 -2.7 3.9 -1.9 Q2.8 -4.7 -4.7 .4',ink);
+            path('M-2.4 -4.0 Q0 -4.85 2.6 -4.05',null,'#9c645c44',.3);
           }
           if(profile&&has('glasses')){
-            oval(-.5,.2,3.2,4.15,'#f4eeff24',wear.rim||'#6b577d',.72);
-            path('M-2.4 -2.2 Q-1.8 -.2 -1.2 1.1',null,'#ffffffcc',.5);
+            oval(-.3,.25,3.0,3.5,'#f4eeff1e',wear.rim||'#68547a',.58);
+            path('M-2.1 -1.9 Q-1.5 -.1 -.9 1.0',null,'#ffffffbb',.45);
           }else if(has('glasses')){
-            oval(0,.2,4.7,4.35,'#f4eeff24',wear.rim||'#6b577d',.72);
-            path('M-3.1 -2.3 Q-.8 -3.3 1.9 -2.8',null,'#fffafacc',.45);
+            oval(0,.25,4.65,3.65,'#f4eeff1e',wear.rim||'#68547a',.58);
+            path('M-3.0 -2.0 Q-.7 -2.8 1.8 -2.3',null,'#fffafabb',.42);
           }
           c.restore();
         }
-        if(has('glasses'))path(profile?'M8.5 18.8 L0 20.1':`M${turn-1.6} 21.6 Q${turn} 20.8 ${turn+1.6} 21.6`,null,wear.rim||'#6b577d',.65);
-        if(side&&!profile)path(`M${turn+.22} 24.4 l.48 .45 -.65 .18`,null,'#cb8a74',.31);
-        c.save();c.translate(profile?11.89:turn,profile?25.08:26.88);
-        if(profile){c.rotate(.09);c.scale(.72,.72);}
-        path(expression==='smile'?'M-2 0 Q0 3 2 0':expression==='frown'?'M-1 1 Q0 -1 1 1':'M-1.35 0 Q0 .58 1.35 0',null,'#974e4a',.68);
+        if(has('glasses'))path(profile?'M8.5 19.6 L0 20.8':`M${turn-1.6} 22.3 Q${turn} 21.6 ${turn+1.6} 22.3`,null,wear.rim||'#68547a',.56);
+        if(side&&!profile)path(`M${turn+.25} 25.2 l.45 .42 -.62 .16`,null,'#cb8a74',.3);
+        c.save();c.translate(profile?12.2:turn,profile?25.8:27.6);
+        if(profile){c.rotate(.08);c.scale(.7,.7);}
+        path(expression==='smile'?'M-1.9 0 Q0 2.8 1.9 0':expression==='frown'?'M-1 1 Q0 -.9 1 1':'M-1.25 0 Q0 .55 1.25 0',null,'#974e4a',.64);
         c.restore();
       }
       // 发束从分缝向外铺开，侧面保留耳前的鬓发。
@@ -290,30 +290,17 @@ ILLUSTRATION_JS = r"""
         path('M-6 5 Q-3 12 -8 17 M2 7 Q3 14 8 16',null,deep,.32);
         c.restore();
       }else if(!back&&!profile){
-        // 额头柔和投影 + 空气感分层刘海，消除大额头空洞感。
-        c.save();c.translate(side?1.3:0,0);
-        path('M-14 6 L14 6 L15 16 Q9 14.5 6 11.5 L4 15 Q0 13.5 -3 15.5 L-6 11.5 Q-10 14.5 -14 16Z','#993c2d17');
-        c.save();c.globalAlpha*=.92;
-        if(cut==='twin'){
-          tuft([0,-8],[-15,-6],[-15,9],[-12.5,17],[-7,-4],[-7,9]);
-          tuft([0,-8],[-8.5,-5],[-10,8.5],[-6,15.8],[-2.8,-2],[-2,8.5]);
-          tuft([0,-8],[-2.5,-3],[-3,8.5],[-.2,16.2],[2.6,-2],[3.2,8.5]);
-          tuft([0,-8],[4.8,-4],[3.6,8.5],[5.8,15.6],[9.2,-2],[8.2,9.5]);
-          tuft([0,-8],[11.5,-5],[11,9],[12.8,17],[15.8,-4],[15,9.5]);
-        }else if(silver){
-          tuft([1,-8],[-15,-5],[-15,10],[-12.8,19],[-8,-4],[-8,10]);
-          tuft([1,-8],[-9.5,-4],[-10.5,9],[-5.2,15.4],[-2.8,-2],[-2,8]);
-          tuft([1,-8],[-2,-2],[-2.5,8],[.6,15.8],[3.5,-2],[4.2,8]);
-          tuft([1,-8],[6.5,-4],[5.2,9],[7.0,15.4],[11,-3],[10,9]);
-          tuft([1,-8],[12.5,-5],[12,10],[13.5,19.5],[15.8,-4],[15,10]);
-        }else{
-          tuft([-1,-8],[-15,-5],[-15,10],[-13.2,18.5],[-8,-4],[-8,9.5]);
-          tuft([-1,-8],[-9.5,-4],[-10.5,8.5],[-5.6,15.2],[-2.8,-2],[-2,8]);
-          tuft([-1,-8],[-2.5,-2],[-2.8,8],[.4,15.8],[3.2,-2],[3.8,8]);
-          tuft([-1,-8],[5,-4],[4,8.5],[6.2,15.4],[10,-3],[9.2,9]);
-          tuft([-1,-8],[11.5,-5],[11,10],[13.2,18.5],[15.8,-4],[15,9.5]);
-        }
-        c.restore();
+        // 柔顺八字弧形刘海大片 + 轻盈眉间细尖梢，告别生硬竖直条码感。
+        c.save();c.translate(side?1.8:0,0);
+        path('M-15 6 L15 6 L16 17 Q9 15 5 12.5 L2.5 16.5 Q0 14 -3 17 L-6.5 12.5 Q-10.5 15 -15 17Z','#993c2d16');
+        const p=(silver?1:cut==='twin'?0:-.5);
+        // 左右两侧大块柔顺拨开弧面，内部无生硬黑竖线。
+        path(`M${p} -7.8 C-7 -7.5 -15 -3 -16.2 10 Q-16.5 16 -13.5 21 Q-13.2 16 -10.5 14 Q-10 17 -7.2 17.5 Q-7 13.5 -3.5 12.5 Q-.8 11.5 ${p} -7.8Z`,hair,mid,.28);
+        path(`M${p} -7.8 C7 -7.5 15 -3 16.2 10 Q16.5 16 13.5 21 Q13.2 16 10.5 14 Q10 17 7.2 17.5 Q7 13.5 3.5 12.5 Q.8 11.5 ${p} -7.8Z`,hair,mid,.28);
+        // 中央 3 缕轻盈柔尖细发梢自然搭向眉眼之间。
+        const fringe=grad(-7,18,mid,light,base,mid);
+        path(`M${p-3.2} -7 C${p-7.0} -1 ${p-6.5} 10 ${p-7.6} 17.5 Q${p-4.2} 14.2 ${p-2.6} 9.8 Q${p-1.2} 14.2 ${p+.2} 18.4 Q${p+1.8} 14.0 ${p+2.8} 9.6 Q${p+4.4} 14.2 ${p+7.2} 17.4 Q${p+6.4} 9.5 ${p+3.4} -7Z`,fringe,mid,.24);
+        path(`M${p-10} 2 Q${p-8} 9 ${p-9.5} 14 M${p+9.5} 2 Q${p+8} 9 ${p+9.5} 14`,null,light,.42);
         c.restore();
       }
       if(short&&!profile){
@@ -371,15 +358,16 @@ ILLUSTRATION_JS = r"""
         path('M0 -8 C2 -12 7 -13 10 -10 C6 -11 2.8 -9.6 .8 -7.5Z',mid,deep,.36);
       }
       if(cut==='twin'||cut==='pony'&&(side||back))for(const s of cut==='pony'||profile?[-1]:[-1,1]){
-        const x=cut==='pony'?(side?-15:0):profile?-16.5:s*15.5-turn*.85;
-        const by=cut==='twin'?-1:5;
-        oval(x,by,6.2,6.0,grad(by-6,by+6,light,base,mid,deep),deep,.48);
-        path(`M${x-4.5} ${by+1.2} Q${x-1.2} ${by+4.6} ${x+3.5} ${by+1.8} Q${x+5.4} ${by-1.5} ${x+2.2} ${by-4.2} Q${x-2.4} ${by-4.6} ${x-2.8} ${by-.4}`,null,mid,.52);
-        path(`M${x-2.6} ${by-2.8} Q${x} ${by-4.1} ${x+2.6} ${by-2.6}`,null,shine,.72);
+        const x=cut==='pony'?(side?-15:0):profile?-16.5:s*16.2-turn*.75;
+        const by=cut==='twin'?-.5:5;
+        const rx=cut==='twin'?7.2:6.2,ry=cut==='twin'?6.8:6.0;
+        oval(x,by,rx,ry,grad(by-ry,by+ry,light,base,mid,deep),deep,.48);
+        path(`M${x-rx*.72} ${by+1.2} Q${x-1.2} ${by+ry*.76} ${x+rx*.56} ${by+1.8} Q${x+rx*.86} ${by-1.5} ${x+rx*.35} ${by-ry*.68} Q${x-rx*.38} ${by-ry*.75} ${x-rx*.45} ${by-.4}`,null,mid,.5);
+        path(`M${x-2.8} ${by-ry*.48} Q${x} ${by-ry*.68} ${x+2.8} ${by-ry*.45}`,null,shine,.72);
       }
       c.restore();
       if(!has('hairpin')||dir==='e'){c.restore();return null;}
-      const x=(back?-1:1)*(profile?3:back&&side?14+side*5:side===1?17:14),y=twin?0:4;
+      const x=(back?-1:1)*(profile?3:back&&side?14+side*5:side===1?17:14),y=twin?3.5:4;
       c.save();c.translate(x,y);
       if(model==='user')oval(0,0,3.5,2.2,wear.pinColor||gold,edge);
       else if(silver){
@@ -396,7 +384,7 @@ ILLUSTRATION_JS = r"""
         for(let i=0;i<5;i++){c.rotate(Math.PI*.4);oval(0,-2.45,1.95,2.2,wear.pinColor||'#ffbe42','#d87a24',.45);}
         oval(0,0,1.45,1.45,'#fff2a8','#d87a24',.35);
       }
-      c.restore();c.restore();return [x*1.07,y*1.06+1.5];
+      c.restore();c.restore();return [x*1.13,y+2.2];
     }
     function clothes(rig,model){
       const {side,profile,back,limbs,bob,far,swing}=rig;
