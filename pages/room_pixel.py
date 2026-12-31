@@ -45,10 +45,10 @@ const RoomPixel = (() => {
       has('forest_tee')||has('nav_tee')?['#aaafb7','#e0e1df','#fafafa']:['#46677e','#6490a3','#99c5ce'];
     const outer=has('nav_jacket')?['#242735','#414753','#667484']:
       has('knight_coat')?['#372630','#553e39','#836052']:null;
-    const middle=has('forest_cardigan')?['#492934','#75433a','#aa7051']:
+    const middle=has('forest_cardigan')?['#4a2c24','#734738','#a36d54']:
       has('knight_vest')?['#34313e','#534e5a','#827c88']:null;
     const knit=outer||middle||inner;
-    const skirt=has('forest_pants')?['#302830','#4e4242','#766157']:
+    const skirt=has('forest_pants')?['#2e292b','#4a4345','#706768']:
       has('knight_pants')?['#212230','#393945','#62606e']:
       has('nav_pants')?['#252834','#434855','#727884']:basic;
     const sock=has('forest_socks')?'#503431':has('nav_socks')?'#404451':has('white_socks')?'#fffafa':'#ffdec2';
@@ -68,17 +68,17 @@ const RoomPixel = (() => {
     const silver=model==='charlotte', twin=model==='gemina';
     const layers=look.layers??(samples[model]||'').split(' ');
     const has=k=>layers.includes(k), coat=has('cardigan');
-    const shades=silver?['#75648e','#a296c0','#c6bee5','#ebe6fc','#fffaff','#ffffff']:
-      twin?['#443368','#5b4d9b','#786ace','#9593f6','#c0c3ff','#fff3fc']:
-      ['#723347','#ae4946','#d6644b','#ef8661','#ffb579','#ffe2bc'];
+    const shades=silver?['#6b5b87','#978ab8','#c0b6e2','#e7e1fa','#f8f5ff','#ffffff']:
+      twin?['#452e6e','#6546a2','#8666cf','#aa8cf4','#d1bcff','#fbf2ff']:
+      ['#6e343c','#a65047','#cf7058','#ee926f','#f9be95','#ffe6cf'];
     const knit=!coat?(has('tee')||has('shirt')?['#bdab9c','#ede2d8','#fffaf1']:['#495264','#687890','#94acc1']):
-      silver?['#77628c','#ae97bf','#dbc4e3']:twin?['#5968ab','#88ade9','#badcfa']:
-      ['#b48365','#eaca9e','#fff1d7'];
+      silver?['#7c6794','#b7a0cc','#e2d0ec']:twin?['#5968ab','#88ade9','#badcfa']:
+      ['#b99e86','#f1e5d4','#fffaf0'];
     const skirt=!has('skirt')?basic:
-      silver?['#544e6e','#817994','#a89fb6']:twin?['#1b2148','#303768','#535f96']:
-      ['#805034','#b77c51','#e4ad73'];
+      silver?['#4f4868','#766f8d','#a19ab5']:twin?['#1e254d','#323c6e','#56649c']:
+      ['#6a422d','#9e6a4a','#d4a37a'];
     return {has,silver,twin,shades,knit,skirt,sleeve:knit,expression:look.expression||'neutral',
-      bag:twin?'#242949':silver?'#644578':'#6b3831',watch:twin?'#6047a5':'#efb870',
+      bag:twin?'#27325c':silver?'#644578':'#6b3831',watch:twin?'#6047a5':'#efb870',
       shoe:has('sneakers')?'#505db7':has('shoes')?'#623837':'#84788a',
       sock:has('tights')?(silver?'#ede8f3':'#523444'):has('socks')?'#ebeffd':'#ffdec2'};
   }

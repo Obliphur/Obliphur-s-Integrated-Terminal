@@ -606,8 +606,12 @@ async function checkMixedLayers(page) {
     const pants={...spec('bottom_style','pants','#683455'),design:{cut:'pants',length:11,hem:8,
       front:band('#fc2711'),back:band('#16effa')}};
     const pixels=f=>{
-      const g=f.canvas.getContext('2d'),p=g.getImageData(0,0,96,128).data;
-      return Uint32Array.from({length:96*128},(_,i)=>p[4*i+3]?p[4*i]*65536+p[4*i+1]*256+p[4*i+2]:0);
+      const s=f.scale||1,w=96*s,h=128*s,off=s>>1;
+      const p=f.canvas.getContext('2d').getImageData(0,0,w,h).data;
+      return Uint32Array.from({length:96*128},(_,i)=>{
+        const k=(((i/96|0)*s+off)*w+(i%96)*s+off)*4;
+        return p[k+3]?p[k]*65536+p[k+1]*256+p[k+2]:0;
+      });
     };
     for(const model of ['user','claudia','charlotte','gemina']){
       // 左右侧身时，头、颈、躯干到腰部必须连续。允许发梢和摆臂之间保留自然负空间。

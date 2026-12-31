@@ -65,7 +65,7 @@ PARTS_JS = r"""
   const bounded=(n,lo,hi,fallback)=>Number.isFinite(n)&&n>=lo&&n<=hi?n:fallback;
   const shapeOf=item=>item?.design?.cut||item?.template;
   const naturalHair={user:'short',claudia:'long',charlotte:'long',gemina:'twin'};
-  const chestnut=['#281e2c','#352939','#49394b','#614e5a','#92757a','#c7a195'];
+  const chestnut=['#2b1e21','#3f2c2f','#573e3e','#70524e','#9c7970','#cfb0a1'];
   // 保留选中的主色，暗部略偏冷，发丝反光略偏暖。极深、极浅的染色也保留层次。
   function hairPalette(hex){
     const mix=(target,t)=>'#'+target.map((v,i)=>Math.round(v*t+parseInt(hex.slice(1+2*i,3+2*i),16)*(1-t))
@@ -411,11 +411,11 @@ PARTS_JS = r"""
     }
   }
   const irises={
-    claudia:['#622c41','#a34737','#e67b37','#ffd57b'],
-    charlotte:['#42325f','#735396','#b190e1','#edd6ff'],
-    gemina:['#732865','#b63a85','#fb75b0','#ffcba3'],
-    amber:['#743446','#bb553d','#ff9d48','#fff7a9'],
-    user:['#342839','#624450','#986877','#edb38d']
+    claudia:['#5c2832','#9c452d','#e68635','#ffe08a'],
+    charlotte:['#3f2b62','#714fa3','#b28ce8','#f0dcff'],
+    gemina:['#5a2278','#9439b8','#d86ef2','#f9ccff'],
+    amber:['#6c381a','#c47220','#f8b436','#fff49c'],
+    user:['#342228','#643f3a','#9b6754','#eac096']
   };
   function eyesAndCheeks(model,pen,wear,face,side,profile,blink){
     const {box,line,ink,white}=pen,{has,expression,rim}=wear;
