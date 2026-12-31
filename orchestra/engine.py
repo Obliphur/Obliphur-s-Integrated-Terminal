@@ -2,6 +2,7 @@
 from concurrent.futures import Future, TimeoutError as FutureTimeout
 import threading
 import hashlib
+import math
 import json
 import re
 import sys
@@ -17,6 +18,10 @@ from .native import declarations, native_call
 ROOT = Path(__file__).resolve().parents[1]
 PROVIDERS = ("codex", "claude", "demo")
 _SYSTEM = '使用中文，按本轮通信协议输出。'
+
+
+class PromptBlocked(ValueError):
+    """本地强制压缩后仍放不下受保护内容，尚未发送。"""
 
 
 class ClientProbeFailed(Exception):
@@ -116,7 +121,43 @@ def _prompt(chat, message, ctx, sid, native_dir, tools):
             and not ctx.get('json_fallback') and ctx.get('profile', {}).get('protocol')):
         decls = declarations(tools, ctx['profile']['protocol'])
         overhead += metering.estimate(json.dumps(decls, ensure_ascii=False, separators=(',', ':')))
+    limit = int(ctx.get('_compact_limit') or 0)
     cap = max(256, window - reserve) - round(overhead * scale)
+    if limit:
+        # 按整包估算，不只统计读文件。预留协议封装、分词误差和图片开销；
+        # 不能把原任务、审批、插话和交付状态当作可丢弃的工具输出。
+        overhead_budget = math.ceil(overhead * scale)
+        overhead_budget += 64 + 4096 * len(ctx.get('images') or ())
+        margin = 7 if ctx.get('_observed_limit') else 9
+        cap = min(cap, limit * margin // 10 - overhead_budget)
+        stats['compact_limit'] = limit
+        if est(prefix + current) > cap:
+            span = ctx.get('_step_span')
+            blocked = f'强制压缩后仍超出 {limit} Token 阈值，原任务、指示或固定协议无法完整保留，本轮未发送'
+            if not span or ctx.get('_require_full'):
+                raise PromptBlocked(blocked)
+            start, end = span
+            offset = len(current) - len(message)
+            if not 0 <= start < end <= len(message):
+                raise PromptBlocked(blocked)
+            head, steps, tail = current[:offset+start], message[start:end], current[offset+end:]
+            marker = '…[早期回执已压缩，可按索引复查]…\n'
+            # 只按组装器提供的边界节选，保留最近的结果，不按正文关键词猜测。
+            low, high = min(240, len(steps)), len(steps)
+            fixed = prefix + head + marker + tail
+            if est(fixed + steps[-low:]) > cap:
+                raise PromptBlocked(blocked)
+            target = min(cap, max(limit * 7 // 10 - overhead_budget, est(fixed + steps[-low:])))
+            while low < high:
+                mid = (low + high + 1) // 2
+                if est(fixed + steps[-mid:]) <= target:
+                    low = mid
+                else:
+                    high = mid - 1
+            current = head + marker + steps[-low:] + tail
+            stats['trimmed_chars'] += len(steps) - low
+            if chat.get('provider') == 'agy':
+                ctx['step_text'] = steps[-low:]
     stats['input_budget'] = cap
     left = cap - est(prefix + current)
     if notes and notes == chat.get('memory') and not sid:
@@ -155,6 +196,14 @@ def _prompt(chat, message, ctx, sid, native_dir, tools):
         keep.append(entry)
     background = label + ','.join(reversed(keep)) + ']' if keep else ''
     # Bug 14 修复：真实大窗口下对固定前缀与当前消息做统一最终预算兜底检查，绝不静默超限。
+    if limit:
+        if est(prefix + background + current) > cap:
+            stats['trimmed_chars'] += len(background)
+            background = ''
+        stats['input_estimate'] = est(prefix + background + current) + overhead_budget
+        if est(prefix + background + current) > cap or stats['input_estimate'] >= limit:
+            raise PromptBlocked('强制压缩后整包仍超过上下文阈值，本轮未发送')
+        return prefix, background, current
     if window >= 512 and est(prefix + background + current) > cap:
         if background:
             stats['trimmed_chars'] += len(background)

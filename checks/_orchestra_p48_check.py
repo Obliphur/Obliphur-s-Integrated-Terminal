@@ -293,10 +293,51 @@ def check_notes_and_final_budget():
             raise AssertionError('超长补充不可静默裁掉')
 
 
+def check_forced_compaction():
+    from orchestra import runtime
+    # 恰好达到阈值就折叠，按供应商实测倍率校正，不再等到窗口的 75%。
+    steps = ['甲' * 50000, '乙' * 49999]
+    node = dict(steps=steps)
+    assert not work_state.fold(node, 1000000, runtime._compact_steps, scale=1.5)[1]
+    assert work_state.fold(node, 1000000, runtime._compact_steps, force=True)[1]
+    steps[-1] += '乙'
+    folded, changed = work_state.fold(node, 1000000, runtime._compact_steps, scale=1.5)
+    assert changed and len(folded[1]) < 1000 and folded[-1] == steps[-1]
+    # 复现大批非读搜回执，不能只节选读文件，完全跳过其他工具。
+    boss = tasks.node('main', 'boss', '必须保留任务约束，不能更改权限')
+    boss['steps'] = [json.dumps(['run_program', {'id': i}, '中'*12000+f'最新结论{i}'], ensure_ascii=False) for i in range(36)]
+    tree = dict(nodes=[boss], scheduled=False)
+    result = context_assembler.assemble(tree, boss, dict(id='boss'), window=1000000)
+    assert '最新结论35' in result['message'] and metering.estimate(result['message']) < 150000
+    # 工作资料本身没超，但加上历史、审批、工具、系统与插话后超出，必须在发送前二次压缩。
+    tail = '最新插话：保持当前限制'
+    message = result['message'] + tail
+    chat = dict(provider='api', agent=False, memory='固定记忆', history=[dict(user='待确认', pending=True),dict(user='旧'*80000)])
+    ctx = dict(profile=dict(protocol='openai', family='chatgpt'), tools={'read_file':'path'}, policy='auto',
+               info={}, notes='备注', context_window_tokens=1000000, _step_span=result['step_span'],
+               token_scale=1.84, _instruction_tail=tail, _compact_limit=150000)
+    with patch.object(ai, 'check_profile'), patch.object(ai, 'chat_messages', return_value='好') as send:
+        engine.turn(chat, message, ROOT, ctx)
+        actual = send.call_args.args[1] + send.call_args.args[2][-1]['content']
+        assert all(k in actual for k in (boss['message'], '最新结论35', '待确认', '固定记忆', '早期回执已压缩'))
+        assert actual.endswith(tail) and ctx['_prompt_stats']['input_estimate'] < 150000
+        assert (metering.estimate(ctx['meter_prompt']) + ctx['_overhead_tokens']) * 1.84 < 150000
+        for opts in [dict(_require_full=True), dict(_step_span=None), dict(_compact_limit=30)]:
+            try:
+                engine.turn(chat, message, ROOT, dict(ctx, **opts))
+            except engine.PromptBlocked:
+                continue
+            raise AssertionError('固定段超限不应发送')
+        assert send.call_count == 1
+        engine.turn(chat, message, ROOT, dict(ctx, _compact_limit=0))
+        assert send.call_count == 2 and message in send.call_args.args[2][-1]['content']
+
+
 if __name__ == '__main__':
     check_budgets_and_scale()
     check_large_read_context()
     check_versioned_ranges()
     check_relevance_and_layers()
     check_notes_and_final_budget()
+    check_forced_compaction()
     print('Orchestra P48 OK')

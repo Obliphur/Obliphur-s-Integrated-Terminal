@@ -78,51 +78,31 @@ def idle(folder):
     assert rooms['one']['compact_percent'] == 15 and not rooms['two']['auto_compact']
     assert 'compact_percent' not in graph['rooms'][1]
     assert idle_context.compact_threshold(1000000, {}) == 150000
-    # 动态阈值：频繁压缩按 +5% 抬升至稳定（上限 80%），平稳轮次或时间流逝后回落至基线。
-    st, now = None, 1000.0
-    for _ in range(3):
-        st, info = idle_context.update_compact_state(st, {}, compacted=True, now=now)
-        now += 1.0
+    # 连续八轮才评估，至少七次真实新压缩；每次上调后须重新积累。
+    def feed(flags, state=None, now=1000.):
+        for i, flag in enumerate(flags):
+            state, info = idle_context.update_compact_state(state, {}, compacted=flag, now=now+i)
+        return state, info
+    assert feed([1]*7)[1]['after_percent'] == 15
+    assert feed([0]*2 + [1]*6)[1]['after_percent'] == 15
+    st, info = feed([0, 1, 1, 1, 1, 1, 1, 1])
     assert info['changed'] == 'raised' and info['after_percent'] == 20
-    assert idle_context.effective_compact_percent({}, st, now=now) == 20
-    assert idle_context.compact_threshold(1000000, {}, state=st, now=now) == 200000
-    for _ in range(3):
-        st, info = idle_context.update_compact_state(st, {}, compacted=True, now=now)
-        now += 1.0
+    assert feed([1]*7, st, 1008)[1]['after_percent'] == 20
+    st, info = feed([1]*8, st, 1008)
     assert info['changed'] == 'raised' and info['after_percent'] == 25
-    # 连续 6 个平稳轮次逐步回落 5%，且不低于基线
-    for _ in range(6):
-        st, info = idle_context.update_compact_state(st, {}, compacted=False, now=now)
-        now += 1.0
-    assert info['changed'] == 'lowered' and info['after_percent'] == 20
-    for _ in range(6):
-        st, info = idle_context.update_compact_state(st, {}, compacted=False, now=now)
-        now += 1.0
-    assert info['changed'] == 'lowered' and info['after_percent'] == 15
-    for _ in range(6):
-        st, info = idle_context.update_compact_state(st, {}, compacted=False, now=now)
-        now += 1.0
-    assert info['after_percent'] == 15
-    # 时间流逝回落：600s 降 5%，1200s 降 10%
-    st, _ = idle_context.update_compact_state(None, {}, compacted=True, now=1000.0)
-    st, _ = idle_context.update_compact_state(st, {}, compacted=True, now=1001.0)
-    st, _ = idle_context.update_compact_state(st, {}, compacted=True, now=1002.0)
-    assert idle_context.effective_compact_percent({}, st, now=1002.0) == 20
-    assert idle_context.effective_compact_percent({}, st, now=1603.0) == 15
-    st, _ = idle_context.update_compact_state(st, {}, compacted=True, now=1003.0)
-    st, _ = idle_context.update_compact_state(st, {}, compacted=True, now=1004.0)
-    st, _ = idle_context.update_compact_state(st, {}, compacted=True, now=1005.0)
-    assert idle_context.effective_compact_percent({}, st, now=1005.0) == 25
-    assert idle_context.effective_compact_percent({}, st, now=1606.0) == 20
-    assert idle_context.effective_compact_percent({}, st, now=2206.0) == 15
-    # 上限 80% 保护与超限回退
-    capped = dict(base=15, offset=65, recent=[1, 1], calm_turns=0, last_compact_at=1000.0, last_bump_at=1000.0, last_decay_at=1000.0)
-    capped, info = idle_context.update_compact_state(capped, {}, compacted=True, now=1001.0)
-    assert info['after_percent'] == 80
-    capped, info = idle_context.update_compact_state(capped, {}, overflow=True, now=1002.0)
-    assert info['changed'] == 'reset_overflow' and info['after_percent'] == 75
-    # 修改基线时重置抬升偏移
-    assert idle_context.effective_compact_percent(dict(compact_percent=30), st, now=1005.0) == 30
+    assert feed([1]*100, st, 1016)[1]['after_percent'] == 25
+    assert feed([0]*6, st, 1016)[1]['after_percent'] == 20
+    assert feed([0]*12, st, 1016)[1]['after_percent'] == 15
+    assert idle_context.effective_compact_percent({}, st, now=1616) == 20
+    assert idle_context.effective_compact_percent({}, st, now=2216) == 15
+    old = dict(base=15, offset=30, recent=[1, 1, 1], last_decay_at=1000.)
+    assert idle_context.compact_threshold(1000000, {}, state=old, now=1001) == 250000
+    assert feed([1], old)[0]['offset'] == 10
+    st, info = idle_context.update_compact_state(old, {}, overflow=True, now=1002.)
+    assert info['changed'] == 'reset_overflow' and info['after_percent'] == 20
+    assert idle_context.effective_compact_percent(dict(compact_percent=30), st, now=1005) == 30
+    for base, expected in [(1,11), (15,25), (78,80), (95,95)]:
+        assert idle_context.effective_compact_percent(dict(compact_percent=base), dict(base=base, offset=65)) == expected
     for bad in (dict(compact_percent=True), dict(compact_percent=0), dict(compact_percent=101), dict(level=5)):
         try:
             board.validate(dict(graph, auto_defaults=bad))

@@ -79,15 +79,11 @@ def check_cli_compaction(root):
             release.set()
         assert pending.result(2) == {'model': True} and probe.call_count == 1
         assert 'blocked.exe' not in engine._AGY_PROBES
-    chat = dict(provider='agy', sid='s', store={'room': dict(resumes=1)}, last_context_tokens=24000)
-    assert not idle_context.renew_session(chat, {}, 48000)
-    chat['store']['room']['resumes'] = 4
-    chat['store']['room']['cold_tokens'] = 19500
-    assert not idle_context.renew_session(chat, {}, 48000)
-    chat['last_context_tokens'] = 32000
-    assert not idle_context.renew_session(chat, {}, 48000, rebuild_tokens=4000)
-    assert idle_context.renew_session(chat, {}, 48000)
-    assert not chat['store'] and 'sid' not in chat and 'last_context_tokens' not in chat
+    for provider in ('agy', 'codex', 'claude'):
+        chat = dict(provider=provider, sid='s', store={'room': dict(resumes=0)}, last_context_tokens=7000)
+        assert not idle_context.renew_session(chat, {}, 48000, rebuild_tokens=199)
+        assert idle_context.renew_session(chat, {}, 48000, rebuild_tokens=200)
+        assert not chat['store'] and 'sid' not in chat and 'last_context_tokens' not in chat
     for enabled in (True, False):
         desk = Desk(root / ('compact' if enabled else 'full'))
         graph = board.initial()
@@ -101,7 +97,7 @@ def check_cli_compaction(root):
             store = cfg['_session_store']
             resumed = bool(store.get('room'))
             sessions.append(resumed)
-            # 首轮隐藏开销已超过阈值。不能每轮冷启动，也不能把固定开销用于校正倍率。
+            # 首轮隐藏开销已超过阈值，下轮直接重建，不把固定开销用于校正倍率。
             store['room'] = dict(id='session', sig=hashlib.sha256(f'mock\n{system}'.encode()).hexdigest()[:16])
             cfg['_usage_sink'].append(dict(input_tokens=1000 if resumed else 20000, output_tokens=20,
                                            cache_read_tokens=36000 if resumed else 0))
@@ -123,9 +119,16 @@ def check_cli_compaction(root):
                 tid = hub.request(req)['id']
                 tree = desk.tasks.load(tid)
                 assert tree['status'] == '已完成', tree.get('error')
-                assert sessions == [False, True, not enabled], sessions
+                assert sessions == [False, not enabled, not enabled], sessions
                 assert all(t['token_scale'] == 1 for t in tree['diagnostics']['turns'])
-                assert sum(e['kind']=='auto_compacted' for e in desk.tasks.timeline(task_id=tid)) == int(enabled)
+                events = desk.tasks.timeline(task_id=tid)
+                assert sum(e['kind']=='auto_compacted' and '重建会话' in e['summary'] for e in events) == 2 * int(enabled)
+                assert tree['diagnostics'].get('session_rebuilds', 0) == 2 * int(enabled)
+                if enabled:
+                    blocked = desk.tasks.load(hub.request(dict(req, message='不可丢弃的任务原文' * 1000))['id'])
+                    assert '本轮未发送' in blocked['error'] and not blocked.get('effect'), blocked['error']
+                    assert len(sessions) == 3 and not blocked['calls'] and not blocked['cost_est']
+                    assert not blocked['nodes'][0].get('turn_inflight')
                 caps.return_value = {'probe_failed': True}
                 failed = desk.tasks.load(hub.request(req)['id'])
                 assert not failed.get('effect') and '参数检测失败' in failed['error'] and len(sessions)==3, failed['error']

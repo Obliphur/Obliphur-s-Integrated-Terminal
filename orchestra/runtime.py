@@ -13,7 +13,7 @@ from . import approvals, artifacts, areas, board, bridge, memories, org_adjust, 
 from .board import require
 from . import image_tool, chat_images, communications, files_flow, decisions, idle_context, work_progress, delegation, experience, acceptance, work_state, loop_guard, telemetry, devkit
 from . import tool_registry, tool_dispatch, tool_queue, tool_recovery, capabilities, team_flow, subtask_results, context_assembler
-from .engine import ClientProbeFailed, turn
+from .engine import ClientProbeFailed, PromptBlocked, turn
 from .stream import preview
 from .recovery import TRANSIENT, REBUILD, classify_error as _classify_error
 
@@ -356,7 +356,11 @@ class Job:
             est_in = metering.estimate(ctx['meter_prompt']) + int(ctx.get('_overhead_tokens') or 0)
             if est_in >= 200:
                 old_scale = ctx.get('token_scale', 1.0)
-                ctx['token_scale'] = metering.update_scale(old_scale, est_in, stats[0])
+                scale = metering.update_scale(old_scale, est_in, stats[0])
+                if ctx.get('_compact_limit') and stats[0] >= ctx['_compact_limit']:
+                    # 实际分词比估算贵时不等平滑倍率缓慢追上，下一轮直接按实测收紧。
+                    scale = max(scale, min(2.5, stats[0] / est_in))
+                ctx['token_scale'] = scale
         with self.tree_lock:
             if reply:
                 n.pop('recovery_guidance', None)
@@ -1617,6 +1621,9 @@ class Job:
         key = scheduler.identity(ref, local['provider'], ctx.get('profile', {}))
         if 'context_window_tokens' not in ctx:
             ctx['context_window_tokens'] = idle_context.context_window(self.graph, ref, self.desk.catalog)
+        state = None if ctx.get('review_room') else n.get('compact_state')
+        ctx['_compact_limit'] = (idle_context.compact_threshold(ctx['context_window_tokens'], room, state=state)
+                                 if room.get('auto_compact', True) else 0)
         if chat is not None:
             tail = communications.prepare_instructions(self, n, local, ctx)
             ctx['_instruction_tail'] = tail
@@ -1662,6 +1669,16 @@ class Job:
                         raw, sid, status = turn(local, turn_message, self.desk.folder / 'empty', ctx)
                         if not isinstance(raw, str) or not raw.strip():
                             raise ValueError('客户端返回空结果')
+                    except PromptBlocked as exc:
+                        # 本地预算预检拒绝：没有交给供应商，不计调用、不估费、不重试或切换模型。
+                        with self.tree_lock:
+                            self._clear_effect(n)
+                            n.pop('turn_inflight', None)
+                            tree['calls'] -= 1
+                            n['calls'] -= 1
+                            self.state['calls'] = tree['calls']
+                            self.save(timeline=[self.event(n['target'], 'context_blocked', str(exc), n['id'])])
+                        raise ModelFailed(str(exc), kind='blocked') from exc
                     except Exception as exc:
                         if isinstance(exc, ClientProbeFailed):
                             with self.tree_lock:
@@ -2587,12 +2604,20 @@ class Job:
                         with self.tree_lock:
                             self.state['preview'] = preview(''.join(chunks))
                 ctx['delta'] = delta
-                compacted_fold = False
+                scale = (float(chat.get('token_scale') or 1.0)
+                         if chat['provider'] == 'api' and chat.get('token_scale_v') == TOKEN_SCALE_VERSION
+                         and chat.get('token_scale_profile') == n['profile'] else 1.0)
+                ctx['token_scale'] = scale
+                compacted_fold = observed = False
                 if room.get('auto_compact', True):
                     with self.tree_lock:
                         if chat is not None and not n.get('compact_state') and chat.get('compact_state'):
                             n['compact_state'] = dict(chat['compact_state'])
-                        n['steps'], compacted_fold = work_state.fold(n,ctx['context_window_tokens'],_compact_steps,room=room)
+                        win = ctx['context_window_tokens']
+                        threshold = idle_context.compact_threshold(win, room, state=n.get('compact_state'))
+                        observed = chat.get('last_context_tokens', 0) >= threshold
+                        n['steps'], compacted_fold = work_state.fold(
+                            n, win, _compact_steps, room=room, scale=scale, force=observed)
                     if compacted_fold:
                         self.save(timeline=[self.event(target, 'auto_compacted', '已按规则自动折叠早期步骤', n['id'])])
                 guide = n.pop('loop_hint', None) if not replay else None
@@ -2611,10 +2636,6 @@ class Job:
                         compact_ratio = max(0.25, min(0.95, compact_max_chars / max(1, win * 2)))
                     # 重建、切换备用配置仍需同一断点指引；收到有效回执后才随计量清除。
                     recovery_note = n.get('recovery_guidance', '')
-                    scale = (float(chat.get('token_scale') or 1.0)
-                             if chat['provider'] == 'api' and chat.get('token_scale_v') == TOKEN_SCALE_VERSION
-                             and chat.get('token_scale_profile') == n['profile'] else 1.0)
-                    ctx['token_scale'] = scale
                     with self.tree_lock:
                         assembled = context_assembler.assemble(
                             self.t, n, room,
@@ -2635,11 +2656,14 @@ class Job:
                         )
                     if chat['provider'] == 'agy':
                         ctx['step_text'] = assembled['step_text']
+                    ctx['_step_span'] = assembled['step_span']
+                    ctx['_observed_limit'] = observed
                     ctx['_context_report'] = assembled['report']
                     return assembled['message']
                 message = _assemble_message()
-                if (not replay and chat['provider'] == 'agy' and idle_context.renew_session(
-                        chat, room, ctx['context_window_tokens'], rebuild_tokens=metering.estimate(message))):
+                renewed = not replay and idle_context.renew_session(
+                    chat, room, ctx['context_window_tokens'], rebuild_tokens=metering.calibrated_estimate(message, scale))
+                if renewed:
                     local.pop('sid', None)
                     with self.tree_lock:
                         d = self.t.setdefault('diagnostics', {})
@@ -2657,14 +2681,14 @@ class Job:
                         rebuild=lambda prev_len, ratio=0.6: _assemble_message(compact_max_chars=max(1200, int(prev_len * ratio)), compact_ratio=ratio),
                     )
                     if room.get('auto_compact', True):
-                        compacted_turn = bool(compacted_fold or (ctx.get('_context_report') or {}).get('threshold_triggered'))
+                        compacted_turn = bool(compacted_fold or renewed or (ctx.get('_context_report') or {}).get('threshold_triggered'))
                         with self.tree_lock:
                             new_cstate, cinfo = idle_context.update_compact_state(n.get('compact_state'), room, compacted=compacted_turn)
                             n['compact_state'] = new_cstate
                             if chat is not None:
                                 chat['compact_state'] = dict(new_cstate)
                         if cinfo['changed'] in ('raised', 'lowered'):
-                            self.save(timeline=[self.event(target, 'auto_compacted', f"动态压缩阈值调整为 {cinfo['after_percent']}%（基线 {cinfo['base_percent']}%）", n['id'])])
+                            self.save(timeline=[self.event(target, 'compact_threshold_changed', f"动态压缩阈值调整为 {cinfo['after_percent']}%（基线 {cinfo['base_percent']}%）", n['id'])])
                     if chat['provider']=='api':
                         n['transport']='原生函数调用' if ctx['tools'] and not ctx.get('json_fallback') and ctx['tool_protocol']!='json' else 'JSON 文本'
                     else:

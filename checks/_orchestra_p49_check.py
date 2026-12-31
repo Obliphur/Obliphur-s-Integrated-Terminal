@@ -53,7 +53,11 @@ def check_active_sources(root):
         assert ctx['report']['layers_tokens']['L3'] <= ctx['report']['budgets']['L3']
     full = context_assembler.assemble(tree, node, room, window=48000)
     check(full)
-    assert not full['report']['condensed_reads']
+    # 活跃资料也不得突破阈值；能放下时才恢复全文。
+    assert full['report']['condensed_reads'] and full['report']['layers_tokens']['L3'] < 3360
+    wide = context_assembler.assemble(tree, node, room, window=320000)
+    check(wide)
+    assert not wide['report']['condensed_reads']
     short = context_assembler.assemble(tree, node, room, window=16000)
     check(short)
     assert short['report']['condensed_reads'] > 0

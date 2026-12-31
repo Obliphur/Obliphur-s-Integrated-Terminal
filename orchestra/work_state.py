@@ -673,7 +673,11 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
     # 字符仅用于传输上限；普通请求按实际中英文密度扣减 Token。
     budget = max(240, int(char_budget)) if char_budget is not None else int(tokens * 4 / scale)
     refs = {}
-    index=index_text(tree,node,room,min(5200,budget//3),stage=stage,query_terms=query_terms,write_refs=refs)
+    cstate = node.get('compact_state')
+    threshold = idle_context.compact_threshold(window, room, state=cstate)
+    eff_percent = idle_context.effective_compact_percent(room, cstate)
+    index_limit = max(0, int((threshold - fixed_tokens) / scale / 5))
+    index=index_text(tree,node,room,min(5200,budget//3,index_limit),stage=stage,query_terms=query_terms,write_refs=refs)
     left=budget-len(index)
     terms=_relevance_terms(stage,query_terms)
     counts={}
@@ -788,17 +792,13 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
         sub_score = 0 if tier == 2 else (important + rel)
         unique_items.append((idx_rev, tier, sub_score, raw, counts.get(k, 1), parts, meta))
     # 先扣除重复与已完结资料，再从低相关、较早的读搜回执开始节选。
-    cstate = node.get('compact_state')
-    threshold = idle_context.compact_threshold(window, room, state=cstate)
-    eff_percent = idle_context.effective_compact_percent(room, cstate)
     index_cost = metering.calibrated_estimate(index, scale)
     tokens -= index_cost
     used = sum(metering.calibrated_estimate(row[3] + '\n', scale) for row in unique_items)
     chars = sum(len(row[3]) + 1 for row in unique_items)
     fixed = fixed_tokens + index_cost
     unique_items.sort(key=lambda x: (-x[1], -x[2], x[0]))
-    # 压缩阈值是历史节选的触发线，不是当前工作集的硬上限。最多为在用资料
-    # 保留 L3 的六成；只在旧步骤确实已淘汰时，按现有缓存和版本基线补回正文。
+    # 活跃资料只能在阈值以内补回，不能挤掉本轮最新回执。
     active, restored = set(), set()
     by_file = {}
     for idx, _, _, raw, _, parts, meta in unique_items:
@@ -881,6 +881,7 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
             previous.extend(meta['actual_ranges'])
     hit_threshold = bool(used + fixed >= threshold)
     condensed_in_loop = 0
+    excerpts = set()
     target = threshold * 7 // 10 - fixed if hit_threshold else tokens
     target = min(tokens, max(0, target))
     for i in reversed(range(len(unique_items))):
@@ -902,6 +903,7 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
         trimmed_chars += len(raw) - len(brief)
         condensed_reads += 1
         condensed_in_loop += 1
+        excerpts.add(idx_rev)
         excerpt_keys.append(_digest(raw)[:32])
         unique_items[i] = (idx_rev, tier, score, brief, cnt, parts, None)
     if remember_excerpts:
@@ -909,6 +911,37 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
             node['read_excerpts'] = dict(scope=scope, keys=excerpt_keys[:512])
         else:
             node.pop('read_excerpts', None)
+    # 读搜节选仍不够时，强制缩小整个工作集（包括写入、运行结果及最近批次）。
+    # 仅裁本轮投影，原始证据仍能按索引复查。
+    if hit_threshold:
+        # 整批最新长文件本身已超限时，优先保留每份中的关键结论，避免首份挤掉其余资料。
+        if used + fixed >= threshold:
+            for i, (idx, tier, score, raw, cnt, parts, meta) in enumerate(unique_items):
+                if idx >= batch and idx not in active:
+                    continue
+                if parts[0] not in _SOURCE_READS or len(raw) < 480:
+                    continue
+                brief = _condense_read(raw, parts, origins, terms)
+                if len(brief) < len(raw):
+                    trimmed_chars += len(raw) - len(brief)
+                    condensed_reads += 1
+                    excerpts.add(idx)
+                    unique_items[i] = (idx, tier, score, brief, cnt, parts, None)
+            tokens = target
+            # 小窗口下连多份节选都放不下时，保留每份的路径与关键原句。
+            if sum(metering.calibrated_estimate(row[3], scale) for row in unique_items) > tokens:
+                for i, (idx, tier, score, raw, cnt, parts, meta) in enumerate(unique_items):
+                    name, args, body = parts
+                    if idx not in excerpts or name != 'read_file' or not isinstance(body, str):
+                        continue
+                    key = key_excerpt(body, 96, terms)
+                    if key:
+                        brief = json.dumps([name, args, '…[关键原句]…' + key], ensure_ascii=False)
+                        if len(brief) < len(raw):
+                            trimmed_chars += len(raw) - len(brief)
+                            unique_items[i] = (idx, tier, score, brief, cnt, parts, None)
+        else:
+            tokens = min(tokens, threshold - fixed - 1)
     chosen=[]
     tier2_total = sum(1 for item in unique_items if item[1] == 2)
     tier2_done = 0
@@ -1107,21 +1140,22 @@ def receipt(node, tool, output, after_sha=None, *, ok=None, write_epoch=None):
     evidence.append([name,fields,text[:1200] if name in ('review_artifact','create_artifact') else text[:120] if name in ('run_test','run_program','browser_test','write_file') else '',status_ok])
 
 
-def fold(node,window,compact,*,room=None):
+def fold(node,window,compact,*,room=None,scale=1.0,force=False):
     """折叠只影响快照内的展示记录，仅统计未折叠的原始步骤 Token，避免旧折叠行引发高频抖动。"""
     from . import idle_context, metering
     steps=node['steps']
-    # 快照折叠是存储兜底，不应比工作资料阈值更早永久丢掉原文。
-    hot_tokens=max(4000, int(window)*3//4, idle_context.compact_threshold(window, room or {}, state=node.get('compact_state')))
-    raw_tokens=sum(metering.estimate(s) for s in steps
+    hot_tokens=idle_context.compact_threshold(window, room or {}, state=node.get('compact_state'))
+    raw_tokens=sum(metering.calibrated_estimate(s, scale) for s in steps
                    if not s.startswith('（已按规则自动折叠 ') and not s.startswith('[已折叠] '))
-    if raw_tokens<=hot_tokens:
+    if not force and raw_tokens < hot_tokens:
         return steps,False
+    if force:
+        hot_tokens = min(hot_tokens, raw_tokens)
     tail=0;tok=0
     for row in reversed(steps):
         if row.startswith('（已按规则自动折叠 '):
             break
-        cost=0 if row.startswith('[已折叠] ') else metering.estimate(row)
+        cost=0 if row.startswith('[已折叠] ') else metering.calibrated_estimate(row, scale)
         if tail and tok+cost>hot_tokens//2:
             break
         tail+=1;tok+=cost

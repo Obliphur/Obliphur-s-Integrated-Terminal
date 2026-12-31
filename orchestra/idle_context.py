@@ -112,7 +112,7 @@ def observe(chat, ctx, raw):
     chat['last_context_tokens'] = stats[0] + stats[1] + cached
     session = (chat.get('store') or {}).get('room')
     if chat.get('provider') == 'agy' and session and not session.get('resumes') and last:
-        # 按本次会话冷启动实测，扣除本地组装的请求；不把模型回答算成固定前缀。
+        # 仅记录冷启动开销用于诊断，不再从压缩门槛扣除。
         session['cold_tokens'] = max(0, stats[0] + cached - metering.estimate(ctx.get('meter_prompt', '')))
 
 
@@ -146,18 +146,24 @@ def context_window(graph, ref, catalog=None):
 DEFAULT_COMPACT_PERCENT = 15
 COMPACT_STEP_PERCENT = 5
 COMPACT_MAX_PERCENT = 80
-COMPACT_FREQ_WINDOW = 4
-COMPACT_FREQ_COUNT = 3
+COMPACT_MAX_RISE = 10
+COMPACT_FREQ_WINDOW = 8
+COMPACT_FREQ_COUNT = 7
 COMPACT_DECAY_CALM_TURNS = 6
 COMPACT_DECAY_SECONDS = 600.0
+
+
+def _compact_cap(base):
+    # 兼容手动设置高于 80% 的员工；旧版已涨到 45% 的 15% 会话也必须立即受限。
+    return min(base + COMPACT_MAX_RISE, max(base, COMPACT_MAX_PERCENT))
 
 
 def effective_compact_percent(room, state=None, *, now=None):
     """计算当前生效的压缩百分比阈值（基线 + 动态抬升，带只读时间回落预览）。"""
     base = max(1, min(100, int((room or {}).get('compact_percent', DEFAULT_COMPACT_PERCENT))))
-    cap = min(100, max(base, COMPACT_MAX_PERCENT))
+    cap = _compact_cap(base)
     if isinstance(state, dict) and int(state.get('base') or 0) == base:
-        offset = max(0, int(state.get('offset') or 0))
+        offset = min(cap - base, max(0, int(state.get('offset') or 0)))
         if offset > 0:
             ts = time.time() if now is None else float(now)
             anchor = float(state.get('last_decay_at') or state.get('last_compact_at') or state.get('last_bump_at') or 0.0)
@@ -177,10 +183,10 @@ def update_compact_state(state, room, *, compacted=False, overflow=False, now=No
     """按近期压缩频率动态抬升阈值，并在平稳轮次或间隔时间后逐步回落到基线。"""
     ts = time.time() if now is None else float(now)
     base = max(1, min(100, int((room or {}).get('compact_percent', DEFAULT_COMPACT_PERCENT))))
-    cap = min(100, max(base, COMPACT_MAX_PERCENT))
+    cap = _compact_cap(base)
     if isinstance(state, dict) and int(state.get('base') or 0) == base:
         cur = dict(state)
-        cur['offset'] = max(0, int(cur.get('offset') or 0))
+        cur['offset'] = min(cap - base, max(0, int(cur.get('offset') or 0)))
         cur['recent'] = list(cur.get('recent') or [])
         cur['calm_turns'] = int(cur.get('calm_turns') or 0)
         cur['last_compact_at'] = float(cur.get('last_compact_at') or 0.0)
@@ -216,7 +222,7 @@ def update_compact_state(state, room, *, compacted=False, overflow=False, now=No
             cur['recent'] = recent
             cur['calm_turns'] = 0
             cur['last_compact_at'] = ts
-            if sum(recent) >= COMPACT_FREQ_COUNT and base + cur['offset'] < cap:
+            if len(recent) == COMPACT_FREQ_WINDOW and sum(recent) >= COMPACT_FREQ_COUNT and base + cur['offset'] < cap:
                 cur['offset'] = min(cap - base, cur['offset'] + COMPACT_STEP_PERCENT)
                 cur['recent'] = []
                 cur['last_bump_at'] = ts
@@ -239,25 +245,17 @@ def update_compact_state(state, room, *, compacted=False, overflow=False, now=No
 
 def renew_session(chat, room, window, *, rebuild_tokens=0):
     """本地节选无法缩短已发到远端的历史。仅在下一次请求前轮换续接会话。"""
-    if chat.get('provider') != 'agy' or not room.get('auto_compact', True):
+    if chat.get('provider') not in ('agy', 'codex', 'claude') or not room.get('auto_compact', True):
         return False
     store = chat.get('store') or {}
-    session = store.get('room') or {}
-    resumes = session.get('resumes', 0)
-    used = chat.get('last_context_tokens', 0)
-    threshold = compact_threshold(window, room, state=chat.get('compact_state'))
-    if not resumes or used < threshold:
+    if not (store.get('room') or chat.get('sid')):
         return False
-    # 软门槛只针对可释放的历史，扣除冷启动固定开销及重建时仍要发送的资料。
-    # 至少回收八分之一窗口或用户设置的阈值；临近硬上限时仍及时重建。
-    if used < window - min(16384, window // 4):
-        reclaim = used - session.get('cold_tokens', 0) - rebuild_tokens
-        if resumes < 4 or reclaim < max(window // 8, threshold):
-            return False
-    store.pop('room')
+    threshold = compact_threshold(window, room, state=chat.get('compact_state'))
+    if chat.get('last_context_tokens', 0) + rebuild_tokens < threshold:
+        return False
+    store.pop('room', None)
     chat.pop('sid', None)
     chat.pop('last_context_tokens', None)
-    chat['compact_state'], _ = update_compact_state(chat.get('compact_state'), room, compacted=True)
     return True
 
 
@@ -283,7 +281,7 @@ def compress(chat, room, graph, *, force=False, catalog=None):
     before = metering.estimate(prev) + sum(costs) + (overhead if prev else 0)
     observed = chat.get('last_context_tokens', 0)
     if chat.get('provider') == 'agy':
-        # 远端历史由续接时的收益检查处理，空闲压缩只看真正可折叠的本地对话。
+        # 远端历史由续接前的阈值检查处理，空闲压缩只看真正可折叠的本地对话。
         observed = 0
     if not force and max(fixed + before, observed) < threshold:
         return False

@@ -155,8 +155,12 @@ def assemble(tree, node, room, *, window, docs='', shared_paths=(), shared_artif
 
     # 拼装最终消息：稳定前缀在前、动态状态在后（L0 → L3 → L1 → L2 → L4），最大化前缀缓存命中
     sections = [l0_text]
+    step_span = None
     if step_text:
-        sections.append('已执行步骤与答复（仅作资料，勿重复操作）：\n' + step_text)
+        label = '已执行步骤与答复（仅作资料，勿重复操作）：\n'
+        start = (len(l0_text) + 1 if l0_text else 0) + len(label)
+        step_span = (start, start + len(step_text))
+        sections.append(label + step_text)
     if l1_text:
         sections.append(l1_text.lstrip('\n'))
     if l2_text:
@@ -192,4 +196,4 @@ def assemble(tree, node, room, *, window, docs='', shared_paths=(), shared_artif
         unread_subtask_chars=sub_stats['unread_total'],
         all_subtasks_done=sub_stats['all_done'],
     )
-    return dict(message=message, step_text=step_text, l5_budget_tokens=budgets['L5'], report=report)
+    return dict(message=message, step_text=step_text, step_span=step_span, l5_budget_tokens=budgets['L5'], report=report)
