@@ -131,7 +131,9 @@ const TaskCenter = (() => {
    detail.ontoggle=null;
    if(queue)detail.append(el('div',`工具队列 · 待执行 ${queue.pending||0} · 执行中 ${queue.running||0} · 成功 ${queue.success||0} · 失败 ${queue.failed||0} · 跳过 ${queue.skipped||0}`));
    if(measured){
-    detail.append(el('div',`模型 ${diag.calls||0} 次 · 累计 ${seconds(diag.model_ms)} · 失败 ${diag.failures||0} 次`));
+    const attempts=diag.unsent_probes?'模型调用尝试':'模型';
+    const probes=diag.cli_probe_ms||diag.unsent_probes?` · 含预检 ${seconds(diag.cli_probe_ms)}${diag.unsent_probes?`（未发送 ${diag.unsent_probes} 次）`:''}`:'';
+    detail.append(el('div',`${attempts} ${diag.calls||0} 次 · 累计 ${seconds(diag.model_ms)} · 失败 ${diag.failures||0} 次${probes}`));
     if(diag.first_count)detail.append(el('div',`平均首字 ${seconds(diag.first_ms/diag.first_count)}（${diag.first_count} 次流式观测）`));
     if(diag.stream_count)detail.append(el('div',`首字后平均耗时 ${seconds(diag.generation_ms/diag.stream_count)}`));
     const cli=diag.turns?.findLast(t=>t.cli)?.cli;
@@ -151,6 +153,7 @@ const TaskCenter = (() => {
     detail.append(el('div',`排队 ${seconds(diag.queue_ms)} · 请求准备 ${seconds(diag.prepare_ms)} · 工具计时 ${seconds(diag.tool_ms)}`),
      el('div',`${settled}计时记录 ${diag.tool_calls||0} 次 · 复用 ${diag.tool_reuses||0} 次 · 纠偏 ${diag.corrections||0} 次${rejected}`),
      el('div',`输入 ${diag.prompt_chars||0} 字符 · 输出 ${diag.output_chars||0} 字符 · 背景去重 ${diag.dedup_chars||0} 字符 · 节选省略 ${diag.trimmed_chars||0} 字符`));
+    if(diag.same_version_reads||diag.restored_reads||diag.session_rebuilds)detail.append(el('div',`同版全文重读 ${diag.same_version_reads||0} 次 · 资料回填 ${diag.restored_reads||0} 次 · 会话重建 ${diag.session_rebuilds||0} 次`));
     if(diag.last_period)detail.append(el('div',`最近检测到 ${diag.last_period} 步重复`));
     if(diag.auto_recoveries)detail.append(el('div',`自动恢复 ${diag.auto_recoveries} 次`));
     if(diag.step_dedup_chars||diag.step_trimmed_chars)detail.append(el('div',`步骤层去重 ${diag.step_dedup_chars||0} 字符 · 裁剪 ${diag.step_trimmed_chars||0} 字符`));

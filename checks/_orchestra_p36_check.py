@@ -76,7 +76,12 @@ def evidence():
     missing = verify(msg, '结论', reads[:3])
     assert not missing['ok'] and 'A4.txt' in missing['repair_prompt'], missing
     assert verify(msg, '结论', reads)['ok']
-    assert list(acceptance._read_targets('读取 `甲.py`、`乙.py` 和 c.py，另写到 d.py')) == ['甲.py', '乙.py', 'c.py']
+    partial = verify(msg, '注：A1–A3 被节选折叠，以下仅据 A4.txt：没有发现问题。', reads)
+    assert not partial['ok'] and partial['can_auto_repair'] and '资料' in partial['repair_prompt']
+    assert verify(msg, '逐项核对后，仅 A4.txt 存在问题。', reads)['ok']
+    assert verify(msg, '已综合所有文件。第一项结论仅依据 A4.txt。', reads)['ok']
+    assert verify(msg, 'A1–A3 曾被折叠，已补齐并综合分析。', reads)['ok']
+    assert list(acceptance.read_targets('读取 `甲.py`、`乙.py` 和 c.py，另写到 d.py')) == ['甲.py', '乙.py', 'c.py']
     batch = step('batch_readonly', json.dumps([dict(tool='read_file', output='资料'),dict(tool='run_test',output='退出码 0')]))
     assert verify('读取文件', '资料', [batch])['ok'] and not verify('运行自检', '完成', [batch])['ok']
     for reason in ('权限不足', '模型中断', '预算不足'):

@@ -31,6 +31,60 @@ def check_folding():
     assert did and any(s.startswith('（已按规则自动折叠 ') for s in out_steps)
 
 
+def check_active_sources(root):
+    folder = root / 'sources'
+    folder.mkdir()
+    room = dict(id='boss', mounts=[str(folder)], level=1, compact_percent=7)
+    store = tasks.Store(root)
+    names = [f'B{i}.txt' for i in range(1, 5)]
+    node = tasks.node('main', 'boss', '逐一读取 D1 目录中的 ' + '、'.join(names) + '，汇总结论')
+    node.update(tool_names=['read_file', 'read_result'], file_versions={})
+    tree = dict(id='docs', nodes=[node], scheduled=False, calls=5)
+    for i, name in enumerate(names):
+        args = dict(folder='D1', path=name)
+        body = '无关背景材料。' * 220 + f'\n结论：指标{i}必须保留。\n' + '普通资料。' * 240
+        (folder / name).write_text(body, 'utf8')
+        out = workspace.execute(room, 'read_file', args, lambda *a: True, file_versions=node['file_versions'])
+        work_state.remember(store, tree, node, room, 'read_file', args, out)
+        work_state.receipt(node, dict(tool='read_file', args=args), out, ok=True)
+        node['steps'].append(json.dumps(['read_file', args, out], ensure_ascii=False))
+    def check(ctx):
+        assert all(ctx['message'].count(f'指标{i}必须保留') == 1 for i in range(4)), ctx['report']
+        assert ctx['report']['layers_tokens']['L3'] <= ctx['report']['budgets']['L3']
+    full = context_assembler.assemble(tree, node, room, window=48000)
+    check(full)
+    assert not full['report']['condensed_reads']
+    short = context_assembler.assemble(tree, node, room, window=16000)
+    check(short)
+    assert short['report']['condensed_reads'] > 0
+    node['steps'], _ = runtime._compact_steps(node['steps'], threshold=0, keep=1)
+    tree = json.loads(json.dumps(tree))
+    node = tree['nodes'][0]
+    node['steps'] = node['steps'][-1:]  # 更早的快照摘要已淘汰，仅剩版本索引
+    saved = json.dumps(node)
+    def build(**kw):
+        return context_assembler.assemble(tree, node, room, window=48000, store=store, **kw)
+    ctx = build()
+    check(ctx)
+    assert ctx['report']['restored_reads'] == 3 and json.dumps(node) == saved
+    assert '指标0' not in build(auto_compact=False)['message']
+    tight = build(max_chars=900)
+    assert not tight['report']['restored_reads'] and len(tight['step_text']) < 900
+    # 回填受当前授权与任务归属限制；更改挂载或清除文件基线不能命中。
+    assert not context_assembler.assemble(tree, node, dict(room, level=0), window=48000, store=store)['report']['restored_reads']
+    versions = node.pop('file_versions')
+    assert not build()['report']['restored_reads']
+    node['file_versions'] = versions
+    assert not context_assembler.assemble(dict(tree, id='other'), node, room, window=48000, store=store)['report']['restored_reads']
+    (folder / names[0]).write_text('新版本', 'utf8')
+    assert '指标0' not in build()['message'] and '指标1' in build()['message']
+    node['tool_names'] = ['read_file']
+    assert not build()['report']['restored_reads']
+    node['tool_names'].append('read_result')
+    work_state.clear(store, tree)
+    assert not build()['report']['restored_reads']
+
+
 def check_write_reference(root):
     folder = root / 'write'
     folder.mkdir()
@@ -199,6 +253,7 @@ if __name__ == '__main__':
     check_folding()
     root = Path(tempstore.mkdtemp('misc', prefix='orchestra-p49-'))
     try:
+        check_active_sources(root)
         check_write_reference(root)
         check_finished_read(root)
         check_multi_overflow_and_handoff(root)

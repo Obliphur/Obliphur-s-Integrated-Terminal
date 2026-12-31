@@ -109,6 +109,10 @@ def observe(chat, ctx, raw):
         from ai_assist.usage_log import parse_usage
         cached = parse_usage(last).get('cache_read_tokens', 0)
     chat['last_context_tokens'] = stats[0] + stats[1] + cached
+    session = (chat.get('store') or {}).get('room')
+    if chat.get('provider') == 'agy' and session and not session.get('resumes') and last:
+        # 按本次会话冷启动实测，扣除本地组装的请求；不把模型回答算成固定前缀。
+        session['cold_tokens'] = max(0, stats[0] + cached - metering.estimate(ctx.get('meter_prompt', '')))
 
 
 from ai_assist import ai_http
@@ -142,19 +146,22 @@ def compact_threshold(window, room):
     return max(1, int(window) * room.get('compact_percent', 20) // 100)
 
 
-def renew_session(chat, room, window):
+def renew_session(chat, room, window, *, rebuild_tokens=0):
     """本地节选无法缩短已发到远端的历史。仅在下一次请求前轮换续接会话。"""
     if chat.get('provider') != 'agy' or not room.get('auto_compact', True):
         return False
     store = chat.get('store') or {}
-    resumes = (store.get('room') or {}).get('resumes', 0)
+    session = store.get('room') or {}
+    resumes = session.get('resumes', 0)
     used = chat.get('last_context_tokens', 0)
     if not resumes or used < compact_threshold(window, room):
         return False
-    # 低阈值可能小于客户端自身固定前缀。给短工具链连续处理资料的机会，
-    # 避免每隔一轮就冷启动并重读刚折叠的文件；接近窗口预留区则不等。
-    if resumes < 4 and used < window - min(16384, window // 4):
-        return False
+    # 软门槛只针对可释放的历史，扣除冷启动固定开销及重建时仍要发送的资料。
+    # 至少回收八分之一窗口或用户设置的阈值；临近硬上限时仍及时重建。
+    if used < window - min(16384, window // 4):
+        reclaim = used - session.get('cold_tokens', 0) - rebuild_tokens
+        if resumes < 4 or reclaim < max(window // 8, compact_threshold(window, room)):
+            return False
     store.pop('room')
     chat.pop('sid', None)
     chat.pop('last_context_tokens', None)
@@ -182,6 +189,9 @@ def compress(chat, room, graph, *, force=False, catalog=None):
     overhead = metering.estimate(_SUMMARY_HEADER)
     before = metering.estimate(prev) + sum(costs) + (overhead if prev else 0)
     observed = chat.get('last_context_tokens', 0)
+    if chat.get('provider') == 'agy':
+        # 远端历史由续接时的收益检查处理，空闲压缩只看真正可折叠的本地对话。
+        observed = 0
     if not force and max(fixed + before, observed) < threshold:
         return False
     # 固定内容占满窗口时保留原文，不用破坏性截断制造压缩成功的假象。

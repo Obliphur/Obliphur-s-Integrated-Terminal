@@ -340,7 +340,7 @@ READ_PATH = re.compile(r'(?:读取|查看|打开|阅读|核对|检查)[ \t]*(?:D
 _NEXT_READ = re.compile(r'[ \t]*(?:、|以及|和|与|及)[ \t]*' + _READ_NAME)
 
 
-def _read_targets(text):
+def read_targets(text):
     """只延伸紧邻读操作的文件枚举，不把下一分句的输出文件也列入必读项。"""
     for item in READ_PATH.finditer(text):
         yield item[1]
@@ -459,8 +459,25 @@ def _ranges_cover(spans, req_start, req_end):
     return any(s <= req_start and e >= req_end for s, e in merged)
 
 
+def _partial_sources(text, output):
+    """只拦截明确的整份交付范围声明，不把局部引证或未逐项列名当作漏读。"""
+    targets = set(read_targets(text))
+    if len(targets) < 2 or re.search(r'(?:只|仅)(?:需|要)?(?:对|根据|依据|分析|汇报|基于|参考)', text):
+        return False
+    lead = output[:360].strip()
+    match = re.search(r'(?:^(?:注[：:]\s*)?|(?:以下|本次(?:分析|报告|结论)?|本报告|本回答)\s*)'
+                      r'(?:只能|仅能|只|仅)(?:依据|基于|根据|据|参考|分析了?)\s*([^。；：:\n]{1,160})', lead)
+    if not match:
+        return False
+    sources = match[1].casefold().replace('\\', '/')
+    if re.search(r'不(?:能|足|可)|无法|还不够|并非|不能说明', sources):
+        return False
+    cited = [p for p in targets if p.replace('\\', '/').casefold() in sources]
+    return 0 < len(cited) < len(targets)
+
+
 def _check_reads(tree, graph, text, calls, succeeded=()):
-    targets = list(dict.fromkeys(_read_targets(text)))
+    targets = list(dict.fromkeys(read_targets(text)))
     if not targets:
         if re.search(r'(?:读取|查看|打开)(?:工作区(?:内的?)?)?文件|read_file', text):
             has_batch_read = 'read_file' in succeeded or 'read_handoff' in succeeded
@@ -710,7 +727,10 @@ def inspect(tree, graph, text, output, ledger, report, required_ops):
             for c in [*(x[1] for x in active_writes.values()), *(c for c in calls if c.get('tool') == 'write_file' and c.get('ok') and not (c.get('args') or {}).get('path'))]):
         gaps.append('写入文件内容为空，请核对指定交付')
 
-    gaps.extend(_check_reads(tree, graph, text, calls, succeeded))
+    read_gaps = _check_reads(tree, graph, text, calls, succeeded)
+    gaps.extend(read_gaps)
+    if not read_gaps and _partial_sources(text, output):
+        gaps.append('交付明示仅依据部分资料。请综合本轮提供的全部指定资料；若有缺页，仅取回缺失部分后补齐结论。')
 
     file_content_gaps = _check_deliverable_content(tree, graph, text, active_writes, artifacts, report)
     if file_content_gaps:

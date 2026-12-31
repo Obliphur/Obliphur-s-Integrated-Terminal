@@ -74,19 +74,11 @@ def _fold_excerpt(out, max_len=300):
     text = str(out or '')
     if len(text) <= max_len:
         return text
-    import re as _re
     head = text[:100].rstrip()
     tail = text[-120:].lstrip()
     middle = text[100:len(text) - 120]
-    key_lines = [
-        ln.strip() for ln in middle.splitlines()
-        if ln.strip() and _re.search(r'Error|Exception|Traceback|FAIL|AssertionError|退出码|结论|汇总|已完成|受阻|冲突|建议|风险', ln)
-    ]
-    key_part = ''
-    if key_lines:
-        budget = max(40, max_len - len(head) - len(tail) - 16)
-        joined = ' | '.join(key_lines[:3])
-        key_part = ' … ' + joined[:budget]
+    key = work_state.key_excerpt(middle, max(40, max_len - len(head) - len(tail) - 16))
+    key_part = ' … ' + key if key else ''
     return f'{head}{key_part} … {tail}'
 
 
@@ -2097,6 +2089,12 @@ class Job:
             return
         with self.tree_lock:
             try:
+                if name == 'read_file' and getattr(result, 'complete', False) and getattr(result, 'version', ''):
+                    if any(r.get('complete') and r.get('version') == result.version
+                           and r.get('folder') == (args.get('folder') or '') and r.get('path') == args.get('path')
+                           for r in n.get('work_index', ()) if r['name'] == 'read_file'):
+                        d = self.t.setdefault('diagnostics', {})
+                        d['same_version_reads'] = d.get('same_version_reads', 0) + 1
                 work_state.remember(self.db,self.t,n,room,name,args,result)
             except (ValueError,OSError,TypeError,UnicodeError):
                 pass
@@ -2446,9 +2444,6 @@ class Job:
                             self.state['preview'] = preview(''.join(chunks))
                 ctx['delta'] = delta
                 if room.get('auto_compact', True):
-                    if not replay and idle_context.renew_session(chat, room, ctx['context_window_tokens']):
-                        local.pop('sid', None)
-                        self.save(timeline=[self.event(target, 'auto_compacted', '续接上下文达到阈值，从本地记录重建会话', n['id'])])
                     with self.tree_lock:
                         n['steps'], compacted = work_state.fold(n,ctx['context_window_tokens'],_compact_steps,room=room)
                     if compacted:
@@ -2489,13 +2484,20 @@ class Job:
                             compact_ratio=compact_ratio,
                             mark_inline=True,
                             rooms=self.rooms,
-                            max_chars=compact_max_chars,
+                            max_chars=compact_max_chars, store=self.db,
                         )
                     if chat['provider'] == 'agy':
                         ctx['step_text'] = assembled['step_text']
                     ctx['_context_report'] = assembled['report']
                     return assembled['message']
                 message = _assemble_message()
+                if (not replay and chat['provider'] == 'agy' and idle_context.renew_session(
+                        chat, room, ctx['context_window_tokens'], rebuild_tokens=metering.estimate(message))):
+                    local.pop('sid', None)
+                    with self.tree_lock:
+                        d = self.t.setdefault('diagnostics', {})
+                        d['session_rebuilds'] = d.get('session_rebuilds', 0) + 1
+                        self.save(timeline=[self.event(target, 'auto_compacted', '续接上下文达到阈值，从本地记录重建会话', n['id'])])
                 retries = 0 if self.t.get('effect') else int(room.get('retries', 0))
                 if replay:
                     raw, sid, status = n.pop('budget_reply')

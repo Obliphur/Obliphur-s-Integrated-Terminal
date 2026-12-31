@@ -176,6 +176,34 @@ def reuse(store,tree,node,room,args):
     return None
 
 
+_FACT = re.compile(r'结论|约束|证据|必须|不得|风险|原因|失败|异常|上限|下限|修复|建议|决定|目标|截止|汇总|已完成|退出码|Error|Exception|\b(?:must|limit|assert|raise|return|failed)\b', re.I)
+
+
+def key_excerpt(text, limit, terms=()):
+    """有界摘录中间原句，不生成推断。优先保留任务关键词、硬约束和带数值的证据。"""
+    hits = []
+    for match in re.finditer(r'[^\n。！？；]{1,220}[。！？；]?', text):
+        line = match[0].strip()
+        if not line:
+            continue
+        score = 5 * bool(_FACT.search(line)) + 6 * bool(_ERROR.search(line))
+        score += _relevance_score(line, terms)
+        if score:
+            hits.append((score + bool(re.search(r'\d', line)), match.start(), line))
+    kept = {}
+    remaining = limit
+    for _, pos, line in sorted(hits, key=lambda h: (-h[0], h[1])):
+        if line in kept:
+            continue
+        if kept and len(line) > remaining:
+            continue
+        kept[line[:remaining]] = pos
+        remaining -= len(line) + 3
+        if remaining < 20 or len(kept) == 4:
+            break
+    return ' … '.join(sorted(kept, key=kept.get))[:limit]
+
+
 def _finding(text):
     lines=text.splitlines()
     pattern=r'\b(?:class|def|function|const|fun|import)\s+\w+|^[+-][^+-]|\w+\s*=|\w+\.\w+:\d+'
@@ -466,7 +494,7 @@ def _step_repeat_key(parts):
     return name, json.dumps(args, ensure_ascii=False, sort_keys=True), out
 
 
-def _read_excerpt(name, args, text, origins):
+def _read_excerpt(name, args, text, origins, terms=()):
     """只节选可再查的源码资料；历史成果、测试、差异与显式失败不当作普通文件。"""
     if not isinstance(name, str) or name not in _SOURCE_READS or not isinstance(text, str) or len(text) <= 480:
         return text
@@ -475,15 +503,12 @@ def _read_excerpt(name, args, text, origins):
     from . import verifier
     if not verifier.successful(name, text):
         return text
-    # 原样保留开头的行号/版本、分页信息和尾部；中间只摘关键错误，避免整个源码因含 Error 而常驻。
-    key = ''
-    error = _ERROR.search(text, 180, len(text) - 80)
-    if error:
-        key = ' ' + text[max(180, error.start() - 32):error.end() + 100] + ' …'
+    # 保留首尾的行号、版本及分页信息，中间选取与当前任务相关的约束、结论和报错。
+    key = key_excerpt(text[180:-80], 260, terms)
     return text[:180] + f'\n…[历史节选，原 {len(text)} 字符]…' + key + '\n' + text[-80:]
 
 
-def _condense_read(raw, parts, origins):
+def _condense_read(raw, parts, origins, terms=()):
     name, args, output = parts
     if name == 'batch_readonly':
         # 旧快照的批次可能混有交付和失败，逐项处理，保留外层参数及各条路径与查询范围。
@@ -495,10 +520,10 @@ def _condense_read(raw, parts, origins):
             return raw
         for row in rows:
             if isinstance(row, dict) and 'error' not in row and 'output' in row and isinstance(row.get('args', {}), dict):
-                row['output'] = _read_excerpt(row.get('tool'), row.get('args', {}), row['output'], origins)
+                row['output'] = _read_excerpt(row.get('tool'), row.get('args', {}), row['output'], origins, terms)
         brief = json.dumps(rows, ensure_ascii=False)
     else:
-        brief = _read_excerpt(name, args, output, origins)
+        brief = _read_excerpt(name, args, output, origins, terms)
     if brief == output:
         return raw
     result = json.dumps([name, args, brief], ensure_ascii=False)
@@ -538,11 +563,39 @@ def _latest_batch(node):
     return max(1, batch)
 
 
+def _active_sources(tree, node, room, stage, finished):
+    """只优先本节点当前阶段或原要求指定的资料，不按文件内容提权或跨节点召回。"""
+    from . import acceptance
+    if ('read_file' not in node.get('tool_names', ()) or node.get('work_scope') != _scope(room)
+            or tree.get('scheduled')):
+        return []
+    message = node.get('message', '')
+    targets = set(acceptance.read_targets(message))
+    candidates = []
+    seen = set()
+    for row in reversed(node.get('work_index', ())):
+        if (row['name'] != 'read_file' or not row.get('complete') or not row.get('version')
+                or row.get('partial') or row.get('truncated') or not row.get('arguments')
+                or (row['key'], row['version']) in finished):
+            continue
+        path = row['path'].replace('\\', '/')
+        key = (row['folder'], path, row['version'])
+        if key in seen:
+            continue
+        label = path.rsplit('/', 1)[-1].casefold()
+        focus = label in stage.casefold() or (row.get('stage') and stage.startswith(row['stage']))
+        if not focus and not any(acceptance._match_path(path, t) for t in targets):
+            continue
+        seen.add(key)
+        candidates.append((bool(focus), row))
+    return [row for _, row in sorted(candidates, key=lambda pair: not pair[0])[:8]]
+
+
 def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budget=None,scale=1.0,
-                       token_budget=None, fixed_tokens=0):
+                       token_budget=None, fixed_tokens=0, store=None):
     """按窗口预算组装工具步骤，保留重复执行次数并返回去重/裁剪统计。"""
     steps=node.get('steps',())
-    from . import idle_context, metering
+    from . import idle_context, metering, source_tools
     tokens = int(token_budget or max(800, int(window) * 3 // 4))
     scale = max(0.5, min(2.5, float(scale or 1.0)))
     # 字符仅用于传输上限；普通请求按实际中英文密度扣减 Token。
@@ -663,6 +716,48 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
                     used -= metering.calibrated_estimate(raw, scale) - metering.calibrated_estimate(brief, scale)
                     chars -= len(raw) - len(brief)
             previous.extend(meta['actual_ranges'])
+    # 压缩阈值是历史节选的触发线，不是当前工作集的硬上限。最多为在用资料
+    # 保留 L3 的六成；只在旧步骤确实已淘汰时，按现有缓存和版本基线补回正文。
+    active, restored = set(), set()
+    by_file = {}
+    for idx, _, _, raw, _, parts, meta in unique_items:
+        if meta and meta.get('complete'):
+            args = parts[1]
+            key = (args.get('folder', ''), args['path'].replace('\\', '/'), meta['version'])
+            by_file.setdefault(key, (idx, raw))
+    reserve = max(0, tokens * 3 // 5)
+    space = max(0, left * 3 // 5)
+    for row in _active_sources(tree, node, room, stage, finished):
+        key = (row['folder'], row['path'].replace('\\', '/'), row['version'])
+        if key in by_file:
+            idx, raw = by_file[key]
+        else:
+            if (store is None or 'read_result' not in node['tool_names'] or not row.get('stamp')
+                    or space < 160 or reserve < 80 or row['stamp'][0] > source_tools._SMALL):
+                continue
+            body = reuse(store, tree, node, room, row['arguments'])
+            if body is None or not body.complete or body.version != row['version']:
+                continue
+            parts = ['read_file', row['arguments'], str(body)]
+            raw = json.dumps(parts, ensure_ascii=False)
+            idx = len(entries) + len(restored)
+        cost = metering.calibrated_estimate(raw + '\n', scale)
+        if key not in by_file and (cost > reserve or len(raw) + 1 > space):
+            # 旧快照已不含原文时，即便放不下整份，也尝试补回关键原句。
+            raw = _condense_read(raw, parts, origins, terms)
+            cost = metering.calibrated_estimate(raw + '\n', scale)
+        if cost > reserve or len(raw) + 1 > space:
+            continue
+        space -= len(raw) + 1
+        reserve -= cost
+        active.add(idx)
+        if key not in by_file:
+            restored.add(idx)
+            unique_items.append((idx, 1, 0, raw, 1, _step_parts(raw), None))
+            used += cost
+            chars += len(raw) + 1
+    if active:
+        unique_items.sort(key=lambda x: 0 if x[0] < batch else 1 if x[0] in active else 2)
     target = threshold * 7 // 10 - fixed if used + fixed >= threshold else tokens
     target = min(tokens, max(0, target))
     for i in reversed(range(len(unique_items))):
@@ -671,7 +766,9 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
         idx_rev, tier, score, raw, cnt, parts, meta = unique_items[i]
         if tier == 0 or idx_rev < batch or not (parts[0] in _SOURCE_READS or parts[0] == 'batch_readonly'):
             continue
-        brief = _condense_read(raw, parts, origins)
+        if idx_rev in active and used <= tokens and chars <= left:
+            continue
+        brief = _condense_read(raw, parts, origins, terms)
         if len(brief) >= len(raw):
             continue
         # 预估时已扣过重叠行，改成节选时只结算相对于预估的差值。若覆盖它的
@@ -738,10 +835,11 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
         chosen.append((idx_rev, entry));left-=len(entry)+1
     # 按原始时间顺序输出
     kept=[entry for _, entry in sorted(chosen, key=lambda x: -x[0])]
+    restored_count = sum(idx in restored for idx, _ in chosen)
     text=index+'\n'+'\n'.join(kept)
     stats=dict(dedup_chars=dedup_chars,trimmed_chars=trimmed_chars,repeated_ops=repeated_ops,condensed_reads=condensed_reads,
-               folded_steps=folded_steps,kept_steps=len(kept),total_steps=len(steps),
-               index_chars=len(index),chars=len(text))
+               folded_steps=folded_steps,kept_steps=len(kept)-restored_count,total_steps=len(steps),
+               restored_reads=restored_count, index_chars=len(index),chars=len(text))
     return text, stats
 
 

@@ -62,7 +62,7 @@ def _active_stage(tree):
 def assemble(tree, node, room, *, window, docs='', shared_paths=(), shared_artifacts=(),
              guide=None, recovery_note='', tools=(), protocol_tokens=0, scale=1.0,
              auto_compact=True, is_agy=False, compact_ratio=1.0, mark_inline=True, rooms=None,
-             max_chars=None):
+             max_chars=None, store=None):
     """组装 L0–L5 工作消息并输出结构化诊断报告（不含任何正文）。"""
     scale = max(0.5, min(2.5, float(scale or 1.0)))
     steps = node.get('steps') or ()
@@ -97,7 +97,7 @@ def assemble(tree, node, room, *, window, docs='', shared_paths=(), shared_artif
     stage_text = _active_stage(tree)
     step_text = ''
     step_stats = dict(dedup_chars=0, trimmed_chars=0, repeated_ops=0, folded_steps=0, kept_steps=0, total_steps=len(steps), index_chars=0, chars=0)
-    if steps:
+    if steps or (auto_compact and store is not None and node.get('work_index')):
         if auto_compact:
             l3_chars = None
             if max_chars is not None:
@@ -107,7 +107,7 @@ def assemble(tree, node, room, *, window, docs='', shared_paths=(), shared_artif
                 tree, node, room, window,
                 stage=stage_text, query_terms=(node.get('message', '')[:240],),
                 char_budget=l3_chars, scale=scale, token_budget=budgets['L3'],
-                fixed_tokens=l0_l1_tokens,
+                fixed_tokens=l0_l1_tokens, store=store,
             )
         else:
             # 关闭自动压缩时不按任意字符数截断或去重；真实模型窗口、命令行限制由发送层处理。
@@ -177,6 +177,7 @@ def assemble(tree, node, room, *, window, docs='', shared_paths=(), shared_artif
         step_dedup_chars=step_stats['dedup_chars'],
         step_trimmed_chars=step_stats['trimmed_chars'],
         condensed_reads=step_stats.get('condensed_reads', 0),
+        restored_reads=step_stats.get('restored_reads', 0),
         repeated_ops=step_stats['repeated_ops'],
         folded_steps=step_stats['folded_steps'],
         kept_steps=step_stats['kept_steps'],

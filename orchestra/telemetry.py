@@ -31,20 +31,23 @@ def finish(tree, ctx, started, message, raw, failed=False):
     crep = ctx.get('_context_report') or {}
     step_dedup = int(crep.get('step_dedup_chars') or 0)
     step_trimmed = int(crep.get('step_trimmed_chars') or 0)
+    cli = ctx.get('_cli_timing')
+    unsent = bool(failed and cli is not None and 'probe' in cli and 'launch' not in cli)
     _add(row, calls=1, failures=int(failed), model_ms=round((end - started) * 1000),
-         prompt_chars=len(ctx.get('meter_prompt', message)), output_chars=len(raw or ''),
+         unsent_probes=int(unsent), cli_probe_ms=round((cli or {}).get('probe', 0) * 1000),
+         prompt_chars=0 if unsent else len(ctx.get('meter_prompt', message)), output_chars=len(raw or ''),
          session_reuses=int(not failed and stats.get('resume', False)),
          cache_requests=int(stats.get('cache_request', False)),
          dedup_chars=stats.get('dedup_chars', 0) + step_dedup,
          trimmed_chars=stats.get('trimmed_chars', 0) + step_trimmed,
          step_dedup_chars=step_dedup,
-         step_trimmed_chars=step_trimmed)
+         step_trimmed_chars=step_trimmed,
+         restored_reads=int(crep.get('restored_reads') or 0))
     # 与预算同一组用量事件，独立读缓存及推理不再加到总 Token。
     usage = [parse_usage(u) for u in (ctx.get('usage_events') or [ctx.get('usage')])]
     _add(row, cache_read_tokens=sum(u.get('cache_read_tokens', 0) for u in usage),
          reasoning_tokens=sum(u['reasoning_tokens'] for u in usage))
     native = ctx.get('_native_stats')
-    cli = ctx.get('_cli_timing')
     if crep or native or cli is not None:
         layers = crep.get('layers_tokens') or {}
         turns = row.setdefault('turns', [])
@@ -56,6 +59,7 @@ def finish(tree, ctx, started, message, raw, failed=False):
             step_dedup_chars=step_dedup,
             step_trimmed_chars=step_trimmed,
             condensed_reads=int(crep.get('condensed_reads') or 0),
+            restored_reads=int(crep.get('restored_reads') or 0),
             repeated_ops=int(crep.get('repeated_ops') or 0),
             folded_steps=int(crep.get('folded_steps') or 0),
             subtasks_inline=int(crep.get('subtasks_inline') or 0),

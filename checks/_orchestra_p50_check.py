@@ -21,7 +21,7 @@ def check_diagnostics_and_privacy():
             window=32000, token_scale=1.15,
             layers_tokens=dict(L0_L1=400, L2=800, L3=6000, L4=100, L5_budget=2500),
             step_dedup_chars=500, step_trimmed_chars=1200,
-            repeated_ops=2, folded_steps=1, subtasks_inline=1, subtasks_summary=1,
+            repeated_ops=2, folded_steps=1, restored_reads=3, subtasks_inline=1, subtasks_summary=1,
         ),
         'meter_prompt': '绝密任务正文内容不可以进入诊断',
     }
@@ -32,6 +32,7 @@ def check_diagnostics_and_privacy():
     assert d['step_dedup_chars'] == 500 * 30 and d['step_trimmed_chars'] == 1200 * 30
     assert d['dedup_chars'] == (120 + 500) * 30 and d['trimmed_chars'] == (300 + 1200) * 30
     assert len(d['turns']) == 24
+    assert d['restored_reads'] == 90 and d['turns'][-1]['restored_reads'] == 3
     assert '绝密' not in json.dumps(d, ensure_ascii=False)
 
 

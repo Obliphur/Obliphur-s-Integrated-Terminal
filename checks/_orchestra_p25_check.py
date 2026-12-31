@@ -68,9 +68,24 @@ def check_bound_cli(root):
 def check_cli_compaction(root):
     from ai_assist import ai_cli
     from orchestra import idle_context
+    # 调用方超时后不再等待阻塞的 Windows 管道，也不重复启动或补发任务。
+    release = Event()
+    with patch.object(ai_cli, 'capabilities', side_effect=lambda profile: (release.wait(3), {'model': True})[1]) as probe:
+        try:
+            assert engine._agy_capabilities('blocked.exe', 0.05)['probe_timeout']
+            assert engine._agy_capabilities('blocked.exe', 0.05)['probe_timeout']
+            pending = engine._AGY_PROBES['blocked.exe']
+        finally:
+            release.set()
+        assert pending.result(2) == {'model': True} and probe.call_count == 1
+        assert 'blocked.exe' not in engine._AGY_PROBES
     chat = dict(provider='agy', sid='s', store={'room': dict(resumes=1)}, last_context_tokens=24000)
     assert not idle_context.renew_session(chat, {}, 48000)
     chat['store']['room']['resumes'] = 4
+    chat['store']['room']['cold_tokens'] = 19500
+    assert not idle_context.renew_session(chat, {}, 48000)
+    chat['last_context_tokens'] = 32000
+    assert not idle_context.renew_session(chat, {}, 48000, rebuild_tokens=4000)
     assert idle_context.renew_session(chat, {}, 48000)
     assert not chat['store'] and 'sid' not in chat and 'last_context_tokens' not in chat
     for enabled in (True, False):
@@ -114,6 +129,10 @@ def check_cli_compaction(root):
                 caps.return_value = {'probe_failed': True}
                 failed = desk.tasks.load(hub.request(req)['id'])
                 assert not failed.get('effect') and '参数检测失败' in failed['error'] and len(sessions)==3, failed['error']
+                caps.return_value = {'probe_timeout': True, 'probe_failed': True}
+                failed = desk.tasks.load(hub.request(req)['id'])
+                assert not failed.get('effect') and '参数检测超时' in failed['error'] and len(sessions)==3
+                assert failed['diagnostics']['unsent_probes'] == 1 and not failed['diagnostics']['prompt_chars']
         finally:
             hub.close()
 

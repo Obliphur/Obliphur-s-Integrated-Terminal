@@ -1,4 +1,6 @@
 """按会话隔离 CLI，历史记录归工作台管理。"""
+from concurrent.futures import Future, TimeoutError as FutureTimeout
+import threading
 import hashlib
 import json
 import re
@@ -19,6 +21,38 @@ _SYSTEM = '使用中文，按本轮通信协议输出。'
 
 class ClientProbeFailed(Exception):
     """仅由本地参数预检抛出，尚未把任务交给客户端。"""
+
+
+_PROBE_LOCK = threading.Lock()
+_AGY_PROBES = {}
+
+
+def _agy_capabilities(exe, timeout):
+    """Windows 创建进程和回收管道也可能阻塞。只把公开帮助查询放在后台，不传任务或配置。"""
+    from ai_assist import ai_cli
+
+    def probe():
+        try:
+            result = ai_cli.capabilities(dict(command=exe, provider='antigravity'))
+        except Exception:
+            result = {'probe_failed': True}
+        with _PROBE_LOCK:
+            _AGY_PROBES.pop(exe, None)
+            pending.set_result(result)
+
+    with _PROBE_LOCK:
+        pending = _AGY_PROBES.get(exe)
+        if pending is None:
+            pending = _AGY_PROBES[exe] = Future()
+            try:
+                threading.Thread(target=probe, daemon=True, name='Orchestra-AGY-help').start()
+            except RuntimeError:
+                _AGY_PROBES.pop(exe, None)
+                return {'probe_failed': True}
+    try:
+        return pending.result(timeout=min(12.0, max(0, timeout)))
+    except FutureTimeout:
+        return {'probe_failed': True, 'probe_timeout': True}
 
 
 def _session(chat, ctx):
@@ -269,9 +303,19 @@ def _agy_prompt(command, prompt, steps, background):
             except (ValueError, TypeError):
                 continue
 
+        from .work_state import key_excerpt
+        highlights = {}
+
         def excerpt(size):
             def clip(text):
-                return text if len(text) <= size else text[:size*2//3] + '\n…\n' + text[-(size//3):]
+                if len(text) <= size:
+                    return text
+                # 二分命令行容量时只分析一次正文，避免发送层丢掉工作资料里的关键结论。
+                if text not in highlights:
+                    highlights[text] = key_excerpt(text[64:-32], 260)
+                key = highlights[text][:size // 3]
+                rest = size - len(key)
+                return text[:rest*2//3] + '\n…' + key + '…\n' + text[-(rest//3):]
             for idx, (tool, args, data) in outputs.items():
                 if tool == 'read_file':
                     value = clip(data)
@@ -336,21 +380,20 @@ def turn(chat, message, folder, ctx=None):
             cfg['command'] = ctx['authorized_cli']
             # 长短请求都在发送前完成同一预检，将结果沿用到 CLI 层。检测失败
             # 不是模型已执行，也不是网络故障；不能据此要求用户核实外部操作。
-            from ai_assist import ai_cli
             start = time.monotonic()
-            cfg['_agy_caps'] = ai_cli.capabilities(cfg)
+            cfg['_agy_caps'] = _agy_capabilities(cfg['command'], timeout)
             probe = cfg['_cli_timing']['probe'] = time.monotonic() - start
+            timeout -= probe
+            if timeout <= 0 or cfg['_agy_caps'].get('probe_timeout'):
+                raise ClientProbeFailed('Antigravity 参数检测超时，任务未发送，请重试')
             if cfg['_agy_caps'].get('probe_failed'):
                 raise ClientProbeFailed('Antigravity 参数检测失败，任务未发送，请重试')
-            timeout -= probe
-            if timeout <= 0:
-                raise ClientProbeFailed('Antigravity 参数检测超时，任务未发送，请重试')
             if sys.platform == 'win32' and not cfg['_agy_caps'].get('stream_input'):
                 prompt = _agy_prompt(cfg['command'], prompt, ctx.get('step_text'), background)
                 ctx['_prompt_stats']['trimmed_chars'] += max(0, len(ctx['meter_prompt']) - len(prompt))
                 ctx['meter_prompt'] = prompt
             cfg.update(_session_store=ctx.setdefault("store", {}), _session_key="room")
-            resumes = (ctx['store'].get('room') or {}).get('resumes', 0) if sid else 0
+            previous_session = ctx['store'].get('room') or {}
         elif ctx.get("tools") and ctx.get('tool_protocol')!='json' and not ctx.get('json_fallback'):
             decls = declarations(ctx['tools'], cfg['protocol'])
             overhead += metering.estimate(json.dumps(decls, ensure_ascii=False, separators=(',', ':')))
@@ -390,7 +433,10 @@ def turn(chat, message, folder, ctx=None):
             # ai_cli 已将通用日志和本轮回执统一为会话增量，不能在此再次差分。
             session = ctx['store'].get('room', {})
             current_id = session.get('id', '')
-            session['resumes'] = resumes + 1 if sid and sid == current_id else 0
+            resumed = bool(sid and sid == current_id)
+            session['resumes'] = previous_session.get('resumes', 0) + 1 if resumed else 0
+            if resumed and 'cold_tokens' in previous_session:
+                session['cold_tokens'] = previous_session['cold_tokens']
             return answer, current_id, 'Antigravity'
         return answer, "", "API"
     if native_dir:

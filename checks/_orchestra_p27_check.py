@@ -18,10 +18,12 @@ def client():
     from orchestra.engine import _agy_prompt
     from orchestra.recovery import classify_error
     batch = [dict(tool='read_file', args={'path':f'{i}.py'},output='内容起点'+'📝"\\'*6000+'结尾') for i in range(3)]
+    for row in batch:
+        row['output'] = row['output'][:9000] + '\n约束：交付前必须复核编号 839。\n' + row['output'][9000:]
     steps = json.dumps(['batch_readonly',{},json.dumps(batch,ensure_ascii=False)],ensure_ascii=False)
     prompt = _agy_prompt('agy.exe', '任务正文'+steps+'最新指示',steps,'')
     assert prompt.startswith('任务正文') and prompt.endswith('最新指示')
-    assert prompt.count('内容起点')==prompt.count('结尾')==3
+    assert prompt.count('内容起点')==prompt.count('结尾')==prompt.count('编号 839')==3
     assert len(subprocess.list2cmdline(['agy.exe','-p',prompt]).encode('utf-16-le'))<=62000
     assert '命令行过长' in classify_error(ValueError('命令行过长'),'agy')[1]
     result=dict(conversation_id='session',status='SUCCESS',response='Hi')
@@ -85,7 +87,11 @@ def check_cli_usage(root):
             start = telemetry.start(ctx)
             answer, _, _ = engine.turn(chat, '私有提问', root, ctx)
             assert 0 < cli.call_args.kwargs['timeout'] <= 3.0
+            chat['store'] = ctx['store']
             idle_context.observe(chat, ctx, answer)
+            if not tree:
+                cold = expected[0] - metering.estimate(ctx['meter_prompt'])
+            assert chat['store']['room']['cold_tokens'] == cold
             assert chat['last_context_tokens'] == sum(expected[:3])
             assert ctx['store']['room']['resumes'] == len(tree.get('diagnostics', {}).get('turns', []))
             telemetry.finish(tree, ctx, start, '私有提问', answer)
