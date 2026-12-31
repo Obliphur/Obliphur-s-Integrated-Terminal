@@ -27,6 +27,10 @@ def _target(graph, rev):
 def _content(rev, side):
     text = rev[side + '_content']
     sha = rev[side + '_sha']
+    if isinstance(text, bytes):
+        require(text.startswith(files_flow.PNG) and len(text) <= files_flow.MAX_IMAGE
+                and files_flow.version(text) == sha, '图片历史内容校验失败')
+        return text
     data = None if sha == 'MISSING' and text == '' else text.encode()
     require(files_flow.version(data) == sha and len(data or b'') <= files_flow.MAX_SNAPSHOT, '文件历史内容校验失败')
     return data
@@ -40,6 +44,10 @@ class _Item:
     rev: dict
     count: int = 1
 
+    @property
+    def image(self):
+        return any(data and data.startswith(files_flow.PNG) for data in (self.original, self.current))
+
     def summary(self):
         action = ('无变化' if self.original == self.current else '删除新建文件' if self.original is None
                   else '重新创建' if self.current is None else '恢复修改前版本')
@@ -50,7 +58,7 @@ class _Item:
 
     def apply(self, store, graph, undo=False):
         scope, alias, path = _target(graph, self.rev)
-        workspace.require_writable(scope, path)
+        workspace.require_writable(scope, path, image=self.image)
         meta = {k:self.rev[k] for k in ('task_id', 'room_id', 'node_id')}
         before, after = self.current, self.original
         if undo:
@@ -64,8 +72,8 @@ def _plan(store, graph, task, ident=None):
     for key in ids:
         rev = store.file_revision(key, task)
         scope, _, path = _target(graph, rev)
-        workspace.require_writable(scope, path)
         before, after = _content(rev, 'before'), _content(rev, 'after')
+        workspace.require_writable(scope, path, image=isinstance(rev['before_content'], bytes) or isinstance(rev['after_content'], bytes))
         chain.append((key, str(path), rev['room_id'], rev['before_sha'], rev['after_sha']))
         if path in files:
             item = files[path]
@@ -84,7 +92,7 @@ def _plan(store, graph, task, ident=None):
 def _verify(items, restored=False):
     for item in items:
         expected = item.original if restored else item.current
-        require(files_flow.snapshot(item.path) == expected, f'{item.path.name} 已改变，不能回退')
+        require(files_flow.snapshot(item.path, image=item.image) == expected, f'{item.path.name} 已改变，不能回退')
 
 
 def _commit(store, graph, items):

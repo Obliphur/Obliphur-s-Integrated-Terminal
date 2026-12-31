@@ -1,5 +1,6 @@
 """P37：真实临时目录检查搜索、编码、节选、大文件与全文基线隔离。"""
 import hashlib
+import json
 import os
 from pathlib import Path
 import sys
@@ -97,6 +98,72 @@ def check_cache(root):
     denied(work_state.open_result, store, tree, node, room, dict(id=ident))
     denied(read, fresh='yes')
     print('P37.4 空目录无虚假分页、区间复用、强制复查、基线隔离与同时间戳外改失效 OK')
+
+
+def check_resources(root):
+    folder = root / 'assets'
+    folder.mkdir()
+    room = dict(id='one', mounts=[str(folder)], level=2)
+    node = dict(id='assets', steps=[], file_versions={}, tool_names=list(workspace.tools(room, False)))
+    tree = dict(id='assets', nodes=[node])
+    store = tasks.Store(root)
+    path = folder / 'sprites.js'
+    key = workspace.version_key(path.resolve())
+    args = dict(path=path.name)
+    blob = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/' * 70
+    src = 'init();\nconst a="data:image/png;base64,' + blob + '";load(a);\ndraw();\n'
+    path.write_bytes(src.encode())
+
+    def read(**kwargs):
+        call = dict(args, **kwargs)
+        out = workspace.execute(room, 'read_file', call, None, file_versions=node['file_versions'])
+        work_state.remember(store, tree, node, room, 'read_file', call, out)
+        work_state.receipt(node, dict(tool='read_file', args=call), out)
+        node['steps'].append(json.dumps(['read_file', call, out], ensure_ascii=False))
+        return out
+
+    shown = read()
+    assert shown.folded and shown.truncated and not shown.complete and key not in node['file_versions']
+    assert 'fresh=true' in shown and 'load(a);\ndraw();' in shown and blob not in shown
+    assert shown.ranges == [[1, 1], [3, 3]] and shown.total_lines == 3
+    assert node['evidence'][-1][1]['actual_ranges'] == shown.ranges
+    assert read(start_line=2, end_line=2).ranges == []
+    assert read(start_line=3, end_line=3) == 'draw();'
+    cached = work_state.reuse(store, tree, node, room, args)
+    assert cached == shown and cached.folded and cached.truncated and not cached.complete
+    assert work_state.reuse(store, tree, node, room, dict(args, fresh=True)) is None
+    raw = read(fresh=True)
+    assert raw == src and raw.complete and node['file_versions'][key] == shown.version
+    assert work_state.reuse(store, tree, node, room, args) is None  # 不能复用未折叠正文
+    assert source.fold_resources('x' * 10000) == 'x' * 10000
+    assert source.fold_resources(blob) != blob
+    # 旧任务内的截断正文只在上下文折叠，重复计数仍保留，fresh 复查不能被其他回执覆盖。
+    old = json.dumps(['read_file', args, src[:3000]])
+    node['steps'] = [old, old]
+    text, stats = work_state.context_with_stats(tree, node, room, 1000000)
+    assert '长编码已折叠' in text and blob[:600] not in text and stats['repeated_ops'] == 1
+    assert node['steps'] == [old, old] and stats['trimmed_chars'] > 2000
+    node['steps'].append(json.dumps(['read_file', dict(args, fresh=True), src]))
+    assert blob in work_state.context_with_stats(tree, node, room, 1000000)[0]
+    batch = [dict(tool='read_file', output=src), dict(tool='read_file', error='不可读')]
+    node['steps'] = [json.dumps(['batch_readonly', {}, json.dumps(batch)])]
+    text = work_state.context_with_stats(tree, node, room, 1000000)[0]
+    assert '不可读' in text and blob not in text and 'load(a);' in text
+    # 与实跑相同的单行精灵表，跨多个解码块；保留末尾接口，不能声明完整读过资源行。
+    data = ('init();\r\nconst sprites=[' + ','.join('"data:image/png;base64,' + blob * 9 + '"' for _ in range(17))
+            + '].map(load);\r\nfunction drawSprite(){}').encode()
+    path.write_bytes(data)
+    assert work_state.reuse(store, tree, node, room, args) is None
+    with patch.object(Path, 'read_bytes', side_effect=AssertionError('大文件不得整读')):
+        result = read(head=65)
+        assert len(result) < 2000 and result.count('data:image/png;base64,') == 17 and blob[:100] not in result
+        assert '].map(load);\nfunction drawSprite(){}' in result
+        assert result.version == hashlib.sha256(data).hexdigest() and result.ranges == [[1, 1], [3, 3]]
+        assert result.folded and result.truncated and not result.complete and result.total_lines == 3
+        assert '长编码' not in read(tail=1)
+        unfiltered = read(head=65, fresh=True)
+        assert blob in unfiltered and unfiltered.truncated and not unfiltered.folded and unfiltered.ranges == [[1, 1]]
+    print('P37.5 跨块资源折叠、同行代码、覆盖区间、缓存、旧历史和强制读取 OK')
 
 
 def check(root):
@@ -208,3 +275,4 @@ if __name__ == '__main__':
     with tempfile.TemporaryDirectory(dir=tempstore.path('misc'), prefix='p37-source-') as temp:
         check(Path(temp))
         check_cache(Path(temp))
+        check_resources(Path(temp))

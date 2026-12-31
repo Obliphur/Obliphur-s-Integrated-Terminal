@@ -278,6 +278,14 @@ def detect_fabrication(node, candidate_text, ledger, *, reqs=None, is_root=False
             continue
         if pat.search(text) and tool_name not in all_tools:
             issues.append(f"回答声称已完成 {tool_name} 操作，但执行台账中无对应成功调用记录")
+    if (all_tools.intersection(('write_file', 'edit_file', 'apply_patch'))
+            and not all_tools.intersection(('run_test', 'run_program'))
+            and re.search(r'(?:^|[，。；：\n])\s*(?:我|本次)?(?:已(?:经)?(?:在|用)?(?:浏览器|Edge|Chrome)?(?:实测|运行验证)|(?:浏览器)?实测(?:已)?通过)(?!后|时)', text, re.I)):
+        issues.append('交付声称已实测，但没有运行回执；请按已有证据更正说明，勿擅自运行')
+    if (re.search(r'(?:^|[，。；：\n])\s*(?:我|本次)?已(?:经)?(?:把|将)?(?:\d+张)?参考图(?:传给|发送给|发给|提交给|传入)(?:了)?生图模型|(?:^|[，。；：\n])\s*(?:我|本次)?已(?:经)?(?:携带|带上|带)参考图(?:调用生图模型|生图)', text)
+            and not any(c.get('ok') and c.get('tool') == 'generate_image' and (c.get('args') or {}).get('references')
+                        for c in ledger.get('tool_calls', ()))):
+        issues.append('没有携带参考图的生图成功回执，请更正交付说明，勿擅自重复付费生图')
     claimed = re.search(r"已(?:经)?(?:分别)?(?:安排|委托|派发给|分派给)\s*((?:[2-9两二三四五六])\s*(?:位|名|个)?(?:员工|房间|下属))", text)
     dispatched = ledger.get('dispatched_worker_targets', ledger.get('distinct_worker_targets')) or ()
     if is_root and claimed and len(dispatched) < extract_requirements(claimed[1])["min_workers"]:
@@ -634,8 +642,22 @@ def verify_completion(tree, root_node, candidate_output, ledger, graph, *, llm_c
         if tname not in done_names and not any(r["name"] == tname for r in avail):
             has_room_capacity = False
 
+    # 新任务直接对比结构化缺口；旧快照才需要从最近的宿主补办提示还原。
+    repeated = False
+    if attempts and tree.get('repair_version', eff['version']) == eff['version']:
+        previous = set(tree.get('repair_gaps') or ())
+        if not previous:
+            prefix = f'【完工前校验未通过（第 {attempts} 次补办提示）】'
+            prior = next((s for s in reversed(root_node.get('steps') or ()) if isinstance(s, str) and s.startswith(prefix)), '')
+            for line in prior.splitlines()[2:]:
+                if not line.startswith('- '):
+                    break
+                previous.add(line[2:])
+        repeated = previous == set(gaps)
+        if repeated:
+            report['review'] += '；补办后缺口未变，已停止重复补办'
     can_repair = (
-        not unavailable and not eff['conflict'] and attempts < MAX_VERIFY_REPAIRS
+        not unavailable and not repeated and not eff['conflict'] and attempts < MAX_VERIFY_REPAIRS
         and root_node.get("provider") != "demo"
         and has_room_capacity and not root_node.get('coordinator')
     )

@@ -44,8 +44,10 @@ def ensure_p16_schema(db):
     ''')
 
 
-def _file_text(data):
-    return (data or b'').decode('utf-8')
+def _file_content(data):
+    # SQLite 原样保存 PNG 为 BLOB；原文本记录仍为 TEXT，不用字符串前缀猜测类型。
+    from .files_flow import PNG
+    return data if data and data.startswith(PNG) else (data or b'').decode('utf-8')
 
 
 def node(source, target, message, kind='normal', parent='', action='send', *, alias='', depends_on=None):
@@ -96,6 +98,7 @@ def close_transient(tree):
         tree.update(approval=None, question='')
         for node in tree['nodes']:
             node.pop('pending_wait', None)
+            node.pop('awaiting_review', None)
             node.pop('consult', None)
             if node['state'] not in ('已完成', '已接收', '已改派', '已接管'):
                 node['state'] = '已取消'
@@ -173,6 +176,60 @@ def _requirements(graph, first, criterion):
     return verifier.extract_requirements(first['message'], criterion, names)
 
 
+def validate_reference_targets(graph, source, targets):
+    """主节点按次授权直属委派共享图片；开工和实际转交时均用当前画布复核。"""
+    rooms = {r['id']: r for r in graph['rooms']}
+    require(isinstance(targets, list) and 0 < len(targets) <= len(rooms)
+            and all(isinstance(t, str) for t in targets) and len(set(targets)) == len(targets),
+            '请选择不同的参考图接收人')
+    require(isinstance(source, str) and source != 'main' and relations.allowed(graph, 'main', source, 'send'),
+            '参考图须由直连主管转交')
+    require(all(relations.allowed(graph, source, rid, 'delegate') for rid in targets), '未授权向该员工委派参考图')
+    local = {p['id']: p for p in graph.get('profiles', ())}
+    for rid in [source, *targets]:
+        sender = 'main' if rid == source else source
+        room = rooms[rid]
+        ref = room.get('profile', '')
+        require(not room.get('paused') and not room.get('portal') and room.get('mode', 'controlled') == 'controlled'
+                and room.get('overrides', {}).get(sender, room.get('policy')) != 'receive', '该员工不能接收委派参考图')
+        require(ref.startswith('oit:') or local.get(ref, {}).get('provider') == 'codex', '参考图需要视觉 API 或 Codex')
+
+
+def node_files(tree, node, graph):
+    """聊天与生图共用同一份当前节点授权，不把上级的附件随任务树扩散。"""
+    root = tree['nodes'][0]
+    if not node.get('parent') or node.get('recipient'):
+        return tree['files']
+    source, target = node['source'], node['target']
+    if node['parent'] == root['id'] and source == root['target'] and node['action'] == 'delegate':
+        if root.get('attachment_target') == target:
+            require(relations.allowed(graph, source, target, 'delegate'), '附件转交授权已撤销')
+            return tree['files']
+        if target in root.get('reference_targets', ()):
+            from .chat_images import MIMES
+            validate_reference_targets(graph, source, [target])
+            return [f for f in tree['files'] if f['type'] in MIMES]
+    return []
+
+
+def _check_reference_files(files):
+    import base64
+    from course.image_pipeline import get_image_dimensions, mime_for_format, sniff_image_format
+    from .chat_images import MIMES
+    require(isinstance(files, list) and 0 < len(files) <= 12, '请添加参考图')
+    total = 0
+    for file in files:
+        require(isinstance(file, dict) and isinstance(file.get('name'), str) and isinstance(file.get('data'), str), '附件无效')
+        if file.get('type') not in MIMES:
+            continue
+        require(len(file['data']) <= 14_666_668, '参考图过大')
+        data = base64.b64decode(file['data'], validate=True)
+        total += len(data)
+        require(total <= 11_000_000 and mime_for_format(sniff_image_format(data)) == file['type']
+                and all(get_image_dimensions(data)), '参考图无效或过大，请选择 PNG、JPEG 或 WebP')
+    require(total, '请添加参考图')
+
+
 def create(req, graph, version):
     from . import org_adjust
     first = node(req['source'], req['target'], req['message'].strip(), req.get('kind','normal'),
@@ -181,6 +238,13 @@ def create(req, graph, version):
     first['lightweight'] = req.get('lightweight') is True
     tgt = req['target']
     relay = req.get('attachment_target')
+    targets = req.get('reference_targets', [])
+    if targets != []:
+        require(req['source'] == 'main' and first['action'] == 'send' and 'batch_targets' not in req
+                and not (relay or req.get('scheduled') or req.get('portal_hops')), '参考图只可随普通单发任务授权委派')
+        validate_reference_targets(graph, tgt, targets)
+        _check_reference_files(req.get('files'))
+        first['reference_targets'] = list(targets)
     if relay:
         require(req['source'] == 'main' and req.get('files') and first['action'] == 'send'
                 and relations.allowed(graph, tgt, relay, 'delegate'), '未授权的附件转交')
@@ -367,7 +431,8 @@ def recovery_info(tree, graph=None):
                         'expected_sha': '',
                     })
     verification = 'unknown'
-    label = '未能自动核验，请人工核对目标文件'
+    label = ('请核对生图服务的计费记录和目标文件；未落盘不代表未计费'
+             if pending and pending.get('tool') == 'generate_image' else '未能自动核验，请人工核对目标文件')
     if graph and owner and pending:
         try:
             from . import tool_recovery
@@ -818,7 +883,7 @@ class Store:
                 (ident, str(task_id), str(node_id), str(room_id), str(area_folder), str(rel_path),
                  hashlib.sha256(before).hexdigest() if before is not None else 'MISSING',
                  hashlib.sha256(after).hexdigest() if after is not None else 'MISSING',
-                 _file_text(before), _file_text(after), str(diff_text), time.time()))
+                 _file_content(before), _file_content(after), str(diff_text), time.time()))
         return ident
 
     def file_revisions(self, task_id, *, area_folder='', rel_path='', limit=100):
@@ -886,7 +951,7 @@ class Store:
             ended = db.execute('SELECT MAX(ended) FROM runs WHERE task=?', (ident,)).fetchone()[0] if tree['finished'] else None
             rows=db.execute('''SELECT r.started,r.status,count(t.run) FROM runs r LEFT JOIN turns t ON t.run=r.id
                             WHERE r.task=? GROUP BY r.id ORDER BY r.started''',(ident,)).fetchall()
-        fields=('id','parent','target','source','message','state','output','calls','action','directory','profile','tool_names','transport','supervisor','batch','batch_id','waiting_batch','depends_on','alias','live_op','recent_ops','error','communication','call_chain','pair_turn','progress_reports','coordinator','recipient','instructions','blocked')
+        fields=('id','parent','target','source','message','state','output','calls','action','directory','profile','tool_names','transport','supervisor','batch','batch_id','waiting_batch','depends_on','alias','live_op','recent_ops','error','communication','call_chain','pair_turn','progress_reports','coordinator','recipient','instructions','blocked','images_sent_count')
         queue = tool_dispatch.counts(tree)
         diag = dict(tree.get('diagnostics', {}))
         # 回执按节点限长，只有覆盖所有已结算项时才给出分工具总数；计时数据不冒充结算量。

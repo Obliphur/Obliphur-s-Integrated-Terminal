@@ -1104,7 +1104,7 @@ def image_dimensions(profile: dict, aspect_ratio: str, image_size: str) -> tuple
 
 def generate_image(profile: dict, prompt: str, *, reference_images: list[tuple[bytes, str]] = (),
                    aspect_ratio: str = "16:9", image_size: str = "1K",
-                   timeout: float = 300.0, opener=None) -> tuple[bytes, str]:
+                   timeout: float = 300.0, opener=None, strict_inline: bool = False) -> tuple[bytes, str]:
     """调用生图模型返回 (image_bytes, mime)。支持原生 Gemini generateContent 与 OpenAI 兼容 /images/generations。"""
     check_profile(profile)
     prompt = str(prompt or "").strip()
@@ -1116,6 +1116,8 @@ def generate_image(profile: dict, prompt: str, *, reference_images: list[tuple[b
                                 f"{profile.get('model') or protocol}），请先在「设置 → 模型」或课程「模型配置」中选择 Gemini 图像模型或 gpt-image 模型")
     started = time.monotonic()
     sent_images = 0
+    if strict_inline and reference_images and not image_reference_capable(profile):
+        raise AIError("config", "生图配置不支持参考图")
 
     def _record_img_usage(model_label: str, proto_label: str, outcome: str, usage=None):
         try:
@@ -1146,6 +1148,8 @@ def generate_image(profile: dict, prompt: str, *, reference_images: list[tuple[b
                 parts.append({"text": f"[Reference Image: {label}]"})
             parts.append({"inlineData": {"mimeType": mime, "data": base64.b64encode(shrunk).decode("ascii")}})
         sent_images = sum("inlineData" in part for part in parts)
+        if strict_inline and sent_images != len(reference_images):
+            raise AIError("format", "无法携带全部指定参考图")
         parts.append({"text": prompt})
         img_cfg: dict = {}
         if aspect_ratio:
@@ -1196,6 +1200,8 @@ def generate_image(profile: dict, prompt: str, *, reference_images: list[tuple[b
                 ref_notes.append(f"Image {idx}: {label}")
 
         sent_images = len(valid_refs)
+        if strict_inline and sent_images != len(reference_images):
+            raise AIError("format", "无法携带全部指定参考图")
         full_prompt = prompt
         if ref_notes:
             full_prompt = "Reference images attached:\n" + "\n".join(ref_notes) + "\n\n" + prompt
@@ -1297,7 +1303,7 @@ def generate_image(profile: dict, prompt: str, *, reference_images: list[tuple[b
             raw = base64.b64decode(items[0]["b64_json"])
             _record_img_usage(model_name, proto_label, "成功", usage_obj)
             return raw, image_mime(raw) or "image/png"
-        if items[0].get("url"):
+        if items[0].get("url") and not strict_inline:
             req = urllib.request.Request(items[0]["url"], method="GET")
             try:
                 with _open_url(req, timeout, opener) as resp:

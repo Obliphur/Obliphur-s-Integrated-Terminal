@@ -9,6 +9,7 @@ _FILES = devkit.READ | {'list_files'}
 _EDIT = devkit.EDIT | {'write_file'}
 _PROGRAM = devkit.PROGRAM | {'run_program', 'run_test'}
 _GROUPS = (
+    (r'生图|绘图|画一|绘制|参考图|插画|贴图|素材|生成.{0,8}图|generate_image', {'generate_image'}),
     (r'课程|学习进度|oit|course', {'courses', 'progress'}),
     (r'定时|提醒|闹钟|计划任务|周期任务|查看计划|每[天周月日]|schedule|timer',
      {'schedule_task', 'list_schedules', 'cancel_schedule'}),
@@ -240,7 +241,7 @@ def risk(name, args):
         if isinstance(action, str) and action in _GIT_READ:
             return 'read'
         return 'write' if action in ('stage', 'commit') else 'critical'
-    if name == 'run_test':
+    if name in ('run_test', 'generate_image'):
         # 与界面高风险标签保持一致，避免自动同意放行本地自检脚本。
         return 'critical'
     if name == 'project_test':

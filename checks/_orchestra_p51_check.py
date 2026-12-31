@@ -233,6 +233,9 @@ def check_fabrication_and_active_rooms_and_telemetry():
                                               'prompt_tokens_details': {'cached_tokens': 640}}]},
                      0.0, 'hi', 'ok', failed=False)
     assert tree['diagnostics']['cache_read_tokens'] == 640, tree['diagnostics']
+    assert tree['diagnostics']['independent_cache_read_tokens'] == 0
+    telemetry.finish(tree, {'usage': dict(input_tokens=50, output_tokens=1, cache_read_tokens=180)}, 0., '', '')
+    assert tree['diagnostics']['independent_cache_read_tokens'] == 180
     print('幻觉修复拦截、active_rooms 实时刷新与 telemetry cached_tokens OK')
 
 

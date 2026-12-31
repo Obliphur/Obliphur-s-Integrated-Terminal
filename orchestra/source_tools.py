@@ -23,10 +23,10 @@ SIGNATURES = {
 DESCRIPTIONS = {
     'search_files': '递归查文件名，path 为目录，query 为片段或通配符，glob 如 *.py，extensions 如 py,js。默认忽略大小写，offset 从 0 开始',
     'search_code': '在目录或文件按行查 query，默认字面量、忽略大小写。regex=true 用正则，context 指前后行数，offset 按命中行分页；glob 如 *.py，extensions 如 py,js',
-    'read_file': '读取文本（默认 UTF-8），行号从 1 开始含两端。可选 start_line/end_line、ranges 如 [[1,3],[8,9]] 或 head/tail 行数。同版本只补读缺失行，强制复查用 fresh=true。大文件和节选只读，不刷新全文写入版本',
+    'read_file': '读取文本（默认 UTF-8），行号从 1 开始含两端。可选 start_line/end_line、ranges 如 [[1,3],[8,9]] 或 head/tail 行数。同版本只补读缺失行；嵌入的长编码默认折叠，强制复查或取未折叠原文用 fresh=true。大文件、折叠和节选不刷新全文写入版本',
 }
 PARAM_SPECS = {
-    ('read_file', 'fresh'): dict(type='boolean', description='需要强制重新核验时设为 true，不复用历史结果'),
+    ('read_file', 'fresh'): dict(type='boolean', description='强制复查、不复用历史结果且不折叠长编码，仍受节选上限限制'),
     ('read_file', 'ranges'): dict(type='array', minItems=1, maxItems=16, items=dict(
         type='array', minItems=2, maxItems=2, items=dict(type='integer', minimum=1))),
     ('search_code', 'regex'): dict(type='boolean'),
@@ -55,10 +55,11 @@ _ENCODINGS = {'utf8': 'utf-8-sig', 'utf8sig': 'utf-8-sig', 'utf16': 'utf-16', 'u
 class ReadResult(str):
     """version 为同一字节流的 SHA-256；complete 专指可刷新全文基线的读取。"""
 
-    def __new__(cls, text, version, ranges, total_lines, complete=False, truncated=False, *, framed=False):
+    def __new__(cls, text, version, ranges, total_lines, complete=False, truncated=False, *, framed=False, folded=False):
         value = super().__new__(cls, text)
         value.version, value.ranges, value.total_lines = version, ranges, total_lines
         value.complete, value.truncated, value.framed = complete, truncated, framed
+        value.folded = folded
         return value
 
 
@@ -81,7 +82,28 @@ def _encoding(args):
     return _ENCODINGS[name]
 
 
-def _lines(path, encoding, budget, digest=None):
+# 仅识别带标识的长编码或高混杂度的长串；普通标识符、连续占位字符和短常量保留。
+_BLOB = re.compile(r'[A-Za-z0-9+/]{512,}={0,2}')
+_BLOB_CONTINUATION = re.compile(r'[A-Za-z0-9+/]*={0,2}')
+_FOLDED = '【长编码已折叠，原文用 fresh=true】'
+
+
+def fold_resources(text):
+    """只替换编码本身，保留 URI 类型、引号、同行后续代码、换行及原始行号。"""
+    if len(text) < 512:
+        return text
+
+    def replace(match):
+        blob = match[0]
+        if (text[max(0, match.start() - 7):match.start()].lower() == 'base64,'
+                or len(blob) >= 2048 and len(set(blob[:2048])) >= 48):
+            return _FOLDED
+        return blob
+
+    return _BLOB.sub(replace, text)
+
+
+def _lines(path, encoding, budget, digest=None, *, fold=False):
     """单次顺序读取；块间保留解码、换行和未结束行的状态，超长行只存前缀。"""
     before = path.stat()
     if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
@@ -93,6 +115,7 @@ def _lines(path, encoding, budget, digest=None):
         if not os.path.samestat(before, opened) or opened.st_nlink != 1:
             raise ValueError('打开时文件发生变化，请重试')
         decoder, remaining, line, clipped = None, before.st_size, '', False
+        folded = continuation = False
         while True:
             budget.check()
             size = min(65536, remaining)
@@ -113,8 +136,22 @@ def _lines(path, encoding, budget, digest=None):
             parts = text.split('\n')
             for i, part in enumerate(parts):
                 if i:
-                    yield line, clipped
-                    line, clipped = '', False
+                    yield line, clipped, folded
+                    line, clipped, folded, continuation = '', False, False, False
+                if fold and not clipped:
+                    # 在截取长行之前流式消化跨块资源，避免精灵表吞掉同行接口和后续行。
+                    if continuation:
+                        part = part[_BLOB_CONTINUATION.match(part).end():]
+                        if not part:
+                            continue
+                    combined = line + part
+                    if len(combined) >= 512:
+                        part = fold_resources(combined)
+                        line = ''
+                        continuation = len(part) < len(combined) and part.endswith(_FOLDED)
+                        folded |= len(part) < len(combined)
+                    else:
+                        continuation = False
                 space = _MAX_LINE - len(line)
                 line += part[:space]
                 clipped |= len(part) > space
@@ -124,7 +161,7 @@ def _lines(path, encoding, budget, digest=None):
         if after.st_size != before.st_size or after.st_mtime_ns != before.st_mtime_ns or after.st_nlink != 1:
             raise ValueError('读取时文件发生变化，请重试')
         if line:
-            yield line, clipped
+            yield line, clipped, folded
 
 
 class _StopScan(Exception):
@@ -180,7 +217,7 @@ class _Excerpt:
         self.limit, self.tail, self.used = limit, tail, 0
         self.truncated = False
 
-    def add(self, number, line, clipped):
+    def add(self, number, line, clipped, folded):
         if self.tail:
             if len(self.rows) == self.tail:
                 self.used -= len(self.rows.popleft()[1]) + 1
@@ -192,8 +229,8 @@ class _Excerpt:
             return
         if clipped or len(line) > space:
             line = line[:space] + '…'
-            self.truncated = True
-        self.rows.append((number, line))
+            clipped = self.truncated = True
+        self.rows.append((number, line, clipped, folded))
         self.used += len(line) + 1
 
 
@@ -203,26 +240,31 @@ def _read(path, args, file_versions):
     digest, budget = hashlib.sha256(), _Budget()
     small = path.is_file() and path.stat().st_size <= _SMALL
     # 唯一兼容分支：保留旧接口的换行、末尾空行和无标题的原文返回。
+    fold = not args.get('fresh')
     if small and (legacy or not (ranges or tail)):
-        return _small_read(path, encoding, ranges, file_versions)
+        return _small_read(path, encoding, ranges, file_versions, fold=fold)
     if not ranges and not tail:
         ranges = [(1, 1000000000)]
     limit = _MAX_TEXT // 2 if ranges and tail else _MAX_TEXT
     front, back = _Excerpt(limit), _Excerpt(limit, tail)
     total = index = 0
-    for total, (line, clipped) in enumerate(_lines(path, encoding, budget, digest), 1):
+    for total, (line, clipped, folded) in enumerate(_lines(path, encoding, budget, digest, fold=fold), 1):
         while index < len(ranges) and total > ranges[index][1]:
             index += 1
         if index < len(ranges) and total >= ranges[index][0]:
-            front.add(total, line, clipped)
+            front.add(total, line, clipped, folded)
         if tail:
-            back.add(total, line, clipped)
+            back.add(total, line, clipped, folded)
     if ranges and ranges[-1][0] > total and (total or ranges[-1][0] != 1):
         raise ValueError(f'起始行超出文件范围，文件共 {total} 行')
-    rows = dict(front.rows)
-    rows.update(back.rows)
-    actual, chunks = [], []
-    for number, line in sorted(rows.items()):
+    rows = {i: (line, clipped, folded) for i, line, clipped, folded in front.rows}
+    rows.update((i, (line, clipped, folded)) for i, line, clipped, folded in back.rows)
+    actual, chunks, covered = [], [], []
+    has_fold = False
+    for number, (line, clipped, folded) in sorted(rows.items()):
+        has_fold |= folded
+        if not (clipped or folded):
+            _cover(covered, number)
         if not actual or number != actual[-1][1] + 1:
             actual.append([number, number])
             chunks.append([])
@@ -231,16 +273,26 @@ def _read(path, args, file_versions):
     truncated = front.truncated or back.truncated or len(back.rows) < min(total, tail)
     spans = ', '.join(f'{first}-{last}' for first, last in actual) or '无'
     status = '截断，请缩小范围分段补读' if truncated else '节选'
+    if has_fold:
+        status += '，长编码已折叠（fresh=true 可取未折叠节选）'
     version = digest.hexdigest()
     output = [f'【{status}；实际行 {spans}，共 {total} 行；version={version}】']
     for (first, last), lines in zip(actual, chunks):
         if len(actual) > 1:
             output.append(f'【第 {first}-{last} 行】')
         output.append('\n'.join(lines))
-    return ReadResult('\n'.join(output), version, actual, total, truncated=truncated, framed=True)
+    return ReadResult('\n'.join(output), version, covered, total, truncated=truncated or has_fold,
+                      framed=True, folded=has_fold)
 
 
-def _small_read(path, encoding, ranges, file_versions):
+def _cover(spans, number):
+    if spans and spans[-1][1] + 1 == number:
+        spans[-1][1] = number
+    else:
+        spans.append([number, number])
+
+
+def _small_read(path, encoding, ranges, file_versions, *, fold=True):
     from . import workspace
     with path.open('rb') as stream:
         data = stream.read(_SMALL + 1)
@@ -253,8 +305,18 @@ def _small_read(path, encoding, ranges, file_versions):
         raise ValueError('文件含 NUL，请确认编码或改用文本文件')
     version = hashlib.sha256(data).hexdigest()
     total = text.count('\n') + int(bool(text) and not text.endswith('\n'))
+    result = _slice_text(text, version, total, *ranges[0]) if ranges else text
+    if fold and len(result) >= 512:
+        shown = fold_resources(result)
+        if shown != result:
+            covered = []
+            start = ranges[0][0] if ranges else 1
+            for i, (a, b) in enumerate(zip(result.split('\n'), shown.split('\n')), start):
+                if i <= total and a == b:
+                    _cover(covered, i)
+            return ReadResult(shown, version, covered, total, truncated=True, folded=True)
     if ranges:
-        return _slice_text(text, version, total, *ranges[0])
+        return result
     if file_versions is not None:
         key = workspace.version_key(path)
         file_versions[key] = version
@@ -388,7 +450,7 @@ def _code_rows(files, args, query, budget):
     batch, size = [], 0
     for ref, path in files:
         try:
-            for number, (line, clipped) in enumerate(_lines(path, encoding, budget), 1):
+            for number, (line, clipped, _) in enumerate(_lines(path, encoding, budget), 1):
                 budget.clipped += int(clipped)
                 if not regex:
                     yield ref, number, line, (line if sensitive else line.casefold()).find(query)

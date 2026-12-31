@@ -96,6 +96,63 @@ def evidence():
     print('P36 自检时序、缓存、程序识别、文件目标、审核版本与负面证据 OK')
 
 
+def workspace_receipts():
+    reproduction = '1200×830 的 Edge 直接打开 D1/index.html，首帧卡住，两分钟未响应。请排查修复。'
+    assert verify(reproduction, '已定位为循环上限错误')['ok']
+    assert not list(acceptance.read_targets('实测：打开 `D1/index.html` 时白屏。'))
+    assert list(acceptance.read_targets('复现步骤：打开 D1/a.html。请读取 D2 目录内的 x.js、y.js')) == ['D2/x.js', 'D2/y.js']
+    msg = '请打开 D1/index.html，核对入口'
+    assert not verify(msg, '已核对')['ok']
+    read = step('read_file', '资料', folder='D1', path='index.html')
+    assert verify(msg, '结论', [read])['ok']
+    for folder, path in [('D2','index.html'), ('D2','D1/index.html'), ('D1','nested/index.html')]:
+        assert not verify(msg, '结论', [step('read_file', '资料', folder=folder, path=path)])['ok']
+    assert verify(r'读取 d1\src\index.html', '结论', [step('read_result', '资料', folder='D1', path='src/index.html')])['ok']
+    assert not verify('读取 D1/index.html 第 1-2 行', '结论', [
+        step('read_file', '已折叠', folder='D1', path='index.html', actual_ranges=[])])['ok']
+    write = step('write_file', '已写入', folder='D1', path='index.html', content='ok')
+    assert verify('写入 D1/index.html', '已写入', [write])['ok']
+    assert not verify('写入 D2/index.html', '已写入', [write])['ok']
+
+    # 主管和员工的 D1 各自绑定不同目录，员工 D2 与主管 D1 才是同一文件。
+    root = Path(tempstore.mkdtemp('misc', prefix='p36-mount-'))
+    a, b = root / 'a', root / 'b'
+    for f in (a, b):
+        f.mkdir()
+        (f / 'index.html').write_bytes(b'ok')
+    graph = dict(rooms=[dict(id='lead', name='主管', x=0, y=0, level=2), dict(id='dev', name='执行', x=2, y=0, level=2)],
+                 areas=[dict(x=0, y=0, w=3, h=1, folders=[str(b)]), dict(x=2, y=0, w=1, h=1, folders=[str(a)])])
+    tree = dict(nodes=[dict(id='r', target='lead'), dict(id='s', target='dev')])
+    call = dict(node='s', tool='read_file', args=dict(folder='D1', path='index.html'), ok=True)
+    assert acceptance._check_reads(tree, graph, msg, [call])
+    call['args']['folder'] = 'D2'
+    assert not acceptance._check_reads(tree, graph, msg, [call])
+    call['args']['version'] = files_flow.version(b'old')
+    other = dict(node='s', tool='write_file', args=dict(folder='D1', path='index.html'), ok=True)
+    assert '过期' in acceptance._check_reads(tree, graph, msg, [call, other])[0]
+    print('P36 虚拟目录、跨员工同名文件、区间与复现描述 OK')
+
+
+def evidence_levels():
+    msg = '修复 app.py，验收由我进行，不要运行测试'
+    write = step('write_file', '已写入', path='app.py', content='x=1')
+    static = verify(msg, '已修复，未实测', [write])
+    assert static['ok'] and static['evidence_level'] == 'static' and '仅静态核对' in static['review']
+    assert not verify(msg, '已实测通过', [write])['ok']
+    run = step('run_test', '退出码 0', name='alpha')
+    assert verify('修复 app.py', '测试通过', [write,run])['evidence_level'] == 'tested'
+    assert verify('修复 app.py', '说明', [run,write])['evidence_level'] == 'stale'
+    assert verify('运行测试', '未执行')['evidence_level'] == 'unverified'
+    assert verify('运行测试', '失败', [step('run_test', '退出码 1', name='alpha')])['evidence_level'] == 'failed'
+    msg = '请读取 D1/app.py'
+    prompt = verify(msg, '结论')['repair_prompt']
+    again = verify(msg, '结论', [prompt], attempts=1)
+    assert not again['ok'] and not again['can_auto_repair'] and '缺口未变' in again['review']
+    assert verify(msg, '结论', [prompt, step('read_handoff', '资料', path='app.py', folder='D1')], attempts=1)['ok']
+    assert verify('请读取 D1/other.py', '结论', [prompt], attempts=1)['can_auto_repair']
+    print('P36 证据分级、静态交付不冒充实测、同缺口停止重试 OK')
+
+
 def explicit_fix():
     msg = '请直接修复 app.py 的空值错误并运行 pytest'
     assert verifier.extract_requirements(msg)['required_ops'] == ['write_file', 'run_test']
@@ -274,6 +331,8 @@ def routing():
 if __name__ == '__main__':
     content()
     evidence()
+    workspace_receipts()
+    evidence_levels()
     explicit_fix()
     compact_tests()
     versions()

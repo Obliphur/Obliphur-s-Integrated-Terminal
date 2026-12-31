@@ -134,6 +134,8 @@ const TaskCenter = (() => {
     const attempts=diag.unsent_probes?'模型调用尝试':'模型';
     const probes=diag.cli_probe_ms||diag.unsent_probes?` · 含预检 ${seconds(diag.cli_probe_ms)}${diag.unsent_probes?`（未发送 ${diag.unsent_probes} 次）`:''}`:'';
     detail.append(el('div',`${attempts} ${diag.calls||0} 次 · 累计 ${seconds(diag.model_ms)} · 失败 ${diag.failures||0} 次${probes}`));
+    if(diag.direct_images||diag.delegated_images)detail.append(el('div',`带图请求回执 · 直发 ${diag.direct_images||0} 张次 · 委派 ${diag.delegated_images||0} 张次`));
+    if(diag.generated_images)detail.append(el('div',`生图落盘 ${diag.generated_images} 张 · 随请求发送参考图 ${diag.generation_references||0} 张次`));
     if(diag.first_count)detail.append(el('div',`平均首字 ${seconds(diag.first_ms/diag.first_count)}（${diag.first_count} 次流式观测）`));
     if(diag.stream_count)detail.append(el('div',`首字后平均耗时 ${seconds(diag.generation_ms/diag.stream_count)}`));
     const cli=diag.turns?.findLast(t=>t.cli)?.cli;
@@ -143,7 +145,9 @@ const TaskCenter = (() => {
       el('div',`推理强度 · 请求 ${cli.requested} · 传参 ${cli.actual}`))
     }
     const extra=[];
-    if(diag.cache_read_tokens>0)extra.push(`独立缓存读取 ${diag.cache_read_tokens} Token`);
+    if(diag.measured_input>0)extra.push(`已计量输入 ${diag.measured_input} Token · 输入内缓存 ${diag.measured_cached||0}（${((diag.measured_cached||0)*100/diag.measured_input).toFixed(1)}%）`);
+    const independent=diag.independent_cache_read_tokens??diag.cache_read_tokens;
+    if(independent>0)extra.push(`独立缓存读取 ${independent} Token`);
     if(diag.reasoning_tokens>0)extra.push(`推理 ${diag.reasoning_tokens} Token`);
     if(extra.length)detail.append(el('div',extra.join(' · ')));
     const native=diag.turns?.findLast(t=>t.native?.calls>0)?.native;

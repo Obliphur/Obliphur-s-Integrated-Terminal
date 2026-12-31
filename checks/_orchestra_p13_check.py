@@ -117,6 +117,7 @@ def check_47_auto_repair(root):
                 if n == 3:
                     # 收到 P13 完工检验自动补办提示后补派员工乙
                     assert "完工前校验未通过" in msg and "员工乙" in msg, msg
+                    assert not chat['history'] and not chat.get('sid'), '未验收的草稿不应进入上下文或续接会话'
                     return json.dumps(tool("send_message", target="员工乙", message="请生成一个随机数")), "s", "mock"
                 assert "83" in msg
                 return json.dumps(dict(result="员工甲：47；员工乙：83")), "s", "mock"
@@ -134,6 +135,8 @@ def check_47_auto_repair(root):
             assert "47" in j["result"] and "83" in j["result"]
             detail = hub.request(dict(op="task_detail", id=tid))
             assert detail["completion_report"]["ok"]
+            rows = hub.request(dict(op='history', source='main', target='one', revision=g['revision']))
+            assert len(rows) == 1 and rows[0]['result'] == j['result'], rows
             assert any(e["kind"] == "verify_repair" for e in detail["timeline"])
         print("P13: '47' incomplete dispatch caught & auto-repaired OK")
     finally:
@@ -164,7 +167,7 @@ def check_partial_completion(root):
             desk = hub.desk('default')
             rows = [row for path in desk.folder.glob('?' * 24 + '.json') for row in desk.load(path.stem)['history']
                     if row.get('task_id') == tid and row.get('target') == 'one']
-            assert rows[-1]['status'] == '部分完成' and (rows[-1]['answer'] or rows[-1]['result']) == j['result']
+            assert len(rows) == 1 and rows[-1]['status'] == '部分完成' and (rows[-1]['answer'] or rows[-1]['result']) == j['result']
             mails = hub.request(dict(op="inbox"))
             assert not any(m["kind"] == "部分完成" for m in mails), mails
             ov = hub.request(dict(op="metrics"))["overview"]

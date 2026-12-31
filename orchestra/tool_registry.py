@@ -32,6 +32,7 @@ DESCRIPTIONS = {
     "share_artifact":"携带 artifact_id 交接该员工成果，否则仅发送通知", "request_approval":"提交业务方案，优先由直属主管审议",
     "submit_result":"静默提交工作成果", "remember":"申请记录长期记忆（scope 可选 work 工作记忆 或 persona 个性记忆，默认 work）",
     "list_files":"列出目录", "read_file":"读取授权范围内的文本", "write_file":"写入授权范围内的文本",
+    "generate_image":"调用配置的生图模型新建工作区 PNG，逐次审批并可能计费。需参考图时 references 必须填本次收到的图片编号数组（从 1 开始，不计文本），纯文字填 []，禁止悄悄降级",
     "run_program":"L5：直接运行本机程序，arguments 为独立字符串参数数组，cwd 为工作目录，不解析 shell 语法",
     "run_test":"运行指定自检", "request_access":"申请更多权限",
     "courses":"查询 OIT 课程", "progress":"查询学习进度",
@@ -41,6 +42,9 @@ DESCRIPTIONS = {
 }
 
 _PARAM_SPECS = {
+    ("generate_image", "prompt"): dict(type="string", minLength=1, maxLength=4000),
+    ("generate_image", "references"): dict(type="array", maxItems=12, items=dict(type="integer", minimum=1, maximum=12)),
+    ("generate_image", "aspect_ratio"): dict(type="string", enum=["1:1", "3:2", "4:3", "3:4", "16:9", "9:16"]),
     ("discover_tools", "query"): dict(type="string", maxLength=120, description="按工具名或用途搜索的关键词"),
     ("create_room", "actions"): dict(type="array", items=dict(type="string", enum=list(relations.ACTIONS))),
     ("create_room", "visible"): dict(type="boolean", description="默认 true 为固定员工，false 为本任务临时子代理"),
@@ -391,7 +395,9 @@ def outcome(name, output=None, *, error='', reused=False):
             result.update(total_lines=output.total_lines, complete=output.complete)
         if getattr(output, 'ref', ''):
             result.update(ref=output.ref, reused=True)
-    elif name == 'write_file' and hasattr(output, 'after_sha'):
+    elif name in ('write_file', 'generate_image') and hasattr(output, 'after_sha'):
+        if name == 'generate_image':
+            result['references'] = output.references
         result.update(after_sha=output.after_sha, changed=output != '没有变化')
     elif name in ('edit_file', 'apply_patch', 'file_manage') and hasattr(output, 'changes'):
         changes = output.changes

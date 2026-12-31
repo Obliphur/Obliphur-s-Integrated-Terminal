@@ -173,8 +173,11 @@ def _run_program(command, cwd, begin=None, **opts):
     return project_tools.run(command, cwd, begin, **opts)
 
 
-def require_writable(room, path):
+def require_writable(room, path, *, image=False):
     require(room.get('level', 0) >= 2 and path.parent.is_dir(), '需要写入权限和有效的父目录')
+    if image:
+        require(path.suffix.lower() == '.png', '生图仅支持 PNG 文件')
+        return
     require(room['level'] == FULL_ACCESS or path.suffix.lower() in ('.txt', '.py', '.md', '.json', '.js', '.css', '.html', '.kt'),
             '仅支持工作区中的文本文件')
 

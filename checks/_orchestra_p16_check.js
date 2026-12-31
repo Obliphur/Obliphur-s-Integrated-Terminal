@@ -83,6 +83,40 @@ async function checkAreaOverlap(p){
  await p.locator('#fit').click();
  console.log('P16 1180×780 员工重叠工作区：管理按钮与员工名称均 81/81 可点，缩放、移动及调整尺寸 OK')
 }
+async function checkReferenceChoices(p){
+ // 在已加载的页面中模拟可用视觉配置，截获请求，不调用实际模型。
+ const queued=[];
+ const guard=route=>{
+  const body=route.request().postDataJSON();
+  if(body.op!=='queue')return route.fallback();
+  queued.push(body);return route.fulfill({json:{id:'mock-reference'}})
+ };
+ await p.route('**/api',guard);
+ await p.evaluate(()=>{
+  if(!available.includes('codex'))available.push('codex');
+  room('one').profile=room('two').profile='mock';
+  board.rooms.push({...room('two'),id:'three',name:'下游乙'});
+  board.edges.push(['one','three']);
+  windows.get('main').refresh()
+ });
+ const dialog=p.locator('.modalPrompt[open]'),send=p.locator('[data-act=send]:visible');
+ async function attach(){
+  await p.evaluate(()=>windows.get('main').addFiles([new File(['mock'],'样图.png',{type:'image/png'})],null,'one'));
+  await send.click();await dialog.locator('summary').click()
+ }
+ await attach();
+ const boxes=dialog.getByRole('checkbox');assert.equal(await boxes.count(),2);
+ assert.equal(await boxes.first().isChecked(),false);
+ await boxes.first().check();await dialog.getByText('取消').click();assert.equal(queued.length,0);
+ await send.click();await dialog.locator('summary').click();assert.equal(await boxes.first().isChecked(),false);
+ await boxes.first().check();await boxes.last().check();await dialog.locator('.primary').click();
+ await p.waitForFunction(()=>!document.querySelector('.files .fileChip'));
+ assert.deepEqual(queued[0].reference_targets,['two','three']);assert.equal(queued[0].attachment_target,undefined);
+ await attach();assert.equal(await boxes.first().isChecked(),false);await dialog.locator('.primary').click();
+ await p.waitForFunction(()=>!document.querySelector('.files .fileChip'));
+ assert.deepEqual(queued[1].reference_targets,[]);await p.unroute('**/api',guard);
+ console.log('P16 原附件确认框按次授权、取消与下次发送默认不共享 OK')
+}
 async function check(){
  const browser=await chromium.launch({channel:process.env.ORCHESTRA_BROWSER||(process.platform==='win32'?'msedge':'chromium'),headless:true});
  try{
@@ -148,6 +182,7 @@ async function check(){
   await p.locator('.files [title="移除附件"]').click();
   await p.evaluate(()=>{const dt=new DataTransfer();dt.items.add(new File(['ok'],'转交.txt',{type:'text/plain'}));document.querySelector('.node[data-id="two"]').dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:dt}))});
   await p.locator('.modalPrompt .primary').click();await p.locator('.files .fileChip').filter({hasText:'下游'}).waitFor();
+  await p.locator('.files [title="移除附件"]').click();await checkReferenceChoices(p);
   assert.deepEqual(errors,[]);
   console.log('P16 文件树重开竞态、目录选择、Markdown、CSV 换行筛选排序、JSON、代码、图片缩放与桌面大小回退、历史入口、路径芯片和拖放 OK')
  }finally{await browser.close()}

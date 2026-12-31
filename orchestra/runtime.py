@@ -11,7 +11,7 @@ import threading
 import time
 from . import approvals, artifacts, areas, board, bridge, memories, org_adjust, protocol, relations, metering, scheduler, tasks, verifier, workspace
 from .board import require
-from . import communications, files_flow, decisions, idle_context, work_progress, delegation, experience, acceptance, work_state, loop_guard, telemetry, devkit
+from . import image_tool, chat_images, communications, files_flow, decisions, idle_context, work_progress, delegation, experience, acceptance, work_state, loop_guard, telemetry, devkit
 from . import tool_registry, tool_dispatch, tool_queue, tool_recovery, capabilities, team_flow, subtask_results, context_assembler
 from .engine import ClientProbeFailed, turn
 from .stream import preview
@@ -24,7 +24,7 @@ READONLY_TOOLS = frozenset((
 ))
 READONLY_TOOLS = READONLY_TOOLS | devkit.READ
 IDEMPOTENT_TOOLS = frozenset((
-    "write_file", "edit_file", "apply_patch", "create_artifact", "run_test", "schedule_task", "cancel_schedule",
+    "write_file", "generate_image", "edit_file", "apply_patch", "create_artifact", "run_test", "schedule_task", "cancel_schedule",
     "request_task", "send_message", "request_review", "share_artifact", "handoff_file",
     "dispatch_parallel", "dispatch_plan",
 ))
@@ -53,7 +53,7 @@ def attachments(files):
     for f in files:
         data = base64.b64decode(f["data"], validate=True)
         name = f["name"][:180]
-        if f["type"] in ("image/jpeg", "image/png", "image/webp"):
+        if f["type"] in chat_images.MIMES:
             images.append((data, f["type"]))
             parts.append("[图片：" + name + "]")
         else:
@@ -356,10 +356,20 @@ class Job:
         with self.tree_lock:
             if reply:
                 n.pop('recovery_guidance', None)
+                # 只计真实带图且已返回的调用；预算续办重放不再计数，demo 本地预览不算。
+                if provider in ('api', 'codex') and ctx.get('images'):
+                    n['images_sent'] = True
+                    n['images_sent_count'] = n.get('images_sent_count', 0) + len(ctx['images'])
                 if ctx.get('_instruction_tail'):
                     communications.confirm_instructions(n)
             metering.add(self.t, *stats)
             diag=telemetry.finish(self.t,ctx,started,message,raw,failed=failed)
+            if not stats[4] and stats[0]:
+                diag['measured_input'] = diag.get('measured_input', 0) + stats[0]
+                diag['measured_cached'] = diag.get('measured_cached', 0) + stats[2]
+            if reply and provider in ('api', 'codex') and ctx.get('images'):
+                bucket = 'delegated_images' if n.get('parent') and not n.get('recipient') else 'direct_images'
+                diag[bucket] = diag.get(bucket, 0) + len(ctx['images'])
             guard = n.get('loop_guard')
             if guard and not failed:
                 # 模型等待按轮计一次；工具耗时仍由 observe 单独落账。
@@ -443,7 +453,7 @@ class Job:
             self.t['effect_fp'] = self._tool_fp(pending['tool'], pending['args'])
             tool_name = pending.get('tool', '')
             args = pending.get('args') if isinstance(pending.get('args'), dict) else {}
-            if tool_name in ('write_file', 'edit_file', 'apply_patch', 'file_manage'):
+            if tool_name in ('write_file', 'generate_image', 'edit_file', 'apply_patch', 'file_manage'):
                 targets = []
                 if args.get('path'):
                     raw_content = args.get('content')
@@ -704,10 +714,8 @@ class Job:
                                                 llm_check=final_review)
         except (ModelFailed, Waiting, ValueError):
             with self.tree_lock:
-                saved = {k: row[k] for k in ('answer','result','silent','pending','confirmation','timestamp','history_key') if k in row}
-                if row.get('delivery_artifact_id'):
-                    saved['delivery_artifact_id'] = row['delivery_artifact_id']
-                n['awaiting_review'] = saved
+                # 终审恢复只重放候选，附件仍从任务中读取，不复制图片或会话。
+                n['awaiting_review'] = {k: v for k, v in row.items() if k != '_resume'}
                 self.save(timeline=[self.event(n['target'], 'work_checkpoint', '待恢复终审，保留原交付', n['id'])])
             raise
         n.pop('awaiting_review', None)
@@ -729,6 +737,8 @@ class Job:
                 and not self.t.get('effect') and not metering.exceeded(self.t)):
             with self.tree_lock:
                 self.t['verify_attempts'] = int(self.t.get('verify_attempts') or 0) + 1
+                self.t['repair_gaps'] = list(report['gaps'])
+                self.t['repair_version'] = verifier.effective_requirements(self.t, n)['version']
                 n['state'] = '执行中'
                 self._set_live_op(n, f"补办遗漏（第 {self.t['verify_attempts']} 次）")
                 n['steps'].append(report['repair_prompt'])
@@ -748,7 +758,7 @@ class Job:
         with self.tree_lock:
             if communications.superseded(self, n, row):
                 return 'repair'
-            self._sync_partial_history(n, row, final_text)
+            self._publish_history(n, row, final_text)
             communications.complete(n, verified=False)
             n.update(state='部分完成')
             subtask_results.record_output(n, final_text)
@@ -763,8 +773,8 @@ class Job:
             )
         return 'partial'
 
-    def _sync_partial_history(self, n, row, text):
-        # 只更正本次候选交付，不碰同一会话中的确认、其他任务或已清空的记录。
+    def _publish_history(self, n, row, text=None):
+        """根节点验收结束后才提交一次正式交付；确认、通知和员工通信仍即时可见。"""
         key = row.get('history_key')
         if not key:
             return
@@ -772,6 +782,28 @@ class Job:
             if not (self.desk.folder / (key + '.json')).exists():
                 return
             chat = self.desk.load(key)
+            if row.get('deferred'):
+                item = {k: v for k, v in row.items() if k not in ('deferred', 'history_key', 'delivery_artifact_id', '_resume')}
+                if text is not None:
+                    item['answer' if item.get('answer') else 'result'] = text
+                    item['status'] = '部分完成'
+                # 终审重放只保留一条正式交付，不吞掉同任务的确认。
+                if any(r.get('task_id') == self.id and r.get('node_id') == n['id']
+                       and not r.get('confirmation') and not r.get('pending') for r in chat['history']):
+                    return
+                if self.t['files']:
+                    chat_images.persist(self.desk.folder, key, item, self.t['files'])
+                chat['history'].append(item)
+                if text is None and not chat.get('sid') and not chat.get('store'):
+                    chat.update(row.get('_resume', {}))
+                else:
+                    for field in ('sid', 'last_context_tokens', 'store'):
+                        chat.pop(field, None)
+                self.desk.save(chat)
+                return
+            if text is None:
+                return
+            # 兼容升级前已经写入历史的待终审记录。
             for item in reversed(chat['history']):
                 if (item.get('task_id') == self.id and item.get('node_id') == n['id']
                         and item.get('timestamp') == row['timestamp'] and not item.get('confirmation')):
@@ -817,6 +849,7 @@ class Job:
                 need_approved = 'review_artifact' in (eff['reqs'].get('required_ops') or ())
                 art = artifacts.deliver(self.db, aid, self.id, require_approved=need_approved)
                 delivery_tl.append(self.event(n['target'], 'artifact_delivered', f"交付成果：{art['name']} v{art['version']}", aid))
+            self._publish_history(n, row)
             self.t.update(status=n['state'], finished=True, files=[], silent=row['silent'])
             self.t.pop('resume_at', None)
             self.log(n['state'], node=n, op='')
@@ -1214,18 +1247,26 @@ class Job:
                         if any(c.get('blocked') for c in tree['nodes'] if c.get('parent') == n['id']):
                             communications.notify(self, n, row['answer'], '上级无法处理')
                     self.wait('待确认', row['answer'])
-                if not n.get('parent'):
-                    verdict = self._check_root_completion(n, row)
-                    if verdict == 'repair':
-                        continue
-                    if verdict == 'partial':
-                        break
-                with self.tree_lock:
-                    if communications.superseded(self, n, row):
-                        continue
-                    finished = self._finish_node_to_parent(n, row)
-                if finished:
-                    break
+                key = row.get('history_key') if row.get('deferred') else None
+                if key:
+                    self._acquire_session(self.desk, key, self._room_name(n['target']), n)
+                try:
+                    if not n.get('parent'):
+                        verdict = self._check_root_completion(n, row)
+                        if verdict == 'repair':
+                            continue
+                        if verdict == 'partial':
+                            break
+                    with self.tree_lock:
+                        if communications.superseded(self, n, row):
+                            continue
+                        if self._finish_node_to_parent(n, row):
+                            break
+                finally:
+                    if key:
+                        with self.desk.busy_cond:
+                            self.desk.busy.discard(key)
+                            self.desk.busy_cond.notify_all()
         except Waiting:
             pass
         except Exception as exc:
@@ -1275,10 +1316,14 @@ class Job:
             ok = outcome['status'] == 'success'
             # 共享工作区写版本号：不按员工或扩展名区分，任何实际变更都会使旧测试失效。
             is_real_change = (
-                (tool['tool'] in ('write_file', 'edit_file', 'apply_patch', 'file_manage')
+                (tool['tool'] in ('write_file', 'generate_image', 'edit_file', 'apply_patch', 'file_manage')
                  and not devkit.is_stat(tool) and ok and str(output) != '没有变化' and not reused)
                 or bool(getattr(output, 'changes', None))
             )
+            if is_real_change and tool['tool'] == 'generate_image' and after_sha:
+                diag = self.t.setdefault('diagnostics', {})
+                diag['generated_images'] = diag.get('generated_images', 0) + 1
+                diag['generation_references'] = diag.get('generation_references', 0) + output.references
             if is_real_change:
                 self.t['write_epoch'] = int(self.t.get('write_epoch', 0)) + 1
             test_epoch = n.pop('test_write_epoch', None)
@@ -1303,7 +1348,7 @@ class Job:
             work_progress.record(n, tool['tool'], output)
             experience.observe(n, tool['tool'], output, ok=ok)
             # 写入后一律重验。并行分支及恢复后的自检也不能复用旧工作区的通过记录。
-            if (tool['tool'] in ('write_file','run_program') or getattr(output,'changes',None)
+            if (tool['tool'] in ('write_file','generate_image','run_program') or getattr(output,'changes',None)
                     or tool['tool']=='project_test' and tool['args'].get('action','discover')!='discover') and not str(output).startswith('（幂等防重命中'):
                 self.t['workspace_epoch'] = self.t.get('workspace_epoch',0)+1
             if ('幂等防重命中' not in str(output)[:30] and verifier.successful(tool['tool'], output)
@@ -1320,7 +1365,7 @@ class Job:
                     'after_sha': after_sha or '',
                 }
                 cached = n['succeeded_calls'][fp]
-                if tool['tool'] in ('write_file','edit_file','apply_patch','run_test'):
+                if tool['tool'] in ('write_file','generate_image','edit_file','apply_patch','run_test'):
                     cached['environment'] = n.get('tool_environment','')
                     if getattr(output,'changes',None):
                         cached['changes'] = output.changes
@@ -1335,11 +1380,11 @@ class Job:
         return hashlib.sha256(json.dumps([name, args], sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:20]
 
     @staticmethod
-    def _workspace_file_sha(room, args, file_versions):
+    def _workspace_file_sha(room, args, file_versions, *, image=False):
         try:
             path = workspace.resolve(room, args.get('path', ''), args.get('folder', ''))
             expected = file_versions.get(workspace.version_key(path))
-            if expected and expected == files_flow.version(files_flow.snapshot(path)):
+            if expected and expected == files_flow.version(files_flow.snapshot(path, image=image)):
                 return expected
         except (ValueError, OSError):
             pass
@@ -1349,6 +1394,8 @@ class Job:
     def _op_label(name, args):
         if name in (devkit.EDIT | devkit.PROGRAM | devkit.READ) - {'read_file'}:
             return devkit.label(name,args)
+        if name == 'generate_image':
+            return '生图 · ' + args['path']
         if name == 'update_plan':
             return '更新阶段进度'
         if name == 'schedule_task':
@@ -1407,6 +1454,7 @@ class Job:
             self.log(sup_name + ' · 处理下级故障')
             route = self.route(parent)
             fixed_recipient = (n.get('handoff_id') or n.get('recipient') or parent.get('attachment_target') == n['target']
+                               or n['target'] in parent.get('reference_targets', ())
                                or n['target'] in self.t.get('required_rooms', ())
                                or self._room_name(n['target']) in self.t.get('requirements', {}).get('required_targets', ()))
             can_takeover = (n['action'] == 'delegate' and not n.get('succeeded_calls') and not n.get('acted')
@@ -1654,6 +1702,16 @@ class Job:
                     self.save(timeline=[self.event(n['target'], 'auto_compacted', f'命中上下文上限，已完成第 {retry_cnt + 1} 级自动压缩并重建会话', n['id'])])
                     return self.call(n, local, message, ctx, 0, chat=chat, allow_cooldown=allow_cooldown,
                                      rebuild=rebuild if retry_cnt == 0 else None)
+                if (err_kind == 'timeout' and chat is not None and not n.get('pending')
+                        and set(ctx.get('tools') or ()).intersection(('write_file', 'edit_file', 'apply_patch', 'create_artifact'))):
+                    # 已排除原生副作用与未核实操作。只指导受控交付，不改用户指示或重复派工。
+                    hint = ('上次请求超时。先核对已落盘内容与回执，不重做成功项；本轮只交付一个小模块或局部补丁，'
+                            '长输出分轮完成，每轮尽量控制在 3500 字符以内，保留原验收要求。')
+                    if hint not in message:
+                        message += '\n断点恢复提示：' + hint
+                    with self.tree_lock:
+                        n['recovery_guidance'] = hint
+                    safe_msg += '，改为小步交付'
                 if err_kind not in TRANSIENT or err_kind == 'rate_limit' or attempt == retries:
                     cycles = int(room.get('cooldown_cycles', 2))
                     if (allow_cooldown and err_kind in TRANSIENT and (retries >= 1 or err_kind == 'rate_limit')
@@ -1804,13 +1862,15 @@ class Job:
             pending = policy == 'receive' or n['kind'] == 'notice'
             if n['kind'] == 'ask' and not pending:
                 policy = 'always'
-            files = [] if n['parent'] and not n.get('recipient') else self.t['files']
             root_node = self.t['nodes'][0]
-            if (n['parent'] == root_node['id'] and root_node.get('attachment_target') == target
-                    and source == root_node['target'] and n['action'] == 'delegate'):
-                require(relations.allowed(board.load(desk.folder), source, target, 'delegate'), '附件转交授权已撤销')
-                files = self.t['files']
+            files = tasks.node_files(self.t, n, board.load(desk.folder) if n['parent'] else self.graph)
+            if n['parent'] and target in root_node.get('reference_targets', ()) and files:
+                require(route['provider'] in ('api', 'codex'), '该员工当前无法接收参考图')
             images, docs = attachments(files)
+            if images and root_node.get('reference_targets') and route['context_profile'].startswith('oit:'):
+                require(route['provider'] in ('api', 'codex') and
+                        desk.catalog.resolve(route['context_profile']).get('supports_vision') is not False,
+                        '当前配置不支持委派参考图，请选择视觉模型')
             require(len(docs) <= 120000, '附件文本总量过长')
             require(not (pending and images), '仅接收模式不保留图片，请改为普通发送')
             if n.pop('rebuild', False) or (self.t['reset'] and not n['calls']) or chat.get('memory') != route['memory'] or route['context'] == 'none':
@@ -1859,10 +1919,14 @@ class Job:
                     row.update(blocked=True, confirmation=False, answer='下属受阻，请上级决定：' + row['answer'])
             if docs:
                 row['document'] = docs
-            if images:
-                from . import chat_images
-                chat_images.persist(desk.folder, key, row, files)
-            prior.append(row)
+            if not n.get('parent') and not row['confirmation'] and not pending and local_result is None:
+                row['deferred'] = True
+                # 远端会话已含候选答复；仅当本轮直接通过才恢复续接，补办及中断从正式历史重建。
+                row['_resume'] = {k: chat.pop(k) for k in ('sid', 'last_context_tokens', 'store') if k in chat}
+            else:
+                if images:
+                    chat_images.persist(desk.folder, key, row, files)
+                prior.append(row)
             self.check()
             with desk.lock:
                 desk.save(chat)
@@ -2075,6 +2139,8 @@ class Job:
         if (not n.get('parent') and not self.t['scheduled'] and room.get('mode', 'controlled') == 'controlled'
                 and not scheduler.lightweight(n) and n.get('provider') not in ('demo','agy')):
             tools['update_plan'] = 'stages,reason?'
+        if 'write_file' in tools and image_tool.profile(self, n, room):
+            tools['generate_image'] = image_tool.SIGNATURE
         tools = toolsets.select(room,tools)
         if room.get('tool_plan','auto')=='auto' and not n.get('parent') and not n.get('steps'):
             tools=devkit.focus(tools,n.get('message',''),self.t.get('criterion',''),self.t.get('files'))
@@ -2275,6 +2341,8 @@ class Job:
             detail=toolsets.describe(spec,payload)
             self.approve('允许调用外部 MCP · '+key+'？',detail)
             return toolsets.invoke(spec,payload,self.cancel,min(60,self.deadline-time.monotonic())),None
+        if name == 'generate_image':
+            return image_tool.generate(self, n, room, args), None
         if name in bridge.TOOLS:
             return bridge.query(name), None
 
@@ -2382,6 +2450,10 @@ class Job:
         if 'return_result' in n and not communications.pending(self.t, n['id']):
             return {'result': n.pop('return_result')}, '下级已交付'
         target = n['target']
+        # 按次授权只进入当前模型输入，不写入聊天附件正文或下次会话。
+        if n.get('reference_targets'):
+            docs += '\n仅向以下员工直接委派任务时自动附带本次参考图（不含文本附件，无须额外派工）：' + '、'.join(
+                self._room_name(rid) for rid in n['reference_targets'])
         mode = room.get('mode', 'controlled')
         # 计划执行不会继承交互会话的文件和命令权限。
         if mode != 'controlled' or self.t['scheduled']:
@@ -2569,7 +2641,6 @@ class Job:
                             self._budget_gate()
                 self.check()
                 ctx['images'] = []
-                n['images_sent'] = True
                 chat['sid'] = local['sid'] = sid
                 if mode == 'native' or chat['provider'] == 'agy':
                     # 客户端已返回，后续批量工具和格式自纠须使用独立的操作记录。
@@ -2670,7 +2741,7 @@ class Job:
                         fab = verifier.detect_fabrication(n, cand, ldg, reqs=reqs, is_root=not n.get('parent'))
                         if fab and int(n.get('fab_retries') or 0) < 2:
                             n['fab_retries'] = int(n.get('fab_retries') or 0) + 1
-                            self._self_correct(n, '虚假完成拦截：' + '；'.join(fab) + '。请先调用真实工具或向实际下属派发后再交付。')
+                            self._self_correct(n, '虚假完成拦截：' + '；'.join(fab) + '。按实际回执更正说明，仅在原要求与授权内补办，不要额外运行或重复付费。')
                             continue
                     with self.tree_lock:
                         self._clear_effect(n)
@@ -2711,7 +2782,7 @@ class Job:
                     args['folder']='D1'
             if name == 'write_file':
                 args.pop('_receipt',None)
-            if name in ('write_file','edit_file','apply_patch','run_test'):
+            if name in ('write_file','generate_image','edit_file','apply_patch','run_test'):
                 n['tool_environment']=tool_recovery.fingerprint(room,name,args)
             if name not in tools:
                 with self.tree_lock:
@@ -2729,12 +2800,12 @@ class Job:
                 if cached:
                     skip = name != 'run_test' or (cached.get('epoch') == self.t.get('workspace_epoch',0)
                                                   and cached.get('run') == self.t.get('run'))
-                    if name in ('write_file','edit_file','apply_patch','run_test') and cached.get('environment')!=n.get('tool_environment'):
+                    if name in ('write_file','generate_image','edit_file','apply_patch','run_test') and cached.get('environment')!=n.get('tool_environment'):
                         skip=False
                     if name in ('edit_file','apply_patch'):
                         skip=bool(skip and cached.get('changes') and tool_recovery.verify(room,response,cached['changes'])=='confirmed')
-                    if name == 'write_file':
-                        cur_sha = self._workspace_file_sha(room, args, n.get('file_versions', {}))
+                    if name in ('write_file', 'generate_image'):
+                        cur_sha = self._workspace_file_sha(room, args, n.get('file_versions', {}), image=name=='generate_image')
                         if not cur_sha or cur_sha != cached.get('after_sha'):
                             skip = False
                     if skip:
@@ -2801,7 +2872,7 @@ class Job:
                     fab = verifier.detect_fabrication(n, text, ldg, reqs=reqs, is_root=not n.get('parent'))
                     if fab and int(n.get('fab_retries') or 0) < 2:
                         n['fab_retries'] = int(n.get('fab_retries') or 0) + 1
-                        self._self_correct(n, '虚假完成拦截：' + '；'.join(fab) + '。请先调用真实工具或向实际下属派发后再交付。')
+                        self._self_correct(n, '虚假完成拦截：' + '；'.join(fab) + '。按实际回执更正说明，仅在原要求与授权内补办，不要额外运行或重复付费。')
                         continue
                 with self.tree_lock:
                     n.pop('pending', None)
@@ -3093,14 +3164,14 @@ class Job:
                     raise
                 err_s = str(exc)
                 self.check()
-                if n.get('tool_queue') or name in (READONLY_TOOLS | devkit.EDIT | devkit.PROGRAM) or name.startswith('mcp_') or '工具暂不可用' in err_s or any(k in err_s for k in RECOVERABLE_ERRORS):
+                if name == 'generate_image' or n.get('tool_queue') or name in (READONLY_TOOLS | devkit.EDIT | devkit.PROGRAM) or name.startswith('mcp_') or '工具暂不可用' in err_s or any(k in err_s for k in RECOVERABLE_ERRORS):
                     self._self_correct(n, err_s)
                     continue
                 with self.tree_lock:
                     n.pop('pending', None)
                 raise
             # 只记本次提交的确切内容，不能把释放替换锁后他人写入的版本记作自己的成功回执。
-            after_sha = output.after_sha if name == 'write_file' else None
+            after_sha = output.after_sha if name in ('write_file', 'generate_image') else None
             if name in ('write_file','edit_file','apply_patch'):
                 n.pop('write_conflicts', None)
             tl = tl or []

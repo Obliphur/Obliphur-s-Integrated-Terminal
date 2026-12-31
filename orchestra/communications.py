@@ -293,6 +293,12 @@ def prepare_instructions(job, node, local, ctx):
                 from . import verifier
                 verifier.sync_requirements(job.t, node, job.graph)
             job.save()
+        # 旧任务补充指示可能没有通信回执；补齐结构，不提前标为已读。
+        for item in items:
+            if 'communication' not in item:
+                item['communication'] = lifecycle()
+                if item.get('read_at'):
+                    item['communication'].update(status='read', read_at=item['read_at'])
         snapshot = list(items)
     if not snapshot:
         return ''

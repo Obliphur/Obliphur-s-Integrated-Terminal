@@ -47,10 +47,11 @@ function notify(text){
  const n=$('notice'),host=document.querySelector('dialog[open]')||document.body;
  host.append(n);n.textContent=text;n.hidden=false;clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>n.hidden=true,3600)
 }
-function uiConfirm(message,{title='请确认',ok='确定',cancel='取消',danger=false,dismiss=''}={}){
+function uiConfirm(message,{title='请确认',ok='确定',cancel='取消',danger=false,dismiss='',field=null}={}){
  return new Promise(resolve=>{
   const d=el('dialog','','modalPrompt');
   d.append(el('h2',title),el('p',String(message||''),'promptMsg'));
+  if(field)d.append(field);
   const bar=el('div','','bar');
   const cancelBtn=button(cancel,()=>d.close('no'));
   const okBtn=button(ok,()=>d.close('yes'),danger?'dangerBtn':'primary');

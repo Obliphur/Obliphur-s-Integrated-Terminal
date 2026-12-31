@@ -57,6 +57,8 @@ def check(root):
                 assert snapshot['nodes'][0]['turn_inflight'] and not tasks.restartable(snapshot)
                 if len(models) == 1:
                     return reply(tool='create_artifact', args=dict(name='初稿', content='保留'))
+                if len(models) >= 3:
+                    assert msg.count('上次请求超时') == 1 and '一个小模块' in msg, msg
                 if chat['model'] == 'A':
                     raise TimeoutError()
                 assert '初稿' in msg and not chat.get('sid')

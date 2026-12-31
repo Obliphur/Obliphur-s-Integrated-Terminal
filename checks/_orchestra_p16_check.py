@@ -20,6 +20,8 @@ from orchestra.__main__ import Desk, Handler
 from orchestra.hub import Hub
 from orchestra import areas, board, files_flow, native, tasks, workspace
 
+PIXEL = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=')
+
 
 def denied(fn, *args, **kwargs):
     try:
@@ -203,7 +205,7 @@ def check(root, hub):
     file.write_bytes(original)
     (data / 'sample.csv').write_text('名称,值\n"一,二",20\n乙,3\n', 'utf8')
     (data / 'sample.json').write_text('{"列表":[3,4]}', 'utf8')
-    (data / 'pixel.png').write_bytes(base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='))
+    (data / 'pixel.png').write_bytes(PIXEL)
     private = ['.hide','config_local.py','ai_config.json','credentials.json','secret.key','key.pem','test.pfx']
     for name in private:
         (data / name).write_text('不可访问', 'utf8')
@@ -333,6 +335,73 @@ def check(root, hub):
     browser(root,hub,tid)
 
 
+def check_references(root):
+    """真 Hub 调度，模拟模型输入，确认按次授权不等于先强制投递。"""
+    hub = Hub(Desk(root/'references'))
+    try:
+        g = board.initial()
+        g['profiles'].append(dict(id='mock', provider='codex', name='模拟', model='', instruction=''))
+        g['rooms'][1].update(profile='mock', name='主管', delegate=True)
+        g['rooms'][2].update(profile='mock', name='甲')
+        g['rooms'].extend([dict(g['rooms'][2], id='three', name='乙', x=400),
+                           dict(g['rooms'][2], id='four', name='丙', x=600)])
+        g['edges'] = [['main','one']] + [['one', k] for k in ('two','three','four')]
+        g = hub.request(dict(op='save_board', board=g))
+        ref = dict(name='参考图.png', type='image/png', data=base64.b64encode(PIXEL).decode())
+        note = dict(name='资料.txt', type='text/plain', data=base64.b64encode(b'private-note').decode())
+        req = dict(op='queue', source='main', target='one', revision=g['revision'], files=[ref,note],
+                   reference_targets=['two','three'], message='并行处理本次委托')
+        direct = tasks.create(dict(req, reference_targets=[]), g, '')
+        assert 'reference_targets' not in direct['nodes'][0]
+        for targets in ('two', ['two','two'], [None], ['one'], ['main'], ['missing']):
+            denied(hub.request, dict(req, reference_targets=targets))
+        for patch_req in (dict(files=[note]), dict(files=[dict(ref, data=note['data'])]), dict(kind='notice'),
+                          dict(attachment_target='two'), dict(scheduled=True), dict(portal_hops=1)):
+            denied(hub.request, dict(req, **patch_req))
+        denied(tasks.create_batch, dict(req, batch_targets=['one','two']), g, '')
+        for bad in ('main', 'two', '主管', ['one']):
+            denied(tasks.validate_reference_targets, g, bad, ['two'])
+        denied(tasks.validate_reference_targets, dict(g, edges=[['main','one']]), 'one', ['two'])
+        denied(tasks.validate_reference_targets, dict(g, edges=[['one','two']]), 'one', ['two'])
+        for change in (dict(paused=True), dict(overrides={'one':'receive'}), dict(mode='native'), dict(portal='p')):
+            denied(tasks.validate_reference_targets, dict(g, rooms=[dict(r, **change) if r['id']=='two' else r
+                                                                     for r in g['rooms']]), 'one', ['two'])
+        seen = []
+        def turn(chat, msg, folder, ctx):
+            name = chat['room_name']
+            seen.append((name, list(ctx['images']), 'private-note' in msg))
+            if len(seen) == 1:
+                assert '本次参考图' in msg and '甲、乙' in msg
+                return json.dumps(dict(tool='dispatch_parallel', args=dict(items=[
+                    dict(target=k, message='协助处理') for k in ('甲','乙','丙')]))), 's', 'mock'
+            return json.dumps(dict(result=name+'已处理')), 's', 'mock'
+        with patch('orchestra.runtime.turn', side_effect=turn):
+            tid = hub.request(req)['id']
+            end = time.monotonic()+12
+            while time.monotonic()<end:
+                j = next(j for j in hub.request(dict(op='jobs')) if j['id']==tid)
+                if j['done']:
+                    break
+                time.sleep(.03)
+            assert j['status']=='已完成', j
+        image = [(PIXEL, 'image/png')]
+        assert seen[0]==('主管', image, True) and seen[-1][:2]==('主管', []), seen
+        assert sorted(seen[1:-1])==sorted([('甲', image, False), ('乙', image, False), ('丙', [], False)]), seen
+        tree = hub.main.tasks.load(tid)
+        assert tree['nodes'][0]['reference_targets']==['two','three']
+        assert tree['diagnostics']['direct_images']==1 and tree['diagnostics']['delegated_images']==2
+        row = hub.request(dict(op='history', source='main', target='one', revision=g['revision']))[-1]
+        assert '本次参考图' not in row['document'] and 'private-note' in row['document']
+        detail = hub.request(dict(op='task_detail', id=tid))
+        assert {n['target']: n.get('images_sent_count', 0) for n in detail['nodes']} == {
+            'one': 1, 'two': 1, 'three': 1, 'four': 0}
+        assert all(n['source']=='one' and n['action']=='delegate' for n in detail['nodes'][1:])
+        assert not next(n for n in tree['nodes'] if n['target']=='four').get('images_sent')
+        print('P16 直属并行委派参考图多选、文本隔离及无效授权拒绝 OK')
+    finally:
+        hub.close()
+
+
 def browser(root,hub,tid):
     env = dict(os.environ, TMP=str(root), TEMP=str(root), TMPDIR=str(root))
     modules = Path.home()/'.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules'
@@ -361,6 +430,7 @@ if __name__=='__main__':
         try:
             check_levels(root,hub)
             check(root,hub)
+            check_references(root)
         finally:
             hub.close()
     finally:

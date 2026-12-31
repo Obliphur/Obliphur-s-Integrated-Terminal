@@ -808,6 +808,26 @@ function openPanel(id,resume=null){
   })))return '仅通知或仅接收不能保留图片，请更换发言方式或移除图片';
   return ''
  }
+ // 只授权本次委派，不改变收件人，也不触发强制转交。
+ function referenceChoices(ids,attached){
+  if(id!=='main'||ids.length!==1||kind.value==='notice'||!attached.some(f=>f.type.startsWith('image/')))return null;
+  const via=ids[0];
+  function accepts(r,sender){
+   const p=profile(r?.profile);
+   return usable(r)&&!r.portal&&(r.mode||'controlled')==='controlled'&&(r.overrides?.[sender]||r.policy)!=='receive'&&
+    ['api','codex'].includes(p?.provider)&&p.supports_vision!==false
+  }
+  if(!accepts(room(via),id))return null;
+  const candidates=neighbors(via).filter(r=>relationAllowed(via,r.id,'delegate')&&accepts(r,via));
+  if(!candidates.length)return null;
+  const field=el('details','','folderItem');
+  field.append(el('summary','委派时共享图片（不含文本附件）'));
+  for(const r of candidates){
+   const label=el('label','','inlineCheck'),box=el('input','');box.type='checkbox';box.value=r.id;
+   label.append(box,r.name);field.append(label)
+  }
+  return field
+ }
  function sendIssue(){
   const ids=[...chosen];
   return ids.some(recipientIssue)?'收件人不可用，请等待恢复或移除':attachmentIssue(ids,files)
@@ -1151,9 +1171,14 @@ function openPanel(id,resume=null){
   const issue=sendIssue();
   if(issue){refresh();notify(issue);return}
   const settings=sendSettings(),ids=[...chosen],relay=attached.find(f=>f.relay)?.relay;
+  let reference_targets;
   if(relay){
    if(!await uiConfirm('将 '+attached.length+' 个附件经「'+room(relay.via).name+'」转交给「'+room(relay.to).name+'」？',{title:'发送任务附件',ok:'确认转交'}))return
-  }else if(attached.length&&ids.some(k=>profile(room(k).profile)?.provider!=='demo')&&!await uiConfirm('将 '+attached.length+' 个附件交给 '+ids.map(k=>room(k).name).join('、')+' 处理？',{title:'发送附件',ok:'确认发送'}))return;
+  }else if(attached.length&&ids.some(k=>profile(room(k).profile)?.provider!=='demo')){
+   const field=referenceChoices(ids,attached);
+   if(!await uiConfirm('将 '+attached.length+' 个附件交给 '+ids.map(k=>room(k).name).join('、')+' 处理？',{title:'发送附件',ok:'确认发送',field}))return;
+   if(field)reference_targets=Array.from(field.querySelectorAll('input:checked'),box=>box.value)
+  }
   if(linking||linked||sending||loading||paused||saving||node.hidden||windows.get(id)?.node!==node||sendIssue()||
      settings!==sendSettings()||draft!==input.value||attached.length!==files.length||attached.some((f,i)=>f!==files[i])){
    notify('发送条件已变化，请重新核对后发送');return
@@ -1168,7 +1193,7 @@ function openPanel(id,resume=null){
   history();
   try{
    const batch=ids.length>1?{batch_targets:ids,required_rooms:act('required').checked?ids:[]}:{};
-   const {id:qid}=await api('queue',{...route(ids[0]),...batch,message,files:attached.map(({relay,...file})=>file),attachment_target:relay?.to,kind:kind.value,reset,criterion,...budget});
+   const {id:qid}=await api('queue',{...route(ids[0]),...batch,message,files:attached.map(({relay,...file})=>file),attachment_target:relay?.to,reference_targets,kind:kind.value,reset,criterion,...budget});
    temps.forEach(k=>{if(pendingMsgs.has(k))pendingMsgs.get(k).task_id=qid});
    if(input.value===draft)input.value='';
    files=files.filter(f=>!attached.includes(f));criterion='';reset=false;budget={};kind.value='normal';act('required').checked=false;contents()
@@ -1488,6 +1513,7 @@ function approvalImpact(a,plain){
   const fold=first&&program&&third===undefined?'完整命令和参数':'';
   return ['高风险 · 运行程序','将以本机权限执行，可能删除或覆盖文件、安装软件或向外发送数据。请核对命令及全部参数。',program?program+'\n工作目录：'+first:first&&'工作目录 '+first,fold]
  }
+ if(title==='发送至生图模型并新建图片？')return ['高风险 · 付费生图','请核对发送给生图服务的提示词、参考图和保存位置。',first];
  if(title==='运行 OIT 自检')return ['高风险 · 运行项目代码','将以当前用户权限运行本地项目代码，可能修改文件或访问网络。',first,first&&second==='将以当前用户权限运行本地项目代码。'&&third===undefined?'完整请求':''];
  if(title==='文件操作 delete'||title==='精确编辑文件'){
   let target;try{target=JSON.parse(first)?.target}catch{}

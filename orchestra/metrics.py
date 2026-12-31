@@ -63,7 +63,8 @@ def summarize(store, graph, catalog_view):
         t = json.loads(snap)
         title = t.get('task') or t['nodes'][0]['message'][:100]
         # 独立缓存仅在任务诊断中上报，不推算员工/配置归属，也不叠加到输入或费用。
-        cache_read = (t.get('diagnostics') or {}).get('cache_read_tokens', 0)
+        diag = t.get('diagnostics') or {}
+        cache_read = diag.get('independent_cache_read_tokens', diag.get('cache_read_tokens', 0))
         task_stats[t['id']] = dict(metering.EMPTY, id=t['id'], name=title, calls=0, cache_read_tokens=cache_read)
         overview['cache_read_tokens'] += cache_read
         overview["tasks_total"] += 1

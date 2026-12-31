@@ -2,6 +2,7 @@
 import hashlib
 import json
 import re
+from collections import Counter
 from pathlib import PurePosixPath
 
 from . import areas, files_flow, workspace
@@ -321,12 +322,12 @@ def _check_versions(tree, graph, active_writes):
             if not any(tag + key in node.get('file_versions', {}) for tag in ('', 'reread:', 'partial:')):
                 return '文件写入凭证与当前授权目录不符'
             # 同路径按执行顺序覆盖为最新一版
-            expected[path] = sha
+            expected[path] = (sha, bool(args.get('_image')))
         except (KeyError, OSError, ValueError, RuntimeError):
             return '文件写入凭证暂时无法核验'
     try:
-        for path, sha in expected.items():
-            if files_flow.version(files_flow.snapshot(path)) != sha:
+        for path, (sha, image) in expected.items():
+            if files_flow.version(files_flow.snapshot(path, image=image)) != sha:
                 return '文件已变化或不存在，原写入凭证失效；请先重读核对，勿覆盖他人修改'
     except (OSError, ValueError):
         return '文件写入凭证暂时无法核验'
@@ -334,18 +335,34 @@ def _check_versions(tree, graph, active_writes):
 
 
 WRITE_PATH = re.compile(r'''(?:写入|保存(?:为|到)?|新建|创建|生成|修改|修复|修正|\bfix\b)(?:文件)?[ \t]*[「“`"']?([\w./\\-]+\.[a-zA-Z0-9_]+)''', re.I)
-_READ_NAME = r"""[「“`"']?([\w./\\-]+\.[a-zA-Z0-9_]+)[」”`"']?"""
-READ_PATH = re.compile(r'(?:读取|查看|打开|阅读|核对|检查)[ \t]*(?:D\d+[ \t]*目录(?:中|内)?的?|工作区(?:内的?)?)?'
+_READ_NAME = r"""[「“`"']?(?P<name>[\w./\\-]+\.[a-zA-Z0-9_]+)[」”`"']?"""
+READ_PATH = re.compile(r'(?:读取|查看|打开|阅读|核对|检查)[ \t]*(?:(?P<folder>D\d+)[ \t]*目录(?:中|内)?的?|工作区(?:内的?)?)?'
                        r'(?:文件)?[ \t]*' + _READ_NAME, re.I)
 _NEXT_READ = re.compile(r'[ \t]*(?:、|以及|和|与|及)[ \t]*' + _READ_NAME)
+_ALIAS = re.compile(r'^(D\d+)/(.*)$', re.I)
+
+
+def _reported_read(text, item):
+    # 有效要求会把标点切成换行，故同时检查文件紧邻的现象和本分句的主语。
+    prefix = re.split(r'[，,。；;！!?？\n]', text[max(0, item.start()-72):item.start()])[-1]
+    if re.search(r'请|需要|务必|要求|(?:你|先|再|并)(?:直接)?$', prefix):
+        return False
+    if re.search(r'(?:我(?:这里|这边)?|已(?:经)?|实测|复现步骤|问题现象|反馈|用户)(?:[：: \t]|直接|尝试|用|在|时|浏览器|Edge|Chrome|Firefox)*$', prefix, re.I):
+        return True
+    return bool(re.match(r'(?:后|时|就|会|即|一直|直接|仍|[\s，,：:]){0,12}(?:首帧|页面|窗口|程序|浏览器)?(?:卡(?:死|住|顿)|崩溃|闪退|报错|白屏|黑屏|无响应|未响应|出错|失败|发现)',
+                         text[item.end():item.end()+48]))
 
 
 def read_targets(text):
-    """只延伸紧邻读操作的文件枚举，不把下一分句的输出文件也列入必读项。"""
+    """只延伸紧邻读操作的文件枚举，不把复现描述和下一分句的输出文件列入必读项。"""
     for item in READ_PATH.finditer(text):
-        yield item[1]
-        while (item := _NEXT_READ.match(text, item.end())):
-            yield item[1]
+        if _reported_read(text, item):
+            continue
+        folder = item['folder']
+        while item:
+            name = item['name'].replace('\\', '/')
+            yield f'{folder}/{name}' if folder and not _ALIAS.match(name) else name
+            item = _NEXT_READ.match(text, item.end())
 
 
 _LINE_RANGE = re.compile(r'(?:第\s*(\d+)\s*[-~～至到]\s*(\d+)\s*行|\blines?\s+(\d+)\s*[-–to]+\s*(\d+)\b)', re.I)
@@ -434,17 +451,42 @@ def _test_covers(req, call):
     return any(_target_covers(t, req_target) for t in targets)
 
 
-def _match_path(candidate, wanted):
-    c = str(candidate or '').replace('\\', '/').lstrip('./')
-    w = str(wanted or '').replace('\\', '/').lstrip('./')
-    if not c or not w:
+def _match_path(candidate, wanted, *, exact=False):
+    c = PurePosixPath(str(candidate or '').replace('\\', '/').casefold())
+    w = PurePosixPath(str(wanted or '').replace('\\', '/').casefold())
+    if not c.name or not w.name or '..' in w.parts or '..' in c.parts:
         return False
-    if c.casefold() == w.casefold():
-        return True
-    try:
-        return PurePosixPath(c.casefold()).match(w.casefold())
-    except ValueError:
-        return False
+    # 指定子目录时必须从挂载根开始匹配；只有纯文件名允许命中任意子目录。
+    return c == w or (not exact and len(w.parts) == 1 and c.name == w.name)
+
+
+def _receipt_matcher(tree, graph):
+    """D 编号只在各员工自己的挂载表内有效；可解析时优先按要求方的实际目录比对。"""
+    first = next(iter(tree.get('nodes', ())), {})
+    owner = next((r for r in graph.get('rooms', ()) if r['id'] == first.get('target')), None)
+    scope = areas.effective(graph, owner) if owner else {}
+    targets = {}
+
+    def matches(call, resolved, wanted):
+        args = call.get('args') or {}
+        rel = args.get('path') or ''
+        alias = _ALIAS.match(wanted.replace('\\', '/').removeprefix('./'))
+        if not alias:
+            return _match_path(rel, wanted)
+        folder, path = alias[1].upper(), alias[2]
+        if not path or path.startswith('/') or ':' in path or '..' in PurePosixPath(path).parts:
+            return False
+        if scope.get('mounts'):
+            if wanted not in targets:
+                try:
+                    actual = workspace.resolve(scope, path, folder)
+                    targets[wanted] = actual if actual.is_relative_to(workspace.root(scope, folder)) else None
+                except (KeyError, OSError, ValueError, RuntimeError):
+                    targets[wanted] = None
+            return resolved is not None and resolved == targets[wanted]
+        # 离线台账或主管未挂载目录时，只认调用方明确的编号（单目录可省略 D1）。
+        return folder == str(args.get('folder') or 'D1').upper() and _match_path(rel, path, exact=True)
+    return matches
 
 
 def _ranges_cover(spans, req_start, req_end):
@@ -472,20 +514,28 @@ def _partial_sources(text, output):
     sources = match[1].casefold().replace('\\', '/')
     if re.search(r'不(?:能|足|可)|无法|还不够|并非|不能说明', sources):
         return False
-    cited = [p for p in targets if p.replace('\\', '/').casefold() in sources]
+    # 输出可以省略共同的 D1 前缀；不同目录有同名文件时，不能据此推断覆盖了两个目标。
+    names = Counter(PurePosixPath(p).name.casefold() for p in targets)
+    cited = [p for p in targets if p.casefold() in sources or (
+        (base := PurePosixPath(p).name.casefold()) in sources and names[base] == 1)]
     return 0 < len(cited) < len(targets)
 
 
-def _check_reads(tree, graph, text, calls, succeeded=()):
+def _check_reads(tree, graph, text, calls, succeeded=(), *, matches=None, active_writes=None):
     targets = list(dict.fromkeys(read_targets(text)))
     if not targets:
-        if re.search(r'(?:读取|查看|打开)(?:工作区(?:内的?)?)?文件|read_file', text):
+        if re.search(r'\bread_file\b', text) or any(
+                not _reported_read(text, item) and not READ_PATH.match(text, item.start())
+                for item in re.finditer(r'(?:读取|查看|打开)(?:工作区(?:内的?)?)?文件', text)):
             has_batch_read = 'read_file' in succeeded or 'read_handoff' in succeeded
             if not has_batch_read and not any(c.get('ok') and c.get('tool') in ('read_file', 'read_handoff', 'read_result') for c in calls):
                 return ['未见要求的文件读取回执']
         return []
     nodes = {n.get('id'): n for n in tree.get('nodes', ())}
     rooms = {r['id']: r for r in graph.get('rooms', ())}
+    matches = matches or _receipt_matcher(tree, graph)
+    if active_writes is None:
+        active_writes, _, _ = _resolve_active_writes(tree, graph, calls)
     read_records = []
     for call in calls:
         if not call.get('ok') or call.get('tool') not in ('read_file', 'read_handoff', 'read_result'):
@@ -505,7 +555,7 @@ def _check_reads(tree, graph, text, calls, succeeded=()):
                     resolved = workspace.resolve(scope, rel, folder)
             except (KeyError, OSError, ValueError, RuntimeError):
                 pass
-        read_records.append((rel, folder, resolved, args, call))
+        read_records.append((resolved, args, call))
     gaps = []
     # 如果指令同时给出单个行区间，核对对应目标是否被有效覆盖
     range_match = _LINE_RANGE.search(text)
@@ -515,23 +565,16 @@ def _check_reads(tree, graph, text, calls, succeeded=()):
         b = int(range_match[2] or range_match[4])
         req_span = (min(a, b), max(a, b))
     for target in targets:
-        matched = []
-        for rel, folder, resolved, args, call in read_records:
-            if _match_path(rel, target) or (resolved and _match_path(resolved.as_posix(), target)):
-                matched.append((rel, folder, resolved, args, call))
+        matched = [rec for rec in read_records if matches(rec[2], rec[0], target)]
         if not matched:
             gaps.append('缺少指定文件的读取回执：' + target[:120])
             continue
         # 若文件在读后未被本任务改写且磁盘可核验，确保读取版本仍与当前在盘版本一致
-        written_same = any(
-            c.get('ok') and c.get('tool') == 'write_file' and _match_path((c.get('args') or {}).get('path', ''), target)
-            for c in calls
-        )
         valid_version_records = []
         for rec in matched:
-            _, _, resolved, args, _ = rec
+            resolved, args, _ = rec
             ver = args.get('version')
-            if resolved and ver and not written_same:
+            if resolved and ver and workspace.version_key(resolved) not in active_writes:
                 try:
                     if files_flow.version(files_flow.snapshot(resolved)) != ver:
                         continue
@@ -542,21 +585,23 @@ def _check_reads(tree, graph, text, calls, succeeded=()):
             gaps.append('读取的文件版本已过期，请重新读取：' + target[:120])
             continue
         if req_span and len(targets) == 1:
-            is_complete = any(args.get('complete') is True for _, _, _, args, _ in valid_version_records)
+            is_complete = any(args.get('complete') is True for _, args, _ in valid_version_records)
             if not is_complete:
                 spans = []
-                for _, _, _, args, _ in valid_version_records:
+                has_ranges = False
+                for _, args, _ in valid_version_records:
                     actual_r = args.get('actual_ranges')
                     if isinstance(actual_r, list):
+                        has_ranges = True
                         spans.extend(actual_r)
                     elif isinstance(args.get('start_line'), int) and isinstance(args.get('end_line'), int):
                         spans.append([args['start_line'], args['end_line']])
-                if spans and not _ranges_cover(spans, req_span[0], req_span[1]):
+                if (spans or has_ranges) and not _ranges_cover(spans, req_span[0], req_span[1]):
                     gaps.append(f'读取区间未覆盖要求范围（第 {req_span[0]}-{req_span[1]} 行）：{target[:120]}')
     return gaps
 
 
-def _check_deliverable_content(tree, graph, text, active_writes, artifacts, report):
+def _check_deliverable_content(text, active_writes, artifacts, report, matches):
     """对明确指定的最终交付文件核验真实内容（如合法 JSON 和必需字段）。"""
     needs_json = bool(
         re.search(r'(?:仅|只|严格)(?:以|用)?(?:输出|返回|给出)(?:合法|有效|纯)?\s*JSON\b', text, re.I)
@@ -569,8 +614,10 @@ def _check_deliverable_content(tree, graph, text, active_writes, artifacts, repo
     targets = list(WRITE_PATH.findall(text))
     candidate_paths = []
     for norm_key, (resolved_path, call, node) in active_writes.items():
+        if (call.get('args') or {}).get('_image'):
+            continue  # 图片由写入版本核验，不按文本文件强制解析 JSON。
         rel = str((call.get('args') or {}).get('path') or '')
-        if not targets or any(_match_path(rel, t) for t in targets):
+        if not targets or any(matches(call, resolved_path, t) for t in targets):
             candidate_paths.append((resolved_path, rel))
     checked_any = False
     for resolved_path, rel in candidate_paths:
@@ -660,6 +707,22 @@ def inspect(tree, graph, text, output, ledger, report, required_ops):
     artifacts = current_artifacts(ledger.get('artifacts', []))
     succeeded = set(ledger.get('succeeded_tools', ()))
     failed, stale, passed = check_runs(calls, tree=tree)
+    # 只根据工具台账标注证据强度。没有运行授权也能完成静态交付，不能据此推断程序已实测。
+    if failed:
+        level, detail = 'failed', '自检失败'
+    elif stale:
+        level, detail = 'stale', '自检凭证失效'
+    elif passed:
+        level, detail = 'tested', '自检已通过'
+    elif 'run_test' in required_ops or any(is_test(c) for c in calls):
+        level, detail = 'unverified', '无有效自检回执'
+    elif succeeded.intersection(('write_file', 'edit_file', 'apply_patch')):
+        level, detail = 'static', '仅静态核对，无有效自检回执'
+    else:
+        level, detail = 'content', ''
+    report['evidence_level'] = level
+    if detail:
+        report['review'] += '；' + detail
     if failed:
         tests = '、'.join(name for _, _, _, name in failed if name)
         gaps.append('自检失败，尚无同项成功复测；请仅修复失败项并复测' + ('：' + tests if tests else ''))
@@ -710,29 +773,31 @@ def inspect(tree, graph, text, output, ledger, report, required_ops):
             _is_art_approved(a) or a.get('review_verdict') == 'reject' or a.get('status') == '已驳回' for a in artifacts):
         gaps.append('当前版本尚无成果审核结论')
 
-    active_writes, fallback_keys, history_paths = _resolve_active_writes(tree, graph, calls)
+    matches = _receipt_matcher(tree, graph)
+    active_writes, _, history_paths = _resolve_active_writes(tree, graph, calls)
     # 只对最终承诺交付的路径复核在盘版本；已合法移动/重命名/删除的临时路径不再要求存在。
     relies_on_write = 'write_file' in required_ops or re.search(r'已(?:经)?(?:实际|成功)?写入|文件已(?:保存|写入|更新)', output)
-    issue = _check_versions(tree, graph, active_writes) if relies_on_write else ''
+    has_image = any(c.get('args', {}).get('_image') for _, c, _ in active_writes.values())
+    issue = _check_versions(tree, graph, active_writes) if relies_on_write or has_image else ''
     if issue:
         gaps.append(issue)
     elif active_writes or history_paths:
         kept.append('已有文件写入回执')
     for target in WRITE_PATH.findall(text):
         name = target.replace('\\', '/')
-        if (active_writes or history_paths) and not any(_match_path(p, name) for p in fallback_keys.values()):
+        if (active_writes or history_paths) and not any(matches(c, p, name) for p, c, _ in active_writes.values()):
             gaps.append('缺少指定文件的写入回执：' + target[:120])
     if relies_on_write and not re.search('清空|空文件|留空|置空', text) and any(
             'content' in (c.get('args') or {}) and not str(c['args']['content']).strip() and '合并' not in str(c.get('output', ''))
             for c in [*(x[1] for x in active_writes.values()), *(c for c in calls if c.get('tool') == 'write_file' and c.get('ok') and not (c.get('args') or {}).get('path'))]):
         gaps.append('写入文件内容为空，请核对指定交付')
 
-    read_gaps = _check_reads(tree, graph, text, calls, succeeded)
+    read_gaps = _check_reads(tree, graph, text, calls, succeeded, matches=matches, active_writes=active_writes)
     gaps.extend(read_gaps)
     if not read_gaps and _partial_sources(text, output):
         gaps.append('交付明示仅依据部分资料。请综合本轮提供的全部指定资料；若有缺页，仅取回缺失部分后补齐结论。')
 
-    file_content_gaps = _check_deliverable_content(tree, graph, text, active_writes, artifacts, report)
+    file_content_gaps = _check_deliverable_content(text, active_writes, artifacts, report, matches)
     if file_content_gaps:
         gaps.extend(file_content_gaps)
 

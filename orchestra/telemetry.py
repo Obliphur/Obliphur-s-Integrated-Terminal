@@ -45,7 +45,9 @@ def finish(tree, ctx, started, message, raw, failed=False):
          restored_reads=int(crep.get('restored_reads') or 0))
     # 与预算同一组用量事件，独立读缓存及推理不再加到总 Token。
     usage = [parse_usage(u) for u in (ctx.get('usage_events') or [ctx.get('usage')])]
-    _add(row, cache_read_tokens=sum((u.get('cache_read_tokens') or u.get('cached_tokens') or 0) for u in usage),
+    # 保留旧版综合读数兼容历史快照；独立读取与输入内命中分开显示，不能相加算命中率。
+    _add(row, independent_cache_read_tokens=sum(u.get('cache_read_tokens', 0) for u in usage),
+         cache_read_tokens=sum((u.get('cache_read_tokens') or u.get('cached_tokens') or 0) for u in usage),
          reasoning_tokens=sum(u['reasoning_tokens'] for u in usage))
     native = ctx.get('_native_stats')
     if crep or native or cli is not None:

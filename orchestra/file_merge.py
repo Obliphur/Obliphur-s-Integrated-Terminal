@@ -44,6 +44,8 @@ def from_history(store, folder, rel, expected, current, proposed):
     for row in store.file_lineage(str(folder or ''), rel):
         if row['after_sha'] != version(head) or row['before_sha'] == 'MISSING':
             return None
+        if not all(isinstance(row[k], str) for k in ('before_content', 'after_content')):
+            return None
         if row['after_content'].encode() != head:
             return None
         head = row['before_content'].encode()

@@ -128,7 +128,7 @@ def reuse(store,tree,node,room,args):
     versions = node.get('file_versions') or {}
     for row in reversed(tuple(node.get('work_index', ()))):
         if (row['name'] != 'read_file' or not _authorized(node, row) or not row.get('stamp')
-                or row.get('partial') or row.get('truncated')):
+                or row.get('partial') or (row.get('truncated') and not row.get('folded'))):
             continue
         original = row.get('arguments')
         if not original:
@@ -149,7 +149,7 @@ def reuse(store,tree,node,room,args):
                 return None
             # 基线与缓存版本不一致时（如 A->B->A 恢复）必须回落真实读取以刷新编辑基线；
             # 节选缓存绝不能取得全文编辑资格。
-            if is_full:
+            if is_full and not row.get('folded'):
                 if versions.get(key) != row['version']:
                     return None
             else:
@@ -164,12 +164,17 @@ def reuse(store,tree,node,room,args):
                     _, spans, _ = source_tools._selection(query)
                     text = source_tools._slice_text(text, row['version'], row['total_lines'], *spans[0])
                     ranges = text.ranges
+                # 旧缓存及 fresh=true 的原文不能绕过默认折叠，回落真实读取以重建覆盖行。
+                if source_tools.fold_resources(text) != text:
+                    return None
                 result=Reused(text)
                 result.ref=row['id']; result.version=row['version']
                 result.total_lines=row.get('total_lines')
                 result.ranges=ranges
                 result.complete=bool(row.get('complete') and not subset)
                 result.framed = bool(row.get('framed'))
+                result.truncated = bool(row.get('truncated'))
+                result.folded = bool(row.get('folded'))
                 return result
         except (ValueError,OSError,sqlite3.Error,zlib.error):
             return None
@@ -274,8 +279,11 @@ def remember(store,tree,node,room,name,args,result):
         row['arguments']={k:v for k,v in args.items() if k in ('folder','path','start_line','end_line','ranges','head','tail','offset','limit','encoding')}
         row['framed'] = bool(getattr(result, 'framed', False))
         row['truncated'] = bool(getattr(result, 'truncated', False))
+        row['folded'] = bool(getattr(result, 'folded', False))
         raw_ranges = getattr(result,'ranges','')
-        row['ranges']=str(raw_ranges or [args.get('start_line',1),args.get('end_line','末行')])[:160]
+        row['ranges']=str(raw_ranges if isinstance(raw_ranges, list) else [args.get('start_line',1),args.get('end_line','末行')])[:160]
+        if row['folded']:
+            row['ranges'] += '（长编码已折叠，仅列完整行）'
         if isinstance(raw_ranges, list):
             row['actual_ranges'] = raw_ranges
         row['total_lines'] = getattr(result, 'total_lines', None)
@@ -473,6 +481,44 @@ def _read_delta(parts, meta, covered):
     return json.dumps([name, args, note], ensure_ascii=False)
 
 
+def _compact_source(text, *, excerpt):
+    """只处理上下文投影中的资源和大段连续重复行；不改动文件、快照、缓存和验收回执。"""
+    from . import source_tools
+    text = source_tools.fold_resources(text)
+    # 全文可能直接用于覆盖写入；仅在节选中过滤大段重复，避免改变完整源文件语义。
+    if not excerpt or len(text) < 2048 or text.count('\n') < 32:
+        return text
+    from itertools import groupby
+    out = []
+    for line, rows in groupby(text.split('\n')):
+        count = sum(1 for _ in rows)
+        if count >= 32 and count * (len(line) + 1) >= 1024:
+            out.extend((line, f'【此行连续重复共 {count} 次，原文用 fresh=true】'))
+        else:
+            out.extend([line] * count)
+    return '\n'.join(out)
+
+
+def _compact_batch(text):
+    """兼容旧批次；不能对整个序列化字符串替换，否则会误删请求参数和错误回执。"""
+    from . import source_tools
+    try:
+        rows = json.loads(text)
+    except (ValueError, RecursionError):
+        return text
+    if not isinstance(rows, list):
+        return text
+    changed = False
+    for row in rows:
+        if (isinstance(row, dict) and row.get('tool') == 'read_file' and 'error' not in row
+                and isinstance(row.get('args', {}), dict) and not row.get('args', {}).get('fresh')
+                and isinstance(row.get('output'), str)):
+            shown = source_tools.fold_resources(row['output'])
+            changed |= shown != row['output']
+            row['output'] = shown
+    return json.dumps(rows, ensure_ascii=False) if changed else text
+
+
 def _step_repeat_key(parts):
     """源码中的 1s、2s 可能是不同版本的实值，不能按日志耗时去噪。"""
     name, args, out = parts
@@ -584,7 +630,10 @@ def _active_sources(tree, node, room, stage, finished):
             continue
         label = path.rsplit('/', 1)[-1].casefold()
         focus = label in stage.casefold() or (row.get('stage') and stage.startswith(row['stage']))
-        if not focus and not any(acceptance._match_path(path, t) for t in targets):
+        # 授权与版本仍按原始行核验；仅在本节点内匹配挂载别名，不跨目录回填同名文件。
+        mounted = (row['folder'] or 'D1') + '/' + path
+        if not focus and not any(acceptance._match_path(mounted if acceptance._ALIAS.match(t) else path, t)
+                                 for t in targets):
             continue
         seen.add(key)
         candidates.append((bool(focus), row))
@@ -667,6 +716,17 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
             tier = 2 if unfolded_seen <= recent else 1
         # 只替换本轮组装文本，原始证据、版本和步骤不动；摘要不参与同版行覆盖。
         brief = raw
+        if (parts[0] in ('read_file', 'batch_readonly') and isinstance(parts[2], str)
+                and len(parts[2]) >= 512 and not parts[1].get('fresh')):
+            # 旧版步骤可能已含成万字符的资源；只改上下文投影，禁止以此覆盖其他完整行。
+            if parts[0] == 'batch_readonly':
+                shown = _compact_batch(parts[2])
+            else:
+                shown = _compact_source(parts[2], excerpt=bool(meta and not meta.get('complete')))
+            if shown != parts[2]:
+                parts = [parts[0], parts[1], shown]
+                brief = json.dumps(parts, ensure_ascii=False)
+                meta = None
         if finished and meta and meta.get('complete') and not parts[1].get('fresh'):
             signature = _digest(json.dumps(parts[:2], ensure_ascii=False, sort_keys=True))
             row = finished.get((signature, meta['version']))
@@ -906,6 +966,11 @@ def receipt(node, tool, output, after_sha=None, *, ok=None, write_epoch=None):
             if isinstance(write_epoch, int):
                 fields['_write_epoch'] = write_epoch
             evidence.append(['run_program',fields,text.splitlines()[0] if text else '',meta.get('exit_code')==0])
+    if name == 'generate_image' and status_ok and after_sha and not text.startswith('（幂等防重命中'):
+        fields = dict(path=args['path'], folder=args.get('folder', ''), after_sha=after_sha, _image=True)
+        if isinstance(write_epoch, int):
+            fields['_write_epoch'] = write_epoch
+        evidence.append(['write_file', fields, '已写入图片', True])
     if name=='write_file':
         fp=_digest(json.dumps([name,args],sort_keys=True,ensure_ascii=False))[:20]
         fields={k:args[k] for k in ('path','folder') if k in args}
@@ -914,6 +979,10 @@ def receipt(node, tool, output, after_sha=None, *, ok=None, write_epoch=None):
         if isinstance(write_epoch, int):
             fields['_write_epoch'] = write_epoch
         if 'content' in args and not str(args['content']).strip():fields['content']=''
+    elif name == 'generate_image':
+        fields = {k: args[k] for k in ('path', 'folder') if k in args}
+        if status_ok and after_sha:
+            fields['references'] = list(args.get('references', ()))
     elif name in ('run_test','run_program'):
         fields=acceptance.test_receipt(name,args)
         cov=acceptance.test_coverage(name,args)
@@ -934,6 +1003,8 @@ def receipt(node, tool, output, after_sha=None, *, ok=None, write_epoch=None):
             fields['actual_ranges'] = output.ranges
         if getattr(output,'complete',False):
             fields['complete'] = True
+        if getattr(output, 'folded', False):
+            fields['folded'] = True
     elif name=='read_handoff':
         fields={k:args[k] for k in ('id','folder') if k in args}
         if getattr(output,'rel_path',''):

@@ -79,7 +79,7 @@ def settle_stage(tree, node, tool, outcome, *, deliveries=()):
     if not row.get('on_success'):
         return
     name, args = tool['tool'], tool['args']
-    if name in ('write_file', 'edit_file') and outcome.get('changed'):
+    if name in ('write_file', 'edit_file', 'generate_image') and outcome.get('changed'):
         path = (args.get('folder') or 'D1') + '/' + args['path'].replace('\\', '/')
         if row['on_success'] != 'write:' + path:
             return
@@ -153,7 +153,7 @@ def transfer(source, dest, tree=None):
 
 
 def record(node, name, output):
-    if name not in ('write_file','create_artifact','review_artifact','run_test','run_program',
+    if name not in ('write_file','generate_image','create_artifact','review_artifact','run_test','run_program',
                     'schedule_task','cancel_schedule','request_task','dispatch_parallel','dispatch_plan'):
         return
     from .verifier import successful

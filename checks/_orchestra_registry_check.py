@@ -5,7 +5,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from orchestra import devkit, edit_tools, native, project_tools, protocol, source_tools, tool_registry, toolsets, workspace
+from orchestra import devkit, edit_tools, image_tool, native, project_tools, protocol, source_tools, tool_registry, toolsets, workspace
 
 
 def inventory():
@@ -13,7 +13,7 @@ def inventory():
     for level in range(6):
         tools.update(workspace.tools(dict(level=level, mounts=[str(ROOT)], delegate=True), True, 'review'))
     tools.update(report_progress='message', follow_up='target,message', broadcast_down='message',
-                 read_handoff='id', update_plan='stages,reason?')
+                 read_handoff='id', update_plan='stages,reason?', generate_image=image_tool.SIGNATURE)
     assert tools.keys() == toolsets.catalog().keys()
     tools.update(discover_tools='query?', mcp_demo='arguments: 演示：查词, 分页')
     return tools

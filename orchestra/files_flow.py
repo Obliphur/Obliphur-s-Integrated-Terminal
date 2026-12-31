@@ -26,19 +26,24 @@ def version(data):
 
 
 MAX_SNAPSHOT = 2 * 1024 * 1024
+MAX_IMAGE = 8 * 1024 * 1024
+PNG = bytes.fromhex("89504e470d0a1a0a")
 
 
-def snapshot(path):
+def snapshot(path, *, image=False):
     if not path.exists():
         return None
-    require(path.is_file() and path.stat().st_size <= MAX_SNAPSHOT and path.stat().st_nlink == 1, '目标不是普通文件、过大或为硬链接')
+    limit = MAX_IMAGE if image and path.suffix.lower() == '.png' else MAX_SNAPSHOT
+    require(path.is_file() and path.stat().st_size <= limit and path.stat().st_nlink == 1, '目标不是普通文件、过大或为硬链接')
     with path.open("rb") as stream:
-        data=stream.read(MAX_SNAPSHOT+1)
-    require(len(data)<=MAX_SNAPSHOT,"文件读取期间超出历史容量")
+        data=stream.read(limit+1)
+    require(len(data)<=limit,"文件读取期间超出历史容量")
     return data
 
 
 def difference(rel, before, after):
+    if any(data and data.startswith(PNG) for data in (before, after)):
+        return f'{rel} · PNG 图片 · {len(before or b"")} → {len(after or b"")} 字节'
     lines = lambda data: (data or b'').decode('utf8').splitlines(True)
     return ''.join(line if line.endswith('\n') else line+'\n\\ 行尾无换行\n' for line in
                    difflib.unified_diff(lines(before), lines(after), fromfile=rel if before is not None else '/dev/null',
@@ -51,7 +56,7 @@ def change(store, meta, scope, alias, path, before, after, approve=None, *, merg
     def verify():
         reference = str(path) if scope.get('level') == areas.FULL_ACCESS else rel
         try:
-            if workspace.resolve(scope, reference, alias) == path and snapshot(path) == before:
+            if workspace.resolve(scope, reference, alias) == path and snapshot(path, image=bool(before and before.startswith(PNG))) == before:
                 return
         except (ValueError, OSError) as exc:
             raise FileConflict(path) from exc
@@ -149,7 +154,7 @@ def handoff(store, graph, task, source, dest, args, artifact=False):
     else:
         scope = room_scope(graph, source)
         label = args['path']
-        content = workspace.execute(scope, 'read_file', {k:args[k] for k in ('path','folder') if k in args}, None)
+        content = workspace.execute(scope, 'read_file', dict(path=label, folder=args.get('folder', ''), fresh=True), None)
         require(getattr(content,'complete',True),'文件过大，不能把节选作为完整文件交接')
     ident = tasks.uid()
     with store.open() as db:
