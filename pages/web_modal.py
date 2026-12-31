@@ -174,6 +174,7 @@ def open_custom_window(
         try:
             win.run()
         finally:
+            _close()
             srv.stop()
             ctrl["closed"] = True
             done.set()

@@ -490,6 +490,9 @@ class FloatingToolPicker:
             thread_name="oit-floating-picker",
         )
 
+    def is_alive(self) -> bool:
+        return not self._closed and not bool((self._ctrl or {}).get("closed"))
+
     def bring_to_front(self):
         win = (self._ctrl or {}).get("win")
         if win is not None:
@@ -656,7 +659,7 @@ class FloatingToolManager:
         self._watcher.set_paused(paused)
 
     def open_picker(self):
-        if self._picker is not None and not self._picker._closed:
+        if self._picker is not None and self._picker.is_alive():
             self._picker.bring_to_front()
             return
         self._picker = FloatingToolPicker(

@@ -75,7 +75,7 @@ def main():
     with patch("subprocess.Popen") as launch:
         manager.open_tool("orchestra")
         launch.assert_called_once()
-        assert launch.call_args.args[0][1] == os.path.join(ROOT, "Orchestra.pyw")
+        assert os.path.normcase(launch.call_args.args[0][1]) == os.path.normcase(os.path.join(ROOT, "Orchestra.pyw"))
         assert "orchestra" not in manager._windows
     assert sm.value("FLOATING_WIDTH") == 480
     assert sm.value("FLOATING_HEIGHT") == 680
@@ -91,6 +91,26 @@ def main():
     assert sm2.value("FLOATING_HEIGHT") == 740
     assert int(sm2.value("FLOATING_TIMER_AUTOSTART") or 0) == 1
     assert any(k == "floating" for k, _ in SETTINGS_PAGES)
+
+    # 4.1 Win32WebViewWindow 窗口类名单调唯一（避免 GC 复用 id(self) 导致 err=1410）
+    from win32_shell import Win32WebViewWindow
+    w1 = Win32WebViewWindow(title="t1")
+    name1 = w1._class_name
+    del w1
+    w2 = Win32WebViewWindow(title="t2")
+    name2 = w2._class_name
+    assert name1 != name2, (name1, name2)
+
+    # 4.2 picker 线程异常退出（_ctrl["closed"]=True）时，open_picker 应重建而非卡死
+    dead = floating_tools.FloatingToolPicker.__new__(floating_tools.FloatingToolPicker)
+    dead._closed = False
+    dead._ctrl = {"closed": True}
+    dead.bring_to_front = lambda: (_ for _ in ()).throw(AssertionError("不应唤醒已关闭 picker"))
+    manager._picker = dead
+    with patch.object(floating_tools, "FloatingToolPicker", return_value="NEW_PICKER") as ctor:
+        manager.open_picker()
+        ctor.assert_called_once()
+        assert manager._picker == "NEW_PICKER"
 
     # 4.5 悬浮计时器纯逻辑状态机与时长解析
     import floating_timer as ft

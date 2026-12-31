@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import ctypes
+import itertools
 import os
 import queue
 import re
@@ -22,6 +23,7 @@ from typing import Callable
 IS_WINDOWS = sys.platform == "win32"
 
 _ENV_ARG_LOCK = threading.Lock()
+_CLASS_SEQ = itertools.count(1)
 
 if IS_WINDOWS:
     from ctypes import wintypes
@@ -131,6 +133,8 @@ if IS_WINDOWS:
     _u32.KillTimer.restype = wintypes.BOOL
     _u32.DestroyWindow.argtypes = (wintypes.HWND,)
     _u32.DestroyWindow.restype = wintypes.BOOL
+    _u32.UnregisterClassW.argtypes = (wintypes.LPCWSTR, wintypes.HINSTANCE)
+    _u32.UnregisterClassW.restype = wintypes.BOOL
     _u32.PostQuitMessage.argtypes = (ctypes.c_int,)
     _u32.PostQuitMessage.restype = None
     _u32.DefWindowProcW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
@@ -261,7 +265,7 @@ class Win32WebViewWindow:
         self._icon_path = ""
         self._wndproc_ref = None
         self._bg_brush = 0
-        self._class_name = f"OITWin32Shell_{id(self)}"
+        self._class_name = f"OITWin32Shell_{os.getpid()}_{next(_CLASS_SEQ)}"
         self._thread_id = 0
         self._resize_cb: Callable[[int, int], None] | None = None
 
@@ -845,67 +849,75 @@ class Win32WebViewWindow:
         wc.hbrBackground = self._bg_brush or (_COLOR_WINDOW + 1)
         wc.lpszClassName = self._class_name
         atom = _u32.RegisterClassExW(ctypes.byref(wc))
+        registered = bool(atom)
         if not atom:
             err = ctypes.get_last_error()
             if err != 1410:  # ERROR_CLASS_ALREADY_EXISTS
                 raise RuntimeError(f"RegisterClassExW 失败 (err={err})")
 
-        if self._frameless:
-            style = _WS_POPUP | _WS_VISIBLE
-        else:
-            style = _WS_OVERLAPPEDWINDOW | _WS_VISIBLE
-            if not self._resizable:
-                style &= ~(_WS_THICKFRAME | _WS_MAXIMIZEBOX)
-        ex_style = 0
-        if self._topmost:
-            ex_style |= _WS_EX_TOPMOST
-        if self._tool_window:
-            ex_style |= _WS_EX_TOOLWINDOW
-        if self._no_activate:
-            ex_style |= _WS_EX_NOACTIVATE
-        if self._alpha is not None:
-            ex_style |= _WS_EX_LAYERED
+        try:
+            if self._frameless:
+                style = _WS_POPUP | _WS_VISIBLE
+            else:
+                style = _WS_OVERLAPPEDWINDOW | _WS_VISIBLE
+                if not self._resizable:
+                    style &= ~(_WS_THICKFRAME | _WS_MAXIMIZEBOX)
+            ex_style = 0
+            if self._topmost:
+                ex_style |= _WS_EX_TOPMOST
+            if self._tool_window:
+                ex_style |= _WS_EX_TOOLWINDOW
+            if self._no_activate:
+                ex_style |= _WS_EX_NOACTIVATE
+            if self._alpha is not None:
+                ex_style |= _WS_EX_LAYERED
 
-        wx = _CW_USEDEFAULT if self.x is None else self.x
-        wy = _CW_USEDEFAULT if self.y is None else self.y
-        self.hwnd = _u32.CreateWindowExW(
-            ex_style,
-            self._class_name,
-            self.title,
-            style,
-            wx,
-            wy,
-            self.width,
-            self.height,
-            self._owner_hwnd or None,
-            None,
-            hinst,
-            None,
-        )
-        if not self.hwnd:
-            raise RuntimeError(f"CreateWindowExW 创建原生窗口失败 (err={ctypes.get_last_error()})")
+            wx = _CW_USEDEFAULT if self.x is None else self.x
+            wy = _CW_USEDEFAULT if self.y is None else self.y
+            self.hwnd = _u32.CreateWindowExW(
+                ex_style,
+                self._class_name,
+                self.title,
+                style,
+                wx,
+                wy,
+                self.width,
+                self.height,
+                self._owner_hwnd or None,
+                None,
+                hinst,
+                None,
+            )
+            if not self.hwnd:
+                raise RuntimeError(f"CreateWindowExW 创建原生窗口失败 (err={ctypes.get_last_error()})")
 
-        if self._alpha is not None:
-            self.set_alpha(self._alpha)
-        if self._icon_path:
-            self.set_icon(self._icon_path)
-        self.apply_titlebar_theme()
-        for tid, (delay, _fn) in list(self._timers.items()):
-            _u32.SetTimer(self.hwnd, tid, max(1, int(delay)), None)
+            if self._alpha is not None:
+                self.set_alpha(self._alpha)
+            if self._icon_path:
+                self.set_icon(self._icon_path)
+            self.apply_titlebar_theme()
+            for tid, (delay, _fn) in list(self._timers.items()):
+                _u32.SetTimer(self.hwnd, tid, max(1, int(delay)), None)
 
-        if self._withdrawn:
-            _u32.ShowWindow(self.hwnd, _SW_HIDE)
-        elif self._maximized:
-            _u32.ShowWindow(self.hwnd, _SW_SHOWMAXIMIZED)
-        else:
-            _u32.ShowWindow(self.hwnd, _SW_SHOWNOACTIVATE if self._no_activate else _SW_SHOW)
-        _u32.UpdateWindow(self.hwnd)
-        self._init_webview2()
+            if self._withdrawn:
+                _u32.ShowWindow(self.hwnd, _SW_HIDE)
+            elif self._maximized:
+                _u32.ShowWindow(self.hwnd, _SW_SHOWMAXIMIZED)
+            else:
+                _u32.ShowWindow(self.hwnd, _SW_SHOWNOACTIVATE if self._no_activate else _SW_SHOW)
+            _u32.UpdateWindow(self.hwnd)
+            self._init_webview2()
 
-        msg = _MSG()
-        while _u32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-            _u32.TranslateMessage(ctypes.byref(msg))
-            _u32.DispatchMessageW(ctypes.byref(msg))
+            msg = _MSG()
+            while _u32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                _u32.TranslateMessage(ctypes.byref(msg))
+                _u32.DispatchMessageW(ctypes.byref(msg))
+        finally:
+            if registered:
+                try:
+                    _u32.UnregisterClassW(self._class_name, hinst)
+                except Exception:
+                    pass
 
 
 if __name__ == "__main__":
