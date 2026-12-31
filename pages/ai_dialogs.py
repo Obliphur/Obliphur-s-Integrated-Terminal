@@ -108,6 +108,10 @@ _MODEL_HTML = r"""<!doctype html>
       <label class="lbl">上下文窗口（Token，留空自动识别）</label>
       <input id="f_window" type="number" min="4000" max="2000000" step="1" placeholder="自动：1000000（默认 1M）" />
     </div>
+    <div>
+      <label class="lbl">模型建议</label>
+      <input id="f_model_note" type="text" maxlength="240" placeholder="适合的分工与用途（可选，最多 240 字）" />
+    </div>
     <label style="display:flex;gap:8px;align-items:center"><input id="f_strict" type="checkbox" style="width:auto" /> 课程严格模式（禁止推理降级）</label>
     <div id="keyWrap">
       <label class="lbl">API Key</label>
@@ -195,6 +199,7 @@ function formVals() {
     effort: document.getElementById('f_effort').value,
     image_quality: document.getElementById('f_quality').value,
     context_window_tokens: document.getElementById('f_window').value.trim(),
+    model_note: document.getElementById('f_model_note').value.trim(),
     strict_course: document.getElementById('f_strict').checked ? 'on' : 'off',
     api_key: document.getElementById('f_key').value,
   };
@@ -228,6 +233,7 @@ function render(s, forceForm) {
     document.getElementById('f_url').value = p.base_url || '';
     document.getElementById('f_model').value = p.model || '';
     document.getElementById('f_window').value = p.context_window_tokens || '';
+    document.getElementById('f_model_note').value = p.model_note || '';
     document.getElementById('f_strict').checked = p.strict_course === 'on';
     document.getElementById('f_key').value = p.api_key || '';
   }
@@ -514,6 +520,7 @@ def open_model_settings(_parent, cfg: "ai_assist.AIConfig") -> bool:
             strict_course=str(form.get("strict_course") or "off"),
             effort=str(form.get("effort") or "auto"),
             image_quality=str(form.get("image_quality") or "auto"),
+            model_note=str(form.get("model_note") or "").strip()[:240],
         )
         ok_win, win_val = True, None
         if "context_window_tokens" in form:
@@ -595,6 +602,7 @@ def open_model_settings(_parent, cfg: "ai_assist.AIConfig") -> bool:
                 protocol="cli" if preset in ai_assist.CLI_PROVIDERS else ai_assist.FAMILY_PROTOCOL[dp["family"]],
                 strict_course=dp.get("strict_course", "off"), effort=dp.get("effort", "auto"),
                 image_quality=dp.get("image_quality", "auto"),
+                model_note=str(form.get("model_note") or "").strip()[:240],
                 context_window_tokens=None, detected_context_window=None, detected_context_window_model="",
             )
             st["models"] = []

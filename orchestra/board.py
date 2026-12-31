@@ -102,6 +102,8 @@ def validate(board):
         require(p.get("provider") in PROVIDERS,
                 f'本地配置“{p["name"]}”的 provider 仅支持 {"、".join(PROVIDERS)}；API 请引用 OIT 共享配置')
         require(re.fullmatch(r"(?:[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,119})?", p["model"]), "模型名称格式不正确")
+        note = p.get("model_note", "")
+        require(isinstance(note, str) and len(note) <= 240, "模型建议须为不超过 240 字的文本")
         require(len(p["instruction"]) <= 1000)
     ids = {r["id"] for r in rooms}
     profile_ids = {p["id"] for p in profiles}

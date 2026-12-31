@@ -1880,11 +1880,11 @@ class Job:
         for r in self.desk.catalog.view().get('rows', []):
             if r['id'] not in seen and r.get('ready'):
                 seen.add(r['id'])
-                rows.append({k: r.get(k, '') for k in ('id', 'name', 'provider', 'model')})
+                rows.append({k: r.get(k, '') for k in ('id', 'name', 'provider', 'model', 'model_note')})
         for p in self.graph.get('profiles', []):
             if p['id'] not in seen:
                 seen.add(p['id'])
-                rows.append({k: p.get(k, '') for k in ('id', 'name', 'provider', 'model')})
+                rows.append({k: p.get(k, '') for k in ('id', 'name', 'provider', 'model', 'model_note')})
         return rows
 
     def _connection_info(self, target, grants, tools):
@@ -1896,7 +1896,7 @@ class Job:
         available = []
         if 'create_room' in tools:
             allowed = org_adjust.area_profiles(self.graph, sender)
-            available = [dict(p, model_note=org_adjust.model_note(self.graph, sender, ref))
+            available = [dict(p, model_note=org_adjust.model_note(self.graph, sender, ref, profile=p, catalog=self.desk.catalog))
                          for ref, p in profiles.items() if ref in allowed]
         active = {node['target'] for node in self.t['nodes'] if not node.get('finished_at') and
                   node.get('state') not in ('已完成', '已改派', '已接收', '已接管', '已取消')}
@@ -1918,7 +1918,9 @@ class Job:
             if not actions and not direct:
                 continue
             p = profiles.get(ref, {})
-            note = org_adjust.model_note(self.graph, peer, ref) or org_adjust.model_note(self.graph, sender, ref)
+            note = (org_adjust.model_note(self.graph, peer, ref)
+                    or org_adjust.model_note(self.graph, sender, ref)
+                    or org_adjust.model_note(self.graph, peer, ref, profile=p, catalog=self.desk.catalog))
             peers.append(dict(id=rid, name=name, actions=actions, profile=ref, profile_name=p.get('name', ''),
                               model=p.get('model') or p.get('name') or ref, model_note=note, busy=rid in active,
                               accepting=bool(peer.get('accept', True) and not peer.get('paused') and (p or peer.get('portal'))),

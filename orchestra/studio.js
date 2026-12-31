@@ -433,6 +433,7 @@ function showPreset(v){
  $('sharedWindow').value=oit?v.context_window_tokens??'':'';
  $('protocol').disabled=v.preset!=='custom';
  $('profileAdvanced').open=false;
+ $('profileModelNote').value=v.model_note||'';
  for(const [k,f] of Object.entries({baseURL:'base_url',protocol:'protocol',model:'model',command:'command',quality:'image_quality',effort:'effort'}))$(k).value=v[f]||'';
  for(const id of ['effort','quality'])if(!$(id).value)$(id).value='auto';
  resetProbe();
@@ -459,7 +460,7 @@ function editProfile(id){
  profileId=id;const p=profile(id),shared=!id||!!p?.preset;
  $('profileList').replaceChildren(el('b','OIT · 共享配置'),...catalog.rows.map(v=>button((catalog.active===v.id?'★ ':'')+v.name,()=>chooseProfile(v.id),v.id===id?'chosen':'')),
  el('b','画布 · 本地配置'),...board.profiles.map(v=>button(v.name,()=>chooseProfile(v.id),v.id===id?'chosen':'')));
- $('profileName').value=p?.name||'';$('instruction').value=p?.instruction||'';
+ $('profileName').value=p?.name||'';$('instruction').value=p?.instruction||'';$('profileModelNote').value=p?.model_note||'';
  $('removeProfile').disabled=!id;
  const bound=p?board.rooms.map(r=>{
   const main=r.profile===id,spare=r.backup===id;
@@ -536,7 +537,7 @@ function profileFields(){
  return {ref:profileId,version:catalog.version,name:value('profileName'),preset:value('provider'),
  base_url:value('baseURL'),model:value('model'),command:value('command'),protocol:value('protocol'),effort:value('effort'),
  context_window_tokens:value('sharedWindow')?$('sharedWindow').valueAsNumber:null,
- image_quality:value('quality'),key:value('apiKey'),clear:$('clearKey').checked}
+ image_quality:value('quality'),model_note:value('profileModelNote'),key:value('apiKey'),clear:$('clearKey').checked}
 }
 async function saveConfig(remove=false){
  if(profileSaving||manualSync)return;
@@ -552,7 +553,7 @@ $('profileForm').onsubmit=async e=>{
  e.preventDefault();
  try{
   if(!profileId||profile(profileId)?.preset){await saveConfig();return}
-  const p={id:profileId,name:value('profileName'),provider:value('provider'),model:$('model').disabled?'':value('model'),instruction:value('instruction')};
+  const p={id:profileId,name:value('profileName'),provider:value('provider'),model:$('model').disabled?'':value('model'),model_note:value('profileModelNote'),instruction:value('instruction')};
   if(await commit(g=>Object.assign(g.profiles.find(v=>v.id===p.id),p))){editProfile(p.id);notify('已保存')}
  }catch(e){fail(e)}
 };

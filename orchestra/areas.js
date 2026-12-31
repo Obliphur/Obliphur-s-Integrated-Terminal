@@ -157,11 +157,11 @@ function renderDraft(){
  $('areaMembers').textContent='区内员工（跟随工作区时取最严格权限）：'+(members.join('；')||'无')
 }
 function areaModelItems(){
- const boardRows=(board?.profiles||[]).map(p=>({id:p.id,name:p.name,model:p.model||'',group:'本画布模型',tag:'本画布',missing:false}));
- const oitRows=(typeof catalog!=='undefined'&&Array.isArray(catalog?.rows)?catalog.rows:[]).map(p=>({id:p.id,name:p.name,model:p.model||'',group:'OIT 模型',tag:'OIT',missing:false}));
+ const boardRows=(board?.profiles||[]).map(p=>({id:p.id,name:p.name,model:p.model||'',defaultNote:String(p.model_note||'').trim(),group:'本画布模型',tag:'本画布',missing:false}));
+ const oitRows=(typeof catalog!=='undefined'&&Array.isArray(catalog?.rows)?catalog.rows:[]).map(p=>({id:p.id,name:p.name,model:p.model||'',defaultNote:String(p.model_note||'').trim(),group:'OIT 模型',tag:'OIT',missing:false}));
  const known=new Set([...boardRows,...oitRows].map(p=>p.id));
  const missingIds=[...new Set([...areaModelState.whitelist,...Object.keys(areaModelState.notes)].filter(id=>id&&!known.has(id)))];
- const missingRows=missingIds.map(id=>({id,name:id,model:'原配置已删除或当前不可见',group:'已失效配置',tag:'已失效',missing:true}));
+ const missingRows=missingIds.map(id=>({id,name:id,model:'原配置已删除或当前不可见',defaultNote:'',group:'已失效配置',tag:'已失效',missing:true}));
  return {groups:[['本画布模型',boardRows],['OIT 模型',oitRows],['已失效配置',missingRows]],known};
 }
 function updateAreaModelSummary(known){
@@ -201,9 +201,12 @@ function renderAreaModels(){
    const tag=el('span',item.tag,'tag'+(item.missing?' rejected':''));
    head.append(cb,titleWrap,tag);
    const note=document.createElement('input');note.type='text';note.className='areaModelNote';
-   note.maxLength=240;note.placeholder='适合的工作（可选）';note.setAttribute('aria-label',item.name+' 用途备注');
-   note.value=areaModelState.notes[item.id]||'';
-   note.oninput=()=>{areaModelState.notes[item.id]=note.value};
+   note.maxLength=240;note.placeholder=item.defaultNote?'默认继承模型配置：'+item.defaultNote:'适合的工作（可选）';note.setAttribute('aria-label',item.name+' 用途备注');
+   note.value=(item.id in areaModelState.notes)?areaModelState.notes[item.id]:item.defaultNote;
+   note.oninput=()=>{
+    if(note.value.trim()===item.defaultNote)delete areaModelState.notes[item.id];
+    else areaModelState.notes[item.id]=note.value;
+   };
    row.append(head,note);
    list.append(row);
   }

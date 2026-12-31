@@ -10,7 +10,7 @@ from ai_assist.ai_common import PROVIDERS, CLI_PROVIDERS
 from . import idle_context
 from .board import require
 
-FIELDS = ("model", "protocol", "base_url", "command", "effort", "image_quality", "family")
+FIELDS = ("model", "protocol", "base_url", "command", "effort", "image_quality", "family", "model_note")
 CLI = {"claude_code": "claude", "codex": "codex", "antigravity": "agy"}
 
 
@@ -101,6 +101,8 @@ class Catalog:
                 "未知供应商或未启用订阅客户端")
         old = cfg.profile(cid)
         params = {k: str(req[k]).strip() for k in FIELDS if k in req}
+        if "model_note" in params:
+            require(len(params["model_note"]) <= 240, "模型建议须为不超过 240 字的文本")
         if preset != old.get("preset"):
             cfg.profiles[cid] = ai.default_profile(preset)
         if preset in CLI_PROVIDERS:

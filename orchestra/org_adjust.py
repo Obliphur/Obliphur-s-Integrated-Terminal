@@ -359,9 +359,29 @@ def area_profiles(graph, parent_room):
     return {v for v in (parent_room.get('profile'), parent_room.get('backup')) if v}
 
 
-def model_note(graph, room, ref):
+def model_note(graph, room, ref, *, profile=None, catalog=None):
     notes = [a.get('model_notes', {}).get(ref, '').strip() for a in areas.groups_for(graph, room)]
-    return '；'.join(dict.fromkeys(filter(None, notes)))[:areas.MAX_NOTE_LEN]
+    joined = '；'.join(dict.fromkeys(filter(None, notes)))[:areas.MAX_NOTE_LEN]
+    if joined:
+        return joined
+    if isinstance(profile, dict):
+        pnote = str(profile.get('model_note') or '').strip()
+        if pnote:
+            return pnote[:areas.MAX_NOTE_LEN]
+    for p in graph.get('profiles', ()):
+        if isinstance(p, dict) and p.get('id') == ref:
+            pnote = str(p.get('model_note') or '').strip()
+            if pnote:
+                return pnote[:areas.MAX_NOTE_LEN]
+            break
+    if catalog is not None and str(ref or '').startswith('oit:'):
+        try:
+            pnote = str(catalog.resolve(ref).get('model_note') or '').strip()
+            if pnote:
+                return pnote[:areas.MAX_NOTE_LEN]
+        except ValueError:
+            pass
+    return ''
 
 
 def split_temporary(graph):

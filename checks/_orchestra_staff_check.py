@@ -306,6 +306,52 @@ class StaffCheck(unittest.TestCase):
                         dict(model_notes={'lead': '长' * 241}), dict(model_notes={'lead': False})):
             with patch.dict(a, invalid), self.assertRaisesRegex(ValueError, '工作区模型'):
                 board.validate(g)
+        # 模型配置自带 model_note：工作区未覆盖时自动继承，并在提示词、connections 与 available_profiles 中可见。
+        inherited = deepcopy(board.load(self.folder))
+        for group in inherited['areas']:
+            group.pop('model_notes', None)
+        inherited['areas'][0]['model_whitelist'] = ['lead', 'spare']
+        inherited['areas'][1]['model_whitelist'] = ['lead', 'spare']
+        by_id(inherited['profiles'], 'lead')['model_note'] = '默认规划与统筹'
+        by_id(inherited['profiles'], 'spare')['model_note'] = '默认深度校对'
+        board.validate(inherited)
+        inherited = board.update(self.folder, inherited)
+        saved_g = deepcopy(inherited)
+        try:
+            self.execute(tool('list_connections'), dict(result='已核对默认建议'))
+            def_info = self.calls[0][2]
+            self.assertEqual({p['id']: p['model_note'] for p in def_info['available_profiles']},
+                             {'lead': '默认规划与统筹', 'spare': '默认深度校对'})
+            self.assertEqual(by_id(def_info['connections'], 'two')['model_note'], '默认深度校对')
+            from orchestra import protocol
+            prompt_text = protocol.prompt(dict(policy='silent', tools=workspace.CREATE_ROOM_OP, info=def_info, notes=''))
+            self.assertIn('默认规划与统筹', prompt_text)
+            self.assertIn('默认深度校对', prompt_text)
+            # 本地配置超过 240 字被拒绝
+            too_long = deepcopy(inherited)
+            by_id(too_long['profiles'], 'lead')['model_note'] = '长' * 241
+            with self.assertRaisesRegex(ValueError, '模型建议'):
+                board.validate(too_long)
+            # OIT 共享配置 model_note 持久化、暴露及回退读取
+            from orchestra.profiles import Catalog
+            cat = Catalog(self.folder)
+            cfg = cat.reload()
+            cid = cfg.add_config('共享建议模型')
+            cfg.set_profile(cid, preset='custom', base_url='https://example.invalid/v1',
+                            model='test-model', protocol='openai', model_note='  OIT默认分工建议  ')
+            self.assertEqual(cfg.profile(cid)['model_note'], 'OIT默认分工建议')
+            cat.version = cat.stamp()
+            row = next(r for r in cat.view()['rows'] if r['id'] == 'oit:' + cid)
+            self.assertEqual(row['model_note'], 'OIT默认分工建议')
+            self.assertEqual(org_adjust.model_note(inherited, parent, 'oit:' + cid, catalog=cat), 'OIT默认分工建议')
+            # 工作区覆盖优先于模型配置默认值
+            overridden = deepcopy(inherited)
+            overridden['areas'][0]['model_notes'] = {'oit:' + cid: '本区覆盖建议'}
+            self.assertEqual(org_adjust.model_note(overridden, parent, 'oit:' + cid, catalog=cat), '本区覆盖建议')
+            with self.assertRaisesRegex(ValueError, '模型建议'):
+                cat._apply(cfg, cid, dict(preset='custom', protocol='openai', base_url='https://example.invalid/v1', model_note='长' * 241))
+        finally:
+            self.graph = board.update(self.folder, dict(g, revision=saved_g['revision']))
 
     def test_authority(self):
         g = self.graph
