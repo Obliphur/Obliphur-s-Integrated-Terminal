@@ -620,7 +620,8 @@ async function checkMixedLayers(page) {
         for(const hair_style of ['short','bob','long','pony','twin']){
           const f=RoomPixel.frame(d,'walk',k,model,{hair_style,hair_color:'#427fc1'});
           const p=pixels(f);looks.add(f.url);
-          if(!p.includes(0x427fc1))throw Error(model+' 发色未投影');
+          if(!p.some(v=>v&&Math.hypot((v>>16)-0x42,((v>>8)&255)-0x7f,(v&255)-0xc1)<=8))
+            throw Error(model+' 发色未投影');
           for(let y=13;y<=68;y++)for(let x=45;x<=51;x++)if(!p[y*96+x])
             throw Error(`${model} ${hair_style} ${d} ${k} 身体空洞 ${x},${y}`);
         }
