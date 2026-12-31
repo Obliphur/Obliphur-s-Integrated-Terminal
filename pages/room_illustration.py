@@ -80,10 +80,10 @@ ILLUSTRATION_JS = r"""
         paint(d,color,line,width);
       }
       const body=grad(root[1],tip[1],deep,base,mid,deep);
-      band(0,1,body,edge,.32);
-      c.save();c.globalAlpha*=.38;
+      band(0,1,body,deep,.22);
+      c.save();c.globalAlpha*=.34;
       band(.1,.7,grad(root[1],tip[1],mid,lit?light:base,base,mid));
-      c.globalAlpha*=.78;
+      c.globalAlpha*=.72;
       band(.28,.33,light);band(.79,.86,deep);
       c.restore();
     }
@@ -101,8 +101,10 @@ ILLUSTRATION_JS = r"""
       c.save();c.translate(0,2.2);c.scale(1.13,1.00);
       c.save();if(side<0)c.scale(-1,1);
       if(profile){
-        path('M-20.5 11 C-21 -14 16 -14 18.2 7 Q18.5 12 14.5 17 L5.5 26.5 Q-3 28.5 -13.5 23 Q-20.5 18 -20.5 11Z',hair,edge,.62);
-      }else oval(0,10.5,19.6,18.5,hair,edge,.62);
+        path('M-20.5 11 C-21.6 3 -19 -6 -12.5 -10.5 Q-4 -14.2 5.5 -11.5 C12.5 -9.5 17 -2 18.2 7 Q18.8 12.2 14.5 17.2 L5.8 26.8 Q-3.2 29 -13.2 23.2 Q-17.8 21.5 -19.8 17.5 Q-22 14.5 -20.5 11Z',hair,deep,.48);
+      }else{
+        path('M0 -7.6 C-7.5 -8.4 -14.8 -4.5 -18.4 2.5 C-21.4 8.5 -21.2 15.8 -18.2 22.0 Q-16 26.6 -10.2 28.5 C-4.5 30.2 4.5 30.2 10.2 28.5 Q16 26.6 18.2 22.0 C21.2 15.8 21.4 8.5 18.4 2.5 C14.8 -4.5 7.5 -8.4 0 -7.6Z',hair,deep,.48);
+      }
       if(short&&!profile){
         path('M-17 11 Q-20 20 -15 26 L-15 22 Q-13 28 -9 28 L-9 25 Q0 32 9 26 L8 28 Q15 26 15 20 L17 23 Q20 18 17 11',deep,edge);
       }
@@ -116,7 +118,7 @@ ILLUSTRATION_JS = r"""
           for(const s of [-1,1]){
             const x=turn+s*8.8;
             const flush=c.createRadialGradient(x,25.6,0,x,25.6,4.8);
-            flush.addColorStop(0,'#ff897b62');flush.addColorStop(1,'#ff897b00');
+            flush.addColorStop(0,'#ff8b8048');flush.addColorStop(1,'#ff8b8000');
             oval(x,25.6,5.2,2.8,flush);
           }
           c.restore();
@@ -151,49 +153,69 @@ ILLUSTRATION_JS = r"""
           c.save();c.translate(x,profile?21.6:22.6);
           c.rotate(s*tilt);
           c.scale(s*(profile ? .78:far ? .74:1),rise*(expression==='focus' ? .82:1));
-          oval(.6,3.9,3.5,1.1,'#ff92853a');
-          path('M1 4.2 l.5 -.65 M2 4.2 l.5 -.65',null,'#df806273',.28);
           const colors=irises[twin&&s*(side||1)>0?'amber':model];
           const [lash,,,spark]=colors;
-          path(expression==='frown'?'M-3.2 -3.8 Q0 -5.6 3.2 -5.6':'M-3.2 -4.8 Q0 -6.1 3.2 -5.0',null,deep,.42);
-          if(blink||expression==='sleep')path('M-3.5 .2 Q0 2.6 4.2 .2',null,ink,.95);
-          else if(profile){
-            // 侧眼在鼻梁后方收尖，略加宽柔润。
-            path('M-4.0 .55 Q-2.9 -4.4 3.2 -2.7 L4.3 -.7 Q2.9 3.8 -2.9 3.0Z','#fff9f5');
-            oval(-.55,.08,2.75,3.3,grad(-3.1,3.35,...colors),lash,.28);
-            oval(-.85,-.1,1.42,2.15,lash);
-            path('M-2.6 1.5 Q-.6 3.7 1.2 1.2 Q.45 3.3 -.85 3.1 Q-2.2 3.0 -2.6 1.5',spark);
-            oval(-1.55,-1.25,.98,.98,'white');oval(.38,1.5,.55,.48,'white');
-            path('M-4.1 .5 Q-3.3 -4.5 2.75 -3.5 L5.15 -4.1 L4.0 -2.75 L5.1 -2.55 Q4.2 -1.8 3.35 -2.0 Q-2.4 -4.2 -4.1 .5',ink);
-          }
-          else{
-            path('M-4.6 .15 Q-1.2 -5.6 4.1 -1.9 Q4.5 3.8 0 3.7 Q-4.1 3.7 -4.6 .15','#fffafa');
-            // 横宽饱满虹膜撑满眼眶，瞳孔和反光随视线整体转动。
-            c.save();c.translate(side?s*.42:0,0);
-            oval(0,.15,3.55,3.35,grad(-3.2,3.6,lash,lash,colors[1],colors[2],spark),lash,.28);
-            oval(0,-.2,1.8,2.15,lash);
-            path('M-2.3 1.15 L-1.6 1.45 M1.7 1.65 L2.5 1.15 M1.1 2.45 L1.3 2.0',null,spark,.26);
-            path('M-2.5 1.05 Q0 4.0 2.5 1.05 Q1.25 3.55 0 3.25 Q-1.25 3.5 -2.5 1.05',spark);
-            oval(-s*(side||1)*1.15,-1.3,1.02,.96,'#fffaf1');
-            oval(1.65,1.55,.72,.52,spark);oval(.2,2.75,.75,.28,'white');
+          if(blink||expression==='sleep'){
+            path('M-3.8 .2 Q0 2.7 4.4 .2',null,lash,.88);
+            path('M3.2 .45 l1.1 -.6',null,lash,.38);
+          }else if(profile){
+            // 侧眼裁剪式多层虹膜 + 柔润上睫毛羽翼，下眼睑近乎隐形。
+            const eyeD='M-4.0 .55 Q-2.8 -4.4 3.2 -2.7 L4.3 -.7 Q2.9 3.8 -2.8 2.95Z';
+            path(eyeD,'#fffbf7');
+            c.save();c.clip(new Path2D(eyeD));
+            c.fillStyle=grad(-3.8,-.8,'#b89fb868','#c6b0c400');
+            c.fillRect(-5,-5,10,5);
+            oval(-.55,.12,2.78,3.28,grad(-3.1,3.35,lash,lash,colors[1],colors[2],spark));
+            oval(-.85,-.22,1.4,2.05,lash);
+            const glowG=c.createRadialGradient(-.5,2.2,.2,-.5,2.2,2.2);
+            glowG.addColorStop(0,spark+'cc');glowG.addColorStop(1,spark+'00');
+            oval(-.5,2.0,2.1,1.3,glowG);
+            oval(-1.55,-1.28,1.02,.96,'#fffdfa');
+            oval(.45,1.5,.5,.44,'#fffdfa');
             c.restore();
-            path('M-4.7 .4 Q-2.8 -4.9 3.4 -3.6 L5.2 -3.7 Q4.1 -2.7 3.9 -1.9 Q2.8 -4.7 -4.7 .4',ink);
-            path('M-2.4 -4.0 Q0 -4.85 2.6 -4.05',null,'#9c645c44',.3);
+            path('M-4.15 .5 Q-3.25 -4.65 2.75 -3.65 L5.15 -4.15 L4.0 -2.65 Q2.7 -3.45 -4.15 .5',lash);
+            path('M-2.2 -3.9 Q0 -4.85 2.3 -4.05',null,'#b2776f52',.28);
+            path('M-2.0 3.0 Q.5 3.3 2.4 2.4',null,'#a86e6844',.28);
+          }else{
+            // 正面/半侧裁剪式多层日系动画眼妆，去除硬边套圈。
+            const eyeD='M-4.6 .15 Q-1.2 -5.6 4.1 -1.9 Q4.5 3.8 0 3.7 Q-4.1 3.7 -4.6 .15Z';
+            path(eyeD,'#fffbf7');
+            c.save();c.clip(new Path2D(eyeD));
+            c.fillStyle=grad(-4.2,-.5,'#b89fb868','#c6b0c400');
+            c.fillRect(-5.5,-6,11,5.5);
+            c.save();c.translate(side?s*.42:0,0);
+            oval(0,.2,3.55,3.32,grad(-3.1,3.55,lash,lash,colors[1],colors[2],spark));
+            oval(0,-.25,1.76,2.06,lash);
+            const crescent=c.createRadialGradient(0,2.1,.2,0,2.1,2.6);
+            crescent.addColorStop(0,spark+'d8');crescent.addColorStop(1,spark+'00');
+            oval(0,2.0,2.6,1.4,crescent);
+            c.save();c.globalAlpha*=.32;
+            oval(0,-1.7,2.1,.65,spark);
+            c.restore();
+            oval(-s*(side||1)*1.18,-1.32,1.06,.98,'#fffdfa');
+            oval(1.62,1.52,.64,.5,'#fffdfa');
+            oval(.25,2.65,.55,.24,'#fffdfab8');
+            c.restore();
+            c.restore();
+            // 上粗下隐的羽翼睫毛 + 极细柔双眼皮 + 极淡外下缘提示。
+            path('M-4.75 .4 Q-2.75 -5.2 3.35 -3.75 L5.25 -3.65 Q4.15 -2.55 3.88 -1.8 Q2.65 -4.65 -4.75 .4',lash);
+            path('M-2.3 -4.2 Q0 -5.05 2.5 -4.25',null,'#b2776f52',.28);
+            path('M-1.2 3.6 Q1.6 3.75 3.3 2.55',null,'#a86e6844',.28);
           }
           if(profile&&has('glasses')){
-            oval(-.3,.25,3.0,3.5,'#f4eeff1e',wear.rim||'#68547a',.58);
-            path('M-2.1 -1.9 Q-1.5 -.1 -.9 1.0',null,'#ffffffbb',.45);
+            oval(-.3,.25,3.0,3.5,'#f4eeff16',wear.rim||'#68547a',.48);
+            path('M-2.1 -1.9 Q-1.5 -.1 -.9 1.0',null,'#ffffffaa',.38);
           }else if(has('glasses')){
-            oval(0,.25,4.65,3.65,'#f4eeff1e',wear.rim||'#68547a',.58);
-            path('M-3.0 -2.0 Q-.7 -2.8 1.8 -2.3',null,'#fffafabb',.42);
+            oval(0,.25,4.65,3.65,'#f4eeff16',wear.rim||'#68547a',.48);
+            path('M-3.0 -2.0 Q-.7 -2.8 1.8 -2.3',null,'#fffafaaa',.36);
           }
           c.restore();
         }
-        if(has('glasses'))path(profile?'M8.5 19.6 L0 20.8':`M${turn-1.6} 22.3 Q${turn} 21.6 ${turn+1.6} 22.3`,null,wear.rim||'#68547a',.56);
-        if(side&&!profile)path(`M${turn+.25} 25.2 l.45 .42 -.62 .16`,null,'#cb8a74',.3);
+        if(has('glasses'))path(profile?'M8.5 19.6 L0 20.8':`M${turn-1.6} 22.3 Q${turn} 21.6 ${turn+1.6} 22.3`,null,wear.rim||'#68547a',.46);
+        if(side&&!profile)path(`M${turn+.25} 25.2 l.42 .38 -.58 .15`,null,'#cb8a7488',.26);
         c.save();c.translate(profile?12.2:turn,profile?25.8:27.6);
-        if(profile){c.rotate(.08);c.scale(.7,.7);}
-        path(expression==='smile'?'M-1.9 0 Q0 2.8 1.9 0':expression==='frown'?'M-1 1 Q0 -.9 1 1':'M-1.25 0 Q0 .55 1.25 0',null,'#974e4a',.64);
+        if(profile){c.rotate(.08);c.scale(.68,.68);}
+        path(expression==='smile'?'M-1.85 0 Q0 2.6 1.85 0':expression==='frown'?'M-1 1 Q0 -.85 1 1':'M-1.2 0 Q0 .5 1.2 0',null,'#a65b58',.52);
         c.restore();
       }
       // 发束从分缝向外铺开，侧面保留耳前的鬓发。
@@ -290,17 +312,42 @@ ILLUSTRATION_JS = r"""
         path('M-6 5 Q-3 12 -8 17 M2 7 Q3 14 8 16',null,deep,.32);
         c.restore();
       }else if(!back&&!profile){
-        // 柔顺八字弧形刘海大片 + 轻盈眉间细尖梢，告别生硬竖直条码感。
+        // 轻盈多股碎发刘海 + 极轻柔色边缘，告别不透光塑料色块感。
         c.save();c.translate(side?1.8:0,0);
-        path('M-15 6 L15 6 L16 17 Q9 15 5 12.5 L2.5 16.5 Q0 14 -3 17 L-6.5 12.5 Q-10.5 15 -15 17Z','#993c2d16');
+        path('M-15.5 6 L15.5 6 L15.5 17.5 Q10 15.5 6.5 13 L3.5 17 Q0 14 -3.2 17.5 L-7 13 Q-10.5 15.5 -15 17.5Z','#a0564b18');
         const p=(silver?1:cut==='twin'?0:-.5);
-        // 左右两侧大块柔顺拨开弧面，内部无生硬黑竖线。
-        path(`M${p} -7.8 C-7 -7.5 -15 -3 -16.2 10 Q-16.5 16 -13.5 21 Q-13.2 16 -10.5 14 Q-10 17 -7.2 17.5 Q-7 13.5 -3.5 12.5 Q-.8 11.5 ${p} -7.8Z`,hair,mid,.28);
-        path(`M${p} -7.8 C7 -7.5 15 -3 16.2 10 Q16.5 16 13.5 21 Q13.2 16 10.5 14 Q10 17 7.2 17.5 Q7 13.5 3.5 12.5 Q.8 11.5 ${p} -7.8Z`,hair,mid,.28);
-        // 中央 3 缕轻盈柔尖细发梢自然搭向眉眼之间。
-        const fringe=grad(-7,18,mid,light,base,mid);
-        path(`M${p-3.2} -7 C${p-7.0} -1 ${p-6.5} 10 ${p-7.6} 17.5 Q${p-4.2} 14.2 ${p-2.6} 9.8 Q${p-1.2} 14.2 ${p+.2} 18.4 Q${p+1.8} 14.0 ${p+2.8} 9.6 Q${p+4.4} 14.2 ${p+7.2} 17.4 Q${p+6.4} 9.5 ${p+3.4} -7Z`,fringe,mid,.24);
-        path(`M${p-10} 2 Q${p-8} 9 ${p-9.5} 14 M${p+9.5} 2 Q${p+8} 9 ${p+9.5} 14`,null,light,.42);
+        // 贴颊内扣的柔顺鬓发大片（极轻描边）。
+        path(`M${p} -7.4 C-8 -7.2 -15.5 -2.8 -16.8 10 Q-17.2 17 -13.6 22.2 Q-13.2 16.5 -11.2 14.5 Q-10.5 18 -8.2 18.8 Q-8 12 -4 9.5 Q-.8 8 ${p} -7.4Z`,hair,mid,.2);
+        path(`M${p} -7.4 C8 -7.2 15.5 -2.8 16.8 10 Q17.2 17 13.6 22.2 Q13.2 16.5 11.2 14.5 Q10.5 18 8.2 18.8 Q8 12 4 9.5 Q.8 8 ${p} -7.4Z`,hair,mid,.2);
+        // 7 缕从发旋放射状弧形散开的轻盈碎尖梢刘海（长短交错，避免整齐梳齿感）。
+        const strands=[
+          [-10.6,18.0,-6.8,12.2,-1.9],
+          [-6.5,16.4,-3.1,10.2,-1.0],
+          [-3.0,18.2,-.7,9.0,-.3],
+          [.5,16.0,2.3,9.6,.3],
+          [3.6,18.4,5.6,10.2,1.0],
+          [7.2,16.6,8.8,11.6,1.6],
+          [10.4,17.8,11.8,12.4,2.2],
+        ];
+        c.save();c.globalAlpha*=.88;
+        for(const [tx,ty,bx,by,dx] of strands){
+          const tipG=grad(-7,ty,mid,light,base,mid+'cc');
+          path(`M${p+dx} -7.2 C${p+dx-3.4} -1.5 ${p+tx-2.1} 8 ${p+tx} ${ty} Q${p+bx-1.2} ${by+3.5} ${p+bx} ${by} Q${p+dx+1.6} 2 ${p+dx+1.8} -7.2Z`,tipG,mid,.14);
+        }
+        c.restore();
+        path(`M${p-9} 1 Q${p-7.8} 9 ${p-9.2} 14 M${p+8.8} 1 Q${p+7.8} 9 ${p+9.2} 14`,null,light,.36);
+        c.restore();
+      }
+      // 经典日系透眉画法：在刘海上方以半透明柔色轻描两道眉毛，自然显露神态。
+      if(!back){
+        c.save();c.globalAlpha*=.62;
+        for(const s of profile?[-1]:[-1,1]){
+          const far=side&&s===1,x=profile?10.0:turn+s*span*(far?.82:1);
+          c.save();c.translate(x,(profile?21.1:22.1)-5.0*rise);
+          c.scale(s*(profile?.74:far?.74:1),1);
+          path(expression==='frown'?'M-2.8 .8 Q0 -.6 2.8 -.8':'M-2.9 .1 Q0 -.95 2.9 -.1',null,deep,.36);
+          c.restore();
+        }
         c.restore();
       }
       if(short&&!profile){
@@ -329,16 +376,18 @@ ILLUSTRATION_JS = r"""
           }
         });
       }else{
-        // 发顶分段弧形天使光环高光带，沿各发束断开。
+        // 发顶放射细发丝 + 柔和半透明弧形锯齿天使光环。
+        c.save();c.globalAlpha*=.34;
+        path('M-13 4.2 Q-10.5 2.4 -8.2 3.8 Q-5.8 1.5 -3.6 3.0 Q-.8 .9 1.6 2.6 Q4.2 1.1 6.8 3.1 Q9.8 1.7 13 3.6 Q10.2 3.6 7.4 4.8 Q4.6 3.2 2.0 4.5 Q-.8 2.8 -3.4 4.7 Q-6.2 3.2 -8.6 5.0 Q-11 3.8 -13 4.2Z',shine);
+        c.restore();
         for(const s of [-1,1])mirror(s,()=>{
-          for(const [x,y,w] of [[2.1,-.4,1.3],[5.9,.35,2.45],[10.4,1.75,1.55],[13.6,3.9,.75]]){
-            c.save();c.globalAlpha*=.62;
-            path(`M${part*s*.45} -8 Q${x*.84} -6 ${x} ${y+5}`,null,light,.25);
-            c.translate(x,y+.35*Math.sin(x*s));c.rotate(-.04*x);c.scale(w,.62+.24*Math.cos(x+s));
-            path('M-1 -1.2 Q-.4 -.45 .1 -1.25 L.85 -.45 L.62 1.2 L.15 .52 L-.35 1.5Z',shine);
+          for(const [x,y] of [[2.8,.2],[6.2,.8],[10.0,2.2],[13.2,4.2]]){
+            c.save();c.globalAlpha*=.42;
+            path(`M${part*s*.4} -7.4 Q${x*.82} -5 ${x} ${y+6}`,null,light,.2);
+            path(`M${part*s*.4+1.0} -7.0 Q${x*.92} -4 ${x+1.2} ${y+8}`,null,deep,.16);
             c.restore();
           }
-          if(!profile||s<0)path('M9 -6 Q17 -3 18 9 M16 4 Q21 14 17 20',null,base,.3);
+          if(!profile||s<0)path('M9 -6 Q17 -3 18 9 M16 4 Q21 14 17 20',null,base,.26);
         });
       }
       if(short){
@@ -361,9 +410,11 @@ ILLUSTRATION_JS = r"""
         const x=cut==='pony'?(side?-15:0):profile?-16.5:s*16.2-turn*.75;
         const by=cut==='twin'?-.5:5;
         const rx=cut==='twin'?7.2:6.2,ry=cut==='twin'?6.8:6.0;
-        oval(x,by,rx,ry,grad(by-ry,by+ry,light,base,mid,deep),deep,.48);
-        path(`M${x-rx*.72} ${by+1.2} Q${x-1.2} ${by+ry*.76} ${x+rx*.56} ${by+1.8} Q${x+rx*.86} ${by-1.5} ${x+rx*.35} ${by-ry*.68} Q${x-rx*.38} ${by-ry*.75} ${x-rx*.45} ${by-.4}`,null,mid,.5);
-        path(`M${x-2.8} ${by-ry*.48} Q${x} ${by-ry*.68} ${x+2.8} ${by-ry*.45}`,null,shine,.72);
+        // 蓬松微起伏的丸子轮廓，消除塑料圆球感。
+        path(`M${x} ${by-ry} C${x+rx*.75} ${by-ry*.98} ${x+rx*1.04} ${by-ry*.2} ${x+rx*.96} ${by+ry*.35} Q${x+rx*.85} ${by+ry*.92} ${x+rx*.15} ${by+ry*1.02} Q${x-rx*.65} ${by+ry*1.02} ${x-rx*.96} ${by+ry*.35} C${x-rx*1.05} ${by-ry*.2} ${x-rx*.75} ${by-ry*.98} ${x} ${by-ry}Z`,grad(by-ry,by+ry,light,base,mid,deep),deep,.42);
+        path(`M${x-rx*.72} ${by+1.2} Q${x-1.2} ${by+ry*.76} ${x+rx*.56} ${by+1.8} Q${x+rx*.86} ${by-1.5} ${x+rx*.35} ${by-ry*.68} Q${x-rx*.38} ${by-ry*.75} ${x-rx*.45} ${by-.4}`,null,mid,.44);
+        path(`M${x-rx*.42} ${by-ry*.38} Q${x} ${by-ry*.72} ${x+rx*.42} ${by-ry*.35}`,null,shine,.62);
+        path(`M${x-rx*.2} ${by+ry*.1} Q${x+rx*.3} ${by+ry*.45} ${x+rx*.65} ${by-ry*.1}`,null,light,.36);
       }
       c.restore();
       if(!has('hairpin')||dir==='e'){c.restore();return null;}
