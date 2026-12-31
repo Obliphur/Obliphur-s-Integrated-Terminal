@@ -61,6 +61,24 @@ ILLUSTRATION_JS = r"""
         c.restore();
       }
     }
+    // 发束两侧共用根部和尖端。沿中间的曲线插值，画出随发流收细的亮面。
+    function tuft(root,a,b,tip,u,v,lit=true){
+      const curve=t=>[a[0]+(u[0]-a[0])*t,a[1]+(u[1]-a[1])*t,
+        b[0]+(v[0]-b[0])*t,b[1]+(v[1]-b[1])*t];
+      function band(lo,hi,color,line,width){
+        const [x,y,p,q]=curve(hi),d=new Path2D();
+        d.moveTo(...root);d.bezierCurveTo(...curve(lo),...tip);
+        d.bezierCurveTo(p,q,x,y,...root);
+        paint(d,color,line,width);
+      }
+      const body=grad(root[1],tip[1],deep,base,mid,deep);
+      band(0,1,body,edge,.32);
+      c.save();c.globalAlpha*=.38;
+      band(.1,.7,grad(root[1],tip[1],mid,lit?light:base,base,mid));
+      c.globalAlpha*=.78;
+      band(.28,.33,light);band(.79,.86,deep);
+      c.restore();
+    }
     // 每种脸型分别定义颊宽、下颌深度、眼距、眼高和外眼角倾角。
     function head(model,dir,blink){
       const [cheek,jaw,span,rise,tilt]={
@@ -76,7 +94,9 @@ ILLUSTRATION_JS = r"""
       if(profile){
         path('M-18.8 11 C-19 -15 15 -16 17.6 7 Q18 12 14 17 L5 26 Q-3 28 -12 22 Q-19 18 -18.8 11Z',hair,edge,.62);
       }else oval(0,10,18.9,19.2,hair,edge,.62);
-      if(short&&!profile)path('M-17 12 Q-22 20 -16 25 L-17 23 Q-16 29 -9 31 L-10 28 Q0 35 12 29 L11 30 Q20 25 18 14',mid,edge);
+      if(short&&!profile){
+        path('M-17 11 Q-20 20 -15 26 L-15 22 Q-13 28 -9 28 L-9 25 Q0 32 9 26 L8 28 Q15 26 15 20 L17 23 Q20 18 17 11',deep,edge);
+      }
       if(!back){
         const face=profile?'M-3 9 Q6 0 14.7 10 C16 14 14 17.6 14.42 19.4 C14.65 20.7 16.1 21.68 15.85 22.12 Q15.69 22.65 14.35 22.94 C13.87 23.7 14.09 24.54 13.7 24.92 Q13.34 25.4 13.62 25.98 C13.14 28.14 12.22 30.47 10.16 30.4 C7.38 30.2 3.86 28.64 1.66 26.82 Q.46 25.8 -.16 23.74Z':
           side?`M-12 10 Q1 -3 15.8 10 C17 17 17 22.8 13.9 26 C10.9 29.15 6.05 ${jaw} ${turn} ${jaw} C1.8 ${jaw} ${8-cheek} 28.88 -8.4 25.5 Q-12 21 -12 10Z`:
@@ -104,6 +124,12 @@ ILLUSTRATION_JS = r"""
         }
         // 耳根藏在鬓发下，耳垂接入下颌线。
         const ear=profile ? .2:turn-13.2;
+        if(short&&!side){
+          for(const s of [-1,1])mirror(s,()=>{
+            path('M14.3 20.5 C18 18 17.7 25.1 13.5 25',grad(20,25,'#e9a18a',skin),'#b5796c',.35);
+            path('M15.1 21.7 Q16.6 21.1 15.2 23.4',null,'#d88c74',.32);
+          });
+        }
         if(side){
           c.save();c.translate(ear,22);
           path('M1 2.9 Q-1.3 3.2 -2.2 -.5 C-3 -4 1 -3.6 1.4 -1.5',grad(-3,3,'#eeac97',skin),'#b88273',.42);
@@ -161,12 +187,11 @@ ILLUSTRATION_JS = r"""
         c.restore();
       }
       // 发束从分缝向外铺开，侧面保留耳前的鬓发。
-      const part=side?turn:short?-4:silver?2:0;
+      const part=side?turn:silver?2:0;
       for(const s of [-1,1])mirror(s,()=>{
         const spread=back?0:part*s;
-        const end=back?29:short?24:cut==='bob'?36:cut==='long'?40:27;
-        if(profile&&(short||s>0))return;
-        if(short&&back)return;
+        if(short||profile&&s>0)return;
+        const end=back?29:cut==='bob'?36:cut==='long'?40:27;
         if(side&&s>0&&!back)path('M3 -8 Q20 -5 19 15 Q18 19 20 22 Q15 20 14 15 Q5 6 3 -8',hair,deep);
         else path(`M${spread} -8 Q22 -7 19 15 Q18 22 21 ${end} Q13 ${end-4} 13 16 Q3 10 ${spread} -8`,hair,deep);
         if(back||profile&&s<0){
@@ -174,7 +199,6 @@ ILLUSTRATION_JS = r"""
           for(let i=0;i<3;i++)path(`M0 -8 Q${9+i*7} 3 ${i*5} 27`,null,mid,.39);
           return;
         }
-        if(short)return;
         for(let i=2;i>=0;i--){
           const x=spread*(1-i*.22)+i*5,y=15+i;
           path(`M${spread} -8 Q${x+6} -4 ${x+4} 7 Q${x+4} 12 ${x+7} ${y} Q${x-2} 13 ${x-2} 4`,hair,deep,.33);
@@ -202,6 +226,9 @@ ILLUSTRATION_JS = r"""
         path('M3 -8 C13 -3 10 10 5.7 16 Q6.6 13 6 10 Q4 16 -5.5 18 Q-3 16 -2.4 14.6 Q-7 17 -13 15.5 C-4 14 0 7 -2 0',hair,deep,.35);
         path('M2 -7 C6 1 2 11 -9 13 Q0 9 -1 1',hair,mid,.35);
         path('M-4 -7 C-6 2 -8 10 -16 12 Q-11 8 -12 5 M7 -5 Q12 1 14 9',null,mid,.36);
+        tuft([3,-8],[-7,-6],[-7,10],[-17,12],[-1,3],[-6,13]);
+        tuft([3,-8],[13,3],[5,15],[-8,17],[4,1],[4,10]);
+        tuft([4,-8],[14,-4],[12,9],[17,13],[7,-3],[8,11]);
         path('M-11 10 Q-5 7 -4 1 M-6 14 Q3 11 4 4 M9 4 Q9 10 7 13',null,base,.37);
       }else if(profile){
         path('M5 -8 C16 -4 17 6 18 14 Q15 13 12 8 Q13 12 11 15 Q8 11 6 6',hair,mid,.43);
@@ -215,12 +242,13 @@ ILLUSTRATION_JS = r"""
         }
       }
       if(short&&back){
-        // 后脑发束包住耳后，发尾沿领口错开。
-        path('M-18 9 Q-19 22 -14 25 L-14 23 Q-11 28 -6 29 L-7 26 Q-4 30 0 31 Q6 30 10 26 L9 28 Q17 24 18 10',grad(10,31,base,mid,deep),deep,.38);
+        path('M-18 11 Q-19 20 -14 24 L-14 22 Q-11 27 -6 28 L-7 25 Q-4 30 0 30 Q7 30 10 25 L9 28 Q17 24 18 10',grad(10,31,base,mid,deep),deep,.38);
         for(const s of [-1,1])mirror(s,()=>{
-          path('M0 -8 C15 -7 17 5 15 14 Q14 19 18 22 Q12 21 10 15 Q10 22 5 26 L6 22 Q5 26 0 29',hair,mid,.36);
-          path('M0 -6 Q10 5 3 20 M7 1 Q14 11 10 18',null,base,.35);
+          tuft([14,10],[21,19],[13,26],[8,29],[15,19],[10,23],false);
+          tuft([5,3],[17,11],[11,25],[s>0?1:4,s>0?30.8:29.6],[6,11],[1,23],false);
+          tuft([0,-8],[15,-8],[19,8],[7,24],[4,1],[10,11]);
         });
+        tuft([0,-8],[-10,-2],[-7,15],[3,22],[9,-3],[2,12]);
       }
       if(short&&back&&side){
         path('M14 18 Q19 17 17 22 Q16 24 14 24Z',skin,'#b3675d');
@@ -233,48 +261,49 @@ ILLUSTRATION_JS = r"""
         path('M-11 3 Q-13 13 -8 16 L-4 15 L-3 17 L3 16 L5 13 L7 15 L10 14 L9 3',hair,mid,.38);
       }
       if(short&&!back&&!profile){
-        // 主刘海偏向一侧，额角的细束留出眉峰。
-        c.save();c.translate(side?1.55:0,0);
-        path('M-13 4 Q-3 -16 12 1 L14 15 Q10 14 6 11 Q5 15 7 17 Q1 16 -2 11 Q-5 15 -13 16Z','#8c413324');
-        path('M-2 -8 C-12 -6 -15 4 -14 17 Q-12 13 -9 12 L-11 15 Q-5 14 -2 8 L0 0',hair,deep,.34);
-        path('M-2 -8 C9 -9 15 4 14 16 Q10 14 7 9 Q7 12 9 14.5 Q4 13 2 9 L-2 -7',hair,deep,.36);
-        path('M-2 -8 C4 -4 .2 9 6.5 15.6 Q1.5 14 0 9 Q.3 13 2 15 Q-1 13 -1.5 10 Q-2 14 -6.8 16.3 C-2 11 -7 2 -2 -8',hair,deep,.38);
-        path('M-3 -5 Q-6 7 -10 11 M2 -4 Q6 5 6 8 M-2 3 Q-2 10 -4 12',null,base,.42);
-        path('M-10 7 Q-14 13 -13 19 Q-17 14 -13 5',hair,deep,.28);
+        // 鬓发与耳朵分层，转头时只移动前额分缝。
+        for(const s of [-1,1])mirror(s,()=>{
+          if(side&&s<0){
+            tuft([15,7],[20,18],[17,23],[14,26],[13,13],[12,18],false);
+          }else{
+            tuft([13,4],[21,12],[15,20],[18,22],[11,12],[15,19],false);
+            tuft([12,4],[16,8],[18,17],[13.8,22.3],[10,9],[12,16]);
+          }
+        });
+        c.save();c.translate(side?1.6:0,0);
+        path('M-13 6 L12 6 L14 18 Q9 17 6 13 L6 17 L1 14 L3 20 Q-4 17 -5 12 Q-8 17 -14 18Z','#993c2d29');
+        tuft([-2,-8],[-13,-7],[-12,11],[-16,18],[-6,-5],[-3,9]);
+        tuft([-1,-8],[12,-8],[11,9],[15,16],[1,0],[5,14]);
+        tuft([-2,-8],[0,0],[1,13],[-11,16],[-11,-2],[-6,10]);
+        tuft([-1,-8],[6,-4],[4,8],[10,16],[-3,-1],[1,14]);
+        tuft([-2,-8],[-7,-2],[-5,13],[3.5,18.5],[2,-1],[-2,8]);
+        path('M-6 5 Q-3 12 -8 17 M2 7 Q3 14 8 16',null,deep,.32);
         c.restore();
       }else if(!back&&!profile)path(`M${part} -8 q-6 13 3 25 q-1 -5 1 -10 Q${part+7} -2 ${part} -8`,hair,mid,.44);
       if(short&&!profile){
         for(const s of [-1,1])mirror(s,()=>{
-          path('M-1 -8 C10 -10 15 -2 17.3 4 Q18.5 8 20.6 9 Q18 9.1 16 7 Q16.9 11.7 19.3 13.9 Q13 12.9 11 6',hair,deep,.44);
-          path('M5 -7 C12 -3 15 3 14.5 9 Q13 4 10.5 2 Q12.4 9 9.2 12.8 C11 7 7 4 6 2',hair,deep,.36);
-          if(back&&side&&s>0)return;
-          if(side&&s>0&&!back)path('M15 12 Q18 18 19 19 Q17 21 15 20 L16 22 L14 20',mid,deep,.36);
-          else path('M14 12 Q18 20 19 19 Q18 22 15 21 L17 25 L12 21',mid,deep,.38);
+          tuft([0,-8],[14,-10],[14,8],[21,9],[9,-4],[9,12]);
+          tuft([3,-7],[15,-4],[12,9],[19,14],[9,0],[6,11]);
+          path('M11 2 Q12 13 19 15 M8 -6 Q16 -3 18 5',null,mid,.29);
+          if(!back||s<0){
+            tuft([16,10],[21,15],[16,20],[20,22],[15,12],[13,20],false);
+            path('M18 16 Q18 20 21 21 M17 19 Q15 23 17 25',null,mid,.29);
+          }
         });
       }
       // 反光随发束弯曲，侧面沿耳后方向收拢。
       if(short){
-        const crown=profile?3:-2;
-        // 细挑染沿发旋分流，主发束保留暗边。
-        if(!profile&&!back){
-          c.save();c.translate(side?1.55:0,0);
-          path('M-2 -7 Q-6 0 -4 8 Q-4 11 -6 14 C-4 7 -8 3 -2 -7 M0 -5 Q3 0 2 7 Q1 0 0 -5',base);
-          path('M-6 3 Q-6 11 -10 14 M3 5 Q4 11 8 14 M-2 6 Q-1 11 2 14',null,deep,.32);
-          c.restore();
-        }
+        // 发顶反光沿各束弧面断开，发梢保留透出的底色。
         for(const s of [-1,1])mirror(s,()=>{
-          const root=crown*s;
-          for(const [i,x] of [1.5,4,7.5,10,14].entries()){
-            const y=-2+x*x*.022+Math.sin(5*i+s)*.6;
-            const bend=profile ? -.4*s:.65;
+          const root=(profile?3:side&&!back?0:-2)*s;
+          for(const [x,y,w] of [[1.6,-.4,1.2],[5.6,.35,2.25],[10,1.65,1.5],[13.7,3.8,.68]]){
             c.save();c.globalAlpha*=.55;
-            path(`M${root} -8 Q${x-.5} -6 ${x+bend} ${y+4.7}`,null,light,.29);
-            c.globalAlpha*=i%2?1.35:.7;
-            path(`M${x-1} ${y-1.6} q1.7 .7 ${bend+1.45} 3.7 l-.96 -1.25 -.35 .87Z`,shine);
-            if(i===1||i===3)path(`M${x+.35} ${y-.7} l1.1 1.6 -.95 -.5Z`,light);
+            path(`M${root} -8 Q${x-.6} -6 ${x+1} ${y+4}`,null,light,.23);
+            c.translate(x,y+.44*Math.sin(x*s));c.rotate(-.05*x);c.scale(w,.56+.3*Math.cos(x+s));
+            path('M-1 -1.3 Q-.55 -.46 -.27 -.7 L.1 -1.4 L.24 -.4 L.89 -.5 L.68 1.3 L.25 .58 L-.21 1.7Z',shine);
+            path('M1.18 -.6 L1.44 .65 L1.1 .2Z',light);
             c.restore();
           }
-          if(!profile)path('M10 -6 Q18 0 18 8 M16 13 Q16 17.5 18 19',null,base,.32);
         });
       }else{
         c.save();c.globalAlpha*=.15;
@@ -292,7 +321,7 @@ ILLUSTRATION_JS = r"""
         });
       }
       if(short){
-        path('M0 -8 Q2 -15 10 -10 Q4 -13 1 -8 M0 -8 Q-4 -14 -11 -8 Q-5 -15 0 -9',mid,deep,.32);
+        path('M0 -8 Q3 -15 11 -9 Q5 -13 1 -8 M0 -8 C-3 -14 -10 -13 -13 -7 Q-6 -15 0 -8',mid,deep,.32);
         if(!profile)for(const s of [-1,1])mirror(s,()=>{
           path('M4 -8 Q13 -8 17 2 M13 -2 Q17 10 21 10',null,mid,.29);
         });
