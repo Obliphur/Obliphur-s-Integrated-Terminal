@@ -402,10 +402,12 @@ def turn(chat, message, folder, ctx=None):
         plan = ai.cache_plan(cfg)
         cache = provider == 'api' and (plan['explicit'] or plan['key'])
         ctx['_prompt_stats']['cache_request'] = cache
-        # Anthropic 在倒数第二条消息打断点，连续的 user 块由协议合并。不提升资料为系统指令。
+        # Anthropic 在倒数第二条消息打断点，连续的 user 块由协议合并；其余 API 将静态前缀放入 system 以稳定前缀缓存。
         separate = cache and cfg['protocol'] == 'anthropic'
+        move_prefix = provider == 'api' and not separate and bool(prefix)
+        system_msg = (_SYSTEM + '\n' + prefix) if move_prefix else _SYSTEM
         messages = [{'role': 'user', 'content': prefix + background}] if separate else []
-        content = current if separate else prompt
+        content = current if separate else ((background + current) if move_prefix else prompt)
         if images:
             parts = []
             for data, mime in images:
@@ -416,7 +418,7 @@ def turn(chat, message, folder, ctx=None):
         cfg['_usage_sink'] = ctx['usage_events'] = []
         options = dict(timeout=timeout, on_delta=ctx.get('delta'), cache=cache)
         try:
-            answer = ai.chat_messages(cfg, _SYSTEM, messages, **options)
+            answer = ai.chat_messages(cfg, system_msg, messages, **options)
         except ai.AIError as exc:
             msg=str(exc).lower()
             if (ctx.get('tool_protocol')=='native' or "_native_adapter" not in cfg or exc.kind!="http"
@@ -425,8 +427,11 @@ def turn(chat, message, folder, ctx=None):
                 raise
             cfg.pop("_native_adapter")
             ctx['json_fallback']=True
+            fallback_sys = '仅返回本轮约定的 JSON。'
+            if move_prefix:
+                fallback_sys = fallback_sys + '\n' + prefix
             ctx['_overhead_tokens'] = metering.estimate('仅返回本轮约定的 JSON。')
-            answer = ai.chat_messages(cfg, '仅返回本轮约定的 JSON。', messages, **options)
+            answer = ai.chat_messages(cfg, fallback_sys, messages, **options)
         if ctx['usage_events']:
             ctx['usage'] = ctx['usage_events'][-1]
         if provider == 'agy':

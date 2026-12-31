@@ -240,6 +240,12 @@ class Handler(BaseHTTPRequestHandler):
         }
         if self.headers.get("Host") != self.server.host:
             return self.reply(404, {})
+        if self.path == "/favicon.ico":
+            self.send_response(204)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.path not in files:
             return self.reply(404, {})
         name, mime = files[self.path]

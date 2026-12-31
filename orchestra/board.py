@@ -76,8 +76,8 @@ def validate(board):
     require(isinstance(bg, str) and (not bg or re.fullmatch(r"#[0-9a-fA-F]{6}", bg)), "背景颜色格式须为 #RRGGBB")
     rooms, profiles, edges = board["rooms"], board["profiles"], board["edges"]
     require(len(rooms) <= 150 and len(profiles) <= 80 and len(edges) <= 600, "画布容量已满")
-    require(isinstance(board.get("rounds",0),int) and board.get("rounds",0)>=0)
-    require(isinstance(board.get("seconds",600),int) and 30<=board.get("seconds",600)<=86400)
+    require(isinstance(board.get("rounds",0),int) and board.get("rounds",0)>=0, "轮次上限无效")
+    require(isinstance(board.get("seconds",600),int) and 30<=board.get("seconds",600)<=86400, "运行时间上限须为 30 至 86400 秒")
     from . import metering
     metering.settings({}, board)
     require(type(board.get('max_concurrency', 2)) is int and 1 <= board.get('max_concurrency', 2) <= 32, '并发上限无效')
@@ -93,10 +93,10 @@ def validate(board):
             rate = row.get(field, 0)
             require(type(rate) in (float, int) and 0 <= rate <= 1e9, '每百万 Token 的费用无效')
     for rows in (rooms, profiles):
-        require(len({r["id"] for r in rows}) == len(rows))
+        require(len({r["id"] for r in rows}) == len(rows), "节点或配置编号重复")
         require(len({r["name"].strip().casefold() for r in rows}) == len(rows), "名称重复")
         for r in rows:
-            require(re.fullmatch(r"[a-zA-Z0-9_-]{1,48}", r["id"]))
+            require(re.fullmatch(r"[a-zA-Z0-9_-]{1,48}", r["id"]), "节点或配置编号格式无效")
             require(0 < len(r["name"].strip()) <= 40, "请输入 1 至 40 字的名称")
     for p in profiles:
         require(p.get("provider") in PROVIDERS,
@@ -104,18 +104,18 @@ def validate(board):
         require(re.fullmatch(r"(?:[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,119})?", p["model"]), "模型名称格式不正确")
         note = p.get("model_note", "")
         require(isinstance(note, str) and len(note) <= 240, "模型建议须为不超过 240 字的文本")
-        require(len(p["instruction"]) <= 1000)
+        require(len(p["instruction"]) <= 1000, "配置说明不能超过 1000 字")
     ids = {r["id"] for r in rooms}
     profile_ids = {p["id"] for p in profiles}
-    require("main" in ids)
+    require("main" in ids, "画布缺少 main 入口节点")
     for r in rooms:
-        require(all(isinstance(r.get(k,False),bool) for k in ("accept","delegate","bridge","paused","deny_files")))
-        require(all(isinstance(r.get(k,""),str) for k in ("memory","workspace","group","notes")))
-        require(r.get("policy", "silent") in POLICIES)
-        require(r.get("context", "separate") in ("separate", "shared", "task", "none"))
-        require(areas.valid_level(r.get("level", 0)) and len(r.get("notes", "")) <= 8000)
+        require(all(isinstance(r.get(k,False),bool) for k in ("accept","delegate","bridge","paused","deny_files")), "员工布尔开关无效")
+        require(all(isinstance(r.get(k,""),str) for k in ("memory","workspace","group","notes")), "员工文本字段无效")
+        require(r.get("policy", "silent") in POLICIES, "员工汇报策略无效")
+        require(r.get("context", "separate") in ("separate", "shared", "task", "none"), "员工上下文模式无效")
+        require(areas.valid_level(r.get("level", 0)) and len(r.get("notes", "")) <= 8000, "员工权限等级或备注超出限制")
         _validate_auto(r)
-        require(all(v in POLICIES for v in r.get("overrides", {}).values()))
+        require(all(v in POLICIES for v in r.get("overrides", {}).values()), "员工连线策略覆盖无效")
         from . import toolsets
         toolsets.validate(r)
         require(r.get("mode", "controlled") in ("controlled", "native", "chat"), "员工模式无效")
@@ -125,12 +125,13 @@ def validate(board):
         for ref in (r["profile"], r.get("backup", "")):
             require(isinstance(ref, str) and (not ref or ref in profile_ids or re.fullmatch(r"oit:[a-zA-Z0-9_-]{1,80}", ref)),
                     "请先解除员工的主配置或备用配置绑定")
-        require(r["id"] != "main" or (r["name"] == "main" and not r["profile"] and not r.get("backup") and not r.get("portal")))
+        require(r["id"] != "main" or (r["name"] == "main" and not r["profile"] and not r.get("backup") and not r.get("portal")), "main 入口节点配置无效")
         portal = r.get("portal", "")
         require(isinstance(portal, str) and (not portal or re.fullmatch(r"[a-zA-Z0-9_-]{1,48}", portal)), "外交官目标画布无效")
-        require(r["color"] in THEMES)
-        require(isinstance(r["agent"], bool) and len(r["memory"]) <= 1000)
-        require(all(type(r[k]) is int and abs(r[k]) <= 50000 for k in ("x", "y")))
+        require(r["color"] in THEMES, "员工颜色无效")
+        require(isinstance(r["agent"], bool), "员工代理开关无效")
+        require(len(r["memory"]) <= 1000, "员工记忆不能超过 1000 字")
+        require(all(type(r[k]) is int and abs(r[k]) <= 50000 for k in ("x", "y")), "员工坐标超出范围")
         visible = r.get('visible', True)
         temporary = r.get('temporary', False)
         lifecycle = 'active' if temporary else 'permanent'

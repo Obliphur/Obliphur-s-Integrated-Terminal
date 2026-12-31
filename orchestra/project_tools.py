@@ -250,7 +250,36 @@ def _capture(command, cwd, begin=None, *, cancel=None, progress=None, timeout=12
                 reader.join(.3)
 
 
+_SLOW_BUILD_HEADS = {'gradle', 'gradlew', 'gradlew.bat', 'cargo', 'mvn', 'mvnw', 'mvnw.cmd', 'dotnet', 'pytest'}
+_SLOW_JS_HEADS = {'npm', 'npm.cmd', 'pnpm', 'pnpm.cmd', 'yarn', 'yarn.cmd'}
+_SHELL_HEADS = {'powershell', 'powershell.exe', 'pwsh', 'pwsh.exe', 'cmd', 'cmd.exe'}
+_SLOW_BUILD_RE = re.compile(r'(?:^|[\s/\\;&|])(?:gradlew?(?:\.bat)?|cargo|mvnw?(?:\.cmd)?|dotnet|pytest)(?:\s|$)|(?:^|\s)(?:npm|pnpm|yarn)(?:\.cmd)?\s+(?:run\s+)?(?:build|test)\b', re.I)
+
+
+def _is_slow_build_command(command):
+    if not command:
+        return False
+    parts = [str(p) for p in command if p is not None and str(p).strip()]
+    if not parts:
+        return False
+    head = Path(parts[0]).name.lower()
+    if head in _SLOW_BUILD_HEADS:
+        return True
+    if head in _SLOW_JS_HEADS and any(p.lower() in ('build', 'test') for p in parts[1:]):
+        return True
+    if head in _SHELL_HEADS and _SLOW_BUILD_RE.search(' '.join(parts[1:])):
+        return True
+    return _SLOW_BUILD_RE.search(' '.join(parts)) is not None
+
+
+def _default_timeout(command, timeout=120):
+    if timeout == 120 and _is_slow_build_command(command):
+        return 480
+    return timeout
+
+
 def run(command, cwd, begin=None, *, cancel=None, progress=None, timeout=120, env=None):
+    timeout = _default_timeout(command, timeout)
     return _result(*_capture(command, Path(cwd), begin, cancel=cancel, progress=progress, timeout=timeout, env=env))
 
 

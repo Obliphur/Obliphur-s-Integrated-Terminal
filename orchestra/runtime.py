@@ -6,6 +6,7 @@ from graphlib import CycleError, TopologicalSorter
 import hashlib
 import json
 from pathlib import Path
+import re
 import threading
 import time
 from . import approvals, artifacts, areas, board, bridge, memories, org_adjust, protocol, relations, metering, scheduler, tasks, verifier, workspace
@@ -33,6 +34,10 @@ RECOVERABLE_ERRORS = (
     "找不到目标员工", "缺少必填参数", "定时任务", "无法在同轮", "步骤", "依赖", "并行派发须",
 )
 MAX_SELF_CORRECT = 3
+
+
+class BranchBlocked(Exception):
+    """并行分支在确认副作用已终止后受阻，交由主管汇总处理。"""
 TOKEN_SCALE_VERSION = 2
 SHARE = {'request_task':'delegate','send_message':'send','share_artifact':'notice','request_review':'review'}
 
@@ -786,9 +791,16 @@ class Job:
         n.pop('pending_wait', None)
         n.pop('self_correct', None)
         n.pop('live_op', None)
+        self_admitted_incomplete = False
+        if (n.get('parent') and not row.get('takeover') and not row.get('blocked') and not row.get('pending')):
+            out_text = (n.get('output') or '').strip()
+            if (re.match(r'^(?:尚未完成|未能完成|未完成[：:])', out_text)
+                    or (re.search(r'尚未完成|未能完成', out_text[:160])
+                        and re.search(r'没有改动任何文件|未改动任何文件|不能声称交付|未执行', out_text))):
+                self_admitted_incomplete = True
         if row.get('takeover'):
             n.update(state='已接管',blocked=True)
-        elif row.get('blocked'):
+        elif row.get('blocked') or self_admitted_incomplete:
             n.update(state='受阻', blocked=True)
         elif not n.get('coordinator') and not row.get('local_management'):
             self._schedule_after_completion(n)
@@ -811,7 +823,10 @@ class Job:
         if parent.get('waiting_batch') and n['id'] in parent['waiting_batch']:
             if not self._in_branch():
                 self.t['current'] = parent['id']
-            self.save(timeline=[self.event(n['target'], 'branch_done', f"并行子任务完成：{n['output'][:100]}", n['id'])])
+            ev_kind = 'branch_blocked' if self_admitted_incomplete else 'branch_done'
+            ev_text = (f"并行子任务未完成（已拦截）：{n['output'][:100]}" if self_admitted_incomplete
+                       else f"并行子任务完成：{n['output'][:100]}")
+            self.save(timeline=[self.event(n['target'], ev_kind, ev_text, n['id'])])
             return False
         if not self._in_branch():
             self.t['current'] = parent['id']
@@ -1715,6 +1730,8 @@ class Job:
             return self._process_message(n)
         except SwitchProfile:
             return None
+        except BranchBlocked as exc:
+            return communications.blocked_result(n, str(exc))
         except communications.CircuitOpen as exc:
             if n['source'] == 'main':
                 with self.tree_lock:
@@ -3050,6 +3067,20 @@ class Job:
                 self._self_correct(n, f"{name} 参数错误：{exc}")
                 continue
             except ValueError as exc:
+                err_s = str(exc)
+                if (self._in_branch() and name in ('run_program', 'project_test')
+                        and '程序运行超时' in err_s and self.t.get('effect_node') == n['id']):
+                    from . import project_tools
+                    cmd_parts = ([args.get('program', ''), *(args.get('arguments') or [])]
+                                 if name == 'run_program' else [args.get('runner', ''), args.get('action', ''), args.get('target', '')])
+                    if project_tools._is_slow_build_command(cmd_parts) or name == 'project_test':
+                        with self.tree_lock:
+                            self._clear_effect(n)
+                            n.pop('pending', None)
+                            n['error'] = err_s
+                            n.setdefault('steps', []).append(json.dumps([name, args, f'命令执行超时（子进程已终止）：{err_s}'], ensure_ascii=False))
+                            self.save()
+                        raise BranchBlocked(f'构建/测试命令超时（子进程已终止）：{err_s}') from exc
                 if self.t.get('effect_node')==n['id']:
                     raise
                 err_s = str(exc)

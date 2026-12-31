@@ -1603,7 +1603,9 @@ async function poll(){
    if((fresh.length||changed.some(j=>w.watch(j)||(w.readonly&&!j.done))||(w.readonly&&changed.length))&&!w.node.hidden)w.history();
    w.updateStreams()
   }
+  const firstPoll=!polledOnce;
   polledOnce=true;
+  if(firstPoll&&window.location?.pathname==='/office')window.RehearsalOffice?.open?.();
   const alerts=[];
   for(const j of fresh){
    const message=intervention(j),old=prev.get(j.id);

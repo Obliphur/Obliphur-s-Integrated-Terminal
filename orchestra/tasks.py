@@ -419,6 +419,8 @@ def poll_updates(rows, known):
 def public(tree, rooms_by_id=None, graph=None):
     n = current(tree)
     first = next((node for node in reversed(tree['nodes']) if not node.get('parent')), tree['nodes'][0])
+    if rooms_by_id is None and isinstance(graph, dict):
+        rooms_by_id = {r['id']: r for r in graph.get('rooms', ()) if isinstance(r, dict) and 'id' in r}
     active_rooms = []
     for node_item in tree['nodes']:
         if node_item.get('state') == '执行中' and node_item.get('target') not in active_rooms:

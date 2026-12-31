@@ -838,10 +838,11 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
         entry=raw+note
         tokens -= metering.calibrated_estimate(entry + '\n', scale)
         chosen.append((idx_rev, entry));left-=len(entry)+1
-    # 按原始时间顺序输出
+    # 按原始时间顺序输出；追加式历史步骤置于动态索引之前以保留前缀缓存
     kept=[entry for _, entry in sorted(chosen, key=lambda x: -x[0])]
     restored_count = sum(idx in restored for idx, _ in chosen)
-    text=index+'\n'+'\n'.join(kept)
+    steps_body='\n'.join(kept)
+    text=(steps_body+'\n'+index) if (steps_body and index) else (steps_body or index)
     stats=dict(dedup_chars=dedup_chars,trimmed_chars=trimmed_chars,repeated_ops=repeated_ops,condensed_reads=condensed_reads,
                folded_steps=folded_steps,kept_steps=len(kept)-restored_count,total_steps=len(steps),
                restored_reads=restored_count, index_chars=len(index),chars=len(text),

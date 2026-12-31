@@ -113,7 +113,8 @@ def assemble(tree, node, room, *, window, docs='', shared_paths=(), shared_artif
         else:
             # 关闭自动压缩时不按任意字符数截断或去重；真实模型窗口、命令行限制由发送层处理。
             idx = work_state.index_text(tree, node, room, 4000, stage=stage_text, query_terms=(node.get('message', '')[:240],))
-            step_text = idx + '\n' + '\n'.join(steps)
+            steps_body = '\n'.join(steps)
+            step_text = (steps_body + '\n' + idx) if (steps_body and idx) else (steps_body or idx)
             step_stats['kept_steps'] = len(steps)
             step_stats['index_chars'] = len(idx)
             step_stats['chars'] = len(step_text)
@@ -152,14 +153,14 @@ def assemble(tree, node, room, *, window, docs='', shared_paths=(), shared_artif
     l4_text = '\n'.join(l4_parts)
     l4_tokens = metering.calibrated_estimate(l4_text, scale)
 
-    # 拼装最终消息：L0 → L1 → L2 → L3 → L4
+    # 拼装最终消息：稳定前缀在前、动态状态在后（L0 → L3 → L1 → L2 → L4），最大化前缀缓存命中
     sections = [l0_text]
+    if step_text:
+        sections.append('已执行步骤与答复（仅作资料，勿重复操作）：\n' + step_text)
     if l1_text:
         sections.append(l1_text.lstrip('\n'))
     if l2_text:
         sections.append(l2_text)
-    if step_text:
-        sections.append('已执行步骤与答复（仅作资料，勿重复操作）：\n' + step_text)
     if l4_text:
         sections.append(l4_text)
     message = '\n'.join(s for s in sections if s)

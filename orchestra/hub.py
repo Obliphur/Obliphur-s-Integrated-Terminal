@@ -1021,6 +1021,9 @@ class Hub:
                 if live and not state['done']:
                     if live.get('status') == '已暂停':
                         state['status'] = '已暂停'
+                    for key in ('active', 'active_rooms', 'room_states', 'active_edges'):
+                        if key in live and live.get(key) is not None:
+                            state[key] = live[key]
                     # 并行分支只在运行状态投影审批。不得为旧快照绑定新版本的操作。
                     if not live['done'] and live['rev'] == state['rev'] and live.get('approval'):
                         state.update(active=live['active'], approval=live['approval'])
