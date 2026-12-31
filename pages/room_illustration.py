@@ -62,12 +62,22 @@ ILLUSTRATION_JS = r"""
         path('M-18 9 C-19 15 -16.6 20 -18 22 Q-16 22 -15 20 Q-14 25 -9 27.6 L-10 25 Q-5 29 -1 28 L-1 23 Q-9 23 -6 12',grad(10,30,base,mid,deep),edge);
       }else if(short)path('M-17 12 Q-22 20 -16 25 L-17 23 Q-16 29 -9 31 L-10 28 Q0 35 12 29 L11 30 Q20 25 18 14',mid,edge);
       if(!back){
-        const face=profile?'M-4 9 Q6 -1 15 10 C16 14 14.4 17.8 14.85 19.5 C15.1 20.85 16.53 21.88 16.15 22.35 Q15.95 22.85 14.64 23.08 C14.15 24.12 14.66 24.62 14.02 25.13 Q13.65 25.46 13.96 26.02 C13.04 28.65 12.45 30.86 10.32 30.62 C7.44 30.22 3.55 28.96 1.5 27.35 Q-.65 25.85 -1.35 23.45Z':
+        const face=profile?'M-3 9 Q6 0 14.7 10 C16 14 14 17.6 14.42 19.4 C14.65 20.7 16.1 21.68 15.85 22.12 Q15.69 22.65 14.35 22.94 C13.87 23.7 14.09 24.54 13.7 24.92 Q13.34 25.4 13.62 25.98 C13.14 28.14 12.22 30.47 10.16 30.4 C7.38 30.2 3.86 28.64 1.66 26.82 Q.46 25.8 -.16 23.74Z':
           side?`M-12 10 Q1 -3 15.8 10 C17 17 17 22.8 13.9 26 C10.9 29.15 6.05 32.1 ${turn} 32.1 C1.8 32.1 -5.7 28.88 -8.4 25.5 Q-12 21 -12 10Z`:
           'M-15 10 Q0 -4 15 10 Q17 23 11 26.5 Q3 32 0 32.3 Q-3 32 -11 26.5 Q-17 23 -15 10Z';
         path(face,grad(10,32,'#e59179','#ffdec6',skin,'#fff2e8'),'#a4564b',.48);
+        if(profile){
+          // 颊侧压暗，鼻梁和下巴保留亮面。
+          c.save();c.clip(new Path2D(face));
+          const shade=c.createLinearGradient(0,22,11,23);
+          shade.addColorStop(0,'#ba564566');shade.addColorStop(1,'#e7907b00');
+          c.fillStyle=shade;c.fillRect(-4,9,21,23);
+          path('M0 19 Q4 17 7 14 Q4 19 6 24 Q1 22 0 19','#ad534027');
+          path('M0 23 Q3 28 12 30 L9 32 L0 28Z','#d0755b30');
+          c.restore();
+        }
         // 耳根藏在鬓发下，耳垂接入下颌线。
-        const ear=profile ? -.55:turn-13.2;
+        const ear=profile ? .2:turn-13.2;
         if(side){
           c.save();c.translate(ear,22);
           path('M1 2.9 Q-1.3 3.2 -2.2 -.5 C-3 -4 1 -3.6 1.4 -1.5',grad(-3,3,'#eeac97',skin),'#b88273',.42);
@@ -118,7 +128,7 @@ ILLUSTRATION_JS = r"""
         }
         if(has('glasses'))path(profile?'M9 18 L0 19.5':`M${turn-2} 20 h4`,null,wear.rim||'#77667d',.6);
         if(side&&!profile)path(`M${turn+.22} 24.4 l.48 .45 -.65 .18`,null,'#cb8a74',.31);
-        c.save();c.translate(profile?12.42:turn,profile?25.14:27.35);
+        c.save();c.translate(profile?11.89:turn,profile?25.08:27.35);
         if(profile){c.rotate(.09);c.scale(.72,.72);}
         path(expression==='smile'?'M-2 0 Q0 3 2 0':expression==='frown'?'M-1 1 Q0 -1 1 1':'M-1.35 0 Q0 .58 1.35 0',null,'#974e4a',.68);
         c.restore();
@@ -128,7 +138,7 @@ ILLUSTRATION_JS = r"""
       for(const s of [-1,1])mirror(s,()=>{
         const spread=back?0:part*s;
         const end=back?29:short?24:cut==='bob'?36:cut==='long'?40:27;
-        if(profile&&s>0)return;
+        if(profile&&(short||s>0))return;
         if(side&&s>0&&!back)path('M3 -8 Q20 -5 19 15 Q18 19 20 22 Q15 20 14 15 Q5 6 3 -8',hair,deep);
         else path(`M${spread} -8 Q22 -7 19 15 Q18 22 21 ${end} Q13 ${end-4} 13 16 Q3 10 ${spread} -8`,hair,deep);
         if(back||profile&&s<0){
@@ -154,16 +164,24 @@ ILLUSTRATION_JS = r"""
           path('M13 12 C10 28 -4 22 2 45',null,light,.55);
         });
       }
-      if(profile){
+      if(profile&&short){
+        // 短发侧面从耳后铺向枕部，耳廓上方留出鬓角的缺口。
+        path('M-17 7 C-19 16 -13 22 -15 24 Q-12 23 -12 21 Q-10 27 -6 28 L-7 25 Q-4 28 1 28 Q-3 25 -2 19 L5 9Z',grad(9,28,base,mid,deep),deep,.36);
+        path('M-12 16 Q-10 22 -5 24 Q-7 21 -6 17 M-4 20 Q-4 23 -2 25',null,base,.34);
+        path('M4 -8 C13 -6 15 2 16 8 Q16.6 12 18 13.5 Q14 13 12 8 Q13 12 11.8 15.2 Q10 12 7 10 L3 1',hair,deep,.4);
+        path('M1 -8 C-11 -8 -17 1 -18 10 Q-18 14 -20 16 Q-16 15 -14 11 Q-15 17 -18.6 19 Q-12 20 -8 15 Q-9 18 -12 20 Q-5 20 -1 16 L5 10 L5 -5',hair,deep,.34);
+        path('M6 6 Q4 13 2 17 C1.4 19 2.3 22 4.7 23.5 Q3.7 20 5.5 18 Q8 15 9 10',hair,mid,.36);
+        path('M3 -8 C13 -3 10 10 5.7 16 Q6.6 13 6 10 Q4 16 -5.5 18 Q-3 16 -2.4 14.6 Q-7 17 -13 15.5 C-4 14 0 7 -2 0',hair,deep,.35);
+        path('M2 -7 C6 1 2 11 -9 13 Q0 9 -1 1',hair,mid,.35);
+        path('M-4 -7 C-6 2 -8 10 -16 12 Q-11 8 -12 5 M7 -5 Q12 1 14 9',null,mid,.36);
+        path('M-11 10 Q-5 7 -4 1 M-6 14 Q3 11 4 4 M9 4 Q9 10 7 13',null,base,.37);
+      }else if(profile){
         path('M5 -8 C16 -4 17 6 18 14 Q15 13 12 8 Q13 12 11 15 Q8 11 6 6',hair,mid,.43);
         path('M6 -7 C15 3 6 13 5 18 Q4 16 5 12 Q2 20 -10 20 Q-6 19 -5 16 Q-11 19 -17 16 Q-15 6 -12 2',hair,deep,.39);
         path('M4 -6 Q10 1 6 9 Q3 16 -8 17 Q5 13 4 -6',hair,mid,.34);
         path('M-14 11 Q-11 14 -1 12 Q-7 17 -16 15',null,base,.58);
         path('M8 6 Q7 12 5 16 Q3 19 5 23 Q2 22 2.4 18 Q3 15 8 6',hair,mid,.31);
-        if(short){
-          path('M-14 16 Q-8 23 -3 19 Q-4 25 2 28 Q-2 28 -4 26 L-3 30 Q-10 28 -14 16',hair,deep,.42);
-          path('M6 -7 Q15 -5 16 6 L14 3 Q15 9 18 12 Q10 10 9 4',hair,mid,.42);
-        }else if(cut!=='twin'&&cut!=='pony'){
+        if(cut!=='twin'&&cut!=='pony'){
           path('M-2 16 Q-6 25 1 30 Q-6 28 -8 23 Q-9 30 -15 33 Q-12 23 -16 13',hair,mid,.44);
           path('M5 14 C1 24 10 30 5 36 C7 28 -1 23 5 14',grad(14,36,base,mid,light,base),mid,.35);
         }
@@ -186,9 +204,8 @@ ILLUSTRATION_JS = r"""
         path('M-10 7 Q-14 13 -13 19 Q-17 14 -13 5',hair,deep,.28);
         c.restore();
       }else if(!back&&!profile)path(`M${part} -8 q-6 13 3 25 q-1 -5 1 -10 Q${part+7} -2 ${part} -8`,hair,mid,.44);
-      if(short){
+      if(short&&!profile){
         for(const s of [-1,1])mirror(s,()=>{
-          if(profile&&s>0)return;
           path('M-1 -8 C10 -10 15 -2 17.3 4 Q18.5 8 20.6 9 Q18 9.1 16 7 Q16.9 11.7 19.3 13.9 Q13 12.9 11 6',hair,deep,.44);
           path('M5 -7 C12 -3 15 3 14.5 9 Q13 4 10.5 2 Q12.4 9 9.2 12.8 C11 7 7 4 6 2',hair,deep,.36);
           if(side&&s>0&&!back)path('M15 12 Q18 18 19 19 Q17 21 15 20 L16 22 L14 20',mid,deep,.36);
@@ -207,7 +224,7 @@ ILLUSTRATION_JS = r"""
           path(`M${x-.9} ${y-1} q1 1 1.2 2.7 l-.72 -.98 -.26 .74Z`,shine);
           c.restore();
         }
-        if(!profile||s<0)path('M9 -6 Q17 -3 18 9 M16 4 Q21 14 17 20',null,base,.3);
+        if(!profile||!short&&s<0)path('M9 -6 Q17 -3 18 9 M16 4 Q21 14 17 20',null,base,.3);
       });
       if(short)path('M-2 -8 Q2 -13 8 -10 Q3 -11 1 -8',mid,deep,.36);
       if(twin)path('M0 -8 Q-7 -18 -14 -10 Q-8 -16 0 -8 Q4 -17 11 -11',null,deep,.55);
