@@ -95,7 +95,7 @@ def settle(node, call, output=None, *, error='', index=None, reused=False):
     """在与原始工具输出、证据和 effect 清除相同的保存边界提交。"""
     result = tool_registry.outcome(call['tool'], output, error=error, reused=reused)
     # 普通文件的第一行也可能是“未授权”等字样，不能按正文猜测执行状态。
-    if call['tool'] in ('run_test','run_program') and result.get('returncode') is None and not reused:
+    if call['tool'] in ('run_test','run_program','browser_test') and result.get('returncode') is None and not reused:
         result['status'] = 'failed'
     queue = node.get('tool_queue')
     if index is None:

@@ -321,7 +321,7 @@ def normalize(call, tools):
     return result
 
 
-_PROGRAMS = {'run_program', 'run_test', 'git', 'project_test'}
+_PROGRAMS = {'browser_test', 'run_program', 'run_test', 'git', 'project_test'}
 _REUSED = '（幂等防重命中，已跳过重复执行）'
 
 

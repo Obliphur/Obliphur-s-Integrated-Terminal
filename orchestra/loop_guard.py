@@ -155,7 +155,7 @@ def _step(name, args, output):
                 params['tail'] = args['tail']
             if type(first) is not int or type(last) is not int:
                 first = last = 0
-    elif name in ('run_program', 'run_test', 'run_command', 'project_test', 'git', 'file_diff'):
+    elif name in ('run_program', 'run_test', 'run_command', 'browser_test', 'project_test', 'git', 'file_diff'):
         kind = 'diff' if name == 'file_diff' or (name == 'git' and args.get('action') in ('diff', 'staged')) else 'command'
         if name == 'run_program':
             program = _path(args.get('program')).removesuffix('.exe')
@@ -445,7 +445,7 @@ def evaluate_turn(node, tree, rooms=None, *, raw='', calls=None, step_changed=Fa
 
 
 def _passed_verify(name, output):
-    if name not in ('run_program', 'project_test', 'run_test'):
+    if name not in ('run_program', 'project_test', 'run_test', 'browser_test'):
         return False
     meta = getattr(output, 'metadata', None)
     if isinstance(meta, dict) and meta.get('exit_code') == 0:

@@ -1514,6 +1514,7 @@ function approvalImpact(a,plain){
   return ['高风险 · 运行程序','将以本机权限执行，可能删除或覆盖文件、安装软件或向外发送数据。请核对命令及全部参数。',program?program+'\n工作目录：'+first:first&&'工作目录 '+first,fold]
  }
  if(title==='发送至生图模型并新建图片？')return ['高风险 · 付费生图','请核对发送给生图服务的提示词、参考图和保存位置。',first];
+ if(title==='运行隔离网页自检')return ['高风险 · 运行网页代码','将用临时浏览器打开所列本地快照并执行指定操作，请核对入口、依赖和断言。',first];
  if(title==='运行 OIT 自检')return ['高风险 · 运行项目代码','将以当前用户权限运行本地项目代码，可能修改文件或访问网络。',first,first&&second==='将以当前用户权限运行本地项目代码。'&&third===undefined?'完整请求':''];
  if(title==='文件操作 delete'||title==='精确编辑文件'){
   let target;try{target=JSON.parse(first)?.target}catch{}

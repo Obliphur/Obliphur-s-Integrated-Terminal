@@ -67,7 +67,7 @@ def review(job, node, call):
 def observe_failure(tree, node, call, output, outcome):
     """仅使用真实程序回执，识别同一失败；不保存额外的程序正文。"""
     name = call['tool']
-    if name not in ('run_program', 'run_test', 'project_test') or outcome.get('returncode') is None:
+    if name not in ('run_program', 'run_test', 'project_test', 'browser_test') or outcome.get('returncode') is None:
         return
     if outcome['returncode'] == 0:
         node.pop('failed_program', None)
@@ -103,7 +103,7 @@ def needs_correction(tree, node, call):
     last = node.get('failed_program')
     if not last or last['epoch'] != tree.get('write_epoch', 0) or last['checked']:
         return False
-    if call['tool'] not in ('run_program', 'run_test', 'project_test'):
+    if call['tool'] not in ('run_program', 'run_test', 'project_test', 'browser_test'):
         return False
     if call['tool'] == 'project_test' and call['args'].get('action', 'discover') == 'discover':
         return False

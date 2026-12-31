@@ -16,7 +16,7 @@ CREATE INDEX IF NOT EXISTS tool_outputs_task ON tool_outputs(task,stamp DESC);
 CREATE INDEX IF NOT EXISTS tool_outputs_stamp ON tool_outputs(stamp);
 '''
 _FILE_BODIES = {'read_file', 'write_file'}
-CACHE_TOOLS = {'search_files','search_code','read_file','write_file','list_files','file_diff','git','project_test','run_program','run_test',
+CACHE_TOOLS = {'search_files','search_code','read_file','write_file','list_files','file_diff','git','project_test','run_program','run_test','browser_test',
                'inspect_subtasks','read_artifact','read_handoff','read_whiteboard','list_artifacts','dispatch_parallel','dispatch_plan','request_task'}
 MAX_BODY = 512000
 MAX_ROWS = 96
@@ -117,13 +117,32 @@ class Reused(str):
     pass
 
 
+def _read_key(args, version):
+    """只合并源工具明确等价的编码和目录写法。路径区分大小写，版本按原始字节比较。"""
+    from . import source_tools
+    try:
+        codec = source_tools._encoding(args)
+    except ValueError:
+        # 旧回执可能使用已不支持的编码，不能据此合并其他编码。
+        codec = ('旧编码', str(args.get('encoding')))
+    return (args.get('folder') or 'D1', args['path'].replace('\\', '/'), codec, version)
+
+
 def reuse(store,tree,node,room,args):
     # 重新取得授权路径与快照；历史命中不刷新写权限或部分读取的全文基线。
     if node.get('work_scope') != _scope(room) or args.get('fresh', False) is not False:
         return None
     from . import source_tools, workspace
     query = {k: v for k, v in args.items() if k != 'fresh'}
-    signature = json.dumps(query, sort_keys=True)
+    if not isinstance(query.get('path'), str) or not isinstance(query.get('folder', ''), str):
+        return None
+
+    # 仅单挂载目录可省略 D1；保留绝对路径及多挂载下原有的严格匹配。
+    def signature(params):
+        return json.dumps({k: v for k, v in params.items() if k not in ('folder', 'encoding')}, sort_keys=True)
+
+    query_key = _read_key(query, '')
+    exact = signature(query)
     is_full = not any(k in query for k in ('start_line', 'end_line', 'ranges', 'head', 'tail'))
     versions = node.get('file_versions') or {}
     for row in reversed(tuple(node.get('work_index', ()))):
@@ -131,14 +150,13 @@ def reuse(store,tree,node,room,args):
                 or row.get('partial') or (row.get('truncated') and not row.get('folded'))):
             continue
         original = row.get('arguments')
-        if not original:
+        if (not original or query['path'] != original.get('path')
+                or (query.get('folder') != original.get('folder') and len(room.get('mounts') or ()) != 1)
+                or _read_key(original, '') != query_key):
             continue
         # 精确参数或同一份全文中的行区间。绝不从若干节选合成全文编辑资格。
         subset = not is_full and row.get('complete') and query.keys() <= {'path', 'folder', 'encoding', 'start_line', 'end_line'}
-        if subset:
-            if any(query.get(k) != original.get(k) for k in ('path', 'folder', 'encoding')):
-                continue
-        elif query != original or signature != json.dumps(original, sort_keys=True):
+        if not subset and exact != signature(original):
             continue
         try:
             path=workspace.resolve(room,row['path'],row['folder'])
@@ -288,6 +306,9 @@ def remember(store,tree,node,room,name,args,result):
             row['actual_ranges'] = raw_ranges
         row['total_lines'] = getattr(result, 'total_lines', None)
         row['complete'] = bool(getattr(result, 'complete', False))
+        if row['complete'] and not partial:
+            # read_result 只有完整回查此正文时才可与原文件步骤共享行覆盖。
+            row['body_digest'] = _digest(text)
         if stage:
             row['stage'] = stage
         row['version']=getattr(result,'version','')
@@ -451,7 +472,7 @@ def _read_delta(parts, meta, covered):
     covered = sorted(covered)
     framed = bool(meta.get('_framed'))
     lines = text.split('\n')
-    start = int(framed)
+    start = int(framed) + int(name == 'read_result')
     chunks = []
     for first, last in ranges:
         start += int(framed and len(ranges) > 1)
@@ -476,6 +497,8 @@ def _read_delta(parts, meta, covered):
     if len(chunks) > 32:
         return None
     note = f'【同版 {meta["version"][:12]}，重叠行见其他回执】'
+    if name == 'read_result':
+        note = lines[0] + '\n' + note
     for a, b, rows in chunks:
         note += f'\n【第 {a}-{b} 行】\n' + '\n'.join(rows)
     return json.dumps([name, args, note], ensure_ascii=False)
@@ -625,7 +648,7 @@ def _active_sources(tree, node, room, stage, finished):
                 or (row['key'], row['version']) in finished):
             continue
         path = row['path'].replace('\\', '/')
-        key = (row['folder'], path, row['version'])
+        key = _read_key(row['arguments'], row['version'])
         if key in seen:
             continue
         label = path.rsplit('/', 1)[-1].casefold()
@@ -662,6 +685,13 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
     entries=[]
     condensed_reads=0
     origins={row['id']: row['name'] for row in node.get('work_index', ())}
+    recalls = {}
+    if (node.get('work_scope') == _scope(room) and 'read_result' in node.get('tool_names', ())
+            and 'read_file' in node.get('tool_names', ())):
+        recalls = {r['id']: r for r in node.get('work_index', ()) if r['name'] == 'read_file'
+                   and r.get('complete') and r.get('body_digest') and r.get('actual_ranges') and r.get('arguments')
+                   and r.get('version') and r.get('size')
+                   and not r.get('partial') and not r.get('truncated') and not r.get('folded')}
     finished = _finished_reads(tree, node, room)
     writes, reads = {}, {}
     for name, fields, _, ok in node.get('evidence', ()):
@@ -693,6 +723,13 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
             if matches:
                 meta = matches.pop()
                 k += (meta['version'],)
+        elif parts[0] == 'read_result' and recalls and isinstance(parts[2], str):
+            row = recalls.get(str(parts[1].get('id', '')))
+            if row:
+                header, _, body = parts[2].partition('\n')
+                if (header.startswith(f"历史资料 {row['id']}，字符 0:{row['size']}/{row['size']}（")
+                        and len(body) == row['size'] and _digest(body) == row['body_digest']):
+                    meta = row
         entries.append((raw, k, parts, meta))
         counts[k]=counts.get(k,0)+1
     batch = _latest_batch(node)
@@ -727,7 +764,7 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
                 parts = [parts[0], parts[1], shown]
                 brief = json.dumps(parts, ensure_ascii=False)
                 meta = None
-        if finished and meta and meta.get('complete') and not parts[1].get('fresh'):
+        if finished and meta and parts[0] == 'read_file' and meta.get('complete') and not parts[1].get('fresh'):
             signature = _digest(json.dumps(parts[:2], ensure_ascii=False, sort_keys=True))
             row = finished.get((signature, meta['version']))
             if row:
@@ -760,37 +797,18 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
     chars = sum(len(row[3]) + 1 for row in unique_items)
     fixed = fixed_tokens + index_cost
     unique_items.sort(key=lambda x: (-x[1], -x[2], x[0]))
-    projected = {}
-    if reads and (used + fixed >= threshold or used > tokens or chars > left):
-        # 预估同版行去重的收益；正式输出时只信任最终保留下来的完整回执。
-        coverage = {}
-        for idx_rev, _, _, raw, _, parts, meta in unique_items:
-            if not meta:
-                continue
-            args = parts[1]
-            key = (args.get('folder') or 'D1', args['path'].replace(chr(92), '/'),
-                   args.get('encoding') or 'utf-8', meta['version'])
-            previous = coverage.setdefault(key, [])
-            if previous and not args.get('fresh'):
-                brief = _read_delta(parts, meta, previous)
-                if brief is not None and len(brief) < len(raw):
-                    projected[idx_rev] = brief
-                    used -= metering.calibrated_estimate(raw, scale) - metering.calibrated_estimate(brief, scale)
-                    chars -= len(raw) - len(brief)
-            previous.extend(meta['actual_ranges'])
     # 压缩阈值是历史节选的触发线，不是当前工作集的硬上限。最多为在用资料
     # 保留 L3 的六成；只在旧步骤确实已淘汰时，按现有缓存和版本基线补回正文。
     active, restored = set(), set()
     by_file = {}
     for idx, _, _, raw, _, parts, meta in unique_items:
         if meta and meta.get('complete'):
-            args = parts[1]
-            key = (args.get('folder', ''), args['path'].replace('\\', '/'), meta['version'])
+            key = _read_key(meta.get('arguments', parts[1]), meta['version'])
             by_file.setdefault(key, (idx, raw))
     reserve = max(0, tokens * 3 // 5)
     space = max(0, left * 3 // 5)
     for row in _active_sources(tree, node, room, stage, finished):
-        key = (row['folder'], row['path'].replace('\\', '/'), row['version'])
+        key = _read_key(row['arguments'], row['version'])
         if key in by_file:
             idx, raw = by_file[key]
         else:
@@ -803,10 +821,12 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
             parts = ['read_file', row['arguments'], str(body)]
             raw = json.dumps(parts, ensure_ascii=False)
             idx = len(entries) + len(restored)
+            meta = row if row.get('actual_ranges') else None
         cost = metering.calibrated_estimate(raw + '\n', scale)
         if key not in by_file and (cost > reserve or len(raw) + 1 > space):
             # 旧快照已不含原文时，即便放不下整份，也尝试补回关键原句。
             raw = _condense_read(raw, parts, origins, terms)
+            meta = None
             cost = metering.calibrated_estimate(raw + '\n', scale)
         if cost > reserve or len(raw) + 1 > space:
             continue
@@ -815,11 +835,28 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
         active.add(idx)
         if key not in by_file:
             restored.add(idx)
-            unique_items.append((idx, 1, 0, raw, 1, _step_parts(raw), None))
+            unique_items.append((idx, 1, 0, raw, 1, _step_parts(raw), meta))
             used += cost
             chars += len(raw) + 1
     if active:
         unique_items.sort(key=lambda x: 0 if x[0] < batch else 1 if x[0] in active else 2)
+    projected = {}
+    if used + fixed >= threshold or used > tokens or chars > left:
+        # 预估同版行去重的收益；正式输出时只信任最终保留下来的完整回执。
+        coverage = {}
+        for idx_rev, _, _, raw, _, parts, meta in unique_items:
+            if not meta:
+                continue
+            args = parts[1]
+            key = _read_key(meta.get('arguments', args), meta['version'])
+            previous = coverage.setdefault(key, [])
+            if previous and not args.get('fresh'):
+                brief = _read_delta(parts, meta, previous)
+                if brief is not None and len(brief) < len(raw):
+                    projected[idx_rev] = brief
+                    used -= metering.calibrated_estimate(raw, scale) - metering.calibrated_estimate(brief, scale)
+                    chars -= len(raw) - len(brief)
+            previous.extend(meta['actual_ranges'])
     hit_threshold = bool(used + fixed >= threshold)
     condensed_in_loop = 0
     target = threshold * 7 // 10 - fixed if hit_threshold else tokens
@@ -859,8 +896,7 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
         saved = 0
         if meta:
             args = parts[1]
-            group = (args.get('folder') or 'D1', args['path'].replace('\\', '/'),
-                     args.get('encoding') or 'utf-8', meta['version'])
+            group = _read_key(meta.get('arguments', args), meta['version'])
             previous = covered.setdefault(group, [])
             if previous and not args.get('fresh'):
                 brief = _read_delta(parts, meta, previous)
@@ -983,6 +1019,14 @@ def receipt(node, tool, output, after_sha=None, *, ok=None, write_epoch=None):
         fields = {k: args[k] for k in ('path', 'folder') if k in args}
         if status_ok and after_sha:
             fields['references'] = list(args.get('references', ()))
+    elif name == 'browser_test':
+        # 不信任工具参数或聊天中粘贴的成功文本，只接受宿主执行器生成的结构化回执。
+        proof = getattr(output, 'browser_receipt', None)
+        if not proof:
+            return
+        fields = dict(path=args['path'], folder=args.get('folder') or 'D1', _browser=proof,
+                      _write_epoch=write_epoch, _case=acceptance.browser_case(args))
+        status_ok = status_ok and proof['frame'] and output.metadata.get('returncode') == 0
     elif name in ('run_test','run_program'):
         fields=acceptance.test_receipt(name,args)
         cov=acceptance.test_coverage(name,args)
@@ -1032,7 +1076,7 @@ def receipt(node, tool, output, after_sha=None, *, ok=None, write_epoch=None):
             fields['complete'] = bool(getattr(output,'complete',False))
     else:
         fields={k:args[k] for k in ('path','folder','target','id','start_line','end_line') if k in args}
-    evidence.append([name,fields,text[:1200] if name in ('review_artifact','create_artifact') else text[:120] if name in ('run_test','run_program','write_file') else '',status_ok])
+    evidence.append([name,fields,text[:1200] if name in ('review_artifact','create_artifact') else text[:120] if name in ('run_test','run_program','browser_test','write_file') else '',status_ok])
 
 
 def fold(node,window,compact,*,room=None):

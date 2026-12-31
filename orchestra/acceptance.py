@@ -35,7 +35,7 @@ def classify(text, reqs, tree, ledger):
         kind = '翻译'
     elif _RESEARCH.search(text):
         kind = '调研'
-    elif _DEV.search(text) or 'run_test' in ops:
+    elif _DEV.search(text) or 'run_test' in ops or 'browser_test' in ops:
         kind = '开发/修复'
     elif _DOCUMENT.search(text):
         kind = '数据/文档'
@@ -62,6 +62,15 @@ def classify(text, reqs, tree, ledger):
 
 
 _CACHED = '（幂等防重命中，已跳过重复执行）'
+_WEB_NAME = r'(?:真实)?(?:浏览器|Edge|Chrome)'
+_WEB_OPEN = re.compile(rf'(?:用|使用|在|通过)\s*{_WEB_NAME}\s*(?:中)?(?:直接)?打开\s*' +
+                       r'''[「“`"']?([\w./\\-]+\.html?)''', re.I)
+WEB_TEST = re.compile(
+    r'\bbrowser_test\b|(?:请|务必|要求|需要|必须|并|再|^)[ \t]*'
+    rf'(?:用|使用|在|通过)?[ \t]*{_WEB_NAME}[ \t]*(?:中)?(?:进行|执行|完成)?(?:交互|实际)?'
+    r'(?:实测|验收|测试|验证)(?!方案|流程|方法|原理|步骤|报告|工具|功能|时|后|过|发现|失败|通过)|'
+    r'(?:请|需要|要求|必须|执行|进行|运行|并|^)(?:网页自检|浏览器自检)(?!方案|流程|方法|工具|功能|时|后|过|失败|通过)|'
+    r'(?:请|务必|需要|必须|并|再)' + _WEB_OPEN.pattern, re.I | re.M)
 _TEST_SCRIPT = re.compile(r'(?:^|[/\\])(?:\w+_check|test_\w+|\w+_test)\.py$', re.I)
 _RUNNERS = 'npm|pnpm|yarn|cargo|go|dotnet'
 TEST_COMMAND = re.compile(
@@ -162,8 +171,16 @@ def test_coverage(tool, args):
     return dict(_test_runner=kind, _test_targets=targets, _test_folder=str(folder), _test_cwd=str(cwd).replace('\\', '/'), _test_filtered=bool(filtered))
 
 
+def browser_case(args):
+    # 复测按入口、窗口和具体操作区分；修复脚本或补充漏列依赖不改变用例身份。
+    case = [args.get('folder') or 'D1', args['path'], args.get('viewport', 'desktop'), args.get('steps', [])]
+    return hashlib.sha256(json.dumps(case, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
 def test_receipt(tool, args):
     """折叠和验收共用同项标识；仅保留测试类别、完整参数摘要及安全的自检名。"""
+    if tool == 'browser_test' and isinstance(args, dict) and args.get('_browser') and args.get('_case'):
+        return dict(_test_receipt='browser_test:' + args['_case'], name=args.get('path', ''))
     if tool not in ('run_test', 'run_program') or not isinstance(args, dict):
         return {}
     key = args.get('_test_receipt')
@@ -356,6 +373,8 @@ def _reported_read(text, item):
 def read_targets(text):
     """只延伸紧邻读操作的文件枚举，不把复现描述和下一分句的输出文件列入必读项。"""
     for item in READ_PATH.finditer(text):
+        if item[0].startswith('打开') and _WEB_OPEN.search(text[max(0,item.start()-20):item.end()]):
+            continue
         if _reported_read(text, item):
             continue
         folder = item['folder']
@@ -700,6 +719,57 @@ def _content_gaps(kind, text, output):
             yield '请补齐指定内容：' + field
 
 
+def _web_checks(tree, graph, calls, text, required, output, report):
+    """只核对每个用例的最近一次；首帧、交互与静态检查不可相互冒充。"""
+    from . import browser_check
+    latest = {(c['node'], c['args']['_case']): c for c in calls if c['tool'] == 'browser_test' and is_test(c)}
+    if not latest:
+        return [], False
+    rooms = {r['id']:r for r in graph.get('rooms', ())}
+    matches = _receipt_matcher(tree, graph)
+    valid, stale = [], False
+    for call in latest.values():
+        if not call['ok']:
+            continue
+        args = call['args']
+        proof = args['_browser']
+        try:
+            scope = areas.effective(graph, rooms[call['room_id']])
+            base, files = browser_check._inputs(scope, dict(folder=args['folder'], path=args['path'],
+                                                          files=[f['path'] for f in proof['files']]))
+            if (workspace.version_key(base) != proof['root'] or not proof['frame']
+                    or any(files_flow.version(files[f['path']]) != f['sha'] for f in proof['files'])):
+                stale = True
+                continue
+            valid.append((call, base / args['path'], proof))
+        except (KeyError, OSError, ValueError, RuntimeError, TypeError):
+            stale = True
+    gaps = []
+    if stale:
+        gaps.append('网页入口、依赖或授权已变化，请重新核对网页自检')
+    if not valid:
+        return gaps, stale
+
+    def observed(proof):
+        return any(item.get('changed') and item.get('after') for item in proof['checks'])
+
+    interactive = any(observed(proof) for _, _, proof in valid)
+    requested_interaction = required and re.search(r'交互|点击|点按|操作后', text)
+    if required:
+        targets = [m[1] for m in _WEB_OPEN.finditer(text)]
+        targets.extend(re.findall(r'''(?:实测|验收|测试|验证|网页自检)\s*[「“`"']?([\w./\\-]+\.html?)''', text, re.I))
+        for target in dict.fromkeys(targets):
+            if not any(matches(c, path, target) and (not interactive or not requested_interaction or observed(p))
+                       for c, path, p in valid):
+                gaps.append('未见指定网页的成功回执：' + target[:120])
+    if not interactive and (requested_interaction
+                            or re.search(r'(?:已(?:经)?(?:实测|验证)(?:了)?(?:点击|交互)|交互(?:测试|实测|验收)(?:已)?通过)', output)):
+        gaps.append('未见操作前后有变化的网页断言，不能仅凭首帧宣称交互通过')
+    report['browser'] = dict(cases=len(valid), interactions=sum(p['interactions'] for _, _, p in valid),
+                             assertions=sum(len(p['checks']) for _, _, p in valid), interactive=interactive)
+    return gaps, stale
+
+
 def inspect(tree, graph, text, output, ledger, report, required_ops):
     """返回缺口及已核对项。证据不足、无法访问、模型意见不等于有失败记录。"""
     gaps, kept = [], []
@@ -707,11 +777,21 @@ def inspect(tree, graph, text, output, ledger, report, required_ops):
     artifacts = current_artifacts(ledger.get('artifacts', []))
     succeeded = set(ledger.get('succeeded_tools', ()))
     failed, stale, passed = check_runs(calls, tree=tree)
+    web_required = 'browser_test' in required_ops
+    web_gaps, web_stale = _web_checks(tree, graph, calls, text, web_required, output, report)
+    gaps.extend(web_gaps)
+    stale = stale or web_stale
     # 只根据工具台账标注证据强度。没有运行授权也能完成静态交付，不能据此推断程序已实测。
     if failed:
         level, detail = 'failed', '自检失败'
     elif stale:
         level, detail = 'stale', '自检凭证失效'
+    elif web_required and (not report.get('browser') or web_gaps):
+        level, detail = 'unverified', '网页自检证据不足'
+    elif report.get('browser'):
+        web = report['browser']
+        level = 'browser_interaction' if web['interactive'] else 'browser_frame'
+        detail = ('已验证网页交互变化' if web['interactive'] else '仅验证网页首帧') + f" · {web['interactions']} 次操作 · {web['assertions']} 项断言"
     elif passed:
         level, detail = 'tested', '自检已通过'
     elif 'run_test' in required_ops or any(is_test(c) for c in calls):
@@ -730,7 +810,7 @@ def inspect(tree, graph, text, output, ledger, report, required_ops):
         report['failed_nodes'] = list(dict.fromkeys(node for node, *_ in failed if node))
     if stale:
         gaps.append('原自检凭证失效或仅有缓存，请对当前版本重新自检')
-    if passed and not failed and not stale:
+    if passed and not failed and not stale and not web_gaps and (not web_required or report.get('browser')):
         kept.append('自检已通过')
     if 'run_test' in required_ops and 'run_test' in succeeded:
         # 指定了命令、目录、文件或用例时，其他测试的成功回执不能替代。

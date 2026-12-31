@@ -588,7 +588,7 @@ class Job:
         names = list(grants)
         prompt = ('你是任务要求提取器。仅提取明确要求，不执行任务、不猜测。返回 JSON：'
                   '{"min_workers":0,"required_targets":[],"required_ops":[]}。'
-                  'min_workers 只计明确要求派工的下属，不计主管或全员限制中的人数。操作只选 write_file、run_test、create_artifact、review_artifact。'
+                  'min_workers 只计明确要求派工的下属，不计主管或全员限制中的人数。操作只选 write_file、run_test、browser_test、create_artifact、review_artifact。browser_test 只用于明确要求浏览器实测，复现描述不算。'
                   f'下属员工：{names}。任务：{n["message"][:4000]}\n验收：{self.t["criterion"]}')
         local = dict(chat, history=[], memory='', agent=False)
         for key in ('store', 'sid', 'summary'):
@@ -1328,7 +1328,7 @@ class Job:
                 self.t['write_epoch'] = int(self.t.get('write_epoch', 0)) + 1
             test_epoch = n.pop('test_write_epoch', None)
             epoch_for_receipt = (
-                test_epoch if tool['tool'] in ('run_test', 'run_program', 'project_test')
+                test_epoch if tool['tool'] in ('run_test', 'run_program', 'project_test', 'browser_test')
                 else self.t.get('write_epoch', 0) if is_real_change
                 else None
             )
@@ -2108,6 +2108,9 @@ class Job:
             room = dict(room, level=0, mounts=[], agent=False, delegate=False)
         grants = {k: v for k, v in grants.items() if v}
         tools = workspace.tools(room, grants, action=n.get('action', ''))
+        if ('browser_test' in tools and (self.t.get('portal_hops') or self.t.get('batch_targets')
+                or self.t['nodes'][0]['source'] != 'main' or n.get('kind') == 'notice' or scheduler.lightweight(n))):
+            tools.pop('browser_test')
         communications.expose(self, n, tools)
         if n.get('handoff_id'):
             tools['read_handoff'] = 'id'
@@ -2355,7 +2358,7 @@ class Job:
         if name=='read_result':
             out = work_state.open_result(self.db,self.t,n,room,args)
             return out,None
-        if name in ('run_test', 'run_program', 'project_test'):
+        if name in ('run_test', 'run_program', 'project_test', 'browser_test'):
             n['test_write_epoch'] = int(self.t.get('write_epoch', 0))
         if name=='run_test':
             n['test_epoch'] = self.t.get('workspace_epoch',0)

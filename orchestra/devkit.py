@@ -3,7 +3,7 @@ from functools import lru_cache
 
 READ = {'read_file','search_files','search_code','file_diff','read_result'}
 EDIT = {'edit_file','apply_patch','file_manage'}
-PROGRAM = {'git','project_test'}
+PROGRAM = {'git','project_test','browser_test'}
 
 
 def is_stat(call):
@@ -12,10 +12,10 @@ def is_stat(call):
 
 @lru_cache(maxsize=1)
 def definitions():
-    from . import source_tools, edit_tools, project_tools
+    from . import source_tools, edit_tools, project_tools, browser_check
     signatures={'read_result':'id,offset?,limit?'}
     labels={'read_result':'按编号读取本节点历史工具输出，offset 和 limit 为字符偏移和页长，不会重新执行'}
-    for module in (source_tools,edit_tools,project_tools):
+    for module in (source_tools,edit_tools,project_tools,browser_check):
         signatures.update(module.SIGNATURES)
         labels.update(module.DESCRIPTIONS)
     return signatures,labels
@@ -26,6 +26,7 @@ def tools(level):
         return {}
     allowed=READ.copy()
     if level>=2:allowed.update(EDIT)
+    if level>=3:allowed.add('browser_test')
     if level==5:allowed.update(PROGRAM)
     return {k:v for k,v in definitions()[0].items() if k in allowed}
 
@@ -34,13 +35,18 @@ def param(name,key):
     if name not in READ|EDIT|PROGRAM:return None
     from . import source_tools,edit_tools
     if name=='read_result' and key in ('offset','limit'):return dict(type='integer')
+    if name=='browser_test':
+        from . import browser_check
+        return {'files':dict(type='array', minItems=1, maxItems=64, items=dict(type='string', minLength=1, maxLength=512)),
+                'steps':dict(type='array', maxItems=24, items=browser_check.spec()),
+                'viewport':dict(type='string', enum=['desktop','mobile'])}.get(key)
     if name=='git' and key=='paths':return dict(type='array',items=dict(type='string'))
     return source_tools.PARAM_SPECS.get((name,key)) or edit_tools.PARAM_SPECS.get((name,key))
 
 
 def label(name,args):
     labels={'search_files':'查找文件','search_code':'搜索代码','edit_file':'局部编辑','apply_patch':'应用补丁',
-            'file_diff':'核对差异','file_manage':'管理文件','git':'Git','project_test':'项目检查','read_result':'找回记录'}
+            'file_diff':'核对差异','file_manage':'管理文件','git':'Git','project_test':'项目检查','browser_test':'网页自检','read_result':'找回记录'}
     return (labels[name]+' · '+str(args.get('action') or args.get('path') or args.get('query') or args.get('id') or ''))[:100]
 
 

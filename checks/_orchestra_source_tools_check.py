@@ -71,6 +71,9 @@ def check_cache(root):
     assert '当前版本已核验' not in index()
     node.pop('parent')
     assert hit() == whole and hit(fresh=True) is None and hit(encoding='gbk') is None
+    assert hit(folder='D1', encoding='UTF8').ref == ident and hit(folder='D2') is None
+    assert hit(folder='D1', encoding='utf_8_sig', start_line=2, end_line=2) == 'second'
+    assert hit(folder='D1', encoding='auto') is None and hit(start_line=1.0) is None
     sub = hit(start_line=2, end_line=3)
     assert sub == 'second\nthird' and sub.ranges == [[2, 3]] and not sub.complete
     assert sub.ref == ident and sub.version == part.version and hit(start_line=True) is None
@@ -164,6 +167,79 @@ def check_resources(root):
         unfiltered = read(head=65, fresh=True)
         assert blob in unfiltered and unfiltered.truncated and not unfiltered.folded and unfiltered.ranges == [[1, 1]]
     print('P37.5 跨块资源折叠、同行代码、覆盖区间、缓存、旧历史和强制读取 OK')
+
+
+def check_context_reuse(root):
+    folder = root / 'context'
+    folder.mkdir()
+    room = dict(id='one', mounts=[str(folder)], level=2)
+    node = tasks.node('main', 'one', '请读取 D1/index.html')
+    node.update(tool_names=['read_file', 'read_result'], file_versions={})
+    tree = dict(id='context', nodes=[node])
+    store = tasks.Store(root)
+    path = folder / 'index.html'
+    lines = [f'<div>ROW_{i:03d}__' + 'x' * 90 + '</div>' for i in range(1, 91)]
+    path.write_bytes(('\r\n'.join(lines) + '\r\n').encode())
+
+    def record(name='read_file', **args):
+        if name == 'read_file':
+            args.update(path=path.name)
+            out = workspace.execute(room, name, args, None, file_versions=node['file_versions'])
+        else:
+            out = work_state.open_result(store, tree, node, room, args)
+        ident = work_state.remember(store, tree, node, room, name, args, out)
+        work_state.receipt(node, dict(tool=name, args=args), out, ok=True)
+        node['steps'].append(json.dumps([name, args, out], ensure_ascii=False))
+        return ident
+
+    def build():
+        saved = json.dumps(node)
+        text, stats = work_state.context_with_stats(tree, node, room, 200000, store=store)
+        assert saved == json.dumps(node)
+        # 这里只计步骤正文，定位索引另含历史首行摘要。
+        return text[:len(text) - stats['index_chars']], stats
+
+    record()
+    ident = record(folder='D1')
+    record(encoding='UTF8', head=60)
+    record('read_result', id=ident, limit=24000)
+    full, section, recall = node['steps'][-3:]
+    raw_size = len('\n'.join(node['steps']))
+    text, stats = build()
+    assert all(text.count(line) == 1 for line in lines) and recall in text
+    assert stats['restored_reads'] == 0 and stats['dedup_chars'] > 24000
+    print(f'P37.6 同版全文、别名、节选与完整回查：原步骤 {raw_size}，含定位索引 {stats["chars"]} 字符 OK')
+    # 旧步骤淘汰，优先保留最新请求原文；缓存回填只能补足缺失行，不能重复或修改原证据。
+    node['steps'] = [section, recall]
+    text, stats = build()
+    assert all(text.count(line) == 1 for line in lines) and not stats['restored_reads'] and recall in text
+    node['steps'] = [section]
+    text, stats = build()
+    assert all(text.count(line) == 1 for line in lines) and stats['restored_reads'] == 1
+    assert section in text and '第 61-90 行' in text
+    node['steps'] = [recall]
+    record(start_line=22, end_line=59, fresh=True)
+    text, stats = build()
+    assert all(text.count(line) == 1 for line in lines) and node['steps'][-1] in text
+    assert '第 1-21 行' in text and '第 60-90 行' in text and f'历史资料 {ident}' in text
+    # 分页、历史内容不符及旧索引无正文摘要均不能据此收起原文件。
+    node['steps'] = [full]
+    record('read_result', id=ident, limit=750)
+    assert full in build()[0] and node['steps'][-1] in build()[0]
+    node['steps'] = [full, recall.replace('ROW_030', 'ALT_030')]
+    assert full in build()[0]
+    node['steps'] = [full, recall]
+    row = next(r for r in node['work_index'] if r['id'] == ident)
+    digest = row.pop('body_digest')
+    assert full in build()[0]
+    row['body_digest'] = digest
+    node['steps'] = [section]
+    node['tool_names'].remove('read_result')
+    assert lines[-1] not in build()[0]
+    node['tool_names'].append('read_result')
+    path.write_bytes(path.read_bytes().replace(b'ROW_089', b'NEW_089'))
+    assert lines[-1] not in build()[0] and not build()[1]['restored_reads']
+    print('P37.6 回填仅补缺行、保留强制复查、分页与旧快照隔离、撤权外改失效 OK')
 
 
 def check(root):
@@ -276,3 +352,4 @@ if __name__ == '__main__':
         check(Path(temp))
         check_cache(Path(temp))
         check_resources(Path(temp))
+        check_context_reuse(Path(temp))

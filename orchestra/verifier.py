@@ -10,6 +10,7 @@ _CN_NUM = {**dict(two=2, three=3, four=4, five=5, six=6), "两": 2, "二": 2, "�
 _OP_PATTERNS = (
     ("write_file", re.compile(r"(?:写入文件|保存(?:到|为)文件|写入工作区|修改文件|生成文件|新建文件|创建文件|写文件|write_file|\b(?:write|save) (?:a |the )?file\b)|" + acceptance.WRITE_PATH.pattern, re.I)),
     ("create_artifact", re.compile(r"(?:创建(?:独立)?成果|生成\s*Artifact|create_artifact)", re.I)),
+    ("browser_test", acceptance.WEB_TEST),
     ("run_test", re.compile(r"(?:(?:运行|执行|跑(?:一下|通)?|必须通过|必须|并)[ \t]*(?:单元测试|测试|自检)|run_test|\brun (?:the )?tests?\b)|" + acceptance.TEST_COMMAND.pattern, re.I)),
     ("review_artifact", re.compile(r"(?:提交(?:审核|审查)|review_artifact|request_review)")),
 )
@@ -134,6 +135,8 @@ def enrich_requirements(reqs, data, names):
 
 
 def successful(tool, output):
+    if tool == 'browser_test':
+        return bool(getattr(output, 'browser_receipt', {}).get('frame') and output.metadata.get('returncode') == 0)
     # 结构化工具返回对象（ReadResult/Reused/WriteResult/edit_tools.Result）不从文件正文推断成败。
     if hasattr(output, 'version') and hasattr(output, 'total_lines'):
         return True
@@ -278,7 +281,11 @@ def detect_fabrication(node, candidate_text, ledger, *, reqs=None, is_root=False
             continue
         if pat.search(text) and tool_name not in all_tools:
             issues.append(f"回答声称已完成 {tool_name} 操作，但执行台账中无对应成功调用记录")
-    if (all_tools.intersection(('write_file', 'edit_file', 'apply_patch'))
+    web_claim = re.search(r'(?:^|[，。；：\n])\s*(?:我|本次)?(?:已(?:经)?(?:在|用|通过)?(?:浏览器|Edge|Chrome)(?:中)?(?:完成)?(?:实测|运行验证|验收)|(?:浏览器|Edge|Chrome)(?:实测|验收|测试)(?:已)?通过)(?!后|时)', text, re.I)
+    if web_claim and not any(c.get('tool') == 'browser_test' and c.get('ok') and (c.get('args') or {}).get('_browser', {}).get('frame')
+                             for c in ledger.get('tool_calls', ())):
+        issues.append('没有网页自检成功回执，不能将普通测试称为浏览器实测；请按已有证据更正说明')
+    elif (all_tools.intersection(('write_file', 'edit_file', 'apply_patch'))
             and not all_tools.intersection(('run_test', 'run_program'))
             and re.search(r'(?:^|[，。；：\n])\s*(?:我|本次)?(?:已(?:经)?(?:在|用)?(?:浏览器|Edge|Chrome)?(?:实测|运行验证)|(?:浏览器)?实测(?:已)?通过)(?!后|时)', text, re.I)):
         issues.append('交付声称已实测，但没有运行回执；请按已有证据更正说明，勿擅自运行')
@@ -326,6 +333,8 @@ def _revoke_clause_ops(clause):
             revoked.add(op)
     if re.search(r'(?:测试|自检|单测|单元测试|pytest|unittest)', clause, re.I):
         revoked.add('run_test')
+        if not re.search(r'单元|pytest|unittest|单测', clause, re.I):
+            revoked.add('browser_test')
     revoked_json = bool(re.search(r'\bjson\b', clause, re.I))
     revoked_indep = bool(re.search(r'独立(?:复核|审核|审查|评审|验收|复审)|交叉复核|independent review', clause, re.I))
     revoked_fields = set(re.findall(r'(?:包含|保留)(?:字段|标题)?[“「`"]([^”」`"\n]{1,64})[”」`"]', clause))

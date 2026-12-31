@@ -153,7 +153,7 @@ def transfer(source, dest, tree=None):
 
 
 def record(node, name, output):
-    if name not in ('write_file','generate_image','create_artifact','review_artifact','run_test','run_program',
+    if name not in ('write_file','generate_image','create_artifact','review_artifact','run_test','run_program','browser_test',
                     'schedule_task','cancel_schedule','request_task','dispatch_parallel','dispatch_plan'):
         return
     from .verifier import successful

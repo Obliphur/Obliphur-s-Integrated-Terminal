@@ -55,6 +55,8 @@ def tools(room, downstream, action=""):
         result.update(request_access="message")
     from . import devkit
     result.update(devkit.tools(level))
+    if not room.get('mounts') or room.get('deny_files') or room.get('portal') or room.get('mode','controlled') != 'controlled':
+        result.pop('browser_test', None)
     if len(room.get('mounts', ())) == 1:
         # 只有唯一挂载时，运行层本就允许省略 D1。协议与实际校验保持一致。
         for name in ('list_files', 'write_file', 'run_test', 'handoff_file'):
@@ -215,6 +217,9 @@ def execute(room, name, args, approve, revision_store=None, revision_meta=None, 
     if name in edit_tools.SIGNATURES:
         return edit_tools.execute(room,name,args,approve,revision_store,revision_meta,
                                   file_versions=file_versions,begin_write=begin_write,write_grant=write_grant)
+    if name == 'browser_test':
+        from . import browser_check
+        return browser_check.execute(room, args, approve, cancel=cancel, progress=progress, timeout=timeout)
     if name in project_tools.SIGNATURES:
         return project_tools.execute(room,name,args,approve,begin=begin_write,cancel=cancel,progress=progress)
     if full and name == 'run_program':
