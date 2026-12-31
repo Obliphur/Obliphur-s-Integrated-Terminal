@@ -1253,12 +1253,16 @@ function rememberViewMode(mode) {
 
 let STATE = null;
 // 只改变本地显示，不删除已有立牌，也不触发生成请求。
-let pixelTrial=true, cameraQuarter=0;
+let actorStyle="pawn", pixelTrial=false, cameraQuarter=0;
 // 仅本次躺卧的显示选择；不写存档，不执行更衣或收纳。
 let bedCover=null;
 function inBed(p){return p?.map_kind==='bed'&&p.posture==='lie'}
 function covered(p,me){return inBed(p)&&(me?(bedCover?.value??currentRoomLight()==='night'):p.appearance?.expression==='sleep')}
-try {pixelTrial=localStorage.getItem('oitRoomActorStyle')!=='standee';}catch{}
+try {
+  const savedStyle=localStorage.getItem('oitRoomActorStyleV2');
+  if(savedStyle==='pawn'||savedStyle==='pixel'||savedStyle==='standee')actorStyle=savedStyle;
+}catch{}
+pixelTrial=actorStyle==='pixel';
 let recoveringScene=false;
 let lastMapSig = "";
 let lastOccSig = "";
@@ -1656,7 +1660,7 @@ function renderScene(st) {
     recoveringScene=true;
     try{
       roomMeter.cancel();
-      pixelTrial=false;cameraQuarter=0;
+      actorStyle="pawn";pixelTrial=false;cameraQuarter=0;
       const stage=document.getElementById("sceneStage");
       stage.dataset.rsSig="";
       stage.replaceChildren();
@@ -1685,21 +1689,24 @@ function drawRoomScene(st) {
   const sleeper=st.world?.actors?.user;
   const bedKey=JSON.stringify([st.room.id,sleeper?.location?.furniture_id,sleeper?.location?.slot_id]);
   if(!inBed(sleeper)||bedCover?.key!==bedKey)bedCover=inBed(sleeper)?{key:bedKey}:null;
+  const useIsoPawn = viewMode === "iso" && actorStyle === "pawn";
+  const useIsoPixel = viewMode === "iso" && pixelTrial;
+  const useIsoStandee = viewMode === "iso" && actorStyle === "standee";
   const enriched = Object.assign({}, st, {
     furnitureFrames: Object.fromEntries(Object.entries(st.furniture_art?.ready||{}).map(([id,name])=>
       [id,apiUrl('/api/visual/furniture/'+encodeURIComponent(name))])),
     lamp_mode: st.lamp_mode || "off",
-    show_pin_avatar: st.show_pin_avatar !== false,
+    show_pin_avatar: useIsoPawn ? false : (st.show_pin_avatar !== false),
     occupants: (st.occupants || []).map(o => Object.assign({}, o, {
       pixelModel:st.world?.actors?.[o.id]?.appearance?.model,
-      pixelDir: pixelTrial && viewMode==="iso" && st.world?.actors?.[o.id]?.appearance?.model &&
+      pixelDir: useIsoPixel && st.world?.actors?.[o.id]?.appearance?.model &&
         st.world?.actors?.[o.id]?.facing ? RoomPixel.direction(st.world.actors[o.id].facing) : null,
-      pixelPose:pixelTrial && viewMode==="iso" ? (()=>{
+      pixelPose: useIsoPixel ? (()=>{
         const p=st.world?.actors?.[o.id];
         return covered(p,o.id==='user')?{...p,appearance:{...p.appearance,covered:true}}:p;
       })() : null,
-      avatar_url: o.avatar_file ? apiUrl("/api/avatar/" + encodeURIComponent(o.avatar_file) + "?v=" + encodeURIComponent(o.avatar_revision || "")) : "",
-      standee_url: o.standee_file ? apiUrl("/api/visual/standee/" + encodeURIComponent(o.standee_file)) : "",
+      avatar_url: useIsoPawn ? "" : (o.avatar_file ? apiUrl("/api/avatar/" + encodeURIComponent(o.avatar_file) + "?v=" + encodeURIComponent(o.avatar_revision || "")) : ""),
+      standee_url: useIsoStandee && o.standee_file ? apiUrl("/api/visual/standee/" + encodeURIComponent(o.standee_file)) : "",
     })),
   });
   window.RoomScene.render(stage, enriched, {
@@ -3973,6 +3980,14 @@ let trialPersona='claudia';
 document.getElementById("btnPixel").addEventListener("click",()=>{
   closeRoomMenus();
   let walking=false;
+  const applyActorStyle=(style)=>{
+    actorStyle=style;
+    pixelTrial=style==='pixel';
+    try{localStorage.setItem('oitRoomActorStyleV2',style);}catch{}
+    closeModal();
+    if(style==='pixel' && viewMode==="plan")chooseViewMode("iso");
+    else if(STATE)renderScene(STATE);
+  };
   openModal("常服试装",body=>{
     const who=document.createElement("select"), face=document.createElement("select");
     for(const name of ["Claudia","Charlotte","Gemina"])who.add(new Option(name,name.toLowerCase()));
@@ -3998,13 +4013,12 @@ document.getElementById("btnPixel").addEventListener("click",()=>{
     toggle.onclick=()=>{walking=!walking;draw()};
     body.append(row,who,face,toggle);
     draw();
-  },[{label:"关闭",onClick:closeModal},{label:pixelTrial?"切换为原立牌":"切换为像素人物",accent:true,onClick:()=>{
-    pixelTrial=!pixelTrial;
-    try{localStorage.setItem('oitRoomActorStyle',pixelTrial?'pixel':'standee');}catch{}
-    closeModal();
-    if(pixelTrial && viewMode==="plan")chooseViewMode("iso");
-    else if(STATE)renderScene(STATE);
-  }}]);
+  },[
+    {label:"关闭",onClick:closeModal},
+    {label:"几何体小人",accent:actorStyle==='pawn',onClick:()=>applyActorStyle('pawn')},
+    {label:"像素人物",accent:actorStyle==='pixel',onClick:()=>applyActorStyle('pixel')},
+    {label:"场景立牌",accent:actorStyle==='standee',onClick:()=>applyActorStyle('standee')},
+  ]);
 });
 document.getElementById("btnRenovate").addEventListener("click", openRenovateModal);
 document.getElementById("btnCreate").addEventListener("click", openCreateRoomModal);

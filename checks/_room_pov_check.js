@@ -208,6 +208,16 @@ async function run() {
     const ready = () => page.waitForFunction(() => !!window.frame());
     const requests = () => actions.filter(t => t === 'live_pov').length;
     await svg('iso');
+    const defaultActors = await page.evaluate(() => {
+      const actors = [...document.querySelectorAll('#sceneStage svg.scene-svg g.rs-actor')];
+      return {
+        count: actors.length,
+        allPawn: actors.length > 0 && actors.every(a =>
+          !a.querySelector('.rs-pixel, .rs-supported, .rs-standee-img, .rs-standee-acrylic') &&
+          !!a.querySelector('path') && !!a.querySelector('circle')),
+      };
+    });
+    assert(defaultActors.allPawn, '默认剖面图应渲染几何体小人: ' + JSON.stringify(defaultActors));
     await checkFurniture(page);
     await checkMixedLayers(page);
     assert(!actions.some(t=>['wardrobe_sheet','outfit_art'].includes(t)));
