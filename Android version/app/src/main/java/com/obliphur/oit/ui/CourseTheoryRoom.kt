@@ -15,7 +15,7 @@ import kotlinx.coroutines.delay
 internal fun TheoryRoom(drill: TheoryItem, input: MusicMidiInput, piano: CoursePiano,
                         held: Set<Int>, key: (Int, Boolean) -> Unit, virtual: Boolean, connected: Boolean,
                         formal: Boolean, message: String, foreground: Boolean, settings: () -> Unit,
-                        leave: () -> Unit, mark: (CourseMark) -> Unit) {
+                        leave: () -> Unit, mark: (CourseMark, CourseMusicReview?) -> Unit) {
     val o = LocalOit.current
     val staff = remember { drill.staff() }
     val whites = remember { (48..84).filter { it % 12 in listOf(0,2,4,5,7,9,11) } }
@@ -55,8 +55,9 @@ internal fun TheoryRoom(drill: TheoryItem, input: MusicMidiInput, piano: CourseP
     }
     fun submit(choice: String = "") {
         val elapsed = SystemClock.elapsedRealtime() - started
-        val correct = drill.correct(keys, input.onsetTimes(), choice)
-        mark(drill.mark(correct, elapsed, replays))
+        val times = input.onsetTimes()
+        val correct = drill.correct(keys, times, choice)
+        mark(drill.mark(correct, elapsed, replays), CourseMusicReview.drill(drill, keys, times))
     }
     Column(Modifier.fillMaxSize().background(o.bg).padding(horizontal = 10.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

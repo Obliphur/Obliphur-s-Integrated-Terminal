@@ -26,6 +26,10 @@ def _beats_per_measure(time_sig: str) -> float:
         return 4.0
 
 
+def _measure_number(note: dict, meter: float, start: int) -> int:
+    return int(note.get("measure") or start + int(float(note["beat"]) // meter))
+
+
 def grade_theory_session(results: list[dict], unit_id: str = "0.1") -> dict:
     if not results:
         return {
@@ -271,6 +275,30 @@ def _align_performance(beat_groups: list[list[tuple[int, dict]]], notes_on: list
     return matched
 
 
+def _match_take(exp_sorted, notes_on, target_beat_ms):
+    """本地打分与模型复盘沿用同一组拍位匹配和速度样本。"""
+    beat_groups: list[list[tuple[int, dict]]] = []
+    for ei, en in enumerate(exp_sorted):
+        b = float(en["beat"])
+        if beat_groups and abs(b - float(beat_groups[-1][0][1]["beat"])) <= 1e-3:
+            beat_groups[-1].append((ei, en))
+        else:
+            beat_groups.append([(ei, en)])
+
+    matched = _align_performance(beat_groups, notes_on, target_beat_ms)
+    matched_pairs = sorted(matched.items())
+    beat_ms_estimates: list[float] = []
+    for k in range(1, len(matched_pairs)):
+        pei, pri = matched_pairs[k - 1]
+        ei, ri = matched_pairs[k]
+        db = float(exp_sorted[ei]["beat"]) - float(exp_sorted[pei]["beat"])
+        dt = float(notes_on[ri]["ts_ms"]) - float(notes_on[pri]["ts_ms"])
+        if db > 0.1 and dt > 0:
+            beat_ms_estimates.append(dt / db)
+
+    return matched, beat_ms_estimates
+
+
 def grade_performance_take(
     expected_notes: list[dict],
     recorded_events: list[dict],
@@ -278,6 +306,7 @@ def grade_performance_take(
     kind: str = "repertoire",
     articulation: str = "normal",
     time_sig: str = "4/4",
+    start_measure: int = 1,
 ) -> dict:
     if not expected_notes:
         return {
@@ -307,7 +336,7 @@ def grade_performance_take(
             "speed_ratio": 0.0,
             "pitch_error_rate": 1.0,
             "long_pauses": 0,
-            "red_measures": [1],
+            "red_measures": [start_measure],
             "note_results": [{"index": i, "ok": False} for i in range(len(expected_notes))],
             "highlights": [],
             "weaknesses": ["未录到有效按键"],
@@ -322,22 +351,14 @@ def grade_performance_take(
     note_results: list[dict] = []
     red_measures_set: set[int] = set()
 
-    beat_groups: list[list[tuple[int, dict]]] = []
-    for ei, en in enumerate(exp_sorted):
-        b = float(en["beat"])
-        if beat_groups and abs(b - float(beat_groups[-1][0][1]["beat"])) <= 1e-3:
-            beat_groups[-1].append((ei, en))
-        else:
-            beat_groups.append([(ei, en)])
-
     target_beat_ms = 60000.0 / bpm_target
-    matched = _align_performance(beat_groups, notes_on, target_beat_ms)
+    matched, beat_ms_estimates = _match_take(exp_sorted, notes_on, target_beat_ms)
     matched_pairs = sorted(matched.items())
     for ei, en in enumerate(exp_sorted):
         ok = ei in matched
         note_results.append({"index": ei, "midi": int(en["midi"]), "beat": en["beat"], "ok": ok})
         if not ok:
-            red_measures_set.add(int(float(en["beat"]) // bpm_measures) + 1)
+            red_measures_set.add(_measure_number(en, bpm_measures, start_measure))
 
     extra_wrong = max(0, len(notes_on) - len(matched_pairs))
     matched_count = len(matched_pairs)
@@ -348,15 +369,6 @@ def grade_performance_take(
     pitch_score = max(0.0, 40.0 * (pitch_acc - extra_penalty))
 
     # 2. 估算实际速度 & 节奏稳度 & 停顿检测（用相邻音符局部时距评估，避免单次停顿或首音错弹导致后续小节连片飘红）
-    beat_ms_estimates: list[float] = []
-    for k in range(1, len(matched_pairs)):
-        pei, pri = matched_pairs[k - 1]
-        ei, ri = matched_pairs[k]
-        db = float(exp_sorted[ei]["beat"]) - float(exp_sorted[pei]["beat"])
-        dt = float(notes_on[ri]["ts_ms"]) - float(notes_on[pri]["ts_ms"])
-        if db > 0.1 and dt > 0:
-            beat_ms_estimates.append(dt / db)
-
     if beat_ms_estimates:
         est_beat_ms = statistics.median(beat_ms_estimates)
         achieved_bpm = round(60000.0 / max(150.0, est_beat_ms), 1)
@@ -378,11 +390,11 @@ def grade_performance_take(
             err_beats = abs(act_gap_beats - exp_gap_beats)
             timing_errors.append(min(err_beats, 2.5))
             if err_beats > 0.45:
-                measure_no = int(float(exp_sorted[ei]["beat"]) // bpm_measures) + 1
+                measure_no = _measure_number(exp_sorted[ei], bpm_measures, start_measure)
                 red_measures_set.add(measure_no)
             if act_gap_beats - exp_gap_beats > 2.0:
                 long_pauses += 1
-                measure_no = int(float(exp_sorted[ei]["beat"]) // bpm_measures) + 1
+                measure_no = _measure_number(exp_sorted[ei], bpm_measures, start_measure)
                 red_measures_set.add(measure_no)
         else:
             timing_errors.append(0.0)

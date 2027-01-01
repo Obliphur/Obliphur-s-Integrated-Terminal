@@ -173,14 +173,21 @@ object MusicMidi {
             else { unused.remove(i); matched.add(r to perf[i]) }
         }
         val onset = matched.map { (r, p) -> p.on / ratio - r.on }; val durations = matched.map { (r, p) -> p.duration / ratio - r.duration }
+        return differenceSummary(matched.size, missing.map { it.pitch }, unused.sorted().map { perf[it].pitch },
+            onset, durations, duration(pScore), ratio)
+    }
+
+    /** 文件复盘与课程实弹共用的差异摘要，时距与时值偏差以秒计。 */
+    internal fun differenceSummary(hits: Int, missing: List<Int>, extras: List<Int>, onset: List<Double>,
+                                   durations: List<Double>, length: Double, ratio: Double): JSONObject {
         fun mean(values: List<Double>, absolute: Boolean = false): Any = if (values.isEmpty()) JSONObject.NULL else (values.sumOf { if (absolute) abs(it) else it } / values.size * 1000).roundToLong()
-        fun counts(ns: List<Note>) = JSONObject().apply { ns.groupingBy { it.pitch }.eachCount().forEach { (pitch, n) -> put(pitch.toString(), n) } }
-        return JSONObject().put("schema", 1).put("summary", JSONObject().put("reference_notes", ref.size).put("performance_notes", perf.size)
-            .put("matched", matched.size).put("missing", missing.size).put("extra", unused.size).put("performance_duration_ms", (duration(pScore) * 1000).roundToLong())
+        fun counts(ns: List<Int>) = JSONObject().apply { ns.groupingBy { it }.eachCount().forEach { (pitch, n) -> put(pitch.toString(), n) } }
+        return JSONObject().put("schema", 1).put("summary", JSONObject().put("reference_notes", hits + missing.size).put("performance_notes", hits + extras.size)
+            .put("matched", hits).put("missing", missing.size).put("extra", extras.size).put("performance_duration_ms", (length * 1000).roundToLong())
             .put("tempo_ratio_percent", (ratio * 100).roundToLong()).put("onset_error_ms_mean", mean(onset)).put("onset_error_ms_abs_mean", mean(onset, true))
             .put("duration_error_ms_abs_mean", mean(durations, true)))
             .put("largest_timing_errors_ms", JSONArray(onset.map { (it * 1000).roundToLong() }.sortedByDescending { abs(it) }.take(8)))
-            .put("missing_pitch_counts", counts(missing)).put("extra_pitch_counts", counts(unused.sorted().map { perf[it] }))
+            .put("missing_pitch_counts", counts(missing)).put("extra_pitch_counts", counts(extras))
     }
 
     /** 实时输入和转录共用秒→固定速度 MIDI，保留控制器和尾部时长。 */

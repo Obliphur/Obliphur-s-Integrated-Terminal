@@ -448,6 +448,27 @@ object CoursePerformance {
             }
         }
 
+    internal fun measureLength(piece: JSONObject): Double {
+        val sig = piece.optString("time_sig", "4/4").split('/')
+        return (sig.first().toDoubleOrNull() ?: 4.0) * 4 / (sig.getOrNull(1)?.toDoubleOrNull() ?: 4.0)
+    }
+
+    internal fun measureNumber(piece: JSONObject, note: JSONObject, meter: Double) =
+        note.optInt("measure", piece.optInt("start_measure", 1) + (note.getDouble("beat") / meter).toInt())
+
+    internal fun match(notes: List<JSONObject>, played: List<MusicMidi.Note>): Map<Int, Int> {
+        val used = mutableSetOf<Int>()
+        var cursor = 0
+        return notes.mapIndexedNotNull { index, note ->
+            val i = (maxOf(0, cursor - 2) until minOf(played.size, cursor + 5)).firstOrNull {
+                it !in used && played[it].pitch == note.getInt("midi")
+            } ?: return@mapIndexedNotNull null
+            used.add(i)
+            cursor = maxOf(cursor, i + 1)
+            index to i
+        }.toMap()
+    }
+
     fun evaluate(piece: JSONObject, take: List<MusicMidi.Note>): CourseMark {
         val played = take.sortedWith(compareBy({ it.on }, { it.pitch }))
         require(played.isNotEmpty()) { tr("尚未收到 MIDI 音符，请重新录制") }
@@ -455,16 +476,7 @@ object CoursePerformance {
             .sortedWith(compareBy({ it.getDouble("beat") }, { it.getInt("midi") }))
         val target = piece.getDouble("target_bpm")
         val sight = piece.optString("kind") == "sight_reading"
-        val used = mutableSetOf<Int>()
-        var cursor = 0
-        val pairs = notes.mapNotNull { note ->
-            val i = (maxOf(0, cursor - 2) until minOf(played.size, cursor + 5)).firstOrNull {
-                it !in used && played[it].pitch == note.getInt("midi")
-            } ?: return@mapNotNull null
-            used.add(i)
-            cursor = maxOf(cursor, i + 1)
-            note to played[i]
-        }
+        val pairs = match(notes, played).map { (i, j) -> notes[i] to played[j] }
         val accuracy = pairs.size.toDouble() / notes.size
         val extra = minOf(0.25, (played.size - pairs.size) * 0.35 / notes.size)
         val pitch = maxOf(0.0, 40 * (accuracy - extra))
@@ -500,8 +512,8 @@ object CoursePerformance {
             if (!sight && ((ratio < 0.75) || (isEmpty() && score >= 75 && ratio < 0.85))) add(tr("未达到目标速度"))
         }
         val hits = pairs.mapTo(mutableSetOf()) { it.first }
-        val meter = piece.getString("time_sig").substringBefore('/').toInt()
-        val misses = notes.filterNot { it in hits }.map { it.getDouble("beat").toInt() / meter + 1 }.distinct()
+        val meter = measureLength(piece)
+        val misses = notes.filterNot { it in hits }.map { measureNumber(piece, it, meter) }.distinct()
         val review = if (misses.isEmpty()) "" else "\n" + tr("漏音小节") + " · " + misses.joinToString(", ")
         return CourseMark(score, tr("命中 {hit}/{total} · {bpm} BPM", "hit" to pairs.size, "total" to notes.size,
             "bpm" to bpm) + "\n" + tr("音准 {p}/40 · 节奏 {r}/45 · 触键 {t}/15",

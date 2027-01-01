@@ -182,6 +182,7 @@ def _parse_staff_measures(staff_elem: ET.Element, hand: str, start_measure: int,
                         notes.append({
                             "midi": midi,
                             "beat": round(cursor, 4),
+                            "measure": m_idx,
                             "dur": round(dur, 4),
                             "hand": hand,
                         })
@@ -260,6 +261,12 @@ def extract_mscx_excerpt(
         final_notes.sort(key=lambda x: (x["beat"], x["midi"]))
         clef = "grand" if lh_notes else "treble"
 
+    # 常规谱面只需拍位；弱起、变拍等无法按首拍号推算的位置才额外保留原谱小节号。
+    from .music_grader import _beats_per_measure
+    meter = _beats_per_measure(time_sig)
+    for note in final_notes:
+        if note["measure"] == start_m + int(note["beat"] // meter):
+            del note["measure"]
     end_m = min(total_m, start_m + num_m - 1) if total_m else start_m
     return {
         "notes": final_notes,

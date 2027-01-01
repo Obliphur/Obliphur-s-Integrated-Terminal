@@ -2,6 +2,48 @@
 """长期课程跟谱器、自动翻页、演奏视奏工作台与 MIDI 处理。"""
 
 JS_MUSIC_PERF = r"""// ---------------- 轨道 2：演奏与视奏工作台 ----------------
+// 每遍单独持有录制快照；不把原始事件或模型输出写进交卷数据。
+const performanceReviews = new WeakMap();
+let reviewSerial = 0;
+function reviewTake(exercise, events) {
+  if (!exercise.notes?.length || !events.some(e => e.type === 'on')) return null;
+  return {id: ++reviewSerial, exercise, events: events.slice(), busy: false, text: '', error: ''};
+}
+
+function drillReview(target, pitches, taps, chord = false) {
+  const rhythm = !!target.beats;
+  const notes = (target.beats || target.play || target.midis || []).map((v, i) =>
+    ({beat: rhythm ? v : (chord ? 0 : i), midi: rhythm ? 60 : v}));
+  const events = (rhythm ? taps : pitches).map((v, i) =>
+    ({type: 'on', midi: rhythm ? 60 : v, ts_ms: rhythm ? v : i}));
+  return reviewTake({notes, bpm: target.bpm || 66, review_mode: rhythm ? 'rhythm' : 'pitch'}, events);
+}
+
+function reviewSlot(take) {
+  return take ? `<div data-review="${take.id}"></div>` : '';
+}
+
+function bindPerformanceReview(area, take) {
+  if (!take) return;
+  const box = area.querySelector(`[data-review="${take.id}"]`);
+  if (!box) return;
+  box.innerHTML = take.text ? `<div style="white-space:pre-wrap;overflow-wrap:anywhere"><strong>演奏评判</strong><br>${esc(take.text)}</div>`
+    : `<button type="button" class="btn btn-sm" ${take.busy ? 'disabled' : ''}>${take.busy ? '评判中…' : '演奏评判'}</button>
+       ${take.error ? `<span style="color:var(--err)">${esc(take.error)}</span>` : ''}`;
+  if (take.busy || take.text) return;
+  box.querySelector('button').onclick = async () => {
+    if (take.busy || take.text) return;
+    take.busy = true;
+    take.error = '';
+    bindPerformanceReview(area, take);
+    const res = await postAction({type:'ai_performance_review', exercise:take.exercise, events:take.events});
+    take.busy = false;
+    if (res?.ok && res.review) take.text = res.review;
+    else take.error = res?.error || '评判失败，请重试。';
+    bindPerformanceReview(area, take);
+  };
+}
+
 function savedRecDelayMode() {
   try {
     return localStorage.getItem('oit_course_rec_delay') || 'auto';
@@ -281,6 +323,7 @@ function renderPerfWorkspace(area) {
   if (!ex) return;
   const curBpm = Math.round((ex.target_bpm || 60) * w.bpmRatio);
   const res = w.lastResult;
+  const take = res && performanceReviews.get(res);
 
   area.innerHTML = `
     <div class="row">
@@ -335,7 +378,7 @@ function renderPerfWorkspace(area) {
         <div class="spacer"></div>
         <span class="pill" id="followStatusPill">${w.follower && w.follower.hasLocked() ? `跟谱中 · 第 ${w.follower.currentMeasure()} 小节 (${w.follower.progressPct()}%)` : '等待琴键跟谱…'}</span>
       </div>
-      <div class="staff-box" id="staffBox">${renderStaffSVG(ex.notes, ex.clef, res ? res.note_results : null, (w.follower && w.follower.hasLocked()) ? w.followBeat : w.activeBeat, ex.time_sig, w.startMeasure || 1)}</div>
+      <div class="staff-box" id="staffBox">${renderStaffSVG(ex.notes, ex.clef, res && (!take || take.exercise.notes === ex.notes) ? res.note_results : null, (w.follower && w.follower.hasLocked()) ? w.followBeat : w.activeBeat, ex.time_sig, w.startMeasure || 1)}</div>
       <div class="row">
         <select class="select" id="recDelaySelect" ${(w.recording || w.prepLeft > 0) ? 'disabled' : ''}>
           <option value="auto" ${w.recDelayMode==='auto'?'selected':''}>延时: 自动(视奏${ex.prep_sec||30}s/其他3s)</option>
@@ -372,10 +415,12 @@ function renderPerfWorkspace(area) {
         ${res.hard_gate_failed.length ? `<div style="color:var(--err)">触发硬门槛：${res.hard_gate_failed.join('；')}</div>` : ''}
         <div class="dim">亮点：${(res.highlights||[]).join('；') || '—'}</div>
         <div class="dim">改进点：${(res.weaknesses||[]).join('；') || '无'}</div>
+        ${reviewSlot(take)}
       </div>
     ` : ''}
   `;
 
+  bindPerformanceReview(area, take);
   if ($('btnAskPerfTeacher')) {
     $('btnAskPerfTeacher').onclick = () => {
       const ex = (workspace && Array.isArray(workspace.exercises) && workspace.exercises[workspace.exIdx]) || {};
@@ -390,6 +435,7 @@ function renderPerfWorkspace(area) {
   if ($('btnNewSR')) $('btnNewSR').onclick = async () => {
     stopPerfTimers();
     w.recording = false; w.prepLeft = 0; w.lastResult = null;
+    delete w.takeResults[w.exIdx];
     const r = await postAction({type: 'new_sight_reading', unit_id: w.unitId});
     if (r && r.ok && r.exercise) {
       w.exercises[w.exIdx] = r.exercise;
@@ -502,6 +548,7 @@ function startActualRec() {
   if (w.follower) w.follower.reset();
   w.followBeat = 0;
   const curBpm = Math.round((ex.target_bpm || 60) * w.bpmRatio);
+  w.recordingBpm = curBpm;
   const beatMs = 60000 / curBpm;
   if (w.metronomeOn) playClick(true);
   w.metroTimer = setInterval(() => {
@@ -514,22 +561,26 @@ function startActualRec() {
 
 async function stopAndGradePerf() {
   const w = workspace;
-  const ex = currentPerfEx();
+  if (!w?.recording) return;
+  const ex = currentPerfEx(), index = w.exIdx, events = w.recordedEvents;
+  const take = reviewTake({...ex, practice_bpm:w.recordingBpm}, events);
   stopPerfTimers();
   w.recording = false;
   w.activeBeat = null;
   const res = await postAction({
     type: 'grade_performance_take',
     exercise: ex,
-    events: w.recordedEvents,
+    events,
   });
+  if (workspace !== w || w.exIdx !== index || ex !== currentPerfEx() || events !== w.recordedEvents) return;
   if (res && res.ok) {
+    if (take) performanceReviews.set(res.result, take);
     w.lastResult = res.result;
     w.takeResults[w.exIdx] = res.result;
     if (w.loopPractice && ex.auto_generated) {
       w.loopCount = (w.loopCount || 0) + 1;
       const rr = await postAction({type: 'new_sight_reading', unit_id: w.unitId});
-      if (workspace && workspace.mode === 'performance' && rr && rr.ok && rr.exercise) {
+      if (workspace === w && index === w.exIdx && ex === currentPerfEx() && events === w.recordedEvents && rr?.ok && rr.exercise) {
         w.exercises[w.exIdx] = rr.exercise;
         initPerfFollower();
       }

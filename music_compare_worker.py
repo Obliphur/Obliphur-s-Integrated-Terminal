@@ -2,11 +2,10 @@
 
 import argparse
 import json
-import partitura
-import mido
 
 
 def notes(path):
+    import partitura
     performance = partitura.load_performance_midi(path)
     array = performance.note_array()
     fields = set(array.dtype.names or ())
@@ -26,7 +25,30 @@ def from_first_note(events):
             for onset, duration, pitch, velocity, track in events]
 
 
+def difference_summary(matched_count, missing, extras, onset, duration, file_duration, tempo_ratio):
+    """文件复盘与课程实弹共用的差异摘要；时距与时值偏差均以秒计。"""
+    result = {
+        "schema": 1,
+        "summary": {"reference_notes": matched_count + len(missing), "performance_notes": matched_count + len(extras),
+                    "matched": matched_count, "missing": len(missing), "extra": len(extras),
+                    "performance_duration_ms": round(file_duration * 1000),
+                    "tempo_ratio_percent": round(tempo_ratio * 100),
+                    "onset_error_ms_mean": round(sum(onset) / len(onset) * 1000) if onset else None,
+                    "onset_error_ms_abs_mean": round(sum(abs(v) for v in onset) / len(onset) * 1000) if onset else None,
+                    "duration_error_ms_abs_mean": round(sum(abs(v) for v in duration) / len(duration) * 1000) if duration else None},
+        "largest_timing_errors_ms": sorted((round(v * 1000) for v in onset), key=abs, reverse=True)[:8],
+        "missing_pitch_counts": {},
+        "extra_pitch_counts": {},
+    }
+    for group, target in ((missing, result["missing_pitch_counts"]), (extras, result["extra_pitch_counts"])):
+        for pitch in group:
+            key = str(pitch)
+            target[key] = target.get(key, 0) + 1
+    return result
+
+
 def main():
+    import mido
     parser = argparse.ArgumentParser()
     parser.add_argument("--reference", required=True)
     parser.add_argument("--performance", required=True)
@@ -56,23 +78,8 @@ def main():
     extras = [perf[i] for i in sorted(unused)]
     onset = [p[0] / tempo_ratio - r[0] for r, p in matched]
     duration = [p[1] / tempo_ratio - r[1] for r, p in matched]
-    result = {
-        "schema": 1,
-        "summary": {"reference_notes": len(ref), "performance_notes": len(perf),
-                    "matched": len(matched), "missing": len(missing), "extra": len(extras),
-                    "performance_duration_ms": round(file_duration * 1000),
-                    "tempo_ratio_percent": round(tempo_ratio * 100),
-                    "onset_error_ms_mean": round(sum(onset) / len(onset) * 1000) if onset else None,
-                    "onset_error_ms_abs_mean": round(sum(abs(v) for v in onset) / len(onset) * 1000) if onset else None,
-                    "duration_error_ms_abs_mean": round(sum(abs(v) for v in duration) / len(duration) * 1000) if duration else None},
-        "largest_timing_errors_ms": sorted((round(v * 1000) for v in onset), key=abs, reverse=True)[:8],
-        "missing_pitch_counts": {},
-        "extra_pitch_counts": {},
-    }
-    for group, target in ((missing, result["missing_pitch_counts"]), (extras, result["extra_pitch_counts"])):
-        for event in group:
-            key = str(event[2])
-            target[key] = target.get(key, 0) + 1
+    result = difference_summary(len(matched), [r[2] for r in missing], [p[2] for p in extras],
+                                onset, duration, file_duration, tempo_ratio)
     with open(args.output, "w", encoding="utf-8") as stream:
         json.dump(result, stream, ensure_ascii=False, separators=(",", ":"))
 

@@ -333,6 +333,25 @@ class CourseTest {
         }
     }
 
+    @Test fun reviewUsesRecordedTempoAndOriginalBars() {
+        val notes = JSONArray(List(6) { i -> JSONObject().put("beat", i).put("dur", 1).put("midi", 60 + i) })
+        val piece = JSONObject().put("notes", notes).put("time_sig", "6/8").put("start_measure", 9)
+        val played = List(6) { i -> MusicMidi.Note(7.0 + i, 1.0, if (i == 4) 80 else 60 + i, 90, 0) }
+        val result = CourseMusicReview(piece, played, 60.0).data()
+        val rows = result.getJSONArray("位置明细")
+        assertEquals(9, rows.getJSONArray(0).getInt(0))
+        assertEquals(10, rows.getJSONArray(1).getInt(0))
+        assertEquals(64, rows.getJSONArray(1).getJSONArray(2).getInt(0))
+        val summary = result.getJSONObject("summary")
+        assertEquals(5, summary.getInt("matched"))
+        assertEquals(1, summary.getInt("extra"))
+        assertEquals(0, summary.getInt("onset_error_ms_abs_mean"))
+        assertEquals(100, summary.getInt("tempo_ratio_percent"))
+        val rhythm = CourseMusicReview.rhythm(listOf(0.0, 1.0), listOf(5.0, 6.2), 60.0).data()
+        assertEquals(200, rhythm.getJSONArray("位置明细").getJSONArray(1).getInt(3))
+        assertFalse(rhythm.has("missing_pitch_counts"))
+    }
+
     @Test
     fun allPerformanceSheetsCanBePlayedAndGraded() {
         val ids = CourseCatalog.curriculum("music")!!.topics.map { it.id } + (0..4).map { "$it.exam" }

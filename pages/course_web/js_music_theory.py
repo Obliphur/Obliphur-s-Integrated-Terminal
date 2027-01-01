@@ -366,7 +366,9 @@ function renderTheoryWorkspace(area) {
       <button class="btn" id="btnRerollTheory">🎲 换一组新题</button>
     </div>
     ${body}
+    ${reviewSlot(w.lastReview)}
   `;
+  bindPerformanceReview(area, w.lastReview);
 
   $('btnExitWs').onclick = () => { clearTheoryAutoPlay(); workspace = null; fetchState(); };
   if ($('btnToggleTheoryLoop')) $('btnToggleTheoryLoop').onclick = () => {
@@ -411,6 +413,7 @@ function renderTheoryWorkspace(area) {
   });
   if ($('btnPlayRhythm')) $('btnPlayRhythm').onclick = () => playTheoryItemAudio(item, true);
   if ($('btnSubmitRhythm')) $('btnSubmitRhythm').onclick = async () => {
+    w.lastReview = drillReview(item.target, [], w.rhythmTaps);
     const r = await postAction({type: 'grade_rhythm_tap', beats: item.target.beats, tapped_ms: w.rhythmTaps, bpm: item.target.bpm});
     recordTheoryAnswer(Boolean(r && r.passed));
   };
@@ -439,12 +442,14 @@ async function handleTheoryMidi(midi, isOn) {
 
   if (item.kind === 'note_name_to_key' || item.kind === 'staff_to_key') {
     const target = item.target.midis[0];
+    workspace.lastReview = drillReview(item.target, [midi], []);
     const ok = midi === target;
     flashKeys.set(midi, ok ? 'ok' : 'err');
     recordTheoryAnswer(ok, ok ? '✓ 正确' : `✗ 按成了 ${midiName(midi)}，正确是 ${midiName(target)}，请重按`);
   } else if (item.kind === 'chord_to_keys') {
     workspace.chordHeld.add(midi);
     const need = item.target.midis;
+    workspace.lastReview = drillReview(item.target, [...workspace.chordHeld], [], true);
     if (need.every(x => workspace.chordHeld.has(x))) {
       need.forEach(x => flashKeys.set(x, 'ok'));
       recordTheoryAnswer(true, '✓ 和弦按奏正确');
@@ -457,6 +462,7 @@ async function handleTheoryMidi(midi, isOn) {
   } else if (item.kind === 'ear_rhythm_tap') {
     workspace.rhythmTaps.push(performance.now());
     if (workspace.rhythmTaps.length >= item.target.beats.length) {
+      workspace.lastReview = drillReview(item.target, [], workspace.rhythmTaps);
       const r = await postAction({type: 'grade_rhythm_tap', beats: item.target.beats, tapped_ms: workspace.rhythmTaps, bpm: item.target.bpm});
       recordTheoryAnswer(Boolean(r && r.passed), (r && r.passed) ? '✓ 节奏准确' : '✗ 节奏偏差较大，请重敲一次');
     } else {
@@ -465,6 +471,7 @@ async function handleTheoryMidi(midi, isOn) {
   } else if (item.kind === 'ear_melody_playback') {
     workspace.melodyBuffer.push(midi);
     if (workspace.melodyBuffer.length >= item.target.play.length) {
+      workspace.lastReview = drillReview(item.target, workspace.melodyBuffer, []);
       const r = await postAction({type: 'grade_melody_playback', expected: item.target.play, played: workspace.melodyBuffer});
       recordTheoryAnswer(Boolean(r && r.passed), (r && r.passed) ? '✓ 旋律模弹正确' : '✗ 音高顺序有误，请重弹一次');
     } else {

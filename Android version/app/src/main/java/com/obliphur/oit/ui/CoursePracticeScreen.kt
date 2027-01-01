@@ -624,6 +624,7 @@ internal fun CoursePracticeScreen(
     val row = questions?.optJSONObject(index)
     val ready = row?.optBoolean("ready") == true
     val complete = current?.has("result") == true
+    var lastTake by remember(current?.optString("id"), index) { mutableStateOf<CourseMusicReview?>(null) }
     val gaokao = store.isGaokao(practice.course.id)
     var input by rememberSaveable(current?.optString("id"), index) { mutableStateOf(row?.optString("draft").orEmpty()) }
     val targets = remember(practice) { if (practice.track == "study") CourseTargets(practice.course.id, practice.unit) else null }
@@ -866,6 +867,7 @@ internal fun CoursePracticeScreen(
                 OitCard(border = o.accent) {
                     Heading(tr("本轮成绩"))
                     CourseResult(current.getString("result"), current.getDouble("score"))
+                    lastTake?.let { PerformanceReview(it) }
                     current.optJSONArray("gates")?.strings()?.distinct()?.forEach { Dim(it, color = o.danger) }
                     current.getJSONArray("questions").objects().forEachIndexed { n, q ->
                         Dim("${n + 1}. " + q.questionText(q.getString("stem")), Modifier.padding(top = 10.dp))
@@ -966,6 +968,7 @@ internal fun CoursePracticeScreen(
                 val ink = o.subjectColor(practice.course.id)
                 OitCard(bg = lerp(o.card, ink, .05f), border = lerp(o.border, ink, .25f)) {
                     CourseResult(row.getString("grade"), row.getDouble("score"))
+                    lastTake?.let { PerformanceReview(it) }
                     val feedback = row.getString("feedback")
                     var expanded by rememberSaveable(current.optString("id"), index, feedback) { mutableStateOf(false) }
                     if (feedback.length <= 120 || expanded) {
@@ -1031,7 +1034,8 @@ internal fun CoursePracticeScreen(
                 key(current.getString("id"), index) {
                     val exList = CoursePerformance.exercises(practice.unit)
                     val piece = row.optJSONObject("drill") ?: exList.getOrNull(index) ?: exList.first()
-                    MidiExercise(midi, piece, busy, error, row.has("grade"), practice.formal, { leave() }) { mark ->
+                    MidiExercise(midi, piece, busy, error, row.has("grade"), practice.formal, { leave() }) { mark, take ->
+                        lastTake = take
                         runTask {
                             val saved = practice.answer(current, "", mark)
                             recordPracticeEvidence(store, practice, trainingSession, saved, index, mark, evidenceDifficulty, evidenceNovelty)

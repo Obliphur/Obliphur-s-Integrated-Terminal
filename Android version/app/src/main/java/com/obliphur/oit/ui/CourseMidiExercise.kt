@@ -32,14 +32,51 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.obliphur.oit.OitApp
 import com.obliphur.oit.core.*
+import com.obliphur.oit.ai.Ai
 import kotlinx.coroutines.*
 import org.json.JSONObject
 
 private fun MusicMidiInput.Port.id() = "${device.id}/$number"
 
 @Composable
+internal fun PerformanceReview(take: CourseMusicReview) = key(take) {
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var text by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf("") }
+    if (text.isNotBlank()) {
+        Heading(tr("演奏评判"))
+        CourseReading(text)
+    } else {
+        PlainButton(tr(if (busy) "评判中…" else "演奏评判"), enabled = !busy) {
+            if (!busy) {
+                busy = true
+                error = ""
+                scope.launch {
+                    try {
+                        text = withContext(Dispatchers.IO) {
+                            val comm = OitApp.instance.core.comm
+                            val cfg = comm.aiConfig()
+                            val profile = cfg.taskProfile("review", cfg.configFor(comm.personaName()))
+                            Ai.subagent(profile, "music_review", take.prompt()).trim().ifBlank {
+                                error(tr("模型未返回评判，请重试。"))
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        error = e.message ?: tr("演奏评判失败，请重试。")
+                    } finally { busy = false }
+                }
+            }
+        }
+        if (error.isNotBlank()) Dim(error, color = LocalOit.current.danger)
+    }
+}
+
+@Composable
 internal fun MidiExercise(input: MusicMidiInput, piece: JSONObject, busy: Boolean, error: String, graded: Boolean, formal: Boolean, leave: () -> Unit,
-                          onMark: (CourseMark) -> Unit) {
+                          onMark: (CourseMark, CourseMusicReview?) -> Unit) {
     var open by remember { mutableStateOf(!graded) }
     if (!open) {
         AccentButton(tr("进入练琴"), !busy, Modifier.fillMaxWidth()) { open = true }
@@ -52,16 +89,16 @@ internal fun MidiExercise(input: MusicMidiInput, piece: JSONObject, busy: Boolea
             window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
         }
-        PianoRoom(input, piece, busy, error, formal, leave) {
+        PianoRoom(input, piece, busy, error, formal, leave) { mark, take ->
             open = false
-            onMark(it)
+            onMark(mark, take)
         }
     }
 }
 
 @Composable
 private fun PianoRoom(input: MusicMidiInput, piece: JSONObject, busy: Boolean, error: String, formal: Boolean, leave: () -> Unit,
-                      onMark: (CourseMark) -> Unit) {
+                      onMark: (CourseMark, CourseMusicReview?) -> Unit) {
     val o = LocalOit.current
     val theory = remember(piece) { if (piece.has("target")) TheoryItem(piece) else null }
     val score = remember(piece) { if (theory == null) CourseScore(piece) else null }
@@ -312,8 +349,10 @@ private fun PianoRoom(input: MusicMidiInput, piece: JSONObject, busy: Boolean, e
                     recording = false
                     connected = false
                     piano.silence()
-                    runCatching { CoursePerformance.evaluate(piece, MusicMidi.notes(MusicMidi.read(input.stop()))) }
-                        .onSuccess(onMark).onFailure { message = it.message ?: tr("操作失败") }
+                    runCatching {
+                        val notes = MusicMidi.notes(MusicMidi.read(input.stop()))
+                        CoursePerformance.evaluate(piece, notes) to CourseMusicReview(piece, notes, bpm.toDouble())
+                    }.onSuccess { (mark, take) -> onMark(mark, take) }.onFailure { message = it.message ?: tr("操作失败") }
                     session++
                 } else {
                     message = ""

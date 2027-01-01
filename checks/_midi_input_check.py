@@ -156,14 +156,13 @@ def main():
     worker_path = Path(__file__).resolve().parents[1] / "music_compare_worker.py"
     spec = importlib.util.spec_from_file_location("compare_worker_check", worker_path)
     worker = importlib.util.module_from_spec(spec)
-    with patch.dict(sys.modules, {"partitura": SimpleNamespace(), "mido": SimpleNamespace()}):
-        spec.loader.exec_module(worker)
+    spec.loader.exec_module(worker)
     base = [(0.0, .25, 60, 90, 0), (.5, .3, 64, 80, 1)]
     shifted = [(n[0] + 6, *n[1:]) for n in base]
     output = work / "midi-comparison.json"
     for reference, performance, length in ((base, shifted, 6.8), (shifted, base, .8)):
-        with patch.object(worker, "notes", side_effect=[reference, performance]), patch.object(
-                worker.mido, "MidiFile", return_value=SimpleNamespace(length=length), create=True), patch.object(
+        with patch.object(worker, "notes", side_effect=[reference, performance]), patch.dict(
+                sys.modules, {"mido": SimpleNamespace(MidiFile=lambda _: SimpleNamespace(length=length))}), patch.object(
                 sys, "argv", ["worker", "--reference", "ref.mid", "--performance", "perf.mid",
                               "--output", str(output)]):
             worker.main()

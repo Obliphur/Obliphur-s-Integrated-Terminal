@@ -85,6 +85,43 @@ def _synth_events(notes, bpm: float = 60.0, pause_after: set[int] | None = None,
     return events
 
 
+def _check_performance_review(page):
+    import json
+    from unittest.mock import patch
+    from course.music_review import review_data
+
+    notes = [{"beat": i, "midi": 60 + i, "dur": 1} for i in range(6)]
+    exercise = {"notes": notes, "time_sig": "6/8", "start_measure": 9, "target_bpm": 100, "practice_bpm": 60}
+    events = _synth_events(notes)
+    for event in events:
+        event["ts_ms"] += 7000
+        if event["midi"] == 64:
+            event["midi"] = 80
+    with patch.object(page, "_oit_ai_config") as cfg, patch("ai_assist.subagent_invoke", return_value="第10小节有漏音。") as model:
+        cfg.return_value.task_profile.return_value = {"model": "offline"}
+        body = {"type": "ai_performance_review", "exercise": exercise, "events": events}
+        assert not page._dispatch_web_action(dict(body, events=[]))["ok"]
+        grade = page._handle_web_action(dict(body, type="grade_performance_take"))
+        assert grade["ok"] and grade["result"]["red_measures"] == [10]
+        model.assert_not_called()
+        result = page._dispatch_web_action(body)
+        assert result == {"ok": True, "review": "第10小节有漏音。"}, result
+        model.assert_called_once()
+        profile, role, task = model.call_args.args
+        assert profile == {"model": "offline"} and role == "music_review" and "ts_ms" not in task
+        data = json.loads(task.splitlines()[-1])
+        assert data["位置明细"] == [[9, 3, [], 0, -150], [10, 3, [64], 0, -150]]
+        assert data["extra_pitch_counts"] == {"80": 1}
+        assert data["summary"]["tempo_ratio_percent"] == 100
+        model.return_value = ""
+        assert not page._dispatch_web_action(body)["ok"]
+    rhythm = review_data({"notes": notes[:2], "review_mode": "rhythm"},
+                         [{"type": "on", "ts_ms": t, "midi": 80} for t in (5000, 6200)])
+    assert rhythm["位置明细"][1][3] == 200 and "missing_pitch_counts" not in rhythm
+    excerpt = review_data({"notes": [dict(notes[0], measure=12)]}, events[:1])
+    assert excerpt["位置明细"] == [[12, 1, [], None, None]]
+
+
 def _check_classical():
     """用两个独立的课程存储模拟选篇、查文和跨端同步，不访问外网。"""
     import json
@@ -829,6 +866,7 @@ def _run_main_checks():
             comm = _FakeComm()
             page = CoursePage(root, tmp, comm=comm)
             page._use_webview = False
+            _check_performance_review(page)
             page.show()
             st = page._build_web_state()
             assert st["snapshot"]["stage"] == 2 and len(st["stages"]) == 5 and len(st["units"]) == 20
@@ -2256,6 +2294,52 @@ run().catch(e=>{console.error(e);process.exitCode=1});
 """
         proc = subprocess.run([node_bin, "-"], input=practice_js, capture_output=True, text=True, encoding="utf-8", timeout=15)
         assert proc.returncode == 0 and "PRACTICE_UI_OK" in proc.stdout, proc.stderr
+
+        # 循环换谱仍评上一遍，模型失败可重试；切换练习后旧回包不写入当前界面。
+        from pages.course_web import JS_MUSIC_PERF
+        review_js = JS_CORE.replace("<script>", "").replace("__TOKEN__", "null") + JS_MUSIC_PERF + r"""
+const assert = require('node:assert/strict');
+const ex = {notes:[{midi:60,beat:0,dur:1}], auto_generated:true};
+const events = [{type:'on',midi:60,ts_ms:123}];
+workspace = {recording:true, exercises:[ex], exIdx:0, recordedEvents:events, recordingBpm:48,
+             takeResults:{}, loopPractice:true};
+function renderMain() {}
+initPerfFollower = () => {};
+let calls = 0, resolve;
+async function postAction(body) {
+  if (body.type === 'grade_performance_take') return {ok:true,result:{score:80}};
+  if (body.type === 'new_sight_reading') return {ok:true,exercise:{notes:[]}};
+  assert.equal(body.type, 'ai_performance_review');
+  assert.equal(body.exercise.notes, ex.notes);
+  assert.equal(body.exercise.practice_bpm, 48);
+  calls++;
+  return new Promise(r => resolve = r);
+}
+(async () => {
+  assert.equal(reviewTake(ex, []), null);
+  await stopAndGradePerf();
+  assert.notEqual(currentPerfEx(),ex);
+  const take = performanceReviews.get(workspace.lastResult);
+  assert(!JSON.stringify(workspace.takeResults).includes('ts_ms'));
+  const button = {}, box = {querySelector:()=>button}, area = {querySelector:()=>box};
+  bindPerformanceReview(area, take);
+  assert.equal(calls, 0);
+  const click = button.onclick, first = click();
+  await click(); assert.equal(calls, 1);
+  resolve({ok:false,error:'失败'}); await first;
+  assert(box.innerHTML.includes('失败'));
+  const second = button.onclick();
+  area.querySelector = () => null;
+  resolve({ok:true,review:'<test>'}); await second;
+  assert(!box.innerHTML.includes('test'));
+  bindPerformanceReview({querySelector:()=>box}, take);
+  assert(box.innerHTML.includes('&lt;test&gt;'));
+  assert.equal(calls, 2);
+  console.log('REVIEW_UI_OK');
+})().catch(e=>{console.error(e);process.exitCode=1});
+"""
+        proc = subprocess.run([node_bin, "-"], input=review_js, capture_output=True, text=True, encoding="utf-8", timeout=15)
+        assert proc.returncode == 0 and "REVIEW_UI_OK" in proc.stdout, proc.stderr
 
         # 完整 <script> JS 语法检查
         # 图表控件和课程主脚本分开加载，检查时仅拼接脚本正文。

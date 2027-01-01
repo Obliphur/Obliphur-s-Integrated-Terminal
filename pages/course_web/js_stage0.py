@@ -54,6 +54,7 @@ function _s0ResetLabForTask(taskId) {
   stage0Lab.rhythmDurs = [];
   stage0Lab.rhythmDownMap = {};
   stage0Lab.lastResultHtml = '';
+  stage0Lab.review = null;
   stage0Lab.mode = 'idle';
 }
 
@@ -135,18 +136,26 @@ function _s0UpdateLabStatus() {
   }
 }
 
+function finishStage0Take(task) {
+  const lab = stage0Lab, params = task.auto_check.params || {};
+  if (lab.review) return;
+  const score = task.media?.payload;
+  if (lab.mode === 'midi_take') {
+    lab.review = reviewTake({...params, practice_bpm:lab.recordingBpm}, lab.events);
+  } else if (lab.mode === 'melody_playback' && score?.notes?.length) {
+    lab.review = reviewTake(score, lab.events);
+  } else {
+    lab.review = drillReview(params, lab.playedMidis, lab.rhythmTaps);
+    if (lab.review && score?.time_sig) lab.review.exercise.time_sig = score.time_sig;
+  }
+}
+
 function handleStage0Midi(midi, isOn) {
   if (stage0View !== 'lesson' || !stage0Lab.recording) return false;
-  if (stage0Lab.mode === 'midi_take') {
+  if (stage0Lab.mode === 'midi_take' || stage0Lab.mode === 'melody_playback') {
     stage0Lab.events.push({type: isOn ? 'on' : 'off', midi, ts_ms: performance.now()});
+    if (isOn && stage0Lab.mode === 'melody_playback') stage0Lab.playedMidis.push(midi);
     _s0UpdateLabStatus();
-    return true;
-  }
-  if (stage0Lab.mode === 'melody_playback') {
-    if (isOn) {
-      stage0Lab.playedMidis.push(midi);
-      _s0UpdateLabStatus();
-    }
     return true;
   }
   if (stage0Lab.mode === 'rhythm_tap') {
@@ -264,6 +273,7 @@ function _s0RenderInstrumentLab(task, courseId, unitId) {
     <div class="hint-gray" id="s0-lab-status">${isThisRec ? '请直接在 MIDI 乐器或键盘上演奏…' : '点击上方按钮即可开始用真实乐器练习。'}</div>
     <div id="s0-lab-piano" ${stage0Lab.pianoOpen ? '' : 'hidden'}>${typeof renderVirtualPiano === 'function' ? renderVirtualPiano() : ''}</div>
     <div id="s0-lab-result">${stage0Lab.taskId === task.id ? stage0Lab.lastResultHtml : ''}</div>
+    ${stage0Lab.taskId === task.id ? reviewSlot(stage0Lab.review) : ''}
   </div>`;
 }
 
@@ -826,6 +836,7 @@ function renderStage0Trial(area, courseId) {
 
   // ---- 媒介、TTS 与循环练习绑定 ----
   _s0BindPracticeButtons(area, courseId, activeId);
+  bindPerformanceReview(area, stage0Lab.review);
   const speechRoot = area.querySelector('.eng-player');
   if (speechRoot && speechMedia?.type === 'tts') {
     const payload = speechMedia.payload;
@@ -847,13 +858,16 @@ function renderStage0Trial(area, courseId) {
         _s0StopLabTimers();
         stage0Lab.mode = labEngine;
         stage0Lab.recording = true;
+        stage0Lab.lastResultHtml = '';
+        stage0Lab.review = null;
+        stage0Lab.recordingBpm = Math.round(Math.max(40, Number(task.auto_check.params?.bpm || 60)) * stage0Lab.bpmRatio);
         stage0Lab.events = [];
         stage0Lab.playedMidis = [];
         stage0Lab.rhythmTaps = [];
         stage0Lab.rhythmDurs = [];
         stage0Lab.rhythmDownMap = {};
         if (labEngine === 'midi_take' && stage0Lab.metroOn) {
-          const bpm = Math.round(Math.max(40, Number(((task.auto_check || {}).params || {}).bpm || 60)) * stage0Lab.bpmRatio);
+          const bpm = stage0Lab.recordingBpm;
           let beatCount = 0;
           if (typeof playClick === 'function') playClick(true);
           stage0Lab.metroTimer = setInterval(() => {
@@ -865,6 +879,7 @@ function renderStage0Trial(area, courseId) {
       } else {
         _s0StopLabTimers();
         stage0Lab.recording = false;
+        finishStage0Take(task);
         if (labEngine === 'midi_take') {
           const res = await postAction({
             type: 'stage0_auto_check', course: courseId, unit_id: activeId, task_id: task.id,
@@ -914,15 +929,16 @@ function renderStage0Trial(area, courseId) {
   if (labTapBtn) labTapBtn.onclick = () => { handleStage0Midi(60, true); setTimeout(() => handleStage0Midi(60, false), 140); };
   const labClearBtn = document.getElementById('s0-lab-clear');
   if (labClearBtn) labClearBtn.onclick = () => {
-    stage0Lab.playedMidis = []; stage0Lab.rhythmTaps = []; stage0Lab.rhythmDurs = []; stage0Lab.rhythmDownMap = {};
-    stage0Lab.lastResultHtml = ''; _s0UpdateLabStatus();
-    const rb = document.getElementById('s0-lab-result'); if (rb) rb.innerHTML = '';
+    stage0Lab.events = []; stage0Lab.playedMidis = []; stage0Lab.rhythmTaps = []; stage0Lab.rhythmDurs = []; stage0Lab.rhythmDownMap = {};
+    stage0Lab.lastResultHtml = ''; stage0Lab.review = null;
+    _s0CaptureDrafts(area); renderMain();
   };
   const labSubmitBtn = document.getElementById('s0-lab-submit');
   if (labSubmitBtn) labSubmitBtn.onclick = async () => {
     const task = stage0Lab.activeTask;
     if (!task) return;
     _s0StopLabTimers(); stage0Lab.recording = false;
+    finishStage0Take(task);
     const eng = labSubmitBtn.getAttribute('data-lab-engine');
     const body = {type: 'stage0_auto_check', course: courseId, unit_id: activeId, task_id: task.id, answer: ''};
     if (eng === 'melody_playback') body.played_midis = stage0Lab.playedMidis;

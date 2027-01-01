@@ -315,7 +315,6 @@ class _BuiltinHandlersMixin:
                 }
 
             if engine == "rhythm_tap":
-                from course.music_grader import grade_rhythm_tap
                 res = grade_rhythm_tap(
                     params.get("beats") or [],
                     body.get("tapped_ms") or [],
@@ -326,12 +325,10 @@ class _BuiltinHandlersMixin:
                 return {"ok": True, "engine": engine, "result": res, "passed": bool(res.get("passed"))}
 
             if engine == "melody_playback":
-                from course.music_grader import grade_melody_playback
                 res = grade_melody_playback(params.get("midis") or [], body.get("played_midis") or [])
                 return {"ok": True, "engine": engine, "result": res, "passed": bool(res.get("passed"))}
 
             if engine == "midi_take":
-                from course.music_grader import grade_performance_take
                 res = grade_performance_take(
                     params.get("notes") or [],
                     body.get("recorded_events") or [],
@@ -339,6 +336,7 @@ class _BuiltinHandlersMixin:
                     kind=str(params.get("kind") or "repertoire"),
                     articulation=str(params.get("articulation") or "normal"),
                     time_sig=str(params.get("time_sig") or "4/4"),
+                    start_measure=max(1, int(params.get("start_measure") or 1)),
                 )
                 return {"ok": True, "engine": engine, "result": res, "passed": res.get("grade") in ("pass", "excellent")}
 
@@ -614,6 +612,19 @@ class _BuiltinHandlersMixin:
                 },
             }
 
+        if atype == "ai_performance_review":
+            from course.music_review import review_performance
+            try:
+                cfg = self._oit_ai_config()
+                fallback = cfg.config_for(self.comm.persona_name()) if cfg and self.comm else None
+                profile = cfg.task_profile("review", fallback=fallback) if cfg else self._ai_profile()
+                if not profile:
+                    return {"ok": False, "error": "请先配置评判模型。"}
+                text = review_performance(profile, body.get("exercise") or {}, body.get("events") or [])
+                return {"ok": True, "review": text}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc) or "演奏评判失败，请重试。"}
+
         if atype == "grade_performance_take":
             ex = body.get("exercise") or {}
             events = body.get("events") or []
@@ -624,6 +635,7 @@ class _BuiltinHandlersMixin:
                 kind=str(ex.get("kind") or "repertoire"),
                 articulation=str(ex.get("articulation") or "normal"),
                 time_sig=str(ex.get("time_sig") or "4/4"),
+                start_measure=max(1, int(ex.get("start_measure") or 1)),
             )
             return {"ok": True, "result": res}
 

@@ -41,7 +41,7 @@ import com.obliphur.oit.OitApp
 import com.obliphur.oit.ai.Ai
 import com.obliphur.oit.ai.ToolProtocol
 import com.obliphur.oit.core.CourseLanguage
-import com.obliphur.oit.core.CourseMark
+import com.obliphur.oit.core.CourseMusicReview
 import com.obliphur.oit.core.CourseProgressStore
 import com.obliphur.oit.core.CourseScore
 import com.obliphur.oit.core.MusicMidiInput
@@ -106,6 +106,7 @@ private fun buildScorePieceFromMedia(title: String, media: JSONObject?, autoChec
         filtered.put(JSONObject().apply {
             put("midi", midi)
             put("beat", n.optDouble("beat", idx.toDouble()))
+            if (n.has("measure")) put("measure", n.getInt("measure"))
             put("dur", n.optDouble("dur", 1.0))
             put("hand", hand)
             put("finger", n.optInt("finger", 0))
@@ -233,7 +234,9 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
     var activeMidiTaskId by remember { mutableStateOf("") }
     var activeMidiStartMs by remember { mutableLongStateOf(0L) }
     var activeMidiSource by remember { mutableStateOf("sight_reading") }
-    var lastMidiFeedback by remember { mutableStateOf("") }
+    var lastMidiFeedback by remember(selectedUnit) { mutableStateOf("") }
+    LaunchedEffect(activeMidiPiece) { if (activeMidiPiece != null) lastMidiFeedback = "" }
+    var lastTake by remember(selectedUnit) { mutableStateOf<CourseMusicReview?>(null) }
     var lastDesignSheet by remember { mutableStateOf<JSONObject?>(null) }
     var designLoading by remember { mutableStateOf(false) }
     var designError by remember { mutableStateOf("") }
@@ -637,6 +640,10 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
                     }
                     PlainButton(tr("乐理与练耳")) { openMusicTheoryLoop(targetUnitId) }
                 }
+                if (activeMidiTaskId.isBlank() && lastMidiFeedback.isNotBlank()) {
+                    Dim(lastMidiFeedback, color = palette.accent, size = 12)
+                    lastTake?.let { PerformanceReview(it) }
+                }
                 if (designError.isNotBlank()) Dim(designError, color = palette.warn, size = 12)
                 lastDesignSheet?.let { sheet ->
                     val stepsText = sheet.optJSONArray("practice_steps")?.strings()?.joinToString("；").orEmpty()
@@ -912,6 +919,7 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
                 var tapRunning by remember(taskId) { mutableStateOf(false) }
                 val tapTimes = remember(taskId) { mutableStateListOf<Long>() }
                 var tapResult by remember(taskId) { mutableStateOf("") }
+                var tapReview by remember(taskId) { mutableStateOf<CourseMusicReview?>(null) }
 
                 OitCard {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -953,6 +961,7 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
                         }
                         if (lastMidiFeedback.isNotBlank() && activeMidiTaskId == taskId) {
                             Dim(lastMidiFeedback, Modifier.padding(top = 4.dp), color = palette.accent, size = 12)
+                            lastTake?.let { PerformanceReview(it) }
                         }
                     }
                     if (courseId == "music" && chkEngine == "rhythm_tap") {
@@ -968,6 +977,8 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
                                 PlainButton(tr("核对节奏")) {
                                     tapRunning = false
                                     val t0 = tapTimes.first()
+                                    tapReview = CourseMusicReview.rhythm(List(beatsArr.length()) { beatsArr.getDouble(it) },
+                                        tapTimes.map { (it - t0) / 1000.0 }, bpm, midiPiece?.optString("time_sig"))
                                     val beatMs = 60000.0 / bpm
                                     val count = minOf(beatsArr.length(), tapTimes.size)
                                     val diffs = (0 until count).map { i ->
@@ -981,7 +992,10 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
                                 }
                             }
                         }
-                        if (tapResult.isNotBlank()) Dim(tapResult, Modifier.padding(top = 4.dp), color = palette.accent, size = 12)
+                        if (tapResult.isNotBlank()) {
+                            Dim(tapResult, Modifier.padding(top = 4.dp), color = palette.accent, size = 12)
+                            tapReview?.let { PerformanceReview(it) }
+                        }
                     }
                     OutlinedTextField(
                         answer,
@@ -1081,7 +1095,8 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
             graded = false,
             formal = false,
             leave = { designSeq++; designLoading = false; activeMidiPiece = null },
-            onMark = { mark: CourseMark ->
+            onMark = { mark, take ->
+                lastTake = take
                 val durSec = if (activeMidiStartMs > 0L) ((SystemClock.elapsedRealtime() - activeMidiStartMs) / 1000L).toInt().coerceAtLeast(1) else 0
                 val summary = "实弹得分 ${mark.score.roundToInt()} · ${mark.feedback}"
                 lastMidiFeedback = summary
