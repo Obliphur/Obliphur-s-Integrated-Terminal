@@ -313,6 +313,8 @@ def compute_room_states(tree, rooms_by_id=None):
             return
         row = dict(kind=kind, task_id=tree.get('id', ''), task_title=title, **extra)
         node = by_id.get(row.get('node_id'), {})
+        if node.get('context_usage'):
+            row['context_usage'] = node['context_usage']
         stall = node.get('stall_state') or {}
         if stall.get('level') and stall.get('reason'):
             row['stall'] = dict(level=stall['level'], reason=str(stall['reason'])[:240],
@@ -976,7 +978,7 @@ class Store:
             ended = db.execute('SELECT MAX(ended) FROM runs WHERE task=?', (ident,)).fetchone()[0] if tree['finished'] else None
             rows=db.execute('''SELECT r.started,r.status,count(t.run) FROM runs r LEFT JOIN turns t ON t.run=r.id
                             WHERE r.task=? GROUP BY r.id ORDER BY r.started''',(ident,)).fetchall()
-        fields=('id','parent','target','source','message','state','output','calls','action','directory','profile','tool_names','transport','supervisor','batch','batch_id','waiting_batch','depends_on','alias','live_op','recent_ops','error','communication','call_chain','pair_turn','progress_reports','coordinator','recipient','instructions','blocked','images_sent_count')
+        fields=('id','parent','target','source','message','state','output','calls','action','directory','profile','tool_names','transport','supervisor','batch','batch_id','waiting_batch','depends_on','alias','live_op','recent_ops','error','communication','call_chain','pair_turn','progress_reports','coordinator','recipient','instructions','blocked','images_sent_count','context_usage')
         queue = tool_dispatch.counts(tree)
         diag = dict(tree.get('diagnostics', {}))
         # 回执按节点限长，只有覆盖所有已结算项时才给出分工具总数；计时数据不冒充结算量。

@@ -281,10 +281,21 @@ def form_roundtrip(root, svc):
         return json.dumps(data, ensure_ascii=False), 's', '模拟'
 
     question = reply(tool='ask_user', args=dict(message='请提供名称', fields=[dict(id='name', type='text', label='名称')]))
+    answers = iter([question, reply(result='已收到')] * 3)
+
+    def measured(chat, msg, folder, ctx):
+        ctx['usage'] = dict(input_tokens=72000 if not chat['history'] else 1500, output_tokens=100)
+        return next(answers)
+
+    def context():
+        rows = send(dict(v=1, op='snapshot', rid=uuid4().hex))['rooms']
+        assert all('context_usage' not in r for r in rows if r['id'] != 'one')
+        return next(r for r in rows if r['id'] == 'one').get('context_usage')
     try:
         with patch.object(mobile_ipc, 'forward', side_effect=lambda p, q: forward(p, q, folder=hub.main.folder)) as ipc, \
-                patch('orchestra.runtime.turn', side_effect=[question, reply(result='已收到')] * 3) as model:
+                patch('orchestra.runtime.turn', side_effect=measured) as model:
             req = ask()
+            assert context() == dict(used=72100, window=1000000, limit=150000, estimated=False)
             for change in (dict(rev=req['rev']+1), dict(rev=True), dict(form_id='other'), dict(canvas='other'),
                            dict(values={'accept': True}), dict(values={}), dict(declined='true')):
                 assert not send(dict(req, **change, rid=uuid4().hex))['ok']
@@ -296,6 +307,7 @@ def form_roundtrip(root, svc):
             wait_task(hub, req['id'])
             assert not send(dict(req, rid=uuid4().hex))['ok']
             assert not any(t.get('form') for t in snapshot())
+            assert context()['used'] == 1600
             req = ask()
             # 模拟电脑端先答复；旧手机提交必须被拒绝，不能重复恢复模型。
             hub.request(dict(op='respond', canvas='default', id=req['id'], rev=req['rev'], form_id=req['form_id'],

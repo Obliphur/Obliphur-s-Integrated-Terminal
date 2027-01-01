@@ -8,6 +8,17 @@
 .resourceForm input[type=checkbox]{width:auto;margin:0}
 .resourceForm input,.resourceForm select{min-width:0}
 .usageScroll{overflow:auto;max-height:48vh}
+.contextMeter{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;font-size:12px;font-weight:500;font-variant-numeric:tabular-nums;color:var(--theme-main);--track:var(--theme-soft);--tick:var(--theme-ink)}
+.contextTrack{position:relative;display:block;width:86px;height:6px;overflow:hidden;border-radius:4px;background:var(--track)}
+.contextTrack:before,.contextTrack:after{content:"";position:absolute;inset:0 auto 0 0;background:currentColor;width:var(--used);min-width:2px;border-radius:4px}
+.contextTrack:after{left:clamp(-5px,calc(var(--limit) - 1px),calc(100% - 2px));width:2px;background:var(--tick);border-radius:0;box-shadow:0 0 0 1px var(--track)}
+.contextMeter.atLimit{color:#a35704}
+.handle .contextMeter{color:var(--theme-accent);--tick:white;--track:#ffffff38;margin-right:5px}
+.handle .contextMeter.atLimit{color:#ffd18b}
+.node .contextMeter{position:absolute;bottom:6px;left:84px;right:22px;pointer-events:none}
+.node .contextTrack{height:4px;width:100%}
+.node .contextLabel,.node .contextValue,#world[data-zoom=far] .contextMeter,.mini .contextMeter{display:none}
+@container (max-width:480px){.handle .contextLabel{display:none}.handle .contextTrack{width:48px}}
 .usageScroll th{position:sticky;top:0;background:var(--canvas-bg)}
 .usageScroll th,.usageScroll td:not(:first-child){white-space:nowrap;font-variant-numeric:tabular-nums}
 .usageScroll td:first-child{min-width:6em;max-width:14em}

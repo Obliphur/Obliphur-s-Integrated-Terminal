@@ -128,6 +128,16 @@ def idle(folder):
     assert '不允许交付未审核文档' in constrained['summary']
     oversized = dict(chat(), memory='前'*990)
     assert not idle_context.compress(oversized, rooms['one'], graph) and 'cut' not in oversized
+    # 末次请求独立计量，缓存命中不叠加；CLI 的独立读取按压缩使用的口径计入。
+    observed = dict(provider='api')
+    ctx = dict(context_window_tokens=10000, _compact_limit=1500,
+               usage_events=[dict(input_tokens=8800), dict(input_tokens=900, output_tokens=100, cached_tokens=500)])
+    assert idle_context.observe(observed, ctx, '答') == dict(used=1000, window=10000, limit=1500, estimated=False)
+    ctx['usage_events'][-1]['cache_read_tokens'] = 400
+    assert idle_context.observe(dict(provider='agy'), ctx, '答')['used'] == 1400
+    assert idle_context.observe(observed, dict(meter_prompt='甲'*100, context_window_tokens=4000), '答') == dict(
+        used=101, window=4000, limit=0, estimated=True)
+    assert idle_context.observe(observed, {}, '无回执') is None
     for ctx in [dict(meter_prompt='甲'*1100),dict(usage_events=[{'input_tokens':8}, {'input_tokens':1001}])]:
         measured = dict(small)
         idle_context.observe(measured, ctx, '答')
@@ -307,7 +317,8 @@ def safety(folder):
         route = dict(source='main', target='one', revision=graph['revision'])
         key = board.route(graph, route)['id']
         seen = []
-        def capture(chat, *args):
+        def capture(chat, msg, folder, ctx):
+            ctx['usage'] = dict(input_tokens=520, output_tokens=48)
             seen.append([r['user'] for r in chat['history']])
             return json.dumps(dict(reply='完成')), '', 'mock'
         with patch('orchestra.runtime.turn', capture):
@@ -319,6 +330,13 @@ def safety(folder):
                 until(lambda: not hub.jobs)
             assert seen == [['重要通知'], ['处理']], seen
             assert not desk.load(key)['history'][0].get('pending')
+            view = dict(route, op='history', with_context=True)
+            usage = hub.request(view)[-1]['context_usage']
+            assert usage['used'] == 568 and not usage['estimated'] and usage['limit'] == usage['window'] * 15 // 100
+            assert 'context_usage' not in hub.request(dict(route, op='history'))[-1]
+            assert key in desk.context_samples
+            hub.request(dict(route, op='context', summary=''))
+            assert hub.request(view)[-1]['context_usage'] is None and key not in desk.context_samples
         with desk.tasks.open() as db:
             db.execute('UPDATE clear_jobs SET run_at=0')
         hub.tick()

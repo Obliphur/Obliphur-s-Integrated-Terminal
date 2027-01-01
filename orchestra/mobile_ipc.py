@@ -112,14 +112,18 @@ def _snapshot(hub, rid, req):
     jobs_raw = list(hub.request(dict(op="jobs", canvas=cid)) or [])
 
     live_status = {}
+    live_usage = {}
     # 失败记录可重试但并未占用员工；同一人以正在运行的任务为准。
     for j in reversed(jobs_raw):
         if isinstance(j, dict) and not j.get('finished') and (not j.get('done') or j.get('status') in _PENDING):
             for r_id, r_st in (j.get("room_states") or {}).items():
                 if isinstance(r_st, dict) and r_id not in live_status:
                     live_status[r_id] = str(r_st.get("op") or r_st.get("kind") or "执行中")
+                    if r_st.get('context_usage'):
+                        live_usage[r_id] = r_st['context_usage']
 
     rooms = []
+    effective = board.effective_rooms(graph, desk)
     for r in graph.get("rooms", ()):
         if r.get("id") == "main" or not r.get("visible", True):
             continue
@@ -127,11 +131,20 @@ def _snapshot(hub, rid, req):
         paused = bool(r.get("paused"))
         sendable = (not paused) and bool(relations.allowed(graph, "main", r_id, "send"))
         st = "已暂停" if paused else live_status.get(r_id, "空闲")
+        if sendable and r_id not in live_status and desk.context_samples:
+            try:
+                route = board.route(graph, dict(source='main', target=r_id, task='', revision=graph['revision']), desk.catalog)
+                usage = desk.context_usage(graph, route, effective[r_id])
+                if usage:
+                    live_usage[r_id] = usage
+            except (ValueError, OSError):
+                pass
         rooms.append({
             "id": r_id,
             "name": str(r.get("name") or r_id),
             "status": str(st),
             "sendable": sendable,
+            **({'context_usage': live_usage[r_id]} if r_id in live_usage else {}),
         })
 
     messages = []

@@ -24,6 +24,28 @@ class OrchestraClientTest {
         "office":{"floors":[{"label":"一楼","rooms":[{"id":"r","name":"办公室","members":["one"]}]}]}
     }""")
 
+    @Test fun contextMeterIsOptionalAndScopedToRoom() {
+        val raw = snapshot()
+        val source = raw.getJSONArray("rooms").getJSONObject(1)
+        val usage = JSONObject("""{"used":72000,"window":1000000,"limit":150000,"estimated":false}""")
+        source.put("context_usage", usage)
+        fun rooms() = OrchestraProtocol.snapshot(raw).rooms
+        assertNull(rooms().first().context)
+        val measured = rooms().last().context!!
+        assertEquals(0.072f, measured.fraction, 0.00001f)
+        assertFalse(measured.atLimit || measured.estimated)
+        usage.put("estimated", true).put("used", 150000)
+        assertTrue(rooms().last().context!!.let { it.estimated && it.atLimit })
+        usage.put("limit", 0)
+        assertFalse(rooms().last().context!!.atLimit)
+        usage.put("used", 1100000)
+        assertEquals(1f, rooms().last().context!!.fraction, 0f)
+        usage.put("window", 0)
+        assertNull(rooms().last().context)
+        usage.put("window", 1000000).put("used", "无效")
+        assertNull(rooms().last().context)
+    }
+
     @Test fun v1SnapshotAndGuardedWrites() {
         val data = OrchestraProtocol.snapshot(snapshot())
         assertEquals(1700000000L, data.messages.single().time)

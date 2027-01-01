@@ -9,7 +9,12 @@ import java.net.Socket
 import java.util.UUID
 
 internal data class OrchestraPc(val id: String, val name: String)
-internal data class OrchestraRoom(val id: String, val name: String, val status: String, val sendable: Boolean)
+internal data class OrchestraContext(val used: Long, val window: Long, val limit: Long, val estimated: Boolean) {
+    val fraction get() = (used.toFloat() / window).coerceAtMost(1f)
+    val atLimit get() = used >= (if (limit > 0) limit else window)
+}
+internal data class OrchestraRoom(val id: String, val name: String, val status: String, val sendable: Boolean,
+                                 val context: OrchestraContext? = null)
 internal data class OrchestraMessage(val room: String, val from: String, val text: String, val time: Long)
 internal data class OrchestraTask(
     val id: String, val title: String, val status: String, val progress: String, val detail: String,
@@ -36,6 +41,15 @@ private fun JSONObject.integer(key: String): Long = when (val value = get(key)) 
     is Int -> value.toLong()
     is Long -> value
     else -> error("整数格式有误")
+}
+private fun JSONObject.contextUsage(): OrchestraContext? = optJSONObject("context_usage")?.let {
+    runCatching {
+        val used = it.integer("used")
+        val window = it.integer("window")
+        val limit = it.integer("limit")
+        require(used > 0 && window > 0 && limit in 0..window)
+        OrchestraContext(used, window, limit, it.get("estimated") as Boolean)
+    }.getOrNull()
 }
 private fun <T> JSONObject.objects(key: String, parse: (JSONObject) -> T): List<T> =
     getJSONArray(key).let { array -> List(array.length()) { parse(array.getJSONObject(it)) } }
@@ -86,7 +100,7 @@ internal object OrchestraProtocol {
         OrchestraSnapshot(
             string("canvas").also { require(it.isNotBlank()) }, string("name"), integer("revision"), get("paused") as Boolean,
             objects("rooms") {
-                OrchestraRoom(it.string("id"), it.string("name"), it.string("status"), it.get("sendable") as Boolean)
+                OrchestraRoom(it.string("id"), it.string("name"), it.string("status"), it.get("sendable") as Boolean, it.contextUsage())
             }.also { rooms ->
                 require(rooms.all { it.id.isNotBlank() } && rooms.distinctBy { it.id }.size == rooms.size)
             },

@@ -780,7 +780,7 @@ function openPanel(id,resume=null){
   find('.compose').hidden=true
  }
  let sequence=0,pinned=false,first=true,reset=false,task='',criterion='',budget={},chosen=new Set(),files=[],offset,pendingMsgs=new Map();
- let sending=false,loading=false,linking=false,linked=null,selecting=false;
+ let sending=false,loading=false,linking=false,linked=null,selecting=false,lastUsage=null;
  const peer=()=>chosen.size===1?[...chosen][0]:'';
  const recipientNames=new Map();
  function recipientIssue(target){
@@ -880,11 +880,11 @@ function openPanel(id,resume=null){
    try{ref.node=await directNode(ref)}finally{linking=false;composer()}
   }
   if(linked||sending||!validLink(ref)||node.hidden)return;
-  ref.draft=input.value;linked=ref;input.value='';composer();input.focus()
+  ref.draft=input.value;linked=ref;input.value='';composer();updateContext();input.focus()
  }
  function unlink(){
   if(!linked||sending)return;
-  input.value=linked.draft;linked=null;composer();input.focus()
+  input.value=linked.draft;linked=null;composer();updateContext();input.focus()
  }
  act('unlink').onclick=unlink;
  async function sendInstruction(ref,message){
@@ -912,7 +912,8 @@ function openPanel(id,resume=null){
  const shift=windows.size*28;
  place(node,node.offsetLeft+shift,node.offsetTop+shift);raise();
  node.onpointerdown=raise;
- const handle=find('.handle');
+ const handle=find('.handle'),meter=contextMeter();
+ find('h2').after(meter);
  handle.onpointerdown=e=>{if(!e.target.closest('button')){offset=[e.clientX-node.offsetLeft,e.clientY-node.offsetTop];handle.setPointerCapture(e.pointerId)}};
  handle.onpointermove=e=>{if(offset)place(node,e.clientX-offset[0],e.clientY-offset[1])};
  handle.onlostpointercapture=()=>offset=null;
@@ -989,7 +990,7 @@ function openPanel(id,resume=null){
   feed.ondblclick=e=>{if(e.target.closest('button'))return;const a=e.target.closest('article');if(a){input.value+='> '+(a.dataset.quote||a.innerText).replaceAll('\n','\n> ')+'\n';sizeInput();input.focus()}}
  }
  async function history(){
-  composer();
+  lastUsage=null;updateContext();composer();
   const seq=++sequence;
   if(readonly){
    if(!chosen.size){feed.textContent='选择直连员工查看双向对话记录。';return}
@@ -1005,9 +1006,10 @@ function openPanel(id,resume=null){
   if(!chosen.size){feed.textContent='选择直连员工，点击未配置的员工可绑定配置。';return}
   try{
    // 失效对象仍属于草稿，但不能再请求它的会话或借用其他人的路由。
-   const rows=await Promise.all([...chosen].filter(k=>!recipientIssue(k)).map(async target=>(await api('history',route(target))).map(t=>({...t,source:t.source||id,target:t.target||target,name:room(target)?.name}))));
+   const rows=await Promise.all([...chosen].filter(k=>!recipientIssue(k)).map(async target=>(await api('history',{...route(target),with_context:chosen.size===1})).map(t=>({...t,source:t.source||id,target:t.target||target,name:room(target)?.name}))));
    if(seq!==sequence)return;
    const saved=rows.flat();
+   if(peer())lastUsage=saved.at(-1)?.context_usage;
    const seenIds=new Set(saved.map(t=>t.task_id).filter(Boolean));
    const extras=[];
    for(const j of jobs){
@@ -1134,6 +1136,7 @@ function openPanel(id,resume=null){
    actions.push(['立即压缩上下文',async()=>{
     try{
      const res=await api('context',{...address,compact:true});
+     if(res.changed)history();
      notify(res.changed?'上下文已压缩':'暂无可压缩的历史')
     }catch(e){fail(e)}
    }],['编辑保留摘要',async()=>{
@@ -1142,11 +1145,11 @@ function openPanel(id,resume=null){
      const summary=await uiPrompt('保存后用摘要替代已处理的历史，本地记录保留。',current.summary,{title:'编辑保留摘要',ok:'保存',multiline:true,maxLength:8000});
      if(summary===null||summary===current.summary)return;
      if(!summary.trim()){notify('如需清空，请选择「清空上下文」');return}
-     await api('context',{...address,summary});notify('摘要已保存')
+     await api('context',{...address,summary});history();notify('摘要已保存')
     }catch(e){fail(e)}
    }],['清空上下文',async()=>{
     if(!await uiConfirm('清空本次会话的模型上下文与摘要？保留本地聊天记录和待接收消息。',{title:'清空上下文',ok:'确认清空',danger:true}))return;
-    try{await api('context',{...address,summary:''});notify('上下文已清空')}catch(e){fail(e)}
+    try{await api('context',{...address,summary:''});history();notify('上下文已清空')}catch(e){fail(e)}
    }],['导出会话',async()=>download('conversation.json',await api('history',route(target)))])
   }
   if(input.value||files.length||!ordinary()||act('required').checked)actions.push(['清空草稿',async()=>{
@@ -1249,7 +1252,15 @@ function openPanel(id,resume=null){
   ?(j=>j.source===id||j.target===id||j.active===id||(j.active_rooms||[]).includes(id))
   :(j=>j.source===id&&(j.task||'')===task&&(chosen.has(j.target)||j.batch_targets?.some(k=>chosen.has(k))));
  function activeTasks(){return new Map(jobs.filter(j=>!j.finished).map(j=>[j.id,j]))}
+ function updateContext(){
+  const target=readonly?id:peer();
+  if(!target)return showContext(meter,null);
+  const job=jobs.findLast(j=>!j.finished&&watch(j)&&(!linked||linked.job.id===j.id)&&
+   (!j.done||j.approval||j.question||j.uncertain||linked||j.status==='预算挂起')&&j.room_states?.[target]);
+  showContext(meter,job?job.room_states[target].context_usage:linked?null:lastUsage)
+ }
  function updateStreams(){
+  updateContext();
   const pending=new Map();
   for(const j of jobs)if(!j.done&&j.preview&&watch(j)){
    const text=TaskCenter.preview(j);
@@ -1262,7 +1273,7 @@ function openPanel(id,resume=null){
   act('stream').textContent=[...pending.values()].map(j=>pending.size===1?j.text:(room(j.target)?.name||'员工')+'：'+j.text).join(' · ')
  }
  function clearLocalHistory(){
-  sequence++;pendingMsgs.clear();reset=false;composer();act('stream').textContent='';
+  sequence++;pendingMsgs.clear();lastUsage=null;updateContext();reset=false;composer();act('stream').textContent='';
   feed.replaceChildren();
   if(!node.hidden)history()
  }
@@ -1368,6 +1379,7 @@ function renderInspector(){
  }
  if(count!=null)stats.push('调用次数 '+count);
  if(stats.length)secTask.append(el('div',stats.join(' · ')));
+ if(st.context_usage){const meter=contextMeter();showContext(meter,st.context_usage);secTask.append(meter)}
  const technical=st.error||(issue&&(job?.error||st.op));
  if(technical){
   const tech=disclosure('technical','技术信息');
@@ -1424,7 +1436,10 @@ function paintJobs(){
   const label={idle:'空闲',working:'工作中',waiting:'等待',attention:'需处理'}[st.canvasState];
   n.dataset.state=st.canvasState;
   n.querySelector('.badge').textContent=st.canvasState==='idle'?st.badge||'':label;
-  n.title=[r.name,r.paused?'已暂停':'',n.querySelector('.nodeMissing')?.textContent,label].filter(Boolean).join(' · ');
+  let meter=n.querySelector('.contextMeter');
+  if(!meter&&st.context_usage){meter=contextMeter();n.append(meter)}
+  const usage=meter&&showContext(meter,st.context_usage);
+  n.title=[r.name,r.paused?'已暂停':'',n.querySelector('.nodeMissing')?.textContent,label,usage].filter(Boolean).join(' · ');
   n.setAttribute('aria-label',n.title);
  }
  document.querySelectorAll('.wire').forEach(w=>{
@@ -2411,6 +2426,10 @@ async function taskDetail(id,background=false){
   const live=jobs.find(j=>j.id===id&&j.rev===state.rev&&!j.done);
   bar.append(button('‹ 任务列表',()=>$('tasks').click()),el('b',TaskCenter.progress(live||state,jobs),'taskLive'));
   if(who)bar.append(el('span',who,'planMeta'));
+  const active=state.active||state.target;
+  const signal=(live||state).room_states?.[active];
+  const usage=signal?signal.context_usage:nodes.findLast(n=>n.target===active)?.context_usage;
+  if(usage){const meter=contextMeter();showContext(meter,usage);bar.append(meter)}
   const until=state.finished?ended:Date.now()/1000;
   if(state.created&&until>=state.created){
    const seconds=Math.floor(until-state.created);

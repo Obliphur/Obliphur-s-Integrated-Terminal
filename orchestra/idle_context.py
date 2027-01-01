@@ -115,6 +115,12 @@ def observe(chat, ctx, raw):
     if chat.get('provider') == 'agy' and session and not session.get('resumes') and last:
         # 仅记录冷启动开销用于诊断，不再从压缩门槛扣除。
         session['cold_tokens'] = max(0, stats[0] + cached - metering.estimate(ctx.get('meter_prompt', '')))
+    # 展示与压缩共用末次请求口径，不把多次重试的账单或并行节点相加。
+    window = ctx.get('context_window_tokens')
+    if window and chat['last_context_tokens'] > 0:
+        chat['last_context_estimated'] = stats[4]
+        return dict(used=chat['last_context_tokens'], window=window,
+                    limit=ctx.get('_compact_limit') or 0, estimated=stats[4])
 
 
 from ai_assist import ai_http
@@ -348,6 +354,8 @@ def drain(desk, graph, rooms, busy):
                     continue
                 if room and chat.get('id') == key and compress(chat, room, graph, catalog=desk.catalog):
                     desk.save(chat)
+                    desk.history_epoch = getattr(desk, 'history_epoch', 0) + 1
+                    desk.auto_cleared = True
             except FileNotFoundError:
                 pass
             except OSError:

@@ -208,11 +208,24 @@ async function check(page){
         {id:'child',parent:'root',target:'one',state:'受阻',message:'内部指令',output:'内部输出',error:'未找到程序 · 错误原文'}];
  detail={work_plan:{stages:[stage,{title:'验证',status:'已完成',note:'python verify.py'}]},runs:[[10,'执行历史']],events:['命令流水'],
          timeline:[{kind:'progress_report',actor:'开发',stamp:10,summary:'旧汇报'}],criterion:'原始条件'};
- await update('执行中',{done:false,calls:3,total_tokens:6480,preview:'仅工具输出',title:'run_program 原始命令',message:'用户完整要求',scoped_approvals:2,room_states:{one:{kind:'tool',op:'运行 · 命令原文'}}});
+ const usage={used:72000,window:1000000,limit:150000,estimated:false};
+ const meter=page.locator('.chatPanel .handle .contextMeter');
+ assert.equal(await meter.isVisible(),false);
+ await update('执行中',{done:false,calls:3,total_tokens:6480,preview:'仅工具输出',title:'run_program 原始命令',message:'用户完整要求',scoped_approvals:2,room_states:{one:{kind:'tool',op:'运行 · 命令原文',context_usage:usage}}});
+ assert.ok(await meter.isVisible());
+ assert.equal(await meter.locator('.contextValue').innerText(),'7.2%');
+ assert.match(await meter.getAttribute('aria-valuetext'),/72,000 \/ 1,000,000 Token.*压缩线 15%/);
+ assert.equal(await page.locator('.node[data-id=one] .contextMeter').getAttribute('title'),await meter.getAttribute('title'));
+ assert.ok(await meter.evaluate(m=>{
+  const track=m.querySelector('.contextTrack'),w=track.clientWidth;
+  return w>0&&Math.abs(parseFloat(getComputedStyle(track,'::before').width)/w-.072)<.01&&
+    Math.abs(parseFloat(getComputedStyle(track,'::after').left)+1-w*.15)<1
+ }));
  const stream=feed.locator('.chatProgress > span.preview');
  assert.equal(await stream.textContent(),'');assert.doesNotMatch(await feed.innerText(),/命令原文|仅工具输出/);
  await feed.locator('button.chatProgress').click();await tools.locator('.taskWork>summary').click();
  const work=tools.locator('.taskWork'),more=tools.locator('.taskMore');
+ assert.equal(await tools.locator('.contextMeter .contextValue').innerText(),'7.2%');
  assert.match(await work.innerText(),/工作摘要/);assert.match(await work.innerText(),/阶段进度 1\/2/);
  assert.match(await work.innerText(),/准备复核/);assert.match(await work.innerText(),/受阻.*工具无法启动/);
  assert.doesNotMatch(await tools.innerText(),/原始条件|用户完整要求|run_program|命令|内部|旧汇报|执行历史|错误原文|python|撤销本任务授权/);
@@ -281,7 +294,33 @@ async function check(page){
  for(const preview of ['{"tool":"run_program","args":{}','工具 · read_file','python -c "print(0)"']){
   await update('执行中',{done:false,preview});assert.equal(await stream.textContent(),'')
  }
+ await update('执行中',{done:false,room_states:{one:{kind:'thinking',context_usage:{...usage,used:152000,estimated:true}}}});
+ assert.equal(await meter.locator('.contextValue').innerText(),'≈15.2%');
+ assert.deepEqual(await page.evaluate(()=>{
+  const w=windows.get('main'),m=w.node.querySelector('.contextMeter'),h=w.node.querySelector('.handle');
+  const width=w.node.style.width;
+  w.node.style.width='360px';
+  const fit=h.scrollWidth<=h.clientWidth&&h.querySelector('h2').clientWidth>0;
+  w.node.style.width=width;
+  board.rooms.push({...room('one'),id:'second',name:'另一位'});board.edges.push(['main','second']);
+  try{
+   w.officeRecipients(['second']);const switched=m.hidden;
+   w.officeRecipients(['one','second']);const group=m.hidden;
+   w.officeRecipients(['one']);return [fit,switched,group,!m.hidden]
+  }finally{board.rooms.pop();board.edges.pop();w.refresh()}
+ }),[true,true,true,true]);
+ await page.evaluate(()=>windows.get('main').history());
+ assert.ok(await meter.evaluate(m=>m.classList.contains('atLimit')));
+ await update('执行中',{done:false,room_states:{one:{kind:'thinking',context_usage:{...usage,used:18000,limit:0}}}});
+ assert.equal(await meter.locator('.contextValue').innerText(),'1.8%');
+ assert.match(await meter.getAttribute('title'),/自动压缩已关闭/);
+ assert.ok(await meter.evaluate(m=>!m.classList.contains('atLimit')));
+ saved=[{timestamp:1,user:'上次对话',answer:'已答复',context_usage:usage}];
+ await update('已完成',{finished:true});assert.equal(await meter.locator('.contextValue').innerText(),'7.2%');
+ saved=[];
  await update('执行中',{done:false,preview:'流式预览',room_states:{one:{kind:'tool',op:'处理中'}}});
+ assert.equal(await meter.isVisible(),false);
+ console.log('上下文占用条：实际占比、估算与压缩刻度、空闲和无数据 OK');
  assert.equal(await stream.textContent(),'流式预览');
  await update('执行中',{done:false,batch_targets:['one'],preview:'命令：git status'});
  assert.equal(await page.textContent('.chatPanel [data-act=stream]'),'');

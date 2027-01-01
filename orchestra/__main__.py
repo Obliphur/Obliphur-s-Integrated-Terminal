@@ -22,6 +22,7 @@ class Desk:
         self.lock = threading.RLock()
         self.busy = set()
         self.context_dirty = set()
+        self.context_samples = {}
         self.busy_cond = threading.Condition(self.lock)
         self.paused = False
         self.catalog = Catalog(folder)
@@ -121,14 +122,38 @@ class Desk:
     def load(self, key):
         if len(key) != 24 or not all(c in "0123456789abcdef" for c in key):
             raise ValueError("无效的会话")
-        return json.loads((self.folder / (key + ".json")).read_text("utf-8"))
+        chat = json.loads((self.folder / (key + ".json")).read_text("utf-8"))
+        if isinstance(chat, dict) and chat.get('id') == key:
+            self._sample(chat)
+        return chat
+
+    def _sample(self, chat):
+        # 复用读档、存档及空闲扫描，手机同步时不逐个加载会话正文。
+        used = chat.get('last_context_tokens')
+        if type(used) is int and used > 0 and chat.get('context') != 'none':
+            self.context_samples[chat['id']] = (used, chat.get('last_context_estimated') is not False,
+                                                chat.get('compact_state'))
+        else:
+            self.context_samples.pop(chat['id'], None)
+
+    def context_usage(self, graph, route, room):
+        sample = self.context_samples.get(route['id'])
+        if not sample:
+            return None
+        used, estimated, state = sample
+        window = idle_context.context_window(graph, route.get('context_profile'), self.catalog)
+        limit = idle_context.compact_threshold(window, room, state=state) if room['auto_compact'] else 0
+        return dict(used=used, window=window, limit=limit, estimated=estimated)
 
     def save(self, chat):
+        if 'last_context_tokens' not in chat:
+            chat.pop('last_context_estimated', None)
         path = self.folder / (chat["id"] + ".json")
         tmp = path.with_suffix(".new")
         tmp.write_text(json.dumps(chat, ensure_ascii=False), "utf-8")
         tmp.replace(path)
         if chat.get('target'):
+            self._sample(chat)
             self.context_dirty.add(chat['id'])
 
     def request(self, req):
@@ -142,10 +167,15 @@ class Desk:
                 return board.update(self.folder, req["board"])
             route = None
             if op in ("deliver", "history"):
-                route = board.route(board.load(self.folder), req, self.catalog)
+                graph = board.load(self.folder)
+                route = board.route(graph, req, self.catalog)
                 key = route["id"]
                 if op == "history":
-                    return self.load(key)["history"] if (self.folder / (key + ".json")).exists() else []
+                    rows = self.load(key)["history"] if (self.folder / (key + ".json")).exists() else []
+                    if rows and req.get('with_context') and key not in self.busy:
+                        room = board.effective_rooms(graph, self)[route['target']]
+                        rows[-1]['context_usage'] = self.context_usage(graph, route, room)
+                    return rows
                 req = dict(route, message=req["message"], reset=req.get("reset"))
                 op = "send"
             if op == "list":
@@ -173,6 +203,7 @@ class Desk:
             if op == "delete":
                 self.load(key)
                 (self.folder / (key + ".json")).unlink()
+                self.context_samples.pop(key, None)
                 chat_images.clear(self.folder, key)
                 return {}
             if op != "send" or req["provider"] not in self.available:

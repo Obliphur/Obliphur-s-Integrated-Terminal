@@ -1791,11 +1791,12 @@ class Job:
                         try:
                             if chat is not None:
                                 communications.acknowledge_turn(self, n, local, tail, reports)
+                                # 只采样员工自己的对话，不让临时复核或其他员工的请求覆盖读数。
+                                n['context_usage'] = idle_context.observe(chat, ctx, raw)
                         finally:
                             self._charge(n, local['provider'], turn_message, raw, ctx, t0,
                                          reply=[raw, sid, status] if chat is not None else None)
                 if chat is not None:
-                    idle_context.observe(chat, ctx, raw)
                     if ctx.get('token_scale') and n.get('profile'):
                         chat['token_scale'] = ctx['token_scale']
                         chat['token_scale_profile'] = n['profile']
@@ -1828,6 +1829,7 @@ class Job:
                     with self.tree_lock:
                         n['compacted_retry'] = True
                         n['context_retry_count'] = retry_cnt + 1
+                        n.pop('context_usage', None)
                         new_cstate, _ = idle_context.update_compact_state(n.get('compact_state'), room, overflow=True)
                         n['compact_state'] = new_cstate
                         chat['compact_state'] = dict(new_cstate)
@@ -1974,7 +1976,10 @@ class Job:
                 # 并行分支可能直到首次模型回复才存盘，不能把执行时间算作排队。
                 from .org_advisor import change_phase
                 change_phase(n, 'work', now)
-            n.update(state='执行中', provider=route['provider'], profile=room['backup'] if n.get('backup') else room['profile'])
+            profile = room['backup'] if n.get('backup') else room['profile']
+            if n.get('profile') != profile:
+                n.pop('context_usage', None)
+            n.update(state='执行中', provider=route['provider'], profile=profile)
             n.pop('pending_wait', None)
         if route['provider'] == 'portal':
             require(hasattr(desk, 'hub') and hasattr(desk, 'canvas_id'), '跨画布中继不可用')
@@ -2028,6 +2033,7 @@ class Job:
             if rebuild:
                 n.pop('read_excerpts', None)
             if rebuild or (self.t['reset'] and not n['calls']) or chat.get('memory') != route['memory'] or route['context'] == 'none':
+                n.pop('context_usage', None)
                 chat.pop('sid', None)
                 chat.pop('last_context_tokens', None)
                 chat.pop('store', None)
@@ -2084,7 +2090,7 @@ class Job:
             if not n.get('parent') and not row['confirmation'] and not pending and local_result is None:
                 row['deferred'] = True
                 # 远端会话已含候选答复；仅当本轮直接通过才恢复续接，补办及中断从正式历史重建。
-                row['_resume'] = {k: chat.pop(k) for k in ('sid', 'last_context_tokens', 'store') if k in chat}
+                row['_resume'] = {k: chat.pop(k) for k in ('sid', 'last_context_tokens', 'last_context_estimated', 'store') if k in chat}
             else:
                 if images:
                     chat_images.persist(desk.folder, key, row, files)
@@ -2824,6 +2830,8 @@ class Job:
                             if chat is not None:
                                 chat['compact_state'] = dict(new_cstate)
                         if cinfo['changed'] in ('raised', 'lowered'):
+                            if usage := n.get('context_usage'):
+                                n['context_usage'] = dict(usage, limit=idle_context.compact_threshold(usage['window'], room, state=new_cstate))
                             self.save(timeline=[self.event(target, 'compact_threshold_changed', f"动态压缩阈值调整为 {cinfo['after_percent']}%（基线 {cinfo['base_percent']}%）", n['id'])])
                     if chat['provider']=='api':
                         n['transport']='原生函数调用' if ctx['tools'] and not ctx.get('json_fallback') and ctx['tool_protocol']!='json' else 'JSON 文本'
@@ -2890,6 +2898,7 @@ class Job:
                     d['auto_recoveries'] = d.get('auto_recoveries', 0) + 1
                     n['loop_hint'] = dict(action='guide', hint=verdict['hint'], level=verdict['level'])
                     if verdict['action'] == 'rebuild':
+                        n.pop('context_usage', None)
                         chat.pop('sid', None)
                         chat.pop('last_context_tokens', None)
                         local.pop('sid', None)

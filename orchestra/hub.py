@@ -689,6 +689,7 @@ class Hub:
             raise
         from . import chat_images
         for path in removed:
+            desk.context_samples.pop(path.stem, None)
             chat_images.clear(desk.folder, path.stem)
         if room_id is None:
             memories.history_cleared(desk)
@@ -1422,6 +1423,7 @@ class Hub:
                     require(req["stamp"] == stamp, "会话内容已更新，请重新确认")
                     path.unlink()
                     from . import chat_images
+                    desk.context_samples.pop(ident, None)
                     chat_images.clear(desk.folder, ident)
                     memories.history_cleared(desk, route['target'])
                     return dict(count=count)
@@ -1535,7 +1537,7 @@ class Hub:
                         c.update(id=new_id,room_name=new["name"],target=uid)
                         for t in c["history"]:
                             t["target"]=uid
-                        for k in ("sid","store"):
+                        for k in ("sid","store","last_context_tokens"):
                             c.pop(k,None)
                         copies[new_id]=c
                 relations.copy_links(graph,source['id'],uid)

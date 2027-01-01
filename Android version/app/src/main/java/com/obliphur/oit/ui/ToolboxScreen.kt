@@ -2,6 +2,7 @@ package com.obliphur.oit.ui
 
 import android.content.pm.ActivityInfo
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -17,6 +18,9 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -199,6 +203,26 @@ internal fun ToolboxScreen(act: MainActivity, tab: String, drawerClosed: Boolean
 private val messageTime = DateTimeFormatter.ofPattern("MM-dd HH:mm")
 
 @Composable
+private fun ContextMeter(usage: OrchestraContext) {
+    val o = LocalOit.current
+    val color = if (usage.atLimit) o.warn else o.accent
+    val percent = usage.used * 100.0 / usage.window
+    val label = if (percent < 0.1) "<0.1%" else "%.1f%%".format(percent)
+    val line = if (usage.limit > 0) " · 压缩线 %.0f%%".format(usage.limit * 100.0 / usage.window) else ""
+    Dim("上下文 " + (if (usage.estimated) "≈" else "") + label + " · %,d / %,d".format(usage.used, usage.window) + line, size = 12, color = color)
+    Canvas(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 10.dp).height(5.dp)) {
+        val radius = CornerRadius(size.height / 2)
+        drawRoundRect(o.border, cornerRadius = radius)
+        val width = (size.width * usage.fraction).coerceAtLeast(2.dp.toPx()).coerceAtMost(size.width)
+        drawRoundRect(color, size = Size(width, size.height), cornerRadius = radius)
+        if (usage.limit > 0) {
+            val x = size.width * usage.limit / usage.window
+            drawLine(o.text, Offset(x, 0f), Offset(x, size.height), 2.dp.toPx())
+        }
+    }
+}
+
+@Composable
 private fun Composer(session: MobileSession, data: OrchestraSnapshot, room: OrchestraRoom) {
     val o = LocalOit.current
     val draft = session.drafts[room.id].orEmpty()
@@ -216,6 +240,7 @@ private fun Composer(session: MobileSession, data: OrchestraSnapshot, room: Orch
                 }
             }
         }
+        room.context?.let { ContextMeter(it) }
         if (!room.sendable) Dim("当前不可发送")
         else {
             key(room.id) {

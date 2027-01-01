@@ -91,6 +91,34 @@ function editTaskResources(initial,apply){
   const data=form.value();if(data){apply(data);$('tools').close()}
  },'primary'))
 }
+// 每轮只替换数值；刻度表示本轮自动压缩线，满格始终是模型窗口。
+function contextMeter(){
+ const bar=el('span','','contextMeter');bar.hidden=true;
+ bar.setAttribute('role','meter');bar.setAttribute('aria-label','上下文占用');
+ bar.setAttribute('aria-valuemin','0');bar.setAttribute('aria-valuemax','100');
+ bar.append(el('span','','contextLabel'),el('span','','contextTrack'),el('span','','contextValue'));
+ return bar
+}
+function showContext(bar,data){
+ const {used,window:capacity,limit,estimated}=data||{};
+ if(!(Number.isSafeInteger(used)&&used>0&&Number.isSafeInteger(capacity)&&capacity>0)){
+  bar.hidden=true;return ''
+ }
+ const ratio=used/capacity,fill=Math.min(100,ratio*100);
+ const line=limit>0&&limit<=capacity?limit:0;
+ const percent=value=>value<.001?'<0.1%':Number((value*100).toFixed(1))+'%';
+ const label=(estimated?'≈':'')+percent(ratio);
+ const amount=n=>n.toLocaleString('zh-CN');
+ const tip='最近一轮上下文'+(estimated?'（估算）':'')+'：'+amount(used)+' / '+amount(capacity)+' Token · '+label+
+  (line?' · 自动压缩线 '+percent(line/capacity)+'（'+amount(line)+'）':' · 自动压缩已关闭');
+ bar.hidden=false;
+ if(bar.title===tip)return tip;
+ bar.title=tip;bar.setAttribute('aria-valuetext',tip);bar.setAttribute('aria-valuenow',String(fill));
+ bar.classList.toggle('atLimit',used>=(line||capacity));
+ bar.style.setProperty('--used',fill+'%');bar.style.setProperty('--limit',line?line/capacity*100+'%':'-5px');
+ bar.firstElementChild.textContent='上下文';bar.lastElementChild.textContent=label;
+ return tip
+}
 function usdCost(n){return '$'+Number(n||0).toFixed(6)}
 function taskUsage(body,state){
  if(state.total_tokens||state.budget_cost||state.budget_tokens){
