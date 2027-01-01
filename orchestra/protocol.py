@@ -45,6 +45,7 @@ def _examples(tools):
     if "run_program" in tools:
         hints.append('已获 L5：文件可用本机绝对路径或目录编号加相对路径。高风险操作仍需授权。Windows 只直接运行 exe/com，不能运行批处理。'
                      '同批程序之后只可跟文件读取、搜索和目录核对，其他操作等回执。缺少环境则记录恢复条件，先完成独立工作。'
+                     '下载优先用 curl.exe -fsS --no-clobber -o 已有目录/新文件 https://站点/文件，同站同目录同类新文件可独立成批（最多16个），由宿主下载并按用户授权复用；不要用脚本包装。'
                      '运行示例：{"tool":"run_program","args":{"program":"python","arguments":["--version"],"folder":"D1"}}。')
     elif "list_files" in tools:
         hints.append('文件约定：文件路径始终使用 folder=D1/D2 与工作区相对 path；预览和历史由工作区面板完成。')

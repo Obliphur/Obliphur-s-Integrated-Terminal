@@ -1524,6 +1524,8 @@ function approvalImpact(a,plain){
  const long=detail.length>240||detail.split('\n',7).length>6;
  if(plain)return [plain.create?'新建文件':'修改文件',plain.summary+'。'+(plain.source?'新建源码，请核对全文。':plain.create?'将创建新文件。':'将改写现有内容，请核对差异。'),plain.target];
  if(a.scope&&!a.scope_label)return ['本机权限','客户端可能读写文件或运行程序，请核对客户端及权限范围。'];
+ if(title==='下载文件'||title==='查询下载来源')return [title==='下载文件'?'下载 · 新建文件':'下载 · 查询来源',
+  '仅向所列站点发起 HTTPS 请求，不跟随跳转、不上传文件、不运行下载内容。',[first,second].filter(Boolean).join('\n'),'完整下载请求'];
  if(title==='确认高风险程序操作'){
   const program=approvalProgram(second);
   const fold=first&&program&&third===undefined?'完整命令和参数':'';
@@ -1580,7 +1582,7 @@ function showApproval(j){
  toggle.hidden=!label;toggle.onclick=()=>expand(pre.hidden);expand(!label);
  $('approvalScope').textContent=approvalScopeHint;
  if(a.scope&&a.scope_label)$('approvalScope').prepend(el('div','本任务内允许：'+a.scope_label));
- $('allowTask').textContent='本任务内允许';
+ $('allowTask').textContent='允许并不再询问同类请求';
  $('allowTask').hidden=!(a.scope&&a.scope_label)
 }
 const deferred=new Set(),resolvedApprovals=new Set();

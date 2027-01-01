@@ -2,7 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
-from . import capabilities, communications, devkit, tool_queue, tool_registry, tool_recovery
+from . import capabilities, communications, devkit, downloads, tool_queue, tool_registry, tool_recovery
 from .board import require
 
 
@@ -42,6 +42,13 @@ def prepare(calls, room, readonly, tools, node):
     # 先验证整批依赖，再确定自动执行边界。不能截掉含非法引用的尾段后执行前缀。
     queue = tool_queue.build(calls, room, readonly)
     items = queue['items']
+    # 仅同类独立下载可串行连跑；不把普通程序、写入或查询混进下载批次。
+    if len(items) > 1 and all(name == 'run_program' for name in names):
+        requests = [downloads.parse(room, c['args']) for c in calls]
+        if (all(r and r.path and r.scope() == requests[0].scope() for r in requests)
+                and len({r.path for r in requests}) == len(items)):
+            queue['downloads_only'] = True
+            return queue
     safe = {'create_artifact', 'update_plan', 'write_file', 'edit_file', 'apply_patch'}
     boundary = next((i for i, row in enumerate(items) if not row['readonly'] and names[i] not in safe), None)
     if boundary is None:

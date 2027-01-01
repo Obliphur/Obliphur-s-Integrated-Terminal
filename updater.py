@@ -364,7 +364,8 @@ def _download_stream(src: dict, tmp: str):
     """一条连接下完整文件到 tmp."""
     total = 0
     on_total = src.get("_on_total")
-    with _open_source(src) as r, open(tmp, "wb") as f:
+    stream = src.get('_open_stream')
+    with (stream() if stream else _open_source(src)) as r, open(tmp, "wb") as f:
         # 分块读取时 HTTPResponse.read(n) 遇到提前 EOF 可直接返回空字节，需自行核对长度。
         declared = r.headers.get("Content-Length")
         expected = int(declared) if declared is not None else None
@@ -425,7 +426,8 @@ def download(src, dest: str, *, progress=None, max_download=MAX_DOWNLOAD):
 
 
 def download_file(src, dest: str, *, allowed_hosts, max_download, progress=None, route=None,
-                  workers=PARALLEL_CONNS, segment=SEGMENT, on_total=None, resumable=None, cancel=None):
+                  workers=PARALLEL_CONNS, segment=SEGMENT, on_total=None, resumable=None, cancel=None,
+                  open_stream=None):
     """共用下载实现；其他官方来源须显式给出主机白名单与大小上限。
     progress 接收已下载字节数；on_total 可选接收已知的总字节数 (Content-Length / size)。
     分段回退单连接时先归零，校验成功才替换目标文件。
@@ -434,7 +436,12 @@ def download_file(src, dest: str, *, allowed_hosts, max_download, progress=None,
         src = {"url": src, "accept": ACCEPT_JSON, "size": None, "sha256": None}
     src = {**src, "_allowed_hosts": frozenset(allowed_hosts), "_max_download": max_download,
            "_progress": progress, "_on_total": on_total, "_route": {} if route is None else route,
-           "_workers": workers, "_segment": segment}
+           "_workers": workers, "_segment": segment, "_open_stream": open_stream}
+    if open_stream is not None:
+        # 由调用方执行更严格的请求策略时，不允许并行分片或失败回退改走更新器路线。
+        if resumable is not None or not callable(open_stream):
+            raise ValueError('下载传输方式冲突')
+        workers = 1
     if resumable is not None:
         # 固定清单的续传后端负责分片、逐跳策略、校验和替换，失败保留可续传数据。
         size = src.get('size')

@@ -3,27 +3,30 @@ import hashlib
 import re
 from pathlib import Path
 
-from . import areas, capabilities, tool_recovery, workspace
-
-
-_PRIVATE = re.compile(r'secret|password|credential|token|private[_-]?key|api[_-]?key|id_rsa|密码|口令|凭据|密钥|令牌|[\x00-\x1f\u202a-\u202e\u2066-\u2069]', re.I)
+from . import areas, capabilities, downloads, tool_recovery, workspace
 
 
 def scope(tree, owner, room, call, title, detail):
-    """只为同目录新建普通文档、同一固定自检提供显式授权；绝不复用任意脚本。"""
+    """同类授权只匹配已验证的目标与操作，不授权任意脚本或原始命令。"""
     if not call or not owner.get('pending_stamp') or tree.get('scheduled') or tree.get('finished'):
         return {}
     name, args = call['tool'], call['args']
-    if name not in ('write_file', 'run_test'):
+    if name not in ('write_file', 'run_test', 'run_program'):
         return {}
     try:
-        folder = args.get('folder', '')
-        base = workspace.root(room, folder)
-        if name == 'write_file':
+        if name != 'run_program':
+            folder = args.get('folder', '')
+            base = workspace.root(room, folder)
+        if name == 'run_program':
+            request = downloads.parse(room, args)
+            if not request or request.preview() != (title, detail):
+                return {}
+            target, label = request.scope()
+        elif name == 'write_file':
             path = workspace.resolve(room, args['path'], folder)
             if (not detail.startswith('MISSING → ') or title != '写入文件 ' + str(path) or path.exists()
                     or not path.is_relative_to(base) or path.suffix.lower() not in ('.md', '.txt')
-                    or _PRIVATE.search(str(path)) or not args.get('content', '').strip() or len(detail) > 65536):
+                    or workspace.PRIVATE_PATH.search(str(path)) or not args.get('content', '').strip() or len(detail) > 65536):
                 return {}
             parent = path.parent.stat()
             target = [str(path.parent), parent.st_dev, parent.st_ino, path.suffix.lower()]
@@ -53,6 +56,12 @@ def review(job, node, call):
     if node.get('host_reviewed') == key or not decisions.manager(job, node):
         return False
     args = call['args']
+    if job.t.get('host_grants'):
+        room = areas.effective(job.graph, job.rooms[node['target']])
+        request = downloads.parse(room, args)
+        if request and scope(job.t, node, room, call, *request.preview()).get('scope') in job.t['host_grants']:
+            # 省去同类下载的重复主管咨询，执行入口仍逐项重算并检查用户授权。
+            return False
     program = Path(args.get('program') or '').name[:80]
     # 只传用途和风险提示，不把命令、环境变量、脚本或文件正文带到主管的新会话。
     question = (f'拟运行 {program}。{capabilities.program_reason(args)}请判断任务是否需要该操作。'

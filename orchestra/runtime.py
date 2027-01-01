@@ -602,7 +602,7 @@ class Job:
                 if not readonly:
                     self._begin_effect(title)
                 return True
-            if call and call['tool'] == 'run_program' and critical:
+            if call and call['tool'] == 'run_program' and critical and not scope:
                 extra['reason'] = capabilities.program_reason(call['args'])
             extra['applicant'] = self._room_name(owner['target'])
         approval = dict(id=tasks.uid(), title=title, detail=detail, owner=owner['id'], call=key, **extra)
@@ -2610,6 +2610,7 @@ class Job:
                      revision_meta=dict(task_id=self.id,node_id=n['id'],room_id=target),
                      file_versions=versions,begin_write=begin_effect,
                      write_grant=self._write_grant(n),
+                     **({'downloads_only': True} if (n.get('tool_queue') or {}).get('downloads_only') else {}),
                      cancel=lambda:self.cancel.is_set() or time.monotonic()>=self.deadline,progress=progress,timeout=max(1,min(120,int(self.deadline-time.monotonic()))))
         if track:
             report=program_changes.after(room,snap)

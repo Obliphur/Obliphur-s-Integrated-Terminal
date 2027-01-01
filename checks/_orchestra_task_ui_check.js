@@ -117,7 +117,7 @@ async function check(page){
  await page.keyboard.press('Escape');await sent(4);
  const approval=page.locator('#approval'),full=page.locator('#approvalDetail'),toggle=page.locator('#approvalToggle');
  const approve=async(a,task_scope=false)=>{
-  await press(approval,task_scope?'本任务内允许':'仅允许此次');await approval.waitFor({state:'hidden'});
+  await press(approval,task_scope?'允许并不再询问同类请求':'仅允许此次');await approval.waitFor({state:'hidden'});
   assert.deepEqual(grants.at(-1),{op:'approve',canvas:'default',id:state.id,rev:state.rev,accept:true,task_scope,approval:a.id})
  };
  const request=async(a,active='one')=>{await update('等待授权',{approval:a,active});await approval.waitFor()};
@@ -145,6 +145,10 @@ async function check(page){
  assert.equal(await page.innerText('#approvalWho'),'申请员工：临时员工');
  assert.match(await page.innerText('#approvalRisk'),/高风险.*项目代码/);assert.doesNotMatch(await approval.innerText(),/客户端/);
  await approve(scoped,true);
+ const download={...scoped,id:'jar',title:'下载文件',scope_label:'仅该员工从 https://repo.example.org 下载依赖包到 D1，不覆盖、不执行',detail:'https://repo.example.org/demo.jar\n新建：D1/demo.jar'};
+ await request(download);assert.match(await page.innerText('#approvalScope'),/repo\.example\.org/);
+ assert.match(await page.innerText('#approvalRisk'),/下载.*新建/);assert.ok(await page.isHidden('#approvalDetail'));
+ await toggle.click();assert.equal(await full.textContent(),download.detail);await approve(download,true);
  const once={...scoped,id:'repeat-once'};await request(once);assert.equal(await page.innerText('#approvalWho'),'申请员工：开发');await approve(once);
  await request({id:'client',title:'客户端申请',detail:'原客户端参数',scope:'client'});
  assert.ok(await full.isVisible());assert.match(await approval.innerText(),/本机权限/);

@@ -233,6 +233,112 @@ def check_failures(hub, graph):
     return graph
 
 
+def check_downloads(hub, graph, project):
+    """真实宿主、模拟响应流；首个选择不改变全局审批策略。"""
+    import io
+    from orchestra import approvals, downloads, tool_dispatch
+    graph['rooms'][1].update(level=5, tool_plan='dev')
+    graph = hub.request(dict(op='save_board', board=graph))
+    hub.request(dict(op='auto_approve', enabled=True))
+    store = hub.main.tasks
+    room = dict(level=5, mounts=[str(project)], id='one')
+    (project/'other').mkdir()
+    def get(file, host='repo.example.org', *flags):
+        return dict(tool='run_program', args=dict(program='curl.exe', arguments=[
+            '-fsS', '--max-time', '30', '--no-clobber', *flags, '-o', file, 'https://' + host + '/' + Path(file).name]))
+    files = [get(f'lib-{i}.jar') for i in range(70)]
+    sample = files[0]['args']
+    valid = downloads.parse(room, sample)
+    assert valid and valid.path == project/'lib-0.jar'
+    assert downloads.parse(room, dict(program='curl.exe', arguments=['--fail', '--silent', '--show-error',
+        '--max-time', '220', '--max-filesize', '211168365', '--no-clobber', '-w', '%{size_download} %{filename_effective}',
+        '-o', 'jdk.zip', 'https://repo.example.org/jdk.zip'])).scope() == valid.scope()
+    for url in ('http://repo.example.org/a', 'https://u:p@repo.example.org/a', 'https://repo.example.org:8080/a',
+                'https://repo.example.org/a?token=x', 'https://localhost/a', 'https://127.0.0.1/file',
+                'https://repo.example.org/a#b', 'https://repo.example.org/a\nb'):
+        assert not downloads.parse(room, dict(sample, arguments=['-o', 'a.zip', url])), url
+    for arg in ('-T', '-F', '-L', '-H', '-d', '-K', '--config', '--upload-file', '--proxy', '-k', '--next', '-X'):
+        assert not downloads.parse(room, dict(sample, arguments=[arg, 'a', *sample['arguments']])), arg
+    for filename in ('not.exe', 'new.cmd', 'run.ps1', '.git/x.zip', 'api_key.txt', '../x.jar', 'dir:x.jar', 'x.key'):
+        assert not downloads.parse(room, get(filename)['args']), filename
+    assert not downloads.parse(room, dict(sample, program='python.exe'))
+    assert not downloads.parse(room, dict(sample, program=r'C:\fake\curl.exe'))
+    assert not downloads.parse(dict(room, level=4), sample)
+    assert not approvals.scope(dict(id='t', scheduled=True), dict(id='one', pending_stamp='a'), room, files[0], *valid.preview())
+    mixed = tool_dispatch.prepare([files[0], get('x.zip', 'other.example.org')], room, set(), {'run_program'}, {})
+    assert mixed.get('decision_from') == 1 and not mixed.get('downloads_only')
+    seen = []
+    def fetch(req, timeout):
+        seen.append(req)
+        stream = io.BytesIO(req.url.encode())
+        stream.headers = {'Content-Length': str(len(req.url))}
+        return stream
+    # 请求和执行都必须重新校验；下载期间出现的新文件不被替换，失败不回退到原始命令。
+    def race(req, timeout):
+        req.path.write_bytes(b'other')
+        return fetch(req, timeout)
+    raced = get('occupied.zip')['args']
+    with patch.object(downloads, '_open', side_effect=race):
+        out = workspace.execute(room, 'run_program', raced, lambda *_: True)
+        assert out.metadata['returncode'] != 0 and (project/'occupied.zip').read_bytes() == b'other'
+        try:
+            workspace.execute(room, 'run_program', raced, lambda *_: True, downloads_only=True)
+            raise AssertionError('目标已变化，不能改为运行外部程序')
+        except workspace.ProgramNotStarted:
+            pass
+    query = dict(program='curl.exe', arguments=['-fsSI', '--max-time', '20', valid.url])
+    lookup = downloads.parse(room, query)
+    assert lookup and lookup.scope() != valid.scope()
+    with patch.object(downloads, '_open', side_effect=fetch):
+        assert 'Content-Length' in workspace.execute(room, 'run_program', query, lambda *_: True)
+        small = get('tiny.zip', 'repo.example.org', '--max-filesize', '1')['args']
+        failed = workspace.execute(room, 'run_program', small, lambda *_: True)
+        assert failed.metadata['returncode'] and not (project/'tiny.zip').exists()
+    assert downloads._NoRedirect().redirect_request(None, None, 302, '', {}, valid.url) is None
+    def cancel_copy():
+        raise ValueError('取消传输')
+    try:
+        downloads._publish(project/'occupied.zip', project/'cancel.zip', cancel_copy)
+        raise AssertionError('未处理取消')
+    except ValueError as exc:
+        assert str(exc) == '取消传输' and not (project/'cancel.zip').exists()
+    seen.clear()
+    turns = [reply(tools=files[i:i+14]) for i in range(0, 70, 14)]
+    turns += [reply(**get('else.jar', 'other.example.org')), reply(**get('other/extra.jar')),
+              reply(**get('checksum.sha256')), reply(**get('last.jar')), reply(result='资料齐全')]
+    with patch('orchestra.runtime.turn', side_effect=turns), patch.object(downloads, '_open', side_effect=fetch), \
+            patch.object(workspace, '_run_program', side_effect=AssertionError('受限下载不能退回任意程序')):
+        tid = begin(hub, graph, '收集依赖资料')
+        first = wait(hub, tid, '等待授权')
+        assert not seen and first['approval']['title'] == '下载文件' and 'repo.example.org' in first['approval']['scope_label']
+        allow(hub, first, scope=True)
+        # 70 个文件各自经过真实持久化和变更观察，单独等待大批次结束。
+        end = time.monotonic() + 90
+        while tid in hub.jobs and time.monotonic() < end:
+            time.sleep(.05)
+        second = wait(hub, tid, '等待授权')
+        assert len(seen) == 70 and 'other.example.org' in second['approval']['scope_label'], (len(seen), second['approval'])
+        assert all(req.path.read_text() == req.url for req in seen)
+        assert not downloads.parse(room, sample) and store.details(tid)['state']['scoped_approvals'] == 1
+        allow(hub, second)
+        third = wait(hub, tid, '等待授权')
+        assert 'other' in third['approval']['scope_label'] and third['approval']['scope'] != first['approval']['scope']
+        allow(hub, third)
+        fourth = wait(hub, tid, '等待授权')
+        assert '校验文件' in fourth['approval']['scope_label']
+        hub.request(dict(op='revoke_approvals', id=tid, rev=fourth['rev']))
+        allow(hub, store.load(tid))
+        last = wait(hub, tid, '等待授权')
+        assert last['approval']['scope'] == first['approval']['scope'] and not last.get('host_grants')
+        allow(hub, last, scope=True)
+        done = wait(hub, tid, '已完成')
+        assert not done.get('host_grants') and len(seen) == 74
+        assert done['diagnostics']['tools']['run_program']['calls'] == 74
+    hub.request(dict(op='auto_approve', enabled=False))
+    print('同类 70 个文件只问一次、跨域/跨目录/跨类别再询问、撤销与完成清除 OK')
+    return graph
+
+
 def check_self_test(hub, graph, project):
     graph['rooms'][1].update(level=3)
     graph = hub.request(dict(op='save_board', board=graph))
@@ -274,6 +380,7 @@ if __name__ == '__main__':
         graph = check_parallel(hub, graph, project)
         graph = check_review(hub, graph, project)
         graph = check_failures(hub, graph)
+        graph = check_downloads(hub, graph, project)
         check_self_test(hub, graph, project)
     finally:
         hub.close()

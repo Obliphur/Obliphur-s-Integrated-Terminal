@@ -3,6 +3,7 @@ import base64
 import hashlib
 import mimetypes
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -10,6 +11,9 @@ from pathlib import Path
 from .board import require
 from .engine import ROOT
 from .areas import FULL_ACCESS, aliases
+
+
+PRIVATE_PATH = re.compile(r'secret|password|credential|token|private[_-]?key|api[_-]?key|id_rsa|密码|口令|凭据|密钥|令牌|[\x00-\x1f\u202a-\u202e\u2066-\u2069]', re.I)
 
 
 class InvalidWrite(ValueError):
@@ -208,7 +212,8 @@ class WriteResult(str):
 
 
 def execute(room, name, args, approve, revision_store=None, revision_meta=None, *,
-            file_versions=None, begin_write=None, write_grant=None, cancel=None, progress=None, timeout=120):
+            file_versions=None, begin_write=None, write_grant=None, cancel=None, progress=None, timeout=120,
+            downloads_only=False):
     require(name in tools(room,False),"该员工未获此操作权限")
     alias = args.get("folder","")
     full = room.get('level') == FULL_ACCESS
@@ -236,7 +241,12 @@ def execute(room, name, args, approve, revision_store=None, revision_meta=None, 
         if room.get('mounts') and not alias:
             alias = 'D1'
         cwd = resolve(room, workdir, alias) if workdir or alias else Path.home()
-        from . import capabilities
+        from . import capabilities, downloads
+        request = downloads.parse(room, args)
+        if downloads_only and not request:
+            raise ProgramNotStarted('下载条件已变化，请核对文件或目录。未启动外部程序。')
+        if request:
+            return downloads.execute(request, room, args, approve, cancel, timeout)
         begin = begin_write
         if capabilities.risk(name, args) == 'critical':
             import json

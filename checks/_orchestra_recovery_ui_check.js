@@ -26,7 +26,7 @@ const {chromium}=require('playwright');
   assert.equal(await page.isVisible('#approvalDetail'),false);
   const request=await page.evaluate(()=>jobs.find(j=>j.approval).approval);
   assert.ok(request.applicant&&request.scope_label&&request.scope);
-  assert.equal(await page.innerText('#allowTask'),'本任务内允许');
+  assert.equal(await page.innerText('#allowTask'),'允许并不再询问同类请求');
   assert.ok((await page.innerText('#approvalScope')).includes(request.scope_label));
   assert.match(await page.innerText('#approvalRisk'),/新建文件/);
   await page.click('#approvalToggle');assert.match(await page.innerText('#approvalDetail'),/仅写一次/);
