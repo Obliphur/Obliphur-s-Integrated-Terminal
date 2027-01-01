@@ -130,6 +130,11 @@ const TaskCenter = (() => {
    if(!detail.open)return;
    detail.ontoggle=null;
    if(queue)detail.append(el('div',`工具队列 · 待执行 ${queue.pending||0} · 执行中 ${queue.running||0} · 成功 ${queue.success||0} · 失败 ${queue.failed||0} · 跳过 ${queue.skipped||0}`));
+   if(diag.last_batch?.length){
+    const labels={success:'完成',failed:'失败',reused:'复用',skipped:'跳过',running:'执行中',pending:'待执行',waiting:'等待前置项',approval:'等待授权',uncertain:'待核实',handoff:'转入单项处理'};
+    const reasons={cancelled:'已取消',invalidated:'条件改变',dependency:'前置项未完成',decision:'待重新判断',missing_receipt:'缺少回执'};
+    detail.append(el('div','最近批次 · '+diag.last_batch.map(r=>[r.index+1,r.tool,reasons[r.reason]||labels[r.status],r.returncode==null?'':'退出码 '+r.returncode].filter(Boolean).join(' ')).join('；')))
+   }
    if(measured){
     const attempts=diag.unsent_probes?'模型调用尝试':'模型';
     const probes=diag.cli_probe_ms||diag.unsent_probes?` · 含预检 ${seconds(diag.cli_probe_ms)}${diag.unsent_probes?`（未发送 ${diag.unsent_probes} 次）`:''}`:'';

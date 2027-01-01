@@ -2414,7 +2414,7 @@ async function taskDetail(id,background=false){
  if(background&&(!same||prev.refreshing||readingTask(prev)))return;
  const page=same?prev:dialog('任务详情'),token=page.refreshing={};
  try{
-  const {nodes=[],runs=[],events=[],criterion,completion_report,work_plan,state,ended,diagnostics:diag,tool_queue,cached_results,artifacts=[],timeline=[],file_revisions=[],branches=[],delivery=[]}=await api('task_detail',{id});
+  const {nodes=[],runs=[],events=[],criterion,completion_report,work_plan,state,ended,diagnostics:diag,tool_queue,stage_report,cached_results,artifacts=[],timeline=[],file_revisions=[],branches=[],delivery=[]}=await api('task_detail',{id});
   if(page.refreshing!==token||!currentPage(page)||same&&state.rev<Number(prev.dataset.rev))return;
   if(background&&readingTask(page))return;
   const body=same?el('div',''):page,bar=el('div','','bar');
@@ -2482,6 +2482,7 @@ async function taskDetail(id,background=false){
   const report=completion_report||state.completion_report;
   const summary=TaskCenter.summary(state,nodes,artifacts);
   process.append(el('div','工作摘要：'+summary.text));
+  if(stage_report&&!state.question?.includes(stage_report))process.append(el('div',stage_report,'planMeta'));
   const problems=new Set();
   for(const n of summary.issues){
    const who=room(n.target)?.name||'员工';

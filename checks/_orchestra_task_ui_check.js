@@ -208,18 +208,18 @@ async function check(page){
         {id:'child',parent:'root',target:'one',state:'受阻',message:'内部指令',output:'内部输出',error:'未找到程序 · 错误原文'}];
  detail={work_plan:{stages:[stage,{title:'验证',status:'已完成',note:'python verify.py'}]},runs:[[10,'执行历史']],events:['命令流水'],
          timeline:[{kind:'progress_report',actor:'开发',stamp:10,summary:'旧汇报'}],criterion:'原始条件'};
- const usage={used:72000,window:1000000,limit:150000,estimated:false};
+ const usage={used:72000,window:1000000,limit:250000,estimated:false};
  const meter=page.locator('.chatPanel .handle .contextMeter');
  assert.equal(await meter.isVisible(),false);
  await update('执行中',{done:false,calls:3,total_tokens:6480,preview:'仅工具输出',title:'run_program 原始命令',message:'用户完整要求',scoped_approvals:2,room_states:{one:{kind:'tool',op:'运行 · 命令原文',context_usage:usage}}});
  assert.ok(await meter.isVisible());
  assert.equal(await meter.locator('.contextValue').innerText(),'7.2%');
- assert.match(await meter.getAttribute('aria-valuetext'),/72,000 \/ 1,000,000 Token.*压缩线 15%/);
+ assert.match(await meter.getAttribute('aria-valuetext'),/72,000 \/ 1,000,000 Token.*压缩线 25%/);
  assert.equal(await page.locator('.node[data-id=one] .contextMeter').getAttribute('title'),await meter.getAttribute('title'));
  assert.ok(await meter.evaluate(m=>{
   const track=m.querySelector('.contextTrack'),w=track.clientWidth;
   return w>0&&Math.abs(parseFloat(getComputedStyle(track,'::before').width)/w-.072)<.01&&
-    Math.abs(parseFloat(getComputedStyle(track,'::after').left)+1-w*.15)<1
+    Math.abs(parseFloat(getComputedStyle(track,'::after').left)+1-w*.25)<1
  }));
  const stream=feed.locator('.chatProgress > span.preview');
  assert.equal(await stream.textContent(),'');assert.doesNotMatch(await feed.innerText(),/命令原文|仅工具输出/);
@@ -294,8 +294,9 @@ async function check(page){
  for(const preview of ['{"tool":"run_program","args":{}','工具 · read_file','python -c "print(0)"']){
   await update('执行中',{done:false,preview});assert.equal(await stream.textContent(),'')
  }
- await update('执行中',{done:false,room_states:{one:{kind:'thinking',context_usage:{...usage,used:152000,estimated:true}}}});
+ await update('执行中',{done:false,room_states:{one:{kind:'thinking',context_usage:{...usage,limit:150000,used:152000,estimated:true}}}});
  assert.equal(await meter.locator('.contextValue').innerText(),'≈15.2%');
+ assert.match(await meter.getAttribute('aria-valuetext'),/压缩线 15%/);
  assert.deepEqual(await page.evaluate(()=>{
   const w=windows.get('main'),m=w.node.querySelector('.contextMeter'),h=w.node.querySelector('.handle');
   const width=w.node.style.width;

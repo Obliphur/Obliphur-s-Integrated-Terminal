@@ -14,7 +14,7 @@ import time
 from . import approvals, artifacts, areas, board, bridge, memories, org_adjust, protocol, relations, metering, scheduler, tasks, verifier, workspace
 from .board import require
 from . import image_tool, chat_images, communications, files_flow, decisions, idle_context, work_progress, delegation, experience, acceptance, work_state, loop_guard, progress_eval, telemetry, devkit
-from . import tool_registry, tool_dispatch, tool_queue, tool_recovery, capabilities, team_flow, subtask_results, context_assembler
+from . import delivery_state, tool_registry, tool_dispatch, tool_queue, tool_recovery, capabilities, team_flow, subtask_results, context_assembler
 from .engine import ClientProbeFailed, PromptBlocked, turn
 from .stream import preview
 from .recovery import TRANSIENT, REBUILD, classify_error as _classify_error
@@ -427,6 +427,7 @@ class Job:
         with self.tree_lock:
             if reply:
                 n.pop('recovery_guidance', None)
+                n.pop('resume_from', None)
                 # 只计真实带图且已返回的调用；预算续办重放不再计数，demo 本地预览不算。
                 if provider in ('api', 'codex') and ctx.get('images'):
                     n['images_sent'] = True
@@ -462,15 +463,20 @@ class Job:
                 self.t['budget_warning'] = '预算已达上限，' + action
                 self.log(self.t['budget_warning'], node=n)
                 events.append(self.event(n['target'], 'budget_reached', self.t['budget_warning'], n['id']))
-            if reply and metering.exceeded(self.t) and self.t['budget_policy'] == 'pause' and not self.cancel.is_set():
-                # 计量和待处理回复一次入库，意外重启后也不会丢失已付费的返回值；已取消则不保留可交付回复。
-                n['budget_reply'] = reply
+            if reply and (not self.cancel.is_set() or self.closing.is_set()):
+                # 普通回复也与计量同事务保存，下一次落盘再由具体工具、候选结果或纠偏接替。
+                # 原生客户端可能带有未知副作用，不赋予其自动恢复资格。
+                if ctx.get('_reply_stamp') and not self.t.get('effect'):
+                    n.update(budget_reply=reply, reply_stamp=self._reply_context(n, ctx['_reply_stamp']))
+                elif metering.exceeded(self.t) and self.t['budget_policy'] == 'pause':
+                    n['budget_reply'] = reply
             self.state.update(metering.public(self.t))
             n.pop('turn_inflight', None)
             self.save(turn=provider, turn_node=n['id'], turn_profile=ref, turn_room=ctx.get('review_room', n['target']),
                       turn_stats=(duration, len(message), len(raw or ''), *stats), timeline=events)
 
     def check(self):
+        require(not self.closing.is_set(), '工作台正在退出')
         require(not self.cancel.is_set(), '已取消')
         require((self.pause_started or time.monotonic()) < self.deadline, '任务超时')
         require(self.desk.catalog.stamp() == self.t['version'], '配置已变化，请核对后重新开始')
@@ -612,7 +618,7 @@ class Job:
                 require(not self.cancel.is_set(), '已取消')
             raise BranchWait(status, question=text if status in ('待确认', '预算挂起') else '')
         with self.tree_lock:
-            if self.cancel.is_set():
+            if self.cancel.is_set() and not self.closing.is_set():
                 # 取消已被接受时绝不覆盖为待确认/等待授权/预算挂起等可续办状态。
                 self.t['approval'] = None
                 self.t['question'] = ''
@@ -681,6 +687,7 @@ class Job:
             data = json.loads(text.removeprefix('```json').removeprefix('```').removesuffix('```').strip())
             with self.tree_lock:
                 verifier.enrich_requirements(reqs, data, names)
+                verifier.sync_requirements(self.t, n, self.graph)
         except (ValueError, ModelFailed):
             self.check()
         self.save()
@@ -816,6 +823,7 @@ class Job:
             with self.tree_lock:
                 self.t['verify_attempts'] = int(self.t.get('verify_attempts') or 0) + 1
                 self.t['repair_gaps'] = list(report['gaps'])
+                self.t['repair_key'] = report['repair_key']
                 self.t['repair_version'] = verifier.effective_requirements(self.t, n)['version']
                 n['state'] = '执行中'
                 self._set_live_op(n, f"补办遗漏（第 {self.t['verify_attempts']} 次）")
@@ -832,6 +840,8 @@ class Job:
             parts.append('【已完成部分】\n' + '\n'.join('- ' + x for x in report['completed_items']))
         if report['missing_items']:
             parts.append('【未完成/受限原因】\n' + '\n'.join('- ' + x for x in report['missing_items']))
+        if tree_snap.get('work_plan') or ledger.get('completed_children') or ledger.get('tool_calls'):
+            parts.append('【阶段记录】' + delivery_state.stage_report(tree_snap, node_snap, '部分完成'))
         final_text = '【部分完成】\n' + ('\n\n'.join(parts).strip() or '；'.join(report['missing_items']))
         with self.tree_lock:
             if communications.superseded(self, n, row):
@@ -1283,7 +1293,7 @@ class Job:
         except BranchWait as bw:
             with self.tree_lock:
                 n = self._node(cur_id)
-                if self.cancel.is_set():
+                if self.cancel.is_set() and not self.closing.is_set():
                     n.pop('pending_wait', None)
                     n.pop('budget_reply', None)
                     if n['state'] not in ('已完成', '已接收', '已改派', '已接管'):
@@ -1379,6 +1389,15 @@ class Job:
         except Exception as exc:
             with self.tree_lock:
                 status = '已中断' if self.closing.is_set() else '已取消' if self.cancel.is_set() else '失败'
+                if self.closing.is_set():
+                    # 只有已确认安全的工作边界允许重启续办。取消、原生调用、授权和未知副作用不获取许可。
+                    tool_dispatch.recover(tree)
+                    if tasks.can_pause(tree) and not self.desk.paused:
+                        tree.update(clean_pause=True, error='')
+                        cur = tasks.current(tree)
+                        self.save(end=True, timeline=[self.event(cur['target'], 'checkpoint_pause',
+                                                                  '退出时保留安全工作断点', cur['id'])])
+                        return
                 tree.update(status=status, finished=status == '已取消', error=str(exc)[:500], approval=None, question='')
                 tree.pop('resume_at', None)
                 if tree['finished']:
@@ -1469,11 +1488,11 @@ class Job:
             if ('幂等防重命中' not in str(output)[:30] and verifier.successful(tool['tool'], output)
                     and tool['tool'] not in ('report_progress', 'get_task_status', 'inspect_subtasks', 'list_connections')):
                 n.pop('planning_only', None)
-            if (tool['tool'] not in READONLY_TOOLS and tool['tool'] not in ('batch_readonly', 'discover_tools')
-                    and not devkit.is_stat(tool)):
+            if (tool['tool'] != 'batch_readonly' and
+                    capabilities.effect(tool['tool'], tool['args']) not in ('R0', 'R1')):
                 n['acted'] = True
             if (tool.get('tool') in IDEMPOTENT_TOOLS and isinstance(tool.get('args'), dict)
-                    and verifier.successful(tool['tool'], output)):
+                    and ok and verifier.successful(tool['tool'], output)):
                 fp = self._tool_fp(tool['tool'], tool['args'])
                 n.setdefault('succeeded_calls', {})[fp] = {
                     'output': str(output)[:1000],
@@ -1489,6 +1508,8 @@ class Job:
                     n['succeeded_calls'][fp]['run'] = self.t.get('run')
             n.pop('pending', None)
             self._clear_effect(n)
+            # 和回执一起持久化，后一轮开始时即失效；不把进行中的程序认作可重放边界。
+            n['settled_call'] = n['calls']
 
     @staticmethod
     def _tool_fp(name, args):
@@ -1592,6 +1613,8 @@ class Job:
                             or not relations.allowed(self.graph, n['source'], r['id'], n['action'])):
                         continue
                     choices[r['name']] = r['id']
+            if choices and delegation.forbidden(self, parent):
+                choices.clear()
             if choices and n['action'] == 'delegate':
                 ranked = delegation.candidates(self, parent, {k:['delegate'] for k in choices}, message=n['message'])
                 choices = {r['name']:choices[r['name']] for r in ranked if r['name'] in choices}
@@ -1743,6 +1766,7 @@ class Job:
                             if '_reserve_output' not in ctx and not n.get('communication', {}).get('read_at'):
                                 communications.mark_read(n)
                         tree['calls'] += 1
+                        n.pop('settled_call', None)
                         n['calls'] += 1
                         self.state['calls'] = tree['calls']
                         n['turn_inflight'] = True
@@ -2420,6 +2444,16 @@ class Job:
                 if name not in READONLY_TOOLS:
                     require(not communications.pending(self.t,n['id']),'已有补充指示，请先核对再执行')
                     require(not n.get('pending_stamp') or not n.get('tool_queue') or n['pending_stamp']==n['tool_queue']['stamp'],'队列授权已变化')
+                try:
+                    tool_dispatch.check_inputs(n, room)
+                except ValueError:
+                    # 旧单次许可只能用于这一次已核对的请求，不得留给下一轮同名命令。
+                    with self.tree_lock:
+                        if self._in_branch():
+                            self.branch_grants.pop(n['id'], None)
+                        elif self.t['current'] == n['id']:
+                            self.grant = None
+                    raise
                 if name=='read_file' and not self.t['scheduled'] and name in n.get('tool_names',()):
                     def perform(query):
                         return self._perform(name,query,n,room,target,grants,versions=versions)[0]
@@ -2644,6 +2678,17 @@ class Job:
             self.save(timeline=[self.event(target, 'work_checkpoint', change, n['id'])] if change else [])
         return True
 
+    @staticmethod
+    def _reply_stamp(room, tools, node, grants):
+        return progress_eval.digest([node.get('profile'), node.get('override_profile'), node.get('backup'),
+                                     node.get('work_decisions'), node.get('reply'),
+                                     tool_dispatch.stamp(room, tools, node, grants)])
+
+    @staticmethod
+    def _reply_context(node, stamp):
+        # prepare_instructions 在调用入口才接收插话，故按已读指示绑定最终回执。
+        return progress_eval.digest([stamp, [i.get('message') for i in node.get('instructions', ())]])
+
     def execute(self, n, room, chat, policy, images, docs):
         communications.await_review(self, n)
         if ('return_result' in n and not communications.pending(self.t, n['id']) and
@@ -2710,6 +2755,17 @@ class Job:
             else:
                 with self.tree_lock:
                     replay = n.get('budget_reply')
+                    if replay:
+                        self._budget_gate()
+                        # 新指示、授权、工作区或模型变动后，旧回复不能在新条件下直接执行。
+                        current_stamp = self._reply_context(n, self._reply_stamp(room, tools, n, grants))
+                        if (communications.pending(self.t, n['id']) or
+                                (n.get('reply_stamp') and n['reply_stamp'] != current_stamp)):
+                            n.pop('budget_reply', None)
+                            n.pop('reply_stamp', None)
+                            n['steps'].append('执行条件变化，未执行旧回复，请按当前要求核对。')
+                            self.save()
+                            replay = None
                     if not replay:
                         self._budget_gate()
                         if (metering.exceeded(self.t) and self.t.get('budget_policy') == 'downgrade'
@@ -2718,7 +2774,8 @@ class Job:
                             return None, ''
                         require(_under_limit(self.t), '达到任务调用次数上限')
                 if not replay and grants and mode == 'controlled' and chat['provider'] not in ('demo', 'agy'):
-                    advice_key, suggestion = delegation.refresh(self, n, grants, advice_key)
+                    with self.tree_lock:
+                        advice_key, suggestion = delegation.refresh(self, n, grants, advice_key, record=True)
                     ctx['notes'] = base_notes + ('\n' + suggestion if suggestion else '')
                 if not replay and (mode=='native' or chat['provider']=='agy'):
                     if mode=='native':
@@ -2792,6 +2849,11 @@ class Job:
                         if guide:
                             correction['hint'] += ' ' + guide['hint']
                         guide = correction
+                resume_note = work_progress.resume_check(self.t, n, self.graph) if not replay else ''
+                delivery_note = ''
+                if not replay and mode == 'controlled' and chat['provider'] not in ('demo', 'agy'):
+                    with self.tree_lock:
+                        delivery_note = delivery_state.hint(self.t, n, self.graph, self.rooms, self.db)
                 ctx['_reduce_context'] = (room.get('auto_compact', True) and
                                           (n.get('cost_pressure') or {}).get('level', 0) >= 3)
                 def _assemble_message(compact_max_chars=None, compact_ratio=1.0):
@@ -2799,7 +2861,7 @@ class Job:
                     if compact_max_chars is not None and compact_ratio >= 0.99:
                         compact_ratio = max(0.25, min(0.95, compact_max_chars / max(1, win * 2)))
                     # 重建、切换备用配置仍需同一断点指引；收到有效回执后才随计量清除。
-                    recovery_note = n.get('recovery_guidance', '')
+                    recovery_note = resume_note + n.get('recovery_guidance', '')
                     if ctx['_reduce_context']:
                         compact_ratio = min(compact_ratio, .5)
                         recovery_note += ' 本轮仅补一个证据缺口，复用已有结论；独立工作可交空闲下属，已无可执行项则汇总。'
@@ -2811,7 +2873,7 @@ class Job:
                             shared_paths=shared_paths,
                             shared_artifacts=shared_artifacts,
                             guide=guide,
-                            recovery_note=recovery_note,
+                            recovery_note=recovery_note, delivery_note=delivery_note,
                             tools=ctx['tools'],
                             scale=scale,
                             auto_compact=room.get('auto_compact', True),
@@ -2839,11 +2901,13 @@ class Job:
                         self.save(timeline=[self.event(target, 'auto_compacted', '续接上下文达到阈值，从本地记录重建会话', n['id'])])
                 retries = 0 if self.t.get('effect') else int(room.get('retries', 0))
                 if replay:
-                    raw, sid, status = n.pop('budget_reply')
+                    raw, sid, status = replay
                 else:
                     with self.tree_lock:
                         d=self.t.setdefault('diagnostics',{})
                         d['prepare_ms']=d.get('prepare_ms',0)+round((time.monotonic()-preparation)*1000)
+                    if mode != 'native' and chat['provider'] != 'agy':
+                        ctx['_reply_stamp'] = self._reply_stamp(room, tools, n, grants)
                     raw, sid, status = self.call(
                         n, local, message, ctx, retries, chat=chat,
                         rebuild=lambda prev_len, ratio=0.6: _assemble_message(compact_max_chars=max(1200, int(prev_len * ratio)), compact_ratio=ratio),
@@ -2853,8 +2917,9 @@ class Job:
                     else:
                         n['transport']=chat['provider']+' · '+status
                     with self.tree_lock:
-                        if self.cancel.is_set():
-                            n.pop('budget_reply', None)
+                        if self.cancel.is_set() or self.closing.is_set():
+                            if not self.closing.is_set():
+                                n.pop('budget_reply', None)
                             self._clear_effect(n)
                             require(False, '已取消')
                         if metering.exceeded(self.t) and self.t['budget_policy'] == 'pause':
@@ -2865,6 +2930,9 @@ class Job:
                                 self.desk.save(chat)
                             self._budget_gate()
                 self.check()
+                with self.tree_lock:
+                    n.pop('budget_reply', None)
+                    n.pop('reply_stamp', None)
                 ctx['images'] = []
                 chat['sid'] = local['sid'] = sid
                 if mode == 'native' or chat['provider'] == 'agy':
@@ -2927,7 +2995,8 @@ class Job:
                         n['stall_report'] = {k: verdict[k] for k in ('tool','reason','level','count')}
                         gap = '' if n.get('parent') else work_progress.plan_gaps(self.t)
                         self.save(timeline=[self.event(target, 'idle_breaker', verdict['reason'], n['id'])])
-                    return {'confirm': verdict['reason'] + '。' + gap + ' 已保留已有成果。请指定要补充的证据或调整范围。'}, '进展受阻'
+                        summary = delivery_state.stage_report(self.t, n) if not n.get('parent') else ''
+                    return {'confirm': verdict['reason'] + '。' + gap + summary + ' 已保留已有成果。请指定要补充的证据或调整范围。'}, '进展受阻'
                 if verdict['action'] == 'pause':
                     d = self.t.setdefault('diagnostics', {})
                     d['corrections'] = d.get('corrections', 0) + 1
@@ -2994,6 +3063,9 @@ class Job:
                     tool_dispatch.abandon(n,'指示、权限或环境已改变，旧请求未执行。请核对后重新提交。')
                     self.grant=None
                     self.save()
+                continue
+            if name == 'request_task' and delegation.forbidden(self, n):
+                self._self_correct(n, '用户明确禁止派工，请自行完成，不得转交其他员工。')
                 continue
             if name == 'discover_tools':
                 try:
@@ -3194,6 +3266,9 @@ class Job:
                             action = 'delegate' if 'delegate' in t_grants else ('send' if 'send' in t_grants else 'delegate')
                         else:
                             action = str(raw_action).strip()
+                        if action == 'delegate' and delegation.forbidden(self, n):
+                            err_hint = '用户明确禁止派工，请自行完成，不得转交其他员工。'
+                            break
                         if action not in SHARE.values() or action not in grants.get(matched, []):
                             n.pop('pending', None)
                             raise ValueError('无效或未授权的委派：' + matched)
@@ -3254,6 +3329,9 @@ class Job:
                             action = 'delegate' if 'delegate' in t_grants else ('send' if 'send' in t_grants else 'delegate')
                         else:
                             action = str(raw_action).strip()
+                        if action == 'delegate' and delegation.forbidden(self, n):
+                            err_hint = '用户明确禁止派工，请自行完成，不得转交其他员工。'
+                            break
                         if action not in SHARE.values():
                             err_hint = '并行子任务动作无效：' + action
                             break

@@ -79,7 +79,7 @@ def _put(store,tree,node,ident,text):
 def forget_sources(node, *, revoked=False):
     """失效正文引用、摘要和覆盖。清缓存保留历史；撤权时不再把旧读搜正文发给模型。"""
     for key in ('work_index','work_scope','read_excerpts','source_notes','reading_archive',
-                'loop_hint','loop_guard','progress_eval','cost_pressure'):
+                'loop_hint','loop_guard','progress_eval','cost_pressure','delivery_hint','delivery_check','delegation_log'):
         node.pop(key, None)
     if revoked:
         node['rebuild'] = True

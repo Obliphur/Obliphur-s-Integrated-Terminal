@@ -20,6 +20,7 @@ def snapshot(graph):
             mode=mode,
             level=scope['level'],
             mounts=scope['mounts'],
+            deny_files=bool(scope.get('deny_files')),
             delegate=bool(r.get("delegate", False)),
             staff_profiles=sorted(area_profiles(graph, r)) if r.get('delegate') else [],
             accept=bool(r.get("accept", True)),
@@ -218,12 +219,14 @@ def rebind(tree, graph, version, *, reassign_to="", reason=""):
             from . import work_state
             old = previous_rooms.get(node['target']) or {}
             new = next_rooms.get(node['target']) or {}
-            changed = not old or not new or any(old.get(k) != new.get(k) for k in
-                                               ('level','mounts','mode','tool_plan','tool_allow'))
+            changed = (not old or not new or bool(old.get('deny_files')) != bool(new.get('deny_files'))
+                       or any(old.get(k) != new.get(k) for k in ('level','mounts','mode','tool_plan','tool_allow')))
             if changed:
                 work_state.forget_sources(node, revoked=True)
-            for field in ('budget_reply','mcp_bindings','discovered_tools','file_versions','work_index','work_scope'):
+            for field in ('budget_reply','reply_stamp','delegation_log','mcp_bindings','discovered_tools'):
                 node.pop(field,None)
+            if changed or reassign_to:
+                node.pop('file_versions', None)
         if (node.get('pending_wait') or {}).get('approval'):
             node.pop('pending_wait',None)
             if node.get('state')=='等待授权':

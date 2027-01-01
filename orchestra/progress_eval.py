@@ -24,8 +24,17 @@ def digest(value):
 
 
 def clear(node):
-    """显式续办或切换任务时连同去重窗口一起清除。"""
+    """明确失效时连同去重窗口一起清除。"""
     node.pop('progress_eval', None)
+
+
+def resume(node, tree):
+    """续办给予新的轮次额度，但保留同一授权和版本下已核对过的结果指纹。"""
+    if node.get('progress_eval'):
+        state = _state(node, tree)
+        for key in ('call', 'base', 'poll', 'notified'):
+            state.pop(key, None)
+        state.update(kind='none', no_gain=0, no_result=0)
 
 
 def signals(node):
@@ -161,7 +170,9 @@ def _read(state, args, output):
 
 def _git(tool, args):
     if tool == 'git':
-        return args.get('action', 'status')
+        from . import project_tools
+        action = args.get('action')
+        return action if action in ('stage','commit','push') or project_tools.read_query(tool, args) else ''
     if tool != 'run_program' or posixpath.basename(_path(args.get('program'))).removesuffix('.exe') != 'git':
         return ''
     argv = args.get('arguments') or []

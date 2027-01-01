@@ -295,7 +295,7 @@ def form_roundtrip(root, svc):
         with patch.object(mobile_ipc, 'forward', side_effect=lambda p, q: forward(p, q, folder=hub.main.folder)) as ipc, \
                 patch('orchestra.runtime.turn', side_effect=measured) as model:
             req = ask()
-            assert context() == dict(used=72100, window=1000000, limit=150000, estimated=False)
+            assert context() == dict(used=72100, window=1000000, limit=250000, estimated=False)
             for change in (dict(rev=req['rev']+1), dict(rev=True), dict(form_id='other'), dict(canvas='other'),
                            dict(values={'accept': True}), dict(values={}), dict(declined='true')):
                 assert not send(dict(req, **change, rid=uuid4().hex))['ok']

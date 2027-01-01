@@ -23,6 +23,31 @@ def requirements():
     print('派工人数与场景人数隔离 OK')
 
 
+def migrated_counts():
+    # 仅构造脱敏旧快照；数量来自待实现功能，不是派工人数。旧规则、旧模型两种来源都覆盖。
+    for source in ('rules', 'rules+model'):
+        for message, expected in (('先核验，六人联机另排后续。可自行决定是否分工。', 0),
+                                  ('分六个阶段完成。', 0), ('六个模块，可自行决定是否分工。', 0),
+                                  ('请委派六人完成当前任务。', 6),
+                                  ('六人游戏另排后续。安排两名员工分别执行。', 2)):
+            root = dict(id='lead', target='lead', message=message, steps=[])
+            old = dict(source=source, min_workers=6, distinct_workers=True, version='v0:old')
+            tree = dict(nodes=[root], requirements=old, calls=100, verify_attempts=2)
+            graph = dict(rooms=[], edges=[])
+            eff = verifier.sync_requirements(tree, root, graph)
+            assert eff['version'] != 'v0:old' and eff['reqs']['min_workers'] == expected, (source, message, eff)
+            assert tree['calls'] == 100 and tree['verify_attempts'] == 2
+            report = verifier.verify_completion(tree, root, '已整理', verifier.build_ledger(tree), graph)
+            assert any('人数不足' in item for item in report['missing_items']) == bool(expected), report
+    # 修复人数不能绕过其他验收项。原来的失败反馈不是一组可信的新执行回执。
+    root = dict(id='lead', target='lead', message='六人游戏另排后续，先运行测试。', steps=[])
+    tree = dict(nodes=[root], requirements=dict(source='rules', min_workers=6))
+    verifier.sync_requirements(tree, root)
+    report = verifier.verify_completion(tree, root, '已整理', verifier.build_ledger(tree), dict(rooms=[]))
+    assert not report['ok'] and any('run_test' in item for item in report['gaps']), report
+    print('P66 旧人数缓存纠正、真实人数保留、独立验收门禁 OK')
+
+
 def batch():
     run = tool('run_program', program='python', arguments=['--version'])
     read = tool('read_file', path='a')
@@ -37,8 +62,14 @@ def batch():
         assert tool_queue.ready(q) == ([1, 2] if success else [])
         if not success:
             assert all(row['state'] == 'skipped' for row in q['items'][1:])
-    for program, reused in ((run, True), (tool('git', action='status'), False),
-                             (tool('project_test', action='run'), False)):
+    # Git 查询失败只拦截依赖项，而不是与其无关的文件读取。
+    status = dict(tool('git', action='status'), id='status')
+    q = prepare(status, read, dict(read, depends_on=['status']))
+    tool_queue.start(q, 0)
+    tool_dispatch.settle(dict(tool_queue=q, tool_active=0), status, '未知结果')
+    assert q['items'][0]['state'] == 'failed' and tool_queue.ready(q) == [1]
+    assert q['items'][2]['state'] == 'skipped'
+    for program, reused in ((run, True), (tool('project_test', action='run'), False)):
         q = prepare(program, read)
         tool_queue.start(q, 0)
         tool_dispatch.settle(dict(tool_queue=q, tool_active=0), program, '退出码 0' if reused else '未知结果', reused=reused)
@@ -104,6 +135,105 @@ def plan():
     print('进度备注合并、独立推进和受阻收敛 OK')
 
 
+def delivery():
+    from orchestra import delivery_state
+    graph = dict(rooms=[])
+    node = dict(id='lead', target='lead', message='运行测试', steps=[], evidence=[])
+    tree = dict(nodes=[node], test_sequence=1)
+    verifier.sync_requirements(tree, node, graph)
+    run = tool('run_test', name='a.py')
+    def hint():
+        return delivery_state.hint(tree, node, graph, {}, None)
+    def review():
+        return verifier.verify_completion(tree, node, '已检查，附本轮结果。', verifier.build_ledger(tree), graph)
+    work_state.receipt(node, run, '退出码 1', ok=False, write_epoch=0)
+    assert '直接汇总' not in hint()
+    report = review()
+    assert not report['ok'] and report['can_auto_repair']
+    tree.update(verify_attempts=1, repair_key=report['repair_key'], repair_gaps=report['gaps'],
+                repair_version=verifier.effective_requirements(tree, node)['version'])
+    work_state.receipt(node, run, '退出码 1', ok=False, write_epoch=0)
+    assert not review()['can_auto_repair']
+    tree['write_epoch'] = 1
+    assert review()['can_auto_repair']
+    tree['test_sequence'] += 1
+    work_state.receipt(node, run, '退出码 0', ok=True, write_epoch=1)
+    assert '直接汇总' in hint()
+    for _ in range(100):
+        assert not hint()
+    assert review()['ok']
+    tree['write_epoch'] = 2
+    assert '直接汇总' not in hint() and not review()['ok']
+    assert '过期' in delivery_state.stage_report(tree, node)
+    assert '核实' in delivery_state.stage_report(dict(tree, effect='私有操作'), node)
+    print('P67 交付就绪去重、同版缺口停止补办、更新后复核、过期与待核实报告 OK')
+
+
+def cross_module(folder):
+    from _orchestra_p32_check import wait
+    from orchestra import workspace
+    hub, g = setup_org(folder)
+    try:
+        g['rooms'][1].update(level=5, policy='always', tool_plan='auto')
+        g = hub.request(dict(op='save_board', board=g))
+        ask = dict(op='queue', source='main', target='one', revision=g['revision'], message='核对项目并汇总')
+        source = folder / 'input.txt'
+        read = tool('read_file', path=str(source))
+        run = tool('run_program', program='python', arguments=['-m','pytest'], cwd=str(folder))
+        query = tool('git', action='status', cwd=str(folder))
+        tail = tool('list_files', path=str(folder))
+        original = workspace.execute
+        for change in (False, True):
+            source.write_text('原版','utf8')
+            events = []
+            def execute(room, name, args, approve, **opts):
+                if name == 'run_program':
+                    approve('本地模拟测试', '项目验证')
+                    events.append(name)
+                    return '退出码 0\n模拟成功'
+                events.append(name)
+                if name == 'git':
+                    return '退出码 0\n分支状态'
+                return original(room, name, args, approve, **opts)
+            with patch('orchestra.runtime.turn', side_effect=[reply(tools=[query,read,run,tail]),
+                    reply(result='工作区核对记录。')]) as model, patch.object(workspace, 'execute', side_effect=execute):
+                tid = hub.request(ask)['id']
+                first = wait(hub, tid, '等待授权')
+                assert events == ['git','read_file'] and first['calls'] == 1, events
+                detail = hub.main.tasks.details(tid)
+                assert '等待授权' in detail['stage_report']
+                receipts = detail['diagnostics']['last_batch']
+                assert [r['status'] for r in receipts] == ['success','success','approval','waiting'], receipts
+                assert 'input.txt' not in str(receipts)
+                if change:
+                    source.write_text('改版','utf8')
+                hub.request(dict(op='approve', id=tid, rev=first['rev'], approval=first['approval']['id'], accept=True))
+                tree = wait(hub, tid, '已完成')
+                batch = tree['nodes'][0]['last_batch']['items']
+                assert model.call_count == 2 and not tree.get('effect')
+                if change:
+                    assert events == ['git','read_file'] and [r['status'] for r in batch][-2:] == ['failed','skipped'], batch
+                    assert '前置读取已过期' in model.call_args.args[1]
+                else:
+                    assert events == ['git','read_file','run_program','list_files'], events
+                    assert all(r['status']=='success' for r in batch)
+                    assert '直接汇总' in model.call_args.args[1]
+        stages = [dict(title='线下验收', status='受阻',note='等待人工验证'),
+                  dict(title='核对输入',status='进行中')]
+        done = [stages[0], dict(title='核对输入', status='已完成', note='已读取')]
+        replies = [reply(tool='update_plan',args=dict(stages=stages)),reply(**read),
+                   reply(tool='update_plan',args=dict(stages=done)),reply(result='文件核对完毕，尚需现场验收。')]
+        with patch('orchestra.runtime.turn', side_effect=replies) as model:
+            tree = wait(hub, hub.request(ask)['id'], '部分完成')
+        assert '可独立推进' in model.call_args_list[1].args[1]
+        assert '仅剩受阻阶段' in model.call_args.args[1]
+        assert 'S01 待人工验证' in tree['nodes'][0]['output'] and not tree['verify_attempts']
+        assert 'read_file' in verifier.build_ledger(tree)['succeeded_tools']
+        print('P67 模拟程序逐项审批、旧版读取失效、末项回执后单轮汇总、局部受阻仍完成独立事项 OK')
+    finally:
+        hub.close()
+
+
 def live(folder):
     hub, g = setup_org(folder)
     try:
@@ -130,11 +260,14 @@ def live(folder):
 
 if __name__ == '__main__':
     requirements()
+    migrated_counts()
     batch()
     retest()
     plan()
     folder = Path(tempstore.mkdtemp('misc', prefix='orchestra-convergence-'))
     try:
+        delivery()
+        cross_module(folder/'mixed')
         live(folder)
     finally:
         shutil.rmtree(folder)

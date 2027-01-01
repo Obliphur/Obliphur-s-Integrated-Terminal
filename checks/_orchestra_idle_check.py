@@ -1,5 +1,6 @@
 """P28–30 真实任务库、空闲唤醒、继承和跨重启检查。"""
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 import json
 import shutil
@@ -75,13 +76,34 @@ def resume(folder):
 def idle(folder):
     desk, graph = setup(folder)
     rooms = board.effective_rooms(graph)
-    assert rooms['one']['compact_percent'] == 15 and not rooms['two']['auto_compact']
+    assert rooms['one']['compact_percent'] == 25 and not rooms['two']['auto_compact']
     assert 'compact_percent' not in graph['rooms'][1]
-    assert idle_context.compact_threshold(1000000, {}) == 150000
+    assert idle_context.compact_threshold(1000000, {}) == 250000
+    assert idle_context.compact_threshold(128000, {}) == 32000
+    assert idle_context.effective_compact_percent(dict(compact_percent=None)) == 25
+    # 全局、画布、员工覆盖逐级撤回时才使用新的默认值；不改已有显式 15%。
+    global_values = dict(compact_percent=15)
+    env = SimpleNamespace(hub=SimpleNamespace(system_defaults=global_values))
+    local = board.initial()
+
+    def active():
+        return board.effective_rooms(local, env)['one']['compact_percent']
+
+    assert active() == 15
+    local['auto_defaults'] = dict(compact_percent=20)
+    assert active() == 20
+    local['rooms'][1]['compact_percent'] = 30
+    assert active() == 30
+    del local['rooms'][1]['compact_percent']
+    assert active() == 20
+    local['auto_defaults'].clear()
+    assert active() == 15
+    global_values.clear()
+    assert active() == 25
     # 压缩、溢出、平静和跨天均不改用户配置；旧快照中的偏移立即失效。
     old = dict(base=15, offset=30, recent=[1, 1, 1], last_decay_at=1000.)
-    assert idle_context.compact_threshold(1000000, {}, state=old, now=1001) == 150000
-    for base in (1, 15, 30, 78, 95, 100):
+    assert idle_context.compact_threshold(1000000, {}, state=old, now=1001) == 250000
+    for base in (1, 15, 20, 25, 30, 78, 95, 100):
         room = dict(compact_percent=base)
         st = old
         for i in range(120):
@@ -92,7 +114,7 @@ def idle(folder):
             assert idle_context.effective_compact_percent(room, st, now=now) == base
             assert idle_context.compact_threshold(12345, room, state=st) == 12345 * base // 100
     # 会话恰达门槛时轮换，关闭压缩则不轮换。
-    session = dict(provider='codex', sid='old', last_context_tokens=149999, compact_state=old)
+    session = dict(provider='codex', sid='old', last_context_tokens=249999, compact_state=old)
     assert not idle_context.renew_session(session, {}, 1000000)
     assert not idle_context.renew_session(session, dict(auto_compact=False), 1000000, rebuild_tokens=1)
     assert idle_context.renew_session(session, {}, 1000000, rebuild_tokens=1)
@@ -325,7 +347,7 @@ def safety(folder):
             assert not desk.load(key)['history'][0].get('pending')
             view = dict(route, op='history', with_context=True)
             usage = hub.request(view)[-1]['context_usage']
-            assert usage['used'] == 568 and not usage['estimated'] and usage['limit'] == usage['window'] * 15 // 100
+            assert usage['used'] == 568 and not usage['estimated'] and usage['limit'] == usage['window'] * 25 // 100
             assert 'context_usage' not in hub.request(dict(route, op='history'))[-1]
             assert key in desk.context_samples
             hub.request(dict(route, op='context', summary=''))

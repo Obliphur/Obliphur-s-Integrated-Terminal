@@ -132,6 +132,16 @@ def risks():
         for action in read + write + critical:
             wanted = 'read' if action in read else 'write' if action in write else 'critical'
             assert cap.risk(name, dict(action=action)) == wanted, action
+    for action in ('status', 'diff', 'staged', 'log', 'branch', 'upstream'):
+        assert cap.effect('git', dict(action=action)) == 'R1'
+    for args in (dict(action='diff', message='x'), dict(action='branch', branch='a'),
+                 dict(action='log', paths=['a']), dict(action='status', paths=[]), dict(action='show')):
+        assert cap.effect('git', args) == 'R5' and cap.risk('git', args) == 'critical'
+    assert cap.effect('project_test', {}) == 'R1' and cap.effect('project_test', dict(action='run')) == 'R4'
+    assert cap.effect('run_program', dict(program='git', arguments=['status'])) == 'R4'
+    assert cap.effect('git', dict(action='stage')) == 'R3' and cap.effect('git', dict(action='push')) == 'R5'
+    assert cap.effect('update_plan', {}) == 'R2' and cap.effect('get_task_status', {}) == 'R0'
+    assert cap.effect('not_known', {}) == 'R5'
     def program(exe, *args):
         return cap.risk('run_program', dict(program=exe, arguments=list(args)))
     for cmd in [('git', '--version'), ('git', 'grep', 'push'), ('rg', 'rm'),

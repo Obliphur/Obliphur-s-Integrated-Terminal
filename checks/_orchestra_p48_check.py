@@ -97,7 +97,7 @@ def check_budgets_and_scale():
     fixed_res = context_assembler.assemble(fixed_tree, fixed_node, {'id': 'boss', 'level': 1}, window=200000, scale=1.0)
     assert fixed_node['message'] in fixed_res['message']
     assert fixed_res['report']['work_budget'] < metering.calibrated_estimate(fixed_node['message'], 1.0)
-    assert fixed_res['report']['compact_hard_limit'] == 30000
+    assert fixed_res['report']['compact_hard_limit'] == 50000
     assert fixed_res['report']['budgets']['L5'] == 0
 
     # 盈余流转只迁移不复制：同时含下属与代码步骤时，总预算绝不超出百万窗口。
@@ -129,7 +129,7 @@ def check_work_budget():
             node['cost_pressure'] = dict(level=level, streak=12)
             rep = context_assembler.assemble(tree, node, room, window=1000000, protocol_tokens=2400)['report']
             assert rep['work_kind'] == kind and low * 1000 <= rep['work_budget'] <= high * 1000
-            assert rep['work_pressure_level'] == level and rep['compact_hard_limit'] == 150000
+            assert rep['work_pressure_level'] == level and rep['compact_hard_limit'] == 250000
             assert rep['budgets']['protocol'] == 2400
             assert sum(v for k, v in rep['budgets'].items() if k != 'reserve') <= rep['work_budget']
 
@@ -190,7 +190,10 @@ def check_large_read_context():
     protected.append('第 1 项 read_file 失败：请核对模块路径')
     steps[92:92] = protected
     node.update(steps=list(steps), tool_receipts=[dict(turn=40)] * 8)
-    # 同样的工作资料，百万窗口配置阈值 15 万，工作软预算独立约束本次投影。
+    # 显式 15% 仍可用于百万窗口，不随默认值变化；同一工作在 25% 下仍使用原软预算。
+    defaults = context_assembler.assemble(tree, node, room, window=1000000, scale=1.05)
+    assert defaults['report']['compact_hard_limit'] == 250000
+    room = dict(room, compact_percent=15)
     assert idle_context.compact_threshold(1000000, room) == 150000
     normal = context_assembler.assemble(tree, node, room, window=1000000, scale=1.05)
     assert 16000 < normal['report']['layers_tokens']['L3'] <= normal['report']['work_budget']
@@ -217,7 +220,7 @@ def check_large_read_context():
     assert raised['step_text'] == normal['step_text']
     high = context_assembler.assemble(tree, node, dict(room, compact_percent=80), window=1000000, scale=1.05)
     assert not high['report']['threshold_triggered'] and high['report']['step_trimmed_chars'] > 0
-    assert high['report']['work_budget'] == normal['report']['work_budget']
+    assert high['report']['work_budget'] == normal['report']['work_budget'] == defaults['report']['work_budget']
     assert high['report']['compact_hard_limit'] == 800000
     unbounded, stats = work_state.context_with_stats(tree, node, dict(room, compact_percent=80), 1000000, scale=1.05)
     assert stats['trimmed_chars'] == 0 and '\n'.join(steps) in unbounded
@@ -292,7 +295,7 @@ def check_versioned_ranges():
     record(dict(path='a.py', head=80), [[1, 80]])
     record(dict(path='b.py', head=80), [[1, 80]])
     record(dict(path='a.py', head=81), [[1, 81]])
-    tight = context_assembler.assemble(tree, node, room, window=30000)
+    tight = context_assembler.assemble(tree, node, dict(room, compact_percent=15), window=30000)
     assert tight['report']['layers_tokens']['L3'] < 4200 and node['steps'][-1] in tight['step_text']
     assert tight['step_text'].count(lines[40]) == 1
     print('P48 同版多段只保留未覆盖行，异版、异路径、异编码、新鲜读取、截断及禁用压缩隔离 OK')
@@ -377,10 +380,10 @@ def check_forced_compaction():
     # 恰好达到阈值就折叠，按供应商实测倍率校正，不再等到窗口的 75%。
     steps = ['甲' * 50000, '乙' * 49999]
     node = dict(steps=steps)
-    assert not work_state.fold(node, 1000000, runtime._compact_steps, scale=1.5)[1]
+    assert not work_state.fold(node, 1000000, runtime._compact_steps, scale=2.5)[1]
     assert work_state.fold(node, 1000000, runtime._compact_steps, force=True)[1]
     steps[-1] += '乙'
-    folded, changed = work_state.fold(node, 1000000, runtime._compact_steps, scale=1.5)
+    folded, changed = work_state.fold(node, 1000000, runtime._compact_steps, scale=2.5)
     assert changed and len(folded[1]) < 1000 and folded[-1] == steps[-1]
     # 复现大批非读搜回执，不能只节选读文件，完全跳过其他工具。
     boss = tasks.node('main', 'boss', '必须保留任务约束，不能更改权限')

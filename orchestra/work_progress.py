@@ -440,6 +440,32 @@ def plan_gaps(tree):
             f'证据缺口：{evidence}')
 
 
+def resume_check(tree, node, graph):
+    """仅续办首轮复核已有写回执，复用终验的版本与测试判断，不扫描无关目录。"""
+    from . import acceptance, verifier
+    if not node.get('resume_from') or node.get('parent'):
+        return ''
+    ledger = verifier.build_ledger(tree)
+    calls = verifier._delivery_order(tree, ledger['tool_calls'])
+    active, _, _ = acceptance._resolve_active_writes(tree, graph, calls)
+    issue = acceptance._check_versions(tree, graph, active)
+    failed, stale, passed = acceptance.check_runs(calls, tree)
+    parts = [f"从{node['resume_from']}续办；仅补当前缺口，不从头执行。"]
+    if issue:
+        parts.append(issue + '；相关验证也须重新核对。')
+    elif active:
+        parts.append(f'已记录 {len(active)} 项文件交付，不代替最终验收。')
+    if failed or stale:
+        parts.append('有失败或过期测试，只补相关验证。')
+    elif passed and not issue:
+        parts.append('已有通过的测试回执，未变部分不重复验证。')
+    if ledger['completed_children']:
+        parts.append(f"已有 {len(ledger['completed_children'])} 项下属交付，先核对已有成果。")
+    if tree.get('repair_gaps') and tree.get('repair_version') == verifier.effective_requirements(tree, node)['version']:
+        parts.append('上轮待核对：' + '；'.join(tree['repair_gaps'][:3])[:240])
+    return ''.join(parts)
+
+
 def resume_info(tree, node, paths=(), artifacts=()):
     plan = tree.get('work_plan') if not node.get('parent') else None
     previous = node.get('predecessor')

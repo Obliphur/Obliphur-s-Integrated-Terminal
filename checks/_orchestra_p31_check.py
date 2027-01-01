@@ -150,6 +150,41 @@ def checkpoint(folder):
     assert restored.tasks.load(safe)['work_plan']['stages']==[dict(r,id=f'S{i:02}') for i,r in enumerate(plan()['args']['stages'],1)]
 
 
+def migrate_resume(folder):
+    """旧任务只在真正执行时迁移；纯继续不作为新指示或清除用户已确认的业务决定。"""
+    from _orchestra_p32_check import setup, reply
+    hub, req = setup(folder)
+    try:
+        req.update(message='整理清单，六人联机另排后续。')
+        tree = tasks.create(req, board.load(folder), hub.main.catalog.stamp())
+        node = tasks.current(tree)
+        node.update(state='失败', calls=3, work_decisions=['保留甲版'])
+        tree.update(status='失败', runs=1, calls=3, business_decisions={'choice':'甲版'},
+                    requirements=dict(source='rules', min_workers=6, distinct_workers=True),
+                    work_plan=dict(stages=[dict(title='整理', status='已完成', note='已记录')]))
+        hub.main.tasks.save(tree)
+        ident = tree['id']
+    finally:
+        hub.close()
+    hub = Hub(Desk(folder))
+    try:
+        for _ in range(2):
+            hub.request(dict(op='task_detail', id=ident))
+        before = hub.main.tasks.load(ident)
+        assert before == tree and before['requirements']['min_workers'] == 6
+        with patch('orchestra.runtime.turn', return_value=reply(result='甲版清单')) as model:
+            assert hub.request(dict(req, message='继续'))['id'] == ident
+            after = wait(hub, ident, '已完成')
+        assert after['requirements']['min_workers'] == 0 and after['requirements']['schema_version']
+        assert after['business_decisions'] == {'choice':'甲版'} and not tasks.current(after).get('instructions')
+        assert after['work_plan']['stages'][0]['id'] == 'S01'
+        assert model.call_count == 1 and '保留甲版' in model.call_args.args[1]
+        assert after['calls'] == 4 and after['runs'] == 2
+        print('P66 旧版六人规则按需迁移、只读零改写、原任务继续保留决定与阶段 OK')
+    finally:
+        hub.close()
+
+
 def check(folder):
     desk = Desk(folder)
     graph = board.initial()
@@ -257,6 +292,7 @@ if __name__=='__main__':
         check_batch(root/'research', research=True)
         check_batch(root/'parallel', separate=True)
         checkpoint(root/'snapshots')
+        migrate_resume(root/'migrate')
         check(root/'desk')
         print('Orchestra P31 清空、重启、跨模型交接、阶段验收与简单任务 OK')
     finally:

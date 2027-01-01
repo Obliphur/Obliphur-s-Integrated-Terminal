@@ -80,10 +80,11 @@ def check_cli_compaction(root):
         assert pending.result(2) == {'model': True} and probe.call_count == 1
         assert 'blocked.exe' not in engine._AGY_PROBES
     for provider in ('agy', 'codex', 'claude'):
-        chat = dict(provider=provider, sid='s', store={'room': dict(resumes=0)}, last_context_tokens=7000)
-        assert not idle_context.renew_session(chat, {}, 48000, rebuild_tokens=199)
-        assert idle_context.renew_session(chat, {}, 48000, rebuild_tokens=200)
-        assert not chat['store'] and 'sid' not in chat and 'last_context_tokens' not in chat
+        for room, threshold in (({}, 12000), (dict(compact_percent=15), 7200)):
+            chat = dict(provider=provider, sid='s', store={'room': dict(resumes=0)}, last_context_tokens=threshold-200)
+            assert not idle_context.renew_session(chat, room, 48000, rebuild_tokens=199)
+            assert idle_context.renew_session(chat, room, 48000, rebuild_tokens=200)
+            assert not chat['store'] and 'sid' not in chat and 'last_context_tokens' not in chat
     for enabled in (True, False):
         desk = Desk(root / ('compact' if enabled else 'full'))
         graph = board.initial()

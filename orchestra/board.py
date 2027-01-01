@@ -28,7 +28,8 @@ POLICIES = ("silent", "auto", "always", "receive")
 THEMES = ("jade", "blue", "gold", "rose", "violet", "slate")
 
 
-AUTO_DEFAULTS = dict(auto_compact=True, compact_percent=15, auto_work_memory=False,
+DEFAULT_COMPACT_PERCENT = 25
+AUTO_DEFAULTS = dict(auto_compact=True, compact_percent=DEFAULT_COMPACT_PERCENT, auto_work_memory=False,
                      auto_persona_memory=False, auto_memory_minutes=4, auto_clear=False, auto_clear_minutes=10)
 
 

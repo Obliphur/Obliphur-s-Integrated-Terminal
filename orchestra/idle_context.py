@@ -2,6 +2,7 @@
 import json
 import re
 from . import metering
+from .board import DEFAULT_COMPACT_PERCENT
 
 
 def visible_history(chat):
@@ -149,11 +150,8 @@ def context_window(graph, ref, catalog=None):
     return DEFAULT_CONTEXT_WINDOW
 
 
-DEFAULT_COMPACT_PERCENT = 15
-
-
 def _compact_base(room):
-    """用户/环境配置的唯一压缩百分比来源，固定 1..100，缺省 15。"""
+    """用户/环境配置的唯一压缩百分比来源，固定 1..100，缺省跟随画布初始值。"""
     raw = (room or {}).get('compact_percent', DEFAULT_COMPACT_PERCENT)
     try:
         if isinstance(raw, bool):

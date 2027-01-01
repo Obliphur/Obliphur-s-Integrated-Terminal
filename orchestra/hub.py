@@ -14,7 +14,7 @@ from . import rehearsal, office_design, office_outfits
 from . import communications, files_flow
 from .board import require
 from .runtime import Job
-from . import metering, scheduler, idle_context, delivery
+from . import metering, scheduler, idle_context, delivery, verifier, progress_eval, work_progress
 
 
 class Hub:
@@ -122,8 +122,17 @@ class Hub:
                     and desk.catalog.stamp()==tree['version'],
                     '配置或授权已变化，不能续办；请恢复原设置或新建任务')
             require(not tree.get('effect'),'请先在原任务中核实上次操作是否已生效')
-            tree.pop('restart_pending', None)
+            # 统一在授权核验后、排队落盘前迁移。只读详情和已终结历史不走此路径。
+            root = next(n for n in reversed(tree['nodes']) if not n.get('parent'))
+            verifier.sync_requirements(tree, root, org_adjust.with_temporary(graph, tree))
+            if tree.get('work_plan'):
+                work_progress.migrate(tree['work_plan'])
             active=tasks.current(tree)
+            if tree.pop('restart_pending', None):
+                active['resume_from'] = '安全断点'
+            elif tree['status'] in ('失败','已中断','冷却重试中','预算挂起'):
+                active['resume_from'] = tree['status']
+            tree.pop('clean_pause', None)
             if active['state'] in ('失败','已中断','等待授权','待确认','冷却重试中'):
                 active.update(state='待处理', live_op='排队中')
                 active.pop('error',None)
@@ -296,6 +305,7 @@ class Hub:
         ident,op=req['id'],req['op']
         job=self.jobs.get(ident)
         if job and not job.state['done']:
+            require(not self.stop.is_set(), '工作台正在退出')
             require(job.desk is desk and op in ('cancel', 'approve'), '任务正在运行')
             pending = next((pair for pair in self.waiting_jobs if pair[1] is job), None)
             require(not pending or op == 'cancel', '任务仍在排队')
@@ -393,7 +403,7 @@ class Hub:
             n.pop('loop_guard', None)
             n.pop('loop_hint', None)
             n.pop('stall_state', None)
-            n.pop('progress_eval', None)
+            progress_eval.resume(n, t)
             n.pop('cost_pressure', None)
             n.pop('suppressed_tools', None)
             n.pop('planning_only', None)
@@ -424,6 +434,9 @@ class Hub:
                     t.pop('effect_fp',None)
             tool_dispatch.recover(t)
             note=req.get('message','')
+            if from_chat and re.fullmatch(r'(?:请)?(?:继续|接续|续办|重试|恢复)(?:执行|办理|处理|推进)?(?:刚才的?|上次的?|之前的?|原来?的?|上一[条个项])?(?:任务|工作|开发|计划)?[。！!\s]*', note):
+                # 单纯的继续不是改口，不撤销已生成的安全队列、付费回复或业务决定。
+                note = ''
             if note:
                 require(isinstance(note,str) and req.get('rev')==t['rev'] and not n.get('coordinator')
                         and n.get('provider')!='portal' and n.get('kind')!='notice','无法为当前节点补充指示')
@@ -433,6 +446,7 @@ class Hub:
                 if n.get('pending') or n.get('tool_queue'):
                     tool_dispatch.abandon(n,'用户补充指示，旧请求剩余项不再执行。')
                 n.pop('budget_reply',None)
+                n.pop('reply_stamp',None)
                 n.pop('return_result',None)
                 t.pop('business_decisions',None)
             # 沿 waiting_batch 和串行 parent 恢复真正中断的叶节点，保留已完成兄弟分支。
@@ -461,6 +475,7 @@ class Hub:
                     if (from_chat and child['state']=='受阻' and child['id'] in n.get('waiting_batch', ())
                             and child.get('output','').startswith('通信循环熔断')):
                         continue
+                    progress_eval.resume(child, t)
                     child.update(state='待处理', output='')
                     for field in ('blocked','error','finished_at','recent_turns','pending_wait','planning_only','write_conflicts','self_correct',
                                   'dependency_blocked','provider_failure'):
@@ -518,7 +533,7 @@ class Hub:
                     t['limit']=t['calls']+g.get('rounds',8)
                 t['seconds']=g.get('seconds',600)
                 t['events'].append('用户已延长任务时长')
-            require((not t.get('limit') or t['calls']<t['limit']) and t['seconds']>0,'剩余时长不足')
+            require((not t.get('limit') or t['calls']<t['limit'] or tasks.paid_checkpoint(t)) and t['seconds']>0,'剩余时长不足')
         tl=None
         if op=='respond':
             tl=[(n['target'],'main','user_responded',reply_event,n['id'])]
@@ -1964,20 +1979,32 @@ class Hub:
             self._guard('hub', '后台调度', self.tick, True)
             self.wake_idle.wait(2)
 
-    def close(self):
+    def close(self, timeout=8):
+        """先停发新请求，给已在途的回执短暂落盘机会，再通知可取消的执行器退出。"""
+        deadline = time.monotonic() + timeout
         self.stop.set()
         self.wake_idle.set()
         with self.lock:
             self.chat_drafts.clear()
             for ev in list(self.meeting_cancels.values()):
                 ev.set()
-            for job in list(self.jobs.values()):
-                job.closing.set()
-                job.cancel.set()
+            running = list(self.jobs.values())
+            for job in running:
+                # 已接受的取消不能被随后退出改写为可恢复的中断。
+                if not job.cancel.is_set():
+                    job.closing.set()
             # 新任务已在 start 落盘，保留未出队状态；已有进展的续办任务需核对。
             for lane, job in self.waiting_jobs:
                 if not tasks.restartable(job.t):
                     self.pool.submit(self._run_job, lane, job)
             self.waiting_jobs.clear()
-        self.pool.shutdown(wait=True)
-        self.meeting_pool.shutdown(wait=True)
+        drained = threading.Event()
+        def drain():
+            self.pool.shutdown(wait=True)
+            self.meeting_pool.shutdown(wait=True)
+            drained.set()
+        threading.Thread(target=drain, daemon=True, name='OrchestraDrain').start()
+        if not drained.wait(min(1., max(0., timeout / 3))):
+            for job in running:
+                job.cancel.set()
+        return drained.wait(max(0., deadline - time.monotonic()))

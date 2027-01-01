@@ -92,6 +92,8 @@ def close_transient(tree):
     """正常交付、运行中取消、等待时取消共用终态清理；不抹除待核实操作的凭证。"""
     tree.pop('host_grants', None)
     for node in tree['nodes']:
+        node.pop('budget_reply', None)
+        node.pop('reply_stamp', None)
         node.pop('user_form', None)
         node.pop('declined_forms', None)
     for room in tree.pop('temporary_org', {}).get('rooms', ()):
@@ -108,21 +110,52 @@ def close_transient(tree):
                 node['state'] = '已取消'
                 node.pop('live_op', None)
                 if node['id'] != tree.get('effect_node'):
+                    if node.get('tool_queue'):
+                        from . import tool_dispatch
+                        tool_dispatch.abandon(node, '任务已取消，批次剩余项不再执行。')
                     node.pop('pending', None)
                     node.pop('pending_stamp', None)
 
 
+def paid_checkpoint(tree):
+    """只恢复本节点已落账、尚未解析的普通回复，旧版预算挂起不视为重启许可。"""
+    node = current(tree)
+    return bool(node.get('reply_stamp') and node.get('budget_reply') and not node.get('tool_queue')
+                and not node.get('pending') and not node.get('waiting_batch')
+                and not any(n.get('batch') and not n.get('finished_at') for n in tree['nodes']))
+
+
+def can_pause(tree):
+    """仅限主执行链的已落账边界，不扩大恢复许可到未确认的副作用和活动并行分支。"""
+    from . import tool_dispatch
+    node = current(tree)
+    if (tree['status'] != '执行中' or node.get('waiting_batch') or node.get('parent')
+            or any(n.get('batch') and not n.get('finished_at') for n in tree['nodes'])):
+        return False
+    if node.get('tool_queue'):
+        if not tool_dispatch.read_checkpoint(tree):
+            return False
+    elif not (tree.get('safe_checkpoint') or paid_checkpoint(tree) or not tree['calls']
+              or node.get('settled_call') == node['calls']):
+        return False
+    return restartable(dict(tree, safe_checkpoint=True))
+
+
 def restartable(tree):
     # 仅认明确、已落盘的安全边界；不从「没有错误」推断外部操作未执行。
+    paid = paid_checkpoint(tree)
     if (tree.get('effect') or tree.get('approval') or tree.get('question') or tree['finished']
-            or tree['seconds'] <= 0 or (tree['limit'] and tree['calls'] >= tree['limit'])
+            or tree['seconds'] <= 0 or (not paid and tree['limit'] and tree['calls'] >= tree['limit'])
             or tree.get('restarts', 0) >= MAX_RESTARTS
             or tree.get('no_progress_restarts', tree.get('restarts', 0)) >= MAX_NO_PROGRESS_RESTARTS):
         return False
-    if any(n.get('turn_inflight') or n.get('pending_wait') or n.get('pending') or n.get('budget_reply')
+    if any(n.get('turn_inflight') or n.get('pending_wait') or n.get('pending')
+           or (n.get('batch') and not n.get('finished_at'))
+           or (n.get('budget_reply') and not (paid and tree['current'] == n['id']))
            or n.get('consult') or n.get('provider') == 'portal' for n in tree['nodes']):
         return False
     return ((tree['status'] == '排队中' and not tree['runs'] and not tree['calls'])
+            or (tree['status'] in ('执行中', '排队中') and paid)
             or (tree['status'] == '执行中' and tree.get('safe_checkpoint') is True))
 
 
@@ -540,7 +573,7 @@ def public(tree, rooms_by_id=None, graph=None):
                             if first.get('coordinator') and first.get('state') == '等待并行子任务' else []),
                 preview='', required_rooms=list(tree.get('required_rooms') or []),
                 batch_targets=tree.get('batch_targets', []), receipts=communications.receipts(tree),
-                needs_renew=tree['seconds']<=0 or bool(tree['limit'] and tree['calls']>=tree['limit']),
+                needs_renew=tree['seconds']<=0 or bool(tree['limit'] and tree['calls']>=tree['limit'] and not paid_checkpoint(tree)),
                 uncertain=rec is not None, recovery=rec, backup=bool(n.get('backup')), result=first['output'][:4000],
                 stall_report=n.get('stall_report'),
                 auto_recoveries=int((tree.get('diagnostics') or {}).get('auto_recoveries', 0)),
@@ -687,7 +720,7 @@ class Store:
         # 每次快照都使上个标记失效，避免复用调用前或工具提交前的旧检查点。
         tree.pop('safe_checkpoint', None)
         if (tree['status'] == '执行中' and not tree.get('effect') and
-                any(event[2] in ('subtask_done', 'parallel_joined', 'work_checkpoint') for event in timeline)
+                (tree.get('clean_pause') or any(event[2] in ('subtask_done', 'parallel_joined', 'work_checkpoint') for event in timeline))
                 and not any(n.get('batch') and not n.get('finished_at') for n in tree['nodes'])):
             tree['safe_checkpoint'] = True
         if end:
@@ -826,7 +859,11 @@ class Store:
                 current(tree).pop('pending_wait', None)
                 current(tree)['state'] = '已中断'
                 self.save(tree)
-            if restartable(tree):
+            if (tree['status'] in ('执行中', '排队中') and paid_checkpoint(tree) and not tree.get('effect')
+                    and tree.get('budget_policy') == 'pause' and metering.exceeded(tree)):
+                tree['status'] = current(tree)['state'] = '预算挂起'
+                self.save(tree, end=True)
+            elif restartable(tree):
                 tree.update(status='冷却重试中', resume_at=time.time(), restart_pending=True,
                             restarts=tree.get('restarts', 0) + 1)
                 self.save(tree, end=True, timeline=[(current(tree)['target'], 'system', 'restart_pending',
@@ -971,8 +1008,12 @@ class Store:
             return row[0] if row else None
 
     def details(self, ident, graph=None):
-        from . import artifacts, tool_dispatch
+        from . import artifacts, delivery_state, tool_dispatch
         tree = self.load(ident)
+        stage_report = ''
+        if (tree['status'] in ('失败','已中断','预算挂起','等待授权','待确认','冷却重试中') and
+                (tree.get('work_plan') or any(n.get('evidence') or n.get('parent') for n in tree['nodes']))):
+            stage_report = delivery_state.stage_report(tree, current(tree), tree['status'])
         with self.open() as db:
             # 墙钟时间包含排队和等待决策，不累加并行员工的调用耗时。
             ended = db.execute('SELECT MAX(ended) FROM runs WHERE task=?', (ident,)).fetchone()[0] if tree['finished'] else None
@@ -981,6 +1022,9 @@ class Store:
         fields=('id','parent','target','source','message','state','output','calls','action','directory','profile','tool_names','transport','supervisor','batch','batch_id','waiting_batch','depends_on','alias','live_op','recent_ops','error','communication','call_chain','pair_turn','progress_reports','coordinator','recipient','instructions','blocked','images_sent_count','context_usage')
         queue = tool_dispatch.counts(tree)
         diag = dict(tree.get('diagnostics', {}))
+        batch = tool_dispatch.batch_status(tree, current(tree))
+        if len(batch) > 1:
+            diag['last_batch'] = batch
         # 回执按节点限长，只有覆盖所有已结算项时才给出分工具总数；计时数据不冒充结算量。
         settled = {}
         for node in tree['nodes']:
@@ -994,7 +1038,7 @@ class Store:
                     ended=ended, runs=rows,events=tree['events'],criterion=tree['criterion'],work_plan=tree.get('work_plan'),
                     requirements=tree.get('requirements'),completion_report=tree.get('completion_report'),
                     state=public(tree, graph=graph), tree=metering.public(tree), diagnostics=diag,
-                    tool_queue=queue,
+                    tool_queue=queue, stage_report=stage_report,
                     cached_results=sum(len(n.get('work_index',())) for n in tree['nodes']),
                     artifacts=artifacts.list_for_task(self, ident),
                     timeline=self.timeline(task_id=ident),

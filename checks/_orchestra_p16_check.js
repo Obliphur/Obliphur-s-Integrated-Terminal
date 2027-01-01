@@ -122,7 +122,8 @@ async function check(){
  try{
   const p=await browser.newPage({viewport:{width:1180,height:780}}),errors=[],url=new URL(process.argv[2]);
   p.on('pageerror',e=>{console.error(e);errors.push(e.message)});p.setDefaultTimeout(12000);
-  await p.context().route('**/*',r=>new URL(r.request().url()).origin===url.origin?r.continue():r.abort());
+  // 只拦截外域请求。本地 API 回退走浏览器默认处理，避免弹窗关闭时二次接管请求。
+  await p.context().route(request=>request.origin!==url.origin,r=>r.abort());
   await p.goto(url.href);await p.waitForSelector('.node[data-id="one"]');
   await checkAreaOverlap(p);
   await p.locator('.zone[data-zone="a"]').getByRole('button',{name:'管理工作区：测试工作区'}).click();
@@ -183,6 +184,8 @@ async function check(){
   await p.evaluate(()=>{const dt=new DataTransfer();dt.items.add(new File(['ok'],'转交.txt',{type:'text/plain'}));document.querySelector('.node[data-id="two"]').dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:dt}))});
   await p.locator('.modalPrompt .primary').click();await p.locator('.files .fileChip').filter({hasText:'下游'}).waitFor();
   await p.locator('.files [title="移除附件"]').click();await checkReferenceChoices(p);
+  await p.unrouteAll({behavior:'wait'});
+  await p.context().unrouteAll({behavior:'wait'});
   assert.deepEqual(errors,[]);
   console.log('P16 文件树重开竞态、目录选择、Markdown、CSV 换行筛选排序、JSON、代码、图片缩放与桌面大小回退、历史入口、路径芯片和拖放 OK')
  }finally{await browser.close()}

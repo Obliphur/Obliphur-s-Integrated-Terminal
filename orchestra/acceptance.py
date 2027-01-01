@@ -803,7 +803,7 @@ def _web_checks(tree, graph, calls, text, required, output, report):
     return gaps, stale
 
 
-def inspect(tree, graph, text, output, ledger, report, required_ops):
+def inspect(tree, graph, text, output, ledger, report, required_ops, *, preview=False):
     """返回缺口及已核对项。证据不足、无法访问、模型意见不等于有失败记录。"""
     gaps, kept = [], []
     calls = ledger.get('tool_calls', [])
@@ -891,7 +891,7 @@ def inspect(tree, graph, text, output, ledger, report, required_ops):
     # 只对最终承诺交付的路径复核在盘版本；已合法移动/重命名/删除的临时路径不再要求存在。
     relies_on_write = 'write_file' in required_ops or re.search(r'已(?:经)?(?:实际|成功)?写入|文件已(?:保存|写入|更新)', output)
     has_image = any(c.get('args', {}).get('_image') for _, c, _ in active_writes.values())
-    issue = _check_versions(tree, graph, active_writes) if relies_on_write or has_image else ''
+    issue = _check_versions(tree, graph, active_writes) if preview or relies_on_write or has_image else ''
     if issue:
         gaps.append(issue)
     elif active_writes or history_paths:
@@ -914,6 +914,8 @@ def inspect(tree, graph, text, output, ledger, report, required_ops):
     if file_content_gaps:
         gaps.extend(file_content_gaps)
 
+    if preview:
+        return gaps, kept
     if not output:
         gaps.append('交付为空，请补全实际结果')
     elif not (artifacts or 'write_file' in succeeded):

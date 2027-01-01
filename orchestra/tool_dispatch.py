@@ -17,57 +17,68 @@ class ReadWriteConflict(ValueError):
     """只用于入队前纠偏，不能将本次读取视作同批写入的基线。"""
 
 
+def _verification(call):
+    # 仅用于只读尾段和恢复判断，不能加入 PARALLEL 绕开 Job 的逐项授权及主管审核。
+    return capabilities.effect(call['tool'], call['args']) == 'R1'
+
+
 def prepare(calls, room, readonly, tools, node):
+    require(isinstance(calls, list) and 1 <= len(calls) <= 16
+            and len(json.dumps(calls, ensure_ascii=False)) <= 1_000_000,
+            '请减小批次大小，至少 1 项、最多 16 项。')
     names = [c['tool'] for c in calls]
     for i, name in enumerate(names, 1):
         require(name in tools, f'第 {i} 项 {name[:64]} 未授权，请按当前工具清单调整。')
     # 发现入口仅在本轮可见时由调用方加入；串行按序执行，不作为员工权限持久化。
     if 'discover_tools' in tools:
         readonly = readonly | {'discover_tools'}
-    require(len(calls) <= 16 and len(json.dumps(calls, ensure_ascii=False)) <= 1_000_000,
-            '请减小批次大小，最多 16 项。')
     if 'read_file' in names:
         for i, call in enumerate(calls, 1):
             if call['tool'] in devkit.EDIT | {'write_file'} and not devkit.is_stat(call):
                 raise ReadWriteConflict(f"第 {i} 项 {call['tool']} 与 read_file 冲突。请先单独提交读取，核对回执后另轮写入。")
     if len(calls) == 1 and not calls[0].get('depends_on') and names[0] not in LOCAL | readonly:
         return calls[0]
-    safe = readonly | {'create_artifact', 'update_plan', 'write_file', 'edit_file', 'apply_patch'}
-    # 任意程序、对话/组织切换、不可预测的外部效果均为批次边界，不串行盲跑第二项。
-    boundary = next((i for i, name in enumerate(names) if name not in safe and not devkit.is_stat(calls[i])), None)
-    if boundary is not None:
-        if boundary + 1 < len(calls):
-            # 仅允许一次程序边界之后的本地只读核对。前置失败不运行程序，
-            # 无真实成功回执不读后续项。沿用队列恢复、授权戳、工作区锁和副作用核实。
-            if (names[boundary] in ('run_program', 'run_test', 'project_test', 'git', 'browser_test')
-                    and all(k in PARALLEL for k in names[boundary+1:])):
-                queue = tool_queue.build(calls, room, readonly)
-                # build 已将程序前后顺序作为 after 校验过，只把已有顺序提升为成功依赖。
-                queue['verify_after'] = boundary
-                for i, row in enumerate(queue['items']):
-                    if i == boundary:
-                        row['deps'] = sorted(set(row['deps']).union(range(i)))
-                    elif i > boundary and boundary not in row['deps']:
-                        row['deps'].append(boundary)
-                return queue
-            require(not any(c.get('depends_on') for c in calls), '外部操作后请先核对回执，再提交依赖项。')
-            require(boundary or all(k == 'run_program' for k in names),
-                    f'请先单独提交首项 {names[0]}，核对回执后再继续；后续交互、写入或外部操作不能连跑。')
-            if names[boundary] == 'run_program':
-                fp = hashlib.sha256(json.dumps(calls[boundary]['args'], sort_keys=True).encode()).hexdigest()
-                require(node.get('split_program') != fp, '已请求过同一程序，请先检查回执。')
-                node['split_program'] = fp
-            node['steps'].append(f'已拆分请求：仅尝试前 {boundary+1} 项，余下 {len(calls)-boundary-1} 项未执行。请逐项继续。')
-            calls = calls[:boundary+1]
-        # 有对话控制流的最后一项，仅在全部前置步骤成功后交还原有 Job 处理。
-        if names[boundary] not in LOCAL | readonly:
-            require(not any(c.get('depends_on') for c in calls), '请单独提交交互或委派。')
-            if not boundary:
-                return calls[0]
-            queue = tool_queue.build(calls[:-1], room, readonly)
-            queue['continuation'] = calls[-1]
-            return queue
-    return tool_queue.build(calls, room, readonly)
+
+    # 先验证整批依赖，再确定自动执行边界。不能截掉含非法引用的尾段后执行前缀。
+    queue = tool_queue.build(calls, room, readonly)
+    items = queue['items']
+    safe = {'create_artifact', 'update_plan', 'write_file', 'edit_file', 'apply_patch'}
+    boundary = next((i for i, row in enumerate(items) if not row['readonly'] and names[i] not in safe), None)
+    if boundary is None:
+        return queue
+    program = names[boundary] in ('run_program', 'run_test', 'project_test', 'git', 'browser_test')
+    stop = boundary + 1
+    if program:
+        while stop < len(items) and _verification(calls[stop]):
+            stop += 1
+    if stop < len(items):
+        # 不能让同轮预生成的第二个程序/写入越过真实执行结果。保留编号和原因，
+        # 明确只执行安全前缀；即便下一轮重试，也不能自动激活这些项目。
+        require(boundary or stop > 1 or all(k == 'run_program' for k in names),
+                f'请先单独提交首项 {names[0]}，核对回执后再继续；后续交互、写入或外部操作不能连跑。')
+        if names[boundary] == 'run_program':
+            fp = hashlib.sha256(json.dumps(calls[boundary]['args'], sort_keys=True).encode()).hexdigest()
+            require(node.get('split_program') != fp, '已请求过同一程序，请先检查回执。')
+            queue['split_program'] = fp
+        for row in items[stop:]:
+            row.update(state='skipped', outcome=dict(status='skipped', code='decision', error='需核对回执后重新决策'))
+        queue['decision_from'] = stop
+    if names[boundary] not in LOCAL | readonly:
+        # 对话控制流在队列结算后交还原有 Job；不接受互相依赖的会话切换。
+        require(not any(c.get('depends_on') for c in calls), '请单独提交交互或委派。')
+        if not boundary:
+            return calls[0]
+        queue['continuation'] = calls[boundary]
+        queue['items'] = items[:boundary]
+        queue['order'] = [i for i in queue['order'] if i < boundary]
+        queue['deferred'] = items[stop:]
+    elif program:
+        # 程序前所有项目都必须成功（包括程序是末项的情况）；程序后的核查还须真实零退出码。
+        queue['verify_after'] = boundary
+        items[boundary]['deps'] = list(range(boundary))
+        for row in items[boundary+1:stop]:
+            row['deps'] = sorted(set(row['deps']) | {boundary})
+    return queue
 
 
 def stamp(room, tools, node, grants):
@@ -80,17 +91,64 @@ def counts(tree):
         for key, value in n.get('tool_totals', {}).items():
             if key in total:
                 total[key] += value
-        for row in n.get('tool_queue', {}).get('items', ()):
+        queue = n.get('tool_queue', {})
+        for row in queue.get('items', ()):
             total[row['state']] += 1
+        total['skipped'] += len(queue.get('deferred', ()))
+        if queue.get('continuation'):
+            total['pending'] += 1
     return total
 
 
-def _archive(node):
+def batch_status(tree, node):
+    """只读投影最近批次的原序状态；不向诊断接口泄露参数、授权或输出。"""
+    queue = node.get('tool_queue')
+    if not queue:
+        return (node.get('last_batch') or {}).get('items', [])
+    result = []
+    rows = queue['items']
+    for i, row in enumerate(rows):
+        status = row['state']
+        receipt = row.get('outcome', {})
+        if status == 'success' and receipt.get('reused'):
+            status = 'reused'
+        elif status == 'pending' and any(rows[j]['state'] not in TERMINAL for j in row['deps'] + row['after']):
+            status = 'waiting'
+        elif status == 'running' and i == node.get('tool_active'):
+            if tree.get('effect_node') == node['id'] and tree.get('status') not in ('执行中', '排队中'):
+                status = 'uncertain'
+            elif node.get('state') == '等待授权':
+                status = 'approval'
+        result.append(dict(index=i, tool=row['call']['tool'], status=status))
+    if queue.get('continuation'):
+        result.append(dict(index=len(rows), tool=queue['continuation']['tool'], status='waiting'))
+        for row in queue.get('deferred', ()):
+            result.append(dict(index=len(result), tool=row['call']['tool'], status='skipped', reason='decision'))
+    return result
+
+
+def _archive(node, reason=''):
+    """保留最后一批原序短回执（包括未执行项），不把跳过项记为真实调用。"""
     queue = node.pop('tool_queue')
     stats = node.setdefault('tool_totals', {})
-    for row in queue['items']:
-        key = row['state'] if row['state'] in TERMINAL else 'skipped'
-        stats[key] = stats.get(key, 0) + 1
+    rows = list(queue['items'])
+    if queue.get('continuation'):
+        blocked = reason or queue.get('blocked_continuation') or any(r['state'] != 'success' for r in rows)
+        rows.append(dict(call=queue['continuation'], state='skipped' if blocked else 'handoff'))
+        rows.extend(queue.get('deferred', ()))
+    summary = []
+    for index, row in enumerate(rows):
+        key = row['state'] if row['state'] in TERMINAL or row['state'] == 'handoff' else 'skipped'
+        if key != 'handoff':
+            stats[key] = stats.get(key, 0) + 1
+        result = row.get('outcome', {})
+        item = dict(index=index, tool=row['call']['tool'], status='reused' if key == 'success' and result.get('reused') else key)
+        if key == 'skipped':
+            item['reason'] = result.get('code') or (('cancelled' if '取消' in reason else 'invalidated') if reason else 'dependency')
+        if 'returncode' in result:
+            item['returncode'] = result['returncode']
+        summary.append(item)
+    node['last_batch'] = dict(turn=node.get('calls', 0), items=summary)
     node.pop('tool_active', None)
     return queue
 
@@ -98,7 +156,7 @@ def _archive(node):
 def abandon(node, reason):
     """撤回尚未开始的批次；已启动的外部效果由上层单独拦截。"""
     if node.get('tool_queue'):
-        _archive(node)
+        _archive(node, reason)
     if node.pop('pending', None) or reason:
         node['steps'].append(reason)
     node.pop('pending_stamp', None)
@@ -108,20 +166,31 @@ def settle(node, call, output=None, *, error='', index=None, reused=False):
     """在与原始工具输出、证据和 effect 清除相同的保存边界提交。"""
     result = tool_registry.outcome(call['tool'], output, error=error, reused=reused)
     # 普通文件的第一行也可能是“未授权”等字样，不能按正文猜测执行状态。
-    if call['tool'] in ('run_test','run_program','browser_test') and result.get('returncode') is None and not reused:
+    command = (call['tool'] in ('run_test', 'run_program', 'browser_test', 'git') or
+               call['tool'] == 'project_test' and not _verification(call))
+    missing = command and result.get('returncode') is None and not reused
+    if missing:
         result['status'] = 'failed'
+        result.setdefault('error', '缺少程序退出码，未确认成功')
     queue = node.get('tool_queue')
     if index is None:
         index = node.pop('tool_active', None)
         node.pop('pending_stamp', None)
     if queue and index is not None:
         tool_queue.finish(queue, index, result)
-        if (queue.get('verify_after') == index and result['status'] == 'success'
-                and (result.get('reused') or result.get('returncode') != 0)):
+        if call['tool'] == 'read_file' and result['status'] == 'success' and getattr(output, 'version', ''):
+            queue['items'][index]['input_version'] = output.version
+        if queue.get('verify_after') == index and queue.get('split_program') and not error:
+            node['split_program'] = queue['split_program']
+        if ((queue.get('verify_after') == index or command and not _verification(call)) and
+                (result.get('reused') or result.get('returncode') is None)):
             # 防重命中、人工核实与命令发现均不等于本批已实际运行，不能凭它们自动续跑。
+            if queue.get('continuation'):
+                queue['blocked_continuation'] = True
             for row in queue['items'][index+1:]:
                 if row['state'] == 'pending':
-                    row.update(state='skipped', outcome=dict(status='skipped', error='缺少本次程序成功回执'))
+                    row.update(state='skipped', outcome=dict(status='skipped', code='missing_receipt',
+                                                              error='缺少本次程序成功回执'))
     elif not queue:
         stats = node.setdefault('tool_totals', {})
         key = result['status']
@@ -130,6 +199,32 @@ def settle(node, call, output=None, *, error='', index=None, reused=False):
     log.append(dict(tool=call['tool'], result=result, turn=node.get('calls',0), index=index))
     del log[:-64]
     return result
+
+
+def check_inputs(node, room):
+    """在程序真正启动前（含授权返回）按原版核对本批前置读取，不刷新编辑基线。"""
+    queue = node.get('tool_queue')
+    index = node.get('tool_active')
+    if not queue or index is None or index != queue.get('verify_after'):
+        return
+    from . import source_tools, work_state, workspace
+    checked = set()
+    for row in queue['items'][:index]:
+        if not row.get('input_version'):
+            continue
+        args = row['call']['args']
+        try:
+            path, folder = args['path'], args.get('folder', '')
+            key = (path, folder, row['input_version'])
+            if key in checked:
+                continue
+            stamp = work_state._stamp(workspace.resolve(room, path, folder))
+            current = dict(path=path, folder=folder, stamp=stamp, version=row['input_version'])
+            valid = stamp[0] <= source_tools._MAX_FILE and work_state._current(room, current, verify=True)
+        except (ValueError, KeyError, TypeError, RuntimeError, OSError):
+            valid = False
+        require(valid, '批次前置读取已过期或不可访问，程序未执行，请重新核对。')
+        checked.add(key)
 
 
 def _parallel(job, n, room, target, grants, indices):
@@ -186,13 +281,17 @@ def advance(job, n, room, target, grants, tools):
             _archive(n)
             failed = [i+1 for i,r in enumerate(queue['items']) if r['state']=='failed']
             skipped = [i+1 for i,r in enumerate(queue['items']) if r['state']=='skipped']
-            if failed or skipped:
-                note = ('批次失败项：' + str(failed) + '；依赖未执行项：' + str(skipped) + '。不要重做成功项。')
+            if failed or skipped or queue.get('blocked_continuation'):
+                note = ('批次失败项：' + str(failed) + '；未执行项：' + str(skipped) + '。不要重做成功项。')
                 if queue.get('continuation'):
                     note += '后续交互未执行。'
                 n['steps'].append(note)
             elif queue.get('continuation'):
                 n.update(pending=queue['continuation'], pending_stamp=queue['stamp'])
+            if 'decision_from' in queue:
+                remaining = n['last_batch']['items'][queue['decision_from']:]
+                labels = '、'.join(f"{row['index']+1}:{row['tool'][:64]}" for row in remaining)
+                n['steps'].append(f'已拆分请求：余下 {len(remaining)} 项未执行（{labels}）。请核对已有回执，仅重排仍需的操作。')
             job.save()
             return
         if len(indices) == 1 or any(queue['items'][i]['call']['tool'] not in PARALLEL for i in indices):
@@ -212,15 +311,20 @@ def recover(tree):
             continue
         if 'tool_active' in n:
             row = queue['items'][n['tool_active']]
-            if row['call']['tool'] not in PARALLEL:
+            if not row['readonly'] or not _verification(row['call']):
                 # 保留原 pending，续办必须走 Job 的授权检查。
                 continue
             n.pop('pending', None)
             n.pop('tool_active')
+            n.pop('pending_stamp', None)
         tool_queue.recover(queue)
 
 
 def read_checkpoint(tree):
     queue = next((n.get('tool_queue') for n in tree['nodes'] if n['id']==tree['current']), None)
-    return bool(queue and not queue.get('continuation') and not any(n.get('batch') for n in tree['nodes'])
-                and all(i['call']['tool'] in PARALLEL for i in queue['items']))
+    if (not queue or queue.get('continuation') or tree.get('effect') or tree.get('effect_node')
+            or any((n.get('batch') and not n.get('finished_at')) or n.get('pending_wait') for n in tree['nodes'])):
+        return False
+    # 已落账的程序或写入绝不重放；若只剩安全核查，可以从它们之后恢复。
+    return all((row['state'] in TERMINAL and row.get('outcome', {}).get('status') == row['state'])
+               or (row['readonly'] and _verification(row['call'])) for row in queue['items'])

@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import threading
 
-from . import devkit, workspace
+from . import capabilities, devkit, project_tools, workspace
 from .board import require
 
 
@@ -99,7 +99,9 @@ def build(calls, room, readonly):
     graph = TopologicalSorter()
     for i, call in enumerate(deepcopy(calls)):
         name = call['tool']
-        read = (name in readonly and name not in _WRITE) or devkit.is_stat(call)
+        effect = capabilities.effect(name, call['args'])
+        read = (effect in ('R0', 'R1') and (name in readonly or devkit.is_stat(call)
+                or project_tools.read_query(name, call['args'])))
         local = name in _READ | _WRITE
         targets = _paths(room, call, planning=True)
         deps = {ids[d] for d in call.get('depends_on', [])}
@@ -110,13 +112,22 @@ def build(calls, room, readonly):
             # 明确放在首项的计划校验失败时，不按未获确认的计划继续同轮操作。
             if j == 0 and prev['call']['tool'] == 'update_plan':
                 deps.add(j)
+            elif not read and prev['readonly'] and prev['call']['tool'] in ('git', 'project_test'):
+                # 项目查询失败时不能假定版本、分支或运行器符合后续修改的前提。
+                deps.add(j)
             elif not prev['readonly'] and targets and paths[j] and _overlap(paths[j], targets):
                 deps.add(j)
             elif not local or not prev['local'] or (not read and not prev['readonly']):
                 after.append(j)
         graph.add(i, *deps, *after)
-        items.append(dict(call=call, state='pending', readonly=read, local=local,
-                          deps=sorted(deps), after=after))
+        # 同批同文件的范围查询不在同一并行波次发出；先落账，再由 P62 按版本补缺。
+        # 只记工作区内部的分组编号，不保存绝对路径，也不改变模型声明的依赖方向。
+        row = dict(call=call, state='pending', readonly=read, local=local, effect=effect,
+                   deps=sorted(deps), after=after)
+        if name == 'read_file' and targets and room.get('level'):
+            row['source_group'] = next((items[j]['source_group'] for j in range(i)
+                                        if 'source_group' in items[j] and paths[j] == targets), i)
+        items.append(row)
         paths.append(targets)
     try:
         order = list(graph.static_order())
@@ -148,6 +159,7 @@ def ready(queue, limit=4):
     if any(not _parallel(item) for item in running):
         return []
     group = []
+    sources = {row['source_group'] for row in running if 'source_group' in row}
     for i, item in enumerate(items):
         if len(group) + len(running) >= limit:
             break
@@ -155,6 +167,10 @@ def ready(queue, limit=4):
             continue
         if not _parallel(item):
             return group if group or running else [i]
+        if 'source_group' in item:
+            if item['source_group'] in sources:
+                continue
+            sources.add(item['source_group'])
         group.append(i)
     return group
 
@@ -165,7 +181,9 @@ def start(queue, i):
     require(type(i) is int and 0 <= i < len(items), '无效工具序号')
     item = items[i]
     require(item['state'] == 'pending' and _unblocked(items, item), '工具未就绪或已开始')
-    require(all(_parallel(item) and _parallel(other) for other in items if other['state'] == 'running'),
+    require(all(_parallel(item) and _parallel(other)
+                and ('source_group' not in item or item['source_group'] != other.get('source_group'))
+                for other in items if other['state'] == 'running'),
             '工具不能并行执行')
     item['state'] = 'running'
 
@@ -182,7 +200,8 @@ def recover(queue):
     blocked = []
     for i, item in enumerate(queue['items']):
         if item['state'] == 'running':
-            if item['readonly']:
+            call = item['call']
+            if item['readonly'] and capabilities.effect(call['tool'], call['args']) in ('R0', 'R1'):
                 item['state'] = 'pending'
             else:
                 blocked.append(i)
@@ -209,7 +228,7 @@ def _available(token):
 def hold(room, call, check):
     """同进程任务共享。仅包围一次实际工具执行，不跨审批、子任务或下一轮排队。"""
     token = threading.get_ident()
-    read = call['tool'] in _READ or devkit.is_stat(call)
+    read = call['tool'] in _READ or devkit.is_stat(call) or project_tools.read_query(call['tool'], call['args'])
     with _condition:
         require(token not in _requests, '不能在工具锁内再次排队')
     try:

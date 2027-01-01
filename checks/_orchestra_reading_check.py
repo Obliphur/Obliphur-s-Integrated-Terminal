@@ -183,7 +183,7 @@ def increments(root):
 def long_replay():
     """按长任务的实际轮数和百万窗口构造回执，离线检查最终请求而非只检查中间摘要。"""
     from orchestra import engine
-    room = dict(id='one', compact_percent=15, level=1)
+    room = dict(id='one', level=1)
     node = tasks.node('main', 'one', '保留验收要求' + '约束信息'*1900)
     tree = dict(nodes=[node], scheduled=False, calls=0)
     work_progress.remember_decision(node, '路径选择', '保留已有数据')
@@ -204,10 +204,10 @@ def long_replay():
                    _work_budget=res['report']['work_budget'])
         msg = ''.join(engine._prompt(chat, res['message'], ctx, '', None, ctx['tools']))
         sizes.append(ctx['_prompt_stats']['input_estimate'])
-        assert sizes[-1] < limit == 150000 and node['message'] in msg and f'结果{i}' in msg and '保留已有数据' in msg
+        assert sizes[-1] < limit == 250000 and node['message'] in msg and f'结果{i}' in msg and '保留已有数据' in msg
         node['compact_state'], _ = idle_context.update_compact_state(
             node.get('compact_state'), room, compacted=hit or res['report']['threshold_triggered'])
-    assert folds > 1 and max(sizes) <= 64000
+    assert folds > 1 and max(sizes) <= 64000 and 20000 <= sum(sizes) // len(sizes) <= 35000
     print('353 轮回放 OK：折叠次数、平均估算、峰值估算、固定阈值、末轮估算', folds, sum(sizes)//len(sizes), max(sizes), max(limits), sizes[-1])
 
 

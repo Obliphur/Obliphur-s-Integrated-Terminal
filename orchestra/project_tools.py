@@ -454,6 +454,27 @@ _READ = {
     'upstream': ['rev-list', '--left-right', '--count', 'HEAD...@{upstream}'],
 }
 _WRITE = {'stage': '暂存', 'commit': '提交', 'push': '推送'}
+_GIT_ARGUMENTS = {'push': {'remote', 'branch'}, 'commit': {'paths', 'message'}, 'stage': {'paths'},
+                  'status': {'paths'}, 'diff': {'paths'}, 'staged': {'paths'}}
+
+
+def read_query(name, args):
+    """仅认可执行器内置的只读参数向量；不按程序名猜测任意命令的效果。"""
+    if not isinstance(args, dict) or not all(isinstance(args.get(k, ''), str) for k in ('cwd', 'folder')):
+        return False
+    if name == 'project_test':
+        return (args.get('action', 'discover') == 'discover'
+                and args.keys() <= {'action', 'runner', 'target', 'folder', 'cwd'}
+                and all(isinstance(v, str) for v in args.values()))
+    action = args.get('action')
+    if (name != 'git' or not isinstance(action, str) or action not in _READ
+            or not args.keys() <= _GIT_ARGUMENTS.get(action, set()) | {'action', 'folder', 'cwd'}):
+        return False
+    if 'paths' not in args:
+        return True
+    paths = args['paths']
+    return (isinstance(paths, list) and 1 <= len(paths) <= 64 and all(isinstance(p, str) and p for p in paths)
+            and len(paths) == len(set(paths)) and sum(map(len, paths)) <= 4096)
 
 
 def _paths(room, cwd, paths):
@@ -578,9 +599,7 @@ class _Git:
     def execute(self, args, approve, begin, progress):
         action = args.get('action')
         require(isinstance(action, str) and action in _READ.keys() | _WRITE.keys(), '不支持的 Git 操作')
-        allowed = {'push': {'remote', 'branch'}, 'commit': {'paths', 'message'}, 'stage': {'paths'},
-                   'status': {'paths'}, 'diff': {'paths'}, 'staged': {'paths'}}
-        require(args.keys() <= allowed.get(action, set()) | {'action', 'folder', 'cwd'}, '此 Git 操作不接受这些参数')
+        require(args.keys() <= _GIT_ARGUMENTS.get(action, set()) | {'action', 'folder', 'cwd'}, '此 Git 操作不接受这些参数')
         if action in _READ:
             cmd = _READ[action]
             if 'paths' in args:

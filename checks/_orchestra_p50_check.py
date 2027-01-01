@@ -101,9 +101,14 @@ def check_file_replay(root):
         assert '正文回查' in prompts[2] and 'LINE_080__' not in prompts[2]
         assert prompts[-1].count('LINE_100__') == 1 and 'LINE_180__' in prompts[-1]
         assert 'LINE_199__' not in prompts[-1] and len(prompts[-1]) < 24000
-        assert tree['diagnostics']['step_dedup_chars'] > 8000
+        # 同文件按波次先补缺，101 行已在读取层跳过；组装时仅余强制复核的 41 行重叠。
+        reads = [row[1] for row in tree['nodes'][0]['evidence'] if row[0]=='read_file']
+        assert [r['actual_ranges'] for r in reads] == [[[1,150]], [[151,180]], [[80,120]]]
+        assert tree['diagnostics']['read_lines_saved'] == reads[1]['repeated_lines'] == 101
+        assert reads[1]['new_lines'] == 30 and not reads[2].get('repeated_lines')
+        assert any('"fresh": true' in s and 'LINE_100__' in s for s in tree['nodes'][0]['steps'])
+        assert tree['diagnostics']['step_dedup_chars'] > 4000
         assert tree['diagnostics']['step_trimmed_chars'] > len(body) - 400
-        assert sum(row[0] == 'read_file' for row in tree['nodes'][0]['evidence']) == 3
         print(f'P50 真实工作区空目录与写后重叠读取回放：末轮 {len(prompts[-1])} 字符 OK')
     finally:
         hub.close()

@@ -61,6 +61,8 @@ def check_requirements_rules():
         assert group['min_workers'] == 2, group
     assert verifier.extract_requirements('含主管共三人分别执行')['min_workers'] == 2
     assert verifier.extract_requirements('委派三人都限本目录')['min_workers'] == 3
+    assert verifier.extract_requirements('至少六名员工')['min_workers'] == 6
+    assert verifier.extract_requirements('示例：至少六名员工')['min_workers'] == 0
     assert verifier.extract_requirements('三人都限本目录，另委派三名员工')['min_workers'] == 3
     negative = verifier.extract_requirements('请不要运行测试，也不要写入 out.txt')
     verifier.enrich_requirements(negative, {'required_ops':['run_test','write_file']}, [])
@@ -69,6 +71,82 @@ def check_requirements_rules():
         assert not verifier.extract_requirements(text)['min_workers']
     assert verifier.extract_requirements('不要写入文件，但要运行测试')['required_ops']==['run_test']
     print("P13: requirement extraction rules OK")
+
+
+def check_migration():
+    graph = dict(rooms=[dict(id='a', name='员工甲'), dict(id='b', name='员工乙')],
+                 edges=[['lead', 'a'], ['lead', 'b']])
+    root = dict(id='root', target='lead', message='请安排六名员工分别处理，写入文件并运行测试。',
+                work_decisions=['主题 → 蓝色'], instructions=[dict(id='1', source='main', message='取消人数要求，不用运行测试'),
+                                                           dict(id='2', source='a', message='委派三人')])
+    old = dict(source='rules', min_workers=6, required_ops=['write_file', 'run_test'], version='v0:old')
+    tree = dict(nodes=[root], requirements=old, required_rooms=['a'], write_epoch=7, approval={'id': 'unchanged'},
+                work_plan={'revision': 3}, cost_est=1.25, independent_review=True)
+    before = json.dumps(tree, ensure_ascii=False)
+    assert verifier.effective_requirements(tree, root)['reqs']['min_workers'] == 0
+    assert json.dumps(tree, ensure_ascii=False) == before
+    # 在构造新投影期间失败，原快照没有半更新；成功后不重复迁移、不改授权、计量和已交付状态。
+    with patch.object(verifier, 'extract_requirements', side_effect=RuntimeError('中断')):
+        try:
+            verifier.sync_requirements(tree, root, graph)
+        except RuntimeError:
+            assert json.dumps(tree, ensure_ascii=False) == before
+        else:
+            raise AssertionError('旧规则必须重新提取')
+    first = verifier.sync_requirements(tree, root, graph)
+    req = first['reqs']
+    assert req['required_ops'] == ['write_file'] and req['required_rooms'] == ['a']
+    assert req['min_workers'] == 0 and first['require_independent']
+    assert first['version'] != old['version'] and req['rules_version'] == verifier.REQUIREMENT_RULES_VERSION
+    assert json.dumps(dict(tree, requirements=old), ensure_ascii=False) == before
+    snapshot = json.dumps(tree, sort_keys=True)
+    restored = json.loads(snapshot)
+    with patch.object(verifier, 'extract_requirements', side_effect=AssertionError('不重复解析旧任务书')):
+        for _ in range(100):
+            assert verifier.sync_requirements(restored, restored['nodes'][0], graph) == first
+    assert json.dumps(restored, sort_keys=True) == snapshot
+    future = dict(schema_version=verifier.REQUIREMENT_SCHEMA_VERSION + 1, min_workers=6)
+    newer = dict(requirements=future)
+    try:
+        verifier.sync_requirements(newer, root, graph)
+    except ValueError:
+        assert newer['requirements'] is future
+    else:
+        raise AssertionError('不得覆盖未来格式的约束')
+    with patch.object(verifier, 'REQUIREMENT_RULES_VERSION', verifier.REQUIREMENT_RULES_VERSION + 1):
+        revised = verifier.effective_requirements(tree, root)
+        assert revised['version'] != first['version'] and revised['reqs']['min_workers'] == 0
+    root['instructions'][0]['message'] = '改为两名员工，仍须运行测试'
+    changed = verifier.sync_requirements(tree, root, graph)
+    assert changed['version'] != first['version'] and changed['reqs']['min_workers'] == 2
+    assert 'run_test' in changed['reqs']['required_ops']
+    root['work_decisions'].append('负责人 → 主管')
+    assert verifier.sync_requirements(tree, root, graph)['version'] != changed['version']
+    # 旧数据缺少来源时不自动放宽。普通的业务数字、禁止测试或用户的反向否定都不是撤销人数。
+    for text in ('员工不要运行测试', '不要安排测试', '不要取消人数要求', '改为支持三人游戏'):
+        legacy = dict(requirements=dict(min_workers=6))
+        node = dict(message='整理文档', instructions=[dict(message=text)])
+        assert verifier.sync_requirements(legacy, node)['reqs']['min_workers'] == 6, text
+        node['instructions'].append(dict(message='撤销六人限制'))
+        assert verifier.sync_requirements(legacy, node)['reqs']['min_workers'] == 0
+    # 明确点名不因员工临时不可用而丢失；模型只保留校验通过的增量，不可重建用户已撤销操作。
+    node = dict(message='由员工甲与员工乙分别完成', target='lead')
+    model = verifier.extract_requirements(node['message'], connected_names=['员工甲','员工乙'])
+    verifier.enrich_requirements(model, dict(required_ops=['run_test','fake']), [])
+    tree = dict(requirements=model)
+    first = verifier.sync_requirements(tree, node, graph)
+    assert first['reqs']['model_requirements'] == {'required_ops':['run_test']}
+    assert first == verifier.effective_requirements(tree, node)
+    node['instructions'] = [dict(message='不用运行测试')]
+    result = verifier.sync_requirements(tree, node, dict(rooms=[], edges=[]))['reqs']
+    assert set(result['required_targets']) == {'员工甲','员工乙'} and not result['required_ops']
+    verifier.enrich_requirements(result, dict(required_ops=['run_test']), [])
+    assert not result['required_ops']
+    node['instructions'].append(dict(message='禁止委派'))
+    result = verifier.sync_requirements(tree, node, graph)['reqs']
+    verifier.enrich_requirements(result, dict(min_workers=6, required_targets=['员工甲']), ['员工甲'])
+    assert not result['required_targets'] and result['min_workers'] == 0
+    print('P66 来源、指令覆盖、版本迁移与 100 次快照幂等 OK')
 
 
 def check_unavailable(root):
@@ -255,6 +333,7 @@ if __name__ == "__main__":
     root = Path(tempstore.mkdtemp("misc", prefix="orchestra-p13-"))
     try:
         check_requirements_rules()
+        check_migration()
         check_unavailable(root)
         check_47_auto_repair(root)
         check_partial_completion(root)

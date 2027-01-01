@@ -1,6 +1,7 @@
 """P57：剩余分工重评、原分支能力核对、交付回查。仅使用临时画布和本地模型替身。"""
 from collections import Counter
 from copy import deepcopy
+import json
 from pathlib import Path
 import shutil
 import sys
@@ -12,7 +13,7 @@ from _orchestra_approvals_check import allow, begin
 from _orchestra_p14_check import setup_org
 from _orchestra_p32_check import reply, wait
 from _orchestra_p34_check import fixture
-from orchestra import capabilities, communications, delegation, subtask_results, tasks, team_flow
+from orchestra import capabilities, communications, delegation, subtask_results, tasks, team_flow, workspace
 
 
 def hints(store):
@@ -47,6 +48,89 @@ def hints(store):
     communications.enqueue(job.t, node['id'], '不要委派')
     assert not delegation.refresh(job, node, grants, key)[1]
     print('阶段、交付与忙闲重评，禁止派工和已完结计划不重派 OK')
+
+
+def feedback(store):
+    job, node, grants = fixture(store, '请并行委派两名员工分别核对库存和销售')
+    def observe(key=None):
+        return delegation.refresh(job, node, grants, key, record=True)
+    key, first = observe()
+    assert 'dispatch_parallel' in first and len(node['delegation_log']) == 1
+    # 逐轮无变化、JSON 快照恢复以及普通读搜不触发数据库重排。
+    node['delegation_log'] = json.loads(json.dumps(node['delegation_log']))
+    with patch.object(delegation, '_rank', side_effect=AssertionError('不应重复排序')):
+        for i in range(100):
+            node.update(calls=i+1, progress_eval=dict(kind='information', no_gain=0))
+            node['steps'].append('普通阅读')
+            assert not observe()[1]
+    assert node['delegation_log'][-1]['result'] == '未采纳，原因未知'
+    node.update(progress_eval=dict(kind='none', no_gain=4))
+    key, extra = observe(key)
+    assert '连续无新增' in extra and '乙组' in extra
+    node['progress_eval']['no_gain'] = 6
+    assert not observe(key)[1]
+    node.update(calls=102, progress_eval=dict(kind='work', no_gain=0))
+    assert not observe()[1] and node['delegation_log'][-1]['result'] == '主管已推进'
+    child = tasks.node('one', 'worker', '核对库存和销售', parent=node['id'], action='delegate')
+    child.update(state='已完成', finished_at=1, output='私有内容不能放入推荐')
+    job.t['nodes'].append(child)
+    assert not observe()[1]
+    assert node['delegation_log'][-2]['result'] == '已采纳' and node['delegation_log'][-2]['delivered'] == 1
+    stage = dict(id='S01', title='补齐库存和销售的统计口径', status='进行中')
+    plan = job.t['work_plan'] = dict(revision=1, stages=[stage])
+    key, advice = observe()
+    assert 'S01' in advice and '原负责人' in advice and advice.index('乙组') < advice.index('甲组')
+    assert '私有内容' not in advice and '私有内容' not in str(node['delegation_log'])
+    stage.update(title='确认库存和销售的统计口径', note='仅润色')
+    assert observe(key) == (key, '')
+    child['output_revision'] = 2
+    assert 'S01' in observe(key)[1]
+    stage.update(title='独立复核库存和销售的统计口径')
+    plan['revision'] += 1
+    advice = observe()[1]
+    assert '甲组' in advice and '乙组' not in advice
+    stage.update(status='已完成')
+    assert not observe()[1]
+    for i in range(20):
+        job.t['repair_gaps'] = [f'需要补齐验证 {i}']
+        assert '验收缺口' in observe()[1]
+    assert len(node['delegation_log']) == 12
+    communications.enqueue(job.t, node['id'], '主管自己完成，不要委派')
+    assert not observe()[1] and not delegation.candidates(job, node, grants, message='库存汇总')
+    print('P65 重启与百轮去重、单次升级、原负责人、独立复核、指示和补缺反馈 OK')
+
+
+def versions(store):
+    job, node, grants = fixture(store, '跨模块修改文件并执行测试')
+    path = 'sample.py'
+    folder = store.db.parent
+    job.graph['areas'] = [dict(id='d', name='开发', x=-300, y=0, w=800, h=300, level=2, folders=[str(folder)])]
+    child = tasks.node('one', 'worker', '修改文件 sample.py', parent=node['id'], action='delegate')
+    key = workspace.version_key(folder / path)
+    child.update(state='已完成', finished_at=1, output='已修改', file_versions={key:'v1'},
+                 evidence=[['write_file', dict(path=path, after_sha='v1'), '成功', True]])
+    job.t['nodes'].append(child)
+    stage = dict(id='S01', title='补齐改动', status='进行中', on_success='write:D1/sample.py')
+    job.t['work_plan'] = dict(stages=[stage], revision=1)
+    prior, hint = delegation.refresh(job, node, grants, None)
+    assert '已有同目标写入' in hint and '空闲人选' not in hint
+    node['file_versions'] = {key:'v2'}
+    prior, hint = delegation.refresh(job, node, grants, prior)
+    assert '原负责人' in hint and '乙组' in hint and path not in hint, hint
+    with patch.dict(job.rooms['worker'], deny_files=True):
+        assert '乙组' not in delegation.refresh(job, node, grants, prior)[1]
+    job.graph['areas'][0].update(level=3, folders=[str(workspace.ROOT)])
+    stage.update(on_success='test:sample')
+    child['evidence'] = [['run_test', dict(name='sample', _write_epoch=1), '退出码 0', True]]
+    job.t['write_epoch'] = 1
+    prior, hint = delegation.refresh(job, node, grants, prior)
+    assert not hint
+    job.t['write_epoch'] = 2
+    prior, hint = delegation.refresh(job, node, grants, prior)
+    assert '空闲人选' in hint
+    child['evidence'][-1][1]['_write_epoch'] = 2
+    assert not delegation.refresh(job, node, grants, prior)[1]
+    print('P65 同目标写入仅核对、版本变化触发补缺、撤权和测试过期 OK')
 
 
 def evidence(store):
@@ -171,6 +255,8 @@ if __name__ == '__main__':
     try:
         db = tasks.Store(root)
         hints(db)
+        feedback(db)
+        versions(db)
         evidence(db)
         actual(root)
         print('Orchestra P57 OK')

@@ -1,7 +1,7 @@
 """工具可见性、调用风险与授权变更检测。这里不签发权限，也不执行工具。"""
 import re
 
-from . import devkit, tool_recovery, toolsets
+from . import devkit, project_tools, tool_recovery, toolsets
 
 
 # 常规任务保留沟通、审批、交付入口；明确的单文件操作可以按需发现其余授权工具。
@@ -171,7 +171,25 @@ def discover(node, tools, args):
 _READ = devkit.READ | {_DISCOVERY, 'list_files', 'list_artifacts', 'read_artifact', 'read_handoff',
                        'list_connections', 'get_task_status', 'inspect_subtasks', 'read_subtask_result', 'read_whiteboard',
                        'courses', 'progress', 'list_schedules'}
-_GIT_READ = {'status', 'diff', 'staged', 'branch', 'log', 'upstream'}
+
+
+def effect(name, args):
+    """批次调度的影响等级；不会授予工具、放宽审批或代替执行器复验。"""
+    if not isinstance(args, dict) or not isinstance(name, str):
+        return 'R5'
+    if (name in _FILES or (name == 'file_manage' and args.get('action') == 'stat')
+            or project_tools.read_query(name, args)):
+        return 'R1'
+    if name in _READ:
+        return 'R0'
+    if name in ('update_plan', 'create_artifact'):
+        return 'R2'
+    if name in _EDIT or (name == 'git' and args.get('action') in ('stage', 'commit')):
+        return 'R3' if risk(name, args) == 'write' else 'R5'
+    if name in ('run_test', 'run_program', 'project_test', 'browser_test'):
+        return 'R4'
+    return 'R5'
+
 
 # 程序参数是独立字符串，不把路径、提交说明或搜索词一概解释为 shell。
 _DANGEROUS = re.compile(
@@ -239,14 +257,14 @@ def risk(name, args):
             return 'read'
         return 'write' if action in ('copy', 'mkdir', 'move', 'rename', 'restore') else 'critical'
     if name == 'git':
-        if isinstance(action, str) and action in _GIT_READ:
+        if project_tools.read_query(name, args):
             return 'read'
         return 'write' if action in ('stage', 'commit') else 'critical'
     if name in ('run_test', 'generate_image', 'browser_test'):
         # 与界面高风险标签保持一致，避免自动同意放行本地自检脚本。
         return 'critical'
     if name == 'project_test':
-        if args.get('action', 'discover') == 'discover':
+        if project_tools.read_query(name, args):
             return 'read'
         return 'write' if action in ('run', 'rerun', 'syntax', 'build') else 'critical'
     if name == 'run_program':

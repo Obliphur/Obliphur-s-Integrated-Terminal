@@ -118,6 +118,62 @@ def capabilities(store):
         assert rows('研读完整资料') == [baseline]
 
 
+def prohibitions(store):
+    for text in ('请主管不要派工', '本次任务禁止委派给任何员工。', '你不得把任务转交给其他人', '只允许主管本人完成',
+                 '收集资料，不许调用其他员工！', '这次别再分工', '请勿委派', '不要 swarm', 'Do not delegate this task.'):
+        job, node, grants = fixture(store, text)
+        assert delegation.forbidden(job, node), text
+        assert not delegation.hint(job, node, grants)
+    for text in ('你可以自行完成', '无需分工', '不必委派', '自行决定是否派工', '请亲自处理', '不要委派给甲组',
+                 '主管要不要委派？', '这次可不可以不委派', '示例：不要委派', '例如，禁止委派', '产品说明：\n- 主管不得派工',
+                 '在这个产品里，主管禁止派工', '禁止使用', '翻译：禁止委派', '解释下面的句子：\n不要派工',
+                 '如果员工不可用，不要派工', '任务消息“不要派工”', '```\n禁止派工\n```', '不要委派，但现在可以委派'):
+        job, node, grants = fixture(store, text)
+        assert not delegation.forbidden(job, node), text
+    job, node, grants = fixture(store, '主管不得委派')
+    child = tasks.node('one', 'worker', '允许委派', parent=node['id'], action='delegate')
+    job.t['nodes'].append(child)
+    communications.enqueue(job.t, child['id'], '允许分工', source='one')
+    assert delegation.forbidden(job, child)
+    communications.enqueue(job.t, node['id'], '可以重新委派')
+    assert not delegation.forbidden(job, child) and not delegation.prohibited(job, node)
+    node['instructions'] = communications.consume(job.t, node['id'])
+    communications.enqueue(job.t, node['id'], '主管禁止派工')
+    assert delegation.forbidden(job, node)
+    communications.enqueue(job.t, node['id'], '撤销之前的禁止派工要求。现在可以分工')
+    assert not delegation.forbidden(job, node)
+    print('P65 区分明确派工禁令、软偏好和产品描述，仅用户能解除禁令 OK')
+
+
+def costs(store):
+    job, n, grants = fixture(store, '跨模块综合分析库存周转风险、供应链与成本')
+    worker = job.rooms['worker']
+    worker['profile'] = 'second'
+    job.graph['profiles'].append(dict(job.graph['profiles'][-1], id='second', name='二号'))
+    prices = job.graph['profile_limits']
+    prices['cli'].update(input_price=8, output_price=24)
+    prices['second'] = dict(context_window_tokens=32768)
+    # 不把未知定价当作便宜，不凭单价派发简单工作。
+    assert delegation.candidates(job, n, grants)[0]['id'] == 'two'
+    assert '不委派' in delegation.hint(job, n, grants)
+    prices['second'].update(input_price=7.9, output_price=23.9)
+    assert '不委派' in delegation.hint(job, n, grants)
+    prices['second'].update(input_price=1, output_price=3)
+    before = deepcopy((job.graph, job.rooms, job.t))
+    ranked = delegation.candidates(job, n, grants)
+    assert ranked[0]['id'] == 'worker' and '预计成本较低' in ranked[0]['reasons']
+    assert '乙组' in delegation.hint(job, n, grants)
+    with patch.dict(n, message='简单核对：统计一项'):
+        assert not delegation.hint(job, n, grants)
+    with patch.dict(grants, 乙组=['send']):
+        assert '乙组' not in delegation.hint(job, n, grants)
+    with patch.dict(n, message='禁止派工，复杂调研由主管亲自完成'):
+        assert not delegation.hint(job, n, grants)
+        assert not delegation.candidates(job, n, grants, message='库存调研')
+    assert before == (job.graph, job.rooms, job.t)
+    print('P65 仅比较已有配置单价、扣除交接开销，禁止派工与改派权限不放宽 OK')
+
+
 def history(store):
     job, n, grants = fixture(store)
 
@@ -239,6 +295,15 @@ def integration(root):
         with patch('orchestra.runtime.turn',side_effect=action):
             done = wait(hub,hub.request(dict(req,message='请交给开发分析库存风险'))['id'],'已完成')
             assert done['nodes'][1]['target']=='two' and len(done['nodes'])==2
+            assert done['nodes'][0]['delegation_log'][0]['delivered'] == 1
+        for tool, args in [('request_task', dict(target='开发', message='核对库存')),
+                           ('dispatch_parallel', dict(items=[dict(target=t, message='查库存') for t in ('开发','设计')])),
+                           ('dispatch_plan', dict(steps=[dict(id='a', target='开发', message='核对库存')]))]:
+            responses = [reply(tool=tool, args=args), reply(result='我已自行分析库存。')]
+            with patch('orchestra.runtime.turn', side_effect=responses) as model:
+                done = wait(hub,hub.request(dict(req,message='分析库存风险，主管禁止派工。'))['id'],'已完成')
+                assert len(done['nodes']) == 1 and model.call_count == 2
+                assert '明确禁止派工' in model.call_args.args[1]
         with patch('orchestra.runtime.turn',return_value=reply(tool='request_task',args=dict(target='审查',message='越权委派'))):
             failed = wait(hub,hub.request(dict(req,message='请交给审查分析库存风险'))['id'],'失败')
             assert len(failed['nodes'])==1 and '未授权' in failed['error']
@@ -253,6 +318,8 @@ if __name__ == '__main__':
         db = tasks.Store(root)
         permissions(db)
         capabilities(db)
+        costs(db)
+        prohibitions(db)
         history(db)
         hints(db)
         integration(root)

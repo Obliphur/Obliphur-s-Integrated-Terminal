@@ -4,13 +4,14 @@ import json
 from pathlib import Path
 import sys
 import tempfile
-from threading import Event
+from threading import Event, RLock
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import tempstore
-from orchestra import devkit, tool_queue as queue
+from orchestra import devkit, tool_queue as queue, tool_dispatch as dispatch
 
 READ = devkit.READ | {'list_files', 'get_task_status'}
 
@@ -141,6 +142,107 @@ class QueueTests(unittest.TestCase):
         self.assertRaises(ValueError, queue.finish, restored, 3, dict(status='pending'))
         queue.finish(restored, 3, dict(status='failed'))
         self.assertEqual(queue.ready(restored), [4])
+
+    def test_project_queries_and_checkpoint(self):
+        # 真实调度入口，所有程序结果均为模拟回执；重启后不重新提交前面的 Git 和测试。
+        status = call('git', action='status')
+        run = call('project_test', action='run')
+        calls = [call('update_plan'), status, read('a'), read('b'), run, read('report'),
+                 call('git', action='diff'), call('project_test', action='discover')]
+        calls += [read('more' + str(i)) for i in range(8)]
+        tools = dict.fromkeys((c['tool'] for c in calls), '')
+        n = dict(id='n', steps=[], calls=1)
+        q = dispatch.prepare(calls, self.other, READ, tools, n)
+        q['stamp'] = dispatch.stamp(self.other, tools, n, {})
+        self.assertEqual((len(q['items']), q['verify_after']), (16, 4))
+        n['tool_queue'] = q
+        tree = dict(current='n', nodes=[n])
+        job = SimpleNamespace(t=tree, tree_lock=RLock(), graph={'max_concurrency':1}, save=lambda:None)
+        self.assertFalse(dispatch.read_checkpoint(tree))
+        for i in range(16):
+            dispatch.advance(job, n, self.other, 'owner', {}, tools)
+            self.assertEqual(n['tool_active'], i)
+            self.assertEqual(n['pending'], calls[i])
+            if i == 4:
+                # 程序已开始、效果未知：连 running 都不能重置为 pending。
+                interrupted = json.loads(json.dumps(dict(tree, effect='执行', effect_node='n')))
+                dispatch.recover(interrupted)
+                self.assertFalse(dispatch.read_checkpoint(interrupted))
+                self.assertEqual(interrupted['nodes'][0]['tool_queue']['items'][4]['state'], 'running')
+            if i == 6:
+                job.t = tree = json.loads(json.dumps(tree))
+                dispatch.recover(tree)
+                n = tree['nodes'][0]
+                self.assertNotIn('pending', n)
+                self.assertTrue(dispatch.read_checkpoint(tree))
+                self.assertEqual(queue.ready(n['tool_queue']), [6])
+                dispatch.advance(job, n, self.other, 'owner', {}, tools)
+            dispatch.settle(n, n.pop('pending'), '退出码 0' if i in (1, 4, 6) else '结果', reused=i==9)
+        dispatch.advance(job, n, self.other, 'owner', {}, tools)
+        self.assertNotIn('tool_queue', n)
+        self.assertEqual(dispatch.counts(tree)['success'], 16)
+        rows = n['last_batch']['items']
+        self.assertEqual([r['index'] for r in rows], list(range(16)))
+        self.assertEqual(rows[9]['status'], 'reused')
+        self.assertNotIn('args', str(rows))
+
+    def test_batch_boundaries(self):
+        status, run, push = call('git', action='status'), call('run_program', program='sample'), call('git', action='push')
+        def prepare(*calls):
+            return dispatch.prepare(list(calls), self.other, READ, {c['tool'] for c in calls}, {})
+        # 前缀失败时即便程序在最后也不执行；只读 Git 失败不阻断独立读取。
+        q = prepare(read('a'), run)
+        settle(q, 0, 'failed')
+        self.assertFalse(queue.ready(q))
+        q = prepare(status, read('a'), run)
+        settle(q, 0, 'failed')
+        self.assertEqual(queue.ready(q), [1])
+        settle(q, 1)
+        self.assertFalse(queue.ready(q))
+        self.assertRaises(ValueError, prepare, run, status, dict(push, depends_on=['none']))
+        for result, reuse in [('退出码 0',True), ('未收到退出码', False), ('退出码 1',False), ('退出码 0',False)]:
+            q = prepare(run, status, read('report'), push, read('later'))
+            self.assertEqual(queue.ready(q), [0])
+            queue.start(q, 0)
+            n = dict(tool_queue=q, tool_active=0)
+            dispatch.settle(n, run, result, reused=reuse)
+            success = result == '退出码 0' and not reuse
+            self.assertEqual(queue.ready(q), [1] if success else [])
+            if success:
+                settle(q, 1)
+                settle(q, 2)
+            self.assertFalse(queue.ready(q))
+            self.assertEqual(q['items'][3]['outcome']['code'], 'decision')
+            self.assertEqual(q['items'][4]['state'], 'skipped')
+            dispatch._archive(n)
+            self.assertEqual(len(n['last_batch']['items']), 5)
+            self.assertEqual(n['last_batch']['items'][3]['reason'], 'decision')
+        q = prepare(status, run, read('report'))
+        n = dict(tool_queue=q, steps=[])
+        settle(q, 0)
+        dispatch.abandon(n, '任务已取消')
+        self.assertEqual([r.get('reason') for r in n['last_batch']['items']], [None, 'cancelled', 'cancelled'])
+        self.assertEqual(n['tool_totals'], {'success':1, 'skipped':2})
+
+    def test_incremental_read_waves(self):
+        calls = [call('read_file', path='a', start_line=1, end_line=100),
+                 call('read_file', path='./a', start_line=50, end_line=150),
+                 call('read_file', path='a', start_line=80, end_line=120), read('b')]
+        q = queue.build(calls, self.room, READ)
+        self.assertEqual(queue.ready(q), [0, 3])
+        queue.start(q, 0)
+        self.assertRaises(ValueError, queue.start, q, 1)
+        settle(q, 3)
+        self.assertEqual(queue.ready(q), [])
+        queue.finish(q, 0, dict(status='success'))
+        self.assertEqual(queue.ready(q), [1])
+        settle(q, 1)
+        self.assertEqual(queue.ready(q), [2])
+        # 同一文件的显式前向依赖不能被附加的去重规则变成环。
+        q = queue.build([read('x', depends_on=['x']), read('x', id='x')], self.room, READ)
+        self.assertEqual(queue.ready(q), [1])
+        settle(q, 1)
+        self.assertEqual(queue.ready(q), [0])
 
     def test_large_args(self):
         edit = call('edit_file', path='a', edits=[dict(oldText='x' * 2**21, newText='a' * 2**21)])

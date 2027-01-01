@@ -217,6 +217,65 @@ def guards(folder):
     print('P32.3 改计划空转拦截、四路并行暂停不重复延期、暂停跨重启 OK')
 
 
+def shutdown_checkpoint(folder):
+    """正常退出与取消竞态，真实任务库往返，不连接模型。"""
+    from orchestra import progress_eval
+    for cancel in (False, True):
+        base = folder / str(cancel)
+        hub, req = setup(base)
+        entered = threading.Event()
+        def finish(chat, message, folder, ctx):
+            entered.set()
+            assert hub.stop.wait(4)
+            with hub.lock:
+                return reply(result='已收到的答复')
+        try:
+            with patch('orchestra.runtime.turn', side_effect=finish) as model:
+                ident = hub.request(req)['id']
+                assert entered.wait(5)
+                if cancel:
+                    hub.request(dict(op='cancel', id=ident))
+                assert hub.close()
+                assert model.call_count == 1
+        finally:
+            if not hub.stop.is_set():
+                hub.close()
+        tree = hub.main.tasks.load(ident)
+        node = tasks.current(tree)
+        if cancel:
+            assert tree['status'] == '已取消' and not node.get('budget_reply')
+        else:
+            assert tree.get('clean_pause') and tasks.paid_checkpoint(tree), (tree['status'], tree['error'])
+            assert not tasks.restartable(dict(tree, effect='效果未知'))
+            assert not tasks.restartable(dict(tree, approval={'id':'旧审批'}))
+            assert not tasks.restartable(dict(tree, question='请确认'))
+            tree['limit'] = tree['calls']
+            assert tasks.restartable(tree) and not tasks.public(tree)['needs_renew']
+            hub.main.tasks.save(tree)
+        hub = Hub(Desk(base))
+        try:
+            with patch('orchestra.runtime.turn', side_effect=AssertionError('已付费回复不应重发')) as model:
+                hub.tick(True)
+                done = wait(hub, ident, '已取消' if cancel else '已完成')
+                assert not model.called and done['calls'] == 1
+                if not cancel:
+                    assert tasks.current(done)['output'] == '已收到的答复'
+                    assert not tasks.current(done).get('budget_reply')
+        finally:
+            hub.close()
+    node = dict(calls=1)
+    args = dict(action='status')
+    for count in range(1, 6):
+        node['calls'] = count
+        progress_eval.observe(node, 'git', args, '状态 A', tree={})
+    progress_eval.resume(node, {})
+    assert not progress_eval.summary(node)['no_gain']
+    node['calls'] += 1
+    assert progress_eval.observe(node, 'git', args, '状态 A', tree={}) == 'review'
+    assert progress_eval.observe(node, 'git', args, '状态 B', tree={}) != 'review'
+    print('P66 正常退出保存付费回复、重启零重发、用户取消不复活与无效路径保留 OK')
+
+
 def recovery(folder):
     hub,req = setup(folder)
     graph = board.load(folder)
@@ -260,5 +319,6 @@ if __name__=='__main__':
         progression(root/'stages')
         guards(root/'guards')
         recovery(root/'network')
+        shutdown_checkpoint(root/'shutdown')
     finally:
         shutil.rmtree(root)

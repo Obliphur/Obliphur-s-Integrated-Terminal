@@ -1,12 +1,12 @@
-"""只读的本地委派建议。排序不签发权限，不发消息，也不替代执行时的授权校验。"""
+"""本地委派建议。查询纯只读，运行时可记有界反馈；排序不签发权限，不发消息。"""
 from collections import Counter
 import json
 from pathlib import Path
 import re
 import sqlite3
 
-from . import (areas, communications, idle_context, knowledge, metering, relations,
-               scheduler, toolsets, verifier, work_progress, workspace)
+from . import (acceptance, areas, communications, idle_context, knowledge, metering, progress_eval,
+               relations, scheduler, subtask_results, toolsets, verifier, work_progress, workspace)
 
 
 _DISPATCH = {'request_task', 'dispatch_parallel', 'dispatch_plan'}
@@ -18,7 +18,7 @@ _OPERATIONS = {
     'courses': r'查询课程|查看课程|课程列表',
     'progress': r'学习进度|课程进度',
 }
-_FILE_OPS = {'list_files', 'read_file', 'write_file', 'run_test', 'run_program'}
+_FILE_OPS = {'list_files', 'read_file', 'write_file', 'run_test', 'run_program', 'browser_test'}
 
 
 def _requirements(job, node, grants, message):
@@ -140,10 +140,33 @@ def _model(job, ref):
     return provider, window
 
 
-def _rank(job, node, grants, text, req, ops):
+def _cost(job, ref, text, ops):
+    """仅以已配置单价估算同类工作；不是扣费或预算预留，不假定缓存命中。"""
+    rates = job.graph.get('profile_limits', {}).get(ref, {})
+    if not {'input_price', 'output_price'} <= rates.keys():
+        return None
+    from .context_assembler import WORK_BUDGET_TARGETS
+    kind = 'single_module' if ops & {'write_file', 'run_test', 'run_program', 'browser_test'} else 'file_locate'
+    work = WORK_BUDGET_TARGETS[kind]
+    return ((work + metering.estimate(text[:2048])) * rates['input_price'] + 1024 * rates['output_price']) / 1e6
+
+
+def _benefit(job, node, row, text, ops):
+    """可自行完成且无专长收益时，只有覆盖派工、回收复核和合并开销才建议转交。"""
+    ref = node.get('profile') or job.rooms[node['target']]['profile']
+    direct = _cost(job, ref, text, ops)
+    other = _cost(job, job.rooms[row['id']]['profile'], text, ops)
+    if direct is None or other is None:
+        return False
+    rates = job.graph['profile_limits'][ref]
+    overhead = ((4096 if 'write_file' in ops else 2048) * rates['input_price'] + 512 * rates['output_price']) / 1e6
+    return other + overhead < direct
+
+
+def _rank(job, node, grants, text, req, ops, *, owners=(), skip=(), mount=None, same_area=False):
     terms = knowledge._tokens(text[:1200])
     targets = set(req.get('required_targets', ()))
-    models, rows = {}, []
+    models, rows, costs = {}, [], {}
     downgrade = job.t.get('budget_policy') == 'downgrade' and metering.exceeded(job.t)
     registry = None
     file_work = bool(ops & _FILE_OPS or re.search(r'工作区|代码|文件|目录|源码', text))
@@ -151,6 +174,8 @@ def _rank(job, node, grants, text, req, ops):
     shared = set(map(Path, own['mounts'])) if file_work else set()
     for room in _eligible(job, node, grants, req.get('excluded_targets', ())):
         rid, name, ref = room['id'], room['name'], room['profile']
+        if rid in skip:
+            continue
         if downgrade and room.get('backup'):
             ref = room['backup']
         if ref not in models:
@@ -174,6 +199,8 @@ def _rank(job, node, grants, text, req, ops):
         matched = ops & tools
         if ops and not matched:
             continue
+        if mount is not None and mount not in set(map(Path, access['mounts'])):
+            continue
         reasons = []
         score = 0
         if name in targets:
@@ -183,7 +210,7 @@ def _rank(job, node, grants, text, req, ops):
         if file_work and tools & _FILE_OPS:
             paths = set(map(Path, access['mounts']))
             if (shared and matched & _FILE_OPS and not shared & paths
-                    and re.search(r'当前工作区|本工作区|同一工作区|原目录', text)):
+                    and (same_area or re.search(r'当前工作区|本工作区|同一工作区|原目录', text))):
                 continue
             if shared & paths:
                 score += 6
@@ -208,6 +235,10 @@ def _rank(job, node, grants, text, req, ops):
             reasons.append('长上下文')
         elif window < 16000:
             score -= 2
+        if rid in owners:
+            reasons.insert(0, '原负责人')
+            score += 8
+        costs[rid] = _cost(job, ref, text, ops)
         rows.append(dict(id=rid, name=name, score=score, matched=sorted(matched), reasons=reasons))
     if not rows:
         return rows
@@ -215,8 +246,15 @@ def _rank(job, node, grants, text, req, ops):
     trained = team_skills(job,node,text) if len(rows)>1 else set()
     load = _load(job)
     history = _history(job, {r['id'] for r in rows}, terms)
+    # 缺少价格不等于免费；不以价格替代能力、指定人选或工作区匹配。
+    highest = max(costs.values()) if None not in costs.values() else 0
     for row in rows:
         rid = row['id']
+        if highest and costs[rid] < highest:
+            saving = round(4 * (1 - costs[rid] / highest))
+            if saving:
+                row['score'] += saving
+                row['reasons'].append('预计成本较低')
         if rid in trained:
             row['score'] += 3
             row['reasons'].append('已验证团队技能')
@@ -231,17 +269,23 @@ def _rank(job, node, grants, text, req, ops):
 
 def candidates(job, node, grants, *, message=None):
     """按当前节点可用委派权限排序；主管改派可传父节点、收窄的授权和子任务 message。"""
-    if not _channels(job, node, grants):
+    if not _channels(job, node, grants) or prohibited(job, node, message):
         return []
     req = _requirements(job, node, grants, message)
     text = message if message is not None else node['message']
     if message is None and not node.get('parent'):
         text += '\n' + job.t.get('criterion', '')
-    return _rank(job, node, grants, text, req, _operations(text, req))
+    ops = _operations(text, req)
+    rows = _rank(job, node, grants, text, req, ops, same_area=message is not None)
+    # 监督改派的是整个已有子任务，不像多项分工可以由多人合并工具覆盖。
+    if message is not None:
+        rows = [r for r in rows if ops.issubset(r['matched']) and '在忙' not in r['reasons']
+                and r['name'] not in (job.t.get('requirements') or {}).get('excluded_targets', ())]
+    return rows
 
 
 _NO_DELEGATE = re.compile(r'(?:不要|别|不得|不许|禁止|无需|不必|不能|不可|不允许|避免|不)[^，。；\n]{0,10}'
-                          r'(?:委派|派发|转交|分派|委托|分工|下发|外包|找人|协作|调用下属|转派|分给|委任)|'
+                          r'(?:委派|派工|派发|转交|分派|委托|分工|下发|外包|找人|协作|调用下属|转派|分给|委任)|'
                           r'(?:自己|自行|亲自|独自|你独立)(?:直接)?(?:完成|处理|执行)|仅你一人')
 _REQUEST = re.compile(r'委派|委托|下发|分派|转交|派发|分工|找人|交给|安排.{0,6}(?:员工|同事|下属)|协作')
 _PARALLEL = re.compile(r'并行|同步开展|同时|分别|各自|独立分支|分头')
@@ -276,56 +320,273 @@ def _label(row):
     return json.dumps(row['name'], ensure_ascii=False) + ('（' + '、'.join(tags) + '）' if tags else '')
 
 
-def refresh(job, node, grants, previous):
-    """同次执行仅在阶段、补充指示、交付或人选忙闲变化时重新排序，不逐轮查库。"""
-    if not any('delegate' in actions for actions in grants.values()):
-        return None, ''
+# 执行层只识别完整、直接的用户指令。偏好、条件、指定某人不得接手等不是全局禁令。
+_SCOPE = re.compile(r'^(?:整个任务|本次任务|这个任务|当前任务|该任务|这次|本次|全程|现在|接下来|后续|改为|改成|改口|但是|但|'
+                    r'请(?!(?:委派|派工|分工))|主管|你|本人|务必|一律|绝对|暂时|继续|再|直接|都|也|先|执行要求：)+')
+_STAFF = (r'(?:任何)?(?:其他的?)?(?:人|员工|同事|下属|助手|代理|agent)(?:执行|处理|完成|协作|帮忙)?')
+_ACTION = (r'(?:(?:委派|派工|分派|派发|分工|转派|转交|外包|委托)(?:任务|工作|本任务|本次任务|这个任务|任何工作|任何任务)?'
+           rf'(?:给?{_STAFF})?|(?:调用|使用|启用|安排|交给){_STAFF}|swarm)')
+_FORBID = re.compile(r'(?:(?:不得|禁止|严禁|不要|不许|不准|不能|不可|不允许|请勿|勿|别)(?:再|继续|擅自|进行|向下|把任务|将任务)?'
+                     + _ACTION + r'|(?:只允许|只能|只准|仅限|仅|只)由?(?:你|主管)(?:本人|一人|单独|自己|亲自|独自)?(?:完成|执行|处理))'
+                     r'(?:了)?|(?:donot|never|mustnot|don\'t)delegate(?:thistask)?', re.I)
+_ALLOW = re.compile(r'(?:(?:可以|允许|准许|同意|恢复|请|必须|可|不再禁止)(?:你|主管)?(?:重新|继续|开始|自由)?'
+                    + _ACTION + r'|(?:取消|解除|撤销)(?:之前的|原来的)?(?:(?:禁止|不得|不要|不许)(?:委派|分工|派工)(?:的要求)?'
+                    r'|(?:委派|分工|派工)的?(?:限制|禁令)))(?:了)?|(?:youmay|youcan|please)delegate(?:thistask)?', re.I)
+_MATERIAL = re.compile(r'示例|举例|例如|比如|假设|如果|假如|产品|功能描述|产品需求|场景|文案|翻译|解释|演示|模拟|教程|参考资料|引用|是否|如何|[?？]')
+
+
+def _policy(job, node):
+    root = job.t['nodes'][0]
+    messages = [root['message'], job.t.get('criterion', '')] if root.get('source') == 'main' else []
+    additions = [i for current in ([root, node] if root is not node else [node])
+                 for i in current.get('instructions', []) + communications.pending(job.t, current['id'])
+                 if i.get('source', 'main') == 'main']
+    messages.extend(i.get('message', '') for i in sorted(additions, key=lambda i: i.get('created_at')
+                    if isinstance(i.get('created_at'), (int, float)) else 0))
+    policy = None
+    for message in messages:
+        if not message or not re.search(r'委派|分派|转派|派发|派工|分工|委托|转交|外包|下属|代理|助手|员工|同事|其他人|仅|只|swarm|agent|delegate', message, re.I):
+            continue
+        raw = re.sub(r'```[\s\S]*?(?:```|$)|`[^`\n]*`|“[^”]*”|「[^」]*」|"[^"\n]*"', '', verifier._instructions(message))
+        material = False
+        for line in raw.splitlines():
+            if not line.strip():
+                material = False
+                continue
+            if _MATERIAL.search(line) and line.rstrip().endswith(('：', ':')):
+                material = True
+            if material or line.lstrip().startswith('>'):
+                continue
+            for sentence in re.findall(r'[^。；;！!？?]+[？?]?', line):
+                if _MATERIAL.search(sentence):
+                    continue
+                for clause in re.split(r'[，,]', sentence):
+                    command = re.sub(r'\s+', '', clause).strip('.。').lstrip('-*•')
+                    command = _SCOPE.sub('', command)
+                    if _FORBID.fullmatch(command):
+                        policy = True
+                    elif _ALLOW.fullmatch(command):
+                        policy = False
+    return policy
+
+
+def forbidden(job, node):
+    """仅限执行层的明确用户禁令；允许派工仅解除该禁令，不附加任何操作权限。"""
+    return _policy(job, node) is True
+
+
+def prohibited(job, node, message=None):
+    """软偏好只抑制推荐，不得用于执行层拒绝。"""
+    policy = _policy(job, node)
+    if policy is not None:
+        return policy
+    root = job.t['nodes'][0]
+    if _NO_DELEGATE.search(message or '') or _NO_DELEGATE.search(job.t.get('criterion') or ''):
+        return True
+    for current in ([root, node] if node is not root else [node]):
+        if _NO_DELEGATE.search(current['message']):
+            return True
+        for item in current.get('instructions', []) + communications.pending(job.t, current['id']):
+            if _NO_DELEGATE.search(item['message']):
+                return True
+    return False
+
+
+def _stage_proof(job, node, stage, children):
+    """仅判定是否需要再建议同一工作，不签发完成凭证。未核实的旧写入只能提示核对。"""
+    binding = stage.get('on_success', '')
+    kind, _, target = binding.partition(':')
+    if kind == 'test':
+        calls = [dict(node=c['id'], tool=tool, args=args, ok=ok, output=out)
+                 for c in [node, *children] for tool, args, out, ok in c.get('evidence', ())
+                 if tool == 'run_test' and args.get('name') == target]
+        failed, stale, passed = acceptance.check_runs(calls, job.t)
+        return '已验证' if passed and not failed and not stale else ('需复测' if failed or stale else '')
+    if kind == 'write':
+        alias, _, path = target.partition('/')
+        folders = areas.paths(job.graph, job.rooms[node['target']])
+        if re.fullmatch(r'D[1-9]\d{0,2}', alias) and int(alias[1:]) <= len(folders):
+            key = workspace.version_key(Path(folders[int(alias[1:]) - 1]) / path)
+            versions = node.get('file_versions', {})
+            if versions.get('reread:' + key):
+                return '需核对'
+            for c in children:
+                if c.get('blocked') or c.get('state') != '已完成':
+                    continue
+                current = (c.get('file_versions') or {}).get(key)
+                if current and any(ok and tool == 'write_file' and args.get('after_sha') == current
+                                   for tool, args, _, ok in c.get('evidence', ())):
+                    return '需核对' if versions.get(key, current) == current else '已有新版本'
+    return ''
+
+
+def _events(job, node, grants, children):
+    """只对调度有关的事件取指纹，不含读搜、计划润色、模型轮数或费用浮动。"""
     tree = job.t
     plan = {} if node.get('parent') else tree.get('work_plan', {})
+    stage = work_progress.active_stage(plan)
     instructions = node.get('instructions', []) + communications.pending(tree, node['id'])
-    busy = tuple(sorted(rid for rid in _load(job) if job.rooms.get(rid, {}).get('name') in grants))
-    key = (work_progress.next_stage(plan), bool(plan), len(tree['nodes']), len(instructions),
-           instructions[-1].get('id') if instructions else '', busy)
-    if key == previous:
+    deliveries = [(c['id'], c['target'], c['state'], bool(c.get('blocked')), subtask_results.revision(c))
+                  for c in children]
+    busy = _load(job)
+    staff = [(rid, room.get('profile'), room.get('paused'), room.get('accept'), bool(busy[rid]),
+              room.get('level'), room.get('tool_plan'), room.get('tool_allow'), room.get('deny_files'))
+             for rid, room in job.rooms.items() if room.get('name') in grants]
+    # 仅旧快照在无编号时以标题区分阶段。归档、折叠或补充指示由队列转入台账不触发重派。
+    return progress_eval.digest([stage.get('id') if plan.get('revision') else stage.get('title'),
+                                 plan.get('revision'), stage.get('on_success'), stage.get('status'), bool(plan),
+                                 [(i.get('id') or i.get('message')) for i in instructions],
+                                 deliveries, staff, sorted((k, sorted(v)) for k, v in grants.items()), tree.get('org_version'),
+                                 _stage_proof(job, node, stage, children),
+                                 sorted(_channels(job, node, grants)), prohibited(job, node),
+                                 None if node.get('parent') else [tree.get('requirements'), tree.get('repair_gaps'),
+                                   tree.get('repair_version')], bool(tree.get('effect')), metering.exceeded(tree)])
+
+
+def _feedback(node, children):
+    """只按新直属委派和真实进展记反馈，不依据模型自述猜测未采纳动机。"""
+    history = node.get('delegation_log') or []
+    if not history:
+        return
+    row = history[-1]
+    if not row.get('targets'):
+        return
+    assigned = [c for c in children[row['offset']:] if c.get('action') == 'delegate']
+    if assigned:
+        matched = [c for c in assigned if c['target'] in row['targets']]
+        row['result'] = '已采纳' if matched else '另有分工'
+        row['delivered'] = sum(c['state'] == '已完成' and bool(c.get('output')) and not c.get('blocked')
+                               for c in matched)
+    elif node.get('calls', 0) > row['call']:
+        if progress_eval.summary(node)['kind'] in ('work', 'evidence'):
+            row['result'] = '主管已推进'
+        elif row.get('result') != '主管已推进':
+            row['result'] = '未采纳，原因未知'
+
+
+def refresh(job, node, grants, previous, *, record=False):
+    """查询保持只读；仅运行时显式记录时跨重启去重，记录无正文、路径或绝对价格。"""
+    if not any('delegate' in actions for actions in grants.values()):
+        return None, ''
+    children = [n for n in job.t['nodes'] if n.get('parent') == node['id']]
+    if record:
+        _feedback(node, children)
+    event = _events(job, node, grants, children)
+    last = (node.get('delegation_log') or [{}])[-1] if record else {}
+    stalled = progress_eval.summary(node)['no_gain'] >= 4
+    # 同一缺口只升级一次。正常推进后不因计数回落再次注入普通建议。
+    if event == last.get('event') and (not stalled or last.get('escalated') or not last.get('targets')):
+        return last['key'], ''
+    key = event + ('!' if stalled or previous == event + '!' else '')
+    if previous == key:
         return key, ''
-    return key, hint(job, node, grants)
+    decision = dict(event=event, key=key, offset=len(children), call=node.get('calls', 0),
+                    escalated=stalled, result='无需派工')
+    advice = hint(job, node, grants, _decision=decision)
+    if advice == _NO_MATCH:
+        decision['result'] = '缺少授权或匹配能力'
+    if advice and stalled and decision.get('targets'):
+        advice = '连续无新增，先判断能否直接交付；仅在仍有独立缺口时考虑以下方案。' + advice
+    if record and (advice or node.get('delegation_log') or decision['result'] != '无需派工'):
+        node['delegation_log'] = [*node.get('delegation_log', [])[-11:], decision]
+    return key, advice
 
 
-def _remaining(job, node, grants, channels, children, text, req):
+def _assignment(decision, rows, ops, stage=''):
+    decision.update(result='待观察', targets=[r['id'] for r in rows], stage=stage,
+                    reasons=[r['reasons'][:3] for r in rows], tools=sorted(ops)[:6])
+
+
+def _owners(children, focus):
+    """优先匹配同一文件或模块；不向模型注入原派工内容或私有路径。"""
+    terms = knowledge._tokens(focus[:1000])
+    for c in children:
+        if c.get('action') != 'delegate' or c.get('blocked') or c['state'] != '已完成' or not c.get('output'):
+            continue
+        overlap = terms & knowledge._tokens(c.get('message', '')[:1000])
+        overlap.difference_update({'检查', '核对', '补齐', '测试', '验证', '模块', '修改', '文件', '写入', '代码', '调研'})
+        if len(overlap) >= 2 or any(len(word) >= 4 for word in overlap):
+            yield c['target']
+            continue
+        for tool, args, _, ok in c.get('evidence') or ():
+            if ok and tool == 'write_file' and args.get('path') and Path(args['path']).name.casefold() in terms:
+                yield c['target']
+                break
+
+
+def _remaining(job, node, grants, channels, children, req, decision):
     """剩余工作不能重新套用初始派工人数，也不能用已完成的任务凑足人数。"""
     if any(not c.get('finished_at') and c.get('state') not in ('已完成','受阻','已改派','已接管','已取消','已接收')
            for c in children):
         return ''
-    plan = {} if node.get('parent') else job.t.get('work_plan', {})
-    stage = work_progress.next_stage(plan)
-    instructions = node.get('instructions', []) + communications.pending(job.t, node['id'])
+    tree = job.t
+    plan = {} if node.get('parent') else tree.get('work_plan', {})
+    stage = work_progress.active_stage(plan)
+    if stage.get('status') != '进行中' and any(s['status'] == '受阻' for s in plan.get('stages', ())):
+        decision['result'] = '依赖受阻'
+        return ''
+    instructions = node.get('instructions', []) + communications.pending(tree, node['id'])
     extra = instructions[-1]['message'] if instructions else ''
-    if (plan and not stage and not extra) or _NO_DELEGATE.search(stage):
+    gaps = () if node.get('parent') else tree.get('repair_gaps') or ()
+    if gaps and tree.get('repair_version') and tree['repair_version'] != verifier.effective_requirements(tree, node)['version']:
+        gaps = ()
+    # 不再套用整份任务书。只取活动阶段、明确补充或真实验收缺口；不复制原文给其他员工。
+    binding = stage.get('on_success', '')
+    focus = '\n'.join(filter(None, [stage.get('title'), extra, *gaps[:3]]))
+    if (not focus or _NO_DELEGATE.search(focus) or re.search(r'最终汇总|最终集成|主管汇总|等待授权|等待用户|仅需汇总|^简单核对|^状态汇总', focus)
+            or not channels.intersection(('request_task', 'dispatch_plan'))):
         return ''
-    if not (stage or extra or req.get('needs_extraction') or len(text) >= 100
-            or re.search(r'多阶段|跨模块|剩余|补办|继续实施', text)):
-        return ''
+    proof = _stage_proof(job, node, stage, children)
+    if not extra and not gaps:
+        if proof == '需核对':
+            decision['result'] = '已有同目标写入'
+            return '委派建议：已有同目标写入回执，先核对当前版本与剩余验证，不重复派工。'
+        if proof == '已验证' or (not proof and any(c.get('message') == focus and c['state'] in ('受阻', '已完成')
+                                                for c in children)):
+            decision['result'] = '已有交付或无新条件'
+            return ''
     # 阶段名仅用来匹配能力，不把员工计划当成新增指令或授权。
-    focus = '\n'.join(filter(None, (stage, extra))) or text
     current = verifier.extract_requirements(focus, connected_names=grants)
     excluded = set(req.get('excluded_targets', ())) | set(current.get('excluded_targets', ()))
     current['excluded_targets'] = sorted(excluded)
     ops = _operations(focus, current)
+    mount = None
+    if binding.startswith('write:'):
+        ops.add('write_file')
+        alias, _, path = binding[6:].partition('/')
+        folders = areas.paths(job.graph, job.rooms[node['target']])
+        if not re.fullmatch(r'D[1-9]\d{0,2}', alias) or int(alias[1:]) > len(folders):
+            return ''
+        mount = Path(folders[int(alias[1:]) - 1])
+        focus += '\n' + path
+    elif binding.startswith('test:'):
+        ops.add('run_test')
+        focus += '\n' + binding[5:]
     if 'review_artifact' in ops or ops.intersection(req.get('excluded_ops', ())):
         return ''
-    eligible = [r for r in _rank(job, node, grants, focus, current, ops)
-                if '在忙' not in r['reasons'] and ops.issubset(r['matched'])]
+    # 独立复核不能由原作者承担；若无法可靠区分作者，保守排除已有交付者。
+    owners = set(_owners(children, focus))
+    skip = set()
+    if acceptance._INDEPENDENT.search(focus) or (tree.get('independent_review') and '复核' in focus):
+        skip = {c['target'] for c in children if c.get('output')}
     named = set(current.get('required_targets', ())) or set(req.get('required_targets', ()))
-    if named:
-        eligible = [r for r in eligible if r['name'] in named]
-    if not eligible or not channels.intersection(('request_task', 'dispatch_plan')):
+    rows = _rank(job, node, grants, focus, current, ops, owners=owners, skip=skip, mount=mount, same_area=True)
+    eligible = [r for r in rows if '在忙' not in r['reasons'] and ops.issubset(r['matched'])
+                and (not named or r['name'] in named)]
+    if not eligible:
+        decision.update(result='员工繁忙' if any('在忙' in r['reasons'] for r in rows) else '缺少授权或匹配能力',
+                        tools=sorted(ops)[:6])
         return ''
+    eligible.sort(key=lambda r: r['id'] not in owners)
+    stage_id = stage.get('id', '')
+    _assignment(decision, eligible[:3], ops, stage_id)
     labels = '、'.join(map(_label, eligible[:3]))
-    return (f'委派建议：先核验已有交付。仅对明确剩余、独立且分工更省的事项考虑空闲人选 {labels}；'
-            '优先由原员工补缺，不重派已完成项或无新条件的受阻项。只传必要范围、约束和证据编号，避免并写；否则自行收尾。')
+    task = '验收缺口' if gaps else stage_id or '新增要求'
+    return (f'委派建议：先核验已有交付与版本。仅对{task}中独立且分工更省的事项考虑空闲人选 {labels}；'
+            '不重派已完成项或无新条件的受阻项。仅传目标、授权范围、必要约束、证据编号及验证要求，避免并写；否则自行收尾。')
 
 
-def hint(job, node, grants):
+def hint(job, node, grants, *, _decision=None):
     """在刷新授权、提取约束后按节点调用；仅给出模型参考，不写入任务或记忆。"""
     tree = job.t
     if (not grants or tree.get('scheduled') or node.get('kind') == 'notice' or node.get('pending')
@@ -338,14 +599,16 @@ def hint(job, node, grants):
     text = node['message']
     if not node.get('parent'):
         text += '\n' + tree.get('criterion', '')
-    if (_NO_DELEGATE.search(text) or (node.get('parent') and _NO_DELEGATE.search(tree['nodes'][0]['message']))
-            or any(_NO_DELEGATE.search(item['message']) for item in
-                   node.get('instructions', []) + communications.pending(tree, node['id']))):
+    if prohibited(job, node) or tree.get('effect'):
         return ''
+    decision = _decision if _decision is not None else {}
     req = _requirements(job, node, grants, None)
+    if req.get('conflict'):
+        return ''
     children = [n for n in tree.get('nodes', ()) if n.get('parent') == node['id']]
-    if children:
-        return _remaining(job, node, grants, channels, children, text, req)
+    if (children or (not node.get('parent') and (tree.get('work_plan') or tree.get('repair_gaps')))
+            or node.get('instructions') or communications.pending(tree, node['id'])):
+        return _remaining(job, node, grants, channels, children, req, decision)
     positive, _ = verifier._action_text(text)
     required = set(req.get('required_targets', ()))
     if _REQUEST.search(positive):
@@ -368,13 +631,16 @@ def hint(job, node, grants):
         return '委派建议：人数较多，核对授权后分批委派，缺员请如实说明。'
     if minimum and (minimum > len(grants) or not required.issubset(grants)):
         return _NO_MATCH
-    rows = _rank(job, node, grants, text, req, ops)
+    rows = [r for r in _rank(job, node, grants, text, req, ops, same_area=True) if '在忙' not in r['reasons']]
     if not rows:
+        decision['tools'] = sorted(ops)[:6]
         return _NO_MATCH
     # 只在明确分工、自己缺少工具或有人具备相关专长时建议派发。
     own_tools = node.get('tool_names', ())
     if (not request and not parallel and not ordered and ops.issubset(own_tools)
-            and not any('职责相关' in r['reasons'] or '有同类经验' in r['reasons'] for r in rows)):
+            and not any('职责相关' in r['reasons'] or '有同类经验' in r['reasons'] for r in rows)
+            and not _benefit(job, node, rows[0], text, ops)):
+        decision['result'] = '分工收益不足'
         return '委派建议：未发现明显分工收益，建议自行完成，不委派。'
     count = max(1, minimum)
     if (parallel or ordered) and count == 1 and not required and len(rows) >= 2 and not re.search(
@@ -391,8 +657,7 @@ def hint(job, node, grants):
         if tool not in channels:
             return _NO_MATCH
         plan = f'单人委派 {tool} 给{labels}'
-    elif (ordered or 'dispatch_parallel' not in channels or
-          (not parallel and {'write_file', 'run_test'} <= ops)):
+    elif (ordered or 'dispatch_parallel' not in channels or 'write_file' in ops):
         if 'dispatch_plan' in channels:
             plan = f'依赖分工 dispatch_plan 给{labels}，按实际前置关系填 depends_on'
         elif 'request_task' in channels:
@@ -401,4 +666,5 @@ def hint(job, node, grants):
             return _NO_MATCH
     else:
         plan = f'并行分工 dispatch_parallel 给{labels}，仅拆独立项，避免并写同一文件'
-    return f'委派建议：{plan}。按实际权限核对资料范围，仅传必要信息，收到结果后核验汇总。'
+    _assignment(decision, selected, ops)
+    return f'委派建议：{plan}。按实际权限核对资料范围，仅传目标、必要限制、依赖与证据编号、验证要求，收到结果后核验汇总。'

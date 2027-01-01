@@ -88,7 +88,7 @@ const {chromium}=require('playwright');
   await page.click('#settingsMenu');await page.click('#systemSettings summary');await click('恢复初始值');await click('保存全局默认值');
   await page.waitForFunction(()=>!Object.keys(systemDefaults).length);
   await page.keyboard.press('Escape');
-  assert.equal((await preview())[0],'超时 180 秒 · 重试 0 次 · 间歇 5 分钟 × 2 轮 · 自动压缩 15%');
+  assert.equal((await preview())[0],'超时 180 秒 · 重试 0 次 · 间歇 5 分钟 × 2 轮 · 自动压缩 25%');
   await page.keyboard.press('Escape');
   await page.click('#tasks');await page.locator('#jobRows .taskTitle').waitFor({state:'attached'});
   assert.equal(await page.isVisible('#jobRows .taskTitle'),false);
