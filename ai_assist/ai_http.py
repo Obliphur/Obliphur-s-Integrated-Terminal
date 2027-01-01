@@ -335,6 +335,8 @@ def _base_body(profile: dict, system: str, messages: list, max_tokens: int, temp
         return body
     body = {"model": profile["model"], "max_tokens": max_tokens, "temperature": temperature,
             "messages": [{"role": "system", "content": system}] + list(messages)}
+    if cache and profile.get("_orchestra_key") and profile["protocol"] == "openai":
+        body["prompt_cache_key"] = cache_key(system, profile.get("model"))
     if fam in ("chatgpt", "gemini"):                        # Gemini 的 OpenAI 中转也不发送其他模型的 thinking 字段
         if fam == "chatgpt":
             if is_openai_reasoning(profile):
@@ -431,8 +433,11 @@ def _chat_once(profile: dict, system: str, messages: list, timeout: float, opene
     Anthropic (cache_control) 和 ChatGPT (prompt_cache_key); Gemini 靠相同的 systemInstruction 自动命中, 别家不假设有缓存.
     on_usage(输入 token 数, 命中缓存的 token 数): 响应里有用量时调用."""
     ep = policy.scope(profile, endpoint(profile))
+    # 同一兼容地址可以托管多种模型，拒绝缓存参数只影响当前模型和配置。
+    cache_scope = (ep, profile.get('config_id'), profile.get('model'), profile.get('protocol'),
+                   profile.get('orchestra_cache')) if '_orchestra_trace' in profile else ep
     with _STATE_LOCK:
-        cache_rejected = ep in CACHE_REJECT
+        cache_rejected = cache_scope in CACHE_REJECT
         max_tokens_rejected = ep in MAX_TOKENS_REJECT
         stream_rejected = ep in STREAM_REJECT
     if cache and cache_rejected:              # 这个地址以前就不认 cache_control: 这次直接不标
@@ -459,8 +464,18 @@ def _chat_once(profile: dict, system: str, messages: list, timeout: float, opene
         else:
             delta_hook = on_delta
         try:
-            data = policy.dispatch(profile, body, lambda b: _send_stream(profile, b, timeout, opener, delta_hook)
-                                   if stream else _send(profile, b, timeout, opener))
+            def send_request(b):
+                if profile.get('_orchestra_gate'):
+                    profile['_orchestra_gate']()
+                trace = profile.get("_orchestra_trace")
+                if trace is not None:
+                    import hashlib
+                    key = b.get("prompt_cache_key")
+                    trace["sent"] = "key" if key else ("explicit" if cache and profile["protocol"] == "anthropic" else "none")
+                    trace["key_digest"] = hashlib.sha256(key.encode()).hexdigest()[:16] if key else ""
+                    trace["fallback"] = trace["strategy"] in ("key", "explicit") and not cache
+                return _send_stream(profile, b, timeout, opener, delta_hook) if stream else _send(profile, b, timeout, opener)
+            data = policy.dispatch(profile, body, send_request)
             if not stream:
                 _check_response_finish(data, profile["protocol"])
             if last_dropped == "stream":
@@ -468,7 +483,7 @@ def _chat_once(profile: dict, system: str, messages: list, timeout: float, opene
                     STREAM_REJECT.add(ep)
             elif last_dropped == "cache":
                 with _STATE_LOCK:
-                    CACHE_REJECT.add(ep)
+                    CACHE_REJECT.add(cache_scope)
             elif last_dropped == "max_tokens":
                 with _STATE_LOCK:
                     MAX_TOKENS_REJECT.add(ep)

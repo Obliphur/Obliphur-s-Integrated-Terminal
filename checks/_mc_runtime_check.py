@@ -83,6 +83,58 @@ class Runtime(unittest.TestCase):
             exchange([{'name':'game_minecraft'}],404)
         self.assertEqual(exchange([{'name':'game_minecraft'}])['name'],'Sample')
 
+    def test_cache_revocation_and_cancel(self):
+        from contextlib import nullcontext
+        identity = mc_identity.Identity(self.dir, lambda host: True)
+        cancel = threading.Event()
+        cache = NS(deserialize=lambda value: None, serialize=lambda: '{}')
+        client = NS(get_accounts=lambda: [{}],
+                    acquire_token_silent_with_error=lambda *a, **kw: {'error':'invalid_grant'},
+                    acquire_token_interactive=lambda **kw: {'error':'interaction_required'})
+        def protect(*args):
+            cancel.set()
+            return b'new-synthetic-cache'
+        modules = {'msal': NS(SerializableTokenCache=lambda: cache,
+                              PublicClientApplication=lambda *a, **kw: client),
+                   'win32crypt': NS(CryptUnprotectData=lambda *a: (None,b'{}'), CryptProtectData=protect)}
+        identity.path.write_bytes(b'old-synthetic-cache')
+        with patch.dict(sys.modules, modules), patch.object(mc_identity,'registration',return_value=''), \
+             patch.object(mc_identity,'_http',return_value=nullcontext()), patch.object(mc_identity,'exchange',return_value={}):
+            with self.assertRaises(mc_identity.LoginError):
+                identity.login(True, cancel)
+            self.assertEqual(identity.path.read_bytes(), b'old-synthetic-cache')
+            client.acquire_token_interactive = lambda **kw: {'access_token':'test-only'}
+            with self.assertRaisesRegex(mc_identity.LoginError, '已取消'):
+                identity.login(True, cancel)
+            self.assertEqual(identity.path.read_bytes(), b'old-synthetic-cache')
+            self.assertFalse(identity.path.with_suffix('.new').exists())
+            cancel.clear()
+            with self.assertRaisesRegex(mc_identity.LoginError, '需要重新登录'):
+                identity.login(False, cancel)
+            self.assertFalse(identity.path.exists())
+
+    def test_cancel_during_launch_validation(self):
+        entered, resume = threading.Event(), threading.Event()
+        def launch():
+            entered.set()
+            if not resume.wait(5):
+                raise AssertionError('未释放校验')
+            return {}
+        self.m.root.mkdir(parents=True, exist_ok=True)
+        mc_identity.Identity(self.m.root, lambda host: True).path.write_bytes(b'test-only')
+        fake = NS(inspect=lambda:dict(ready=True), launch=launch)
+        with patch.object(mc_catalog, 'catalog', return_value=fake), patch.object(mc_identity.Identity,'login') as login, \
+             patch.object(self.m, '_play') as play:
+            self.m.action('start')
+            try:
+                self.assertTrue(entered.wait(4))
+                self.m.action('cancel')
+            finally:
+                resume.set()
+            self.assertEqual(self.idle()['state'], 'off')
+            login.assert_not_called()
+            play.assert_not_called()
+
     def test_protocol(self):
         channel = mc_session.Channel()
         def push(i,kind,**params):

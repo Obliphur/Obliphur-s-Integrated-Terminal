@@ -241,6 +241,8 @@ def _parallel(job, n, room, target, grants, indices):
     # 不能让线程共享可变写入基线。每项只回传自己的增删，主线程按原请求顺序合并。
     base = dict(n.get('file_versions', {}))
     def run(i):
+        if job.t.get('user_paused'):
+            job.check()
         item = queue['items'][i]['call']
         job.local.node_id = n['id']
         versions = dict(base)
@@ -284,6 +286,8 @@ def advance(job, n, room, target, grants, tools):
             job.save()
         return
     with job.tree_lock:
+        if job.t.get('user_paused'):
+            job.check()
         indices = tool_queue.ready(queue, limit=min(4, job.graph.get('max_concurrency', 2)))
         if not indices:
             require(all(row['state'] in TERMINAL for row in queue['items']), '队列仍有待核实的操作')

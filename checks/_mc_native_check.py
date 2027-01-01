@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -129,10 +130,87 @@ def check():
     print('mc_native_check OK (synthetic IPC, HWND released)')
 
 
+def page_lifecycle():
+    # 用实际房间脚本驱动可控的帧队列和延迟回包，不启动 WebView 或游戏。
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from pages.room_mc import ROOM_MC_JS
+    harness = r'''
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const events = {}, documentEvents = {}, frames = new Map(), requests = [];
+let frameId = 0;
+const stage = {inert: false, getBoundingClientRect: () => ({left: 0, top: 0, right: 200, bottom: 160})};
+const toggle = {hidden: true};
+const nodes = {sceneStage: stage, mcToggle: toggle, mcView: {}, mcLight: {}};
+const document = {hidden: false, getElementById: id => nodes[id], querySelector: () => null,
+  querySelectorAll: () => [], body: {classList: {toggle() {}}},
+  addEventListener: (name, fn) => {documentEvents[name] = fn;}};
+const shell = {};
+vm.runInNewContext(require('node:fs').readFileSync(0, 'utf8'), {
+  document, window: {}, parent: shell, innerWidth: 200, innerHeight: 160, devicePixelRatio: 1,
+  roomControls: {stop() {}}, snapPanelOpen: false, apiUrl: url => url,
+  MutationObserver: class {observe() {}}, ResizeObserver: class {observe() {}},
+  addEventListener: (name, fn) => {events[name] = fn;},
+  requestAnimationFrame: fn => {frames.set(++frameId, fn); return frameId;},
+  cancelAnimationFrame: id => frames.delete(id),
+  fetch: (_url, options) => new Promise(resolve => requests.push({resolve, options,
+    payload: JSON.parse(options.body)})),
+});
+function flush() {
+  const batch = [...frames.values()]; frames.clear(); batch.forEach(fn => fn());
+}
+function bounds(epoch) {
+  events.message({source: shell, data: {type: 'oit_room_bounds', epoch,
+    left: 0, top: 0, inset: 0, w: 200, h: 160, dpr: 1, blocked: false}});
+}
+async function reply(request, message) {
+  request.resolve({json: async () => ({ok: true, ready: true, enabled: true, message})});
+  await new Promise(resolve => setImmediate(resolve));
+}
+(async () => {
+  bounds('room'); flush();
+  await reply(requests[0], 'ready');
+  assert.equal(stage.inert, true);
+  flush();
+  assert.equal(requests[1].payload.visible, true);
+  events.resize();
+  assert.equal(frames.size, 1);
+  events.pagehide();
+  assert.equal(frames.size, 0, 'pagehide did not cancel queued animation frame');
+  assert.equal(requests[2].payload.visible, false);
+  assert.equal(requests[2].options.keepalive, true);
+  events.resize(); bounds('room'); documentEvents.visibilitychange(); flush();
+  assert.equal(requests.length, 3, 'suspended frame sent another viewport');
+  events.pageshow();
+  await reply(requests[1], 'stale visible');
+  await reply(requests[2], 'stale hidden');
+  assert.equal(toggle.title, 'ready', 'pre-hide response changed the restored page');
+  flush();
+  assert.equal(requests[3].payload.visible, true);
+  assert.ok(requests[3].payload.seq > requests[2].payload.seq);
+  await reply(requests[3], 'restored');
+  assert.equal(toggle.title, 'restored');
+
+  events.resize(); flush();
+  bounds('new-room'); flush();
+  await reply(requests[4], 'old frame');
+  assert.equal(toggle.title, 'restored', 'old epoch changed the new frame');
+  assert.equal(stage.inert, false);
+  await reply(requests[5], 'new frame');
+  assert.equal(toggle.title, 'new frame');
+  assert.equal(stage.inert, true);
+})().catch(error => {console.error(error); process.exitCode = 1;});
+'''
+    subprocess.run(['node', '-e', harness], input=ROOM_MC_JS, encoding='utf-8', check=True)
+    print('room lifecycle OK (queued frame, delayed replies, resume, epoch)')
+
+
 if __name__=='__main__':
-    if os.name!='nt':
-        print('mc_native_check SKIP: Windows only')
-    elif sys.argv[1:]==['--child']:
+    if sys.argv[1:]==['--child']:
         client()
     else:
-        check()
+        page_lifecycle()
+        if os.name!='nt':
+            print('mc_native_check SKIP: Windows only')
+        else:
+            check()

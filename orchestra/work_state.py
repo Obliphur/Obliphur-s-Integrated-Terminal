@@ -1475,6 +1475,14 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
     chosen=[]
     tier2_total = sum(1 for item in unique_items if item[1] == 2)
     tier2_done = 0
+    # 当本批长读取放不下时，给后续每份资料留出首尾。短回执用不完的额度继续向后分配。
+    batch_rows = [item for item in unique_items if item[0] < batch]
+    batch_left = len(batch_rows)
+    balance = (batch_left > 1 and all(item[5][0] in _SOURCE_READS for item in batch_rows)
+               and (sum(len(item[3])+1 for item in batch_rows) > left
+                    or sum(metering.calibrated_estimate(item[3] + '\n', scale) for item in batch_rows) > tokens))
+    if balance:
+        unique_items.sort(key=lambda item: item[0] >= batch)
     covered = {}
     for idx_rev, tier, _, raw, cnt, parts, meta in unique_items:
         note=''
@@ -1494,9 +1502,12 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
                 if brief is not None and len(brief) < len(raw):
                     saved = len(raw) - len(brief)
                     raw = brief
-        avail = left - 1 - len(note)
-        if metering.calibrated_estimate(raw + note + '\n', scale) > tokens:
-            avail = min(avail, int(tokens / scale) - 1 - len(note))
+        share = batch_left if balance and idx_rev < batch else 1
+        if share > 1:
+            batch_left -= 1
+        avail = left // share - 1 - len(note)
+        if metering.calibrated_estimate(raw + note + '\n', scale) > tokens // share:
+            avail = min(avail, int(tokens / share / scale) - 1 - len(note))
         if tier == 2:
             tier2_done += 1
             # 尽量让最近一批（如并行 read_file/read_result）完整保留，避免被过紧单条上限反复截断。

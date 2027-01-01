@@ -435,6 +435,10 @@ function showPreset(v){
  $('profileAdvanced').open=false;
  $('profileModelNote').value=v.model_note||'';
  for(const [k,f] of Object.entries({baseURL:'base_url',protocol:'protocol',model:'model',command:'command',quality:'image_quality',effort:'effort'}))$(k).value=v[f]||'';
+ if($('orchestraCache')){
+  $('orchestraCache').value=v.orchestra_cache||'auto';
+  $('orchestraCache').closest('label').hidden=cli
+ }
  for(const id of ['effort','quality'])if(!$(id).value)$(id).value='auto';
  resetProbe();
  discoveredWindows={...(v.model_windows||{})};
@@ -537,7 +541,7 @@ function profileFields(){
  return {ref:profileId,version:catalog.version,name:value('profileName'),preset:value('provider'),
  base_url:value('baseURL'),model:value('model'),command:value('command'),protocol:value('protocol'),effort:value('effort'),
  context_window_tokens:value('sharedWindow')?$('sharedWindow').valueAsNumber:null,
- image_quality:value('quality'),model_note:value('profileModelNote'),key:value('apiKey'),clear:$('clearKey').checked}
+ orchestra_cache:$('orchestraCache')?.value||'auto',image_quality:value('quality'),model_note:value('profileModelNote'),key:value('apiKey'),clear:$('clearKey').checked}
 }
 async function saveConfig(remove=false){
  if(profileSaving||manualSync)return;
@@ -895,8 +899,8 @@ function openPanel(id,resume=null){
   try{
    if(op==='interject'){
     if(await directNode(ref)!==ref.node)throw Error('原节点已变化，请重新关联');
-    await api('interject',{id:job.id,target:job.target,node:ref.node,message});
-    sent=true;notify('插话已送达');poll()
+    const receipt=await api('interject',{id:job.id,target:job.target,node:ref.node,message});
+    sent=true;notify(receipt.user_paused?'已请求暂停当前任务':'插话已送达');poll()
    }else{
     // 复用版本校验、核实操作及续期确认。取消和失败均不丢弃草稿。
     const accepted=op==='retry'?await retryTask(job,{message}):await taskAction(job,'respond',{message});
@@ -1388,10 +1392,15 @@ function renderInspector(){
   d.open=box.dataset.room===r.id&&!!box.querySelector('details.'+cls+'[open]');return d
  }
  if(instruction){const detail=disclosure('instruction','节点指令');detail.append(el('div',instruction));secTask.append(detail)}
- const start=st.started_at||job?.created,count=st.calls??st.call_count??job?.calls,stats=[];
- if(start){
-  const elapsed=Math.max(0,Math.floor(Date.now()/1000-start));
-  stats.push('已耗时 '+Math.floor(elapsed/60)+'分'+String(elapsed%60).padStart(2,'0')+'秒')
+ const count=st.calls??st.call_count??job?.calls,stats=[];
+ if(st.work_seconds!=null){
+  const span=st.phase_since?Math.max(0,Date.now()/1000-st.phase_since):0;
+  const fmt=s=>Math.floor(s/60)+'分'+String(Math.floor(s%60)).padStart(2,'0')+'秒';
+  stats.push('工作 '+fmt(st.work_seconds+(st.phase==='work'?span:0)));
+  const waits={...st.wait_seconds};
+  if(st.phase&&st.phase!=='work')waits[st.phase]=(waits[st.phase]||0)+span;
+  for(const [key,label] of Object.entries({sub:'等待下属',review:'等待审核',queue:'排队'}))
+   if(waits[key]>=1)stats.push(label+' '+fmt(waits[key]))
  }
  if(count!=null)stats.push('调用次数 '+count);
  if(stats.length)secTask.append(el('div',stats.join(' · ')));
@@ -1792,6 +1801,12 @@ function jobRows(){
    open.title=open.textContent;
    const label=chat&&j.created?new Date(j.created*1000).toLocaleString():TaskCenter.progress(j,jobs);
    line.append(open,el('span',room(j.active||j.target)?.name||'原员工','planMeta'),el('span',label,i===0?'tag pending':'tag'));
+   if(!paused&&!j.done&&!j.finished&&(j.user_paused||TaskCenter.running(j))){
+    line.append(button(j.user_paused?'恢复任务':'暂停任务',async()=>{
+     try{await api('task_pause',{id:j.id,value:!j.user_paused});await poll()}
+     catch(e){notify(e.message)}
+    }))
+   }
    if(j.approval)line.append(button('授权',()=>{deferred.delete(j.approval.id);poll()},'primary'));
    else if(i===0)open.classList.add('chosen');
    section.append(line)
@@ -2326,7 +2341,8 @@ function instructionButton(j,target,node,targets=[]){
   if(!message)return;
   if(reply)return taskAction(j,'respond',{message});
   if(retry)return retryTask(j,{message});
-  await api('interject',{id:j.id,target,node:current.id,message});notify('插话已送达');poll()
+  const receipt=await api('interject',{id:j.id,target,node:current.id,message});
+  notify(receipt.user_paused?'已请求暂停当前任务':'插话已送达');poll()
  },reply?'primary':'')
 }
 async function changeTaskModel(j){
@@ -2464,7 +2480,7 @@ async function taskDetail(id,background=false){
   const signal=(live||state).room_states?.[active];
   const usage=signal?signal.context_usage:nodes.findLast(n=>n.target===active)?.context_usage;
   if(usage){const meter=contextMeter();showContext(meter,usage);bar.append(meter)}
-  const until=state.finished?ended:Date.now()/1000;
+  const until=state.finished?(ended||state.ended):Date.now()/1000;
   if(state.created&&until>=state.created){
    const seconds=Math.floor(until-state.created);
    bar.append(el('span','用时 '+(seconds>=60?Math.floor(seconds/60)+'分':'')+seconds%60+'秒','planMeta'))

@@ -156,7 +156,7 @@ class RoomView:
 ROOM_MC_JS = r'''
 (() => {
   const stage=document.getElementById('sceneStage'), toggle=document.getElementById('mcToggle');
-  let frame=null, seq=0, accepted=0, classic=false, raf=0, active=false;
+  let frame=null, seq=0, accepted=0, classic=false, raf=0, active=false, suspended=false;
   function change(on){
     if(active===on)return;
     active=on;
@@ -166,9 +166,11 @@ ROOM_MC_JS = r'''
     schedule();
   }
   async function sync(leaving=false){
-    raf=0;
-    if(!frame)return;
+    if(raf){cancelAnimationFrame(raf); raf=0;}
+    if(!frame || (suspended && !leaving))return;
     const r=stage.getBoundingClientRect(), current=++seq;
+    // 恢复后也不能应用离页前尚未返回的响应。
+    if(leaving)accepted=current;
     const blocked=document.hidden || frame.blocked || leaving || Math.abs(frame.w-innerWidth)>1 || Math.abs(frame.h-innerHeight)>1 ||
       frame.dpr!==devicePixelRatio || document.querySelector('.modal-mask.open,.menu.open,.hdr-popover.open,.toast-wrap:not(:empty),dialog[open]');
     const payload={type:'mc_viewport',seq:current,epoch:frame.epoch,classic,visible:active&&!blocked,
@@ -178,15 +180,15 @@ ROOM_MC_JS = r'''
       const res=await fetch(apiUrl('/api/action'),{method:'POST',headers:{'Content-Type':'application/json'},
         body:JSON.stringify(payload),keepalive:leaving});
       const reply=await res.json();
-      if(!reply.ok || current<=accepted || frame?.epoch!==payload.epoch)return;
+      if(leaving || suspended || document.hidden || !reply.ok || current<=accepted || frame?.epoch!==payload.epoch)return;
       accepted=current;
       toggle.hidden=!reply.enabled;
       toggle.title=reply.message||'';
       change(reply.ready&&!classic);
       toggle.textContent=active?'切回原场景':classic?'返回游戏':(reply.message||'游戏准备中');
-    }catch(_){if(current===seq)change(false);}
+    }catch(_){if(!leaving && !suspended && !document.hidden && current===seq && frame?.epoch===payload.epoch)change(false);}
   }
-  function schedule(){if(frame&&!raf)raf=requestAnimationFrame(()=>sync());}
+  function schedule(){if(frame&&!suspended&&!document.hidden&&!raf)raf=requestAnimationFrame(()=>sync());}
   toggle.onclick=()=>{classic=!classic;change(false);schedule();};
   document.getElementById('mcView').onclick=e=>openMenu(e.clientX,e.clientY,[
     {label:'游戏视角 · 在游戏中按 F5 切换',disabled:true},
@@ -207,7 +209,8 @@ ROOM_MC_JS = r'''
     observe.observe(n,{attributes:true,attributeFilter:['class'],childList:true});
   new ResizeObserver(schedule).observe(stage);
   addEventListener('resize',schedule);
-  document.addEventListener('visibilitychange',()=>sync(document.hidden));
-  addEventListener('pagehide',()=>sync(true));
+  document.addEventListener('visibilitychange',()=>{if(!suspended)sync(document.hidden);});
+  addEventListener('pagehide',()=>{suspended=true; sync(true);});
+  addEventListener('pageshow',()=>{suspended=false; schedule();});
 })();
 '''

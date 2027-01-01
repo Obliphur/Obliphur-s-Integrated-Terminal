@@ -119,6 +119,49 @@ const TaskCenter = (() => {
   if(issues.length)parts.push(issues.length+' 项异常');
   return {text:parts.join(' · '),issues}
  }
+ function cacheAudit(rows){
+  const box=el('details'),controls=el('div','','bar'),list=el('div'),filters={};
+  box.append(el('summary','逐轮缓存与用时'),controls,list);
+  const label=(k,v)=>k==='room'&&typeof room==='function'?room(v)?.name||v:v;
+  for(const [key,title] of Object.entries({model:'模型',room:'员工',stage:'阶段',profile:'配置'})){
+   const select=filters[key]=el('select');
+   select.setAttribute('aria-label',title);
+   select.append(new Option('全部'+title,''));
+   for(const v of new Set(rows.map(r=>r[key]).filter(Boolean)))
+    select.append(new Option(label(key,v),v));
+   select.onchange=render;
+   controls.append(select)
+  }
+  function render(){
+   const selected=rows.filter(r=>Object.entries(filters).every(([k,s])=>!s.value||s.value===r[k]));
+   const sum=k=>selected.reduce((n,r)=>n+(r[k]||0),0);
+   const pct=(a,b)=>b?(100*a/b).toFixed(1)+'%':'未知';
+   list.replaceChildren(el('div',selected.length+' 轮 · 已知占比 '+pct(sum('hits'),sum('measured'))+
+    ' · 可观测命中率 '+pct(sum('hits'),sum('covered'))+' · 覆盖率 '+pct(sum('covered'),sum('measured'))+
+    ' · 命中 '+sum('positive')+' · 零命中 '+sum('zero')+' · 未上报 '+sum('missing')+' · 无计量 '+sum('unmetered')));
+   let at=selected.length;
+   function more(){
+    const end=Math.max(0,at-30);
+    while(at>end){
+     const r=selected[--at],item=el('details');
+     const sent=({key:'缓存键',explicit:'显式断点',none:'未发送参数',unknown:'未确认'})[r.sent]||'不适用';
+     const result=[r.failed&&'调用失败',r.positive&&('命中 '+r.hits),r.zero&&'明确为零',r.missing&&'未上报',r.unmetered&&'无计量'].filter(Boolean).join('、');
+     const changed=({first:'首轮或切换会话',tools:'工具声明',system:'系统提示',anchor:'任务或步骤',recall:'召回资料',
+      history:'历史对话',current:'当前工作',images:'图片',none:'未变化'})[r.change]||'未知';
+     item.append(el('summary',['第 '+r.turn+' 轮',label('room',r.room),r.model,r.fallback?'参数回退':sent,result,(r.ms/1000).toFixed(2)+' 秒'].filter(Boolean).join(' · ')),
+      el('div','输入 '+r.measured+' · 已上报输入 '+r.covered+' · 准备 '+(r.prepare_ms||0)+' 毫秒 · 公共前缀约 '+(r.common??'未知')+' · 首处变化 '+changed),
+      el('div',['协议预留 '+(r.protocol_tokens??'未知')+' Token','工作预算 '+(r.work_budget||'未限制'),
+       r.anchor_chars&&('前置正文 '+r.anchor_chars+' 字符'),r.folded&&'历史已折叠',r.json_fallback&&'已回退 JSON'].filter(Boolean).join(' · ')),
+      el('div',[r.profile,r.protocol,r.family,r.mode,'键 '+(r.key_digest||'—'),'工具 '+(r.tools_digest||'—'),'系统 '+(r.system_digest||'—')].filter(Boolean).join(' · ')));
+     list.append(item)
+    }
+    if(at){const next=el('button','更早记录');next.onclick=()=>{next.remove();more()};list.append(next)}
+   }
+   more()
+  }
+  box.ontoggle=()=>{if(box.open){box.ontoggle=null;render()}};
+  return box
+ }
  // 详情已带诊断快照，不在轮询或收起时构造工具明细。
  function diagnostics(diag={},queue,clear){
   if(!Object.values(queue||{}).some(Boolean))queue=null;
@@ -151,7 +194,29 @@ const TaskCenter = (() => {
       el('div',`推理强度 · 请求 ${cli.requested} · 传参 ${cli.actual}`))
     }
     const extra=[];
-    if(diag.measured_input>0)extra.push(`已计量输入 ${diag.measured_input} Token · 输入内缓存 ${diag.measured_cached||0}（${((diag.measured_cached||0)*100/diag.measured_input).toFixed(1)}%）`);
+    const counts=diag.cache_counts;
+    if(counts?.measured>0){
+     const pct=(a,b)=>b?(100*a/b).toFixed(1)+'%':'未知';
+     extra.push('已计量输入 '+counts.measured+' Token · 已知输入内缓存 '+counts.hits+'（'+pct(counts.hits,counts.measured)+'）',
+      '可观测命中率 '+pct(counts.hits,counts.covered)+' · 计量覆盖率 '+pct(counts.covered,counts.measured))
+    }else if(diag.measured_input>0)extra.push(`已计量输入 ${diag.measured_input} Token · 已知输入内缓存 ${diag.measured_cached||0}（${((diag.measured_cached||0)*100/diag.measured_input).toFixed(1)}%）`);
+    if(diag.run_seconds!=null)detail.append(el('div','运行区间合计 '+seconds(diag.run_seconds*1000)));
+    if(diag.time_by_state)detail.append(el('div',Object.entries(diag.time_by_state)
+     .filter(([,v])=>v>=.001).map(([k,v])=>k+' '+seconds(v*1000)).join(' · ')));
+    if(diag.node_times?.length){
+     const clocks=el('details');
+     clocks.append(el('summary','员工计时'));
+     for(const n of diag.node_times){
+      const delta=n.phase_since?Math.max(0,Date.now()/1000-n.phase_since):0;
+      const waits={...n.wait_seconds};
+      if(n.phase&&n.phase!=='work')waits[n.phase]=(waits[n.phase]||0)+delta;
+      const name=typeof room==='function'?room(n.room)?.name:n.room;
+      clocks.append(el('div',[(name||n.room),'工作 '+seconds(1000*(n.work_seconds+(n.phase==='work'?delta:0))),
+       ...Object.entries(waits).map(([k,v])=>(({sub:'等待下属',queue:'排队',review:'等待审核'})[k]||k)+' '+seconds(v*1000))].join(' · ')))
+     }
+     detail.append(clocks)
+    }
+    if(diag.audit?.length)detail.append(cacheAudit(diag.audit));
     const independent=diag.independent_cache_read_tokens??diag.cache_read_tokens;
     if(independent>0)extra.push(`独立缓存读取 ${independent} Token`);
     if(diag.reasoning_tokens>0)extra.push(`推理 ${diag.reasoning_tokens} Token`);

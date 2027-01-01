@@ -1,4 +1,5 @@
 """任务级通信诊断。调用方持有任务锁；只累计数值，不留正文，不重复计费。"""
+import hashlib
 import time
 
 from ai_assist.usage_log import parse_usage
@@ -14,20 +15,25 @@ def _blocks(text):
     return tuple((hash(part), estimate(part)) for part in parts)
 
 
-def cache_sample(ctx, chat, cfg, tools, system, recall, history, current):
+def cache_sample(ctx, chat, cfg, tools, system, recall, history, current, *, anchor=''):
     """按本地请求逻辑顺序采样，不推断服务商内部模板、自动缓存或路由。"""
     # 执行上下文由每个节点独立创建，不跨任务、并行节点、切换模型或重建后的会话复用。
     info = ctx.get('info') or {}
     scope = hash(str((id(ctx), chat.get('id'), chat.get('context_profile'), ctx.get('review_profile'),
                       cfg.get('protocol'), cfg.get('model'), cfg.get('base_url'), ctx.get('review_room'),
-                      info.get('task'), info.get('room'), cfg.get('family'))))
+                      info.get('task'), info.get('room'), cfg.get('family'), cfg.get('config_id'),
+                      cfg.get('orchestra_cache'))))
     # 图片在用户内容前，不能把其后的相同文字算作连续前缀；不读取图片内容。
     # 纯 JSON 协议的声明已计入 system；以零长度签名观测工具集变化，避免再次计量。
     signatures = _blocks(tools) if tools else ((hash(str(sorted(ctx.get('tools', {}).items()))), 0),)
     sections = dict(tools=signatures, system=_blocks(system))
     if not ctx.get('images'):
-        sections.update(recall=_blocks(recall), history=_blocks(history), current=_blocks(current))
+        sections.update(anchor=_blocks(anchor), recall=_blocks(recall), history=_blocks(history), current=_blocks(current))
     ctx['_cache_sample'] = scope, sections
+    trace = ctx.get('_cache_trace')
+    if trace is not None:
+        for name, value in (('tools', tools or sorted(ctx.get('tools', {}).items())), ('system', system)):
+            trace[name + '_digest'] = hashlib.sha256(str(value).encode('utf8', 'replace')).hexdigest()[:16]
 
 
 def _cache_report(ctx, row, usage, failed):
@@ -92,7 +98,7 @@ def _cache_report(ctx, row, usage, failed):
 def start(ctx):
     """同一个 ctx 可跨工具轮和重试复用，每次只保留本轮的观测。"""
     for key in ('_first_at', '_cli_timing', '_prompt_stats', '_native_stats', '_cache_sample',
-                'meter_prompt', 'usage', 'usage_events'):
+                '_cache_trace', '_turn_audit', 'meter_prompt', 'usage', 'usage_events'):
         ctx.pop(key, None)
     return time.monotonic()
 
@@ -125,6 +131,33 @@ def _coverage_report(stats):
     return result
 
 
+def cache_counts(events):
+    """逐事件计算已上报分母，独立读取和缺失字段不推断为零命中。"""
+    counts = dict(measured=0, covered=0, hits=0, missing=0, zero=0, positive=0, unmetered=0)
+    for event in events:
+        raw = event if isinstance(event, dict) else {}
+        parsed = parse_usage(raw)
+        size = parsed['input_tokens']
+        if not size:
+            counts['unmetered'] += 1
+            continue
+        counts['measured'] += size
+        values = [raw.get(k) for k in ('prompt_cache_hit_tokens', 'cachedContentTokenCount',
+                  'cache_read_input_tokens', 'cached_tokens', 'cached_input_tokens')]
+        for key in ('prompt_tokens_details', 'input_tokens_details'):
+            if isinstance(raw.get(key), dict):
+                values.append(raw[key].get('cached_tokens'))
+        valid = [v for v in values if type(v) is int and 0 <= v <= size]
+        if not valid:
+            counts['missing'] += 1
+            continue
+        hits = max(valid)
+        counts['covered'] += size
+        counts['hits'] += hits
+        counts['positive' if hits else 'zero'] += 1
+    return counts
+
+
 def finish(tree, ctx, started, message, raw, failed=False):
     """各耗时均为累计毫秒；首字平均值的分母是 first_count 而不是 calls。
     合并步骤层去重/裁剪统计并保留最近 24 轮数值与规则枚举（严禁写入任何正文）。"""
@@ -155,6 +188,16 @@ def finish(tree, ctx, started, message, raw, failed=False):
          reasoning_tokens=sum(u['reasoning_tokens'] for u in usage))
     native = ctx.get('_native_stats')
     cache = _cache_report(ctx, row, usage, failed)
+    counts = cache_counts(ctx.get('usage_events') or [ctx.get('usage')])
+    _add(row.setdefault('cache_counts', {}), **counts)
+    audit = dict(ctx.get('_cache_trace') or {})
+    audit.update(counts, failed=bool(failed), turn=row['calls'],
+                 protocol_tokens=(crep.get('budgets') or {}).get('protocol', 0),
+                 anchor_chars=stats.get('anchor_chars', 0), json_fallback=bool(ctx.get('json_fallback')),
+                 folded=bool(crep.get('folded_steps')), work_budget=crep.get('work_budget', 0))
+    if cache:
+        audit.update(change=cache['first_change'], common=cache['common_tokens_estimate'])
+    ctx['_turn_audit'] = audit
     coverage = _coverage_report(stats)
     if crep or native or cache or coverage or cli is not None:
         layers = crep.get('layers_tokens') or {}

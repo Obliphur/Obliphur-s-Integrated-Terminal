@@ -2,11 +2,13 @@
 from pathlib import Path
 from urllib.parse import urlsplit
 import hashlib
+import io
 import json
 import os
 import platform
 import re
 import struct
+import zipfile
 
 from mc_resources import Install
 
@@ -31,6 +33,48 @@ def _local(p):
     if p.is_symlink() or p.resolve() != p or ';' in str(p):
         raise Missing('受管目录不能重定向或包含分号')
     return p
+
+
+def _verified_bridge(path, reviewed_sha256):
+    """先核对独立提供的摘要，再检查当前正式 remapJar 的归档契约。"""
+    if path.name != BRIDGE or not isinstance(reviewed_sha256, str) or not re.fullmatch('[0-9a-f]{64}', reviewed_sha256):
+        raise Missing('需要正式桥文件名与独立审定的 SHA-256')
+    try:
+        raw = _local(path).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != reviewed_sha256:
+            raise Missing('桥组件校验不符')
+        with zipfile.ZipFile(io.BytesIO(raw)) as jar:
+            names = jar.namelist()
+            if len(set(names)) != len(names):
+                raise Missing('桥归档含重复条目')
+            meta = json.loads(jar.read('fabric.mod.json'))
+            if (not isinstance(meta, dict) or type(meta.get('schemaVersion')) is not int
+                    or meta['schemaVersion'] != 1 or meta.get('id') != 'oit_bridge'
+                    or meta.get('version') != '1.0.0' or meta.get('environment') != 'client'
+                    or meta.get('depends') != {'fabricloader': '=0.16.10', 'minecraft': '=1.21.1', 'java': '>=21'}
+                    or meta.get('mixins') != ['oit-bridge.mixins.json']):
+                raise Missing('桥版本或依赖与受管实例不符')
+            cfg = json.loads(jar.read('oit-bridge.mixins.json'))
+            hooks = {'WindowMixin', 'ClientMixin', 'MouseMixin', 'KeyboardMixin', 'ServerMixin'}
+            refmap = 'oit-bridge-refmap.json'
+            if (not isinstance(cfg, dict) or cfg.get('required') is not True
+                    or cfg.get('package') != 'oit.bridge.mixin' or cfg.get('refmap') != refmap
+                    or cfg.get('compatibilityLevel') != 'JAVA_21' or cfg.get('minVersion') != '0.8'
+                    or cfg.get('injectors') != {'defaultRequire': 1}
+                    or not isinstance(cfg.get('client'), list) or len(cfg['client']) != len(hooks)
+                    or set(cfg['client']) != hooks):
+                raise Missing('桥钩子配置不符合正式构建')
+            mapping = json.loads(jar.read(refmap))
+            if (not isinstance(mapping, dict) or not isinstance(mapping.get('mappings'), dict)
+                    or not any(isinstance(v, dict) and v for v in mapping['mappings'].values())):
+                raise Missing('桥缺少有效的正式映射')
+            classes = ['Bootstrap', 'Managed', 'Protocol', 'VoidSave'] + ['mixin/' + name for name in sorted(hooks)]
+            for name in classes:
+                data = jar.read('oit/bridge/' + name + '.class')
+                if len(data) <= 8 or data[:8] != b'\xca\xfe\xba\xbe\x00\x00\x00\x41':
+                    raise Missing('桥类不符合 Java 21 构建格式')
+    except (OSError, KeyError, TypeError, ValueError, RuntimeError, zipfile.BadZipFile) as exc:
+        raise Missing('桥归档缺失或格式无效') from exc
 
 
 def _validated(raw, digest):
@@ -74,9 +118,7 @@ def catalog(root, gate):
         raise Missing('待准备 · 尚无已核验的 1.21.1 资源锁与桥组件')
     try:
         lock = _validated(_local(BASE / 'mc_manifest.lock.json').read_bytes(), LOCK_SHA256)
-        bridge = _local(BASE / BRIDGE)
-        if hashlib.sha256(bridge.read_bytes()).hexdigest() != lock['bridge_sha256']:
-            raise Missing('桥组件校验不符')
+        _verified_bridge(BASE / BRIDGE, lock['bridge_sha256'])
     except (OSError, KeyError, TypeError, ValueError):
         raise Missing('受管组件缺失或锁无效') from None
     # 新锁独占目录；新版本失败不修改旧版本和账号存档。
@@ -87,6 +129,8 @@ def catalog(root, gate):
 def command(files, root, account):
     if not re.fullmatch('[0-9a-f]{32}', account):
         raise Missing('档案无效')
+    if not LOCK_SHA256:
+        raise Missing('待准备 · 尚无已核验的 1.21.1 资源锁与桥组件')
     game = _local(_local(root) / 'profiles' / account)
     game.mkdir(parents=True, exist_ok=True)
     mods = _local(game / 'mods')
@@ -101,8 +145,8 @@ def command(files, root, account):
     bucket = _local(root / 'versions' / LOCK_SHA256[:20])
     api = _local(bucket / API_PATH)
     lock = _validated(_local(BASE / 'mc_manifest.lock.json').read_bytes(), LOCK_SHA256)
-    if (files.get('mods') != [str(api)] or hashlib.sha256(api.read_bytes()).hexdigest() != lock['mods'][0]['sha256']
-            or hashlib.sha256(Path(bridge).read_bytes()).hexdigest() != lock['bridge_sha256']):
+    _verified_bridge(Path(bridge), lock['bridge_sha256'])
+    if files.get('mods') != [str(api)] or hashlib.sha256(api.read_bytes()).hexdigest() != lock['mods'][0]['sha256']:
         raise Missing('受管模组校验不符')
     cp = os.pathsep.join([bridge] + files['classpath'])
     args = [files['java'], '-Xmx2G', '-Djava.library.path=' + files['natives'],

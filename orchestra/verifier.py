@@ -7,7 +7,7 @@ from . import acceptance, artifacts, relations
 
 MAX_VERIFY_REPAIRS = 2
 # 与软件版本无关：仅解析语义或快照格式变化时分别递增。
-REQUIREMENT_RULES_VERSION = 1
+REQUIREMENT_RULES_VERSION = 2
 REQUIREMENT_SCHEMA_VERSION = 1
 
 
@@ -26,7 +26,7 @@ _OP_PATTERNS = (
     ("write_file", re.compile(r"(?:写入文件|保存(?:到|为)文件|写入工作区|修改文件|生成文件|新建文件|创建文件|写文件|write_file|\b(?:write|save) (?:a |the )?file\b)|" + acceptance.WRITE_PATH.pattern, re.I)),
     ("create_artifact", re.compile(r"(?:创建(?:独立)?成果|生成\s*Artifact|create_artifact)", re.I)),
     ("browser_test", acceptance.WEB_TEST),
-    ("run_test", re.compile(r"(?:(?:运行|执行|跑(?:一下|通)?|必须通过|必须|并)[ \t]*(?:单元测试|测试|自检)|run_test|\brun (?:the )?tests?\b)|" + acceptance.TEST_COMMAND.pattern, re.I)),
+    ("run_test", re.compile(r"(?:(?:运行|执行|跑(?:一下|通)?|必须通过|必须|并)[ \t]*(?:单元测试|测试|自检)|run_test|\brun (?:the )?tests?\b)|" + acceptance.TEST_COMMAND.pattern + "|" + acceptance._TEST_FILE_REQ.pattern, re.I)),
     ("review_artifact", re.compile(r"(?:提交(?:审核|审查)|review_artifact|request_review)")),
 )
 _CLAIM_PATTERNS = (
@@ -178,6 +178,12 @@ def enrich_requirements(reqs, data, names):
             excluded = reqs.get('excluded_ops' if key == 'required_ops' else 'excluded_targets', ())
             for value in allowed:
                 if value in values and value not in excluded and value not in reqs[key] and value not in reqs.get('revoked_ops', ()):
+                    # 独立成果及其审核必须有原文依据，不能从普通代码交付推导。
+                    if key == 'required_ops' and value in ('create_artifact', 'review_artifact'):
+                        suggestions = reqs.setdefault('suggested_ops', [])
+                        if value not in suggestions:
+                            suggestions.append(value)
+                        continue
                     reqs[key].append(value)
                     extra.setdefault(key, []).append(value)
     reqs["source"] = "rules+model"
@@ -432,6 +438,11 @@ def _base_requirements(tree, message, criterion, names):
             legacy = {k: old[k] for k in ('min_workers', 'required_targets', 'required_ops', 'needs_model_check') if old.get(k)}
     if isinstance(model, dict) and old.get('original_version', basis['original_version']) == basis['original_version']:
         enrich_requirements(reqs, model, names)
+        for op in old.get('suggested_ops', ()):
+            if op in ('create_artifact', 'review_artifact') and op not in reqs['required_ops']:
+                hints = reqs.setdefault('suggested_ops', [])
+                if op not in hints:
+                    hints.append(op)
     if legacy:
         # 无来源的历史硬约束不自动放宽，仍由后续明确的用户补充或撤销覆盖。
         reqs['legacy_requirements'] = copy.deepcopy(legacy)
@@ -763,7 +774,11 @@ def _assess(tree, root_node, candidate_output, ledger, graph, *, llm_check=None,
     for op in required_ops:
         if op not in succeeded:
             gaps.append(f"缺少要求的关键操作：{op}")
-            missing_items.append(f"未检测到成功的 {op} 执行记录")
+            origin = ('模型提取' if op in (reqs.get('model_requirements') or {}).get('required_ops', ())
+                      else '历史约束' if op in (reqs.get('legacy_requirements') or {}).get('required_ops', ())
+                      else '原始要求' if op in (reqs.get('rule_base') or {}).get('required_ops', ())
+                      else '任务要求或补充指令')
+            missing_items.append(f"未检测到成功的 {op} 执行记录（{origin}）")
 
     if preview:
         return gaps

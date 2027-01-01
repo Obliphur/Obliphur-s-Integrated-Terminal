@@ -15,7 +15,7 @@ from . import approvals, artifacts, areas, board, bridge, memories, org_adjust, 
 from .board import require
 from . import image_tool, chat_images, communications, files_flow, decisions, idle_context, work_progress, delegation, experience, acceptance, work_state, loop_guard, progress_eval, telemetry, devkit
 from . import task_config, auxiliary, delivery_state, tool_registry, tool_dispatch, tool_queue, tool_recovery, capabilities, team_flow, subtask_results, context_assembler
-from .engine import ClientProbeFailed, PromptBlocked, turn
+from .engine import ClientProbeFailed, PromptBlocked, protocol_cost, turn
 from .stream import preview
 from .recovery import TRANSIENT, REBUILD, classify_error as _classify_error
 
@@ -335,6 +335,8 @@ class Job:
             tokens, cost = metering.projected(ctx, rates, max(1, output))
             with self.budget_ready:
                 while True:
+                    if self.t.get('user_paused'):
+                        self.check()
                     if self.cancel.is_set() or self.finished or time.monotonic() >= self.deadline:
                         raise metering.BudgetBlocked('请求已取消或超时，未发送')
                     reason = metering.shortage(tree, tokens, cost)
@@ -373,17 +375,52 @@ class Job:
         if self.budget_holds.pop(id(ctx), None) is not None:
             self.budget_ready.notify_all()
 
+    def _pause_clock(self, paused):
+        from .org_advisor import record_phases, task_clock
+        if paused:
+            self.t['_clock_paused'] = True
+        else:
+            self.t.pop('_clock_paused', None)
+        now = time.time()
+        task_clock(self.t, now)
+        record_phases(self.t, now)
+        self._sync_room_states()
+
+    def _send_gate(self):
+        # 协议降级、截断重发可能在一次模型调用内部发生，发送前再次检查。
+        if self.t.get('user_paused') or self.desk.paused or self.closing.is_set() or self.cancel.is_set():
+            self.check()
+
+    def set_user_pause(self, paused):
+        """整棵任务树共享单一暂停闸门，已发出的请求仍按原路径结算。"""
+        with self.batch_changed:
+            require(not self.finished and not self.cancel.is_set() and not self.closing.is_set()
+                    and not self.t['finished'] and self.t['status'] == '执行中', '任务已结束或正在等待决定')
+            require(not self.desk.paused or paused, '请先恢复全局运行')
+            if bool(self.t.get('user_paused')) != paused:
+                if paused:
+                    self.t['user_paused'] = True
+                else:
+                    self.t.pop('user_paused', None)
+                self._queue_paused()
+                self.save(timeline=[self.event(self.t['nodes'][0]['target'],
+                          'user_pause' if paused else 'user_resume',
+                          '暂停当前任务，保留在途回执' if paused else '恢复当前任务', self.t['id'], 'main')])
+                self.batch_changed.notify_all()
+            return dict(id=self.t['id'], status=self.state['status'], user_paused=paused)
+
     def _queue_paused(self):
-        if self.desk.paused:
-            with self.tree_lock:
+        with self.tree_lock:
+            if self.desk.paused or self.t.get('user_paused'):
                 if self.pause_started is None:
                     self.pause_started = time.monotonic()
+                    self._pause_clock(True)
                 self.state['status'] = '已暂停'
-            return True
-        with self.tree_lock:
+                return True
             if self.pause_started is not None:
                 self.deadline += time.monotonic() - self.pause_started
                 self.pause_started = None
+                self._pause_clock(False)
                 self.state['status'] = self.t['status']
         return False
 
@@ -481,6 +518,8 @@ class Job:
             self.state.update(metering.public(self.t))
             n.pop('turn_inflight', None)
             self.save(turn=provider, turn_node=n['id'], turn_profile=ref, turn_room=ctx.get('review_room', n['target']),
+                      turn_audit=dict(ctx['_turn_audit'], prepare_ms=ctx.pop('_prepare_ms', 0), stage='subtask' if n.get('parent') else
+                                      (self.t.get('work_plan') or {}).get('last_id', '')),
                       turn_stats=(duration, len(message), len(raw or ''), *stats), timeline=events)
 
     def _model_changed(self, target):
@@ -500,20 +539,15 @@ class Job:
         require(not self.cancel.is_set(), '已取消')
         require((self.pause_started or time.monotonic()) < self.deadline, '任务超时')
         self._refresh_config()
-        if self.desk.paused:
-            with self.tree_lock:
-                if self.pause_started is None:
-                    self.pause_started = time.monotonic()
-                self.state['status'] = '已暂停'
-            while self.desk.paused:
-                require(not self.cancel.wait(.2), '已取消')
-            # 并行分支共享同一个截止时间，同一次暂停只能补回一次。
-            with self.tree_lock:
-                if self.pause_started is not None:
-                    self.deadline += time.monotonic() - self.pause_started
-                    self.pause_started = None
-                    self.state['status'] = self.t['status']
-            require(not self.cancel.is_set(), '已取消')
+        if self.desk.paused or self.t.get('user_paused') or self.pause_started is not None:
+            # 条件等待释放递归树锁，保证并行分支落账、恢复和取消均可进入。
+            with self.batch_changed:
+                while self._queue_paused():
+                    require(not self.closing.is_set(), '工作台正在退出')
+                    require(not self.cancel.is_set(), '已取消')
+                    self.batch_changed.wait(.2)
+                require(not self.cancel.is_set(), '已取消')
+                require(not self.closing.is_set(), '工作台正在退出')
             self._refresh_config()
 
     def save(self, *, timeline=None, **kwargs):
@@ -527,7 +561,7 @@ class Job:
             if kwargs.get('end'):
                 return
             status = '已暂停' if self.pause_started is not None else self.t['status']
-            self.state.update(status=status, receipts=communications.receipts(self.t), rev=self.t['rev'],
+            self.state.update(status=status, user_paused=bool(self.t.get('user_paused')), receipts=communications.receipts(self.t), rev=self.t['rev'],
                               scoped_approvals=len(self.t.get('host_grants', ())))
             if not self.finished:
                 self._sync_room_states()
@@ -541,6 +575,8 @@ class Job:
             if owner['state'] in ('失败', '受阻', '已中断', '已取消', '已完成') or owner.get('pending_wait'):
                 break
             self.effect_ready.wait(timeout=0.25)
+            self.check()
+        if self.t.get('user_paused'):
             self.check()
         require(not self.t.get('effect'), '另一个操作尚未核实，不能同时执行')
         # 等待并行写入时会释放任务锁，重新取得后不能继续消费已撤销的权限。
@@ -799,6 +835,7 @@ class Job:
 
     def _check_root_completion(self, n, row):
         """P13 完工前检验门禁：核对台账、触发自动补办或判定部分完成。"""
+        self._send_gate()
         if row.get('local_management') or row['confirmation'] or (
                 not self.t.get('required_rooms') and not self.t.get('work_plan')
                 and not n.get('awaiting_review') and not row.get('delivery_artifact_id')
@@ -832,6 +869,7 @@ class Job:
         if ('update_plan' in n.get('tool_names', ()) and _under_limit(self.t)
                 and time.monotonic() + 3 < self.deadline and not metering.exceeded(self.t)):
             with self.tree_lock:
+                self._send_gate()
                 focus = work_progress.advance(self.t, n)
                 if focus:
                     n['state'] = '执行中'
@@ -842,6 +880,7 @@ class Job:
         if (report['can_auto_repair'] and _under_limit(self.t) and time.monotonic() + 3 < self.deadline
                 and not self.t.get('effect') and not metering.exceeded(self.t)):
             with self.tree_lock:
+                self._send_gate()
                 self.t['verify_attempts'] = int(self.t.get('verify_attempts') or 0) + 1
                 self.t['repair_gaps'] = list(report['gaps'])
                 self.t['repair_key'] = report['repair_key']
@@ -865,6 +904,8 @@ class Job:
             parts.append('【阶段记录】' + delivery_state.stage_report(tree_snap, node_snap, '部分完成'))
         final_text = '【部分完成】\n' + ('\n\n'.join(parts).strip() or '；'.join(report['missing_items']))
         with self.tree_lock:
+            if self.t.get('user_paused'):
+                self.check()
             if communications.superseded(self, n, row):
                 return 'repair'
             self._publish_history(n, row, final_text)
@@ -930,6 +971,8 @@ class Job:
                     break
 
     def _finish_node_to_parent(self, n, row):
+        if self.t.get('user_paused'):
+            self.check()
         if n.get('delivery_gap') and not row.get('takeover'):
             row = dict(row, blocked=True)
         if not row.get('blocked'):
@@ -1043,7 +1086,7 @@ class Job:
             self._publish_branch_request()
             self.batch_changed.notify_all()
             return
-        require(not self.desk.paused, '已暂停全部任务')
+        require(not self.desk.paused and not self.t.get('user_paused'), '请先恢复任务')
         self._refresh_config()
         if req.get('task_scope') is True:
             require(approval.get('scope_label') and approval.get('scope') and req.get('rev') == self.t['rev'],
@@ -1059,12 +1102,15 @@ class Job:
         self._publish_branch_request()
         self.batch_changed.notify_all()
 
-    def _run_wave(self, groups, *, start=None, siblings=()):
+    def _run_wave(self, groups, *, start=None, siblings=(), collect=None):
         """在同一线程池续办已批准的分支。所有工作都挂起时退出，沿用原持久化等待流程。"""
         resume = []
         def run_group(ids, start=None):
             for root in ids:
                 self.drive_branch(root, resume, start)
+                if collect:
+                    with self.tree_lock:
+                        collect(self._node(root))
         def wake(_):
             with self.batch_changed:
                 self.batch_changed.notify_all()
@@ -1132,6 +1178,21 @@ class Job:
 
     def run_batch(self, parent):
         batch_ids = list(parent.get('waiting_batch') or [])
+        # 先到的交付先整理，最终仍按原顺序落一条回执。暂停或重启后从节点重建。
+        prepared = {}
+        def handback(c):
+            room = self.rooms.get(parent['target'])
+            key = (c.get('output'), c.get('error'), c.get('output_revision'),
+                   (room or {}).get('auto_compact', True))
+            if c['id'] not in prepared or prepared[c['id']][0] != key:
+                prepared[c['id']] = key, team_flow.handback(parent, c, room)
+            return prepared[c['id']][1]
+
+        def collect(c):
+            if c['state'] in ('已完成', '已接收', '已接管', '受阻'):
+                handback(c)
+                self._set_live_op(parent, f'已整理分支回执 {len(prepared)}/{len(batch_ids)}', record=False)
+
         with self.tree_lock:
             nodes = [self._node(cid) for cid in batch_ids]
             waiting_node = communications.batch_waiting(self.t, nodes)
@@ -1158,6 +1219,8 @@ class Job:
         while True:
             with self.tree_lock:
                 require(not self.cancel.is_set(), '已取消')
+                if self.t.get('user_paused'):
+                    self.check()
                 nodes = [self._node(cid) for cid in (parent.get('waiting_batch') or [])]
                 settled_map = {c['id']: c for c in nodes if c['state'] in ('已完成', '已接收', '已接管', '受阻')}
                 # 仅“已完成且有实际输出、未受阻”的前置节点才可供下游使用；“已接收”不算完成前置工作。
@@ -1223,7 +1286,11 @@ class Job:
                         raise RuntimeError('并行任务受阻，重试将保留已完成分支。'+'；'.join(reasons))
                     require(len(settled_map) == len(nodes), '依赖任务未完成，无法汇总')
                     break
-                for c in ready:
+                wave = list(team_flow.independent(ready, self.rooms))
+                if len(wave) < len(ready):
+                    diag = self.t.setdefault('diagnostics', {})
+                    diag['write_deferrals'] = diag.get('write_deferrals', 0) + len(ready) - len(wave)
+                for c in wave:
                     if c.get('depends_on') and not c.get('deps_injected'):
                         dep_lines = []
                         for dep_id in c['depends_on']:
@@ -1233,9 +1300,9 @@ class Job:
                         c['message'] = c['message'] + "\n\n【前置依赖步骤成果】\n" + "\n".join(dep_lines)
                         c['deps_injected'] = True
                 groups = {}
-                for c in ready:
+                for c in wave:
                     groups.setdefault(c['target'], []).append(c['id'])
-            self._run_wave(groups)
+            self._run_wave(groups, collect=collect)
         with self.tree_lock:
             require(not self.cancel.is_set(), '已取消')
             nodes = [self._node(cid) for cid in parent.get('waiting_batch') or []]
@@ -1268,7 +1335,7 @@ class Job:
                 raise RuntimeError(failed.get('error') or '并行子任务执行失败')
             summary = json.dumps([
                 dict(id=c.get('alias') or c['id'], target=c['target'], room=self._room_name(c['target']),
-                     action=c['action'], state=c['state'], output=team_flow.handback(parent, c, self.rooms.get(parent['target'])))
+                     action=c['action'], state=c['state'], output=handback(c))
                 for c in nodes
             ], ensure_ascii=False)
             tool = parent.pop('waiting')
@@ -1813,6 +1880,8 @@ class Job:
                     queued = None
                     self.check()
                     with self.tree_lock:
+                        if self.t.get('user_paused'):
+                            self.check()
                         if chat is not None and self._model_changed(n['target']):
                             raise SwitchProfile()
                         if local.get('context_profile') and ref != local['context_profile']:
@@ -1842,6 +1911,7 @@ class Job:
                         ctx.pop(field, None)
                     t0 = time.monotonic()
                     telemetry.start(ctx)
+                    ctx['_send_gate'] = self._send_gate
                     ctx['timeout'] = min(room.get('timeout', 180), self.deadline - t0)
                     try:
                         require(ctx['timeout'] > 0, '任务超时')
@@ -2793,6 +2863,13 @@ class Job:
         query = n['message'] if n.get('parent') else n['message'] + ' ' + self.t['criterion']
         if hints.get('terms'):
             query += ' ' + ' '.join(hints['terms'])
+        def peer_stamp(connections):
+            return self.t['graph'], tuple((p['id'], task_config.generation(self.t, p['id']))
+                                          for p in connections)
+
+        with self.tree_lock:
+            peers = self._connection_info(target, grants, tools)
+            peer_version = peer_stamp(peers['connections'])
         ctx = dict(cancel=self.cancel, log=self.log, policy=policy, images=images if not n.get('images_sent') else [],
                    bridge='courses' in tools or 'progress' in tools, tool_protocol='auto',
                    notes=memories.format_for_prompt(self.desk, room, query,
@@ -2800,7 +2877,7 @@ class Job:
                    tools=tools, store=chat.setdefault('store', {}),
                    info=dict(folders=areas.aliases(room), room=room['name'], sender=self._room_name(n['source']),
                              action=n['action'], task=self.t['task'] or self.id, criterion=self.t['criterion'],
-                             **self._connection_info(target, grants, tools)))
+                             **peers))
         if n['profile'].startswith('oit:'):
             ctx['profile'] = self.desk.catalog.resolve(n['profile'])
         ctx['context_window_tokens']=idle_context.context_window(self.graph,n['profile'],self.desk.catalog)
@@ -2822,6 +2899,10 @@ class Job:
             self.check()
             if self._model_changed(target):
                 return None, ''
+            with self.tree_lock:
+                if peer_version != peer_stamp(ctx['info']['connections']):
+                    ctx['info'].update(self._connection_info(target, grants, tools))
+                    peer_version = peer_stamp(ctx['info']['connections'])
             # 授权表不由模型决定。暂时隐藏的工具可发现；实际调用始终检查员工方案和工作区权限。
             # 总项目阶段不属于员工的局部任务，尤其不能用它决定下属本轮该看到哪些工具。
             focus = {} if n.get('parent') else work_progress.active_stage(self.t.get('work_plan') or {})
@@ -2892,7 +2973,7 @@ class Job:
                 def delta(text, *args):
                     if isinstance(text,str) and text:
                         telemetry.first(ctx)
-                    if policy != 'silent' and isinstance(text, str) and not self.cancel.is_set() and not self.desk.paused and not self._in_branch():
+                    if policy != 'silent' and isinstance(text, str) and not self.cancel.is_set() and not self.desk.paused and not self.t.get('user_paused') and not self._in_branch():
                         chunks.append(text)
                         with self.tree_lock:
                             self.state['preview'] = preview(''.join(chunks))
@@ -2967,6 +3048,7 @@ class Job:
                             guide=guide,
                             recovery_note=recovery_note, delivery_note=delivery_note,
                             tools=ctx['tools'],
+                            protocol_tokens=protocol_cost(local, ctx, scale) if room.get('auto_compact', True) else 0,
                             scale=scale,
                             auto_compact=room.get('auto_compact', True),
                             is_agy=(chat['provider'] == 'agy'),
@@ -3000,7 +3082,8 @@ class Job:
                 else:
                     with self.tree_lock:
                         d=self.t.setdefault('diagnostics',{})
-                        d['prepare_ms']=d.get('prepare_ms',0)+round((time.monotonic()-preparation)*1000)
+                        ctx['_prepare_ms'] = round((time.monotonic()-preparation)*1000)
+                        d['prepare_ms'] = d.get('prepare_ms', 0) + ctx['_prepare_ms']
                     if mode != 'native' and chat['provider'] != 'agy':
                         ctx['_reply_stamp'] = self._reply_stamp(room, tools, n, grants)
                     raw, sid, status = self.call(
@@ -3166,6 +3249,7 @@ class Job:
                         self.save()
             name, args = response['tool'], response['args']
             communications.await_review(self, n)
+            self._send_gate()
             if (n.get('pending_stamp') and n['pending_stamp'] != tool_dispatch.stamp(room,tools,n,grants)
                     or communications.pending(self.t,n['id'])):
                 with self.tree_lock:
@@ -3188,7 +3272,9 @@ class Job:
                 self.save()
                 continue
             if name in ('run_test','run_program'):
-                args.pop('_test_receipt',None)
+                for field in tuple(args):
+                    if field.startswith('_test_') or field in ('_write_epoch', '_retest'):
+                        args.pop(field)
                 if name=='run_program' and room.get('mounts') and not args.get('folder'):
                     args['folder']='D1'
             if name == 'write_file':
@@ -3387,6 +3473,7 @@ class Job:
                         child['batch'] = n['id']
                         child['batch_id'] = batch_id
                         child['lightweight'] = st.get('lightweight') is True
+                        child['write_paths'] = team_flow.write_scope(st)
                         alias_to_node_id[sid_alias] = child['id']
                         children.append(child)
                     if not err_hint:
@@ -3458,6 +3545,7 @@ class Job:
                         child['batch'] = n['id']
                         child['batch_id'] = batch_id
                         child['lightweight'] = item.get('lightweight') is True
+                        child['write_paths'] = team_flow.write_scope(item)
                         children.append(child)
                     if not err_hint:
                         # 阶段二：通信熔断预检 -> 单事务批量置待审 -> 挂载并落盘派发

@@ -429,7 +429,8 @@ def _events(job, node, grants, children):
     deliveries = [(c['id'], c['target'], c['state'], bool(c.get('blocked')), subtask_results.revision(c))
                   for c in children]
     busy = _load(job)
-    staff = [(rid, room.get('profile'), room.get('paused'), room.get('accept'), bool(busy[rid]),
+    from . import task_config
+    staff = [(rid, task_config.generation(tree, rid), room.get('profile'), room.get('paused'), room.get('accept'), bool(busy[rid]),
               room.get('level'), room.get('tool_plan'), room.get('tool_allow'), room.get('deny_files'))
              for rid, room in job.rooms.items() if room.get('name') in grants]
     # 仅旧快照在无编号时以标题区分阶段。归档、折叠或补充指示由队列转入台账不触发重派。

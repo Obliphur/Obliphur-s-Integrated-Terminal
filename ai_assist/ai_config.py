@@ -55,7 +55,7 @@ def default_profile(provider: str = "custom") -> dict:
     return {"base_url": p.get("base_url", ""), "model": p["model"],
             "protocol": p["protocol"], "api_key": "", "family": fam,
             "kind": p.get("kind", "api"), "command": p.get("command", ""), "effort": p.get("effort", "auto"),
-            "image_quality": "auto", "strict_course": "off", "model_note": "",
+            "image_quality": "auto", "orchestra_cache": "auto", "strict_course": "off", "model_note": "",
             "preset": provider if provider in PROVIDERS else "custom"}
 
 
@@ -124,7 +124,7 @@ class AIConfig:
                     self.needs_migration = True
                     continue
                 out = default_profile(preset)
-                for field in ("base_url", "model", "protocol", "api_key", "family", "kind", "command", "effort", "image_quality", "strict_course", "model_note", "preset", "target_device", "target_name"):
+                for field in ("base_url", "model", "protocol", "api_key", "family", "kind", "command", "effort", "image_quality", "orchestra_cache", "strict_course", "model_note", "preset", "target_device", "target_name"):
                     if isinstance(prof.get(field), str):
                         out[field] = prof[field][:240] if field == "model_note" else prof[field]
                 window = prof.get('context_window_tokens')

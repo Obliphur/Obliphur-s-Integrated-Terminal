@@ -180,6 +180,7 @@
 <label>共享上下文窗口（Token）<input type="number" id="sharedWindow" placeholder="自动识别" min="4000" max="2000000" step="1"></label>
 <label>协议<select id="protocol"><option>openai</option><option>anthropic</option><option>gemini</option><option hidden disabled>cli</option></select></label>
 <label>推理强度<select id="effort"><option>auto</option><option>default</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option></select></label>
+<label>请求缓存<select id="orchestraCache"><option value="auto">自动</option><option value="key">启用 OpenAI 缓存键</option><option value="off">不发送缓存参数</option></select></label>
 <label>图片质量<select id="quality"><option>auto</option><option>economy</option><option>standard</option><option>high</option><option>original</option></select></label>
 </div>
 </details>

@@ -147,6 +147,31 @@ def handback(parent, child, room=None):
     return f"交付索引 task_id={child['id']}，版本 {subtask_results.revision(child)}，共 {len(text)} 字；结论见协作成果区，按需回查原文。"
 
 
+def write_scope(item):
+    """保存派发时的写入意图，不把后续注入的依赖回执当作指令。"""
+    from .acceptance import WRITE_PATH
+    paths = item.get('write_paths')
+    if not isinstance(paths, list):
+        paths = []
+    return [p.strip() for p in paths[:32] + WRITE_PATH.findall(str(item['message']))[:32]
+            if isinstance(p, str) and 0 < len(p.strip()) <= 1024]
+
+
+def independent(nodes, rooms):
+    """只比较声明的文件名，不访问文件系统。实际写入仍经过授权和版本校验。"""
+    import ntpath
+    owners = {}
+    for node in nodes:
+        rid = node['target']
+        roots = rooms.get(rid, {}).get('mounts') or ['']
+        keys = {ntpath.normcase(ntpath.normpath(ntpath.join(str(root), path)))
+                for root in roots for path in node.get('write_paths', ())}
+        if any(key in owners and owners[key] != rid for key in keys):
+            continue
+        owners.update(dict.fromkeys(keys, rid))
+        yield node
+
+
 def visible(tools):
     """仅裁剪本轮模型看到的签名。单独授权的旧工具及按连接分权的操作原样保留。"""
     result = dict(tools)

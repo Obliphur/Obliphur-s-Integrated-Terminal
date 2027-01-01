@@ -115,6 +115,8 @@ class Identity:
         with _http(self.gate) as http:
             client = msal.PublicClientApplication(CLIENT_ID, authority='https://login.microsoftonline.com/consumers',
                 token_cache=cache, http_client=http, instance_discovery=False, enable_pii_log=False)
+            if cancel.is_set():
+                raise LoginError('已取消')
             if interactive:
                 # MSAL 生成 PKCE、state 并在 localhost 临时端口校验回调。
                 result = client.acquire_token_interactive(scopes=SCOPES, prompt='select_account', timeout=120)
@@ -124,7 +126,7 @@ class Identity:
                     raise LoginError('需要登录')
                 result = client.acquire_token_silent_with_error(SCOPES, users[0], force_refresh=True)
             if not result or 'access_token' not in result:
-                if result and result.get('error') in ('invalid_grant', 'interaction_required'):
+                if not interactive and result and result.get('error') in ('invalid_grant', 'interaction_required'):
                     self.clear()
                 raise LoginError('登录已取消或未获授权' if interactive else '需要重新登录')
             if cancel.is_set():
@@ -135,7 +137,12 @@ class Identity:
         encrypted = win32crypt.CryptProtectData(cache.serialize().encode(), 'OIT Minecraft', None, None, None, 1)
         tmp = self.path.with_suffix('.new')
         tmp.unlink(missing_ok=True)
-        with tmp.open('xb') as f:
-            f.write(encrypted)
-        os.replace(tmp, self.path)
+        try:
+            with tmp.open('xb') as f:
+                f.write(encrypted)
+            if cancel.is_set():
+                raise LoginError('已取消')
+            os.replace(tmp, self.path)
+        finally:
+            tmp.unlink(missing_ok=True)
         return profile

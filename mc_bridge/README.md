@@ -14,9 +14,9 @@
 | Fabric Loader | `net.fabricmc:fabric-loader:0.16.10` |
 | 模组 | `oit_bridge` 1.0.0，仅客户端；桥源码不依赖 Fabric API，受管运行清单另要求 `net.fabricmc.fabric-api:fabric-api:0.116.1+1.21.1`（待审定） |
 
-在上述依赖及其传递依赖已缓存的环境中，于本目录调用本地 `gradle --offline --no-daemon clean build`。`check` 包含 `checkProtocol`（合成数据、临时世界及 IPv4 回环，不运行客户端）。需要的是经 `remapJar` 生成的 `build/libs/oit-bridge-1.0.0.jar`，不是开发 jar。构建后应检查其中的 `fabric.mod.json`、`oit-bridge.mixins.json`、`oit-bridge-refmap.json`、入口及五个 Mixin 类。不要把 Loom、Yarn 或开发版映射 jar 装入生产实例。
+在上述依赖及其传递依赖已缓存的环境中，于本目录调用本地 `gradle --offline --no-daemon check build`（隔离 JDK 若在 build/tools 下，不要执行 clean）。`check` 包含 `checkProtocol`（合成数据、临时世界及 IPv4 回环，不运行客户端）。需要的是经 `remapJar` 生成的 `build/libs/oit-bridge-1.0.0.jar`，不是开发 jar。构建后应检查其中的 `fabric.mod.json`、`oit-bridge.mixins.json`、`oit-bridge-refmap.json`、入口及五个 Mixin 类。不要把 Loom、Yarn 或开发版映射 jar 装入生产实例。
 
-本次离线环境只有 JDK 17 与不完整缓存，因此上述依赖为配置目标，不是已经验证过的兼容性组合。仅独立入口、协议、世界模板和合成测试用本机 JDK 17 + 缓存 Gson 2.10 编译并执行过。尚须在 JDK 21 完整缓存上验证 Loom、注入目标/描述符、原版世界解码、实际窗口嵌入和关服保存。
+首轮仅用 JDK 17 验证独立子集。接管后另用隔离 Zulu JDK 21、Gson 2.10.1 编译 Bootstrap、Protocol、VoidSave 和 ProtocolCheck，合成测试通过。Gradle 8.12.1 已进入 Loom，但受当前 Windows 执行环境的 ZipFS 写入限制阻塞，尚无生产 JAR。依赖版本是配置目标，不是兼容性结论。仍需验证映射与注入目标、原版世界解码、真实嵌入及关服保存，详见 ACCEPTANCE.md。
 
 ## 启动契约
 

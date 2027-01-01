@@ -1,6 +1,7 @@
 """六层上下文组装器（L0–L5）：统一 Token 预算、动态重分配、协作成果常驻与阶段相关性裁剪。
 纯本地规则组装，零额外 AI 摘要调用。"""
 import json
+import math
 import re
 
 from . import idle_context, metering, subtask_results, work_progress, work_state
@@ -128,7 +129,19 @@ def work_budget(tree, node, room=None, *, window, auto_compact=True, docs='', pr
         level = level.get('level', level.get('streak'))
     level = min(4, max(0, level)) if type(level) is int and auto_compact else 0
     base = WORK_BUDGET_TARGETS[kind]
-    budget = base * (100 - 8 * level) // 100
+    # 单次多项读取不等于持续跨文件整合。只平滑读搜波动，失败、写入和终审仍直接使用对应档。
+    ceiling = base
+    if auto_compact and kind == 'cross_file' and receipts:
+        latest = receipts[-1].get('turn')
+        batch = [r for r in receipts if r.get('turn') == latest]
+        if latest is not None and len(batch) >= 4 and all(r.get('tool') in _READ | _LOCATE | _STATUS for r in batch):
+            previous = [r for r in receipts if r.get('turn') != latest]
+            last = previous[-1].get('turn') if previous else None
+            if last is None or sum(r.get('turn') == last and r.get('tool') in _READ | _LOCATE | _STATUS
+                                   for r in previous) < 4:
+                ceiling = 28672
+                reason = '首次多项读取，连续整合时扩容'
+    budget = ceiling * (100 - 8 * level) // 100
     return dict(kind=kind, reason=reason, budget=budget, base_budget=base, level=level)
 
 
@@ -377,10 +390,12 @@ def assemble(tree, node, room, *, window, docs='', shared_paths=(), shared_artif
             if max_chars is not None:
                 fixed_est = len(l0_text) + len(l1_text) + (160 if has_subtasks else 0) + 120
                 l3_chars = max(240, int(max_chars) - fixed_est)
+            # 仅对可裁剪历史向上取整，避免倍率细微变化反复改变摘要和索引边界。
+            projection_scale = math.ceil(scale * 8) / 8 if protocol_tokens and compact_ratio == 1 else scale
             step_text, step_stats = work_state.context_with_stats(
                 tree, node, room, window,
                 stage=stage_text, query_terms=(focus or (original[:240],)) + tuple(search_terms),
-                char_budget=l3_chars, scale=scale, token_budget=max(1, budgets['L3']),
+                char_budget=l3_chars, scale=projection_scale, token_budget=max(1, budgets['L3']),
                 fixed_tokens=l0_l1_tokens, store=store, live=live,
                 remember_excerpts=bool(remember_excerpts and not policy['level'] and compact_ratio == 1),
             )
@@ -449,6 +464,12 @@ def assemble(tree, node, room, *, window, docs='', shared_paths=(), shared_artif
         if cut:
             step_span = (start, start + cut)
         sections.append(label + step_text)
+    # 资料索引、计划和后续插话会变化。只按组装时的位置区分，绝不反查用户正文。
+    stable_chars = len(l0_text)
+    if step_text:
+        stable_chars = start + len(step_text) - step_stats['index_chars']
+        if step_stats['index_chars']:
+            stable_chars = max(len(l0_text), stable_chars - 1)
     if l1_text:
         sections.append(l1_text.lstrip('\n'))
     if l2_text:
@@ -458,6 +479,7 @@ def assemble(tree, node, room, *, window, docs='', shared_paths=(), shared_artif
     message = '\n'.join(s for s in sections if s)
 
     report = dict(
+        stable_chars=stable_chars, task_chars=len(l0_text),
         window=int(window or budgets['window']),
         token_scale=round(scale, 3),
         compact_ratio=round(compact_ratio, 2),

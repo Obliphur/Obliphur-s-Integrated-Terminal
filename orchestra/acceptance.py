@@ -80,7 +80,35 @@ TEST_COMMAND = re.compile(
 _TEST_KEY = re.compile(rf'(?:run_test|pytest|unittest|script|{_RUNNERS}):[0-9a-f]{{64}}')
 
 
+def _test_argv(program, argv):
+    """只跳过有明确语义的解释器选项，绝不在 -c 字符串或普通程序参数中搜索测试名。"""
+    exe = str(program).replace('\\', '/').rsplit('/', 1)[-1].lower().removesuffix('.exe')
+    if not isinstance(argv, list) or not all(isinstance(v, str) for v in argv):
+        return []
+    if not re.fullmatch(r'py(?:thon[\d.]*)?', exe):
+        return argv
+    i = 0
+    if exe == 'py' and argv and re.fullmatch(r'-[23](?:\.\d+)?(?:-32|-64)?', argv[0]):
+        i += 1
+    while i < len(argv):
+        opt = argv[i]
+        if opt == '--':
+            return argv[i+1:] if i+1 < len(argv) and not argv[i+1].startswith('-') else []
+        if not opt.startswith('-') or opt == '-m':
+            return argv[i:]
+        if opt in ('-X', '-W', '--check-hash-based-pycs'):
+            i += 2
+        elif re.fullmatch(r'-(?:[BbEdIOPqRsSuvx]+|[XW].+)', opt):
+            i += 1
+        else:
+            return []
+    return []
+
+
 def _runner(program, argv):
+    argv = _test_argv(program, argv)
+    if any(arg in ('--help', '-h', '--version', '--collect-only', '--co') for arg in argv):
+        return ''
     program = str(program).replace('\\', '/').rsplit('/', 1)[-1].lower().removesuffix('.exe')
     if not isinstance(argv, list):
         return ''
@@ -167,7 +195,7 @@ def test_coverage(tool, args):
         return {}
     folder = args.get('folder') or ''
     cwd = args.get('cwd') or ''
-    targets, filtered = _extract_test_targets(kind, argv if isinstance(argv, list) else [])
+    targets, filtered = _extract_test_targets(kind, _test_argv(program, argv))
     return dict(_test_runner=kind, _test_targets=targets, _test_folder=str(folder), _test_cwd=str(cwd).replace('\\', '/'), _test_filtered=bool(filtered))
 
 
@@ -417,7 +445,9 @@ def read_targets(text):
 
 
 _LINE_RANGE = re.compile(r'(?:第\s*(\d+)\s*[-~～至到]\s*(\d+)\s*行|\blines?\s+(\d+)\s*[-–to]+\s*(\d+)\b)', re.I)
-_TEST_FILE_REQ = re.compile(r'''(?:运行|执行|跑(?:一下|通)?|通过|必须通过|测试|\brun\b)[ \t]*[「“`"']?((?:[\w./\\-]+/)?(?:test_[\w-]+|[\w-]+_test|[\w-]+_check)\.py(?:::[A-Za-z0-9_\[\]-]+)?|[\w]+(?:\.[\w]+)*\.test_[\w-]+)''', re.I)
+_PY_TEST_PREFIX = (r'py(?:thon[\d.]*)?(?:\.exe)?[ \t]+(?:-[23](?:\.\d+)?(?:-32|-64)?[ \t]+)?'
+                   r'(?:(?:-[BbEdIOPqRsSuvx]+|-[XW][ \t]*[^\s]+)[ \t]+)*')
+_TEST_FILE_REQ = re.compile(r'''(?:运行|执行|跑(?:一下|通)?|通过|必须通过|测试|\brun\b)[ \t]*[「“`"']?''' + '(?:' + _PY_TEST_PREFIX + ')?' + r'''((?:[\w./\\-]+[/\\])?(?:test_[\w-]+|[\w-]+_test|[\w-]+_check)\.py(?:::[A-Za-z0-9_\[\]-]+)?|[\w]+(?:\.[\w]+)*\.test_[\w-]+)''', re.I)
 _JSON_FILE_REQ = re.compile(r'(?:合法|有效|标准|纯)\s*JSON|JSON\s*格式', re.I)
 _LINK = re.compile(r'https?://[^\s)）]+', re.I)
 _ACK = re.compile(r'(?:已(?:经)?|全部)?(?:完成|处理完毕|搞定|翻译完毕|修复完毕|交付|完成翻译|完成调研|完成任务|翻译完成|修复|翻译|整理好)[。！!]*')

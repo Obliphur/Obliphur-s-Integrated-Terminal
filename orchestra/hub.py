@@ -131,6 +131,8 @@ class Hub:
             elif tree['status'] in ('失败','已中断','冷却重试中','预算挂起'):
                 active['resume_from'] = tree['status']
             tree.pop('clean_pause', None)
+            tree.pop('user_paused', None)
+            tree.pop('_clock_paused', None)
             # 手动续办不继承旧的自动等待许可。
             tree.pop('file_wait', None)
             if active['state'] in ('失败','已中断','等待授权','待确认','冷却重试中'):
@@ -273,6 +275,14 @@ class Hub:
                 any(req.get(k) for k in ('reset','files','batch_targets','scheduled','criterion','reference_targets',
                                          'attachment_target','budget_tokens','budget_cost','budget_policy'))):
             return
+        pause = communications.pause_command(text)
+        if pause is not None and req.get('source') == 'main':
+            active = [job for job in self.jobs.values() if job.desk is desk and not job.finished
+                      and job.t['status'] == '执行中' and job.state.get('target') == req.get('target')
+                      and (job.state.get('task') or '') == (req.get('task') or '')]
+            if active and (pause or any(job.t.get('user_paused') for job in active)):
+                require(len(active) == 1, '有多个运行任务，请在任务中心选择具体任务')
+                return active[0].set_user_pause(pause)
         ids = re.findall(r'(?<![a-zA-Z0-9])[0-9a-f]{24}(?![a-zA-Z0-9])', text)
         command = re.match(r'^(?:请)?(?:继续|接续|续办|重试|恢复)(?:执行|办理|处理|推进)?'
                            r'(?:刚才的?|上次的?|之前的?|原来?的?|上一[条个项])?(?:任务|工作|开发|计划)?(?:[，,：:。！!；;\s]|$)', text)
@@ -1067,10 +1077,15 @@ class Hub:
             if op=="queue":
                 require(req.get("source")=="main","只能从主管发起消息，其他员工仅可查看对话")
                 return self._continue_message(desk, req) or self.start(desk,req)
+            if op == 'task_pause':
+                job = self.jobs.get(req.get('id'))
+                require(job and job.desk is desk and req.get('source', 'main') == 'main'
+                        and type(req.get('value')) is bool, '请选择当前画布的运行任务')
+                return job.set_user_pause(req['value'])
             if op=="interject":
                 job = self.jobs.get(req.get('id'))
                 require(job and job.desk is desk, '当前画布没有该运行任务')
-                require(not desk.paused and job.state['status'] == '执行中', '任务当前不能插话')
+                require(not desk.paused and job.state['status'] in ('执行中', '已暂停'), '任务当前不能插话')
                 return communications.interject(job, req)
             if op in ('workspace_tree','workspace_preview','file_revisions','file_revision','file_rollback',
                       'task_file_preview','task_file_rollback'):

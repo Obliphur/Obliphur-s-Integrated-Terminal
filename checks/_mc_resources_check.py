@@ -325,15 +325,21 @@ def test_audit():
             (base / (key+'.json')).write_text(json.dumps(value), encoding='utf8')
         resources = ROOT / 'mc_bridge/src/main/resources'
         bridge = base / cat.BRIDGE
-        def jar(complete):
-            with zipfile.ZipFile(bridge, 'w') as z:
-                for name in ('fabric.mod.json','oit-bridge.mixins.json'):
-                    z.write(resources / name, name)
+        def jar(kind='formal', path=bridge):
+            with zipfile.ZipFile(path, 'w') as z:
+                z.write(resources / 'fabric.mod.json', 'fabric.mod.json')
                 cfg = json.loads((resources / 'oit-bridge.mixins.json').read_bytes())
+                refmap = cfg['refmap']
+                if kind == 'intermediary':
+                    del cfg['refmap']
+                z.writestr('oit-bridge.mixins.json', json.dumps(cfg))
                 for name in ['Bootstrap','Protocol','Managed','VoidSave'] + ['mixin/'+n for n in cfg['client']]:
-                    z.writestr('oit/bridge/'+name+'.class', b'structure-only')
-                if complete:
-                    z.writestr(cfg['refmap'], b'{}')
+                    header = bytes.fromhex('cafebabe00000041') if kind != 'invalid-class' else b''
+                    z.writestr('oit/bridge/'+name+'.class', header + b'structure-only')
+                if kind != 'intermediary':
+                    mapping = {} if kind == 'empty-refmap' else {'oit/bridge/mixin/WindowMixin': {'toggleFullscreen': 'method_4500'}}
+                    z.writestr(refmap, json.dumps({'mappings': mapping}))
+            return _sha(path.read_bytes())
         rt = {}
         for name in ('bin/javaw.exe','bin/server/jvm.dll','lib/modules'):
             rt[name] = dict(type='file', downloads=dict(raw=put('runtime/'+name, name.encode())))
@@ -378,10 +384,18 @@ def test_audit():
                     assetIndex=dict(put('assets/indexes/17.json', index), id='17'),
                     downloads=dict(client=put('libraries/client-1.21.1.jar', b'client')))
         meta('version', game)
-        build = lambda: audit.build(base, cache, bridge)
-        jar(False)
-        _expect(build, ValueError)
-        jar(True)
+        _expect(lambda: audit.build(base, cache, bridge), TypeError)  # 不得自行从桥导出审定摘要
+        reviewed = jar()
+        build = lambda: audit.build(base, cache, bridge, reviewed_bridge_sha256=reviewed)
+        _expect(lambda: audit.build(base, cache, bridge, reviewed_bridge_sha256=''), ValueError)
+        renamed = base/'oit-bridge-1.0.0-intermediary-r2.jar'
+        renamed.write_bytes(bridge.read_bytes())
+        _expect(lambda: audit.build(base, cache, renamed, reviewed_bridge_sha256=reviewed), ValueError)
+        for kind in ('intermediary', 'empty-refmap', 'invalid-class'):
+            unreviewed = jar(kind)
+            _expect(build, ValueError)  # 与独立审定摘要不符
+            _expect(lambda: audit.build(base, cache, bridge, reviewed_bridge_sha256=unreviewed), ValueError)
+        reviewed = jar()
         _expect(build, ValueError)  # 清单引用的内嵌依赖缺失
         api_fixture(True)
         meta('fabric', dict(loader, libraries=libs+libs[:1]))
@@ -421,11 +435,21 @@ def test_audit():
             requests.clear()
             inst.prepare(threading.Event(), None)
             assert requests == [cat.API_URL] and inst.inspect()['ready']
-            (game_dir/'mods/unmanaged.jar').touch()
+            unmanaged = game_dir/'mods/unmanaged.jar'
+            unmanaged.touch()
             _expect(lambda: cat.command(files,root,'1'*32), cat.Missing)
-            if os.name == 'nt':
-                bridge.write_bytes(b'changed')
-                _expect(lambda: cat.catalog(root,lambda h:True), cat.Missing)
+            unmanaged.unlink()
+            bridge.write_bytes(b'changed')
+            _expect(lambda: cat.command(files,root,'1'*32), cat.Missing)
+            # 即使人为将结构不合格的桥写入一份摘要匹配的合成锁，运行态仍拒绝。
+            unreviewed = jar('intermediary')
+            suspect = dict(json.loads(raw), bridge_sha256=unreviewed)
+            altered = json.dumps(suspect).encode()
+            (base/'mc_manifest.lock.json').write_bytes(altered)
+            with patch.object(cat, 'LOCK_SHA256', _sha(altered)):
+                _expect(lambda: cat.command(files,root,'1'*32), cat.Missing)
+                if os.name == 'nt':
+                    _expect(lambda: cat.catalog(root,lambda h:True), cat.Missing)
     return '合成制锁至启动参数'
 
 

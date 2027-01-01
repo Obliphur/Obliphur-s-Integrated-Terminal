@@ -143,6 +143,8 @@ def can_pause(tree):
 
 def restartable(tree):
     # 仅认明确、已落盘的安全边界；不从「没有错误」推断外部操作未执行。
+    if tree.get('user_paused'):
+        return False
     paid = paid_checkpoint(tree)
     if (tree.get('effect') or tree.get('approval') or tree.get('question') or tree['finished']
             or tree['seconds'] <= 0 or (not paid and tree['limit'] and tree['calls'] >= tree['limit'])
@@ -324,6 +326,31 @@ def _room_state_priority(kind):
     }.get(kind, 0)
 
 
+def node_clock(node, running=True):
+    """只投影已结算时长及当前区间，避免轮询时快照不断变化。"""
+    waits = dict(node.get('wait_seconds') or {})
+    active = node.get('phase') if running and not node.get('finished_at') else ''
+    return dict(started_at=node.get('started_at'), finished_at=node.get('finished_at'),
+                calls=node.get('calls', 0), work_seconds=max(0, node.get('phase_seconds', 0) - sum(waits.values())),
+                wait_seconds=waits, phase=active or '', phase_since=node.get('phase_since', 0) if active else 0)
+
+
+def clock_seconds(signal, now):
+    total = signal.get('work_seconds', 0) + sum((signal.get('wait_seconds') or {}).values())
+    since = signal.get('phase_since')
+    return max(0, int(total + (max(0, now - since) if since and signal.get('phase') else 0)))
+
+
+def run_seconds(intervals):
+    """运行区间按起点排序后合并，重叠区间只算一次。"""
+    end = total = 0
+    for left, right in sorted(intervals, key=lambda pair: pair[0]):
+        if right is not None:
+            total += max(0, right - max(left, end))
+            end = max(end, right)
+    return total
+
+
 def compute_room_states(tree, rooms_by_id=None):
     """计算画布员工的 P15 实时工作状态机与定向流转连线（空闲时不产生噪点）。"""
     status = tree.get('status', '')
@@ -346,6 +373,8 @@ def compute_room_states(tree, rooms_by_id=None):
             return
         row = dict(kind=kind, task_id=tree.get('id', ''), task_title=title, **extra)
         node = by_id.get(row.get('node_id'), {})
+        if node:
+            row.update(node_clock(node, status in ('执行中', '排队中') and not tree.get('finished') and not tree.get('_clock_paused')))
         if node.get('context_usage'):
             row['context_usage'] = node['context_usage']
         stall = node.get('stall_state') or {}
@@ -430,7 +459,7 @@ def can_cancel_active(state):
 
 
 def brief(state):
-    fields = 'id rev target source active status task title created done finished error question approval uncertain needs_renew batch_targets schedule_warnings simple_chat recovery'
+    fields = 'id rev target source active user_paused status task title created done finished error question approval uncertain needs_renew batch_targets schedule_warnings simple_chat recovery'
     row={k: state.get(k) for k in fields.split()}
     if row['approval']:
         row['approval']={'id':row['approval']['id'],'title':row['approval']['title']}
@@ -681,7 +710,7 @@ class Store:
                 if col not in cols:
                     kind = 'REAL' if col == 'cost_est' else 'INTEGER'
                     db.execute(f'ALTER TABLE turns ADD COLUMN {col} {kind} NOT NULL DEFAULT 0')
-            for col in ('profile_id', 'room_id'):
+            for col in ('profile_id', 'room_id', 'audit'):
                 if col not in cols:
                     db.execute(f"ALTER TABLE turns ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
             ensure_p16_schema(db)
@@ -713,19 +742,26 @@ class Store:
             self._insert_turn(db, '', kind, provider, time.time(), profile, room, stats)
 
     @staticmethod
-    def _insert_turn(db, run, node_id, provider, stamp, profile, room, stats):
+    def _insert_turn(db, run, node_id, provider, stamp, profile, room, stats, audit=None):
         values = tuple(stats or ())
         values += (0,) * (8 - len(values))
         db.execute('''INSERT INTO turns(run,node,provider,stamp,profile_id,room_id,
-                       duration_ms,in_chars,out_chars,in_tokens,out_tokens,cached_tokens,cost_est,estimated)
-                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
-                   (run, node_id, provider, stamp, profile, room, *values))
+                       duration_ms,in_chars,out_chars,in_tokens,out_tokens,cached_tokens,cost_est,estimated,audit)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                   (run, node_id, provider, stamp, profile, room, *values, json.dumps(audit, ensure_ascii=False) if audit else ''))
 
-    def save(self, tree, *, start=False, end=False, turn='', turn_node=None, turn_stats=None, turn_profile='', turn_room='', mail=None, clear=False, timeline=None, learning_graph=None):
+    def save(self, tree, *, start=False, end=False, turn='', turn_node=None, turn_stats=None, turn_audit=None, turn_profile='', turn_room='', mail=None, clear=False, timeline=None, learning_graph=None):
         now = time.time()
-        from .org_advisor import record_phases
+        from .org_advisor import record_phases, task_clock
         if tree.get('finished'):
             close_transient(tree)
+        if start or end:
+            tree.pop('_clock_paused', None)
+        if start and (tree.get('task_clock') or {}).get('state') == '执行中':
+            from .org_advisor import change_phase
+            for node in tree['nodes']:
+                change_phase(node, '', tree['task_clock']['stamp'])
+        task_clock(tree, now, restart=start)
         record_phases(tree, now)
         timeline = communications.events(tree) + list(timeline or [])
         # 每次快照都使上个标记失效，避免复用调用前或工具提交前的旧检查点。
@@ -760,7 +796,7 @@ class Store:
                 db.execute('INSERT INTO runs VALUES(?,?,?,NULL,?)',(tree['run'],ident,now,'执行中'))
             if turn:
                 self._insert_turn(db, tree['run'], turn_node or tree['current'], turn, now,
-                                  turn_profile, turn_room, turn_stats)
+                                  turn_profile, turn_room, turn_stats, turn_audit)
             if tree['finished']:
                 from .knowledge import finish_task
                 finish_task(db, ident)
@@ -1031,9 +1067,26 @@ class Store:
             ended = db.execute('SELECT MAX(ended) FROM runs WHERE task=?', (ident,)).fetchone()[0] if tree['finished'] else None
             rows=db.execute('''SELECT r.started,r.status,count(t.run) FROM runs r LEFT JOIN turns t ON t.run=r.id
                             WHERE r.task=? GROUP BY r.id ORDER BY r.started''',(ident,)).fetchall()
+            intervals = db.execute('SELECT id,started,ended FROM runs WHERE task=?', (ident,)).fetchall()
+            audits = [dict(json.loads(data), room=room, profile=profile, ms=ms)
+                      for data, room, profile, ms in db.execute('''SELECT t.audit,t.room_id,t.profile_id,t.duration_ms
+                      FROM turns t JOIN runs r ON r.id=t.run WHERE r.task=? AND t.audit!='' ORDER BY t.rowid''', (ident,))]
         fields=('id','parent','target','source','message','state','output','calls','action','directory','profile','tool_names','transport','supervisor','batch','batch_id','waiting_batch','depends_on','alias','live_op','recent_ops','error','communication','call_chain','pair_turn','progress_reports','coordinator','recipient','instructions','blocked','images_sent_count','context_usage')
         queue = tool_dispatch.counts(tree)
         diag = dict(tree.get('diagnostics', {}))
+        now = time.time()
+        if tree.get('task_clock'):
+            from .org_advisor import task_clock
+            snapshot = dict(tree, task_clock=dict(tree['task_clock']))
+            task_clock(snapshot, now)
+            diag['time_by_state'] = {k: v for k, v in snapshot['task_clock'].items() if k not in ('stamp', 'state')}
+        diag['run_seconds'] = run_seconds((start, now if stop is None and rid == tree.get('run')
+                                           and not tree.get('finished') and tree.get('status') == '执行中' else stop)
+                                          for rid, start, stop in intervals)
+        diag['node_times'] = [dict(room=n['target'], **node_clock(n, not tree.get('finished') and
+                              tree['status'] == '执行中' and not tree.get('_clock_paused'))) for n in tree['nodes']]
+        if audits:
+            diag['audit'] = audits
         batch = tool_dispatch.batch_status(tree, current(tree))
         if len(batch) > 1:
             diag['last_batch'] = batch

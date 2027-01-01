@@ -1079,7 +1079,7 @@ def _collect_employee_states(hub, desk, graph):
             continue
         title = str(st.get("title") or st.get("task") or st.get("message") or ident[:8]).strip()[:60]
         created = float(st.get("created") or st.get("started_at") or now)
-        elapsed = max(0, int(now - created))
+        task_elapsed = max(0, int((st.get('ended') or now) - created))
         approval = st.get("approval") if isinstance(st.get("approval"), dict) else None
         focus = str(st.get("active") or st.get("target") or "")
         signals = dict(st.get("room_states") or {})
@@ -1128,6 +1128,7 @@ def _collect_employee_states(hub, desk, graph):
                 signals[focus] = {"kind": "done", "op": "已完成"}
 
         for rid, sig in signals.items():
+            elapsed = tasks.clock_seconds(sig, now) if 'work_seconds' in sig else task_elapsed
             raw_kind = str(sig.get("kind") or "idle")
             if raw_kind == "idle":
                 continue

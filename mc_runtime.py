@@ -186,7 +186,11 @@ class Manager:
             try:
                 if op in ('login','switch'):
                     self._set('login','等待用户登录',player='',authorized=False)
+                    if self.stop.is_set():
+                        return
                     profile = identity.login(True, self.stop)
+                    if self.stop.is_set():
+                        return
                     self._set('off','已确认 Java 版权益',player=profile['name'],authorized=True)
                     if not self.want and not self.data['autostart']:
                         return
@@ -200,6 +204,8 @@ class Manager:
                     self._set('resources',str(exc),ready=False)
                     return
                 state = install.inspect()
+                if self.stop.is_set():
+                    return
                 self._set(**state, measured=True)
                 if op == 'inspect':
                     self._set('off' if state['ready'] else 'resources', '资源已就绪' if state['ready'] else '待准备')
@@ -207,6 +213,8 @@ class Manager:
                 if op in ('prepare','repair') or (not state['ready'] and self.data['auto_download']):
                     self._set('preparing','准备资源')
                     install.prepare(self.stop, self._progress)
+                    if self.stop.is_set():
+                        return
                     state = install.inspect()
                     self._set(**state)
                     # 安装可能跨过令牌有效期，启动时重新静默校验。
@@ -221,12 +229,16 @@ class Manager:
                     from mc_catalog import command
                     self._set('checking','校验运行环境')
                     files = install.launch()
+                    if self.stop.is_set():
+                        return
                     if not profile:
                         self._set('checking','核验账号',authorized=False,player='')
                         profile = identity.login(False, self.stop)
+                    if self.stop.is_set():
+                        return
                     self._set(player=profile['name'],authorized=True)
                     args, cwd = command(files, self.root, profile['id'])
-                    if not self._play(args, cwd, profile):
+                    if self.stop.is_set() or not self._play(args, cwd, profile):
                         break
                     profile = None
             except LoginError as exc:

@@ -21,11 +21,24 @@ def change_phase(n, phase, now):
         n.update(phase=phase, phase_since=now)
 
 
+def task_clock(tree, now, *, restart=False):
+    """按任务结算一份状态时长。恢复时只沿用上次落盘前确认的运行时长。"""
+    clock = tree.setdefault('task_clock', {})
+    previous = clock.get('state')
+    if previous:
+        elapsed = max(0, now - clock['stamp'])
+        if restart and previous == '执行中':
+            previous = '离线间隔'
+        clock[previous] = clock.get(previous, 0) + elapsed
+    clock.update(state='' if tree.get('finished') else ('已暂停' if tree.get('_clock_paused') else tree['status']),
+                 stamp=now)
+
+
 def record_phases(tree, now):
     """随任务检查点累计节点耗时；暂停、确认和冷却期间不计入下属等待。"""
     nodes = tree['nodes']
     queued = tree['status'] == '排队中'
-    running = tree['status'] == '执行中'
+    running = tree['status'] == '执行中' and not tree.get('_clock_paused')
     children = defaultdict(list)
     for child in nodes:
         if child.get('parent') and child['state'] not in ('已完成', '已接收', '已取消', '已改派', '已接管'):

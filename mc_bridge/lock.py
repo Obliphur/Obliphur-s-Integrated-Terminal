@@ -1,6 +1,5 @@
 """维护者离线制锁：从已审计的官方元数据和独立构建缓存生成候选；不联网、不激活。"""
 from pathlib import Path
-from urllib.parse import urlsplit
 import argparse
 import hashlib
 import json
@@ -9,7 +8,7 @@ import sys
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from mc_catalog import API_COORD, API_PATH, API_URL, API_VERSION, BRIDGE, _validated
+from mc_catalog import API_COORD, API_PATH, API_URL, API_VERSION, BRIDGE, Missing, _validated, _verified_bridge
 from mc_resources import Install, _rel
 
 
@@ -44,31 +43,21 @@ def windows(item):
     return allowed
 
 
-def build(source, cache, bridge):
+def build(source, cache, bridge, *, reviewed_bridge_sha256):
+    require(bridge == source / BRIDGE, '正式桥必须位于审计目录且使用正式文件名')
+    try:
+        _verified_bridge(bridge, reviewed_bridge_sha256)
+    except Missing as exc:
+        raise ValueError(str(exc)) from exc
+
     def metadata(name):
         return json.loads(inside(source, name+'.json').read_bytes())
     game, runtime, fabric = (metadata(k) for k in ('version','runtime','fabric'))
     require(game['id']=='1.21.1' and game['javaVersion']['majorVersion']==21, '游戏版本不符')
     require(fabric['id']=='fabric-loader-0.16.10-1.21.1' and
             fabric['mainClass']=='net.fabricmc.loader.impl.launch.knot.KnotClient','Loader 不符')
-    with zipfile.ZipFile(bridge) as jar:
-        meta = json.loads(jar.read('fabric.mod.json'))
-        require(meta.get('id') == 'oit_bridge' and meta.get('version') == '1.0.0'
-                and meta.get('environment') == 'client'
-                and meta.get('depends') == {'fabricloader': '=0.16.10', 'minecraft': '=1.21.1', 'java': '>=21'}
-                and meta.get('mixins') == ['oit-bridge.mixins.json'], '桥版本或依赖与受管实例不符')
-        config = json.loads(jar.read('oit-bridge.mixins.json'))
-        hooks = {'WindowMixin', 'ClientMixin', 'MouseMixin', 'KeyboardMixin', 'ServerMixin'}
-        require(config.get('required') is True and config.get('package') == 'oit.bridge.mixin'
-                and config.get('refmap') == 'oit-bridge-refmap.json'
-                and set(config.get('client', [])) == hooks, '桥钩子配置不完整')
-        required = {'oit/bridge/' + name + '.class' for name in ('Bootstrap', 'Managed', 'Protocol', 'VoidSave')}
-        required.update('oit/bridge/mixin/' + name + '.class' for name in hooks)
-        required.add('oit-bridge-refmap.json')
-        require(len(set(jar.namelist())) == len(jar.namelist()) and required <= set(jar.namelist())
-                and all(jar.getinfo(name).file_size for name in required), '桥缺少类或映射，或含重复条目')
     lock = dict(version=1,minecraft='1.21.1',java_major=21,platform='windows-x64',loader='0.16.10',
-                bridge_sha256=hashes(bridge)[0],libraries=[],runtime=[],natives=[],assets=[],mods=[])
+                bridge_sha256=reviewed_bridge_sha256,libraries=[],runtime=[],natives=[],assets=[],mods=[])
     seen = {}
     def put(path, entry, component):
         file = inside(cache, path)
@@ -150,11 +139,13 @@ def build(source, cache, bridge):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('audit',type=Path,help='专用审计目录，内含四份元数据、cache/ 与正式桥 jar')
+    p.add_argument('--reviewed-bridge-sha256', required=True,
+                   help='由独立构建审查确认的正式 remapJar SHA-256；不得用待审查输入自行计算代替')
     args = p.parse_args()
     source = args.audit.resolve(strict=True)
     cache = source/'cache'
     require(cache.is_dir() and cache.resolve()==cache,'缓存目录无效')
-    raw,digest = build(source,cache,inside(source,BRIDGE))
+    raw,digest = build(source,cache,source / BRIDGE, reviewed_bridge_sha256=args.reviewed_bridge_sha256)
     with (source/'mc_manifest.candidate.json').open('xb') as out:
         out.write(raw)
     print('候选 SHA-256（尚未启用）：',digest)

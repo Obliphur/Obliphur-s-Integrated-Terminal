@@ -1,4 +1,5 @@
 """P17 组织通信：批次生命周期、插话队列、广播和循环熔断。"""
+import re
 import time
 import secrets
 import threading
@@ -176,6 +177,18 @@ def _can_inject(job, node):
             and room.get('overrides', {}).get(node['source'], room.get('policy')) != 'receive')
 
 
+def pause_command(text):
+    """只接受独立祈使句，否定、疑问、引用和带其他指令的消息仍按普通正文处理。"""
+    if not isinstance(text, str):
+        return None
+    text = text.strip().rstrip('。！!.').strip()
+    if re.fullmatch(r'(?:请)?(?:先)?(?:停停|停一下|暂停|暂停一下|暂停执行|暂停当前任务|暂停这个任务|停止执行)', text):
+        return True
+    if re.fullmatch(r'(?:请)?(?:继续|恢复|恢复执行|继续执行|恢复当前任务)', text):
+        return False
+    return None
+
+
 def interject(job, req):
     require(req.get('source', 'main') == 'main', '插话只能由主管发起')
     with job.tree_lock:
@@ -188,6 +201,10 @@ def interject(job, req):
         require(len(matches) == 1, '请选择一个正在执行或等待子任务的节点')
         node = matches[0]
         require(_can_inject(job, node), '该节点不能处理插话，请直接发送新消息')
+        pause = pause_command(req.get('message'))
+        if pause is True or pause is False and job.t.get('user_paused'):
+            return job.set_user_pause(pause)
+        require(not job.t.get('user_paused'), '请先恢复本任务')
         item, created = _enqueue(job.t, node, req.get('message'), 'main', 'interject')
         if created:
             job.save(timeline=[job.event(node['target'], 'interject_queued', '插话排队：' + item['message'][:100], node['id'], 'main')])
@@ -503,6 +520,8 @@ class CircuitOpen(Exception):
 
 def admit(job, parent, children):
     """在建边的锁内一次校验整批，避免续办重复计数或半批入队。"""
+    if job.t.get('user_paused'):
+        job.check()
     trial = {'pair_turns': dict(job.t.get('pair_turns', {}))}
     for child in children:
         reason = register(trial, child, parent)

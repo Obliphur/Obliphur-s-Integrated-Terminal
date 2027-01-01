@@ -33,7 +33,7 @@ DESCRIPTIONS = {
     "submit_result":"静默提交工作成果", "remember":"申请记录长期记忆（scope 可选 work 工作记忆 或 persona 个性记忆，默认 work）",
     "list_files":"列出目录", "read_file":"读取授权范围内的文本", "write_file":"写入授权范围内的文本",
     "generate_image":"调用配置的生图模型新建工作区 PNG，逐次审批并可能计费。需参考图时 references 必须填本次收到的图片编号数组（从 1 开始，不计文本），纯文字填 []，禁止悄悄降级",
-    "run_program":"L5：直接运行本机程序，arguments 为独立字符串参数数组，cwd 为工作目录，不解析 shell 语法",
+    "run_program":"L5：优先使用专用工具，否则直接运行目标程序，不默认用 PowerShell 包装。arguments 为独立字符串参数数组，cwd 为工作目录，不解析 shell 语法",
     "run_test":"运行指定自检", "request_access":"申请更多权限",
     "courses":"查询 OIT 课程", "progress":"查询学习进度",
     "schedule_task":"按用户明确要求创建单次或周期定时任务，需批准；后台无文件、委托、MCP 权限",
@@ -104,6 +104,7 @@ _PARAM_SPECS = {
         items=dict(
             type="object", required=["target", "message"], additionalProperties=False,
             properties=dict(
+                write_paths=dict(type="array", maxItems=32, items=dict(type="string"), description="拟修改的相对文件路径，仅用于调度，不授予权限"),
                 id=dict(type="string"), lightweight=dict(type="boolean"), artifact_id=dict(type="string"),
                 target=dict(type="string", description="已连接的员工名称"),
                 message=dict(type="string", description="交给该员工的指令"),
@@ -117,6 +118,7 @@ _PARAM_SPECS = {
         items=dict(
             type="object", required=["target", "message"], additionalProperties=False,
             properties=dict(
+                write_paths=dict(type="array", maxItems=32, items=dict(type="string"), description="拟修改的相对文件路径，仅用于调度，不授予权限"),
                 id=dict(type="string", description="步骤短代号，默认按顺序 s1、s2 等"),
                 lightweight=dict(type="boolean"),
                 target=dict(type="string", description="已连接的员工名称"),
