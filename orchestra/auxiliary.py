@@ -45,7 +45,8 @@ def _parse(raw, candidates):
 def prepare(job, node, room, tools):
     """新任务至多尝试一次。只把展示标题存入任务快照，检索提示不跨运行继承。"""
     tree = job.t
-    ref = job.graph.get('auxiliary_profile')
+    from . import task_config
+    ref = tree.get('bindings', {}).get('auxiliary', job.graph.get('auxiliary_profile'))
     if (not ref or node is not tree['nodes'][0] or tree['runs'] != 1 or tree['calls'] or node.get('parent')
             or node['source'] != 'main' or node['kind'] == 'notice' or node.get('pending') or node.get('budget_reply')
             or tree.get('scheduled') or tree.get('batch_targets') or tree.get('portal_hops') or tree.get('branch_of')
@@ -64,6 +65,8 @@ def prepare(job, node, room, tools):
     prompt = json.dumps(dict(message=message[:800], topics=_TOPICS, candidates=candidates), ensure_ascii=False)
     try:
         cfg = profiles.auxiliary_api(job.desk.catalog, ref)
+        if not task_config.can_send(tree, ref, cfg):
+            return {}
         key = scheduler.identity(ref, 'api', cfg)
         # 不让辅助请求触发的限流阻塞共用同一账号的主请求。
         slot = scheduler.acquire(key, scheduler.limit(job.graph, ref), job.cancel, .05, 'background', cooldown_seconds=0)
@@ -80,6 +83,8 @@ def prepare(job, node, room, tools):
         if started is not None or not output or output > _MAX_OUTPUT or job.desk.paused:
             raise metering.BudgetBlocked('跳过辅助请求')
         job.check()
+        if not task_config.can_send(tree, ref, profiles.auxiliary_api(job.desk.catalog, ref)):
+            raise metering.BudgetBlocked('辅助配置已变化')
         with job.tree_lock:
             if reserve := ctx.get('_reserve_output'):
                 reserve(output)

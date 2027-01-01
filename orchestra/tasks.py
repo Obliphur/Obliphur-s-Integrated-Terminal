@@ -532,6 +532,8 @@ def _stop_report(tree, first):
         hint = '有操作尚未核实，请先在任务详情核对。'
     elif tree['seconds'] <= 0 or (tree['limit'] and tree['calls'] >= tree['limit']):
         hint = '执行额度已用尽，请在任务详情核对后延长。'
+    elif tree['status'] == '已中断' and '核对' in tree.get('error', '') and '配置' in tree['error']:
+        hint = '配置有变化，请在任务详情中核对并调整。'
     else:
         hint = '可在原任务中继续。'
     return f"系统回执：任务{tree['status']}。{summary}{hint}"

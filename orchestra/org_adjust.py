@@ -200,6 +200,8 @@ def rebind(tree, graph, version, *, reassign_to="", reason=""):
     require(not tree["finished"], "任务已结束，不能再调整")
     require(tree["status"] not in ("排队中", "执行中"), "任务正在运行，请先等待暂停或取消")
     diff = diff_scope(tree, graph, version)
+    if tree.get('bindings', {}).get('blocked'):
+        diff['changed'] = True
     # 无论是否变更，重绑定一律作废旧授权令牌，防止绕过审批
     old_approval = tree.pop("approval", None)
     had_approval = bool(old_approval)
@@ -299,6 +301,7 @@ def rebind(tree, graph, version, *, reassign_to="", reason=""):
     if diff['changed'] or reassign_to:
         work_progress.unbind(tree)
     tree["scope"] = tasks.scope(graph)
+    tree.pop('bindings', None)
     tree["version"] = version
     tree["graph"] = graph["revision"]
     tree["org_snapshot"] = snapshot(graph)

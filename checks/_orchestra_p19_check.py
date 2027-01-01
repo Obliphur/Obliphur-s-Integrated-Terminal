@@ -393,11 +393,146 @@ def check_auxiliary(root):
         hub.close()
 
 
+def check_hot_config(root):
+    """任务执行中修改真实临时目录配置，不连接外部服务。"""
+    from copy import deepcopy
+    from orchestra import board, task_config, tasks
+    from orchestra.runtime import Job
+    hub = Hub(Desk(root / 'Hot' / 'Orchestra'))
+    desk = hub.main
+    catalog = desk.catalog
+
+    def save(name, model, ref='', port=11434):
+        data = hub.request(dict(op='config_save', version=catalog.stamp(), preset='custom', ref=ref,
+                                name=name, protocol='openai', base_url=f'http://localhost:{port}/v1', model=model))
+        return data['ref']
+
+    def run(action, status='已完成', *, tool=False):
+        seen = []
+
+        def turn(chat, prompt, folder, ctx):
+            seen.append((chat['model'], chat['id']))
+            if len(seen) == 1:
+                action()
+                if tool:
+                    return json.dumps(dict(tool='read_whiteboard', args={})), '', 'mock'
+            assert len(seen) <= 2
+            return json.dumps(dict(reply='已收到')), '', 'mock'
+
+        with patch('orchestra.runtime.turn', turn):
+            tid = queue(hub, board.load(desk.folder), '请概括歌单')
+            wait(hub, tid, status)
+        tree = desk.tasks.load(tid)
+        assert tree['calls'] == len(seen)
+        assert 'localhost' not in str(tree['bindings']) and 'api_key' not in str(tree['bindings'])
+        if len(seen) == 2:
+            assert seen[0][1] != seen[1][1]
+        return tree, [m for m, _ in seen]
+
+    try:
+        main = save('主要', 'large')
+        backup = save('备用', 'small')
+        alt = save('同接口', 'medium')
+        g = board.load(desk.folder)
+        g['rooms'][1].update(profile=main, backup=backup, policy='always')
+        g['rooms'][2].update(profile=alt, policy='always')
+        g = hub.request(dict(op='save_board', board=g))
+        req = dict(source='main', target='one', message='待续办')
+        job = Job(desk, req, g)
+        job.t['host_grants'] = ['保留']
+        job.t['nodes'][0].update(budget_reply=['已计量', '', 'mock'], reply_stamp='已保存')
+        old = deepcopy(job.t)
+        old.pop('bindings')
+
+        def unrelated():
+            save('无关', 'spare')
+            current = board.load(desk.folder)
+            current['rooms'][1]['x'] += 12
+            current = hub.request(dict(op='save_board', board=current))
+            unsafe = deepcopy(current)
+            unsafe['rooms'][1]['level'] = 5
+            reject(lambda: hub.request(dict(op='save_board', board=unsafe)))
+            hub.request(dict(op='update_canvas', revision=current['revision'], theme='blue', auxiliary_profile=alt))
+
+        tree, seen = run(unrelated)
+        assert seen == ['large'] and tree['version'] != catalog.stamp()
+        job.check()
+        assert job.t['host_grants'] == ['保留'] and tasks.paid_checkpoint(job.t)
+        graph = board.load(desk.folder)
+        assert graph['auxiliary_profile'] == alt and not job.t['bindings']['auxiliary']
+        assert not hub.request(dict(op='org_diff', id=tree['id']))['changed']
+        reject(task_config.refresh, tree=old, graph=graph, catalog=catalog)
+        hub.request(dict(op='update_canvas', revision=graph['revision'], auxiliary_profile=''))
+        # 没有外部操作的最终答复不为换模型另付一次费用。
+        assert run(lambda: save('主要', 'large2', main))[1] == ['large']
+        paused = Job(desk, req, board.load(desk.folder))
+        paused.t.update(status='等待授权', approval={'owner': paused.id})
+        tasks.current(paused.t).update(pending={'tool': 'write_file', 'args': {}})
+        tree, seen = run(lambda: save('主要', 'next', main), tool=True)
+        reject(paused.check)
+        assert paused.t['approval'] and tasks.current(paused.t)['pending']
+        assert seen == ['large2', 'next'] and not tasks.paid_checkpoint(tree)
+        assert not tree['nodes'][0].get('evidence')
+
+        def change_room():
+            current = board.load(desk.folder)
+            current['rooms'][1]['profile'] = alt
+            hub.request(dict(op='save_board', board=current))
+
+        # 空闲员工换到另一接收方不应让主管停工，亦不可继承旧任务的数据接收资格。
+        assert run(lambda: save('同接口', 'medium', alt, 11435))[1] == ['next']
+        save('同接口', 'medium', alt)
+        assert run(change_room, tool=True)[1] == ['next', 'medium']
+        tree, seen = run(lambda: save('同接口', 'medium', alt, 11435), '已中断')
+        assert seen == ['medium'] and tasks.paid_checkpoint(tree) and not tree.get('effect')
+        assert hub.request(dict(op='org_diff', id=tree['id']))['changed']
+        reject(lambda: hub.request(dict(op='retry', id=tree['id'], rev=tree['rev'])))
+        with patch('orchestra.runtime.turn', return_value=(json.dumps(dict(reply='已核对')), '', 'mock')) as model:
+            hub.request(dict(op='rebind_task', id=tree['id'], rev=tree['rev'], confirm=True, resume=True))
+            wait(hub, tree['id'])
+            assert model.call_count == 1
+        # 新宿主加载持久化任务：无关配置变化不应使已排队任务丧失自动恢复资格。
+        pending = Job(desk, req, board.load(desk.folder))
+        desk.tasks.save(pending.t)
+        save('重启前新增', 'unused')
+        hub.close()
+        hub = Hub(Desk(desk.folder))
+        desk, catalog = hub.main, hub.main.catalog
+        restored = desk.tasks.load(pending.id)
+        assert restored.get('restart_pending') and restored.get('bindings')
+        with patch('orchestra.runtime.turn', return_value=(json.dumps(dict(reply='已恢复')), '', 'mock')) as model:
+            with hub.lock:
+                hub.start(desk, {}, restored)
+            wait(hub, pending.id)
+            assert model.call_count == 1
+        original = catalog.resolve
+        missing = set()
+
+        def resolve(ref):
+            if ref in missing:
+                raise ValueError('配置已失效')
+            return original(ref)
+
+        def remove():
+            missing.add(alt)
+            save('模拟外部更新', 'new')
+
+        with patch.object(catalog, 'resolve', resolve):
+            assert run(remove, tool=True)[1] == ['medium', 'small']
+            assert run(lambda: None)[1] == ['small']
+            missing.add(backup)
+            reject(lambda: queue(hub, board.load(desk.folder), '两个模型都不可用'))
+        print('无关配置、布局、同接口切换、接收方核对、失效回退及旧断点保护 OK')
+    finally:
+        hub.close()
+
+
 def main():
     root = Path(tempstore.mkdtemp('misc', prefix='orchestra-p19-'))
     try:
         check_provider(root)
         check_auxiliary(root)
+        check_hot_config(root)
         check_slots()
         check_budget(root)
         print('Orchestra P19 OK')

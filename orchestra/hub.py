@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from . import artifacts, board, areas, tasks, relations, planner, meetings, metrics, org_adjust, org_advisor, memories
 from . import rehearsal, office_design, office_outfits
-from . import communications, files_flow
+from . import communications, files_flow, task_config
 from .board import require
 from .runtime import Job
 from . import metering, scheduler, idle_context, delivery, verifier, progress_eval, work_progress
@@ -110,17 +110,15 @@ class Hub:
                 tree = tasks.create_batch(req, graph, desk.catalog.stamp())
                 for child in tree['nodes'][1:]:
                     target = child['target']
-                    board.route(graph, dict(req, target=target), desk.catalog)
+                    task_config.available_route(graph, dict(req, target=target), desk.catalog)
                     require(relations.allowed(graph,'main',target,child['action']), '该方向不允许发送消息')
                     require(not next(r for r in graph['rooms'] if r['id']==target).get('paused'), '批次员工已暂停')
             else:
-                board.route(graph,req,desk.catalog)
+                task_config.available_route(graph,req,desk.catalog)
                 require(relations.allowed(graph,req['source'],req['target'],'notice' if req.get('kind')=='notice' else 'send'),
                         '该方向不允许发送消息')
         else:
-            require((tree.get('scope') == tasks.scope(graph) or tree.get('scope') == tasks.scope(graph, legacy=True))
-                    and desk.catalog.stamp()==tree['version'],
-                    '配置或授权已变化，不能续办；请恢复原设置或新建任务')
+            task_config.refresh(tree, graph, desk.catalog)
             require(not tree.get('effect'),'请先在原任务中核实上次操作是否已生效')
             # 统一在授权核验后、排队落盘前迁移。只读详情和已终结历史不走此路径。
             root = next(n for n in reversed(tree['nodes']) if not n.get('parent'))
@@ -140,6 +138,8 @@ class Hub:
                 active.pop('error',None)
             tree.update(status='排队中',error='',question='',graph=graph['revision'],scope=tasks.scope(graph))
             tree.pop('approval',None)
+        if tree is not None:
+            task_config.bind(tree, org_adjust.with_temporary(graph, tree), desk.catalog)
         job=Job(desk,req,graph,tree=tree,approval=grant)
         job.db.save(job.t,clear=True,timeline=timeline)
         job.state=tasks.public(job.t)
@@ -296,7 +296,7 @@ class Hub:
         state = candidates[0]
         require(ids or state['id']==matches[-1]['id'], '最近一条任务已结束，请指定要续办的原任务编号')
         graph = board.load(desk.folder)
-        board.route(graph, req, desk.catalog)
+        task_config.available_route(graph, req, desk.catalog)
         require(relations.allowed(graph, 'main', req['target'], 'send'), '该方向不允许发送消息')
         require(state['status'] in ('失败','已中断','部分完成') and not state.get('approval') and not state.get('uncertain'),
                 '请在原任务中处理当前状态，未新建任务')
@@ -903,8 +903,7 @@ class Hub:
                     g['seconds'] = req['seconds']
                 if 'auxiliary_profile' in req and req['auxiliary_profile'] != g.get('auxiliary_profile', ''):
                     from .profiles import auxiliary_api
-                    require(not desk.busy and not any(j.desk is desk and not j.finished for j in self.jobs.values()),
-                            '任务期间请勿更改轻量辅助模型')
+                    # 已入队任务固定辅助配置；新选择只对后续新任务生效。
                     if req['auxiliary_profile'] != '':
                         auxiliary_api(catalog, req['auxiliary_profile'])
                     g['auxiliary_profile'] = req['auxiliary_profile']
@@ -1265,7 +1264,14 @@ class Hub:
             if op=='org_diff':
                 t=desk.tasks.load(req['id'])
                 g=board.load(desk.folder)
-                d=org_adjust.diff_scope(t,g,catalog.stamp())
+                try:
+                    task_config.refresh(t, g, catalog)
+                except task_config.Changed as exc:
+                    d = org_adjust.diff_scope(t, g, catalog.stamp())
+                    d['changed'] = True
+                    d['summary'].append(str(exc))
+                else:
+                    d = org_adjust.diff_scope(t, g, t['version'])
                 d['reassign_candidates']=org_adjust.reassign_candidates(t,org_adjust.with_temporary(g,t))
                 d['rev']=t['rev']
                 d['uncertain']=bool(t.get('effect'))
@@ -1277,6 +1283,7 @@ class Hub:
                 g=board.load(desk.folder)
                 reassign_to=str(req.get('reassign_to','') or '').strip()
                 t,diff_info,tl=org_adjust.rebind(t,g,catalog.stamp(),reassign_to=reassign_to,reason=str(req.get('reason','') or ''))
+                task_config.bind(t, org_adjust.with_temporary(g, t), catalog)
                 if diff_info['changed'] or reassign_to:
                     for node in t['nodes']:
                         if node.pop('user_form', None) and node['state'] == '待确认':
@@ -1579,12 +1586,17 @@ class Hub:
                     desk.save(c)
                 return graph
             if op=="save_board":
-                require(not any(j.desk is desk and not j.finished for j in self.jobs.values()),"任务期间请勿更改画布")
+                active = any(j.desk is desk and not j.finished for j in self.jobs.values())
                 with desk.lock:
                     previous = board.load(desk.folder)
                     # 只有画布属性可变更辅助配置；布局撤销、旧客户端保存都沿用当前值。
                     req = dict(req, board=dict(req['board'], auxiliary_profile=previous.get('auxiliary_profile', '')))
-                    graph = desk.request(req)
+                    if active:
+                        board.validate(req['board'])
+                        require(task_config.layout_only(previous, req['board']), '任务期间不能更改组织、执行策略或授权')
+                        graph = board.update(desk.folder, req['board'])
+                    else:
+                        graph = desk.request(req)
                     if key not in self.idle_ready or self._idle_settings(previous) != self._idle_settings(graph):
                         self._refresh_idle(key, desk, graph)
                 return graph
@@ -1860,7 +1872,7 @@ class Hub:
                     if state and state['rev'] == tree['rev'] and state.get('resume_at', 0) > time.time():
                         continue
                     from . import stage_wait
-                    require(tree['scope'] == tasks.scope(g) and desk.catalog.stamp() == tree['version'], '配置或授权已变化')
+                    task_config.refresh(tree, g, desk.catalog)
                     room = areas.effective(g, board.effective_rooms(g, desk)[cur['target']])
                     text = stage_wait.poll(tree, cur, room)
                     if not text:
@@ -1882,6 +1894,9 @@ class Hub:
                 if tree.pop('file_wait', None):
                     cur['state'] = '已中断'
                     tree.update(status='已中断', error='已停止等待：'+str(exc)[:300])
+                elif isinstance(exc, task_config.Changed):
+                    cur['state'] = '已中断'
+                    tree.update(status='已中断', error=str(exc))
                 else:
                     tree.update(status='失败', error='冷却恢复失败：'+str(exc)[:300])
                 desk.tasks.save(tree, end=True)

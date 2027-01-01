@@ -14,7 +14,7 @@ import time
 from . import approvals, artifacts, areas, board, bridge, memories, org_adjust, protocol, relations, metering, scheduler, tasks, verifier, workspace
 from .board import require
 from . import image_tool, chat_images, communications, files_flow, decisions, idle_context, work_progress, delegation, experience, acceptance, work_state, loop_guard, progress_eval, telemetry, devkit
-from . import auxiliary, delivery_state, tool_registry, tool_dispatch, tool_queue, tool_recovery, capabilities, team_flow, subtask_results, context_assembler
+from . import task_config, auxiliary, delivery_state, tool_registry, tool_dispatch, tool_queue, tool_recovery, capabilities, team_flow, subtask_results, context_assembler
 from .engine import ClientProbeFailed, PromptBlocked, turn
 from .stream import preview
 from .recovery import TRANSIENT, REBUILD, classify_error as _classify_error
@@ -219,6 +219,9 @@ class Job:
         self.t = tree or tasks.create(req, graph, desk.catalog.stamp())
         self.id = self.t['id']
         self.graph = org_adjust.with_temporary(graph, self.t)
+        # 已有快照由 Hub 在入队前核对；纯回放构造不替旧任务补签。
+        if tree is None:
+            task_config.bind(self.t, self.graph, desk.catalog)
         self.rooms = board.effective_rooms(self.graph, self.desk)
         if not self.t.get('effect') and self.t.get('effect_node'):
             # Hub 核实已执行后会移除 pending；不能只靠提示词要求模型不重发。
@@ -480,14 +483,23 @@ class Job:
             self.save(turn=provider, turn_node=n['id'], turn_profile=ref, turn_room=ctx.get('review_room', n['target']),
                       turn_stats=(duration, len(message), len(raw or ''), *stats), timeline=events)
 
+    def _model_changed(self, target):
+        return task_config.generation(self.t, target) != getattr(self.local, 'generation', 0)
+
+    def _refresh_config(self):
+        with self.tree_lock:
+            graph = board.load(self.desk.folder)
+            moved = graph['revision'] != self.t['graph']
+            task_config.refresh(self.t, graph, self.desk.catalog, running=True)
+            if moved:
+                self.graph = org_adjust.with_temporary(graph, self.t)
+                self.rooms = board.effective_rooms(self.graph, self.desk)
+
     def check(self):
         require(not self.closing.is_set(), '工作台正在退出')
         require(not self.cancel.is_set(), '已取消')
         require((self.pause_started or time.monotonic()) < self.deadline, '任务超时')
-        require(self.desk.catalog.stamp() == self.t['version'], '配置已变化，请核对后重新开始')
-        # 同任务的并行增员须完成画布替换和本任务版本更新后再判断。
-        with self.tree_lock:
-            require(self.t['graph'] == board.load(self.desk.folder)['revision'], '画布已改变，请核对后重新开始')
+        self._refresh_config()
         if self.desk.paused:
             with self.tree_lock:
                 if self.pause_started is None:
@@ -502,8 +514,7 @@ class Job:
                     self.pause_started = None
                     self.state['status'] = self.t['status']
             require(not self.cancel.is_set(), '已取消')
-            require(self.desk.catalog.stamp() == self.t['version'] and self.t['graph'] == board.load(self.desk.folder)['revision'],
-                    '暂停期间配置已变化，请核对后重新开始')
+            self._refresh_config()
 
     def save(self, *, timeline=None, **kwargs):
         with self.tree_lock:
@@ -1036,8 +1047,7 @@ class Job:
             self.batch_changed.notify_all()
             return
         require(not self.desk.paused, '已暂停全部任务')
-        require(self.t['graph'] == board.load(self.desk.folder)['revision'] and
-                self.t['version'] == self.desk.catalog.stamp(), '配置或授权已变化，请核对后重新开始')
+        self._refresh_config()
         if req.get('task_scope') is True:
             require(approval.get('scope_label') and approval.get('scope') and req.get('rev') == self.t['rev'],
                     '当前操作不支持任务授权或授权已过期')
@@ -1256,6 +1266,8 @@ class Job:
             if failed and not (parent.get('coordinator') and self.t.get('required_rooms') and not self.cancel.is_set()):
                 if not self._in_branch():
                     self.t['current'] = failed['id']
+                if failed['state'] == '已中断':
+                    raise task_config.Changed(failed.get('error') or '并行任务需要核对配置')
                 raise RuntimeError(failed.get('error') or '并行子任务执行失败')
             summary = json.dumps([
                 dict(id=c.get('alias') or c['id'], target=c['target'], room=self._room_name(c['target']),
@@ -1339,7 +1351,7 @@ class Job:
                     self.branch_requests[cur_id] = (n, root_child_id, resume)
                     self._publish_branch_request()
         except Exception as exc:
-            status = '已中断' if self.closing.is_set() else '已取消' if self.cancel.is_set() else '失败'
+            status = '已中断' if self.closing.is_set() or isinstance(exc, task_config.Changed) else '已取消' if self.cancel.is_set() else '失败'
             with self.tree_lock:
                 n = self._node(cur_id)
                 n['state'] = status
@@ -1420,6 +1432,8 @@ class Job:
         except Exception as exc:
             with self.tree_lock:
                 status = '已中断' if self.closing.is_set() else '已取消' if self.cancel.is_set() else '失败'
+                if isinstance(exc, task_config.Changed) and status == '失败':
+                    status = '已中断'
                 if self.closing.is_set():
                     # 只有已确认安全的工作边界允许重启续办。取消、原生调用、授权和未知副作用不获取许可。
                     tool_dispatch.recover(tree)
@@ -1714,7 +1728,24 @@ class Job:
             self.save(timeline=[self.event(n['source'], 'supervised', f"监督决定：{action}" + (f"（{detail[:60]}）" if detail else ''), n['id'])])
         return result
 
+    def _select_profile(self, n, room):
+        ref = n.get('override_profile') or room.get('backup' if n.get('backup') else 'profile', '')
+        records = self.t.get('bindings', {}).get('profiles', {})
+        if not ref.startswith('oit:') or (records.get(ref) or {}).get('valid'):
+            return
+        backup = room.get('backup', '')
+        if (not n.get('override_profile') and not n.get('backup') and backup and backup != ref
+                and not self.t.get('effect') and not n.get('pending') and not n.get('tool_queue')
+                and not n.get('budget_reply') and room.get('mode', 'controlled') != 'native'
+                and (records.get(backup) or {}).get('valid') and records[backup]['api']):
+            n.update(backup=True, images_sent=False)
+            self.log('主配置不可用 · 使用已绑定备用模型', node=n)
+            return
+        raise task_config.Changed('当前模型不可用，请恢复配置或在原任务核对并调整')
+
     def route(self, n):
+        if n['target'] in self.t.get('bindings', {}).get('blocked', ()):
+            raise task_config.Changed('配置或授权已变化，请先核对新接收方')
         graph = self.graph
         if n.get('override_profile') or n.get('backup'):
             graph = copy.deepcopy(graph)
@@ -1785,6 +1816,13 @@ class Job:
                     queued = None
                     self.check()
                     with self.tree_lock:
+                        if chat is not None and self._model_changed(n['target']):
+                            raise SwitchProfile()
+                        if local.get('context_profile') and ref != local['context_profile']:
+                            raise task_config.Changed('模型路由已变化，未发送请求，请在原任务核对并调整')
+                        if ref.startswith('oit:') and local['provider'] == 'api':
+                            if not task_config.can_send(tree, ref, ctx.get('profile') or {}):
+                                raise task_config.Changed('模型接口已变化，未发送请求，请在原任务核对并调整')
                         if ctx.get('_review_only'):
                             require(tree['status'] == '执行中' and not self.finished and not metering.exceeded(tree), '本轮无需审议')
                         else:
@@ -2027,7 +2065,12 @@ class Job:
                      (self.t.get('budget_policy') == 'downgrade' and metering.exceeded(self.t)))):
             n.update(backup=True, images_sent=False)
             self.log('经济路由 · 切换备用配置', node=n)
-        route = self.route(n)
+        with self.tree_lock:
+            if graph is not self.graph:
+                return None
+            self._select_profile(n, room)
+            route = self.route(n)
+            generation = task_config.generation(self.t, target)
         key = route['id']
         with self.tree_lock:
             now = time.time()
@@ -2036,7 +2079,7 @@ class Job:
                 # 并行分支可能直到首次模型回复才存盘，不能把执行时间算作排队。
                 from .org_advisor import change_phase
                 change_phase(n, 'work', now)
-            profile = room['backup'] if n.get('backup') else room['profile']
+            profile = route.get('context_profile', room['profile'])
             if n.get('profile') != profile:
                 n.pop('context_usage', None)
             n.update(state='执行中', provider=route['provider'], profile=profile)
@@ -2106,6 +2149,7 @@ class Job:
                 communications.mark_read(n)
                 response,status = {'reply':local_result},'经验管理'
             elif not pending:
+                self.local.generation = generation
                 response, status = self.execute(n, room, chat, policy, images, docs)
                 # 旧通知只有在真正纳入本次输入并得到回执后才结束。
                 if response is None:
@@ -2293,6 +2337,8 @@ class Job:
         require(name in workspace.CREATE_ROOM_OP and not self.t['scheduled'] and
                 self.rooms[target].get('delegate') is True and self.rooms[target].get('mode', 'controlled') == 'controlled',
                 '当前员工无权管理直属下级')
+        # 组织写入与普通读取不同，不在旧布局上沿用待写入的组织方案。
+        require(self.t['graph'] == board.load(self.desk.folder)['revision'], '画布已改变，请重新核对组织操作')
         self.check()
         baseline = self.graph
         if name == 'create_room':
@@ -2340,6 +2386,7 @@ class Job:
                 self.t.pop('temporary_org', None)
             self.graph = new_graph
             self.rooms = board.effective_rooms(new_graph, self.desk)
+            task_config.remember_staff(self.t, new_graph, self.desk.catalog)
             events.append(self.event(target, kind, verb + '直属员工：' + peer['name'], rid))
         if name == 'archive_room':
             return self.t['archived_rooms'][-1], events
@@ -2390,8 +2437,13 @@ class Job:
         if (not n.get('parent') and not self.t['scheduled'] and room.get('mode', 'controlled') == 'controlled'
                 and not scheduler.lightweight(n) and n.get('provider') not in ('demo','agy')):
             tools['update_plan'] = tool_registry.PLAN_SIGNATURE
-        if 'write_file' in tools and image_tool.profile(self, n, room):
+        if 'write_file' in tools and (image := image_tool.profile(self, n, room)):
             tools['generate_image'] = image_tool.SIGNATURE
+            if image.get('config_id') and 'bindings' in self.t:
+                with self.tree_lock:
+                    state = self.t['bindings']
+                    state.setdefault('image', 'oit:' + image['config_id'])
+                    state.setdefault('image_signature', task_config.signature(self.t, image))
         tools = toolsets.select(room,tools)
         if room.get('tool_plan','auto')=='auto' and not n.get('parent') and not n.get('steps'):
             tools=devkit.focus(tools,n.get('message',''),self.t.get('criterion',''),self.t.get('files'))
@@ -2777,6 +2829,8 @@ class Job:
         local['memory'] = idle_context.prompt_memory(chat)
         while True:
             self.check()
+            if self._model_changed(target):
+                return None, ''
             # 授权表不由模型决定。暂时隐藏的工具可发现；实际调用始终检查员工方案和工作区权限。
             # 总项目阶段不属于员工的局部任务，尤其不能用它决定下属本轮该看到哪些工具。
             focus = {} if n.get('parent') else work_progress.active_stage(self.t.get('work_plan') or {})
@@ -2994,6 +3048,9 @@ class Job:
                     response = {'result': '已按答复继续：' + n['reply']}
                 else:
                     response = protocol.parse(raw, policy, n['message'], chat['provider'] == 'demo')
+                # 已结算的纯文字仍按原会话交付；旧模型未执行的工具不能跨模型重放。
+                if self._model_changed(target) and not ('reply' in response or 'result' in response):
+                    return None, ''
                 # 忽略 JSON 键顺序、无关解释和模型附加字段，用实际工具调用及结果判断进展。
                 n.pop('retry_reads_only', None)
                 calls = response.get('tools') or ([response] if 'tool' in response else [])
@@ -3084,6 +3141,8 @@ class Job:
                         continue
                     if 'items' in response:
                         with self.tree_lock:
+                            if self._model_changed(target):
+                                return None, ''
                             n['tool_queue']=dict(response,stamp=tool_dispatch.stamp(room,tools,n,grants))
                             with self.desk.lock:
                                 self.desk.save(chat)
@@ -3105,6 +3164,8 @@ class Job:
                     return response, status
                 if 'pending' not in n or n['pending'] is not response:
                     with self.tree_lock:
+                        if self._model_changed(target):
+                            return None, ''
                         n['pending'] = response
                         n['pending_stamp'] = tool_dispatch.stamp(room,tools,n,grants)
                         with self.desk.lock:
@@ -3535,6 +3596,8 @@ class Job:
                     raise
                 self._self_correct(n, f"{name} 参数错误：{exc}")
                 continue
+            except task_config.Changed:
+                raise
             except ValueError as exc:
                 err_s = str(exc)
                 if (self._in_branch() and name in ('run_program', 'project_test')
