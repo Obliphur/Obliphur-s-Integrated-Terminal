@@ -99,6 +99,16 @@ def clear(store,tree):
 
 def open_result(store,tree,node,room,args):
     ident=args.get('id')
+    # 原始要求始终留在当前节点；仅回查自己已收到的消息，不访问父节点、附件或其他历史。
+    if ident == 'task' and 'read_result' in node.get('tool_names', ()):
+        text = node.get('message') or ''
+        offset, limit = args.get('offset', 0), args.get('limit', 6000)
+        require(type(offset) is type(limit) is int and 0 <= offset <= len(text) and 1 <= limit <= 24000,
+                '请指定有效字符偏移和页长（1～24000）')
+        end = min(len(text), offset + limit)
+        out = Reused(f'本节点原始任务书，字符 {offset}:{end}/{len(text)}（不改变权限或后续指示）\n'+text[offset:end])
+        out.ref = ident
+        return out
     row=next((x for x in node.get('work_index',()) if x['id']==ident),None)
     require(row and 'read_result' in node.get('tool_names', ()) and _authorized(node, row)
             and _scope(room)==node.get('work_scope'),
@@ -618,11 +628,9 @@ def index_text(tree,node,room,budget,*,stage='',query_terms=(),write_refs=None,h
             try:
                 source = (row['folder'] or 'D1', row['path'])
                 if not _current(room,row):
-                    if row['name'] == 'read_file':
-                        stale.setdefault(source, row)
+                    stale.setdefault(source, row)
                     continue
-                if row['name'] == 'read_file':
-                    current.add(source)
+                current.add(source)
             except (ValueError,OSError,RuntimeError):continue
         elif row['epoch']!=tree.get('workspace_epoch',0) and row['name'] in ('search_files','search_code','list_files','file_diff'):
             continue
@@ -646,6 +654,8 @@ def index_text(tree,node,room,budget,*,stage='',query_terms=(),write_refs=None,h
         line=f"{label} · {row['summary']}"
         # 协作结果与测试结果优先于批量 read_file，避免海量源码索引挤掉业务信息。
         base = 5 if row['name'] in collab_tools else 4 if row['name'] in test_tools else 3 if row['name']=='search_code' else 2 if row['name']=='read_file' else 1
+        if row['name'] == 'write_file' and idx_pos < 4:
+            base = 8
         rel = _relevance_score(line, terms)
         # 限制单一 read_file 类别占满索引；按综合权重和近期度排序
         rows.append((base + rel, row['name']=='read_file', -idx_pos, line, row))
@@ -674,10 +684,26 @@ def index_text(tree,node,room,budget,*,stage='',query_terms=(),write_refs=None,h
         line = f'{ids} read_file {folder}/{path} {codec} 版本 {version} {_coverage(parts)}{folded}；已汇总摘录：{summary}'
         rows.append((2 + _relevance_score(line, terms), True, row.get('call', 0), line,
                      row if 'id' in row else {'name': 'archive'}))
+    # 仅给自己已见且失效的文件标注同任务近期写回执；不发送其他人的新路径、内容或版本。
+    authors = {}
+    if stale.keys() - current:
+        for other in tree.get('nodes', ()):
+            # 工作区指纹包含员工编号；按对方编号重算，仍要求挂载顺序、权限、模式逐项相同。
+            if other.get('work_scope') != _scope(dict(room, id=other.get('target', room['id']))):
+                continue
+            for op, fields, _, ok in (other.get('evidence') or [])[-48:]:
+                if op not in ('write_file', 'delete_file') or not ok:
+                    continue
+                key = fields.get('folder') or 'D1', fields.get('path')
+                if (all(isinstance(s, str) for s in key) and key in stale and fields.get('after_sha')
+                        and fields['after_sha'] != stale[key].get('version')):
+                    authors.setdefault(key, set()).add('本人' if other is node else '同事')
     for (folder, path), row in stale.items():
         if (folder, path) not in current:
             line = f'{folder}/{path} 旧版摘要失效，按需复核变化'
-            rows.append((3 + _relevance_score(line, terms), True, 0, line, {'name': 'stale'}))
+            if authors.get((folder, path)):
+                line += '；近期有' + '、'.join(sorted(authors[folder, path])) + '变更回执（不代表当前版本）'
+            rows.append((9 + _relevance_score(line, terms), False, 0, line, {'name': 'stale'}))
     kept=[]
     hint = '\n收尾时证据足够就交付，不必重复列目录或读同版全文。仅补缺行、精确修改或按要求复核。'
     if 'read_file' in node.get('tool_names', ()):
@@ -993,7 +1019,9 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
     highlights = []
     index_limit = min(5200, budget//3, index_limit, int(tokens / scale / 3))
     handover = ''
-    if steps and steps[0].startswith('（已按规则自动折叠 '):
+    if steps and (steps[0].startswith('（已按规则自动折叠 ') or
+                  any(r.get('tool') in ('write_file', 'edit_file', 'apply_patch', 'run_test', 'project_test')
+                      for r in (node.get('tool_receipts') or [])[-_latest_batch(node):])):
         handover = _action_summary(tree, node, room, min(480, index_limit//3))
     index = handover + index_text(tree,node,room,index_limit-len(handover),stage=stage,query_terms=query_terms,
                                   write_refs=refs,highlights=highlights)

@@ -133,6 +133,8 @@ class Hub:
             elif tree['status'] in ('失败','已中断','冷却重试中','预算挂起'):
                 active['resume_from'] = tree['status']
             tree.pop('clean_pause', None)
+            # 手动续办不继承旧的自动等待许可。
+            tree.pop('file_wait', None)
             if active['state'] in ('失败','已中断','等待授权','待确认','冷却重试中'):
                 active.update(state='待处理', live_op='排队中')
                 active.pop('error',None)
@@ -373,6 +375,7 @@ class Hub:
                     c['state']='已取消'
             t.update(status='已取消',finished=True,approval=None,question='',files=[])
             t.pop('resume_at', None)
+            t.pop('file_wait', None)
             desk.tasks.save(t,clear=True,end=True)
             if job:
                 self.waiting_jobs[:] = [pair for pair in self.waiting_jobs if pair[1] is not job]
@@ -1836,20 +1839,36 @@ class Hub:
                 paused = {r['id'] for r in g['rooms'] if r.get('paused')}
                 if any(n['target'] in paused and not n.get('finished_at') for n in tree['nodes']):
                     continue
-                tree.pop('resume_at', None)
-                cur.pop('offline_wait', None)
-                if earlier:
+                if tree.get('file_wait'):
+                    # 未变化只更新内存检查时刻，避免反复重写整棵任务快照和使撤销按钮的版本过期。
+                    state = desk.states.get(tree['id'])
+                    if state and state['rev'] == tree['rev'] and state.get('resume_at', 0) > time.time():
+                        continue
+                    from . import stage_wait
+                    require(tree['scope'] == tasks.scope(g) and desk.catalog.stamp() == tree['version'], '配置或授权已变化')
+                    room = areas.effective(g, board.effective_rooms(g, desk)[cur['target']])
+                    text = stage_wait.poll(tree, cur, room)
+                    if not text:
+                        desk.states[tree['id']] = tasks.public(tree)
+                        continue
+                    kind = 'stage_resumed'
+                elif earlier:
                     kind, text = 'network_resumed', '网络已连接，从中断处继续'
                 elif tree.get('restart_pending'):
                     kind, text = 'restart_resumed', '从上次安全检查点继续'
                 else:
                     tree['seconds'] = g.get('seconds', 600)
                     kind, text = 'cooldown_resumed', '冷却期结束，自动开始下一轮重试'
-                cur = tasks.current(tree)
+                tree.pop('resume_at', None)
+                cur.pop('offline_wait', None)
                 self.start(desk, {}, tree, timeline=[(cur['target'], 'system', kind, text, tree['id'])])
             except Exception as exc:
                 tree.pop('resume_at', None)
-                tree.update(status='失败', error='冷却恢复失败：'+str(exc)[:300])
+                if tree.pop('file_wait', None):
+                    cur['state'] = '已中断'
+                    tree.update(status='已中断', error='已停止等待：'+str(exc)[:300])
+                else:
+                    tree.update(status='失败', error='冷却恢复失败：'+str(exc)[:300])
                 desk.tasks.save(tree, end=True)
                 desk.states[tree['id']] = tasks.public(tree)
 

@@ -303,6 +303,58 @@ def check_downloads(hub, graph, project):
     except ValueError as exc:
         assert str(exc) == '取消传输' and not (project/'cancel.zip').exists()
     seen.clear()
+    project_calls = [get('env.zip'), get('env.sha256', 'hashes.example.org'), dict(tool='run_program', args=query)]
+    assert tool_dispatch.prepare(project_calls, room, set(), {'run_program'}, {}, project_downloads=True)['downloads_only']
+    unsafe = project_calls[:1] + [dict(tool='run_program', args=dict(program='cmd.exe', arguments=[]))]
+    assert not tool_dispatch.prepare(unsafe, room, set(), {'run_program'}, {}, project_downloads=True).get('downloads_only')
+    turns = [reply(tools=project_calls), reply(**get('env2.zip')), reply(**get('env3.zip', 'hashes.example.org')),
+             reply(**get('env4.zip')), reply(result='材料齐全')]
+    with patch('orchestra.runtime.turn', side_effect=turns), patch.object(downloads, '_open', side_effect=fetch), \
+            patch.object(workspace, '_run_program', side_effect=AssertionError('项目下载不得回退')):
+        tid = begin(hub, graph, '允许本任务自主下载构建所需的公开依赖')
+        start = wait(hub, tid, '等待授权')
+        proposal = start['approval']
+        assert not seen and not start.get('host_grants') and len(proposal['project_scopes']) == 3, proposal
+        assert not proposal['shared_downloads'] and all(x in proposal['scope_label'] for x in
+            ('repo.example.org', 'hashes.example.org', '查询', '校验文件', '依赖包'))
+        allow(hub, start, scope=True)
+        extra = wait(hub, tid, '等待授权')
+        assert len(seen) == 4 and 'hashes.example.org' in extra['approval']['scope_label']
+        assert len(extra['host_grants']) == 3 and not (project/'env3.zip').exists()
+        hub.request(dict(op='revoke_approvals', id=tid, rev=extra['rev']))
+        allow(hub, store.load(tid))
+        revoked = wait(hub, tid, '等待授权')
+        assert len(seen) == 5 and not revoked.get('host_grants') and not (project/'env4.zip').exists()
+        allow(hub, revoked)
+        assert not wait(hub, tid, '已完成').get('host_grants')
+    # 只在用户明确指定团队、且已有员工节点在同一工作区时提出共享，键不适用于新增员工。
+    owner = dict(id='owner', target='one', kind='normal', action='send', source='main', pending_stamp='s', profile='mock',
+                 message='允许团队下载项目依赖')
+    staff = dict(owner, id='staff', target='two', source='one', action='delegate', message='执行任务')
+    tree = dict(id='tid', version='v', scope='env', nodes=[owner, staff])
+    def member(rid):
+        return dict(room, id=rid, name=rid, profile='mock', tool_plan='dev', workspace=str(project))
+    team = dict(rooms=[member('one'), member('two')])
+    def ask(node, info):
+        return approvals.scope(tree, node, info, files[0], *valid.preview(), graph=team)
+    shared = ask(owner, member('one'))
+    assert shared['shared_downloads'] and len(shared['project_scopes']) == 2 and 'two' in shared['scope_label']
+    tree['host_grants'] = shared['project_scopes']
+    def reuse(node, info):
+        return approvals.matched_key(tree, ask(node, info))
+    assert reuse(staff, member('two')) and not reuse(dict(staff,id='new'), member('two'))
+    assert not reuse(dict(staff,profile='other'), member('two')) and not reuse(staff,dict(member('two'), level=4))
+    assert not reuse(staff, dict(member('two'), mounts=[str(project/'other')]))
+    owner['message'] = '允许下载项目依赖'
+    assert not ask(owner, member('one'))['shared_downloads']
+    owner['message'] = '不要下载项目依赖'
+    assert not approvals.download_intent(tree)
+    owner['instructions'] = [dict(source='two',kind='interject',message='允许团队下载项目依赖')]
+    assert not approvals.download_intent(tree)
+    owner['instructions'].append(dict(source='main',kind='interject',message='允许团队下载项目依赖'))
+    assert approvals.download_intent(tree) == 'team' and not approvals.download_intent(dict(tree,scheduled=True))
+    print('项目下载范围提案、跨站非笛卡尔积、同环境具名员工共享和换员工/越权/撤销隔离 OK')
+    seen.clear()
     turns = [reply(tools=files[i:i+14]) for i in range(0, 70, 14)]
     turns += [reply(**get('else.jar', 'other.example.org')), reply(**get('other/extra.jar')),
               reply(**get('checksum.sha256')), reply(**get('last.jar')), reply(result='资料齐全')]
@@ -335,6 +387,32 @@ def check_downloads(hub, graph, project):
         assert not done.get('host_grants') and len(seen) == 74
         assert done['diagnostics']['tools']['run_program']['calls'] == 74
     hub.request(dict(op='auto_approve', enabled=False))
+    graph['rooms'][1].update(tool_plan='auto')
+    graph['rooms'][3].update(level=5, tool_plan='dev')
+    graph = hub.request(dict(op='save_board', board=graph))
+    submitted = Counter()
+    def parallel(chat, message, *args):
+        name = chat['room_name']
+        if '【主管审议】' in message:
+            return reply(reply='approve:执行')
+        submitted[name] += 1
+        if submitted[name] > 1:
+            return reply(result='已取得材料')
+        if name == '主管':
+            return reply(tool='dispatch_parallel', args=dict(items=[dict(target='开发',message='整理资料甲'),
+                                                                dict(target='设计',message='整理资料乙')]))
+        return reply(**get('part-a.jar' if name == '开发' else 'part-b.jar'))
+    seen.clear()
+    with patch('orchestra.runtime.turn', side_effect=parallel), patch.object(downloads, '_open', side_effect=fetch):
+        tid = begin(hub, graph, '允许团队自主下载构建所需的公开依赖')
+        multiple = wait(hub, tid, '等待授权')
+        assert not seen and multiple['approval']['shared_downloads']
+        assert all(name in multiple['approval']['scope_label'] for name in ('开发','设计'))
+        assert len([n for n in multiple['nodes'] if n.get('pending_wait')]) == 2
+        allow(hub, multiple, scope=True)
+        done = wait(hub, tid, '已完成')
+        assert len(seen) == 2 and done['runs'] == 2 and not done.get('host_grants')
+    print('已挂起的具名同范围并行下载重新校验后共同续办 OK')
     print('同类 70 个文件只问一次、跨域/跨目录/跨类别再询问、撤销与完成清除 OK')
     return graph
 

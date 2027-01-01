@@ -14,7 +14,7 @@ def is_stat(call):
 def definitions():
     from . import source_tools, edit_tools, project_tools, browser_check
     signatures={'read_result':'id,offset?,limit?'}
-    labels={'read_result':'按编号读取本节点历史工具输出，offset 和 limit 为字符偏移和页长，不会重新执行'}
+    labels={'read_result':'按编号读取本节点历史工具输出；id=task 取本节点原始任务书，offset 和 limit 为字符偏移和页长，不会重新执行'}
     for module in (source_tools,edit_tools,project_tools,browser_check):
         signatures.update(module.SIGNATURES)
         labels.update(module.DESCRIPTIONS)

@@ -57,6 +57,14 @@ def check(root):
     assert '已搜索' not in index()
     path.write_text('已改版\n新资料\n', 'utf8')
     assert '旧版摘要失效' in index() and ref not in index() and hit(start_line=3, end_line=5) is None
+    colleague = dict(id='peer', target='peer', work_scope=work_state._scope(dict(room, id='peer')), evidence=[
+        ['write_file', dict(path=path.name, after_sha='different'), '', True],
+        ['write_file', dict(path='hidden.txt', after_sha='different'), '', True]])
+    tree['nodes'].append(colleague)
+    assert '同事变更回执' in index() and 'hidden.txt' not in index()
+    colleague['work_scope'] = 'other'
+    assert '同事变更回执' not in index()
+    tree['nodes'].pop()
     remember(path=path.name, head=1)
     assert '已读1-1/2；缺2-2' in index() and '分段覆盖' not in index()
     assert not work_state.index_text(tree, node, dict(room, level=1), 4800)

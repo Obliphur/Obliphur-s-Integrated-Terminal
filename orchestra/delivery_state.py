@@ -67,9 +67,46 @@ def stage_report(tree, node, status='进展受阻'):
     return '；'.join(parts) + '。'
 
 
+_RECEIPT = re.compile(r'\bR[0-9a-f]{12,32}\b', re.I)
+_DETAILED = re.compile(r'详细|完整(?:报告|记录|清单|日志|过程)|逐项|原文|全文|技术报告|输出代码|表格|JSON|Markdown', re.I)
+
+
+def chat_delivery(tree, node, text, *, report=None):
+    """对长工程回执做聊天投影；任务原文、验收、恢复和详情仍用完整交付。"""
+    if (len(text) < 900 or not (tree.get('work_plan') or tree.get('write_epoch'))
+            or node.get('parent') or '```' in text or tree.get('criterion') or tree.get('task_injections')
+            or _DETAILED.search(node.get('message', '')) or _DETAILED.search(str(node.get('instructions') or ''))):
+        return text
+    # 不从任意长文抽掉代码或交付正文；只折叠带内部回执编号的工程报告。
+    if len(_RECEIPT.findall(text)) < 2:
+        return text
+    candidate = text.split('【未完成/受限原因】', 1)[0].removeprefix('【部分完成】').strip()
+    candidate = re.sub(r'[（(][、，, ]*[）)]', '', _RECEIPT.sub('', candidate))
+    lines = [s.strip() for s in candidate.splitlines() if s.strip()]
+    if not lines:
+        return text
+    summary = [lines[0][:180] + ('…' if len(lines[0]) > 180 else '')]
+    if len(lines[0]) < 40 and len(lines) > 1:
+        summary.append(lines[1][:160] + ('…' if len(lines[1]) > 160 else ''))
+    if report:
+        summary.insert(0, '【部分完成】')
+        missing = list(dict.fromkeys(report.get('missing_items', ())))
+        missing_text = '；'.join(missing[:3])
+        if missing_text:
+            summary.append('未完成：' + missing_text[:300] + ('…' if len(missing) > 3 or len(missing_text) > 300 else ''))
+    decision = next((line for line in lines if re.search(r'待(?:用户|你)|需要(?:你|用户)|请(?:你|确认|选择|决定)|恢复条件', line)), '')
+    if decision and decision not in summary:
+        summary.append(decision[:160] + ('…' if len(decision) > 160 else ''))
+    summary.append('完整交付与核验记录见任务详情。')
+    return '\n'.join(summary)
+
+
 def hint(tree, node, graph, rooms, store):
     """在正常主管调用之前按交付变化去重；不因查询次数、备注润色或相同输出重复提示。"""
-    if (node.get('parent') or node.get('waiting_batch') or node.get('coordinator') or tree.get('effect')
+    if node.get('parent'):
+        from . import team_flow
+        return team_flow.contract_hint(node) if not node.get('steps') else ''
+    if (node.get('waiting_batch') or node.get('coordinator') or tree.get('effect')
             or tree.get('approval') or node.get('pending') or node.get('tool_queue')):
         return ''
     stages = _rows(tree)
@@ -114,4 +151,6 @@ def hint(tree, node, graph, rooms, store):
     if node.get('delivery_hint') == stamp:
         return ''
     node['delivery_hint'] = stamp
+    if not _DETAILED.search(node.get('message', '')):
+        advice += ' 默认简述成果、尚未验证部分和用户需决定的事项，技术回执留在任务详情；指定格式或完整正文优先。'
     return '【交付核对】' + advice + '\n'

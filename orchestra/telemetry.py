@@ -4,9 +4,95 @@ import time
 from ai_assist.usage_log import parse_usage
 
 
+def _blocks(text):
+    """仅供本次执行内相邻请求比较。分块不保留原文；超长分区放大块，限制开销。"""
+    from .metering import estimate
+    width = 256
+    while len(text) > width * 256:
+        width *= 2
+    parts = (text[i:i+width] for i in range(0, len(text), width))
+    return tuple((hash(part), estimate(part)) for part in parts)
+
+
+def cache_sample(ctx, chat, cfg, tools, system, recall, history, current):
+    """按本地请求逻辑顺序采样，不推断服务商内部模板、自动缓存或路由。"""
+    # 执行上下文由每个节点独立创建，不跨任务、并行节点、切换模型或重建后的会话复用。
+    info = ctx.get('info') or {}
+    scope = hash(str((id(ctx), chat.get('id'), chat.get('context_profile'), ctx.get('review_profile'),
+                      cfg.get('protocol'), cfg.get('model'), cfg.get('base_url'), ctx.get('review_room'),
+                      info.get('task'), info.get('room'), cfg.get('family'))))
+    # 图片在用户内容前，不能把其后的相同文字算作连续前缀；不读取图片内容。
+    # 纯 JSON 协议的声明已计入 system；以零长度签名观测工具集变化，避免再次计量。
+    signatures = _blocks(tools) if tools else ((hash(str(sorted(ctx.get('tools', {}).items()))), 0),)
+    sections = dict(tools=signatures, system=_blocks(system))
+    if not ctx.get('images'):
+        sections.update(recall=_blocks(recall), history=_blocks(history), current=_blocks(current))
+    ctx['_cache_sample'] = scope, sections
+
+
+def _cache_report(ctx, row, usage, failed):
+    previous = ctx.pop('_cache_previous', None)
+    sample = ctx.pop('_cache_sample', None)
+    if failed or sample is None:
+        return None
+    scope, sections = sample
+    # 只保留上一份本地指纹。诊断列表引用仅作同任务及清空判据，列表里不写入正文或指纹。
+    turns = row.setdefault('turns', [])
+    ctx['_cache_previous'] = scope, sections, turns
+    before = previous[1] if previous and previous[0] == scope and previous[2] is turns and turns else None
+    change = 'first'
+    common = 0
+    if before is not None:
+        change = 'none'
+        for name, blocks in sections.items():
+            if name not in before:
+                change = 'images'
+                break
+            for old, new in zip(before[name], blocks):
+                if old != new:
+                    break
+                common += new[1]
+            if before[name] != blocks:
+                change = name
+                break
+        if change == 'none' and ('current' not in before or 'current' not in sections):
+            change = 'images'
+    # 多次结算的合计不能和最后一个请求的前缀直接比较；字段缺失也不是零命中证明。
+    raw = (ctx.get('usage_events') or [ctx.get('usage')])[-1] or {}
+    raw = raw if isinstance(raw, dict) else {}
+    keys = ('prompt_cache_hit_tokens', 'cachedContentTokenCount', 'cache_read_input_tokens',
+            'cached_tokens', 'cached_input_tokens')
+    counters = [raw.get(k) for k in keys]
+    for name in ('prompt_tokens_details', 'input_tokens_details'):
+        if isinstance(raw.get(name), dict):
+            counters.append(raw[name].get('cached_tokens'))
+    reported = any(type(v) is int and v >= 0 for v in counters)
+    hits = usage[-1].get('cached_tokens') or next((v for v in counters if type(v) is int and v > 0), 0)
+    if len(usage) > 1:
+        hint = 'multiple_events'
+    elif not reported:
+        hint = 'not_reported'
+    elif hits:
+        hint = 'reported_hit'
+    elif before is None:
+        hint = 'no_baseline'
+    elif change in ('tools', 'system', 'images'):
+        hint = 'possible_prefix_change'
+    else:
+        hint = 'unknown'
+    scale = max(.5, min(2.5, float(ctx.get('token_scale') or 1.)))
+    return dict(common_tokens_estimate=round(common * scale), first_change=change,
+                tools_changed=bool(before and sections['tools'] != before['tools']),
+                system_changed=bool(before and sections['system'] != before['system']),
+                reported=reported, cached_tokens=hits if reported else None, hint=hint,
+                tools_estimate=round(sum(t for _, t in sections['tools']) * scale),
+                system_estimate=round(sum(t for _, t in sections['system']) * scale))
+
+
 def start(ctx):
     """同一个 ctx 可跨工具轮和重试复用，每次只保留本轮的观测。"""
-    for key in ('_first_at', '_cli_timing', '_prompt_stats', '_native_stats', 'meter_prompt', 'usage', 'usage_events'):
+    for key in ('_first_at', '_cli_timing', '_prompt_stats', '_native_stats', '_cache_sample',
+                'meter_prompt', 'usage', 'usage_events'):
         ctx.pop(key, None)
     return time.monotonic()
 
@@ -24,13 +110,14 @@ def _add(row, **counts):
 
 def finish(tree, ctx, started, message, raw, failed=False):
     """各耗时均为累计毫秒；首字平均值的分母是 first_count 而不是 calls。
-    合并步骤层去重/裁剪统计并保留最近 24 轮纯数值上下文摘要（严禁写入任何正文）。"""
+    合并步骤层去重/裁剪统计并保留最近 24 轮数值与规则枚举（严禁写入任何正文）。"""
     end = time.monotonic()
     row = tree.setdefault('diagnostics', {})
     stats = ctx.get('_prompt_stats', {})
     crep = ctx.get('_context_report') or {}
     step_dedup = int(crep.get('step_dedup_chars') or 0)
     step_trimmed = int(crep.get('step_trimmed_chars') or 0)
+    brief_saved = max(0, int(crep.get('brief_saved_chars') or 0))
     cli = ctx.get('_cli_timing')
     unsent = bool(failed and cli is not None and 'probe' in cli and 'launch' not in cli)
     _add(row, calls=1, failures=int(failed), model_ms=round((end - started) * 1000),
@@ -41,7 +128,7 @@ def finish(tree, ctx, started, message, raw, failed=False):
          dedup_chars=stats.get('dedup_chars', 0) + step_dedup,
          trimmed_chars=stats.get('trimmed_chars', 0) + step_trimmed,
          step_dedup_chars=step_dedup,
-         step_trimmed_chars=step_trimmed,
+         step_trimmed_chars=step_trimmed, brief_saved_chars=brief_saved,
          restored_reads=int(crep.get('restored_reads') or 0))
     # 与预算同一组用量事件，独立读缓存及推理不再加到总 Token。
     usage = [parse_usage(u) for u in (ctx.get('usage_events') or [ctx.get('usage')])]
@@ -50,7 +137,8 @@ def finish(tree, ctx, started, message, raw, failed=False):
          cache_read_tokens=sum((u.get('cache_read_tokens') or u.get('cached_tokens') or 0) for u in usage),
          reasoning_tokens=sum(u['reasoning_tokens'] for u in usage))
     native = ctx.get('_native_stats')
-    if crep or native or cli is not None:
+    cache = _cache_report(ctx, row, usage, failed)
+    if crep or native or cache or cli is not None:
         layers = crep.get('layers_tokens') or {}
         turns = row.setdefault('turns', [])
         turns.append(dict(
@@ -59,12 +147,15 @@ def finish(tree, ctx, started, message, raw, failed=False):
             compact_percent=int(crep.get('compact_percent') or 0),
             compact_limit=int(stats.get('compact_limit') or 0),
             work_budget=int(crep.get('work_budget') or 0),
+            work_budget_target=int(crep.get('work_budget_target') or 0),
+            work_budget_effective=int(crep.get('work_budget_effective') or 0),
+            work_kind=crep.get('work_kind', ''), work_budget_reason=crep.get('work_budget_reason', ''),
             pressure=int(crep.get('work_pressure_level') or 0),
             input_estimate=int(stats.get('input_estimate') or 0),
             token_scale=float(crep.get('token_scale') or 1.0),
             layers_tokens={k: int(v or 0) for k, v in layers.items()},
             step_dedup_chars=step_dedup,
-            step_trimmed_chars=step_trimmed,
+            step_trimmed_chars=step_trimmed, brief_saved_chars=brief_saved,
             condensed_reads=int(crep.get('condensed_reads') or 0),
             restored_reads=int(crep.get('restored_reads') or 0),
             repeated_ops=int(crep.get('repeated_ops') or 0),
@@ -72,6 +163,8 @@ def finish(tree, ctx, started, message, raw, failed=False):
             subtasks_inline=int(crep.get('subtasks_inline') or 0),
             subtasks_summary=int(crep.get('subtasks_summary') or 0),
         ))
+        if cache:
+            turns[-1]['cache'] = cache
         if cli is not None:
             launch = cli.get('launch', end)
             spawned = cli.get('spawned', launch)

@@ -302,6 +302,25 @@ def repair():
     print('P36 空交付剔除、原稿保留、仅返工缺口与次数上限 OK')
 
 
+def incremental_delivery():
+    from orchestra import delivery_state
+    current = step('run_test', '退出码 0', name='valid.py', _write_epoch=2)
+    expired = step('run_test', '退出码 0', name='old.py', _write_epoch=1)
+    write = step('write_file', '已写入', path='app.py', _write_epoch=2)
+    failed = step('run_test', '退出码 1', name='bad.py', _write_epoch=2)
+    report = verify('运行自检', '已核对。', [expired, write, current, failed])
+    assert report['retest'] == dict(expired=['old.py'], failed=['bad.py']), report
+    assert 'valid.py' not in report['repair_prompt'] and 'old.py' in report['repair_prompt']
+    tree = dict(write_epoch=2)
+    node = dict(message='完成项目')
+    body = '已完成界面接入，仍缺实机环境。\n' + '实测 R1234567890abcd、Rabcdef12345678。\n'*80 + '请确认安装设备。'
+    brief = delivery_state.chat_delivery(tree, node, body, report=report)
+    assert len(brief) < 500 and '未完成' in brief and '请确认安装设备' in brief and 'R123' not in brief
+    assert delivery_state.chat_delivery(tree, dict(node, message='需要详细报告'), body) == body
+    assert delivery_state.chat_delivery(tree, node, '用户指定正文'*800) == '用户指定正文'*800
+    print('P76–77 仅返回失败及过期清单、工程摘要保留决定与原文要求 OK')
+
+
 def routing():
     def independent(tree, output, ledger):
         assert tree['independent_review'] is True
@@ -339,4 +358,5 @@ if __name__ == '__main__':
     worker_deliveries()
     repair()
     routing()
+    incremental_delivery()
     print('Orchestra P36 本地验收与局部返工 OK')

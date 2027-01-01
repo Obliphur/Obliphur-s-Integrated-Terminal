@@ -7,7 +7,7 @@ from . import tool_registry
 RULES = {
     "silent": "静默执行，完成后交付 result，不要报到。只有确实需要决策、授权、补充信息时用 confirm，用户明确要求回答时用 reply。",
     "auto": "有新信息且值得发言时用 reply，否则静默。",
-    "always": "必须用 reply 回答，遇到阻塞用 confirm。",
+    "always": "必须用 reply 回答，仅确需用户决策、授权或补充信息时用 confirm。",
 }
 
 
@@ -21,7 +21,9 @@ def _examples(tools):
         hints.append('简单任务直接做。复杂任务仅初建或阶段真实变化时将 update_plan 放在同轮 tools 首项，后接实际操作，平时不重复报计划。'
                      '完整 stages 含 title、status；旧项改名、重排保留 id，新项省略 id。' + incremental +
                      '完成或受阻填 note，增删合拆或无新依据回退填 reason。单一动作可用 on_success 绑定 write:D1/相对路径、test:自检名或 dispatch（整批交付），'
-                     '宿主按真实成功回执自动推进，无需重报。复合目标须核实后再标完成；阶段不替代最终验收。')
+                     '宿主按真实成功回执自动推进，无需重报。复合目标须核实后再标完成；阶段不替代最终验收。'
+                     '受阻 note 写原因、已试替代方案、恢复后下一步；可填 resume_on=test:自检名 或 file:D1/相对路径（仅已知将到达的缺失文件）。'
+                     '缺条件先在授权内自主获取资源或改用替代路线。先做独立项；仅剩一个文件阻塞时可单独提交计划按间歇策略限时等待，条件未变勿轮询。恢复后先核实，不等于验收通过。')
         if 'submit_final_result' in tools:
             hints.append('证据齐全后直接 submit_final_result(message)；仅仍需手动结算时在同一 tools 前置 update_plan。不得提前结单。')
     if "schedule_task" in tools:
@@ -44,8 +46,9 @@ def _examples(tools):
         hints.append('修改已有文件前先 read_file，有冲突须重读并保留他人修改。写文件示例：{"tool":"write_file","args":{"folder":"D1","path":"note.md","content":"正文"}}')
     if "run_program" in tools:
         hints.append('已获 L5：文件可用本机绝对路径或目录编号加相对路径。高风险操作仍需授权。Windows 只直接运行 exe/com，不能运行批处理。'
-                     '同批程序之后只可跟文件读取、搜索和目录核对，其他操作等回执。缺少环境则记录恢复条件，先完成独立工作。'
-                     '下载优先用 curl.exe -fsS --no-clobber -o 已有目录/新文件 https://站点/文件，同站同目录同类新文件可独立成批（最多16个），由宿主下载并按用户授权复用；不要用脚本包装。'
+                     '同批程序之后只可跟文件读取、搜索和目录核对，其他操作等回执。缺工具或依赖先复用已有资源，按项目需要自主查阅官方资料、'
+                     '从可信来源获取并校验、在授权隔离目录准备和验证；失败查原因，改用可行工具或技术路线。不得提权、绕过限制或代登录。'
+                     '下载优先用 curl.exe -fsS --no-clobber -o 已有目录/新文件 https://站点/文件，同站同目录同类新文件可独立成批（最多16个），由宿主核验并复用用户授权，模型不得自行授权；不要用脚本包装。'
                      '运行示例：{"tool":"run_program","args":{"program":"python","arguments":["--version"],"folder":"D1"}}。')
     elif "list_files" in tools:
         hints.append('文件约定：文件路径始终使用 folder=D1/D2 与工作区相对 path；预览和历史由工作区面板完成。')

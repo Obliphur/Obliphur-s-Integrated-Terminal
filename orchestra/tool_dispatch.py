@@ -22,7 +22,7 @@ def _verification(call):
     return capabilities.effect(call['tool'], call['args']) == 'R1'
 
 
-def prepare(calls, room, readonly, tools, node):
+def prepare(calls, room, readonly, tools, node, *, project_downloads=False):
     require(isinstance(calls, list) and 1 <= len(calls) <= 16
             and len(json.dumps(calls, ensure_ascii=False)) <= 1_000_000,
             '请减小批次大小，至少 1 项、最多 16 项。')
@@ -42,11 +42,13 @@ def prepare(calls, room, readonly, tools, node):
     # 先验证整批依赖，再确定自动执行边界。不能截掉含非法引用的尾段后执行前缀。
     queue = tool_queue.build(calls, room, readonly)
     items = queue['items']
-    # 仅同类独立下载可串行连跑；不把普通程序、写入或查询混进下载批次。
+    # 项目依赖允许集中列出同批站点、查询和文件类别；每一项仍受宿主下载解析器与执行前校验约束。
     if len(items) > 1 and all(name == 'run_program' for name in names):
         requests = [downloads.parse(room, c['args']) for c in calls]
-        if (all(r and r.path and r.scope() == requests[0].scope() for r in requests)
-                and len({r.path for r in requests}) == len(items)):
+        project = (project_downloads and not any(c.get('depends_on') for c in calls)
+                   and all(r and r.group in ('查询', '依赖包', '校验文件') for r in requests))
+        if (project or all(r and r.path and r.scope() == requests[0].scope() for r in requests)) and (
+                len({r.path or (r.url, r.head) for r in requests}) == len(items)):
             queue['downloads_only'] = True
             return queue
     safe = {'create_artifact', 'update_plan', 'write_file', 'edit_file', 'apply_patch'}

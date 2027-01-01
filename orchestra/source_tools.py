@@ -22,7 +22,7 @@ SIGNATURES = {
 }
 DESCRIPTIONS = {
     'search_files': '递归查文件名，path 为目录，query 为片段或通配符，glob 如 *.py，extensions 如 py,js。默认忽略大小写，offset 从 0 开始',
-    'search_code': '在目录或文件按行查 query，默认字面量、忽略大小写。regex=true 用正则，context 指前后行数，offset 按命中行分页；glob 如 *.py，extensions 如 py,js',
+    'search_code': '在目录或文件按行查 query，默认字面量、忽略大小写。regex=true 用正则，context 指前后行数（limit≤8 默认各 2，其余 0），offset 按命中行分页；glob 如 *.py，extensions 如 py,js',
     'read_file': '读取文本（默认 UTF-8），行号从 1 开始含两端。可选 start_line/end_line、ranges 如 [[1,3],[8,9]] 或 head/tail 行数。同版本只补读缺失行；嵌入的长编码默认折叠，强制复查或取未折叠原文用 fresh=true。大文件、折叠和节选不刷新全文写入版本',
 }
 PARAM_SPECS = {
@@ -471,7 +471,9 @@ def _code_rows(files, args, query, budget):
 
 
 def _hits(files, args, query, budget):
-    context = _number(args.get('context', 0), 'context', 0, 10)
+    # 小批定位顺带返回定义附近的行，避免专为判断命中是否相关再读一次。批量搜索仍保持紧凑。
+    nearby_default = 2 if args.get('limit', 50) <= 8 else 0
+    context = _number(args.get('context', nearby_default), 'context', 0, 10)
     previous, pending, current = deque(maxlen=context), deque(), None
     for ref, number, line, pos in _code_rows(files, args, query, budget):
         if current != ref:

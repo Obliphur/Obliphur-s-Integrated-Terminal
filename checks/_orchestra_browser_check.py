@@ -68,8 +68,12 @@ def run(hub, graph, project):
     wrong = deepcopy(tree)
     wrong['nodes'][0]['message']='请用浏览器交互验收 D1/other.html'
     assert not review(wrong)['ok']
+    changed_epoch = dict(tree, write_epoch=tree.get('write_epoch', 0) + 1)
+    assert review(changed_epoch)['ok'], '隔离输入逐项核验通过时，无关写入不使网页凭证失效'
+    assert acceptance.check_runs(ledger['tool_calls'], changed_epoch)[1], '不带完整依赖校验仍须保守失效'
     script.write_text('toggle.onclick=()=>{}', encoding='utf8')
     assert review(tree)['evidence_level']=='stale'
+    assert review(changed_epoch)['evidence_level']=='stale'
     print('真实调度、审批前变更重审、拒绝零执行、断言成功、目标匹配和依赖失效 OK')
     def check(data):
         result = workspace.execute(room, name, data, lambda *a, **opts: opts.get('readonly') is True)

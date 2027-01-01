@@ -293,6 +293,8 @@ def check(root):
     assert 'src/first.py:2:' in snippet and 'before' in snippet and 'AFTER' in snippet, snippet
     assert 'offset=1' in snippet and 'Find(34)' not in snippet
     assert 'src/first.py:4:' in run('search_code', path='src', query='find', offset=1, limit=1)
+    assert 'before' in run('search_code', path='src/first.py', query='find(12)', limit=1)
+    assert 'before' not in run('search_code', path='src/first.py', query='find(12)', limit=1, context=0)
     assert not versions
     denied(run, 'search_code', query='[', regex=True)
     denied(run, 'search_code', query='x', regex='true')

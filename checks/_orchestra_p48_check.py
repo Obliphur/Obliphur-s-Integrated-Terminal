@@ -174,6 +174,65 @@ def check_work_budget():
     print('P63 八类整包预算、固定要求、压力恢复与禁用裁剪 OK')
 
 
+def check_current_context():
+    """按原任务末段构造合成的长任务书与排障回执，禁止读取用户数据库或调用供应商。"""
+    room = dict(id='boss', level=2)
+    message = ('先开发后最终验收\n## 原则\n保持现有数据\n## 早期界面\n' + '模拟早期说明。' * 1100 +
+               '\n\n不得修改用户文件。\n## Gradle\n当前依赖\n## 交付\n核对全部条款')
+    node = tasks.node('main', 'boss', message)
+    node.update(calls=100, tool_names=['read_result', 'read_file'])
+    stage = dict(title='Gradle', status='进行中', note='排查构建')
+    tree = dict(nodes=[node], calls=100, work_plan=dict(stages=[stage], revision=1))
+    def kind(*tools, failed=False):
+        node['tool_receipts'] = [dict(tool=x, turn=99, result=dict(status='failed' if failed else 'success')) for x in tools]
+        return context_assembler.work_budget(tree, node, window=1000000)['kind']
+    assert kind('get_task_status') == 'simple_status' and kind('search_code') == 'file_locate'
+    assert kind('read_file', 'read_result') == 'single_question'
+    assert kind('edit_file') == 'single_module' and kind('apply_patch') == 'cross_file'
+    assert kind('run_program', 'run_program', failed=True) == 'complex_debug'
+    assert kind('run_program', failed=True) == 'single_question'
+    assert kind('read_handoff') == 'phase_handoff'
+    stage['status'] = '受阻'
+    assert kind('update_plan') == 'single_question'
+    stage['status'] = '进行中'
+    node['steps'] = [json.dumps(['read_file', dict(path=f'file{i}.py'), '数据'*900+f' 第{i}份'], ensure_ascii=False) for i in range(64)]
+    node['steps'].append('上级补充指令：仅限当前项目')
+    node['steps'].append(json.dumps(['run_program', {}, '退出码 1，验证失败：缺少依赖'], ensure_ascii=False))
+    assert kind('run_program', failed=True) == 'single_question'
+    def build(**opts):
+        return context_assembler.assemble(tree, node, room, window=1000000, scale=1.64,
+                    tools=opts.pop('tools', node['tool_names']), **opts)
+    steps = list(node['steps'])
+    now = build()
+    assert '模拟早期说明' not in now['message'] and now['report']['brief_saved_chars'] > 5000
+    assert all(word in now['message'] for word in ['不得修改用户文件', '当前依赖', '仅限当前项目', '缺少依赖', 'id="task"'])
+    assert message in build(auto_compact=False)['message'] and message in build(tools=[])['message']
+    assert message in build(recovery_note='断点核实')['message']
+    assert node['message'] == message and node['steps'] == steps
+    for start in range(0, len(message), 600):
+        page = work_state.open_result(None, tree, node, room, dict(id='task', offset=start, limit=600))
+        assert page.partition('\n')[2] == message[start:start+600] and not getattr(page, 'complete', False)
+    node['tool_names'] = ['read_file']
+    try:
+        work_state.open_result(None, tree, node, room, dict(id='task'))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('禁止无工具权限回查')
+    node['tool_names'].append('read_result')
+    stage['status'] = '已完成'
+    assert kind('update_plan') == 'final_acceptance' and message in build()['message']
+    # 同一份合成快照、相同失败回执，只替换旧分类的固定档位。不是实付金额对比。
+    stage['status'] = '进行中'
+    kind('run_program', failed=True)
+    with patch.object(context_assembler, 'work_budget', return_value=dict(budget=65536, base_budget=65536,
+                      level=0, kind='final_acceptance', reason='旧版对照')):
+        old = build()
+    before, after = (metering.calibrated_estimate(r['message'], 1.64) for r in (old, now))
+    assert after < before and '缺少依赖' in old['message']
+    print('P78/P80/P82 活动分档、完整回查、权限隔离、合成任务工作消息估算对照 OK', before, after)
+
+
 def check_large_read_context():
     node = tasks.node('main', 'boss', '核对工作区改动')
     tree = dict(nodes=[node], scheduled=False, workspace_epoch=0, calls=40)
@@ -422,6 +481,7 @@ def check_forced_compaction():
 if __name__ == '__main__':
     check_budgets_and_scale()
     check_work_budget()
+    check_current_context()
     check_large_read_context()
     check_versioned_ranges()
     check_relevance_and_layers()

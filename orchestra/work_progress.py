@@ -26,6 +26,17 @@ def _binding(value):
     return kind + ':' + target
 
 
+def _condition(value):
+    """仅描述可复核的恢复信号；计划本身既不是授权，也不是可执行命令。"""
+    require(isinstance(value, str) and 0 < len(value) <= 300, '阶段恢复条件无效')
+    if value.startswith('file:'):
+        from .workspace import PRIVATE_PATH
+        require(not PRIVATE_PATH.search(value), '不能等待私密文件')
+        return 'file:' + _binding('write:' + value[5:])[6:]
+    require(value.startswith('test:'), '恢复条件须为 file:D1/相对路径 或 test:自检名')
+    return _binding(value)
+
+
 def _plan_view(plan):
     """只读路径仅在旧计划副本上补编号，避免候选提示或上下文改变任务快照。"""
     rows = plan.get('stages', ())
@@ -60,8 +71,8 @@ def _items(args):
         items = json.loads(items)
     require(isinstance(items, list) and 1 <= len(items) <= 24, '阶段清单须有 1 至 24 项')
     for item in items:
-        require(isinstance(item, dict) and not item.keys() - {'id', 'title', 'status', 'note', 'on_success'},
-                '阶段只接受 id、title、status、note、on_success')
+        require(isinstance(item, dict) and not item.keys() - {'id', 'title', 'status', 'note', 'on_success', 'resume_on'},
+                '阶段只接受 id、title、status、note、on_success、resume_on')
         if partial:
             require('id' in item and len(item) > 1, '增量须包含阶段 id 和变更字段')
         if 'id' in item:
@@ -75,6 +86,8 @@ def _items(args):
         require(isinstance(note, str) and len(note) <= 240, '阶段说明不超过 240 字')
         if 'on_success' in item and item['on_success'] != '':
             _binding(item['on_success'])
+        if 'resume_on' in item and item['resume_on'] != '':
+            _condition(item['resume_on'])
     reason = args.get('reason', '')
     require(isinstance(reason, str) and len(reason) <= 240, '调整原因不超过 240 字')
     return items, reason.strip()
@@ -96,6 +109,8 @@ def plan_key(args):
                 row[field] = row[field].strip()
         if row.get('on_success'):
             row['on_success'] = _binding(row['on_success'])
+        if row.get('resume_on'):
+            row['resume_on'] = _condition(row['resume_on'])
         rows.append(row)
     if partial:
         rows.sort(key=lambda r: r['id'])
@@ -135,7 +150,7 @@ def _evidence_mark(tree):
 
 
 def _signature(rows):
-    return [(r['id'], r['status'], r.get('on_success')) for r in rows]
+    return [(r['id'], r['status'], r.get('on_success'), r.get('resume_on')) for r in rows]
 
 
 def update(tree, node, args):
@@ -175,6 +190,10 @@ def update(tree, node, args):
         binding = item.get('on_success', before.get('on_success') if partial else '')
         if binding and state in ('待办', '进行中'):
             row['on_success'] = _binding(binding)
+        trigger = item.get('resume_on', before.get('resume_on') if partial and same else '')
+        if trigger:
+            require(state == '受阻' and not item.get('on_success'), 'resume_on 仅限受阻阶段，不得同时绑定完成回执')
+            row['resume_on'] = _condition(trigger)
         rows[key] = row
     require(len(rows) == (len(previous) if partial else len(items)) and
             len({r['title'] for r in rows.values()}) == len(rows), '阶段名称和编号须唯一')
@@ -193,6 +212,23 @@ def update(tree, node, args):
     return f'阶段进度 {done}/{len(rows)} · revision={revision + 1} · {detail}'
 
 
+def resume_stage(tree, node, row, *, settled=False):
+    """只唤回当前阶段，绝不重放旧操作、自动标成完成或解除其它阻塞。"""
+    plan = tree['work_plan']
+    if (tree.get('status') not in ('执行中', '冷却重试中') or tree.get('finished')
+            or (tree.get('effect') and not (settled and tree.get('effect_node') and tree['effect_node'] == node.get('id')))
+            or tree.get('approval') or tree.get('question') or tree.get('scheduled') or node.get('parent')
+            or row.get('status') != '受阻' or not row.get('resume_on')):
+        return
+    trigger = row.pop('resume_on')
+    # 其它独立工作正在进行时不抢占。
+    state = '待办' if any(s['status'] == '进行中' for s in plan['stages']) else '进行中'
+    row.update(status=state, note=('条件已变化，先核实再继续：' + row['note'])[:240])
+    plan.update(revision=plan['revision'] + 1, updated=time.time())
+    node.get('team_last', {}).pop('update_plan', None)
+    return f"{row['id']} 恢复为{state} · revision={plan['revision']} · {trigger}；先核实，未重放旧操作或授权。"
+
+
 def settle_stage(tree, node, tool, outcome, *, deliveries=()):
     """一个真实成功回执只推进当前显式绑定的一项，不代替完工核验和证据账本。"""
     plan = tree.get('work_plan')
@@ -200,6 +236,12 @@ def settle_stage(tree, node, tool, outcome, *, deliveries=()):
             or outcome.get('reused') or outcome.get('error') or outcome.get('returncode', 0) != 0):
         return
     stages = plan['stages']
+    if tool['tool'] == 'run_test' and type(outcome.get('returncode')) is int:
+        signal = 'test:' + tool['args'].get('name', '')
+        blocked_row = next((s for s in stages if s.get('resume_on') == signal), None)
+        if blocked_row:
+            # 本节点成功回执与 effect 清理由 Job.record 在同一锁内一并落盘。
+            return resume_stage(tree, node, blocked_row, settled=True)
     # 其他阶段受阻时，只认可员工显式选为进行中的独立阶段，不推定待办依赖已满足。
     blocked = any(s['status'] == '受阻' for s in stages)
     row = _active_row(plan)
@@ -262,11 +304,19 @@ def settle_stage(tree, node, tool, outcome, *, deliveries=()):
 def unbind(tree):
     """组织重绑后 D1 和派发对象可能已变，保留进度但不沿用旧回执条件。"""
     plan = tree.get('work_plan')
-    if not plan or not any('on_success' in row for row in plan['stages']):
+    if tree.pop('file_wait', None):
+        tree.pop('resume_at', None)
+        if tree.get('status') == '冷却重试中':
+            tree.update(status='已中断', error='工作区已变化，请重新核对恢复条件')
+            for node in tree['nodes']:
+                if node.get('id') == tree.get('current') and node.get('state') == '冷却重试中':
+                    node['state'] = '已中断'
+    if not plan or not any('on_success' in row or 'resume_on' in row for row in plan['stages']):
         return
     migrate(plan)
     for row in plan['stages']:
         row.pop('on_success', None)
+        row.pop('resume_on', None)
     plan.update(revision=plan['revision'] + 1, updated=time.time())
     for node in tree['nodes']:
         node.get('team_last', {}).pop('update_plan', None)
@@ -482,7 +532,7 @@ def resume_info(tree, node, paths=(), artifacts=()):
         elif all(s['status']=='已完成' for s in plan['stages']):
             info['下一步'] = '核对原始要求并交付，禁止自行增加工作'
         else:
-            info['下一步'] = '报告阻塞原因与恢复条件，需要决策时请示，不可自行扩大授权'
+            info['下一步'] = '先自主处理缺失依赖或替代路线，不扩大授权、条件未变不重试；确需决策才请示，否则一次交付剩余缺口与恢复条件。'
     if previous:
         by_id = {n['id']:n for n in tree['nodes']}
         operations = []

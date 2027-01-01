@@ -393,7 +393,12 @@ def check_native(folder):
     with patch("ai_assist.ai_http._send_stream",return_value=openai) as send:
         text, _, _ = turn(dict(provider="api",agent=False,history=[],memory=""),"检查",folder,ctx)
         assert json.loads(text)["args"]==args
-        assert send.call_args.args[1]["tools"][0]["function"]["name"]=="request_task"
+        # 原生请求按名称稳定排序；校验完整声明及逆序输入，不只检查首项。
+        declared = send.call_args.args[1]["tools"]
+        assert [v['function']['name'] for v in declared] == sorted(tools)
+        ctx['tools'] = dict(reversed(list(tools.items())))
+        turn(dict(provider="api",agent=False,history=[],memory=""),"再次检查",folder,ctx)
+        assert send.call_args.args[1]['tools'] == declared
 
 
 

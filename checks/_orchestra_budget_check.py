@@ -150,7 +150,7 @@ def compression():
     assert 'cost_pressure' not in n
     usage = tree['diagnostics']['work_usage']
     assert usage['above_target']==1 and 'above_threshold' not in usage
-    assert usage['by_stage']['S02']==usage['after_progress']['evidence']
+    assert usage['by_stage']['S02']==usage['after_progress']['evidence']==usage['by_work_kind']['other']
     assert usage['by_stage']['S02']['cost_est']==.5 and 'cost_est' not in tree
     n.pop('progress_eval')
     metering.pressure(dict(write_epoch=1), n, (75000, 20, 600, 0, False), 150000)
@@ -164,6 +164,22 @@ def compression():
     assert '原始指令' in out and '最新答复' in out and len(out) < 8000
     assert message in ''.join(engine._prompt(chat, message, dict(ctx, _step_span=None), '', None, {}))
     assert metering.price_source({}) == '默认单价' and metering.price_source(dict(input_price=0)) == '含默认单价'
+    # 低于旧版 64K 单轮线的真实分段总量，按轮均摊。此处仅回放压力逻辑，不推算服务商扣费。
+    for i in range(147):
+        stats = metering.measure(dict(usage={k: total // 147 + (i < total % 147) for k, total in (
+            ('input_tokens', 8675062), ('cached_tokens', 366710), ('output_tokens', 51322))}), '', '', {})
+        metering.pressure({}, n, stats, 250000, target=65536)
+        if i in (4, 9, 19, 146):
+            assert n['cost_pressure']['level'] == {4:2, 9:3, 19:4, 146:4}[i]
+    assert len(n['cost_pressure']['recent']) == 20
+    metering.pressure({}, n, stats, 250000, target=65536)
+    n['progress_eval'] = {'kind':'information'}
+    metering.pressure({}, n, stats, 250000, target=65536)
+    assert n['cost_pressure']['level'] == 2
+    n['progress_eval'] = {'kind':'work'}
+    metering.pressure({}, n, stats, 250000, target=65536)
+    assert 'cost_pressure' not in n
+    print('P79 持续未缓存输入、进展降压、调整窗口有界 OK')
     print('高输入低进展收紧、恢复、受保护内容、单价来源 OK')
 
 

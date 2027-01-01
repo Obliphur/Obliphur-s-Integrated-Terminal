@@ -1169,6 +1169,20 @@ function openPanel(id,resume=null){
  send.onclick=async()=>{
   if(readonly||sending||loading||linking||paused||saving||node.hidden)return;
   const draft=input.value,attached=files.slice();
+  if(id==='main'&&ordinary()&&/^(?:请)?(?:撤销|取消|收回)(?:当前|这个|该|本)任务(?:的)?(?:全部|所有|后续)?授权[。！!]*$/.test(draft.trim())){
+   // 只接受完整的用户指令。歧义不猜测，不代发给模型，也不创建新任务。
+   const targets=jobs.filter(j=>!j.finished&&j.source===id&&j.target===peer()&&(j.task||'')===task&&
+    !j.batch_targets?.length&&(!linked||j.id===linked.job.id));
+   if(targets.length!==1)return notify('请在对应任务详情撤销授权');
+   const job=targets[0];
+   sending=input.readOnly=true;composer();
+   try{
+    await api('revoke_approvals',{id:job.id,rev:job.rev});
+    if(input.value===draft)input.value='';
+    notify('已撤销本任务的后续授权');poll()
+   }catch(e){fail(e)}finally{sending=input.readOnly=false;if(linked&&!input.value)unlink();else composer()}
+   return
+  }
   if(linked){if(draft.trim())await sendInstruction(linked,draft.trim());return}
   const message=draft.trim()||(attached.length?'请查看附件':'');if(!message||!chosen.size)return;
   const issue=sendIssue();
@@ -1581,8 +1595,11 @@ function showApproval(j){
  };
  toggle.hidden=!label;toggle.onclick=()=>expand(pre.hidden);expand(!label);
  $('approvalScope').textContent=approvalScopeHint;
- if(a.scope&&a.scope_label)$('approvalScope').prepend(el('div','本任务内允许：'+a.scope_label));
- $('allowTask').textContent='允许并不再询问同类请求';
+ if(a.scope&&a.scope_label){
+  const scope=el('div','本任务内允许：'+a.scope_label);scope.style.whiteSpace='pre-wrap';
+  $('approvalScope').prepend(scope)
+ }
+ $('allowTask').textContent=a.shared_downloads?'允许所列员工共享以上下载权限':a.project_scopes?'允许本任务所列下载范围':'允许并不再询问同类请求';
  $('allowTask').hidden=!(a.scope&&a.scope_label)
 }
 const deferred=new Set(),resolvedApprovals=new Set();

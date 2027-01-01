@@ -516,7 +516,7 @@ class Job:
             if not self.finished:
                 self._sync_room_states()
 
-    def _begin_effect(self, title):
+    def _begin_effect(self, title, *, required_grant=None):
         # 全树共用一个待核实槽位。不能让兄弟分支的正常回执清掉它。
         # 自动审批下兄弟分支可能同时获得授权，等前一操作落账后再启动。
         while (self.t.get('effect') and self._in_branch()
@@ -527,6 +527,8 @@ class Job:
             self.effect_ready.wait(timeout=0.25)
             self.check()
         require(not self.t.get('effect'), '另一个操作尚未核实，不能同时执行')
+        # 等待并行写入时会释放任务锁，重新取得后不能继续消费已撤销的权限。
+        require(not required_grant or required_grant in self.t.get('host_grants', ()), '任务授权已撤销，操作未执行')
         owner = self._node(self.local.node_id)
         if owner.get('pending'):
             require(not communications.pending(self.t, owner['id']) and owner.get('parent') not in self.reviews,
@@ -581,11 +583,8 @@ class Job:
                 self.log('自动同意 · ' + title)
                 return True
             room = areas.effective(self.graph, self.rooms[owner['target']])
-            extra = approvals.scope(self.t, owner, room, call, title, detail) if not readonly else {}
+            extra = approvals.scope(self.t, owner, room, call, title, detail, graph=self.graph) if not readonly else {}
             scope = extra.get('scope')
-            if scope and scope in self.t.get('host_grants', ()):
-                self._begin_effect(title)
-                return True
             if self._in_branch():
                 pending, grant = self.branch_grants.pop(owner['id'], (None, None))
                 if pending is not call:
@@ -593,14 +592,20 @@ class Job:
             else:
                 grant = self.grant
                 self.grant = None
+            if existing := approvals.matched_key(self.t, extra):
+                self._begin_effect(title, required_grant=existing)
+                return True
             if (grant and grant.get('owner',owner['id']) == owner['id'] and grant.get('call',key) == key
-                    and grant['title'] == title and grant['detail'] == detail and grant.get('scope') == scope):
+                    and grant['title'] == title and grant['detail'] == detail and grant.get('scope') == scope
+                    and (not grant.get('task_scope') or grant.get('project_scopes') == extra.get('project_scopes'))):
                 if scope and grant.get('task_scope') is True:
                     grants = self.t.setdefault('host_grants', [])
-                    grants.append(scope)
+                    grants.extend(key for key in extra.get('project_scopes', [scope]) if key not in grants)
                     del grants[:-64]
                 if not readonly:
-                    self._begin_effect(title)
+                    self._begin_effect(title, required_grant=approvals.matched_key(self.t, extra))
+                if grant.get('task_scope') and extra.get('shared_downloads'):
+                    self._resume_shared_downloads()
                 return True
             if call and call['tool'] == 'run_program' and critical and not scope:
                 extra['reason'] = capabilities.program_reason(call['args'])
@@ -846,7 +851,7 @@ class Job:
         with self.tree_lock:
             if communications.superseded(self, n, row):
                 return 'repair'
-            self._publish_history(n, row, final_text)
+            self._publish_history(n, row, delivery_state.chat_delivery(self.t, n, final_text, report=report))
             communications.complete(n, verified=False)
             n.update(state='部分完成')
             subtask_results.record_output(n, final_text)
@@ -875,6 +880,9 @@ class Job:
                 if text is not None:
                     item['answer' if item.get('answer') else 'result'] = text
                     item['status'] = '部分完成'
+                elif not row.get('delivery_artifact_id') and not row.get('blocked'):
+                    field = 'answer' if item.get('answer') else 'result'
+                    item[field] = delivery_state.chat_delivery(self.t, n, item.get(field) or '')
                 # 终审重放只保留一条正式交付，不吞掉同任务的确认。
                 previous = next((r for r in reversed(chat['history']) if r.get('task_id') == self.id
                                  and r.get('node_id') == n['id'] and not r.get('confirmation') and not r.get('pending')), None)
@@ -973,6 +981,24 @@ class Job:
             parent['return_result'] = result
         self.save(timeline=[self.event(n['target'], 'subtask_done', f"子任务交付：{result[:100]}", n['id'])])
         return False
+
+    def _resume_shared_downloads(self):
+        """只唤醒已包含在具名授权中的挂起请求，不代签；原分支重走队列、环境和执行前授权检查。"""
+        resumed = False
+        for ident, (node, root, resume) in list(self.branch_requests.items()):
+            request = node.get('pending_wait', {}).get('approval') or {}
+            if (node['state'] != '等待授权' or not request.get('project_scopes')
+                    or not approvals.matched_key(self.t, request)):
+                continue
+            node.pop('pending_wait')
+            node['state'] = '待处理'
+            del self.branch_requests[ident]
+            resume.append((root, ident))
+            resumed = True
+        if resumed:
+            self.save()
+            self._publish_branch_request()
+            self.batch_changed.notify_all()
 
     def _publish_branch_request(self):
         # 只投影到运行中的公开状态。真正的 current 仍由批次协调者持有；重启走节点 pending_wait。
@@ -2150,7 +2176,8 @@ class Job:
         with self.tree_lock:
             ledger = verifier.build_ledger(self.t, self.db, self.rooms)
             hint = team_flow.check_delivery(self, n, text, ledger, tools, exposed,
-                                            can_retry=n.get('self_correct', 0) < MAX_SELF_CORRECT)
+                                            can_retry=(n.get('self_correct', 0) < MAX_SELF_CORRECT and
+                                                       _under_limit(self.t) and time.monotonic() + 3 < self.deadline))
             if hint:
                 diag = self.t.setdefault('diagnostics', {})
                 diag['corrections'] = diag.get('corrections', 0) + 1
@@ -2657,7 +2684,7 @@ class Job:
         result = hub.request(dict(op='schedule', canvas=canvas, target=dest, message=message, minutes=minutes, once=once))
         return json.dumps(result, ensure_ascii=False)
 
-    def _update_plan(self, n, args, target):
+    def _update_plan(self, n, args, target, room):
         with self.tree_lock:
             try:
                 first = not self.t.get('work_plan')
@@ -2676,7 +2703,16 @@ class Job:
             n.pop('self_correct', None)
             if change:
                 n['steps'].append(change)
-            self.save(timeline=[self.event(target, 'work_checkpoint', change, n['id'])] if change else [])
+            events = [self.event(target, 'work_checkpoint', change, n['id'])] if change else []
+            if change and not self._in_branch() and not communications.pending(self.t, n['id']):
+                from . import stage_wait
+                require(not self.cancel.is_set(), '已取消')
+                waiting = stage_wait.arm(self.t, n, room)
+                if waiting:
+                    events.append(self.event(target, 'stage_wait', waiting, n['id']))
+                    self.save(end=True, timeline=events)
+                    raise Waiting()
+            self.save(timeline=events)
         return True
 
     @staticmethod
@@ -3022,7 +3058,8 @@ class Job:
                                       artifact_id=it['args'].get('artifact_id', '')) for it in dispatches]
                         batch = batch[:start] + [dict(tool='dispatch_parallel', args=dict(items=items))]
                     try:
-                        response=tool_dispatch.prepare(batch,room,READONLY_TOOLS,callable_tools,n)
+                        response=tool_dispatch.prepare(batch,room,READONLY_TOOLS,callable_tools,n,
+                            project_downloads=all(c['tool']=='run_program' for c in batch) and bool(approvals.download_intent(self.t)))
                     except (ValueError,TypeError,KeyError) as exc:
                         self._reject_batch(n, exc)
                         continue
@@ -3129,7 +3166,7 @@ class Job:
                     self.save()
                 continue
             if name == 'update_plan':
-                self._update_plan(n, args, target)
+                self._update_plan(n, args, target, room)
                 continue
             if name in communications.TOOLS:
                 try:
@@ -3426,7 +3463,7 @@ class Job:
                 return None, ''
             if (name == 'run_program' and os.name == 'nt'
                     and str(args.get('program', '')).strip().lower().endswith(('.bat', '.cmd'))):
-                self._self_correct(n, 'Windows 不支持直接运行批处理，尚未启动。请使用现有可执行程序或记录缺失的环境条件，不得绕过限制。')
+                self._self_correct(n, 'Windows 不支持直接运行批处理，尚未启动。请复用或在授权隔离目录准备合适的可执行工具，按官方支持方式直接调用，不得包装绕过限制。')
                 continue
             with self.tree_lock:
                 if approvals.needs_correction(self.t, n, response):
@@ -3447,7 +3484,9 @@ class Job:
                             n['tool_queue']['items'][n['tool_active']]['call']=alternative
                         self.save()
                     else:
-                        self._self_correct(n,str(exc))
+                        hint = ('在已有授权内先找现成工具，必要时自行从可信来源获取并核验隔离工具或改用可行方案；不得提权或绕过审批。'
+                                if name == 'run_program' else '')
+                        self._self_correct(n, str(exc)[:220] + hint)
                 continue
             except files_flow.FileConflict as exc:
                 # 仅撤销本节点未落盘的操作标记；旧审批不能留给重新读取后的下一次写入。

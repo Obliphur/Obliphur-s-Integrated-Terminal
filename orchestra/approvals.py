@@ -6,7 +6,96 @@ from pathlib import Path
 from . import areas, capabilities, downloads, tool_recovery, workspace
 
 
-def scope(tree, owner, room, call, title, detail):
+def download_intent(tree):
+    """只建议展示业务授权；不能从模型回复、附件、员工转述或定时任务授予权限。"""
+    nodes = tree.get('nodes') or ()
+    if not nodes or tree.get('scheduled') or tree.get('finished') or tree.get('portal_hops'):
+        return ''
+    root = nodes[0]
+    if root.get('source') != 'main' or root.get('kind') != 'normal' or root.get('coordinator'):
+        return ''
+    for row in reversed([root, *root.get('instructions', ())]):
+        if row.get('source') != 'main':
+            continue
+        if row is not root and row.get('kind') != 'interject':
+            continue
+        text = row.get('message', '')
+        if '下载' not in text:
+            continue
+        for clause in reversed(re.split(r'[。；;！!\n]', text)):
+            if '下载' not in clause:
+                continue
+            if re.search(r'不要|不准|禁止|不允许|不可以|撤销|取消|拒绝|[?？]|能否|是否|可否', clause):
+                return ''
+            if (re.search(r'(?:允许|授权|同意|可以|请|自行|自主|自动|负责|需要|直接)[^，,：:]{0,28}下载', clause)
+                    and re.search(r'构建|开发|项目|依赖|工具|资源|公开|安装包|软件包|环境', clause)):
+                return 'team' if re.search(r'团队|全员|所有员工|各员工|任务员工|及(?:该任务)?员工|和员工|下属', clause) else 'owner'
+        return ''
+    return ''
+
+
+def _members(tree, owner, room, graph):
+    """只列已参与本任务的受控节点；新派员工、换模型、不同工作区不得继承。"""
+    from . import toolsets
+    yield owner, room
+    if not graph or download_intent(tree) != 'team':
+        return
+    rooms = {r['id']: r for r in graph['rooms']}
+    for node in tree['nodes']:
+        if node['id'] == owner['id'] or node.get('target') not in rooms or node.get('action') not in ('send', 'delegate'):
+            continue
+        if node.get('state') in ('已完成', '已取消', '已接收') or node.get('coordinator'):
+            continue
+        other = areas.effective(graph, rooms[node['target']])
+        if (other.get('paused') or not other.get('profile') or other.get('level') != workspace.FULL_ACCESS
+                or other.get('mounts') != room.get('mounts') or not toolsets.select(other, {'run_program': True})):
+            continue
+        yield node, other
+
+
+def _member_key(tree, node, room, target):
+    # 工具自身仍须经过当前节点完整工具签名校验。业务许可不携带任何工具、挂载或模型权限。
+    return tool_recovery.fingerprint(room, 'run_program', ['project-download-v1', tree['id'], tree['version'],
+        tree['scope'], node['id'], node.get('profile') or room.get('profile'), node.get('override_profile'),
+        node.get('backup'), target])
+
+
+def _project_scope(tree, owner, room, graph, request):
+    requests = [request]
+    queue = owner.get('tool_queue') or {}
+    if queue.get('downloads_only'):
+        for row in queue['items']:
+            if row['state'] != 'pending':
+                continue
+            call = row['call']
+            other = downloads.parse(room, call['args']) if call['tool'] == 'run_program' else None
+            if not other or other.group not in ('查询', '依赖包', '校验文件'):
+                return {}
+            requests.append(other)
+    members = list(_members(tree, owner, room, graph))
+    targets = {}
+    for item in requests:
+        target, label = item.scope()
+        targets[tuple(target)] = label.removeprefix('仅该员工')
+    if len(members) * len(targets) > 64:
+        members = members[:1]
+    keys = [_member_key(tree, n, r, target) for n, r in members for target in targets]
+    people = '、'.join(dict.fromkeys(r.get('name') or r['id'] for _, r in members))
+    label = f'项目依赖 · {people}（限当前参与节点）\n' + '\n'.join(targets.values())
+    return dict(scope_label=label, project_scopes=keys, shared_downloads=len(members) > 1)
+
+
+def matched_key(tree, extra):
+    grants = tree.get('host_grants', ())
+    if extra.get('scope') in grants:
+        return extra['scope']
+    # 本轮当前操作、当前申请者的键始终在首位；不能借用同批其他员工或站点的许可。
+    keys = extra.get('project_scopes')
+    if keys and keys[0] in grants:
+        return keys[0]
+
+
+def scope(tree, owner, room, call, title, detail, *, graph=None):
     """同类授权只匹配已验证的目标与操作，不授权任意脚本或原始命令。"""
     if not call or not owner.get('pending_stamp') or tree.get('scheduled') or tree.get('finished'):
         return {}
@@ -42,7 +131,10 @@ def scope(tree, owner, room, call, title, detail):
             label = f'仅该员工复测 {test}；入口变更后重新确认，依赖仍按当前项目加载'
         binding = [tree['id'], tree.get('version'), tree.get('scope'), owner['id'], owner.get('profile'),
                    owner.get('override_profile'), owner['pending_stamp'], target]
-        return dict(scope=tool_recovery.fingerprint(room, name, binding), scope_label=label)
+        extra = dict(scope=tool_recovery.fingerprint(room, name, binding), scope_label=label)
+        if name == 'run_program' and request.group in ('查询', '依赖包', '校验文件') and download_intent(tree):
+            extra.update(_project_scope(tree, owner, room, graph, request))
+        return extra
     except (ValueError, OSError, KeyError, RuntimeError):
         return {}
 
@@ -59,7 +151,7 @@ def review(job, node, call):
     if job.t.get('host_grants'):
         room = areas.effective(job.graph, job.rooms[node['target']])
         request = downloads.parse(room, args)
-        if request and scope(job.t, node, room, call, *request.preview()).get('scope') in job.t['host_grants']:
+        if request and matched_key(job.t, scope(job.t, node, room, call, *request.preview(), graph=job.graph)):
             # 省去同类下载的重复主管咨询，执行入口仍逐项重算并检查用户授权。
             return False
     program = Path(args.get('program') or '').name[:80]

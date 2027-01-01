@@ -17,22 +17,64 @@ _LACK = re.compile(r'(?:无(?:法使用)?|没有|缺少|找不到|未提供|未�
 _BLOCK = re.compile(r'无权限|未授权|无权|拒绝|禁止|只读|已撤销|需(?:要)?(?:授权|审批)|缺少依赖|副作用|版本冲突|未核实|无需修改|无需改动')
 
 
-def delivery_gap(node, text, ledger):
-    """返回明确缺失的操作及候选工具。本人已有回执、解释示例和只读任务不返工。"""
+def _contract(node):
+    """只取派工正文的明确操作，不从总任务、依赖回传、示例或可选建议推导写权限。"""
     from . import acceptance, verifier
     if not node.get('parent') or node.get('action') != 'delegate' or node.get('kind') == 'notice':
-        return None
-    body = str(text or '')
-    prior = node.get('delivery_repair', {})
-    lack = _LACK.search(body)
-    if not prior and not lack and not re.search(r'尚未|未能|未完成|没有|未(?:修改|改动|写入|落盘|运行|执行|读取|创建)', body):
         return None
     message = node['message'].partition('【前置依赖步骤成果】')[0]
     if acceptance.TRANSLATE.search(message) or re.search(r'只读|仅分析|仅审查|只给建议|仅提供方案', message):
         return None
     positive, excluded = verifier._action_text(message)
     req = verifier.extract_requirements(message)
-    own = [c for c in ledger['tool_calls'] if c['node'] == node['id'] and c['ok']]
+    enforce = not (node.get('instructions') or re.search(
+        r'方案|建议|调研|举例|示例|演示|评估|审阅|审查|是否|可选|如有必要|按需|若|如果|视情况|无需改动|不改动', message))
+    write = (enforce and ('write_file' in req['required_ops'] or re.search(r'修改代码|实际(?:实现|落盘)|实现并落盘', positive))
+             and not re.search(r'修改|写入|改动|落盘|编辑', excluded))
+    test = (enforce and ('run_test' in req['required_ops'] or acceptance._requested_tests(positive))
+            and not re.search(r'自检|测试|运行|执行', excluded))
+    return positive, excluded, req, bool(write), bool(test)
+
+
+def contract_hint(node):
+    contract = _contract(node)
+    if not contract:
+        return ''
+    _, _, _, write, test = contract
+    items = (['指定范围内实际改动、沿用原入口'] if write else []) + (['指定测试与当前版本结果'] if test else [])
+    if not items:
+        return ''
+    return '【交付核对】' + '；'.join(items) + '。只按原指令和权限办理，不能用建议代替；已满足、受阻或效果未知时据实说明，不重复执行。\n'
+
+
+def delivery_gap(node, text, ledger):
+    """明确落地任务用本人台账核对，宽泛操作仍只纠正本人明确否认的缺口。"""
+    from . import acceptance
+    contract = _contract(node)
+    if not contract:
+        return None
+    positive, excluded, req, write, test = contract
+    body = str(text or '')
+    prior = node.get('delivery_repair', {})
+    lack = _LACK.search(body)
+    calls = [c for c in ledger['tool_calls'] if c['node'] == node['id']]
+    own = [c for c in calls if c['ok']]
+    if write and not re.search(r'无需改动|无需修改|已有实现|已满足要求', body):
+        writes = [c for c in own if acceptance._is_real_write(c)]
+        matches = acceptance._receipt_matcher({}, {})
+        if not writes or any(not any(matches(c, None, path) for c in writes)
+                             for path in acceptance.WRITE_PATH.findall(positive)):
+            return 'write_file', _DELIVERY[0][3]
+    if test or (write and any(acceptance.is_test(c) for c in calls)):
+        failed, stale, passed = acceptance.check_runs(calls)
+        if failed:
+            # 仅建议本人先定位真实失败，不把程序或其参数放入重放队列。
+            return 'failed_test', ('read_file', 'read_result')
+        targets = acceptance._requested_tests(positive)
+        if test and (stale or not passed or any(not any(acceptance._test_covers(t, c) for c in own) for t in targets)):
+            return 'run_test', _DELIVERY[1][3]
+    if not prior and not lack and not re.search(r'尚未|未能|未完成|没有|未(?:修改|改动|写入|落盘|运行|执行|读取|创建)', body):
+        return None
     for name, action, claim, choices in _DELIVERY:
         if name in req['excluded_ops'] or re.search(action, excluded):
             continue
@@ -51,16 +93,24 @@ def delivery_gap(node, text, ledger):
 def check_delivery(job, node, text, ledger, tools, exposed, *, can_retry=True):
     """只退回原节点一次。标记不足不等于发放授权；后续执行仍须通过完整宿主校验。"""
     from . import capabilities, communications, metering, scheduler
+    # 中间主管不得在本人目录重复下属已执行的操作；终验仍负责核对完整台账。
     gap = delivery_gap(node, text, ledger)
     node.pop('delivery_gap', None)
+    if gap and gap[0] != 'failed_test':
+        delegated = {child['id'] for child in job.t.get('nodes', ()) if child.get('parent') == node.get('id')
+                     and child.get('action') == 'delegate' and child.get('state') == '已完成'}
+        if delegated and any(c['node'] in delegated and c['ok'] and c['tool'] in gap[1] for c in ledger['tool_calls']):
+            return ''
     if not gap:
         return ''
     name, choices = gap
     node['delivery_gap'] = name
     tree = job.t
     last = node.get('last_tool_error') or {}
-    if (not can_retry or node.get('delivery_repair') or node.get('failed_program') or node.get('failed_programs')
-            or tree.get('effect') or tree.get('scheduled')
+    diagnosing = name == 'failed_test'
+    if (not can_retry or node.get('delivery_repair') or node.get('failed_program')
+            or (node.get('failed_programs') and not diagnosing)
+            or tree.get('effect') or tree.get('scheduled') or tree.get('approval')
             or scheduler.lightweight(node) or _BLOCK.search(text) or node.get('tool_queue')
             or last.get('uncertain') or last.get('code') in ('approval','permission','conflict')
             or metering.exceeded(tree) or (tree.get('limit') and tree['limit'] - tree['calls'] < 3)
@@ -78,6 +128,9 @@ def check_delivery(job, node, text, ledger, tools, exposed, *, can_retry=True):
         capabilities.discover(node, tools, {'query':key})
     node['delivery_repair'] = dict(operation=name, tool=key, visible=visible)
     state = '已展示' if visible else '已通过发现入口调出'
+    if diagnosing:
+        return ('交付核对：本人自检有明确失败回执。先用 ' + key + ' 核实原因；只修原委派范围内的问题，'
+                '有实质修正后才按原审批规则复测失败项，禁止原样重跑或扩大权限；无法修正则如实交回主管。')
     return (f'交付核对：本节点缺少 {name} 成功回执，当前工具 {key} {state}。'
             '仅在原指示、目录和授权范围内补齐未完成项；不得绕过审批、扩大范围或重做已有操作。'
             '如不适用、有真实阻塞或不确定操作是否生效，明确说明依据后交回主管。')

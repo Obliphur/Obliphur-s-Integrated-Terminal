@@ -67,6 +67,88 @@ def check_bindings():
     assert tree['work_plan']['stages'] == [dict(id='S04', title='分工', status='进行中', note='')]
 
 
+def check_stage_resume(folder):
+    from _orchestra_p14_check import setup_org, tool
+    from orchestra import stage_wait, protocol
+    tips = protocol._examples(dict(run_program='', update_plan='stages?,changes?'))
+    assert '可信来源' in tips and '模型不得自行授权' in tips and 'resume_on' in tips
+    tree, n = dict(status='执行中'), dict(id='one')
+    stage = dict(title='验证依赖', status='受阻', note='缺少材料，已有目录未找到，待到达后核实')
+    for bad in ('write:D1/README.md', 'file:D1/../bad', 'file:D1/private_key.txt', 'test:x y', False):
+        try:
+            work_progress.update(tree, n, dict(stages=[dict(stage, resume_on=bad)]))
+        except ValueError:
+            continue
+        raise AssertionError(bad)
+    work_progress.update(tree, n, dict(stages=[dict(stage, resume_on='test:check.py')]))
+    check = dict(tool='run_test', args=dict(name='check.py'))
+    ok = dict(status='success', returncode=0)
+    settle = work_progress.settle_stage
+    for bad in (dict(ok, reused=True), dict(ok, returncode=1), dict(status='success')):
+        assert not settle(tree, n, check, bad)
+    assert not settle(dict(tree, finished=True), n, check, ok)
+    assert not settle(dict(tree, effect='未知'), n, check, ok)
+    assert not settle(tree, n, dict(check, args=dict(name='other.py')), ok)
+    assert settle(dict(tree, effect='本次自检', effect_node='one'), n, check, ok)
+    assert tree['work_plan']['stages'][0]['status'] == '进行中' and not settle(tree, n, check, ok)
+    hub, graph = setup_org(folder)
+    data = folder / 'data'
+    data.mkdir()
+    try:
+        graph['rooms'][1]['level'] = 1
+        graph['areas'] = [dict(id='a', name='开发区', color='jade', x=-260, y=0, w=200, h=200, folders=[str(data)])]
+        graph = hub.request(dict(op='save_board', board=graph))
+        request = dict(op='queue', source='main', target='one', revision=graph['revision'], message='核实材料后整理结论')
+        waiting = tool('update_plan', stages=[dict(stage, resume_on='file:D1/input.txt')])
+        replies = iter([waiting, waiting, tool('read_file', path='input.txt'),
+                        tool('update_plan', changes=[dict(id='S01', status='已完成', note='已核实内容')]), dict(result='材料已核实')])
+        def model(*args):
+            return json.dumps(next(replies), ensure_ascii=False), 'mock', 'mock'
+        def tick(t):
+            t['resume_at'] = time.time() - 1
+            hub.main.tasks.save(t)
+            hub.tick()
+        with patch('orchestra.runtime.turn', side_effect=model) as calls:
+            cancelled = hub.request(request)['id']
+            wait(hub, cancelled, '冷却重试中')
+            hub.request(dict(op='cancel', id=cancelled))
+            tid = hub.request(request)['id']
+            t = wait(hub, tid, '冷却重试中')
+            assert t['file_wait']['stage'] == 'S01' and t['calls'] == 1
+            tick(t)
+            t = wait(hub, tid, '冷却重试中')
+            assert t['calls'] == 1 and calls.call_count == 2
+            room = dict(id='one', level=1, mounts=[str(data)])
+            for changed in (dict(t, effect='不确定'), dict(t, approval={'title':'待批'}), dict(t, finished=True),
+                            dict(t, file_wait=dict(t['file_wait'], until=0))):
+                try:
+                    stage_wait.poll(changed, tasks.current(changed), room)
+                except ValueError:
+                    continue
+                raise AssertionError('不安全的等待条件')
+            rebound = json.loads(json.dumps(t))
+            work_progress.unbind(rebound)
+            assert rebound['status'] == '已中断' and not rebound.get('resume_at') and not rebound.get('file_wait')
+            assert not rebound['work_plan']['stages'][0].get('resume_on')
+            (data / 'input.txt').write_text('新材料', encoding='utf8')
+            for unsafe in (dict(room, deny_files=True), dict(room, level=0), dict(room, tool_plan='custom', tool_allow=[]),
+                           dict(room, cooldown_reset=False), dict(room, cooldown_cycles=0), dict(room, id='elsewhere')):
+                try:
+                    stage_wait.poll(t, tasks.current(t), unsafe)
+                except ValueError:
+                    continue
+                raise AssertionError('已撤销的权限或已变化的目录身份不应恢复')
+            tick(t)
+            after = wait(hub, tid, '已完成')
+            assert after['runs'] == 2 and after['calls'] == 4 and 'file_wait' not in after
+            assert after['work_plan']['revision'] == 3 and after['seconds'] <= t['seconds']
+            assert hub.main.tasks.load(cancelled)['status'] == '已取消'
+            assert sum(e['kind']=='stage_resumed' for e in hub.main.tasks.timeline(task_id=tid)) == 1
+            print('P72/P73 自主准备指引、受阻条件、原任务静默等待与取消、权限变化、重绑、一次恢复核实 OK')
+    finally:
+        hub.close()
+
+
 def check_batch(folder, *, separate=False, research=False):
     from _orchestra_p14_check import setup_org, tool
     hub, graph = setup_org(folder)
@@ -335,6 +417,7 @@ if __name__=='__main__':
     root = Path(tempstore.mkdtemp('misc',prefix='orchestra-p31-'))
     try:
         check_bindings()
+        check_stage_resume(root/'stage_resume')
         check_batch(root/'batch')
         check_batch(root/'research', research=True)
         check_batch(root/'parallel', separate=True)

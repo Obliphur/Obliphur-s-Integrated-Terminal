@@ -50,7 +50,8 @@ def _stage_list(*required):
             id=dict(type='string', pattern='^S[0-9]{2,12}$', description='已有阶段沿用编号，新增省略'),
             title=dict(type='string', minLength=1, maxLength=120),
             status=dict(type='string', enum=['待办', '进行中', '已完成', '受阻']),
-            note=dict(type='string', maxLength=240, description='结果或恢复条件'),
+            note=dict(type='string', maxLength=240, description='结果或阻塞原因、已试方案与恢复步骤'),
+            resume_on=dict(type='string', maxLength=300, description='仅受阻阶段：file:D1/待到达文件 或 test:自检名；空串解除'),
             on_success=dict(type='string', maxLength=300, description='write:D1/相对路径、test:自检名或 dispatch，空串解除绑定'))))
 
 

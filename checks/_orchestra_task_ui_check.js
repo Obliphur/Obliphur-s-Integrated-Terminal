@@ -85,6 +85,14 @@ async function check(page){
  assert.equal(await feed.locator(':scope > button.readDoc').count(),1);
  await write('补充指示','  接着检查  ');
  assert.deepEqual(await sent(1),{op:'interject',canvas:'default',id:base.id,node:'direct',target:'one',message:'接着检查'});
+ await update('执行中',{done:false,scoped_approvals:2});
+ await page.fill('.panel textarea','撤销本任务授权');
+ const revoked=page.waitForResponse(r=>r.url().endsWith('/api')&&r.request().postDataJSON()?.op==='revoke_approvals');
+ await page.click('.panel [data-act=send]');await revoked;
+ await page.waitForFunction(()=>!document.querySelector('.panel textarea').readOnly);
+ assert.deepEqual(grants.at(-1),{op:'revoke_approvals',canvas:'default',id:base.id,rev:state.rev-1});
+ assert.equal(queued.length,0);assert.equal(actions.length,1);
+ await page.fill('.panel textarea','未发送的草稿');
  nodes.push({...nodes[0],id:'other'});
  await press(feed,'补充指示');await sent(1);
  assert.match(await page.innerText('#notice'),/无法直接插话/);
@@ -149,6 +157,11 @@ async function check(page){
  await request(download);assert.match(await page.innerText('#approvalScope'),/repo\.example\.org/);
  assert.match(await page.innerText('#approvalRisk'),/下载.*新建/);assert.ok(await page.isHidden('#approvalDetail'));
  await toggle.click();assert.equal(await full.textContent(),download.detail);await approve(download,true);
+ const project={...download,id:'project',project_scopes:['a','b'],scope_label:'项目依赖 · 开发、测试\nhttps://repo.example.org\nhttps://hash.example.org'};
+ await request(project);assert.equal(await page.innerText('#allowTask'),'允许本任务所列下载范围');
+ assert.match(await page.innerText('#approvalScope'),/hash\.example\.org/);await approve(project);
+ await request({...project,id:'team',shared_downloads:true});await page.click('#allowTask');await approval.waitFor({state:'hidden'});
+ assert.equal(grants.at(-1).approval,'team');assert.equal(grants.at(-1).task_scope,true);
  const once={...scoped,id:'repeat-once'};await request(once);assert.equal(await page.innerText('#approvalWho'),'申请员工：开发');await approve(once);
  await request({id:'client',title:'客户端申请',detail:'原客户端参数',scope:'client'});
  assert.ok(await full.isVisible());assert.match(await approval.innerText(),/本机权限/);

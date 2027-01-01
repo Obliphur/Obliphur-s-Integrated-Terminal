@@ -118,6 +118,79 @@ def check_native_diagnostics():
     assert len(json.loads(raw)['tools']) == 3 and metering.measure(ctx, '', raw, {})[:2] == (222, 5418)
 
 
+def check_cache_diagnostics():
+    """只走模拟传输；未上报和明确零命中不能混为一谈。"""
+    secret = '私有提示不可落账'
+    chat = dict(id='one', provider='api', context_profile='oit:test', agent=False, memory='固定偏好', history=[])
+    tree = {}
+    def context():
+        return dict(profile=dict(protocol='openai', family='chatgpt', model='模型甲'),
+                    tools={'search_code': 'query', 'read_file': 'path'}, policy='auto', info={}, notes=secret,
+                    _context_report=dict(work_kind='single_question', work_budget_reason='当前资料核对',
+                                         work_budget=18000, work_budget_target=24000, work_budget_effective=17777,
+                                         brief_saved_chars=730))
+    a, b = context(), context()
+    def run(ctx, text=secret, cached=0):
+        def send(cfg, system, messages, **kw):
+            assert secret not in system and secret in messages[-1]['content']
+            calls.append((system, cfg.get('_native_adapter', ([],))[0]))
+            usage = dict(prompt_tokens=1600, completion_tokens=5)
+            if cached is not None:
+                usage['prompt_tokens_details'] = dict(cached_tokens=cached)
+            cfg['_usage_sink'].append(usage)
+            return '好'
+        with patch.object(ai, 'check_profile'), patch.object(ai, 'chat_messages', side_effect=send) as post:
+            start = telemetry.start(ctx)
+            raw, _, _ = engine.turn(chat, text, ROOT, ctx)
+            assert post.call_count == 1
+            last = telemetry.finish(tree, ctx, start, text, raw)['turns'][-1]
+            assert last['work_kind'] == 'single_question' and last['work_budget_reason'] == '当前资料核对'
+            assert last['work_budget_target'] == 24000 and last['work_budget_effective'] == 17777
+            assert last['brief_saved_chars'] == 730
+            assert tree['diagnostics']['brief_saved_chars'] == tree['diagnostics']['calls'] * 730
+            return last['cache']
+    calls = []
+    assert run(a)['first_change'] == run(b)['first_change'] == 'first'
+    a['tools'] = dict(reversed(a['tools'].items()))
+    a['notes'] += '新的召回资料'
+    rep = run(a, cached=500)
+    assert calls[0] == calls[-1] and rep['first_change'] == 'recall' and not rep['tools_changed']
+    assert rep['common_tokens_estimate'] > 0 and rep['cached_tokens'] == 500 and rep['hint'] == 'reported_hit'
+    assert run(a, cached=None)['hint'] == 'not_reported'
+    assert run(a)['hint'] == 'unknown'
+    rep = run(a, secret + '新任务')
+    assert rep['first_change'] == 'current' and rep['reported'] and rep['cached_tokens'] == 0
+    a['tools'].pop('read_file')
+    rep = run(a)
+    assert rep['first_change'] == 'tools' and rep['tools_changed'] and rep['hint'] == 'possible_prefix_change'
+    assert len(calls[-1][1]) == 1 and run(b)['first_change'] == 'none'
+    a['profile']['model'] = '模型乙'
+    assert run(a)['first_change'] == 'first'
+    chat['history'] = [dict(user='旧话')]
+    assert run(a)['first_change'] == 'history'
+    chat['memory'] = '更新固定偏好'
+    assert run(a)['first_change'] == 'system'
+    assert secret not in str(tree) and secret not in str(a['_cache_previous'])
+    tree.clear()
+    assert run(a)['first_change'] == 'first'
+    tree['diagnostics']['turns'].clear()
+    assert run(a)['first_change'] == 'first'
+    tree['diagnostics'].clear()
+    assert run(a)['first_change'] == 'first' and tree['diagnostics']['brief_saved_chars'] == 730
+    assert run(context())['first_change'] == 'first'
+    a['tool_protocol'] = 'json'
+    assert run(a)['tools_estimate'] == 0
+    a['tools'] = {}
+    assert run(a)['tools_changed']
+    # 即使工作材料很长，分区指纹也有上限，且不复制原文到诊断记录。
+    assert len(telemetry._blocks(secret * 100000)) <= 256
+    for _ in range(26):
+        run(a)
+    assert len(tree['diagnostics']['turns']) == 24
+    assert secret not in json.dumps(tree, ensure_ascii=False)
+    print('声明顺序、召回隔离、缓存观测、并行执行上下文和清空 OK')
+
+
 def check_context():
     old = dict(user='旧记录', answer='保留一次')
     history = [old] * 5000 + [dict(user='长' * 6000), dict(user='通知', pending=True),
@@ -155,6 +228,7 @@ def check_context():
 if __name__ == '__main__':
     check_metrics()
     check_native_diagnostics()
+    check_cache_diagnostics()
     check_agy_usage()
     check_context()
     print('Orchestra telemetry OK')

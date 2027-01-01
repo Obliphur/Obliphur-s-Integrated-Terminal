@@ -237,8 +237,8 @@ def mark_retest(tree, node, tool, outcome):
     fields['_retest'] = [scope, start, tree['test_sequence']]
 
 
-def check_runs(calls, tree=None):
-    """步骤按共享工作区版本及节点内顺序校验；任意扩展名写入均使旧测试失效。"""
+def check_runs(calls, tree=None, *, verified_web=(), pending=None):
+    """默认任意写入使旧测试失效；仅隔离网页经宿主重新核对完整输入后例外。"""
     results = {}
     writes = {}
     max_write_epoch = int((tree or {}).get('write_epoch') or 0)
@@ -283,16 +283,15 @@ def check_runs(calls, tree=None):
     failed = [key for key, (_, value, _) in results.items() if value == 'fail']
     stale = False
     for key, (i, value, epoch) in results.items():
-        if value == 'cached':
-            stale = True
-            break
-        if value == 'pass':
-            if epoch is not None and (max_write_epoch > epoch):
-                stale = True
-                break
-            if i < writes.get(key[0], -1):
-                stale = True
-                break
+        current_web = key[1] == 'browser_test' and (key[0], key[2]) in verified_web
+        expired = value == 'cached' or (value == 'pass' and not current_web and (
+            (epoch is not None and max_write_epoch > epoch) or i < writes.get(key[0], -1)))
+        stale |= expired
+        if pending is not None and (expired or value == 'fail'):
+            # 只给可复测的名称或类型+短标识，不复制命令行、私有路径和外部参数。
+            kind, _, digest = key[2].partition(':')
+            label = key[3] if key[1] == 'run_test' and key[3] else f'{kind} · {digest[:8]}'
+            pending.setdefault('expired' if expired else 'failed', []).append(label)
     return failed, stale, any(value == 'pass' for _, value, _ in results.values())
 
 
@@ -752,7 +751,7 @@ def _content_gaps(kind, text, output):
             yield '请补齐指定内容：' + field
 
 
-def _web_checks(tree, graph, calls, text, required, output, report):
+def _web_checks(tree, graph, calls, text, required, output, report, verified_web):
     """只核对每个用例的最近一次；首帧、交互与静态检查不可相互冒充。"""
     from . import browser_check
     latest = {(c['node'], c['args']['_case']): c for c in calls if c['tool'] == 'browser_test' and is_test(c)}
@@ -775,6 +774,7 @@ def _web_checks(tree, graph, calls, text, required, output, report):
                 stale = True
                 continue
             valid.append((call, base / args['path'], proof))
+            verified_web.add((call['node'], 'browser_test:' + args['_case']))
         except (KeyError, OSError, ValueError, RuntimeError, TypeError):
             stale = True
     gaps = []
@@ -809,9 +809,12 @@ def inspect(tree, graph, text, output, ledger, report, required_ops, *, preview=
     calls = ledger.get('tool_calls', [])
     artifacts = current_artifacts(ledger.get('artifacts', []))
     succeeded = set(ledger.get('succeeded_tools', ()))
-    failed, stale, passed = check_runs(calls, tree=tree)
     web_required = 'browser_test' in required_ops
-    web_gaps, web_stale = _web_checks(tree, graph, calls, text, web_required, output, report)
+    verified_web, pending = set(), {}
+    web_gaps, web_stale = _web_checks(tree, graph, calls, text, web_required, output, report, verified_web)
+    failed, stale, passed = check_runs(calls, tree=tree, verified_web=verified_web, pending=pending)
+    if pending:
+        report['retest'] = pending
     gaps.extend(web_gaps)
     stale = stale or web_stale
     # 只根据工具台账标注证据强度。没有运行授权也能完成静态交付，不能据此推断程序已实测。
@@ -837,12 +840,13 @@ def inspect(tree, graph, text, output, ledger, report, required_ops, *, preview=
     if detail:
         report['review'] += '；' + detail
     if failed:
-        tests = '、'.join(name for _, _, _, name in failed if name)
+        tests = '、'.join(dict.fromkeys(pending['failed']))[:240]
         gaps.append('自检失败，尚无同项成功复测；请仅修复失败项并复测' + ('：' + tests if tests else ''))
         report['evidence_failed'] = True
         report['failed_nodes'] = list(dict.fromkeys(node for node, *_ in failed if node))
-    if stale:
-        gaps.append('原自检凭证失效或仅有缓存，请对当前版本重新自检')
+    if pending.get('expired'):
+        expired = '、'.join(dict.fromkeys(pending['expired']))[:240]
+        gaps.append('原自检凭证失效或仅有缓存，请仅对当前版本复测过期项：' + expired)
     if passed and not failed and not stale and not web_gaps and (not web_required or report.get('browser')):
         kept.append('自检已通过')
     if 'run_test' in required_ops and 'run_test' in succeeded:
