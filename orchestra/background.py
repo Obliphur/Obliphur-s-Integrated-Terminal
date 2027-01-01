@@ -65,11 +65,11 @@ class Tray(TrayIcon):
         if pinned and not self.show():
             self.window.post_callback(self.restore)
 
-    def set_pending(self, count, *, hidden):
+    def set_pending(self, count, *, hidden, in_flight=False):
         tip = 'Orchestra · ' + (f'{count} 项待处理 · ' if count else '') + '左键打开，右键退出'
         changed = self.data.tip != tip
         self.data.tip = tip
-        if count or hidden:
+        if count or hidden or in_flight:
             if self.show() and changed:
                 self.shell.Shell_NotifyIconW(1, c.byref(self.data))
         elif self.pinned:

@@ -129,7 +129,8 @@ class Desktop:
         count = len(routes)
         self.window.title_set((f'({count} 待处理) ' if count else '') + 'Orchestra · 工作流画布')
         if self.tray:
-            self.tray.set_pending(count, hidden=not self.hub.workflow_open)
+            # 最后一项答复与新交付可能在同一轮到达。清空计数时保留在途气泡的图标。
+            self.tray.set_pending(count, hidden=not self.hub.workflow_open, in_flight=self.balloon is not None)
 
     def _open_notice(self, route):
         self._restore()
@@ -180,6 +181,8 @@ class Desktop:
             self.window.after_cancel(self.balloon_timer)
             self.balloon = self.balloon_timer = None
             self._next_balloon()
+            if self.hub.workflow_open:
+                self._hide_unused_tray()
 
     def _balloon_event(self, event):
         key = self.balloon
@@ -199,9 +202,12 @@ class Desktop:
         self.window.restore()
         self.window.lift()
         self.window.focus_force()
-        if self.tray and not getattr(self, 'pending', None):
-            self.tray.hide()
         self.hub.workflow_open = True
+        self._hide_unused_tray()
+
+    def _hide_unused_tray(self):
+        if self.tray and not getattr(self, 'pending', None) and getattr(self, 'balloon', None) is None:
+            self.tray.hide()
 
     def _quit(self):
         with self.hub.lock:

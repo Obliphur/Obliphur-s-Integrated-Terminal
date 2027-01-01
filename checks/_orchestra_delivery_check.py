@@ -1,4 +1,6 @@
-"""P54：仅模拟宿主消息、离线模型和托盘接口，不创建通知图标、不投递系统通知。"""
+"""P54：使用离线模型与隐藏原生窗口，拦截托盘接口，不创建真实图标或系统通知。"""
+import ctypes as c
+from ctypes import wintypes as w
 from collections import deque
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -42,7 +44,7 @@ def check_routes(folder):
         a, b = (hub.main.states[i] for i in ids)
         hub._refresh_pending()
         host.window.title_set.assert_called_with('(2 待处理) Orchestra · 工作流画布')
-        host.tray.set_pending.assert_called_with(2, hidden=False)
+        host.tray.set_pending.assert_called_with(2, hidden=False, in_flight=True)
         hub.notify_user(hub.main, '主管', '文案变化', state=a)
         assert len(host.balloons) == 1 and host.tray.balloon.call_count == 1
         assert '私密字段' not in str(host.tray.mock_calls)
@@ -83,7 +85,7 @@ def check_routes(folder):
         hub.request(dict(op='cancel', id=b['id'], rev=b['rev']))
         hub.tick()
         assert host.pending == []
-        host.tray.set_pending.assert_called_with(0, hidden=False)
+        host.tray.set_pending.assert_called_with(0, hidden=False, in_flight=False)
         host.window.title_set.assert_called_with('Orchestra · 工作流画布')
         print('同文案不同任务、按身份去重、托盘跳转、系统回执与前台查看分离、重启恢复及清除 OK')
     finally:
@@ -141,6 +143,53 @@ def check_failover(folder):
         hub.close()
 
 
+def check_native_delivery():
+    """窗口回调走实际 Win32 消息，只拦截通知区投递；覆盖交付与待办刷新竞态。"""
+    ui = c.WinDLL('user32')
+    ui.CreateWindowExW.restype = w.HWND
+    hwnd = w.HWND(ui.CreateWindowExW(0, 'STATIC', 'P54', 0, 0, 0, 0, 0, None, None, None, None))
+    assert hwnd
+    try:
+        book = delivery.Deliveries()
+        host = desktop(SimpleNamespace(deliveries=book))
+        host.window.hwnd = hwnd.value
+        tray = Tray(host.window, host._tray_open, host._quit)
+        host.notices.tray = host.tray = tray
+        tray.balloon_listener = host._balloon_event
+        assert tray.attached
+        with patch.object(tray.shell, 'Shell_NotifyIconW', return_value=True) as shell:
+            host._pending([dict(canvas='default', id='task')])
+            first, second = [('default', task, '已完成', 5) for task in ('task', 'another')]
+            for key in (first, second):
+                assert book.begin(key)
+                host._notify('主管', '收到新回复', 'info', key)
+            host._pending([])
+            assert host.balloon == first and tray.visible and '待处理' not in tray.data.tip
+            assert all(call.args[0] != 2 for call in shell.call_args_list)
+            old = tray.data.ident
+            host._expire_balloon(first)
+            assert tray.visible and tray.data.ident != old and host.balloon == second
+            ui.SendMessageW(hwnd, tray.data.message, old, 0x405)
+            assert host.balloon == second and 'clicked' not in book.rows[second]
+            host.send.assert_not_called()
+            ui.SendMessageW(hwnd, tray.data.message, tray.data.ident, 0x402)
+            ui.SendMessageW(hwnd, tray.data.message, tray.data.ident, 0x405)
+            host.send.assert_called_once_with(dict(openNotice=dict(canvas='default', id='another')))
+            assert 'shown' in book.rows[second] and 'clicked' in book.rows[second]
+            assert host.balloon is None and not tray.visible
+            host._on_main_close()
+            key = ('default', 'hidden', '已完成', 6)
+            assert book.begin(key)
+            host._notify('主管', '收到新回复', 'info', key)
+            ui.SendMessageW(hwnd, tray.data.message, tray.data.ident, 0x404)
+            assert host.balloon is None and tray.visible and tray.pinned
+            host._restore()
+            assert not tray.visible
+    finally:
+        ui.DestroyWindow(hwnd)
+    print('清除待办时保留交付气泡、过期点击隔离、后台常驻入口 OK')
+
+
 def check_js():
     js = (Path(__file__).resolve().parents[1] / 'orchestra' / 'studio.js').read_text('utf8')
     funcs = '\n'.join(js[js.index(start):js.index(end, js.index(start))] for start, end in (
@@ -170,6 +219,7 @@ if __name__ == '__main__':
     try:
         check_routes(root/'routes')
         check_failover(root/'fallback')
+        check_native_delivery()
         check_js()
     finally:
         shutil.rmtree(root)
