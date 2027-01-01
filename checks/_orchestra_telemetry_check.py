@@ -191,6 +191,91 @@ def check_cache_diagnostics():
     print('声明顺序、召回隔离、缓存观测、并行执行上下文和清空 OK')
 
 
+def check_coverage():
+    # 相同文字出现在偏好、通知或历史中，不能替已丢失的本轮探针充数。
+    secret = '不可写入诊断'
+    task, checkpoint, blockers, latest, tail = [secret + k for k in ('原任务', '断点', '阻塞', '近期', '指示')]
+    probes = dict(task=task, checkpoint=checkpoint, blockers=blockers, latest=latest)
+    copies = '\n'.join(probes.values()) + tail
+    chat = dict(provider='api', agent=False, memory=copies, history=[dict(user=copies, pending=True), dict(user=copies)])
+    old = '早' * 20000
+    message = '\n'.join((task, old, latest, blockers, checkpoint)) + tail
+    tree = {}
+    ctx = dict(profile=dict(protocol='anthropic', family='claude'), images=[(b'image', 'image/png')],
+               _context_report=dict(protected_steps=True), _compact_limit=14000, _work_budget=6300,
+               _step_span=(len(task)+1, len(task)+1+len(old)), _instruction_tail=tail,
+               _coverage_probes=dict(probes, private=secret), context_window_tokens=32000)
+    with patch.object(ai, 'check_profile'), patch.object(ai, 'chat_messages', return_value='ok') as send:
+        start = telemetry.start(ctx)
+        engine.turn(chat, message, ROOT, ctx)
+        content = send.call_args.args[2][-1]['content'][-1]['text']
+        assert content.endswith(tail) and old not in content and '_coverage_probes' not in ctx
+        assert 'private' not in str(send.call_args)
+        stats = ctx['_prompt_stats']['coverage']
+        assert secret not in str(stats)
+        stats.update(private=secret, fingerprint=99887766)
+        stats['kept']['private'] = 1
+        info = telemetry.finish(tree, ctx, start, message, 'ok')['turns'][-1]['coverage']
+        assert info['boundary'] == 'api_messages' and info['message_trimmed_chars'] > 0
+        assert info['expected_count'] == info['assembled_count'] == info['kept_count'] == 5
+        assert info['assembled'] == info['kept'] == dict.fromkeys((*probes, 'tail'), 1)
+        assert not any(v in str(tree) for v in (secret, 'fingerprint', '99887766', 'private'))
+
+        # 故意把断点放入可裁区。即使历史有原任务，投影也只算投影；尾巴仅在末端命中。
+        brief = secret + '投影中引用的原文：' + blockers
+        message = brief + '\n' + checkpoint + old + tail + '不是末端'
+        ctx.update(_coverage_probes=dict(brief=brief, checkpoint=checkpoint, blockers=blockers),
+                   _step_span=(len(brief)+1, len(brief)+1+len(checkpoint+old)))
+        start = telemetry.start(ctx)
+        engine.turn(chat, message, ROOT, ctx)
+        info = telemetry.finish(tree, ctx, start, message, 'ok')['turns'][-1]['coverage']
+        assert info['assembled'] == dict(brief=1, checkpoint=1, blockers=0, tail=0)
+        assert info['kept'] == dict(brief=1, checkpoint=0, blockers=0, tail=0)
+
+    # 真实客户端不启动：先模拟一次失败再原样重试，计量按轮隔离，流式入口不接收正文探针。
+    import subprocess
+    chat.update(provider='claude', sid='session', history=[])
+    ctx = dict(cancel=object(), _coverage_probes=dict(task=task))
+    ok = subprocess.CompletedProcess([], 0, '{"result":"ok"}', '')
+    with patch.object(engine, 'command', return_value=['mock']), patch('orchestra.stream.run') as run:
+        def stream(*args):
+            assert args[3] == task and '_coverage_probes' not in args[-1]
+            if run.call_count == 1:
+                raise TimeoutError()
+            return ok
+        run.side_effect = stream
+        for i in range(2):
+            start = telemetry.start(ctx)
+            try:
+                engine.turn(chat, task, ROOT, ctx)
+            except TimeoutError:
+                assert not i
+            info = telemetry.finish(tree, ctx, start, task, '', failed=not i)['turns'][-1]['coverage']
+            assert info['boundary'] == 'cli_stdin' and info['failed'] == int(not i)
+            assert info['kept'] == {'task': 1}
+
+    # Windows 命令行二次节选发生在 _prompt 之后，以交给适配器的文本为准。
+    step = json.dumps(['read_file', {}, '阅' * 40000], ensure_ascii=False)
+    message = '\n'.join((task, step, checkpoint)) + tail
+    chat.update(provider='agy', history=[dict(user='背景' * 1200)])
+    ctx = dict(profile=dict(protocol='cli'), authorized_cli='agy.exe', step_text=step, _instruction_tail=tail,
+               _coverage_probes=dict(task=task, checkpoint=checkpoint, latest=step), context_window_tokens=160000)
+    with patch.object(engine.sys, 'platform', 'win32'), patch.object(engine, '_agy_capabilities', return_value={}), \
+            patch.object(ai, 'check_profile'), patch.object(ai, 'chat_messages', return_value='ok') as send:
+        start = telemetry.start(ctx)
+        engine.turn(chat, message, ROOT, ctx)
+        assert step not in send.call_args.args[2][-1]['content']
+        info = telemetry.finish(tree, ctx, start, message, 'ok')['turns'][-1]['coverage']
+        assert info['boundary'] == 'agy_messages' and info['agy_trimmed_chars'] > 0
+        assert info['assembled_count'] == 4 and info['kept'] == dict(task=1, checkpoint=1, latest=0, tail=1)
+    for _ in range(24):
+        ctx['_context_report'] = dict(window=160000)
+        telemetry.finish(tree, ctx, telemetry.start(ctx), '', '')
+    turns = tree['diagnostics']['turns']
+    assert len(turns) == 24 and all('coverage' not in row for row in turns)
+    print('组装、二次裁剪、API/CLI 宿主边界覆盖与诊断隔离 OK')
+
+
 def check_context():
     old = dict(user='旧记录', answer='保留一次')
     history = [old] * 5000 + [dict(user='长' * 6000), dict(user='通知', pending=True),
@@ -230,5 +315,6 @@ if __name__ == '__main__':
     check_native_diagnostics()
     check_cache_diagnostics()
     check_agy_usage()
+    check_coverage()
     check_context()
     print('Orchestra telemetry OK')

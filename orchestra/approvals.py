@@ -189,6 +189,11 @@ def observe_failure(tree, node, call, output, outcome):
     old = pending.pop(fp, {})
     repeated = old.get('signature') == signature and old.get('epoch') == tree.get('write_epoch', 0)
     pending[fp] = dict(signature=signature, epoch=tree.get('write_epoch', 0), checked=False)
+    # 与原有失败指纹同生灭，成功复测即解除。不额外复制命令、日志或路径。
+    from . import work_state
+    detail = work_state.failure_detail(tree, node, call, output, outcome)
+    if detail:
+        pending[fp]['detail'] = detail
     if len(pending) > 32:
         del pending[next(iter(pending))]
     diag = tree.setdefault('diagnostics', {})

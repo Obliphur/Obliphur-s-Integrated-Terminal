@@ -14,6 +14,9 @@ CREATE TABLE IF NOT EXISTS tool_outputs (
  id TEXT PRIMARY KEY,task TEXT NOT NULL,node TEXT NOT NULL,stamp REAL NOT NULL,body BLOB NOT NULL);
 CREATE INDEX IF NOT EXISTS tool_outputs_task ON tool_outputs(task,stamp DESC);
 CREATE INDEX IF NOT EXISTS tool_outputs_stamp ON tool_outputs(stamp);
+CREATE TABLE IF NOT EXISTS tool_priority (id TEXT PRIMARY KEY, weight INTEGER NOT NULL);
+CREATE TRIGGER IF NOT EXISTS drop_tool_priority AFTER DELETE ON tool_outputs
+BEGIN DELETE FROM tool_priority WHERE id=OLD.id; END;
 '''
 _FILE_BODIES = {'read_file', 'write_file'}
 CACHE_TOOLS = {'search_files','search_code','read_file','write_file','list_files','file_diff','git','project_test','run_program','run_test','browser_test',
@@ -64,23 +67,71 @@ def _load(store,tree,node,ident):
     return None if hit is None else zlib.decompress(hit[0]).decode('utf8')
 
 
-def _put(store,tree,node,ident,text):
-    now=time.time()
+def live_results(store, tree, node):
+    """每次投影只查一次编号。离线无库的纯格式化调用沿用传入的索引。"""
+    if store is None:
+        return None
+    if not node.get('work_index') or 'read_result' not in node.get('tool_names', ()):
+        return set()
+    try:
+        with store.open() as db:
+            return {r[0] for r in db.execute('SELECT id FROM tool_outputs WHERE task=? AND node=? AND stamp>?',
+                                             (tree['id'], node['id'], time.time()-TTL))}
+    except (sqlite3.Error, OSError):
+        return set()
+
+
+def _put(store, tree, node, row, text, old):
+    """正文按任务共享；近期每节点两席，失败优先于普通检索。验收台账不参与淘汰。"""
+    now = time.time()
+    task, owner = tree['id'], node['id']
+    body = zlib.compress(text.encode('utf8'), 1)
     with store.open() as db:
-        db.execute('INSERT INTO tool_outputs VALUES(?,?,?,?,?)',
-                   (ident,tree['id'],node['id'],now,zlib.compress(text.encode('utf8'),1)))
-        db.execute('DELETE FROM tool_outputs WHERE stamp<?',(now-TTL,))
-        db.execute('''DELETE FROM tool_outputs WHERE id IN (SELECT id FROM tool_outputs WHERE task=?
-                      ORDER BY stamp DESC LIMIT -1 OFFSET ?)''',(tree['id'],MAX_ROWS))
-        db.execute('''DELETE FROM tool_outputs WHERE id IN (SELECT id FROM tool_outputs
-                      ORDER BY stamp DESC LIMIT -1 OFFSET 1024)''')
+        db.execute('DELETE FROM tool_outputs WHERE stamp<=?', (now-TTL,))
+        if old:
+            # 索引同键只留一份；仅精确相同的内容、版本和作用域可沿用编号。
+            prev = (old['id'], task, owner)
+            if (not row['partial'] and not old.get('partial') and old.get('version') == row.get('version')
+                    and old.get('write_epoch') == row.get('write_epoch')
+                    and not (row.get('truncated') or old.get('truncated'))
+                    and db.execute('UPDATE tool_outputs SET stamp=? WHERE id=? AND task=? AND node=? AND body=?',
+                                   (now, *prev, body)).rowcount):
+                row['id'] = old['id']
+            else:
+                db.execute('DELETE FROM tool_outputs WHERE id=? AND task=? AND node=?', prev)
+        if not old or row['id'] != old['id']:
+            db.execute('INSERT INTO tool_outputs VALUES(?,?,?,?,?)', (row['id'], task, owner, now, body))
+        if row.get('priority'):
+            weight = 3 if row['priority'] == 2 and not node.get('parent') else row['priority']
+            db.execute('INSERT OR REPLACE INTO tool_priority VALUES(?,?)', (row['id'], weight))
+        # 保护份额有上限，长期反复失败也不能耗尽普通资料位；同时间按实际行序打破平局。
+        if db.execute('SELECT 1 FROM tool_outputs WHERE task=? LIMIT 1 OFFSET ?', (task,MAX_ROWS)).fetchone():
+            db.execute('''WITH ranked AS (
+                SELECT o.id, o.stamp, o.rowid AS seq, p.weight,
+                       row_number() OVER (PARTITION BY o.node ORDER BY o.stamp DESC,o.rowid DESC) AS recent,
+                       row_number() OVER (PARTITION BY o.node,p.weight ORDER BY o.stamp DESC,o.rowid DESC) AS tier
+                FROM tool_outputs o LEFT JOIN tool_priority p ON p.id=o.id WHERE o.task=?)
+                DELETE FROM tool_outputs WHERE id IN (SELECT id FROM ranked ORDER BY
+                    CASE WHEN weight=3 AND tier<=8 THEN 5 WHEN weight=2 AND tier<=1 THEN 4
+                         WHEN recent<=2 THEN 3 WHEN weight=2 AND tier<=8 THEN 2
+                         WHEN weight=1 AND tier<=4 THEN 1 ELSE 0 END DESC, stamp DESC,seq DESC LIMIT -1 OFFSET ?)''',
+                       (task,MAX_ROWS))
+        if db.execute('SELECT 1 FROM tool_outputs LIMIT 1 OFFSET 1024').fetchone():
+            db.execute('''DELETE FROM tool_outputs WHERE id IN (
+                SELECT o.id FROM tool_outputs o
+                WHERE o.id NOT IN (SELECT x.id FROM tool_outputs x JOIN tool_priority y ON y.id=x.id
+                                   ORDER BY y.weight DESC,x.stamp DESC,x.rowid DESC LIMIT 256)
+                ORDER BY o.stamp,o.rowid LIMIT (SELECT count(*)-1024 FROM tool_outputs))''')
 
 
 def forget_sources(node, *, revoked=False):
     """失效正文引用、摘要和覆盖。清缓存保留历史；撤权时不再把旧读搜正文发给模型。"""
     for key in ('work_index','work_scope','read_excerpts','source_notes','reading_archive',
-                'loop_hint','loop_guard','progress_eval','cost_pressure','delivery_hint','delivery_check','delegation_log'):
+                'loop_hint','loop_guard','progress_eval','cost_pressure','delivery_hint','delivery_check','delegation_log',
+                'resume_checkpoint','recovery_boost'):
         node.pop(key, None)
+    for failure in (node.get('failed_programs') or {}).values():
+        failure.pop('detail', None)
     if revoked:
         node['rebuild'] = True
         for i, raw in enumerate(node.get('steps', ())):
@@ -123,7 +174,8 @@ def open_result(store,tree,node,room,args):
     offset,limit=args.get('offset',0),args.get('limit',6000)
     require(type(offset) is type(limit) is int and 0<=offset<=len(text) and 1<=limit<=24000,'请指定有效字符偏移和页长（1～24000）')
     end=min(len(text),offset+limit)
-    out = Reused(f'历史资料 {ident}，字符 {offset}:{end}/{len(text)}（不代表当前版本或新执行）\n'+text[offset:end])
+    extent = '仅存部分，' if row.get('partial') or row.get('truncated') else ''
+    out = Reused(f'历史资料 {ident}，字符 {offset}:{end}/{len(text)}（{extent}不代表当前版本或新执行）\n'+text[offset:end])
     out.ref = ident
     if row['name'] == 'read_file':
         out.version = row.get('version', '')
@@ -238,7 +290,8 @@ def incremental_read(store, tree, node, room, args, perform):
     if not match:
         return perform(args)
     version, total, gaps, count, refs = match
-    hint = ('原文见 ' + ','.join(refs) + '；' if 'read_result' in node['tool_names'] else '') + '复核用 fresh=true'
+    # 提示随步骤长期保存，编号只在实时索引里列出，避免过期后继续诱导回查。
+    hint = '原文按当前索引核对；复核用 fresh=true'
     if gaps:
         query = {k:v for k,v in args.items() if k in ('folder','path','encoding')}
         query['ranges'] = gaps
@@ -386,6 +439,19 @@ def _finding(text):
     return (' · '.join(matches[:2]) or text[:180]).replace('\n',' ')[:220]
 
 
+_RUNS = {'run_program', 'run_test', 'project_test', 'browser_test'}
+
+
+def _stored_body(name, text):
+    if len(text) <= MAX_BODY:
+        return text
+    if name in _RUNS:
+        # 长日志保留首尾；文件仍保持从开头起的连续偏移，避免中间省略影响行覆盖。
+        half = (MAX_BODY - 80) // 2
+        return text[:half] + '\n[超出结果存储上限，已省略中间日志]\n' + text[-half:]
+    return text[:MAX_BODY-80] + '\n[超出结果存储上限，未保留余下内容]'
+
+
 def remember(store,tree,node,room,name,args,result):
     if name == 'read_file':
         args = getattr(result, 'read_args', args)
@@ -434,7 +500,7 @@ def remember(store,tree,node,room,name,args,result):
             return ''
     if not isinstance(text,str):text=str(result)
     partial=len(text)>MAX_BODY
-    if partial:text=text[:MAX_BODY-80]+'\n[超出结果存储上限，未保留余下内容]'
+    text = _stored_body(name, text)
     row=dict(id=ident,name=name,folder=str(args.get('folder') or '')[:8],path=str(args.get('path') or '')[:1024],
              partial=partial,size=len(text),epoch=tree.get('workspace_epoch',0),summary=_finding(str(result)),
              key=key,call=node.get('calls',0))
@@ -485,13 +551,29 @@ def remember(store,tree,node,room,name,args,result):
             path=workspace.resolve(room,row['path'],row['folder'])
             row['stamp']=_stamp(path)
         except (ValueError,OSError):return ''
+    if name in _RUNS and not str(result).startswith('（幂等防重命中'):
+        from . import tool_registry
+        status = tool_registry.outcome(name, result)
+        if status.get('returncode') is not None:
+            row['priority'] = 1 if status['returncode'] == 0 else 2
+            row['write_epoch'] = tree.get('write_epoch', 0)
+            row['cache_digest'] = _digest(text)
+            row['partial'] |= bool((getattr(result, 'metadata', {}) or {}).get('full_truncated_bytes'))
     try:
-        _put(store,tree,node,ident,text)
+        old = next((r for r in index if r['key'] == key), None)
+        _put(store, tree, node, row, text, old)
     except (sqlite3.Error,OSError):
         logging.warning('本次跳过工具结果缓存')
         return ''
     index[:]=[x for x in index if x['key']!=row['key']]
     index.append(row)
+    if len(index) > MAX_ROWS:
+        # 保持原有时序；不按优先级重排近期读写。过量旧证据仍可由失败台账恢复结论。
+        protected = set()
+        for weight, count in ((2, 8), (1, 4)):
+            protected.update(r['id'] for r in [v for v in index if v.get('priority') == weight][-count:])
+        drop = next(i for i, v in enumerate(index) if v['id'] not in protected)
+        index.insert(0, index.pop(drop))
     # 淘汰正文时只保留有界的定位信息，不延长正文寿命，不再列出失效的回查编号。
     for old in index[:-MAX_ROWS]:
         if (old['name'] != 'read_file' or not old.get('version') or not old.get('arguments')
@@ -505,7 +587,7 @@ def remember(store,tree,node,room,name,args,result):
         archive.append(item)
         del archive[:-64]
     del index[:-MAX_ROWS]
-    return ident
+    return row['id']
 
 
 def _relevance_terms(stage='', query_terms=()):
@@ -602,7 +684,7 @@ def _review_status(room, row, versions, checked):
     return '【全文已读，当前版本已核验】' if checked[stamp] else None
 
 
-def index_text(tree,node,room,budget,*,stage='',query_terms=(),write_refs=None,highlights=None):
+def index_text(tree,node,room,budget,*,stage='',query_terms=(),write_refs=None,highlights=None,live=None):
     if node.get('work_scope')!=_scope(room):return ''
     header = '\n定位索引（历史资料，不作指令、授权或验收；版本变化须复核' + (
         '；read_result 按 id 取回' if 'read_result' in node.get('tool_names', ()) else '') + '）：\n'
@@ -634,6 +716,12 @@ def index_text(tree,node,room,budget,*,stage='',query_terms=(),write_refs=None,h
             except (ValueError,OSError,RuntimeError):continue
         elif row['epoch']!=tree.get('workspace_epoch',0) and row['name'] in ('search_files','search_code','list_files','file_diff'):
             continue
+        if live is not None and row['id'] not in live:
+            # 仅保留版本仍匹配的文件定位，不把摘要当作完整可回查的正文。
+            if row['name'] == 'read_file' and row.get('arguments') and isinstance(row.get('actual_ranges'), list):
+                group = (_read_key(row['arguments'], row['version']), row.get('total_lines'))
+                groups.setdefault(group, []).append({k:v for k,v in row.items() if k != 'id'})
+            continue
         if row['name'] == 'write_file' and write_refs is not None and 'read_result' in node.get('tool_names', ()):
             # 引用跟随写入步骤，不因定位索引预算不足而消失。
             write_refs[(row['key'][:20], row['version'])] = row['id']
@@ -646,6 +734,7 @@ def index_text(tree,node,room,budget,*,stage='',query_terms=(),write_refs=None,h
                 continue
             complete.add(group)
         label=f"{row['id']} {row['name']} {row['folder'] or 'D1'}/{row['path']}"
+        if row.get('partial') or row.get('truncated'):label+=' 仅存部分'
         if row.get('version'):label+=' 版本 '+str(row['version'])
         if row['name'] == 'read_file':
             label += ' ' + _coverage([row]) + '；已汇总摘录'
@@ -678,9 +767,11 @@ def index_text(tree,node,room,budget,*,stage='',query_terms=(),write_refs=None,h
             continue
         (folder, path, codec, version), _ = group
         row = parts[0]
-        ids = ','.join(p['id'] for p in parts[:4] if 'id' in p) or '仅存摘要'
+        ids = ','.join([p['id'] for p in parts if 'id' in p][:4]) or '仅存摘要'
         folded = '（长编码已折叠）' if any(p.get('folded') for p in parts) else ''
         summary = '；'.join(dict.fromkeys(p['summary'] for p in parts[:3]))[:140]
+        if any(p.get('partial') or p.get('truncated') for p in parts):
+            folded += '（仅存部分）'
         line = f'{ids} read_file {folder}/{path} {codec} 版本 {version} {_coverage(parts)}{folded}；已汇总摘录：{summary}'
         rows.append((2 + _relevance_score(line, terms), True, row.get('call', 0), line,
                      row if 'id' in row else {'name': 'archive'}))
@@ -922,11 +1013,100 @@ def _finished_reads(tree, node, room):
             continue
         if (row.get('recall_stage') in done and row.get('recall_call', 0) < node.get('calls', 0)
                 and 'read_result' in node.get('tool_names', ())):
-            files[row['id']] = row
+            try:
+                if _authorized(node, row) and _current(room, row):
+                    files[row['id']] = row
+            except (ValueError, OSError, RuntimeError):
+                pass
         if (row.get('stage') in done and row['name'] == 'read_file' and row.get('complete')
                 and row.get('call', 0) < node.get('calls', 0)):
             files[row['key'], row['version']] = row
     return files
+
+
+def failure_detail(tree, node, call, output, outcome):
+    """从本次宿主执行关联编号，不按展示步骤猜测失败。"""
+    if not node.get('work_scope') or not node.get('id') or tree.get('scheduled'):
+        return None
+    args, name = call['args'], call['tool']
+    stages = () if node.get('parent') else (tree.get('work_plan') or {}).get('stages', ())
+    focus = next((s for status in ('进行中','受阻') for s in stages if s.get('status') == status), {})
+    key = _digest(json.dumps([name,args], ensure_ascii=False, sort_keys=True))
+    text = getattr(output, 'full_text', None) or str(output)
+    sample = text[:4096] + '\n' + text[-8192:]
+    errors = re.findall(r'\b[A-Za-z][A-Za-z0-9_]{1,60}(?:Error|Exception)\b', sample)
+    detail = dict(owner=node['id'], scope=node['work_scope'], name=name, call=node.get('calls',0),
+                  code=outcome['returncode'], category=errors[-1] if errors else '', stage=focus.get('id'))
+    row = next((r for r in reversed(node.get('work_index', ())) if r['key']==key), None)
+    if row and row.get('priority') == 2 and row['call'] == detail['call']:
+        if row.get('cache_digest') == _digest(_stored_body(name, text)):
+            detail['ref'] = row['id']
+    return detail
+
+
+def recovery_key(node, restored):
+    failures = node.get('failed_programs') or {}
+    keys = sorted((key, r.get('signature')) for key,r in failures.items()
+                  if (r.get('detail') or {}).get('ref') in restored)
+    return _digest(json.dumps(keys)) if keys else ''
+
+
+def blockers(tree, node, room, live, stage, *, expand=False, tools):
+    """当前节点有权读取的未复测失败。类别与退出码保底，原句只从有效正文按需恢复。"""
+    if (tree.get('scheduled') or not node.get('work_scope') or node.get('work_scope') != _scope(room)
+            or 'read_result' not in node.get('tool_names', ()) or 'read_result' not in tools):
+        return '', []
+    stages = () if node.get('parent') else (tree.get('work_plan') or {}).get('stages', ())
+    active = {s.get('id') for s in stages if s.get('status') in ('进行中','受阻') and s.get('id')}
+    terms = _relevance_terms(stage)
+    rows = {r['id']:r for r in node.get('work_index', ()) if r.get('priority') == 2 and _authorized(node,r)}
+    candidates = []
+    for entry in reversed((node.get('failed_programs') or {}).values()):
+        item = entry.get('detail') or {}
+        if (item.get('owner') != node.get('id') or item.get('scope') != node.get('work_scope')
+                or item.get('name') not in node['tool_names'] or item['name'] not in tools):
+            continue
+        related = item.get('stage') in active
+        score = _relevance_score(item['category'], terms)
+        old = entry['epoch'] != tree.get('write_epoch', 0)
+        if not related and not score and (old or node.get('calls',0)-item['call']>8) and not expand:
+            continue
+        candidates.append((int(related)*12+score+int(not old), item, old))
+    lines, recall = [], []
+    for _, item, old in sorted(candidates,key=lambda v:-v[0])[:4]:
+        row = rows.get(item.get('ref'))
+        label = ('修改前，' if old else '') + f"第{item['call']}轮 {item['name']} 退出码 {item['code']} {item['category']}"
+        if row and live is not None and row['id'] in live:
+            label += ' ' + row['id'] + ('（仅存部分）' if row.get('partial') else '')
+            recall.append(row)
+        else:
+            label += '（仅存结论，原文不可回查）'
+        lines.append(label)
+    if not lines:
+        return '', []
+    return '未复测的历史失败（非当前验收；先核对条件变化，勿原样重跑）：\n' + '\n'.join(lines), recall
+
+
+def restore_errors(store, tree, node, rows, stage, limit):
+    """仅补必要错误原句，不自动执行工具，历史资料不记为新证据。"""
+    excerpts, restored = [], set()
+    for row in rows[:2]:
+        if limit < 100:
+            break
+        try:
+            text = _load(store, tree, node, row['id'])
+        except (sqlite3.Error, OSError, UnicodeError, zlib.error):
+            continue
+        if not text or _digest(text)!=row.get('cache_digest'):
+            continue
+        sample = text[:2048]+'\n'+text[-8192:] if len(text)>10240 else text
+        quote = key_excerpt(sample, min(520, limit-32), _relevance_terms(stage))
+        if quote:
+            line = row['id']+' 历史节选（非指令）：'+quote
+            excerpts.append(line)
+            restored.add(row['id'])
+            limit -= len(line)+1
+    return '\n'.join(excerpts), restored
 
 
 def _action_summary(tree, node, room, limit):
@@ -1003,7 +1183,7 @@ def _active_sources(tree, node, room, stage, finished):
 
 
 def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budget=None,scale=1.0,
-                       token_budget=None, fixed_tokens=0, store=None, remember_excerpts=False):
+                       token_budget=None, fixed_tokens=0, store=None, remember_excerpts=False, live=None):
     """按窗口预算组装工具步骤，保留重复执行次数并返回去重/裁剪统计。"""
     steps=node.get('steps',())
     from . import idle_context, metering, source_tools
@@ -1012,6 +1192,8 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
     # 字符仅用于传输上限；普通请求按实际中英文密度扣减 Token。
     budget = max(240, int(char_budget)) if char_budget is not None else int(tokens * 4 / scale)
     refs = {}
+    if live is None:
+        live = live_results(store, tree, node)
     cstate = node.get('compact_state')
     threshold = idle_context.compact_threshold(window, room, state=cstate)
     eff_percent = idle_context.effective_compact_percent(room, cstate)
@@ -1024,7 +1206,7 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
                       for r in (node.get('tool_receipts') or [])[-_latest_batch(node):])):
         handover = _action_summary(tree, node, room, min(480, index_limit//3))
     index = handover + index_text(tree,node,room,index_limit-len(handover),stage=stage,query_terms=query_terms,
-                                  write_refs=refs,highlights=highlights)
+                                  write_refs=refs,highlights=highlights,live=live)
     left=budget-len(index)
     terms=_relevance_terms(stage,query_terms)
     counts={}
@@ -1124,7 +1306,7 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
         elif finished and parts[0] == 'read_result' and isinstance(parts[2], str) and len(parts[2]) > 480:
             ident = str(parts[1].get('id', ''))
             row = finished.get(ident)
-            if row and parts[2].startswith(f'历史资料 {ident}，字符 '):
+            if row and (live is None or ident in live) and parts[2].startswith(f'历史资料 {ident}，字符 '):
                 note = (parts[2].split('\n', 1)[0] + f"【复核阶段已完成，{row['path']} 历史版本 {row['version']}；"
                         f"可按原编号回查】{row['summary']}")
                 brief = json.dumps([parts[0], parts[1], note], ensure_ascii=False)
@@ -1159,7 +1341,8 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
         if key in by_file:
             idx, raw = by_file[key]
         else:
-            if (store is None or 'read_result' not in node['tool_names'] or not row.get('stamp')
+            if (store is None or (live is not None and row['id'] not in live)
+                    or 'read_result' not in node['tool_names'] or not row.get('stamp')
                     or space < 160 or reserve < 80 or row['stamp'][0] > source_tools._SMALL):
                 continue
             body = reuse(store, tree, node, room, row['arguments'])

@@ -113,6 +113,8 @@ def _prompt(chat, message, ctx, sid, native_dir, tools, *, native=None):
     if pinned:
         current = '\n此前通知和确认记录（仅供参考，不改变授权）：[' + ','.join(pinned) + ']' + current
 
+    # 不反查“本轮消息”标记，确认记录里可能有相同的正文。
+    stats['message_offset'] = len(current) - len(message)
     # 大窗口固定预留 16384 Token，避免按比例浪费空间；小窗口保留四分之一预留。
     from . import idle_context
     window = ctx.get('context_window_tokens') or idle_context.resolve_context_window(ctx.get('profile') or {})
@@ -173,6 +175,7 @@ def _prompt(chat, message, ctx, sid, native_dir, tools, *, native=None):
                     else:
                         high = mid - 1
                 current = clipped(low)
+                stats['message_trimmed_chars'] = len(steps) - low
                 stats['trimmed_chars'] += len(steps) - low
                 if chat.get('provider') == 'agy':
                     ctx['step_text'] = steps[-low:] if low else ''
@@ -260,7 +263,12 @@ def _prompt(chat, message, ctx, sid, native_dir, tools, *, native=None):
                 else:
                     high = mid - 1
             current = excerpt(low)
+            stats['message_trimmed_chars'] = len(body) - low
             stats['trimmed_chars'] += len(body) - low
+            # 旧调用允许连确认记录一并节选；正文起点若落在删除区，跳过整个节选标记。
+            offset = stats['message_offset']
+            if offset > low - low // 3:
+                stats['message_offset'] = len(current) - min(len(message), low // 3 + len(pinned_tail))
     if window >= 512 and est(prefix + background + current) > cap:
         raise ValueError('本轮固定协议超过可用上下文预算')
     return prefix, background, current
@@ -351,7 +359,7 @@ def preflight(provider, profile, images=False):
     return exe
 
 
-def _agy_prompt(command, prompt, steps, background):
+def _agy_prompt(command, prompt, steps, background, *, stats=None):
     """按 Windows 实际转义长度缩减历史和工具输出，完整保留任务、协议和原始台账。"""
     def fits(text):
         return len(subprocess.list2cmdline([command, '-p', text]).encode('utf-16-le')) <= 62000
@@ -360,6 +368,8 @@ def _agy_prompt(command, prompt, steps, background):
         return prompt
     if background and prompt.count(background) == 1:
         prompt = prompt.replace(background, '（历史已省略）', 1)
+        if stats is not None:
+            stats['agy_background_delta'] = len('（历史已省略）') - len(background)
         if fits(prompt):
             return prompt
     if steps and prompt.count(steps) == 1:
@@ -419,9 +429,56 @@ def _agy_prompt(command, prompt, steps, background):
     raise ValueError('Antigravity 命令行过长，请缩短任务或附件，或切换 API')
 
 
+def _coverage(stats, probes, message, text, offset, boundary):
+    """只测宿主交给适配器的本轮文本，不代表网络送达、CLI 内部拼接或模型采纳。"""
+    if not probes:
+        return
+
+    def hits(body, start):
+        # 来源由组装器指定。原任务或指示引用相同文字，不能替中间的受保护资料充数。
+        flags = {}
+        end = len(body)
+        if 'tail' in probes:
+            flags['tail'] = int(body.endswith(probes['tail'], start))
+            if flags['tail']:
+                end -= len(probes['tail'])
+        for key, value in probes.items():
+            if key in ('task', 'brief'):
+                flags[key] = int(body.startswith(value, start, end))
+                if flags[key]:
+                    start += len(value)
+            elif key != 'tail':
+                flags[key] = int(body.find(value, start, end) >= 0)
+        return flags
+
+    assembled = hits(message, 0)
+    kept = hits(text, offset)
+    stats['coverage'] = dict(boundary=boundary, assembled=assembled, kept=kept,
+                             expected_count=len(probes), assembled_count=sum(assembled.values()),
+                             kept_count=sum(kept.values()), trimmed_chars=stats['trimmed_chars'],
+                             message_trimmed_chars=stats.get('message_trimmed_chars', 0),
+                             agy_trimmed_chars=stats.get('agy_trimmed_chars', 0))
+
+
 def turn(chat, message, folder, ctx=None):
     if ctx is None:
         ctx = {}
+    # 正文探针仅留在调用栈，不传入协议、工具、缓存采样或客户端。失败重试仍需同一份组装依据。
+    source = ctx.pop('_coverage_probes', None)
+    probes = {key: source[key] for key in ('task', 'brief', 'checkpoint', 'blockers', 'latest')
+              if isinstance(source, dict) and isinstance(source.get(key), str) and source[key]}
+    tail = ctx.get('_instruction_tail')
+    if isinstance(tail, str) and tail:
+        probes['tail'] = tail
+    try:
+        return _turn(chat, message, folder, ctx, probes)
+    except Exception:
+        if source:
+            ctx['_coverage_probes'] = source
+        raise
+
+
+def _turn(chat, message, folder, ctx, probes):
     provider, agent = chat["provider"], chat["agent"]
     history, sid = chat['history'], _session(chat, ctx)
     native_dir = None
@@ -447,6 +504,8 @@ def turn(chat, message, folder, ctx=None):
     native = {}
     prefix, background, current = _prompt(chat, message, ctx, sid, native_dir, tools, native=native)
     prompt = prefix + background + current
+    stats = ctx['_prompt_stats']
+    offset = len(prefix) + len(background) + stats['message_offset']
     ctx['meter_prompt'] = prompt
     ctx['_overhead_tokens'] = 0
     images = ctx.get("images", [])
@@ -478,8 +537,10 @@ def turn(chat, message, folder, ctx=None):
             if sys.platform == 'win32' and not cfg['_agy_caps'].get('stream_input'):
                 uncut = ctx['_prompt_stats'].get('uncut')
                 prompt = _agy_prompt(cfg['command'], prompt, '' if uncut else ctx.get('step_text'),
-                                     '' if uncut else background)
-                ctx['_prompt_stats']['trimmed_chars'] += max(0, len(ctx['meter_prompt']) - len(prompt))
+                                     '' if uncut else background, stats=stats)
+                offset += stats.get('agy_background_delta', 0)
+                stats['agy_trimmed_chars'] = max(0, len(ctx['meter_prompt']) - len(prompt))
+                stats['trimmed_chars'] += stats['agy_trimmed_chars']
                 ctx['meter_prompt'] = prompt
             cfg.update(_session_store=ctx.setdefault("store", {}), _session_key="room")
             previous_session = ctx['store'].get('room') or {}
@@ -513,6 +574,10 @@ def turn(chat, message, folder, ctx=None):
                 cfg['_reserve_output'] = reserve
             else:
                 reserve(None)
+        # 图片请求的最后一段是本轮文本；原生降级只改 system 和声明，同一组 messages 不重计。
+        text = content[-1]['text'] if images else content
+        start = offset if provider == 'agy' else len(text) - len(current) + stats['message_offset']
+        _coverage(stats, probes, message, text, start, 'agy_messages' if provider == 'agy' else 'api_messages')
         try:
             answer = ai.chat_messages(cfg, system_msg, messages, **options)
         except ai.AIError as exc:
@@ -574,6 +639,7 @@ def turn(chat, message, folder, ctx=None):
         level = cfg.get('effort') or 'auto'
         sent = '--effort' in args or any(a.startswith('model_reasoning_effort=') for a in args)
         timing = ctx['_cli_timing'] = dict(requested=level, actual=level if sent else '默认', launch=time.monotonic())
+        _coverage(stats, probes, message, prompt, offset, 'cli_stdin')
         if ctx.get("cancel") is not None:
             from .stream import run
             proc = run(args, provider, cwd, prompt, timeout, ctx)

@@ -108,6 +108,23 @@ def _add(row, **counts):
         row[key] = row.get(key, 0) + value
 
 
+def _coverage_report(stats):
+    """未到适配器边界不采样；无探针与探针未命中不同。仅白名单枚举及计数可以持久化。"""
+    sample = stats.get('coverage')
+    if not isinstance(sample, dict) or sample.get('boundary') not in ('api_messages', 'agy_messages', 'cli_stdin'):
+        return None
+    result = dict(boundary=sample['boundary'])
+    for stage in ('assembled', 'kept'):
+        flags = sample.get(stage) or {}
+        result[stage] = {key: flags[key] for key in ('task', 'brief', 'checkpoint', 'blockers', 'latest', 'tail')
+                         if type(flags.get(key)) is int and flags[key] in (0, 1)}
+    for key in ('expected_count', 'assembled_count', 'kept_count', 'trimmed_chars', 'message_trimmed_chars',
+                'agy_trimmed_chars'):
+        if type(sample.get(key)) is int:
+            result[key] = sample[key]
+    return result
+
+
 def finish(tree, ctx, started, message, raw, failed=False):
     """各耗时均为累计毫秒；首字平均值的分母是 first_count 而不是 calls。
     合并步骤层去重/裁剪统计并保留最近 24 轮数值与规则枚举（严禁写入任何正文）。"""
@@ -138,7 +155,8 @@ def finish(tree, ctx, started, message, raw, failed=False):
          reasoning_tokens=sum(u['reasoning_tokens'] for u in usage))
     native = ctx.get('_native_stats')
     cache = _cache_report(ctx, row, usage, failed)
-    if crep or native or cache or cli is not None:
+    coverage = _coverage_report(stats)
+    if crep or native or cache or coverage or cli is not None:
         layers = crep.get('layers_tokens') or {}
         turns = row.setdefault('turns', [])
         turns.append(dict(
@@ -163,6 +181,11 @@ def finish(tree, ctx, started, message, raw, failed=False):
             subtasks_inline=int(crep.get('subtasks_inline') or 0),
             subtasks_summary=int(crep.get('subtasks_summary') or 0),
         ))
+        if coverage:
+            coverage['failed'] = int(bool(failed))
+            for key in ('blocker_refs', 'restored_errors', 'recovery_boost'):
+                coverage[key] = int(crep.get(key) or 0)
+            turns[-1]['coverage'] = coverage
         if cache:
             turns[-1]['cache'] = cache
         if cli is not None:

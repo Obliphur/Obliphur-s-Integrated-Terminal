@@ -331,7 +331,7 @@ class Hub:
             if t['status']=='部分完成':
                 require(not t.get('had_attachments') and not t.get('archived_rooms') and root is tasks.current(t),
                         '原任务附件或临时员工已释放，不能直接续办')
-                root['steps'].append('上轮部分交付（仅供核对，保留已有成果）：' + root['output'][:3000])
+                work_progress.checkpoint_partial(t, root)
                 root.update(state='待处理', output='', resuming_partial=True)
                 root.pop('finished_at', None)
                 t.update(status='已中断', finished=False, completion_report=None, verify_attempts=0)

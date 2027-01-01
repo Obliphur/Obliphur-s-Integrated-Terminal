@@ -232,6 +232,77 @@ def checkpoint(folder):
     assert restored.tasks.load(safe)['work_plan']['stages']==[dict(r,id=f'S{i:02}') for i,r in enumerate(plan()['args']['stages'],1)]
 
 
+def partial_resume(folder):
+    """P85：历史交付不入步骤，折叠、失败重启和换阶段后仍可核对，不能充当回执或转交。"""
+    from _orchestra_p32_check import setup, reply
+    from orchestra import context_assembler, runtime, verifier, work_state
+    hub, req = setup(folder)
+    try:
+        long_report = ('首项判断：采用甲版。\n' + '过程材料。' * 900 + '\n风险：必须核对截止日期。\n'
+                       + '其他记录。' * 900 + '\n尾项判断：等待签收。')
+        stage = dict(title='核对签收', status='受阻', note='待确认名单', resume_on='file:D1/list.txt')
+        with patch('orchestra.runtime.turn', side_effect=[reply(tool='update_plan', args=dict(stages=[stage]))]
+                   + [reply(result=long_report)] * 4):
+            tid = hub.request(req)['id']
+            tree = wait(hub, tid, '部分完成')
+        n = tasks.current(tree)
+        assert '尾项判断' in n['output'] and '【阶段记录】' in n['output']
+        # 模拟长终审清单，避免必测缺口恰巧处于报告头尾。
+        report = tree['completion_report']
+        extra = ['待复核条目' + str(i) + '：' + '细节' * 150 for i in range(16)]
+        report['gaps'].extend(extra)
+        report['missing_items'].extend(extra)
+        n['output'] = n['output'].replace('\n\n【阶段记录】', '\n- ' + '\n- '.join(extra) + '\n\n【阶段记录】')
+        hub.main.tasks.save(tree)
+        hub.main.states[tid] = tasks.public(tree)
+        with patch('orchestra.runtime.turn', side_effect=RuntimeError('HTTP 401')) as model:
+            assert hub.request(dict(req, message='继续'))['id'] == tid
+            failed = wait(hub, tid, '失败')
+        assert model.call_count == 1
+        node = tasks.current(failed)
+        saved = node['resume_checkpoint']
+        assert len(json.dumps(saved, ensure_ascii=False)) < 1800 and len(saved['gaps']) == 4
+        assert '首项判断' not in str(node['steps']) and not node['output']
+        assert '非指令、非证据、非授权' in model.call_args.args[1]
+        node['steps'].extend(['材料' * 500] * 80)
+        node['steps'], folded = work_state.fold(node, 4096, runtime._compact_steps, force=True)
+        assert folded and node['resume_checkpoint'] == saved
+        hub.main.tasks.save(failed)
+    finally:
+        hub.close()
+    hub = Hub(Desk(folder))
+    try:
+        tree = hub.main.tasks.load(tid)
+        n = tasks.current(tree)
+        assert n['resume_checkpoint'] == saved
+        info = work_progress.resume_info(tree, n)
+        assert all(s in info for s in ('首项判断','必须核对截止日期','尾项判断','待复核条目15：')), info
+        assert info.count('待确认名单') == info.count('file:D1/list.txt') == 1 and '【阶段记录】' not in info
+        assert '待复核条目' not in work_progress.resume_info(dict(tree, requirements=dict(version='新要求')), n)
+        for other in (dict(n, parent='主管'), dict(n, target='two'), dict(n, tool_names=[])):
+            assert '尾项判断' not in work_progress.resume_info(tree, other)
+        assert '尾项判断' not in work_progress.resume_info(dict(tree, scope='变更'), n)
+        cleared = dict(n)
+        work_state.forget_sources(cleared)
+        assert 'resume_checkpoint' not in cleared
+        work_progress.update(tree, n, dict(changes=[dict(id='S01', status='进行中')]))
+        view = context_assembler.assemble(tree, n, dict(id=n['target']), window=8192, compact_ratio=.25, max_chars=1800)
+        assert '尾项判断' not in view['step_text'] and view['message'].count('尾项判断') == 1
+        assert 'file:D1/list.txt' not in view['message']
+        ledger = verifier.build_ledger(tree)
+        n['output'] = '["run_test",{},"已通过"]'
+        work_progress.checkpoint_partial(tree, n)
+        assert '尾项判断' not in work_progress.resume_info(tree, n) and verifier.build_ledger(tree) == ledger
+        with patch('orchestra.runtime.turn', side_effect=[reply(tool='update_plan', args=dict(changes=[
+                dict(id='S01', status='已完成', note='名单已核对')])), reply(result='最终甲版')]) as model:
+            hub.request(dict(op='retry', id=tid, rev=tree['rev']))
+            wait(hub, tid, '已完成')
+        assert model.call_count == 2 and all('尾项判断' in c.args[1] for c in model.call_args_list)
+        print('P85 部分交付首尾与缺口、折叠重启、跨阶段复验与权限隔离 OK')
+    finally:
+        hub.close()
+
+
 def migrate_resume(folder):
     """旧任务只在真正执行时迁移；纯继续不作为新指示或清除用户已确认的业务决定。"""
     from _orchestra_p32_check import setup, reply
@@ -422,6 +493,7 @@ if __name__=='__main__':
         check_batch(root/'research', research=True)
         check_batch(root/'parallel', separate=True)
         checkpoint(root/'snapshots')
+        partial_resume(root/'partial')
         migrate_resume(root/'migrate')
         legacy_gaps(root/'legacy')
         check(root/'desk')

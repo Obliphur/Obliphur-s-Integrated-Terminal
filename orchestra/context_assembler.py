@@ -280,12 +280,15 @@ def _focus(node):
 
 
 def assemble(tree, node, room, *, window, docs='', shared_paths=(), shared_artifacts=(),
-             guide=None, recovery_note='', delivery_note='', tools=(), protocol_tokens=0, scale=1.0,
+             guide=None, recovery_note='', delivery_note='', tools=None, protocol_tokens=0, scale=1.0,
              auto_compact=True, is_agy=False, compact_ratio=1.0, mark_inline=True, rooms=None,
              max_chars=None, store=None, remember_excerpts=False):
     """组装 L0–L5 工作消息并输出结构化诊断报告（不含任何正文）。"""
     scale = max(0.5, min(2.5, float(scale or 1.0)))
     auto_compact = auto_compact and room.get('auto_compact', True)
+    # 纯格式化可省略工具；运行时显式传空表表示本轮没有工具，不能回填受限正文。
+    if tools is None:
+        tools = node.get('tool_names', ())
     steps = node.get('steps') or ()
     children = subtask_results.descendants(tree, node.get('id'), direct_only=True)
     has_subtasks = bool(children) and not tree.get('scheduled')
@@ -318,7 +321,42 @@ def assemble(tree, node, room, *, window, docs='', shared_paths=(), shared_artif
 
     # L1: 工作状态（阶段计划、下一步、交接与业务答复）
     l1_text = work_progress.resume_info(tree, node, shared_paths, shared_artifacts) or ''
+    live = work_state.live_results(store, tree, node)
+    # 工作区和实际工具集合均须有效。动态裁剪不等同于权限；本轮没有回查工具时也不推荐编号。
+    if live is not None:
+        live = {r['id'] for r in node.get('work_index', ()) if r['id'] in live and 'read_result' in tools
+                and r['name'] in tools and (r['name'] != 'write_file' or 'read_file' in tools)}
+    stalled = (node.get('progress_eval') or {}).get('no_result', 0) >= 6
+    blocked = any(s.get('status') == '受阻' for s in (tree.get('work_plan') or {}).get('stages', ()))
+    restore = bool(stalled or node.get('resume_from') or recovery_note)
+    blockers, rows = work_state.blockers(tree, node, room, live, stage_text, expand=blocked and restore,
+                                         tools=tools)
+    # 先从普通资料中腾位置；只在内存里补回短原句。不可回查、已撤权及同批刚返回的正文不尝试扩容。
+    if restore and rows and store and auto_compact and max_chars is None:
+        prior = [r for r in rows if r.get('call', 0) < node.get('calls', 0)]
+        quotes, restored = work_state.restore_errors(store, tree, node, prior, stage_text, min(1100, threshold//24))
+        if quotes:
+            blockers += '\n' + quotes
+    else:
+        quotes, restored = '', set()
+    checkpoint = l1_text.lstrip('\n')
+    if blockers:
+        l1_text += '\n' + blockers
     l0_l1_tokens = metering.calibrated_estimate(l0_text + l1_text, scale)
+
+    # 相同未解失败只允许一次临时升档；不靠轮数、搜索词或模型自述反复涨预算。
+    boost = ''
+    if quotes and stalled and blocked and not is_agy and compact_ratio == 1 and policy['level'] < 3:
+        marker = work_state.recovery_key(node, restored)
+        next_budget = next((b for b in (12288, 24000, 36864, 49152) if b > policy['base_budget']), 0)
+        reserve = min(16384, max(256, window//4))
+        ceiling = min(window-reserve, threshold*9//10, next_budget)
+        latest_cost = sum(metering.calibrated_estimate(raw, scale) for raw in steps[-work_state._latest_batch(node):])
+        need = l0_l1_tokens + max(protocol_tokens, min(4000, target//8)) + min(latest_cost, 8192)
+        if marker and node.get('recovery_boost') != marker and target < need <= ceiling:
+            boost = marker
+            target = ceiling
+            policy = dict(policy, budget=target, reason='恢复阻塞证据，临时升档')
 
     budgets = allocate_budgets(window, has_subtasks=has_subtasks, has_code_steps=has_code,
                                protocol_tokens=protocol_tokens, compact_ratio=compact_ratio,
@@ -343,12 +381,12 @@ def assemble(tree, node, room, *, window, docs='', shared_paths=(), shared_artif
                 tree, node, room, window,
                 stage=stage_text, query_terms=focus or (original[:240],),
                 char_budget=l3_chars, scale=scale, token_budget=max(1, budgets['L3']),
-                fixed_tokens=l0_l1_tokens, store=store,
+                fixed_tokens=l0_l1_tokens, store=store, live=live,
                 remember_excerpts=bool(remember_excerpts and not policy['level'] and compact_ratio == 1),
             )
         else:
             # 关闭自动压缩时不按任意字符数截断或去重；真实模型窗口、命令行限制由发送层处理。
-            idx = work_state.index_text(tree, node, room, 4000, stage=stage_text, query_terms=(node.get('message', '')[:240],))
+            idx = work_state.index_text(tree, node, room, 4000, stage=stage_text, query_terms=(node.get('message', '')[:240],), live=live)
             steps_body = '\n'.join(steps)
             step_text = (steps_body + '\n' + idx) if (steps_body and idx) else (steps_body or idx)
             step_stats['kept_steps'] = len(steps)
@@ -430,6 +468,7 @@ def assemble(tree, node, room, *, window, docs='', shared_paths=(), shared_artif
         work_budget_effective=min(target, threshold, window - budgets['reserve']) if auto_compact else 0,
         work_kind=policy['kind'], work_budget_reason=policy['reason'],
         brief_saved_chars=len(original)-len(selected),
+        blocker_refs=len(rows), restored_errors=len(restored), recovery_boost=bool(boost),
         compact_hard_limit=threshold, work_pressure_level=policy['level'],
         layers_tokens=dict(
             L0_L1=l0_l1_tokens,
@@ -452,4 +491,13 @@ def assemble(tree, node, room, *, window, docs='', shared_paths=(), shared_artif
         unread_subtask_chars=sub_stats['unread_total'],
         all_subtasks_done=sub_stats['all_done'],
     )
-    return dict(message=message, step_text=step_text, step_span=step_span, l5_budget_tokens=budgets['L5'], report=report)
+    coverage = {'task' if selected == original else 'brief': selected, 'checkpoint': checkpoint,
+                'blockers': blockers}
+    if step_text and steps:
+        # 只检查受保护的本批投影，不能把早期可裁剪段或索引误算成本批。
+        latest = step_text[cut:] if auto_compact else '\n'.join(steps[-work_state._latest_batch(node):])
+        if auto_compact and step_stats['index_chars']:
+            latest = latest[:-step_stats['index_chars']]
+        coverage['latest'] = latest.strip('\n')
+    return dict(message=message, step_text=step_text, step_span=step_span, l5_budget_tokens=budgets['L5'],
+                report=report, coverage={k:v for k,v in coverage.items() if v}, boost=boost)

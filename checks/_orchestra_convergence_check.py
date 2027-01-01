@@ -324,6 +324,135 @@ def historical_tail(folder):
     print('P68 末八轮真实调度：逐项回执、578105 输入计量守恒、2/4/6/8 轮纠偏（历史跨度 105 秒）、暂停与正常交付 OK')
 
 
+def blocked_goals():
+    """P88：脱敏回放超出短期去重窗口的查询；不执行命令、不访问用户目录。"""
+    import json
+    from orchestra import loop_guard, progress_eval, source_tools
+    search = tool('search_code', query='换个说法')
+    test = tool('run_test', name='next.py')
+    stages = [dict(title='实测', status='受阻', note='等待设备'),
+              dict(title='修复', status='进行中', on_success='write:D1/a')]
+    node = dict(id='root', message='修改文件并运行测试', steps=[])
+    tree = dict(nodes=[node], requirements=verifier.extract_requirements(node['message']))
+    work_progress.update(tree, node, dict(stages=stages))
+    checkpoints = {}
+    for i in range(1, 33):
+        node.update(calls=i, progress_reports=[dict(message=f'已完成 {i} 项')])
+        # 交替在查询前后混入新页、旧页、无关文件，既不多记，也不冲销累计的查询。
+        def recall():
+            start = (i % 9) * 10
+            progress_eval.observe(node, 'read_result', dict(id='R1', offset=start),
+                                  f'历史资料 R1，字符 {start}:{start+10}/100', tree=tree, reused=True)
+        if i % 3 == 0:
+            recall()
+        for j in range(3):
+            key = str((i * 3 + j) % 49)
+            progress_eval.observe(node, 'search_code', dict(query=key), '命中' + key, tree=tree)
+        if i % 2 == 0:
+            recall()
+            out = source_tools.ReadResult('节选', 'v1', [[i,i]], 70)
+            progress_eval.observe(node, 'read_file', dict(path='other'), out, tree=tree)
+        progress_eval.observe(node, 'inspect_subtasks', {}, '轮询', tree=tree)
+        progress_eval.plan(node, False)
+        assert progress_eval.summary(node)['no_result'] == i and not progress_eval.summary(node)['no_gain']
+        tree = json.loads(json.dumps(tree))
+        node = tree['nodes'][0]
+        hint = progress_eval.guidance(node, tree)
+        if hint:
+            checkpoints[i] = hint['action']
+            assert i == hint['count'] and (i == 32 or progress_eval.guidance(node, tree) is None)
+        if i < 32:
+            assert loop_guard.evaluate_turn(node, tree, calls=[search])['action'] == 'continue'
+    assert checkpoints == {6:'guide', 12:'guide', 18:'rebuild', 24:'guide', 32:'guide'}, checkpoints
+    assert loop_guard.evaluate_turn(node, tree, calls=[search])['action'] == 'continue'
+    tree['work_plan']['stages'][1]['status'] = '已完成'
+    verdict = loop_guard.evaluate_turn(node, tree, calls=[search])
+    assert verdict['action'] == 'converge' and verdict['goal_stalled']
+    page = tool('read_result', id='R2', offset=0)
+    assert loop_guard.evaluate_turn(node, tree, calls=[page, search])['goal_stalled']
+    assert loop_guard.evaluate_turn(node, tree, calls=[page])['action'] == 'continue'
+    for c in (test, tool('project_test', action='run'), tool('run_program', program='pytest'),
+              tool('browser_test', path='a.html'), tool('write_file'), tool('dispatch_parallel')):
+        assert loop_guard.evaluate_turn(node, tree, calls=[search, c])['action'] == 'continue'
+    assert loop_guard.evaluate_turn(node, tree, raw='已核实')['action'] == 'continue'
+    assert progress_eval.guidance(node, tree)['count'] == 32
+    for extra in (dict(effect='待核实'), dict(approval={'id':'a'}), dict(question='等待'),
+                  dict(nodes=[node, dict(parent='root', state='执行中')])):
+        assert not progress_eval.guidance(node, dict(tree, **extra))
+    assert not progress_eval.guidance(dict(node, waiting_batch=['x']), tree)
+    assert not progress_eval.guidance(node, dict(tree, work_plan=dict(stages=[stages[1]])))
+    research = dict(tree, work_plan=dict(stages=[stages[0]]), requirements={})
+    assert not progress_eval.guidance(node, research)
+    research['work_plan']['stages'] = [dict(stages[0], resume_on='file:D1/notes')]
+    assert not progress_eval.guidance(node, research)
+    for status in ('等待授权','待确认','预算挂起'):
+        assert not progress_eval.guidance(node, dict(tree, nodes=[node,dict(parent='root',state=status)]))
+    assert progress_eval.guidance(node, dict(research, write_epoch=0, requirements=tree['requirements']))['action'] == 'converge'
+    node['calls'] += 1
+    progress_eval.observe(node, 'run_test', test['args'], '退出码 1\n失败位置', tree=tree)
+    assert progress_eval.summary(node)['no_result'] == 0
+    for i in range(8):
+        node['calls'] += 1
+        progress_eval.observe(node, 'run_test', test['args'], '退出码 1\n失败位置', tree=tree)
+    verdict = loop_guard.evaluate_turn(node, tree, calls=[test])
+    assert verdict['action'] == 'converge' and 'goal_stalled' not in verdict
+    assert loop_guard.evaluate_turn(node, tree, calls=[tool('run_test', name='new.py')])['action'] == 'continue'
+    node['calls'] += 1
+    progress_eval.observe(node, 'edit_file', {}, '已修改', tree=tree, changed=True)
+    for i in range(1, 70):
+        node['calls'] += 1
+        args = dict(path='a', ranges=[[i, i]])
+        assert loop_guard.evaluate_turn(node, tree, calls=[tool('read_file', **args)])['action'] == 'continue'
+        out = source_tools.ReadResult('节选', 'v1', args['ranges'], 70)
+        progress_eval.observe(node, 'read_file', args, out, tree=tree)
+        assert not progress_eval.summary(node)['no_result'] and not progress_eval.guidance(node, tree)
+    for i in range(1, 49):
+        node['calls'] += 1
+        if i % 3:
+            progress_eval.observe(node, 'search_code', {}, f'结果{i}', tree=tree)
+        else:
+            progress_eval.observe(node, 'read_result', dict(id='R3', offset=i),
+                                  f'历史资料 R3，字符 {i}:{i+1}/100', tree=tree, reused=True)
+        assert progress_eval.summary(node)['no_result'] == i - i // 3
+    assert loop_guard.evaluate_turn(node, tree, calls=[search])['goal_stalled']
+    # 即使每轮都是新的查询结果，受阻工程也不能靠更新检索词维持短周期 L0 而无限绕过收敛。
+    for engineering in (True, False):
+        progress_eval.clear(node)
+        sample = tree if engineering else research
+        first = None
+        for i in range(105):
+            node['calls'] += 1
+            progress_eval.observe(node, 'search_code', {}, f'命中{i % 49}', tree=sample)
+            hint = progress_eval.guidance(node, sample)
+            if hint and hint['action']=='converge' and not first:
+                first = i + 1
+        assert first == (32 if engineering else None), first
+    print('P88 受阻工程 49 种轮换、6/12/18/24/32 分级、真验证与新覆盖、审批和并行隔离 OK')
+
+
+def blocked_runtime(folder):
+    """仅用临时组织和样例文件，验证发送前提示及发送后拦截，不额外调用模型。"""
+    from _orchestra_p31_check import wait
+    hub, g = setup_org(folder)
+    try:
+        g['rooms'][1].update(level=5, policy='always', tool_plan='dev', retries=0)
+        g = hub.request(dict(op='save_board', board=g))
+        sample = folder / 'fixture.txt'
+        sample.write_text('\n'.join(f'关键词{i:02d}' for i in range(33)), 'utf8')
+        ask = dict(op='queue', source='main', target='one', revision=g['revision'], message='运行测试，核对文件', reset=True)
+        replies = [reply(tool='update_plan', args=dict(stages=[dict(title='实测', status='受阻', note='等待设备')]))]
+        replies.extend(reply(tool='search_code', args=dict(path=str(sample), query=f'关键词{i:02d}')) for i in range(33))
+        with patch('orchestra.runtime.turn', side_effect=replies) as model:
+            tree = wait(hub, hub.request(ask)['id'], '部分完成')
+        node = tree['nodes'][0]
+        assert tree['calls'] == model.call_count == 34 and node['stall_report']['count'] == 32
+        assert max(r['turn'] for r in node['tool_receipts']) == 33 and not tree.get('effect')
+        assert [i for i in range(1, 33) if f'受阻工程连续 {i} 轮' in model.call_args_list[i+1].args[1]] == [6,12,18,24,32]
+        print('P88 临时项目全部剩余受阻，32 轮后停止查询，无额外模型调用 OK')
+    finally:
+        hub.close()
+
+
 def live(folder):
     hub, g = setup_org(folder)
     try:
@@ -354,11 +483,13 @@ if __name__ == '__main__':
     batch()
     retest()
     plan()
+    blocked_goals()
     folder = Path(tempstore.mkdtemp('misc', prefix='orchestra-convergence-'))
     try:
         delivery()
         cross_module(folder/'mixed')
         historical_tail(folder/'history')
+        blocked_runtime(folder/'blocked')
         live(folder)
     finally:
         shutil.rmtree(folder)

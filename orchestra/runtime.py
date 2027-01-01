@@ -428,6 +428,8 @@ class Job:
             if reply:
                 n.pop('recovery_guidance', None)
                 n.pop('resume_from', None)
+                if ctx.get('_recovery_boost'):
+                    n['recovery_boost'] = ctx['_recovery_boost']
                 # 只计真实带图且已返回的调用；预算续办重放不再计数，demo 本地预览不算。
                 if provider in ('api', 'codex') and ctx.get('images'):
                     n['images_sent'] = True
@@ -2925,6 +2927,8 @@ class Job:
                     ctx['_step_span'] = assembled['step_span']
                     ctx['_observed_limit'] = observed
                     ctx['_context_report'] = assembled['report']
+                    ctx['_coverage_probes'] = assembled['coverage']
+                    ctx['_recovery_boost'] = assembled['boost']
                     ctx['_work_budget'] = assembled['report'].get('work_budget', 0) if room.get('auto_compact', True) else 0
                     return assembled['message']
                 message = _assemble_message()
@@ -3033,6 +3037,12 @@ class Job:
                         gap = '' if n.get('parent') else work_progress.plan_gaps(self.t)
                         self.save(timeline=[self.event(target, 'idle_breaker', verdict['reason'], n['id'])])
                         summary = delivery_state.stage_report(self.t, n) if not n.get('parent') else ''
+                        stages = (self.t.get('work_plan') or {}).get('stages', ())
+                        if (verdict.get('goal_stalled') and not n.get('parent')
+                                and any(r['status'] == '受阻' for r in stages)
+                                and all(r['status'] in ('已完成','受阻') for r in stages)):
+                            # 所有剩余项均受阻时走正常终验和部分交付，不伪造用户必须回答的问题。
+                            return {'result': verdict['reason'] + '。已保留现有成果，待阻塞条件变化后继续。'}, '进展受阻'
                     return {'confirm': verdict['reason'] + '。' + gap + summary + ' 已保留已有成果。请指定要补充的证据或调整范围。'}, '进展受阻'
                 if verdict['action'] == 'pause':
                     d = self.t.setdefault('diagnostics', {})
