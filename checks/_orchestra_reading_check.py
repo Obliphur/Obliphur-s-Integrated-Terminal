@@ -47,7 +47,7 @@ def check(root):
     assert '已读2-8,10-12/12；缺1-1,9-9' in index() and '全文已读' not in index()
     remember(path=path.name, ranges=[[1, 1], [9, 9]])
     assert '分段覆盖，非全文基线' in index() and hit() is None
-    assert workspace.version_key(path) not in node['file_versions']
+    assert workspace.version_key(workspace.resolve(room, path.name)) not in node['file_versions']
     assert not index(10)
     print('P55 同版区间、缺口、编码隔离、增量取回和写入基线 OK')
 
@@ -111,6 +111,75 @@ def check(root):
     print('P55 淘汰正文后无旧编号、清空保留验收与用户决定 OK')
 
 
+def increments(root):
+    folder = root / 'delta'
+    folder.mkdir()
+    room = dict(id='one', level=2, mounts=[str(folder)])
+    store = tasks.Store(root)
+    path = folder / 'delta.txt'
+    body = '\n'.join(f'ROW{i:04} ' + '正文'*30 for i in range(1, 121))
+    path.write_text(body, 'utf8')
+    node = tasks.node('main', 'one', '核实文件')
+    node.update(file_versions={}, tool_names=['read_file','read_result'])
+    tree = dict(id='delta', nodes=[node])
+    calls = []
+
+    def perform(query):
+        calls.append(query)
+        return workspace.execute(room, 'read_file', query, None, file_versions=node['file_versions'])
+
+    def read(**kw):
+        args = dict(path=path.name, **kw)
+        result = work_state.incremental_read(store, tree, node, room, args, perform)
+        work_state.remember(store, tree, node, room, 'read_file', args, result)
+        return result
+
+    first = read(head=30, tail=20)
+    other = read(ranges=[[25,40],[45,60],[110,120]])
+    assert other.ranges == [[31,40],[45,60]] and other.new_lines==26 and other.repeated_lines==17
+    assert calls[-1]['ranges']==other.ranges and 'ROW0025' not in other and 'ROW0045' in other
+    assert not read(start_line=35, end_line=55).complete and calls[-1]['ranges']==[[41,44]]
+    node = json.loads(json.dumps(node))
+    tree['nodes'] = [node]
+    sent = raw = hits = 0
+    for i in range(348):
+        args = ({'ranges':[[101,120],[1,20],[15,60]]}, {'head':60,'tail':20},
+                {'start_line':2,'end_line':60,'folder':'D1','encoding':'UTF8'})[i%3]
+        out = read(**args)
+        hits += int(out.new_lines==0 and isinstance(out,work_state.Reused))
+        assert out.ranges==[] and not out.complete and 'ROW' not in out
+        sent += len(out)
+        raw += len('\n'.join(body.splitlines()[:59]))
+    assert hits==348 and len(calls)==3 and sent < raw*.2
+    assert workspace.version_key(workspace.resolve(room, path.name)) not in node['file_versions']
+    assert 'ROW0001' in work_state.open_result(store,tree,node,room,dict(id=node['work_index'][0]['id']))
+    assert 'ROW0001' in read(head=1, fresh=True) and 'ROW0001' in read(head=1,encoding='auto')
+    assert read().complete and read().new_lines==0
+    assert node['file_versions'][workspace.version_key(workspace.resolve(room, path.name))]==first.version
+    # 在分析与读取缺口之间改版：不能把两个版本拼成一个回执。
+    work_state.clear(store,tree)
+    read(head=10)
+    def race(query):
+        path.write_text(body.replace('ROW','NEW'), 'utf8')
+        return perform(query)
+    changed = work_state.incremental_read(store,tree,node,room,dict(path=path.name,head=15),race)
+    assert 'NEW0001' in changed and changed.ranges==[[1,15]] and changed.version!=first.version
+    read(head=30)
+    with store.open() as db:
+        db.execute('UPDATE tool_outputs SET stamp=0 WHERE task=?',(tree['id'],))
+    assert 'NEW0001' in read(head=20)
+    node['tool_names'].remove('read_file')
+    denied = work_state.incremental_read(store,tree,node,room,dict(path=path.name,head=20),lambda q: None)
+    assert denied is None
+    node['steps'] = [json.dumps(['read_file',args,'旧内容']) for args in calls[:3]]
+    node['steps'].append('保留用户答复')
+    node['steps'], _ = runtime._compact_steps(node['steps'], threshold=0, keep=2)
+    node.update(progress_eval={'coverage':{'key':[[1,20]]}},reading_archive=[{'summary':'旧内容'}])
+    work_state.forget_sources(node,revoked=True)
+    assert '旧内容' not in str(node) and '保留用户答复' in node['steps'] and 'progress_eval' not in node
+    print(f'P62 跨回执、缺口、重启、过期与改版 OK：合成无新增 {hits}/348，回执字符减少 {1-sent/raw:.1%}')
+
+
 def long_replay():
     """按长任务的实际轮数和百万窗口构造回执，离线检查最终请求而非只检查中间摘要。"""
     from orchestra import engine
@@ -131,14 +200,15 @@ def long_replay():
         res = context_assembler.assemble(tree, node, room, window=1000000, scale=1.84, remember_excerpts=True)
         limit = idle_context.compact_threshold(1000000, room, state=node.get('compact_state'))
         limits.append(limit)
-        ctx.update(_compact_limit=limit, _step_span=res['step_span'])
+        ctx.update(_compact_limit=limit, _step_span=res['step_span'], _context_report=res['report'],
+                   _work_budget=res['report']['work_budget'])
         msg = ''.join(engine._prompt(chat, res['message'], ctx, '', None, ctx['tools']))
         sizes.append(ctx['_prompt_stats']['input_estimate'])
-        assert sizes[-1] < limit <= 250000 and node['message'] in msg and f'结果{i}' in msg and '保留已有数据' in msg
+        assert sizes[-1] < limit == 150000 and node['message'] in msg and f'结果{i}' in msg and '保留已有数据' in msg
         node['compact_state'], _ = idle_context.update_compact_state(
             node.get('compact_state'), room, compacted=hit or res['report']['threshold_triggered'])
-    assert folds > 1
-    print('353 轮回放 OK：折叠次数、峰值估算、最高阈值、末轮估算', folds, max(sizes), max(limits), sizes[-1])
+    assert folds > 1 and max(sizes) <= 64000
+    print('353 轮回放 OK：折叠次数、平均估算、峰值估算、固定阈值、末轮估算', folds, sum(sizes)//len(sizes), max(sizes), max(limits), sizes[-1])
 
 
 if __name__ == '__main__':
@@ -146,5 +216,6 @@ if __name__ == '__main__':
     root = Path(tempstore.mkdtemp('misc', prefix='orchestra-reading-'))
     try:
         check(root)
+        increments(root)
     finally:
         shutil.rmtree(root, ignore_errors=True)

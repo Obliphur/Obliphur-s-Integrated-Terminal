@@ -8,7 +8,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import tempstore
-from orchestra import loop_guard, subtask_results, tasks
+from orchestra import loop_guard, progress_eval, subtask_results, tasks
 from _orchestra_p14_check import setup_org, tool, wait_task
 
 
@@ -47,6 +47,11 @@ def check_unit():
         boss2['calls'] = i
         res = loop_guard.evaluate_turn(boss2, tree2, rooms, calls=calls)
         actions.append((res['level'], res['action']))
+        if res['action'] == 'continue':
+            # 首次查询后 work_state.remember 初始化工作区，不得重置 P47 轮询签名。
+            boss2['work_scope'] = '首次记录的工作区'
+            loop_guard.observe(boss2, calls[0]['tool'], calls[0]['args'], '{}', tree=tree2)
+            assert progress_eval.guidance(boss2, tree2) is None
     assert actions == [(0, 'continue'), (1, 'continue'), (2, 'guide'), (3, 'rebuild'), (4, 'pause')], actions
     assert boss2['suppressed_tools'] == ['get_task_status', 'inspect_subtasks']
     assert boss2['stall_report']['level'] == 4

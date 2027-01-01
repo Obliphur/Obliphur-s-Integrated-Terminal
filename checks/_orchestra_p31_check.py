@@ -64,10 +64,10 @@ def check_bindings():
     tree['nodes'] = [node]
     work_progress.unbind(tree)
     assert not settle(tree, node, dict(tool='dispatch_plan', args={}), success, deliveries=[child])
-    assert tree['work_plan']['stages'] == [dict(title='分工', status='进行中', note='')]
+    assert tree['work_plan']['stages'] == [dict(id='S04', title='分工', status='进行中', note='')]
 
 
-def check_batch(folder, *, separate=False):
+def check_batch(folder, *, separate=False, research=False):
     from _orchestra_p14_check import setup_org, tool
     hub, graph = setup_org(folder)
     data = folder / 'data'
@@ -88,7 +88,16 @@ def check_batch(folder, *, separate=False):
             stages.append(dict(title='核对双方结论', status='待办'))
             closed = [dict(title=r['title'], status='已完成', note=note) for r, note in zip(stages, ('已派发','已写入','双方一致'))]
             final = dict(tools=[tool('update_plan', stages=closed), tool('submit_final_result', message='汇总于 brief.md')])
-        replies = iter([first, write, final])
+        prep = []
+        if research:
+            # 多阶段模拟：初建一次，后续取证、派发和写入沿用绑定，不安排模型回报计划。
+            for i in range(4):
+                name = f'资料{i}.txt'
+                (data / name).write_text(f'依据{i}', encoding='utf8')
+                prep.append(tool('read_file', path=name))
+            prep[0] = dict(tools=[first['tools'].pop(0), prep[0]])
+            first = dispatch
+        replies = iter([*prep, first, write, final])
         def model(chat, *args):
             payload = next(replies) if chat['room_name']=='主管' else dict(result=chat['room_name']+'的结论')
             return json.dumps(payload, ensure_ascii=False), 'mock', 'mock'
@@ -106,7 +115,14 @@ def check_batch(folder, *, separate=False):
             assert [r['status'] for r in before['work_plan']['stages']] == ['已完成', '进行中'] + (['待办'] if separate else []), before['work_plan']
             hub.request(dict(op='approve', id=tid, approval=job['approval']['id'], accept=True))
             tree = wait(hub, tid, '已完成')
-        assert tree['calls'] == 5 and tree['work_plan']['revision'] == 3 + int(separate), tree['work_plan']
+        assert tree['calls'] == 5 + len(prep) and tree['work_plan']['revision'] == 3 + int(separate), tree['work_plan']
+        if research:
+            by_stage = tree['diagnostics']['work_usage']['by_stage']
+            assert {'S01','S02','subtask'} <= by_stage.keys(), by_stage
+            for key in ('calls','in_tokens','out_tokens','cached_tokens','cost_est'):
+                assert abs(sum(row[key] for row in by_stage.values()) - tree[key]) < 1e-9, (key, by_stage)
+            assert tasks.current(tree)['calls'] == 7
+            print('P63/P64 模拟主管 7 轮仅首轮提交计划，两阶段自动结算，含下属费用与总量一致 OK')
         assert all(s['status']=='已完成' for s in tree['work_plan']['stages'])
         assert (data/'brief.md').read_text(encoding='utf-8') == '甲乙' and len(hub.main.tasks.file_revisions(tid)) == 1
         assert sum(e['kind']=='work_checkpoint' for e in hub.main.tasks.timeline(task_id=tid)) == 3 + int(separate)
@@ -131,7 +147,7 @@ def checkpoint(folder):
     restored = Desk(folder)
     assert restored.states[safe]['status']=='冷却重试中'
     assert restored.states[tree['id']]['status']=='已中断'
-    assert restored.tasks.load(safe)['work_plan']['stages']==plan()['args']['stages']
+    assert restored.tasks.load(safe)['work_plan']['stages']==[dict(r,id=f'S{i:02}') for i,r in enumerate(plan()['args']['stages'],1)]
 
 
 def check(folder):
@@ -238,6 +254,7 @@ if __name__=='__main__':
     try:
         check_bindings()
         check_batch(root/'batch')
+        check_batch(root/'research', research=True)
         check_batch(root/'parallel', separate=True)
         checkpoint(root/'snapshots')
         check(root/'desk')

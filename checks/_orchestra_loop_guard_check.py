@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from orchestra import loop_guard, scheduler
+from orchestra import loop_guard, progress_eval, scheduler, source_tools, work_state
 
 
 READ = ('read_file', {'path': 'orchestra/desktop.py'}, '桌面入口源码')
@@ -207,10 +207,193 @@ def post_edit_verify_nudge():
     assert reset_res['action'] == 'continue' and node['loop_guard']['verify_pass'] == 0
 
 
+def line_coverage():
+    node = dict(work_scope='工作区甲', calls=0)
+
+    def read(spans, expected, *, path='a/b', total=200, version='甲', **kwargs):
+        node['calls'] += 1
+        out = source_tools.ReadResult(f'正文{node["calls"]}', version, spans, total)
+        loop_guard.observe(node, 'read_file', dict(path=path, **kwargs), out)
+        assert progress_eval.summary(node)['kind'] == expected, progress_eval.summary(node)
+
+    read([[1, 10], [15, 20]], 'information')
+    read([[8, 17]], 'information')
+    read([[1, 5], [6, 20]], 'review', path='a\\b', encoding='UTF_8', folder='D1')
+    read([[2, 19]], 'review', fresh=True)
+    assert progress_eval.summary(node)['no_gain'] == 2
+    read([[2, 20]], 'information', path='A/b')
+    read([[2, 20]], 'information', encoding='gbk')
+    read([[2, 20]], 'information', total=201)
+    read([[2, 20]], 'information', folder='D2')
+    read([[2, 20]], 'information', version='乙')
+    read([[2, 20]], 'review')
+    node['work_scope'] = '工作区乙'
+    read([[2, 20]], 'information')
+    progress_eval.clear(node)
+    out = work_state.Reused('历史摘要')
+    out.ref, out.ranges, out.version, out.total_lines = 'R001', [], '甲', 200
+    out.new_lines, out.repeated_lines = 0, 19
+    loop_guard.observe(node, 'read_file', {'path': 'a/b'}, out, reused=True)
+    assert progress_eval.summary(node) == dict(kind='review', no_gain=1, no_result=1, level=0)
+    node['calls'] += 1
+    out.new_lines, out.ranges = 1, [[21, 21]]
+    loop_guard.observe(node, 'read_file', {'path': 'a/b'}, out)
+    assert progress_eval.summary(node)['no_gain'] == 0
+    # 并发取回同一缺口时，两个读取器都会报告 new_lines=1，后到的回执不再次计入。
+    assert progress_eval.observe(node, 'read_file', {'path': 'a/b'}, out) == 'review'
+    read([[21, 21]], 'review')
+    for i in range(80):
+        read([[j, j] for j in range(1, 101, 2)], 'information', path=f'私有路径{i}')
+    saved = json.dumps(node['progress_eval'], ensure_ascii=False)
+    assert '正文' not in saved and '私有' not in saved and len(saved) < 12000
+
+
+def combined_rounds():
+    # 宿主在树锁内依次登记并行回执，完成顺序和中途 JSON 恢复都不影响一轮的计数。
+    for reverse in (False, True):
+        node = {'calls': 1}
+        steps = [READ, TEST, ('update_plan', {'reason': '润色'}, '说明变化')]
+        for receipt in (steps[::-1] if reverse else steps):
+            loop_guard.observe(node, *receipt)
+            node = json.loads(json.dumps(node))
+        progress_eval.plan(node, False)
+        assert progress_eval.summary(node) == dict(kind='evidence', no_gain=0, no_result=0, level=0)
+        node['calls'] += 1
+        for _ in range(6):
+            loop_guard.observe(node, *READ)
+            progress_eval.plan(node, False)
+        assert progress_eval.summary(node) == dict(kind='review', no_gain=1, no_result=1, level=0)
+        progress_eval.plan(node, True)
+        assert progress_eval.summary(node) == dict(kind='work', no_gain=0, no_result=0, level=0)
+        node['calls'] += 1
+        progress_eval.plan(node, False)
+        assert progress_eval.summary(node)['kind'] == 'none'
+        loop_guard.observe(node, *TEST)
+        assert progress_eval.summary(node)['no_gain'] == 1
+        node['calls'] += 1
+        loop_guard.observe(node, *TEST[:2], '退出码 0\n通过')
+        assert progress_eval.summary(node)['kind'] == 'evidence'
+        node['calls'] += 1
+        loop_guard.observe(node, 'edit_file', {}, '幂等缓存', changed=True, reused=True)
+        assert progress_eval.summary(node)['no_gain'] == 1
+        loop_guard.observe(node, 'edit_file', {}, '已修改', changed=True)
+        assert progress_eval.summary(node)['kind'] == 'work'
+        node['calls'] += 1
+        loop_guard.observe(node, *TEST)
+        assert progress_eval.summary(node)['kind'] == 'evidence'
+
+
+def converge():
+    # 跨工具 A→B→A、等价 Git、无实质更新的计划穿插；同轮多次访问不能提前 stop。
+    node, tree = dict(calls=1), dict(nodes=[], write_epoch=0)
+    calls = [dict(tool='read_file', args=READ[1]), dict(tool='update_plan', args={})]
+    assert loop_guard.evaluate_turn(node, tree, calls=calls)['action'] == 'continue'
+    for receipt in (READ, DIFF):
+        loop_guard.observe(node, *receipt, tree=tree)
+    for i in range(1, 9):
+        node['calls'] += 1
+        for _ in range(6):
+            for receipt in (('git', {'action': 'diff'}, '退出码 0\n[stdout · 12 字节]\n差异内容'), READ):
+                assert loop_guard.observe(node, *receipt, tree=tree)['action'] != 'stop'
+        progress_eval.plan(node, False)
+        node = json.loads(json.dumps(node))
+        info = progress_eval.summary(node)
+        assert info['no_gain'] == i and info['level'] == i // 2, info
+        node['calls'] += 1
+        early = progress_eval.guidance(node, tree) if i == 2 else None
+        res = early or loop_guard.evaluate_turn(node, tree, calls=calls)
+        if i % 2:
+            assert res['action'] == 'continue', res
+        else:
+            assert res['action'] == {2: 'guide', 4: 'guide', 6: 'rebuild', 8: 'converge'}[i], res
+            assert res['count'] == i and res['level'] == i // 2 and res['hint'] and res['reason']
+            if i < 8:
+                node['calls'] += 1
+                assert progress_eval.guidance(node, tree) is None
+                assert loop_guard.evaluate_turn(node, tree, calls=calls)['action'] == 'continue'
+    for new in ([], [dict(tool='edit_file', args={})], calls + [dict(tool='create_artifact', args={})]):
+        assert loop_guard.evaluate_turn(node, tree, calls=new, raw='交付结果')['action'] == 'continue'
+    for change in ('指示', '工作区', '写入'):
+        restored = json.loads(json.dumps(node))
+        current = dict(tree)
+        if change == '指示':
+            restored['instructions'] = [dict(id='1', message='变更目标')]
+        elif change == '工作区':
+            restored['work_scope'] = '新工作区'
+        else:
+            current['write_epoch'] += 1
+        assert loop_guard.evaluate_turn(restored, current, calls=calls)['action'] == 'continue'
+        assert progress_eval.summary(restored)['no_gain'] == 0
+    loop_guard.observe(node, 'edit_file', {}, '已变更', changed=True, tree=tree)
+    assert progress_eval.summary(node)['level'] == 0
+    loop_guard.reset(node)
+    assert 'progress_eval' not in node
+    for i in range(1, 37):
+        node['calls'] = i
+        loop_guard.observe(node, 'search_code', {'query': str(i)}, f'命中{i}')
+        hint = progress_eval.guidance(node, tree)
+        if i % 12 == 0:
+            assert hint and hint['action'] == 'guide' and '调研' in hint['hint']
+        assert loop_guard.evaluate_turn(node, tree, calls=calls)['action'] == 'continue'
+    assert progress_eval.summary(node)['no_result'] == 36
+    print('Orchestra P61 行覆盖、轮合并、一次性提示与无新增收敛 OK')
+
+
+def mixed_history():
+    """按脱敏统计构造等价序列。末八轮保留工具顺序，不使用任务、文件或真实命令。"""
+    from orchestra import work_progress
+    node = dict(calls=0, work_scope='A')
+    tree = dict(nodes=[node])
+    # 尾段：38 轮带计划，22 次 Git，32 次读均在已有覆盖内，末轮之后不再发起请求。
+    # 末段有一轮无有效回执，放在段首，不计入无增量轮数。
+    tail = [''] + ['p'] * 11 + ['pg'] * 7 + ['prgr'] * 8 + ['prrrr'] * 3 + ['prrr']
+    tail += ['pg','psgs','pg','pg','pmg','pgr','p','pg']
+    assert len(tail) == 39 and ''.join(tail).count('g') == 22
+    head = [('p' if i < 205 else '') + ('g' if i < 95 or i >= 227 else '') + 'r' * (2 if i < 190 else 1)
+            for i in range(231)]
+    seq = ''.join(head + tail)
+    assert [seq.count(c) for c in 'prg'] == [243,453,121] and ''.join(tail).count('r') == 32
+    reads = hits = checkpoints = 0
+    convergence = None
+    for i, batch in enumerate(head + tail, 1):
+        node['calls'] = i
+        for c in batch:
+            if c == 'p':
+                delta = work_progress.update(tree, node, dict(stages=[dict(title='核对',status='进行中',note=str(i))]))
+                checkpoints += bool(delta)
+                progress_eval.plan(node, bool(delta))
+            elif c == 'r':
+                first = reads % 105 + 1
+                out = source_tools.ReadResult('节选', 'v1', [[first,first+5]], 110)
+                result = progress_eval.observe(node, 'read_file', dict(path='a',start_line=first), out,tree=tree)
+                hits += result == 'review'
+                reads += 1
+            elif c == 'g':
+                progress_eval.observe(node, 'git', dict(action='status'), '退出码 0\n状态未变', tree=tree)
+            elif c == 's':
+                progress_eval.observe(node, 'search_code', dict(query='入口'), '同一命中', tree=tree)
+            elif c == 'm':
+                progress_eval.observe(node, 'file_manage', {}, '没有变化', tree=tree)
+        if i == len(head):
+            # 合成一个有效验证检查点，单独考察尾段；之后继续离线投喂以统计未拦截的总覆盖。
+            progress_eval.observe(node, *TEST, tree=tree)
+            progress_eval.observe(node, 'search_code', dict(query='入口'), '同一命中', tree=tree)
+        if i > len(head) and batch:
+            hint = progress_eval.guidance(node, tree)
+            if hint and hint['action'] == 'converge' and convergence is None:
+                convergence = i - len(head) - 1
+    assert (reads,hits,checkpoints,convergence) == (453,348,1,8), (reads,hits,checkpoints,convergence)
+    print('P61 等价回放 270 轮：453 读、348 无新增、243 计划仅初建、121 Git、尾段第 8 个无增量轮收敛 OK')
+
+
 if __name__ == '__main__':
     positive()
     negative()
     recall_coverage()
     bounded()
     post_edit_verify_nudge()
+    line_coverage()
+    combined_rounds()
+    converge()
+    mixed_history()
     print('Orchestra P39 节点内工具循环与纠偏 OK')

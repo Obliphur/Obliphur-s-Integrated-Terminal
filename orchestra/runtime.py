@@ -13,7 +13,7 @@ import threading
 import time
 from . import approvals, artifacts, areas, board, bridge, memories, org_adjust, protocol, relations, metering, scheduler, tasks, verifier, workspace
 from .board import require
-from . import image_tool, chat_images, communications, files_flow, decisions, idle_context, work_progress, delegation, experience, acceptance, work_state, loop_guard, telemetry, devkit
+from . import image_tool, chat_images, communications, files_flow, decisions, idle_context, work_progress, delegation, experience, acceptance, work_state, loop_guard, progress_eval, telemetry, devkit
 from . import tool_registry, tool_dispatch, tool_queue, tool_recovery, capabilities, team_flow, subtask_results, context_assembler
 from .engine import ClientProbeFailed, PromptBlocked, turn
 from .stream import preview
@@ -434,12 +434,13 @@ class Job:
                 if ctx.get('_instruction_tail'):
                     communications.confirm_instructions(n)
             metering.add(self.t, *stats)
+            metering.attribute(self.t, n, ctx, stats)
             self._release_budget(ctx)
             source = metering.price_source(rates)
             previous = self.t.get('price_source')
             self.t['price_source'] = '含默认单价' if previous and previous != source else source
             if reply:
-                metering.pressure(self.t, n, stats, ctx.get('_compact_limit'))
+                metering.pressure(self.t, n, stats, ctx.get('_compact_limit'), target=ctx.get('_work_budget'))
             diag=telemetry.finish(self.t,ctx,started,message,raw,failed=failed)
             if not stats[4] and stats[0]:
                 diag['measured_input'] = diag.get('measured_input', 0) + stats[0]
@@ -1445,6 +1446,10 @@ class Job:
                     acceptance.mark_retest(self.t, n, tool, outcome)
                 if tool['tool'] != 'run_test' or test_epoch == self.t.get('write_epoch', 0):
                     change = work_progress.settle_stage(self.t, n, tool, outcome, deliveries=deliveries)
+            if change or is_real_change or (ok and not reused and tool['tool'] in ('create_artifact','review_artifact')):
+                progress_eval.observe(n, tool['tool'], tool['args'], output, tree=self.t, changed=True)
+            elif deliveries and any(c.get('output') and not c.get('blocked') for c in deliveries):
+                progress_eval.observe(n, tool['tool'], tool['args'], output, tree=self.t)
             n['steps'].append(entry)
             if change:
                 n['steps'].append(change)
@@ -2328,7 +2333,7 @@ class Job:
         from . import toolsets
         if (not n.get('parent') and not self.t['scheduled'] and room.get('mode', 'controlled') == 'controlled'
                 and not scheduler.lightweight(n) and n.get('provider') not in ('demo','agy')):
-            tools['update_plan'] = 'stages,reason?'
+            tools['update_plan'] = tool_registry.PLAN_SIGNATURE
         if 'write_file' in tools and image_tool.profile(self, n, room):
             tools['generate_image'] = image_tool.SIGNATURE
         tools = toolsets.select(room,tools)
@@ -2381,11 +2386,17 @@ class Job:
                            for r in n.get('work_index', ()) if r['name'] == 'read_file'):
                         d = self.t.setdefault('diagnostics', {})
                         d['same_version_reads'] = d.get('same_version_reads', 0) + 1
+                if name == 'read_file' and hasattr(result, 'repeated_lines'):
+                    d = self.t.setdefault('diagnostics', {})
+                    d['read_lines_saved'] = d.get('read_lines_saved', 0) + result.repeated_lines
+                    if not result.new_lines and isinstance(result, work_state.Reused):
+                        d['covered_reads'] = d.get('covered_reads', 0) + 1
                 work_state.remember(self.db,self.t,n,room,name,args,result)
             except (ValueError,OSError,TypeError,UnicodeError):
                 pass
             changed=bool(getattr(result,'changes',None)) or (name=='write_file' and str(result)!='没有变化')
-            verdict=loop_guard.observe(n,name,args,result,changed=changed,elapsed=elapsed,tree=self.t)
+            verdict=loop_guard.observe(n,name,args,result,changed=changed,elapsed=elapsed,tree=self.t,
+                                       reused=isinstance(result,work_state.Reused))
             if changed:
                 n.pop('loop_hint',None)
             if verdict['action']!='continue':
@@ -2410,11 +2421,12 @@ class Job:
                     require(not communications.pending(self.t,n['id']),'已有补充指示，请先核对再执行')
                     require(not n.get('pending_stamp') or not n.get('tool_queue') or n['pending_stamp']==n['tool_queue']['stamp'],'队列授权已变化')
                 if name=='read_file' and not self.t['scheduled'] and name in n.get('tool_names',()):
-                    result=work_state.reuse(self.db,self.t,n,room,args)
-                if result is None:
-                    result,events=self._perform(name,args,n,room,target,grants,versions=versions)
+                    def perform(query):
+                        return self._perform(name,query,n,room,target,grants,versions=versions)[0]
+                    result = work_state.incremental_read(self.db,self.t,n,room,args,perform)
+                    events = None
                 else:
-                    events=None
+                    result,events=self._perform(name,args,n,room,target,grants,versions=versions)
             if not defer:
                 self._observe_tool(n,room,name,args,result,time.monotonic()-start)
             with self.tree_lock:
@@ -2613,19 +2625,13 @@ class Job:
     def _update_plan(self, n, args, target):
         with self.tree_lock:
             try:
-                if n.get('planning_only', 0) >= 5:
-                    tool_dispatch.settle(n,n['pending'],error='反复调整计划')
-                    n.pop('pending', None)
-                    raise ModelFailed('连续调整计划未执行，请核对目标或提供必要资料', kind='loop')
-                before = sum(r['status']=='已完成' for r in self.t.get('work_plan', {}).get('stages', ()))
+                first = not self.t.get('work_plan')
                 change = work_progress.update(self.t, n, args)
                 done = sum(r['status']=='已完成' for r in self.t['work_plan']['stages'])
-                if done > max(before, n.get('best_done', 0)):
-                    n.update(best_done=done, planning_only=0)
-                else:
-                    n['planning_only'] = n.get('planning_only', 0)+1
-                if n['planning_only'] == 3:
-                    n['steps'].append('停止反复改计划，先落实当前工作；如有阻塞请明确请示。')
+                # 只认初建和首次达到的新完成数，来回切换状态不能为本轮续命。
+                advanced = done > n.get('best_done', 0)
+                progress_eval.plan(n, bool(change and (first or advanced)))
+                n['best_done'] = max(done, n.get('best_done', 0))
             except (ValueError, TypeError) as exc:
                 self._self_correct(n, str(exc))
                 return False
@@ -2683,6 +2689,7 @@ class Job:
             # 授权表不由模型决定。暂时隐藏的工具可发现；实际调用始终检查员工方案和工作区权限。
             # 总项目阶段不属于员工的局部任务，尤其不能用它决定下属本轮该看到哪些工具。
             focus = {} if n.get('parent') else work_progress.active_stage(self.t.get('work_plan') or {})
+            ctx['_stage_id'] = focus.get('id') or ('subtask' if n.get('parent') else '')
             stage = focus.get('title', '')
             if not n.get('parent') and focus.get('on_success'):
                 stage += ' ' + focus['on_success'].partition(':')[0]
@@ -2748,8 +2755,8 @@ class Job:
                 compacted_fold = observed = False
                 if room.get('auto_compact', True):
                     with self.tree_lock:
-                        if chat is not None and not n.get('compact_state') and chat.get('compact_state'):
-                            n['compact_state'] = dict(chat['compact_state'])
+                        n.pop('compact_state', None)
+                        chat.pop('compact_state', None)
                         win = ctx['context_window_tokens']
                         threshold = idle_context.compact_threshold(win, room, state=n.get('compact_state'))
                         observed = chat.get('last_context_tokens', 0) >= threshold
@@ -2767,8 +2774,26 @@ class Job:
                     with self.tree_lock:
                         self._clear_effect(n)
                     raise ModelFailed(f'空转（{tool_name}）：'+guide['hint'][:360],kind='loop')
+                # 在发送前汇总上轮真实回执，纠偏不另开模型轮，也不丢弃下一轮有效编辑。
+                correction = None if replay else progress_eval.guidance(n, self.t)
+                if correction:
+                    with self.tree_lock:
+                        d = self.t.setdefault('diagnostics', {})
+                        if not guide:
+                            d['corrections'] = d.get('corrections', 0) + 1
+                        if correction['action'] == 'rebuild':
+                            n.pop('context_usage', None)
+                            chat.pop('sid', None)
+                            chat.pop('last_context_tokens', None)
+                            local.pop('sid', None)
+                            ctx.get('store', {}).clear()
+                        if not n.get('parent') and self.t.get('work_plan'):
+                            correction['hint'] += ' ' + work_progress.plan_gaps(self.t)
+                        if guide:
+                            correction['hint'] += ' ' + guide['hint']
+                        guide = correction
                 ctx['_reduce_context'] = (room.get('auto_compact', True) and
-                                          (n.get('cost_pressure') or {}).get('streak', 0) >= 3)
+                                          (n.get('cost_pressure') or {}).get('level', 0) >= 3)
                 def _assemble_message(compact_max_chars=None, compact_ratio=1.0):
                     win = ctx['context_window_tokens']
                     if compact_max_chars is not None and compact_ratio >= 0.99:
@@ -2801,6 +2826,7 @@ class Job:
                     ctx['_step_span'] = assembled['step_span']
                     ctx['_observed_limit'] = observed
                     ctx['_context_report'] = assembled['report']
+                    ctx['_work_budget'] = assembled['report'].get('work_budget', 0) if room.get('auto_compact', True) else 0
                     return assembled['message']
                 message = _assemble_message()
                 renewed = not replay and idle_context.renew_session(
@@ -2822,17 +2848,6 @@ class Job:
                         n, local, message, ctx, retries, chat=chat,
                         rebuild=lambda prev_len, ratio=0.6: _assemble_message(compact_max_chars=max(1200, int(prev_len * ratio)), compact_ratio=ratio),
                     )
-                    if room.get('auto_compact', True):
-                        compacted_turn = bool(compacted_fold or renewed or (ctx.get('_context_report') or {}).get('threshold_triggered'))
-                        with self.tree_lock:
-                            new_cstate, cinfo = idle_context.update_compact_state(n.get('compact_state'), room, compacted=compacted_turn)
-                            n['compact_state'] = new_cstate
-                            if chat is not None:
-                                chat['compact_state'] = dict(new_cstate)
-                        if cinfo['changed'] in ('raised', 'lowered'):
-                            if usage := n.get('context_usage'):
-                                n['context_usage'] = dict(usage, limit=idle_context.compact_threshold(usage['window'], room, state=new_cstate))
-                            self.save(timeline=[self.event(target, 'compact_threshold_changed', f"动态压缩阈值调整为 {cinfo['after_percent']}%（基线 {cinfo['base_percent']}%）", n['id'])])
                     if chat['provider']=='api':
                         n['transport']='原生函数调用' if ctx['tools'] and not ctx.get('json_fallback') and ctx['tool_protocol']!='json' else 'JSON 文本'
                     else:
@@ -2905,6 +2920,14 @@ class Job:
                         ctx.get('store', {}).clear()
                     self.save(timeline=[self.event(target, 'auto_recovered', '已自动恢复，正在继续当前阶段', n['id'])])
                     continue
+                if verdict['action'] == 'converge':
+                    # 已在本轮提示按真实证据交付。若仍只要求重复查询，不伪造交付或自动重发。
+                    with self.tree_lock:
+                        self._clear_effect(n)
+                        n['stall_report'] = {k: verdict[k] for k in ('tool','reason','level','count')}
+                        gap = '' if n.get('parent') else work_progress.plan_gaps(self.t)
+                        self.save(timeline=[self.event(target, 'idle_breaker', verdict['reason'], n['id'])])
+                    return {'confirm': verdict['reason'] + '。' + gap + ' 已保留已有成果。请指定要补充的证据或调整范围。'}, '进展受阻'
                 if verdict['action'] == 'pause':
                     d = self.t.setdefault('diagnostics', {})
                     d['corrections'] = d.get('corrections', 0) + 1
@@ -3026,6 +3049,8 @@ class Job:
                         continue
             if name in ('update_plan','report_progress') and team_flow.redundant(n,name,args):
                 with self.tree_lock:
+                    if name == 'update_plan':
+                        progress_eval.plan(n, False)
                     tool_dispatch.settle(n,response,'已记录，未重复发送',reused=True)
                     n.pop('pending',None)
                     self.save()

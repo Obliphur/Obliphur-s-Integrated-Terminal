@@ -7,7 +7,7 @@ from . import devkit, relations
 
 DESCRIPTIONS = {
     "discover_tools":"在本轮已授权清单中按关键词发现可用工具及其参数；省略 query 查看清单，不会授予新权限",
-    "update_plan":"仅复杂任务维护阶段清单，优先与下一项实际操作同轮。可绑定成功回执自动推进，不替代验收或授权",
+    "update_plan":"仅复杂任务初建或阶段真实变化时与实际操作同轮更新，不重复报进度。完整 stages 和增量 changes 二选一，不替代验收或授权",
     "follow_up":"向直属下属追加纠偏，不替换运行中的任务", "report_progress":"向直属上级报告阶段进度并继续工作",
     "broadcast_down":"向有委派权限的直属下属广播统一规范或背景",
     "ask_user":"合并请示缺失信息，主管先答；可用 fields 提交信息表，link/login 仅限官网 HTTPS 入口，严禁索取凭据", "notify_user":"不等待答复，直接通知主管",
@@ -41,6 +41,19 @@ DESCRIPTIONS = {
     "cancel_schedule":"取消当前员工的后台定时任务，需要用户批准",
 }
 
+PLAN_SIGNATURE = 'stages?,changes?,revision?,reason?'
+
+
+def _stage_list(*required):
+    return dict(type='array', minItems=1, maxItems=24, items=dict(
+        type='object', required=list(required), additionalProperties=False, properties=dict(
+            id=dict(type='string', pattern='^S[0-9]{2,12}$', description='已有阶段沿用编号，新增省略'),
+            title=dict(type='string', minLength=1, maxLength=120),
+            status=dict(type='string', enum=['待办', '进行中', '已完成', '受阻']),
+            note=dict(type='string', maxLength=240, description='结果或恢复条件'),
+            on_success=dict(type='string', maxLength=300, description='write:D1/相对路径、test:自检名或 dispatch，空串解除绑定'))))
+
+
 _PARAM_SPECS = {
     ("generate_image", "prompt"): dict(type="string", minLength=1, maxLength=4000),
     ("generate_image", "references"): dict(type="array", maxItems=12, items=dict(type="integer", minimum=1, maximum=12)),
@@ -64,12 +77,10 @@ _PARAM_SPECS = {
     ("project_test", "action"): dict(type="string", enum=["discover", "run", "rerun", "build", "syntax"]),
     ("read_file", "start_line"): dict(type="integer", minimum=1, description="起始行，从 1 开始"),
     ("read_file", "end_line"): dict(type="integer", minimum=1, description="结束行，含本行"),
-    ("update_plan", "stages"): dict(type="array", minItems=1, maxItems=24, items=dict(
-        type="object", required=["title", "status"], additionalProperties=False, properties=dict(
-            title=dict(type="string"), status=dict(type="string", enum=["待办","进行中","已完成","受阻"]),
-            note=dict(type="string", description="结果或恢复条件"),
-            on_success=dict(type="string", maxLength=300, description="单一回执自动推进：write:D1/相对路径、test:自检名或 dispatch")))),
-    ("update_plan", "reason"): dict(type="string", description="调整或合并阶段的理由"),
+    ('update_plan', 'stages'): _stage_list('title', 'status'),
+    ('update_plan', 'changes'): _stage_list('id'),
+    ('update_plan', 'revision'): dict(type='integer', minimum=0, description='预期当前计划版本，过期拒绝'),
+    ('update_plan', 'reason'): dict(type='string', maxLength=240, description='增删、合拆或无新依据回退时必填'),
     ("run_program", "arguments"): dict(type="array", items=dict(type="string"), description="每个参数单独一项"),
     ("review_artifact", "verdict"): dict(type="string", enum=["approve", "reject"], description="审核结论"),
     ("remember", "scope"): dict(type="string", enum=["work", "persona"], description="记忆类型"),
@@ -159,9 +170,10 @@ def schema(name, fields):
             continue
         if not token.endswith('?'):
             required.append(key)
-    return dict(name=name, description=description(name) + '，参数：' + fields,
-                inputSchema=dict(type='object', properties=copy.deepcopy(props),
-                                 required=required, additionalProperties=False))
+    spec = dict(type='object', properties=copy.deepcopy(props), required=required, additionalProperties=False)
+    if name == 'update_plan' and 'changes' in props:
+        spec['oneOf'] = [dict(required=['stages']), dict(required=['changes'])]
+    return dict(name=name, description=description(name) + '，参数：' + fields, inputSchema=spec)
 
 
 def schemas(tools):
@@ -324,6 +336,8 @@ def normalize(call, tools):
             from . import forms
             result['args'] = forms.arguments(args)
         else:
+            if name == 'update_plan' and ('stages' in args) == ('changes' in args):
+                raise ValueError('update_plan 须且只能提交 stages 或 changes 之一')
             result['args'] = _coerce(_legacy(name, args), spec, name)
     return result
 

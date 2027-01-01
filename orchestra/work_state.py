@@ -76,12 +76,25 @@ def _put(store,tree,node,ident,text):
                       ORDER BY stamp DESC LIMIT -1 OFFSET 1024)''')
 
 
+def forget_sources(node, *, revoked=False):
+    """失效正文引用、摘要和覆盖。清缓存保留历史；撤权时不再把旧读搜正文发给模型。"""
+    for key in ('work_index','work_scope','read_excerpts','source_notes','reading_archive',
+                'loop_hint','loop_guard','progress_eval','cost_pressure'):
+        node.pop(key, None)
+    if revoked:
+        node['rebuild'] = True
+        for i, raw in enumerate(node.get('steps', ())):
+            name = (raw.removeprefix('[已折叠] ').partition('(')[0].strip()
+                    if raw.startswith('[已折叠] ') else _step_parts(raw)[0])
+            if name in _SOURCE_READS or name == 'batch_readonly':
+                node['steps'][i] = '工作区授权已变，旧读取资料不再提供。'
+
+
 def clear(store,tree):
     with store.open() as db:
         db.execute('DELETE FROM tool_outputs WHERE task=?',(tree['id'],))
     for node in tree['nodes']:
-        for key in ('work_index','work_scope','read_excerpts','source_notes','reading_archive','loop_hint'):
-            node.pop(key,None)
+        forget_sources(node)
 
 
 def open_result(store,tree,node,room,args):
@@ -126,6 +139,117 @@ def _read_key(args, version):
         # 旧回执可能使用已不支持的编码，不能据此合并其他编码。
         codec = ('旧编码', str(args.get('encoding')))
     return (args.get('folder') or 'D1', args['path'].replace('\\', '/'), codec, version)
+
+
+def _merge_ranges(pairs):
+    spans = []
+    for first, last in sorted(pairs):
+        if spans and spans[-1][1] + 1 >= first:
+            spans[-1][1] = max(spans[-1][1], last)
+        else:
+            spans.append([first, last])
+    return spans
+
+
+def _missing(request, covered):
+    for first, last in request:
+        for a, b in covered:
+            if b < first:
+                continue
+            if a > last:
+                break
+            if first < a:
+                yield [first, a-1]
+            first = max(first, b+1)
+        if first <= last:
+            yield [first, last]
+
+
+def incremental_read(store, tree, node, room, args, perform):
+    """先检查可回查的同版原文，再通过原授权入口读取缺口。版本竞态时重读原请求。"""
+    from . import source_tools, workspace
+    def plan():
+        if (args.get('fresh', False) is not False or node.get('work_scope') != _scope(room)
+                or 'read_file' not in node.get('tool_names', ()) or 'read_file' not in workspace.tools(room, False)
+                or not args.keys() <= {'path','encoding','folder','ranges','start_line','end_line','head','tail','fresh'}):
+            return None
+        _, spans, tail = source_tools._selection(args)
+        source_tools._encoding(args)
+        ref = source_tools._string(args.get('path'), 'path', 2048)
+        folder = source_tools._string(args.get('folder', ''), 'folder', 16)
+        if not folder and len(room.get('mounts') or ()) > 1:
+            return None
+        path = workspace.resolve(room, ref, folder)
+        key = workspace.version_key(path)
+        versions = node.get('file_versions') or {}
+        if versions.get('reread:'+key):
+            return None
+        stamp = _stamp(path)
+        if stamp[0] > source_tools._MAX_FILE:
+            return None
+        target = _read_key(args, '')
+        rows = [r for r in reversed(tuple(node.get('work_index', ()))) if r['name']=='read_file'
+                and r.get('stamp') == stamp and r.get('version') and r.get('actual_ranges')
+                and r.get('arguments') and _read_key(r['arguments'], '') == target
+                and not r.get('partial') and not r.get('folded')]
+        if not rows:
+            return None
+        version, total = rows[0]['version'], rows[0].get('total_lines')
+        full = not (spans or tail)
+        if (not total or (version != versions.get(key) and (full or version != versions.get('partial:'+key)))
+                or any(a > total for a, b in spans)):
+            return None
+        # 过期原文与旧摘要仅作定位，不以已读记录阻止重新取证。
+        with store.open() as db:
+            live = {x[0] for x in db.execute('SELECT id FROM tool_outputs WHERE task=? AND node=? AND stamp>?',
+                                             (tree['id'], node['id'], time.time()-TTL))}
+        rows = [r for r in rows if r['id'] in live and r['version']==version and r.get('total_lines')==total]
+        if full and not any(r.get('complete') for r in rows):
+            return None
+        if tail:
+            spans.append((max(1, total-tail+1), total))
+        request = _merge_ranges((a, min(total,b)) for a,b in spans) if spans else [[1,total]]
+        used = [r for r in rows if any(a <= d and b >= c for a,b in r['actual_ranges'] for c,d in request)]
+        if not used:
+            return None
+        covered = _merge_ranges(pair for r in used for pair in r['actual_ranges'])
+        gaps = list(_missing(request, covered))
+        if len(gaps)>16:
+            return None
+        count = sum(b-a+1 for a,b in request) - sum(b-a+1 for a,b in gaps)
+        if not gaps and not _current(room, used[0], verify=True):
+            return None
+        return version, total, gaps, count, [r['id'] for r in used[:4]]
+
+    try:
+        match = plan()
+    except (ValueError, OSError, RuntimeError, sqlite3.Error, TypeError, KeyError):
+        match = None
+    if not match:
+        return perform(args)
+    version, total, gaps, count, refs = match
+    hint = ('原文见 ' + ','.join(refs) + '；' if 'read_result' in node['tool_names'] else '') + '复核用 fresh=true'
+    if gaps:
+        query = {k:v for k,v in args.items() if k in ('folder','path','encoding')}
+        query['ranges'] = gaps
+        try:
+            result = perform(query)
+        except ValueError:
+            # 两次取证之间文件可能缩短；只以原请求的校验结果为准。
+            return perform(args)
+        if result.version != version or result.total_lines != total:
+            return perform(args)
+        # 保持单行帧头约定；缓存键属于真实节选，不能冒充最初请求或覆盖其余区间。
+        out = source_tools.ReadResult(f'【同版跳过 {count} 行；{hint}】' + result, version, result.ranges,
+                                      total, truncated=result.truncated, framed=True, folded=result.folded)
+        out.read_args = query
+    else:
+        out = Reused(f'【同版 {version}，已覆盖 {count} 行，无新增；{hint}】')
+        out.ref, out.version, out.total_lines = refs[0], version, total
+        out.ranges, out.complete, out.framed = [], False, False
+    out.new_lines = sum(b-a+1 for a,b in out.ranges)
+    out.repeated_lines = count
+    return out
 
 
 def reuse(store,tree,node,room,args):
@@ -253,6 +377,8 @@ def _finding(text):
 
 
 def remember(store,tree,node,room,name,args,result):
+    if name == 'read_file':
+        args = getattr(result, 'read_args', args)
     recalled = name == 'read_result' and isinstance(result, Reused)
     if (name not in CACHE_TOOLS and not recalled) or not isinstance(result,str):
         return ''
@@ -432,21 +558,10 @@ def _coverage(rows):
     total = rows[0].get('total_lines')
     if type(total) is not int or total < 0 or not all(isinstance(r.get('actual_ranges'), list) for r in rows):
         return '覆盖未知'
-    spans = []
-    for first, last in sorted(pair for r in rows for pair in r['actual_ranges']):
-        if not (1 <= first <= last <= total):
-            return '覆盖未知'
-        if spans and spans[-1][1] + 1 >= first:
-            spans[-1][1] = max(spans[-1][1], last)
-        else:
-            spans.append([first, last])
-    gaps, start = [], 1
-    for first, last in spans:
-        if first > start:
-            gaps.append([start, first-1])
-        start = last+1
-    if start <= total:
-        gaps.append([start, total])
+    spans = _merge_ranges(pair for r in rows for pair in r['actual_ranges'])
+    if any(not (1 <= first <= last <= total) for first,last in spans):
+        return '覆盖未知'
+    gaps = list(_missing([[1,total]], spans))
     def ranges(items):
         return ','.join(f'{a}-{b}' for a,b in items[:5]) + ('…' if len(items)>5 else '')
     if not gaps:
@@ -1321,6 +1436,8 @@ def receipt(node, tool, output, after_sha=None, *, ok=None, write_epoch=None):
                 fields['_framed'] = bool(getattr(output, 'framed', False))
         if getattr(output,'ranges',None) is not None and isinstance(output.ranges, list):
             fields['actual_ranges'] = output.ranges
+        if hasattr(output, 'repeated_lines'):
+            fields.update(new_lines=output.new_lines, repeated_lines=output.repeated_lines)
         if getattr(output,'complete',False):
             fields['complete'] = True
         if getattr(output, 'folded', False):

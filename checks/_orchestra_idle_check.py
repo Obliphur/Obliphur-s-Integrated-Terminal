@@ -78,31 +78,24 @@ def idle(folder):
     assert rooms['one']['compact_percent'] == 15 and not rooms['two']['auto_compact']
     assert 'compact_percent' not in graph['rooms'][1]
     assert idle_context.compact_threshold(1000000, {}) == 150000
-    # 连续八轮才评估，至少七次真实新压缩；每次上调后须重新积累。
-    def feed(flags, state=None, now=1000.):
-        for i, flag in enumerate(flags):
-            state, info = idle_context.update_compact_state(state, {}, compacted=flag, now=now+i)
-        return state, info
-    assert feed([1]*7)[1]['after_percent'] == 15
-    assert feed([0]*2 + [1]*6)[1]['after_percent'] == 15
-    st, info = feed([0, 1, 1, 1, 1, 1, 1, 1])
-    assert info['changed'] == 'raised' and info['after_percent'] == 20
-    assert feed([1]*7, st, 1008)[1]['after_percent'] == 20
-    st, info = feed([1]*8, st, 1008)
-    assert info['changed'] == 'raised' and info['after_percent'] == 25
-    assert feed([1]*100, st, 1016)[1]['after_percent'] == 25
-    assert feed([0]*6, st, 1016)[1]['after_percent'] == 20
-    assert feed([0]*12, st, 1016)[1]['after_percent'] == 15
-    assert idle_context.effective_compact_percent({}, st, now=1616) == 20
-    assert idle_context.effective_compact_percent({}, st, now=2216) == 15
+    # 压缩、溢出、平静和跨天均不改用户配置；旧快照中的偏移立即失效。
     old = dict(base=15, offset=30, recent=[1, 1, 1], last_decay_at=1000.)
-    assert idle_context.compact_threshold(1000000, {}, state=old, now=1001) == 250000
-    assert feed([1], old)[0]['offset'] == 10
-    st, info = idle_context.update_compact_state(old, {}, overflow=True, now=1002.)
-    assert info['changed'] == 'reset_overflow' and info['after_percent'] == 20
-    assert idle_context.effective_compact_percent(dict(compact_percent=30), st, now=1005) == 30
-    for base, expected in [(1,11), (15,25), (78,80), (95,95)]:
-        assert idle_context.effective_compact_percent(dict(compact_percent=base), dict(base=base, offset=65)) == expected
+    assert idle_context.compact_threshold(1000000, {}, state=old, now=1001) == 150000
+    for base in (1, 15, 30, 78, 95, 100):
+        room = dict(compact_percent=base)
+        st = old
+        for i in range(120):
+            now = 1001 + i * 3600
+            st, info = idle_context.update_compact_state(st, room, compacted=i < 100, overflow=i == 100, now=now)
+            assert not st['offset'] and info['before_percent'] == info['after_percent'] == base
+            assert info['changed'] == ('reset_states' if not i else '')
+            assert idle_context.effective_compact_percent(room, st, now=now) == base
+            assert idle_context.compact_threshold(12345, room, state=st) == 12345 * base // 100
+    # 会话恰达门槛时轮换，关闭压缩则不轮换。
+    session = dict(provider='codex', sid='old', last_context_tokens=149999, compact_state=old)
+    assert not idle_context.renew_session(session, {}, 1000000)
+    assert not idle_context.renew_session(session, dict(auto_compact=False), 1000000, rebuild_tokens=1)
+    assert idle_context.renew_session(session, {}, 1000000, rebuild_tokens=1)
     for bad in (dict(compact_percent=True), dict(compact_percent=0), dict(compact_percent=101), dict(level=5)):
         try:
             board.validate(dict(graph, auto_defaults=bad))

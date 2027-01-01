@@ -114,14 +114,14 @@ def _key(name, args):
             return None
         value = text.strip().replace('\r\n', '\n')
     elif name == 'update_plan':
-        # 复用宿主校验与规范化；阶段次序和说明有意义，单改调整理由不算新进展。
+        # 仅匹配上次已落账的同一请求。增量不能在空计划上试跑；版本冲突交给宿主原子判定。
         from . import work_progress
-        trial = {}
         try:
-            work_progress.update(trial, {}, args)
+            value = work_progress.plan_key(args)
         except (ValueError, TypeError, RecursionError):
             return None
-        value = json.dumps(trial['work_plan']['stages'], ensure_ascii=False, sort_keys=True)
+        if not value:
+            return None
     else:
         return None
     return hashlib.sha256(value.encode('utf-8', 'surrogatepass')).hexdigest()
@@ -132,6 +132,8 @@ def remember(node, name, args):
     key = _key(name, args)
     if key:
         node.setdefault('team_last', {})[name] = key
+    elif name == 'update_plan':
+        node.get('team_last', {}).pop(name, None)
 
 
 def redundant(node, name, args):
@@ -142,6 +144,8 @@ def redundant(node, name, args):
     latest = node.get('team_last', {}).get(name)
     if latest:
         return latest == key
+    if name == 'update_plan':
+        return False
     # 旧任务只在展示步骤中保留进度回执。计划摘要缺少完整阶段，不能猜测。
     from . import verifier
     for raw in reversed(node.get('steps', ())):

@@ -75,6 +75,18 @@ def check_rebind_and_reassign(root):
         # 模拟残余旧 approval
         raw = hub.main.tasks.load(tid)
         raw["approval"] = dict(id="old-tok", title="旧授权", detail="不应保留")
+        # 授权范围改变后，即使原节点继续工作，也不能按旧阅读覆盖省略取证。
+        sample = json.loads(json.dumps(raw))
+        owner = tasks.current(sample)
+        owner.update(work_scope='old', work_index=[{'id':'old'}], progress_eval={'no_gain':8}, cost_pressure={'level':4})
+        owner['steps'].append(json.dumps(['read_file', {'path':'a'}, '过期正文'], ensure_ascii=False))
+        previous = json.loads(json.dumps(g))
+        target = next(r for r in previous['rooms'] if r['id'] == owner['target'])
+        target.update(level=1, x=-200, y=260, deny_files=False)
+        sample.update(org_snapshot=org_adjust.snapshot(previous), scope=tasks.scope(previous))
+        org_adjust.rebind(sample, g, raw['version'])
+        assert not {'work_scope','work_index','progress_eval','cost_pressure'} & owner.keys()
+        assert '过期正文' not in str(owner['steps']) and owner['rebuild']
         hub.main.tasks.save(raw)
         rev_now = raw["rev"]
         # 提高设计房间权限并移入工作区 -> escalated

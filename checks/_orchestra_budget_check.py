@@ -137,7 +137,22 @@ def compression():
     n = dict(id='主管')
     for _ in range(3):
         metering.pressure({}, n, (75000, 20, 600, 0, False), 150000)
-    assert n['cost_pressure']['streak'] == 3
+    assert n['cost_pressure']['streak'] == 3 and n['cost_pressure']['level']==2
+    for _ in range(5):
+        metering.pressure({}, n, (75000, 20, 600, 0, False), 150000)
+    assert n['cost_pressure']['level']==4
+    tree = {}
+    n.update(calls=4, progress_eval=dict(call=3, kind='evidence'))
+    ctx = dict(_stage_id='S02', _compact_limit=150000, _work_budget=24000)
+    stats = (75000, 20, 600, .5, False)
+    metering.attribute(tree,n,ctx,stats)
+    metering.pressure(tree,n,stats,150000,target=ctx['_work_budget'])
+    assert 'cost_pressure' not in n
+    usage = tree['diagnostics']['work_usage']
+    assert usage['above_target']==1 and 'above_threshold' not in usage
+    assert usage['by_stage']['S02']==usage['after_progress']['evidence']
+    assert usage['by_stage']['S02']['cost_est']==.5 and 'cost_est' not in tree
+    n.pop('progress_eval')
     metering.pressure(dict(write_epoch=1), n, (75000, 20, 600, 0, False), 150000)
     assert n['cost_pressure']['streak'] == 1
     metering.pressure({}, n, (75000, 20, 50000, 0, False), 150000)

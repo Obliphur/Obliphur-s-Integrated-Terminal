@@ -393,6 +393,8 @@ class Hub:
             n.pop('loop_guard', None)
             n.pop('loop_hint', None)
             n.pop('stall_state', None)
+            n.pop('progress_eval', None)
+            n.pop('cost_pressure', None)
             n.pop('suppressed_tools', None)
             n.pop('planning_only', None)
             n.pop('write_conflicts', None)

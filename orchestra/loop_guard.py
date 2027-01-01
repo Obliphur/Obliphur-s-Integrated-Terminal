@@ -1,8 +1,10 @@
 """已完成工具的节点内空转探测。只存摘要，不读取工作区，不替代 scheduler.stalled。"""
-import hashlib
 import json
 import posixpath
 import re
+
+from . import progress_eval
+from .progress_eval import digest as _digest
 
 
 _MAX_PERIOD = 16
@@ -24,12 +26,7 @@ _ADVICE = {
 def reset(node):
     """清掉窗口和升级计数；保留有界纠偏记录，不动旧调度器的 recent_turns。"""
     node.pop('loop_guard', None)
-
-
-def _digest(value):
-    if not isinstance(value, str):
-        value = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
-    return hashlib.sha256(value.encode('utf-8', 'surrogatepass')).hexdigest()[:20]
+    progress_eval.clear(node)
 
 
 def _normalize_status_output(name, args, output):
@@ -62,13 +59,8 @@ def _normalize_status_output(name, args, output):
 
 def _context(node, tree=None):
     # 只看新指示、答复、下级回报；通信已读标志、步骤折叠、模型自述不算进展。
-    signals = [node.get('message'), node.get('reply'), node.get('work_decisions')]
-    for key in ('instructions', 'progress_reports'):
-        rows = node.get(key) or []
-        last = rows[-1] if rows else None
-        if isinstance(last, dict):
-            last = [last.get('id'), last.get('message')]
-        signals.append([len(rows), last])
+    # 工作区可能在首次 inspect_subtasks 落账时初始化，不应重置 P47 轮询计数。
+    signals = progress_eval.signals(node)
     if isinstance(tree, dict) and node.get('id'):
         pid = node['id']
         kids = []
@@ -335,13 +327,27 @@ def evaluate_turn(node, tree, rooms=None, *, raw='', calls=None, step_changed=Fa
         turn_sig = _digest(['reply', reply_norm])
 
     state = node.get('stall_state') or {}
+    if step_changed:
+        progress_eval.clear(node)
+    # 状态轮询仍走 P47 的事件等待与下属成果保护。其余查询先看宿主回执，
+    # 不能按当前工具名猜测上轮无进展，也不能中断本轮编辑、派工或最终交付。
+    progress = progress_eval.before_turn(node, tree, calls)
+    if progress:
+        label = ' / '.join(dict.fromkeys(call_names))
+        node['stall_state'] = dict(context=ctx_sig, sig=turn_sig, reply='', step_sig=step_sig,
+                                   repeats=progress['count'], level=progress['level'], tool=label,
+                                   reason=progress['reason'], active_waits=0)
+        _record_history(node, dict(action=progress['action'], reason=progress['reason'], tool=label,
+                                   count=progress['count'], level=progress['level'], step=node.get('calls', 0)))
+        return dict(progress, tool=label, suppress=())
     if step_changed or state.get('context') != ctx_sig:
         node['stall_state'] = dict(context=ctx_sig, sig=turn_sig, reply=reply_norm, step_sig=step_sig,
                                    repeats=0, level=0, tool='', reason='', active_waits=0)
         node.pop('suppressed_tools', None)
         return quiet
 
-    if is_read_only_dev:
+    if is_read_only_dev or (calls and not is_status_poll and 'call' in node['progress_eval']
+                            and all(progress_eval.tracked(c) for c in calls)):
         node['stall_state'] = dict(context=ctx_sig, sig=turn_sig, reply=reply_norm, step_sig=step_sig,
                                    repeats=0, level=0, tool='', reason='', active_waits=0)
         return quiet
@@ -458,11 +464,12 @@ def _has_edits(node):
                for ev in (node.get('evidence') or ()))
 
 
-def observe(node, name, args, output, *, changed=False, elapsed=0.0, tree=None):
+def observe(node, name, args, output, *, changed=False, elapsed=0.0, tree=None, reused=False):
     """每个工具落账后调用。changed 表示确认的实际进展，elapsed 是本次耗时（秒）。"""
     quiet = dict(action='continue', hint='', period=0)
+    progress_eval.observe(node, name, args, output, tree=tree, changed=changed, reused=reused)
     state = node.get('loop_guard') or {}
-    context = _context(node, tree)
+    context = _digest([_context(node, tree), node.get('work_scope')])
     versions = node.get('file_versions') or {}
     version_stamp = _digest(versions)
     # 初次整读会向版本表新增一项，只在已有版本更新或清除时废弃整段序列。
@@ -513,6 +520,10 @@ def observe(node, name, args, output, *, changed=False, elapsed=0.0, tree=None):
     reason, period, focus = hit
     level = min(3, state['strikes'] + 1)
     state.update(strikes=level, next_at=state['count'] + max(period, 3), last_call=call)
+    # 单独重放仍兼容旧 stop 协议。运行时由 evaluate_turn 在整轮结束后决定是否收敛，
+    # 即使一个并行批次内有几十条重复读取，也不能提前把任务打失败。
+    if level == 3 and (tree is not None or 'stall_state' in node):
+        return quiet
     action = 'stop' if level == 3 else 'guide'
     history = node.setdefault('loop_history', [])
     history.append(dict(action=action, reason=reason, period=period, focus=focus, level=level, step=state['count'], tool=name))

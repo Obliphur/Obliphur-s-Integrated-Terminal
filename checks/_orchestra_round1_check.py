@@ -42,13 +42,13 @@ def trial(root,hub,g):
     def cycle(chat,msg,folder,ctx):
         seq.append(msg)
         if '宿主进度检查：' in msg:
-            assert '7 步' in msg and '134' in msg and 'FOUND0' in msg
+            assert '连续 2 轮工具回执无新增' in msg and '134' in msg and 'FOUND0' in msg, msg[-600:]
             return reply(reply='已定位并停止重复阅读')
         assert len(seq)<=17
         return reply(tool='read_file',args=dict(path=f'part{(len(seq)-1)%7}.py',start_line=134))
     tree=queue('定位默认视图相关文件',cycle)
     n=tree['nodes'][0];d=tree['diagnostics']
-    assert len(seq)==15 and d['corrections']==1 and d['tool_reuses']==7 and d['calls']==15,d
+    assert len(seq)==10 and d['corrections']==1 and d['tool_reuses']==2 and d['calls']==10,d
     assert max(map(len,seq))<27000
     row=n['work_index'][0];ident=row['id'];request=dict(id=ident,limit=300)
     assert 'FOUND0' in work_state.open_result(store,tree,n,room,request)
@@ -62,7 +62,19 @@ def trial(root,hub,g):
     hub.request(dict(op='clear_tool_results',id=tree['id'],rev=tree['rev'],confirmed=True))
     assert not store.load(tree['id'])['nodes'][0].get('work_index')
     with store.open() as db:assert not db.execute('SELECT 1 FROM tool_outputs WHERE task=?',(tree['id'],)).fetchone()
-    print('P38–40 七步回放：第 14 步纠偏、7 次复用、索引跨折叠保留、撤权拒绝、缓存重置 OK')
+    print('P38–40 七步回放：第 9 步纠偏、2 次复用、索引跨折叠保留、撤权拒绝、缓存重置 OK')
+    # 第一次读取、八轮同版无新增；不消耗另一次监督调用，第十轮直接根据证据交付。
+    tail = []
+    def converge(chat,msg,folder,ctx):
+        tail.append(msg)
+        if '停止重复操作并收敛交付' in msg:
+            return reply(reply='已核对重复行，保留现有结论')
+        assert len(tail) < 39
+        return reply(tool='read_file', args=dict(path='part1.py', ranges=[[134,134]]))
+    tree=queue('核对现有资料',converge)
+    assert len(tail)==10 and tree['diagnostics']['covered_reads']==8, (len(tail), tree['diagnostics'])
+    assert tree['calls']==len(tail) and tree['completion_report']['ok']
+    print('P61–62 同版阅读长尾在第 8 轮无增量后收敛，交付仍经原验收 OK')
     tree=queue('检查日志',[reply(tool='run_program',args={'program':sys.executable,'arguments':['-c',"print('A'*15000+'END')"]}),reply(reply='日志已检查')])
     n=tree['nodes'][0];ref=n['work_index'][-1]['id']
     assert 'END' in work_state.open_result(store,tree,n,room,dict(id=ref,offset=14500))

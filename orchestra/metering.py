@@ -82,17 +82,47 @@ class BudgetBlocked(Exception):
     """本次发送预算不足；同轮前序请求可能已有计量回执。"""
 
 
-def pressure(tree, node, stats, limit):
-    """只对连续高输入、低缓存且无实质推进的轮次降载，不改变用户压缩阈值。"""
-    if not limit or stats[0] < max(4096, min(64000, limit // 2)) or stats[2] * 4 >= stats[0]:
+def pressure(tree, node, stats, limit, *, target=0):
+    """C0–C4 只作用于下一轮可裁剪内容。以低缓存的高输入连续次数衡量压力。"""
+    from . import progress_eval
+    progress = progress_eval.summary(node)
+    high = min(64000, (limit or 0) // 2, target or 64000)
+    if (not limit or stats[0] < max(4096, high) or stats[2] * 4 >= stats[0]
+            or progress['kind'] in ('work', 'evidence')):
         node.pop('cost_pressure', None)
         return
     mark = [tree.get('write_epoch', 0), node.get('best_done', 0), len(node.get('instructions') or ()),
             len(node.get('work_decisions') or ()), len(node.get('succeeded_calls') or ()),
             sum(1 for c in tree.get('nodes', ()) if c.get('parent') == node['id'] and c.get('output'))]
     old = node.get('cost_pressure') or {}
-    streak = min(6, old['streak'] + 1) if old.get('mark') == mark else 1
-    node['cost_pressure'] = dict(mark=mark, streak=streak)
+    streak = min(8, old['streak'] + 1) if old.get('mark') == mark else 1
+    level = min(4, (streak + 1)//2)
+    if progress['kind'] == 'information':
+        level = min(level, 2)
+    node['cost_pressure'] = dict(mark=mark, streak=streak, level=level)
+
+
+def attribute(tree, node, ctx, stats):
+    """按发起调用时的阶段、上一轮进展分组；非工具调用与首次请求不冒充零进展。"""
+    from . import progress_eval
+    diag = tree.setdefault('diagnostics', {})
+    usage = diag.setdefault('work_usage', {})
+    stage = ctx.get('_stage_id') or ('review' if ctx.get('review_room') else 'unplanned')
+    stages = usage.setdefault('by_stage', {})
+    if len(stages) >= 32 and stage not in stages:
+        stage = 'other'
+    state = node.get('progress_eval') or {}
+    prior = progress_eval.summary(node)['kind'] if state.get('call') == node.get('calls', 0)-1 else 'other'
+    for group, key in ((stages, stage), (usage.setdefault('after_progress', {}), prior)):
+        row = group.setdefault(key, {})
+        add(row, *stats)
+        row['calls'] = row.get('calls', 0) + 1
+    target = ctx.get('_work_budget') or 0
+    limit = ctx.get('_compact_limit') or 0
+    if not stats[4] and stats[0] and limit:
+        for key, bound in (('above_target', target), ('above_threshold', limit)):
+            if bound and stats[0] > bound:
+                usage[key] = usage.get(key, 0) + 1
 
 
 def reconcile_agy_usage(previous, current, events):

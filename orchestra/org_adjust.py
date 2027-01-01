@@ -206,6 +206,8 @@ def rebind(tree, graph, version, *, reassign_to="", reason=""):
     had_approval = bool(tree.pop('host_grants', None)) or had_approval
     current_graph = with_temporary(graph, tree)
     tree.pop('business_decisions',None)
+    previous_rooms = (tree.get('org_snapshot') or {}).get('rooms', {})
+    next_rooms = snapshot(current_graph)['rooms']
     approval_owner = old_approval.get('owner') if isinstance(old_approval, dict) else None
     for node in tree['nodes']:
         if tree.get('effect_node') != node['id'] and (diff['changed'] or reassign_to):
@@ -213,6 +215,13 @@ def rebind(tree, graph, version, *, reassign_to="", reason=""):
             from . import tool_dispatch
             if node.get('pending') or node.get('tool_queue'):
                 tool_dispatch.abandon(node, '组织或授权已变，未执行的请求已撤回，须按新范围重新判断。')
+            from . import work_state
+            old = previous_rooms.get(node['target']) or {}
+            new = next_rooms.get(node['target']) or {}
+            changed = not old or not new or any(old.get(k) != new.get(k) for k in
+                                               ('level','mounts','mode','tool_plan','tool_allow'))
+            if changed:
+                work_state.forget_sources(node, revoked=True)
             for field in ('budget_reply','mcp_bindings','discovered_tools','file_versions','work_index','work_scope'):
                 node.pop(field,None)
         if (node.get('pending_wait') or {}).get('approval'):

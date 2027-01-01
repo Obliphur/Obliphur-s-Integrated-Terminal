@@ -1,7 +1,6 @@
 """只收缩下次模型输入，不删聊天原文、任务步骤或长期记忆。"""
 import json
 import re
-import time
 from . import metering
 
 
@@ -151,34 +150,23 @@ def context_window(graph, ref, catalog=None):
 
 
 DEFAULT_COMPACT_PERCENT = 15
-COMPACT_STEP_PERCENT = 5
-COMPACT_MAX_PERCENT = 80
-COMPACT_MAX_RISE = 10
-COMPACT_FREQ_WINDOW = 8
-COMPACT_FREQ_COUNT = 7
-COMPACT_DECAY_CALM_TURNS = 6
-COMPACT_DECAY_SECONDS = 600.0
 
 
-def _compact_cap(base):
-    # 兼容手动设置高于 80% 的员工；旧版已涨到 45% 的 15% 会话也必须立即受限。
-    return min(base + COMPACT_MAX_RISE, max(base, COMPACT_MAX_PERCENT))
+def _compact_base(room):
+    """用户/环境配置的唯一压缩百分比来源，固定 1..100，缺省 15。"""
+    raw = (room or {}).get('compact_percent', DEFAULT_COMPACT_PERCENT)
+    try:
+        if isinstance(raw, bool):
+            raise TypeError
+        value = int(raw)
+    except (TypeError, ValueError):
+        value = DEFAULT_COMPACT_PERCENT
+    return max(1, min(100, value))
 
 
 def effective_compact_percent(room, state=None, *, now=None):
-    """计算当前生效的压缩百分比阈值（基线 + 动态抬升，带只读时间回落预览）。"""
-    base = max(1, min(100, int((room or {}).get('compact_percent', DEFAULT_COMPACT_PERCENT))))
-    cap = _compact_cap(base)
-    if isinstance(state, dict) and int(state.get('base') or 0) == base:
-        offset = min(cap - base, max(0, int(state.get('offset') or 0)))
-        if offset > 0:
-            ts = time.time() if now is None else float(now)
-            anchor = float(state.get('last_decay_at') or state.get('last_compact_at') or state.get('last_bump_at') or 0.0)
-            if anchor > 0 and ts - anchor >= COMPACT_DECAY_SECONDS:
-                steps = int((ts - anchor) // COMPACT_DECAY_SECONDS)
-                offset = max(0, offset - steps * COMPACT_STEP_PERCENT)
-        return min(cap, base + offset)
-    return base
+    """P63：压缩百分比始终等于配置值；旧 compact_state 的 offset 永不再生效。"""
+    return _compact_base(room)
 
 
 def compact_threshold(window, room, *, state=None, now=None):
@@ -187,67 +175,12 @@ def compact_threshold(window, room, *, state=None, now=None):
 
 
 def update_compact_state(state, room, *, compacted=False, overflow=False, now=None):
-    """按近期压缩频率动态抬升阈值，并在平稳轮次或间隔时间后逐步回落到基线。"""
-    ts = time.time() if now is None else float(now)
-    base = max(1, min(100, int((room or {}).get('compact_percent', DEFAULT_COMPACT_PERCENT))))
-    cap = _compact_cap(base)
-    if isinstance(state, dict) and int(state.get('base') or 0) == base:
-        cur = dict(state)
-        cur['offset'] = min(cap - base, max(0, int(cur.get('offset') or 0)))
-        cur['recent'] = list(cur.get('recent') or [])
-        cur['calm_turns'] = int(cur.get('calm_turns') or 0)
-        cur['last_compact_at'] = float(cur.get('last_compact_at') or 0.0)
-        cur['last_bump_at'] = float(cur.get('last_bump_at') or 0.0)
-        cur['last_decay_at'] = float(cur.get('last_decay_at') or 0.0)
-    else:
-        cur = dict(base=base, offset=0, recent=[], calm_turns=0,
-                   last_compact_at=0.0, last_bump_at=0.0, last_decay_at=0.0)
-    before = min(cap, base + cur['offset'])
-    changed = ''
-    if overflow:
-        if cur['offset'] > 0:
-            cur['offset'] = max(0, cur['offset'] - COMPACT_STEP_PERCENT)
-            changed = 'reset_overflow'
-        cur['recent'] = []
-        cur['calm_turns'] = 0
-        cur['last_decay_at'] = ts
-    else:
-        if cur['offset'] > 0 and not compacted:
-            anchor = float(cur.get('last_decay_at') or cur.get('last_compact_at') or cur.get('last_bump_at') or 0.0)
-            if anchor > 0 and ts - anchor >= COMPACT_DECAY_SECONDS:
-                steps = int((ts - anchor) // COMPACT_DECAY_SECONDS)
-                new_offset = max(0, cur['offset'] - steps * COMPACT_STEP_PERCENT)
-                if new_offset < cur['offset']:
-                    cur['offset'] = new_offset
-                    cur['last_decay_at'] = ts
-                    cur['calm_turns'] = 0
-                    changed = 'lowered'
-        if compacted:
-            recent = list(cur.get('recent') or [])
-            recent.append(1)
-            recent = recent[-COMPACT_FREQ_WINDOW:]
-            cur['recent'] = recent
-            cur['calm_turns'] = 0
-            cur['last_compact_at'] = ts
-            if len(recent) == COMPACT_FREQ_WINDOW and sum(recent) >= COMPACT_FREQ_COUNT and base + cur['offset'] < cap:
-                cur['offset'] = min(cap - base, cur['offset'] + COMPACT_STEP_PERCENT)
-                cur['recent'] = []
-                cur['last_bump_at'] = ts
-                cur['last_decay_at'] = ts
-                changed = 'raised'
-        else:
-            recent = list(cur.get('recent') or [])
-            recent.append(0)
-            recent = recent[-COMPACT_FREQ_WINDOW:]
-            cur['recent'] = recent
-            cur['calm_turns'] = int(cur.get('calm_turns') or 0) + 1
-            if cur['offset'] > 0 and cur['calm_turns'] >= COMPACT_DECAY_CALM_TURNS:
-                cur['offset'] = max(0, cur['offset'] - COMPACT_STEP_PERCENT)
-                cur['calm_turns'] = 0
-                cur['last_decay_at'] = ts
-                changed = 'lowered'
-    after = min(cap, base + cur['offset'])
-    return cur, dict(changed=changed, before_percent=before, after_percent=after, base_percent=base)
+    """兼容旧快照与调用方，仅保留当前配置，不再记录压缩频率或时间。"""
+    base = _compact_base(room)
+    current = dict(base=base, offset=0)
+    reset = isinstance(state, dict) and (state.get('offset') or state.get('base', base) != base)
+    return current, dict(changed='reset_states' if reset else '', before_percent=base,
+                         after_percent=base, base_percent=base)
 
 
 def renew_session(chat, room, window, *, rebuild_tokens=0):

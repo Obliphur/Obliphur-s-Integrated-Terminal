@@ -121,53 +121,68 @@ def _prompt(chat, message, ctx, sid, native_dir, tools):
             and not ctx.get('json_fallback') and ctx.get('profile', {}).get('protocol')):
         decls = declarations(tools, ctx['profile']['protocol'])
         overhead += metering.estimate(json.dumps(decls, ensure_ascii=False, separators=(',', ':')))
+    report = ctx.get('_context_report') or {}
     limit = int(ctx.get('_compact_limit') or 0)
-    cap = max(256, window - reserve) - round(overhead * scale)
-    if limit:
-        # 按整包估算，不只统计读文件。预留协议封装、分词误差和图片开销；
-        # 不能把原任务、审批、插话和交付状态当作可丢弃的工具输出。
-        overhead_budget = math.ceil(overhead * scale)
+    # 显式关闭自动压缩与旧版无预算的独立调用不同：保留原文，放不下只报错。
+    uncut = not limit and ('_compact_limit' in ctx or ctx.get('auto_compact', report.get('auto_compact')) is False)
+    if chat.get('provider') == 'agy' and (uncut or report.get('protected_steps')):
+        # 命令行长度兜底也只能处理本轮允许节选的片段，不能重新裁掉最新回执。
+        span = ctx.get('_step_span')
+        ctx['step_text'] = message[slice(*span)] if span and not uncut and not ctx.get('_require_full') else ''
+    overhead_budget = math.ceil(overhead * scale)
+    if limit or uncut:
         overhead_budget += 64 + 4096 * len(ctx.get('images') or ())
+    cap = max(256, window - reserve) - overhead_budget
+    if limit:
+        # 物理窗口和配置阈值是硬保护，工作目标只收紧可裁剪的步骤与背景。
         margin = 7 if ctx.get('_observed_limit') else 9
         cap = min(cap, limit * margin // 10 - overhead_budget)
         stats['compact_limit'] = limit
-        # 费用降载只收紧可裁剪的历史；固定内容较大时回到原阈值，不引入额外阻断。
-        if ctx.get('_reduce_context'):
-            span = ctx.get('_step_span')
-            base = est(prefix + current)
-            if span and not ctx.get('_require_full') and 0 <= span[0] < span[1] <= len(message):
-                start, end = span
-                offset = len(current) - len(message)
-                base = est(prefix + current[:offset+start] + current[offset+end:]) + 1024
-            cap = min(cap, max(base, cap // 2))
-        if est(prefix + current) > cap:
-            span = ctx.get('_step_span')
-            blocked = f'强制压缩后仍超出 {limit} Token 阈值，原任务、指示或固定协议无法完整保留，本轮未发送'
-            if not span or ctx.get('_require_full'):
-                raise PromptBlocked(blocked)
+        soft = int(ctx.get('_work_budget', report.get('work_budget', 0)) or 0)
+        target = cap
+        if soft > 0:
+            stats['work_budget'] = soft
+            target = min(cap, soft - overhead_budget)
+        elif ctx.get('_reduce_context'):
+            target = cap // 2
+        span = ctx.get('_step_span')
+        tail_len = len(ctx.get('_instruction_tail') or '')
+        if (est(prefix + current) > target and span and not ctx.get('_require_full')
+                and 0 <= span[0] < span[1] <= len(message) - tail_len):
             start, end = span
             offset = len(current) - len(message)
-            if not 0 <= start < end <= len(message):
-                raise PromptBlocked(blocked)
             head, steps, tail = current[:offset+start], message[start:end], current[offset+end:]
             marker = '…[早期回执已压缩，可按索引复查]…\n'
-            # 只按组装器提供的边界节选，保留最近的结果，不按正文关键词猜测。
-            low, high = min(240, len(steps)), len(steps)
-            fixed = prefix + head + marker + tail
-            if est(fixed + steps[-low:]) > cap:
-                raise PromptBlocked(blocked)
-            target = min(cap, max(limit * 7 // 10 - overhead_budget, est(fixed + steps[-low:])))
-            while low < high:
-                mid = (low + high + 1) // 2
-                if est(fixed + steps[-mid:]) <= target:
-                    low = mid
-                else:
-                    high = mid - 1
-            current = head + marker + steps[-low:] + tail
-            stats['trimmed_chars'] += len(steps) - low
-            if chat.get('provider') == 'agy':
-                ctx['step_text'] = steps[-low:]
+            # 新组装器仅将可省略段交给发送层；旧调用至少保留回执尾部。
+            low, high = (0 if report.get('protected_steps') else min(240, len(steps))), len(steps)
+            def clipped(size):
+                return head + marker + (steps[-size:] if size else '') + tail
+            if est(prefix + current) > cap:
+                target = min(target, limit * 7 // 10 - overhead_budget)
+            if est(prefix + clipped(low)) < est(prefix + current):
+                while low < high:
+                    mid = (low + high + 1) // 2
+                    if est(prefix + clipped(mid)) <= target:
+                        low = mid
+                    else:
+                        high = mid - 1
+                current = clipped(low)
+                stats['trimmed_chars'] += len(steps) - low
+                if chat.get('provider') == 'agy':
+                    ctx['step_text'] = steps[-low:] if low else ''
+        if est(prefix + current) > cap:
+            raise PromptBlocked(f'强制压缩后仍超出 {limit} Token 阈值，原任务、指示或固定协议无法完整保留，本轮未发送')
+        cap = max(target, est(prefix + current))
     stats['input_budget'] = cap
+    label = '\n以下是过往对话，仅作背景：\n['
+    if uncut:
+        stats['uncut'] = True
+        prefix += notes
+        background = label + ','.join(history) + ']' if history else ''
+        stats['input_estimate'] = est(prefix + background + current) + overhead_budget
+        if stats['input_estimate'] > window - reserve:
+            raise PromptBlocked('已关闭自动压缩，整包超过模型可用窗口，本轮未发送')
+        return prefix, background, current
     left = cap - est(prefix + current)
     if notes and notes == chat.get('memory') and not sid:
         stats['dedup_chars'] += len(notes)
@@ -190,7 +205,6 @@ def _prompt(chat, message, ctx, sid, native_dir, tools):
         if kept_notes:
             prefix += '\n'.join(kept_notes)
         stats['trimmed_chars'] += max(note_trimmed, len(notes) - len('\n'.join(kept_notes)))
-    label = '\n以下是过往对话，仅作背景：\n['
     left -= est(label + ']')
     keep, seen = [], set()
     for entry in reversed(history):
@@ -210,6 +224,9 @@ def _prompt(chat, message, ctx, sid, native_dir, tools):
             stats['trimmed_chars'] += len(background)
             background = ''
         stats['input_estimate'] = est(prefix + background + current) + overhead_budget
+        stats['history_tokens'] = est(background)
+        if report:
+            report.setdefault('layers_tokens', {})['L5'] = stats['history_tokens']
         if est(prefix + background + current) > cap or stats['input_estimate'] >= limit:
             raise PromptBlocked('强制压缩后整包仍超过上下文阈值，本轮未发送')
         return prefix, background, current
@@ -451,7 +468,9 @@ def turn(chat, message, folder, ctx=None):
             if cfg['_agy_caps'].get('probe_failed'):
                 raise ClientProbeFailed('Antigravity 参数检测失败，任务未发送，请重试')
             if sys.platform == 'win32' and not cfg['_agy_caps'].get('stream_input'):
-                prompt = _agy_prompt(cfg['command'], prompt, ctx.get('step_text'), background)
+                uncut = ctx['_prompt_stats'].get('uncut')
+                prompt = _agy_prompt(cfg['command'], prompt, '' if uncut else ctx.get('step_text'),
+                                     '' if uncut else background)
                 ctx['_prompt_stats']['trimmed_chars'] += max(0, len(ctx['meter_prompt']) - len(prompt))
                 ctx['meter_prompt'] = prompt
             cfg.update(_session_store=ctx.setdefault("store", {}), _session_key="room")

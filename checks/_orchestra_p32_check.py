@@ -185,10 +185,12 @@ def guards(folder):
     from concurrent.futures import ThreadPoolExecutor
     hub,req = setup(folder)
     try:
-        seq = [reply(tool='update_plan',args=dict(stages=[dict(title=f'反复调整{i}',status='进行中')],reason='调整')) for i in range(8)]
+        seq = [reply(tool='update_plan',args=dict(stages=[dict(title=f'反复调整{i}',status='进行中')],reason='调整')) for i in range(39)]
         with patch('orchestra.runtime.turn',side_effect=seq) as model:
-            tree = wait(hub,hub.request(req)['id'],'失败')
-            assert model.call_count==6 and '调整计划' in tree['error'] and not tree['finished'],tree['error']
+            tree = wait(hub,hub.request(req)['id'],'待确认')
+            assert model.call_count==10 and '连续 8 轮' in tree['question'] and not tree['finished'], tree.get('error')
+            assert tree['work_plan']['revision']==1 and tasks.current(tree)['stall_report']['level']==4
+            assert '证据缺口' in model.call_args.args[1]
         job = Job(hub.main,req,board.load(folder))
         job.started = time.monotonic()
         original = job.deadline = job.started + 20
