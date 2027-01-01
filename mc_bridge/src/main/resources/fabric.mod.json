@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "id": "oit_bridge",
+  "version": "1.0.0",
+  "name": "OIT 受管小屋桥",
+  "environment": "client",
+  "mixins": ["oit-bridge.mixins.json"],
+  "depends": {
+    "fabricloader": "=0.16.10",
+    "minecraft": "=1.21.1",
+    "java": ">=21"
+  }
+}

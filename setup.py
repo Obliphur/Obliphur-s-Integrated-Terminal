@@ -54,7 +54,7 @@ MAX_PYTHON_DOWNLOAD = 80 * 1024 * 1024
 NO_WINDOW = 0x08000000
 LOG_FILE = os.path.join(tempstore.root(), "setup", "oit-setup.log")      # 日志放在 OIT 的临时文件夹里
 # 不进安装包的东西 (和 updater.SKIP_DIRS 一致, 再加上只在开发时用的)
-SKIP_TOP = {"Android version", "personas", ".git", ".github", "__pycache__", ".vscode", ".idea", "_review", "build", "dist"}
+SKIP_TOP = {"mc_bridge", "Android version", "personas", ".git", ".github", "__pycache__", ".vscode", ".idea", "_review", "build", "dist"}
 SKIP_FILES = {".gitignore", ".gitattributes", "setup.py", "make_icon.py", "closed_test.bat"}
 PYTHON_CHECK = ("import sys, sqlite3, ssl, ctypes, winreg, json, socket, http.server; "
                 "print(sys.version_info[0], sys.version_info[1], sys.executable)")
@@ -175,7 +175,15 @@ def write_version_index(directory: str, root: str = HERE):
 
 # ---------- 安装包里的程序文件 ----------
 
-def tracked_files(root: str = HERE):
+# 房间页直接依赖视口适配器。仅自检允许从工作树补齐这组固定文件，正式打包仍须全部受 Git 管理。
+MC_MODULES = frozenset({
+    'mc_catalog.py', 'mc_download.py', 'mc_host.py', 'mc_identity.py', 'mc_process.py',
+    'mc_resources.py', 'mc_runtime.py', 'mc_session.py', 'pages/room_mc.py',
+    'pages/settings_page/web_mc.py',
+})
+
+
+def tracked_files(root: str = HERE, *, preview=False):
     """要装的程序文件 (git 跟踪的, 去掉安卓版和开发用的). 相对路径, 用 / 分隔."""
     r = subprocess.run(["git", "ls-files", "-z"], cwd=root, capture_output=True, timeout=60)
     if r.returncode != 0:
@@ -185,12 +193,20 @@ def tracked_files(root: str = HERE):
         if not p or p.split("/")[0] in SKIP_TOP or p in SKIP_FILES or p.endswith((".pyc", ".pyo")):
             continue
         out.append(p)
+    for name in sorted(MC_MODULES):
+        path = os.path.join(root, name)
+        if not os.path.isfile(path) or os.path.realpath(path) != os.path.join(os.path.realpath(root), name.replace('/', os.sep)):
+            raise SetupError('受管模块缺失或路径异常：' + name)
+        if name not in out:
+            if not preview:
+                raise SetupError('受管模块尚未纳入版本管理：' + name)
+            out.append(name)
     return out
 
 
-def build_payload(zip_path: str, root: str = HERE) -> int:
+def build_payload(zip_path: str, root: str = HERE, *, preview=False) -> int:
     """把程序文件打成 payload.zip. 返回文件数."""
-    files = tracked_files(root)
+    files = tracked_files(root, preview=preview)
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for p in files:
             z.write(os.path.join(root, p), p)
@@ -774,13 +790,17 @@ def _selftest():
     real_running = oit_running
     d = tempfile.mkdtemp()
     try:
-        files = tracked_files()
+        files = tracked_files(preview=True)
         assert "main.py" in files and "app.py" in files and "uninstall.py" in files and "registration.py" in files
         assert not any(f.startswith("Android version/") or f in ("setup.py", ".gitignore") for f in files)
         assert not any(f in ("config_local.py", "release.py", "release_token.txt") for f in files)
-        assert not any(f.startswith("personas/") for f in files)
+        assert not any(f.startswith(("personas/", "mc_bridge/")) for f in files)
         z = os.path.join(d, "payload.zip")
-        assert build_payload(z) == len(files)
+        assert build_payload(z, preview=True) == len(files)
+        with zipfile.ZipFile(z) as archive:
+            assert MC_MODULES.issubset(archive.namelist())
+            for name in MC_MODULES:
+                compile(archive.read(name), name, 'exec')
         index = version_index()
         rows = [row for row in index.splitlines() if row.startswith("| ")][1:]
         versions = [row.split("|")[1].strip() for row in rows]

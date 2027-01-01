@@ -1,0 +1,9 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "oit.bridge.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "refmap": "oit-bridge-refmap.json",
+  "client": ["WindowMixin", "ClientMixin", "MouseMixin", "KeyboardMixin", "ServerMixin"],
+  "injectors": { "defaultRequire": 1 }
+}

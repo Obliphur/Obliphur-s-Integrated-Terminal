@@ -99,6 +99,8 @@ class SettingsMixin:
         if getattr(self, "_closing", False):
             return
         self._closing = True
+        if getattr(self, 'minecraft', None) is not None:
+            self.minecraft.shutdown()
         try:
             self.root.withdraw()
             self.root.update_idletasks()

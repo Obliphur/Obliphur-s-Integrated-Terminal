@@ -179,6 +179,8 @@ class MiscMixin:
         if self.dm.resetting:
             return
         self.dm.resetting = True
+        if getattr(self, 'minecraft', None) is not None:
+            self.minecraft.shutdown()
         self._cancel_jobs()
         self._close_check_win()
         kept = None

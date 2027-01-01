@@ -283,6 +283,9 @@ class SettingsModel:
         self._ack[key] = self._ack.get(key, 0) + 1
 
     def _modules(self):
+        if self._tab in ('comm', 'extra'):
+            from . import web_mc
+            yield web_mc
         if self._tab in ('comm', 'models'):
             from . import web_comm
             yield web_comm
@@ -352,6 +355,8 @@ class SettingsModel:
                     ack=self._ack.get(key, 0))
 
     def _search_items(self):
+        yield 'comm', 'mc.autostart', '自启动', 'Minecraft 场景环境 我的房间'
+        yield 'extra', 'mc.status', 'Minecraft', '登录 游戏资源 修复 Java'
         # 只索引可见项的元数据，不加载其他页的设备、档案或动态卡片。
         for page, _ in SETTINGS_PAGES:
             for group in page_specs(page):
@@ -794,6 +799,7 @@ function card(c){
   if(old?.contains(document.activeElement)&&document.activeElement.matches('input:not([type=checkbox]),textarea,select'))return;
   const box=document.createElement('section');box.className='card';box.sig=sig;
   renderCard(box,c);
+  if(c.collapsible && old?.querySelector('summary')?.textContent===c.title && old.querySelector('details[open]'))box.querySelector('details').open=true;
   if(box.querySelector('.st-actions button.danger') && !box.querySelector('input,select,textarea'))box.classList.add('is-danger-zone');
   if(old)old.replaceWith(box);else main.append(box);
 }

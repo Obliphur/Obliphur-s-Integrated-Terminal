@@ -21,6 +21,8 @@ OIT (Obliphur's Integrated Terminal)：Windows 10/11 + Python 3.10+ (`tkinter`�
 
 运行 `python checks/_xxx_check.py`（退出码 0 且输出 `… OK` 通过）；新增检查脚本须登记于此，提交前跑相关检查：
 
+- `_mc_resources_check.py`（受管资源校验、断点续传与修复）、`_mc_runtime_check.py`（Minecraft 设置、授权替身、IPC、Job、策略与生命周期）、`_mc_native_check.py`（Windows 跨进程原生子窗与合成回环，不代替安装版实测）
+
 - `_orchestra_browser_check.py`（隔离网页自检、逐次审批、首帧和交互断言、依赖失效，需 Node、Playwright、Edge 或 Chromium）
 - `_orchestra_image_tool_check.py`（原生生图、参考图外发审批、离线请求体与图片历史回退）
 - `_orchestra_approvals_check.py`（主管先审方案、宿主分项授权、受限复用与撤销、失败纠偏）、`_orchestra_staff_check.py`（直属增员与归档、临时员工续办、工作区白名单和派工模型备注）

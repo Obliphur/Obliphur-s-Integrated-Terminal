@@ -322,6 +322,12 @@ class NetMixin:
             self.refresh_net()
         self._sync_break_lock()
         self.net.proxy.rules.promote_due()
+        minecraft = getattr(self, 'minecraft', None)
+        if minecraft and getattr(minecraft, 'resume_op', None):
+            try:
+                minecraft.network_tick()
+            except Exception:
+                self._log_window('Minecraft 网络恢复失败')
         rules_visible = self.current_page == "rules"
         rules_win = getattr(self, "_rules_win", None)
         if rules_win is not None:

@@ -304,6 +304,7 @@ class RoomWebServer:
 from themes.serene_web import CSS as SERENE_CSS
 from .room_scene import SCENE_CSS, SCENE_JS
 from .room_controls import CONTROLS_JS
+from .room_mc import ROOM_MC_JS
 from .room_pov import POV_JS, scene_tiles
 from .room_closet import CLOSET_JS
 
@@ -539,6 +540,15 @@ _ROOM_HTML = r"""<!DOCTYPE html>
   .scene-expanded .room-panel > :not(.scene-viewport) { display:none !important; }
   .scene-expanded .scene-viewport { position:fixed; inset:0; z-index:50; background:var(--bg); }
   .scene-expanded #sceneStage { border:none; border-radius:0; outline:none; }
+  #mcToggle { position:absolute; z-index:7; top:9px; left:50px; height:32px; max-width:calc(100% - 55px); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #mcToggle[hidden] { display:none; }
+  .mc-active .scene-viewport { padding-top:48px; }
+  .mc-active #sceneStage { pointer-events:none; visibility:hidden; }
+  .mc-active :is(#btnSnapshot,#btnSnapshotResult,#snapPanel,#hoverTip,#btnRoomPerf,#btnPortraitGenNow) { display:none !important; }
+  #mcInfo { display:none; }
+  .mc-active #mcInfo { display:flex; position:absolute; top:9px; right:6px; gap:5px; align-items:center; height:32px; }
+  .mc-active #mcToggle { max-width:calc(100% - 196px); }
+  .mc-active #mcInfo .btn { padding:4px 7px; font-size:12px; }
   .ambience {
     font-size: 12.5px; color: var(--text-dim); line-height: 1.45;
     padding: 0 2px;
@@ -1128,6 +1138,8 @@ html[data-theme-name^="serene"] .log-title { display: inline-flex; align-items: 
       </div>
       <div class="scene-viewport">
         <div class="scene-stage" id="sceneStage"></div>
+        <button type="button" class="btn" id="mcToggle" hidden>切回原场景</button>
+        <div id="mcInfo"><button class="btn" type="button" id="mcView" title="游戏内按 F5 切换视角">视角</button><button class="btn" type="button" id="mcLight" title="小屋时间与照明预设">时间 · 灯光</button></div>
         <button id="btnExpandView" type="button" title="放大视图" aria-label="放大视图" aria-controls="sceneStage" aria-pressed="false">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path class="expand" d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/>
@@ -3914,15 +3926,21 @@ document.getElementById("roomSelect").addEventListener("change", (e) => {
 });
 // 只铺满 OIT 客户区。复用外壳的临时沉浸模式，不请求系统全屏或改写导航设置。
 const expandView = document.getElementById("btnExpandView");
+let mcRestoreFocus = null;
 function setExpanded(expanded) {
   if (document.body.classList.contains("scene-expanded") === expanded) return;
+  if (expanded && document.body.classList.contains('mc-active')) mcRestoreFocus=document.activeElement;
   document.body.classList.toggle("scene-expanded", expanded);
   expandView.setAttribute("aria-pressed", String(expanded));
   expandView.title = expanded ? "还原视图 (Esc)" : "放大视图";
   expandView.setAttribute("aria-label", expandView.title);
   if (parent !== window) parent.postMessage({type:"room_focus", active:expanded}, "*");
   if (!expanded) roomControls.stop();
-  document.getElementById("sceneStage").focus({preventScroll:true});
+  if(document.body.classList.contains('mc-active')){
+    const target=!expanded && mcRestoreFocus?.isConnected ? mcRestoreFocus : expandView;
+    target.focus({preventScroll:true});
+  }else document.getElementById("sceneStage").focus({preventScroll:true});
+  if(!expanded) mcRestoreFocus=null;
 }
 expandView.onclick = () => setExpanded(!document.body.classList.contains("scene-expanded"));
 document.addEventListener("keydown", e => {
@@ -4519,6 +4537,7 @@ const liveView = (() => {
   return {show, close, renderer, pick:(x,y)=>!active?.pending?renderer()?.pick(x,y):null};
 })();
 
+""" + ROOM_MC_JS + r"""
 /* 启动 SSE + 首屏拉取 */
 fetchState();
 const es = new EventSource(apiUrl("/api/events"));

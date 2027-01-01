@@ -16,6 +16,7 @@ CHECKS_DIR = Path(__file__).resolve().parent
 
 # 文件前缀/目录到专项检查脚本的映射表
 PATH_CHECK_MAP: list[tuple[tuple[str, ...], list[str]]] = [
+    (("mc_", "main.py", "app/app_settings.py", "app/app_misc.py", "pages/room_", "pages/settings_page/web_mc.py", "pages/settings_page/web_model.py", "updater.py"), ["_mc_resources_check.py", "_mc_runtime_check.py", "_mc_native_check.py"]),
     (("ai_assist/",), ["_ai_assist_check.py", "_ai_dialog_check.py", "_model_compare_check.py"]),
     (("pages/ai_dialogs.py", "pages/voice_dialogs.py"), ["_ai_dialog_check.py", "_voice_check.py"]),
     (("course/course_ai.py", "course/question_images.py", "course/vision_pipeline.py"), ["_ai_assist_check.py", "_question_image_check.py", "_vision_routing_check.py", "_course_check.py"]),

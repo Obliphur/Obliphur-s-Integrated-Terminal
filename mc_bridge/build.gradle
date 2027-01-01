@@ -1,0 +1,35 @@
+plugins {
+    id 'fabric-loom' version '1.9.2'
+}
+
+group = 'oit.bridge'
+version = '1.0.0'
+
+repositories { mavenCentral() }
+
+dependencies {
+    minecraft 'com.mojang:minecraft:1.21.1'
+    mappings 'net.fabricmc:yarn:1.21.1+build.3:v2'
+    modImplementation 'net.fabricmc:fabric-loader:0.16.10'
+}
+
+java {
+    toolchain.languageVersion = JavaLanguageVersion.of(21)
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 21
+}
+
+loom {
+    mixin { defaultRefmapName = 'oit-bridge-refmap.json' }
+}
+
+// 仅运行合成数据与本机回环测试；不加载游戏或读取账户。
+tasks.register('checkProtocol', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'oit.bridge.ProtocolCheck'
+}
+check.dependsOn checkProtocol

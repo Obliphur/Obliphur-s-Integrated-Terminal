@@ -51,7 +51,7 @@ SEGMENT = 256 * 1024                   # 每一段的大小: 小一点, 慢的�
 MIN_PARALLEL = 1024 * 1024             # 小于这个大小的文件不分段
 SEGMENT_TRIES = 3                      # 一段连着失败这么多次就放弃分段下载
 # 覆盖安装时跳过的东西: 安卓版, 版本库, 缓存
-SKIP_DIRS = {"Android version", "personas", ".git", ".github", "__pycache__", ".vscode", ".idea"}
+SKIP_DIRS = {"mc_bridge", "Android version", "personas", ".git", ".github", "__pycache__", ".vscode", ".idea"}
 
 
 def parse_version(text):
@@ -425,7 +425,7 @@ def download(src, dest: str, *, progress=None, max_download=MAX_DOWNLOAD):
 
 
 def download_file(src, dest: str, *, allowed_hosts, max_download, progress=None, route=None,
-                  workers=PARALLEL_CONNS, segment=SEGMENT, on_total=None):
+                  workers=PARALLEL_CONNS, segment=SEGMENT, on_total=None, resumable=None, cancel=None):
     """共用下载实现；其他官方来源须显式给出主机白名单与大小上限。
     progress 接收已下载字节数；on_total 可选接收已知的总字节数 (Content-Length / size)。
     分段回退单连接时先归零，校验成功才替换目标文件。
@@ -435,6 +435,17 @@ def download_file(src, dest: str, *, allowed_hosts, max_download, progress=None,
     src = {**src, "_allowed_hosts": frozenset(allowed_hosts), "_max_download": max_download,
            "_progress": progress, "_on_total": on_total, "_route": {} if route is None else route,
            "_workers": workers, "_segment": segment}
+    if resumable is not None:
+        # 固定清单的续传后端负责分片、逐跳策略、校验和替换，失败保留可续传数据。
+        size = src.get('size')
+        if (type(size) is not int or not 0 <= size <= max_download or route is not None
+                or not _allowed_url(src['url'], src['_allowed_hosts'])):
+            raise ValueError('无效的续传来源或大小')
+        if on_total:
+            on_total(size)
+        resumable.fetch(src['url'], dest, size, src['sha256'], cancel,
+                        (lambda n, _: progress(n)) if progress else None, total=size)
+        return
     tmp = dest + ".part"
     try:
         size = int(src["size"]) if src.get("size") else 0

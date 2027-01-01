@@ -156,7 +156,19 @@ def main():
     from win32_shell import Win32WebViewWindow
     root = Win32WebViewWindow(title="OIT")
     app = BreakTimerApp(root)
-    root.run()
+    # 主进程就绪后才读取偏好；未启用不加载 Java、登录或下载模块。
+    app.minecraft = None
+    try:
+        import mc_runtime
+        app.minecraft = mc_runtime.manager(app.dm.data_dir)
+        app.minecraft.bind(app.net)
+    except Exception:
+        print('Minecraft 服务初始化失败，保留标准小屋', file=sys.stderr)
+    try:
+        root.run()
+    finally:
+        if app.minecraft is not None:
+            app.minecraft.shutdown()
     if secure:
         continuity.end_session(config.app_data_dir())      # 正常退出: 删掉运行标记
     if getattr(app, "restart_requested", False):   # 重置 / 更新后: 以全新状态重新打开

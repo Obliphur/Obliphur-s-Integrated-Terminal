@@ -42,6 +42,7 @@ from comm.comm_room import (
 from config import COLORS
 from i18n import tr
 from .room_web import RoomWebServer
+from .room_mc import RoomView
 from .room_preview import capture_room_preview
 from .webview2_host import WebHostBase, call_on_ui
 from . import room_furniture
@@ -161,6 +162,7 @@ class RoomPage(WebHostBase):
         self._room_ids: list[str] = []
 
         self._web_server: RoomWebServer | None = None
+        self._mc_view = RoomView(self)
 
         self._sync_persona_rooms()
         self._build_webview()
@@ -297,6 +299,8 @@ class RoomPage(WebHostBase):
     def _on_page_destroy(self, _event=None):
         if self._destroyed:
             return
+        if getattr(self, '_mc_view', None):
+            self._mc_view.hide()
         self._destroyed = True
         self._live_cache.clear()
         self._visible = False
@@ -762,6 +766,8 @@ class RoomPage(WebHostBase):
 
     def _handle_web_action(self, body: dict) -> dict:
         atype = str(body.get("type") or "")
+        if atype == 'mc_viewport':
+            return self._mc_view.update(body)
         if self.store.migration_report["conflicts"] and atype not in ("back", "open_settings"):
             return {"ok": False, "toast": "小屋存档存在冲突，已暂停写入，原文件已保留。", "warn": True}
         if atype.startswith("wardrobe_outfit_") or atype in ("wardrobe_toggle", "wardrobe_fit") or (
@@ -1722,6 +1728,8 @@ class RoomPage(WebHostBase):
             self.store.append_daily_outfit_hint("user", room["id"], self._actor_name("user"))
         if self._web_server is not None:
             self._web_server.start()
+            if getattr(self, '_mc_view', None):
+                self._mc_view.show()
         self._sync_portrait_sidebar()
         self.refresh()
         if self.store.migration_report["conflicts"]:
@@ -1731,6 +1739,8 @@ class RoomPage(WebHostBase):
 
     def hide(self):
         self._visible = False
+        if getattr(self, '_mc_view', None):
+            self._mc_view.hide()
         # 后台系统步进即将接管，停止页面自主行动，不回滚已提交动作。
         for aid,t in list(self._plans.tasks.items()):
             if t.reading or t.call or t.life:
