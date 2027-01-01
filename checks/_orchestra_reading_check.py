@@ -180,6 +180,115 @@ def increments(root):
     print(f'P62 跨回执、缺口、重启、过期与改版 OK：合成无新增 {hits}/348，回执字符减少 {1-sent/raw:.1%}')
 
 
+def reading_trace():
+    """P68：前十次保留脱敏区间。其余按分段行数、版本数和多段比例构造，不是原任务逐条日志。"""
+    yield from [(0, [[1,48]]), (1, [[170,251],[270,347]]), (0, [[61,71]]), (2, [[1,93]]),
+                (3, [[1,13],[24,33]]), (4, [[179,222],[786,811]]), (5, [[9,48],[99,141]]),
+                (3, [[34,45]]), (0, [[49,60]]), (1, [[1,88],[110,139]])]
+
+    def divide(total, n, i):
+        return total // n + int(i < total % n)
+
+    ends = {}
+    def segment(keys, new_lines, repeats, old_lines, multi_new, multi_old):
+        # 每次推进留四行重叠；其余旧行由同版复查分摊。重复窗口故意改变顺序、切分点和交叠。
+        overlap = 4 * (len(keys) - len(set(keys) - ends.keys()))
+        j = 0
+        for i, key in enumerate(keys):
+            before = ends.get(key, 0)
+            last = ends[key] = before + divide(new_lines, len(keys), i)
+            first = max(1, before - 3)
+            yield key, ([[first, first+7], [first+8, last]] if i < multi_new else [[first, last]])
+            for _ in range(divide(repeats, len(keys), i)):
+                size = divide(old_lines - overlap, repeats, j)
+                start = 1 + (j * 7) % (last - size + 1)
+                end = start + size - 1
+                mid = start + j % (size - 1)
+                yield key, ([[mid, end], [start, mid]] if j < multi_old else [[start, end]])
+                j += 1
+
+    # 23 个路径、33 个字节版本。末 88 读中 12 次有新行，最后 32 读完全重复。
+    # 旧路径先用完再换版本；前十读已覆盖 630 行。
+    versions = [key for key in range(6, 33) for _ in range(4 if key < 8 else 3)]
+    yield from segment(versions, 3168, 272, 8262, 55, 190)
+    yield from segment([30 + i % 3 for i in range(12)], 333, 44, 1622, 10, 35)
+    for i in range(32):
+        length = divide(694, 32, i)
+        yield 30 + i % 3, ([[1, 7], [8, length]] if i < 22 else [[1, length]])
+
+
+def historical_reads(root):
+    """独立集合核算每次应返回的行，并检查真实读取、回执索引、进展计数和折叠恢复。"""
+    from collections import Counter
+    from orchestra import progress_eval
+    folder = root / 'ranges'
+    folder.mkdir()
+    store = tasks.Store(root)
+    room = dict(id='one', level=2, mounts=[str(folder)])
+    node = tasks.node('main', 'one', '核实区间')
+    node.update(file_versions={}, tool_names=['read_file', 'read_result'])
+    tree = dict(id='ranges', nodes=[node])
+    seen, versions, records = {}, {}, []
+    folds = reuses = calls = 0
+    def perform(query):
+        nonlocal calls
+        calls += 1
+        return workspace.execute(room, 'read_file', query, None, file_versions=node['file_versions'])
+
+    def lines(spans):
+        return {line for a,b in spans for line in range(a,b+1)}
+
+    for i, (key, spans) in enumerate(reading_trace(), 1):
+        # 后十个版本替换同一路径的早期内容，同时改用等价的目录与编码写法。
+        path = folder / f'source{key if key < 23 else key-17}.txt'
+        if key not in versions:
+            size = 820 if key < 6 else 320
+            path.write_text('\n'.join(f'V{key:02} / {k:04} / ' + '正文材料'*8 for k in range(1, size+1)), 'utf8')
+        args = dict(path=path.name, ranges=spans)
+        # 同一版也交替使用显式和隐式写法，确保两种写法合并覆盖。
+        if (key >= 23) != (i % 5 == 0):
+            args.update(encoding='UTF8', folder='D1')
+        node['calls'] = i
+        out = work_state.incremental_read(store, tree, node, room, args, perform)
+        assert versions.setdefault(key, out.version) == out.version
+        requested = lines(spans)
+        previous = seen.setdefault(key, set())
+        new = requested - previous
+        actual = lines(out.ranges)
+        assert actual == new and not getattr(out, 'truncated', False), (i, key, new ^ actual)
+        assert getattr(out, 'repeated_lines', 0) == len(requested - new)
+        assert isinstance(out, work_state.Reused) == (not new)
+        assert [s for s in out.splitlines() if s.startswith('V')] == [
+            f'V{key:02} / {k:04} / ' + '正文材料'*8 for k in sorted(new)]
+        previous.update(new)
+        reuses += not new
+        records.append((len(requested), len(new), len(spans) > 1))
+        assert work_state.remember(store, tree, node, room, 'read_file', args, out)
+        kind = progress_eval.observe(node, 'read_file', args, out, tree=tree)
+        assert kind == ('information' if new else 'review'), (i, kind)
+        node['steps'].append(json.dumps(['read_file', args, out], ensure_ascii=False))
+        node['steps'], folded = work_state.fold(node, 128000, runtime._compact_steps, room=room)
+        folds += folded
+        if folded or i in (365, 421):
+            tree = json.loads(json.dumps(tree))
+            node = tree['nodes'][0]
+            store = tasks.Store(root)
+
+    def stats(rows):
+        return len(rows), sum(not n for _,n,_ in rows), sum(r for r,_,_ in rows), sum(n for _,n,_ in rows)
+    assert stats(records) == (453, 348, 14709, 4131), stats(records)
+    assert stats(records[-88:]) == (88, 76, 2649, 333)
+    assert stats(records[-32:]) == (32, 32, 694, 0)
+    assert Counter((multi, not n) for _,n,multi in records) == {
+        (True, True):247, (False, True):101, (True, False):70, (False, False):35}
+    assert len(set(versions.values())) == 33 and len(list(folder.glob('*.txt'))) == 23
+    assert folds >= 2 and calls == 105 and reuses == 348, (folds, calls, reuses)
+    assert node.get('reading_archive'), len(node['work_index'])
+    assert progress_eval.summary(node)['no_gain'] >= 32
+    print(f'P68 分段重建：{folds} 次折叠，453 读 / {calls} 次正文读取，复用 {reuses} 次，'
+          '14709 行仅返回 4131 行，末 32 读无重复正文 OK')
+
+
 def long_replay():
     """按长任务的实际轮数和百万窗口构造回执，离线检查最终请求而非只检查中间摘要。"""
     from orchestra import engine
@@ -217,5 +326,6 @@ if __name__ == '__main__':
     try:
         check(root)
         increments(root)
+        historical_reads(root)
     finally:
         shutil.rmtree(root, ignore_errors=True)

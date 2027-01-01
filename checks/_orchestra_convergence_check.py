@@ -234,6 +234,96 @@ def cross_module(folder):
         hub.close()
 
 
+def historical_tail(folder):
+    """P68：真实调度、临时 Git 和文件工具，仅模拟主管回复。末八轮按历史事件顺序提交。"""
+    import subprocess
+    from _orchestra_loop_guard_check import FINAL_EVENTS, historical_usage
+    from _orchestra_p31_check import wait
+    from orchestra import engine, progress_eval, project_tools, tasks
+    repo = folder / 'fixture'
+    repo.mkdir(parents=True)
+    repo = repo.resolve()
+    path = repo / 'sample.txt'
+    path.write_text('入口\n' + '\n'.join(f'条目{i}' for i in range(1, 51)), 'utf8')
+    subprocess.run([project_tools._which('git'), 'init', '-q'], cwd=repo, check=True, timeout=15)
+    hub, g = setup_org(folder)
+    try:
+        g['rooms'][1].update(level=5, policy='always', tool_plan='dev', retries=0)
+        g = hub.request(dict(op='save_board', board=g))
+        ask = dict(op='queue', source='main', target='one', revision=g['revision'], message='核实清单入口', reset=True)
+        def plan(note):
+            return tool('update_plan', stages=[dict(title='核对清单', status='进行中', note=note)])
+        ops = dict(g=tool('git', action='status', cwd=str(repo)),
+                   s=tool('search_code', path=str(path), query='入口'),
+                   m=tool('file_manage', action='stat', path=str(path)),
+                   r=tool('read_file', path=str(path), ranges=[[20,30],[10,21]]))
+        # 先取得旧证据，避免把第一次查询误算成空转；再只改变计划备注和读取切片。
+        initial = [plan('核实入口'), ops['g'], ops['s'], tool('read_file', path=str(path), head=40)]
+        tail_usage = list(historical_usage())[-len(FINAL_EVENTS):]
+        for deliver in (False, True):
+            prompts, sizes = [], []
+            def respond(chat, msg, folder, ctx):
+                i = len(prompts)
+                projection = dict(ctx)
+                engine._prompt(chat, msg, projection, '', None, ctx['tools'])
+                sizes.append(projection['_prompt_stats']['input_estimate'])
+                prompts.append(msg)
+                if not i:
+                    return reply(tools=initial)
+                if i <= len(FINAL_EVENTS):
+                    # 仅保留历史末八轮用量合计，均摊作计量输入，不推算实际节省金额。
+                    inputs, outputs, cached, _, _ = tail_usage[i-1]
+                    ctx['usage'] = dict(input_tokens=inputs, output_tokens=outputs, cached_tokens=cached)
+                    return reply(tools=[plan(str(i)) if code == 'p' else ops[code] for code in FINAL_EVENTS[i-1][1]])
+                if deliver and i == 9:
+                    # 不能以「收敛」阻止新的实质动作；只有成功的文件回执才推进阶段。
+                    return reply(tool='write_file', args=dict(path=str(repo / 'result.txt'), content='清单首行是入口。'))
+                if deliver and i == 10:
+                    return reply(tool='update_plan', args=dict(stages=[dict(title='核对清单', status='已完成', note='已记录入口')]))
+                if deliver and i == 11:
+                    return reply(result='清单首行是入口。')
+                assert i == 9, '无有效进展仍继续请求'
+                return reply(tools=[plan('再看一次'), ops['g']])
+            with patch('orchestra.runtime.turn', side_effect=respond):
+                ident = hub.request(ask)['id']
+                tree = wait(hub, ident, '已完成' if deliver else '待确认')
+            node = tasks.current(tree)
+            assert len(prompts) == tree['calls'] == (12 if deliver else 10) and not tree.get('effect')
+            levels = [i for i in range(1,9) if f'连续 {i} 轮' in prompts[i+1]]
+            assert levels == [2,4,6,8], levels
+            assert [FINAL_EVENTS[i-1][0] for i in levels] == [16,46,74,105]
+            diag = tree['diagnostics']
+            assert (diag['measured_input'], diag['measured_cached']) == (578105, 47872)
+            assert tree['estimated_turns'] == len(prompts) - 8
+            usage = diag['work_usage']
+            for groups in (usage['by_stage'], usage['after_progress']):
+                for key in ('calls','in_tokens','cached_tokens','out_tokens','estimated_turns'):
+                    assert sum(row[key] for row in groups.values()) == tree[key], (key, groups)
+                assert abs(sum(row['cost_est'] for row in groups.values()) - tree['cost_est']) < 1e-9
+            assert usage['after_progress']['review']['calls'] >= 6
+            assert 0 < min(sizes) and max(sizes) <= 64000 and sum(sizes) <= 35000 * len(sizes), sizes
+            receipts = node['tool_receipts']
+            failed = [r for r in receipts if r['result']['status'] != 'success']
+            assert not failed, failed
+            for turn, (_, batch) in enumerate(FINAL_EVENTS, 2):
+                names = [r['tool'] for r in receipts if r['turn']==turn]
+                assert names == ['update_plan' if c=='p' else ops[c]['tool'] for c in batch], (turn, names)
+            assert tree['work_plan']['revision'] == (2 if deliver else 1) and tree['diagnostics']['covered_reads'] == 1
+            assert tree['diagnostics']['read_lines_saved'] == 21
+            assert progress_eval.summary(node)['no_gain'] == (0 if deliver else 8)
+            if deliver:
+                assert (repo / 'result.txt').read_text('utf8') == '清单首行是入口。'
+                assert node['output'] == '清单首行是入口。' and not node.get('stall_report')
+            else:
+                assert node['stall_report']['count'] == 8 and not tree['finished']
+                assert max(r['turn'] for r in receipts) == 9 and not (repo / 'result.txt').exists()
+                print(f'P68 临时项目末八轮最终输入估算：均值 {sum(sizes[1:9])//8}，峰值 {max(sizes[1:9])}')
+                assert 'S01' in tree['question'] and '已保留' in tree['question']
+    finally:
+        hub.close()
+    print('P68 末八轮真实调度：逐项回执、578105 输入计量守恒、2/4/6/8 轮纠偏（历史跨度 105 秒）、暂停与正常交付 OK')
+
+
 def live(folder):
     hub, g = setup_org(folder)
     try:
@@ -268,6 +358,7 @@ if __name__ == '__main__':
     try:
         delivery()
         cross_module(folder/'mixed')
+        historical_tail(folder/'history')
         live(folder)
     finally:
         shutil.rmtree(folder)

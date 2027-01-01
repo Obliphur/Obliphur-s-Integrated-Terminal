@@ -185,6 +185,53 @@ def migrate_resume(folder):
         hub.close()
 
 
+def legacy_gaps(folder):
+    """P68：旧模型增量混有错误人数和真实验收要求；跨两次打开不能把缺失凭证迁成已完成。"""
+    from _orchestra_p32_check import setup, reply
+    from orchestra import verifier
+    hub, req = setup(folder)
+    try:
+        req.update(message='整理清单，六人联机另排后续。')
+        tree = tasks.create(req, board.load(folder), hub.main.catalog.stamp())
+        node = tasks.current(tree)
+        node.update(state='失败', calls=3, work_decisions=['保留甲版'])
+        tree.update(status='失败', runs=1, calls=3, verify_attempts=1,
+                    requirements=dict(source='rules+model', version='v3:old', min_workers=6, distinct_workers=True,
+                                      required_ops=['write_file','run_test']),
+                    repair_version='v3:old', repair_gaps=['旧人数不足六人'],
+                    work_plan=dict(stages=[dict(title='整理', status='已完成', note='已记录')]))
+        ident = tree['id']
+        hub.main.tasks.save(tree)
+    finally:
+        hub.close()
+    hub = Hub(Desk(folder))
+    try:
+        assert hub.main.tasks.load(ident) == tree
+        with patch('orchestra.runtime.turn', return_value=reply(result='甲版清单')) as model:
+            assert hub.request(dict(req, message='继续'))['id'] == ident
+            partial = wait(hub, ident, '部分完成')
+        assert 1 <= model.call_count <= 2 and partial['calls'] == 3 + model.call_count
+        assert '旧人数不足六人' not in model.call_args_list[0].args[1]
+        assert '保留甲版' in model.call_args_list[0].args[1]
+        reqs = partial['requirements']
+        assert reqs['version'] != 'v3:old' and reqs['min_workers'] == 0
+        assert set(reqs['required_ops']) == {'write_file','run_test'}
+        gaps = str(partial['completion_report']['gaps'])
+        assert '人数不足' not in gaps and 'write_file' in gaps and 'run_test' in gaps, gaps
+    finally:
+        hub.close()
+    hub = Hub(Desk(folder))
+    try:
+        hub.request(dict(op='task_detail', id=ident))
+        saved = hub.main.tasks.load(ident)
+        assert saved == partial and saved['work_plan']['stages'][0]['id'] == 'S01'
+        eff = verifier.effective_requirements(saved, tasks.current(saved))
+        assert eff['version'] == reqs['version'] and saved['runs'] == 2
+    finally:
+        hub.close()
+    print('P68 旧模型六人误判、失效补办提示、写入与测试门禁、二次重启部分完成 OK')
+
+
 def check(folder):
     desk = Desk(folder)
     graph = board.initial()
@@ -293,6 +340,7 @@ if __name__=='__main__':
         check_batch(root/'parallel', separate=True)
         checkpoint(root/'snapshots')
         migrate_resume(root/'migrate')
+        legacy_gaps(root/'legacy')
         check(root/'desk')
         print('Orchestra P31 清空、重启、跨模型交接、阶段验收与简单任务 OK')
     finally:
