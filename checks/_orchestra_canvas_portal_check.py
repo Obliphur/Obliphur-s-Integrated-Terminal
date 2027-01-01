@@ -99,12 +99,13 @@ def check_canvas_and_portals(root):
         print("Portal: canvas theme, bg, link, auto-sync OK")
 
         # 3. 场景 1：对端外交官仅连接 main -> 消息直达对端主房间收件箱
+        draft = '请收件：第一份草稿'.ljust(23999, '文') + '🎻'
         tid1 = hub.request(dict(op="queue", canvas="default", source="main", target=pa2["id"],
-                                message="请收件：第一份草稿", revision=ba2["revision"]))["id"]
+                                message=draft, revision=ba2["revision"]))["id"]
         j1 = wait_task(hub, "default", tid1, "已完成")
         assert "译制工坊" in j1["result"] and "收件箱" in j1["result"]
         b_inbox = hub.request(dict(op="inbox", canvas=cid_b))
-        assert any(m["kind"] == "跨画布来信" and "第一份草稿" in m["message"] for m in b_inbox)
+        assert any(m["kind"] == "跨画布来信" and m["message"].endswith(draft) for m in b_inbox)
 
         # 4. 场景 2：两端主管 <-> 外交官 <-> 对端处理房间，真实任务委派并回传结果
         ba2["edges"].append(["one", pa2["id"]])

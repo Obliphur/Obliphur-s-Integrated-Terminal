@@ -625,11 +625,13 @@ class Hub:
                     candidates.append(rm)
             if not candidates:
                 require(relations.allowed(pg, portal_id, 'main', 'send'), '对端外交官无权向主管投递消息')
+                # 收件箱的来源标签不是用户正文，不占用已校验的消息额度。
+                require(len(message) <= 24000, '跨画布消息不能超过 24000 字')
                 text = f'[来自画布「{from_name}」· {sender_label}]\n{message}'
                 now = time.time()
                 with peer_desk.tasks.open() as db:
                     db.execute('INSERT INTO inbox VALUES(?,?,?,?,?,?,0)',
-                               (tasks.uid(), '', portal_id, '跨画布来信', text[:24000], now))
+                               (tasks.uid(), '', portal_id, '跨画布来信', text, now))
                     db.execute('INSERT INTO timeline VALUES(?,?,?,?,?,?,?,?)',
                                (tasks.uid(), '', portal_id, from_name, 'portal_received', f'收到跨画布来信：{message[:100]}', from_canvas, now))
                 self.notify_user(peer_desk, from_name, '收到跨画布来信，请查看收件箱')
@@ -1127,7 +1129,7 @@ class Hub:
                 if req.get('view')=='updates':
                     known = req.get('known',{})
                     ids = [j['id'] for j in rows]
-                    rows = tasks.poll_updates(rows, known)
+                    rows = tasks.poll_updates(rows, known, req.get('known_messages'))
                     graph = board.load(desk.folder)
                     # 未读数复用同一张画布快照；只在前端轮到检查共享配置时比较版本。
                     extra = dict(unread=desk.tasks.unread(graph))
@@ -1369,6 +1371,7 @@ class Hub:
                             if {src, dst} == {view_id, next((q for q in (src, dst) if q != view_id), "")} and (
                                     (src == view_id and dst in peers_set) or (dst == view_id and src in peers_set)):
                                 item = dict(t)
+                                communications.restore_chat_text(desk.tasks, item)
                                 item["source"] = src
                                 item["target"] = dst
                                 item["sender"] = t.get("sender") or room_map.get(src, src)
@@ -1376,7 +1379,7 @@ class Hub:
                                 rows.append(item)
                                 tid = str(t.get("task_id") or "")
                                 if tid:
-                                    seen_keys.add((tid, src, dst, str(t.get("user") or "").strip()))
+                                    seen_keys.add((tid, src, dst, str(item.get("user") or "").strip()))
                 # 补充尚未落盘的活跃/待处理/失败任务节点
                 trees = []
                 seen_tids = set()
@@ -1644,6 +1647,9 @@ class Hub:
                             **memories.status_view(desk, graph, room)}
         require(op in ("history","get","list","delete","chat_image"),"未知操作")
         data = desk.request(req)
+        if op in ('history', 'get'):
+            for row in data if op == 'history' else data.get('history', []):
+                communications.restore_chat_text(desk.tasks, row)
         return communications.decorate(desk.tasks, data) if op == 'history' else data
 
     def _save_timers(self, timers):

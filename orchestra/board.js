@@ -64,18 +64,28 @@ function uiConfirm(message,{title='请确认',ok='确定',cancel='取消',danger
   d.showModal();(back||(danger&&cancel?cancelBtn:okBtn)).focus()
  })
 }
-function uiPrompt(message,defaultValue='',{title='请输入',placeholder='',ok='确定',cancel='取消',maxLength=2000,multiline=false,field=null}={}){
+// 聊天按宿主的 Unicode 码点上限在提交时校验，避免浏览器按 UTF-16 静默截断粘贴。
+function messageFits(input,limit=24000){
+ if(input.value.length<=limit)return true;
+ let count=0;
+ for(const ch of input.value.trim())if(++count>limit){
+  input.focus();input.setCustomValidity('消息超过 '+limit+' 字，未发送，已保留完整草稿');
+  input.reportValidity();input.setCustomValidity('');return false
+ }
+ return true
+}
+function uiPrompt(message,defaultValue='',{title='请输入',placeholder='',ok='确定',cancel='取消',maxLength=2000,messageLimit=0,multiline=false,field=null}={}){
  return new Promise(resolve=>{
   const d=el('dialog','','modalPrompt'),form=el('form','');
   form.append(el('h2',title));
   if(field)form.append(field);
   if(message)form.append(el('p',String(message),'promptMsg'));
-  const input=el(multiline?'textarea':'input','');if(multiline)input.rows=9;input.value=defaultValue??'';input.placeholder=placeholder;input.maxLength=maxLength;
+  const input=el(multiline?'textarea':'input','');if(multiline)input.rows=9;input.value=defaultValue??'';input.placeholder=placeholder;if(!messageLimit)input.maxLength=maxLength;
   const bar=el('div','','bar');
   const cancelBtn=button(cancel,()=>d.close('cancel'));
   const okBtn=el('button',ok,'primary');okBtn.type='submit';
   bar.append(cancelBtn,okBtn);form.append(input,bar);d.append(form);document.body.append(d);
-  form.onsubmit=e=>{e.preventDefault();d.close('ok')};
+  form.onsubmit=e=>{e.preventDefault();if(!messageLimit||messageFits(input,messageLimit))d.close('ok')};
   d.onclose=()=>{d.remove();resolve(d.returnValue==='ok'?input.value:null)};
   d.showModal();input.focus();input.select()
  })
@@ -644,7 +654,7 @@ function entries(container,rows,opts={}){
   }
   const job=opts.activeJobs?.get(t.task_id);
   const replyIsMe=!!viewer&&!!t.target&&t.target===viewer;
-  const inline=chat&&!t.answer&&!t.error&&!t.approval&&typeof t.result==='string'&&t.result.length>0&&t.result.length<=600;
+  const inline=chat&&!t.answer&&!t.error&&!t.approval&&typeof t.result==='string'&&t.result.length>0;
   if(inline||t.answer){
    const answer=t.answer||t.result;
    const cls=replyIsMe?(t.confirmation?'me confirm':'me'):(t.confirmation?'confirm':'peer');

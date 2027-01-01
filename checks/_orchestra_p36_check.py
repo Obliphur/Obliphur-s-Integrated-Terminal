@@ -2,7 +2,8 @@
 import json
 from pathlib import Path
 import sys
-from unittest.mock import Mock
+from threading import RLock
+from unittest.mock import MagicMock, Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import tempstore
@@ -303,7 +304,6 @@ def repair():
 
 
 def incremental_delivery():
-    from orchestra import delivery_state
     current = step('run_test', '退出码 0', name='valid.py', _write_epoch=2)
     expired = step('run_test', '退出码 0', name='old.py', _write_epoch=1)
     write = step('write_file', '已写入', path='app.py', _write_epoch=2)
@@ -311,14 +311,18 @@ def incremental_delivery():
     report = verify('运行自检', '已核对。', [expired, write, current, failed])
     assert report['retest'] == dict(expired=['old.py'], failed=['bad.py']), report
     assert 'valid.py' not in report['repair_prompt'] and 'old.py' in report['repair_prompt']
-    tree = dict(write_epoch=2)
-    node = dict(message='完成项目')
     body = '已完成界面接入，仍缺实机环境。\n' + '实测 R1234567890abcd、Rabcdef12345678。\n'*80 + '请确认安装设备。'
-    brief = delivery_state.chat_delivery(tree, node, body, report=report)
-    assert len(brief) < 500 and '未完成' in brief and '请确认安装设备' in brief and 'R123' not in brief
-    assert delivery_state.chat_delivery(tree, dict(node, message='需要详细报告'), body) == body
-    assert delivery_state.chat_delivery(tree, node, '用户指定正文'*800) == '用户指定正文'*800
-    print('P76–77 仅返回失败及过期清单、工程摘要保留决定与原文要求 OK')
+    job = Mock(id='test', t=dict(write_epoch=2, files=[]))
+    job.desk.lock = RLock()
+    job.desk.folder = MagicMock()
+    job.desk.folder.__truediv__.return_value.exists.return_value = True
+    for field, partial in [('answer', None), ('result', '【部分完成】\n'+body)]:
+        chat = dict(history=[])
+        job.desk.load.return_value = chat
+        row = dict(history_key='chat', deferred=True, **{field:body})
+        Job._publish_history(job, dict(id='n', message='完成项目'), row, partial)
+        assert chat['history'][0][field] == (partial or body)
+    print('P76–77 仅返回失败及过期清单、工程报告与部分交付保留完整回执 OK')
 
 
 def routing():

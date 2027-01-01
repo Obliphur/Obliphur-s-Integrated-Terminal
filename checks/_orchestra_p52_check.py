@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from _orchestra_p14_check import Desk, Hub, setup_org, tool, wait_task
 import tempstore
-from orchestra import mobile_ipc, tasks
+from orchestra import board, mobile_ipc, tasks
 
 
 def reply(**data):
@@ -163,21 +163,55 @@ def check(root):
                                       canvas='default', revision=g['revision'], message=message), folder=folder)
         try:
             text = '整理以下资料\n'+'内容。'*8800+'任务书结束'
+            report = '报告。'*8400+'最终结论🎻'
             def read(chat, msg, *args):
                 assert '任务书结束' in msg
-                return reply(result='报告。'*1600+'最终结论')
+                return reply(result=report)
             with patch('orchestra.runtime.turn', side_effect=read):
                 res = forward(text)
                 assert res['ok'], res
                 wait(res['id'])
             assert hub.main.tasks.load(res['id'])['nodes'][0]['message']==text
-            assert snap()['messages'][-1]['text'].endswith('最终结论')
+            pair = snap()['messages'][-2:]
+            assert [r['text'] for r in pair] == [text, report]
+            row = next(j for j in hub.request(dict(op='jobs')) if j['id']==res['id'])
+            assert row['message']==text and row['result']==report
+            active = dict(row, done=False, finished=False)
+            first = tasks.poll_updates([active],{}, {})[0]
+            known = {active['id']:first['message_stamp']}
+            assert first['message']==text and 'message' not in tasks.poll_updates([active],{},known)[0]
+            assert tasks.poll_updates([dict(active,message=text+'补')],{},known)[0]['message']==text+'补'
             history = hub.request(dict(op='history', source='main', target='one', revision=g['revision']))
-            assert '任务书.md' in history[-1]['attachments'] and history[-1]['document'].endswith(text)
+            assert history[-1]['user']==text and not history[-1].get('document')
+            assert (history[-1]['answer'] or history[-1]['result'])==report
+            # 模拟旧版会话：百字预览、同名附件和摘要只在显示时还原，不改动模型历史。
+            route = dict(source='main', target='one', revision=g['revision'])
+            key = board.route(g, route, hub.main.catalog)['id']
+            chat = hub.main.load(key)
+            legacy = chat['history'][-1]
+            field = 'answer' if legacy['answer'] else 'result'
+            extra = '附件 任务书.md（仅作资料）\n用户的同名附件'
+            legacy.update(user=text[:100]+'…', attachments=['任务书.md']*2,
+                          document='附件 任务书.md（仅作资料）\n'+text+'\n'+extra)
+            legacy[field] = '摘要\n完整交付与核验记录见任务详情。'
+            hub.main.save(chat)
+            for view in [hub.request(dict(op='history', **route)), hub.request(dict(op='get', id=key))['history'],
+                         hub.request(dict(op='room_dialog', room='one', peers=['main']))['rows']]:
+                restored = next(r for r in view if r.get('task_id') == res['id'])
+                assert restored['user'] == text and restored[field] == report
+                assert restored['document'] == extra and restored['attachments'] == ['任务书.md']
+            assert hub.main.load(key)['history'][-1]['user'] == text[:100]+'…'
+            # 快照仅按整条淘汰；即使每条全是四字节字符，也不能返回半条。
+            recent = [dict(hub.main.states[res['id']], id=str(i), created=1000+i, ended=1000+i,
+                           message='🎻'*(tasks.MAX_MESSAGE-2)+str(i).zfill(2), result='') for i in range(30)]
+            with patch.object(hub, 'request', return_value=recent):
+                snapshot = mobile_ipc.forward('check',dict(op='snapshot',v=1,rid=uuid.uuid4().hex),folder=folder)
+                got = [m['text'] for m in snapshot['messages']]
+                assert 1 < len(got) < 30 and got == [r['message'] for r in recent[-len(got):]]
             assert not forward('字'*(tasks.MAX_MESSAGE+1))['ok']
         finally:
             stop()
-        print('长任务书真实回环完整送达、报告超过千字保留结论、超限拒绝 OK')
+        print('长任务书与报告全文回环、聊天历史及多字节快照完整、超限拒绝 OK')
     finally:
         hub.close()
 

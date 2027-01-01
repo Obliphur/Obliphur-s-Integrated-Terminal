@@ -504,7 +504,7 @@ def poll_row(state):
     return dict(brief(state), **{k:state.get(k) for k in fields.split()})
 
 
-def poll_updates(rows, known):
+def poll_updates(rows, known, known_messages=None):
     """执行中预览、暂停与分支进展可独立于持久化版本变化，单独比对展示快照。"""
     updates = []
     for state in rows:
@@ -512,11 +512,19 @@ def poll_updates(rows, known):
         if state['done'] and seen == state['rev']:
             continue
         row = poll_row(state)
+        # 只有已确认持有同一正文的窗口才复用本地副本；刷新、换任务或改稿均重新给全文。
+        message = row.get('message') or ''
+        if len(message) > 4000 and isinstance(known_messages, dict):
+            row['message_stamp'] = hashlib.blake2s(message.encode('utf8'), digest_size=16).hexdigest()
+            row.pop('message')
         if not state['done']:
             payload = json.dumps(row, ensure_ascii=False, separators=(',', ':')).encode('utf8')
             row['live_stamp'] = hashlib.blake2s(payload, digest_size=12).hexdigest()
-            if seen == row['live_stamp']:
+            if seen == row['live_stamp'] and ('message_stamp' not in row or
+                    known_messages.get(state['id']) == row['message_stamp']):
                 continue
+        if 'message_stamp' in row and known_messages.get(state['id']) != row['message_stamp']:
+            row['message'] = message
         updates.append(row)
     return updates
 
@@ -558,7 +566,7 @@ def public(tree, rooms_by_id=None, graph=None):
                 active_rooms=active_rooms, simple_chat=_simple_chat(tree, first), resume_at=tree.get('resume_at', 0),
                 offline_wait=tree['status']=='冷却重试中' and bool(n.get('offline_wait')),
                 context_rooms=[] if tree['finished'] else sorted({node['target'] for node in tree['nodes']}),
-                status=tree['status'], task=tree['task'], title=tree.get('display_title') or first['message'][:100], message=first['message'][:4000], created=tree['created'], events=tree['events'][-50:],
+                status=tree['status'], task=tree['task'], title=tree.get('display_title') or first['message'][:100], message=first['message'], created=tree['created'], events=tree['events'][-50:],
                 schedule_warnings=tree.get('schedule_warnings', []),
                 stop_report=_stop_report(tree, first), ended=tree.get('run_ended', 0),
                 error=tree['error'], confirmation=bool(tree['question']), question=tree['question'], form=forms.public(tree),
@@ -577,7 +585,7 @@ def public(tree, rooms_by_id=None, graph=None):
                 preview='', required_rooms=list(tree.get('required_rooms') or []),
                 batch_targets=tree.get('batch_targets', []), receipts=communications.receipts(tree),
                 needs_renew=tree['seconds']<=0 or bool(tree['limit'] and tree['calls']>=tree['limit'] and not paid_checkpoint(tree)),
-                uncertain=rec is not None, recovery=rec, backup=bool(n.get('backup')), result=first['output'][:4000],
+                uncertain=rec is not None, recovery=rec, backup=bool(n.get('backup')), result=first['output'],
                 stall_report=n.get('stall_report'),
                 auto_recoveries=int((tree.get('diagnostics') or {}).get('auto_recoveries', 0)),
                 org_version=tree.get('org_version', 0),

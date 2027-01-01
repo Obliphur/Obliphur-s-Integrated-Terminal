@@ -59,6 +59,8 @@ class OrchestraClientTest {
         assertEquals("第一步", data.tasks.single().detail)
         assertEquals("one", data.floors.single().rooms.single().members.single())
         val text = "🎻".repeat(48_000)
+        current.getJSONArray("messages").getJSONObject(0).put("text", text)
+        assertEquals(text, OrchestraProtocol.snapshot(current).messages.single().text)
         val send = OrchestraProtocol.send(data, "main", text)
         assertEquals("score", send.getString("canvas"))
         assertEquals(12345678901L, send.getLong("revision"))

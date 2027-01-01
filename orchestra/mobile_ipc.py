@@ -15,6 +15,9 @@ import config
 from . import board, forms, rehearsal, relations, tasks
 
 
+_REPLY_BYTES = 2_000_000
+
+
 def ipc_meta_path(folder=None):
     base = Path(folder) if folder is not None else (Path(config.app_data_dir()) / "Orchestra")
     return base / "mobile_ipc.json"
@@ -149,8 +152,7 @@ def _snapshot(hub, rid, req):
 
     messages = []
     tasks_out = []
-    # 新回复优先；任务列表使用短预览，聊天只在预览不完整时读取原交付。
-    remaining = 220_000
+    # 列表仍用短标题和预览，消息保留完整原文。
     # 即使排在最近 30 条历史以外，仍保留未处理的决策；不挤占聊天历史。
     form_bytes = 500_000
     for index, j in enumerate(reversed(jobs_raw)):
@@ -189,30 +191,21 @@ def _snapshot(hub, rid, req):
         created = int(float(j.get("created") or 0) * 1000)
         msg_text = str(j.get("message") or "").strip()
         if msg_text:
-            messages.append({"room": target, "from": "main", "text": msg_text[:1000], "time": created})
+            messages.append({"room": target, "from": "main", "text": msg_text, "time": created})
         stopped = j.get('stop_report')
         res_text = str(stopped or decision or j.get('result') or '').strip()
         if res_text:
-            if j.get('finished') and len(j.get('result') or '') == 4000 and remaining > 4000:
-                tree = desk.tasks.load(tid)
-                if tree['rev'] == j.get('rev'):
-                    res_text = tree['nodes'][0]['output']
-            limit = max(1000, min(24000, remaining))
-            if len(res_text) > limit:
-                res_text = res_text[:limit-320] + '\n…完整内容见电脑端…\n' + res_text[-280:]
-            remaining -= len(res_text)
             sender = '系统' if stopped else rooms_by_id.get(target, {}).get('name', target)
             at = int(float(j.get('ended') or 0) * 1000)
             messages.append({'room': target, 'from': sender, 'text': res_text, 'time': max(created + 1, at)})
 
-    messages = sorted(messages, key=lambda row: row['time'])[-40:]
     eff = {**board.RUN_DEFAULTS, **hub.system_defaults}
     cfg_obj = {
         "timeout": max(10, min(1800, int(eff.get("timeout", 180)))),
         "retries": max(0, min(10, int(eff.get("retries", 0)))),
     }
     floors = _build_floors(hub, cid, rooms_by_id)
-    return {
+    snapshot = {
         "v": 1,
         "rid": rid,
         "ok": True,
@@ -221,11 +214,21 @@ def _snapshot(hub, rid, req):
         "revision": int(graph.get("revision", 0)),
         "paused": bool(desk.paused),
         "rooms": rooms,
-        "messages": messages,
+        "messages": [],
         "tasks": sorted(tasks_out, key=lambda j: (not j['pending'], 'form' not in j)),
         "config": cfg_obj,
         "office": {"floors": floors},
     }
+    # IPC 按 UTF-8 字节限长；优先保留最近的完整消息，不把半条消息当作全文。
+    remaining = _REPLY_BYTES - len(json.dumps(snapshot, ensure_ascii=False).encode('utf-8'))
+    for item in reversed(sorted(messages, key=lambda row: row['time'])[-40:]):
+        size = len(json.dumps(item, ensure_ascii=False).encode('utf-8')) + 2
+        if size > remaining:
+            continue
+        snapshot['messages'].append(item)
+        remaining -= size
+    snapshot['messages'].reverse()
+    return snapshot
 
 
 def _send(hub, rid, req):
@@ -367,7 +370,7 @@ def forward(peer_id, req, *, folder=None, timeout=7.5):
             },
         )
         resp = conn.getresponse()
-        raw = resp.read(2_000_000)
+        raw = resp.read(_REPLY_BYTES)
         if resp.status != 200:
             raise OSError("PC 端 Orchestra 未运行")
         return json.loads(raw.decode("utf-8"))

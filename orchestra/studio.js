@@ -1169,6 +1169,8 @@ function openPanel(id,resume=null){
  send.onclick=async()=>{
   if(readonly||sending||loading||linking||paused||saving||node.hidden)return;
   const draft=input.value,attached=files.slice();
+  const single=!linked&&chosen.size===1&&kind.value==='normal'&&!room(peer())?.portal;
+  if(!messageFits(input,single?48000:24000))return;
   if(id==='main'&&ordinary()&&/^(?:请)?(?:撤销|取消|收回)(?:当前|这个|该|本)任务(?:的)?(?:全部|所有|后续)?授权[。！!]*$/.test(draft.trim())){
    // 只接受完整的用户指令。歧义不猜测，不代发给模型，也不创建新任务。
    const targets=jobs.filter(j=>!j.finished&&j.source===id&&j.target===peer()&&(j.task||'')===task&&
@@ -1244,7 +1246,7 @@ function openPanel(id,resume=null){
    chosen=new Set([draft.target]);selecting=false
   }
   if(draft.criterion)criterion=String(draft.criterion).slice(0,2000);
-  if(draft.message)input.value=String(draft.message).slice(0,input.maxLength);
+  if(draft.message)input.value=String(draft.message);
   refresh();input.focus();return true
  };
  // 保留原收件人集合和会话编号；不能把补充指示还原成普通消息。
@@ -1688,7 +1690,8 @@ async function poll(){
   const prev=new Map(jobs.map(j=>[j.id,j])),revision=board.revision;
   const current=canvasId;
   const known=Object.fromEntries(jobs.filter(j=>j.done||j.live_stamp).map(j=>[j.id,j.done?j.rev:j.live_stamp]));
-  const request={revision,view:'updates',known};
+  const knownMessages=Object.fromEntries(jobs.filter(j=>j.message_stamp&&j.message).map(j=>[j.id,j.message_stamp]));
+  const request={revision,view:'updates',known,known_messages:knownMessages};
   if(!document.hidden&&Date.now()>=catalogDue&&catalog&&!$('profiles').open&&!$('room').open)request.catalog_version=catalog.version;
   const state=await api('jobs',request);
   if(current!==canvasId)return;
@@ -1699,6 +1702,10 @@ async function poll(){
   if(state.system_defaults)systemDefaults=state.system_defaults;
   syncHistoryEpoch(current,state.history_epoch,state.auto_cleared);
   jobBefore=state.before;
+  for(const j of state.jobs){
+   const old=prev.get(j.id);
+   if(j.message_stamp&&j.message_stamp===old?.message_stamp&&j.message==null)j.message=old.message
+  }
   const changedRows=new Map(state.jobs.map(j=>[j.id,j]));
   jobs=state.ids?state.ids.map(id=>changedRows.get(id)||prev.get(id)).filter(Boolean):state.jobs;
   if(paused!==state.paused){paused=state.paused;refreshPanels()}
@@ -2314,7 +2321,7 @@ function instructionButton(j,target,node,targets=[]){
    }
    field.value=current.id
   }
-  const message=(await uiPrompt(prompt,'',{title:field?label:label+' · '+(room(who)?.name||who),field,multiline:true,maxLength:24000,ok:reply?'答复并继续':retry?'补充并继续':'发送'}))?.trim();
+  const message=(await uiPrompt(prompt,'',{title:field?label:label+' · '+(room(who)?.name||who),field,multiline:true,messageLimit:24000,ok:reply?'答复并继续':retry?'补充并继续':'发送'}))?.trim();
   if(field){current=targets.find(n=>n.id===field.value);target=current.target}
   if(!message)return;
   if(reply)return taskAction(j,'respond',{message});
@@ -2542,7 +2549,7 @@ async function taskDetail(id,background=false){
    for(const m of new Set([...(report.missing_items||[]),...(report.gaps||[])]))box.append(el('div','· '+m));
    body.append(box)
   }
-  // 快照中的 result 只是节选，优先取最后一个根节点的完整交付。
+  // 兼容旧宿主的节选快照，优先使用最后一个根节点的交付。
   const result=root?.output||state.result;
   const answer=result&&![state.error,root?.error,state.question].includes(result)?result:'';
   if(nodes.length){
@@ -2673,13 +2680,14 @@ async function openOrgAdjust(taskId,state){
   const toSel=el('select','');toSel.append(new Option('保持当前员工不变',''));
   for(const c of diff.reassign_candidates||[])toSel.append(new Option('转派给：'+c.name,c.id));
   if(diff.uncertain){toSel.disabled=true;body.append(el('div','存在未核实的外部操作，不能直接转派或续办。请返回详情核实。','planWarn'))}
-  const replyInput=el('textarea','');replyInput.rows=2;replyInput.maxLength=24000;replyInput.placeholder='不转派并继续时须填写答复';
+  const replyInput=el('textarea','');replyInput.rows=2;replyInput.placeholder='不转派并继续时须填写答复';
   toSel.onchange=()=>{replyInput.hidden=!!toSel.value};
   const ackLabel=el('label',''),ackChk=el('input','');ackChk.type='checkbox';
   ackLabel.append(ackChk,'我已核对上述组织变化，确认重绑定并作废旧授权令牌');
   const reason=el('input','');reason.placeholder='调整备注（可选）';reason.maxLength=80;
   const doRebind=async resume=>{
    if(!ackChk.checked){notify('请先勾选确认');return}
+   if(resume&&state.status==='待确认'&&!toSel.value&&!messageFits(replyInput))return;
    if(resume&&state.status==='待确认'&&!toSel.value&&!replyInput.value.trim()){
     replyInput.focus();return notify('待确认任务续办请填写答复内容')
    }
@@ -2722,10 +2730,11 @@ function openBranchDialog(sourceId,nodes,state){
  const label=el('input','');label.maxLength=60;label.placeholder='例如：备用方案 / 换用另一模型';
  const targetSel=el('select','');
  for(const r of neighbors('main').filter(r=>usable(r)&&!r.portal&&relationAllowed('main',r.id,'send')))targetSel.append(new Option(r.name,r.id,false,r.id===state.target));
- const msg=el('textarea','');msg.rows=4;msg.maxLength=24000;msg.value=nodes[0]?.message||'';
+ const msg=el('textarea','');msg.rows=4;msg.value=nodes[0]?.message||'';
  const bkLabel=el('label',''),bkChk=el('input','');bkChk.type='checkbox';
  const backupTitle=el('span','');bkLabel.append(bkChk,backupTitle);
  const submit=button('创建并运行分支',async()=>{
+  if(!messageFits(msg))return;
   try{
    const res=await api('branch_task',{id:sourceId,label:label.value.trim(),target:targetSel.value,message:msg.value.trim(),backup:bkChk.checked});
    notify('已创建分支任务');await poll();if(currentPage(body))taskDetail(res.id)

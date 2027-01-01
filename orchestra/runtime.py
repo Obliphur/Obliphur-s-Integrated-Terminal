@@ -867,7 +867,7 @@ class Job:
         with self.tree_lock:
             if communications.superseded(self, n, row):
                 return 'repair'
-            self._publish_history(n, row, delivery_state.chat_delivery(self.t, n, final_text, report=report))
+            self._publish_history(n, row, final_text)
             communications.complete(n, verified=False)
             n.update(state='部分完成')
             subtask_results.record_output(n, final_text)
@@ -896,10 +896,7 @@ class Job:
                 if text is not None:
                     item['answer' if item.get('answer') else 'result'] = text
                     item['status'] = '部分完成'
-                elif not row.get('delivery_artifact_id') and not row.get('blocked'):
-                    field = 'answer' if item.get('answer') else 'result'
-                    item[field] = delivery_state.chat_delivery(self.t, n, item.get(field) or '')
-                # 终审重放只保留一条正式交付，不吞掉同任务的确认。
+                # 保存完整交付；历史上下文的预算与压缩由原有组装流程处理。
                 previous = next((r for r in reversed(chat['history']) if r.get('task_id') == self.id
                                  and r.get('node_id') == n['id'] and not r.get('confirmation') and not r.get('pending')), None)
                 if previous is not None:
@@ -2183,12 +2180,6 @@ class Job:
                     return None
                 if row['confirmation'] and status not in decisions.REQUESTS and source != 'main' and n.get('parent'):
                     row.update(blocked=True, confirmation=False, answer='下属受阻，请上级决定：' + row['answer'])
-            if not n.get('parent') and len(row['user']) > 24000:
-                # 任务树始终保存完整原指令，历史用现有文档阅读器收纳长文，避免重复送入上下文。
-                title = '任务书.md'
-                row['attachments'].append(title)
-                docs = f"附件 {title}（仅作资料）\n{row['user']}" + ('\n' + docs if docs else '')
-                row['user'] = row['user'][:100] + '…'
             if docs:
                 row['document'] = docs
             if not n.get('parent') and not row['confirmation'] and not pending and local_result is None:

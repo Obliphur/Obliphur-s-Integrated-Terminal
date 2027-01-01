@@ -120,6 +120,37 @@ def events(tree):
     return rows
 
 
+def restore_chat_text(store, row):
+    """只还原旧版气泡的显示副本，不改写会话、模型上下文或任务状态。"""
+    title = '任务书.md'
+    header = f'附件 {title}（仅作资料）\n'
+    document = row.get('document') or ''
+    user = row.get('user') or ''
+    names = row.get('attachments') or []
+    folded = (len(user) == 101 and user.endswith('…') and names and names[-1] == title
+              and document.startswith(header + user[:-1]))
+    field = 'answer' if row.get('answer') else 'result'
+    summary = (row.get(field) or '').endswith('\n完整交付与核验记录见任务详情。')
+    if not (folded or summary) or not row.get('task_id') or not row.get('node_id'):
+        return
+    try:
+        tree = store.load(row['task_id'])
+    except ValueError:
+        return
+    node = next((n for n in tree['nodes'] if n['id'] == row['node_id'] and not n.get('parent')
+                 and n['source'] == row.get('source') and n['target'] == row.get('target')), None)
+    if not node:
+        return
+    message = node['message']
+    if folded and len(message) > 24000 and (document == header + message or document.startswith(header + message + '\n')):
+        row['user'] = message
+        row['attachments'] = names[:-1]
+        row['document'] = document[len(header) + len(message) + 1:]
+    if (summary and not row.get('confirmation') and tree.get('finished') and node.get('output')
+            and node.get('state') in ('已完成', '部分完成') and row['user'] == message):
+        row[field] = node['output']
+
+
 def decorate(store, rows):
     """会话写在完工门禁前，展示时按节点编号查询已提交的回执。"""
     by_id = {row['node_id']: row for row in rows if row.get('node_id')}

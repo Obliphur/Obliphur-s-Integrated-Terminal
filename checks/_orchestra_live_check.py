@@ -44,7 +44,7 @@ def check(root):
                 while not path.exists() and time.monotonic() < deadline and not ctx['cancel'].wait(.03):
                     pass
                 assert path.exists(), '审批被兄弟任务阻塞'
-            return reply(result=who+'已交付')
+            return reply(result=who+'已交付'+('结果。'*1500+'全文交付结束🎻' if who == '主管' else ''))
         messages.append(message)
         if len(messages) == 1:
             entered.set()
@@ -62,7 +62,7 @@ def check(root):
 
     with patch('orchestra.runtime.turn', side_effect=model):
         try:
-            running = queue('核对初稿')
+            running = queue('核对初稿' + '正文。'*3170+'尾' + '聊天末尾🎻')
             assert entered.wait(8)
             row = api('jobs')[0]
             assert row['status'] == '执行中' and not row['done'] and row['events'][-1] == '主管 · 处理中', row
@@ -78,7 +78,7 @@ def check(root):
             assert api('task_detail', id=running)['state']['status'] == '已暂停'
             assert api('cancel_active', confirmed=True, versions={running: row['rev']})['count'] == 0
             api('pause', value=False)
-            queued = queue('同一员工排队')
+            queued = queue('同一员工排队'+'🎻'*47993+'终')
             assert [j['status'] for j in api('jobs', view='summary')['jobs']] == ['执行中', '排队中']
             browser(hub, root, Path(__file__).with_suffix('.js'))
             for ident in (running, queued):
