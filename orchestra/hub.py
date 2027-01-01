@@ -901,6 +901,13 @@ class Hub:
                     require(not desk.busy and not any(j.desk is desk and not j.finished for j in self.jobs.values()),
                             '任务期间请勿更改时长')
                     g['seconds'] = req['seconds']
+                if 'auxiliary_profile' in req and req['auxiliary_profile'] != g.get('auxiliary_profile', ''):
+                    from .profiles import auxiliary_api
+                    require(not desk.busy and not any(j.desk is desk and not j.finished for j in self.jobs.values()),
+                            '任务期间请勿更改轻量辅助模型')
+                    if req['auxiliary_profile'] != '':
+                        auxiliary_api(catalog, req['auxiliary_profile'])
+                    g['auxiliary_profile'] = req['auxiliary_profile']
                 auto_changed = req.get('auto_defaults', g.get('auto_defaults', {})) != g.get('auto_defaults', {})
                 limits_changed = req.get('profile_limits', g.get('profile_limits', {})) != g.get('profile_limits', {})
                 if auto_changed:
@@ -991,6 +998,7 @@ class Hub:
                 for r in g.get("rooms", []):
                     require(r.get("mode", "controlled") != "native" and r.get("level", 0) <= 1,
                             "AI 方案不能直接启用原生模式或高于 L1 的写入权限")
+                g = dict(g, auxiliary_profile='')
                 target_mode = req.get("target", "new_canvas")
                 if target_mode == "new_canvas":
                     name = str(req.get("name", "")).strip()
@@ -1008,14 +1016,15 @@ class Hub:
                         "任务仍在运行，请先等待完成或取消")
                 current = board.load(desk.folder)
                 require(req.get("revision") == current["revision"], "画布已更新，请刷新后重试")
-                g = dict(g, revision=current["revision"])
+                g = dict(g, revision=current["revision"], auxiliary_profile=current.get('auxiliary_profile', ''))
                 updated = board.update(desk.folder, g)
                 return {"id": key, "board": updated}
             if op=="new_canvas":
                 name = req["name"].strip()
                 require(0<len(name)<=40 and name not in self.index.values(), "画布名称为空或重复")
                 uid = secrets.token_hex(8)
-                g = req["graph"]
+                # 新画布不继承对额外模型的外发选择，包括复制、导入。
+                g = dict(req["graph"], auxiliary_profile='')
                 board.detach_portals(g)
                 g["revision"] = 0
                 if req.get("imported"):
@@ -1043,7 +1052,11 @@ class Hub:
                 self._refresh_memory_profiles()
                 return updated
             if op=="config_save":
-                bound = {r.get(k) for cid in self.index for r in board.load(self.desk(cid).folder)["rooms"] for k in ("profile","backup")}
+                bound = set()
+                for cid in self.index:
+                    graph = board.load(self.desk(cid).folder)
+                    bound.add(graph.get('auxiliary_profile'))
+                    bound.update(r.get(k) for r in graph['rooms'] for k in ('profile', 'backup'))
                 updated = catalog.modify(req,bound)
                 self._refresh_memory_profiles()
                 for existing in self.desks.values():
@@ -1569,6 +1582,8 @@ class Hub:
                 require(not any(j.desk is desk and not j.finished for j in self.jobs.values()),"任务期间请勿更改画布")
                 with desk.lock:
                     previous = board.load(desk.folder)
+                    # 只有画布属性可变更辅助配置；布局撤销、旧客户端保存都沿用当前值。
+                    req = dict(req, board=dict(req['board'], auxiliary_profile=previous.get('auxiliary_profile', '')))
                     graph = desk.request(req)
                     if key not in self.idle_ready or self._idle_settings(previous) != self._idle_settings(graph):
                         self._refresh_idle(key, desk, graph)

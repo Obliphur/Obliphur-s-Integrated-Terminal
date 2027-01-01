@@ -225,12 +225,15 @@ def _visible(db, graph, rooms, owner, category, current, query, tools, *, shared
     return [r for _,r in sorted(items,key=lambda x:-x[0])]
 
 
-def recall(job, n, tools):
+def recall(job, n, tools, *, hints=None):
     if (job.t.get('scheduled') or job.t.get('portal_hops') or n.get('kind')=='notice' or n.get('lightweight')
             or n.get('pending') or n.get('budget_reply') or n.get('coordinator')):
         return ''
     query, owner = n['message'], n['target']
-    label = topic(query)
+    hints = hints or {}
+    label = hints.get('topic') or topic(query)
+    if hints.get('terms'):
+        query = ' '.join(hints['terms']) + ' ' + query
     if not label and len(query.strip()) < 5:
         return ''
     try:

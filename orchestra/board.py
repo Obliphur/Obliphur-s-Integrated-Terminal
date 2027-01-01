@@ -16,7 +16,7 @@ def initial():
                 edges=[["main", "one"], ["main", "two"]],
                 profiles=[dict(id="demo", name="离线演示", provider="demo", model="", instruction="")],
                 budget_tokens=0, budget_cost=0.0, budget_policy="warn", priority="normal",
-                economy_route=False, max_concurrency=2)
+                economy_route=False, max_concurrency=2, auxiliary_profile='')
 
 
 def require(ok, message="画布数据无效"):
@@ -83,6 +83,9 @@ def validate(board):
     metering.settings({}, board)
     require(type(board.get('max_concurrency', 2)) is int and 1 <= board.get('max_concurrency', 2) <= 32, '并发上限无效')
     require(type(board.get('economy_route', False)) is bool, '经济路由开关无效')
+    auxiliary = board.get('auxiliary_profile', '')
+    require(isinstance(auxiliary, str) and (not auxiliary or re.fullmatch(r'oit:[a-zA-Z0-9_-]{1,80}', auxiliary)),
+            '轻量辅助模型须使用 OIT 共享配置')
     limits = board.get('profile_limits', {})
     require(isinstance(limits, dict) and len(limits) <= 500, '配置限额无效')
     for key, row in limits.items():

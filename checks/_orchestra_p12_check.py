@@ -61,6 +61,11 @@ def check(root, args):
     hub = Hub(Desk(root / "Orchestra"))
     try:
         check_clear_all(hub)
+        # 仅校验画布绑定及清空，离线演示任务不建立模型连接。
+        resolve = hub.main.catalog.resolve
+        hub.main.catalog.resolve = lambda ref: (dict(preset='custom', model='small', protocol='openai',
+                                                     base_url='http://localhost:11434/v1')
+                                                if ref == 'oit:aux_test' else resolve(ref))
         graph = board.initial()
         graph["rooms"][1].update(profile="demo", policy="always")
         hub.request(dict(op="save_board", board=graph))

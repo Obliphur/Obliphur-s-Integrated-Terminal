@@ -139,6 +139,7 @@ const TaskCenter = (() => {
     const attempts=diag.unsent_probes?'模型调用尝试':'模型';
     const probes=diag.cli_probe_ms||diag.unsent_probes?` · 含预检 ${seconds(diag.cli_probe_ms)}${diag.unsent_probes?`（未发送 ${diag.unsent_probes} 次）`:''}`:'';
     detail.append(el('div',`${attempts} ${diag.calls||0} 次 · 累计 ${seconds(diag.model_ms)} · 失败 ${diag.failures||0} 次${probes}`));
+    if(diag.auxiliary_calls)detail.append(el('div','其中轻量辅助 '+diag.auxiliary_calls+' 次 · '+(diag.auxiliary_tokens||0)+' Token'));
     if(diag.direct_images||diag.delegated_images)detail.append(el('div',`带图请求回执 · 直发 ${diag.direct_images||0} 张次 · 委派 ${diag.delegated_images||0} 张次`));
     if(diag.generated_images)detail.append(el('div',`生图落盘 ${diag.generated_images} 张 · 随请求发送参考图 ${diag.generation_references||0} 张次`));
     if(diag.first_count)detail.append(el('div',`平均首字 ${seconds(diag.first_ms/diag.first_count)}（${diag.first_count} 次流式观测）`));

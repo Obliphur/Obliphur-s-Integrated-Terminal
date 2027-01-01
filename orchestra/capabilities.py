@@ -60,7 +60,12 @@ def _single_edit(text, node):
                          r'\b(?:git|test|run|build|create|dispatch|mcp)\b', intent)
 
 
-def focus(room, tools, message, *, stage='', provider='', node=None):
+def candidates(tools):
+    """只提供现有权限内可按需展开的工具名，不带路径、签名或扩展说明。"""
+    return {name for name in tools if name in _OPTIONAL or name.startswith('mcp_')}
+
+
+def focus(room, tools, message, *, stage='', provider='', node=None, suggested=()):
     """从当前完整授权表生成独立视图；绝不把此视图当下一轮授权表。"""
     node = node or {}
     plan = room.get('tool_plan', 'auto')
@@ -87,7 +92,10 @@ def focus(room, tools, message, *, stage='', provider='', node=None):
         if stage or bound_write:
             keep.add('update_plan')
     elif plan == 'auto':
+        # 语义提示只补充初始自动方案；阶段约束、显式点名、发现记录和只读纠错始终优先。
         related = _related(text)
+        if suggested and not stage and not node.get('instructions'):
+            related.update(candidates(tools).intersection(suggested))
         # 不明需求保留通用读写；明确查询时按阶段逐步展开编辑和程序工具。
         hidden.update(_OPTIONAL)
         keep.update(related)

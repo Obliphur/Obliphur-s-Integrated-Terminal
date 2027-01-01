@@ -1929,6 +1929,14 @@ async function canvasPage(tab='list'){
  const minutes=el('input','');minutes.type='number';minutes.min=1;minutes.max=1440;minutes.required=true;
  minutes.value=Math.max(1,Math.round((board.seconds||600)/60));
  const resourceOptions=canvasResources();
+ const auxiliary=el('select'),lAux=el('label','轻量辅助模型');
+ auxiliary.name='auxiliary_profile';auxiliary.add(new Option('不使用 · 本地匹配',''));
+ for(const p of catalog.rows)if(p.provider==='api'&&p.protocol!=='cli'&&p.id.startsWith('oit:')){
+  auxiliary.add(new Option(p.name+(p.model?' · '+p.model:''),p.id))
+ }
+ const selected=board.auxiliary_profile||'';
+ if(selected&&![...auxiliary.options].some(o=>o.value===selected))auxiliary.add(new Option('配置已失效 · 本地匹配',selected));
+ auxiliary.value=selected;lAux.append(auxiliary);
  const defaults=autoEditor([board.auto_defaults||{}],true),autoBox=el('details','','roomSec');
  autoBox.append(el('summary','默认自动策略'),defaults.panel);
  const lMin=el('label','任务总时长（分钟）');lMin.append(minutes);
@@ -1953,13 +1961,13 @@ async function canvasPage(tab='list'){
    if(!minutes.reportValidity()||!defaults.valid())return;
    const options=resourceOptions.value();if(!options)return;
    const res=await api('update_canvas',{...options,name:nextName,theme,bg,seconds:Number(minutes.value)*60,
-    auto_defaults:defaults.apply({}),revision:board.revision});
+    auxiliary_profile:auxiliary.value,auto_defaults:defaults.apply({}),revision:board.revision});
    adoptBoard(res.board);
    if(currentPage(body))$('tools').close();notify('画布设置已保存')
   }catch(e){fail(e)}
  },'primary'));
  const lName=el('label','画布名称');lName.append(nameInput);
- body.append(lName,lMin,el('span','主题颜色'),dots,bgRow,autoBox,resourceOptions.panel,saveRow);return
+ body.append(lName,lAux,lMin,el('span','主题颜色'),dots,bgRow,autoBox,resourceOptions.panel,saveRow);return
  }
  const linkedIds=new Set(cur?.linked||[]);
  if(linkedIds.size){

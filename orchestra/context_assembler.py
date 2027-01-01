@@ -282,7 +282,7 @@ def _focus(node):
 def assemble(tree, node, room, *, window, docs='', shared_paths=(), shared_artifacts=(),
              guide=None, recovery_note='', delivery_note='', tools=None, protocol_tokens=0, scale=1.0,
              auto_compact=True, is_agy=False, compact_ratio=1.0, mark_inline=True, rooms=None,
-             max_chars=None, store=None, remember_excerpts=False):
+             max_chars=None, store=None, remember_excerpts=False, search_terms=()):
     """组装 L0–L5 工作消息并输出结构化诊断报告（不含任何正文）。"""
     scale = max(0.5, min(2.5, float(scale or 1.0)))
     auto_compact = auto_compact and room.get('auto_compact', True)
@@ -379,14 +379,14 @@ def assemble(tree, node, room, *, window, docs='', shared_paths=(), shared_artif
                 l3_chars = max(240, int(max_chars) - fixed_est)
             step_text, step_stats = work_state.context_with_stats(
                 tree, node, room, window,
-                stage=stage_text, query_terms=focus or (original[:240],),
+                stage=stage_text, query_terms=(focus or (original[:240],)) + tuple(search_terms),
                 char_budget=l3_chars, scale=scale, token_budget=max(1, budgets['L3']),
                 fixed_tokens=l0_l1_tokens, store=store, live=live,
                 remember_excerpts=bool(remember_excerpts and not policy['level'] and compact_ratio == 1),
             )
         else:
             # 关闭自动压缩时不按任意字符数截断或去重；真实模型窗口、命令行限制由发送层处理。
-            idx = work_state.index_text(tree, node, room, 4000, stage=stage_text, query_terms=(node.get('message', '')[:240],), live=live)
+            idx = work_state.index_text(tree, node, room, 4000, stage=stage_text, query_terms=(original[:240], *search_terms), live=live)
             steps_body = '\n'.join(steps)
             step_text = (steps_body + '\n' + idx) if (steps_body and idx) else (steps_body or idx)
             step_stats['kept_steps'] = len(steps)

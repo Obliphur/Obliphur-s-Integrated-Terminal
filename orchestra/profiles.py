@@ -14,6 +14,18 @@ FIELDS = ("model", "protocol", "base_url", "command", "effort", "image_quality",
 CLI = {"claude_code": "claude", "codex": "codex", "antigravity": "agy"}
 
 
+def auxiliary_api(catalog, ref):
+    """辅助模型只接受已配置的文本接口，不启动客户端或继承员工会话。"""
+    require(isinstance(ref, str) and ref.startswith('oit:'), '请选择 OIT 共享配置')
+    profile = catalog.resolve(ref)
+    require(profile.get('preset') not in CLI_PROVIDERS and not ai.is_cli_profile(profile), '轻量辅助模型仅支持 API')
+    try:
+        ai.check_profile(profile)
+    except ai.AIError as exc:
+        raise ValueError('请先完善轻量辅助模型的 API 配置') from exc
+    return profile
+
+
 def ensure_secure(data_dir):
     """数据目录已启用 OIT 加密时自动挂载密钥，避免读出密文或误写明文。"""
     target = os.path.abspath(os.fspath(data_dir))
@@ -143,7 +155,7 @@ class Catalog:
             require(cid in cfg.profiles and cfg._visible(cid), "找不到配置")
         try:
             if req.get("remove"):
-                require("oit:"+cid not in bound, "请先解除员工绑定")
+                require("oit:"+cid not in bound, "请先解除员工或画布绑定")
                 require(cid not in cfg.assign.values() and cid not in cfg.task_assign.values()
                         and cid != cfg.provider, "OIT 正在使用该配置")
                 require(cfg.remove_config(cid), "无法删除该配置")

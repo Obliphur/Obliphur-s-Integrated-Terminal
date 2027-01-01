@@ -14,7 +14,7 @@ import time
 from . import approvals, artifacts, areas, board, bridge, memories, org_adjust, protocol, relations, metering, scheduler, tasks, verifier, workspace
 from .board import require
 from . import image_tool, chat_images, communications, files_flow, decisions, idle_context, work_progress, delegation, experience, acceptance, work_state, loop_guard, progress_eval, telemetry, devkit
-from . import delivery_state, tool_registry, tool_dispatch, tool_queue, tool_recovery, capabilities, team_flow, subtask_results, context_assembler
+from . import auxiliary, delivery_state, tool_registry, tool_dispatch, tool_queue, tool_recovery, capabilities, team_flow, subtask_results, context_assembler
 from .engine import ClientProbeFailed, PromptBlocked, turn
 from .stream import preview
 from .recovery import TRANSIENT, REBUILD, classify_error as _classify_error
@@ -340,14 +340,14 @@ class Job:
                     others = [v for k, v in self.budget_holds.items() if k != key]
                     reason = metering.shortage(tree, tokens + sum(x[0] for x in others),
                                                cost + sum(x[1] for x in others))
-                    if not reason or policy == 'warn':
+                    if not reason or policy == 'warn' or ctx.get('_auxiliary'):
                         break
                     # 先等在途分支按实结算，避免仅因预留而打断用户。内部重发已持有额度，不能互等。
                     if key in self.budget_holds:
                         break
                     self.budget_ready.wait(.2)
                 if reason:
-                    if policy == 'pause' or (switch and not ctx.get('usage_events')):
+                    if ctx.get('_auxiliary') or policy == 'pause' or (switch and not ctx.get('usage_events')):
                         raise metering.BudgetBlocked(reason)
                     if not tree.get('budget_warning'):
                         tree['budget_warning'] = reason + '，按预算策略继续执行'
@@ -445,6 +445,9 @@ class Job:
             if reply:
                 metering.pressure(self.t, n, stats, ctx.get('_compact_limit'), target=ctx.get('_work_budget'))
             diag=telemetry.finish(self.t,ctx,started,message,raw,failed=failed)
+            if ctx.get('_auxiliary'):
+                diag['auxiliary_calls'] = diag.get('auxiliary_calls', 0) + 1
+                diag['auxiliary_tokens'] = diag.get('auxiliary_tokens', 0) + stats[0] + stats[1]
             if not stats[4] and stats[0]:
                 diag['measured_input'] = diag.get('measured_input', 0) + stats[0]
                 diag['measured_cached'] = diag.get('measured_cached', 0) + stats[2]
@@ -2743,9 +2746,13 @@ class Job:
         if mode != 'controlled' or self.t['scheduled']:
             room = dict(room, level=0, mounts=[], agent=False)
         connected, grants, tools = self._refresh_links(target, n, room)
+        hints = auxiliary.prepare(self, n, room, tools)
+        query = n['message'] if n.get('parent') else n['message'] + ' ' + self.t['criterion']
+        if hints.get('terms'):
+            query += ' ' + ' '.join(hints['terms'])
         ctx = dict(cancel=self.cancel, log=self.log, policy=policy, images=images if not n.get('images_sent') else [],
                    bridge='courses' in tools or 'progress' in tools, tool_protocol='auto',
-                   notes=memories.format_for_prompt(self.desk, room, n['message'] if n.get('parent') else n['message'] + ' ' + self.t['criterion'],
+                   notes=memories.format_for_prompt(self.desk, room, query,
                                                     graph=self.graph, task_id=self.id, budget_tokens=900),
                    tools=tools, store=chat.setdefault('store', {}),
                    info=dict(folders=areas.aliases(room), room=room['name'], sender=self._room_name(n['source']),
@@ -2759,7 +2766,7 @@ class Job:
         self._extract_constraints(n, chat, grants, ctx)
         n['plain_dialog'] = mode == 'chat' and chat['provider'] not in ('agy', 'codex', 'claude')
         if mode == 'controlled' and chat['provider'] not in ('demo', 'agy'):
-            method = experience.recall(self, n, tools)
+            method = experience.recall(self, n, tools, hints=hints)
             if method:
                 ctx['notes'] += chr(10) + method
         advice_key, base_notes = None, ctx['notes']
@@ -2778,6 +2785,7 @@ class Job:
             if not n.get('parent') and focus.get('on_success'):
                 stage += ' ' + focus['on_success'].partition(':')[0]
             visible=capabilities.focus(room,tools,n['message'],stage=stage,provider=chat['provider'],
+                                       suggested=hints.get('tools', ()),
                                        node=dict(n,criterion=self.t['criterion'],files=self.t.get('files'),
                                                  stage_write=focus.get('on_success', '').startswith('write:')))
             ctx['tools']=team_flow.visible(visible)
@@ -2921,6 +2929,7 @@ class Job:
                             mark_inline=True,
                             rooms=self.rooms,
                             max_chars=compact_max_chars, store=self.db, remember_excerpts=True,
+                            search_terms=hints.get('terms', ()) if not n.get('instructions') else (),
                         )
                     if chat['provider'] == 'agy':
                         ctx['step_text'] = assembled['step_text']

@@ -113,7 +113,17 @@ async function autoPolicies(page){
   });
   const profile=async()=>{await page.click('.resourceBox summary');await page.selectOption('[aria-label="单独设置配置"]','demo')};
   const windowSize=page.locator('[name=context_window_tokens]');
+  await page.evaluate(()=>catalog.rows.push({id:'oit:aux_test',name:'离线辅助',provider:'api',model:'small',ready:true}));
   await canvas();
+  const helper=page.locator('#tools [name=auxiliary_profile]');
+  assert.equal(await helper.count(),1);
+  assert.equal(await helper.inputValue(),'');
+  assert.equal(await helper.locator('option').first().textContent(),'不使用 · 本地匹配');
+  assert.equal(await helper.locator('option[value=demo]').count(),0);
+  await helper.selectOption('oit:aux_test');await saveCanvas();
+  assert.equal(await page.evaluate(async()=>(await api('board')).board.auxiliary_profile),'oit:aux_test');
+  await canvas();assert.equal(await helper.inputValue(),'oit:aux_test');
+  await helper.selectOption('');
   assert.equal(await page.inputValue('#canvasCompactPercent'),'25');
   await page.fill('#canvasCompactPercent','40');await page.click('#canvasAutoWorkMemory');
   await page.click('.resourceBox summary');
@@ -125,6 +135,8 @@ async function autoPolicies(page){
   const defaults={compact_percent:40,auto_work_memory:true};
   assert.deepEqual(await get(),[defaults,{},{},{}]);
   assert.equal(await page.evaluate(()=>board.profile_limits?.demo),undefined);
+  assert.equal(await page.evaluate(async()=>(await api('board')).board.auxiliary_profile),'');
+  await page.evaluate(()=>{catalog.rows=catalog.rows.filter(p=>p.id!=='oit:aux_test')});
   await open();
   assert.equal(await page.inputValue('#compactPercent'),'40');
   assert.equal(await page.getAttribute('#autoWorkMemory','aria-pressed'),'true');

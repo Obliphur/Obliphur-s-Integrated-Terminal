@@ -338,7 +338,7 @@ def compute_room_states(tree, rooms_by_id=None):
     rnames = {k: (v.get('name', k) if isinstance(v, dict) else str(v)) for k, v in (rooms_by_id or {}).items()}
     states = {}
     edges = []
-    title = (nodes[0]['message'][:80] if nodes else '') or tree.get('task', '')
+    title = tree.get('display_title') or (nodes[0]['message'][:80] if nodes else '') or tree.get('task', '')
 
     def put(rid, kind, **extra):
         cur = states.get(rid)
@@ -404,7 +404,8 @@ def _simple_chat(tree, node):
     # 按完工事实分组，不推断用户意图。无历史证据、带审批或产生交付的任务宁可多列出。
     if (not tree.get('finished') or tree.get('status') != '已完成' or len(tree['nodes']) != 1
             or node.get('source') != 'main' or node.get('kind') != 'normal' or node.get('action') != 'send'
-            or tree.get('calls') != 1 or tree.get('runs') != 1 or not node.get('output')
+            or tree.get('calls') != 1 + (tree.get('diagnostics') or {}).get('auxiliary_calls', 0)
+            or tree.get('runs') != 1 or not node.get('output')
             or node.get('native_dir') or node.get('provider') == 'agy' or len(node['output']) > 2000):
         return False
     if any(tree.get(k) for k in ('error', 'question', 'effect', 'approval', 'schedule_warnings', 'scheduled',
@@ -555,7 +556,7 @@ def public(tree, rooms_by_id=None, graph=None):
                 active_rooms=active_rooms, simple_chat=_simple_chat(tree, first), resume_at=tree.get('resume_at', 0),
                 offline_wait=tree['status']=='冷却重试中' and bool(n.get('offline_wait')),
                 context_rooms=[] if tree['finished'] else sorted({node['target'] for node in tree['nodes']}),
-                status=tree['status'], task=tree['task'], title=first['message'][:100], message=first['message'][:4000], created=tree['created'], events=tree['events'][-50:],
+                status=tree['status'], task=tree['task'], title=tree.get('display_title') or first['message'][:100], message=first['message'][:4000], created=tree['created'], events=tree['events'][-50:],
                 schedule_warnings=tree.get('schedule_warnings', []),
                 stop_report=_stop_report(tree, first), ended=tree.get('run_ended', 0),
                 error=tree['error'], confirmation=bool(tree['question']), question=tree['question'], form=forms.public(tree),
@@ -797,8 +798,9 @@ class Store:
     def archived(self, query='', offset=0):
         with self.open() as db:
             rows = db.execute('''SELECT t.snapshot FROM task_archive a JOIN tasks t ON t.id=a.id
-                WHERE instr(lower(json_extract(t.snapshot,'$.nodes[0].message')), lower(?))>0
-                ORDER BY a.stamp DESC,t.updated DESC LIMIT 51 OFFSET ?''', (query[:100], max(0,int(offset)))).fetchall()
+                WHERE instr(lower(json_extract(t.snapshot,'$.nodes[0].message')), lower(?1))>0
+                   OR instr(lower(json_extract(t.snapshot,'$.display_title')), lower(?1))>0
+                ORDER BY a.stamp DESC,t.updated DESC LIMIT 51 OFFSET ?2''', (query[:100], max(0,int(offset)))).fetchall()
         return dict(rows=[brief(public(json.loads(s))) for s, in rows[:50]], more=len(rows)>50)
 
     def recent(self):
@@ -920,7 +922,7 @@ class Store:
                 continue
             t_root = t.get('branch_root') or t['id']
             if t_root == root_id or t.get('branch_of') == ident or ident == t.get('branch_of'):
-                out.append(dict(id=t['id'], title=t['nodes'][0]['message'][:80], status=t['status'],
+                out.append(dict(id=t['id'], title=t.get('display_title') or t['nodes'][0]['message'][:80], status=t['status'],
                                 branch_of=t.get('branch_of',''), branch_label=t.get('branch_label',''),
                                 finished=bool(t['finished'])))
         return out

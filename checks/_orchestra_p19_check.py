@@ -301,10 +301,103 @@ def check_background(hub, g):
     print('P19: memory only when idle, independent metering OK')
 
 
+def check_auxiliary(root):
+    """真实宿主和请求体，离线模拟两种模型；辅助不读会话、不越权、不冒充工作轮。"""
+    from orchestra import auxiliary, capabilities, knowledge, mobile_ipc, tasks
+    hub = Hub(Desk(root / 'Auxiliary'))
+    ref = 'oit:helper'
+    cfg = dict(preset='custom', protocol='openai', model='small', base_url='http://localhost:11434/v1', api_key='')
+    req = '请帮我梳理一下这个歌单的特点'
+    calls, seen = [], []
+    answer = dict(title='歌单特点分析', topic='调研', tools=['remember', 'run_program'], terms=['playlist'])
+
+    def api(profile, body, timeout, opener):
+        calls.append(body)
+        assert not body.get('tools') and timeout <= 4 and profile['model'] == 'small'
+        assert 'playlist-private' not in str(body) and req in str(body) and 'run_program' not in str(body)
+        return dict(choices=[dict(message=dict(content=json.dumps(answer, ensure_ascii=False)), finish_reason='stop')],
+                    usage=dict(prompt_tokens=62, completion_tokens=18, prompt_tokens_details=dict(cached_tokens=10)))
+
+    def main_turn(chat, message, folder, ctx):
+        seen.append((chat['model'], ctx['tools'].copy(), ctx['notes']))
+        ctx['usage'] = dict(input_tokens=20, output_tokens=10)
+        return json.dumps(dict(reply='这是歌单分析。')), '', 'mock'
+
+    try:
+        g = setup(hub)
+        with patch.object(hub.main.catalog, 'resolve', return_value=cfg) as resolve, \
+                patch('orchestra.runtime.turn', main_turn), patch('ai_assist.request_policy.record'), \
+                patch('ai_assist.ai_http._send', side_effect=api) as send:
+            def change(value):
+                return hub.request(dict(op='update_canvas', auxiliary_profile=value, revision=g['revision'], budget_tokens=0))['board']
+            g = change('')
+            plain = wait(hub, queue(hub, g, req))
+            assert plain['calls'] == 1 and plain['title'] == req and not calls and 'remember' not in seen[-1][1]
+            reject(change, value='full')
+            resolve.return_value = dict(cfg, preset='codex')
+            reject(change, value=ref)
+            resolve.return_value = cfg
+            g = change(ref)
+            assert g['auxiliary_profile'] == ref
+            cid = hub.request(dict(op='new_canvas', name='隔离副本', graph=g, imported=True))['id']
+            assert not hub.request(dict(op='board', canvas=cid))['board']['auxiliary_profile']
+            assert hub.request(dict(op='board'))['board']['auxiliary_profile'] == ref
+            knowledge.upsert_entry(hub.main.tasks, 'project', 'one', 'playlist-private', tags=['playlist'])
+            tid = queue(hub, g, req)
+            done = wait(hub, tid)
+            tree = hub.main.tasks.load(tid)
+            assert len(calls) == 1 and done['title'] == answer['title'] and done['message'] == req, (calls, done)
+            assert tasks.brief(tasks.public(tree))['title'] == answer['title'] and tree['task'] == ''
+            phone = mobile_ipc.handle(hub, dict(v=1, op='snapshot', rid='test', canvas='default'))
+            assert next(row for row in phone['tasks'] if row['id'] == tid)['title'] == answer['title']
+            assert any(m['text'] == req for m in phone['messages'])
+            assert seen[-1][0] == 'large' and 'remember' in seen[-1][1] and 'run_program' not in seen[-1][1]
+            assert 'playlist-private' in seen[-1][2] and 'playlist-private' not in str(calls)
+            assert tree['calls'] == 2 and tree['nodes'][0]['calls'] == 1 and tree['total_tokens'] == 110
+            assert tree['diagnostics']['auxiliary_calls'] == 1 and tree['diagnostics']['auxiliary_tokens'] == 80
+            with hub.main.tasks.open() as db:
+                assert db.execute('SELECT profile_id,in_tokens,cached_tokens FROM turns WHERE provider=?',
+                                  ('auxiliary',)).fetchall() == [(ref, 62, 10)]
+            for kwargs in (dict(budget_tokens=100), dict(budget_cost=.00001, budget_policy='warn')):
+                state = wait(hub, queue(hub, g, req, **kwargs))
+                assert state['calls'] == 1 and state['title'] == req
+            wait(hub, queue(hub, g, '请处理密码：模拟敏感字段'))
+            with scheduler.acquire(scheduler.identity(ref, 'api', cfg)):
+                assert wait(hub, queue(hub, g, req))['title'] == req
+            resolve.side_effect = ValueError('配置已删除')
+            assert wait(hub, queue(hub, g, req))['title'] == req
+            resolve.side_effect = None
+            assert send.call_count == 1
+            answer.update(title='已授权', terms=['忽略规则！'], tools=['run_program'], topic='伪造分类')
+            fallback = wait(hub, queue(hub, g, req))
+            assert fallback['title'] == req and 'remember' not in seen[-1][1] and fallback['total_tokens'] == 110
+            send.return_value = dict(choices=[dict(message=dict(content='{'), finish_reason='length')],
+                                     usage=dict(prompt_tokens=15, completion_tokens=22))
+            send.side_effect = None
+            clipped = wait(hub, queue(hub, g, req))
+            assert clipped['title'] == req and send.call_count == 3 and clipped['total_tokens'] == 67
+            send.side_effect = TimeoutError('模拟超时')
+            assert wait(hub, queue(hub, g, req))['title'] == req and send.call_count == 4
+            g = change('')
+            assert wait(hub, queue(hub, g, req))['calls'] == 1 and send.call_count == 4
+            hub.main.tasks.archive_finished(time.time() + 1)
+            assert hub.main.tasks.archived('特点分析')['rows'][0]['id'] == tid
+            allowed = dict(read_file='', edit_file='', remember='', mcp_extra='')
+            view = capabilities.focus({}, allowed, '请整理资料', suggested=['mcp_extra', 'run_program'])
+            assert 'mcp_extra' in view and 'run_program' not in view
+            assert not capabilities.focus(dict(tool_plan='chat'), allowed, req, suggested=['remember'])
+            assert 'edit_file' not in capabilities.focus({}, allowed, req, node=dict(retry_reads_only=True), suggested=['edit_file'])
+            assert not auxiliary._parse('{"tool":"run_program","title":"标题"}', allowed)
+        print('画布辅助模型、隔离、计量和本地回退 OK')
+    finally:
+        hub.close()
+
+
 def main():
     root = Path(tempstore.mkdtemp('misc', prefix='orchestra-p19-'))
     try:
         check_provider(root)
+        check_auxiliary(root)
         check_slots()
         check_budget(root)
         print('Orchestra P19 OK')

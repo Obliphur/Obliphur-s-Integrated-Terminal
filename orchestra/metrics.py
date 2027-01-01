@@ -61,7 +61,7 @@ def summarize(store, graph, catalog_view):
     node_owner = {}
     for (snap,) in task_rows:
         t = json.loads(snap)
-        title = t.get('task') or t['nodes'][0]['message'][:100]
+        title = t.get('task') or t.get('display_title') or t['nodes'][0]['message'][:100]
         # 独立缓存仅在任务诊断中上报，不推算员工/配置归属，也不叠加到输入或费用。
         diag = t.get('diagnostics') or {}
         cache_read = diag.get('independent_cache_read_tokens', diag.get('cache_read_tokens', 0))
