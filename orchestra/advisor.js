@@ -47,8 +47,8 @@
         if(data.bottlenecks.length)table(out,['岗位','审核 / 秒','队列 / 秒','下属 / 秒','平均等待 / 秒','占比'],
           data.bottlenecks.map(x=>[x.room,x.kinds.review,x.kinds.queue,x.kinds.sub,x.avg_seconds,pct(x.wait_share)]));
         const details=el('details','');details.append(el('summary','模型与岗位'));
-        table(details,['岗位','配置','调用','驳回','补办','均耗 / ms','均费','诊断'],data.model_fit.map(x=>[
-          x.room,profileName(x.profile),x.calls,pct(x.rejection_rate),pct(x.repair_rate),x.avg_ms,x.avg_cost,x.signal||'—']));
+        table(details,['岗位','配置','调用','驳回','补办','均耗 / ms','诊断'],data.model_fit.map(x=>[
+          x.room,profileName(x.profile),x.calls,pct(x.rejection_rate),pct(x.repair_rate),x.avg_ms,x.signal||'—']));
         out.append(details);
         for(const x of data.idle)out.append(el('p',x.room+' · '+x.reason));
         for(const x of data.overlap)out.append(el('p',name(x.left)+' 与 '+name(x.right)+' · 职责相似度 '+x.similarity+'%'));
@@ -101,7 +101,7 @@
             const result=await api('org_compare',{before:t.before,after:t.id});
             if(!valid()||pick.value!==t.id)return;
             comparison.replaceChildren();
-            table(comparison,['指标','优化前','优化后','变化'],[['成功率 / %','success_rate'],['调用均耗 / ms','avg_ms'],['平均等待 / 秒','avg_wait_seconds'],['Token'+(result.before.estimated||result.after.estimated?'（含估算）':''),'total_tokens'],['预估费用','cost_est']].map(([label,key])=>[label,result.before[key],result.after[key],result.delta[key]]))
+            table(comparison,['指标','优化前','优化后','变化'],[['成功率 / %','success_rate'],['调用均耗 / ms','avg_ms'],['平均等待 / 秒','avg_wait_seconds'],['Token'+(result.before.estimated||result.after.estimated?'（含估算）':''),'total_tokens']].map(([label,key])=>[label,result.before[key],result.after[key],result.delta[key]]))
           }),comparison);
           pick.onchange=()=>comparison.replaceChildren()
         }

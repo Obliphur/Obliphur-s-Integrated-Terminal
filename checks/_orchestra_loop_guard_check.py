@@ -164,15 +164,14 @@ def history_batches():
 
 
 def historical_usage():
-    """按历史分段总量均摊，单价固定为基线估价，不能用于推断每轮实际账单。"""
+    """按历史分段总量均摊，仅用于验证计量归因。"""
     from orchestra import metering
-    rates = dict(input_price=1., cached_price=.25, output_price=3.)
     for rounds, inputs, cached, outputs in ((231,18012825,947872,124265), (31,2338484,118372,15278),
                                             (8,578105,47872,3920)):
         for j in range(rounds):
             usage = {k: total // rounds + int(j < total % rounds) for k, total in
                      [('input_tokens',inputs), ('cached_tokens',cached), ('output_tokens',outputs)]}
-            yield metering.measure(dict(usage=usage), '', '', rates)
+            yield metering.measure(dict(usage=usage), '', '')
 
 
 def mixed_history():
@@ -227,14 +226,14 @@ def mixed_history():
     assert next(windows, None) is None and next(usage, None) is None
     assert progress_eval.summary(node)['no_gain'] == 270 - last_gain
     assert (tree['in_tokens'], tree['cached_tokens'], tree['out_tokens']) == (20929414,1114116,143463)
-    assert abs(tree['cost_est'] - 20.524216) < 1e-9 and not tree['estimated_turns']
+    assert 'cost_est' not in tree and not tree['estimated_turns']
     diag = tree['diagnostics']['work_usage']
     assert diag['above_target'] == 270 and not diag.get('above_threshold')
     assert 'cost_pressure' not in node and 'stall_report' not in node
     groups = diag['after_progress']
     assert sum(r['calls'] for r in groups.values()) == 270 and groups['other']['calls'] == 8
-    assert abs(sum(r['cost_est'] for r in groups.values()) - tree['cost_est']) < 1e-9
-    print('P68 历史分段用量：20929414 输入、1114116 缓存、143463 输出，基线估价归因无重复 OK')
+    assert sum(r['total_tokens'] for r in groups.values()) == tree['total_tokens']
+    print('P68 历史分段用量：20929414 输入、1114116 缓存、143463 输出，用量归因无重复 OK')
     print(f'P68 重建 270 轮：453 读、348 无新增、243 计划仅初建、121 Git、18 次模拟验证；'
           f'末段第 {last_gain} 轮最后新增，仅归因不干预 OK')
 

@@ -125,7 +125,7 @@ def prepare(req, graph, catalog, store):
             cfg = {}
             memory = "\n".join(filter(None, [p.get("instruction", ""), r.get("memory", "")]))
         participants.append(dict(id=rid, name=r["name"], profile=ref, provider=provider,
-                                 limit=scheduler.limit(graph, ref), rates=graph.get('profile_limits', {}).get(ref, {}),
+                                 limit=scheduler.limit(graph, ref),
                                  model=model, memory=memory, cfg=cfg))
     host_id = str(req.get("host") or ordered[0]).strip()
     require(host_id in ordered, "主持人须为参会员工之一")
@@ -166,7 +166,7 @@ def _speak(participant, prompt, folder, cancel_event, llm_turn=None):
     ctx = dict(bridge=False, tools={}, profile=participant["cfg"], policy="always",
                notes="", info={}, cancel=cancel_event, timeout=120)
     ref = participant.get('profile', '')
-    raw = scheduler.room_turn(participant.get('_store'), 'meeting', participant.get('id', ''), ref, participant.get('rates', {}),
+    raw = scheduler.room_turn(participant.get('_store'), 'meeting', participant.get('id', ''), ref,
                               participant.get('limit', 2), chat, prompt, folder, ctx)
     text = str(raw).strip()
     try:

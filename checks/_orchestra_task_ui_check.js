@@ -301,10 +301,10 @@ async function check(page){
  assert.equal(await btn(tools,'撤销本任务授权').count(),0);assert.match(await more.innerText(),/旧汇报/);
  nodes[0]={...nodes[0],state:'已完成',output:'统一结论'};
  nodes[1]={...nodes[1],state:'已完成',output:'原始员工结果'};
- detail.ended=300;detail.file_revisions=[{rel_path:'core.js'}];
+ detail.ended=300;detail.diagnostics.wall_seconds=detail.ended-base.created;detail.file_revisions=[{rel_path:'core.js'}];
  await update('已完成',{finished:true,scoped_approvals:1});await tools.locator(`.taskDetail[data-rev="${state.rev}"]`).waitFor();
  assert.equal(await tools.getByText('撤销本任务授权',{exact:true}).count(),0);
- assert.match(await tools.innerText(),/用时 4分50秒/);assert.match(await tools.innerText(),/变更文件 · core.js/);
+ assert.match(await tools.innerText(),/总历时 4分50秒/);assert.match(await tools.innerText(),/变更文件 · core.js/);
  assert.doesNotMatch(await tools.innerText(),/原始员工结果/);
  await work.getByText(/原始交付/).click();assert.match(await work.innerText(),/原始员工结果/);
  await page.keyboard.press('Escape');nodes=[];detail={};
@@ -363,7 +363,8 @@ async function check(page){
  await page.setViewportSize({width:850,height:610});
  await page.evaluate(()=>openMetrics());
  const ledger=tools.locator('.resourceBox');
- assert.match(await ledger.innerText(),/215174 Token · 本地估算 \$0\.249316 · 任务独立缓存读取 16892 Token/);
+ assert.match(await ledger.innerText(),/215174 Token · 任务独立缓存读取 16892 Token/);
+ assert.doesNotMatch(await ledger.innerText(),/本地估算|美元|0[.]249316/);
  const cards=await page.innerText('.metricCards');
  assert.match(cards,/已结算调用\s*22/);assert.match(cards,/调用中\s*1/);assert.doesNotMatch(cards,/会议次数/);
  await ledger.locator('summary').click();
@@ -374,7 +375,7 @@ async function check(page){
  assert.match(await ledger.innerText(),/输入内缓存/);
  await press(ledger,'任务');
  assert.match(await ledger.innerText(),/独立缓存读取[\s\S]*开发[\s\S]*16892/);
- console.log('850×610 评价页可见明细、已结算和在途调用、两类缓存、美元估算 OK');
+ console.log('850×610 评价页可见明细、已结算和在途调用、两类缓存、无美元估算 OK');
  assert.deepEqual(errors,[])
 }
 async function canvasGuards(page){

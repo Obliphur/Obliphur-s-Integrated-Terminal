@@ -15,7 +15,7 @@ def initial():
                                   room("two", "员工 02", 168, 84)],
                 edges=[["main", "one"], ["main", "two"]],
                 profiles=[dict(id="demo", name="离线演示", provider="demo", model="", instruction="")],
-                budget_tokens=0, budget_cost=0.0, budget_policy="warn", priority="normal",
+                budget_tokens=0, budget_policy="warn", priority="normal",
                 economy_route=False, max_concurrency=2, auxiliary_profile='')
 
 
@@ -93,9 +93,6 @@ def validate(board):
         require(type(row.get('max_concurrency', 2)) is int and 1 <= row.get('max_concurrency', 2) <= 32, '配置并发数无效')
         window = row.get('context_window_tokens', 1000000)
         require(type(window) is int and 4000 <= window <= 2000000, '上下文窗口须为 4000 至 2000000 Token')
-        for field in ('input_price', 'cached_price', 'output_price'):
-            rate = row.get(field, 0)
-            require(type(rate) in (float, int) and 0 <= rate <= 1e9, '每百万 Token 的费用无效')
     for rows in (rooms, profiles):
         require(len({r["id"] for r in rows}) == len(rows), "节点或配置编号重复")
         require(len({r["name"].strip().casefold() for r in rows}) == len(rows), "名称重复")
@@ -157,6 +154,13 @@ def validate(board):
     relations.validate(board)
 
 
+def _strip_legacy_prices(graph):
+    graph.pop('budget_cost', None)
+    for row in graph.get('profile_limits', {}).values():
+        for key in ('input_price', 'output_price', 'cached_price'):
+            row.pop(key, None)
+
+
 def load(folder):
     path = folder / "canvas" / "board.json"
     # Windows 上短暂的读取句柄也可能阻止原子替换，读写共用同一把可重入锁。
@@ -165,6 +169,7 @@ def load(folder):
             return initial()
         raw = path.read_text("utf-8")
     graph = json.loads(raw)
+    _strip_legacy_prices(graph)
     # 原有的节点办公室预设已废弃；共享空间独立保存在画布的空间状态中。
     for node in graph["rooms"]:
         node.pop("office", None)
@@ -208,6 +213,7 @@ def _update(folder, data, change_portals, advance_org=False):
     if advance_org or previous.get('org_version'):
         data['org_version'] = previous.get('org_version', 0) + int(advance_org)
     validate(data)
+    _strip_legacy_prices(data)
     require(all(r.get('visible', True) for r in data['rooms']), '临时子代理仅属于当前任务，不能保存到画布')
     for node in data["rooms"]:
         node.pop("office", None)

@@ -698,9 +698,9 @@ def check_17_active_reviewer_not_archived(tmp: Path):
         t['nodes'][0].update(state='已完成', calls=2, profile='p_api')
         t['run'] = f'run_{i}'
         desk.tasks.save(t, start=True, end=True, turn='api', turn_node=t['nodes'][0]['id'],
-                        turn_profile='p_api', turn_room='one', turn_stats=(10, 10, 10, 5, 5, 0, 0.0, 0))
+                        turn_profile='p_api', turn_room='one', turn_stats=(10, 10, 10, 5, 5, 0, 0))
         with desk.tasks.open() as db:
-            desk.tasks._insert_turn(db, t['run'], t['nodes'][0]['id'], 'api', time.time(), 'p_api', 'two', (10, 10, 10, 5, 5, 0, 0.0, 0))
+            desk.tasks._insert_turn(db, t['run'], t['nodes'][0]['id'], 'api', time.time(), 'p_api', 'two', (10, 10, 10, 5, 5, 0, 0))
     summary = metrics.summarize(desk.tasks, g, dict(rows=[]))
     by_room = {r['id']: r for r in summary['rooms']}
     assert by_room['one']['calls'] == 5 and by_room['two']['calls'] == 5, by_room

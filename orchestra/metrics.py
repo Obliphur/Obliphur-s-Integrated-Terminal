@@ -25,7 +25,7 @@ def summarize(store, graph, catalog_view):
             "SELECT count(*) FROM timeline WHERE kind='parallel_joined'"
         ).fetchone()[0]
         turn_rows = db.execute('''SELECT t.node,t.duration_ms,t.profile_id,t.room_id,r.task,
-                               t.in_tokens,t.out_tokens,t.cached_tokens,t.cost_est,t.estimated
+                               t.in_tokens,t.out_tokens,t.cached_tokens,t.estimated
                                FROM turns t LEFT JOIN runs r ON r.id=t.run''').fetchall()
 
     overview = dict(
@@ -62,11 +62,10 @@ def summarize(store, graph, catalog_view):
     for (snap,) in task_rows:
         t = json.loads(snap)
         title = t.get('task') or t.get('display_title') or t['nodes'][0]['message'][:100]
-        # 独立缓存仅在任务诊断中上报，不推算员工/配置归属，也不叠加到输入或费用。
+        # 独立缓存仅在任务诊断中上报，不推算员工/配置归属，也不叠加到输入。
         diag = t.get('diagnostics') or {}
         cache_read = diag.get('independent_cache_read_tokens', diag.get('cache_read_tokens', 0))
-        task_stats[t['id']] = dict(metering.EMPTY, id=t['id'], name=title, calls=0, cache_read_tokens=cache_read,
-                                   price_source=t.get('price_source', ''))
+        task_stats[t['id']] = dict(metering.EMPTY, id=t['id'], name=title, calls=0, cache_read_tokens=cache_read)
         overview['cache_read_tokens'] += cache_read
         overview["tasks_total"] += 1
         st = t.get("status", "")
@@ -177,11 +176,11 @@ def task_ledger(db, trees):
     for i in range(0, len(nodes), 400):
         part = nodes[i:i+400]
         marks = ','.join('?' for _ in part)
-        for nid, cnt, ms, it, ot, cost, est in db.execute(f'''
-            SELECT node,count(*),sum(duration_ms),sum(in_tokens),sum(out_tokens),sum(cost_est),sum(estimated)
+        for nid, cnt, ms, it, ot, est in db.execute(f'''
+            SELECT node,count(*),sum(duration_ms),sum(in_tokens),sum(out_tokens),sum(estimated)
             FROM turns WHERE node IN ({marks}) GROUP BY node''', part):
             result[nid] = dict(calls=cnt, duration_ms=ms, in_tokens=it, out_tokens=ot,
-                               cost_est=cost, estimated_turns=est)
+                               estimated_turns=est)
     return result
 
 
@@ -192,12 +191,12 @@ def room_turn_ledger(db, trees):
     for i in range(0, len(nodes), 400):
         part = nodes[i:i+400]
         marks = ','.join('?' for _ in part)
-        for nid, rid, cnt, ms, it, ot, cost, est in db.execute(f'''
-            SELECT node,room_id,count(*),sum(duration_ms),sum(in_tokens),sum(out_tokens),sum(cost_est),sum(estimated)
+        for nid, rid, cnt, ms, it, ot, est in db.execute(f'''
+            SELECT node,room_id,count(*),sum(duration_ms),sum(in_tokens),sum(out_tokens),sum(estimated)
             FROM turns WHERE node IN ({marks}) GROUP BY node,room_id''', part):
             result.setdefault(nid, []).append(dict(
                 room_id=rid or '', calls=cnt, duration_ms=ms or 0,
-                in_tokens=it or 0, out_tokens=ot or 0, cost_est=cost or 0, estimated_turns=est or 0,
+                in_tokens=it or 0, out_tokens=ot or 0, estimated_turns=est or 0,
             ))
     return result
 
@@ -232,9 +231,9 @@ def compare_tasks(store, before, after):
                     avg_wait_seconds=round(wait / count, 2) if timed else None,
                     in_tokens=total('in_tokens'), out_tokens=total('out_tokens'),
                     total_tokens=total('in_tokens') + total('out_tokens'),
-                    cost_est=round(total('cost_est'), 8), estimated=bool(total('estimated_turns')))
+                    estimated=bool(total('estimated_turns')))
 
     old, new = aggregate(original), aggregate(reruns)
     delta = {k: round(new[k] - old[k], 8) if None not in (old[k], new[k]) else None
-             for k in ('success_rate', 'avg_ms', 'avg_wait_seconds', 'total_tokens', 'cost_est')}
+             for k in ('success_rate', 'avg_ms', 'avg_wait_seconds', 'total_tokens')}
     return dict(before=old, after=new, delta=delta)

@@ -102,8 +102,7 @@ def check_cli_usage(root):
             assert len(ctx['usage_events']) == 1 and ctx['usage_events'][0] == ctx['usage']
             stats = usage_log.parse_usage(ctx['usage'])
             assert tuple(stats[k] for k in ('input_tokens','output_tokens','cache_read_tokens','reasoning_tokens')) == expected
-            cost = (expected[0] + expected[1]*3) / 1e6
-            assert metering.measure(ctx, '', answer, {}) == (*expected[:2], 0, cost, False)
+            assert metering.measure(ctx, '', answer) == (*expected[:2], 0, False)
             ctx['store'] = json.loads(json.dumps(ctx['store']))
         assert ctx['profile']['_metrics']['tokens'] == 32421
         rows = usage_log.read_entries(path=path)

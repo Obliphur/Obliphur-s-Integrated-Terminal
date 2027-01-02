@@ -282,12 +282,11 @@ class Job:
             self.wait('预算挂起', self.t['budget_warning'])
 
     @contextmanager
-    def _budget_reservation(self, n, ref, room, ctx, chat):
+    def _budget_reservation(self, n, room, ctx, chat):
         tree = self.t
-        if not (tree.get('budget_tokens') or tree.get('budget_cost')):
+        if not tree.get('budget_tokens'):
             yield
             return
-        rates = self.graph.get('profile_limits', {}).get(ref, {})
         key = id(ctx)
         policy = tree['budget_policy']
         ctx['_prior_context'] = (chat or {}).get('last_context_tokens', 0)
@@ -298,19 +297,18 @@ class Job:
             # CLI 没有受控输出参数，按配置或常规输出预留；API 按真实请求体（含推理）预留。
             if not output:
                 output = int((ctx.get('profile') or {}).get('max_output_tokens') or 4096)
-            tokens, cost = metering.projected(ctx, rates, max(1, output))
+            tokens = metering.projected(ctx, max(1, output))
             with self.budget_ready:
                 while True:
                     if self.t.get('user_paused'):
                         self.check()
                     if self.cancel.is_set() or self.finished or time.monotonic() >= self.deadline:
                         raise metering.BudgetBlocked('请求已取消或超时，未发送')
-                    reason = metering.shortage(tree, tokens, cost)
+                    reason = metering.shortage(tree, tokens)
                     if reason:
                         break
                     others = [v for k, v in self.budget_holds.items() if k != key]
-                    reason = metering.shortage(tree, tokens + sum(x[0] for x in others),
-                                               cost + sum(x[1] for x in others))
+                    reason = metering.shortage(tree, tokens + sum(others))
                     if not reason or policy == 'warn' or ctx.get('_auxiliary'):
                         break
                     # 先等在途分支按实结算，避免仅因预留而打断用户。内部重发已持有额度，不能互等。
@@ -323,7 +321,7 @@ class Job:
                     if not tree.get('budget_warning'):
                         tree['budget_warning'] = reason + '，按预算策略继续执行'
                         self.log(tree['budget_warning'], node=n)
-                self.budget_holds[key] = tokens, cost
+                self.budget_holds[key] = tokens
                 if chat is not None and not n.get('communication', {}).get('read_at'):
                     communications.mark_read(n)
                     self.save()
@@ -415,12 +413,11 @@ class Job:
 
     def _charge(self, n, provider, message, raw, ctx, started, failed=False, reply=None):
         ref = ctx.get('review_profile') or n.get('profile', '')
-        rates = self.graph.get('profile_limits', {}).get(ref, {})
-        stats = metering.measure(ctx, message, raw, rates, failed)
+        stats = metering.measure(ctx, message, raw, failed=failed)
         duration = int((time.monotonic() - started) * 1000)
         # 仅单次无状态请求与本地组装文本可比。CLI 含隐藏前缀和远端历史，
         # 多次请求的合并账单也不能拿来校正一份提示的倍率。
-        if (provider == 'api' and not failed and not stats[4] and stats[0] > 0
+        if (provider == 'api' and not failed and not stats[3] and stats[0] > 0
                 and ctx.get('meter_prompt') and len(ctx.get('usage_events') or ()) <= 1):
             est_in = metering.estimate(ctx['meter_prompt']) + int(ctx.get('_overhead_tokens') or 0)
             if est_in >= 200:
@@ -443,14 +440,11 @@ class Job:
             metering.add(self.t, *stats)
             metering.attribute(self.t, n, ctx, stats)
             self._release_budget(ctx)
-            source = metering.price_source(rates)
-            previous = self.t.get('price_source')
-            self.t['price_source'] = '含默认单价' if previous and previous != source else source
             diag=telemetry.finish(self.t,ctx,started,message,raw,failed=failed)
             if ctx.get('_auxiliary'):
                 diag['auxiliary_calls'] = diag.get('auxiliary_calls', 0) + 1
                 diag['auxiliary_tokens'] = diag.get('auxiliary_tokens', 0) + stats[0] + stats[1]
-            if not stats[4] and stats[0]:
+            if not stats[3] and stats[0]:
                 diag['measured_input'] = diag.get('measured_input', 0) + stats[0]
                 diag['measured_cached'] = diag.get('measured_cached', 0) + stats[2]
             if reply and provider in ('api', 'codex') and ctx.get('images'):
@@ -461,7 +455,7 @@ class Job:
                 diag['stream_count']=diag.get('stream_count',0)+1
             events = []
             if metering.exceeded(self.t) and not self.t.get('budget_warning'):
-                action = {'pause': '请追加预算后恢复', 'downgrade': '后续优先使用经济备用配置',
+                action = {'pause': '请追加预算后恢复', 'downgrade': '后续优先使用备用配置',
                           'warn': '继续执行将超出预算'}[self.t['budget_policy']]
                 self.t['budget_warning'] = '预算已达上限，' + action
                 self.log(self.t['budget_warning'], node=n)
@@ -1814,7 +1808,7 @@ class Job:
                                        queued, tree.get('priority', 'normal'),
                                        lambda text: self.log(text, node=n, op='调度等待'),
                                        int(room.get('cooldown_minutes', 5)) * 60,
-                                       paused=self._queue_paused), self._budget_reservation(n, ref, room, ctx, chat):
+                                       paused=self._queue_paused), self._budget_reservation(n, room, ctx, chat):
                     self._finish_queue(n, queued)
                     queued = None
                     self.check()
@@ -1877,7 +1871,7 @@ class Job:
                                 raise ModelFailed(str(exc), kind='blocked') from exc
                             if tree['budget_policy'] == 'downgrade':
                                 n.update(backup=True, images_sent=False)
-                                tree['budget_warning'] = str(exc) + '，改用经济配置'
+                                tree['budget_warning'] = str(exc) + '，改用备用配置'
                                 self.save(timeline=[self.event(n['target'], 'budget_route', tree['budget_warning'], n['id'])])
                                 raise SwitchProfile() from exc
                             tree['budget_warning'] = str(exc) + '，本次发送已挂起'

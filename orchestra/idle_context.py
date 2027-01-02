@@ -103,7 +103,7 @@ def observe(chat, ctx, raw):
     last = events[-1] if events else ctx.get('usage')
     if not last and not ctx.get('meter_prompt'):
         return
-    stats = metering.measure(dict(usage=last, meter_prompt=ctx.get('meter_prompt', '')), '', raw, {})
+    stats = metering.measure(dict(usage=last, meter_prompt=ctx.get('meter_prompt', '')), '', raw)
     # Antigravity 的增量输入不含本轮独立缓存读取。只用于窗口估算，不加到账单，
     # 普通 API 的缓存已包含在输入里；也不能把 CLI 的会话累计量当成窗口大小。
     cached = 0
@@ -118,9 +118,9 @@ def observe(chat, ctx, raw):
     # 展示与压缩共用末次请求口径，不把多次重试的账单或并行节点相加。
     window = ctx.get('context_window_tokens')
     if window and chat['last_context_tokens'] > 0:
-        chat['last_context_estimated'] = stats[4]
+        chat['last_context_estimated'] = stats[3]
         return dict(used=chat['last_context_tokens'], window=window,
-                    limit=ctx.get('_compact_limit') or 0, estimated=stats[4])
+                    limit=ctx.get('_compact_limit') or 0, estimated=stats[3])
 
 
 from ai_assist import ai_http

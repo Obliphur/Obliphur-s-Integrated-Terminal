@@ -51,11 +51,11 @@ def seed(hub):
         t['nodes'].append(child)
         root.update(state='等待子任务')
         with patch('orchestra.tasks.time.time', return_value=start+5):
-            store.save(t, turn='demo', turn_stats=(2000,1,1,80,20,0,.03,0))
+            store.save(t, turn='demo', turn_stats=(2000,1,1,80,20,0,0))
         child.update(state='已完成')
         root.update(state='执行中')
         with patch('orchestra.tasks.time.time', return_value=start+15):
-            store.save(t, turn='demo', turn_node=child['id'], turn_stats=(4000,1,1,10,5,0,.01,1))
+            store.save(t, turn='demo', turn_node=child['id'], turn_stats=(4000,1,1,10,5,0,1))
         root.update(state='部分完成', output='不可泄露的旧答案')
         t.update(status='部分完成', finished=True)
         with patch('orchestra.tasks.time.time', return_value=start+20):
@@ -120,7 +120,7 @@ def check(hub):
     report = hub.request(compare)
     old = report['before']
     assert old['success_rate'] == 0 and old['avg_ms'] == 3000 and old['avg_wait_seconds'] == 12
-    assert old['total_tokens'] == 115 and old['estimated'] and old['cost_est'] == .04
+    assert old['total_tokens'] == 115 and old['estimated'] and 'cost_est' not in old
     assert report['after']['success_rate'] == report['delta']['success_rate'] == 100
     assert report['after']['avg_ms'] is not None and report['after']['total_tokens'] > 0, report
     for kind in ('authorize','tune','switch_profile','archive_room'):

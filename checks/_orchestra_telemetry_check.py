@@ -55,7 +55,7 @@ def check_agy_usage():
             run.return_value = subprocess.CompletedProcess([], 0, json.dumps(result), '')
             telemetry.start(ctx)
             answer, _, _ = engine.turn(chat, '检查', ROOT, ctx)
-            assert metering.measure(ctx, '', answer, {})[:2] == expected
+            assert metering.measure(ctx, '', answer)[:2] == expected
             assert ctx['usage_events'] == [ctx['usage']]
             ctx['store'] = json.loads(json.dumps(ctx['store']))
     # 缓存属于输入；多条事件或缺项不推断差分，更不能沿用更早的累计值。
@@ -64,7 +64,7 @@ def check_agy_usage():
     raw = dict(input_tokens=1600, output_tokens=280, input_tokens_details=dict(cached_tokens=700))
     events = [raw]
     metering.reconcile_agy_usage(old, current, events)
-    assert metering.measure(dict(usage_events=events), '', '', {})[:3] == (600, 80, 400)
+    assert metering.measure(dict(usage_events=events), '', '')[:3] == (600, 80, 400)
     assert raw['input_tokens'] == 1600 and current['agy_totals'] == [1600, 280, 700]
     for events in ([raw, raw], [dict(output_tokens=290)], []):
         untouched = list(events)
@@ -115,7 +115,7 @@ def check_native_diagnostics():
     info = telemetry.finish({}, ctx, started, '', raw)['turns'][-1]['native']
     assert info['calls'] == 3 and info['output_tokens'] == 5418 and info['reasoning_tokens'] == 836
     assert info['text_chars'] == 2 and info['parsed_chars'] == len(raw)
-    assert len(json.loads(raw)['tools']) == 3 and metering.measure(ctx, '', raw, {})[:2] == (222, 5418)
+    assert len(json.loads(raw)['tools']) == 3 and metering.measure(ctx, '', raw)[:2] == (222, 5418)
 
 
 def check_cache_diagnostics():

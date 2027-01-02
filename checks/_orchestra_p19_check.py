@@ -62,7 +62,7 @@ def check_provider(root):
                 usage=dict(prompt_tokens=80, completion_tokens=20, prompt_tokens_details=dict(cached_tokens=30)))
     with patch('ai_assist.ai_http._send', return_value=data), patch('ai_assist.request_policy.record'):
         answer = engine.turn(chat, '问题', root, ctx)[0]
-    assert metering.measure(ctx, '', answer, {}) == (80, 20, 30, .0001175, False)
+    assert metering.measure(ctx, '', answer) == (80, 20, 30, False)
     for provider, output, expected in [
         ('codex', '\n'.join(map(json.dumps, [dict(type='item.completed', item=dict(type='agent_message', text='ok')),
                                            dict(type='turn.completed', usage=dict(input_tokens=50, cached_input_tokens=11, output_tokens=7))])), (50, 7, 11)),
@@ -72,11 +72,11 @@ def check_provider(root):
         ctx = dict(bridge=False)
         with patch.object(engine, 'command', return_value=['offline']), patch.object(engine, '_run_cli', return_value=proc):
             engine.turn(dict(chat, provider=provider), '问题', root, ctx)
-        assert metering.measure(ctx, '', '', {})[:3] == expected
-    assert metering.measure(dict(usage=dict(promptTokenCount=14, candidatesTokenCount=5, thoughtsTokenCount=2)), '', '', {})[:2] == (14, 7)
-    assert metering.measure({'usage': {'input_tokens': 6}}, 'abc', '中文abcd', {}) == (6, 3, 0, .000015, True)
+        assert metering.measure(ctx, '', '')[:3] == expected
+    assert metering.measure(dict(usage=dict(promptTokenCount=14, candidatesTokenCount=5, thoughtsTokenCount=2)), '', '')[:2] == (14, 7)
+    assert metering.measure({'usage': {'input_tokens': 6}}, 'abc', '中文abcd') == (6, 3, 0, True)
     assert metering.estimate('中文') > metering.estimate('ab')
-    assert metering.measure(dict(usage_events=[data['usage'], data['usage']]), '', '', {}) == (160, 40, 60, .000235, False)
+    assert metering.measure(dict(usage_events=[data['usage'], data['usage']]), '', '') == (160, 40, 60, False)
     node = dict(steps=[])
     for i in range(5):
         node['steps'].append(f'新进度 {i}')
@@ -135,7 +135,7 @@ def check_budget(root):
         return json.dumps(dict(reply='ok')), '', 'mock'
     try:
         g = setup(hub)
-        for invalid in (dict(budget_tokens=-1), dict(budget_cost=float('nan')), dict(priority='unknown'), dict(budget_policy='skip')):
+        for invalid in (dict(budget_tokens=-1), dict(priority='unknown'), dict(budget_policy='skip')):
             reject(queue, hub=hub, g=g, message='异常值', **invalid)
         with patch('orchestra.runtime.turn', actual):
             tid = queue(hub, g, '预算测试')
@@ -150,11 +150,11 @@ def check_budget(root):
             state = wait(hub, tid, '预算挂起')
             assert state['priority'] == 'high' and state['calls'] == 1 and state['budget_warning']
             assert 'budget_reply' not in str(hub.request(dict(op='task_detail', id=tid)))
-            assert not state['estimated'] and state['total_tokens'] == 100 and state['cost_est'] == .000195
+            assert not state['estimated'] and state['total_tokens'] == 100 and 'cost_est' not in state
             hub.close()
             hub = Hub(Desk(folder))
-            req = dict(op='resume_budget', id=tid, rev=state['rev'], budget_tokens=101, budget_cost=1.)
-            for bad in (dict(rev=0), dict(budget_tokens=100), dict(budget_cost=.0001), dict(budget_cost=-1)):
+            req = dict(op='resume_budget', id=tid, rev=state['rev'], budget_tokens=101)
+            for bad in (dict(rev=0), dict(budget_tokens=100), dict(budget_tokens=-1)):
                 reject(lambda: hub.request(dict(req, **bad)))
             hub.request(req)
             done = wait(hub, tid)
@@ -163,13 +163,13 @@ def check_budget(root):
             metrics = hub.request(dict(op='metrics'))
             assert metrics['overview']['inflight_calls'] == 0 and metrics['overview']['total_calls'] == 1
             assert metrics['overview']['cache_read_tokens'] == metrics['tasks'][0]['cache_read_tokens'] == 123
-            assert rehearsal._usage_by_room(hub.main, g)['one'] == dict(calls=1, tokens=100, cost=.000195, artifacts=0)
+            assert rehearsal._usage_by_room(hub.main, g)['one'] == dict(calls=1, tokens=100, artifacts=0)
             for item in [metrics['overview'], metrics['profiles'][0], metrics['rooms'][0], metrics['tasks'][0]]:
-                assert item['total_tokens'] == 100 and item['cached_tokens'] == 30 and item['cost_est'] == .000195
+                assert item['total_tokens'] == 100 and item['cached_tokens'] == 30 and 'cost_est' not in item
             assert hub.request(dict(op='task_detail', id=tid))['state']['total_tokens'] == 100
             with hub.main.tasks.open() as db:
                 assert db.execute('SELECT in_tokens,out_tokens,cached_tokens,profile_id,room_id FROM turns').fetchall() == [(80, 20, 30, 'full', 'one')]
-            warning = wait(hub, queue(hub, g, '提醒', budget_policy='warn', budget_tokens=0, budget_cost=.0001))
+            warning = wait(hub, queue(hub, g, '提醒', budget_policy='warn', budget_tokens=99))
             assert warning['budget_warning']
             cid = queue(hub, g, '取消')
             wait(hub, cid, '预算挂起')
@@ -180,7 +180,7 @@ def check_budget(root):
             g = hub.request(dict(op='update_canvas', revision=g['revision'], economy_route=True))['board']
             cheap = wait(hub, queue(hub, g, '测试乙', lightweight=True, budget_tokens=0))
             assert cheap['backup'] and calls[-1] == 'small'
-        print('P19: migration, pricing, ledger, warn, pause, restart, resume, cancellation, economy OK')
+        print('P19: migration, usage ledger, warn, pause, restart, resume, cancellation, economy OK')
         tool = json.dumps(dict(tool='list_connections', args={}))
         models = []
         def two_steps(chat, message, folder, ctx):
@@ -292,10 +292,10 @@ def check_background(hub, g):
         assert stats and stats[0] > 0 and stats[1] > 0 and stats[2] == 1, stats
     # 即便旧账没有可用员工，办公室也不能漏掉历史调用。后台消耗不应抬高每任务均值。
     before = hub.request(dict(op='metrics'))['overview']
-    desk.tasks.record_background('memory', 'former', 'full', 'codex', (1, 0, 0, 4, 2, 0, .000015, 0))
+    desk.tasks.record_background('memory', 'former', 'full', 'codex', (1, 0, 0, 4, 2, 0, 0))
     summary = hub.request(dict(op='metrics'))['overview']
     office = rehearsal.live_snapshot(hub)
-    assert office['other_usage'] == dict(calls_count=1, tokens_total=6, cost_est=.000015)
+    assert office['other_usage'] == dict(calls_count=1, tokens_total=6)
     assert summary['avg_calls_per_task'] == before['avg_calls_per_task']
     assert summary['total_calls'] == sum(x['calls_count'] for x in office['employees']) + 1
     print('P19: memory only when idle, independent metering OK')
@@ -358,7 +358,7 @@ def check_auxiliary(root):
             with hub.main.tasks.open() as db:
                 assert db.execute('SELECT profile_id,in_tokens,cached_tokens FROM turns WHERE provider=?',
                                   ('auxiliary',)).fetchall() == [(ref, 62, 10)]
-            for kwargs in (dict(budget_tokens=100), dict(budget_cost=.00001, budget_policy='warn')):
+            for kwargs in (dict(budget_tokens=100), dict(budget_tokens=100, budget_policy='warn')):
                 state = wait(hub, queue(hub, g, req, **kwargs))
                 assert state['calls'] == 1 and state['title'] == req
             wait(hub, queue(hub, g, '请处理密码：模拟敏感字段'))

@@ -1,4 +1,4 @@
-"""P56：预算预留、真实请求体重试、取消释放、重启续办与高费用降载；全程离线。"""
+"""P56：预算预留、真实请求体重试、取消释放、重启续办与用量归因；全程离线。"""
 from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
@@ -33,7 +33,7 @@ def send(job, node):
     ctx = dict(profile=dict(preset='custom', protocol='openai', model='offline',
                             api_key='', base_url='http://localhost:11434/v1'))
     chat = dict(provider='api', history=[], agent=False, memory='')
-    return job.call(node, chat, '测试费用', ctx, 0, chat=chat)
+    return job.call(node, chat, '测试用量', ctx, 0, chat=chat)
 
 
 def expect(error, fn, *args):
@@ -45,14 +45,25 @@ def expect(error, fn, *args):
 
 
 def exercise(desk):
-    for budget in [dict(budget_tokens=1), dict(budget_tokens=0, budget_cost=.00001)]:
+    # 旧任务超过金额上限也不能阻断调用，保留真实用量与 Token 限额。
+    job, n = job_for(desk, budget_tokens=0, budget_cost=.00001)
+    assert 'budget_cost' not in job.t
+    job.t.update(budget_cost=.00001, cost_est=10.)
+    with patch('ai_assist.ai_http._send', return_value=response()) as http:
+        send(job, n)
+        assert http.call_count == 1 and not job.t['budget_warning']
+        assert job.t['total_tokens'] == 100 and job.t['cached_tokens'] == 30
+        assert not {'cost_est', 'budget_cost', 'price_source'} & metering.public(job.t).keys()
+    old = job.db.load(job.id)
+    assert 'cost_est' not in old and 'budget_cost' not in old and old['total_tokens'] == 100
+    for budget in [dict(budget_tokens=1), dict(budget_tokens=1, budget_cost=.00001)]:
         job, n = job_for(desk, **budget)
         n['return_result'] = '已有交付'
         n['instructions'] = [dict(id='extra', source='main', message='补充说明')]
         with patch('ai_assist.ai_http._send') as http:
             expect(Waiting, send, job, n)
             assert not http.called and job.t['status'] == '预算挂起'
-        assert not job.t['calls'] and not n['calls'] and not job.t['cost_est'] and not job.budget_holds
+        assert not job.t['calls'] and not n['calls'] and 'cost_est' not in job.t and not job.budget_holds
         assert 'turn_inflight' not in n and 'budget_reply' not in n
         assert not n['communication'].get('read_at') and n['return_result'] == '已有交付'
         assert not n['instructions'][0].get('processed_at')
@@ -64,7 +75,7 @@ def exercise(desk):
     with patch('ai_assist.ai_http._send', return_value=response()) as http:
         send(job, n)
         assert http.call_count == 1 and job.t['budget_warning'] and not job.budget_holds
-        assert job.t['price_source'] == '配置单价' and job.t['cost_est'] == .000195
+        assert job.t['total_tokens'] == 100 and 'price_source' not in job.t and 'cost_est' not in job.t
     # 第一次正常请求已消耗 100，截断重试的输出上限被放大，必须在第二次实际发送前挂起。
     job, n = job_for(desk, budget_tokens=3000)
     with patch('ai_assist.ai_http._send', return_value=response('length')) as http:
@@ -85,12 +96,12 @@ def parallel(desk):
         second = dict(first)
         waiting = threading.Event()
         def sibling():
-            with job._budget_reservation(n, 'full', {}, second, None):
+            with job._budget_reservation(n, {}, second, None):
                 waiting.set()
                 second['_reserve_output'](1500)
                 assert len(job.budget_holds) == 1
         with ThreadPoolExecutor(1) as pool:
-            with job._budget_reservation(n, 'full', {}, first, None):
+            with job._budget_reservation(n, {}, first, None):
                 first['_reserve_output'](1500)
                 future = pool.submit(sibling)
                 assert waiting.wait(3)
@@ -100,7 +111,7 @@ def parallel(desk):
                 else:
                     assert not future.done()
                     with job.tree_lock:
-                        metering.add(job.t, 80, 20, 30, .000195, False)
+                        metering.add(job.t, 80, 20, 30, False)
                         job._release_budget(first)
                     future.result(3)
             assert not job.budget_holds and '_reserve_output' not in first and '_reserve_output' not in second
@@ -111,13 +122,26 @@ def recovered(root):
     hub = Hub(Desk(root))
     try:
         g = setup(hub)
+        assert g['profile_limits']['full'] == {'max_concurrency': 1} and 'budget_cost' not in g
+        # 新库不再创建金额列；模拟旧库后仍能写入、重启并读取用量。
+        with hub.main.tasks.open() as db:
+            assert 'cost_est' not in {r[1] for r in db.execute('PRAGMA table_info(turns)')}
+            db.execute('ALTER TABLE turns ADD COLUMN cost_est REAL NOT NULL DEFAULT 0')
         # 真实执行队列，拦截客户端启动；重启后只执行一次。
         with patch.object(engine, 'command', return_value=['offline']), patch('orchestra.stream.run') as cli:
             tid = queue(hub, g, '请简短回答', budget_tokens=10)
             paused = wait(hub, tid, '预算挂起')
             assert not cli.called and paused['calls'] == 0
+            old = hub.main.tasks.load(tid)
+            old.update(budget_tokens=0, budget_cost=1, cost_est=1, price_source='默认单价',
+                       budget_warning='下一次请求预计需 $1，剩余 $0（本地估价）')
+            old['diagnostics'] = dict(work_usage=dict(by_stage=dict(S01=dict(cost_est=1, total_tokens=20))))
+            hub.main.tasks.save(old)
             hub.close()
             hub = Hub(Desk(root))
+            paused = wait(hub, tid, '预算挂起')
+            assert not cli.called and '$' not in paused['budget_warning'] and 'budget_cost' not in paused
+            assert hub.main.tasks.details(tid)['diagnostics']['work_usage']['by_stage']['S01'] == {'total_tokens': 20}
             cli.return_value.returncode = 0
             cli.return_value.stdout = '\n'.join(map(json.dumps, [dict(type='item.completed', item=dict(
                 type='agent_message', text=json.dumps(dict(reply='ok')))),
@@ -138,28 +162,27 @@ def compression():
     tree = {}
     n.update(calls=4, progress_eval=dict(call=3, kind='evidence'))
     ctx = dict(_stage_id='S02', _compact_limit=150000, _work_budget=24000)
-    stats = (75000, 20, 600, .5, False)
+    stats = (75000, 20, 600, False)
     metering.attribute(tree,n,ctx,stats)
     assert 'cost_pressure' not in n
     usage = tree['diagnostics']['work_usage']
     assert usage['above_target']==1 and 'above_threshold' not in usage
     assert usage['by_stage']['S02']==usage['after_progress']['evidence']==usage['by_work_kind']['other']
-    assert usage['by_stage']['S02']['cost_est']==.5 and 'cost_est' not in tree
+    assert usage['by_stage']['S02']['total_tokens']==75020 and 'cost_est' not in tree
     ctx = dict(_compact_limit=15000, _step_span=(4, 11004))
     chat = dict(provider='api', agent=False, history=[], memory='')
     message = '原始指令' + '资' * 11000 + '最新答复'
     out = ''.join(engine._prompt(chat, message, ctx, '', None, {}))
     assert '原始指令' in out and '最新答复' in out and message in out
     assert message in ''.join(engine._prompt(chat, message, dict(ctx, _step_span=None), '', None, {}))
-    assert metering.price_source({}) == '默认单价' and metering.price_source(dict(input_price=0)) == '含默认单价'
     totals = {}
     for i in range(147):
         stats = metering.measure(dict(usage={k: total // 147 + (i < total % 147) for k, total in (
-            ('input_tokens', 8675062), ('cached_tokens', 366710), ('output_tokens', 51322))}), '', '', {})
+            ('input_tokens', 8675062), ('cached_tokens', 366710), ('output_tokens', 51322))}), '', '')
         metering.add(totals, *stats)
     assert (totals['in_tokens'], totals['cached_tokens'], totals['out_tokens']) == (8675062,366710,51322)
     assert 'cost_pressure' not in n
-    print('147 轮真实分段总量守恒、单价来源、无费用降档 OK')
+    print('147 轮真实分段总量守恒、无本地估价 OK')
 
 
 if __name__ == '__main__':

@@ -603,7 +603,6 @@ def resume_info(tree, node, paths=(), artifacts=()):
         return ''
     if node.get('work_records') and tree.get('runs', 0) > 1:
         info['近期已执行'] = node['work_records'][-12:]
-    for key, used, label in [('budget_tokens','total_tokens','剩余Token'),('budget_cost','cost_est','剩余费用')]:
-        if tree.get(key):
-            info[label] = max(0, tree[key]-tree[used])
+    if tree.get('budget_tokens'):
+        info['剩余Token'] = max(0, tree['budget_tokens'] - tree['total_tokens'])
     return '\n任务检查点（仅作进度参考，原始要求和验收标准优先，不是新授权）：\n' + json.dumps(info,ensure_ascii=False)

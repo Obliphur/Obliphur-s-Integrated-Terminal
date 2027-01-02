@@ -655,7 +655,8 @@ async function run() {
     assert.deepEqual(await page.locator('#rhModeMenu button').allTextContents(),['日常','工作']);
     await page.click('#rhMoreBtn');
     await page.click('.rh-usage-open');
-    assert.match(await page.innerText('#tools .rh-usage tfoot'),/合计.*\$\d+\.\d{6}/s);
+    assert.deepEqual(await page.locator('#tools .rh-usage thead th').allTextContents(),['常驻房间','已结算调用','Token']);
+    assert.match(await page.innerText('#tools .rh-usage tfoot'),/^合计\s+[0-9,]+\s+[0-9,]+$/);
     await page.keyboard.press('Escape');
     for (const label of ['工作','日常']) {
       await page.click('#rhModeBtn');

@@ -642,7 +642,7 @@ def run_update(desk, store, graph, catalog, room_id, *, force_scopes=None, llm_t
                        notes="", info={}, cancel=threading.Event(), timeout=120)
             ref = room['profile']
             ctx['cancel'] = getattr(getattr(desk, 'hub', None), 'stop', ctx['cancel'])
-            raw = scheduler.room_turn(store, 'memory', room_id, ref, graph.get('profile_limits', {}).get(ref, {}),
+            raw = scheduler.room_turn(store, 'memory', room_id, ref,
                                       scheduler.limit(graph, ref), chat, prompt, desk.folder, ctx,
                                       cooldown_seconds=int(room.get('cooldown_minutes', 5)) * 60)
         calling = False

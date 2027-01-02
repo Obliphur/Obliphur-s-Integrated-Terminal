@@ -959,22 +959,21 @@ def apply_edit(folder, req, valid_emp_ids, draft=None):
 
 
 def _usage_by_room(desk, graph):
-    """只读轻量聚合各员工的调用、Token、费用与成果数；缺表时优雅回退。"""
+    """只读轻量聚合各员工的调用、Token 与成果数；缺表时优雅回退。"""
     stats = {}
     try:
         with desk.tasks.open() as db:
-            for room_id, calls, in_tok, out_tok, cost in db.execute(
-                "SELECT room_id, count(*), coalesce(sum(in_tokens),0), coalesce(sum(out_tokens),0), "
-                "coalesce(sum(cost_est),0.0) FROM turns GROUP BY room_id"
+            for room_id, calls, in_tok, out_tok in db.execute(
+                "SELECT room_id, count(*), coalesce(sum(in_tokens),0), coalesce(sum(out_tokens),0) "
+                "FROM turns GROUP BY room_id"
             ).fetchall():
                 stats[room_id] = {
                     "calls": int(calls or 0),
                     "tokens": int((in_tok or 0) + (out_tok or 0)),
-                    "cost": float(cost or 0.0),
                     "artifacts": 0,
                 }
             for room_id, cnt in db.execute("SELECT room, count(*) FROM artifacts GROUP BY room").fetchall():
-                entry = stats.setdefault(room_id, {"calls": 0, "tokens": 0, "cost": 0.0, "artifacts": 0})
+                entry = stats.setdefault(room_id, {"calls": 0, "tokens": 0, "artifacts": 0})
                 entry["artifacts"] = int(cnt or 0)
     except Exception:
         pass
@@ -1202,7 +1201,7 @@ def _collect_employee_states(hub, desk, graph):
                 "label": ATTENTION_LABELS[attn], "status": tstatus, "title": ttitle, "approval_id": app_id,
             })
         prof = profile_map.get(r.get("profile", ""), ("", ""))
-        u = usage.get(rid, {"calls": 0, "tokens": 0, "cost": 0.0, "artifacts": 0})
+        u = usage.get(rid, {"calls": 0, "tokens": 0, "artifacts": 0})
         employees.append({
             "id": rid,
             "name": r.get("name") or rid,
@@ -1229,15 +1228,13 @@ def _collect_employee_states(hub, desk, graph):
             "supervisors": [src for src, targets in children.items() if rid in targets and src != rid],
             "calls_count": u["calls"],
             "tokens_total": u["tokens"],
-            "cost_est": u["cost"],
             "artifacts_count": u["artifacts"],
         })
     # 旧账未标员工、或员工已离开画布，保留其消耗而不虚构在职员工。
     active_ids = {emp["id"] for emp in employees}
     other = [u for key, u in usage.items() if key not in active_ids and u["calls"]]
     return employees, attention_items, dict(calls_count=sum(u["calls"] for u in other),
-                                            tokens_total=sum(u["tokens"] for u in other),
-                                            cost_est=sum(u["cost"] for u in other))
+                                            tokens_total=sum(u["tokens"] for u in other))
 
 
 def _pose_for(emp, seated):
@@ -1369,14 +1366,12 @@ def _place_in_building(building, employees, *, now=None, paused=False, participa
         attn_cnt = sum(1 for e in residents if e["needs_attention"])
         error_cnt = sum(1 for e in residents if e["attention_kind"] == "error")
         tokens_sum = sum(e["tokens_total"] for e in residents)
-        cost_sum = sum(e["cost_est"] for e in residents)
         room_summaries[rid] = {
             "count": len(residents),
             "working": working_cnt,
             "attention": attn_cnt,
             "errors": error_cnt,
             "tokens": tokens_sum,
-            "cost": cost_sum,
             "lit": working_cnt > 0 or attn_cnt > 0,
             "alert": error_cnt > 0,
         }

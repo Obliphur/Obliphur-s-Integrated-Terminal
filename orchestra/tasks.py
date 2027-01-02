@@ -723,10 +723,9 @@ class Store:
             CREATE TABLE IF NOT EXISTS memory_views(room TEXT, scope TEXT, digest TEXT, PRIMARY KEY(room,scope));
             ''')
             cols = {r[1] for r in db.execute('PRAGMA table_info(turns)').fetchall()}
-            for col in ('duration_ms', 'in_chars', 'out_chars', 'in_tokens', 'out_tokens', 'cached_tokens', 'cost_est', 'estimated'):
+            for col in ('duration_ms', 'in_chars', 'out_chars', 'in_tokens', 'out_tokens', 'cached_tokens', 'estimated'):
                 if col not in cols:
-                    kind = 'REAL' if col == 'cost_est' else 'INTEGER'
-                    db.execute(f'ALTER TABLE turns ADD COLUMN {col} {kind} NOT NULL DEFAULT 0')
+                    db.execute(f'ALTER TABLE turns ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0')
             for col in ('profile_id', 'room_id', 'audit'):
                 if col not in cols:
                     db.execute(f"ALTER TABLE turns ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
@@ -769,10 +768,10 @@ class Store:
     @staticmethod
     def _insert_turn(db, run, node_id, provider, stamp, profile, room, stats, audit=None):
         values = tuple(stats or ())
-        values += (0,) * (8 - len(values))
+        values += (0,) * (7 - len(values))
         db.execute('''INSERT INTO turns(run,node,provider,stamp,profile_id,room_id,
-                       duration_ms,in_chars,out_chars,in_tokens,out_tokens,cached_tokens,cost_est,estimated,audit)
-                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                       duration_ms,in_chars,out_chars,in_tokens,out_tokens,cached_tokens,estimated,audit)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
                    (run, node_id, provider, stamp, profile, room, *values, json.dumps(audit, ensure_ascii=False) if audit else ''))
 
     def save(self, tree, *, start=False, end=False, turn='', turn_node=None, turn_stats=None, turn_audit=None, turn_profile='', turn_room='', mail=None, clear=False, timeline=None, learning_graph=None):
@@ -844,11 +843,17 @@ class Store:
                                (uid(),ident,str(room_id),str(actor),str(kind),str(summary)[:500],str(ref)[:100],now))
         tree['rev'] = rev
 
+    @staticmethod
+    def _snapshot(raw):
+        tree = json.loads(raw)
+        metering.strip_legacy_prices(tree)
+        return tree
+
     def load(self, ident):
         with self.open() as db:
             row = db.execute('SELECT snapshot FROM tasks WHERE id=?',(ident,)).fetchone()
         require(row,'未找到任务')
-        tree = json.loads(row[0])
+        tree = self._snapshot(row[0])
         if tree.get('finished') and tree.get('status') == '已取消':
             close_transient(tree)
         notices = [dict(node_id=n['id'], communication=n['communication']) for n in tree['nodes']
@@ -873,13 +878,13 @@ class Store:
                 WHERE instr(lower(json_extract(t.snapshot,'$.nodes[0].message')), lower(?1))>0
                    OR instr(lower(json_extract(t.snapshot,'$.display_title')), lower(?1))>0
                 ORDER BY a.stamp DESC,t.updated DESC LIMIT 51 OFFSET ?2''', (query[:100], max(0,int(offset)))).fetchall()
-        return dict(rows=[brief(public(json.loads(s))) for s, in rows[:50]], more=len(rows)>50)
+        return dict(rows=[brief(public(self._snapshot(s))) for s, in rows[:50]], more=len(rows)>50)
 
     def recent(self):
         with self.open() as db:
             rows = db.execute('''SELECT snapshot FROM tasks WHERE finished=0 OR id IN
                 (SELECT id FROM tasks WHERE finished=1 AND id NOT IN (SELECT id FROM task_archive) ORDER BY updated DESC LIMIT 80) ORDER BY updated''').fetchall()
-        return [json.loads(row[0]) for row in rows]
+        return [self._snapshot(row[0]) for row in rows]
 
     def due_cooldowns(self, now=None):
         stamp = time.time() if now is None else now
@@ -887,7 +892,7 @@ class Store:
         with self.open() as db:
             rows = db.execute('SELECT snapshot FROM tasks WHERE finished=0').fetchall()
         for (snap,) in rows:
-            t = json.loads(snap)
+            t = self._snapshot(snap)
             ra = t.get('resume_at') or 0
             if t.get('status') == '冷却重试中' and ra and ra <= stamp:
                 out.append(t)

@@ -266,7 +266,7 @@ def historical_tail(folder):
                     return reply(tools=initial)
                 if i <= len(FINAL_EVENTS):
                     # 仅保留历史末八轮用量合计，均摊作计量输入，不推算实际节省金额。
-                    inputs, outputs, cached, _, _ = tail_usage[i-1]
+                    inputs, outputs, cached, _ = tail_usage[i-1]
                     ctx['usage'] = dict(input_tokens=inputs, output_tokens=outputs, cached_tokens=cached)
                     return reply(tools=[plan(str(i)) if code == 'p' else ops[code] for code in FINAL_EVENTS[i-1][1]])
                 if deliver and i == 9:
@@ -291,7 +291,7 @@ def historical_tail(folder):
             for groups in (usage['by_stage'], usage['after_progress']):
                 for key in ('calls','in_tokens','cached_tokens','out_tokens','estimated_turns'):
                     assert sum(row[key] for row in groups.values()) == tree[key], (key, groups)
-                assert abs(sum(row['cost_est'] for row in groups.values()) - tree['cost_est']) < 1e-9
+                assert all('cost_est' not in row for row in groups.values())
             assert usage['after_progress']['review']['calls'] >= 6
             assert 0 < min(sizes) and max(sizes) <= 64000 and sum(sizes) <= 35000 * len(sizes), sizes
             receipts = node['tool_receipts']

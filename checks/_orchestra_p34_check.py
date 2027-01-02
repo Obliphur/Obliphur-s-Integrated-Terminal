@@ -153,19 +153,18 @@ def costs(store):
     prices = job.graph['profile_limits']
     prices['cli'].update(input_price=8, output_price=24)
     prices['second'] = dict(context_window_tokens=32768)
-    # 不把未知定价当作便宜，不凭单价派发简单工作。
+    # 旧画布遗留的价格不得影响派工。
     assert delegation.candidates(job, n, grants)[0]['id'] == 'two'
-    prices['second'].update(input_price=7.9, output_price=23.9)
     prices['second'].update(input_price=1, output_price=3)
     before = deepcopy((job.graph, job.rooms, job.t))
     ranked = delegation.candidates(job, n, grants)
-    assert ranked[0]['id'] == 'worker' and '预计成本较低' in ranked[0]['reasons']
+    assert ranked[0]['id'] == 'two' and all('预计成本较低' not in r['reasons'] for r in ranked)
     with patch.dict(grants, 乙组=['send']):
         assert 'worker' not in [r['id'] for r in delegation.candidates(job, n, grants)]
     with patch.dict(n, message='禁止派工，复杂调研由主管亲自完成'):
         assert not delegation.candidates(job, n, grants, message='库存调研')
     assert before == (job.graph, job.rooms, job.t)
-    print('P65 仅比较已有配置单价、扣除交接开销，禁止派工与改派权限不放宽 OK')
+    print('P65 忽略旧单价，禁止派工与改派权限不放宽 OK')
 
 
 def history(store):

@@ -140,20 +140,10 @@ def _model(job, ref):
     return provider, window
 
 
-def _cost(job, ref, text, ops):
-    """仅以已配置单价估算同类工作；不是扣费或预算预留，不假定缓存命中。"""
-    rates = job.graph.get('profile_limits', {}).get(ref, {})
-    if not {'input_price', 'output_price'} <= rates.keys():
-        return None
-    # 仅用于改派人选间同量比较，不对执行上下文分档。
-    work = 12288
-    return ((work + metering.estimate(text[:2048])) * rates['input_price'] + 1024 * rates['output_price']) / 1e6
-
-
 def _rank(job, node, grants, text, req, ops, *, owners=(), skip=(), mount=None, same_area=False):
     terms = knowledge._tokens(text[:1200])
     targets = set(req.get('required_targets', ()))
-    models, rows, costs = {}, [], {}
+    models, rows = {}, []
     downgrade = job.t.get('budget_policy') == 'downgrade' and metering.exceeded(job.t)
     registry = None
     file_work = bool(ops & _FILE_OPS or re.search(r'工作区|代码|文件|目录|源码', text))
@@ -225,7 +215,6 @@ def _rank(job, node, grants, text, req, ops, *, owners=(), skip=(), mount=None, 
         if rid in owners:
             reasons.insert(0, '原负责人')
             score += 8
-        costs[rid] = _cost(job, ref, text, ops)
         rows.append(dict(id=rid, name=name, score=score, matched=sorted(matched), reasons=reasons))
     if not rows:
         return rows
@@ -233,15 +222,8 @@ def _rank(job, node, grants, text, req, ops, *, owners=(), skip=(), mount=None, 
     trained = team_skills(job,node,text) if len(rows)>1 else set()
     load = _load(job)
     history = _history(job, {r['id'] for r in rows}, terms)
-    # 缺少价格不等于免费；不以价格替代能力、指定人选或工作区匹配。
-    highest = max(costs.values()) if None not in costs.values() else 0
     for row in rows:
         rid = row['id']
-        if highest and costs[rid] < highest:
-            saving = round(4 * (1 - costs[rid] / highest))
-            if saving:
-                row['score'] += saving
-                row['reasons'].append('预计成本较低')
         if rid in trained:
             row['score'] += 3
             row['reasons'].append('已验证团队技能')

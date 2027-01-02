@@ -115,7 +115,7 @@ def diagnose(store, graph, catalog_view, limit=20):
                     if actual_rid not in stats:
                         continue
                     target_s = stats[actual_rid]
-                    for field in ('calls', 'duration_ms', 'in_tokens', 'out_tokens', 'cost_est', 'estimated_turns'):
+                    for field in ('calls', 'duration_ms', 'in_tokens', 'out_tokens', 'estimated_turns'):
                         target_s[field] += row[field]
             elif rid in stats:
                 stats[rid]['calls'] += int(n.get('calls', 0))
@@ -127,20 +127,17 @@ def diagnose(store, graph, catalog_view, limit=20):
                     t.get('verify_attempts') or t['status'] in ('部分完成', '失败') or n['state'] == '已接收'):
                 premature.add((n['source'], rid))
     total_calls = sum(s['calls'] for s in stats.values())
-    mean_cost = sum(s['cost_est'] for s in stats.values()) / max(1, total_calls)
     fit, idle, overlap, waits = [], [], [], []
     for rid, s in stats.items():
         meta = dict(room_id=rid, room=rooms[rid]['name'])
         count = s['calls']
-        unit = s['cost_est'] / max(1, count)
         reject = metrics._rate(s['rejected'], s['reviewed'])
         repair = metrics._rate(s['repaired'], s['roots'])
         weak = ((s['reviewed'] >= 2 and reject >= 50) or (s['roots'] >= 2 and repair >= 40)
                 or (s['nodes'] >= 2 and s['failed'] >= .4 * s['nodes']))
-        costly = count >= 2 and unit > 1.5 * mean_cost
         fit.append(dict(**meta, calls=count, profile=rooms[rid]['profile'], rejection_rate=reject,
                         repair_rate=repair, avg_ms=round(s['duration_ms']/count) if count else None,
-                        avg_cost=round(unit, 8), signal='匹配偏弱' if weak else '均费偏高' if costly else ''))
+                        signal='匹配偏弱' if weak else ''))
         if s['present'] >= 5 and not s['nodes'] and not s['reviewed'] and not s['review_actions'] and not s['calls'] and rid not in real_turn_rooms:
             idle.append(dict(**meta, reason='长期零调用', archive=True))
         elif s['present'] >= 5 and count <= max(1, total_calls * .05):
@@ -172,13 +169,6 @@ def proposal(diagnosis, graph, catalog_view):
     rooms = {r['id']: r for r in graph['rooms'] if r['id'] != 'main' and not r.get('portal')}
     profiles = {p['id']: p for p in graph['profiles'] + catalog_view.get('rows', []) if p.get('ready', True)}
     actions = []
-    rates = graph.get('profile_limits', {})
-    # 只有配置了输入、输出单价才能认为成本可比；未定价的备用也必须单独审批。
-    def cheaper(candidate, current):
-        a, b = rates.get(candidate, {}), rates.get(current, {})
-        fields = ('input_price', 'output_price')
-        return (all(k in a and k in b and a[k] <= b[k] for k in fields)
-                and any(a[k] < b[k] for k in fields))
 
     def offer(kind, rid, title, reason, **params):
         item = dict(kind=kind, room_id=rid, title=title, reason=reason, **params)
@@ -200,12 +190,9 @@ def proposal(diagnosis, graph, catalog_view):
         if backup in profiles and backup != room['profile']:
             alternatives.insert(0, backup)
         candidate = next(iter(alternatives), '')
-        if r['signal'] == '均费偏高':
-            candidate = next((p for p in alternatives if cheaper(p, room['profile'])),
-                             backup if backup in alternatives else '')
         if candidate and room.get('mode', 'controlled') == 'controlled':
             offer('switch_profile', rid, name + ' → ' + profiles[candidate]['name'],
-                  r['signal'] + '，试用' + ('备用' if candidate == backup else '其他') + '配置，费用可能提高', profile=candidate)
+                  r['signal'] + '，试用' + ('备用' if candidate == backup else '其他') + '配置', profile=candidate)
         if r['signal'] == '匹配偏弱':
             rule = '交付前逐项核对要求，明确证据与缺项，向上级回复审核结论。'
             memory = (room.get('memory', '') + '\n' + rule).strip()

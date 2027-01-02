@@ -580,12 +580,11 @@ window.RehearsalOffice = (() => {
     const row = (parent, label, group) => {
       const tr = h('tr');
       const sum = key => group.reduce((n,e)=>n+Number(e[key]||0),0);
-      for (const value of [label, sum('calls_count').toLocaleString(), sum('tokens_total').toLocaleString(),
-          usdCost(sum('cost_est'))]) tr.append(h('td',value));
+      for (const value of [label, sum('calls_count').toLocaleString(), sum('tokens_total').toLocaleString()]) tr.append(h('td',value));
       parent.append(tr);
     };
     const head = table.createTHead().insertRow();
-    for (const label of ['常驻房间','已结算调用','Token','预估费用']) head.append(h('th',label));
+    for (const label of ['常驻房间','已结算调用','Token']) head.append(h('th',label));
     const groups = new Map();
     for (const emp of people) {
       if (!groups.has(emp.room_id)) groups.set(emp.room_id,[]);
@@ -1764,13 +1763,13 @@ window.RehearsalOffice = (() => {
         if (!card) continue;
         const previewing = state.preview && state.preview.room_id === rawRoom.id;
         const rm = previewing && !state.preview.original ? state.preview.room : rawRoom;
-        const sum = summaries[rawRoom.id] || { count: 0, working: 0, attention: 0, errors: 0, tokens: 0, cost: 0, lit: false, alert: false };
+        const sum = summaries[rawRoom.id] || { count: 0, working: 0, attention: 0, errors: 0, tokens: 0, lit: false, alert: false };
         const residents = empsByRoom.get(rawRoom.id) || [];
         const actors = actorsByRoom.get(rawRoom.id) || [];
         card.meetingLabel = meetingLabel((state.live.collaboration?.meetings || []).filter(m=>meetingRoom(m) === rm.id));
         card.issue = roomWarning(residents);
         card.mapArgs = [rm, residents, sum];
-        // 只比较可见字段，任务日志、历史计费和诊断变化不触发整屋重绘。
+        // 只比较可见字段，任务日志、历史用量和诊断变化不触发整屋重绘。
         const sig = JSON.stringify([state.viewMode, sum.count, sum.working, sum.errors, sum.attention, sum.alert, sum.lit,
           card.issue,
           card.meetingLabel,
@@ -3026,7 +3025,7 @@ window.RehearsalOffice = (() => {
       const db = h('div', '', 'rh-sec-body');
       db.append(
         h('div', `配置：${emp.profile_name}${emp.model_name ? ' · ' + emp.model_name : ''}`, 'rh-muted'),
-        h('div', `调用 ${emp.calls_count} 次 · ${fmtTokens(emp.tokens_total)} tok · 预估 ${usdCost(emp.cost_est)} · 成果 ${emp.artifacts_count}`),
+        h('div', `调用 ${emp.calls_count} 次 · ${fmtTokens(emp.tokens_total)} tok · 成果 ${emp.artifacts_count}`),
       );
       if (typeof openMetrics === 'function') db.append(btn('打开完整评价报表', () => openMetrics(), 'rh-btn sm'));
       secData.append(db);

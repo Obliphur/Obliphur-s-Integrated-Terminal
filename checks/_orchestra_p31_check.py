@@ -201,10 +201,10 @@ def check_batch(folder, *, separate=False, research=False):
         if research:
             by_stage = tree['diagnostics']['work_usage']['by_stage']
             assert {'S01','S02','subtask'} <= by_stage.keys(), by_stage
-            for key in ('calls','in_tokens','out_tokens','cached_tokens','cost_est'):
+            for key in ('calls','in_tokens','out_tokens','cached_tokens'):
                 assert abs(sum(row[key] for row in by_stage.values()) - tree[key]) < 1e-9, (key, by_stage)
             assert tasks.current(tree)['calls'] == 7
-            print('P63/P64 模拟主管 7 轮仅首轮提交计划，两阶段自动结算，含下属费用与总量一致 OK')
+            print('P63/P64 模拟主管 7 轮仅首轮提交计划，两阶段自动结算，含下属用量与总量一致 OK')
         assert all(s['status']=='已完成' for s in tree['work_plan']['stages'])
         assert (data/'brief.md').read_text(encoding='utf-8') == '甲乙' and len(hub.main.tasks.file_revisions(tid)) == 1
         assert sum(e['kind']=='work_checkpoint' for e in hub.main.tasks.timeline(task_id=tid)) == 3 + int(separate)

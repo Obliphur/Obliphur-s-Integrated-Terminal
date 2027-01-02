@@ -95,7 +95,7 @@ def prepare(job, node, room, tools):
             job.state['calls'] = tree['calls']
 
     try:
-        with slot, job._budget_reservation(node, ref, room, ctx, None):
+        with slot, job._budget_reservation(node, room, ctx, None):
             profile = dict(cfg, _origin='orchestra', _is_bg=True, effort='default', max_output_tokens=_MAX_OUTPUT,
                            _usage_sink=ctx['usage_events'], _reserve_output=before_send)
             raw = ai.chat_messages(profile, _SYSTEM, [{'role': 'user', 'content': prompt}],

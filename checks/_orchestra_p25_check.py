@@ -134,7 +134,7 @@ def check_cli_compaction(root):
                     assert sent['status'] == '已完成' and sent['calls'] == 1 and len(sessions) == 4
                     blocked = desk.tasks.load(hub.request(dict(req, message='不可丢弃的任务原文' * 4100))['id'])
                     assert '本轮未发送' in blocked['error'] and not blocked.get('effect'), blocked['error']
-                    assert len(sessions) == 4 and not blocked['calls'] and not blocked['cost_est']
+                    assert len(sessions) == 4 and not blocked['calls'] and not blocked['total_tokens']
                     assert not blocked['nodes'][0].get('turn_inflight')
                 sent_count = len(sessions)
                 caps.return_value = {'probe_failed': True}

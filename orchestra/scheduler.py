@@ -110,7 +110,7 @@ def acquire(key, limit=2, cancel=None, timeout=60, priority='normal', on_wait=No
             _COND.notify_all()
 
 
-def room_turn(store, kind, room, ref, rates, slots, chat, prompt, folder, ctx, *, cooldown_seconds=60):
+def room_turn(store, kind, room, ref, slots, chat, prompt, folder, ctx, *, cooldown_seconds=60):
     """非任务调用共用相同的账号槽位和计量口径。"""
     from . import engine, metering
     key = identity(ref, chat['provider'], ctx['profile'])
@@ -124,7 +124,7 @@ def room_turn(store, kind, room, ref, rates, slots, chat, prompt, folder, ctx, *
         finally:
             if store is not None:
                 elapsed = int((time.monotonic() - start) * 1000)
-                usage = metering.measure(ctx, prompt, raw, rates, failed=raw is None)
+                usage = metering.measure(ctx, prompt, raw, failed=raw is None)
                 store.record_background(kind, room, ref, chat['provider'],
                                         (elapsed, len(prompt), len(raw or ''), *usage))
 

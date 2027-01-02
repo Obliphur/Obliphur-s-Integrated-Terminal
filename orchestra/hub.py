@@ -274,7 +274,7 @@ class Hub:
         text = req.get('message', '').strip()
         if (not text or len(text)>24000 or req.get('kind','normal') != 'normal' or
                 any(req.get(k) for k in ('reset','files','batch_targets','scheduled','criterion','reference_targets',
-                                         'attachment_target','budget_tokens','budget_cost','budget_policy'))):
+                                         'attachment_target','budget_tokens','budget_policy'))):
             return
         pause = communications.pause_command(text)
         if pause is not None and req.get('source') == 'main':
@@ -355,10 +355,9 @@ class Hub:
             require(t.get('status') == '预算挂起', '任务当前未因预算挂起')
             require(req.get('rev') == t['rev'], '任务已更新，请刷新')
             limits = metering.settings(req, t)
-            bt, bc = limits['budget_tokens'], limits['budget_cost']
+            bt = limits['budget_tokens']
             require(bt == 0 or bt > int(t.get('in_tokens', 0)) + int(t.get('out_tokens', 0)), '追加后的 Token 预算仍低于已用量')
-            require(bc == 0 or bc > float(t.get('cost_est', 0) or 0), '追加后的费用预算仍低于已用量')
-            t.update(budget_tokens=bt, budget_cost=bc, budget_warning='')
+            t.update(budget_tokens=bt, budget_warning='')
             t['events'].append('用户追加预算并恢复任务')
             for item in t['nodes']:
                 if item['state'] == '预算挂起':
@@ -925,7 +924,7 @@ class Hub:
                 if auto_changed:
                     require(not desk.busy and not any(j.desk is desk and not j.finished for j in self.jobs.values()),
                             '任务期间请勿更改自动策略')
-                for field in ('budget_tokens', 'budget_cost', 'budget_policy', 'priority', 'max_concurrency',
+                for field in ('budget_tokens', 'budget_policy', 'priority', 'max_concurrency',
                               'economy_route', 'profile_limits', 'auto_defaults'):
                     if field in req:
                         g[field] = req[field]
