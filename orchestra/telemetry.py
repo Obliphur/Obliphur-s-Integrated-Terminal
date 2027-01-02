@@ -43,13 +43,17 @@ def track_db(fn):
 
 
 def _blocks(text):
-    """仅供本次执行内相邻请求比较。分块不保留原文；超长分区放大块，限制开销。"""
+    """分界只取决于块序号。追加内容不重排旧块；每区最多 256 枚指纹。"""
     from .metering import estimate
-    width = 256
-    while len(text) > width * 256:
-        width *= 2
-    parts = (text[i:i+width] for i in range(0, len(text), width))
-    return tuple((hash(part), estimate(part)) for part in parts)
+    blocks = []
+    pos = 0
+    while pos < len(text):
+        # 每 32 块扩大粒度，最后一块收纳剩余正文；差异定位到块，不假装逐字精确。
+        width = 256 << (len(blocks) // 32) if len(blocks) < 255 else len(text) - pos
+        part = text[pos:pos+width]
+        blocks.append((hash(part), estimate(part), len(part)))
+        pos += width
+    return tuple(blocks)
 
 
 def cache_sample(ctx, chat, cfg, tools, system, recall, history, current, *, anchor=''):
@@ -59,10 +63,10 @@ def cache_sample(ctx, chat, cfg, tools, system, recall, history, current, *, anc
     scope = hash(str((id(ctx), chat.get('id'), chat.get('context_profile'), ctx.get('review_profile'),
                       cfg.get('protocol'), cfg.get('model'), cfg.get('base_url'), ctx.get('review_room'),
                       info.get('task'), info.get('room'), cfg.get('family'), cfg.get('config_id'),
-                      cfg.get('orchestra_cache'))))
+                      cfg.get('cache_mode') or cfg.get('orchestra_cache'), ctx.get('_cache_session'))))
     # 图片在用户内容前，不能把其后的相同文字算作连续前缀；不读取图片内容。
     # 纯 JSON 协议的声明已计入 system；以零长度签名观测工具集变化，避免再次计量。
-    signatures = _blocks(tools) if tools else ((hash(str(sorted(ctx.get('tools', {}).items()))), 0),)
+    signatures = _blocks(tools) if tools else ((hash(str(sorted(ctx.get('tools', {}).items()))), 0, 0),)
     sections = dict(tools=signatures, system=_blocks(system))
     if not ctx.get('images'):
         sections.update(anchor=_blocks(anchor), recall=_blocks(recall), history=_blocks(history), current=_blocks(current))
@@ -85,18 +89,25 @@ def _cache_report(ctx, row, usage, failed):
     before = previous[1] if previous and previous[0] == scope and previous[2] is turns and turns else None
     change = 'first'
     common = 0
+    change_span = None
     if before is not None:
         change = 'none'
         for name, blocks in sections.items():
             if name not in before:
                 change = 'images'
                 break
+            offset = matched = 0
             for old, new in zip(before[name], blocks):
                 if old != new:
                     break
                 common += new[1]
+                offset += new[2]
+                matched += 1
             if before[name] != blocks:
                 change = name
+                widths = [seq[matched][2] if matched < len(seq) else 0 for seq in (before[name], blocks)]
+                if max(widths):
+                    change_span = [offset, offset + min(widths)]
                 break
         if change == 'none' and ('current' not in before or 'current' not in sections):
             change = 'images'
@@ -116,12 +127,12 @@ def _cache_report(ctx, row, usage, failed):
     else:
         hint = 'unknown'
     scale = max(.5, min(2.5, float(ctx.get('token_scale') or 1.)))
-    return dict(common_tokens_estimate=round(common * scale), first_change=change,
+    return dict(common_tokens_estimate=round(common * scale), first_change=change, change_span=change_span,
                 tools_changed=bool(before and sections['tools'] != before['tools']),
                 system_changed=bool(before and sections['system'] != before['system']),
                 reported=reported, cached_tokens=hits if reported else None, hint=hint,
-                tools_estimate=round(sum(t for _, t in sections['tools']) * scale),
-                system_estimate=round(sum(t for _, t in sections['system']) * scale))
+                tools_estimate=round(sum(block[1] for block in sections['tools']) * scale),
+                system_estimate=round(sum(block[1] for block in sections['system']) * scale))
 
 
 def start(ctx):
@@ -176,7 +187,7 @@ def finish(tree, ctx, started, message, raw, failed=False):
          unsent_probes=int(unsent), cli_probe_ms=round((cli or {}).get('probe', 0) * 1000),
          prompt_chars=0 if unsent else len(ctx.get('meter_prompt', message)), output_chars=len(raw or ''),
          session_reuses=int(not failed and stats.get('resume', False)),
-         cache_requests=int(stats.get('cache_request', False)),
+         cache_requests=int((ctx.get('_cache_trace') or {}).get('sent') in ('key', 'explicit')),
          dedup_chars=stats.get('dedup_chars', 0) + step_dedup,
          trimmed_chars=stats.get('trimmed_chars', 0) + step_trimmed,
          step_dedup_chars=step_dedup,
@@ -199,6 +210,8 @@ def finish(tree, ctx, started, message, raw, failed=False):
                  folded=bool(crep.get('folded_steps')), work_budget=crep.get('work_budget', 0))
     if cache:
         audit.update(change=cache['first_change'], common=cache['common_tokens_estimate'])
+        if cache['change_span'] is not None:
+            audit['change_span'] = cache['change_span']
     ctx['_turn_audit'] = audit
     coverage = _coverage_report(stats)
     if crep or native or cache or coverage or cli is not None:

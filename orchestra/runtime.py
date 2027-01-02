@@ -1845,6 +1845,7 @@ class Job:
                     t0 = time.monotonic()
                     telemetry.start(ctx)
                     ctx['_send_gate'] = self._send_gate
+                    ctx['_cache_session'] = (self.id, n['id'], ref)
                     ctx['timeout'] = min(room.get('timeout', 180), self.deadline - t0)
                     try:
                         require(ctx['timeout'] > 0, '任务超时')

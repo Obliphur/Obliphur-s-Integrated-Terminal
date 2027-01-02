@@ -30,7 +30,7 @@ async function check(page){
     const usage={in_tokens:198103,out_tokens:17071,total_tokens:215174,cached_tokens:0,cost_est:0.249316};
     return send({overview:{...usage,tasks_total:2,tasks_completed:2,total_calls:22,avg_calls_per_task:11,
      inflight_calls:1,parallel_batches:1,cache_read_tokens:16892},rooms:[{...usage,name:'主管'}],profiles:[],
-     tasks:[{...usage,name:'开发',cache_read_tokens:16892}]})
+     tasks:[{...usage,name:'开发',cache_read_tokens:16892,cache_hits:0,cache_covered:13000}]})
    }
    case 'queue':queued.push(data);return send({id:'msg'+queued.length});
    case 'room_dialog':return send({rows:[{user:'只读消息',task_id:state.id,source:'main',target:'one'}]});
@@ -263,7 +263,10 @@ async function check(page){
  nodes[1]={...nodes[1],target:'algorithm',state:'执行中',error:''};
  detail.timeline.push({kind:'parallel_started',actor:'开发',stamp:11,summary:'本轮新汇报'});
  detail.diagnostics={tool_calls:21,rejected_batches:2,cache_read_tokens:42005,independent_cache_read_tokens:41365,
-  measured_input:1000,measured_cached:640,direct_images:1,delegated_images:2,generated_images:1,generation_references:2,reasoning_tokens:3630,tools:{list_files:{calls:21,ms:180}},
+  cache_counts:{measured:1000,covered:800,hits:640},audit:[
+   {turn:1,sent:'key',ms:123,change:'current',change_span:[256,512],common:800,covered:800,hits:640,measured:800,positive:1},
+   {turn:2,sent:'none',ms:234,fallback:true,fallback_reason:'remembered',covered:0,measured:200,missing:1}],
+  direct_images:1,delegated_images:2,generated_images:1,generation_references:2,reasoning_tokens:3630,tools:{list_files:{calls:21,ms:180}},
   calls:7,failures:1,unsent_probes:1,cli_probe_ms:14200,same_version_reads:2,restored_reads:3,session_rebuilds:1,
   settled_tools:{list_files:21,update_plan:4,dispatch_plan:1},turns:[{cli:{prepare_ms:100,probe_ms:2200,spawn_ms:40,wait_ms:3000,parse_ms:100,requested:'high',actual:'默认'},native:{calls:3,output_tokens:5418,reasoning_tokens:836,text_chars:15,args_chars:327,parsed_chars:399}},{native:{calls:0}}]};
  detail.tool_queue={success:26};
@@ -278,7 +281,15 @@ async function check(page){
  assert.match(await more.innerText(),/update_plan · 已结算 4 次 · 未单独计时/);
  assert.match(await more.innerText(),/纠偏 0 次 · 入队前拒绝 2 批/);
  assert.match(await more.innerText(),/独立缓存读取 41365 Token · 推理 3630 Token/);
- assert.match(await more.innerText(),/输入内缓存 640（64.0%）/);
+ assert.match(await more.innerText(),/供应商确认命中 640 Token · 供应商命中率 80.0% · 计量覆盖率 80.0%/);
+ const audit=tools.getByText('逐轮缓存与用时',{exact:true});await audit.click();
+ await tools.getByLabel('缓存参数',{exact:true}).selectOption('none');
+ assert.match(await more.innerText(),/供应商命中率 未知 · 覆盖率 0.0%/);
+ assert.match(await more.innerText(),/沿用参数回退 · 未上报/);
+ await tools.getByLabel('缓存参数',{exact:true}).selectOption('key');
+ await tools.getByText(/第 1 轮 · 缓存键 · 命中 640/).click();
+ assert.match(await more.innerText(),/本地共同前缀 约 800 Token · 首处变化 当前工作（段内偏移 256–512 字符）/);
+ await audit.click();
  assert.match(await more.innerText(),/直发 1 张次 · 委派 2 张次/);
  assert.match(await more.innerText(),/生图落盘 1 张 · 随请求发送参考图 2 张次/);
  assert.match(await more.innerText(),/调用 3 次 · 上报输出 5418 Token · 其中推理 836 Token · 同附文本 15 字符 · 参数 327 字符 · 解析后 399 字符/);
@@ -372,8 +383,9 @@ async function check(page){
   const row=document.querySelector('.usageScroll tr:nth-child(2)');
   return row&&row.getBoundingClientRect().bottom<=$('tools').getBoundingClientRect().bottom;
  });
- assert.match(await ledger.innerText(),/输入内缓存/);
+ assert.match(await ledger.innerText(),/输入内缓存[\s\S]*未知/);
  await press(ledger,'任务');
+ assert.match(await ledger.innerText(),/0\.0%/);
  assert.match(await ledger.innerText(),/独立缓存读取[\s\S]*开发[\s\S]*16892/);
  console.log('850×610 评价页可见明细、已结算和在途调用、两类缓存、无美元估算 OK');
  assert.deepEqual(errors,[])

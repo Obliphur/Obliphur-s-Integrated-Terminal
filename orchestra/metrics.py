@@ -25,7 +25,8 @@ def summarize(store, graph, catalog_view):
             "SELECT count(*) FROM timeline WHERE kind='parallel_joined'"
         ).fetchone()[0]
         turn_rows = db.execute('''SELECT t.node,t.duration_ms,t.profile_id,t.room_id,r.task,
-                               t.in_tokens,t.out_tokens,t.cached_tokens,t.estimated
+                               t.in_tokens,t.out_tokens,t.cached_tokens,t.estimated,
+                               CASE WHEN json_valid(t.audit) THEN json_extract(t.audit,'$.covered','$.hits') END
                                FROM turns t LEFT JOIN runs r ON r.id=t.run''').fetchall()
 
     overview = dict(
@@ -124,7 +125,9 @@ def summarize(store, graph, catalog_view):
         for rid in parts:
             get_r(rid)["meetings"] += 1
 
-    for node_id, dur, pid, rid, tid, *usage in turn_rows:
+    for node_id, dur, pid, rid, tid, *usage, cache in turn_rows:
+        # 只用有回执的输入做分母。旧记录及后台任务没有逐轮覆盖信息时不补零。
+        covered, hits = json.loads(cache) if cache else (None, None)
         fallback_p, fallback_r = node_owner.get(node_id, ('(未记录)', ''))
         ps, rs = get_p(pid or fallback_p), get_r(rid or fallback_r)
         # 和办公室共用已落账的 turns。后台调用同样计入总数，不摊到任务均值。
@@ -135,6 +138,9 @@ def summarize(store, graph, catalog_view):
         for stats in (ps, rs, overview, task_stats.get(tid)):
             if stats is not None:
                 metering.add(stats, *usage)
+                if covered and hits is not None:
+                    stats['cache_covered'] = stats.get('cache_covered', 0) + covered
+                    stats['cache_hits'] = stats.get('cache_hits', 0) + hits
         for stats in (ps, rs):
             if dur:
                 stats['_dur_sum'] += dur

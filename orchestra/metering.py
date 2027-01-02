@@ -33,7 +33,9 @@ def strip_legacy_prices(tree):
 
 
 def public(tree):
-    return {k: tree.get(k, v) for k, v in dict(DEFAULTS, **EMPTY, budget_warning='').items()}
+    counts = (tree.get('diagnostics') or {}).get('cache_counts') or {}
+    return dict({k: tree.get(k, v) for k, v in dict(DEFAULTS, **EMPTY, budget_warning='').items()},
+                cache_covered=counts.get('covered', 0))
 
 
 def exceeded(t):

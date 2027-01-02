@@ -153,6 +153,10 @@ def _error_text(body: bytes) -> str:
         data = json.loads(body.decode("utf-8", "replace"))
         err = data.get("error") if isinstance(data, dict) else None
         if isinstance(err, dict):
+            # 部分兼容端只在结构化字段中返回被拒的参数名。
+            if err.get('param') in ('prompt_cache_key', 'cache_control'):
+                code = 'unsupported ' if err.get('code') == 'unsupported_parameter' else ''
+                return f"{code}{err['param']}: {err.get('message') or ''}"[:300]
             return str(err.get("message") or err)[:300]
         if err:
             return str(err)[:300]
@@ -352,16 +356,14 @@ def _base_body(profile: dict, system: str, messages: list, max_tokens: int, temp
         return body
     body = {"model": profile["model"], "max_tokens": max_tokens, "temperature": temperature,
             "messages": [{"role": "system", "content": system}] + list(messages)}
-    if cache and profile.get("_orchestra_key") and profile["protocol"] == "openai":
-        body["prompt_cache_key"] = cache_key(system, profile.get("model"))
+    if cache and profile["protocol"] == "openai" and (profile.get("_orchestra_key") or fam == "chatgpt"):
+        body["prompt_cache_key"] = profile.get("_orchestra_key") or cache_key(system, profile.get("model"))
     if fam in ("chatgpt", "gemini"):                        # Gemini 的 OpenAI 中转也不发送其他模型的 thinking 字段
         if fam == "chatgpt":
             if is_openai_reasoning(profile):
                 body.pop("max_tokens", None)
                 body.pop("temperature", None)
                 body["max_completion_tokens"] = max_tokens
-            if cache:
-                body["prompt_cache_key"] = cache_key(system, profile.get("model"))
         return body
     if fam == "deepseek":                                   # 官方地址: 用自己的思考开关
         if think_on:
@@ -452,7 +454,7 @@ def _chat_once(profile: dict, system: str, messages: list, timeout: float, opene
     """带历史的一次请求: messages = [{"role": "user" | "assistant", "content": 文字}], 以 user 开头, 以 user 结尾.
     API 本身没有记忆, 想让模型记得前面说过的话, 就得每次把历史一起发过去 (沟通页, comm.py).
     cache: 提示缓存 (后续对话及工具往返可复用前面的历史). 标缓存位置 / 带缓存键的只有
-    Anthropic (cache_control) 和 ChatGPT (prompt_cache_key); Gemini 靠相同的 systemInstruction 自动命中, 别家不假设有缓存.
+    Anthropic (cache_control) 和支持 prompt_cache_key 的 OpenAI 兼容接口；Gemini 依赖隐式缓存。
     on_usage(输入 token 数, 命中缓存的 token 数): 响应里有用量时调用."""
     ep = policy.scope(profile, endpoint(profile))
     profile = _request(profile, on_usage)
@@ -494,6 +496,8 @@ def _chat_once(profile: dict, system: str, messages: list, timeout: float, opene
                     trace["sent"] = "key" if key else ("explicit" if cache and profile["protocol"] == "anthropic" else "none")
                     trace["key_digest"] = hashlib.sha256(key.encode()).hexdigest()[:16] if key else ""
                     trace["fallback"] = trace["strategy"] in ("key", "explicit") and not cache
+                    if trace['fallback']:
+                        trace['fallback_reason'] = 'remembered' if cache_rejected else 'rejected'
                 if stream:
                     return _send_stream(profile, b, timeout, opener, delta_hook)
                 return _checked(_send(profile, b, timeout, opener), profile["protocol"])
@@ -515,15 +519,16 @@ def _chat_once(profile: dict, system: str, messages: list, timeout: float, opene
                 continue
             if e.kind != "http" or not e.message.startswith(("服务商返回 400", "服务商返回 422")):
                 raise
-            if not policy.transport_error(e.message):
+            if emitted[0] or getattr(e, 'usage', None) or not policy.transport_error(e.message):
                 raise
-            if stream and "stream" in e.message.lower():
-                stream = False
-                dropped.add("stream")
-            elif cache and "cache" in e.message.lower():
+            field = 'cache_control' if profile['protocol'] == 'anthropic' else 'prompt_cache_key'
+            if cache and (field == 'cache_control' or field in body) and field in e.message.lower():
                 cache = False
                 dropped.add("cache")
                 body = _build_body(profile, system, messages, req_max_tokens, temperature, False, think_off, think_on)
+            elif stream and "stream" in e.message.lower():
+                stream = False
+                dropped.add("stream")
             elif req_max_tokens > max_tokens and "max" in e.message.lower():
                 req_max_tokens = max_tokens
                 dropped.add("max_tokens")

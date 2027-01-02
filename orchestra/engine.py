@@ -624,19 +624,23 @@ def _turn(chat, message, folder, ctx, probes, call):
             overhead += metering.estimate(native['serialized'])
             cfg["_native_adapter"] = (native['decls'], lambda data, proto: native_call(data, proto, diagnostics=ctx))
         ctx['_overhead_tokens'] = overhead
-        plan = ai.cache_plan(cfg)
-        mode = cfg.get('orchestra_cache') or 'auto'
+        mode = cfg.get('cache_mode') or cfg.get('orchestra_cache') or 'auto'
         proto = cfg.get('protocol')
-        key = proto == 'openai' and (mode == 'key' or plan['key'])
-        cache = provider == 'api' and mode != 'off' and (proto == 'anthropic' or key)
+        # 按线协议协商，不用修改模型家族来换取路由键。隐式缓存不需要参数。
+        cache = provider == 'api' and mode in ('auto', 'key') and proto in ('openai', 'anthropic')
+        key = cache and proto == 'openai'
         if provider == 'api':
             trace = ctx['_cache_trace'] = dict(model=str(cfg.get('model', ''))[:128],
-                protocol=proto, family=plan['family'], mode=mode,
-                strategy=('key' if key else 'explicit') if cache else 'implicit', sent='unknown')
-            cfg = dict(cfg, _orchestra_trace=trace, _orchestra_key=key and cache)
+                protocol=proto, family=ai.family_of(cfg), mode=mode,
+                strategy=('key' if key else 'explicit') if cache else ('off' if mode == 'off' else 'implicit'), sent='unknown')
+            cfg['_orchestra_trace'] = trace
+            if key:
+                # 使用会话路由而非整段 system；工作状态、召回、工具变动不会重分配路由键。
+                scope = ('orchestra', chat.get('id'), chat.get('context_profile'), cfg.get('config_id'),
+                         ctx.get('review_profile'), ctx.get('review_room'), ctx.get('_cache_session'))
+                cfg['_orchestra_key'] = ai.cache_key(json.dumps(scope), cfg.get('model'))
             if ctx.get('_send_gate'):
                 cfg['_orchestra_gate'] = ctx['_send_gate']
-        ctx['_prompt_stats']['cache_request'] = cache
         # Anthropic 在倒数第二条消息打断点，连续的 user 块由协议合并；其余 API 将静态前缀放入 system 以稳定前缀缓存。
         separate = cache and cfg['protocol'] == 'anthropic'
         split = ctx['_prompt_stats'].get('system_chars', len(prefix))

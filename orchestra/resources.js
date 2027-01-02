@@ -119,7 +119,7 @@ function showContext(bar,data){
 function taskUsage(body,state){
  if(state.total_tokens||state.budget_tokens){
   body.append(el('div',[(state.estimated?'估算 ':'')+(state.total_tokens||0)+(state.budget_tokens?' / '+state.budget_tokens:'')+' Token',
-   '输入内缓存 '+(state.cached_tokens||0)].join(' · '),'planMeta'))
+   '输入内缓存 '+(state.cache_covered||state.cached_tokens?state.cached_tokens||0:'未知')].join(' · '),'planMeta'))
  }
  if(state.budget_warning)body.append(el('div',state.budget_warning,'planWarn'));
  if(state.status==='预算挂起'){
@@ -138,7 +138,13 @@ function usageLedger(data){
   for(const label of ['名称','输入','输出','输入内缓存','合计',...(separate?['独立缓存读取']:[]),'Token 计量'])head.append(el('th',label));
   for(const x of data[key]||[]){
    const row=table.insertRow();row.append(el('td',x.name||x.id));
-   for(const v of [x.in_tokens,x.out_tokens,x.cached_tokens,x.total_tokens,...(separate?[x.cache_read_tokens]:[]),x.estimated?'含估算':x.total_tokens?'已上报':'—'])row.append(el('td',String(v??0)))
+   const hits=x.cache_covered||x.cached_tokens?x.cached_tokens||0:'未知';
+   for(const v of [x.in_tokens,x.out_tokens,hits,x.total_tokens,...(separate?[x.cache_read_tokens]:[]),x.estimated?'含估算':x.total_tokens?'已上报':'—'])row.append(el('td',String(v??0)))
+   if(x.cache_covered){
+    const cell=row.cells[3];
+    cell.append(el('div',(100*x.cache_hits/x.cache_covered).toFixed(1)+'%'));
+    cell.title=`已上报缓存的输入：${x.cache_covered} Token，命中 ${x.cache_hits} Token`
+   }
   }
   for(const b of tabs.children)b.classList.toggle('chosen',b.dataset.key===key);
   view.replaceChildren(table)

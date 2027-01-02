@@ -184,6 +184,23 @@ def check_cache_diagnostics():
     assert run(a)['tools_changed']
     # 即使工作材料很长，分区指纹也有上限，且不复制原文到诊断记录。
     assert len(telemetry._blocks(secret * 100000)) <= 256
+    # 跨越旧版 64K、128K 和 256K 边界：只追加时不能从第一个块开始失配。
+    probe, sample = {}, {}
+    def observe(content, usage):
+        telemetry.cache_sample(probe, chat, {}, '', '', '', '', content)
+        probe['usage'] = usage
+        telemetry.finish(sample, probe, time.monotonic(), content, '')
+        return probe['_turn_audit']
+    for size in (65536, 131072, 262144, 524288, 1048576):
+        content = '文' * size
+        observe(content, None)
+        audit = observe(content + '新增', dict(prompt_tokens=size))
+        assert audit['change'] == 'current' and audit['common'] >= size * .96
+        lo, hi = audit['change_span']
+        assert lo <= size <= hi and audit['missing'] == 1 and audit['zero'] == audit['hits'] == 0
+        audit = observe(content[:730] + '改' + content[731:], dict(prompt_tokens=size, cached_tokens=0))
+        assert audit['change_span'] == [512, 768] and audit['zero'] == 1 and audit['common'] == 512
+    assert '新增' not in str(probe['_cache_previous'])
     for _ in range(26):
         run(a)
     assert len(tree['diagnostics']['turns']) == 24
@@ -299,7 +316,7 @@ def check_context():
             engine.turn(chat, message, ROOT, ctx)
             msgs = send.call_args.args[2]
             assert len(msgs) == (2 if protocol == 'anthropic' else 1)
-            assert send.call_args.kwargs['cache'] == (protocol == 'anthropic')
+            assert send.call_args.kwargs['cache'] == (protocol != 'gemini')
             assert msgs[-1]['content'].endswith(message) and '通知' in msgs[-1]['content'] and '审批' in msgs[-1]['content']
     print(f'5004 条历史 × 4 轮组装：{time.monotonic()-begin:.3f}s')
     assert engine._session(dict(chat, provider='codex'), {}) == '忽略'
