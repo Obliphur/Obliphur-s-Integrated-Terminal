@@ -189,14 +189,19 @@ def trial(root, hub, graph):
         tree=wait(hub,begin(),'已完成')
     assert cmd.call_count==1 and any(x[0]=='search_code' for x in tasks.current(tree)['evidence'])
     assert not tree.get('effect')
-    hub.request(dict(op='auto_approve',enabled=True))
+    hub.request(dict(op='auto_approve',enabled=False))
     with patch('orchestra.runtime.turn',return_value=reply(tool='run_program',args=dict(program=sys.executable,
             arguments=['-c',"from pathlib import Path;Path('a.txt').unlink()"],cwd=str(project)))):
         tree=wait(hub,begin(),'等待授权')
     assert '高风险' in tree['approval']['title'] and (project/'a.txt').exists()
     hub.request(dict(op='cancel',id=tree['id'],rev=tree['rev']))
     assert (project/'a.txt').exists()
-    print('P42～43 缺少程序后改用已授权搜索，L5 自动同意不能跳过高风险审批 OK')
+    hub.request(dict(op='auto_approve',enabled=True))
+    with patch('orchestra.runtime.turn',side_effect=[reply(tool='run_program',args=dict(program=sys.executable,
+            arguments=['-c','print(123)'],cwd=str(project))),reply(result='已完成检查')]):
+        done = wait(hub,begin(),'已完成')
+        assert not done.get('approval') and not done.get('effect')
+    print('P42～43 缺少程序后改用已授权搜索，L5 高风险审批随全局开关切换 OK')
 
     # 模拟已启动但回执丢失，用户必须明确核实；同时补充的指示在原节点生效。
     with patch('orchestra.runtime.turn',side_effect=[reply(tool='run_program',args=dict(program=sys.executable,

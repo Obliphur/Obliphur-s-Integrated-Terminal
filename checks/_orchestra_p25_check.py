@@ -150,6 +150,8 @@ def check_cli_compaction(root):
 
 def check_tasks(root):
     desk=Desk(root/'desk')
+    # 老版本的 true 仅表示常规申请；升级后须重新选择新的范围。
+    (desk.folder/'canvas'/'auto_approve.json').write_text('true', encoding='utf8')
     graph=board.initial()
     graph['profiles'].append(dict(id='cli',provider='codex',model='',name='模拟',instruction=''))
     graph['rooms'][1].update(profile='cli',mode='native')

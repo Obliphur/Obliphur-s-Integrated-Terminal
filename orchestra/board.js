@@ -268,7 +268,8 @@ function lines(){
  const svg=$('edges');svg.replaceChildren();addMarkers(svg);
  for(const [a,b] of board.edges)wire(room(a),room(b));
  if(link&&drag?.point)wire(room(link),drag.point,true);
- highlightWires()
+ highlightWires();
+ if(typeof paintJobEdges==='function')paintJobEdges()
 }
 function position(n,r){if(!n)return;n.style.left=r.x+'px';n.style.top=r.y+'px'}
 function representative(r){

@@ -258,6 +258,7 @@ window.RehearsalOffice = (() => {
   function presence(emp) {
     if (emp.attention_label || emp.stall_reason || state.editMode) return emp.attention_label || emp.work_label;
     if (emp.visit) return '参会中';
+    if (emp.reported_task && !emp.paused && (state.viewMode === 'work' || (!outing(emp) && !emp.break_label))) return '已回报';
     if (outing(emp)) return emp.outing.room_id === getEmp(emp.id)?.room_id ? '散步' : '串门';
     return emp.break_label || emp.work_label;
   }
@@ -2928,7 +2929,11 @@ window.RehearsalOffice = (() => {
         row.append(h('span', emp.task_status || emp.work_label, 'rh-muted'), h('span', fmtElapsed(emp.elapsed_sec), 'rh-live-elapsed'));
         taskCard.append(row);
       } else {
-        if (emp.completed_task) {
+        if (emp.reported_task) {
+          const report = emp.reported_task;
+          taskCard.append(h('div', '已回报 · '+new Date(report.finished_at*1000).toLocaleTimeString()+' · 调用 '+report.calls+' 次', 'rh-muted'),
+            h('strong', report.title), btn('查看任务', () => taskDetail(report.id), 'rh-btn sm'));
+        } else if (emp.completed_task) {
           taskCard.append(h('div', '已完成', 'rh-muted'), h('strong', emp.completed_task.title),
             btn('查看成果', () => taskDetail(emp.completed_task.id), 'rh-btn sm'));
         } else taskCard.append(h('div', '当前暂无进行中任务', 'rh-muted'));

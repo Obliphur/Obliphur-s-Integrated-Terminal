@@ -239,7 +239,7 @@ def check_downloads(hub, graph, project):
     from orchestra import approvals, downloads, tool_dispatch
     graph['rooms'][1].update(level=5, tool_plan='dev')
     graph = hub.request(dict(op='save_board', board=graph))
-    hub.request(dict(op='auto_approve', enabled=True))
+    hub.request(dict(op='auto_approve', enabled=False))
     store = hub.main.tasks
     room = dict(level=5, mounts=[str(project)], id='one')
     (project/'other').mkdir()
@@ -439,12 +439,10 @@ def check_self_test(hub, graph, project):
     graph = hub.request(dict(op='save_board', board=graph))
     with patch.object(workspace, 'ROOT', project), patch.object(hub, 'auto_approve', True), \
             patch('orchestra.runtime.turn', side_effect=[run, reply(result='完毕')]):
-        tree = wait(hub, begin(hub, graph), '等待授权')
-        assert not tree.get('effect') and tree['approval']['scope_label']
-        allow(hub, tree)
-        done = wait(hub, tree['id'], '已完成')
+        done = wait(hub, begin(hub, graph), '已完成')
+        assert not done.get('effect') and not done.get('approval')
         assert done['diagnostics']['tools']['run_test']['calls'] == 1
-    print('固定自检内容变化使旧授权失效、L5 自动同意不放行、临时字节码环境实际运行 OK')
+    print('固定自检内容变化使旧授权失效、L5 自动同意高风险自检、临时字节码环境实际运行 OK')
 
 
 if __name__ == '__main__':

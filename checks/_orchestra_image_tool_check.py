@@ -66,7 +66,7 @@ def run(hub, graph, project):
         assert req.data.count(b'name="image[]"') == 1 and second in req.data and first not in req.data
         assert all(value not in req.data for value in (b'private-note', b'private.png', b'ref.png'))
         return io.BytesIO(json.dumps(dict(data=[dict(b64_json=base64.b64encode(output).decode())])).encode())
-    hub.auto_approve = True
+    hub.auto_approve = False
     store = hub.main.tasks
     with patch.object(catalog, 'resolve', return_value=config), patch.object(ai_http, '_open_url', side_effect=respond) as http, \
             patch('ai_assist.usage_log.record_entry'):
@@ -117,13 +117,14 @@ def run(hub, graph, project):
         request(dict(op='file_rollback', task=tid, id=store.file_revisions(tid)[0]['id'], confirm=True))
         assert target.read_bytes() == output
         print('逐次授权、参考图筛选、真实 multipart 请求、幂等防重、超 2 MiB 图片历史回退 OK')
+        hub.auto_approve = True
         for index, failure in enumerate((TimeoutError(), lambda *a, **kw: (target.write_bytes(first), respond(*a, **kw))[1])):
             target.unlink(missing_ok=True)
             http.side_effect = failure
             with patch('orchestra.runtime.turn', return_value=reply(**tool)):
                 tid = request(req)['id']
-                allow(hub, wait(hub, tid, '等待授权'))
                 failed = wait(hub, tid, '失败')
+                assert not failed.get('approval')
             assert http.call_count == index + 2 and failed['effect'] and not tasks.restartable(failed)
             assert '计费' in tasks.recovery_info(failed, graph)['verification_label']
             assert not store.file_revisions(tid) and (not target.exists() if not index else target.read_bytes() == first)

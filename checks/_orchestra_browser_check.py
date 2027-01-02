@@ -17,7 +17,7 @@ def run(hub, graph, project):
     graph['areas'] = [dict(id='docs', name='网页', color='jade', x=-280, y=0, w=720, h=200, folders=[str(project)])]
     graph = hub.request(dict(op='save_board', board=graph))
     room = areas.effective(graph, graph['rooms'][1])
-    hub.auto_approve = True
+    hub.auto_approve = False
     name = 'browser_test'
     entry, script = project/'index.html', project/'main.js'
     entry.write_text('<!doctype html><meta charset="utf-8"><button id="toggle">白昼</button><script src="main.js"></script>', encoding='utf8')

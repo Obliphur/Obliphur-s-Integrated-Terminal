@@ -22,7 +22,8 @@ class Hub:
         self.main = desk
         self.folder = desk.folder / "canvas"
         self.folder.mkdir(exist_ok=True)
-        self.auto_approve = self.read("auto_approve", False) is True
+        # 旧版布尔值只授权常规申请，不能在升级时静默扩大范围。
+        self.auto_approve = self.read("auto_approve", False) == "all"
         self.system_defaults = self.read('system_defaults', {})
         board.validate_defaults(self.system_defaults, system=True)
         desk.hub = self
@@ -888,7 +889,7 @@ class Hub:
             if op == "auto_approve":
                 if "enabled" in req:
                     require(type(req["enabled"]) is bool, "审批设置无效")
-                    self.store("auto_approve", req["enabled"])
+                    self.store("auto_approve", "all" if req["enabled"] else False)
                     self.auto_approve = req["enabled"]
                 return {"enabled": self.auto_approve}
             if op=='tool_catalog':
@@ -1169,6 +1170,15 @@ class Hub:
                 self.store('paused', paused)
                 for d in self.desks.values():
                     d.paused = paused
+                # 在途请求可能很久才返回，切换时立即结算，不等下一次模型调用。
+                for job in list(self.jobs.values()):
+                    with job.batch_changed:
+                        if job.finished or job.t['status'] != '执行中' or job.t.get('finished'):
+                            continue
+                        was_paused = job.pause_started is not None
+                        if job._queue_paused() != was_paused:
+                            job.save()
+                            job.batch_changed.notify_all()
                 if not paused:
                     self._dispatch_jobs()
                     scheduler.wake()

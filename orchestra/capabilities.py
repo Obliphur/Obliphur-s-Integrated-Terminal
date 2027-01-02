@@ -254,7 +254,7 @@ def program_reason(args):
 
 
 def risk(name, args):
-    """只加严审批，不绕过原有工具的授权、版本校验、预览与逐项审批。"""
+    """标记操作风险，自动审批开关不改变风险、工具权限及版本校验。"""
     if not isinstance(name, str) or not isinstance(args, dict) or name.startswith('mcp_'):
         return 'critical'
     if name in _READ:
@@ -269,7 +269,7 @@ def risk(name, args):
             return 'read'
         return 'write' if action in ('stage', 'commit') else 'critical'
     if name in ('run_test', 'generate_image', 'browser_test'):
-        # 与界面高风险标签保持一致，避免自动同意放行本地自检脚本。
+        # 风险标签独立于用户选择的审批模式。
         return 'critical'
     if name == 'project_test':
         if project_tools.read_query(name, args):

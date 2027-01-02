@@ -2,7 +2,7 @@
 import threading
 from _orchestra_simple_check import Path, tempstore, shutil, setup_org, patch, reply
 from _orchestra_p19_check import wait
-from orchestra import team_flow
+from orchestra import team_flow, tasks
 
 
 def check(root):
@@ -32,6 +32,19 @@ def check(root):
             return reply(tool='dispatch_plan', args=dict(steps=items))
         if who in ('开发', '汇总'):
             barrier.wait()
+        if who == '开发':
+            row = next(j for j in hub.request(dict(op='jobs')) if not j['done'])
+            data = tasks.poll_row(row)
+            assert {e['target'] for e in data['active_edges']} == {'two', 'sum'}
+            assert len(data['active_edges']) == 2
+            staff = {e['id']:e for e in hub.request(dict(op='office_live'))['employees']}
+            assert staff['two']['busy'] and staff['sum']['busy'] and not staff['design']['busy']
+        if who == '设计':
+            row = next(j for j in hub.request(dict(op='jobs')) if not j['done'])
+            assert tasks.poll_row(row)['reported_rooms']['two']['calls'] == 1
+            staff = {e['id']:e for e in hub.request(dict(op='office_live'))['employees']}
+            assert not staff['two']['busy'] and staff['two']['reported_task']['id'] == row['id']
+            assert staff['design']['busy']
         if who in ('汇总', '设计'):
             assert collected.wait(4)
         return reply(result=who+'已完成分析，方案可行。')
@@ -41,7 +54,11 @@ def check(root):
             tid = hub.request(dict(op='queue', source='main', target='one', revision=g['revision'], message='分析方案'))['id']
             wait(hub, tid)
         tree = hub.main.tasks.load(tid)
+        assert not tasks.reported_rooms(tree)
         assert tree['diagnostics']['write_deferrals'] == 1
+        assert tree['diagnostics']['timings']['schedule'] > 0
+        detail = hub.main.tasks.details(tid)['diagnostics']
+        assert abs(sum(detail['time_by_state'].values()) - detail['wall_seconds']) < .001
         assert sorted(seen[1:3]) == sorted(['开发','汇总']) and seen[3:] == ['设计','主管'], seen
     finally:
         hub.close()

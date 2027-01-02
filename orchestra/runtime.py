@@ -180,6 +180,7 @@ class Job:
     def __init__(self, desk, req, graph, *, tree=None, approval=None):
         self.desk, self.graph = desk, graph
         self.db = desk.tasks
+        self.timings = telemetry.Timings()
         self.t = tree or tasks.create(req, graph, desk.catalog.stamp())
         self.id = self.t['id']
         self.graph = org_adjust.with_temporary(graph, self.t)
@@ -235,6 +236,7 @@ class Job:
         rs, ae = tasks.compute_room_states(self.t, self.rooms)
         self.state['room_states'] = rs
         self.state['active_edges'] = ae
+        self.state['reported_rooms'] = tasks.reported_rooms(self.t)
         active_rooms = []
         for node_item in self.t['nodes']:
             if node_item.get('state') == '执行中' and node_item.get('target') not in active_rooms:
@@ -483,12 +485,14 @@ class Job:
 
     def _refresh_config(self):
         with self.tree_lock:
+            config_start = time.perf_counter()
             graph = board.load(self.desk.folder)
             moved = graph['revision'] != self.t['graph']
             task_config.refresh(self.t, graph, self.desk.catalog, running=True)
             if moved:
                 self.graph = org_adjust.with_temporary(graph, self.t)
                 self.rooms = board.effective_rooms(self.graph, self.desk)
+            self.timings.add('config', config_start)
 
     def check(self):
         require(not self.closing.is_set(), '工作台正在退出')
@@ -512,6 +516,7 @@ class Job:
                 self.t['seconds'] = max(0, self._remaining_seconds())
             if kwargs.get('end') and self.t.get('finished'):
                 kwargs['learning_graph'] = self.graph
+            self.timings.flush(self.t)
             self.db.save(self.t, timeline=timeline, **kwargs)
             # 退出运行时由 run 的 finally 整体发布新快照，不能把新版本配给旧的“执行中”。
             if kwargs.get('end'):
@@ -584,15 +589,6 @@ class Job:
             owner = self._node(self.local.node_id)
             call = owner.get('pending')
             key = self._tool_fp(call['tool'], call['args']) if call else ''
-            critical = call and capabilities.risk(call['tool'], call['args']) == 'critical'
-            if self._auto_approve() and not critical:
-                if not readonly:
-                    self._begin_effect(title)
-                self.log('自动同意 · ' + title)
-                return True
-            room = areas.effective(self.graph, self.rooms[owner['target']])
-            extra = approvals.scope(self.t, owner, room, call, title, detail, graph=self.graph) if not readonly else {}
-            scope = extra.get('scope')
             if self._in_branch():
                 pending, grant = self.branch_grants.pop(owner['id'], (None, None))
                 if pending is not call:
@@ -600,6 +596,14 @@ class Job:
             else:
                 grant = self.grant
                 self.grant = None
+            if self._auto_approve():
+                if not readonly:
+                    self._begin_effect(title)
+                self.log('自动同意 · ' + title)
+                return True
+            room = areas.effective(self.graph, self.rooms[owner['target']])
+            extra = approvals.scope(self.t, owner, room, call, title, detail, graph=self.graph) if not readonly else {}
+            scope = extra.get('scope')
             if existing := approvals.matched_key(self.t, extra):
                 self._begin_effect(title, required_grant=existing)
                 return True
@@ -615,7 +619,7 @@ class Job:
                 if grant.get('task_scope') and extra.get('shared_downloads'):
                     self._resume_shared_downloads()
                 return True
-            if call and call['tool'] == 'run_program' and critical and not scope:
+            if call and call['tool'] == 'run_program' and not scope and capabilities.risk('run_program', call['args']) == 'critical':
                 extra['reason'] = capabilities.program_reason(call['args'])
             extra['applicant'] = self._room_name(owner['target'])
         approval = dict(id=tasks.uid(), title=title, detail=detail, owner=owner['id'], call=key, **extra)
@@ -767,6 +771,7 @@ class Job:
                 and not n.get('awaiting_review') and not row.get('delivery_artifact_id')
                 and (n.get('kind') == 'notice' or n.get('provider') == 'demo')):
             return 'pass'
+        verify_start = time.perf_counter()
         candidate = row['answer'] or row['result']
         with self.tree_lock:
             tree_snap = copy.deepcopy(self.t)
@@ -787,6 +792,8 @@ class Job:
                 n['awaiting_review'] = {k: v for k, v in row.items() if k != '_resume'}
                 self.save(timeline=[self.event(n['target'], 'work_checkpoint', '待恢复终审，保留原交付', n['id'])])
             raise
+        finally:
+            self.timings.add('verification', verify_start)
         n.pop('awaiting_review', None)
         if report['ok']:
             with self.tree_lock:
@@ -1147,6 +1154,7 @@ class Job:
                 require(not self.cancel.is_set(), '已取消')
                 if self.t.get('user_paused'):
                     self.check()
+                schedule_start = time.perf_counter()
                 nodes = [self._node(cid) for cid in (parent.get('waiting_batch') or [])]
                 settled_map = {c['id']: c for c in nodes if c['state'] in ('已完成', '已接收', '已接管', '受阻')}
                 # 仅“已完成且有实际输出、未受阻”的前置节点才可供下游使用；“已接收”不算完成前置工作。
@@ -1228,6 +1236,7 @@ class Job:
                 groups = {}
                 for c in wave:
                     groups.setdefault(c['target'], []).append(c['id'])
+                self.timings.add('schedule', schedule_start)
             self._run_wave(groups, collect=collect)
         with self.tree_lock:
             require(not self.cancel.is_set(), '已取消')
@@ -1279,6 +1288,7 @@ class Job:
                 self.t['current'] = parent['id']
             self.save(timeline=timeline)
 
+    @telemetry.track_db
     def drive_branch(self, root_child_id, resume, start=None):
         """在独立线程中推进单个并行子分支；挂起或失败只落在该节点，不打断兄弟线程。"""
         self.local.in_branch = True
@@ -1351,6 +1361,7 @@ class Job:
             self.local.in_branch = False
             self.local.next_child = None
 
+    @telemetry.track_db
     def run(self):
         tree = self.t
         self.started = time.monotonic()
@@ -2009,6 +2020,9 @@ class Job:
                         desk.busy_cond.wait(timeout=min(0.25, remain))
                         continue
                 waited = True
+                with self.tree_lock:
+                    node['_session_wait'] = True
+                    self.save()
                 self.log('等待 ' + target_name + ' 空闲', node=node)
         finally:
             if waited:
@@ -2019,9 +2033,10 @@ class Job:
             elapsed = max(0, remaining_at_start - self._remaining_seconds())
             diag = self.t.setdefault('diagnostics', {})
             diag['queue_ms'] = diag.get('queue_ms', 0) + round(elapsed * 1000)
-            if elapsed >= .001:
-                waits = node.setdefault('wait_seconds', {})
-                waits['queue'] = waits.get('queue', 0) + elapsed
+            node.pop('_session_wait', None)
+            from .org_advisor import record_phases
+            record_phases(self.t, time.time())
+            self._sync_room_states()
 
     def process(self, n):
         self.local.node_id = n['id']
@@ -2903,6 +2918,7 @@ class Job:
                     # 重建、切换备用配置仍需同一断点指引；收到有效回执后才随计量清除。
                     recovery_note = resume_note + n.get('recovery_guidance', '')
                     with self.tree_lock:
+                        assembly_start = time.perf_counter()
                         assembled = context_assembler.assemble(
                             self.t, n, room,
                             window=win,
@@ -2924,6 +2940,7 @@ class Job:
                             observed=chat.get('last_context_tokens', 0) >= idle_context.compact_threshold(win, room),
                             search_terms=hints.get('terms', ()) if not n.get('instructions') else (),
                         )
+                        self.timings.add('assembly', assembly_start)
                         if assembled['compacted']:
                             self.save(timeline=[self.event(target, 'auto_compacted', '上下文达到阈值，已压缩早期步骤', n['id'])])
                     if chat['provider'] == 'agy':
@@ -3215,7 +3232,7 @@ class Job:
                         continue
                 with self.tree_lock:
                     n.pop('pending', None)
-                if name == 'request_approval' and self._auto_approve() and not decisions.manager(self, n):
+                if name == 'request_approval' and self._auto_approve():
                     self.record(n, response, '已自动同意。仅在现有权限内执行，不改变工作区和工具权限。')
                     self.log(room['name'] + ' · 自动同意 · ' + name)
                     self.save()

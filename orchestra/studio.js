@@ -482,11 +482,11 @@ $('autoApprove').onchange=async e=>{
  const box=e.target,enabled=box.checked;
  box.disabled=true;
  try{
-  if(enabled&&!await uiConfirm('全部画布的常规申请将不再逐次询问，包括写入文件、更新记忆和部分程序操作。文件可能被覆盖，程序可能使用本机权限。不会扩大员工权限，高风险操作（含指定 OIT 自检、删除文件、外部 MCP 与远端推送）仍需确认或会被拦截。重启后仍生效，可在此关闭；关闭不会撤销已执行的操作。',{title:'对全部画布开启自动同意？',ok:'开启',danger:true})){
+  if(enabled&&!await uiConfirm('全部画布中，员工现有权限内的所有审批申请都将自动同意，包括高风险操作。员工可以删除或覆盖文件、运行程序、调用外部 MCP、生成付费图片和推送 Git 提交，无需逐次确认。重启后仍生效。关闭仅影响后续申请，无法撤销已执行的操作。',{title:'自动同意所有申请？',ok:'开启',danger:true})){
    box.checked=false;return
   }
   box.checked=(await api('auto_approve',{enabled})).enabled;
-  notify(box.checked?'全部画布已开启自动同意，可在此关闭':'全部画布已关闭自动同意')
+  notify(box.checked?'全部画布将自动同意所有申请，可在此关闭':'全部画布已关闭自动同意')
  }catch(err){box.checked=!enabled;fail(err)}
  finally{box.disabled=false}
 };
@@ -1324,6 +1324,11 @@ function getRoomLiveState(id){
  for(const j of jobs){
   // 可续办不等于仍在执行。历史故障不占用员工，也不压过新任务。
   if(j.finished||(['失败','已中断','超时'].includes(j.status)&&!j.uncertain&&!j.approval&&!j.question))continue;
+  const report=j.reported_rooms?.[id];
+  if(report&&!r.paused&&report.finished_at>(idle.reportedAt||0)){
+   Object.assign(idle,{badge:'已回报',reportedAt:report.finished_at,node_id:report.node_id,task_id:j.id,task_title:j.title||j.task,
+    op:'已回报 · '+new Date(report.finished_at*1000).toLocaleTimeString(),calls:report.calls})
+  }
   const rs=j.room_states?.[id];
   if(rs){
    let badge=rs.op||'';
@@ -1354,7 +1359,7 @@ function renderInspector(){
  const box=$('inspector');if(!box)return;
  if(!inspectedRoom||!room(inspectedRoom)){box.hidden=true;inspectedRoom='';return}
  const r=room(inspectedRoom),st=getRoomLiveState(r.id);
- if(st.kind==='idle'&&!box.dataset.pinnedIdle){box.hidden=true;inspectedRoom='';return}
+ if(st.kind==='idle'&&!st.reportedAt&&!box.dataset.pinnedIdle){box.hidden=true;inspectedRoom='';return}
  // 轮询期间保留正在复制的文字和长日志的独立滚动位置。
  const same=!box.hidden&&box.dataset.room===r.id&&box.dataset.task===(st.task_id||'');
  const selected=window.getSelection();
@@ -1444,21 +1449,13 @@ function openInspector(id){
 
 function paintJobs(){
  if(!board)return;
- const activeEdges=[];
- for(const j of jobs){
-  if(j.finished)continue;
-  if(Array.isArray(j.active_edges)&&j.active_edges.length)activeEdges.push(...j.active_edges);
-  else if(!j.done){
-   for(const ar of (j.active_rooms||[j.active]))if(j.source&&ar)activeEdges.push({source:j.source,target:ar,kind:'dispatch'})
-  }
- }
  for(const n of document.querySelectorAll('.node')){
   const id=n.dataset.id,r=room(id);if(!r)continue;
   const st=getRoomLiveState(id);
   n.classList.toggle('running',st.kind!=='idle'&&st.kind!=='error');
   for(const cls of Object.values(STATE_CLASS))n.classList.remove(cls);
   if(STATE_CLASS[st.kind])n.classList.add(STATE_CLASS[st.kind]);
-  const label={idle:'空闲',working:'工作中',waiting:'等待',attention:'需处理'}[st.canvasState];
+  const label={idle:st.reportedAt?st.op:'空闲',working:'工作中',waiting:'等待',attention:'需处理'}[st.canvasState];
   n.dataset.state=st.canvasState;
   n.querySelector('.badge').textContent=st.canvasState==='idle'?st.badge||'':label;
   let meter=n.querySelector('.contextMeter');
@@ -1467,16 +1464,27 @@ function paintJobs(){
   n.title=[r.name,r.paused?'已暂停':'',n.querySelector('.nodeMissing')?.textContent,label,usage].filter(Boolean).join(' · ');
   n.setAttribute('aria-label',n.title);
  }
- document.querySelectorAll('.wire').forEach(w=>{
-  w.classList.remove('flow','flow-fwd','flow-rev','flow-review');
-  const from=w.dataset.from,to=w.dataset.to;
+ paintJobEdges();
+ if(inspectedRoom&&!$('inspector')?.hidden)renderInspector()
+}
+function paintJobEdges(){
+ const activeEdges=[];
+ for(const j of jobs){
+  if(j.finished||j.done||j.status==='已暂停')continue;
+  if(Array.isArray(j.active_edges))activeEdges.push(...j.active_edges);
+  else if(j.status==='执行中'){
+   for(const ar of (j.active_rooms||[j.active]))if(j.source&&ar)activeEdges.push({source:j.source,target:ar,kind:'dispatch'})
+  }
+ }
+ document.querySelectorAll('#edges .wire').forEach(w=>{
+  const {from,to}=w.dataset;
   if(!from||!to)return;
   const hit=activeEdges.find(ae=>(ae.source===from&&ae.target===to)||(ae.source===to&&ae.target===from));
-  if(!hit)return;
-  w.classList.add('flow',hit.source===from?'flow-fwd':'flow-rev');
-  if(hit.kind==='review')w.classList.add('flow-review')
- });
- if(inspectedRoom&&!$('inspector')?.hidden)renderInspector()
+  w.classList.toggle('flow',!!hit);
+  w.classList.toggle('flow-fwd',!!hit&&hit.source===from);
+  w.classList.toggle('flow-rev',!!hit&&hit.source===to);
+  w.classList.toggle('flow-review',hit?.kind==='review')
+ })
 }
 let jobBefore=0;
 let polling=false,polledOnce=false,jobView=false,approvalKey='';
@@ -2384,6 +2392,10 @@ function addTaskActions(line,j,manage=line){
 }
 const artStatusClass={'草稿':'draft','待审':'pending','已驳回':'rejected','已通过':'approved','已交付':'delivered'};
 function showFileHistory(taskId,rows){return fileHistoryPage(taskId,rows)}
+// 独立于任务版本轮询，页面替换后不再更新旧元素。
+setInterval(()=>{
+ if($('tools').open)for(const line of $('toolBody').querySelectorAll('.taskClock'))line.tick?.()
+},1000);
 function detailState(j){return [j.rev,TaskCenter.status(j),j.approval?.id].join(':')}
 function taskFold(key,label,cls=''){
  const d=el('details','',cls);d.dataset.fold=key;d.append(el('summary',label));return d
@@ -2480,11 +2492,8 @@ async function taskDetail(id,background=false){
   const signal=(live||state).room_states?.[active];
   const usage=signal?signal.context_usage:nodes.findLast(n=>n.target===active)?.context_usage;
   if(usage){const meter=contextMeter();showContext(meter,usage);bar.append(meter)}
-  const until=state.finished?(ended||state.ended):Date.now()/1000;
-  if(state.created&&until>=state.created){
-   const seconds=Math.floor(until-state.created);
-   bar.append(el('span','用时 '+(seconds>=60?Math.floor(seconds/60)+'分':'')+seconds%60+'秒','planMeta'))
-  }
+  const clock=TaskCenter.clock(diag,state);
+  if(clock)bar.append(clock)
   body.append(bar);
   const process=taskFold('work','工作过程','taskWork'),options=taskFold('more','更多操作','taskMore');
   const actions=el('div','','bar taskActions'),tools=el('div','','bar');

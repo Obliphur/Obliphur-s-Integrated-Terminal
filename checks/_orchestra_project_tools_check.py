@@ -173,12 +173,10 @@ def git(root):
             return self.auto
 
         def approve(self, title, body, *, readonly=False):
-            assert readonly and not self.auto and 'changed' in body
+            assert readonly and self.auto and 'changed' in body
             return yes(title, body)
 
     job = Job()
-    denied(call, 'stage', job.approve, paths=[a.name], contains='自动同意')
-    job.auto = False
     denied(call, 'stage', None, paths=[a.name])
     denied(call, 'stage', lambda *_: False, paths=[a.name])
     assert a.name in call('status') and not logs and not effects and not raw('ls-files')

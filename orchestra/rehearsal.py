@@ -1054,6 +1054,7 @@ def _collect_employee_states(hub, desk, graph):
     # 为每个员工收集活跃任务状态
     by_emp = {}
     completed = {}
+    reports = {}
     attention_items = []
     seen_attention = set()
 
@@ -1082,6 +1083,9 @@ def _collect_employee_states(hub, desk, graph):
         task_elapsed = max(0, int((st.get('ended') or now) - created))
         approval = st.get("approval") if isinstance(st.get("approval"), dict) else None
         focus = str(st.get("active") or st.get("target") or "")
+        for rid, report in (st.get("reported_rooms") or {}).items():
+            if report["finished_at"] > reports.get(rid, {}).get("finished_at", 0):
+                reports[rid] = dict(report, id=ident, title=title)
         signals = dict(st.get("room_states") or {})
         if st.get("batch_wait"):
             signals["main"] = dict(kind="waiting_sub", waiting_targets=st["batch_wait"],
@@ -1221,6 +1225,7 @@ def _collect_employee_states(hub, desk, graph):
             "approval_id": app_id,
             "active_tasks": emp_tasks,
             "completed_task": completed.get(rid),
+            "reported_task": reports.get(rid) if not tid else None,
             "supervisors": [src for src, targets in children.items() if rid in targets and src != rid],
             "calls_count": u["calls"],
             "tokens_total": u["tokens"],

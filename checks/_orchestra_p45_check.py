@@ -819,7 +819,7 @@ def check_24_oit_capability_diff(tmp: Path):
 
 
 # ----------------------------------------------------------------------
-# 25: OIT 自检统一为高风险，自动同意不放行
+# 25: OIT 自检保留高风险标记并遵循全局自动审批
 # ----------------------------------------------------------------------
 def check_25_run_test_critical(tmp: Path):
     assert capabilities.risk('run_test', dict(name='_orchestra_check.py')) == 'critical'
@@ -834,10 +834,17 @@ def check_25_run_test_critical(tmp: Path):
     j = Job(desk, {}, g, tree=t)
     j.local.node_id = n['id']
     try:
-        j.approve('运行 OIT 自检', 'python checks/_orchestra_check.py')
-        raise AssertionError('自动同意不应放行高风险 run_test')
-    except Exception:
-        assert desk.tasks.load(t['id'])['status'] == '等待授权'
+        for name, args in [('browser_test', {}), ('git', {'action':'push'}),
+                           ('file_manage', {'action':'delete'}), ('mcp_example', {})]:
+            assert capabilities.risk(name, args) == 'critical'
+            n['pending'] = dict(tool=name, args=args)
+            assert j.approve(name, '仅核对审批结果', readonly=True)
+            assert not t.get('effect') and not t.get('approval')
+        n['pending'] = dict(tool='run_test', args=dict(name='_orchestra_check.py'))
+        assert j.approve('运行 OIT 自检', 'python checks/_orchestra_check.py')
+        assert t['effect'] == '运行 OIT 自检' and not t.get('approval')
+    finally:
+        hub.close()
 
 
 # ----------------------------------------------------------------------

@@ -24,6 +24,8 @@ def change_phase(n, phase, now):
 def task_clock(tree, now, *, restart=False):
     """按任务结算一份状态时长。恢复时只沿用上次落盘前确认的运行时长。"""
     clock = tree.setdefault('task_clock', {})
+    if not clock and 'created' in tree and not tree.get('rev'):
+        clock.update(state='排队中', stamp=tree['created'])
     previous = clock.get('state')
     if previous:
         elapsed = max(0, now - clock['stamp'])
@@ -37,19 +39,24 @@ def task_clock(tree, now, *, restart=False):
 def record_phases(tree, now):
     """随任务检查点累计节点耗时；暂停、确认和冷却期间不计入下属等待。"""
     nodes = tree['nodes']
-    queued = tree['status'] == '排队中'
-    running = tree['status'] == '执行中' and not tree.get('_clock_paused')
+    queued = tree['status'] == '排队中' and not tree.get('finished')
+    running = tree['status'] == '执行中' and not tree.get('_clock_paused') and not tree.get('finished')
     children = defaultdict(list)
     for child in nodes:
-        if child.get('parent') and child['state'] not in ('已完成', '已接收', '已取消', '已改派', '已接管'):
+        if child.get('parent') and child['state'] not in ('已完成', '已接收', '已取消', '已改派', '已接管', '受阻'):
             children[child['parent']].append(child)
     for n in nodes:
         phase = ''
         if queued and n['id'] == tree['current']:
             phase = 'queue'
         elif running:
-            if n['state'] in ('等待子任务', '等待并行子任务') and children[n['id']]:
+            if n.get('_session_wait'):
+                phase = 'queue'
+            elif n['state'] in ('等待子任务', '等待并行子任务') and children[n['id']]:
                 phase = 'review' if any(c['action'] == 'review' for c in children[n['id']]) else 'sub'
+            elif n['state'] in ('等待子任务', '等待并行子任务'):
+                # 最后一个子节点已结算，交接、整理由主管负责。
+                phase = 'work'
             elif n['state'] in ('待处理', '排队中', '执行中'):
                 phase = 'work' if n['state'] == '执行中' or n['id'] == tree['current'] else 'queue'
         change_phase(n, phase, now)

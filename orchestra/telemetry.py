@@ -1,8 +1,45 @@
 """任务级通信诊断。调用方持有任务锁；只累计数值，不留正文，不重复计费。"""
+from contextvars import ContextVar
+from functools import wraps
 import hashlib
+import threading
 import time
 
 from ai_assist.usage_log import cache_counts, parse_usage
+
+
+# 任务库由多个任务共享。只在当前执行线程绑定计时器，不给界面查询记账。
+db_scope = ContextVar('orchestra_db_scope', default=None)
+
+
+class Timings:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.pending = {}
+
+    def add(self, name, started):
+        elapsed = max(0, time.perf_counter() - started)
+        with self.lock:
+            self.pending[name] = self.pending.get(name, 0) + elapsed
+
+    def flush(self, tree):
+        with self.lock:
+            if self.pending:
+                counters = tree.setdefault('diagnostics', {}).setdefault('timings', {})
+                for name, seconds in self.pending.items():
+                    counters[name] = counters.get(name, 0) + seconds
+                self.pending.clear()
+
+
+def track_db(fn):
+    @wraps(fn)
+    def tracked(job, *args, **kwargs):
+        token = db_scope.set((job.db, job.timings))
+        try:
+            return fn(job, *args, **kwargs)
+        finally:
+            db_scope.reset(token)
+    return tracked
 
 
 def _blocks(text):

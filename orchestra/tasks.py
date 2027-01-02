@@ -351,6 +351,22 @@ def run_seconds(intervals):
     return total
 
 
+def reported_rooms(tree):
+    """仅保留未结任务中已交付的下属节点，不占用忙碌状态，也不传递交付正文。"""
+    reports = {}
+    if tree.get('finished'):
+        return reports
+    for node in tree.get('nodes', ()):
+        if not node.get('parent'):
+            continue
+        rid = node['target']
+        if node.get('state') == '已完成' and node.get('finished_at') and not node.get('blocked'):
+            reports[rid] = dict(node_id=node['id'], finished_at=node['finished_at'], calls=node.get('calls', 0))
+        else:
+            reports.pop(rid, None)
+    return reports
+
+
 def compute_room_states(tree, rooms_by_id=None):
     """计算画布员工的 P15 实时工作状态机与定向流转连线（空闲时不产生噪点）。"""
     status = tree.get('status', '')
@@ -410,7 +426,7 @@ def compute_room_states(tree, rooms_by_id=None):
                 waiting_targets=wlist, recent_ops=recent,
                 waiting_since=n.get('waiting_since') or 0)
             for c in kids:
-                if c.get('state') in ('待处理', '排队中', '执行中'):
+                if c.get('state') in ('执行中', '等待子任务', '等待并行子任务'):
                     edges.append(dict(source=rid, target=c['target'], kind='review' if c.get('action') == 'review' else 'dispatch'))
         elif st == '执行中':
             if n.get('action') == 'review':
@@ -426,7 +442,8 @@ def compute_room_states(tree, rooms_by_id=None):
     if not states and status in ('排队中', '执行中') and nodes:
         cur_n = current(tree)
         put(cur_n['target'], 'thinking', node_id=cur_n['id'], op=cur_n.get('live_op') or status, recent_ops=list(cur_n.get('recent_ops') or [])[-6:])
-    return states, edges
+    # 父节点等待和子节点执行会投影同一条线，保留唯一的有向信号。
+    return states, list({(e['source'], e['target'], e['kind']): e for e in edges}.values())
 
 
 def _simple_chat(tree, node):
@@ -528,7 +545,7 @@ def recovery_info(tree, graph=None):
 def poll_row(state):
     if state['finished']:
         return brief(state)
-    fields = ('message confirmation question form approval calls active_rooms active_edges room_states '
+    fields = ('message confirmation question form approval calls active_rooms active_edges room_states reported_rooms '
               'preview receipts backup result resume_at stop_report')
     return dict(brief(state), **{k:state.get(k) for k in fields.split()})
 
@@ -607,7 +624,7 @@ def public(tree, rooms_by_id=None, graph=None):
                 completion_report=tree.get('completion_report'),
                 missing_items=(tree.get('completion_report') or {}).get('missing_items', []),
                 **metering.public(tree),
-                room_states=room_states, active_edges=active_edges,
+                room_states=room_states, active_edges=active_edges, reported_rooms=reported_rooms(tree),
                 batch_wait=([dict(id=c['id'], room_id=c['target'], state=c['state'], op=c.get('live_op', ''))
                              for c in tree['nodes'] if c.get('parent') == first['id']]
                             if first.get('coordinator') and first.get('state') == '等待并行子任务' else []),
@@ -729,12 +746,20 @@ class Store:
 
     @contextmanager
     def open(self):
+        from .telemetry import db_scope
+        scope = db_scope.get()
+        tracked = scope and scope[0] is self
+        if tracked:
+            started = time.perf_counter()
         db = sqlite3.connect(self.db,timeout=10)
         try:
             with db:
                 yield db
         finally:
+            wrote = db.total_changes
             db.close()
+            if tracked:
+                scope[1].add('db_write' if wrote else 'db_read', started)
 
     def record_background(self, kind, room, profile, provider, stats):
         # 会议、整理使用员工配置，但不反向消耗已交付任务的授权预算。
@@ -770,6 +795,7 @@ class Store:
                 (tree.get('clean_pause') or any(event[2] in ('subtask_done', 'parallel_joined', 'work_checkpoint') for event in timeline))
                 and not any(n.get('batch') and not n.get('finished_at') for n in tree['nodes'])):
             tree['safe_checkpoint'] = True
+        checkpoint = tree.pop('_last_checkpoint', None)
         if end:
             tree['run_ended'] = now
         elif clear or start:
@@ -804,7 +830,7 @@ class Store:
                     from .experience import finish
                     finish(db, tree, learning_graph, now)
             if end:
-                db.execute('UPDATE runs SET ended=?, status=? WHERE task=? AND ended IS NULL',(now,tree['status'],ident))
+                db.execute('UPDATE runs SET ended=?, status=? WHERE task=? AND ended IS NULL',(checkpoint or now,tree['status'],ident))
             if clear:
                 db.execute("UPDATE inbox SET seen=1 WHERE task=? AND kind IN ('待确认','等待授权','失败','已中断')",(ident,))
             if mail:
@@ -873,7 +899,15 @@ class Store:
             if tree.get('finished') and tree.get('status') == '已取消':
                 close_transient(tree)
             if tree['status'] in ('排队中','执行中'):
-                from . import tool_dispatch
+                from . import tool_dispatch, org_advisor
+                clock = tree.get('task_clock') or {}
+                if clock.get('state') in ('执行中', '排队中', '已暂停'):
+                    # 崩溃时间不可知，最后一次持久化之后的空档不能算作工作。
+                    for node in tree['nodes']:
+                        org_advisor.change_phase(node, '', clock['stamp'])
+                        node.pop('_session_wait', None)
+                    clock['state'] = '离线间隔'
+                    tree['_last_checkpoint'] = clock['stamp']
                 safe_read_progress = _safe_read_progress(tree)
                 previous_progress = tree.get('safe_read_progress_seen', '')
                 if safe_read_progress and safe_read_progress != previous_progress:
@@ -1075,10 +1109,17 @@ class Store:
         queue = tool_dispatch.counts(tree)
         diag = dict(tree.get('diagnostics', {}))
         now = time.time()
+        # 旧任务缺少分段数据时仅展示可验证的总历时。
+        stop = (tree.get('run_ended') or ended) if tree['finished'] else now
+        diag['clock_sample'] = now
+        diag['wall_seconds'] = max(0, stop - tree['created']) if stop else None
         if tree.get('task_clock'):
             from .org_advisor import task_clock
             snapshot = dict(tree, task_clock=dict(tree['task_clock']))
-            task_clock(snapshot, now)
+            task_clock(snapshot, stop or now)
+            diag['clock_state'] = snapshot['task_clock']['state']
+            if diag['clock_state']:
+                snapshot['task_clock'].setdefault(diag['clock_state'], 0)
             diag['time_by_state'] = {k: v for k, v in snapshot['task_clock'].items() if k not in ('stamp', 'state')}
         diag['run_seconds'] = run_seconds((start, now if stop is None and rid == tree.get('run')
                                            and not tree.get('finished') and tree.get('status') == '执行中' else stop)

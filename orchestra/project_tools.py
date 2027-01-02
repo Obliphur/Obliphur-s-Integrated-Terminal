@@ -615,13 +615,11 @@ class _Git:
         cmd, detail = plan()
         title = '允许 Git ' + _WRITE[action] + '？'
         # Job.approve 默认立即登记副作用，不能再调用 begin。这里只取明确授权，
-        # 复验通过后才用 begin 登记；自动同意模式不等于明确的 Git 授权。
+        # 复验通过后才用 begin 登记，自动与手动审批共用同一条复验路径。
         owner = getattr(approve, '__self__', None)
         opts = {}
-        if callable(getattr(owner, '_auto_approve', None)):
-            require(not owner._auto_approve(), '请关闭自动同意后，逐项确认 Git 写操作')
-            if begin is not None:
-                opts['readonly'] = True
+        if begin is not None and callable(getattr(owner, '_auto_approve', None)):
+            opts['readonly'] = True
         require(approve(title, f'仓库：{self.cwd}\n{detail}', **opts) is True, '用户拒绝 Git 写操作')
         _check(self.cancel)
         require(self.room.get('level') == FULL_ACCESS and plan() == (cmd, detail), '授权期间内容或权限变化，请重新预览')

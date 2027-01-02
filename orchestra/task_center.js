@@ -162,9 +162,36 @@ const TaskCenter = (() => {
   box.ontoggle=()=>{if(box.open){box.ontoggle=null;render()}};
   return box
  }
+ function duration(value){
+  const s=Math.max(0,Math.floor(value));
+  return (s>=60?Math.floor(s/60)+'分':'')+s%60+'秒'
+ }
+ function clockText(diag,delta){
+  const by=diag.time_by_state,phase=diag.clock_state;
+  const wall='总历时 '+duration(diag.wall_seconds+delta);
+  if(!by)return wall;
+  const elapsed=k=>(by[k]||0)+(phase===k?delta:0);
+  const parts=['执行 '+duration(elapsed('执行中')),wall];
+  if(phase&&phase!=='执行中')parts.push(phase+' '+duration(elapsed(phase)));
+  return parts.join(' · ')
+ }
+ function clockLine(tag,render,live,cls=''){
+  const line=el(tag,render(0),cls);
+  if(live){
+   const start=performance.now();
+   line.classList.add('taskClock');
+   line.tick=()=>{line.textContent=render((performance.now()-start)/1000)}
+  }
+  return line
+ }
+ function clock(diag,state){
+  if(diag?.wall_seconds==null)return null;
+  return clockLine('span',delta=>clockText(diag,delta),!state.finished,'planMeta')
+ }
  // 详情已带诊断快照，不在轮询或收起时构造工具明细。
  function diagnostics(diag={},queue,clear){
   if(!Object.values(queue||{}).some(Boolean))queue=null;
+  const sampled=performance.now();
   const measured=Object.values(diag).some(v=>v&&(typeof v!=='object'||Object.keys(v).length));
   if(!measured&&!queue&&!clear)return;
   const detail=el('details','','job'),seconds=ms=>((ms||0)/1000).toFixed(2)+' 秒';
@@ -200,19 +227,29 @@ const TaskCenter = (() => {
      extra.push('已计量输入 '+counts.measured+' Token · 已知输入内缓存 '+counts.hits+'（'+pct(counts.hits,counts.measured)+'）',
       '可观测命中率 '+pct(counts.hits,counts.covered)+' · 计量覆盖率 '+pct(counts.covered,counts.measured))
     }else if(diag.measured_input>0)extra.push(`已计量输入 ${diag.measured_input} Token · 已知输入内缓存 ${diag.measured_cached||0}（${((diag.measured_cached||0)*100/diag.measured_input).toFixed(1)}%）`);
-    if(diag.run_seconds!=null)detail.append(el('div','运行区间合计 '+seconds(diag.run_seconds*1000)));
-    if(diag.time_by_state)detail.append(el('div',Object.entries(diag.time_by_state)
-     .filter(([,v])=>v>=.001).map(([k,v])=>k+' '+seconds(v*1000)).join(' · ')));
+    const timed={db_read:'任务库读取',db_write:'任务库写入',assembly:'上下文组装',schedule:'分支调度',config:'配置检查',verification:'验收'};
+    const totals=[['工具',diag.tool_ms],['请求准备',diag.prepare_ms],['会话排队',diag.queue_ms],
+     ...Object.entries(diag.timings||{}).map(([k,v])=>[timed[k]||k,v*1000])];
+    detail.append(el('div','各项为累计耗时，含并行和嵌套操作，不能相加计算总历时。'));
+    const parts=totals.filter(([,ms])=>ms!=null).map(([label,ms])=>label+' '+seconds(ms));
+    if(parts.length)detail.append(el('div',parts.join(' · ')));
+    if(diag.run_seconds!=null)detail.append(el('div','运行区间合计（含区间内暂停，快照） '+seconds(diag.run_seconds*1000)));
+    const age=(performance.now()-sampled)/1000;
+    if(diag.time_by_state)detail.append(clockLine('div',delta=>Object.entries(diag.time_by_state)
+     .filter(([k,v])=>v>=.001||k===diag.clock_state)
+     .map(([k,v])=>k+' '+seconds((v+(k===diag.clock_state?age+delta:0))*1000)).join(' · '),!!diag.clock_state));
     if(diag.node_times?.length){
      const clocks=el('details');
      clocks.append(el('summary','员工计时'));
      for(const n of diag.node_times){
-      const delta=n.phase_since?Math.max(0,Date.now()/1000-n.phase_since):0;
-      const waits={...n.wait_seconds};
-      if(n.phase&&n.phase!=='work')waits[n.phase]=(waits[n.phase]||0)+delta;
-      const name=typeof room==='function'?room(n.room)?.name:n.room;
-      clocks.append(el('div',[(name||n.room),'工作 '+seconds(1000*(n.work_seconds+(n.phase==='work'?delta:0))),
-       ...Object.entries(waits).map(([k,v])=>(({sub:'等待下属',queue:'排队',review:'等待审核'})[k]||k)+' '+seconds(v*1000))].join(' · ')))
+      clocks.append(clockLine('div',tick=>{
+       const delta=n.phase_since?Math.max(0,diag.clock_sample-n.phase_since)+age+tick:0;
+       const waits={...n.wait_seconds};
+       if(n.phase&&n.phase!=='work')waits[n.phase]=(waits[n.phase]||0)+delta;
+       const name=typeof room==='function'?room(n.room)?.name:n.room;
+       return [(name||n.room),'工作 '+seconds(1000*(n.work_seconds+(n.phase==='work'?delta:0))),
+       ...Object.entries(waits).map(([k,v])=>(({sub:'等待下属',queue:'排队',review:'等待审核'})[k]||k)+' '+seconds(v*1000))].join(' · ')
+      },!!n.phase))
      }
      detail.append(clocks)
     }
@@ -339,5 +376,5 @@ const TaskCenter = (() => {
    signature=next;management(bar,manage,rows,before,refresh,confirmAction,canvas,paused)
   }
  }
- return {group,status,progress,publicText,preview,title,summary,controls,running,retryable,problem,technical,diagnostics}
+ return {clock,clockText,group,status,progress,publicText,preview,title,summary,controls,running,retryable,problem,technical,diagnostics}
 })();
