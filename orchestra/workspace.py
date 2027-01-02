@@ -176,7 +176,7 @@ def preview(room, folder, path, *, max_bytes=400000, thumbnail=False):
     return result
 
 
-from .project_tools import ProgramNotStarted
+from .project_tools import ProgramNotStarted, ProgramTimeout
 
 
 def _run_program(command, cwd, begin=None, **opts):

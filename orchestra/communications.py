@@ -579,7 +579,7 @@ def _follow_target(tree, parent, prior, ident):
 
 
 def send_update(job, n, name, args, *, active_only=False, asynchronous=False):
-    from . import delegation, subtask_results, tasks, team_flow
+    from . import delegation, rework, subtask_results, tasks, team_flow
     require(name in ('follow_up', 'broadcast_down'), '未知的追加要求类型')
     text = str(args.get('message') or '').strip().replace('\r\n', '\n')
     require(0 < len(text) <= 24000, '追加要求须在 1 至 24000 字之间')
@@ -596,8 +596,8 @@ def send_update(job, n, name, args, *, active_only=False, asynchronous=False):
         if name == 'follow_up' and not active_only:
             previous = _follow_target(job.t, n, prior, args.get('task_id'))
             if previous:
-                require(previous['state'] in ACTIVE_STATES or (previous['state'] == '已完成' and
-                        previous.get('output') and not previous.get('blocked')), '该子任务未交付，请核对状态后再追加')
+                require(previous['state'] in ACTIVE_STATES or rework.can_continue(job.t, previous),
+                        '该子任务没有可接续的交付或仍有待决操作，请先核对状态')
                 prior = [previous]
         matches = [c for c in prior if c['state'] in ACTIVE_STATES and c.get('kind') != 'notice']
         if matches:

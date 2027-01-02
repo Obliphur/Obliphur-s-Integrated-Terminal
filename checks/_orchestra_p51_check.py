@@ -163,7 +163,7 @@ def check_timeout_dispatch(root):
             begin()
             assert command[0] == ('gradle' if fail else 'java.exe')
             if fail:
-                raise ValueError('程序运行超时（15 秒）')
+                raise project_tools.ProgramTimeout(15, {})
             return '退出码 0'
         for suggestion, explicit, fail in [(None, 41, False), (18, None, False), (18, 39, False),
                                             (None, None, False), (None, 86400, False), (None, 15, True)]:
@@ -173,12 +173,13 @@ def check_timeout_dispatch(root):
             replies = [reply(tool='run_program', args=args), reply(result='隔离命令退出码 0', claims=['run_program'])]
             if fail:
                 replies = [reply(tool='dispatch_plan', args=dict(wait=True, steps=[dict(target='开发', message='核对项目构建')])),
-                           reply(tool='run_program', args=dict(args, program='gradle', arguments=['checkBridgeJar']))]
+                           reply(tool='run_program', args=dict(args, program='gradle', arguments=['checkBridgeJar'])),
+                           reply(result='分支构建缺少退出回执')]
             with patch('orchestra.runtime.turn', side_effect=replies) as model, patch('orchestra.auxiliary.prepare', hint), \
                     patch.object(workspace, '_run_program', side_effect=run) as runner:
                 tid = hub.request(req)['id']
                 tree = wait(hub, tid, '失败' if fail else '已完成')
-            assert runner.call_count == 1 and model.call_count == 2, (suggestion, explicit, fail, runner.call_count, model.call_count, tree["error"], tree["events"][-5:])
+            assert runner.call_count == 1 and model.call_count == 2 + int(fail), (suggestion, explicit, fail, runner.call_count, model.call_count, tree["error"], tree["events"][-5:])
             actual = runner.call_args.kwargs['timeout']
             if explicit == 86400 or not (explicit or suggestion):
                 # 完成快照保存的是结算后的剩余时长，执行开始时尚未扣除后续轮次。
@@ -191,9 +192,82 @@ def check_timeout_dispatch(root):
                 child = tree['nodes'][1]
                 assert tree['effect_node'] == child['id'] and tree.get('effect_fp') and not tree['finished']
                 assert child['pending']['tool'] == 'run_program' and child['last_tool_error']['uncertain']
+                assert tree['effect_detail']['review'] == '分支构建缺少退出回执'
             else:
                 assert not tree.get('effect') and tree['nodes'][0]['delivery_claim']['claims'] == ['run_program']
         print('调度时限优先级、旧调用兼容和分支在途超时不重试 OK')
+    finally:
+        hub.close()
+
+
+def check_timeout_review(root):
+    from _orchestra_p14_check import setup_org
+    from _orchestra_p32_check import wait, reply
+    from orchestra import workspace, tool_recovery, verifier
+    hub, graph = setup_org(root)
+    try:
+        graph['rooms'][1].update(level=5, tool_plan='dev')
+        graph = hub.request(dict(op='save_board', board=graph))
+        log = root / 'progress.txt'
+        log.write_text('已生成中间文件X91', encoding='utf8')
+        read = dict(tool='read_file', args=dict(path=str(log)))
+        start = dict(tool='run_program', args=dict(program='java.exe', arguments=['build'], cwd=str(root), timeout=30))
+        def expire(command, cwd, begin, **opts):
+            begin()
+            stream = project_tools._Capture()
+            stream.add(b'checkpoint-X14')
+            raise project_tools.ProgramTimeout(30, dict(stdout=stream))
+        for mode in ('read', 'mixed', 'blocked', 'failure', 'limit'):
+            reviews = []
+            def model(chat, msg, folder, ctx):
+                if not ctx.get('_review_only'):
+                    ctx['usage'] = dict(input_tokens=20, output_tokens=10)
+                    return reply(**start)
+                reviews.append((msg, set(ctx['tools'])))
+                if mode == 'blocked':
+                    raise engine.PromptBlocked('离线模拟预检拒绝')
+                if mode == 'failure':
+                    raise RuntimeError('模拟模型不可用')
+                if mode == 'mixed':
+                    return reply(tools=[read, start])
+                if len(reviews) == 1:
+                    return reply(**read)
+                return reply(result='只见中间文件，仍需核实', claims=['run_program'])
+            with patch('orchestra.runtime.turn', side_effect=model), patch.object(workspace, '_run_program', side_effect=expire) as run, \
+                    patch.object(workspace, 'execute', wraps=workspace.execute) as calls:
+                tid = hub.request(dict(op='queue', source='main', target='one', message='检查项目构建',
+                                       revision=graph['revision'], reset=True, budget_policy='warn',
+                                       budget_tokens=30 if mode=='limit' else 0))['id']
+                tree = wait(hub, tid, '失败')
+            node = tree['nodes'][0]
+            assert tree['effect_node'] == node['id'] and tree['effect_fp'] and tree['effect'] and not tree['finished']
+            assert node['pending']['tool']=='run_program' and node['last_tool_error']['uncertain']
+            assert not node.get('file_versions') and not node.get('delivery_claim') and not node.get('output')
+            assert 'run_program' not in verifier.build_ledger(tree)['succeeded_tools']
+            assert run.call_count == 1 and calls.call_count == 1 + (mode == 'read'), (mode, calls.call_args_list)
+            assert all('checkpoint-X14' in text and tools <= tool_recovery.INSPECTION_TOOLS for text, tools in reviews)
+            info = tasks.recovery_info(tree, graph)
+            assert info['verification']=='unknown' and '程序运行超时' in tree['error'], (mode, tree['error'])
+            if mode == 'read':
+                assert len(reviews)==2 and '已生成中间文件X91' in reviews[1][0]
+                assert '只见中间文件' in info['verification_label'] and tree['calls']==3
+            else:
+                assert len(reviews) == int(mode!='limit') and 'review' not in tree['effect_detail'], mode
+            try:
+                hub.request(dict(op='retry', id=tid, rev=tree['rev']))
+            except ValueError as exc:
+                assert '核实' in str(exc)
+            else:
+                raise AssertionError('未核实即允许重试')
+            if mode == 'read':
+                repeated = dict(start, args=dict(start['args'], timeout=300))
+                with patch('orchestra.runtime.turn', side_effect=[reply(**repeated), reply(result='仅汇报当前状态')]), \
+                        patch.object(workspace, '_run_program', side_effect=AssertionError('已核实操作不能重跑')) as retry:
+                    hub.request(dict(op='retry', id=tid, rev=tree['rev'], verified=True, applied=True))
+                    resumed = wait(hub, tid, '已完成')
+                assert not retry.called and not resumed.get('effect') and not resumed.get('effect_detail')
+                assert not resumed['nodes'][0].get('last_tool_error') and resumed['nodes'][0]['verified_calls']
+        print('超时只读核对、阻止混合批次、预算与模型异常不丢原操作 OK')
     finally:
         hub.close()
 
@@ -336,6 +410,7 @@ if __name__ == '__main__':
         check_tasks_public_and_hub_projection(root / 'a')
         check_false_completion_intercept(root / 'b')
         check_timeout_dispatch(root / 'timeout')
+        check_timeout_review(root / 'review')
     finally:
         shutil.rmtree(root, ignore_errors=True)
     print('P51 全部检查 OK')

@@ -519,6 +519,10 @@ def recovery_info(tree, graph=None):
     verification = 'unknown'
     label = ('请核对生图服务的计费记录和目标文件；未落盘不代表未计费'
              if pending and pending.get('tool') == 'generate_image' else '未能自动核验，请人工核对目标文件')
+    if detail.get('timed_out'):
+        label = '程序超时，未确认是否生效，请先核实。'
+        if detail.get('review'):
+            label += '\n模型只读核对意见（非成功回执）：' + detail['review']
     if graph and owner and pending:
         try:
             from . import tool_recovery

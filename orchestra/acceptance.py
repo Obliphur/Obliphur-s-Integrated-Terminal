@@ -70,6 +70,8 @@ WEB_TEST = re.compile(
     r'(?:实测|验收|测试|验证)(?!方案|流程|方法|原理|步骤|报告|工具|功能|时|后|过|发现|失败|通过)|'
     r'(?:请|需要|要求|必须|执行|进行|运行|并|^)(?:网页自检|浏览器自检)(?!方案|流程|方法|工具|功能|时|后|过|失败|通过)|'
     r'(?:请|务必|需要|必须|并|再)' + _WEB_OPEN.pattern, re.I | re.M)
+# 工具标识符须完整，文件名、路径和其他标识符不能冒充明确指定的工具。
+RUN_TEST_TOOL = re.compile(r'(?<![a-z0-9_./\\-])run_test(?![a-z0-9_/\\-]|\.[a-z0-9_])', re.I)
 _TEST_SCRIPT = re.compile(r'(?:^|[/\\])(?:\w+_check|test_\w+|\w+_test)\.py$', re.I)
 _RUNNERS = 'npm|pnpm|yarn|cargo|go|dotnet'
 TEST_COMMAND = re.compile(
@@ -883,7 +885,7 @@ def inspect(tree, graph, text, output, ledger, report, required_ops, *, preview=
     if 'run_test' in required_ops and 'run_test' in succeeded:
         # 指定了命令、目录、文件或用例时，其他测试的成功回执不能替代。
         passed_calls = [c for c in calls if c.get('ok') and is_test(c) and not str(c.get('output') or '').startswith(_CACHED)]
-        if 'run_test' in text.casefold() and not any(c['tool'] == 'run_test' for c in passed_calls):
+        if RUN_TEST_TOOL.search(text) and not any(c['tool'] == 'run_test' for c in passed_calls):
             gaps.append('缺少明确指定的 run_test 成功调用')
         req_tests = _requested_tests(text)
         for req_t in req_tests:

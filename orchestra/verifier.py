@@ -7,7 +7,7 @@ from . import acceptance, artifacts, relations
 
 MAX_VERIFY_REPAIRS = 2
 # 与软件版本无关：仅解析语义或快照格式变化时分别递增。
-REQUIREMENT_RULES_VERSION = 3
+REQUIREMENT_RULES_VERSION = 4
 REQUIREMENT_SCHEMA_VERSION = 1
 
 
@@ -27,7 +27,7 @@ _OP_PATTERNS = (
     ("write_file", re.compile(r"(?:写入文件|保存(?:到|为)文件|写入工作区|修改文件|生成文件|新建文件|创建文件|写文件|write_file|\b(?:write|save) (?:a |the )?file\b)|" + acceptance.WRITE_PATH.pattern, re.I)),
     ("create_artifact", re.compile(r"(?:创建(?:独立)?成果|生成\s*Artifact|create_artifact)", re.I)),
     ("browser_test", acceptance.WEB_TEST),
-    ("run_test", re.compile(r"(?:(?:运行|执行|跑(?:一下|通)?|必须通过|必须|并)[ \t]*(?:单元测试|测试|自检)|run_test|\brun (?:the )?tests?\b)|" + acceptance.TEST_COMMAND.pattern + "|" + acceptance._TEST_FILE_REQ.pattern, re.I)),
+    ("run_test", re.compile(r"(?:(?:运行|执行|跑(?:一下|通)?|必须通过|必须|并)[ \t]*(?:单元测试|测试|自检)|\brun (?:the )?tests?\b)|" + acceptance.RUN_TEST_TOOL.pattern + "|" + acceptance.TEST_COMMAND.pattern + "|" + acceptance._TEST_FILE_REQ.pattern, re.I)),
     ("review_artifact", re.compile(r"(?:提交(?:审核|审查)|review_artifact|request_review)")),
 )
 _DIST_HINT = re.compile(r"(?:分别|各自|每人|逐一|独立(?:生成|完成|回答|输出)|各自生成|各自报)")
@@ -579,7 +579,7 @@ def effective_requirements(tree, root_node, connected_names=None):
     for line in base_text.splitlines():
         l = line
         if 'run_test' in revoked_ops:
-            l = re.sub(r'(?:(?:运行|执行|跑(?:一下|通)?|必须通过|必须|并)[ \t]*(?:单元测试|测试|自检)|run_test|\brun (?:the )?tests?\b)|' + acceptance.TEST_COMMAND.pattern, '', l, flags=re.I)
+            l = re.sub(r'(?:(?:运行|执行|跑(?:一下|通)?|必须通过|必须|并)[ \t]*(?:单元测试|测试|自检)|\brun (?:the )?tests?\b)|' + acceptance.RUN_TEST_TOOL.pattern + '|' + acceptance.TEST_COMMAND.pattern, '', l, flags=re.I)
             l = re.sub(r'(?:运行|执行|跑(?:一下|通)?|通过|必须通过|测试|\brun\b)[ \t]*[「“`"\']?(?:[\w./\\-]+/)?(?:test_[\w-]+|[\w-]+_test|[\w-]+_check)\.py(?:::[A-Za-z0-9_\[\]-]+)?', '', l, flags=re.I)
         if revoked_json:
             l = re.sub(r'(?:仅|只|严格)(?:以|用)?(?:输出|返回|给出)(?:合法|有效|纯)?\s*JSON\b|(?:合法|有效|标准|纯)\s*JSON|JSON\s*格式', '', l, flags=re.I)

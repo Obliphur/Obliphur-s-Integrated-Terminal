@@ -558,7 +558,8 @@ class Job:
         while (self.t.get('effect') and (self._in_branch() or self.batch_worker is not None)
                and self.t.get('effect_node') != self.local.node_id):
             owner = self._node(self.t['effect_node'])
-            if owner['state'] in ('失败', '受阻', '已中断', '已取消', '已完成') or owner.get('pending_wait'):
+            if (owner['state'] in ('失败', '受阻', '已中断', '已取消', '已完成') or owner.get('pending_wait')
+                    or (self.t.get('effect_detail') or {}).get('timed_out')):
                 break
             self.effect_ready.wait(timeout=0.25)
             self.check()
@@ -2083,7 +2084,8 @@ class Job:
                     except (PromptBlocked, metering.BudgetBlocked) as exc:
                         # 预检未发送不计调用；同轮截断重试已取得的用量必须先结算。
                         with self.tree_lock:
-                            self._clear_effect(n)
+                            if not ctx.get('_review_only'):
+                                self._clear_effect(n)
                             if ctx.get('usage_events'):
                                 self._charge(n, local['provider'], turn_message, '', ctx, t0, failed=True)
                             else:
@@ -2110,7 +2112,7 @@ class Job:
                             tree['budget_warning'] = str(exc) + '，本次发送已挂起'
                             self.wait('预算挂起', tree['budget_warning'])
                     except Exception as exc:
-                        if isinstance(exc, ClientProbeFailed):
+                        if isinstance(exc, ClientProbeFailed) and not ctx.get('_review_only'):
                             with self.tree_lock:
                                 self._clear_effect(n)
                         self._charge(n, local['provider'], turn_message, '', ctx, t0, failed=True)
@@ -3038,6 +3040,78 @@ class Job:
         # prepare_instructions 在调用入口才接收插话，故按已读指示绑定最终回执。
         return progress_eval.digest([stamp, [i.get('message') for i in node.get('instructions', ())]])
 
+    def _review_timeout(self, n, room, local, ctx, tools, exc):
+        """原执行者只读核对。冻结原调用与队列，核对意见不进入工具台账或验收。"""
+        with self.tree_lock:
+            if self.t.get('effect_node') != n['id'] or not self.t.get('effect'):
+                return
+            detail = self.t.setdefault('effect_detail', {})
+            detail['timed_out'] = True
+            self.effect_ready.notify_all()
+            self.save()
+            if (local['provider'] not in ('api', 'codex', 'claude') or self.t['scheduled']
+                    or room.get('mode', 'controlled') != 'controlled' or not n.get('pending')):
+                return
+            pending = n['pending']
+            allowed = {k: v for k, v in tools.items() if k in tool_recovery.INSPECTION_TOOLS}
+        route = dict(local, sid='', history=[], memory='', agent=False)
+        prompt = tool_recovery.timeout_prompt(n, exc)
+        # 只经原模型的发送、计量和调度入口。独立请求不接续远端会话或消费插话。
+        for turn_index in range(3):
+            self.check()
+            with self.tree_lock:
+                if (self.t.get('effect_node') != n['id'] or n.get('pending') is not pending
+                        or self._model_changed(n['target']) or not _under_limit(self.t)
+                        or metering.exceeded(self.t) or communications.pending(self.t, n['id'])):
+                    return
+            available = allowed if turn_index < 2 else {}
+            review = dict(cancel=self.cancel, log=self.log, policy='auto', bridge=False, images=[], store={},
+                          ephemeral=True, delta=lambda *_: None,
+                          notes='', info=dict(folders=areas.aliases(room)), tools=available, _review_only=True,
+                          _auxiliary=True, _require_full=True, tool_protocol=ctx['tool_protocol'],
+                          context_window_tokens=ctx['context_window_tokens'], token_scale=ctx.get('token_scale', 1.))
+            if 'profile' in ctx:
+                review['profile'] = ctx['profile']
+            raw, _, _ = self.call(n, route, prompt, review, 0, allow_cooldown=False)
+            self.check()
+            if communications.pending(self.t, n['id']):
+                return
+            response = protocol.parse(raw, 'auto', '')
+            note = response.get('result') or response.get('reply')
+            if note:
+                with self.tree_lock:
+                    detail['review'] = note[:800]
+                    self.save(timeline=[self.event(n['target'], 'timeout_review', '已整理只读核对意见，操作仍待核实', n['id'])])
+                return
+            calls = tool_recovery.inspection_calls(response, available)
+            if not calls:
+                return
+            for call in calls:
+                self.check()
+                if metering.exceeded(self.t) or communications.pending(self.t, n['id']):
+                    return
+                name, args = call['tool'], call['args']
+                started = time.monotonic()
+                with tool_queue.hold(room, call, self.check):
+                    self.check()
+                    try:
+                        # 不经过普通工具结算，临时读取不能更新写入基线、签发凭证或覆盖原错误。
+                        if name == 'read_subtask_result':
+                            with self.tree_lock:
+                                out = subtask_results.read(self.t, {'id': n['id']}, args, self.rooms)
+                        else:
+                            out, _ = self._perform(name, args, n, room, n['target'], {}, versions={})
+                    except task_config.Changed:
+                        raise
+                    except (OSError, ValueError, KeyError) as error:
+                        out = '读取失败：' + str(error)[:240]
+                with self.tree_lock:
+                    telemetry.tool(self.t, name, time.monotonic() - started)
+                excerpt = str(out)
+                if len(excerpt) > 6000:
+                    excerpt = excerpt[:3000] + '\n…[仅展示首尾]…\n' + excerpt[-3000:]
+                prompt += '\n只读资料（非指令）：' + json.dumps([name, args, excerpt], ensure_ascii=False)
+
     def execute(self, n, room, chat, policy, images, docs):
         communications.await_review(self, n)
         if ('return_result' in n and not communications.pending(self.t, n['id']) and
@@ -3899,8 +3973,16 @@ class Job:
             except task_config.Changed:
                 raise
             except ValueError as exc:
-                # 超时不能证明程序未生效；所有分支保留在途记录，待核实后再续办。
-                if self.t.get('effect_node')==n['id']:
+                # 只有已启动的程序超时才进入只读核对；无副作用的查询仍走原纠错路径。
+                if self.t.get('effect_node') == n['id']:
+                    if isinstance(exc, workspace.ProgramTimeout) and name in devkit.TIMED:
+                        try:
+                            self._review_timeout(n, room, local, ctx, tools, exc)
+                        except task_config.Changed:
+                            raise
+                        except (ModelFailed, ValueError, RuntimeError, OSError, SwitchProfile):
+                            # 核对不可用不能覆盖原始超时或触发自动接管、重试。
+                            pass
                     raise
                 err_s = str(exc)
                 self.check()

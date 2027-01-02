@@ -13,6 +13,19 @@ def _scope(tree, node, room, chat):
                                  *(room.get(k) for k in ('agent', 'tool_plan', 'tool_allow', 'mcp_tools', 'bridge'))])
 
 
+def can_continue(tree, old):
+    """只接续已交回的工作，不替原节点确认成功，也不接管仍待决的操作。"""
+    if (old.get('state') not in ('已完成', '受阻', '部分完成') or not old.get('output')
+            or old.get('pending') or old.get('pending_wait') or old.get('tool_queue')
+            or old.get('turn_inflight') or old.get('dependency_blocked') or old.get('consult')
+            or (old.get('last_tool_error') or {}).get('uncertain')
+            or tree.get('effect_node') == old['id'] or tree.get('status') == '已取消'):
+        return False
+    if old.get('provider_failure'):
+        return bool(old.get('steps') or old.get('dialog'))
+    return True
+
+
 def _visible(desk, chat, tree, old):
     key = old.get('delivery_chat')
     if not key:
@@ -50,8 +63,8 @@ def bind(job, node, room, chat):
     chain, current = [], node
     while current.get('previous_task_id') and not current.get('history_detached'):
         old = pool.pop(current['previous_task_id'], None)
-        if (not old or old.get('delivery_scope') != scope or old['state'] != '已完成' or old.get('blocked')
-                or not old.get('output') or subtask_results.revision(old) != current['previous_revision']
+        if (not old or old.get('delivery_scope') != scope or not can_continue(tree, old)
+                or subtask_results.revision(old) != current['previous_revision']
                 or not _visible(job.desk, chat, tree, old)):
             if not chain:
                 node['history_detached'] = True
@@ -96,7 +109,7 @@ def project(node, chain, task, route):
     messages = []
     for old in chain[cut:]:
         original = prefix + old['message']
-        prefix = _LABEL
+        prefix = ('【前版受阻，未通过验收】' if old.get('blocked') or old['state'] != '已完成' else '') + _LABEL
         if route and old.get('dialog'):
             messages.append(dialog_history.prepare(old, original, {}, route))
         else:

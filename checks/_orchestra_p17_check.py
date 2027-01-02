@@ -256,7 +256,7 @@ def check(root):
 
 
 
-def rework_hub(root):
+def rework_hub(root, *, partial=False):
     """真实任务树、请求序列和交付落盘，模型及网络完全离线。"""
     from types import SimpleNamespace
     from ai_assist import ai_http as http
@@ -272,7 +272,7 @@ def rework_hub(root):
             msg = dict(content='独有调查过程X42', tool_calls=[dict(type='function', id='check-A',
                        function=dict(name='get_task_status', arguments='{}'))])
         else:
-            msg = dict(content=json.dumps(dict(result='颜色交付V'+str(len(sent)-1)), ensure_ascii=False))
+            msg = dict(content=json.dumps(dict(result='颜色交付V'+str(len(sent)-1), partial=partial and len(sent)==2), ensure_ascii=False))
         return dict(choices=[dict(message=msg)])
 
     main = []
@@ -311,6 +311,15 @@ def rework_hub(root):
         assert len(main) == 6 and len(sent) == 5, (len(main), len(sent), [m[-280:] for m in main])
         parent, a, b, c, other = t['nodes']
         assert [x['output_revision'] for x in (a,b,c,other)] == [1,2,3,1]
+        if partial:
+            assert a['state'] == '受阻' and a['blocked'] and not a['communication']['executed_at']
+            assert b['state'] == '已完成' and not b.get('blocked') and '前版受阻' in str(sent[2])
+            assert not rework.can_continue(dict(t, effect_node=a['id']), a)
+            for state in ('已取消', '已中断', '已接管'):
+                assert not rework.can_continue(t, dict(a, state=state))
+            assert not rework.can_continue(t, dict(a, pending={'tool':'run_program'}))
+            assert not rework.can_continue(t, dict(a, last_tool_error={'uncertain':True}))
+            assert not rework.can_continue(t, dict(a, dependency_blocked=True))
         assert b['previous_task_id'] == a['id'] and c['previous_task_id'] == b['id'] and 'previous_task_id' not in other
         assert b['async_child'] and b['write_paths'] == ['a.txt','b.txt'] and '颜色交付V2' in main[3]
         assert not b.get('evidence') and not b.get('file_versions') and not b['steps'] and len(b['dialog']) == 1
@@ -391,6 +400,7 @@ if __name__ == '__main__':
     try:
         check(temp)
         rework_hub(temp / "rework")
+        rework_hub(temp / "partial", partial=True)
         src = (ROOT / 'orchestra' / 'studio.js').read_text('utf-8')
         assert all(key in src for key in ('batch_targets:ids','required_rooms:',"api('interject'",'...budget','receiptBadge'))
         print('Orchestra P17 OK')

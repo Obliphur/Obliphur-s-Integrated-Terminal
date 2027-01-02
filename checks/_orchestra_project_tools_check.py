@@ -56,7 +56,9 @@ sys.exit(7)'''], root)
     denied(pt.run, [*py, 'import time;print("ready",end="",flush=True);time.sleep(20)'], root,
            progress=lambda s: stop.set() if 'ready' in s else None, cancel=stop, timeout=6, contains='取消')
     denied(pt.run, [*py, 'pass'], root, begin, cancel=stop, contains='取消')
-    denied(pt.run, [*py, 'import time;time.sleep(20)'], root, timeout=.2, contains='超时')
+    expired = denied(pt.run, [*py, 'import time;print("still-running",flush=True);time.sleep(20)'],
+                     root, timeout=1, contains='超时')
+    assert isinstance(expired, pt.ProgramTimeout) and 'still-running' in expired.preview and '退出码' not in expired.preview
     assert time.monotonic() - stamp < 10 and started == [True]
     print('run: bounded stdout/stderr, literal arguments, progress, preflight, cancel & timeout OK')
 

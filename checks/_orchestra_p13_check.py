@@ -50,6 +50,10 @@ def setup_hub(root, two_workers=True):
 
 
 def check_requirements_rules():
+    for text in ('读取 run_test.py', '检查 test_run_test_impl 的实现', '执行 run_tests.py'):
+        assert 'run_test' not in verifier.extract_requirements(text)['required_ops'], text
+    for text in ('务必使用 `run_test`', '请调用run_test。', 'run_test(name)'):
+        assert 'run_test' in verifier.extract_requirements(text)['required_ops'], text
     r1 = verifier.extract_requirements("让两个员工分别生成一个随机数", "", ["员工甲", "员工乙"])
     assert r1["min_workers"] == 2 and r1["distinct_workers"] and not r1["needs_model_check"], r1
     r2 = verifier.extract_requirements("让员工甲和员工乙分别写一首诗并写入文件", "必须包含押韵评价与逻辑一致性分析", ["员工甲", "员工乙"])

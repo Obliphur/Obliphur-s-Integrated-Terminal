@@ -35,6 +35,13 @@ class ProgramNotStarted(ValueError):
     """没有创建子进程，可以安全地修正调用。"""
 
 
+class ProgramTimeout(ValueError):
+    """已启动但未取得退出回执；输出节选只作只读核对材料。"""
+    def __init__(self, timeout, streams):
+        super().__init__(f'程序运行超时（{timeout} 秒）')
+        self.preview = '\n'.join(f'[{k}] {v.text(_BRIEF)}' for k, v in streams.items() if v.total)
+
+
 class Result(str):
     def __new__(cls, text, full_text, metadata):
         obj = super().__new__(cls, text)
@@ -228,7 +235,7 @@ def _capture(command, cwd, begin=None, *, cancel=None, progress=None, timeout=12
             _check(cancel)
             left = deadline - time.monotonic()
             if left <= 0:
-                raise ValueError(f'程序运行超时（{timeout} 秒）')
+                raise ProgramTimeout(timeout, streams)
             try:
                 key, block = events.get(timeout=min(.05, left))
             except queue.Empty:

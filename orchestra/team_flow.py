@@ -55,7 +55,7 @@ def delivery_gap(node, ledger, *, tree=None, graph=None):
             # 仅建议本人先定位真实失败，不把程序或其参数放入重放队列。
             return 'failed_test', ('read_file', 'read_result')
         targets = acceptance._requested_tests(positive)
-        if test and 'run_test' in positive.casefold() and not any(c['tool'] == 'run_test' for c in own):
+        if test and acceptance.RUN_TEST_TOOL.search(positive) and not any(c['tool'] == 'run_test' for c in own):
             return 'run_test', ('run_test',)
         if test and (stale or not passed or any(not any(acceptance._test_covers(t, c) for c in own) for t in targets)):
             return 'run_test', _TEST_TOOLS

@@ -11,10 +11,11 @@ RULES = {
 }
 
 
-COMPACT_REQUEST = ('\n【宿主内部插话：上下文已到自动压缩阈值】请立即收尾当前进度，不开新工作、不调用工具、不对外答复。'
-                   '整理已完成事项与回执位置、关键决定、未完成或在途事项、风险和下一步，勿复制正文、密钥或推理。'
-                   '整理完成只返回一个 JSON 对象 {"compact_ready":true,"summary":"简明交接，最多 1200 字"}。'
-                   '这不是任务完成。宿主将立即压缩，再由你继续原任务。')
+COMPACT_REQUEST = ('\n【仅本轮：压缩前的内部交接】你稍后会继续原任务。这不是交付，不调用工具，不对外答复。'
+                   '给压缩后的自己留一段能直接接着工作的短笺。由你判断什么最值得保留，例如关键结论和证据位置、'
+                   '尚未核实或不可重复的操作、眼下的阻碍和下一步。不必逐项填写，不复述任务书、长日志或已有回执，不含密钥或推理。'
+                   '通常几句话即可，建议 200–400 字，最多 1200 个字符。只输出以下单行 JSON，只能有这两个字段，不加代码围栏或其他内容，替换 summary 的内容即可：\n'
+                   '{"compact_ready":true,"summary":"给自己留的交接短笺"}')
 
 
 def compact_summary(raw):
@@ -92,7 +93,7 @@ def _examples(tools):
     if "report_progress" in tools:
         hints.append('阶段进度用 report_progress，向派工上级 send_message 也只投递进度，不等待回复。交付直接返回 result，需上级决策用 confirm，确需用户裁决才 escalate。')
     if "follow_up" in tools:
-        hints.append('用 follow_up(target,message,task_id?) 给直属员工追加要求或接续原交付返工，多项工作指定子任务编号；独立新任务用 request_task。用 broadcast_down(message) 统一更新规范。')
+        hints.append('用 follow_up(target,message,task_id?) 给直属员工追加要求或接续原工作返工（包括部分交付、受阻），多项工作指定子任务编号；独立新任务用 request_task。用 broadcast_down(message) 统一更新规范。')
     if "inspect_subtasks" in tools:
         hints.append('检查下属示例：{"tool":"inspect_subtasks","args":{"include_steps":true}}')
     if "read_subtask_result" in tools:
@@ -134,7 +135,7 @@ def prompt(ctx):
         catalog = tool_registry.hints(tools)
     native = ctx.get('_wire_native')
     call_format = ('使用原生函数调用工具，文字答复只返回一个 JSON 对象。' if native else '只返回一个 JSON 对象。')
-    return (RULES[ctx["policy"]] + '遵守用户明确要求和授权边界，自主决定是否规划、如何拆分、调查、派工、返工及何时交付；未能完成时标记 partial=true 并说明缺口。' + dispatch + '\n' + call_format +
+    return (RULES[ctx["policy"]] + '收到宿主的压缩前内部交接时，本轮只按交接格式输出，暂停下列常规答复和工具协议。遵守用户明确要求和授权边界，自主决定是否规划、如何拆分、调查、派工、返工及何时交付；未能完成时标记 partial=true 并说明缺口。' + dispatch + '\n' + call_format +
             '可用 {"tools":[...]} 合并只读查询或至多 6 项独立派发。批内查询可在各项 args 外用 id（字符串）与 depends_on（前置调用 id 数组）标明依赖。命令或写入前可同轮更新计划；读后改写及依赖命令结果的操作必须看回执后另轮提交。无话可说用 {"silent":true}，成果用 {"result":"内容"}，'
             '请求确认用 {"confirm":"问题和选项"}，直接回答用 {"reply":"内容"}。'
             '交付时在 result/reply 同级或提交工具参数中自填 partial（是否部分完成）、claims（成功操作名数组，未执行填 []），主管可填 dispatched（实际派工人数）。写入含编辑统一记 write_file，创建成果记 create_artifact，程序和测试按实际工具名，网页交互断言记 browser_interaction，携图生图记 reference_image。引用、失败和计划不计；命令正常退出不代表整套通过；仅覆盖部分指定资料也标 partial=true。'

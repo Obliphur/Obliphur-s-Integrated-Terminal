@@ -148,6 +148,19 @@ def asynchronous(root):
         assert parent['tool_totals'] == {'success': 7}
         assert [c['tool'] for c in parent['last_batch']['items']] == ['dispatch_plan', 'read_file', 'list_files']
         print('派工同轮读搜、任意/指定/全部等待、追加员工、写入范围与零轮询 OK')
+        # 同一账号、同一配置，主管和三个直属员工必须能同时进入四个模型槽位。
+        together = threading.Barrier(4, timeout=4)
+        turns = Counter()
+        def four(chat, message, folder, ctx):
+            who = chat['room_name']
+            turns[who] += 1
+            if who == '主管' and turns[who] == 1:
+                return reply(tool='dispatch_plan', args=dict(steps=[dict(target=t,message='独立审查') for t in release]))
+            if turns[who] == (2 if who == '主管' else 1):
+                together.wait()
+            return reply(result=who+'核对完毕')
+        assert run(four)['finished'] and set(turns) == {'主管', *release} and not together.broken
+        print('同一配置四路并发，主管与三名员工同步进入模型槽位 OK')
         for explicit in (False, True):
             count.clear()
             release['开发'].clear()

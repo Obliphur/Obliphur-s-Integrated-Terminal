@@ -442,6 +442,8 @@ class Hub:
                             '当前文件已符合目标，不能直接重复写入。请核对后选择已生效。')
                 t.pop('effect')
                 t.pop('effect_detail',None)
+                if (n.get('last_tool_error') or {}).get('uncertain'):
+                    n.pop('last_tool_error', None)
                 if not req.get('applied'):
                     t.pop('effect_node',None)
                     t.pop('effect_fp',None)
