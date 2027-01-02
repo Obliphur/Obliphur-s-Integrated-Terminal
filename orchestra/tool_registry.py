@@ -8,7 +8,7 @@ from . import devkit, relations
 DESCRIPTIONS = {
     "discover_tools":"在本轮已授权清单中按关键词发现可用工具及其参数；省略 query 查看清单，不会授予新权限",
     "update_plan":"仅复杂任务初建或阶段真实变化时与实际操作同轮更新，不重复报进度。完整 stages 和增量 changes 二选一，不替代验收或授权",
-    "follow_up":"向直属下属追加纠偏，不替换运行中的任务", "report_progress":"向直属上级报告阶段进度并继续工作",
+    "follow_up":"给直属员工追加要求；在办直接追加，已交付则沿原工作链返工。多项工作用 task_id 指定；新任务用 request_task", "report_progress":"向直属上级报告阶段进度并继续工作",
     "broadcast_down":"向有委派权限的直属下属广播统一规范或背景",
     "ask_user":"合并请示缺失信息，主管先答；可用 fields 提交信息表，link/login 仅限官网 HTTPS 入口，严禁索取凭据", "notify_user":"不等待答复，直接通知主管",
     "escalate":"沿监督链上报阻塞与解决建议", "submit_final_result":"向主管交付最终成果，可选附带 artifact_id",
@@ -97,6 +97,7 @@ _PARAM_SPECS = {
     ("wait_subtasks", "mode"): dict(type="string", enum=["all", "any"]),
     ("wait_subtasks", "targets"): dict(type="array", minItems=1, maxItems=32, items=dict(type="string", minLength=1, maxLength=128), description="员工名、员工编号或子任务编号"),
     ("request_task", "write_paths"): dict(type="array", maxItems=32, items=dict(type="string"), description="拟修改的工作区相对路径，不授予权限"),
+    ("follow_up", "task_id"): dict(type="string", minLength=1, description="原直属子任务编号，自动接续该链最新版本"),
     ("inspect_subtasks", "target"): dict(type="string", description="可选，按员工名称或编号过滤"),
     ("inspect_subtasks", "include_steps"): dict(type="boolean", description="是否附带下属近期工具足迹"),
     ("read_subtask_result", "task_id"): dict(type="string", description="子任务编号、alias 或 result_id"),
@@ -149,7 +150,9 @@ def _parameter(name, key, detail):
     if (name, key) == ('ask_user', 'fields'):
         from .forms import FIELD_SCHEMA
         return FIELD_SCHEMA
-    if key == 'wait' and name in ('request_task', 'dispatch_plan', 'dispatch_parallel'):
+    if (name, key) == ('follow_up', 'write_paths'):
+        return _PARAM_SPECS['request_task', key]
+    if key == 'wait' and name in ('request_task', 'dispatch_plan', 'dispatch_parallel', 'follow_up'):
         return dict(type='boolean', description='明确需要立即等齐可传 true；异步主管默认后台派发')
     spec = dict(devkit.param(name, key) or {})
     spec.update(_PARAM_SPECS.get((name, key), {}))

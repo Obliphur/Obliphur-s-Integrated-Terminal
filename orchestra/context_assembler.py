@@ -1,7 +1,7 @@
 """原任务与按序追加的工具历史在前；计划、交付和恢复信息放在末尾。"""
 import math
 
-from . import dialog_history, idle_context, metering, subtask_results, work_progress, work_state
+from . import dialog_history, idle_context, metering, rework, subtask_results, work_progress, work_state
 
 
 def allocate_budgets(window, *, has_subtasks=False, has_code_steps=False, protocol_tokens=0,
@@ -150,6 +150,9 @@ def assemble(tree, node, room, *, window, compact=None, observed=False, handoff=
     # 正式压缩后用同一份步骤摘要重建基线，不再引用旧下标或拼回旧回答。
     reset = node.get('dialog') and result.get('dialog') and (size > capacity or len(node['dialog']) > 1)
     changed = finish_compact(node, room, window, compact, scale, overflow=size > capacity, reset=reset)
+    if options.get('chain') and not node.get('history_compacted'):
+        node['history_compacted'] = True
+        changed = True
     if changed:
         result = _render(tree, node, room, window=window, **options)
         size = protocol + result['input_tokens']
@@ -165,7 +168,7 @@ def _render(tree, node, room, *, window, docs='', shared_paths=(), shared_artifa
             recovery_note='', delivery_note='', tools=None, protocol_tokens=0, scale=1.0,
             auto_compact=True, is_agy=False, compact_ratio=1.0, mark_inline=True, rooms=None,
             max_chars=None, store=None, remember_excerpts=False, search_terms=(), recovery=False, dialog_route=None,
-            dialog_tail='', instructions=()):
+            dialog_tail='', instructions=(), chain=()):
     """组装 L0–L5 工作消息并输出结构化诊断报告（不含任何正文）。"""
     scale = max(0.5, min(2.5, float(scale or 1.0)))
     auto_compact = auto_compact and room.get('auto_compact', True)
@@ -184,6 +187,8 @@ def _render(tree, node, room, *, window, docs='', shared_paths=(), shared_artifa
     original = node.get('message', '')
     stage_text = _active_stage(tree) if not node.get('parent') else ''
     l0_text = '\n'.join(p for p in (original, docs) if p)
+    task_length = len(l0_text)
+    l0_text, prefix = rework.project(node, chain, l0_text, None if recovery else dialog_route)
 
     # L1: 工作状态（阶段计划、下一步、交接与业务答复）
     l1_text = work_progress.resume_info(tree, node, shared_paths, shared_artifacts) or ''
@@ -347,7 +352,7 @@ def _render(tree, node, room, *, window, docs='', shared_paths=(), shared_artifa
         unread_subtask_chars=sub_stats['unread_total'],
         all_subtasks_done=sub_stats['all_done'],
     )
-    coverage = {'task': original, 'checkpoint': checkpoint,
+    coverage = {'task': l0_text[:len(l0_text)-task_length] + original, 'checkpoint': checkpoint,
                 'blockers': blockers}
     if step_text and steps:
         # 只检查受保护的本批投影，不能把早期可裁剪段或索引误算成本批。
@@ -358,6 +363,8 @@ def _render(tree, node, room, *, window, docs='', shared_paths=(), shared_artifa
     dialog = None
     if dialog_route and not recovery:
         dialog = dialog_history.prepare(node, l0_text, dict(index=idx, state=l1_text, team=l2_text, recovery=l4_text), dialog_route)
+        if prefix:
+            dialog['prefix'] = prefix
         extra, _, _ = dialog_history.supplement(dialog, dialog_tail, instructions, dialog_tail)
         messages, _ = dialog_history.render(dialog, extra, native=dialog_route[-1])
         step_span = None

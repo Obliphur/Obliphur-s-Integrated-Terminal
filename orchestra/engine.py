@@ -724,7 +724,8 @@ def _turn(chat, message, folder, ctx, probes, call):
         # 仅核对本轮实际正文，插入的召回或历史不能冒充缺失的受保护内容。
         text = content[-1]['text'] if images else content
         if dialog:
-            text = dialog_history.probe_text(dialog)
+            # 旧版交付不能冒充本次任务、指令或工具回执。
+            text = dialog_history.probe_text(dialog[ctx['_dialog'].get('prefix_count', 0):])
             start = 0
         else:
             if anchor:

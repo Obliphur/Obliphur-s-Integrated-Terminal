@@ -14,7 +14,7 @@ import time
 from . import approvals, artifacts, areas, board, bridge, memories, org_adjust, protocol, relations, metering, scheduler, tasks, verifier, workspace
 from .board import require
 from . import image_tool, chat_images, communications, files_flow, decisions, idle_context, work_progress, delegation, experience, acceptance, work_state, loop_guard, progress_eval, telemetry, devkit
-from . import task_config, auxiliary, delivery_state, tool_registry, tool_dispatch, tool_queue, tool_recovery, capabilities, team_flow, subtask_results, context_assembler, dialog_history
+from . import task_config, auxiliary, rework, delivery_state, tool_registry, tool_dispatch, tool_queue, tool_recovery, capabilities, team_flow, subtask_results, context_assembler, dialog_history
 from .engine import ClientProbeFailed, PromptBlocked, protocol_cost, turn
 from .stream import preview
 from .recovery import TRANSIENT, REBUILD, classify_error as _classify_error
@@ -2083,7 +2083,7 @@ class Job:
                     t0 = time.monotonic()
                     telemetry.start(ctx)
                     ctx['_send_gate'] = self._send_gate
-                    ctx['_cache_session'] = (self.id, n['id'], ref)
+                    ctx['_cache_session'] = (self.id, ctx.get('_work_chain_id', n['id']), ref)
                     ctx['timeout'] = min(room.get('timeout', 180), self.deadline - t0)
                     try:
                         require(ctx['timeout'] > 0, '任务超时')
@@ -2163,6 +2163,8 @@ class Job:
                         n['rebuilt'] = True
                     local.pop('sid', None)
                     ctx.get('store',{}).clear()
+                    if ctx.get('_work_chain') and callable(rebuild):
+                        message = rebuild(None)
                     self.log('原会话失效 · 从历史重建')
                     return self.call(n, local, message, ctx, 0, chat=chat, allow_cooldown=allow_cooldown)
                 retry_cnt = int(n.get('context_retry_count') or 0)
@@ -2180,13 +2182,15 @@ class Job:
                         n['steps'], _ = _compact_steps(n['steps'], threshold=0,
                                                        keep=max(keep_n, work_state._latest_batch(n)))
                         n.pop('dialog', None)
+                        if ctx.get('_work_chain'):
+                            n['history_compacted'] = True
                         ctx.pop('_dialog', None)
                     idle_context.compress(chat, room, self.graph, force=True, catalog=self.desk.catalog)
                     chat.pop('sid', None)
                     chat.pop('last_context_tokens', None)
                     ctx.get('store',{}).clear()
                     local.pop('sid', None)
-                    local['history'] = idle_context.visible_history(chat)
+                    local['history'] = rework.visible_history(chat, self.id, ctx.get('_work_chain', ()))
                     local['memory'] = idle_context.prompt_memory(chat)
                     if callable(rebuild):
                         try:
@@ -3072,8 +3076,12 @@ class Job:
         if n.get('compact_floor') == 0:
             chat.pop('sid', None)
             chat.pop('last_context_tokens', None)
+        with self.tree_lock:
+            chain = rework.bind(self, n, room, chat)
+        if chain:
+            ctx.update(_work_chain_id=chain[0]['id'], _work_chain=chain)
         local = dict(chat, agent=False)
-        local['history'] = idle_context.visible_history(chat)
+        local['history'] = rework.visible_history(chat, self.id, chain)
         local['memory'] = idle_context.prompt_memory(chat)
         ctx['_dialog_enabled'] = local['provider'] == 'api'
         while True:
@@ -3192,6 +3200,7 @@ class Job:
                                    and (not self.t.get('limit') or self.t['calls'] + 1 < self.t['limit']))
                         assembled = context_assembler.assemble(
                             self.t, n, room, dialog_route=route, dialog_tail=tail, handoff=handoff,
+                            chain=() if rework.resumed(local, n, chain) else chain,
                             prior_tokens=prior if handoff and (route or local.get('sid')) else 0,
                             instructions=ctx.get('_dialog_instructions', ()),
                             window=win,
@@ -3245,6 +3254,8 @@ class Job:
                     chat, room, ctx['context_window_tokens'], rebuild_tokens=metering.calibrated_estimate(message, scale))
                 if renewed:
                     local.pop('sid', None)
+                    if chain:
+                        message = _assemble_message()
                     with self.tree_lock:
                         d = self.t.setdefault('diagnostics', {})
                         d['session_rebuilds'] = d.get('session_rebuilds', 0) + 1
@@ -3261,7 +3272,8 @@ class Job:
                         ctx['_reply_stamp'] = self._reply_stamp(room, tools, n, grants)
                     raw, sid, status = self.call(
                         n, local, message, ctx, retries, chat=chat,
-                        rebuild=lambda prev_len, ratio=0.6: _assemble_message(compact_max_chars=max(1200, int(prev_len * ratio)), compact_ratio=ratio),
+                        rebuild=lambda prev_len, ratio=0.6: (_assemble_message() if prev_len is None else
+                                _assemble_message(compact_max_chars=max(1200, int(prev_len * ratio)), compact_ratio=ratio)),
                     )
                     if chat['provider']=='api':
                         n['transport']='原生函数调用' if ctx['tools'] and not ctx.get('json_fallback') and ctx['tool_protocol']!='json' else 'JSON 文本'
@@ -3286,6 +3298,8 @@ class Job:
                     n.pop('reply_stamp', None)
                 ctx['images'] = []
                 chat['sid'] = local['sid'] = sid
+                if chat['provider'] in ('codex', 'claude') and sid:
+                    chat['sid_owner'] = local['sid_owner'] = n['id']
                 if mode == 'native' or chat['provider'] == 'agy':
                     # 客户端已返回，后续批量工具和格式自纠须使用独立的操作记录。
                     with self.tree_lock:
@@ -3496,7 +3510,7 @@ class Job:
                         communications.progress(self, n, args)
                     else:
                         with self.tree_lock:
-                            if communications.send_update(self, n, name, args):
+                            if communications.send_update(self, n, name, args, asynchronous=asynchronous):
                                 return None, ''
                 except ValueError as exc:
                     self._self_correct(n, str(exc))
@@ -3791,8 +3805,10 @@ class Job:
                     if bundle:
                         child['handoff_id'] = hid
                     child['lightweight'] = args.get('lightweight') is True
+                    if name == 'request_task':
+                        child['write_paths'] = team_flow.write_scope(args)
                     if name == 'request_task' and asynchronous:
-                        child.update(batch=n['id'], batch_id=tasks.uid(), write_paths=team_flow.write_scope(args))
+                        child.update(batch=n['id'], batch_id=tasks.uid())
                         self._admit_async(n, response, [child], tl + [self.event(target, 'delegated',
                                           f'{action} → {matched}：{msg[:80]}', child['id'])])
                         continue

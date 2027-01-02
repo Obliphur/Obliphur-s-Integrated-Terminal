@@ -1110,7 +1110,7 @@ class Store:
             audits = [dict(json.loads(data), room=room, profile=profile, ms=ms)
                       for data, room, profile, ms in db.execute('''SELECT t.audit,t.room_id,t.profile_id,t.duration_ms
                       FROM turns t JOIN runs r ON r.id=t.run WHERE r.task=? AND t.audit!='' ORDER BY t.rowid''', (ident,))]
-        fields=('id','parent','target','source','message','state','output','calls','action','directory','profile','tool_names','transport','supervisor','batch','batch_id','waiting_batch','depends_on','alias','live_op','recent_ops','error','communication','call_chain','pair_turn','progress_reports','coordinator','recipient','instructions','blocked','images_sent_count','context_usage')
+        fields=('id','parent','target','source','message','state','output','previous_task_id','output_revision','calls','action','directory','profile','tool_names','transport','supervisor','batch','batch_id','waiting_batch','depends_on','alias','live_op','recent_ops','error','communication','call_chain','pair_turn','progress_reports','coordinator','recipient','instructions','blocked','images_sent_count','context_usage')
         queue = tool_dispatch.counts(tree)
         diag = dict(tree.get('diagnostics', {}))
         now = time.time()

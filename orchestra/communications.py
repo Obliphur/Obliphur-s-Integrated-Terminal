@@ -530,6 +530,7 @@ def admit(job, parent, children):
     for child in children:
         reason = register(trial, child, parent)
         if not reason and any(c['source'] == child['source'] and c['target'] == child['target'] and
+                              c.get('previous_task_id') == child.get('previous_task_id') and
                               c['message'] == child['message'] for c in job.t['nodes']):
             reason = '已阻止重复消息循环'
         if reason:
@@ -556,12 +557,29 @@ def expose(job, n, tools):
     if n.get('parent') and n['source'] != 'main':
         tools['report_progress'] = 'message'
     if downstream(job, n):
-        tools['follow_up'] = 'target,message'
+        tools['follow_up'] = 'target,message,task_id?,wait?,write_paths?'
         tools['broadcast_down'] = 'message'
 
 
-def send_update(job, n, name, args, *, active_only=False):
-    from . import tasks, team_flow
+def _follow_target(tree, parent, prior, ident):
+    """只沿直属员工同一条交付链向前查找，不能把同名员工的其他任务当成返工。"""
+    from . import subtask_results
+    workers = [c for c in prior if c.get('action') == 'delegate' and c.get('kind') == 'normal']
+    if ident is not None:
+        selected = subtask_results.resolve_child(tree, parent, ident)
+        require(selected in workers, '只能追加给本次任务中该直属员工的委派')
+        for c in workers:
+            if c.get('previous_task_id') == selected['id']:
+                selected = c
+        return selected
+    replaced = {c.get('previous_task_id') for c in workers}
+    heads = [c for c in workers if c['id'] not in replaced]
+    require(len(heads) <= 1, '该员工有多项工作，请用 task_id 指明需要追加的子任务')
+    return heads[0] if heads else None
+
+
+def send_update(job, n, name, args, *, active_only=False, asynchronous=False):
+    from . import delegation, subtask_results, tasks, team_flow
     require(name in ('follow_up', 'broadcast_down'), '未知的追加要求类型')
     text = str(args.get('message') or '').strip().replace('\r\n', '\n')
     require(0 < len(text) <= 24000, '追加要求须在 1 至 24000 字之间')
@@ -574,6 +592,13 @@ def send_update(job, n, name, args, *, active_only=False):
     children, live = [], []
     for dest in sub.values():
         prior = [c for c in job.t['nodes'] if c.get('parent') == n['id'] and c['target'] == dest]
+        previous = None
+        if name == 'follow_up' and not active_only:
+            previous = _follow_target(job.t, n, prior, args.get('task_id'))
+            if previous:
+                require(previous['state'] in ACTIVE_STATES or (previous['state'] == '已完成' and
+                        previous.get('output') and not previous.get('blocked')), '该子任务未交付，请核对状态后再追加')
+                prior = [previous]
         matches = [c for c in prior if c['state'] in ACTIVE_STATES and c.get('kind') != 'notice']
         if matches:
             for c in matches:
@@ -590,6 +615,11 @@ def send_update(job, n, name, args, *, active_only=False):
             child = tasks.node(n['target'], dest, text, 'notice' if notice else 'normal', n['id'],
                                'notice' if notice else 'delegate')
             child.update(batch=n['id'], update_kind=name)
+            if name == 'follow_up':
+                require(not delegation.forbidden(job, n), '用户禁止派工，不得追加返工')
+            if previous:
+                child.update(previous_task_id=previous['id'], previous_revision=subtask_results.revision(previous))
+                child['write_paths'] = list(dict.fromkeys([*previous.get('write_paths', ()), *team_flow.write_scope(args)]))
             children.append(child)
     if not live and not children:
         return False
@@ -607,10 +637,15 @@ def send_update(job, n, name, args, *, active_only=False):
         key = '->'.join(sorted((n['target'], child['target'])))
         job.t['pair_turns'][key] = counts[key]
         _enqueue(job.t, child, text, n['target'], name)
-    if children and n.get('async_dispatch'):
+        if name == 'follow_up' and child.get('async_child'):
+            if not active_only and args.get('wait') is True:
+                n['async_wait_all'] = True
+            child['write_paths'] = list(dict.fromkeys([*child.get('write_paths', ()), *team_flow.write_scope(args)]))
+    if children and (n.get('async_dispatch') or (asynchronous and children[0].get('previous_task_id'))):
         batch = tasks.uid()
         for child in children:
-            child.update(batch_id=batch, write_paths=team_flow.write_scope(child))
+            child['batch_id'] = batch
+            child.setdefault('write_paths', team_flow.write_scope(child))
         job._admit_async(n, n['pending'], children, [job.event(n['target'], name, text, n['id'])])
         return True
     if children:

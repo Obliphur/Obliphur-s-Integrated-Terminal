@@ -186,6 +186,21 @@ def check(root):
         def notices():
             return [m for m in api('inbox') if m['kind']=='通知']
         assert not notices()
+        # 客户端持有原会话时仅追加要求；续接明确失效后再从节点恢复原始调查。
+        cli = []
+        def expired(chat, msg, ctx):
+            cli.append((chat['target'], chat.get('sid'), msg))
+            if len(cli) == 5:
+                raise RuntimeError('session not found')
+            return [tool('request_task', wait=True, target='开发', message='查底色K9'),
+                    tool('get_task_status'), dict(result='第一稿K10'),
+                    tool('follow_up', target='开发', message='换配色K11', wait=True), None,
+                    dict(result='第二稿K12'), dict(result='配色完成')][len(cli)-1]
+        state, detail, calls = run(expired)
+        assert len(cli) == 7 and cli[4][1] and not cli[5][1]
+        assert '查底色K9' not in cli[4][2] and '换配色K11' in cli[4][2]
+        assert all(s in cli[5][2] for s in ('查底色K9', 'get_task_status', '第一稿K10', '换配色K11'))
+        print('受控 CLI 原会话增量续接与失效后完整重建 OK')
         state, detail, calls = run([tool('broadcast_down',message='规范更新'),dict(result='收到'),dict(result='结束')])
         assert {n['target'] for n in detail['nodes'][1:]} == {'two','design','sum'}
         assert len(calls) == 3 and not notices()
@@ -237,11 +252,142 @@ def check(root):
         hub.close()
 
 
+
+def rework_hub(root):
+    """真实任务树、请求序列和交付落盘，模型及网络完全离线。"""
+    from types import SimpleNamespace
+    from ai_assist import ai_http as http
+    from orchestra import areas, board, context_assembler, dialog_history, rework, runtime, subtask_results, work_state
+    hub, g = setup_org(root)
+    desk = hub.main
+    profile = dict(preset='custom', protocol='openai', family='other', model='test',
+                   base_url='https://example.invalid/v1', api_key='test')
+    sent = []
+    def send(cfg, body, *a, **kw):
+        sent.append(body)
+        if len(sent) == 1:
+            msg = dict(content='独有调查过程X42', tool_calls=[dict(type='function', id='check-A',
+                       function=dict(name='get_task_status', arguments='{}'))])
+        else:
+            msg = dict(content=json.dumps(dict(result='颜色交付V'+str(len(sent)-1)), ensure_ascii=False))
+        return dict(choices=[dict(message=msg)])
+
+    main = []
+    def model(chat, msg, folder, ctx):
+        if chat['target'] != 'one':
+            return real(chat, msg, folder, ctx)
+        main.append(msg)
+        i = len(main)
+        if i == 1:
+            step = tool('request_task', wait=True, target='开发', message='研究底色X20', write_paths=['a.txt'])
+        elif i == 2:
+            step = tool('follow_up', target='开发', message='再看蓝色X21', write_paths=['b.txt'])
+        elif i == 3:
+            step = tool('wait_subtasks', targets=['开发'])
+        elif i == 4:
+            job = next(iter(hub.jobs.values()))
+            first = job.t['nodes'][1]
+            step = tool('follow_up', target='开发', task_id=first['id'], message='再看浅蓝X22', wait=True)
+        elif i == 5:
+            step = tool('request_task', wait=True, target='开发', message='独立项目X23')
+        else:
+            step = dict(result='颜色汇总完毕')
+        return json.dumps(step, ensure_ascii=False), '', '离线'
+
+    real = runtime.turn
+    try:
+        with (patch.object(desk.catalog, 'resolve', return_value=profile), patch('ai_assist.check_profile'),
+              patch.object(http, '_open_url', side_effect=AssertionError('禁止联网')),
+              patch.object(http, '_send_stream', send), patch.object(http, '_send', send),
+              patch.object(runtime, 'turn', side_effect=model)):
+            g['rooms'][2].update(profile='oit:local', level=0, deny_files=True)
+            g = hub.request(dict(op='save_board', board=g))
+            tid = hub.request(dict(op='queue', source='main', target='one', revision=g['revision'], message='核对颜色'))['id']
+            wait_task(hub, tid)
+        t = desk.tasks.load(tid)
+        assert len(main) == 6 and len(sent) == 5, (len(main), len(sent), [m[-280:] for m in main])
+        parent, a, b, c, other = t['nodes']
+        assert [x['output_revision'] for x in (a,b,c,other)] == [1,2,3,1]
+        assert b['previous_task_id'] == a['id'] and c['previous_task_id'] == b['id'] and 'previous_task_id' not in other
+        assert b['async_child'] and b['write_paths'] == ['a.txt','b.txt'] and '颜色交付V2' in main[3]
+        assert not b.get('evidence') and not b.get('file_versions') and not b['steps'] and len(b['dialog']) == 1
+        assert '独有调查过程X42' not in str(b) and '独有调查过程X42' not in str(other)
+        one, two, three, four, fresh = [v['messages'] for v in sent]
+        assert two[2]['tool_calls'][0]['id'] == two[3]['tool_call_id'] == 'check-A'
+        assert three[1:len(two)] == two[1:] and four[1:len(three)] == three[1:]
+        assert '再看蓝色X21' in three[-1]['content'] and '再看浅蓝X22' in four[-1]['content']
+        assert str(four).count('独有调查过程X42') == str(four).count('颜色交付V1') == 1
+        assert '独有调查过程X42' not in str(fresh) and 'check-A' not in str(fresh)
+        assert sent[0]['prompt_cache_key'] == sent[3]['prompt_cache_key'] != sent[4]['prompt_cache_key']
+        for i, old in enumerate((a,b,c),1):
+            result = subtask_results.read(t, parent, dict(task_id=old['id']))
+            assert result.revision == i and '颜色交付V'+str(i) in result
+        prior = t['nodes'][1:]
+        assert communications._follow_target(t,parent,prior,a['id']) == c
+        reject(communications._follow_target, tree=t,parent=parent,prior=prior,ident=None)
+        reject(communications._follow_target, tree=t,parent=parent,prior=[other],ident=a['id'])
+        busy = [a,b,c,dict(other, state='执行中', finished_at=None)]
+        reject(communications._follow_target, tree=t,parent=parent,prior=busy,ident=None)
+        assert communications._follow_target(t,parent,busy,a['id']) == c
+        print('返工三版、异步与同步续办、原生工具前缀、缓存作用域及独立派工 OK')
+
+        # 用数据库重载后的快照恢复，模型改变时回退有序文本，不能伪造同路由原生调用。
+        job = SimpleNamespace(t=t, desk=desk)
+        room = areas.effective(g, board.effective_rooms(g, desk)['two'])
+        chat = desk.load(a['delivery_chat'])
+        def bind(**kw):
+            return rework.bind(job, dict(c), room, dict(chat, **kw))
+        assert bind() == [a,b] and bind(context='none') == []
+        swapped = bind(id='a'*24, model='second')
+        assert swapped == [a,b]
+        route = ['openai', a['profile'], 'second', None, True]
+        node = dict(c, steps=[], dialog=[])
+        def assemble(route):
+            return context_assembler.assemble(t, node, room, window=64000, chain=swapped, dialog_route=route)
+        rows, _ = dialog_history.render(assemble(route)['dialog'])
+        assert '独有调查过程X42' in str(rows) and not any(r.get('role')=='tool' for r in rows)
+        assert '再看浅蓝X22' in rows[-1]['content']
+        original = assemble(a['dialog'][0]['route'])
+        ctx = dict(profile=profile, tools={'get_task_status':''}, notes='', info={}, policy='auto',
+                   context_window_tokens=64000, _compact_limit=0, _dialog=original['dialog'])
+        effects = [http.AIError('http', '服务商返回 422 unsupported tool_calls'),
+                   dict(choices=[dict(message=dict(content='文本接续成功'))])]
+        with (patch.object(http, '_send', side_effect=effects) as wire, patch('ai_assist.check_profile'),
+              patch.object(http, '_open_url', side_effect=AssertionError('禁止联网'))):
+            real(dict(chat, history=[]), original['message'], ROOT, ctx)
+        before, after = [call.args[1] for call in wire.call_args_list]
+        assert 'tool_call_id' in str(before) and 'tool_call_id' not in str(after) and 'tools' not in after
+        assert all(s in str(after) for s in ('独有调查过程X42', '颜色交付V1', '再看浅蓝X22'))
+        print('返工原生回执被拒后整链文本回退 OK')
+        plain = context_assembler.assemble(t, node, room, window=64000, chain=swapped)
+        assert 'get_task_status' in plain['message'] and '颜色交付V2' in plain['message']
+        compact = context_assembler.assemble(t, node, room, window=64000, chain=swapped,
+                  compact=runtime._compact_steps, observed=True, dialog_route=route)
+        assert compact['compacted'] and node['history_compacted'] and not compact['dialog'].get('prefix')
+        assert '再看浅蓝X22' in compact['message'] and '前次工作摘要' in compact['message']
+        retry = context_assembler.assemble(t, node, room, window=64000, chain=swapped, dialog_route=route)
+        assert '独有调查过程X42' not in str(retry) and '前次工作摘要' in retry['message']
+        assert bind(cut=len(chat['history'])) == [] and bind(history=[]) == []
+        assert not rework.bind(job, dict(c, profile='oit:another'), room, dict(chat, id='b'*24))
+        old = dict(a, steps=['["run_test",{},"测试通过X80"]'], dialog=[], file_versions={'x':'old'})
+        carried, _ = rework.project(node, [old], node['message'], None)
+        assert '测试通过X80' in carried and not node.get('file_versions') and not node.get('evidence')
+        assert not rework.bind(job, dict(c), dict(room, level=4), chat)
+        assert not rework.bind(job, dict(c, target='design'), room, chat)
+        assert not rework.bind(job, dict(c, parent='other'), room, chat)
+        assert not rework.bind(job, dict(c, previous_revision=9), room, chat)
+        work_state.forget_sources(b, revoked=True)
+        assert not bind()
+        print('返工快照恢复、同接收方换模、正式压缩、清空与权限隔离 OK')
+    finally:
+        hub.close()
+
 if __name__ == '__main__':
     check_instruction_pages()
     temp = Path(tempstore.mkdtemp('misc',prefix='orchestra-p17-'))
     try:
         check(temp)
+        rework_hub(temp / "rework")
         src = (ROOT / 'orchestra' / 'studio.js').read_text('utf-8')
         assert all(key in src for key in ('batch_targets:ids','required_rooms:',"api('interject'",'...budget','receiptBadge'))
         print('Orchestra P17 OK')

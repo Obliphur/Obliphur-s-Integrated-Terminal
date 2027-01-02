@@ -115,11 +115,20 @@ def _paired(row, steps, end, route):
     return [dict(role='assistant', content=blocks), dict(role='user', content=replies)]
 
 
-def render(plan, extra='', *, native=True):
+def render(plan, extra='', *, native=True, finished=False):
     """按模型回复划分步骤区间；没有可信关联时不发孤立 tool 或捏造执行结果。"""
     steps, rows = plan['steps'], plan['rows']
     current = dict(at=len(steps), changes=plan['changes'], extra=extra, route=plan['route'])
     messages = []
+    # 延迟到发送时再决定是否还原原生回执，422 回退覆盖全部历史版本。
+    for old in plan.get('prefix', ()):
+        if 'rows' in old:
+            prior, _ = render(old, native=native, finished=True)
+            messages.extend(prior)
+        else:
+            messages.extend([dict(role='user', content=old['task']), dict(role='assistant', content=old['answer'])])
+    if plan.get('prefix'):
+        plan['prefix_count'] = len(messages)
     last = 0
     for i, row in enumerate([*rows, current]):
         user = [plan['task']] if not i else []
@@ -141,6 +150,8 @@ def render(plan, extra='', *, native=True):
         user.extend(row['changes'].values())
         user.append(row['extra'])
         text = '\n'.join(p for p in user if p)
+        if finished and row is current and not text:
+            break
         if text or not messages or messages[-1]['role'] == 'assistant':
             messages.append(dict(role='user', content=text or '请继续。'))
         last = row['at']

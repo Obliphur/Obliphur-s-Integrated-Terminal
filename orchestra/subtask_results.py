@@ -42,7 +42,7 @@ def record_output(node, output):
         return revision(node)
     sha = _digest(text)
     if node.get('output_sha') != sha:
-        prev = node.get('output_revision')
+        prev = node.get('output_revision', node.get('previous_revision'))
         node['output_revision'] = (prev if isinstance(prev, int) and prev >= 0 else 0) + 1
         node['output_sha'] = sha
     elif not node.get('output_revision'):
@@ -205,6 +205,7 @@ def meta(tree, parent, child, rooms=None):
     preview_len = total if total <= PREVIEW_SHORT_LIMIT else PREVIEW_LONG_LIMIT
     return dict(
         task_id=child.get('id', ''),
+        previous_task_id=child.get('previous_task_id', ''),
         alias=child.get('alias', ''),
         employee=_employee_name(child.get('target', ''), rooms),
         target=child.get('target', ''),
@@ -318,6 +319,8 @@ def format_section(tree, parent, rooms=None, *, token_budget=None, char_budget=N
         reserve = remaining_items * reserve_per_item
         avail = char_budget - used - reserve
         tag = f"- {m['employee']}（task_id={m['task_id']}，{m['result_id']}，v{m['revision']}，{m['state']}，{m['length']} 字）"
+        if m['previous_task_id']:
+            tag += f"（接续 {m['previous_task_id']}）"
         if m['length'] == 0:
             line = tag + ('：尚无交付正文' if not child.get('error') else f'：{str(child.get("error"))[:120]}')
             lines.append(line)

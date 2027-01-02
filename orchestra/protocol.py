@@ -90,7 +90,7 @@ def _examples(tools):
     if "report_progress" in tools:
         hints.append('阶段进度用 report_progress，向派工上级 send_message 也只投递进度，不等待回复。交付直接返回 result，需上级决策用 confirm，确需用户裁决才 escalate。')
     if "follow_up" in tools:
-        hints.append('用 follow_up(target,message) 向直属下属追加纠偏，用 broadcast_down(message) 统一更新直属下属的规范。')
+        hints.append('用 follow_up(target,message,task_id?) 给直属员工追加要求或接续原交付返工，多项工作指定子任务编号；独立新任务用 request_task。用 broadcast_down(message) 统一更新规范。')
     if "inspect_subtasks" in tools:
         hints.append('检查下属示例：{"tool":"inspect_subtasks","args":{"include_steps":true}}')
     if "read_subtask_result" in tools:

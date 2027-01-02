@@ -51,9 +51,10 @@ def prepare(calls, room, readonly, tools, node, *, project_downloads=False, asyn
                 len({r.path or (r.url, r.head) for r in requests}) == len(items)):
             queue['downloads_only'] = True
             return queue
-    if asynchronous and set(names) & {'request_task', 'dispatch_plan', 'dispatch_parallel'}:
+    dispatch = {'request_task', 'dispatch_plan', 'dispatch_parallel', 'follow_up'}
+    if asynchronous and set(names) & dispatch:
         # 仅放行与派工无依赖的读搜、计划和末尾显式等待。队列原序落账，原生调用 ID 不合并。
-        safe_group = {'request_task', 'dispatch_plan', 'dispatch_parallel', 'update_plan'} | readonly
+        safe_group = dispatch | {'update_plan'} | readonly
         if (all(name in safe_group or (name == 'wait_subtasks' and i == len(names)-1)
                 for i, name in enumerate(names)) and not any(c.get('depends_on') for c in calls)):
             return queue

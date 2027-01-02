@@ -135,6 +135,9 @@ def forget_sources(node, *, revoked=False):
     for row in node.get('dialog', ()):
         row['changes'].pop('index', None)
     if revoked:
+        node.pop('delivery_scope', None)
+        if node.get('previous_task_id'):
+            node['history_detached'] = True
         node.pop('dialog', None)
         node['rebuild'] = True
         for i, raw in enumerate(node.get('steps', ())):
