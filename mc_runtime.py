@@ -59,13 +59,17 @@ class Manager:
             if self.signout.exists():
                 self.action('logout')
             elif self.data['autostart'] and not self.worker and not self.want:
-                # 保留开机试启，但旧偏好不能生成跨操作的启动待办。
-                self.want = True
-                self._spawn('start')
+                # 仅首次绑定生成本进程的启动请求；后续操作只消费现有待办。
+                self.action('start')
 
     def status(self):
         with self.lock:
-            return self.data.copy()
+            status = self.data.copy()
+            status['cancellable'] = bool(not self.closed and not (self.host or status['pid']) and
+                                         (status['pending_start'] or self.resume_op or self.worker) and
+                                         not self.stop.is_set() and self.next not in ('logout','switch') and
+                                         not (self.worker and self.current == 'logout'))
+            return status
 
     def _set(self, state=None, message=None, **fields):
         with self.lock:
@@ -101,28 +105,46 @@ class Manager:
             if self.closed:
                 return self.status()
             if op in ('autostart', 'auto_download', 'renderer'):
+                unchanged = type(value) is type(self.data[op]) and value == self.data[op]
+                if unchanged:
+                    return self.status()
                 self._preference(op, value)
                 if op == 'renderer' and value == 'classic':
                     self.detach_view()
                 if op == 'autostart' and not value and not (self.host or self.data['pid']):
                     if self.want and self.worker and (self.current == 'start' or not self.data['pending_start']):
                         self.stop.set()
+                    had_pending = self.data['pending_start']
                     self._clear_start()
+                    if had_pending and not (self.worker or self.resume_op):
+                        self.waiting_host = None
+                        self._set('off','已取消启动',network='未请求')
+                if op == 'auto_download' and not value:
+                    if self.next == 'auto_prepare':
+                        self.next = None
+                    if self.resume_op == 'auto_prepare':
+                        self.resume_op = self.waiting_host = None
+                        if not self.worker:
+                            self._set('resources','待准备',network='未请求')
+                    if self.worker and self.current == 'auto_prepare' and not self.want:
+                        self.stop.set()
                 if not value or op == 'renderer':
                     return self.status()
-                op = 'start' if op == 'autostart' else 'prepare'
+                op = 'start' if op == 'autostart' else 'auto_prepare'
             elif value is not None or op not in ('login','logout','switch','start','cancel','prepare','repair','inspect'):
                 raise ValueError('无效操作')
             if op == 'cancel':
                 had_pending = self.data['pending_start'] or self.resume_op
-                if not (self.host or self.data['pid']):
+                if self.status()['cancellable']:
                     self._clear_start()
-                    self.resume_op = None
+                    self.resume_op = self.waiting_host = None
                     if had_pending and not self.worker:
-                        self._set('off','已取消')
-                    if self.worker and self.next not in ('logout','switch'):
+                        self._set('off','已取消',network='未请求')
+                    if self.worker:
                         self.stop.set()
                         self.next = None
+                        if self.data['state'] == 'login':
+                            self._set('cancelling', '正在取消，等待浏览器授权结束')
                 return self.status()
             if op in ('logout','switch'):
                 self._clear_start()
@@ -145,9 +167,7 @@ class Manager:
                 if self.host or self.data['pid']:
                     return self.status()
                 if self.worker and self.want:
-                    # 重复请求不排队；将一次尚未启动的开机试启转成明确意图。
-                    if self.current == 'start' and not self.launch_committed:
-                        self.data['pending_start'] = True
+                    # 工作进行中已有启动请求，重复请求不排队。
                     return self.status()
                 self.want = self.data['pending_start'] = True
                 if self.worker:
@@ -155,7 +175,8 @@ class Manager:
                         self.next = 'start'
                     return self.status()
             if self.worker:
-                if self.next is None and self.current == 'inspect' and op != 'inspect':
+                if self.next is None and (self.current == 'inspect' and op != 'inspect' or
+                                          op == 'auto_prepare' and self.current in ('login','switch')):
                     self.next = op
                 return self.status()
             self._spawn(op)
@@ -165,7 +186,8 @@ class Manager:
         self.stop = threading.Event()
         self.current = op
         self.launch_committed = False
-        self.resume_op = self.waiting_host = None
+        if op != 'inspect':
+            self.resume_op = self.waiting_host = None
         self._set('checking','检查中',busy=True,progress=0)
         self.worker = threading.Thread(target=self._job, args=(op,), daemon=True, name='OIT-Minecraft')
         self.worker.start()
@@ -187,6 +209,7 @@ class Manager:
             self._set(network=f'{phase} · {host} · {reason}')
             return ok
         except Exception:
+            self.waiting_host = host
             self._set(network='网络策略未就绪')
             return False
 
@@ -200,10 +223,14 @@ class Manager:
 
     def _job(self, op):
         lease = None
+        retry = None
+        silent_auth = False
         try:
             from mc_process import Lease
             from mc_identity import Identity, LoginError
             from mc_catalog import catalog, Missing
+            from mc_resources import ResourceError, PolicyDenied
+            from mc_download import DownloadError
             _safe(self.root).mkdir(parents=True, exist_ok=True)
             lease = Lease(self.root)
             identity = Identity(self.root, self._gate)
@@ -226,15 +253,11 @@ class Manager:
                     self._set('off','已确认 Java 版权益',player=profile['name'],authorized=True)
                     if not self.want or self.next == 'start':
                         return
-                elif op == 'start' and not identity.path.is_file():
+                elif op == 'start' and not self.data['auto_download'] and not identity.path.is_file():
                     self._set('auth','需要登录',player='',authorized=False)
                     return
-                try:
-                    install = catalog(self.root, self._gate)
-                except Missing as exc:
-                    self._set('resources',str(exc),ready=False)
-                    return
-                state = install.inspect()
+                install = catalog(self.root, self._gate)
+                state = install.inspect(self.stop)
                 if self.stop.is_set():
                     return
                 self._set(**state, measured=True)
@@ -246,7 +269,7 @@ class Manager:
                     install.prepare(self.stop, self._progress)
                     if self.stop.is_set():
                         return
-                    state = install.inspect()
+                    state = install.inspect(self.stop)
                     self._set(**state)
                     # 安装可能跨过令牌有效期，启动时重新静默校验。
                     profile = None
@@ -262,12 +285,15 @@ class Manager:
                 while not self.stop.is_set():
                     from mc_catalog import command
                     self._set('checking','校验运行环境')
-                    files = install.launch()
+                    files = install.launch(self.stop)
                     if self.stop.is_set():
                         return
                     if not profile:
                         self._set('checking','核验账号',authorized=False,player='')
+                        self.waiting_host = None
+                        silent_auth = True
                         profile = identity.login(False, self.stop)
+                        silent_auth = False
                     if self.stop.is_set():
                         return
                     self._set(player=profile['name'],authorized=True)
@@ -282,18 +308,20 @@ class Manager:
                         break
                     profile = None
             except LoginError as exc:
+                if silent_auth and not self.launch_committed:
+                    retry = 'start'
                 self._set('auth', str(exc), player='',authorized=False)
             except Missing as exc:
-                self._set('resources',str(exc),ready=False)
+                self._set('resources',str(exc),ready=False,measured=False,
+                          installed_bytes=0,remaining_bytes=0,progress=0)
         except ImportError:
             self._set('error','受管组件未安装完整，请检查 pywin32、MSAL 和 requests')
         except Exception as exc:
             if self.stop.is_set():
                 self._set('off','已取消')
             else:
-                from mc_resources import ResourceError, PolicyDenied
-                from mc_download import DownloadError
                 if isinstance(exc, PolicyDenied):
+                    retry = op if op in ('prepare','repair','auto_prepare') else 'start'
                     msg = '资源连接受限，请查看环境与网络'
                 elif isinstance(exc, DownloadError):
                     msg = '下载中断，已保留分片，可重新检查并安装'
@@ -316,13 +344,15 @@ class Manager:
                 else:
                     active = not self.closed and not self.stop.is_set()
                     state = self.data['state']
-                    resume = (active and self.waiting_host and state in ('auth','error')
-                              and (op in ('prepare','repair') or (op == 'start' and self.data['pending_start'])))
+                    if (active and self.waiting_host and retry and
+                            (retry != 'start' or self.data['pending_start']) and
+                            (retry != 'auto_prepare' or self.data['auto_download'])):
+                        self.resume_op = retry
                     if not (active and self.data['pending_start'] and
-                            (state in ('auth','resources') or op in ('inspect','prepare','repair') or resume)):
+                            (state in ('auth','resources') or op in ('inspect','prepare','repair','auto_prepare')
+                             or self.resume_op)):
                         self._clear_start()
-                    if resume:
-                        self.resume_op = op
+                    if self.resume_op:
                         self._set('network', '连接受限，现有策略允许后自动继续')
 
     def _progress(self, done, total):

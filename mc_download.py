@@ -10,6 +10,7 @@ import http.client
 import ipaddress
 import os
 import pathlib
+import shutil
 import socket
 import ssl
 import time
@@ -25,6 +26,10 @@ class DownloadPolicyDenied(DownloadError):
 
 
 class DownloadIntegrityError(DownloadError):
+    pass
+
+
+class DownloadSpaceError(DownloadError):
     pass
 
 
@@ -120,15 +125,16 @@ class Downloader:
     # ── 下载 ────────────────────────────────────────────────
     def fetch(self, url: str, dest: pathlib.Path, size: int, sha256: str,
               cancel, progress=None, base: int = 0, total: int = 0) -> int:
+        self._check_cancel(cancel)
+        digest = sha256.lower() if isinstance(sha256, str) else ''
+        if type(size) is not int or size < 0 or len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest):
+            raise DownloadIntegrityError("锁清单缺少有效大小或摘要")
+        expected = size
         dest = pathlib.Path(dest)
         self._check_inside(dest)
-        dest.parent.mkdir(parents=True, exist_ok=True)
         part = dest.with_name(dest.name + ".part")
         self._check_inside(part)
-        expected = int(size)
-        digest = (sha256 or "").lower()
-        if expected < 0 or len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest):
-            raise DownloadIntegrityError("锁清单缺少有效摘要")
+        dest.parent.mkdir(parents=True, exist_ok=True)
         last_err = None
         for attempt in range(MAX_ATTEMPTS):
             if cancel is not None and cancel.is_set():
@@ -136,11 +142,12 @@ class Downloader:
             try:
                 self._check_inside(part)
                 self._attempt(url, part, expected, digest, cancel, progress, base, total)
-                if cancel is not None and cancel.is_set():
-                    raise DownloadError('已取消')
+                self._check_inside(dest)
+                self._check_inside(part)
+                self._check_cancel(cancel)
                 os.replace(part, dest)
                 return expected
-            except DownloadPolicyDenied:
+            except (DownloadPolicyDenied, DownloadSpaceError):
                 raise
             except DownloadIntegrityError as e:
                 last_err = e
@@ -153,9 +160,17 @@ class Downloader:
                 if cancel is not None and cancel.is_set():
                     raise DownloadError("已取消") from e
             if attempt + 1 < MAX_ATTEMPTS:
-                if cancel is not None and cancel.wait(min(2.0 ** attempt, 8.0)):
+                delay = min(2.0 ** attempt, 8.0)
+                if cancel is None:
+                    time.sleep(delay)
+                elif cancel.wait(delay):
                     raise DownloadError("已取消")
         raise last_err or DownloadError("下载失败")
+
+    @staticmethod
+    def _check_cancel(cancel):
+        if cancel is not None and cancel.is_set():
+            raise DownloadError('已取消')
 
     def _check_inside(self, path: pathlib.Path) -> None:
         p = path.resolve()
@@ -170,8 +185,8 @@ class Downloader:
         if have > expected:
             part.unlink(missing_ok=True)
             have = 0
-        if have == expected and expected > 0:
-            if self._digest(part) == digest:
+        if have == expected and part.is_file():
+            if self._digest(part, cancel) == digest:
                 return
             part.unlink(missing_ok=True)
             have = 0
@@ -200,7 +215,7 @@ class Downloader:
                     got = 0
                 elif status == 206:
                     cr = resp.getheader("Content-Range") or ""
-                    if cr != f'bytes {have}-{expected-1}/{expected}':
+                    if not have or cr != f'bytes {have}-{expected-1}/{expected}':
                         raise DownloadError("续传响应范围不符")
                     mode = "ab"
                     got = have
@@ -216,17 +231,27 @@ class Downloader:
             raise DownloadError('传输中断，分片已保留')
         if part.stat().st_size != expected:
             raise DownloadIntegrityError("大小校验不符")
-        if self._digest(part) != digest:
+        if self._digest(part, cancel) != digest:
             raise DownloadIntegrityError("摘要校验不符")
+        self.check_url(current)
 
     def _stream(self, resp, part, mode, got, expected, cancel, progress, base, total, current):
+        self._check_cancel(cancel)
+        self._check_inside(part)
+        # 续传只需剩余空间；若站点返回完整响应，可复用旧分片占用的空间。
+        reclaim = part.stat().st_size if mode == 'wb' and part.is_file() else 0
+        if shutil.disk_usage(part.parent).free + reclaim < expected - got:
+            raise DownloadSpaceError('受管目录空间不足')
         with part.open(mode) as f:
             while True:
-                if cancel is not None and cancel.is_set():
-                    raise DownloadError("已取消")
+                self._check_cancel(cancel)
                 # 长连接期间也跟随策略变化。拒绝后立即关闭连接，保留已收到的分片。
                 self.check_url(current)
-                chunk = resp.read(CHUNK)
+                try:
+                    chunk = resp.read(CHUNK)
+                except (OSError, http.client.HTTPException) as exc:
+                    raise DownloadError('传输中断，分片已保留') from exc
+                self._check_cancel(cancel)
                 if not chunk:
                     break
                 got += len(chunk)
@@ -236,10 +261,13 @@ class Downloader:
                 if progress:
                     progress(base + got, total)
 
-    @staticmethod
-    def _digest(path: pathlib.Path) -> str:
+    @classmethod
+    def _digest(cls, path: pathlib.Path, cancel=None) -> str:
         h = hashlib.sha256()
+        cls._check_cancel(cancel)
         with path.open("rb") as f:
             for chunk in iter(lambda: f.read(CHUNK), b""):
+                cls._check_cancel(cancel)
                 h.update(chunk)
+        cls._check_cancel(cancel)
         return h.hexdigest()

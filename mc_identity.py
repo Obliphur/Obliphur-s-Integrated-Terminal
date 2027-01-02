@@ -22,9 +22,12 @@ def registration():
         return '待核验 OIT 公共客户端登记与 Java 游戏服务准入'
     try:
         uuid.UUID(CLIENT_ID)
-        import msal, win32crypt
-    except (ValueError, ImportError):
-        return '登录组件或登记配置不可用'
+    except (ValueError, TypeError, AttributeError):
+        return '公共客户端登记配置不可用'
+    try:
+        import msal, win32crypt, requests
+    except (ImportError, OSError):
+        return '登录组件不可用，请检查 MSAL、requests 和 pywin32'
     return ''
 
 
@@ -112,7 +115,8 @@ class Identity:
                 raise LoginError('需要重新登录') from None
         if cancel.is_set() or not all(self.gate(h) for h in sorted(AUTH_HOSTS)):
             raise LoginError('认证网络受限')
-        with _http(self.gate) as http:
+        # 交互回调由 MSAL 自己关闭；取消后禁止继续兑换授权码或刷新令牌。
+        with _http(lambda host: not cancel.is_set() and self.gate(host)) as http:
             client = msal.PublicClientApplication(CLIENT_ID, authority='https://login.microsoftonline.com/consumers',
                 token_cache=cache, http_client=http, instance_discovery=False, enable_pii_log=False)
             if cancel.is_set():

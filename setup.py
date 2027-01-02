@@ -183,6 +183,29 @@ MC_MODULES = frozenset({
 })
 
 
+def _check_mc_payload(root, files):
+    # 仅源码打包阶段使用。未启用可照常分发二维版，候选件和半套正式件均不入包。
+    from pathlib import Path
+    import mc_catalog as catalog
+    base = Path(root).resolve()
+    if base != catalog.BASE:
+        raise SetupError('打包目录与受管组件校验器不一致')
+    manifest = 'mc_manifest.lock.json'
+    required = {manifest, catalog.BRIDGE}
+    artifacts = {p for p in files if os.path.basename(p).lower().startswith(
+        ('oit-bridge-', 'mc_manifest.', 'fabric-sha256.'))}
+    if artifacts != (required if catalog.LOCK_SHA256 else set()):
+        raise SetupError('资源锁与桥必须配套纳入版本管理，且不得包含候选件')
+    if not catalog.LOCK_SHA256:
+        return
+    try:
+        raw = catalog._local(base / manifest).read_bytes()
+        lock = catalog._validated(raw, catalog.LOCK_SHA256)
+        catalog._verified_bridge(base / catalog.BRIDGE, lock['bridge_sha256'])
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, catalog.Missing) as exc:
+        raise SetupError('受管资源锁或桥校验失败') from exc
+
+
 def tracked_files(root: str = HERE, *, preview=False):
     """要装的程序文件 (git 跟踪的, 去掉安卓版和开发用的). 相对路径, 用 / 分隔."""
     r = subprocess.run(["git", "ls-files", "-z"], cwd=root, capture_output=True, timeout=60)
@@ -201,6 +224,7 @@ def tracked_files(root: str = HERE, *, preview=False):
             if not preview:
                 raise SetupError('受管模块尚未纳入版本管理：' + name)
             out.append(name)
+    _check_mc_payload(root, out)
     return out
 
 
@@ -795,6 +819,12 @@ def _selftest():
         assert not any(f.startswith("Android version/") or f in ("setup.py", ".gitignore") for f in files)
         assert not any(f in ("config_local.py", "release.py", "release_token.txt") for f in files)
         assert not any(f.startswith(("personas/", "mc_bridge/")) for f in files)
+        for candidate in ('mc_manifest.candidate.json', 'oit-bridge-1.0.0-intermediary-r2.jar'):
+            try:
+                _check_mc_payload(HERE, files + [candidate])
+                raise AssertionError('候选资源不应入包')
+            except SetupError:
+                pass
         z = os.path.join(d, "payload.zip")
         assert build_payload(z, preview=True) == len(files)
         with zipfile.ZipFile(z) as archive:

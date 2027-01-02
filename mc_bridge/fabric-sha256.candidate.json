@@ -1,0 +1,11 @@
+{
+  "org.ow2.asm:asm:9.7.1": "8cadd43ac5eb6d09de05faecca38b917a040bb9139c7edeb4cc81c740b713281",
+  "org.ow2.asm:asm-analysis:9.7.1": "85b29371884ba31bb76edf22323c2c24e172c3267a67152eba3d1ccc2e041ef2",
+  "org.ow2.asm:asm-commons:9.7.1": "9a579b54d292ad9be171d4313fd4739c635592c2b5ac3a459bbd1049cddec6a0",
+  "org.ow2.asm:asm-tree:9.7.1": "9929881f59eb6b840e86d54570c77b59ce721d104e6dfd7a40978991c2d3b41f",
+  "org.ow2.asm:asm-util:9.7.1": "f885be71b5c90556f5f1ad1c4f9276b29b96057c497d46666fe4ddbec3cb43c6",
+  "net.fabricmc:sponge-mixin:0.15.4+mixin.0.8.7": "4631f67da980ae2ac9e6e285a7df4680645e2f37a6a14acc775f97982162c2a2",
+  "net.fabricmc:intermediary:1.21.1": "6059157dfb4a536ec151697004f74f6004b7d346b289c2f89849e0e585aa36fa",
+  "net.fabricmc:fabric-loader:0.16.10": "23557a7d6da3db971a6f9620cb62e7b6e6d1509f5138ebb87529877d2400e568",
+  "net.fabricmc.fabric-api:fabric-api:0.116.1+1.21.1": "7389421e498a2cf1a3fcc821af30ffdc7e3b154ba62475d2d9c8b708420faabe"
+}

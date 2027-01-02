@@ -1,7 +1,7 @@
 """M5 受管资源安装器离线自检（不联网，不下载游戏资源）。
 
 覆盖：锁格式/摘要强制/路径防逃逸、inspect 统计、Range 续传与取消、
-公网地址与逐跳策略校验、原子安装、原生库解压、launch 启动前校验。
+公网地址与逐跳策略校验、原子安装、原生库解压、launch 启动前校验、Fabric 离线预检。
 运行：python checks/_mc_resources_check.py（退出码 0 且输出 … OK）。
 """
 from __future__ import annotations
@@ -17,6 +17,7 @@ import tempfile
 import threading
 import urllib.parse
 import zipfile
+from unittest.mock import patch
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -131,7 +132,9 @@ def test_policy_and_public_ip():
             _expect(lambda u=url: dl.check_url(u), mc_download.DownloadPolicyDenied)
         dl.check_url("https://good.example/a")
         assert "good.example" in seen and "bad.example" in seen
-        _expect(lambda: dl.resolve("localhost"), mc_download.DownloadPolicyDenied)
+        # 替代 DNS，离线验证解析结果同样受公网策略约束。
+        with patch.object(mc_download.socket, 'getaddrinfo', return_value=[(0, 0, 0, '', ('127.0.0.1', 443))]):
+            _expect(lambda: dl.resolve('good.example'), mc_download.DownloadPolicyDenied)
     return "策略与公网校验"
 
 
@@ -167,7 +170,9 @@ def test_resume_and_cancel():
             calls.append(dict(headers))
             rng = headers.get("Range")
             start = int(rng.split("=")[1].split("-")[0]) if rng else 0
-            return FakeConn(), FakeResp(start), None
+            response = FakeResp(start)
+            response.status = 206 if rng else 200
+            return FakeConn(), response, None
         dl._open = fake_open
         dl.fetch("https://good.example/big.jar", dest, len(payload), sha, threading.Event())
         assert calls and calls[0].get("Range") == "bytes=1000-", calls
@@ -175,8 +180,9 @@ def test_resume_and_cancel():
         assert not part.exists()
         # 摘要不符必须拒绝且不留目标文件
         bad = root / "libraries" / "bad.jar"
-        _expect(lambda: dl.fetch("https://good.example/bad.jar", bad, len(payload), "0" * 64,
-                                 threading.Event()), mc_download.DownloadIntegrityError)
+        with patch.object(mc_download, 'MAX_ATTEMPTS', 1):
+            _expect(lambda: dl.fetch("https://good.example/bad.jar", bad, len(payload), "0" * 64,
+                                     threading.Event()), mc_download.DownloadIntegrityError)
         assert not bad.exists()
         # 取消：预先置位
         cancel = threading.Event()
@@ -186,13 +192,16 @@ def test_resume_and_cancel():
         # 取消：流中置位
         cancel2 = threading.Event()
         class Cancelling(FakeResp):
+            status = 200
+
             def read(self, n):
                 cancel2.set()
                 return FakeResp.read(self, n)
         dl._open = lambda url, headers, method="GET": (FakeConn(), Cancelling(0), None)
         _expect(lambda: dl.fetch("https://good.example/d.jar", root / "libraries" / "d.jar",
                                  len(payload), sha, cancel2), mc_download.DownloadError)
-        assert not (root / "libraries" / "d.jar").exists()
+        assert not (root / 'libraries' / 'd.jar').exists()
+        assert (root / 'libraries' / 'd.jar.part').read_bytes() == b''
         # 已建连后撤销策略也必须停止，恢复时只补未写入部分。
         dl._open = fake_open
         target = root / 'libraries' / 'policy.jar'
@@ -207,6 +216,113 @@ def test_resume_and_cancel():
         dl.fetch('https://good.example/policy.jar', target, len(payload), sha, threading.Event())
         assert calls[-1]['Range'] == f'bytes={mc_download.CHUNK}-' and target.read_bytes() == payload
     return "续传与取消"
+
+
+def test_repair_interrupted_transfer():
+    url = 'https://good.example/repair.jar'
+    data = b'a' * mc_download.CHUNK + b'b' * 13
+    entry = dict(path='libraries/repair.jar', url=url, size=len(data), sha256=_sha(data))
+    with tempfile.TemporaryDirectory() as td:
+        root = pathlib.Path(td)
+        inst = Install(root, dict(version=1, libraries=[entry]), lambda host: True)
+        dest = inst.root / entry['path']
+        part = dest.with_suffix('.jar.part')
+        calls = []
+        closed = []
+
+        class Response(io.BytesIO):
+            status = 200
+
+            def read(self, n):
+                if len(calls) == 1 and self.tell() == mc_download.CHUNK:
+                    raise OSError('模拟连接断开')
+                return super().read(n)
+
+            def getheader(self, name):
+                assert self.status == 206 and name == 'Content-Range'
+                return f'bytes {mc_download.CHUNK}-{len(data) - 1}/{len(data)}'
+
+            def close(self):
+                if not self.closed:
+                    closed.append(self.status)
+                super().close()
+
+        def serve(self, request, headers):
+            assert request == url
+            calls.append(headers.get('Range'))
+            if len(calls) == 1:
+                resp = Response(data)
+            else:
+                resp = Response(data[mc_download.CHUNK:])
+                resp.status = 206
+            return resp, resp, None
+
+        cancel = threading.Event()
+        cancel.set()
+        _expect(lambda: inst.prepare(cancel, None), ResourceError)
+        assert not dest.parent.exists()
+        dest.parent.mkdir()
+        dest.write_bytes(b'old')
+        cancel.clear()
+        with patch.object(mc_download.Downloader, '_open', serve), patch.object(mc_download, 'MAX_ATTEMPTS', 1):
+            _expect(lambda: inst.prepare(cancel, None), mc_download.DownloadError)
+            assert dest.read_bytes() == b'old' and part.read_bytes() == data[:mc_download.CHUNK]
+            # 剩余空间只够补尾段，不够重下整个文件，仍能继续修复。
+            with patch.object(shutil, 'disk_usage', return_value=shutil._ntuple_diskusage(99, 86, 13)):
+                _expect(lambda: inst.prepare(cancel, lambda n, t: cancel.set() if n == t else None), ResourceError)
+                assert dest.read_bytes() == b'old' and part.read_bytes() == data
+            cancel.clear()
+            # 完整分片可直接发布，不再要求额外下载空间。
+            with patch.object(shutil, 'disk_usage', side_effect=AssertionError('完整分片无需下载空间')):
+                inst.prepare(cancel, None)
+        assert calls == [None, f'bytes={mc_download.CHUNK}-'] and closed == [200, 206]
+        assert inst.inspect()['ready'] and dest.read_bytes() == data and not part.exists()
+    return '修复中断、取消及恢复'
+
+
+def test_native_transaction():
+    data = _zip_native()
+    entry = dict(path='natives/lwjgl.jar', url='https://good.example/native.jar', size=len(data), sha256=_sha(data))
+    for fail_at in ('read', 'publish', 'invalid'):
+        with tempfile.TemporaryDirectory() as td:
+            inst = Install(pathlib.Path(td), dict(version=1, natives=[entry]), lambda host: False)
+            archive = inst._target(entry['path'])
+            archive.parent.mkdir()
+            archive.write_bytes(data)
+            target = inst.root / 'natives'
+            backup = inst.root / 'natives.old'
+            tmp = inst.root / 'natives.tmp'
+            # 模拟上次在切换间退出，旧目录应恢复；失败不覆盖它。
+            backup.mkdir()
+            (backup / 'keep.dll').write_bytes(b'old')
+            cancel = threading.Event()
+            original_read = zipfile.ZipExtFile.read
+            original_replace = os.replace
+
+            def read(src, n):
+                chunk = original_read(src, n)
+                if fail_at == 'read':
+                    cancel.set()
+                return chunk
+
+            def replace(src, dst):
+                if fail_at == 'publish' and src == tmp:
+                    raise OSError('模拟发布失败')
+                original_replace(src, dst)
+
+            if fail_at == 'invalid':
+                with zipfile.ZipFile(archive, 'w') as z:
+                    z.writestr('x/lib.dll', b'a')
+                    z.writestr('y/LIB.DLL', b'b')
+            with patch.object(zipfile.ZipExtFile, 'read', read), patch.object(os, 'replace', replace):
+                _expect(lambda: inst._extract_natives(cancel), ResourceError)
+            assert (target / 'keep.dll').read_bytes() == b'old' and not backup.exists() and not tmp.exists()
+            archive.write_bytes(data)
+            cancel.clear()
+            inst.prepare(cancel, None)
+            assert (target / 'liblwjgl.dll').read_bytes() == b'native-bytes'
+            assert not (target / 'keep.dll').exists() and not backup.exists() and not tmp.exists()
+    return '原生库取消、回滚及恢复'
 
 
 def test_prepare_launch_and_natives():
@@ -288,6 +404,92 @@ def test_prepare_launch_and_natives():
     return "准备/解压/启动"
 
 
+def test_launch_asset_closure():
+    with tempfile.TemporaryDirectory() as td:
+        root = pathlib.Path(td).resolve()
+
+        def put(path, data, **fields):
+            target = root / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            return dict(dict(path=path, url='https://good.example/' + path,
+                             size=len(data), sha256=_sha(data), required=True), **fields)
+
+        def asset(data, *, key=None):
+            key = key or hashlib.sha1(data).hexdigest()
+            rel = key[:2] + '/' + key
+            return put('assets/objects/' + rel, data, component='asset:' + key,
+                       url='https://resources.download.minecraft.net/' + rel)
+
+        java = put('runtime/bin/javaw.exe', b'java')
+        data = b'object'
+        key = hashlib.sha1(data).hexdigest()
+        obj = asset(data)
+        idx = 'assets/indexes/17.json'
+        ref = dict(hash=key, size=len(data))
+        valid = dict(a=ref, alias=ref)
+
+        def install(locked, *, refs=valid, raw=None):
+            index = put(idx, json.dumps(dict(objects=refs)).encode() if raw is None else raw)
+            lock = dict(version=1, bridge_sha256='0'*64, java=java, asset_index=idx,
+                        assets=[index, *locked])
+            return Install(root, lock, lambda _: False)
+
+        inst = install([obj])
+        stop = threading.Event()
+        stop.set()
+        with patch.object(pathlib.Path, 'open', side_effect=AssertionError('取消后不能继续校验')):
+            _expect(lambda: inst.launch(stop), ResourceError)
+        opened = []
+        original_open = pathlib.Path.open
+
+        def record_open(path, *args, **kwargs):
+            opened.append(path.relative_to(root).as_posix())
+            return original_open(path, *args, **kwargs)
+
+        with patch.object(pathlib.Path, 'open', record_open):
+            assert pathlib.Path(inst.launch()['index']) == root / idx
+        assert sorted(opened) == sorted([idx, obj['path'], java['path']]), opened
+
+        def reject(locked, **kwargs):
+            suspect = install(locked, **kwargs)
+            # 每个锁内文件的大小和 SHA-256 本身均匹配，旧校验原本会放行。
+            assert suspect.inspect()['ready']
+            with patch.object(suspect, '_extract_natives') as extract:
+                _expect(suspect.launch, IntegrityError)
+                extract.assert_not_called()
+
+        extra_data = b'extra'
+        extra_key = hashlib.sha1(extra_data).hexdigest()
+        extra = asset(extra_data)
+        reject([obj], refs=dict(valid, missing=dict(hash=extra_key, size=len(extra_data))))
+        reject([obj, extra])
+        reject([obj, put('assets/indexes/18.json', b'{}')])
+        reject([obj], refs=dict(a=ref, alias=dict(ref, size=len(data) + 1)))
+        reject([obj], refs=dict(a=dict(ref, size=len(data) + 1)))
+        reject([obj], refs=dict(a=dict(ref, size=True)))
+        reject([obj], refs=dict(a=dict(ref, hash=key.upper())))
+        reject([obj], refs={})
+        encoded_ref = json.dumps(ref).encode()
+        reject([obj], raw=b'{"objects":{"a":' + encoded_ref + b',"a":' + encoded_ref + b'}}')
+        _expect(lambda: install([obj, obj]), ResourceError)
+        wrong_shard = '00' if key[:2] != '00' else 'ff'
+        reject([put('assets/objects/' + wrong_shard + '/' + key, data,
+                    url=obj['url'], component=obj['component'])])
+        reject([dict(obj, component='asset:' + extra_key)])
+        reject([dict(obj, url='https://piston-data.mojang.com/' + key[:2] + '/' + key)])
+        reject([dict(obj, url=obj['url'] + '?extra=1')])
+        reject([asset(b'forged', key=key)])  # SHA-256 与锁一致，但实际 SHA-1 与名称不符。
+
+        # 旧版包装仍接受只有索引的清单，不要求正式锁的对象闭包。
+        legacy_index = put(idx, b'{"objects":{}}')
+        legacy = mc_resources.Resources(root, lambda _: False)
+        (root / 'mc_manifest.lock.json').write_text(json.dumps(dict(asset_index=idx, items=[
+            dict(java, kind='java', path='bin/javaw.exe'), dict(legacy_index, kind='assets')])), 'utf-8')
+        assert pathlib.Path(legacy.launch()['index']) == root / idx
+    return '正式资源闭包/旧版兼容'
+
+
 def test_gate_denied():
     with tempfile.TemporaryDirectory() as td:
         root = pathlib.Path(td)
@@ -307,7 +509,6 @@ def test_gate_denied():
 
 def test_audit():
     # 仅构造结构样本，不执行样本 JAR、DLL 或 Java；从独立审计缓存模拟原站返回。
-    from unittest.mock import patch
     from mc_bridge import lock as audit
     import mc_catalog as cat
     with tempfile.TemporaryDirectory() as td:
@@ -341,13 +542,13 @@ def test_audit():
                     header = bytes.fromhex('cafebabe00000041') if kind != 'invalid-class' else b''
                     z.writestr('oit/bridge/'+name+'.class', header + b'structure-only')
                 if kind != 'intermediary':
-                    mapping = {} if kind == 'empty-refmap' else {'oit/bridge/mixin/WindowMixin': {'toggleFullscreen': 'method_4500'}}
+                    mapping = {'oit/bridge/mixin/' + n: {'synthetic': 'method_4500'} for n in cfg['client']}
+                    if kind == 'empty-refmap':
+                        mapping.clear()
+                    if kind == 'partial-refmap':
+                        mapping.pop('oit/bridge/mixin/ServerMixin')
                     z.writestr(refmap, json.dumps({'mappings': mapping}))
             return _sha(path.read_bytes())
-        rt = {}
-        for name in ('bin/javaw.exe','bin/server/jvm.dll','lib/modules'):
-            rt[name] = dict(type='file', downloads=dict(raw=put('runtime/'+name, name.encode())))
-        meta('runtime', dict(files=rt))
         libs, sums = [], {}
         loader_coords = [
             'org.ow2.asm:asm:9.7.1', 'org.ow2.asm:asm-analysis:9.7.1',
@@ -374,23 +575,100 @@ def test_audit():
         meta('fabric', loader)
         def api_fixture(kind):
             data = io.BytesIO()
-            nested = 'META-INF/jars/test.jar'
+            names = ['META-INF/jars/first.jar', 'META-INF/jars/second.jar']
+            refs = names + names[:1] if kind == 'duplicate-ref' else names
             with zipfile.ZipFile(data, 'w') as api:
                 api.writestr('fabric.mod.json', json.dumps(dict(id='fabric-api', version=cat.API_VERSION,
-                                                                jars=[dict(file=nested)])))
-                if kind == 'invalid-zip':
-                    api.writestr(nested, b'structure-only')
-                elif kind != 'missing':
+                                                                jars=[dict(file=n) for n in refs])))
+                if kind == 'undeclared':
+                    names.append('META-INF/jars/unlisted.jar')
+                for i, nested in enumerate(names):
+                    if i == 1 and kind == 'missing':
+                        continue
+                    if i == 1 and kind == 'invalid-zip':
+                        api.writestr(nested, b'structure-only')
+                        continue
                     mod = io.BytesIO()
                     with zipfile.ZipFile(mod, 'w') as sub:
-                        sub.writestr('fabric.mod.json', json.dumps(dict(id='test-module', version='1.0.0')))
+                        sub.writestr('fabric.mod.json', json.dumps(dict(id=f'test-module-{i}', version='1.0.0')))
                     api.writestr(nested, mod.getvalue())
             content = data.getvalue()
             put(cat.API_PATH, content)
             bodies[cat.API_URL] = content
             sums[cat.API_COORD] = _sha(content)
             meta('fabric-sha256', sums)
+        # 此时只有两份 Fabric 元数据及九件缓存；桥、Java、游戏和锁都不存在。
+        def preflight_inputs():
+            return {k: reviewed_metadata[k] for k in ('fabric', 'fabric-sha256')}
+
+        def preflight():
+            return audit.preflight_fabric(base, reviewed_metadata_sha256=preflight_inputs())
+
+        def cli(*digests):
+            return audit.main(['fabric-preflight', str(base), '--reviewed-metadata-sha256', *digests])
+
+        def snapshot():
+            return {p.relative_to(base).as_posix(): p.read_bytes() if p.is_file() else None for p in base.rglob('*')}
+
+        api_fixture('valid')
+        items, nested = preflight()
+        assert len(items) == 9 and {x['component'] for x in items} == set(loader_coords) | {cat.API_COORD}
+        by_coord = {x['component']: x for x in items}
+        for coord, path in {**loader_paths, cat.API_COORD: cat.API_PATH}.items():
+            item = by_coord[coord]
+            url = cat.API_URL if coord == cat.API_COORD else 'https://maven.fabricmc.net/' + path.removeprefix('libraries/')
+            assert (item['path'], item['url'], item['size'], item['sha256']) == (path, url, len(bodies[url]), sums[coord])
+        assert nested == ('META-INF/jars/first.jar', 'META-INF/jars/second.jar')
+        assert {p.name for p in base.iterdir()} == {'fabric.json', 'fabric-sha256.json', 'cache'}
+        assert {p.name for p in cache.iterdir()} == {'libraries', 'mods'}
+        inputs = preflight_inputs()
+        before = snapshot()
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(sys, 'stdout', out), patch.object(sys, 'stderr', err):
+            with patch.object(audit, 'build', side_effect=AssertionError('预检不得制锁')):
+                cli(*inputs.values())
+            for invalid, exit_code in [((), 2), ((inputs['fabric'],), 2), (tuple(reversed(inputs.values())), 1)]:
+                try:
+                    cli(*invalid)
+                except SystemExit as exc:
+                    assert exc.code == exit_code
+                else:
+                    raise AssertionError('预检接受了缺失或不匹配的独立审定摘要')
+        assert '9 件缓存' in out.getvalue() and 'Fabric 预检失败' in err.getvalue()
+        for item in items:
+            assert 'cache/' + item['path'] in out.getvalue() and item['sha256'] in out.getvalue()
+        assert all(name in out.getvalue() for name in nested)
+        assert snapshot() == before  # 成功和失败均不得写入候选锁、正式锁或缓存。
+        for name in inputs:
+            source = base / (name + '.json')
+            original = source.read_bytes()
+            source.write_bytes(original + b' ')
+            _expect(preflight, ValueError)
+            source.write_bytes(original)
+        for item in items:
+            target = cache / item['path']
+            original = target.read_bytes()
+            target.unlink()
+            _expect(preflight, ValueError)
+            target.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+            _expect(preflight, ValueError)  # 长度不变，仍须验摘要。
+            target.write_bytes(original)
+        for change in (dict(url='https://libraries.minecraft.net/'), dict(size=libs[0]['size']+1),
+                       dict(sha256='0'*64)):
+            meta('fabric', dict(loader, libraries=[dict(libs[0], **change)] + libs[1:]))
+            _expect(preflight, ValueError)
+        meta('fabric', loader)
+        for invalid in ({**sums, 'extra:thing:1': '0'*64}, {**sums, cat.API_COORD: 'not-a-digest'}):
+            meta('fabric-sha256', invalid)
+            _expect(preflight, ValueError)
+        for kind in ('missing', 'invalid-zip', 'duplicate-ref', 'undeclared'):
+            api_fixture(kind)
+            _expect(preflight, ValueError)  # 即使整个样本 JAR 摘要匹配，也必须核验第二个嵌套件。
         api_fixture('missing')
+        rt = {}
+        for name in ('bin/javaw.exe','bin/server/jvm.dll','lib/modules'):
+            rt[name] = dict(type='file', downloads=dict(raw=put('runtime/'+name, name.encode())))
+        meta('runtime', dict(files=rt))
         obj = b'object'
         key = hashlib.sha1(obj).hexdigest()
         rel = key[:2]+'/'+key
@@ -401,10 +679,25 @@ def test_audit():
         lwjgl = 'org.lwjgl:lwjgl:3.3.3'
         lwjgl_path = 'org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3.jar'
         native_path = 'org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3-natives-windows.jar'
-        native = dict(put('natives/' + native_path, _zip_native()), path=native_path)
-        artifact = dict(put('libraries/' + lwjgl_path, b'lwjgl'), path=lwjgl_path)
+        def library(coord):
+            path = cat._maven_jar(coord)
+            if coord in cat.NATIVE_COORDS:
+                buf = io.BytesIO()
+                with zipfile.ZipFile(buf, 'w') as z:
+                    z.writestr('win/x64/lib' + coord.split(':')[1] + '.dll', b'native-bytes')
+                data, section = buf.getvalue(), 'natives/'
+            else:
+                data, section = coord.encode(), 'libraries/'
+            rec = put(section + path, data)
+            rec.update(path=path, url='https://libraries.minecraft.net/' + path)
+            bodies[rec['url']] = data
+            return rec
+        native = library(lwjgl + ':natives-windows')
+        artifact = library(lwjgl)
+        assert len(cat.GAME_COORDS) == 46 and len(cat.NATIVE_COORDS) == 8
+        assert native['path'] == native_path and artifact['path'] == lwjgl_path
         allow_win = dict(action='allow', os=dict(name='windows'))
-        game = dict(id='1.21.1', javaVersion=dict(majorVersion=21),
+        game = dict(id='1.21.1', javaVersion=dict(majorVersion=21, component='java-runtime-delta'),
                     libraries=[dict(name=lwjgl, downloads=dict(artifact=artifact)),
                                dict(name=lwjgl+':natives-windows', rules=[allow_win], downloads=dict(artifact=native)),
                                dict(name=lwjgl+':natives-windows-arm64', rules=[allow_win]),
@@ -416,6 +709,8 @@ def test_audit():
                                dict(name='org.ow2.asm:asm:9.6')],
                     assetIndex=dict(put('assets/indexes/17.json', index), id='17'),
                     downloads=dict(client=put('libraries/client-1.21.1.jar', b'client')))
+        extra = sorted((cat.GAME_COORDS | cat.NATIVE_COORDS) - {lwjgl, lwjgl + ':natives-windows'})
+        game['libraries'].extend(dict(name=c, downloads=dict(artifact=library(c))) for c in extra)
         meta('version', game)
         _expect(lambda: audit.build(base, cache, bridge, reviewed_metadata_sha256=reviewed_metadata), TypeError)
         reviewed = jar()
@@ -429,7 +724,7 @@ def test_audit():
         renamed = base/'oit-bridge-1.0.0-intermediary-r2.jar'
         renamed.write_bytes(bridge.read_bytes())
         _expect(lambda: build_with(renamed, reviewed), ValueError)
-        for kind in ('intermediary', 'empty-refmap', 'invalid-class'):
+        for kind in ('intermediary', 'empty-refmap', 'partial-refmap', 'invalid-class'):
             unreviewed = jar(kind)
             _expect(build, ValueError)  # 与独立审定摘要不符
             _expect(lambda: build_with(bridge, unreviewed), ValueError)
@@ -455,7 +750,7 @@ def test_audit():
         for coord in loader_coords:
             meta('fabric', dict(loader, libraries=[lib for lib in libs if lib['name'] != coord]))
             _expect(build, ValueError)
-        for change in (dict(sha256='0'*64), dict(size=libs[0]['size']+1), dict(size=True),
+        for change in (dict(url='https://libraries.minecraft.net/'), dict(sha256='0'*64), dict(size=libs[0]['size']+1), dict(size=True),
                        dict(rules=[dict(action='allow', os=dict(name='linux'))])):
             meta('fabric', dict(loader, libraries=[dict(libs[0], **change)] + libs[1:]))
             _expect(build, ValueError)
@@ -478,6 +773,9 @@ def test_audit():
         client = {k: v for k, v in game['downloads']['client'].items() if k != 'sha1'}
         meta('version', dict(game, downloads=dict(client=client)))
         _expect(build, ValueError)
+        for omitted in ('com.google.code.gson:gson:2.10.1', 'org.lwjgl:lwjgl-glfw:3.3.3:natives-windows'):
+            meta('version', dict(game, libraries=[lib for lib in game['libraries'] if lib['name'] != omitted]))
+            _expect(build, ValueError)
         meta('version', game)
         target = cache / 'assets/objects' / rel
         target.unlink()
@@ -486,9 +784,16 @@ def test_audit():
         raw, digest = build()
         locked = json.loads(raw)
         assert build() == (raw, digest) and len(locked['assets']) == 2
-        expected_cp = set(loader_paths.values()) | {'libraries/client-1.21.1.jar', 'libraries/' + lwjgl_path}
+        expected_cp = set(loader_paths.values()) | {'libraries/client-1.21.1.jar'}
+        expected_cp.update('libraries/' + cat._maven_jar(c) for c in cat.GAME_COORDS)
         assert {item['path'] for item in locked['libraries']} == expected_cp
-        assert [item['path'] for item in locked['natives']] == ['natives/' + native_path]
+        assert {item['path'] for item in locked['natives']} == {'natives/' + cat._maven_jar(c) for c in cat.NATIVE_COORDS}
+        for section in ('libraries', 'natives'):
+            for change in (dict(url='https://maven.fabricmc.net/other.jar'), dict(component='other:code:1')):
+                suspect = json.loads(raw)
+                suspect[section][0].update(change)
+                altered = json.dumps(suspect).encode()
+                _expect(lambda: cat._validated(altered, _sha(altered)), cat.Missing)
         _expect(lambda: cat._validated(raw+b' ', digest), cat.Missing)
         for path in loader_paths.values():
             suspect = dict(locked, libraries=[item for item in locked['libraries'] if item['path'] != path])
@@ -554,13 +859,14 @@ def test_audit():
                 _expect(lambda: cat.command(files,root,'1'*32), cat.Missing)
                 if os.name == 'nt':
                     _expect(lambda: cat.catalog(root,lambda h:True), cat.Missing)
-    return '合成制锁至启动参数'
+    return 'Fabric 离线预检与合成制锁至启动参数'
 
 
 def main():
     tempstore.install_default()
     parts = [test_lock_validation(), test_inspect_and_atomic(), test_policy_and_public_ip(),
-             test_resume_and_cancel(), test_prepare_launch_and_natives(), test_gate_denied(), test_audit()]
+             test_resume_and_cancel(), test_repair_interrupted_transfer(), test_native_transaction(),
+             test_prepare_launch_and_natives(), test_launch_asset_closure(), test_gate_denied(), test_audit()]
     print("mc_resources_check OK：" + "、".join(parts))
 
 

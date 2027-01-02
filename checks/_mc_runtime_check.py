@@ -11,7 +11,6 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import tempstore
 import mc_runtime
 import mc_catalog
 import mc_identity
@@ -28,7 +27,7 @@ def wait_until(test, timeout=6):
 
 class Runtime(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(dir=tempstore.root())
+        tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name).resolve()
         self.m = mc_runtime.manager(self.dir)
@@ -81,23 +80,31 @@ class Runtime(unittest.TestCase):
             self.assertEqual(self.idle()['state'], 'resources')
 
     def test_pending_start_resumes_once_after_prepare_or_repair(self):
-        for start, follow in ((('start',), 'prepare'), (('autostart', True), 'repair')):
+        for start, follow in (('start', 'prepare'), ('enable', 'repair'), ('bind', 'prepare')):
             with self.subTest(start=start, follow=follow):
-                case = self.dir / follow
+                case = self.dir / start
                 m = mc_runtime.Manager(case)
                 self.addCleanup(m.shutdown)
                 m.root.mkdir(parents=True)
+                if start == 'bind':
+                    m.prefs.write_text('{"autostart":true}')
+                    m = mc_runtime.Manager(case)
+                    self.addCleanup(m.shutdown)
                 (m.root / 'account.dpapi').write_bytes(b'synthetic')
                 attempts = []
                 def prepare(*args):
                     attempts.append(follow)
-                install = NS(inspect=lambda: dict(ready=bool(attempts)), prepare=prepare, launch=lambda: {})
+                install = NS(inspect=lambda stop: dict(ready=bool(attempts)), prepare=prepare, launch=lambda stop: {})
                 profile = dict(name='Sample', id='0'*32)
                 with patch.object(mc_catalog, 'catalog', return_value=install), \
                      patch.object(mc_catalog, 'command', return_value=([], case)), \
                      patch.object(mc_identity.Identity, 'login', return_value=profile) as login, \
                      patch.object(m, '_play', return_value=False) as play:
-                    m.action(*start)
+                    m.bind(None)
+                    if start == 'enable':
+                        m.action('autostart', True)
+                    elif start == 'start':
+                        m.action('start')
                     wait_until(lambda: not m.status()['busy'])
                     self.assertEqual(m.status()['state'], 'resources')
                     self.assertTrue(m.status()['pending_start'])
@@ -111,13 +118,16 @@ class Runtime(unittest.TestCase):
                     self.assertFalse(m.status()['pending_start'])
                     m.action(follow)
                     wait_until(lambda: not m.status()['busy'])
+                    m.bind(None)
                     m.network_tick()
+                    wait_until(lambda: not m.status()['busy'])
+                    self.assertFalse(m.status()['pending_start'])
                     play.assert_called_once()
                     login.assert_called_once()
 
     def test_pending_start_resumes_after_explicit_login(self):
         profile = dict(name='Sample', id='0'*32)
-        install = NS(inspect=lambda: dict(ready=True), launch=lambda: {})
+        install = NS(inspect=lambda stop: dict(ready=True), launch=lambda stop: {})
         with patch.object(mc_catalog, 'catalog', return_value=install), \
              patch.object(mc_catalog, 'command', return_value=([], self.dir)), \
              patch.object(mc_identity.Identity, 'login', side_effect=[mc_identity.LoginError('未获授权'), profile, profile]) as login, \
@@ -137,40 +147,199 @@ class Runtime(unittest.TestCase):
             self.assertEqual([call.args[0] for call in login.call_args_list], [True, True, True])
             play.assert_called_once()
 
+    def test_bind_pending_start_resumes_once_after_login(self):
+        self.m.root.mkdir()
+        self.m.prefs.write_text('{"autostart":true}')
+        m = mc_runtime.Manager(self.dir)
+        self.addCleanup(m.shutdown)
+        profile = dict(name='Sample', id='0'*32)
+        install = NS(inspect=lambda stop: dict(ready=True), prepare=lambda *args: None, launch=lambda stop: {})
+        with patch.object(mc_catalog, 'catalog', return_value=install), \
+             patch.object(mc_catalog, 'command', return_value=([], self.dir)), \
+             patch.object(mc_identity.Identity, 'login', return_value=profile) as login, \
+             patch.object(m, '_play', return_value=False) as play:
+            m.bind(None)
+            wait_until(lambda: not m.status()['busy'])
+            self.assertEqual(m.status()['state'], 'auth')
+            self.assertTrue(m.status()['pending_start'] and m.status()['cancellable'])
+            # 准备资源和策略轮询不能代开交互登录。
+            m.action('prepare')
+            wait_until(lambda: not m.status()['busy'])
+            m.bind(None)
+            m.network_tick()
+            self.assertTrue(m.status()['pending_start'])
+            login.assert_not_called()
+            play.assert_not_called()
+            for _ in range(2):
+                m.action('login')
+                wait_until(lambda: not m.status()['busy'])
+                self.assertFalse(m.status()['pending_start'])
+                play.assert_called_once()
+            self.assertEqual([call.args[0] for call in login.call_args_list], [True, True])
+
     def test_pending_start_cleared_without_replaying_preference(self):
         profile = dict(name='Sample', id='0'*32)
-        install = NS(inspect=lambda: dict(ready=True), prepare=lambda *args: None, launch=lambda: {})
-        for clear in (('cancel',), ('logout',), ('autostart', False), ('shutdown',)):
+        install = NS(inspect=lambda stop: dict(ready=True), prepare=lambda *args: None, launch=lambda stop: {})
+        for clear in (('cancel',), ('switch',), ('logout',), ('autostart', False), ('shutdown',)):
             with self.subTest(clear=clear):
                 case = self.dir / clear[0]
+                root = case / 'oit-minecraft'
+                root.mkdir(parents=True)
+                (root / 'preferences.json').write_text('{"autostart":true}')
                 m = mc_runtime.Manager(case)
                 self.addCleanup(m.shutdown)
-                m.bind(None)
-                m.action('autostart', True)
-                wait_until(lambda: not m.status()['busy'])
-                self.assertTrue(m.status()['pending_start'])
-                if clear[0] == 'shutdown':
-                    m.shutdown()
-                    self.assertFalse(m.status()['pending_start'])
-                    m = mc_runtime.Manager(case)
-                    self.addCleanup(m.shutdown)
+                with patch.object(mc_catalog, 'catalog', return_value=install), \
+                     patch.object(mc_catalog, 'command', return_value=([], case)), \
+                     patch.object(mc_identity.Identity, 'login', return_value=profile) as login, \
+                     patch.object(m, '_play', return_value=False) as play:
                     m.bind(None)
                     wait_until(lambda: not m.status()['busy'])
                     self.assertEqual(m.status()['state'], 'auth')
-                else:
-                    m.action(*clear)
-                    wait_until(lambda: not m.status()['busy'])
-                self.assertFalse(m.status()['pending_start'])
-                with patch.object(mc_catalog, 'catalog', return_value=install), \
-                     patch.object(mc_catalog, 'command', return_value=([], case)), \
-                     patch.object(mc_identity.Identity, 'login', return_value=profile), \
-                     patch.object(m, '_play', return_value=False) as play:
+                    self.assertTrue(m.status()['pending_start'])
+                    if clear[0] == 'shutdown':
+                        m.shutdown()
+                    else:
+                        m.action(*clear)
+                        wait_until(lambda: not m.status()['busy'])
+                    self.assertFalse(m.status()['pending_start'])
+                    self.assertIsNone(m.resume_op)
+                    if clear[0] == 'switch':
+                        login.assert_called_once()
+                        self.assertTrue(m.status()['authorized'])
                     m.bind(None)
+                    m.action('autostart', m.status()['autostart'])
                     for action in ('login', 'prepare'):
                         m.action(action)
                         wait_until(lambda: not m.status()['busy'])
+                        m.network_tick()
                         self.assertFalse(m.status()['pending_start'])
                     play.assert_not_called()
+                    if clear[0] == 'shutdown':
+                        login.assert_not_called()
+                        # 构造新管理器仅加载偏好；下一次首次绑定是独立的新请求。
+                        fresh = mc_runtime.Manager(case)
+                        self.addCleanup(fresh.shutdown)
+                        self.assertTrue(fresh.status()['autostart'])
+                        self.assertFalse(fresh.status()['pending_start'])
+
+    def test_auto_prepare_before_login_and_no_preference_replay(self):
+        from pages.settings_page import web_mc
+        page = NS(_tab='extra', data_dir=str(self.dir), refresh=lambda:None)
+        calls = []
+        def prepare(stop, progress):
+            calls.append('prepare')
+            progress(4, 4)
+        install = NS(inspect=lambda stop:dict(ready=bool(calls)), prepare=prepare)
+        with patch.object(mc_catalog, 'catalog', return_value=install), \
+             patch.object(mc_identity.Identity, 'login') as login, patch.object(self.m, '_play') as play:
+            self.assertTrue(web_mc.handle(page, 'mc.auto_download', '1'))
+            self.assertTrue(self.idle()['ready'])
+            self.assertFalse(self.m.status()['pending_start'])
+            for _ in range(2):
+                self.assertTrue(web_mc.handle(page, 'mc.auto_download', '1'))
+                self.idle()
+            self.assertEqual(calls, ['prepare'])
+            calls.clear()
+            self.m.action('start')
+            state = self.idle()
+            self.assertEqual(calls, ['prepare'])
+            self.assertTrue(state['ready'] and state['pending_start'])
+            self.assertEqual(state['state'], 'auth')
+            login.assert_not_called()
+            play.assert_not_called()
+
+    def test_disable_auto_download_drops_only_automatic_retry(self):
+        from mc_resources import PolicyDenied
+        proxy = NS(online=False, filter_mode='whitelist', rules=NS(decide=lambda *a:(True,'allow')))
+        net = NS(online=False, proxy=proxy, net_mode='proxy')
+        self.m.bind(net)
+        calls = []
+        def prepare(stop, progress):
+            calls.append(self.m._gate('libraries.minecraft.net'))
+            if not calls[-1]:
+                raise PolicyDenied()
+        install = NS(inspect=lambda stop:dict(ready=bool(calls and calls[-1])), prepare=prepare)
+        with patch.object(mc_catalog, 'catalog', return_value=install):
+            self.m.action('auto_download', True)
+            self.assertEqual(self.idle()['state'], 'network')
+            self.m.action('auto_download', False)
+            self.assertFalse(self.idle()['cancellable'])
+            net.online = proxy.online = True
+            self.m.network_tick()
+            self.assertEqual(calls, [False])
+            net.online = proxy.online = False
+            self.m.action('auto_download', True)
+            self.assertEqual(self.idle()['state'], 'network')
+            self.m.action('repair')
+            self.assertEqual(self.idle()['state'], 'network')
+            self.m.action('inspect')
+            self.assertEqual(self.idle()['state'], 'network')
+            self.m.action('auto_download', False)
+            self.assertTrue(self.idle()['cancellable'])
+            net.online = proxy.online = True
+            self.m.network_tick()
+            self.assertTrue(self.idle()['ready'])
+            self.assertEqual(calls, [False,False,False,True])
+
+    def test_cold_start_policy_retry(self):
+        # 从已保存偏好绑定一次主进程，不依赖打开房间页；仅本次网络阻塞允许自动恢复。
+        self.m.root.mkdir()
+        self.m.prefs.write_text('{"autostart":true,"auto_download":true}')
+        (self.m.root / 'account.dpapi').write_bytes(b'synthetic')
+        from mc_resources import PolicyDenied
+        net = NS(online=False, net_mode='proxy', proxy=NS(online=False, filter_mode='whitelist',
+                 rules=NS(decide=lambda *a:(True, 'allow'))))
+        attempts = []
+        def prepare(stop, progress):
+            attempts.append(m._gate('libraries.minecraft.net'))
+            if not attempts[-1]:
+                raise PolicyDenied()
+        install = NS(inspect=lambda stop:dict(ready=any(attempts)), prepare=prepare, launch=lambda stop:{})
+        for cancel in (True, False):
+            net.online = net.proxy.online = False
+            attempts.clear()
+            m = mc_runtime.Manager(self.dir)
+            self.addCleanup(m.shutdown)
+            with patch.object(mc_catalog, 'catalog', return_value=install), \
+                 patch.object(mc_catalog, 'command', return_value=([], self.dir)), \
+                 patch.object(mc_identity.Identity, 'login', return_value=dict(name='Sample', id='0'*32)) as login, \
+                 patch.object(m, '_play', return_value=False) as play:
+                m.bind(net)
+                wait_until(lambda:not m.status()['busy'])
+                self.assertEqual(m.status()['state'], 'network')
+                self.assertTrue(m.status()['cancellable'])
+                if cancel:
+                    m.action('cancel')
+                net.online = net.proxy.online = True
+                m.network_tick()
+                wait_until(lambda:not m.status()['busy'])
+                m.bind(net)
+                m.network_tick()
+                self.assertEqual(attempts, [False] if cancel else [False, True])
+                self.assertEqual(play.call_count, int(not cancel))
+                self.assertEqual([c.args[0] for c in login.call_args_list], [] if cancel else [False])
+                self.assertFalse(m.status()['pending_start'])
+                m.shutdown()
+
+    def test_cancel_waiting_browser(self):
+        entered, release = threading.Event(), threading.Event()
+        def wait_browser(interactive, cancel):
+            entered.set()
+            release.wait(4)
+            raise mc_identity.LoginError('已取消')
+        with patch.object(mc_identity.Identity, 'login', side_effect=wait_browser) as login:
+            self.m.action('login')
+            try:
+                self.assertTrue(entered.wait(3))
+                state = self.m.action('cancel')
+                self.assertEqual(state['state'], 'cancelling')
+                self.assertFalse(state['cancellable'])
+                self.m.action('login')
+            finally:
+                release.set()
+            self.assertEqual(self.idle()['state'], 'off')
+            login.assert_called_once()
+            self.assertFalse((self.m.root / 'account.dpapi').exists())
 
     def test_auth(self):
         def exchange(items, status=200):
@@ -216,15 +385,18 @@ class Runtime(unittest.TestCase):
             self.assertFalse(identity.path.exists())
 
     def test_cancel_during_launch_validation(self):
+        from pages.settings_page import web_mc
+        page = NS(_tab='comm', data_dir=str(self.dir), refresh=lambda:None)
         entered, resume = threading.Event(), threading.Event()
-        def launch():
+        def launch(cancel):
+            self.assertIs(cancel, self.m.stop)
             entered.set()
             if not resume.wait(5):
                 raise AssertionError('未释放校验')
             return {}
         self.m.root.mkdir(parents=True, exist_ok=True)
         mc_identity.Identity(self.m.root, lambda host: True).path.write_bytes(b'test-only')
-        fake = NS(inspect=lambda:dict(ready=True), launch=launch)
+        fake = NS(inspect=lambda stop:dict(ready=True), launch=launch)
         with patch.object(mc_catalog, 'catalog', return_value=fake), patch.object(mc_identity.Identity,'login') as login, \
              patch.object(self.m, '_play') as play:
             self.m.action('start')
@@ -240,7 +412,9 @@ class Runtime(unittest.TestCase):
                 self.assertIs(self.m.worker, worker)
                 self.assertIs(self.m.stop, stop)
                 self.assertIsNone(self.m.next)
-                self.m.action('cancel')
+                self.assertIn('取消本次启动', str(web_mc.cards(page)))
+                self.assertTrue(web_mc.handle(page, 'mc.cancel', ''))
+                self.assertFalse(web_mc.handle(page, 'mc.cancel', ''))
                 self.m.action('start')
                 self.assertIs(self.m.worker, worker)
                 self.assertTrue(stop.is_set())
@@ -299,7 +473,7 @@ class Runtime(unittest.TestCase):
             if not attempts[-1]:
                 raise PolicyDenied()
             progress(1, 1)
-        fake = NS(inspect=lambda:dict(ready=bool(attempts and attempts[-1])), prepare=prepare)
+        fake = NS(inspect=lambda stop:dict(ready=bool(attempts and attempts[-1])), prepare=prepare)
         with patch.object(mc_catalog, 'catalog', return_value=fake), patch.object(mc_identity.Identity,'login') as login:
             self.m.action('prepare')
             self.assertEqual(self.idle()['state'], 'network')
@@ -438,9 +612,14 @@ class Runtime(unittest.TestCase):
     @unittest.skipUnless(os.name=='nt','仅 Windows Job')
     def test_owner_loss(self):
         # 仅让自建测试宿主异常退出；持有进程同步句柄，不按 PID 结束外部进程。
-        import subprocess, _winapi
+        import subprocess, _winapi, win32api, pywintypes
+        # 使用父进程已加载的 pywin32，重定向 APPDATA 后无需开启测试宿主的用户站点。
+        win32 = Path(win32api.__file__).resolve().parent
+        dlls = Path(pywintypes.__file__).resolve().parent
         owner_code = '''import sys,os,time
-sys.path.insert(0,sys.argv[1])
+win32, dlls = sys.argv[3:5]
+dll_dir = os.add_dll_directory(dlls)
+sys.path[:0] = [sys.argv[1], win32, os.path.join(win32, 'lib')]
 from mc_process import Child
 child=Child([sys.executable,'-I','-c',sys.argv[2]],os.getcwd(),{})
 print(child.pid,flush=True)
@@ -454,17 +633,15 @@ p=subprocess.Popen([sys.executable,'-I','-c','import time;time.sleep(20)'],creat
 pathlib.Path('leaf').write_text(str(p.pid))
 time.sleep(20)
 '''
-        def create(code,*args,owner=False):
-            # 测试宿主同 OIT 使用当前用户安装的 pywin32；其余合成进程仍完全隔离。
-            flags = ['-E'] if owner else ['-I']
-            p = subprocess.Popen([sys.executable,*flags,'-c',code,*args],cwd=self.dir,
+        def create(code,*args):
+            p = subprocess.Popen([sys.executable,'-IB','-c',code,*args],cwd=self.dir,
                                  creationflags=subprocess.CREATE_NO_WINDOW,stdout=subprocess.PIPE)
             self.addCleanup(p.stdout.close)
             self.addCleanup(p.wait,5)
             self.addCleanup(p.kill)
             return p
         sibling = create('import time;time.sleep(20)')
-        owner = create(owner_code,str(Path(__file__).resolve().parents[1]),tree_code,owner=True)
+        owner = create(owner_code,str(Path(__file__).resolve().parents[1]),tree_code,str(win32),str(dlls))
         leaf = self.dir/'leaf'
         wait_until(lambda:owner.poll() is not None or (leaf.exists() and leaf.stat().st_size))
         self.assertIsNone(owner.poll(),'测试宿主在创建受管进程树之前退出')
@@ -537,7 +714,7 @@ emit(5,'save_complete')
         self.m.root.mkdir()
         (self.m.root/'account.dpapi').write_bytes(b'synthetic')
         profile = dict(name='Sample',id='0'*32,accessToken='synthetic-only')
-        install = NS(inspect=lambda:dict(ready=True),launch=lambda:{})
+        install = NS(inspect=lambda stop:dict(ready=True),launch=lambda stop:{})
         with patch('mc_catalog.catalog',return_value=install), patch('mc_identity.Identity.login',return_value=profile) as auth, \
                 patch('mc_host.Host.attach'), patch('mc_catalog.command',return_value=([sys.executable,'-I','-c',code],self.dir)):
             events = []

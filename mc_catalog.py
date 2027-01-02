@@ -13,7 +13,7 @@ import zipfile
 from mc_resources import Install, ResourceError, _rel
 
 HOSTS = frozenset({'piston-data.mojang.com', 'piston-meta.mojang.com', 'libraries.minecraft.net',
-                   'resources.download.minecraft.net', 'maven.fabricmc.net', 'piston-data.mojang.com'})
+                   'resources.download.minecraft.net', 'maven.fabricmc.net'})
 BRIDGE = 'oit-bridge-1.0.0.jar'
 # 受管运行组的待审定坐标；不从开发者私人实例推断版本或摘要。
 API_VERSION = '0.116.1+1.21.1'
@@ -29,9 +29,31 @@ LOADER_COORDS = frozenset({
 })
 
 
+# 固定 1.21.1 Windows x64 的运行库，不把其他平台、开发依赖或额外代码加入启动链。
+LWJGL_COORDS = frozenset('org.lwjgl:lwjgl' + suffix + ':3.3.3' for suffix in (
+    '', '-freetype', '-glfw', '-jemalloc', '-openal', '-opengl', '-stb', '-tinyfd'))
+NATIVE_COORDS = frozenset(c + ':natives-windows' for c in LWJGL_COORDS)
+GAME_COORDS = LWJGL_COORDS | frozenset('''
+com.github.oshi:oshi-core:6.4.10 com.google.code.gson:gson:2.10.1 com.google.guava:failureaccess:1.0.1
+com.google.guava:guava:32.1.2-jre com.ibm.icu:icu4j:73.2 com.mojang:authlib:6.0.54
+com.mojang:blocklist:1.0.10 com.mojang:brigadier:1.3.10 com.mojang:datafixerupper:8.0.16
+com.mojang:logging:1.2.7 com.mojang:patchy:2.2.10 com.mojang:text2speech:1.17.9
+commons-codec:commons-codec:1.16.0 commons-io:commons-io:2.15.1 commons-logging:commons-logging:1.2
+io.netty:netty-buffer:4.1.97.Final io.netty:netty-codec:4.1.97.Final io.netty:netty-common:4.1.97.Final
+io.netty:netty-handler:4.1.97.Final io.netty:netty-resolver:4.1.97.Final io.netty:netty-transport-classes-epoll:4.1.97.Final
+io.netty:netty-transport-native-unix-common:4.1.97.Final io.netty:netty-transport:4.1.97.Final
+it.unimi.dsi:fastutil:8.5.12 net.java.dev.jna:jna-platform:5.14.0 net.java.dev.jna:jna:5.14.0
+net.sf.jopt-simple:jopt-simple:5.0.4 org.apache.commons:commons-compress:1.26.0
+org.apache.commons:commons-lang3:3.14.0 org.apache.httpcomponents:httpclient:4.5.13 org.apache.httpcomponents:httpcore:4.4.16
+org.apache.logging.log4j:log4j-api:2.22.1 org.apache.logging.log4j:log4j-core:2.22.1 org.apache.logging.log4j:log4j-slf4j2-impl:2.22.1
+org.jcraft:jorbis:0.0.17 org.joml:joml:1.10.5 org.lz4:lz4-java:1.8.0 org.slf4j:slf4j-api:2.0.9
+'''.split())
+
+
 def _maven_jar(coord):
-    group, artifact, version = coord.split(':')
-    return f"{group.replace('.', '/')}/{artifact}/{version}/{artifact}-{version}.jar"
+    group, artifact, version, *classifier = coord.split(':')
+    filename = '-'.join([artifact, version, *classifier]) + '.jar'
+    return f"{group.replace('.', '/')}/{artifact}/{version}/{filename}"
 
 
 BASE = Path(__file__).resolve().parent
@@ -79,9 +101,12 @@ def _verified_bridge(path, reviewed_sha256):
                     or set(cfg['client']) != hooks):
                 raise Missing('桥钩子配置不符合正式构建')
             mapping = json.loads(jar.read(refmap))
-            if (not isinstance(mapping, dict) or not isinstance(mapping.get('mappings'), dict)
-                    or not any(isinstance(v, dict) and v for v in mapping['mappings'].values())):
-                raise Missing('桥缺少有效的正式映射')
+            mappings = mapping.get('mappings') if isinstance(mapping, dict) else None
+            for hook in hooks:
+                entries = mappings.get('oit/bridge/mixin/' + hook) if isinstance(mappings, dict) else None
+                if not isinstance(entries, dict) or not any(isinstance(value, str) and 'method_' in value
+                                                           for value in entries.values()):
+                    raise Missing('桥缺少正式映射：' + hook)
             classes = ['Bootstrap', 'Managed', 'Protocol', 'VoidSave'] + ['mixin/' + name for name in sorted(hooks)]
             for name in classes:
                 data = jar.read('oit/bridge/' + name + '.class')
@@ -127,10 +152,25 @@ def _validated(raw, digest):
                     or uri.username is not None or uri.query or uri.fragment):
                 raise Missing('资源锁路径或来源不合法')
             paths.add(path.casefold())
-    loader_jars = {(item['path'], item.get('component')) for item in lock['libraries']
-                   if not item.get('extract_natives')}
-    if any(('libraries/' + _maven_jar(coord), coord) not in loader_jars for coord in LOADER_COORDS):
-        raise Missing('资源锁缺少 Loader 依赖')
+    for section, coords in (('libraries', LOADER_COORDS | GAME_COORDS), ('natives', NATIVE_COORDS)):
+        found = set()
+        for item in lock[section]:
+            coord = item.get('component')
+            if item.get('extract_natives'):
+                raise Missing('资源锁分区错误')
+            if section == 'libraries' and item['path'] == 'libraries/client-1.21.1.jar':
+                if coord != 'minecraft:1.21.1' or urlsplit(item['url']).hostname != 'piston-data.mojang.com':
+                    raise Missing('游戏客户端来源错误')
+                continue
+            if coord not in coords:
+                raise Missing('资源锁包含非受管依赖')
+            rel = _maven_jar(coord)
+            origin = 'https://maven.fabricmc.net/' if coord in LOADER_COORDS else 'https://libraries.minecraft.net/'
+            if item['path'] != section + '/' + rel or item['url'] != origin + rel:
+                raise Missing('运行库坐标、路径或来源不一致')
+            found.add(coord)
+        if found != coords:
+            raise Missing('资源锁缺少运行依赖：' + ', '.join(sorted(coords - found)))
     required = {'runtime/bin/server/jvm.dll', 'runtime/lib/modules', 'libraries/client-1.21.1.jar',
                 lock['asset_index']}
     if (not required <= paths or not re.fullmatch(r'assets/indexes/[0-9]+\.json', lock['asset_index'])

@@ -23,7 +23,15 @@ tasks.withType(JavaCompile).configureEach {
 }
 
 loom {
-    mixin { defaultRefmapName = 'oit-bridge-refmap.json' }
+    // 客户端自带集成服；允许仅有已核验客户端缓存的构建机不引入独立服务端。
+    if (providers.gradleProperty('oitClientOnly').orNull == 'true') {
+        clientOnlyMinecraftJar()
+    }
+    // 与资源锁的准入契约保持一致：正式件必须由注解处理器生成 refmap。
+    mixin {
+        useLegacyMixinAp.set(true)
+        defaultRefmapName.set('oit-bridge-refmap.json')
+    }
 }
 
 // 仅运行合成数据与本机回环测试；不加载游戏或读取账户。
@@ -31,5 +39,30 @@ tasks.register('checkProtocol', JavaExec) {
     dependsOn testClasses
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'oit.bridge.ProtocolCheck'
+    systemProperty 'java.io.tmpdir', temporaryDir.absolutePath
 }
-check.dependsOn checkProtocol
+// 在制锁前检查实际 remapJar，而非开发类或手工重映射的候选归档。
+tasks.register('checkBridgeJar') {
+    def output = tasks.named('remapJar').flatMap { it.archiveFile }
+    inputs.file(output)
+    doLast {
+        new java.util.zip.ZipFile(output.get().asFile).withCloseable { zip ->
+            def readJson = { name ->
+                def item = zip.getEntry(name)
+                if (item == null) throw new GradleException("桥缺少 ${name}")
+                zip.getInputStream(item).withCloseable { new groovy.json.JsonSlurper().parse(it, 'UTF-8') }
+            }
+            def mixins = readJson('oit-bridge.mixins.json')
+            if (mixins.refmap != 'oit-bridge-refmap.json') throw new GradleException('桥映射声明不符')
+            def mappings = readJson(mixins.refmap).mappings
+            ['WindowMixin', 'ClientMixin', 'MouseMixin', 'KeyboardMixin', 'ServerMixin'].each { hook ->
+                def name = 'oit/bridge/mixin/' + hook
+                if (!mixins.client.contains(hook) || !zip.getEntry(name + '.class') ||
+                        !mappings[name]?.values()?.any { it instanceof String && it.contains('method_') }) {
+                    throw new GradleException("桥缺少注入类或映射：${hook}")
+                }
+            }
+        }
+    }
+}
+check.dependsOn checkProtocol, checkBridgeJar

@@ -13,9 +13,9 @@ import re
 import shutil
 import stat
 import threading
-import time
 import zipfile
 
+_HEX40 = re.compile(r"[0-9a-f]{40}")
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 IMAGE_EXT = (".dll", ".so", ".dylib", ".jnilib")
 SECTIONS = ("java", "libraries", "natives", "assets")
@@ -33,12 +33,32 @@ class IntegrityError(ResourceError):
     pass
 
 
-def _sha256(path: pathlib.Path) -> str:
-    h = hashlib.sha256()
+def _check_cancel(cancel):
+    if cancel is not None and cancel.is_set():
+        raise ResourceError('已取消')
+
+
+def _hashes(path: pathlib.Path, cancel=None, *, with_sha1=False):
+    _check_cancel(cancel)
+    sha256 = hashlib.sha256()
+    sha1 = hashlib.sha1() if with_sha1 else None
     with path.open("rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
+            _check_cancel(cancel)
+            sha256.update(chunk)
+            if sha1 is not None:
+                sha1.update(chunk)
+    _check_cancel(cancel)
+    return sha256.hexdigest(), sha1.hexdigest() if sha1 is not None else None
+
+
+def _unique_keys(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise IntegrityError("资源索引含重复键：" + key)
+        obj[key] = value
+    return obj
 
 
 def _rel(rel) -> pathlib.PurePosixPath:
@@ -83,6 +103,8 @@ def _entry(item, section: str) -> dict:
     out = {"path": str(p), "url": url, "size": size, "sha256": digest}
     if section == "libraries":
         out["extract_natives"] = bool(item.get("extract_natives"))
+    elif section == "assets":
+        out["component"] = item.get("component")
     return out
 
 
@@ -151,7 +173,8 @@ class Install:
         return dest
 
     # ── 校验 ──────────────────────────────────────────────
-    def _ok(self, entry: dict) -> bool:
+    def _ok(self, entry: dict, cancel=None, *, sha1=None) -> bool:
+        _check_cancel(cancel)
         try:
             dest = self._target(entry["path"])
         except ResourceError:
@@ -160,13 +183,19 @@ class Install:
             return False
         if dest.stat().st_size != entry["size"]:
             return False
-        return _sha256(dest) == entry["sha256"]
+        return _hashes(dest, cancel, with_sha1=sha1 is not None) == (entry["sha256"], sha1)
 
-    def inspect(self) -> dict:
+    def inspect(self, cancel=None) -> dict:
+        return self._inspect(cancel)
+
+    def _inspect(self, cancel=None, *, verified_index=None, object_hashes=None) -> dict:
         installed = remaining = 0
         ready = True
+        _check_cancel(cancel)
         for _section, e in self.items:
-            if self._ok(e):
+            path = e["path"]
+            sha1 = object_hashes.get(path) if object_hashes is not None else None
+            if path == verified_index or self._ok(e, cancel, sha1=sha1):
                 installed += e["size"]
             else:
                 remaining += e["size"]
@@ -176,9 +205,9 @@ class Install:
 
     # ── 准备 ──────────────────────────────────────────────
     def prepare(self, cancel: threading.Event, progress: callable) -> None:
-        from mc_download import Downloader, DownloadPolicyDenied, DownloadIntegrityError
-        if cancel is None:
-            cancel = threading.Event()
+        from mc_download import (Downloader, DownloadError, DownloadIntegrityError,
+                                 DownloadPolicyDenied, DownloadSpaceError)
+        _check_cancel(cancel)
         self.root.mkdir(parents=True, exist_ok=True)
         total = sum(e["size"] for _s, e in self.items)
         done = 0
@@ -186,31 +215,37 @@ class Install:
         import updater
         from urllib.parse import urlsplit
         hosts = {urlsplit(e['url']).hostname for _, e in self.items}
-        if shutil.disk_usage(self.root).free < self.inspect()['remaining_bytes']:
-            raise ResourceError('受管目录空间不足')
 
-        def emit(value, state):
+        def emit(value):
+            _check_cancel(cancel)
             if progress:
                 progress(value, total)
-            if cancel.is_set():
-                raise ResourceError("已取消")
+            _check_cancel(cancel)
 
-        emit(done, "校验")
-        for section, e in self.items:
+        emit(done)
+        for _section, e in self.items:
             dest = self._target(e["path"])
-            if self._ok(e):
+            if self._ok(e, cancel):
                 done += e["size"]
-                emit(done, "校验")
+                emit(done)
                 continue
             try:
                 updater.download_file(e, str(dest), allowed_hosts=hosts, max_download=e['size'],
-                                      progress=lambda d: emit(done+d, '下载'), workers=1,
+                                      progress=lambda d: emit(done + d), workers=1,
                                       resumable=dl, cancel=cancel)
             except DownloadPolicyDenied as exc:
+                _check_cancel(cancel)
                 raise PolicyDenied('资源连接受限') from exc
             except DownloadIntegrityError as exc:
+                _check_cancel(cancel)
                 raise IntegrityError('资源校验失败') from exc
-            if not self._ok(e):
+            except DownloadSpaceError as exc:
+                _check_cancel(cancel)
+                raise ResourceError(str(exc)) from exc
+            except DownloadError:
+                _check_cancel(cancel)
+                raise
+            if not self._ok(e, cancel):
                 raise IntegrityError("摘要校验不符：" + e["path"])
             if e["path"].endswith((".exe",)):
                 try:
@@ -218,80 +253,148 @@ class Install:
                 except OSError:
                     pass
             done += e["size"]
-            emit(done, "完成")
+            emit(done)
         self._extract_natives(cancel)
-        if self.inspect()["ready"] is not True:
+        if self.inspect(cancel)["ready"] is not True:
             raise IntegrityError("安装后校验未通过")
 
     def _extract_natives(self, cancel):
-        target = self.root / "natives"
-        for name in ('natives', 'natives.old', 'natives.tmp'):
-            path = self.root / name
-            if path.resolve() != path or path.is_symlink():
-                raise ResourceError('原生目录越界')
-        jars = [(s, e) for s, e in self.items if s == "natives"]
-        if not jars:
-            target.mkdir(exist_ok=True)
-            return
-        tmp = target.with_name("natives.tmp")
-        if tmp.exists():
-            shutil.rmtree(tmp)
-        tmp.mkdir(parents=True, exist_ok=False)
-        extracted = set()
-        expanded = 0
-        for _section, e in jars:
-            jar = self._target(e["path"])
-            try:
-                with zipfile.ZipFile(jar) as z:
-                    for info in z.infolist():
-                        name = info.filename.replace("\\", "/")
-                        if not name.lower().endswith(IMAGE_EXT) or info.is_dir():
-                            continue
-                        p = _rel(name)
-                        # LWJGL 的 Windows 库也可能放在平台子目录；java.library.path 只查目录本层。
-                        if any(x.endswith(('.', ' ')) for x in p.parts) or p.name.casefold() in extracted:
-                            raise ResourceError('原生库名称冲突或不合法')
-                        extracted.add(p.name.casefold())
-                        expanded += info.file_size
-                        if expanded > 512 * 1024 * 1024:
-                            raise ResourceError('原生库展开超出限制')
-                        out = (tmp / p.name).resolve()
-                        if tmp.resolve() not in out.parents:
-                            raise ResourceError("压缩包路径越界")
-                        out.parent.mkdir(parents=True, exist_ok=True)
-                        with z.open(info) as src, out.open("xb") as dst:
-                            shutil.copyfileobj(src, dst, 1 << 16)
-                        if cancel.is_set():
-                            raise ResourceError("已取消")
-            except zipfile.BadZipFile as ex:
-                shutil.rmtree(tmp, ignore_errors=True)
-                raise IntegrityError("原生库压缩包损坏") from ex
-        if cancel.is_set():
-            shutil.rmtree(tmp, ignore_errors=True)
-            raise ResourceError("已取消")
-        if not extracted:
-            raise IntegrityError('未发现受管平台原生库')
-        # 原子切换：旧目录保留到新目录就绪后整体替换，失败时回滚。
-        backup = target.with_name("natives.old")
-        if backup.exists():
-            shutil.rmtree(backup, ignore_errors=True)
-        moved_old = False
+        _check_cancel(cancel)
+        target = self.root / 'natives'
+        backup = self.root / 'natives.old'
+        tmp = self.root / 'natives.tmp'
+        for path in (target, backup, tmp):
+            if path.resolve() != path or path.is_symlink() or (path.exists() and not path.is_dir()):
+                raise ResourceError('原生目录非法或越界')
+        jars = [e for section, e in self.items if section == 'natives']
         try:
+            # 上次若在两次重命名之间退出，先找回已安装的目录。
+            if backup.exists() and not target.exists():
+                os.replace(backup, target)
+            if not jars:
+                _check_cancel(cancel)
+                target.mkdir(exist_ok=True)
+                return
+            if tmp.exists():
+                shutil.rmtree(tmp)
+            tmp.mkdir(parents=True, exist_ok=False)
+        except OSError as ex:
+            raise ResourceError('无法准备原生库目录') from ex
+
+        try:
+            self._unpack_natives(jars, tmp, cancel)
+            _check_cancel(cancel)
+            # 旧目录保留到新目录完全就绪；发布失败时回滚。
+            if backup.exists():
+                shutil.rmtree(backup)
+            _check_cancel(cancel)
             if target.exists():
                 os.replace(target, backup)
-                moved_old = True
-            os.replace(tmp, target)
+            try:
+                _check_cancel(cancel)
+                os.replace(tmp, target)
+            except (OSError, ResourceError):
+                if backup.exists():
+                    os.replace(backup, target)
+                raise
+        except zipfile.BadZipFile as ex:
+            raise IntegrityError('原生库压缩包损坏') from ex
         except OSError as ex:
+            raise ResourceError('原生库解压或切换失败') from ex
+        finally:
             shutil.rmtree(tmp, ignore_errors=True)
-            if moved_old and not target.exists() and backup.exists():
-                os.replace(backup, target)
-            raise ResourceError("原生库切换失败") from ex
         if backup.exists():
             shutil.rmtree(backup, ignore_errors=True)
 
+    def _unpack_natives(self, jars, tmp, cancel):
+        extracted = set()
+        expanded = 0
+        for e in jars:
+            _check_cancel(cancel)
+            with zipfile.ZipFile(self._target(e['path'])) as z:
+                for info in z.infolist():
+                    _check_cancel(cancel)
+                    name = info.filename.replace('\\', '/')
+                    if not name.lower().endswith(IMAGE_EXT) or info.is_dir():
+                        continue
+                    # java.library.path 只查目录本层，平台子目录中的库也须平铺。
+                    p = _rel(name)
+                    if p.name.casefold() in extracted:
+                        raise ResourceError('原生库名称冲突')
+                    extracted.add(p.name.casefold())
+                    expanded += info.file_size
+                    if expanded > 512 * 1024 * 1024:
+                        raise ResourceError('原生库展开超出限制')
+                    with z.open(info) as src, (tmp / p.name).open('xb') as dst:
+                        while True:
+                            _check_cancel(cancel)
+                            chunk = src.read(1 << 16)
+                            _check_cancel(cancel)
+                            if not chunk:
+                                break
+                            dst.write(chunk)
+        if not extracted:
+            raise IntegrityError('未发现受管平台原生库')
+
     # ── 启动 ──────────────────────────────────────────────
-    def launch(self) -> dict:
-        state = self.inspect()
+    def _check_asset_closure(self, cancel=None):
+        _check_cancel(cancel)
+        assets = {e["path"]: e for section, e in self.items if section == "assets"}
+        idx = self.lock.get("asset_index")
+        if idx not in assets:
+            raise IntegrityError("正式锁缺少资源索引")
+        entry = assets.pop(idx)
+        try:
+            path = self._target(idx)
+            if not path.is_file():
+                raise IntegrityError("资源索引不存在")
+            with path.open("rb") as f:
+                info = os.fstat(f.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != entry["size"]:
+                    raise IntegrityError("资源索引大小或文件类型不符")
+                raw = f.read(entry["size"] + 1)
+            if len(raw) != entry["size"] or hashlib.sha256(raw).hexdigest() != entry["sha256"]:
+                raise IntegrityError("资源索引摘要不符")
+            index = json.loads(raw, object_pairs_hook=_unique_keys)
+        except (OSError, ValueError, RecursionError) as exc:
+            raise IntegrityError("无法读取已锁资源索引") from exc
+        objects = index.get("objects") if isinstance(index, dict) else None
+        if not isinstance(objects, dict) or not objects:
+            raise IntegrityError("资源索引没有对象")
+        sizes = {}
+        for obj in objects.values():
+            _check_cancel(cancel)
+            key = obj.get("hash") if isinstance(obj, dict) else None
+            if not isinstance(key, str) or not _HEX40.fullmatch(key):
+                raise IntegrityError("资源索引对象 SHA-1 无效")
+            size = _size(obj.get("size"))
+            # 不同逻辑名称允许共用同一个物理对象，但大小声明必须一致。
+            if sizes.setdefault(key, size) != size:
+                raise IntegrityError("资源索引重复引用的大小不一致：" + key)
+
+        object_hashes = {}
+        for key, size in sizes.items():
+            _check_cancel(cancel)
+            rel = key[:2] + "/" + key
+            path = "assets/objects/" + rel
+            entry = assets.pop(path, None)
+            if entry is None:
+                raise IntegrityError("正式锁缺少资源对象：" + path)
+            if (entry["size"] != size or entry["component"] != "asset:" + key
+                    or entry["url"] != "https://resources.download.minecraft.net/" + rel):
+                raise IntegrityError("资源对象的大小、标识或来源不符：" + path)
+            object_hashes[path] = key
+        if assets:
+            raise IntegrityError("正式锁包含额外资源条目：" + next(iter(assets)))
+        return idx, object_hashes
+
+    def launch(self, cancel=None) -> dict:
+        # 正式制锁带有桥摘要；旧版 Resources 包装生成的锁不带此字段。
+        if "bridge_sha256" in self.lock:
+            idx, object_hashes = self._check_asset_closure(cancel)
+            state = self._inspect(cancel, verified_index=idx, object_hashes=object_hashes)
+        else:
+            state = self.inspect(cancel)
         if not state["ready"]:
             raise IntegrityError("资源尚未通过校验")
         java = None
@@ -299,6 +402,9 @@ class Install:
         natives = self.root / "natives"
         assets = self.root / "assets"
         for section, e in self.items:
+            _check_cancel(cancel)
+            if section not in ('java', 'mods', 'libraries'):
+                continue
             dest = self._target(e["path"])
             if section == "java":
                 java = dest
@@ -310,7 +416,7 @@ class Install:
             # 原生归档仅作为解压来源，不加入 Java 类搜索路径。
         if java is None:
             raise ResourceError("锁清单缺少 Java 运行时")
-        self._extract_natives(threading.Event())
+        self._extract_natives(cancel)
         idx = self.lock.get("asset_index") or "assets/indexes/index.json"
         index = self._target(idx)
         for path in (natives, assets, index):
