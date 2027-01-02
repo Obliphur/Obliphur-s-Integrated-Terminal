@@ -146,7 +146,26 @@ def description(name):
     return devkit.definitions()[1].get(name, DESCRIPTIONS.get(name, '扩展工具'))
 
 
+# 员工声明的是本次交付引用的成功操作，不是工具权限或执行证据。
+DELIVERY_FIELDS = {
+    'partial': dict(type='boolean', description='仅交回部分成果或受阻时为 true'),
+    'claims': dict(type='array', maxItems=8, items=dict(type='string', enum=[
+        'write_file', 'create_artifact', 'run_program', 'run_test', 'project_test', 'browser_test',
+        'browser_interaction', 'reference_image']),
+        description='本次声称实际成功的操作，不含引用、失败或计划'),
+    'dispatched': dict(type='integer', minimum=0, maximum=1000, description='主管声称实际派工的不同员工数'),
+}
+
+
+def delivery_fields(data):
+    return {k: _coerce(data[k], spec, k) for k, spec in DELIVERY_FIELDS.items() if k in data}
+
+
 def _parameter(name, key, detail):
+    if name in ('submit_result', 'submit_final_result') and key in DELIVERY_FIELDS:
+        return DELIVERY_FIELDS[key]
+    if key == 'timeout' and name in devkit.TIMED:
+        return dict(type='integer', minimum=1, maximum=86400, description='本次执行时限（秒），按工作量和冷启动开销填写，不延长用户总时限')
     if (name, key) == ('ask_user', 'fields'):
         from .forms import FIELD_SCHEMA
         return FIELD_SCHEMA

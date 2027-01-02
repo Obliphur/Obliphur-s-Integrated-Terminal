@@ -36,7 +36,9 @@ def run(hub, graph, project):
     assert not list(acceptance.read_targets('请用浏览器打开 D1/index.html'))
     assert not list(acceptance.read_targets(r'请用浏览器打开 D1\index.html'))
     assert not verifier.successful(name, '退出码 0')
-    assert verifier.detect_fabrication(dict(id='fake'), '已用浏览器实测', dict(succeeded_tools=['run_test']))
+    fake = dict(id='fake')
+    verifier.declare(fake, '已用浏览器实测', dict(claims=['browser_test']))
+    assert verifier.detect_fabrication(fake, '已用浏览器实测', dict(succeeded_tools=['run_test']))
     for bad in (dict(program='node'), dict(steps=[dict(action='eval', selector='body')]),
                 dict(steps=[dict(action='click', selector='body', code='1')]), dict(files=[])):
         denied(tool_registry.normalize, dict(tool=name,args=dict(args,**bad)), tools)
@@ -49,7 +51,7 @@ def run(hub, graph, project):
         assert 'main.js' in pending['approval']['detail'] and not pending['approval'].get('scope')
         hub.request(dict(op='approve', id=tid, approval=pending['approval']['id'], accept=False))
         assert not runner.called
-    with patch('orchestra.runtime.turn', side_effect=[reply(tool=name, args=args), reply(result='已用浏览器实测，点击切换按钮后显示夜晚。')]):
+    with patch('orchestra.runtime.turn', side_effect=[reply(tool=name, args=args), reply(result='已用浏览器实测，点击切换按钮后显示夜晚。', claims=['browser_test','browser_interaction'])]):
         tid = begin(hub, graph, '请用浏览器交互验收 D1/index.html')
         pending = wait(hub,tid,'等待授权')
         script.write_text(script.read_text(encoding='utf8')+';', encoding='utf8')

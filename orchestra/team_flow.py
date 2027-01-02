@@ -1,105 +1,78 @@
 """任务树内的协作信号。调用方持有任务锁；不发信、不调模型、不改变执行授权。"""
 import hashlib
 import json
-import re
 
 
-# 仅处理明确的受托操作和员工自己的否定交付，不从上级总项目或依赖资料推断义务。
-_DELIVERY = (
-    ('write_file', r'修改[^，。；\n]{0,96}文件|修改代码|改写文件|编辑文件|新增.{0,16}文件|写文件|edit_file|apply_patch',
-     r'写入|改动|落盘|修改|编辑|写文件|write_file|edit_file|apply_patch', ('write_file','edit_file','apply_patch')),
-    ('run_test', r'运行测试|完成自检', r'测试|自检|复测|run_test|project_test', ('run_test','project_test')),
-    ('read_file', r'读取文件|阅读文件|read_file', r'读取|读文件|read_file', ('read_file',)),
-    ('run_program', r'运行程序|执行命令|run_program', r'命令|运行程序|run_program', ('run_program',)),
-    ('create_artifact', r'创建独立成果|create_artifact', r'成果|create_artifact', ('create_artifact',)),
-)
-_LACK = re.compile(r'(?:无(?:法使用)?|没有|缺少|找不到|未提供|未开放|未暴露|看不到|不可用)[^，。；\n]{0,22}(?:工具|tool|write_file|edit_file|apply_patch|run_test|read_file|run_program)|(?:工具|tool)[^，。；\n]{0,8}(?:不可用|未开放|不存在)', re.I)
-_BLOCK = re.compile(r'无权限|未授权|无权|拒绝|禁止|只读|已撤销|需(?:要)?(?:授权|审批)|缺少依赖|副作用|版本冲突|未核实|无需修改|无需改动')
+_WRITE_TOOLS = ('write_file', 'edit_file', 'apply_patch')
+_TEST_TOOLS = ('run_test', 'project_test', 'run_program')
 
 
 def _contract(node):
-    """只取派工正文的明确操作，不从总任务、依赖回传、示例或可选建议推导写权限。"""
-    from . import acceptance, verifier
-    if not node.get('parent') or node.get('action') != 'delegate' or node.get('kind') == 'notice':
+    """只复用明确要求，不再从交付、上级总任务或依赖资料推断本人的操作。"""
+    from . import verifier
+    if (not node.get('parent') or node.get('action') != 'delegate' or node.get('kind') == 'notice'
+            or node.get('instructions')):
         return None
     message = node['message'].partition('【前置依赖步骤成果】')[0]
-    if acceptance.TRANSLATE.search(message) or re.search(r'只读|仅分析|仅审查|只给建议|仅提供方案', message):
+    # 有条件、示例或限制的派工不根据片段发起补做，交由主管结合原文验收。
+    if (verifier._OPTIONAL_ACTION.search(message) or verifier._NON_ACTION.search(message)
+            or any(word in message for word in ('方案', '建议', '如果', '仅审查'))):
         return None
-    positive, excluded = verifier._action_text(message)
-    req = verifier.extract_requirements(message)
-    enforce = not (node.get('instructions') or re.search(
-        r'方案|建议|调研|举例|示例|演示|评估|审阅|审查|是否|可选|如有必要|按需|若|如果|视情况|无需改动|不改动', message))
-    write = (enforce and ('write_file' in req['required_ops'] or re.search(r'修改代码|实际(?:实现|落盘)|实现并落盘', positive))
-             and not re.search(r'修改|写入|改动|落盘|编辑', excluded))
-    test = (enforce and ('run_test' in req['required_ops'] or acceptance._requested_tests(positive))
-            and not re.search(r'自检|测试|运行|执行', excluded))
-    return positive, excluded, req, bool(write), bool(test)
+    ops = verifier.extract_requirements(message)['required_ops']
+    positive, _ = verifier._action_text(verifier._instructions(message))
+    return positive, 'write_file' in ops, 'run_test' in ops
 
 
 def contract_hint(node):
     contract = _contract(node)
     if not contract:
         return ''
-    _, _, _, write, test = contract
+    _, write, test = contract
     items = (['指定范围内实际改动、沿用原入口'] if write else []) + (['指定测试与当前版本结果'] if test else [])
     if not items:
         return ''
     return '【交付核对】' + '；'.join(items) + '。只按原指令和权限办理，不能用建议代替；已满足、受阻或效果未知时据实说明，不重复执行。\n'
 
 
-def delivery_gap(node, text, ledger, *, tree=None, graph=None):
-    """明确落地任务用本人台账核对，宽泛操作仍只纠正本人明确否认的缺口。"""
+def delivery_gap(node, ledger, *, tree=None, graph=None):
+    """按明确委派和本人台账核对；不解读答复中的肯定、否定或引用。"""
     from . import acceptance
     contract = _contract(node)
     if not contract:
         return None
-    positive, excluded, req, write, test = contract
-    body = str(text or '')
-    prior = node.get('delivery_repair', {})
-    lack = _LACK.search(body)
+    positive, write, test = contract
     calls = [c for c in ledger['tool_calls'] if c['node'] == node['id']]
     own = [c for c in calls if c['ok']]
-    if write and not re.search(r'无需改动|无需修改|已有实现|已满足要求', body):
+    if write:
         writes = [c for c in own if acceptance._is_real_write(c)]
         matches = acceptance._receipt_matcher({}, {})
         if not writes or any(not any(matches(c, None, path) for c in writes)
                              for path in acceptance.WRITE_PATH.findall(positive)):
-            return 'write_file', _DELIVERY[0][3]
+            return 'write_file', _WRITE_TOOLS
     if test or (write and any(acceptance.is_test(c) for c in calls)):
         failed, stale, passed = acceptance.check_runs(calls, tree, graph=graph)
         if failed:
             # 仅建议本人先定位真实失败，不把程序或其参数放入重放队列。
             return 'failed_test', ('read_file', 'read_result')
         targets = acceptance._requested_tests(positive)
+        if test and 'run_test' in positive.casefold() and not any(c['tool'] == 'run_test' for c in own):
+            return 'run_test', ('run_test',)
         if test and (stale or not passed or any(not any(acceptance._test_covers(t, c) for c in own) for t in targets)):
-            return 'run_test', _DELIVERY[1][3]
-    if not prior and not lack and not re.search(r'尚未|未能|未完成|没有|未(?:修改|改动|写入|落盘|运行|执行|读取|创建)', body):
-        return None
-    for name, action, claim, choices in _DELIVERY:
-        if name in req['excluded_ops'] or re.search(action, excluded):
-            continue
-        if name not in req['required_ops'] and not re.search(action, positive):
-            continue
-        if any(c['tool'] in choices or (name == 'run_test' and acceptance.is_test(c)) for c in own):
-            continue
-        if prior.get('operation') == name and not node.get('instructions'):
-            return name, choices
-        if (lack and (re.search(claim, lack[0], re.I) or re.search(r'(?:没有|无|缺少)(?:任何|可用的?)?工具', lack[0]))) or re.search(
-                r'(?:尚未|未能|未|没有)(?:实际|进行|完成|执行|运行|任何|做出){0,3}(?:' + claim + ')', body, re.I):
-            return name, choices
+            return 'run_test', _TEST_TOOLS
     return None
 
 
 def check_delivery(job, node, text, ledger, tools, exposed, *, can_retry=True):
     """只退回原节点一次。标记不足不等于发放授权；后续执行仍须通过完整宿主校验。"""
-    from . import capabilities, communications, metering, scheduler, verifier
+    from . import acceptance, capabilities, communications, metering, scheduler, verifier
     # 中间主管不得在本人目录重复下属已执行的操作；终验仍负责核对完整台账。
-    gap = delivery_gap(node, text, ledger, tree=job.t, graph=getattr(job, 'graph', None))
+    gap = delivery_gap(node, ledger, tree=job.t, graph=getattr(job, 'graph', None))
     node.pop('delivery_gap', None)
     if gap and gap[0] != 'failed_test':
         delegated = {child['id'] for child in job.t.get('nodes', ()) if child.get('parent') == node.get('id')
                      and child.get('action') == 'delegate' and child.get('state') == '已完成'}
-        if delegated and any(c['node'] in delegated and c['ok'] and c['tool'] in gap[1] for c in ledger['tool_calls']):
+        if delegated and any(c['node'] in delegated and c['ok'] and c['tool'] in gap[1]
+                             and (gap[0] != 'run_test' or acceptance.is_test(c)) for c in ledger['tool_calls']):
             return ''
     if not gap:
         return ''
@@ -108,10 +81,10 @@ def check_delivery(job, node, text, ledger, tools, exposed, *, can_retry=True):
     tree = job.t
     last = node.get('last_tool_error') or {}
     diagnosing = name == 'failed_test'
-    if (not can_retry or verifier.reports_partial(text) or node.get('delivery_repair') or node.get('failed_program')
+    if (not can_retry or verifier.reports_partial(text, node) or node.get('delivery_repair') or node.get('failed_program')
             or (node.get('failed_programs') and not diagnosing)
             or tree.get('effect') or tree.get('scheduled') or tree.get('approval')
-            or scheduler.lightweight(node) or _BLOCK.search(text) or node.get('tool_queue')
+            or scheduler.lightweight(node) or node.get('tool_queue')
             or last.get('uncertain') or last.get('code') in ('approval','permission','conflict')
             or metering.exceeded(tree) or (tree.get('limit') and tree['limit'] - tree['calls'] < 3)
             or communications.pending(tree, node['id']) or node.get('instructions')

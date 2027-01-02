@@ -30,11 +30,6 @@ _OP_PATTERNS = (
     ("run_test", re.compile(r"(?:(?:运行|执行|跑(?:一下|通)?|必须通过|必须|并)[ \t]*(?:单元测试|测试|自检)|run_test|\brun (?:the )?tests?\b)|" + acceptance.TEST_COMMAND.pattern + "|" + acceptance._TEST_FILE_REQ.pattern, re.I)),
     ("review_artifact", re.compile(r"(?:提交(?:审核|审查)|review_artifact|request_review)")),
 )
-_CLAIM_PATTERNS = (
-    ("write_file", re.compile(r"(?:已(?:成功)?写入|文件已(?:保存|写入|更新)|已修改并保存|落盘修复|已确认并修复|已修复[^\n。；]{0,20}(?:缺陷|问题|Bug|漏洞)|已(?:修改|改动|更新|落盘)(?:并保存|了)?|新增(?:私有|辅助|文件|方法|函数|路由|接口|\s*helper))", re.I)),
-    ("create_artifact", re.compile(r"(?:已创建(?:独立)?成果|已生成\s*Artifact)")),
-    ("run_test", re.compile(r"(?:(?:自检|测试)(?:已|都)?(?:全部)?通过(?!后|时|才能|才可)|退出码\s*(?:为\s*)?0)")),
-)
 _DIST_HINT = re.compile(r"(?:分别|各自|每人|逐一|独立(?:生成|完成|回答|输出)|各自生成|各自报)")
 _WORKER_NUM_RE = re.compile(
     r"(?<!\d)([2-9]|[1-9]\d|[两二三四五六]|\btwo|\bthree|\bfour|\bfive|\bsix)\s*(?:个|名|位)?\s*(?:员工|同事|房间|成员|下属|人(?!称|物|格|次|民|组)|workers?\b|rooms?\b|employees?\b|agents?\b)", re.I
@@ -309,57 +304,61 @@ def build_ledger(tree, store=None, rooms=None):
     )
 
 
-def reports_partial(candidate_output):
-    """主管和员工使用相同的部分交付声明，不以工作计划状态推断。"""
-    return bool(re.search(r'(?:^|[：:｜\n])\s*(?:【|\*\*)?(?:部分完成|尚未完成|未能完成|无法继续)(?=[，。；：:、】\s*]|$)',
-                          str(candidate_output or '')[:240]))
+def declare(node, text, fields):
+    """只绑定当前交付；下一次答复、改口或无声明的旧客户端不能沿用旧声明。"""
+    from .tool_registry import delivery_fields
+    data = delivery_fields(fields)
+    if data:
+        node['delivery_claim'] = dict(data, digest=_fingerprint(text.strip()))
+    else:
+        node.pop('delivery_claim', None)
 
 
-def detect_fabrication(node, candidate_text, ledger, *, reqs=None, is_root=False):
-    """拦截声称执行了未在真实工具调用与子任务台账中出现的声明。"""
-    text = str(candidate_text or "").strip()
-    if not text or node.get("directory"):
+def _declaration(node, text):
+    claim = node.get('delivery_claim') or {}
+    return claim if claim and claim.get('digest') == _fingerprint(text.strip()) else {}
+
+
+def reports_partial(candidate_output, node=None):
+    text = str(candidate_output or '').strip()
+    data = _declaration(node or {}, text)
+    if 'partial' in data:
+        return data['partial']
+    # 兼容旧协议要求的开头标记，不再扫描正文中的否定、引用或他人进度。
+    return text.lstrip('【*').removeprefix('本轮').removeprefix('当前').startswith(
+        ('部分完成', '尚未完成', '未能完成', '未完成', '无法继续'))
+
+
+def detect_fabrication(node, candidate_text, ledger, *, is_root=False):
+    """按模型明确提交的操作核对回执，不从交付正文、日志、译文或退出码推断声明。"""
+    data = _declaration(node, candidate_text or '')
+    if not data:
         return []
-    message = str(node.get('message') or '')
-    if acceptance.TRANSLATE.search(_instructions(message)) and not (reqs or {}).get('required_ops'):
-        return []  # 译文中的操作描述不是助手自称已执行。
-    text = re.sub(r'(?:未能|没有|并非|不能|无法|尚未|未|未见|并未|不代表|无法确认)(?:确认|证明|声称|保证|完成|做|做任何)?(?:测试|自检|文件|任何|代码|生产代码)?(?:已)?(?:通过|写入|保存|更新|修复|修改|改动|落盘|新增)', '', text)
-    succeeded = set(ledger.get("succeeded_tools") or ())
-    # 若仅统计本节点对自身宣称的局部工具动作（非全局子节点）
-    node_tools = {c["tool"] for c in ledger.get("tool_calls", []) if c.get("node") == node.get("id") and c["ok"]}
-    all_tools = succeeded | node_tools
-    issues = []
-    for tool_name, pat in _CLAIM_PATTERNS:
-        if tool_name == 'run_test' and 'run_program' in all_tools and not re.search('测试|自检', text):
+    calls = [c for c in ledger.get('tool_calls', ()) if is_root or c.get('node') == node.get('id')]
+    succeeded = set()
+    for c in calls:
+        if not c.get('ok'):
             continue
-        if tool_name == 'write_file' and all_tools.intersection(('write_file', 'edit_file', 'apply_patch')):
-            continue
-        if pat.search(text) and tool_name not in all_tools:
-            issues.append(f"回答声称已完成 {tool_name} 操作，但执行台账中无对应成功调用记录")
-    web_claim = re.search(r'(?:^|[，。；：\n])\s*(?:我|本次)?(?:已(?:经)?(?:在|用|通过)?(?:浏览器|Edge|Chrome)(?:中)?(?:完成)?(?:实测|运行验证|验收)|(?:浏览器|Edge|Chrome)(?:实测|验收|测试)(?:已)?通过)(?!后|时)', text, re.I)
-    if web_claim and not any(c.get('tool') == 'browser_test' and c.get('ok') and (c.get('args') or {}).get('_browser', {}).get('frame')
-                             for c in ledger.get('tool_calls', ())):
-        issues.append('没有网页自检成功回执，不能将普通测试称为浏览器实测；请按已有证据更正说明')
-    elif (all_tools.intersection(('write_file', 'edit_file', 'apply_patch'))
-            and not all_tools.intersection(('run_test', 'run_program'))
-            and re.search(r'(?:^|[，。；：\n])\s*(?:我|本次)?(?:已(?:经)?(?:在|用)?(?:浏览器|Edge|Chrome)?(?:实测|运行验证)|(?:浏览器)?实测(?:已)?通过)(?!后|时)', text, re.I)):
-        issues.append('交付声称已实测，但没有运行回执；请按已有证据更正说明，勿擅自运行')
-    if (re.search(r'(?:^|[，。；：\n])\s*(?:我|本次)?已(?:经)?(?:把|将)?(?:\d+张)?参考图(?:传给|发送给|发给|提交给|传入)(?:了)?生图模型|(?:^|[，。；：\n])\s*(?:我|本次)?已(?:经)?(?:携带|带上|带)参考图(?:调用生图模型|生图)', text)
-            and not any(c.get('ok') and c.get('tool') == 'generate_image' and (c.get('args') or {}).get('references')
-                        for c in ledger.get('tool_calls', ()))):
-        issues.append('没有携带参考图的生图成功回执，请更正交付说明，勿擅自重复付费生图')
-    claimed = re.search(r"已(?:经)?(?:分别)?(?:安排|委托|派发给|分派给)\s*((?:[2-9两二三四五六])\s*(?:位|名|个)?(?:员工|房间|下属))", text)
-    dispatched = ledger.get('dispatched_worker_targets', ledger.get('distinct_worker_targets')) or ()
-    if is_root and claimed and len(dispatched) < extract_requirements('委派' + claimed[1])["min_workers"]:
-        issues.append("回答声称已委派多名员工，但台账中的实际派发人数不足")
-    if is_root and reqs and reqs.get("min_workers", 0) >= 2:
-        actual = len(ledger.get("distinct_worker_targets") or {})
-        if actual < reqs["min_workers"]:
-            # 若明确说明了缺失或部分完成则不算虚报；仅拦截伪装全部完成的说法
-            honest_gap = bool(re.search(r"(?:未能|无法|缺少|只有|仅|不足|部分完成|未完成)", text))
-            claim_all = bool(re.search(r"(?:两位|两名|三位|全部|各位|分别).{0,10}(?:结果|完成|如下|生成|返回)", text))
-            if claim_all and not honest_gap:
-                issues.append(f"回答声称已完成多名员工结果，但实际仅收到 {actual} 名不同员工的交付")
+        tool, args = c['tool'], c.get('args') or {}
+        if acceptance._is_real_write(c):
+            succeeded.add('write_file')
+        elif tool == 'browser_test':
+            proof = args.get('_browser') or {}
+            if proof.get('frame'):
+                succeeded.add('browser_test')
+                if any(item.get('changed') and item.get('after') for item in proof.get('checks', ())):
+                    succeeded.add('browser_interaction')
+        elif tool == 'generate_image' and args.get('references'):
+            succeeded.add('reference_image')
+        elif tool == 'project_test' and args.get('action') in ('run', 'rerun', 'syntax', 'build'):
+            succeeded.add(tool)
+        elif tool in ('run_test', 'run_program', 'create_artifact') and not args.get('_project_test'):
+            succeeded.add(tool)
+    if any(is_root or a.get('node') == node.get('id') for a in ledger.get('artifacts', ())):
+        succeeded.add('create_artifact')
+    issues = [f'交付声明 {op} 无对应成功调用记录' for op in sorted(set(data.get('claims', ())) - succeeded)]
+    if is_root and data.get('dispatched', 0) > len(ledger.get('dispatched_worker_targets', ())):
+        issues.append('交付声明的派工人数超过实际派发人数')
     return issues
 
 
@@ -716,7 +715,7 @@ def _assess(tree, root_node, candidate_output, ledger, graph, *, llm_check=None,
     completed_items = []
     # 非指定的协作分支受阻不等于整项失败，也不以任意一次写入推断已接管。
     # 受阻节点不计交付，实际缺口由最新要求、真实台账和主管明确的部分交付决定。
-    declared_partial = reports_partial(candidate_output)
+    declared_partial = not preview and reports_partial(candidate_output, root_node)
     if declared_partial:
         gaps.append('主管明确报告任务未全部完成')
         missing_items.append(gaps[-1])
@@ -755,7 +754,9 @@ def _assess(tree, root_node, candidate_output, ledger, graph, *, llm_check=None,
 
     succeeded = set(ledger.get("succeeded_tools") or [])
     required_ops = reqs.get('required_ops') or []
-    checks, kept = acceptance.inspect(tree, graph, text, str(candidate_output or '').strip(), ordered_ledger, report, required_ops, preview=preview)
+    claims = () if preview else _declaration(root_node, candidate_output or '').get('claims', ())
+    checks, kept = acceptance.inspect(tree, graph, text, str(candidate_output or '').strip(), ordered_ledger,
+                                      report, required_ops, preview=preview, claims=claims)
     gaps.extend(checks)
     missing_items.extend(checks)
     completed_items.extend(kept)
@@ -769,7 +770,7 @@ def _assess(tree, root_node, candidate_output, ledger, graph, *, llm_check=None,
 
     if preview:
         return gaps
-    fab_issues = detect_fabrication(root_node, candidate_output, ledger, reqs=reqs, is_root=True)
+    fab_issues = detect_fabrication(root_node, candidate_output, ledger, is_root=True)
     for fi in fab_issues:
         if fi not in gaps:
             gaps.append(fi)

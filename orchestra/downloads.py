@@ -54,7 +54,7 @@ class Request:
 def _parse(room, args):
     # 只接收固定子集。无默认配置、认证、表单、上传、重定向、通配展开或任意输出模板。
     if (room.get('level') != workspace.FULL_ACCESS or room.get('deny_files') or
-            set(args) - {'program', 'arguments', 'folder', 'cwd'} or
+            set(args) - {'program', 'arguments', 'folder', 'cwd', 'timeout'} or
             args.get('program', '').lower() not in ('curl', 'curl.exe')):
         return
     argv = args.get('arguments')
@@ -72,7 +72,7 @@ def _parse(room, args):
     flags = iter(argv[:-1])
     head = False
     output = report = ''
-    limit, seconds = _LIMIT, 120
+    limit, seconds = _LIMIT, 86400  # 外层已限制操作时长，显式 --max-time 可进一步缩短。
     for flag in flags:
         if flag in ('--silent', '--show-error', '--fail', '--no-clobber', '--create-dirs', '--disable'):
             continue

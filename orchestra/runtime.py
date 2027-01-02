@@ -924,10 +924,7 @@ class Job:
         # 先判定本人交付状态，不能先给明确未完成的工作签发已执行回执。
         if n.get('parent') and not row.get('takeover') and not row.get('pending') and not row.get('blocked'):
             out_text = (row.get('answer') or row.get('result') or '').strip()
-            if (n.get('delivery_gap') or verifier.reports_partial(out_text)
-                    or re.match(r'^(?:本轮|当前)?(?:尚未|未能|未)完成', out_text)
-                    or (re.search(r'(?:尚未|未能|未)完成', out_text[:160])
-                        and re.search(r'没有改动任何文件|未改动任何文件|仓库未改动|不能声称交付|尚未写入', out_text))):
+            if n.get('delivery_gap') or verifier.reports_partial(out_text, n):
                 row = dict(row, blocked=True)
         if not row.get('blocked'):
             communications.complete(n, verified=bool(row.get('answer') or row.get('result') or n.get('succeeded_calls')))
@@ -1779,6 +1776,7 @@ class Job:
 
     @staticmethod
     def _tool_fp(name, args):
+        args = devkit.operation_args(name, args)
         return hashlib.sha256(json.dumps([name, args], sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:20]
 
     @staticmethod
@@ -2460,11 +2458,12 @@ class Job:
                 n['retry_reads_only'] = True
         self._self_correct(n, '本批未执行。' + str(exc))
 
-    def _repair_delivery(self, n, text, tools, exposed):
+    def _repair_delivery(self, n, text, tools, exposed, fields):
         """主管由完工验收统一核对，员工在原分支核对，避免两套纠偏叠加。"""
-        if not n.get('parent') and n.get('kind') != 'notice':
-            return False
         with self.tree_lock:
+            verifier.declare(n, text, fields)
+            if not n.get('parent') and n.get('kind') != 'notice':
+                return False
             ledger = verifier.build_ledger(self.t, self.db, self.rooms)
             hint = team_flow.check_delivery(self, n, text, ledger, tools, exposed,
                                             can_retry=(n.get('self_correct', 0) < MAX_SELF_CORRECT and
@@ -2474,10 +2473,9 @@ class Job:
                 diag['corrections'] = diag.get('corrections', 0) + 1
                 self._self_correct(n, hint)
                 return True
-            reqs = self.t.get('requirements') if not n.get('parent') else None
-            fab = verifier.detect_fabrication(n, text, ledger, reqs=reqs, is_root=not n.get('parent'))
+            fab = verifier.detect_fabrication(n, text, ledger, is_root=not n.get('parent'))
             if fab:
-                if (not verifier.reports_partial(text) and not n.get('delivery_repair')
+                if (not verifier.reports_partial(text, n) and not n.get('delivery_repair')
                         and not n.get('fab_retries') and not self.t.get('effect')
                         and _under_limit(self.t) and time.monotonic() + 3 < self.deadline):
                     n['fab_retries'] = 1
@@ -2938,12 +2936,20 @@ class Job:
         from . import program_changes
         track=room['level']==areas.FULL_ACCESS and (name=='run_program' or (name=='project_test' and args.get('action','discover')!='discover') or (name=='git' and args.get('action') in ('commit','stage','push')))
         snap=program_changes.before(room,args) if track else None
+        # 单项时限由执行者按需覆盖辅助建议。旧调用两者皆无时沿用用户剩余时长。
+        remaining = self._remaining_seconds()
+        require(remaining > 0, '任务超时')
+        timeout = min(120, remaining)
+        if name in devkit.TIMED:
+            timeout = remaining
+            if 'timeout' not in args and self.t.get('execution_timeout'):
+                timeout = min(remaining, self.t['execution_timeout'])
         output=workspace.execute(room,name,args,self.approve,revision_store=self.db,
                      revision_meta=dict(task_id=self.id,node_id=n['id'],room_id=target),
                      file_versions=versions,begin_write=begin_effect,
                      write_grant=self._write_grant(n),
                      **({'downloads_only': True} if (n.get('tool_queue') or {}).get('downloads_only') else {}),
-                     cancel=lambda:self.cancel.is_set() or time.monotonic()>=self.deadline,progress=progress,timeout=max(1,min(120,int(self.deadline-time.monotonic()))))
+                     cancel=lambda:self.cancel.is_set() or time.monotonic()>=self.deadline,progress=progress,timeout=timeout)
         if track:
             report=program_changes.after(room,snap)
             if report.get('changes') or report.get('partial'):
@@ -3066,6 +3072,8 @@ class Job:
                    info=dict(folders=areas.aliases(room), room=room['name'], sender=self._room_name(n['source']),
                              action=n['action'], task=self.t['task'] or self.id, criterion=self.t['criterion'],
                              **peers))
+        if devkit.TIMED.intersection(tools) and self.t.get('execution_timeout'):
+            ctx['info']['execution_timeout'] = self.t['execution_timeout']
         if n['profile'].startswith('oit:'):
             ctx['profile'] = self.desk.catalog.resolve(n['profile'])
         ctx['context_window_tokens']=idle_context.context_window(self.graph,n['profile'],self.desk.catalog)
@@ -3354,7 +3362,8 @@ class Job:
                     self.save(timeline=[self.event(target, 'idle_breaker', verdict['reason'][:200], n['id'])])
                     raise ModelFailed(verdict['reason'], kind='loop')
                 if 'malformed_tool' in response:
-                    self._self_correct(n, '工具调用 JSON 格式损坏，请返回标准 {"tool":"...","args":{...}} 对象')
+                    self._self_correct(n, '请更正交付字段：' + response['delivery_error'] if 'delivery_error' in response
+                                       else '工具调用 JSON 格式损坏，请返回标准 {"tool":"...","args":{...}} 对象')
                     continue
                 if 'tools' in response:
                     batch = response['tools']
@@ -3398,7 +3407,7 @@ class Job:
                         continue
                     if chat['provider'] != 'demo' and ('result' in response or 'reply' in response):
                         cand = response.get('result') or response.get('reply')
-                        if self._repair_delivery(n, cand, tools, ctx['tools']):
+                        if self._repair_delivery(n, cand, tools, ctx['tools'], response):
                             continue
                     with self.tree_lock:
                         self._clear_effect(n)
@@ -3563,7 +3572,7 @@ class Job:
                             n.pop('pending', None)
                             self.save()
                         continue
-                    if self._repair_delivery(n, text, tools, ctx['tools']):
+                    if self._repair_delivery(n, text, tools, ctx['tools'], args):
                         continue
                 with self.tree_lock:
                     n.pop('pending', None)
@@ -3890,20 +3899,7 @@ class Job:
             except task_config.Changed:
                 raise
             except ValueError as exc:
-                err_s = str(exc)
-                if (self._in_branch() and name in ('run_program', 'project_test')
-                        and '程序运行超时' in err_s and self.t.get('effect_node') == n['id']):
-                    from . import project_tools
-                    cmd_parts = ([args.get('program', ''), *(args.get('arguments') or [])]
-                                 if name == 'run_program' else [args.get('runner', ''), args.get('action', ''), args.get('target', '')])
-                    if project_tools._is_slow_build_command(cmd_parts) or name == 'project_test':
-                        with self.tree_lock:
-                            self._clear_effect(n)
-                            n.pop('pending', None)
-                            n['error'] = err_s
-                            n.setdefault('steps', []).append(json.dumps([name, args, f'命令执行超时（子进程已终止）：{err_s}'], ensure_ascii=False))
-                            self.save()
-                        raise BranchBlocked(f'构建/测试命令超时（子进程已终止）：{err_s}') from exc
+                # 超时不能证明程序未生效；所有分支保留在途记录，待核实后再续办。
                 if self.t.get('effect_node')==n['id']:
                     raise
                 err_s = str(exc)

@@ -62,12 +62,15 @@ def failures():
 
 def argument_hint():
     from orchestra import approvals
-    for flag, idx, expected in (('-e', 2, True), ('--eval', 2, True), ('-e', 1, False), ('script.js', 2, False)):
+    for flag, idx in (('-e', 2), ('--eval', 2), ('-e', 1), ('script.js', 2)):
         node = dict(steps=[])
         call = dict(tool='run_program', args=dict(program='node', arguments=[flag, f'page.goto(process.argv[{idx}])', 'local']))
-        approvals.observe_failure({}, node, call, 'page.goto: url: expected string, got undefined', dict(returncode=1))
-        assert ('process.argv[1]' in node['steps'][-1]) == expected
-        assert approvals.needs_correction({}, node, call)
+        approvals.observe_failure({}, node, call, 'provider 配置：expected string, got undefined', dict(returncode=1))
+        assert 'process.argv' not in node['steps'][-1] and 'provider' not in node['steps'][-1]
+        retry = dict(call, args=dict(call['args'], timeout=600))
+        assert approvals.needs_correction({}, node, retry)
+        approvals.observe_failure({}, node, retry, '退出码 0', dict(returncode=0))
+        assert not approvals.needs_correction({}, node, call)
 
 
 def alternatives(root):

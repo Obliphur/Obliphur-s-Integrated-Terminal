@@ -2,7 +2,7 @@
 import json
 import re
 
-from . import tool_registry
+from . import devkit, tool_registry
 
 RULES = {
     "silent": "静默执行，完成后交付 result，不要报到。只有确实需要决策、授权、补充信息时用 confirm，用户明确要求回答时用 reply。",
@@ -63,6 +63,8 @@ def _examples(tools):
         hints.append(hint)
     if "write_file" in tools:
         hints.append('修改已有文件前先 read_file，有冲突须重读并保留他人修改。写文件示例：{"tool":"write_file","args":{"folder":"D1","path":"note.md","content":"正文"}}')
+    if devkit.TIMED.intersection(tools):
+        hints.append('运行程序、自检和项目测试可传 timeout（1–86400 秒）。有 execution_timeout 建议时可按本次操作覆盖；无建议时自行填写，计入冷启动、构建和下载。')
     if "run_program" in tools:
         hints.append('优先用已授权的专用文件、搜索、编辑、Git 和测试工具。运行程序时直接指定目标可执行文件和参数，'
                      '不要默认启动 PowerShell 或 pwsh 包装命令；仅在用户指定或确需其特有功能时使用。'
@@ -70,7 +72,7 @@ def _examples(tools):
                      '同批程序之后只可跟文件读取、搜索和目录核对，其他操作等回执。缺工具或依赖先复用已有资源，按项目需要自主查阅官方资料、'
                      '从可信来源获取并校验、在授权隔离目录准备和验证；失败查原因，改用可行工具或技术路线。不得提权、绕过限制或代登录。'
                      '下载优先用 curl.exe -fsS --no-clobber -o 已有目录/新文件 https://站点/文件，同站同目录同类新文件可独立成批（最多16个），由宿主核验并复用用户授权，模型不得自行授权；不要用脚本包装。'
-                     '运行示例：{"tool":"run_program","args":{"program":"python","arguments":["--version"],"folder":"D1"}}。')
+                     '运行示例：{"tool":"run_program","args":{"program":"python","arguments":["--version"],"folder":"D1","timeout":30}}。')
     elif "list_files" in tools:
         hints.append('文件约定：文件路径始终使用 folder=D1/D2 与工作区相对 path；预览和历史由工作区面板完成。')
     if "write_whiteboard" in tools:
@@ -132,9 +134,10 @@ def prompt(ctx):
         catalog = tool_registry.hints(tools)
     native = ctx.get('_wire_native')
     call_format = ('使用原生函数调用工具，文字答复只返回一个 JSON 对象。' if native else '只返回一个 JSON 对象。')
-    return (RULES[ctx["policy"]] + '遵守用户明确要求和授权边界，自主决定是否规划、如何拆分、调查、派工、返工及何时交付；未能完成时以“部分完成”开头说明缺口。' + dispatch + '\n' + call_format +
+    return (RULES[ctx["policy"]] + '遵守用户明确要求和授权边界，自主决定是否规划、如何拆分、调查、派工、返工及何时交付；未能完成时标记 partial=true 并说明缺口。' + dispatch + '\n' + call_format +
             '可用 {"tools":[...]} 合并只读查询或至多 6 项独立派发。批内查询可在各项 args 外用 id（字符串）与 depends_on（前置调用 id 数组）标明依赖。命令或写入前可同轮更新计划；读后改写及依赖命令结果的操作必须看回执后另轮提交。无话可说用 {"silent":true}，成果用 {"result":"内容"}，'
             '请求确认用 {"confirm":"问题和选项"}，直接回答用 {"reply":"内容"}。'
+            '交付时在 result/reply 同级或提交工具参数中自填 partial（是否部分完成）、claims（成功操作名数组，未执行填 []），主管可填 dispatched（实际派工人数）。写入含编辑统一记 write_file，创建成果记 create_artifact，程序和测试按实际工具名，网页交互断言记 browser_interaction，携图生图记 reference_image。引用、失败和计划不计；命令正常退出不代表整套通过；仅覆盖部分指定资料也标 partial=true。'
             '\n' + ('' if native else '调用工具格式：{"tool":"工具名","args":{...}}。') +
             '未实际调用成功工具前，严禁声称已完成写文件、跑测试、创建成果或多人派发。可用工具和参数：' +
             json.dumps(catalog, ensure_ascii=False, separators=(',', ':')) +
@@ -203,9 +206,16 @@ def parse(raw, policy, message, demo=False):
                 return _call(data)
             for k in ("confirm", "reply", "result"):
                 if isinstance(data.get(k), str) and data[k].strip():
-                    if k=="reply" and policy=="silent" and not direct:
-                        return {"result": data[k].strip()}
-                    return {"reply" if k == "result" and policy == "always" else k: data[k].strip()}
+                    key = 'result' if k == 'reply' and policy == 'silent' and not direct else k
+                    if key == 'result' and policy == 'always':
+                        key = 'reply'
+                    result = {key: data[k].strip()}
+                    if key != 'confirm':
+                        try:
+                            result.update(tool_registry.delivery_fields(data))
+                        except ValueError as exc:
+                            return {'malformed_tool': stripped[:400], 'delivery_error': str(exc)}
+                    return result
             if set(data).intersection(("confirm", "reply", "result", "tool", "silent")):
                 raise ValueError("模型返回的通信格式无效")
     return {"reply" if direct or policy != "silent" else "result": text}

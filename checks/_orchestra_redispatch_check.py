@@ -18,7 +18,7 @@ from orchestra import capabilities, communications, delegation, subtask_results,
 
 def evidence(store):
     job, parent, _ = fixture(store)
-    node = tasks.node('one', 'two', 'M6 仅修改 D1/pages/settings_page/ 内文件。', parent=parent['id'], action='delegate')
+    node = tasks.node('one', 'two', 'M6 仅修改文件，范围为 D1/pages/settings_page/。', parent=parent['id'], action='delegate')
     job.t['nodes'].append(node)
     tools = dict(write_file='folder,path,content', read_file='folder,path')
     exposed = dict(discover_tools='query?', read_file='folder,path')
@@ -26,7 +26,8 @@ def evidence(store):
     ledger = dict(tool_calls=[dict(node='other', tool='write_file', ok=True)])
     def check():
         return team_flow.check_delivery(job, node, text, ledger, tools, exposed)
-    for msg in ('仅分析此文件，不要修改文件', '翻译：修改文件', '检查代码\n【前置依赖步骤成果】\n修改文件'):
+    for msg in ('仅分析此文件，不要修改文件', '翻译：修改文件', '检查代码\n【前置依赖步骤成果】\n修改文件',
+                '只给建议：写入文件', '只读，修改文件仅作举例', 'M6 仅修改 D1/pages/settings_page/ 内文件。'):
         with patch.dict(node, message=msg):
             assert not check() and not node.get('delivery_gap')
     with patch.dict(node, tool_names=['write_file']), patch.dict(tools, {}, clear=True):
@@ -41,7 +42,7 @@ def evidence(store):
     assert not check() and node['delivery_gap'] == 'write_file'
     assert 'write_file' in capabilities.focus({}, tools, '检查目录', node=node)
     assert 'write_file' not in capabilities.focus({}, {'read_file':'path'}, '检查目录', node=node)
-    assert team_flow.delivery_gap(node, '好了', ledger)
+    assert team_flow.delivery_gap(node, ledger)
     ledger['tool_calls'].append(dict(node=node['id'], tool='write_file', ok=True))
     assert not check() and not node.get('delivery_gap')
     original = '结论：已核对。\n' + '长结果'*2400 + '\n建议：按需复核。'
@@ -53,6 +54,20 @@ def evidence(store):
     handback = team_flow.handback(parent, node)
     assert node['id'] in handback and len(handback)<150 and not subtask_results.read_state(parent, node)['already_read']
     assert original in subtask_results.read(job.t, parent, dict(task_id=node['id'], limit=10000))
+    from orchestra import verifier, protocol
+    isolated = dict(id='worker', message='核对诊断', steps=[json.dumps(['run_program',
+        dict(program='python', arguments=['-I','-S','-B','-c','pass']), '退出码 0\nmc_resources_check OK'])])
+    proof = verifier.build_ledger(dict(nodes=[isolated]))
+    for msg in ('退出码 0，mc_resources_check OK。', '仅 test_audit 单项通过，没有整套自检退出码 0 的回执。'):
+        for key in ('reply','result'):
+            parsed = protocol.parse(json.dumps({key:msg, 'claims':['run_program'], 'partial':False}), 'always', '')
+            verifier.declare(isolated, msg, parsed)
+            assert not verifier.detect_fabrication(isolated, msg, proof)
+        verifier.declare(isolated, msg, dict(claims=['run_test']))
+        assert verifier.detect_fabrication(isolated, msg, proof)
+        verifier.declare(isolated, msg, {})
+        assert not verifier.detect_fabrication(isolated, msg, proof)
+    assert 'delivery_error' in protocol.parse('{"result":"完成","claims":["fake"]}', 'always', '')
     print('本人凭证、发现复用、撤权与未知副作用、长交付按授权回查 OK')
 
 
@@ -152,7 +167,9 @@ def actual(root):
                         return reply(tool='request_task', args=dict(wait=True, target='开发', message='检查参考资料'))
                     assert answer in message
                     return reply(result='采用原资料，附录未计入结论。')
-                return reply(result=answer)
+                if count == 1:
+                    return reply(tool='submit_result', args=dict(message=answer, partial=True, claims=[]))
+                return reply(tool='submit_final_result', args=dict(message=answer, partial=False, claims=['run_test']))
             with patch('orchestra.runtime.turn', side_effect=optional), patch.object(hub, 'on_notification'):
                 done = wait(hub, begin(hub, graph), '已完成')
             assert done['nodes'][1]['state'] == '受阻' and calls == Counter(one=2, two=count)

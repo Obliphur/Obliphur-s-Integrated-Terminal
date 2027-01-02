@@ -96,12 +96,14 @@ def run(hub, graph, project):
         assert http.call_count == 1 and target.read_bytes() == output and not done.get('effect')
         assert done['diagnostics']['generation_references'] == done['diagnostics']['generated_images'] == 1
         claim = '已将参考图发给生图模型'
+        delivery = done['nodes'][0]
+        verifier.declare(delivery, claim, dict(claims=['reference_image']))
         ledger = verifier.build_ledger(done)
-        assert not verifier.detect_fabrication(node, claim, ledger)
+        assert not verifier.detect_fabrication(delivery, claim, ledger)
         for c in ledger['tool_calls']:
             if c['tool'] == 'generate_image':
                 c['args']['references'] = []
-        assert verifier.detect_fabrication(node, claim, ledger)
+        assert verifier.detect_fabrication(delivery, claim, ledger)
         assert done['completion_report']['evidence_level'] == 'static' and done['write_epoch'] == 1
         assert len(store.file_revisions(tid)) == 1 and len(output) > files_flow.MAX_SNAPSHOT
         denied(files_flow.snapshot, target)

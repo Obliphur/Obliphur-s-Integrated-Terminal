@@ -23,11 +23,11 @@ class InvalidWrite(ValueError):
 TESTS = ("_orchestra_check.py", "_ai_dialog_check.py", "_ai_assist_check.py", "_comm_tools_check.py")
 OPS = {"list_connections": "", "get_task_status": "", "inspect_subtasks": "target?,include_steps?",
        "read_subtask_result": "task_id,offset?,limit?", "wait_subtasks": "mode?,targets?",
-       "request_approval": "message", "submit_result": "message", "remember": "message,scope?",
+       "request_approval": "message", "submit_result": "message,partial?,claims?,dispatched?", "remember": "message,scope?",
        "write_whiteboard": "message", "read_whiteboard": "query?",
        "schedule_task": "target?,minutes,message,once?", "list_schedules": "target?", "cancel_schedule": "id,target?",
        "create_artifact": "name,content,kind?,parent?", "list_artifacts": "", "read_artifact": "id"}
-OPS.update(ask_user="message,fields?",notify_user="message",escalate="message",submit_final_result="message,artifact_id?")
+OPS.update(ask_user="message,fields?",notify_user="message",escalate="message",submit_final_result="message,artifact_id?,partial?,claims?,dispatched?")
 SHARE = {"request_review":"target,message,artifact_id?", "send_message": "target,message", "request_task": "target,message,write_paths?,wait?", "share_artifact": "target,message,artifact_id?", "dispatch_parallel": "items,wait?", "dispatch_plan": "steps,wait?"}
 CREATE_ROOM_OP = {
     'create_room': 'name,memory?,profile?,backup?,context?,policy?,timeout?,retries?,cooldown_reset?,cooldown_minutes?,cooldown_cycles?,auto_compact?,compact_percent?,actions?,color?,visible?,delegate?',
@@ -56,10 +56,10 @@ def tools(room, downstream, action=""):
     if level >= 2:
         result.update(write_file="folder,path,content")
     if level >= 3 and any(Path(p)==ROOT for p in room.get("mounts",[])):
-        result.update(run_test="folder,name: " + ", ".join(TESTS))
+        result.update(run_test="folder,name,timeout?: " + ", ".join(TESTS))
     if level == FULL_ACCESS:
         result.update(list_files='folder?,path?', read_file='folder?,path,start_line?,end_line?', write_file='folder?,path,content',
-                      run_program='program,arguments?,folder?,cwd?')
+                      run_program='program,arguments?,folder?,cwd?,timeout?')
     elif level == 4:
         result.update(request_access="message")
     from . import devkit
@@ -211,13 +211,24 @@ class WriteResult(str):
         return value
 
 
+def execution_timeout(args, ceiling):
+    """只校验模型填入的秒数及外层硬上限，不按命令内容推测运行时长。"""
+    if 'timeout' not in args:
+        return ceiling if ceiling is not None else 120
+    value = args['timeout']
+    require(type(value) is int and 1 <= value <= 86400, 'timeout 须为 1 至 86400 秒的整数')
+    return value if ceiling is None else min(ceiling, value)
+
+
 def execute(room, name, args, approve, revision_store=None, revision_meta=None, *,
-            file_versions=None, begin_write=None, write_grant=None, cancel=None, progress=None, timeout=120,
+            file_versions=None, begin_write=None, write_grant=None, cancel=None, progress=None, timeout=None,
             downloads_only=False):
     require(name in tools(room,False),"该员工未获此操作权限")
     alias = args.get("folder","")
     full = room.get('level') == FULL_ACCESS
     from . import source_tools,edit_tools,project_tools
+    if name in ('run_program', 'run_test'):
+        timeout = execution_timeout(args, timeout)
     if name in source_tools.SIGNATURES:
         result=source_tools.execute(room,name,args,file_versions)
         if name=='read_file' and file_versions is not None and not result.complete:
@@ -229,9 +240,9 @@ def execute(room, name, args, approve, revision_store=None, revision_meta=None, 
                                   file_versions=file_versions,begin_write=begin_write,write_grant=write_grant)
     if name == 'browser_test':
         from . import browser_check
-        return browser_check.execute(room, args, approve, cancel=cancel, progress=progress, timeout=timeout)
+        return browser_check.execute(room, args, approve, cancel=cancel, progress=progress, timeout=120 if timeout is None else timeout)
     if name in project_tools.SIGNATURES:
-        return project_tools.execute(room,name,args,approve,begin=begin_write,cancel=cancel,progress=progress)
+        return project_tools.execute(room,name,args,approve,begin=begin_write,cancel=cancel,progress=progress,timeout=timeout)
     if full and name == 'run_program':
         program, args_list = args.get('program'), args.get('arguments', [])
         require(isinstance(program, str) and program.strip() and isinstance(args_list, list)

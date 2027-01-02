@@ -2,7 +2,6 @@
 import hashlib
 import json
 import re
-from collections import Counter
 from pathlib import PurePosixPath
 
 from . import areas, files_flow, workspace
@@ -216,7 +215,7 @@ def test_receipt(tool, args):
     brief = {'name': name} if tool == 'run_test' and isinstance(name, str) and re.fullmatch(r'[\w.-]{1,80}', name) else {}
     if (isinstance(key, str) and _TEST_KEY.fullmatch(key) and (tool == 'run_test') == key.startswith('run_test:')
             and args.keys() - {'_retest'} <= ({'_test_receipt', 'name', '_write_epoch', '_test_runner', '_test_targets', '_test_folder', '_test_cwd', '_test_filtered'} if tool == 'run_test'
-                                else {'_test_receipt', '_write_epoch', '_test_runner', '_test_targets', '_test_folder', '_test_cwd', '_test_filtered'})):
+                                else {'_test_receipt', '_project_test', '_write_epoch', '_test_runner', '_test_targets', '_test_folder', '_test_cwd', '_test_filtered'})):
         return dict(brief, _test_receipt=key)
     if tool == 'run_test':
         kind = 'run_test'
@@ -629,26 +628,6 @@ def _ranges_cover(spans, req_start, req_end):
     return any(s <= req_start and e >= req_end for s, e in merged)
 
 
-def _partial_sources(text, output):
-    """只拦截明确的整份交付范围声明，不把局部引证或未逐项列名当作漏读。"""
-    targets = set(read_targets(text))
-    if len(targets) < 2 or re.search(r'(?:只|仅)(?:需|要)?(?:对|根据|依据|分析|汇报|基于|参考)', text):
-        return False
-    lead = output[:360].strip()
-    match = re.search(r'(?:^(?:注[：:]\s*)?|(?:以下|本次(?:分析|报告|结论)?|本报告|本回答)\s*)'
-                      r'(?:只能|仅能|只|仅)(?:依据|基于|根据|据|参考|分析了?)\s*([^。；：:\n]{1,160})', lead)
-    if not match:
-        return False
-    sources = match[1].casefold().replace('\\', '/')
-    if re.search(r'不(?:能|足|可)|无法|还不够|并非|不能说明', sources):
-        return False
-    # 输出可以省略共同的 D1 前缀；不同目录有同名文件时，不能据此推断覆盖了两个目标。
-    names = Counter(PurePosixPath(p).name.casefold() for p in targets)
-    cited = [p for p in targets if p.casefold() in sources or (
-        (base := PurePosixPath(p).name.casefold()) in sources and names[base] == 1)]
-    return 0 < len(cited) < len(targets)
-
-
 def _check_reads(tree, graph, text, calls, succeeded=(), *, matches=None, active_writes=None):
     targets = list(dict.fromkeys(read_targets(text)))
     if not targets:
@@ -828,7 +807,7 @@ def _content_gaps(kind, text, output):
             yield '请补齐指定内容：' + field
 
 
-def _web_checks(tree, graph, valid, text, required, output, report):
+def _web_checks(tree, graph, valid, text, required, report):
     """只用已复核且未被替代的用例；首帧、交互与静态检查不可相互冒充。"""
     if not valid:
         return []
@@ -847,15 +826,14 @@ def _web_checks(tree, graph, valid, text, required, output, report):
             if not any(matches(c, path, target) and (not interactive or not requested_interaction or observed(p))
                        for c, path, p in valid):
                 gaps.append('未见指定网页的成功回执：' + target[:120])
-    if not interactive and (requested_interaction
-                            or re.search(r'(?:已(?:经)?(?:实测|验证)(?:了)?(?:点击|交互)|交互(?:测试|实测|验收)(?:已)?通过)', output)):
+    if not interactive and requested_interaction:
         gaps.append('未见操作前后有变化的网页断言，不能仅凭首帧宣称交互通过')
     report['browser'] = dict(cases=len(valid), interactions=sum(p['interactions'] for _, _, p in valid),
                              assertions=sum(len(p['checks']) for _, _, p in valid), interactive=interactive)
     return gaps
 
 
-def inspect(tree, graph, text, output, ledger, report, required_ops, *, preview=False):
+def inspect(tree, graph, text, output, ledger, report, required_ops, *, preview=False, claims=()):
     """返回缺口及已核对项。证据不足、无法访问、模型意见不等于有失败记录。"""
     gaps, kept = [], []
     calls = ledger.get('tool_calls', [])
@@ -864,7 +842,9 @@ def inspect(tree, graph, text, output, ledger, report, required_ops, *, preview=
     web_required = 'browser_test' in required_ops
     pages, pending = [], {}
     failed, stale, passed = check_runs(calls, tree, graph=graph, pages=pages, pending=pending)
-    web_gaps = _web_checks(tree, graph, pages, text, web_required, output, report)
+    web_gaps = _web_checks(tree, graph, pages, text, web_required, report)
+    if 'browser_interaction' in claims and not report.get('browser', {}).get('interactive') and not web_gaps:
+        web_gaps.append('缺少有效的网页交互变化断言')
     if pending:
         report['retest'] = pending
     gaps.extend(web_gaps)
@@ -903,6 +883,8 @@ def inspect(tree, graph, text, output, ledger, report, required_ops, *, preview=
     if 'run_test' in required_ops and 'run_test' in succeeded:
         # 指定了命令、目录、文件或用例时，其他测试的成功回执不能替代。
         passed_calls = [c for c in calls if c.get('ok') and is_test(c) and not str(c.get('output') or '').startswith(_CACHED)]
+        if 'run_test' in text.casefold() and not any(c['tool'] == 'run_test' for c in passed_calls):
+            gaps.append('缺少明确指定的 run_test 成功调用')
         req_tests = _requested_tests(text)
         for req_t in req_tests:
             if not any(_test_covers(req_t, c) for c in passed_calls):
@@ -944,7 +926,7 @@ def inspect(tree, graph, text, output, ledger, report, required_ops, *, preview=
     matches = _receipt_matcher(tree, graph)
     active_writes, _, history_paths = _resolve_active_writes(tree, graph, calls)
     # 只对最终承诺交付的路径复核在盘版本；已合法移动/重命名/删除的临时路径不再要求存在。
-    relies_on_write = 'write_file' in required_ops or re.search(r'已(?:经)?(?:实际|成功)?写入|文件已(?:保存|写入|更新)', output)
+    relies_on_write = 'write_file' in required_ops or 'write_file' in claims
     has_image = any(c.get('args', {}).get('_image') for _, c, _ in active_writes.values())
     issue = _check_versions(tree, graph, active_writes) if preview or relies_on_write or has_image else ''
     if issue:
@@ -962,8 +944,6 @@ def inspect(tree, graph, text, output, ledger, report, required_ops, *, preview=
 
     read_gaps = _check_reads(tree, graph, text, calls, succeeded, matches=matches, active_writes=active_writes)
     gaps.extend(read_gaps)
-    if not read_gaps and _partial_sources(text, output):
-        gaps.append('交付明示仅依据部分资料。请综合本轮提供的全部指定资料；若有缺页，仅取回缺失部分后补齐结论。')
 
     file_content_gaps = _check_deliverable_content(text, active_writes, artifacts, report, matches)
     if file_content_gaps:

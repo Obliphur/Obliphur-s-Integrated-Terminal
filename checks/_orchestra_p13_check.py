@@ -186,6 +186,7 @@ def check_unavailable(root):
             tree['nodes'].append(dict(tasks.node('one',rid,'工作',parent=first['id']),state=st))
         ledger = verifier.build_ledger(tree)
         assert 'write_file' in ledger['succeeded_tools']
+        verifier.declare(first, '已安排两位员工，但只有一位已交付', dict(dispatched=2))
         assert not verifier.detect_fabrication(first,'已安排两位员工，但只有一位已交付',ledger,is_root=True)
         print('P13: invalid verdict, branch requirements & long evidence OK')
     finally:
@@ -297,12 +298,12 @@ def check_fabrication_and_complex_verify(root):
                 n = len(pm_prompts)
                 if n == 1:
                     # 未调用 write_file 却宣称已写入文件
-                    return json.dumps(dict(result="已写入 out.txt，任务全部完成")), "s", "mock"
+                    return json.dumps(dict(result="已写入 out.txt，任务全部完成", claims=["write_file"])), "s", "mock"
                 if n == 2:
                     assert "虚假完成拦截" in msg and "完工前校验未通过" in msg, msg
                     return json.dumps(tool("write_file", folder="D1", path="out.txt", content="ok")), "s", "mock"
                 if n == 3:
-                    return json.dumps(dict(result="已实际写入 out.txt")), "s", "mock"
+                    return json.dumps(dict(result="已实际写入 out.txt", claims=["write_file"])), "s", "mock"
                 if n == 4:
                     # 复杂语义终审第 1 次驳回
                     assert "你是任务完工验收器" in msg, msg
@@ -335,14 +336,17 @@ def check_fabrication_and_complex_verify(root):
             info = hub.request(dict(op='task_detail', id=tid))
             assert info['requirements']['source'] == 'rules' and len(pm_prompts) == 6
         # 重复同一虚报时，由同一个终验缺口收敛，不先单独自纠两轮再触发补办。
-        with patch('orchestra.runtime.turn', return_value=('{"result":"测试已通过"}', '', 'mock')) as model:
+        with patch('orchestra.runtime.turn', return_value=('{"result":"测试已通过","claims":["run_test"]}', '', 'mock')) as model:
             tid = hub.request(dict(op='queue', source='main', target='one', message='汇总资料', revision=g['revision']))['id']
             state = wait_task(hub, tid)
         assert state['partial'] and model.call_count == 2 and '无对应成功调用记录' in str(state['missing_items'])
         assert verifier.extract_requirements('Ask three employees to run tests')['min_workers'] == 3
-        assert verifier.detect_fabrication({}, '已分别安排两位员工', {}, is_root=True)
+        supervisor = {}
+        verifier.declare(supervisor, '已分别安排两位员工', dict(dispatched=2))
+        assert verifier.detect_fabrication(supervisor, '已分别安排两位员工', {}, is_root=True)
         failed = dict(id='one', target='one', steps=[json.dumps(['run_test', {}, '退出码 1\n退出码 0'])])
         ledger = verifier.build_ledger(dict(nodes=[failed]))
+        verifier.declare(failed, '测试已通过', dict(claims=['run_test']))
         assert verifier.detect_fabrication(failed, '测试已通过', ledger)
         print("P13: fabrication guard & complex criterion model check OK")
     finally:

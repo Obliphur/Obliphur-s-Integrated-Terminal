@@ -4,6 +4,14 @@ from functools import lru_cache
 READ = {'read_file','search_files','search_code','file_diff','read_result'}
 EDIT = {'edit_file','apply_patch','file_manage'}
 PROGRAM = {'git','project_test','browser_test'}
+TIMED = frozenset(('run_program', 'run_test', 'project_test'))
+
+
+def operation_args(name, args):
+    """调整等待时长不改变操作身份，不能绕过已核实操作防重或切断复测关联。"""
+    if name in TIMED and isinstance(args, dict) and 'timeout' in args:
+        return {k: v for k, v in args.items() if k != 'timeout'}
+    return args
 
 
 def is_stat(call):

@@ -1546,6 +1546,7 @@ def receipt(node, tool, output, after_sha=None, *, ok=None, write_epoch=None):
             cwd = str(args.get('cwd') or '')
             ident=[runner,target,folder,cwd]
             fields={
+                '_project_test':True,
                 '_test_receipt':kind+':'+_digest(json.dumps(ident,ensure_ascii=False)),
                 '_test_runner':kind,
                 '_test_targets':[target] if target else [],
@@ -1588,6 +1589,8 @@ def receipt(node, tool, output, after_sha=None, *, ok=None, write_epoch=None):
             fields.update(cov)
         if isinstance(write_epoch, int) and fields:
             fields['_write_epoch'] = write_epoch
+    elif name == 'project_test':
+        fields = {k: args[k] for k in ('folder', 'target', 'action') if k in args}
     elif name=='read_file':
         fields={k:args[k] for k in ('path','folder','start_line','end_line','ranges','head','tail') if k in args}
         if getattr(output,'version',''):

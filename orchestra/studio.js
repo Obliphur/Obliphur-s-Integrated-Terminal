@@ -1960,12 +1960,12 @@ async function canvasPage(tab='list'){
  minutes.value=Math.max(1,Math.round((board.seconds||600)/60));
  const resourceOptions=canvasResources();
  const auxiliary=el('select'),lAux=el('label','轻量辅助模型');
- auxiliary.name='auxiliary_profile';auxiliary.add(new Option('不使用 · 本地匹配',''));
+ auxiliary.name='auxiliary_profile';auxiliary.add(new Option('不使用 · 员工自填',''));
  for(const p of catalog.rows)if(p.provider==='api'&&p.protocol!=='cli'&&p.id.startsWith('oit:')){
   auxiliary.add(new Option(p.name+(p.model?' · '+p.model:''),p.id))
  }
  const selected=board.auxiliary_profile||'';
- if(selected&&![...auxiliary.options].some(o=>o.value===selected))auxiliary.add(new Option('配置已失效 · 本地匹配',selected));
+ if(selected&&![...auxiliary.options].some(o=>o.value===selected))auxiliary.add(new Option('配置已失效 · 员工自填',selected));
  auxiliary.value=selected;lAux.append(auxiliary);
  const defaults=autoEditor([board.auto_defaults||{}],true),autoBox=el('details','','roomSec');
  autoBox.append(el('summary','默认自动策略'),defaults.panel);

@@ -106,13 +106,96 @@ def check_board_validate_messages():
     print('board.validate 具体中文报错 OK')
 
 
-def check_slow_build_timeout():
-    assert project_tools._default_timeout(['gradlew.bat', 'assembleDebug'], 120) == 480
-    assert project_tools._default_timeout(['powershell.exe', '-Command', r'.\gradlew.bat testDebugUnitTest'], 120) == 480
-    assert project_tools._default_timeout(['npm', 'run', 'build'], 120) == 480
-    assert project_tools._default_timeout(['python', '-c', 'print(1)'], 120) == 120
-    assert project_tools._default_timeout(['gradlew.bat', 'assembleDebug'], 5) == 5
-    print('慢构建命令默认超时延长（保留显式短超时）OK')
+def check_execution_timeout():
+    from orchestra import approvals, tool_recovery, tool_registry, workspace
+    from orchestra.runtime import Job
+    room = dict(level=5, mounts=[str(workspace.ROOT)])
+    tools = workspace.tools(room, False)
+    for name in ('run_program', 'run_test', 'project_test'):
+        spec = tool_registry.schema(name, tools[name])['inputSchema']
+        assert spec['properties']['timeout']['type'] == 'integer' and 'timeout' not in spec['required']
+        if name == 'run_test':
+            assert spec['properties']['name']['enum'] == list(workspace.TESTS)
+        args = dict(run_program=dict(program='java.exe'), run_test=dict(name=workspace.TESTS[0]),
+                    project_test=dict(action='run'))[name]
+        newer = dict(args, timeout=740)
+        assert Job._tool_fp(name,args) == Job._tool_fp(name,newer)
+        assert tool_recovery.fingerprint(room,name,args) == tool_recovery.fingerprint(room,name,newer)
+        def key(a):
+            return approvals._program_key(dict(tool=name,args=a))
+        assert key(args) == key(newer)
+        for value in (True, 0, -1, 1.5, 86401):
+            try:
+                tool_registry.normalize(dict(tool=name, args=dict(args,timeout=value)), tools)
+            except ValueError:
+                continue
+            raise AssertionError(value)
+    with patch.object(project_tools, '_capture', return_value=(0,{})) as capture, patch.object(project_tools, '_result'):
+        for command in (['gradle','checkBridgeJar'], ['java.exe','org.gradle.launcher.GradleMain','checkBridgeJar'],
+                        ['other.exe','build']):
+            for limit in (5,120,930):
+                project_tools.run(command, Path.cwd(), timeout=limit)
+                assert capture.call_args.kwargs['timeout'] == limit
+    with patch.object(workspace, '_run_program', return_value='退出码 0') as run:
+        for args, cap, expected in [({}, 690, 690), ({'timeout':730}, 800, 730), ({'timeout':730}, 32, 32)]:
+            workspace.execute(room,'run_program', dict(args,program='java.exe'),None,timeout=cap)
+            assert run.call_args.kwargs['timeout'] == expected
+        workspace.execute(room,'run_test', dict(name=workspace.TESTS[0],timeout=240),lambda *_: True,timeout=750)
+        assert run.call_args.kwargs['timeout'] == 240
+    print('执行者时限、用户硬边界、命令无关性和防重 OK')
+
+
+def check_timeout_dispatch(root):
+    from _orchestra_p14_check import setup_org
+    from _orchestra_p32_check import wait, reply
+    from orchestra import workspace
+    hub, graph = setup_org(root)
+    try:
+        graph['rooms'][1].update(level=5, tool_plan='auto')
+        graph['rooms'][2].update(level=5, tool_plan='dev')
+        graph = hub.request(dict(op='save_board', board=graph))
+        req = dict(op='queue', source='main', target='one', revision=graph['revision'], message='核对项目构建结果', reset=True)
+        def hint(job, node, *_):
+            if suggestion and not node.get('parent'):
+                job.t['execution_timeout'] = suggestion
+            return {}
+        def run(command, cwd, begin, **opts):
+            begin()
+            assert command[0] == ('gradle' if fail else 'java.exe')
+            if fail:
+                raise ValueError('程序运行超时（15 秒）')
+            return '退出码 0'
+        for suggestion, explicit, fail in [(None, 41, False), (18, None, False), (18, 39, False),
+                                            (None, None, False), (None, 86400, False), (None, 15, True)]:
+            args = dict(program='java.exe', arguments=['org.gradle.launcher.GradleMain', 'checkBridgeJar'], cwd=str(root))
+            if explicit:
+                args['timeout'] = explicit
+            replies = [reply(tool='run_program', args=args), reply(result='隔离命令退出码 0', claims=['run_program'])]
+            if fail:
+                replies = [reply(tool='dispatch_plan', args=dict(wait=True, steps=[dict(target='开发', message='核对项目构建')])),
+                           reply(tool='run_program', args=dict(args, program='gradle', arguments=['checkBridgeJar']))]
+            with patch('orchestra.runtime.turn', side_effect=replies) as model, patch('orchestra.auxiliary.prepare', hint), \
+                    patch.object(workspace, '_run_program', side_effect=run) as runner:
+                tid = hub.request(req)['id']
+                tree = wait(hub, tid, '失败' if fail else '已完成')
+            assert runner.call_count == 1 and model.call_count == 2, (suggestion, explicit, fail, runner.call_count, model.call_count, tree["error"], tree["events"][-5:])
+            actual = runner.call_args.kwargs['timeout']
+            if explicit == 86400 or not (explicit or suggestion):
+                # 完成快照保存的是结算后的剩余时长，执行开始时尚未扣除后续轮次。
+                assert 0 < tree['seconds'] <= actual <= graph.get('seconds', 600), (actual, tree['seconds'])
+            else:
+                assert actual == (explicit or suggestion)
+            if suggestion:
+                assert model.call_args_list[0].args[3]['info']['execution_timeout'] == suggestion
+            if fail:
+                child = tree['nodes'][1]
+                assert tree['effect_node'] == child['id'] and tree.get('effect_fp') and not tree['finished']
+                assert child['pending']['tool'] == 'run_program' and child['last_tool_error']['uncertain']
+            else:
+                assert not tree.get('effect') and tree['nodes'][0]['delivery_claim']['claims'] == ['run_program']
+        print('调度时限优先级、旧调用兼容和分支在途超时不重试 OK')
+    finally:
+        hub.close()
 
 
 def check_tasks_public_and_hub_projection(root):
@@ -207,6 +290,7 @@ def check_fabrication_and_active_rooms_and_telemetry():
     node = {'id': 'n1', 'message': '审计并修复 Bug'}
     empty_ledger = {'succeeded_tools': [], 'tool_calls': []}
     claim = '已完成本轮审计与落盘修复：\n1) AndroidLocal.kt 修复：新增私有 helper waitForRemotePhoto'
+    verifier.declare(node, claim, dict(claims=['write_file']))
     issues = verifier.detect_fabrication(node, claim, empty_ledger, is_root=False)
     assert issues, '未拦截幻觉修复声明'
     honest = '本轮未修改任何文件，也未修复任何生产代码。'
@@ -245,12 +329,13 @@ if __name__ == '__main__':
     check_cache_prefix_order()
     check_engine_system_prefix()
     check_board_validate_messages()
-    check_slow_build_timeout()
+    check_execution_timeout()
     check_fabrication_and_active_rooms_and_telemetry()
     root = Path(tempstore.mkdtemp('misc', prefix='orchestra-p51-'))
     try:
         check_tasks_public_and_hub_projection(root / 'a')
         check_false_completion_intercept(root / 'b')
+        check_timeout_dispatch(root / 'timeout')
     finally:
         shutil.rmtree(root, ignore_errors=True)
     print('P51 全部检查 OK')

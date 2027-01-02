@@ -87,7 +87,7 @@ def classify(exc, *, started=False):
 def alternative(name, args, tools, exc):
     """仅把确定缺程序的白名单参数向量转为本轮已有的只读工具；调用方仍须走正常调度。"""
     if (name != 'run_program' or not isinstance(tools, (dict, set, frozenset, list, tuple)) or name not in tools
-            or not isinstance(args, dict) or args.keys() - {'program', 'arguments', 'folder', 'cwd'}
+            or not isinstance(args, dict) or args.keys() - {'program', 'arguments', 'folder', 'cwd', 'timeout'}
             or not isinstance(exc, workspace.ProgramNotStarted) or getattr(exc, 'started', False)
             or exc.__cause__ is not None or isinstance(exc.__context__, PermissionError) or _code(exc) != 'not_started'):
         return None
@@ -125,6 +125,8 @@ def alternative(name, args, tools, exc):
 
 def fingerprint(room, name, args):
     """环境防重键，不是成功或授权凭据。挂载有序；不读取文件正文或导出环境变量。"""
+    from . import devkit
+    args = devkit.operation_args(name, args)
     mounts = []
     for raw in room.get('mounts', ()):
         try:

@@ -19,7 +19,7 @@ from .board import require
 
 
 SIGNATURES = {
-    'project_test': 'action?,runner?,target?,folder?,cwd?',
+    'project_test': 'action?,runner?,target?,folder?,cwd?,timeout?',
     'git': 'action,paths?,message?,remote?,branch?,folder?,cwd?',
 }
 DESCRIPTIONS = {
@@ -251,36 +251,7 @@ def _capture(command, cwd, begin=None, *, cancel=None, progress=None, timeout=12
                 reader.join(.3)
 
 
-_SLOW_BUILD_HEADS = {'gradle', 'gradlew', 'gradlew.bat', 'cargo', 'mvn', 'mvnw', 'mvnw.cmd', 'dotnet', 'pytest'}
-_SLOW_JS_HEADS = {'npm', 'npm.cmd', 'pnpm', 'pnpm.cmd', 'yarn', 'yarn.cmd'}
-_SHELL_HEADS = {'powershell', 'powershell.exe', 'pwsh', 'pwsh.exe', 'cmd', 'cmd.exe'}
-_SLOW_BUILD_RE = re.compile(r'(?:^|[\s/\\;&|])(?:gradlew?(?:\.bat)?|cargo|mvnw?(?:\.cmd)?|dotnet|pytest)(?:\s|$)|(?:^|\s)(?:npm|pnpm|yarn)(?:\.cmd)?\s+(?:run\s+)?(?:build|test)\b', re.I)
-
-
-def _is_slow_build_command(command):
-    if not command:
-        return False
-    parts = [str(p) for p in command if p is not None and str(p).strip()]
-    if not parts:
-        return False
-    head = Path(parts[0]).name.lower()
-    if head in _SLOW_BUILD_HEADS:
-        return True
-    if head in _SLOW_JS_HEADS and any(p.lower() in ('build', 'test') for p in parts[1:]):
-        return True
-    if head in _SHELL_HEADS and _SLOW_BUILD_RE.search(' '.join(parts[1:])):
-        return True
-    return _SLOW_BUILD_RE.search(' '.join(parts)) is not None
-
-
-def _default_timeout(command, timeout=120):
-    if timeout == 120 and _is_slow_build_command(command):
-        return 480
-    return timeout
-
-
 def run(command, cwd, begin=None, *, cancel=None, progress=None, timeout=120, env=None):
-    timeout = _default_timeout(command, timeout)
     return _result(*_capture(command, Path(cwd), begin, cancel=cancel, progress=progress, timeout=timeout, env=env))
 
 
@@ -404,7 +375,7 @@ def _test_stats(text):
     return stats
 
 
-def _project(room, cwd, args, begin, cancel, progress):
+def _project(room, cwd, args, begin, cancel, progress, timeout):
     action = args.get('action', 'discover')
     require(isinstance(action, str) and isinstance(args.get('target', ''), str) and
             isinstance(args.get('runner', ''), str), '项目操作、运行器和测试目标必须为字符串')
@@ -432,9 +403,9 @@ def _project(room, cwd, args, begin, cancel, progress):
     if kind in ('run', 'syntax'):
         with tempfile.TemporaryDirectory(prefix='oit_pycache_') as cache_dir:
             env['PYTHONPYCACHEPREFIX'] = cache_dir
-            code, streams = _capture(cmd, cwd, begin, cancel=cancel, progress=progress, env=env)
+            code, streams = _capture(cmd, cwd, begin, cancel=cancel, progress=progress, env=env, timeout=timeout)
     else:
-        code, streams = _capture(cmd, cwd, begin, cancel=cancel, progress=progress, env=env)
+        code, streams = _capture(cmd, cwd, begin, cancel=cancel, progress=progress, env=env, timeout=timeout)
     note = '命令：' + json.dumps(cmd, ensure_ascii=False) + '\n'
     stats = {}
     if kind == 'run':
@@ -463,6 +434,11 @@ def read_query(name, args):
     if not isinstance(args, dict) or not all(isinstance(args.get(k, ''), str) for k in ('cwd', 'folder')):
         return False
     if name == 'project_test':
+        if 'timeout' in args:
+            if type(args['timeout']) is not int or not 1 <= args['timeout'] <= 86400:
+                return False
+            args = dict(args)
+            args.pop('timeout')
         return (args.get('action', 'discover') == 'discover'
                 and args.keys() <= {'action', 'runner', 'target', 'folder', 'cwd'}
                 and all(isinstance(v, str) for v in args.values()))
@@ -626,7 +602,7 @@ class _Git:
         return _result(*self.call(cmd, begin, progress), action=action)
 
 
-def execute(room, name, args, approve, *, begin=None, cancel=None, progress=None):
+def execute(room, name, args, approve, *, begin=None, cancel=None, progress=None, timeout=None):
     from . import workspace
     require(type(room.get('level')) is int and room['level'] == FULL_ACCESS, '该开发工具仅限 L5')
     require(name in SIGNATURES and isinstance(args, dict), '未知开发工具或参数错误')
@@ -639,5 +615,5 @@ def execute(room, name, args, approve, *, begin=None, cancel=None, progress=None
     cwd = workspace.resolve(room, path or ('' if folder else str(Path.home())), folder)
     require(cwd.is_dir(), '项目目录不存在')
     if name == 'project_test':
-        return _project(room, cwd, args, begin, cancel, progress)
+        return _project(room, cwd, args, begin, cancel, progress, workspace.execution_timeout(args, timeout))
     return _Git(room, cwd, cancel).execute(args, approve, begin, progress)

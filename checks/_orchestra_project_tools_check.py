@@ -121,11 +121,28 @@ class Math(unittest.TestCase):
         denied(call, 'run', **kw)
     found = call('discover')
     assert 'unittest' in found and 'tests/test_math.py' in found and not (root / 'collected').exists() and not seen
-    run = call('run', runner='unittest')
+    from unittest.mock import patch
+    with patch.object(pt, '_capture', wraps=pt._capture) as capture:
+        run = call('run', runner='unittest', timeout=330)
+        assert capture.call_args.kwargs['timeout'] == 330
     stats = run.metadata['stats']
     assert run.startswith('退出码 1') and stats['failed'] == 1 and stats['total'] == 2 and 'test_bad' in stats['failures'][0], run
     one = call('rerun', runner='unittest', target='tests/test_math.py::Math::test_ok')
     assert one.startswith('退出码 0') and one.metadata['stats']['total'] == 1, one
+    # 项目测试的等价验收记录不代表员工另行调用过 run_program 或 run_test。
+    from orchestra import acceptance, verifier, work_state
+    node = dict(id='worker', steps=[])
+    for action, result, target in [('run', run, ''), ('rerun', one, 'tests/test_math.py::Math::test_ok')]:
+        args = dict(action=action, runner='unittest', target=target)
+        work_state.receipt(node, dict(tool='project_test', args=args), result, write_epoch=0)
+    ledger = verifier.build_ledger(dict(nodes=[node]))
+    text = '单项退出码 0，整套未通过。'
+    verifier.declare(node, text, dict(claims=['project_test'], partial=True))
+    assert not verifier.detect_fabrication(node, text, ledger) and verifier.reports_partial(text, node)
+    failed, stale, passed = acceptance.check_runs(ledger['tool_calls'])
+    assert len(failed) == 1 and not stale and passed
+    verifier.declare(node, text, dict(claims=['run_program', 'run_test']))
+    assert len(verifier.detect_fabrication(node, text, ledger)) == 2
     syntax = call('syntax', target='tests/test_math.py')
     assert syntax.startswith('退出码 0') and seen == ['run', 'rerun', 'syntax']
     test.write_text('invalid syntax!', encoding='utf8')

@@ -182,10 +182,8 @@ def observe_failure(tree, node, call, output, outcome):
             diag = tree.setdefault('diagnostics', {})
             diag['program_retests_passed'] = diag.get('program_retests_passed', 0) + 1
         return
-    text = str(output)
-    errors = re.findall(r'(?m)^\s*(?:\w*(?:Error|Exception)|FAILED|FAIL|ERROR)\b[^\n]{0,240}', text)
-    failure = (errors[-1].strip() if errors else text[-240:])
-    signature = hashlib.sha256(failure.encode()).hexdigest()[:20]
+    # 只比对实际回执，不从日志关键词或命令参数猜测错误原因。
+    signature = hashlib.sha256(str(output).encode('utf8', 'surrogatepass')).hexdigest()[:20]
     old = pending.pop(fp, {})
     repeated = old.get('signature') == signature and old.get('epoch') == tree.get('write_epoch', 0)
     pending[fp] = dict(signature=signature, epoch=tree.get('write_epoch', 0), checked=False)
@@ -199,20 +197,13 @@ def observe_failure(tree, node, call, output, outcome):
     diag = tree.setdefault('diagnostics', {})
     diag['program_failures'] = diag.get('program_failures', 0) + 1
     hint = '同类错误再次发生，请先读取失败位置或完整回执，修正后再复测。' if repeated else '请先核对失败原因，修正后只复测失败项，不要原样重跑。'
-    if 'provider' in text and ('PROVIDERS' in text or '配置' in text):
-        hint += '优先核对测试配置中的 provider 和允许值。'
-    args = call['args']
-    argv = args.get('arguments') or []
-    if (name == 'run_program' and Path(args.get('program', '')).name.lower() in ('node', 'node.exe')
-            and len(argv) >= 2 and argv[0] in ('-e', '--eval') and 'undefined' in text
-            and any(int(i) > len(argv) - 2 for i in re.findall(r'process\.argv\[([0-9]{1,6})\]', argv[1]))):
-        hint += '检查 Node -e 参数下标：脚本后的首个实参是 process.argv[1]，不同于运行脚本文件。'
     node['steps'].append(hint)
 
 
 def _program_key(call):
     import json
-    args = call['args']
+    from . import devkit
+    args = devkit.operation_args(call['tool'], call['args'])
     if call['tool'] == 'project_test' and args.get('action') == 'rerun':
         args = dict(args, action='run')
     return hashlib.sha256(json.dumps([call['tool'], args], sort_keys=True).encode()).hexdigest()

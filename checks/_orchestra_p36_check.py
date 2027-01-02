@@ -15,8 +15,9 @@ def step(tool, out, **args):
     return json.dumps([tool, args, out], ensure_ascii=False)
 
 
-def verify(message, result, steps=(), *, check=None, criterion='', children=(), artifacts=(), attempts=0):
+def verify(message, result, steps=(), *, fields=None, check=None, criterion='', children=(), artifacts=(), attempts=0):
     root = dict(id='r', target='lead', message=message, steps=steps)
+    verifier.declare(root, result, fields or {})
     tree = dict(nodes=[root, *children], criterion=criterion, verify_attempts=attempts)
     ledger = verifier.build_ledger(tree)
     ledger['artifacts'] = artifacts
@@ -70,6 +71,7 @@ def evidence():
     assert not verify('运行自检', '测试通过', [cached])['ok']
     assert verify('运行自检', '测试通过', [success, cached])['ok']
     assert verify('修复 bug 并运行测试', '测试通过', [step('run_program', '退出码 0', program='python', arguments=['-m','pytest'])])['ok']
+    assert not verify('请使用 run_test 运行测试', '已执行程序', [step('run_program', '退出码 0', program='python', arguments=['-m','pytest'])])['ok']
     assert verify('统计差异', '找到了差异', [step('run_program', '退出码 1', program='diff')])['ok']
     report = verify('写入 demo.py 并运行自检', '已写入', [success, write, cached])
     assert not report['ok'] and not report['evidence_failed'] and '失效' in report['repair_prompt']
@@ -82,8 +84,8 @@ def evidence():
     missing = verify(msg, '结论', reads[:3])
     assert not missing['ok'] and 'A4.txt' in missing['repair_prompt'], missing
     assert verify(msg, '结论', reads)['ok']
-    partial = verify(msg, '注：A1–A3 被节选折叠，以下仅据 A4.txt：没有发现问题。', reads)
-    assert not partial['ok'] and partial['can_auto_repair'] and '资料' in partial['repair_prompt']
+    partial = verify(msg, '注：A1–A3 被节选折叠，以下仅据 A4.txt：没有发现问题。', reads, fields=dict(partial=True))
+    assert not partial['ok'] and not partial['can_auto_repair'] and '未全部完成' in str(partial['gaps'])
     assert verify(msg, '逐项核对后，仅 A4.txt 存在问题。', reads)['ok']
     assert verify(msg, '已综合所有文件。第一项结论仅依据 A4.txt。', reads)['ok']
     assert verify(msg, 'A1–A3 曾被折叠，已补齐并综合分析。', reads)['ok']
@@ -144,7 +146,7 @@ def evidence_levels():
     write = step('write_file', '已写入', path='app.py', content='x=1')
     static = verify(msg, '已修复，未实测', [write])
     assert static['ok'] and static['evidence_level'] == 'static' and '仅静态核对' in static['review']
-    assert not verify(msg, '已实测通过', [write])['ok']
+    assert not verify(msg, '已实测通过', [write], fields=dict(claims=['run_test']))['ok']
     run = step('run_test', '退出码 0', name='alpha')
     assert verify('修复 app.py', '测试通过', [write,run])['evidence_level'] == 'tested'
     assert verify('修复 app.py', '说明', [run,write])['evidence_level'] == 'stale'
@@ -236,6 +238,11 @@ def versions():
     report = run()
     assert '失效' in report['repair_prompt'] and not report['evidence_failed'] and path.read_bytes()==b'v2'
     assert str(folder) not in str(report) and sha not in str(report)
+    # 不把过程写入一律当交付。明确声明交付时，旧版本不能冒充当前文件。
+    root['message'] = '核对共享稿'
+    assert run()['ok']
+    verifier.declare(root, '已写入', dict(claims=['write_file']))
+    assert '失效' in run()['repair_prompt']
     room['deny_files'] = True
     assert not run()['ok'] and not run()['evidence_failed']
     print('P36 在盘回执比对、并发外改、撤权保护 OK')

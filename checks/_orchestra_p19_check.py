@@ -309,10 +309,11 @@ def check_auxiliary(root):
     cfg = dict(preset='custom', protocol='openai', model='small', base_url='http://localhost:11434/v1', api_key='')
     req = '请帮我梳理一下这个歌单的特点'
     calls, seen = [], []
-    answer = dict(title='歌单特点分析', topic='调研', tools=['remember', 'run_program'], terms=['playlist'])
+    answer = dict(title='歌单特点分析', topic='调研', tools=['remember', 'run_program'], terms=['playlist'], timeout=735)
 
     def api(profile, body, timeout, opener):
         calls.append(body)
+        assert 'timeout' in str(body)
         assert not body.get('tools') and timeout <= 4 and profile['model'] == 'small'
         assert 'playlist-private' not in str(body) and req in str(body) and 'run_program' not in str(body)
         return dict(choices=[dict(message=dict(content=json.dumps(answer, ensure_ascii=False)), finish_reason='stop')],
@@ -346,6 +347,7 @@ def check_auxiliary(root):
             tid = queue(hub, g, req)
             done = wait(hub, tid)
             tree = hub.main.tasks.load(tid)
+            assert tree['execution_timeout'] == 735
             assert len(calls) == 1 and done['title'] == answer['title'] and done['message'] == req, (calls, done)
             assert tasks.brief(tasks.public(tree))['title'] == answer['title'] and tree['task'] == ''
             phone = mobile_ipc.handle(hub, dict(v=1, op='snapshot', rid='test', canvas='default'))
@@ -387,6 +389,8 @@ def check_auxiliary(root):
             assert 'mcp_extra' in view and 'run_program' not in view
             assert not capabilities.focus(dict(tool_plan='chat'), allowed, req, suggested=['remember'])
             assert 'edit_file' not in capabilities.focus({}, allowed, req, node=dict(retry_reads_only=True), suggested=['edit_file'])
+            for value in [True, False, 0, -2, 86401, 7.5, '700', None]:
+                assert 'timeout' not in auxiliary._parse(json.dumps(dict(timeout=value)), allowed)
             assert not auxiliary._parse('{"tool":"run_program","title":"标题"}', allowed)
         print('画布辅助模型、隔离、计量和本地回退 OK')
     finally:
