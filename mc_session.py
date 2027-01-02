@@ -144,19 +144,24 @@ class Channel:
 
 
 def run(args, directory, profile, host, stop, report):
-    channel = Channel()
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
-        if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
-            listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-        listener.bind(('127.0.0.1', 0))
-        listener.listen(4)
+    """未启动返回 None，未确认保存返回 False，确认保存且正常退出返回 True。"""
+    try:
         if stop.is_set():
-            return False
-        child = Child(args, directory, dict(port=listener.getsockname()[1], session=channel.session,
-                                            secret=channel.secret, profile=profile))
-        try:
-            report('process', child.pid)
-            return channel.pump(listener, child, host, stop, report)
-        finally:
-            child.close()
-            host.close()
+            return None
+        channel = Channel()
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
+                listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            listener.bind(('127.0.0.1', 0))
+            listener.listen(4)
+            if stop.is_set():
+                return None
+            child = Child(args, directory, dict(port=listener.getsockname()[1], session=channel.session,
+                                                secret=channel.secret, profile=profile))
+            try:
+                report('process', child.pid)
+                return channel.pump(listener, child, host, stop, report)
+            finally:
+                child.close()
+    finally:
+        host.close()

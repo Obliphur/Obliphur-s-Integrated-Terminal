@@ -13,7 +13,31 @@ class ZipFsProbe {
     }
     public static void main(String[] args) throws Exception {
         System.out.println(Runtime.version() + " " + System.getProperty("os.name"));
-        Path dir = Path.of("build").toRealPath();
+        Path dir = Files.createDirectories(Path.of("build")).toRealPath();
+        // Loom 的合并器在缺失的目标上创建 ZIP，再建包目录；不同于重开流式归档。
+        if (args.length == 1 && args[0].equals("--loom-create")) {
+            Path scratch = Files.createTempDirectory(dir, "oit-loom-probe-");
+            Path out = scratch.resolve("merged.jar");
+            try {
+                test("ZipFS create", () -> {
+                    try (var fs = FileSystems.newFileSystem(out, Map.of("create", "true"))) {
+                        System.out.println("isWritable=" + Files.isWritable(out) + " zipfs.readOnly=" + fs.isReadOnly());
+                        Files.createDirectories(fs.getPath("/oit/bridge"));
+                        Files.writeString(fs.getPath("/oit/bridge/probe"), "ok");
+                    }
+                    try (var fs = FileSystems.newFileSystem(out, Map.of())) {
+                        if (!"ok".equals(Files.readString(fs.getPath("/oit/bridge/probe"))))
+                            throw new java.io.IOException("readback");
+                    }
+                });
+            } finally {
+                Files.deleteIfExists(out);
+                Files.deleteIfExists(scratch);
+            }
+            if (failures > 0) System.exit(1);
+            return;
+        }
+        if (args.length != 0) throw new IllegalArgumentException("[--loom-create]");
         Path zip = Files.createTempFile(dir, "oit-zip-", ".jar");
         try {
             try (var stream = new ZipOutputStream(Files.newOutputStream(zip))) {

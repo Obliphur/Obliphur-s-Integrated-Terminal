@@ -31,6 +31,8 @@ class _Windows:
         self.create = bind('CreateWindowExW', h, d, W.LPCWSTR, W.LPCWSTR, d,
                            i, i, i, i, h, W.HMENU, W.HINSTANCE, C.c_void_p)
         self.post = bind('PostMessageW', b, h, W.UINT, W.WPARAM, W.LPARAM)
+        self.current_thread = C.WinDLL('kernel32').GetCurrentThreadId
+        self.current_thread.restype, self.current_thread.argtypes = d, ()
 
     def owner(self, hwnd):
         pid = W.DWORD()
@@ -59,12 +61,17 @@ class Host:
 
     def _hide(self):
         self.visible = False
-        if self._container and self._win.owner(self._container) == os.getpid():
-            self._win.hide_async(self._container, 0)
+        w, box = self._win, self._container
+        # SWP_HIDEWINDOW | NOACTIVATE | NOZORDER | NOMOVE | NOSIZE。
+        if box and w.owner(box) == os.getpid() and w.parent(box) == self._parent:
+            # 界面线程必须立即隐藏，不能给下一次显示留一个排队的隐藏请求。
+            if w.thread(box, None) == w.current_thread():
+                if not w.position(box, 0, 0, 0, 0, 0, 0x97):
+                    w.hide_async(box, 0)
+            # 会话线程持锁时不向界面线程同步调用，也不排队覆盖下一次显示。
         if self._ours():
-            # SWP_HIDEWINDOW | NOACTIVATE | NOZORDER | NOMOVE | NOSIZE
-            if not self._win.position(self._hwnd, 0, 0, 0, 0, 0, 0x97):
-                self._win.hide_async(self._hwnd, 0)
+            if not w.position(self._hwnd, 0, 0, 0, 0, 0, 0x97):
+                w.hide_async(self._hwnd, 0)
 
     def attach(self, pid, hwnd):
         with self._lock:
@@ -144,9 +151,13 @@ class Host:
                 self._parent = p
                 w.checked(w.reparent, h, self._container)
             box = self._container
-            if (w.parent(h) != box or w.parent(box) != p or not self._ours() or w.dpi(h) != dpi
-                    or w.dpi(box) != dpi or not w.equal(w.context(box), w.context(h))):
-                raise ValueError('嵌入后父窗或 DPI 校验失败')
+            if (w.parent(h) != box or w.parent(box) != p or not self._ours()
+                    or not w.equal(w.context(box), w.context(h))):
+                raise ValueError('嵌入后父窗或 DPI 感知模式校验失败')
+            # 跨屏时三个窗口的 DPI 通知不一定同拍；暂时隐藏而不结束世界。
+            if any(w.dpi(hwnd) != dpi for hwnd in (p, box, h)):
+                self._hide()
+                return False
             # 先调整内部窗口，再显示裁剪区，避免露出场景外的画面。
             if not w.position(h, 0, 0, 0, width, height, 0x70) or not w.position(box, 0, x, y, width, height, 0x50):
                 raise C.WinError(C.get_last_error())

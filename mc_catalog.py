@@ -10,7 +10,7 @@ import re
 import struct
 import zipfile
 
-from mc_resources import Install
+from mc_resources import Install, ResourceError, _rel
 
 HOSTS = frozenset({'piston-data.mojang.com', 'piston-meta.mojang.com', 'libraries.minecraft.net',
                    'resources.download.minecraft.net', 'maven.fabricmc.net', 'piston-data.mojang.com'})
@@ -20,6 +20,20 @@ API_VERSION = '0.116.1+1.21.1'
 API_COORD = 'net.fabricmc.fabric-api:fabric-api:' + API_VERSION
 API_PATH = 'mods/fabric-api-' + API_VERSION + '.jar'
 API_URL = 'https://maven.fabricmc.net/net/fabricmc/fabric-api/fabric-api/' + API_VERSION + '/' + API_PATH.split('/')[1]
+# 固定版本的运行时依赖闭包只固定坐标；摘要以独立审定的输入为准。
+LOADER_COORDS = frozenset({
+    'net.fabricmc:fabric-loader:0.16.10', 'net.fabricmc:intermediary:1.21.1',
+    'net.fabricmc:sponge-mixin:0.15.4+mixin.0.8.7',
+    'org.ow2.asm:asm:9.7.1', 'org.ow2.asm:asm-analysis:9.7.1', 'org.ow2.asm:asm-commons:9.7.1',
+    'org.ow2.asm:asm-tree:9.7.1', 'org.ow2.asm:asm-util:9.7.1',
+})
+
+
+def _maven_jar(coord):
+    group, artifact, version = coord.split(':')
+    return f"{group.replace('.', '/')}/{artifact}/{version}/{artifact}-{version}.jar"
+
+
 BASE = Path(__file__).resolve().parent
 # 仅在核对全量锁和桥构建产物后，由维护者随代码固定；禁止从用户目录引入指纹。
 LOCK_SHA256 = ''
@@ -93,20 +107,34 @@ def _validated(raw, digest):
     if (api.get('component') != API_COORD or api.get('path') != API_PATH or api.get('url') != API_URL
             or api.get('required') is not True or not re.fullmatch('[0-9a-f]{64}', api.get('sha256', ''))):
         raise Missing('Fabric API 版本或来源不符')
-    entries = [lock['java']] + mods + sum((lock[k] for k in ('runtime', 'libraries', 'assets', 'natives')), [])
+    groups = dict(runtime=[lock['java']] + lock['runtime'], mods=mods,
+                  libraries=lock['libraries'], assets=lock['assets'], natives=lock['natives'])
     paths = set()
-    for item in entries:
-        p = item['path'].casefold()
-        uri = urlsplit(item['url'])
-        if (p in paths or not re.fullmatch(r'[a-z0-9_./+@-]+', p) or any(i.endswith('.') for i in p.split('/'))
-                or uri.scheme != 'https' or uri.hostname not in HOSTS or uri.port not in (443, None)
-                or uri.username is not None or uri.query or uri.fragment):
-            raise Missing('资源锁路径或来源不合法')
-        paths.add(p)
-    required = {'runtime/bin/server/jvm.dll','runtime/lib/modules','libraries/client-1.21.1.jar',
-                lock['asset_index'], 'libraries/net/fabricmc/fabric-loader/0.16.10/fabric-loader-0.16.10.jar',
-                'libraries/net/fabricmc/intermediary/1.21.1/intermediary-1.21.1.jar'}
-    if not required <= paths or not re.fullmatch(r'assets/indexes/\d+\.json', lock['asset_index']):
+    for section, entries in groups.items():
+        for item in entries:
+            path = item['path']
+            uri = urlsplit(item['url'])
+            if (item.get('required') is not True or type(item.get('size')) is not int or item['size'] < 0
+                    or not re.fullmatch('[0-9a-f]{64}', item.get('sha256', '') or '')):
+                raise Missing('资源锁必需项的大小或摘要无效')
+            try:
+                canonical = _rel(path).as_posix()
+            except ResourceError as exc:
+                raise Missing('资源锁路径不合法') from exc
+            if (path != canonical or not path.startswith(section + '/') or path.casefold() in paths
+                    or not re.fullmatch(r'[A-Za-z0-9_./+@-]+', path)
+                    or uri.scheme != 'https' or uri.hostname not in HOSTS or uri.port not in (443, None)
+                    or uri.username is not None or uri.query or uri.fragment):
+                raise Missing('资源锁路径或来源不合法')
+            paths.add(path.casefold())
+    loader_jars = {(item['path'], item.get('component')) for item in lock['libraries']
+                   if not item.get('extract_natives')}
+    if any(('libraries/' + _maven_jar(coord), coord) not in loader_jars for coord in LOADER_COORDS):
+        raise Missing('资源锁缺少 Loader 依赖')
+    required = {'runtime/bin/server/jvm.dll', 'runtime/lib/modules', 'libraries/client-1.21.1.jar',
+                lock['asset_index']}
+    if (not required <= paths or not re.fullmatch(r'assets/indexes/[0-9]+\.json', lock['asset_index'])
+            or not lock['natives'] or not any(p.startswith('assets/objects/') for p in paths)):
         raise Missing('资源锁不完整')
     return lock
 

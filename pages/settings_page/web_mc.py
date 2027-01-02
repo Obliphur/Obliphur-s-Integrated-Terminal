@@ -39,16 +39,21 @@ def _panel(page):
     def toggle(op, label):
         p.field('mc.'+op, label, 'toggle', int(state[op]), lambda v: service.action(op, v == '1'))
     busy = state['busy']
+    pending = state['pending_start'] and not busy
+    message = ('等待启动 · ' if pending else '') + state['message']
     if page._tab == 'comm':
         toggle('autostart', '自启动')
         p.label('打开 OIT 时启动 Minecraft，退出 OIT 时一同关闭')
         p.field('mc.renderer', '场景环境', 'select', state['renderer'], lambda v: service.action('renderer', v),
                 [('classic', '标准小屋'), ('minecraft', 'Minecraft')])
-        p.label('状态', state['message'])
-        button('start', '立即启动', busy)
+        p.label('状态', message)
+        if pending:
+            button('cancel', '取消本次启动')
+        else:
+            button('start', '立即启动', busy)
         p.button('mc.extra', '前往额外功能', lambda: page.show_tab('extra'))
     else:
-        p.label('状态', state['message'], 'mc.status')
+        p.label('状态', message, 'mc.status')
         p.label('账号', state['player'] or '未登录')
         p.label('Java 版权益', '已确认' if state['authorized'] else '未确认')
         button('login', '登录 Minecraft 账号', busy or state['authorized'])
@@ -63,7 +68,8 @@ def _panel(page):
             p.label('进度', str(state['progress'])+'%')
         button('inspect', '检查用量', busy)
         button('prepare', '检查并安装', busy)
-        button('cancel', '取消', (not busy and state['state'] != 'network') or bool(state['pid']))
+        button('cancel', '取消本次启动' if pending else '取消',
+               (not busy and not pending and state['state'] != 'network') or bool(state['pid']))
         button('repair', '校验与修复', busy)
         p.card('Minecraft · 环境与网络', collapsible=True)
         p.label('目标环境', 'Java 21 · 1.21.1 · Fabric Loader 0.16.10')

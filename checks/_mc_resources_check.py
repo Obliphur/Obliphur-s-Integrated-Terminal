@@ -321,8 +321,12 @@ def test_audit():
             url = origin + rel
             bodies[url] = data
             return dict(url=url, size=len(data), sha1=hashlib.sha1(data).hexdigest())
+        reviewed_metadata = {}
         def meta(key, value):
-            (base / (key+'.json')).write_text(json.dumps(value), encoding='utf8')
+            raw = json.dumps(value).encode('utf8')
+            (base / (key+'.json')).write_bytes(raw)
+            if key in audit.METADATA_NAMES:
+                reviewed_metadata[key] = _sha(raw)  # 模拟独立审定；只用于合成样本
         resources = ROOT / 'mc_bridge/src/main/resources'
         bridge = base / cat.BRIDGE
         def jar(kind='formal', path=bridge):
@@ -345,31 +349,48 @@ def test_audit():
             rt[name] = dict(type='file', downloads=dict(raw=put('runtime/'+name, name.encode())))
         meta('runtime', dict(files=rt))
         libs, sums = [], {}
-        for group, name, version in [('net.fabricmc','fabric-loader','0.16.10'), ('net.fabricmc','intermediary','1.21.1'), ('org.lwjgl','lwjgl','3.3.3')]:
-            coord = ':'.join([group,name,version])
+        loader_coords = [
+            'org.ow2.asm:asm:9.7.1', 'org.ow2.asm:asm-analysis:9.7.1',
+            'org.ow2.asm:asm-commons:9.7.1', 'org.ow2.asm:asm-tree:9.7.1',
+            'org.ow2.asm:asm-util:9.7.1', 'net.fabricmc:sponge-mixin:0.15.4+mixin.0.8.7',
+            'net.fabricmc:intermediary:1.21.1', 'net.fabricmc:fabric-loader:0.16.10',
+        ]
+        loader_paths = {}
+        for coord in loader_coords:
+            group, name, version = coord.split(':')
             url = 'https://maven.fabricmc.net/'
             rel = '/'.join([group.replace('.','/'), name, version, name+'-'+version+'.jar'])
             raw = coord.encode()
             put('libraries/'+rel, raw)
             bodies[url+rel] = raw
             sums[coord] = _sha(raw)
-            libs.append(dict(name=coord, url=url))
+            loader_paths[coord] = 'libraries/' + rel
+            entry = dict(name=coord, url=url)
+            # 结构同参考 profile：ASM/Mixin 有摘要和大小，Loader/Intermediary 没有。
+            if coord in loader_coords[:6]:
+                entry.update(sha256=_sha(raw), size=len(raw))
+            libs.append(entry)
         loader = dict(id='fabric-loader-0.16.10-1.21.1', mainClass='net.fabricmc.loader.impl.launch.knot.KnotClient', libraries=libs)
         meta('fabric', loader)
-        def api_fixture(complete):
+        def api_fixture(kind):
             data = io.BytesIO()
             nested = 'META-INF/jars/test.jar'
             with zipfile.ZipFile(data, 'w') as api:
                 api.writestr('fabric.mod.json', json.dumps(dict(id='fabric-api', version=cat.API_VERSION,
                                                                 jars=[dict(file=nested)])))
-                if complete:
+                if kind == 'invalid-zip':
                     api.writestr(nested, b'structure-only')
+                elif kind != 'missing':
+                    mod = io.BytesIO()
+                    with zipfile.ZipFile(mod, 'w') as sub:
+                        sub.writestr('fabric.mod.json', json.dumps(dict(id='test-module', version='1.0.0')))
+                    api.writestr(nested, mod.getvalue())
             content = data.getvalue()
             put(cat.API_PATH, content)
             bodies[cat.API_URL] = content
             sums[cat.API_COORD] = _sha(content)
             meta('fabric-sha256', sums)
-        api_fixture(False)
+        api_fixture('missing')
         obj = b'object'
         key = hashlib.sha1(obj).hexdigest()
         rel = key[:2]+'/'+key
@@ -377,38 +398,120 @@ def test_audit():
         bodies['https://resources.download.minecraft.net/'+rel] = obj
         item = dict(hash=key, size=len(obj))
         index = json.dumps(dict(objects=dict(a=item,b=item))).encode()
-        native = dict(put('natives/win.jar', _zip_native()), path='win.jar')
+        lwjgl = 'org.lwjgl:lwjgl:3.3.3'
+        lwjgl_path = 'org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3.jar'
+        native_path = 'org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3-natives-windows.jar'
+        native = dict(put('natives/' + native_path, _zip_native()), path=native_path)
+        artifact = dict(put('libraries/' + lwjgl_path, b'lwjgl'), path=lwjgl_path)
+        allow_win = dict(action='allow', os=dict(name='windows'))
         game = dict(id='1.21.1', javaVersion=dict(majorVersion=21),
-                    libraries=[dict(name='org.lwjgl:lwjgl:3.3.3:natives-windows', downloads=dict(artifact=native)),
-                               dict(name='org.lwjgl:lwjgl:3.3.3:natives-linux', rules=[dict(action='allow', os=dict(name='linux'))])],
+                    libraries=[dict(name=lwjgl, downloads=dict(artifact=artifact)),
+                               dict(name=lwjgl+':natives-windows', rules=[allow_win], downloads=dict(artifact=native)),
+                               dict(name=lwjgl+':natives-windows-arm64', rules=[allow_win]),
+                               dict(name=lwjgl+':natives-windows-x86', rules=[allow_win]),
+                               dict(name=lwjgl+':natives-linux', rules=[dict(action='allow', os=dict(name='linux'))]),
+                               dict(name='example:nonwindows:1', rules=[dict(action='allow'),
+                                                                         dict(action='disallow', os=dict(name='windows'))]),
+                               # 没有旧版 ASM 的缓存：应由 Loader 中同模块的新版本覆盖。
+                               dict(name='org.ow2.asm:asm:9.6')],
                     assetIndex=dict(put('assets/indexes/17.json', index), id='17'),
                     downloads=dict(client=put('libraries/client-1.21.1.jar', b'client')))
         meta('version', game)
-        _expect(lambda: audit.build(base, cache, bridge), TypeError)  # 不得自行从桥导出审定摘要
+        _expect(lambda: audit.build(base, cache, bridge, reviewed_metadata_sha256=reviewed_metadata), TypeError)
         reviewed = jar()
-        build = lambda: audit.build(base, cache, bridge, reviewed_bridge_sha256=reviewed)
-        _expect(lambda: audit.build(base, cache, bridge, reviewed_bridge_sha256=''), ValueError)
+        _expect(lambda: audit.build(base, cache, bridge, reviewed_bridge_sha256=reviewed), TypeError)
+        def build_with(path, digest, metadata=reviewed_metadata):
+            return audit.build(base, cache, path, reviewed_bridge_sha256=digest,
+                               reviewed_metadata_sha256=metadata)
+        build = lambda: build_with(bridge, reviewed)
+        _expect(lambda: build_with(bridge, ''), ValueError)
+        _expect(lambda: build_with(bridge, reviewed, {}), ValueError)
         renamed = base/'oit-bridge-1.0.0-intermediary-r2.jar'
         renamed.write_bytes(bridge.read_bytes())
-        _expect(lambda: audit.build(base, cache, renamed, reviewed_bridge_sha256=reviewed), ValueError)
+        _expect(lambda: build_with(renamed, reviewed), ValueError)
         for kind in ('intermediary', 'empty-refmap', 'invalid-class'):
             unreviewed = jar(kind)
             _expect(build, ValueError)  # 与独立审定摘要不符
-            _expect(lambda: audit.build(base, cache, bridge, reviewed_bridge_sha256=unreviewed), ValueError)
+            _expect(lambda: build_with(bridge, unreviewed), ValueError)
         reviewed = jar()
         _expect(build, ValueError)  # 清单引用的内嵌依赖缺失
-        api_fixture(True)
+        api_fixture('invalid-zip')
+        _expect(build, ValueError)  # 后缀和条目存在不代表依赖是有效 JAR
+        api_fixture('valid')
+        for name in audit.METADATA_NAMES:
+            source = base / (name + '.json')
+            original = source.read_bytes()
+            source.write_bytes(original + b' ')
+            _expect(build, ValueError)  # JSON 内容等价也不得替换审定原文
+            source.write_bytes(original)
+        broken_json = base / 'fabric.json'
+        original = broken_json.read_bytes()
+        duplicate = original[:-1] + b', "id": "fabric-loader-0.16.10-1.21.1"}'
+        broken_json.write_bytes(duplicate)
+        _expect(lambda: build_with(bridge, reviewed, dict(reviewed_metadata, fabric=_sha(duplicate))), ValueError)
+        broken_json.write_bytes(original)
         meta('fabric', dict(loader, libraries=libs+libs[:1]))
         _expect(build, ValueError)
+        for coord in loader_coords:
+            meta('fabric', dict(loader, libraries=[lib for lib in libs if lib['name'] != coord]))
+            _expect(build, ValueError)
+        for change in (dict(sha256='0'*64), dict(size=libs[0]['size']+1), dict(size=True),
+                       dict(rules=[dict(action='allow', os=dict(name='linux'))])):
+            meta('fabric', dict(loader, libraries=[dict(libs[0], **change)] + libs[1:]))
+            _expect(build, ValueError)
         meta('fabric', loader)
+        asm = loader_coords[0]
+        meta('fabric-sha256', {k: v for k, v in sums.items() if k != asm})
+        _expect(build, ValueError)
+        meta('fabric-sha256', sums)
+        target = cache / loader_paths[asm]
+        data = target.read_bytes()
+        target.unlink()
+        _expect(build, ValueError)
+        target.write_bytes(b'!' + data[1:])  # 大小不变，仅内容不符
+        _expect(build, ValueError)
+        target.write_bytes(data)
+        for bad_path in ('../escape.jar', 'org/./alias.jar', r'org\backslash.jar', 'org/AUX.jar'):
+            bad = dict(game['libraries'][0], downloads=dict(artifact=dict(artifact, path=bad_path)))
+            meta('version', dict(game, libraries=[bad] + game['libraries'][1:]))
+            _expect(build, ValueError)
+        client = {k: v for k, v in game['downloads']['client'].items() if k != 'sha1'}
+        meta('version', dict(game, downloads=dict(client=client)))
+        _expect(build, ValueError)
+        meta('version', game)
+        target = cache / 'assets/objects' / rel
+        target.unlink()
+        _expect(build, ValueError)
+        target.write_bytes(obj)
         raw, digest = build()
-        assert build() == (raw,digest) and len(json.loads(raw)['assets']) == 2
+        locked = json.loads(raw)
+        assert build() == (raw, digest) and len(locked['assets']) == 2
+        expected_cp = set(loader_paths.values()) | {'libraries/client-1.21.1.jar', 'libraries/' + lwjgl_path}
+        assert {item['path'] for item in locked['libraries']} == expected_cp
+        assert [item['path'] for item in locked['natives']] == ['natives/' + native_path]
         _expect(lambda: cat._validated(raw+b' ', digest), cat.Missing)
+        for path in loader_paths.values():
+            suspect = dict(locked, libraries=[item for item in locked['libraries'] if item['path'] != path])
+            altered = json.dumps(suspect).encode()
+            _expect(lambda: cat._validated(altered, _sha(altered)), cat.Missing)
+        for change in (dict(component='other'), dict(extract_natives=True), dict(path='libraries/./asm.jar')):
+            suspect = json.loads(raw)
+            suspect['libraries'][0].update(change)
+            altered = json.dumps(suspect).encode()
+            _expect(lambda: cat._validated(altered, _sha(altered)), cat.Missing)
         for field, value in [('url', 'https://maven.fabricmc.net/other.jar'), ('required', False), ('component','other')]:
             suspect = json.loads(raw)
             suspect['mods'][0][field] = value
             altered = json.dumps(suspect).encode()
             _expect(lambda: cat._validated(altered, _sha(altered)), cat.Missing)
+        for suspect in (dict(json.loads(raw), natives=[]),
+                        dict(json.loads(raw), assets=json.loads(raw)['assets'][:1])):
+            altered = json.dumps(suspect).encode()
+            _expect(lambda: cat._validated(altered, _sha(altered)), cat.Missing)
+        suspect = json.loads(raw)
+        suspect['libraries'][0]['required'] = False
+        altered = json.dumps(suspect).encode()
+        _expect(lambda: cat._validated(altered, _sha(altered)), cat.Missing)
         (base/'mc_manifest.lock.json').write_bytes(raw)
         root = base/'managed'
         class Response(io.BytesIO):
@@ -423,7 +526,8 @@ def test_audit():
             inst = cat.catalog(root, lambda host: True) if os.name == 'nt' else Install(root/'versions'/digest[:20], cat._validated(raw,digest), lambda host: True)
             inst.prepare(threading.Event(), None)
             files = inst.launch()
-            assert len(files['classpath']) == 4 and pathlib.Path(files['natives'],'liblwjgl.dll').is_file()
+            assert {pathlib.Path(p).relative_to(inst.root).as_posix() for p in files['classpath']} == expected_cp
+            assert pathlib.Path(files['natives'], 'liblwjgl.dll').is_file()
             args, game_dir = cat.command(files,root,'1'*32)
             assert 'oit.bridge.Bootstrap' in args and '--accessToken' not in args and game_dir.parent == root/'profiles'
             api = inst.root/cat.API_PATH

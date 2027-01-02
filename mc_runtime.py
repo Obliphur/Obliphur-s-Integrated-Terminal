@@ -30,7 +30,7 @@ class Manager:
         self.prefs = self.root / 'preferences.json'
         self.lock = threading.RLock()
         self.net = self.worker = self.host = self.next = None
-        self.closed = self.want = False
+        self.closed = self.want = self.bound = False
         self.signout = self.root / 'signout.pending'
         self.stop = threading.Event()
         self.retries = []
@@ -39,7 +39,7 @@ class Manager:
         self.data = dict(autostart=False, auto_download=False, renderer='classic', state='off',
                          message='关闭', player='', authorized=False, world_ready=False, pid=0,
                          installed_bytes=0, remaining_bytes=0, progress=0, network='未请求',
-                         saved=False, busy=False, ready=False, measured=False)
+                         saved=False, busy=False, ready=False, measured=False, pending_start=False)
         try:
             _safe(self.root)
             prefs = json.loads(_safe(self.prefs).read_text('utf8'))
@@ -53,10 +53,15 @@ class Manager:
     def bind(self, net):
         with self.lock:
             self.net = net
+            if self.closed or self.bound:
+                return
+            self.bound = True
             if self.signout.exists():
                 self.action('logout')
-            elif self.data['autostart']:
-                self.action('start')
+            elif self.data['autostart'] and not self.worker and not self.want:
+                # 保留开机试启，但旧偏好不能生成跨操作的启动待办。
+                self.want = True
+                self._spawn('start')
 
     def status(self):
         with self.lock:
@@ -84,6 +89,13 @@ class Manager:
         os.replace(tmp, _safe(self.prefs))
         self.data.update(prefs)
 
+    def _clear_start(self):
+        self.want = self.data['pending_start'] = False
+        if self.next == 'start':
+            self.next = None
+        if self.resume_op == 'start':
+            self.resume_op = None
+
     def action(self, op, value=None):
         with self.lock:
             if self.closed:
@@ -92,28 +104,33 @@ class Manager:
                 self._preference(op, value)
                 if op == 'renderer' and value == 'classic':
                     self.detach_view()
+                if op == 'autostart' and not value and not (self.host or self.data['pid']):
+                    if self.want and self.worker and (self.current == 'start' or not self.data['pending_start']):
+                        self.stop.set()
+                    self._clear_start()
                 if not value or op == 'renderer':
                     return self.status()
                 op = 'start' if op == 'autostart' else 'prepare'
             elif value is not None or op not in ('login','logout','switch','start','cancel','prepare','repair','inspect'):
                 raise ValueError('无效操作')
             if op == 'cancel':
-                if self.resume_op:
+                had_pending = self.data['pending_start'] or self.resume_op
+                if not (self.host or self.data['pid']):
+                    self._clear_start()
                     self.resume_op = None
-                    self.want = False
-                    self._set('off','已取消')
-                if self.worker and not self.data['pid'] and self.next not in ('logout','switch'):
-                    self.want = False
-                    self.stop.set()
-                    self.next = None
+                    if had_pending and not self.worker:
+                        self._set('off','已取消')
+                    if self.worker and self.next not in ('logout','switch'):
+                        self.stop.set()
+                        self.next = None
                 return self.status()
             if op in ('logout','switch'):
+                self._clear_start()
                 self.resume_op = None
                 # 若用户随即退出 OIT，下次启动必须先结束注销，不能静默复用旧账号。
                 _safe(self.root).mkdir(parents=True, exist_ok=True)
                 if not _safe(self.signout).exists():
                     self.signout.touch(exist_ok=False)
-                self.want = False
                 if self.worker:
                     self.stop.set()
                     self.next = op
@@ -121,10 +138,24 @@ class Manager:
                     return self.status()
             elif self.signout.exists():
                 return self.status()
+            # 已取消的工作仍占用 worker；此时的重复请求不能复活启动意图。
+            if self.worker and self.stop.is_set():
+                return self.status()
             if op == 'start':
-                self.want = True
+                if self.host or self.data['pid']:
+                    return self.status()
+                if self.worker and self.want:
+                    # 重复请求不排队；将一次尚未启动的开机试启转成明确意图。
+                    if self.current == 'start' and not self.launch_committed:
+                        self.data['pending_start'] = True
+                    return self.status()
+                self.want = self.data['pending_start'] = True
+                if self.worker:
+                    if self.next is None:
+                        self.next = 'start'
+                    return self.status()
             if self.worker:
-                if not self.data['pid'] and self.next is None and self.current == 'inspect' and op != 'inspect':
+                if self.next is None and self.current == 'inspect' and op != 'inspect':
                     self.next = op
                 return self.status()
             self._spawn(op)
@@ -133,6 +164,7 @@ class Manager:
     def _spawn(self, op):
         self.stop = threading.Event()
         self.current = op
+        self.launch_committed = False
         self.resume_op = self.waiting_host = None
         self._set('checking','检查中',busy=True,progress=0)
         self.worker = threading.Thread(target=self._job, args=(op,), daemon=True, name='OIT-Minecraft')
@@ -192,9 +224,8 @@ class Manager:
                     if self.stop.is_set():
                         return
                     self._set('off','已确认 Java 版权益',player=profile['name'],authorized=True)
-                    if not self.want and not self.data['autostart']:
+                    if not self.want or self.next == 'start':
                         return
-                    self.want = True
                 elif op == 'start' and not identity.path.is_file():
                     self._set('auth','需要登录',player='',authorized=False)
                     return
@@ -222,8 +253,11 @@ class Manager:
                 if not state['ready']:
                     self._set('resources','待准备')
                     return
-                if not self.want:
+                if not self.want or self.next == 'start':
                     self._set('off','资源已就绪')
+                    return
+                if not profile and not identity.path.is_file():
+                    self._set('auth','需要登录',player='',authorized=False)
                     return
                 while not self.stop.is_set():
                     from mc_catalog import command
@@ -238,7 +272,13 @@ class Manager:
                         return
                     self._set(player=profile['name'],authorized=True)
                     args, cwd = command(files, self.root, profile['id'])
-                    if self.stop.is_set() or not self._play(args, cwd, profile):
+                    with self.lock:
+                        if self.stop.is_set() or not self.want or self.next == 'start':
+                            break
+                        # 只兑现一次待办；后续崩溃恢复仍由原会话策略负责。
+                        self.launch_committed = True
+                        self.data['pending_start'] = False
+                    if not self._play(args, cwd, profile):
                         break
                     profile = None
             except LoginError as exc:
@@ -273,10 +313,17 @@ class Manager:
                 next_op, self.next = self.next, None
                 if not self.closed and next_op:
                     self._spawn(next_op)
-                elif (self.waiting_host and not self.closed and not self.stop.is_set()
-                      and op in ('start', 'prepare', 'repair') and self.data['state'] in ('auth','error')):
-                    self.resume_op = op
-                    self._set('network', '连接受限，现有策略允许后自动继续')
+                else:
+                    active = not self.closed and not self.stop.is_set()
+                    state = self.data['state']
+                    resume = (active and self.waiting_host and state in ('auth','error')
+                              and (op in ('prepare','repair') or (op == 'start' and self.data['pending_start'])))
+                    if not (active and self.data['pending_start'] and
+                            (state in ('auth','resources') or op in ('inspect','prepare','repair') or resume)):
+                        self._clear_start()
+                    if resume:
+                        self.resume_op = op
+                        self._set('network', '连接受限，现有策略允许后自动继续')
 
     def _progress(self, done, total):
         if not self.stop.is_set():
@@ -293,21 +340,32 @@ class Manager:
             self._set('background','世界就绪 · 后台',world_ready=True)
         elif event == 'saving':
             self._set('saving','保存退出',world_ready=False)
-        elif event == 'save_complete':
-            self._set(saved=True)
 
     def _play(self, args, cwd, profile):
         from mc_host import Host
         import mc_session
-        self.host = Host()
-        self._set('starting','启动中',saved=False)
         marker = _safe(cwd / 'session.pending')
-        if not marker.exists():
-            marker.touch(exist_ok=False)
+        with self.lock:
+            if self.stop.is_set():
+                return False
+            created = not marker.exists()
+            if created:
+                marker.touch(exist_ok=False)
+            elif not marker.is_file():
+                raise ValueError('会话标记不是普通文件')
+            self.host = Host()
+            self._set('starting','启动中',saved=False)
         try:
-            if mc_session.run(args,cwd,profile,self.host,self.stop,self._report):
+            result = mc_session.run(args,cwd,profile,self.host,self.stop,self._report)
+            if result is None:
+                # 子进程确定未启动，只撤销本次新建的标记。
+                if created:
+                    marker.unlink(missing_ok=True)
+                self._set('off','已取消')
+                return False
+            if result:
                 marker.unlink(missing_ok=True)
-                self._set('off','已保存退出')
+                self._set('off','已保存退出',saved=True)
                 return False
         except Exception:
             pass
@@ -351,7 +409,7 @@ class Manager:
                 return
             self.closed = True
             self.resume_op = None
-            self.want = False
+            self._clear_start()
             self.next = None
             self.stop.set()
             worker = self.worker

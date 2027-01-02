@@ -98,9 +98,13 @@ def check():
         h = host._hwnd
         assert not g.IsWindowVisible(h) and not g.GetParent(h)
         dpi = host._win.dpi(parent)
+        # DPI 通知不同拍时必须保持隐藏并可在下一帧恢复，不能露出未对齐的子窗。
+        assert not host.set_viewport(parent_hwnd=parent,x=16,y=52,width=360,height=240,
+                                     dpi=dpi+1,visible=True,seq=1)
+        assert not host.visible and not g.IsWindowVisible(h)
         for i in range(20):
             for j, (w,height) in enumerate(((360,240),(800,540))):
-                seq = i*3+j+1
+                seq = i*3+j+10
                 assert host.set_viewport(parent_hwnd=parent,x=16,y=52,width=w,height=height,
                                          dpi=dpi,visible=True,seq=seq)
                 if not i and not j:

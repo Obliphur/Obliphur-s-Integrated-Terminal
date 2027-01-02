@@ -55,7 +55,17 @@ class Runtime(unittest.TestCase):
         self.assertTrue(web_mc.handle(page, 'mc.renderer', 'minecraft'))
         self.assertTrue(web_mc.handle(page, 'mc.autostart', '1'))
         self.assertEqual(self.idle()['state'], 'auth')
+        self.assertIn('取消本次启动', str(web_mc.cards(page)))
+        self.assertTrue(web_mc.handle(page, 'mc.cancel', ''))
+        self.assertTrue(self.m.status()['autostart'])
+        self.assertFalse(self.m.status()['pending_start'])
+        self.assertTrue(web_mc.handle(page, 'mc.start', ''))
+        self.assertTrue(self.idle()['pending_start'])
         self.assertTrue(web_mc.handle(page, 'mc.extra', ''))
+        self.assertIn('等待启动 · 需要登录', str(web_mc.cards(page)))
+        self.assertTrue(web_mc.handle(page, 'mc.cancel', ''))
+        self.assertFalse(web_mc.handle(page, 'mc.cancel', ''))
+        self.assertFalse(self.m.status()['pending_start'])
         self.assertFalse(web_mc.handle(page, 'mc.start', ''))
         extra = web_mc.cards(page)
         self.assertTrue(extra[-1]['collapsible'])
@@ -69,6 +79,98 @@ class Runtime(unittest.TestCase):
         with patch.object(mc_catalog, 'LOCK_SHA256', ''):
             self.m.action('prepare')
             self.assertEqual(self.idle()['state'], 'resources')
+
+    def test_pending_start_resumes_once_after_prepare_or_repair(self):
+        for start, follow in ((('start',), 'prepare'), (('autostart', True), 'repair')):
+            with self.subTest(start=start, follow=follow):
+                case = self.dir / follow
+                m = mc_runtime.Manager(case)
+                self.addCleanup(m.shutdown)
+                m.root.mkdir(parents=True)
+                (m.root / 'account.dpapi').write_bytes(b'synthetic')
+                attempts = []
+                def prepare(*args):
+                    attempts.append(follow)
+                install = NS(inspect=lambda: dict(ready=bool(attempts)), prepare=prepare, launch=lambda: {})
+                profile = dict(name='Sample', id='0'*32)
+                with patch.object(mc_catalog, 'catalog', return_value=install), \
+                     patch.object(mc_catalog, 'command', return_value=([], case)), \
+                     patch.object(mc_identity.Identity, 'login', return_value=profile) as login, \
+                     patch.object(m, '_play', return_value=False) as play:
+                    m.action(*start)
+                    wait_until(lambda: not m.status()['busy'])
+                    self.assertEqual(m.status()['state'], 'resources')
+                    self.assertTrue(m.status()['pending_start'])
+                    m.action('inspect')
+                    wait_until(lambda: not m.status()['busy'])
+                    self.assertTrue(m.status()['pending_start'])
+                    play.assert_not_called()
+                    m.action(follow)
+                    wait_until(lambda: not m.status()['busy'])
+                    self.assertEqual(attempts, [follow])
+                    self.assertFalse(m.status()['pending_start'])
+                    m.action(follow)
+                    wait_until(lambda: not m.status()['busy'])
+                    m.network_tick()
+                    play.assert_called_once()
+                    login.assert_called_once()
+
+    def test_pending_start_resumes_after_explicit_login(self):
+        profile = dict(name='Sample', id='0'*32)
+        install = NS(inspect=lambda: dict(ready=True), launch=lambda: {})
+        with patch.object(mc_catalog, 'catalog', return_value=install), \
+             patch.object(mc_catalog, 'command', return_value=([], self.dir)), \
+             patch.object(mc_identity.Identity, 'login', side_effect=[mc_identity.LoginError('未获授权'), profile, profile]) as login, \
+             patch.object(self.m, '_play', return_value=False) as play:
+            self.m.action('start')
+            self.assertEqual(self.idle()['state'], 'auth')
+            self.assertTrue(self.m.status()['pending_start'])
+            login.assert_not_called()
+            self.m.action('login')
+            self.assertTrue(self.idle()['pending_start'])
+            play.assert_not_called()
+            self.m.action('login')
+            self.assertFalse(self.idle()['pending_start'])
+            play.assert_called_once()
+            self.m.action('login')
+            self.assertFalse(self.idle()['pending_start'])
+            self.assertEqual([call.args[0] for call in login.call_args_list], [True, True, True])
+            play.assert_called_once()
+
+    def test_pending_start_cleared_without_replaying_preference(self):
+        profile = dict(name='Sample', id='0'*32)
+        install = NS(inspect=lambda: dict(ready=True), prepare=lambda *args: None, launch=lambda: {})
+        for clear in (('cancel',), ('logout',), ('autostart', False), ('shutdown',)):
+            with self.subTest(clear=clear):
+                case = self.dir / clear[0]
+                m = mc_runtime.Manager(case)
+                self.addCleanup(m.shutdown)
+                m.bind(None)
+                m.action('autostart', True)
+                wait_until(lambda: not m.status()['busy'])
+                self.assertTrue(m.status()['pending_start'])
+                if clear[0] == 'shutdown':
+                    m.shutdown()
+                    self.assertFalse(m.status()['pending_start'])
+                    m = mc_runtime.Manager(case)
+                    self.addCleanup(m.shutdown)
+                    m.bind(None)
+                    wait_until(lambda: not m.status()['busy'])
+                    self.assertEqual(m.status()['state'], 'auth')
+                else:
+                    m.action(*clear)
+                    wait_until(lambda: not m.status()['busy'])
+                self.assertFalse(m.status()['pending_start'])
+                with patch.object(mc_catalog, 'catalog', return_value=install), \
+                     patch.object(mc_catalog, 'command', return_value=([], case)), \
+                     patch.object(mc_identity.Identity, 'login', return_value=profile), \
+                     patch.object(m, '_play', return_value=False) as play:
+                    m.bind(None)
+                    for action in ('login', 'prepare'):
+                        m.action(action)
+                        wait_until(lambda: not m.status()['busy'])
+                        self.assertFalse(m.status()['pending_start'])
+                    play.assert_not_called()
 
     def test_auth(self):
         def exchange(items, status=200):
@@ -128,7 +230,22 @@ class Runtime(unittest.TestCase):
             self.m.action('start')
             try:
                 self.assertTrue(entered.wait(4))
+                worker, stop = self.m.worker, self.m.stop
+                callers = [threading.Thread(target=self.m.action, args=('start',)) for _ in range(8)]
+                for caller in callers:
+                    caller.start()
+                for caller in callers:
+                    caller.join(2)
+                    self.assertFalse(caller.is_alive())
+                self.assertIs(self.m.worker, worker)
+                self.assertIs(self.m.stop, stop)
+                self.assertIsNone(self.m.next)
                 self.m.action('cancel')
+                self.m.action('start')
+                self.assertIs(self.m.worker, worker)
+                self.assertTrue(stop.is_set())
+                self.assertFalse(self.m.want)
+                self.assertIsNone(self.m.next)
             finally:
                 resume.set()
             self.assertEqual(self.idle()['state'], 'off')
@@ -234,6 +351,72 @@ class Runtime(unittest.TestCase):
             self.assertNotEqual(_winapi.GetExitCodeProcess(child.process),259)
         finally:
             child.close()
+
+    def test_cancel_before_child_preserves_prior_pending(self):
+        marker = self.dir / 'session.pending'
+        for prior in (False, True):
+            with self.subTest(prior=prior):
+                self.m.stop.clear()
+                if prior:
+                    marker.write_bytes(b'prior-session')
+                with patch('mc_host.Host') as host, patch.object(mc_session, 'Child') as child, \
+                     patch.object(mc_session.socket, 'socket') as socket:
+                    listener = socket.return_value.__enter__.return_value
+                    def cancel():
+                        self.assertTrue(marker.is_file())
+                        self.m.stop.set()
+                    listener.listen.side_effect = lambda _: cancel()
+                    self.assertFalse(self.m._play([], self.dir, {}))
+                    child.assert_not_called()
+                    host.return_value.close.assert_called_once()
+                self.assertEqual(self.m.status()['state'], 'off')
+                self.assertFalse(self.m.status()['saved'])
+                self.assertEqual(marker.exists(), prior)
+                if prior:
+                    self.assertEqual(marker.read_bytes(), b'prior-session')
+
+    def test_pending_requires_save_ack_and_clean_exit(self):
+        marker = self.dir / 'session.pending'
+        for ack, clean in ((False, True), (True, False), (True, True)):
+            with self.subTest(ack=ack, clean=clean):
+                self.m.stop.clear()
+                marker.write_bytes(b'unconfirmed')
+                channel = mc_session.Channel()
+                def frame(i, kind, **fields):
+                    return (json.dumps(dict(v=1, session=channel.session, id=i, type=kind,
+                                            **fields)) + '\n').encode()
+                hello = frame(1, 'hello', pid=42, secret=channel.secret)
+                with patch('mc_host.Host') as host, patch.object(mc_session, 'Child') as child, \
+                     patch.object(mc_session, 'Channel', return_value=channel), \
+                     patch.object(mc_session.socket, 'socket') as socket, \
+                     patch.object(mc_session.select, 'select', side_effect=lambda r, *a: (r, [], [])):
+                    listener = socket.return_value.__enter__.return_value
+                    listener.accept.return_value = (socket.return_value, ('127.0.0.1', 0))
+                    peer = socket.return_value
+                    proc = child.return_value
+                    proc.pid = 42
+                    proc.wait.return_value = False
+                    proc.clean_exit.return_value = clean
+                    def receive(_):
+                        if not channel.rx:
+                            self.m.stop.set()
+                            return hello
+                        self.assertTrue(channel.stopping)
+                        self.assertEqual(marker.read_bytes(), b'unconfirmed')
+                        return frame(2, 'save_complete') if ack else b''
+                    peer.recv.side_effect = receive
+                    self.assertFalse(self.m._play([], self.dir, {}))
+                    sent = [json.loads(call.args[0])['type'] for call in peer.sendall.call_args_list]
+                    self.assertEqual(sent, ['save_exit'])
+                    self.assertEqual(proc.clean_exit.call_count, int(ack))
+                    proc.close.assert_called_once()
+                    host.return_value.close.assert_called_once()
+                self.assertEqual(self.m.status()['saved'], ack and clean)
+                self.assertEqual(self.m.status()['state'], 'off' if ack and clean else 'error')
+                if ack and clean:
+                    self.assertFalse(marker.exists())
+                else:
+                    self.assertEqual(marker.read_bytes(), b'unconfirmed')
 
     def test_crash_budget(self):
         # 用可控时钟检查五分钟窗口和退出闩锁，不实际等待退避时间。
@@ -372,7 +555,10 @@ emit(5,'save_complete')
             for _ in range(20):
                 self.m.action('start')
                 self.m.detach_view()
+            self.m.action('cancel')
             self.m.action('autostart',False)
+            self.assertFalse(self.m.status()['pending_start'])
+            self.assertFalse(self.m.stop.is_set())
             self.assertEqual(pid,self.m.status()['pid'])
             self.assertNotIn('synthetic-only',json.dumps(self.m.status()))
             self.m.action('logout')
