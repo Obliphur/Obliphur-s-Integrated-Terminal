@@ -184,7 +184,10 @@ class _AIHandlersMixin:
                 protocol=t_proto,
                 model=t_model,
             )
-            # 若前端只传 image_refs 而未传 base64，按需从 AttemptMediaStore 解码回填给多模态教师
+            expected_imgs = q_refs_raw or (matched_ex or {}).get("question_image_refs") or (matched_ex or {}).get("question_images") or []
+            if body.get("practice_mode") and len(q_urls) != len(expected_imgs):
+                return {"ok": False, "error": "题目配图未能完整读取，请检查原图后重试。"}
+            # 混合作答按页读取原图；尚未上传的页只在本次请求中使用，不把大图写入对话引用。
             resolved_student_urls: list[str] = []
             if isinstance(image_data, list):
                 resolved_student_urls = [str(u) for u in image_data if isinstance(u, str) and u.strip()]
@@ -192,6 +195,8 @@ class _AIHandlersMixin:
                 resolved_student_urls = [image_data.strip()]
             image_warnings: list[str] = []
             max_teacher_images = 6
+            if body.get("practice_mode") and len(resolved_student_urls) + len(image_refs) > max_teacher_images:
+                return {"ok": False, "error": f"单次最多提交 {max_teacher_images} 张作答图片，请分批提交。"}
             if len(resolved_student_urls) > max_teacher_images:
                 dropped_cnt = len(resolved_student_urls) - max_teacher_images
                 resolved_student_urls = resolved_student_urls[:max_teacher_images]
@@ -206,6 +211,12 @@ class _AIHandlersMixin:
                 decoded_urls: list[str] = []
                 failed_cnt = 0
                 for ref in image_refs:
+                    if isinstance(ref, dict) and "data_url" in ref:
+                        inline = str(ref["data_url"] or "").strip()
+                        if not inline.startswith("data:image/") or ";base64," not in inline:
+                            return {"ok": False, "error": "作答图片原图不可用，请重新添加。"}
+                        decoded_urls.append(inline)
+                        continue
                     sha = str(ref.get("sha256") or ref.get("id") or "").strip().lower() if isinstance(ref, dict) else str(ref or "").strip().lower()
                     if not sha:
                         failed_cnt += 1
@@ -226,6 +237,8 @@ class _AIHandlersMixin:
                         decoded_urls.append(f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}")
                     else:
                         failed_cnt += 1
+                if failed_cnt and body.get("practice_mode"):
+                    return {"ok": False, "error": f"有 {failed_cnt} 张作答图片读取失败，请重新添加后再提交。"}
                 if decoded_urls:
                     resolved_student_urls.extend(decoded_urls)
                     if len(resolved_student_urls) > max_teacher_images:
@@ -239,7 +252,7 @@ class _AIHandlersMixin:
                         return {"ok": False, "error": f"所选 {failed_cnt} 张图片均读取失败，请重新上传或拍摄后再提问。"}
                     image_warnings.append(f"所选 {failed_cnt} 张图片均读取失败，本次提问未附带图片。")
             elif image_refs and media_store is None:
-                if not resolved_student_urls and not prompt and not q_urls:
+                if body.get("practice_mode") or (not resolved_student_urls and not prompt and not q_urls):
                     return {"ok": False, "error": "媒体存储未就绪，无法读取所选图片，请重新上传或粘贴图片。"}
                 image_warnings.append("媒体存储未就绪，本次提问未附带已引用的图片。")
             # 题目配图始终排在最前，且不占用学生的 6 张作答图片配额
@@ -252,7 +265,8 @@ class _AIHandlersMixin:
             combined_refs: list[dict] = list(q_refs)
             for ref in image_refs:
                 if isinstance(ref, dict):
-                    combined_refs.append(ref)
+                    if "data_url" not in ref:
+                        combined_refs.append(ref)
                 elif ref:
                     combined_refs.append({"sha256": str(ref)})
             image_refs = combined_refs
@@ -266,7 +280,8 @@ class _AIHandlersMixin:
                 self._prune_jobs(self._teacher_jobs)
 
             learner_summary = self._build_learner_summary(course)
-            req_session_id = str(body.get("session_id") or body.get("training_session_id") or "").strip()
+            req_session_id = str(body.get("session_id") or body.get("training_session_id")
+                                 or (matched_ex or {}).get("training_session_id") or "").strip()
             comp_snap = self.store.get_competency_state() if hasattr(self.store, "get_competency_state") else {}
             ses_map_snap = (comp_snap.get("sessions") or {}) if isinstance(comp_snap, dict) else {}
             ses_obj_snap = ses_map_snap.get(req_session_id) if req_session_id else None

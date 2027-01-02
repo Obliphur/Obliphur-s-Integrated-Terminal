@@ -138,17 +138,17 @@ function pauseTrainingSpan() {
 }
 function resumeTrainingSpan() { _ensureTrainingSpanRunning(); }
 function _isIndependentCurrentQuestion(m) {
-  if (!m || m.currentConvertedToPractice) return false;
+  if (!m || m.currentConvertedToPractice || m.currentExercise?.converted_to_practice) return false;
   const mode = m.currentExercise?.effective_mode || m.trainingDecision?.effective_mode;
   if (mode) return mode !== 'practice';
   return m.trainingMode === 'independent';
 }
 function _currentModeBadgeMeta(m) {
   if (!m) return null;
-  if (m.currentConvertedToPractice) return { label: '辅助练习（本题已转练）', cls: 'is-practice' };
+  if (m.currentConvertedToPractice || m.currentExercise?.converted_to_practice) return { label: '辅助练习（本题已转练）', cls: 'is-practice' };
   const dec = m.trainingDecision;
   const mode = m.currentExercise?.effective_mode;
-  if (m.trainingSession && mode && mode !== dec?.effective_mode) {
+  if (mode && mode !== dec?.effective_mode) {
     const label = {test:'独立检验', practice:'辅助练习', review:'延迟复验', variant:'错因变式'}[mode];
     if (label) return { label, cls: mode === 'practice' ? 'is-practice' : (mode === 'review' ? 'is-review' : 'is-indep') };
   }
@@ -161,8 +161,9 @@ function _currentModeBadgeMeta(m) {
   return null;
 }
 function _checkUnifiedHintConvert(session, q, img) {
-  if (session.kind === 'practice' && session.trainingSession && _isIndependentCurrentQuestion(session) &&
-      /轻提示|给个提示|提示一下|思路卡住|卡住了|没思路|怎么下手|下一步/.test(String(q || ''))) {
+  if (session.kind === 'practice' && !session.detached && isPendingPractice(session.currentExercise) &&
+      !session.teacherConfirmed && _isIndependentCurrentQuestion(session) &&
+      /轻提示|给个提示|提示一下|思路卡住|卡住了|没思路|怎么下手|下一步|讲讲更简解法/.test(String(q || ''))) {
     session.pendingHintConvert = { text: q, images: img, questionId: session.currentExercise?.id };
     renderImmersiveOverlay();
     return true;
@@ -213,7 +214,7 @@ function _bindUnifiedBarEvents(m) {
     const pending = m.pendingHintConvert;
     if (!pending || m.advancing || m.busy || immersiveMode !== m) return;
     const sid = m.trainingSession?.id, qid = pending.questionId;
-    if (!sid || !qid || qid !== m.currentExercise?.id) {
+    if (!qid || qid !== m.currentExercise?.id) {
       m.error = '当前题目已变化，请重新请求提示。';
       m.pendingHintConvert = null;
       renderImmersiveOverlay();
@@ -222,7 +223,8 @@ function _bindUnifiedBarEvents(m) {
     m.advancing = true;
     let r;
     try {
-      r = await postAction({ type: 'training_session_convert_practice', session_id: sid, question_id: qid });
+      r = await postAction({ type: 'training_session_convert_practice', session_id: sid, question_id: qid,
+        course_id: m.subject, module_id: m.moduleId });
     } catch (err) {
       r = { ok: false, error: String(err.message || err) };
     } finally {
@@ -236,7 +238,8 @@ function _bindUnifiedBarEvents(m) {
     }
     // 仅本题转练，不改用于生成后续题目的训练决策。
     m.currentConvertedToPractice = true;
-    if (r.session) m.trainingSession = r.session;
+    if (!sid) m.currentExercise.converted_to_practice = true;
+    if (sid && r.session) m.trainingSession = r.session;
     m.error = '';
     m.pendingHintConvert = null;
     renderImmersiveOverlay();
@@ -282,13 +285,14 @@ function _buildAssessmentPlanBadge(m, ex) {
   return bits.length ? '<span class="pill" style="font-size:11.5px">评估：' + esc(bits.join(' · ')) + '</span>' : '';
 }
 function _buildTrainingGenPayload(m) {
-  if (!m || (!m.trainingSession && !m.trainingDecision)) return {};
+  if (!m) return {};
   const dec = m.trainingDecision || {};
   const out = {
     session_id: (m.trainingSession && m.trainingSession.id) || '',
     target_ability_id: dec.target_ability_id || '',
     question_type: m.trainingQuestionType || 'auto',
-    effective_mode: dec.effective_mode || m.trainingMode || 'smart',
+    effective_mode: m.trainingMode === 'practice' ? 'practice' :
+      (m.trainingMode === 'independent' ? 'test' : (dec.effective_mode || 'test')),
   };
   if (dec.difficulty_target !== undefined && dec.difficulty_target !== null) out.difficulty = dec.difficulty_target;
   if (dec.novelty_target !== undefined && dec.novelty_target !== null) out.novelty = dec.novelty_target;

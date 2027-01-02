@@ -1304,7 +1304,7 @@ private fun Classroom(
                     val role = if (action in listOf("grade", "generate")) action else "teacher"
                     val profile = settings.optString(role).takeIf { id -> config.configs().any { it.id == id } }
                         ?.let { config.profile(it) } ?: config.profile()
-                    val imageGenProfile = if (action == "generate") resolveImageGenProfile(store) else null
+                    val imageModels = if (action == "generate") questionImageModels(config, settings) else null
                     val staticSystem = buildString {
                         appendLine("你是${course.name}的主教师。方向：$label。请用纯文本，跟随学习者的语言。")
                         if (exitTeacher != null) appendLine("可以自然闲聊，也可以根据学生发来的文字和图片答疑。除非学生要求，不主动出题或评分。")
@@ -1368,12 +1368,11 @@ private fun Classroom(
                         }
                         when (action) {
                             "generate" -> {
-                                if (imageGenProfile != null) {
-                                    appendLine("出一道${targets?.label ?: difficulty}的完整练习，提供必要材料，不给答案、提示或解析。")
-                                    appendLine("【可选：生图模型题目配图】如果有现成的工具或纯文本/表格/公式方式可以准确生成或表达图像，不要使用生图模型。仅当确实需要现有方式难以表达的图像（如真实实验装置、写实场景、看图写作等）时，请只返回严格 JSON：{\"stem\":\"题干\",\"image_prompt\":\"具体白底教科书插图描述\",\"image_caption\":\"简短图注\",\"image_aspect_ratio\":\"4:3\"}；不需要生图时直接输出纯文本题干。")
-                                } else {
-                                    appendLine("出一道${targets?.label ?: difficulty}的完整练习，提供必要材料。只输出题干，不给答案、提示或解析。")
-                                }
+                                appendLine("出一道${targets?.label ?: difficulty}的完整练习。")
+                                appendLine(questionImagePromptRule(imageModels != null))
+                                if (imageModels != null) {
+                                    appendLine("需要配图时只返回严格 JSON：{\"stem\":\"完整题干\",\"image_prompt\":\"具体画面\",\"image_caption\":\"简短图注\",\"image_aspect_ratio\":\"4:3\"}。否则只输出纯文本题干。")
+                                } else appendLine("只输出纯文本题干。")
                                 if (targets != null) appendLine("难度和创新度采用百分制。基础模式优先练习必背清单和基本概念，避免跨模块综合。")
                                 appendLine("以下为近期题干摘要，请更换考点或情境，避免重复或只换数字。")
                                 appendLine(store.recentQuestionStems(course.id, unit).joinToString("\n"))
@@ -1401,30 +1400,10 @@ private fun Classroom(
                     check(rawReply.isNotEmpty()) { tr("教师未返回内容") }
                     var displayReply = rawReply
                     var generatedRefs: org.json.JSONArray? = null
-                    if (action == "generate" && imageGenProfile != null) {
-                        val unfenced = rawReply.removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
-                        val sIdx = unfenced.indexOf('{')
-                        val eIdx = unfenced.lastIndexOf('}')
-                        if (sIdx >= 0 && eIdx > sIdx) {
-                            val obj = runCatching { JSONObject(unfenced.substring(sIdx, eIdx + 1)) }.getOrNull()
-                            val parsedStem = obj?.optString("stem")?.trim().orEmpty()
-                            if (obj != null && parsedStem.isNotEmpty()) {
-                                displayReply = parsedStem
-                                val imgPrompt = obj.optString("image_prompt").trim()
-                                if (imgPrompt.isNotEmpty()) {
-                                    val ratio = obj.optString("image_aspect_ratio", "4:3").trim().ifBlank { "4:3" }
-                                    val caption = obj.optString("image_caption").trim().take(120)
-                                    val (rawBytes, mime) = Ai.generateImage(imageGenProfile.copy(task = "课程配图", module = "course"), imgPrompt, aspectRatio = ratio, imageSize = "1K")
-                                    val mediaStore = CourseMediaStore(OitApp.instance.core.dir)
-                                    val meta = JSONObject().put("role", "question").put("caption", caption).put("prompt", imgPrompt.take(240))
-                                    val rec = mediaStore.putBytes(rawBytes, mime = mime, makeThumb = true, enqueuePush = true, meta = meta)
-                                    val light = mediaStore.makeLightRef(rec).put("role", "question")
-                                    if (caption.isNotEmpty()) light.put("caption", caption)
-                                    light.put("prompt", imgPrompt.take(240))
-                                    generatedRefs = org.json.JSONArray().put(light)
-                                }
-                            }
-                        }
+                    if (action == "generate") {
+                        val question = parseCourseQuestion(rawReply)
+                        displayReply = question.stem
+                        generatedRefs = prepareQuestionImages(listOf(question), imageModels, "course").single()
                     }
                     if (curLesson != null && topic != null && action in listOf("lesson_start", "ask")) {
                         val parsed = parseLessonMarkers(rawReply)
@@ -1653,6 +1632,7 @@ private fun Classroom(
     OitCard {
         if (exercise != null && history.last().optString("action") != "generate") {
             Heading(tr("当前题目"))
+            QuestionImageStrip(exerciseImageRefs)
             SelectionContainer { CourseReading(exercise, 17) }
         }
         AnswerImages(attachments, busy, { busy = it }, { error = it })

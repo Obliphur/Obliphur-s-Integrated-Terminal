@@ -215,7 +215,17 @@ def clean_question_prompt(value: str) -> str:
 def question_text(ex: dict) -> str:
     """附带原始命题要求，和题干分开，历史记录不作为新指令。"""
     note = clean_question_prompt(ex.get("question_prompt"))
-    return (f"【原出题提示词】{note}\n" if note else "") + str(ex.get("stem") or "")
+    stem = str(ex.get("stem") or "")
+    options = ex.get("options") or []
+    if isinstance(options, list):
+        for i, option in enumerate(options):
+            label = chr(65 + i)
+            if isinstance(option, dict):
+                label = option.get("label") or label
+                option = option.get("text")
+            if option:
+                stem += f"\n{label}. {option}"
+    return (f"【原出题提示词】{note}\n" if note else "") + stem
 
 
 def _stem_summary(stem: str) -> str:

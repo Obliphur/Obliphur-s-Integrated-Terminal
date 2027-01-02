@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import re
 import threading
 import time
 import urllib.parse
@@ -1131,78 +1132,59 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
                 profiles.append(prof)
         return profiles
 
-    def _verify_exercise(self, exercise: dict | None, subject: str) -> dict | None:
-        if not isinstance(exercise, dict):
-            return exercise
-        from course.question_media_review import (
-            _has_question_media,
-            prepare_diagram_screenshot,
-            review_question_images,
-        )
+    def _review_exercise_draft(self, exercise: dict, subject: str) -> dict:
+        """仅在内存中核验；独立解题与学生看到的必须是同一版配图。"""
+        from course.question_media_review import _has_question_media, review_question_images
 
+        media = getattr(self, "attempt_media", None)
         out = dict(exercise)
-        # 工具绘图先实际渲染并截成图片，后续检验、阅卷与主教师都查看同一张截图。
-        if str(out.get("diagram_svg") or "").strip():
-            try:
-                out = prepare_diagram_screenshot(
-                    out,
-                    getattr(self, "attempt_media", None),
-                    subject=str(subject or ""),
-                )
-            except Exception as exc:
-                raise RuntimeError(f"题目配图截图失败，拒绝返回未核验题目：{str(exc)[:300]}") from exc
 
-        # 检验模型可选：未设置时跳过题目内容检验。
+        def review_figures(draft: dict, rounds: int = 2) -> dict:
+            reviewed = review_question_images(
+                draft, subject=subject, reviewer_profiles=self._image_review_profiles(),
+                image_gen_profile=self._ai_profile("image_generator"), media_store=media,
+                max_rounds=rounds,
+            )
+            result = reviewed.get("image_verification") or {}
+            if result.get("status") not in {"passed", "fixed"}:
+                reason = result.get("error") or result.get("reason") or "未收到有效的视觉审核结果"
+                raise RuntimeError(f"题目配图未通过视觉核验：{str(reason)[:300]}")
+            return reviewed
+
+        has_media = _has_question_media(out)
+        if has_media:
+            out = review_figures(out)
+
         verifier = self._ai_profile("verifier")
         if isinstance(verifier, dict) and verifier:
-            try:
-                from course.course_ai import verify_and_correct_exercise
-                corrected = verify_and_correct_exercise(
-                    verifier,
-                    out,
-                    subject=subject,
-                    media_store=getattr(self, "attempt_media", None),
-                )
-                if isinstance(corrected, dict):
-                    out = dict(corrected)
-                if not str(out.get("solution") or "").strip():
-                    raise RuntimeError("检验模型未返回完整解析，拒绝返回空解析题目。")
-            except Exception as exc:
-                prev_v = out.get("verification") if isinstance(out.get("verification"), dict) else {}
-                out["verification"] = {
-                    **prev_v,
-                    "status": "error",
-                    "ok": False,
-                    "error": str(exc)[:300] or "核验异常",
-                }
-                if not str(out.get("solution") or "").strip():
-                    raise RuntimeError("检验模型调用失败且题目没有完整解析，拒绝返回空解析题目。") from exc
+            from course.course_ai import verify_and_correct_exercise
+            original_stem = out.get("stem")
+            out = verify_and_correct_exercise(verifier, out, subject=subject, media_store=media)
+            if not out.get("verified") or not str(out.get("solution") or "").strip():
+                reason = (out.get("verification") or {}).get("error_message") or "未获得完整解答"
+                raise RuntimeError(f"题目未通过独立检验：{str(reason)[:300]}")
+            if has_media and out.get("stem") != original_stem:
+                # 解题时改动了题干，只复核一致性，不允许再改图令刚得到的答案失效。
+                first = out["image_verification"]
+                out = review_figures(out, rounds=1)
+                if first.get("status") == "fixed":
+                    out["image_verification"] = first
+        # 有些模型只在题干中引用图片，连绘图请求都没有给出。
+        if not has_media and re.search(
+            r"如图\s*[甲乙丙丁一二三四0-9]*\s*(?:所示|[，,：:])|(?:下图|上图|附图)(?!书|片库)"
+            r"|(?:^|[，。；：\s])图中|[见据读看]图[一二三四0-9]|!\[[^\]]*\]\(|(?:as shown in|see) the (?:figure|diagram|picture)",
+            str(out.get("stem") or ""), re.I,
+        ):
+            raise RuntimeError("题干引用了未提供的配图，请重新出题。")
+        if not str(out.get("solution") or "").strip():
+            raise RuntimeError("题目没有完整解析，请重新出题。")
+        return out
 
-        # verifier 可能返回新的 diagram_svg，必须重新截图后再统一核验；任何题图都不能绕过核验。
-        if str(out.get("diagram_svg") or "").strip():
-            try:
-                out = prepare_diagram_screenshot(
-                    out,
-                    getattr(self, "attempt_media", None),
-                    subject=str(subject or ""),
-                )
-            except Exception as exc:
-                raise RuntimeError(f"修正后的题目配图截图失败，拒绝返回未核验题目：{str(exc)[:300]}") from exc
-        if _has_question_media(out):
-            try:
-                out = review_question_images(
-                    out,
-                    subject=str(subject or ""),
-                    reviewer_profiles=self._image_review_profiles(),
-                    image_gen_profile=self._ai_profile("image_generator"),
-                    media_store=getattr(self, "attempt_media", None),
-                )
-                image_status = str((out.get("image_verification") or {}).get("status") or "")
-                if image_status in {"failed_unverified", "error", "screenshot_failed", "failed"}:
-                    raise RuntimeError("题目配图未通过视觉核验，拒绝返回未核验题目。")
-            except Exception as exc:
-                raise RuntimeError(f"题目配图核验失败，拒绝返回未核验题目：{str(exc)[:300]}") from exc
-
+    def _verify_exercise(self, exercise: dict | None, subject: str) -> dict | None:
+        """复核既有题时按原题号更新；新题由学科仓库在核验后首次写入。"""
+        if not isinstance(exercise, dict):
+            return exercise
+        out = self._review_exercise_draft(exercise, subject)
         if out == exercise:
             return out
         store = self._practice_store(subject)

@@ -392,8 +392,10 @@ COURSE_HEAD_CSS = r"""<!DOCTYPE html>
   .immersive-overlay {
     position: fixed; inset: 0; z-index: 40;
     background: var(--bg); color: var(--text);
-    display: flex; flex-direction: column;
+    display: flex; flex-direction: column; overflow: auto;
   }
+  .immersive-overlay > .err-banner { flex:none; max-height:4rem; overflow:auto; overflow-wrap:anywhere; }
+  .immersive-overlay > .im-convert-box { flex:none; }
   .im-options { flex:none; max-height:30vh; overflow:auto; border-bottom:1px solid var(--border); }
   .im-options summary, .im-feedback summary { cursor:pointer; padding:.4rem .8rem; font-size:13px; }
   .im-options .row { padding:.4rem .8rem; flex-wrap:wrap; }
@@ -412,15 +414,44 @@ COURSE_HEAD_CSS = r"""<!DOCTYPE html>
     flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(18rem, 36%) minmax(0, 1fr);
     gap: 14px; padding: 14px; overflow: hidden;
   }
+  /* 极矮窗口由覆盖层整体滚动；普通窗口仅题面、消息、工具及答案各自滚动。 */
   .immersive-stack {
-    flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px;
-    padding: 14px; max-width: 68rem; width: 100%; margin: 0 auto; overflow: hidden;
+    flex:1; min-height:340px; display:flex; flex-direction:column;
+    padding:10px; max-width:114rem; width:100%; margin:0 auto;
+  }
+  .immersive-stack .im-question {
+    flex:none; min-width:0; height:clamp(100px,var(--question-height,48%),calc(100% - 216px));
+    overflow:auto; overflow-wrap:anywhere; scrollbar-gutter:stable; user-select:text;
+  }
+  .im-question > *, .im-messages > * { flex:none; min-width:0; }
+  .im-question .im-choices { grid-template-columns:minmax(0,1fr); }
+  .im-question .q-diagram svg { display:block; margin-inline:auto; }
+  .q-media-list { display:flex; flex-wrap:wrap; justify-content:center; gap:10px; margin:8px 0; }
+  .q-media-list figure { margin:0; min-width:0; max-width:100%; }
+  .q-media-list img { display:block; margin:auto; width:auto; height:auto; max-width:100%; max-height:clamp(240px,54vh,660px);
+    border-radius:8px; border:1px solid var(--border); background:#fff; cursor:zoom-in; }
+  .im-divider { flex:0 0 14px; display:grid; place-items:center; cursor:ns-resize;
+    touch-action:none; user-select:none; outline-offset:-2px; }
+  .im-divider::before { content:''; width:48px; height:4px; border-radius:8px; background:var(--border-strong); }
+  .im-divider:is(:hover,:active,:focus-visible)::before { background:var(--accent); }
+  @media (min-width:980px) {
+    .immersive-stack { flex-direction:row; min-height:222px; }
+    .immersive-stack .im-question { height:auto; width:clamp(340px,var(--question-width,54%),calc(100% - 394px)); }
+    #imQuestionResizer { cursor:ew-resize; }
+    #imQuestionResizer::before { width:4px; height:48px; }
   }
   .im-chat-col {
-    min-height: 0; display: flex; flex-direction: column;
+    min-height:202px; min-width:0; display: flex; flex-direction: column;
     background: var(--bg-card); border: 1px solid var(--border); border-radius: 0.7rem;
     overflow: hidden;
   }
+  .im-composer { flex:none; display:flex; flex-direction:column; gap:6px; min-height:108px;
+    max-height:calc(100% - 78px); padding:0 10px 8px; background:var(--bg-card); }
+  .im-tools { flex:0 1 auto; min-height:30px; max-height:24vh; overflow:auto; }
+  .im-tools > * + * { margin-top:6px; }
+  .im-answer { display:flex; align-items:stretch; gap:8px; flex:1 1 var(--answer-height,64px); min-height:64px; }
+  .im-answer .textarea { flex:1; min-width:0; min-height:0; margin:0; resize:none; overflow-y:auto; }
+  .im-answer > div { width:min(154px,48%); justify-content:flex-end; }
   .im-messages {
     flex: 1; min-height: 0; overflow-y: auto; padding: 14px;
     display: flex; flex-direction: column; gap: 10px;
@@ -894,6 +925,19 @@ COURSE_HEAD_CSS = r"""<!DOCTYPE html>
     min-width: 118px;
   }
   .im-cam-preview-actions .btn { width: 100%; justify-content: center; }
+  .im-viewer {
+    position:fixed; inset:0; z-index:10050; display:grid; place-items:center;
+    background:rgba(15,24,20,.82); cursor:zoom-out;
+  }
+  .im-viewer-panel {
+    display:flex; flex-direction:column; gap:8px; padding:10px; width:94vw; height:92vh;
+    background:var(--bg-card); border-radius:10px; cursor:default;
+  }
+  .im-viewer-bar { display:flex; justify-content:flex-end; }
+  .im-viewer-stage { position:relative; flex:1; min-height:0; overflow:auto; background:#202622; border-radius:6px; }
+  .im-viewer-content { display:grid; place-items:center; width:max-content; height:max-content; min-width:100%; min-height:100%; }
+  .im-viewer-content img { display:none; max-width:none; max-height:none; }
+  .im-viewer-status { position:absolute; inset:0; display:grid; place-items:center; color:#fff; }
   .im-editor-panel {
     background: var(--bg-card); border: 1px solid var(--border); border-radius: 0.65rem;
     padding: 12px; max-width: 94vw; max-height: 92vh; min-width: min(360px, 90vw);

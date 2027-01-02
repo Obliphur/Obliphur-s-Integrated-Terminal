@@ -10,7 +10,7 @@ import re
 import threading
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Callable
 
 from ai_assist.quality import practice_profile
 from .course_ai import call_model_text
@@ -20,7 +20,7 @@ from .gaokao_rubric import (
     format_axis_rubric,
     clean_question_prompt, question_text,
     norm_objective_answer, parse_eval_verdict,
-    planned_coverage, practice_hint, record_practice_result, remember_exercise, restore_practice_state,
+    planned_coverage, practice_hint, record_practice_result, restore_practice_state,
     module_targets, pick_next_basic_item, update_module_targets,
 )
 from .competency_framework import extract_competency_evidence
@@ -188,7 +188,7 @@ class GaokaoEnglishStore(GaokaoListSubjectStore):
                 res["ai_error"] = err_msg
             return res
 
-    def generate_exercise(self, ai_store: Any, module_id: str, difficulty: str = "standard", focus: str = "", *, profile: dict | None = None, image_gen_profile: dict | None = None, keep_current: bool = False, question_prompt: str = "", competency_prompt: str = "", learner_context: str = "", generate_solution: bool = True) -> dict[str, Any]:
+    def generate_exercise(self, ai_store: Any, module_id: str, difficulty: str = "standard", focus: str = "", *, profile: dict | None = None, image_gen_profile: dict | None = None, keep_current: bool = False, question_prompt: str = "", competency_prompt: str = "", learner_context: str = "", generate_solution: bool = True, review_draft: Callable[[dict, str], dict] | None = None) -> dict[str, Any]:
         question_prompt = clean_question_prompt(question_prompt)
         mod = self.get_module(module_id)
         mid = mod["id"]
@@ -231,6 +231,7 @@ class GaokaoEnglishStore(GaokaoListSubjectStore):
         if not prof:
             raise RuntimeError("未检测到可用的出题模型配置，请先在「模型与上下文」中配置出题模型。")
         with self._lock:
+            expected_id = self._current_exercise_id(mid)
             dedup_hint = practice_hint(self._state, mid, question_prompt)
         user_data_ctx = self._compose_generation_learner_context(mid, learner_context, ai_store=ai_store)
         raw_text = call_model_text(
@@ -253,6 +254,7 @@ class GaokaoEnglishStore(GaokaoListSubjectStore):
         q_refs, q_fallback = materialize_question_image(
             parsed,
             diagram_svg=diagram_svg,
+            require_requested=True,
             image_gen_profile=img_prof,
             media_store=getattr(self, "_media_store", None),
             subject=self.course_id,
@@ -291,16 +293,7 @@ class GaokaoEnglishStore(GaokaoListSubjectStore):
         }
         if isinstance(parsed.get("assessment_plan"), list):
             item["assessment_plan"] = copy.deepcopy(parsed["assessment_plan"])
-        with self._lock:
-            cur_list = self._state.setdefault("exercises", {}).setdefault(mid, [])
-            if keep_current and cur_list and isinstance(cur_list[0], dict) and cur_list[0].get("stem"):
-                self._state.setdefault("exercise_queue", {}).setdefault(mid, []).append(item)
-            else:
-                cur_list.insert(0, item)
-                self._state["exercises"][mid] = cur_list[:30]
-            remember_exercise(self._state, item)
-            self._save()
-            return copy.deepcopy(item)
+        return self._publish_exercise(item, expected_id, keep_current, review_draft)
 
     @guard_submission
     def submit_attempt(

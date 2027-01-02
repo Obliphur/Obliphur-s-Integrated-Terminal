@@ -648,7 +648,9 @@ function renderQuestionMediaHtml(ex) {
     if (!norm) return;
     const orig = _mediaUrlWithToken(norm.orig_url || norm.thumb_url);
     const caption = (r && typeof r === 'object' && r.caption) ? String(r.caption) : '';
-    items.push({ src: orig, zoom: orig, caption, idx: idx + 1 });
+    const width = Number(norm.width), height = Number(norm.height);
+    const dimensions = width > 0 && height > 0 ? ' width="' + width + '" height="' + height + '"' : '';
+    items.push({ src: orig, zoom: orig, caption, idx: idx + 1, dimensions });
   });
   if (!items.length && fallbacks.length) {
     fallbacks.forEach((u, idx) => {
@@ -659,11 +661,11 @@ function renderQuestionMediaHtml(ex) {
     });
   }
   if (items.length) {
-    out += '<div class="q-media-list" style="display:flex;flex-wrap:wrap;gap:10px;margin:8px 0">' +
+    out += '<div class="q-media-list">' +
       items.map(it =>
-        '<figure style="margin:0;max-width:100%">' +
-          '<img src="' + esc(it.src) + '" data-ac-zoom="' + esc(it.zoom) + '" alt="' + esc(it.caption || ('题目配图 ' + it.idx)) + '" ' +
-            'style="max-width:100%;max-height:360px;border-radius:8px;border:1px solid var(--border);background:#fff;cursor:zoom-in;display:block" />' +
+        '<figure>' +
+          '<img src="' + esc(it.src) + '" data-ac-zoom="' + esc(it.zoom) + '" alt="' + esc(it.caption || ('题目配图 ' + it.idx)) + '"' +
+            (it.dimensions || '') + ' />' +
           (it.caption ? '<figcaption class="dim" style="font-size:12px;margin-top:4px">' + esc(it.caption) + '</figcaption>' : '') +
         '</figure>'
       ).join('') +
@@ -673,7 +675,8 @@ function renderQuestionMediaHtml(ex) {
 }
 
 function questionContext(ex) {
-  return (ex.question_prompt ? '【原出题提示词】' + ex.question_prompt + '\n' : '') + (ex.stem || '');
+  const options = Array.isArray(ex.options) ? ex.options.map(o => (o.label || '') + '. ' + (o.text || '')) : [];
+  return (ex.question_prompt ? '【原出题提示词】' + ex.question_prompt + '\n' : '') + [ex.stem || '', ...options].join('\n');
 }
 function clearPrompt(mid, value) {
   if (questionPrompts.get(mid) !== value) return;

@@ -11,7 +11,7 @@ import re
 import threading
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Callable
 
 from i18n import tr
 
@@ -24,7 +24,7 @@ from .gaokao_rubric import (
     extract_json_object, format_axis_rubric,
     clean_question_prompt, question_text,
     parse_eval_verdict,
-    planned_coverage, practice_hint, record_practice_result, remember_exercise, restore_practice_state,
+    planned_coverage, practice_hint, record_practice_result, restore_practice_state,
     module_targets, pick_next_basic_item, update_module_targets,
 )
 from .competency_framework import extract_competency_evidence
@@ -434,7 +434,7 @@ class GaokaoPhysicsStore(GaokaoSingleSubjectStore):
             self._save()
         return copy.deepcopy(idx_obj)
 
-    def generate_exercise(self, module_id: str, *, profile: dict | None = None, image_gen_profile: dict | None = None, difficulty: int | None = None, novelty: int | None = None, keep_current: bool = False, question_prompt: str = "", competency_prompt: str = "", learner_context: str = "", generate_solution: bool = True) -> dict[str, Any]:
+    def generate_exercise(self, module_id: str, *, profile: dict | None = None, image_gen_profile: dict | None = None, difficulty: int | None = None, novelty: int | None = None, keep_current: bool = False, question_prompt: str = "", competency_prompt: str = "", learner_context: str = "", generate_solution: bool = True, review_draft: Callable[[dict, str], dict] | None = None) -> dict[str, Any]:
         question_prompt = clean_question_prompt(question_prompt)
         mid = module_id if module_id in PHYSICS_MODULE_MAP else "P03"
         if not profile:
@@ -448,6 +448,7 @@ class GaokaoPhysicsStore(GaokaoSingleSubjectStore):
             nov = min(25, max(0, min(100, base_nov))) if basic_mode else max(0, min(100, base_nov))
             idx_entries = self._module_raw_entries(mid)
             cov = planned_coverage(self._state, mid)
+            expected_id = self._current_exercise_id(mid)
             dedup_hint = practice_hint(self._state, mid, question_prompt)
         pref_ids = self.completed_lesson_item_ids(mid) if basic_mode else None
         basic_target_id, basic_target_text, cov_done, cov_total = (
@@ -497,6 +498,7 @@ class GaokaoPhysicsStore(GaokaoSingleSubjectStore):
         q_refs, q_fallback = materialize_question_image(
             obj,
             diagram_svg=diagram_svg,
+            require_requested=True,
             image_gen_profile=image_gen_profile,
             media_store=getattr(self, "_media_store", None),
             subject=self.course_id,
@@ -532,15 +534,7 @@ class GaokaoPhysicsStore(GaokaoSingleSubjectStore):
         if isinstance(obj.get("assessment_plan"), list):
             ex["assessment_plan"] = copy.deepcopy(obj["assessment_plan"])
 
-        with self._lock:
-            cur_existing = (self._state.get("exercises") or {}).get(mid)
-            if keep_current and isinstance(cur_existing, dict) and cur_existing.get("stem"):
-                self._state.setdefault("exercise_queue", {}).setdefault(mid, []).append(ex)
-            else:
-                self._state["exercises"][mid] = ex
-            remember_exercise(self._state, ex)
-            self._save()
-        return copy.deepcopy(ex)
+        return self._publish_exercise(ex, expected_id, keep_current, review_draft)
 
     @guard_submission
     def submit_exercise(

@@ -1123,6 +1123,88 @@ def test_handler_evidence_retry_upsert():
         assert second["evidence_text"] == "订正后正确"
 
 
+def test_review_before_practice_publication():
+    """审核失败不得替换当前题、污染排队题或登记训练；解题必须使用重排后的图。"""
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    from course.gaokao_rubric import question_text
+    from course.oep_math import OEPMathStore
+    from pages.course_page.page import CoursePage
+
+    with tempfile.TemporaryDirectory() as td:
+        page = object.__new__(CoursePage)
+        page.store = CourseStore(td)
+        page.oep_math = OEPMathStore(td, course_store=page.store)
+        page.gaokao_physics = SimpleNamespace(snapshot=lambda: {})
+        page.gaokao_chinese = page.gaokao_chemistry = page.gaokao_biology = page.gaokao_english = None
+        page.ai_store = SimpleNamespace()
+        page.attempt_media = None
+        page._ai_profile = lambda role: None
+        for stem in ("如下图所示，求角度。", "下图为电路示意图。", "See the diagram below."):
+            try:
+                page._review_exercise_draft({"stem": stem, "solution": "解答"}, "oep")
+                raise AssertionError("缺少题图的题目不应通过审核")
+            except RuntimeError as exc:
+                assert "未提供的配图" in str(exc)
+        plain = {"stem": "求函数图像与横轴的交点。", "solution": "解答"}
+        assert page._review_exercise_draft(plain, "oep") == plain
+        page._ai_profile = lambda role: {"model": "mock"} if role in ("generator", "verifier") else None
+        page.store.save_competency_framework("oep", build_pilot_framework("oep"))
+        session = page._handle_report_action("training_session_start", {
+            "course_id": "oep", "mode": "independent", "scope": "chapter", "scope_ids": ["M01"],
+        })["session"]
+        body = {"module_id": "M01", "session_id": session["id"]}
+        initial = {"stem": "原题", "answer": "1", "solution": "原解"}
+        with patch("course.oep_math.call_model_text", return_value=json.dumps(initial)):
+            old = page.oep_math.generate_exercise("M01", profile={"model": "mock"})
+        draft = {"stem": "观察图形", "answer": "A", "question_type": "choice", "options": ["甲", "乙"],
+                 "diagram_svg": '<svg viewBox="0 0 100 80"><circle cx="45" cy="40" r="22"/></svg>'}
+        before = copy.deepcopy(page.store.get_competency_state()["sessions"][session["id"]])
+        with patch("course.oep_math.call_model_text", return_value=json.dumps(draft)), patch(
+            "course.question_media_review.review_question_images",
+            return_value={"image_verification": {"status": "failed_unverified", "reason": "字号过小"}},
+        ):
+            for keep in (False, True):
+                r = page._handle_gaokao_action("oep_generate_exercise", dict(body, keep_current=keep))
+                assert not r["ok"] and "字号过小" in r["error"], r
+        assert page.store.get_competency_state()["sessions"][session["id"]] == before
+        reopened = OEPMathStore(td, course_store=CourseStore(td))
+        for st in (page.oep_math, reopened):
+            snap = st.snapshot("oep")
+            assert snap["current_exercise"]["id"] == old["id"] and not snap["exercise_queue"]
+            assert [x["id"] for x in st._state["recent_questions"]["M01"]] == [old["id"]]
+
+        convert = {"course_id": "oep", "module_id": "M01", "question_id": old["id"]}
+        action = "training_session_convert_practice"
+        assert not page._handle_report_action(action, dict(convert, question_id="stale"))["ok"]
+        assert page._handle_report_action(action, convert)["ok"]
+        assert page.oep_math.snapshot("oep")["current_exercise"]["converted_to_practice"]
+
+        steps = []
+        def review(ex, **kwargs):
+            steps.append(kwargs["max_rounds"])
+            out = dict(ex)
+            out.pop("diagram_svg", None)
+            out["question_images"] = ["重排后"]
+            out["image_verification"] = {"status": "fixed" if len(steps) == 1 else "passed"}
+            return out
+
+        def solve(profile, ex, **kwargs):
+            assert ex["question_images"] == ["重排后"] and not ex.get("diagram_svg")
+            assert "A. 甲\nB. 乙" in question_text(ex)
+            steps.append("解题")
+            return dict(ex, verified=True, stem="修订题干", solution="最终解答")
+
+        with patch("course.oep_math.call_model_text", return_value=json.dumps(draft)), patch(
+            "course.question_media_review.review_question_images", side_effect=review,
+        ), patch("course.course_ai.verify_and_correct_exercise", side_effect=solve):
+            result = page._handle_gaokao_action("oep_generate_exercise", body)
+        assert result["ok"] and steps == [2, "解题", 1], result
+        final = result["exercise"]
+        assert final["solution"] == "最终解答" and final["image_verification"]["status"] == "fixed"
+        assert page.store.get_competency_state()["sessions"][session["id"]]["current_question"]["stem"] == "修订题干"
+
+
 def test_immersive_teacher_confirmation_feeds_learning_report():
     """沉浸式刷题经主教师 [NEXT_READY] 确认也应写入学习报告；转练题按辅助练习计量，本次训练按场次筛选。"""
     from types import SimpleNamespace
@@ -1182,14 +1264,17 @@ def test_immersive_teacher_confirmation_feeds_learning_report():
         assert ses_now["current_question"]["question_id"] == ex1["id"], ses_now
         assert ex1["id"] in ses_now["question_ids"], ses_now
 
-        page.ai_store = SimpleNamespace(ask_teacher=lambda **kw: {
-            "exchange": {"id": 123, "reply": "做对了！[NEXT_READY]"}, "context": {},
-        })
+        seen = {}
+        def teacher(**kw):
+            seen.update(kw)
+            return {"exchange": {"id": 123, "reply": "做对了！[NEXT_READY]"}, "context": {}}
 
-        def _ask_and_wait(ex_id):
+        page.ai_store = SimpleNamespace(ask_teacher=teacher)
+
+        def _ask_and_wait(ex_id, **extra):
             r = page._handle_ai_action("ai_teacher_ask", {
                 "course": "oep", "unit": "M01", "prompt": "交卷",
-                "exercise_id": ex_id, "practice_mode": True,
+                "exercise_id": ex_id, "practice_mode": True, **extra,
             })
             assert r and r.get("ok") and r.get("job_id"), r
             for _ in range(300):
@@ -1200,8 +1285,13 @@ def test_immersive_teacher_confirmation_feeds_learning_report():
             raise AssertionError("teacher ask job timeout")
 
         # N0：主教师确认后，本次作答要写入 competency.evidence 并计入学习报告
-        st1 = _ask_and_wait(ex1["id"])
+        # 一页尚未入库、一页为原图引用：按提交顺序传原图，历史只保留轻量引用。
+        page.attempt_media = SimpleNamespace(read_bytes=lambda sha, **kw: (b"b", "image/png"))
+        url = "data:image/png;base64,"
+        ref = {"sha256": "1" * 64}
+        st1 = _ask_and_wait(ex1["id"], image_refs=[{"data_url": url + "YQ=="}, ref])
         assert st1.get("status") == "done" and st1.get("teacher_confirmed") is True, st1
+        assert seen["image_data"] == [url + "YQ==", url + "Yg=="] and seen["image_refs"] == [ref]
         comp = store.get_competency_state()
         evs1 = [ev for ev in comp["evidence"].values() if ev.get("question_id") == ex1["id"]]
         assert evs1, "teacher confirmation must write competency evidence"
@@ -1981,6 +2071,7 @@ def main() -> None:
     test_nav_order_and_course_html_js_syntax()
     test_phases_one_to_five_invariants()
     test_vision_evidence_and_loop_metrics()
+    test_review_before_practice_publication()
     test_immersive_teacher_confirmation_feeds_learning_report()
     test_builtin_formal_sessions_feed_competency_report()
     test_session_binding_and_question_evidence_isolation()

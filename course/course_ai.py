@@ -938,8 +938,9 @@ def verify_and_correct_exercise(
             protocol=str(prof.get("protocol") or "openai"),
             model=str(prof.get("model") or ""),
         )
-        has_q_media = bool(q_urls or exercise.get("question_image_refs") or exercise.get("question_images"))
-        can_send_imgs = bool(q_urls) and check_vision_profile(prof)[0]
+        expected_images = exercise.get("question_image_refs") or exercise.get("question_images") or []
+        has_q_media = bool(q_urls or expected_images)
+        can_send_imgs = bool(q_urls) and len(q_urls) == len(expected_images) and check_vision_profile(prof)[0]
         if has_q_media and not can_send_imgs:
             last_err_kind = "vision_unavailable"
             last_err_msg = "配图题检验模型无法读取或不支持题目图片，无法完成内容核验"
@@ -2256,6 +2257,8 @@ class CourseAIStore:
         if guide_text:
             sent_q = f"{sent_q}\n\n{guide_text}" if sent_q else guide_text
         text_fallback_prompt = sent_q or "请看我附上的作答/草稿图片并点评。"
+        if practice_key and img and prof.get("supports_vision") is False:
+            raise ValueError("本轮刷题含图片，请选择支持看图的主教师模型。")
         if only_question_imgs and prof.get("supports_vision") is False:
             user_content: Any = f"{text_fallback_prompt}\n[注：本题附有配图，但当前主教师模型不支持查看图片]"
         elif img:
@@ -2270,7 +2273,7 @@ class CourseAIStore:
                 )
                 sent_with_imgs = True
             except ValueError:
-                if only_question_imgs:
+                if only_question_imgs and not practice_key:
                     user_content = f"{text_fallback_prompt}\n[注：本题附有配图，但图片加载失败]"
                 else:
                     raise
@@ -2342,9 +2345,10 @@ class CourseAIStore:
             try:
                 return call_model_text(local_prof, sys_to_send, local_msgs, cache=True)
             except Exception as exc:
-                # 纯文字追问也可能携带历史图片。只允许降级历史图和题图，保留学生本轮作答。
+                # 可去掉历史图片重试，但刷题时不能去掉本轮题图或作答图。
                 has_history_images = any(isinstance(m.get("content"), list) for m in msgs[:-1])
-                if has_history_images or (sent_with_imgs and only_question_imgs):
+                omit_current = sent_with_imgs and only_question_imgs and not practice_key
+                if has_history_images or omit_current:
                     from .vision_pipeline import _is_vision_error
                     if _is_vision_error(exc):
                         local_msgs = list(msgs)
@@ -2353,7 +2357,7 @@ class CourseAIStore:
                             if not isinstance(parts, list):
                                 continue
                             current = i == len(msgs) - 1
-                            if current and not only_question_imgs:
+                            if current and not omit_current:
                                 continue
                             text = "\n".join(p["text"] for p in parts if isinstance(p, dict) and p.get("text"))
                             if current:

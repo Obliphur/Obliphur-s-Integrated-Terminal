@@ -2,6 +2,9 @@ package com.obliphur.oit.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.horizontalScroll
@@ -13,7 +16,12 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -25,6 +33,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.obliphur.oit.OitApp
 import com.obliphur.oit.ai.Ai
 import com.obliphur.oit.ai.AiError
+import com.obliphur.oit.ai.decodeSoftwareBitmap
+import com.obliphur.oit.ai.enforceProtocolBytes
 import com.obliphur.oit.core.*
 import kotlinx.coroutines.*
 import org.json.JSONArray
@@ -36,40 +46,66 @@ internal fun QuestionPromptField(value: String, busy: Boolean, change: (String) 
         label = { Text(tr("出题提示词（选填）")) }, singleLine = true)
 }
 
+private fun JSONArray.imageHash(index: Int): String {
+    val ref = optJSONObject(index) ?: return ""
+    return ref.optString("sha256").ifBlank { ref.optString("id") }.trim().lowercase()
+}
+
 @Composable
 internal fun QuestionImageStrip(questionImageRefs: JSONArray?) {
     if (questionImageRefs == null || questionImageRefs.length() == 0) return
-    val o = LocalOit.current
-    val mediaStore = remember(OitApp.instance.core.dir) { CourseMediaStore(OitApp.instance.core.dir) }
-    val items = remember(questionImageRefs.toString()) {
-        buildList {
-            for (i in 0 until questionImageRefs.length()) {
-                val obj = questionImageRefs.optJSONObject(i) ?: continue
-                val sha = obj.optString("sha256").ifBlank { obj.optString("id") }.trim().lowercase()
-                if (sha.isNotEmpty()) add(sha to obj.optString("caption"))
+    val media = remember { CourseMediaStore(OitApp.instance.core.dir) }
+    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        for (i in 0 until questionImageRefs.length()) {
+            val sha = questionImageRefs.imageHash(i)
+            val caption = questionImageRefs.optJSONObject(i)?.optString("caption").orEmpty()
+            val label = caption.ifBlank { "图片 ${i + 1}" }
+            var enlarged by remember(sha) { mutableStateOf(false) }
+            var retry by remember(sha) { mutableIntStateOf(0) }
+            key(sha, retry) {
+                var loading by remember { mutableStateOf(true) }
+                val preview by produceState<ImageBitmap?>(null) {
+                    value = withContext(Dispatchers.IO) {
+                        (media.readBytes(sha) ?: media.getThumb(sha))?.let { decodePreviewImage(it) }
+                    }
+                    loading = false
+                }
+                val bmp = preview
+                if (bmp != null) {
+                    Image(bmp, label, Modifier.widthIn(max = 640.dp).heightIn(max = 340.dp)
+                        .aspectRatio(bmp.width.toFloat() / bmp.height).clip(RoundedCornerShape(10.dp))
+                        .clickable(onClickLabel = "放大查看") { enlarged = true }, contentScale = ContentScale.Fit)
+                    if (enlarged) QuestionImageDialog(media, sha, bmp, label) { enlarged = false }
+                } else if (loading) Dim("图片加载中")
+                else PlainButton("图片未就绪，重新加载") { retry++ }
+                if (caption.isNotBlank()) Dim(caption, size = 12)
             }
         }
     }
-    if (items.isEmpty()) return
-    var loaded by remember(items) { mutableStateOf<List<Pair<androidx.compose.ui.graphics.ImageBitmap, String>>>(emptyList()) }
-    LaunchedEffect(items) {
-        loaded = withContext(Dispatchers.IO) {
-            items.mapNotNull { (sha, caption) ->
-                val bytes = mediaStore.readBytes(sha, kind = "orig") ?: mediaStore.getThumb(sha)
-                bytes?.let { decodePreviewImage(it) }?.let { it to caption }
-            }
-        }
+}
+
+@Composable
+private fun QuestionImageDialog(media: CourseMediaStore, sha: String, preview: ImageBitmap, label: String, dismiss: () -> Unit) {
+    val full by produceState(preview) {
+        value = withContext(Dispatchers.IO) {
+            media.readBytes(sha)?.let { runCatching { decodeSoftwareBitmap(it, 2560).asImageBitmap() }.getOrNull() }
+        } ?: preview
     }
-    if (loaded.isNotEmpty()) {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 6.dp)) {
-            loaded.forEachIndexed { idx, (bmp, caption) ->
-                Image(
-                    bmp,
-                    caption.ifBlank { "题目配图 ${idx + 1}" },
-                    Modifier.widthIn(max = 640.dp).fillMaxWidth().heightIn(max = 340.dp).clip(RoundedCornerShape(10.dp)),
-                    contentScale = ContentScale.Fit,
-                )
-                if (caption.isNotBlank()) Dim(caption, color = o.dim, size = 12)
+    Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(Modifier.fillMaxSize().background(LocalOit.current.bg).safeDrawingPadding()) {
+            var zoom by remember { mutableIntStateOf(2) }
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                val ratio = full.width.toFloat() / full.height
+                val width = minOf(maxWidth, maxHeight * ratio) * zoom
+                Box(Modifier.verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState())) {
+                    Image(full, label, Modifier.width(width).aspectRatio(ratio), contentScale = ContentScale.Fit)
+                }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                PlainButton("缩小", zoom > 1) { zoom-- }
+                PlainButton("放大", zoom < 4) { zoom++ }
+                PlainButton("关闭", onClick = dismiss)
             }
         }
     }
@@ -163,43 +199,18 @@ internal fun CourseResult(grade: String, score: Double) {
     }
 }
 
-internal fun resolveImageGenProfile(store: CourseProgressStore): com.obliphur.oit.ai.Profile? {
-    val config = OitApp.instance.core.comm.aiConfig()
-    val id = store.teacherSettings().optString("image_generator").trim()
-    if (id.isEmpty() || config.configs().none { it.id == id }) return null
-    return runCatching { config.profile(id) }.getOrNull()
-}
-
 internal fun loadQuestionImageBytes(refs: JSONArray?, compressed: Boolean = false): List<ByteArray> {
     if (refs == null || refs.length() == 0) return emptyList()
     val mediaStore = CourseMediaStore(OitApp.instance.core.dir)
-    return buildList {
-        for (i in 0 until refs.length()) {
-            val obj = refs.optJSONObject(i) ?: continue
-            val sha = obj.optString("sha256").ifBlank { obj.optString("id") }.trim().lowercase()
-            if (sha.isEmpty()) continue
-            val raw = mediaStore.readBytes(sha, kind = "orig")
-            if (raw != null && raw.isNotEmpty() && raw.size <= 4 * 1024 * 1024) {
-                val out = if (compressed) {
-                    runCatching { com.obliphur.oit.ai.compressJpeg(raw, maxEdge = 1280, quality = 72) }
-                        .getOrNull()?.takeIf { it.isNotEmpty() && it.size < raw.size } ?: raw
-                } else raw
-                add(out)
-            }
-        }
+    return List(refs.length()) { i ->
+        val sha = refs.imageHash(i)
+        val raw = mediaStore.readBytes(sha) ?: mediaStore.getThumb(sha) ?: error("题图未就绪，请同步后重试")
+        val bytes = enforceProtocolBytes(raw, 4 * 1024 * 1024)
+        if (compressed) {
+            runCatching { com.obliphur.oit.ai.compressJpeg(bytes, maxEdge = 1280, quality = 72) }
+                .getOrNull()?.takeIf { it.isNotEmpty() && it.size < bytes.size } ?: bytes
+        } else bytes
     }
-}
-
-private fun questionImagePromptRule(enabled: Boolean): String = if (!enabled) {
-    "必须提供全部阅读材料和必要条件，适合纯文本作答，不依赖图片、音频或外部链接。不得给出答案或解析。"
-} else {
-    """
-    【可选：生图模型题目配图】
-    如果有现成的工具或纯文本/表格/公式方式可以准确生成或表达图像，不要使用生图模型。
-    仅当题目确实需要现有方式难以表达的图像（如真实实验装置、写实生物/生态情境、看图写作/漫画插图等）时，才在该题 JSON 对象中填写可选字段：
-    "image_prompt"（清晰具体的白底教科书插图描述）、"image_caption"（简短图注）、"image_aspect_ratio"（"4:3"/"16:9"/"1:1"/"3:4"/"9:16"，默认 "4:3"）。
-    生成的图片将作为题目的一部分展示给学生并发送给批改与讲解教师查看。不得给出答案或解析。
-    """.trimIndent()
 }
 
 internal fun CoursePractice.askModel(store: CourseProgressStore, role: String, system: String, input: String, axis: String, topic: String): String {
@@ -347,16 +358,16 @@ private fun CoursePractice.generate(
         "extended" -> "每道题设计为 5 个编号且可独立评分的小问（拓展题）。"
         else -> "每道题为单问常规题。"
     }
-    val imageGenProfile = resolveImageGenProfile(store)
+    val imageModels = questionImageModels(OitApp.instance.core.comm.aiConfig(), store.teacherSettings())
     val planPrompt = if (savedFw != null && targetPlan.length() > 0) {
-        val extraImg = if (imageGenProfile != null) ""","image_prompt":"可选","image_caption":"可选","image_aspect_ratio":"4:3"""" else ""
+        val extraImg = if (imageModels != null) ""","image_prompt":"可选","image_caption":"可选","image_aspect_ratio":"4:3"""" else ""
         """
         目标测评能力（共 ${targetPlan.length()} 个小问）：${targetPlan}
         返回严格 JSON 对象：
         {"questions":[{"stem":"完整题干"$extraImg,"assessment_plan":[{"part_index":0,"ability_id":"必须取自目标测评能力id","dimension_id":"对应维度id","target_level":"I..V","rubric":"简短采分标准"}]}]}
         """.trimIndent()
-    } else if (imageGenProfile != null) {
-        """返回严格 JSON 对象 {"questions":[{"stem":"完整题干","image_prompt":"可选，仅在无现成工具可用时填写","image_caption":"可选","image_aspect_ratio":"4:3"}]}。"""
+    } else if (imageModels != null) {
+        """返回严格 JSON 对象 {"questions":[{"stem":"完整题干","image_prompt":"仅需配图时填写具体画面","image_caption":"可选","image_aspect_ratio":"4:3"}]}。"""
     } else {
         "返回严格 JSON 对象 {\"questions\":[\"完整题干\"]}。"
     }
@@ -365,51 +376,25 @@ private fun CoursePractice.generate(
         $qTypePrompt
         难度和创新度数值按百分制理解，基础模式优先检查必背清单和基本概念。
         $trainingConstraint
-        ${questionImagePromptRule(imageGenProfile != null)}
+        ${questionImagePromptRule(imageModels != null)}
         考试要覆盖指定范围，按顺序每单元一道。
         $planPrompt
         考查范围：$scope
     """.trimIndent(), "避免重复以下近期题干或只换数字，历史提示词仅供参考：\n" + recent.joinToString("\n") +
         (if (note.isBlank()) "" else "\n【本次出题提示词】$note"), difficulty, note)
     val recentStems = store.recentQuestionStems(course.id, unit, includePrompts = false, limit = 30)
-    val mediaStore = if (imageGenProfile != null) CourseMediaStore(OitApp.instance.core.dir) else null
-    val parsedItems = runCatching {
-        val unfenced = raw.removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
-        val sIdx = unfenced.indexOf('{')
-        val eIdx = unfenced.lastIndexOf('}')
-        val body = if (sIdx >= 0 && eIdx > sIdx) unfenced.substring(sIdx, eIdx + 1) else unfenced
-        val rows = JSONObject(body).getJSONArray("questions")
-        List(rows.length()) { i ->
-            val elem = rows.get(i)
-            when (elem) {
-                is String -> Triple(elem.trim(), JSONArray(), JSONArray())
-                is JSONObject -> {
-                    val stem = elem.optString("stem").trim()
-                    val validPlan = if (savedFw != null) validateAssessmentPlan(savedFw, elem.optJSONArray("assessment_plan")) else JSONArray()
-                    val qRefs = JSONArray()
-                    val imgPrompt = elem.optString("image_prompt").trim()
-                    if (imageGenProfile != null && mediaStore != null && imgPrompt.isNotEmpty()) {
-                        val ratio = elem.optString("image_aspect_ratio", "4:3").trim().ifBlank { "4:3" }
-                        val caption = elem.optString("image_caption").trim().take(120)
-                        val (rawBytes, mime) = Ai.generateImage(imageGenProfile.copy(task = "刷题配图", module = "practice"), imgPrompt, aspectRatio = ratio, imageSize = "1K")
-                        val meta = JSONObject().put("role", "question").put("caption", caption).put("prompt", imgPrompt.take(240))
-                        val rec = mediaStore.putBytes(rawBytes, mime = mime, makeThumb = true, enqueuePush = true, meta = meta)
-                        val light = mediaStore.makeLightRef(rec).put("role", "question")
-                        if (caption.isNotEmpty()) light.put("caption", caption)
-                        light.put("prompt", imgPrompt.take(240))
-                        qRefs.put(light)
-                    }
-                    Triple(stem, validPlan, qRefs)
-                }
-                else -> error("Invalid question element")
-            }
-        }
-    }.getOrElse { throw it }
-    val stems = parsedItems.map { it.first }
-    val plans = parsedItems.map { it.second }
-    val qImageRefs = parsedItems.map { it.third }
-    check(stems.size == count && stems.distinct().size == count &&
-        stems.all { it.isNotBlank() && it.take(240) !in recentStems }) { tr("题目格式错误或重复，请重试") }
+    val rows = runCatching {
+        JSONObject(raw.substring(raw.indexOf('{'), raw.lastIndexOf('}') + 1)).getJSONArray("questions")
+    }.getOrNull() ?: error(tr("题目格式错误或重复，请重试"))
+    check(rows.length() == count) { tr("题目格式错误或重复，请重试") }
+    val questions = List(count) { i -> parseCourseQuestion(rows.get(i)) }
+    val stems = questions.map { it.stem }
+    check(stems.distinct().size == count && stems.all { it.take(240) !in recentStems }) { tr("题目格式错误或重复，请重试") }
+    val plans = List(count) { i ->
+        val elem = rows.optJSONObject(i)
+        if (savedFw != null && elem != null) validateAssessmentPlan(savedFw, elem.optJSONArray("assessment_plan")) else JSONArray()
+    }
+    val qImageRefs = prepareQuestionImages(questions, imageModels, "practice")
     val batch = start(stems, difficulty, note, questionType = normQType, assessmentPlans = plans, questionImageRefs = qImageRefs)
     store.rememberPractice(course.id, track, unit, stems, note)
     return batch

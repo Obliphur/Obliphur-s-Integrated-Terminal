@@ -119,8 +119,9 @@ function _imApplyDocEnhance(ctx, w, h, mode) {
 function _imOpenImageEditor(src, opts) {
   if (!src) return;
   const onSave = opts && typeof opts.onSave === 'function' ? opts.onSave : null;
+  if (!onSave) return _imOpenImageLightbox(src);
   let pv = document.getElementById('imImgLightbox');
-  if (pv) pv.remove();
+  if (pv) { if (pv._imClose) pv._imClose(); else pv.remove(); }
   pv = document.createElement('div');
   pv.id = 'imImgLightbox';
   pv.style.cssText = 'position:fixed;inset:0;z-index:10050;background:rgba(15,24,20,0.82);display:flex;align-items:center;justify-content:center;padding:18px;cursor:zoom-out';
@@ -251,42 +252,114 @@ function _imOpenImageEditor(src, opts) {
     };
   }
 }
+// 题图只读查看，不复用需要保存回调的裁剪编辑器。
 function _imOpenImageLightbox(src) {
-  return _imOpenImageEditor(src, null);
+  if (!src) return;
+  const existing = document.getElementById('imImgLightbox');
+  if (existing) { if (existing._imClose) existing._imClose(); else existing.remove(); }
+  const pv = document.createElement('div');
+  pv.id = 'imImgLightbox';
+  pv.className = 'im-viewer';
+  pv.innerHTML = '<div class="im-viewer-panel" role="dialog" aria-modal="true" aria-label="查看题图">' +
+    '<div class="im-viewer-bar"><button type="button" class="btn btn-sm" id="imViewClose">关闭</button></div>' +
+    '<div class="im-viewer-stage" tabindex="0" aria-label="图片查看区域">' +
+      '<div class="im-viewer-content"><img id="imViewImage" alt="题目配图" draggable="false" /></div>' +
+      '<div class="im-viewer-status" id="imViewStatus">图片加载中…</div>' +
+    '</div></div>';
+  document.body.appendChild(pv);
+  const stage = pv.querySelector('.im-viewer-stage');
+  const img = pv.querySelector('#imViewImage');
+  const status = pv.querySelector('#imViewStatus');
+  let scale = 1, fit = 1, fitted = true;
+  const setScale = (next, x, y) => {
+    if (!img.naturalWidth || !img.naturalHeight) return;
+    const rect = img.getBoundingClientRect();
+    const sx = x == null ? stage.clientWidth / 2 : x;
+    const sy = y == null ? stage.clientHeight / 2 : y;
+    const sr = stage.getBoundingClientRect();
+    const ix = (sr.left + sx - rect.left) / Math.max(1, rect.width);
+    const iy = (sr.top + sy - rect.top) / Math.max(1, rect.height);
+    scale = Math.max(fit, Math.min(4, next));
+    img.style.width = Math.round(img.naturalWidth * scale) + 'px';
+    img.style.height = Math.round(img.naturalHeight * scale) + 'px';
+    const after = img.getBoundingClientRect();
+    stage.scrollLeft += after.left + ix * after.width - sr.left - sx;
+    stage.scrollTop += after.top + iy * after.height - sr.top - sy;
+    fitted = scale <= fit + 0.001;
+    img.style.cursor = fitted ? 'zoom-in' : 'zoom-out';
+  };
+  const resize = () => {
+    if (!img.naturalWidth || !img.naturalHeight) return;
+    const wasFitted = fitted;
+    fit = Math.min(1, Math.max(1, stage.clientWidth - 16) / img.naturalWidth,
+      Math.max(1, stage.clientHeight - 16) / img.naturalHeight);
+    setScale(wasFitted ? fit : Math.max(fit, scale));
+  };
+  const close = () => { window.removeEventListener('resize', resize); pv.remove(); };
+  pv._imClose = close;
+  pv.onclick = e => { if (e.target === pv) close(); };
+  pv.onkeydown = e => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+  pv.querySelector('#imViewClose').onclick = close;
+  img.onload = () => { status.style.display = 'none'; img.style.display = 'block'; resize(); };
+  img.onerror = () => { img.style.display = 'none'; status.textContent = '图片加载失败，请关闭后重试'; };
+  img.title = '点击切换缩放，Ctrl + 滚轮调整大小';
+  img.onclick = e => {
+    const r = stage.getBoundingClientRect();
+    setScale(fitted ? (fit < 1 ? 1 : 2) : fit, e.clientX - r.left, e.clientY - r.top);
+    stage.focus({preventScroll:true});
+  };
+  stage.addEventListener('wheel', e => {
+    if (!img.naturalWidth || (!e.ctrlKey && !e.metaKey)) return;
+    e.preventDefault();
+    const r = stage.getBoundingClientRect();
+    setScale(scale * (e.deltaY < 0 ? 1.2 : 1 / 1.2), e.clientX - r.left, e.clientY - r.top);
+  }, {passive:false});
+  window.addEventListener('resize', resize);
+  img.src = src;
+  pv.querySelector('#imViewClose').focus();
 }
 
 function _sendImmersiveMessage(promptText, imageData) {
   if (!immersiveMode || immersiveMode.kind === 'check' || immersiveMode.busy || immersiveMode.advancing) return;
-  if (immersiveMode.genBusy && !(immersiveMode.currentExercise && immersiveMode.currentExercise.stem)) return;
+  if (immersiveMode.kind === 'practice' && !String(immersiveMode.currentExercise?.stem || '').trim()) return;
   let practiceAxes = null;
   const session = immersiveMode;
   const q = String(promptText || '').trim();
   const img = Array.isArray(imageData) ? imageData : (imageData ? [imageData] : []);
   const imgRefsRaw = Array.isArray(session.pendingImageRefs) ? session.pendingImageRefs.slice() : [];
-  const imgRefs = imgRefsRaw.filter(Boolean);
-  const refsAligned = imgRefsRaw.length === img.length && imgRefsRaw.every(Boolean);
-  const sendImageRefs = refsAligned ? imgRefs : (img.length === 0 ? imgRefs : []);
-  const sendImages = refsAligned ? [] : img;
+  // 混合上传按页保留引用和原图，不能把已上传页的缩略图地址当成作答原图。
+  const useRefs = imgRefsRaw.some(Boolean);
+  const sendImageRefs = !useRefs ? [] : !img.length ? imgRefsRaw.filter(Boolean) :
+    img.map((src, i) => imgRefsRaw[i] || {data_url:src});
+  const sendImages = useRefs ? [] : img;
   if (session.imageReading || session.cameraBusy || (!q && !img.length)) return;
   if (typeof _checkUnifiedHintConvert === 'function' && _checkUnifiedHintConvert(session, q, img)) return;
   if (typeof pauseTrainingSpan === 'function') pauseTrainingSpan();
   immersiveMode.busy = true;
   immersiveMode.error = '';
-  immersiveMode.draftText = '';
+  const sendingInput = document.getElementById('imChatInput');
+  const sentDraft = sendingInput && sendingInput.value.trim() === q ? sendingInput.value : '';
+  if (sendingInput && sentDraft) sendingInput.value = '';
+  immersiveMode.draftText = sendingInput?.value || '';
+  immersiveMode.followMessages = true;
   immersiveMode.pendingImages = [];
   immersiveMode.pendingImageRefs = [];
   immersiveMode.imageQualityWarns = [];
   const outgoing = { role: 'user', text: q || '（已附上作答/草稿截图）', images: img };
   immersiveMode.messages.push(outgoing);
-  const restoreImages = () => {
-    if (!img.length && !imgRefs.length) return;
+  const restoreDraft = () => {
+    if (typeof resumeTrainingSpan === 'function') resumeTrainingSpan();
     const index = session.messages.indexOf(outgoing);
     if (index < 0) return;
     session.messages.splice(index, 1);
     session.pendingImages = img.concat(session.pendingImages || []);
     session.pendingImageRefs = imgRefsRaw.concat(session.pendingImageRefs || []);
     const input = document.getElementById('imChatInput');
-    if (input && !input.value) input.value = session.draftText = q;
+    const current = input ? input.value : session.draftText || '';
+    const original = sentDraft || (current ? '' : q);
+    session.draftText = current && original && original !== current ? original + '\n' + current : current || original;
+    if (input) input.value = session.draftText;
+    if (typeof saveImmersiveResume === 'function') saveImmersiveResume(session);
   };
   renderImmersiveOverlay();
 
@@ -402,7 +475,7 @@ function _sendImmersiveMessage(promptText, imageData) {
     if (!r || !r.ok) {
       if (isSameImmersiveContext()) {
         immersiveMode.busy = false;
-        restoreImages();
+        restoreDraft();
         immersiveMode.error = (r && r.error) || '发送失败，请先在「模型配置」中设置主教师模型。';
         renderImmersiveOverlay();
       }
@@ -427,11 +500,11 @@ function _sendImmersiveMessage(promptText, imageData) {
       }
       if (!sameCtx) return;
       immersiveMode.busy = false;
-      resumeTrainingSpan();
       if (res && res.status === 'error') {
-        restoreImages();
+        restoreDraft();
         immersiveMode.error = res.error || '模型调用失败';
       } else {
+        resumeTrainingSpan();
         if (pendingRefKey !== null) {
           immersiveMode.sentRefKey = pendingRefKey;
         }
@@ -512,11 +585,69 @@ function _sendImmersiveMessage(promptText, imageData) {
   }).catch(e => {
     if (isSameImmersiveContext()) {
       immersiveMode.busy = false;
-      restoreImages();
+      restoreDraft();
       immersiveMode.error = '发送请求异常：' + String(e);
       renderImmersiveOverlay();
     }
   });
+}
+
+// CSS 根据当前容器自动限制两侧最小空间；只在当前会话保存手动调整值。
+function _imBindDivider(handle, panel, session, question, reset) {
+  if (!handle || !panel) return;
+  const wide = () => question && getComputedStyle(handle).cursor === 'ew-resize';
+  const key = horizontal => question ? (horizontal ? 'questionWidth' : 'questionHeight') : 'composerHeight';
+  const size = horizontal => horizontal ? panel.offsetWidth : panel.offsetHeight;
+  const set = (horizontal, value) => {
+    const field = key(horizontal);
+    const prop = question ? (horizontal ? '--question-width' : '--question-height') : 'height';
+    if (value == null) {
+      panel.style.removeProperty(prop);
+      delete session[field];
+      reset?.();
+    } else {
+      panel.style.setProperty(prop, Math.max(0, Math.round(value)) + 'px');
+      session[field] = size(horizontal);
+      panel.style.setProperty(prop, session[field] + 'px');
+    }
+  };
+  if (question && session.questionWidth) panel.style.setProperty('--question-width', session.questionWidth + 'px');
+  if (question && session.questionHeight) panel.style.setProperty('--question-height', session.questionHeight + 'px');
+  if (!question && session.composerHeight) panel.style.height = session.composerHeight + 'px';
+  const updateAria = () => {
+    const horizontal = wide();
+    const available = horizontal ? panel.parentElement.clientWidth : panel.parentElement.clientHeight;
+    handle.setAttribute('aria-orientation', horizontal ? 'vertical' : 'horizontal');
+    handle.setAttribute('aria-valuenow', Math.round(100 * size(horizontal) / Math.max(1, available)));
+  };
+  handle.onfocus = updateAria;
+  handle.ondblclick = () => { set(wide(), null); updateAria(); };
+  handle.onkeydown = e => {
+    const horizontal = wide();
+    const step = horizontal ? {ArrowLeft:-20, ArrowRight:20} : {ArrowUp:-20, ArrowDown:20};
+    if (e.key === 'Enter') { e.preventDefault(); handle.ondblclick(); return; }
+    if (!step[e.key]) return;
+    e.preventDefault();
+    set(horizontal, size(horizontal) + (question ? 1 : -1) * step[e.key]);
+    updateAria();
+  };
+  let drag;
+  handle.onpointerdown = e => {
+    if (e.button !== 0 || drag) return;
+    const horizontal = wide();
+    const axis = horizontal ? 'clientX' : 'clientY';
+    drag = {id:e.pointerId, horizontal, axis, start:e[axis], size:size(horizontal)};
+    handle.setPointerCapture(e.pointerId);
+  };
+  handle.onpointermove = e => {
+    if (drag?.id !== e.pointerId || drag.horizontal !== wide()) return;
+    set(drag.horizontal, drag.size + (question ? 1 : -1) * (e[drag.axis] - drag.start));
+    updateAria();
+  };
+  handle.onpointerup = handle.onpointercancel = handle.onlostpointercapture = e => {
+    if (drag?.id === e.pointerId) drag = null;
+  };
+  updateAria();
 }
 
 function renderImmersiveOverlay() {
@@ -546,6 +677,17 @@ function renderImmersiveOverlay() {
   const locked = (isCheck && m.busy) || m.cameraBusy || m.imageReading;
   const ex = m.kind === 'practice' ? m.currentExercise : null;
   const isPractice = (m.kind === 'practice');
+  const noQuestion = isPractice && !String(ex?.stem || '').trim();
+  const exerciseKey = ex?.id || ex?.stem;
+  const sameQuestion = isPractice && root._previousExercise === exerciseKey;
+  const previousCard = sameQuestion && root.querySelector('.im-question');
+  const previousMessages = root.querySelector('#imMessagesBox');
+  const keepChat = (!isPractice || sameQuestion) && !m.followMessages && previousMessages &&
+    previousMessages.scrollHeight - previousMessages.clientHeight - previousMessages.scrollTop > 24;
+  const chatScroll = keepChat ? previousMessages.scrollTop : null;
+  const questionScroll = previousCard ? previousCard.scrollTop : 0;
+  const solutionOpen = previousCard && previousCard.querySelector('.lit-details[open]');
+  m.followMessages = false;
   if (root.dataset.focus !== String(isPractice || isCheck)) {
     root.dataset.focus = String(isPractice || isCheck);
     parent.postMessage({type:'course_focus', active:isPractice || isCheck}, '*');
@@ -571,14 +713,12 @@ function renderImmersiveOverlay() {
         ? ['开始微检验', '再举个直观例子', '这里没懂，慢一点', '帮我总结本节板书']
         : ['举个例题', '这部分易错点是什么', '帮我画个记忆框架']);
 
-  const curInputH = Number(m.inputHeight || 0);
-  const composerHtml =
-    '<div style="border-top:1px solid var(--border);background:var(--bg-card);padding:0 10px 8px;display:flex;flex-direction:column;gap:6px">' +
-      '<div id="imInputResizer" title="上下拖动调整输入框高度" style="height:10px;cursor:ns-resize;display:flex;align-items:center;justify-content:center;user-select:none">' +
-        '<div style="width:42px;height:3px;border-radius:99px;background:var(--border)"></div>' +
-      '</div>' +
+  const divider = (id, label) => '<div class="im-divider" id="' + id + '" role="separator" tabindex="0" ' +
+    'aria-label="' + label + '" title="拖动调整' + label + '，双击恢复默认"></div>';
+  const composerHtml = divider('imInputResizer', '作答区高度') +
+    '<div class="im-composer"><div class="im-tools">' +
       '<div class="row" style="gap:4px;flex-wrap:wrap">' +
-        quickPrompts.map(t => '<button class="btn" type="button" style="padding:2px 8px;font-size:11.5px" data-im-quick="' + esc(t) + '">' + esc(t) + '</button>').join('') +
+        quickPrompts.map(t => '<button class="btn" type="button" style="padding:2px 8px;font-size:11.5px" data-im-quick="' + esc(t) + '"' + (noQuestion ? ' disabled' : '') + '>' + esc(t) + '</button>').join('') +
         '<span style="width:1px;height:14px;background:var(--border);margin:0 2px"></span>' +
         syms.map(s => '<button class="btn" type="button" style="padding:1px 6px;font-size:12px" data-im-sym="' + esc(s) + '">' + esc(s) + '</button>').join('') +
       '</div>' +
@@ -630,12 +770,12 @@ function renderImmersiveOverlay() {
               : '<div class="dim" style="font-size:12px">' + (m.burstMode ? '连拍模式已开启：每次拍照自动追加为 P1/P2/P3…，面板不关闭。' : '选择摄像头后点「立即拍照」（Alt+P），拍完可预览编辑后再用。') + '</div>') +
           '</div>'
         : '') +
-      '<div class="row" style="align-items:flex-end;gap:8px">' +
+      '</div><div class="im-answer">' +
         '<textarea class="textarea" id="imChatInput" rows="2" placeholder="' +
           (sendOnCtrlEnter ? '输入答案/推导，支持 Ctrl+V 贴图（Ctrl+Enter 发送，Enter 换行）…' : '输入答案/推导，支持 Ctrl+V 贴图（Enter 发送，Shift+Enter 换行）…') +
-          '" ' + (isCheck ? 'maxlength="8000" aria-label="答案与思路"' : '') + ' style="flex:1;margin:0;min-height:48px;max-height:55vh;resize:vertical;overflow-y:auto' + (curInputH ? (';height:' + curInputH + 'px') : '') + '"></textarea>' +
+          '" ' + (isCheck ? 'maxlength="8000" aria-label="答案与思路"' : '') + '></textarea>' +
         '<div style="display:flex;flex-direction:column;gap:4px;align-items:stretch">' +
-          '<button class="btn btn-primary" type="button" id="btnImSend" ' + (locked || m.busy || (m.genBusy && !(m.currentExercise && m.currentExercise.stem)) ? 'disabled' : '') + '>' +
+          '<button class="btn btn-primary" type="button" id="btnImSend" ' + (locked || m.busy || noQuestion ? 'disabled' : '') + '>' +
             (isCheck ? '提交作答' : (isPractice ? ((m.reviewMode === 'manual' && Math.max(1, Math.min(5, Math.round(Number(m.reviewCount || 1) || 1))) > 1) ? ('发送（' + Math.max(1, Math.min(5, Math.round(Number(m.reviewCount || 1) || 1))) + ' 次）') : '发送') : '发送')) +
           '</button>' +
           '<div class="row" style="gap:4px;flex-wrap:wrap;justify-content:flex-end">' +
@@ -722,27 +862,29 @@ function renderImmersiveOverlay() {
           ? ('（难度 ' + ex.difficulty + ' · 创新度 ' + ex.novelty + '）')
           : (ex.difficulty != null ? ('（难度 ' + ex.difficulty + '）') : ''))
       : '';
+    const hideSolution = isPractice && !m.teacherConfirmed && isPendingPractice(ex) && _isIndependentCurrentQuestion(m);
     const typeLabels = { choice: '选择题', fill_blank: '填空题', open_ended: '解答题' };
     const typeBadge = ex ? '<span class="badge">' + esc(typeLabels[ex.question_type] || typeLabels.open_ended) + '</span>' : '';
+    const questionLabel = ex ? '<span class="im-q-num">第 ' + esc(String(m.questionNumber || ex.number || 1)) + ' 题</span>' : esc(m.title);
     const apBadge = isPractice && typeof _buildAssessmentPlanBadge === 'function' ? _buildAssessmentPlanBadge(m, ex) : '';
     const choiceOptions = ex && ex.question_type === 'choice' && Array.isArray(ex.options)
       ? '<div class="im-choices" style="margin-top:8px;display:grid;gap:5px">' + ex.options.map(option =>
           '<div class="dim"><strong>' + esc(option.label || '') + '.</strong> ' + renderSimpleMd(option.text || '') + '</div>'
         ).join('') + '</div>'
       : '';
-    bodyHtml = '<div class="immersive-stack">' +
-      (isCheck && !active ? '' : '<div class="card im-question" style="flex-shrink:0;max-height:42vh;overflow-y:auto">' +
+    bodyHtml = (m.error ? '<div class="err-banner">' + esc(m.error) + '</div>' : '') +
+      '<div class="immersive-stack">' +
+      (isCheck && !active ? '' : '<div class="card im-question" tabindex="0" aria-label="题面">' +
         '<div class="card-hdr">' +
-          '<div class="card-title">' + (ex && ex.number != null ? '<span class="im-q-num">Q' + esc(String(ex.number)) + '</span>' : '') + esc(m.title) + exMeta + ' ' + typeBadge + (apBadge ? ' ' + apBadge : '') + '</div>' +
+          '<div class="card-title">' + questionLabel + exMeta + ' ' + typeBadge + (apBadge ? ' ' + apBadge : '') + '</div>' +
           '<div class="row">' +
-            (ex && ex.solution ? '<details class="lit-details" style="margin:0"><summary>参考解析</summary><div style="margin-top:6px;line-height:1.7">' + renderSimpleMd(ex.solution) + '</div></details>' : '') +
+            (ex && ex.solution && !hideSolution ? '<details class="lit-details" style="margin:0"><summary>参考解析</summary><div style="margin-top:6px;line-height:1.7">' + renderSimpleMd(ex.solution) + '</div></details>' : '') +
             (ex && !ex.disputed && !m.detached ? '<button class="btn btn-err" id="btnImDispute">标记异议</button>' : '') +
           '</div>' +
         '</div>' +
-        (ex && typeof renderQuestionMediaHtml === 'function' ? renderQuestionMediaHtml(ex) : (ex && ex.diagram_svg ? '<div style="margin:6px 0;overflow-x:auto">' + ex.diagram_svg + '</div>' : '')) +
-        promptBadge(ex) + '<div class="im-stem" style="line-height:1.75;user-select:text">' + renderSimpleMd(active ? active.stem : (ex && ex.stem) || m.refText || '暂无题目，点击右上角生成。') + '</div>' + choiceOptions +
-      '</div>') +
-      (m.error ? '<div class="err-banner">' + esc(m.error) + '</div>' : '') +
+        promptBadge(ex) + '<div class="im-stem" style="line-height:1.75;user-select:text">' + renderSimpleMd(active ? active.stem : (ex && ex.stem) || m.refText || '暂无题目，点击右上角生成。') + '</div>' +
+        (ex ? renderQuestionMediaHtml(ex) : '') + choiceOptions +
+      '</div>' + divider('imQuestionResizer', '题面大小')) +
       '<div class="im-chat-col" style="flex:1">' +
         '<div class="im-messages" id="imMessagesBox">' + (isCheck ? checkContent(m) : msgHtml || '<div class="dim">直接在下方发你的最终答案、推导过程，或 Ctrl+V 粘贴手写草稿；主教师会自动结合参考解析帮你判断对错并点评思路。</div>') + '</div>' +
         (isCheck && !active ? '' : composerHtml) +
@@ -835,7 +977,6 @@ function renderImmersiveOverlay() {
       if (el) fields.append(el);
     }
     const options = root.querySelector('#imOptions');
-    const exerciseKey = ex?.id || ex?.stem;
     const changedExercise = ex?.stem && root._previousExercise !== exerciseKey;
     if (changedExercise) {
       options.open = false;
@@ -857,7 +998,11 @@ function renderImmersiveOverlay() {
   }
 
   const box = document.getElementById('imMessagesBox');
-  if (box && (!isCheck || active)) box.scrollTop = box.scrollHeight;
+  const card = root.querySelector('.im-question');
+  if (solutionOpen && card?.querySelector('.lit-details')) card.querySelector('.lit-details').open = true;
+  root.querySelectorAll('[data-ac-zoom]').forEach(img => {
+    img.onclick = () => _imOpenImageLightbox(img.getAttribute('data-ac-zoom'));
+  });
 
   const appendImage = src => {
     const images = m.pendingImages ||= [];
@@ -934,31 +1079,18 @@ function renderImmersiveOverlay() {
   };
 
   const inpEl = document.getElementById('imChatInput');
+  const composer = root.querySelector('.im-composer');
   const autoResize = () => {
-    if (!inpEl || m.inputHeight) return;
-    inpEl.style.height = 'auto';
-    inpEl.style.height = Math.min(Math.max(48, inpEl.scrollHeight), Math.round(window.innerHeight * 0.32)) + 'px';
+    if (!inpEl || !composer || m.composerHeight) return;
+    const answer = composer.querySelector('.im-answer');
+    const top = inpEl.scrollTop;
+    answer.style.setProperty('--answer-height', '64px');
+    const maxHeight = composer.parentElement.clientHeight * 0.45;
+    answer.style.setProperty('--answer-height', Math.min(inpEl.scrollHeight + 2, maxHeight) + 'px');
+    inpEl.scrollTop = top;
   };
-  const resizer = document.getElementById('imInputResizer');
-  if (resizer && inpEl) {
-    resizer.onmousedown = (ev) => {
-      ev.preventDefault();
-      const startY = ev.clientY;
-      const startH = inpEl.getBoundingClientRect().height;
-      const maxH = Math.round(window.innerHeight * 0.55);
-      const onMove = (me) => {
-        const nextH = Math.max(48, Math.min(maxH, Math.round(startH + (startY - me.clientY))));
-        m.inputHeight = nextH;
-        inpEl.style.height = nextH + 'px';
-      };
-      const onUp = () => {
-        window.removeEventListener('mousemove', onMove);
-        window.removeEventListener('mouseup', onUp);
-      };
-      window.addEventListener('mousemove', onMove);
-      window.addEventListener('mouseup', onUp);
-    };
-  }
+  _imBindDivider(root.querySelector('#imQuestionResizer'), card, m, true);
+  _imBindDivider(root.querySelector('#imInputResizer'), composer, m, false, autoResize);
   if (inpEl) {
     inpEl.value = m.draftText || '';
     if (hadFocus) {
@@ -979,6 +1111,9 @@ function renderImmersiveOverlay() {
       if (files.length) { e.preventDefault(); readImages(files); }
     };
   }
+
+  if (card) card.scrollTop = questionScroll;
+  if (box && (!isCheck || active)) box.scrollTop = chatScroll ?? box.scrollHeight;
 
   const exit = () => {
     if (locked) return;
@@ -1063,7 +1198,7 @@ function renderImmersiveOverlay() {
   }
   const sendNow = () => {
     if (locked || m.busy || m.advancing) return;
-    if (m.genBusy && !(m.currentExercise && m.currentExercise.stem)) return;
+    if (noQuestion) return;
     const inp = document.getElementById('imChatInput');
     const val = inp ? inp.value.trim() : '';
     const img = m.pendingImages || [];
@@ -1074,7 +1209,6 @@ function renderImmersiveOverlay() {
     }
     if (!val && !img.length) return;
     flushResume();
-    if (inp) inp.value = '';
     _sendImmersiveMessage(val, img);
   };
   const btnSend = document.getElementById('btnImSend');
@@ -1109,7 +1243,8 @@ function renderImmersiveOverlay() {
   const openImgPreviewModal = (src, idx) => {
     if (!src) return;
     const origImg = idx != null && Array.isArray(m.pendingImages) ? m.pendingImages[idx] : undefined;
-    _imOpenImageEditor(src, idx != null ? {
+    const original = idx != null ? _normalizeImageRef(m.pendingImageRefs?.[idx])?.orig_url : null;
+    _imOpenImageEditor(original ? _mediaUrlWithToken(original) : src, idx != null ? {
       onSave: async (newDataUrl) => {
         if (immersiveMode !== m) return;
         let preview = newDataUrl;
@@ -1638,9 +1773,6 @@ function renderImmersiveOverlay() {
       }
       renderImmersiveOverlay();
     };
-    root.querySelectorAll('[data-ac-zoom]').forEach(img => {
-      img.onclick = () => _imOpenImageLightbox(img.getAttribute('data-ac-zoom'));
-    });
     const btnDisp = document.getElementById('btnImDispute');
     if (btnDisp) {
       btnDisp.onclick = async () => {

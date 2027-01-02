@@ -259,6 +259,19 @@ def main() -> None:
         assert any(b.get("type") == "image_url" for b in teacher_seen["content"])
         assert "附题目配图 1 张" in course_ai._format_image_refs_note(t_res["exchange"]["image_refs"])
 
+        # 刷题本轮的题图不可降级为文字，即使拒图重试也不能无图批改。
+        def _reject_image(prof, sys_p, msgs, **kw):
+            assert isinstance(msgs[-1]["content"], list)
+            raise RuntimeError("model does not support image_url")
+
+        with patch("course.course_ai.call_model_text", side_effect=_reject_image) as reject:
+            try:
+                ai_store.ask_teacher(course="oep", course_label="高考数学", prompt="选 A", exercise_id=ex["id"],
+                                     image_data=loaded_urls, image_metas=loaded_metas)
+                raise AssertionError("主教师看不到图时不应继续判题")
+            except RuntimeError as exc:
+                assert reject.called and "image_url" in str(exc), exc
+
         # 8. grade_multimodal：题目配图排在学生作答图之前，且系统提示词明确区分
         grader_seen = {}
 
@@ -362,7 +375,59 @@ def main() -> None:
         assert raw == _TINY_PNG
         assert "width:100%" in shot["html"] and "max-height:" in shot["html"]
         assert "<svg" in shot["html"].lower()
-        assert shot["width"] == 1100 and shot["height"] >= 360
+        assert (shot["width"], shot["height"]) == (1100, 562)
+        with patch.dict(sys.modules, {"answer_images": fake_mod}):
+            screenshot_diagram(svg.replace('viewBox="0 0 800 400"', 'width="300" height="900" style="max-width:300px"'))
+            assert (shot["width"], shot["height"]) == (549, 1600)
+            assert "max-width:300px" not in shot["html"] and "getBBox" in shot["html"]
+
+        # 多图逐张修正，未修的原图保持原位。末轮失败不能再重绘。
+        from course.question_media_review import review_question_images
+        profile = {"protocol": "openai", "model": "mock"}
+        first = _TINY_PNG_URL
+        draft = {"stem": "根据图示选择", "options": [{"label": "A", "text": "甲"}, "乙"],
+                 "question_images": [first, first], "verified": True, "answer": "B"}
+        issue = {"ok": False, "reason": "留白过多", "fix": {"image_index": 2, "diagram_svg": svg}}
+        for approved in (False, True):
+            calls, shots = [], []
+            def inspect_images(prof, system, messages, **kw):
+                content = messages[0]["content"]
+                assert "留白" in system and "B. 乙" in content[-1]["text"] and "仅供核对）：B" in content[-1]["text"]
+                assert len([x for x in content if x.get("type") == "image_url"]) == 2
+                calls.append(content)
+                return {"ok": True} if approved and len(calls) == 2 else issue
+
+            result = review_question_images(draft, reviewer_profiles=[profile], call_fn=inspect_images,
+                screenshot_fn=lambda s: shots.append(s) or _TINY_PNG + b"new")
+            assert len(calls) == 2 and len(shots) == 1
+            assert len(result["question_images"]) == 2 and result["question_images"][0] == first
+            assert result["question_images"][1] != first and not result["verified"]
+            assert result["image_verification"]["status"] == ("fixed" if approved else "failed_unverified")
+        # 逆序修正多张引用图；复审必须保持原始顺序、图注和图数。
+        ref_draft = {"stem": "图一与图二", "question_image_refs": [dict(r_ok[0], caption=c) for c in ("左图", "右图")]}
+        fixes = [dict(issue["fix"], image_index=i) for i in (2, 1)]
+        replies = iter([{"ok": False, "fix": fixes}, {"ok": True}])
+        images = iter([_TINY_PNG + b"right", _TINY_PNG + b"left"])
+        result = review_question_images(ref_draft, reviewer_profiles=[profile], media_store=media,
+            call_fn=lambda *a, **kw: next(replies), screenshot_fn=lambda s: next(images))
+        assert result["image_verification"]["status"] == "fixed", result
+        assert [r["caption"] for r in result["question_image_refs"]] == ["左图", "右图"]
+        assert [media.read_bytes(r["sha256"], kind="orig")[0][-4:] for r in result["question_image_refs"]] == [b"left", b"ight"]
+        for invalid in ([fixes[0]] * 2, [dict(fixes[0], image_index=3)], [{"diagram_svg": svg}]):
+            calls = []
+            refused = review_question_images(draft, reviewer_profiles=[profile],
+                call_fn=lambda *a, **kw: {"ok": False, "fix": invalid}, screenshot_fn=lambda s: calls.append(s))
+            assert refused["image_verification"]["status"] == "failed_unverified" and not calls
+        bad = dict(draft, question_images=[first, "缺图"])
+        failed = review_question_images(bad, reviewer_profiles=[profile], call_fn=lambda *a, **kw: {"ok": True})
+        assert failed["image_verification"]["status"] == "failed_unverified"
+        for request in ({"diagram_spec": {"type": "unknown"}}, {"image_prompt": "画图"}):
+            try:
+                materialize_question_image(request, require_requested=True)
+                raise AssertionError("不能将配图失败的题作为无图题交付")
+            except RuntimeError:
+                pass
+        assert materialize_question_image({"diagram_spec": {}}, require_requested=True) == ([], [])
 
     print("question_image_check OK")
 

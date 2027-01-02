@@ -7,7 +7,7 @@ import copy
 import inspect
 from functools import wraps
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Callable
 
 from i18n import tr
 
@@ -17,6 +17,7 @@ from .gaokao_rubric import (
     planned_coverage,
     question_text,
     record_practice_result,
+    remember_exercise,
     restore_practice_state,
     update_module_targets,
 )
@@ -715,6 +716,33 @@ class GaokaoSubjectStore(CourseSubjectStore):
         return bool(ex and not (ex.get("teacher_confirmed") or ex.get("submitted")
                                 or ex.get("evaluated_at") or ex.get("disputed"))
                     and (ex.get("status") or "open") == "open")
+
+    def _current_exercise_id(self, mid: str) -> str:
+        slot = self._state.get("exercises", {}).get(mid)
+        if isinstance(slot, list):
+            slot = slot[0] if slot else None
+        return str(slot.get("id") or "") if isinstance(slot, dict) else ""
+
+    def _publish_exercise(
+        self, draft: dict, expected_id: str, keep_current: bool,
+        review_draft: Callable[[dict, str], dict] | None,
+    ) -> dict:
+        """锁外完成截图、视觉修图和解题；通过前不占当前题、队列或去重名额。"""
+        mid = draft["module_id"]
+        item = review_draft(draft, self.course_id) if review_draft else draft
+        with self._lock:
+            if self._current_exercise_id(mid) != expected_id:
+                raise RuntimeError("出题期间当前题已切换，请重新出题。")
+            slots = self._state.setdefault("exercises", {})
+            if keep_current and expected_id:
+                self._state.setdefault("exercise_queue", {}).setdefault(mid, []).append(item)
+            elif isinstance(self, GaokaoListSubjectStore):
+                slots[mid] = [item, *(slots.get(mid) or [])[:29]]
+            else:
+                slots[mid] = item
+            remember_exercise(self._state, item)
+            self._save()
+            return copy.deepcopy(item)
 
     def _pending_queue(self, mid: str) -> list[dict]:
         queue = (self._state.get("exercise_queue") or {}).get(mid) or []

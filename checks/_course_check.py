@@ -677,6 +677,105 @@ def _check_session_evidence():
         assert len(lesson['mastery']['history']) == 50 and len(stats['recent']) == 5
 
 
+def _check_practice_layout(node_bin):
+    """仅在本机有 Edge、Playwright 时离线测量真实题卡和拖动边界。"""
+    import json
+    from pathlib import Path
+    import subprocess
+    from pages.course_web import JS_BOOTSTRAP, build_course_html
+
+    edge = Path(os.getenv('ProgramFiles(x86)', '')) / 'Microsoft/Edge/Application/msedge.exe'
+    if not edge.is_file():
+        return
+    modules = Path.home() / '.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules'
+    env = dict(os.environ, NODE_PATH=os.pathsep.join(filter(None, [os.getenv('NODE_PATH'), str(modules)])))
+    if subprocess.run([node_bin, '-e', "require('playwright')"], env=env, capture_output=True).returncode:
+        return
+    html = build_course_html().replace('__TOKEN__', 'null').replace(JS_BOOTSTRAP, '</script></body></html>')
+    js = 'const html=' + json.dumps(html, ensure_ascii=False) + '; const edge=' + json.dumps(str(edge)) + r"""
+const assert = require('node:assert/strict');
+(async () => {
+  const browser = await require('playwright').chromium.launch({executablePath:edge});
+  try {
+    const p = await browser.newPage({offline:true});
+    await p.setContent(html);
+    const drag = async (selector, dx, dy) => {
+      const r = await p.locator(selector).boundingBox();
+      const x = r.x+r.width/2, y = r.y+r.height/2;
+      await p.mouse.move(x,y); await p.mouse.down(); await p.mouse.move(x+dx,y+dy); await p.mouse.up();
+    };
+    for (const [width,height] of [[1280,720],[1024,600],[800,560]]) for (const theme of ['default','serene']) {
+      await p.setViewportSize({width,height});
+      await p.evaluate(theme => {
+        document.documentElement.dataset.themeName = theme;
+        state = {oep:{}};
+        const ex = {id:'long',stem:'题干内容和公式 $x^2$\n'.repeat(48),question_type:'choice',
+          options:[{label:'A',text:'最后选项'}],diagram_svg:'<svg width="320" height="220"></svg>'};
+        immersiveMode = {kind:'practice',subject:'oep',moduleId:'M01',currentExercise:ex,title:'阅读测试',
+          messages:Array.from({length:25},()=>({role:'ai',text:'教师消息'}))};
+        renderImmersiveOverlay();
+        $('imOptions').open=false;
+        document.querySelector('.im-question').scrollTop=200;
+        $('imMessagesBox').scrollTop=75;
+        $('chkImCtrlEnter').click();
+      }, theme);
+      const card = p.locator('.im-question');
+      assert.equal(await card.evaluate(c=>c.scrollTop),200);
+      assert.equal(await p.locator('#imMessagesBox').evaluate(c=>c.scrollTop),75);
+      assert((await p.locator('.q-diagram').boundingBox()).height>=220);
+      const axis = width>=980 ? 'width':'height';
+      const initial = (await card.boundingBox())[axis];
+      await drag('#imQuestionResizer',-50,-50);
+      assert((await card.boundingBox())[axis] < initial-30);
+      await p.locator('#imQuestionResizer').dblclick();
+      assert(Math.abs((await card.boundingBox())[axis]-initial)<2);
+      await drag('#imQuestionResizer',width,height);
+      await drag('#imInputResizer',0,-height);
+      await p.evaluate(()=>{ $('imOptions').open=true; immersiveMode.cameraOpen=true; renderImmersiveOverlay(); });
+      const bounds = await p.evaluate(()=>{
+        const card = document.querySelector('.im-question');
+        card.scrollTop = card.scrollHeight;
+        return {msg:$('imMessagesBox').clientHeight, input:$('imChatInput').getBoundingClientRect().bottom,
+          send:$('btnImSend').getBoundingClientRect().bottom, cardBottom:card.getBoundingClientRect().bottom,
+          optionBottom:card.querySelector('.im-choices').getBoundingClientRect().bottom};
+      });
+      assert(bounds.msg>=60 && bounds.input<=height && bounds.send<=height && bounds.optionBottom<=bounds.cardBottom+1,
+             JSON.stringify({width,height,theme,bounds}));
+    }
+    await p.evaluate(()=>{
+      const img = document.createElement('canvas'); img.width=1100; img.height=560;
+      immersiveMode.currentExercise = {id:'new',stem:'看图作答',question_image_refs:[{
+        id:'test',width:1100,height:560,orig_url:img.toDataURL()}]};
+      immersiveMode.detached = true;
+      renderImmersiveOverlay();
+    });
+    const picture = p.locator('.im-question [data-ac-zoom]');
+    await picture.evaluate(img=>img.decode());
+    const dims = await picture.boundingBox();
+    assert(dims.width>300 && Math.abs(dims.width/dims.height-1100/560)<0.05);
+    assert.equal(await p.locator('.im-question').evaluate(c=>c.scrollTop),0);
+    await picture.click();
+    assert.equal(await p.locator('#imImgLightbox').count(),1);
+    assert.equal(await p.locator('#imEdClearCrop,#imEdApply,#imEdCanvas').count(),0);
+    const full = p.locator('#imViewImage');
+    await full.evaluate(img=>img.decode());
+    assert((await full.boundingBox()).width < 800);
+    await full.click();
+    assert.equal((await full.boundingBox()).width,1100);
+    assert(await p.locator('.im-viewer-stage').evaluate(s=>s.scrollWidth>s.clientWidth && s.scrollHeight>s.clientHeight));
+    await full.dispatchEvent('wheel',{ctrlKey:true,deltaY:-100});
+    assert((await full.boundingBox()).width > 1100);
+    await p.keyboard.press('Escape');
+    assert.equal(await p.locator('#imImgLightbox').count(),0);
+    console.log('PRACTICE_LAYOUT_OK');
+  } finally { await browser.close(); }
+})().catch(e=>{console.error(e);process.exitCode=1});
+"""
+    result = subprocess.run([node_bin, '-'], input=js, env=env, capture_output=True, text=True, encoding='utf-8', timeout=45)
+    assert result.returncode == 0 and 'PRACTICE_LAYOUT_OK' in result.stdout, result.stderr
+    print(result.stdout.strip())
+
+
 def main():
     import config
     prev_trial_only = bool(getattr(config, "COURSE_STAGE0_TRIAL_ONLY", True))
@@ -2267,6 +2366,52 @@ async function run() {
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(sent.image,['A','B','C','D','E','F']);
   assert.deepEqual(m.pendingImages,sent.image);
+  // 题目与作答完整性：普通入口的生成设置、选择题上下文、混合图片及发送失败恢复。
+  m.trainingMode = 'practice';
+  m.trainingQuestionType = 'extended';
+  assert.equal(_buildTrainingGenPayload(m).effective_mode, 'practice');
+  assert.equal(_buildTrainingGenPayload(m).question_type, 'extended');
+  m.currentExercise = {...two, effective_mode:'test', solution:'隐藏解析', question_type:'choice',
+    options:[{label:'A',text:'选项甲'},{label:'B',text:'选项乙'}]};
+  renderImmersiveOverlay();
+  assert(!el.immersiveOverlayRoot.innerHTML.includes('隐藏解析'));
+  assert(el.immersiveOverlayRoot.innerHTML.includes('id="imQuestionResizer"'));
+  const ref = {sha256:'原图一'}, raw = 'data:image/png;base64,AAAA';
+  m.pendingImages = ['/media/thumb',raw];
+  m.pendingImageRefs = [ref,null];
+  postAction = async p => {
+    if (p.type !== 'ai_teacher_ask') return {ok:true};
+    sent = p;
+    return {ok:false,error:'模拟发送失败'};
+  };
+  el.imChatInput.value = '答案A';
+  el.btnImSend.onclick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(sent.image, []);
+  assert.deepEqual(sent.image_refs, [ref,{data_url:raw}]);
+  assert(sent.prompt.includes('A. 选项甲\nB. 选项乙') && !sent.prompt.includes('隐藏解析'));
+  assert.deepEqual(m.pendingImageRefs, [ref,null]);
+  assert.equal(el.imChatInput.value, '答案A');
+  m.trainingSession = {id:'newSession'};
+  m.pendingImages = []; m.pendingImageRefs = [];
+  el.imChatInput.value = '请问下一步？';
+  el.btnImSend.onclick();
+  assert(m.pendingHintConvert);
+  el.btnImCancelConvert.onclick();
+  assert.equal(el.imChatInput.value, '请问下一步？');
+  m._spanStartMs = Date.now();
+  const before = m.messages.length;
+  el.imChatInput.value = '纯文本作答';
+  el.btnImSend.onclick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(el.imChatInput.value, '纯文本作答');
+  assert(m._spanStartMs && m.messages.length === before);
+  await flushResume();
+  m.currentExercise = null; sent = null;
+  renderImmersiveOverlay();
+  el.btnImSend.onclick();
+  _sendImmersiveMessage('无题作答', []);
+  assert.equal(sent, null);
   immersiveMode = null;
   document.querySelector = () => area;
   el.immersiveOverlayRoot.setAttribute = () => {};
@@ -2294,6 +2439,7 @@ run().catch(e=>{console.error(e);process.exitCode=1});
 """
         proc = subprocess.run([node_bin, "-"], input=practice_js, capture_output=True, text=True, encoding="utf-8", timeout=15)
         assert proc.returncode == 0 and "PRACTICE_UI_OK" in proc.stdout, proc.stderr
+        _check_practice_layout(node_bin)
 
         # 循环换谱仍评上一遍，模型失败可重试；切换练习后旧回包不写入当前界面。
         from pages.course_web import JS_MUSIC_PERF

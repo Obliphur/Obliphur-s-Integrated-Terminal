@@ -934,6 +934,21 @@ class _ReportHandlersMixin:
         if atype == "training_session_convert_practice":
             sid = str(body.get("session_id") or "").strip()
             qid = str(body.get("question_id") or "").strip()
+            if not sid and qid and body.get("course_id") and body.get("module_id"):
+                # 从学科页直接进入时没有训练会话，只允许将正在做的这一题转练。
+                store = self._practice_store(str(body["course_id"]))
+                if store is None:
+                    return {"ok": False, "error": "未找到当前学科。"}
+                with store._lock:
+                    slot = store._state.get("exercises", {}).get(str(body["module_id"]))
+                    current = (slot[0] if slot else None) if isinstance(slot, list) else slot
+                    if not isinstance(current, dict) or current.get("id") != qid or not store.is_pending_exercise(current):
+                        return {"ok": False, "error": "当前题目已变化，请重新进入刷题。"}
+                    sid = str(current.get("training_session_id") or "")
+                    if not sid:
+                        current["converted_to_practice"] = True
+                        store._save()
+                        return {"ok": True, "question_id": qid}
             if not sid or not qid:
                 return {"ok": False, "error": "缺少 session_id 或 question_id。"}
             comp = self._get_comp_state()

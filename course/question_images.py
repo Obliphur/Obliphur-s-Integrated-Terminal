@@ -10,6 +10,10 @@ from typing import Any, Callable
 VALID_ASPECT_RATIOS = frozenset({"1:1", "4:3", "3:4", "16:9", "9:16"})
 MAX_QUESTION_IMAGES = 2
 _MEDIA_URL_RE = re.compile(r"/api/course_media/([0-9a-fA-F]{64})")
+_LAYOUT_HINT = (
+    "按题卡小图排版：选择贴合主体的画幅，主体尽量铺满，四周仅留少量安全边距；"
+    "标注与线条清晰，避免重叠、截断、大片空白和装饰边框。不要画题干或答案。"
+)
 
 
 def question_image_prompt_instruction(
@@ -45,7 +49,7 @@ def question_image_prompt_instruction(
         '   - `"image_prompt"`：用清晰具体的画面描述说明构图、主体、标注关系与风格（推荐教科书白底清晰插图风格；不要要求绘制大段密集文字）；\n'
         '   - `"image_aspect_ratio"`：可选，`"4:3"`（默认）、`"16:9"`、`"1:1"`、`"3:4"` 或 `"9:16"`；\n'
         '   - `"image_caption"`：可选，简短图注（如“图1 某实验装置示意图”）。\n'
-        "3. 生成的图片将作为题目的一部分，同时展示给学生并发送给独立验证、阅卷评分与主教师查看；若本题不需要配图，请勿填写 `image_prompt`。"
+        f"3. {_LAYOUT_HINT}生成的图片将同时展示给学生并发送给独立验证、阅卷评分与主教师查看；若本题不需要配图，请勿填写 `image_prompt`。"
     )
 
 
@@ -120,18 +124,27 @@ def materialize_question_image(
     media_store: Any = None,
     subject: str = "",
     generate_fn: Callable[..., tuple[bytes, str]] | None = None,
+    require_requested: bool = False,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """根据出题 JSON 中的 image_prompt 调用生图模型并落盘。
 
     代码层强制执行「现成工具优先」：若已有非空 diagram_svg，则直接跳过生图模型。
+    require_requested 要求显式请求的配图必须成功生成；无图模板不受影响。
     返回 (question_image_refs, fallback_data_urls)。
     """
     if str(diagram_svg or "").strip():
         return [], []
-    if not isinstance(image_gen_profile, dict) or not image_gen_profile:
-        return [], []
     requests = _extract_image_requests(parsed)
-    if not requests:
+    if require_requested and isinstance(parsed, dict) and parsed.get("image_prompts"):
+        items = parsed["image_prompts"]
+        if not isinstance(items, list) or len(items) != len(requests):
+            raise RuntimeError(f"题目配图请求不完整或超过 {MAX_QUESTION_IMAGES} 张，请重新出题。")
+    if not requests or not isinstance(image_gen_profile, dict) or not image_gen_profile:
+        if require_requested and isinstance(parsed, dict):
+            if requests:
+                raise RuntimeError("题目需要配图，但未配置生图模型。请配置生图模型或重新出题。")
+            if parsed.get("diagram_spec") or str(parsed.get("diagram_svg") or "").strip():
+                raise RuntimeError("题目需要配图，但绘图规格或 SVG 无法渲染。请重新出题。")
         return [], []
 
     if generate_fn is None:
@@ -147,7 +160,7 @@ def materialize_question_image(
         try:
             res = generate_fn(
                 image_gen_profile,
-                prompt,
+                f"{prompt}\n{_LAYOUT_HINT}",
                 aspect_ratio=aspect_ratio,
                 image_size="1K",
             )
@@ -191,6 +204,9 @@ def materialize_question_image(
         b64 = base64.b64encode(raw_bytes).decode("ascii")
         fallback_urls.append(f"data:{mime};base64,{b64}")
 
+    # 展示和阅卷都按整组优先读取引用，不能把部分原图降级到另一数组。
+    if refs and fallback_urls:
+        raise RuntimeError("题目配图仅部分入库，无法保留全部图片及顺序，请重试。")
     return refs, fallback_urls
 
 

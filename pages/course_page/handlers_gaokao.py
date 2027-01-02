@@ -223,8 +223,9 @@ class _GaokaoHandlersMixin:
             eff_mode = "test"
         part_count = self._part_count_from_body(body)
         fw = self._get_saved_fw_safe(course_id)
+        size_request = f"本题按所选题型设计为 {part_count} 个相关且可分别作答的小问。" if part_count > 1 else ""
         if fw is None:
-            return "", [], part_count, session_id, eff_mode, None
+            return size_request, [], part_count, session_id, eff_mode, None
         from course.competency_framework import (
             build_assessment_plan_targets,
             format_generation_competency_prompt,
@@ -278,7 +279,7 @@ class _GaokaoHandlersMixin:
                 today_day=today_day,
             )
             if targets
-            else ""
+            else size_request
         )
         return comp_prompt, targets, part_count, session_id, eff_mode, fw
 
@@ -837,12 +838,12 @@ class _GaokaoHandlersMixin:
                     competency_prompt=comp_prompt,
                     learner_context=learner_ctx,
                     generate_solution=not bool(verifier),
+                    review_draft=self._review_exercise_draft,
                 )
                 ex = self._finalize_exercise_competency_plan(
                     store, mid, ex, targets, part_count, session_id, eff_mode, fw,
                     keep_current=bool(body.get("keep_current")),
                 )
-                ex = self._verify_exercise(ex, subj)
                 return {"ok": True, "exercise": ex, subj: store.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
@@ -997,12 +998,12 @@ class _GaokaoHandlersMixin:
                     competency_prompt=comp_prompt,
                     learner_context=learner_ctx,
                     generate_solution=not bool(verifier),
+                    review_draft=self._review_exercise_draft,
                 )
                 ex = self._finalize_exercise_competency_plan(
                     self.oep_math, mid, ex, targets, part_count, session_id, eff_mode, fw,
                     keep_current=bool(body.get("keep_current")),
                 )
-                ex = self._verify_exercise(ex, "oep")
                 return {"ok": True, "exercise": ex, "oep": self.oep_math.snapshot("oep"), "physics": self.gaokao_physics.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
@@ -1107,12 +1108,12 @@ class _GaokaoHandlersMixin:
                     competency_prompt=comp_prompt,
                     learner_context=learner_ctx,
                     generate_solution=not bool(verifier),
+                    review_draft=self._review_exercise_draft,
                 )
                 ex = self._finalize_exercise_competency_plan(
                     self.gaokao_physics, mid, ex, targets, part_count, session_id, eff_mode, fw,
                     keep_current=bool(body.get("keep_current")),
                 )
-                ex = self._verify_exercise(ex, "physics")
                 return {"ok": True, "exercise": ex, "physics": self.gaokao_physics.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
@@ -1227,12 +1228,12 @@ class _GaokaoHandlersMixin:
                     competency_prompt=comp_prompt,
                     learner_context=learner_ctx,
                     generate_solution=not bool(verifier),
+                    review_draft=self._review_exercise_draft,
                 )
                 ex = self._finalize_exercise_competency_plan(
                     self.gaokao_chinese, mid, ex, targets, part_count, session_id, eff_mode, fw,
                     keep_current=bool(body.get("keep_current")),
                 )
-                ex = self._verify_exercise(ex, "chinese")
                 return {"ok": True, "exercise": ex, "chinese": self.gaokao_chinese.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}

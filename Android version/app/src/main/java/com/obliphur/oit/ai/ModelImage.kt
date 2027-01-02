@@ -311,7 +311,7 @@ private fun applyBwHighContrast(pixels: IntArray, w: Int, h: Int) {
     }
 }
 
-private fun decodeSoftwareBitmap(raw: ByteArray, maxEdge: Int): Bitmap {
+internal fun decodeSoftwareBitmap(raw: ByteArray, maxEdge: Int): Bitmap {
     return ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(raw))) { decoder, info, _ ->
         decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
         val w = info.size.width
