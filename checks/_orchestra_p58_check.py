@@ -35,6 +35,7 @@ def check(root):
         if who in ('开发', '汇总'):
             barrier.wait()
         if who == '开发':
+            assert 'src/a.py' in message and '不授予权限' in message
             row = next(j for j in hub.request(dict(op='jobs')) if not j['done'])
             data = tasks.poll_row(row)
             assert {e['target'] for e in data['active_edges']} == {'two', 'sum'}

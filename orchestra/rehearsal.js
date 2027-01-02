@@ -2048,7 +2048,7 @@ window.RehearsalOffice = (() => {
         h('span', emp.wait_seconds == null ? '' : '已等待 ' + fmtElapsed(emp.wait_seconds), 'rh-wait-time'));
       box.append(title);
       for (const dep of deps) {
-        const row = btn('', () => locateEmployee(dep.room_id), 'rh-dependency');
+        const row = btn('', () => dep.node ? taskDetail(emp.task_id,false,dep.node) : locateEmployee(dep.room_id), 'rh-dependency');
         row.append(h('span', getEmp(dep.room_id)?.name || dep.room_id), h('b', dep.state || '待核对'));
         row.classList.toggle('settled', !!dep.settled);
         row.title = dep.op || dep.state;
@@ -2930,8 +2930,8 @@ window.RehearsalOffice = (() => {
       } else {
         if (emp.reported_task) {
           const report = emp.reported_task;
-          taskCard.append(h('div', '已回报 · '+new Date(report.finished_at*1000).toLocaleTimeString()+' · 调用 '+report.calls+' 次', 'rh-muted'),
-            h('strong', report.title), btn('查看任务', () => taskDetail(report.id), 'rh-btn sm'));
+          taskCard.append(h('div', (report.state||'已回报')+' · '+new Date(report.finished_at*1000).toLocaleTimeString()+' · 调用 '+report.calls+' 次', 'rh-muted'),
+            h('strong', report.title), btn('查看任务', () => taskDetail(report.id,false,report.node_id), 'rh-btn sm'));
         } else if (emp.completed_task) {
           taskCard.append(h('div', '已完成', 'rh-muted'), h('strong', emp.completed_task.title),
             btn('查看成果', () => taskDetail(emp.completed_task.id), 'rh-btn sm'));
@@ -2957,7 +2957,7 @@ window.RehearsalOffice = (() => {
         }, 'rh-btn warn'));
       }
       if (emp.task_id && typeof taskDetail === 'function') {
-        opRow.append(btn('查看任务', () => taskDetail(emp.task_id), 'rh-btn primary'));
+        opRow.append(btn('查看任务', () => taskDetail(emp.task_id,false,emp.node_id), 'rh-btn primary'));
       }
       if (typeof openPanel === 'function') {
         opRow.append(btn('对话', () => openPanel(emp.id), 'rh-btn'));
@@ -3121,7 +3121,7 @@ window.RehearsalOffice = (() => {
       if (emp.task_title) item.title = emp.task_title;
       if (!state.editMode && emp.task_id) item.append(btn('任务', ev => {
         ev.stopPropagation();
-        return taskDetail(emp.task_id);
+        return taskDetail(emp.task_id,false,emp.node_id);
       }, 'rh-btn sm'));
       if (state.editMode) item.append(btn('移出', ev => {
         ev.stopPropagation();

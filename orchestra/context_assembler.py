@@ -1,5 +1,6 @@
 """原任务与按序追加的工具历史在前；计划、交付和恢复信息放在末尾。"""
 import math
+import json
 
 from . import dialog_history, idle_context, metering, rework, subtask_results, work_progress, work_state
 
@@ -164,6 +165,18 @@ def assemble(tree, node, room, *, window, compact=None, observed=False, handoff=
     return result
 
 
+def assignment(node, room):
+    """目录使用当前绑定的别名，派工范围不是授权，也不指定临时目录。"""
+    if not node.get('parent') or node.get('action') != 'delegate':
+        return ''
+    from .areas import aliases
+    scope = dict(write_paths=node.get('write_paths') or [], level=room.get('level', int(bool(room.get('agent')))),
+                 folders=aliases(room) if room.get('mounts') else {})
+    return ('【派工范围】' + json.dumps(scope, ensure_ascii=False, separators=(',', ':')) +
+            '\nwrite_paths 是拟修改路径，不授予权限，空列表表示未声明。以当前目录、可用工具和审批为准。'
+            '交付时分列完成项、未验证项与阻碍。')
+
+
 def _render(tree, node, room, *, window, docs='', shared_paths=(), shared_artifacts=(),
             recovery_note='', delivery_note='', tools=None, protocol_tokens=0, scale=1.0,
             auto_compact=True, is_agy=False, compact_ratio=1.0, mark_inline=True, rooms=None,
@@ -184,7 +197,7 @@ def _render(tree, node, room, *, window, docs='', shared_paths=(), shared_artifa
     target = threshold if recovery and auto_compact else window
 
     # L0: 原始要求 + 附件摘录 + 待处理补充指示
-    original = node.get('message', '')
+    original = '\n'.join(filter(None, (node.get('message', ''), assignment(node, room))))
     stage_text = _active_stage(tree) if not node.get('parent') else ''
     l0_text = '\n'.join(p for p in (original, docs) if p)
     task_length = len(l0_text)

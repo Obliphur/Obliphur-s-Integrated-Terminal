@@ -540,6 +540,10 @@ button[data-pending]{opacity:.65;cursor:progress}
 .taskDetail .taskActions,.taskDetail .taskStage{margin:10px 0}
 .taskDetail .taskAnswer,.taskDetail .taskQuestion{white-space:pre-wrap;line-height:1.7;font-family:inherit;font-size:15px}
 .taskDetail .taskAnswer{margin:14px 0;overflow-wrap:anywhere}
+.taskDetail.viewNode>:not(.nodeDetail),.taskDetail:not(.viewNode)>.nodeDetail{display:none!important}
+.taskDetail .nodeLink{display:flex;align-items:center;flex-wrap:wrap;gap:6px;width:100%;text-align:left;justify-content:space-between;margin:5px 0;padding:9px 12px;white-space:normal;overflow-wrap:anywhere}
+.taskDetail .nodeDetail{overflow-wrap:anywhere}
+.taskDetail .nodeDetail pre{white-space:pre-wrap}
 .taskDetail h3{margin:14px 0 6px;font-size:14px;color:var(--theme-deep)}
 .taskDetail .tlRow{flex-wrap:wrap}
 .taskDetail .diffBar select{min-width:min(140px,100%)}

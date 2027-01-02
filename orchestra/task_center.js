@@ -96,6 +96,7 @@ const TaskCenter = (() => {
   if(label!=='执行中')return label;
   const signal=j.room_states?.[j.active||j.target],op=signal?.op||'';
   // 不把原始工具名、参数、逐步日志和调用量带到列表与对话入口。
+  if(signal?.kind==='waiting_sub'&&signal.total_count>0&&signal.done_count===signal.total_count)return '等待汇总';
   if(signal?.kind==='waiting_sub')return '等待协作'+(/^\d+\/\d+$/.test(signal.progress)?' · '+signal.progress:'');
   if(signal?.kind==='review')return '审核中';
   if(signal?.kind==='dispatching')return '安排分工';
@@ -110,14 +111,25 @@ const TaskCenter = (() => {
  // 工作摘要只统计参与、交付与状态，不截取节点消息、程序输出或时间线当作进度。
  function summary(state,nodes,artifacts){
   const participants=nodes.filter(n=>!n.coordinator),people=new Set(participants.map(n=>n.target).filter(Boolean));
-  const completed=participants.filter(n=>['已完成','已接收','已接管'].includes(n.state)).length;
-  const issues=participants.filter(n=>['受阻','失败','已中断','超时'].includes(n.state));
-  const parts=[status(state)];
+  const children=participants.filter(n=>n.parent),next=new Map(),byId=new Map(nodes.map(n=>[n.id,n]));
+  const returned=n=>n.returned??['已完成','受阻','已接收','已接管','部分完成'].includes(n.state);
+  const accepted=n=>['已验收','接受限制'].includes(n.review_status);
+  const issue=n=>!accepted(n)&&(n.review_status==='需返工'||['受阻','部分完成','失败','已中断','超时'].includes(n.state));
+  // 只折叠明确的续办链。新版本交回后仍须验收，不能凭同名员工的新交付消除异常。
+  const inherited=new Set();
+  for(const n of children){
+   const old=byId.get(n.previous_task_id);
+   if(!old||old.parent!==n.parent||old.target!==n.target)continue;
+   next.set(old.id,n);
+   if(!accepted(n)&&(issue(old)||inherited.has(old.id)))inherited.add(n.id)
+  }
+  const issues=children.filter(n=>!next.has(n.id)&&(issue(n)||inherited.has(n.id)));
+  const parts=[progress(state,[])];
   if(people.size)parts.push(people.size+' 名员工参与');
-  if(participants.length>1)parts.push('已处理 '+completed+'/'+participants.length+' 项工作');
+  if(children.length)parts.push('累计回执 '+children.filter(returned).length+'/'+children.length);
   if(artifacts.length)parts.push(artifacts.length+' 项成果');
-  if(issues.length)parts.push(issues.length+' 项异常');
-  return {text:parts.join(' · '),issues}
+  if(issues.length)parts.push(issues.length+' 项待跟进');
+  return {text:parts.join(' · '),issues,next,returned,inherited}
  }
  function cacheAudit(rows){
   const box=el('details'),controls=el('div','','bar'),list=el('div'),filters={};

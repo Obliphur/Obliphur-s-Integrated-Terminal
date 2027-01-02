@@ -317,7 +317,23 @@ async function check(page){
  assert.equal(await tools.getByText('撤销本任务授权',{exact:true}).count(),0);
  assert.match(await tools.innerText(),/总历时 4分50秒/);assert.match(await tools.innerText(),/变更文件 · core.js/);
  assert.doesNotMatch(await tools.innerText(),/原始员工结果/);
- await work.getByText(/原始交付/).click();assert.match(await work.innerText(),/原始员工结果/);
+ await work.locator('[data-node="child"]').click();
+ const child=tools.locator('.nodeDetail');
+ assert.match(await child.innerText(),/原始交付[\s\S]*原始员工结果/);
+ assert.match(await child.innerText(),/内部指令/);
+ nodes.push({id:'leaf',parent:'child',target:'design',state:'受阻',output:'未完成验证',message:'回归检查'});
+ await update('已完成',{finished:true});
+ await child.locator('[data-node="leaf"]').click();
+ assert.match(await child.innerText(),/回归检查[\s\S]*未完成验证/);
+ await press(child,'‹ 返回');assert.match(await child.innerText(),/原始员工结果/);
+ await press(child,'‹ 返回');assert.ok(await work.isVisible());
+ assert.deepEqual(await page.evaluate(()=>{
+  const old={id:'a',parent:'p',target:'one',state:'受阻'},b={...old,id:'b',state:'已完成'};
+  const count=()=>TaskCenter.summary({},[old,b],[]).issues.map(n=>n.id);
+  const unrelated=count();b.previous_task_id='a';const pending=count();b.review_status='已验收';
+  return [unrelated,pending,count()]
+ }),[['a'],['b'],[]]);
+ assert.doesNotMatch(await tools.innerText(),/原始员工结果/);
  await page.keyboard.press('Escape');nodes=[];detail={};
  for(const preview of ['{"tool":"run_program","args":{}','工具 · read_file','python -c "print(0)"']){
   await update('执行中',{done:false,preview});assert.equal(await stream.textContent(),'')

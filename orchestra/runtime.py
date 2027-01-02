@@ -1292,7 +1292,7 @@ class Job:
             return prepared[c['id']][1]
 
         def collect(c):
-            if not background and c['state'] in ('已完成', '已接收', '已接管', '受阻'):
+            if not background and c['state'] in tasks.RETURNED:
                 handback(c)
                 self._set_live_op(parent, f'已整理分支回执 {len(prepared)}/{len(batch_ids)}', record=False)
 
@@ -1330,7 +1330,7 @@ class Job:
                     return False
                 schedule_start = time.perf_counter()
                 nodes = [self._node(cid) for cid in (parent.get('waiting_batch') or [])]
-                settled_map = {c['id']: c for c in nodes if c['state'] in ('已完成', '已接收', '已接管', '受阻')}
+                settled_map = {c['id']: c for c in nodes if c['state'] in tasks.RETURNED}
                 # 仅“已完成且有实际输出、未受阻”的前置节点才可供下游使用；“已接收”不算完成前置工作。
                 usable_map = {
                     c['id']: c for c in nodes
@@ -1447,7 +1447,7 @@ class Job:
                     raise task_config.Changed(failed.get('error') or '并行任务需要核对配置')
                 raise RuntimeError(failed.get('error') or '并行子任务执行失败')
             if background:
-                if all(c['state'] in ('已完成', '已接收', '已接管', '受阻') for c in nodes):
+                if all(c['state'] in tasks.RETURNED for c in nodes):
                     self._settle_async(parent, nodes)
                 return
             summary = json.dumps([

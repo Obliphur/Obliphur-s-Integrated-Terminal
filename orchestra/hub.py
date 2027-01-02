@@ -1187,15 +1187,18 @@ class Hub:
                 return {}
             if op in ('cancel','approve','respond','retry','resume_budget'):
                 return self.control(desk,req)
-            if op=='revoke_approvals':
+            if op in ('revoke_approvals', 'review_delivery'):
                 ident = req['id']
                 job = self.jobs.get(ident)
                 require(not job or job.desk is desk, '任务不属于该画布')
                 with job.tree_lock if job else nullcontext():
                     tree = job.t if job else desk.tasks.load(ident)
-                    require(not tree['finished'] and tree['rev'] == req.get('rev'), '任务已更新，请刷新')
-                    require(tree.pop('host_grants', None), '没有可撤销的任务授权')
-                    events = [(tasks.current(tree)['target'], 'main', 'grants_revoked', '用户已撤销本任务的后续授权', ident)]
+                    if op == 'review_delivery':
+                        events = tasks.review_delivery(tree, req)
+                    else:
+                        require(not tree['finished'] and tree['rev'] == req.get('rev'), '任务已更新，请刷新')
+                        require(tree.pop('host_grants', None), '没有可撤销的任务授权')
+                        events = [(tasks.current(tree)['target'], 'main', 'grants_revoked', '用户已撤销本任务的后续授权', ident)]
                     if job:
                         job.save(timeline=events)
                     else:

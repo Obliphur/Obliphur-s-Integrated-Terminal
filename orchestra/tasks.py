@@ -11,6 +11,48 @@ from .board import AUTO_DEFAULTS, require
 from . import metering
 
 
+RETURNED = frozenset(('已完成', '已接收', '已接管', '受阻', '部分完成'))
+SETTLED = RETURNED | {'已取消', '已改派'}
+
+
+def detail_nodes(tree, fields):
+    """按交付版本关联续办和人工验收，不用员工身份推断前后关系。"""
+    from . import subtask_results
+    pool = {n['id']: n for n in tree['nodes']}
+    result = []
+    for n in tree['nodes']:
+        row = {k: n[k] for k in fields if k in n}
+        result.append(row)
+        parent = pool.get(n.get('parent'))
+        if not parent:
+            continue
+        old = pool.get(n.get('previous_task_id'))
+        if (not old or old.get('parent') != parent['id'] or old.get('target') != n['target']
+                or n.get('history_detached') or n.get('previous_revision') != subtask_results.revision(old)):
+            row.pop('previous_task_id', None)
+        row['returned'] = n['state'] in RETURNED
+        if row['returned'] and n.get('output'):
+            read = subtask_results.read_state(parent, n)
+            row.update(output_revision=read['revision'], supervisor_read=read['already_read'])
+            review = n.get('user_review') or {}
+            if review.get('revision') == read['revision']:
+                row['review_status'] = review['status']
+    return result
+
+
+def review_delivery(tree, req):
+    """人工验收只记录结论，不能替代调度、审批或工具证据。"""
+    from . import subtask_results
+    n = next((c for c in tree['nodes'] if c['id'] == req.get('node') and c.get('parent')), None)
+    require(n and n.get('output') and n['state'] in RETURNED and tree['rev'] == req.get('rev')
+            and subtask_results.revision(n) == req.get('revision'), '交付已更新，请刷新后核对')
+    status = req.get('status')
+    require(status in ('已验收', '需返工', '接受限制', '待验收'), '无效的验收结论')
+    require(status != '已验收' or n['state'] == '已完成', '未完整交付，只能记录接受限制或需返工')
+    n['user_review'] = dict(status=status, revision=req['revision'])
+    return [(n['target'], 'main', 'delivery_review', '用户验收 · ' + status, n['id'])]
+
+
 class DuplicateTrigger(Exception):
     def __init__(self, task_id):
         super().__init__('定时触发已派发')
@@ -360,8 +402,8 @@ def reported_rooms(tree):
         if not node.get('parent'):
             continue
         rid = node['target']
-        if node.get('state') == '已完成' and node.get('finished_at') and not node.get('blocked'):
-            reports[rid] = dict(node_id=node['id'], finished_at=node['finished_at'], calls=node.get('calls', 0))
+        if node.get('state') in RETURNED and node.get('finished_at'):
+            reports[rid] = dict(node_id=node['id'], state=node['state'], finished_at=node['finished_at'], calls=node.get('calls', 0))
         else:
             reports.pop(rid, None)
     return reports
@@ -416,7 +458,7 @@ def compute_room_states(tree, rooms_by_id=None):
             # 串行委派只等待本轮子节点，不能把过往轮次累计进进度。
             if st == '等待子任务' and not n.get('waiting_batch'):
                 kids = kids[-1:]
-            done_cnt = sum(1 for c in kids if c.get('state') in ('已完成', '已接收', '已取消', '已改派', '已接管'))
+            done_cnt = sum(1 for c in kids if c.get('state') in SETTLED)
             total_cnt = len(kids)
             wlist = [dict(id=c['id'], room_id=c['target'], name=rnames.get(c['target'], c['target']),
                           state=c.get('state', ''), op=c.get('live_op', '')) for c in kids]
@@ -1114,7 +1156,7 @@ class Store:
             audits = [dict(json.loads(data), room=room, profile=profile, ms=ms)
                       for data, room, profile, ms in db.execute('''SELECT t.audit,t.room_id,t.profile_id,t.duration_ms
                       FROM turns t JOIN runs r ON r.id=t.run WHERE r.task=? AND t.audit!='' ORDER BY t.rowid''', (ident,))]
-        fields=('id','parent','target','source','message','state','output','previous_task_id','output_revision','calls','action','directory','profile','tool_names','transport','supervisor','batch','batch_id','waiting_batch','depends_on','alias','live_op','recent_ops','error','communication','call_chain','pair_turn','progress_reports','coordinator','recipient','instructions','blocked','images_sent_count','context_usage')
+        fields=('id','parent','target','source','message','state','output','previous_task_id','write_paths','output_revision','calls','action','directory','profile','tool_names','transport','supervisor','batch','batch_id','waiting_batch','depends_on','alias','live_op','recent_ops','error','communication','call_chain','pair_turn','progress_reports','coordinator','recipient','instructions','blocked','images_sent_count','context_usage')
         queue = tool_dispatch.counts(tree)
         diag = dict(tree.get('diagnostics', {}))
         now = time.time()
@@ -1149,7 +1191,7 @@ class Store:
                     settled[name] = settled.get(name, 0) + 1
         if settled and sum(settled.values()) == queue['success'] + queue['failed']:
             diag['settled_tools'] = settled
-        return dict(nodes=[{k:n[k] for k in fields if k in n} for n in tree['nodes']],
+        return dict(nodes=detail_nodes(tree, fields),
                     ended=ended, runs=rows,events=tree['events'],criterion=tree['criterion'],work_plan=tree.get('work_plan'),
                     requirements=tree.get('requirements'),completion_report=tree.get('completion_report'),
                     state=public(tree, graph=graph), tree=metering.public(tree), diagnostics=diag,

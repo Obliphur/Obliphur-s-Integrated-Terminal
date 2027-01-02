@@ -1326,8 +1326,8 @@ function getRoomLiveState(id){
   if(j.finished||(['失败','已中断','超时'].includes(j.status)&&!j.uncertain&&!j.approval&&!j.question))continue;
   const report=j.reported_rooms?.[id];
   if(report&&!r.paused&&report.finished_at>(idle.reportedAt||0)){
-   Object.assign(idle,{badge:'已回报',reportedAt:report.finished_at,node_id:report.node_id,task_id:j.id,task_title:j.title||j.task,
-    op:'已回报 · '+new Date(report.finished_at*1000).toLocaleTimeString(),calls:report.calls})
+   Object.assign(idle,{badge:report.state==='受阻'?'受阻回报':'已回报',reportedAt:report.finished_at,node_id:report.node_id,task_id:j.id,task_title:j.title||j.task,
+    op:(report.state||'已回报')+' · '+new Date(report.finished_at*1000).toLocaleTimeString(),calls:report.calls})
   }
   const rs=j.room_states?.[id];
   if(rs){
@@ -1421,7 +1421,7 @@ function renderInspector(){
  }else if(st.waiting_targets?.length){
   const secW=el('div','','inspSec');secW.append(el('b','等待对象（'+(st.progress||st.waiting_targets.length)+'）'));
   const ul=el('ul','','inspList');
-  for(const w of st.waiting_targets){ul.append(el('li',`${w.name} · ${w.state}${w.op?'（'+w.op+'）':''}`))}
+  for(const w of st.waiting_targets){const li=el('li','');li.append(button(`${w.name} · ${w.state}${w.op?'（'+w.op+'）':''} ›`,()=>taskDetail(st.task_id,false,w.id)));ul.append(li)}
   secW.append(ul);body.push(secW)
  }
  const ops=st.recent_tools||st.recent_ops;
@@ -1433,7 +1433,7 @@ function renderInspector(){
  }
  const foot=el('div','','bar');foot.style.marginTop='10px';
  foot.append(button('打开对话',()=>openPanel(r.id)));
- if(st.task_id)foot.append(button(job&&TaskCenter.problem(job).loop?'查看详情':'任务详情',()=>taskDetail(st.task_id),job&&TaskCenter.retryable(job)?'':'primary'));
+ if(st.task_id)foot.append(button(job&&TaskCenter.problem(job).loop?'查看详情':'任务详情',()=>taskDetail(st.task_id,false,st.node_id),job&&TaskCenter.retryable(job)?'':'primary'));
  if(job&&(job.approval||job.form||job.question||TaskCenter.retryable(job))){
   foot.style.flexWrap='wrap';addTaskActions(foot,job)
  }
@@ -2315,14 +2315,14 @@ function openInfoForm(j){
  document.body.append(d);d.showModal()
 }
 // 在原任务上操作，既不借用发送框草稿，也不回退到新建任务。待处理项始终使用看到的版本。
-function instructionButton(j,target,node,targets=[]){
+function instructionButton(j,target,node,targets=[],draft=''){
  if(j.finished||j.approval||['等待授权','预算挂起'].includes(j.status))return;
  const retry=TaskCenter.retryable(j),reply=!retry&&!!(j.form||j.question);
  const who=reply||retry?j.active||j.target:target;
  if(!reply&&!acceptsInstructions(who,node?.source||j.source))return;
  if(!reply&&!retry&&(!TaskCenter.running(j)||!target))return;
  if(reply&&j.form)return button('填写信息表',()=>openInfoForm(j),'primary');
- const label=reply?'答复':retry?'补充指示并继续':'补充指示';
+ const label=draft?'请主管安排返工':reply?'答复':retry?'补充指示并继续':'补充指示';
  return button(label,async()=>{
   if((reply||retry)&&j.rev==null){notify('缺少任务版本，请刷新后再试');return}
   let current=node;
@@ -2344,7 +2344,7 @@ function instructionButton(j,target,node,targets=[]){
    }
    field.value=current.id
   }
-  const message=(await uiPrompt(prompt,'',{title:field?label:label+' · '+(room(who)?.name||who),field,multiline:true,messageLimit:24000,ok:reply?'答复并继续':retry?'补充并继续':'发送'}))?.trim();
+  const message=(await uiPrompt(prompt,draft,{title:field?label:label+' · '+(room(who)?.name||who),field,multiline:true,messageLimit:24000,ok:reply?'答复并继续':retry?'补充并继续':'发送'}))?.trim();
   if(field){current=targets.find(n=>n.id===field.value);target=current.target}
   if(!message)return;
   if(reply)return taskAction(j,'respond',{message});
@@ -2400,7 +2400,7 @@ function detailState(j){return [j.rev,TaskCenter.status(j),j.approval?.id].join(
 function taskFold(key,label,cls=''){
  const d=el('details','',cls);d.dataset.fold=key;d.append(el('summary',label));return d
 }
-function taskNodes(records,actions,state,nodes,message,answer,process){
+function taskNodes(records,actions,state,nodes,message,answer){
  const depth=new Map();
  const targets=TaskCenter.running(state)&&!state.question?nodes.filter(canInterject):[];
  if(targets.length){
@@ -2422,12 +2422,8 @@ function taskNodes(records,actions,state,nodes,message,answer,process){
   else if(n.batch)head.append(el('span','并行子任务','tag draft'));
   d.append(head);
   if(n.message&&(level||n.message!==message))d.append(el('pre',n.message));
-  if(n.output&&![answer,n.error,state.error,state.question].includes(n.output)){
-   if(n.parent&&n.state==='已完成'){
-    const reply=taskFold('delivery:'+n.id,who+' · 原始交付');
-    reply.append(el('pre',n.output));process.append(reply)
-   }else d.append(el('pre',n.output,n.blocked?'planWarn':''))
-  }
+  if(!n.parent&&n.output&&![answer,n.error,state.error,state.question].includes(n.output))d.append(el('pre',n.output));
+  if(n.parent)head.append(button('子任务详情',()=>taskDetail(state.id,false,n.id)));
   function info(key,raw,label){
    const detail=TaskCenter.technical(raw,label);detail.dataset.fold=key+':'+n.id;d.append(detail)
   }
@@ -2471,7 +2467,128 @@ function readingTask(page){
  const selection=getSelection();
  return page.querySelector('[data-pending]')||selection&&!selection.isCollapsed&&page.contains(selection.anchorNode)
 }
-async function taskDetail(id,background=false){
+// 子任务沿用当前快照。页面栈仅存节点编号和滚动位置，轮询后重新按编号取值。
+function taskTree(body,process,state,nodes,summary,stack){
+ const byId=new Map(nodes.map(n=>[n.id,n])),batches=new Map();
+ const name=n=>room(n.target)?.name||n.target;
+ const view=el('section','','nodeDetail');
+ body.append(view);
+ function navigate(id){
+  const top=body.nodeStack.at(-1);
+  top.scroll=$('tools').scrollTop;
+  top.open=[...view.querySelectorAll('details[open]')].map(d=>d.dataset.fold);
+  const index=id?body.nodeStack.findIndex(s=>s.id===id):-1;
+  if(index>=0)body.nodeStack.length=index+1;
+  else if(id)body.nodeStack.push({id});else body.nodeStack.pop();
+  render();
+  $('tools').scrollTop=body.nodeStack.at(-1).scroll||0
+ }
+ function link(n,label,cls=''){
+  const b=button(label,()=>navigate(n.id),'nodeLink '+cls);
+  b.dataset.node=n.id;return b
+ }
+ function row(n){
+  const flags=[name(n),n.alias,n.state];
+  if(!state.finished&&state.status==='已暂停'&&!summary.returned(n))flags.push('已暂停');
+  if(n.error)flags.push(TaskCenter.problem(n).title);
+  if(n.review_status)flags.push(n.review_status);
+  if(summary.next.has(n.id))flags.push('已续办');
+  else if(summary.inherited.has(n.id))flags.push(summary.returned(n)?'待复核':'返工中');
+  const b=link(n,flags.filter(Boolean).join(' · ')+' ›',summary.issues.includes(n)?'planWarn':'');
+  const title=n.live_op&&!summary.returned(n)&&!state.finished?TaskCenter.publicText(n.live_op):'';
+  if(title)b.append(el('span',title.slice(0,60),'planMeta'));
+  return b
+ }
+ for(const n of nodes.filter(n=>n.parent)){
+  const key=n.parent+':'+(n.batch_id||n.id);
+  if(!batches.has(key))batches.set(key,[]);
+  batches.get(key).push(n)
+ }
+ function groups(container,owner){
+  const groups=[...batches.values()].filter(([n])=>owner?n.parent===owner.id:!byId.get(n.parent)?.parent);
+  if(!groups.length)return;
+  container.append(el('h3','下级员工'));
+  const history=taskFold('past:'+(owner?.id||'root'),'历史派工');
+  for(const [i,group] of groups.entries()){
+   const old=group.every(n=>summary.next.has(n.id)||n.review_status==='已验收'||n.review_status==='接受限制');
+   const box=old?history:container;
+   if(groups.length>1||group.length>1){
+    const count=group.filter(summary.returned).length;
+    const blocked=group.filter(n=>n.state==='受阻').length;
+    box.append(el('div','第 '+(i+1)+' 批 · 回执 '+count+'/'+group.length+(blocked?' · 含受阻 '+blocked+' 项':''),'planMeta'))
+   }
+   for(const n of group){
+    if(!old&&summary.next.has(n.id))history.append(row(n));
+    else box.append(row(n))
+   }
+  }
+  if(history.childElementCount>1)container.append(history)
+ }
+ function render(){
+  view.replaceChildren();
+  const top=body.nodeStack.at(-1),n=byId.get(top.id);
+  body.classList.toggle('viewNode',!!n);
+  if(!n){body.nodeStack=[body.nodeStack[0]];return}
+  const bar=el('div','','bar');
+  bar.append(button('‹ 返回',()=>navigate()),el('b',name(n)+' · '+n.state));
+  if(TaskCenter.running(state)&&canInterject(n)){
+   const add=instructionButton(state,n.target,n);
+   if(add)bar.append(add)
+  }
+  view.append(bar);
+  const parent=byId.get(n.parent);
+  if(parent?.parent&&parent.id!==body.nodeStack.at(-2)?.id)view.append(link(parent,'主管 · '+name(parent)+' ›'));
+  view.append(el('h3','任务要求'),el('pre',n.message||'未记录'));
+  if(n.write_paths?.length)view.append(el('div','拟修改 · '+n.write_paths.join('、'),'planMeta'));
+  const reports=parent?.progress_reports?.filter(r=>r.node_id===n.id)||[];
+  if(reports.length){
+   const log=taskFold('reports:'+n.id,'阶段汇报 · '+reports.length);
+   for(const report of reports)log.append(el('pre',report.message));
+   view.append(log)
+  }
+  if(n.live_op)view.append(el('div',n.live_op,'planMeta'));
+  if(n.recent_ops?.length){
+   const log=taskFold('recent:'+n.id,'最近操作');log.append(el('pre',n.recent_ops.join('\n')));view.append(log)
+  }
+  if(n.error)view.append(el('pre',n.error,'planWarn'));
+  if(n.output){
+   view.append(el('h3',summary.returned(n)?'原始交付':'当前输出'));
+   const out=el('div','','taskAnswer');rich(out,n.output,n.target);view.append(out);
+   if(n.supervisor_read!=null){
+    view.append(el('div',(n.supervisor_read?'主管已读全文':'主管尚未读完')+' · 用户'+(n.review_status||'待验收'),'planMeta'));
+    const review=taskFold('review:'+n.id,'记录验收结论'),actions=el('div','','bar');
+    for(const status of ['已验收','需返工','接受限制','待验收']){
+     if(status===(n.review_status||'待验收')||status==='已验收'&&n.state!=='已完成')continue;
+     actions.append(button(status,async()=>{
+      if(review.dataset.pending)return;
+      review.dataset.pending='1';
+      try{
+       await api('review_delivery',{id:state.id,rev:state.rev,node:n.id,revision:n.output_revision,status});
+       if(currentPage(body))await taskDetail(state.id)
+      }catch(e){fail(e)}finally{delete review.dataset.pending}
+     }))
+    }
+    review.append(actions);view.append(review)
+   }
+  }
+  const previous=byId.get(n.previous_task_id),next=summary.next.get(n.id);
+  if(!next&&n.action==='delegate'&&n.output&&summary.returned(n)&&TaskCenter.running(state)&&parent&&canInterject(parent)&&parent.tool_names?.includes('follow_up')){
+   const request=instructionButton(state,parent.target,parent,[],
+    '请核对「'+name(n)+'」的交付，使用 follow_up 接续原任务（task_id='+n.id+'）返工，保留已完成的部分。需要补充的内容：');
+   if(request)view.append(request)
+  }
+  if(previous)view.append(link(previous,'上次派工 · '+previous.state+' ›'));
+  if(next)view.append(link(next,'后续返工 · '+next.state+' ›'));
+  groups(view,n);
+  for(const d of view.querySelectorAll('details'))d.open=!!top.open?.includes(d.dataset.fold)
+ }
+ body.nodeStack=stack;
+ for(const n of summary.issues.filter(n=>byId.get(n.parent)?.parent))process.append(link(n,[name(n),n.state,n.error&&TaskCenter.problem(n).title,
+  summary.inherited.has(n.id)?'返工待核对':n.review_status].filter(Boolean).join(' · ')+' ›','planWarn'));
+ groups(process,null);
+ render()
+}
+async function taskDetail(id,background=false,nodeId=''){
  const prev=$('toolBody').firstElementChild,same=prev?.dataset.task===id&&currentPage(prev);
  if(background&&(!same||prev.refreshing||readingTask(prev)))return;
  const page=same?prev:dialog('任务详情'),token=page.refreshing={};
@@ -2539,15 +2656,9 @@ async function taskDetail(id,background=false){
    }).catch(()=>{})
   }
   const report=completion_report||state.completion_report;
-  const summary=TaskCenter.summary(state,nodes,artifacts);
+  const summary=TaskCenter.summary(live||state,nodes,artifacts);
   process.append(el('div','工作摘要：'+summary.text));
   if(stage_report&&!state.question?.includes(stage_report))process.append(el('div',stage_report,'planMeta'));
-  const problems=new Set();
-  for(const n of summary.issues){
-   const who=room(n.target)?.name||'员工';
-   problems.add(who+' · '+n.state+(n.error?' · '+TaskCenter.problem(n).title:''))
-  }
-  for(const problem of problems)process.append(el('div',problem,'planWarn'));
   if(work_plan?.stages?.length){
    const stages=work_plan.stages.map((s,i)=>({status:s.status,title:TaskCenter.publicText(s.title)||'阶段 '+(i+1),note:TaskCenter.publicText(s.note)}));
    if(stages.some((s,i)=>s.title!==work_plan.stages[i].title||s.note!==(work_plan.stages[i].note||''))){
@@ -2579,7 +2690,7 @@ async function taskDetail(id,background=false){
   const answer=result&&![state.error,root?.error,state.question].includes(result)?result:'';
   if(nodes.length){
    const records=taskFold('nodes','节点记录');
-   taskNodes(records,actions,state,nodes,message,answer,process);options.append(records)
+   taskNodes(records,actions,state,nodes,message,answer);options.append(records)
   }
   if(actions.childElementCount)body.append(actions);
   if(answer){
@@ -2685,7 +2796,10 @@ async function taskDetail(id,background=false){
   const diagnostics=TaskCenter.diagnostics(diag||{},tool_queue,clear);
   if(diagnostics){diagnostics.dataset.fold='diagnostics';options.append(diagnostics)}
   body.append(process,options);
+  const stack=nodeId&&nodes.find(n=>n.id===nodeId)?.parent?[{},{id:nodeId}]:same&&prev.nodeStack||[{}];
+  taskTree(body,process,state,nodes,summary,stack);
   if(same)replaceTaskDetail(prev,body);
+  if(nodeId)$('tools').scrollTop=0;
   if(!background&&delivery.length&&!$('approval').open)noticeSeen(state)
  }catch(e){if(!background&&currentPage(page))fail(e)}
  finally{if(page.refreshing===token)delete page.refreshing}

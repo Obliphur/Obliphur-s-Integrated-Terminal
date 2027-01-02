@@ -993,9 +993,6 @@ def _profile_labels(desk, graph):
     return labels
 
 
-_SETTLED = {"已完成", "已接收", "已取消", "已改派", "已接管"}
-
-
 def _office_progress(st, sig, ws, attn, focused, now):
     """进度和等待对象严格取自同一个任务节点，只有明确的等待时间才展示计时。"""
     op = str(sig.get("op") or "")[:120]
@@ -1008,7 +1005,7 @@ def _office_progress(st, sig, ws, attn, focused, now):
             if not child.get("room_id"):
                 continue
             deps.append(dict(node=child.get("id", ""), room_id=child["room_id"], state=child.get("state", ""),
-                             op=str(child.get("op") or "")[:100], settled=child.get("state") in _SETTLED))
+                             op=str(child.get("op") or "")[:100], settled=child.get("state") in tasks.SETTLED))
         if deps:
             left = sum(not c["settled"] for c in deps)
             label = f"等待 {left} 项" if left else "等待汇总"
