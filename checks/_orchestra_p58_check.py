@@ -42,6 +42,8 @@ def check(root):
             assert len(data['active_edges']) == 2
             staff = {e['id']:e for e in hub.request(dict(op='office_live'))['employees']}
             assert staff['two']['busy'] and staff['sum']['busy'] and not staff['design']['busy']
+            assert staff['design']['work_label'] == '排队中'
+            assert data['room_states']['design']['kind'] == 'queued'
         if who == '设计':
             row = next(j for j in hub.request(dict(op='jobs')) if not j['done'])
             assert tasks.poll_row(row)['reported_rooms']['two']['calls'] == 1

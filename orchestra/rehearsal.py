@@ -118,6 +118,7 @@ DEFAULT_ACCENTS = ("#7c6ae6", "#4a9eff", "#38b28c", "#d99b38", "#d46a84", "#6b82
 
 WORK_STATE_LABELS = {
     "idle": "空闲",
+    "queued": "排队中",
     "thinking": "思考中",
     "working": "执行中",
     "tool": "调用工具",
@@ -1027,7 +1028,9 @@ def _office_progress(st, sig, ws, attn, focused, now):
         label = str(st.get("status") or "冷却重试中")
         activity = "retry" if label == "冷却重试中" else "paused"
     stall = sig.get("stall") or (st.get("stall_report") if focused else None) or {}
-    since = sig.get("waiting_since") if deps and any(not c["settled"] for c in deps) else None
+    since = sig.get("waiting_since") if deps and not attn and any(not c["settled"] for c in deps) else None
+    if since and sig.get("phase") in ("sub", "review"):
+        since = max(since, sig.get("phase_since") or 0)
     return dict(work_label=label, activity=activity, operation=op, recent_ops=recent,
                 waiting_targets=deps, wait_seconds=max(0, int(now - since)) if since else None,
                 waiting_on=list(dict.fromkeys(c["room_id"] for c in deps if not c["settled"])),
@@ -1128,19 +1131,19 @@ def _collect_employee_states(hub, desk, graph):
                 signals[focus] = {"kind": "done", "op": "已完成"}
 
         for rid, sig in signals.items():
-            elapsed = tasks.clock_seconds(sig, now) if 'work_seconds' in sig else task_elapsed
+            elapsed = tasks.clock_seconds(sig, 0 if status == "已暂停" else now) if 'work_seconds' in sig else task_elapsed
             raw_kind = str(sig.get("kind") or "idle")
             if raw_kind == "idle":
                 continue
             attn = ""
             if rid == focus and job_attn:
                 attn = job_attn
+            elif status in ("冷却重试中", "排队中", "已暂停"):
+                attn = "cooldown"
             elif raw_kind == "error":
                 attn = "error"
             elif raw_kind == "waiting_user":
                 attn = "reply"
-            elif status in ("冷却重试中", "排队中", "已暂停") and raw_kind in ("error", "thinking", "working"):
-                attn = "cooldown"
 
             if raw_kind == "waiting_user":
                 ws = "thinking"

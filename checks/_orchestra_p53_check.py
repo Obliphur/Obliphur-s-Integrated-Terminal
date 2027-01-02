@@ -105,6 +105,9 @@ def check(root):
     store.save(tree)
     diag = store.details(tree['id'])['diagnostics']
     assert len(diag['turns']) == 24 and len(diag['audit']) == 116
+    usage, = diag['turn_usage']
+    assert usage['room'] == usage['node'] == 'one' and usage['calls'] == 116
+    assert (usage['measured'], usage['covered'], usage['hits']) == (69600, 34800, 6960)
     assert diag['cache_counts']['covered'] == 34800 and '不存正文' not in json.dumps(diag, ensure_ascii=False)
     ledger = metrics.summarize(store, board.initial(), {})
     for bucket in [ledger['overview'], ledger['tasks'][0], *[x for k in ('rooms','profiles') for x in ledger[k] if x['calls']==116]]:

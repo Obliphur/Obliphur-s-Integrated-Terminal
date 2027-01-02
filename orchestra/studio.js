@@ -1302,7 +1302,7 @@ function openPanel(id,resume=null){
 
 const STATE_PRIORITY={idle:0,thinking:1,tool:2,dispatching:3,waiting_sub:4,review:5,waiting_user:6,error:7};
 const STATE_CLASS={thinking:'state-thinking',tool:'state-tool',dispatching:'state-dispatching',waiting_sub:'state-waiting-sub',review:'state-review',waiting_user:'state-waiting-user',error:'state-error'};
-const STATE_TITLE={idle:'空闲',thinking:'思考中',tool:'执行工具',dispatching:'下发任务',waiting_sub:'等待下属',review:'审核中',waiting_user:'等待用户',error:'异常'};
+const STATE_TITLE={idle:'空闲',queued:'排队中',thinking:'思考中',tool:'执行工具',dispatching:'下发任务',waiting_sub:'等待下属',review:'审核中',waiting_user:'等待用户',error:'异常'};
 let inspectedRoom='',inspectedNode=null;
 
 function getRoomLiveState(id){
@@ -1313,13 +1313,16 @@ function getRoomLiveState(id){
  // 只压缩画布展示，办公室和检查窗仍可读取原始 kind、op 和进度。
  const pick=(cand,j)=>{
   const cooling=j.status==='冷却重试中'||j.offline_wait;
-  const decision=cand.kind==='waiting_user'||(cand.kind==='error'&&j.uncertain)||
+  const decision=cand.kind==='waiting_user'||(cand.kind==='error'&&!cooling&&!['已暂停','排队中'].includes(j.status))||
    (j.active===id&&!!(j.approval||j.question||j.status==='预算挂起'));
-  const waiting=cooling||cand.kind==='waiting_sub'||['已暂停','排队中','等待中'].includes(j.status);
+  const waiting=cooling||cand.kind==='queued'||cand.kind==='waiting_sub'||['已暂停','排队中','等待中'].includes(j.status);
   const canvasState=decision?'attention':waiting?'waiting':cand.kind==='error'?'attention':cand.kind==='idle'?'idle':'working';
   if(r.paused&&canvasState!=='attention')return;
-  const rank=decision?10:cooling||j.status==='排队中'?0.5:STATE_PRIORITY[cand.kind]||0;
-  if(rank>priority){priority=rank;best={task_id:j.id,task_title:j.title||j.task,...cand,canvasState}}
+  const rank=decision?(j.approval?95:cand.kind==='error'?92:90):cooling||['已暂停','排队中'].includes(j.status)?-0.5:STATE_PRIORITY[cand.kind]||0;
+  if(rank>priority){
+   priority=rank;best={task_id:j.id,task_title:j.title||j.task,...cand,canvasState};
+   if(['已暂停','排队中'].includes(j.status)&&!decision)Object.assign(best,{badge:j.status,op:j.status,phase:'',phase_since:0})
+  }
  };
  for(const j of jobs){
   // 可续办不等于仍在执行。历史故障不占用员工，也不压过新任务。
@@ -1369,7 +1372,7 @@ function renderInspector(){
  const head=el('div','','bar');
  const titleWrap=el('div','','bar');
  const issue=st.kind==='error',attention=st.canvasState==='attention';
- titleWrap.append(el('h3',r.name),el('span',issue?(attention?'需要处理':'等待重试'):STATE_TITLE[st.kind]||'运行中','tag '+(attention?'pending':'draft')));
+ titleWrap.append(el('h3',r.name),el('span',st.reportedAt?st.badge:['已暂停','排队中'].includes(st.op)?st.op:issue?(attention?'需要处理':'等待重试'):STATE_TITLE[st.kind]||'运行中','tag '+(attention?'pending':'draft')));
  const closeBtn=button('×',()=>{box.hidden=true;delete box.dataset.pinnedIdle;inspectedRoom=''});
  head.append(titleWrap,closeBtn);
  const body=[head];
@@ -1399,7 +1402,7 @@ function renderInspector(){
  if(instruction){const detail=disclosure('instruction','节点指令');detail.append(el('div',instruction));secTask.append(detail)}
  const count=st.calls??st.call_count??job?.calls,stats=[];
  if(st.work_seconds!=null){
-  const span=st.phase_since?Math.max(0,Date.now()/1000-st.phase_since):0;
+  const span=st.phase_since&&job?.status!=='已暂停'?Math.max(0,Date.now()/1000-st.phase_since):0;
   const fmt=s=>Math.floor(s/60)+'分'+String(Math.floor(s%60)).padStart(2,'0')+'秒';
   stats.push('工作 '+fmt(st.work_seconds+(st.phase==='work'?span:0)));
   const waits={...st.wait_seconds};
@@ -1452,10 +1455,10 @@ function paintJobs(){
  for(const n of document.querySelectorAll('.node')){
   const id=n.dataset.id,r=room(id);if(!r)continue;
   const st=getRoomLiveState(id);
-  n.classList.toggle('running',st.kind!=='idle'&&st.kind!=='error');
+  n.classList.toggle('running',st.canvasState==='working');
   for(const cls of Object.values(STATE_CLASS))n.classList.remove(cls);
   if(STATE_CLASS[st.kind])n.classList.add(STATE_CLASS[st.kind]);
-  const label={idle:st.reportedAt?st.op:'空闲',working:'工作中',waiting:'等待',attention:'需处理'}[st.canvasState];
+  const label={idle:st.reportedAt?st.op:'空闲',working:'工作中',waiting:['已暂停','排队中'].includes(st.op)?st.op:'等待',attention:'需处理'}[st.canvasState];
   n.dataset.state=st.canvasState;
   n.querySelector('.badge').textContent=st.canvasState==='idle'?st.badge||'':label;
   let meter=n.querySelector('.contextMeter');
@@ -1761,7 +1764,8 @@ async function poll(){
      if(page.dataset.state!==detailState(job))taskDetail(job.id,true);
      if(!job.done){
       const live=page.querySelector('.taskLive');
-      if(live)live.textContent=TaskCenter.progress(job,jobs)
+      if(live)live.textContent=TaskCenter.progress(job,jobs);
+      if(Number(page.dataset.rev)===job.rev&&!readingTask(page))page.syncNodes?.(job)
      }
     }
   }
@@ -2439,6 +2443,8 @@ function replaceTaskDetail(prev,body){
  const dialog=$('tools'),scroll=dialog.scrollTop,focus=document.activeElement;
  const foldKey=n=>n.closest('[data-fold]')?.dataset.fold;
  const expanded=new Set(Array.from(prev.querySelectorAll('details[open][data-fold]'),foldKey));
+ const analysis=body.querySelector('.taskAnalysis');
+ if(analysis&&expanded.has('analysis')){analysis.open=true;analysis.ontoggle()}
  for(const d of body.querySelectorAll('details[data-fold]'))if(expanded.has(d.dataset.fold))d.open=true;
  let next;
  if(prev.contains(focus)){
@@ -2468,7 +2474,16 @@ function readingTask(page){
  return page.querySelector('[data-pending]')||selection&&!selection.isCollapsed&&page.contains(selection.anchorNode)
 }
 // 子任务沿用当前快照。页面栈仅存节点编号和滚动位置，轮询后重新按编号取值。
-function taskTree(body,process,state,nodes,summary,stack){
+function taskTree(body,process,state,nodes,summary,stack,diag={},plan,artifacts){
+ const sampled=performance.now(),times=new Map((diag.node_times||[]).map(t=>[t.id,t]));
+ const usage=TaskCenter.aggregate(diag.turn_usage||[],r=>r.node);
+ const liveNodes=new Map();
+ function actual(n){return liveNodes.get(n.id)||n}
+ function statusOf(n){
+  if(state.status==='已暂停'&&!summary.returned(n))return '已暂停';
+  if(actual(n).kind==='queued'||n.state==='待处理')return '排队中';
+  return actual(n).node_state||n.state
+ }
  const byId=new Map(nodes.map(n=>[n.id,n])),batches=new Map();
  const name=n=>room(n.target)?.name||n.target;
  const view=el('section','','nodeDetail');
@@ -2488,34 +2503,36 @@ function taskTree(body,process,state,nodes,summary,stack){
   b.dataset.node=n.id;return b
  }
  function row(n){
-  const flags=[name(n),n.alias,n.state];
-  if(!state.finished&&state.status==='已暂停'&&!summary.returned(n))flags.push('已暂停');
+  const flags=[name(n),n.alias,statusOf(n)];
   if(n.error)flags.push(TaskCenter.problem(n).title);
   if(n.review_status)flags.push(n.review_status);
   if(summary.next.has(n.id))flags.push('已续办');
   else if(summary.inherited.has(n.id))flags.push(summary.returned(n)?'待复核':'返工中');
   const b=link(n,flags.filter(Boolean).join(' · ')+' ›',summary.issues.includes(n)?'planWarn':'');
-  const title=n.live_op&&!summary.returned(n)&&!state.finished?TaskCenter.publicText(n.live_op):'';
+  b.dataset.liveRow=n.id;
+  const op=actual(n).op??n.live_op;
+  const title=op&&op!==statusOf(n)&&!summary.returned(n)&&!state.finished&&state.status!=='已暂停'?TaskCenter.publicText(op):'';
   if(title)b.append(el('span',title.slice(0,60),'planMeta'));
   return b
  }
  for(const n of nodes.filter(n=>n.parent)){
   const key=n.parent+':'+(n.batch_id||n.id);
   if(!batches.has(key))batches.set(key,[]);
-  batches.get(key).push(n)
+  const group=batches.get(key);group.number??=batches.size;group.push(n)
  }
  function groups(container,owner){
   const groups=[...batches.values()].filter(([n])=>owner?n.parent===owner.id:!byId.get(n.parent)?.parent);
   if(!groups.length)return;
   container.append(el('h3','下级员工'));
   const history=taskFold('past:'+(owner?.id||'root'),'历史派工');
-  for(const [i,group] of groups.entries()){
+  for(const group of groups){
+   const i=group.number;
    const old=group.every(n=>summary.next.has(n.id)||n.review_status==='已验收'||n.review_status==='接受限制');
    const box=old?history:container;
-   if(groups.length>1||group.length>1){
+   if(batches.size>1||group.length>1){
     const count=group.filter(summary.returned).length;
     const blocked=group.filter(n=>n.state==='受阻').length;
-    box.append(el('div','第 '+(i+1)+' 批 · 回执 '+count+'/'+group.length+(blocked?' · 含受阻 '+blocked+' 项':''),'planMeta'))
+    box.append(el('div','第 '+i+' 批 · 回执 '+count+'/'+group.length+(blocked?' · 含受阻 '+blocked+' 项':''),'planMeta'))
    }
    for(const n of group){
     if(!old&&summary.next.has(n.id))history.append(row(n));
@@ -2530,12 +2547,15 @@ function taskTree(body,process,state,nodes,summary,stack){
   body.classList.toggle('viewNode',!!n);
   if(!n){body.nodeStack=[body.nodeStack[0]];return}
   const bar=el('div','','bar');
-  bar.append(button('‹ 返回',()=>navigate()),el('b',name(n)+' · '+n.state));
+  bar.append(button('‹ 返回',()=>navigate()),el('b',name(n)+' · '+statusOf(n),'nodeState'));
   if(TaskCenter.running(state)&&canInterject(n)){
    const add=instructionButton(state,n.target,n);
    if(add)bar.append(add)
   }
   view.append(bar);
+  const timing=times.get(n.id);
+  if(timing)view.append(TaskCenter.nodeClock(timing,diag,(performance.now()-sampled)/1000));
+  if(usage.has(n.id))view.append(el('div',TaskCenter.usageText(usage.get(n.id)),'planMeta'));
   const parent=byId.get(n.parent);
   if(parent?.parent&&parent.id!==body.nodeStack.at(-2)?.id)view.append(link(parent,'主管 · '+name(parent)+' ›'));
   view.append(el('h3','任务要求'),el('pre',n.message||'未记录'));
@@ -2546,7 +2566,7 @@ function taskTree(body,process,state,nodes,summary,stack){
    for(const report of reports)log.append(el('pre',report.message));
    view.append(log)
   }
-  if(n.live_op)view.append(el('div',n.live_op,'planMeta'));
+  if(!summary.returned(n)&&!state.finished)view.append(el('div',state.status==='已暂停'?'':actual(n).op??n.live_op??'','planMeta nodeOp'));
   if(n.recent_ops?.length){
    const log=taskFold('recent:'+n.id,'最近操作');log.append(el('pre',n.recent_ops.join('\n')));view.append(log)
   }
@@ -2586,7 +2606,36 @@ function taskTree(body,process,state,nodes,summary,stack){
  for(const n of summary.issues.filter(n=>byId.get(n.parent)?.parent))process.append(link(n,[name(n),n.state,n.error&&TaskCenter.problem(n).title,
   summary.inherited.has(n.id)?'返工待核对':n.review_status].filter(Boolean).join(' · ')+' ›','planWarn'));
  groups(process,null);
- render()
+ const panel=TaskCenter.analysisPanel(diag,nodes,plan,navigate);
+ if(panel)process.append(panel);
+ render();
+ // 同一持久化版本内只刷新活动文案，保留正在阅读的内容和焦点。
+ body.syncNodes=job=>{
+  const changed=new Set(liveNodes.keys());
+  liveNodes.clear();
+  for(const signal of Object.values(job.room_states||{})){
+   if(signal.node_id&&byId.has(signal.node_id)){
+    liveNodes.set(signal.node_id,signal);changed.add(signal.node_id)
+   }
+  }
+  for(const b of body.querySelectorAll('[data-live-row]')){
+   if(!changed.has(b.dataset.liveRow))continue;
+   const fresh=row(byId.get(b.dataset.liveRow));
+   if(b.textContent!==fresh.textContent)b.replaceChildren(...fresh.childNodes)
+  }
+  const n=byId.get(body.nodeStack.at(-1).id);
+  if(n){
+   const status=view.querySelector('.nodeState'),op=view.querySelector('.nodeOp');
+   status.textContent=name(n)+' · '+statusOf(n);
+   if(op)op.textContent=job.status==='已暂停'?'':actual(n).op??n.live_op??''
+  }
+  const line=process.querySelector('.workSummary');
+  if(line){
+   const text='工作摘要：'+TaskCenter.summary(job,nodes,artifacts).text;
+   if(line.textContent!==text)line.textContent=text
+  }
+ };
+ body.syncNodes(state)
 }
 async function taskDetail(id,background=false,nodeId=''){
  const prev=$('toolBody').firstElementChild,same=prev?.dataset.task===id&&currentPage(prev);
@@ -2657,7 +2706,7 @@ async function taskDetail(id,background=false,nodeId=''){
   }
   const report=completion_report||state.completion_report;
   const summary=TaskCenter.summary(live||state,nodes,artifacts);
-  process.append(el('div','工作摘要：'+summary.text));
+  process.append(el('div','工作摘要：'+summary.text,'workSummary'));
   if(stage_report&&!state.question?.includes(stage_report))process.append(el('div',stage_report,'planMeta'));
   if(work_plan?.stages?.length){
    const stages=work_plan.stages.map((s,i)=>({status:s.status,title:TaskCenter.publicText(s.title)||'阶段 '+(i+1),note:TaskCenter.publicText(s.note)}));
@@ -2797,7 +2846,7 @@ async function taskDetail(id,background=false,nodeId=''){
   if(diagnostics){diagnostics.dataset.fold='diagnostics';options.append(diagnostics)}
   body.append(process,options);
   const stack=nodeId&&nodes.find(n=>n.id===nodeId)?.parent?[{},{id:nodeId}]:same&&prev.nodeStack||[{}];
-  taskTree(body,process,state,nodes,summary,stack);
+  taskTree(body,process,state,nodes,summary,stack,diag,work_plan,artifacts);
   if(same)replaceTaskDetail(prev,body);
   if(nodeId)$('tools').scrollTop=0;
   if(!background&&delivery.length&&!$('approval').open)noticeSeen(state)

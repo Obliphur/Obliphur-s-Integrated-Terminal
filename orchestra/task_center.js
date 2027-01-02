@@ -94,10 +94,15 @@ const TaskCenter = (() => {
   if(j.question||j.confirmation)return '等待答复';
   const label=status(j);
   if(label!=='执行中')return label;
+  if(j.batch_wait?.length){
+   const count=j.batch_wait.filter(c=>['已完成','已接收','受阻','部分完成','已接管','已取消','已改派'].includes(c.state)).length;
+   return count===j.batch_wait.length?'等待汇总':'等待协作 · '+count+'/'+j.batch_wait.length
+  }
   const signal=j.room_states?.[j.active||j.target],op=signal?.op||'';
   // 不把原始工具名、参数、逐步日志和调用量带到列表与对话入口。
   if(signal?.kind==='waiting_sub'&&signal.total_count>0&&signal.done_count===signal.total_count)return '等待汇总';
   if(signal?.kind==='waiting_sub')return '等待协作'+(/^\d+\/\d+$/.test(signal.progress)?' · '+signal.progress:'');
+  if(signal?.kind==='queued')return '排队中';
   if(signal?.kind==='review')return '审核中';
   if(signal?.kind==='dispatching')return '安排分工';
   if(/^读取/.test(op))return '读取文件';
@@ -205,6 +210,120 @@ const TaskCenter = (() => {
   return clockLine('span',delta=>clockText(diag,delta),!state.finished,'planMeta')
  }
  // 详情已带诊断快照，不在轮询或收起时构造工具明细。
+ function nodeClock(n,diag,age=0){
+  return clockLine('div',tick=>{
+   const delta=n.phase&&n.phase_since?Math.max(0,diag.clock_sample-n.phase_since)+age+tick:0;
+   const waits={...n.wait_seconds};
+   if(n.phase&&n.phase!=='work')waits[n.phase]=(waits[n.phase]||0)+delta;
+   const parts=['工作 '+duration(n.work_seconds+(n.phase==='work'?delta:0))];
+   for(const [k,v] of Object.entries(waits))parts.push(({sub:'等待下属',queue:'排队',review:'等待审核'})[k]+' '+duration(v));
+   return parts.join(' · ')
+  },!!n.phase,'planMeta')
+ }
+ function aggregate(rows,key){
+  const grouped=new Map();
+  for(const item of rows){
+   const id=key(item);
+   if(!grouped.has(id))grouped.set(id,{});
+   const row=grouped.get(id);
+   for(const field of ['tokens','calls','estimated','covered','hits','measured','failed'])row[field]=(row[field]||0)+(item[field]||0)
+  }
+  return grouped
+ }
+ function usageText(row){
+  const pct=(a,b)=>(100*a/b).toFixed(1)+'%';
+  return [row.calls+' 次调用',row.tokens.toLocaleString('zh-CN')+' Token',
+   row.estimated&&row.estimated+' 次估算',row.failed&&row.failed+' 次调用失败',
+   row.covered?'缓存命中 '+pct(row.hits,row.covered):'缓存命中未知',
+   row.measured&&'计量覆盖 '+pct(row.covered,row.measured)].filter(Boolean).join(' · ')
+ }
+ function analysisPanel(diag,nodes,plan,openNode){
+  const times=diag.node_times||[],usage=diag.turn_usage||[];
+  if(!usage.length&&!times.some(n=>n.spans?.length||n.phase))return;
+  const panel=el('details','','taskAnalysis'),sample=performance.now();
+  panel.dataset.fold='analysis';
+  panel.append(el('summary','并行时间线与用量'));
+  const index=new Map(nodes.map((n,i)=>[n.id,{...n,number:i+1}]));
+  const name=id=>room(id)?.name||id||'未记录员工';
+  const label=n=>name(n.target)+' · '+(n.alias||'节点 '+n.number);
+  const phases={work:'工作',sub:'等待下属',review:'等待审核',queue:'排队'};
+  const age=()=>(performance.now()-sample)/1000;
+  function timeline(){
+   const lanes=[],start=diag.clock_sample;
+   let left=start,right=0;
+   for(const n of times){
+    const node=index.get(n.id);
+    if(!node)continue;
+    const spans=[...(n.spans||[])];
+    if(n.phase&&n.phase_since)spans.push([n.phase,n.phase_since,null]);
+    if(!spans.length)continue;
+    const line=el('div','','timeTrack'),head=el('div','','bar');
+    head.append(button(label(node),()=>openNode(n.id)),nodeClock(n,diag,age()));
+    if(n.trimmed)head.append(el('span','仅展示最近区间','planMeta'));
+    for(const [kind,a,b] of spans){
+     left=Math.min(left,a);right=Math.max(right,b??start);
+     const piece=el('span','','timeSpan');
+     piece.dataset.phase=kind;
+     line.append(piece);lanes.push({piece,kind,a,b})
+    }
+    panel.append(head,line)
+   }
+   if(!lanes.length)return;
+   const legend=el('div','','timeLegend');
+   for(const [key,title] of Object.entries(phases)){
+    const dot=el('i','');dot.dataset.phase=key;legend.append(dot,el('span',title))
+   }
+   const axis=el('div','','timeAxis');
+   const stamp=t=>new Date(t*1000).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
+   const running=lanes.some(s=>s.b==null);
+   function draw(){
+    if(!panel.open)return;
+    const end=running?Math.max(right,start+age()):right,scale=100/Math.max(.001,end-left);
+    axis.textContent=stamp(left)+' — '+stamp(end);
+    for(const {piece,kind,a,b} of lanes){
+     piece.style.left=(a-left)*scale+'%';
+     piece.style.width=Math.max(0,(b??end)-a)*scale+'%';
+     piece.title=phases[kind]+' · '+stamp(a)+' — '+stamp(b??end)
+    }
+   }
+   panel.firstChild.after(legend,axis);
+   if(running){axis.classList.add('taskClock');axis.tick=draw}
+   draw()
+  }
+  panel.ontoggle=()=>{
+   if(!panel.open)return;
+   if(panel.dataset.ready){panel.querySelector('.timeAxis')?.tick?.();return}
+   panel.dataset.ready='1';timeline();
+   if(usage.length){
+    const batchNames=new Map(),stages=new Map((plan?.stages||[]).map(s=>[s.id,s.title]));
+    const key=n=>n.parent+':'+(n.batch_id||n.id);
+    for(const n of nodes)if(n.parent&&!batchNames.has(key(n)))batchNames.set(key(n),'第 '+(batchNames.size+1)+' 批');
+    const batch=r=>{const n=index.get(r.node);return n?.parent?key(n):n?'主管':'未知'};
+    const groups=[['员工',r=>r.room,name],['批次',batch,k=>batchNames.get(k)||k],['阶段',r=>r.stage,k=>stages.get(k)||k||'未记录阶段']];
+    for(const [title,group,format] of groups){
+     const section=el('details');section.dataset.fold='usage:'+title;
+     section.append(el('summary','按'+title+'统计'));
+     for(const [k,row] of aggregate(usage,group)){
+      section.append(el('b',format(k)),el('div',usageText(row),'planMeta'))
+     }
+     panel.append(section)
+    }
+   }
+   if(diag.write_deferrals)panel.append(el('div','同文件写入错峰 '+diag.write_deferrals+' 次','planMeta'));
+   const seen=new Map(),flags=[];
+   for(const n of index.values()){
+    if(n.action!=='delegate'||!n.message?.trim()||n.previous_task_id)continue;
+    const k=JSON.stringify([n.parent,n.target,n.message.trim(),n.write_paths||[]]);
+    if(seen.has(k))flags.push([n,'与节点 '+seen.get(k)+' 的派工内容相同']);
+    else seen.set(k,n.number)
+   }
+   if(flags.length){
+    panel.append(el('h3','可能重复的派工'));
+    for(const [n,msg] of flags)panel.append(button(label(n)+' · '+msg,()=>openNode(n.id),'nodeLink'))
+   }
+  };
+  return panel
+ }
  function diagnostics(diag={},queue,clear){
   if(!Object.values(queue||{}).some(Boolean))queue=null;
   const sampled=performance.now();
@@ -392,5 +511,5 @@ const TaskCenter = (() => {
    signature=next;management(bar,manage,rows,before,refresh,confirmAction,canvas,paused)
   }
  }
- return {clock,clockText,group,status,progress,publicText,preview,title,summary,controls,running,retryable,problem,technical,diagnostics}
+ return {analysisPanel,aggregate,usageText,nodeClock,clock,clockText,group,status,progress,publicText,preview,title,summary,controls,running,retryable,problem,technical,diagnostics}
 })();

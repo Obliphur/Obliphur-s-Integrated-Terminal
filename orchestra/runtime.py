@@ -246,7 +246,7 @@ class Job:
         self.state['reported_rooms'] = tasks.reported_rooms(self.t)
         active_rooms = []
         for node_item in self.t['nodes']:
-            if node_item.get('state') == '执行中' and node_item.get('target') not in active_rooms:
+            if node_item.get('state') == '执行中' and not node_item.get('_session_wait') and node_item.get('target') not in active_rooms:
                 active_rooms.append(node_item['target'])
         self.state['active_rooms'] = active_rooms or [tasks.current(self.t)['target']]
 
@@ -497,7 +497,7 @@ class Job:
             self.state.update(metering.public(self.t))
             n.pop('turn_inflight', None)
             self.save(turn=provider, turn_node=n['id'], turn_profile=ref, turn_room=ctx.get('review_room', n['target']),
-                      turn_audit=dict(ctx['_turn_audit'], prepare_ms=ctx.pop('_prepare_ms', 0), stage='subtask' if n.get('parent') else
+                      turn_audit=dict(ctx['_turn_audit'], plan_stage=ctx.get('_plan_stage', ''), prepare_ms=ctx.pop('_prepare_ms', 0), stage='subtask' if n.get('parent') else
                                       (self.t.get('work_plan') or {}).get('last_id', '')),
                       turn_stats=(duration, len(message), len(raw or ''), *stats), timeline=events)
 
@@ -2329,6 +2329,7 @@ class Job:
             if n.get('profile') != profile:
                 n.pop('context_usage', None)
             n.update(state='执行中', provider=route['provider'], profile=profile)
+            self._sync_room_states()
             n.pop('pending_wait', None)
         if route['provider'] == 'portal':
             require(hasattr(desk, 'hub') and hasattr(desk, 'canvas_id'), '跨画布中继不可用')
@@ -3188,7 +3189,9 @@ class Job:
                     peer_version = peer_stamp(ctx['info']['connections'])
             # 授权表不由模型决定。暂时隐藏的工具可发现；实际调用始终检查员工方案和工作区权限。
             # 总项目阶段不属于员工的局部任务，尤其不能用它决定下属本轮该看到哪些工具。
-            focus = {} if n.get('parent') else work_progress.active_stage(self.t.get('work_plan') or {})
+            plan_stage = work_progress.active_stage(self.t.get('work_plan') or {})
+            ctx['_plan_stage'] = plan_stage.get('id', '') if plan_stage.get('status') == '进行中' else ''
+            focus = {} if n.get('parent') else plan_stage
             ctx['_stage_id'] = focus.get('id') or ('subtask' if n.get('parent') else '')
             stage = focus.get('title', '')
             visible=capabilities.focus(room,tools,n['message'],stage=stage,provider=chat['provider'],

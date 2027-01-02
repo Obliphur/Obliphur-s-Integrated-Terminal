@@ -11,7 +11,15 @@ from .board import require
 def change_phase(n, phase, now):
     old = n.get('phase', '')
     if old and phase != old:
-        elapsed = max(0, now - n.pop('phase_since'))
+        since = n.pop('phase_since')
+        elapsed = max(0, now - since)
+        # 只保留可核实的分段。老任务或超长任务的累计秒数仍由原计时器负责。
+        if elapsed:
+            spans = n.setdefault('phase_spans', [])
+            spans.append((old, since, now))
+            if len(spans) > 256:
+                del spans[:-256]
+                n['spans_trimmed'] = True
         n['phase_seconds'] = n.get('phase_seconds', 0) + elapsed
         if old != 'work':
             waits = n.setdefault('wait_seconds', {})
@@ -43,7 +51,7 @@ def record_phases(tree, now):
     running = tree['status'] == '执行中' and not tree.get('_clock_paused') and not tree.get('finished')
     children = defaultdict(list)
     for child in nodes:
-        if child.get('parent') and child['state'] not in ('已完成', '已接收', '已取消', '已改派', '已接管', '受阻'):
+        if child.get('parent') and child['state'] not in tasks.SETTLED:
             children[child['parent']].append(child)
     for n in nodes:
         phase = ''

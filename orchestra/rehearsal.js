@@ -258,7 +258,7 @@ window.RehearsalOffice = (() => {
   function presence(emp) {
     if (emp.attention_label || emp.stall_reason || state.editMode) return emp.attention_label || emp.work_label;
     if (emp.visit) return '参会中';
-    if (emp.reported_task && !emp.paused && (state.viewMode === 'work' || (!outing(emp) && !emp.break_label))) return '已回报';
+    if (emp.reported_task && !emp.paused && (state.viewMode === 'work' || (!outing(emp) && !emp.break_label))) return emp.reported_task.state==='受阻'?'受阻回报':'已回报';
     if (outing(emp)) return emp.outing.room_id === getEmp(emp.id)?.room_id ? '散步' : '串门';
     return emp.break_label || emp.work_label;
   }

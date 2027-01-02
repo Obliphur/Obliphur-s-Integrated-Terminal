@@ -15,6 +15,34 @@ RETURNED = frozenset(('已完成', '已接收', '已接管', '受阻', '部分�
 SETTLED = RETURNED | {'已取消', '已改派'}
 
 
+def turn_breakdown(db, ident, nodes):
+    """一次读取调用账本，按实际调用者、节点和当时的计划阶段归集。"""
+    owners = {n['id']: n['target'] for n in nodes}
+    groups, audits = {}, []
+    for node, room, profile, ms, inp, out, estimated, data in db.execute(
+            '''SELECT t.node,t.room_id,t.profile_id,t.duration_ms,t.in_tokens,t.out_tokens,t.estimated,t.audit
+               FROM turns t JOIN runs r ON r.id=t.run WHERE r.task=? ORDER BY t.rowid''', (ident,)):
+        audit = json.loads(data) if data else {}
+        if audit:
+            audits.append(dict(audit, room=room, profile=profile, ms=ms))
+        room = room or owners.get(node, '')
+        stage = audit.get('plan_stage') or ''
+        key = node, room, stage
+        if key not in groups:
+            groups[key] = dict(node=node, room=room, stage=stage, calls=0, tokens=0, estimated=0,
+                               hits=0, covered=0, measured=0, failed=0)
+        row = groups[key]
+        row['calls'] += 1
+        row['tokens'] += inp + out
+        row['estimated'] += int(bool(estimated))
+        row['failed'] += int(bool(audit.get('failed')))
+        row['measured'] += audit.get('measured', 0 if estimated else inp)
+        if audit.get('covered') and audit.get('hits') is not None:
+            row['hits'] += audit['hits']
+            row['covered'] += audit['covered']
+    return audits, list(groups.values())
+
+
 def detail_nodes(tree, fields):
     """按交付版本关联续办和人工验收，不用员工身份推断前后关系。"""
     from . import subtask_results
@@ -432,6 +460,7 @@ def compute_room_states(tree, rooms_by_id=None):
         row = dict(kind=kind, task_id=tree.get('id', ''), task_title=title, **extra)
         node = by_id.get(row.get('node_id'), {})
         if node:
+            row['node_state'] = node.get('state', '')
             row.update(node_clock(node, status in ('执行中', '排队中') and not tree.get('finished') and not tree.get('_clock_paused')))
         if node.get('context_usage'):
             row['context_usage'] = node['context_usage']
@@ -441,14 +470,20 @@ def compute_room_states(tree, rooms_by_id=None):
                                 count=int(stall.get('repeats') or 0) + 1)
         states[rid] = row
 
+    replaced = {n.get('previous_task_id') for n in nodes if not n.get('history_detached')}
     for n in nodes:
         st = n.get('state', '')
+        if st in ('失败', '已中断', '超时') and n['id'] in replaced:
+            continue
         rid = n.get('target', '')
         if not rid or rid == 'main':
             continue
         op = str(n.get('live_op') or '').strip()
         recent = list(n.get('recent_ops') or [])[-6:]
-        if st in ('失败', '已中断', '超时', '冷却重试中'):
+        if status in ('执行中', '排队中', '已暂停') and (
+                (st in ('待处理', '排队中') and n.get('parent')) or (st == '执行中' and n.get('_session_wait'))):
+            put(rid, 'queued', node_id=n['id'], op='排队中', recent_ops=recent)
+        elif st in ('失败', '已中断', '超时', '冷却重试中'):
             put(rid, 'error', node_id=n['id'], op=op or st, error=n.get('error') or tree.get('error', ''), recent_ops=recent)
         elif st in ('待确认', '等待授权'):
             put(rid, 'waiting_user', node_id=n['id'], op=op or st, recent_ops=recent,
@@ -468,7 +503,7 @@ def compute_room_states(tree, rooms_by_id=None):
                 waiting_targets=wlist, recent_ops=recent,
                 waiting_since=n.get('waiting_since') or 0)
             for c in kids:
-                if c.get('state') in ('执行中', '等待子任务', '等待并行子任务'):
+                if c.get('state') in ('执行中', '等待子任务', '等待并行子任务') and not c.get('_session_wait'):
                     edges.append(dict(source=rid, target=c['target'], kind='review' if c.get('action') == 'review' else 'dispatch'))
         elif st == '执行中':
             if n.get('action') == 'review':
@@ -592,7 +627,7 @@ def poll_row(state):
     if state['finished']:
         return brief(state)
     fields = ('message confirmation question form approval calls active_rooms active_edges room_states reported_rooms '
-              'preview receipts backup result resume_at stop_report')
+              'preview receipts backup result resume_at stop_report batch_wait')
     return dict(brief(state), **{k:state.get(k) for k in fields.split()})
 
 
@@ -646,7 +681,7 @@ def public(tree, rooms_by_id=None, graph=None):
         rooms_by_id = {r['id']: r for r in graph.get('rooms', ()) if isinstance(r, dict) and 'id' in r}
     active_rooms = []
     for node_item in tree['nodes']:
-        if node_item.get('state') == '执行中' and node_item.get('target') not in active_rooms:
+        if node_item.get('state') == '执行中' and not node_item.get('_session_wait') and node_item.get('target') not in active_rooms:
             active_rooms.append(node_item['target'])
     if not active_rooms:
         active_rooms = [n['target']]
@@ -1153,9 +1188,7 @@ class Store:
             rows=db.execute('''SELECT r.started,r.status,count(t.run) FROM runs r LEFT JOIN turns t ON t.run=r.id
                             WHERE r.task=? GROUP BY r.id ORDER BY r.started''',(ident,)).fetchall()
             intervals = db.execute('SELECT id,started,ended FROM runs WHERE task=?', (ident,)).fetchall()
-            audits = [dict(json.loads(data), room=room, profile=profile, ms=ms)
-                      for data, room, profile, ms in db.execute('''SELECT t.audit,t.room_id,t.profile_id,t.duration_ms
-                      FROM turns t JOIN runs r ON r.id=t.run WHERE r.task=? AND t.audit!='' ORDER BY t.rowid''', (ident,))]
+            audits, breakdown = turn_breakdown(db, ident, tree['nodes'])
         fields=('id','parent','target','source','message','state','output','previous_task_id','write_paths','output_revision','calls','action','directory','profile','tool_names','transport','supervisor','batch','batch_id','waiting_batch','depends_on','alias','live_op','recent_ops','error','communication','call_chain','pair_turn','progress_reports','coordinator','recipient','instructions','blocked','images_sent_count','context_usage')
         queue = tool_dispatch.counts(tree)
         diag = dict(tree.get('diagnostics', {}))
@@ -1175,7 +1208,9 @@ class Store:
         diag['run_seconds'] = run_seconds((start, now if stop is None and rid == tree.get('run')
                                            and not tree.get('finished') and tree.get('status') == '执行中' else stop)
                                           for rid, start, stop in intervals)
-        diag['node_times'] = [dict(room=n['target'], **node_clock(n, not tree.get('finished') and
+        diag['turn_usage'] = breakdown
+        diag['node_times'] = [dict(id=n['id'], room=n['target'], spans=n.get('phase_spans', []),
+                              trimmed=bool(n.get('spans_trimmed')), **node_clock(n, not tree.get('finished') and
                               tree['status'] == '执行中' and not tree.get('_clock_paused'))) for n in tree['nodes']]
         if audits:
             diag['audit'] = audits

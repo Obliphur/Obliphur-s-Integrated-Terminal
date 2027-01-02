@@ -543,6 +543,16 @@ button[data-pending]{opacity:.65;cursor:progress}
 .taskDetail.viewNode>:not(.nodeDetail),.taskDetail:not(.viewNode)>.nodeDetail{display:none!important}
 .taskDetail .nodeLink{display:flex;align-items:center;flex-wrap:wrap;gap:6px;width:100%;text-align:left;justify-content:space-between;margin:5px 0;padding:9px 12px;white-space:normal;overflow-wrap:anywhere}
 .taskDetail .nodeDetail{overflow-wrap:anywhere}
+.taskAnalysis .timeTrack{height:11px;border-radius:4px;background:var(--theme-line);position:relative;overflow:hidden;margin:3px 0 10px}
+.taskAnalysis .timeSpan{position:absolute;height:100%;min-width:1px}
+.taskAnalysis .timeLegend{display:flex;flex-wrap:wrap;align-items:center;gap:5px;font-size:13px}
+.taskAnalysis .timeLegend i{width:10px;height:10px;border-radius:3px;margin-left:5px}
+.taskAnalysis [data-phase=work]{background:var(--theme-deep)}
+.taskAnalysis [data-phase=sub]{background:#c88a46}
+.taskAnalysis [data-phase=review]{background:#408e86}
+.taskAnalysis [data-phase=queue]{background:#9295a9}
+.taskAnalysis .timeAxis{font-size:12px;font-variant-numeric:tabular-nums;margin:8px 0}
+.taskAnalysis .planMeta{margin-bottom:6px}
 .taskDetail .nodeDetail pre{white-space:pre-wrap}
 .taskDetail h3{margin:14px 0 6px;font-size:14px;color:var(--theme-deep)}
 .taskDetail .tlRow{flex-wrap:wrap}

@@ -277,6 +277,12 @@ async function check(page){
  assert.match(await work.innerText(),/3 名员工参与/);assert.match(await more.innerText(),/7 次调用/);
  assert.match(await more.innerText(),/25420 Token/);assert.match(await more.innerText(),/本轮新汇报/);
  assert.match(await tools.innerText(),/等待协作 · 0\/2/);assert.match(await tools.innerText(),/编写页面/);
+ const beforeSync=details;
+ await update('执行中',{...active,rev:state.rev,room_states:{...active.room_states,design:{node_id:'design',kind:'queued',op:'排队中'}}});
+ assert.match(await work.locator('[data-node="design"]').innerText(),/排队中/);
+ await update('执行中',{...active,rev:state.rev,room_states:{...active.room_states,design:{node_id:'design',kind:'tool',node_state:'执行中',op:'核对页面'}}});
+ assert.match(await work.locator('[data-node="design"]').innerText(),/核对页面/);
+ assert.equal(details,beforeSync);
  await diag.click();await tools.getByText(/已结算工具 26 次 · 计时记录 21 次/).waitFor();
  assert.match(await more.innerText(),/update_plan · 已结算 4 次 · 未单独计时/);
  assert.match(await more.innerText(),/纠偏 0 次 · 入队前拒绝 2 批/);
@@ -312,21 +318,35 @@ async function check(page){
  assert.equal(await btn(tools,'撤销本任务授权').count(),0);assert.match(await more.innerText(),/旧汇报/);
  nodes[0]={...nodes[0],state:'已完成',output:'统一结论'};
  nodes[1]={...nodes[1],state:'已完成',output:'原始员工结果'};
+ Object.assign(detail.diagnostics,{clock_sample:300,node_times:[
+  {id:'root',room:'one',work_seconds:20,spans:[['work',10,30],['sub',30,90]]},
+  {id:'child',room:'algorithm',work_seconds:40,spans:[['work',35,75]]}],
+  turn_usage:[{node:'child',room:'algorithm',calls:2,tokens:250,covered:100,hits:25,measured:200,estimated:0}]});
  detail.ended=300;detail.diagnostics.wall_seconds=detail.ended-base.created;detail.file_revisions=[{rel_path:'core.js'}];
  await update('已完成',{finished:true,scoped_approvals:1});await tools.locator(`.taskDetail[data-rev="${state.rev}"]`).waitFor();
  assert.equal(await tools.getByText('撤销本任务授权',{exact:true}).count(),0);
  assert.match(await tools.innerText(),/总历时 4分50秒/);assert.match(await tools.innerText(),/变更文件 · core.js/);
  assert.doesNotMatch(await tools.innerText(),/原始员工结果/);
- await work.locator('[data-node="child"]').click();
+ const analysis=work.locator('.taskAnalysis');
+ await analysis.locator(':scope > summary').click();
+ await analysis.getByText('按员工统计',{exact:true}).click();
+ assert.match(await analysis.innerText(),/250 Token · 缓存命中 25.0% · 计量覆盖 50.0%/);
+ assert.equal(await analysis.locator('.timeTrack').count(),2);
+ assert.equal(await analysis.locator('.timeSpan').count(),3);
+ await analysis.locator('.bar button').nth(1).click();
  const child=tools.locator('.nodeDetail');
  assert.match(await child.innerText(),/原始交付[\s\S]*原始员工结果/);
  assert.match(await child.innerText(),/内部指令/);
+ assert.match(await child.innerText(),/工作 40秒/);
+ assert.match(await child.innerText(),/250 Token/);
  nodes.push({id:'leaf',parent:'child',target:'design',state:'受阻',output:'未完成验证',message:'回归检查'});
  await update('已完成',{finished:true});
  await child.locator('[data-node="leaf"]').click();
  assert.match(await child.innerText(),/回归检查[\s\S]*未完成验证/);
  await press(child,'‹ 返回');assert.match(await child.innerText(),/原始员工结果/);
  await press(child,'‹ 返回');assert.ok(await work.isVisible());
+ assert.match(await analysis.innerText(),/缓存命中 25.0%/);
+ await work.locator('[data-node="child"]').click();await press(child,'‹ 返回');
  assert.deepEqual(await page.evaluate(()=>{
   const old={id:'a',parent:'p',target:'one',state:'受阻'},b={...old,id:'b',state:'已完成'};
   const count=()=>TaskCenter.summary({},[old,b],[]).issues.map(n=>n.id);

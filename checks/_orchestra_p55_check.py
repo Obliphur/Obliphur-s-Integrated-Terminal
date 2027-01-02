@@ -41,6 +41,8 @@ def check():
     tree.update(status='已完成', finished=True)
     org_advisor.record_phases(tree, 1530)
     assert tasks.node_clock(parent)['work_seconds'] == 20
+    assert child['phase_spans'] == [('work',760,1370),('work',1500,1510)]
+    assert parent['phase_spans'] == [('sub',760,1370),('sub',1500,1510),('work',1510,1530)]
     assert tasks.compute_room_states(tree)[0] == {}
 
 
