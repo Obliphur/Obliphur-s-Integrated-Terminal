@@ -289,7 +289,7 @@ class Job:
             return
         key = id(ctx)
         policy = tree['budget_policy']
-        ctx['_prior_context'] = (chat or {}).get('last_context_tokens', 0)
+        ctx['_prior_context'] = (chat or {}).get('last_context_tokens', ctx.get('_prior_context', 0))
         switch = (policy == 'downgrade' and chat is not None and not n.get('backup') and
                   room.get('backup') and room['backup'] != room['profile'] and not n.get('pending'))
 
@@ -411,6 +411,19 @@ class Job:
         children = [c for c in self.t.get('nodes', ()) if c.get('parent') == node_id and c.get('state') != '已改派']
         return children[-1] if children else None
 
+    def _finish_handoff(self, n, ctx, raw):
+        """交接与计量同一保存边界；不登记工作回复、工具、已读或验收证据。"""
+        note = protocol.compact_summary(raw)
+        if note:
+            n['compact_note'] = note
+        context_assembler.finish_compact(n, self.rooms[n['target']], ctx['context_window_tokens'],
+                                          _compact_steps, ctx['token_scale'], reset=True)
+        n['compact_floor'] = 0
+        n.pop('context_usage', None)
+        ctx['_handoff_done'] = True
+        reason = '主管已整理进度，已压缩上下文' if note else '未取得有效交接，已按本地回执压缩上下文'
+        return self.event(n['target'], 'work_checkpoint', reason, n['id'])
+
     def _charge(self, n, provider, message, raw, ctx, started, failed=False, reply=None):
         ref = ctx.get('review_profile') or n.get('profile', '')
         stats = metering.measure(ctx, message, raw, failed=failed)
@@ -455,6 +468,8 @@ class Job:
                 diag['generation_ms']=diag.get('generation_ms',0)+max(0,round((time.monotonic()-ctx['_first_at'])*1000))
                 diag['stream_count']=diag.get('stream_count',0)+1
             events = []
+            if ctx.get('_compact_handoff'):
+                events.append(self._finish_handoff(n, ctx, '' if failed else raw))
             if metering.exceeded(self.t) and not self.t.get('budget_warning'):
                 action = {'pause': '请追加预算后恢复', 'downgrade': '后续优先使用备用配置',
                           'warn': '继续执行将超出预算'}[self.t['budget_policy']]
@@ -1816,7 +1831,7 @@ class Job:
                     with self.tree_lock:
                         if self.t.get('user_paused'):
                             self.check()
-                        if chat is not None and self._model_changed(n['target']):
+                        if (chat is not None or ctx.get('_compact_handoff')) and self._model_changed(n['target']):
                             raise SwitchProfile()
                         if local.get('context_profile') and ref != local['context_profile']:
                             raise task_config.Changed('模型路由已变化，未发送请求，请在原任务核对并调整')
@@ -1829,7 +1844,7 @@ class Job:
                             self._budget_gate()
                         require(_under_limit(tree), '达到任务调用次数上限')
                         turn_message = communications.before_turn(n, message, tail) if chat is not None else message
-                        if ctx.get('_dialog'):
+                        if chat is not None and ctx.get('_dialog'):
                             ctx['_dialog_extra'] = turn_message[len(message):]
                         if chat is not None:
                             reports = tuple(n.get('progress_reports', ()))
@@ -1866,6 +1881,10 @@ class Job:
                                 tree['calls'] -= 1
                                 n['calls'] -= 1
                                 self.state['calls'] = tree['calls']
+                            if ctx.get('_compact_handoff'):
+                                if not ctx.get('_handoff_done'):
+                                    self.save(timeline=[self._finish_handoff(n, ctx, '')])
+                                return '', '', ''
                             if isinstance(exc, PromptBlocked):
                                 self.save(timeline=[self.event(n['target'], 'context_blocked', str(exc), n['id'])])
                                 raise ModelFailed(str(exc), kind='blocked') from exc
@@ -1913,6 +1932,9 @@ class Job:
             except ModelFailed as failure:
                 self.check()
                 err_kind, safe_msg = failure.kind, str(failure)
+                if ctx.get('_compact_handoff') and ctx.get('_handoff_done'):
+                    # 整理轮失败已按本地回执压缩，不重复插话或把它转交给备用模型。
+                    return '', '', ''
                 if (tree.get('effect') or local['provider'] == 'agy' or ctx.get('native_dir')
                         or not _under_limit(tree) or err_kind not in TRANSIENT | REBUILD):
                     raise
@@ -2824,6 +2846,10 @@ class Job:
                 ctx['notes'] += chr(10) + method
         shared_paths = work_progress.shared_paths(self.db, self.t, n, room)
         shared_artifacts = work_progress.shared_artifacts(self.db, self.t, n)
+        # 收尾事务落盘后即使来不及保存会话也不能续接旧远端历史。
+        if n.get('compact_floor') == 0:
+            chat.pop('sid', None)
+            chat.pop('last_context_tokens', None)
         local = dict(chat, agent=False)
         local['history'] = idle_context.visible_history(chat)
         local['memory'] = idle_context.prompt_memory(chat)
@@ -2930,8 +2956,13 @@ class Job:
                                     if room.get('auto_compact', True) else 0)
                         if route:
                             route.append(bool(ctx['tools'] and ctx['tool_protocol'] != 'json' and not ctx.get('json_fallback')))
+                        prior = chat.get('last_context_tokens', 0)
+                        handoff = (not n.get('parent') and mode == 'controlled' and not self.t.get('effect')
+                                   and local['provider'] in ('api', 'codex', 'claude') and not ctx.get('images')
+                                   and (not self.t.get('limit') or self.t['calls'] + 1 < self.t['limit']))
                         assembled = context_assembler.assemble(
-                            self.t, n, room, dialog_route=route, dialog_tail=tail,
+                            self.t, n, room, dialog_route=route, dialog_tail=tail, handoff=handoff,
+                            prior_tokens=prior if handoff and (route or local.get('sid')) else 0,
                             instructions=ctx.get('_dialog_instructions', ()),
                             window=win,
                             docs=docs,
@@ -2956,12 +2987,30 @@ class Job:
                             self.save(timeline=[self.event(target, 'auto_compacted', '上下文达到阈值，已压缩早期步骤', n['id'])])
                     if chat['provider'] == 'agy':
                         ctx['step_text'] = assembled['step_text']
+                    ctx['_needs_handoff'] = assembled.get('handoff', False)
                     ctx['_dialog'] = assembled.get('dialog')
                     ctx['_step_span'] = assembled['step_span']
                     ctx['_context_report'] = assembled['report']
                     ctx['_coverage_probes'] = assembled['coverage']
                     return assembled['message']
                 message = _assemble_message()
+                if ctx['_needs_handoff']:
+                    # 沿用当前主管的原生历史和工具声明；响应仅由收尾协议消费。用户插话留给正常工作轮确认。
+                    tail = ctx['_prepared_tail']
+                    hand = dict(ctx, _compact_handoff=True, _auxiliary=True, _require_full=True,
+                                _instruction_tail=tail, _dialog_extra=tail, _prior_context=chat.get('last_context_tokens', 0),
+                                delta=lambda *_: None)
+                    if local['provider'] != 'api':
+                        hand.update(tools={}, bridge=False)
+                    self.call(n, local, message + tail + protocol.COMPACT_REQUEST, hand, 0, allow_cooldown=False)
+                    with self.desk.lock:
+                        chat.pop('sid', None)
+                        chat.pop('last_context_tokens', None)
+                        self.desk.save(chat)
+                    local.pop('sid', None)
+                    local.pop('last_context_tokens', None)
+                    ctx.pop('_cache_previous', None)
+                    continue
                 renewed = not replay and idle_context.renew_session(
                     chat, room, ctx['context_window_tokens'], rebuild_tokens=metering.calibrated_estimate(message, scale))
                 if renewed:

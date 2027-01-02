@@ -14,9 +14,19 @@ def trial(root,hub,g):
     room=areas.effective(g,board.effective_rooms(g)["one"])
     store=hub.main.tasks
     def queue(message,model,status='已完成'):
-        with patch('orchestra.runtime.turn',side_effect=model):
+        replies = None if callable(model) else iter(model)
+        handoffs = []
+        def turn(chat, msg, folder, ctx):
+            if ctx.get('_compact_handoff'):
+                assert 'compact_ready' in msg
+                handoffs.append(msg)
+                return reply(compact_ready=True, summary='已记录本轮资料，继续核对未读部分')
+            return model(chat, msg, folder, ctx) if callable(model) else next(replies)
+        with patch('orchestra.runtime.turn',side_effect=turn):
             ident=hub.request(dict(op='queue',source='main',target='one',revision=g['revision'],message=message))['id']
-            return wait(hub,ident,status)
+            tree = wait(hub,ident,status)
+            assert tree['diagnostics'].get('auxiliary_calls', 0) == len(handoffs)
+            return tree
     tools=workspace.tools(room,False)
     schemas={s['name']:s['inputSchema'] for s in native.schemas(tools)}
     assert schemas['edit_file']['properties']['edits']['type']=='array'
@@ -48,7 +58,8 @@ def trial(root,hub,g):
         return reply(tool='read_file',args=dict(path=f'part{(len(seq)-1)%7}.py',start_line=134))
     tree=queue('定位默认视图相关文件',cycle)
     n=tree['nodes'][0];d=tree['diagnostics']
-    assert len(seq)==10 and not d.get('corrections') and d['tool_reuses']==2 and d['calls']==10,d
+    assert len(seq)==10 and not d.get('corrections') and d['tool_reuses']==2 and d['calls']==10+d['auxiliary_calls'],d
+    assert 0 < d['auxiliary_calls'] < len(seq) and any('已记录本轮资料' in msg for msg in seq)
     assert all('已覆盖' not in msg for msg in seq)
     row=n['work_index'][0];ident=row['id'];request=dict(id=ident,limit=300)
     assert 'FOUND0' in work_state.open_result(store,tree,n,room,request)
@@ -74,7 +85,7 @@ def trial(root,hub,g):
         return reply(tool='read_file', args=dict(path='part1.py', ranges=[[134,134]]))
     tree=queue('核对现有资料',converge)
     assert len(tail)==10 and tree['diagnostics']['tool_reuses']==8, (len(tail), tree['diagnostics'])
-    assert tree['calls']==len(tail) and tree['completion_report']['ok']
+    assert tree['calls']==len(tail)+tree['diagnostics'].get('auxiliary_calls',0) and tree['completion_report']['ok']
     print('P61–62 同版读取透明复用，交付仍经原验收 OK')
     tree=queue('检查日志',[reply(tool='run_program',args={'program':sys.executable,'arguments':['-c',"print('A'*15000+'END')"]}),reply(reply='日志已检查')])
     n=tree['nodes'][0];ref=n['work_index'][-1]['id']

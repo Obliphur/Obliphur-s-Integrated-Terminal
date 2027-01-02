@@ -56,6 +56,15 @@ def exercise(desk):
         assert not {'cost_est', 'budget_cost', 'price_source'} & metering.public(job.t).keys()
     old = job.db.load(job.id)
     assert 'cost_est' not in old and 'budget_cost' not in old and old['total_tokens'] == 100
+    # 可选的整理轮无预算时不发送、不记调用、不提前确认指示，回到本地压缩。
+    job, n = job_for(desk, budget_tokens=1)
+    n.update(steps=['最新批次'], instructions=[dict(message='补充限制')])
+    ctx = dict(profile=dict(preset='custom', protocol='openai', model='offline', api_key='',
+                            base_url='http://localhost:11434/v1'), _compact_handoff=True, _auxiliary=True, token_scale=1.)
+    with patch('ai_assist.ai_http._send', side_effect=AssertionError('不得发送')) as http:
+        job.call(n, dict(provider='api', history=[], agent=False, memory=''), '收尾', ctx, 0, allow_cooldown=False)
+        assert not http.called and ctx['_handoff_done'] and job.t['calls'] == 0 and not job.budget_holds
+        assert not n.get('budget_reply') and n['steps'] == ['最新批次'] and 'processed_at' not in n['instructions'][0]
     for budget in [dict(budget_tokens=1), dict(budget_tokens=1, budget_cost=.00001)]:
         job, n = job_for(desk, **budget)
         n['return_result'] = '已有交付'

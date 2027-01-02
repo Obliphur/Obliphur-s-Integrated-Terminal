@@ -11,6 +11,25 @@ RULES = {
 }
 
 
+COMPACT_REQUEST = ('\n【宿主内部插话：上下文已到自动压缩阈值】请立即收尾当前进度，不开新工作、不调用工具、不对外答复。'
+                   '整理已完成事项与回执位置、关键决定、未完成或在途事项、风险和下一步，勿复制正文、密钥或推理。'
+                   '整理完成只返回一个 JSON 对象 {"compact_ready":true,"summary":"简明交接，最多 1200 字"}。'
+                   '这不是任务完成。宿主将立即压缩，再由你继续原任务。')
+
+
+def compact_summary(raw):
+    """仅供内部收尾轮使用。混合工具、普通交付或缺少标志均不作为交接。"""
+    try:
+        data = json.loads(_clean_edge(re.sub(r'^```(?:json)?\s*|\s*```$', '', _clean_edge(raw))))
+    except (ValueError, RecursionError):
+        return ''
+    if (not isinstance(data, dict) or set(data) != {'compact_ready', 'summary'}
+            or data['compact_ready'] is not True or not isinstance(data['summary'], str)):
+        return ''
+    text = data['summary'].strip()
+    return text if 0 < len(text) <= 1200 and not re.search(r'[\ud800-\udfff]', text) else ''
+
+
 def _examples(tools):
     hints = []
     if "discover_tools" in tools:

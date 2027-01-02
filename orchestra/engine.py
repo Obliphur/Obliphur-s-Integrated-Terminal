@@ -176,6 +176,9 @@ def _prompt(chat, message, ctx, sid, native_dir, tools, *, native=None):
         # 先构造实际角色序列，再套用同一个整包窗口、预算和回退预检。
         extra, tail, count = dialog_history.supplement(ctx['_dialog'], ctx.get('_instruction_tail') or '',
                                                      ctx.get('_dialog_instructions', ()), ctx.get('_dialog_extra', ''))
+        if ctx.get('_compact_handoff'):
+            from .protocol import COMPACT_REQUEST
+            extra += COMPACT_REQUEST
         rows, draft = dialog_history.render(ctx['_dialog'], extra, native=bool(serialized))
         draft['instructions'] = count
         ctx['_dialog_tail'] = tail

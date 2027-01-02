@@ -102,7 +102,21 @@ def _active_stage(tree):
     return ''
 
 
-def assemble(tree, node, room, *, window, compact=None, observed=False, **options):
+def finish_compact(node, room, window, compact, scale, *, overflow=False, reset=False):
+    """只在回执已落账后重建基线；交接轮不是工作轮，不改变最近一批工具的边界。"""
+    steps, changed = node.get('steps', []), False
+    if steps:
+        steps, changed = work_state.fold(node, window, compact, room=room, scale=scale,
+                                         history=work_state.history_rows(node), force=True, overflow=overflow)
+    if changed or reset:
+        node.pop('dialog', None)
+        node['steps'] = steps
+        node.pop('read_excerpts', None)
+        return True
+    return False
+
+
+def assemble(tree, node, room, *, window, compact=None, observed=False, handoff=False, prior_tokens=0, **options):
     """先按序组装完整请求。达到阈值才建立新基线，重试和回放不重写快照。"""
     window = int(window or idle_context.DEFAULT_CONTEXT_WINDOW)
     if options.get('max_chars') is not None or options.get('compact_ratio', 1.) < 1:
@@ -115,18 +129,28 @@ def assemble(tree, node, room, *, window, compact=None, observed=False, **option
     capacity = window - result['report']['budgets']['reserve']
     threshold = idle_context.compact_threshold(window, room)
     size = protocol + result['input_tokens']
-    if not observed and size < threshold and size <= capacity:
+    pressure = max(size, prior_tokens) if result['dialog'] else size + prior_tokens
+    # 固定协议或原始任务本身可能超过阈值。压缩后先放行一次实际工作，降回线下后重新布防。
+    if handoff and node.get('compact_floor') is not None:
+        floor = node['compact_floor']
+        if pressure < threshold:
+            node.pop('compact_floor')
+        elif pressure <= capacity:
+            if not floor:
+                node['compact_floor'] = pressure
+                return result
+            if pressure < floor + max(1, threshold // 4):
+                return result
+    if not observed and pressure < threshold and size <= capacity:
         return result
-    steps, changed = node.get('steps', []), False
-    if steps:
-        steps, changed = work_state.fold(node, window, compact, room=room, scale=scale,
-                                         history=work_state.history_rows(node), force=True, overflow=size > capacity)
+    if (handoff and not node.get('parent') and (node.get('dialog') or node.get('steps'))
+            and pressure + 1024 <= capacity):
+        result['handoff'] = True
+        return result
     # 正式压缩后用同一份步骤摘要重建基线，不再引用旧下标或拼回旧回答。
-    if changed or (node.get('dialog') and result.get('dialog') and (size > capacity or len(node['dialog']) > 1)):
-        changed = True
-        node.pop('dialog', None)
-        node['steps'] = steps
-        node.pop('read_excerpts', None)
+    reset = node.get('dialog') and result.get('dialog') and (size > capacity or len(node['dialog']) > 1)
+    changed = finish_compact(node, room, window, compact, scale, overflow=size > capacity, reset=reset)
+    if changed:
         result = _render(tree, node, room, window=window, **options)
         size = protocol + result['input_tokens']
     if size > capacity:

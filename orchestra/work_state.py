@@ -128,7 +128,7 @@ def forget_sources(node, *, revoked=False):
     """失效正文引用、摘要和覆盖。清缓存保留历史；撤权时不再把旧读搜正文发给模型。"""
     for key in ('work_index','work_scope','read_excerpts','source_notes','reading_archive',
                 'loop_hint','loop_guard','progress_eval','cost_pressure','delivery_hint','delivery_check','delegation_log',
-                'resume_checkpoint','recovery_boost'):
+                'resume_checkpoint','recovery_boost','compact_note','compact_floor'):
         node.pop(key, None)
     for failure in (node.get('failed_programs') or {}).values():
         failure.pop('detail', None)

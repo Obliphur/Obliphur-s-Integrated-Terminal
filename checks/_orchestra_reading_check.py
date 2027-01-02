@@ -552,15 +552,42 @@ def dialog_protocols():
         assert 'dialog' not in node and outputs[0] not in str(node)
 
 
-def dialog_hub(root):
+def handoff_edges():
+    from orchestra import protocol
+    assert protocol.compact_summary('```json\n{"compact_ready":true,"summary":"收尾"}\n```') == '收尾'
+    for row in [dict(compact_ready=1), dict(compact_ready=True, tool='write_file'), dict(compact_ready=False),
+                dict(compact_ready=True, summary='x'*1201), dict(compact_ready=True, summary=' ')]:
+        assert not protocol.compact_summary(json.dumps({'summary':'未确认', **row}))
+    node = tasks.node('main', 'boss', '原任务不可丢失')
+    steps = [str(i) + '资料'*500 for i in range(12)]
+    node.update(steps=list(steps), tool_receipts=[dict(turn=7)] * 3)
+    tree = dict(nodes=[node], scheduled=False)
+    room = dict(id='boss', compact_percent=25)
+    def assemble(prior=0, **kw):
+        return context_assembler.assemble(tree, node, room, window=100000, handoff=True,
+               dialog_route=['openai','oit:local','test',True], prior_tokens=prior, compact=runtime._compact_steps, **kw)
+    assert not assemble(24999).get('handoff') and assemble(25000).get('handoff')
+    assert node['steps'] == steps and not assemble(25000, auto_compact=False).get('handoff')
+    node['compact_floor'] = 0
+    assert not assemble(25000).get('handoff') and not assemble(25000).get('handoff')
+    assert not assemble().get('handoff') and assemble(25000).get('handoff')
+    assert not assemble(83400).get('handoff') and node['steps'][-3:] == steps[-3:]
+    node['parent'] = 'other'
+    assert not assemble(25000).get('handoff')
+
+
+def dialog_hub(root, handoff=''):
     """实际调度、工具回执、序列化快照和多轮 HTTP 请求；不连接供应商。"""
     from unittest.mock import patch
     from orchestra import board
     from orchestra.__main__ import Desk
     from orchestra.hub import Hub
     from ai_assist import ai_http as http
-    desk = Desk(root/'dialog')
+    desk = Desk(root/('dialog' + handoff))
     graph = board.initial()
+    if handoff:
+        graph['profile_limits'] = {'oit:local': dict(context_window_tokens=64000)}
+        graph['rooms'][1].update(compact_percent=1, auto_compact=handoff != 'off')
     graph['rooms'][1].update(profile='oit:local', level=0, deny_files=True)
     graph = board.update(desk.folder, graph)
     hub = Hub(desk)
@@ -568,9 +595,28 @@ def dialog_hub(root):
     profile = dict(preset='custom', protocol='openai', family='other', model='test',
                    base_url='https://example.invalid/v1', api_key='test')
 
+    checkpoints = []
+    save = tasks.Store.save
+    def observe(store, tree, **kwargs):
+        node = tree['nodes'][0]
+        if handoff == 'valid' and node.get('tool_receipts') and not (tree.get('task_injections') or node.get('instructions')):
+            from orchestra import communications
+            communications.enqueue(tree, node['id'], '补充约束：只核对状态')
+        result = save(store, tree, **kwargs)
+        if tree['nodes'][0].get('compact_floor') == 0:
+            checkpoints.append(store.load(tree['id']))
+        return result
+
     def send(cfg, body, *args, **kwargs):
         sent.append(body)
         msg = dict(content='{"result":"核对完毕"}')
+        if len(sent) == 2 and handoff not in ('', 'off'):
+            if handoff == 'failed':
+                raise ValueError('离线模拟整理失败')
+            if handoff == 'valid':
+                msg = dict(content='{"compact_ready":true,"summary":"已核对部署记录，下一步核实交付"}')
+            elif handoff == 'tool':
+                msg = dict(content='{"tool":"get_task_status","args":{}}')
         if len(sent) == 1:
             msg = dict(content='本轮仅核对状态', tool_calls=[dict(id='one', type='function',
                        function=dict(name='get_task_status', arguments='{}'))])
@@ -578,17 +624,40 @@ def dialog_hub(root):
 
     try:
         with (patch.object(hub.pool, 'submit', side_effect=lambda f,*a:f(*a)),
+              patch.object(tasks.Store, 'save', observe),
               patch.object(desk.catalog, 'resolve', return_value=profile),
               patch.object(http, '_send_stream', send), patch.object(http, '_send', send),
               patch.object(http, '_open_url', side_effect=AssertionError('禁止联网')), patch('ai_assist.check_profile')):
             tid = hub.request(dict(op='queue', source='main', target='one', message='核对状态', revision=graph['revision']))['id']
             assert desk.states[tid]['status'] == '已完成', desk.states[tid]
-        assert len(sent) == 2, len(sent)
-        a, b = [r['messages'] for r in sent]
+        requested = handoff not in ('', 'off')
+        assert len(sent) == 2 + int(requested), len(sent)
+        a, b = [r['messages'] for r in sent[:2]]
         assert a == b[:len(a)] and b[2]['tool_calls'][0]['id'] == b[3]['tool_call_id'] == 'one', str(b[1:])[:600]
         assert b[3]['role'] == 'tool' and b[3]['content']
         tree = tasks.Store(desk.folder).load(tid)
-        assert len(tree['nodes'][0]['dialog']) == 2 and '本轮仅核对状态' not in str(tree['diagnostics'])
+        node = tree['nodes'][0]
+        assert '本轮仅核对状态' not in str(tree['diagnostics'])
+        assert ('compact_ready' in str(b)) == requested
+        if requested:
+            saved = checkpoints[0]
+            assert tasks.restartable(saved) and not saved['nodes'][0].get('dialog')
+            assert bool(saved['nodes'][0].get('compact_note')) == (handoff == 'valid')
+            after = str(sent[-1]['messages'])
+            assert '核对状态' in after and 'get_task_status' in after and '本轮仅核对状态' not in after
+            assert 'compact_ready' not in after and 'compact_ready' not in str(tree)
+            assert ('已核对部署记录' in after) == (handoff == 'valid')
+            assert '已核对部署记录' not in str(tree['diagnostics'])
+            assert len(node['dialog']) == 1 and len(node['tool_receipts']) == 1 and not node.get('budget_reply')
+            assert tree['calls'] == 3 and tree['diagnostics']['auxiliary_calls'] == 1
+            if handoff == 'valid':
+                assert '补充约束：只核对状态' in str(b) and after.count('补充约束：只核对状态') == 1
+                assert not saved['nodes'][0]['instructions'][0].get('processed_at') and node['instructions'][0]['processed_at']
+                assert '已核对部署记录' in work_progress.resume_info(tree, node)
+                work_state.forget_sources(node, revoked=True)
+                assert 'compact_note' not in node and 'compact_floor' not in node
+        else:
+            assert len(node['dialog']) == 2
     finally:
         hub.close()
 
@@ -597,13 +666,15 @@ if __name__ == '__main__':
     long_replay()
     long_replay(roles=True)
     dialog_protocols()
+    handoff_edges()
     root = Path(tempstore.mkdtemp('misc', prefix='orchestra-reading-'))
     try:
         check(root)
         increments(root)
         historical_reads(root)
         continuity(root)
-        dialog_hub(root)
-        print('原生对话回执 OK')
+        for case in ('', 'valid', 'missing', 'tool', 'failed', 'off'):
+            dialog_hub(root, case)
+        print('原生对话回执与压缩交接 OK')
     finally:
         shutil.rmtree(root, ignore_errors=True)
