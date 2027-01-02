@@ -166,16 +166,21 @@ def stages(count):
 def progression(folder):
     hub,req = setup(folder)
     try:
-        seq = [part for i in range(1,6) for part in (stages(i),reply(result=f'阶段交付{i}'))]
-        with patch('orchestra.runtime.turn',side_effect=seq) as model:
+        # 普通结果和显式提交都不触发宿主续推，原始计划不能被标成已完成。
+        for end in (reply(result='阶段交付1'), reply(tool='submit_final_result', args=dict(message='阶段交付1'))):
+            with patch('orchestra.runtime.turn', side_effect=[stages(1), end]) as model:
+                tree = wait(hub, hub.request(req)['id'], '已完成')
+                assert not tree['verify_attempts'] and not tree.get('advanced_count')
+                assert model.call_count == 2 and tasks.current(tree)['output'] == '阶段交付1'
+                assert [r['status'] for r in tree['work_plan']['stages']] == ['已完成'] + ['待办']*4
+        with patch('orchestra.runtime.turn', side_effect=[stages(i) for i in range(1,6)] + [reply(result='最终交付')]) as model:
             tree = wait(hub,hub.request(req)['id'],'已完成')
-            assert tree['verify_attempts']==0 and tree['advanced_count']==4
-            assert model.call_count==10 and tasks.current(tree)['output']=='阶段交付5'
-            assert '阶段交付3' in model.call_args_list[6].args[1]
+            assert model.call_count == 6 and tree['work_plan']['revision'] == 5
+            assert not tree['verify_attempts'] and not tree.get('advanced_count')
         with patch('orchestra.runtime.turn',side_effect=[stages(1),reply(confirm='确认？')]) as model:
             tree = wait(hub,hub.request(req)['id'],'待确认')
             assert model.call_count==2 and not tree.get('advanced_count')
-        print('P32.2 五阶段连续交付、独立验收、请示中止 OK')
+        print('P32.2 五阶段自主更新、双入口交付不续推、请示中止 OK')
     finally:
         hub.close()
 

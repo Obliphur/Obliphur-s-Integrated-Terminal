@@ -763,7 +763,7 @@ class Job:
                 + ('\n'.join(revoked_notes) + '\n' if revoked_notes else '')
             )
         prompt = (
-            '你是任务完工验收器，请严格核对交付结果是否满足用户最新有效要求与验收条件。\n'
+            '你是任务完工验收器，只核对用户最新有效要求与验收条件。不要自行增设计划、分工、工具或行文要求。\n'
             '只返回 JSON：{"pass":true,"missing":[]} 或 {"pass":false,"missing":["具体遗漏项"]}。\n'
             f'任务指令：{root_node.get("message", "")[:2000]}\n'
             f'验收条件：{self.t.get("criterion", "")[:1500]}\n'
@@ -825,17 +825,6 @@ class Job:
             with self.tree_lock:
                 self.t['completion_report'] = report
             return 'pass'
-        if ('update_plan' in n.get('tool_names', ()) and _under_limit(self.t)
-                and time.monotonic() + 3 < self.deadline and not metering.exceeded(self.t)):
-            with self.tree_lock:
-                self._send_gate()
-                focus = work_progress.advance(self.t, n)
-                if focus:
-                    n['state'] = '执行中'
-                    n['steps'].append('完工前校验未通过，保留阶段交付：' + candidate[:3000] +
-                                      '\n在原授权和要求内继续下一阶段：' + focus + '。如需决策请使用 confirm。')
-                    self.save(timeline=[self.event(n['target'], 'stage_advanced', '继续阶段：' + focus, n['id'])])
-                    return 'repair'
         if (report['can_auto_repair'] and _under_limit(self.t) and time.monotonic() + 3 < self.deadline
                 and not self.t.get('effect') and not metering.exceeded(self.t)):
             with self.tree_lock:
@@ -932,8 +921,14 @@ class Job:
     def _finish_node_to_parent(self, n, row):
         if self.t.get('user_paused'):
             self.check()
-        if n.get('delivery_gap') and not row.get('takeover'):
-            row = dict(row, blocked=True)
+        # 先判定本人交付状态，不能先给明确未完成的工作签发已执行回执。
+        if n.get('parent') and not row.get('takeover') and not row.get('pending') and not row.get('blocked'):
+            out_text = (row.get('answer') or row.get('result') or '').strip()
+            if (n.get('delivery_gap') or verifier.reports_partial(out_text)
+                    or re.match(r'^(?:本轮|当前)?(?:尚未|未能|未)完成', out_text)
+                    or (re.search(r'(?:尚未|未能|未)完成', out_text[:160])
+                        and re.search(r'没有改动任何文件|未改动任何文件|仓库未改动|不能声称交付|尚未写入', out_text))):
+                row = dict(row, blocked=True)
         if not row.get('blocked'):
             communications.complete(n, verified=bool(row.get('answer') or row.get('result') or n.get('succeeded_calls')))
         n.update(finished_at=time.time(), state='已接收' if row['pending'] else '已完成')
@@ -945,16 +940,9 @@ class Job:
         n.pop('pending_wait', None)
         n.pop('self_correct', None)
         n.pop('live_op', None)
-        self_admitted_incomplete = False
-        if (n.get('parent') and not row.get('takeover') and not row.get('blocked') and not row.get('pending')):
-            out_text = (n.get('output') or '').strip()
-            if (re.match(r'^(?:本轮|当前)?(?:尚未|未能|未)完成', out_text)
-                    or (re.search(r'(?:尚未|未能|未)完成', out_text[:160])
-                        and re.search(r'没有改动任何文件|未改动任何文件|仓库未改动|不能声称交付|尚未写入', out_text))):
-                self_admitted_incomplete = True
         if row.get('takeover'):
             n.update(state='已接管',blocked=True)
-        elif row.get('blocked') or self_admitted_incomplete:
+        elif row.get('blocked'):
             n.update(state='受阻', blocked=True, provider_failure=bool(row.get('provider_failure')))
         elif not n.get('coordinator') and not row.get('local_management'):
             self._schedule_after_completion(n)
@@ -991,9 +979,6 @@ class Job:
         result = n['output'] or '已送达'
         text = team_flow.handback(parent, n, self.rooms.get(parent['target'])) or result
         self.record(parent, tool, text, delivered=(n,) if text == n['output'] else ())
-        if (row.get('write_rejected') or n.get('delivery_gap')) and n['state'] == '受阻':
-            parent['blocked_join'] = dict(children=[n['id']], nodes=len(self.t['nodes']),
-                                          writes=self.t.get('write_epoch', 0))
         # 修复 P14：非演示模式中，send_message / share_artifact 不再绕过主管直接提前结单
         if parent.get('provider') == 'demo':
             parent['return_result'] = result
@@ -1481,9 +1466,7 @@ class Job:
             self.record(parent, tool, summary, deliveries=nodes, timeline=timeline,
                         delivered=[c for c in nodes if c.get('output') and handback(c) == c['output']])
             if any(c['state']=='受阻' for c in nodes):
-                parent['blocked_join'] = dict(children=[c['id'] for c in nodes if c['state']=='受阻'],
-                                              writes=self.t.get('write_epoch', 0), nodes=len(self.t['nodes']))
-                parent['steps'].append('部分分支受阻。已保留其余成果，禁止重复派发或把受阻当作交付。先推进独立工作，再在原权限内补办、改派或接管；不能继续时明确报告部分完成与缺口。')
+                parent['steps'].append('部分分支受阻，不能计作交付。请按原始要求核对实际缺口；无法完成时明确报告部分完成。')
             if not self._in_branch():
                 self.t['current'] = parent['id']
             self.save(timeline=timeline)
@@ -1513,10 +1496,6 @@ class Job:
                 if change:
                     parent['steps'].append(change)
                     timeline.append(self.event(parent['target'], 'work_checkpoint', change, parent['id']))
-        blocked = [c['id'] for c in nodes if c['state'] == '受阻']
-        if blocked:
-            blocked = list(dict.fromkeys((parent.get('blocked_join') or {}).get('children', []) + blocked))
-            parent['blocked_join'] = dict(children=blocked, writes=self.t.get('write_epoch', 0), nodes=len(self.t['nodes']))
         self.save(timeline=timeline)
 
     @telemetry.track_db
@@ -2312,10 +2291,7 @@ class Job:
         except SwitchProfile:
             return None
         except BranchBlocked as exc:
-            row = communications.blocked_result(n, exc)
-            if isinstance(exc.__cause__, workspace.InvalidWrite):
-                row['write_rejected'] = True
-            return row
+            return communications.blocked_result(n, exc)
         except communications.CircuitOpen as exc:
             if n['source'] == 'main':
                 with self.tree_lock:
@@ -2485,7 +2461,9 @@ class Job:
         self._self_correct(n, '本批未执行。' + str(exc))
 
     def _repair_delivery(self, n, text, tools, exposed):
-        """两种交付协议共用一次本人回执核对，返工留在原分支，不重派兄弟节点。"""
+        """主管由完工验收统一核对，员工在原分支核对，避免两套纠偏叠加。"""
+        if not n.get('parent') and n.get('kind') != 'notice':
+            return False
         with self.tree_lock:
             ledger = verifier.build_ledger(self.t, self.db, self.rooms)
             hint = team_flow.check_delivery(self, n, text, ledger, tools, exposed,
@@ -2498,10 +2476,15 @@ class Job:
                 return True
             reqs = self.t.get('requirements') if not n.get('parent') else None
             fab = verifier.detect_fabrication(n, text, ledger, reqs=reqs, is_root=not n.get('parent'))
-            if fab and int(n.get('fab_retries') or 0) < 2:
-                n['fab_retries'] = int(n.get('fab_retries') or 0) + 1
-                self._self_correct(n, '虚假完成拦截：' + '；'.join(fab) + '。按实际回执更正说明，仅在原要求与授权内补办，不要额外运行或重复付费。')
-                return True
+            if fab:
+                if (not verifier.reports_partial(text) and not n.get('delivery_repair')
+                        and not n.get('fab_retries') and not self.t.get('effect')
+                        and _under_limit(self.t) and time.monotonic() + 3 < self.deadline):
+                    n['fab_retries'] = 1
+                    self._self_correct(n, '虚假完成拦截：' + '；'.join(fab) + '。按实际回执更正说明，不要额外运行或重复付费。')
+                    return True
+                if n.get('parent'):
+                    n['delivery_gap'] = 'unverified'
             return False
 
     def _self_correct(self, n, msg):
@@ -3126,12 +3109,9 @@ class Job:
             focus = {} if n.get('parent') else work_progress.active_stage(self.t.get('work_plan') or {})
             ctx['_stage_id'] = focus.get('id') or ('subtask' if n.get('parent') else '')
             stage = focus.get('title', '')
-            if not n.get('parent') and focus.get('on_success'):
-                stage += ' ' + focus['on_success'].partition(':')[0]
             visible=capabilities.focus(room,tools,n['message'],stage=stage,provider=chat['provider'],
                                        suggested=hints.get('tools', ()),
-                                       node=dict(n,criterion=self.t['criterion'],files=self.t.get('files'),
-                                                 stage_write=focus.get('on_success', '').startswith('write:')))
+                                       node=dict(n,criterion=self.t['criterion'],files=self.t.get('files')))
             ctx['tools']=team_flow.visible(visible)
             if self.t['scheduled']:
                 ctx['tools'].pop('discover_tools',None)

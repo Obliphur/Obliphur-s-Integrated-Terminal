@@ -144,9 +144,23 @@ def plan():
     assert tree['work_plan']['stages'][1]['note'] == '37'
     assert work_progress.settle_stage(tree, node, tool('run_test', name='x'), dict(status='success', returncode=0))
     report = verifier.verify_completion(tree, node, '报告', verifier.build_ledger(tree), dict(rooms=[]))
-    assert not report['can_auto_repair'] and report['status'] == '部分完成'
-    assert '等待用户准备环境' in str(report['missing_items'])
-    print('进度备注合并、独立推进和受阻收敛 OK')
+    assert report['ok'] and not report['missing_items'] and not report['can_auto_repair']
+    graph = dict(rooms=[])
+    node.update(message='运行测试', blocked_join=dict(children=['optional'], writes=0, nodes=2))
+    tree['nodes'].append(dict(id='optional', parent='root', target='two', state='受阻', blocked=True))
+    ledger = verifier.build_ledger(tree)
+    assert not ledger['completed_children']
+    missing = verifier.verify_completion(tree, node, '报告', ledger, graph)
+    assert missing['can_auto_repair'] and 'run_test' in str(missing['gaps'])
+    assert '等待用户准备环境' not in str(missing['gaps'])
+    assert verifier.evidence_gaps(tree, node, ledger, graph) == missing['gaps']
+    tree['work_plan']['stages'][0].update(status='待办', title='改了主意')
+    assert verifier.verify_completion(tree, node, '报告', ledger, graph)['repair_key'] == missing['repair_key']
+    node['message'] = '整理报告'
+    assert verifier.verify_completion(tree, node, '报告', ledger, graph)['ok']
+    tree['required_rooms'] = ['two']
+    assert not verifier.verify_completion(tree, node, '报告', ledger, graph)['ok']
+    print('自选计划与受阻支线不增减义务，明确测试和必选员工仍需凭证 OK')
 
 
 def delivery():
@@ -230,7 +244,7 @@ def cross_module(folder):
                   dict(title='核对输入',status='进行中')]
         done = [stages[0], dict(title='核对输入', status='已完成', note='已读取')]
         replies = [reply(tool='update_plan',args=dict(stages=stages)),reply(**read),
-                   reply(tool='update_plan',args=dict(stages=done)),reply(result='文件核对完毕，尚需现场验收。')]
+                   reply(tool='update_plan',args=dict(stages=done)),reply(result='部分完成，文件核对完毕，尚需现场验收。')]
         with patch('orchestra.runtime.turn', side_effect=replies) as model:
             tree = wait(hub, hub.request(ask)['id'], '部分完成')
         assert '核对输入' in model.call_args_list[1].args[1]
@@ -342,7 +356,7 @@ def blocked_runtime(folder):
         ask = dict(op='queue', source='main', target='one', revision=g['revision'], message='运行测试，核对文件', reset=True)
         replies = [reply(tool='update_plan', args=dict(stages=[dict(title='实测', status='受阻', note='等待设备')]))]
         replies.extend(reply(tool='search_code', args=dict(path=str(sample), query=f'关键词{i:02d}')) for i in range(33))
-        replies.append(reply(result='已核实资料，实测等待设备。'))
+        replies.append(reply(result='部分完成，已核实资料，实测等待设备。'))
         with patch('orchestra.runtime.turn', side_effect=replies) as model:
             tree = wait(hub, hub.request(ask)['id'], '部分完成')
         node = tree['nodes'][0]

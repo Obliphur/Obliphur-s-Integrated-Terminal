@@ -5,12 +5,6 @@ import time
 from .board import require
 
 
-# 仅将明确的多项清单作为规划建议；不把普通问句变成额外的验收条件。
-def suggest(message):
-    lines = re.findall(r'(?m)^\s*(?:[-*•]|\d{1,2}[、.)）])\s*([^\n]{2,160})$', message)
-    return list(dict.fromkeys(s.strip() for s in lines if s.strip()))[:12] if len(lines) >= 2 else []
-
-
 def _binding(value):
     """只接受可精确核对的宿主回执。这里只比较标识，不解析路径或签发工具授权。"""
     require(isinstance(value, str) and 0 < len(value) <= 300, '阶段回执标识无效')
@@ -430,20 +424,6 @@ def _active_row(plan):
 
 def next_stage(plan):
     return _active_row(plan).get('title', '')
-
-
-def advance(tree, node):
-    """每个确实新增的完成阶段最多续推一次，改名、退回、反复提交不重置上限。"""
-    plan = tree.get('work_plan')
-    if not plan or node.get('parent') or tree.get('effect') or tree.get('scheduled'):
-        return ''
-    target = next_stage(plan)
-    done = sum(row['status']=='已完成' for row in plan['stages'])
-    if not target or done <= tree.get('advanced_count', 0) or any(row['status']=='受阻' for row in plan['stages']):
-        return ''
-    migrate(plan)
-    tree['advanced_count'] = done
-    return target
 
 
 def plan_gaps(tree):

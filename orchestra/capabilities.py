@@ -75,32 +75,25 @@ def focus(room, tools, message, *, stage='', provider='', node=None, suggested=(
         if not devkit.focus(tools, message, node.get('criterion'), node.get('files') or node.get('attachments')):
             return {}
 
-    text = f'{stage} {message}'.casefold()
+    text = str(message).casefold()
     keep = set(_pins(node, tools))
     hidden = set()
-    compact = (plan == 'auto' and {'read_file', 'edit_file'} <= tools.keys()
-               and _single_edit(f"{text} {node.get('criterion') or ''}".casefold(), node))
-    # 仅对显式绑定写入回执的主管阶段收窄，不根据标题猜测可跳过验收或审批。
-    bound_write = (plan == 'auto' and node.get('stage_write') and not node.get('parent')
-                   and 'read_file' in tools and ('write_file' in tools or 'edit_file' in tools)
-                   and not node.get('self_correct') and not node.get('last_tool_error'))
-    if compact or bound_write:
+    # 阶段仅提供额外的工具线索，不能把原任务缩成单文件编辑或隐藏派工和验证。
+    if (plan == 'auto' and not stage and {'read_file', 'edit_file'} <= tools.keys()
+            and _single_edit(f"{text} {node.get('criterion') or ''}".casefold(), node)):
         hidden.update(tools)
         keep.update(('read_file', 'edit_file'))
-        if bound_write:
-            keep.update(('list_files', 'write_file', 'read_result'))
-        if stage or bound_write:
-            keep.add('update_plan')
     elif plan == 'auto':
-        # 语义提示只补充初始自动方案；阶段约束、显式点名、发现记录和只读纠错始终优先。
+        # 同时保留初始工具、显式点名和发现记录。
         related = _related(text)
-        if suggested and not stage and not node.get('instructions'):
+        if suggested and not node.get('instructions'):
             related.update(candidates(tools).intersection(suggested))
         # 不明需求保留通用读写；明确查询时按阶段逐步展开编辑和程序工具。
         hidden.update(_OPTIONAL)
-        keep.update(related)
         if not related:
             keep.update(_FILES | _EDIT | _PROGRAM)
+        related |= _related(stage.casefold())
+        keep.update(related)
         if related & (_EDIT | _PROGRAM):
             keep.update(_FILES)
         if related & _EDIT:
@@ -115,7 +108,7 @@ def focus(room, tools, message, *, stage='', provider='', node=None, suggested=(
         hidden.update(extensions)
         if re.search(r'mcp|扩展|第三方|外部工具', text):
             keep.update(extensions[:limit])
-    explicit = set(re.findall(r'[a-z0-9_-]+', stage.casefold() if bound_write else text))
+    explicit = set(re.findall(r'[a-z0-9_-]+', f'{stage.casefold()} {text}'))
     keep.update(k for k in tools if k.casefold() in explicit)
     visible = {k: v for k, v in tools.items() if k != _DISCOVERY and (k not in hidden or k in keep)}
     if plan == 'auto' and node.get('retry_reads_only'):

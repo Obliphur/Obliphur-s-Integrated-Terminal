@@ -92,7 +92,7 @@ def delivery_gap(node, text, ledger, *, tree=None, graph=None):
 
 def check_delivery(job, node, text, ledger, tools, exposed, *, can_retry=True):
     """只退回原节点一次。标记不足不等于发放授权；后续执行仍须通过完整宿主校验。"""
-    from . import capabilities, communications, metering, scheduler
+    from . import capabilities, communications, metering, scheduler, verifier
     # 中间主管不得在本人目录重复下属已执行的操作；终验仍负责核对完整台账。
     gap = delivery_gap(node, text, ledger, tree=job.t, graph=getattr(job, 'graph', None))
     node.pop('delivery_gap', None)
@@ -108,7 +108,7 @@ def check_delivery(job, node, text, ledger, tools, exposed, *, can_retry=True):
     tree = job.t
     last = node.get('last_tool_error') or {}
     diagnosing = name == 'failed_test'
-    if (not can_retry or node.get('delivery_repair') or node.get('failed_program')
+    if (not can_retry or verifier.reports_partial(text) or node.get('delivery_repair') or node.get('failed_program')
             or (node.get('failed_programs') and not diagnosing)
             or tree.get('effect') or tree.get('scheduled') or tree.get('approval')
             or scheduler.lightweight(node) or _BLOCK.search(text) or node.get('tool_queue')
@@ -129,7 +129,7 @@ def check_delivery(job, node, text, ledger, tools, exposed, *, can_retry=True):
     node['delivery_repair'] = dict(operation=name, tool=key, visible=visible)
     state = '已展示' if visible else '已通过发现入口调出'
     if diagnosing:
-        return ('交付核对：本人自检有明确失败回执。先用 ' + key + ' 核实原因；只修原委派范围内的问题，'
+        return ('交付核对：本人自检有明确失败回执。可用 ' + key + ' 核实原因，自主选择修复方式或说明受阻；只修原委派范围内的问题，'
                 '有实质修正后才按原审批规则复测失败项，禁止原样重跑或扩大权限；无法修正则如实交回主管。')
     return (f'交付核对：本节点缺少 {name} 成功回执，当前工具 {key} {state}。'
             '仅在原指示、目录和授权范围内补齐未完成项；不得绕过审批、扩大范围或重做已有操作。'

@@ -37,14 +37,14 @@ def _examples(tools):
     if "update_plan" in tools:
         incremental = ('已有阶段优先提交 changes（id 和变化字段），与 stages 二选一，可带当前 revision，过期按检查点重核。'
                        if 'changes' in tools['update_plan'] else '')
-        hints.append('简单任务直接做。复杂任务仅初建或阶段真实变化时将 update_plan 放在同轮 tools 首项，后接实际操作，平时不重复报计划。'
+        hints.append('按需用 update_plan 记录或调整进度；与其他操作同轮时放在 tools 首项。'
                      '完整 stages 含 title、status；旧项改名、重排保留 id，新项省略 id。' + incremental +
                      '完成或受阻填 note，增删合拆或无新依据回退填 reason。单一动作可用 on_success 绑定 write:D1/相对路径、test:自检名或 dispatch（整批交付），'
                      '宿主按真实成功回执自动推进，无需重报。复合目标须核实后再标完成；阶段不替代最终验收。'
                      '受阻 note 写原因、已试替代方案、恢复后下一步；可填 resume_on=test:自检名 或 file:D1/相对路径（仅已知将到达的缺失文件）。'
                      '缺条件先在授权内自主获取资源或改用替代路线。先做独立项；仅剩一个文件阻塞时可单独提交计划按间歇策略限时等待，条件未变勿轮询。恢复后先核实，不等于验收通过。')
         if 'submit_final_result' in tools:
-            hints.append('证据齐全后直接 submit_final_result(message)；仅仍需手动结算时在同一 tools 前置 update_plan。不得提前结单。')
+            hints.append('可用 submit_final_result(message) 交付，无需为结单改写计划。')
     if "schedule_task" in tools:
         hints.append('仅按用户明确要求用 schedule_task 定时执行，minutes 为整数分钟（周期至少 5，once=true 仅一次至少 1），target 默认自己。'
                      '后台不能读写文件、委托或调用外部工具。list_schedules 查询，cancel_schedule 按编号取消。工具成功前不得声称已设置或取消。')
@@ -102,15 +102,13 @@ def prompt(ctx):
     tools = ctx["tools"]
     dispatch = ""
     if "dispatch_plan" in tools:
-        dispatch = ("\n需要分工且有合适的获授权员工时，优先一次 dispatch_plan 并行派发独立步骤（省略 depends_on），只为真实前置成果声明依赖。"
+        dispatch = ("\n可用 dispatch_plan 并行派发独立步骤（省略 depends_on），只为真实前置成果声明依赖。"
                     "写入步骤用 write_paths 列出工作区相对文件路径，同文件修改交给一人。按最新配置判断能力，先用交付摘要，只回查缺失证据。人数不足或缺少权限时如实说明，不能代答。")
     elif "dispatch_parallel" in tools:
-        dispatch = ("\n当要求多名员工分别执行并回报时，独立任务优先一次 dispatch_parallel（items 为 2 至 6 项，写入请列出 write_paths，相同文件由一人修改）（对方结果都会回到你的步骤中，由你汇总后交付）。"
+        dispatch = ("\n可用 dispatch_parallel 并行派发独立任务（items 为 2 至 6 项，写入请列出 write_paths，相同文件由一人修改）（对方结果都会回到你的步骤中，由你汇总后交付）。"
                     "人数不足或缺少权限时必须如实说明，绝不能代答。")
     elif any(k in tools for k in ("send_message", "request_task", "request_review")):
         dispatch = "\n调用 send_message / request_task / request_review 后，接收方回复会回到你的步骤中供你继续推进或汇总，不会自动替你结单。"
-    if 'request_task' in tools or 'dispatch_plan' in tools or 'dispatch_parallel' in tools:
-        dispatch += '\n在用户允许的范围内，将独立工作交给合适的直属员工执行；收到成果后按剩余需要继续分工，负责协调、核验和交付。'
     if 'wait_subtasks' in tools:
         dispatch += ('\n派工先返回任务编号，不等于完成。可同轮派工并独立读搜，继续自己的工作或主动等待。'
                      '派工传 wait=true 可立即等齐；wait_subtasks() 等全部，targets 指定员工名或任务编号，mode="any" 等任意新交付或受阻；无需轮询。'
@@ -134,7 +132,7 @@ def prompt(ctx):
         catalog = tool_registry.hints(tools)
     native = ctx.get('_wire_native')
     call_format = ('使用原生函数调用工具，文字答复只返回一个 JSON 对象。' if native else '只返回一个 JSON 对象。')
-    return (RULES[ctx["policy"]] + dispatch + '\n' + call_format +
+    return (RULES[ctx["policy"]] + '遵守用户明确要求和授权边界，自主决定是否规划、如何拆分、调查、派工、返工及何时交付；未能完成时以“部分完成”开头说明缺口。' + dispatch + '\n' + call_format +
             '可用 {"tools":[...]} 合并只读查询或至多 6 项独立派发。批内查询可在各项 args 外用 id（字符串）与 depends_on（前置调用 id 数组）标明依赖。命令或写入前可同轮更新计划；读后改写及依赖命令结果的操作必须看回执后另轮提交。无话可说用 {"silent":true}，成果用 {"result":"内容"}，'
             '请求确认用 {"confirm":"问题和选项"}，直接回答用 {"reply":"内容"}。'
             '\n' + ('' if native else '调用工具格式：{"tool":"工具名","args":{...}}。') +

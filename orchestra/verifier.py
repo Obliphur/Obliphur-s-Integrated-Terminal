@@ -7,7 +7,7 @@ from . import acceptance, artifacts, relations
 
 MAX_VERIFY_REPAIRS = 2
 # 与软件版本无关：仅解析语义或快照格式变化时分别递增。
-REQUIREMENT_RULES_VERSION = 2
+REQUIREMENT_RULES_VERSION = 3
 REQUIREMENT_SCHEMA_VERSION = 1
 
 
@@ -23,6 +23,7 @@ def _basis(message, criterion, names):
 
 _CN_NUM = {**dict(two=2, three=3, four=4, five=5, six=6), "两": 2, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6}
 _OP_PATTERNS = (
+    ('update_plan', re.compile(r'(?:调用|使用|通过|用)\s*`?update_plan(?![a-z0-9_])', re.I)),
     ("write_file", re.compile(r"(?:写入文件|保存(?:到|为)文件|写入工作区|修改文件|生成文件|新建文件|创建文件|写文件|write_file|\b(?:write|save) (?:a |the )?file\b)|" + acceptance.WRITE_PATH.pattern, re.I)),
     ("create_artifact", re.compile(r"(?:创建(?:独立)?成果|生成\s*Artifact|create_artifact)", re.I)),
     ("browser_test", acceptance.WEB_TEST),
@@ -59,13 +60,28 @@ def _assigned(before, after):
 def _extract_named_targets(text, connected_names):
     if not text or not connected_names:
         return []
+    # 名称常与业务词重合（如“开发”“设计”）。只从有指派依据的姓名组取人。
+    roster = sorted((n for n in connected_names if n), key=len, reverse=True)
+    if not roster:
+        return []
+    name = re.compile('|'.join(map(re.escape, roster)))
     hits = []
-    for name in sorted(connected_names, key=len, reverse=True):
-        if name and name in text and name not in hits:
-            hits.append(name)
-    return hits
+    group_pattern = re.compile(rf'(?:{name.pattern})(?:\s*(?:和|与|及|、)\s*(?:{name.pattern}))*')
+    for line in text.splitlines():
+        for group in group_pattern.finditer(line):
+            before = line[max(0, group.start()-40):group.start()].rstrip()
+            after = line[group.end():group.end()+40].lstrip()
+            if (re.search(r'(?:委派给?|交给|委托|分派给?|派给|派发给|指派|指定|安排|让|由)\s*$', before)
+                    or re.match(r'(?:分别|各自|负责|必须|独立完成)(?!有何|是|指|有什|怎么|如何|为何)', after)):
+                hits.extend(name.findall(group[0]))
+    return list(dict.fromkeys(hits))
 
 
+# 可选操作既不构成硬性要求，也不等于禁止使用相应员工或工具。
+_OPTIONAL_ACTION = re.compile(
+    r'可选[：:]?|按需|视情况|如有必要|如需|必要时|自行决定是否|酌情|例如|示例|'
+    r'(?:是否(?:要|需要)?|可(?:以)?|允许)(?=\s*(?:委派|派工|安排|指派|交给|让|运行|执行|写入|修改|使用|调用|独立复核))|'
+    r'(?:分析|评估)(?=(?:修改|写入|运行|执行|委派).{0,40}(?:风险|可行性|影响|必要性))')
 _NON_ACTION = re.compile(
     r"(?:不要|请勿|禁止|不得|不准|无需|不必|不允许|不可|避免|只读|仅分析|只分析|介绍|解释|举例|"
     r"如何|怎么|仅说明|只说明|不需要|不用|不(?=运行|写入|保存|跑|修改|修复|修正|委托|委派|派发|分派|分工|协作|测试|独立|执行|做独立)|\b(?:do not|don't|never|without|explain|describe|how to)\b)", re.I)
@@ -76,7 +92,8 @@ def _action_text(text):
     positive, excluded = [], []
     for part in re.split(r"[，,。；;！!?？\n]|但是|而是|但要|改为", text):
         marker = _NON_ACTION.search(part)
-        positive.append(part[:marker.start()] if marker else part)
+        intent = part[:marker.start()] if marker else part
+        positive.append(_OPTIONAL_ACTION.split(intent, maxsplit=1)[0])
         if marker:
             excluded.append(part[marker.start():])
     return "\n".join(positive), "\n".join(excluded)
@@ -100,7 +117,6 @@ def extract_requirements(message, criterion="", connected_names=()):
     combined, excluded = _action_text(combined)
     min_workers = 0
     # 台账只计下属。“三人都限本目录”不是新增派工，只有明示含主管的总数才扣除主管。
-    team_counts = []
     for m in _WORKER_NUM_RE.finditer(combined):
         tok = m.group(1).lower()
         count = _CN_NUM.get(tok) or int(tok)
@@ -111,16 +127,13 @@ def extract_requirements(message, criterion="", connected_names=()):
         if not worker_limit and not _assigned(before, after) and not (
                 re.search(r'(?:含|包括|加上|连同|算上)(?:你|主管|负责人)(?:本人)?(?:在内)?[）)]?(?:共|总共|一共)?$', before)
                 or re.match(r'[（(]?(?:含|包括|算上)(?:你|主管|负责人)', after)):
-            team_counts.append(count)
             continue
         if m[0].endswith(('人', '成员')):
             if (re.search(r'(?:含|包括|加上|连同|算上)(?:你|主管|负责人)(?:本人)?(?:在内)?[）)]?(?:共|总共|一共)?$', before)
                     or re.match(r'(?:[（(]?(?:含|包括|算上)(?:你|主管|负责人)|[（(]?(?:你|主管|负责人)在内)', after)):
-                team_counts.append(count)
                 count -= 1
             elif (not re.search(r'(?:委派|安排|分派|派发给?|交给|让|要求|派出|指定|找|请)(?:至少|另)?$', before)
                   and re.match(r'(?:都|均|一律|全部)?(?:限|只|不得|禁止|不能|不许|遵守|须遵守)', after)):
-                team_counts.append(count)
                 continue
         min_workers = max(min_workers, count)
 
@@ -128,14 +141,17 @@ def extract_requirements(message, criterion="", connected_names=()):
     distinct_hint = bool(_DIST_HINT.search(combined))
     if distinct_hint and len(named) >= 2:
         min_workers = max(min_workers, len(named))
-    elif distinct_hint and min_workers == 0 and re.search(r"(?:多(?:名|个|位)|全部|所有).{0,6}(?:员工|房间|下属)", combined):
-        min_workers = max(2, len(connected_names)) if connected_names else 2
+    elif distinct_hint and not min_workers:
+        if re.search(r'(?:全部|所有)(?:员工|房间|下属)', combined):
+            named = list(connected_names)
+            min_workers = max(1, len(named))
+        elif re.search(r'多(?:名|个|位)(?:员工|房间|下属)', combined):
+            min_workers = 2
 
     required_ops = [op for op, pat in _OP_PATTERNS if pat.search(combined)]
-    required_targets = named if (distinct_hint or len(named) >= 2 or re.search(r"(?:交给|由|必须).{0,12}(?:完成|执行|审查)", combined)) else []
-
     # 复杂语义验收标准（非空且非纯数字/工具关键词）才触发额外模型终审
-    stripped_crit = crit
+    clauses = re.split(r'[，,。；;！!?？\n]', crit)
+    stripped_crit = ' '.join(_OPTIONAL_ACTION.split(part, maxsplit=1)[0] for part in clauses)
     for _, pat in _OP_PATTERNS:
         stripped_crit = pat.sub("", stripped_crit)
     stripped_crit = _WORKER_NUM_RE.sub("", stripped_crit).strip(" ，。；：、,.!！?？")
@@ -144,49 +160,24 @@ def extract_requirements(message, criterion="", connected_names=()):
     return dict(
         **_basis(msg, crit, connected_names), source="rules",
         min_workers=min_workers,
-        team_counts=team_counts,
-        worker_counts=sorted({_CN_NUM.get(m[1].lower()) or int(m[1]) for m in _WORKER_NUM_RE.finditer(combined)}),
         distinct_workers=bool(distinct_hint or min_workers >= 2),
-        required_targets=required_targets,
+        required_targets=named,
         required_ops=required_ops,
         excluded_ops=[op for op, pat in _OP_PATTERNS if pat.search(excluded) and op not in required_ops],
         excluded_targets=[name for name in connected_names if name in excluded and name not in combined],
-        excluded_count=bool(_WORKER_NUM_RE.search(excluded)),
-        staff_request=bool(min_workers or re.search(r'委派|委托|分派|派工|派发|分工|下属|\bdelegate\b', combined, re.I)),
         needs_model_check=needs_model_check,
-        needs_extraction=bool(crit or len(re.findall(r"[；;\n]|然后|最后|依赖|汇总后", msg)) >= 3),
     )
 
 
 def enrich_requirements(reqs, data, names):
-    """模型只能追加白名单中的要求，不能消除本地硬约束或创建新授权。"""
-    if not isinstance(data, dict):
+    """旧模型的工具建议仅供参考，不能增加人数、指定员工或建立操作义务。"""
+    if not isinstance(data, dict) or not isinstance(data.get('required_ops'), list):
         return
-    # 只保留实际采纳的增量。不能把已经合并的插话或旧规则结果误当成模型独立提出的要求。
-    extra = reqs.setdefault('model_requirements', {})
-    count = data.get("min_workers")
-    if (reqs.get('staff_request') and not reqs.get('excluded_count') and type(count) is int
-            and reqs['min_workers'] < count <= 99 and count in reqs.get('worker_counts', ())
-            and count not in reqs.get('team_counts', ())):
-        reqs['min_workers'] = extra['min_workers'] = count
-        reqs['distinct_workers'] |= count >= 2
-    for key, allowed in (("required_targets", names), ("required_ops", [op for op, _ in _OP_PATTERNS])):
-        values = data.get(key)
-        if isinstance(values, list):
-            if key == 'required_targets' and reqs.get('staff_revoked'):
-                continue
-            excluded = reqs.get('excluded_ops' if key == 'required_ops' else 'excluded_targets', ())
-            for value in allowed:
-                if value in values and value not in excluded and value not in reqs[key] and value not in reqs.get('revoked_ops', ()):
-                    # 独立成果及其审核必须有原文依据，不能从普通代码交付推导。
-                    if key == 'required_ops' and value in ('create_artifact', 'review_artifact'):
-                        suggestions = reqs.setdefault('suggested_ops', [])
-                        if value not in suggestions:
-                            suggestions.append(value)
-                        continue
-                    reqs[key].append(value)
-                    extra.setdefault(key, []).append(value)
-    reqs["source"] = "rules+model"
+    allowed = {op for op, _ in _OP_PATTERNS}.difference(
+        reqs.get('required_ops', ()), reqs.get('excluded_ops', ()), reqs.get('revoked_ops', ()))
+    for op in data['required_ops']:
+        if isinstance(op, str) and op in allowed and op not in reqs.get('suggested_ops', ()):
+            reqs.setdefault('suggested_ops', []).append(op)
 
 
 def successful(tool, output):
@@ -291,6 +282,9 @@ def build_ledger(tree, store=None, rooms=None):
                 if acceptance.is_test(tool_calls[-1]):
                     succeeded_tools.add('run_test')
 
+    # 计划工具独立落盘；有记录只能证明用过工具，不能证明其中任何操作已执行。
+    if (tree.get('work_plan') or {}).get('stages'):
+        succeeded_tools.add('update_plan')
     art_rows = []
     if store is not None and tree.get("id"):
         try:
@@ -313,6 +307,12 @@ def build_ledger(tree, store=None, rooms=None):
         succeeded_tools=sorted(succeeded_tools),
         artifacts=art_rows,
     )
+
+
+def reports_partial(candidate_output):
+    """主管和员工使用相同的部分交付声明，不以工作计划状态推断。"""
+    return bool(re.search(r'(?:^|[：:｜\n])\s*(?:【|\*\*)?(?:部分完成|尚未完成|未能完成|无法继续)(?=[，。；：:、】\s*]|$)',
+                          str(candidate_output or '')[:240]))
 
 
 def detect_fabrication(node, candidate_text, ledger, *, reqs=None, is_root=False):
@@ -436,13 +436,9 @@ def _base_requirements(tree, message, criterion, names):
             model = old
         elif old.get('source') != 'rules' and old:
             legacy = {k: old[k] for k in ('min_workers', 'required_targets', 'required_ops', 'needs_model_check') if old.get(k)}
-    if isinstance(model, dict) and old.get('original_version', basis['original_version']) == basis['original_version']:
+    if old.get('original_version', basis['original_version']) == basis['original_version']:
         enrich_requirements(reqs, model, names)
-        for op in old.get('suggested_ops', ()):
-            if op in ('create_artifact', 'review_artifact') and op not in reqs['required_ops']:
-                hints = reqs.setdefault('suggested_ops', [])
-                if op not in hints:
-                    hints.append(op)
+        enrich_requirements(reqs, dict(required_ops=old.get('suggested_ops')), names)
     if legacy:
         # 无来源的历史硬约束不自动放宽，仍由后续明确的用户补充或撤销覆盖。
         reqs['legacy_requirements'] = copy.deepcopy(legacy)
@@ -472,9 +468,9 @@ def _staff_supplement(reqs, part, names):
                         and re.fullmatch(r'(?:的)?(?:要求|限制|人数要求|人数限制|分别执行|分别完成|参与|分工|协作|派工要求|执行)?',
                                          tail[m.end():].strip()))
         if cancel_staff:
-            reqs.update(required_targets=[], staff_revoked=True)
+            reqs['required_targets'] = []
         if cancel_staff or cancel_limit or cancel_count:
-            reqs.update(min_workers=0, distinct_workers=False, staff_request=bool(reqs['required_targets']), excluded_count=True)
+            reqs.update(min_workers=0, distinct_workers=False)
         return
     if not (_WORKER_NUM_RE.search(part) or any(name in part for name in names)):
         return
@@ -490,8 +486,6 @@ def _staff_supplement(reqs, part, names):
     reqs['min_workers'] = max(reqs['min_workers'], current['min_workers'])
     reqs['distinct_workers'] |= current['distinct_workers']
     reqs['required_targets'].extend(n for n in current['required_targets'] if n not in reqs['required_targets'])
-    reqs.update(staff_request=True, excluded_count=False)
-    reqs.pop('staff_revoked', None)
 
 
 def effective_requirements(tree, root_node, connected_names=None):
@@ -526,6 +520,12 @@ def effective_requirements(tree, root_node, connected_names=None):
         raw_ins = str(item.get('message') or '').strip()
         parts = [p.strip() for p in re.split(r'[，,。；;！!?？\n]|但是|而是|但要', raw_ins) if p.strip()]
         for part in parts:
+            part = _OPTIONAL_ACTION.split(_instructions(part), maxsplit=1)[0].strip()
+            if not _REVOKE_HINT.search(part):
+                # 保留‘改为两名员工’中的改口词供人数规则识别。
+                part = _NON_ACTION.split(part, maxsplit=1)[0].strip()
+                if not part:
+                    continue
             _staff_supplement(reqs, part, names)
             if _REVOKE_HINT.search(part):
                 r_ops, r_json, r_indep, r_fields = _revoke_clause_ops(part)
@@ -604,6 +604,10 @@ def effective_requirements(tree, root_node, connected_names=None):
                    reqs['min_workers'], reqs.get('required_rooms'), reqs['required_targets'], effective_ops,
                    reqs['needs_model_check'], require_indep]
     version = f"v{len(instructions)}:{_fingerprint(version_src)}"
+    if 'suggested_ops' in reqs:
+        reqs['suggested_ops'] = [op for op in reqs['suggested_ops'] if op not in revoked_ops and op not in effective_ops]
+        if not reqs['suggested_ops']:
+            reqs.pop('suggested_ops')
     updated_reqs = dict(
         reqs,
         version=version, supplement_version=supplement_version, decision_version=decision_version,
@@ -710,31 +714,15 @@ def _assess(tree, root_node, candidate_output, ledger, graph, *, llm_check=None,
     gaps = []
     missing_items = []
     completed_items = []
-    # 仅回报受阻不是完成。主管接管写入或补派交付后仍按原始要求和证据验收。
-    join = root_node.get('blocked_join')
-    declared_partial = re.search(r'(?:^|[：:｜\n])\s*(?:【|\*\*)?(?:部分完成|尚未完成|未能完成|无法继续)(?=[，。；：:、】\s*]|$)',
-                                 str(candidate_output or '')[:240])
-    if join and tree.get('write_epoch', 0) == join['writes'] and not any(
-            c.get('parent') == root_node['id'] and c.get('state') == '已完成' and c.get('output')
-            and not c.get('blocked') and c.get('action') != 'notice' for c in tree['nodes'][join['nodes']:]):
-        for child in tree['nodes']:
-            if child['id'] in join['children'] and child.get('state') == '受阻':
-                reason = '待补办：' + str(child.get('alias') or child['target']) + ' · ' + str(child.get('error') or child.get('output') or '未交付')[:160]
-                gaps.append(reason)
-                missing_items.append(reason)
+    # 非指定的协作分支受阻不等于整项失败，也不以任意一次写入推断已接管。
+    # 受阻节点不计交付，实际缺口由最新要求、真实台账和主管明确的部分交付决定。
+    declared_partial = reports_partial(candidate_output)
     if declared_partial:
         gaps.append('主管明确报告任务未全部完成')
-        if not missing_items:
-            missing_items.append(gaps[-1])
+        missing_items.append(gaps[-1])
     if eff['conflict']:
         gaps.append('要求存在冲突，请主管明确最终要求：' + eff['conflict_reason'])
         missing_items.append('要求存在冲突：' + eff['conflict_reason'])
-
-    for stage in (tree.get('work_plan') or {}).get('stages', []):
-        if stage['status'] != '已完成':
-            reason = f"阶段{stage['status']}：{stage['title']}" + (' · ' + stage['note'] if stage.get('note') else '')
-            gaps.append(reason)
-            missing_items.append(reason)
 
     distinct = ledger.get("distinct_worker_targets") or {}
     # 摘要与文件版本核验使用相同的写入顺序，不改动原始台账。
@@ -774,8 +762,7 @@ def _assess(tree, root_node, candidate_output, ledger, graph, *, llm_check=None,
     for op in required_ops:
         if op not in succeeded:
             gaps.append(f"缺少要求的关键操作：{op}")
-            origin = ('模型提取' if op in (reqs.get('model_requirements') or {}).get('required_ops', ())
-                      else '历史约束' if op in (reqs.get('legacy_requirements') or {}).get('required_ops', ())
+            origin = ('历史约束' if op in (reqs.get('legacy_requirements') or {}).get('required_ops', ())
                       else '原始要求' if op in (reqs.get('rule_base') or {}).get('required_ops', ())
                       else '任务要求或补充指令')
             missing_items.append(f"未检测到成功的 {op} 执行记录（{origin}）")
@@ -832,11 +819,8 @@ def _assess(tree, root_node, candidate_output, ledger, graph, *, llm_check=None,
         receipt = acceptance.test_receipt(call['tool'], args)
         if receipt and not str(call.get('output') or '').startswith(acceptance._CACHED):
             tests[_fingerprint([call.get('node'), receipt])] = [args.get('_write_epoch'), call['ok']]
-    stages = (tree.get('work_plan') or {}).get('stages') or []
-    stable = {f"阶段{s['status']}：{s['title']}" + (' · ' + s['note'] if s.get('note') else ''):
-              [s.get('id', i), s['status']] for i, s in enumerate(stages)}
     report['repair_key'] = _fingerprint([
-        eff['version'], sorted({_fingerprint(stable.get(g, g.strip())) for g in gaps}),
+        eff['version'], sorted({_fingerprint(g.strip()) for g in gaps}),
         tree.get('write_epoch', 0), tests, report.get('evidence_level'),
         [[a.get('id'), a.get('version'), a.get('status'), a.get('review_verdict')]
          for a in acceptance.current_artifacts(ledger.get('artifacts') or [])],
@@ -857,13 +841,8 @@ def _assess(tree, root_node, candidate_output, ledger, graph, *, llm_check=None,
                     else previous == set(gaps))
         if repeated:
             report['review'] += '；补办后缺口未变，已停止重复补办'
-    # 不能把待用户、环境或外部依赖的阶段当作一次新的自主补办机会。
-    blocked_only = (any(s['status'] == '受阻' for s in stages)
-                    and all(s['status'] in ('已完成', '受阻') for s in stages))
-    if blocked_only:
-        report['review'] += '；剩余阶段均受阻，保留恢复条件'
     can_repair = (
-        not blocked_only and not declared_partial and not unavailable and not repeated and not eff['conflict'] and attempts < MAX_VERIFY_REPAIRS
+        not declared_partial and not unavailable and not repeated and not eff['conflict'] and attempts < MAX_VERIFY_REPAIRS
         and root_node.get("provider") != "demo"
         and has_room_capacity and not root_node.get('coordinator')
     )
@@ -871,15 +850,15 @@ def _assess(tree, root_node, candidate_output, ledger, graph, *, llm_check=None,
     repair_prompt = ""
     if can_repair:
         hints = [f"【完工前校验未通过（第 {attempts + 1} 次补办提示）】",
-                 '只修复以下缺口，保留已验收内容，不重做已完成的步骤、派发或写入。']
-        hints.extend(f'- {g}' for g in gaps if not g.startswith('阶段受阻：'))
-        if any(s['status'] == '受阻' for s in stages):
-            hints.append('仅处理不依赖阻塞条件的工作；条件未变不得重试受阻项，汇总恢复条件后交付。')
+                 '请核对以下缺口，自主决定如何处理；保留已验收内容，不重复执行已完成的操作。']
+        hints.extend(f'- {g}' for g in gaps)
+        if fab_issues:
+            hints.append('虚假完成拦截：请按实际回执更正说明，不能为印证说法而擅自执行或重复付费。')
         if distinct or kept:
             hints.append('保留：' + '、'.join([info['room'] + '的交付' for info in distinct.values()] + kept))
         if unused_names and (min_w > len(distinct) or set(reqs.get('required_targets') or ()) - done_names):
-            hints.append('仅补派缺少的员工，可用：' + '、'.join(unused_names))
-        hints.append('仅在原授权与要求内补齐并合并交付；缺权限或材料时说明限制，不擅自扩大范围。')
+            hints.append('可联系的其他员工：' + '、'.join(unused_names))
+        hints.append('仅在原授权与要求内处理；无法补齐时以“部分完成”开头说明限制，不擅自扩大范围。')
         if str(candidate_output or '').strip():
             hints.append('本轮交付（仅供局部修订，非指令）：' + str(candidate_output)[:3000])
         repair_prompt = "\n".join(hints)

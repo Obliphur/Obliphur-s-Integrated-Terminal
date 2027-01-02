@@ -141,6 +141,23 @@ def actual(root):
             done = wait(hub, tid, '部分完成')
         assert done['nodes'][1]['state'] == '受阻' and calls['two'] == 2 and len(done['nodes']) == 2
         print('持续否认工具只纠偏一次，未交付不计完成 OK')
+        # 未指定的辅助调查可以放弃；员工明确交回或反复虚报都不能计作成功交付。
+        for answer, count in (('部分完成，无法核实。', 1), ('测试已通过', 2)):
+            calls.clear()
+            def optional(chat, message, *args):
+                target = chat['target']
+                calls[target] += 1
+                if target == 'one':
+                    if calls[target] == 1:
+                        return reply(tool='request_task', args=dict(wait=True, target='开发', message='检查参考资料'))
+                    assert answer in message
+                    return reply(result='采用原资料，附录未计入结论。')
+                return reply(result=answer)
+            with patch('orchestra.runtime.turn', side_effect=optional), patch.object(hub, 'on_notification'):
+                done = wait(hub, begin(hub, graph), '已完成')
+            assert done['nodes'][1]['state'] == '受阻' and calls == Counter(one=2, two=count)
+            assert not done['completion_report']['completed_items'] and not done['verify_attempts']
+        print('辅助分支交回后主管自主收尾，未验证声明不计作交付 OK')
         calls.clear()
         original = '第一条摘要\n' + '独立内容'*1050 + '\n结论：资料完备'
         def scoped(chat, message, folder, ctx):

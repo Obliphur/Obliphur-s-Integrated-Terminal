@@ -238,7 +238,7 @@ def partial_resume(folder):
     from orchestra import context_assembler, runtime, verifier, work_state
     hub, req = setup(folder)
     try:
-        long_report = ('首项判断：采用甲版。\n' + '过程材料。' * 900 + '\n风险：必须核对截止日期。\n'
+        long_report = ('部分完成，首项判断：采用甲版。\n' + '过程材料。' * 900 + '\n风险：必须核对截止日期。\n'
                        + '其他记录。' * 900 + '\n尾项判断：等待签收。')
         stage = dict(title='核对签收', status='受阻', note='待确认名单', resume_on='file:D1/list.txt')
         with patch('orchestra.runtime.turn', side_effect=[reply(tool='update_plan', args=dict(stages=[stage]))]
@@ -344,7 +344,7 @@ def legacy_gaps(folder):
     from orchestra import verifier
     hub, req = setup(folder)
     try:
-        req.update(message='整理清单，六人联机另排后续。')
+        req.update(message='整理清单，六人联机另排后续。写入文件并运行测试。')
         tree = tasks.create(req, board.load(folder), hub.main.catalog.stamp())
         node = tasks.current(tree)
         node.update(state='失败', calls=3, work_decisions=['保留甲版'])
@@ -421,7 +421,7 @@ def check(folder):
         hub.close()
     hub = Hub(Desk(folder))
     try:
-        replies = iter([respond(dict(reply='先交付')),respond(plan(True)),respond(dict(reply='最终蓝版'))])
+        replies = iter([respond(plan(True)),respond(dict(reply='最终蓝版'))])
         first = []
         def resume(chat, *args):
             if not first:
@@ -434,10 +434,10 @@ def check(folder):
             assert first == [('offline1',0)], first
             assert all(x in msg for x in ('禁止发布','共五条','整理结论','采用蓝版','剩余Token'))
             assert '私有文件' not in msg and '私有路径' not in msg
-            assert '完工前校验未通过' in model.call_args_list[1].args[1]
+            assert '完工前校验未通过' not in model.call_args_list[1].args[1]
         detail = hub.request(dict(op='task_detail',id=tid))
         assert detail['state']['result']=='最终蓝版' and detail['state']['target']=='two'
-        assert detail['work_plan']['revision']==2 and done['calls']==tree['calls']+3
+        assert detail['work_plan']['revision']==2 and done['calls']==tree['calls']+2
         assert sum(e['kind']=='work_checkpoint' for e in detail['timeline'])==2
         assert not tasks.current(done).get('file_versions')
         branch = tasks.branch(done,graph,hub.main.catalog.stamp(),message='重新核对')
@@ -456,9 +456,15 @@ def check(folder):
         with patch('orchestra.runtime.turn',return_value=respond(dict(reply='答案'))) as model:
             simple = wait(hub,hub.request(dict(req,message='简答'))['id'],'已完成')
             assert model.call_count==1 and not simple.get('work_plan')
-        with patch('orchestra.runtime.turn',side_effect=[respond(plan())]+[respond(dict(reply=f'未处理{i}')) for i in range(5)]):
-            partial = wait(hub,hub.request(dict(req,message='另一次任务'))['id'],'部分完成')
-            assert '整理结论' in partial['completion_report']['missing_items'][0]
+        with patch('orchestra.runtime.turn', side_effect=[respond(plan()), respond(dict(reply='蓝版可行'))]) as model:
+            direct = wait(hub,hub.request(dict(req,message='另一次任务'))['id'],'已完成')
+            assert direct['work_plan']['stages'][1]['status']=='进行中' and model.call_count==2
+            assert not direct['completion_report']['missing_items'] and not direct['verify_attempts']
+        with patch('orchestra.runtime.turn', side_effect=[respond(dict(reply='蓝版可行')), respond(plan()),
+                                                       respond(dict(reply='蓝版可行'))]) as model:
+            explicit = wait(hub,hub.request(dict(req,message='请调用 update_plan，再给结论'))['id'],'已完成')
+            assert model.call_count == 3 and explicit['verify_attempts'] == 1
+            assert '缺少要求的关键操作：update_plan' in model.call_args_list[1].args[1]
         def unavailable(chat, msg, *args):
             if '任务完工验收器' in msg:
                 raise RuntimeError('HTTP 503')

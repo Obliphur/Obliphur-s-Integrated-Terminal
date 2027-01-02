@@ -88,7 +88,7 @@ def _wire_tools(chat, ctx, tools):
             or ctx.get('tool_protocol') == 'json'):
         ctx.pop('_wire_tools', None)
         return ''
-    key = (ctx.get('_stage_id'), profile.get('config_id'), profile.get('model'), proto, tuple(tools.items()))
+    key = (profile.get('config_id'), profile.get('model'), proto, tuple(tools.items()))
     previous = ctx.get('_wire_tools')
     if previous and previous[0] == key:
         return previous[1]

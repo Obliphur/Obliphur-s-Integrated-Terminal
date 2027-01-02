@@ -40,7 +40,8 @@ def visibility():
     broad = '先委派开发并运行测试，然后自己写入说明，最后复核'
     focused = cap.focus(room, dict(tools,update_plan='stages'), broad, stage='整理文档 write', node={'stage_write':True})
     assert {'write_file','read_file','edit_file','update_plan','discover_tools'} <= focused.keys()
-    assert not {'request_task','run_program'} & focused.keys()
+    assert cap.focus(room, tools, broad).keys() <= focused.keys()
+    assert {'request_task','run_program'} <= focused.keys()
     assert 'request_task' in cap.focus(room, tools, broad, stage='复核')
     assert 'schedule_task' in cap.focus(room, tools, '每天提醒我')
     assert 'courses' in cap.focus(room, tools, '查询课程', provider='demo')

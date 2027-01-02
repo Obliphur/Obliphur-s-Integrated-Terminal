@@ -498,7 +498,6 @@ _PY_TEST_PREFIX = (r'py(?:thon[\d.]*)?(?:\.exe)?[ \t]+(?:-[23](?:\.\d+)?(?:-32|-
 _TEST_FILE_REQ = re.compile(r'''(?:运行|执行|跑(?:一下|通)?|通过|必须通过|测试|\brun\b)[ \t]*[「“`"']?''' + '(?:' + _PY_TEST_PREFIX + ')?' + r'''((?:[\w./\\-]+[/\\])?(?:test_[\w-]+|[\w-]+_test|[\w-]+_check)\.py(?:::[A-Za-z0-9_\[\]-]+)?|[\w]+(?:\.[\w]+)*\.test_[\w-]+)''', re.I)
 _JSON_FILE_REQ = re.compile(r'(?:合法|有效|标准|纯)\s*JSON|JSON\s*格式', re.I)
 _LINK = re.compile(r'https?://[^\s)）]+', re.I)
-_ACK = re.compile(r'(?:已(?:经)?|全部)?(?:完成|处理完毕|搞定|翻译完毕|修复完毕|交付|完成翻译|完成调研|完成任务|翻译完成|修复|翻译|整理好)[。！!]*')
 
 
 def _norm_test_target(target):
@@ -975,8 +974,6 @@ def inspect(tree, graph, text, output, ledger, report, required_ops, *, preview=
     if not output:
         gaps.append('交付为空，请补全实际结果')
     elif not (artifacts or 'write_file' in succeeded):
-        if report['type'] in ('翻译', '开发/修复', '调研', '数据/文档') and _ACK.fullmatch(output) and not re.search('仅回复|只回复|只需回复', text):
-            gaps.append('仅有完成声明，请补交实际结果')
-        else:
-            gaps.extend(_content_gaps(report['type'], text, output))
+        # 答案简短、看起来像确认语并不能证明缺少交付（例如译文“已完成”）。
+        gaps.extend(_content_gaps(report['type'], text, output))
     return gaps, kept

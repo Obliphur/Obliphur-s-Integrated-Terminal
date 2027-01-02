@@ -37,10 +37,11 @@ def check_protocol():
         assert build.call_count == 2 and '"name":"run_program"' not in ctx['_wire_tools'][1]
         ctx['_stage_id'] = 'S02'
         engine.protocol_cost(chat, ctx, 1.)
-        assert build.call_count == 3
+        assert build.call_count == 2  # 只改计划编号不重建声明
+        assert '自主决定是否规划' in compact and '继续分工' not in compact
         ctx['profile']['protocol'] = 'anthropic'
         engine.protocol_cost(chat, ctx, 1.)
-        assert build.call_count == 4 and 'input_schema' in ctx['_wire_tools'][1]
+        assert build.call_count == 3 and 'input_schema' in ctx['_wire_tools'][1]
     print('合成工具目录，协议预留', cost, '省去重复说明约', saved, 'Token')
 
 

@@ -116,7 +116,7 @@ def stage_updates():
         assert not apply(changes=patches, reason=str(i))
         assert not apply(stages=tree['work_plan']['stages'])
         assert frozen == (tree['work_plan']['revision'], tree['work_plan']['updated'])
-        assert not work_progress.advance(tree, node)
+        assert not tree.get('advanced_count')
     assert all(r['note'] == '说明 99' for r in tree['work_plan']['stages'])
     args = dict(changes=patches)
     team_flow.remember(node, 'update_plan', args)
@@ -176,14 +176,14 @@ def stage_receipts():
         assert not settle(tree, node, edit, dict(success, changes=[changed]))
         assert not settle(tree, node, patch_files, dict(success, changes=[changed]))
     assert settle(tree, node, patch_files, dict(success, changes=[dict(path='a', after_sha='v')]))
-    assert work_progress.advance(tree, node) == '验证' and not work_progress.advance(tree, node)
+    assert work_progress.next_stage(tree['work_plan']) == '验证'
     for bad in (dict(returncode=1), dict(reused=True, returncode=0), dict(returncode=False), {}):
         assert not settle(tree, node, test, dict(success, **bad))
     assert settle(tree, node, test, dict(status='success', returncode=0))
     assert not settle(tree, node, test, dict(status='success', returncode=0))
-    assert work_progress.advance(tree, node) == '复核'
+    assert work_progress.next_stage(tree['work_plan']) == '复核'
     assert work_progress.update(tree, node, dict(changes=[dict(id='S03', status='已完成', note='已核对')]))
-    assert not work_progress.advance(tree, node)
+    assert not work_progress.next_stage(tree['work_plan'])
     assert 'run_test' in work_progress.plan_gaps(tree)
     report = verifier.verify_completion(tree, node, '已核对', verifier.build_ledger(tree), dict(rooms=[]))
     assert not report['ok'] and 'run_test' in str(report['gaps'])
@@ -192,7 +192,7 @@ def stage_receipts():
     tree['write_epoch'] = 1
     brief = work_progress.plan_gaps(tree)
     assert '过期' in brief and 'run_test' in brief
-    print('P64 旧协议、绑定回执、自动续推和最终验收独立 OK')
+    print('P64 旧协议、绑定回执、计划状态和最终验收独立 OK')
 
 
 def integration(root):

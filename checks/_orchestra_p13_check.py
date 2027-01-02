@@ -67,6 +67,21 @@ def check_requirements_rules():
     negative = verifier.extract_requirements('请不要运行测试，也不要写入 out.txt')
     verifier.enrich_requirements(negative, {'required_ops':['run_test','write_file']}, [])
     assert not negative['required_ops']
+    names = ['设计','开发','审查']
+    for text in ('比较设计与开发的差异', '设计和开发分别有什么区别？', '可委派设计和开发分别完成',
+                 '按需安排两名员工', '自行决定是否委派三名员工', '如需委派两名员工', '可以指派两名员工'):
+        soft = verifier.extract_requirements(text, connected_names=names)
+        assert not soft['min_workers'] and not soft['required_targets'] and not soft['excluded_targets'], soft
+    assert not verifier.extract_requirements('评估修改文件的风险')['required_ops']
+    assert verifier.extract_requirements('不要委派设计', connected_names=names)['excluded_targets'] == ['设计']
+    assert verifier.extract_requirements('交给开发分析库存', connected_names=names)['required_targets'] == ['开发']
+    assert verifier.extract_requirements('让多名员工分别核对', connected_names=names)['min_workers'] == 2
+    assert set(verifier.extract_requirements('让所有员工分别核对', connected_names=names)['required_targets']) == set(names)
+    node = dict(message='汇总资料', instructions=[dict(message='视情况运行测试'), dict(message='可让两名员工分别核对')])
+    eff = verifier.effective_requirements({}, node)['reqs']
+    assert not eff['required_ops'] and not eff['min_workers']
+    node['instructions'].append(dict(message='必须运行测试'))
+    assert verifier.effective_requirements({}, node)['reqs']['required_ops'] == ['run_test']
     for text in ('分析三人称叙事','请介绍 two agents 的区别'):
         assert not verifier.extract_requirements(text)['min_workers']
     assert verifier.extract_requirements('不要写入文件，但要运行测试')['required_ops']==['run_test']
@@ -133,9 +148,11 @@ def check_migration():
     node = dict(message='由员工甲与员工乙分别完成', target='lead')
     model = verifier.extract_requirements(node['message'], connected_names=['员工甲','员工乙'])
     verifier.enrich_requirements(model, dict(required_ops=['run_test','fake']), [])
-    tree = dict(requirements=model)
+    tree = dict(requirements=dict(model, model_requirements=dict(required_ops=['run_test'], min_workers=3,
+                                                               required_targets=['员工丙'])))
     first = verifier.sync_requirements(tree, node, graph)
-    assert first['reqs']['model_requirements'] == {'required_ops':['run_test']}
+    assert first['reqs']['min_workers'] == 2 and '员工丙' not in first['reqs']['required_targets']
+    assert first['reqs']['suggested_ops'] == ['run_test'] and not first['reqs']['required_ops']
     assert first == verifier.effective_requirements(tree, node)
     node['instructions'] = [dict(message='不用运行测试')]
     result = verifier.sync_requirements(tree, node, dict(rooms=[], edges=[]))['reqs']
@@ -282,7 +299,7 @@ def check_fabrication_and_complex_verify(root):
                     # 未调用 write_file 却宣称已写入文件
                     return json.dumps(dict(result="已写入 out.txt，任务全部完成")), "s", "mock"
                 if n == 2:
-                    assert "虚假完成拦截" in msg, msg
+                    assert "虚假完成拦截" in msg and "完工前校验未通过" in msg, msg
                     return json.dumps(tool("write_file", folder="D1", path="out.txt", content="ok")), "s", "mock"
                 if n == 3:
                     return json.dumps(dict(result="已实际写入 out.txt")), "s", "mock"
@@ -317,6 +334,11 @@ def check_fabrication_and_complex_verify(root):
             assert j["status"] == "已完成" and (ws_dir / "out.txt").read_text("utf-8") == "ok", j
             info = hub.request(dict(op='task_detail', id=tid))
             assert info['requirements']['source'] == 'rules' and len(pm_prompts) == 6
+        # 重复同一虚报时，由同一个终验缺口收敛，不先单独自纠两轮再触发补办。
+        with patch('orchestra.runtime.turn', return_value=('{"result":"测试已通过"}', '', 'mock')) as model:
+            tid = hub.request(dict(op='queue', source='main', target='one', message='汇总资料', revision=g['revision']))['id']
+            state = wait_task(hub, tid)
+        assert state['partial'] and model.call_count == 2 and '无对应成功调用记录' in str(state['missing_items'])
         assert verifier.extract_requirements('Ask three employees to run tests')['min_workers'] == 3
         assert verifier.detect_fabrication({}, '已分别安排两位员工', {}, is_root=True)
         failed = dict(id='one', target='one', steps=[json.dumps(['run_test', {}, '退出码 1\n退出码 0'])])

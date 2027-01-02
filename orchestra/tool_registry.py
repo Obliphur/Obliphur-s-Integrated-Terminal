@@ -7,7 +7,7 @@ from . import devkit, relations
 
 DESCRIPTIONS = {
     "discover_tools":"在本轮已授权清单中按关键词发现可用工具及其参数；省略 query 查看清单，不会授予新权限",
-    "update_plan":"仅复杂任务初建或阶段真实变化时与实际操作同轮更新，不重复报进度。完整 stages 和增量 changes 二选一，不替代验收或授权",
+    "update_plan":"按需记录或调整工作进度。完整 stages 和增量 changes 二选一，不替代验收或授权",
     "follow_up":"给直属员工追加要求；在办直接追加，已交付则沿原工作链返工。多项工作用 task_id 指定；新任务用 request_task", "report_progress":"向直属上级报告阶段进度并继续工作",
     "broadcast_down":"向有委派权限的直属下属广播统一规范或背景",
     "ask_user":"合并请示缺失信息，主管先答；可用 fields 提交信息表，link/login 仅限官网 HTTPS 入口，严禁索取凭据", "notify_user":"不等待答复，直接通知主管",
