@@ -634,7 +634,7 @@ fun AiSettingsDialog(onDismiss: () -> Unit) {
                     AlertDialog(onDismissRequest = { usageOpen = false }, title = { Text(tr("AI 用量日志")) },
                         text = {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Segmented(listOf("all" to "总", "comm" to "沟通", "course" to "课程"), usageCategory) { usageCategory = it }
+                                Segmented(listOf("all" to "总", "comm" to "沟通", "course" to "课程", "practice" to "刷题", "bg" to "后台"), usageCategory) { usageCategory = it }
                                 Segmented(listOf("7d" to "近7天", "30d" to "近30天", "cycle" to "当前周期"), usageWindow) { usageWindow = it }
                                 Text(log, modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()))
                             }
@@ -643,7 +643,7 @@ fun AiSettingsDialog(onDismiss: () -> Unit) {
                             Row {
                                 TextButton({ usageVersion++ }) { Text(tr("刷新")) }
                                 TextButton({
-                                    com.obliphur.oit.ai.RequestPolicy.clearUsage()
+                                    com.obliphur.oit.ai.RequestPolicy.clearUsage(category = usageCategory)
                                     usageVersion++
                                 }) { Text(tr("清空")) }
                             }

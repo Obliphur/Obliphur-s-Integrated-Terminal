@@ -2883,7 +2883,7 @@ class Comm(
         val readingToolsLocal: ThreadLocal<Boolean> = ThreadLocal.withInitial { false }
         val deltaLocal = ThreadLocal<((String) -> Unit)?>()
         /** 每次请求的用量记录 (输入 token, 命中缓存的 token): 写进 comm.log. 由 Comm 的实例接上. */
-        @Volatile var usageSink: (Long, Long) -> Unit = { _, _ -> }
+        @Volatile var usageSink: (Long?, Long?) -> Unit = { _, _ -> }
         /** 这个线程里的请求要不要开思考 (请求线程开头设置; chatFn 的签名不变, 测试里的假 chatFn 不用认识它). */
         val thinkLocal: ThreadLocal<Boolean> = ThreadLocal.withInitial { false }
         /** 这个线程里的请求要不要开着网络 (限时网络, 规则 XIV; 同 thinkLocal 的做法). */
@@ -3234,6 +3234,8 @@ class Comm(
     @Volatile var memAuto = ""; private set
     @Volatile var memLive = ""; private set
     private var memUpto = 0L
+    private var memGuard = ""
+    private var memGuardUntil = 0L
     private var memTs = 0L
     private var memAutoTs = 0L
     private var memLiveTs = 0L
@@ -3301,6 +3303,8 @@ class Comm(
         var memAuto = ""
         var memLive = ""
         var memUpto = 0L
+        var memGuard = ""
+        var memGuardUntil = 0L
         var memTs = 0L
         var memAutoTs = 0L
         var memLiveTs = 0L
@@ -3475,6 +3479,8 @@ class Comm(
         st.memAuto = (o?.optString("mem_auto", "") ?: "").take(MEM_MAX)
         st.memLive = (o?.optString("mem_live", "") ?: "").take(MEM_MAX)
         st.memUpto = o?.optLong("mem_upto", 0L) ?: 0L
+        st.memGuard = o?.optString("mem_guard").orEmpty().take(40)
+        st.memGuardUntil = (o?.optLong("mem_guard_until") ?: 0L).coerceAtMost(nowMs() + 24 * 3600_000L)
         st.memTs = o?.optLong("mem_ts", 0L) ?: 0L
         st.memAutoTs = (o?.optLong("mem_auto_ts", 0L) ?: 0L).let { if (it > 0L) it else if (st.memAuto.isNotEmpty()) st.memTs else 0L }
         st.memLiveTs = (o?.optLong("mem_live_ts", 0L) ?: 0L).let { if (it > 0L) it else if (st.memLive.isNotEmpty()) st.memTs else 0L }
@@ -3517,6 +3523,7 @@ class Comm(
                 if (st.retrySentUid.isNotEmpty()) put("retry_sent_uid", st.retrySentUid)
             }
             .put("memory_book", JSONObject(st.book.toString()))
+            .put("mem_guard", st.memGuard).put("mem_guard_until", st.memGuardUntil)
             .put("mem_auto", st.memAuto).put("mem_live", st.memLive).put("mem_upto", st.memUpto).put("mem_ts", st.memTs)
             .put("mem_auto_ts", st.memAutoTs).put("mem_live_ts", st.memLiveTs).put("cut_until", st.cutUntil)
             .put("relationship", st.relationship)
@@ -3544,6 +3551,7 @@ class Comm(
         relationship = st.relationship
         messages.clear(); messages.addAll(st.messages)
         clearTs = st.clearTs; retryAt = st.retryAt; retryN = st.retryN; retryUpstream = st.retryUpstream; retrySentParts = st.retrySentParts; retrySentUid = st.retrySentUid; proKey = st.proKey
+        memGuard = st.memGuard; memGuardUntil = st.memGuardUntil
         memAuto = st.memAuto; memLive = st.memLive; memUpto = st.memUpto; memTs = st.memTs; memAutoTs = st.memAutoTs; memLiveTs = st.memLiveTs; cutUntil = st.cutUntil; love = st.love; msgGone = st.msgGone; shift = st.shift; sleepDelay = st.sleepDelay; tiredBreak = st.tiredBreak; lifeProgressDay = st.lifeProgressDay
         interaction = st.interaction
         memFixed = messageMilestones(st)
@@ -3555,6 +3563,7 @@ class Comm(
         it.book = book
         it.relationship = relationship
         it.messages.addAll(messages); it.clearTs = clearTs; it.retryAt = retryAt; it.retryN = retryN; it.retryUpstream = retryUpstream; it.retrySentParts = retrySentParts; it.retrySentUid = retrySentUid; it.proKey = proKey
+        it.memGuard = memGuard; it.memGuardUntil = memGuardUntil
         it.memAuto = memAuto; it.memLive = memLive; it.memUpto = memUpto; it.memTs = memTs; it.memAutoTs = memAutoTs; it.memLiveTs = memLiveTs; it.cutUntil = cutUntil; it.love = love; it.msgGone = msgGone; it.shift = shift; it.sleepDelay = sleepDelay; it.tiredBreak = tiredBreak; it.lifeProgressDay = lifeProgressDay
         it.interaction = interaction
         it.memFixed = memFixed
@@ -4178,6 +4187,7 @@ class Comm(
                         listPersonas().firstOrNull { pidOf(it) == rest }?.let { voice.clear(it) }
                         tc.st.clearTs = t
                         tc.st.book = JSONObject()
+                        tc.st.memGuard = ""; tc.st.memGuardUntil = 0L
                         tc.st.memAuto = ""; tc.st.memLive = ""; tc.st.memUpto = 0L
                         tc.st.memTs = t; tc.st.memAutoTs = t; tc.st.memLiveTs = t
                         CommMemorySearch.clear(dir, rest, t)
@@ -4616,22 +4626,38 @@ class Comm(
         val memory = memoryBlock(includeLive = false).trim().ifEmpty { "(空)" }
         val zone = java.time.ZoneId.systemDefault()
         val personaText = clipMessage(CommText.nativePersonaText(readPersona(personaName())), 8000)
-        val body = "当前时间: ${CommText.stamp(now())}\n\n对方的人设 (只用来判断哪些内容该长期保留 / 不能清除, 不要抄进记忆卡):\n$personaText\n\n现有记忆卡:\n$memory\n\n待跟进及已有条目:\n${CommBook.context(book)}\n\n最近一段对话 (每条前面是原文编号及发送时间):\n" + batch.joinToString("\n") {
+        val stableBody = "对方的人设 (只用来判断哪些内容该长期保留 / 不能清除, 不要抄进记忆卡):\n$personaText\n\n现有记忆卡:\n$memory\n\n待跟进及已有条目:\n${CommBook.context(book)}\n\n最近一段对话 (每条前面是原文编号及发送时间):\n" + batch.joinToString("\n") {
             "[uid=${it.uid}] [${CommText.stamp(java.time.Instant.ofEpochMilli(it.ts).atZone(zone).toLocalDateTime())}] " +
                 (if (it.role == "me") "用户: " else "对方: ") + clipMessage(it.text, 1500)
         }
         val upto = batch.last().ts
         val owner = pid
         val profile = aiConfig().taskProfile("memory", aiConfig().configFor(personaName()))
+        // 时间不参与指纹。只限制同批自动请求，不推进未完成的记忆游标。
+        val key = Ai.cacheKey(stableBody, "$generation:${profile.configId}:${profile.model}")
+        if (memGuard == key && nowMs() < memGuardUntil) {
+            memNext = minOf(memGuardUntil, nowMs() + 60_000L)
+            return
+        }
+        val body = stableBody + "\n\n当前时间: ${CommText.stamp(now())}"
+        memGuard = key
+        memGuardUntil = nowMs() + 24 * 3600_000L
+        val snapshot = statePayload(activeState())
+        val saved = writer.submit<Boolean> { Store.submit(chatFile(owner), snapshot)?.await() == true }
         memBusy = true
         val started = System.currentTimeMillis()
         log("MEM start n=${batch.size}")
         Thread {
             var reply = ""; var err = ""
             Comm.thinkLocal.set(true)                       // 整理记忆卡开思考 (CHAT_TOKENS 比思考预算大)
-            Comm.cacheLocal.set(false)
+            Comm.cacheLocal.set(true)
             Comm.temperatureLocal.set(0.2)
-            try { reply = chatFn(profile.copy(task = "长期记忆", taskEffort = "medium"), CommText.MEM_PROMPT, listOf("user" to body)) }
+            try {
+                val reserved = saved.get()
+                if (!reserved) err = "占位未保存"
+                else if (pid != owner || clearTs != generation || !leader()) err = "对象已变化"
+                else reply = chatFn(profile.copy(task = "长期记忆", taskEffort = "medium", module = "memory"), CommText.MEM_PROMPT, listOf("user" to body))
+            }
             catch (e: AiError) { err = e.message ?: "" }
             catch (e: Exception) { err = e.javaClass.simpleName }
             finally { Comm.cacheLocal.remove(); Comm.temperatureLocal.remove() }
@@ -4644,6 +4670,7 @@ class Comm(
         memBusy = false
         if (r.owner != pid || r.clear != clearTs || r.revision != memTs) return                                  // 整理期间换了聊天对象: 这份不知道是谁的, 丢掉
         if (!leader()) return                                      // 外出设备回来前, 家中设备的旧请求不再写回记忆卡
+        if (r.err == "占位未保存") { memGuard = ""; memGuardUntil = 0L }
         if (r.err.isNotEmpty() || r.reply.isEmpty()) { memNext = nowMs() + 30 * 60 * 1000L; return }
         if (clearTs > r.upto) { memNext = nowMs() + MEM_GAP * 1000L; return }
         val tNow = maxOf(nowMs(), memTs + 1L)
@@ -4655,7 +4682,14 @@ class Comm(
             memNext = nowMs() + 30 * 60 * 1000L
             return
         }
-        if (text.isEmpty() && next.toString() == book.toString()) { memNext = nowMs() + 30 * 60 * 1000L; return }
+        if (text.isEmpty() && next.toString() == book.toString()) {
+            val noChange = runCatching {
+                val obj = JSONObject(r.reply.substring(r.reply.indexOf('{'), r.reply.lastIndexOf('}') + 1))
+                obj.opt("mem_auto") == "" && obj.optJSONArray("memories")?.length() == 0
+            }.getOrDefault(false)
+            if (!noChange) { memNext = nowMs() + 30 * 60 * 1000L; return }
+        }
+        memGuard = ""; memGuardUntil = 0L
         if (text.isNotEmpty()) CommBook.importLegacy(next, text, memLive, tNow)
         book = next
         projectActive(tNow)
@@ -6550,18 +6584,18 @@ class Comm(
             usedLen += s.length + 2
         }
         for (item in kept.asReversed()) histArr.put(item)
-        val task = JSONObject().put("now", now().toString()).put("persona_rules", selectedRules)
-            .put("memory", memArr).put("history", histArr).toString()
+        val task = JSONObject().put("persona_rules", selectedRules)
+            .put("memory", memArr).put("history", histArr).put("now", now().toString()).toString()
         busy = true
         busySince = System.currentTimeMillis()
         changed()
         Thread {
-            Comm.cacheLocal.set(false)
+            Comm.cacheLocal.set(true)
             Comm.temperatureLocal.set(0.0)
             Comm.maxTokensLocal.set(2200)
             val assessed = try {
                 runCatching {
-                    RelationshipMemory.subject(chatFn(profile.copy(task = "记忆整理", taskEffort = "medium"), RelationshipMemory.PROMPT, listOf("user" to task)), rules)
+                    RelationshipMemory.subject(chatFn(profile.copy(task = "记忆整理", taskEffort = "medium", module = "memory"), RelationshipMemory.PROMPT, listOf("user" to task)), rules)
                 }.getOrNull()
             } finally {
                 Comm.cacheLocal.remove(); Comm.temperatureLocal.remove(); Comm.maxTokensLocal.remove()
@@ -8781,7 +8815,7 @@ class Comm(
         )
         val lightWhy = why == "提到时刻" || why.startsWith("日程里") ||
             (why.startsWith("关键词 ") && why.removePrefix("关键词 ") in lightThinkWords)
-        val selected = profile.copy(task = if (room) "情景小屋" else "日常沟通",
+        val selected = profile.copy(module = "comm", task = if (room) "情景小屋" else "日常沟通",
             taskEffort = when {
                 !thinkAuto -> ""
                 why.isNotEmpty() -> if (lightWhy) "medium" else "high"
@@ -9730,7 +9764,7 @@ class Comm(
         val started = System.currentTimeMillis()
         log("REQ bg-$kind start [${ctx.name}] model=${profile.model} msgs=${msgs.size}")
         val think = thinkAuto && kind in CommText.THINK_KINDS
-        val selected = profile.copy(task = "后台沟通", taskEffort = if (!thinkAuto) "" else if (think) "high" else "low")
+        val selected = profile.copy(module = "comm", task = "后台沟通", taskEffort = if (!thinkAuto) "" else if (think) "high" else "low")
         Thread {
             // 后台请求不跑 toolRounds，也不应继承前台人设的 readingMode，禁用工具以免主动消息被空信封静默丢弃
             toolsLocal.set(false)
@@ -9792,6 +9826,7 @@ class Comm(
         clearTs = maxOf(nowMs(), lastTs, clearTs + 1L)
         CommMemorySearch.clear(dir, pid, clearTs)
         book = JSONObject()
+        memGuard = ""; memGuardUntil = 0L
         memAutoTs = clearTs; memLiveTs = clearTs; memNext = 0L
         relationship = JSONObject()
         messages.clear(); unread = 0; retryAt = 0; retryN = 0; retryUpstream = false; retrySentParts = emptyList(); retrySentUid = ""; error = ""; catchup = false; replyRewrite = false; formatWarnings = emptyList(); pcHandoverAt = 0L

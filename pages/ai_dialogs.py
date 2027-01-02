@@ -347,16 +347,23 @@ _USAGE_HTML = r"""<!doctype html>
   pre { flex: 1; overflow: auto; background: var(--card); border: 1px solid var(--border);
     border-radius: 9px; padding: 12px; font-family: Consolas, monospace; font-size: 12px; white-space: pre; }
   .foot { display: flex; justify-content: space-between; gap: 8px; }
-  button { border: 1px solid var(--border); background: var(--card); color: var(--text);
+  button, select { border: 1px solid var(--border); background: var(--card); color: var(--text);
     border-radius: 7px; padding: 6px 12px; font: inherit; cursor: pointer; }
   button.primary { background: var(--accent-fill); border-color: var(--accent-fill); color: var(--on-accent); font-weight: 600; }
 </style>
 </head>
 <body>
   <div class="bar">
-    <button data-cat="all">总</button>
-    <button data-cat="comm">沟通</button>
-    <button data-cat="course">课程</button>
+    <select id="source" aria-label="来源">
+      <option value="oit">OIT</option><option value="orchestra">Orchestra</option>
+      <option value="unknown">历史未分类</option><option value="all">全部来源</option>
+    </select>
+    <select id="category" aria-label="业务范围">
+      <option value="all">总用量</option><option value="comm">沟通（含记忆）</option>
+      <option value="memory">记忆</option><option value="course">课程（含刷题）</option>
+      <option value="teaching">教学</option><option value="practice">刷题</option>
+      <option value="background">后台</option>
+    </select>
     <span style="width:10px"></span>
     <button data-win="7d">近 7 天</button>
     <button data-win="30d">近 30 天</button>
@@ -373,26 +380,33 @@ _USAGE_HTML = r"""<!doctype html>
   </div>
 <script>
 const TOKEN = __TOKEN__;
-let cat = 'all', win = '7d';
+const source = document.getElementById('source'), category = document.getElementById('category');
+let win = '7d', seq = 0;
 async function load() {
-  document.querySelectorAll('[data-cat]').forEach(b => b.classList.toggle('primary', b.dataset.cat === cat));
+  const request = ++seq;
+  category.disabled = source.value === 'orchestra';
+  if (category.disabled) category.value = 'all';
   document.querySelectorAll('[data-win]').forEach(b => b.classList.toggle('primary', b.dataset.win === win));
   const r = await fetch('/api/action?token=' + encodeURIComponent(TOKEN), {
-    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ type: 'report', cat, win })
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ type: 'report', origin:source.value, cat:category.value, win })
   });
   const j = await r.json();
-  if (j && j.ok) document.getElementById('txt').textContent = j.text || '';
+  if (request === seq && j && j.ok) document.getElementById('txt').textContent = j.text || '';
 }
-document.querySelectorAll('[data-cat]').forEach(b => b.onclick = () => { cat = b.dataset.cat; load(); });
+source.onchange = category.onchange = load;
 document.querySelectorAll('[data-win]').forEach(b => b.onclick = () => { win = b.dataset.win; load(); });
 document.getElementById('refreshBtn').onclick = load;
 document.getElementById('dirBtn').onclick = () => fetch('/api/action?token=' + encodeURIComponent(TOKEN), {
   method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ type: 'open_dir' })
 });
 document.getElementById('clearBtn').onclick = async () => {
-  await fetch('/api/action?token=' + encodeURIComponent(TOKEN), {
-    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ type: 'clear' })
+  const origin = source.value, cat = category.value;
+  const scope = source.selectedOptions[0].text + ' · ' + category.selectedOptions[0].text;
+  if (!confirm('清空“' + scope + '”的全部历史用量记录？')) return;
+  const response = await fetch('/api/action?token=' + encodeURIComponent(TOKEN), {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ type: 'clear', origin, cat })
   });
+  if (!(await response.json()).ok) alert('清空失败');
   load();
 };
 document.getElementById('closeBtn').onclick = () => fetch('/api/action?token=' + encodeURIComponent(TOKEN), {
@@ -410,15 +424,16 @@ def _open_usage_log():
 
     def _action(body: dict, ctrl: dict) -> dict:
         t = str(body.get("type") or "")
+        origin = str(body.get("origin") or "oit")
+        cat = str(body.get("cat") or "all")
         if t == "report":
-            cat = str(body.get("cat") or "all")
             win = str(body.get("win") or "7d")
             if win == "cycle":
-                txt = usage_log.format_report(category=cat, cycle=True)
+                txt = usage_log.format_report(category=cat, origin=origin, cycle=True)
             elif win == "30d":
-                txt = usage_log.format_report(days=30, category=cat)
+                txt = usage_log.format_report(days=30, category=cat, origin=origin)
             else:
-                txt = usage_log.format_report(days=7, category=cat)
+                txt = usage_log.format_report(days=7, category=cat, origin=origin)
             return {"ok": True, "text": txt}
         if t == "open_dir":
             d = os.path.dirname(usage_log.log_path())
@@ -429,8 +444,7 @@ def _open_usage_log():
                 pass
             return {"ok": True}
         if t == "clear":
-            usage_log.clear()
-            return {"ok": True}
+            return {"ok": usage_log.clear(origin=origin, category=cat)}
         if t == "close":
             ctrl["close"]()
             return {"ok": True}
@@ -696,6 +710,8 @@ def open_model_settings(_parent, cfg: "ai_assist.AIConfig") -> bool:
                 toast.warn(tr("这个名称已经有了。"))
                 return {"ok": True}
             if cfg.save():
+                from ai_assist.request_policy import reset_capabilities
+                reset_capabilities(st['cid'])
                 st["saved"] = True
                 toast.success(tr("已保存。"))
                 ctrl["close"]()

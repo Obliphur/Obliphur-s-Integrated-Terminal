@@ -10,6 +10,7 @@ import time
 import subprocess
 from pathlib import Path
 
+from ai_assist import call_trace, request_policy
 from ai_assist.ai_cli import command_path, _parse_codex_events, _run_cli
 from . import agent_mode
 from .bridge import query
@@ -79,6 +80,10 @@ def _wire_tools(chat, ctx, tools):
     """按节点复用最近一份原生声明，授权表、协议、阶段或配置变化立即失效。"""
     profile = ctx.get('profile') or {}
     proto = profile.get('protocol')
+    if '_fallback_scope' in ctx and (ctx['_fallback_scope'] != request_policy.scope(profile, profile.get('base_url'))
+                                    or time.monotonic() >= ctx['_fallback_until'] or ctx.get('tool_protocol') == 'native'):
+        for key in ('json_fallback', '_fallback_scope', '_fallback_until'):
+            ctx.pop(key, None)
     if (chat.get('provider') != 'api' or not tools or not proto or ctx.get('json_fallback')
             or ctx.get('tool_protocol') == 'json'):
         ctx.pop('_wire_tools', None)
@@ -510,14 +515,40 @@ def turn(chat, message, folder, ctx=None):
     if isinstance(tail, str) and tail:
         probes['tail'] = tail
     try:
-        return _turn(chat, message, folder, ctx, probes)
+        if chat.get('provider') == 'demo':
+            return _turn(chat, message, folder, ctx, probes, None)
+        profile = dict(ctx.get('profile') or {}, _origin='orchestra')
+        return _traced_turn(profile, chat, message, folder, ctx, probes)
     except Exception:
         if source:
             ctx['_coverage_probes'] = source
         raise
 
 
-def _turn(chat, message, folder, ctx, probes):
+@call_trace.traced
+def _traced_turn(profile, chat, message, folder, ctx, probes):
+    # API 与 AGY 由公共适配器逐次记账。其余 CLI 由本宿主直接启动，只在这里补记一次。
+    call = profile['_call_trace']
+    direct = chat['provider'] not in ('api', 'agy')
+    success = False
+    if direct:
+        ctx.pop('usage', None)
+    try:
+        result = _turn(chat, message, folder, ctx, probes, call)
+        success = True
+        return result
+    finally:
+        if direct and call.attempt_id:
+            timing = ctx['_cli_timing']
+            first = ctx.get('_first_at')
+            if first is not None and first >= call.sent:
+                call.first = first
+            profile.update(protocol='cli', model=chat.get('model') or chat['provider'], _cli_timing=timing)
+            request_policy.record(profile, call.started, timing['actual'], 'CLI', '',
+                                  '成功' if success else '失败', usage=ctx.get('usage'))
+
+
+def _turn(chat, message, folder, ctx, probes, call):
     provider, agent = chat["provider"], chat["agent"]
     history, sid = chat['history'], _session(chat, ctx)
     native_dir = None
@@ -638,6 +669,7 @@ def _turn(chat, message, folder, ctx, probes):
             parts.append({'text': content} if cfg['protocol'] == 'gemini' else {'type': 'text', 'text': content})
             content = parts
         messages.append({'role': 'user', 'content': content})
+        cfg.update(_origin='orchestra', _call_trace=call)
         cfg['_usage_sink'] = ctx['usage_events'] = []
         options = dict(timeout=timeout, on_delta=ctx.get('delta'), cache=cache)
         if reserve:
@@ -656,14 +688,20 @@ def _turn(chat, message, folder, ctx, probes):
         except ai.AIError as exc:
             msg=str(exc).lower()
             if (ctx.get('tool_protocol')=='native' or "_native_adapter" not in cfg or exc.kind!="http"
-                    or not any(code in msg for code in ('400','422'))
+                    or not msg.startswith(('服务商返回 400', '服务商返回 422')) or not request_policy.incompatible(msg)
                     or not any(word in msg for word in ('tool','function','工具','函数'))):
                 raise
             # 回退重走一次组装和硬预算保护，不能把精简后的原生目录当 JSON 签名。
             ctx['json_fallback'] = True
             prior = ctx.get('usage_events') or []
             try:
-                return _turn(chat, message, folder, ctx, probes)
+                result = _turn(chat, message, folder, ctx, probes, call)
+                ctx['_fallback_scope'] = request_policy.scope(cfg, cfg.get('base_url'))
+                ctx['_fallback_until'] = time.monotonic() + 600
+                return result
+            except Exception:
+                ctx.pop('json_fallback', None)
+                raise
             finally:
                 if prior and ctx.get('usage_events') is not prior:
                     ctx['usage_events'] = prior + (ctx.get('usage_events') or [])
@@ -710,8 +748,9 @@ def _turn(chat, message, folder, ctx, probes):
                 args[-1:-1] = ["-i", str(path)]
         level = cfg.get('effort') or 'auto'
         sent = '--effort' in args or any(a.startswith('model_reasoning_effort=') for a in args)
-        timing = ctx['_cli_timing'] = dict(requested=level, actual=level if sent else '默认', launch=time.monotonic())
         _coverage(stats, probes, message, prompt, offset, 'cli_stdin')
+        call.attempt()
+        timing = ctx['_cli_timing'] = dict(requested=level, actual=level if sent else '默认', launch=call.sent)
         if ctx.get("cancel") is not None:
             from .stream import run
             proc = run(args, provider, cwd, prompt, timeout, ctx)

@@ -58,7 +58,7 @@ internal fun PerformanceReview(take: CourseMusicReview) = key(take) {
                             val comm = OitApp.instance.core.comm
                             val cfg = comm.aiConfig()
                             val profile = cfg.taskProfile("review", cfg.configFor(comm.personaName()))
-                            Ai.subagent(profile, "music_review", take.prompt()).trim().ifBlank {
+                            Ai.subagent(profile.copy(module = "course"), "music_review", take.prompt()).trim().ifBlank {
                                 error(tr("模型未返回评判，请重试。"))
                             }
                         }

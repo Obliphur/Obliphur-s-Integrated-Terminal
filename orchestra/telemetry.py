@@ -2,7 +2,7 @@
 import hashlib
 import time
 
-from ai_assist.usage_log import parse_usage
+from ai_assist.usage_log import cache_counts, parse_usage
 
 
 def _blocks(text):
@@ -64,16 +64,8 @@ def _cache_report(ctx, row, usage, failed):
         if change == 'none' and ('current' not in before or 'current' not in sections):
             change = 'images'
     # 多次结算的合计不能和最后一个请求的前缀直接比较；字段缺失也不是零命中证明。
-    raw = (ctx.get('usage_events') or [ctx.get('usage')])[-1] or {}
-    raw = raw if isinstance(raw, dict) else {}
-    keys = ('prompt_cache_hit_tokens', 'cachedContentTokenCount', 'cache_read_input_tokens',
-            'cached_tokens', 'cached_input_tokens')
-    counters = [raw.get(k) for k in keys]
-    for name in ('prompt_tokens_details', 'input_tokens_details'):
-        if isinstance(raw.get(name), dict):
-            counters.append(raw[name].get('cached_tokens'))
-    reported = any(type(v) is int and v >= 0 for v in counters)
-    hits = usage[-1].get('cached_tokens') or next((v for v in counters if type(v) is int and v > 0), 0)
+    reported = usage[-1]['cache_reported']
+    hits = usage[-1]['cached_tokens']
     if len(usage) > 1:
         hint = 'multiple_events'
     elif not reported:
@@ -129,33 +121,6 @@ def _coverage_report(stats):
         if type(sample.get(key)) is int:
             result[key] = sample[key]
     return result
-
-
-def cache_counts(events):
-    """逐事件计算已上报分母，独立读取和缺失字段不推断为零命中。"""
-    counts = dict(measured=0, covered=0, hits=0, missing=0, zero=0, positive=0, unmetered=0)
-    for event in events:
-        raw = event if isinstance(event, dict) else {}
-        parsed = parse_usage(raw)
-        size = parsed['input_tokens']
-        if not size:
-            counts['unmetered'] += 1
-            continue
-        counts['measured'] += size
-        values = [raw.get(k) for k in ('prompt_cache_hit_tokens', 'cachedContentTokenCount',
-                  'cache_read_input_tokens', 'cached_tokens', 'cached_input_tokens')]
-        for key in ('prompt_tokens_details', 'input_tokens_details'):
-            if isinstance(raw.get(key), dict):
-                values.append(raw[key].get('cached_tokens'))
-        valid = [v for v in values if type(v) is int and 0 <= v <= size]
-        if not valid:
-            counts['missing'] += 1
-            continue
-        hits = max(valid)
-        counts['covered'] += size
-        counts['hits'] += hits
-        counts['positive' if hits else 'zero'] += 1
-    return counts
 
 
 def finish(tree, ctx, started, message, raw, failed=False):

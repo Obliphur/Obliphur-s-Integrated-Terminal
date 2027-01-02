@@ -96,7 +96,7 @@ def prepare(job, node, room, tools):
 
     try:
         with slot, job._budget_reservation(node, ref, room, ctx, None):
-            profile = dict(cfg, effort='default', max_output_tokens=_MAX_OUTPUT,
+            profile = dict(cfg, _origin='orchestra', _is_bg=True, effort='default', max_output_tokens=_MAX_OUTPUT,
                            _usage_sink=ctx['usage_events'], _reserve_output=before_send)
             raw = ai.chat_messages(profile, _SYSTEM, [{'role': 'user', 'content': prompt}],
                                    timeout=4, max_tokens=_MAX_OUTPUT, temperature=0, tools=False, web=False)

@@ -109,7 +109,7 @@ def generate(job, node, room, args):
     require(not path.exists() and workspace.resolve(scope, args['path'], folder) == path, '生图目标已改变')
     # 审批已持久化待核实标记。请求一旦发出，任何异常都不得按普通工具参数错误自动重试。
     try:
-        data, mime = ai_http.generate_image(config, prompt, reference_images=refs, aspect_ratio=ratio,
+        data, mime = ai_http.generate_image(dict(config, _origin='orchestra'), prompt, reference_images=refs, aspect_ratio=ratio,
                                            strict_inline=True, timeout=max(1, min(300, job.deadline-time.monotonic())))
     except Exception:
         raise RuntimeError('生图请求未取得有效回执，可能已计费，请先核实，勿重复提交') from None

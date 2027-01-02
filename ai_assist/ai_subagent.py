@@ -66,6 +66,12 @@ def invoke(profile, role, task, history=(), *, image=None, max_tokens=700, tempe
     messages = _turns(history) + [{"role": "user", "content": content}]
     from .request_policy import task as request_task
     profile = request_task(profile, "后台分析", {"subject": "low", "relationship": "medium"}.get(role, "high"))
+    profile.setdefault('_module', 'course' if role == 'music_review' else 'comm')
+    profile.setdefault('_is_bg', True)
+    # 子代理仅使用上方显式传入的短历史，不继承主对话的远端分支。
+    profile['_session_isolated'] = True
+    profile.pop('_session_store', None)
+    profile.pop('_session_key', None)
     fn = chat or chat_messages
     result = fn(profile, SYSTEMS[role], messages, max_tokens=max_tokens,
                 temperature=temperature, timeout=timeout, cache=cache,

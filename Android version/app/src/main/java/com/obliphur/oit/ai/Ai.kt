@@ -24,7 +24,9 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /** AI 名单建议 (MECHANICS 5). 对应桌面版 ai_assist.py. */
-class AiError(val kind: String, message: String, val truncated: Boolean = false) : Exception(message)
+class AiError(val kind: String, message: String, val truncated: Boolean = false) : Exception(message) {
+    internal var hasUsage = false
+}
 
 data class Provider(val label: String, val baseUrl: String, val protocol: String, val model: String, val models: List<String>)
 
@@ -187,7 +189,7 @@ object Ai {
 
     fun cachePlan(p: Profile): CachePlan {
         val fam = familyOf(p)
-        return CachePlan(fam, explicit = fam == "claude", key = fam == "chatgpt",
+        return CachePlan(fam, explicit = fam == "claude" && p.allowPromptCache, key = fam == "chatgpt",
             staticSystem = fam in setOf("claude", "chatgpt", "gemini", "deepseek"),
             delay = if (fam == "deepseek" || fam == "other") 3.0 else 0.0)
     }
@@ -197,19 +199,10 @@ object Ai {
         java.security.MessageDigest.getInstance("SHA-256").digest((model + "\n" + system).toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }.take(40)
 
-    /** 响应里的用量 → (输入 token 总数, 其中命中缓存的). Anthropic cache_read_input_tokens (输入 = input + 读缓存 + 写缓存),
-     *  Gemini usageMetadata.promptTokenCount / cachedContentTokenCount, DeepSeek prompt_cache_hit_tokens,
-     *  OpenAI prompt_tokens_details.cached_tokens; 没有就是 0 (同 ai_assist.usage_of). */
-    fun usageOf(d: JSONObject): Pair<Long, Long> {
-        val meta = d.optJSONObject("usageMetadata")                 // 原生 Gemini: 没有 usage 字段
-        if (meta != null) return meta.optLong("promptTokenCount") to meta.optLong("cachedContentTokenCount")
-        val u = d.optJSONObject("usage") ?: return 0L to 0L
-        if (u.has("input_tokens")) {
-            val read = u.optLong("cache_read_input_tokens")
-            return u.optLong("input_tokens") + read + u.optLong("cache_creation_input_tokens") to read
-        }
-        val cached = u.optLong("prompt_cache_hit_tokens").takeIf { it != 0L } ?: (u.optJSONObject("prompt_tokens_details")?.optLong("cached_tokens") ?: 0L)
-        return u.optLong("prompt_tokens") to cached
+    /** 缺失输入或缓存以 null 表示，显式 0 保留。 */
+    fun usageOf(d: JSONObject): Pair<Long?, Long?> {
+        val u = ModelUsage.parse(d.optJSONObject("usage") ?: d.optJSONObject("usageMetadata"))
+        return u.input to u.cached
     }
 
     /** 带历史的一次请求: messages = (user | assistant, 文字), 以 user 开头, 以 user 结尾. API 没有记忆, 历史要每次一起发 (沟通, Comm.kt).
@@ -217,9 +210,9 @@ object Ai {
      *  OpenAI 协议的服务商自动按相同的开头缓存, 只要每次请求的开头一模一样. onUsage(输入 token, 命中缓存的 token). */
     fun chatMessages(p: Profile, system: String, messages: List<Pair<String, String>>,
                      maxTokens: Int = MAX_TOKENS, temperature: Double = 0.2, timeoutMs: Int = 90_000,
-                     cache: Boolean = false, onUsage: ((Long, Long) -> Unit)? = null, think: Boolean = false, web: Boolean = false,
+                     cache: Boolean = false, onUsage: ((Long?, Long?) -> Unit)? = null, think: Boolean = false, web: Boolean = false,
                      tools: Boolean = false, onDelta: ((String) -> Unit)? = null,
-                     readingTools: Boolean = true, answerImage: Boolean = true): String {
+                     readingTools: Boolean = true, answerImage: Boolean = true): String = RequestPolicy.call(p) {
         val level = p.requestEffort
         val enabled = if (level.isEmpty()) think else level != "default"
         val limit = when {
@@ -227,13 +220,13 @@ object Ai {
             enabled && level.isNotEmpty() && p.taskEffort.isEmpty() -> maxOf(16384, maxTokens)
             else -> maxTokens
         }
-        return sendMessages(p, system, messages, limit, temperature, timeoutMs, cache, onUsage, enabled, web,
+        sendMessages(p, system, messages, limit, temperature, timeoutMs, cache, onUsage, enabled, web,
             tools, onDelta, readingTools, answerImage)
     }
 
     private fun sendMessages(p: Profile, system: String, messages: List<Pair<String, String>>,
                      maxTokens: Int = MAX_TOKENS, temperature: Double = 0.2, timeoutMs: Int = 90_000,
-                     cache: Boolean = false, onUsage: ((Long, Long) -> Unit)? = null, think: Boolean = false, web: Boolean = false,
+                     cache: Boolean = false, onUsage: ((Long?, Long?) -> Unit)? = null, think: Boolean = false, web: Boolean = false,
                      tools: Boolean = false, onDelta: ((String) -> Unit)? = null,
                      readingTools: Boolean = true, answerImage: Boolean = true): String {
         if (tools) return ToolProtocol.chat(p, system, messages, maxTokens, temperature, timeoutMs, cache, onUsage, think, web, onDelta, readingTools, answerImage)
@@ -254,14 +247,14 @@ object Ai {
     }
 
     /** 回了 400 的 endpoint (只在内存里): 它不认 cache_control, 之后不再标缓存. */
-    val CACHE_REJECT: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    internal val CACHE_REJECT = RejectedCapabilities()
 
     /** 不支持 SSE 的自定义接口回退到完整响应后不再试流式。 */
-    val STREAM_REJECT: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
-    val STREAM_OPTS_REJECT: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    internal val STREAM_REJECT = RejectedCapabilities()
+    internal val STREAM_OPTS_REJECT = RejectedCapabilities()
 
     /** 不接受自动提升后的 max_tokens 时退回调用方原值。 */
-    val MAX_TOKENS_REJECT: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    internal val MAX_TOKENS_REJECT = RejectedCapabilities()
 
     private val GEMINI_MODEL_RE = Regex("(?:^|/)gemini(?:\\b|[-_ /])", RegexOption.IGNORE_CASE)
     private val REASONING_MODEL_RE = Regex("(?:^|[-_/.])(?:xhigh|high|thinking|reasoner|r1|o[134]|gpt-[56]|gemini[-_ /]*(?:2\\.5|3|4))(?:$|[-_./])", RegexOption.IGNORE_CASE)
@@ -452,7 +445,7 @@ object Ai {
 
     internal fun buildBody(p: Profile, system: String, messages: List<Pair<String, String>>, maxTokens: Int, temperature: Double,
                           cache: Boolean, thinkOff: Boolean, thinkOn: Boolean): JSONObject {
-        return p.applyEffort(baseBody(p, system, messages, maxTokens, temperature, cache, thinkOff, thinkOn))
+        return p.applyEffort(baseBody(p, system, messages, maxTokens, temperature, cache && p.allowPromptCache, thinkOff, thinkOn))
     }
 
     private fun baseBody(p: Profile, system: String, messages: List<Pair<String, String>>, maxTokens: Int, temperature: Double,
@@ -535,6 +528,11 @@ object Ai {
         imageSize: String = "1K",
         timeoutMs: Int = 180_000,
     ): Pair<ByteArray, String> {
+        val profile = if (p.task.isBlank()) p.copy(task = "生图") else p
+        return RequestPolicy.call(profile) { generateImageOnce(profile, prompt, aspectRatio, imageSize, timeoutMs) }
+    }
+
+    private fun generateImageOnce(p: Profile, prompt: String, aspectRatio: String, imageSize: String, timeoutMs: Int): Pair<ByteArray, String> {
         checkProfile(p)
         val cleanPrompt = prompt.trim()
         if (cleanPrompt.isEmpty()) throw AiError("format", "生图提示词为空")
@@ -554,7 +552,7 @@ object Ai {
                     JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", cleanPrompt)))
                 ))
                 .put("generationConfig", genCfg)
-            val data = send(p, body, timeoutMs)
+            val data = RequestPolicy.dispatch(p, body) { send(p, it, timeoutMs) }
             val cands = data.optJSONArray("candidates") ?: JSONArray()
             for (i in 0 until cands.length()) {
                 val parts = cands.optJSONObject(i)?.optJSONObject("content")?.optJSONArray("parts") ?: continue
@@ -603,7 +601,7 @@ object Ai {
             }
             body.put("size", size).put("response_format", "b64_json")
         }
-        val data = send(p, body, timeoutMs, url = url)
+        val data = RequestPolicy.dispatch(p, body) { send(p, it, timeoutMs, url = url) }
         val first = data.optJSONArray("data")?.optJSONObject(0)
             ?: throw AiError("format", "生图接口未返回图像数据")
         val b64 = first.optString("b64_json")
@@ -744,7 +742,7 @@ object Ai {
     }
 
     /** SSE 流结束后重建成现有解析器使用的完整响应对象。 */
-    internal fun sendStream(p: Profile, body: JSONObject, timeoutMs: Int, onDelta: (String) -> Unit, url: String? = null): JSONObject {
+    internal fun sendStream(p: Profile, body: JSONObject, timeoutMs: Int, onDelta: (String) -> Unit, url: String? = null, omitUsage: Boolean = false): JSONObject {
         checkProfile(p)
         val key = p.apiKey.trim()
         // 浅拷贝顶层键即可，避免对包含大体积 Base64 图片的请求体执行全量 stringify/parse 深拷贝。
@@ -759,7 +757,7 @@ object Ai {
             else -> {
                 requestBody.put("stream", true)
                 val epKey = RequestPolicy.scope(p, endpoint(p))
-                if (epKey !in STREAM_OPTS_REJECT) {
+                if (!omitUsage && epKey !in STREAM_OPTS_REJECT) {
                     requestBody.put("stream_options", JSONObject().put("include_usage", true))
                 }
             }
@@ -804,18 +802,14 @@ object Ai {
                 val text = source?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
                 if (code in 300..399) throw AiError("http", "服务商要求跳转到别的地址($code),为保护 API Key 已拒绝.请检查 Base URL 是否填对.")
                 if (code == 401 || code == 403) throw AiError("auth", "API Key 无效或没有权限:" + redact(errorText(text), key))
-                if (p.protocol == "openai" && requestBody.has("stream_options") && (code == 400 || code == 422)
-                    && Regex("stream_options|include_usage", RegexOption.IGNORE_CASE).containsMatchIn(text)) {
-                    STREAM_OPTS_REJECT.add(RequestPolicy.scope(p, endpoint(p)))
-                    return sendStream(p, body, timeoutMs, onDelta, url)
-                }
                 throw AiError("http", "服务商返回 $code:" + redact(errorText(text), key))
             }
             val contentType = conn.contentType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
             if (contentType == "application/json" || contentType.endsWith("+json")) {
-                STREAM_REJECT.add(RequestPolicy.scope(p, endpoint(p)))
-                return runCatching { JSONObject(source!!.bufferedReader(Charsets.UTF_8).use { it.readText() }) }
+                val full = runCatching { JSONObject(source!!.bufferedReader(Charsets.UTF_8).use { it.readText() }) }
                     .getOrElse { throw AiError("format", "服务商返回了无效的 JSON 响应") }
+                if (!full.has("error")) STREAM_REJECT.add(RequestPolicy.scope(p, endpoint(p)))
+                return full
             }
             val reader = source!!.bufferedReader(Charsets.UTF_8)
             val deadline = System.currentTimeMillis() + maxOf(5_000L, timeoutMs.toLong())
@@ -834,7 +828,7 @@ object Ai {
                     if (raw == "[DONE]") { complete = true; return@forEach }
                     val chunk = runCatching { JSONObject(raw) }.getOrElse { throw AiError("format", "服务商返回了无效的流式数据") }
                     if (chunk.has("error") && !chunk.isNull("error")) throw AiError("upstream", streamErrorDetail(chunk, key))
-                    chunk.optJSONObject("usage")?.let { usage = it }
+                    chunk.optJSONObject("usage")?.let { usage = it; RequestPolicy.streamUsage(it) }
                     val choice = chunk.optJSONArray("choices")?.optJSONObject(0) ?: return@forEach
                     val delta = choice.optJSONObject("delta") ?: JSONObject()
                     if (!delta.isNull("reasoning_content")) {
@@ -885,7 +879,7 @@ object Ai {
             }
             if (p.protocol == "anthropic") {
                 val blocks = sortedMapOf<Int, JSONObject>()
-                val usage = JSONObject()
+                val usage = JSONObject().also { RequestPolicy.streamUsage(it) }
                 var complete = false
                 var firstToolBlock: Int? = null
                 var event = ""
@@ -1010,7 +1004,7 @@ object Ai {
                     }
                     cand.optString("finishReason").takeIf { it.isNotEmpty() }?.let { saved.put("finishReason", it) }
                 }
-                chunk.optJSONObject("usageMetadata")?.let { usage = it }
+                chunk.optJSONObject("usageMetadata")?.let { usage = it; RequestPolicy.streamUsage(it) }
             } }
             val result = JSONObject().put("candidates", JSONArray().also { a -> candidates.values.forEach { it.remove("_sent"); a.put(it) } })
             usage?.let { result.put("usageMetadata", it) }
@@ -1052,13 +1046,14 @@ object Ai {
 
     private fun chatOnce(p: Profile, system: String, messages: List<Pair<String, String>>,
                          maxTokens: Int, temperature: Double, timeoutMs: Int,
-                         cache: Boolean, onUsage: ((Long, Long) -> Unit)?, thinkOff: Boolean, thinkOn: Boolean = false,
+                         cache: Boolean, onUsage: ((Long?, Long?) -> Unit)?, thinkOff: Boolean, thinkOn: Boolean = false,
                          onDelta: ((String) -> Unit)? = null): String {
         val ep = RequestPolicy.scope(p, endpoint(p))
-        var useCache = cache && ep !in CACHE_REJECT       // 这个地址以前就不认 cache_control: 这次直接不标
+        var useCache = cache && p.allowPromptCache && ep !in CACHE_REJECT       // 这个地址以前就不认 cache_control: 这次直接不标
         var useStream = onDelta != null && ep !in STREAM_REJECT
         var reqMaxTokens = if (ep in MAX_TOKENS_REJECT) maxTokens else effectiveMaxTokens(p, maxTokens, thinkOn)
-        var lastDropped = ""
+        var omitUsage = ep in STREAM_OPTS_REJECT
+        val dropped = mutableSetOf<RejectedCapabilities>()
         var upstreamRetried = false
         var truncationRetries = 0
         var upstreamErr: AiError? = null
@@ -1069,26 +1064,23 @@ object Ai {
             var emitted = false
             val deltaHook: ((String) -> Unit)? = if (useStream && onDelta != null) {
                 { text ->
-                    if (text.isNotEmpty()) emitted = true
+                    if (text.isNotEmpty()) { emitted = true; RequestPolicy.firstDelta() }
                     onDelta(text)
                 }
             } else onDelta
             try {
                 val body = buildBody(p, system, messages, reqMaxTokens, temperature, useCache, thinkOff, thinkOn)
-                d = RequestPolicy.dispatch(p, body) { if (useStream) sendStream(p, it, timeoutMs, deltaHook!!) else send(p, it, timeoutMs) }
-                if (!useStream) checkResponseFinish(d, p.protocol)
-                if (lastDropped == "stream") STREAM_REJECT.add(ep)
-                else if (lastDropped == "cache") CACHE_REJECT.add(ep)
-                else if (lastDropped == "max_tokens") MAX_TOKENS_REJECT.add(ep)
+                d = RequestPolicy.dispatch(p, body, onUsage) { if (useStream) sendStream(p, it, timeoutMs, deltaHook!!, omitUsage = omitUsage) else send(p, it, timeoutMs) }
+                dropped.forEach { it.add(ep) }
                 break
             } catch (e: AiError) {
-                if (e.truncated && truncationRetries < 1 && reqMaxTokens < 65536) {
+                if (e.truncated && p.module != "memory" && truncationRetries < 1 && reqMaxTokens < 65536) {
                     truncationRetries++
                     reqMaxTokens = minOf(65536, maxOf(reqMaxTokens * 2, 16384))
                     if (emitted) useStream = false
                     continue
                 }
-                if (useStream && e.kind == "upstream" && !emitted && !upstreamRetried) {
+                if (useStream && e.kind == "upstream" && !e.hasUsage && !emitted && !upstreamRetried) {
                     upstreamRetried = true
                     upstreamErr = e
                     useStream = false
@@ -1096,11 +1088,13 @@ object Ai {
                     continue
                 }
                 if (upstreamErr != null && e.kind == "format") throw upstreamErr
-                if (e.kind != "http" || !(e.message ?: "").startsWith("服务商返回 400")) throw e
+                if (e.kind != "http" || !listOf("服务商返回 400", "服务商返回 422").any { e.message.orEmpty().startsWith(it) }) throw e
                 if (!RequestPolicy.transportError(e.message.orEmpty())) throw e
-                if (useStream && e.message.orEmpty().contains("stream", true)) { useStream = false; lastDropped = "stream" }
-                else if (useCache && e.message.orEmpty().contains("cache", true)) { useCache = false; lastDropped = "cache" }
-                else if (reqMaxTokens > maxTokens) { reqMaxTokens = maxTokens; lastDropped = "max_tokens" }
+                if (useStream && !omitUsage && p.protocol == "openai" && Regex("stream_options|include_usage", RegexOption.IGNORE_CASE).containsMatchIn(e.message.orEmpty())) {
+                    omitUsage = true; dropped.add(STREAM_OPTS_REJECT)
+                } else if (useStream && e.message.orEmpty().contains("stream", true)) { useStream = false; dropped.add(STREAM_REJECT) }
+                else if (useCache && e.message.orEmpty().contains("cache", true)) { useCache = false; dropped.add(CACHE_REJECT) }
+                else if (reqMaxTokens > maxTokens && Regex("max_tokens|max_completion_tokens|maxOutputTokens|max_output_tokens", RegexOption.IGNORE_CASE).containsMatchIn(e.message.orEmpty())) { reqMaxTokens = maxTokens; dropped.add(MAX_TOKENS_REJECT) }
                 else throw e
             }
         } } finally {
@@ -1118,7 +1112,6 @@ object Ai {
         } catch (e: Exception) {
             throw AiError("format", "服务商返回了无法识别的内容")
         }
-        if (onUsage != null) runCatching { val (i, c) = usageOf(d); onUsage(i, c) }       // 用量只是记录, 出错不影响回复
         val clean = stripThink(out)
         if (clean.isBlank()) throw AiError("format", "模型没有返回内容")
         return clean
@@ -1246,10 +1239,9 @@ object Ai {
 
     /** 开着网络的一次请求 (三种方式见上). 失败抛 AiError. */
     internal fun webChat(p: Profile, system: String, messages: List<Pair<String, String>>, maxTokens: Int, temperature: Double,
-                        timeoutMs: Int, cache: Boolean, onUsage: ((Long, Long) -> Unit)?,
-                        sourceUrls: MutableSet<String>? = null): String {
+                        timeoutMs: Int, cache: Boolean, onUsage: ((Long?, Long?) -> Unit)?,
+                        sourceUrls: MutableSet<String>? = null): String = RequestPolicy.call(p) {
         checkProfile(p)
-        fun used(d: JSONObject) { if (onUsage != null) runCatching { val (i, c) = usageOf(d); onUsage(i, c) } }
         var text = ""
         when (webMode(p)) {
             "responses" -> {
@@ -1262,25 +1254,22 @@ object Ai {
                     if (level.isNotEmpty()) body.put("reasoning", JSONObject().put("effort", level))
                 }
                 if (sourceUrls != null) body.put("include", JSONArray().put("web_search_call.action.sources"))
-                val d = RequestPolicy.dispatch(p, body) { send(p, it, timeoutMs, openaiRoot(p) + "/responses") }
-                used(d)
+                val d = RequestPolicy.dispatch(p, body, onUsage) { send(p, it, timeoutMs, openaiRoot(p) + "/responses") }
                 sourceUrls?.addAll(responseSourceUrls(d))
                 text = responsesText(d)
             }
             "gemini" -> {
                 val body = p.applyEffort(geminiBody(p, system, messages, maxTokens, temperature))
                 body.put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
-                val d = RequestPolicy.dispatch(p, body) { send(p, it, timeoutMs) }
-                used(d)
+                val d = RequestPolicy.dispatch(p, body, onUsage) { send(p, it, timeoutMs) }
                 sourceUrls?.addAll(geminiSourceUrls(d))
                 text = geminiText(d, fallbackPlain = true)
             }
             "anthropic" -> {
-                val body = buildBody(p, system, messages, maxTokens, temperature, cache, false, p.requestEffort !in listOf("", "default"))
+                val body = buildBody(p, system, messages, maxTokens, temperature, cache && RequestPolicy.scope(p, endpoint(p)) !in CACHE_REJECT, false, p.requestEffort !in listOf("", "default"))
                 body.put("tools", JSONArray().put(JSONObject().put("type", "web_search_20250305").put("name", "web_search").put("max_uses", 3)))
                 for (round in 0..WEB_PAUSE_ROUNDS) {
-                    val d = RequestPolicy.dispatch(p, body) { send(p, it, timeoutMs) }
-                    used(d)
+                    val d = RequestPolicy.dispatch(p, body, onUsage) { send(p, it, timeoutMs) }
                     val content = d.optJSONArray("content") ?: JSONArray()
                     sourceUrls?.addAll(anthropicSourceUrls(content))
                     text = anthropicFinalText(content)
@@ -1292,12 +1281,11 @@ object Ai {
                 }
             }
             else -> {
-                val body = buildBody(p, system, messages, maxTokens, temperature, cache, false, p.requestEffort !in listOf("", "default"))
+                val body = buildBody(p, system, messages, maxTokens, temperature, cache && RequestPolicy.scope(p, endpoint(p)) !in CACHE_REJECT, false, p.requestEffort !in listOf("", "default"))
                 body.put("tools", JSONArray().put(webTool()))
                 for (round in 0..WEB_ROUNDS) {
                     if (round >= WEB_ROUNDS) body.put("tool_choice", "none")          // 搜够了: 这一次必须直接答
-                    val d = RequestPolicy.dispatch(p, body) { send(p, it, timeoutMs) }
-                    used(d)
+                    val d = RequestPolicy.dispatch(p, body, onUsage) { send(p, it, timeoutMs) }
                     val msg = try { d.getJSONArray("choices").getJSONObject(0).getJSONObject("message") }
                     catch (e: Exception) { throw AiError("format", "服务商返回了无法识别的内容") }
                     val calls = msg.optJSONArray("tool_calls")
@@ -1324,7 +1312,7 @@ object Ai {
         }
         val clean = stripThink(text)
         if (clean.isBlank()) throw AiError("format", "模型没有返回内容")
-        return clean
+        clean
     }
 
     private fun responseSourceUrls(d: JSONObject): List<String> = buildList {
@@ -1741,7 +1729,9 @@ data class Profile(val provider: String, val baseUrl: String, val protocol: Stri
                    val effort: String = "auto", val imageQuality: String = "auto", val taskEffort: String = "",
                    val task: String = "", val strictCourse: Boolean = false, val proof: Boolean = false,
                    val contextWindowTokens: Int? = null, val detectedContextWindow: Int? = null,
-                   val detectedContextWindowModel: String = "") {
+                   val detectedContextWindowModel: String = "", val configId: String = "", val module: String = "") {
+    // 低频记忆整理不主动写入 Anthropic 短时缓存；其他协议继续使用原有策略。
+    internal val allowPromptCache get() = protocol != "anthropic" || module != "memory"
     val course get() = taskEffort.isNotEmpty() && (task.isEmpty() || task.startsWith("刷题") || task.endsWith("检验"))
     val requestEffort get() = if (effort == "auto") taskEffort else effort
     val quality get() = if (imageQuality != "auto") imageQuality else if (course) "original" else "standard"
@@ -1937,7 +1927,7 @@ class AiConfig(private val file: File) {
     fun profile(k: String = provider): Profile {
         val p = profiles[k] ?: profiles[provider] ?: Profile("custom", "", "openai", "", "", "other", "custom")
         val preset = p.preset.ifEmpty { if (k in Ai.PROVIDERS) k else p.provider }
-        return p.copy(provider = preset)
+        return p.copy(provider = preset, configId = k)
     }
 
     /** 存一份配置: 预设 / 模型类型 / 协议 / Base URL 的默认值在这里统一修正 (同 desktop set_profile). */

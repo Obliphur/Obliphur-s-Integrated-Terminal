@@ -207,10 +207,10 @@ internal fun CoursePractice.askModel(store: CourseProgressStore, role: String, s
     val id = store.teacherSettings().optString(role)
     val profile = if (config.configs().any { it.id == id }) config.profile(id) else config.profile()
     return Ai.chatMessages(profile.copy(
-        task = when (role) { "generate" -> "刷题出题"; "teacher" -> "刷题讲解"; else -> "刷题批改" },
+        module = "practice", task = when (role) { "generate" -> "刷题出题"; "teacher" -> "刷题讲解"; else -> "刷题批改" },
         proof = Regex("证明|求证|推导|复杂几何").containsMatchIn(topic),
         taskEffort = com.obliphur.oit.ai.practiceEffort(axis, role == "teacher", topic)), system, listOf("user" to input), maxTokens = 5000,
-        temperature = if (role == "generate") 0.75 else 0.1).trim().also {
+        cache = role == "teacher", temperature = if (role == "generate") 0.75 else 0.1).trim().also {
         check(it.isNotEmpty()) { tr("教师未返回内容") }
     }
 }
@@ -391,7 +391,7 @@ private fun CoursePractice.generate(
                     if (imageGenProfile != null && mediaStore != null && imgPrompt.isNotEmpty()) {
                         val ratio = elem.optString("image_aspect_ratio", "4:3").trim().ifBlank { "4:3" }
                         val caption = elem.optString("image_caption").trim().take(120)
-                        val (rawBytes, mime) = Ai.generateImage(imageGenProfile, imgPrompt, aspectRatio = ratio, imageSize = "1K")
+                        val (rawBytes, mime) = Ai.generateImage(imageGenProfile.copy(task = "刷题配图", module = "practice"), imgPrompt, aspectRatio = ratio, imageSize = "1K")
                         val meta = JSONObject().put("role", "question").put("caption", caption).put("prompt", imgPrompt.take(240))
                         val rec = mediaStore.putBytes(rawBytes, mime = mime, makeThumb = true, enqueuePush = true, meta = meta)
                         val light = mediaStore.makeLightRef(rec).put("role", "question")

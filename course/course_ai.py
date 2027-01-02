@@ -498,6 +498,13 @@ def call_model_text(profile: dict[str, Any], system: str, messages: list[dict[st
                     timeout: float | None = None) -> str:
     from ai_assist.quality import course_profile, apply_effort
     profile = course_profile(profile, profile.get("_task_effort", "high"))
+    if profile.get('_practice'):
+        profile['_module'] = 'practice'
+        # 出题、正式判题与独立复核不继承辅导会话。
+        if profile.get('_task') != '刷题讲解':
+            profile['_session_isolated'] = True
+            profile.pop('_session_store', None)
+            profile.pop('_session_key', None)
     req_tokens = int(max_tokens) if max_tokens and int(max_tokens) > 0 else (4096 if json_output else 2048)
     req_timeout = float(timeout) if timeout and float(timeout) > 0 else 240.0
     # 优先沿用 OIT 全局 ai_assist.chat_messages（支持 OIT 全协议、多模态图片与 CLI 配置）
@@ -1219,6 +1226,7 @@ class CourseAIStore:
                         "request_id": str(e.get("request_id") or uuid.uuid4().hex),
                         "course": _normalize_course_id(e.get("course") or "music"),
                         "unit": str(e.get("unit") or ""),
+                        **{k: str(e[k]) for k in ('practice_key', 'unit_info_snapshot', 'unit_info_hash') if e.get(k)},
                         "prompt": str(e.get("prompt") or ""),
                         "reply": str(e.get("reply") or ""),
                         "model": str(e.get("model") or ""),
@@ -1242,13 +1250,8 @@ class CourseAIStore:
                     "created_at": str(p.get("created_at") or _now_iso()),
                 })
         st["external_problems"] = ext_list[:60]
-        raw_cli_sessions = raw.get("cli_sessions")
-        if isinstance(raw_cli_sessions, dict):
-            st["cli_sessions"] = {
-                str(k)[:120]: dict(v)
-                for k, v in list(raw_cli_sessions.items())[-40:]
-                if isinstance(v, dict) and str(v.get("id") or "").strip()
-            }
+        from ai_assist.session_guard import local_sessions
+        st['cli_sessions'] = local_sessions(raw.get('cli_sessions'))
         return st
 
     def _ext_img_dir(self) -> str:
@@ -1999,6 +2002,9 @@ class CourseAIStore:
         media_store: Any = None,
         attach_recent_images: int = 1,
         teacher_profile: dict[str, Any] | None = None,
+        practice_key: str = '',
+        independent_test: bool = False,
+        session_context: dict | None = None,
     ) -> tuple[str, str, list[dict[str, Any]]]:
         course = _normalize_course_id(course)
         with self._lock:
@@ -2015,7 +2021,20 @@ class CourseAIStore:
             recent = [
                 e for e in ctx["exchanges"]
                 if _normalize_course_id(str(e.get("course") or "")) == course and e.get("id", 0) > through_id and e.get("reply")
+                and (not practice_key or e.get('practice_key') == practice_key)
             ][-RECENT_EXCHANGES:]
+            if independent_test:
+                # 检验不引入辅导回答、旧判词和画像。仅回填本题原始题干，不带以往作答。
+                recent = []
+                summary = learner_summary = ''
+                pending_notes = shared_notes = live_mems = []
+            if session_context is not None:
+                from ai_assist import session_guard
+                session_context['through'] = through_id
+                session_context['history'] = session_guard.history(
+                    pair for ex in recent for pair in (
+                        ('user', [ex.get('prompt'), ex.get('image_refs') or [], ex.get('unit_info_snapshot') or '']),
+                        ('assistant', str(ex.get('reply') or '').strip())))
 
         static_parts = [
             f"你是公馆聘请的「{course_label}」私人家庭教师，长期陪伴并指导该学科学习。你只拥有本学科的教学对话上下文，不与其他学科教师混用对话记录。"
@@ -2139,6 +2158,8 @@ class CourseAIStore:
         image_metas: list[dict[str, Any]] | None = None,
         image_refs: list[dict[str, Any] | str] | None = None,
         practice_axes=None,
+        exercise_id: str = '',
+        independent_test: bool = False,
         review_count: int | str = 1,
         review_mode: str = "manual",
         fallback_profile: dict[str, Any] | None = None,
@@ -2154,7 +2175,7 @@ class CourseAIStore:
         if not prof:
             raise RuntimeError("尚未配置主教师模型，请先在左侧「模型配置」中添加配置。")
 
-        pending_note_ids = [n["id"] for n in self.get_teacher_notes(course, pending_only=True)[-4:]]
+        pending_note_ids = [] if independent_test else [n["id"] for n in self.get_teacher_notes(course, pending_only=True)[-4:]]
         effective_unit_info = str(unit_info or "").strip()
         persist_unit_prefix = ""
         unit_info_snap = ""
@@ -2187,7 +2208,31 @@ class CourseAIStore:
                 unit_info_snap = effective_unit_info
                 unit_info_hash = info_hash
             effective_unit_info = ""
+        from ai_assist import session_guard
+        practice_key = ''
+        session_context = {}
+        if practice_axes or exercise_id:
+            # 已有题号优先；兼容旧页只在首轮携带题干的协议。
+            stem, marker, _ = q.partition('\n\n【学生提问/作答】')
+            new_question = bool(marker and stem.startswith('【当前题目】'))
+            if exercise_id or new_question:
+                practice_key = session_guard.digest([unit, exercise_id or stem])
+            with self._lock:
+                previous = [ex for ex in self._state['context']['exchanges']
+                            if ex.get('course') == course and ex.get('unit') == unit and ex.get('practice_key')]
+                if not practice_key:
+                    practice_key = previous[-1]['practice_key'] if previous else session_guard.digest([unit, req_id])
+                # 题干在独立检验、窗口滑动或压缩时不能跟答题历史一并丢弃。
+                if not new_question:
+                    same = [ex for ex in previous if ex['practice_key'] == practice_key]
+                    prior = next((ex for ex in reversed(same) if ex['prompt'].startswith('【当前题目】')), None)
+                    cut = int(self._course_ctx(course).get('summary_through_id') or 0)
+                    if prior and (independent_test or prior['id'] <= cut or prior not in same[-RECENT_EXCHANGES:]):
+                        old_stem, split_at, _ = prior['prompt'].partition('\n\n【学生提问/作答】')
+                        if split_at:
+                            persist_unit_prefix = old_stem + split_at + '\n' + persist_unit_prefix
         static_sys, dyn_ctx, history_msgs = self._split_teacher_context(
+            practice_key=practice_key, independent_test=independent_test, session_context=session_context,
             course=course,
             course_label=course_label,
             unit_info=effective_unit_info,
@@ -2195,9 +2240,10 @@ class CourseAIStore:
             media_store=media_store,
             teacher_profile=prof,
         )
-        if practice_axes:
+        if practice_key:
             from ai_assist.quality import practice_profile
-            prof = practice_profile(prof, *practice_axes, explain=True, prompt=q)
+            prof = practice_profile(prof, *(practice_axes or ()), explain=True, prompt=q)
+            prof['_module'] = 'practice'
         only_question_imgs = bool(
             img
             and isinstance(image_metas, list)
@@ -2233,7 +2279,7 @@ class CourseAIStore:
         history_msgs.append({"role": "user", "content": user_content})
         from visual_widgets import GUIDE
         import ai_assist as _ai_assist
-        use_static_system = bool(_ai_assist.cache_plan(prof)["static_system"])
+        use_static_system = bool(_ai_assist.is_cli_profile(prof) or _ai_assist.cache_plan(prof)["static_system"])
         if use_static_system:
             full_system = static_sys + "\n" + GUIDE
             if dyn_ctx:
@@ -2261,13 +2307,16 @@ class CourseAIStore:
         has_student_imgs = bool(img and not only_question_imgs)
         cli_session_key = ""
         cli_session_store: dict[str, Any] | None = None
-        if n_reviews == 1 and eff_mode == "manual" and _ai_assist.is_cli_profile(prof) and use_static_system:
+        if n_reviews == 1 and not independent_test and _ai_assist.is_cli_profile(prof):
             with self._lock:
-                slot_now = self._course_ctx(course)
-                cur_through = int(slot_now.get("summary_through_id") or 0)
-                cli_session_store = self._state.setdefault("cli_sessions", {})
-            cfg_tag = str(prof.get("config_id") or prof.get("provider") or "cli")[:32]
-            cli_session_key = f"course:{course}:{cfg_tag}:t{cur_through}"
+                cur_through = session_context['through']
+                cli_session_store = self._state.setdefault('cli_sessions', {})
+            cfg_tag = str(prof.get('config_id') or prof.get('provider') or 'cli')[:32]
+            cli_session_key = f'course:{course}:{cfg_tag}:t{cur_through}:{practice_key}'
+
+        def _project_reply(text):
+            visible, _ = self._extract_shared_notes(text)
+            return _parse_and_strip_auto_review(visible)[0]
 
         def _invoke_teacher(
             msgs: list[dict[str, Any]],
@@ -2280,6 +2329,15 @@ class CourseAIStore:
             if allow_session and cli_session_store is not None and cli_session_key:
                 local_prof["_session_store"] = cli_session_store
                 local_prof["_session_key"] = cli_session_key
+                prior_hashes = session_context['history']
+                added = session_guard.history([('user', [q or '[附作答图片]', image_refs or [], unit_info_snap])])
+                local_prof.update(_session_history=prior_hashes, _session_next_history=prior_hashes + added,
+                                  _session_visible=_project_reply, _session_history_limit=2 * RECENT_EXCHANGES,
+                                  _session_compressed=bool(cur_through))
+            else:
+                local_prof.pop('_session_store', None)
+                local_prof.pop('_session_key', None)
+                local_prof['_session_isolated'] = True
             sys_to_send = (full_system + extra_system) if extra_system else full_system
             try:
                 return call_model_text(local_prof, sys_to_send, local_msgs, cache=True)
@@ -2362,7 +2420,7 @@ class CourseAIStore:
             "reason": "单路直评",
         }
         if eff_mode == "auto":
-            first_raw = _invoke_teacher(history_msgs, allow_session=False, extra_system=_AUTO_REVIEW_GUIDE)
+            first_raw = _invoke_teacher(history_msgs, allow_session=bool(practice_key), extra_system=_AUTO_REVIEW_GUIDE)
             primary_clean, meta1 = _parse_and_strip_auto_review(first_raw)
             escalate, esc_reason = _needs_auto_second_review(
                 q, primary_clean, meta1, has_student_images=has_student_imgs
@@ -2445,6 +2503,8 @@ class CourseAIStore:
                 "model": str(prof.get("model") or ""),
                 "created_at": _now_iso(),
             }
+            if practice_key:
+                entry['practice_key'] = practice_key
             if unit_info_snap:
                 entry["unit_info_snapshot"] = unit_info_snap
                 entry["unit_info_hash"] = unit_info_hash

@@ -6,7 +6,8 @@ comm.py 的 `class Comm` 继承这个 mixin, 外面看到的还是同一个类.
 """
 
 import json
-from . import comm_book
+from . import comm_book, comm_maintenance as maintenance
+from uuid import uuid4
 import os
 import random
 import re
@@ -200,7 +201,7 @@ class FlowMixin:
             return False
         if self.hard_block() or self.blocked() or self._ai_problem() or not self.leader():
             return False
-        if self._ms() < int(self._mem_next or 0):
+        if self._ms() < max(self._mem_next, comm_book._int(self.cfg.get("mem_batch", {}).get("next"))):
             return False
         return len(self._mem_delta()) >= MEM_EVERY
 
@@ -208,13 +209,29 @@ class FlowMixin:
         """到点了就在后台整理一次记忆卡 (不挡聊天); 只把上次整理之后的新消息 + 现有记忆卡交给模型."""
         if not self._mem_due():
             return False
-        batch = self._mem_delta()[:MEM_EVERY]
-        denied = comm_book.blocked(self.cfg)
-        evidence = [m for m in batch if m.get('uid') not in denied and not m.get('hold') and 'pending_reply' not in m]
+        delta = self._mem_delta()
+        batch = delta[:MEM_EVERY]
+        evidence = [dict(m) for m in maintenance.visible(batch, self.cfg)]
         if not evidence:
             self.cfg['mem_upto'] = int(batch[-1].get('ts') or 0)
             self.save_chat()
             return False
+        key = maintenance.evidence_key(evidence)
+        last = self.cfg.get('mem_batch') or {}
+        attempts = comm_book._int(last.get('attempts')) if key == last.get('key') else 0
+        # 同批最多两次；耗尽后只在有新增证据时改变窗口，不跳过未处理消息。
+        if attempts >= 2:
+            extra = maintenance.visible(delta[MEM_EVERY:], self.cfg)
+            if not extra or extra[-1].get('uid') == last.get('tail'):
+                self._mem_next = self._ms() + 60_000
+                return False
+            # 完整覆盖至最后一条证据，窗口最多扩至两批，不能跳过中间对话。
+            size = min(len(extra), MEM_EVERY)
+            if size <= comm_book._int(last.get('extra')):
+                self._mem_next = self._ms() + 60_000
+                return False
+            evidence += [dict(m) for m in extra[:size]]
+            batch = evidence
         memory = self.memory_block_of(self._active_state(), include_live=False).strip() or "(空)"
         lines = []
         for m in evidence:
@@ -222,13 +239,18 @@ class FlowMixin:
             when = stamp(datetime.fromtimestamp(int(m.get("ts") or 0) / 1000))
             lines.append(f"[{when} uid={m.get('uid', '')}] {who}: {clip_message(str(m.get('text') or ''), 1500)}")
         persona = clip_message(native_persona_text(read_persona(self.personas, self.persona_name())), 8000)
-        body = (f"当前时间: {stamp(self.now())}\n\n对方的人设 (只用来判断哪些内容该长期保留 / 不能清除, 不要抄进记忆卡):\n{persona}\n\n现有记忆卡:\n" + memory + "\n\n最近一段对话 (每条前面是发送时间):\n" + "\n".join(lines))
-        body += comm_book.context(self.cfg)
+        body = (f"对方的人设 (只用来判断哪些内容该长期保留 / 不能清除, 不要抄进记忆卡):\n{persona}\n\n现有记忆卡:\n" + memory + "\n\n最近一段对话 (每条前面是发送时间):\n" + "\n".join(lines))
+        body += comm_book.context(self.cfg) + f"\n\n当前时间: {stamp(self.now())}"
         snapshot = (self.cfg.get('clear_ts', 0), self.cfg.get('mem_ts', 0))
         upto = int(batch[-1].get("ts") or 0)
         pid = self.pid
         mem_cid = getattr(self.ai, "task_assign", {}).get("memory", "")
         profile = self.ai.task_profile("memory", fallback=self.profile()["config_id"]) if mem_cid else self.profile(isolated=True)
+        ticket = uuid4().hex
+        self.cfg['mem_batch'] = dict(key=key, ticket=ticket, attempts=attempts + 1,
+                                     tail=evidence[-1].get('uid'), extra=size if attempts >= 2 else 0,
+                                     next=self._ms() + MEM_GAP * 1000)
+        self.save_chat()
         self._mem_busy = True
         started = time.monotonic()
         self.log(f"MEM start n={len(batch)}")
@@ -236,14 +258,18 @@ class FlowMixin:
         def work():
             reply, err = "", ""
             try:
-                reply = self.chat_fn(dict(profile, _task="长期记忆", _task_effort="medium"), MEM_PROMPT + comm_book.PROMPT, [{"role": "user", "content": body}],
-                                     max_tokens=MEM_TOKENS, temperature=0.2, timeout=CHAT_TIMEOUT, cache=False, think=True,
-                                     on_usage=lambda t, c: self.log(f"USAGE mem input={t} cached={c}"))
+                if maintenance.confirmed(self, pid, 'mem_batch', ticket):
+                    reply = self.chat_fn(dict(profile, _task="长期记忆", _task_effort="medium", _module="memory", _is_bg=True),
+                                         MEM_PROMPT + comm_book.PROMPT, [{"role": "user", "content": body}],
+                                         max_tokens=MEM_TOKENS, temperature=0.2, timeout=CHAT_TIMEOUT, cache=True, think=True,
+                                         on_usage=lambda t, c: self.log(f"USAGE mem input={t} cached={c}"))
+                else:
+                    err = '未确认占位'
             except ai_assist.AIError as e:
-                err = e.message
+                err = e.kind
             except Exception as e:      # noqa: BLE001
                 err = type(e).__name__
-            self.log(f"MEM {'FAIL ' + err if err else 'ok'} {time.monotonic() - started:.1f}s chars={len(reply)}")
+            self.log(f"MEM {'FAIL ' + err if err else 'ok'} {time.monotonic() - started:.1f}s chars={len(reply or '')}")
             with self._lock:
                 self._mem_results.append((reply, err, upto, pid, evidence, snapshot))
 
@@ -262,7 +288,8 @@ class FlowMixin:
         if int(self.cfg.get("clear_ts") or 0) > int(upto):         # 整理的时候清空过: 这份作废
             self._mem_next = self._ms() + MEM_GAP * 1000
             return
-        if snapshot and snapshot != (self.cfg.get('clear_ts', 0), self.cfg.get('mem_ts', 0)):
+        if snapshot and (snapshot != (self.cfg.get('clear_ts', 0), self.cfg.get('mem_ts', 0))
+                         or not maintenance.evidence_current(self, evidence)):
             self._mem_next = self._ms() + 60_000
             return
         data = comm_book.unpack(reply)
@@ -270,7 +297,7 @@ class FlowMixin:
             text = comm_book.safe_summary(self.cfg, data.get('mem_auto'), evidence)
             changed = comm_book.ingest(self.cfg, data, evidence, self._ms())
         except Exception as e:      # noqa: BLE001 — 模型跑出奇怪数据不能卡死 tick 或变成每个 tick 重发
-            self.log(f"MEM ingest FAIL {type(e).__name__}: {e}")
+            self.log(f"MEM ingest FAIL {type(e).__name__}")
             self._mem_next = self._ms() + 30 * 60 * 1000
             return
         if not text and not changed and not isinstance(data.get('memories'), list):
@@ -278,6 +305,7 @@ class FlowMixin:
             return
         if text:
             self.cfg["mem_auto"] = text
+        self.cfg['mem_batch'] = dict(next=self._ms() + MEM_GAP * 1000)
         self.cfg["mem_upto"] = max(int(self.cfg.get("mem_upto") or 0), int(upto))
         now_ms = self._ms()
         self.cfg["mem_auto_ts"] = max(now_ms, int(self.cfg.get("mem_auto_ts") or 0) + 1)
@@ -289,165 +317,190 @@ class FlowMixin:
         self._changed()
         self._push()
 
-    def _dream_due(self) -> bool:
-        """每日最多一次的睡眠期 / 静默期离线反思（Dreaming）：纠错、核验 ? 条目、跨层晋升与清理过期回访。"""
+    def _nightly_local(self):
+        """本地整理不以模型可用、存在待反思内容或模型成功为前提。"""
+        if not self.pid or self.busy or self._mem_busy or self._dream_busy or not self.leader():
+            return
+        today = self.now().date().isoformat()
+        state = self.cfg.get('dream_state') or {}
+        if state.get('pending') and self._ms() >= comm_book._int(state.get('deliver_after')):
+            self._dream_deliver(today)
+            state = self.cfg['dream_state']
+        if state.get('local_day') == today:
+            return
+        self._dream_local_housekeeping()
+        self.cfg['dream_state'] = dict(state, local_day=today)
+        self.save_chat()
+
+    def _dream_plan(self):
         if self._dream_busy or self._mem_busy or self.busy or self._bg_busy:
-            return False
-        if self.hard_block() or self.blocked() or self._ai_problem() or not self.leader():
-            return False
+            return None
         now = self.now()
-        today = now.date().isoformat()
-        if str(self.cfg.get("dream_day") or "") == today:
-            return False
-        now_ms = self._ms()
-        if now_ms < int(getattr(self, "_dream_next", 0) or 0):
-            return False
-        # 仅在角色处于睡眠段，或距上次对话已静默 >= 30 分钟时触发，避免打扰活跃对话
-        st_kind = (self.other_status() or {}).get("kind") if hasattr(self, "other_status") else ""
-        last_chat_ts = max((int(m.get("ts") or 0) for m in self.messages if m.get("role") in ("me", "ai")), default=0)
-        quiet_enough = st_kind == "sleep" or (last_chat_ts > 0 and now_ms - last_chat_ts >= 30 * 60 * 1000)
-        if not quiet_enough:
-            return False
-        from comm.comm_memory import ROOM_MAP_MARKER
-        auto = str(self.cfg.get("mem_auto") or "").strip()
-        live_lines = [
-            ln.strip() for ln in str(self.cfg.get("mem_live") or "").splitlines()
-            if ln.strip() and not ln.strip().startswith(ROOM_MAP_MARKER)
-        ]
-        has_work = ("?" in auto) or bool(live_lines) or len(self._mem_delta()) >= 6
-        return has_work
+        if self._ms() < self._dream_next or self.hard_block() or self.blocked() or self._ai_problem() or not self.leader():
+            return None
+        plan = maintenance.dream_work(self.cfg, self.messages, now)
+        if not plan:
+            return None
+        last = max((int(m.get('ts') or 0) for m in self.messages if m.get('role') in ('me', 'ai')), default=0)
+        if (last and self._ms() - last >= 30 * 60_000) or (self.other_status() or {}).get('kind') == 'sleep':
+            return plan
+        return None
+
+    def _dream_due(self) -> bool:
+        return self._dream_plan() is not None
 
     def _dream_kick(self) -> bool:
-        """后台发起每日睡眠期 Dreaming 整理。"""
-        if not self._dream_due():
+        """发送前先占用当日额度；异常退出视为可能已发送，不凭冷却到期重放。"""
+        self._nightly_local()
+        plan = self._dream_plan()
+        if not plan:
             return False
+        recent, fields = plan
         today = self.now().date().isoformat()
-        from comm.comm_memory import DREAM_PROMPT, ROOM_MAP_MARKER
-        recent = [m for m in self.messages if m.get("role") in ("me", "ai") and not m.get("hold") and "pending_reply" not in m][-60:]
-        denied = comm_book.blocked(self.cfg)
-        recent = [m for m in recent if m.get('uid') not in denied]
-        if not recent and not str(self.cfg.get("mem_auto") or "").strip() and not str(self.cfg.get("mem_live") or "").strip():
-            return False
+        from comm.comm_memory import DREAM_PROMPT
         lines = []
         for m in recent:
-            who = "用户" if m.get("role") == "me" else "AI"
-            when = stamp(datetime.fromtimestamp(int(m.get("ts") or 0) / 1000))
+            who = '用户' if m.get('role') == 'me' else 'AI'
+            when = stamp(datetime.fromtimestamp(int(m.get('ts') or 0) / 1000))
             lines.append(f"[{when} uid={m.get('uid', '')}] {who}: {clip_message(str(m.get('text') or ''), 800)}")
         persona = clip_message(native_persona_text(read_persona(self.personas, self.persona_name())), 6000)
-        auto = str(self.cfg.get("mem_auto") or "").strip() or "(空)"
-        live_lines = [
-            ln for ln in str(self.cfg.get("mem_live") or "").splitlines()
-            if ln.strip() and not ln.strip().startswith(ROOM_MAP_MARKER)
-        ]
-        live = "\n".join(live_lines).strip() or "(空)"
+        auto = str(self.cfg.get('mem_auto') or '').strip() or '(空)'
+        live = maintenance.live_text(self.cfg) or '(空)'
         daily_hint = self._dream_daily_context(today)
         body = (
-            f"当前时间: {stamp(self.now())}\n\n"
             f"对方的人设 (只看记忆保留规则，不要抄进摘要):\n{persona}\n\n"
             f"现有长期记忆摘要 (mem_auto):\n{auto}\n\n"
             f"当前实时事件 (mem_live):\n{live}\n\n"
-            + (f"今日学习/专注简况:\n{daily_hint}\n\n" if daily_hint else "")
-            + f"近期对话记录:\n" + ("\n".join(lines) or "(无)")
+            + comm_book.context(self.cfg)
+            + "\n\n近期对话记录:\n" + ("\n".join(lines) or "(无)")
+            + (f"\n\n今日学习/专注简况:\n{daily_hint}" if daily_hint else "")
+            + f"\n\n当前时间: {stamp(self.now())}"
         )
-        # 只推进到本次实际送入 Dreaming 的窗口起点；窗口前的新增消息必须留给普通整理。
-        upto = min((int(m.get("ts") or 0) for m in recent if int(m.get("ts") or 0) > 0), default=0)
-        body += comm_book.context(self.cfg)
         revision = self.cfg.get('mem_ts', 0)
-        clear_snap = int(self.cfg.get("clear_ts") or 0)
+        clear_snap = int(self.cfg.get('clear_ts') or 0)
         pid = self.pid
-        mem_cid = getattr(self.ai, "task_assign", {}).get("memory", "")
-        profile = self.ai.task_profile("memory", fallback=self.profile()["config_id"]) if mem_cid else self.profile(isolated=True)
+        mem_cid = getattr(self.ai, 'task_assign', {}).get('memory', '')
+        profile = self.ai.task_profile('memory', fallback=self.profile()['config_id']) if mem_cid else self.profile(isolated=True)
+        previous = self.cfg['dream_state']
+        ticket = uuid4().hex
+        now = self._ms()
+        self.cfg['dream_state'] = dict(fields, day=today, ticket=ticket, status='reserved', sent_at=now,
+                                        next=now + 3 * maintenance.HOUR, local_day=previous.get('local_day'),
+                                        success=previous.get('success', 0))
+        self.save_chat()
         self._dream_busy = True
         started = time.monotonic()
-        self.log(f"DREAM start day={today} msgs={len(recent)}")
 
         def work():
-            reply, err = "", ""
+            reply, err, attempted = '', '', False
             try:
-                reply = self.chat_fn(dict(profile, _task="记忆整理", _task_effort="medium"), DREAM_PROMPT + comm_book.PROMPT, [{"role": "user", "content": body}],
-                                     max_tokens=MEM_TOKENS, temperature=0.2, timeout=CHAT_TIMEOUT, cache=False, think=True,
-                                     on_usage=lambda t, c: self.log(f"USAGE dream input={t} cached={c}"))
-            except ai_assist.AIError as e:
-                err = e.message
-            except Exception as e:      # noqa: BLE001
+                if maintenance.confirmed(self, pid, 'dream_state', ticket) and self.now().date().isoformat() == today:
+                    attempted = True
+                    self.log(f"DREAM start day={today} msgs={len(recent)}")
+                    reply = self.chat_fn(dict(profile, _task='Dreaming', _task_effort='medium', _module='memory',
+                                              _is_bg=True, _single_generation=True),
+                                         DREAM_PROMPT + comm_book.PROMPT, [{'role': 'user', 'content': body}],
+                                         max_tokens=MEM_TOKENS, temperature=0.2, timeout=CHAT_TIMEOUT, cache=True, think=True,
+                                         on_usage=lambda t, c: self.log(f"USAGE dream input={t} cached={c}"))
+                else:
+                    err = 'unconfirmed'
+            except Exception as e:
                 err = type(e).__name__
-            self.log(f"DREAM {'FAIL ' + err if err else 'ok'} {time.monotonic() - started:.1f}s chars={len(reply)}")
+            self.log(f"DREAM {err or 'returned'} {time.monotonic() - started:.1f}s chars={len(reply or '')}")
             with self._lock:
-                self._dream_results.append((reply, err, upto, clear_snap, today, pid, recent, revision))
+                self._dream_results.append((reply, err, 0, clear_snap, today, pid, recent, revision, ticket,
+                                            None if attempted else previous))
 
         threading.Thread(target=work, daemon=True).start()
         return True
 
-    def _dream_finish(self, reply: str, err: str, upto: int, clear_snap: int, today: str, pid: str, evidence=(), revision=None):
+    def _dream_finish(self, reply: str, err: str, upto: int, clear_snap: int, today: str, pid: str, evidence=(),
+                      revision=None, ticket='', unsent=None):
         from comm.comm_memory import parse_dream_result, apply_dream_live_removals
         self._dream_busy = False
-        if pid != self.pid or not self.leader():
+        if pid != self.pid or int(self.cfg.get('clear_ts') or 0) != clear_snap:
             return
-        if int(self.cfg.get("clear_ts") or 0) > int(clear_snap):
-            self._dream_next = self._ms() + 3 * 3600 * 1000
+        state = self.cfg.get('dream_state') or {}
+        if ticket and (state.get('ticket') != ticket or state.get('status') != 'reserved'):
             return
-        parsed = parse_dream_result(reply) if (not err and reply) else None
-        if not parsed:
-            self._dream_next = self._ms() + 30 * 60 * 1000
+        now = self._ms()
+        if unsent is not None:
+            # 只有后台确认未调用模型才允许一次退避；超时或客户端异常一律不退还额度。
+            if unsent.get('deferred') != today:
+                state = dict(unsent, deferred=today, next=now + maintenance.HOUR)
+            self.cfg['dream_state'] = dict(state, status='unsent')
+            self.save_chat()
             return
-        now_ms = self._ms()
-        if revision is not None and revision != self.cfg.get('mem_ts', 0):
-            self._dream_next = now_ms + 60_000
+        state = dict(state, day=today, next=now + 3 * maintenance.HOUR)
+        self._dream_next = state['next']
+
+        def stop(reason):
+            self.cfg['dream_state'] = dict(state, status=reason)
+            self.log(f'DREAM {reason} day={today}')
+            self.save_chat()
+
+        if not self.leader() or (revision is not None and revision != self.cfg.get('mem_ts', 0)) or not maintenance.evidence_current(self, evidence):
+            stop('stale')
             return
-        valid = {m.get('uid') for m in evidence}
-        for card in parsed.get('topic_cards', []):
-            card['source_uids'] = [u for u in card.get('source_uids', []) if u in valid]
-        changed = False
+        if err:
+            stop('error')
+            return
         try:
-            changed = comm_book.ingest(self.cfg, comm_book.unpack(reply), evidence, now_ms)
-            if parsed["mem_auto"]:
-                clean_auto = comm_book.safe_summary(self.cfg, parsed["mem_auto"], evidence)
-                if clean_auto and clean_auto != str(self.cfg.get("mem_auto") or ""):
-                    self.cfg["mem_auto"] = clean_auto
-                    self.cfg["mem_auto_ts"] = max(now_ms, int(self.cfg.get("mem_auto_ts") or 0) + 1)
-                    changed = True
-        except Exception as e:      # noqa: BLE001 — 同上: 不能卡死 tick 或每个 tick 重发
-            self.log(f"DREAM ingest FAIL {type(e).__name__}: {e}")
-            self._dream_next = now_ms + 30 * 60 * 1000
-            return
-        if parsed["remove_live_ids"]:
-            new_live, removed = apply_dream_live_removals(str(self.cfg.get("mem_live") or ""), parsed["remove_live_ids"])
-            if removed:
-                self.cfg["mem_live"] = new_live
-                self.cfg["mem_live_ts"] = max(now_ms, int(self.cfg.get("mem_live_ts") or 0) + 1)
-                self.log(f"DREAM cleaned live ids={removed}")
+            parsed = parse_dream_result(reply)
+            if not parsed:
+                stop('invalid')
+                return
+            valid = {m.get('uid') for m in evidence}
+            for card in parsed['topic_cards']:
+                card['source_uids'] = [u for u in card['source_uids'] if u in valid]
+            # 在写时复制的记忆簿上试算，任一步失败都不写入半成品。
+            stage = dict(self.cfg)
+            changed = comm_book.ingest(stage, comm_book.unpack(reply), evidence, now)
+            auto = comm_book.safe_summary(stage, parsed['mem_auto'], evidence)
+            if auto and auto != stage.get('mem_auto'):
+                stage.update(mem_auto=auto, mem_auto_ts=max(now, int(stage.get('mem_auto_ts') or 0) + 1))
                 changed = True
-        extras_present = any(
-            str(parsed.get(k) or "").strip() for k in
-            ("tomorrow_hook", "observation", "today_brief", "yesterday_recap", "study_warmup", "focus_guard", "life_plan")
-        ) or bool(parsed.get("proactive_pool") or parsed.get("topic_cards")) or str(parsed.get("tomorrow_tone") or "normal") != "normal"
-        # 合法但完全空的响应不能把当天标成已整理，否则偶发空响应会吞掉一次整理机会。
-        if not changed and not extras_present:
-            self._dream_next = self._ms() + 30 * 60 * 1000
+            live, removed = apply_dream_live_removals(stage.get('mem_live') or '', parsed['remove_live_ids'], today=today)
+            if removed:
+                stage.update(mem_live=live, mem_live_ts=max(now, int(stage.get('mem_live_ts') or 0) + 1))
+                changed = True
+            if changed:
+                comm_book.capture(stage, now, evidence)
+                comm_book.project(stage, today)
+                stage['mem_ts'] = max(now, stage['mem_ts'] + 1, stage['mem_auto_ts'], stage['mem_live_ts'])
+                for key in ('mem_auto', 'mem_auto_ts', 'mem_live', 'mem_live_ts', 'mem_ts', 'memory_book'):
+                    self.cfg[key] = stage[key]
+        except Exception as exc:
+            stop('apply_error')
+            self.log(f'DREAM apply FAIL {type(exc).__name__}')
             return
-        # 夜间批处理扩展：次日预热卡片 / 主动开口池 / 生活线预排 / 家教捎话 / 书桌留物
-        comm_book.capture(self.cfg, now_ms, evidence)
-        comm_book.project(self.cfg, today)
-        self._apply_dream_extras(parsed, today)
-        # 零 Token 夜间本地整理：顺手归档超出 KEEP 的旧消息并清理过期临时文件
-        self._dream_local_housekeeping()
-        self.cfg["dream_day"] = today
-        old_upto = int(self.cfg.get("mem_upto") or 0)
-        has_older_unprocessed = any(
-            m.get("role") in ("me", "ai") and not m.get("hold") and "pending_reply" not in m
-            and old_upto < int(m.get("ts") or 0) < upto
-            for m in self.messages
-        )
-        if upto > old_upto and not has_older_unprocessed:
-            self.cfg["mem_upto"] = upto
-        if changed:
-            self.cfg["mem_ts"] = max(now_ms, int(self.cfg.get("mem_ts") or 0) + 1,
-                                     int(self.cfg.get("mem_auto_ts") or 0), int(self.cfg.get("mem_live_ts") or 0))
-        self._dream_next = now_ms + 3 * 3600 * 1000
+        # Dreaming 的证据水位与普通记忆批次独立，绝不因反思成功跳过普通整理的消息。
+        extras = {k: v for k, v in parsed.items() if k not in ('mem_auto', 'remove_live_ids') and v and v != 'normal'}
+        self.cfg['dream_day'] = today
+        self.cfg['dream_state'] = dict(state, success=now, live=maintenance.digest(maintenance.live_text(self.cfg)),
+                                        status='updated' if changed or extras else 'unchanged', pending=extras)
         self.save_chat()
-        self._changed()
+        if extras:
+            self._dream_deliver(self.now().date().isoformat())
+        if changed or extras:
+            self._changed()
         if changed:
             self._push()
+
+    def _dream_deliver(self, today):
+        """仅重放已校验的本地成果，不重发模型。清空聊天或过期后不再恢复。"""
+        state = self.cfg['dream_state']
+        deadline = comm_book._int(state.get('success')) + 24 * maintenance.HOUR
+        retry = {}
+        if self._ms() < deadline:
+            retry = self._apply_dream_extras(state['pending'], state.get('day') or today)
+        attempts = comm_book._int(state.get('deliveries')) + 1
+        self.cfg['dream_state'] = {k: v for k, v in state.items() if k not in ('pending', 'deliver_after')}
+        if retry and attempts < 3:
+            self.cfg['dream_state'].update(pending=retry, deliveries=attempts, deliver_after=self._ms() + 5 * 60_000)
+        elif retry or self._ms() >= deadline:
+            self.cfg['dream_state']['status'] = 'delivery_error'
+        self.save_chat()
 
     def _dream_daily_context(self, today: str) -> str:
         """汇总今日专注/作息与课程简况，作为 Dreaming 夜间预热的轻量输入。"""
@@ -471,27 +524,18 @@ class FlowMixin:
 
     def _dream_local_housekeeping(self):
         """睡眠期零 Token 本地维护：归档超长对话历史、清理 OIT 过期临时文件。"""
-        try:
-            if len(self.messages) > KEEP:
-                from comm.comm_memory import archive_append
-                cut = -(-(len(self.messages) - KEEP) // HISTORY_STEP) * HISTORY_STEP
-                archived = archive_append(self.dir, self.pid, self.messages[:cut])
-                if archived >= 0:
-                    self.cfg["msg_gone"] = int(self.cfg.get("msg_gone") or 0) + sum(
-                        1 for m in self.messages[:cut] if m.get("role") in ("me", "ai") and not m.get("hold"))
-                    self.messages = self.messages[cut:]
-        except Exception as e:      # noqa: BLE001
-            self.log(f"DREAM housekeeping archive FAIL {type(e).__name__}: {e}")
-        try:
+        # 归档沿用 save_chat；自检或自定义数据目录不碰正式临时目录。
+        yesterday = (self.now().date() - timedelta(days=1)).isoformat()
+        if str((self.cfg.get('dream_notes') or {}).get('day') or '') < yesterday:
+            self.cfg['dream_notes'] = {}
+        if os.path.normcase(os.path.abspath(self.dir)) == os.path.normcase(os.path.abspath(config.app_data_dir())):
             import tempstore
-            if hasattr(tempstore, "cleanup_stale"):
-                tempstore.cleanup_stale()
-        except Exception as e:      # noqa: BLE001
-            self.log(f"DREAM housekeeping tempstore FAIL {type(e).__name__}: {e}")
+            threading.Thread(target=tempstore.sweep, kwargs={'only': ('misc',)}, daemon=True).start()
 
     def _apply_dream_extras(self, parsed: dict, today: str):
         """将 Dreaming 夜间批处理产出的次日热记忆、主动开口池、生活线、家教捎话与书桌留物落盘。"""
         sender = str(self.persona_name() or "").replace(".txt", "").strip() or "Claudia"
+        retry = {}
         # 1. 次日预热全量卡片（写入聊天 cfg，供次日 Prompt 省 token、主动开口复用与生活线衔接）
         hook = str(parsed.get("tomorrow_hook") or "").strip()
         obs = str(parsed.get("observation") or "").strip()
@@ -524,7 +568,8 @@ class FlowMixin:
                 if added_cards:
                     self.log(f"DREAM indexed {added_cards} topic card(s)")
             except Exception as e:      # noqa: BLE001
-                self.log(f"DREAM topic cards FAIL {type(e).__name__}: {e}")
+                retry['topic_cards'] = topic_cards
+                self.log(f"DREAM topic cards FAIL {type(e).__name__}")
         # 2. 发给课程模块家族家教的简短嘱托（仅在课程模块选中接收来信的预设时生效）
         notes = parsed.get("teacher_notes") or []
         if notes:
@@ -535,7 +580,8 @@ class FlowMixin:
                 if added:
                     self.log(f"DREAM delivered {added} teacher note(s) from {sender}")
             except Exception as e:      # noqa: BLE001
-                self.log(f"DREAM teacher notes FAIL {type(e).__name__}: {e}")
+                retry['teacher_notes'] = notes
+                self.log(f"DREAM teacher notes FAIL {type(e).__name__}")
         # 3. 书桌留物（在用户房间的书桌上放一件小便签/信件/物件，可收入三层储物柜）
         desk_item = parsed.get("desk_item")
         if isinstance(desk_item, dict) and desk_item.get("title") and desk_item.get("content"):
@@ -544,21 +590,25 @@ class FlowMixin:
                 if rstore is None:
                     from comm.comm_room import RoomStore
                     rstore = RoomStore(self.dir)
-                rstore.place_desk_item(
-                    "my_home",
+                placed = rstore.place_desk_item(
+                    "my_home", item_id=maintenance.digest(self.pid, today, desk_item)[:20],
                     title=str(desk_item["title"]),
                     content=str(desk_item["content"]),
                     sender=sender,
                     kind=str(desk_item.get("kind") or "note"),
                 )
+                if not placed:
+                    raise ValueError('留物未写入')
                 if callable(getattr(self, "on_room_changed", None)):
                     try:
                         self.on_room_changed()
                     except Exception as e:      # noqa: BLE001
                         self.log(f"DREAM on_room_changed FAIL {type(e).__name__}: {e}")
-                self.log(f"DREAM placed desk item '{desk_item['title']}' from {sender}")
+                self.log("DREAM placed desk item")
             except Exception as e:      # noqa: BLE001
-                self.log(f"DREAM desk item FAIL {type(e).__name__}: {e}")
+                retry['desk_item'] = desk_item
+                self.log(f"DREAM desk item FAIL {type(e).__name__}")
+        return retry
 
     def conditional_protocol_note(self, kind: str = "user", status=None, pid: str = "",
                                   reading_context: str = "", has_image: bool = False,
@@ -770,7 +820,7 @@ class FlowMixin:
                  f"msgs={len(msgs)} chars={sum(_content_chars(m['content']) for m in msgs) + len(system)}")
         self._changed()
 
-        def used(tokens, cached):
+        def log_usage(tokens, cached):
             self.log(f"USAGE {kind} input={tokens} cached={cached}")
 
         mental_reason = ""
@@ -842,7 +892,7 @@ class FlowMixin:
                     self._reply_events.append((batch, turn, text))
 
             kwargs = dict(max_tokens=CHAT_TOKENS, temperature=CHAT_TEMPERATURE, timeout=CHAT_TIMEOUT,
-                          cache=True, on_usage=used, tools=True, **think_kw)
+                          cache=True, on_usage=log_usage, tools=True, **think_kw)
             if self.chat_fn is ai_assist.chat_messages:
                 kwargs["on_delta"] = round_delta
                 kwargs["room_action"] = same_room
@@ -853,6 +903,9 @@ class FlowMixin:
             level = "high" if mental_task else think_effort_level(why) if why else "medium" if room else "low"
             selected = dict(profile, _task="情景小屋" if room else "日常沟通",
                             _task_effort=level if self.think_auto() else "")
+            # 失败重试、再生成及改写放弃旧分支，工具续轮按本地干净记录重建。
+            if kind in ('retry', 'regen', 'regenerate', 'redo') or turn > 1:
+                selected['_session_reset'] = True
             return fn(selected, system, m, **kwargs)
 
         def work():

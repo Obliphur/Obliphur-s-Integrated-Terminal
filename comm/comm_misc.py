@@ -87,6 +87,9 @@ class MiscMixin:
         self.cfg["mem_ts"] = now_ms
         self.cfg["mem_auto_ts"] = now_ms
         self.cfg["mem_live_ts"] = now_ms
+        from .comm_maintenance import cleared
+        self.cfg["dream_state"] = cleared(self.cfg)
+        self.cfg["mem_batch"] = {}
         self.cfg["dream_day"] = ""
         self.cfg["love"] = love_norm({"ts": self._ms()})   # 新对话: 亲密关系 / 告白 / 信息条数也跟着记忆卡一起清掉 (别的设备一起)
         self.cfg["relationship"] = {}

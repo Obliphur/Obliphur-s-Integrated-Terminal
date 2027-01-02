@@ -1,7 +1,7 @@
 """订阅客户端本地 CLI 适配器.
 
-CLI 会话只保存会话 id；OIT 的可见聊天仍由 comm 自己存档。每次调用只把本轮
-最后一条用户消息交给本地 CLI，历史由 CLI 会话负责保留。
+CLI 会话保存会话标识与历史校验摘要；OIT 的可见聊天仍由 comm 自己存档。
+仅在历史分支一致时续接，失效后使用调用方的干净历史重建。
 """
 
 import base64
@@ -16,7 +16,9 @@ import time
 import threading
 
 import tempstore
+from . import call_trace
 from .ai_common import AIError, CLI_PROVIDERS, PROVIDERS
+from . import session_guard
 
 _MIME_EXT = {
     "image/png": ".png",
@@ -365,6 +367,8 @@ def capabilities(profile: dict = None) -> dict:
         lock = _HELP_PROBES.setdefault(path, threading.Lock())
     with lock:
         cached = _HELP.get(path)
+        if isinstance(profile.get('_cli_timing'), dict):
+            profile['_cli_timing']['probe_cached'] = cached is not None
         if cached is not None:
             return dict(cached)
         for _ in range(2):
@@ -606,6 +610,7 @@ def _parse_codex_events(raw: str) -> tuple[bool, list[str], str, dict, str]:
     saw_event = False
     thread_id = ""
     turn_usage: dict = {}
+    cache_complete = True
     error_msg = ""
     messages: list[tuple[str, str]] = []
     idx_by_id: dict[str, int] = {}
@@ -624,6 +629,10 @@ def _parse_codex_events(raw: str) -> tuple[bool, list[str], str, dict, str]:
         ev_type = str(event.get("type") or "").strip().lower()
         thread_id = thread_id or str(event.get("thread_id") or event.get("threadId") or "")
         if ev_type == "turn.completed" and isinstance(event.get("usage"), dict):
+            cached = event["usage"].get("cached_input_tokens")
+            size = event["usage"].get("input_tokens")
+            if type(cached) is not int or type(size) is not int or not 0 <= cached <= size:
+                cache_complete = False
             for field in ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens"):
                 value = event["usage"].get(field)
                 if type(value) is int and value >= 0:
@@ -660,7 +669,9 @@ def _parse_codex_events(raw: str) -> tuple[bool, list[str], str, dict, str]:
             messages.append((item_id, text))
 
     if turn_usage:
-        turn_usage["input_tokens_details"] = {"cached_tokens": turn_usage.pop("cached_input_tokens", 0)}
+        cached = turn_usage.pop("cached_input_tokens", None)
+        if cache_complete and cached is not None:
+            turn_usage["input_tokens_details"] = {"cached_tokens": cached}
         turn_usage["output_tokens_details"] = {"reasoning_tokens": turn_usage.pop("reasoning_output_tokens", 0)}
     final_texts = [messages[-1][1]] if messages else []
     return saw_event, final_texts, thread_id, turn_usage, error_msg
@@ -719,12 +730,15 @@ def _error(profile: dict, text: str) -> AIError:
     return AIError("network", f"{name} 调用失败" + (": " + msg[-300:] if msg else "."))
 
 
+@call_trace.traced
 def chat_messages(profile: dict, system: str, messages: list, timeout: float = 240.0,
                   max_tokens: int = 4096, session_store=None, session_key: str = "",
                   **_kwargs) -> str:
     """以 JSON 模式调用订阅客户端，并在 session_store 中续接会话。"""
     from .request_policy import record
-    started = time.monotonic()
+    call = profile['_call_trace']
+    started = call.started
+    profile['_on_usage'] = _kwargs.get('on_usage')
     path = command_path(profile)
     if not path:
         record(profile, started, "未发出", "CLI", "0图", "未找到客户端")
@@ -736,24 +750,53 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
     key = str(session_key or profile.get("config_id") or "default")
     model_name = str(profile.get("model") or "").strip()
     sig = hashlib.sha256(f"{model_name}\n{system or ''}".encode("utf-8")).hexdigest()[:16]
-    state = store.get(key) if isinstance(store.get(key), dict) else {}
-    prev_sid = str(state.get("id") or "")
-    prev_model = str(state.get("model") or "").strip()
+    # 从提交到收到有效回执之间不暴露旧标识。超时、解析失败也不得续接可能已改变的远端会话。
+    state = store.pop(key, None)
+    state = state if isinstance(state, dict) else {}
+    prev_sid = str(state.get('id') or '')
+    fingerprint = session_guard.profile_id(profile, path)
+    hashes = profile.get('_session_history')
+    now = int(time.time())
+    sid = ''
     if not has_store:
-        sid = ""
-        context_reason = "stateless"
+        context_reason = 'isolated' if profile.get('_session_isolated') else 'stateless'
+    elif profile.get('_session_reset'):
+        context_reason = 'branch_changed'
     elif not prev_sid:
-        sid = ""
-        context_reason = "new_session"
-    elif prev_model and prev_model != model_name:
-        sid = ""
-        context_reason = "model_changed"
-    elif state.get("sig") != sig:
-        sid = ""
-        context_reason = "system_changed"
+        context_reason = 'compressed' if profile.get('_session_compressed') else 'new_session'
+    elif state.get('model') and state['model'] != model_name:
+        context_reason = 'model_changed'
+    elif state.get('sig') != sig:
+        context_reason = 'system_changed'
+    elif state.get('profile') not in (None, fingerprint):
+        context_reason = 'profile_changed'
+    elif hashes is not None and session_guard.expired(state, now):
+        context_reason = 'expired'
+    elif hashes is not None and not session_guard.valid(state, hashes):
+        context_reason = 'history_changed'
     else:
         sid = prev_sid
-        context_reason = "reused"
+        context_reason = 'resume_attempted'
+
+    def remember(current, text):
+        if sid:
+            reason = 'reused' if current['id'] == sid else 'resume_replaced'
+        else:
+            reason = context_reason
+        if has_store and current['id']:
+            current.update(sig=sig, model=model_name, profile=fingerprint, updated=int(time.time()))
+            if hashes is not None:
+                project = profile.get('_session_visible')
+                try:
+                    session_guard.capture(current, profile.get('_session_next_history', hashes),
+                                          project(text) if project else text,
+                                          profile.get('_session_history_limit', 512))
+                except Exception:
+                    # 投影失败只丢弃续接资格，不能因存储会话而重复请求。
+                    return reason
+                session_guard.prune(store, now)
+            store[key] = current
+        return reason
     # 首次建立会话时用 OIT 的干净历史重建；之后历史留在 Claude Code 会话里。
     is_antigravity = (_label(profile) == "Antigravity")
     is_codex = _is_codex(profile)
@@ -776,7 +819,8 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
         if not prompt:
             raise AIError("format", "没有要发送的消息")
         stdin_text = None
-        timing = profile.get('_cli_timing')
+        external_timing = profile.get('_cli_timing') is not None
+        timing = profile['_cli_timing'] = profile['_cli_timing'] if external_timing else {}
         probe = time.monotonic()
         caps = profile.get('_agy_caps') if is_antigravity else None
         if caps is None:
@@ -838,7 +882,7 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
             "encoding": "utf-8",
             "errors": "replace",
             # Orchestra 已预检并扣除耗时；临近任务截止时不能再把剩余时间抬到 10 秒。
-            "timeout": float(timeout) if is_antigravity and timing is not None else max(10.0, float(timeout)),
+            "timeout": float(timeout) if is_antigravity and external_timing else max(10.0, float(timeout)),
             "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0),
         }
         if stdin_text is not None:
@@ -849,10 +893,10 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
             run_kwargs["cwd"] = cli_cwd
         try:
             actual = requested_effort if caps.get("effort") and effort(profile) != "default" else "默认"
-            started = time.monotonic()
             if profile.get("_course") and profile.get("strict_course") == "on" and actual == "默认" and effort(profile) != "default":
                 record(profile, started, "未发出", "CLI", f"{len(image_paths)}图", "严格模式拒绝降级")
                 raise AIError("config", "当前 CLI 不支持指定推理强度。")
+            call.attempt()
             if timing is not None:
                 timing.update(requested=effort(profile) or 'auto', actual=actual, launch=time.monotonic())
                 run_kwargs['_cli_timing'] = timing
@@ -883,6 +927,8 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
         if cli_logged[0]:
             return
         cli_logged[0] = True
+        from .request_policy import measure
+        measure(profile, usage)
         try:
             from . import usage_log
             usage_log.record_entry(
@@ -892,17 +938,17 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
                 elapsed_ms=int((time.monotonic() - started) * 1000),
                 usage=usage if isinstance(usage, dict) else None,
                 images=len(image_paths), is_course=bool(profile.get("_course")),
-                context_reason=reason_override or context_reason,
-                is_retry=bool(profile.get("_is_retry")),
+                context_reason=reason_override or ('resume_failed' if sid and outcome == '失败' else context_reason),
+                is_retry=bool(profile.get("_is_retry")), **call_trace.metadata(profile),
             )
         except Exception:
             pass
 
     if proc.returncode:
         fail_reason = "resume_failed" if sid else context_reason
-        _log_cli("失败", reason_override=fail_reason)
-        # CLI 失败后丢弃会话 id；下一轮由 OIT 回退或新建会话。
-        store.pop(key, None)
+        # 非零退出也可能含已完成轮次，不能丢失已发生的用量。
+        failed_usage = _parse_codex_events(proc.stdout or '')[3] if is_codex else None
+        _log_cli("失败", failed_usage or None, reason_override=fail_reason)
         raise _error(profile, proc.stderr or proc.stdout)
     raw = (proc.stdout or "").strip()
     data = None
@@ -915,18 +961,11 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
         if is_codex:
             saw_event, texts, thread_id, turn_usage, err_msg = _parse_codex_events(raw)
             if saw_event:
-                from .request_policy import measure
-                if turn_usage:
-                    measure(profile, turn_usage)
                 if texts:
-                    _log_cli(cli_outcome, turn_usage or None)
-                    new_tid = thread_id or sid
-                    if has_store and new_tid:
-                        store[key] = {"id": new_tid, "sig": sig, "model": model_name, "updated": int(time.time())}
+                    reason = remember({'id': thread_id or sid}, texts[-1])
+                    _log_cli(cli_outcome, turn_usage or None, reason_override=reason)
                     return texts[-1]
                 _log_cli("失败", turn_usage or None, reason_override=("resume_failed" if sid else context_reason))
-                if sid:
-                    store.pop(key, None)
                 if err_msg:
                     raise AIError("network", f"{_label(profile)} 调用失败: {err_msg}")
                 raise AIError("format", f"{_label(profile)} 没有返回内容.")
@@ -950,7 +989,6 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
     if not isinstance(data, dict):
         _log_cli("失败")
         raise AIError("format", f"{_label(profile)} 返回了无法识别的内容.")
-    from .request_policy import measure
     new_id = str(data.get("session_id") or data.get("sessionId") or data.get("conversation_id") or data.get("conversationId")
                  or data.get("thread_id") or data.get("threadId") or sid or "")
     current = {"id": new_id, "sig": sig, "model": model_name, "updated": int(time.time())}
@@ -964,15 +1002,11 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
         usage = agy_usage(state if sid else None, current, usage)
         if (failed or not result) and sid and sid == new_id and 'agy_totals' in current:
             store[key] = current
-    if not failed or is_antigravity:
-        measure(profile, usage)
     if failed:
         _log_cli("失败", usage)
         raise _error(profile, str(data.get("error") or data.get("result") or data.get("response") or ""))
     if not result:
         _log_cli("失败", usage)
         raise AIError("format", f"{_label(profile)} 没有返回内容.")
-    _log_cli(cli_outcome, usage)
-    if has_store and new_id:
-        store[key] = current
+    _log_cli(cli_outcome, usage, reason_override=remember(current, result))
     return result

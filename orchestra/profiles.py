@@ -219,7 +219,7 @@ class Catalog:
                         shutil.rmtree(folder,ignore_errors=True)
                     require(reply.strip(),'客户端返回空内容')
                     return dict(ok=True,detail=exe+' · '+('文字对话' if provider=='agy' else 'MCP 可配置'+(' · 支持图片' if provider=='codex' else '')))
-                reply = ai.chat(profile, "仅回复 OK。", "连接测试", timeout=40)
+                reply = ai.chat(dict(profile, _origin='orchestra'), "仅回复 OK。", "连接测试", timeout=40)
         except ai.AIError as exc:
             if profile.get('preset') in CLI or profile.get('protocol') == 'cli':
                 raise ValueError(str(exc) or "客户端调用失败，请检查登录状态和模型配置") from exc

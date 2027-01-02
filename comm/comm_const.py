@@ -142,7 +142,7 @@ DEFAULTS = {"persona": "", "show_avatar": True, "coread_link": {}, "coread_offer
             "snapshot_aspect": "16:9",                      # 小屋记录默认画幅比例
             "snapshot_size": "1K",                          # 小屋记录默认分辨率档位
             "mem_auto": "", "mem_live": "", "mem_fixed": [], "mem_upto": 0, "mem_ts": 0,  # 长期摘要、实时事件与系统固定记录
-            "mem_auto_ts": 0, "mem_live_ts": 0, "dream_day": "",                          # 拆分双端记忆时间戳与每日 Dreaming 日期
+            "mem_auto_ts": 0, "mem_live_ts": 0, "dream_day": "", "dream_state": {}, "mem_batch": {},  # 拆分双端记忆时间戳与每日 Dreaming 日期
             "shift": [],                                     # 起点平移记录 (跟着聊天对象走, 同步; 不改人设文件)
             "sleep_delay": [],                               # 睡眠延迟记录 (跟着聊天对象走, 同步)
             "tired_break": [],                               # 人设"我累了"额外休息记录 (每天最多一次, 计入休息时间余额, 同步)
@@ -160,7 +160,7 @@ DEFAULTS = {"persona": "", "show_avatar": True, "coread_link": {}, "coread_offer
 # (claudia_base / routine_base / background_base) 判断, 以后改默认人设再按需往里放.
 CLAUDIA_LEGACIES = ()
 ROUTINE_LEGACIES = ()
-CHAT_KEYS = ("interaction", "clear_ts", "retry", "pro_key", "mem_auto", "mem_live", "mem_fixed", "mem_upto", "mem_ts", "mem_auto_ts", "mem_live_ts", "dream_day", "dream_notes", "memory_book", "life_progress_day", "cut_until", "love", "relationship", "msg_gone", "shift", "sleep_delay", "tired_break", "subagents", "cli_sessions")   # 跟着聊天对象走的几项 (存在各自的聊天文件里)
+CHAT_KEYS = ("interaction", "clear_ts", "retry", "pro_key", "mem_auto", "mem_live", "mem_fixed", "mem_upto", "mem_ts", "mem_auto_ts", "mem_live_ts", "dream_day", "dream_state", "mem_batch", "dream_notes", "memory_book", "life_progress_day", "cut_until", "love", "relationship", "msg_gone", "shift", "sleep_delay", "tired_break", "subagents", "cli_sessions")   # 跟着聊天对象走的几项 (存在各自的聊天文件里)
 
 
 

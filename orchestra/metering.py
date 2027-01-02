@@ -161,8 +161,8 @@ def measure(ctx, message, raw, rates, failed=False):
         u = {}
     stats = parse_usage(u)
     i, o = stats['input_tokens'], stats['output_tokens']
-    c = stats['cached_tokens'] or u.get('cached_tokens') or u.get('cached_input_tokens') or 0
-    missing_i = not any(type(u.get(k)) is int for k in ('input_tokens', 'prompt_tokens', 'promptTokenCount'))
+    c = stats['cached_tokens']
+    missing_i = not stats['input_reported']
     missing_o = not any(type(u.get(k)) is int for k in ('output_tokens', 'completion_tokens', 'candidatesTokenCount'))
     if missing_i and not failed:
         i = estimate(ctx.get('meter_prompt', message))

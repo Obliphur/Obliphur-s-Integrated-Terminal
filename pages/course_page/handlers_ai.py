@@ -347,6 +347,8 @@ class _AIHandlersMixin:
                         image_data=resolved_images,
                         image_metas=all_metas or None,
                         practice_axes=body.get("practice_axes") if body.get("practice_mode") else None,
+                        exercise_id=exercise_id if body.get("practice_mode") else "",
+                        independent_test=is_independent_test,
                         review_count=review_count,
                         review_mode=review_mode,
                         fallback_profile=fallback,

@@ -93,8 +93,8 @@ def clip_message(text: str, limit: int = MAX_MSG_CHARS) -> str:
 
 def cache_layout(profile: dict, system: str, dynamic: str, msgs: list) -> tuple:
     """system 和会变的内容怎么放. 所有走提示缓存的家族 (Claude / ChatGPT / Gemini / DeepSeek) 都保持 system 纯静态:
-    记忆卡 / 联合行动 / 首轮身份背景不放进 system, 贴到最后一条用户消息里; other 家族照旧放 system."""
-    if ai_assist.cache_plan(profile)["static_system"]:
+    记忆卡 / 联合行动 / 首轮身份背景不放进 system, 贴到最后一条用户消息里；CLI 续接也沿用静态签名，其余 API 照旧放 system."""
+    if ai_assist.is_cli_profile(profile) or ai_assist.cache_plan(profile)["static_system"]:
         if dynamic:
             if msgs and msgs[-1]["role"] == "user":
                 msgs[-1]["content"] += dynamic

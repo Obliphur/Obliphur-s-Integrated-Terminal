@@ -1589,7 +1589,7 @@ def _selftest():
     assert ai_assist.usage_of({"usage": {"input_tokens": 10, "cache_read_input_tokens": 90, "cache_creation_input_tokens": 5}}) == (105, 90)
     assert ai_assist.usage_of({"usage": {"prompt_tokens": 200, "prompt_cache_hit_tokens": 150}}) == (200, 150)
     assert ai_assist.usage_of({"usage": {"prompt_tokens": 200, "prompt_tokens_details": {"cached_tokens": 128}}}) == (200, 128)
-    assert ai_assist.usage_of({}) == (0, 0) and ai_assist.usage_of({"usage": "x"}) == (0, 0)
+    assert ai_assist.usage_of({}) == (None, None) and ai_assist.usage_of({"usage": "x"}) == (None, None)
 
     # 单次回复代替分条二次调用；旧设置与同步字段均不能恢复续发。
     assert "两次API由OIT分别调用" not in prefix_prompt()

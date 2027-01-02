@@ -126,7 +126,7 @@ class SchedMixin:
                         "tool_allowlist": ("oit_reply", "oit_memory_search"),
                     } if self.chat_fn is ai_assist.chat_messages else {})
                     level = "high" if think_kw else "medium" if same_room else "low"
-                    selected = dict(profile, _task="后台沟通", _task_effort=level if self.think_auto() else "")
+                    selected = dict(profile, _module="comm", _is_bg=True, _task="后台沟通", _task_effort=level if self.think_auto() else "")
                     return self.chat_fn(selected, system, convo, max_tokens=CHAT_TOKENS, temperature=CHAT_TEMPERATURE,
                                         timeout=CHAT_TIMEOUT, cache=True,
                                         on_usage=lambda t, c: self.log(f"USAGE bg-{kind} input={t} cached={c}"), tools=True, **extra_kw, **think_kw)

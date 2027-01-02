@@ -2367,7 +2367,7 @@ class CommTest {
         assertEquals(105L to 90L, Ai.usageOf(JSONObject("""{"usage":{"input_tokens":10,"cache_read_input_tokens":90,"cache_creation_input_tokens":5}}""")))
         assertEquals(200L to 150L, Ai.usageOf(JSONObject("""{"usage":{"prompt_tokens":200,"prompt_cache_hit_tokens":150}}""")))
         assertEquals(200L to 128L, Ai.usageOf(JSONObject("""{"usage":{"prompt_tokens":200,"prompt_tokens_details":{"cached_tokens":128}}}""")))
-        assertEquals(0L to 0L, Ai.usageOf(JSONObject("{}")))
+        assertEquals(null to null, Ai.usageOf(JSONObject("{}")))
     }
 
     /** 非正在聊天的对象也会主动发消息 (开关 bgPro, 默认开); 每个对象可以禁止 (setMuted). */
@@ -3610,7 +3610,7 @@ class CommTest {
         assertEquals("anthropic", Ai.FAMILY_PROTOCOL[Ai.familyOf(cu.copy(family = "claude"))])
         // Gemini 原生用量字段
         assertEquals(120L to 80L, Ai.usageOf(JSONObject("""{"usageMetadata":{"promptTokenCount":120,"cachedContentTokenCount":80}}""")))
-        assertEquals(10L to 0L, Ai.usageOf(JSONObject("""{"usageMetadata":{"promptTokenCount":10}}""")))
+        assertEquals(10L to null, Ai.usageOf(JSONObject("""{"usageMetadata":{"promptTokenCount":10}}""")))
         // prompt_cache_key 稳定, 前缀变了就变
         assertEquals(Ai.cacheKey("SYS", "gpt-4o"), Ai.cacheKey("SYS", "gpt-4o"))
         assertTrue(Ai.cacheKey("SYS", "gpt-4o") != Ai.cacheKey("SYS2", "gpt-4o"))
@@ -3661,6 +3661,11 @@ class CommTest {
                         method == "GET" && path == "/v1/models" -> reply(out, 200, """{"data":[{"id":"gemini-test","context_length":262144}]}""")
                         method == "GET" -> reply(out, 200, bing)
                         path.startsWith("/nosearch") -> reply(out, 400, """{"error":{"message":"unknown tool"}}""")
+                        path.startsWith("/drops") -> when {
+                            JSONObject(req).has("stream_options") -> reply(out, 400, "unsupported stream_options")
+                            JSONObject(req).optBoolean("stream") -> reply(out, 400, "unsupported stream")
+                            else -> reply(out, 200, """{"choices":[{"message":{"content":"已降级"}}]}""")
+                        }
                         path.startsWith("/legacy") -> reply(out, 200, """{"choices":[{"message":{"content":"完整 JSON"}}]}""")
                         path.startsWith("/stream-error") -> reply(out, 200, "data: {\"error\":{\"message\":\"overloaded\"}}\n\n")
                         path.startsWith("/broken") -> reply(out, 200, "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n")
@@ -3764,10 +3769,16 @@ class CommTest {
             assertEquals("流式工具", ToolProtocol.args(streamedTool).optString("text"))
             assertEquals("流式工具", toolParts.joinToString(""))
             seen.clear()
+            val drops = pf.copy(baseUrl = "$base/drops")
+            assertEquals("已降级", Ai.chatMessages(drops, "SYS", m1, onDelta = {}))
+            assertEquals(3, seen.size)
+            val droppedKey = com.obliphur.oit.ai.RequestPolicy.scope(drops, Ai.endpoint(drops))
+            assertTrue(droppedKey in Ai.STREAM_OPTS_REJECT && droppedKey in Ai.STREAM_REJECT)
+            seen.clear()
             val legacyProfile = pf.copy(baseUrl = "$base/legacy")
             assertEquals("完整 JSON", Ai.chatMessages(legacyProfile, "SYS", m1, onDelta = {}))
             assertTrue(JSONObject(seen.single().second).optBoolean("stream"))
-            assertTrue(Ai.STREAM_REJECT.contains(Ai.endpoint(legacyProfile)))
+            assertTrue(Ai.STREAM_REJECT.contains(com.obliphur.oit.ai.RequestPolicy.scope(legacyProfile, Ai.endpoint(legacyProfile))))
             for ((profile, expected) in listOf(
                 pf.copy(baseUrl = "$base/plain-think") to "hello world",
                 pf.copy(baseUrl = "$base/plain-gemini", protocol = "gemini") to "正式正文"

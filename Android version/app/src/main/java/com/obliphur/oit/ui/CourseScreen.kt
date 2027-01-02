@@ -1394,7 +1394,7 @@ private fun Classroom(
                     val qBytes = if (action in listOf("grade", "ask")) loadQuestionImageBytes(exerciseImageRefs, compressed = (action == "ask")) else emptyList()
                     val userBytes = attached.map { it.bytes }
                     val rawReply = withAnswerImages(qBytes + userBytes) {
-                        Ai.chatMessages(profile.copy(taskEffort = "high"), system, context + ("user" to finalUser),
+                        Ai.chatMessages(profile.copy(taskEffort = "high", module = "course"), system, context + ("user" to finalUser),
                             maxTokens = 3000, temperature = if (action == "generate") 0.75 else 0.2,
                             cache = action in listOf("ask", "lesson_start", "grade")).trim()
                     }
@@ -1414,7 +1414,7 @@ private fun Classroom(
                                 if (imgPrompt.isNotEmpty()) {
                                     val ratio = obj.optString("image_aspect_ratio", "4:3").trim().ifBlank { "4:3" }
                                     val caption = obj.optString("image_caption").trim().take(120)
-                                    val (rawBytes, mime) = Ai.generateImage(imageGenProfile, imgPrompt, aspectRatio = ratio, imageSize = "1K")
+                                    val (rawBytes, mime) = Ai.generateImage(imageGenProfile.copy(task = "课程配图", module = "course"), imgPrompt, aspectRatio = ratio, imageSize = "1K")
                                     val mediaStore = CourseMediaStore(OitApp.instance.core.dir)
                                     val meta = JSONObject().put("role", "question").put("caption", caption).put("prompt", imgPrompt.take(240))
                                     val rec = mediaStore.putBytes(rawBytes, mime = mime, makeThumb = true, enqueuePush = true, meta = meta)

@@ -2831,7 +2831,8 @@ class RoomStore(PackageMixin):
 
     # ---- 三层储物柜与书桌留物 ----
 
-    def place_desk_item(self, room_id: str, *, title: str, content: str, sender: str = "", kind: str = "note") -> dict | None:
+    def place_desk_item(self, room_id: str, *, title: str, content: str, sender: str = "", kind: str = "note",
+                        item_id: str = "") -> dict | None:
         """在指定房间的书桌上放置一件小物件/便签/来信。"""
         room = self.rooms.get(room_id)
         if not isinstance(room, dict):
@@ -2843,8 +2844,15 @@ class RoomStore(PackageMixin):
         clean_kind = str(kind or "note").strip().lower()
         if clean_kind not in ("note", "letter", "item"):
             clean_kind = "note"
+        if item_id:
+            # 夜间成果恢复可能发生在物件已收入储物柜之后。
+            layers = (room.get('cabinet') or {}).get('layers') or {}
+            for items in (room.get('desk_items') or [], *layers.values()):
+                for old in items:
+                    if old.get('id') == item_id:
+                        return copy.deepcopy(old)
         entry = {
-            "id": uuid.uuid4().hex[:10],
+            "id": item_id or uuid.uuid4().hex[:10],
             "title": clean_title,
             "content": clean_content,
             "sender": str(sender or "").strip()[:40],

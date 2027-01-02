@@ -506,7 +506,7 @@ class ToolProtocolTest {
         worker.start()
         try {
             val p = Profile(provider = "custom", baseUrl = "http://127.0.0.1:${server.localPort}/v1", protocol = "openai", model = "gemini-4-neon-xhigh", apiKey = "k", family = "other")
-            Ai.MAX_TOKENS_REJECT.remove(Ai.endpoint(p))
+            Ai.MAX_TOKENS_REJECT.remove(RequestPolicy.scope(p, Ai.endpoint(p)))
             val reply = ToolProtocol.chat(p, "sys", listOf("user" to "hi"), 8192, 0.8, 5000, cache = false, onUsage = null, think = true, web = false)
             assertEquals("恢复成功", ToolProtocol.text(reply))
             assertEquals(listOf(32768, 65536), seenTokens)

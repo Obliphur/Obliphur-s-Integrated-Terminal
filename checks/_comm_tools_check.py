@@ -863,7 +863,7 @@ def api_edge_case_checks():
     # 3. 无关 400 不得污染 STREAM_REJECT / CACHE_REJECT
     p_bad = {"protocol": "openai", "provider": "custom", "family": "other",
              "base_url": "https://example.invalid/v1", "model": "bad-400-test", "api_key": "k"}
-    ep = ai_http.endpoint(p_bad)
+    ep = ai_http.policy.scope(p_bad, ai_http.endpoint(p_bad))
     ai_http.STREAM_REJECT.discard(ep)
     ai_http.CACHE_REJECT.discard(ep)
     with patch.object(ai_http, "_send_stream", side_effect=ai_assist.AIError("http", "服务商返回 400: context length exceeded")), \
@@ -1026,7 +1026,7 @@ def api_edge_case_checks():
         assert exc.kind == "upstream"
         assert "overloaded_error" in exc.message and "Overloaded" in exc.message and "key-secret-999" not in exc.message, exc.message
 
-    ep_retry = ai_http.endpoint(p_anth)
+    ep_retry = ai_http.policy.scope(p_anth, ai_http.endpoint(p_anth))
     ai_http.STREAM_REJECT.discard(ep_retry)
     send_ok = {"content": [{"type": "tool_use", "id": "call_ok", "name": "oit_reply", "input": {"text": "重试成功"}}]}
     with patch.object(ai_http, "_send_stream", side_effect=ai_assist.AIError("upstream", "服务商在流式响应中返回错误: overloaded_error")), \
@@ -1305,7 +1305,7 @@ if __name__ == "__main__":
     # 提升后的 max_tokens 遇 400 能回落到原值并记住 MAX_TOKENS_REJECT
     p_cap = {"protocol": "openai", "provider": "custom", "family": "other",
              "base_url": "https://cap400.example/v1", "model": "gemini-4-neon-xhigh", "api_key": "k"}
-    ep_cap = ai_http.endpoint(p_cap)
+    ep_cap = ai_http.policy.scope(p_cap, ai_http.endpoint(p_cap))
     ai_http.MAX_TOKENS_REJECT.discard(ep_cap)
     cap_tokens = []
 

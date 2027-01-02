@@ -89,7 +89,7 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 9
         return _cli_chat_messages(profile, system, messages, timeout=timeout, max_tokens=max_tokens,
                                   session_store=profile.get("_session_store"),
                                   session_key=profile.get("_session_key", ""), think=think,
-                                  tools=tools, web=web)
+                                  tools=tools, web=web, on_usage=on_usage)
     return _api_chat_messages(profile, system, messages, timeout=timeout, opener=opener,
                               max_tokens=max_tokens, temperature=temperature, cache=cache,
                               on_usage=on_usage, think=think, web=web, tools=tools, on_delta=on_delta,
@@ -542,7 +542,7 @@ def _selftest():
         assert chat_messages(pc, "SYS", [{"role": "user", "content": "hi"}], cache=True) == \
             '{"domains":["bilibili.com"],"apps":["steam.exe"]}'
         assert "cache_control" not in json.dumps(seen[-1][2])
-        assert endpoint(pc) in CACHE_REJECT
+        assert _ai_http.policy.scope(pc, endpoint(pc)) in CACHE_REJECT
         # 模型类型 → 缓存策略: 一家只走自己的一条路, 不把别家的字段带进来
         mm = [{"role": "user", "content": "hi"}]
         assert family_of({"provider": "custom", "model": "gemini-3.5-flash",
@@ -591,7 +591,7 @@ def _selftest():
         except AIError as e:
             assert "拦截" in e.message
         assert usage_of({"usageMetadata": {"promptTokenCount": 120, "cachedContentTokenCount": 80}}) == (120, 80)
-        assert usage_of({"usageMetadata": {"promptTokenCount": 10}}) == (10, 0)
+        assert usage_of({"usageMetadata": {"promptTokenCount": 10}}) == (10, None)
         # 原生 Gemini 端到端: 路径 / Key 请求头 / 请求体 / 缓存用量
         gp = {"base_url": base, "model": "gemini-3.5-flash", "protocol": "gemini", "api_key": "gk", "provider": "custom"}
         us = []
@@ -942,7 +942,7 @@ def _selftest():
     class _JsonResponse(_SseResponse):
         headers = {"Content-Type": "application/json; charset=utf-8"}
 
-    rejected_endpoint = _ai_http.endpoint(stream_profile)
+    rejected_endpoint = _ai_http.policy.scope(stream_profile, _ai_http.endpoint(stream_profile))
     _ai_http.STREAM_REJECT.discard(rejected_endpoint)
     legacy = _ai_http._send_stream(stream_profile, {}, 10, _SseOpener(
         '{"choices":[{"message":{"content":"完整 JSON"}}]}'.encode("utf-8"), _JsonResponse), lambda _text: None)
@@ -998,14 +998,14 @@ def _selftest():
     ), "OpenAI 中转的 Gemini 模型不得发送 Anthropic thinking 字段"
 
     real_stream, real_send = _ai_http._send_stream, _ai_http._send
-    _ai_http.STREAM_REJECT.discard(_ai_http.endpoint(stream_profile))
+    _ai_http.STREAM_REJECT.discard(rejected_endpoint)
     try:
         def rejected(*_args, **_kwargs): raise AIError("http", "服务商返回 400:不支持 stream")
         _ai_http._send_stream = rejected
         _ai_http._send = lambda *_args, **_kwargs: {"choices": [{"message": {"content": "完整响应"}}]}
         assert _ai_http._chat_once(stream_profile, "sys", [{"role": "user", "content": "x"}], 10, None,
                                    20, 0.2, False, None, False, on_delta=lambda _text: None) == "完整响应"
-        assert _ai_http.endpoint(stream_profile) in _ai_http.STREAM_REJECT
+        assert rejected_endpoint in _ai_http.STREAM_REJECT
     finally:
         _ai_http._send_stream, _ai_http._send = real_stream, real_send
     return "ai_assist selftest OK"

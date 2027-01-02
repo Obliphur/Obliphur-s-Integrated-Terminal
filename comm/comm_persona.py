@@ -266,6 +266,7 @@ def mem_fields(d) -> dict:
     """聊天状态里的记忆卡 (旧文件没有这几项 → 空)."""
     d = d if isinstance(d, dict) else {}
     from .comm_interaction import interaction_norm
+    from ai_assist.session_guard import local_sessions
     agents = {}
     raw_agents = d.get("subagents") if isinstance(d.get("subagents"), dict) else {}
     for role, sessions in raw_agents.items():
@@ -298,6 +299,8 @@ def mem_fields(d) -> dict:
             "mem_auto_ts": auto_ts,
             "mem_live_ts": live_ts,
             "dream_day": str(d.get("dream_day") or "")[:10],
+            "dream_state": dict(d["dream_state"]) if isinstance(d.get("dream_state"), dict) else {},
+            "mem_batch": dict(d["mem_batch"]) if isinstance(d.get("mem_batch"), dict) else {},
             "memory_book": dict(d["memory_book"]) if isinstance(d.get("memory_book"), dict) else {},
             "dream_notes": dict(d.get("dream_notes") or {}) if isinstance(d.get("dream_notes"), dict) else {},
             "life_progress_day": str(d.get("life_progress_day") or "")[:10],
@@ -308,6 +311,7 @@ def mem_fields(d) -> dict:
             "sleep_delay": sleep_delay_norm(d.get("sleep_delay")),
             "tired_break": tired_break_norm(d.get("tired_break")),
             "msg_gone": max(0, int(d.get("msg_gone") or 0)),
+            "cli_sessions": local_sessions(d.get("cli_sessions")),
             "subagents": agents}      # 短期子代理上下文, 每个会话最多五轮
 
 

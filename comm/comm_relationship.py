@@ -140,11 +140,11 @@ class RelationshipMixin:
             pass
         # 先保最新 history，再去重装填 archive，确保序列化 JSON 严格小于 ai_subagent 48K 硬截断上限
         base_payload = {
-            "now": now.isoformat(),
             "persona_rules": selected_rules,
             "memory": [self.cfg.get("mem_auto", ""), self.cfg.get("mem_live", "")],
             "archive": [],
             "history": [],
+            "now": now.isoformat(),
         }
         budget = 46000 - len(json.dumps(base_payload, ensure_ascii=False))
         seen_keys = set()
@@ -183,7 +183,7 @@ class RelationshipMixin:
         def work():
             subject = None
             try:
-                raw = ai_assist.subagent_invoke(profile, "relationship", task, max_tokens=2200,
+                raw = ai_assist.subagent_invoke(dict(profile, _module="memory"), "relationship", task, cache=True, max_tokens=2200,
                                                temperature=0, timeout=CHAT_TIMEOUT, chat=call)
                 text = str(raw or "").strip()
                 m_fence = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", text, re.I)

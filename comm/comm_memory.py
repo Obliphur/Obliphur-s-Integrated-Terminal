@@ -86,7 +86,7 @@ _LECTURE_PROTECT_RE = re.compile(r"(说教|改变目标|未完成|改造|习惯�
 DREAM_PROMPT = (
     "你是 OIT 沟通模块的离线睡眠期记忆整理器（Dreaming）。\n"
     "给你「当前时间」「对方的人设（仅看记忆保留规则）」「现有长期记忆摘要（mem_auto）」「当前实时事件（mem_live，带 [#E*] 编号）」"
-    "「近期完整对话记录」以及可选的「今日学习/专注简况」。请做一次冷静的向后反思与次日预热整合，只输出一个 JSON 对象，不要解释、不要 Markdown 代码块。\n"
+    "「近期新增对话记录」以及可选的「今日学习/专注简况」。请做一次冷静的向后反思与次日预热整合，只输出一个 JSON 对象，不要解释、不要 Markdown 代码块。\n"
     "JSON 字段：\n"
     '  {"mem_auto": "更新后的长期记忆摘要（纯文本，每条以 - 开头，不超过 40 字，最多 15 条）", '
     '"remove_live_ids": ["可安全清理的实时事件编号，如 E1；没有则空数组 []"], '
@@ -985,6 +985,15 @@ def parse_dream_result(raw: str) -> dict | None:
         return None
     if not isinstance(obj, dict):
         return None
+    text_keys = ('mem_auto', 'tomorrow_hook', 'observation', 'tomorrow_tone', 'today_brief',
+                 'yesterday_recap', 'study_warmup', 'focus_guard')
+    list_keys = ('memories', 'remove_live_ids', 'teacher_notes', 'proactive_pool', 'life_plan', 'topic_cards')
+    if not (set(obj).intersection((*text_keys, *list_keys, 'desk_item')) or obj.get('no_change') is True):
+        return None
+    if (any(k in obj and not isinstance(obj[k], str) for k in text_keys)
+            or any(k in obj and not isinstance(obj[k], list) for k in list_keys)
+            or not isinstance(obj.get('desk_item'), (dict, type(None)))):
+        return None
     mem_auto = str(obj.get("mem_auto") or "").strip()
     raw_ids = obj.get("remove_live_ids")
     remove_ids = []
@@ -1188,7 +1197,7 @@ def format_dream_brief_block(dream_notes: dict, today: str) -> str:
     return "\n".join(parts)
 
 
-def apply_dream_live_removals(mem_live: str, remove_ids: list[str]) -> tuple[str, list[str]]:
+def apply_dream_live_removals(mem_live: str, remove_ids: list[str], *, today: str = '') -> tuple[str, list[str]]:
     """安全应用 Dreaming 建议清理的实时事件编号：硬保护说教未完成类条目。"""
     if not remove_ids or not mem_live:
         return mem_live, []
@@ -1197,7 +1206,8 @@ def apply_dream_live_removals(mem_live: str, remove_ids: list[str]) -> tuple[str
     kept = []
     removed = []
     for eid, body in entries:
-        if eid and eid.upper() in want and not _LECTURE_PROTECT_RE.search(body):
+        future = re.search(r'\[回访[:：](\d{4}-\d\d-\d\d)\]', body) if today else None
+        if eid and eid.upper() in want and not _LECTURE_PROTECT_RE.search(body) and not (future and future[1] > today):
             removed.append(eid.upper())
             continue
         kept.append((eid, body))

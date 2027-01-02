@@ -609,7 +609,7 @@ object ToolProtocol {
     }
 
     fun chat(p: Profile, system: String, messages: List<Pair<String, String>>, maxTokens: Int, temperature: Double, timeoutMs: Int,
-             cache: Boolean, onUsage: ((Long, Long) -> Unit)?, think: Boolean, web: Boolean, onDelta: ((String) -> Unit)? = null,
+             cache: Boolean, onUsage: ((Long?, Long?) -> Unit)?, think: Boolean, web: Boolean, onDelta: ((String) -> Unit)? = null,
              readingTools: Boolean = true, answerImage: Boolean = true, roomAction: Boolean = false): String {
         var history = messages
         val ep = RequestPolicy.scope(p, Ai.endpoint(p))
@@ -623,11 +623,12 @@ object ToolProtocol {
         Ai.preparedImageCache.set(HashMap())
         try {
         for (round in 0..(Ai.WEB_ROUNDS + 2)) {
-            var useCache = cache && ep !in Ai.CACHE_REJECT
+            var useCache = cache && p.allowPromptCache && ep !in Ai.CACHE_REJECT
             var useThink = think && !disableThink && maxTokens > Ai.THINK_BUDGET
             var useStream = onDelta != null && !disableStream && ep !in Ai.STREAM_REJECT
             var reqMaxTokens = if (ep in Ai.MAX_TOKENS_REJECT) maxTokens else Ai.effectiveMaxTokens(p, maxTokens, useThink)
-            var lastDropped = ""
+            var omitUsage = ep in Ai.STREAM_OPTS_REJECT
+            val dropped = mutableSetOf<RejectedCapabilities>()
             var upstreamRetried = false
             var truncationRetries = 0
             var response: JSONObject? = null
@@ -635,21 +636,18 @@ object ToolProtocol {
                 var emitted = false
                 val deltaHook: ((String) -> Unit)? = if (useStream && onDelta != null) {
                     { text ->
-                        if (text.isNotEmpty()) emitted = true
+                        if (text.isNotEmpty()) { emitted = true; RequestPolicy.firstDelta() }
                         onDelta(text)
                     }
                 } else onDelta
                 val body = applyBody(Ai.buildBody(p, system, history, reqMaxTokens, temperature, useCache, false, useThink), p.protocol, history, web && searchCount < Ai.WEB_ROUNDS, roomAction = roomAction, readingTools = readingTools, answerImage = answerImage, profile = p)
                 try {
-                    response = RequestPolicy.dispatch(p, body) { if (useStream) Ai.sendStream(p, it, timeoutMs, deltaHook!!) else Ai.send(p, it, timeoutMs) }
-                    if (!useStream) Ai.checkResponseFinish(response, p.protocol)
-                    if (lastDropped == "stream") Ai.STREAM_REJECT.add(ep)
-                    else if (lastDropped == "cache") Ai.CACHE_REJECT.add(ep)
-                    else if (lastDropped == "max_tokens") Ai.MAX_TOKENS_REJECT.add(ep)
+                    response = RequestPolicy.dispatch(p, body, onUsage) { if (useStream) Ai.sendStream(p, it, timeoutMs, deltaHook!!, omitUsage = omitUsage) else Ai.send(p, it, timeoutMs) }
+                    dropped.forEach { it.add(ep) }
                     break
                 }
                 catch (e: AiError) {
-                    if (e.truncated && truncationRetries < 1) {
+                    if (e.truncated && p.module != "memory" && truncationRetries < 1) {
                         if (reqMaxTokens < 65536) {
                             truncationRetries++
                             reqMaxTokens = minOf(65536, maxOf(reqMaxTokens * 2, 16384))
@@ -663,22 +661,23 @@ object ToolProtocol {
                             continue
                         }
                     }
-                    if (useStream && e.kind == "upstream" && !emitted && !upstreamRetried) {
+                    if (useStream && e.kind == "upstream" && !e.hasUsage && !emitted && !upstreamRetried) {
                         upstreamRetried = true
                         useStream = false
                         Thread.sleep(minOf(1500L, maxOf(0L, timeoutMs.toLong() / 30L)))
                         continue
                     }
-                    if (e.kind != "http" || !(e.message ?: "").startsWith("服务商返回 400")) throw e
+                    if (e.kind != "http" || !listOf("服务商返回 400", "服务商返回 422").any { e.message.orEmpty().startsWith(it) }) throw e
                     if (!RequestPolicy.transportError(e.message.orEmpty())) throw e
-                    if (useStream && e.message.orEmpty().contains("stream", true)) { useStream = false; lastDropped = "stream" }
-                    else if (useCache && e.message.orEmpty().contains("cache", true)) { useCache = false; lastDropped = "cache" }
-                    else if (reqMaxTokens > maxTokens) { reqMaxTokens = maxTokens; lastDropped = "max_tokens" }
+                    if (useStream && !omitUsage && p.protocol == "openai" && Regex("stream_options|include_usage", RegexOption.IGNORE_CASE).containsMatchIn(e.message.orEmpty())) {
+                        omitUsage = true; dropped.add(Ai.STREAM_OPTS_REJECT)
+                    } else if (useStream && e.message.orEmpty().contains("stream", true)) { useStream = false; dropped.add(Ai.STREAM_REJECT) }
+                    else if (useCache && e.message.orEmpty().contains("cache", true)) { useCache = false; dropped.add(Ai.CACHE_REJECT) }
+                    else if (reqMaxTokens > maxTokens && Regex("max_tokens|max_completion_tokens|maxOutputTokens|max_output_tokens", RegexOption.IGNORE_CASE).containsMatchIn(e.message.orEmpty())) { reqMaxTokens = maxTokens; dropped.add(Ai.MAX_TOKENS_REJECT) }
                     else throw e
                 }
             }
             val d = response ?: throw AiError("http", "服务商不支持工具调用")
-            if (onUsage != null) runCatching { val (i, c) = Ai.usageOf(d); onUsage(i, c) }
             var geminiFallback = false
             val reply = try {
                 parse(d, p.protocol) {

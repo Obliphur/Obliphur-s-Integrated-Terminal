@@ -16,7 +16,8 @@ import urllib.request
 
 import securefile
 from ai_assist.ai_common import *
-from . import request_policy as policy
+from .ai_common import Rejections
+from . import call_trace, request_policy as policy
 from ai_assist.ai_config import cache_key, check_profile, family_of, is_deepseek, is_openai_reasoning, think_on_field
 from ai_assist.ai_web import web_mode, web_search
 
@@ -42,9 +43,9 @@ _OPENER = _Fresh()
 _DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)       # 不走系统代理
 
 _STATE_LOCK = threading.Lock()
-STREAM_REJECT = set()          # (服务商, API 地址): 不支持流式响应时退回完整 JSON
-STREAM_OPTS_REJECT = set()     # (服务商, API 地址): 不支持 stream_options.include_usage 时跳过
-MAX_TOKENS_REJECT = set()      # (服务商, API 地址): 不接受自动提升后的 max_tokens 时退回调用方原值
+STREAM_REJECT = Rejections()          # 能力按配置、协议、模型和策略隔离，过期后再尝试
+STREAM_OPTS_REJECT = Rejections()     # 不支持 stream_options.include_usage 时跳过
+MAX_TOKENS_REJECT = Rejections()      # 不接受自动提升后的 max_tokens 时退回调用方原值
 
 
 _GEMINI_MODEL_RE = re.compile(r"(?:^|/)gemini(?:\b|[-_ /])", re.I)
@@ -93,7 +94,7 @@ def _is_tls_eof(exc) -> bool:
     return "UNEXPECTED_EOF_WHILE_READING" in text or "SSLEOFError" in text
 
 
-def _open_url(req, timeout, opener=None, *, retry_tls=True):
+def _open_url(req, timeout, opener=None, *, retry_tls=True, on_retry=None):
     """通过当前系统代理发送请求；代理不可用时失败关闭，避免绕过 OIT 过滤规则.
 
     本地代理（如 127.0.0.1:7897）偶发在 TLS 握手阶段返回 UNEXPECTED_EOF_WHILE_READING，
@@ -108,6 +109,8 @@ def _open_url(req, timeout, opener=None, *, retry_tls=True):
             return call()
         except (urllib.error.URLError, OSError) as e:
             if attempt < 2 and _is_tls_eof(e):
+                if on_retry:
+                    on_retry()
                 time.sleep(0.35 * (attempt + 1))
                 continue
             raise
@@ -165,26 +168,31 @@ def chat(profile: dict, system: str, user: str, timeout: float = 90.0, opener=No
 
 
 def usage_of(data: dict) -> tuple:
-    """响应里的用量 → (输入 token 总数, 其中命中缓存的). 各家字段不同: Anthropic cache_read_input_tokens (输入 = input + 读缓存 + 写缓存),
-    Gemini usageMetadata.promptTokenCount / cachedContentTokenCount, DeepSeek prompt_cache_hit_tokens,
-    OpenAI prompt_tokens_details.cached_tokens; 没有就是 0."""
+    """与账本使用同一解析器。缓存字段缺失时不能按零命中上报。"""
+    from .usage_log import usage_pair
+    return usage_pair(data)
 
-    def num(v):
-        return int(v) if isinstance(v, (int, float)) else 0
-    if not isinstance(data, dict):
-        return 0, 0
-    meta = data.get("usageMetadata")                        # 原生 Gemini: 没有 usage 字段
-    if isinstance(meta, dict):
-        return num(meta.get("promptTokenCount")), num(meta.get("cachedContentTokenCount"))
-    u = data.get("usage")
-    if not isinstance(u, dict):
-        return 0, 0
-    if "input_tokens" in u:
-        read = num(u.get("cache_read_input_tokens"))
-        return num(u.get("input_tokens")) + read + num(u.get("cache_creation_input_tokens")), read
-    det = u.get("prompt_tokens_details")
-    cached = num(u.get("prompt_cache_hit_tokens")) or num(det.get("cached_tokens") if isinstance(det, dict) else 0)
-    return num(u.get("prompt_tokens")), cached
+
+def _request(profile, on_usage):
+    call = profile.get('_call_trace')
+    if call:
+        call.request()
+    return dict(profile, _on_usage=on_usage)
+
+
+def _remember_drops(ep, dropped, data):
+    if not dropped or data.get('error') or not (data.get('choices') or data.get('content') or data.get('candidates')):
+        return
+    with _STATE_LOCK:
+        for option in dropped:
+            {'stream': STREAM_REJECT, 'cache': CACHE_REJECT, 'max_tokens': MAX_TOKENS_REJECT}[option].add(ep)
+
+
+def _retry_attempt(profile, body, reason):
+    call = profile.get('_call_trace')
+    if call:
+        policy.record(profile, call.sent, *policy.wire(body), policy.image_info(body), reason)
+        call.attempt()
 
 
 def _gemini_parts(content) -> list:
@@ -236,6 +244,15 @@ def _check_finish_reason(protocol: str, finish: str):
         raise AIError("format", f"模型回复超出长度上限被截断 ({reason})", truncated=True)
     if reason == "content_filter":
         raise AIError("format", f"模型回复被内容安全策略拦截 ({reason})")
+
+
+def _checked(data, protocol):
+    try:
+        _check_response_finish(data, protocol)
+    except AIError as exc:
+        exc.usage = data.get('usage') or data.get('usageMetadata')
+        raise
+    return data
 
 
 def _check_response_finish(data: dict, protocol: str):
@@ -362,11 +379,16 @@ def _base_body(profile: dict, system: str, messages: list, max_tokens: int, temp
     return body
 
 
+@call_trace.traced
 def chat_messages(profile: dict, system: str, messages: list, timeout: float = 90.0, opener=None,
                   max_tokens: int = MAX_TOKENS, temperature: float = 0.2, cache: bool = False, on_usage=None,
                   think: bool = False, web: bool = False, tools: bool = False, on_delta=None, room_action: bool = True,
                   reading_tools: bool = True, answer_image: bool = True, tool_allowlist=None) -> str:
     """发送消息。仅在服务商明确拒绝具体参数时兼容重试，工具调用不重放。"""
+    cache = policy.cache_enabled(profile, cache)
+    if profile.get('_single_generation'):
+        # 非关键后台任务只允许一次潜在付费发送，禁用所有隐式续轮。
+        tools = web = False
     if policy.effort(profile):
         think = policy.effort(profile) != "default"
     if tools:
@@ -433,11 +455,9 @@ def _chat_once(profile: dict, system: str, messages: list, timeout: float, opene
     Anthropic (cache_control) 和 ChatGPT (prompt_cache_key); Gemini 靠相同的 systemInstruction 自动命中, 别家不假设有缓存.
     on_usage(输入 token 数, 命中缓存的 token 数): 响应里有用量时调用."""
     ep = policy.scope(profile, endpoint(profile))
-    # 同一兼容地址可以托管多种模型，拒绝缓存参数只影响当前模型和配置。
-    cache_scope = (ep, profile.get('config_id'), profile.get('model'), profile.get('protocol'),
-                   profile.get('orchestra_cache')) if '_orchestra_trace' in profile else ep
+    profile = _request(profile, on_usage)
     with _STATE_LOCK:
-        cache_rejected = cache_scope in CACHE_REJECT
+        cache_rejected = ep in CACHE_REJECT
         max_tokens_rejected = ep in MAX_TOKENS_REJECT
         stream_rejected = ep in STREAM_REJECT
     if cache and cache_rejected:              # 这个地址以前就不认 cache_control: 这次直接不标
@@ -447,7 +467,7 @@ def _chat_once(profile: dict, system: str, messages: list, timeout: float, opene
         think_on = False
     body = _build_body(profile, system, messages, req_max_tokens, temperature, cache, think_off, think_on)
     stream = bool(on_delta and not stream_rejected)
-    last_dropped = ""
+    dropped = set()
     upstream_retried = False
     truncation_retries = 0
     # 宿主可提供独立工具声明与解析器，默认对话完全沿用原协议。
@@ -474,45 +494,39 @@ def _chat_once(profile: dict, system: str, messages: list, timeout: float, opene
                     trace["sent"] = "key" if key else ("explicit" if cache and profile["protocol"] == "anthropic" else "none")
                     trace["key_digest"] = hashlib.sha256(key.encode()).hexdigest()[:16] if key else ""
                     trace["fallback"] = trace["strategy"] in ("key", "explicit") and not cache
-                return _send_stream(profile, b, timeout, opener, delta_hook) if stream else _send(profile, b, timeout, opener)
+                if stream:
+                    return _send_stream(profile, b, timeout, opener, delta_hook)
+                return _checked(_send(profile, b, timeout, opener), profile["protocol"])
             data = policy.dispatch(profile, body, send_request)
-            if not stream:
-                _check_response_finish(data, profile["protocol"])
-            if last_dropped == "stream":
-                with _STATE_LOCK:
-                    STREAM_REJECT.add(ep)
-            elif last_dropped == "cache":
-                with _STATE_LOCK:
-                    CACHE_REJECT.add(cache_scope)
-            elif last_dropped == "max_tokens":
-                with _STATE_LOCK:
-                    MAX_TOKENS_REJECT.add(ep)
+            _remember_drops(ep, dropped, data)
             break
         except AIError as e:
+            if profile.get('_single_generation'):
+                raise
             if e.truncated and truncation_retries < 1 and req_max_tokens < 65536 and not emitted[0]:
                 truncation_retries += 1
                 req_max_tokens = min(65536, max(req_max_tokens * 2, 16384))
                 body = _build_body(profile, system, messages, req_max_tokens, temperature, cache, think_off, think_on)
                 continue
-            if stream and e.kind == "upstream" and not emitted[0] and not upstream_retried:
+            if stream and e.kind == "upstream" and not getattr(e, "usage", None) and not emitted[0] and not upstream_retried:
                 upstream_retried = True
                 stream = False
                 time.sleep(min(1.5, max(0.0, float(timeout) / 30.0)))
                 continue
-            if e.kind != "http" or not e.message.startswith("服务商返回 400"):
+            if e.kind != "http" or not e.message.startswith(("服务商返回 400", "服务商返回 422")):
                 raise
             if not policy.transport_error(e.message):
                 raise
             if stream and "stream" in e.message.lower():
                 stream = False
-                last_dropped = "stream"
+                dropped.add("stream")
             elif cache and "cache" in e.message.lower():
                 cache = False
-                last_dropped = "cache"
+                dropped.add("cache")
                 body = _build_body(profile, system, messages, req_max_tokens, temperature, False, think_off, think_on)
-            elif req_max_tokens > max_tokens:
+            elif req_max_tokens > max_tokens and "max" in e.message.lower():
                 req_max_tokens = max_tokens
-                last_dropped = "max_tokens"
+                dropped.add("max_tokens")
                 body = _build_body(profile, system, messages, req_max_tokens, temperature, cache, think_off, think_on)
             else:
                 raise
@@ -533,11 +547,6 @@ def _chat_once(profile: dict, system: str, messages: list, timeout: float, opene
             text = data["choices"][0]["message"]["content"] or ""
         except (KeyError, IndexError, TypeError, AttributeError):
             raise AIError("format", "服务商返回了无法识别的内容")
-    if on_usage:
-        try:
-            on_usage(*usage_of(data))
-        except Exception:       # noqa: BLE001 —— 用量只是记录, 出错不影响回复
-            pass
     text = strip_think(text)
     if not text.strip():
         raise AIError("format", "模型没有返回内容")
@@ -575,8 +584,11 @@ def _send(profile: dict, body: dict, timeout: float, opener, url: str = None, ma
                                  data=json.dumps(body).encode("utf-8"),
                                  headers=headers, method="POST")
     try:
-        with _open_url(req, timeout, opener, retry_tls=retry_tls) as resp:
+        with _open_url(req, timeout, opener, retry_tls=retry_tls and not profile.get('_single_generation'),
+                       on_retry=lambda: _retry_attempt(profile, body, '连接中断')) as resp:
             raw = resp.read(max_bytes)
+            if profile.get('_call_trace'):
+                profile['_call_trace'].returned = time.monotonic()
     except urllib.error.HTTPError as e:
         _http_error(e, key)
     except (urllib.error.URLError, OSError, TimeoutError) as e:
@@ -643,7 +655,7 @@ def _stream_error_detail(obj: dict, key: str) -> str:
     return "服务商在流式响应中返回错误" + (f": {detail}" if detail else "")
 
 
-def _send_stream(profile: dict, body: dict, timeout: float, opener, on_delta, url: str = None) -> dict:
+def _send_stream(profile: dict, body: dict, timeout: float, opener, on_delta, url: str = None, *, omit_options=False) -> dict:
     """接收 SSE 并重建为原协议完整响应；只把正式回复正文增量交给预览回调."""
     check_profile(profile)
     protocol = profile["protocol"]
@@ -659,7 +671,7 @@ def _send_stream(profile: dict, body: dict, timeout: float, opener, on_delta, ur
         request_body["stream"] = True
         ep_key = policy.scope(profile, endpoint(profile))
         with _STATE_LOCK:
-            use_stream_opts = ep_key not in STREAM_OPTS_REJECT
+            use_stream_opts = not omit_options and ep_key not in STREAM_OPTS_REJECT
         if use_stream_opts:
             request_body["stream_options"] = {"include_usage": True}
     key = (profile.get("api_key") or "").strip()
@@ -675,10 +687,14 @@ def _send_stream(profile: dict, body: dict, timeout: float, opener, on_delta, ur
                                  headers=headers, method="POST")
     def emit(text):
         if text:
+            call = profile.get('_call_trace')
+            if call and call.first is None:
+                call.first = time.monotonic()
             try:
                 on_delta(text)
             except Exception:
                 pass
+    usage = None
     plain_raw, plain_sent = "", ""
     _think_tag_prefixes = ("<think", "</think", "<thought", "</thought")
     def emit_plain(text):
@@ -703,18 +719,20 @@ def _send_stream(profile: dict, body: dict, timeout: float, opener, on_delta, ur
             plain_sent = visible
     try:
         deadline = time.monotonic() + max(5.0, float(timeout))
-        with _open_url(req, timeout, opener) as resp:
+        with _open_url(req, timeout, opener, retry_tls=not profile.get('_single_generation'),
+                       on_retry=lambda: _retry_attempt(profile, body, '连接中断')) as resp:
             content_type = str(getattr(resp, "headers", {}).get("Content-Type", "")).split(";", 1)[0].strip().lower()
             if content_type == "application/json" or content_type.endswith("+json"):
-                with _STATE_LOCK:
-                    STREAM_REJECT.add(policy.scope(profile, endpoint(profile)))
                 try:
                     data = json.loads(resp.read(2_000_000).decode("utf-8"))
                     if not isinstance(data, dict):
                         raise ValueError("响应必须是对象")
                 except (ValueError, UnicodeDecodeError) as e:
                     raise AIError("format", "服务商返回了无效的 JSON 响应") from e
-                _check_response_finish(data, protocol)
+                _checked(data, protocol)
+                if not data.get('error') and (data.get('choices') or data.get('content') or data.get('candidates')):
+                    with _STATE_LOCK:
+                        STREAM_REJECT.add(policy.scope(profile, endpoint(profile)))
                 return data
             if protocol == "openai":
                 message = {"role": "assistant", "content": "", "tool_calls": []}
@@ -943,15 +961,23 @@ def _send_stream(profile: dict, body: dict, timeout: float, opener, on_delta, ur
             except Exception:
                 pass
             detail = _error_text(raw_err)
-            if re.search(r"stream_options|include_usage", detail, re.I):
+            if (not profile.get('_single_generation') and re.search(r"stream_options|include_usage", detail, re.I)
+                    and policy.transport_error('stream ' + detail)):
+                _retry_attempt(profile, body, '流式计量参数拒绝')
+                data = _send_stream(profile, body, timeout, opener, on_delta, url=url, omit_options=True)
                 with _STATE_LOCK:
                     STREAM_OPTS_REJECT.add(policy.scope(profile, endpoint(profile)))
-                stripped = dict(body)
-                return _send_stream(profile, stripped, timeout, opener, on_delta, url=url)
+                return data
             raise AIError("http", f"服务商返回 {e.code}:{redact(detail, key)}")
         _http_error(e, key)
+    except AIError as exc:
+        if not getattr(exc, 'usage', None) and isinstance(usage, dict):
+            exc.usage = usage
+        raise
     except (urllib.error.URLError, OSError, TimeoutError) as e:
-        raise AIError("network", redact(f"连接失败:{getattr(e, 'reason', e)}", key))
+        exc = AIError("network", redact(f"连接失败:{getattr(e, 'reason', e)}", key))
+        exc.usage = usage
+        raise exc from e
 
 
 def responses_url(profile: dict) -> str:
@@ -976,6 +1002,7 @@ def _anthropic_final_text(content: list) -> str:
     return "".join(str(b.get("text") or "") for b in blocks[last + 1:] if b.get("type") == "text")
 
 
+@call_trace.traced
 def _web_chat(profile: dict, system: str, messages: list, timeout: float, opener, max_tokens: int,
               temperature: float, cache: bool, on_usage, *, source_urls: set[str] | None = None) -> str:
     """开着网络的一次请求 (三种方式见上). 失败抛 AIError."""
@@ -984,12 +1011,35 @@ def _web_chat(profile: dict, system: str, messages: list, timeout: float, opener
     thinking = effort(profile) not in ("", "default")
     mode = web_mode(profile)
 
-    def used(data):
-        if on_usage:
+    def send_web(body, url=None):
+        request = _request(profile, on_usage)
+        ep = policy.scope(profile, url or endpoint(profile))
+
+        def send(data):
+            return policy.dispatch(request, data, lambda b: _checked(
+                _send(request, b, timeout, opener, url=url), request['protocol']))
+
+        if not cache or ('prompt_cache_key' not in body and profile['protocol'] != 'anthropic'):
+            return send(body)
+        with _STATE_LOCK:
+            rejected = ep in CACHE_REJECT
+        if not rejected:
             try:
-                on_usage(*usage_of(data))
-            except Exception:       # noqa: BLE001
-                pass
+                return send(body)
+            except AIError as exc:
+                if (exc.kind != 'http' or not exc.message.startswith(('服务商返回 400', '服务商返回 422'))
+                        or 'cache' not in exc.message.lower() or not policy.transport_error(exc.message)):
+                    raise
+        if 'prompt_cache_key' in body:
+            body.pop('prompt_cache_key')
+        else:
+            body = _build_body(profile, system, msgs, max_tokens, temperature, False, False, thinking)
+            body['tools'] = [dict(WEB_TOOL_ANTHROPIC)]
+        data = send(body)
+        if not rejected:
+            with _STATE_LOCK:
+                CACHE_REJECT.add(ep)
+        return data
 
     def collect_urls(data):
         if source_urls is None:
@@ -1031,15 +1081,13 @@ def _web_chat(profile: dict, system: str, messages: list, timeout: float, opener
             body["prompt_cache_key"] = cache_key(system, profile.get("model"))
         if source_urls is not None:
             body["include"] = ["web_search_call.action.sources"]
-        data = policy.dispatch(profile, body, lambda b: _send(profile, b, timeout, opener, url=responses_url(profile)))
-        used(data)
+        data = send_web(body, responses_url(profile))
         collect_urls(data)
         text = _responses_text(data)
     elif mode == "gemini":                                # 原生 Gemini: 服务端 google_search 工具
         body = _build_body(profile, system, messages, max_tokens, temperature, cache, False, thinking)
         body["tools"] = [{"google_search": {}}]
-        data = policy.dispatch(profile, body, lambda b: _send(profile, b, timeout, opener))
-        used(data)
+        data = send_web(body)
         collect_urls(data)
         text = _gemini_text(data)
     elif mode == "anthropic":
@@ -1048,8 +1096,7 @@ def _web_chat(profile: dict, system: str, messages: list, timeout: float, opener
         for _ in range(WEB_PAUSE_ROUNDS + 1):
             body = _build_body(profile, system, msgs, max_tokens, temperature, cache, False, thinking)
             body["tools"] = [dict(WEB_TOOL_ANTHROPIC)]
-            data = policy.dispatch(profile, body, lambda b: _send(profile, b, timeout, opener))
-            used(data)
+            data = send_web(body)
             content = data.get("content") if isinstance(data.get("content"), list) else []
             collect_urls(data)
             text = _anthropic_final_text(content)
@@ -1065,8 +1112,7 @@ def _web_chat(profile: dict, system: str, messages: list, timeout: float, opener
             body["tools"] = [WEB_FUNCTION]
             if rnd >= WEB_ROUNDS:
                 body["tool_choice"] = "none"                   # 搜够了: 这一次必须直接答
-            data = policy.dispatch(profile, body, lambda b: _send(profile, b, timeout, opener))
-            used(data)
+            data = send_web(body)
             try:
                 msg = data["choices"][0]["message"]
             except (KeyError, IndexError, TypeError):
@@ -1079,7 +1125,8 @@ def _web_chat(profile: dict, system: str, messages: list, timeout: float, opener
             for c in calls:
                 try:
                     args = json.loads((c.get("function") or {}).get("arguments") or "{}")
-                    result = web_search(str(args.get("query") or ""), opener=opener)
+                    with call_trace.tool_time(profile):
+                        result = web_search(str(args.get("query") or ""), opener=opener)
                 except AIError as e:
                     result = f"(搜索失败: {e.message})"
                 except (ValueError, AttributeError):
@@ -1117,6 +1164,7 @@ def image_dimensions(profile: dict, aspect_ratio: str, image_size: str) -> tuple
     return w, h
 
 
+@call_trace.traced
 def generate_image(profile: dict, prompt: str, *, reference_images: list[tuple[bytes, str]] = (),
                    aspect_ratio: str = "16:9", image_size: str = "1K",
                    timeout: float = 300.0, opener=None, strict_inline: bool = False) -> tuple[bytes, str]:
@@ -1129,10 +1177,14 @@ def generate_image(profile: dict, prompt: str, *, reference_images: list[tuple[b
     if protocol in ("cli", "anthropic"):
         raise AIError("config", "当前「生图模型」未配置为生图模型（当前为 "
                                 f"{profile.get('model') or protocol}），请先在「设置 → 模型」或课程「模型配置」中选择 Gemini 图像模型或 gpt-image 模型")
-    started = time.monotonic()
+    started = profile['_call_trace'].started
     sent_images = 0
     if strict_inline and reference_images and not image_reference_capable(profile):
         raise AIError("config", "生图配置不支持参考图")
+
+    def _send_image(body, url):
+        profile['_call_trace'].attempt()
+        return _send(profile, body, timeout, opener, url=url, max_bytes=20_000_000, retry_tls=False)
 
     def _record_img_usage(model_label: str, proto_label: str, outcome: str, usage=None):
         try:
@@ -1142,7 +1194,7 @@ def generate_image(profile: dict, prompt: str, *, reference_images: list[tuple[b
                 protocol=proto_label, effort="默认", outcome=outcome,
                 elapsed_ms=int((time.monotonic() - started) * 1000),
                 usage=usage if isinstance(usage, dict) else None,
-                images=sent_images,
+                images=sent_images, **call_trace.metadata(profile),
                 is_course=bool(profile.get("_course")),
             )
         except Exception:
@@ -1176,7 +1228,7 @@ def generate_image(profile: dict, prompt: str, *, reference_images: list[tuple[b
             gen_cfg["imageConfig"] = img_cfg
         body = {"contents": [{"role": "user", "parts": parts}], "generationConfig": gen_cfg}
         try:
-            data = _send(profile, body, timeout, opener, url=url, max_bytes=20_000_000, retry_tls=False)
+            data = _send_image(body, url)
         except Exception:
             _record_img_usage(gem_model, "gemini", "失败")
             raise
@@ -1253,8 +1305,10 @@ def generate_image(profile: dict, prompt: str, *, reference_images: list[tuple[b
                 headers["Authorization"] = f"Bearer {api_key}"
             req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
             try:
+                profile['_call_trace'].attempt()
                 with _open_url(req, timeout, opener, retry_tls=False) as resp:
                     raw_resp = resp.read(20_000_000)
+                profile['_call_trace'].returned = time.monotonic()
                 data = json.loads(raw_resp.decode("utf-8", errors="replace"))
                 if not isinstance(data, dict):
                     raise AIError("format", "生图接口返回了无效的数据格式")
@@ -1286,7 +1340,7 @@ def generate_image(profile: dict, prompt: str, *, reference_images: list[tuple[b
                 "n": 1,
             }
             try:
-                data = _send(profile, body, timeout, opener, url=url, max_bytes=20_000_000, retry_tls=False)
+                data = _send_image(body, url)
             except Exception:
                 _record_img_usage(model_name, str(profile.get("protocol") or "openai"), "失败")
                 raise
@@ -1305,7 +1359,7 @@ def generate_image(profile: dict, prompt: str, *, reference_images: list[tuple[b
             "response_format": "b64_json",
         }
         try:
-            data = _send(profile, body, timeout, opener, url=url, max_bytes=20_000_000, retry_tls=False)
+            data = _send_image(body, url)
         except Exception:
             _record_img_usage(model_name, str(profile.get("protocol") or "openai"), "失败")
             raise

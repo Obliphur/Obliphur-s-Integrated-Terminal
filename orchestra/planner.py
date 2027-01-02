@@ -462,7 +462,7 @@ def _model_plan(req, candidates, planner_profile, folder, llm_call):
     if provider in ("api", "agy"):
         import ai_assist as ai
         ai.check_profile(planner_profile)
-        cfg = dict(planner_profile)
+        cfg = dict(planner_profile, _origin='orchestra')
         if provider == "agy":
             raise ValueError('自动规划无法隔离 Antigravity 工具，请选用受控客户端或 API')
         return ai.chat_messages(cfg, system, [{"role": "user", "content": user}], timeout=120)

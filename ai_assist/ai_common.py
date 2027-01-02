@@ -142,7 +142,32 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))      # 仓�
 DEFAULT_TEMPLATE = os.path.join(_ROOT, "defaults", "ai_config.default.json")
 
 
-CACHE_REJECT = set()            # 回了 400 的 endpoint (只在内存里): 它不认 cache_control, 之后不再标缓存
+class Rejections:
+    """仅保存近期确认不兼容的能力。读写沿用调用层的状态锁。"""
+    def __init__(self):
+        self.expires = {}
+
+    def add(self, key):
+        import time
+        if len(self.expires) >= 256:
+            self.expires.pop(next(iter(self.expires)))
+        self.expires[key] = time.monotonic() + 600
+
+    def __contains__(self, key):
+        import time
+        if self.expires.get(key, 0) > time.monotonic():
+            return True
+        self.discard(key)
+        return False
+
+    def discard(self, key):
+        self.expires.pop(key, None)
+
+    def clear(self):
+        self.expires.clear()
+
+
+CACHE_REJECT = Rejections()
 
 
 THINK_BUDGET = 1024             # 开思考时的思考 token 上限 (Anthropic 的最小值)

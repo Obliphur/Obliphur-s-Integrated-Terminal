@@ -431,6 +431,7 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
         self.pid = new
         st = self._others.pop(new, None) or self._read_chat(new)
         self._load_state(st)
+        self._dream_next = self._mem_next = 0
         self._epoch += 1
         self.error = ""
         self.unread = 0
@@ -469,15 +470,35 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
         """这个人设现在用的 API 配置的接口参数. isolated=True 时不绑定主聊天 CLI 会话，避免内部系统任务串台."""
         persona = persona or self.persona_name()
         cid = self.ai.config_for(persona)
-        prof = self.ai.profile(cid)
+        prof = dict(self.ai.profile(cid), _module='comm')
+        if isolated:
+            prof['_session_isolated'] = True
         if not isolated and ai_assist.is_cli_profile(prof):
             # 会话存档跟着聊天对象走；OIT 仍只显示自己的干净消息记录。
             target_pid = pid_of(persona) if persona else self.pid
             if target_pid and target_pid != self.pid:
                 st = self._state_of(target_pid)
                 sessions = st.setdefault("cli_sessions", {})
+                source = st.get('messages') or []
             else:
                 sessions = self.cfg.setdefault("cli_sessions", {})
+                source = self.messages
+            from ai_assist import session_guard
+            from .comm_delivery import reply_parts
+            # 只核对业务可见历史，时间、操作提示和召回内容不影响分支校验。
+            visible = [m for m in source if m.get('role') in ('me', 'ai') and 'pending_reply' not in m]
+            end = next((i + 1 for i in range(len(visible) - 1, -1, -1) if visible[i]['role'] == 'ai'), 0)
+            rows = [('assistant', m.get('text')) if m['role'] == 'ai' else
+                    ('user', [m.get('uid'), m.get('text'), m.get('img')]) for m in visible[max(0, end - 512):]]
+            hashes = session_guard.history(rows)
+            prof['_session_history'] = hashes[:min(512, end)]
+            prof['_session_next_history'] = hashes
+
+            def displayed(reply):
+                text, _ = clean_reply(tension_clean(reply))
+                return reply_parts(to_halfwidth(text) if is_claudia(persona) else text)
+
+            prof['_session_visible'] = displayed
             prof["_session_store"] = sessions
             prof["_session_key"] = f"{persona}:{cid}"
         return prof
@@ -915,7 +936,9 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
                             self.voice.clear(name)
                     from .comm_memory import archive_clear
                     archive_clear(self.dir, pid, t)
+                    from .comm_maintenance import cleared
                     st.update(clear_ts=t, memory_book={}, dream_notes={}, dream_day="", cli_sessions={},
+                              dream_state=cleared(st), mem_batch={},
                               mem_auto="", mem_live="", mem_upto=0, mem_ts=t, mem_auto_ts=t, mem_live_ts=t)
                     st["relationship"] = relationship_result_norm({})
                     offenses = interaction_norm(st.get("interaction"))["offenses"]
@@ -2678,6 +2701,7 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
         self._shift_tick()
         self._sf_tick()
         self._room_tick()
+        self._nightly_local()
         if self.busy or not self.leader() or any("pending_reply" in m for m in self.messages):
             return
         if self._ai_problem():

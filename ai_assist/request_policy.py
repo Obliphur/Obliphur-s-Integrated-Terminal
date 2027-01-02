@@ -2,9 +2,10 @@
 import base64
 import re
 import time
-from collections import deque
+from collections import deque, namedtuple
 from threading import Lock
 
+from . import call_trace
 from .ai_common import AIError
 from .quality import effort, apply_effort
 
@@ -55,15 +56,48 @@ def budget(profile, requested):
     return max(requested, target)
 
 
+def incompatible(message):
+    """只接受参数级拒绝；限流、鉴权、过载及上下文不足不能作为能力证据。"""
+    return bool((_reject.search(message) or re.search(r"too large|too high|过大|超出上限", message, re.I))
+                and not re.search(r"quota|balance|billing|credit|rate.limit|auth|api.key|overload|internal error|context.length|context.window|余额|额度|上下文|限流|鉴权", message, re.I))
+
+
+def cache_enabled(profile, requested):
+    """低频记忆任务不主动写入付费的短时缓存；隐式缓存与稳定路由键不受影响。"""
+    mode = profile.get('cache_mode') or profile.get('orchestra_cache') or 'auto'
+    if not requested or mode in ('off', 'native'):
+        return False
+    return not (mode == 'auto' and profile.get('_module') == 'memory' and profile.get('protocol') == 'anthropic')
+
+
 def transport_error(message):
-    return bool(re.search("stream|cache|(?:max_tokens|max_completion_tokens|maxOutputTokens|max_output_tokens)", message, re.I)
-                and not _fields.search(message))
+    return bool(re.search(r"stream|cache_control|prompt_cache_key|max_tokens|max_completion_tokens|maxOutputTokens|max_output_tokens", message, re.I)
+                and incompatible(message) and not _fields.search(message))
+
+
+_Scope = namedtuple('_Scope', 'url provider protocol model effort config_id family cache_mode')
 
 
 def scope(profile, url):
-    if not effort(profile) and not profile.get("_task"):
-        return url
-    return (url, profile.get("protocol"), profile.get("model"), effort(profile), profile.get("config_id"))
+    # 无任务、无推理档位的普通请求也按配置与模型隔离，禁止退化为地址级状态。
+    return _Scope(url, profile.get("provider"), profile.get("protocol"), profile.get("model"),
+            effort(profile), profile.get("config_id"), profile.get("family"),
+            profile.get("cache_mode") or profile.get("orchestra_cache") or "auto")
+
+
+def reset_capabilities(config_id):
+    """保存或重置配置后，下一次正常请求重新协商，不另发付费探测。"""
+    from . import ai_http
+    with _lock:
+        for route in list(_routes):
+            if route[0].config_id == config_id:
+                _routes.pop(route, None)
+    with ai_http._STATE_LOCK:
+        for rejected in (ai_http.CACHE_REJECT, ai_http.STREAM_REJECT,
+                         ai_http.STREAM_OPTS_REJECT, ai_http.MAX_TOKENS_REJECT):
+            for key in list(rejected.expires):
+                if getattr(key, "config_id", None) == config_id:
+                    rejected.discard(key)
 
 
 def recent(clear=False):
@@ -94,7 +128,7 @@ def record(profile, started, actual, limit, images, outcome, reasoning=None, usa
             if m:
                 img_cnt = int(m.group(1))
         usage_log.record_entry(
-            task=name,
+            task=name, **call_trace.metadata(profile),
             model=model,
             protocol=str(profile.get("protocol") or ""),
             effort=str(actual),
@@ -105,7 +139,7 @@ def record(profile, started, actual, limit, images, outcome, reasoning=None, usa
             images=img_cnt,
             is_course=bool(profile.get("_course")),
             context_reason=str(profile.get("_context_reason") or ""),
-            is_retry=bool(profile.get("_is_retry") or str(outcome or "").startswith("降级")),
+            is_retry=bool(profile.get("_is_retry") or getattr(profile.get("_call_trace"), "attempts", 0) > 1),
         )
     except Exception:
         pass
@@ -190,26 +224,33 @@ def measure(profile, usage):
     sink = profile.get('_usage_sink')
     if isinstance(sink, list) and isinstance(usage, dict) and usage:
         sink.append(usage)
+    from .usage_log import usage_pair, parse_usage
+    callback = profile.get('_on_usage')
+    if callback:
+        try:
+            callback(*usage_pair(usage))
+        except Exception:
+            pass  # 诊断回调不能打断调用或触发重发
     metrics = profile.get("_metrics")
     if isinstance(metrics, dict) and isinstance(usage, dict):
+        stats = parse_usage(usage)
         total = usage.get("total_tokens", usage.get("totalTokenCount"))
-        if total is None and "input_tokens" in usage and "output_tokens" in usage:
-            total = sum(usage.get(k, 0) or 0 for k in ("input_tokens", "output_tokens",
-                                                        "cache_read_input_tokens", "cache_creation_input_tokens"))
-        if isinstance(total, int):
-            metrics["tokens"] = metrics.get("tokens", 0) + total
+        if type(total) is not int or total < 0:
+            total = stats['input_tokens'] + stats['output_tokens']
+        metrics["tokens"] = metrics.get("tokens", 0) + total
 
 
+@call_trace.traced
 def dispatch(profile, body, send):
     """重试范围仅限当前 HTTP 请求，避免重放已经完成的工具调用。"""
+    call = profile.get('_call_trace')
     started = time.monotonic()
     level = effort(profile)
     strict_vision = bool(profile.get("_strict_vision"))
     strict = bool((profile.get("_course") and profile.get("strict_course") == "on") or strict_vision)
     images = image_info(body)
     route = []
-    key = (profile.get("base_url"), profile.get("config_id"), profile.get("protocol"), profile.get("model"),
-           level, wire(body)[0], tuple(k for k in ("reasoning", "reasoning_effort", "thinking", "output_config",
+    key = (scope(profile, profile.get("base_url")), wire(body)[0], tuple(k for k in ("reasoning", "reasoning_effort", "thinking", "output_config",
                                                   "generationConfig", "max_output_tokens") if k in body))
     with _lock:
         expired = [k for k, (exp, _) in _routes.items() if exp <= started]
@@ -228,21 +269,32 @@ def dispatch(profile, body, send):
         reserve = profile.get('_reserve_output')
         if callable(reserve):
             reserve(limit)
+        if call:
+            call.attempt()
+        sent = time.monotonic()
         try:
             result = send(body)
+            if not isinstance(result, dict):
+                raise AIError('format', '服务商返回了无效的响应')
+            if result.get('error'):
+                exc = AIError('upstream', '服务商返回错误')
+                exc.usage = result.get('usage') or result.get('usageMetadata')
+                raise exc
+            if call and call.returned is None:
+                call.returned = time.monotonic()
         except AIError as exc:
             msg = exc.message
             compatible = (exc.kind == "http" and msg.startswith(("服务商返回 400", "服务商返回 422"))
-                          and _fields.search(msg) and _reject.search(msg)
-                          and not re.search("quota|balance|billing|credit|rate limit|余额|额度|context length", msg, re.I))
-            if not compatible or level == "default" or strict or actual == "默认":
-                err_usage = getattr(exc, "usage", None)
-                if isinstance(profile.get('_usage_sink'), list):
-                    measure(profile, err_usage)
-                record(profile, started, actual, limit, images,
+                          and _fields.search(msg) and incompatible(msg))
+            err_usage = getattr(exc, "usage", None)
+            if err_usage:
+                measure(profile, err_usage)
+            if not compatible or level == "default" or strict or actual == "默认" or profile.get('_single_generation') or err_usage:
+                record(profile, call.sent if call else sent, actual, limit, images,
                        "严格视觉模式拒绝降级" if strict_vision and compatible else ("严格模式拒绝降级" if strict and compatible else "失败"),
                        usage=err_usage if isinstance(err_usage, dict) else None)
                 raise
+            record(profile, call.sent if call else sent, actual, limit, images, "参数拒绝")
             level = "high" if level in ("max", "xhigh") else "default"
             candidate = lower(profile, body, level)
             if wire(candidate) == wire(body):
@@ -251,7 +303,11 @@ def dispatch(profile, body, send):
             body = candidate
             changed = True
             continue
-        if changed and not result.get("error"):
+        except Exception:
+            # 用户取消、宿主拦截，以及第三方发送器未包装的异常仍须关闭本次尝试。
+            record(profile, call.sent if call else sent, actual, limit, images, '失败')
+            raise
+        if changed:
             with _lock:
                 expired = [k for k, (exp, _) in _routes.items() if exp <= started]
                 for k in expired:
@@ -260,8 +316,10 @@ def dispatch(profile, body, send):
                     _routes.pop(next(iter(_routes)))
                 _routes[key] = (started + 600, level)
         usage = result.get("usage") or result.get("usageMetadata") or {}
+        if not isinstance(usage, dict):
+            usage = {}
         measure(profile, usage)
         details = usage.get("completion_tokens_details") or usage.get("output_tokens_details") or {}
-        tokens = details.get("reasoning_tokens", usage.get("thoughtsTokenCount"))
-        record(profile, started, actual, limit, images, "成功" if len(route) == 1 else "降级 " + "→".join(route), tokens, usage=usage)
+        tokens = details.get("reasoning_tokens", usage.get("thoughtsTokenCount")) if isinstance(details, dict) else None
+        record(profile, call.sent if call else sent, actual, limit, images, "成功" if len(route) == 1 else "降级 " + "→".join(route), tokens, usage=usage)
         return result
