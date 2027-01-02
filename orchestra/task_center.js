@@ -80,6 +80,8 @@ const TaskCenter = (() => {
   const text=publicText(j.title)||publicText(j.task);
   if(!text)return fallback;
   const line=text.trim().split(/\r?\n/,1)[0];
+  const stop=line.indexOf('。');
+  if(stop>=8&&stop<=36)return line.slice(0,stop);
   return line.slice(0,36)+(line.length>36||line!==text.trim()?'…':'')
  }
  function progress(j,rows=[]){
@@ -129,9 +131,10 @@ const TaskCenter = (() => {
    if(!accepted(n)&&(issue(old)||inherited.has(old.id)))inherited.add(n.id)
   }
   const issues=children.filter(n=>!next.has(n.id)&&(issue(n)||inherited.has(n.id)));
-  const parts=[progress(state,[])];
+  const parts=[];
   if(people.size)parts.push(people.size+' 名员工参与');
   if(children.length)parts.push('累计回执 '+children.filter(returned).length+'/'+children.length);
+  else parts.unshift(progress(state,[]));
   if(artifacts.length)parts.push(artifacts.length+' 项成果');
   if(issues.length)parts.push(issues.length+' 项待跟进');
   return {text:parts.join(' · '),issues,next,returned,inherited}

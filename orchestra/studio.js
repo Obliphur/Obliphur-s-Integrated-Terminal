@@ -1808,9 +1808,9 @@ function jobRows(){
   if(chat)section.open=!!expanded;
   section.append(el(chat?'summary':'h3',['需处理','正在工作','历史任务','历史聊天'][i]+' · '+group.length));
   for(const j of group){
-   const line=el('div','','job taskRow');line.dataset.id=j.id;
+   const line=el('div','','job taskRow');line.dataset.id=j.id;line.dataset.group=i;
    const open=button(TaskCenter.title(j,'任务 '+j.id.slice(0,8)),()=>taskDetail(j.id),'taskTitle');
-   open.title=open.textContent;
+   open.title=TaskCenter.publicText(j.title)||open.textContent;
    const label=chat&&j.created?new Date(j.created*1000).toLocaleString():TaskCenter.progress(j,jobs);
    line.append(open,el('span',room(j.active||j.target)?.name||'原员工','planMeta'),el('span',label,i===0?'tag pending':'tag'));
    if(!paused&&!j.done&&!j.finished&&(j.user_paused||TaskCenter.running(j))){
@@ -1841,7 +1841,9 @@ function taskTabs(active){
   button('评价',()=>openMetrics(),active==='metrics'?'chosen':'')
  );
  const header=el('div','','canvasBar');
- header.append(tabs,button('共享记忆',openKnowledge),button('历史会话',()=>openArchive()));
+ tabs.classList.add('taskTabs');
+ tabs.append(button('共享记忆',openKnowledge),button('历史会话',()=>openArchive()));
+ header.append(tabs);
  return header
 }
 $('tasks').onclick=()=>{
@@ -2503,16 +2505,19 @@ function taskTree(body,process,state,nodes,summary,stack,diag={},plan,artifacts)
   b.dataset.node=n.id;return b
  }
  function row(n){
-  const flags=[name(n),n.alias,statusOf(n)];
+  const flags=[statusOf(n)];
   if(n.error)flags.push(TaskCenter.problem(n).title);
   if(n.review_status)flags.push(n.review_status);
   if(summary.next.has(n.id))flags.push('已续办');
   else if(summary.inherited.has(n.id))flags.push(summary.returned(n)?'待复核':'返工中');
-  const b=link(n,flags.filter(Boolean).join(' · ')+' ›',summary.issues.includes(n)?'planWarn':'');
+  const b=link(n,'','staffRow');
+  b.dataset.tone=summary.issues.includes(n)?'issue':summary.returned(n)?'done':'active';
+  b.append(el('b',[name(n),n.alias].filter(Boolean).join(' · ')));
   b.dataset.liveRow=n.id;
   const op=actual(n).op??n.live_op;
   const title=op&&op!==statusOf(n)&&!summary.returned(n)&&!state.finished&&state.status!=='已暂停'?TaskCenter.publicText(op):'';
-  if(title)b.append(el('span',title.slice(0,60),'planMeta'));
+  const calls=actual(n).calls??n.calls;
+  b.append(el('span',title.slice(0,60)||(calls?calls+' 次调用':''),'staffOp'),el('span',flags.filter(Boolean).join(' · '),'staffState'),el('span','›','staffArrow'));
   return b
  }
  for(const n of nodes.filter(n=>n.parent)){
@@ -2525,14 +2530,16 @@ function taskTree(body,process,state,nodes,summary,stack,diag={},plan,artifacts)
   if(!groups.length)return;
   container.append(el('h3','下级员工'));
   const history=taskFold('past:'+(owner?.id||'root'),'历史派工');
-  for(const group of groups){
+  for(const group of groups.reverse()){
    const i=group.number;
    const old=group.every(n=>summary.next.has(n.id)||n.review_status==='已验收'||n.review_status==='接受限制');
    const box=old?history:container;
    if(batches.size>1||group.length>1){
     const count=group.filter(summary.returned).length;
     const blocked=group.filter(n=>n.state==='受阻').length;
-    box.append(el('div','第 '+i+' 批 · 回执 '+count+'/'+group.length+(blocked?' · 含受阻 '+blocked+' 项':''),'planMeta'))
+    const batch=el('div','','batchHeading');
+    batch.append(el('b','第 '+i+' 批'),el('span','回执 '+count+'/'+group.length+(blocked?' · 受阻 '+blocked+' 项':'')));
+    box.append(batch)
    }
    for(const n of group){
     if(!old&&summary.next.has(n.id))history.append(row(n));
@@ -2546,7 +2553,7 @@ function taskTree(body,process,state,nodes,summary,stack,diag={},plan,artifacts)
   const top=body.nodeStack.at(-1),n=byId.get(top.id);
   body.classList.toggle('viewNode',!!n);
   if(!n){body.nodeStack=[body.nodeStack[0]];return}
-  const bar=el('div','','bar');
+  const bar=el('div','','bar staffHeader');
   bar.append(button('‹ 返回',()=>navigate()),el('b',name(n)+' · '+statusOf(n),'nodeState'));
   if(TaskCenter.running(state)&&canInterject(n)){
    const add=instructionButton(state,n.target,n);
@@ -2606,6 +2613,7 @@ function taskTree(body,process,state,nodes,summary,stack,diag={},plan,artifacts)
  for(const n of summary.issues.filter(n=>byId.get(n.parent)?.parent))process.append(link(n,[name(n),n.state,n.error&&TaskCenter.problem(n).title,
   summary.inherited.has(n.id)?'返工待核对':n.review_status].filter(Boolean).join(' · ')+' ›','planWarn'));
  groups(process,null);
+ const stages=process.querySelector('.stageList');if(stages)process.append(stages);
  const panel=TaskCenter.analysisPanel(diag,nodes,plan,navigate);
  if(panel)process.append(panel);
  render();
@@ -2621,6 +2629,7 @@ function taskTree(body,process,state,nodes,summary,stack,diag={},plan,artifacts)
   for(const b of body.querySelectorAll('[data-live-row]')){
    if(!changed.has(b.dataset.liveRow))continue;
    const fresh=row(byId.get(b.dataset.liveRow));
+   b.dataset.tone=fresh.dataset.tone;
    if(b.textContent!==fresh.textContent)b.replaceChildren(...fresh.childNodes)
   }
   const n=byId.get(body.nodeStack.at(-1).id);
@@ -2629,10 +2638,13 @@ function taskTree(body,process,state,nodes,summary,stack,diag={},plan,artifacts)
    status.textContent=name(n)+' · '+statusOf(n);
    if(op)op.textContent=job.status==='已暂停'?'':actual(n).op??n.live_op??''
   }
-  const line=process.querySelector('.workSummary');
+  const line=process.querySelector('.workSummary span');
   if(line){
-   const text='工作摘要：'+TaskCenter.summary(job,nodes,artifacts).text;
-   if(line.textContent!==text)line.textContent=text
+   const text=TaskCenter.summary(job,nodes,artifacts).text;
+   if(line.textContent!==text){
+    line.textContent=text;
+    const preview=process.querySelector('.workPreview');if(preview)preview.textContent=text
+   }
   }
  };
  body.syncNodes(state)
@@ -2659,6 +2671,7 @@ async function taskDetail(id,background=false,nodeId=''){
   const usage=signal?signal.context_usage:nodes.findLast(n=>n.target===active)?.context_usage;
   if(usage){const meter=contextMeter();showContext(meter,usage);bar.append(meter)}
   const clock=TaskCenter.clock(diag,state);
+  bar.classList.add('taskHeader');
   if(clock)bar.append(clock)
   body.append(bar);
   const process=taskFold('work','工作过程','taskWork'),options=taskFold('more','更多操作','taskMore');
@@ -2706,7 +2719,13 @@ async function taskDetail(id,background=false,nodeId=''){
   }
   const report=completion_report||state.completion_report;
   const summary=TaskCenter.summary(live||state,nodes,artifacts);
-  process.append(el('div','工作摘要：'+summary.text,'workSummary'));
+  if(nodes.some(n=>n.parent)){
+   const preview=el('span',summary.text,'workPreview');
+   process.firstChild.append(preview)
+  }
+  const overview=el('div','','workSummary');
+  overview.append(el('b','工作摘要'),el('span',summary.text));
+  process.append(overview);
   if(stage_report&&!state.question?.includes(stage_report))process.append(el('div',stage_report,'planMeta'));
   if(work_plan?.stages?.length){
    const stages=work_plan.stages.map((s,i)=>({status:s.status,title:TaskCenter.publicText(s.title)||'阶段 '+(i+1),note:TaskCenter.publicText(s.note)}));
@@ -2718,8 +2737,15 @@ async function taskDetail(id,background=false,nodeId=''){
    const current=stages.find(s=>s.status==='受阻')||stages.find(s=>s.status==='进行中')||stages.find(s=>s.status==='待办');
    const blocked=current?.status==='受阻';
    if(current&&(!state.finished||blocked)&&!report?.missing_items?.some(m=>m.startsWith('阶段'+current.status+'：'+current.title)))body.append(el('div',current.status+'：'+current.title+(blocked&&current.note?' · '+current.note:''),blocked?'planWarn':'taskStage'));
-   process.append(el('h3','阶段进度 '+done+'/'+stages.length));
-   for(const s of stages)process.append(el('div',s.status+' · '+s.title+(s.note?'：'+s.note:''),s.status==='受阻'?'planWarn':''))
+   const list=el('section','','stageList');
+   list.append(el('h3','阶段进度 '+done+'/'+stages.length));
+   const meter=el('progress','');meter.max=stages.length;meter.value=done;meter.setAttribute('aria-label','阶段进度');
+   list.append(meter);
+   for(const s of stages){
+    const item=el('div','','stageItem');item.dataset.status=s.status;
+    item.append(el('span',s.status),el('div',s.title+(s.note?' · '+s.note:'')));list.append(item)
+   }
+   process.append(list)
   }
   if(report?.review){
    const risk=report.risk&&report.risk+'风险',review=TaskCenter.publicText(report.review);
@@ -2741,7 +2767,10 @@ async function taskDetail(id,background=false,nodeId=''){
    const records=taskFold('nodes','节点记录');
    taskNodes(records,actions,state,nodes,message,answer);options.append(records)
   }
-  if(actions.childElementCount)body.append(actions);
+  const stage=body.querySelector('.taskStage');
+  if(stage&&actions.childElementCount===1){
+   const focus=el('div','','taskFocus');stage.replaceWith(focus);focus.append(stage,actions)
+  }else if(actions.childElementCount)body.append(actions);
   if(answer){
    const out=el('div','','taskAnswer');rich(out,answer,root?.target);body.append(out)
   }

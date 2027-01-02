@@ -240,9 +240,14 @@ async function check(page){
  }));
  const stream=feed.locator('.chatProgress > span.preview');
  assert.equal(await stream.textContent(),'');assert.doesNotMatch(await feed.innerText(),/命令原文|仅工具输出/);
- await feed.locator('button.chatProgress').click();await tools.locator('.taskWork>summary').click();
+ await feed.locator('button.chatProgress').click();
+ await tools.locator('.taskWork .workPreview').waitFor();
+ assert.match(await tools.locator('.workPreview').innerText(),/1 项待跟进/);
+ await tools.locator('.taskWork>summary').click();
+ assert.ok(await tools.locator('.workPreview').isHidden());
  const work=tools.locator('.taskWork'),more=tools.locator('.taskMore');
  assert.equal(await tools.locator('.contextMeter .contextValue').innerText(),'7.2%');
+ assert.equal(await work.locator('.stageList progress').getAttribute('value'),'1');
  assert.match(await work.innerText(),/工作摘要/);assert.match(await work.innerText(),/阶段进度 1\/2/);
  assert.match(await work.innerText(),/准备复核/);assert.match(await work.innerText(),/受阻.*工具无法启动/);
  assert.doesNotMatch(await tools.innerText(),/原始条件|用户完整要求|run_program|命令|内部|旧汇报|执行历史|错误原文|python|撤销本任务授权/);
