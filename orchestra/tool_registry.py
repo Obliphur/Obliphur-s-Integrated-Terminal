@@ -23,7 +23,7 @@ DESCRIPTIONS = {
     "archive_room":"归档自己的直属下级；运行中任务、下级或未交接成果会阻止归档",
     "write_whiteboard":"记录本任务跨员工共享的阶段结论或约束变化", "read_whiteboard":"查询本任务共享白板",
     "list_connections":"查询连接员工、模型与用途备注、忙闲、接收状态及允许动作", "get_task_status":"查询任务进展事件流",
-    "inspect_subtasks":"主动检查下属与子任务的最新状态、耗时、工具操作与交付预览",
+    "inspect_subtasks":"检查下属与子任务的最新状态、耗时、工具操作和交付版本；完整正文按 task_id 回查",
     "wait_subtasks":"等待已派发的直属子任务，不调用模型轮询。默认等待全部，可按 targets 指定；mode=any 等待任意新交付或受阻回执",
     "read_subtask_result":"按子任务编号分页读取直属或后代下属的完整交付正文",
     "send_message":"向已连接员工发送单向消息或指示；对方回复会返回给你继续决策（不会直接结束整个任务）",

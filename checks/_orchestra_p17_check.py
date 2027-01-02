@@ -178,10 +178,13 @@ def check(root):
 
         state, detail, calls = run([tool('request_task', wait=True, target='开发', message='初版'),
                                     tool('report_progress', message='已拟定轮廓'),
-                                    tool('follow_up', target='开发', message='更换配色'),
+                                    dict(result='已拟定轮廓'),
+                                    tool('follow_up', target='开发', message='更换配色', wait=True),
                                     dict(result='新版'), dict(result='交付')])
-        assert '已拟定轮廓' in calls[2][1] and '更换配色' in calls[3][1] and '新版' in calls[4][1]
-        assert len(detail['nodes'])==2 and detail['nodes'][1]['calls']==2
+        assert [c[0] for c in calls] == ['one', 'two', 'two', 'one', 'two', 'one']
+        assert calls[3][1].count('已拟定轮廓') == 1 and '更换配色' in calls[4][1] and '新版' in calls[5][1]
+        assert len(detail['nodes'])==3 and detail['nodes'][1]['calls']==2
+        assert detail['nodes'][2]['previous_task_id'] == detail['nodes'][1]['id']
         assert {'follow_up','progress_report'} <= {ev['kind'] for ev in detail['timeline']}
         def notices():
             return [m for m in api('inbox') if m['kind']=='通知']

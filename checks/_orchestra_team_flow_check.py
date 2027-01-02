@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import shutil
+import threading
 from unittest.mock import patch
 
 from _orchestra_p14_check import setup_org, tool, wait_task
@@ -210,7 +211,7 @@ def integration(root):
         plan = tool('update_plan', stages=[dict(title='核对', status='已完成', note='无遗漏')])
         report = tool('report_progress', message='正在核对')
         script = iter([plan, plan, tool('request_task', wait=True, target='开发', message='核对底色'),
-                       report, tool('follow_up', target='开发', message='用蓝版'), report,
+                       report, report,
                        tool('submit_result', message='蓝版已核对'), dict(result='蓝版确认')])
         turns = []
         def step(who, msg, ctx):
@@ -218,12 +219,13 @@ def integration(root):
             return next(script)
         tree, events = run(step)
         parent, child = tree['nodes']
-        assert len(turns) == 8 and tree['work_plan']['revision'] == 1
+        assert [t[0] for t in turns] == ['one']*3 + ['two']*3 + ['one'] and tree['work_plan']['revision'] == 1
         assert 'submit_result' not in turns[0][2] and 'submit_final_result' in turns[0][2]
-        assert '用蓝版' in turns[5][1] and turns[-1][1].count('蓝版已核对') == 1
+        assert turns[-1][1].count('正在核对') == turns[-1][1].count('蓝版已核对') == 1
         assert parent['team_done'] == [child['id']] and len(parent['progress_reports']) == 1
-        assert len(child['instructions']) == 1 and not tree['task_injections']
-        for kind in ('work_checkpoint', 'progress_report', 'follow_up', 'subtask_done'):
+        assert not child.get('instructions') and not tree['task_injections']
+        assert parent['progress_reports'][0]['communication']['status'] == 'executed'
+        for kind in ('work_checkpoint', 'progress_report', 'subtask_done'):
             assert sum(e['kind'] == kind for e in events) == 1, kind
 
         def parallel(who, msg, ctx):
@@ -238,21 +240,25 @@ def integration(root):
 
         # 主管在纠偏请求执行期间收到了新指示，过时的工具答复不能再发给下属。
         turns.clear()
+        reviewed = threading.Event()
         def correction(who, msg, ctx):
             turns.append(who)
             if len(turns) == 1:
                 return tool('request_task', wait=True, target='开发', message='核对文字')
             if len(turns) == 2:
                 return report
-            if len(turns) == 3:
-                hub.request(dict(op='interject', id=next(iter(hub.jobs)), target=who, message='不要改配色'))
-                return tool('follow_up', target='开发', message='改配色')
-            if '【等待期间的变更审议】' in msg:
-                assert who == 'one' and '不要改配色' in msg
-                return dict(silent=True)
             if who == 'two':
-                assert '改配色' not in msg
+                assert len(turns) == 3 and '改配色' not in msg
+                hub.request(dict(op='interject', id=next(iter(hub.jobs)), target='one', message='改配色'))
+                assert reviewed.wait(4)
                 return dict(result='仅核对文字')
+            if '【等待期间的变更审议】' in msg:
+                if '不要改配色' not in msg:
+                    hub.request(dict(op='interject', id=next(iter(hub.jobs)), target=who, message='不要改配色'))
+                    return tool('follow_up', target='开发', message='改配色')
+                assert who == 'one' and '不要改配色' in msg
+                reviewed.set()
+                return dict(silent=True)
             assert '不要改配色' in msg and '仅核对文字' in msg
             return dict(result='确认')
         tree, events = run(correction)

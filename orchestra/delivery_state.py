@@ -39,11 +39,11 @@ def _rows(tree):
     return work_progress._plan_view(tree.get('work_plan') or {}).get('stages', ())
 
 
-def stage_report(tree, node, status='进展受阻'):
+def stage_report(tree, node, status='进展受阻', *, graph=None):
     """只投影回执、阶段编号和恢复条件，不引用工具正文、子任务输出或私有路径。"""
     ledger = verifier.build_ledger(tree)
     calls = verifier._delivery_order(tree, ledger['tool_calls'])
-    failed, stale, passed = acceptance.check_runs(calls, tree)
+    failed, stale, passed = acceptance.check_runs(calls, tree, graph=graph)
     stages = _rows(tree)
     todo = [r['id'] for r in stages if r['status'] in ('进行中', '待办')]
     blocked = [r['id'] + ' 待' + _blocked(r.get('note', '')) for r in stages if r['status']=='受阻']

@@ -261,28 +261,58 @@ def mark_retest(tree, node, tool, outcome):
     if (not test_receipt(name, fields) or '_write_epoch' not in fields or '_retest' in fields
             or (offset == 2 and tool['args'].get('action') not in ('run', 'rerun'))):
         return
+    if name == 'browser_test':
+        # 不同员工即使使用相同的 D1/入口名，也只能在同一隔离资源集合上接替复测。
+        proof = fields['_browser']
+        identity = [scope, proof['root'], sorted(f['path'] for f in proof['files'])]
+        scope = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
     tree['test_sequence'] = tree.get('test_sequence', 0) + 1
     fields['_retest'] = [scope, start, tree['test_sequence']]
 
 
-def check_runs(calls, tree=None, *, verified_web=(), pending=None):
-    """默认任意写入使旧测试失效；仅隔离网页经宿主重新核对完整输入后例外。"""
+def _verified_page(call, graph):
+    """仅隔离浏览器有完整输入清单。复核真实挂载和全部获批字节，不把命令目标当作依赖。"""
+    from . import browser_check, toolsets
+    args = call['args']
+    proof = args['_browser']
+    try:
+        room = next((r for r in graph.get('rooms', ()) if r['id'] == call['room_id']), None)
+        if (not room or proof['frame'] is not True or type(proof.get('interactions')) is not int
+                or not isinstance(proof.get('checks'), list) or not all(isinstance(item, dict) for item in proof['checks'])):
+            return None
+        scope = areas.effective(graph, room)
+        if 'browser_test' not in toolsets.select(scope, workspace.tools(scope, False)):
+            return None
+        base, files = browser_check._inputs(scope, dict(folder=args['folder'], path=args['path'],
+                                                      files=[f['path'] for f in proof['files']]))
+        if (workspace.version_key(base) == proof['root'] and
+                all(files_flow.version(files[f['path']]) == f['sha'] for f in proof['files'])):
+            return base / args['path']
+    except (KeyError, OSError, ValueError, RuntimeError, TypeError):
+        pass
+    return None
+
+
+def check_runs(calls, tree=None, *, graph=None, pages=None, pending=None):
+    """统一核对本轮仍有效的凭证。没有完整输入依据时，写后保守失效。"""
     results = {}
-    writes = {}
+    writes, unsequenced = {}, set()
     max_write_epoch = int((tree or {}).get('write_epoch') or 0)
     for i, call in enumerate(calls):
         node = call.get('node')
         output = str(call.get('output') or '')
         args = call.get('args') or {}
-        if _is_real_write(call):
+        if _is_real_write(call) or (call['tool'] == 'delete_file' and call.get('ok') and not output.startswith(_CACHED)):
             writes[node] = i
-            if isinstance(args.get('_write_epoch'), int) and args['_write_epoch'] > max_write_epoch:
-                max_write_epoch = args['_write_epoch']
+            if type(args.get('_write_epoch')) is not int:
+                unsequenced.add(node)
+            else:
+                max_write_epoch = max(max_write_epoch, args['_write_epoch'])
         receipt = test_receipt(call['tool'], args)
         if not receipt:
             continue
         key = (node, call['tool'], receipt['_test_receipt'], receipt.get('name', ''))
-        epoch = args.get('_write_epoch') if isinstance(args.get('_write_epoch'), int) else None
+        epoch = args.get('_write_epoch') if type(args.get('_write_epoch')) is int else None
         if output.startswith(_CACHED):
             results.setdefault(key, (i, 'cached', epoch))
         elif call.get('ok'):
@@ -298,10 +328,27 @@ def check_runs(calls, tree=None, *, verified_web=(), pending=None):
                 and type(mark[1]) is type(mark[2]) is int and 0 <= mark[1] < mark[2] <= (tree or {}).get('test_sequence', 0)):
             return mark
 
-    verified = {}
+    verified, current, valid_pages = {}, set(), {}
     for key, (i, value, epoch) in results.items():
+        if value != 'pass':
+            continue
+        if key[1] == 'browser_test' and graph is not None:
+            path = _verified_page(calls[i], graph)
+            if path is None:
+                continue
+            valid_pages[i] = (calls[i], path, calls[i]['args']['_browser'])
+        else:
+            if i < writes.get(key[0], -1) or unsequenced - {key[0]}:
+                continue
+            if epoch is None:
+                # 旧快照仅能证明同节点先后；跨员工没有时序、或写版本不明时不能沿用。
+                if max_write_epoch or writes.keys() - {key[0]}:
+                    continue
+            elif epoch != max_write_epoch:
+                continue
+        current.add(i)
         mark = marker(i)
-        if mark and value == 'pass' and epoch == max_write_epoch:
+        if mark and (key[1] != 'browser_test' or i in valid_pages):
             group = (mark[0], *key[1:])
             verified[group] = max(mark[1], verified.get(group, -1))
     for key, (i, _, _) in list(results.items()):
@@ -309,18 +356,19 @@ def check_runs(calls, tree=None, *, verified_web=(), pending=None):
         if mark and mark[2] <= verified.get((mark[0], *key[1:]), -1):
             del results[key]
     failed = [key for key, (_, value, _) in results.items() if value == 'fail']
-    stale = False
+    stale = passed = False
     for key, (i, value, epoch) in results.items():
-        current_web = key[1] == 'browser_test' and (key[0], key[2]) in verified_web
-        expired = value == 'cached' or (value == 'pass' and not current_web and (
-            (epoch is not None and max_write_epoch > epoch) or i < writes.get(key[0], -1)))
+        expired = value == 'cached' or (value == 'pass' and i not in current)
         stale |= expired
+        passed |= i in current
+        if pages is not None and i in valid_pages:
+            pages.append(valid_pages[i])
         if pending is not None and (expired or value == 'fail'):
             # 只给可复测的名称或类型+短标识，不复制命令行、私有路径和外部参数。
             kind, _, digest = key[2].partition(':')
             label = key[3] if key[1] == 'run_test' and key[3] else f'{kind} · {digest[:8]}'
             pending.setdefault('expired' if expired else 'failed', []).append(label)
-    return failed, stale, any(value == 'pass' for _, value, _ in results.values())
+    return failed, stale, passed
 
 
 def current_artifacts(rows):
@@ -781,37 +829,12 @@ def _content_gaps(kind, text, output):
             yield '请补齐指定内容：' + field
 
 
-def _web_checks(tree, graph, calls, text, required, output, report, verified_web):
-    """只核对每个用例的最近一次；首帧、交互与静态检查不可相互冒充。"""
-    from . import browser_check
-    latest = {(c['node'], c['args']['_case']): c for c in calls if c['tool'] == 'browser_test' and is_test(c)}
-    if not latest:
-        return [], False
-    rooms = {r['id']:r for r in graph.get('rooms', ())}
-    matches = _receipt_matcher(tree, graph)
-    valid, stale = [], False
-    for call in latest.values():
-        if not call['ok']:
-            continue
-        args = call['args']
-        proof = args['_browser']
-        try:
-            scope = areas.effective(graph, rooms[call['room_id']])
-            base, files = browser_check._inputs(scope, dict(folder=args['folder'], path=args['path'],
-                                                          files=[f['path'] for f in proof['files']]))
-            if (workspace.version_key(base) != proof['root'] or not proof['frame']
-                    or any(files_flow.version(files[f['path']]) != f['sha'] for f in proof['files'])):
-                stale = True
-                continue
-            valid.append((call, base / args['path'], proof))
-            verified_web.add((call['node'], 'browser_test:' + args['_case']))
-        except (KeyError, OSError, ValueError, RuntimeError, TypeError):
-            stale = True
-    gaps = []
-    if stale:
-        gaps.append('网页入口、依赖或授权已变化，请重新核对网页自检')
+def _web_checks(tree, graph, valid, text, required, output, report):
+    """只用已复核且未被替代的用例；首帧、交互与静态检查不可相互冒充。"""
     if not valid:
-        return gaps, stale
+        return []
+    matches = _receipt_matcher(tree, graph)
+    gaps = []
 
     def observed(proof):
         return any(item.get('changed') and item.get('after') for item in proof['checks'])
@@ -830,7 +853,7 @@ def _web_checks(tree, graph, calls, text, required, output, report, verified_web
         gaps.append('未见操作前后有变化的网页断言，不能仅凭首帧宣称交互通过')
     report['browser'] = dict(cases=len(valid), interactions=sum(p['interactions'] for _, _, p in valid),
                              assertions=sum(len(p['checks']) for _, _, p in valid), interactive=interactive)
-    return gaps, stale
+    return gaps
 
 
 def inspect(tree, graph, text, output, ledger, report, required_ops, *, preview=False):
@@ -840,13 +863,12 @@ def inspect(tree, graph, text, output, ledger, report, required_ops, *, preview=
     artifacts = current_artifacts(ledger.get('artifacts', []))
     succeeded = set(ledger.get('succeeded_tools', ()))
     web_required = 'browser_test' in required_ops
-    verified_web, pending = set(), {}
-    web_gaps, web_stale = _web_checks(tree, graph, calls, text, web_required, output, report, verified_web)
-    failed, stale, passed = check_runs(calls, tree=tree, verified_web=verified_web, pending=pending)
+    pages, pending = [], {}
+    failed, stale, passed = check_runs(calls, tree, graph=graph, pages=pages, pending=pending)
+    web_gaps = _web_checks(tree, graph, pages, text, web_required, output, report)
     if pending:
         report['retest'] = pending
     gaps.extend(web_gaps)
-    stale = stale or web_stale
     # 只根据工具台账标注证据强度。没有运行授权也能完成静态交付，不能据此推断程序已实测。
     if failed:
         level, detail = 'failed', '自检失败'

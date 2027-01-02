@@ -860,7 +860,7 @@ class Job:
         if report['missing_items']:
             parts.append('【未完成/受限原因】\n' + '\n'.join('- ' + x for x in report['missing_items']))
         if tree_snap.get('work_plan') or ledger.get('completed_children') or ledger.get('tool_calls'):
-            parts.append('【阶段记录】' + delivery_state.stage_report(tree_snap, node_snap, '部分完成'))
+            parts.append('【阶段记录】' + delivery_state.stage_report(tree_snap, node_snap, '部分完成', graph=self.graph))
         final_text = '【部分完成】\n' + ('\n\n'.join(parts).strip() or '；'.join(report['missing_items']))
         with self.tree_lock:
             if self.t.get('user_paused'):
@@ -989,7 +989,8 @@ class Job:
             self.t['current'] = parent['id']
         tool = parent.pop('waiting')
         result = n['output'] or '已送达'
-        self.record(parent, tool, team_flow.handback(parent, n, self.rooms.get(parent['target'])) or result)
+        text = team_flow.handback(parent, n, self.rooms.get(parent['target'])) or result
+        self.record(parent, tool, text, delivered=(n,) if text == n['output'] else ())
         if (row.get('write_rejected') or n.get('delivery_gap')) and n['state'] == '受阻':
             parent['blocked_join'] = dict(children=[n['id']], nodes=len(self.t['nodes']),
                                           writes=self.t.get('write_epoch', 0))
@@ -1477,7 +1478,8 @@ class Job:
             parent['state'] = '执行中'
             timeline = [self.event(parent['target'], 'parallel_joined',
                                    f"已汇总 {len(nodes)} 个子任务成果", parent['id'])]
-            self.record(parent, tool, summary, deliveries=nodes, timeline=timeline)
+            self.record(parent, tool, summary, deliveries=nodes, timeline=timeline,
+                        delivered=[c for c in nodes if c.get('output') and handback(c) == c['output']])
             if any(c['state']=='受阻' for c in nodes):
                 parent['blocked_join'] = dict(children=[c['id'] for c in nodes if c['state']=='受阻'],
                                               writes=self.t.get('write_epoch', 0), nodes=len(self.t['nodes']))
@@ -1487,8 +1489,16 @@ class Job:
             self.save(timeline=timeline)
 
     def _async_delivery(self, parent, child):
+        revision = subtask_results.revision(child)
+        signal = [child['state'], revision]
+        if child.get('async_receipt') == signal:
+            return
         text = team_flow.handback(parent, child, self.rooms.get(parent['target']))
-        parent['steps'].append(f"下属回执 · {self._room_name(child['target'])} · {child['id']} · {child['state']}：{text}")
+        entry = f"下属回执 · {self._room_name(child['target'])} · {child['id']} · v{revision} · {child['state']}：{text}"
+        parent['steps'].append(entry)
+        child['async_receipt'] = signal
+        if text and text == child.get('output'):
+            subtask_results.bind_step(child, len(parent['steps']) - 1, entry)
 
     def _settle_async(self, parent, nodes):
         batches = parent.pop('async_dispatch', {})
@@ -1700,7 +1710,7 @@ class Job:
                 self.state = tasks.public(tree, self.rooms)
                 self.finished = True
 
-    def record(self, n, tool, output, *, after_sha=None, index=None, deliveries=(), timeline=None):
+    def record(self, n, tool, output, *, after_sha=None, index=None, deliveries=(), timeline=None, delivered=()):
         with self.tree_lock:
             entry = json.dumps([tool['tool'], tool['args'], output], ensure_ascii=False, sort_keys=True)
             if len(entry) > 80000:
@@ -1711,10 +1721,13 @@ class Job:
                     args['_receipt'] = self._tool_fp('write_file',tool['args'])
                 short = _short_batch(output, 16000) if tool['tool']=='batch_readonly' else str(output)[:8000]
                 entry = json.dumps([tool['tool'], args, short], ensure_ascii=False)
+            else:
+                for child in delivered:
+                    subtask_results.bind_step(child, len(n['steps']), entry)
             reused = isinstance(output,work_state.Reused) or str(output).startswith('（幂等防重命中')
             outcome = tool_dispatch.settle(n, tool, output, index=index, reused=reused, step=True)
             ok = outcome['status'] == 'success'
-            # 共享工作区写版本号：不按员工或扩展名区分，任何实际变更都会使旧测试失效。
+            # 全树共用写版本；只有宿主能复核完整隔离输入的用例可跨版本沿用。
             is_real_change = (
                 (tool['tool'] in ('write_file', 'generate_image', 'edit_file', 'apply_patch', 'file_manage')
                  and not devkit.is_stat(tool) and ok and str(output) != '没有变化' and not reused)
@@ -1735,7 +1748,7 @@ class Job:
             change = None
             if not str(output).startswith('用户已核实操作完成'):
                 work_state.receipt(n, tool, output, after_sha, ok=ok, write_epoch=epoch_for_receipt)
-                if test_epoch is not None and tool['tool'] in ('run_program', 'run_test', 'project_test'):
+                if test_epoch is not None and tool['tool'] in ('run_program', 'run_test', 'project_test', 'browser_test'):
                     acceptance.mark_retest(self.t, n, tool, outcome)
                 if tool['tool'] != 'run_test' or test_epoch == self.t.get('write_epoch', 0):
                     change = work_progress.settle_stage(self.t, n, tool, outcome, deliveries=deliveries)
@@ -1851,7 +1864,7 @@ class Job:
                         or self.rooms[parent['target']].get('mode') == 'native'):
                     return communications.blocked_result(n, failure)
                 guard = self.progress_locks.setdefault(parent['id'], threading.Lock())
-            # 与进度纠偏、主管审议共用同一把锁，避免同一主管同时发起多次模型调用。
+            # 与插话审议、主管审议共用同一把锁，避免同一主管同时发起多次模型调用。
             with guard:
                 return self.supervise(n, failure, parent)
 
@@ -2838,7 +2851,15 @@ class Job:
                         error=c.get('error', ''),
                     )
                     row.update(m)
-                    if m['truncated']:
+                    if (c.get('parent') == n['id'] and out_text and
+                            ('read_subtask_result' in n.get('tool_names', ()) or
+                             subtask_results.in_history(n, c))):
+                        # 直属成果已随回执/成果区提供。无回查能力且已压缩掉原回执时仍保留预览。
+                        row.pop('output_preview')
+                        row.pop('summary')
+                        row['preview_length'] = 0
+                        row['truncated'] = True
+                    if row['truncated'] and not row['already_read'] and 'read_subtask_result' in n.get('tool_names', ()):
                         row['read_hint'] = f'调用 read_subtask_result(task_id="{c["id"]}", offset={subtask_results.first_unread_offset(n, c)}) 读取完整交付'
                     stamps = c.get('communication') or {}
                     start = stamps.get('delivered_at') or c.get('started_at')
@@ -2919,10 +2940,11 @@ class Job:
             out = work_state.open_result(self.db,self.t,n,room,args)
             return out,None
         if name in ('run_test', 'run_program', 'project_test', 'browser_test'):
-            n['test_write_epoch'] = int(self.t.get('write_epoch', 0))
-            if name != 'browser_test':
+            scope = tool_recovery.fingerprint(dict(room, id=None), name, {})
+            with self.tree_lock:
+                n['test_write_epoch'] = int(self.t.get('write_epoch', 0))
                 n['test_start'] = self.t.get('test_sequence', 0)
-                n['test_scope'] = tool_recovery.fingerprint(dict(room, id=None), name, {})
+                n['test_scope'] = scope
         if name=='run_test':
             n['test_epoch'] = self.t.get('workspace_epoch',0)
         if versions is None:
@@ -2944,7 +2966,8 @@ class Job:
             if report.get('changes') or report.get('partial'):
                 n['observed_changes']=report
                 if report.get('changes'):
-                    self.t['write_epoch'] = int(self.t.get('write_epoch', 0)) + 1
+                    with self.tree_lock:
+                        self.t['write_epoch'] = int(self.t.get('write_epoch', 0)) + 1
                     n['external_epoch']=n.get('external_epoch',0)+1
                     n.pop('loop_guard',None)
                     n.pop('loop_hint',None)
@@ -3781,7 +3804,7 @@ class Job:
                 # 必须先通过上面的逐向授权；真正的反向委派和跨级回环仍交给熔断器。
                 if (name == 'send_message' and n.get('parent') and dest == n['source'] != 'main'
                         and self._node(n['parent'])['target'] == dest):
-                    communications.progress(self, n, args, review=False)
+                    communications.progress(self, n, args)
                     self.record(n, response, '已送达直属上级，不必等待回复。请继续工作；交付时直接返回 result，需要决策用 confirm。')
                     self.save()
                     continue

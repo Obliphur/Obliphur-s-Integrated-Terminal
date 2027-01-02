@@ -275,6 +275,7 @@ def _render(tree, node, room, *, window, docs='', shared_paths=(), shared_artifa
 
     # L2: 协作成果与下属完成状态（独立常驻）
     l2_text = ''
+    team_parts = {}
     sub_stats = dict(total=0, done_count=0, active_count=0, blocked_count=0,
                      inline_count=0, summary_count=0, unread_total=0, all_done=False, chars=0)
     if has_subtasks:
@@ -284,7 +285,7 @@ def _render(tree, node, room, *, window, docs='', shared_paths=(), shared_artifa
             char_budget=None if auto_compact else sum(len(c.get('output') or '') + 512 for c in children) + 512,
             mark_inline=mark_inline,
             scale=scale,
-            steps_text=step_text,
+            steps_text=step_text, parts=team_parts if dialog_route and not recovery else None,
         )
     l2_tokens = metering.calibrated_estimate(l2_text, scale)
 
@@ -362,7 +363,7 @@ def _render(tree, node, room, *, window, docs='', shared_paths=(), shared_artifa
         coverage['latest'] = latest.strip('\n')
     dialog = None
     if dialog_route and not recovery:
-        dialog = dialog_history.prepare(node, l0_text, dict(index=idx, state=l1_text, team=l2_text, recovery=l4_text), dialog_route)
+        dialog = dialog_history.prepare(node, l0_text, dict(index=idx, state=l1_text, **team_parts, recovery=l4_text), dialog_route)
         if prefix:
             dialog['prefix'] = prefix
         extra, _, _ = dialog_history.supplement(dialog, dialog_tail, instructions, dialog_tail)

@@ -552,14 +552,16 @@ def resume_check(tree, node, graph):
     calls = verifier._delivery_order(tree, ledger['tool_calls'])
     active, _, _ = acceptance._resolve_active_writes(tree, graph, calls)
     issue = acceptance._check_versions(tree, graph, active)
-    failed, stale, passed = acceptance.check_runs(calls, tree)
+    pending = {}
+    failed, stale, passed = acceptance.check_runs(calls, tree, graph=graph, pending=pending)
     parts = [f"从{node['resume_from']}续办；仅补当前缺口，不从头执行。"]
     if issue:
         parts.append(issue + '；相关验证也须重新核对。')
     elif active:
         parts.append(f'已记录 {len(active)} 项文件交付，不代替最终验收。')
     if failed or stale:
-        parts.append('有失败或过期测试，只补相关验证。')
+        labels = list(dict.fromkeys(pending.get('failed', []) + pending.get('expired', [])))
+        parts.append('有失败或过期测试，只补相关验证：' + '、'.join(labels)[:240] + '。')
     elif passed and not issue:
         parts.append('已有通过的测试回执，未变部分不重复验证。')
     if ledger['completed_children']:

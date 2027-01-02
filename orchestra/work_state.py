@@ -1528,6 +1528,8 @@ def receipt(node, tool, output, after_sha=None, *, ok=None, write_epoch=None):
             if change['after_sha']=='DIRECTORY':continue
             if change['after_sha']=='MISSING':
                 fields={k:change[k] for k in ('path','folder','before_sha','after_sha') if k in change}
+                if isinstance(write_epoch, int):
+                    fields['_write_epoch'] = write_epoch
                 evidence.append(['delete_file',fields,'已移除',True])
                 continue
             fields={k:change[k] for k in ('path','folder','after_sha') if k in change}

@@ -47,7 +47,7 @@ def contract_hint(node):
     return '【交付核对】' + '；'.join(items) + '。只按原指令和权限办理，不能用建议代替；已满足、受阻或效果未知时据实说明，不重复执行。\n'
 
 
-def delivery_gap(node, text, ledger):
+def delivery_gap(node, text, ledger, *, tree=None, graph=None):
     """明确落地任务用本人台账核对，宽泛操作仍只纠正本人明确否认的缺口。"""
     from . import acceptance
     contract = _contract(node)
@@ -66,7 +66,7 @@ def delivery_gap(node, text, ledger):
                              for path in acceptance.WRITE_PATH.findall(positive)):
             return 'write_file', _DELIVERY[0][3]
     if test or (write and any(acceptance.is_test(c) for c in calls)):
-        failed, stale, passed = acceptance.check_runs(calls)
+        failed, stale, passed = acceptance.check_runs(calls, tree, graph=graph)
         if failed:
             # 仅建议本人先定位真实失败，不把程序或其参数放入重放队列。
             return 'failed_test', ('read_file', 'read_result')
@@ -94,7 +94,7 @@ def check_delivery(job, node, text, ledger, tools, exposed, *, can_retry=True):
     """只退回原节点一次。标记不足不等于发放授权；后续执行仍须通过完整宿主校验。"""
     from . import capabilities, communications, metering, scheduler
     # 中间主管不得在本人目录重复下属已执行的操作；终验仍负责核对完整台账。
-    gap = delivery_gap(node, text, ledger)
+    gap = delivery_gap(node, text, ledger, tree=job.t, graph=getattr(job, 'graph', None))
     node.pop('delivery_gap', None)
     if gap and gap[0] != 'failed_test':
         delegated = {child['id'] for child in job.t.get('nodes', ()) if child.get('parent') == node.get('id')
@@ -137,9 +137,18 @@ def check_delivery(job, node, text, ledger, tools, exposed, *, can_retry=True):
 
 
 def handback(parent, child, room=None):
-    """只在主管有分页回查能力时缩短重复回执，完整成果留在原子节点。"""
+    """有完整上行原文时引用原步骤；长交付只在可回查时改发索引。"""
     from . import subtask_results
     text = child.get('output') or child.get('error', '')
+    if text and child.get('output'):
+        for item in reversed(parent.get('progress_reports', ())):
+            if item.get('node_id') == child['id'] and item.get('message') == text:
+                step = item.get('step')
+                if (type(step) is int and 0 <= step < len(parent['steps']) and parent['steps'][step].startswith('阶段进度 · ')
+                        and parent['steps'][step].endswith('：' + text)):
+                    subtask_results.bind_step(child, step, parent['steps'][step])
+                    return f"交付 task_id={child['id']}，版本 {subtask_results.revision(child)}，正文同此前阶段进度。"
+                break
     if (len(text) <= subtask_results.SHORT_INLINE_LIMIT or not child.get('output')
             or not (room or {}).get('auto_compact', True)
             or 'read_subtask_result' not in parent.get('tool_names', ()) or parent.get('provider') == 'demo'):
@@ -252,9 +261,14 @@ def notify(tree, child):
     if not parent or not _direct(parent, child) or child not in tree['nodes']:
         return False
     done = parent.setdefault('team_done', [])
+    from .subtask_results import revision
+    versions = parent.setdefault('team_revisions', {})
     if child['id'] in done:
-        return False
-    done.append(child['id'])
+        if versions.get(child['id'], 1) >= revision(child):
+            return False
+    else:
+        done.append(child['id'])
+    versions[child['id']] = revision(child)
     return True
 
 

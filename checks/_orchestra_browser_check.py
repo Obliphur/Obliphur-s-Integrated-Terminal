@@ -1,7 +1,7 @@
 """临时工作区与真实浏览器：逐次审批、渲染、交互断言、资源隔离及验收失效。"""
 from copy import deepcopy
 from _orchestra_approvals_check import allow, setup_org, Path, tempstore, shutil, patch, reply, wait, begin
-from orchestra import acceptance, areas, browser_check, capabilities, tool_registry, toolsets, verifier, workspace, work_state
+from orchestra import acceptance, areas, browser_check, capabilities, delivery_state, tool_registry, toolsets, verifier, workspace, work_progress, work_state
 
 
 def denied(fn, *args):
@@ -71,7 +71,46 @@ def run(hub, graph, project):
     changed_epoch = dict(tree, write_epoch=tree.get('write_epoch', 0) + 1)
     assert review(changed_epoch)['ok'], '隔离输入逐项核验通过时，无关写入不使网页凭证失效'
     assert acceptance.check_runs(ledger['tool_calls'], changed_epoch)[1], '不带完整依赖校验仍须保守失效'
+    def audit(t, g=graph):
+        return acceptance.check_runs(verifier.build_ledger(t)['tool_calls'], t, graph=g)
+    assert audit(changed_epoch) == ([], False, True)
+    assert '通过' in delivery_state.stage_report(changed_epoch, node, graph=graph)
+    assert '不重复验证' in work_progress.resume_check(changed_epoch, dict(node, resume_from='暂停'), graph)
+    revoked = deepcopy(graph)
+    revoked['rooms'][1]['tool_plan'] = 'files'
+    assert audit(tree, revoked) == ([], True, False)
+    # 后发的同项复测可以跨员工接替；重叠执行、其他环境不能消掉失败。
+    import json
+    saved = json.loads(json.dumps(changed_epoch))
+    passed = next(r for r in saved['nodes'][0]['evidence'] if r[0] == name)
+    assert passed[1]['_retest'][2] == saved['test_sequence']
+    old = deepcopy(passed)
+    old[2:] = ['退出码 1', False]
+    saved['nodes'].append(dict(id='earlier', target=node['target'], evidence=[old]))
+    saved['test_sequence'] += 1
+    passed[1]['_retest'][2] += 1
+    assert audit(saved)[0]
+    passed[1]['_retest'][1] = old[1]['_retest'][2]
+    assert audit(saved) == ([], False, True)
+    old[1]['_retest'][0] = 'other'
+    assert audit(saved)[0]
+    # 第二个真实隔离用例只依赖自己的入口。改变主脚本不能让另一个用例重测。
+    solo = project/'solo.html'
+    solo.write_text('<!doctype html><b>Ready</b>', encoding='utf8')
+    solo_args = dict(path=solo.name, files=[solo.name])
+    second = workspace.execute(room, name, solo_args, lambda *a, **kw: kw.get('readonly') is True)
+    mixed = deepcopy(changed_epoch)
+    work_state.receipt(mixed['nodes'][0], dict(tool=name, args=solo_args), second, write_epoch=0)
+    assert audit(mixed) == ([], False, True)
     script.write_text('toggle.onclick=()=>{}', encoding='utf8')
+    report = review(mixed, verifier.build_ledger(mixed))
+    assert not report['ok'] and report['browser']['cases'] == 1 and audit(mixed) == ([], True, True)
+    assert report['retest'] == {'expired': ['browser_test · ' + acceptance.browser_case(args)[:8]]}, report
+    assert '过期' in delivery_state.stage_report(tree, node, graph=graph)
+    assert '过期' in work_progress.resume_check(tree, dict(node, resume_from='暂停'), graph)
+    solo.unlink()
+    assert audit(mixed) == ([], True, False)
+    print('跨写版本保留无关用例、不同环境和并发保护、撤权及删除、阶段与续办判断一致 OK')
     assert review(tree)['evidence_level']=='stale'
     assert review(changed_epoch)['evidence_level']=='stale'
     print('真实调度、审批前变更重审、拒绝零执行、断言成功、目标匹配和依赖失效 OK')

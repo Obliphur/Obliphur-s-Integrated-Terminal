@@ -122,7 +122,7 @@ def asynchronous(root):
                 assert '汇总交付X14' in message and '设计交付X14' not in message
                 release['设计'].set()
                 return reply(tool='wait_subtasks',args={})
-            assert turn == 6 and '设计交付X14' in message
+            assert turn == 6 and all(message.count(name+'交付X14') == 1 for name in release)
             return reply(result='已核对全部材料')
         except Exception as exc:
             errors.append((who, count[who], repr(exc)))

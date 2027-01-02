@@ -1100,7 +1100,7 @@ class Store:
         stage_report = ''
         if (tree['status'] in ('失败','已中断','预算挂起','等待授权','待确认','冷却重试中') and
                 (tree.get('work_plan') or any(n.get('evidence') or n.get('parent') for n in tree['nodes']))):
-            stage_report = delivery_state.stage_report(tree, current(tree), tree['status'])
+            stage_report = delivery_state.stage_report(tree, current(tree), tree['status'], graph=graph)
         with self.open() as db:
             # 墙钟时间包含排队和等待决策，不累加并行员工的调用耗时。
             ended = db.execute('SELECT MAX(ended) FROM runs WHERE task=?', (ident,)).fetchone()[0] if tree['finished'] else None

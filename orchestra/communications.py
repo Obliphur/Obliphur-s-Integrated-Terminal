@@ -655,8 +655,8 @@ def send_update(job, n, name, args, *, active_only=False, asynchronous=False):
     return bool(children)
 
 
-def progress(job, node, args, *, review=True):
-    """直属上级在子任务让出模型调度槽后做一次有限纠偏，不共享其会话或写工具。"""
+def progress(job, node, args):
+    """上行进度只投递。即使主管显式等待也不额外调用模型；用户插话仍由独立审议处理。"""
     text = str(args.get('message') or '').strip().replace('\r\n', '\n')
     require(0 < len(text) <= 24000, '请填写阶段进度')
     with job.tree_lock:
@@ -667,44 +667,10 @@ def progress(job, node, args, *, review=True):
         last = next((r for r in reversed(reports) if r.get('node_id') == node['id']), None)
         if last and last['message'] == text:
             return
-        report = dict(id=secrets.token_hex(12), node_id=node['id'], message=text,
+        report = dict(id=secrets.token_hex(12), node_id=node['id'], message=text, step=len(parent['steps']),
                       source=node['target'], communication=lifecycle())
         reports.append(report)
         line = '阶段进度 · ' + job._room_name(node['target']) + '：' + text
         parent['steps'].append(line)
         job.log(line, node=parent, op=line)
         job.save(timeline=[job.event(parent['target'], 'progress_report', line, node['id'])])
-        if not review or node.get('async_child'):
-            # 普通上行消息仅投递，不递归调用等待中的主管，也不强行占用模型槽。
-            return
-        tools = {k: v for k, v in {'follow_up': 'target,message', 'broadcast_down': 'message'}.items()
-                 if k in parent.get('tool_names', ())}
-        if (not tools or node['target'] not in downstream(job, parent).values()
-                or parent.get('provider') in ('agy', 'demo', 'portal')
-                or job.rooms[parent['target']].get('mode') == 'native'):
-            return
-        guard = job.progress_locks.setdefault(parent['id'], threading.Lock())
-    with guard:
-        route = job.route(parent)
-        ctx = dict(cancel=job.cancel, log=job.log, delta=lambda *_: None, policy='auto', notes='', bridge=False,
-                   tools=tools,
-                   info={'room': job._room_name(parent['target']), 'sender': job._room_name(node['target'])})
-        if parent['profile'].startswith('oit:'):
-            ctx['profile'] = job.desk.catalog.resolve(parent['profile'])
-        prompt = '等待下属期间，仅向运行中的直属下属纠偏，或返回 silent。\n任务：' + parent['message'] + '\n' + line
-        with job.tree_lock:
-            # 等待同一主管的并行纠偏时，预算和指示可能已变。为下属交付和主管汇总留出调用。
-            limit = job.t.get('limit', 0)
-            if ((limit and job.t['calls'] + 2 >= limit)
-                    or pending(job.t, parent['id']) or pending(job.t, node['id'])):
-                return
-            mark_read(report)
-            job.save()
-        raw, _, _ = job.call(parent, dict(route, history=[], agent=False), prompt, ctx, 0, allow_cooldown=False)
-        result = protocol.parse(raw, 'auto', prompt)
-        with job.tree_lock:
-            if (result.get('tool') in ctx['tools'] and not pending(job.t, parent['id'])
-                    and not pending(job.t, node['id'])):
-                send_update(job, parent, result['tool'], result['args'], active_only=True)
-            mark_executed(report)
-            job.save()

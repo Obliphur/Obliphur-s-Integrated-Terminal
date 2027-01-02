@@ -114,8 +114,22 @@ def retest():
     passed = receipt(1, True)
     assert acceptance.check_runs([passed, fail], tree) == ([], False, True)
     tree['write_epoch'] += 1
-    assert acceptance.check_runs([passed, fail], tree)[1]
-    print('复测隔离不同命令、环境和并发，旧版通过不作现行凭证 OK')
+    assert acceptance.check_runs([passed, fail], tree)[1:] == (True, False)
+    # 删除、补丁拆分、不同目录或旧快照缺时序均不能凭测试参数推断依赖独立。
+    from types import SimpleNamespace
+    editor = dict(id='editor', steps=[])
+    changes = [dict(path='other.txt', folder='D2', after_sha='MISSING'),
+               dict(path='shared.py', folder='D1', after_sha='updated')]
+    work_state.receipt(editor, tool('apply_patch'), SimpleNamespace(changes=changes), ok=True, write_epoch=2)
+    deleted, edited = verifier.build_ledger(dict(nodes=[editor]))['tool_calls'][:2]
+    for write in (deleted, edited):
+        assert write['args']['_write_epoch'] == 2
+        for args in (write['args'], dict(path='unknown.txt')):
+            assert acceptance.check_runs([dict(write, args=args), passed], dict(write_epoch=1)) == ([], True, False)
+    assert acceptance.check_runs([passed, dict(edited, output='没有变化')], dict(write_epoch=1)) == ([], False, True)
+    legacy = dict(passed, args=dict(name='old.py'), tool='run_test')
+    assert acceptance.check_runs([legacy], tree) == ([], True, False)
+    print('复测隔离不同命令、环境和并发，删除、跨节点写入、未知依赖及旧版通过不作现行凭证 OK')
 
 
 def plan():

@@ -275,7 +275,24 @@ def _estimate(text, scale=1.0):
     return metering.estimate(text) if scale == 1.0 else max(1, int(round(metering.estimate(text) * max(0.5, min(2.5, scale)))))
 
 
-def format_section(tree, parent, rooms=None, *, token_budget=None, char_budget=None, mark_inline=True, scale=1.0, steps_text=''):
+def bind_step(child, index, entry):
+    """只绑定宿主实际投递过的完整回执，不能按正文子串认领其它工具的输出。"""
+    child['delivery_step'] = [revision(child), index, _digest(entry)]
+
+
+def in_history(parent, child, steps_text=None):
+    ref = child.get('delivery_step')
+    if not ref or ref[0] != revision(child):
+        return False
+    _, index, digest = ref
+    steps = parent.get('steps', ())
+    if index >= len(steps) or _digest(steps[index]) != digest:
+        # 正式压缩可能移动或移除回执；找不到完整回执时从子节点重建。
+        return any(_digest(row) == digest and (steps_text is None or row in steps_text) for row in steps)
+    return steps_text is None or steps[index] in steps_text
+
+
+def format_section(tree, parent, rooms=None, *, token_budget=None, char_budget=None, mark_inline=True, scale=1.0, steps_text='', parts=None):
     """生成独立常驻的协作成果与下属完成状态区块（覆盖串行与并行）。
     若短成果全文已原样出现在本轮 steps_text 中，仅保留完成状态与索引避免重复占预算；
     若已被源码读取挤出 steps_text，则在独立区块内完整恢复正文。"""
@@ -310,7 +327,9 @@ def format_section(tree, parent, rooms=None, *, token_budget=None, char_budget=N
         lines.append(banner)
         used += len(banner) + 1
 
-    # 预算优先保证所有子任务的状态行与短成果全文；预算紧张时自动降级为摘要 + task_id
+    if parts is not None:
+        parts['team'] = '\n'.join(lines)
+    # 原生历史按任务和版本分别追加。分页进度变化只更新状态，不重放已送达正文。
     reserve_per_item = 140
     for idx, child in enumerate(children):
         m = meta(tree, parent, child, rooms)
@@ -321,16 +340,20 @@ def format_section(tree, parent, rooms=None, *, token_budget=None, char_budget=N
         tag = f"- {m['employee']}（task_id={m['task_id']}，{m['result_id']}，v{m['revision']}，{m['state']}，{m['length']} 字）"
         if m['previous_task_id']:
             tag += f"（接续 {m['previous_task_id']}）"
+        key = f'team:{m["task_id"]}:{m["revision"]}'
         if m['length'] == 0:
             line = tag + ('：尚无交付正文' if not child.get('error') else f'：{str(child.get("error"))[:120]}')
+            if parts is not None:
+                parts[key] = line
             lines.append(line)
             used += len(line) + 1
             continue
-        already_in_steps = bool(steps_text and (text in steps_text or json.dumps(text, ensure_ascii=False)[1:-1] in steps_text))
-        if already_in_steps and m['length'] <= SHORT_INLINE_LIMIT:
+        if steps_text and in_history(parent, child, steps_text):
             if mark_inline:
                 mark_read(parent, child, 0, len(text))
-            line = f"{tag}（交付正文已在本轮步骤回执中，无需重复查询）"
+            line = f"{tag}（正文见交付回执）"
+            if parts is not None:
+                parts[key] = line
             lines.append(line)
             used += len(line) + 1
             stats['inline_count'] += 1
@@ -344,23 +367,25 @@ def format_section(tree, parent, rooms=None, *, token_budget=None, char_budget=N
             if mark_inline:
                 mark_read(parent, child, 0, len(text))
             block = f"{tag}（已完整展示）：\n{text}"
+            if parts is not None:
+                parts[key] = f'{tag}（已完整展示）'
+                parts[key + ':full'] = text
             lines.append(block)
             used += len(block) + 1
             stats['inline_count'] += 1
             continue
         # 长成果或预算紧张：保留摘要 + 未读字数 + 读取指令
-        if mark_inline:
-            rs = read_state(parent, child)
-        else:
-            rs = read_state(parent, child)
-        unread = rs['unread_chars']
+        unread = m['unread_chars']
         stats['unread_total'] += unread
         stats['summary_count'] += 1
         next_off = first_unread_offset(parent, child)
-        status_note = '已全文读取' if rs['already_read'] else f'尚有 {unread} 字未读，调用 read_subtask_result(task_id="{m["task_id"]}", offset={next_off})'
+        status_note = '已全文读取' if not unread else f'尚有 {unread} 字未读，调用 read_subtask_result(task_id="{m["task_id"]}", offset={next_off})'
         sum_limit = max(60, min(260, avail - len(tag) - len(status_note) - 16))
         brief = summary(text, sum_limit)
         block = f"{tag}｜{status_note}\n  摘要：{brief}"
+        if parts is not None:
+            parts[key] = f'{tag}｜{status_note}'
+            parts[key + ':brief'] = f'  摘要：{brief}'
         lines.append(block)
         used += len(block) + 1
     out = '\n'.join(lines)

@@ -169,7 +169,8 @@ def organization(store, graph):
     stats = defaultdict(Counter)
     with store.open() as db:
         db.row_factory = sqlite3.Row
-        for row in db.execute('SELECT snapshot FROM tasks ORDER BY updated DESC LIMIT 60'):
+        # 在办任务由原始交付回执通知；不把同一次分支完成再计入主管历史前缀。
+        for row in db.execute('SELECT snapshot FROM tasks WHERE finished=1 ORDER BY updated DESC LIMIT 60'):
             for n in json.loads(row[0])['nodes']:
                 stats[n['target']][n['state']] += 1
         db.execute('BEGIN IMMEDIATE')
