@@ -14,7 +14,7 @@ import time
 from . import approvals, artifacts, areas, board, bridge, memories, org_adjust, protocol, relations, metering, scheduler, tasks, verifier, workspace
 from .board import require
 from . import image_tool, chat_images, communications, files_flow, decisions, idle_context, work_progress, delegation, experience, acceptance, work_state, loop_guard, progress_eval, telemetry, devkit
-from . import task_config, auxiliary, delivery_state, tool_registry, tool_dispatch, tool_queue, tool_recovery, capabilities, team_flow, subtask_results, context_assembler
+from . import task_config, auxiliary, delivery_state, tool_registry, tool_dispatch, tool_queue, tool_recovery, capabilities, team_flow, subtask_results, context_assembler, dialog_history
 from .engine import ClientProbeFailed, PromptBlocked, protocol_cost, turn
 from .stream import preview
 from .recovery import TRANSIENT, REBUILD, classify_error as _classify_error
@@ -429,6 +429,7 @@ class Job:
                 ctx['token_scale'] = scale
         with self.tree_lock:
             if reply:
+                dialog_history.commit(n, ctx, raw)
                 n.pop('recovery_guidance', None)
                 n.pop('resume_from', None)
                 # 只计真实带图且已返回的调用；预算续办重放不再计数，demo 本地预览不算。
@@ -1478,7 +1479,7 @@ class Job:
                 short = _short_batch(output, 16000) if tool['tool']=='batch_readonly' else str(output)[:8000]
                 entry = json.dumps([tool['tool'], args, short], ensure_ascii=False)
             reused = isinstance(output,work_state.Reused) or str(output).startswith('（幂等防重命中')
-            outcome = tool_dispatch.settle(n, tool, output, index=index, reused=reused)
+            outcome = tool_dispatch.settle(n, tool, output, index=index, reused=reused, step=True)
             ok = outcome['status'] == 'success'
             # 共享工作区写版本号：不按员工或扩展名区分，任何实际变更都会使旧测试失效。
             is_real_change = (
@@ -1828,6 +1829,8 @@ class Job:
                             self._budget_gate()
                         require(_under_limit(tree), '达到任务调用次数上限')
                         turn_message = communications.before_turn(n, message, tail) if chat is not None else message
+                        if ctx.get('_dialog'):
+                            ctx['_dialog_extra'] = turn_message[len(message):]
                         if chat is not None:
                             reports = tuple(n.get('progress_reports', ()))
                             # 普通任务进入模型调用即已读；受预算控制时，先通过实际请求的预检。
@@ -1934,6 +1937,8 @@ class Job:
                         chat['compact_state'] = dict(new_cstate)
                         n['steps'], _ = _compact_steps(n['steps'], threshold=0,
                                                        keep=max(keep_n, work_state._latest_batch(n)))
+                        n.pop('dialog', None)
+                        ctx.pop('_dialog', None)
                     idle_context.compress(chat, room, self.graph, force=True, catalog=self.desk.catalog)
                     chat.pop('sid', None)
                     chat.pop('last_context_tokens', None)
@@ -2822,6 +2827,7 @@ class Job:
         local = dict(chat, agent=False)
         local['history'] = idle_context.visible_history(chat)
         local['memory'] = idle_context.prompt_memory(chat)
+        ctx['_dialog_enabled'] = local['provider'] == 'api'
         while True:
             self.check()
             if self._model_changed(target):
@@ -2914,16 +2920,26 @@ class Job:
                     recovery_note = resume_note + n.get('recovery_guidance', '')
                     with self.tree_lock:
                         assembly_start = time.perf_counter()
+                        route = None
+                        tail = ctx.get('_prepared_tail', '')
+                        if ctx['_dialog_enabled'] and not replay:
+                            profile = ctx.get('profile') or {}
+                            binding = (self.t.get('bindings') or {}).get('profiles', {}).get(n['profile']) or {}
+                            route = [profile.get('protocol'), n['profile'], profile.get('model'), binding.get('receiver')]
+                        overhead = (protocol_cost(local, ctx, scale, tail='' if route else tail)
+                                    if room.get('auto_compact', True) else 0)
+                        if route:
+                            route.append(bool(ctx['tools'] and ctx['tool_protocol'] != 'json' and not ctx.get('json_fallback')))
                         assembled = context_assembler.assemble(
-                            self.t, n, room,
+                            self.t, n, room, dialog_route=route, dialog_tail=tail,
+                            instructions=ctx.get('_dialog_instructions', ()),
                             window=win,
                             docs=docs,
                             shared_paths=shared_paths,
                             shared_artifacts=shared_artifacts,
                             recovery_note=recovery_note,
                             tools=ctx['tools'],
-                            protocol_tokens=protocol_cost(local, ctx, scale, tail=ctx.get('_prepared_tail', ''))
-                            if room.get('auto_compact', True) else 0,
+                            protocol_tokens=overhead,
                             scale=scale,
                             auto_compact=room.get('auto_compact', True),
                             is_agy=(chat['provider'] == 'agy'),
@@ -2940,6 +2956,7 @@ class Job:
                             self.save(timeline=[self.event(target, 'auto_compacted', '上下文达到阈值，已压缩早期步骤', n['id'])])
                     if chat['provider'] == 'agy':
                         ctx['step_text'] = assembled['step_text']
+                    ctx['_dialog'] = assembled.get('dialog')
                     ctx['_step_span'] = assembled['step_span']
                     ctx['_context_report'] = assembled['report']
                     ctx['_coverage_probes'] = assembled['coverage']

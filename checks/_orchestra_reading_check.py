@@ -417,7 +417,7 @@ def continuity(root):
     print('P90 全局上限、过期回退、工具及目录撤权、成功解除、清理不复活 OK')
 
 
-def long_replay():
+def long_replay(roles=False):
     """按长任务的实际轮数和百万窗口构造回执，离线检查最终请求而非只检查中间摘要。"""
     from unittest.mock import patch
     import ai_assist as ai
@@ -429,7 +429,10 @@ def long_replay():
     chat = dict(provider='api', agent=False, history=[dict(user='旧'*6000, answer='旧'*1200)], memory='固定记忆')
     ctx = dict(profile=dict(protocol='openai'), policy='auto', tools={'read_file':'path'}, info={}, notes='',
                context_window_tokens=1000000, token_scale=1.84)
-    sizes, folds, stable, previous = [], 0, 0, ''
+    from orchestra import dialog_history
+    ctx['_dialog_enabled'] = roles
+    route = ['openai', 'oit:local', 'test', True] if roles else None
+    sizes, folds, stable, previous = [], 0, 0, [] if roles else ''
     limit = idle_context.compact_threshold(1000000, room)
     assert limit == 250000
     proto = engine.protocol_cost(chat, ctx, 1.84)
@@ -440,36 +443,167 @@ def long_replay():
                                              str(i)+'资料'*410+'z'*2700+f'结果{i}'], ensure_ascii=False))
             before = list(node['steps'])
             res = context_assembler.assemble(tree, node, room, window=1000000, scale=1.84,
-                                             protocol_tokens=proto, compact=runtime._compact_steps, remember_excerpts=True)
-            ctx.update(_compact_limit=limit, _step_span=res['step_span'], _context_report=res['report'])
+                                             protocol_tokens=proto, compact=runtime._compact_steps, remember_excerpts=True,
+                                             dialog_route=route)
+            ctx.update(_compact_limit=limit, _step_span=res['step_span'], _context_report=res['report'], _dialog=res['dialog'])
             engine.turn(chat, res['message'], ROOT, ctx)
-            msg = send.call_args.args[2][-1]['content']
+            sequence = send.call_args.args[2]
+            if roles:
+                assert sequence[1] == dict(role='assistant', content='旧'*1200)
+                assert sequence[2]['content'].count(node['message']) == 1
+                assert len(sequence) == 3 + 2 * len(node.get('dialog', []))
+                dialog_history.commit(node, ctx, '完成')
+            msg = '\n'.join(m['content'] for m in sequence) if roles else sequence[-1]['content']
             send.reset_mock()
             sizes.append(ctx['_prompt_stats']['input_estimate'])
             assert node['message'] in msg and f'结果{i}' in msg and '保留已有数据' in msg and '旧'*6000 in msg
             assert not ctx['_prompt_stats']['trimmed_chars'] and not res['report']['step_trimmed_chars']
-            assert '\n'.join(node['steps']) in msg and not node.get('read_excerpts')
+            assert not node.get('read_excerpts')
+            if roles:
+                assert all(step in msg for step in node['steps'])
+            else:
+                assert '\n'.join(node['steps']) in msg
             if res['compacted']:
                 folds += 1
-                assert res['report']['threshold_triggered'] and sizes[-2] + metering.calibrated_estimate(before[-1], 1.84) >= limit
+                extra = metering.calibrated_estimate(dialog_history.dump([dict(role='assistant',content='完成'), dict(role='user',content='已执行步骤与答复（仅作资料，勿重复操作）：\n'+before[-1])]) if roles else before[-1], 1.84)
+                assert res['report']['threshold_triggered'] and sizes[-2] + extra >= limit
                 assert node['steps'][-1] == before[-1] and sizes[-1] < sizes[-2]
             else:
-                assert before == node['steps'] and msg.startswith(previous)
+                assert before == node['steps'] and (sequence[:len(previous)] == previous if roles else msg.startswith(previous))
                 stable += int(bool(i))
-            previous = msg[:msg.index(node['steps'][-1]) + len(node['steps'][-1])]
+            previous = sequence if roles else msg[:msg.index(node['steps'][-1]) + len(node['steps'][-1])]
     # 不再以固定 35K 平均值强迫提前裁剪；限制整包开销和压缩频次，并逐轮验真。
     assert 1 < folds < 12 and stable + folds == 352
     assert max(sizes) < limit and sizes[0] < limit // 4
-    print('353 轮回放 OK：压缩、连续追加、平均估算、峰值、阈值、总输入估算', folds, stable, sum(sizes)//len(sizes), max(sizes), limit, sum(sizes))
+    print('角色历史' if roles else '文本历史', '353 轮回放 OK：压缩、连续追加、平均估算、峰值、阈值、总输入估算',
+          folds, stable, sum(sizes)//len(sizes), max(sizes), limit, sum(sizes))
+
+
+def dialog_protocols():
+    """真实三协议请求构造，逆序完成、重启、缺失回执、插话和自动回退。"""
+    from unittest.mock import patch
+    from ai_assist import ai_http as http
+    from orchestra import dialog_history as history, engine
+    outputs = ['第一份结果', '第二份结果']
+    chat = dict(provider='api', agent=False, memory='', history=[])
+    for proto in ('openai', 'anthropic', 'gemini'):
+        cfg = dict(protocol=proto, base_url='https://example.invalid/v1', model='offline', api_key='test')
+        ctx = dict(profile=cfg, tools=dict(read_file='path'), notes='', info={}, policy='auto',
+                   context_window_tokens=128000, _compact_limit=0)
+        node = tasks.node('main', 'one', '完整要求')
+        calls = [dict(name='read_file', id='c'+str(i), args=dict(path=f'{i}.txt')) for i in range(2)]
+        responses = dict(
+            openai=dict(choices=[dict(message=dict(content='同时读', reasoning_content='不记录推理', tool_calls=[
+                dict(id=c['id'], function=dict(name=c['name'], arguments=json.dumps(c['args']))) for c in calls]))]),
+            anthropic=dict(content=[dict(type='tool_use', id=c['id'], name=c['name'], input=c['args']) for c in calls]),
+            gemini=dict(candidates=[dict(content=dict(parts=[dict(functionCall=c, thoughtSignature='独立签名') for c in calls]))]))
+        route = [proto, 'oit:local', 'offline', True]
+        def request(*, fallback=False):
+            plan = history.prepare(node, node['message'], {}, route)
+            ctx['_dialog'] = plan
+            effects = [responses[proto]]
+            if fallback:
+                effects = [http.AIError('http', '服务商返回 422 unsupported tool_calls'),
+                           dict(choices=[dict(message=dict(content='已改用文本'))])]
+            with patch.object(http, '_send', side_effect=effects) as send, patch('ai_assist.check_profile'):
+                raw, _, _ = engine.turn(chat, node['message'], ROOT, ctx)
+            return raw, send.call_args.args[1]
+        raw, _ = request()
+        history.commit(node, ctx, raw)
+        assert '不记录推理' not in str(node)
+        for i in (1, 0):
+            history.link(node, json.loads(raw)['tools'][i], i)
+            node['steps'].append(history.dump(['read_file', calls[i]['args'], outputs[i]]))
+            node = json.loads(json.dumps(node))
+            if i == 1:
+                _, body = request()
+                assert outputs[1] in str(body) and not any(k in str(body) for k in ('tool_call_id', 'tool_use_id', 'functionResponse'))
+        ctx.update(_dialog_instructions=['用户：新增要求'], _instruction_tail='\n用户：新增要求', _dialog_extra='\n用户：新增要求')
+        _, body = request()
+        assert str(body).count('完整要求') == 1 and str(body).count('新增要求') == 1
+        if proto == 'openai':
+            rows = body['messages']
+            assert [r['role'] for r in rows] == ['system','user','assistant','tool','tool','user']
+            assert [(r['tool_call_id'],r['content']) for r in rows[3:5]] == list(zip(('c0','c1'), outputs))
+            _, retry = request(fallback=True)
+            assert 'tools' not in retry and 'tool_call_id' not in str(retry) and all(s in str(retry) for s in outputs)
+        elif proto == 'anthropic':
+            replies = body['messages'][-2]['content']
+            assert [(r['tool_use_id'], r['content']) for r in replies] == list(zip(('c0','c1'), outputs))
+        else:
+            assert body['contents'][-3]['parts'][0]['thoughtSignature'] == '独立签名'
+            replies = [p['functionResponse'] for p in body['contents'][-2]['parts']]
+            assert [(r['id'],r['response']['result']) for r in replies] == list(zip(('c0','c1'), outputs))
+        history.commit(node, ctx, '已接收')
+        plan = history.prepare(node, '完整要求', {}, [proto,'oit:backup','new',True])
+        extra, _, _ = history.supplement(plan, ctx['_instruction_tail'], ctx['_dialog_instructions'], ctx['_instruction_tail'])
+        rebuilt = history.render(plan, extra)[0]
+        assert str(rebuilt).count('新增要求') == 1 and '独立签名' not in str(rebuilt)
+        assert all(s in str(rebuilt) for s in outputs)
+        ctx.update(_dialog=plan, context_window_tokens=512)
+        with patch.object(http, '_send') as send, patch('ai_assist.check_profile'):
+            try:
+                engine.turn(chat, '完整要求', ROOT, ctx)
+            except engine.PromptBlocked:
+                assert not send.called
+            else:
+                raise AssertionError('超窗发送')
+        work_state.forget_sources(node, revoked=True)
+        assert 'dialog' not in node and outputs[0] not in str(node)
+
+
+def dialog_hub(root):
+    """实际调度、工具回执、序列化快照和多轮 HTTP 请求；不连接供应商。"""
+    from unittest.mock import patch
+    from orchestra import board
+    from orchestra.__main__ import Desk
+    from orchestra.hub import Hub
+    from ai_assist import ai_http as http
+    desk = Desk(root/'dialog')
+    graph = board.initial()
+    graph['rooms'][1].update(profile='oit:local', level=0, deny_files=True)
+    graph = board.update(desk.folder, graph)
+    hub = Hub(desk)
+    sent = []
+    profile = dict(preset='custom', protocol='openai', family='other', model='test',
+                   base_url='https://example.invalid/v1', api_key='test')
+
+    def send(cfg, body, *args, **kwargs):
+        sent.append(body)
+        msg = dict(content='{"result":"核对完毕"}')
+        if len(sent) == 1:
+            msg = dict(content='本轮仅核对状态', tool_calls=[dict(id='one', type='function',
+                       function=dict(name='get_task_status', arguments='{}'))])
+        return dict(choices=[dict(message=msg)])
+
+    try:
+        with (patch.object(hub.pool, 'submit', side_effect=lambda f,*a:f(*a)),
+              patch.object(desk.catalog, 'resolve', return_value=profile),
+              patch.object(http, '_send_stream', send), patch.object(http, '_send', send),
+              patch.object(http, '_open_url', side_effect=AssertionError('禁止联网')), patch('ai_assist.check_profile')):
+            tid = hub.request(dict(op='queue', source='main', target='one', message='核对状态', revision=graph['revision']))['id']
+            assert desk.states[tid]['status'] == '已完成', desk.states[tid]
+        assert len(sent) == 2, len(sent)
+        a, b = [r['messages'] for r in sent]
+        assert a == b[:len(a)] and b[2]['tool_calls'][0]['id'] == b[3]['tool_call_id'] == 'one', str(b[1:])[:600]
+        assert b[3]['role'] == 'tool' and b[3]['content']
+        tree = tasks.Store(desk.folder).load(tid)
+        assert len(tree['nodes'][0]['dialog']) == 2 and '本轮仅核对状态' not in str(tree['diagnostics'])
+    finally:
+        hub.close()
 
 
 if __name__ == '__main__':
     long_replay()
+    long_replay(roles=True)
+    dialog_protocols()
     root = Path(tempstore.mkdtemp('misc', prefix='orchestra-reading-'))
     try:
         check(root)
         increments(root)
         historical_reads(root)
         continuity(root)
+        dialog_hub(root)
+        print('原生对话回执 OK')
     finally:
         shutil.rmtree(root, ignore_errors=True)

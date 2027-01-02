@@ -2,7 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
-from . import capabilities, communications, devkit, downloads, tool_queue, tool_registry, tool_recovery
+from . import capabilities, communications, devkit, dialog_history, downloads, tool_queue, tool_registry, tool_recovery
 from .board import require
 
 
@@ -171,7 +171,7 @@ def abandon(node, reason):
     node.pop('pending_stamp', None)
 
 
-def settle(node, call, output=None, *, error='', index=None, reused=False):
+def settle(node, call, output=None, *, error='', index=None, reused=False, step=False):
     """在与原始工具输出、证据和 effect 清除相同的保存边界提交。"""
     result = tool_registry.outcome(call['tool'], output, error=error, reused=reused)
     # 普通文件的第一行也可能是“未授权”等字样，不能按正文猜测执行状态。
@@ -204,6 +204,8 @@ def settle(node, call, output=None, *, error='', index=None, reused=False):
         stats = node.setdefault('tool_totals', {})
         key = result['status']
         stats[key] = stats.get(key, 0) + 1
+    # 普通回执引用即将落盘的步骤；计划、纠错等没有 JSON 步骤的操作只绑定短结果。
+    dialog_history.link(node, call, index, None if step else str(error or output or ''), failed=result['status'] == 'failed')
     log = node.setdefault('tool_receipts', [])
     log.append(dict(tool=call['tool'], result=result, turn=node.get('calls',0), index=index))
     del log[:-64]

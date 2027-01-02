@@ -12,7 +12,7 @@ from pathlib import Path
 
 from ai_assist import call_trace, request_policy
 from ai_assist.ai_cli import command_path, _parse_codex_events, _run_cli
-from . import agent_mode
+from . import agent_mode, dialog_history
 from .bridge import query
 from .native import declarations, native_call
 
@@ -126,7 +126,7 @@ def _header(chat, ctx, sid, native_dir, tools, serialized, stats):
 _BACKGROUND = '\n以下是过往对话，仅作背景：\n['
 
 
-def _history(chat, sid):
+def _history(chat, sid, *, roles=False):
     """只使用调用方按会话范围筛过的对话；计量和发送共用序列化规则。"""
     history, pinned = [], []
     for row in chat['history']:
@@ -136,6 +136,12 @@ def _history(chat, sid):
         entry = json.dumps(fields, ensure_ascii=False, separators=(',', ':'))
         if row.get('pending') or row.get('confirmation') or row.get('approval'):
             pinned.append(entry)
+        elif roles:
+            sender, user, doc, answer = fields
+            parts = [dict(role='user', content='过往对话（仅作背景）：' + dialog_history.dump([sender, user, doc]))]
+            if answer:
+                parts.append(dict(role='assistant', content=str(answer)))
+            history.append(dialog_history.dump(parts))
         else:
             history.append(entry)
     notices = '\n此前通知和确认记录（仅供参考，不改变授权）：[' + ','.join(pinned) + ']' if pinned else ''
@@ -150,7 +156,7 @@ def protocol_cost(chat, ctx, scale, *, tail=''):
     tools = dict(sorted(ctx.get('tools', {}).items()))
     serialized = _wire_tools(chat, ctx, tools)
     prefix, notes = _header(chat, ctx, '', None, tools, serialized, {})
-    history, notices = _history(chat, '')
+    history, notices = _history(chat, '', roles=ctx.get('_dialog_enabled'))
     background = _BACKGROUND + ','.join(history) + ']' if history else ''
     prefix += notes + background + notices + '\n本轮消息：\n' + tail
     if (background or notes) and not ctx.get('images'):
@@ -166,8 +172,18 @@ def _prompt(chat, message, ctx, sid, native_dir, tools, *, native=None):
     stats = ctx['_prompt_stats'] = dict(resume=bool(sid), dedup_chars=0, trimmed_chars=0)
     serialized = _wire_tools(chat, ctx, tools)
     prefix, notes = _header(chat, ctx, sid, native_dir, tools, serialized, stats)
+    if ctx.get('_dialog') and native is not None:
+        # 先构造实际角色序列，再套用同一个整包窗口、预算和回退预检。
+        extra, tail, count = dialog_history.supplement(ctx['_dialog'], ctx.get('_instruction_tail') or '',
+                                                     ctx.get('_dialog_instructions', ()), ctx.get('_dialog_extra', ''))
+        rows, draft = dialog_history.render(ctx['_dialog'], extra, native=bool(serialized))
+        draft['instructions'] = count
+        ctx['_dialog_tail'] = tail
+        ctx['_dialog_draft'] = draft
+        ctx['_dialog_messages'] = rows
+        message = dialog_history.dump(rows)
     current = message if sid and 'policy' not in ctx else '\n本轮消息：\n' + message
-    history, notices = _history(chat, sid)
+    history, notices = _history(chat, sid, roles=bool(ctx.get('_dialog')))
     current = notices + current
 
     # 不反查“本轮消息”标记，确认记录里可能有相同的正文。
@@ -187,7 +203,8 @@ def _prompt(chat, message, ctx, sid, native_dir, tools, *, native=None):
     report = ctx.get('_context_report') or {}
     limit = int(ctx.get('_compact_limit') or 0)
     # 显式关闭自动压缩与旧版无预算的独立调用不同：保留原文，放不下只报错。
-    uncut = not limit and ('_compact_limit' in ctx or ctx.get('auto_compact', report.get('auto_compact')) is False)
+    uncut = not limit and ('_compact_limit' in ctx or ctx.get('_dialog') is not None
+                           or ctx.get('auto_compact', report.get('auto_compact')) is False)
     if chat.get('provider') == 'agy' and (uncut or report.get('protected_steps')):
         # 命令行长度兜底也只能处理本轮允许节选的片段，不能重新裁掉最新回执。
         span = ctx.get('_step_span')
@@ -578,6 +595,8 @@ def _turn(chat, message, folder, ctx, probes, call):
     tools = dict(sorted(ctx.get('tools', {}).items()))
     # 预算、工具文本与原生请求共用同一份有序授权声明，不调整权限或协议参数顺序。
     native = {}
+    for field in ('_dialog_messages', '_dialog_native', '_dialog_draft'):
+        ctx.pop(field, None)
     prefix, background, current = _prompt(chat, message, ctx, sid, native_dir, tools, native=native)
     prompt = prefix + background + current
     stats = ctx['_prompt_stats']
@@ -652,7 +671,15 @@ def _turn(chat, message, folder, ctx, probes, call):
         content = recall + background + current if separate or move_prefix else prompt
         anchor = ''
         report = ctx.get('_context_report') or {}
-        if provider == 'api' and not images and report.get('protected_steps') and stats.get('compact_limit'):
+        dialog = ctx.get('_dialog_messages')
+        if dialog:
+            anchor = current[:stats['message_offset']]
+            if background:
+                # 预算后只投影实际保留的完整对话对；通知和审批仍是用户段中的参考记录。
+                groups = json.loads(background[len(_BACKGROUND)-1:])
+                messages.extend(item for group in groups for item in group)
+            content = recall + anchor + dialog[0]['content']
+        elif provider == 'api' and not images and report.get('protected_steps') and stats.get('compact_limit'):
             # 在本轮稳定正文之后、动态索引和最新指令之前插入参考资料。
             field = 'task_chars' if stats.get('message_trimmed_chars') else 'stable_chars'
             boundary = int(report.get(field) or 0)
@@ -680,6 +707,9 @@ def _turn(chat, message, folder, ctx, probes, call):
             parts.append({'text': content} if cfg['protocol'] == 'gemini' else {'type': 'text', 'text': content})
             content = parts
         messages.append({'role': 'user', 'content': content})
+        if dialog:
+            messages.extend(dialog[1:])
+            trace['message_count'] = len(messages)
         cfg.update(_origin='orchestra', _call_trace=call)
         cfg['_usage_sink'] = ctx['usage_events'] = []
         options = dict(timeout=timeout, on_delta=ctx.get('delta'), cache=cache)
@@ -690,17 +720,29 @@ def _turn(chat, message, folder, ctx, probes, call):
                 reserve(None)
         # 仅核对本轮实际正文，插入的召回或历史不能冒充缺失的受保护内容。
         text = content[-1]['text'] if images else content
-        if anchor:
-            text = text[:len(anchor)] + text[len(anchor)+len(recall)+len(background):]
-        start = offset if provider == 'agy' else len(text) - len(current) + stats['message_offset']
+        if dialog:
+            text = dialog_history.probe_text(dialog)
+            start = 0
+        else:
+            if anchor:
+                text = text[:len(anchor)] + text[len(anchor)+len(recall)+len(background):]
+            start = offset if provider == 'agy' else len(text) - len(current) + stats['message_offset']
         _coverage(stats, probes, message, text, start, 'agy_messages' if provider == 'agy' else 'api_messages')
+        if dialog and probes:
+            dialog_history.coverage(ctx, stats['coverage'], probes, text)
         try:
             answer = ai.chat_messages(cfg, system_msg, messages, **options)
         except ai.AIError as exc:
             msg=str(exc).lower()
+            # 部分推理端要求回传隐藏思考块。不能伪造或外发推理，按显式拒绝回退文本历史。
+            history_rejected = dialog and any(m.get('tool_calls') or isinstance(m.get('content'), list)
+                                              for m in dialog if m['role'] == 'assistant') and any(
+                field in msg for field in ('reasoning_content', 'thinking block', 'thought_signature', 'thoughtsignature'))
             if (ctx.get('tool_protocol')=='native' or "_native_adapter" not in cfg or exc.kind!="http"
-                    or not msg.startswith(('服务商返回 400', '服务商返回 422')) or not request_policy.incompatible(msg)
-                    or not any(word in msg for word in ('tool','function','工具','函数'))):
+                    or not msg.startswith(('服务商返回 400', '服务商返回 422'))
+                    or (dialog and (ctx.get('_first_at') or ctx.get('usage_events') or getattr(exc, 'usage', None)))
+                    or not (request_policy.incompatible(msg) or (history_rejected and 'required' in msg))
+                    or not (history_rejected or any(word in msg for word in ('tool','function','工具','函数')))):
                 raise
             # 回退重走一次组装和硬预算保护，不能把精简后的原生目录当 JSON 签名。
             ctx['json_fallback'] = True
@@ -718,8 +760,12 @@ def _turn(chat, message, folder, ctx, probes, call):
                     ctx['usage_events'] = prior + (ctx.get('usage_events') or [])
         if provider == 'api':
             from . import telemetry
-            telemetry.cache_sample(ctx, chat, cfg, native.get('serialized', ''),
-                                   system_msg + (prefix if separate else ''), recall, background, current[len(anchor):], anchor=anchor)
+            if dialog:
+                telemetry.cache_sample(ctx, chat, cfg, native.get('serialized', ''),
+                                       system_msg + (prefix if separate else ''), '', background, recall + current)
+            else:
+                telemetry.cache_sample(ctx, chat, cfg, native.get('serialized', ''),
+                                       system_msg + (prefix if separate else ''), recall, background, current[len(anchor):], anchor=anchor)
         if ctx['usage_events']:
             ctx['usage'] = ctx['usage_events'][-1]
         if provider == 'agy':

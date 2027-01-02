@@ -86,4 +86,19 @@ def native_call(data, protocol, *, diagnostics=None):
         return None
     if diagnostics is not None:
         diagnostics['_native_stats'] = dict(calls=len(calls), text_chars=text_chars, args_chars=args_chars)
+        if diagnostics.get('_dialog_draft') is not None:
+            # 仅保存可见文本和协议关联信息，不把推理正文、整份响应或签名写进诊断。
+            from ai_assist.ai_http import strip_think
+            item = dict(calls=[[c['tool'], c.get('id')] for c in calls])
+            if protocol == 'gemini':
+                parts = data['candidates'][0]['content']['parts']
+                visible = [p for p in parts if not p.get('thought')]
+                item['signatures'] = [p.get('thoughtSignature') for p in visible if 'functionCall' in p]
+            elif protocol == 'anthropic':
+                visible = [p for p in data['content'] if p.get('type') == 'text']
+            else:
+                body = message.get('content') or ''
+                visible = body if isinstance(body, list) else [dict(text=body)]
+            item['text'] = strip_think(''.join(p['text'] for p in visible if isinstance(p, dict) and isinstance(p.get('text'), str)))
+            diagnostics['_dialog_native'] = item
     return calls[0] if len(calls) == 1 else dict(tools=calls)

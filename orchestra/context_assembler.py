@@ -1,7 +1,7 @@
 """原任务与按序追加的工具历史在前；计划、交付和恢复信息放在末尾。"""
 import math
 
-from . import idle_context, metering, subtask_results, work_progress, work_state
+from . import dialog_history, idle_context, metering, subtask_results, work_progress, work_state
 
 
 def allocate_budgets(window, *, has_subtasks=False, has_code_steps=False, protocol_tokens=0,
@@ -114,16 +114,21 @@ def assemble(tree, node, room, *, window, compact=None, observed=False, **option
         return result
     capacity = window - result['report']['budgets']['reserve']
     threshold = idle_context.compact_threshold(window, room)
-    size = protocol + metering.calibrated_estimate(result['message'], scale)
-    if not node.get('steps') or (not observed and size < threshold and size <= capacity):
+    size = protocol + result['input_tokens']
+    if not observed and size < threshold and size <= capacity:
         return result
-    steps, changed = work_state.fold(node, window, compact, room=room, scale=scale,
-                                     history=work_state.history_rows(node), force=True, overflow=size > capacity)
-    if changed:
+    steps, changed = node.get('steps', []), False
+    if steps:
+        steps, changed = work_state.fold(node, window, compact, room=room, scale=scale,
+                                         history=work_state.history_rows(node), force=True, overflow=size > capacity)
+    # 正式压缩后用同一份步骤摘要重建基线，不再引用旧下标或拼回旧回答。
+    if changed or (node.get('dialog') and result.get('dialog') and (size > capacity or len(node['dialog']) > 1)):
+        changed = True
+        node.pop('dialog', None)
         node['steps'] = steps
         node.pop('read_excerpts', None)
         result = _render(tree, node, room, window=window, **options)
-        size = protocol + metering.calibrated_estimate(result['message'], scale)
+        size = protocol + result['input_tokens']
     if size > capacity:
         # 只在物理超窗时尝试可回查节选，最终由发送层核对不可丢失的段落。
         result = _render(tree, node, room, window=window, recovery=True, **options)
@@ -135,7 +140,8 @@ def assemble(tree, node, room, *, window, compact=None, observed=False, **option
 def _render(tree, node, room, *, window, docs='', shared_paths=(), shared_artifacts=(),
             recovery_note='', delivery_note='', tools=None, protocol_tokens=0, scale=1.0,
             auto_compact=True, is_agy=False, compact_ratio=1.0, mark_inline=True, rooms=None,
-            max_chars=None, store=None, remember_excerpts=False, search_terms=(), recovery=False):
+            max_chars=None, store=None, remember_excerpts=False, search_terms=(), recovery=False, dialog_route=None,
+            dialog_tail='', instructions=()):
     """组装 L0–L5 工作消息并输出结构化诊断报告（不含任何正文）。"""
     scale = max(0.5, min(2.5, float(scale or 1.0)))
     auto_compact = auto_compact and room.get('auto_compact', True)
@@ -194,7 +200,7 @@ def _render(tree, node, room, *, window, docs='', shared_paths=(), shared_artifa
     idx = work_state.index_text(tree, node, room, 4000, stage=stage_text,
                                 query_terms=(original[:240], *search_terms), live=live, highlights=highlights)
     # 按真实回执而非写入参数的长度计量；临时回查编号只放在末尾索引。
-    history = work_state.history_rows(node) if auto_compact else steps
+    history = work_state.history_rows(node) if auto_compact and not dialog_route else steps
     body = '\n'.join(history)
     limit = min(threshold - 1, window - budgets['reserve'])
     available = limit - protocol_tokens - l0_l1_tokens - metering.calibrated_estimate(label, scale)
@@ -325,5 +331,12 @@ def _render(tree, node, room, *, window, docs='', shared_paths=(), shared_artifa
         if auto_compact and step_stats['index_chars']:
             latest = latest[:-step_stats['index_chars']]
         coverage['latest'] = latest.strip('\n')
-    return dict(message=message, compacted=False, step_text=step_text, step_span=step_span, l5_budget_tokens=budgets['L5'],
+    dialog = None
+    if dialog_route and not recovery:
+        dialog = dialog_history.prepare(node, l0_text, dict(index=idx, state=l1_text, team=l2_text, recovery=l4_text), dialog_route)
+        extra, _, _ = dialog_history.supplement(dialog, dialog_tail, instructions, dialog_tail)
+        messages, _ = dialog_history.render(dialog, extra, native=dialog_route[-1])
+        step_span = None
+    size = metering.calibrated_estimate(dialog_history.dump(messages) if dialog else message, scale)
+    return dict(message=message, dialog=dialog, input_tokens=size, compacted=False, step_text=step_text, step_span=step_span, l5_budget_tokens=budgets['L5'],
                 report=report, coverage={k:v for k,v in coverage.items() if v})

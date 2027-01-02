@@ -132,7 +132,10 @@ def forget_sources(node, *, revoked=False):
         node.pop(key, None)
     for failure in (node.get('failed_programs') or {}).values():
         failure.pop('detail', None)
+    for row in node.get('dialog', ()):
+        row['changes'].pop('index', None)
     if revoked:
+        node.pop('dialog', None)
         node['rebuild'] = True
         for i, raw in enumerate(node.get('steps', ())):
             name = (raw.removeprefix('[已折叠] ').partition('(')[0].strip()
@@ -1083,7 +1086,10 @@ def _latest_batch(node):
     receipts = node.get('tool_receipts') or ()
     latest = receipts[-1].get('turn') if receipts else None
     batch = sum(r.get('turn') == latest for r in receipts) if latest is not None else 0
-    return max(1, batch)
+    # 一轮内还可能夹有阶段、指示和队列状态，不能只按回执数从尾部倒数。
+    rows = node.get('dialog')
+    span = len(node['steps']) - rows[-1]['at'] if rows else 0
+    return max(1, batch, span)
 
 
 def _active_sources(tree, node, room, stage, finished):
