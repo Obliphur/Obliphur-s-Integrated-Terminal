@@ -155,10 +155,10 @@ def check_unavailable(root):
     try:
         req = dict(op='queue', source='main', target='one', message='总结方案',
                    criterion='必须包含性能说明及风险分析', revision=g['revision'])
-        answers = [('{}','','mock'), ('{"result":"已总结"}','','mock'), ('invalid','','mock')]
+        answers = [('{"result":"已总结"}','','mock'), ('invalid','','mock')]
         with patch('orchestra.runtime.turn',side_effect=answers) as model:
             state=wait_task(hub,hub.request(req)['id'])
-        assert model.call_count==3 and state['partial'] and '尚未核验' in state['missing_items'][0],state
+        assert model.call_count==2 and state['partial'] and '尚未核验' in state['missing_items'][0],state
         source = tasks.create(req,g,'v')
         tree = tasks.branch(source,g,'v',message='让员工甲与员工乙分别工作')
         assert tree['requirements']['needs_model_check'] and tree['requirements']['min_workers']==2
@@ -275,9 +275,7 @@ def check_fabrication_and_complex_verify(root):
     try:
         def fab_script(chat, msg, folder, ctx):
             if chat["room_name"] == "主管":
-                if '你是任务要求提取器' in msg:
-                    assert not pm_prompts and not ctx['tools']
-                    return json.dumps(dict(min_workers=0, required_ops=['write_file'])), '', 'mock'
+                assert '你是任务要求提取器' not in msg
                 pm_prompts.append(msg)
                 n = len(pm_prompts)
                 if n == 1:
@@ -318,7 +316,7 @@ def check_fabrication_and_complex_verify(root):
                 time.sleep(0.02)
             assert j["status"] == "已完成" and (ws_dir / "out.txt").read_text("utf-8") == "ok", j
             info = hub.request(dict(op='task_detail', id=tid))
-            assert info['requirements']['source'] == 'rules+model'
+            assert info['requirements']['source'] == 'rules' and len(pm_prompts) == 6
         assert verifier.extract_requirements('Ask three employees to run tests')['min_workers'] == 3
         assert verifier.detect_fabrication({}, '已分别安排两位员工', {}, is_root=True)
         failed = dict(id='one', target='one', steps=[json.dumps(['run_test', {}, '退出码 1\n退出码 0'])])

@@ -227,94 +227,6 @@ def _missing(request, covered):
             yield [first, last]
 
 
-def incremental_read(store, tree, node, room, args, perform):
-    """先检查可回查的同版原文，再通过原授权入口读取缺口。版本竞态时重读原请求。"""
-    from . import source_tools, workspace
-    def plan():
-        if (args.get('fresh', False) is not False or node.get('work_scope') != _scope(room)
-                or 'read_file' not in node.get('tool_names', ()) or 'read_file' not in workspace.tools(room, False)
-                or not args.keys() <= {'path','encoding','folder','ranges','start_line','end_line','head','tail','fresh'}):
-            return None
-        _, spans, tail = source_tools._selection(args)
-        source_tools._encoding(args)
-        ref = source_tools._string(args.get('path'), 'path', 2048)
-        folder = source_tools._string(args.get('folder', ''), 'folder', 16)
-        if not folder and len(room.get('mounts') or ()) > 1:
-            return None
-        path = workspace.resolve(room, ref, folder)
-        key = workspace.version_key(path)
-        versions = node.get('file_versions') or {}
-        if versions.get('reread:'+key):
-            return None
-        stamp = _stamp(path)
-        if stamp[0] > source_tools._MAX_FILE:
-            return None
-        target = _read_key(args, '')
-        rows = [r for r in reversed(tuple(node.get('work_index', ()))) if r['name']=='read_file'
-                and r.get('stamp') == stamp and r.get('version') and r.get('actual_ranges')
-                and r.get('arguments') and _read_key(r['arguments'], '') == target
-                and not r.get('partial') and not r.get('folded')]
-        if not rows:
-            return None
-        version, total = rows[0]['version'], rows[0].get('total_lines')
-        full = not (spans or tail)
-        if (not total or (version != versions.get(key) and (full or version != versions.get('partial:'+key)))
-                or any(a > total for a, b in spans)):
-            return None
-        # 过期原文与旧摘要仅作定位，不以已读记录阻止重新取证。
-        with store.open() as db:
-            live = {x[0] for x in db.execute('SELECT id FROM tool_outputs WHERE task=? AND node=? AND stamp>?',
-                                             (tree['id'], node['id'], time.time()-TTL))}
-        rows = [r for r in rows if r['id'] in live and r['version']==version and r.get('total_lines')==total]
-        if full and not any(r.get('complete') for r in rows):
-            return None
-        if tail:
-            spans.append((max(1, total-tail+1), total))
-        request = _merge_ranges((a, min(total,b)) for a,b in spans) if spans else [[1,total]]
-        used = [r for r in rows if any(a <= d and b >= c for a,b in r['actual_ranges'] for c,d in request)]
-        if not used:
-            return None
-        covered = _merge_ranges(pair for r in used for pair in r['actual_ranges'])
-        gaps = list(_missing(request, covered))
-        if len(gaps)>16:
-            return None
-        count = sum(b-a+1 for a,b in request) - sum(b-a+1 for a,b in gaps)
-        if not gaps and not _current(room, used[0], verify=True):
-            return None
-        return version, total, gaps, count, [r['id'] for r in used[:4]]
-
-    try:
-        match = plan()
-    except (ValueError, OSError, RuntimeError, sqlite3.Error, TypeError, KeyError):
-        match = None
-    if not match:
-        return perform(args)
-    version, total, gaps, count, refs = match
-    # 提示随步骤长期保存，编号只在实时索引里列出，避免过期后继续诱导回查。
-    hint = '原文按当前索引核对；复核用 fresh=true'
-    if gaps:
-        query = {k:v for k,v in args.items() if k in ('folder','path','encoding')}
-        query['ranges'] = gaps
-        try:
-            result = perform(query)
-        except ValueError:
-            # 两次取证之间文件可能缩短；只以原请求的校验结果为准。
-            return perform(args)
-        if result.version != version or result.total_lines != total:
-            return perform(args)
-        # 保持单行帧头约定；缓存键属于真实节选，不能冒充最初请求或覆盖其余区间。
-        out = source_tools.ReadResult(f'【同版跳过 {count} 行；{hint}】' + result, version, result.ranges,
-                                      total, truncated=result.truncated, framed=True, folded=result.folded)
-        out.read_args = query
-    else:
-        out = Reused(f'【同版 {version}，已覆盖 {count} 行，无新增；{hint}】')
-        out.ref, out.version, out.total_lines = refs[0], version, total
-        out.ranges, out.complete, out.framed = [], False, False
-    out.new_lines = sum(b-a+1 for a,b in out.ranges)
-    out.repeated_lines = count
-    return out
-
-
 def reuse(store,tree,node,room,args):
     # 重新取得授权路径与快照；历史命中不刷新写权限或部分读取的全文基线。
     if node.get('work_scope') != _scope(room) or args.get('fresh', False) is not False:
@@ -736,6 +648,8 @@ def index_text(tree,node,room,budget,*,stage='',query_terms=(),write_refs=None,h
         label=f"{row['id']} {row['name']} {row['folder'] or 'D1'}/{row['path']}"
         if row.get('partial') or row.get('truncated'):label+=' 仅存部分'
         if row.get('version'):label+=' 版本 '+str(row['version'])
+        if row['name'] == 'write_file' and 'read_result' in node.get('tool_names', ()):
+            label += ' 正文回查 read_result ' + row['id']
         if row['name'] == 'read_file':
             label += ' ' + _coverage([row]) + '；已汇总摘录'
         if row['name'] in ('search_files', 'search_code'):
@@ -796,10 +710,6 @@ def index_text(tree,node,room,budget,*,stage='',query_terms=(),write_refs=None,h
                 line += '；近期有' + '、'.join(sorted(authors[folder, path])) + '变更回执（不代表当前版本）'
             rows.append((9 + _relevance_score(line, terms), False, 0, line, {'name': 'stale'}))
     kept=[]
-    hint = '\n收尾时证据足够就交付，不必重复列目录或读同版全文。仅补缺行、精确修改或按要求复核。'
-    if 'read_file' in node.get('tool_names', ()):
-        hint += '强制复查用 read_file fresh=true。'
-    guidance = ''
     read_file_budget = max(800, int(budget * 0.55)) if budget >= 1600 else budget
     read_file_used = 0
     for _, is_rf, _, line, row in sorted(rows, key=lambda item: (-item[0], -item[2])):
@@ -813,15 +723,12 @@ def index_text(tree,node,room,budget,*,stage='',query_terms=(),write_refs=None,h
             if status is None:continue
             if status and len(status) + len(line) + 1 <= available:
                 line = status + line
-                if not guidance and len(hint) + len(line) + 1 <= budget:
-                    guidance = hint
-                    budget -= len(hint)
         kept.append(line);budget-=len(line)+1
         if is_rf:
             read_file_used += len(line) + 1
             if highlights is not None and row.get('highlight'):
                 highlights.append((row['id'], row['highlight']))
-    return (guidance + header + '\n'.join(kept)) if kept else ''
+    return (header + '\n'.join(kept)) if kept else ''
 
 
 _SOURCE_READS = {'read_file', 'read_result', 'search_code', 'search_files', 'list_files'}
@@ -843,6 +750,32 @@ def _step_id(args, text):
     return _digest(json.dumps(args, sort_keys=True, ensure_ascii=False) + '\n' + text)
 
 
+def _write_versions(node):
+    writes = {}
+    for name, fields, _, ok in node.get('evidence', ()):
+        if ok and name == 'write_file' and fields.get('_receipt') and fields.get('after_sha'):
+            key = fields['_receipt']
+            # 两次同一请求经三方合并可能落盘为不同版本，不能用末次替换前次。
+            if writes.setdefault(key, fields['after_sha']) != fields['after_sha']:
+                writes[key] = None
+    return writes
+
+
+def history_rows(node):
+    """保留原顺序和正文。长写入仅回送路径、版本和执行结果，不复制请求里的整份文件。"""
+    steps = node.get('steps') or ()
+    if not any(s.startswith('["write_file"') for s in steps):
+        return steps
+    writes = _write_versions(node)
+    history = list(steps)
+    for i, raw in enumerate(steps):
+        if raw.startswith('["write_file"'):
+            brief = _write_reference(_step_parts(raw), writes, None)
+            if brief and len(brief) < len(raw):
+                history[i] = brief
+    return history
+
+
 def _write_reference(parts, writes, refs):
     name, args, output = parts
     key = args.get('_receipt') or _digest(json.dumps([name, args], sort_keys=True, ensure_ascii=False))[:20]
@@ -851,7 +784,9 @@ def _write_reference(parts, writes, refs):
         return None
     brief = {k: args[k] for k in ('folder', 'path') if k in args}
     brief['version'] = version
-    if (key, version) in refs:
+    if refs is None:
+        brief['正文回查'] = '见定位索引'
+    elif (key, version) in refs:
         brief['正文回查'] = 'read_result ' + refs[key, version]
     else:
         brief['正文回查'] = 'read_file 核对当前版本'
@@ -1226,15 +1161,10 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
                    and r.get('version') and r.get('size')
                    and not r.get('partial') and not r.get('truncated') and not r.get('folded')}
     finished = _finished_reads(tree, node, room)
-    writes, reads = {}, {}
+    writes, reads = _write_versions(node), {}
     for name, fields, _, ok in node.get('evidence', ()):
         if not ok:
             continue
-        if name == 'write_file' and fields.get('_receipt') and fields.get('after_sha'):
-            key = fields['_receipt']
-            if writes.setdefault(key, fields['after_sha']) != fields['after_sha']:
-                # 两次同样的请求可能因三方合并得到不同落盘版本，不能用末次结果替换前次。
-                writes[key] = None
         if (name == 'read_file' and fields.get('_step') and fields.get('actual_ranges')
                 and fields.get('_scope') == node.get('work_scope')):
             reads.setdefault(fields['_step'], []).append(fields)
@@ -1412,7 +1342,7 @@ def context_with_stats(tree,node,room,window,*,stage='',query_terms=(),char_budg
     hit_threshold = bool(used + fixed >= threshold)
     condensed_in_loop = 0
     excerpts = set()
-    target = threshold * 7 // 10 - fixed if hit_threshold else tokens
+    target = threshold // 2 - fixed if hit_threshold else tokens
     target = min(tokens, max(0, target))
     for i in reversed(range(len(unique_items))):
         if used <= target and chars <= left:
@@ -1694,27 +1624,38 @@ def receipt(node, tool, output, after_sha=None, *, ok=None, write_epoch=None):
     evidence.append([name,fields,text[:1200] if name in ('review_artifact','create_artifact') else text[:120] if name in ('run_test','run_program','browser_test','write_file') else '',status_ok])
 
 
-def fold(node,window,compact,*,room=None,scale=1.0,force=False):
-    """折叠只影响快照内的展示记录，仅统计未折叠的原始步骤 Token，避免旧折叠行引发高频抖动。"""
+def fold(node, window, compact, *, room=None, scale=1.0, force=False, history=None, overflow=False):
+    """按实际发送的步骤测算保留尾部，压缩对象仍是原始回执。"""
     from . import idle_context, metering
-    steps=node['steps']
-    hot_tokens=idle_context.compact_threshold(window, room or {}, state=node.get('compact_state'))
-    raw_tokens=sum(metering.calibrated_estimate(s, scale) for s in steps
-                   if not s.startswith('（已按规则自动折叠 ') and not s.startswith('[已折叠] '))
-    if not force and raw_tokens < hot_tokens:
-        return steps,False
-    if force:
-        hot_tokens = min(hot_tokens, raw_tokens)
-    tail=0;tok=0
-    for row in reversed(steps):
-        if row.startswith('（已按规则自动折叠 '):
+    steps = node['steps']
+    if not (room or {}).get('auto_compact', True):
+        return steps, False
+    rows = steps if history is None else history
+    threshold = idle_context.compact_threshold(window, room or {})
+    # 部分测试和写入摘要仍是 JSON，以宿主生成的头部界定旧基线，不按回执正文猜测。
+    marker = re.match(r'（已按规则自动折叠 (d+) 条早期步骤(?:，仅保留最近 (d+) 条折叠摘要)?', rows[0]) if rows else None
+    start = 1 + int(marker[2] or marker[1]) if marker else 0
+    costs = [0 if i < start or row.startswith(('[已折叠] ', '上级补充指令：'))
+             else metering.calibrated_estimate(row, scale) for i, row in enumerate(rows)]
+    total = sum(costs)
+    if not force and total < threshold:
+        return steps, False
+    # 最新批次始终完整保留；旧摘要不再重复算作需要压缩的新资料。
+    keep = _latest_batch(node)
+    left = min(threshold, total) // 2 - sum(costs[-keep:])
+    for cost in reversed(costs[:-keep]):
+        if cost > left:
             break
-        cost=0 if row.startswith('[已折叠] ') else metering.calibrated_estimate(row, scale)
-        if tail and tok+cost>hot_tokens//2:
-            break
-        tail+=1;tok+=cost
-    keep=max(_latest_batch(node),tail)
-    # 若待折叠区没有任何未折叠步骤，不产生无意义的重复折叠事件。
-    if not any(not s.startswith('（已按规则自动折叠 ') and not s.startswith('[已折叠] ') for s in steps[:-keep]):
-        return steps,False
-    return compact(steps,threshold=0,keep=keep)
+        keep += 1
+        left -= cost
+    if not any(costs[:-keep]):
+        return steps, False
+    # 固定背景已超过触发线时，不要每轮重写同一批短回执。
+    if marker and not overflow and sum(costs[:-keep]) < threshold // 8:
+        return steps, False
+    result, changed = compact(steps, threshold=0, keep=keep)
+    if history is not None and changed and not overflow:
+        projected = history_rows(dict(node, steps=result))
+        if metering.calibrated_estimate('\n'.join(projected), scale) >= metering.calibrated_estimate('\n'.join(rows), scale):
+            return steps, False
+    return result, changed

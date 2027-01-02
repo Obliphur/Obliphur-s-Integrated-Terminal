@@ -105,11 +105,11 @@ def check(root):
                 assert tree['nodes'][1]['state'] == '受阻' and not tree['nodes'][2]['calls']
 
             for name in ('list_connections', 'get_task_status'):
-                seq = [reply(tool=name, args={}, comment=x * 100) for x in 'abcdef']
+                seq = [reply(tool=name, args={}, comment=x * 100) for x in 'abcdefghijkl']
                 with patch('orchestra.runtime.turn', side_effect=seq) as model:
                     tree = db.load(queue())
-                    assert ('重复' in tree['error'] or '空转' in tree['error']) and model.call_count in (5, 6), tree
-                    assert tree['diagnostics'].get('auto_recoveries', 0) >= 2
+                    assert ('重复' in tree['error'] or '空转' in tree['error']) and model.call_count == (5 if name=='get_task_status' else 11), tree
+                    assert not tree['diagnostics'].get('auto_recoveries')
 
             # 模拟已授权调用外部工具后发生解析错误，不能误当作模型参数错误自纠重放。
             action = reply(tool='remember', args=dict(message='记住'))

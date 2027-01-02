@@ -86,19 +86,16 @@ def check_budgets_and_scale():
     big_node['steps'] = [json.dumps(['read_file', {'path': f'mod_{i}.py'}, 'z' * 8000]) for i in range(12)]
     big_tree = dict(id=big_node['id'], nodes=[big_node], scheduled=False, workspace_epoch=0, calls=1)
     big_res = context_assembler.assemble(big_tree, big_node, {'id': 'boss', 'level': 1}, window=200000, scale=1.0)
-    # P63 软工作预算按实际工作分配，不再把 200K 物理窗口整体当作工作容量。
-    assert 54000 < len(big_res['step_text']) < 96000, len(big_res['step_text'])
-    assert big_res['report']['layers_tokens']['L3'] <= big_res['report']['budgets']['L3']
-    assert big_res['report']['work_budget'] == 24000, big_res['report']
-    assert big_res['report']['work_kind'] and big_res['report']['work_budget_reason']
-    # 固定原任务超出软预算时仍完整保留，不能反向修改目标或配置阈值。
+    assert big_res['step_text'] == '\n'.join(big_node['steps']) and not big_res['report']['step_trimmed_chars']
+    assert not big_res['report']['folded_steps'] and len(big_node['steps']) == 12
+    assert context_assembler.assemble(big_tree, big_node, {'id': 'boss'}, window=200000,
+                                      auto_compact=False)['step_text'] == '\n'.join(big_node['steps'])
+    assert not big_res['report']['work_budget']
     fixed_node = tasks.node('main', 'boss', '固定长要求：' + '不得省略的约束。' * 3200)
     fixed_tree = dict(id=fixed_node['id'], nodes=[fixed_node], scheduled=False, workspace_epoch=0, calls=1)
     fixed_res = context_assembler.assemble(fixed_tree, fixed_node, {'id': 'boss', 'level': 1}, window=200000, scale=1.0)
     assert fixed_node['message'] in fixed_res['message']
-    assert fixed_res['report']['work_budget'] < metering.calibrated_estimate(fixed_node['message'], 1.0)
     assert fixed_res['report']['compact_hard_limit'] == 50000
-    assert fixed_res['report']['budgets']['L5'] == 0
 
     # 盈余流转只迁移不复制：同时含下属与代码步骤时，总预算绝不超出百万窗口。
     boss = tasks.node('main', 'boss', '汇总审计结果')
@@ -118,22 +115,7 @@ def check_work_budget():
     room = dict(id='boss', level=1)
     node = tasks.node('main', 'boss', '')
     tree = dict(nodes=[node], scheduled=False)
-    for message, kind, low, high in (
-        ('进度如何？', 'simple_status', 4, 8), ('查找入口文件', 'file_locate', 8, 16),
-        ('解释这个函数', 'single_question', 12, 24), ('修改单模块', 'single_module', 16, 32),
-        ('修改 a.py 和 b.py', 'cross_file', 24, 48), ('调试并发故障', 'complex_debug', 32, 64),
-        ('阶段交接', 'phase_handoff', 16, 32), ('最终验收', 'final_acceptance', 32, 96),
-    ):
-        node['message'] = message
-        for level in range(5):
-            node['cost_pressure'] = dict(level=level, streak=12)
-            rep = context_assembler.assemble(tree, node, room, window=1000000, protocol_tokens=2400)['report']
-            assert rep['work_kind'] == kind and low * 1000 <= rep['work_budget'] <= high * 1000
-            assert rep['work_pressure_level'] == level and rep['compact_hard_limit'] == 250000
-            assert rep['budgets']['protocol'] == 2400
-            assert sum(v for k, v in rep['budgets'].items() if k != 'reserve') <= rep['work_budget']
-
-    # 只对可丢弃历史降载；升压和恢复不改变真实窗口、配置阈值或最新证据。
+    # 旧压力状态和查询数量不应改写原来的工作历史。
     node['message'] = '核对资料，禁止修改项目'
     error = '最近失败：依赖缺失，禁止跳过检查'
     latest = json.dumps(['run_test', {}, '前' * 1800 + '最新回执' + '后' * 1800], ensure_ascii=False)
@@ -155,12 +137,12 @@ def check_work_budget():
         assert all(k in text for k in (error, latest, node['message'], tail, '固定偏好', '审批记录', extra))
         assert stats['input_estimate'] > metering.estimate(text)
         if auto and not extra:
-            assert stats['input_estimate'] <= rep['work_budget'] and rep['layers_tokens']['L5'] > 0
+            assert stats['input_estimate'] <= rep['compact_hard_limit'] and rep['layers_tokens']['L5'] > 0
         return text, stats['input_estimate']
 
     first = prompt(dict(level=0))
     tight = prompt(dict(level=4))
-    assert tight[1] < first[1] and prompt(dict(streak=8)) == tight
+    assert tight == first and prompt(dict(streak=8)) == tight
     assert prompt(dict(level=0, streak=8)) == first
     assert prompt(dict(level=4), extra='全部约束。' * 6000)[1] > 30000
     full, _ = prompt(dict(level=4), auto=False)
@@ -171,7 +153,7 @@ def check_work_budget():
         pass
     else:
         raise AssertionError('关闭自动压缩时，超过物理窗口应中止而非截断')
-    print('P63 八类整包预算、固定要求、压力恢复与禁用裁剪 OK')
+    print('P63 固定要求、忽略旧压力字段与禁用裁剪 OK')
 
 
 def check_current_context():
@@ -183,29 +165,16 @@ def check_current_context():
     node.update(calls=100, tool_names=['read_result', 'read_file'])
     stage = dict(title='Gradle', status='进行中', note='排查构建')
     tree = dict(nodes=[node], calls=100, work_plan=dict(stages=[stage], revision=1))
-    def kind(*tools, failed=False):
-        node['tool_receipts'] = [dict(tool=x, turn=99, result=dict(status='failed' if failed else 'success')) for x in tools]
-        return context_assembler.work_budget(tree, node, window=1000000)['kind']
-    assert kind('get_task_status') == 'simple_status' and kind('search_code') == 'file_locate'
-    assert kind('read_file', 'read_result') == 'single_question'
-    assert kind('edit_file') == 'single_module' and kind('apply_patch') == 'cross_file'
-    assert kind('run_program', 'run_program', failed=True) == 'complex_debug'
-    assert kind('run_program', failed=True) == 'single_question'
-    assert kind('read_handoff') == 'phase_handoff'
-    stage['status'] = '受阻'
-    assert kind('update_plan') == 'single_question'
-    stage['status'] = '进行中'
     node['steps'] = [json.dumps(['read_file', dict(path=f'file{i}.py'), '数据'*900+f' 第{i}份'], ensure_ascii=False) for i in range(64)]
     node['steps'].append('上级补充指令：仅限当前项目')
     node['steps'].append(json.dumps(['run_program', {}, '退出码 1，验证失败：缺少依赖'], ensure_ascii=False))
-    assert kind('run_program', failed=True) == 'single_question'
     def build(**opts):
         return context_assembler.assemble(tree, node, room, window=1000000, scale=1.64,
                     tools=opts.pop('tools', node['tool_names']), **opts)
     steps = list(node['steps'])
     now = build()
-    assert '模拟早期说明' not in now['message'] and now['report']['brief_saved_chars'] > 5000
-    assert all(word in now['message'] for word in ['不得修改用户文件', '当前依赖', '仅限当前项目', '缺少依赖', 'id="task"'])
+    assert message in now['message'] and not now['report']['brief_saved_chars']
+    assert all(word in now['message'] for word in ['不得修改用户文件','当前依赖','仅限当前项目','缺少依赖'])
     assert message in build(auto_compact=False)['message'] and message in build(tools=[])['message']
     assert message in build(recovery_note='断点核实')['message']
     assert node['message'] == message and node['steps'] == steps
@@ -221,16 +190,13 @@ def check_current_context():
         raise AssertionError('禁止无工具权限回查')
     node['tool_names'].append('read_result')
     stage['status'] = '已完成'
-    assert kind('update_plan') == 'final_acceptance' and message in build()['message']
-    # 同一份合成快照、相同失败回执，只替换旧分类的固定档位。不是实付金额对比。
-    stage['status'] = '进行中'
-    kind('run_program', failed=True)
-    with patch.object(context_assembler, 'work_budget', return_value=dict(budget=65536, base_budget=65536,
-                      level=0, kind='final_acceptance', reason='旧版对照')):
-        old = build()
-    before, after = (metering.calibrated_estimate(r['message'], 1.64) for r in (old, now))
-    assert after < before and '缺少依赖' in old['message']
-    print('P78/P80/P82 活动分档、完整回查、权限隔离、合成任务工作消息估算对照 OK', before, after)
+    assert message in build()['message']
+    print('完整任务书、补充约束和错误回执、分页与权限隔离 OK')
+
+
+def _recover(*args, **kwargs):
+    """只测试超窗后的资料节选，不把恢复专用行为作为日常请求的要求。"""
+    return context_assembler._render(*args, recovery=True, **kwargs)
 
 
 def check_large_read_context():
@@ -249,19 +215,21 @@ def check_large_read_context():
     protected.append('第 1 项 read_file 失败：请核对模块路径')
     steps[92:92] = protected
     node.update(steps=list(steps), tool_receipts=[dict(turn=40)] * 8)
-    # 显式 15% 仍可用于百万窗口，不随默认值变化；同一工作在 25% 下仍使用原软预算。
+    # 显式 15% 仍可用于百万窗口，不随默认值变化；改动阈值不改变原始台账。
     defaults = context_assembler.assemble(tree, node, room, window=1000000, scale=1.05)
     assert defaults['report']['compact_hard_limit'] == 250000
     room = dict(room, compact_percent=15)
     assert idle_context.compact_threshold(1000000, room) == 150000
-    normal = context_assembler.assemble(tree, node, room, window=1000000, scale=1.05)
-    assert 16000 < normal['report']['layers_tokens']['L3'] <= normal['report']['work_budget']
+    ordinary = context_assembler.assemble(tree, node, room, window=1000000, scale=1.05)
+    assert ordinary['step_text'] == '\n'.join(steps) and node['steps'] == steps
+    normal = _recover(tree, node, room, window=1000000, scale=1.05)
+    assert 16000 < normal['report']['layers_tokens']['L3'] <= normal['report']['compact_hard_limit']
     assert normal['report']['compact_percent'] == 15 and normal['report']['threshold_triggered'] is True
     assert 'MIDDLE_1!' not in normal['step_text'] and 'MIDDLE_99!' in normal['step_text']
     # 连续多轮组装同一批回执，不得把旧节选计为新压缩，也不能因动态阈值抬升而回填。
     ongoing = dict(node)
     def assemble_turn(**kw):
-        return context_assembler.assemble(tree, ongoing, room, window=1000000, scale=1.05, remember_excerpts=True, **kw)
+        return _recover(tree, ongoing, room, window=1000000, scale=1.05, remember_excerpts=True, **kw)
     first = assemble_turn()
     assert first['report']['threshold_triggered'] and ongoing['read_excerpts']['keys']
     for _ in range(8):
@@ -274,17 +242,19 @@ def check_large_read_context():
     assert 'MIDDLE_1!' in assemble_turn()['step_text'] and node['steps']==steps
     assert all(s in normal['step_text'] for s in protected + steps[-8:])
     raised_node = dict(node, compact_state=dict(base=15, offset=10, recent=[], calm_turns=0, last_compact_at=0.0, last_bump_at=0.0, last_decay_at=0.0))
-    raised = context_assembler.assemble(tree, raised_node, room, window=1000000, scale=1.05)
+    raised = _recover(tree, raised_node, room, window=1000000, scale=1.05)
     assert raised['report']['compact_percent'] == 15
     assert raised['step_text'] == normal['step_text']
     high = context_assembler.assemble(tree, node, dict(room, compact_percent=80), window=1000000, scale=1.05)
-    assert not high['report']['threshold_triggered'] and high['report']['step_trimmed_chars'] > 0
+    assert not high['report']['threshold_triggered'] and not high['report']['step_trimmed_chars']
+    assert high['step_text'] == defaults['step_text'] == '\n'.join(steps)
+    assert node['steps'] == steps
     assert high['report']['work_budget'] == normal['report']['work_budget'] == defaults['report']['work_budget']
     assert high['report']['compact_hard_limit'] == 800000
     unbounded, stats = work_state.context_with_stats(tree, node, dict(room, compact_percent=80), 1000000, scale=1.05)
     assert stats['trimmed_chars'] == 0 and '\n'.join(steps) in unbounded
     # 小阈值仍可深度节选，但必须保留整批新回执、错误和验证结果。
-    out = context_assembler.assemble(tree, node, dict(room, compact_percent=5), window=1000000, scale=1.05)
+    out = _recover(tree, node, dict(room, compact_percent=5), window=1000000, scale=1.05)
     text = out['step_text']
     assert node['steps'] == steps and all(s in text for s in protected + steps[-8:])
     assert 'legacy.py' in text and '旧批次失败' in text
@@ -299,12 +269,12 @@ def check_large_read_context():
 
     # 60 万字符并不等价于 20 万 Token。重复执行也不能虚增压力。
     node['steps'] = steps[:85] * 2
-    below = context_assembler.assemble(tree, node, dict(room, compact_percent=20), window=1000000, scale=1.05)
+    below = _recover(tree, node, dict(room, compact_percent=20), window=1000000, scale=1.05)
     assert not below['report']['threshold_triggered'] and below['report']['step_dedup_chars'] > 600000
     dedup, stats = work_state.context_with_stats(tree, node, dict(room, compact_percent=20), 1000000, scale=1.05)
     assert 600000 < len(dedup) < 800000 and not stats['trimmed_chars']
     assert all(s in dedup for s in steps[:85])
-    smaller = context_assembler.assemble(tree, node, room, window=500000, scale=1.05)
+    smaller = _recover(tree, node, room, window=500000, scale=1.05)
     assert smaller['report']['step_trimmed_chars'] > 0 and smaller['report']['threshold_triggered']
 
 
@@ -330,12 +300,14 @@ def check_versioned_ranges():
     record(dict(path='src/file.py', head=12), [[1, 12]], framed=True)
     saved = json.dumps(node, ensure_ascii=False)
     ctx = context_assembler.assemble(tree, node, room, window=272000)
-    text = ctx['step_text']
+    assert ctx['step_text'] == '\n'.join(node['steps'])
+    # 只有进入容量整理，才复用同版行覆盖。
+    text, stats = work_state.context_with_stats(tree, node, room, 272000)
     assert all(text.count(line) == 1 for line in lines)
     assert '第 13-20 行' in text and '第 91-100 行' in text
-    assert ctx['report']['step_dedup_chars'] > 6000 and ctx['report']['condensed_reads'] == 1
+    assert stats['dedup_chars'] > 6000 and stats['condensed_reads'] == 1
     # 原始 142 行约 5.8K，去重后 100 行约 4.2K，5K 门槛不应丢掉未覆盖行。
-    edge = context_assembler.assemble(tree, node, dict(room, compact_percent=20), window=25000)
+    edge = _recover(tree, node, dict(room, compact_percent=20), window=25000)
     assert edge['report']['step_trimmed_chars'] == 0 and all(line in edge['step_text'] for line in lines)
     assert json.dumps(node, ensure_ascii=False) == saved
     full = context_assembler.assemble(tree, node, room, window=272000, auto_compact=False)
@@ -354,7 +326,7 @@ def check_versioned_ranges():
     record(dict(path='a.py', head=80), [[1, 80]])
     record(dict(path='b.py', head=80), [[1, 80]])
     record(dict(path='a.py', head=81), [[1, 81]])
-    tight = context_assembler.assemble(tree, node, dict(room, compact_percent=15), window=30000)
+    tight = _recover(tree, node, dict(room, compact_percent=15), window=30000)
     assert tight['report']['layers_tokens']['L3'] < 4200 and node['steps'][-1] in tight['step_text']
     assert tight['step_text'].count(lines[40]) == 1
     print('P48 同版多段只保留未覆盖行，异版、异路径、异编码、新鲜读取、截断及禁用压缩隔离 OK')
@@ -434,6 +406,39 @@ def check_notes_and_final_budget():
             raise AssertionError('超长补充不可静默裁掉')
 
 
+def check_packet_boundary():
+    from orchestra import runtime
+    room = dict(id='boss', compact_percent=25)
+    node = tasks.node('main', 'boss', '完整原任务')
+    steps = ['上级补充指令：保持只读'] + [str(i) + '资料' * 500 for i in range(12)]
+    node.update(steps=list(steps), tool_receipts=[dict(turn=7)] * 3)
+    tree = dict(nodes=[node], scheduled=False)
+    options = dict(window=100000, compact=runtime._compact_steps, delivery_note='补充交付要求')
+    first = context_assembler.assemble(tree, node, room, **options)
+    gap = 25000 - metering.estimate(first['message'])
+    below = context_assembler.assemble(tree, node, room, protocol_tokens=gap-1, **options)
+    assert not below['compacted'] and below['message'] == first['message'] and node['steps'] == steps
+    disabled = context_assembler.assemble(tree, node, dict(room, auto_compact=False), protocol_tokens=gap, observed=True, **options)
+    assert not disabled['compacted'] and node['steps'] == steps and '\n'.join(steps) in disabled['message']
+    hit = context_assembler.assemble(tree, node, room, protocol_tokens=gap, **options)
+    assert hit['compacted'] and hit['report']['threshold_triggered']
+    assert steps[0] in hit['message'] and node['steps'][-3:] == steps[-3:]
+    snapshot = json.dumps(node)
+    again = context_assembler.assemble(tree, node, room, protocol_tokens=gap, **options)
+    assert not again['compacted'] and hit['message'] == again['message'] and json.dumps(node) == snapshot
+    # 原始对话仅在会话边界筛选一次，计量与实际发送均不可回填旧历史或管理消息。
+    chat = dict(provider='api', agent=False, memory='', cut=2, history=[dict(user='不可见甲'),
+                dict(user='待办通知', pending=True), dict(user='不可见乙', local_management=True),
+                dict(user='可见回复'), dict(user='可见回复'), dict(user='审批', approval=True)])
+    chat['history'] = idle_context.visible_history(chat)
+    ctx = dict(profile=dict(protocol='openai'), tools={}, policy='auto', info={}, notes='备注',
+               context_window_tokens=100000, _compact_limit=25000)
+    cost = engine.protocol_cost(chat, ctx, 1., tail='补充指令')
+    assert cost > engine.protocol_cost(dict(chat, history=[]), ctx, 1.)
+    wire = ''.join(engine._prompt(chat, '补充指令', ctx, '', None, {}))
+    assert '不可见' not in wire and wire.count('可见回复') == 2 and wire.count('待办通知') == 1 and '审批' in wire
+
+
 def check_forced_compaction():
     from orchestra import runtime
     # 恰好达到阈值就折叠，按供应商实测倍率校正，不再等到窗口的 75%。
@@ -448,9 +453,9 @@ def check_forced_compaction():
     boss = tasks.node('main', 'boss', '必须保留任务约束，不能更改权限')
     boss['steps'] = [json.dumps(['run_program', {'id': i}, '中'*12000+f'最新结论{i}'], ensure_ascii=False) for i in range(36)]
     tree = dict(nodes=[boss], scheduled=False)
-    result = context_assembler.assemble(tree, boss, dict(id='boss'), window=1000000)
+    result = _recover(tree, boss, dict(id='boss'), window=1000000)
     assert '最新结论35' in result['message'] and metering.estimate(result['message']) < 150000
-    # 工作资料本身没超，但加上历史、审批、工具、系统与插话后超出，必须在发送前二次压缩。
+    # 更换模型、插入长协议后，只有物理窗口不足才允许节选；低阈值本身不能拦截固定段。
     tail = '最新插话：保持当前限制'
     # 模拟二次发送时更换模型、插入长协议，既不能依靠软预算阻断，也不能忽略硬预算。
     start, end = result['step_span']
@@ -458,7 +463,7 @@ def check_forced_compaction():
     message = result['message'][:start] + old_steps + result['message'][start:] + tail
     chat = dict(provider='api', agent=False, memory='固定记忆', history=[dict(user='待确认', pending=True),dict(user='旧'*80000)])
     ctx = dict(profile=dict(protocol='openai', family='chatgpt'), tools={'read_file':'path'}, policy='auto',
-               info={}, notes='备注', context_window_tokens=1000000, _step_span=(start, end + len(old_steps)),
+               info={}, notes='备注', context_window_tokens=166384, _step_span=(start, end + len(old_steps)),
                _context_report=result['report'], _work_budget=result['report']['work_budget'],
                token_scale=1.84, _instruction_tail=tail, _compact_limit=150000)
     with patch.object(ai, 'check_profile'), patch.object(ai, 'chat_messages', return_value='好') as send:
@@ -467,15 +472,19 @@ def check_forced_compaction():
         assert all(k in actual for k in (boss['message'], '最新结论35', '待确认', '固定记忆', '早期回执已压缩'))
         assert actual.endswith(tail) and ctx['_prompt_stats']['input_estimate'] < 150000
         assert (metering.estimate(ctx['meter_prompt']) + ctx['_overhead_tokens']) * 1.84 < 150000
-        for opts in [dict(_require_full=True), dict(_step_span=None), dict(_compact_limit=30)]:
+        for opts in [dict(_require_full=True), dict(_step_span=None), dict(context_window_tokens=512), dict(_compact_limit=0)]:
             try:
                 engine.turn(chat, message, ROOT, dict(ctx, **opts))
             except engine.PromptBlocked:
                 continue
             raise AssertionError('固定段超限不应发送')
         assert send.call_count == 1
-        engine.turn(chat, message, ROOT, dict(ctx, _compact_limit=0))
-        assert send.call_count == 2 and message in send.call_args.args[2][-1]['content']
+        for threshold in (0, 30, 150000):
+            wide = dict(ctx, context_window_tokens=1000000, _compact_limit=threshold)
+            engine.turn(chat, message, ROOT, wide)
+            assert not wide['_prompt_stats']['trimmed_chars'] and wide['_prompt_stats']['input_estimate'] > 150000
+            assert old_steps in send.call_args.args[2][-1]['content'] and '旧'*80000 in wide['meter_prompt']
+        assert send.call_count == 4
 
 
 if __name__ == '__main__':
@@ -486,5 +495,6 @@ if __name__ == '__main__':
     check_versioned_ranges()
     check_relevance_and_layers()
     check_notes_and_final_budget()
+    check_packet_boundary()
     check_forced_compaction()
     print('Orchestra P48 OK')

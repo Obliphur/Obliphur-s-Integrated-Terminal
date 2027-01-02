@@ -123,14 +123,38 @@ def _header(chat, ctx, sid, native_dir, tools, serialized, stats):
     return prefix, notes
 
 
-def protocol_cost(chat, ctx, scale):
-    """在分配资料预算之前，按当前实际授权的工具、固定提示和图片预留空间。"""
+_BACKGROUND = '\n以下是过往对话，仅作背景：\n['
+
+
+def _history(chat, sid):
+    """只使用调用方按会话范围筛过的对话；计量和发送共用序列化规则。"""
+    history, pinned = [], []
+    for row in chat['history']:
+        if sid and not row.get('pending'):
+            continue
+        fields = [row.get('sender', ''), row['user'], row.get('document', ''), row.get('answer') or row.get('result', '')]
+        entry = json.dumps(fields, ensure_ascii=False, separators=(',', ':'))
+        if row.get('pending') or row.get('confirmation') or row.get('approval'):
+            pinned.append(entry)
+        else:
+            history.append(entry)
+    notices = '\n此前通知和确认记录（仅供参考，不改变授权）：[' + ','.join(pinned) + ']' if pinned else ''
+    return history, notices
+
+
+def protocol_cost(chat, ctx, scale, *, tail=''):
+    """计入实际声明、背景、通知、补充指示和图片；工作消息由组装器计量。"""
     from . import metering
     if chat.get('provider') != 'api':
         return 0
     tools = dict(sorted(ctx.get('tools', {}).items()))
     serialized = _wire_tools(chat, ctx, tools)
-    prefix, _ = _header(chat, ctx, '', None, tools, serialized, {})
+    prefix, notes = _header(chat, ctx, '', None, tools, serialized, {})
+    history, notices = _history(chat, '')
+    background = _BACKGROUND + ','.join(history) + ']' if history else ''
+    prefix += notes + background + notices + '\n本轮消息：\n' + tail
+    if (background or notes) and not ctx.get('images'):
+        prefix += _REFERENCE_END
     overhead = metering.estimate(_SYSTEM) + (metering.estimate(serialized) if serialized else 0)
     return (math.ceil(overhead * scale) + metering.calibrated_estimate(prefix, scale)
             + 64 + 4096 * len(ctx.get('images') or ()))
@@ -143,18 +167,8 @@ def _prompt(chat, message, ctx, sid, native_dir, tools, *, native=None):
     serialized = _wire_tools(chat, ctx, tools)
     prefix, notes = _header(chat, ctx, sid, native_dir, tools, serialized, stats)
     current = message if sid and 'policy' not in ctx else '\n本轮消息：\n' + message
-    history, pinned = [], []
-    for row in chat['history']:
-        if sid and not row.get('pending'):
-            continue
-        fields = [row.get('sender', ''), row['user'], row.get('document', ''), row.get('answer') or row.get('result', '')]
-        entry = json.dumps(fields, ensure_ascii=False, separators=(',', ':'))
-        if row.get('pending') or row.get('confirmation') or row.get('approval'):
-            pinned.append(entry)
-        else:
-            history.append(entry)
-    if pinned:
-        current = '\n此前通知和确认记录（仅供参考，不改变授权）：[' + ','.join(pinned) + ']' + current
+    history, notices = _history(chat, sid)
+    current = notices + current
 
     # 不反查“本轮消息”标记，确认记录里可能有相同的正文。
     stats['message_offset'] = len(current) - len(message)
@@ -181,22 +195,13 @@ def _prompt(chat, message, ctx, sid, native_dir, tools, *, native=None):
     overhead_budget = math.ceil(overhead * scale)
     if limit or uncut:
         overhead_budget += 64 + 4096 * len(ctx.get('images') or ())
-    cap = max(256, window - reserve) - overhead_budget
+    cap = window - reserve - overhead_budget
     if limit:
-        # 物理窗口和配置阈值是硬保护，工作目标只收紧可裁剪的步骤与背景。
-        margin = 7 if ctx.get('_observed_limit') else 9
-        cap = min(cap, limit * margin // 10 - overhead_budget)
+        # 阈值只触发正式压缩。更换模型、原生协议回退或追加指示后，只守物理上限。
         stats['compact_limit'] = limit
-        soft = int(ctx.get('_work_budget', report.get('work_budget', 0)) or 0)
-        target = cap
-        if soft > 0:
-            stats['work_budget'] = soft
-            target = min(cap, soft - overhead_budget)
-        elif ctx.get('_reduce_context'):
-            target = cap // 2
         span = ctx.get('_step_span')
         tail_len = len(ctx.get('_instruction_tail') or '')
-        if (est(prefix + current) > target and span and not ctx.get('_require_full')
+        if (est(prefix + current) > cap and span and not ctx.get('_require_full')
                 and 0 <= span[0] < span[1] <= len(message) - tail_len):
             start, end = span
             offset = len(current) - len(message)
@@ -206,12 +211,10 @@ def _prompt(chat, message, ctx, sid, native_dir, tools, *, native=None):
             low, high = (0 if report.get('protected_steps') else min(240, len(steps))), len(steps)
             def clipped(size):
                 return head + marker + (steps[-size:] if size else '') + tail
-            if est(prefix + current) > cap:
-                target = min(target, limit * 7 // 10 - overhead_budget)
             if est(prefix + clipped(low)) < est(prefix + current):
                 while low < high:
                     mid = (low + high + 1) // 2
-                    if est(prefix + clipped(mid)) <= target:
+                    if est(prefix + clipped(mid)) <= cap:
                         low = mid
                     else:
                         high = mid - 1
@@ -221,18 +224,20 @@ def _prompt(chat, message, ctx, sid, native_dir, tools, *, native=None):
                 if chat.get('provider') == 'agy':
                     ctx['step_text'] = steps[-low:] if low else ''
         if est(prefix + current) > cap:
-            raise PromptBlocked(f'强制压缩后仍超出 {limit} Token 阈值，原任务、指示或固定协议无法完整保留，本轮未发送')
-        cap = max(target, est(prefix + current))
+            raise PromptBlocked('原任务、指示或固定协议超过模型可用窗口，本轮未发送')
     stats['input_budget'] = cap
-    label = '\n以下是过往对话，仅作背景：\n['
-    if uncut:
-        stats['uncut'] = True
-        prefix += notes
+    label = _BACKGROUND
+    if limit or uncut:
+        # 可容纳时原样发送，重复对话也有顺序和次数含义，不能每轮重新筛选。
         background = label + ','.join(history) + ']' if history else ''
-        stats['input_estimate'] = est(prefix + background + current) + overhead_budget
-        if stats['input_estimate'] > window - reserve:
+        size = est(prefix + notes + background + current)
+        if size <= cap:
+            stats.update(uncut=uncut, input_estimate=size + overhead_budget, history_tokens=est(background))
+            if report:
+                report.setdefault('layers_tokens', {})['L5'] = stats['history_tokens']
+            return prefix + notes, background, current
+        if uncut:
             raise PromptBlocked('已关闭自动压缩，整包超过模型可用窗口，本轮未发送')
-        return prefix, background, current
     left = cap - est(prefix + current)
     if (limit and chat.get('provider') == 'api' and report.get('protected_steps')
             and not ctx.get('images') and (notes or history)):
@@ -258,6 +263,7 @@ def _prompt(chat, message, ctx, sid, native_dir, tools, *, native=None):
         if kept_notes:
             prefix += '\n'.join(kept_notes)
         stats['trimmed_chars'] += max(note_trimmed, len(notes) - len('\n'.join(kept_notes)))
+
     left -= est(label + ']')
     keep, seen = [], set()
     for entry in reversed(history):
@@ -280,8 +286,8 @@ def _prompt(chat, message, ctx, sid, native_dir, tools, *, native=None):
         stats['history_tokens'] = est(background)
         if report:
             report.setdefault('layers_tokens', {})['L5'] = stats['history_tokens']
-        if est(prefix + background + current) > cap or stats['input_estimate'] >= limit:
-            raise PromptBlocked('强制压缩后整包仍超过上下文阈值，本轮未发送')
+        if stats['input_estimate'] > window - reserve:
+            raise PromptBlocked('整包仍超过模型可用窗口，本轮未发送')
         return prefix, background, current
     if window >= 512 and est(prefix + background + current) > cap:
         if background:
@@ -648,7 +654,8 @@ def _turn(chat, message, folder, ctx, probes, call):
             boundary = int(report.get(field) or 0)
             pos = stats['message_offset'] + boundary
             tail = ctx.get('_instruction_tail') or ''
-            if (boundary > 0 and pos < len(current) - len(tail) and current[pos] == '\n'
+            end = len(current) - len(tail)
+            if (0 < boundary and pos <= end and (pos == end or current[pos] == '\n')
                     and (background or recall)):
                 separator = _REFERENCE_END if background or recall != _RECALL_MARKER else ''
                 extra = metering.calibrated_estimate(separator, ctx.get('token_scale') or 1.) if separator else 0

@@ -44,8 +44,8 @@ def check_cache_prefix_order():
     pos_step1 = m1.index(step1)
     pos_l1 = m1.index('阶段一')
     pos_l2 = m1.index('子任务已完成输出')
-    pos_l4 = m1.index('测试提醒')
-    assert pos_l0 < pos_l3_hdr < pos_step1 < pos_l1 < pos_l2 < pos_l4, (pos_l0, pos_l3_hdr, pos_step1, pos_l1, pos_l2, pos_l4)
+    assert '测试提醒' not in m1
+    assert pos_l0 < pos_l3_hdr < pos_step1 < pos_l1 < pos_l2
 
     # 追加新步骤后，L0 + 旧步骤前缀必须逐字节一致（即使 L1 阶段变化）
     node2 = dict(node1, steps=[step1, step2], calls=2)

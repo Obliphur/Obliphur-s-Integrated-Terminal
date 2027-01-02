@@ -101,11 +101,11 @@ def check_budget():
     n['steps'] = [json.dumps(['read_file',dict(path=f'a{i}.py'), '内容'*5000+f'末尾{i}'],ensure_ascii=False)
                   for i in range(4)]
     out = context_assembler.assemble(tree,n,dict(id='one', level=5),window=200000,protocol_tokens=22000)
-    assert out['report']['work_budget'] == 28672
+    assert not out['report']['work_budget']
     for i in range(4):
         assert f'a{i}.py' in out['message'] and f'末尾{i}' in out['message'], out['message'][:160]
     n['tool_receipts'] += [dict(turn=2, tool='read_file') for _ in range(4)]
-    assert context_assembler.work_budget(tree,n,window=200000)['budget'] == 36864
+    assert context_assembler.assemble(tree,n,dict(id='one',level=5),window=200000,protocol_tokens=22000)['message'] == out['message']
     unc = context_assembler.assemble(tree,n,dict(id='one'),window=200000,auto_compact=False)
     assert all(raw in unc['message'] for raw in n['steps'])
 

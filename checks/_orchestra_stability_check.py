@@ -99,13 +99,7 @@ def check_no_console_and_protocol():
     big_steps = [json.dumps(["read_file", {"path": f"f{i}.py"}, "x" * 10000]) for i in range(10)]
     compacted, changed = runtime._compact_steps(big_steps, threshold=20000, keep=3)
     assert changed and len(compacted) == 11 and "已折叠" in compacted[1]
-    batch = json.dumps(['batch_readonly', {}, json.dumps([tool('read_file', path='a.py')])])
-    history = [batch]*80 + ['已写入 b.py'] + big_steps
-    original = list(history)
-    brief = runtime._api_steps(history)
-    assert len(brief)<=48000 and brief.endswith(big_steps[-1]) and history==original
-    assert '已写入 b.py' in brief and brief.count('a.py')==1 and 'a.py ×80' in brief and '优先验证' in brief
-    assert runtime._api_steps(['短记录'])=='短记录'
+    assert compacted[-3:] == big_steps[-3:] and all('x' * 500 not in s for s in compacted[:-3])
     assert not runtime._compact_steps(compacted, threshold=20000, keep=3)[1]
     print("Stability: no-console, multi-tool, malformed JSON, redaction, compaction OK")
 
@@ -248,7 +242,7 @@ def check_runtime_mechanisms(root):
             assert key not in desk.busy
             clock.return_value = 170.1
             desk.paused = False
-        with (patch.object(runtime, 'time') as timer, patch.object(job_p, 'log', side_effect=pause),
+        with (patch.object(runtime, 'time', wraps=time) as timer, patch.object(job_p, 'log', side_effect=pause),
               patch.object(job_p.cancel, 'wait', side_effect=resume)):
             clock = timer.monotonic
             clock.return_value = 100

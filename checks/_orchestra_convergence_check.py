@@ -142,12 +142,9 @@ def delivery():
     tree = dict(nodes=[node], test_sequence=1)
     verifier.sync_requirements(tree, node, graph)
     run = tool('run_test', name='a.py')
-    def hint():
-        return delivery_state.hint(tree, node, graph, {}, None)
     def review():
         return verifier.verify_completion(tree, node, '已检查，附本轮结果。', verifier.build_ledger(tree), graph)
     work_state.receipt(node, run, '退出码 1', ok=False, write_epoch=0)
-    assert '直接汇总' not in hint()
     report = review()
     assert not report['ok'] and report['can_auto_repair']
     tree.update(verify_attempts=1, repair_key=report['repair_key'], repair_gaps=report['gaps'],
@@ -158,12 +155,9 @@ def delivery():
     assert review()['can_auto_repair']
     tree['test_sequence'] += 1
     work_state.receipt(node, run, '退出码 0', ok=True, write_epoch=1)
-    assert '直接汇总' in hint()
-    for _ in range(100):
-        assert not hint()
     assert review()['ok']
     tree['write_epoch'] = 2
-    assert '直接汇总' not in hint() and not review()['ok']
+    assert not review()['ok']
     assert '过期' in delivery_state.stage_report(tree, node)
     assert '核实' in delivery_state.stage_report(dict(tree, effect='私有操作'), node)
     print('P67 交付就绪去重、同版缺口停止补办、更新后复核、过期与待核实报告 OK')
@@ -217,7 +211,7 @@ def cross_module(folder):
                 else:
                     assert events == ['git','read_file','run_program','list_files'], events
                     assert all(r['status']=='success' for r in batch)
-                    assert '直接汇总' in model.call_args.args[1]
+                    assert '直接汇总' not in model.call_args.args[1] and '模拟成功' in model.call_args.args[1]
         stages = [dict(title='线下验收', status='受阻',note='等待人工验证'),
                   dict(title='核对输入',status='进行中')]
         done = [stages[0], dict(title='核对输入', status='已完成', note='已读取')]
@@ -225,8 +219,8 @@ def cross_module(folder):
                    reply(tool='update_plan',args=dict(stages=done)),reply(result='文件核对完毕，尚需现场验收。')]
         with patch('orchestra.runtime.turn', side_effect=replies) as model:
             tree = wait(hub, hub.request(ask)['id'], '部分完成')
-        assert '可独立推进' in model.call_args_list[1].args[1]
-        assert '仅剩受阻阶段' in model.call_args.args[1]
+        assert '核对输入' in model.call_args_list[1].args[1]
+        assert '等待人工验证' in model.call_args.args[1]
         assert 'S01 待人工验证' in tree['nodes'][0]['output'] and not tree['verify_attempts']
         assert 'read_file' in verifier.build_ledger(tree)['succeeded_tools']
         print('P67 模拟程序逐项审批、旧版读取失效、末项回执后单轮汇总、局部受阻仍完成独立事项 OK')
@@ -282,16 +276,14 @@ def historical_tail(folder):
                     return reply(tool='update_plan', args=dict(stages=[dict(title='核对清单', status='已完成', note='已记录入口')]))
                 if deliver and i == 11:
                     return reply(result='清单首行是入口。')
-                assert i == 9, '无有效进展仍继续请求'
-                return reply(tools=[plan('再看一次'), ops['g']])
+                assert i == 9
+                return reply(confirm='请确认清单范围')
             with patch('orchestra.runtime.turn', side_effect=respond):
                 ident = hub.request(ask)['id']
                 tree = wait(hub, ident, '已完成' if deliver else '待确认')
             node = tasks.current(tree)
             assert len(prompts) == tree['calls'] == (12 if deliver else 10) and not tree.get('effect')
-            levels = [i for i in range(1,9) if f'连续 {i} 轮' in prompts[i+1]]
-            assert levels == [2,4,6,8], levels
-            assert [FINAL_EVENTS[i-1][0] for i in levels] == [16,46,74,105]
+            assert all('宿主进度检查' not in msg for msg in prompts)
             diag = tree['diagnostics']
             assert (diag['measured_input'], diag['measured_cached']) == (578105, 47872)
             assert tree['estimated_turns'] == len(prompts) - 8
@@ -308,130 +300,24 @@ def historical_tail(folder):
             for turn, (_, batch) in enumerate(FINAL_EVENTS, 2):
                 names = [r['tool'] for r in receipts if r['turn']==turn]
                 assert names == ['update_plan' if c=='p' else ops[c]['tool'] for c in batch], (turn, names)
-            assert tree['work_plan']['revision'] == (2 if deliver else 1) and tree['diagnostics']['covered_reads'] == 1
-            assert tree['diagnostics']['read_lines_saved'] == 21
-            assert progress_eval.summary(node)['no_gain'] == (0 if deliver else 8)
+            assert tree['work_plan']['revision'] == (2 if deliver else 1)
+            assert '已覆盖' not in prompts[-1] and '条目20' in prompts[-1]
+            assert not tree['diagnostics'].get('corrections')
             if deliver:
                 assert (repo / 'result.txt').read_text('utf8') == '清单首行是入口。'
                 assert node['output'] == '清单首行是入口。' and not node.get('stall_report')
             else:
-                assert node['stall_report']['count'] == 8 and not tree['finished']
+                assert not node.get('stall_report') and not tree['finished']
                 assert max(r['turn'] for r in receipts) == 9 and not (repo / 'result.txt').exists()
                 print(f'P68 临时项目末八轮最终输入估算：均值 {sum(sizes[1:9])//8}，峰值 {max(sizes[1:9])}')
-                assert 'S01' in tree['question'] and '已保留' in tree['question']
+                assert '确认清单范围' in tree['question']
     finally:
         hub.close()
-    print('P68 末八轮真实调度：逐项回执、578105 输入计量守恒、2/4/6/8 轮纠偏（历史跨度 105 秒）、暂停与正常交付 OK')
-
-
-def blocked_goals():
-    """P88：脱敏回放超出短期去重窗口的查询；不执行命令、不访问用户目录。"""
-    import json
-    from orchestra import loop_guard, progress_eval, source_tools
-    search = tool('search_code', query='换个说法')
-    test = tool('run_test', name='next.py')
-    stages = [dict(title='实测', status='受阻', note='等待设备'),
-              dict(title='修复', status='进行中', on_success='write:D1/a')]
-    node = dict(id='root', message='修改文件并运行测试', steps=[])
-    tree = dict(nodes=[node], requirements=verifier.extract_requirements(node['message']))
-    work_progress.update(tree, node, dict(stages=stages))
-    checkpoints = {}
-    for i in range(1, 33):
-        node.update(calls=i, progress_reports=[dict(message=f'已完成 {i} 项')])
-        # 交替在查询前后混入新页、旧页、无关文件，既不多记，也不冲销累计的查询。
-        def recall():
-            start = (i % 9) * 10
-            progress_eval.observe(node, 'read_result', dict(id='R1', offset=start),
-                                  f'历史资料 R1，字符 {start}:{start+10}/100', tree=tree, reused=True)
-        if i % 3 == 0:
-            recall()
-        for j in range(3):
-            key = str((i * 3 + j) % 49)
-            progress_eval.observe(node, 'search_code', dict(query=key), '命中' + key, tree=tree)
-        if i % 2 == 0:
-            recall()
-            out = source_tools.ReadResult('节选', 'v1', [[i,i]], 70)
-            progress_eval.observe(node, 'read_file', dict(path='other'), out, tree=tree)
-        progress_eval.observe(node, 'inspect_subtasks', {}, '轮询', tree=tree)
-        progress_eval.plan(node, False)
-        assert progress_eval.summary(node)['no_result'] == i and not progress_eval.summary(node)['no_gain']
-        tree = json.loads(json.dumps(tree))
-        node = tree['nodes'][0]
-        hint = progress_eval.guidance(node, tree)
-        if hint:
-            checkpoints[i] = hint['action']
-            assert i == hint['count'] and (i == 32 or progress_eval.guidance(node, tree) is None)
-        if i < 32:
-            assert loop_guard.evaluate_turn(node, tree, calls=[search])['action'] == 'continue'
-    assert checkpoints == {6:'guide', 12:'guide', 18:'rebuild', 24:'guide', 32:'guide'}, checkpoints
-    assert loop_guard.evaluate_turn(node, tree, calls=[search])['action'] == 'continue'
-    tree['work_plan']['stages'][1]['status'] = '已完成'
-    verdict = loop_guard.evaluate_turn(node, tree, calls=[search])
-    assert verdict['action'] == 'converge' and verdict['goal_stalled']
-    page = tool('read_result', id='R2', offset=0)
-    assert loop_guard.evaluate_turn(node, tree, calls=[page, search])['goal_stalled']
-    assert loop_guard.evaluate_turn(node, tree, calls=[page])['action'] == 'continue'
-    for c in (test, tool('project_test', action='run'), tool('run_program', program='pytest'),
-              tool('browser_test', path='a.html'), tool('write_file'), tool('dispatch_parallel')):
-        assert loop_guard.evaluate_turn(node, tree, calls=[search, c])['action'] == 'continue'
-    assert loop_guard.evaluate_turn(node, tree, raw='已核实')['action'] == 'continue'
-    assert progress_eval.guidance(node, tree)['count'] == 32
-    for extra in (dict(effect='待核实'), dict(approval={'id':'a'}), dict(question='等待'),
-                  dict(nodes=[node, dict(parent='root', state='执行中')])):
-        assert not progress_eval.guidance(node, dict(tree, **extra))
-    assert not progress_eval.guidance(dict(node, waiting_batch=['x']), tree)
-    assert not progress_eval.guidance(node, dict(tree, work_plan=dict(stages=[stages[1]])))
-    research = dict(tree, work_plan=dict(stages=[stages[0]]), requirements={})
-    assert not progress_eval.guidance(node, research)
-    research['work_plan']['stages'] = [dict(stages[0], resume_on='file:D1/notes')]
-    assert not progress_eval.guidance(node, research)
-    for status in ('等待授权','待确认','预算挂起'):
-        assert not progress_eval.guidance(node, dict(tree, nodes=[node,dict(parent='root',state=status)]))
-    assert progress_eval.guidance(node, dict(research, write_epoch=0, requirements=tree['requirements']))['action'] == 'converge'
-    node['calls'] += 1
-    progress_eval.observe(node, 'run_test', test['args'], '退出码 1\n失败位置', tree=tree)
-    assert progress_eval.summary(node)['no_result'] == 0
-    for i in range(8):
-        node['calls'] += 1
-        progress_eval.observe(node, 'run_test', test['args'], '退出码 1\n失败位置', tree=tree)
-    verdict = loop_guard.evaluate_turn(node, tree, calls=[test])
-    assert verdict['action'] == 'converge' and 'goal_stalled' not in verdict
-    assert loop_guard.evaluate_turn(node, tree, calls=[tool('run_test', name='new.py')])['action'] == 'continue'
-    node['calls'] += 1
-    progress_eval.observe(node, 'edit_file', {}, '已修改', tree=tree, changed=True)
-    for i in range(1, 70):
-        node['calls'] += 1
-        args = dict(path='a', ranges=[[i, i]])
-        assert loop_guard.evaluate_turn(node, tree, calls=[tool('read_file', **args)])['action'] == 'continue'
-        out = source_tools.ReadResult('节选', 'v1', args['ranges'], 70)
-        progress_eval.observe(node, 'read_file', args, out, tree=tree)
-        assert not progress_eval.summary(node)['no_result'] and not progress_eval.guidance(node, tree)
-    for i in range(1, 49):
-        node['calls'] += 1
-        if i % 3:
-            progress_eval.observe(node, 'search_code', {}, f'结果{i}', tree=tree)
-        else:
-            progress_eval.observe(node, 'read_result', dict(id='R3', offset=i),
-                                  f'历史资料 R3，字符 {i}:{i+1}/100', tree=tree, reused=True)
-        assert progress_eval.summary(node)['no_result'] == i - i // 3
-    assert loop_guard.evaluate_turn(node, tree, calls=[search])['goal_stalled']
-    # 即使每轮都是新的查询结果，受阻工程也不能靠更新检索词维持短周期 L0 而无限绕过收敛。
-    for engineering in (True, False):
-        progress_eval.clear(node)
-        sample = tree if engineering else research
-        first = None
-        for i in range(105):
-            node['calls'] += 1
-            progress_eval.observe(node, 'search_code', {}, f'命中{i % 49}', tree=sample)
-            hint = progress_eval.guidance(node, sample)
-            if hint and hint['action']=='converge' and not first:
-                first = i + 1
-        assert first == (32 if engineering else None), first
-    print('P88 受阻工程 49 种轮换、6/12/18/24/32 分级、真验证与新覆盖、审批和并行隔离 OK')
+    print('末八轮真实调度：逐项回执、578105 输入计量守恒、自主确认与正常交付 OK')
 
 
 def blocked_runtime(folder):
-    """仅用临时组织和样例文件，验证发送前提示及发送后拦截，不额外调用模型。"""
+    """仅用临时组织和样例文件，验证不同查询不因轮次被截断，不额外调用模型。"""
     from _orchestra_p31_check import wait
     hub, g = setup_org(folder)
     try:
@@ -442,13 +328,14 @@ def blocked_runtime(folder):
         ask = dict(op='queue', source='main', target='one', revision=g['revision'], message='运行测试，核对文件', reset=True)
         replies = [reply(tool='update_plan', args=dict(stages=[dict(title='实测', status='受阻', note='等待设备')]))]
         replies.extend(reply(tool='search_code', args=dict(path=str(sample), query=f'关键词{i:02d}')) for i in range(33))
+        replies.append(reply(result='已核实资料，实测等待设备。'))
         with patch('orchestra.runtime.turn', side_effect=replies) as model:
             tree = wait(hub, hub.request(ask)['id'], '部分完成')
         node = tree['nodes'][0]
-        assert tree['calls'] == model.call_count == 34 and node['stall_report']['count'] == 32
-        assert max(r['turn'] for r in node['tool_receipts']) == 33 and not tree.get('effect')
-        assert [i for i in range(1, 33) if f'受阻工程连续 {i} 轮' in model.call_args_list[i+1].args[1]] == [6,12,18,24,32]
-        print('P88 临时项目全部剩余受阻，32 轮后停止查询，无额外模型调用 OK')
+        assert tree['calls'] == model.call_count == 35 and not node.get('stall_report')
+        assert max(r['turn'] for r in node['tool_receipts']) == 34 and not tree.get('effect')
+        assert all('宿主进度检查' not in c.args[1] for c in model.call_args_list)
+        print('不同查询不触发纠偏，真实受阻仍部分交付 OK')
     finally:
         hub.close()
 
@@ -483,7 +370,6 @@ if __name__ == '__main__':
     batch()
     retest()
     plan()
-    blocked_goals()
     folder = Path(tempstore.mkdtemp('misc', prefix='orchestra-convergence-'))
     try:
         delivery()

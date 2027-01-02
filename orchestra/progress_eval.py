@@ -7,7 +7,6 @@ import re
 
 _KINDS = ('none', 'review', 'information', 'evidence', 'work')
 _HISTORY = 48
-_PROBES = 64
 _FILES = 24
 _RANGES = 32
 _CAP = 1000000
@@ -257,14 +256,6 @@ def _classify(state, tool, args, output, changed, reused):
     return kind if _new(state, key) else 'review'
 
 
-def _probe(tool, args):
-    """仅存精读、实测的目标摘要，避免查询挤出验证历史。请求本身不代表进展。"""
-    if tool in ('read_file', 'read_result', 'read_subtask_result') or _test(tool, args):
-        return digest([tool, {k: v for k, v in args.items() if k not in (
-            'fresh', 'timeout', 'timeout_ms', 'reason', 'description')}])[:16]
-    return None
-
-
 def observe(node, tool, args, output, *, tree=None, changed=False, reused=False):
     """宿主在节点锁内逐条调用；同一 calls 的并行回执、计划和重放只计一轮。"""
     state = _state(node, tree)
@@ -275,16 +266,6 @@ def observe(node, tool, args, output, *, tree=None, changed=False, reused=False)
         return 'none'
     args = args or {}
     kind = _classify(state, tool, args, output, changed, reused)
-    if kind == 'work':
-        state.pop('probes', None)
-    probe = _probe(tool, args)
-    if probe and kind != 'information':
-        probes = state.setdefault('probes', [])
-        if probe in probes:
-            probes.remove(probe)
-        probes.append(probe)
-        del probes[:-_PROBES]
-    # 新关键词、新清单、模型自述都不抵消长期欠缺；只认可实际展开的新行或新页。
     if kind == 'coverage':
         return _merge(node, state, 'information', covered=True)
     return _merge(node, state, kind)
@@ -301,116 +282,3 @@ def _test(tool, args):
 
 def _search_command(tool, args):
     return tool == 'run_program' and posixpath.basename(_path(args.get('program'))).removesuffix('.exe') in ('rg', 'grep', 'findstr')
-
-
-def tracked(call):
-    """只对可判定的查询、计划和验证纠偏；未知命令可能有写入效果。"""
-    tool, args = call.get('tool'), call.get('args') or {}
-    if tool in _READS | _STATUS | _TESTS | {'update_plan'}:
-        return True
-    return _git(tool, args) in _GIT_READ or _search_command(tool, args) or _test(tool, args)
-
-
-def _waiting(node, tree):
-    from . import subtask_results
-    return (any(node.get(k) for k in ('waiting', 'waiting_batch', 'coordinator', 'pending', 'pending_wait', 'tool_queue'))
-            or any(tree.get(k) for k in ('effect', 'approval', 'question', 'file_wait'))
-            or tree.get('status') in ('等待授权', '待确认', '冷却重试中', '预算挂起')
-            or any(subtask_results._is_active(c) or c.get('pending_wait')
-                   or c.get('state') in ('等待授权', '待确认', '预算挂起')
-                   for c in subtask_results.descendants(tree, node.get('id'))))
-
-
-def _blocked_goal(node, tree):
-    """只在主管有执行目标且阶段确实受阻时收敛；不能以有计划或工具权限代替目标。"""
-    if node.get('parent'):
-        return False
-    stages = (tree.get('work_plan') or {}).get('stages', ())
-    if not any(r.get('status') == '受阻' for r in stages):
-        return False
-    ops = (tree.get('requirements') or {}).get('required_ops') or ()
-    if set(ops) & (_TESTS | {'write_file', 'edit_file', 'apply_patch', 'create_artifact', 'generate_image'}):
-        return True
-    if any(r.get('on_success', '').startswith(('write:', 'test:')) for r in stages):
-        return True
-    # 没有显式工具约束的工程仍可能已实际写入；纯研究、只读任务不因计划文字触发。
-    return bool(tree.get('write_epoch'))
-
-
-_CHECKPOINTS = {
-    6: ('guide', 1, '请核对当前断点、受阻条件和已有回执，明确还缺哪一项证据。'),
-    12: ('guide', 2, '请换一条可验证的路线，优先执行独立项或补一个最小验证，不要只换关键词。'),
-    18: ('rebuild', 3, '请从断点重新核对依赖，只做能改变结论的验证、修改或派工；条件未变不重试。'),
-    24: ('guide', 3, '请收敛范围，列出已验证成果、剩余缺口和恢复条件；没有独立可执行项就交付。'),
-    32: ('converge', 4, '停止反复查询。请据实交付已有成果、未验证项和恢复条件，不能声称全部完成。'),
-}
-
-
-def before_turn(node, tree, calls):
-    """只拦仍在重复查询的整轮。新目标交给原工具核权、执行、防重，直到回执才结算。"""
-    state = _state(node, tree)
-    if not calls or all(c.get('tool') in _STATUS for c in calls) or not all(tracked(c) for c in calls):
-        return None
-    # 不让一次新分页替整批搜索续命，但保留纯精读和任何真正的新验证机会。
-    only_reads = True
-    new_read = False
-    for call in calls:
-        tool, args = call.get('tool'), call.get('args') or {}
-        probe = _probe(tool, args)
-        if not probe:
-            only_reads = False
-        elif probe not in state.get('probes', ()):
-            if _test(tool, args):
-                return None
-            new_read = True
-    if new_read and (only_reads or state.get('no_result', 0) < 32 or not _blocked_goal(node, tree or {})):
-        return None
-    return guidance(node, tree)
-
-
-def guidance(node, tree=None):
-    """组装上下文前取上一轮提示。L1–L3 每个有回执的轮次只发一次；L4 保留收敛判断。"""
-    state = _state(node, tree)
-    tree = tree or {}
-    if 'call' not in state or state.get('poll') or _waiting(node, tree):
-        return None
-    info = summary(node)
-    count, level = info['no_gain'], info['level']
-    if level == 4:
-        state['notified'] = True
-        reason = f'连续 {count} 轮工具回执无新增，停止重复操作并收敛交付'
-        return dict(action='converge', reason=reason, hint=reason + '。请汇总已有成果、验证证据与未解决事项，不能把未核实内容说成已完成。',
-                    level=4, count=count)
-    result = info['no_result']
-    if state.get('reading') and result < 32:
-        return None
-    checkpoint = _CHECKPOINTS.get(min(result, 32))
-    short_hint = level and count % 2 == 0
-    if checkpoint and (result >= 32 or not (state.get('notified') or short_hint)) and _blocked_goal(node, tree):
-        action, severity, advice = checkpoint
-        # 仍有可执行阶段时只提示转向独立项，不要求用户确认，也不抢先交付。
-        if action == 'converge' and any(s['status'] in ('进行中', '待办') for s in tree['work_plan']['stages']):
-            if state.get('notified') or state.get('reading') or (result - 32) % 12:
-                return None
-            action, severity, advice = 'guide', 3, '暂停受阻路线，先核对并推进不依赖它的进行中或待办事项。'
-        state['notified'] = True
-        reason = f'受阻工程连续 {result} 轮没有新增目标证据'
-        verdict = dict(action=action, level=severity, count=result, reason=reason, hint=reason + '。' + advice)
-        if action == 'converge':
-            verdict['goal_stalled'] = True
-        return verdict
-    if state.get('notified'):
-        return None
-    if short_hint:
-        state['notified'] = True
-        reason = f'连续 {count} 轮工具回执无新增'
-        advice = ('请复用现有信息，只补查尚未覆盖的内容。', '请换用能验证具体缺口的方法，或基于现有结果交付。',
-                  '请停止重复查询和改写计划，按已验证成果、缺口及阻塞汇总。')[level - 1]
-        return dict(action='rebuild' if level == 3 else 'guide', level=level, reason=reason,
-                    hint=reason + '。' + advice, count=count)
-    if not count and info['no_result'] and info['no_result'] % 12 == 0:
-        state['notified'] = True
-        reason = f"连续 {info['no_result']} 轮尚无实质成果或验证证据"
-        return dict(action='guide', level=1, reason=reason, count=info['no_result'],
-                    hint=reason + '。请整理已知事实和待核对问题；若仍需调研，只补查关键缺口。')
-    return None

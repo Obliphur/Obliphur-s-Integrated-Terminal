@@ -97,6 +97,9 @@ def _compact_steps(steps, threshold=60000, keep=6):
     for raw in steps[:-keep]:
         if raw.startswith("（已按规则自动折叠 "):
             continue
+        if raw.startswith('上级补充指令：'):
+            folded.append(raw)
+            continue
         try:
             arr = json.loads(raw)
             if isinstance(arr, list) and len(arr) == 3:
@@ -135,56 +138,17 @@ def _compact_steps(steps, threshold=60000, keep=6):
         except (ValueError, TypeError, KeyError, AttributeError):
             pass
         folded.append(raw if str(raw).startswith("[已折叠] ") else "[已折叠] " + _fold_excerpt(raw, 300))
+    # 主动指令不随普通工具摘要淘汰。
     extra_folded = max(0, len(folded) - 48)
     if extra_folded:
-        folded = folded[-48:]
+        pinned = [s for s in folded[:-48] if s.startswith('上级补充指令：')]
+        folded = pinned + folded[-48:]
+        extra_folded -= len(pinned)
     header = (f"（已按规则自动折叠 {len(folded) + extra_folded} 条早期步骤"
               + (f"，仅保留最近 {len(folded)} 条折叠摘要" if extra_folded else "")
               + f"，保留最近 {keep} 步详情）")
     result = [header] + folded + list(steps[-keep:])
     return result, result != steps
-
-
-def _api_steps(steps, budget=48000):
-    # 只裁剪发给模型的副本。保留连续的近期工具结果，早期只读批次合并为路径索引。
-    if sum(map(len, steps)) + len(steps) - 1 <= budget:
-        return '\n'.join(steps)
-    tail, size = [], 0
-    for raw in reversed(steps):
-        if tail and size + len(raw) + 1 > budget * 3 // 4:
-            break
-        tail.append(raw)
-        size += len(raw) + 1
-    if size >= budget:
-        return tail[0][-budget:]
-    notes, paths = [], {}
-    for raw in steps[:-len(tail)]:
-        if raw.startswith('["batch_readonly"'):
-            try:
-                rows = json.loads(json.loads(raw)[2])
-                for row in rows:
-                    args = row.get('args') or {}
-                    if row.get('tool')=='read_file' and args.get('path') and 'error' not in row:
-                        path = str(args.get('folder','')) + '/' + str(args['path'])
-                        paths[path] = paths.get(path, 0) + 1
-                if rows and all(r.get('tool')=='read_file' and 'error' not in r and
-                                (r.get('args') or {}).get('path') for r in rows):
-                    continue
-            except (ValueError, TypeError, IndexError, AttributeError):
-                pass
-        if not raw.startswith('（已按规则自动折叠 '):
-            notes.append(raw if len(raw)<=420 else raw[:190]+' … '+raw[-220:])
-    index = '、'.join(f'{path} ×{count}' for path, count in sorted(paths.items(), key=lambda item: -item[1]))
-    header = '早期步骤节选。批量读取过的路径：' + index[:1800]
-    if max(paths.values(), default=0) >= 5:
-        header += '\n多次查阅了相同文件。优先验证已有改动，只补读仍缺失的范围，满足要求后提交结果。'
-    left = budget - size - len(header) - 1
-    keep = []
-    for note in reversed(notes):
-        if len(note)+1 <= left:
-            keep.append(note)
-            left -= len(note)+1
-    return '\n'.join([header,*reversed(keep),*reversed(tail)])
 
 
 class Waiting(Exception):
@@ -468,8 +432,6 @@ class Job:
             if reply:
                 n.pop('recovery_guidance', None)
                 n.pop('resume_from', None)
-                if ctx.get('_recovery_boost'):
-                    n['recovery_boost'] = ctx['_recovery_boost']
                 # 只计真实带图且已返回的调用；预算续办重放不再计数，demo 本地预览不算。
                 if provider in ('api', 'codex') and ctx.get('images'):
                     n['images_sent'] = True
@@ -482,8 +444,6 @@ class Job:
             source = metering.price_source(rates)
             previous = self.t.get('price_source')
             self.t['price_source'] = '含默认单价' if previous and previous != source else source
-            if reply:
-                metering.pressure(self.t, n, stats, ctx.get('_compact_limit'), target=ctx.get('_work_budget'))
             diag=telemetry.finish(self.t,ctx,started,message,raw,failed=failed)
             if ctx.get('_auxiliary'):
                 diag['auxiliary_calls'] = diag.get('auxiliary_calls', 0) + 1
@@ -494,10 +454,6 @@ class Job:
             if reply and provider in ('api', 'codex') and ctx.get('images'):
                 bucket = 'delegated_images' if n.get('parent') and not n.get('recipient') else 'direct_images'
                 diag[bucket] = diag.get(bucket, 0) + len(ctx['images'])
-            guard = n.get('loop_guard')
-            if guard and not failed:
-                # 模型等待按轮计一次；工具耗时仍由 observe 单独落账。
-                guard['seconds'] = min(120.0, guard.get('seconds', 0.0) + max(0.0, time.monotonic() - started))
             if ctx.get('_first_at') and not failed:
                 diag['generation_ms']=diag.get('generation_ms',0)+max(0,round((time.monotonic()-ctx['_first_at'])*1000))
                 diag['stream_count']=diag.get('stream_count',0)+1
@@ -718,36 +674,6 @@ class Job:
         text = f"{self._room_name(target)} 的自动排程未保存（{reason}），已保留会话，请检查存储后手动整理。"
         self.t.setdefault('schedule_warnings', []).append(text)
         self.t['events'].append(text)
-
-    def _extract_constraints(self, n, chat, grants, ctx):
-        """首轮前仅对复杂指令补充一次提取，不复用聊天会话或工具权限。"""
-        reqs = self.t.get('requirements') or {}
-        if (n.get('parent') or n.get('calls') or not reqs.get('needs_extraction') or
-                chat['provider'] in ('demo', 'agy') or self.rooms[n['target']].get('mode') == 'native' or
-                self.t.get('limit') == 1 or time.monotonic() + 10 >= self.deadline):
-            return
-        names = list(grants)
-        prompt = ('你是任务要求提取器。仅提取明确要求，不执行任务、不猜测。返回 JSON：'
-                  '{"min_workers":0,"required_targets":[],"required_ops":[]}。'
-                  'min_workers 只计明确要求派工的下属，不计主管、全员限制、产品人数、示例或后续计划。操作只选 write_file、run_test、browser_test、create_artifact、review_artifact。browser_test 只用于明确要求浏览器实测，复现描述不算。'
-                  f'下属员工：{names}。任务：{n["message"][:4000]}\n验收：{self.t["criterion"]}')
-        local = dict(chat, history=[], memory='', agent=False)
-        for key in ('store', 'sid', 'summary'):
-            local.pop(key, None)
-        limited = dict(tools={}, policy='always', notes='', info={}, bridge=False,
-                       cancel=self.cancel, log=lambda *_: None, delta=lambda *_: None)
-        if 'profile' in ctx:
-            limited['profile'] = ctx['profile']
-        try:
-            raw, _, _ = self.call(n, local, prompt, limited, 0, allow_cooldown=False)
-            text = protocol.parse(raw, 'always', prompt).get('reply', '').strip()
-            data = json.loads(text.removeprefix('```json').removeprefix('```').removesuffix('```').strip())
-            with self.tree_lock:
-                verifier.enrich_requirements(reqs, data, names)
-                verifier.sync_requirements(self.t, n, self.graph)
-        except (ValueError, ModelFailed):
-            self.check()
-        self.save()
 
     def _review_route(self, node):
         # 不以普通委派冒充审查；已参加制作的成员不能担任独立终审。
@@ -1858,7 +1784,9 @@ class Job:
         ctx['_compact_limit'] = (idle_context.compact_threshold(ctx['context_window_tokens'], room, state=state)
                                  if room.get('auto_compact', True) else 0)
         if chat is not None:
-            tail = communications.prepare_instructions(self, n, local, ctx)
+            tail = ctx.pop('_prepared_tail', None)
+            if tail is None:
+                tail = communications.prepare_instructions(self, n, local, ctx)
             ctx['_instruction_tail'] = tail
             report = ctx.get('_context_report') or {}
             if tail and report:
@@ -1998,7 +1926,8 @@ class Job:
                         new_cstate, _ = idle_context.update_compact_state(n.get('compact_state'), room, overflow=True)
                         n['compact_state'] = new_cstate
                         chat['compact_state'] = dict(new_cstate)
-                        n['steps'], _ = _compact_steps(n['steps'], threshold=0, keep=keep_n)
+                        n['steps'], _ = _compact_steps(n['steps'], threshold=0,
+                                                       keep=max(keep_n, work_state._latest_batch(n)))
                     idle_context.compress(chat, room, self.graph, force=True, catalog=self.desk.catalog)
                     chat.pop('sid', None)
                     chat.pop('last_context_tokens', None)
@@ -2555,24 +2484,12 @@ class Job:
                            for r in n.get('work_index', ()) if r['name'] == 'read_file'):
                         d = self.t.setdefault('diagnostics', {})
                         d['same_version_reads'] = d.get('same_version_reads', 0) + 1
-                if name == 'read_file' and hasattr(result, 'repeated_lines'):
-                    d = self.t.setdefault('diagnostics', {})
-                    d['read_lines_saved'] = d.get('read_lines_saved', 0) + result.repeated_lines
-                    if not result.new_lines and isinstance(result, work_state.Reused):
-                        d['covered_reads'] = d.get('covered_reads', 0) + 1
                 work_state.remember(self.db,self.t,n,room,name,args,result)
             except (ValueError,OSError,TypeError,UnicodeError):
                 pass
             changed=bool(getattr(result,'changes',None)) or (name=='write_file' and str(result)!='没有变化')
-            verdict=loop_guard.observe(n,name,args,result,changed=changed,elapsed=elapsed,tree=self.t,
-                                       reused=isinstance(result,work_state.Reused))
-            if changed:
-                n.pop('loop_hint',None)
-            if verdict['action']!='continue':
-                n['loop_hint']=verdict
-                d=self.t.setdefault('diagnostics',{})
-                d['corrections']=d.get('corrections',0)+int(verdict['action']=='guide')
-                d['last_period']=verdict.get('period',0)
+            progress_eval.observe(n, name, args, result, changed=changed, tree=self.t,
+                                  reused=isinstance(result, work_state.Reused))
 
     def _run_tool_single(self, name, args, n, room, target, grants, *, versions=None, defer=False):
         start=time.monotonic()
@@ -2599,13 +2516,15 @@ class Job:
                         elif self.t['current'] == n['id']:
                             self.grant = None
                     raise
-                if name=='read_file' and not self.t['scheduled'] and name in n.get('tool_names',()):
-                    def perform(query):
-                        return self._perform(name,query,n,room,target,grants,versions=versions)[0]
-                    result = work_state.incremental_read(self.db,self.t,n,room,args,perform)
-                    events = None
+                # 命中缓存也返回所请求的正文。不能以“已读”提示代替结果或改变请求范围。
+                result = None
+                if (name == 'read_file' and not self.t['scheduled'] and name in n.get('tool_names', ())
+                        and name in workspace.tools(room, False)):
+                    result = work_state.reuse(self.db, self.t, n, room, args)
+                if result is None:
+                    result, events = self._perform(name, args, n, room, target, grants, versions=versions)
                 else:
-                    result,events=self._perform(name,args,n,room,target,grants,versions=versions)
+                    events = None
             if not defer:
                 self._observe_tool(n,room,name,args,result,time.monotonic()-start)
             with self.tree_lock:
@@ -2883,13 +2802,11 @@ class Job:
         ctx['context_window_tokens']=idle_context.context_window(self.graph,n['profile'],self.desk.catalog)
         from . import toolsets
         ctx['tool_protocol']=toolsets.protocol(room,chat['provider'])
-        self._extract_constraints(n, chat, grants, ctx)
         n['plain_dialog'] = mode == 'chat' and chat['provider'] not in ('agy', 'codex', 'claude')
         if mode == 'controlled' and chat['provider'] not in ('demo', 'agy'):
             method = experience.recall(self, n, tools, hints=hints)
             if method:
                 ctx['notes'] += chr(10) + method
-        advice_key, base_notes = None, ctx['notes']
         shared_paths = work_progress.shared_paths(self.db, self.t, n, room)
         shared_artifacts = work_progress.shared_artifacts(self.db, self.t, n)
         local = dict(chat, agent=False)
@@ -2915,9 +2832,6 @@ class Job:
                                        node=dict(n,criterion=self.t['criterion'],files=self.t.get('files'),
                                                  stage_write=focus.get('on_success', '').startswith('write:')))
             ctx['tools']=team_flow.visible(visible)
-            for suppressed in n.get('suppressed_tools') or ():
-                if suppressed in ('inspect_subtasks', 'get_task_status'):
-                    ctx['tools'].pop(suppressed, None)
             if self.t['scheduled']:
                 ctx['tools'].pop('discover_tools',None)
             if n.get('tool_queue') and not n.get('pending'):
@@ -2946,10 +2860,6 @@ class Job:
                             # 释放当前会话锁，下一步用备用配置独立的会话键重入。
                             return None, ''
                         require(_under_limit(self.t), '达到任务调用次数上限')
-                if not replay and grants and mode == 'controlled' and chat['provider'] not in ('demo', 'agy'):
-                    with self.tree_lock:
-                        advice_key, suggestion = delegation.refresh(self, n, grants, advice_key, record=True)
-                    ctx['notes'] = base_notes + ('\n' + suggestion if suggestion else '')
                 if not replay and (mode=='native' or chat['provider']=='agy'):
                     if mode=='native':
                         from . import agent_mode
@@ -2982,62 +2892,16 @@ class Job:
                          if chat['provider'] == 'api' and chat.get('token_scale_v') == TOKEN_SCALE_VERSION
                          and chat.get('token_scale_profile') == n['profile'] else 1.0)
                 ctx['token_scale'] = scale
-                compacted_fold = observed = False
-                if room.get('auto_compact', True):
-                    with self.tree_lock:
-                        n.pop('compact_state', None)
-                        chat.pop('compact_state', None)
-                        win = ctx['context_window_tokens']
-                        threshold = idle_context.compact_threshold(win, room, state=n.get('compact_state'))
-                        observed = chat.get('last_context_tokens', 0) >= threshold
-                        n['steps'], compacted_fold = work_state.fold(
-                            n, win, _compact_steps, room=room, scale=scale, force=observed)
-                    if compacted_fold:
-                        self.save(timeline=[self.event(target, 'auto_compacted', '已按规则自动折叠早期步骤', n['id'])])
-                guide = n.pop('loop_hint', None) if not replay else None
-                if guide and guide['action']=='stop':
-                    # 保留 loop_history 与 stall_report，便于排查和续办防循环
-                    tool_name = guide.get('tool') or '重复操作'
-                    if not n.get('stall_report'):
-                        n['stall_report'] = dict(tool=tool_name, count=int(guide.get('count') or 0),
-                                                 reason=guide['hint'][:360], level=4, preserved_subtasks=[])
-                    with self.tree_lock:
-                        self._clear_effect(n)
-                    raise ModelFailed(f'空转（{tool_name}）：'+guide['hint'][:360],kind='loop')
-                # 在发送前汇总上轮真实回执，纠偏不另开模型轮，也不丢弃下一轮有效编辑。
-                correction = None if replay else progress_eval.guidance(n, self.t)
-                if correction:
-                    with self.tree_lock:
-                        d = self.t.setdefault('diagnostics', {})
-                        if not guide:
-                            d['corrections'] = d.get('corrections', 0) + 1
-                        if correction['action'] == 'rebuild':
-                            n.pop('context_usage', None)
-                            chat.pop('sid', None)
-                            chat.pop('last_context_tokens', None)
-                            local.pop('sid', None)
-                            ctx.get('store', {}).clear()
-                        if not n.get('parent') and self.t.get('work_plan'):
-                            correction['hint'] += ' ' + work_progress.plan_gaps(self.t)
-                        if guide:
-                            correction['hint'] += ' ' + guide['hint']
-                        guide = correction
+
                 resume_note = work_progress.resume_check(self.t, n, self.graph) if not replay else ''
-                delivery_note = ''
-                if not replay and mode == 'controlled' and chat['provider'] not in ('demo', 'agy'):
-                    with self.tree_lock:
-                        delivery_note = delivery_state.hint(self.t, n, self.graph, self.rooms, self.db)
-                ctx['_reduce_context'] = (room.get('auto_compact', True) and
-                                          (n.get('cost_pressure') or {}).get('level', 0) >= 3)
+                if not replay:
+                    ctx['_prepared_tail'] = communications.prepare_instructions(self, n, local, ctx)
                 def _assemble_message(compact_max_chars=None, compact_ratio=1.0):
                     win = ctx['context_window_tokens']
                     if compact_max_chars is not None and compact_ratio >= 0.99:
                         compact_ratio = max(0.25, min(0.95, compact_max_chars / max(1, win * 2)))
                     # 重建、切换备用配置仍需同一断点指引；收到有效回执后才随计量清除。
                     recovery_note = resume_note + n.get('recovery_guidance', '')
-                    if ctx['_reduce_context']:
-                        compact_ratio = min(compact_ratio, .5)
-                        recovery_note += ' 本轮仅补一个证据缺口，复用已有结论；独立工作可交空闲下属，已无可执行项则汇总。'
                     with self.tree_lock:
                         assembled = context_assembler.assemble(
                             self.t, n, room,
@@ -3045,10 +2909,10 @@ class Job:
                             docs=docs,
                             shared_paths=shared_paths,
                             shared_artifacts=shared_artifacts,
-                            guide=guide,
-                            recovery_note=recovery_note, delivery_note=delivery_note,
+                            recovery_note=recovery_note,
                             tools=ctx['tools'],
-                            protocol_tokens=protocol_cost(local, ctx, scale) if room.get('auto_compact', True) else 0,
+                            protocol_tokens=protocol_cost(local, ctx, scale, tail=ctx.get('_prepared_tail', ''))
+                            if room.get('auto_compact', True) else 0,
                             scale=scale,
                             auto_compact=room.get('auto_compact', True),
                             is_agy=(chat['provider'] == 'agy'),
@@ -3056,16 +2920,17 @@ class Job:
                             mark_inline=True,
                             rooms=self.rooms,
                             max_chars=compact_max_chars, store=self.db, remember_excerpts=True,
+                            compact=_compact_steps if not replay and compact_max_chars is None else None,
+                            observed=chat.get('last_context_tokens', 0) >= idle_context.compact_threshold(win, room),
                             search_terms=hints.get('terms', ()) if not n.get('instructions') else (),
                         )
+                        if assembled['compacted']:
+                            self.save(timeline=[self.event(target, 'auto_compacted', '上下文达到阈值，已压缩早期步骤', n['id'])])
                     if chat['provider'] == 'agy':
                         ctx['step_text'] = assembled['step_text']
                     ctx['_step_span'] = assembled['step_span']
-                    ctx['_observed_limit'] = observed
                     ctx['_context_report'] = assembled['report']
                     ctx['_coverage_probes'] = assembled['coverage']
-                    ctx['_recovery_boost'] = assembled['boost']
-                    ctx['_work_budget'] = assembled['report'].get('work_budget', 0) if room.get('auto_compact', True) else 0
                     return assembled['message']
                 message = _assemble_message()
                 renewed = not replay and idle_context.renew_session(
@@ -3142,7 +3007,8 @@ class Job:
                     if communications.pending(self.t,n['id']):
                         n['steps'].append('收到新指示，旧请求尚未执行。请先按补充要求重新核对。')
                         continue
-                verdict = loop_guard.evaluate_turn(n, self.t, self.rooms, raw=raw, calls=calls)
+                with self.tree_lock:
+                    verdict = loop_guard.evaluate_turn(n, self.t, calls=calls)
                 if verdict['action'] == 'wait_subtasks':
                     # 下属仍在执行时进入事件等待，避免无意义轮询消耗 Token
                     self.save(timeline=[self.event(target, 'auto_recovered', '下属仍在执行，已进入事件等待', n['id'])])
@@ -3150,40 +3016,10 @@ class Job:
                     while time.monotonic() < wait_deadline:
                         self.check()
                         with self.tree_lock:
-                            _, _, active, _ = loop_guard._stall_status_summary(n, self.t, self.rooms)
-                            if not active:
+                            if not loop_guard.active_children(n, self.t):
                                 break
                         self.cancel.wait(0.25)
-                    n['loop_hint'] = dict(action='guide', hint=verdict['hint'], level=1)
                     continue
-                if verdict['action'] in ('guide', 'rebuild'):
-                    d = self.t.setdefault('diagnostics', {})
-                    d['corrections'] = d.get('corrections', 0) + 1
-                    d['auto_recoveries'] = d.get('auto_recoveries', 0) + 1
-                    n['loop_hint'] = dict(action='guide', hint=verdict['hint'], level=verdict['level'])
-                    if verdict['action'] == 'rebuild':
-                        n.pop('context_usage', None)
-                        chat.pop('sid', None)
-                        chat.pop('last_context_tokens', None)
-                        local.pop('sid', None)
-                        ctx.get('store', {}).clear()
-                    self.save(timeline=[self.event(target, 'auto_recovered', '已自动恢复，正在继续当前阶段', n['id'])])
-                    continue
-                if verdict['action'] == 'converge':
-                    # 已在本轮提示按真实证据交付。若仍只要求重复查询，不伪造交付或自动重发。
-                    with self.tree_lock:
-                        self._clear_effect(n)
-                        n['stall_report'] = {k: verdict[k] for k in ('tool','reason','level','count')}
-                        gap = '' if n.get('parent') else work_progress.plan_gaps(self.t)
-                        self.save(timeline=[self.event(target, 'idle_breaker', verdict['reason'], n['id'])])
-                        summary = delivery_state.stage_report(self.t, n) if not n.get('parent') else ''
-                        stages = (self.t.get('work_plan') or {}).get('stages', ())
-                        if (verdict.get('goal_stalled') and not n.get('parent')
-                                and any(r['status'] == '受阻' for r in stages)
-                                and all(r['status'] in ('已完成','受阻') for r in stages)):
-                            # 所有剩余项均受阻时走正常终验和部分交付，不伪造用户必须回答的问题。
-                            return {'result': verdict['reason'] + '。已保留现有成果，待阻塞条件变化后继续。'}, '进展受阻'
-                    return {'confirm': verdict['reason'] + '。' + gap + summary + ' 已保留已有成果。请指定要补充的证据或调整范围。'}, '进展受阻'
                 if verdict['action'] == 'pause':
                     d = self.t.setdefault('diagnostics', {})
                     d['corrections'] = d.get('corrections', 0) + 1

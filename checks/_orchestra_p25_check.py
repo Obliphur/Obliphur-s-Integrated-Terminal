@@ -102,6 +102,9 @@ def check_cli_compaction(root):
             store['room'] = dict(id='session', sig=hashlib.sha256(f'mock\n{system}'.encode()).hexdigest()[:16])
             cfg['_usage_sink'].append(dict(input_tokens=1000 if resumed else 20000, output_tokens=20,
                                            cache_read_tokens=36000 if resumed else 0))
+            if len(sessions) == 4:
+                assert '不可丢弃的任务原文' * 1500 in messages[-1]['content']
+                return '{"result":"已收到完整原文"}'
             if len(sessions) == 1:
                 return '{"tool":"get_task_status","args":{}}'
             if len(sessions) == 2:
@@ -126,16 +129,20 @@ def check_cli_compaction(root):
                 assert sum(e['kind']=='auto_compacted' and '重建会话' in e['summary'] for e in events) == 2 * int(enabled)
                 assert tree['diagnostics'].get('session_rebuilds', 0) == 2 * int(enabled)
                 if enabled:
-                    blocked = desk.tasks.load(hub.request(dict(req, message='不可丢弃的任务原文' * 1000))['id'])
+                    # 超过 12K 软阈值的固定任务仍应送达；超过 36K 可用窗口才拒绝，不计调用。
+                    sent = desk.tasks.load(hub.request(dict(req, message='不可丢弃的任务原文' * 1500))['id'])
+                    assert sent['status'] == '已完成' and sent['calls'] == 1 and len(sessions) == 4
+                    blocked = desk.tasks.load(hub.request(dict(req, message='不可丢弃的任务原文' * 4100))['id'])
                     assert '本轮未发送' in blocked['error'] and not blocked.get('effect'), blocked['error']
-                    assert len(sessions) == 3 and not blocked['calls'] and not blocked['cost_est']
+                    assert len(sessions) == 4 and not blocked['calls'] and not blocked['cost_est']
                     assert not blocked['nodes'][0].get('turn_inflight')
+                sent_count = len(sessions)
                 caps.return_value = {'probe_failed': True}
                 failed = desk.tasks.load(hub.request(req)['id'])
-                assert not failed.get('effect') and '参数检测失败' in failed['error'] and len(sessions)==3, failed['error']
+                assert not failed.get('effect') and '参数检测失败' in failed['error'] and len(sessions)==sent_count, failed['error']
                 caps.return_value = {'probe_timeout': True, 'probe_failed': True}
                 failed = desk.tasks.load(hub.request(req)['id'])
-                assert not failed.get('effect') and '参数检测超时' in failed['error'] and len(sessions)==3
+                assert not failed.get('effect') and '参数检测超时' in failed['error'] and len(sessions)==sent_count
                 assert failed['diagnostics']['unsent_probes'] == 1 and not failed['diagnostics']['prompt_chars']
         finally:
             hub.close()

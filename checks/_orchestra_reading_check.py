@@ -98,7 +98,7 @@ def check(root):
     ctx = context_assembler.assemble(tree, node, room, window=64000, store=store)
     msg = ctx['message']
     assert '编号 ALPHA 必须保留' in msg and msg.count('编号 ALPHA') == 1
-    assert '压缩交接' in msg and '搜索或链接不算已读' in msg and '方案乙' in msg
+    assert '压缩交接' in msg and '宿主进度检查' not in msg and '方案乙' in msg
     assert '修改前 失败' in msg and '成功' in msg and 'smoke' in msg
     assert json.dumps(node) == saved and 'ALPHA' not in str(ctx['report'])
     assert '搜索或链接不算已读' not in context_assembler.assemble(tree, node, room, window=64000, auto_compact=False)['message']
@@ -138,46 +138,36 @@ def increments(root):
 
     def read(**kw):
         args = dict(path=path.name, **kw)
-        result = work_state.incremental_read(store, tree, node, room, args, perform)
+        result = work_state.reuse(store, tree, node, room, args)
+        if result is None:
+            result = perform(args)
         work_state.remember(store, tree, node, room, 'read_file', args, result)
         return result
 
     first = read(head=30, tail=20)
     other = read(ranges=[[25,40],[45,60],[110,120]])
-    assert other.ranges == [[31,40],[45,60]] and other.new_lines==26 and other.repeated_lines==17
-    assert calls[-1]['ranges']==other.ranges and 'ROW0025' not in other and 'ROW0045' in other
-    assert not read(start_line=35, end_line=55).complete and calls[-1]['ranges']==[[41,44]]
+    assert other.ranges == [[25,40],[45,60],[110,120]] and 'ROW0025' in other and 'ROW0045' in other
+    assert not read(start_line=35, end_line=55).complete
     node = json.loads(json.dumps(node))
     tree['nodes'] = [node]
-    sent = raw = hits = 0
-    for i in range(348):
-        args = ({'ranges':[[101,120],[1,20],[15,60]]}, {'head':60,'tail':20},
-                {'start_line':2,'end_line':60,'folder':'D1','encoding':'UTF8'})[i%3]
-        out = read(**args)
-        hits += int(out.new_lines==0 and isinstance(out,work_state.Reused))
-        assert out.ranges==[] and not out.complete and 'ROW' not in out
-        sent += len(out)
-        raw += len('\n'.join(body.splitlines()[:59]))
-    assert hits==348 and len(calls)==3 and sent < raw*.2
+    for _ in range(12):
+        out = read(start_line=35, end_line=55)
+        assert isinstance(out, work_state.Reused) and 'ROW0035' in out and 'ROW0055' in out
+    assert len(calls)==3
     assert workspace.version_key(workspace.resolve(room, path.name)) not in node['file_versions']
     assert 'ROW0001' in work_state.open_result(store,tree,node,room,dict(id=node['work_index'][0]['id']))
     assert 'ROW0001' in read(head=1, fresh=True) and 'ROW0001' in read(head=1,encoding='auto')
-    assert read().complete and read().new_lines==0
+    assert read().complete
     assert node['file_versions'][workspace.version_key(workspace.resolve(room, path.name))]==first.version
-    # 在分析与读取缺口之间改版：不能把两个版本拼成一个回执。
-    work_state.clear(store,tree)
-    read(head=10)
-    def race(query):
-        path.write_text(body.replace('ROW','NEW'), 'utf8')
-        return perform(query)
-    changed = work_state.incremental_read(store,tree,node,room,dict(path=path.name,head=15),race)
+    path.write_text(body.replace('ROW','NEW'), 'utf8')
+    changed = read(head=15)
     assert 'NEW0001' in changed and changed.ranges==[[1,15]] and changed.version!=first.version
     read(head=30)
     with store.open() as db:
         db.execute('UPDATE tool_outputs SET stamp=0 WHERE task=?',(tree['id'],))
     assert 'NEW0001' in read(head=20)
     node['tool_names'].remove('read_file')
-    denied = work_state.incremental_read(store,tree,node,room,dict(path=path.name,head=20),lambda q: None)
+    denied = work_state.reuse(store,tree,node,room,dict(path=path.name,head=20))
     assert denied is None
     node['steps'] = [json.dumps(['read_file',args,'旧内容']) for args in calls[:3]]
     node['steps'].append('保留用户答复')
@@ -185,7 +175,7 @@ def increments(root):
     node.update(progress_eval={'coverage':{'key':[[1,20]]}},reading_archive=[{'summary':'旧内容'}])
     work_state.forget_sources(node,revoked=True)
     assert '旧内容' not in str(node) and '保留用户答复' in node['steps'] and 'progress_eval' not in node
-    print(f'P62 跨回执、缺口、重启、过期与改版 OK：合成无新增 {hits}/348，回执字符减少 {1-sent/raw:.1%}')
+    print('同版回查保持请求范围、重启、过期与改版 OK')
 
 
 def reading_trace():
@@ -257,19 +247,19 @@ def historical_reads(root):
         if (key >= 23) != (i % 5 == 0):
             args.update(encoding='UTF8', folder='D1')
         node['calls'] = i
-        out = work_state.incremental_read(store, tree, node, room, args, perform)
+        out = work_state.reuse(store, tree, node, room, args)
+        if out is None:
+            out = perform(args)
         assert versions.setdefault(key, out.version) == out.version
         requested = lines(spans)
         previous = seen.setdefault(key, set())
         new = requested - previous
         actual = lines(out.ranges)
-        assert actual == new and not getattr(out, 'truncated', False), (i, key, new ^ actual)
-        assert getattr(out, 'repeated_lines', 0) == len(requested - new)
-        assert isinstance(out, work_state.Reused) == (not new)
+        assert actual == requested and not getattr(out, 'truncated', False)
         assert [s for s in out.splitlines() if s.startswith('V')] == [
-            f'V{key:02} / {k:04} / ' + '正文材料'*8 for k in sorted(new)]
+            f'V{key:02} / {k:04} / ' + '正文材料'*8 for k in sorted(requested)]
         previous.update(new)
-        reuses += not new
+        reuses += isinstance(out, work_state.Reused)
         records.append((len(requested), len(new), len(spans) > 1))
         assert work_state.remember(store, tree, node, room, 'read_file', args, out)
         kind = progress_eval.observe(node, 'read_file', args, out, tree=tree)
@@ -290,11 +280,11 @@ def historical_reads(root):
     assert Counter((multi, not n) for _,n,multi in records) == {
         (True, True):247, (False, True):101, (True, False):70, (False, False):35}
     assert len(set(versions.values())) == 33 and len(list(folder.glob('*.txt'))) == 23
-    assert folds >= 2 and calls == 105 and reuses == 348, (folds, calls, reuses)
+    assert folds >= 2 and calls + reuses == 453, (folds, calls, reuses)
     assert node.get('reading_archive'), len(node['work_index'])
     assert progress_eval.summary(node)['no_gain'] >= 32
     print(f'P68 分段重建：{folds} 次折叠，453 读 / {calls} 次正文读取，复用 {reuses} 次，'
-          '14709 行仅返回 4131 行，末 32 读无重复正文 OK')
+          '14709 行按请求返回，4131 行新增仅作统计 OK')
 
 
 def continuity(root):
@@ -364,7 +354,7 @@ def continuity(root):
         return context_assembler.assemble(tree,boss,room,window=kw.pop('window',160000),tools=tools,store=store,**kw)
     before = json.dumps(boss)
     proj = project()
-    assert json.dumps(boss)==before and proj['boost'] and proj['report']['work_budget']==24000
+    assert json.dumps(boss)==before and not proj['report']['work_budget']
     assert 'ONLY_IN_LOG' in proj['coverage']['blockers'] and ref in proj['coverage']['blockers']
     assert 'ONLY_IN_LOG' not in str(proj['report']) and ref not in str(proj['report'])
     for window in (128000,1000000):
@@ -380,20 +370,16 @@ def continuity(root):
         msg = send.call_args.args[2][-1]['content']
         stat = telemetry.finish({},ctx,start,message,'ok')['turns'][-1]['coverage']
         assert stat['kept'] == dict(task=1, checkpoint=1, blockers=1, latest=1, tail=1), stat
-        assert stat['recovery_boost'] == stat['restored_errors'] == stat['blocker_refs'] == 1
+        assert not stat['recovery_boost'] and stat['restored_errors'] == stat['blocker_refs'] == 1
         assert '上轮末行' in msg and '上轮首行' in msg and msg.endswith(tail)
         assert 'ONLY_IN_LOG' not in str(stat) and ref not in str(stat)
         assert all(v in msg for v in out['coverage'].values()) and 'LAST' in msg
         assert set(re.findall(r'R[0-9a-f]{14}',msg)) <= work_state.live_results(store,tree,boss)
-    assert not project(auto_compact=False)['boost'] and not project(is_agy=True)['boost']
-    assert not project(compact_ratio=.5)['boost'] and not project(window=32000)['boost']
     assert 'blockers' not in context_assembler.assemble(tree,boss,room,window=160000,tools={},store=store)['coverage']
     boss['cost_pressure'] = dict(level=3)
-    assert not project()['boost']
+    assert project()['message'] == proj['message']
     boss.pop('cost_pressure')
-    boss['recovery_boost'] = proj['boost']
-    assert not project()['boost']
-    print('P83–87 同键去重、16 员工、千次检索、两次折叠、重启、跨窗回填及单次升档 OK')
+    print('同键去重、16 员工、千次检索、两次折叠、重启与跨窗回填 OK')
 
     # 旧快照里有编号但数据库无正文；新任务跨库总上限也不能挤掉关键失败。
     with store.open() as db:
@@ -407,7 +393,6 @@ def continuity(root):
     for auto in (True,False):
         msg = project(auto_compact=auto)['message']
         assert ref not in msg and '原文不可回查' in msg and 'ReadOnlyFileSystemException' in msg
-    assert not project()['boost']
     try: work_state.open_result(store,tree,boss,room,dict(id=ref))
     except ValueError: pass
     else: raise AssertionError('过期仍返回正文')
@@ -434,7 +419,9 @@ def continuity(root):
 
 def long_replay():
     """按长任务的实际轮数和百万窗口构造回执，离线检查最终请求而非只检查中间摘要。"""
-    from orchestra import engine
+    from unittest.mock import patch
+    import ai_assist as ai
+    from orchestra import engine, metering
     room = dict(id='one', level=1)
     node = tasks.node('main', 'one', '保留验收要求' + '约束信息'*1900)
     tree = dict(nodes=[node], scheduled=False, calls=0)
@@ -442,25 +429,38 @@ def long_replay():
     chat = dict(provider='api', agent=False, history=[dict(user='旧'*6000, answer='旧'*1200)], memory='固定记忆')
     ctx = dict(profile=dict(protocol='openai'), policy='auto', tools={'read_file':'path'}, info={}, notes='',
                context_window_tokens=1000000, token_scale=1.84)
-    sizes, limits, folds = [], [], 0
-    for i in range(353):
-        tree['calls'] = i
-        node['steps'].append(json.dumps(['run_program' if i%4 == 0 else 'read_file', dict(path=f'fake{i}.py'),
-                                         str(i)+'资料'*410+'z'*2700+f'结果{i}'], ensure_ascii=False))
-        node['steps'], hit = work_state.fold(node, 1000000, runtime._compact_steps, room=room, scale=1.84)
-        folds += hit
-        res = context_assembler.assemble(tree, node, room, window=1000000, scale=1.84, remember_excerpts=True)
-        limit = idle_context.compact_threshold(1000000, room, state=node.get('compact_state'))
-        limits.append(limit)
-        ctx.update(_compact_limit=limit, _step_span=res['step_span'], _context_report=res['report'],
-                   _work_budget=res['report']['work_budget'])
-        msg = ''.join(engine._prompt(chat, res['message'], ctx, '', None, ctx['tools']))
-        sizes.append(ctx['_prompt_stats']['input_estimate'])
-        assert sizes[-1] < limit == 250000 and node['message'] in msg and f'结果{i}' in msg and '保留已有数据' in msg
-        node['compact_state'], _ = idle_context.update_compact_state(
-            node.get('compact_state'), room, compacted=hit or res['report']['threshold_triggered'])
-    assert folds > 1 and max(sizes) <= 64000 and 20000 <= sum(sizes) // len(sizes) <= 35000
-    print('353 轮回放 OK：折叠次数、平均估算、峰值估算、固定阈值、末轮估算', folds, sum(sizes)//len(sizes), max(sizes), max(limits), sizes[-1])
+    sizes, folds, stable, previous = [], 0, 0, ''
+    limit = idle_context.compact_threshold(1000000, room)
+    assert limit == 250000
+    proto = engine.protocol_cost(chat, ctx, 1.84)
+    with patch.object(ai, 'check_profile'), patch.object(ai, 'chat_messages', return_value='完成') as send:
+        for i in range(353):
+            tree['calls'] = i
+            node['steps'].append(json.dumps(['run_program' if i%4 == 0 else 'read_file', dict(path=f'fake{i}.py'),
+                                             str(i)+'资料'*410+'z'*2700+f'结果{i}'], ensure_ascii=False))
+            before = list(node['steps'])
+            res = context_assembler.assemble(tree, node, room, window=1000000, scale=1.84,
+                                             protocol_tokens=proto, compact=runtime._compact_steps, remember_excerpts=True)
+            ctx.update(_compact_limit=limit, _step_span=res['step_span'], _context_report=res['report'])
+            engine.turn(chat, res['message'], ROOT, ctx)
+            msg = send.call_args.args[2][-1]['content']
+            send.reset_mock()
+            sizes.append(ctx['_prompt_stats']['input_estimate'])
+            assert node['message'] in msg and f'结果{i}' in msg and '保留已有数据' in msg and '旧'*6000 in msg
+            assert not ctx['_prompt_stats']['trimmed_chars'] and not res['report']['step_trimmed_chars']
+            assert '\n'.join(node['steps']) in msg and not node.get('read_excerpts')
+            if res['compacted']:
+                folds += 1
+                assert res['report']['threshold_triggered'] and sizes[-2] + metering.calibrated_estimate(before[-1], 1.84) >= limit
+                assert node['steps'][-1] == before[-1] and sizes[-1] < sizes[-2]
+            else:
+                assert before == node['steps'] and msg.startswith(previous)
+                stable += int(bool(i))
+            previous = msg[:msg.index(node['steps'][-1]) + len(node['steps'][-1])]
+    # 不再以固定 35K 平均值强迫提前裁剪；限制整包开销和压缩频次，并逐轮验真。
+    assert 1 < folds < 12 and stable + folds == 352
+    assert max(sizes) < limit and sizes[0] < limit // 4
+    print('353 轮回放 OK：压缩、连续追加、平均估算、峰值、阈值、总输入估算', folds, stable, sum(sizes)//len(sizes), max(sizes), limit, sum(sizes))
 
 
 if __name__ == '__main__':

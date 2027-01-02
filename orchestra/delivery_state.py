@@ -1,7 +1,7 @@
 """复用宿主台账预检交付和生成阶段摘要；不发信、不签发验收结论。"""
 import re
 
-from . import acceptance, progress_eval, verifier, work_progress
+from . import acceptance, verifier, work_progress
 
 
 def _blocked(note):
@@ -68,58 +68,3 @@ def stage_report(tree, node, status='进展受阻'):
 
 
 _DETAILED = re.compile(r'详细|完整(?:报告|记录|清单|日志|过程)|逐项|原文|全文|技术报告|输出代码|表格|JSON|Markdown', re.I)
-
-
-def hint(tree, node, graph, rooms, store):
-    """在正常主管调用之前按交付变化去重；不因查询次数、备注润色或相同输出重复提示。"""
-    if node.get('parent'):
-        from . import team_flow
-        return team_flow.contract_hint(node) if not node.get('steps') else ''
-    if (node.get('waiting_batch') or node.get('coordinator') or tree.get('effect')
-            or tree.get('approval') or node.get('pending') or node.get('tool_queue')):
-        return ''
-    stages = _rows(tree)
-    blocked = [r for r in stages if r['status']=='受阻']
-    active = work_progress.active_stage(tree.get('work_plan') or {})
-    children = [(n['id'], n.get('state'), n.get('output_revision')) for n in tree['nodes']
-                if n.get('parent') and n.get('action') != 'notice']
-    if any(s not in ('已完成', '失败', '受阻', '已中断', '已接管', '已改派', '已取消') for _, s, _ in children):
-        return ''
-    progress = progress_eval.summary(node)
-    if active and not blocked and progress['no_gain'] < 4:
-        return ''
-    if not (stages or children or tree.get('write_epoch') or tree.get('test_sequence') or tree.get('repair_gaps')
-            or node.get('resume_from') or progress['kind'] in ('work','evidence') or progress['no_gain'] >= 4):
-        return ''
-    key = progress_eval.digest([tree.get('write_epoch'), tree.get('test_sequence'), tree.get('repair_key'),
-                                (tree.get('requirements') or {}).get('version'), work_progress._signature(stages),
-                                children, progress_eval.signals(node), node.get('resume_from'),
-                                progress['no_gain'] >= 4, progress['kind'] in ('work','evidence')])
-    if node.get('delivery_check') == key:
-        return ''
-    node['delivery_check'] = key
-    if blocked:
-        labels = '、'.join(r['id'] + ' 待' + _blocked(r.get('note','')) for r in blocked[:3])
-        advice = (f"从 {active['id']} 核对依赖，先完成可独立推进的工作。" if active else
-                  '仅剩受阻阶段，请如实汇总阶段成果、待验证项和恢复条件，不要声称全部完成。')
-        advice = labels + '，条件未变不重试。' + advice
-    else:
-        ledger = verifier.build_ledger(tree, store, rooms)
-        gaps = verifier.evidence_gaps(tree, node, ledger, graph)
-        if gaps:
-            if progress['no_gain'] < 4 and not node.get('resume_from'):
-                return ''
-            advice = '只补现有缺口，不重做其他工作：' + '；'.join(gaps[:3])[:240]
-        else:
-            if not (ledger['completed_children'] or ledger['artifacts'] or any(
-                    acceptance._is_real_write(c) or (c['ok'] and acceptance.is_test(c)) for c in ledger['tool_calls'])
-                    or set(ledger['succeeded_tools']).intersection((tree.get('requirements') or {}).get('required_ops', ()))):
-                return ''
-            advice = '现有回执未发现明确缺口，请直接汇总实际结果和验证范围，补齐最终说明并提交，仍须终验。'
-    stamp = progress_eval.digest([advice, (tree.get('requirements') or {}).get('version'), tree.get('write_epoch'), children])
-    if node.get('delivery_hint') == stamp:
-        return ''
-    node['delivery_hint'] = stamp
-    if not _DETAILED.search(node.get('message', '')):
-        advice += ' 默认简述成果、尚未验证部分和用户需决定的事项，技术回执留在任务详情；指定格式或完整正文优先。'
-    return '【交付核对】' + advice + '\n'

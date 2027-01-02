@@ -38,13 +38,10 @@ def check_diagnostics_and_privacy():
 
 def check_stress_and_normal_paging():
     # 验收 6：30 次分页读文件 + 20 次分页搜索零误判
-    node = {}
-    for i in range(30):
-        res = loop_guard.observe(node, 'read_file', dict(path='big.py', start_line=i * 50 + 1, end_line=(i + 1) * 50), f'line block {i}')
-        assert res['action'] == 'continue', res
-    for i in range(20):
-        res = loop_guard.observe(node, 'search_code', dict(query='desk', offset=i * 20), f'hit {i}')
-        assert res['action'] == 'continue', res
+    node = dict(steps=['相同内容'])
+    for i in range(50):
+        query = tool('read_file', path='big.py', start_line=i * 50 + 1) if i < 30 else tool('search_code', query='desk', offset=i*20)
+        assert loop_guard.evaluate_turn(node, {}, calls=[query])['action'] == 'continue'
 
     # 验收 11：200 轮步骤 + 6 并发下属长短混合交付压力测试
     boss = tasks.node('main', 'boss', '汇总六名员工方案并完成模块重构')
@@ -61,11 +58,11 @@ def check_stress_and_normal_paging():
     rooms = {f'emp{i}': {'name': f'员工-{i}'} for i in range(6)}
 
     t0 = time.monotonic()
-    res = context_assembler.assemble(tree, boss, room, window=32000, scale=1.0, rooms=rooms)
+    res = context_assembler.assemble(tree, boss, room, window=32000, scale=1.0, rooms=rooms, compact=runtime._compact_steps)
     elapsed = time.monotonic() - t0
     assert elapsed < 1.5, f'200 步组装过慢: {elapsed:.2f}s'
     assert res['report']['all_subtasks_done']
-    assert res['report']['step_trimmed_chars'] > 0
+    assert res['compacted'] and res['report']['folded_steps']
     assert '员工-0' in res['message'] and '员工-5' in res['message']
     assert metering.estimate(res['message']) <= 32000
 
@@ -99,15 +96,12 @@ def check_file_replay(root):
         assert (folder / 'page.txt').read_text('utf8') == body
         assert len(prompts) == 5 and '可见 0 项' in prompts[1] and 'read_result' not in prompts[1]
         assert '正文回查' in prompts[2] and 'LINE_080__' not in prompts[2]
-        assert prompts[-1].count('LINE_100__') == 1 and 'LINE_180__' in prompts[-1]
-        assert 'LINE_199__' not in prompts[-1] and len(prompts[-1]) < 24000
-        # 同文件按波次先补缺，101 行已在读取层跳过；组装时仅余强制复核的 41 行重叠。
+        assert prompts[-1].count('LINE_100__') == 3 and 'LINE_180__' in prompts[-1]
+        assert 'LINE_199__' not in prompts[-1] and '已覆盖' not in prompts[-1]
         reads = [row[1] for row in tree['nodes'][0]['evidence'] if row[0]=='read_file']
-        assert [r['actual_ranges'] for r in reads] == [[[1,150]], [[151,180]], [[80,120]]]
-        assert tree['diagnostics']['read_lines_saved'] == reads[1]['repeated_lines'] == 101
-        assert reads[1]['new_lines'] == 30 and not reads[2].get('repeated_lines')
+        assert [r['actual_ranges'] for r in reads] == [[[1,150]], [[50,180]], [[80,120]]]
+        assert not tree['diagnostics'].get('read_lines_saved')
         assert any('"fresh": true' in s and 'LINE_100__' in s for s in tree['nodes'][0]['steps'])
-        assert tree['diagnostics']['step_dedup_chars'] > 4000
         assert tree['diagnostics']['step_trimmed_chars'] > len(body) - 400
         print(f'P50 真实工作区空目录与写后重叠读取回放：末轮 {len(prompts[-1])} 字符 OK')
     finally:
@@ -135,10 +129,10 @@ def check_full_office_replay(root):
                 dict(target='设计', message='管理逻辑方案'),
             ]), ensure_ascii=False), 'mock', 'mock'
         if boss_step in (2, 3, 4):
-            # 模拟主管重复查询下属状态（真实故障复现）→ 被 L1/L2 自动纠偏，不直接失败
+            # 模拟主管重复查询下属状态（真实故障复现）→ 不跳过请求，不直接失败
             return json.dumps(tool('inspect_subtasks', include_steps=True), ensure_ascii=False), 'mock', 'mock'
         if boss_step == 5:
-            assert 'read_subtask_result' in msg and '均已完成' in msg
+            assert 'read_subtask_result' in ctx['tools'] and '宿主进度检查' not in msg
             tree = hub.main.tasks.load(next(iter(hub.jobs)))
             c1 = next(c for c in tree['nodes'] if c.get('target') == 'two')
             return json.dumps(tool('read_subtask_result', task_id=c1['id'], offset=0, limit=3000), ensure_ascii=False), 'mock', 'mock'
@@ -154,7 +148,7 @@ def check_full_office_replay(root):
             wait_task(hub, tid)
         tree = hub.main.tasks.load(tid)
         assert tree['status'] == '已完成'
-        assert tree['diagnostics'].get('auto_recoveries', 0) >= 1
+        assert not tree['diagnostics'].get('auto_recoveries')
         assert len(tree['diagnostics'].get('turns', [])) >= 4
         # 总模型调用 = 2 名员工 + 主管 6 步 = 8 次（零额外 AI 摘要调用）
         assert mocked.call_count == 8, mocked.call_count
@@ -212,16 +206,11 @@ def check_01efcddb_regressions():
     assert len([s for s in compacted if s.startswith('[已折叠] ')]) <= 48
     assert '仅保留最近 48 条折叠摘要' in compacted[0]
 
-    # 回归 5：loop_guard.observe() 在 guide/stop 时返回具体工具名与重复计数
-    lg_node = {'calls': 0}
-    verdict = None
-    for step in range(1, 15):
-        lg_node['calls'] = step
-        v = loop_guard.observe(lg_node, 'read_result', {'id': 'R123'}, '相同内容')
-        if v['action'] == 'stop':
-            verdict = v
-            break
-    assert verdict and verdict['tool'] == 'read_result' and verdict['count'] >= 10, verdict
+    # 回归 5：仅在同一批请求和回执连续重复时保留断点。
+    lg_node = dict(steps=['相同内容'])
+    for step in range(10):
+        verdict = loop_guard.evaluate_turn(lg_node, {}, calls=[tool('read_result', id='R123')])
+    assert verdict['action'] == 'pause' and verdict['count'] == 10
     assert lg_node['loop_history'][-1]['tool'] == 'read_result'
 
     # 回归 6：engine.turn() 记录系统提示 + 原生工具声明开销 _overhead_tokens，防止 token_scale 虚高

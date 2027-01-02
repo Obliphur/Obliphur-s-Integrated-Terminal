@@ -56,9 +56,9 @@ def browser(hub,g,root):
         if req['op']=='task_detail' and not result['state']['done']:
             opened.set()
         return result
-    # 连续无进展，跨过自动纠偏和重建阶段，实际走到 L4 后再由用户续办。
+    # 首次取得回执，随后 10 次同请求、同回执，触发机械循环保护后再由用户续办。
     names=['首份.txt','复用.txt','变更.md','重新确认.txt','密码.txt']
-    seq=iter([reply(tool='list_connections',args={})]*6+[reply(result='原任务已续办'),
+    seq=iter([reply(tool='list_connections',args={})]*11+[reply(result='原任务已续办'),
               reply(tool='write_file',args=dict(path='demo.txt',content='仅写一次')),reply(result='已写入 demo.txt'),
               reply(tools=[tool('write_file',path=name,content='仅测试\n') for name in names]),reply(result='分组整理完毕')])
     def model(*args):

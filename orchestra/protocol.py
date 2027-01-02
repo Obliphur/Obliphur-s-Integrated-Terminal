@@ -34,13 +34,13 @@ def _examples(tools):
     if "dispatch_plan" in tools:
         hints.append('并行与汇聚示例：{"tool":"dispatch_plan","args":{"steps":[{"id":"s1","target":"开发","message":"实现"},{"id":"s2","target":"设计","message":"设计"},{"id":"s3","target":"审查","message":"检查","depends_on":["s1","s2"]}]}}')
     if 'read_file' in tools:
-        hint = '独立读搜合并到同轮 tools，先定位再按行批量阅读，只补读缺失范围，不反复整读。'
+        hint = '独立读搜可合并到同轮 tools。'
         if 'ranges' in str(tools['read_file']):
             hint += '同文件多段用一次 read_file，如 ranges:[[10,30],[80,95]]。'
         if 'read_result' in tools:
             hint += '用 read_result(id,offset,limit) 回查历史片段或写入正文，不代替写后验证。'
         if 'fresh' in str(tools['read_file']):
-            hint += '同版已读行会合并；仅强制复查时用 fresh=true。目录可见 0 项表示列举成功，不必回查。'
+            hint += '按请求范围返回正文，目录可见 0 项表示列举成功。'
         hints.append(hint)
     if "write_file" in tools:
         hints.append('修改已有文件前先 read_file，有冲突须重读并保留他人修改。写文件示例：{"tool":"write_file","args":{"folder":"D1","path":"note.md","content":"正文"}}')
@@ -90,6 +90,8 @@ def prompt(ctx):
                     "人数不足或缺少权限时必须如实说明，绝不能代答。")
     elif any(k in tools for k in ("send_message", "request_task", "request_review")):
         dispatch = "\n调用 send_message / request_task / request_review 后，接收方回复会回到你的步骤中供你继续推进或汇总，不会自动替你结单。"
+    if 'request_task' in tools or 'dispatch_plan' in tools or 'dispatch_parallel' in tools:
+        dispatch += '\n在用户允许的范围内，将独立工作交给合适的直属员工执行；收到成果后按剩余需要继续分工，负责协调、核验和交付。'
     if 'edit_file' in tools:
         dispatch += '\n优先局部编辑；不要用脚本代替普通编辑。'
         if 'write_file' in tools:

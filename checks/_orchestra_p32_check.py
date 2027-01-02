@@ -185,12 +185,12 @@ def guards(folder):
     from concurrent.futures import ThreadPoolExecutor
     hub,req = setup(folder)
     try:
-        seq = [reply(tool='update_plan',args=dict(stages=[dict(title=f'反复调整{i}',status='进行中')],reason='调整')) for i in range(39)]
-        with patch('orchestra.runtime.turn',side_effect=seq) as model:
+        seq = [reply(tool='update_plan',args=dict(stages=[dict(title=f'反复调整{i}',status='进行中')],reason='调整')) for i in range(12)]
+        with patch('orchestra.runtime.turn',side_effect=seq+[reply(confirm='等待决定')]) as model:
             tree = wait(hub,hub.request(req)['id'],'待确认')
-            assert model.call_count==10 and '连续 8 轮' in tree['question'] and not tree['finished'], tree.get('error')
-            assert tree['work_plan']['revision']==1 and tasks.current(tree)['stall_report']['level']==4
-            assert '证据缺口' in model.call_args.args[1]
+            assert model.call_count==13 and '等待决定' in tree['question'] and not tree['finished']
+            assert not tasks.current(tree).get('stall_report') and not tree.get('effect')
+            assert all('宿主进度检查' not in call.args[1] for call in model.call_args_list)
         job = Job(hub.main,req,board.load(folder))
         job.started = time.monotonic()
         original = job.deadline = job.started + 20
@@ -214,7 +214,7 @@ def guards(folder):
         assert not hub.main.paused and hub.wake_idle.is_set()
     finally:
         hub.close()
-    print('P32.3 改计划空转拦截、四路并行暂停不重复延期、暂停跨重启 OK')
+    print('P32.3 改计划不替模型请示、四路并行暂停不重复延期、暂停跨重启 OK')
 
 
 def shutdown_checkpoint(folder):

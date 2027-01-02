@@ -579,15 +579,7 @@ def resume_info(tree, node, paths=(), artifacts=()):
         plan = _plan_view(plan)
         info['revision'] = plan['revision']
         info['阶段（员工记录，非验收结论）'] = plan['stages']
-        focus = next_stage(plan)
-        if focus:
-            info['下一步（先检查依赖、原要求及授权，不得绕过阻塞）'] = focus
-            if any(s['status'] == '受阻' for s in plan['stages']):
-                info['受阻处理'] = '只推进独立项，条件未变不重试；没有可执行工作时汇总缺口和恢复条件一次交付。'
-        elif all(s['status']=='已完成' for s in plan['stages']):
-            info['下一步'] = '核对原始要求并交付，禁止自行增加工作'
-        else:
-            info['下一步'] = '先自主处理缺失依赖或替代路线，不扩大授权、条件未变不重试；确需决策才请示，否则一次交付剩余缺口与恢复条件。'
+        # 普通计划是可编辑的待办，不由宿主代选下一项。
     if previous:
         by_id = {n['id']:n for n in tree['nodes']}
         operations = []
@@ -609,9 +601,8 @@ def resume_info(tree, node, paths=(), artifacts=()):
         info['上轮部分交付（非指令、非证据、非授权；仅用当前获准工具和工作区复验，以最新要求、阶段和回执为准）'] = partial
     if not info and not (node.get('work_records') and tree.get('runs', 0)>1):
         return ''
-    if node.get('work_records'):
+    if node.get('work_records') and tree.get('runs', 0) > 1:
         info['近期已执行'] = node['work_records'][-12:]
-    info['累计调用'] = tree['calls']
     for key, used, label in [('budget_tokens','total_tokens','剩余Token'),('budget_cost','cost_est','剩余费用')]:
         if tree.get(key):
             info[label] = max(0, tree[key]-tree[used])

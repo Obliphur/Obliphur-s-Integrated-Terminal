@@ -51,14 +51,15 @@ def check_active_sources(root):
     def check(ctx):
         assert all(ctx['message'].count(f'指标{i}必须保留') == 1 for i in range(4)), ctx['report']
         assert ctx['report']['layers_tokens']['L3'] <= ctx['report']['budgets']['L3']
-    full = context_assembler.assemble(tree, node, room, window=48000)
+    # 模拟超窗恢复，核对裁剪时的关键原句和回查权限。
+    full = context_assembler._render(tree, node, room, window=48000, recovery=True)
     check(full)
     # 活跃资料也不得突破阈值；能放下时才恢复全文。
     assert full['report']['condensed_reads'] and full['report']['layers_tokens']['L3'] < 3360
     wide = context_assembler.assemble(tree, node, room, window=320000)
     check(wide)
     assert not wide['report']['condensed_reads']
-    short = context_assembler.assemble(tree, node, room, window=16000)
+    short = context_assembler._render(tree, node, room, window=16000, recovery=True)
     check(short)
     assert short['report']['condensed_reads'] > 0
     node['steps'], _ = runtime._compact_steps(node['steps'], threshold=0, keep=1)
@@ -67,7 +68,7 @@ def check_active_sources(root):
     node['steps'] = node['steps'][-1:]  # 更早的快照摘要已淘汰，仅剩版本索引
     saved = json.dumps(node)
     def build(**kw):
-        return context_assembler.assemble(tree, node, room, window=48000, store=store, **kw)
+        return context_assembler._render(tree, node, room, window=48000, store=store, recovery=True, **kw)
     ctx = build()
     check(ctx)
     assert ctx['report']['restored_reads'] == 3 and json.dumps(node) == saved
@@ -75,11 +76,11 @@ def check_active_sources(root):
     tight = build(max_chars=900)
     assert not tight['report']['restored_reads'] and len(tight['step_text']) < 900
     # 回填受当前授权与任务归属限制；更改挂载或清除文件基线不能命中。
-    assert not context_assembler.assemble(tree, node, dict(room, level=0), window=48000, store=store)['report']['restored_reads']
+    assert not context_assembler._render(tree, node, dict(room, level=0), window=48000, store=store,recovery=True)['report']['restored_reads']
     versions = node.pop('file_versions')
     assert not build()['report']['restored_reads']
     node['file_versions'] = versions
-    assert not context_assembler.assemble(dict(tree, id='other'), node, room, window=48000, store=store)['report']['restored_reads']
+    assert not context_assembler._render(dict(tree, id='other'), node, room, window=48000, store=store,recovery=True)['report']['restored_reads']
     (folder / names[0]).write_text('新版本', 'utf8')
     assert '指标0' not in build()['message'] and '指标1' in build()['message']
     node['tool_names'] = ['read_file']
@@ -169,9 +170,9 @@ def check_finished_read(root):
     tree['calls'] = node['calls'] = 2
     saved = json.dumps(node, ensure_ascii=False)
     ctx = assemble()
-    assert ctx['report']['condensed_reads'] == 1 and ctx['report']['step_trimmed_chars'] > 10000
-    assert '完整正文末端' not in ctx['message'] and '接口一致' in ctx['message']
-    assert '全文已读，当前版本已核验' in ctx['message'] and '仅缺正文或需复查时再读' in ctx['message']
+    assert not ctx['report']['condensed_reads'] and node['steps'][0] in ctx['message']
+    assert '完整正文末端' in ctx['message'] and '接口一致' in ctx['message']
+    assert '全文已读，当前版本已核验' in ctx['message']
     assert '全文已读，当前版本已核验' in assemble(auto_compact=False)['message']
     assert out.version in ctx['step_text'] and 'index.html' in ctx['step_text'] and 'read_file' in ctx['step_text']
     assert json.dumps(node, ensure_ascii=False) == saved
@@ -185,8 +186,8 @@ def check_finished_read(root):
     assert node['steps'][-1] in assemble()['step_text']
     tree['calls'] = node['calls'] = 3
     ctx = assemble()
-    assert ctx['report']['condensed_reads'] == 2 and '复核阶段已完成' in ctx['step_text']
-    assert node['steps'][-1] not in ctx['step_text'] and work_state.open_result(store, tree, node, room, args2) == recalled
+    assert not ctx['report']['condensed_reads'] and node['steps'][-1] in ctx['step_text']
+    assert work_state.open_result(store, tree, node, room, args2) == recalled
     stages[1].update(status='进行中', on_success='write:D1/index.html')
     assert node['steps'][-1] in assemble()['step_text']
     assert node['steps'][0] in assemble()['step_text']
@@ -201,7 +202,7 @@ def check_finished_read(root):
     assert node['steps'][0] in assemble()['step_text']
     (folder / 'index.html').write_text('外部修改', 'utf8')
     assert work_state.reuse(store, tree, node, room, args) is None
-    print('P49 完成阶段按版本收起长全文，当前批次、回退、写入目标、同版复读与外改保护 OK')
+    print('P49 阶段变化不重排历史，当前批次、回退、写入目标、同版复读与外改保护 OK')
 
 
 def check_multi_overflow_and_handoff(root):

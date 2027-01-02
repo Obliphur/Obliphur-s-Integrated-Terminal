@@ -135,52 +135,31 @@ def recovered(root):
 
 def compression():
     n = dict(id='主管')
-    for _ in range(3):
-        metering.pressure({}, n, (75000, 20, 600, 0, False), 150000)
-    assert n['cost_pressure']['streak'] == 3 and n['cost_pressure']['level']==2
-    for _ in range(5):
-        metering.pressure({}, n, (75000, 20, 600, 0, False), 150000)
-    assert n['cost_pressure']['level']==4
     tree = {}
     n.update(calls=4, progress_eval=dict(call=3, kind='evidence'))
     ctx = dict(_stage_id='S02', _compact_limit=150000, _work_budget=24000)
     stats = (75000, 20, 600, .5, False)
     metering.attribute(tree,n,ctx,stats)
-    metering.pressure(tree,n,stats,150000,target=ctx['_work_budget'])
     assert 'cost_pressure' not in n
     usage = tree['diagnostics']['work_usage']
     assert usage['above_target']==1 and 'above_threshold' not in usage
     assert usage['by_stage']['S02']==usage['after_progress']['evidence']==usage['by_work_kind']['other']
     assert usage['by_stage']['S02']['cost_est']==.5 and 'cost_est' not in tree
-    n.pop('progress_eval')
-    metering.pressure(dict(write_epoch=1), n, (75000, 20, 600, 0, False), 150000)
-    assert n['cost_pressure']['streak'] == 1
-    metering.pressure({}, n, (75000, 20, 50000, 0, False), 150000)
-    assert 'cost_pressure' not in n
-    ctx = dict(_compact_limit=15000, _step_span=(4, 11004), _reduce_context=True)
+    ctx = dict(_compact_limit=15000, _step_span=(4, 11004))
     chat = dict(provider='api', agent=False, history=[], memory='')
     message = '原始指令' + '资' * 11000 + '最新答复'
     out = ''.join(engine._prompt(chat, message, ctx, '', None, {}))
-    assert '原始指令' in out and '最新答复' in out and len(out) < 8000
+    assert '原始指令' in out and '最新答复' in out and message in out
     assert message in ''.join(engine._prompt(chat, message, dict(ctx, _step_span=None), '', None, {}))
     assert metering.price_source({}) == '默认单价' and metering.price_source(dict(input_price=0)) == '含默认单价'
-    # 低于旧版 64K 单轮线的真实分段总量，按轮均摊。此处仅回放压力逻辑，不推算服务商扣费。
+    totals = {}
     for i in range(147):
         stats = metering.measure(dict(usage={k: total // 147 + (i < total % 147) for k, total in (
             ('input_tokens', 8675062), ('cached_tokens', 366710), ('output_tokens', 51322))}), '', '', {})
-        metering.pressure({}, n, stats, 250000, target=65536)
-        if i in (4, 9, 19, 146):
-            assert n['cost_pressure']['level'] == {4:2, 9:3, 19:4, 146:4}[i]
-    assert len(n['cost_pressure']['recent']) == 20
-    metering.pressure({}, n, stats, 250000, target=65536)
-    n['progress_eval'] = {'kind':'information'}
-    metering.pressure({}, n, stats, 250000, target=65536)
-    assert n['cost_pressure']['level'] == 2
-    n['progress_eval'] = {'kind':'work'}
-    metering.pressure({}, n, stats, 250000, target=65536)
+        metering.add(totals, *stats)
+    assert (totals['in_tokens'], totals['cached_tokens'], totals['out_tokens']) == (8675062,366710,51322)
     assert 'cost_pressure' not in n
-    print('P79 持续未缓存输入、进展降压、调整窗口有界 OK')
-    print('高输入低进展收紧、恢复、受保护内容、单价来源 OK')
+    print('147 轮真实分段总量守恒、单价来源、无费用降档 OK')
 
 
 if __name__ == '__main__':

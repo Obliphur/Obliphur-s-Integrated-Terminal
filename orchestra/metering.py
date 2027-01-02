@@ -82,39 +82,6 @@ class BudgetBlocked(Exception):
     """本次发送预算不足；同轮前序请求可能已有计量回执。"""
 
 
-def pressure(tree, node, stats, limit, *, target=0):
-    """C0–C4 只收紧可裁剪资料；单轮过高或持续低缓存、低进展均可触发。"""
-    from . import progress_eval
-    progress = progress_eval.summary(node)
-    high = min(64000, (limit or 0) // 2, target or 64000)
-    if (not limit or not stats[0] or stats[2] * 4 >= stats[0]
-            or progress['kind'] in ('work', 'evidence')):
-        node.pop('cost_pressure', None)
-        return
-    mark = [tree.get('write_epoch', 0), node.get('best_done', 0), len(node.get('instructions') or ()),
-            len(node.get('work_decisions') or ()), len(node.get('succeeded_calls') or ()),
-            sum(1 for c in tree.get('nodes', ()) if c.get('parent') == node['id'] and c.get('output'))]
-    old = node.get('cost_pressure') or {}
-    if old.get('mark') != mark:
-        old = {}
-    streak = min(8, old.get('streak', 0) + 1) if stats[0] >= max(4096, high) else 0
-    level = (streak + 1)//2
-    # 保留最多二十个数值样本，不含正文。小额调用自然挤出旧样本，不能靠一次小请求冲掉压力。
-    recent = old.get('recent', [])[-19:] + [[stats[0] - stats[2], round(stats[3], 8), int(progress['kind'] == 'information')]]
-    n = len(recent)
-    uncached = sum(r[0] for r in recent[-5:])
-    cost = sum(r[1] for r in recent[-10:])
-    if n >= 5 and uncached >= 120000:
-        level = max(level, 1 + int(uncached >= 200000))
-    if n >= 10 and uncached >= 80000 and (cost >= .25 or sum(r[0] for r in recent[-10:]) >= 320000):
-        level = max(level, 3)
-        if n == 20 and sum(r[2] for r in recent) < 5:
-            level = 4
-    if progress['kind'] == 'information':
-        level = min(level, 2)
-    node['cost_pressure'] = dict(mark=mark, streak=streak, level=level, recent=recent)
-
-
 def attribute(tree, node, ctx, stats):
     """按发起调用时的阶段、上一轮进展分组；非工具调用与首次请求不冒充零进展。"""
     from . import progress_eval

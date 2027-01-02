@@ -36,7 +36,7 @@ def check_cache(root):
     item.write_text('old', 'utf8')
     listing = workspace.execute(room, 'list_files', {}, None)
     old_id = work_state.remember(store, tree, node, room, 'list_files', {}, listing)
-    assert old_id and '目录已列' in index() and '不必重复列目录' in index()
+    assert old_id and '目录已列' in index() and '不必重复列目录' not in index()
     tree['workspace_epoch'] = 1
     assert old_id not in index()
     tree['workspace_epoch'] = 0
@@ -66,7 +66,7 @@ def check_cache(root):
     assert '全文已读' not in index()
     assert hit() is None and key not in node['file_versions']
     whole, ident = read()
-    assert '全文已读，当前版本已核验' in index() and 'fresh=true' in index()
+    assert '全文已读，当前版本已核验' in index() and 'fresh=true' not in index()
     node['parent'] = 'boss'
     assert '当前版本已核验' not in index()
     node.pop('parent')

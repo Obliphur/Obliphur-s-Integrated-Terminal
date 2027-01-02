@@ -1,4 +1,4 @@
-"""P34 本地能力匹配与委派建议；不启动客户端，也不接触用户画布。"""
+"""P34 本地能力匹配与自主委派；不启动客户端，也不接触用户画布。"""
 from copy import deepcopy
 from pathlib import Path
 import shutil
@@ -123,7 +123,7 @@ def prohibitions(store):
                  '收集资料，不许调用其他员工！', '这次别再分工', '请勿委派', '不要 swarm', 'Do not delegate this task.'):
         job, node, grants = fixture(store, text)
         assert delegation.forbidden(job, node), text
-        assert not delegation.hint(job, node, grants)
+        assert not delegation.candidates(job, node, grants)
     for text in ('你可以自行完成', '无需分工', '不必委派', '自行决定是否派工', '请亲自处理', '不要委派给甲组',
                  '主管要不要委派？', '这次可不可以不委派', '示例：不要委派', '例如，禁止委派', '产品说明：\n- 主管不得派工',
                  '在这个产品里，主管禁止派工', '禁止使用', '翻译：禁止委派', '解释下面的句子：\n不要派工',
@@ -155,20 +155,14 @@ def costs(store):
     prices['second'] = dict(context_window_tokens=32768)
     # 不把未知定价当作便宜，不凭单价派发简单工作。
     assert delegation.candidates(job, n, grants)[0]['id'] == 'two'
-    assert '不委派' in delegation.hint(job, n, grants)
     prices['second'].update(input_price=7.9, output_price=23.9)
-    assert '不委派' in delegation.hint(job, n, grants)
     prices['second'].update(input_price=1, output_price=3)
     before = deepcopy((job.graph, job.rooms, job.t))
     ranked = delegation.candidates(job, n, grants)
     assert ranked[0]['id'] == 'worker' and '预计成本较低' in ranked[0]['reasons']
-    assert '乙组' in delegation.hint(job, n, grants)
-    with patch.dict(n, message='简单核对：统计一项'):
-        assert not delegation.hint(job, n, grants)
     with patch.dict(grants, 乙组=['send']):
-        assert '乙组' not in delegation.hint(job, n, grants)
+        assert 'worker' not in [r['id'] for r in delegation.candidates(job, n, grants)]
     with patch.dict(n, message='禁止派工，复杂调研由主管亲自完成'):
-        assert not delegation.hint(job, n, grants)
         assert not delegation.candidates(job, n, grants, message='库存调研')
     assert before == (job.graph, job.rooms, job.t)
     print('P65 仅比较已有配置单价、扣除交接开销，禁止派工与改派权限不放宽 OK')
@@ -212,70 +206,6 @@ def history(store):
     assert first() == 'two'
 
 
-def hints(store):
-    for msg in ('你好', '简单核对：委派两人并行处理', '不要委派，先查证再汇总', '由你自己完成复杂排查',
-                '解释并行与依赖的区别', '先说你好再说再见', '分别解释这两个词', '同时给我中英两种说法'):
-        job, n, grants = fixture(store, msg)
-        with patch.object(store, 'open', side_effect=AssertionError(msg)):
-            assert not delegation.hint(job, n, grants), msg
-    msg = '委派两名员工分别调研库存风险与供货风险'
-    job, n, grants = fixture(store, msg)
-
-    def hint():
-        return delegation.hint(job, n, grants)
-
-    before = deepcopy(job.t)
-    assert 'dispatch_parallel' in hint() and '甲组' in hint() and '乙组' in hint()
-    assert before == job.t
-    with patch.dict(job.t, scheduled=True):
-        assert not hint()
-    with patch.dict(job.t, limit=1):
-        assert not hint()
-    with patch.dict(n, lightweight=True):
-        assert not hint()
-    with patch.dict(n, tool_names=['request_task']):
-        assert 'request_task' in hint() and 'dispatch_' not in hint()
-    with patch.dict(job.rooms['worker'], paused=True):
-        assert '缺口' in hint() and '乙组' not in hint()
-    with patch.dict(grants, 乙组=['send'], 甲组=['send']):
-        assert not hint()
-    with patch.dict(job.t, nodes=[n, tasks.node('one', 'two', msg, parent=n['id'])]):
-        assert not hint()
-    job, n, grants = fixture(store, '请安排两名员工独立完成各自的市场调研')
-    assert 'dispatch_parallel' in hint()
-    job, n, grants = fixture(store, '请安排一名员工先检查资料，再交付分析报告')
-    assert '单人委派' in hint()
-    job, n, grants = fixture(store, '请先做市场调研，再根据调研结果撰写报告')
-    assert 'dispatch_plan' in hint() and 'depends_on' in hint()
-    with patch.dict(n, tool_names=['dispatch_parallel']):
-        assert '缺口' in hint()
-    job, n, grants = fixture(store, '请交给乙组分析库存风险')
-    assert 'request_task' in hint() and '乙组' in hint() and '甲组' not in hint()
-    with patch.dict(job.rooms['worker'], paused=True):
-        assert '缺口' in hint() and '甲组' not in hint()
-    job, n, grants = fixture(store, '交给乙组分析库存风险')
-    with patch.dict(grants, {'甲组': ['delegate']}, clear=True):
-        assert '甲组' not in hint() and '乙组' not in hint()
-    job, n, grants = fixture(store, '跨模块综合分析库存周转风险、供应链与成本')
-    assert '不委派' in hint()
-    with patch.dict(job.rooms['worker'], memory='库存周转风险；秘密提示', notes='个人信息'):
-        record = tasks.create(dict(source='main', target='worker', message='库存周转风险，绝密内容'), job.graph, 0)
-        record.update(finished=True, status='已完成')
-        tasks.current(record).update(state='已完成', output='绝密历史原文')
-        store.save(record)
-        result = hint()
-        assert 'request_task' in result and '乙组' in result
-        assert all(k not in result for k in ('个人信息', '秘密提示', '绝密', str(store.db), '库存周转'))
-    job, n, grants = fixture(store, '委派开发先修改文件再运行测试')
-    for rid, tool in [('two', 'write_file'), ('worker', 'run_test')]:
-        job.rooms[rid].update(tool_plan='custom', tool_allow=[tool], level=3)
-    job.graph['areas'] = [dict(x=-250, y=0, w=800, h=300, level=3, folders=[str(workspace.ROOT)])]
-    result = hint()
-    assert '依赖分工' in result and '写入' in result and '自检' in result and str(workspace.ROOT) not in result
-    with patch.dict(job.rooms['worker'], tool_allow=[]):
-        assert '缺口' in hint()
-
-
 def integration(root):
     from _orchestra_p14_check import setup_org
     from _orchestra_p32_check import reply, wait
@@ -290,12 +220,12 @@ def integration(root):
                 return reply(result='库存分析已交付')
             if '库存分析已交付' in msg:
                 return reply(result='已核对库存')
-            assert '委派建议' in ctx['notes'] and '开发' in ctx['notes'] and 'request_task' in ctx['notes'],ctx['notes']
+            assert '委派建议' not in ctx['notes'] and '开发' in ctx['info']['actions'] and 'request_task' in ctx['tools']
             return reply(tool='request_task',args=dict(target='开发',message='核对库存风险'))
         with patch('orchestra.runtime.turn',side_effect=action):
             done = wait(hub,hub.request(dict(req,message='请交给开发分析库存风险'))['id'],'已完成')
             assert done['nodes'][1]['target']=='two' and len(done['nodes'])==2
-            assert done['nodes'][0]['delegation_log'][0]['delivered'] == 1
+            assert not done['nodes'][0].get('delegation_log') and done['nodes'][1]['output'] == '库存分析已交付'
         for tool, args in [('request_task', dict(target='开发', message='核对库存')),
                            ('dispatch_parallel', dict(items=[dict(target=t, message='查库存') for t in ('开发','设计')])),
                            ('dispatch_plan', dict(steps=[dict(id='a', target='开发', message='核对库存')]))]:
@@ -321,8 +251,7 @@ if __name__ == '__main__':
         costs(db)
         prohibitions(db)
         history(db)
-        hints(db)
         integration(root)
-        print('Orchestra P34 能力匹配与委派建议 OK')
+        print('Orchestra P34 能力匹配与自主委派 OK')
     finally:
         shutil.rmtree(root)

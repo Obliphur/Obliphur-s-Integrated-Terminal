@@ -2,8 +2,8 @@
 import time
 import json
 from _orchestra_simple_check import Path, tempstore, shutil, setup_org, tasks
-from orchestra import telemetry, task_config, delegation, context_assembler
-from orchestra.runtime import Job
+from orchestra import telemetry, task_config, context_assembler
+from orchestra.runtime import Job, _compact_steps
 
 
 def check(root):
@@ -22,7 +22,6 @@ def check(root):
         job = Job(desk, dict(source='main', target='one', message='核对方案'), graph)
         t = job.t
         parent = t['nodes'][0]
-        grants = {'开发':['delegate']}
         staff = [tasks.node('one', target, '分析', 'normal', parent['id'], 'delegate')
                  for target in ('two','design','sum')]
         t['nodes'].extend(staff)
@@ -36,15 +35,15 @@ def check(root):
             for i in range(500):
                 if i % 50 == 0:
                     db.commit()
-                    before = delegation._events(job, parent, grants, staff)
+                    before = task_config.generation(t, 'two')
                     change(i//50+1, ref)
                     job.check()
-                    assert before != delegation._events(job, parent, grants, staff)
+                    assert before != task_config.generation(t, 'two')
                 n = staff[i%3]
                 ctx = dict(_context_report=dict(window=200000), usage_events=[events[i%4]])
                 if i%50 == 1:
                     n['steps'] = [json.dumps(['read_file', dict(path=f'a{k}.py'), 'x'*30000]) for k in range(8)]
-                    out = context_assembler.assemble(t,n,job.rooms[n['target']],window=200000,protocol_tokens=22000)
+                    out = context_assembler.assemble(t,n,job.rooms[n['target']],window=200000,protocol_tokens=22000,compact=_compact_steps)
                     assert len(out['message']) < 240000
                     ctx['_context_report'] = out['report']
                 telemetry.finish(t,ctx,time.monotonic()-.125,'隐私样本','',failed=i%50==3)

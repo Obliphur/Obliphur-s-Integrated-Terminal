@@ -401,7 +401,7 @@ def check(folder):
         with patch('orchestra.runtime.turn',side_effect=[respond(plan()),respond(dict(confirm='选哪一版？'))]) as model:
             tid = hub.request(req)['id']
             tree = wait(hub, tid, '待确认')
-            assert '可参考的阶段清单' in model.call_args_list[0].args[1]
+            assert '可参考的阶段清单' not in model.call_args_list[0].args[1]
             assert '共五条' in model.call_args_list[1].args[1]
             assert 'update_plan' in model.call_args.args[3]['tools']
         assert tree['work_plan']['revision']==1

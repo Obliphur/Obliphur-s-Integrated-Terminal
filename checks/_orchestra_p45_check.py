@@ -673,21 +673,13 @@ def check_15_compacted_retry_shorter(tmp: Path):
 # 16: read_result 顺序分页 29 页不误报空转，重复同页仍防重
 # ----------------------------------------------------------------------
 def check_16_pagination_loop_guard(tmp: Path):
-    node = dict(id='n1', message='分页读取', calls=0)
+    node = dict(id='n1', message='分页读取', steps=['相同的回执'])
     for page in range(29):
-        node['calls'] += 1
-        off = page * 100
-        out = f'历史资料 R123，字符 {off}:{off + 100}/3000（不代表当前版本或新执行）\n第{page}页内容'
-        verdict = loop_guard.observe(node, 'read_result', dict(id='R123', offset=off, limit=100), out)
-        assert verdict['action'] == 'continue', f'第 {page} 页不应误报空转：{verdict}'
-    # 重复读同一页应触发纠偏
-    node_dup = dict(id='n2', message='重复读', calls=0)
-    actions = []
-    for _ in range(8):
-        node_dup['calls'] += 1
-        out = '历史资料 R123，字符 0:100/3000（不代表当前版本或新执行）\n相同内容'
-        actions.append(loop_guard.observe(node_dup, 'read_result', dict(id='R123', offset=0, limit=100), out)['action'])
-    assert any(a in ('guide', 'stop') for a in actions), f'重复同页应触发防重：{actions}'
+        call = dict(tool='read_result', args=dict(id='R123', offset=page*100, limit=100))
+        assert loop_guard.evaluate_turn(node, {}, calls=[call])['action'] == 'continue'
+    for i in range(9):
+        result = loop_guard.evaluate_turn(node, {}, calls=[call])
+        assert result['action'] == ('pause' if i == 8 else 'continue')
 
 
 # ----------------------------------------------------------------------
