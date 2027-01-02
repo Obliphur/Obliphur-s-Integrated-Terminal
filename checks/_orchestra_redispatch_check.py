@@ -106,7 +106,7 @@ def actual(root):
                 calls[target] += 1
                 if target == 'one':
                     if calls[target] == 1:
-                        return reply(tool='request_task', args=dict(target='开发', message='写入文件 '+name))
+                        return reply(tool='request_task', args=dict(wait=True, target='开发', message='写入文件 '+name))
                     assert '员工交付' in message
                     return reply(result='收到交付')
                 if calls[target] == 1:
@@ -133,7 +133,7 @@ def actual(root):
             calls[target] += 1
             if target == 'one':
                 if calls[target] == 1:
-                    return reply(tool='request_task', args=dict(target='开发', message='写入文件 未交付.txt'))
+                    return reply(tool='request_task', args=dict(wait=True, target='开发', message='写入文件 未交付.txt'))
                 return reply(result='部分完成，缺少交付。')
             return reply(result='未修改任何文件，没有可用写文件工具。')
         with patch('orchestra.runtime.turn', side_effect=stuck), patch.object(hub, 'on_notification'):
@@ -150,7 +150,7 @@ def actual(root):
                 if calls[target] == 1:
                     return reply(tool='update_plan', args=dict(stages=[dict(title='修改主管专属文件',status='进行中')]))
                 if calls[target] == 2:
-                    return reply(tool='request_task', args=dict(target='开发', message='读取目录列表并提供说明'))
+                    return reply(tool='request_task', args=dict(wait=True, target='开发', message='读取目录列表并提供说明'))
                 assert '第一条摘要' in message and '资料完备' in message and original not in message
                 assert '交付索引' in message and 'read_subtask_result' in ctx['tools']
                 if calls[target] == 3:

@@ -46,7 +46,7 @@ def check(root):
         return state,calls,api('task_detail',id=ident)
 
     def delegate(name='开发'):
-        return tool('request_task',target=name,message='处理材料')
+        return tool('request_task',wait=True, target=name,message='处理材料')
 
     def chain(name,msg,review):
         if review:
@@ -69,7 +69,7 @@ def check(root):
             if name=='组长':
                 if '开发完毕' in msg and '设计完毕' in msg:
                     return dict(result='并行汇总')
-                return tool('dispatch_parallel',items=[dict(target=k,message=k+'材料',action='delegate') for k in ('开发','设计')])
+                return tool('dispatch_parallel',wait=True, items=[dict(target=k,message=k+'材料',action='delegate') for k in ('开发','设计')])
             return dict(result=name+'完毕') if '统一使用中文' in msg else tool('ask_user',message='本项目使用哪种语言？')
         state,calls,detail=run(parallel)
         assert sum(review for _,review,_ in calls)==1

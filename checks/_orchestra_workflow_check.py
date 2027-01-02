@@ -62,7 +62,7 @@ def check(root):
                               dict(id='spare',provider='claude',name='备用',model='',instruction='')])
         g=api('save_board',board=g)
         with patch('orchestra.runtime.turn',side_effect=mock):
-            plan.extend([tool('request_task',target='开发',message='实现'),tool('ask_user',message='选什么颜色？'),dict(reply='user:请用户确认配色')])
+            plan.extend([tool('request_task',wait=True, target='开发',message='实现'),tool('ask_user',message='选什么颜色？'),dict(reply='user:请用户确认配色')])
             ident=queue()
             j=wait(ident,'待确认')
             assert not j['finished'] and j['active']=='two' and not j['approval']
@@ -74,7 +74,7 @@ def check(root):
             g=api('save_board',board=g)
             plan.extend([RuntimeError('短暂故障'),dict(reply='retry'),dict(result='初版'),
                          tool('request_review',target='审查',message='检查初版'),dict(result='驳回：缺少除零检查'),
-                         tool('request_task',target='开发',message='修复除零'),dict(result='修正版'),
+                         tool('request_task',wait=True, target='开发',message='修复除零'),dict(result='修正版'),
                          tool('request_review',target='审查',message='检查修正版'),dict(result='通过'),
                          tool('submit_final_result',message='交付计算器')])
             api('respond',id=ident,message='浅色',rev=j['rev'])
@@ -100,12 +100,12 @@ def check(root):
             g['rooms'].append(dict(g['rooms'][2],name='替补',id='four'))
             g['edges'].append(['one','four'])
             g=api('save_board',board=g)
-            plan.extend([tool('request_task',target='开发',message='尝试改派'),RuntimeError('故障'),
+            plan.extend([tool('request_task',wait=True, target='开发',message='尝试改派'),RuntimeError('故障'),
                          dict(reply='reassign:替补'),dict(result='替补交付'),dict(result='完成改派')])
             j=wait(queue(),'已完成')
             assert calls[-2][0]=='替补' and '替补交付' in calls[-1][1]
             print('P2: invalid session recovery, supervised reassignment OK')
-            plan.extend([tool('request_task',target='审查',message='不得委派')])
+            plan.extend([tool('request_task',wait=True, target='审查',message='不得委派')])
             j=wait(queue(),'失败')
             assert '委托' in j['error'] or '工具' in j['error']
             api('cancel',id=j['id'])

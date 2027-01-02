@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 from graphlib import CycleError, TopologicalSorter
 import json
+import os
 from pathlib import Path
 import threading
 
@@ -60,6 +61,35 @@ def _paths(room, call, *, planning=False):
 def _overlap(left, right):
     # 目录搜索、列目录和创建子项也会冲突。按路径分段判断，不能用字符串前缀。
     return any(a.is_relative_to(b) or b.is_relative_to(a) for a in left for b in right)
+
+
+def pending_writers(room, call, children, rooms):
+    """交接前不写下属声明的目标；真实执行仍走原文件锁、授权及版本核对。"""
+    if call['tool'] not in _WRITE | {'generate_image'} or devkit.is_stat(call):
+        return []
+    if call['tool'] == 'generate_image':
+        call = dict(call, tool='write_file')
+    paths = _paths(room, call, planning=True)
+    if not paths:
+        return []
+    owners = []
+    for child in children:
+        if child.get('finished_at') or child['state'] == '已改派':
+            continue
+        mounts = [Path(root).resolve() for root in rooms.get(child['target'], {}).get('mounts', ())]
+        declared = []
+        for name in child.get('write_paths', ()):
+            rel = Path(name)
+            if rel.is_absolute():
+                declared.append(rel)
+            else:
+                for i, root in enumerate(mounts, 1):
+                    if rel.parts and rel.parts[0].upper() == f'D{i}':
+                        declared.append(Path(root).joinpath(*rel.parts[1:]))
+                    declared.append(Path(root) / rel)
+        if _overlap(paths, [Path(os.path.normpath(p)) for p in declared]):
+            owners.append(child['id'])
+    return owners
 
 
 def _validate(calls):

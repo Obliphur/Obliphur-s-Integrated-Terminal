@@ -145,7 +145,7 @@ def check_runtime_mechanisms(root):
             if name in ("主管", "主管二"):
                 if "开发完成" in msg:
                     return json.dumps(dict(result="汇总：" + name)), "s", "mock"
-                return json.dumps(tool("request_task", target="开发", message="干活-" + name)), "s", "mock"
+                return json.dumps(tool("request_task", wait=True, target="开发", message="干活-" + name)), "s", "mock"
             with lock:
                 is_first = not first_flag["used"]
                 if is_first:
@@ -186,7 +186,7 @@ def check_runtime_mechanisms(root):
             if chat["room_name"] == "主管":
                 if "冷却恢复成功" in msg:
                     return json.dumps(dict(result="全链路恢复")), "s", "mock"
-                return json.dumps(tool("request_task", target="开发", message="不稳定任务")), "s", "mock"
+                return json.dumps(tool("request_task", wait=True, target="开发", message="不稳定任务")), "s", "mock"
             fail_cnt["n"] += 1
             if fail_cnt["n"] <= 3:
                 raise RuntimeError("HTTP 503 service unavailable")
@@ -230,6 +230,8 @@ def check_runtime_mechanisms(root):
         key = 'pause-queue-test'
         node = job_p.t['nodes'][0]
         job_p.t['diagnostics'] = {}
+        job_p.t['status'] = node['state'] = '执行中'
+        node.pop('phase', None)
         node['wait_seconds'] = {}
         job_p.deadline = 110
         desk = hub.main
@@ -243,9 +245,10 @@ def check_runtime_mechanisms(root):
             clock.return_value = 170.1
             desk.paused = False
         with (patch.object(runtime, 'time', wraps=time) as timer, patch.object(job_p, 'log', side_effect=pause),
-              patch.object(job_p.cancel, 'wait', side_effect=resume)):
+              patch.object(job_p.cancel, 'wait', side_effect=resume), patch('orchestra.tasks.time', timer)):
             clock = timer.monotonic
             clock.return_value = 100
+            timer.time.side_effect = lambda: clock.return_value
             job_p._acquire_session(desk, key, '测试', node)
             assert key in desk.busy and job_p.deadline == 180
             desk.busy.remove(key)
@@ -270,7 +273,7 @@ def check_runtime_mechanisms(root):
             tool("create_room", name="调研助手", memory="负责检索资料", profile="mock",
                  context="task", policy="silent", retries=4, cooldown_reset=True,
                  timeout=321, cooldown_minutes=3, auto_compact=True, compact_percent=55, actions=["send", "delegate"]),
-            tool("request_task", target="调研助手", message="查资料"),
+            tool("request_task", wait=True, target="调研助手", message="查资料"),
             dict(result="调研完毕"),
             dict(result="主管交付完成"),
         ]
@@ -363,11 +366,11 @@ def check_dialog_links_and_archive(root):
                 if "收到甲" in msg or "收到乙" in msg:
                     return json.dumps(dict(result="汇总完成")), "s", "mock"
                 if "越权并行" in msg:
-                    return json.dumps(tool("dispatch_parallel", items=[
+                    return json.dumps(tool("dispatch_parallel", wait=True, items=[
                         dict(target="员工甲", message="越权1", action="delegate"),
                         dict(target="员工乙", message="越权2", action="delegate"),
                     ])), "s", "mock"
-                return json.dumps(tool("dispatch_parallel", items=[
+                return json.dumps(tool("dispatch_parallel", wait=True, items=[
                     dict(target="员工甲", message="发数字A"),
                     dict(target="员工乙", message="发数字B"),
                 ])), "s", "mock"
@@ -420,7 +423,7 @@ def check_dialog_links_and_archive(root):
             if chat["room_name"] == "主管":
                 if "甲完毕" in msg or "乙完毕" in msg:
                     return json.dumps(dict(result="全员完成")), "s", "mock"
-                return json.dumps(tool("dispatch_parallel", items=[
+                return json.dumps(tool("dispatch_parallel", wait=True, items=[
                     dict(target="员工甲", message="报数通知A"),
                     dict(target="员工乙", message="报数通知B"),
                 ])), "s", "mock"

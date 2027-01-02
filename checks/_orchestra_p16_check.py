@@ -372,7 +372,7 @@ def check_references(root):
             seen.append((name, list(ctx['images']), 'private-note' in msg))
             if len(seen) == 1:
                 assert '本次参考图' in msg and '甲、乙' in msg
-                return json.dumps(dict(tool='dispatch_parallel', args=dict(items=[
+                return json.dumps(dict(tool='dispatch_parallel', args=dict(wait=True, items=[
                     dict(target=k, message='协助处理') for k in ('甲','乙','丙')]))), 's', 'mock'
             return json.dumps(dict(result=name+'已处理')), 's', 'mock'
         with patch('orchestra.runtime.turn', side_effect=turn):

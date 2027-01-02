@@ -165,7 +165,7 @@ def run(folder,dag=False,both=False,auto=False):
                 steps=[dict(id='a',target='员工甲',message='回复 Hi'),dict(id='b',target='员工乙',message='回复 Hi')]
                 if dag:
                     steps[1]['depends_on']=['a']
-                data=dict(tool='dispatch_plan',args=dict(steps=steps)) if dag else dict(tool='dispatch_parallel',args=dict(items=steps))
+                data=dict(tool='dispatch_plan',args=dict(wait=True, steps=steps)) if dag else dict(tool='dispatch_parallel',args=dict(wait=True, items=steps))
             else:
                 assert 'Hi' in msg
                 data=dict(result='汇总完毕')

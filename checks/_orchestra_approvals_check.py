@@ -72,6 +72,31 @@ def check_parallel(hub, graph, project):
                 return j
             time.sleep(.01)
         raise AssertionError(store.load(tid)['events'][-8:])
+    for accept in (True, False):
+        count = Counter()
+        path = project / f'async-{accept}.txt'
+        def asynchronous(chat, *args):
+            who = chat['room_name']
+            count[who] += 1
+            if who == '主管':
+                if count[who] == 1:
+                    return reply(tool='request_task', args=dict(target='开发', message='整理资料'))
+                if count[who] == 2:
+                    return reply(tool='wait_subtasks', args={})
+            elif count[who] == 1:
+                return reply(tool='write_file', args=dict(path=path.name, content='甲'))
+            return reply(result='整理完毕')
+        with patch('orchestra.runtime.turn', side_effect=asynchronous):
+            tid = begin(hub, graph)
+            pending = wait(hub, tid, '等待授权')
+            assert pending['current'] == pending['nodes'][1]['id'] and not path.exists()
+            assert pending['nodes'][0]['pending']['tool'] == 'wait_subtasks'
+            hub.request(dict(op='approve', id=tid, rev=pending['rev'], approval=pending['approval']['id'], accept=accept))
+            tree = wait(hub, tid, '已完成' if accept else '已取消')
+            assert len(tree['nodes']) == 2 and len(store.file_revisions(tid)) == int(accept)
+            assert count == Counter(主管=2+int(accept), 开发=1+int(accept)), count
+            assert path.exists() == accept and not tree.get('effect')
+    print('异步主管等待跨授权续办、拒绝取消与零重复写入 OK')
     for mode in ('allow', 'deny', 'changed', 'suspend'):
         barrier, release, written = threading.Barrier(2, timeout=6), threading.Event(), threading.Event()
         count = Counter()
@@ -80,7 +105,7 @@ def check_parallel(hub, graph, project):
             name = chat['room_name']
             count[name] += 1
             if name == '主管' and count[name] == 1:
-                return reply(tool='dispatch_plan', args=dict(steps=[dict(id='a', target='开发', message='整理甲'),
+                return reply(tool='dispatch_plan', args=dict(wait=True, steps=[dict(id='a', target='开发', message='整理甲'),
                                                                   dict(id='b', target='设计', message='整理乙')]))
             if name == '设计':
                 barrier.wait()
@@ -142,7 +167,7 @@ def check_parallel(hub, graph, project):
         count[name] += 1
         if count[name] == 1:
             if name == '主管':
-                return reply(tool='dispatch_parallel', args=dict(items=[dict(target='开发', message='整理甲'),
+                return reply(tool='dispatch_parallel', args=dict(wait=True, items=[dict(target='开发', message='整理甲'),
                                                                      dict(target='设计', message='整理乙')]))
             return reply(tool='write_file', args=dict(path=name + '.txt', content=name))
         if name == '开发':
@@ -179,7 +204,7 @@ def check_parallel(hub, graph, project):
         calls[name] += 1
         if name == '主管':
             if calls[name] == 1:
-                return reply(tool='request_task', args=dict(target='开发', message='整理资料'))
+                return reply(tool='request_task', args=dict(wait=True, target='开发', message='整理资料'))
             assert '父目录' in message and '下属受阻' in message
             return reply(result='部分完成，资料尚未写入')
         return reply(tool='write_file', args=dict(path=f'缺失目录/{calls[name]}.txt', content='资料'))
@@ -198,7 +223,7 @@ def check_review(hub, graph, project):
     graph['rooms'][2].update(level=5, tool_plan='auto')
     graph['relations'][0]['actions'].append('supervise')
     graph = hub.request(dict(op='save_board', board=graph))
-    delegate = reply(tool='request_task', args=dict(target='开发', message='核对项目测试'))
+    delegate = reply(tool='request_task', args=dict(wait=True, target='开发', message='核对项目测试'))
     # 仅把字符串作为审批命中信号，不访问网络。
     script = reply(tool='run_program', args=dict(program=sys.executable, arguments=['-c', "print('http://127.0.0.1/test')"]))
     done = [reply(result='已核对'), reply(result='已收到结论')]
@@ -399,7 +424,7 @@ def check_downloads(hub, graph, project):
         if submitted[name] > 1:
             return reply(result='已取得材料')
         if name == '主管':
-            return reply(tool='dispatch_parallel', args=dict(items=[dict(target='开发',message='整理资料甲'),
+            return reply(tool='dispatch_parallel', args=dict(wait=True, items=[dict(target='开发',message='整理资料甲'),
                                                                 dict(target='设计',message='整理资料乙')]))
         return reply(**get('part-a.jar' if name == '开发' else 'part-b.jar'))
     seen.clear()

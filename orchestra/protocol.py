@@ -111,6 +111,10 @@ def prompt(ctx):
         dispatch = "\n调用 send_message / request_task / request_review 后，接收方回复会回到你的步骤中供你继续推进或汇总，不会自动替你结单。"
     if 'request_task' in tools or 'dispatch_plan' in tools or 'dispatch_parallel' in tools:
         dispatch += '\n在用户允许的范围内，将独立工作交给合适的直属员工执行；收到成果后按剩余需要继续分工，负责协调、核验和交付。'
+    if 'wait_subtasks' in tools:
+        dispatch += ('\n派工先返回任务编号，不等于完成。可同轮派工并独立读搜，继续自己的工作或主动等待。'
+                     '派工传 wait=true 可立即等齐；wait_subtasks() 等全部，targets 指定员工名或任务编号，mode="any" 等任意新交付或受阻；无需轮询。'
+                     '员工交付后再改同一文件，最终提交前核对下属成果。')
     if 'edit_file' in tools:
         dispatch += '\n优先局部编辑；不要用脚本代替普通编辑。'
         if 'write_file' in tools:

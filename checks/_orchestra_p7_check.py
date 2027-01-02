@@ -115,7 +115,7 @@ def check_rebind_and_reassign(root):
                     return json.dumps(dict(reply='user:需要人工确认')), '', 'mock'
                 if "替补接手完成" in msg and "设计完成" in msg:
                     return json.dumps(dict(result="转派汇总成功")), "s", "mock"
-                return json.dumps(tool("dispatch_parallel", items=[
+                return json.dumps(tool("dispatch_parallel", wait=True, items=[
                     dict(target="开发", message="做开发"),
                     dict(target="设计", message="做设计"),
                 ])), "s", "mock"

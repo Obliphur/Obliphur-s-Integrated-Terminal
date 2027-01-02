@@ -113,13 +113,13 @@ def check_artifacts_flow(root):
                         tool("create_artifact", name="计算器", content="v1\nnew line\n", kind="code", parent=state["v1"]),
                         dict(result="修订完成"),
                     ])
-                    return json.dumps(tool("request_task", target="开发", message="修 v2")), "s", "mock"
+                    return json.dumps(tool("request_task", wait=True, target="开发", message="修 v2")), "s", "mock"
                 if "初版完成" in msg and not state["v1"]:
                     arts = artifacts.list_for_task(hub.main.tasks, tid)
                     state["v1"] = arts[0]["id"]
                     assert arts[0]["version"] == 1 and arts[0]["status"] == "草稿"
                     return json.dumps(tool("request_review", target="审查", message="审核 v1", artifact_id=state["v1"])), "s", "mock"
-                return json.dumps(tool("request_task", target="开发", message="做 v1")), "s", "mock"
+                return json.dumps(tool("request_task", wait=True, target="开发", message="做 v1")), "s", "mock"
             if name == "开发":
                 return json.dumps(dev_plan.pop(0), ensure_ascii=False), "s", "mock"
             if name == "审查":
@@ -181,7 +181,7 @@ def check_parallel_and_recovery(root):
             if name == "主管":
                 pm_calls.append(msg)
                 if len(pm_calls) == 1:
-                    return json.dumps(tool("dispatch_parallel", items=[
+                    return json.dumps(tool("dispatch_parallel", wait=True, items=[
                         dict(target="开发", message="写代码"),
                         dict(target="设计", message="画界面"),
                     ])), "s", "mock"
@@ -237,7 +237,7 @@ def check_parallel_and_recovery(root):
                     return json.dumps(dict(reply='user:需要用户选择配色')), '', 'mock'
                 pm2.append(msg)
                 if len(pm2) == 1:
-                    return json.dumps(tool("dispatch_parallel", items=[
+                    return json.dumps(tool("dispatch_parallel", wait=True, items=[
                         dict(target="开发", message="需确认开发"),
                         dict(target="设计", message="独立设计"),
                     ])), "s", "mock"
@@ -276,7 +276,7 @@ def check_parallel_and_recovery(root):
                 if "下级模型调用失败" in msg:
                     return json.dumps(dict(reply="reassign:替补")), "s", "mock"
                 if len(pm3) == 1:
-                    return json.dumps(tool("dispatch_parallel", items=[
+                    return json.dumps(tool("dispatch_parallel", wait=True, items=[
                         dict(target="开发", message="可能挂的活"),
                         dict(target="设计", message="稳定设计"),
                     ])), "s", "mock"
@@ -300,7 +300,7 @@ def check_parallel_and_recovery(root):
         def dag_reassign(chat, msg, folder, ctx):
             if chat['room_name']=='主管' and not pm3:
                 pm3.append(msg)
-                return json.dumps(tool('dispatch_plan', steps=[
+                return json.dumps(tool('dispatch_plan', wait=True, steps=[
                     dict(id='s1', target='开发', message='需要改派'),
                     dict(id='s2', target='设计', message='依赖改派', depends_on=['s1']),
                 ])), 's', 'mock'
@@ -315,8 +315,8 @@ def check_parallel_and_recovery(root):
         # 4. dispatch_parallel 越权动作与数量越界拦截
         def bad_batch_mock(chat, msg, folder, ctx):
             if "一项" in msg:
-                return json.dumps(tool("dispatch_parallel", items=[dict(target="开发", message="只有一个")])), "s", "mock"
-            return json.dumps(tool("dispatch_parallel", items=[
+                return json.dumps(tool("dispatch_parallel", wait=True, items=[dict(target="开发", message="只有一个")])), "s", "mock"
+            return json.dumps(tool("dispatch_parallel", wait=True, items=[
                 dict(target="审查", message="越权委托", action="delegate"),
                 dict(target="设计", message="合法"),
             ])), "s", "mock"

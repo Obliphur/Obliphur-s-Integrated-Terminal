@@ -42,7 +42,7 @@ def check(root):
         calls[room] += 1
         if room == 'one':
             if calls[room] == 1:
-                return reply(tool='dispatch_plan', args=dict(steps=[
+                return reply(tool='dispatch_plan', args=dict(wait=True, steps=[
                     dict(id='first', target='开发', message='整理甲'),
                     dict(id='second', target='设计', message='整理乙')]))
             assert '上行材料' in msg and '最终交付甲' in msg and '乙成果' in msg
@@ -67,7 +67,7 @@ def check(root):
             calls[room] += 1
             if room == 'one':
                 if calls[room] == 1:
-                    return reply(tool='dispatch_plan', args=dict(steps=[
+                    return reply(tool='dispatch_plan', args=dict(wait=True, steps=[
                         dict(id='a', target='开发', message='材料甲'), dict(id='b', target='设计', message='材料乙'),
                         dict(id='c', target='审查', message='核对甲', depends_on=['a']),
                         dict(id='d', target='汇总', message='核对乙', depends_on=['b']),
@@ -115,7 +115,7 @@ def check(root):
         def resume(chat, msg, *args):
             assert chat['target']=='one' and '乙已复核' in msg and '补回甲' in msg
             if '甲材料补齐' not in msg:
-                return reply(tool='request_task', args=dict(target='开发', message='仅补回甲'))
+                return reply(tool='request_task', args=dict(wait=True, target='开发', message='仅补回甲'))
             return reply(result='本次已合并')
         with patch('orchestra.runtime.turn', side_effect=lambda c,m,*a: reply(result='甲材料补齐') if c['target']=='two' else resume(c,m)):
             assert send('请继续原任务 '+partial+'，补回甲') == partial
@@ -139,7 +139,7 @@ def check(root):
         a.update(state='受阻', blocked=True, output='通信循环熔断：main → one → two → one')
         b.update(state='已完成', output='此前已交付的乙材料')
         lead.update(state='失败', provider='codex', profile='mock', waiting_batch=[a['id'], b['id']],
-                    waiting=tool('dispatch_parallel', items=[dict(target='开发',message='甲'),dict(target='设计',message='乙')]))
+                    waiting=tool('dispatch_parallel', wait=True, items=[dict(target='开发',message='甲'),dict(target='设计',message='乙')]))
         old['nodes'].extend([a,b])
         old.update(status='失败', error='并行任务受阻')
         hub.main.tasks.save(old)

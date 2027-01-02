@@ -106,7 +106,7 @@ def check(root):
         assert notices[1]['communication']['status']=='executed' and notices[2]['communication']['status']=='delivered'
         def nested(chat, msg, ctx):
             if chat['target']=='one' and '子任务材料' not in msg:
-                return tool('request_task', target='设计', message='核对文字')
+                return tool('request_task', wait=True, target='设计', message='核对文字')
             if chat['target']=='design':
                 return dict(result='子任务材料') if '字体已定' in msg else tool('ask_user',message='字体？')
             return dict(result='已处理')
@@ -159,7 +159,7 @@ def check(root):
                 else:
                     res = dict(result='新版交付')
             elif not child_messages:
-                res = tool('request_task', target='开发', message='处理原版规则')
+                res = tool('request_task', wait=True, target='开发', message='处理原版规则')
             else:
                 res = dict(result='核对完成')
             return json.dumps(res), 's', 'mock'
@@ -176,7 +176,7 @@ def check(root):
         assert all('主管私有内容' not in msg for msg in child_messages)
         assert any(e['kind']=='interject_reviewed' for e in api('task_detail',id=tid)['timeline'])
 
-        state, detail, calls = run([tool('request_task', target='开发', message='初版'),
+        state, detail, calls = run([tool('request_task', wait=True, target='开发', message='初版'),
                                     tool('report_progress', message='已拟定轮廓'),
                                     tool('follow_up', target='开发', message='更换配色'),
                                     dict(result='新版'), dict(result='交付')])
@@ -195,7 +195,7 @@ def check(root):
         def waiting(chat, msg, folder, ctx):
             messages.append(msg)
             if len(messages)==1:
-                res = tool('request_task', target='开发', message='请汇报')
+                res = tool('request_task', wait=True, target='开发', message='请汇报')
             elif len(messages)==2:
                 entered.set()
                 assert release.wait(5)
@@ -212,23 +212,23 @@ def check(root):
                 release.set()
             assert wait_task(hub, tid)['result']=='上级已处理'
         assert '字号改为十二' in messages[-1] and '缺少字号' in messages[-1] and not notices()
-        state, detail, calls = run([tool('request_task',target='开发',message='检查'),
+        state, detail, calls = run([tool('request_task',wait=True, target='开发',message='检查'),
                                     tool('escalate',message='用户裁决')], '待确认')
         assert any('用户裁决' in m['message'] for m in notices())
         api('cancel',id=state['id'])
         prior_notices={m['id'] for m in notices()}
         print('P17: waiting interjection, progress, live correction, escalation & authorized broadcast OK')
 
-        state, detail, calls = run([tool('request_task',target='开发',message='分支'),
-                                    tool('request_task',target='设计',message='细化'),
+        state, detail, calls = run([tool('request_task',wait=True, target='开发',message='分支'),
+                                    tool('request_task',wait=True, target='设计',message='细化'),
                                     tool('send_message',target='主管',message='换文案回到起点'),
                                     dict(result='中层消化'),dict(result='完成')])
         assert len(detail['nodes'])==3 and detail['nodes'][-1]['call_chain']==['main','one','two','design']
         assert '熔断' in calls[3][1] and {m['id'] for m in notices()} == prior_notices
         script = []
         for i in range(communications.MAX_PAIR_TURNS):
-            script.extend([tool('request_task',target='开发',message=f'补充{i}'),dict(result=f'材料{i}')])
-        script.append(tool('request_task',target='开发',message='继续改写'))
+            script.extend([tool('request_task',wait=True, target='开发',message=f'补充{i}'),dict(result=f'材料{i}')])
+        script.append(tool('request_task',wait=True, target='开发',message='继续改写'))
         state, detail, calls = run(script,'待确认')
         assert '熔断' in state['question'] and any('熔断' in m['message'] for m in notices())
         api('cancel',id=state['id'])

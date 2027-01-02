@@ -40,7 +40,7 @@ def fixture(folder):
 
 def dispatch(name, visible):
     return [tool('create_room', name=name, visible=visible),
-            tool('request_task', target=name, message='核对清单'),
+            tool('request_task', wait=True, target=name, message='核对清单'),
             tool('ask_user', message='采用哪个版本？'), dict(reply='user:需要用户选择版本')]
 
 
@@ -161,7 +161,7 @@ class StaffCheck(unittest.TestCase):
 
     def test_temporary_retry(self):
         failed = self.execute(tool('create_room', name='临时助理', visible=False),
-                              tool('request_task', target='临时助理', message='核对'),
+                              tool('request_task', wait=True, target='临时助理', message='核对'),
                               tool('nonexistent_tool'), status='失败')
         self.assertIn('未授权工具', failed['error'])
         self.assertEqual(tasks.current(failed)['target'], failed['temporary_org']['rooms'][0]['id'])
@@ -182,7 +182,7 @@ class StaffCheck(unittest.TestCase):
         self.assertEqual([r['name'] for r in public['rooms']], ['main', '组长', '同事', '常驻'])
         temp, = paused['temporary_org']['rooms']
         self.assertEqual(temp['name'], '随行')
-        done = self.execute(tool('archive_room', target='常驻'), tool('request_task', target='随行', message='核对'),
+        done = self.execute(tool('archive_room', target='常驻'), tool('request_task', wait=True, target='随行', message='核对'),
                             dict(result='核对无误'), dict(result='已汇总'), resume=paused)
         self.assertEqual(done['nodes'][1]['target'], temp['id'])
         self.assertEqual({r['name']: r['lifecycle'] for r in done['archived_rooms']},

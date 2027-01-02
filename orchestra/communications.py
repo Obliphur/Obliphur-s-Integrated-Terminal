@@ -561,7 +561,7 @@ def expose(job, n, tools):
 
 
 def send_update(job, n, name, args, *, active_only=False):
-    from . import tasks
+    from . import tasks, team_flow
     require(name in ('follow_up', 'broadcast_down'), '未知的追加要求类型')
     text = str(args.get('message') or '').strip().replace('\r\n', '\n')
     require(0 < len(text) <= 24000, '追加要求须在 1 至 24000 字之间')
@@ -607,6 +607,12 @@ def send_update(job, n, name, args, *, active_only=False):
         key = '->'.join(sorted((n['target'], child['target'])))
         job.t['pair_turns'][key] = counts[key]
         _enqueue(job.t, child, text, n['target'], name)
+    if children and n.get('async_dispatch'):
+        batch = tasks.uid()
+        for child in children:
+            child.update(batch_id=batch, write_paths=team_flow.write_scope(child))
+        job._admit_async(n, n['pending'], children, [job.event(n['target'], name, text, n['id'])])
+        return True
     if children:
         job.t['nodes'].extend(children)
         n.update(state='等待并行子任务', waiting_since=time.time(), waiting=n.pop('pending'), waiting_batch=[c['id'] for c in children])
@@ -633,7 +639,7 @@ def progress(job, node, args, *, review=True):
         parent['steps'].append(line)
         job.log(line, node=parent, op=line)
         job.save(timeline=[job.event(parent['target'], 'progress_report', line, node['id'])])
-        if not review:
+        if not review or node.get('async_child'):
             # 普通上行消息仅投递，不递归调用等待中的主管，也不强行占用模型槽。
             return
         tools = {k: v for k, v in {'follow_up': 'target,message', 'broadcast_down': 'message'}.items()

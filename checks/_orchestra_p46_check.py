@@ -114,7 +114,7 @@ def check_replay(root):
         boss_turns.append(msg)
         step = len(boss_turns)
         if step == 1:
-            return json.dumps(tool('dispatch_parallel', items=[
+            return json.dumps(tool('dispatch_parallel', wait=True, items=[
                 dict(target='开发', message='出横向剖面方案'),
                 dict(target='设计', message='出管理逻辑方案'),
             ]), ensure_ascii=False), 'mock', 'mock'

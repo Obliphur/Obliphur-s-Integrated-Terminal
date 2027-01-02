@@ -38,6 +38,10 @@ RECOVERABLE_ERRORS = (
 MAX_SELF_CORRECT = 3
 
 
+class BranchParked(Exception):
+    """主管离开本次运行，尚未执行的分支留待续办。"""
+
+
 class BranchBlocked(Exception):
     """并行分支在确认副作用已终止后受阻，交由主管汇总处理。"""
 TOKEN_SCALE_VERSION = 2
@@ -206,6 +210,9 @@ class Job:
         self.budget_ready = threading.Condition(self.tree_lock)
         self.budget_holds = {}
         self.batch_changed = threading.Condition(self.tree_lock)
+        self.batch_worker = None
+        self.batch_stop = False
+        self.batch_error = None
         # 单次许可只在本次运行中有效；数据库仅持久化申请，不持久化可重放的许可。
         self.branch_grants = {}
         self.branch_requests = {}
@@ -375,6 +382,8 @@ class Job:
 
     def _queue_paused(self):
         with self.tree_lock:
+            if self.batch_stop and self._in_branch():
+                raise BranchParked()
             if self.desk.paused or self.t.get('user_paused'):
                 if self.pause_started is None:
                     self.pause_started = time.monotonic()
@@ -451,6 +460,8 @@ class Job:
                     n['images_sent_count'] = n.get('images_sent_count', 0) + len(ctx['images'])
                 if ctx.get('_instruction_tail'):
                     communications.confirm_instructions(n)
+                if '_async_seen' in ctx and not ctx.get('_auxiliary'):
+                    n['async_seen'] = ctx['_async_seen']
             metering.add(self.t, *stats)
             metering.attribute(self.t, n, ctx, stats)
             self._release_budget(ctx)
@@ -508,6 +519,9 @@ class Job:
         require(not self.closing.is_set(), '工作台正在退出')
         require(not self.cancel.is_set(), '已取消')
         require((self.pause_started or time.monotonic()) < self.deadline, '任务超时')
+        if self.batch_stop and self._in_branch() and self.t.get('effect_node') != getattr(self.local, 'node_id', None):
+            # 已启动的操作必须先落账；排队中的请求不与正在挂起的主管互等。
+            raise BranchParked()
         self._refresh_config()
         if self.desk.paused or self.t.get('user_paused') or self.pause_started is not None:
             # 条件等待释放递归树锁，保证并行分支落账、恢复和取消均可进入。
@@ -536,11 +550,12 @@ class Job:
                               scoped_approvals=len(self.t.get('host_grants', ())))
             if not self.finished:
                 self._sync_room_states()
+            self.batch_changed.notify_all()
 
     def _begin_effect(self, title, *, required_grant=None):
         # 全树共用一个待核实槽位。不能让兄弟分支的正常回执清掉它。
         # 自动审批下兄弟分支可能同时获得授权，等前一操作落账后再启动。
-        while (self.t.get('effect') and self._in_branch()
+        while (self.t.get('effect') and (self._in_branch() or self.batch_worker is not None)
                and self.t.get('effect_node') != self.local.node_id):
             owner = self._node(self.t['effect_node'])
             if owner['state'] in ('失败', '受阻', '已中断', '已取消', '已完成') or owner.get('pending_wait'):
@@ -645,6 +660,7 @@ class Job:
                 require(not self.cancel.is_set(), '已取消')
             raise BranchWait(status, question=text if status in ('待确认', '预算挂起') else '')
         with self.tree_lock:
+            self._drain_async()
             if self.cancel.is_set() and not self.closing.is_set():
                 # 取消已被接受时绝不覆盖为待确认/等待授权/预算挂起等可续办状态。
                 self.t['approval'] = None
@@ -962,6 +978,8 @@ class Job:
         if parent.get('waiting_batch') and n['id'] in parent['waiting_batch']:
             if not self._in_branch():
                 self.t['current'] = parent['id']
+            if n.get('async_child'):
+                self._async_delivery(parent, n)
             ev_kind = 'branch_blocked' if n.get('blocked') else 'branch_done'
             ev_text = (f"并行子任务{n['state']}：{n['output'][:100]}" if n.get('blocked')
                        else f"并行子任务完成：{n['output'][:100]}")
@@ -1045,7 +1063,7 @@ class Job:
         self._publish_branch_request()
         self.batch_changed.notify_all()
 
-    def _run_wave(self, groups, *, start=None, siblings=(), collect=None):
+    def _run_wave(self, groups, *, start=None, siblings=(), collect=None, parent=None):
         """在同一线程池续办已批准的分支。所有工作都挂起时退出，沿用原持久化等待流程。"""
         resume = []
         def run_group(ids, start=None):
@@ -1057,7 +1075,24 @@ class Job:
         def wake(_):
             with self.batch_changed:
                 self.batch_changed.notify_all()
-        with ThreadPoolExecutor(max_workers=min(4, len(groups) + len(siblings)), thread_name_prefix='OrchBatch') as pool:
+        scheduled = {cid for ids in groups.values() for cid in ids}
+        def expand(running):
+            # 已排入线程池及待授权的写入都保留文件占位。依赖节点仍由拓扑调度注入前置成果。
+            if self.batch_stop or self.cancel.is_set() or self.t.get('user_paused'):
+                return
+            nodes = [self._node(cid) for cid in parent['waiting_batch']]
+            reserved = [c for c in nodes if not c.get('finished_at') and
+                        (c['id'] in scheduled or c.get('pending_wait'))]
+            more = [c for c in nodes if c['id'] not in scheduled and c['state'] == '待处理'
+                    and c['target'] not in running and not c.get('depends_on')]
+            for child in team_flow.independent(reserved + more, self.rooms):
+                room = child['target']
+                if child in more and room not in running:
+                    scheduled.add(child['id'])
+                    running[room] = pool.submit(run_group, [child['id']])
+                    running[room].add_done_callback(wake)
+
+        with ThreadPoolExecutor(max_workers=4 if parent else min(4, len(groups) + len(siblings)), thread_name_prefix='OrchBatch') as pool:
             with self.batch_changed:
                 for node, root in siblings:
                     self.branch_requests[node['id']] = (node, root, resume)
@@ -1079,7 +1114,11 @@ class Job:
                                 resume.remove((root, owner))
                                 running[room] = pool.submit(run_group, [root], owner)
                                 running[room].add_done_callback(wake)
-                        if running:
+                        if running and parent:
+                            expand(running)
+                            if not any(f.done() for f in running.values()):
+                                self.batch_changed.wait()
+                        elif running:
                             self.batch_changed.wait_for(lambda: any(f.done() for f in running.values()) or
                                 any(self._node(root)['target'] not in running for root, _ in resume))
                 finally:
@@ -1119,7 +1158,144 @@ class Job:
             self.grant = None
         self._run_wave({root['target']: [root['id']]}, start=node['id'], siblings=siblings)
 
-    def run_batch(self, parent):
+    def _async_enabled(self, n, room):
+        return (not n.get('parent') and not n.get('coordinator') and not self.t['scheduled']
+                and room.get('mode', 'controlled') == 'controlled'
+                and n.get('provider') in ('api', 'codex', 'claude'))
+
+    def _start_async(self, parent):
+        # 仅一个批次协调线程；后续派工追加到同一队列，沿用原分波/审批执行器。
+        if self.batch_worker is not None or self.batch_stop or self.batch_error or not parent.get('waiting_batch'):
+            return
+
+        def run():
+            try:
+                self.run_batch(parent, background=True)
+            except Exception as exc:
+                with self.batch_changed:
+                    self.batch_error = exc
+            finally:
+                with self.batch_changed:
+                    self.batch_worker = None
+                    if (not self.batch_error and not self.batch_stop and parent.get('waiting_batch')
+                            and not self.cancel.is_set() and not self.closing.is_set()
+                            and not communications.batch_waiting(self.t, self._async_children(parent))):
+                        self._start_async(parent)
+                    self.batch_changed.notify_all()
+
+        self.batch_worker = threading.Thread(target=run, name='OrchDispatch', daemon=True)
+        self.batch_worker.start()
+
+    def _drain_async(self):
+        # 调用方持有树锁。只停止派出下一波，在途请求/工具沿原路径结算后才结束 Run。
+        if self.batch_worker is None:
+            return
+        self.batch_stop = True
+        self.batch_changed.notify_all()
+        while self.batch_worker is not None:
+            self.batch_changed.wait()
+
+    def _admit_async(self, parent, response, children, timeline):
+        if response['args'].get('wait') is True:
+            parent['async_wait_all'] = True
+        self.t['nodes'].extend(children)
+        parent.setdefault('waiting_batch', []).extend(c['id'] for c in children)
+        parent.setdefault('async_dispatch', {})[children[0]['batch_id']] = (
+            response['tool'], work_progress.active_stage(self.t.get('work_plan') or {}).get('id'))
+        for c in children:
+            c['async_child'] = True
+        receipt = [dict(task_id=c['id'], target=self._room_name(c['target']), alias=c.get('alias', ''))
+                   for c in children]
+        self.record(parent, response, '已派发，尚非交付：' + json.dumps(receipt, ensure_ascii=False))
+        self.save(timeline=timeline)
+        self._start_async(parent)
+
+    @staticmethod
+    def _subtask_signal(child):
+        if child.get('finished_at') or child['state'] in ('失败', '已中断', '已取消'):
+            return child['state'], subtask_results.revision(child)
+        if child.get('pending_wait'):
+            return child['state'], child['pending_wait'].get('resume_at') or 0
+        return None
+
+    def _async_children(self, parent):
+        return [c for c in self.t['nodes'] if c.get('async_child') and c['parent'] == parent['id']]
+
+    def _async_signals(self, parent):
+        return {c['id']: list(signal) for c in self._async_children(parent) if (signal := self._subtask_signal(c))}
+
+    def _raise_batch_error(self):
+        if self.batch_error is not None:
+            raise self.batch_error
+
+    def _await_async(self, n, args, *, final=False):
+        """等待的是选定的节点/新回执，不持模型槽，不产生轮询模型请求。"""
+        with self.batch_changed:
+            children = self._async_children(n)
+            require(args.get('mode', 'all') in ('any', 'all'), '等待方式仅支持 any 或 all')
+            selected = args.get('targets', [])
+            require(isinstance(selected, list) and len(selected) <= 32 and
+                    all(isinstance(key, str) and key.strip() for key in selected), 'targets 须为员工名或任务编号数组')
+            if selected:
+                keys = lambda c: (c['id'], c['target'], self._room_name(c['target']), c.get('alias'))
+                require(all(any(key in keys(c) for c in children) for key in selected), '只能等待已派发的直属子任务')
+                children = [c for c in children if any(key in keys(c) for key in selected)]
+            active = lambda c: c['id'] in n.get('waiting_batch', ()) and not (c.get('finished_at') or c['state'] == '已改派')
+            seen = n.get('async_seen', {})
+            any_one = args.get('mode') == 'any'
+            old_op = n.get('live_op', '')
+            try:
+                while True:
+                    self.check()
+                    self._raise_batch_error()
+                    ready = [c for c in children if (signal := self._subtask_signal(c)) and list(signal) != seen.get(c['id'])]
+                    if not any(active(c) for c in children) or (any_one and ready):
+                        if (not final and (selected or any_one)) or not n.get('waiting_batch'):
+                            return ready if any_one else children
+                    if self.batch_worker is None:
+                        # 剩余节点全在等外部决策；还原当前叶节点走原用户响应/恢复流程。
+                        pending = communications.batch_waiting(self.t, [c for c in self._async_children(n) if active(c)])
+                        if pending:
+                            self._wait_batch_node(n, pending)
+                        self._start_async(n)
+                    n.update(state='等待并行子任务', waiting_since=n.get('waiting_since') or time.time())
+                    self._set_live_op(n, '等待下属回执', record=False)
+                    self.batch_changed.wait(min(.25, max(.01, self._remaining_seconds())))
+            finally:
+                if self.t['status'] == '执行中':
+                    n['state'] = '执行中'
+                    n.pop('waiting_since', None)
+                    self._set_live_op(n, old_op, record=False)
+
+    def _wait_batch_node(self, parent, node):
+        pw = node.get('pending_wait') or {}
+        status = pw.get('status') or node['state']
+        parent['state'] = '等待并行子任务'
+        self.t['current'] = node['id']
+        if pw.get('approval'):
+            self.t['approval'] = pw['approval']
+            text = pw['approval']['title']
+        elif pw.get('resume_at'):
+            self.t['resume_at'] = pw['resume_at']
+            text = f"冷却重试中，将于 {time.strftime('%H:%M:%S', time.localtime(pw['resume_at']))} 自动继续"
+        else:
+            text = pw.get('question') or self.t.get('question') or '请确认下一步'
+            if status != '预算挂起':
+                self.t['question'] = text
+        self.wait(status, text)
+
+    def _join_for_delivery(self, n):
+        if not n.get('async_dispatch') and not self._async_children(n):
+            return False
+        self._await_async(n, {}, final=True)
+        with self.tree_lock:
+            if self._async_signals(n) == n.get('async_seen', {}):
+                return False
+            n['steps'].append('结单前收到下属的新交付或受阻回执，原候选未交付；请核对协作成果后再提交。')
+            self.save()
+            return True
+
+    def run_batch(self, parent, *, background=False):
         batch_ids = list(parent.get('waiting_batch') or [])
         # 先到的交付先整理，最终仍按原顺序落一条回执。暂停或重启后从节点重建。
         prepared = {}
@@ -1132,7 +1308,7 @@ class Job:
             return prepared[c['id']][1]
 
         def collect(c):
-            if c['state'] in ('已完成', '已接收', '已接管', '受阻'):
+            if not background and c['state'] in ('已完成', '已接收', '已接管', '受阻'):
                 handback(c)
                 self._set_live_op(parent, f'已整理分支回执 {len(prepared)}/{len(batch_ids)}', record=False)
 
@@ -1141,6 +1317,8 @@ class Job:
             waiting_node = communications.batch_waiting(self.t, nodes)
             # 信息表不占用执行槽。先让依赖已满足的独立分支跑完，最后统一挂起。
             if waiting_node and waiting_node.get('user_form'):
+                waiting_node = None
+            if background:
                 waiting_node = None
             if waiting_node and self._in_branch():
                 return False
@@ -1164,6 +1342,8 @@ class Job:
                 require(not self.cancel.is_set(), '已取消')
                 if self.t.get('user_paused'):
                     self.check()
+                if background and self.batch_stop:
+                    return False
                 schedule_start = time.perf_counter()
                 nodes = [self._node(cid) for cid in (parent.get('waiting_batch') or [])]
                 settled_map = {c['id']: c for c in nodes if c['state'] in ('已完成', '已接收', '已接管', '受阻')}
@@ -1176,7 +1356,7 @@ class Job:
                 desc = self._descendants([c['id'] for c in nodes])
                 failed = next((c for c in nodes + desc if c['state'] in ('失败', '已中断')), None)
                 # 局部失败不应截断其它依赖链。未核实的外部操作、全局中断及人工确认仍优先。
-                if ((suspended and not suspended.get('user_form'))
+                if ((suspended and not background and not suspended.get('user_form'))
                         or (self.t.get('effect') and failed) or self.closing.is_set()):
                     break
                 def _branch_ready(c):
@@ -1214,6 +1394,9 @@ class Job:
                                      error=f"前置步骤未产出可用成果：{names}，已阻止下游执行，请主管改派")
                             unmet_deps.append(c)
                     if unmet_deps:
+                        if background:
+                            for c in unmet_deps:
+                                self._async_delivery(parent, c)
                         self.save(timeline=[
                             self.event(c['target'], 'blocked', c['error'], c['id']) for c in unmet_deps
                         ])
@@ -1247,14 +1430,15 @@ class Job:
                 for c in wave:
                     groups.setdefault(c['target'], []).append(c['id'])
                 self.timings.add('schedule', schedule_start)
-            self._run_wave(groups, collect=collect)
+            self._run_wave(groups, collect=collect, parent=parent if background else None)
         with self.tree_lock:
             require(not self.cancel.is_set(), '已取消')
             nodes = [self._node(cid) for cid in parent.get('waiting_batch') or []]
-            if not self._in_branch() and self.t.get('effect'):
+            if not self._in_branch() and self.t.get('effect') and (not background or
+                    self.t.get('effect_node') in {c['id'] for c in nodes + self._descendants([c['id'] for c in nodes])}):
                 raise RuntimeError('并行任务有未核实的操作，请确认是否已生效')
             suspended = communications.batch_waiting(self.t, nodes)
-            if suspended and self._in_branch():
+            if suspended and (self._in_branch() or background):
                 return False
             if suspended:
                 pw = suspended.get('pending_wait') or {}
@@ -1273,11 +1457,15 @@ class Job:
             desc = self._descendants([c['id'] for c in nodes])
             failed = next((c for c in desc + nodes if c['state'] in ('失败', '已中断')), None)
             if failed and not (parent.get('coordinator') and self.t.get('required_rooms') and not self.cancel.is_set()):
-                if not self._in_branch():
+                if not self._in_branch() and not background:
                     self.t['current'] = failed['id']
                 if failed['state'] == '已中断':
                     raise task_config.Changed(failed.get('error') or '并行任务需要核对配置')
                 raise RuntimeError(failed.get('error') or '并行子任务执行失败')
+            if background:
+                if all(c['state'] in ('已完成', '已接收', '已接管', '受阻') for c in nodes):
+                    self._settle_async(parent, nodes)
+                return
             summary = json.dumps([
                 dict(id=c.get('alias') or c['id'], target=c['target'], room=self._room_name(c['target']),
                      action=c['action'], state=c['state'], output=handback(c))
@@ -1297,6 +1485,29 @@ class Job:
             if not self._in_branch():
                 self.t['current'] = parent['id']
             self.save(timeline=timeline)
+
+    def _async_delivery(self, parent, child):
+        text = team_flow.handback(parent, child, self.rooms.get(parent['target']))
+        parent['steps'].append(f"下属回执 · {self._room_name(child['target'])} · {child['id']} · {child['state']}：{text}")
+
+    def _settle_async(self, parent, nodes):
+        batches = parent.pop('async_dispatch', {})
+        parent.pop('waiting_batch', None)
+        timeline = [self.event(parent['target'], 'parallel_joined', f'已汇合 {len(nodes)} 个子任务', parent['id'])]
+        for batch_id, (tool, stage) in batches.items():
+            group = [c for c in nodes if c.get('batch_id') == batch_id]
+            focus = work_progress.active_stage(self.t.get('work_plan') or {})
+            if stage and focus.get('id') == stage:
+                change = work_progress.settle_stage(self.t, parent, dict(tool=tool, args={}),
+                                                    dict(status='success'), deliveries=group)
+                if change:
+                    parent['steps'].append(change)
+                    timeline.append(self.event(parent['target'], 'work_checkpoint', change, parent['id']))
+        blocked = [c['id'] for c in nodes if c['state'] == '受阻']
+        if blocked:
+            blocked = list(dict.fromkeys((parent.get('blocked_join') or {}).get('children', []) + blocked))
+            parent['blocked_join'] = dict(children=blocked, writes=self.t.get('write_epoch', 0), nodes=len(self.t['nodes']))
+        self.save(timeline=timeline)
 
     @telemetry.track_db
     def drive_branch(self, root_child_id, resume, start=None):
@@ -1343,6 +1554,8 @@ class Job:
                     if cur_id == root_child_id:
                         return
                     cur_id = n['parent']
+        except BranchParked:
+            pass
         except BranchWait as bw:
             with self.tree_lock:
                 n = self._node(cur_id)
@@ -1396,7 +1609,10 @@ class Job:
                 with self.tree_lock:
                     n = tasks.current(tree)
                     self.state.update(active=n['target'], preview='')
-                if n.get('waiting_batch'):
+                if n.get('async_dispatch'):
+                    with self.tree_lock:
+                        self._start_async(n)
+                elif n.get('waiting_batch'):
                     self.run_batch(n)
                     continue
                 if n.get('awaiting_review') and not communications.pending(tree, n['id']):
@@ -1442,6 +1658,7 @@ class Job:
             pass
         except Exception as exc:
             with self.tree_lock:
+                self._drain_async()
                 status = '已中断' if self.closing.is_set() else '已取消' if self.cancel.is_set() else '失败'
                 if isinstance(exc, task_config.Changed) and status == '失败':
                     status = '已中断'
@@ -1475,6 +1692,7 @@ class Job:
                           timeline=[self.event(cur['target'], 'failed', f"{status}：{tree['error'][:120]}", cur['id'])])
         finally:
             with self.tree_lock:
+                self._drain_async()
                 workers = list(self.reviews.values())
             for worker in workers:
                 worker.join()
@@ -1704,8 +1922,9 @@ class Job:
                 self.t['nodes'].append(other)
                 if in_batch:
                     other['batch'] = parent['id']
-                    if n.get('batch_id'):
-                        other['batch_id'] = n['batch_id']
+                    for field in ('batch_id', 'async_child', 'write_paths', 'alias'):
+                        if field in n:
+                            other[field] = n[field]
                     for cid in parent['waiting_batch']:
                         child = self._node(cid)
                         if n['id'] in child.get('depends_on', ()):
@@ -1784,6 +2003,7 @@ class Job:
                                                f"重试耗尽（{safe_msg}），{mins} 分钟后进行第 {n['cooldown_used']} 轮间歇重置", n['id'])])
                 raise BranchWait('冷却重试中', resume_at=resume_at)
             require(not self.cancel.is_set(), '已取消')
+            self._drain_async()
             self.t['resume_at'] = resume_at
             self.t['status'] = '冷却重试中'
             self.log(f"冷却重试中 · {mins} 分钟后继续")
@@ -2430,6 +2650,8 @@ class Job:
             room = dict(room, level=0, mounts=[], agent=False, delegate=False)
         grants = {k: v for k, v in grants.items() if v}
         tools = workspace.tools(room, grants, action=n.get('action', ''))
+        if not self._async_enabled(n, room) or not (grants or self._async_children(n)):
+            tools.pop('wait_subtasks', None)
         if ('browser_test' in tools and (self.t.get('portal_hops') or self.t.get('batch_targets')
                 or self.t['nodes'][0]['source'] != 'main' or n.get('kind') == 'notice' or scheduler.lightweight(n))):
             tools.pop('browser_test')
@@ -2856,6 +3078,12 @@ class Job:
         ctx['_dialog_enabled'] = local['provider'] == 'api'
         while True:
             self.check()
+            if not n.get('parent'):
+                with self.tree_lock:
+                    self._raise_batch_error()
+                    if n.get('async_wait_all'):
+                        self._await_async(n, {}, final=True)
+                        n.pop('async_wait_all', None)
             if self._model_changed(target):
                 return None, ''
             with self.tree_lock:
@@ -2946,6 +3174,8 @@ class Job:
                     recovery_note = resume_note + n.get('recovery_guidance', '')
                     with self.tree_lock:
                         assembly_start = time.perf_counter()
+                        if not replay and not n.get('parent') and self._async_children(n):
+                            ctx['_async_seen'] = self._async_signals(n)
                         route = None
                         tail = ctx.get('_prepared_tail', '')
                         if ctx['_dialog_enabled'] and not replay:
@@ -3087,6 +3317,9 @@ class Job:
                         continue
                 with self.tree_lock:
                     verdict = loop_guard.evaluate_turn(n, self.t, calls=calls)
+                if verdict['action'] == 'wait_subtasks' and n.get('async_dispatch'):
+                    self._await_async(n, {'mode': 'any'})
+                    continue
                 if verdict['action'] == 'wait_subtasks':
                     # 下属仍在执行时进入事件等待，避免无意义轮询消耗 Token
                     self.save(timeline=[self.event(target, 'auto_recovered', '下属仍在执行，已进入事件等待', n['id'])])
@@ -3111,7 +3344,9 @@ class Job:
                     # 原生协议可同轮给出计划和多条独立委派，不能因首项是计划而仅派出第一人。
                     start = 1 if batch[0]['tool'] == 'update_plan' else 0
                     dispatches = batch[start:]
-                    if (2 <= len(dispatches) <= 6 and 'dispatch_parallel' in tools and
+                    async_enabled = self._async_enabled(n, room) and not all(c['args'].get('wait') is True for c in dispatches)
+                    if (not (async_enabled and all(c['tool'] == 'request_task' for c in dispatches))
+                            and 2 <= len(dispatches) <= 6 and 'dispatch_parallel' in tools and
                             not any(it.get('depends_on') for it in batch) and
                             not any(n.get('parent') and it['tool']=='send_message' and
                                     it['args'].get('target') in (n['source'], self._room_name(n['source'])) for it in dispatches) and
@@ -3120,9 +3355,9 @@ class Job:
                         items = [dict(target=it['args'].get('target') or '',
                                       message=it['args'].get('message') or '', action=SHARE[it['tool']],
                                       artifact_id=it['args'].get('artifact_id', '')) for it in dispatches]
-                        batch = batch[:start] + [dict(tool='dispatch_parallel', args=dict(items=items))]
+                        batch = batch[:start] + [dict(tool='dispatch_parallel', args=dict(items=items, wait=True))]
                     try:
-                        response=tool_dispatch.prepare(batch,room,READONLY_TOOLS,callable_tools,n,
+                        response=tool_dispatch.prepare(batch,room,READONLY_TOOLS,callable_tools,n, asynchronous=async_enabled,
                             project_downloads=all(c['tool']=='run_program' for c in batch) and bool(approvals.download_intent(self.t)))
                     except (ValueError,TypeError,KeyError) as exc:
                         self._reject_batch(n, exc)
@@ -3141,6 +3376,8 @@ class Job:
                             and n.get('parent') and n.get('action') in ('delegate', 'review')
                             and policy != 'receive'):
                         self._self_correct(n, '这是上级委派的任务，不能静默结束；请用 {"result":"..."} 交付实际结果或说明受阻原因。')
+                        continue
+                    if not n.get('parent') and 'confirm' not in response and self._join_for_delivery(n):
                         continue
                     if chat['provider'] != 'demo' and ('result' in response or 'reply' in response):
                         cand = response.get('result') or response.get('reply')
@@ -3171,6 +3408,9 @@ class Job:
                     self.grant=None
                     self.save()
                 continue
+            # 明确随派工等齐时复用原同步续办边界，已有后台队列则并入后统一等待。
+            asynchronous = (self._async_enabled(n, room) and not n.get('attachment_target')
+                            and (args.get('wait') is not True or bool(n.get('async_dispatch'))))
             if name == 'request_task' and delegation.forbidden(self, n):
                 self._self_correct(n, '用户明确禁止派工，请自行完成，不得转交其他员工。')
                 continue
@@ -3236,6 +3476,17 @@ class Job:
                     n.pop('pending',None)
                     self.save()
                 continue
+            if name == 'wait_subtasks':
+                try:
+                    received = self._await_async(n, args)
+                except ValueError as exc:
+                    self._self_correct(n, str(exc))
+                    continue
+                with self.tree_lock:
+                    receipt = [dict(task_id=c['id'], target=self._room_name(c['target']), state=c['state']) for c in received]
+                    self.record(n, response, json.dumps(receipt, ensure_ascii=False) if receipt else '没有待接收的新回执')
+                    self.save()
+                continue
             if name == 'update_plan':
                 self._update_plan(n, args, target, room)
                 continue
@@ -3289,6 +3540,12 @@ class Job:
                         n.pop('pending', None)
                     return {'confirm': text, '_form': form}, name
                 if name in ('submit_result', 'submit_final_result') and chat['provider'] != 'demo':
+                    if not n.get('parent') and self._join_for_delivery(n):
+                        with self.tree_lock:
+                            tool_dispatch.settle(n, response, error='需先核对下属新回执')
+                            n.pop('pending', None)
+                            self.save()
+                        continue
                     if self._repair_delivery(n, text, tools, ctx['tools']):
                         continue
                 with self.tree_lock:
@@ -3392,6 +3649,9 @@ class Job:
                         children.append(child)
                     if not err_hint:
                         communications.admit(self, n, children)
+                        if asynchronous:
+                            self._admit_async(n, response, children, [self.event(target, 'plan_dispatched', f'编排派发 {len(children)} 步任务', n['id'])])
+                            continue
                         self.t['nodes'].extend(children)
                         n.update(state='等待并行子任务', waiting_since=time.time(), waiting=n.pop('pending'),
                                  waiting_batch=[c['id'] for c in children], batch_dag=True)
@@ -3466,6 +3726,10 @@ class Job:
                         communications.admit(self, n, children)
                         if review_aids:
                             artifacts.mark_batch_pending(self.db, review_aids, self.id)
+                        if asynchronous:
+                            self._admit_async(n, response, children, [self.event(target, 'parallel_dispatch',
+                                              f'并行派发 {len(children)} 个子任务', n['id'])])
+                            continue
                         self.t['nodes'].extend(children)
                         n.update(state='等待并行子任务', waiting_since=time.time(), waiting=n.pop('pending'), waiting_batch=[c['id'] for c in children])
                         self._set_live_op(n, f"等待下属 0/{len(children)}")
@@ -3477,6 +3741,9 @@ class Job:
                     continue
                 return None, ''
             if name in SHARE or name == 'handoff_file':
+                if n.get('async_dispatch') and name != 'request_task':
+                    # 串行会话仍由 current 驱动，不能与同一员工的在途交付竞争。
+                    self._await_async(n, {}, final=True)
                 bundle = name == 'handoff_file' or (name == 'share_artifact' and args.get('artifact_id'))
                 try:
                     raw_tname = args['target']
@@ -3524,6 +3791,11 @@ class Job:
                     if bundle:
                         child['handoff_id'] = hid
                     child['lightweight'] = args.get('lightweight') is True
+                    if name == 'request_task' and asynchronous:
+                        child.update(batch=n['id'], batch_id=tasks.uid(), write_paths=team_flow.write_scope(args))
+                        self._admit_async(n, response, [child], tl + [self.event(target, 'delegated',
+                                          f'{action} → {matched}：{msg[:80]}', child['id'])])
+                        continue
                     n.update(state='等待子任务', waiting_since=time.time(), waiting=n.pop('pending'))
                     self._set_live_op(n, f"派发 → {matched}")
                     self.t['nodes'].append(child)
@@ -3534,6 +3806,13 @@ class Job:
                     tl.append(self.event(target, 'delegated', f"{action} → {matched}：{msg[:80]}", child['id']))
                     self.save(timeline=tl)
                 return None, ''
+            if n.get('async_dispatch'):
+                with self.tree_lock:
+                    conflicts = tool_queue.pending_writers(room, response, self._async_children(n), self.rooms)
+                if conflicts:
+                    self._await_async(n, {'targets': conflicts})
+                    # 等待中可能有插话、撤权和模型变化，回到原执行闸门重新验权与核对版本。
+                    continue
             if (name == 'run_program' and os.name == 'nt'
                     and str(args.get('program', '')).strip().lower().endswith(('.bat', '.cmd'))):
                 self._self_correct(n, 'Windows 不支持直接运行批处理，尚未启动。请复用或在授权隔离目录准备合适的可执行工具，按官方支持方式直接调用，不得包装绕过限制。')

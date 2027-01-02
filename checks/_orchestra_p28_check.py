@@ -86,7 +86,7 @@ def check(root):
                 if who == '乙':
                     return reply(result='保留乙成果')
                 if len(calls) == 1:
-                    return reply(tool='dispatch_parallel', args=dict(items=[dict(target=r, message='测试') for r in '甲乙']))
+                    return reply(tool='dispatch_parallel', args=dict(wait=True, items=[dict(target=r, message='测试') for r in '甲乙']))
                 assert '接管' in msg and '保留乙成果' in msg
                 return reply(result='完成')
             with patch('orchestra.runtime.turn', parallel):
@@ -97,7 +97,7 @@ def check(root):
             # 有后继依赖时，主管不能用“接管”占位替代前置步骤的真实交付。
             plan = [dict(id='a', target='甲', message='测试'),
                     dict(id='b', target='乙', message='测试', depends_on=['a'])]
-            seq = [reply(tool='dispatch_plan', args=dict(steps=plan)), TimeoutError(), TimeoutError(),
+            seq = [reply(tool='dispatch_plan', args=dict(wait=True, steps=plan)), TimeoutError(), TimeoutError(),
                    reply(reply='takeover')]
             with patch('orchestra.runtime.turn', side_effect=seq) as model:
                 tree = db.load(queue())

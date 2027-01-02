@@ -209,7 +209,7 @@ def integration(root):
     try:
         plan = tool('update_plan', stages=[dict(title='核对', status='已完成', note='无遗漏')])
         report = tool('report_progress', message='正在核对')
-        script = iter([plan, plan, tool('request_task', target='开发', message='核对底色'),
+        script = iter([plan, plan, tool('request_task', wait=True, target='开发', message='核对底色'),
                        report, tool('follow_up', target='开发', message='用蓝版'), report,
                        tool('submit_result', message='蓝版已核对'), dict(result='蓝版确认')])
         turns = []
@@ -230,7 +230,7 @@ def integration(root):
             if who != 'one':
                 return dict(result=who+'的回执')
             if 'two的回执' not in msg:
-                return tool('dispatch_parallel', items=[dict(target=t, message='核对') for t in ('开发', '设计')])
+                return tool('dispatch_parallel', wait=True, items=[dict(target=t, message='核对') for t in ('开发', '设计')])
             assert all(msg.count(t+'的回执') == 1 for t in ('two', 'design'))
             return dict(result='已汇总')
         tree, _ = run(parallel)
@@ -241,7 +241,7 @@ def integration(root):
         def correction(who, msg, ctx):
             turns.append(who)
             if len(turns) == 1:
-                return tool('request_task', target='开发', message='核对文字')
+                return tool('request_task', wait=True, target='开发', message='核对文字')
             if len(turns) == 2:
                 return report
             if len(turns) == 3:
@@ -286,7 +286,7 @@ def integration(root):
             if who == 'one':
                 if '已交付正文' in msg:
                     return dict(result='汇总完成')
-                return tool('request_task', target='开发', message='请审计模块并汇报')
+                return tool('request_task', wait=True, target='开发', message='请审计模块并汇报')
             silent_tries.append(msg)
             if len(silent_tries) == 1:
                 return dict(silent=True)

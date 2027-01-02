@@ -22,13 +22,13 @@ class InvalidWrite(ValueError):
 
 TESTS = ("_orchestra_check.py", "_ai_dialog_check.py", "_ai_assist_check.py", "_comm_tools_check.py")
 OPS = {"list_connections": "", "get_task_status": "", "inspect_subtasks": "target?,include_steps?",
-       "read_subtask_result": "task_id,offset?,limit?",
+       "read_subtask_result": "task_id,offset?,limit?", "wait_subtasks": "mode?,targets?",
        "request_approval": "message", "submit_result": "message", "remember": "message,scope?",
        "write_whiteboard": "message", "read_whiteboard": "query?",
        "schedule_task": "target?,minutes,message,once?", "list_schedules": "target?", "cancel_schedule": "id,target?",
        "create_artifact": "name,content,kind?,parent?", "list_artifacts": "", "read_artifact": "id"}
 OPS.update(ask_user="message,fields?",notify_user="message",escalate="message",submit_final_result="message,artifact_id?")
-SHARE = {"request_review":"target,message,artifact_id?", "send_message": "target,message", "request_task": "target,message", "share_artifact": "target,message,artifact_id?", "dispatch_parallel": "items", "dispatch_plan": "steps"}
+SHARE = {"request_review":"target,message,artifact_id?", "send_message": "target,message", "request_task": "target,message,write_paths?,wait?", "share_artifact": "target,message,artifact_id?", "dispatch_parallel": "items,wait?", "dispatch_plan": "steps,wait?"}
 CREATE_ROOM_OP = {
     'create_room': 'name,memory?,profile?,backup?,context?,policy?,timeout?,retries?,cooldown_reset?,cooldown_minutes?,cooldown_cycles?,auto_compact?,compact_percent?,actions?,color?,visible?,delegate?',
     'archive_room': 'target',

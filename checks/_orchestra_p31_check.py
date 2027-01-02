@@ -160,9 +160,9 @@ def check_batch(folder, *, separate=False, research=False):
         graph = hub.request(dict(op='save_board', board=graph))
         stages = [dict(title='分工', status='进行中', on_success='dispatch'),
                   dict(title='汇总', status='待办', on_success='write:D1/brief.md')]
-        dispatch = tool('dispatch_plan', steps=[dict(id='a', target='开发', message='检查甲'),
+        dispatch = tool('dispatch_plan', wait=True, steps=[dict(id='a', target='开发', message='检查甲'),
                                                 dict(id='b', target='设计', message='检查乙')])
-        assignments = [tool('request_task', target=who, message='检查'+who) for who in ('开发', '设计')]
+        assignments = [tool('request_task', wait=True, target=who, message='检查'+who) for who in ('开发', '设计')]
         first = dict(tools=[tool('update_plan', stages=stages), *(assignments if separate else [dispatch])])
         write = tool('write_file', folder='D1', path='brief.md', content='甲乙')
         final = dict(result='汇总于 brief.md')

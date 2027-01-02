@@ -22,7 +22,7 @@ def _verification(call):
     return capabilities.effect(call['tool'], call['args']) == 'R1'
 
 
-def prepare(calls, room, readonly, tools, node, *, project_downloads=False):
+def prepare(calls, room, readonly, tools, node, *, project_downloads=False, asynchronous=False):
     require(isinstance(calls, list) and 1 <= len(calls) <= 16
             and len(json.dumps(calls, ensure_ascii=False)) <= 1_000_000,
             '请减小批次大小，至少 1 项、最多 16 项。')
@@ -50,6 +50,12 @@ def prepare(calls, room, readonly, tools, node, *, project_downloads=False):
         if (project or all(r and r.path and r.scope() == requests[0].scope() for r in requests)) and (
                 len({r.path or (r.url, r.head) for r in requests}) == len(items)):
             queue['downloads_only'] = True
+            return queue
+    if asynchronous and set(names) & {'request_task', 'dispatch_plan', 'dispatch_parallel'}:
+        # 仅放行与派工无依赖的读搜、计划和末尾显式等待。队列原序落账，原生调用 ID 不合并。
+        safe_group = {'request_task', 'dispatch_plan', 'dispatch_parallel', 'update_plan'} | readonly
+        if (all(name in safe_group or (name == 'wait_subtasks' and i == len(names)-1)
+                for i, name in enumerate(names)) and not any(c.get('depends_on') for c in calls)):
             return queue
     safe = {'create_artifact', 'update_plan', 'write_file', 'edit_file', 'apply_patch'}
     boundary = next((i for i, row in enumerate(items) if not row['readonly'] and names[i] not in safe), None)

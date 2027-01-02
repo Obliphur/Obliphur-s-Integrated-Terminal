@@ -15,7 +15,7 @@ def check(root):
         graph['relations'][0]['actions'].append('supervise')
         graph = hub.request(dict(op='save_board',board=graph))
         req = dict(op='queue',source='main',target='one',message='完成资料核对',revision=graph['revision'])
-        seq = [reply(tool='request_task',args=dict(target='开发',message='核对')),
+        seq = [reply(tool='request_task',args=dict(wait=True, target='开发',message='核对')),
                reply(tool='write_file',args=dict(path=str(target),content='旧版1')),
                reply(tool='write_file',args=dict(path=str(target),content='旧版2')),
                reply(reply='revise:请只读取，不再修改'),reply(tool='read_file',args=dict(path=str(target))),
@@ -85,7 +85,7 @@ def check(root):
                 return reply(result='蓝版核对完毕')
             if '蓝版核对完毕' in msg:
                 return reply(result='完成')
-            return reply(tool='request_task',args=dict(target='开发',message='核对资料'))
+            return reply(tool='request_task',args=dict(wait=True, target='开发',message='核对资料'))
         with patch('orchestra.runtime.turn',side_effect=transfer):
             tid = hub.request(dict(req,reset=True,revision=graph['revision']))['id']
             try:

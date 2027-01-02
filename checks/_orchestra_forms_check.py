@@ -155,7 +155,7 @@ def scheduler(root):
             calls[name] += 1
             if name == 'one':
                 if calls[name] == 1:
-                    return reply(tool='dispatch_plan', args=dict(steps=[
+                    return reply(tool='dispatch_plan', args=dict(wait=True, steps=[
                         dict(id='first', target='开发', message='整理甲'), dict(id='other', target='设计', message='整理乙'),
                         dict(id='independent', target='审查', message='核实乙', depends_on=['other']),
                         dict(id='after', target='汇总', message='核实甲', depends_on=['first'])]))

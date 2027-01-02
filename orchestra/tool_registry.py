@@ -17,16 +17,17 @@ DESCRIPTIONS = {
     "list_artifacts":"列出当前任务下的全部成果元数据",
     "read_artifact":"按编号读取当前任务的完整成果内容",
     "review_artifact":"对指定成果提交 approve 或 reject 审核结论（仅审查节点可用）",
-    "dispatch_parallel":"一次并行派发 2 至 6 个相互独立的子任务并在全部完成后自动汇总，items 为 JSON 数组",
+    "dispatch_parallel":"一次并行派发 2 至 6 个相互独立的子任务，主管可继续独立工作",
     "dispatch_plan":"按依赖编排多个串行/并行子任务（DAG），支持 depends_on 指定前置步骤 id",
     "create_room":"创建直属员工，模型限 available_profiles，默认继承运行属性，不授予文件或 MCP 权限。visible=false 仅在本任务有效，true 为固定员工",
     "archive_room":"归档自己的直属下级；运行中任务、下级或未交接成果会阻止归档",
     "write_whiteboard":"记录本任务跨员工共享的阶段结论或约束变化", "read_whiteboard":"查询本任务共享白板",
     "list_connections":"查询连接员工、模型与用途备注、忙闲、接收状态及允许动作", "get_task_status":"查询任务进展事件流",
     "inspect_subtasks":"主动检查下属与子任务的最新状态、耗时、工具操作与交付预览",
+    "wait_subtasks":"等待已派发的直属子任务，不调用模型轮询。默认等待全部，可按 targets 指定；mode=any 等待任意新交付或受阻回执",
     "read_subtask_result":"按子任务编号分页读取直属或后代下属的完整交付正文",
     "send_message":"向已连接员工发送单向消息或指示；对方回复会返回给你继续决策（不会直接结束整个任务）",
-    "request_task":"向已连接的员工正式委托子任务并取得成果返回给你",
+    "request_task":"向已连接的员工正式委托子任务，交付回到你的工作上下文",
     "handoff_file":"向允许普通通信的员工交接工作区文件只读快照",
     "read_handoff":"读取本任务发给该员工的只读交接包",
     "share_artifact":"携带 artifact_id 交接该员工成果，否则仅发送通知", "request_approval":"提交业务方案，优先由直属主管审议",
@@ -93,6 +94,9 @@ _PARAM_SPECS = {
     ("cancel_schedule", "id"): dict(type="string", description="定时任务编号"),
     ("cancel_schedule", "target"): dict(type="string", description="目标员工名称，可省略为当前员工"),
     ("create_artifact", "kind"): dict(type="string", enum=["text", "code", "design", "report", "file_manifest", "other"], description="成果类型"),
+    ("wait_subtasks", "mode"): dict(type="string", enum=["all", "any"]),
+    ("wait_subtasks", "targets"): dict(type="array", minItems=1, maxItems=32, items=dict(type="string", minLength=1, maxLength=128), description="员工名、员工编号或子任务编号"),
+    ("request_task", "write_paths"): dict(type="array", maxItems=32, items=dict(type="string"), description="拟修改的工作区相对路径，不授予权限"),
     ("inspect_subtasks", "target"): dict(type="string", description="可选，按员工名称或编号过滤"),
     ("inspect_subtasks", "include_steps"): dict(type="boolean", description="是否附带下属近期工具足迹"),
     ("read_subtask_result", "task_id"): dict(type="string", description="子任务编号、alias 或 result_id"),
@@ -145,6 +149,8 @@ def _parameter(name, key, detail):
     if (name, key) == ('ask_user', 'fields'):
         from .forms import FIELD_SCHEMA
         return FIELD_SCHEMA
+    if key == 'wait' and name in ('request_task', 'dispatch_plan', 'dispatch_parallel'):
+        return dict(type='boolean', description='明确需要立即等齐可传 true；异步主管默认后台派发')
     spec = dict(devkit.param(name, key) or {})
     spec.update(_PARAM_SPECS.get((name, key), {}))
     spec.setdefault('type', 'string')

@@ -34,7 +34,7 @@ def check(root):
                 if who == '主管':
                     return reply(tools=[dict(tool='update_plan', args=dict(stages=[
                         dict(title='委派', status='进行中', on_success='dispatch')])),
-                        dict(tool='dispatch_plan', args=dict(steps=[dict(id='a', target='开发', message='写入 core.js'),
+                        dict(tool='dispatch_plan', args=dict(wait=True, steps=[dict(id='a', target='开发', message='写入 core.js'),
                             dict(id='b', target='设计', message='确认页面')]))])
                 started.wait()
                 if who == '开发':
